@@ -447,8 +447,15 @@ export class FrameMono {
       el.addEventListener('input', () => {
         entry.item.value = el.value;
         entry.item.onInput?.(el.value);
+        if (tag === 'textarea') this.updateTextareaScrollbar(entry);
         this.paint();
       });
+      if (tag === 'textarea') {
+        el.addEventListener('scroll', () => {
+          this.updateTextareaScrollbar(entry);
+        });
+        this.createTextareaScrollbar(entry);
+      }
       el.addEventListener('keydown', (e) => {
         if (
           !entry.item.disabled &&
@@ -478,12 +485,16 @@ export class FrameMono {
       ? this.actionWidth(item)
       : item.width ?? Math.max(1, textWidth(item.text ?? ''));
     const height = item.height ?? 1;
+    const textWidthCells = tag === 'textarea' ? Math.max(1, width - 1) : width;
     Object.assign(el.style, {
       left: (item.x + this.actionOffset(item)) * this.cellWidth + 'px',
       top: item.y * this.cellHeight + 'px',
-      width: (width - this.actionOffset(item)) * this.cellWidth + 'px',
+      width: (textWidthCells - this.actionOffset(item)) * this.cellWidth + 'px',
       height: height * this.cellHeight + 'px',
     });
+    if (tag === 'textarea') {
+      this.updateTextareaScrollbar(entry);
+    }
     el.setAttribute('aria-label', item.label ?? item.text ?? item.id);
     el.inert = item.x + width <= 0 || item.y + height <= 0 || item.x >= this.columns || item.y >= this.rows;
 
@@ -747,6 +758,68 @@ export class FrameMono {
     return { height, max, length, travel, start };
   }
 
+  createTextareaScrollbar(entry) {
+    const rail = document.createElement('div');
+    entry.rail = rail;
+    rail.className = 'fm-scrollbar';
+    rail.setAttribute('aria-hidden', 'true');
+    this.layer.append(rail);
+    const rowAt = (e) => {
+      const r = rail.getBoundingClientRect();
+      return ((e.clientY - r.top) / Math.max(1, r.height)) * (entry.item.height ?? 1);
+    };
+    const set = (top) => {
+      const max = Math.max(0, entry.el.scrollHeight - entry.el.clientHeight);
+      entry.el.scrollTop = Math.max(0, Math.min(max, top));
+      this.updateTextareaScrollbar(entry);
+    };
+    rail.addEventListener('pointerenter', () => { entry.railHover = true; this.paint(); });
+    rail.addEventListener('pointerleave', () => { entry.railHover = false; this.paint(); });
+    rail.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const m = this.scrollbarMetrics(entry);
+      const row = rowAt(e);
+      if (row >= m.start && row < m.start + m.length) {
+        entry.drag = { row, top: entry.el.scrollTop };
+        if (e.isTrusted) rail.setPointerCapture(e.pointerId);
+      } else {
+        set(entry.el.scrollTop + (row < m.start ? -1 : 1) * entry.el.clientHeight);
+      }
+      this.paint();
+    });
+    rail.addEventListener('pointermove', (e) => {
+      if (!entry.drag) return;
+      const m = this.scrollbarMetrics(entry);
+      if (m.travel) set(entry.drag.top + ((rowAt(e) - entry.drag.row) / m.travel) * m.max);
+    });
+    const release = () => { entry.drag = null; this.paint(); };
+    rail.addEventListener('pointerup', release);
+    rail.addEventListener('pointercancel', release);
+    rail.addEventListener('lostpointercapture', release);
+    rail.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const delta = e.deltaMode === 1 ? e.deltaY * this.cellHeight : e.deltaY;
+      set(entry.el.scrollTop + delta);
+    }, { passive: false });
+  }
+
+  updateTextareaScrollbar(entry) {
+    if (!entry?.rail) return;
+    const { rail, item, el } = entry;
+    const h = item.height ?? 1;
+    const max = Math.max(0, el.scrollHeight - el.clientHeight);
+    Object.assign(rail.style, {
+      left: (item.x + item.width - 1) * this.cellWidth + 'px',
+      top: item.y * this.cellHeight + 'px',
+      width: this.cellWidth + 'px',
+      height: h * this.cellHeight + 'px',
+    });
+    rail.hidden = max <= 2;
+    this.paint();
+  }
+
   createScrollbar(entry) {
     const rail = document.createElement('div');
     entry.rail = rail;
@@ -896,24 +969,34 @@ export class FrameMono {
     menu.setAttribute('aria-label', item.label ?? item.text);
     const options = item.options ?? [];
     const desiredW = Math.max(2, ...options.map((o) => textWidth(buttonText(o.text, false, true)) + 2));
-    const width = Math.min(this.columns, desiredW);
-    const x = Math.max(0, Math.min(item.x, this.columns - width));
     const y = item.y + 1;
-    const maxVisible = Math.max(1, Math.min(options.length, Math.min(16, this.rows - y)));
+    const maxVisible = Math.max(1, Math.min(options.length, Math.min(14, this.rows - y)));
     const visibleRows = this.scrollHost
       ? Math.max(1, Math.min(options.length, Math.max(2, Math.floor((this.scrollHost.scrollTop + this.scrollHost.clientHeight) / this.cellHeight) - y)))
       : maxVisible;
+    const needsScroll = options.length > visibleRows;
+    const totalW = Math.min(this.columns, desiredW + (needsScroll ? 1 : 0));
+    const listW = Math.max(2, totalW - (needsScroll ? 1 : 0));
+    const x = Math.max(0, Math.min(item.x, this.columns - totalW));
+
     Object.assign(menu.style, {
       left: x * this.cellWidth + 'px',
       top: y * this.cellHeight + 'px',
-      width: width * this.cellWidth + 'px',
-      maxHeight: visibleRows * this.cellHeight + 'px',
+      width: totalW * this.cellWidth + 'px',
+      height: visibleRows * this.cellHeight + 'px',
     });
+
+    const listEl = document.createElement('div');
+    listEl.className = 'fm-menu-list';
+    listEl.style.width = listW * this.cellWidth + 'px';
+    listEl.style.height = visibleRows * this.cellHeight + 'px';
+    menu.append(listEl);
+
     options.forEach((option, index) => {
       const b = document.createElement('button');
       b.type = 'button';
       const prefix = index === options.length - 1 ? '╰ ' : '├ ';
-      const lbl = fitText(buttonText(option.text, false, true), width - 2);
+      const lbl = fitText(buttonText(option.text, false, true), listW - 2);
       b.textContent = prefix + lbl;
       b.setAttribute('role', 'menuitem');
       b.disabled = !!option.disabled;
@@ -928,12 +1011,85 @@ export class FrameMono {
         this.closeMenu(true);
         if (current && !current.disabled) current.onActivate?.();
       };
-      menu.append(b);
+      listEl.append(b);
     });
+
+    if (needsScroll) {
+      const rail = document.createElement('div');
+      rail.className = 'fm-menu-rail';
+      rail.style.width = this.cellWidth + 'px';
+      rail.style.height = visibleRows * this.cellHeight + 'px';
+      let railHover = false;
+      let drag = null;
+      const paintMenuRail = () => {
+        const max = Math.max(1, listEl.scrollHeight - listEl.clientHeight);
+        const length = Math.max(1, Math.floor((visibleRows * listEl.clientHeight) / Math.max(1, listEl.scrollHeight)));
+        const travel = Math.max(0, visibleRows - length);
+        const start = travel ? Math.round((listEl.scrollTop / max) * travel) : 0;
+        const nodes = [];
+        for (let r = 0; r < visibleRows; r++) {
+          const sp = document.createElement('span');
+          const thumb = r >= start && r < start + length;
+          sp.textContent = thumb ? '┃' : '│';
+          sp.style.color = thumb ? (railHover || drag ? this.palette.positive : this.palette.foreground) : this.palette.line;
+          nodes.push(sp);
+        }
+        rail.replaceChildren(...nodes);
+      };
+      const rowAt = (e) => {
+        const rc = rail.getBoundingClientRect();
+        return ((e.clientY - rc.top) / Math.max(1, rc.height)) * visibleRows;
+      };
+      const setTop = (top) => {
+        const max = Math.max(0, listEl.scrollHeight - listEl.clientHeight);
+        const snapped = Math.round(top / this.cellHeight) * this.cellHeight;
+        listEl.scrollTop = Math.max(0, Math.min(max, snapped));
+        paintMenuRail();
+      };
+      listEl.addEventListener('scroll', paintMenuRail);
+      listEl.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const delta = e.deltaMode === 1 ? e.deltaY * this.cellHeight : e.deltaY;
+        setTop(listEl.scrollTop + Math.sign(delta) * Math.max(1, Math.round(Math.abs(delta) / this.cellHeight)) * this.cellHeight);
+      }, { passive: false });
+      rail.addEventListener('pointerenter', () => { railHover = true; paintMenuRail(); });
+      rail.addEventListener('pointerleave', () => { railHover = false; paintMenuRail(); });
+      rail.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        const max = Math.max(1, listEl.scrollHeight - listEl.clientHeight);
+        const length = Math.max(1, Math.floor((visibleRows * listEl.clientHeight) / Math.max(1, listEl.scrollHeight)));
+        const travel = Math.max(0, visibleRows - length);
+        const start = travel ? Math.round((listEl.scrollTop / max) * travel) : 0;
+        const r = rowAt(e);
+        if (r >= start && r < start + length) {
+          drag = { r, top: listEl.scrollTop };
+          if (e.isTrusted) rail.setPointerCapture(e.pointerId);
+        } else {
+          setTop(listEl.scrollTop + (r < start ? -1 : 1) * listEl.clientHeight);
+        }
+        paintMenuRail();
+      });
+      rail.addEventListener('pointermove', (e) => {
+        if (!drag) return;
+        const max = Math.max(1, listEl.scrollHeight - listEl.clientHeight);
+        const length = Math.max(1, Math.floor((visibleRows * listEl.clientHeight) / Math.max(1, listEl.scrollHeight)));
+        const travel = Math.max(0, visibleRows - length);
+        if (travel) setTop(drag.top + ((rowAt(e) - drag.r) / travel) * max);
+      });
+      const release = () => { drag = null; paintMenuRail(); };
+      rail.addEventListener('pointerup', release);
+      rail.addEventListener('pointercancel', release);
+      rail.addEventListener('lostpointercapture', release);
+      menu.append(rail);
+      requestAnimationFrame(paintMenuRail);
+    }
+
     menu.addEventListener('keydown', (e) => {
       if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
       e.preventDefault();
-      const buttons = [...menu.querySelectorAll('button:not(:disabled)')];
+      const buttons = [...listEl.querySelectorAll('button:not(:disabled)')];
       if (!buttons.length) return;
       const i = buttons.indexOf(document.activeElement);
       const next =
@@ -946,10 +1102,10 @@ export class FrameMono {
     });
     this.element.append(menu);
     this.menu = menu;
-    this.menuInfo = { x, y, width, options, visibleRows, offset: 0 };
+    this.menuInfo = { x, y, width: totalW, options, visibleRows, offset: 0 };
     this.paint();
     trigger.setAttribute('aria-expanded', 'true');
-    menu.querySelector('button:not(:disabled)')?.focus();
+    listEl.querySelector('button:not(:disabled)')?.focus();
   }
 
   closeMenu(restoreFocus = false) {
@@ -1118,6 +1274,18 @@ export class FrameMono {
         if (!item.noUnderline) {
           this.inputUnderlines.push({ x: item.x, y: item.y + height - 1, width, active: isFocusedInput });
         }
+        if (item.type === 'textarea') {
+          const entry = this.nodes.get(item.id);
+          if (entry?.el && entry.el.scrollHeight > entry.el.clientHeight + 2) {
+            const m = this.scrollbarMetrics(entry);
+            for (let row = 0; row < height; row++) {
+              const thumb = row >= m.start && row < m.start + m.length;
+              this.grid.write(item.x + width - 1, item.y + row, thumb ? '┃' : '│', {
+                color: thumb ? (entry.railHover || entry.drag ? p.positive : p.foreground) : p.line,
+              });
+            }
+          }
+        }
         if (isFocusedInput) continue;
       }
 
@@ -1134,9 +1302,10 @@ export class FrameMono {
           : ['button', 'link', 'menu'].includes(item.type)
             ? this.displayText(item)
             : value;
+      const wrapW = item.type === 'textarea' ? Math.max(1, width - 1) : width;
       const lines =
         item.wrap || item.type === 'textarea'
-          ? wrapWords(text, width).slice(0, height)
+          ? wrapWords(text, wrapW).slice(0, height)
           : [fitText(text, width, item.ellipsis ?? true)];
       lines.forEach((line, i) => {
         this.grid.write(item.x, item.y + i, line, {

@@ -142,6 +142,44 @@ func (w *winWindowCtrl) maximize(_ context.Context) bool {
 	return w.maximized
 }
 
+func abs32(v int32) int32 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+// syncMaximizedLocked checks the real Win32 window bounds against the monitor work area
+// so dragging a maximized window by its titlebar immediately clears maximized state.
+func (w *winWindowCtrl) syncMaximizedLocked(hwnd uintptr) bool {
+	if hwnd == 0 {
+		return w.maximized
+	}
+	var cur winRect
+	procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&cur)))
+	mon, _, _ := procMonitorFromWindow.Call(hwnd, monitorDefaultToNearest)
+	if mon == 0 {
+		return w.maximized
+	}
+	var mi monitorInfo
+	mi.CbSize = uint32(unsafe.Sizeof(mi))
+	r1, _, _ := procGetMonitorInfoW.Call(mon, uintptr(unsafe.Pointer(&mi)))
+	if r1 == 0 {
+		return w.maximized
+	}
+	wrk := mi.RcWork
+	curW := cur.Right - cur.Left
+	curH := cur.Bottom - cur.Top
+	wrkW := wrk.Right - wrk.Left
+	wrkH := wrk.Bottom - wrk.Top
+	actuallyMax := abs32(cur.Left-wrk.Left) <= 8 &&
+		abs32(cur.Top-wrk.Top) <= 8 &&
+		abs32(curW-wrkW) <= 16 &&
+		abs32(curH-wrkH) <= 16
+	w.maximized = actuallyMax
+	return w.maximized
+}
+
 func (w *winWindowCtrl) toggleMaximize(_ context.Context) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -149,6 +187,7 @@ func (w *winWindowCtrl) toggleMaximize(_ context.Context) bool {
 	if hwnd == 0 {
 		return w.maximized
 	}
+	w.syncMaximizedLocked(hwnd)
 	if w.maximized {
 		r := w.savedRect
 		if r.Right-r.Left < 400 || r.Bottom-r.Top < 300 {
@@ -192,17 +231,15 @@ func (w *winWindowCtrl) toggleMaximize(_ context.Context) bool {
 func (w *winWindowCtrl) isMaximized(_ context.Context) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.maximized
+	hwnd := w.findHWND()
+	return w.syncMaximizedLocked(hwnd)
 }
 
 func (w *winWindowCtrl) beginResize(edge string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.maximized {
-		return
-	}
 	hwnd := w.findHWND()
-	if hwnd == 0 {
+	if hwnd == 0 || w.syncMaximizedLocked(hwnd) {
 		return
 	}
 	var pt winPoint

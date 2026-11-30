@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -24,6 +25,9 @@ type App struct {
 	httpClient *http.Client
 	ws         *workspaceManager
 	winCtrl    winWindowCtrl
+
+	sseMu     sync.Mutex
+	sseCancel context.CancelFunc
 
 	approvalMu sync.Mutex
 	approvals  map[string]chan string
@@ -55,7 +59,9 @@ func NewApp() *App {
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
-	_ = a.EnsureAuth()
+	if err := a.EnsureAuth(); err == nil {
+		a.startEventStream()
+	}
 }
 
 func (a *App) domReady(ctx context.Context) {
@@ -63,7 +69,113 @@ func (a *App) domReady(ctx context.Context) {
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	a.sseMu.Lock()
+	if a.sseCancel != nil {
+		a.sseCancel()
+		a.sseCancel = nil
+	}
+	a.sseMu.Unlock()
 	a.ws.Disconnect()
+}
+
+// startEventStream opens a direct streaming SSE connection to /app/api/events
+// from Go and forwards every event immediately via Wails runtime.EventsEmit,
+// bypassing Wails AssetServer's buffered HTTP ResponseWriter.
+func (a *App) startEventStream() {
+	if a.ctx == nil {
+		return
+	}
+	a.sseMu.Lock()
+	if a.sseCancel != nil {
+		a.sseMu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(a.ctx)
+	a.sseCancel = cancel
+	a.sseMu.Unlock()
+
+	go func() {
+		for {
+			if ctx.Err() != nil {
+				return
+			}
+			_ = a.consumeSSEOnce(ctx)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(2 * time.Second):
+			}
+		}
+	}()
+}
+
+func (a *App) consumeSSEOnce(ctx context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, relayOrigin+"/app/api/events", nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("Cache-Control", "no-cache")
+	req.Header.Set("User-Agent", "Amadeus/2.0")
+
+	res, err := a.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode == http.StatusUnauthorized {
+		_ = a.EnsureAuth()
+		return errors.New("sse unauthorized")
+	}
+	if res.StatusCode != http.StatusOK {
+		return errors.New("sse non-200")
+	}
+
+	scanner := bufio.NewScanner(res.Body)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	eventName := ""
+	var dataLines []string
+	flush := func() {
+		if len(dataLines) == 0 {
+			eventName = ""
+			return
+		}
+		ev := eventName
+		if ev == "" {
+			ev = "message"
+		}
+		payload := strings.Join(dataLines, "\n")
+		eventName = ""
+		dataLines = dataLines[:0]
+		if a.ctx != nil {
+			runtime.EventsEmit(a.ctx, "amadeus:sse", map[string]string{
+				"event": ev,
+				"data":  payload,
+			})
+		}
+	}
+
+	for scanner.Scan() {
+		line := strings.TrimSuffix(scanner.Text(), "\r")
+		if line == "" {
+			flush()
+			continue
+		}
+		if strings.HasPrefix(line, ":") {
+			continue
+		}
+		if strings.HasPrefix(line, "event:") {
+			eventName = strings.TrimSpace(line[len("event:"):])
+		} else if strings.HasPrefix(line, "data:") {
+			d := line[len("data:"):]
+			if strings.HasPrefix(d, " ") {
+				d = d[1:]
+			}
+			dataLines = append(dataLines, d)
+		}
+	}
+	flush()
+	return scanner.Err()
 }
 
 func (a *App) EnsureAuth() error {
@@ -86,6 +198,7 @@ func (a *App) EnsureAuth() error {
 	if res.StatusCode != 200 {
 		return errors.New("не удалось авторизоваться по инвайту Amadeus")
 	}
+	a.startEventStream()
 	return nil
 }
 

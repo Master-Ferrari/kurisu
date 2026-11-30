@@ -131,6 +131,8 @@ export function createChatApiServer({
   const sseClients = new Map();
   /** @type {Map<string, {chatId: string, threadId?: number, replyToMessageId?: number}>} */
   const pendingMirrors = new Map();
+  /** @type {Map<string, Set<string>>} sessionKey -> active runIds */
+  const activeRuns = new Map();
   let modelsCache = { at: 0, models: [] };
   const usernameCache = new Map();
 
@@ -207,6 +209,21 @@ export function createChatApiServer({
     if (!owner) return;
 
     if (evt.event === "chat") {
+      if (p.state === "delta" && p.runId) {
+        let set = activeRuns.get(sk);
+        if (!set) {
+          set = new Set();
+          activeRuns.set(sk, set);
+        }
+        set.add(p.runId);
+      } else if (p.state === "final" || p.state === "error" || p.state === "aborted") {
+        if (p.runId) {
+          activeRuns.get(sk)?.delete(p.runId);
+          if (activeRuns.get(sk)?.size === 0) activeRuns.delete(sk);
+        } else {
+          activeRuns.delete(sk);
+        }
+      }
       if (p.state === "final" && p.runId && pendingMirrors.has(p.runId)) {
         mirrorFinalReply(p.runId, p.message).catch(() => {});
       } else if ((p.state === "error" || p.state === "aborted") && p.runId) {
@@ -592,6 +609,7 @@ export function createChatApiServer({
         const hist = await gateway.request("chat.history", { sessionKey: key, limit });
         return sendJson(res, 200, {
           sessionKey: key,
+          hasActiveRun: (activeRuns.get(key)?.size || 0) > 0,
           workspace: stateStore.getSession(key)?.workspace || { mode: "none" },
           messages: formatHistoryMessages(hist?.messages),
         });
@@ -660,6 +678,16 @@ export function createChatApiServer({
           60000
         );
         const finalRunId = resp?.runId || runId;
+        let runSet = activeRuns.get(key);
+        if (!runSet) {
+          runSet = new Set();
+          activeRuns.set(key, runSet);
+        }
+        runSet.add(finalRunId);
+        setTimeout(() => {
+          activeRuns.get(key)?.delete(finalRunId);
+          if (activeRuns.get(key)?.size === 0) activeRuns.delete(key);
+        }, 15 * 60 * 1000).unref?.();
         if (mirrorInfo) {
           pendingMirrors.set(finalRunId, mirrorInfo);
           setTimeout(() => pendingMirrors.delete(finalRunId), 15 * 60 * 1000).unref?.();
@@ -674,7 +702,13 @@ export function createChatApiServer({
         if (!isSessionOwnedBy(key, owner, stateStore)) {
           return sendJson(res, 403, { error: "Session does not belong to this user" });
         }
-        if (body.runId) pendingMirrors.delete(String(body.runId));
+        if (body.runId) {
+          pendingMirrors.delete(String(body.runId));
+          activeRuns.get(key)?.delete(String(body.runId));
+          if (activeRuns.get(key)?.size === 0) activeRuns.delete(key);
+        } else {
+          activeRuns.delete(key);
+        }
         await gateway.request("chat.abort", {
           sessionKey: key,
           ...(body.runId ? { runId: String(body.runId) } : {}),

@@ -100,6 +100,8 @@ const state = {
   mirrorTelegram: true,
   streamingText: '',
   streamingRunId: null,
+  lastStreamEventAt: 0,
+  streamWatchdog: null,
   activeTools: [],
   copiedCodeKey: null,
   midiWanted: loadPref(MIDI_PREF_KEY, '1') !== '0',
@@ -555,16 +557,19 @@ function buildMessageItems(innerW, viewH) {
     }
 
     const menuW = 7; // ' (···) '
-    const headerMax = menuOpts ? contentW - menuW - 1 : contentW;
-    const headerLeft = fitText(`╭─ ${who}${toolStr}${timeStr} `, headerMax, true);
-    const ruleFill = Math.max(1, headerMax - textWidth(headerLeft));
+    // Keep top bubble horizontal line compact so (···) sits cleanly left with >=22 cols
+    // to its right for its dropdown (дивергенция / скачок в прошлое) without shifting or breaking borders.
+    const maxBubbleTopW = Math.max(24, Math.min(contentW - 22, 48));
+    const headerLeft = fitText(`╭─ ${who}${toolStr}${timeStr} `, maxBubbleTopW - 3, true);
+    const bubbleLineW = Math.min(maxBubbleTopW, Math.max(textWidth(headerLeft) + 4, 34));
+    const ruleFill = Math.max(1, bubbleLineW - textWidth(headerLeft));
 
-    items.push({ id: `mh-${idx}`, type: 'text', x: 1, y, width: headerMax, text: headerLeft + '─'.repeat(ruleFill), color: railColor });
+    items.push({ id: `mh-${idx}`, type: 'text', x: 1, y, width: bubbleLineW, text: headerLeft + '─'.repeat(ruleFill), color: railColor });
     if (menuOpts) {
       items.push({
         id: `mact-${idx}`,
         type: 'menu',
-        x: 1 + contentW - menuW,
+        x: 1 + bubbleLineW + 1,
         y,
         width: menuW,
         text: '[···]',
@@ -756,41 +761,43 @@ function buildModalOverlay() {
 
   if (m.kind === 'workspace') {
     const s = activeSession();
-    const w = Math.min(state.cols - 4, 80);
-    const h = Math.min(state.rows - 4, 26);
-    const x = Math.floor((state.cols - w) / 2);
-    const y = Math.floor((state.rows - h) / 2);
     const tab = m.tab || 'pc';
     const ws = s?.workspace || { mode: 'none' };
+    const w = Math.min(state.cols - 4, tab === 'vm' ? 74 : 66);
+    const h = tab === 'vm' ? Math.min(state.rows - 4, 19) : tab === 'pc' ? 11 : 10;
+    const x = Math.floor((state.cols - w) / 2);
+    const y = Math.floor((state.rows - h) / 2);
+
+    const currentFullPath =
+      ws.mode === 'pc'
+        ? ws.localPath || ws.name || 'не задан'
+        : ws.mode === 'vm'
+          ? ws.absPath || ws.relPath || ws.name || 'не задан'
+          : 'не задана';
 
     const items = [
-      { id: 'ws-box', type: 'box', x: 0, y: 0, width: w, height: h, title: `среда для чата: ${fitText(s?.title || '', 36, true)}`, color: PALETTE.positive, dividers: [3] },
-      { id: 'ws-tab-none', type: 'button', x: 3, y: 2, text: tab === 'none' ? '[● без среды]' : '[без среды]', color: tab === 'none' ? PALETTE.positive : PALETTE.foreground, onActivate: () => { m.tab = 'none'; draw(); } },
-      { id: 'ws-tab-pc', type: 'button', x: 19, y: 2, text: tab === 'pc' ? '[● пк]' : '[пк]', color: tab === 'pc' ? PALETTE.positive : PALETTE.foreground, onActivate: () => { m.tab = 'pc'; draw(); } },
-      { id: 'ws-tab-vm', type: 'button', x: 29, y: 2, text: tab === 'vm' ? '[● сервер вм]' : '[сервер вм]', color: tab === 'vm' ? PALETTE.positive : PALETTE.foreground, onActivate: () => { m.tab = 'vm'; loadVmDirs(state.vmBrowse.rootId, state.vmBrowse.relPath); draw(); } },
-      { id: 'ws-close', type: 'button', x: w - 12, y: 2, text: '[закрыть]', intent: 'danger', onActivate: () => { state.modal = null; draw(); } },
+      { id: 'ws-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'среда', color: PALETTE.positive, dividers: [3] },
+      { id: 'ws-tab-none', type: 'button', x: 3, y: 2, text: tab === 'none' ? '[● нет]' : '[нет]', color: tab === 'none' ? PALETTE.positive : PALETTE.foreground, onActivate: () => { m.tab = 'none'; draw(); } },
+      { id: 'ws-tab-pc', type: 'button', x: 13, y: 2, text: tab === 'pc' ? '[● пк]' : '[пк]', color: tab === 'pc' ? PALETTE.positive : PALETTE.foreground, onActivate: () => { m.tab = 'pc'; draw(); } },
+      { id: 'ws-tab-vm', type: 'button', x: 22, y: 2, text: tab === 'vm' ? '[● сервер вм]' : '[сервер вм]', color: tab === 'vm' ? PALETTE.positive : PALETTE.foreground, onActivate: () => { m.tab = 'vm'; loadVmDirs(state.vmBrowse.rootId, state.vmBrowse.relPath); draw(); } },
+      { id: 'ws-close', type: 'button', x: w - 6, y: 2, text: '[×]', intent: 'danger', label: 'закрыть', onActivate: () => { state.modal = null; draw(); } },
     ];
 
     if (tab === 'none') {
       items.push(
-        { id: 'wsn-desc', type: 'text', x: 3, y: 5, width: w - 6, text: 'Отвязать папку от этого диалога (обычный чат без автоконтекста).', color: PALETTE.muted },
-        { id: 'wsn-apply', type: 'button', x: 3, y: 8, text: '[отвязать среду]', onActivate: () => bindWorkspace({ mode: 'none' }) }
+        { id: 'wsn-cur', type: 'text', x: 3, y: 5, width: w - 6, text: `Текущий путь: ${fitText(currentFullPath, w - 20, true)}`, color: PALETTE.muted },
+        { id: 'wsn-apply', type: 'button', x: 3, y: 7, text: '[отключить среду]', onActivate: () => bindWorkspace({ mode: 'none' }) }
       );
     } else if (tab === 'pc') {
       const native = getNative();
-      const boundText = ws.mode === 'pc' ? ws.localPath || ws.name : 'не привязана к этому чату';
-      const mountText = state.pcMount.connected ? `подключена: ${state.pcMount.localPath || state.pcMount.name}` : state.pcMount.status || 'не подключена';
-      items.push(
-        { id: 'wsp-1', type: 'text', x: 3, y: 5, width: w - 6, text: `Привязано к чату: ${fitText(boundText, w - 25, true)}`, color: PALETTE.foreground },
-        { id: 'wsp-2', type: 'text', x: 3, y: 7, width: w - 6, text: `Текущий туннель:  ${fitText(mountText, w - 25, true)}`, color: state.pcMount.connected ? PALETTE.green : PALETTE.muted }
-      );
+      items.push({ id: 'wsp-cur', type: 'text', x: 3, y: 5, width: w - 6, text: `Текущий путь: ${fitText(currentFullPath, w - 20, true)}`, color: ws.mode === 'pc' ? PALETTE.green : PALETTE.muted });
       if (native) {
         items.push({
           id: 'wsp-pick',
           type: 'button',
           x: 3,
-          y: 10,
-          text: '[выбрать папку на пк и привязать]',
+          y: 7,
+          text: ws.mode === 'pc' ? '[изменить папку на пк]' : '[выбрать папку на пк]',
           onActivate: async () => {
             try {
               const st = await native.pickFolder();
@@ -801,45 +808,36 @@ function buildModalOverlay() {
             }
           },
         });
-        if (state.pcMount.localPath && (ws.mode !== 'pc' || ws.localPath !== state.pcMount.localPath)) {
-          items.push({
-            id: 'wsp-usecur',
-            type: 'button',
-            x: 3,
-            y: 12,
-            text: `[использовать текущую: ${fitText(state.pcMount.name || 'папка', 32, true)}]`,
-            onActivate: () => bindWorkspace({ mode: 'pc', localPath: state.pcMount.localPath, name: state.pcMount.name }),
-          });
-        }
       } else {
         items.push({
           id: 'wsp-webhint',
           type: 'text',
           x: 3,
-          y: 10,
+          y: 7,
           width: w - 6,
           wrap: true,
-          height: 3,
-          text: 'Выбор локальной папки ПК доступен в десктоп-приложении. В браузере можно выбрать папку на сервере (вкладка «сервер вм»).',
+          height: 2,
+          text: 'Локальная папка ПК выбирается в десктоп-приложении.',
           color: PALETTE.amber,
         });
       }
     } else if (tab === 'vm') {
       const vb = state.vmBrowse;
+      items.push({ id: 'vm-cur', type: 'text', x: 3, y: 4, width: w - 6, text: `Текущий путь: ${fitText(currentFullPath, w - 20, true)}`, color: ws.mode === 'vm' ? PALETTE.green : PALETTE.muted });
       let rx = 3;
       (vb.roots || []).forEach((r) => {
         const activeRoot = r.id === vb.rootId;
-        const lbl = activeRoot ? `[● ${r.label}]` : `[${r.label}]`;
-        items.push({ id: `vmr-${r.id}`, type: 'button', x: rx, y: 5, text: lbl, color: activeRoot ? PALETTE.positive : PALETTE.foreground, onActivate: () => loadVmDirs(r.id, '.') });
+        const cleanLabel = r.id === 'repos' ? 'проекты' : 'личная';
+        const lbl = activeRoot ? `[● ${cleanLabel}]` : `[${cleanLabel}]`;
+        items.push({ id: `vmr-${r.id}`, type: 'button', x: rx, y: 6, text: lbl, color: activeRoot ? PALETTE.positive : PALETTE.foreground, onActivate: () => loadVmDirs(r.id, '.') });
         rx += textWidth(lbl) + 2;
       });
-      items.push({ id: 'vm-path', type: 'text', x: 3, y: 7, width: w - 34, text: `Путь: ${vb.relPath === '.' ? '/' : '/' + vb.relPath}`, color: PALETTE.muted });
       if (vb.relPath && vb.relPath !== '.') {
         items.push({
           id: 'vm-up',
           type: 'button',
-          x: w - 29,
-          y: 7,
+          x: w - 28,
+          y: 6,
           text: '[↑ вверх]',
           onActivate: () => {
             const parts = vb.relPath.split('/').filter(Boolean);
@@ -848,16 +846,19 @@ function buildModalOverlay() {
           },
         });
       }
-      items.push({ id: 'vm-select-here', type: 'button', x: w - 18, y: 7, text: '[✓ выбрать эту]', onActivate: () => bindWorkspace({ mode: 'vm', rootId: vb.rootId, relPath: vb.relPath }) });
+      items.push(
+        { id: 'vm-select-here', type: 'button', x: w - 17, y: 6, text: '[✓ выбрать эту]', onActivate: () => bindWorkspace({ mode: 'vm', rootId: vb.rootId, relPath: vb.relPath }) },
+        { id: 'vm-path', type: 'text', x: 3, y: 7, width: w - 6, text: `Обзор: ${vb.relPath === '.' ? '/' : '/' + vb.relPath}`, color: PALETTE.dim }
+      );
 
-      const listH = Math.max(4, h - 13);
+      const listH = Math.max(4, h - 12);
       const dirItems = [];
       if (vb.loading) {
-        dirItems.push({ id: 'vmload', type: 'text', x: 1, y: 0, width: w - 8, text: 'загрузка каталогов…', color: PALETTE.muted });
+        dirItems.push({ id: 'vmload', type: 'text', x: 1, y: 0, width: w - 8, text: 'загрузка…', color: PALETTE.muted });
       } else if (vb.error) {
         dirItems.push({ id: 'vmerr', type: 'text', x: 1, y: 0, width: w - 8, text: vb.error, color: PALETTE.negative });
       } else if (!vb.dirs.length) {
-        dirItems.push({ id: 'vmempty', type: 'text', x: 1, y: 0, width: w - 8, text: 'подпапок нет — можно выбрать текущую или создать новую ниже', color: PALETTE.dim });
+        dirItems.push({ id: 'vmempty', type: 'text', x: 1, y: 0, width: w - 8, text: 'подпапок нет', color: PALETTE.dim });
       } else {
         vb.dirs.forEach((d, di) => {
           const nextRel = vb.relPath === '.' ? d.name : `${vb.relPath}/${d.name}`;
@@ -869,7 +870,7 @@ function buildModalOverlay() {
       }
 
       items.push({ id: 'vm-dir-scroll', type: 'scroll', x: 3, y: 9, width: w - 6, height: listH, label: 'папки на сервере', items: dirItems });
-      const mkY = h - 3;
+      const mkY = h - 2;
       const doMkdir = async () => {
         const name = (vb.newDirName || '').trim();
         if (!name) return;
@@ -883,12 +884,12 @@ function buildModalOverlay() {
         }
       };
       items.push(
-        { id: 'vm-mkdir-in', type: 'input', x: 3, y: mkY, width: Math.max(16, w - 26), value: vb.newDirName || '', placeholder: 'Новая подпапка…', label: 'имя новой папки на вм', onInput: (v) => { vb.newDirName = v; }, onSubmit: doMkdir },
-        { id: 'vm-mkdir-btn', type: 'button', x: w - 20, y: mkY, text: '[+ создать папку]', onActivate: doMkdir }
+        { id: 'vm-mkdir-in', type: 'input', x: 3, y: mkY, width: Math.max(14, w - 24), value: vb.newDirName || '', placeholder: 'Новая папка…', label: 'имя новой папки на вм', onInput: (v) => { vb.newDirName = v; }, onSubmit: doMkdir },
+        { id: 'vm-mkdir-btn', type: 'button', x: w - 18, y: mkY, text: '[+ создать]', onActivate: doMkdir }
       );
     }
 
-    return { id: 'modal-overlay', type: 'overlay', x, y, width: w, height: h, label: 'выбор рабочей среды', onDismiss: () => { state.modal = null; draw(); }, items };
+    return { id: 'modal-overlay', type: 'overlay', x, y, width: w, height: h, label: 'настройка среды', onDismiss: () => { state.modal = null; draw(); }, items };
   }
 
   return null;
@@ -957,7 +958,8 @@ function buildMainItems() {
       label: 'обновить список чатов',
       onActivate: async () => {
         await refreshSessions();
-        showNotice('Список чатов обновлён');
+        if (state.activeKey) await refreshActiveHistory(true);
+        showNotice('Обновлено');
       },
     }
   );
@@ -1253,10 +1255,10 @@ function buildMainItems() {
   const statusText = state.notice
     ? `✦ ${state.notice}`
     : pcConnected
-      ? `● туннель пк: ${state.pcMount.name || 'активен'}`
+      ? '● туннель активен'
       : state.pcMount?.status
-        ? `○ туннель пк: ${state.pcMount.status}`
-        : '○ туннель пк: не активен';
+        ? `○ туннель: ${state.pcMount.status}`
+        : '○ туннель не активен';
   const statusColor = state.notice
     ? PALETTE.amber
     : pcConnected
@@ -1431,7 +1433,55 @@ async function togglePinSession(session) {
   await patchSession(session.key, { pinned: !session.pinned });
 }
 
+async function refreshActiveHistory(forceClearIfIdle = false) {
+  const key = state.activeKey;
+  if (!key) return;
+  try {
+    const hist = await api(`/app/api/sessions/history?key=${encodeURIComponent(key)}&limit=120`);
+    if (state.activeKey !== key) return;
+    const stickBottom = state.screen === 'main' && frame.isNearBottom('scroll-messages');
+    const prevCount = state.messages.length;
+    state.messages = hist.messages || [];
+    const s = activeSession();
+    if (hist.workspace && s) s.workspace = hist.workspace;
+    if (!hist.hasActiveRun && (forceClearIfIdle || state.streamingRunId)) {
+      stopStreamWatchdog();
+      state.streamingRunId = null;
+      state.streamingText = '';
+      state.activeTools = [];
+    }
+    draw();
+    if (state.screen === 'main' && (stickBottom || state.messages.length > prevCount)) {
+      frame.scrollToBottom('scroll-messages');
+    }
+  } catch (err) {
+    if (forceClearIfIdle) showNotice('Ошибка истории: ' + err.message);
+  }
+}
+
+function stopStreamWatchdog() {
+  if (state.streamWatchdog) {
+    clearInterval(state.streamWatchdog);
+    state.streamWatchdog = null;
+  }
+}
+
+function startStreamWatchdog() {
+  stopStreamWatchdog();
+  state.lastStreamEventAt = Date.now();
+  state.streamWatchdog = setInterval(() => {
+    if (!state.streamingRunId) {
+      stopStreamWatchdog();
+      return;
+    }
+    if (Date.now() - state.lastStreamEventAt >= 3000) {
+      refreshActiveHistory(false).catch(() => {});
+    }
+  }, 2500);
+}
+
 async function selectSession(key) {
+  stopStreamWatchdog();
   state.activeKey = key;
   state.streamingRunId = null;
   state.streamingText = '';
@@ -1447,6 +1497,10 @@ async function selectSession(key) {
     if (state.activeKey !== key) return;
     state.messages = hist.messages || [];
     if (hist.workspace && s) s.workspace = hist.workspace;
+    if (hist.hasActiveRun) {
+      state.streamingRunId = 'active';
+      startStreamWatchdog();
+    }
     draw();
     if (state.screen === 'main') frame.scrollToBottom('scroll-messages');
   } catch (err) {
@@ -1583,6 +1637,7 @@ async function sendMessage() {
   state.streamingRunId = 'pending';
   state.streamingText = '';
   state.activeTools = [];
+  startStreamWatchdog();
   draw();
   frame.scrollToBottom('scroll-messages');
 
@@ -1592,8 +1647,10 @@ async function sendMessage() {
       body: JSON.stringify({ sessionKey: state.activeKey, message: text, thinking, deliver }),
     });
     state.streamingRunId = res.runId || 'active';
+    state.lastStreamEventAt = Date.now();
     draw();
   } catch (err) {
+    stopStreamWatchdog();
     state.streamingRunId = null;
     state.messages.push({ role: 'assistant', text: `Ошибка отправки: ${err.message}` });
     draw();
@@ -1609,6 +1666,11 @@ async function abortRun() {
       body: JSON.stringify({ sessionKey: state.activeKey, runId: state.streamingRunId === 'pending' ? undefined : state.streamingRunId }),
     });
   } catch {}
+  stopStreamWatchdog();
+  state.streamingRunId = null;
+  state.streamingText = '';
+  state.activeTools = [];
+  await refreshActiveHistory(true);
 }
 
 function extractText(msg) {
@@ -1621,30 +1683,26 @@ function extractText(msg) {
   return '';
 }
 
-function connectSSE() {
-  if (state.es) state.es.close();
-  const es = new EventSource('/app/api/events', { withCredentials: true });
-  state.es = es;
-
-  es.addEventListener('tool', (ev) => {
-    try {
-      const p = JSON.parse(ev.data);
+async function handleStreamEvent(eventName, rawData) {
+  try {
+    const p = typeof rawData === 'string' ? JSON.parse(rawData) : rawData;
+    if (!p || typeof p !== 'object') return;
+    if (eventName === 'tool') {
       if (p.sessionKey !== state.activeKey) return;
+      state.lastStreamEventAt = Date.now();
       const name = p.data?.name || p.data?.tool;
       if (name && !state.activeTools.includes(name)) {
         state.activeTools.push(name);
         draw();
       }
-    } catch {}
-  });
-
-  es.addEventListener('chat', async (ev) => {
-    try {
-      const p = JSON.parse(ev.data);
+      return;
+    }
+    if (eventName === 'chat') {
       if (p.sessionKey !== state.activeKey) {
         refreshSessions().catch(() => {});
         return;
       }
+      state.lastStreamEventAt = Date.now();
       const stickBottom = state.screen === 'main' && frame.isNearBottom('scroll-messages');
       if (p.state === 'delta') {
         state.streamingRunId = p.runId || state.streamingRunId || 'active';
@@ -1653,15 +1711,32 @@ function connectSSE() {
         draw();
         if (stickBottom) frame.scrollToBottom('scroll-messages');
       } else if (p.state === 'final' || p.state === 'aborted' || p.state === 'error') {
+        stopStreamWatchdog();
         state.streamingRunId = null;
         state.streamingText = '';
         state.activeTools = [];
         if (p.state === 'error' && p.errorMessage) showNotice('Ошибка: ' + p.errorMessage);
-        await selectSession(state.activeKey);
+        await refreshActiveHistory(true);
         refreshSessions().catch(() => {});
       }
-    } catch {}
-  });
+    }
+  } catch {}
+}
+
+function connectSSE() {
+  // Desktop Wails app streams SSE directly from Go via runtime.EventsEmit("amadeus:sse")
+  // (bypasses Wails AssetServer's buffered HTTP ResponseWriter!).
+  if (getNative() && window.runtime?.EventsOn) {
+    window.runtime.EventsOn('amadeus:sse', (msg) => {
+      if (msg && msg.event) handleStreamEvent(msg.event, msg.data);
+    });
+    return;
+  }
+  if (state.es) state.es.close();
+  const es = new EventSource('/app/api/events', { withCredentials: true });
+  state.es = es;
+  es.addEventListener('tool', (ev) => handleStreamEvent('tool', ev.data));
+  es.addEventListener('chat', (ev) => handleStreamEvent('chat', ev.data));
 }
 
 function wireWindowEdgeGrips() {
@@ -1712,6 +1787,19 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
+async function syncWindowMaximized() {
+  const native = getNative();
+  if (!native) return;
+  try {
+    const next = Boolean(await native.isMaximized());
+    if (next !== state.maximized) {
+      state.maximized = next;
+      updateResizeHandlesVisibility();
+      draw();
+    }
+  } catch {}
+}
+
 let resizeTimer = null;
 window.addEventListener('resize', () => {
   clearTimeout(resizeTimer);
@@ -1723,8 +1811,11 @@ window.addEventListener('resize', () => {
       frame.resizeGrid(state.cols, state.rows);
       draw();
     }
+    syncWindowMaximized();
   }, 40);
 });
+window.addEventListener('pointerup', () => setTimeout(syncWindowMaximized, 80), { passive: true });
+window.addEventListener('focus', () => setTimeout(syncWindowMaximized, 80), { passive: true });
 
 let lastAnim = 0;
 function animTick(now) {
