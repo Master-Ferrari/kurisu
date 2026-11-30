@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/cookiejar"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"time"
@@ -121,6 +122,37 @@ func (a *App) DisconnectFolder() FolderStatus {
 
 func (a *App) GetFolderStatus() FolderStatus {
 	return a.ws.Status()
+}
+
+func (a *App) GetPlatform() string {
+	return goruntime.GOOS
+}
+
+func (a *App) WindowMinimize() {
+	if a.ctx != nil {
+		runtime.WindowMinimise(a.ctx)
+	}
+}
+
+func (a *App) WindowToggleMaximize() bool {
+	if a.ctx == nil {
+		return false
+	}
+	runtime.WindowToggleMaximise(a.ctx)
+	return runtime.WindowIsMaximised(a.ctx)
+}
+
+func (a *App) WindowIsMaximized() bool {
+	if a.ctx == nil {
+		return false
+	}
+	return runtime.WindowIsMaximised(a.ctx)
+}
+
+func (a *App) WindowClose() {
+	if a.ctx != nil {
+		runtime.Quit(a.ctx)
+	}
 }
 
 func (a *App) requestUserApproval(root, command string) string {

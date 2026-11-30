@@ -1,17 +1,53 @@
 (() => {
   // Exact 16-color violet -> magenta -> rose -> cream ramp from original Amadeus intro.hpp
-  const INK_HEX = [
-    "#653970", "#75417e", "#874588", "#9b4990",
-    "#b04c96", "#c74f9c", "#dc589e", "#ef62a2",
-    "#fc72a8", "#ff83aa", "#ff96ae", "#ffaab4",
-    "#ffbcb9", "#ffd2c9", "#ffe4d9", "#fff1e7",
+  const INK_RGB = [
+    [101, 57, 112], [117, 65, 126], [135, 69, 136], [155, 73, 144],
+    [176, 76, 150], [199, 79, 156], [220, 88, 158], [239, 98, 162],
+    [252, 114, 168], [255, 131, 170], [255, 150, 174], [255, 170, 180],
+    [255, 188, 186], [255, 210, 201], [255, 228, 217], [255, 241, 231],
   ];
 
-  // 14-step ASCII density ramp in PT Mono (all 1-cell glyphs, strict 1:1 grid scale)
-  const DENSITY_CHARS = [" ", ".", ":", "-", "=", "+", "*", "x", "#", "%", "&", "$", "@", "#"];
+  // Exact Garrett Gunnell (AcerolaFX) 14-glyph table baked into kurisu.kasc:
+  //   0..9  : Luminance ramp  ' ' '.' ':' 'c' 'o' 'P' 'O' '?' '@' '█'
+  //   10..13: Sobel edge dirs '|' '_' '\' '/' (diagonals flip cleanly when mirrored!)
+  const ACEROLA_MIRROR = [" ", ".", ":", "c", "o", "P", "O", "?", "@", "█", "|", "_", "/", "\\"];
+  const ACEROLA_DIRECT = [" ", ".", ":", "c", "o", "P", "O", "?", "@", "█", "|", "_", "\\", "/"];
 
   let loadedReelPromise = null;
   let cachedReel = null;
+
+  // Spatial noise & organic edge fade ported directly from native/intro.hpp
+  function ease(t) {
+    const x = Math.max(0, Math.min(1, t));
+    return x * x * (3 - 2 * x);
+  }
+
+  function lattice(x, y) {
+    let n = (Math.imul(x | 0, 0x8da6b343) ^ Math.imul(y | 0, 0xd8163841)) >>> 0;
+    n ^= n >>> 16;
+    n = Math.imul(n, 0x7feb352d) >>> 0;
+    n ^= n >>> 15;
+    return (n >>> 8) / 16777215;
+  }
+
+  function noise(x, y) {
+    const ix = Math.floor(x);
+    const iy = Math.floor(y);
+    const tx = ease(x - ix);
+    const ty = ease(y - iy);
+    const a = lattice(ix, iy) * (1 - tx) + lattice(ix + 1, iy) * tx;
+    const b = lattice(ix, iy + 1) * (1 - tx) + lattice(ix + 1, iy + 1) * tx;
+    return a * (1 - ty) + b * ty;
+  }
+
+  function reelEdge(distance, along, seed, t) {
+    const width = 6.5;
+    const displacement = 3.2;
+    if (distance <= 0) return 0;
+    if (distance >= width + displacement) return 1;
+    const inset = displacement * noise(along * 0.085 + t, seed + 0.63 * t);
+    return ease((distance - inset) / width);
+  }
 
   async function loadReel() {
     if (loadedReelPromise) return loadedReelPromise;
@@ -35,27 +71,7 @@
         ends[f] = t;
       }
 
-      // Rank the 14 embedded 8x8 KAS1 bitmaps by lit pixel count so the ASCII
-      // density ramp matches the original shader's exact luminance ordering.
-      const counts = [];
-      for (let g = 0; g < 14; g++) {
-        let bits = 0;
-        for (let y = 0; y < 8; y++) {
-          let v = buf[10 + g * 8 + y];
-          while (v) {
-            bits += v & 1;
-            v >>= 1;
-          }
-        }
-        counts.push({ g, bits });
-      }
-      const ordered = [...counts].sort((a, b) => a.bits - b.bits);
-      const glyphToChar = new Array(14).fill(" ");
-      ordered.forEach((entry, rank) => {
-        glyphToChar[entry.g] = entry.bits === 0 ? " " : DENSITY_CHARS[Math.min(DENSITY_CHARS.length - 1, rank)];
-      });
-
-      cachedReel = { buf, header, cols, rows, count, frameSize, ends, totalMs: t, glyphToChar };
+      cachedReel = { buf, header, cols, rows, count, frameSize, ends, totalMs: t };
       return cachedReel;
     })();
     return loadedReelPromise;
@@ -74,56 +90,128 @@
   }
 
   /**
-   * Renders the animated kurisu.kasc frame into a FrameMono canvas rectangle
-   * using strict 1:1 character cells of identical PT Mono size.
+   * Renders the full Splash Screen AcerolaFX ASCII clip + ambient binary grain
+   * and Steins;Gate divergence numbers (0.XXXXXX) in strict 1:1 PT Mono cells,
+   * framing ABOVE and AROUND the bottom-centered Amadeus ASCII logo.
    */
-  function drawToGrid(ctx, fm, rect, nowMs, opts = {}) {
+  function drawSplash(ctx, fm, nowMs, opts = {}) {
     const reel = cachedReel;
-    if (!reel || !rect || rect.width < 4 || rect.height < 4) return;
     const cw = fm.cellWidth;
     const ch = fm.cellHeight;
+    const cols = fm.columns;
+    const rows = fm.rows;
+    const topRow = opts.topRow ?? 1;
+    const bottomRow = opts.bottomRow ?? rows - 1;
+    const availRows = Math.max(4, bottomRow - topRow);
     const mirror = opts.mirror !== false;
-    const alpha = opts.alpha ?? 1;
+    const table = mirror ? ACEROLA_MIRROR : ACEROLA_DIRECT;
 
-    // Preserve 1:1 visual aspect ratio on rectangular monospace cells (e.g. 8x14)
-    const boxPxW = rect.width * cw;
-    const boxPxH = rect.height * ch;
-    const sidePx = Math.min(boxPxW, boxPxH);
-    const drawCols = Math.max(1, Math.floor(sidePx / cw));
-    const drawRows = Math.max(1, Math.floor(sidePx / ch));
-    const offX = rect.x + Math.floor((rect.width - drawCols) / 2);
-    const offY = rect.y + Math.floor((rect.height - drawRows) / 2);
+    const seconds = nowMs * 0.001;
+    const edgeTime = nowMs * 0.00018;
 
-    const frameOff = frameOffset(reel, Math.floor(nowMs));
     ctx.save();
     ctx.font = `${fm.fontSize}px ${fm.fontFamily}`;
     ctx.textBaseline = "middle";
     ctx.textAlign = "left";
-    ctx.globalAlpha = alpha;
 
-    let lastColor = "";
-    for (let r = 0; r < drawRows; r++) {
-      const sy = Math.min(reel.rows - 1, Math.floor(((r + 0.5) / drawRows) * reel.rows));
-      const rowBase = frameOff + sy * reel.cols;
-      const py = (offY + r + 0.5) * ch;
-      for (let c = 0; c < drawCols; c++) {
-        let sx = Math.min(reel.cols - 1, Math.floor(((c + 0.5) / drawCols) * reel.cols));
-        if (mirror) sx = reel.cols - 1 - sx;
-        const byte = reel.buf[rowBase + sx];
-        const glyphIdx = byte & 15;
-        if (glyphIdx === 0 || glyphIdx >= 14) continue;
-        const chGlyph = reel.glyphToChar[glyphIdx];
-        if (!chGlyph || chGlyph === " ") continue;
-        const color = INK_HEX[byte >> 4] || INK_HEX[15];
-        if (color !== lastColor) {
-          ctx.fillStyle = color;
-          lastColor = color;
-        }
-        ctx.fillText(chGlyph, (offX + c) * cw, py, cw);
+    // 1. Subtle 0/1 binary cloud grain (ported from intro.hpp::grain) across full splash
+    const grainStepX = 2;
+    for (let y = topRow; y < bottomRow; y++) {
+      const py = (y + 0.5) * ch;
+      const edgeFadeY = ease((bottomRow - y) / 4);
+      for (let x = 0; x < cols; x += grainStepX) {
+        const cloud = noise(x * 0.055 + seconds * 0.032, y * 0.055 - seconds * 0.021);
+        if (cloud < 0.48) continue;
+        const speck = lattice(x * 7 + 13, y * 11 + Math.floor(seconds * 1.4));
+        const val = ease((0.45 * cloud + 0.55 * speck - 0.54) / 0.34);
+        const alpha = 0.28 * val * edgeFadeY;
+        if (alpha < 0.04) continue;
+        ctx.fillStyle = `rgba(168,92,154,${alpha.toFixed(3)})`;
+        ctx.fillText(speck > 0.5 ? "1" : "0", x * cw, py, cw);
       }
     }
+
+    // 2. Floating Steins;Gate divergence numbers (0.XXXXXX) in empty regions (intro.hpp::grainNumbers)
+    const slotW = 18;
+    const slotH = 5;
+    for (let row = topRow + 1; row < bottomRow - 2; row += slotH) {
+      for (let col = 2; col + 8 < cols - 2; col += slotW) {
+        const slot = Math.floor(row / slotH) * 251 + Math.floor(col / slotW);
+        const period = 2.4 + 1.8 * lattice(slot, 19);
+        const clock = seconds / period + lattice(slot, 29);
+        const cycle = Math.floor(clock);
+        const phase = clock - cycle;
+        const env = ease(phase / 0.14) * ease((0.7 - phase) / 0.18);
+        if (env <= 0.02) continue;
+
+        const gx = col + Math.floor(lattice(slot, cycle + 47) * Math.max(1, Math.min(slotW, cols - col - 2) - 8));
+        const gy = row + Math.floor(lattice(slot, cycle + 71) * Math.max(1, Math.min(slotH, bottomRow - row - 1) - 1));
+        const tick = Math.floor(seconds * (7 + 4 * lattice(slot, 107)));
+        const frac = String(1 + Math.floor(999998 * lattice(slot + 137, tick))).padStart(6, "0");
+        const label = "0." + frac;
+        const alpha = (0.14 + 0.18 * lattice(slot, cycle + 97)) * env;
+        ctx.fillStyle = `rgba(210,136,184,${alpha.toFixed(3)})`;
+        const py = (gy + 0.5) * ch;
+        for (let i = 0; i < 8; i++) {
+          ctx.fillText(label[i], (gx + i) * cw, py, cw);
+        }
+      }
+    }
+
+    // 3. Center-upper & surrounding AcerolaFX ASCII clip (kurisu.kasc) in strict 1:1 cells
+    if (reel) {
+      const boxPxW = cols * cw;
+      const boxPxH = availRows * ch;
+      // Large square reel spanning above & around the bottom-centered logo
+      const sidePx = Math.min(boxPxW * 0.94, Math.max(boxPxH * 1.02, boxPxW * 0.58));
+      const drawCols = Math.min(cols, Math.max(16, Math.floor(sidePx / cw)));
+      const drawRows = Math.min(availRows, Math.max(12, Math.floor(sidePx / ch)));
+      const offX = Math.floor((cols - drawCols) / 2);
+      // Anchor near topRow so Kurisu rises above and wraps around the bottom logo
+      const offY = topRow + Math.max(0, Math.floor((availRows - drawRows) * 0.18));
+
+      const frameOff = frameOffset(reel, Math.floor(nowMs));
+      for (let r = 0; r < drawRows; r++) {
+        const y = offY + r;
+        if (y < topRow || y >= bottomRow) continue;
+        const sy = Math.min(reel.rows - 1, Math.floor(((r + 0.5) / drawRows) * reel.rows));
+        const rowBase = frameOff + sy * reel.cols;
+        const py = (y + 0.5) * ch;
+
+        for (let c = 0; c < drawCols; c++) {
+          const x = offX + c;
+          if (x < 0 || x >= cols) continue;
+          let sx = Math.min(reel.cols - 1, Math.floor(((c + 0.5) / drawCols) * reel.cols));
+          if (mirror) sx = reel.cols - 1 - sx;
+          const byte = reel.buf[rowBase + sx];
+          const glyphIdx = byte & 15;
+          if (glyphIdx === 0 || glyphIdx >= 14) continue;
+          const chGlyph = table[glyphIdx];
+          if (!chGlyph || chGlyph === " ") continue;
+
+          // Organic moving edge fade from intro.hpp
+          const alpha =
+            reelEdge(c + 0.5, r + 0.5, 17, edgeTime) *
+            reelEdge(drawCols - (c + 0.5), r + 0.5, 109, edgeTime) *
+            reelEdge(r + 0.5, c + 0.5, 43, edgeTime) *
+            reelEdge(drawRows - (r + 0.5), c + 0.5, 79, edgeTime);
+          if (alpha < 0.05) continue;
+
+          const rgb = INK_RGB[byte >> 4] || INK_RGB[15];
+          ctx.fillStyle = alpha > 0.96
+            ? `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`
+            : `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${alpha.toFixed(3)})`;
+          ctx.fillText(chGlyph, x * cw, py, cw);
+        }
+      }
+    }
+
     ctx.restore();
   }
 
-  window.AmadeusKAS1 = { loadReel, drawToGrid, isLoaded: () => Boolean(cachedReel) };
+  window.AmadeusKAS1 = {
+    loadReel,
+    drawSplash,
+    isLoaded: () => Boolean(cachedReel),
+  };
 })();

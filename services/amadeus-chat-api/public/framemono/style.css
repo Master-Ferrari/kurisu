@@ -29,3 +29,4 @@ input.fm-node:focus,textarea.fm-node:focus{opacity:1;color:var(--fm-ink);backgro
 
 .fm-overlay-scrim{position:absolute;inset:0;z-index:10;background:rgba(12,8,22,0.72);pointer-events:auto}
 .fm-overlay-box{position:absolute;z-index:11;pointer-events:auto}
+.fm-drag{position:absolute;z-index:6;pointer-events:auto;--wails-draggable:drag;-webkit-app-region:drag;cursor:default}

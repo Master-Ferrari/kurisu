@@ -3,30 +3,57 @@ package main
 import (
 	"embed"
 	"log"
+	"os"
+	"runtime"
+	"strings"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
+	"github.com/wailsapp/wails/v2/pkg/options/mac"
+	"github.com/wailsapp/wails/v2/pkg/options/windows"
 )
 
 //go:embed all:frontend/dist
 var assets embed.FS
 
 func main() {
+	// Allow immediate WebAudio MIDI playback on Windows WebView2 without requiring a prior gesture
+	if runtime.GOOS == "windows" {
+		cur := os.Getenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")
+		if !strings.Contains(cur, "autoplay-policy") {
+			if cur != "" {
+				cur += " "
+			}
+			_ = os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", cur+"--autoplay-policy=no-user-gesture-required")
+		}
+	}
+
 	app := NewApp()
 	err := wails.Run(&options.App{
-		Title:     "Amadeus",
-		Width:     1280,
-		Height:    840,
-		MinWidth:  820,
-		MinHeight: 560,
+		Title:            "Amadeus",
+		Width:            1280,
+		Height:           840,
+		MinWidth:         820,
+		MinHeight:        560,
+		Frameless:        true,
+		CSSDragProperty:  "--wails-draggable",
+		CSSDragValue:     "drag",
+		BackgroundColour: &options.RGBA{R: 19, G: 14, B: 32, A: 255},
 		AssetServer: &assetserver.Options{
 			Assets:  assets,
 			Handler: app.ProxyHandler(),
 		},
-		BackgroundColour: &options.RGBA{R: 19, G: 14, B: 32, A: 255},
-		OnStartup:        app.startup,
-		OnShutdown:       app.shutdown,
+		Windows: &windows.Options{
+			WebviewIsTransparent: false,
+			WindowIsTranslucent:  false,
+			Theme:                windows.Dark,
+		},
+		Mac: &mac.Options{
+			Appearance: mac.NSAppearanceNameDarkAqua,
+		},
+		OnStartup:  app.startup,
+		OnShutdown: app.shutdown,
 		Bind: []interface{}{
 			app,
 		},

@@ -386,6 +386,10 @@ export class FrameMono {
       this.reconcileOverlay(item);
       return;
     }
+    if (item.type === 'drag') {
+      this.reconcileDrag(item);
+      return;
+    }
     if (item.type === 'art' || item.type === 'box' || item.type === 'vline' || item.type === 'line') {
       // Pure canvas-grid primitives don't need individual DOM nodes
       return;
@@ -510,6 +514,34 @@ export class FrameMono {
         el.setAttribute('aria-expanded', String(this.menuId === item.id));
       }
     }
+  }
+
+  reconcileDrag(item) {
+    let entry = this.nodes.get(item.id);
+    if (entry && !entry.isDrag) {
+      entry.view?.dispose();
+      entry.el.remove();
+      this.nodes.delete(item.id);
+      entry = null;
+    }
+    if (!entry) {
+      const el = document.createElement('div');
+      el.className = 'fm-drag';
+      el.dataset.fmId = item.id;
+      entry = { el, item, isDrag: true };
+      this.nodes.set(item.id, entry);
+      this.layer.append(el);
+      el.addEventListener('dblclick', () => {
+        entry.item.onDoubleClick?.();
+      });
+    }
+    entry.item = item;
+    Object.assign(entry.el.style, {
+      left: item.x * this.cellWidth + 'px',
+      top: item.y * this.cellHeight + 'px',
+      width: (item.width ?? 1) * this.cellWidth + 'px',
+      height: (item.height ?? 1) * this.cellHeight + 'px',
+    });
   }
 
   reconcileOverlay(item) {
@@ -914,7 +946,7 @@ export class FrameMono {
     this.inputUnderlines = [];
 
     for (const item of this.items) {
-      if (item.type === 'overlay') continue;
+      if (item.type === 'overlay' || item.type === 'drag') continue;
       if (item.type === 'scroll') {
         const entry = this.nodes.get(item.id);
         if (entry?.rail) {
@@ -973,10 +1005,33 @@ export class FrameMono {
           const rowSpec = typeof lines[i] === 'string' ? { text: lines[i] } : lines[i];
           if (!rowSpec?.text) continue;
           const txt = fitText(rowSpec.text, maxW, false);
-          this.grid.write(item.x, item.y + i, txt, {
-            color: rowSpec.color ?? item.color ?? p.foreground,
-            alpha: rowSpec.alpha ?? item.alpha ?? 1,
-          });
+          const chars = glyphs(txt);
+          let col = item.x;
+          for (const g of chars) {
+            const w = widthOf(g);
+            if (!w) continue;
+            if (g !== ' ') {
+              const style = {
+                color: rowSpec.color ?? item.color ?? p.foreground,
+                alpha: rowSpec.alpha ?? item.alpha ?? 1,
+                ...(item.inkBg ? { bg: item.inkBg } : {}),
+              };
+              this.grid.write(col, item.y + i, g, style);
+              if (item.inkHalo) {
+                for (let dy = -1; dy <= 1; dy++) {
+                  for (let dx = -1; dx <= 1; dx++) {
+                    if (!dx && !dy) continue;
+                    const ny = item.y + i + dy;
+                    const nx = col + dx;
+                    if (ny >= 0 && ny < this.rows && nx >= 0 && nx < this.columns && !this.grid.cells[ny][nx]) {
+                      this.grid.cells[ny][nx] = { glyph: ' ', width: 1, bg: item.inkHalo };
+                    }
+                  }
+                }
+              }
+            }
+            col += w;
+          }
         }
         continue;
       }

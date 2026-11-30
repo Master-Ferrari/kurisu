@@ -456,20 +456,52 @@
   }
 
   async function start() {
-    if (playing) return true;
+    if (playing) {
+      if (audioCtx && audioCtx.state === "suspended") {
+        await audioCtx.resume().catch(() => {});
+      }
+      return true;
+    }
     if (!parsedTrack) {
       const res = await fetch("/app/assets/hacking-to-the-gate.mid");
       if (!res.ok) throw new Error("MIDI asset unavailable");
       parsedTrack = parseMidi(await res.arrayBuffer());
     }
     ensureAudio();
-    if (audioCtx.state === "suspended") await audioCtx.resume();
+    if (audioCtx.state === "suspended") {
+      await audioCtx.resume().catch(() => {});
+    }
     playing = true;
     startTime = audioCtx.currentTime + 0.04;
     nextIdx = 0;
-    scheduleChunk();
-    schedulerTimer = setInterval(scheduleChunk, 50);
-    return true;
+    if (audioCtx.state === "running") {
+      scheduleChunk();
+    }
+    clearInterval(schedulerTimer);
+    schedulerTimer = setInterval(() => {
+      if (playing && audioCtx && audioCtx.state === "running") {
+        scheduleChunk();
+      }
+    }, 50);
+    return audioCtx.state === "running";
+  }
+
+  async function unlockIfWanted() {
+    if (!playing || !audioCtx) return false;
+    if (audioCtx.state === "suspended") {
+      try {
+        await audioCtx.resume();
+      } catch {
+        return false;
+      }
+    }
+    if (audioCtx.state === "running") {
+      startTime = audioCtx.currentTime + 0.04;
+      nextIdx = 0;
+      scheduleChunk();
+      return true;
+    }
+    return false;
   }
 
   function stop() {
@@ -496,7 +528,15 @@
     return true;
   }
 
-  const api = { toggle, start, stop, isPlaying: () => playing, parseMidi };
+  const api = {
+    toggle,
+    start,
+    stop,
+    unlockIfWanted,
+    isPlaying: () => playing,
+    isAudioRunning: () => Boolean(playing && audioCtx && audioCtx.state === "running"),
+    parseMidi,
+  };
   if (typeof window !== "undefined") window.AmadeusMIDI = api;
   if (typeof globalThis !== "undefined") globalThis.__AmadeusMIDI = api;
 })();
