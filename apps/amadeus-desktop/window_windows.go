@@ -56,15 +56,44 @@ type winWindowCtrl struct {
 	startCursor winPoint
 	startRect   winRect
 	minWidth    int32
+	minHeight   int32
 }
 
-func (w *winWindowCtrl) setMinWidth(width int) {
+func (w *winWindowCtrl) setMinSize(width, height int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if width < 380 {
 		width = 380
 	}
+	if height < 360 {
+		height = 360
+	}
 	w.minWidth = int32(width)
+	w.minHeight = int32(height)
+	hwnd := w.findHWND()
+	if hwnd != 0 && !w.syncMaximizedLocked(hwnd) {
+		scale := w.dpiScale(hwnd)
+		reqW := int32(float64(width) * scale)
+		reqH := int32(float64(height) * scale)
+		var cur winRect
+		procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&cur)))
+		curW := cur.Right - cur.Left
+		curH := cur.Bottom - cur.Top
+		if curW < reqW || curH < reqH {
+			if curW < reqW {
+				curW = reqW
+			}
+			if curH < reqH {
+				curH = reqH
+			}
+			procSetWindowPos.Call(
+				hwnd, 0,
+				uintptr(cur.Left), uintptr(cur.Top),
+				uintptr(curW), uintptr(curH),
+				swpNoZOrder|swpNoActivate,
+			)
+		}
+	}
 }
 
 func (w *winWindowCtrl) cleanup() {
@@ -289,8 +318,12 @@ func (w *winWindowCtrl) updateResize() {
 	if baseMinW <= 0 {
 		baseMinW = 620
 	}
+	baseMinH := w.minHeight
+	if baseMinH <= 0 {
+		baseMinH = 460
+	}
 	minW := int32(float64(baseMinW) * scale)
-	minH := int32(460 * scale)
+	minH := int32(float64(baseMinH) * scale)
 
 	r := w.startRect
 	if strings.Contains(w.resizeEdge, "w") {

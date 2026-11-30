@@ -143,6 +143,7 @@ function getNative() {
     endResize: () => goApp.WindowEndResize?.(),
     close: () => goApp.WindowClose?.(),
     setMinWindowWidth: (w) => goApp.SetMinWindowWidth?.(w),
+    setMinWindowSize: (w, h) => (goApp.SetMinWindowSize ? goApp.SetMinWindowSize(w, h) : goApp.SetMinWindowWidth?.(w)),
     isWindowFocused: () => (goApp.IsWindowFocused ? goApp.IsWindowFocused() : Promise.resolve(true)),
     notifyIfInactive: (title, body, force = false) => goApp.NotifyIfInactive?.(title, body, Boolean(force)),
     openInExplorer: (target) => goApp.OpenInExplorer?.(target),
@@ -200,12 +201,25 @@ function downloadMediaFile(file) {
   showNotice(`Скачивание: ${file.name || 'файл'}`);
 }
 
+const SPLASH_MIN_COLS = 94;
+const SPLASH_MIN_ROWS = 42;
+
+function syncMinWindowSize() {
+  const native = getNative();
+  if (!native) return;
+  if (state.screen === 'splash') {
+    native.setMinWindowSize(SPLASH_MIN_COLS * CELL_W, SPLASH_MIN_ROWS * CELL_H);
+  } else {
+    native.setMinWindowSize(state.sidebarCollapsed ? 420 : 620, 460);
+  }
+}
+
 function setSidebarCollapsed(collapsed) {
   const next = Boolean(collapsed);
   if (state.sidebarCollapsed === next) return;
   state.sidebarCollapsed = next;
   savePref(SIDEBAR_COLLAPSED_KEY, next ? '1' : '0');
-  getNative()?.setMinWindowWidth(next ? 420 : 620);
+  syncMinWindowSize();
   draw();
 }
 
@@ -282,8 +296,10 @@ function parseMessageBlocks(raw) {
 }
 
 function computeGridSize() {
-  const cols = Math.max(48, Math.floor(window.innerWidth / CELL_W));
-  const rows = Math.max(24, Math.floor(window.innerHeight / CELL_H));
+  const minCols = state.screen === 'splash' ? SPLASH_MIN_COLS : 48;
+  const minRows = state.screen === 'splash' ? SPLASH_MIN_ROWS : 24;
+  const cols = Math.max(minCols, Math.floor(window.innerWidth / CELL_W));
+  const rows = Math.max(minRows, Math.floor(window.innerHeight / CELL_H));
   return { cols, rows };
 }
 
@@ -1850,7 +1866,25 @@ function buildMainItems() {
 
   if (sxRight - textWidth(splashTxt) > 28) {
     sxRight -= textWidth(splashTxt);
-    items.push({ id: 'st-splash', type: 'button', x: sxRight, y: statusY, text: splashTxt, color: PALETTE.muted, onActivate: () => { state.screen = 'splash'; draw(); } });
+    items.push({
+      id: 'st-splash',
+      type: 'button',
+      x: sxRight,
+      y: statusY,
+      text: splashTxt,
+      color: PALETTE.muted,
+      onActivate: () => {
+        state.screen = 'splash';
+        syncMinWindowSize();
+        const next = computeGridSize();
+        if (next.cols !== state.cols || next.rows !== state.rows) {
+          state.cols = next.cols;
+          state.rows = next.rows;
+          frame.resizeGrid(state.cols, state.rows);
+        }
+        draw();
+      },
+    });
     sxRight -= 1;
   }
 
@@ -1952,6 +1986,13 @@ function draw() {
 function enterWorkspace() {
   if (state.screen === 'main') return;
   state.screen = 'main';
+  syncMinWindowSize();
+  const next = computeGridSize();
+  if (next.cols !== state.cols || next.rows !== state.rows) {
+    state.cols = next.cols;
+    state.rows = next.rows;
+    frame.resizeGrid(state.cols, state.rows);
+  }
   draw();
   if (state.activeKey) {
     frame.scrollToBottom('scroll-messages');
@@ -2548,7 +2589,7 @@ async function init() {
       state.platform = 'windows';
     }
     updateResizeHandlesVisibility();
-    native.setMinWindowWidth(state.sidebarCollapsed ? 420 : 620);
+    syncMinWindowSize();
     native.getFolderStatus().then(updatePcStatus).catch(() => {});
     window.runtime?.EventsOn('amadeus:folder', (st) => updatePcStatus(st));
     window.runtime?.EventsOn('amadeus:approval', (req) => {

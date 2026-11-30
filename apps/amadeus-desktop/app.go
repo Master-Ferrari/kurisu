@@ -281,14 +281,33 @@ func (a *App) WindowClose() {
 	}
 }
 
-func (a *App) SetMinWindowWidth(width int) {
+func (a *App) SetMinWindowSize(width, height int) {
 	if width < 380 {
 		width = 380
 	}
-	a.winCtrl.setMinWidth(width)
-	if a.ctx != nil {
-		runtime.WindowSetMinSize(a.ctx, width, 460)
+	if height < 360 {
+		height = 360
 	}
+	a.winCtrl.setMinSize(width, height)
+	if a.ctx != nil {
+		runtime.WindowSetMinSize(a.ctx, width, height)
+		if !a.winCtrl.isMaximized(a.ctx) {
+			curW, curH := runtime.WindowGetSize(a.ctx)
+			if curW < width || curH < height {
+				if curW < width {
+					curW = width
+				}
+				if curH < height {
+					curH = height
+				}
+				runtime.WindowSetSize(a.ctx, curW, curH)
+			}
+		}
+	}
+}
+
+func (a *App) SetMinWindowWidth(width int) {
+	a.SetMinWindowSize(width, 460)
 }
 
 func (a *App) IsWindowFocused() bool {
