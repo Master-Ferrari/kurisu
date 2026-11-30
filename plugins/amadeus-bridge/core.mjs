@@ -1,9 +1,11 @@
 import { spawn } from "node:child_process";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 
 export const DEFAULT_MOUNTS_ROOT = "/run/amadeus-workspaces";
+export const DEFAULT_CHAT_STATE_PATH = "/home/nv1c56f5f39540/.local/share/amadeus-chat-api/state.json";
 export const UUID_RE = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 export const OWNER_ID_RE = /^[1-9]\d{0,18}$/;
 
@@ -29,17 +31,29 @@ const MAX_SEARCH_FILE_BYTES = 512 * 1024;
 const MAX_EXEC_CMD_BYTES = 4096;
 const MAX_EXEC_OUT_CHARS = 32 * 1024;
 
+export function readSessionStateMeta(sessionKey, statePath = DEFAULT_CHAT_STATE_PATH) {
+  if (typeof sessionKey !== "string" || !sessionKey || !statePath) return null;
+  try {
+    const parsed = JSON.parse(fsSync.readFileSync(statePath, "utf8"));
+    return parsed?.sessions?.[sessionKey] || null;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Extract the authenticated Telegram user ID strictly from OpenClaw's trusted sessionKey.
- * Supports:
- *   agent:<agentId>:telegram:direct:<userId>
- *   agent:<agentId>:telegram:direct:<userId>:thread:<userId>:<topicId>
- *   agent:<agentId>:amadeus:direct:<userId>[:...]
+ * Extract the authenticated Telegram user ID strictly from OpenClaw's trusted sessionKey
+ * (or from Amadeus Chat API's trusted state.json for natively forked sessions).
  */
-export function resolveOwnerFromSessionKey(sessionKey) {
+export function resolveOwnerFromSessionKey(sessionKey, statePath = DEFAULT_CHAT_STATE_PATH) {
   if (typeof sessionKey !== "string" || !sessionKey) return null;
   const m = sessionKey.match(/^agent:[^:]+:(?:telegram|amadeus):direct:([1-9]\d{0,18})(?::|$)/);
-  return m ? m[1] : null;
+  if (m) return m[1];
+  const meta = readSessionStateMeta(sessionKey, statePath);
+  if (meta && typeof meta.owner === "string" && OWNER_ID_RE.test(meta.owner)) {
+    return meta.owner;
+  }
+  return null;
 }
 
 /**
@@ -194,7 +208,7 @@ export async function safeResolvePath(rootReal, relPath = ".", { allowMissing = 
 }
 
 export async function resolveActiveWorkspace(sessionKey, deps = {}) {
-  const owner = resolveOwnerFromSessionKey(sessionKey);
+  const owner = resolveOwnerFromSessionKey(sessionKey, deps.statePath);
   if (!owner || !OWNER_ID_RE.test(owner)) {
     return {
       ok: false,
@@ -256,10 +270,12 @@ export async function resolveActiveWorkspace(sessionKey, deps = {}) {
 }
 
 export async function amadeusStatus(sessionKey, deps = {}) {
-  const owner = resolveOwnerFromSessionKey(sessionKey);
+  const owner = resolveOwnerFromSessionKey(sessionKey, deps.statePath);
   if (!owner) {
     return { connected: false, error: "Not in a direct user conversation." };
   }
+  const chatMeta = readSessionStateMeta(sessionKey, deps.statePath);
+  const chatWorkspace = chatMeta?.workspace || null;
   const pilotCall = deps.pilotCall ?? defaultPilotCall;
   const ws = await resolveActiveWorkspace(sessionKey, deps);
   let bindings = [];
@@ -276,6 +292,7 @@ export async function amadeusStatus(sessionKey, deps = {}) {
     return {
       connected: false,
       pairedDevices: bindings,
+      ...(chatWorkspace ? { chatWorkspace } : {}),
       hint: "User's PC is not currently connected. Report this status clearly in plain text. Only call amadeus_send_installer if the user explicitly asks to download or install Amadeus.",
     };
   }
@@ -284,6 +301,7 @@ export async function amadeusStatus(sessionKey, deps = {}) {
     folderName: ws.folderName,
     deviceShortId: ws.deviceId.slice(0, 8),
     pairedDevices: bindings,
+    ...(chatWorkspace ? { chatWorkspace } : {}),
     shellNote: "Use amadeus_exec for commands (PowerShell on Windows, zsh on macOS; ask user OS if unsure).",
   };
 }

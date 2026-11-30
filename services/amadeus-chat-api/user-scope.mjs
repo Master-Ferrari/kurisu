@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 
 export const OWNER_RE = /^[1-9]\d{0,18}$/;
+export const WS_CONTEXT_PREFIX_RE = /^\[Amadeus workspace:[^\]]+\]\n\n/;
 
 export function isValidOwner(owner) {
   return typeof owner === "string" && OWNER_RE.test(owner);
@@ -9,14 +10,31 @@ export function isValidOwner(owner) {
 /**
  * Strictly checks whether a sessionKey belongs to the given Telegram owner ID.
  * Allowed patterns:
- *   agent:<agentId>:telegram:direct:<owner>
- *   agent:<agentId>:telegram:direct:<owner>:thread:<owner>:<topicId>
- *   agent:<agentId>:amadeus:direct:<owner>:<projectSlug>
+ *   agent:<agentId>:telegram:direct:<owner>[:...]
+ *   agent:<agentId>:amadeus:direct:<owner>[:...]
+ *   OR explicitly owned in stateStore (used for native OpenClaw sessions.fork keys).
  */
-export function isSessionOwnedBy(sessionKey, owner) {
+export function isSessionOwnedBy(sessionKey, owner, stateStore = null) {
   if (!isValidOwner(owner) || typeof sessionKey !== "string") return false;
   const re = new RegExp(`^agent:(?:main|admin):(?:telegram|amadeus):direct:${owner}(?::|$)`);
-  return re.test(sessionKey);
+  if (re.test(sessionKey)) return true;
+  if (stateStore) {
+    const meta = stateStore.getSession(sessionKey);
+    if (meta && meta.owner === owner) return true;
+  }
+  return false;
+}
+
+export function resolveTelegramTargetFromKey(sessionKey) {
+  if (typeof sessionKey !== "string") return null;
+  const m = sessionKey.match(
+    /^agent:(?:main|admin):telegram:direct:([1-9]\d{0,18})(?::thread:[1-9]\d{0,18}:(\d+))?$/
+  );
+  if (!m) return null;
+  return {
+    chatId: m[1],
+    threadId: m[2] ? Number(m[2]) : undefined,
+  };
 }
 
 export function resolveAgentForOwner(owner, openclawConfig) {
@@ -44,22 +62,27 @@ export function mintProjectSessionKey(agentId, owner, slug) {
   return `agent:${agentId}:amadeus:direct:${owner}:${clean}`;
 }
 
-export function classifySession(s) {
+export function classifySession(s, stateStore = null) {
   const key = s.key || s.sessionKey || "";
-  const isAmadeus = key.includes(":amadeus:direct:");
+  const meta = stateStore?.getSession(key) || null;
+  const isTelegram = key.includes(":telegram:direct:");
   const threadMatch = key.match(/:thread:\d+:(\d+)$/);
   const projMatch = key.match(/:amadeus:direct:\d+:([^:]+)$/);
-  const defaultTitle = isAmadeus
-    ? `Проект ${projMatch ? projMatch[1] : ""}`.trim()
+  const defaultTitle = !isTelegram
+    ? meta?.forkedFrom
+      ? `Форк ${key.slice(-6)}`
+      : `Проект ${projMatch ? projMatch[1] : ""}`.trim()
     : threadMatch
       ? `Telegram #${threadMatch[1]}`
       : "Telegram (основной)";
   return {
     key,
     agentId: s.agentId || (key.startsWith("agent:admin:") ? "admin" : "main"),
-    source: isAmadeus ? "amadeus" : "telegram",
-    title: s.label || s.title || s.displayName || defaultTitle,
-    updatedAt: s.updatedAt || s.createdAt || 0,
+    source: isTelegram ? "telegram" : "amadeus",
+    title: meta?.title || s.label || s.title || s.displayName || defaultTitle,
+    forkedFrom: meta?.forkedFrom || null,
+    workspace: meta?.workspace || { mode: "none" },
+    updatedAt: Math.max(s.updatedAt || s.createdAt || 0, meta?.updatedAt || 0),
     createdAt: s.createdAt || 0,
   };
 }
@@ -90,7 +113,7 @@ function extractToolNames(content) {
 
 /**
  * Clean OpenClaw transcript history into user-friendly chat messages
- * (hides raw internal toolResult dumps, keeps user/assistant text & compact tool badges).
+ * (hides raw internal toolResult dumps, strips workspace context prefix, preserves entryId for forking).
  */
 export function formatHistoryMessages(rawMessages) {
   if (!Array.isArray(rawMessages)) return [];
@@ -99,12 +122,14 @@ export function formatHistoryMessages(rawMessages) {
 
   for (const m of rawMessages) {
     if (!m || typeof m !== "object") continue;
+    const entryId = m?.__openclaw?.id || m?.id || null;
     if (m.role === "user") {
-      const text = extractTextBlocks(m.content);
+      const text = extractTextBlocks(m.content).replace(WS_CONTEXT_PREFIX_RE, "");
       if (text) {
         out.push({
           role: "user",
           text,
+          entryId,
           timestamp: m.timestamp || 0,
         });
       }
@@ -119,6 +144,7 @@ export function formatHistoryMessages(rawMessages) {
         out.push({
           role: "assistant",
           text,
+          entryId,
           tools: [...new Set(pendingTools)],
           timestamp: m.timestamp || 0,
         });
@@ -126,7 +152,6 @@ export function formatHistoryMessages(rawMessages) {
       }
       continue;
     }
-    // Skip raw toolResult / system internal entries
   }
   return out;
 }

@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { GatewayClient } from "./gateway-client.mjs";
+import { StateStore } from "./state-store.mjs";
 import {
   classifySession,
   formatHistoryMessages,
@@ -14,7 +15,9 @@ import {
   isValidOwner,
   mintProjectSessionKey,
   resolveAgentForOwner,
+  resolveTelegramTargetFromKey,
 } from "./user-scope.mjs";
+import { createVmDirectory, listVmDirectories, resolveVmPath } from "./vm-browser.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -24,10 +27,43 @@ const HOST = process.env.AMADEUS_CHAT_HOST || "127.0.0.1";
 const OPENCLAW_CONFIG_PATH =
   process.env.OPENCLAW_CONFIG_PATH || "/home/nv1c56f5f39540/.openclaw/openclaw.json";
 const INTERNAL_KEY_PATH =
-  process.env.AMADEUS_CHAT_KEY_PATH || "/etc/kurisu-connect/chat-api.key";
+  process.env.AMADEUS_CHAT_KEY_PATH || "/home/nv1c56f5f39540/.config/amadeus-chat-api.key";
+const STATE_PATH =
+  process.env.AMADEUS_CHAT_STATE_PATH || "/home/nv1c56f5f39540/.local/share/amadeus-chat-api/state.json";
 
 function digest(str) {
   return crypto.createHash("sha256").update(str).digest();
+}
+
+function escapeTgHtml(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function extractEventText(message) {
+  if (!message) return "";
+  if (typeof message === "string") return message;
+  if (typeof message.text === "string") return message.text;
+  if (Array.isArray(message.content)) {
+    return message.content
+      .filter((b) => b && b.type === "text" && typeof b.text === "string")
+      .map((b) => b.text)
+      .join("\n")
+      .trim();
+  }
+  return "";
+}
+
+async function telegramSend(botToken, payload, fetchImpl = globalThis.fetch) {
+  if (!botToken) return null;
+  const res = await fetchImpl(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    redirect: "error",
+    signal: AbortSignal.timeout(15000),
+  });
+  const data = await res.json().catch(() => ({}));
+  return res.ok && data.ok ? data.result : null;
 }
 
 function pilotCall(payload) {
@@ -78,10 +114,21 @@ function sendJson(res, status, data) {
   res.end(JSON.stringify(data));
 }
 
-export function createChatApiServer({ gateway, openclawConfig, internalKey, pilot = pilotCall }) {
+export function createChatApiServer({
+  gateway,
+  openclawConfig,
+  internalKey,
+  pilot = pilotCall,
+  stateStore = new StateStore(null),
+  vmOpts = {},
+  fetchImpl = globalThis.fetch,
+}) {
   const expectedKeyDigest = digest(internalKey);
+  const botToken = openclawConfig?.channels?.telegram?.accounts?.default?.botToken || "";
   /** @type {Map<string, Set<http.ServerResponse>>} */
   const sseClients = new Map();
+  /** @type {Map<string, {chatId: string, threadId?: number, replyToMessageId?: number}>} */
+  const pendingMirrors = new Map();
 
   function broadcastToOwner(owner, eventName, payload) {
     const set = sseClients.get(owner);
@@ -96,15 +143,50 @@ export function createChatApiServer({ gateway, openclawConfig, internalKey, pilo
     }
   }
 
+  function resolveOwnerForEventKey(sk) {
+    const m = sk.match(/^agent:(?:main|admin):(?:telegram|amadeus):direct:([1-9]\d{0,18})(?::|$)/);
+    if (m) return m[1];
+    return stateStore.getSession(sk)?.owner || null;
+  }
+
+  async function mirrorFinalReply(runId, message) {
+    const mirror = pendingMirrors.get(runId);
+    if (!mirror) return;
+    pendingMirrors.delete(runId);
+    const text = extractEventText(message);
+    if (!text || !botToken) return;
+    // Chunk into <= 4000 chars for Telegram Bot API
+    const chunks = [];
+    for (let i = 0; i < text.length; i += 4000) {
+      chunks.push(text.slice(i, i + 4000));
+    }
+    let replyTo = mirror.replyToMessageId;
+    for (const chunk of chunks) {
+      const payload = {
+        chat_id: mirror.chatId,
+        text: chunk,
+        ...(mirror.threadId ? { message_thread_id: mirror.threadId } : {}),
+        ...(replyTo ? { reply_parameters: { message_id: replyTo } } : {}),
+      };
+      const sent = await telegramSend(botToken, payload, fetchImpl).catch(() => null);
+      if (sent?.message_id) replyTo = undefined;
+    }
+  }
+
   function handleGatewayEvent(evt) {
     const p = evt?.payload;
     if (!p || typeof p !== "object") return;
     const sk = p.sessionKey;
     if (typeof sk !== "string") return;
-    const m = sk.match(/^agent:(?:main|admin):(?:telegram|amadeus):direct:([1-9]\d{0,18})(?::|$)/);
-    if (!m) return;
-    const owner = m[1];
+    const owner = resolveOwnerForEventKey(sk);
+    if (!owner) return;
+
     if (evt.event === "chat") {
+      if (p.state === "final" && p.runId && pendingMirrors.has(p.runId)) {
+        mirrorFinalReply(p.runId, p.message).catch(() => {});
+      } else if ((p.state === "error" || p.state === "aborted") && p.runId) {
+        pendingMirrors.delete(p.runId);
+      }
       broadcastToOwner(owner, "chat", {
         sessionKey: sk,
         runId: p.runId,
@@ -134,10 +216,14 @@ export function createChatApiServer({ gateway, openclawConfig, internalKey, pilo
   }
 
   const staticFiles = {
-    "/app": { file: "index.html", type: "text/html; charset=utf-8" },
-    "/app/": { file: "index.html", type: "text/html; charset=utf-8" },
-    "/app/styles.css": { file: "styles.css", type: "text/css; charset=utf-8" },
-    "/app/app.js": { file: "app.js", type: "application/javascript; charset=utf-8" },
+    "/app": { file: "index.html", type: "text/html; charset=utf-8", cache: "no-cache" },
+    "/app/": { file: "index.html", type: "text/html; charset=utf-8", cache: "no-cache" },
+    "/app/styles.css": { file: "styles.css", type: "text/css; charset=utf-8", cache: "no-cache" },
+    "/app/app.js": { file: "app.js", type: "application/javascript; charset=utf-8", cache: "no-cache" },
+    "/app/kas1.js": { file: "kas1.js", type: "application/javascript; charset=utf-8", cache: "no-cache" },
+    "/app/midi.js": { file: "midi.js", type: "application/javascript; charset=utf-8", cache: "no-cache" },
+    "/app/assets/kurisu.kasc": { file: "assets/kurisu.kasc", type: "application/octet-stream", cache: "public, max-age=86400" },
+    "/app/assets/hacking-to-the-gate.mid": { file: "assets/hacking-to-the-gate.mid", type: "audio/midi", cache: "public, max-age=86400" },
   };
 
   const server = http.createServer(async (req, res) => {
@@ -151,13 +237,18 @@ export function createChatApiServer({ gateway, openclawConfig, internalKey, pilo
 
       if (req.method === "GET" && staticFiles[pathname]) {
         const asset = staticFiles[pathname];
-        const content = await fsp.readFile(path.join(PUBLIC_DIR, asset.file));
-        res.writeHead(200, {
-          "Content-Type": asset.type,
-          "Cache-Control": "no-cache",
-          "X-Content-Type-Options": "nosniff",
-        });
-        res.end(content);
+        const full = path.join(PUBLIC_DIR, asset.file);
+        try {
+          const content = await fsp.readFile(full);
+          res.writeHead(200, {
+            "Content-Type": asset.type,
+            "Cache-Control": asset.cache,
+            "X-Content-Type-Options": "nosniff",
+          });
+          res.end(content);
+        } catch {
+          sendJson(res, 404, { error: "Asset not found" });
+        }
         return;
       }
 
@@ -186,9 +277,7 @@ export function createChatApiServer({ gateway, openclawConfig, internalKey, pilo
           if (Array.isArray(b?.bindings)) {
             pairedDevices = b.bindings.map((x) => ({ label: x.label || "PC" }));
           }
-        } catch {
-          // non-fatal
-        }
+        } catch {}
         return sendJson(res, 200, {
           owner,
           agentId,
@@ -201,45 +290,136 @@ export function createChatApiServer({ gateway, openclawConfig, internalKey, pilo
 
       // GET /app/api/sessions
       if (req.method === "GET" && pathname === "/app/api/sessions") {
-        const result = await gateway.request("sessions.list", { limit: 200 });
+        const result = await gateway.request("sessions.list", { limit: 250 });
         const all = Array.isArray(result?.sessions) ? result.sessions : [];
-        const owned = all
-          .filter((s) => isSessionOwnedBy(s.key || s.sessionKey, owner))
-          .map(classifySession)
-          .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+        const ownedMap = new Map();
+        for (const s of all) {
+          const k = s.key || s.sessionKey;
+          if (isSessionOwnedBy(k, owner, stateStore)) {
+            ownedMap.set(k, classifySession(s, stateStore));
+          }
+        }
+        // Include freshly created/forked sessions tracked in stateStore even before first turn
+        for (const k of stateStore.listOwnedKeys(owner)) {
+          if (!ownedMap.has(k)) {
+            ownedMap.set(k, classifySession({ key: k, agentId }, stateStore));
+          }
+        }
+        const owned = [...ownedMap.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
         return sendJson(res, 200, { sessions: owned });
       }
 
       // POST /app/api/sessions (create new Amadeus project session)
       if (req.method === "POST" && pathname === "/app/api/sessions") {
         const body = await readJsonBody(req);
-        const title = typeof body.title === "string" ? body.title.trim().slice(0, 80) : "";
+        const title = typeof body.title === "string" ? body.title.trim().slice(0, 80) : "Новый проект";
         const key = mintProjectSessionKey(agentId, owner);
-        if (title) {
-          await gateway.request("sessions.patch", { key, label: title }).catch(() => {});
-        }
-        return sendJson(res, 200, {
-          session: {
-            key,
-            agentId,
-            source: "amadeus",
-            title: title || "Новый проект",
-            updatedAt: Date.now(),
-            createdAt: Date.now(),
-          },
+        stateStore.upsertSession(key, {
+          owner,
+          title: title || "Новый проект",
+          workspace: { mode: "none" },
         });
+        await gateway.request("sessions.patch", { key, label: title }).catch(() => {});
+        return sendJson(res, 200, {
+          session: classifySession({ key, agentId, updatedAt: Date.now(), createdAt: Date.now() }, stateStore),
+        });
+      }
+
+      // POST /app/api/sessions/fork (native OpenClaw sessions.fork from a specific entryId)
+      if (req.method === "POST" && pathname === "/app/api/sessions/fork") {
+        const body = await readJsonBody(req);
+        const sourceKey = String(body.sessionKey || "");
+        const entryId = String(body.entryId || "").trim();
+        if (!isSessionOwnedBy(sourceKey, owner, stateStore)) {
+          return sendJson(res, 403, { error: "Source session does not belong to this user" });
+        }
+        if (!entryId) {
+          return sendJson(res, 400, { error: "entryId is required to fork" });
+        }
+        const srcMeta = stateStore.getSession(sourceKey);
+        const forkRes = await gateway.request("sessions.fork", {
+          sessionKey: sourceKey,
+          entryId,
+        });
+        const newKey = forkRes?.sessionKey;
+        if (!newKey) {
+          return sendJson(res, 502, { error: "Gateway fork did not return a sessionKey" });
+        }
+        const title =
+          typeof body.title === "string" && body.title.trim()
+            ? body.title.trim().slice(0, 80)
+            : `Форк: ${srcMeta?.title || "диалог"}`;
+        stateStore.upsertSession(newKey, {
+          owner,
+          title,
+          forkedFrom: sourceKey,
+          workspace: srcMeta?.workspace || { mode: "none" },
+        });
+        await gateway.request("sessions.patch", { key: newKey, label: title }).catch(() => {});
+        return sendJson(res, 200, {
+          session: classifySession({ key: newKey, agentId, updatedAt: Date.now(), createdAt: Date.now() }, stateStore),
+          editorText: forkRes?.editorText || "",
+        });
+      }
+
+      // POST /app/api/sessions/workspace (bind none / pc / vm folder to a specific chat)
+      if (req.method === "POST" && pathname === "/app/api/sessions/workspace") {
+        const body = await readJsonBody(req);
+        const key = String(body.sessionKey || "");
+        if (!isSessionOwnedBy(key, owner, stateStore)) {
+          return sendJson(res, 403, { error: "Session does not belong to this user" });
+        }
+        const mode = body.mode;
+        let workspace = { mode: "none" };
+        if (mode === "pc") {
+          const localPath = typeof body.localPath === "string" ? body.localPath.trim() : "";
+          const name = typeof body.name === "string" ? body.name.trim() : path.basename(localPath || "project");
+          if (!localPath) return sendJson(res, 400, { error: "localPath is required for mode=pc" });
+          workspace = { mode: "pc", localPath, name };
+        } else if (mode === "vm") {
+          const rootId = typeof body.rootId === "string" ? body.rootId : "";
+          const relPath = typeof body.relPath === "string" ? body.relPath : ".";
+          const resolved = await resolveVmPath(owner, rootId, relPath, vmOpts);
+          workspace = {
+            mode: "vm",
+            rootId: resolved.root.id,
+            relPath: resolved.relPath,
+            absPath: resolved.absPath,
+            name: resolved.relPath === "." ? resolved.root.label : path.basename(resolved.absPath),
+          };
+        } else if (mode !== "none") {
+          return sendJson(res, 400, { error: "Invalid workspace mode" });
+        }
+        const saved = stateStore.upsertSession(key, { owner, workspace });
+        return sendJson(res, 200, { ok: true, workspace: saved.workspace });
+      }
+
+      // GET /app/api/vm/dirs?root=...&path=...
+      if (req.method === "GET" && pathname === "/app/api/vm/dirs") {
+        const rootId = urlObj.searchParams.get("root") || "";
+        const relPath = urlObj.searchParams.get("path") || ".";
+        const data = await listVmDirectories(owner, rootId, relPath, vmOpts);
+        return sendJson(res, 200, data);
+      }
+
+      // POST /app/api/vm/mkdir
+      if (req.method === "POST" && pathname === "/app/api/vm/mkdir") {
+        const body = await readJsonBody(req);
+        const created = await createVmDirectory(owner, body.rootId || "", body.parentRel || ".", body.name, vmOpts);
+        return sendJson(res, 200, { ok: true, created });
       }
 
       // GET /app/api/sessions/history?key=...
       if (req.method === "GET" && pathname === "/app/api/sessions/history") {
         const key = urlObj.searchParams.get("key") || "";
-        if (!isSessionOwnedBy(key, owner)) {
+        if (!isSessionOwnedBy(key, owner, stateStore)) {
           return sendJson(res, 403, { error: "Session does not belong to this user" });
         }
         const limit = Math.min(Math.max(Number(urlObj.searchParams.get("limit") || 120), 1), 300);
         const hist = await gateway.request("chat.history", { sessionKey: key, limit });
         return sendJson(res, 200, {
           sessionKey: key,
+          workspace: stateStore.getSession(key)?.workspace || { mode: "none" },
           messages: formatHistoryMessages(hist?.messages),
         });
       }
@@ -248,39 +428,80 @@ export function createChatApiServer({ gateway, openclawConfig, internalKey, pilo
       if (req.method === "POST" && pathname === "/app/api/sessions/send") {
         const body = await readJsonBody(req);
         const key = String(body.sessionKey || "");
-        const message = typeof body.message === "string" ? body.message.trim() : "";
+        const rawMessage = typeof body.message === "string" ? body.message.trim() : "";
         const thinking = ["off", "low", "medium", "high"].includes(body.thinking)
           ? body.thinking
           : undefined;
-        const deliver = Boolean(body.deliver) && key.includes(":telegram:direct:");
-        if (!isSessionOwnedBy(key, owner)) {
+        const wantMirror = Boolean(body.deliver) && key.includes(":telegram:direct:");
+        if (!isSessionOwnedBy(key, owner, stateStore)) {
           return sendJson(res, 403, { error: "Session does not belong to this user" });
         }
-        if (!message) {
+        if (!rawMessage) {
           return sendJson(res, 400, { error: "Message cannot be empty" });
         }
+
+        // Attach concise per-chat workspace context when bound (stripped in UI history display)
+        const ws = stateStore.getSession(key)?.workspace;
+        let outgoing = rawMessage;
+        if (ws?.mode === "vm" && ws.absPath) {
+          outgoing = `[Amadeus workspace: VM dir ${ws.absPath}]\n\n${rawMessage}`;
+        } else if (ws?.mode === "pc" && ws.name) {
+          outgoing = `[Amadeus workspace: PC folder "${ws.name}" via amadeus_* tools]\n\n${rawMessage}`;
+        }
+
+        // If mirroring to Telegram topic: post clean silent blockquote of user's message first
+        let mirrorInfo = null;
+        if (wantMirror && botToken) {
+          const tgTarget = resolveTelegramTargetFromKey(key);
+          if (tgTarget) {
+            const quoteText = rawMessage.length > 3500 ? rawMessage.slice(0, 3500) + "…" : rawMessage;
+            const echo = await telegramSend(
+              botToken,
+              {
+                chat_id: tgTarget.chatId,
+                ...(tgTarget.threadId ? { message_thread_id: tgTarget.threadId } : {}),
+                text: `<b>💻 Из Amadeus:</b>\n<blockquote>${escapeTgHtml(quoteText)}</blockquote>`,
+                parse_mode: "HTML",
+                disable_notification: true,
+              },
+              fetchImpl
+            ).catch(() => null);
+            mirrorInfo = {
+              chatId: tgTarget.chatId,
+              threadId: tgTarget.threadId,
+              replyToMessageId: echo?.message_id,
+            };
+          }
+        }
+
         const runId = crypto.randomUUID();
         const resp = await gateway.request(
           "chat.send",
           {
             sessionKey: key,
-            message,
+            message: outgoing,
             ...(thinking ? { thinking } : {}),
-            deliver,
+            deliver: false, // We deliver mirrored final reply ourselves via reply_to_message_id on the quote
             idempotencyKey: runId,
           },
           60000
         );
-        return sendJson(res, 200, { ok: true, runId: resp?.runId || runId, status: resp?.status });
+        const finalRunId = resp?.runId || runId;
+        if (mirrorInfo) {
+          pendingMirrors.set(finalRunId, mirrorInfo);
+          setTimeout(() => pendingMirrors.delete(finalRunId), 15 * 60 * 1000).unref?.();
+        }
+        return sendJson(res, 200, { ok: true, runId: finalRunId, status: resp?.status, mirrored: Boolean(mirrorInfo) });
       }
 
       // POST /app/api/sessions/abort
       if (req.method === "POST" && pathname === "/app/api/sessions/abort") {
         const body = await readJsonBody(req);
         const key = String(body.sessionKey || "");
-        if (!isSessionOwnedBy(key, owner)) {
+        if (!isSessionOwnedBy(key, owner, stateStore)) {
           return sendJson(res, 403, { error: "Session does not belong to this user" });
         }
+        if (body.runId) pendingMirrors.delete(String(body.runId));
         await gateway.request("chat.abort", {
           sessionKey: key,
           ...(body.runId ? { runId: String(body.runId) } : {}),
@@ -337,6 +558,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const internalKey = fs.readFileSync(INTERNAL_KEY_PATH, "utf8").trim();
   if (internalKey.length < 32) throw new Error("chat-api.key must be at least 32 characters");
 
+  const stateStore = new StateStore(STATE_PATH);
   let handlerRef = null;
   const gateway = new GatewayClient({
     url: `ws://127.0.0.1:${openclawConfig?.gateway?.port || 18789}`,
@@ -347,6 +569,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     gateway,
     openclawConfig,
     internalKey,
+    stateStore,
   });
   handlerRef = handleGatewayEvent;
   gateway.start();

@@ -102,6 +102,18 @@ func (a *App) PickFolder() (FolderStatus, error) {
 	return a.ws.Status(), nil
 }
 
+func (a *App) ConnectFolder(dir string) (FolderStatus, error) {
+	if strings.TrimSpace(dir) == "" {
+		return a.ws.Status(), nil
+	}
+	a.cfg.LastFolder = dir
+	_ = saveConfig(a.cfg)
+	if err := a.ws.Connect(a.ctx, a.cfg, dir); err != nil {
+		return a.ws.Status(), err
+	}
+	return a.ws.Status(), nil
+}
+
 func (a *App) DisconnectFolder() FolderStatus {
 	a.ws.Disconnect()
 	return a.ws.Status()

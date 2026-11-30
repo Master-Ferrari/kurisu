@@ -212,7 +212,14 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
           proxyToChatApi(req, res, owner);
           return;
         }
-        if (req.method === 'GET' && ['/app', '/app/', '/app/styles.css', '/app/app.js'].includes(urlPath)) {
+        if (
+          req.method === 'GET' &&
+          (
+            ['/app', '/app/', '/app/styles.css', '/app/app.js', '/app/kas1.js', '/app/midi.js'].includes(urlPath) ||
+            urlPath === '/app/assets/kurisu.kasc' ||
+            urlPath === '/app/assets/hacking-to-the-gate.mid'
+          )
+        ) {
           proxyToChatApi(req, res, null);
           return;
         }

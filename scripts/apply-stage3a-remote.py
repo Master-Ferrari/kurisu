@@ -94,6 +94,24 @@ def main():
 
     # 3. Install amadeus-chat-api files & systemd user service
     copy_tree_text(chat_src, CHAT_API_DST, UID, GID, dir_mode=0o750, file_mode=0o640)
+
+    # Copy original demoscene assets (kurisu.kasc & Hacking to the Gate.mid) if present on host
+    orig_assets = Path("/home/nvowner/amadeus-releases/sshfs-4643c74c60ec/kurisu-connect/assets")
+    dst_assets = CHAT_API_DST / "public" / "assets"
+    dst_assets.mkdir(parents=True, exist_ok=True)
+    os.chown(dst_assets, UID, GID)
+    os.chmod(dst_assets, 0o750)
+    for src_name, dst_name in [
+        ("kurisu.kasc", "kurisu.kasc"),
+        ("Hacking to the Gate.mid", "hacking-to-the-gate.mid"),
+    ]:
+        s = orig_assets / src_name
+        d = dst_assets / dst_name
+        if s.exists():
+            shutil.copy2(s, d)
+            os.chown(d, UID, GID)
+            os.chmod(d, 0o640)
+            print(f"[assets] Installed {dst_name} ({d.stat().st_size} bytes)")
     unit_content = f"""[Unit]
 Description=Amadeus v2 Chat API & Web UI (OpenClaw user-scoped proxy)
 After=openclaw-gateway.service
