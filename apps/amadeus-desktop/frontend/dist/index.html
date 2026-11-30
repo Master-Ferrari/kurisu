@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <title>Amadeus</title>
+  <style>
+    body { margin: 0; background: #0e1117; color: #e6ebf5; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; display: flex; align-items: center; justify-content: center; height: 100vh; }
+    .box { text-align: center; max-width: 420px; padding: 24px; }
+    h1 { font-size: 16px; letter-spacing: 0.1em; margin: 0 0 10px; }
+    p { color: #8b95aa; font-size: 13px; margin: 0 0 16px; line-height: 1.5; }
+    button { background: #e06c4e; color: #fff; border: none; border-radius: 8px; padding: 8px 16px; font-weight: 600; cursor: pointer; display: none; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h1>AMADEUS</h1>
+    <p id="msg">Подключение к серверу…</p>
+    <button id="retry" onclick="start()">Повторить</button>
+  </div>
+  <script>
+    async function start() {
+      const msg = document.getElementById("msg");
+      const btn = document.getElementById("retry");
+      btn.style.display = "none";
+      msg.textContent = "Авторизация в Amadeus…";
+      try {
+        if (window.go && window.go.main && window.go.main.App) {
+          await window.go.main.App.EnsureAuth();
+        }
+        window.location.replace("/app/");
+      } catch (e) {
+        msg.textContent = "Не удалось подключиться: " + (e && e.message ? e.message : String(e));
+        btn.style.display = "inline-block";
+      }
+    }
+    window.addEventListener("load", () => setTimeout(start, 100));
+  </script>
+</body>
+</html>

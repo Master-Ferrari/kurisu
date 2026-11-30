@@ -20,5 +20,7 @@ __pycache__/
 .vscode/
 .idea/
 dist/
+!apps/amadeus-desktop/frontend/dist/
+!apps/amadeus-desktop/frontend/dist/**
 build/
 node_modules/
