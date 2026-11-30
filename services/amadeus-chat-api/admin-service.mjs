@@ -356,8 +356,6 @@ export function createAdminService({
     if (allowedUsersOutPath) {
       atomicWriteJson(allowedUsersOutPath, { updatedAt: Date.now(), users: allow }, 0o644);
     }
-    // Ask OpenClaw gateway to hot-reload config if supported
-    gateway?.request?.("config.reload", {})?.catch?.(() => {});
   }
 
   function setBindingForUser(owner, { admin, exec, comment }) {
@@ -405,6 +403,9 @@ export function createAdminService({
     if (Array.isArray(openclawConfig.channels.telegram?.accounts?.default?.allowFrom)) {
       openclawConfig.channels.telegram.accounts.default.allowFrom = clean;
     }
+    if (!openclawConfig.commands) openclawConfig.commands = {};
+    if (!openclawConfig.commands.allowFrom) openclawConfig.commands.allowFrom = {};
+    openclawConfig.commands.allowFrom.telegram = clean;
   }
 
   async function listUsers() {

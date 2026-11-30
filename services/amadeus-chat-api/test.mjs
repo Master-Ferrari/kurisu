@@ -575,9 +575,10 @@ test("admin API enforces RBAC, manages Telegram contacts, separate server exec r
     const u99 = added.users.find((u) => u.id === "99887766");
     assert.ok(u99 && u99.allowed && !u99.admin && u99.exec && u99.agentId === "exec");
 
-    // Verify openclaw.json persisted separate exec agent & main tool deny
+    // Verify openclaw.json persisted separate exec agent, main tool deny, and commands.allowFrom.telegram
     const persisted = JSON.parse(await fs.readFile(cfgPath, "utf8"));
     assert.ok(persisted.channels.telegram.allowFrom.includes("99887766"));
+    assert.ok(persisted.commands.allowFrom.telegram.includes("99887766"));
     assert.ok(persisted.agents.entries.main.tools.deny.includes("exec"));
     assert.ok(persisted.agents.entries.exec && !persisted.agents.entries.exec.tools?.deny);
 
@@ -598,6 +599,7 @@ test("admin API enforces RBAC, manages Telegram contacts, separate server exec r
     assert.equal(delRes.status, 200);
     const persisted2 = JSON.parse(await fs.readFile(cfgPath, "utf8"));
     assert.ok(!persisted2.channels.telegram.allowFrom.includes("99887766"));
+    assert.ok(!persisted2.commands.allowFrom.telegram.includes("99887766"));
   } finally {
     server.close();
     await fs.rm(tmp, { recursive: true, force: true });
