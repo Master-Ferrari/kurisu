@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Amadeus</title>
+  <link rel="stylesheet" href="/app/styles.css" />
+</head>
+<body>
+  <div id="app" class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-dot"></div>
+        <div>
+          <div class="brand-title">AMADEUS</div>
+          <div id="userMeta" class="brand-sub">Подключение…</div>
+        </div>
+      </div>
+
+      <button id="newProjectBtn" class="btn-primary">+ Новый проект</button>
+
+      <div class="sessions-scroll">
+        <div class="section-label">Проекты</div>
+        <div id="projectList" class="session-list"></div>
+
+        <div class="section-label">Из Telegram</div>
+        <div id="telegramList" class="session-list"></div>
+      </div>
+
+      <div class="folder-card">
+        <div class="folder-header">
+          <span id="folderDot" class="status-dot off"></span>
+          <span id="folderTitle" class="folder-name">Папка не выбрана</span>
+        </div>
+        <div id="folderPath" class="folder-path">Только чат (без доступа к ПК)</div>
+        <div class="folder-actions">
+          <button id="pickFolderBtn" class="btn-secondary">Выбрать папку</button>
+          <button id="disconnectFolderBtn" class="btn-ghost hidden">Откл.</button>
+        </div>
+      </div>
+    </aside>
+
+    <main class="chat-pane">
+      <header class="topbar">
+        <div class="topbar-left">
+          <h1 id="chatTitle" class="chat-title">Выбери диалог или создай новый</h1>
+          <span id="chatSource" class="pill hidden"></span>
+        </div>
+        <div class="topbar-right">
+          <label id="deliverWrap" class="deliver-toggle hidden" title="Отправлять ответ также в этот топик Telegram">
+            <input type="checkbox" id="deliverCheckbox" />
+            <span>В Telegram</span>
+          </label>
+          <select id="thinkingSelect" class="select-thinking" title="Глубина размышлений">
+            <option value="low">Быстро (low)</option>
+            <option value="medium" selected>Баланс (medium)</option>
+            <option value="high">Глубоко (high)</option>
+          </select>
+        </div>
+      </header>
+
+      <section id="messages" class="messages">
+        <div class="empty-state">
+          <div class="empty-title">Amadeus готов к работе</div>
+          <div class="empty-sub">Выбери переписку из Telegram слева или создай новую проектную сессию.</div>
+        </div>
+      </section>
+
+      <div id="toolBar" class="tool-bar hidden"></div>
+
+      <footer class="composer">
+        <textarea id="input" rows="1" placeholder="Напиши сообщение… (Enter — отправить, Shift+Enter — перенос)"></textarea>
+        <button id="sendBtn" class="btn-send">Отправить</button>
+        <button id="stopBtn" class="btn-stop hidden">Стоп</button>
+      </footer>
+    </main>
+  </div>
+
+  <!-- Native command approval modal (triggered by Wails desktop client) -->
+  <div id="approvalModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-title">Запрос на запуск команды</div>
+      <div id="approvalFolder" class="modal-sub"></div>
+      <pre id="approvalCmd" class="modal-code"></pre>
+      <div class="modal-actions">
+        <button id="approveOnceBtn" class="btn-primary">Запустить</button>
+        <button id="approveSessionBtn" class="btn-secondary">Разрешить на сессию</button>
+        <button id="denyCmdBtn" class="btn-danger">Отклонить</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/wails/ipc.js" onerror="void 0"></script>
+  <script src="/wails/runtime.js" onerror="void 0"></script>
+  <script src="/app/app.js"></script>
+</body>
+</html>

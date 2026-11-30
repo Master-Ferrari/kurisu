@@ -1,0 +1,323 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/pkg/sftp"
+	"golang.org/x/crypto/ssh"
+)
+
+const relayOrigin = "https://amadeus.master-ferrari.com"
+const relayWSURL = "wss://amadeus.master-ferrari.com/device/next"
+
+type pairSession struct {
+	Request string `json:"request"`
+	Match   string `json:"match"`
+	Device  string `json:"device"`
+	Token   string `json:"token"`
+	User    string `json:"user"`
+	HostKey string `json:"hostKey"`
+}
+
+type FolderStatus struct {
+	Connected bool   `json:"connected"`
+	Name      string `json:"name,omitempty"`
+	LocalPath string `json:"localPath,omitempty"`
+	Status    string `json:"status,omitempty"`
+}
+
+type workspaceManager struct {
+	mu             sync.Mutex
+	cancel         context.CancelFunc
+	status         FolderStatus
+	sessionApprove bool
+	onStatus       func(FolderStatus)
+	onApprove      func(root, command string) string // returns "once", "session", or "deny"
+}
+
+func newWorkspaceManager(onStatus func(FolderStatus), onApprove func(root, command string) string) *workspaceManager {
+	return &workspaceManager{onStatus: onStatus, onApprove: onApprove}
+}
+
+func (m *workspaceManager) Status() FolderStatus {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.status
+}
+
+func (m *workspaceManager) setStatus(s FolderStatus) {
+	m.mu.Lock()
+	m.status = s
+	m.mu.Unlock()
+	if m.onStatus != nil {
+		m.onStatus(s)
+	}
+}
+
+func (m *workspaceManager) Disconnect() {
+	m.mu.Lock()
+	cancel := m.cancel
+	m.cancel = nil
+	m.sessionApprove = false
+	m.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	m.setStatus(FolderStatus{Connected: false})
+}
+
+func (m *workspaceManager) Connect(parentCtx context.Context, cfg localConfig, rootPath string) error {
+	if err := validateInvite(cfg.Invite); err != nil {
+		return err
+	}
+	info, err := os.Stat(rootPath)
+	if err != nil || !info.IsDir() {
+		return errors.New("выбранный путь не является папкой")
+	}
+
+	m.Disconnect()
+	ctx, cancel := context.WithCancel(parentCtx)
+	m.mu.Lock()
+	m.cancel = cancel
+	m.sessionApprove = false
+	m.mu.Unlock()
+
+	folderName := filepath.Base(rootPath)
+	m.setStatus(FolderStatus{Connected: false, Name: folderName, LocalPath: rootPath, Status: "Подключение…"})
+
+	go m.runLoop(ctx, cfg, rootPath, folderName)
+	return nil
+}
+
+func (m *workspaceManager) runLoop(ctx context.Context, cfg localConfig, rootPath, folderName string) {
+	httpClient := &http.Client{
+		Timeout: 12 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		err := m.runOnce(ctx, httpClient, cfg, rootPath, folderName)
+		if ctx.Err() != nil {
+			return
+		}
+		statusMsg := "Переподключение…"
+		if err != nil {
+			statusMsg = fmt.Sprintf("Переподключение (%v)…", err)
+		}
+		m.setStatus(FolderStatus{Connected: false, Name: folderName, LocalPath: rootPath, Status: statusMsg})
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(3 * time.Second):
+		}
+	}
+}
+
+func (m *workspaceManager) postRelay(ctx context.Context, client *http.Client, route string, body any, token string, out any) error {
+	data, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, relayOrigin+route, bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "Amadeus/2.0")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		return fmt.Errorf("relay HTTP %d", res.StatusCode)
+	}
+	if out != nil {
+		return json.NewDecoder(io.LimitReader(res.Body, 16384)).Decode(out)
+	}
+	return nil
+}
+
+func (m *workspaceManager) runOnce(ctx context.Context, client *http.Client, cfg localConfig, rootPath, folderName string) error {
+	hostname, _ := os.Hostname()
+	payload := map[string]any{
+		"mode":   "sshfs-powershell",
+		"invite": cfg.Invite,
+		"key":    cfg.DeviceKey,
+		"label":  hostname,
+		"shares": []any{map[string]any{"id": "folder1", "name": folderName, "write": true}},
+	}
+
+	var sess pairSession
+	for {
+		if err := m.postRelay(ctx, client, "/device/pair", payload, "", &sess); err != nil {
+			return err
+		}
+		if sess.Device != "" {
+			break
+		}
+		if sess.Request == "" {
+			return errors.New("некорректный ответ pairing")
+		}
+		m.setStatus(FolderStatus{
+			Connected: false,
+			Name:      folderName,
+			LocalPath: rootPath,
+			Status:    "Подтверди ПК в Telegram. Код: " + sess.Match,
+		})
+		payload["request"] = sess.Request
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(1500 * time.Millisecond):
+		}
+	}
+
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = m.postRelay(closeCtx, client, "/device/close", map[string]any{"device": sess.Device}, sess.Token, nil)
+	}()
+
+	hostPub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(sess.HostKey))
+	if err != nil {
+		return errors.New("invalid host key")
+	}
+
+	rootHandle, err := os.OpenRoot(rootPath)
+	if err != nil {
+		return err
+	}
+	defer rootHandle.Close()
+
+	headers := http.Header{
+		"Authorization":    {"Bearer " + sess.Token},
+		"X-Amadeus-Device": {sess.Device},
+		"User-Agent":       {"Amadeus/2.0"},
+	}
+	ws, _, err := websocket.Dial(ctx, relayWSURL, &websocket.DialOptions{HTTPHeader: headers, HTTPClient: client})
+	if err != nil {
+		return err
+	}
+	defer ws.CloseNow()
+
+	netConn := websocket.NetConn(ctx, ws, websocket.MessageBinary)
+	sshCfg := &ssh.ClientConfig{
+		User:            sess.Device,
+		Auth:            []ssh.AuthMethod{ssh.Password(sess.Token)},
+		HostKeyCallback: ssh.FixedHostKey(hostPub),
+		Timeout:         15 * time.Second,
+	}
+	c, chans, reqs, err := ssh.NewClientConn(netConn, "amadeus-workspace", sshCfg)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+
+	go func() {
+		<-ctx.Done()
+		c.Close()
+	}()
+
+	go func() {
+		for req := range reqs {
+			if req.Type == "amadeus-ready" {
+				m.setStatus(FolderStatus{Connected: true, Name: folderName, LocalPath: rootPath, Status: "Подключено"})
+			}
+			if req.WantReply {
+				_ = req.Reply(true, nil)
+			}
+		}
+	}()
+
+	fsHandler := projectFS{root: rootHandle}
+	busy := make(chan struct{}, 1)
+
+	for newCh := range chans {
+		switch newCh.ChannelType() {
+		case "amadeus-sftp":
+			ch, chReqs, err := newCh.Accept()
+			if err != nil {
+				continue
+			}
+			go ssh.DiscardRequests(chReqs)
+			go func() {
+				defer ch.Close()
+				srv := sftp.NewRequestServer(ch, sftp.Handlers{
+					FileGet:  fsHandler,
+					FilePut:  fsHandler,
+					FileCmd:  fsHandler,
+					FileList: fsHandler,
+				})
+				_ = srv.Serve()
+			}()
+
+		case "amadeus-powershell":
+			select {
+			case busy <- struct{}{}:
+			default:
+				_ = newCh.Reject(ssh.ResourceShortage, "Команда уже выполняется.")
+				continue
+			}
+			ch, chReqs, err := newCh.Accept()
+			if err != nil {
+				<-busy
+				continue
+			}
+			go ssh.DiscardRequests(chReqs)
+			script := string(newCh.ExtraData())
+			go func() {
+				defer func() {
+					<-busy
+					ch.Close()
+				}()
+				m.mu.Lock()
+				autoOk := m.sessionApprove
+				m.mu.Unlock()
+
+				allowed := autoOk
+				if !allowed && m.onApprove != nil {
+					decision := m.onApprove(rootPath, script)
+					if decision == "session" {
+						m.mu.Lock()
+						m.sessionApprove = true
+						m.mu.Unlock()
+						allowed = true
+					} else if decision == "once" {
+						allowed = true
+					}
+				}
+				var result map[string]any
+				if !allowed {
+					result = map[string]any{"error": "Пользователь отклонил выполнение команды."}
+				} else {
+					result = runProjectCommand(ctx, rootPath, script)
+				}
+				_ = json.NewEncoder(ch).Encode(result)
+			}()
+
+		default:
+			_ = newCh.Reject(ssh.UnknownChannelType, "unsupported")
+		}
+	}
+	return errors.New("tunnel closed")
+}
