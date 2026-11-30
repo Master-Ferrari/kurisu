@@ -4,7 +4,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$env:PATH = "$env:LOCALAPPDATA\Programs\gh\bin;$env:PATH"
+$env:PATH = "$env:LOCALAPPDATA\Programs\Git\cmd;$env:LOCALAPPDATA\Programs\gh\bin;$env:PATH"
 $tmp = Join-Path $env:TEMP ("amadeus-dist-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 
@@ -22,7 +22,7 @@ try {
         if (-not (Test-Path $f)) { throw "Missing expected artifact: $f" }
     }
 
-    Write-Host "Uploading new builds to $HostAlias:/opt/kurisu-connect/dist/ (backing up previous dist)..."
+    Write-Host "Uploading new builds to ${HostAlias}:/opt/kurisu-connect/dist/ (backing up previous dist)..."
     & scp.exe -o BatchMode=yes $win $macArm $macX64 "${HostAlias}:/tmp/"
     & ssh.exe -o BatchMode=yes $HostAlias "sudo mkdir -p /opt/kurisu-connect/dist.bak && sudo cp -a /opt/kurisu-connect/dist/. /opt/kurisu-connect/dist.bak/ && sudo mv /tmp/KurisuConnect.exe /tmp/Amadeus-macOS-arm64.zip /tmp/Amadeus-macOS-x86_64.zip /opt/kurisu-connect/dist/ && sudo chown root:root /opt/kurisu-connect/dist/* && sudo chmod 644 /opt/kurisu-connect/dist/* && sudo ls -lh /opt/kurisu-connect/dist/"
     if ($LASTEXITCODE -ne 0) { throw "Remote install failed" }
