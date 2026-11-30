@@ -9,6 +9,16 @@ const DEFAULT_OPENCLAW_DIR =
   process.env.OPENCLAW_STATE_DIR || "/home/nv1c56f5f39540/.openclaw";
 const AGENT_IDS = ["admin", "admin_safe", "exec", "main"];
 const EXEC_DENY_TOOLS = ["exec", "bash", "process"];
+const AMADEUS_ALLOW_TOOLS = [
+  "amadeus-bridge",
+  "amadeus_status",
+  "amadeus_send_installer",
+  "amadeus_list",
+  "amadeus_read",
+  "amadeus_write",
+  "amadeus_search",
+  "amadeus_exec",
+];
 
 function atomicWriteJson(filePath, data, mode = 0o600) {
   const dir = path.dirname(filePath);
@@ -296,6 +306,10 @@ export function createAdminService({
   }
 
   function ensureAgentEntries() {
+    if (!openclawConfig.tools) openclawConfig.tools = {};
+    const curAlso = Array.isArray(openclawConfig.tools.alsoAllow) ? openclawConfig.tools.alsoAllow : [];
+    openclawConfig.tools.alsoAllow = [...new Set([...curAlso, ...AMADEUS_ALLOW_TOOLS])];
+
     if (!openclawConfig.agents) openclawConfig.agents = {};
     if (!openclawConfig.agents.entries) openclawConfig.agents.entries = {};
     const entries = openclawConfig.agents.entries;

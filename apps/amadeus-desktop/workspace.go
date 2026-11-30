@@ -39,12 +39,19 @@ type FolderStatus struct {
 }
 
 type workspaceManager struct {
-	mu             sync.Mutex
-	cancel         context.CancelFunc
-	status         FolderStatus
-	sessionApprove bool
-	onStatus       func(FolderStatus)
-	onApprove      func(root, command string) string // returns "once", "session", or "deny"
+	mu                sync.Mutex
+	cancel            context.CancelFunc
+	status            FolderStatus
+	sessionApprove    bool
+	dialogAutoApprove bool
+	onStatus          func(FolderStatus)
+	onApprove         func(root, command string) string // returns "once", "session", or "deny"
+}
+
+func (m *workspaceManager) SetAutoApprove(enabled bool) {
+	m.mu.Lock()
+	m.dialogAutoApprove = enabled
+	m.mu.Unlock()
 }
 
 func newWorkspaceManager(onStatus func(FolderStatus), onApprove func(root, command string) string) *workspaceManager {
@@ -304,7 +311,7 @@ func (m *workspaceManager) runOnce(ctx context.Context, client *http.Client, cfg
 					ch.Close()
 				}()
 				m.mu.Lock()
-				autoOk := m.sessionApprove
+				autoOk := m.sessionApprove || m.dialogAutoApprove
 				m.mu.Unlock()
 
 				allowed := autoOk

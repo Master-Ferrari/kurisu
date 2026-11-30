@@ -116,6 +116,7 @@ export function classifySession(s, stateStore = null, titleHints = null) {
     source: isTelegram ? "telegram" : "amadeus",
     title: meta?.title || s.label || s.title || s.displayName || defaultTitle,
     pinned: Boolean(meta?.pinned !== undefined ? meta.pinned : s.pinned),
+    autoApprove: Boolean(meta?.autoApprove),
     hasActiveRun,
     unread,
     lastReadAt,

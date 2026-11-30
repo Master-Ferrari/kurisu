@@ -133,6 +133,7 @@ function getNative() {
     connectFolder: (p) => goApp.ConnectFolder(p),
     disconnectFolder: () => goApp.DisconnectFolder(),
     getFolderStatus: () => goApp.GetFolderStatus(),
+    setAutoApprove: (enabled) => goApp.SetAutoApprove?.(Boolean(enabled)),
     respondApproval: (id, dec) => goApp.RespondApproval(id, dec),
     getPlatform: () => (goApp.GetPlatform ? goApp.GetPlatform() : Promise.resolve('windows')),
     minimize: () => goApp.WindowMinimize?.(),
@@ -1060,7 +1061,7 @@ function buildModalOverlay() {
     const s = activeSession();
     if (!s) return null;
     const w = Math.min(state.cols - 4, 68);
-    const h = 11;
+    const h = 14;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
     const col1X = 3;
@@ -1082,6 +1083,7 @@ function buildModalOverlay() {
 
     const isTg = s.source === 'telegram';
     const tgTxt = isTg ? (state.mirrorTelegram ? '[дублировать в тг:вкл]' : '[дублировать в тг:выкл]') : '[начат не в тг]';
+    const autoTxt = s.autoApprove ? '[автоапрув:вкл]' : '[автоапрув:выкл]';
 
     return {
       id: 'modal-overlay',
@@ -1095,7 +1097,7 @@ function buildModalOverlay() {
       items: [
         { id: 'cs-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'настройки диалога', color: PALETTE.positive },
         modalCloseBtn('cs-close', w),
-        // Column 1 (2-row spacing between items: y=2, y=5, y=8)
+        // Column 1 (2-row spacing between items: y=2, y=5, y=8, y=11)
         {
           id: 'cs-rename',
           type: 'button',
@@ -1114,18 +1116,28 @@ function buildModalOverlay() {
           x: col1X,
           y: 5,
           text: s.pinned ? '[открепить]' : '[закрепить]',
-          color: s.pinned ? PALETTE.positive : PALETTE.foreground,
+          color: s.pinned ? PALETTE.positive : PALETTE.muted,
           onActivate: () => {
             state.modal = null;
             togglePinSession(s);
           },
         },
         {
-          id: 'cs-del',
+          id: 'cs-auto',
           type: 'button',
           x: col1X,
           y: 8,
+          text: autoTxt,
+          color: s.autoApprove ? PALETTE.positive : PALETTE.muted,
+          onActivate: () => toggleAutoApprove(s),
+        },
+        {
+          id: 'cs-del',
+          type: 'button',
+          x: col1X,
+          y: 11,
           text: '[удалить диалог]',
+          color: PALETTE.muted,
           intent: 'danger',
           onActivate: () => {
             state.modal = { kind: 'confirm-delete', sessionKey: s.key, title: s.title };
@@ -1303,6 +1315,12 @@ function buildModalOverlay() {
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
     const reply = (dec) => {
+      if (dec === 'session') {
+        const cur = activeSession();
+        if (cur && !cur.autoApprove) {
+          patchActiveSession({ autoApprove: true });
+        }
+      }
       getNative()?.respondApproval(m.id, dec);
       state.modal = null;
       draw();
@@ -1607,6 +1625,7 @@ function buildMainItems() {
   let thinkW = 0;
   let isTg = false;
   let tgTxt = '[начат не в тг]';
+  let autoTxt = '[автоапрув:выкл]';
   const renTxt = '[переименовать]';
   const delTxt = '[удалить]';
   let pinTxt = '[закрепить]';
@@ -1637,11 +1656,12 @@ function buildMainItems() {
 
     isTg = s.source === 'telegram';
     tgTxt = isTg ? (state.mirrorTelegram ? '[дублировать в тг:вкл]' : '[дублировать в тг:выкл]') : '[начат не в тг]';
+    autoTxt = s.autoApprove ? '[автоапрув:вкл]' : '[автоапрув:выкл]';
     pinTxt = s.pinned ? '[открепить]' : '[закрепить]';
   }
 
   const leftBtnsW = s ? textWidth(renTxt) + 1 + textWidth(pinTxt) + 1 + textWidth(delTxt) : 0;
-  const rightBtnsW = s ? textWidth(envText) + 1 + modelMenuW + 1 + thinkW + 1 + textWidth(tgTxt) : 0;
+  const rightBtnsW = s ? textWidth(envText) + 1 + textWidth(autoTxt) + 1 + modelMenuW + 1 + thinkW + 1 + textWidth(tgTxt) : 0;
   const allFitSingleRow = !s || availHeaderW >= leftBtnsW + rightBtnsW + 18;
   const dividerOffset = 2;
 
@@ -1669,6 +1689,8 @@ function buildMainItems() {
       const thinkX = rx;
       rx -= 1 + modelMenuW;
       const modelX = rx;
+      rx -= 1 + textWidth(autoTxt);
+      const autoX = rx;
       rx -= 1 + textWidth(envText);
       const envX = rx;
 
@@ -1709,6 +1731,7 @@ function buildMainItems() {
           },
         },
         { id: 'btn-workspace', type: 'button', x: envX, y: yRow1, text: envText, color: envColor, onActivate: () => openWorkspaceModal() },
+        { id: 'btn-auto-approve', type: 'button', x: autoX, y: yRow1, text: autoTxt, color: s.autoApprove ? PALETTE.positive : PALETTE.muted, onActivate: () => toggleAutoApprove(s) },
         { id: 'menu-model', type: 'menu', x: modelX, y: yRow1, text: modelLbl, width: modelMenuW, label: 'выбор модели', options: modelOptions },
         {
           id: 'menu-thinking',
@@ -2112,6 +2135,7 @@ async function patchSession(key, patch) {
     await refreshSessions();
     if (patch.title) showNotice(`Переименовано: ${patch.title}`);
     else if (patch.pinned !== undefined) showNotice(patch.pinned ? 'Диалог закреплён' : 'Диалог откреплён');
+    else if (patch.autoApprove !== undefined) showNotice(patch.autoApprove ? 'Автоапрув команд для диалога: ВКЛ' : 'Автоапрув команд для диалога: ВЫКЛ');
     else if (patch.model) showNotice(`Модель: ${patch.model.split('/').pop()}`);
     else if (patch.thinkingLevel) showNotice(`Усердие: ${patch.thinkingLevel}`);
   } catch (err) {
@@ -2126,6 +2150,16 @@ async function patchActiveSession(patch) {
 
 async function togglePinSession(session) {
   await patchSession(session.key, { pinned: !session.pinned });
+}
+
+async function toggleAutoApprove(session) {
+  const next = !session.autoApprove;
+  session.autoApprove = next;
+  if (session.key === state.activeKey) {
+    getNative()?.setAutoApprove(next);
+  }
+  draw();
+  await patchSession(session.key, { autoApprove: next });
 }
 
 async function deleteSession(key) {
@@ -2209,6 +2243,7 @@ async function selectSession(key) {
   state.activeTools = [];
   const s = activeSession();
   if (s?.thinkingLevel) state.thinking = s.thinkingLevel;
+  getNative()?.setAutoApprove(Boolean(s?.autoApprove));
   if (s && s.unread) {
     s.unread = false;
     api('/app/api/sessions/read', { method: 'POST', body: JSON.stringify({ sessionKey: key }) }).catch(() => {});
@@ -2593,6 +2628,11 @@ async function init() {
     native.getFolderStatus().then(updatePcStatus).catch(() => {});
     window.runtime?.EventsOn('amadeus:folder', (st) => updatePcStatus(st));
     window.runtime?.EventsOn('amadeus:approval', (req) => {
+      if (activeSession()?.autoApprove) {
+        native.respondApproval(req.id, 'once');
+        showNotice(`Автоапрув: ${fitText(req.command || '', 48, true)}`);
+        return;
+      }
       state.screen = 'main';
       state.modal = { kind: 'approval', id: req.id, root: req.root, command: req.command };
       playSfx('approval');

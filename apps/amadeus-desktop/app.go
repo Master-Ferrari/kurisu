@@ -245,6 +245,10 @@ func (a *App) GetFolderStatus() FolderStatus {
 	return a.ws.Status()
 }
 
+func (a *App) SetAutoApprove(enabled bool) {
+	a.ws.SetAutoApprove(enabled)
+}
+
 func (a *App) GetPlatform() string {
 	return goruntime.GOOS
 }

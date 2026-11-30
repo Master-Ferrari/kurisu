@@ -1,8 +1,11 @@
 import { execFile } from "node:child_process";
+import dns from "node:dns";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+
+dns.setDefaultResultOrder("ipv4first");
 
 import {
   AMADEUS_MAC_ARCH_BUTTONS,

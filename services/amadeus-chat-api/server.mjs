@@ -654,6 +654,9 @@ export function createChatApiServer({
           gwPatch.pinned = body.pinned;
           hasGwPatch = true;
         }
+        if (typeof body.autoApprove === "boolean") {
+          localPatch.autoApprove = body.autoApprove;
+        }
         if (typeof body.model === "string" && body.model.trim()) {
           const cleanModel = body.model.trim().slice(0, 120);
           localPatch.model = cleanModel;
