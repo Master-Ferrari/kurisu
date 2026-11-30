@@ -4,10 +4,13 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Kurisu Admin</title>
-  <link rel="stylesheet" href="/admin/styles.css" />
+  <link rel="stylesheet" href="/app/styles.css" />
 </head>
 <body>
   <div id="surface" class="surface-root"></div>
-  <script type="module" src="/admin/admin.js"></script>
+  <script type="module">
+    const base = location.pathname.startsWith('/app/admin') ? '/app/admin' : '/admin';
+    import(base + '/admin.js');
+  </script>
 </body>
 </html>

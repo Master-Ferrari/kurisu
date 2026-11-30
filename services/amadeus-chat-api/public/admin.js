@@ -99,8 +99,11 @@ function formatDateTime(ts) {
   );
 }
 
+const ADMIN_BASE = location.pathname.startsWith('/app/admin') ? '/app/admin' : '/admin';
+
 async function api(url, opts = {}) {
-  const res = await fetch(url, {
+  const fullUrl = url.startsWith('/admin/') ? ADMIN_BASE + url.slice('/admin'.length) : url;
+  const res = await fetch(fullUrl, {
     credentials: 'include',
     headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
     ...opts,

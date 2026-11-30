@@ -238,13 +238,15 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     const host = String(req.headers.host || '').toLowerCase().split(':')[0];
     const isAdminHost = host === 'kurisu-admin.master-ferrari.com' || host.startsWith('kurisu-admin.');
 
-    // Kurisu Admin Panel (kurisu-admin.master-ferrari.com OR /admin/* on amadeus.master-ferrari.com)
-    if (isAdminHost || urlPath === '/admin' || urlPath.startsWith('/admin/')) {
+    // Kurisu Admin Panel (kurisu-admin.master-ferrari.com OR /admin/* OR /app/admin/*)
+    if (isAdminHost || urlPath === '/admin' || urlPath.startsWith('/admin/') || urlPath === '/app/admin' || urlPath.startsWith('/app/admin/')) {
       try {
         expire();
-        // Normalize virtual-host root paths to /admin/*
+        // Normalize virtual-host root paths and /app/admin/* alias to /admin/*
         let mappedPath = urlPath;
-        if (isAdminHost && !urlPath.startsWith('/admin') && !urlPath.startsWith('/app/')) {
+        if (urlPath === '/app/admin' || urlPath.startsWith('/app/admin/')) {
+          mappedPath = urlPath.slice('/app'.length);
+        } else if (isAdminHost && !urlPath.startsWith('/admin') && !urlPath.startsWith('/app/')) {
           if (urlPath === '/' || urlPath === '') mappedPath = '/admin/';
           else if (urlPath.startsWith('/framemono/')) mappedPath = '/app' + urlPath;
           else if (urlPath === '/admin.js' || urlPath === '/styles.css') mappedPath = '/admin' + urlPath;
@@ -309,6 +311,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
             '/admin/',
             '/admin/admin.js',
             '/admin/styles.css',
+            '/app/styles.css',
             '/app/framemono/index.js',
             '/app/framemono/grid.js',
             '/app/framemono/font-coverage.js',
