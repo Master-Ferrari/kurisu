@@ -131,6 +131,9 @@ export function createChatApiServer({
   const sseClients = new Map();
   /** @type {Map<string, {chatId: string, threadId?: number, replyToMessageId?: number}>} */
   const pendingMirrors = new Map();
+  let modelsCache = { at: 0, models: [] };
+
+  const VALID_THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
 
   function broadcastToOwner(owner, eventName, payload) {
     const set = sseClients.get(owner);
@@ -331,6 +334,38 @@ export function createChatApiServer({
         return sendJson(res, 200, { ok: true });
       }
 
+      // GET /app/api/models (list available OpenClaw models + reasoning levels)
+      if (req.method === "GET" && pathname === "/app/api/models") {
+        const now = Date.now();
+        if (!modelsCache.models.length || now - modelsCache.at > 60_000) {
+          try {
+            const resModels = await gateway.request("models.list", {});
+            const raw = Array.isArray(resModels?.models) ? resModels.models : [];
+            modelsCache = {
+              at: now,
+              models: raw
+                .filter((m) => m && m.id && !String(m.id).includes("-healthcare"))
+                .map((m) => ({
+                  id: m.provider ? `${m.provider}/${m.id}` : String(m.id),
+                  shortId: String(m.id),
+                  name: String(m.name || m.id),
+                  provider: String(m.provider || ""),
+                  reasoning: Boolean(m.reasoning),
+                  thinkingOptions: Array.isArray(m.thinkingLevels)
+                    ? m.thinkingLevels.map((x) => (typeof x === "string" ? x : x?.id)).filter(Boolean)
+                    : m.reasoning
+                      ? ["low", "medium", "high", "xhigh", "max", "ultra"]
+                      : [],
+                })),
+            };
+          } catch {}
+        }
+        return sendJson(res, 200, {
+          defaultModel: openclawConfig?.agents?.defaults?.model?.primary || "",
+          models: modelsCache.models,
+        });
+      }
+
       // GET /app/api/sessions
       if (req.method === "GET" && pathname === "/app/api/sessions") {
         const result = await gateway.request("sessions.list", {
@@ -352,8 +387,55 @@ export function createChatApiServer({
             ownedMap.set(k, classifySession({ key: k, agentId }, stateStore, titleHints));
           }
         }
-        const owned = [...ownedMap.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+        const owned = [...ownedMap.values()].sort(
+          (a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || (b.updatedAt || 0) - (a.updatedAt || 0)
+        );
         return sendJson(res, 200, { sessions: owned });
+      }
+
+      // POST /app/api/sessions/patch (rename, pin/unpin, model, thinkingLevel)
+      if (req.method === "POST" && pathname === "/app/api/sessions/patch") {
+        const body = await readJsonBody(req);
+        const key = String(body.sessionKey || "");
+        if (!isSessionOwnedBy(key, owner, stateStore)) {
+          return sendJson(res, 403, { error: "Session does not belong to this user" });
+        }
+        const localPatch = { owner };
+        const gwPatch = { key };
+        let hasGwPatch = false;
+
+        if (typeof body.title === "string") {
+          const cleanTitle = body.title.trim().slice(0, 80);
+          if (!cleanTitle) return sendJson(res, 400, { error: "Название чата не может быть пустым" });
+          localPatch.title = cleanTitle;
+          gwPatch.label = cleanTitle;
+          hasGwPatch = true;
+        }
+        if (typeof body.pinned === "boolean") {
+          localPatch.pinned = body.pinned;
+          gwPatch.pinned = body.pinned;
+          hasGwPatch = true;
+        }
+        if (typeof body.model === "string" && body.model.trim()) {
+          const cleanModel = body.model.trim().slice(0, 120);
+          localPatch.model = cleanModel;
+          gwPatch.model = cleanModel;
+          hasGwPatch = true;
+        }
+        if (typeof body.thinkingLevel === "string" && VALID_THINKING_LEVELS.has(body.thinkingLevel)) {
+          localPatch.thinkingLevel = body.thinkingLevel;
+          gwPatch.thinkingLevel = body.thinkingLevel;
+          hasGwPatch = true;
+        }
+
+        stateStore.upsertSession(key, localPatch);
+        if (hasGwPatch) {
+          await gateway.request("sessions.patch", gwPatch).catch(() => {});
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          session: classifySession({ key, agentId }, stateStore, resolveTopicTitles(owner)),
+        });
       }
 
       // POST /app/api/sessions (create new Amadeus project session)
@@ -476,7 +558,7 @@ export function createChatApiServer({
         const body = await readJsonBody(req);
         const key = String(body.sessionKey || "");
         const rawMessage = typeof body.message === "string" ? body.message.trim() : "";
-        const thinking = ["off", "low", "medium", "high"].includes(body.thinking)
+        const thinking = VALID_THINKING_LEVELS.has(body.thinking)
           ? body.thinking
           : undefined;
         const wantMirror = Boolean(body.deliver) && key.includes(":telegram:direct:");

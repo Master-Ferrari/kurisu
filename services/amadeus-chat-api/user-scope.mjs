@@ -90,11 +90,29 @@ export function classifySession(s, stateStore = null, titleHints = null) {
     : threadId
       ? telegramHint || `Telegram #${threadId}`
       : telegramHint || "Telegram (основной)";
+  const fullModel =
+    meta?.model ||
+    (s.modelProvider && s.model
+      ? `${s.modelProvider}/${s.model}`
+      : typeof s.model === "string"
+        ? s.model
+        : "");
+  const thinkingOptions =
+    Array.isArray(s.thinkingOptions) && s.thinkingOptions.length
+      ? s.thinkingOptions
+      : Array.isArray(s.thinkingLevels) && s.thinkingLevels.length
+        ? s.thinkingLevels.map((x) => (typeof x === "string" ? x : x?.id)).filter(Boolean)
+        : ["low", "medium", "high", "xhigh", "max", "ultra"];
+
   return {
     key,
     agentId: s.agentId || (key.startsWith("agent:admin:") ? "admin" : "main"),
     source: isTelegram ? "telegram" : "amadeus",
     title: meta?.title || s.label || s.title || s.displayName || defaultTitle,
+    pinned: Boolean(meta?.pinned !== undefined ? meta.pinned : s.pinned),
+    model: fullModel,
+    thinkingLevel: meta?.thinkingLevel || s.thinkingLevel || s.thinkingDefault || "medium",
+    thinkingOptions,
     forkedFrom: meta?.forkedFrom || null,
     workspace: meta?.workspace || { mode: "none" },
     updatedAt: Math.max(s.updatedAt || s.createdAt || 0, meta?.updatedAt || 0),

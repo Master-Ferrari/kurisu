@@ -1,0 +1,239 @@
+//go:build windows
+
+package main
+
+import (
+	"context"
+	"os"
+	"strings"
+	"sync"
+	"syscall"
+	"unsafe"
+)
+
+type winRect struct {
+	Left, Top, Right, Bottom int32
+}
+
+type winPoint struct {
+	X, Y int32
+}
+
+type monitorInfo struct {
+	CbSize    uint32
+	RcMonitor winRect
+	RcWork    winRect
+	DwFlags   uint32
+}
+
+const (
+	monitorDefaultToNearest = 2
+	swpNoZOrder             = 0x0004
+	swpNoActivate           = 0x0010
+	swpFrameChanged         = 0x0020
+)
+
+var (
+	user32DLL             = syscall.NewLazyDLL("user32.dll")
+	procEnumWindows       = user32DLL.NewProc("EnumWindows")
+	procGetWindowPID      = user32DLL.NewProc("GetWindowThreadProcessId")
+	procIsWindowVisible   = user32DLL.NewProc("IsWindowVisible")
+	procGetWindowRect     = user32DLL.NewProc("GetWindowRect")
+	procSetWindowPos      = user32DLL.NewProc("SetWindowPos")
+	procGetCursorPos      = user32DLL.NewProc("GetCursorPos")
+	procMonitorFromWindow = user32DLL.NewProc("MonitorFromWindow")
+	procGetMonitorInfoW   = user32DLL.NewProc("GetMonitorInfoW")
+	procGetDpiForWindow   = user32DLL.NewProc("GetDpiForWindow")
+)
+
+type winWindowCtrl struct {
+	mu          sync.Mutex
+	hwnd        uintptr
+	maximized   bool
+	savedRect   winRect
+	resizing    bool
+	resizeEdge  string
+	startCursor winPoint
+	startRect   winRect
+}
+
+func (w *winWindowCtrl) findHWND() uintptr {
+	if w.hwnd != 0 {
+		vis, _, _ := procIsWindowVisible.Call(w.hwnd)
+		if vis != 0 {
+			return w.hwnd
+		}
+	}
+	myPID := uint32(os.Getpid())
+	var found uintptr
+	cb := syscall.NewCallback(func(hwnd uintptr, _ uintptr) uintptr {
+		var pid uint32
+		procGetWindowPID.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+		if pid != myPID {
+			return 1
+		}
+		vis, _, _ := procIsWindowVisible.Call(hwnd)
+		if vis == 0 {
+			return 1
+		}
+		var r winRect
+		procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&r)))
+		if r.Right-r.Left >= 300 && r.Bottom-r.Top >= 200 {
+			found = hwnd
+			return 0
+		}
+		return 1
+	})
+	procEnumWindows.Call(cb, 0)
+	if found != 0 {
+		w.hwnd = found
+	}
+	return w.hwnd
+}
+
+func (w *winWindowCtrl) dpiScale(hwnd uintptr) float64 {
+	if procGetDpiForWindow.Find() == nil {
+		dpi, _, _ := procGetDpiForWindow.Call(hwnd)
+		if dpi >= 96 && dpi <= 480 {
+			return float64(dpi) / 96.0
+		}
+	}
+	return 1.0
+}
+
+func (w *winWindowCtrl) toggleMaximize(_ context.Context) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	hwnd := w.findHWND()
+	if hwnd == 0 {
+		return w.maximized
+	}
+	if w.maximized {
+		r := w.savedRect
+		if r.Right-r.Left < 400 || r.Bottom-r.Top < 300 {
+			scale := w.dpiScale(hwnd)
+			r = winRect{Left: 80, Top: 60, Right: 80 + int32(1280*scale), Bottom: 60 + int32(840*scale)}
+		}
+		procSetWindowPos.Call(
+			hwnd, 0,
+			uintptr(r.Left), uintptr(r.Top),
+			uintptr(r.Right-r.Left), uintptr(r.Bottom-r.Top),
+			swpNoZOrder|swpFrameChanged,
+		)
+		w.maximized = false
+		return false
+	}
+
+	var cur winRect
+	procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&cur)))
+	w.savedRect = cur
+
+	mon, _, _ := procMonitorFromWindow.Call(hwnd, monitorDefaultToNearest)
+	var mi monitorInfo
+	mi.CbSize = uint32(unsafe.Sizeof(mi))
+	if mon != 0 {
+		r1, _, _ := procGetMonitorInfoW.Call(mon, uintptr(unsafe.Pointer(&mi)))
+		if r1 != 0 {
+			wrk := mi.RcWork
+			procSetWindowPos.Call(
+				hwnd, 0,
+				uintptr(wrk.Left), uintptr(wrk.Top),
+				uintptr(wrk.Right-wrk.Left), uintptr(wrk.Bottom-wrk.Top),
+				swpNoZOrder|swpFrameChanged,
+			)
+			w.maximized = true
+			return true
+		}
+	}
+	return w.maximized
+}
+
+func (w *winWindowCtrl) isMaximized(_ context.Context) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.maximized
+}
+
+func (w *winWindowCtrl) beginResize(edge string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.maximized {
+		return
+	}
+	hwnd := w.findHWND()
+	if hwnd == 0 {
+		return
+	}
+	var pt winPoint
+	var r winRect
+	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&r)))
+	w.resizing = true
+	w.resizeEdge = edge
+	w.startCursor = pt
+	w.startRect = r
+}
+
+func (w *winWindowCtrl) updateResize() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.resizing || w.maximized {
+		return
+	}
+	hwnd := w.findHWND()
+	if hwnd == 0 {
+		return
+	}
+	var pt winPoint
+	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	dx := pt.X - w.startCursor.X
+	dy := pt.Y - w.startCursor.Y
+
+	scale := w.dpiScale(hwnd)
+	minW := int32(820 * scale)
+	minH := int32(560 * scale)
+
+	r := w.startRect
+	if strings.Contains(w.resizeEdge, "w") {
+		newLeft := r.Left + dx
+		if r.Right-newLeft < minW {
+			newLeft = r.Right - minW
+		}
+		r.Left = newLeft
+	}
+	if strings.Contains(w.resizeEdge, "e") {
+		newRight := r.Right + dx
+		if newRight-r.Left < minW {
+			newRight = r.Left + minW
+		}
+		r.Right = newRight
+	}
+	if strings.Contains(w.resizeEdge, "n") {
+		newTop := r.Top + dy
+		if r.Bottom-newTop < minH {
+			newTop = r.Bottom - minH
+		}
+		r.Top = newTop
+	}
+	if strings.Contains(w.resizeEdge, "s") {
+		newBottom := r.Bottom + dy
+		if newBottom-r.Top < minH {
+			newBottom = r.Top + minH
+		}
+		r.Bottom = newBottom
+	}
+
+	procSetWindowPos.Call(
+		hwnd, 0,
+		uintptr(r.Left), uintptr(r.Top),
+		uintptr(r.Right-r.Left), uintptr(r.Bottom-r.Top),
+		swpNoZOrder|swpNoActivate,
+	)
+}
+
+func (w *winWindowCtrl) endResize() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.resizing = false
+	w.resizeEdge = ""
+}

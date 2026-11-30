@@ -23,6 +23,7 @@ type App struct {
 	cfg        localConfig
 	httpClient *http.Client
 	ws         *workspaceManager
+	winCtrl    winWindowCtrl
 
 	approvalMu sync.Mutex
 	approvals  map[string]chan string
@@ -135,18 +136,23 @@ func (a *App) WindowMinimize() {
 }
 
 func (a *App) WindowToggleMaximize() bool {
-	if a.ctx == nil {
-		return false
-	}
-	runtime.WindowToggleMaximise(a.ctx)
-	return runtime.WindowIsMaximised(a.ctx)
+	return a.winCtrl.toggleMaximize(a.ctx)
 }
 
 func (a *App) WindowIsMaximized() bool {
-	if a.ctx == nil {
-		return false
-	}
-	return runtime.WindowIsMaximised(a.ctx)
+	return a.winCtrl.isMaximized(a.ctx)
+}
+
+func (a *App) WindowBeginResize(edge string) {
+	a.winCtrl.beginResize(edge)
+}
+
+func (a *App) WindowUpdateResize() {
+	a.winCtrl.updateResize()
+}
+
+func (a *App) WindowEndResize() {
+	a.winCtrl.endResize()
 }
 
 func (a *App) WindowClose() {

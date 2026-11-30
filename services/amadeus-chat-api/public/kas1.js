@@ -9,14 +9,13 @@
 
   // Exact Garrett Gunnell (AcerolaFX) 14-glyph table baked into kurisu.kasc:
   //   0..9  : Luminance ramp  ' ' '.' ':' 'c' 'o' 'P' 'O' '?' '@' '█'
-  //   10..13: Sobel edge dirs '|' '_' '\' '/' (diagonals flip cleanly when mirrored!)
+  //   10..13: Sobel edge dirs '|' '_' '\' '/' (diagonals flip cleanly when mirrored)
   const ACEROLA_MIRROR = [" ", ".", ":", "c", "o", "P", "O", "?", "@", "█", "|", "_", "/", "\\"];
   const ACEROLA_DIRECT = [" ", ".", ":", "c", "o", "P", "O", "?", "@", "█", "|", "_", "\\", "/"];
 
   let loadedReelPromise = null;
   let cachedReel = null;
 
-  // Spatial noise & organic edge fade ported directly from native/intro.hpp
   function ease(t) {
     const x = Math.max(0, Math.min(1, t));
     return x * x * (3 - 2 * x);
@@ -41,8 +40,8 @@
   }
 
   function reelEdge(distance, along, seed, t) {
-    const width = 6.5;
-    const displacement = 3.2;
+    const width = 5.5;
+    const displacement = 2.8;
     if (distance <= 0) return 0;
     if (distance >= width + displacement) return 1;
     const inset = displacement * noise(along * 0.085 + t, seed + 0.63 * t);
@@ -90,9 +89,9 @@
   }
 
   /**
-   * Renders the full Splash Screen AcerolaFX ASCII clip + ambient binary grain
-   * and Steins;Gate divergence numbers (0.XXXXXX) in strict 1:1 PT Mono cells,
-   * framing ABOVE and AROUND the bottom-centered Amadeus ASCII logo.
+   * Renders the Splash Screen AcerolaFX ASCII clip positioned cleanly to the RIGHT
+   * of the vertical border of the giant letter 'A' in the logo (clipLeftCol),
+   * plus ambient 0/1 grain and floating divergence numbers (0.XXXXXX).
    */
   function drawSplash(ctx, fm, nowMs, opts = {}) {
     const reel = cachedReel;
@@ -102,7 +101,8 @@
     const rows = fm.rows;
     const topRow = opts.topRow ?? 1;
     const bottomRow = opts.bottomRow ?? rows - 1;
-    const availRows = Math.max(4, bottomRow - topRow);
+    const clipLeftCol = Math.max(0, Math.min(cols - 10, opts.clipLeftCol ?? Math.floor(cols * 0.45)));
+    const clipBottomRow = Math.min(bottomRow, opts.clipBottomRow ?? bottomRow);
     const mirror = opts.mirror !== false;
     const table = mirror ? ACEROLA_MIRROR : ACEROLA_DIRECT;
 
@@ -114,24 +114,23 @@
     ctx.textBaseline = "middle";
     ctx.textAlign = "left";
 
-    // 1. Subtle 0/1 binary cloud grain (ported from intro.hpp::grain) across full splash
-    const grainStepX = 2;
+    // 1. Subtle 0/1 binary cloud grain (from intro.hpp::grain)
     for (let y = topRow; y < bottomRow; y++) {
       const py = (y + 0.5) * ch;
       const edgeFadeY = ease((bottomRow - y) / 4);
-      for (let x = 0; x < cols; x += grainStepX) {
+      for (let x = 0; x < cols; x += 2) {
         const cloud = noise(x * 0.055 + seconds * 0.032, y * 0.055 - seconds * 0.021);
         if (cloud < 0.48) continue;
         const speck = lattice(x * 7 + 13, y * 11 + Math.floor(seconds * 1.4));
         const val = ease((0.45 * cloud + 0.55 * speck - 0.54) / 0.34);
-        const alpha = 0.28 * val * edgeFadeY;
+        const alpha = 0.25 * val * edgeFadeY;
         if (alpha < 0.04) continue;
         ctx.fillStyle = `rgba(168,92,154,${alpha.toFixed(3)})`;
         ctx.fillText(speck > 0.5 ? "1" : "0", x * cw, py, cw);
       }
     }
 
-    // 2. Floating Steins;Gate divergence numbers (0.XXXXXX) in empty regions (intro.hpp::grainNumbers)
+    // 2. Floating Steins;Gate divergence numbers (0.XXXXXX)
     const slotW = 18;
     const slotH = 5;
     for (let row = topRow + 1; row < bottomRow - 2; row += slotH) {
@@ -158,29 +157,29 @@
       }
     }
 
-    // 3. Center-upper & surrounding AcerolaFX ASCII clip (kurisu.kasc) in strict 1:1 cells
+    // 3. AcerolaFX ASCII clip strictly to the RIGHT of the big 'A' vertical border
     if (reel) {
-      const boxPxW = cols * cw;
+      const availCols = Math.max(12, cols - clipLeftCol);
+      const availRows = Math.max(10, clipBottomRow - topRow);
+      const boxPxW = availCols * cw;
       const boxPxH = availRows * ch;
-      // Large square reel spanning above & around the bottom-centered logo
-      const sidePx = Math.min(boxPxW * 0.94, Math.max(boxPxH * 1.02, boxPxW * 0.58));
-      const drawCols = Math.min(cols, Math.max(16, Math.floor(sidePx / cw)));
-      const drawRows = Math.min(availRows, Math.max(12, Math.floor(sidePx / ch)));
-      const offX = Math.floor((cols - drawCols) / 2);
-      // Anchor near topRow so Kurisu rises above and wraps around the bottom logo
-      const offY = topRow + Math.max(0, Math.floor((availRows - drawRows) * 0.18));
+      const sidePx = Math.min(boxPxW, boxPxH);
+      const drawCols = Math.min(availCols, Math.max(12, Math.floor(sidePx / cw)));
+      const drawRows = Math.min(availRows, Math.max(10, Math.floor(sidePx / ch)));
+      const offX = clipLeftCol + Math.max(0, Math.floor((availCols - drawCols) * 0.25));
+      const offY = topRow + Math.max(0, Math.floor((availRows - drawRows) * 0.12));
 
       const frameOff = frameOffset(reel, Math.floor(nowMs));
       for (let r = 0; r < drawRows; r++) {
         const y = offY + r;
-        if (y < topRow || y >= bottomRow) continue;
+        if (y < topRow || y >= clipBottomRow) continue;
         const sy = Math.min(reel.rows - 1, Math.floor(((r + 0.5) / drawRows) * reel.rows));
         const rowBase = frameOff + sy * reel.cols;
         const py = (y + 0.5) * ch;
 
         for (let c = 0; c < drawCols; c++) {
           const x = offX + c;
-          if (x < 0 || x >= cols) continue;
+          if (x < clipLeftCol || x >= cols) continue;
           let sx = Math.min(reel.cols - 1, Math.floor(((c + 0.5) / drawCols) * reel.cols));
           if (mirror) sx = reel.cols - 1 - sx;
           const byte = reel.buf[rowBase + sx];
@@ -189,7 +188,6 @@
           const chGlyph = table[glyphIdx];
           if (!chGlyph || chGlyph === " ") continue;
 
-          // Organic moving edge fade from intro.hpp
           const alpha =
             reelEdge(c + 0.5, r + 0.5, 17, edgeTime) *
             reelEdge(drawCols - (c + 0.5), r + 0.5, 109, edgeTime) *

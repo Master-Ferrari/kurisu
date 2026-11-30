@@ -93,6 +93,14 @@ test("chat API supports fork, per-chat workspace binding, and Telegram blockquot
   const mockGateway = {
     ready: true,
     async request(method, params) {
+      if (method === "models.list") {
+        return {
+          models: [
+            { id: "gpt-6.2-astra", provider: "openai", name: "GPT-6.2 Astra", reasoning: true, thinkingLevels: [{ id: "low" }, { id: "medium" }, { id: "high" }, { id: "xhigh" }] },
+            { id: "gpt-5.4-nano", provider: "openai", name: "GPT-5.4 Nano", reasoning: false },
+          ],
+        };
+      }
       if (method === "sessions.list") {
         return {
           sessions: [
@@ -220,6 +228,31 @@ test("chat API supports fork, per-chat workspace binding, and Telegram blockquot
       body: JSON.stringify({ id: "req-1", topic: 0 }),
     });
     assert.equal(appRes.status, 200);
+
+    // Verify /app/api/models + /app/api/sessions/patch (rename, pin, model, xhigh thinking)
+    const modelsRes = await fetch(`${base}/app/api/models`, { headers: hdrs });
+    assert.equal(modelsRes.status, 200);
+    const modelsJson = await modelsRes.json();
+    assert.equal(modelsJson.models.length, 2);
+    assert.deepEqual(modelsJson.models[0].thinkingOptions, ["low", "medium", "high", "xhigh"]);
+
+    const patchRes = await fetch(`${base}/app/api/sessions/patch`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({
+        sessionKey: "agent:admin:telegram:direct:332387588:thread:332387588:1",
+        title: "Главный рабочий тред",
+        pinned: true,
+        model: "openai/gpt-6.2-astra",
+        thinkingLevel: "xhigh",
+      }),
+    });
+    assert.equal(patchRes.status, 200);
+    const patchJson = await patchRes.json();
+    assert.equal(patchJson.session.title, "Главный рабочий тред");
+    assert.equal(patchJson.session.pinned, true);
+    assert.equal(patchJson.session.model, "openai/gpt-6.2-astra");
+    assert.equal(patchJson.session.thinkingLevel, "xhigh");
   } finally {
     server.close();
     await fs.rm(tmp, { recursive: true, force: true });

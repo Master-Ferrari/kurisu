@@ -55,6 +55,7 @@ export class FrameMono {
       bg: this.palette.background,
       line: this.palette.line,
       pos: this.palette.positive,
+      ch: cellHeight + 'px',
     })) {
       this.element.style.setProperty('--fm-' + k, v);
     }
@@ -390,6 +391,10 @@ export class FrameMono {
       this.reconcileDrag(item);
       return;
     }
+    if (item.type === 'splitter') {
+      this.reconcileSplitter(item);
+      return;
+    }
     if (item.type === 'art' || item.type === 'box' || item.type === 'vline' || item.type === 'line') {
       // Pure canvas-grid primitives don't need individual DOM nodes
       return;
@@ -514,6 +519,66 @@ export class FrameMono {
         el.setAttribute('aria-expanded', String(this.menuId === item.id));
       }
     }
+  }
+
+  reconcileSplitter(item) {
+    let entry = this.nodes.get(item.id);
+    if (entry && !entry.isSplitter) {
+      entry.view?.dispose();
+      entry.el.remove();
+      this.nodes.delete(item.id);
+      entry = null;
+    }
+    if (!entry) {
+      const el = document.createElement('div');
+      el.className = 'fm-splitter';
+      el.dataset.fmId = item.id;
+      el.setAttribute('role', 'separator');
+      el.setAttribute('aria-orientation', 'vertical');
+      entry = { el, item, isSplitter: true, hover: false, dragging: false };
+      this.nodes.set(item.id, entry);
+      this.layer.append(el);
+      const colAt = (e) => {
+        const r = this.element.getBoundingClientRect();
+        const scale = r.width / (this.columns * this.cellWidth) || 1;
+        return Math.round((e.clientX - r.left) / scale / this.cellWidth);
+      };
+      el.addEventListener('pointerenter', () => {
+        entry.hover = true;
+        this.paint();
+      });
+      el.addEventListener('pointerleave', () => {
+        entry.hover = false;
+        this.paint();
+      });
+      el.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        entry.dragging = true;
+        if (e.isTrusted) el.setPointerCapture(e.pointerId);
+        this.paint();
+      });
+      el.addEventListener('pointermove', (e) => {
+        if (!entry.dragging) return;
+        entry.item.onDrag?.(colAt(e));
+      });
+      const stop = () => {
+        if (!entry.dragging) return;
+        entry.dragging = false;
+        this.paint();
+      };
+      el.addEventListener('pointerup', stop);
+      el.addEventListener('pointercancel', stop);
+      el.addEventListener('lostpointercapture', stop);
+    }
+    entry.item = item;
+    // Give a comfortable 10px hit area centered on the exact cell column
+    Object.assign(entry.el.style, {
+      left: Math.max(0, item.x * this.cellWidth - 1) + 'px',
+      top: item.y * this.cellHeight + 'px',
+      width: Math.max(10, this.cellWidth + 2) + 'px',
+      height: (item.height ?? 1) * this.cellHeight + 'px',
+    });
   }
 
   reconcileDrag(item) {
@@ -836,40 +901,27 @@ export class FrameMono {
       2,
       Math.min(this.columns - x, Math.max(2, ...options.map((o) => textWidth(buttonText(o.text, false, true)) + 2)))
     );
-    if (this.scrollHost) {
-      const host = this.scrollHost;
-      const needed = Math.min(options.length, Math.max(1, Math.floor(host.clientHeight / this.cellHeight) - 1));
-      if ((y + needed) * this.cellHeight > host.scrollTop + host.clientHeight) {
-        host.scrollTop = (y + needed) * this.cellHeight - host.clientHeight;
-      }
-    }
-    const bottom = this.scrollHost
-      ? Math.floor((this.scrollHost.scrollTop + this.scrollHost.clientHeight) / this.cellHeight)
-      : this.rows;
-    const visibleRows = Math.max(0, Math.min(this.rows, bottom) - y);
+    const maxVisible = Math.max(1, Math.min(options.length, Math.min(16, this.rows - y)));
+    const visibleRows = this.scrollHost
+      ? Math.max(1, Math.min(options.length, Math.floor((this.scrollHost.scrollTop + this.scrollHost.clientHeight) / this.cellHeight) - y))
+      : maxVisible;
     Object.assign(menu.style, {
       left: x * this.cellWidth + 'px',
       top: y * this.cellHeight + 'px',
       width: width * this.cellWidth + 'px',
       maxHeight: visibleRows * this.cellHeight + 'px',
-      overflowY: 'auto',
     });
     options.forEach((option, index) => {
       const b = document.createElement('button');
       b.type = 'button';
-      b.textContent = option.text;
+      const prefix = index === options.length - 1 ? '╰ ' : '├ ';
+      const lbl = fitText(buttonText(option.text, false, true), width - 2);
+      b.textContent = prefix + lbl;
       b.setAttribute('role', 'menuitem');
       b.disabled = !!option.disabled;
       b.addEventListener('keydown', (e) => {
         if (!b.disabled && ['Enter', ' '].includes(e.key)) {
           this.pressed = { menuIndex: index };
-          this.paint();
-        }
-      });
-      b.addEventListener('focus', () => {
-        if (this.menuInfo) {
-          this.menuInfo.offset = Math.max(0, Math.min(index, this.menuInfo.offset ?? 0));
-          if (index >= this.menuInfo.offset + visibleRows) this.menuInfo.offset = index - visibleRows + 1;
           this.paint();
         }
       });
@@ -897,20 +949,6 @@ export class FrameMono {
     this.element.append(menu);
     this.menu = menu;
     this.menuInfo = { x, y, width, options, visibleRows, offset: 0 };
-    menu.style.background = 'transparent';
-    menu.style.border = '0';
-    for (const b of menu.children) {
-      b.style.opacity = '0';
-      b.addEventListener('focus', () => this.paint());
-      b.addEventListener('pointerenter', () => {
-        this.menuHover = [...menu.children].indexOf(b);
-        this.paint();
-      });
-      b.addEventListener('pointerleave', () => {
-        this.menuHover = null;
-        this.paint();
-      });
-    }
     this.paint();
     trigger.setAttribute('aria-expanded', 'true');
     menu.querySelector('button:not(:disabled)')?.focus();
@@ -977,14 +1015,29 @@ export class FrameMono {
         }
         continue;
       }
+      if (item.type === 'splitter') {
+        const entry = this.nodes.get(item.id);
+        const hot = entry?.hover || entry?.dragging;
+        const h = item.height ?? this.rows - item.y;
+        const ch = hot ? '┃' : item.char || '┆';
+        const col = hot ? p.positive : item.color ?? p.line;
+        for (let i = 0; i < h; i++) {
+          this.grid.write(item.x, item.y + i, ch, { color: col });
+        }
+        continue;
+      }
       if (item.type === 'box') {
         const w = Math.max(2, item.width ?? 10);
         const h = Math.max(2, item.height ?? 3);
         const bc = item.color ?? p.line;
+        const tl = item.sharp ? '┌' : '╭';
+        const tr = item.sharp ? '┐' : '╮';
+        const bl = item.sharp ? '└' : '╰';
+        const br = item.sharp ? '┘' : '╯';
         if (item.bg) this.grid.fillBg(item.x, item.y, w, h, item.bg);
         const titleStr = item.title ? ' ' + fitText(item.title, Math.max(0, w - 4)) + ' ' : '';
         const topFill = Math.max(0, w - 2 - textWidth(titleStr));
-        this.grid.write(item.x, item.y, '┌' + (titleStr ? '─' + titleStr + '─'.repeat(Math.max(0, topFill - 1)) : '─'.repeat(w - 2)) + '┐', {
+        this.grid.write(item.x, item.y, tl + (titleStr ? '─' + titleStr + '─'.repeat(Math.max(0, topFill - 1)) : '─'.repeat(w - 2)) + tr, {
           color: bc,
         });
         if (titleStr) {
@@ -994,7 +1047,14 @@ export class FrameMono {
           this.grid.write(item.x, item.y + r, '│', { color: bc });
           this.grid.write(item.x + w - 1, item.y + r, '│', { color: bc });
         }
-        this.grid.write(item.x, item.y + h - 1, '└' + '─'.repeat(w - 2) + '┘', { color: bc });
+        if (Array.isArray(item.dividers)) {
+          for (const dr of item.dividers) {
+            if (dr > 0 && dr < h - 1) {
+              this.grid.write(item.x, item.y + dr, '├' + '─'.repeat(w - 2) + '┤', { color: bc });
+            }
+          }
+        }
+        this.grid.write(item.x, item.y + h - 1, bl + '─'.repeat(w - 2) + br, { color: bc });
         continue;
       }
       if (item.type === 'art') {

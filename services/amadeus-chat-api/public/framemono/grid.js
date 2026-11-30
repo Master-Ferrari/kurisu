@@ -2,7 +2,7 @@ const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 export const glyphs = text => [...segmenter.segment(String(text))].map(s => s.segment);
 // UI delimiters & box-drawing glyphs occupy one cell even when Unicode classifies them as wide.
 const singleCellBrackets = new Set([
-  ...'(){}<>«»‹›⟨⟩⟪⟫〈〉《》❨❩❪❫❬❭❮❯❰❱❲❳❴❵⦅⦆⦃⦄⦗⦘⦋⦌┌┐└┘╭╮╰╯╔╗╚╝├┤┬┴┼╠╣┣┫│┃║→←↑↓▸◂▹◃▲▼◆◇■□●○•♪⑂─━═［］【】〖〗〔〕⟦⟧「」『』⌈⌉⌊⌋'
+  ...'(){}<>«»‹›⟨⟩⟪⟫〈〉《》❨❩❪❫❬❭❮❯❰❱❲❳❴❵⦅⦆⦃⦄⦗⦘⦋⦌┌┐└┘╭╮╰╯╔╗╚╝├┤┬┴┼╠╣┣┫│┃┆║→←↑↓▸◂▹◃▲▼◆◇■□❐●○•♪⑂✎✦×−─━═［］【】〖〗〔〕⟦⟧「」『』⌈⌉⌊⌋'
 ]);
 export function widthOf(glyph) {
   if (singleCellBrackets.has(glyph)) return 1;
