@@ -768,7 +768,7 @@ function buildMessageItems(innerW, viewH) {
     const m = list[idx];
     const isUser = m.role === 'user';
     const railColor = isUser ? PALETTE.positive : PALETTE.botAccent;
-    const who = isUser ? myNick : 'курису';
+    const who = isUser ? myNick : '@kurisu';
     const toolStr = !isUser && m.tools?.length ? ` [${m.tools.join(', ')}]` : '';
 
     // Actions dropdown (···) on BOTH user and Kurisu finished messages:
