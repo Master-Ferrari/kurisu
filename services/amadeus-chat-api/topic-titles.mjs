@@ -134,3 +134,41 @@ export function createTopicTitleResolver({ openclawDir = DEFAULT_OPENCLAW_DIR, t
     return data;
   };
 }
+
+export function readTelegramUsernameFromDb(owner, { openclawDir = DEFAULT_OPENCLAW_DIR } = {}) {
+  const sqlitePath = path.join(openclawDir, "state", "openclaw.sqlite");
+  if (!fs.existsSync(sqlitePath)) return "";
+  let db;
+  try {
+    db = new DatabaseSync(sqlitePath, { open: true, readOnly: true });
+    const row = db
+      .prepare(
+        `SELECT value_json
+         FROM plugin_state_entries
+         WHERE plugin_id = 'telegram'
+           AND namespace = 'telegram.message-cache'
+           AND entry_key LIKE ?
+         ORDER BY created_at DESC
+         LIMIT 1`
+      )
+      .get(`%:${owner}:%`);
+    if (row?.value_json) {
+      const msg = JSON.parse(row.value_json)?.sourceMessage;
+      const uname = msg?.chat?.username || (!msg?.from?.is_bot ? msg?.from?.username : "");
+      if (typeof uname === "string" && uname.trim()) {
+        return "@" + uname.trim().replace(/^@+/, "");
+      }
+      const fname = msg?.chat?.first_name || (!msg?.from?.is_bot ? msg?.from?.first_name : "");
+      if (typeof fname === "string" && fname.trim()) {
+        return fname.trim();
+      }
+    }
+  } catch {
+    // Graceful fallback
+  } finally {
+    try {
+      db?.close();
+    } catch {}
+  }
+  return "";
+}

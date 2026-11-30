@@ -36,6 +36,7 @@ func main() {
 		Height:           840,
 		MinWidth:         820,
 		MinHeight:        560,
+		WindowStartState: options.Maximised,
 		Frameless:        true,
 		CSSDragProperty:  "--wails-draggable",
 		CSSDragValue:     "drag",
@@ -53,6 +54,7 @@ func main() {
 			Appearance: mac.NSAppearanceNameDarkAqua,
 		},
 		OnStartup:  app.startup,
+		OnDomReady: app.domReady,
 		OnShutdown: app.shutdown,
 		Bind: []interface{}{
 			app,

@@ -14,6 +14,16 @@ type winWindowCtrl struct {
 	maximized bool
 }
 
+func (w *winWindowCtrl) maximize(ctx context.Context) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if ctx != nil {
+		runtime.WindowMaximise(ctx)
+		w.maximized = true
+	}
+	return w.maximized
+}
+
 func (w *winWindowCtrl) toggleMaximize(ctx context.Context) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()

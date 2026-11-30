@@ -112,6 +112,9 @@ test("chat API supports fork, per-chat workspace binding, and Telegram blockquot
       if (method === "sessions.fork") {
         return { sessionKey: "agent:admin:web:fork-xyz", editorText: "Предыдущий промпт" };
       }
+      if (method === "sessions.rewind") {
+        return { ok: true, editorText: "Повторный промпт" };
+      }
       if (method === "chat.send") {
         return { ok: true, runId: "run-mirror-1", status: "accepted" };
       }
@@ -253,6 +256,19 @@ test("chat API supports fork, per-chat workspace binding, and Telegram blockquot
     assert.equal(patchJson.session.pinned, true);
     assert.equal(patchJson.session.model, "openai/gpt-6.2-astra");
     assert.equal(patchJson.session.thinkingLevel, "xhigh");
+
+    // Verify /app/api/sessions/rewind ("скачок в прошлое")
+    const rwRes = await fetch(`${base}/app/api/sessions/rewind`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({
+        sessionKey: "agent:admin:telegram:direct:332387588:thread:332387588:1",
+        entryId: "e1",
+      }),
+    });
+    assert.equal(rwRes.status, 200);
+    const rwJson = await rwRes.json();
+    assert.equal(rwJson.editorText, "Повторный промпт");
   } finally {
     server.close();
     await fs.rm(tmp, { recursive: true, force: true });

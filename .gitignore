@@ -23,4 +23,9 @@ dist/
 !apps/amadeus-desktop/frontend/dist/
 !apps/amadeus-desktop/frontend/dist/**
 build/
+!apps/amadeus-desktop/build/
+!apps/amadeus-desktop/build/appicon.png
+!apps/amadeus-desktop/build/windows/
+!apps/amadeus-desktop/build/windows/icon.ico
+apps/amadeus-desktop/build/bin/
 node_modules/

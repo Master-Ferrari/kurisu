@@ -58,6 +58,10 @@ func (a *App) startup(ctx context.Context) {
 	_ = a.EnsureAuth()
 }
 
+func (a *App) domReady(ctx context.Context) {
+	a.winCtrl.maximize(ctx)
+}
+
 func (a *App) shutdown(ctx context.Context) {
 	a.ws.Disconnect()
 }

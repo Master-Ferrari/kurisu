@@ -40,6 +40,8 @@ const AMADEUS_LOGO_UNCUT = [
   { text: '                                              |@@/', color: '#f682b3' },
   { text: '                                              |/', color: '#f682b3' },
 ];
+const LOGO_CORE_WIDTH = 94;
+const CALL_FROM_KURISU_END = 136;
 
 const CELL_W = 8;
 const CELL_H = 14;
@@ -61,7 +63,6 @@ const PALETTE = {
   amber: '#ffd18c',
   codeBg: '#1b132e',
   activeBg: '#271a40',
-  inputBg: '#191229',
   titleBg: '#100b1b',
 };
 
@@ -85,7 +86,7 @@ const state = {
   rows: 52,
   sidebarCols: Number(loadPref(SIDEBAR_PREF_KEY, '34')) || 34,
   screen: 'splash', // 'splash' | 'main'
-  platform: 'web',  // 'windows' | 'darwin' | 'linux' | 'web'
+  platform: 'web',
   maximized: false,
   me: null,
   models: [],
@@ -111,7 +112,7 @@ const state = {
   modal: null,
   vmBrowse: { rootId: '', relPath: '.', roots: [], dirs: [], newDirName: '', loading: false, error: '' },
   es: null,
-  splashLayout: { logoX: 6, logoY: 20 },
+  splashLayout: { logoX: 1, logoY: 20 },
 };
 
 function getNative() {
@@ -238,13 +239,13 @@ const frame = new FrameMono({
   label: 'Amadeus',
   onBeforeCells: (ctx, fm) => {
     if (state.screen === 'splash' && window.AmadeusKAS1) {
-      const { logoX, logoY } = state.splashLayout;
-      // Right vertical border of big 'A' ('|@@|') ends at logoX + 62
+      const { logoX } = state.splashLayout;
+      // Right vertical edge of giant 'A' ('|@@|') ends at logoX + 62
       window.AmadeusKAS1.drawSplash(ctx, fm, performance.now(), {
         topRow: 1,
         bottomRow: fm.rows - 1,
         clipLeftCol: logoX + 63,
-        clipBottomRow: Math.min(fm.rows - 1, logoY + 34),
+        minDrawCols: Math.round(LOGO_CORE_WIDTH * 0.8),
         mirror: true,
       });
     }
@@ -319,14 +320,21 @@ function buildSplashItems() {
   const rows = state.rows;
   const items = [...buildTitlebarItems()];
 
-  const logoLines = AMADEUS_LOGO_UNCUT;
-  const logoH = logoLines.length; // 37 rows
-  const maxLogoW = cols >= 140 ? 136 : 95;
-  // Shifted 5 chars left as requested
-  const logoX = Math.max(0, Math.floor((cols - maxLogoW) / 2) - 5);
+  // Anchor logo to the left side of the window
+  const logoX = 1;
+  const logoH = AMADEUS_LOGO_UNCUT.length; // 37 rows
   const logoY = Math.max(2, rows - logoH - 1);
   state.splashLayout = { logoX, logoY };
 
+  // Hide "call from kurisu" text cleanly if it would clip against the right edge of the window
+  const hideCallBanner = logoX + CALL_FROM_KURISU_END > cols;
+  const logoLines = hideCallBanner
+    ? AMADEUS_LOGO_UNCUT.map((row, idx) =>
+        idx >= 31 && idx <= 34 ? { ...row, text: row.text.slice(0, 58).trimEnd() } : row
+      )
+    : AMADEUS_LOGO_UNCUT;
+
+  // Opaque ONLY on exact non-space character cells (no empty halo gap so video shows right up to every glyph!)
   items.push({
     id: 'splash-logo',
     type: 'art',
@@ -335,11 +343,10 @@ function buildSplashItems() {
     width: cols - logoX,
     height: Math.min(logoH, Math.max(1, rows - logoY)),
     inkBg: PALETTE.background,
-    inkHalo: PALETTE.background,
     lines: logoLines,
   });
 
-  // Buttons perched directly ABOVE the horizontal bar (|@@|____________________) over 'u' (logo row 16, cols 63..82)
+  // Buttons perched directly above the horizontal bar (|@@|____________________) over 'u'
   const enterTxt = '[войти]';
   const midiTxt = state.midiWanted
     ? state.midiPlaying
@@ -347,13 +354,13 @@ function buildSplashItems() {
       : '[♪ миди:вкл…]'
     : '[♪ миди:выкл]';
   const btnY = Math.max(2, Math.min(rows - 2, logoY + 15));
-  const btnX = Math.min(cols - textWidth(enterTxt) - textWidth(midiTxt) - 3, logoX + 64);
+  const btnX = Math.max(2, Math.min(cols - textWidth(enterTxt) - textWidth(midiTxt) - 3, logoX + 64));
 
   items.push(
     {
       id: 'splash-enter',
       type: 'button',
-      x: Math.max(2, btnX),
+      x: btnX,
       y: btnY,
       text: enterTxt,
       color: PALETTE.positive,
@@ -363,7 +370,7 @@ function buildSplashItems() {
     {
       id: 'splash-midi',
       type: 'button',
-      x: Math.max(2, btnX) + textWidth(enterTxt) + 2,
+      x: btnX + textWidth(enterTxt) + 2,
       y: btnY,
       text: midiTxt,
       color: state.midiWanted ? PALETTE.green : PALETTE.muted,
@@ -388,7 +395,7 @@ function buildSplashItems() {
   return items;
 }
 
-// --- Screen 2: Main Workspace (Rounded Panels + Resizable Splitter + Pinning + Full Toolbar) ---
+// --- Screen 2: Main Workspace ---
 function buildSessionItems(innerW) {
   const items = [];
   let y = 0;
@@ -412,7 +419,7 @@ function buildSessionItems(innerW) {
       const timeTag = formatShortTime(s.updatedAt);
       const rightMeta = [wsTag, timeTag].filter(Boolean).join(' ');
       const metaW = rightMeta ? textWidth(rightMeta) + 1 : 0;
-      const pinBtnW = 3; // '(◆)' or '(◇)'
+      const pinBtnW = 3;
       const prefix = isActive ? '▸ ' : '  ';
       const forkIcon = s.forkedFrom ? '⑂ ' : '';
       const titleBudget = Math.max(6, innerW - 1 - pinBtnW - 1 - metaW);
@@ -489,7 +496,7 @@ function buildMessageItems(innerW, viewH) {
       ? [
           'Напиши сообщение в поле ниже и нажми Enter.',
           'Кнопка (среда:…) привязывает к этому чату папку на ПК или ВМ.',
-          'Любой шаг переписки можно ответвить кнопкой (⑂ форк).',
+          'У ответов Курису в меню (···) доступны «дивергенция» и «скачок в прошлое».',
         ]
       : [
           'Выбери диалог слева или нажми (новый диалог).',
@@ -521,23 +528,49 @@ function buildMessageItems(innerW, viewH) {
     const toolStr = !isUser && m.tools?.length ? ` [${m.tools.join(', ')}]` : '';
     const timeStr = m.timestamp ? ` · ${formatShortTime(m.timestamp)}` : '';
 
-    let forkEntryId = null;
-    if (!m.streaming && isUser && m.entryId) {
-      forkEntryId = m.entryId;
-    } else if (!m.streaming && !isUser) {
+    // Actions dropdown (···) ONLY on Kurisu's finished messages:
+    //   - "дивергенция" (fork to new chat from this point)
+    //   - "скачок в прошлое" (rewind in-place inside this same chat to repeat/re-ask)
+    let menuOpts = null;
+    if (!m.streaming && !isUser) {
+      const prevUser = [...list.slice(0, idx)].reverse().find((x) => x.role === 'user' && x.entryId);
       const nextUser = list.slice(idx + 1).find((x) => x.role === 'user' && x.entryId);
-      if (nextUser) forkEntryId = nextUser.entryId;
+      const forkTarget = nextUser || prevUser;
+      const rewindTarget = prevUser;
+      if (forkTarget || rewindTarget) {
+        menuOpts = [];
+        if (forkTarget) {
+          menuOpts.push({
+            text: 'дивергенция',
+            onActivate: () => openForkModal(forkTarget.entryId, m.text),
+          });
+        }
+        if (rewindTarget) {
+          menuOpts.push({
+            text: 'скачок в прошлое',
+            onActivate: () => performTimeLeap(rewindTarget.entryId),
+          });
+        }
+      }
     }
 
-    const forkBtnText = '[⑂ форк]';
-    const forkBtnW = textWidth('(⑂ форк)');
-    const headerMax = forkEntryId ? contentW - forkBtnW - 3 : contentW;
+    const menuW = 7; // ' (···) '
+    const headerMax = menuOpts ? contentW - menuW - 1 : contentW;
     const headerLeft = fitText(`╭─ ${who}${toolStr}${timeStr} `, headerMax, true);
     const ruleFill = Math.max(1, headerMax - textWidth(headerLeft));
 
     items.push({ id: `mh-${idx}`, type: 'text', x: 1, y, width: headerMax, text: headerLeft + '─'.repeat(ruleFill), color: railColor });
-    if (forkEntryId) {
-      items.push({ id: `mfork-${idx}`, type: 'button', x: 1 + contentW - forkBtnW, y, text: forkBtnText, color: PALETTE.muted, onActivate: () => openForkModal(forkEntryId, m.text) });
+    if (menuOpts) {
+      items.push({
+        id: `mact-${idx}`,
+        type: 'menu',
+        x: 1 + contentW - menuW,
+        y,
+        width: menuW,
+        text: '[···]',
+        label: 'действия с ответом Курису',
+        options: menuOpts,
+      });
     }
     y++;
 
@@ -680,15 +713,15 @@ function buildModalOverlay() {
       y,
       width: w,
       height: h,
-      label: 'форк диалога',
+      label: 'дивергенция',
       onDismiss: () => { state.modal = null; draw(); },
       items: [
-        { id: 'fk-box', type: 'box', x: 0, y: 0, width: w, height: h, title: '⑂ форк диалога от шага', color: PALETTE.positive },
+        { id: 'fk-box', type: 'box', x: 0, y: 0, width: w, height: h, title: '⑂ дивергенция — новая ветка диалога', color: PALETTE.positive },
         { id: 'fk-prev', type: 'text', x: 3, y: 2, width: w - 6, text: `Точка: «${fitText(m.excerpt || '', w - 16, true)}»`, color: PALETTE.muted },
-        { id: 'fk-lbl', type: 'text', x: 3, y: 4, width: w - 6, text: 'Название новой ветки:', color: PALETTE.foreground },
-        { id: 'fk-input', type: 'input', x: 3, y: 6, width: w - 6, value: m.title || '', label: 'название форка', maxLength: 72, onInput: (v) => { m.title = v; }, onSubmit: submit },
-        { id: 'fk-ok', type: 'button', x: 3, y: 9, text: '[создать форк]', onActivate: submit },
-        { id: 'fk-cancel', type: 'button', x: 21, y: 9, text: '[отмена]', intent: 'danger', onActivate: () => { state.modal = null; draw(); } },
+        { id: 'fk-lbl', type: 'text', x: 3, y: 4, width: w - 6, text: 'Название новой мировой линии:', color: PALETTE.foreground },
+        { id: 'fk-input', type: 'input', x: 3, y: 6, width: w - 6, value: m.title || '', label: 'название ветки', maxLength: 72, onInput: (v) => { m.title = v; }, onSubmit: submit },
+        { id: 'fk-ok', type: 'button', x: 3, y: 9, text: '[создать ветку]', onActivate: submit },
+        { id: 'fk-cancel', type: 'button', x: 22, y: 9, text: '[отмена]', intent: 'danger', onActivate: () => { state.modal = null; draw(); } },
       ],
     };
   }
@@ -866,7 +899,7 @@ function buildMainItems() {
   const rows = state.rows;
   const panelTop = 1;
   const statusY = rows - 1;
-  const panelBottom = statusY - 1; // inclusive bottom border of panels
+  const panelBottom = statusY - 1;
   const panelH = Math.max(10, panelBottom - panelTop + 1);
 
   const sidebarW = clampSidebar(state.sidebarCols);
@@ -874,8 +907,13 @@ function buildMainItems() {
   const rightX = splitterX + 1;
   const rightW = Math.max(42, cols - rightX);
 
-  // Composer sits in its own rounded box at the bottom of the right side
-  const composerBoxH = 5; // ╭─╮ + 3 text rows + ╰─╯
+  // Dynamic 2x expandable composer (3 -> up to 6 rows based on wrapped lines, then scrolls)
+  const sendBtnText = state.streamingRunId ? '[стоп]' : '[отправить]';
+  const sendBtnW = textWidth(sendBtnText);
+  const inputW = Math.max(14, rightW - sendBtnW - 6);
+  const wrappedLines = state.composerText ? wrapWords(state.composerText, inputW).length : 1;
+  const composerRows = Math.min(6, Math.max(3, wrappedLines));
+  const composerBoxH = composerRows + 2;
   const composerBoxY = panelBottom - composerBoxH + 1;
   const chatBoxH = Math.max(8, composerBoxY - panelTop);
 
@@ -893,6 +931,9 @@ function buildMainItems() {
     dividers: [2],
   });
 
+  // Refresh button: "обновить" when space allows, compact "↻" when sidebar is narrow
+  const refTxt = sidebarW >= 30 ? '[обновить]' : '[↻]';
+  const refW = textWidth(refTxt);
   items.push(
     {
       id: 'btn-new-proj',
@@ -909,9 +950,9 @@ function buildMainItems() {
     {
       id: 'btn-refresh',
       type: 'button',
-      x: Math.max(17, sidebarW - 5),
+      x: Math.max(17, sidebarW - refW - 2),
       y: panelTop + 1,
-      text: '[↻]',
+      text: refTxt,
       color: PALETTE.muted,
       label: 'обновить список чатов',
       onActivate: async () => {
@@ -936,7 +977,7 @@ function buildMainItems() {
     items: sessBuilt.items,
   });
 
-  // 2. Draggable Vertical Splitter between Left and Right Rounded Panels
+  // 2. Draggable Vertical Splitter
   items.push({
     id: 'sidebar-splitter',
     type: 'splitter',
@@ -954,7 +995,65 @@ function buildMainItems() {
     },
   });
 
-  // 3. Right Chat Rounded Panel (2-row header + message stream)
+  // 3. Right Chat Rounded Panel — 1 header row whenever everything fits, 2 rows only if narrow!
+  const s = activeSession();
+  const innerRightX = rightX + 2;
+  const innerRightMax = rightX + rightW - 2;
+  const availHeaderW = innerRightMax - innerRightX;
+
+  let envText = '[среда:нет]';
+  let envColor = PALETTE.muted;
+  let modelLbl = '';
+  let modelMenuW = 0;
+  let modelOptions = [];
+  let thinkOpts = [];
+  let curThink = '—';
+  let thinkLbl = '[усердие:—]';
+  let thinkW = 0;
+  let isTg = false;
+  let tgTxt = '[начат не в тг]';
+  let renTxt = '[переименовать]';
+  let pinTxt = '[закрепить]';
+
+  if (s) {
+    const ws = s.workspace || { mode: 'none' };
+    if (ws.mode === 'pc') {
+      const matched = state.pcMount.connected && (!ws.localPath || !state.pcMount.localPath || state.pcMount.localPath === ws.localPath);
+      envText = `[среда:пк\\${fitText(ws.name || 'папка', 14, true)}]`;
+      envColor = matched ? PALETTE.green : PALETTE.amber;
+    } else if (ws.mode === 'vm') {
+      envText = `[среда:вм/${fitText(ws.name || ws.relPath || 'папка', 14, true)}]`;
+      envColor = PALETTE.green;
+    }
+
+    const curModelId = s.model || state.defaultModel || 'gpt-6.2-astra';
+    const curModelShort = curModelId.includes('/') ? curModelId.split('/').pop() : curModelId;
+    modelLbl = `[модель:${fitText(curModelShort, 15, true)}]`;
+    modelMenuW = textWidth(modelLbl) + 2;
+    modelOptions = (state.models.length ? state.models : [{ id: curModelId, shortId: curModelShort }]).map((m) => ({
+      text: (m.id === curModelId || m.shortId === curModelShort ? '● ' : '  ') + m.shortId,
+      onActivate: () => patchActiveSession({ model: m.id }),
+    }));
+
+    thinkOpts = activeThinkingOptions();
+    curThink = thinkOpts.includes(state.thinking) ? state.thinking : thinkOpts[0] || '—';
+    thinkLbl = thinkOpts.length ? `[усердие:${curThink}]` : '[усердие:—]';
+    thinkW = textWidth(thinkLbl) + 2;
+
+    isTg = s.source === 'telegram';
+    tgTxt = isTg ? (state.mirrorTelegram ? '[дублировать в тг:вкл]' : '[дублировать в тг:выкл]') : '[начат не в тг]';
+    pinTxt = s.pinned ? '[открепить]' : '[закрепить]';
+  }
+
+  // Swapped button blocks:
+  //   Left block (with title): Title + [переименовать] [закрепить]
+  //   Right block: [среда:…] [модель:…] [усердие:…] [дублировать в тг:…]
+  const leftBtnsW = s ? textWidth(renTxt) + 1 + textWidth(pinTxt) : 0;
+  const rightBtnsW = s ? textWidth(envText) + 1 + modelMenuW + 1 + thinkW + 1 + textWidth(tgTxt) : 0;
+  const singleRowFits = !s || availHeaderW >= leftBtnsW + rightBtnsW + 18;
+  const headerRows = singleRowFits ? 1 : 2;
+  const dividerOffset = headerRows + 1;
+
   items.push({
     id: 'box-chat',
     type: 'box',
@@ -963,36 +1062,39 @@ function buildMainItems() {
     width: rightW,
     height: chatBoxH,
     color: PALETTE.line,
-    dividers: [3],
+    dividers: [dividerOffset],
   });
 
-  const s = activeSession();
-  const innerRightX = rightX + 2;
-  const innerRightMax = rightX + rightW - 2;
-
-  // Chat Header Row 1: Title + (переименовать) + (закрепить)/(открепить)
   if (s) {
-    const pinTxt = s.pinned ? '[открепить]' : '[закрепить]';
-    const renTxt = '[переименовать]';
-    const pinX = innerRightMax - textWidth(pinTxt);
-    const renX = pinX - 1 - textWidth(renTxt);
-    const titleMaxW = Math.max(8, renX - innerRightX - 2);
+    const yRow1 = panelTop + 1;
+    const yRightBlock = singleRowFits ? yRow1 : panelTop + 2;
+
+    // Place Right Block: [среда:…] [модель:…] [усердие:…] [дублировать в тг:…]
+    let rx = innerRightMax;
+    const tgW = textWidth(tgTxt);
+    rx -= tgW;
+    const tgX = rx;
+    rx -= 1 + thinkW;
+    const thinkX = rx;
+    rx -= 1 + modelMenuW;
+    const modelX = rx;
+    rx -= 1 + textWidth(envText);
+    const envX = rx;
+
+    // Place Left Block on Row 1: Title + [переименовать] [закрепить]
+    const row1RightLimit = singleRowFits ? envX - 2 : innerRightMax;
+    const maxTitleW = Math.max(8, row1RightLimit - innerRightX - leftBtnsW - 2);
+    const rawTitle = `${s.pinned ? '◆ ' : ''}${s.forkedFrom ? '⑂ ' : ''}${s.title}`;
+    const fittedTitle = fitText(rawTitle, maxTitleW, true);
+    const titleW = textWidth(fittedTitle);
 
     items.push(
-      {
-        id: 'chat-title',
-        type: 'text',
-        x: innerRightX,
-        y: panelTop + 1,
-        width: titleMaxW,
-        text: `${s.pinned ? '◆ ' : ''}${s.forkedFrom ? '⑂ ' : ''}${s.title}`,
-        color: PALETTE.positive,
-      },
+      { id: 'chat-title', type: 'text', x: innerRightX, y: yRow1, width: titleW, text: fittedTitle, color: PALETTE.positive },
       {
         id: 'btn-rename',
         type: 'button',
-        x: renX,
-        y: panelTop + 1,
+        x: innerRightX + titleW + 2,
+        y: yRow1,
         text: renTxt,
         color: PALETTE.muted,
         onActivate: () => {
@@ -1004,82 +1106,27 @@ function buildMainItems() {
       {
         id: 'btn-pin-cur',
         type: 'button',
-        x: pinX,
-        y: panelTop + 1,
+        x: innerRightX + titleW + 2 + textWidth(renTxt) + 1,
+        y: yRow1,
         text: pinTxt,
         color: s.pinned ? PALETTE.positive : PALETTE.muted,
         onActivate: () => togglePinSession(s),
       }
     );
-  } else {
-    items.push({
-      id: 'chat-title',
-      type: 'text',
-      x: innerRightX,
-      y: panelTop + 1,
-      width: Math.max(10, innerRightMax - innerRightX),
-      text: 'выбери диалог слева',
-      color: PALETTE.muted,
-    });
-  }
 
-  // Chat Header Row 2: среда · модель · усердие · дублировать в тг / начат не в тг
-  const hdr2Y = panelTop + 2;
-  let cx = innerRightX;
-
-  if (s) {
-    // 1. Среда: пк\папка | вм/папка | нет
-    const ws = s.workspace || { mode: 'none' };
-    let envText = '[среда:нет]';
-    let envColor = PALETTE.muted;
-    if (ws.mode === 'pc') {
-      const matched = state.pcMount.connected && (!ws.localPath || !state.pcMount.localPath || state.pcMount.localPath === ws.localPath);
-      envText = `[среда:пк\\${fitText(ws.name || 'папка', 14, true)}]`;
-      envColor = matched ? PALETTE.green : PALETTE.amber;
-    } else if (ws.mode === 'vm') {
-      envText = `[среда:вм/${fitText(ws.name || ws.relPath || 'папка', 14, true)}]`;
-      envColor = PALETTE.green;
+    // Render Right Block controls
+    if (envX >= innerRightX) {
+      items.push({ id: 'btn-workspace', type: 'button', x: envX, y: yRightBlock, text: envText, color: envColor, onActivate: () => openWorkspaceModal() });
     }
-    items.push({ id: 'btn-workspace', type: 'button', x: cx, y: hdr2Y, text: envText, color: envColor, onActivate: () => openWorkspaceModal() });
-    cx += textWidth(envText) + 1;
-
-    // 2. Модель (OpenClaw models.list)
-    const curModelId = s.model || state.defaultModel || 'gpt-6.2-astra';
-    const curModelShort = curModelId.includes('/') ? curModelId.split('/').pop() : curModelId;
-    const modelLbl = `[модель:${fitText(curModelShort, 16, true)}]`;
-    const modelMenuW = textWidth(modelLbl) + 2;
-    const modelOptions = (state.models.length
-      ? state.models
-      : [{ id: curModelId, shortId: curModelShort, name: curModelShort }]
-    ).map((m) => ({
-      text: (m.id === curModelId || m.shortId === curModelShort ? '● ' : '  ') + m.shortId,
-      onActivate: () => patchActiveSession({ model: m.id }),
-    }));
-    if (cx + modelMenuW < innerRightMax) {
-      items.push({
-        id: 'menu-model',
-        type: 'menu',
-        x: cx,
-        y: hdr2Y,
-        text: modelLbl,
-        width: modelMenuW,
-        label: 'выбор модели',
-        options: modelOptions,
-      });
-      cx += modelMenuW + 1;
+    if (modelX >= innerRightX) {
+      items.push({ id: 'menu-model', type: 'menu', x: modelX, y: yRightBlock, text: modelLbl, width: modelMenuW, label: 'выбор модели', options: modelOptions });
     }
-
-    // 3. Усердие (real reasoning levels from model/session!)
-    const thinkOpts = activeThinkingOptions();
-    const curThink = thinkOpts.includes(state.thinking) ? state.thinking : thinkOpts[0] || '—';
-    const thinkLbl = thinkOpts.length ? `[усердие:${curThink}]` : '[усердие:—]';
-    const thinkW = textWidth(thinkLbl) + 2;
-    if (cx + thinkW < innerRightMax) {
+    if (thinkX >= innerRightX) {
       items.push({
         id: 'menu-thinking',
         type: 'menu',
-        x: cx,
-        y: hdr2Y,
+        x: thinkX,
+        y: yRightBlock,
         text: thinkLbl,
         width: thinkW,
         disabled: thinkOpts.length === 0,
@@ -1092,24 +1139,13 @@ function buildMainItems() {
           },
         })),
       });
-      cx += thinkW + 1;
     }
-
-    // 4. Дублировать в тг (active by default for TG chats; disabled "начат не в тг" for non-TG chats)
-    const isTg = s.source === 'telegram';
-    const tgTxt = isTg
-      ? state.mirrorTelegram
-        ? '[дублировать в тг:вкл]'
-        : '[дублировать в тг:выкл]'
-      : '[начат не в тг]';
-    const tgW = textWidth(tgTxt);
-    const tgX = Math.max(cx, innerRightMax - tgW);
-    if (tgX + tgW <= rightX + rightW - 1) {
+    if (tgX >= innerRightX) {
       items.push({
         id: 'btn-mirror',
         type: 'button',
         x: tgX,
-        y: hdr2Y,
+        y: yRightBlock,
         text: tgTxt,
         disabled: !isTg,
         color: isTg ? (state.mirrorTelegram ? PALETTE.positive : PALETTE.muted) : PALETTE.dim,
@@ -1120,17 +1156,28 @@ function buildMainItems() {
         },
       });
     }
+  } else {
+    items.push({
+      id: 'chat-title',
+      type: 'text',
+      x: innerRightX,
+      y: panelTop + 1,
+      width: Math.max(10, availHeaderW),
+      text: 'выбери диалог слева',
+      color: PALETTE.muted,
+    });
   }
 
   // Scrollable Messages inside Right Rounded Panel
+  const msgTop = panelTop + dividerOffset + 1;
   const msgInnerW = Math.max(20, rightW - 2);
-  const msgH = Math.max(3, chatBoxH - 5);
+  const msgH = Math.max(3, panelTop + chatBoxH - 1 - msgTop);
   const msgBuilt = buildMessageItems(msgInnerW - 1, msgH);
   items.push({
     id: 'scroll-messages',
     type: 'scroll',
     x: rightX + 1,
-    y: panelTop + 4,
+    y: msgTop,
     width: msgInnerW,
     height: msgH,
     label: 'сообщения чата',
@@ -1138,7 +1185,7 @@ function buildMainItems() {
     items: msgBuilt.items,
   });
 
-  // 4. Rounded Composer Box
+  // 4. Rounded Composer Box (NO background fill, NO underline, 2x auto-expand, scrolls past 6 lines)
   items.push({
     id: 'box-composer',
     type: 'box',
@@ -1149,26 +1196,25 @@ function buildMainItems() {
     color: PALETTE.line,
   });
 
-  const sendBtnText = state.streamingRunId ? '[стоп]' : '[отправить]';
-  const sendBtnW = textWidth(sendBtnText);
-  const inputW = Math.max(14, rightW - sendBtnW - 6);
-
   items.push({
     id: 'composer',
     type: 'textarea',
     x: rightX + 2,
     y: composerBoxY + 1,
     width: inputW,
-    height: 3,
+    height: composerRows,
     value: state.composerText,
     forceClear: state.composerClearFlag,
-    placeholder: 'Напиши Курису… (Enter — отправить, Shift+Enter — новая строка)',
+    noUnderline: true,
+    placeholder: 'Ответить Курису',
     label: 'поле ввода сообщения',
     disabled: !state.activeKey,
-    bg: PALETTE.inputBg,
     onInput: (v) => {
+      const prevRows = Math.min(6, Math.max(3, state.composerText ? wrapWords(state.composerText, inputW).length : 1));
       state.composerText = v;
       state.composerClearFlag = false;
+      const nextRows = Math.min(6, Math.max(3, v ? wrapWords(v, inputW).length : 1));
+      if (nextRows !== prevRows) draw();
     },
     onSubmit: () => sendMessage(),
   });
@@ -1178,17 +1224,19 @@ function buildMainItems() {
     id: 'btn-send',
     type: 'button',
     x: rightX + rightW - sendBtnW - 2,
-    y: composerBoxY + 2,
+    y: composerBoxY + Math.floor(composerBoxH / 2),
     text: sendBtnText,
     intent: state.streamingRunId ? 'danger' : 'positive',
     disabled: !state.activeKey,
     onActivate: () => (state.streamingRunId ? abortRun() : sendMessage()),
   });
 
-  // 5. Bottom Status Bar (row = rows - 1)
-  const userTag = state.me ? `${state.me.role}·${state.me.owner}` : 'подключение…';
+  // 5. Bottom Footer Status Bar:
+  //    Left: ONLY status (connection status / notice / pairing approval)
+  //    Right: EVERYTHING ELSE ([♪ миди:…] [приветствие] @tg_username)
+  const userTag = state.me ? state.me.username || state.me.owner : 'подключение…';
   const midiTxt = state.midiWanted ? '[♪ миди:вкл]' : '[♪ миди:выкл]';
-  const splashTxt = '[заставка]';
+  const splashTxt = '[приветствие]';
 
   let sxRight = cols - 1;
   sxRight -= textWidth(userTag);
@@ -1200,70 +1248,36 @@ function buildMainItems() {
   sxRight -= 1 + textWidth(midiTxt);
   items.push({ id: 'st-midi', type: 'button', x: sxRight, y: statusY, text: midiTxt, color: state.midiWanted ? PALETTE.positive : PALETTE.muted, onActivate: () => toggleMidi() });
 
-  let sxLeft = 1;
-  const native = getNative();
+  // Left: purely status (+ 1-click pairing confirm if a new PC is awaiting enrollment)
   const pcConnected = Boolean(state.pcMount?.connected);
-  const pcStatusLabel = pcConnected
-    ? `● пк: ${state.pcMount.name || 'подключено'}`
-    : state.pcMount?.status
-      ? `○ пк: ${state.pcMount.status}`
-      : '○ пк: не подключён';
+  const statusText = state.notice
+    ? `✦ ${state.notice}`
+    : pcConnected
+      ? `● туннель пк: ${state.pcMount.name || 'активен'}`
+      : state.pcMount?.status
+        ? `○ туннель пк: ${state.pcMount.status}`
+        : '○ туннель пк: не активен';
+  const statusColor = state.notice
+    ? PALETTE.amber
+    : pcConnected
+      ? PALETTE.green
+      : state.pcMount?.match
+        ? PALETTE.amber
+        : PALETTE.muted;
 
-  if (state.notice) {
-    items.push({ id: 'st-notice', type: 'text', x: 1, y: statusY, width: Math.max(10, sxRight - 3), text: `✦ ${state.notice}`, color: PALETTE.amber });
-  } else {
-    const maxPcW = Math.max(16, Math.min(48, sxRight - 28));
-    const clippedPc = fitText(pcStatusLabel, maxPcW, true);
-    items.push({
-      id: 'st-pc',
-      type: 'text',
-      x: sxLeft,
-      y: statusY,
-      width: textWidth(clippedPc),
-      text: clippedPc,
-      color: pcConnected ? PALETTE.green : state.pcMount?.match ? PALETTE.amber : PALETTE.muted,
-    });
-    sxLeft += textWidth(clippedPc) + 2;
+  const maxStatusW = Math.max(12, sxRight - (state.pendingPairing ? 28 : 3));
+  const clippedStatus = fitText(statusText, maxStatusW, true);
+  items.push({ id: 'st-status', type: 'text', x: 1, y: statusY, width: textWidth(clippedStatus), text: clippedStatus, color: statusColor });
 
-    if (state.pendingPairing && sxLeft + 24 < sxRight) {
-      const req = state.pendingPairing;
-      const appTxt = `[✓ подтвердить ${req.match}]`;
+  if (!state.notice && state.pendingPairing) {
+    const req = state.pendingPairing;
+    const appTxt = `[✓ подтвердить ${req.match}]`;
+    const px = 1 + textWidth(clippedStatus) + 2;
+    if (px + textWidth(appTxt) + 5 < sxRight) {
       items.push(
-        { id: 'st-pair-ok', type: 'button', x: sxLeft, y: statusY, text: appTxt, color: PALETTE.green, onActivate: () => approvePendingDevice(req, true) },
-        { id: 'st-pair-no', type: 'button', x: sxLeft + textWidth(appTxt) + 1, y: statusY, text: '[✗]', intent: 'danger', onActivate: () => approvePendingDevice(req, false) }
+        { id: 'st-pair-ok', type: 'button', x: px, y: statusY, text: appTxt, color: PALETTE.green, onActivate: () => approvePendingDevice(req, true) },
+        { id: 'st-pair-no', type: 'button', x: px + textWidth(appTxt) + 1, y: statusY, text: '[✗]', intent: 'danger', onActivate: () => approvePendingDevice(req, false) }
       );
-    } else if (native && sxLeft + 14 < sxRight) {
-      const pickTxt = '[папка пк]';
-      items.push({
-        id: 'st-pick-pc',
-        type: 'button',
-        x: sxLeft,
-        y: statusY,
-        text: pickTxt,
-        onActivate: async () => {
-          try {
-            const st = await native.pickFolder();
-            if (st) updatePcStatus(st);
-          } catch (err) {
-            showNotice(err.message);
-          }
-        },
-      });
-      sxLeft += textWidth(pickTxt) + 1;
-      if ((pcConnected || state.pcMount?.status) && sxLeft + 7 < sxRight) {
-        items.push({
-          id: 'st-disc-pc',
-          type: 'button',
-          x: sxLeft,
-          y: statusY,
-          text: '[откл]',
-          intent: 'danger',
-          onActivate: async () => {
-            const st = await native.disconnectFolder();
-            if (st) updatePcStatus(st);
-          },
-        });
-      }
     }
   }
 
@@ -1457,7 +1471,7 @@ function openForkModal(entryId, excerpt) {
     kind: 'fork',
     entryId,
     excerpt: String(excerpt || '').replace(/\s+/g, ' ').slice(0, 80),
-    title: `Форк: ${s?.title || 'диалог'}`.slice(0, 64),
+    title: `Дивергенция: ${s?.title || 'диалог'}`.slice(0, 64),
   };
   draw();
   setTimeout(() => frame.focus('fk-input'), 0);
@@ -1477,10 +1491,29 @@ async function performFork(entryId, title) {
         draw();
       }
       frame.focus('composer');
-      showNotice(`Создан форк «${res.session.title}»`);
+      showNotice(`Новая мировая линия «${res.session.title}»`);
     }
   } catch (err) {
-    showNotice('Ошибка форка: ' + err.message);
+    showNotice('Ошибка дивергенции: ' + err.message);
+  }
+}
+
+async function performTimeLeap(entryId) {
+  if (!state.activeKey || !entryId) return;
+  try {
+    const res = await api('/app/api/sessions/rewind', {
+      method: 'POST',
+      body: JSON.stringify({ sessionKey: state.activeKey, entryId }),
+    });
+    await selectSession(state.activeKey);
+    if (res.editorText) {
+      state.composerText = res.editorText;
+      draw();
+    }
+    frame.focus('composer');
+    showNotice('Скачок в прошлое выполнен — нажми Enter чтобы повторить');
+  } catch (err) {
+    showNotice('Ошибка скачка в прошлое: ' + err.message);
   }
 }
 
@@ -1631,7 +1664,6 @@ function connectSSE() {
   });
 }
 
-// Wire frameless Windows edge resize grips
 function wireWindowEdgeGrips() {
   let activeEdge = null;
   let rafPending = false;

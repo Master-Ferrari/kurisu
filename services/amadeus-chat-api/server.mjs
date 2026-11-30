@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { GatewayClient } from "./gateway-client.mjs";
 import { StateStore } from "./state-store.mjs";
-import { createTopicTitleResolver } from "./topic-titles.mjs";
+import { createTopicTitleResolver, readTelegramUsernameFromDb } from "./topic-titles.mjs";
 import {
   classifySession,
   formatHistoryMessages,
@@ -132,6 +132,26 @@ export function createChatApiServer({
   /** @type {Map<string, {chatId: string, threadId?: number, replyToMessageId?: number}>} */
   const pendingMirrors = new Map();
   let modelsCache = { at: 0, models: [] };
+  const usernameCache = new Map();
+
+  async function resolveOwnerUsername(owner) {
+    if (usernameCache.has(owner)) return usernameCache.get(owner);
+    let handle = readTelegramUsernameFromDb(owner);
+    if (!handle && botToken) {
+      try {
+        const res = await fetchImpl(`https://api.telegram.org/bot${botToken}/getChat?chat_id=${encodeURIComponent(owner)}`, {
+          redirect: "error",
+          signal: AbortSignal.timeout(8000),
+        });
+        const data = await res.json().catch(() => ({}));
+        const chat = res.ok && data?.ok ? data.result : null;
+        if (chat?.username) handle = "@" + String(chat.username).replace(/^@+/, "");
+        else if (chat?.first_name) handle = String(chat.first_name).trim();
+      } catch {}
+    }
+    if (handle) usernameCache.set(owner, handle);
+    return handle || owner;
+  }
 
   const VALID_THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
 
@@ -288,8 +308,10 @@ export function createChatApiServer({
             pairedDevices = b.bindings.map((x) => ({ label: x.label || "PC" }));
           }
         } catch {}
+        const username = await resolveOwnerUsername(owner);
         return sendJson(res, 200, {
           owner,
+          username,
           agentId,
           role: agentId === "admin" ? "admin" : "user",
           folder: folder || { connected: false },
@@ -488,6 +510,28 @@ export function createChatApiServer({
         return sendJson(res, 200, {
           session: classifySession({ key: newKey, agentId, updatedAt: Date.now(), createdAt: Date.now() }, stateStore),
           editorText: forkRes?.editorText || "",
+        });
+      }
+
+      // POST /app/api/sessions/rewind ("скачок в прошлое" — rewind in-place inside the same chat)
+      if (req.method === "POST" && pathname === "/app/api/sessions/rewind") {
+        const body = await readJsonBody(req);
+        const key = String(body.sessionKey || "");
+        const entryId = String(body.entryId || "").trim();
+        if (!isSessionOwnedBy(key, owner, stateStore)) {
+          return sendJson(res, 403, { error: "Session does not belong to this user" });
+        }
+        if (!entryId) {
+          return sendJson(res, 400, { error: "entryId is required to rewind" });
+        }
+        const rwRes = await gateway.request("sessions.rewind", {
+          sessionKey: key,
+          entryId,
+        });
+        return sendJson(res, 200, {
+          ok: true,
+          sessionKey: key,
+          editorText: rwRes?.editorText || "",
         });
       }
 

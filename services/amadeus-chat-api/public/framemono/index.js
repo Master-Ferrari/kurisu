@@ -895,15 +895,13 @@ export class FrameMono {
     menu.setAttribute('role', 'menu');
     menu.setAttribute('aria-label', item.label ?? item.text);
     const options = item.options ?? [];
-    const x = item.x;
+    const desiredW = Math.max(2, ...options.map((o) => textWidth(buttonText(o.text, false, true)) + 2));
+    const width = Math.min(this.columns, desiredW);
+    const x = Math.max(0, Math.min(item.x, this.columns - width));
     const y = item.y + 1;
-    const width = Math.max(
-      2,
-      Math.min(this.columns - x, Math.max(2, ...options.map((o) => textWidth(buttonText(o.text, false, true)) + 2)))
-    );
     const maxVisible = Math.max(1, Math.min(options.length, Math.min(16, this.rows - y)));
     const visibleRows = this.scrollHost
-      ? Math.max(1, Math.min(options.length, Math.floor((this.scrollHost.scrollTop + this.scrollHost.clientHeight) / this.cellHeight) - y))
+      ? Math.max(1, Math.min(options.length, Math.max(2, Math.floor((this.scrollHost.scrollTop + this.scrollHost.clientHeight) / this.cellHeight) - y)))
       : maxVisible;
     Object.assign(menu.style, {
       left: x * this.cellWidth + 'px',
@@ -1117,7 +1115,9 @@ export class FrameMono {
         document.activeElement === this.nodes.get(item.id)?.el;
 
       if (item.type === 'input' || item.type === 'textarea') {
-        this.inputUnderlines.push({ x: item.x, y: item.y + height - 1, width, active: isFocusedInput });
+        if (!item.noUnderline) {
+          this.inputUnderlines.push({ x: item.x, y: item.y + height - 1, width, active: isFocusedInput });
+        }
         if (isFocusedInput) continue;
       }
 

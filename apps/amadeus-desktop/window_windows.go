@@ -101,6 +101,47 @@ func (w *winWindowCtrl) dpiScale(hwnd uintptr) float64 {
 	return 1.0
 }
 
+func (w *winWindowCtrl) maximize(_ context.Context) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	hwnd := w.findHWND()
+	if hwnd == 0 {
+		return w.maximized
+	}
+	mon, _, _ := procMonitorFromWindow.Call(hwnd, monitorDefaultToNearest)
+	var mi monitorInfo
+	mi.CbSize = uint32(unsafe.Sizeof(mi))
+	if mon != 0 {
+		r1, _, _ := procGetMonitorInfoW.Call(mon, uintptr(unsafe.Pointer(&mi)))
+		if r1 != 0 {
+			wrk := mi.RcWork
+			if w.savedRect.Right-w.savedRect.Left < 400 {
+				scale := w.dpiScale(hwnd)
+				dw := int32(1280 * scale)
+				dh := int32(840 * scale)
+				cx := wrk.Left + (wrk.Right-wrk.Left-dw)/2
+				cy := wrk.Top + (wrk.Bottom-wrk.Top-dh)/2
+				if cx < wrk.Left {
+					cx = wrk.Left + 24
+				}
+				if cy < wrk.Top {
+					cy = wrk.Top + 24
+				}
+				w.savedRect = winRect{Left: cx, Top: cy, Right: cx + dw, Bottom: cy + dh}
+			}
+			procSetWindowPos.Call(
+				hwnd, 0,
+				uintptr(wrk.Left), uintptr(wrk.Top),
+				uintptr(wrk.Right-wrk.Left), uintptr(wrk.Bottom-wrk.Top),
+				swpNoZOrder|swpFrameChanged,
+			)
+			w.maximized = true
+			return true
+		}
+	}
+	return w.maximized
+}
+
 func (w *winWindowCtrl) toggleMaximize(_ context.Context) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()

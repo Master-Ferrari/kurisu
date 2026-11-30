@@ -89,9 +89,11 @@
   }
 
   /**
-   * Renders the Splash Screen AcerolaFX ASCII clip positioned cleanly to the RIGHT
-   * of the vertical border of the giant letter 'A' in the logo (clipLeftCol),
-   * plus ambient 0/1 grain and floating divergence numbers (0.XXXXXX).
+   * Renders the Splash Screen AcerolaFX ASCII clip:
+   * - Expands from clipLeftCol (vertical border of big 'A') to the right edge of the window
+   * - Never clips against the top edge (constrained by Math.min(availPxW, availPxH))
+   * - Horizontally centered within [clipLeftCol .. cols] on wide screens
+   * - Automatically hidden if resulting width < minDrawCols (80% of logo width)
    */
   function drawSplash(ctx, fm, nowMs, opts = {}) {
     const reel = cachedReel;
@@ -101,8 +103,8 @@
     const rows = fm.rows;
     const topRow = opts.topRow ?? 1;
     const bottomRow = opts.bottomRow ?? rows - 1;
-    const clipLeftCol = Math.max(0, Math.min(cols - 10, opts.clipLeftCol ?? Math.floor(cols * 0.45)));
-    const clipBottomRow = Math.min(bottomRow, opts.clipBottomRow ?? bottomRow);
+    const clipLeftCol = Math.max(0, Math.min(cols, opts.clipLeftCol ?? Math.floor(cols * 0.45)));
+    const minDrawCols = opts.minDrawCols ?? 75;
     const mirror = opts.mirror !== false;
     const table = mirror ? ACEROLA_MIRROR : ACEROLA_DIRECT;
 
@@ -114,7 +116,7 @@
     ctx.textBaseline = "middle";
     ctx.textAlign = "left";
 
-    // 1. Subtle 0/1 binary cloud grain (from intro.hpp::grain)
+    // 1. Subtle 0/1 binary cloud grain
     for (let y = topRow; y < bottomRow; y++) {
       const py = (y + 0.5) * ch;
       const edgeFadeY = ease((bottomRow - y) / 4);
@@ -123,7 +125,7 @@
         if (cloud < 0.48) continue;
         const speck = lattice(x * 7 + 13, y * 11 + Math.floor(seconds * 1.4));
         const val = ease((0.45 * cloud + 0.55 * speck - 0.54) / 0.34);
-        const alpha = 0.25 * val * edgeFadeY;
+        const alpha = 0.24 * val * edgeFadeY;
         if (alpha < 0.04) continue;
         ctx.fillStyle = `rgba(168,92,154,${alpha.toFixed(3)})`;
         ctx.fillText(speck > 0.5 ? "1" : "0", x * cw, py, cw);
@@ -157,49 +159,53 @@
       }
     }
 
-    // 3. AcerolaFX ASCII clip strictly to the RIGHT of the big 'A' vertical border
-    if (reel) {
-      const availCols = Math.max(12, cols - clipLeftCol);
-      const availRows = Math.max(10, clipBottomRow - topRow);
-      const boxPxW = availCols * cw;
-      const boxPxH = availRows * ch;
-      const sidePx = Math.min(boxPxW, boxPxH);
-      const drawCols = Math.min(availCols, Math.max(12, Math.floor(sidePx / cw)));
-      const drawRows = Math.min(availRows, Math.max(10, Math.floor(sidePx / ch)));
-      const offX = clipLeftCol + Math.max(0, Math.floor((availCols - drawCols) * 0.25));
-      const offY = topRow + Math.max(0, Math.floor((availRows - drawRows) * 0.12));
+    // 3. AcerolaFX ASCII clip expanding from clipLeftCol to right wall without top-edge clipping
+    if (reel && cols > clipLeftCol) {
+      const availCols = cols - clipLeftCol;
+      const availRows = Math.max(1, bottomRow - topRow);
+      const sidePx = Math.min(availCols * cw, availRows * ch);
+      const drawCols = Math.floor(sidePx / cw);
+      const drawRows = Math.floor(sidePx / ch);
 
-      const frameOff = frameOffset(reel, Math.floor(nowMs));
-      for (let r = 0; r < drawRows; r++) {
-        const y = offY + r;
-        if (y < topRow || y >= clipBottomRow) continue;
-        const sy = Math.min(reel.rows - 1, Math.floor(((r + 0.5) / drawRows) * reel.rows));
-        const rowBase = frameOff + sy * reel.cols;
-        const py = (y + 0.5) * ch;
+      // Hide video cleanly if it would be smaller than 80% of logo width
+      if (drawCols >= minDrawCols && drawRows >= 12) {
+        // Center horizontally in [clipLeftCol .. cols] when wide screen has extra horizontal room
+        const offX = clipLeftCol + Math.floor((availCols - drawCols) / 2);
+        // Never clip against top edge (offY >= topRow), vertically centered cleanly
+        const offY = topRow + Math.floor((availRows - drawRows) / 2);
 
-        for (let c = 0; c < drawCols; c++) {
-          const x = offX + c;
-          if (x < clipLeftCol || x >= cols) continue;
-          let sx = Math.min(reel.cols - 1, Math.floor(((c + 0.5) / drawCols) * reel.cols));
-          if (mirror) sx = reel.cols - 1 - sx;
-          const byte = reel.buf[rowBase + sx];
-          const glyphIdx = byte & 15;
-          if (glyphIdx === 0 || glyphIdx >= 14) continue;
-          const chGlyph = table[glyphIdx];
-          if (!chGlyph || chGlyph === " ") continue;
+        const frameOff = frameOffset(reel, Math.floor(nowMs));
+        for (let r = 0; r < drawRows; r++) {
+          const y = offY + r;
+          if (y < topRow || y >= bottomRow) continue;
+          const sy = Math.min(reel.rows - 1, Math.floor(((r + 0.5) / drawRows) * reel.rows));
+          const rowBase = frameOff + sy * reel.cols;
+          const py = (y + 0.5) * ch;
 
-          const alpha =
-            reelEdge(c + 0.5, r + 0.5, 17, edgeTime) *
-            reelEdge(drawCols - (c + 0.5), r + 0.5, 109, edgeTime) *
-            reelEdge(r + 0.5, c + 0.5, 43, edgeTime) *
-            reelEdge(drawRows - (r + 0.5), c + 0.5, 79, edgeTime);
-          if (alpha < 0.05) continue;
+          for (let c = 0; c < drawCols; c++) {
+            const x = offX + c;
+            if (x < clipLeftCol || x >= cols) continue;
+            let sx = Math.min(reel.cols - 1, Math.floor(((c + 0.5) / drawCols) * reel.cols));
+            if (mirror) sx = reel.cols - 1 - sx;
+            const byte = reel.buf[rowBase + sx];
+            const glyphIdx = byte & 15;
+            if (glyphIdx === 0 || glyphIdx >= 14) continue;
+            const chGlyph = table[glyphIdx];
+            if (!chGlyph || chGlyph === " ") continue;
 
-          const rgb = INK_RGB[byte >> 4] || INK_RGB[15];
-          ctx.fillStyle = alpha > 0.96
-            ? `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`
-            : `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${alpha.toFixed(3)})`;
-          ctx.fillText(chGlyph, x * cw, py, cw);
+            const alpha =
+              reelEdge(c + 0.5, r + 0.5, 17, edgeTime) *
+              reelEdge(drawCols - (c + 0.5), r + 0.5, 109, edgeTime) *
+              reelEdge(r + 0.5, c + 0.5, 43, edgeTime) *
+              reelEdge(drawRows - (r + 0.5), c + 0.5, 79, edgeTime);
+            if (alpha < 0.05) continue;
+
+            const rgb = INK_RGB[byte >> 4] || INK_RGB[15];
+            ctx.fillStyle = alpha > 0.96
+              ? `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`
+              : `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${alpha.toFixed(3)})`;
+            ctx.fillText(chGlyph, x * cw, py, cw);
+          }
         }
       }
     }
