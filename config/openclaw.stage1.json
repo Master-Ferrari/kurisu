@@ -16,6 +16,7 @@
     }
   },
   "agents": {
+    "ownership": "explicit",
     "defaults": {
       "model": {
         "primary": "openai/gpt-6.2-astra"
@@ -58,7 +59,6 @@
     "entries": {
       "main": {
         "name": "Users",
-        "default": true,
         "workspace": "/home/nv1c56f5f39540/.openclaw/workspace",
         "model": "openai/gpt-6.2-astra",
         "thinkingDefault": "medium"
@@ -126,6 +126,7 @@
   "commands": {
     "native": "auto",
     "nativeSkills": false,
+    "text": true,
     "restart": true,
     "ownerAllowFrom": [
       "telegram:332387588",
@@ -167,6 +168,18 @@
       "enabled": true,
       "dmPolicy": "allowlist",
       "groupPolicy": "disabled",
+      "allowFrom": [
+        "332387588",
+        "187882872",
+        "742567036",
+        "364441410",
+        "1427359014",
+        "1905779604",
+        "941254601",
+        "7096988638",
+        "1127143625",
+        "1411842495"
+      ],
       "streaming": {
         "mode": "partial",
         "preview": {
@@ -175,7 +188,7 @@
         }
       },
       "commands": {
-        "native": true,
+        "native": false,
         "nativeSkills": false
       },
       "accounts": {
@@ -203,7 +216,7 @@
             }
           },
           "commands": {
-            "native": true,
+            "native": false,
             "nativeSkills": false
           },
           "direct": {

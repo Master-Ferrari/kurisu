@@ -16,15 +16,25 @@ if ($Rollback -ne "") {
 Write-Host "Packaging config/ and scripts/apply-stage1-remote.py for $HostAlias..."
 $tarExe = "tar.exe"
 $remoteStage = "/tmp/kurisu-stage1"
+$localArchive = Join-Path $env:TEMP ("kurisu-stage1-" + [Guid]::NewGuid().ToString("N") + ".tar.gz")
+$remoteArchive = "/tmp/kurisu-stage1.tar.gz"
 
-# Stream tar archive over SSH (no scp dependency, clean overwrite)
 Push-Location $RepoRoot
 try {
-    & $tarExe -cf - config scripts/apply-stage1-remote.py | ssh -o BatchMode=yes $HostAlias "rm -rf $remoteStage && mkdir -p $remoteStage && tar -xf - -C $remoteStage && sudo python3 $remoteStage/scripts/apply-stage1-remote.py --apply $remoteStage && rm -rf $remoteStage"
+    & $tarExe -czf $localArchive config scripts/apply-stage1-remote.py
+    if ($LASTEXITCODE -ne 0) {
+        throw "tar.exe failed with exit code $LASTEXITCODE"
+    }
+    & scp.exe -q -o BatchMode=yes $localArchive "${HostAlias}:${remoteArchive}"
+    if ($LASTEXITCODE -ne 0) {
+        throw "scp.exe failed with exit code $LASTEXITCODE"
+    }
+    & ssh.exe -o BatchMode=yes $HostAlias "rm -rf $remoteStage && mkdir -p $remoteStage && tar -xzf $remoteArchive -C $remoteStage && rm -f $remoteArchive && sudo python3 $remoteStage/scripts/apply-stage1-remote.py --apply $remoteStage && rm -rf $remoteStage"
     if ($LASTEXITCODE -ne 0) {
         throw "Remote Stage 1 deploy failed with exit code $LASTEXITCODE"
     }
 } finally {
+    Remove-Item -Force -ErrorAction SilentlyContinue $localArchive
     Pop-Location
 }
 Write-Host "Stage 1 deploy completed cleanly."
