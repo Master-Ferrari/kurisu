@@ -93,6 +93,7 @@ const state = {
   screen: 'splash', // 'splash' | 'main'
   platform: 'web',
   maximized: false,
+  authed: false,
   me: null,
   models: [],
   defaultModel: '',
@@ -135,6 +136,9 @@ function getNative() {
   const goApp = window.go?.main?.App;
   if (!goApp) return null;
   return {
+    hasAuth: () => (goApp.HasAuth ? goApp.HasAuth() : Promise.resolve(true)),
+    ensureAuth: () => (goApp.EnsureAuth ? goApp.EnsureAuth() : Promise.resolve()),
+    loginWithCode: (code) => (goApp.LoginWithCode ? goApp.LoginWithCode(code) : Promise.reject(new Error('Обнови приложение Amadeus'))),
     pickFolder: () => goApp.PickFolder(),
     connectFolder: (p) => goApp.ConnectFolder(p),
     disconnectFolder: () => goApp.DisconnectFolder(),
@@ -312,7 +316,11 @@ async function api(url, opts = {}) {
     ...opts,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  if (!res.ok) {
+    const err = new Error(data.error || `HTTP ${res.status}`);
+    err.status = res.status;
+    throw err;
+  }
   return data;
 }
 
@@ -591,6 +599,9 @@ function buildSplashItems() {
       bg: PALETTE.background,
     });
   }
+
+  const modal = buildModalOverlay();
+  if (modal) items.push(modal);
 
   return items;
 }
@@ -1111,6 +1122,105 @@ function buildModalOverlay() {
     label: 'закрыть',
     onActivate: onClose,
   });
+
+  if (m.kind === 'login-code') {
+    const w = Math.min(state.cols - 4, 48);
+    const errLines = m.error ? wrapWords(m.error, w - 6).slice(0, 3) : [];
+    const h = 9 + (errLines.length ? errLines.length + 1 : 0);
+    const x = Math.floor((state.cols - w) / 2);
+    const y = Math.floor((state.rows - h) / 2);
+    const submit = async () => {
+      if (m.busy) return;
+      const code = (m.code || '').trim();
+      if (!code) {
+        m.error = 'Вставь код из Telegram';
+        draw();
+        setTimeout(() => frame.focus('lc-input'), 0);
+        return;
+      }
+      m.busy = true;
+      m.error = '';
+      draw();
+      try {
+        const native = getNative();
+        if (native?.loginWithCode) {
+          await native.loginWithCode(code);
+        } else {
+          await api('/app/login-code', {
+            method: 'POST',
+            body: JSON.stringify({ code }),
+          });
+        }
+        await loadAuthenticatedData();
+        state.modal = null;
+        enterWorkspace();
+      } catch (err) {
+        m.busy = false;
+        m.error = typeof err === 'string' ? err : err?.message || 'Неверный код';
+        draw();
+        setTimeout(() => frame.focus('lc-input'), 0);
+      }
+    };
+    const items = [
+      { id: 'lc-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'вставьте код', color: PALETTE.positive },
+      modalCloseBtn('lc-close', w),
+      {
+        id: 'lc-input',
+        type: 'input',
+        x: 3,
+        y: 3,
+        width: w - 6,
+        value: m.code || '',
+        placeholder: 'XXXX-XXXX',
+        label: 'код для входа',
+        maxLength: 24,
+        onInput: (v) => {
+          m.code = v;
+          if (m.error) {
+            m.error = '';
+            draw();
+          }
+        },
+        onSubmit: submit,
+      },
+    ];
+    errLines.forEach((line, i) => {
+      items.push({
+        id: `lc-err-${i}`,
+        type: 'text',
+        x: 3,
+        y: 5 + i,
+        width: w - 6,
+        text: line,
+        color: PALETTE.negative,
+      });
+    });
+    items.push({
+      id: 'lc-ok',
+      type: 'button',
+      x: 3,
+      y: h - 3,
+      text: m.busy ? '[проверка…]' : '[войти]',
+      disabled: Boolean(m.busy),
+      color: PALETTE.positive,
+      onActivate: submit,
+    });
+    return {
+      id: 'modal-overlay',
+      type: 'overlay',
+      x,
+      y,
+      width: w,
+      height: h,
+      label: 'вставьте код',
+      onDismiss: () => {
+        if (m.busy) return;
+        state.modal = null;
+        draw();
+      },
+      items,
+    };
+  }
 
   if (m.kind === 'media-preview' && m.file) {
     const f = m.file;
@@ -2124,6 +2234,12 @@ function draw() {
 
 function enterWorkspace() {
   if (state.screen === 'main') return;
+  if (!state.authed) {
+    state.modal = { kind: 'login-code', code: '', error: '', busy: false };
+    draw();
+    setTimeout(() => frame.focus('lc-input'), 0);
+    return;
+  }
   state.screen = 'main';
   syncMinWindowSize();
   const next = computeGridSize();
@@ -2690,7 +2806,7 @@ window.addEventListener('keydown', (e) => {
       return;
     }
   }
-  if (state.screen === 'splash' && (e.key === 'Enter' || e.key === ' ')) {
+  if (state.screen === 'splash' && !state.modal && (e.key === 'Enter' || e.key === ' ')) {
     const active = document.activeElement;
     if (active && active.tagName === 'BUTTON') return;
     e.preventDefault();
@@ -2744,15 +2860,39 @@ function animTick(now) {
   frame.repaint();
 }
 
+async function loadAuthenticatedData() {
+  const native = getNative();
+  const [meRes, modelsRes] = await Promise.all([
+    api('/app/api/me'),
+    api('/app/api/models').catch(() => ({ models: [], defaultModel: '' })),
+  ]);
+  state.authed = true;
+  state.me = meRes;
+  state.models = modelsRes.models || [];
+  state.defaultModel = modelsRes.defaultModel || '';
+  if (state.me.thinkingDefault) state.thinking = state.me.thinkingDefault;
+  if (!native && state.me.folder?.connected) {
+    state.pcMount = { connected: true, name: state.me.folder.name };
+  }
+  await refreshSessions();
+  if (state.sessions.length) {
+    await selectSession(state.sessions[0].key);
+  }
+  connectSSE();
+  draw();
+}
+
 async function init() {
   await frame.fontReady;
   wireWindowEdgeGrips();
 
   const native = getNative();
+  let desktopHasAuth = true;
   if (native) {
     try {
       state.platform = (await native.getPlatform()) || 'windows';
       state.maximized = Boolean(await native.isMaximized());
+      desktopHasAuth = Boolean(await native.hasAuth());
     } catch {
       state.platform = 'windows';
     }
@@ -2782,24 +2922,28 @@ async function init() {
   window.AmadeusKAS1?.loadReel().catch(() => {});
   startMidiIfWanted();
 
+  if (native && !desktopHasAuth) {
+    state.authed = false;
+    return;
+  }
+
   try {
-    const [meRes, modelsRes] = await Promise.all([
-      api('/app/api/me'),
-      api('/app/api/models').catch(() => ({ models: [], defaultModel: '' })),
-    ]);
-    state.me = meRes;
-    state.models = modelsRes.models || [];
-    state.defaultModel = modelsRes.defaultModel || '';
-    if (state.me.thinkingDefault) state.thinking = state.me.thinkingDefault;
-    if (!native && state.me.folder?.connected) {
-      state.pcMount = { connected: true, name: state.me.folder.name };
-    }
-    await refreshSessions();
-    if (state.sessions.length) {
-      await selectSession(state.sessions[0].key);
-    }
-    connectSSE();
+    await loadAuthenticatedData();
   } catch (err) {
+    if (err?.status === 401 && native?.ensureAuth) {
+      try {
+        await native.ensureAuth();
+        await loadAuthenticatedData();
+        return;
+      } catch {
+        state.authed = false;
+        return;
+      }
+    }
+    if (err?.status === 401) {
+      state.authed = false;
+      return;
+    }
     showNotice('Ошибка загрузки: ' + err.message, 10000);
   }
 }

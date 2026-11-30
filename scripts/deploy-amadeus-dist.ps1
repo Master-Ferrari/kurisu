@@ -16,15 +16,15 @@ try {
     Write-Host "Downloading Amadeus v2 artifacts from GitHub Actions run $RunId..."
     gh run download $RunId --dir $tmp
     $win = Join-Path $tmp "amadeus-windows-amd64\KurisuConnect.exe"
-    $macArm = Join-Path $tmp "amadeus-macos-arm64\Amadeus-macOS-arm64.zip"
-    $macX64 = Join-Path $tmp "amadeus-macos-x86_64\Amadeus-macOS-x86_64.zip"
+    $macArm = Join-Path $tmp "amadeus-macos-arm64\Amadeus-macOS-arm64.dmg"
+    $macX64 = Join-Path $tmp "amadeus-macos-x86_64\Amadeus-macOS-x86_64.dmg"
     foreach ($f in @($win, $macArm, $macX64)) {
         if (-not (Test-Path $f)) { throw "Missing expected artifact: $f" }
     }
 
     Write-Host "Uploading new builds to ${HostAlias}:/opt/kurisu-connect/dist/ (backing up previous dist)..."
     & scp.exe -o BatchMode=yes $win $macArm $macX64 "${HostAlias}:/tmp/"
-    & ssh.exe -o BatchMode=yes $HostAlias "sudo mkdir -p /opt/kurisu-connect/dist.bak && sudo cp -a /opt/kurisu-connect/dist/. /opt/kurisu-connect/dist.bak/ && sudo mv /tmp/KurisuConnect.exe /tmp/Amadeus-macOS-arm64.zip /tmp/Amadeus-macOS-x86_64.zip /opt/kurisu-connect/dist/ && sudo chown root:root /opt/kurisu-connect/dist/* && sudo chmod 644 /opt/kurisu-connect/dist/* && sudo ls -lh /opt/kurisu-connect/dist/"
+    & ssh.exe -o BatchMode=yes $HostAlias "sudo mkdir -p /opt/kurisu-connect/dist.bak && sudo cp -a /opt/kurisu-connect/dist/. /opt/kurisu-connect/dist.bak/ && sudo mv /tmp/KurisuConnect.exe /tmp/Amadeus-macOS-arm64.dmg /tmp/Amadeus-macOS-x86_64.dmg /opt/kurisu-connect/dist/ && sudo chown root:root /opt/kurisu-connect/dist/* && sudo chmod 644 /opt/kurisu-connect/dist/* && sudo ls -lh /opt/kurisu-connect/dist/"
     if ($LASTEXITCODE -ne 0) { throw "Remote install failed" }
     Write-Host "Amadeus v2 binaries deployed to /opt/kurisu-connect/dist/!"
 } finally {

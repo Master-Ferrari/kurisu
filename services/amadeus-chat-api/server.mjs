@@ -12,6 +12,7 @@ dns.setDefaultResultOrder("ipv4first");
 
 import { createAdminService } from "./admin-service.mjs";
 import { GatewayClient } from "./gateway-client.mjs";
+import { createLoginCodeStore } from "./login-codes.mjs";
 import { createMediaStore, stripMediaDirectives } from "./media-store.mjs";
 import { StateStore } from "./state-store.mjs";
 import { createTopicTitleResolver, readTelegramUsernameFromDb } from "./topic-titles.mjs";
@@ -157,6 +158,9 @@ export function createChatApiServer({
   openclawDir = process.env.OPENCLAW_STATE_DIR || "/home/nv1c56f5f39540/.openclaw",
   adminMetaPath = null,
   adminTokensPath = null,
+  loginCodesPath = null,
+  loginCodeTtlMs = undefined,
+  clock = Date.now,
   internalKey,
   pilot = pilotCall,
   stateStore = new StateStore(null),
@@ -204,6 +208,11 @@ export function createChatApiServer({
     tokensPath: adminTokensPath,
     resolveUsername: resolveOwnerUsername,
     gateway,
+  });
+  const loginCodes = createLoginCodeStore({
+    filePath: loginCodesPath,
+    ...(loginCodeTtlMs ? { ttlMs: loginCodeTtlMs } : {}),
+    clock,
   });
 
   function authenticateInternalKeyOnly(req) {
@@ -426,6 +435,21 @@ export function createChatApiServer({
         authenticateInternalKeyOnly(req);
         const raw = openclawConfig?.channels?.telegram?.allowFrom || openclawConfig?.channels?.telegram?.accounts?.default?.allowFrom || [];
         return sendJson(res, 200, { users: [...new Set(raw.map(String).filter(isValidOwner))] });
+      }
+
+      // Internal 24h desktop login codes (for macOS DMG & code-based auth)
+      if (req.method === "POST" && pathname === "/internal/login-code/issue") {
+        authenticateInternalKeyOnly(req);
+        const body = await readJsonBody(req);
+        const issued = loginCodes.issue(body.owner, body.topic);
+        return sendJson(res, 200, { ok: true, ...issued });
+      }
+
+      if (req.method === "POST" && pathname === "/internal/login-code/redeem") {
+        authenticateInternalKeyOnly(req);
+        const body = await readJsonBody(req);
+        const redeemed = loginCodes.redeem(body.code);
+        return sendJson(res, 200, redeemed);
       }
 
       // Admin login via personal admin token/password
@@ -1080,6 +1104,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     openclawConfigPath: OPENCLAW_CONFIG_PATH,
     adminMetaPath: path.join(path.dirname(STATE_PATH), "admin-users.json"),
     adminTokensPath: path.join(path.dirname(STATE_PATH), "admin-tokens.json"),
+    loginCodesPath: path.join(path.dirname(STATE_PATH), "login-codes.json"),
     internalKey,
     stateStore,
   });

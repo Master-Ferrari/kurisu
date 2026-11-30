@@ -603,3 +603,89 @@ test("admin API enforces RBAC, manages Telegram contacts, separate server exec r
     await fs.rm(tmp, { recursive: true, force: true });
   }
 });
+
+test("24h login codes: issue, redeem, regenerate invalidates old, expiry returns 410", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "amadeus-codes-"));
+  let now = 1_700_000_000_000;
+  const { server } = createChatApiServer({
+    gateway: { ready: true, async request() { return { ok: true }; } },
+    openclawConfig: { channels: { telegram: { allowFrom: ["364441410"] } } },
+    loginCodesPath: path.join(tmp, "login-codes.json"),
+    loginCodeTtlMs: 24 * 60 * 60 * 1000,
+    clock: () => now,
+    internalKey: INTERNAL_KEY,
+    pilot: async () => ({ devices: [], bindings: [] }),
+    stateStore: new StateStore(null),
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+  const hdrs = { "x-amadeus-internal-key": INTERNAL_KEY, "content-type": "application/json" };
+
+  try {
+    // Issue first code
+    const r1 = await fetch(`${base}/internal/login-code/issue`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ owner: "364441410", topic: 12 }),
+    });
+    assert.equal(r1.status, 200);
+    const c1 = await r1.json();
+    assert.match(c1.code, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+
+    // Regenerate -> second code revokes first
+    const r2 = await fetch(`${base}/internal/login-code/issue`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ owner: "364441410", topic: 12 }),
+    });
+    const c2 = await r2.json();
+    assert.notEqual(c1.code, c2.code);
+
+    const oldTry = await fetch(`${base}/internal/login-code/redeem`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ code: c1.code }),
+    });
+    assert.equal(oldTry.status, 410);
+
+    // Valid redeem (lowercase, without hyphen)
+    const okTry = await fetch(`${base}/internal/login-code/redeem`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ code: c2.code.replace("-", " ").toLowerCase() }),
+    });
+    assert.equal(okTry.status, 200);
+    const okJson = await okTry.json();
+    assert.equal(okJson.owner, "364441410");
+    assert.equal(okJson.topic, 12);
+
+    // Issue third code and advance clock > 24h -> 410 expired
+    const r3 = await fetch(`${base}/internal/login-code/issue`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ owner: "364441410", topic: 0 }),
+    });
+    const c3 = await r3.json();
+    now += 24 * 60 * 60 * 1000 + 1000;
+    const expTry = await fetch(`${base}/internal/login-code/redeem`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ code: c3.code }),
+    });
+    assert.equal(expTry.status, 410);
+    assert.match((await expTry.json()).error, /просрочился/i);
+
+    // Unknown code -> 403
+    const badTry = await fetch(`${base}/internal/login-code/redeem`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ code: "ZZZZ-ZZZZ" }),
+    });
+    assert.equal(badTry.status, 403);
+  } finally {
+    server.close();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});

@@ -48,10 +48,10 @@ jobs:
       matrix:
         include:
           - goarch: arm64
-            zipname: Amadeus-macOS-arm64.zip
+            dmgname: Amadeus-macOS-arm64.dmg
             artifact: amadeus-macos-arm64
           - goarch: amd64
-            zipname: Amadeus-macOS-x86_64.zip
+            dmgname: Amadeus-macOS-x86_64.dmg
             artifact: amadeus-macos-x86_64
     defaults:
       run:
@@ -72,14 +72,21 @@ jobs:
           go mod tidy
           go test -v ./...
 
-      - name: Build macOS app bundle (${{ matrix.goarch }})
+      - name: Build macOS DMG (${{ matrix.goarch }})
         run: |
-          wails build -clean -platform darwin/${{ matrix.goarch }} -o KurisuConnect
-          ditto -c -k --sequesterRsrc --keepParent build/bin/KurisuConnect.app build/bin/${{ matrix.zipname }}
+          wails build -clean -platform darwin/${{ matrix.goarch }} -o Amadeus
+          APP_SRC=$(find build/bin -maxdepth 1 -name '*.app' | head -n 1)
+          if [ -z "$APP_SRC" ]; then echo "No .app bundle found"; exit 1; fi
+          rm -rf build/dmg-stage
+          mkdir -p build/dmg-stage
+          ditto "$APP_SRC" "build/dmg-stage/Amadeus.app"
+          codesign --force --deep --sign - "build/dmg-stage/Amadeus.app"
+          ln -s /Applications "build/dmg-stage/Applications"
+          hdiutil create -volname "Amadeus" -srcfolder build/dmg-stage -ov -format UDZO "build/bin/${{ matrix.dmgname }}"
 
       - name: Upload macOS artifact (${{ matrix.goarch }})
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
-          path: apps/amadeus-desktop/build/bin/${{ matrix.zipname }}
+          path: apps/amadeus-desktop/build/bin/${{ matrix.dmgname }}
           if-no-files-found: error

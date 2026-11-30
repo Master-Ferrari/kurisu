@@ -357,6 +357,29 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
           }).end(JSON.stringify({ ok: true, owner }));
           return;
         }
+        if (urlPath === '/app/login-code' && req.method === 'POST') {
+          const data = await body(req);
+          const r = await callChatApiJson('POST', '/internal/login-code/redeem', { code: data.code });
+          if (r.status !== 200 || !r.data?.ok || !r.data?.owner) {
+            res.writeHead(r.status || 403, {
+              'Content-Type': 'application/json',
+              'Cache-Control': 'no-store',
+            }).end(JSON.stringify(r.data?.error ? r.data : { error: 'Неверный код' }));
+            return;
+          }
+          const owner = String(r.data.owner);
+          if (allowedUsers && !allowedUsers.has(owner)) {
+            fail(403, 'Нет доступа к Amadeus');
+          }
+          const topic = Number.isInteger(Number(r.data.topic)) && Number(r.data.topic) >= 0 ? String(Number(r.data.topic)) : '0';
+          const invite = `${owner}.${topic}.${signInvite(owner, topic)}`;
+          res.writeHead(200, {
+            'Content-Type': 'application/json',
+            'Cache-Control': 'no-store',
+            'Set-Cookie': makeAppCookieHeader(owner),
+          }).end(JSON.stringify({ ok: true, owner, invite }));
+          return;
+        }
         if (urlPath === '/app/auth' && req.method === 'POST') {
           const data = await body(req);
           const devId = data.device || req.headers['x-amadeus-device'];

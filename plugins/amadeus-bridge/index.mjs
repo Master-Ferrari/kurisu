@@ -1,9 +1,6 @@
-import { execFile } from "node:child_process";
 import dns from "node:dns";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { promisify } from "node:util";
 
 dns.setDefaultResultOrder("ipv4first");
 
@@ -20,9 +17,10 @@ import {
   defaultPilotCall,
 } from "./core.mjs";
 
-const execFileAsync = promisify(execFile);
 const DIST_DIR = "/opt/kurisu-connect/dist";
-const MAC_SCRIPT = "/opt/kurisu-connect/personalize-mac.py";
+const CHAT_API_KEY_PATH = "/home/nv1c56f5f39540/.config/amadeus-chat-api.key";
+const CHAT_API_BASE = "http://127.0.0.1:24785";
+const REGEN_BUTTONS = [[{ text: "Перегенерировать код", callback_data: "amadeus:regen" }]];
 
 function toToolResult(payload) {
   return {
@@ -58,27 +56,41 @@ async function inviteFor(owner, topic) {
   return invite;
 }
 
-async function buildClientFile(platform, invite) {
-  if (platform === "win") {
-    const trailer = Buffer.alloc(128);
-    trailer.write(`KURISU-CONNECT/1\n${invite}\n`, "ascii");
-    return {
-      name: "KurisuConnect.exe",
-      bytes: Buffer.concat([await readFile(join(DIST_DIR, "KurisuConnect.exe")), trailer]),
-    };
+async function issueLoginCode(owner, topic) {
+  const internalKey = (await readFile(CHAT_API_KEY_PATH, "utf8")).trim();
+  const res = await fetch(`${CHAT_API_BASE}/internal/login-code/issue`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-amadeus-internal-key": internalKey,
+    },
+    body: JSON.stringify({ owner: String(owner), topic: Number(topic || 0) }),
+    redirect: "error",
+    signal: AbortSignal.timeout(10000),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.ok || typeof data.code !== "string") {
+    throw new Error(data?.error || "Login code generation failed");
   }
+  return data.code;
+}
+
+async function buildWinClientFile(invite) {
+  const trailer = Buffer.alloc(128);
+  trailer.write(`KURISU-CONNECT/1\n${invite}\n`, "ascii");
+  return {
+    name: "KurisuConnect.exe",
+    bytes: Buffer.concat([await readFile(join(DIST_DIR, "KurisuConnect.exe")), trailer]),
+  };
+}
+
+async function readMacDmgFile(platform) {
   const arch = platform === "intel" ? "x86_64" : "arm64";
-  const dir = await mkdtemp(join(tmpdir(), "amadeus-send-"));
-  try {
-    const filename = `Amadeus-macOS-${arch}.zip`;
-    const output = join(dir, filename);
-    await execFileAsync("python3", [MAC_SCRIPT, join(DIST_DIR, filename), output, invite], {
-      timeout: 30000,
-    });
-    return { name: filename, bytes: await readFile(output) };
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
+  const filename = `Amadeus-macOS-${arch}.dmg`;
+  return {
+    name: filename,
+    bytes: await readFile(join(DIST_DIR, filename)),
+  };
 }
 
 async function resolveBoundUserLabel(token, ctx) {
@@ -101,17 +113,15 @@ async function resolveBoundUserLabel(token, ctx) {
   return String(ctx.senderId);
 }
 
-async function sendDocument(token, ctx, file) {
-  const boundUser = await resolveBoundUserLabel(token, ctx);
+async function sendDocument(token, ctx, file, { caption, parseMode, buttons } = {}) {
   const form = new FormData();
   form.set("chat_id", String(ctx.callback.chatId));
   if (ctx.threadId) form.set("message_thread_id", String(ctx.threadId));
   form.set("reply_parameters", JSON.stringify({ message_id: ctx.callback.messageId }));
   form.set("document", new Blob([file.bytes]), file.name);
-  form.set(
-    "caption",
-    `Открой Amadeus и выбери рабочую папку.\nПерсональный файл: забинжен на пользователя ${boundUser}`
-  );
+  if (caption) form.set("caption", caption);
+  if (parseMode) form.set("parse_mode", parseMode);
+  if (buttons) form.set("reply_markup", JSON.stringify({ inline_keyboard: buttons }));
   const response = await fetch(`https://api.telegram.org/bot${token}/sendDocument`, {
     method: "POST",
     body: form,
@@ -120,6 +130,24 @@ async function sendDocument(token, ctx, file) {
   });
   const parsed = await response.json().catch(() => ({}));
   if (!response.ok || !parsed.ok) throw new Error("Telegram document delivery failed");
+}
+
+async function updateCodeCaption(token, ctx, code) {
+  const res = await fetch(`https://api.telegram.org/bot${token}/editMessageCaption`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      chat_id: String(ctx.callback.chatId),
+      message_id: ctx.callback.messageId,
+      caption: `Код для входа: <code>${code}</code>`,
+      parse_mode: "HTML",
+      reply_markup: { inline_keyboard: REGEN_BUTTONS },
+    }),
+    redirect: "error",
+    signal: AbortSignal.timeout(15000),
+  });
+  const parsed = await res.json().catch(() => ({}));
+  if (!res.ok || !parsed.ok) throw new Error("Telegram editMessageCaption failed");
 }
 
 export default {
@@ -333,6 +361,22 @@ export default {
           });
           return { handled: true };
         }
+        if (action === "regen") {
+          const key = `regen:${ctx.callback.chatId}:${ctx.callback.messageId}`;
+          if (sending.has(key)) return { handled: true };
+          sending.add(key);
+          try {
+            const token = getBotToken();
+            if (typeof token !== "string" || !token) throw new Error("Bot unavailable");
+            const code = await issueLoginCode(ctx.senderId, ctx.threadId ?? 0);
+            await updateCodeCaption(token, ctx, code);
+          } catch {
+            // Keep existing message intact if transient error occurs
+          } finally {
+            sending.delete(key);
+          }
+          return { handled: true };
+        }
         if (!["win", "intel", "arm64"].includes(action)) {
           return { handled: true };
         }
@@ -342,8 +386,23 @@ export default {
         try {
           const token = getBotToken();
           if (typeof token !== "string" || !token) throw new Error("Bot unavailable");
-          const invite = await inviteFor(ctx.senderId, ctx.threadId ?? 0);
-          await sendDocument(token, ctx, await buildClientFile(action, invite));
+          if (action === "win") {
+            const invite = await inviteFor(ctx.senderId, ctx.threadId ?? 0);
+            const boundUser = await resolveBoundUserLabel(token, ctx);
+            await sendDocument(token, ctx, await buildWinClientFile(invite), {
+              caption: `Открой Amadeus и выбери рабочую папку.\nПерсональный файл: забинжен на пользователя ${boundUser}`,
+            });
+          } else {
+            const [file, code] = await Promise.all([
+              readMacDmgFile(action),
+              issueLoginCode(ctx.senderId, ctx.threadId ?? 0),
+            ]);
+            await sendDocument(token, ctx, file, {
+              caption: `Код для входа: <code>${code}</code>`,
+              parseMode: "HTML",
+              buttons: REGEN_BUTTONS,
+            });
+          }
           await ctx.respond.clearButtons().catch(() => {});
         } catch {
           await ctx.respond.reply({

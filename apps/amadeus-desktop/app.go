@@ -181,6 +181,55 @@ func (a *App) consumeSSEOnce(ctx context.Context) error {
 	return scanner.Err()
 }
 
+func (a *App) HasAuth() bool {
+	return validateInvite(a.cfg.Invite) == nil
+}
+
+func (a *App) LoginWithCode(code string) error {
+	trimmed := strings.TrimSpace(code)
+	if trimmed == "" {
+		return errors.New("Вставь код из Telegram")
+	}
+	payload, _ := json.Marshal(map[string]string{"code": trimmed})
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, relayOrigin+"/app/login-code", bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "Amadeus/2.0")
+	c := &http.Client{Jar: a.httpClient.Jar, Timeout: 12 * time.Second}
+	res, err := c.Do(req)
+	if err != nil {
+		return errors.New("Не удалось подключиться к серверу Amadeus")
+	}
+	defer res.Body.Close()
+
+	var parsed struct {
+		Ok     bool   `json:"ok"`
+		Owner  string `json:"owner"`
+		Invite string `json:"invite"`
+		Error  string `json:"error"`
+	}
+	_ = json.NewDecoder(res.Body).Decode(&parsed)
+	if res.StatusCode != http.StatusOK || !parsed.Ok {
+		if parsed.Error != "" {
+			return errors.New(parsed.Error)
+		}
+		if res.StatusCode == http.StatusGone {
+			return errors.New("Код просрочился — нажми «Перегенерировать код» в Telegram")
+		}
+		return errors.New("Неверный код")
+	}
+	if err := validateInvite(parsed.Invite); err != nil {
+		return errors.New("Сервер вернул некорректный инвайт")
+	}
+	a.cfg.Invite = parsed.Invite
+	a.cfg.DeviceKey = normalizeDeviceKey(a.cfg.DeviceKey, a.cfg.Invite)
+	_ = saveConfig(a.cfg)
+	a.startEventStream()
+	return nil
+}
+
 func (a *App) EnsureAuth() error {
 	if err := validateInvite(a.cfg.Invite); err != nil {
 		return err
