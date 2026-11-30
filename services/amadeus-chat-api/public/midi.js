@@ -528,11 +528,98 @@
     return true;
   }
 
+  // Dedicated lightweight WebAudio synth for UI/event MIDI sound effects (works even when BGM is off)
+  let sfxCtx = null;
+  let sfxGain = null;
+
+  function ensureSfxAudio() {
+    if (sfxCtx) return sfxCtx;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    sfxCtx = new AC();
+    sfxGain = sfxCtx.createGain();
+    sfxGain.gain.value = 0.24;
+    sfxGain.connect(sfxCtx.destination);
+    return sfxCtx;
+  }
+
+  const SFX_PATTERNS = {
+    reply: [
+      { note: 76, t: 0.0, dur: 0.11, wave: "triangle", vel: 0.85 },
+      { note: 83, t: 0.075, dur: 0.12, wave: "triangle", vel: 0.9 },
+      { note: 88, t: 0.15, dur: 0.26, wave: "square", vel: 0.45 },
+    ],
+    approval: [
+      { note: 81, t: 0.0, dur: 0.1, wave: "square", vel: 0.65 },
+      { note: 85, t: 0.12, dur: 0.1, wave: "square", vel: 0.7 },
+      { note: 81, t: 0.26, dur: 0.18, wave: "triangle", vel: 0.85 },
+    ],
+    send: [
+      { note: 72, t: 0.0, dur: 0.05, wave: "triangle", vel: 0.55 },
+      { note: 79, t: 0.045, dur: 0.08, wave: "triangle", vel: 0.5 },
+    ],
+    error: [
+      { note: 64, t: 0.0, dur: 0.11, wave: "sawtooth", vel: 0.55 },
+      { note: 60, t: 0.11, dur: 0.18, wave: "sawtooth", vel: 0.5 },
+    ],
+    timeleap: [
+      { note: 69, t: 0.0, dur: 0.07, wave: "square", vel: 0.5 },
+      { note: 76, t: 0.06, dur: 0.07, wave: "square", vel: 0.55 },
+      { note: 81, t: 0.12, dur: 0.08, wave: "square", vel: 0.6 },
+      { note: 85, t: 0.18, dur: 0.2, wave: "triangle", vel: 0.85 },
+    ],
+    toggle: [
+      { note: 72, t: 0.0, dur: 0.07, wave: "triangle", vel: 0.7 },
+      { note: 76, t: 0.06, dur: 0.07, wave: "triangle", vel: 0.75 },
+      { note: 79, t: 0.12, dur: 0.14, wave: "triangle", vel: 0.8 },
+    ],
+  };
+
+  function playSfx(kind = "reply") {
+    if (typeof window === "undefined") return;
+    const ctx = ensureSfxAudio();
+    if (!ctx) return;
+    const fire = () => {
+      const notes = SFX_PATTERNS[kind] || SFX_PATTERNS.reply;
+      const base = ctx.currentTime + 0.01;
+      for (const n of notes) {
+        const osc = ctx.createOscillator();
+        osc.type = n.wave || "triangle";
+        const freq = midiToFreq(n.note, 0);
+        osc.frequency.setValueAtTime(freq, base + n.t);
+
+        const flt = ctx.createBiquadFilter();
+        flt.type = "lowpass";
+        flt.frequency.setValueAtTime(n.wave === "square" || n.wave === "sawtooth" ? 2600 : 4800, base + n.t);
+
+        const g = ctx.createGain();
+        const peak = 0.28 * (n.vel || 0.7);
+        const start = base + n.t;
+        const end = start + n.dur;
+        g.gain.setValueAtTime(0.0001, start);
+        g.gain.linearRampToValueAtTime(peak, start + 0.008);
+        g.gain.exponentialRampToValueAtTime(0.0001, end + 0.04);
+
+        osc.connect(flt);
+        flt.connect(g);
+        g.connect(sfxGain);
+        osc.start(start);
+        osc.stop(end + 0.06);
+      }
+    };
+    if (ctx.state === "suspended") {
+      ctx.resume().then(fire).catch(() => {});
+    } else {
+      fire();
+    }
+  }
+
   const api = {
     toggle,
     start,
     stop,
     unlockIfWanted,
+    playSfx,
     isPlaying: () => playing,
     isAudioRunning: () => Boolean(playing && audioCtx && audioCtx.state === "running"),
     parseMidi,

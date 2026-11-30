@@ -52,3 +52,5 @@ func (w *winWindowCtrl) isMaximized(ctx context.Context) bool {
 func (w *winWindowCtrl) beginResize(_ string) {}
 func (w *winWindowCtrl) updateResize()        {}
 func (w *winWindowCtrl) endResize()           {}
+func (w *winWindowCtrl) setMinWidth(_ int)    {}
+func (w *winWindowCtrl) cleanup()             {}

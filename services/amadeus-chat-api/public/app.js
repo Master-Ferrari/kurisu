@@ -47,7 +47,9 @@ const CELL_W = 8;
 const CELL_H = 14;
 const FONT_SIZE = 12;
 const MIDI_PREF_KEY = 'amadeus.midiEnabled';
+const SFX_PREF_KEY = 'amadeus.sfxEnabled';
 const SIDEBAR_PREF_KEY = 'amadeus.sidebarCols';
+const SIDEBAR_COLLAPSED_KEY = 'amadeus.sidebarCollapsed';
 
 const PALETTE = {
   background: '#130e20',
@@ -85,6 +87,7 @@ const state = {
   cols: 140,
   rows: 52,
   sidebarCols: Number(loadPref(SIDEBAR_PREF_KEY, '34')) || 34,
+  sidebarCollapsed: loadPref(SIDEBAR_COLLAPSED_KEY, '0') === '1',
   screen: 'splash', // 'splash' | 'main'
   platform: 'web',
   maximized: false,
@@ -108,6 +111,7 @@ const state = {
   copiedCodeKey: null,
   midiWanted: loadPref(MIDI_PREF_KEY, '1') !== '0',
   midiPlaying: false,
+  sfxEnabled: loadPref(SFX_PREF_KEY, '0') === '1',
   notice: '',
   noticeTimer: null,
   pcMount: { connected: false, name: '', localPath: '', status: '', match: '' },
@@ -136,7 +140,70 @@ function getNative() {
     updateResize: () => goApp.WindowUpdateResize?.(),
     endResize: () => goApp.WindowEndResize?.(),
     close: () => goApp.WindowClose?.(),
+    setMinWindowWidth: (w) => goApp.SetMinWindowWidth?.(w),
+    isWindowFocused: () => (goApp.IsWindowFocused ? goApp.IsWindowFocused() : Promise.resolve(true)),
+    notifyIfInactive: (title, body, force = false) => goApp.NotifyIfInactive?.(title, body, Boolean(force)),
   };
+}
+
+function playSfx(kind) {
+  if (!state.sfxEnabled) return;
+  try {
+    window.AmadeusMIDI?.playSfx?.(kind);
+  } catch {}
+}
+
+function toggleSfx() {
+  state.sfxEnabled = !state.sfxEnabled;
+  savePref(SFX_PREF_KEY, state.sfxEnabled ? '1' : '0');
+  if (state.sfxEnabled) {
+    window.AmadeusMIDI?.playSfx?.('toggle');
+  }
+  draw();
+}
+
+function notifyUser(title, body) {
+  const inactive = document.hidden || !document.hasFocus();
+  const native = getNative();
+  if (native?.notifyIfInactive) {
+    native.notifyIfInactive(title, body, inactive).catch?.(() => {});
+    return;
+  }
+  if (!inactive) return;
+  if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+    try {
+      new Notification(title, { body });
+    } catch {}
+  }
+}
+
+function formatBytes(bytes) {
+  const n = Number(bytes || 0);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${Math.max(1, Math.round(n / 1024))} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function downloadMediaFile(file) {
+  if (!file?.downloadUrl && !file?.url) return;
+  const a = document.createElement('a');
+  a.href = file.downloadUrl || file.url;
+  a.download = file.name || 'file';
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  showNotice(`Скачивание: ${file.name || 'файл'}`);
+}
+
+function setSidebarCollapsed(collapsed) {
+  const next = Boolean(collapsed);
+  if (state.sidebarCollapsed === next) return;
+  state.sidebarCollapsed = next;
+  savePref(SIDEBAR_COLLAPSED_KEY, next ? '1' : '0');
+  getNative()?.setMinWindowWidth(next ? 420 : 620);
+  draw();
 }
 
 function updateResizeHandlesVisibility() {
@@ -212,13 +279,13 @@ function parseMessageBlocks(raw) {
 }
 
 function computeGridSize() {
-  const cols = Math.max(88, Math.floor(window.innerWidth / CELL_W));
-  const rows = Math.max(26, Math.floor(window.innerHeight / CELL_H));
+  const cols = Math.max(48, Math.floor(window.innerWidth / CELL_W));
+  const rows = Math.max(24, Math.floor(window.innerHeight / CELL_H));
   return { cols, rows };
 }
 
 function clampSidebar(val) {
-  const minW = 24;
+  const minW = 22;
   const maxW = Math.max(minW, Math.min(62, Math.floor(state.cols * 0.46)));
   return Math.max(minW, Math.min(maxW, Math.round(val)));
 }
@@ -309,7 +376,7 @@ function buildTitlebarItems() {
     items.push(
       { id: 'win-min', type: 'button', x: cols - 12, y: 0, text: '[_]', color: PALETTE.muted, bg: PALETTE.titleBg, label: 'свернуть окно', onActivate: () => native.minimize() },
       { id: 'win-max', type: 'button', x: cols - 8, y: 0, text: state.maximized ? '[❐]' : '[□]', color: PALETTE.muted, bg: PALETTE.titleBg, label: 'развернуть окно', onActivate: onToggleMax },
-      { id: 'win-close', type: 'button', x: cols - 4, y: 0, text: '[×]', color: PALETTE.muted, intent: 'danger', bg: PALETTE.titleBg, label: 'закрыть окно', onActivate: () => native.close() }
+      { id: 'win-close', type: 'button', x: cols - 4, y: 0, text: '[X]', color: PALETTE.muted, intent: 'danger', bg: PALETTE.titleBg, label: 'закрыть окно', onActivate: () => native.close() }
     );
   } else if (!isSplash) {
     items.push({ id: 'tb-brand', type: 'text', x: 1, y: 0, width: 7, text: 'Amadeus', color: PALETTE.positive, bg: PALETTE.titleBg });
@@ -332,11 +399,19 @@ function buildSplashItems() {
 
   // Hide "call from kurisu" text cleanly if it would clip against the right edge of the window
   const hideCallBanner = logoX + CALL_FROM_KURISU_END > cols;
-  const logoLines = hideCallBanner
-    ? AMADEUS_LOGO_UNCUT.map((row, idx) =>
-        idx >= 31 && idx <= 34 ? { ...row, text: row.text.slice(0, 58).trimEnd() } : row
-      )
-    : AMADEUS_LOGO_UNCUT;
+  const builtNick = state.me?.username || state.me?.owner || '';
+  const builtLabel = builtNick ? fitText(`BUILT for ${builtNick}`, 34, true) : '';
+  const logoLines = AMADEUS_LOGO_UNCUT.map((row, idx) => {
+    let text = row.text;
+    if (hideCallBanner && idx >= 31 && idx <= 34) {
+      text = text.slice(0, 58).trimEnd();
+    }
+    if (idx === 35 && builtLabel) {
+      // Align directly under "           SHADER by @Acerola_t" while keeping "|@@/" at col 46
+      text = '           ' + builtLabel.padEnd(35, ' ') + '|@@/';
+    }
+    return { ...row, text };
+  });
 
   // Opaque ONLY on exact non-space character cells (no empty halo gap so video shows right up to every glyph!)
   items.push({
@@ -493,36 +568,57 @@ function buildMessageItems(innerW, viewH) {
   let y = 0;
 
   if (!state.activeKey || (!state.messages.length && !state.streamingRunId)) {
-    const boxW = Math.min(innerW - 4, 72);
+    const s = activeSession();
+    const boxW = Math.max(24, Math.min(innerW - 4, 72));
+    const textW = Math.max(16, boxW - 4);
+    const hints = state.activeKey
+      ? [
+          { text: 'Напиши сообщение в поле ниже и нажми Enter.', color: PALETTE.foreground },
+          { text: 'Кнопка (среда:…) привязывает к этому чату папку на ПК или ВМ.', color: PALETTE.muted },
+          { text: 'У сообщений в меню (···) снизу доступны «дивергенция» и «скачок в прошлое».', color: PALETTE.muted },
+          s?.source === 'telegram'
+            ? { text: '✦ Диалог синхронизирован с Telegram — сообщения и файлы видны в боте.', color: PALETTE.green }
+            : { text: '✦ Этот диалог начат вне Telegram (или как форк) — в Telegram он виден не будет.', color: PALETTE.amber },
+        ]
+      : [
+          { text: 'Выбери диалог слева или нажми (новый диалог).', color: PALETTE.foreground },
+          { text: 'Новые диалоги автоматически создаются как топики в Telegram.', color: PALETTE.green },
+          { text: 'Для каждого чата задаются своя среда (ПК/ВМ), модель и усердие.', color: PALETTE.muted },
+        ];
+
+    const wrappedHints = hints.map((h) => ({ ...h, lines: wrapWords(h.text, textW) }));
+    const totalTextRows = wrappedHints.reduce((acc, h, idx) => acc + h.lines.length + (idx > 0 ? 1 : 0), 0);
+    const boxH = totalTextRows + 4;
     const boxX = Math.max(2, Math.floor((innerW - boxW) / 2));
-    const boxY = Math.max(1, Math.floor((viewH - 9) / 2));
+    const boxY = Math.max(1, Math.floor((viewH - boxH) / 2));
     items.push({
       id: 'welcome-box',
       type: 'box',
       x: boxX,
       y: boxY,
       width: boxW,
-      height: 8,
+      height: boxH,
       title: state.activeKey ? 'пустой диалог' : 'выбери диалог',
       color: PALETTE.line,
       titleColor: PALETTE.positive,
       bg: '#171126',
     });
-    const hints = state.activeKey
-      ? [
-          'Напиши сообщение в поле ниже и нажми Enter.',
-          'Кнопка (среда:…) привязывает к этому чату папку на ПК или ВМ.',
-          'У ответов Курису в меню (···) доступны «дивергенция» и «скачок в прошлое».',
-        ]
-      : [
-          'Выбери диалог слева или нажми (новый диалог).',
-          'Диалоги можно закреплять наверху кнопкой (◇) и переименовывать.',
-          'Для каждого чата задаются своя среда (ПК/ВМ), модель и усердие.',
-        ];
-    hints.forEach((line, i) => {
-      items.push({ id: `whint-${i}`, type: 'text', x: boxX + 2, y: boxY + 2 + i * 2, width: boxW - 4, text: line, color: i === 0 ? PALETTE.foreground : PALETTE.muted });
+    let hy = boxY + 2;
+    wrappedHints.forEach((h, i) => {
+      items.push({
+        id: `whint-${i}`,
+        type: 'text',
+        x: boxX + 2,
+        y: hy,
+        width: textW,
+        height: h.lines.length,
+        wrap: true,
+        text: h.text,
+        color: h.color,
+      });
+      hy += h.lines.length + 1;
     });
-    return { items, contentRows: Math.max(viewH, boxY + 10) };
+    return { items, contentRows: Math.max(viewH, boxY + boxH + 2) };
   }
 
   const list = [...state.messages];
@@ -579,28 +675,15 @@ function buildMessageItems(innerW, viewH) {
     }
 
     const menuW = 7; // ' (···) '
-    // Keep top bubble horizontal line compact so (···) sits cleanly left with >=22 cols
-    // to its right for its dropdown (дивергенция / скачок в прошлое) without breaking borders.
-    const maxBubbleTopW = Math.max(24, Math.min(contentW - 22, 46));
+    const maxBubbleTopW = Math.max(22, Math.min(contentW - 2, 48));
     const headerLeft = fitText(`╭─ ${who}${toolStr} `, maxBubbleTopW - 3, true);
-    const bubbleLineW = Math.min(maxBubbleTopW, Math.max(textWidth(headerLeft) + 4, 30));
+    const bubbleLineW = Math.min(maxBubbleTopW, Math.max(textWidth(headerLeft) + 4, 28));
     const ruleFill = Math.max(1, bubbleLineW - textWidth(headerLeft));
 
     items.push({ id: `mh-${idx}`, type: 'text', x: 1, y, width: bubbleLineW, text: headerLeft + '─'.repeat(ruleFill), color: railColor });
-    if (menuOpts) {
-      items.push({
-        id: `mact-${idx}`,
-        type: 'menu',
-        x: 1 + bubbleLineW + 1,
-        y,
-        width: menuW,
-        text: '[···]',
-        label: 'действия с сообщением',
-        options: menuOpts,
-      });
-    }
     y++;
 
+    const hasFiles = Array.isArray(m.files) && m.files.length > 0;
     const blocks = parseMessageBlocks(m.text);
     for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
       const b = blocks[bIdx];
@@ -652,7 +735,7 @@ function buildMessageItems(innerW, viewH) {
         y++;
       } else {
         const cleaned = b.content.trimEnd();
-        if (!cleaned && blocks.length > 1) continue;
+        if (!cleaned && (blocks.length > 1 || hasFiles)) continue;
         const textLines = wrapWords(cleaned || ' ', contentW - 2);
         textLines.forEach((tl, li) => {
           items.push(
@@ -663,10 +746,87 @@ function buildMessageItems(innerW, viewH) {
         });
       }
     }
-    // Bottom bubble line extended ~6 chars right with timestamp in left break
+
+    // Render attached media/files received from Kurisu (image preview + download, or direct file download)
+    if (hasFiles) {
+      m.files.forEach((f, fIdx) => {
+        const sz = formatBytes(f.size);
+        const szPart = sz ? ` · ${sz}` : '';
+        items.push({ id: `mfr-${idx}-${fIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
+        if (f.kind === 'image') {
+          const dlTxt = '[↓ скачать]';
+          const dlW = textWidth(dlTxt);
+          const nameBudget = Math.max(10, contentW - dlW - 9);
+          const prevTxt = `[🖼 ${fitText(f.name || 'image.png', nameBudget, true)}]`;
+          const prevW = textWidth(prevTxt);
+          items.push(
+            {
+              id: `mfv-${idx}-${fIdx}`,
+              type: 'button',
+              x: 3,
+              y,
+              text: prevTxt,
+              color: PALETTE.positive,
+              bg: PALETTE.codeBg,
+              label: `открыть изображение ${f.name}`,
+              onActivate: () => {
+                state.modal = { kind: 'media-preview', file: f };
+                draw();
+              },
+            },
+            {
+              id: `mfd-${idx}-${fIdx}`,
+              type: 'button',
+              x: 3 + prevW + 1,
+              y,
+              text: dlTxt,
+              color: PALETTE.green,
+              bg: PALETTE.codeBg,
+              label: `скачать ${f.name}`,
+              onActivate: () => downloadMediaFile(f),
+            }
+          );
+          const szX = 3 + prevW + 1 + dlW + 1;
+          if (sz && szX + textWidth(sz) < innerW) {
+            items.push({ id: `mfs-${idx}-${fIdx}`, type: 'text', x: szX, y, width: textWidth(sz), text: sz, color: PALETTE.dim });
+          }
+        } else {
+          const icon = f.kind === 'audio' ? '♪' : f.kind === 'video' ? '▶' : '📄';
+          const nameBudget = Math.max(10, contentW - textWidth(szPart) - 10);
+          const fileTxt = `[${icon} ${fitText(f.name || 'file', nameBudget, true)}${szPart} ↓]`;
+          items.push({
+            id: `mfd-${idx}-${fIdx}`,
+            type: 'button',
+            x: 3,
+            y,
+            text: fileTxt,
+            color: PALETTE.green,
+            bg: PALETTE.codeBg,
+            label: `скачать файл ${f.name}`,
+            onActivate: () => downloadMediaFile(f),
+          });
+        }
+        y++;
+      });
+    }
+
+    // Bottom bubble line extended ~6 chars right with timestamp in left break + (···) menu right after it
     const tsLabel = m.timestamp ? formatShortTime(m.timestamp) : '';
     const footText = tsLabel ? `╰─ ${tsLabel} ──────` : '╰────────';
-    items.push({ id: `mf-${idx}`, type: 'text', x: 1, y, width: textWidth(footText), text: footText, color: PALETTE.dim });
+    const footW = textWidth(footText);
+    items.push({ id: `mf-${idx}`, type: 'text', x: 1, y, width: footW, text: footText, color: PALETTE.dim });
+    if (menuOpts) {
+      items.push({
+        id: `mact-${idx}`,
+        type: 'menu',
+        x: 1 + footW + 1,
+        y,
+        width: menuW,
+        text: '[···]',
+        label: 'действия с сообщением',
+        options: menuOpts,
+      });
+    }
     y += 2;
   }
 
@@ -677,11 +837,70 @@ function buildModalOverlay() {
   const m = state.modal;
   if (!m) return null;
 
+  const modalCloseBtn = (id, w, onClose = () => { state.modal = null; draw(); }) => ({
+    id,
+    type: 'button',
+    x: Math.max(2, w - 5),
+    y: 0,
+    text: '[X]',
+    color: PALETTE.muted,
+    intent: 'danger',
+    bg: '#19122b',
+    label: 'закрыть',
+    onActivate: onClose,
+  });
+
+  if (m.kind === 'media-preview' && m.file) {
+    const f = m.file;
+    const w = Math.max(36, Math.min(state.cols - 4, 86));
+    const h = Math.max(16, Math.min(state.rows - 4, 34));
+    const x = Math.floor((state.cols - w) / 2);
+    const y = Math.floor((state.rows - h) / 2);
+    const sz = formatBytes(f.size);
+    return {
+      id: 'modal-overlay',
+      type: 'overlay',
+      x,
+      y,
+      width: w,
+      height: h,
+      label: f.name || 'изображение',
+      onDismiss: () => { state.modal = null; draw(); },
+      items: [
+        { id: 'mp-box', type: 'box', x: 0, y: 0, width: w, height: h, title: fitText(f.name || 'изображение', w - 10, true), color: PALETTE.positive },
+        modalCloseBtn('mp-close', w),
+        {
+          id: 'mp-img',
+          type: 'image',
+          x: 2,
+          y: 2,
+          width: w - 4,
+          height: h - 5,
+          src: f.url,
+          label: f.name || 'изображение',
+          bg: '#130e20',
+        },
+        {
+          id: 'mp-dl',
+          type: 'button',
+          x: 2,
+          y: h - 2,
+          text: '[↓ скачать файл]',
+          color: PALETTE.green,
+          onActivate: () => downloadMediaFile(f),
+        },
+        ...(sz
+          ? [{ id: 'mp-sz', type: 'text', x: w - textWidth(sz) - 3, y: h - 2, width: textWidth(sz), text: sz, color: PALETTE.muted }]
+          : []),
+      ],
+    };
+  }
+
   if (m.kind === 'chat-settings') {
     const s = activeSession();
     if (!s) return null;
     const w = Math.min(state.cols - 4, 68);
-    const h = 13;
+    const h = 11;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
     const col1X = 3;
@@ -715,13 +934,13 @@ function buildModalOverlay() {
       onDismiss: () => { state.modal = null; draw(); },
       items: [
         { id: 'cs-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'настройки диалога', color: PALETTE.positive },
-        { id: 'cs-close', type: 'button', x: w - 6, y: 1, text: '[×]', intent: 'danger', label: 'закрыть', onActivate: () => { state.modal = null; draw(); } },
-        // Column 1 (2-row spacing between items: y=3, y=6, y=9)
+        modalCloseBtn('cs-close', w),
+        // Column 1 (2-row spacing between items: y=2, y=5, y=8)
         {
           id: 'cs-rename',
           type: 'button',
           x: col1X,
-          y: 3,
+          y: 2,
           text: '[переименовать]',
           onActivate: () => {
             state.modal = { kind: 'rename', title: s.title || '' };
@@ -733,7 +952,7 @@ function buildModalOverlay() {
           id: 'cs-pin',
           type: 'button',
           x: col1X,
-          y: 6,
+          y: 5,
           text: s.pinned ? '[открепить]' : '[закрепить]',
           color: s.pinned ? PALETTE.positive : PALETTE.foreground,
           onActivate: () => {
@@ -745,7 +964,7 @@ function buildModalOverlay() {
           id: 'cs-del',
           type: 'button',
           x: col1X,
-          y: 9,
+          y: 8,
           text: '[удалить диалог]',
           intent: 'danger',
           onActivate: () => {
@@ -753,12 +972,12 @@ function buildModalOverlay() {
             draw();
           },
         },
-        // Column 2 (2-row spacing between items: y=3, y=6, y=9)
+        // Column 2 (2-row spacing between items: y=2, y=5, y=8)
         {
           id: 'cs-model',
           type: 'menu',
           x: col2X,
-          y: 3,
+          y: 2,
           text: modelLbl,
           width: modelMenuW,
           label: 'выбор модели',
@@ -768,7 +987,7 @@ function buildModalOverlay() {
           id: 'cs-think',
           type: 'menu',
           x: col2X,
-          y: 6,
+          y: 5,
           text: thinkLbl,
           width: thinkW,
           disabled: thinkOpts.length === 0,
@@ -785,7 +1004,7 @@ function buildModalOverlay() {
           id: 'cs-tg',
           type: 'button',
           x: col2X,
-          y: 9,
+          y: 8,
           text: tgTxt,
           disabled: !isTg,
           color: isTg ? (state.mirrorTelegram ? PALETTE.positive : PALETTE.muted) : PALETTE.dim,
@@ -815,6 +1034,7 @@ function buildModalOverlay() {
       onDismiss: () => { state.modal = null; draw(); },
       items: [
         { id: 'cd-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'удалить диалог', color: PALETTE.negative },
+        modalCloseBtn('cd-close', w),
         { id: 'cd-txt', type: 'text', x: 3, y: 3, width: w - 6, text: `Удалить «${fitText(m.title || '', w - 18, true)}»?`, color: PALETTE.foreground },
         {
           id: 'cd-ok',
@@ -862,6 +1082,7 @@ function buildModalOverlay() {
       onDismiss: () => { state.modal = null; draw(); },
       items: [
         { id: 'np-box', type: 'box', x: 0, y: 0, width: w, height: h, title: isRename ? 'переименовать диалог' : 'новый диалог', color: PALETTE.positive },
+        modalCloseBtn('np-close', w),
         { id: 'np-lbl', type: 'text', x: 3, y: 2, width: w - 6, text: 'Название диалога:', color: PALETTE.muted },
         {
           id: 'np-input',
@@ -905,6 +1126,7 @@ function buildModalOverlay() {
       onDismiss: () => { state.modal = null; draw(); },
       items: [
         { id: 'fk-box', type: 'box', x: 0, y: 0, width: w, height: h, title: '⑂ дивергенция — новая ветка диалога', color: PALETTE.positive },
+        modalCloseBtn('fk-close', w),
         { id: 'fk-prev', type: 'text', x: 3, y: 2, width: w - 6, text: `Точка: «${fitText(m.excerpt || '', w - 16, true)}»`, color: PALETTE.muted },
         { id: 'fk-lbl', type: 'text', x: 3, y: 4, width: w - 6, text: 'Название новой мировой линии:', color: PALETTE.foreground },
         { id: 'fk-input', type: 'input', x: 3, y: 6, width: w - 6, value: m.title || '', label: 'название ветки', maxLength: 72, onInput: (v) => { m.title = v; }, onSubmit: submit },
@@ -927,7 +1149,8 @@ function buildModalOverlay() {
     };
     const items = [
       { id: 'ap-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'подтверждение команды на пк', color: PALETTE.amber },
-      { id: 'ap-dir', type: 'text', x: 3, y: 2, width: w - 6, text: `Папка: ${m.root || 'проект'}`, color: PALETTE.muted },
+      modalCloseBtn('ap-close', w, () => reply('deny')),
+      { id: 'ap-dir', type: 'text', x: 3, y: 2, width: w - 6, text: `Папка: ${m.root || 'проект'}`, color: PALETTE.muted, marquee: true },
       { id: 'ap-cbox', type: 'box', x: 3, y: 4, width: w - 6, height: cmdLines.length + 2, color: PALETTE.line, bg: PALETTE.codeBg },
     ];
     cmdLines.forEach((line, i) => {
@@ -960,20 +1183,20 @@ function buildModalOverlay() {
 
     const items = [
       { id: 'ws-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'среда', color: PALETTE.positive, dividers: [3] },
+      modalCloseBtn('ws-close', w),
       { id: 'ws-tab-none', type: 'button', x: 3, y: 2, text: tab === 'none' ? '[● нет]' : '[нет]', color: tab === 'none' ? PALETTE.positive : PALETTE.foreground, onActivate: () => { m.tab = 'none'; draw(); } },
       { id: 'ws-tab-pc', type: 'button', x: 13, y: 2, text: tab === 'pc' ? '[● пк]' : '[пк]', color: tab === 'pc' ? PALETTE.positive : PALETTE.foreground, onActivate: () => { m.tab = 'pc'; draw(); } },
       { id: 'ws-tab-vm', type: 'button', x: 22, y: 2, text: tab === 'vm' ? '[● сервер вм]' : '[сервер вм]', color: tab === 'vm' ? PALETTE.positive : PALETTE.foreground, onActivate: () => { m.tab = 'vm'; loadVmDirs(state.vmBrowse.rootId, state.vmBrowse.relPath); draw(); } },
-      { id: 'ws-close', type: 'button', x: w - 6, y: 2, text: '[×]', intent: 'danger', label: 'закрыть', onActivate: () => { state.modal = null; draw(); } },
     ];
 
     if (tab === 'none') {
       items.push(
-        { id: 'wsn-cur', type: 'text', x: 3, y: 5, width: w - 6, text: `Текущий путь: ${fitText(currentFullPath, w - 20, true)}`, color: PALETTE.muted },
+        { id: 'wsn-cur', type: 'text', x: 3, y: 5, width: w - 6, text: `Текущий путь: ${currentFullPath}`, marquee: true, color: PALETTE.muted },
         { id: 'wsn-apply', type: 'button', x: 3, y: 7, text: '[отключить среду]', onActivate: () => bindWorkspace({ mode: 'none' }) }
       );
     } else if (tab === 'pc') {
       const native = getNative();
-      items.push({ id: 'wsp-cur', type: 'text', x: 3, y: 5, width: w - 6, text: `Текущий путь: ${fitText(currentFullPath, w - 20, true)}`, color: ws.mode === 'pc' ? PALETTE.green : PALETTE.muted });
+      items.push({ id: 'wsp-cur', type: 'text', x: 3, y: 5, width: w - 6, text: `Текущий путь: ${currentFullPath}`, marquee: true, color: ws.mode === 'pc' ? PALETTE.green : PALETTE.muted });
       if (native) {
         items.push({
           id: 'wsp-pick',
@@ -1006,7 +1229,7 @@ function buildModalOverlay() {
       }
     } else if (tab === 'vm') {
       const vb = state.vmBrowse;
-      items.push({ id: 'vm-cur', type: 'text', x: 3, y: 4, width: w - 6, text: `Текущий путь: ${fitText(currentFullPath, w - 20, true)}`, color: ws.mode === 'vm' ? PALETTE.green : PALETTE.muted });
+      items.push({ id: 'vm-cur', type: 'text', x: 3, y: 4, width: w - 6, text: `Текущий путь: ${currentFullPath}`, marquee: true, color: ws.mode === 'vm' ? PALETTE.green : PALETTE.muted });
       let rx = 3;
       (vb.roots || []).forEach((r) => {
         const activeRoot = r.id === vb.rootId;
@@ -1031,7 +1254,7 @@ function buildModalOverlay() {
       }
       items.push(
         { id: 'vm-select-here', type: 'button', x: w - 17, y: 6, text: '[✓ выбрать эту]', onActivate: () => bindWorkspace({ mode: 'vm', rootId: vb.rootId, relPath: vb.relPath }) },
-        { id: 'vm-path', type: 'text', x: 3, y: 7, width: w - 6, text: `Обзор: ${vb.relPath === '.' ? '/' : '/' + vb.relPath}`, color: PALETTE.dim }
+        { id: 'vm-path', type: 'text', x: 3, y: 7, width: w - 6, text: `Обзор: ${vb.relPath === '.' ? '/' : '/' + vb.relPath}`, marquee: true, color: PALETTE.dim }
       );
 
       const listH = Math.max(4, h - 12);
@@ -1086,15 +1309,16 @@ function buildMainItems() {
   const panelBottom = statusY - 1;
   const panelH = Math.max(10, panelBottom - panelTop + 1);
 
-  const sidebarW = clampSidebar(state.sidebarCols);
+  const collapsed = Boolean(state.sidebarCollapsed);
+  const sidebarW = collapsed ? 0 : clampSidebar(state.sidebarCols);
   const splitterX = sidebarW;
-  const rightX = splitterX + 1;
-  const rightW = Math.max(42, cols - rightX);
+  const rightX = collapsed ? 1 : splitterX + 1;
+  const rightW = Math.max(30, cols - rightX);
 
   // Dynamic 2x expandable composer (3 -> up to 6 rows based on wrapped lines, then scrolls)
   const sendBtnText = state.streamingRunId ? '[стоп]' : '[отправить]';
   const sendBtnW = textWidth(sendBtnText);
-  const inputW = Math.max(14, rightW - sendBtnW - 6);
+  const inputW = Math.max(12, rightW - sendBtnW - 6);
   const wrappedLines = state.composerText ? wrapWords(state.composerText, inputW).length : 1;
   const composerRows = Math.min(6, Math.max(3, wrappedLines));
   const composerBoxH = composerRows + 2;
@@ -1103,83 +1327,105 @@ function buildMainItems() {
 
   const items = [...buildTitlebarItems()];
 
-  // 1. Left Rounded Panel (Sidebar)
-  items.push({
-    id: 'box-sidebar',
-    type: 'box',
-    x: 0,
-    y: panelTop,
-    width: sidebarW,
-    height: panelH,
-    color: PALETTE.line,
-    dividers: [2],
-  });
-
-  // Refresh button: "обновить" when space allows, compact "↻" when sidebar is narrow
-  const refTxt = sidebarW >= 30 ? '[обновить]' : '[↻]';
-  const refW = textWidth(refTxt);
-  items.push(
-    {
-      id: 'btn-new-proj',
+  if (collapsed) {
+    // 1-char vertical strip of '>' that expands the left sidebar back when clicked
+    items.push({
+      id: 'btn-expand-sidebar',
       type: 'button',
-      x: 2,
-      y: panelTop + 1,
-      text: '[новый диалог]',
-      onActivate: () => {
-        state.modal = { kind: 'new-project', title: '' };
-        draw();
-        setTimeout(() => frame.focus('np-input'), 0);
-      },
-    },
-    {
-      id: 'btn-refresh',
-      type: 'button',
-      x: Math.max(17, sidebarW - refW - 2),
-      y: panelTop + 1,
-      text: refTxt,
-      color: PALETTE.muted,
-      label: 'обновить список чатов',
-      onActivate: async () => {
-        await refreshSessions();
-        if (state.activeKey) await refreshActiveHistory(true);
-        showNotice('Обновлено');
-      },
-    }
-  );
+      x: 0,
+      y: panelTop,
+      width: 1,
+      height: panelH,
+      wrap: true,
+      fullHitWidth: true,
+      text: Array(panelH).fill('>').join('\n'),
+      color: PALETTE.dim,
+      label: 'развернуть панель диалогов',
+      onActivate: () => setSidebarCollapsed(false),
+    });
+  } else {
+    // 1. Left Rounded Panel (Sidebar)
+    items.push({
+      id: 'box-sidebar',
+      type: 'box',
+      x: 0,
+      y: panelTop,
+      width: sidebarW,
+      height: panelH,
+      color: PALETTE.line,
+      dividers: [2],
+    });
 
-  // Integrate scrollbar into right border of box-sidebar (x=1, width=sidebarW-1 -> rail on col sidebarW-1)
-  const sessScrollW = Math.max(10, sidebarW - 1);
-  const sessH = Math.max(3, panelH - 4);
-  const sessBuilt = buildSessionItems(sessScrollW - 1);
-  items.push({
-    id: 'scroll-sessions',
-    type: 'scroll',
-    x: 1,
-    y: panelTop + 3,
-    width: sessScrollW,
-    height: sessH,
-    label: 'список диалогов',
-    contentRows: sessBuilt.contentRows,
-    items: sessBuilt.items,
-  });
-
-  // 2. Draggable Vertical Splitter
-  items.push({
-    id: 'sidebar-splitter',
-    type: 'splitter',
-    x: splitterX,
-    y: panelTop + 1,
-    height: Math.max(2, panelH - 2),
-    color: PALETTE.dim,
-    onDrag: (colX) => {
-      const next = clampSidebar(colX);
-      if (next !== state.sidebarCols) {
-        state.sidebarCols = next;
-        savePref(SIDEBAR_PREF_KEY, next);
-        draw();
+    // Refresh button: "обновить" when space allows, compact "↻" when sidebar is narrow
+    const refTxt = sidebarW >= 30 ? '[обновить]' : '[↻]';
+    const refW = textWidth(refTxt);
+    items.push(
+      {
+        id: 'btn-new-proj',
+        type: 'button',
+        x: 2,
+        y: panelTop + 1,
+        text: '[новый диалог]',
+        onActivate: () => {
+          state.modal = { kind: 'new-project', title: '' };
+          draw();
+          setTimeout(() => frame.focus('np-input'), 0);
+        },
+      },
+      {
+        id: 'btn-refresh',
+        type: 'button',
+        x: Math.max(17, sidebarW - refW - 2),
+        y: panelTop + 1,
+        text: refTxt,
+        color: PALETTE.muted,
+        label: 'обновить список чатов',
+        onActivate: async () => {
+          await refreshSessions();
+          if (state.activeKey) await refreshActiveHistory(true);
+          showNotice('Обновлено');
+        },
       }
-    },
-  });
+    );
+
+    // Integrate scrollbar into right border of box-sidebar (x=1, width=sidebarW-1 -> rail on col sidebarW-1)
+    const sessScrollW = Math.max(10, sidebarW - 1);
+    const sessH = Math.max(3, panelH - 4);
+    const sessBuilt = buildSessionItems(sessScrollW - 1);
+    items.push({
+      id: 'scroll-sessions',
+      type: 'scroll',
+      x: 1,
+      y: panelTop + 3,
+      width: sessScrollW,
+      height: sessH,
+      label: 'список диалогов',
+      contentRows: sessBuilt.contentRows,
+      items: sessBuilt.items,
+    });
+
+    // 2. Draggable Vertical Splitter (squeezing below 15 cols collapses sidebar into '>' strip)
+    items.push({
+      id: 'sidebar-splitter',
+      type: 'splitter',
+      x: splitterX,
+      y: panelTop + 1,
+      height: Math.max(2, panelH - 2),
+      color: PALETTE.dim,
+      onDrag: (colX) => {
+        if (colX < 15) {
+          setSidebarCollapsed(true);
+          return;
+        }
+        const next = clampSidebar(colX);
+        if (next !== state.sidebarCols) {
+          state.sidebarCols = next;
+          savePref(SIDEBAR_PREF_KEY, next);
+          draw();
+        }
+      },
+    });
+  }
 
   // 3. Right Chat Rounded Panel — ALWAYS 1 single header row!
   //    If all buttons fit: show all inline.
@@ -1341,14 +1587,16 @@ function buildMainItems() {
       const moreTxt = '[···]';
       const moreW = textWidth(moreTxt);
       const moreX = innerRightMax - moreW;
-      const envW = textWidth(envText);
-      const envX = moreX - 2 - envW;
-      const maxTitleW = Math.max(8, envX - 2 - innerRightX);
+      const maxEnvW = Math.max(10, Math.min(textWidth(envText), availHeaderW - moreW - 12));
+      const compactEnv = textWidth(envText) > maxEnvW ? `[${fitText(envText.slice(1, -1), maxEnvW - 2, true)}]` : envText;
+      const envW = textWidth(compactEnv);
+      const envX = Math.max(innerRightX + 8, moreX - 2 - envW);
+      const maxTitleW = Math.max(6, envX - 2 - innerRightX);
       const fittedTitle = fitText(rawTitle, maxTitleW, true);
 
       items.push(
         { id: 'chat-title', type: 'text', x: innerRightX, y: yRow1, width: textWidth(fittedTitle), text: fittedTitle, color: PALETTE.positive },
-        { id: 'btn-workspace', type: 'button', x: Math.max(innerRightX + 10, envX), y: yRow1, text: envText, color: envColor, onActivate: () => openWorkspaceModal() },
+        { id: 'btn-workspace', type: 'button', x: envX, y: yRow1, text: compactEnv, color: envColor, onActivate: () => openWorkspaceModal() },
         {
           id: 'btn-chat-more',
           type: 'button',
@@ -1442,20 +1690,30 @@ function buildMainItems() {
 
   // 5. Bottom Footer Status Bar:
   //    Left: ONLY status (connection status / notice / pairing approval)
-  //    Right: EVERYTHING ELSE ([♪ миди:…] [приветствие] @tg_username)
+  //    Right: EVERYTHING ELSE ([звуки:…] [♪ миди:…] [приветствие] @tg_username)
   const userTag = state.me ? state.me.username || state.me.owner : 'подключение…';
+  const sfxTxt = state.sfxEnabled ? '[звуки:вкл]' : '[звуки:выкл]';
   const midiTxt = state.midiWanted ? '[♪ миди:вкл]' : '[♪ миди:выкл]';
-  const splashTxt = '[приветствие]';
+  const splashTxt = cols >= 82 ? '[приветствие]' : '[экран]';
 
   let sxRight = cols - 1;
-  sxRight -= textWidth(userTag);
-  items.push({ id: 'st-user', type: 'text', x: sxRight, y: statusY, width: textWidth(userTag), text: userTag, color: PALETTE.muted });
+  if (cols >= 66) {
+    sxRight -= textWidth(userTag);
+    items.push({ id: 'st-user', type: 'text', x: sxRight, y: statusY, width: textWidth(userTag), text: userTag, color: PALETTE.muted });
+    sxRight -= 2;
+  }
 
-  sxRight -= 2 + textWidth(splashTxt);
-  items.push({ id: 'st-splash', type: 'button', x: sxRight, y: statusY, text: splashTxt, color: PALETTE.muted, onActivate: () => { state.screen = 'splash'; draw(); } });
+  if (sxRight - textWidth(splashTxt) > 28) {
+    sxRight -= textWidth(splashTxt);
+    items.push({ id: 'st-splash', type: 'button', x: sxRight, y: statusY, text: splashTxt, color: PALETTE.muted, onActivate: () => { state.screen = 'splash'; draw(); } });
+    sxRight -= 1;
+  }
 
-  sxRight -= 1 + textWidth(midiTxt);
+  sxRight -= textWidth(midiTxt);
   items.push({ id: 'st-midi', type: 'button', x: sxRight, y: statusY, text: midiTxt, color: state.midiWanted ? PALETTE.positive : PALETTE.muted, onActivate: () => toggleMidi() });
+
+  sxRight -= 1 + textWidth(sfxTxt);
+  items.push({ id: 'st-sfx', type: 'button', x: sxRight, y: statusY, text: sfxTxt, color: state.sfxEnabled ? PALETTE.green : PALETTE.muted, onActivate: () => toggleSfx() });
 
   // Left: purely status (+ 1-click pairing confirm if a new PC is awaiting enrollment)
   const pcConnected = Boolean(state.pcMount?.connected);
@@ -1765,6 +2023,7 @@ async function createProject(title) {
     const res = await api('/app/api/sessions', { method: 'POST', body: JSON.stringify({ title }) });
     await refreshSessions();
     if (res.session?.key) await selectSession(res.session.key);
+    showNotice(res.telegramCreated ? 'Диалог создан и добавлен в Telegram' : 'Диалог создан (только в Amadeus)');
     frame.focus('composer');
   } catch (err) {
     showNotice('Не удалось создать диалог: ' + err.message);
@@ -1797,6 +2056,7 @@ async function performFork(entryId, title) {
         draw();
       }
       frame.focus('composer');
+      playSfx('timeleap');
       showNotice(`Новая мировая линия «${res.session.title}»`);
     }
   } catch (err) {
@@ -1817,6 +2077,7 @@ async function performTimeLeap(entryId) {
       draw();
     }
     frame.focus('composer');
+    playSfx('timeleap');
     showNotice('Скачок в прошлое выполнен — нажми Enter чтобы повторить');
   } catch (err) {
     showNotice('Ошибка скачка в прошлое: ' + err.message);
@@ -1890,6 +2151,7 @@ async function sendMessage() {
   state.streamingText = '';
   state.activeTools = [];
   startStreamWatchdog();
+  playSfx('send');
   draw();
   frame.scrollToBottom('scroll-messages');
 
@@ -1951,6 +2213,11 @@ async function handleStreamEvent(eventName, rawData) {
     }
     if (eventName === 'chat') {
       if (p.sessionKey !== state.activeKey) {
+        if (p.state === 'final') {
+          playSfx('reply');
+          const preview = extractText(p.message).replace(/\s+/g, ' ').trim().slice(0, 140) || 'Новый ответ от Курису';
+          notifyUser('Amadeus · Курису ответила', preview);
+        }
         refreshSessions().catch(() => {});
         return;
       }
@@ -1967,6 +2234,13 @@ async function handleStreamEvent(eventName, rawData) {
         state.streamingRunId = null;
         state.streamingText = '';
         state.activeTools = [];
+        if (p.state === 'final') {
+          playSfx('reply');
+          const preview = extractText(p.message).replace(/\s+/g, ' ').trim().slice(0, 140) || 'Ответ готов';
+          notifyUser('Amadeus · Курису ответила', preview);
+        } else {
+          playSfx('error');
+        }
         if (p.state === 'error' && p.errorMessage) showNotice('Ошибка: ' + p.errorMessage);
         if (state.activeKey) {
           api('/app/api/sessions/read', { method: 'POST', body: JSON.stringify({ sessionKey: state.activeKey }) }).catch(() => {});
@@ -2094,11 +2368,14 @@ async function init() {
       state.platform = 'windows';
     }
     updateResizeHandlesVisibility();
+    native.setMinWindowWidth(state.sidebarCollapsed ? 420 : 620);
     native.getFolderStatus().then(updatePcStatus).catch(() => {});
     window.runtime?.EventsOn('amadeus:folder', (st) => updatePcStatus(st));
     window.runtime?.EventsOn('amadeus:approval', (req) => {
       state.screen = 'main';
       state.modal = { kind: 'approval', id: req.id, root: req.root, command: req.command };
+      playSfx('approval');
+      notifyUser('Amadeus · запрос подтверждения', `Курису хочет выполнить: ${req.command || ''}`);
       draw();
     });
   } else {

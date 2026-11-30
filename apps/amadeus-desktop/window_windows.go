@@ -55,6 +55,23 @@ type winWindowCtrl struct {
 	resizeEdge  string
 	startCursor winPoint
 	startRect   winRect
+	minWidth    int32
+}
+
+func (w *winWindowCtrl) setMinWidth(width int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if width < 380 {
+		width = 380
+	}
+	w.minWidth = int32(width)
+}
+
+func (w *winWindowCtrl) cleanup() {
+	w.mu.Lock()
+	hwnd := w.hwnd
+	w.mu.Unlock()
+	cleanupWindowsNotifyIcon(hwnd)
 }
 
 func (w *winWindowCtrl) findHWND() uintptr {
@@ -268,8 +285,12 @@ func (w *winWindowCtrl) updateResize() {
 	dy := pt.Y - w.startCursor.Y
 
 	scale := w.dpiScale(hwnd)
-	minW := int32(820 * scale)
-	minH := int32(560 * scale)
+	baseMinW := w.minWidth
+	if baseMinW <= 0 {
+		baseMinW = 620
+	}
+	minW := int32(float64(baseMinW) * scale)
+	minH := int32(460 * scale)
 
 	r := w.startRect
 	if strings.Contains(w.resizeEdge, "w") {

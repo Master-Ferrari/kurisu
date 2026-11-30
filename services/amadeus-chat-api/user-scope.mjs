@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { extractRawMediaRefsFromMessage, stripMediaDirectives } from "./media-store.mjs";
 
 export const OWNER_RE = /^[1-9]\d{0,18}$/;
 export const WS_CONTEXT_PREFIX_RE = /^\[Amadeus workspace:[^\]]+\]\n\n/;
@@ -154,45 +155,135 @@ function extractToolNames(content) {
 
 /**
  * Clean OpenClaw transcript history into user-friendly chat messages
- * (hides raw internal toolResult dumps, strips workspace context prefix, preserves entryId for forking).
+ * (hides raw internal toolResult dumps, strips workspace context prefix & MEDIA: lines,
+ * preserves entryId for forking, and attaches downloadable/previewable media files).
  */
-export function formatHistoryMessages(rawMessages) {
+export function formatHistoryMessages(rawMessages, { resolveFile = null, managedRecords = [] } = {}) {
   if (!Array.isArray(rawMessages)) return [];
   const out = [];
   let pendingTools = [];
+  let pendingFiles = [];
+
+  const dedupeFiles = (list) => {
+    const seen = new Set();
+    const res = [];
+    for (const f of list) {
+      if (!f || !f.token || seen.has(f.token)) continue;
+      seen.add(f.token);
+      res.push(f);
+    }
+    return res;
+  };
+
+  const resolveRefs = (refs) => {
+    if (typeof resolveFile !== "function" || !refs.length) return [];
+    const resolved = [];
+    for (const ref of refs) {
+      const f = resolveFile(ref.path, { filename: ref.filename, mime: ref.mime });
+      if (f) resolved.push(f);
+    }
+    return resolved;
+  };
+
+  const managedByMsgId = new Map();
+  const unmatchedManaged = [];
+  for (const rec of managedRecords || []) {
+    const f = typeof resolveFile === "function" ? resolveFile(rec.path, { filename: rec.filename, mime: rec.mime }) : null;
+    if (!f) continue;
+    if (rec.messageId) {
+      const arr = managedByMsgId.get(rec.messageId) || [];
+      arr.push(f);
+      managedByMsgId.set(rec.messageId, arr);
+    } else {
+      unmatchedManaged.push(f);
+    }
+  }
 
   for (const m of rawMessages) {
     if (!m || typeof m !== "object") continue;
     const entryId = m?.__openclaw?.id || m?.id || null;
     if (m.role === "user") {
-      const text = extractTextBlocks(m.content).replace(WS_CONTEXT_PREFIX_RE, "");
-      if (text) {
+      if (pendingFiles.length) {
+        out.push({
+          role: "assistant",
+          text: "",
+          entryId: null,
+          tools: [...new Set(pendingTools)],
+          files: dedupeFiles(pendingFiles),
+          timestamp: m.timestamp || 0,
+        });
+        pendingFiles = [];
+      }
+      const rawText = extractTextBlocks(m.content).replace(WS_CONTEXT_PREFIX_RE, "");
+      const { cleanText } = stripMediaDirectives(rawText);
+      const userFiles = dedupeFiles(resolveRefs(extractRawMediaRefsFromMessage(m)));
+      if (cleanText || userFiles.length) {
         out.push({
           role: "user",
-          text,
+          text: cleanText,
           entryId,
+          ...(userFiles.length ? { files: userFiles } : {}),
           timestamp: m.timestamp || 0,
         });
       }
       pendingTools = [];
       continue;
     }
+    if (m.role === "toolResult" || m.role === "tool") {
+      const refs = extractRawMediaRefsFromMessage(m);
+      if (refs.length) pendingFiles.push(...resolveRefs(refs));
+      continue;
+    }
     if (m.role === "assistant") {
       const tools = extractToolNames(m.content);
       if (tools.length) pendingTools.push(...tools);
-      const text = extractTextBlocks(m.content);
-      if (text) {
+      const refs = extractRawMediaRefsFromMessage(m);
+      if (refs.length) pendingFiles.push(...resolveRefs(refs));
+      if (entryId && managedByMsgId.has(entryId)) {
+        pendingFiles.push(...managedByMsgId.get(entryId));
+        managedByMsgId.delete(entryId);
+      }
+      const { cleanText } = stripMediaDirectives(extractTextBlocks(m.content));
+      if (cleanText) {
+        const files = dedupeFiles(pendingFiles);
         out.push({
           role: "assistant",
-          text,
+          text: cleanText,
           entryId,
           tools: [...new Set(pendingTools)],
+          ...(files.length ? { files } : {}),
           timestamp: m.timestamp || 0,
         });
         pendingTools = [];
+        pendingFiles = [];
       }
       continue;
     }
   }
+
+  // Flush any trailing files sent without accompanying assistant text
+  if (pendingFiles.length) {
+    out.push({
+      role: "assistant",
+      text: "",
+      entryId: null,
+      tools: [...new Set(pendingTools)],
+      files: dedupeFiles(pendingFiles),
+      timestamp: Date.now(),
+    });
+  }
+
+  // Attach any remaining managed records matched to session but not to a specific messageId
+  const leftovers = [...unmatchedManaged];
+  for (const arr of managedByMsgId.values()) leftovers.push(...arr);
+  if (leftovers.length && out.length) {
+    for (let i = out.length - 1; i >= 0; i--) {
+      if (out[i].role === "assistant") {
+        out[i].files = dedupeFiles([...(out[i].files || []), ...leftovers]);
+        break;
+      }
+    }
+  }
+
   return out;
 }

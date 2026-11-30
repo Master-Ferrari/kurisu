@@ -360,3 +360,108 @@ test("MIDI parser preserves all melodic and channel-9 drum notes including susta
   assert.ok(melodic.dur >= 0.45, `expected sustain-extended duration ~0.5s, got ${melodic.dur}`);
   assert.equal(drum.note, 36);
 });
+
+test("media attachments & Telegram DM topic creation work with strict owner isolation", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "amadeus-media-"));
+  const mediaDir = path.join(tmp, "media", "outbound");
+  await fs.mkdir(mediaDir, { recursive: true });
+  const imgFile = path.join(mediaDir, "steins-gate---79b76f61-6225-41ee-ba2f-e024d34599f5.png");
+  const secretFile = path.join(tmp, "openclaw.json");
+  await fs.writeFile(imgFile, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  await fs.writeFile(secretFile, JSON.stringify({ secret: "nope" }));
+
+  const stateStore = new StateStore(path.join(tmp, "state.json"));
+  const tgCalls = [];
+  const mockFetch = async (url, init) => {
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
+    tgCalls.push({ url, body });
+    if (url.includes("/createForumTopic")) {
+      return { ok: true, status: 200, json: async () => ({ ok: true, result: { message_thread_id: 555777, name: body.name } }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true, result: { message_id: 901 } }) };
+  };
+
+  const mockGateway = {
+    ready: true,
+    async request(method) {
+      if (method === "chat.history") {
+        return {
+          messages: [
+            { role: "user", content: "Сгенерируй картинку", __openclaw: { id: "u1" }, timestamp: 10 },
+            {
+              role: "assistant",
+              content: [{ type: "text", text: `Готово!\nMEDIA:${imgFile}\nMEDIA:${secretFile}` }],
+              __openclaw: { id: "a1" },
+              timestamp: 20,
+            },
+          ],
+        };
+      }
+      return { ok: true };
+    },
+  };
+
+  const { server } = createChatApiServer({
+    gateway: mockGateway,
+    openclawConfig: {
+      bindings: [{ agentId: "admin", match: { channel: "telegram", peer: { kind: "direct", id: "332387588" } } }],
+      channels: { telegram: { accounts: { default: { botToken: "123:FAKE" } } } },
+    },
+    internalKey: INTERNAL_KEY,
+    pilot: async () => ({ devices: [], bindings: [] }),
+    stateStore,
+    mediaOpts: { openclawDir: tmp, reposRoot: path.join(tmp, "repos"), userBase: path.join(tmp, "user-repos") },
+    fetchImpl: mockFetch,
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+  const hdrs = {
+    "x-amadeus-internal-key": INTERNAL_KEY,
+    "x-amadeus-owner": "332387588",
+    "content-type": "application/json",
+  };
+
+  try {
+    // Creating a new dialog creates a real Telegram DM topic
+    const createRes = await fetch(`${base}/app/api/sessions`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ title: "Синхронизированный диалог" }),
+    });
+    assert.equal(createRes.status, 200);
+    const created = await createRes.json();
+    assert.equal(created.telegramCreated, true);
+    assert.equal(created.session.source, "telegram");
+    assert.equal(created.session.key, "agent:admin:telegram:direct:332387588:thread:332387588:555777");
+    assert.ok(tgCalls.some((c) => c.url.includes("/createForumTopic")));
+
+    // History strips MEDIA: lines, attaches allowed image, blocks openclaw.json
+    const histRes = await fetch(
+      `${base}/app/api/sessions/history?key=${encodeURIComponent(created.session.key)}`,
+      { headers: hdrs }
+    );
+    assert.equal(histRes.status, 200);
+    const hist = await histRes.json();
+    assert.equal(hist.messages.length, 2);
+    assert.equal(hist.messages[1].text, "Готово!");
+    assert.equal(hist.messages[1].files.length, 1);
+    assert.equal(hist.messages[1].files[0].name, "steins-gate.png");
+    assert.equal(hist.messages[1].files[0].kind, "image");
+
+    // Owner can download the image
+    const mediaRes = await fetch(`${base}${hist.messages[1].files[0].url}`, { headers: hdrs });
+    assert.equal(mediaRes.status, 200);
+    assert.equal(mediaRes.headers.get("content-type"), "image/png");
+
+    // Different user cannot access owner's media token
+    const otherRes = await fetch(`${base}${hist.messages[1].files[0].url}`, {
+      headers: { "x-amadeus-internal-key": INTERNAL_KEY, "x-amadeus-owner": "1127143625" },
+    });
+    assert.equal(otherRes.status, 404);
+  } finally {
+    server.close();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});

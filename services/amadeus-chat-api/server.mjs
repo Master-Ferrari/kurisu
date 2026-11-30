@@ -1,12 +1,17 @@
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
+import dns from "node:dns";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+// Prefer IPv4 so Telegram Bot API calls never stall on unreachable IPv6 routes
+dns.setDefaultResultOrder("ipv4first");
+
 import { GatewayClient } from "./gateway-client.mjs";
+import { createMediaStore, stripMediaDirectives } from "./media-store.mjs";
 import { StateStore } from "./state-store.mjs";
 import { createTopicTitleResolver, readTelegramUsernameFromDb } from "./topic-titles.mjs";
 import {
@@ -54,9 +59,9 @@ function extractEventText(message) {
   return "";
 }
 
-async function telegramSend(botToken, payload, fetchImpl = globalThis.fetch) {
+async function telegramCall(botToken, method, payload, fetchImpl = globalThis.fetch) {
   if (!botToken) return null;
-  const res = await fetchImpl(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+  const res = await fetchImpl(`https://api.telegram.org/bot${botToken}/${method}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -65,6 +70,35 @@ async function telegramSend(botToken, payload, fetchImpl = globalThis.fetch) {
   });
   const data = await res.json().catch(() => ({}));
   return res.ok && data.ok ? data.result : null;
+}
+
+async function telegramSend(botToken, payload, fetchImpl = globalThis.fetch) {
+  return telegramCall(botToken, "sendMessage", payload, fetchImpl);
+}
+
+async function telegramSendFile(botToken, { chatId, threadId, replyToMessageId, entry }, fetchImpl = globalThis.fetch) {
+  if (!botToken || !entry?.realPath) return null;
+  try {
+    const buf = await fsp.readFile(entry.realPath);
+    const isPhoto = entry.kind === "image" && buf.length <= 9 * 1024 * 1024;
+    const method = isPhoto ? "sendPhoto" : "sendDocument";
+    const field = isPhoto ? "photo" : "document";
+    const form = new FormData();
+    form.set("chat_id", String(chatId));
+    if (threadId) form.set("message_thread_id", String(threadId));
+    if (replyToMessageId) form.set("reply_parameters", JSON.stringify({ message_id: replyToMessageId }));
+    form.set(field, new Blob([buf], { type: entry.mime || "application/octet-stream" }), entry.name || "file");
+    const res = await fetchImpl(`https://api.telegram.org/bot${botToken}/${method}`, {
+      method: "POST",
+      body: form,
+      redirect: "error",
+      signal: AbortSignal.timeout(30000),
+    });
+    const data = await res.json().catch(() => ({}));
+    return res.ok && data.ok ? data.result : null;
+  } catch {
+    return null;
+  }
 }
 
 function pilotCall(payload, timeoutMs = 8000) {
@@ -122,11 +156,13 @@ export function createChatApiServer({
   pilot = pilotCall,
   stateStore = new StateStore(null),
   vmOpts = {},
+  mediaOpts = {},
   fetchImpl = globalThis.fetch,
   resolveTopicTitles = createTopicTitleResolver(),
 }) {
   const expectedKeyDigest = digest(internalKey);
   const botToken = openclawConfig?.channels?.telegram?.accounts?.default?.botToken || "";
+  const mediaStore = createMediaStore({ ...vmOpts, ...mediaOpts });
   /** @type {Map<string, Set<http.ServerResponse>>} */
   const sseClients = new Map();
   /** @type {Map<string, {chatId: string, threadId?: number, replyToMessageId?: number}>} */
@@ -176,27 +212,42 @@ export function createChatApiServer({
     return stateStore.getSession(sk)?.owner || null;
   }
 
-  async function mirrorFinalReply(runId, message) {
+  async function mirrorFinalReply(runId, message, owner, agentId) {
     const mirror = pendingMirrors.get(runId);
     if (!mirror) return;
     pendingMirrors.delete(runId);
-    const text = extractEventText(message);
-    if (!text || !botToken) return;
-    // Chunk into <= 4000 chars for Telegram Bot API
-    const chunks = [];
-    for (let i = 0; i < text.length; i += 4000) {
-      chunks.push(text.slice(i, i + 4000));
-    }
+    const rawText = extractEventText(message);
+    const { cleanText, paths: mediaPaths } = stripMediaDirectives(rawText);
+    if (!botToken) return;
     let replyTo = mirror.replyToMessageId;
-    for (const chunk of chunks) {
-      const payload = {
-        chat_id: mirror.chatId,
-        text: chunk,
-        ...(mirror.threadId ? { message_thread_id: mirror.threadId } : {}),
-        ...(replyTo ? { reply_parameters: { message_id: replyTo } } : {}),
-      };
-      const sent = await telegramSend(botToken, payload, fetchImpl).catch(() => null);
-      if (sent?.message_id) replyTo = undefined;
+    if (cleanText) {
+      // Chunk into <= 4000 chars for Telegram Bot API
+      const chunks = [];
+      for (let i = 0; i < cleanText.length; i += 4000) {
+        chunks.push(cleanText.slice(i, i + 4000));
+      }
+      for (const chunk of chunks) {
+        const payload = {
+          chat_id: mirror.chatId,
+          text: chunk,
+          ...(mirror.threadId ? { message_thread_id: mirror.threadId } : {}),
+          ...(replyTo ? { reply_parameters: { message_id: replyTo } } : {}),
+        };
+        const sent = await telegramSend(botToken, payload, fetchImpl).catch(() => null);
+        if (sent?.message_id) replyTo = undefined;
+      }
+    }
+    for (const p of mediaPaths) {
+      const reg = mediaStore.registerFile(owner, agentId, p);
+      const entry = reg ? mediaStore.getForOwner(reg.token, owner) : null;
+      if (entry) {
+        const sent = await telegramSendFile(
+          botToken,
+          { chatId: mirror.chatId, threadId: mirror.threadId, replyToMessageId: replyTo, entry },
+          fetchImpl
+        );
+        if (sent?.message_id) replyTo = undefined;
+      }
     }
   }
 
@@ -225,7 +276,8 @@ export function createChatApiServer({
         }
       }
       if (p.state === "final" && p.runId && pendingMirrors.has(p.runId)) {
-        mirrorFinalReply(p.runId, p.message).catch(() => {});
+        const agId = sk.startsWith("agent:admin:") ? "admin" : "main";
+        mirrorFinalReply(p.runId, p.message, owner, agId).catch(() => {});
       } else if ((p.state === "error" || p.state === "aborted") && p.runId) {
         pendingMirrors.delete(p.runId);
       }
@@ -472,6 +524,17 @@ export function createChatApiServer({
         if (hasGwPatch) {
           await gateway.request("sessions.patch", gwPatch).catch(() => {});
         }
+        if (localPatch.title && botToken) {
+          const tgTarget = resolveTelegramTargetFromKey(key);
+          if (tgTarget?.threadId) {
+            telegramCall(
+              botToken,
+              "editForumTopic",
+              { chat_id: tgTarget.chatId, message_thread_id: tgTarget.threadId, name: localPatch.title },
+              fetchImpl
+            ).catch(() => {});
+          }
+        }
         return sendJson(res, 200, {
           ok: true,
           session: classifySession({ key, agentId }, stateStore, resolveTopicTitles(owner)),
@@ -502,18 +565,40 @@ export function createChatApiServer({
         return sendJson(res, 200, { ok: true });
       }
 
-      // POST /app/api/sessions (create new Amadeus project session)
+      // POST /app/api/sessions (create new dialog — creates a real Telegram DM topic when bot supports threaded mode)
       if (req.method === "POST" && pathname === "/app/api/sessions") {
         const body = await readJsonBody(req);
-        const title = typeof body.title === "string" ? body.title.trim().slice(0, 80) : "Новый проект";
-        const key = mintProjectSessionKey(agentId, owner);
+        const title =
+          typeof body.title === "string" && body.title.trim()
+            ? body.title.trim().slice(0, 80)
+            : "Новый диалог";
+        const wantTelegram = body.telegram !== false && Boolean(botToken);
+        let key = "";
+        let telegramCreated = false;
+        if (wantTelegram) {
+          const topic = await telegramCall(
+            botToken,
+            "createForumTopic",
+            { chat_id: owner, name: title },
+            fetchImpl
+          ).catch(() => null);
+          const tid = topic?.message_thread_id;
+          if (Number.isSafeInteger(Number(tid)) && Number(tid) > 0) {
+            key = `agent:${agentId}:telegram:direct:${owner}:thread:${owner}:${Number(tid)}`;
+            telegramCreated = true;
+          }
+        }
+        if (!key) {
+          key = mintProjectSessionKey(agentId, owner);
+        }
         stateStore.upsertSession(key, {
           owner,
-          title: title || "Новый проект",
+          title,
           workspace: { mode: "none" },
         });
         await gateway.request("sessions.patch", { key, label: title }).catch(() => {});
         return sendJson(res, 200, {
+          telegramCreated,
           session: classifySession({ key, agentId, updatedAt: Date.now(), createdAt: Date.now() }, stateStore),
         });
       }
@@ -624,6 +709,40 @@ export function createChatApiServer({
         return sendJson(res, 200, { ok: true, created });
       }
 
+      // GET /app/api/media/:token (owner-scoped secure media & file download/preview)
+      if (req.method === "GET" && pathname.startsWith("/app/api/media/")) {
+        const token = pathname.slice("/app/api/media/".length).replace(/[^a-f0-9]/gi, "");
+        const entry = mediaStore.getForOwner(token, owner);
+        if (!entry) {
+          return sendJson(res, 404, { error: "Файл не найден или недоступен" });
+        }
+        let stat;
+        try {
+          stat = await fsp.stat(entry.realPath);
+        } catch {
+          return sendJson(res, 404, { error: "Файл удалён с диска" });
+        }
+        const forceDownload = urlObj.searchParams.get("download") === "1" || entry.kind !== "image";
+        const safeAscii = entry.name.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
+        const encodedName = encodeURIComponent(entry.name);
+        const disposition = `${forceDownload ? "attachment" : "inline"}; filename="${safeAscii}"; filename*=UTF-8''${encodedName}`;
+        res.writeHead(200, {
+          "Content-Type": entry.mime,
+          "Content-Length": String(stat.size),
+          "Content-Disposition": disposition,
+          "Cache-Control": "private, max-age=3600",
+          "X-Content-Type-Options": "nosniff",
+        });
+        const stream = fs.createReadStream(entry.realPath);
+        stream.on("error", () => {
+          try {
+            res.destroy();
+          } catch {}
+        });
+        stream.pipe(res);
+        return;
+      }
+
       // GET /app/api/sessions/history?key=...
       if (req.method === "GET" && pathname === "/app/api/sessions/history") {
         const key = urlObj.searchParams.get("key") || "";
@@ -632,11 +751,16 @@ export function createChatApiServer({
         }
         const limit = Math.min(Math.max(Number(urlObj.searchParams.get("limit") || 120), 1), 300);
         const hist = await gateway.request("chat.history", { sessionKey: key, limit });
+        const managedRecords = mediaStore.readSessionManagedRecords(key);
+        const messages = formatHistoryMessages(hist?.messages, {
+          resolveFile: (p, opts) => mediaStore.registerFile(owner, agentId, p, opts),
+          managedRecords,
+        });
         return sendJson(res, 200, {
           sessionKey: key,
           hasActiveRun: (activeRuns.get(key)?.size || 0) > 0,
           workspace: stateStore.getSession(key)?.workspace || { mode: "none" },
-          messages: formatHistoryMessages(hist?.messages),
+          messages,
         });
       }
 

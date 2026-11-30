@@ -9,6 +9,8 @@ export function buttonText(text, held = false, bracket = false) {
   return enclosed || bracket ? '(' + label + ')' : text;
 }
 
+const ACTIVE_MENU_VIEWS = new Set();
+
 const defaults = {
   background: '#130e20',
   foreground: '#e9dce8',
@@ -132,6 +134,8 @@ export class FrameMono {
         : 'default';
       const nextHover = hit?.id ?? null;
       const nextMenuHover = hit?.menuIndex ?? null;
+      const mHit = this.marqueeAt(x, y);
+      this.setMarqueeTarget(mHit);
       if (nextHover !== this.hovered || nextMenuHover !== this.menuHover) {
         this.hovered = nextHover;
         this.menuHover = nextMenuHover;
@@ -139,6 +143,7 @@ export class FrameMono {
       }
     });
     this.selection.addEventListener('pointerleave', () => {
+      this.setMarqueeTarget(null);
       if (this.hovered !== null || this.menuHover !== null) {
         this.hovered = null;
         this.menuHover = null;
@@ -165,9 +170,17 @@ export class FrameMono {
     this.onWindowResize = () => this.resize();
     window.addEventListener('resize', this.onWindowResize);
     this.onOutside = (e) => {
-      if (this.menu && !this.element.contains(e.target)) this.closeMenu();
+      if (!this.menu) return;
+      if (this.menu.contains(e.target)) return;
+      if (e.target === this.menuTrigger) return;
+      if (e.target === this.selection) {
+        const { x, y } = cellAt(e);
+        const hit = this.hitAt(x, y);
+        if (hit && (hit.menuIndex !== undefined || hit.id === this.menuId)) return;
+      }
+      this.closeMenu();
     };
-    document.addEventListener('pointerdown', this.onOutside);
+    document.addEventListener('pointerdown', this.onOutside, true);
     this.onKey = (e) => {
       if (e.key === 'Escape' && this.menu) {
         e.preventDefault();
@@ -203,6 +216,54 @@ export class FrameMono {
       item.ellipsis ?? true
     );
     return item.fullHitWidth && item.width ? item.width : textWidth(text.trimEnd());
+  }
+
+  marqueeAt(x, y) {
+    return [...this.items].reverse().find((i) => {
+      if (!i.marquee || !i.width) return false;
+      const txt = String(i.text ?? '');
+      if (textWidth(txt) <= i.width) return false;
+      return x >= i.x && x < i.x + i.width && y >= i.y && y < i.y + (i.height ?? 1);
+    }) || null;
+  }
+
+  setMarqueeTarget(item) {
+    const nextId = item?.id ?? null;
+    if (nextId === this.marqueeId) return;
+    clearInterval(this.marqueeTimer);
+    this.marqueeTimer = null;
+    this.marqueeId = nextId;
+    this.marqueeOffset = 0;
+    this.marqueeDir = 1;
+    this.marqueePause = 4;
+    if (!item) {
+      this.paint();
+      return;
+    }
+    const maxShift = Math.max(0, glyphs(String(item.text ?? '')).length - (item.width ?? 1));
+    if (maxShift <= 0) return;
+    this.marqueeTimer = setInterval(() => {
+      if (this.disposed || this.marqueeId !== nextId) {
+        clearInterval(this.marqueeTimer);
+        this.marqueeTimer = null;
+        return;
+      }
+      if (this.marqueePause > 0) {
+        this.marqueePause--;
+        return;
+      }
+      this.marqueeOffset += this.marqueeDir;
+      if (this.marqueeOffset >= maxShift) {
+        this.marqueeOffset = maxShift;
+        this.marqueeDir = -1;
+        this.marqueePause = 7;
+      } else if (this.marqueeOffset <= 0) {
+        this.marqueeOffset = 0;
+        this.marqueeDir = 1;
+        this.marqueePause = 6;
+      }
+      this.paint();
+    }, 115);
   }
 
   hitAt(x, y) {
@@ -510,11 +571,12 @@ export class FrameMono {
       else if (item.value === '' && el.value !== '' && item.forceClear) el.value = '';
       el.disabled = !!item.disabled;
     } else if (tag === 'img') {
-      el.src = item.src;
+      if (el.getAttribute('src') !== item.src) el.src = item.src;
       el.alt = item.label ?? '';
       el.style.opacity = '1';
       el.style.objectFit = 'contain';
-      el.style.imageRendering = 'pixelated';
+      el.style.imageRendering = item.pixelated ? 'pixelated' : 'auto';
+      el.style.background = item.bg || '#130e20';
     } else {
       el.textContent = item.text ?? '';
       if (tag === 'button') {
@@ -960,6 +1022,9 @@ export class FrameMono {
   }
 
   openMenu(item, trigger) {
+    for (const v of [...ACTIVE_MENU_VIEWS]) {
+      if (v !== this) v.closeMenu();
+    }
     this.closeMenu();
     this.menuId = item.id;
     this.menuTrigger = trigger;
@@ -972,8 +1037,15 @@ export class FrameMono {
     const y = item.y + 1;
     const maxVisible = Math.max(1, Math.min(options.length, Math.min(14, this.rows - y)));
     const visibleRows = this.scrollHost
-      ? Math.max(1, Math.min(options.length, Math.max(2, Math.floor((this.scrollHost.scrollTop + this.scrollHost.clientHeight) / this.cellHeight) - y)))
+      ? Math.max(1, Math.min(options.length, Math.min(14, this.rows - y)))
       : maxVisible;
+    if (this.scrollHost) {
+      const neededBottom = (y + visibleRows) * this.cellHeight;
+      const viewBottom = this.scrollHost.scrollTop + this.scrollHost.clientHeight;
+      if (neededBottom > viewBottom) {
+        this.scrollHost.scrollTop = Math.max(0, neededBottom - this.scrollHost.clientHeight);
+      }
+    }
     const needsScroll = options.length > visibleRows;
     const totalW = Math.min(this.columns, desiredW + (needsScroll ? 1 : 0));
     const listW = Math.max(2, totalW - (needsScroll ? 1 : 0));
@@ -1103,12 +1175,14 @@ export class FrameMono {
     this.element.append(menu);
     this.menu = menu;
     this.menuInfo = { x, y, width: totalW, options, visibleRows, offset: 0 };
+    ACTIVE_MENU_VIEWS.add(this);
     this.paint();
     trigger.setAttribute('aria-expanded', 'true');
     listEl.querySelector('button:not(:disabled)')?.focus();
   }
 
   closeMenu(restoreFocus = false) {
+    ACTIVE_MENU_VIEWS.delete(this);
     this.menu?.remove();
     this.menuTrigger?.setAttribute('aria-expanded', 'false');
     if (restoreFocus) this.menuTrigger?.focus();
@@ -1303,10 +1377,16 @@ export class FrameMono {
             ? this.displayText(item)
             : value;
       const wrapW = item.type === 'textarea' ? Math.max(1, width - 1) : width;
-      const lines =
-        item.wrap || item.type === 'textarea'
-          ? wrapWords(text, wrapW).slice(0, height)
-          : [fitText(text, width, item.ellipsis ?? true)];
+      let lines;
+      if (item.wrap || item.type === 'textarea') {
+        lines = wrapWords(text, wrapW).slice(0, height);
+      } else if (item.marquee && item.id === this.marqueeId && this.marqueeOffset > 0) {
+        const gs = glyphs(String(text));
+        const sliced = gs.slice(this.marqueeOffset).join('');
+        lines = [fitText(sliced, width, false)];
+      } else {
+        lines = [fitText(text, width, item.ellipsis ?? true)];
+      }
       lines.forEach((line, i) => {
         this.grid.write(item.x, item.y + i, line, {
           color: isPlaceholder ? item.placeholderColor ?? '#866e98' : color,
@@ -1468,13 +1548,15 @@ export class FrameMono {
       entry.view?.dispose();
       entry.scrim?.remove();
     }
+    clearInterval(this.marqueeTimer);
+    this.marqueeTimer = null;
     this.closeMenu();
     window.removeEventListener('pointerup', this.releaseHold);
     window.removeEventListener('pointercancel', this.releaseHold);
     window.removeEventListener('blur', this.releaseHold);
     window.removeEventListener('keyup', this.releaseKey);
     window.removeEventListener('resize', this.onWindowResize);
-    document.removeEventListener('pointerdown', this.onOutside);
+    document.removeEventListener('pointerdown', this.onOutside, true);
     this.element.removeEventListener('keydown', this.onKey);
     this.element.remove();
     this.nodes.clear();

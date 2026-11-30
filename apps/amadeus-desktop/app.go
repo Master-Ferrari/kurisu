@@ -75,6 +75,7 @@ func (a *App) shutdown(ctx context.Context) {
 		a.sseCancel = nil
 	}
 	a.sseMu.Unlock()
+	a.winCtrl.cleanup()
 	a.ws.Disconnect()
 }
 
@@ -278,6 +279,24 @@ func (a *App) WindowClose() {
 	}
 }
 
+func (a *App) SetMinWindowWidth(width int) {
+	if width < 380 {
+		width = 380
+	}
+	a.winCtrl.setMinWidth(width)
+	if a.ctx != nil {
+		runtime.WindowSetMinSize(a.ctx, width, 460)
+	}
+}
+
+func (a *App) IsWindowFocused() bool {
+	return a.winCtrl.isWindowFocused()
+}
+
+func (a *App) NotifyIfInactive(title, body string, force bool) bool {
+	return a.winCtrl.showNotification(title, body, force)
+}
+
 func (a *App) requestUserApproval(root, command string) string {
 	if a.ctx == nil {
 		return "deny"
@@ -301,6 +320,7 @@ func (a *App) requestUserApproval(root, command string) string {
 		"root":    root,
 		"command": command,
 	})
+	a.winCtrl.showNotification("Amadeus · запрос подтверждения", "Курису хочет выполнить: "+command, false)
 
 	select {
 	case dec := <-ch:
