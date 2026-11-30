@@ -1,11 +1,25 @@
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+
 import {
+  AMADEUS_MAC_ARCH_BUTTONS,
+  AMADEUS_PLATFORM_BUTTONS,
   amadeusExec,
   amadeusList,
   amadeusRead,
   amadeusSearch,
+  amadeusSendInstaller,
   amadeusStatus,
   amadeusWrite,
+  defaultPilotCall,
 } from "./core.mjs";
+
+const execFileAsync = promisify(execFile);
+const DIST_DIR = "/opt/kurisu-connect/dist";
+const MAC_SCRIPT = "/opt/kurisu-connect/personalize-mac.py";
 
 function toToolResult(payload) {
   return {
@@ -28,10 +42,65 @@ function wrap(fn) {
   };
 }
 
+async function inviteFor(owner, topic) {
+  const res = await defaultPilotCall({ action: "invite", user: owner, topic });
+  const invite = res?.invite;
+  if (
+    typeof invite !== "string" ||
+    !/^[1-9]\d{0,18}\.\d+\.[\w-]{43}$/.test(invite) ||
+    !invite.startsWith(`${owner}.${topic}.`)
+  ) {
+    throw new Error("Invitation unavailable");
+  }
+  return invite;
+}
+
+async function buildClientFile(platform, invite) {
+  if (platform === "win") {
+    const trailer = Buffer.alloc(128);
+    trailer.write(`KURISU-CONNECT/1\n${invite}\n`, "ascii");
+    return {
+      name: "KurisuConnect.exe",
+      bytes: Buffer.concat([await readFile(join(DIST_DIR, "KurisuConnect.exe")), trailer]),
+    };
+  }
+  const arch = platform === "intel" ? "x86_64" : "arm64";
+  const dir = await mkdtemp(join(tmpdir(), "amadeus-send-"));
+  try {
+    const filename = `Amadeus-macOS-${arch}.zip`;
+    const output = join(dir, filename);
+    await execFileAsync("python3", [MAC_SCRIPT, join(DIST_DIR, filename), output, invite], {
+      timeout: 30000,
+    });
+    return { name: filename, bytes: await readFile(output) };
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+async function sendDocument(token, ctx, file) {
+  const form = new FormData();
+  form.set("chat_id", String(ctx.callback.chatId));
+  if (ctx.threadId) form.set("message_thread_id", String(ctx.threadId));
+  form.set("reply_parameters", JSON.stringify({ message_id: ctx.callback.messageId }));
+  form.set("document", new Blob([file.bytes]), file.name);
+  form.set("caption", "Открой Amadeus и выбери рабочую папку.");
+  const response = await fetch(`https://api.telegram.org/bot${token}/sendDocument`, {
+    method: "POST",
+    body: form,
+    redirect: "error",
+    signal: AbortSignal.timeout(90000),
+  });
+  const parsed = await response.json().catch(() => ({}));
+  if (!response.ok || !parsed.ok) throw new Error("Telegram document delivery failed");
+}
+
 export default {
   id: "amadeus-bridge",
   name: "Amadeus workspace bridge",
   register(api) {
+    const getBotToken = () => api.config?.channels?.telegram?.accounts?.default?.botToken;
+
     api.registerTool(
       (ctx) => ({
         name: "amadeus_status",
@@ -46,6 +115,22 @@ export default {
         execute: wrap(() => amadeusStatus(ctx.sessionKey)),
       }),
       { name: "amadeus_status" }
+    );
+
+    api.registerTool(
+      (ctx) => ({
+        name: "amadeus_send_installer",
+        label: "Amadeus Send Installer Card",
+        description:
+          "Send an interactive Telegram card with Mac/Windows buttons so the user can download their personalized Amadeus desktop client. Call this only when the user wants to download, install, or set up Amadeus.",
+        parameters: {
+          type: "object",
+          properties: {},
+          additionalProperties: false,
+        },
+        execute: wrap(() => amadeusSendInstaller(ctx.sessionKey, getBotToken())),
+      }),
+      { name: "amadeus_send_installer" }
     );
 
     api.registerTool(
@@ -197,5 +282,52 @@ export default {
       }),
       { name: "amadeus_exec" }
     );
+
+    // Interactive button callbacks for Amadeus installer delivery (replaces old amadeus-delivery)
+    const sending = new Set();
+    api.registerInteractiveHandler({
+      channel: "telegram",
+      namespace: "amadeus",
+      async handler(ctx) {
+        if (
+          ctx.isGroup ||
+          ctx.accountId !== "default" ||
+          !ctx.auth.isAuthorizedSender ||
+          !/^[1-9]\d{0,18}$/.test(ctx.senderId ?? "") ||
+          ctx.senderId !== String(ctx.callback.chatId)
+        ) {
+          return { handled: true };
+        }
+        const action = ctx.callback.payload;
+        if (action === "mac") {
+          await ctx.respond.editMessage({
+            text: "Выбери процессор Mac:",
+            buttons: AMADEUS_MAC_ARCH_BUTTONS,
+          });
+          return { handled: true };
+        }
+        if (!["win", "intel", "arm64"].includes(action)) {
+          return { handled: true };
+        }
+        const key = `${ctx.callback.chatId}:${ctx.callback.messageId}`;
+        if (sending.has(key)) return { handled: true };
+        sending.add(key);
+        try {
+          const token = getBotToken();
+          if (typeof token !== "string" || !token) throw new Error("Bot unavailable");
+          const invite = await inviteFor(ctx.senderId, ctx.threadId ?? 0);
+          await sendDocument(token, ctx, await buildClientFile(action, invite));
+          await ctx.respond.clearButtons().catch(() => {});
+        } catch {
+          await ctx.respond.reply({
+            text: "Не удалось отправить файл Amadeus. Попробуй ещё раз.",
+            buttons: AMADEUS_PLATFORM_BUTTONS,
+          });
+        } finally {
+          sending.delete(key);
+        }
+        return { handled: true };
+      },
+    });
   },
 };

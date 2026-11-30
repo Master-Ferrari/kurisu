@@ -1,7 +1,7 @@
 {
   "id": "amadeus-bridge",
   "name": "Amadeus workspace bridge",
-  "description": "User-scoped file and shell tools for the sender's mounted Amadeus desktop workspace.",
+  "description": "User-scoped file/shell tools and interactive installer delivery for the sender's Amadeus desktop workspace.",
   "categories": [
     "documents-files"
   ],
@@ -11,6 +11,7 @@
   "contracts": {
     "tools": [
       "amadeus_status",
+      "amadeus_send_installer",
       "amadeus_list",
       "amadeus_read",
       "amadeus_write",

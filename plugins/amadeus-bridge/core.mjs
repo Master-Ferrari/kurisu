@@ -42,6 +42,77 @@ export function resolveOwnerFromSessionKey(sessionKey) {
   return m ? m[1] : null;
 }
 
+/**
+ * Extract Telegram DM chatId and optional threadId strictly from OpenClaw's trusted sessionKey.
+ */
+export function resolveTelegramTargetFromSessionKey(sessionKey) {
+  if (typeof sessionKey !== "string" || !sessionKey) return null;
+  const m = sessionKey.match(
+    /^agent:[^:]+:telegram:direct:([1-9]\d{0,18})(?::thread:[1-9]\d{0,18}:(\d+))?$/
+  );
+  if (!m) return null;
+  return {
+    owner: m[1],
+    chatId: m[1],
+    threadId: m[2] ? Number(m[2]) : undefined,
+  };
+}
+
+export const AMADEUS_PLATFORM_BUTTONS = [
+  [
+    { text: "Mac", callback_data: "amadeus:mac" },
+    { text: "Windows", callback_data: "amadeus:win" },
+  ],
+];
+
+export const AMADEUS_MAC_ARCH_BUTTONS = [
+  [
+    { text: "Apple Silicon", callback_data: "amadeus:arm64" },
+    { text: "Intel", callback_data: "amadeus:intel" },
+  ],
+];
+
+export async function amadeusSendInstaller(sessionKey, botToken, deps = {}) {
+  const target = resolveTelegramTargetFromSessionKey(sessionKey);
+  if (!target) {
+    return {
+      ok: false,
+      error: "Installer card can only be sent inside a direct Telegram conversation.",
+    };
+  }
+  if (typeof botToken !== "string" || !botToken) {
+    return { ok: false, error: "Telegram bot token unavailable." };
+  }
+
+  const fetchImpl = deps.fetch ?? globalThis.fetch;
+  const body = {
+    chat_id: target.chatId,
+    text: "Выбери версию Amadeus:",
+    reply_markup: { inline_keyboard: AMADEUS_PLATFORM_BUTTONS },
+  };
+  if (target.threadId) {
+    body.message_thread_id = target.threadId;
+  }
+
+  const res = await fetchImpl(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    redirect: "error",
+    signal: AbortSignal.timeout(15000),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.ok) {
+    return { ok: false, error: `Telegram sendMessage failed (${res.status}).` };
+  }
+  return {
+    ok: true,
+    sent: true,
+    messageId: data.result?.message_id,
+    note: "Installer selection card with Mac/Windows buttons has been sent directly to the chat. Do not duplicate it or attach extra images.",
+  };
+}
+
 export function defaultPilotCall(payload) {
   return new Promise((resolve, reject) => {
     const child = spawn("sudo", ["-n", "/opt/kurisu-connect/pilot-files"], {
@@ -205,7 +276,7 @@ export async function amadeusStatus(sessionKey, deps = {}) {
     return {
       connected: false,
       pairedDevices: bindings,
-      hint: "User has not connected a folder right now. If they want to connect or download Amadeus, return the exact JSON connect card.",
+      hint: "User's PC is not currently connected. Report this status clearly in plain text. Only call amadeus_send_installer if the user explicitly asks to download or install Amadeus.",
     };
   }
   return {
