@@ -23,11 +23,19 @@
       msg.textContent = "Авторизация в Amadeus…";
       try {
         if (window.go && window.go.main && window.go.main.App) {
-          await window.go.main.App.EnsureAuth();
+          const hasAuth = window.go.main.App.HasAuth ? await window.go.main.App.HasAuth() : true;
+          if (hasAuth) {
+            await window.go.main.App.EnsureAuth();
+          }
         }
         window.location.replace("/app/");
       } catch (e) {
-        msg.textContent = "Не удалось подключиться: " + (e && e.message ? e.message : String(e));
+        const text = e && e.message ? e.message : String(e);
+        if (/инвайт/i.test(text)) {
+          window.location.replace("/app/");
+          return;
+        }
+        msg.textContent = "Не удалось подключиться: " + text;
         btn.style.display = "inline-block";
       }
     }
