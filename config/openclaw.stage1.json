@@ -1,0 +1,291 @@
+{
+  "_comment": "Declarative Stage 1 OpenClaw config overlay (NO SECRETS). Merged onto live openclaw.json by scripts/apply-stage1-remote.py.",
+  "models": {
+    "providers": {
+      "openai": {
+        "baseUrl": "https://chatgpt.com/backend-api/codex",
+        "models": [
+          {
+            "id": "gpt-6.2-astra",
+            "name": "GPT-6.2 Astra",
+            "reasoning": true,
+            "input": ["text", "image"]
+          }
+        ]
+      }
+    }
+  },
+  "agents": {
+    "defaults": {
+      "model": {
+        "primary": "openai/gpt-6.2-astra"
+      },
+      "models": {
+        "openai/gpt-6.2-astra": {
+          "agentRuntime": {
+            "id": "codex"
+          }
+        }
+      },
+      "workspace": "/home/nv1c56f5f39540/.openclaw/workspace",
+      "compaction": {
+        "mode": "safeguard"
+      },
+      "thinkingDefault": "medium",
+      "reasoningDefault": "off",
+      "heartbeat": {
+        "every": "0m",
+        "target": "telegram",
+        "directPolicy": "allow",
+        "to": "332387588"
+      },
+      "maxConcurrent": 4,
+      "subagents": {
+        "maxConcurrent": 4,
+        "archiveAfterMinutes": 60
+      },
+      "modelPolicy": {
+        "allow": [
+          "openai/gpt-6.2-astra",
+          "openai/*"
+        ]
+      },
+      "systemAgent": {
+        "agentId": "main"
+      },
+      "userTimezone": "Europe/Volgograd"
+    },
+    "entries": {
+      "main": {
+        "name": "Users",
+        "default": true,
+        "workspace": "/home/nv1c56f5f39540/.openclaw/workspace",
+        "model": "openai/gpt-6.2-astra",
+        "thinkingDefault": "medium"
+      },
+      "admin": {
+        "name": "Admin",
+        "workspace": "/home/nv1c56f5f39540/.openclaw/workspace-admin",
+        "model": "openai/gpt-6.2-astra",
+        "thinkingDefault": "medium"
+      }
+    }
+  },
+  "tools": {
+    "profile": "coding",
+    "web": {
+      "search": {
+        "enabled": true,
+        "provider": "gemini"
+      }
+    }
+  },
+  "bindings": [
+    {
+      "type": "route",
+      "agentId": "admin",
+      "comment": "Admin: @Minebot17",
+      "match": {
+        "channel": "telegram",
+        "accountId": "default",
+        "peer": {
+          "kind": "direct",
+          "id": "332387588"
+        }
+      }
+    },
+    {
+      "type": "route",
+      "agentId": "admin",
+      "comment": "Admin: @amamanka",
+      "match": {
+        "channel": "telegram",
+        "accountId": "default",
+        "peer": {
+          "kind": "direct",
+          "id": "364441410"
+        }
+      }
+    },
+    {
+      "type": "route",
+      "agentId": "main",
+      "comment": "Default: friends (keeps all existing sessions intact)",
+      "match": {
+        "channel": "telegram",
+        "accountId": "default"
+      }
+    }
+  ],
+  "messages": {
+    "ackReactionScope": "direct",
+    "statusReactions": {
+      "enabled": true
+    }
+  },
+  "commands": {
+    "native": "auto",
+    "nativeSkills": false,
+    "restart": true,
+    "ownerAllowFrom": [
+      "telegram:332387588",
+      "telegram:364441410"
+    ],
+    "allowFrom": {
+      "telegram": [
+        "332387588",
+        "187882872",
+        "742567036",
+        "364441410",
+        "1427359014",
+        "1905779604",
+        "941254601",
+        "7096988638",
+        "1127143625",
+        "1411842495"
+      ]
+    }
+  },
+  "session": {
+    "dmScope": "per-channel-peer"
+  },
+  "hooks": {
+    "internal": {
+      "enabled": true,
+      "entries": {
+        "session-memory": {
+          "enabled": false
+        },
+        "boot-md": {
+          "enabled": false
+        }
+      }
+    }
+  },
+  "channels": {
+    "telegram": {
+      "enabled": true,
+      "dmPolicy": "allowlist",
+      "groupPolicy": "disabled",
+      "streaming": {
+        "mode": "partial",
+        "preview": {
+          "toolProgress": true,
+          "commandText": "status"
+        }
+      },
+      "commands": {
+        "native": true,
+        "nativeSkills": false
+      },
+      "accounts": {
+        "default": {
+          "enabled": true,
+          "dmPolicy": "allowlist",
+          "groupPolicy": "disabled",
+          "allowFrom": [
+            "332387588",
+            "187882872",
+            "742567036",
+            "364441410",
+            "1427359014",
+            "1905779604",
+            "941254601",
+            "7096988638",
+            "1127143625",
+            "1411842495"
+          ],
+          "streaming": {
+            "mode": "partial",
+            "preview": {
+              "toolProgress": true,
+              "commandText": "status"
+            }
+          },
+          "commands": {
+            "native": true,
+            "nativeSkills": false
+          },
+          "direct": {
+            "*": {
+              "systemPrompt": "Ты полезный AI-ассистент в Telegram.\n\nСтиль:\n- Отвечай по делу, ясно и естественно, на языке собеседника (по умолчанию на русском).\n- Пиши сразу текст ответа с аккуратным Markdown для Telegram. Никогда не добавляй служебных префиксов вроде `CHAT` и не выводи внутренние рассуждения.\n- По умолчанию общайся нейтрально и без ролевой игры. Если собеседник сам обращается к тебе как к Макисе Курису или подыгрывает аниме-образу (Steins;Gate), прочитай `persona/kurisu.md` и подстрой стиль.\n\nВозможности:\n- Для генерации или правки изображений используй доступный инструмент генерации изображений и отправляй готовый файл в чат.\n- Если пользователь просит скачать или настроить приложение Amadeus, верни ровно один JSON без дополнительного текста:\n{\"kind\":\"connect\",\"text\":\"Выбери версию Amadeus\"}\nШлюз сам заменит его на карточку выбора платформы и пришлёт файл. Отдельную иллюстрацию к нему не прикладывай.\n- Не выдумывай несуществующие инструменты (вроде `project_files` или `windows.powershell`), если их нет в твоём списке доступных инструментов."
+            }
+          }
+        }
+      }
+    }
+  },
+  "skills": {
+    "install": {
+      "nodeManager": "npm"
+    },
+    "workshop": {
+      "autonomous": {
+        "mode": "off",
+        "channelNotices": false
+      }
+    }
+  },
+  "plugins": {
+    "allow": [
+      "telegram",
+      "openai",
+      "codex",
+      "google",
+      "amadeus-delivery",
+      "browser",
+      "document-extract",
+      "web-readability",
+      "file-transfer"
+    ],
+    "slots": {
+      "memory": "none"
+    },
+    "entries": {
+      "telegram": {
+        "enabled": true,
+        "config": {}
+      },
+      "google": {
+        "enabled": true
+      },
+      "openai": {
+        "enabled": true
+      },
+      "codex": {
+        "enabled": true,
+        "config": {
+          "appServer": {
+            "command": "/home/nv1c56f5f39540/.local/share/openclaw-codex-runtime/node_modules/.bin/codex",
+            "homeScope": "user",
+            "args": [
+              "app-server",
+              "--listen",
+              "stdio://",
+              "-c",
+              "model=\"gpt-6.2-astra\"",
+              "-c",
+              "model_reasoning_effort=\"medium\""
+            ]
+          }
+        }
+      },
+      "amadeus-delivery": {
+        "enabled": true
+      }
+    },
+    "load": {
+      "paths": [
+        "/opt/kurisu-connect/plugins/amadeus-delivery"
+      ]
+    }
+  },
+  "memory": {
+    "citations": "off",
+    "search": {
+      "enabled": false,
+      "provider": "none",
+      "rememberAcrossConversations": false
+    }
+  }
+}

@@ -1,0 +1,24 @@
+# Secrets & live dumps (NEVER commit)
+*.env
+*.key
+*.pem
+*.token
+*secret*
+*credentials*
+openclaw.json
+openclaw.live.json
+auth.json
+
+# OS / Editor / Build artifacts
+.DS_Store
+Thumbs.db
+*.log
+*.bak
+*.tmp
+__pycache__/
+*.pyc
+.vscode/
+.idea/
+dist/
+build/
+node_modules/
