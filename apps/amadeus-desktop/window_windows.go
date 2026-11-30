@@ -96,6 +96,80 @@ func (w *winWindowCtrl) setMinSize(width, height int) {
 	}
 }
 
+func (w *winWindowCtrl) scaleWindow(fromScale, toScale float64) {
+	if fromScale <= 0 || toScale <= 0 || fromScale == toScale {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	hwnd := w.findHWND()
+	if hwnd == 0 || w.syncMaximizedLocked(hwnd) {
+		return
+	}
+	var cur winRect
+	procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&cur)))
+	mon, _, _ := procMonitorFromWindow.Call(hwnd, monitorDefaultToNearest)
+	var wrk winRect
+	hasWrk := false
+	if mon != 0 {
+		var mi monitorInfo
+		mi.CbSize = uint32(unsafe.Sizeof(mi))
+		if r1, _, _ := procGetMonitorInfoW.Call(mon, uintptr(unsafe.Pointer(&mi))); r1 != 0 {
+			wrk = mi.RcWork
+			hasWrk = true
+		}
+	}
+	ratio := toScale / fromScale
+	scale := w.dpiScale(hwnd)
+	minW := int32(float64(maxInt32(w.minWidth, 420)) * scale)
+	minH := int32(float64(maxInt32(w.minHeight, 460)) * scale)
+	newW := int32(float64(cur.Right-cur.Left) * ratio)
+	newH := int32(float64(cur.Bottom-cur.Top) * ratio)
+	if newW < minW {
+		newW = minW
+	}
+	if newH < minH {
+		newH = minH
+	}
+	left := cur.Left
+	top := cur.Top
+	if hasWrk {
+		maxW := wrk.Right - wrk.Left
+		maxH := wrk.Bottom - wrk.Top
+		if newW > maxW {
+			newW = maxW
+		}
+		if newH > maxH {
+			newH = maxH
+		}
+		if left+newW > wrk.Right {
+			left = wrk.Right - newW
+		}
+		if top+newH > wrk.Bottom {
+			top = wrk.Bottom - newH
+		}
+		if left < wrk.Left {
+			left = wrk.Left
+		}
+		if top < wrk.Top {
+			top = wrk.Top
+		}
+	}
+	procSetWindowPos.Call(
+		hwnd, 0,
+		uintptr(left), uintptr(top),
+		uintptr(newW), uintptr(newH),
+		swpNoZOrder|swpFrameChanged,
+	)
+}
+
+func maxInt32(a, b int32) int32 {
+	if a > b {
+		return a
+	}
+	return b
+}
+
 func (w *winWindowCtrl) cleanup() {
 	w.mu.Lock()
 	hwnd := w.hwnd

@@ -314,6 +314,30 @@ func (a *App) SetMinWindowWidth(width int) {
 	a.SetMinWindowSize(width, 460)
 }
 
+func (a *App) ScaleWindow(fromScale, toScale float64) {
+	if fromScale <= 0 || toScale <= 0 || fromScale == toScale {
+		return
+	}
+	if goruntime.GOOS == "windows" {
+		a.winCtrl.scaleWindow(fromScale, toScale)
+		return
+	}
+	if a.ctx == nil || a.winCtrl.isMaximized(a.ctx) {
+		return
+	}
+	curW, curH := runtime.WindowGetSize(a.ctx)
+	ratio := toScale / fromScale
+	newW := int(float64(curW) * ratio)
+	newH := int(float64(curH) * ratio)
+	if newW < 420 {
+		newW = 420
+	}
+	if newH < 460 {
+		newH = 460
+	}
+	runtime.WindowSetSize(a.ctx, newW, newH)
+}
+
 func (a *App) IsWindowFocused() bool {
 	return a.winCtrl.isWindowFocused()
 }

@@ -404,6 +404,25 @@ export class FrameMono {
     return this;
   }
 
+  setMetrics({ cellWidth, cellHeight, fontSize }) {
+    for (const value of [cellWidth, cellHeight, fontSize]) {
+      if (!Number.isFinite(value) || value <= 0) throw new RangeError('invalid font metrics');
+    }
+    this.cellWidth = cellWidth;
+    this.cellHeight = cellHeight;
+    this.fontSize = fontSize;
+    this.element.style.font = `${fontSize}px/${cellHeight}px ${this.fontFamily}`;
+    this.element.style.setProperty('--fm-ch', cellHeight + 'px');
+    for (const entry of this.nodes.values()) {
+      if (entry.view) {
+        entry.view.setMetrics({ cellWidth, cellHeight, fontSize });
+      }
+    }
+    this.closeMenu();
+    this.resize();
+    return this;
+  }
+
   render(items) {
     if (this.disposed) throw new Error('surface is disposed');
     const ids = new Set();

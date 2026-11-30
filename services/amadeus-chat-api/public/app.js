@@ -48,8 +48,10 @@ const CELL_H = 14;
 const FONT_SIZE = 12;
 const MIDI_PREF_KEY = 'amadeus.midiEnabled';
 const SFX_PREF_KEY = 'amadeus.sfxEnabled';
+const SCALE_PREF_KEY = 'amadeus.uiScale';
 const SIDEBAR_PREF_KEY = 'amadeus.sidebarCols';
 const SIDEBAR_COLLAPSED_KEY = 'amadeus.sidebarCollapsed';
+const VALID_SCALES = [1, 2, 4];
 
 const PALETTE = {
   background: '#130e20',
@@ -114,6 +116,10 @@ const state = {
   midiWanted: loadPref(MIDI_PREF_KEY, '1') !== '0',
   midiPlaying: false,
   sfxEnabled: loadPref(SFX_PREF_KEY, '0') === '1',
+  uiScale: (() => {
+    const n = Number(loadPref(SCALE_PREF_KEY, '1'));
+    return VALID_SCALES.includes(n) ? n : 1;
+  })(),
   notice: '',
   noticeTimer: null,
   pcMount: { connected: false, name: '', localPath: '', status: '', match: '' },
@@ -145,6 +151,7 @@ function getNative() {
     close: () => goApp.WindowClose?.(),
     setMinWindowWidth: (w) => goApp.SetMinWindowWidth?.(w),
     setMinWindowSize: (w, h) => (goApp.SetMinWindowSize ? goApp.SetMinWindowSize(w, h) : goApp.SetMinWindowWidth?.(w)),
+    scaleWindow: (fromS, toS) => goApp.ScaleWindow?.(fromS, toS),
     isWindowFocused: () => (goApp.IsWindowFocused ? goApp.IsWindowFocused() : Promise.resolve(true)),
     notifyIfInactive: (title, body, force = false) => goApp.NotifyIfInactive?.(title, body, Boolean(force)),
     openInExplorer: (target) => goApp.OpenInExplorer?.(target),
@@ -205,14 +212,47 @@ function downloadMediaFile(file) {
 const SPLASH_MIN_COLS = 94;
 const SPLASH_MIN_ROWS = 42;
 
+function getCellMetrics(scale = state.uiScale) {
+  return {
+    cellWidth: CELL_W * scale,
+    cellHeight: CELL_H * scale,
+    fontSize: FONT_SIZE * scale,
+  };
+}
+
 function syncMinWindowSize() {
   const native = getNative();
   if (!native) return;
+  const maxW = Math.max(420, (window.screen?.availWidth || 1920) - 40);
+  const maxH = Math.max(460, (window.screen?.availHeight || 1080) - 60);
   if (state.screen === 'splash') {
-    native.setMinWindowSize(SPLASH_MIN_COLS * CELL_W, SPLASH_MIN_ROWS * CELL_H);
+    const wantW = Math.min(maxW, SPLASH_MIN_COLS * CELL_W * state.uiScale);
+    const wantH = Math.min(maxH, SPLASH_MIN_ROWS * CELL_H * state.uiScale);
+    native.setMinWindowSize(wantW, wantH);
   } else {
-    native.setMinWindowSize(state.sidebarCollapsed ? 420 : 620, 460);
+    const baseW = state.sidebarCollapsed ? 420 : 620;
+    native.setMinWindowSize(Math.min(maxW, baseW), Math.min(maxH, 460));
   }
+}
+
+function cycleUiScale() {
+  const prev = state.uiScale;
+  const idx = VALID_SCALES.indexOf(prev);
+  const next = VALID_SCALES[(idx + 1) % VALID_SCALES.length];
+  state.uiScale = next;
+  savePref(SCALE_PREF_KEY, String(next));
+  frame.setMetrics(getCellMetrics(next));
+  syncMinWindowSize();
+  getNative()?.scaleWindow(prev, next);
+  const applyGrid = () => {
+    const g = computeGridSize();
+    state.cols = g.cols;
+    state.rows = g.rows;
+    frame.resizeGrid(state.cols, state.rows);
+    draw();
+  };
+  applyGrid();
+  setTimeout(applyGrid, 90);
 }
 
 function setSidebarCollapsed(collapsed) {
@@ -297,15 +337,17 @@ function parseMessageBlocks(raw) {
 }
 
 function computeGridSize() {
-  const minCols = state.screen === 'splash' ? SPLASH_MIN_COLS : 48;
-  const minRows = state.screen === 'splash' ? SPLASH_MIN_ROWS : 24;
-  const cols = Math.max(minCols, Math.floor(window.innerWidth / CELL_W));
-  const rows = Math.max(minRows, Math.floor(window.innerHeight / CELL_H));
+  const cw = CELL_W * state.uiScale;
+  const ch = CELL_H * state.uiScale;
+  const minCols = state.screen === 'splash' && state.uiScale === 1 ? SPLASH_MIN_COLS : Math.max(24, Math.floor(420 / cw));
+  const minRows = state.screen === 'splash' && state.uiScale === 1 ? SPLASH_MIN_ROWS : Math.max(12, Math.floor(320 / ch));
+  const cols = Math.max(minCols, Math.floor(window.innerWidth / cw));
+  const rows = Math.max(minRows, Math.floor(window.innerHeight / ch));
   return { cols, rows };
 }
 
 function clampSidebar(val) {
-  const minW = 22;
+  const minW = Math.min(22, Math.max(14, Math.floor(state.cols * 0.35)));
   const maxW = Math.max(minW, Math.min(62, Math.floor(state.cols * 0.46)));
   return Math.max(minW, Math.min(maxW, Math.round(val)));
 }
@@ -314,12 +356,13 @@ const initialSize = computeGridSize();
 state.cols = initialSize.cols;
 state.rows = initialSize.rows;
 
+const initialMetrics = getCellMetrics();
 const frame = new FrameMono({
   columns: state.cols,
   rows: state.rows,
-  cellWidth: CELL_W,
-  cellHeight: CELL_H,
-  fontSize: FONT_SIZE,
+  cellWidth: initialMetrics.cellWidth,
+  cellHeight: initialMetrics.cellHeight,
+  fontSize: initialMetrics.fontSize,
   palette: {
     background: PALETTE.background,
     foreground: PALETTE.foreground,
@@ -447,13 +490,17 @@ function buildSplashItems() {
 
   // Buttons perched directly above the horizontal bar (|@@|____________________) over 'u'
   const enterTxt = '[войти]';
+  const scaleTxt = `[x${state.uiScale}]`;
   const midiTxt = state.midiWanted
     ? state.midiPlaying
       ? '[♪ миди:вкл]'
       : '[♪ миди:вкл…]'
     : '[♪ миди:выкл]';
+  const totalBtnsW = textWidth(enterTxt) + 2 + textWidth(scaleTxt) + 2 + textWidth(midiTxt);
   const btnY = Math.max(2, Math.min(rows - 2, logoY + 15));
-  const btnX = Math.max(2, Math.min(cols - textWidth(enterTxt) - textWidth(midiTxt) - 3, logoX + 64));
+  const btnX = Math.max(2, Math.min(cols - totalBtnsW - 1, logoX + 64));
+  const scaleX = btnX + textWidth(enterTxt) + 2;
+  const midiX = scaleX + textWidth(scaleTxt) + 2;
 
   items.push(
     {
@@ -467,9 +514,20 @@ function buildSplashItems() {
       onActivate: () => enterWorkspace(),
     },
     {
+      id: 'splash-scale',
+      type: 'button',
+      x: scaleX,
+      y: btnY,
+      text: scaleTxt,
+      color: state.uiScale > 1 ? PALETTE.positive : PALETTE.muted,
+      bg: PALETTE.background,
+      label: 'масштаб интерфейса (x1 / x2 / x4)',
+      onActivate: () => cycleUiScale(),
+    },
+    {
       id: 'splash-midi',
       type: 'button',
-      x: btnX + textWidth(enterTxt) + 2,
+      x: midiX,
       y: btnY,
       text: midiTxt,
       color: state.midiWanted ? PALETTE.positive : PALETTE.muted,
@@ -1874,8 +1932,9 @@ function buildMainItems() {
 
   // 5. Bottom Footer Status Bar:
   //    Left: ONLY status (connection status / notice / pairing approval)
-  //    Right: EVERYTHING ELSE ([звуки:…] [♪ миди:…] [приветствие] @tg_username)
+  //    Right: EVERYTHING ELSE ([x1] [звуки:…] [♪ миди:…] [приветствие] @tg_username)
   const userTag = state.me ? state.me.username || state.me.owner : 'подключение…';
+  const scaleTxt = `[x${state.uiScale}]`;
   const sfxTxt = state.sfxEnabled ? '[звуки:вкл]' : '[звуки:выкл]';
   const midiTxt = state.midiWanted ? '[♪ миди:вкл]' : '[♪ миди:выкл]';
   const splashTxt = cols >= 82 ? '[приветствие]' : '[экран]';
@@ -1916,6 +1975,9 @@ function buildMainItems() {
 
   sxRight -= 1 + textWidth(sfxTxt);
   items.push({ id: 'st-sfx', type: 'button', x: sxRight, y: statusY, text: sfxTxt, color: state.sfxEnabled ? PALETTE.positive : PALETTE.muted, onActivate: () => toggleSfx() });
+
+  sxRight -= 1 + textWidth(scaleTxt);
+  items.push({ id: 'st-scale', type: 'button', x: sxRight, y: statusY, text: scaleTxt, color: state.uiScale > 1 ? PALETTE.positive : PALETTE.muted, label: 'масштаб интерфейса (x1 / x2 / x4)', onActivate: () => cycleUiScale() });
 
   // Left: purely status (+ 1-click pairing confirm if a new PC is awaiting enrollment)
   const pcConnected = Boolean(state.pcMount?.connected);
