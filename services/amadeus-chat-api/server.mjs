@@ -918,7 +918,7 @@ export function createChatApiServer({
           outgoing = `[Amadeus workspace: VM dir ${ws.absPath}]\n\n${rawMessage}`;
         } else if (ws?.mode === "pc" && ws.name) {
           const pathHint = ws.localPath ? ` (${ws.localPath})` : "";
-          outgoing = `[Amadeus workspace: PC folder "${ws.name}"${pathHint} via amadeus_* tools; clickable Explorer links supported via [label](explorer://rel/path) or full path]\n\n${rawMessage}`;
+          outgoing = `[Amadeus workspace: PC folder "${ws.name}"${pathHint} via amadeus_* tools; clickable Explorer links supported via markdown link to explorer://rel/path or full local path]\n\n${rawMessage}`;
         }
 
         // If mirroring to Telegram topic: post clean silent blockquote of user's message first

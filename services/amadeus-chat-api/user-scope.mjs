@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { extractRawMediaRefsFromMessage, stripMediaDirectives } from "./media-store.mjs";
 
 export const OWNER_RE = /^[1-9]\d{0,18}$/;
-export const WS_CONTEXT_PREFIX_RE = /^\[Amadeus workspace:[^\]]+\]\n\n/;
+export const WS_CONTEXT_PREFIX_RE = /^\[Amadeus workspace:[^\n]+\]\n\n/;
 
 export function isValidOwner(owner) {
   return typeof owner === "string" && OWNER_RE.test(owner);

@@ -736,12 +736,10 @@ function buildMessageItems(innerW, viewH) {
 
   const list = [...state.messages];
   if (state.streamingRunId) {
-    const spin = BRAILLE_SPINNER[state.animFrame % BRAILLE_SPINNER.length];
     const dots = TYPING_DOTS[state.animFrame % TYPING_DOTS.length];
-    const cursor = state.blinkOn ? ' ▌' : '  ';
     list.push({
       role: 'assistant',
-      text: state.streamingText ? state.streamingText + cursor : `${spin} Пишет${dots}`,
+      text: state.streamingText || `Пишет${dots}`,
       tools: [...state.activeTools],
       streaming: true,
     });
@@ -754,11 +752,7 @@ function buildMessageItems(innerW, viewH) {
     const m = list[idx];
     const isUser = m.role === 'user';
     const railColor = isUser ? PALETTE.positive : PALETTE.botAccent;
-    const who = isUser
-      ? myNick
-      : m.streaming
-        ? `курису · пишет${TYPING_DOTS[state.animFrame % TYPING_DOTS.length]}`
-        : 'курису';
+    const who = isUser ? myNick : 'курису';
     const toolStr = !isUser && m.tools?.length ? ` [${m.tools.join(', ')}]` : '';
 
     // Actions dropdown (···) on BOTH user and Kurisu finished messages:
@@ -805,7 +799,11 @@ function buildMessageItems(innerW, viewH) {
     y++;
 
     const hasFiles = Array.isArray(m.files) && m.files.length > 0;
-    const blocks = parseMessageBlocks(m.text);
+    const explorerLinks = !isUser && !m.streaming ? extractExplorerLinks(m.text, curWs) : [];
+    const displayRawText = explorerLinks.length
+      ? String(m.text || '').replace(/\[([^\]]+)\]\(explorer:\/\/[^)]+\)/gi, '').trim()
+      : m.text;
+    const blocks = parseMessageBlocks(displayRawText);
     for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
       const b = blocks[bIdx];
       if (b.kind === 'code') {
@@ -856,7 +854,7 @@ function buildMessageItems(innerW, viewH) {
         y++;
       } else {
         const cleaned = b.content.trimEnd();
-        if (!cleaned && (blocks.length > 1 || hasFiles)) continue;
+        if (!cleaned && (blocks.length > 1 || hasFiles || explorerLinks.length)) continue;
         const textLines = wrapWords(cleaned || ' ', contentW - 2);
         textLines.forEach((tl, li) => {
           items.push(
@@ -932,11 +930,10 @@ function buildMessageItems(innerW, viewH) {
     }
 
     // Render clickable PC Explorer / Finder links extracted from Kurisu's message
-    const explorerLinks = !isUser && !m.streaming ? extractExplorerLinks(m.text, curWs) : [];
     if (explorerLinks.length) {
       explorerLinks.forEach((lnk, lIdx) => {
-        const nameBudget = Math.max(10, contentW - 18);
-        const btnTxt = `[📂 проводник: ${fitText(lnk.label, nameBudget, true)}]`;
+        const nameBudget = Math.max(10, contentW - 8);
+        const btnTxt = `[📂 ${fitText(lnk.label, nameBudget, true)}]`;
         items.push(
           { id: `mer-${idx}-${lIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
           {
