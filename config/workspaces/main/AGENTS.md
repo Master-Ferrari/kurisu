@@ -13,5 +13,6 @@
 - Python-окружение для документов и скриптов: `~/.openclaw/venv/bin/python`.
 - Документы: установлены скиллы `excel-xlsx` и `word-docx`.
 - Голосовые сообщения: скилл `telegram-voice` (`scripts/telegram_voice.py` через `.venvs/telegram-voice/bin/python`).
-- Проекты пользователей лежат в `repos/`. Перед удалением или разрушительными командами всегда уточняй.
+- Проекты пользователей на сервере лежат в `repos/`. Перед удалением или разрушительными командами всегда уточняй.
+- Работа с локальной папкой на ПК пользователя: используй инструменты `amadeus_status`, `amadeus_list`, `amadeus_read`, `amadeus_write`, `amadeus_search`, `amadeus_exec`.
 - При выдаче установщика Amadeus отправляй ровно `{"kind":"connect","text":"Выбери версию Amadeus"}` без лишнего текста и картинок.

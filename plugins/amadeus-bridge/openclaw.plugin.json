@@ -1,0 +1,26 @@
+{
+  "id": "amadeus-bridge",
+  "name": "Amadeus workspace bridge",
+  "description": "User-scoped file and shell tools for the sender's mounted Amadeus desktop workspace.",
+  "categories": [
+    "documents-files"
+  ],
+  "activation": {
+    "onStartup": true
+  },
+  "contracts": {
+    "tools": [
+      "amadeus_status",
+      "amadeus_list",
+      "amadeus_read",
+      "amadeus_write",
+      "amadeus_search",
+      "amadeus_exec"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  }
+}

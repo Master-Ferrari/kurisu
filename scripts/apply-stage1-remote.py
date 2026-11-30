@@ -28,6 +28,7 @@ ADMIN_WS = OC_DIR / "workspace-admin"
 CODEX_TOML = HOME / ".codex" / "config.toml"
 BOT_MSG_FILE = HOME / ".local/lib/node_modules/openclaw/dist/bot-message-D8YOSV-y.mjs"
 BOT_MSG_ORIG = HOME / ".local/lib/node_modules/openclaw/dist/bot-message-D8YOSV-y.mjs.before-static-status"
+AMADEUS_BRIDGE_DST = Path("/opt/kurisu-connect/plugins/amadeus-bridge")
 NODE_BIN = HOME / ".local/opt/node-v24.22.2-linux-x64/bin/node"
 OC_ENTRY = HOME / ".local/lib/node_modules/openclaw/dist/index.js"
 BACKUPS_DIR = OC_DIR / "backups"
@@ -196,6 +197,33 @@ def write_workspace(src_dir: Path, dst_dir: Path, remove_legacy=False):
             chown_user(dst_f, 0o600)
 
 
+def install_amadeus_bridge(staging: Path):
+    src = staging / "plugins" / "amadeus-bridge"
+    if not src.exists():
+        return
+    # Run plugin unit tests before installing
+    test_file = src / "test.mjs"
+    if test_file.exists():
+        print("[test] Running amadeus-bridge unit tests...")
+        res = subprocess.run([str(NODE_BIN), "--test", str(test_file)], capture_output=True, text=True)
+        print(res.stdout.strip())
+        if res.stderr.strip():
+            print(res.stderr.strip())
+        if res.returncode != 0:
+            raise RuntimeError("amadeus-bridge unit tests FAILED")
+
+    AMADEUS_BRIDGE_DST.mkdir(parents=True, exist_ok=True)
+    os.chmod(AMADEUS_BRIDGE_DST, 0o755)
+    for fname in ("package.json", "openclaw.plugin.json", "core.mjs", "index.mjs"):
+        s = src / fname
+        d = AMADEUS_BRIDGE_DST / fname
+        data = s.read_text(encoding="utf-8").replace("\r\n", "\n")
+        d.write_text(data, encoding="utf-8")
+        os.chown(d, 0, 0)
+        os.chmod(d, 0o644)
+    print(f"[apply] Installed amadeus-bridge plugin to {AMADEUS_BRIDGE_DST}")
+
+
 def apply_stage1(staging: Path):
     overlay_path = staging / "config" / "openclaw.stage1.json"
     if not overlay_path.exists():
@@ -204,6 +232,9 @@ def apply_stage1(staging: Path):
     bdir = backup_current()
 
     try:
+        # 0. Test and install amadeus-bridge plugin (if bundled)
+        install_amadeus_bridge(staging)
+
         # 1. Merge and write openclaw.json
         live = json.loads(OC_CONFIG.read_text(encoding="utf-8"))
         overlay = json.loads(overlay_path.read_text(encoding="utf-8"))
