@@ -1,13 +1,17 @@
 (() => {
   // Exact 16-color violet -> magenta -> rose -> cream ramp from original Amadeus intro.hpp
-  const INK_RGB = [
-    [101, 57, 112], [117, 65, 126], [135, 69, 136], [155, 73, 144],
-    [176, 76, 150], [199, 79, 156], [220, 88, 158], [239, 98, 162],
-    [252, 114, 168], [255, 131, 170], [255, 150, 174], [255, 170, 180],
-    [255, 188, 186], [255, 210, 201], [255, 228, 217], [255, 241, 231],
+  const INK_HEX = [
+    "#653970", "#75417e", "#874588", "#9b4990",
+    "#b04c96", "#c74f9c", "#dc589e", "#ef62a2",
+    "#fc72a8", "#ff83aa", "#ff96ae", "#ffaab4",
+    "#ffbcb9", "#ffd2c9", "#ffe4d9", "#fff1e7",
   ];
 
+  // 14-step ASCII density ramp in PT Mono (all 1-cell glyphs, strict 1:1 grid scale)
+  const DENSITY_CHARS = [" ", ".", ":", "-", "=", "+", "*", "x", "#", "%", "&", "$", "@", "#"];
+
   let loadedReelPromise = null;
+  let cachedReel = null;
 
   async function loadReel() {
     if (loadedReelPromise) return loadedReelPromise;
@@ -31,40 +35,34 @@
         ends[f] = t;
       }
 
-      // Pre-render 14 glyphs x 16 ink colors onto an offscreen sprite sheet (14*8 x 16*8)
-      const atlas = document.createElement("canvas");
-      atlas.width = 14 * 8;
-      atlas.height = 16 * 8;
-      const actx = atlas.getContext("2d");
-      const img = actx.createImageData(atlas.width, atlas.height);
-      for (let c = 0; c < 16; c++) {
-        const [r, g, b] = INK_RGB[c];
-        for (let glyph = 0; glyph < 14; glyph++) {
-          for (let y = 0; y < 8; y++) {
-            const rowBits = buf[10 + glyph * 8 + y];
-            for (let x = 0; x < 8; x++) {
-              if (rowBits & (128 >> x)) {
-                const px = glyph * 8 + x;
-                const py = c * 8 + y;
-                const idx = (py * atlas.width + px) * 4;
-                img.data[idx] = r;
-                img.data[idx + 1] = g;
-                img.data[idx + 2] = b;
-                img.data[idx + 3] = 255;
-              }
-            }
+      // Rank the 14 embedded 8x8 KAS1 bitmaps by lit pixel count so the ASCII
+      // density ramp matches the original shader's exact luminance ordering.
+      const counts = [];
+      for (let g = 0; g < 14; g++) {
+        let bits = 0;
+        for (let y = 0; y < 8; y++) {
+          let v = buf[10 + g * 8 + y];
+          while (v) {
+            bits += v & 1;
+            v >>= 1;
           }
         }
+        counts.push({ g, bits });
       }
-      actx.putImageData(img, 0, 0);
+      const ordered = [...counts].sort((a, b) => a.bits - b.bits);
+      const glyphToChar = new Array(14).fill(" ");
+      ordered.forEach((entry, rank) => {
+        glyphToChar[entry.g] = entry.bits === 0 ? " " : DENSITY_CHARS[Math.min(DENSITY_CHARS.length - 1, rank)];
+      });
 
-      return { buf, header, cols, rows, count, frameSize, ends, totalMs: t, atlas };
+      cachedReel = { buf, header, cols, rows, count, frameSize, ends, totalMs: t, glyphToChar };
+      return cachedReel;
     })();
     return loadedReelPromise;
   }
 
   function frameOffset(reel, ms) {
-    const target = ms % reel.totalMs;
+    const target = ((ms % reel.totalMs) + reel.totalMs) % reel.totalMs;
     let lo = 0;
     let hi = reel.count - 1;
     while (lo < hi) {
@@ -75,65 +73,57 @@
     return reel.header + lo * reel.frameSize + 2;
   }
 
-  function attach(canvas, opts = {}) {
-    if (!canvas) return () => {};
-    let stopped = false;
-    let rafId = 0;
+  /**
+   * Renders the animated kurisu.kasc frame into a FrameMono canvas rectangle
+   * using strict 1:1 character cells of identical PT Mono size.
+   */
+  function drawToGrid(ctx, fm, rect, nowMs, opts = {}) {
+    const reel = cachedReel;
+    if (!reel || !rect || rect.width < 4 || rect.height < 4) return;
+    const cw = fm.cellWidth;
+    const ch = fm.cellHeight;
     const mirror = opts.mirror !== false;
-    const targetFps = opts.fps || 20;
-    const minInterval = 1000 / targetFps;
-    let lastDraw = 0;
+    const alpha = opts.alpha ?? 1;
 
-    loadReel()
-      .then((reel) => {
-        if (stopped) return;
-        const ctx = canvas.getContext("2d");
-        ctx.imageSmoothingEnabled = false;
+    // Preserve 1:1 visual aspect ratio on rectangular monospace cells (e.g. 8x14)
+    const boxPxW = rect.width * cw;
+    const boxPxH = rect.height * ch;
+    const sidePx = Math.min(boxPxW, boxPxH);
+    const drawCols = Math.max(1, Math.floor(sidePx / cw));
+    const drawRows = Math.max(1, Math.floor(sidePx / ch));
+    const offX = rect.x + Math.floor((rect.width - drawCols) / 2);
+    const offY = rect.y + Math.floor((rect.height - drawRows) / 2);
 
-        function draw(now) {
-          if (stopped) return;
-          rafId = requestAnimationFrame(draw);
-          if (document.hidden || now - lastDraw < minInterval) return;
-          lastDraw = now;
+    const frameOff = frameOffset(reel, Math.floor(nowMs));
+    ctx.save();
+    ctx.font = `${fm.fontSize}px ${fm.fontFamily}`;
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "left";
+    ctx.globalAlpha = alpha;
 
-          const rect = canvas.getBoundingClientRect();
-          if (rect.width < 10 || rect.height < 10) return;
-          const cw = Math.max(2, Math.floor(rect.width / reel.cols));
-          const ch = Math.max(2, Math.floor(rect.height / reel.rows));
-          const W = reel.cols * cw;
-          const H = reel.rows * ch;
-          if (canvas.width !== W || canvas.height !== H) {
-            canvas.width = W;
-            canvas.height = H;
-            ctx.imageSmoothingEnabled = false;
-          }
-
-          ctx.fillStyle = "#130e20";
-          ctx.fillRect(0, 0, W, H);
-          const off = frameOffset(reel, Math.floor(now));
-          for (let y = 0; y < reel.rows; y++) {
-            const rowBase = off + y * reel.cols;
-            for (let x = 0; x < reel.cols; x++) {
-              const sx = mirror ? reel.cols - 1 - x : x;
-              const byte = reel.buf[rowBase + sx];
-              const glyph = byte & 15;
-              if (glyph === 0 || glyph >= 14) continue;
-              const color = byte >> 4;
-              ctx.drawImage(reel.atlas, glyph * 8, color * 8, 8, 8, x * cw, y * ch, cw, ch);
-            }
-          }
+    let lastColor = "";
+    for (let r = 0; r < drawRows; r++) {
+      const sy = Math.min(reel.rows - 1, Math.floor(((r + 0.5) / drawRows) * reel.rows));
+      const rowBase = frameOff + sy * reel.cols;
+      const py = (offY + r + 0.5) * ch;
+      for (let c = 0; c < drawCols; c++) {
+        let sx = Math.min(reel.cols - 1, Math.floor(((c + 0.5) / drawCols) * reel.cols));
+        if (mirror) sx = reel.cols - 1 - sx;
+        const byte = reel.buf[rowBase + sx];
+        const glyphIdx = byte & 15;
+        if (glyphIdx === 0 || glyphIdx >= 14) continue;
+        const chGlyph = reel.glyphToChar[glyphIdx];
+        if (!chGlyph || chGlyph === " ") continue;
+        const color = INK_HEX[byte >> 4] || INK_HEX[15];
+        if (color !== lastColor) {
+          ctx.fillStyle = color;
+          lastColor = color;
         }
-        rafId = requestAnimationFrame(draw);
-      })
-      .catch(() => {
-        // Asset unavailable; fail silently
-      });
-
-    return () => {
-      stopped = true;
-      cancelAnimationFrame(rafId);
-    };
+        ctx.fillText(chGlyph, (offX + c) * cw, py, cw);
+      }
+    }
+    ctx.restore();
   }
 
-  window.AmadeusKAS1 = { attach };
+  window.AmadeusKAS1 = { loadReel, drawToGrid, isLoaded: () => Boolean(cachedReel) };
 })();

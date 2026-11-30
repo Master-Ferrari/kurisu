@@ -62,19 +62,34 @@ export function mintProjectSessionKey(agentId, owner, slug) {
   return `agent:${agentId}:amadeus:direct:${owner}:${clean}`;
 }
 
-export function classifySession(s, stateStore = null) {
+export function classifySession(s, stateStore = null, titleHints = null) {
   const key = s.key || s.sessionKey || "";
   const meta = stateStore?.getSession(key) || null;
   const isTelegram = key.includes(":telegram:direct:");
   const threadMatch = key.match(/:thread:\d+:(\d+)$/);
+  const threadId = threadMatch ? threadMatch[1] : null;
   const projMatch = key.match(/:amadeus:direct:\d+:([^:]+)$/);
+
+  let telegramHint = "";
+  if (isTelegram && titleHints) {
+    if (threadId && titleHints.byThreadId?.get(threadId)) {
+      telegramHint = titleHints.byThreadId.get(threadId);
+    } else if (titleHints.bySessionKey?.get(key)) {
+      telegramHint = titleHints.bySessionKey.get(key);
+    }
+  }
+  if (!telegramHint && isTelegram && typeof s.lastMessagePreview === "string" && s.lastMessagePreview.trim()) {
+    const clean = s.lastMessagePreview.replace(/\s+/g, " ").trim();
+    telegramHint = clean.length > 48 ? clean.slice(0, 47).trimEnd() + "…" : clean;
+  }
+
   const defaultTitle = !isTelegram
     ? meta?.forkedFrom
       ? `Форк ${key.slice(-6)}`
       : `Проект ${projMatch ? projMatch[1] : ""}`.trim()
-    : threadMatch
-      ? `Telegram #${threadMatch[1]}`
-      : "Telegram (основной)";
+    : threadId
+      ? telegramHint || `Telegram #${threadId}`
+      : telegramHint || "Telegram (основной)";
   return {
     key,
     agentId: s.agentId || (key.startsWith("agent:admin:") ? "admin" : "main"),

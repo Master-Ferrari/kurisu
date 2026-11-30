@@ -1,0 +1,31 @@
+@font-face{font-family:"PT Mono";src:url("./fonts/PTMono-Regular.ttf") format("truetype");font-style:normal;font-weight:400;font-display:swap}
+.fm{position:relative;isolation:isolate;flex:none;color-scheme:dark;overflow:hidden}
+.fm canvas{position:absolute;inset:0;pointer-events:none}
+.fm-layer{position:absolute;inset:0;overflow:hidden;pointer-events:none}
+.fm-select{position:absolute;inset:0;z-index:3;margin:0;padding:0;border:0;font:inherit;line-height:inherit;white-space:pre;overflow:hidden;color:transparent;user-select:text;cursor:default;font-variant-ligatures:none}
+.fm-fallback{display:inline-block;text-align:left;letter-spacing:0;vertical-align:top;overflow:visible}
+.fm-fallback>span{display:inline-block;position:relative;left:50%;transform:translateX(-50%);letter-spacing:0}
+.fm-select::selection{background:#9f4b8688;color:transparent}
+.fm-node:focus{z-index:4}
+input.fm-node:focus,textarea.fm-node:focus{pointer-events:auto}
+.fm-menu{pointer-events:none}
+.fm-node{position:absolute;box-sizing:border-box;margin:0;padding:0;border:0;border-radius:0;background:transparent;color:transparent;font:inherit;line-height:inherit;white-space:pre;overflow:hidden;text-decoration:none;outline:0;opacity:0}
+button.fm-node,a.fm-node{cursor:pointer;text-align:left}
+button.fm-node:disabled{cursor:default}
+input.fm-node,textarea.fm-node{width:auto;min-width:0;appearance:none}
+textarea.fm-node{resize:none;white-space:pre-wrap;overflow-y:auto;scrollbar-width:none;word-break:break-word}
+textarea.fm-node::-webkit-scrollbar{display:none}
+input.fm-node:focus,textarea.fm-node:focus{opacity:1;color:var(--fm-ink);background:var(--fm-bg);caret-color:var(--fm-pos)}
+.fm-node::selection{background:#6f3c68;color:var(--fm-ink)}
+.fm-menu{position:absolute;background:var(--fm-bg);border:0;z-index:8}
+.fm-menu button{display:block;width:100%;border:0;background:none;color:var(--fm-ink);text-align:left;padding:0 1ch;font:inherit;line-height:inherit;cursor:pointer}
+.fm-menu button:hover,.fm-menu button:focus{color:var(--fm-pos);outline:0;background:#241936}
+.fm-node:disabled + *{pointer-events:none}
+
+.fm-scroll{position:absolute;z-index:4;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;pointer-events:auto;scrollbar-width:none;outline:0}
+.fm-scroll::-webkit-scrollbar{display:none}
+.fm-scrollbar{position:absolute;z-index:5;pointer-events:auto;touch-action:none;user-select:none;cursor:pointer;outline:0;background:transparent}
+.fm-scrollbar[hidden]{display:none}
+
+.fm-overlay-scrim{position:absolute;inset:0;z-index:10;background:rgba(12,8,22,0.72);pointer-events:auto}
+.fm-overlay-box{position:absolute;z-index:11;pointer-events:auto}

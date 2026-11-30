@@ -1,135 +1,16 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="ru">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AMADEUS</title>
-  <link rel="stylesheet" href="/app/styles.css" />
-</head>
-<body>
-  <div id="app" class="layout">
-    <aside class="sidebar">
-      <div class="brand-box">
-        <canvas id="miniKasCanvas" class="mini-kas" width="64" height="64"></canvas>
-        <div class="brand-info">
-          <div class="brand-title">┌─ AMADEUS v2 ─┐</div>
-          <div id="userMeta" class="brand-sub">INIT…</div>
-          <button id="midiBtn" class="midi-btn" title="Hacking to the Gate (MIDI chiptune)">♪ MIDI: OFF</button>
-        </div>
-      </div>
-
-      <button id="newProjectBtn" class="btn-primary">[ + НОВЫЙ ПРОЕКТ ]</button>
-
-      <div class="sessions-scroll">
-        <div class="section-label">── ПРОЕКТЫ И ФОРКИ</div>
-        <div id="projectList" class="session-list"></div>
-
-        <div class="section-label">── ИЗ TELEGRAM</div>
-        <div id="telegramList" class="session-list"></div>
-      </div>
-
-      <div class="pc-status-bar">
-        <span id="pcDot" class="status-dot off"></span>
-        <span id="pcStatusText" class="pc-status-text">SSHFS: не подключён</span>
-      </div>
-    </aside>
-
-    <main class="chat-pane">
-      <header class="topbar">
-        <div class="topbar-left">
-          <h1 id="chatTitle" class="chat-title">AMADEUS // ГОТОВ</h1>
-          <span id="chatSource" class="pill hidden"></span>
-          <button id="chatWorkspaceBtn" class="ws-pill hidden" title="Настроить рабочую папку этого чата">
-            <span id="wsDot" class="status-dot off"></span>
-            <span id="wsLabel">Без папки</span>
-          </button>
-        </div>
-        <div class="topbar-right">
-          <label id="deliverWrap" class="deliver-toggle hidden" title="Зеркалировать твои сообщения (цитатой) и ответы бота в этот топик Telegram">
-            <input type="checkbox" id="deliverCheckbox" />
-            <span>В Telegram</span>
-          </label>
-          <select id="thinkingSelect" class="select-thinking" title="Глубина размышлений">
-            <option value="low">think:low</option>
-            <option value="medium" selected>think:medium</option>
-            <option value="high">think:high</option>
-          </select>
-        </div>
-      </header>
-
-      <section id="messages" class="messages"></section>
-
-      <div id="toolBar" class="tool-bar hidden"></div>
-
-      <footer class="composer">
-        <textarea id="input" rows="1" placeholder="Введите команду или сообщение… (Enter — отправить, Shift+Enter — перенос)"></textarea>
-        <button id="sendBtn" class="btn-send">SEND</button>
-        <button id="stopBtn" class="btn-stop hidden">STOP</button>
-      </footer>
-    </main>
-  </div>
-
-  <!-- Per-chat Workspace Picker Modal (PC local folder OR Server VM folder) -->
-  <div id="workspaceModal" class="modal hidden">
-    <div class="modal-card modal-wide">
-      <div class="modal-head">
-        <div class="modal-title">┌─ РАБОЧАЯ ПАПКА ЧАТА ─┐</div>
-        <button id="closeWsModalBtn" class="btn-ghost">✕</button>
-      </div>
-      <div class="tab-row">
-        <button id="tabPcBtn" class="tab-btn active">💻 На этом ПК (Amadeus)</button>
-        <button id="tabVmBtn" class="tab-btn">🖥 На сервере (ВМ)</button>
-        <button id="tabNoneBtn" class="tab-btn">Без папки</button>
-      </div>
-
-      <div id="panelPc" class="tab-panel">
-        <p class="modal-sub">Агент получит доступ к выбранной папке твоего ПК через SSHFS и сможет запускать команды с твоим подтверждением.</p>
-        <div id="pcCurrentInfo" class="path-box">Не выбрана</div>
-        <div class="modal-actions">
-          <button id="modalPickPcBtn" class="btn-primary">Выбрать папку на ПК…</button>
-        </div>
-      </div>
-
-      <div id="panelVm" class="tab-panel hidden">
-        <div class="vm-toolbar">
-          <select id="vmRootSelect" class="select-thinking"></select>
-          <button id="vmUpBtn" class="btn-secondary">↑ Наверх</button>
-          <button id="vmNewDirBtn" class="btn-secondary">+ Новая папка</button>
-        </div>
-        <div id="vmBreadcrumb" class="path-box">.</div>
-        <div id="vmDirList" class="vm-dir-list"></div>
-        <div class="modal-actions">
-          <button id="vmSelectCurrentBtn" class="btn-primary">Выбрать текущую папку</button>
-        </div>
-      </div>
-
-      <div id="panelNone" class="tab-panel hidden">
-        <p class="modal-sub">Отвязать рабочую папку от этого чата — обычный диалог без доступа к проектам.</p>
-        <div class="modal-actions">
-          <button id="wsClearBtn" class="btn-danger">Отвязать папку</button>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- Native command approval modal (triggered by Wails desktop client) -->
-  <div id="approvalModal" class="modal hidden">
-    <div class="modal-card">
-      <div class="modal-title">┌─ ЗАПРОС НА ЗАПУСК КОМАНДЫ ─┐</div>
-      <div id="approvalFolder" class="modal-sub"></div>
-      <pre id="approvalCmd" class="modal-code"></pre>
-      <div class="modal-actions">
-        <button id="approveOnceBtn" class="btn-primary">Запустить</button>
-        <button id="approveSessionBtn" class="btn-secondary">Разрешить на сессию</button>
-        <button id="denyCmdBtn" class="btn-danger">Отклонить</button>
-      </div>
-    </div>
-  </div>
-
-  <script src="/wails/ipc.js" onerror="void 0"></script>
-  <script src="/wails/runtime.js" onerror="void 0"></script>
-  <script src="/app/kas1.js"></script>
-  <script src="/app/midi.js"></script>
-  <script src="/app/app.js"></script>
-</body>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Amadeus</title>
+    <link rel="stylesheet" href="/app/framemono/style.css" />
+    <link rel="stylesheet" href="/app/styles.css" />
+  </head>
+  <body>
+    <div id="surface"></div>
+    <script src="/app/kas1.js"></script>
+    <script src="/app/midi.js"></script>
+    <script type="module" src="/app/app.js"></script>
+  </body>
 </html>

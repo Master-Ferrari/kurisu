@@ -35,6 +35,7 @@ type FolderStatus struct {
 	Name      string `json:"name,omitempty"`
 	LocalPath string `json:"localPath,omitempty"`
 	Status    string `json:"status,omitempty"`
+	Match     string `json:"match,omitempty"`
 }
 
 type workspaceManager struct {
@@ -149,6 +150,11 @@ func (m *workspaceManager) postRelay(ctx context.Context, client *http.Client, r
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 {
+		bodySnippet, _ := io.ReadAll(io.LimitReader(res.Body, 256))
+		msg := string(bytes.TrimSpace(bodySnippet))
+		if msg != "" {
+			return fmt.Errorf("relay HTTP %d: %s", res.StatusCode, msg)
+		}
 		return fmt.Errorf("relay HTTP %d", res.StatusCode)
 	}
 	if out != nil {
@@ -159,10 +165,16 @@ func (m *workspaceManager) postRelay(ctx context.Context, client *http.Client, r
 
 func (m *workspaceManager) runOnce(ctx context.Context, client *http.Client, cfg localConfig, rootPath, folderName string) error {
 	hostname, _ := os.Hostname()
+	if hostname == "" {
+		hostname = "Amadeus-PC"
+	}
+	if len(hostname) > 96 {
+		hostname = hostname[:96]
+	}
 	payload := map[string]any{
 		"mode":   "sshfs-powershell",
 		"invite": cfg.Invite,
-		"key":    cfg.DeviceKey,
+		"key":    normalizeDeviceKey(cfg.DeviceKey, cfg.Invite),
 		"label":  hostname,
 		"shares": []any{map[string]any{"id": "folder1", "name": folderName, "write": true}},
 	}
@@ -182,7 +194,8 @@ func (m *workspaceManager) runOnce(ctx context.Context, client *http.Client, cfg
 			Connected: false,
 			Name:      folderName,
 			LocalPath: rootPath,
-			Status:    "Подтверди ПК в Telegram. Код: " + sess.Match,
+			Status:    "Подтверди ПК (код: " + sess.Match + ")",
+			Match:     sess.Match,
 		})
 		payload["request"] = sess.Request
 		select {

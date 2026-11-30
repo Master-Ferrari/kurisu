@@ -6,6 +6,7 @@ import test from "node:test";
 
 import { createChatApiServer } from "./server.mjs";
 import { StateStore } from "./state-store.mjs";
+import { shortenTopicTitle } from "./topic-titles.mjs";
 import {
   classifySession,
   formatHistoryMessages,
@@ -206,8 +207,91 @@ test("chat API supports fork, per-chat workspace binding, and Telegram blockquot
 
     assert.equal(classifySession(forkJson.session, stateStore).source, "amadeus");
     assert.ok(mintProjectSessionKey("main", "1127143625", "tile").endsWith(":tile"));
+
+    // Verify framemono static assets are served
+    const fmRes = await fetch(`${base}/app/framemono/index.js`);
+    assert.equal(fmRes.status, 200);
+    assert.match(await fmRes.text(), /export class FrameMono/);
+
+    // Verify device pairing approval routes
+    const appRes = await fetch(`${base}/app/api/devices/approve`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ id: "req-1", topic: 0 }),
+    });
+    assert.equal(appRes.status, 200);
   } finally {
     server.close();
     await fs.rm(tmp, { recursive: true, force: true });
   }
+});
+
+test("classifySession resolves real Telegram topic titles with graceful fallback", () => {
+  const hints = {
+    byThreadId: new Map([["310144", "дай exe амадеуса"]]),
+    bySessionKey: new Map([
+      ["agent:admin:telegram:direct:364441410:thread:364441410:310092", "Сгенерирован арт по Вратам Штейна"],
+    ]),
+  };
+  const s1 = classifySession(
+    { key: "agent:admin:telegram:direct:364441410:thread:364441410:310144", updatedAt: 10 },
+    null,
+    hints
+  );
+  assert.equal(s1.title, "дай exe амадеуса");
+
+  const s2 = classifySession(
+    { key: "agent:admin:telegram:direct:364441410:thread:364441410:310092", updatedAt: 10 },
+    null,
+    hints
+  );
+  assert.equal(s2.title, "Сгенерирован арт по Вратам Штейна");
+
+  const s3 = classifySession(
+    {
+      key: "agent:admin:telegram:direct:364441410:thread:364441410:999999",
+      lastMessagePreview: "Привет, проверь пожалуйста сборку",
+      updatedAt: 10,
+    },
+    null,
+    hints
+  );
+  assert.equal(s3.title, "Привет, проверь пожалуйста сборку");
+
+  assert.equal(
+    shortenTopicTitle("Первое короткое предложение. Второе длинное предложение про детали.", 48),
+    "Первое короткое предложение"
+  );
+});
+
+test("MIDI parser preserves all melodic and channel-9 drum notes including sustain pedal", async () => {
+  await import("./public/midi.js");
+  const { parseMidi } = globalThis.__AmadeusMIDI;
+  assert.equal(typeof parseMidi, "function");
+
+  // Build minimal valid Format-0 SMF: tempo + ch0 C4 (with sustain pedal) + ch9 kick 36 + EOT
+  const track = [
+    0x00, 0xff, 0x51, 0x03, 0x07, 0xa1, 0x20, // tempo 500000 us/beat (120 BPM)
+    0x00, 0xc0, 80,                           // ch0 prog 80 (Square Lead)
+    0x00, 0xb0, 64, 127,                      // ch0 sustain down
+    0x00, 0x90, 60, 100,                      // ch0 note 60 on
+    0x00, 0x99, 36, 110,                      // ch9 drum 36 on
+    0x60, 0x80, 60, 0,                        // ch0 note 60 off (held by sustain!)
+    0x00, 0x89, 36, 0,                        // ch9 drum 36 off
+    0x60, 0xb0, 64, 0,                        // ch0 sustain up -> finishes ch0 note at 192 ticks
+    0x00, 0xff, 0x2f, 0x00,                   // end of track
+  ];
+  const hdr = [
+    0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 0x00, 0xc0, // 192 PPQN
+    0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, track.length,
+    ...track,
+  ];
+  const parsed = parseMidi(new Uint8Array(hdr).buffer);
+  assert.equal(parsed.notes.length, 2);
+  const melodic = parsed.notes.find((n) => n.ch === 0);
+  const drum = parsed.notes.find((n) => n.ch === 9);
+  assert.ok(melodic && drum);
+  assert.equal(melodic.program, 80);
+  assert.ok(melodic.dur >= 0.45, `expected sustain-extended duration ~0.5s, got ${melodic.dur}`);
+  assert.equal(drum.note, 36);
 });

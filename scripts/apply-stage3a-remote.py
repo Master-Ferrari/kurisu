@@ -45,6 +45,9 @@ def run_user_systemctl(*args, check=True):
     return res
 
 
+BINARY_EXTS = {".ttf", ".otf", ".woff", ".woff2", ".png", ".gif", ".jpg", ".mid", ".kasc", ".ico"}
+
+
 def copy_tree_text(src: Path, dst: Path, uid: int, gid: int, dir_mode=0o755, file_mode=0o644):
     dst.mkdir(parents=True, exist_ok=True)
     os.chown(dst, uid, gid)
@@ -60,7 +63,10 @@ def copy_tree_text(src: Path, dst: Path, uid: int, gid: int, dir_mode=0o755, fil
                 continue
             s = Path(root) / fname
             d = target_dir / fname
-            d.write_text(s.read_text(encoding="utf-8").replace("\r\n", "\n"), encoding="utf-8")
+            if s.suffix.lower() in BINARY_EXTS:
+                shutil.copy2(s, d)
+            else:
+                d.write_text(s.read_text(encoding="utf-8").replace("\r\n", "\n"), encoding="utf-8")
             os.chown(d, uid, gid)
             os.chmod(d, file_mode)
 

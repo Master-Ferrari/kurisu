@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { GatewayClient } from "./gateway-client.mjs";
 import { StateStore } from "./state-store.mjs";
+import { createTopicTitleResolver } from "./topic-titles.mjs";
 import {
   classifySession,
   formatHistoryMessages,
@@ -66,10 +67,10 @@ async function telegramSend(botToken, payload, fetchImpl = globalThis.fetch) {
   return res.ok && data.ok ? data.result : null;
 }
 
-function pilotCall(payload) {
+function pilotCall(payload, timeoutMs = 8000) {
   return new Promise((resolve, reject) => {
     const child = spawn("sudo", ["-n", "/opt/kurisu-connect/pilot-files"], {
-      timeout: 8000,
+      timeout: timeoutMs,
       stdio: ["pipe", "pipe", "pipe"],
     });
     let stdout = "";
@@ -122,6 +123,7 @@ export function createChatApiServer({
   stateStore = new StateStore(null),
   vmOpts = {},
   fetchImpl = globalThis.fetch,
+  resolveTopicTitles = createTopicTitleResolver(),
 }) {
   const expectedKeyDigest = digest(internalKey);
   const botToken = openclawConfig?.channels?.telegram?.accounts?.default?.botToken || "";
@@ -222,6 +224,11 @@ export function createChatApiServer({
     "/app/app.js": { file: "app.js", type: "application/javascript; charset=utf-8", cache: "no-cache" },
     "/app/kas1.js": { file: "kas1.js", type: "application/javascript; charset=utf-8", cache: "no-cache" },
     "/app/midi.js": { file: "midi.js", type: "application/javascript; charset=utf-8", cache: "no-cache" },
+    "/app/framemono/index.js": { file: "framemono/index.js", type: "application/javascript; charset=utf-8", cache: "no-cache" },
+    "/app/framemono/grid.js": { file: "framemono/grid.js", type: "application/javascript; charset=utf-8", cache: "no-cache" },
+    "/app/framemono/font-coverage.js": { file: "framemono/font-coverage.js", type: "application/javascript; charset=utf-8", cache: "no-cache" },
+    "/app/framemono/style.css": { file: "framemono/style.css", type: "text/css; charset=utf-8", cache: "no-cache" },
+    "/app/framemono/fonts/PTMono-Regular.ttf": { file: "framemono/fonts/PTMono-Regular.ttf", type: "font/ttf", cache: "public, max-age=86400" },
     "/app/assets/kurisu.kasc": { file: "assets/kurisu.kasc", type: "application/octet-stream", cache: "public, max-age=86400" },
     "/app/assets/hacking-to-the-gate.mid": { file: "assets/hacking-to-the-gate.mid", type: "audio/midi", cache: "public, max-age=86400" },
   };
@@ -288,21 +295,61 @@ export function createChatApiServer({
         });
       }
 
+      // GET /app/api/devices/pending (check awaiting PC pairing requests for authenticated owner)
+      if (req.method === "GET" && pathname === "/app/api/devices/pending") {
+        try {
+          const r = await pilot({ action: "pending", user: owner }, 25000);
+          return sendJson(res, 200, { requests: Array.isArray(r?.requests) ? r.requests : [] });
+        } catch {
+          return sendJson(res, 200, { requests: [] });
+        }
+      }
+
+      // POST /app/api/devices/approve
+      if (req.method === "POST" && pathname === "/app/api/devices/approve") {
+        const body = await readJsonBody(req);
+        const id = String(body.id || "");
+        const topic = Number(body.topic ?? 0);
+        if (!id || !Number.isSafeInteger(topic) || topic < 0) {
+          return sendJson(res, 400, { error: "Invalid pairing request id/topic" });
+        }
+        const r = await pilot({ action: "approve", user: owner, id, topic });
+        if (r?.error) return sendJson(res, 400, { error: r.error });
+        return sendJson(res, 200, { ok: true, binding: r?.binding });
+      }
+
+      // POST /app/api/devices/deny
+      if (req.method === "POST" && pathname === "/app/api/devices/deny") {
+        const body = await readJsonBody(req);
+        const id = String(body.id || "");
+        const topic = Number(body.topic ?? 0);
+        if (!id || !Number.isSafeInteger(topic) || topic < 0) {
+          return sendJson(res, 400, { error: "Invalid pairing request id/topic" });
+        }
+        const r = await pilot({ action: "deny", user: owner, id, topic });
+        if (r?.error) return sendJson(res, 400, { error: r.error });
+        return sendJson(res, 200, { ok: true });
+      }
+
       // GET /app/api/sessions
       if (req.method === "GET" && pathname === "/app/api/sessions") {
-        const result = await gateway.request("sessions.list", { limit: 250 });
+        const result = await gateway.request("sessions.list", {
+          limit: 250,
+          includeLastMessage: true,
+        });
         const all = Array.isArray(result?.sessions) ? result.sessions : [];
+        const titleHints = resolveTopicTitles(owner);
         const ownedMap = new Map();
         for (const s of all) {
           const k = s.key || s.sessionKey;
           if (isSessionOwnedBy(k, owner, stateStore)) {
-            ownedMap.set(k, classifySession(s, stateStore));
+            ownedMap.set(k, classifySession(s, stateStore, titleHints));
           }
         }
         // Include freshly created/forked sessions tracked in stateStore even before first turn
         for (const k of stateStore.listOwnedKeys(owner)) {
           if (!ownedMap.has(k)) {
-            ownedMap.set(k, classifySession({ key: k, agentId }, stateStore));
+            ownedMap.set(k, classifySession({ key: k, agentId }, stateStore, titleHints));
           }
         }
         const owned = [...ownedMap.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));

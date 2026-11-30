@@ -73,3 +73,27 @@ func TestProjectFSConfinement(t *testing.T) {
 		t.Fatal("sanity check")
 	}
 }
+
+func TestDeviceKeyFormatAndMigration(t *testing.T) {
+	key := generateDeviceKey()
+	if !deviceKeyRe.MatchString(key) {
+		t.Fatalf("generated device key %q does not match 64 lowercase hex", key)
+	}
+	if owner := ownerFromInvite(sampleInvite); owner != "332387588" {
+		t.Fatalf("expected owner 332387588, got %q", owner)
+	}
+	if owner := ownerFromInvite("invalid"); owner != "" {
+		t.Fatalf("expected empty owner for invalid invite, got %q", owner)
+	}
+	// Old buggy 48-char key must be automatically replaced with a valid 64-char hex key
+	shortOld := strings.Repeat("a", 48)
+	upgraded := normalizeDeviceKey(shortOld, "")
+	if !deviceKeyRe.MatchString(upgraded) || upgraded == shortOld {
+		t.Fatalf("expected upgraded 64-char key, got %q", upgraded)
+	}
+	// Valid 64-char key must be preserved untouched
+	valid := strings.Repeat("b", 64)
+	if got := normalizeDeviceKey(valid, ""); got != valid {
+		t.Fatalf("expected valid key to be preserved, got %q", got)
+	}
+}

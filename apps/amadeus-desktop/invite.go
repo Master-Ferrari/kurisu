@@ -16,11 +16,39 @@ import (
 const inviteTrailerHeader = "KURISU-CONNECT/1\n"
 
 var inviteRe = regexp.MustCompile(`^[1-9][0-9]{0,18}\.(?:0|[1-9][0-9]{0,15})\.[A-Za-z0-9_-]{43}$`)
+var deviceKeyRe = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 type localConfig struct {
 	Invite     string `json:"invite"`
 	DeviceKey  string `json:"deviceKey"`
 	LastFolder string `json:"lastFolder,omitempty"`
+}
+
+func ownerFromInvite(inv string) string {
+	inv = strings.TrimSpace(inv)
+	if !inviteRe.MatchString(inv) {
+		return ""
+	}
+	if i := strings.IndexByte(inv, '.'); i > 0 {
+		return inv[:i]
+	}
+	return ""
+}
+
+func generateDeviceKey() string {
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func normalizeDeviceKey(current, invite string) string {
+	if deviceKeyRe.MatchString(current) {
+		return current
+	}
+	if legacy := loadLegacyDeviceKey(ownerFromInvite(invite)); deviceKeyRe.MatchString(legacy) {
+		return legacy
+	}
+	return generateDeviceKey()
 }
 
 func configPath() (string, error) {
@@ -43,11 +71,7 @@ func loadOrCreateConfig() (localConfig, error) {
 	if emb := detectEmbeddedInvite(); emb != "" {
 		cfg.Invite = emb
 	}
-	if cfg.DeviceKey == "" {
-		b := make([]byte, 24)
-		_, _ = rand.Read(b)
-		cfg.DeviceKey = hex.EncodeToString(b)
-	}
+	cfg.DeviceKey = normalizeDeviceKey(cfg.DeviceKey, cfg.Invite)
 	_ = saveConfig(cfg)
 	return cfg, nil
 }
