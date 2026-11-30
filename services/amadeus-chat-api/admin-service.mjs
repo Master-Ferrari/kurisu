@@ -212,10 +212,64 @@ export function createAdminService({
   openclawDir = DEFAULT_OPENCLAW_DIR,
   allowedUsersOutPath = null,
   metaPath = null,
+  tokensPath = null,
   resolveUsername = async (id) => id,
   gateway = null,
 }) {
   const loginChallenges = new Map(); // owner -> { codeHash, expiresAt, attempts }
+
+  function loadTokensFile() {
+    if (!tokensPath || !fs.existsSync(tokensPath)) return {};
+    try {
+      return JSON.parse(fs.readFileSync(tokensPath, "utf8")) || {};
+    } catch {
+      return {};
+    }
+  }
+
+  function saveTokensFile(map) {
+    if (!tokensPath) return;
+    atomicWriteJson(tokensPath, map, 0o600);
+  }
+
+  function hashAdminToken(salt, token) {
+    return crypto.createHash("sha256").update(`${salt}:${token}`).digest("hex");
+  }
+
+  function issueAdminToken(owner) {
+    const id = String(owner || "").trim();
+    if (!isValidOwner(id) || !isAdminOwner(id, openclawConfig)) {
+      throw Object.assign(new Error("Токен можно выдать только администратору"), { status: 400 });
+    }
+    const token = "ka_" + crypto.randomBytes(20).toString("hex");
+    const salt = crypto.randomBytes(16).toString("hex");
+    const hash = hashAdminToken(salt, token);
+    const map = loadTokensFile();
+    map[id] = { salt, hash, updatedAt: Date.now() };
+    saveTokensFile(map);
+    return { owner: id, token };
+  }
+
+  function verifyAdminToken(rawToken) {
+    const token = String(rawToken || "").trim();
+    if (!token || token.length < 12) {
+      throw Object.assign(new Error("Неверный токен администратора"), { status: 401 });
+    }
+    const map = loadTokensFile();
+    for (const [id, entry] of Object.entries(map)) {
+      if (!entry?.salt || !entry?.hash) continue;
+      const got = hashAdminToken(entry.salt, token);
+      const a = Buffer.from(got, "hex");
+      const b = Buffer.from(String(entry.hash), "hex");
+      if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+        if (!isAdminOwner(id, openclawConfig)) {
+          throw Object.assign(new Error("Права администратора отозваны"), { status: 403 });
+        }
+        return id;
+      }
+    }
+    throw Object.assign(new Error("Неверный токен администратора"), { status: 401 });
+  }
 
   function loadMeta() {
     if (!metaPath || !fs.existsSync(metaPath)) return {};
@@ -532,5 +586,7 @@ export function createAdminService({
     removeUser,
     createLoginChallenge,
     verifyLoginChallenge,
+    issueAdminToken,
+    verifyAdminToken,
   };
 }

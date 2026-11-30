@@ -29,11 +29,7 @@ const state = {
   summary: { totalAllowed: 0, totalAdmins: 0, totalExec: 0, totalTokens: 0, totalMessages: 0, totalSessions: 0 },
   sortBy: 'active', // 'active' | 'tokens' | 'rights'
   filterBy: 'all',  // 'all' | 'allowed' | 'admin' | 'exec'
-  loginMode: 'tg',  // 'tg' | 'invite'
-  loginTarget: '',
-  loginCode: '',
-  loginCodeSent: false,
-  loginInvite: '',
+  loginToken: '',
   loginBusy: false,
   loginError: '',
   notice: '',
@@ -140,10 +136,10 @@ async function loadUsers() {
   }
 }
 
-async function requestTgCode() {
-  const target = state.loginTarget.trim();
-  if (!target) {
-    state.loginError = 'Введи Telegram ID или @username';
+async function loginByToken() {
+  const token = state.loginToken.trim();
+  if (!token) {
+    state.loginError = 'Введи токен администратора';
     draw();
     return;
   }
@@ -151,33 +147,8 @@ async function requestTgCode() {
   state.loginError = '';
   draw();
   try {
-    await api('/admin/auth/request-code', { method: 'POST', body: JSON.stringify({ target }) });
-    state.loginCodeSent = true;
-    showNotice('6-значный код отправлен в Telegram от @KurisuMakise17Bot');
-    setTimeout(() => frame.focus('lg-code'), 0);
-  } catch (err) {
-    state.loginError = err.message;
-  } finally {
-    state.loginBusy = false;
-    draw();
-  }
-}
-
-async function verifyTgCode() {
-  const target = state.loginTarget.trim();
-  const code = state.loginCode.trim();
-  if (!target || !code) {
-    state.loginError = 'Введи ID/ник и код из Telegram';
-    draw();
-    return;
-  }
-  state.loginBusy = true;
-  state.loginError = '';
-  draw();
-  try {
-    await api('/admin/auth/verify-code', { method: 'POST', body: JSON.stringify({ target, code }) });
-    state.loginCode = '';
-    state.loginCodeSent = false;
+    await api('/admin/auth/login-token', { method: 'POST', body: JSON.stringify({ token }) });
+    state.loginToken = '';
     await loadUsers();
   } catch (err) {
     state.loginError = err.message;
@@ -187,25 +158,17 @@ async function verifyTgCode() {
   }
 }
 
-async function loginByInvite() {
-  const invite = state.loginInvite.trim();
-  if (!invite) {
-    state.loginError = 'Вставь инвайт Amadeus';
-    draw();
-    return;
-  }
-  state.loginBusy = true;
-  state.loginError = '';
-  draw();
+async function issueTokenForAdmin(id) {
   try {
-    await api('/admin/auth/login-invite', { method: 'POST', body: JSON.stringify({ invite }) });
-    state.loginInvite = '';
-    await loadUsers();
+    const res = await api('/admin/api/tokens/issue', { method: 'POST', body: JSON.stringify({ id }) });
+    if (res.token) {
+      navigator.clipboard?.writeText(res.token).catch(() => {});
+      state.modal = { kind: 'issued-token', owner: res.owner, token: res.token };
+      draw();
+      showNotice('Новый токен выдан и скопирован в буфер');
+    }
   } catch (err) {
-    state.loginError = err.message;
-  } finally {
-    state.loginBusy = false;
-    draw();
+    showNotice('Ошибка выдачи токена: ' + err.message, 5000);
   }
 }
 
@@ -299,114 +262,38 @@ function buildLoginItems() {
   ];
 
   const w = Math.min(cols - 4, 62);
-  const h = state.loginMode === 'tg' ? (state.loginCodeSent ? 16 : 13) : 13;
+  const h = 11;
   const x = Math.floor((cols - w) / 2);
   const y = Math.max(2, Math.floor((rows - h) / 2));
 
   items.push(
-    { id: 'lg-box', type: 'box', x, y, width: w, height: h, title: 'авторизация администратора', color: PALETTE.positive, dividers: [3], bg: '#171126' },
+    { id: 'lg-box', type: 'box', x, y, width: w, height: h, title: 'авторизация администратора', color: PALETTE.positive, bg: '#171126' },
+    { id: 'lg-lbl', type: 'text', x: x + 3, y: y + 2, width: w - 6, text: 'Персональный токен-пароль администратора:', color: PALETTE.muted },
     {
-      id: 'lg-tab-tg',
-      type: 'button',
+      id: 'lg-token',
+      type: 'input',
+      inputType: 'password',
       x: x + 3,
-      y: y + 2,
-      text: state.loginMode === 'tg' ? '[● код в Telegram]' : '[код в Telegram]',
-      color: state.loginMode === 'tg' ? PALETTE.positive : PALETTE.muted,
-      onActivate: () => { state.loginMode = 'tg'; state.loginError = ''; draw(); },
+      y: y + 4,
+      width: w - 6,
+      value: state.loginToken,
+      placeholder: 'ka_...',
+      label: 'токен администратора',
+      maxLength: 128,
+      onInput: (v) => { state.loginToken = v; },
+      onSubmit: () => loginByToken(),
     },
     {
-      id: 'lg-tab-inv',
+      id: 'lg-ok',
       type: 'button',
-      x: x + 23,
-      y: y + 2,
-      text: state.loginMode === 'invite' ? '[● инвайт Amadeus]' : '[инвайт Amadeus]',
-      color: state.loginMode === 'invite' ? PALETTE.positive : PALETTE.muted,
-      onActivate: () => { state.loginMode = 'invite'; state.loginError = ''; draw(); },
+      x: x + 3,
+      y: y + 7,
+      text: state.loginBusy ? '[проверка…]' : '[войти]',
+      disabled: state.loginBusy,
+      color: PALETTE.positive,
+      onActivate: () => loginByToken(),
     }
   );
-
-  if (state.loginMode === 'tg') {
-    items.push(
-      { id: 'lg-lbl1', type: 'text', x: x + 3, y: y + 5, width: w - 6, text: 'Telegram ID или @username администратора:', color: PALETTE.muted },
-      {
-        id: 'lg-target',
-        type: 'input',
-        x: x + 3,
-        y: y + 6,
-        width: w - 6,
-        value: state.loginTarget,
-        placeholder: '@amamanka или 364441410',
-        label: 'telegram id или username',
-        onInput: (v) => { state.loginTarget = v; },
-        onSubmit: () => requestTgCode(),
-      },
-      {
-        id: 'lg-send',
-        type: 'button',
-        x: x + 3,
-        y: y + 8,
-        text: state.loginBusy ? '[отправка…]' : state.loginCodeSent ? '[отправить код снова]' : '[отправить код в ТГ]',
-        disabled: state.loginBusy,
-        color: PALETTE.positive,
-        onActivate: () => requestTgCode(),
-      }
-    );
-    if (state.loginCodeSent) {
-      items.push(
-        { id: 'lg-lbl2', type: 'text', x: x + 3, y: y + 10, width: w - 6, text: '6-значный код из бота @KurisuMakise17Bot:', color: PALETTE.green },
-        {
-          id: 'lg-code',
-          type: 'input',
-          x: x + 3,
-          y: y + 11,
-          width: 18,
-          value: state.loginCode,
-          placeholder: '123456',
-          label: 'код входа',
-          maxLength: 10,
-          onInput: (v) => { state.loginCode = v; },
-          onSubmit: () => verifyTgCode(),
-        },
-        {
-          id: 'lg-ok',
-          type: 'button',
-          x: x + 23,
-          y: y + 11,
-          text: state.loginBusy ? '[проверка…]' : '[войти]',
-          disabled: state.loginBusy,
-          color: PALETTE.green,
-          onActivate: () => verifyTgCode(),
-        }
-      );
-    }
-  } else {
-    items.push(
-      { id: 'lgi-lbl', type: 'text', x: x + 3, y: y + 5, width: w - 6, text: 'Персональный инвайт администратора:', color: PALETTE.muted },
-      {
-        id: 'lg-inv',
-        type: 'input',
-        inputType: 'password',
-        x: x + 3,
-        y: y + 6,
-        width: w - 6,
-        value: state.loginInvite,
-        placeholder: '364441410.0.xxxx...',
-        label: 'инвайт amadeus',
-        onInput: (v) => { state.loginInvite = v; },
-        onSubmit: () => loginByInvite(),
-      },
-      {
-        id: 'lgi-ok',
-        type: 'button',
-        x: x + 3,
-        y: y + 8,
-        text: state.loginBusy ? '[вход…]' : '[войти]',
-        disabled: state.loginBusy,
-        color: PALETTE.green,
-        onActivate: () => loginByInvite(),
-      }
-    );
-  }
 
   if (state.loginError) {
     items.push({
@@ -437,6 +324,42 @@ function buildLoginItems() {
 function buildModalOverlay() {
   const m = state.modal;
   if (!m) return null;
+
+  if (m.kind === 'issued-token' && m.token) {
+    const w = Math.min(state.cols - 4, 64);
+    const h = 10;
+    const x = Math.floor((state.cols - w) / 2);
+    const y = Math.floor((state.rows - h) / 2);
+    return {
+      id: 'modal-overlay',
+      type: 'overlay',
+      x,
+      y,
+      width: w,
+      height: h,
+      label: 'новый токен администратора',
+      onDismiss: () => { state.modal = null; draw(); },
+      items: [
+        { id: 'it-box', type: 'box', x: 0, y: 0, width: w, height: h, title: `токен для ${m.owner}`, color: PALETTE.positive },
+        modalCloseBtn('it-close', w),
+        { id: 'it-hint', type: 'text', x: 3, y: 2, width: w - 6, text: 'Сохрани этот токен — повторно он не отобразится:', color: PALETTE.muted },
+        { id: 'it-tok', type: 'text', x: 3, y: 4, width: w - 6, text: m.token, color: PALETTE.positive, bg: PALETTE.codeBg },
+        {
+          id: 'it-copy',
+          type: 'button',
+          x: 3,
+          y: 7,
+          text: '[копировать]',
+          color: PALETTE.positive,
+          onActivate: () => {
+            navigator.clipboard?.writeText(m.token).catch(() => {});
+            showNotice('Токен скопирован');
+          },
+        },
+        { id: 'it-done', type: 'button', x: 18, y: 7, text: '[готово]', color: PALETTE.muted, onActivate: () => { state.modal = null; draw(); } },
+      ],
+    };
+  }
 
   if (m.kind === 'add-user') {
     const w = Math.min(state.cols - 4, 64);
@@ -610,6 +533,9 @@ function buildModalOverlay() {
           marquee: true,
         },
         { id: 'ud-act', type: 'text', x: 3, y: 4, width: w - 6, text: `Последняя активность: ${formatDateTime(usage.lastActiveAt)}`, color: PALETTE.amber },
+        ...(u.admin
+          ? [{ id: 'ud-tokbtn', type: 'button', x: w - 24, y: 4, text: '[выдать новый токен]', color: PALETTE.positive, onActivate: () => issueTokenForAdmin(u.id) }]
+          : []),
         { id: 'ud-nl', type: 'text', x: 3, y: 6, width: 9, text: 'Заметка:', color: PALETTE.muted },
         {
           id: 'ud-note',

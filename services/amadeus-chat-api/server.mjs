@@ -156,6 +156,7 @@ export function createChatApiServer({
   openclawConfigPath = null,
   openclawDir = process.env.OPENCLAW_STATE_DIR || "/home/nv1c56f5f39540/.openclaw",
   adminMetaPath = null,
+  adminTokensPath = null,
   internalKey,
   pilot = pilotCall,
   stateStore = new StateStore(null),
@@ -200,6 +201,7 @@ export function createChatApiServer({
     openclawConfigPath,
     openclawDir,
     metaPath: adminMetaPath,
+    tokensPath: adminTokensPath,
     resolveUsername: resolveOwnerUsername,
     gateway,
   });
@@ -426,6 +428,14 @@ export function createChatApiServer({
         return sendJson(res, 200, { users: [...new Set(raw.map(String).filter(isValidOwner))] });
       }
 
+      // Admin login via personal admin token/password
+      if (req.method === "POST" && pathname === "/admin/auth/login-token") {
+        authenticateInternalKeyOnly(req);
+        const body = await readJsonBody(req);
+        const verifiedOwner = adminService.verifyAdminToken(body.token);
+        return sendJson(res, 200, { ok: true, owner: verifiedOwner });
+      }
+
       // Admin login via one-time Telegram code (internal key checked; admin verified inside adminService)
       if (req.method === "POST" && pathname === "/admin/auth/request-code") {
         authenticateInternalKeyOnly(req);
@@ -478,6 +488,11 @@ export function createChatApiServer({
           const body = await readJsonBody(req);
           const data = await adminService.removeUser(owner, body.id);
           return sendJson(res, 200, { ok: true, ...data });
+        }
+        if (req.method === "POST" && pathname === "/admin/api/tokens/issue") {
+          const body = await readJsonBody(req);
+          const issued = adminService.issueAdminToken(body.id || owner);
+          return sendJson(res, 200, { ok: true, ...issued });
         }
         return sendJson(res, 404, { error: "Unknown admin route" });
       }
@@ -1061,6 +1076,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     openclawConfig,
     openclawConfigPath: OPENCLAW_CONFIG_PATH,
     adminMetaPath: path.join(path.dirname(STATE_PATH), "admin-users.json"),
+    adminTokensPath: path.join(path.dirname(STATE_PATH), "admin-tokens.json"),
     internalKey,
     stateStore,
   });

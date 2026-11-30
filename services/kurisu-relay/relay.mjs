@@ -253,6 +253,16 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
           else if (urlPath.startsWith('/api/') || urlPath.startsWith('/auth/')) mappedPath = '/admin' + urlPath;
         }
 
+        if (mappedPath === '/admin/auth/login-token' && req.method === 'POST') {
+          const data = await body(req);
+          const r = await callChatApiJson('POST', '/admin/auth/login-token', data);
+          const headers = {'Content-Type':'application/json','Cache-Control':'no-store'};
+          if (r.status === 200 && r.data?.ok && r.data?.owner) {
+            headers['Set-Cookie'] = makeAdminCookieHeader(r.data.owner);
+          }
+          res.writeHead(r.status, headers).end(JSON.stringify(r.data));
+          return;
+        }
         if (mappedPath === '/admin/auth/request-code' && req.method === 'POST') {
           const data = await body(req);
           const r = await callChatApiJson('POST', '/admin/auth/request-code', data);

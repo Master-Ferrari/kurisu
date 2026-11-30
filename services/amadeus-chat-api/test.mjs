@@ -504,6 +504,7 @@ test("admin API enforces RBAC, manages Telegram contacts, separate server exec r
     openclawConfigPath: cfgPath,
     openclawDir: tmp,
     adminMetaPath: path.join(tmp, "admin-meta.json"),
+    adminTokensPath: path.join(tmp, "admin-tokens.json"),
     internalKey: INTERNAL_KEY,
     pilot: async () => ({ devices: [], bindings: [] }),
     stateStore: new StateStore(null),
@@ -537,6 +538,31 @@ test("admin API enforces RBAC, manages Telegram contacts, separate server exec r
     });
     assert.equal(verCode.status, 200);
     assert.equal((await verCode.json()).owner, "364441410");
+
+    // Admin token issue + password login flow
+    const tokIssue = await fetch(`${base}/admin/api/tokens/issue`, {
+      method: "POST",
+      headers: adminHdrs,
+      body: JSON.stringify({ id: "364441410" }),
+    });
+    assert.equal(tokIssue.status, 200);
+    const issued = await tokIssue.json();
+    assert.match(issued.token, /^ka_[0-9a-f]{40}$/);
+
+    const tokLogin = await fetch(`${base}/admin/auth/login-token`, {
+      method: "POST",
+      headers: { "x-amadeus-internal-key": INTERNAL_KEY, "content-type": "application/json" },
+      body: JSON.stringify({ token: issued.token }),
+    });
+    assert.equal(tokLogin.status, 200);
+    assert.equal((await tokLogin.json()).owner, "364441410");
+
+    const badTok = await fetch(`${base}/admin/auth/login-token`, {
+      method: "POST",
+      headers: { "x-amadeus-internal-key": INTERNAL_KEY, "content-type": "application/json" },
+      body: JSON.stringify({ token: "ka_wrong_token_000000" }),
+    });
+    assert.equal(badTok.status, 401);
 
     // Add new Telegram contact with separate server exec right (not admin!)
     const addRes = await fetch(`${base}/admin/api/users/upsert`, {
