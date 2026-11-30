@@ -78,13 +78,37 @@ async function buildClientFile(platform, invite) {
   }
 }
 
+async function resolveBoundUserLabel(token, ctx) {
+  if (typeof ctx.senderUsername === "string" && ctx.senderUsername.trim()) {
+    return "@" + ctx.senderUsername.trim().replace(/^@+/, "");
+  }
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${token}/getChat?chat_id=${encodeURIComponent(ctx.senderId)}`, {
+      redirect: "error",
+      signal: AbortSignal.timeout(8000),
+    });
+    const data = await res.json().catch(() => ({}));
+    const chat = res.ok && data?.ok ? data.result : null;
+    if (chat?.username) return "@" + String(chat.username).trim().replace(/^@+/, "");
+    if (chat?.first_name) return String(chat.first_name).trim();
+  } catch {}
+  if (typeof ctx.senderName === "string" && ctx.senderName.trim()) {
+    return ctx.senderName.trim();
+  }
+  return String(ctx.senderId);
+}
+
 async function sendDocument(token, ctx, file) {
+  const boundUser = await resolveBoundUserLabel(token, ctx);
   const form = new FormData();
   form.set("chat_id", String(ctx.callback.chatId));
   if (ctx.threadId) form.set("message_thread_id", String(ctx.threadId));
   form.set("reply_parameters", JSON.stringify({ message_id: ctx.callback.messageId }));
   form.set("document", new Blob([file.bytes]), file.name);
-  form.set("caption", "Открой Amadeus и выбери рабочую папку.");
+  form.set(
+    "caption",
+    `Открой Amadeus и выбери рабочую папку.\nПерсональный файл: забинжен на пользователя ${boundUser}`
+  );
   const response = await fetch(`https://api.telegram.org/bot${token}/sendDocument`, {
     method: "POST",
     body: form,

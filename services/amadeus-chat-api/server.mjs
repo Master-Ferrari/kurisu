@@ -417,13 +417,14 @@ export function createChatApiServer({
         for (const s of all) {
           const k = s.key || s.sessionKey;
           if (isSessionOwnedBy(k, owner, stateStore)) {
-            ownedMap.set(k, classifySession(s, stateStore, titleHints));
+            const enriched = { ...s, hasActiveRun: Boolean(s.hasActiveRun) || (activeRuns.get(k)?.size || 0) > 0 };
+            ownedMap.set(k, classifySession(enriched, stateStore, titleHints));
           }
         }
         // Include freshly created/forked sessions tracked in stateStore even before first turn
         for (const k of stateStore.listOwnedKeys(owner)) {
           if (!ownedMap.has(k)) {
-            ownedMap.set(k, classifySession({ key: k, agentId }, stateStore, titleHints));
+            ownedMap.set(k, classifySession({ key: k, agentId, hasActiveRun: (activeRuns.get(k)?.size || 0) > 0 }, stateStore, titleHints));
           }
         }
         const owned = [...ownedMap.values()].sort(
@@ -475,6 +476,30 @@ export function createChatApiServer({
           ok: true,
           session: classifySession({ key, agentId }, stateStore, resolveTopicTitles(owner)),
         });
+      }
+
+      // POST /app/api/sessions/read (mark dialog as read)
+      if (req.method === "POST" && pathname === "/app/api/sessions/read") {
+        const body = await readJsonBody(req);
+        const key = String(body.sessionKey || "");
+        if (!isSessionOwnedBy(key, owner, stateStore)) {
+          return sendJson(res, 403, { error: "Session does not belong to this user" });
+        }
+        stateStore.upsertSession(key, { owner, lastReadAt: Date.now() });
+        return sendJson(res, 200, { ok: true });
+      }
+
+      // POST /app/api/sessions/delete (delete dialog from OpenClaw & local state)
+      if (req.method === "POST" && pathname === "/app/api/sessions/delete") {
+        const body = await readJsonBody(req);
+        const key = String(body.sessionKey || "");
+        if (!isSessionOwnedBy(key, owner, stateStore)) {
+          return sendJson(res, 403, { error: "Session does not belong to this user" });
+        }
+        activeRuns.delete(key);
+        await gateway.request("sessions.delete", { key }).catch(() => {});
+        stateStore.deleteSession(key);
+        return sendJson(res, 200, { ok: true });
       }
 
       // POST /app/api/sessions (create new Amadeus project session)

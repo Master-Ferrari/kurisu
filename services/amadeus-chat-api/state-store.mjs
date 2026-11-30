@@ -44,6 +44,15 @@ export class StateStore {
     return next;
   }
 
+  deleteSession(sessionKey) {
+    if (this.data.sessions[sessionKey]) {
+      delete this.data.sessions[sessionKey];
+      this.#save();
+      return true;
+    }
+    return false;
+  }
+
   listOwnedKeys(owner) {
     const out = [];
     for (const [k, v] of Object.entries(this.data.sessions)) {

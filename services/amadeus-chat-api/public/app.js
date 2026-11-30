@@ -102,6 +102,8 @@ const state = {
   streamingRunId: null,
   lastStreamEventAt: 0,
   streamWatchdog: null,
+  blinkOn: true,
+  blinkTimer: null,
   activeTools: [],
   copiedCodeKey: null,
   midiWanted: loadPref(MIDI_PREF_KEY, '1') !== '0',
@@ -416,41 +418,53 @@ function buildSessionItems(innerW) {
     }
     for (const s of list) {
       const isActive = s.key === state.activeKey;
+      const isWorking = Boolean(s.hasActiveRun) || (isActive && Boolean(state.streamingRunId));
+      const isUnread = !isWorking && !isActive && Boolean(s.unread);
       const ws = s.workspace || { mode: 'none' };
       const wsTag = ws.mode === 'pc' ? '[пк]' : ws.mode === 'vm' ? '[вм]' : '';
       const timeTag = formatShortTime(s.updatedAt);
       const rightMeta = [wsTag, timeTag].filter(Boolean).join(' ');
       const metaW = rightMeta ? textWidth(rightMeta) + 1 : 0;
-      const pinBtnW = 3;
-      const prefix = isActive ? '▸ ' : '  ';
+
+      // Status dot (no brackets): blinking yellow = working, green = unread, hollow = read
+      const dotChar = isWorking ? (state.blinkOn ? '●' : '○') : isUnread ? '●' : '○';
+      const dotColor = isWorking
+        ? state.blinkOn
+          ? PALETTE.amber
+          : '#8a6f42'
+        : isUnread
+          ? PALETTE.green
+          : PALETTE.dim;
+
+      const dotCol = 1;
+      const btnX = 3;
       const forkIcon = s.forkedFrom ? '⑂ ' : '';
-      const titleBudget = Math.max(6, innerW - 1 - pinBtnW - 1 - metaW);
-      const label = fitText(`${prefix}${forkIcon}${s.title}`, titleBudget, true);
+      const titleBudget = Math.max(6, innerW - btnX - 1 - metaW);
+      const label = fitText(`${forkIcon}${s.title}`, titleBudget, true);
 
       items.push({
-        id: `spin-${s.key}`,
-        type: 'button',
-        x: 0,
+        id: `sdot-${s.key}`,
+        type: 'text',
+        x: dotCol,
         y,
-        text: s.pinned ? '[◆]' : '[◇]',
-        color: s.pinned ? PALETTE.positive : PALETTE.dim,
+        width: 2,
+        text: dotChar + ' ',
+        color: dotColor,
         bg: isActive ? PALETTE.activeBg : undefined,
-        label: s.pinned ? 'открепить диалог' : 'закрепить диалог',
-        onActivate: () => togglePinSession(s),
       });
       items.push({
         id: `sess-${s.key}`,
         type: 'button',
-        x: pinBtnW,
+        x: btnX,
         y,
-        width: Math.max(4, innerW - pinBtnW),
+        width: Math.max(4, innerW - btnX),
         fullHitWidth: true,
         text: label,
         color: isActive ? PALETTE.positive : PALETTE.foreground,
         bg: isActive ? PALETTE.activeBg : undefined,
         onActivate: () => selectSession(s.key),
       });
-      if (rightMeta && innerW - textWidth(rightMeta) - 1 > pinBtnW + textWidth(label)) {
+      if (rightMeta && innerW - textWidth(rightMeta) - 1 > btnX + textWidth(label)) {
         items.push({
           id: `smeta-${s.key}`,
           type: 'text',
@@ -521,36 +535,44 @@ function buildMessageItems(innerW, viewH) {
     });
   }
 
-  const contentW = Math.max(20, innerW - 4);
+  const contentW = Math.max(20, innerW - 3);
+  const myNick = state.me?.username || 'вы';
   for (let idx = 0; idx < list.length; idx++) {
     const m = list[idx];
     const isUser = m.role === 'user';
     const railColor = isUser ? PALETTE.positive : PALETTE.botAccent;
-    const who = isUser ? 'вы' : 'курису';
+    const who = isUser ? myNick : 'курису';
     const toolStr = !isUser && m.tools?.length ? ` [${m.tools.join(', ')}]` : '';
-    const timeStr = m.timestamp ? ` · ${formatShortTime(m.timestamp)}` : '';
 
-    // Actions dropdown (···) ONLY on Kurisu's finished messages:
-    //   - "дивергенция" (fork to new chat from this point)
-    //   - "скачок в прошлое" (rewind in-place inside this same chat to repeat/re-ask)
+    // Actions dropdown (···) on BOTH user and Kurisu finished messages:
+    //   - On user message: rewinds/forks to the Kurisu reply right before this user message,
+    //     and puts this user message text back into the composer.
+    //   - On Kurisu message: forks after / rewinds before Kurisu's reply.
     let menuOpts = null;
-    if (!m.streaming && !isUser) {
-      const prevUser = [...list.slice(0, idx)].reverse().find((x) => x.role === 'user' && x.entryId);
-      const nextUser = list.slice(idx + 1).find((x) => x.role === 'user' && x.entryId);
-      const forkTarget = nextUser || prevUser;
-      const rewindTarget = prevUser;
-      if (forkTarget || rewindTarget) {
+    if (!m.streaming) {
+      let forkTargetId = null;
+      let rewindTargetId = null;
+      if (isUser && m.entryId) {
+        forkTargetId = m.entryId;
+        rewindTargetId = m.entryId;
+      } else if (!isUser) {
+        const prevUser = [...list.slice(0, idx)].reverse().find((x) => x.role === 'user' && x.entryId);
+        const nextUser = list.slice(idx + 1).find((x) => x.role === 'user' && x.entryId);
+        forkTargetId = (nextUser || prevUser)?.entryId || null;
+        rewindTargetId = prevUser?.entryId || null;
+      }
+      if (forkTargetId || rewindTargetId) {
         menuOpts = [];
-        if (forkTarget) {
+        if (forkTargetId) {
           menuOpts.push({
             text: 'дивергенция',
-            onActivate: () => openForkModal(forkTarget.entryId, m.text),
+            onActivate: () => openForkModal(forkTargetId, m.text),
           });
         }
-        if (rewindTarget) {
+        if (rewindTargetId) {
           menuOpts.push({
             text: 'скачок в прошлое',
-            onActivate: () => performTimeLeap(rewindTarget.entryId),
+            onActivate: () => performTimeLeap(rewindTargetId),
           });
         }
       }
@@ -558,10 +580,10 @@ function buildMessageItems(innerW, viewH) {
 
     const menuW = 7; // ' (···) '
     // Keep top bubble horizontal line compact so (···) sits cleanly left with >=22 cols
-    // to its right for its dropdown (дивергенция / скачок в прошлое) without shifting or breaking borders.
-    const maxBubbleTopW = Math.max(24, Math.min(contentW - 22, 48));
-    const headerLeft = fitText(`╭─ ${who}${toolStr}${timeStr} `, maxBubbleTopW - 3, true);
-    const bubbleLineW = Math.min(maxBubbleTopW, Math.max(textWidth(headerLeft) + 4, 34));
+    // to its right for its dropdown (дивергенция / скачок в прошлое) without breaking borders.
+    const maxBubbleTopW = Math.max(24, Math.min(contentW - 22, 46));
+    const headerLeft = fitText(`╭─ ${who}${toolStr} `, maxBubbleTopW - 3, true);
+    const bubbleLineW = Math.min(maxBubbleTopW, Math.max(textWidth(headerLeft) + 4, 30));
     const ruleFill = Math.max(1, bubbleLineW - textWidth(headerLeft));
 
     items.push({ id: `mh-${idx}`, type: 'text', x: 1, y, width: bubbleLineW, text: headerLeft + '─'.repeat(ruleFill), color: railColor });
@@ -573,7 +595,7 @@ function buildMessageItems(innerW, viewH) {
         y,
         width: menuW,
         text: '[···]',
-        label: 'действия с ответом Курису',
+        label: 'действия с сообщением',
         options: menuOpts,
       });
     }
@@ -641,7 +663,10 @@ function buildMessageItems(innerW, viewH) {
         });
       }
     }
-    items.push({ id: `mf-${idx}`, type: 'text', x: 1, y, width: 4, text: '╰─', color: PALETTE.dim });
+    // Bottom bubble line extended ~6 chars right with timestamp in left break
+    const tsLabel = m.timestamp ? formatShortTime(m.timestamp) : '';
+    const footText = tsLabel ? `╰─ ${tsLabel} ──────` : '╰────────';
+    items.push({ id: `mf-${idx}`, type: 'text', x: 1, y, width: textWidth(footText), text: footText, color: PALETTE.dim });
     y += 2;
   }
 
@@ -651,6 +676,164 @@ function buildMessageItems(innerW, viewH) {
 function buildModalOverlay() {
   const m = state.modal;
   if (!m) return null;
+
+  if (m.kind === 'chat-settings') {
+    const s = activeSession();
+    if (!s) return null;
+    const w = Math.min(state.cols - 4, 68);
+    const h = 13;
+    const x = Math.floor((state.cols - w) / 2);
+    const y = Math.floor((state.rows - h) / 2);
+    const col1X = 3;
+    const col2X = Math.floor(w / 2) + 1;
+
+    const curModelId = s.model || state.defaultModel || 'gpt-6.2-astra';
+    const curModelShort = curModelId.includes('/') ? curModelId.split('/').pop() : curModelId;
+    const modelLbl = `[модель:${fitText(curModelShort, 15, true)}]`;
+    const modelMenuW = textWidth(modelLbl) + 2;
+    const modelOptions = (state.models.length ? state.models : [{ id: curModelId, shortId: curModelShort }]).map((mm) => ({
+      text: (mm.id === curModelId || mm.shortId === curModelShort ? '● ' : '  ') + mm.shortId,
+      onActivate: () => patchActiveSession({ model: mm.id }),
+    }));
+
+    const thinkOpts = activeThinkingOptions();
+    const curThink = thinkOpts.includes(state.thinking) ? state.thinking : thinkOpts[0] || '—';
+    const thinkLbl = thinkOpts.length ? `[усердие:${curThink}]` : '[усердие:—]';
+    const thinkW = textWidth(thinkLbl) + 2;
+
+    const isTg = s.source === 'telegram';
+    const tgTxt = isTg ? (state.mirrorTelegram ? '[дублировать в тг:вкл]' : '[дублировать в тг:выкл]') : '[начат не в тг]';
+
+    return {
+      id: 'modal-overlay',
+      type: 'overlay',
+      x,
+      y,
+      width: w,
+      height: h,
+      label: 'настройки диалога',
+      onDismiss: () => { state.modal = null; draw(); },
+      items: [
+        { id: 'cs-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'настройки диалога', color: PALETTE.positive },
+        { id: 'cs-close', type: 'button', x: w - 6, y: 1, text: '[×]', intent: 'danger', label: 'закрыть', onActivate: () => { state.modal = null; draw(); } },
+        // Column 1 (2-row spacing between items: y=3, y=6, y=9)
+        {
+          id: 'cs-rename',
+          type: 'button',
+          x: col1X,
+          y: 3,
+          text: '[переименовать]',
+          onActivate: () => {
+            state.modal = { kind: 'rename', title: s.title || '' };
+            draw();
+            setTimeout(() => frame.focus('np-input'), 0);
+          },
+        },
+        {
+          id: 'cs-pin',
+          type: 'button',
+          x: col1X,
+          y: 6,
+          text: s.pinned ? '[открепить]' : '[закрепить]',
+          color: s.pinned ? PALETTE.positive : PALETTE.foreground,
+          onActivate: () => {
+            state.modal = null;
+            togglePinSession(s);
+          },
+        },
+        {
+          id: 'cs-del',
+          type: 'button',
+          x: col1X,
+          y: 9,
+          text: '[удалить диалог]',
+          intent: 'danger',
+          onActivate: () => {
+            state.modal = { kind: 'confirm-delete', sessionKey: s.key, title: s.title };
+            draw();
+          },
+        },
+        // Column 2 (2-row spacing between items: y=3, y=6, y=9)
+        {
+          id: 'cs-model',
+          type: 'menu',
+          x: col2X,
+          y: 3,
+          text: modelLbl,
+          width: modelMenuW,
+          label: 'выбор модели',
+          options: modelOptions,
+        },
+        {
+          id: 'cs-think',
+          type: 'menu',
+          x: col2X,
+          y: 6,
+          text: thinkLbl,
+          width: thinkW,
+          disabled: thinkOpts.length === 0,
+          label: 'уровень усердия',
+          options: thinkOpts.map((lvl) => ({
+            text: lvl === curThink ? `● ${lvl}` : `  ${lvl}`,
+            onActivate: () => {
+              state.thinking = lvl;
+              patchActiveSession({ thinkingLevel: lvl });
+            },
+          })),
+        },
+        {
+          id: 'cs-tg',
+          type: 'button',
+          x: col2X,
+          y: 9,
+          text: tgTxt,
+          disabled: !isTg,
+          color: isTg ? (state.mirrorTelegram ? PALETTE.positive : PALETTE.muted) : PALETTE.dim,
+          onActivate: () => {
+            if (!isTg) return;
+            state.mirrorTelegram = !state.mirrorTelegram;
+            draw();
+          },
+        },
+      ],
+    };
+  }
+
+  if (m.kind === 'confirm-delete') {
+    const w = Math.min(state.cols - 4, 58);
+    const h = 9;
+    const x = Math.floor((state.cols - w) / 2);
+    const y = Math.floor((state.rows - h) / 2);
+    return {
+      id: 'modal-overlay',
+      type: 'overlay',
+      x,
+      y,
+      width: w,
+      height: h,
+      label: 'удалить диалог',
+      onDismiss: () => { state.modal = null; draw(); },
+      items: [
+        { id: 'cd-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'удалить диалог', color: PALETTE.negative },
+        { id: 'cd-txt', type: 'text', x: 3, y: 3, width: w - 6, text: `Удалить «${fitText(m.title || '', w - 18, true)}»?`, color: PALETTE.foreground },
+        {
+          id: 'cd-ok',
+          type: 'button',
+          x: 3,
+          y: 6,
+          text: '[удалить]',
+          intent: 'danger',
+          onActivate: async () => {
+            const key = m.sessionKey;
+            state.modal = null;
+            draw();
+            await deleteSession(key);
+          },
+        },
+        { id: 'cd-cancel', type: 'button', x: 16, y: 6, text: '[отмена]', onActivate: () => { state.modal = null; draw(); } },
+      ],
+    };
+  }
 
   if (m.kind === 'new-project' || m.kind === 'rename') {
     const isRename = m.kind === 'rename';
@@ -964,15 +1147,16 @@ function buildMainItems() {
     }
   );
 
-  const sessInnerW = Math.max(10, sidebarW - 2);
+  // Integrate scrollbar into right border of box-sidebar (x=1, width=sidebarW-1 -> rail on col sidebarW-1)
+  const sessScrollW = Math.max(10, sidebarW - 1);
   const sessH = Math.max(3, panelH - 4);
-  const sessBuilt = buildSessionItems(sessInnerW - 1);
+  const sessBuilt = buildSessionItems(sessScrollW - 1);
   items.push({
     id: 'scroll-sessions',
     type: 'scroll',
     x: 1,
     y: panelTop + 3,
-    width: sessInnerW,
+    width: sessScrollW,
     height: sessH,
     label: 'список диалогов',
     contentRows: sessBuilt.contentRows,
@@ -997,7 +1181,9 @@ function buildMainItems() {
     },
   });
 
-  // 3. Right Chat Rounded Panel — 1 header row whenever everything fits, 2 rows only if narrow!
+  // 3. Right Chat Rounded Panel — ALWAYS 1 single header row!
+  //    If all buttons fit: show all inline.
+  //    If not: show 3 equal elements: Title | (среда:…) | (···) -> opens 2-column settings modal!
   const s = activeSession();
   const innerRightX = rightX + 2;
   const innerRightMax = rightX + rightW - 2;
@@ -1014,7 +1200,8 @@ function buildMainItems() {
   let thinkW = 0;
   let isTg = false;
   let tgTxt = '[начат не в тг]';
-  let renTxt = '[переименовать]';
+  const renTxt = '[переименовать]';
+  const delTxt = '[удалить]';
   let pinTxt = '[закрепить]';
 
   if (s) {
@@ -1047,14 +1234,10 @@ function buildMainItems() {
     pinTxt = s.pinned ? '[открепить]' : '[закрепить]';
   }
 
-  // Swapped button blocks:
-  //   Left block (with title): Title + [переименовать] [закрепить]
-  //   Right block: [среда:…] [модель:…] [усердие:…] [дублировать в тг:…]
-  const leftBtnsW = s ? textWidth(renTxt) + 1 + textWidth(pinTxt) : 0;
+  const leftBtnsW = s ? textWidth(renTxt) + 1 + textWidth(pinTxt) + 1 + textWidth(delTxt) : 0;
   const rightBtnsW = s ? textWidth(envText) + 1 + modelMenuW + 1 + thinkW + 1 + textWidth(tgTxt) : 0;
-  const singleRowFits = !s || availHeaderW >= leftBtnsW + rightBtnsW + 18;
-  const headerRows = singleRowFits ? 1 : 2;
-  const dividerOffset = headerRows + 1;
+  const allFitSingleRow = !s || availHeaderW >= leftBtnsW + rightBtnsW + 18;
+  const dividerOffset = 2;
 
   items.push({
     id: 'box-chat',
@@ -1069,94 +1252,117 @@ function buildMainItems() {
 
   if (s) {
     const yRow1 = panelTop + 1;
-    const yRightBlock = singleRowFits ? yRow1 : panelTop + 2;
-
-    // Place Right Block: [среда:…] [модель:…] [усердие:…] [дублировать в тг:…]
-    let rx = innerRightMax;
-    const tgW = textWidth(tgTxt);
-    rx -= tgW;
-    const tgX = rx;
-    rx -= 1 + thinkW;
-    const thinkX = rx;
-    rx -= 1 + modelMenuW;
-    const modelX = rx;
-    rx -= 1 + textWidth(envText);
-    const envX = rx;
-
-    // Place Left Block on Row 1: Title + [переименовать] [закрепить]
-    const row1RightLimit = singleRowFits ? envX - 2 : innerRightMax;
-    const maxTitleW = Math.max(8, row1RightLimit - innerRightX - leftBtnsW - 2);
     const rawTitle = `${s.pinned ? '◆ ' : ''}${s.forkedFrom ? '⑂ ' : ''}${s.title}`;
-    const fittedTitle = fitText(rawTitle, maxTitleW, true);
-    const titleW = textWidth(fittedTitle);
 
-    items.push(
-      { id: 'chat-title', type: 'text', x: innerRightX, y: yRow1, width: titleW, text: fittedTitle, color: PALETTE.positive },
-      {
-        id: 'btn-rename',
-        type: 'button',
-        x: innerRightX + titleW + 2,
-        y: yRow1,
-        text: renTxt,
-        color: PALETTE.muted,
-        onActivate: () => {
-          state.modal = { kind: 'rename', title: s.title || '' };
-          draw();
-          setTimeout(() => frame.focus('np-input'), 0);
-        },
-      },
-      {
-        id: 'btn-pin-cur',
-        type: 'button',
-        x: innerRightX + titleW + 2 + textWidth(renTxt) + 1,
-        y: yRow1,
-        text: pinTxt,
-        color: s.pinned ? PALETTE.positive : PALETTE.muted,
-        onActivate: () => togglePinSession(s),
-      }
-    );
+    if (allFitSingleRow) {
+      let rx = innerRightMax;
+      const tgW = textWidth(tgTxt);
+      rx -= tgW;
+      const tgX = rx;
+      rx -= 1 + thinkW;
+      const thinkX = rx;
+      rx -= 1 + modelMenuW;
+      const modelX = rx;
+      rx -= 1 + textWidth(envText);
+      const envX = rx;
 
-    // Render Right Block controls
-    if (envX >= innerRightX) {
-      items.push({ id: 'btn-workspace', type: 'button', x: envX, y: yRightBlock, text: envText, color: envColor, onActivate: () => openWorkspaceModal() });
-    }
-    if (modelX >= innerRightX) {
-      items.push({ id: 'menu-model', type: 'menu', x: modelX, y: yRightBlock, text: modelLbl, width: modelMenuW, label: 'выбор модели', options: modelOptions });
-    }
-    if (thinkX >= innerRightX) {
-      items.push({
-        id: 'menu-thinking',
-        type: 'menu',
-        x: thinkX,
-        y: yRightBlock,
-        text: thinkLbl,
-        width: thinkW,
-        disabled: thinkOpts.length === 0,
-        label: 'уровень усердия рассуждений',
-        options: thinkOpts.map((lvl) => ({
-          text: lvl === curThink ? `● ${lvl}` : `  ${lvl}`,
+      const maxTitleW = Math.max(8, envX - 2 - innerRightX - leftBtnsW - 2);
+      const fittedTitle = fitText(rawTitle, maxTitleW, true);
+      const titleW = textWidth(fittedTitle);
+      const renX = innerRightX + titleW + 2;
+      const pinX = renX + textWidth(renTxt) + 1;
+      const delX = pinX + textWidth(pinTxt) + 1;
+
+      items.push(
+        { id: 'chat-title', type: 'text', x: innerRightX, y: yRow1, width: titleW, text: fittedTitle, color: PALETTE.positive },
+        {
+          id: 'btn-rename',
+          type: 'button',
+          x: renX,
+          y: yRow1,
+          text: renTxt,
+          color: PALETTE.muted,
           onActivate: () => {
-            state.thinking = lvl;
-            patchActiveSession({ thinkingLevel: lvl });
+            state.modal = { kind: 'rename', title: s.title || '' };
+            draw();
+            setTimeout(() => frame.focus('np-input'), 0);
           },
-        })),
-      });
-    }
-    if (tgX >= innerRightX) {
-      items.push({
-        id: 'btn-mirror',
-        type: 'button',
-        x: tgX,
-        y: yRightBlock,
-        text: tgTxt,
-        disabled: !isTg,
-        color: isTg ? (state.mirrorTelegram ? PALETTE.positive : PALETTE.muted) : PALETTE.dim,
-        onActivate: () => {
-          if (!isTg) return;
-          state.mirrorTelegram = !state.mirrorTelegram;
-          draw();
         },
-      });
+        { id: 'btn-pin-cur', type: 'button', x: pinX, y: yRow1, text: pinTxt, color: s.pinned ? PALETTE.positive : PALETTE.muted, onActivate: () => togglePinSession(s) },
+        {
+          id: 'btn-del-cur',
+          type: 'button',
+          x: delX,
+          y: yRow1,
+          text: delTxt,
+          color: PALETTE.muted,
+          intent: 'danger',
+          onActivate: () => {
+            state.modal = { kind: 'confirm-delete', sessionKey: s.key, title: s.title };
+            draw();
+          },
+        },
+        { id: 'btn-workspace', type: 'button', x: envX, y: yRow1, text: envText, color: envColor, onActivate: () => openWorkspaceModal() },
+        { id: 'menu-model', type: 'menu', x: modelX, y: yRow1, text: modelLbl, width: modelMenuW, label: 'выбор модели', options: modelOptions },
+        {
+          id: 'menu-thinking',
+          type: 'menu',
+          x: thinkX,
+          y: yRow1,
+          text: thinkLbl,
+          width: thinkW,
+          disabled: thinkOpts.length === 0,
+          label: 'уровень усердия рассуждений',
+          options: thinkOpts.map((lvl) => ({
+            text: lvl === curThink ? `● ${lvl}` : `  ${lvl}`,
+            onActivate: () => {
+              state.thinking = lvl;
+              patchActiveSession({ thinkingLevel: lvl });
+            },
+          })),
+        },
+        {
+          id: 'btn-mirror',
+          type: 'button',
+          x: tgX,
+          y: yRow1,
+          text: tgTxt,
+          disabled: !isTg,
+          color: isTg ? (state.mirrorTelegram ? PALETTE.positive : PALETTE.muted) : PALETTE.dim,
+          onActivate: () => {
+            if (!isTg) return;
+            state.mirrorTelegram = !state.mirrorTelegram;
+            draw();
+          },
+        }
+      );
+    } else {
+      // Compact 1-row header with 3 equal elements: Title | (среда:…) | (···) -> modal
+      const moreTxt = '[···]';
+      const moreW = textWidth(moreTxt);
+      const moreX = innerRightMax - moreW;
+      const envW = textWidth(envText);
+      const envX = moreX - 2 - envW;
+      const maxTitleW = Math.max(8, envX - 2 - innerRightX);
+      const fittedTitle = fitText(rawTitle, maxTitleW, true);
+
+      items.push(
+        { id: 'chat-title', type: 'text', x: innerRightX, y: yRow1, width: textWidth(fittedTitle), text: fittedTitle, color: PALETTE.positive },
+        { id: 'btn-workspace', type: 'button', x: Math.max(innerRightX + 10, envX), y: yRow1, text: envText, color: envColor, onActivate: () => openWorkspaceModal() },
+        {
+          id: 'btn-chat-more',
+          type: 'button',
+          x: moreX,
+          y: yRow1,
+          text: moreTxt,
+          color: PALETTE.positive,
+          label: 'настройки диалога',
+          onActivate: () => {
+            state.modal = { kind: 'chat-settings' };
+            draw();
+          },
+        }
+      );
     }
   } else {
     items.push({
@@ -1170,24 +1376,24 @@ function buildMainItems() {
     });
   }
 
-  // Scrollable Messages inside Right Rounded Panel
+  // Integrate scrollbar into right border of box-chat (x=rightX+1, width=rightW-1 -> rail on col rightX+rightW-1)
   const msgTop = panelTop + dividerOffset + 1;
-  const msgInnerW = Math.max(20, rightW - 2);
+  const msgScrollW = Math.max(20, rightW - 1);
   const msgH = Math.max(3, panelTop + chatBoxH - 1 - msgTop);
-  const msgBuilt = buildMessageItems(msgInnerW - 1, msgH);
+  const msgBuilt = buildMessageItems(msgScrollW - 1, msgH);
   items.push({
     id: 'scroll-messages',
     type: 'scroll',
     x: rightX + 1,
     y: msgTop,
-    width: msgInnerW,
+    width: msgScrollW,
     height: msgH,
     label: 'сообщения чата',
     contentRows: msgBuilt.contentRows,
     items: msgBuilt.items,
   });
 
-  // 4. Rounded Composer Box (NO background fill, NO underline, 2x auto-expand, scrolls past 6 lines)
+  // 4. Rounded Composer Box (NO background fill, NO underline, 2x auto-expand, ASCII scrollbar)
   items.push({
     id: 'box-composer',
     type: 'box',
@@ -1222,11 +1428,12 @@ function buildMainItems() {
   });
   state.composerClearFlag = false;
 
+  // Send / Stop button aligned to BOTTOM of composer
   items.push({
     id: 'btn-send',
     type: 'button',
     x: rightX + rightW - sendBtnW - 2,
-    y: composerBoxY + Math.floor(composerBoxH / 2),
+    y: composerBoxY + composerBoxH - 2,
     text: sendBtnText,
     intent: state.streamingRunId ? 'danger' : 'positive',
     disabled: !state.activeKey,
@@ -1288,7 +1495,24 @@ function buildMainItems() {
   return items;
 }
 
+function syncBlinkTimer() {
+  const anyWorking = Boolean(state.streamingRunId) || state.sessions.some((s) => s.hasActiveRun);
+  if (anyWorking && !state.blinkTimer) {
+    state.blinkTimer = setInterval(() => {
+      if (state.screen === 'main' && !document.hidden) {
+        state.blinkOn = !state.blinkOn;
+        draw();
+      }
+    }, 520);
+  } else if (!anyWorking && state.blinkTimer) {
+    clearInterval(state.blinkTimer);
+    state.blinkTimer = null;
+    state.blinkOn = true;
+  }
+}
+
 function draw() {
+  syncBlinkTimer();
   const items = state.screen === 'splash' ? buildSplashItems() : buildMainItems();
   frame.render(items);
 }
@@ -1433,6 +1657,30 @@ async function togglePinSession(session) {
   await patchSession(session.key, { pinned: !session.pinned });
 }
 
+async function deleteSession(key) {
+  if (!key) return;
+  try {
+    await api('/app/api/sessions/delete', {
+      method: 'POST',
+      body: JSON.stringify({ sessionKey: key }),
+    });
+    if (state.activeKey === key) {
+      stopStreamWatchdog();
+      state.activeKey = null;
+      state.messages = [];
+      state.streamingRunId = null;
+      state.streamingText = '';
+    }
+    await refreshSessions();
+    if (!state.activeKey && state.sessions.length) {
+      await selectSession(state.sessions[0].key);
+    }
+    showNotice('Диалог удалён');
+  } catch (err) {
+    showNotice('Ошибка удаления: ' + err.message);
+  }
+}
+
 async function refreshActiveHistory(forceClearIfIdle = false) {
   const key = state.activeKey;
   if (!key) return;
@@ -1488,6 +1736,10 @@ async function selectSession(key) {
   state.activeTools = [];
   const s = activeSession();
   if (s?.thinkingLevel) state.thinking = s.thinkingLevel;
+  if (s && s.unread) {
+    s.unread = false;
+    api('/app/api/sessions/read', { method: 'POST', body: JSON.stringify({ sessionKey: key }) }).catch(() => {});
+  }
   draw();
 
   syncDesktopFolderForSession(s);
@@ -1716,6 +1968,9 @@ async function handleStreamEvent(eventName, rawData) {
         state.streamingText = '';
         state.activeTools = [];
         if (p.state === 'error' && p.errorMessage) showNotice('Ошибка: ' + p.errorMessage);
+        if (state.activeKey) {
+          api('/app/api/sessions/read', { method: 'POST', body: JSON.stringify({ sessionKey: state.activeKey }) }).catch(() => {});
+        }
         await refreshActiveHistory(true);
         refreshSessions().catch(() => {});
       }

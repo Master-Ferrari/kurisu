@@ -269,6 +269,22 @@ test("chat API supports fork, per-chat workspace binding, and Telegram blockquot
     assert.equal(rwRes.status, 200);
     const rwJson = await rwRes.json();
     assert.equal(rwJson.editorText, "Повторный промпт");
+
+    // Verify /app/api/sessions/read and /app/api/sessions/delete
+    const readRes = await fetch(`${base}/app/api/sessions/read`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ sessionKey: "agent:admin:web:fork-xyz" }),
+    });
+    assert.equal(readRes.status, 200);
+
+    const delRes = await fetch(`${base}/app/api/sessions/delete`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ sessionKey: "agent:admin:web:fork-xyz" }),
+    });
+    assert.equal(delRes.status, 200);
+    assert.equal(stateStore.getSession("agent:admin:web:fork-xyz"), null);
   } finally {
     server.close();
     await fs.rm(tmp, { recursive: true, force: true });

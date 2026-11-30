@@ -104,12 +104,20 @@ export function classifySession(s, stateStore = null, titleHints = null) {
         ? s.thinkingLevels.map((x) => (typeof x === "string" ? x : x?.id)).filter(Boolean)
         : ["low", "medium", "high", "xhigh", "max", "ultra"];
 
+  const activityTs = Number(s.lastActivityAt || s.updatedAt || s.createdAt || 0);
+  const lastReadAt = Number(meta?.lastReadAt || s.lastReadAt || 0);
+  const hasActiveRun = Boolean(s.hasActiveRun);
+  const unread = !hasActiveRun && (lastReadAt > 0 ? activityTs > lastReadAt : Boolean(s.unread));
+
   return {
     key,
     agentId: s.agentId || (key.startsWith("agent:admin:") ? "admin" : "main"),
     source: isTelegram ? "telegram" : "amadeus",
     title: meta?.title || s.label || s.title || s.displayName || defaultTitle,
     pinned: Boolean(meta?.pinned !== undefined ? meta.pinned : s.pinned),
+    hasActiveRun,
+    unread,
+    lastReadAt,
     model: fullModel,
     thinkingLevel: meta?.thinkingLevel || s.thinkingLevel || s.thinkingDefault || "medium",
     thinkingOptions,
