@@ -2030,16 +2030,21 @@ function buildMainItems() {
 
   // Left: purely status (+ 1-click pairing confirm if a new PC is awaiting enrollment)
   const pcConnected = Boolean(state.pcMount?.connected);
+  const curWsMode = s?.workspace?.mode || 'none';
   const statusText = state.notice
     ? `✦ ${state.notice}`
     : pcConnected
       ? '● туннель активен'
       : state.pcMount?.status
         ? `○ туннель: ${state.pcMount.status}`
-        : '○ туннель не активен';
+        : curWsMode === 'pc'
+          ? '○ туннель не активен'
+          : curWsMode === 'vm'
+            ? '● среда: сервер вм'
+            : '○ папка пк не выбрана';
   const statusColor = state.notice
     ? PALETTE.amber
-    : pcConnected
+    : pcConnected || curWsMode === 'vm'
       ? PALETTE.green
       : state.pcMount?.match
         ? PALETTE.amber
