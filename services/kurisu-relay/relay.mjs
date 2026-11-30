@@ -214,11 +214,21 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
         }
         if (
           req.method === 'GET' &&
-          (
-            ['/app', '/app/', '/app/styles.css', '/app/app.js', '/app/kas1.js', '/app/midi.js'].includes(urlPath) ||
-            urlPath === '/app/assets/kurisu.kasc' ||
-            urlPath === '/app/assets/hacking-to-the-gate.mid'
-          )
+          [
+            '/app',
+            '/app/',
+            '/app/styles.css',
+            '/app/app.js',
+            '/app/kas1.js',
+            '/app/midi.js',
+            '/app/framemono/index.js',
+            '/app/framemono/grid.js',
+            '/app/framemono/font-coverage.js',
+            '/app/framemono/style.css',
+            '/app/framemono/fonts/PTMono-Regular.ttf',
+            '/app/assets/kurisu.kasc',
+            '/app/assets/hacking-to-the-gate.mid',
+          ].includes(urlPath)
         ) {
           proxyToChatApi(req, res, null);
           return;

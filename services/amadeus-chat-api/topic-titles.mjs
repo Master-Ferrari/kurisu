@@ -21,6 +21,14 @@ export function shortenTopicTitle(raw, maxLen = 48) {
   return (lastSpace > maxLen * 0.55 ? cut.slice(0, lastSpace) : cut).trimEnd() + "…";
 }
 
+const GENERIC_TOPIC_NAMES = new Set(["new chat", "новый чат", "general", "основной", "chat"]);
+
+function isGenericImplicitTopic(name, isImplicit) {
+  if (!name) return true;
+  if (!isImplicit) return false;
+  return GENERIC_TOPIC_NAMES.has(name.trim().toLowerCase());
+}
+
 function readTelegramTopicNamesFromDb(sqlitePath, owner) {
   const byThreadId = new Map();
   if (!fs.existsSync(sqlitePath)) return byThreadId;
@@ -47,11 +55,13 @@ function readTelegramTopicNamesFromDb(sqlitePath, owner) {
         if (!tid) continue;
         const edited = msg?.forum_topic_edited?.name;
         const created = msg?.forum_topic_created?.name;
-        const name = typeof edited === "string" && edited.trim()
-          ? edited.trim()
-          : typeof created === "string" && created.trim()
-            ? created.trim()
-            : "";
+        const createdImplicit = Boolean(msg?.forum_topic_created?.is_name_implicit);
+        let name = "";
+        if (typeof edited === "string" && edited.trim()) {
+          name = edited.trim();
+        } else if (typeof created === "string" && created.trim() && !isGenericImplicitTopic(created, createdImplicit)) {
+          name = created.trim();
+        }
         if (name) {
           byThreadId.set(String(tid), shortenTopicTitle(name, 56));
         }
