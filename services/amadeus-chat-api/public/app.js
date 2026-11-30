@@ -354,9 +354,9 @@ function buildTitlebarItems() {
 
   if (isMac) {
     items.push(
-      { id: 'win-close', type: 'button', x: 1, y: 0, text: '[×]', color: PALETTE.negative, intent: 'danger', bg: PALETTE.titleBg, label: 'закрыть окно', onActivate: () => native.close() },
-      { id: 'win-min', type: 'button', x: 5, y: 0, text: '[_]', color: PALETTE.amber, bg: PALETTE.titleBg, label: 'свернуть окно', onActivate: () => native.minimize() },
-      { id: 'win-max', type: 'button', x: 9, y: 0, text: state.maximized ? '[−]' : '[+]', color: PALETTE.green, bg: PALETTE.titleBg, label: 'развернуть окно', onActivate: onToggleMax }
+      { id: 'win-close', type: 'button', x: 1, y: 0, text: '[X]', color: PALETTE.muted, intent: 'danger', bg: PALETTE.titleBg, label: 'закрыть окно', onActivate: () => native.close() },
+      { id: 'win-min', type: 'button', x: 5, y: 0, text: '[_]', color: PALETTE.muted, bg: PALETTE.titleBg, label: 'свернуть окно', onActivate: () => native.minimize() },
+      { id: 'win-max', type: 'button', x: 9, y: 0, text: state.maximized ? '[−]' : '[+]', color: PALETTE.muted, bg: PALETTE.titleBg, label: 'развернуть окно', onActivate: onToggleMax }
     );
     let dragStart = 13;
     if (!isSplash) {
@@ -455,7 +455,7 @@ function buildSplashItems() {
       x: btnX + textWidth(enterTxt) + 2,
       y: btnY,
       text: midiTxt,
-      color: state.midiWanted ? PALETTE.green : PALETTE.muted,
+      color: state.midiWanted ? PALETTE.positive : PALETTE.muted,
       bg: PALETTE.background,
       onActivate: () => toggleMidi(),
     }
@@ -538,7 +538,7 @@ function buildSessionItems(innerW) {
         width: Math.max(4, innerW - btnX),
         fullHitWidth: true,
         text: label,
-        color: isActive ? PALETTE.positive : PALETTE.foreground,
+        color: isActive ? PALETTE.positive : PALETTE.muted,
         bg: isActive ? PALETTE.activeBg : undefined,
         onActivate: () => selectSession(s.key),
       });
@@ -818,14 +818,14 @@ function buildMessageItems(innerW, viewH) {
 
         items.push(
           { id: `mcr-${idx}-${bIdx}-top`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
-          { id: `mch-${idx}-${bIdx}`, type: 'text', x: 3, y, width: codeW - copyW, text: codeHead + '─'.repeat(codeRule), color: PALETTE.muted, bg: PALETTE.codeBg },
+          { id: `mch-${idx}-${bIdx}`, type: 'text', x: 3, y, width: Math.max(1, codeW - copyW), text: codeHead + '─'.repeat(codeRule), color: PALETTE.muted, bg: PALETTE.codeBg },
           {
             id: `mcopy-${idx}-${bIdx}`,
             type: 'button',
-            x: 3 + codeW - copyW,
+            x: 3 + Math.max(1, codeW - copyW),
             y,
             text: copyTxt,
-            color: state.copiedCodeKey === copyKey ? PALETTE.green : PALETTE.positive,
+            color: state.copiedCodeKey === copyKey ? PALETTE.positive : PALETTE.muted,
             bg: PALETTE.codeBg,
             onActivate: () => {
               navigator.clipboard?.writeText(b.content).catch(() => {});
@@ -899,7 +899,7 @@ function buildMessageItems(innerW, viewH) {
               x: 3 + prevW + 1,
               y,
               text: dlTxt,
-              color: PALETTE.green,
+              color: PALETTE.muted,
               bg: PALETTE.codeBg,
               label: `скачать ${f.name}`,
               onActivate: () => downloadMediaFile(f),
@@ -907,7 +907,7 @@ function buildMessageItems(innerW, viewH) {
           );
           const szX = 3 + prevW + 1 + dlW + 1;
           if (sz && szX + textWidth(sz) < innerW) {
-            items.push({ id: `mfs-${idx}-${fIdx}`, type: 'text', x: szX, y, width: textWidth(sz), text: sz, color: PALETTE.dim });
+            items.push({ id: `mfs-${idx}-${fIdx}`, type: 'text', x: szX, y, width: Math.max(1, textWidth(sz)), text: sz, color: PALETTE.dim });
           }
         } else {
           const icon = f.kind === 'audio' ? '♪' : f.kind === 'video' ? '▶' : '📄';
@@ -919,7 +919,7 @@ function buildMessageItems(innerW, viewH) {
             x: 3,
             y,
             text: fileTxt,
-            color: PALETTE.green,
+            color: PALETTE.positive,
             bg: PALETTE.codeBg,
             label: `скачать файл ${f.name}`,
             onActivate: () => downloadMediaFile(f),
@@ -942,7 +942,7 @@ function buildMessageItems(innerW, viewH) {
             x: 3,
             y,
             text: btnTxt,
-            color: PALETTE.amber,
+            color: PALETTE.positive,
             bg: PALETTE.codeBg,
             label: `открыть в проводнике ${lnk.path}`,
             onActivate: () => openExplorerLink(lnk),
@@ -1030,7 +1030,7 @@ function buildModalOverlay() {
           x: 2,
           y: h - 2,
           text: '[↓ скачать файл]',
-          color: PALETTE.green,
+          color: PALETTE.positive,
           onActivate: () => downloadMediaFile(f),
         },
         ...(sz
@@ -1241,8 +1241,8 @@ function buildModalOverlay() {
           onInput: (v) => { m.title = v; },
           onSubmit: submit,
         },
-        { id: 'np-ok', type: 'button', x: 3, y: 7, text: isRename ? '[сохранить]' : '[создать]', onActivate: submit },
-        { id: 'np-cancel', type: 'button', x: 18, y: 7, text: '[отмена]', intent: 'danger', onActivate: () => { state.modal = null; draw(); } },
+        { id: 'np-ok', type: 'button', x: 3, y: 7, text: isRename ? '[сохранить]' : '[создать]', color: PALETTE.positive, onActivate: submit },
+        { id: 'np-cancel', type: 'button', x: 18, y: 7, text: '[отмена]', color: PALETTE.muted, intent: 'danger', onActivate: () => { state.modal = null; draw(); } },
       ],
     };
   }
@@ -1274,8 +1274,8 @@ function buildModalOverlay() {
         { id: 'fk-prev', type: 'text', x: 3, y: 2, width: w - 6, text: `Точка: «${fitText(m.excerpt || '', w - 16, true)}»`, color: PALETTE.muted },
         { id: 'fk-lbl', type: 'text', x: 3, y: 4, width: w - 6, text: 'Название новой мировой линии:', color: PALETTE.foreground },
         { id: 'fk-input', type: 'input', x: 3, y: 6, width: w - 6, value: m.title || '', label: 'название ветки', maxLength: 72, onInput: (v) => { m.title = v; }, onSubmit: submit },
-        { id: 'fk-ok', type: 'button', x: 3, y: 9, text: '[создать ветку]', onActivate: submit },
-        { id: 'fk-cancel', type: 'button', x: 22, y: 9, text: '[отмена]', intent: 'danger', onActivate: () => { state.modal = null; draw(); } },
+        { id: 'fk-ok', type: 'button', x: 3, y: 9, text: '[создать ветку]', color: PALETTE.positive, onActivate: submit },
+        { id: 'fk-cancel', type: 'button', x: 22, y: 9, text: '[отмена]', color: PALETTE.muted, intent: 'danger', onActivate: () => { state.modal = null; draw(); } },
       ],
     };
   }
@@ -1302,9 +1302,9 @@ function buildModalOverlay() {
     });
     const by = h - 3;
     items.push(
-      { id: 'ap-once', type: 'button', x: 3, y: by, text: '[разрешить 1 раз]', onActivate: () => reply('once') },
-      { id: 'ap-sess', type: 'button', x: 23, y: by, text: '[на всю сессию]', onActivate: () => reply('session') },
-      { id: 'ap-deny', type: 'button', x: 42, y: by, text: '[отклонить]', intent: 'danger', onActivate: () => reply('deny') }
+      { id: 'ap-once', type: 'button', x: 3, y: by, text: '[разрешить 1 раз]', color: PALETTE.positive, onActivate: () => reply('once') },
+      { id: 'ap-sess', type: 'button', x: 23, y: by, text: '[на всю сессию]', color: PALETTE.positive, onActivate: () => reply('session') },
+      { id: 'ap-deny', type: 'button', x: 42, y: by, text: '[отклонить]', color: PALETTE.muted, intent: 'danger', onActivate: () => reply('deny') }
     );
     return { id: 'modal-overlay', type: 'overlay', x, y, width: w, height: h, label: 'подтверждение команды', onDismiss: () => reply('deny'), items };
   }
@@ -1510,6 +1510,7 @@ function buildMainItems() {
         x: 2,
         y: panelTop + 1,
         text: '[новый диалог]',
+        color: PALETTE.positive,
         onActivate: () => {
           state.modal = { kind: 'new-project', title: '' };
           draw();
@@ -1597,12 +1598,11 @@ function buildMainItems() {
   if (s) {
     const ws = s.workspace || { mode: 'none' };
     if (ws.mode === 'pc') {
-      const matched = state.pcMount.connected && (!ws.localPath || !state.pcMount.localPath || state.pcMount.localPath === ws.localPath);
       envText = `[среда:пк\\${fitText(ws.name || 'папка', 14, true)}]`;
-      envColor = matched ? PALETTE.green : PALETTE.amber;
+      envColor = PALETTE.positive;
     } else if (ws.mode === 'vm') {
       envText = `[среда:вм/${fitText(ws.name || ws.relPath || 'папка', 14, true)}]`;
-      envColor = PALETTE.green;
+      envColor = PALETTE.positive;
     }
 
     const curModelId = s.model || state.defaultModel || 'gpt-6.2-astra';
@@ -1827,6 +1827,7 @@ function buildMainItems() {
     x: rightX + rightW - sendBtnW - 2,
     y: composerBoxY + composerBoxH - 2,
     text: sendBtnText,
+    color: PALETTE.positive,
     intent: state.streamingRunId ? 'danger' : 'positive',
     disabled: !state.activeKey,
     onActivate: () => (state.streamingRunId ? abortRun() : sendMessage()),
@@ -1843,7 +1844,7 @@ function buildMainItems() {
   let sxRight = cols - 1;
   if (cols >= 66) {
     sxRight -= textWidth(userTag);
-    items.push({ id: 'st-user', type: 'text', x: sxRight, y: statusY, width: textWidth(userTag), text: userTag, color: PALETTE.muted });
+    items.push({ id: 'st-user', type: 'text', x: sxRight, y: statusY, width: Math.max(1, textWidth(userTag)), text: userTag, color: PALETTE.muted });
     sxRight -= 2;
   }
 
@@ -1857,7 +1858,7 @@ function buildMainItems() {
   items.push({ id: 'st-midi', type: 'button', x: sxRight, y: statusY, text: midiTxt, color: state.midiWanted ? PALETTE.positive : PALETTE.muted, onActivate: () => toggleMidi() });
 
   sxRight -= 1 + textWidth(sfxTxt);
-  items.push({ id: 'st-sfx', type: 'button', x: sxRight, y: statusY, text: sfxTxt, color: state.sfxEnabled ? PALETTE.green : PALETTE.muted, onActivate: () => toggleSfx() });
+  items.push({ id: 'st-sfx', type: 'button', x: sxRight, y: statusY, text: sfxTxt, color: state.sfxEnabled ? PALETTE.positive : PALETTE.muted, onActivate: () => toggleSfx() });
 
   // Left: purely status (+ 1-click pairing confirm if a new PC is awaiting enrollment)
   const pcConnected = Boolean(state.pcMount?.connected);
@@ -1886,8 +1887,8 @@ function buildMainItems() {
     const px = 1 + textWidth(clippedStatus) + 2;
     if (px + textWidth(appTxt) + 5 < sxRight) {
       items.push(
-        { id: 'st-pair-ok', type: 'button', x: px, y: statusY, text: appTxt, color: PALETTE.green, onActivate: () => approvePendingDevice(req, true) },
-        { id: 'st-pair-no', type: 'button', x: px + textWidth(appTxt) + 1, y: statusY, text: '[✗]', intent: 'danger', onActivate: () => approvePendingDevice(req, false) }
+        { id: 'st-pair-ok', type: 'button', x: px, y: statusY, text: appTxt, color: PALETTE.positive, onActivate: () => approvePendingDevice(req, true) },
+        { id: 'st-pair-no', type: 'button', x: px + textWidth(appTxt) + 1, y: statusY, text: '[X]', color: PALETTE.muted, intent: 'danger', onActivate: () => approvePendingDevice(req, false) }
       );
     }
   }
@@ -1915,9 +1916,34 @@ function syncBlinkTimer() {
   }
 }
 
+function normalizeButtonColorsAndBounds(items) {
+  for (const item of items) {
+    item.x = Math.round(item.x || 0);
+    item.y = Math.round(item.y || 0);
+    if (item.width !== undefined) {
+      item.width = Math.max(item.type === 'scroll' ? 2 : 1, Math.round(item.width));
+    }
+    if (item.height !== undefined) {
+      item.height = Math.max(1, Math.round(item.height));
+    }
+    if (item.type === 'button' || item.type === 'menu') {
+      // Strictly unify all buttons to EITHER pinkish (PALETTE.positive) OR muted (PALETTE.muted / PALETTE.dim)
+      if (item.color !== PALETTE.positive && item.color !== PALETTE.muted && item.color !== PALETTE.dim) {
+        item.color = PALETTE.muted;
+      }
+    }
+    if (Array.isArray(item.items)) {
+      normalizeButtonColorsAndBounds(item.items);
+    }
+  }
+  return items;
+}
+
 function draw() {
   syncBlinkTimer();
-  const items = state.screen === 'splash' ? buildSplashItems() : buildMainItems();
+  const items = normalizeButtonColorsAndBounds(
+    state.screen === 'splash' ? buildSplashItems() : buildMainItems()
+  );
   frame.render(items);
 }
 
@@ -2147,6 +2173,7 @@ async function selectSession(key) {
     api('/app/api/sessions/read', { method: 'POST', body: JSON.stringify({ sessionKey: key }) }).catch(() => {});
   }
   draw();
+  if (state.screen === 'main') frame.scrollTo('scroll-messages', 0);
 
   syncDesktopFolderForSession(s);
 

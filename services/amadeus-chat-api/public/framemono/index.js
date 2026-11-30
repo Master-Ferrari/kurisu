@@ -376,14 +376,22 @@ export class FrameMono {
 
   resize() {
     const w = this.columns * this.cellWidth;
-    const h = this.rows * this.cellHeight;
+    const fullH = this.rows * this.cellHeight;
     const dpr = window.devicePixelRatio || 1;
     this.element.style.width = w + 'px';
-    this.element.style.height = h + 'px';
-    this.canvas.width = Math.round(w * dpr);
-    this.canvas.height = Math.round(h * dpr);
+    this.element.style.height = fullH + 'px';
+    let canvasRows = this.rows;
+    if (this.scrollHost) {
+      const hostH = this.scrollHost.clientHeight || (this.viewportRows ?? this.rows) * this.cellHeight;
+      canvasRows = Math.min(this.rows, Math.max(4, Math.ceil(hostH / this.cellHeight) + 2));
+    }
+    const canvasH = canvasRows * this.cellHeight;
+    this.canvasRows = canvasRows;
+    this.canvas.width = Math.max(1, Math.round(w * dpr));
+    this.canvas.height = Math.max(1, Math.round(canvasH * dpr));
     this.canvas.style.width = w + 'px';
-    this.canvas.style.height = h + 'px';
+    this.canvas.style.height = canvasH + 'px';
+    if (!this.scrollHost) this.canvas.style.top = '0px';
     this.dpr = dpr;
     this.paint();
   }
@@ -761,6 +769,7 @@ export class FrameMono {
         label: item.label ?? item.id,
       }).mount(el);
       view.scrollHost = el;
+      view.viewportRows = item.height;
       entry = { el, view, item };
       this.nodes.set(item.id, entry);
       this.layer.append(el);
@@ -784,9 +793,12 @@ export class FrameMono {
         { passive: false }
       );
       el.addEventListener('scroll', () => {
-        view.hovered = null;
-        view.menuHover = null;
-        view.paint();
+        if (view.hovered !== null || view.menuHover !== null) {
+          view.hovered = null;
+          view.menuHover = null;
+          view.layoutCells();
+        }
+        view.paintCanvas();
         this.updateScrollbar(entry);
       });
       el.addEventListener('scrollend', () => {
@@ -795,6 +807,8 @@ export class FrameMono {
     }
     entry.item = item;
     const { el, view } = entry;
+    const prevVp = view.viewportRows;
+    view.viewportRows = item.height;
     Object.assign(el.style, {
       left: item.x * this.cellWidth + 'px',
       top: item.y * this.cellHeight + 'px',
@@ -802,10 +816,12 @@ export class FrameMono {
       height: item.height * this.cellHeight + 'px',
     });
     el.setAttribute('aria-label', item.label ?? item.id);
-    if (view.columns !== columns || view.rows !== rows) {
-      view.grid = new Grid(columns, rows);
-      view.columns = columns;
-      view.rows = rows;
+    if (view.columns !== columns || view.rows !== rows || prevVp !== item.height) {
+      if (view.columns !== columns || view.rows !== rows) {
+        view.grid = new Grid(columns, rows);
+        view.columns = columns;
+        view.rows = rows;
+      }
       view.resize();
     }
     view.render(children);
@@ -1434,9 +1450,19 @@ export class FrameMono {
     if (!this.context || this.disposed) return;
     const c = this.context;
     const { cellWidth: cw, cellHeight: ch, palette: p } = this;
+    const visRows = this.canvasRows || this.rows;
+    let startRow = 0;
+    if (this.scrollHost && visRows < this.rows) {
+      startRow = Math.max(0, Math.min(this.rows - visRows, Math.floor(this.scrollHost.scrollTop / ch)));
+      this.canvas.style.top = startRow * ch + 'px';
+    } else {
+      this.canvas.style.top = '0px';
+    }
+    const endRow = Math.min(this.rows, startRow + visRows);
+
     c.setTransform(this.dpr ?? 1, 0, 0, this.dpr ?? 1, 0, 0);
     c.fillStyle = p.background;
-    c.fillRect(0, 0, this.columns * cw, this.rows * ch);
+    c.fillRect(0, 0, this.columns * cw, (endRow - startRow) * ch);
     c.font = `${this.fontSize}px ${this.fontFamily}`;
     this.selection.style.letterSpacing = cw - c.measureText(' ').width + 'px';
     c.textBaseline = 'middle';
@@ -1449,13 +1475,14 @@ export class FrameMono {
       c.textBaseline = 'middle';
     }
 
-    for (let y = 0; y < this.rows; y++) {
+    for (let y = startRow; y < endRow; y++) {
+      const py = (y - startRow) * ch;
       for (let x = 0; x < this.columns; x++) {
         const cell = this.grid.cells[y][x];
         if (!cell || cell.continuation) continue;
         if (cell.bg) {
           c.fillStyle = cell.bg;
-          c.fillRect(x * cw, y * ch, cell.width * cw, ch);
+          c.fillRect(x * cw, py, cell.width * cw, ch);
         }
         if (!cell.glyph || cell.glyph === ' ') continue;
         c.save();
@@ -1463,23 +1490,23 @@ export class FrameMono {
         c.globalAlpha = cell.alpha ?? 1;
         if (!hasPtMonoGlyph(cell.glyph)) {
           c.textAlign = 'center';
-          c.fillText(cell.glyph, (x + cell.width / 2) * cw, (y + 0.5) * ch);
+          c.fillText(cell.glyph, (x + cell.width / 2) * cw, py + 0.5 * ch);
           if (cell.embolden) {
             c.strokeStyle = cell.color ?? p.foreground;
             c.lineWidth = 0.6;
             c.lineJoin = 'round';
-            c.strokeText(cell.glyph, (x + cell.width / 2) * cw, (y + 0.5) * ch);
+            c.strokeText(cell.glyph, (x + cell.width / 2) * cw, py + 0.5 * ch);
           }
         } else {
           c.beginPath();
-          c.rect(x * cw, y * ch, cell.width * cw, ch);
+          c.rect(x * cw, py, cell.width * cw, ch);
           c.clip();
-          c.fillText(cell.glyph, x * cw, (y + 0.5) * ch, cell.width * cw);
+          c.fillText(cell.glyph, x * cw, py + 0.5 * ch, cell.width * cw);
           if (cell.embolden) {
             c.strokeStyle = cell.color ?? p.foreground;
             c.lineWidth = 0.6;
             c.lineJoin = 'round';
-            c.strokeText(cell.glyph, x * cw, (y + 0.5) * ch, cell.width * cw);
+            c.strokeText(cell.glyph, x * cw, py + 0.5 * ch, cell.width * cw);
           }
         }
         c.restore();
@@ -1487,8 +1514,9 @@ export class FrameMono {
     }
 
     for (const u of this.inputUnderlines) {
+      if (u.y < startRow || u.y >= endRow) continue;
       c.fillStyle = u.active ? p.positive : p.line;
-      c.fillRect(u.x * cw, (u.y + 1) * ch - 1, u.width * cw, 1);
+      c.fillRect(u.x * cw, (u.y - startRow + 1) * ch - 1, u.width * cw, 1);
     }
   }
 
