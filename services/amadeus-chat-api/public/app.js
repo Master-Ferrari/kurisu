@@ -48,10 +48,10 @@ const CELL_H = 14;
 const FONT_SIZE = 12;
 const MIDI_PREF_KEY = 'amadeus.midiEnabled';
 const SFX_PREF_KEY = 'amadeus.sfxEnabled';
-const SCALE_PREF_KEY = 'amadeus.uiScale';
+const FONT_SIZE_PREF_KEY = 'amadeus.fontSize';
 const SIDEBAR_PREF_KEY = 'amadeus.sidebarCols';
 const SIDEBAR_COLLAPSED_KEY = 'amadeus.sidebarCollapsed';
-const VALID_SCALES = [1, 2, 4];
+const FONT_SIZES = [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 24, 26, 28];
 
 const PALETTE = {
   background: '#130e20',
@@ -116,9 +116,9 @@ const state = {
   midiWanted: loadPref(MIDI_PREF_KEY, '1') !== '0',
   midiPlaying: false,
   sfxEnabled: loadPref(SFX_PREF_KEY, '0') === '1',
-  uiScale: (() => {
-    const n = Number(loadPref(SCALE_PREF_KEY, '1'));
-    return VALID_SCALES.includes(n) ? n : 1;
+  fontSize: (() => {
+    const n = Number(loadPref(FONT_SIZE_PREF_KEY, String(FONT_SIZE)));
+    return FONT_SIZES.includes(n) ? n : FONT_SIZE;
   })(),
   notice: '',
   noticeTimer: null,
@@ -212,22 +212,27 @@ function downloadMediaFile(file) {
 const SPLASH_MIN_COLS = 94;
 const SPLASH_MIN_ROWS = 42;
 
-function getCellMetrics(scale = state.uiScale) {
+function getCellMetrics(fs = state.fontSize) {
+  if (fs === FONT_SIZE) {
+    return { cellWidth: CELL_W, cellHeight: CELL_H, fontSize: FONT_SIZE };
+  }
+  const ratio = fs / FONT_SIZE;
   return {
-    cellWidth: CELL_W * scale,
-    cellHeight: CELL_H * scale,
-    fontSize: FONT_SIZE * scale,
+    cellWidth: Math.max(6, Math.round(CELL_W * ratio)),
+    cellHeight: Math.max(10, Math.round(CELL_H * ratio)),
+    fontSize: fs,
   };
 }
 
 function syncMinWindowSize() {
   const native = getNative();
   if (!native) return;
+  const m = getCellMetrics();
   const maxW = Math.max(420, (window.screen?.availWidth || 1920) - 40);
   const maxH = Math.max(460, (window.screen?.availHeight || 1080) - 60);
   if (state.screen === 'splash') {
-    const wantW = Math.min(maxW, SPLASH_MIN_COLS * CELL_W * state.uiScale);
-    const wantH = Math.min(maxH, SPLASH_MIN_ROWS * CELL_H * state.uiScale);
+    const wantW = Math.min(maxW, SPLASH_MIN_COLS * m.cellWidth);
+    const wantH = Math.min(maxH, SPLASH_MIN_ROWS * m.cellHeight);
     native.setMinWindowSize(wantW, wantH);
   } else {
     const baseW = state.sidebarCollapsed ? 420 : 620;
@@ -235,15 +240,17 @@ function syncMinWindowSize() {
   }
 }
 
-function cycleUiScale() {
-  const prev = state.uiScale;
-  const idx = VALID_SCALES.indexOf(prev);
-  const next = VALID_SCALES[(idx + 1) % VALID_SCALES.length];
-  state.uiScale = next;
-  savePref(SCALE_PREF_KEY, String(next));
-  frame.setMetrics(getCellMetrics(next));
+function applyFontSize(nextSize) {
+  const clamped = FONT_SIZES.includes(nextSize)
+    ? nextSize
+    : FONT_SIZES.reduce((best, s) => (Math.abs(s - nextSize) < Math.abs(best - nextSize) ? s : best), FONT_SIZE);
+  const prev = state.fontSize;
+  if (clamped === prev) return;
+  state.fontSize = clamped;
+  savePref(FONT_SIZE_PREF_KEY, String(clamped));
+  frame.setMetrics(getCellMetrics(clamped));
   syncMinWindowSize();
-  getNative()?.scaleWindow(prev, next);
+  getNative()?.scaleWindow(prev, clamped);
   const applyGrid = () => {
     const g = computeGridSize();
     state.cols = g.cols;
@@ -253,6 +260,13 @@ function cycleUiScale() {
   };
   applyGrid();
   setTimeout(applyGrid, 90);
+}
+
+function stepFontSize(delta) {
+  const idx = FONT_SIZES.indexOf(state.fontSize);
+  const curIdx = idx >= 0 ? idx : FONT_SIZES.indexOf(FONT_SIZE);
+  const nextIdx = Math.max(0, Math.min(FONT_SIZES.length - 1, curIdx + delta));
+  applyFontSize(FONT_SIZES[nextIdx]);
 }
 
 function setSidebarCollapsed(collapsed) {
@@ -337,12 +351,11 @@ function parseMessageBlocks(raw) {
 }
 
 function computeGridSize() {
-  const cw = CELL_W * state.uiScale;
-  const ch = CELL_H * state.uiScale;
-  const minCols = state.screen === 'splash' && state.uiScale === 1 ? SPLASH_MIN_COLS : Math.max(24, Math.floor(420 / cw));
-  const minRows = state.screen === 'splash' && state.uiScale === 1 ? SPLASH_MIN_ROWS : Math.max(12, Math.floor(320 / ch));
-  const cols = Math.max(minCols, Math.floor(window.innerWidth / cw));
-  const rows = Math.max(minRows, Math.floor(window.innerHeight / ch));
+  const m = getCellMetrics();
+  const minCols = state.screen === 'splash' && state.fontSize <= FONT_SIZE ? SPLASH_MIN_COLS : Math.max(24, Math.floor(420 / m.cellWidth));
+  const minRows = state.screen === 'splash' && state.fontSize <= FONT_SIZE ? SPLASH_MIN_ROWS : Math.max(12, Math.floor(320 / m.cellHeight));
+  const cols = Math.max(minCols, Math.floor(window.innerWidth / m.cellWidth));
+  const rows = Math.max(minRows, Math.floor(window.innerHeight / m.cellHeight));
   return { cols, rows };
 }
 
@@ -490,17 +503,24 @@ function buildSplashItems() {
 
   // Buttons perched directly above the horizontal bar (|@@|____________________) over 'u'
   const enterTxt = '[войти]';
-  const scaleTxt = `[x${state.uiScale}]`;
+  const minusTxt = '[-]';
+  const sizeLbl = `${state.fontSize}`;
+  const plusTxt = '[+]';
   const midiTxt = state.midiWanted
     ? state.midiPlaying
       ? '[♪ миди:вкл]'
       : '[♪ миди:вкл…]'
     : '[♪ миди:выкл]';
-  const totalBtnsW = textWidth(enterTxt) + 2 + textWidth(scaleTxt) + 2 + textWidth(midiTxt);
+  const fontCtrlW = textWidth(minusTxt) + textWidth(sizeLbl) + textWidth(plusTxt);
+  const totalBtnsW = textWidth(enterTxt) + 2 + fontCtrlW + 2 + textWidth(midiTxt);
   const btnY = Math.max(2, Math.min(rows - 2, logoY + 15));
   const btnX = Math.max(2, Math.min(cols - totalBtnsW - 1, logoX + 64));
-  const scaleX = btnX + textWidth(enterTxt) + 2;
-  const midiX = scaleX + textWidth(scaleTxt) + 2;
+  const minusX = btnX + textWidth(enterTxt) + 2;
+  const sizeX = minusX + textWidth(minusTxt);
+  const plusX = sizeX + textWidth(sizeLbl);
+  const midiX = plusX + textWidth(plusTxt) + 2;
+  const isMinFs = state.fontSize <= FONT_SIZES[0];
+  const isMaxFs = state.fontSize >= FONT_SIZES[FONT_SIZES.length - 1];
 
   items.push(
     {
@@ -514,15 +534,38 @@ function buildSplashItems() {
       onActivate: () => enterWorkspace(),
     },
     {
-      id: 'splash-scale',
+      id: 'splash-fs-minus',
       type: 'button',
-      x: scaleX,
+      x: minusX,
       y: btnY,
-      text: scaleTxt,
-      color: state.uiScale > 1 ? PALETTE.positive : PALETTE.muted,
+      text: minusTxt,
+      disabled: isMinFs,
+      color: PALETTE.muted,
       bg: PALETTE.background,
-      label: 'масштаб интерфейса (x1 / x2 / x4)',
-      onActivate: () => cycleUiScale(),
+      label: 'уменьшить кегль',
+      onActivate: () => stepFontSize(-1),
+    },
+    {
+      id: 'splash-fs-val',
+      type: 'text',
+      x: sizeX,
+      y: btnY,
+      width: Math.max(1, textWidth(sizeLbl)),
+      text: sizeLbl,
+      color: state.fontSize !== FONT_SIZE ? PALETTE.positive : PALETTE.muted,
+      bg: PALETTE.background,
+    },
+    {
+      id: 'splash-fs-plus',
+      type: 'button',
+      x: plusX,
+      y: btnY,
+      text: plusTxt,
+      disabled: isMaxFs,
+      color: PALETTE.muted,
+      bg: PALETTE.background,
+      label: 'увеличить кегль',
+      onActivate: () => stepFontSize(1),
     },
     {
       id: 'splash-midi',
@@ -1932,9 +1975,8 @@ function buildMainItems() {
 
   // 5. Bottom Footer Status Bar:
   //    Left: ONLY status (connection status / notice / pairing approval)
-  //    Right: EVERYTHING ELSE ([x1] [звуки:…] [♪ миди:…] [приветствие] @tg_username)
+  //    Right: EVERYTHING ELSE ([-]12[+] [звуки:…] [♪ миди:…] [приветствие] @tg_username)
   const userTag = state.me ? state.me.username || state.me.owner : 'подключение…';
-  const scaleTxt = `[x${state.uiScale}]`;
   const sfxTxt = state.sfxEnabled ? '[звуки:вкл]' : '[звуки:выкл]';
   const midiTxt = state.midiWanted ? '[♪ миди:вкл]' : '[♪ миди:выкл]';
   const splashTxt = cols >= 82 ? '[приветствие]' : '[экран]';
@@ -1976,8 +2018,15 @@ function buildMainItems() {
   sxRight -= 1 + textWidth(sfxTxt);
   items.push({ id: 'st-sfx', type: 'button', x: sxRight, y: statusY, text: sfxTxt, color: state.sfxEnabled ? PALETTE.positive : PALETTE.muted, onActivate: () => toggleSfx() });
 
-  sxRight -= 1 + textWidth(scaleTxt);
-  items.push({ id: 'st-scale', type: 'button', x: sxRight, y: statusY, text: scaleTxt, color: state.uiScale > 1 ? PALETTE.positive : PALETTE.muted, label: 'масштаб интерфейса (x1 / x2 / x4)', onActivate: () => cycleUiScale() });
+  const fsValStr = String(state.fontSize);
+  const isMinFs = state.fontSize <= FONT_SIZES[0];
+  const isMaxFs = state.fontSize >= FONT_SIZES[FONT_SIZES.length - 1];
+  sxRight -= 1 + 3; // [+]
+  items.push({ id: 'st-fs-plus', type: 'button', x: sxRight, y: statusY, text: '[+]', disabled: isMaxFs, color: PALETTE.muted, label: 'увеличить кегль', onActivate: () => stepFontSize(1) });
+  sxRight -= textWidth(fsValStr);
+  items.push({ id: 'st-fs-val', type: 'text', x: sxRight, y: statusY, width: Math.max(1, textWidth(fsValStr)), text: fsValStr, color: state.fontSize !== FONT_SIZE ? PALETTE.positive : PALETTE.muted });
+  sxRight -= 3; // [-]
+  items.push({ id: 'st-fs-minus', type: 'button', x: sxRight, y: statusY, text: '[-]', disabled: isMinFs, color: PALETTE.muted, label: 'уменьшить кегль', onActivate: () => stepFontSize(-1) });
 
   // Left: purely status (+ 1-click pairing confirm if a new PC is awaiting enrollment)
   const pcConnected = Boolean(state.pcMount?.connected);
@@ -2619,6 +2668,23 @@ function wireWindowEdgeGrips() {
 }
 
 window.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+    if (e.key === '=' || e.key === '+') {
+      e.preventDefault();
+      stepFontSize(1);
+      return;
+    }
+    if (e.key === '-') {
+      e.preventDefault();
+      stepFontSize(-1);
+      return;
+    }
+    if (e.key === '0') {
+      e.preventDefault();
+      applyFontSize(FONT_SIZE);
+      return;
+    }
+  }
   if (state.screen === 'splash' && (e.key === 'Enter' || e.key === ' ')) {
     const active = document.activeElement;
     if (active && active.tagName === 'BUTTON') return;
