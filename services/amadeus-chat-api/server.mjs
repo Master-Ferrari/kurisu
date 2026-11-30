@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 // Prefer IPv4 so Telegram Bot API calls never stall on unreachable IPv6 routes
 dns.setDefaultResultOrder("ipv4first");
 
+import { createAdminService } from "./admin-service.mjs";
 import { GatewayClient } from "./gateway-client.mjs";
 import { createMediaStore, stripMediaDirectives } from "./media-store.mjs";
 import { StateStore } from "./state-store.mjs";
@@ -152,6 +153,9 @@ function sendJson(res, status, data) {
 export function createChatApiServer({
   gateway,
   openclawConfig,
+  openclawConfigPath = null,
+  openclawDir = process.env.OPENCLAW_STATE_DIR || "/home/nv1c56f5f39540/.openclaw",
+  adminMetaPath = null,
   internalKey,
   pilot = pilotCall,
   stateStore = new StateStore(null),
@@ -162,7 +166,7 @@ export function createChatApiServer({
 }) {
   const expectedKeyDigest = digest(internalKey);
   const botToken = openclawConfig?.channels?.telegram?.accounts?.default?.botToken || "";
-  const mediaStore = createMediaStore({ ...vmOpts, ...mediaOpts });
+  const mediaStore = createMediaStore({ openclawDir, ...vmOpts, ...mediaOpts });
   /** @type {Map<string, Set<http.ServerResponse>>} */
   const sseClients = new Map();
   /** @type {Map<string, {chatId: string, threadId?: number, replyToMessageId?: number}>} */
@@ -191,6 +195,22 @@ export function createChatApiServer({
     return handle || owner;
   }
 
+  const adminService = createAdminService({
+    openclawConfig,
+    openclawConfigPath,
+    openclawDir,
+    metaPath: adminMetaPath,
+    resolveUsername: resolveOwnerUsername,
+    gateway,
+  });
+
+  function authenticateInternalKeyOnly(req) {
+    const key = String(req.headers["x-amadeus-internal-key"] || "");
+    if (!key || !crypto.timingSafeEqual(digest(key), expectedKeyDigest)) {
+      throw Object.assign(new Error("Unauthorized internal caller"), { status: 403 });
+    }
+  }
+
   const VALID_THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
 
   function broadcastToOwner(owner, eventName, payload) {
@@ -207,21 +227,16 @@ export function createChatApiServer({
   }
 
   function resolveOwnerForEventKey(sk) {
-    const m = sk.match(/^agent:(?:main|admin):(?:telegram|amadeus):direct:([1-9]\d{0,18})(?::|$)/);
+    const m = sk.match(/^agent:(?:main|admin|exec|admin_safe):(?:telegram|amadeus):direct:([1-9]\d{0,18})(?::|$)/);
     if (m) return m[1];
     return stateStore.getSession(sk)?.owner || null;
   }
 
-  async function mirrorFinalReply(runId, message, owner, agentId) {
-    const mirror = pendingMirrors.get(runId);
-    if (!mirror) return;
-    pendingMirrors.delete(runId);
-    const rawText = extractEventText(message);
-    const { cleanText, paths: mediaPaths } = stripMediaDirectives(rawText);
-    if (!botToken) return;
-    let replyTo = mirror.replyToMessageId;
-    if (cleanText) {
-      // Chunk into <= 4000 chars for Telegram Bot API
+  async function mirrorOneAssistantPayload(mirror, rawText, mediaPaths, owner, agentId) {
+    const cleanText = String(rawText || "").trim();
+    const dedupKey = cleanText ? crypto.createHash("sha256").update(cleanText).digest("hex").slice(0, 16) : "";
+    if (cleanText && !mirror.sentKeys.has(dedupKey)) {
+      mirror.sentKeys.add(dedupKey);
       const chunks = [];
       for (let i = 0; i < cleanText.length; i += 4000) {
         chunks.push(cleanText.slice(i, i + 4000));
@@ -231,23 +246,72 @@ export function createChatApiServer({
           chat_id: mirror.chatId,
           text: chunk,
           ...(mirror.threadId ? { message_thread_id: mirror.threadId } : {}),
-          ...(replyTo ? { reply_parameters: { message_id: replyTo } } : {}),
+          ...(mirror.replyToMessageId ? { reply_parameters: { message_id: mirror.replyToMessageId } } : {}),
         };
         const sent = await telegramSend(botToken, payload, fetchImpl).catch(() => null);
-        if (sent?.message_id) replyTo = undefined;
+        if (sent?.message_id) mirror.replyToMessageId = undefined;
       }
     }
-    for (const p of mediaPaths) {
+    for (const p of mediaPaths || []) {
       const reg = mediaStore.registerFile(owner, agentId, p);
       const entry = reg ? mediaStore.getForOwner(reg.token, owner) : null;
-      if (entry) {
+      if (entry && !mirror.sentKeys.has("file:" + entry.token)) {
+        mirror.sentKeys.add("file:" + entry.token);
         const sent = await telegramSendFile(
           botToken,
-          { chatId: mirror.chatId, threadId: mirror.threadId, replyToMessageId: replyTo, entry },
+          { chatId: mirror.chatId, threadId: mirror.threadId, replyToMessageId: mirror.replyToMessageId, entry },
           fetchImpl
         );
-        if (sent?.message_id) replyTo = undefined;
+        if (sent?.message_id) mirror.replyToMessageId = undefined;
       }
+    }
+  }
+
+  async function mirrorFinalReply(runId, message, owner, agentId) {
+    const mirror = pendingMirrors.get(runId);
+    if (!mirror || !botToken) return;
+    if (!mirror.sentKeys) mirror.sentKeys = new Set();
+
+    // Deliver the final event message immediately
+    const rawText = extractEventText(message);
+    const { cleanText, paths: mediaPaths } = stripMediaDirectives(rawText);
+    await mirrorOneAssistantPayload(mirror, cleanText, mediaPaths, owner, agentId);
+
+    // Keep mirror alive briefly to catch multi-bubble intermediate/follow-up messages in the same turn
+    clearTimeout(mirror.cleanupTimer);
+    mirror.cleanupTimer = setTimeout(() => pendingMirrors.delete(runId), 90_000);
+    mirror.cleanupTimer.unref?.();
+
+    // Reconcile any intermediate assistant text bubbles from this turn that OpenClaw didn't emit in `final`
+    if (mirror.sessionKey && !mirror.reconciling) {
+      mirror.reconciling = true;
+      setTimeout(async () => {
+        try {
+          const hist = await gateway.request("chat.history", { sessionKey: mirror.sessionKey, limit: 40 });
+          const raw = Array.isArray(hist?.messages) ? hist.messages : [];
+          // Find the last user message at or after mirror.sentAt - 5000
+          let startIdx = -1;
+          for (let i = raw.length - 1; i >= 0; i--) {
+            if (raw[i]?.role === "user" && Number(raw[i]?.timestamp || 0) >= mirror.sentAt - 5000) {
+              startIdx = i + 1;
+              break;
+            }
+          }
+          if (startIdx >= 0) {
+            for (let i = startIdx; i < raw.length; i++) {
+              const m = raw[i];
+              if (!m || m.role !== "assistant") continue;
+              const txt = extractEventText(m);
+              const parsed = stripMediaDirectives(txt);
+              const deliveryUrls = Array.isArray(m.openclawDelivery?.mediaUrls) ? m.openclawDelivery.mediaUrls : [];
+              await mirrorOneAssistantPayload(mirror, parsed.cleanText, [...parsed.paths, ...deliveryUrls], owner, agentId);
+            }
+          }
+        } catch {
+        } finally {
+          mirror.reconciling = false;
+        }
+      }, 400).unref?.();
     }
   }
 
@@ -323,6 +387,10 @@ export function createChatApiServer({
     "/app/framemono/fonts/PTMono-Regular.ttf": { file: "framemono/fonts/PTMono-Regular.ttf", type: "font/ttf", cache: "public, max-age=86400" },
     "/app/assets/kurisu.kasc": { file: "assets/kurisu.kasc", type: "application/octet-stream", cache: "public, max-age=86400" },
     "/app/assets/hacking-to-the-gate.mid": { file: "assets/hacking-to-the-gate.mid", type: "audio/midi", cache: "public, max-age=86400" },
+    "/admin": { file: "admin.html", type: "text/html; charset=utf-8", cache: "no-cache" },
+    "/admin/": { file: "admin.html", type: "text/html; charset=utf-8", cache: "no-cache" },
+    "/admin/admin.js": { file: "admin.js", type: "application/javascript; charset=utf-8", cache: "no-cache" },
+    "/admin/styles.css": { file: "styles.css", type: "text/css; charset=utf-8", cache: "no-cache" },
   };
 
   const server = http.createServer(async (req, res) => {
@@ -349,6 +417,69 @@ export function createChatApiServer({
           sendJson(res, 404, { error: "Asset not found" });
         }
         return;
+      }
+
+      // Internal relay sync: live Telegram allowFrom list (protected by internal key only)
+      if (req.method === "GET" && pathname === "/internal/allowed-users") {
+        authenticateInternalKeyOnly(req);
+        const raw = openclawConfig?.channels?.telegram?.allowFrom || openclawConfig?.channels?.telegram?.accounts?.default?.allowFrom || [];
+        return sendJson(res, 200, { users: [...new Set(raw.map(String).filter(isValidOwner))] });
+      }
+
+      // Admin login via one-time Telegram code (internal key checked; admin verified inside adminService)
+      if (req.method === "POST" && pathname === "/admin/auth/request-code") {
+        authenticateInternalKeyOnly(req);
+        const body = await readJsonBody(req);
+        const { owner: targetOwner, code } = adminService.createLoginChallenge(body.target);
+        if (botToken) {
+          const sent = await telegramSend(
+            botToken,
+            {
+              chat_id: targetOwner,
+              text: `🔐 <b>Код входа в Kurisu Admin:</b> <code>${code}</code>\nДействует 5 минут.`,
+              parse_mode: "HTML",
+            },
+            fetchImpl
+          ).catch(() => null);
+          if (!sent) {
+            return sendJson(res, 502, { error: "Не удалось отправить код в Telegram" });
+          }
+        }
+        return sendJson(res, 200, { ok: true, owner: targetOwner });
+      }
+
+      if (req.method === "POST" && pathname === "/admin/auth/verify-code") {
+        authenticateInternalKeyOnly(req);
+        const body = await readJsonBody(req);
+        const verifiedOwner = adminService.verifyLoginChallenge(body.target, body.code);
+        return sendJson(res, 200, { ok: true, owner: verifiedOwner });
+      }
+
+      // Admin protected API routes (/admin/api/*)
+      if (pathname.startsWith("/admin/api/")) {
+        const owner = authenticateApi(req);
+        if (!adminService.isAdmin(owner)) {
+          return sendJson(res, 403, { error: "Требуются права администратора" });
+        }
+        if (req.method === "GET" && pathname === "/admin/api/check") {
+          const username = await resolveOwnerUsername(owner);
+          return sendJson(res, 200, { ok: true, owner, username, admin: true });
+        }
+        if (req.method === "GET" && pathname === "/admin/api/users") {
+          const [data, username] = await Promise.all([adminService.listUsers(), resolveOwnerUsername(owner)]);
+          return sendJson(res, 200, { me: { owner, username }, ...data });
+        }
+        if (req.method === "POST" && pathname === "/admin/api/users/upsert") {
+          const body = await readJsonBody(req);
+          const data = await adminService.addOrUpdateUser(owner, body);
+          return sendJson(res, 200, { ok: true, ...data });
+        }
+        if (req.method === "POST" && pathname === "/admin/api/users/remove") {
+          const body = await readJsonBody(req);
+          const data = await adminService.removeUser(owner, body.id);
+          return sendJson(res, 200, { ok: true, ...data });
+        }
+        return sendJson(res, 404, { error: "Unknown admin route" });
       }
 
       if (!pathname.startsWith("/app/api/")) {
@@ -749,7 +880,7 @@ export function createChatApiServer({
         if (!isSessionOwnedBy(key, owner, stateStore)) {
           return sendJson(res, 403, { error: "Session does not belong to this user" });
         }
-        const limit = Math.min(Math.max(Number(urlObj.searchParams.get("limit") || 120), 1), 300);
+        const limit = Math.min(Math.max(Number(urlObj.searchParams.get("limit") || 600), 1), 1200);
         const hist = await gateway.request("chat.history", { sessionKey: key, limit });
         const managedRecords = mediaStore.readSessionManagedRecords(key);
         const messages = formatHistoryMessages(hist?.messages, {
@@ -786,7 +917,8 @@ export function createChatApiServer({
         if (ws?.mode === "vm" && ws.absPath) {
           outgoing = `[Amadeus workspace: VM dir ${ws.absPath}]\n\n${rawMessage}`;
         } else if (ws?.mode === "pc" && ws.name) {
-          outgoing = `[Amadeus workspace: PC folder "${ws.name}" via amadeus_* tools]\n\n${rawMessage}`;
+          const pathHint = ws.localPath ? ` (${ws.localPath})` : "";
+          outgoing = `[Amadeus workspace: PC folder "${ws.name}"${pathHint} via amadeus_* tools; clickable Explorer links supported via [label](explorer://rel/path) or full path]\n\n${rawMessage}`;
         }
 
         // If mirroring to Telegram topic: post clean silent blockquote of user's message first
@@ -807,9 +939,12 @@ export function createChatApiServer({
               fetchImpl
             ).catch(() => null);
             mirrorInfo = {
+              sessionKey: key,
               chatId: tgTarget.chatId,
               threadId: tgTarget.threadId,
               replyToMessageId: echo?.message_id,
+              sentAt: Date.now(),
+              sentKeys: new Set(),
             };
           }
         }
@@ -924,6 +1059,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const { server, handleGatewayEvent } = createChatApiServer({
     gateway,
     openclawConfig,
+    openclawConfigPath: OPENCLAW_CONFIG_PATH,
+    adminMetaPath: path.join(path.dirname(STATE_PATH), "admin-users.json"),
     internalKey,
     stateStore,
   });

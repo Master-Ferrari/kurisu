@@ -17,7 +17,7 @@ export function isValidOwner(owner) {
  */
 export function isSessionOwnedBy(sessionKey, owner, stateStore = null) {
   if (!isValidOwner(owner) || typeof sessionKey !== "string") return false;
-  const re = new RegExp(`^agent:(?:main|admin):(?:telegram|amadeus):direct:${owner}(?::|$)`);
+  const re = new RegExp(`^agent:(?:main|admin|exec|admin_safe):(?:telegram|amadeus):direct:${owner}(?::|$)`);
   if (re.test(sessionKey)) return true;
   if (stateStore) {
     const meta = stateStore.getSession(sessionKey);
@@ -29,7 +29,7 @@ export function isSessionOwnedBy(sessionKey, owner, stateStore = null) {
 export function resolveTelegramTargetFromKey(sessionKey) {
   if (typeof sessionKey !== "string") return null;
   const m = sessionKey.match(
-    /^agent:(?:main|admin):telegram:direct:([1-9]\d{0,18})(?::thread:[1-9]\d{0,18}:(\d+))?$/
+    /^agent:(?:main|admin|exec|admin_safe):telegram:direct:([1-9]\d{0,18})(?::thread:[1-9]\d{0,18}:(\d+))?$/
   );
   if (!m) return null;
   return {
@@ -54,7 +54,7 @@ export function resolveAgentForOwner(owner, openclawConfig) {
 }
 
 export function mintProjectSessionKey(agentId, owner, slug) {
-  if (!["main", "admin"].includes(agentId)) throw new Error("Invalid agentId");
+  if (!["main", "admin", "exec", "admin_safe"].includes(agentId)) throw new Error("Invalid agentId");
   if (!isValidOwner(owner)) throw new Error("Invalid owner");
   const clean =
     typeof slug === "string" && /^[a-z0-9-]{3,40}$/i.test(slug)

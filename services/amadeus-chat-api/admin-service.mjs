@@ -1,0 +1,536 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+import { isValidOwner } from "./user-scope.mjs";
+
+const DEFAULT_OPENCLAW_DIR =
+  process.env.OPENCLAW_STATE_DIR || "/home/nv1c56f5f39540/.openclaw";
+const AGENT_IDS = ["admin", "admin_safe", "exec", "main"];
+const EXEC_DENY_TOOLS = ["exec", "bash", "process"];
+
+function atomicWriteJson(filePath, data, mode = 0o600) {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", { mode });
+  fs.renameSync(tmp, filePath);
+}
+
+export function isAdminOwner(owner, openclawConfig) {
+  if (!isValidOwner(owner)) return false;
+  const bindings = Array.isArray(openclawConfig?.bindings) ? openclawConfig.bindings : [];
+  for (const b of bindings) {
+    if (
+      b?.match?.channel === "telegram" &&
+      b?.match?.peer?.kind === "direct" &&
+      String(b?.match?.peer?.id) === String(owner) &&
+      (b.agentId === "admin" || b.agentId === "admin_safe")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function getOwnerRights(owner, openclawConfig) {
+  const bindings = Array.isArray(openclawConfig?.bindings) ? openclawConfig.bindings : [];
+  let agentId = "main";
+  let comment = "";
+  for (const b of bindings) {
+    if (
+      b?.match?.channel === "telegram" &&
+      b?.match?.peer?.kind === "direct" &&
+      String(b?.match?.peer?.id) === String(owner) &&
+      typeof b.agentId === "string"
+    ) {
+      agentId = b.agentId;
+      comment = typeof b.comment === "string" ? b.comment : "";
+      break;
+    }
+  }
+  return {
+    agentId,
+    admin: agentId === "admin" || agentId === "admin_safe",
+    exec: agentId === "admin" || agentId === "exec",
+    comment,
+  };
+}
+
+function targetAgentForRights(admin, exec) {
+  if (admin && exec) return "admin";
+  if (admin && !exec) return "admin_safe";
+  if (!admin && exec) return "exec";
+  return "main";
+}
+
+function extractOwnerFromSessionKey(sk) {
+  if (typeof sk !== "string") return null;
+  const m = sk.match(/^agent:(?:main|admin|exec|admin_safe):(?:telegram|amadeus):direct:([1-9]\d{0,18})(?::|$)/);
+  return m ? m[1] : null;
+}
+
+/**
+ * Scan OpenClaw per-agent SQLite databases to compute per-user usage metrics
+ * (sessions count, messages count, input/output/total tokens, lastActiveAt, top sessions).
+ */
+export function collectUserUsageStats(openclawDir = DEFAULT_OPENCLAW_DIR) {
+  /** @type {Map<string, { sessionsCount: number, messagesCount: number, inputTokens: number, outputTokens: number, totalTokens: number, lastActiveAt: number, sessions: Array<object> }>} */
+  const statsByOwner = new Map();
+
+  const getBucket = (owner) => {
+    let b = statsByOwner.get(owner);
+    if (!b) {
+      b = {
+        sessionsCount: 0,
+        messagesCount: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        lastActiveAt: 0,
+        sessions: [],
+      };
+      statsByOwner.set(owner, b);
+    }
+    return b;
+  };
+
+  for (const ag of AGENT_IDS) {
+    const dbPath = path.join(openclawDir, "agents", ag, "agent", "openclaw-agent.sqlite");
+    if (!fs.existsSync(dbPath)) continue;
+    let db;
+    try {
+      db = new DatabaseSync(dbPath, { open: true, readOnly: true });
+      const rows = db
+        .prepare("SELECT session_key, current_session_id, updated_at, label, display_name, entry_json FROM session_nodes")
+        .all();
+
+      const msgCountStmt = db.prepare(
+        "SELECT COUNT(*) AS cnt FROM transcript_events WHERE session_id = ? AND event_json LIKE '%\"type\":\"message\"%'"
+      );
+
+      for (const row of rows) {
+        const owner = extractOwnerFromSessionKey(row.session_key);
+        if (!owner) continue;
+        const b = getBucket(owner);
+        let ej = {};
+        try {
+          ej = row.entry_json ? JSON.parse(row.entry_json) : {};
+        } catch {}
+
+        const upd = Math.max(
+          Number(row.updated_at || 0),
+          Number(ej.lastActivityAt || 0),
+          Number(ej.lastInteractionAt || 0),
+          Number(ej.updatedAt || 0)
+        );
+        const inp = Number(ej.inputTokens || 0);
+        const out = Number(ej.outputTokens || 0);
+        const tot = Math.max(Number(ej.totalTokens || 0), inp + out);
+
+        let msgs = 0;
+        if (row.current_session_id) {
+          try {
+            const c = msgCountStmt.get(row.current_session_id);
+            msgs = Number(c?.cnt || 0);
+          } catch {}
+        }
+
+        b.sessionsCount += 1;
+        b.messagesCount += msgs;
+        b.inputTokens += inp;
+        b.outputTokens += out;
+        b.totalTokens += tot;
+        if (upd > b.lastActiveAt) b.lastActiveAt = upd;
+        b.sessions.push({
+          key: row.session_key,
+          agentId: ag,
+          title: row.label || row.display_name || ej?.activitySummary?.text || row.session_key.split(":").slice(-1)[0],
+          updatedAt: upd,
+          totalTokens: tot,
+          messagesCount: msgs,
+        });
+      }
+    } catch {
+      // Ignore locked or uninitialized agent DBs gracefully
+    } finally {
+      try {
+        db?.close();
+      } catch {}
+    }
+  }
+
+  for (const b of statsByOwner.values()) {
+    b.sessions.sort((a, c) => (c.updatedAt || 0) - (a.updatedAt || 0));
+    b.sessions = b.sessions.slice(0, 20);
+  }
+  return statsByOwner;
+}
+
+/** Resolve @username -> Telegram numeric ID from OpenClaw's telegram message cache */
+export function lookupTelegramIdByUsername(openclawDir, rawHandle) {
+  const clean = String(rawHandle || "").trim().replace(/^@+/, "").toLowerCase();
+  if (!clean) return null;
+  const sqlitePath = path.join(openclawDir, "state", "openclaw.sqlite");
+  if (!fs.existsSync(sqlitePath)) return null;
+  let db;
+  try {
+    db = new DatabaseSync(sqlitePath, { open: true, readOnly: true });
+    const rows = db
+      .prepare(
+        `SELECT value_json FROM plugin_state_entries
+         WHERE plugin_id = 'telegram'
+           AND namespace = 'telegram.message-cache'
+           AND lower(value_json) LIKE ?
+         ORDER BY created_at DESC LIMIT 20`
+      )
+      .all(`%"username":"${clean}"%`);
+    for (const r of rows) {
+      try {
+        const parsed = JSON.parse(r.value_json);
+        const msg = parsed?.sourceMessage || parsed;
+        for (const actor of [msg?.from, msg?.chat]) {
+          if (actor && String(actor.username || "").toLowerCase() === clean && isValidOwner(String(actor.id))) {
+            return String(actor.id);
+          }
+        }
+      } catch {}
+    }
+  } catch {
+  } finally {
+    try {
+      db?.close();
+    } catch {}
+  }
+  return null;
+}
+
+export function createAdminService({
+  openclawConfig,
+  openclawConfigPath = null,
+  openclawDir = DEFAULT_OPENCLAW_DIR,
+  allowedUsersOutPath = null,
+  metaPath = null,
+  resolveUsername = async (id) => id,
+  gateway = null,
+}) {
+  const loginChallenges = new Map(); // owner -> { codeHash, expiresAt, attempts }
+
+  function loadMeta() {
+    if (!metaPath || !fs.existsSync(metaPath)) return {};
+    try {
+      return JSON.parse(fs.readFileSync(metaPath, "utf8")) || {};
+    } catch {
+      return {};
+    }
+  }
+
+  function saveMeta(meta) {
+    if (!metaPath) return;
+    atomicWriteJson(metaPath, meta, 0o600);
+  }
+
+  function getAllowList() {
+    const ch = openclawConfig?.channels?.telegram;
+    const raw = Array.isArray(ch?.allowFrom)
+      ? ch.allowFrom
+      : Array.isArray(ch?.accounts?.default?.allowFrom)
+        ? ch.accounts.default.allowFrom
+        : [];
+    return [...new Set(raw.map((x) => String(x)).filter(isValidOwner))];
+  }
+
+  function ensureAgentEntries() {
+    if (!openclawConfig.agents) openclawConfig.agents = {};
+    if (!openclawConfig.agents.entries) openclawConfig.agents.entries = {};
+    const entries = openclawConfig.agents.entries;
+    const baseModel = openclawConfig?.agents?.defaults?.model?.primary || "openai/gpt-6.2-astra";
+    const baseWs = openclawConfig?.agents?.defaults?.workspace || path.join(openclawDir, "workspace");
+    const adminWs = entries.admin?.workspace || path.join(openclawDir, "workspace-admin");
+
+    if (!entries.main) {
+      entries.main = { name: "Users", workspace: baseWs, model: baseModel, thinkingDefault: "medium" };
+    }
+    entries.main.tools = { ...(entries.main.tools || {}), deny: [...EXEC_DENY_TOOLS] };
+
+    if (!entries.exec) {
+      entries.exec = {
+        name: "Users (Server Exec)",
+        workspace: baseWs,
+        model: baseModel,
+        thinkingDefault: "medium",
+      };
+    }
+
+    if (!entries.admin) {
+      entries.admin = { name: "Admin", workspace: adminWs, model: baseModel, thinkingDefault: "medium" };
+    }
+
+    if (!entries.admin_safe) {
+      entries.admin_safe = {
+        name: "Admin (No Server Exec)",
+        workspace: adminWs,
+        model: baseModel,
+        thinkingDefault: "medium",
+        tools: { deny: [...EXEC_DENY_TOOLS] },
+      };
+    } else {
+      entries.admin_safe.tools = { ...(entries.admin_safe.tools || {}), deny: [...EXEC_DENY_TOOLS] };
+    }
+  }
+
+  function persistConfigAndAllowlist() {
+    const allow = getAllowList();
+    if (openclawConfigPath) {
+      atomicWriteJson(openclawConfigPath, openclawConfig, 0o600);
+    }
+    if (allowedUsersOutPath) {
+      atomicWriteJson(allowedUsersOutPath, { updatedAt: Date.now(), users: allow }, 0o644);
+    }
+    // Ask OpenClaw gateway to hot-reload config if supported
+    gateway?.request?.("config.reload", {})?.catch?.(() => {});
+  }
+
+  function setBindingForUser(owner, { admin, exec, comment }) {
+    ensureAgentEntries();
+    if (!Array.isArray(openclawConfig.bindings)) openclawConfig.bindings = [];
+    const targetAgent = targetAgentForRights(Boolean(admin), Boolean(exec));
+    // Remove any existing direct Telegram binding for this owner
+    const others = openclawConfig.bindings.filter(
+      (b) =>
+        !(
+          b?.match?.channel === "telegram" &&
+          b?.match?.peer?.kind === "direct" &&
+          String(b?.match?.peer?.id) === String(owner)
+        )
+    );
+    if (targetAgent !== "main") {
+      // Insert before the catch-all default telegram binding
+      const catchAllIdx = others.findIndex(
+        (b) => b?.match?.channel === "telegram" && !b?.match?.peer
+      );
+      const rule = {
+        type: "route",
+        agentId: targetAgent,
+        comment: comment || `${admin ? "Admin" : "Exec"}: ${owner}`,
+        match: {
+          channel: "telegram",
+          accountId: "default",
+          peer: { kind: "direct", id: String(owner) },
+        },
+      };
+      if (catchAllIdx >= 0) {
+        others.splice(catchAllIdx, 0, rule);
+      } else {
+        others.push(rule);
+      }
+    }
+    openclawConfig.bindings = others;
+  }
+
+  function setAllowList(ids) {
+    const clean = [...new Set(ids.map((x) => String(x)).filter(isValidOwner))];
+    if (!openclawConfig.channels) openclawConfig.channels = {};
+    if (!openclawConfig.channels.telegram) openclawConfig.channels.telegram = {};
+    openclawConfig.channels.telegram.allowFrom = clean;
+    if (Array.isArray(openclawConfig.channels.telegram?.accounts?.default?.allowFrom)) {
+      openclawConfig.channels.telegram.accounts.default.allowFrom = clean;
+    }
+  }
+
+  async function listUsers() {
+    const allow = getAllowList();
+    const meta = loadMeta();
+    const usageMap = collectUserUsageStats(openclawDir);
+    const allIds = new Set([...allow, ...usageMap.keys()]);
+
+    const users = [];
+    for (const id of allIds) {
+      const allowed = allow.includes(id);
+      const rights = getOwnerRights(id, openclawConfig);
+      const usage = usageMap.get(id) || {
+        sessionsCount: 0,
+        messagesCount: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        lastActiveAt: 0,
+        sessions: [],
+      };
+      let username = meta[id]?.username || "";
+      if (!username) {
+        try {
+          const resolved = await resolveUsername(id);
+          if (resolved && resolved !== id) username = resolved;
+        } catch {}
+      }
+      users.push({
+        id,
+        username: username || "",
+        note: meta[id]?.note || rights.comment || "",
+        allowed,
+        admin: rights.admin,
+        exec: rights.exec,
+        agentId: rights.agentId,
+        usage,
+      });
+    }
+
+    users.sort(
+      (a, b) =>
+        Number(b.allowed) - Number(a.allowed) ||
+        Number(b.admin) - Number(a.admin) ||
+        Number(b.exec) - Number(a.exec) ||
+        (b.usage.lastActiveAt || 0) - (a.usage.lastActiveAt || 0)
+    );
+
+    const summary = {
+      totalAllowed: users.filter((u) => u.allowed).length,
+      totalAdmins: users.filter((u) => u.allowed && u.admin).length,
+      totalExec: users.filter((u) => u.allowed && u.exec).length,
+      totalTokens: users.reduce((s, u) => s + (u.usage.totalTokens || 0), 0),
+      totalMessages: users.reduce((s, u) => s + (u.usage.messagesCount || 0), 0),
+      totalSessions: users.reduce((s, u) => s + (u.usage.sessionsCount || 0), 0),
+    };
+    return { users, summary };
+  }
+
+  async function addOrUpdateUser(actorOwner, payload) {
+    let id = String(payload?.id || "").trim();
+    const rawUsername = String(payload?.username || "").trim();
+    if (!isValidOwner(id) && (id.startsWith("@") || rawUsername)) {
+      const handle = id.startsWith("@") ? id : rawUsername;
+      const found = lookupTelegramIdByUsername(openclawDir, handle);
+      if (found) id = found;
+    }
+    if (!isValidOwner(id)) {
+      throw Object.assign(
+        new Error("Укажи числовой Telegram ID (или @username пользователя, уже писавшего боту)"),
+        { status: 400 }
+      );
+    }
+
+    const allow = getAllowList();
+    const curRights = getOwnerRights(id, openclawConfig);
+    const nextAdmin = payload?.admin !== undefined ? Boolean(payload.admin) : curRights.admin;
+    const nextExec = payload?.exec !== undefined ? Boolean(payload.exec) : curRights.exec;
+    const nextAllowed = payload?.allowed !== undefined ? Boolean(payload.allowed) : true;
+
+    // Prevent removing admin rights from the last admin (or self-lockout)
+    if (String(actorOwner) === id && (!nextAdmin || !nextAllowed)) {
+      throw Object.assign(new Error("Нельзя снять права администратора с самого себя"), { status: 400 });
+    }
+    if (curRights.admin && (!nextAdmin || !nextAllowed)) {
+      const otherAdmins = allow.filter((u) => u !== id && isAdminOwner(u, openclawConfig));
+      if (!otherAdmins.length) {
+        throw Object.assign(new Error("В системе должен оставаться хотя бы один администратор"), { status: 400 });
+      }
+    }
+
+    const nextAllow = nextAllowed ? [...allow, id] : allow.filter((u) => u !== id);
+    setAllowList(nextAllow);
+
+    const meta = loadMeta();
+    const note = typeof payload?.note === "string" ? payload.note.trim().slice(0, 80) : meta[id]?.note || "";
+    const username = rawUsername
+      ? "@" + rawUsername.replace(/^@+/, "")
+      : meta[id]?.username || "";
+    meta[id] = { ...(meta[id] || {}), note, ...(username ? { username } : {}), updatedAt: Date.now() };
+    saveMeta(meta);
+
+    if (nextAllowed) {
+      setBindingForUser(id, {
+        admin: nextAdmin,
+        exec: nextExec,
+        comment: note || username || `${nextAdmin ? "Admin" : "Exec"}: ${id}`,
+      });
+    } else {
+      setBindingForUser(id, { admin: false, exec: false });
+    }
+
+    persistConfigAndAllowlist();
+    return listUsers();
+  }
+
+  async function removeUser(actorOwner, rawId) {
+    const id = String(rawId || "").trim();
+    if (!isValidOwner(id)) {
+      throw Object.assign(new Error("Некорректный Telegram ID"), { status: 400 });
+    }
+    if (String(actorOwner) === id) {
+      throw Object.assign(new Error("Нельзя удалить самого себя"), { status: 400 });
+    }
+    const allow = getAllowList();
+    if (isAdminOwner(id, openclawConfig)) {
+      const otherAdmins = allow.filter((u) => u !== id && isAdminOwner(u, openclawConfig));
+      if (!otherAdmins.length) {
+        throw Object.assign(new Error("Нельзя удалить последнего администратора"), { status: 400 });
+      }
+    }
+    setAllowList(allow.filter((u) => u !== id));
+    setBindingForUser(id, { admin: false, exec: false });
+    persistConfigAndAllowlist();
+    return listUsers();
+  }
+
+  function createLoginChallenge(rawTarget) {
+    let id = String(rawTarget || "").trim();
+    if (!isValidOwner(id)) {
+      const found = lookupTelegramIdByUsername(openclawDir, id);
+      if (found) id = found;
+    }
+    if (!isValidOwner(id) || !isAdminOwner(id, openclawConfig)) {
+      throw Object.assign(new Error("Доступ только для администраторов Kurisu"), { status: 403 });
+    }
+    const code = String(crypto.randomInt(100000, 1000000));
+    const codeHash = crypto.createHash("sha256").update(`${id}:${code}`).digest("hex");
+    loginChallenges.set(id, { codeHash, expiresAt: Date.now() + 5 * 60 * 1000, attempts: 0 });
+    return { owner: id, code };
+  }
+
+  function verifyLoginChallenge(rawTarget, rawCode) {
+    let id = String(rawTarget || "").trim();
+    if (!isValidOwner(id)) {
+      const found = lookupTelegramIdByUsername(openclawDir, id);
+      if (found) id = found;
+    }
+    const entry = loginChallenges.get(id);
+    if (!entry || Date.now() > entry.expiresAt) {
+      loginChallenges.delete(id);
+      throw Object.assign(new Error("Код истёк — запроси новый"), { status: 401 });
+    }
+    entry.attempts += 1;
+    if (entry.attempts > 5) {
+      loginChallenges.delete(id);
+      throw Object.assign(new Error("Слишком много попыток — запроси новый код"), { status: 429 });
+    }
+    const cleanCode = String(rawCode || "").replace(/\s+/g, "");
+    const gotHash = crypto.createHash("sha256").update(`${id}:${cleanCode}`).digest("hex");
+    if (!crypto.timingSafeEqual(Buffer.from(gotHash), Buffer.from(entry.codeHash))) {
+      throw Object.assign(new Error("Неверный код"), { status: 401 });
+    }
+    loginChallenges.delete(id);
+    if (!isAdminOwner(id, openclawConfig)) {
+      throw Object.assign(new Error("Права администратора отозваны"), { status: 403 });
+    }
+    return id;
+  }
+
+  // Sync initial allowlist file on startup if path configured
+  if (allowedUsersOutPath) {
+    try {
+      atomicWriteJson(allowedUsersOutPath, { updatedAt: Date.now(), users: getAllowList() }, 0o644);
+    } catch {}
+  }
+
+  return {
+    isAdmin: (owner) => isAdminOwner(owner, openclawConfig),
+    getRights: (owner) => getOwnerRights(owner, openclawConfig),
+    listUsers,
+    addOrUpdateUser,
+    removeUser,
+    createLoginChallenge,
+    verifyLoginChallenge,
+  };
+}

@@ -200,13 +200,14 @@ export class FrameMono {
     if (held && item.heldText !== undefined) return item.heldText;
     if (item.type === 'menu') {
       const label = buttonText(item.text ?? '', false, true).slice(1, -1);
-      return item.id === this.menuId ? '╭ ' + label + '  ' : ' (' + label + ') ';
+      if (item.id === this.menuId) return '╭ ' + label + '  ';
+      return item.compact ? '(' + label + ')' : ' (' + label + ') ';
     }
     return buttonText(item.text ?? '', held);
   }
 
   actionOffset(item) {
-    return item.type === 'menu' && item.id !== this.menuId ? 1 : 0;
+    return item.type === 'menu' && !item.compact && item.id !== this.menuId ? 1 : 0;
   }
 
   actionWidth(item) {

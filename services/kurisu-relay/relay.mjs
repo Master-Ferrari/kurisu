@@ -76,8 +76,13 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     return `amadeus_app=${owner}.${expSec}.${sig}; Path=/app; HttpOnly; Secure; SameSite=Strict; Max-Age=${30 * 24 * 3600}`;
   }
 
-  function verifyAppCookie(req) {
-    const raw = parseCookies(req.headers.cookie).amadeus_app;
+  function makeAdminCookieHeader(owner) {
+    const expSec = Math.floor(clock() / 1000) + 7 * 24 * 3600;
+    const sig = signAppCookie(owner, expSec);
+    return `amadeus_admin=${owner}.${expSec}.${sig}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${7 * 24 * 3600}`;
+  }
+
+  function verifySignedCookieValue(raw) {
     if (typeof raw !== 'string') return null;
     const m = raw.match(/^([1-9][0-9]{0,18})\.(\d{9,15})\.([A-Za-z0-9_-]{43})$/);
     if (!m) return null;
@@ -87,6 +92,58 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     const expected = signAppCookie(owner, expStr);
     if (!timingSafeEqual(digest(sig), digest(expected))) return null;
     return owner;
+  }
+
+  function verifyAppCookie(req) {
+    const cookies = parseCookies(req.headers.cookie);
+    return verifySignedCookieValue(cookies.amadeus_app) || verifySignedCookieValue(cookies.amadeus_admin);
+  }
+
+  function verifyAdminCookie(req) {
+    const cookies = parseCookies(req.headers.cookie);
+    return verifySignedCookieValue(cookies.amadeus_admin) || verifySignedCookieValue(cookies.amadeus_app);
+  }
+
+  async function callChatApiJson(method, apiPath, payload = null, owner = null) {
+    if (!chatApiKey) fail(503, 'Chat API not configured');
+    const bodyStr = payload !== null ? JSON.stringify(payload) : '';
+    return new Promise((resolve, reject) => {
+      const headers = { 'x-amadeus-internal-key': chatApiKey };
+      if (owner) headers['x-amadeus-owner'] = owner;
+      if (payload !== null) {
+        headers['content-type'] = 'application/json';
+        headers['content-length'] = Buffer.byteLength(bodyStr);
+      }
+      const reqUp = http.request(
+        { hostname: '127.0.0.1', port: chatApiPort, path: apiPath, method, headers, timeout: 15000 },
+        (upRes) => {
+          const chunks = [];
+          upRes.on('data', (c) => chunks.push(c));
+          upRes.on('end', () => {
+            let parsed = {};
+            try { parsed = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch {}
+            resolve({ status: upRes.statusCode || 502, data: parsed });
+          });
+        }
+      );
+      reqUp.on('error', () => reject(Object.assign(new Error('Chat API unavailable'), { status: 502 })));
+      reqUp.on('timeout', () => { reqUp.destroy(); reject(Object.assign(new Error('Chat API timeout'), { status: 504 })); });
+      if (payload !== null) reqUp.write(bodyStr);
+      reqUp.end();
+    });
+  }
+
+  async function syncAllowedUsersFromChatApi() {
+    if (!chatApiKey || !allowedUsers) return;
+    try {
+      const r = await callChatApiJson('GET', '/internal/allowed-users');
+      if (r.status === 200 && Array.isArray(r.data?.users) && r.data.users.length > 0) {
+        allowedUsers.clear();
+        for (const u of r.data.users) {
+          if (typeof u === 'string' && /^[1-9][0-9]{0,18}$/.test(u)) allowedUsers.add(u);
+        }
+      }
+    } catch {}
   }
 
   function resolveAppOwner(req) {
@@ -103,7 +160,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     return null;
   }
 
-  function proxyToChatApi(req, res, owner) {
+  function proxyToChatApi(req, res, owner, overridePath = null) {
     if (!chatApiKey) {
       res.writeHead(503, {'Content-Type':'application/json'}).end(JSON.stringify({error:'Chat API not configured'}));
       return;
@@ -117,14 +174,15 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     headers['x-amadeus-internal-key'] = chatApiKey;
     if (owner) headers['x-amadeus-owner'] = owner;
 
-    const isSse = req.url?.startsWith('/app/api/events');
+    const targetPath = overridePath || req.url;
+    const isSse = targetPath?.startsWith('/app/api/events');
     if (isSse) {
       req.setTimeout(0);
       res.setTimeout(0);
     }
 
     const upstream = http.request(
-      { hostname: '127.0.0.1', port: chatApiPort, path: req.url, method: req.method, headers },
+      { hostname: '127.0.0.1', port: chatApiPort, path: targetPath, method: req.method, headers },
       (upRes) => {
         res.writeHead(upRes.statusCode || 502, upRes.headers);
         upRes.pipe(res);
@@ -174,7 +232,102 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
   });
 
   const publicApi = http.createServer({requestTimeout: 0, headersTimeout: 10000}, async (req, res) => {
-    const urlPath = (req.url || '/').split('?')[0];
+    const rawUrl = req.url || '/';
+    const urlPath = rawUrl.split('?')[0];
+    const queryStr = rawUrl.includes('?') ? rawUrl.slice(rawUrl.indexOf('?')) : '';
+    const host = String(req.headers.host || '').toLowerCase().split(':')[0];
+    const isAdminHost = host === 'kurisu-admin.master-ferrari.com' || host.startsWith('kurisu-admin.');
+
+    // Kurisu Admin Panel (kurisu-admin.master-ferrari.com OR /admin/* on amadeus.master-ferrari.com)
+    if (isAdminHost || urlPath === '/admin' || urlPath.startsWith('/admin/')) {
+      try {
+        expire();
+        // Normalize virtual-host root paths to /admin/*
+        let mappedPath = urlPath;
+        if (isAdminHost && !urlPath.startsWith('/admin') && !urlPath.startsWith('/app/')) {
+          if (urlPath === '/' || urlPath === '') mappedPath = '/admin/';
+          else if (urlPath.startsWith('/framemono/')) mappedPath = '/app' + urlPath;
+          else if (urlPath === '/admin.js' || urlPath === '/styles.css') mappedPath = '/admin' + urlPath;
+          else if (urlPath.startsWith('/api/') || urlPath.startsWith('/auth/')) mappedPath = '/admin' + urlPath;
+        }
+
+        if (mappedPath === '/admin/auth/request-code' && req.method === 'POST') {
+          const data = await body(req);
+          const r = await callChatApiJson('POST', '/admin/auth/request-code', data);
+          res.writeHead(r.status, {'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(r.data));
+          return;
+        }
+        if (mappedPath === '/admin/auth/verify-code' && req.method === 'POST') {
+          const data = await body(req);
+          const r = await callChatApiJson('POST', '/admin/auth/verify-code', data);
+          const headers = {'Content-Type':'application/json','Cache-Control':'no-store'};
+          if (r.status === 200 && r.data?.ok && r.data?.owner) {
+            headers['Set-Cookie'] = makeAdminCookieHeader(r.data.owner);
+          }
+          res.writeHead(r.status, headers).end(JSON.stringify(r.data));
+          return;
+        }
+        if (mappedPath === '/admin/auth/login-invite' && req.method === 'POST') {
+          const data = await body(req);
+          const owner = verifyInviteOwner(data.invite);
+          if (!owner) fail(403, 'Неверный инвайт');
+          const chk = await callChatApiJson('GET', '/admin/api/check', null, owner);
+          if (chk.status !== 200 || !chk.data?.admin) fail(403, 'Доступ только для администраторов');
+          res.writeHead(200, {
+            'Content-Type': 'application/json',
+            'Cache-Control': 'no-store',
+            'Set-Cookie': makeAdminCookieHeader(owner),
+          }).end(JSON.stringify({ ok: true, owner }));
+          return;
+        }
+        if (mappedPath === '/admin/auth/logout' && req.method === 'POST') {
+          res.writeHead(200, {
+            'Content-Type': 'application/json',
+            'Cache-Control': 'no-store',
+            'Set-Cookie': 'amadeus_admin=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0',
+          }).end(JSON.stringify({ ok: true }));
+          return;
+        }
+        if (mappedPath.startsWith('/admin/api/')) {
+          const owner = verifyAdminCookie(req);
+          if (!owner) fail(401, 'Требуется вход администратора');
+          const isMutation = req.method === 'POST' && mappedPath.startsWith('/admin/api/users/');
+          if (isMutation) {
+            const data = await body(req);
+            const r = await callChatApiJson('POST', mappedPath, data, owner);
+            if (r.status === 200) await syncAllowedUsersFromChatApi();
+            res.writeHead(r.status, {'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(r.data));
+            return;
+          }
+          proxyToChatApi(req, res, owner, mappedPath + queryStr);
+          return;
+        }
+        if (
+          req.method === 'GET' &&
+          [
+            '/admin',
+            '/admin/',
+            '/admin/admin.js',
+            '/admin/styles.css',
+            '/app/framemono/index.js',
+            '/app/framemono/grid.js',
+            '/app/framemono/font-coverage.js',
+            '/app/framemono/style.css',
+            '/app/framemono/fonts/PTMono-Regular.ttf',
+          ].includes(mappedPath)
+        ) {
+          proxyToChatApi(req, res, null, mappedPath + queryStr);
+          return;
+        }
+        fail(404, 'Unknown admin route');
+      } catch (error) {
+        if (!res.headersSent) {
+          res.writeHead(error.status || 500, {'Content-Type':'application/json','Cache-Control':'no-store'})
+            .end(JSON.stringify({error: error.status ? error.message : 'Admin relay error'}));
+        }
+      }
+      return;
+    }
 
     // Amadeus v2 App routes (/app, /app/*)
     if (urlPath === '/app' || urlPath.startsWith('/app/')) {
@@ -312,7 +465,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     });
     proxy.end();
   });
-  return {control,publicApi};
+  return {control,publicApi,syncAllowedUsersFromChatApi};
 }
 if(process.argv[1] && import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href){
   const dataDir=path.resolve(process.env.KURISU_DATA || 'relay-data');
@@ -328,8 +481,12 @@ if(process.argv[1] && import.meta.url===pathToFileURL(path.resolve(process.argv[
     if(!resp.ok||!(await resp.json()).ok)throw Error('Delivery failed');
   }}):undefined;
   if(!allowed.size)throw new Error('KURISU_TELEGRAM_USERS must list at least one authorized Telegram ID');
-  const {control,publicApi}=createRelay({adminKey:process.env.KURISU_CONTROL_KEY,dataDir,rules,allowedUsers:allowed,chatApiKey});
+  const {control,publicApi,syncAllowedUsersFromChatApi}=createRelay({adminKey:process.env.KURISU_CONTROL_KEY,dataDir,rules,allowedUsers:allowed,chatApiKey});
   publicApi.listen(24781,'127.0.0.1'); control.listen(24782,'127.0.0.1');
+  if (chatApiKey) {
+    setTimeout(() => syncAllowedUsersFromChatApi(), 1500).unref();
+    setInterval(() => syncAllowedUsersFromChatApi(), 10000).unref();
+  }
   if(rules){
     let busy=false;
     setInterval(async()=>{if(busy)return;busy=true;try{await rules.tick();}finally{busy=false;}},10000).unref();

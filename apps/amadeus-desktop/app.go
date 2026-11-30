@@ -11,6 +11,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/cookiejar"
+	"net/url"
+	"path/filepath"
 	goruntime "runtime"
 	"strings"
 	"sync"
@@ -295,6 +297,67 @@ func (a *App) IsWindowFocused() bool {
 
 func (a *App) NotifyIfInactive(title, body string, force bool) bool {
 	return a.winCtrl.showNotification(title, body, force)
+}
+
+// OpenInExplorer reveals a folder or file inside the currently mounted PC workspace
+// using Windows Explorer or macOS Finder (strictly confined inside the bound root folder).
+func (a *App) OpenInExplorer(rawTarget string) error {
+	target := strings.TrimSpace(rawTarget)
+	if target == "" {
+		return errors.New("пустой путь")
+	}
+	if strings.HasPrefix(strings.ToLower(target), "explorer://") {
+		target = target[len("explorer://"):]
+		if dec, err := url.PathUnescape(target); err == nil {
+			target = dec
+		}
+	}
+	target = strings.Trim(target, "\"'` ")
+	if target == "" {
+		return errors.New("пустой путь")
+	}
+
+	root := strings.TrimSpace(a.ws.Status().LocalPath)
+	if root == "" {
+		root = strings.TrimSpace(a.cfg.LastFolder)
+	}
+	if root == "" {
+		return errors.New("папка на ПК не подключена")
+	}
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return err
+	}
+	absRoot = filepath.Clean(absRoot)
+
+	var candidate string
+	if filepath.IsAbs(target) {
+		candidate = filepath.Clean(target)
+	} else {
+		// Strip leading root folder name if Kurisu wrote "vibe_trash\Minuit Chrome"
+		rootBase := filepath.Base(absRoot)
+		normRel := strings.ReplaceAll(target, "/", string(filepath.Separator))
+		normRel = strings.ReplaceAll(normRel, "\\", string(filepath.Separator))
+		normRel = strings.TrimLeft(normRel, string(filepath.Separator))
+		if strings.EqualFold(normRel, rootBase) {
+			normRel = ""
+		} else if len(normRel) > len(rootBase)+1 &&
+			strings.EqualFold(normRel[:len(rootBase)], rootBase) &&
+			normRel[len(rootBase)] == filepath.Separator {
+			normRel = normRel[len(rootBase)+1:]
+		}
+		candidate = filepath.Clean(filepath.Join(absRoot, normRel))
+	}
+
+	// Strictly enforce confinement inside absRoot (case-insensitive on Windows/macOS)
+	rel, err := filepath.Rel(absRoot, candidate)
+	if err != nil {
+		return errors.New("путь вне подключённой папки")
+	}
+	if rel != "." && (strings.HasPrefix(rel, ".."+string(filepath.Separator)) || rel == "..") {
+		return errors.New("путь выходит за пределы подключённой папки ПК")
+	}
+	return openPathInFileManager(candidate)
 }
 
 func (a *App) requestUserApproval(root, command string) string {

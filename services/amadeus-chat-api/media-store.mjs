@@ -133,6 +133,13 @@ function extractPathsFromUnknown(val, out) {
 export function extractRawMediaRefsFromMessage(m) {
   const refs = [];
   if (!m || typeof m !== "object") return refs;
+  if (Array.isArray(m.openclawDelivery?.mediaUrls)) {
+    for (const u of m.openclawDelivery.mediaUrls) {
+      if (typeof u === "string" && (u.startsWith("/") || u.startsWith("~"))) {
+        refs.push({ path: u });
+      }
+    }
+  }
   if (typeof m.content === "string") {
     extractPathsFromUnknown(m.content, refs);
   } else if (Array.isArray(m.content)) {

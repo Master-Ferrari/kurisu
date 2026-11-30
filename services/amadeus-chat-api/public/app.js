@@ -97,6 +97,7 @@ const state = {
   sessions: [],
   activeKey: null,
   messages: [],
+  loadingHistory: false,
   composerText: '',
   composerClearFlag: false,
   thinking: 'medium',
@@ -106,6 +107,7 @@ const state = {
   lastStreamEventAt: 0,
   streamWatchdog: null,
   blinkOn: true,
+  animFrame: 0,
   blinkTimer: null,
   activeTools: [],
   copiedCodeKey: null,
@@ -143,6 +145,7 @@ function getNative() {
     setMinWindowWidth: (w) => goApp.SetMinWindowWidth?.(w),
     isWindowFocused: () => (goApp.IsWindowFocused ? goApp.IsWindowFocused() : Promise.resolve(true)),
     notifyIfInactive: (title, body, force = false) => goApp.NotifyIfInactive?.(title, body, Boolean(force)),
+    openInExplorer: (target) => goApp.OpenInExplorer?.(target),
   };
 }
 
@@ -563,9 +566,119 @@ function buildSessionItems(innerW) {
   return { items, contentRows: Math.max(1, y) };
 }
 
+const BRAILLE_SPINNER = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+const TYPING_DOTS = ['', '.', '..', '...'];
+
+function extractExplorerLinks(rawText, ws) {
+  if (!rawText || typeof rawText !== 'string') return [];
+  const links = [];
+  const seen = new Set();
+  const add = (label, rawPath) => {
+    const clean = String(rawPath || '').trim().replace(/[.,;:!?)'"`]+$/, '');
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    links.push({ label: label || clean, path: clean });
+  };
+
+  // 1. Explicit markdown explorer links: [label](explorer://path)
+  const mdRe = /\[([^\]]+)\]\(explorer:\/\/([^)\s]+(?:\s+[^)\s]+)*)\)/gi;
+  let m;
+  while ((m = mdRe.exec(rawText)) !== null) {
+    let target = m[2];
+    try { target = decodeURIComponent(target); } catch {}
+    add(m[1].trim(), target);
+  }
+
+  // 2. Bare explorer:// links
+  const bareRe = /\bexplorer:\/\/([^\s`"'<>)\]]+)/gi;
+  while ((m = bareRe.exec(rawText)) !== null) {
+    let target = m[1];
+    try { target = decodeURIComponent(target); } catch {}
+    add(target, target);
+  }
+
+  // 3. When PC workspace is bound (or mounted), auto-detect matching Windows/local paths in Kurisu's reply
+  const pcRoot = (ws?.mode === 'pc' ? ws.localPath : '') || state.pcMount?.localPath || '';
+  const pcName = (ws?.mode === 'pc' ? ws.name : '') || state.pcMount?.name || '';
+  if (pcRoot || pcName) {
+    const rootLower = pcRoot.replace(/\//g, '\\').toLowerCase().replace(/\\+$/, '');
+    const winRe = /([A-Za-z]:\\[^\n\r`"'<>|?*]+)/g;
+    while ((m = winRe.exec(rawText)) !== null) {
+      const candidate = m[1].trim().replace(/[.,;:!?)'"`]+$/, '');
+      const candLower = candidate.replace(/\//g, '\\').toLowerCase();
+      if (!rootLower || candLower === rootLower || candLower.startsWith(rootLower + '\\')) {
+        const shortLbl = rootLower && candLower.startsWith(rootLower + '\\')
+          ? (pcName ? pcName + '\\' : '') + candidate.slice(rootLower.length + 1)
+          : candidate;
+        add(shortLbl, candidate);
+      }
+    }
+    if (pcName) {
+      const escapedName = pcName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const relRe = new RegExp('`(' + escapedName + '[\\\\/][^`\\n\\r]+)`', 'gi');
+      while ((m = relRe.exec(rawText)) !== null) {
+        add(m[1], m[1]);
+      }
+    }
+  }
+  return links.slice(0, 6);
+}
+
+async function openExplorerLink(link) {
+  const native = getNative();
+  if (native?.openInExplorer) {
+    try {
+      await native.openInExplorer(link.path);
+      showNotice(`Открыто в проводнике: ${link.label}`);
+    } catch (err) {
+      navigator.clipboard?.writeText(link.path).catch(() => {});
+      showNotice(`Не удалось открыть (${err.message || err}) — путь скопирован`);
+    }
+  } else {
+    navigator.clipboard?.writeText(link.path).catch(() => {});
+    showNotice(`Путь скопирован: ${link.path}`);
+  }
+}
+
 function buildMessageItems(innerW, viewH) {
   const items = [];
   let y = 0;
+
+  if (state.loadingHistory) {
+    const boxW = Math.max(26, Math.min(innerW - 4, 44));
+    const boxH = 5;
+    const boxX = Math.max(2, Math.floor((innerW - boxW) / 2));
+    const boxY = Math.max(1, Math.floor((viewH - boxH) / 2));
+    const spin = BRAILLE_SPINNER[state.animFrame % BRAILLE_SPINNER.length];
+    const dots = TYPING_DOTS[state.animFrame % TYPING_DOTS.length];
+    const msg = `${spin} Загрузка диалога${dots}`;
+    items.push(
+      {
+        id: 'loading-box',
+        type: 'box',
+        x: boxX,
+        y: boxY,
+        width: boxW,
+        height: boxH,
+        title: 'amadeus',
+        color: PALETTE.line,
+        titleColor: PALETTE.positive,
+        bg: '#171126',
+      },
+      {
+        id: 'loading-text',
+        type: 'text',
+        x: boxX + Math.max(2, Math.floor((boxW - textWidth(msg)) / 2)),
+        y: boxY + 2,
+        width: Math.max(10, boxW - 4),
+        text: msg,
+        color: PALETTE.positive,
+      }
+    );
+    return { items, contentRows: Math.max(viewH, boxY + boxH + 2) };
+  }
 
   if (!state.activeKey || (!state.messages.length && !state.streamingRunId)) {
     const s = activeSession();
@@ -623,21 +736,29 @@ function buildMessageItems(innerW, viewH) {
 
   const list = [...state.messages];
   if (state.streamingRunId) {
+    const spin = BRAILLE_SPINNER[state.animFrame % BRAILLE_SPINNER.length];
+    const dots = TYPING_DOTS[state.animFrame % TYPING_DOTS.length];
+    const cursor = state.blinkOn ? ' ▌' : '  ';
     list.push({
       role: 'assistant',
-      text: (state.streamingText || 'думает…') + ' ▌',
+      text: state.streamingText ? state.streamingText + cursor : `${spin} Пишет${dots}`,
       tools: [...state.activeTools],
       streaming: true,
     });
   }
 
+  const curWs = activeSession()?.workspace || { mode: 'none' };
   const contentW = Math.max(20, innerW - 3);
   const myNick = state.me?.username || 'вы';
   for (let idx = 0; idx < list.length; idx++) {
     const m = list[idx];
     const isUser = m.role === 'user';
     const railColor = isUser ? PALETTE.positive : PALETTE.botAccent;
-    const who = isUser ? myNick : 'курису';
+    const who = isUser
+      ? myNick
+      : m.streaming
+        ? `курису · пишет${TYPING_DOTS[state.animFrame % TYPING_DOTS.length]}`
+        : 'курису';
     const toolStr = !isUser && m.tools?.length ? ` [${m.tools.join(', ')}]` : '';
 
     // Actions dropdown (···) on BOTH user and Kurisu finished messages:
@@ -810,7 +931,31 @@ function buildMessageItems(innerW, viewH) {
       });
     }
 
-    // Bottom bubble line extended ~6 chars right with timestamp in left break + (···) menu right after it
+    // Render clickable PC Explorer / Finder links extracted from Kurisu's message
+    const explorerLinks = !isUser && !m.streaming ? extractExplorerLinks(m.text, curWs) : [];
+    if (explorerLinks.length) {
+      explorerLinks.forEach((lnk, lIdx) => {
+        const nameBudget = Math.max(10, contentW - 18);
+        const btnTxt = `[📂 проводник: ${fitText(lnk.label, nameBudget, true)}]`;
+        items.push(
+          { id: `mer-${idx}-${lIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
+          {
+            id: `mel-${idx}-${lIdx}`,
+            type: 'button',
+            x: 3,
+            y,
+            text: btnTxt,
+            color: PALETTE.amber,
+            bg: PALETTE.codeBg,
+            label: `открыть в проводнике ${lnk.path}`,
+            onActivate: () => openExplorerLink(lnk),
+          }
+        );
+        y++;
+      });
+    }
+
+    // Bottom bubble line extended ~6 chars right with timestamp in left break + muted flush (···) menu
     const tsLabel = m.timestamp ? formatShortTime(m.timestamp) : '';
     const footText = tsLabel ? `╰─ ${tsLabel} ──────` : '╰────────';
     const footW = textWidth(footText);
@@ -819,10 +964,12 @@ function buildMessageItems(innerW, viewH) {
       items.push({
         id: `mact-${idx}`,
         type: 'menu',
-        x: 1 + footW + 1,
+        compact: true,
+        x: 1 + footW,
         y,
-        width: menuW,
+        width: 5,
         text: '[···]',
+        color: PALETTE.dim,
         label: 'действия с сообщением',
         options: menuOpts,
       });
@@ -1754,18 +1901,20 @@ function buildMainItems() {
 }
 
 function syncBlinkTimer() {
-  const anyWorking = Boolean(state.streamingRunId) || state.sessions.some((s) => s.hasActiveRun);
+  const anyWorking = Boolean(state.streamingRunId) || Boolean(state.loadingHistory) || state.sessions.some((s) => s.hasActiveRun);
   if (anyWorking && !state.blinkTimer) {
     state.blinkTimer = setInterval(() => {
       if (state.screen === 'main' && !document.hidden) {
-        state.blinkOn = !state.blinkOn;
+        state.animFrame = (state.animFrame + 1) % 40;
+        state.blinkOn = state.animFrame % 2 === 0;
         draw();
       }
-    }, 520);
+    }, 320);
   } else if (!anyWorking && state.blinkTimer) {
     clearInterval(state.blinkTimer);
     state.blinkTimer = null;
     state.blinkOn = true;
+    state.animFrame = 0;
   }
 }
 
@@ -1943,7 +2092,7 @@ async function refreshActiveHistory(forceClearIfIdle = false) {
   const key = state.activeKey;
   if (!key) return;
   try {
-    const hist = await api(`/app/api/sessions/history?key=${encodeURIComponent(key)}&limit=120`);
+    const hist = await api(`/app/api/sessions/history?key=${encodeURIComponent(key)}&limit=600`);
     if (state.activeKey !== key) return;
     const stickBottom = state.screen === 'main' && frame.isNearBottom('scroll-messages');
     const prevCount = state.messages.length;
@@ -1989,6 +2138,8 @@ function startStreamWatchdog() {
 async function selectSession(key) {
   stopStreamWatchdog();
   state.activeKey = key;
+  state.messages = [];
+  state.loadingHistory = true;
   state.streamingRunId = null;
   state.streamingText = '';
   state.activeTools = [];
@@ -2003,8 +2154,9 @@ async function selectSession(key) {
   syncDesktopFolderForSession(s);
 
   try {
-    const hist = await api(`/app/api/sessions/history?key=${encodeURIComponent(key)}&limit=120`);
+    const hist = await api(`/app/api/sessions/history?key=${encodeURIComponent(key)}&limit=600`);
     if (state.activeKey !== key) return;
+    state.loadingHistory = false;
     state.messages = hist.messages || [];
     if (hist.workspace && s) s.workspace = hist.workspace;
     if (hist.hasActiveRun) {
@@ -2014,6 +2166,10 @@ async function selectSession(key) {
     draw();
     if (state.screen === 'main') frame.scrollToBottom('scroll-messages');
   } catch (err) {
+    if (state.activeKey === key) {
+      state.loadingHistory = false;
+      draw();
+    }
     showNotice('Ошибка истории: ' + err.message);
   }
 }

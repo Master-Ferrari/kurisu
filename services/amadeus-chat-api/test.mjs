@@ -465,3 +465,115 @@ test("media attachments & Telegram DM topic creation work with strict owner isol
     await fs.rm(tmp, { recursive: true, force: true });
   }
 });
+
+test("admin API enforces RBAC, manages Telegram contacts, separate server exec right, and login codes", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "amadeus-admin-"));
+  const cfgPath = path.join(tmp, "openclaw.json");
+  const openclawConfig = {
+    agents: {
+      defaults: { model: { primary: "openai/gpt-6.2-astra" }, workspace: path.join(tmp, "ws") },
+      entries: {
+        main: { name: "Users", workspace: path.join(tmp, "ws") },
+        admin: { name: "Admin", workspace: path.join(tmp, "ws-admin") },
+      },
+    },
+    bindings: [
+      { type: "route", agentId: "admin", match: { channel: "telegram", accountId: "default", peer: { kind: "direct", id: "364441410" } } },
+      { type: "route", agentId: "main", match: { channel: "telegram", accountId: "default" } },
+    ],
+    channels: {
+      telegram: {
+        allowFrom: ["364441410", "1127143625"],
+        accounts: { default: { botToken: "123:FAKE" } },
+      },
+    },
+  };
+  await fs.writeFile(cfgPath, JSON.stringify(openclawConfig, null, 2));
+
+  let sentCode = "";
+  const mockFetch = async (_url, init) => {
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
+    const m = String(body.text || "").match(/<code>(\d{6})<\/code>/);
+    if (m) sentCode = m[1];
+    return { ok: true, status: 200, json: async () => ({ ok: true, result: { message_id: 500 } }) };
+  };
+
+  const { server } = createChatApiServer({
+    gateway: { ready: true, async request() { return { ok: true }; } },
+    openclawConfig,
+    openclawConfigPath: cfgPath,
+    openclawDir: tmp,
+    adminMetaPath: path.join(tmp, "admin-meta.json"),
+    internalKey: INTERNAL_KEY,
+    pilot: async () => ({ devices: [], bindings: [] }),
+    stateStore: new StateStore(null),
+    fetchImpl: mockFetch,
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+  const adminHdrs = { "x-amadeus-internal-key": INTERNAL_KEY, "x-amadeus-owner": "364441410", "content-type": "application/json" };
+  const userHdrs = { "x-amadeus-internal-key": INTERNAL_KEY, "x-amadeus-owner": "1127143625", "content-type": "application/json" };
+
+  try {
+    // Non-admin is strictly blocked
+    const blocked = await fetch(`${base}/admin/api/users`, { headers: userHdrs });
+    assert.equal(blocked.status, 403);
+
+    // Admin login code flow
+    const reqCode = await fetch(`${base}/admin/auth/request-code`, {
+      method: "POST",
+      headers: { "x-amadeus-internal-key": INTERNAL_KEY, "content-type": "application/json" },
+      body: JSON.stringify({ target: "364441410" }),
+    });
+    assert.equal(reqCode.status, 200);
+    assert.match(sentCode, /^\d{6}$/);
+
+    const verCode = await fetch(`${base}/admin/auth/verify-code`, {
+      method: "POST",
+      headers: { "x-amadeus-internal-key": INTERNAL_KEY, "content-type": "application/json" },
+      body: JSON.stringify({ target: "364441410", code: sentCode }),
+    });
+    assert.equal(verCode.status, 200);
+    assert.equal((await verCode.json()).owner, "364441410");
+
+    // Add new Telegram contact with separate server exec right (not admin!)
+    const addRes = await fetch(`${base}/admin/api/users/upsert`, {
+      method: "POST",
+      headers: adminHdrs,
+      body: JSON.stringify({ id: "99887766", note: "Dev Friend", allowed: true, admin: false, exec: true }),
+    });
+    assert.equal(addRes.status, 200);
+    const added = await addRes.json();
+    const u99 = added.users.find((u) => u.id === "99887766");
+    assert.ok(u99 && u99.allowed && !u99.admin && u99.exec && u99.agentId === "exec");
+
+    // Verify openclaw.json persisted separate exec agent & main tool deny
+    const persisted = JSON.parse(await fs.readFile(cfgPath, "utf8"));
+    assert.ok(persisted.channels.telegram.allowFrom.includes("99887766"));
+    assert.ok(persisted.agents.entries.main.tools.deny.includes("exec"));
+    assert.ok(persisted.agents.entries.exec && !persisted.agents.entries.exec.tools?.deny);
+
+    // Prevent self-removal
+    const selfDel = await fetch(`${base}/admin/api/users/remove`, {
+      method: "POST",
+      headers: adminHdrs,
+      body: JSON.stringify({ id: "364441410" }),
+    });
+    assert.equal(selfDel.status, 400);
+
+    // Remove added user cleanly
+    const delRes = await fetch(`${base}/admin/api/users/remove`, {
+      method: "POST",
+      headers: adminHdrs,
+      body: JSON.stringify({ id: "99887766" }),
+    });
+    assert.equal(delRes.status, 200);
+    const persisted2 = JSON.parse(await fs.readFile(cfgPath, "utf8"));
+    assert.ok(!persisted2.channels.telegram.allowFrom.includes("99887766"));
+  } finally {
+    server.close();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
