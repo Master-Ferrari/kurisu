@@ -668,6 +668,8 @@ function framePaletteFromCurrent() {
   };
 }
 
+let frame = null;
+
 function applyTheme(themeId, { persist = true, repaint = true } = {}) {
   const theme = THEMES.find((t) => t.id === themeId) || THEMES[0];
   state.themeId = theme.id;
@@ -676,7 +678,7 @@ function applyTheme(themeId, { persist = true, repaint = true } = {}) {
   document.documentElement.style.setProperty('--app-bg', PALETTE.background);
   document.documentElement.style.setProperty('--app-fg', PALETTE.foreground);
   window.AmadeusKAS1?.setTheme?.(theme.kas1);
-  if (typeof frame !== 'undefined' && frame) {
+  if (frame) {
     frame.setPalette(framePaletteFromCurrent());
   }
   if (repaint) draw();
@@ -796,7 +798,7 @@ state.rows = initialSize.rows;
 applyTheme(state.themeId, { persist: false, repaint: false });
 
 const initialMetrics = getCellMetrics();
-const frame = new FrameMono({
+frame = new FrameMono({
   columns: state.cols,
   rows: state.rows,
   cellWidth: initialMetrics.cellWidth,
