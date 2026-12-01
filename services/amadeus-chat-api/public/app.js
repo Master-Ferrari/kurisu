@@ -2016,32 +2016,56 @@ function buildMessageItems(innerW, viewH) {
     //   - On Kurisu message: forks after / rewinds before Kurisu's reply.
     let menuOpts = null;
     if (!m.streaming) {
+      const opts = [];
+      const rawCopyText = String(m.text || '');
+      if (rawCopyText.trim()) {
+        opts.push({
+          text: 'копировать текст',
+          onActivate: () => {
+            if (navigator.clipboard?.writeText) {
+              navigator.clipboard.writeText(rawCopyText).catch(() => {});
+            } else {
+              try {
+                const ta = document.createElement('textarea');
+                ta.value = rawCopyText;
+                ta.style.position = 'fixed';
+                ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                ta.select();
+                document.execCommand('copy');
+                ta.remove();
+              } catch {}
+            }
+            showNotice('Текст скопирован');
+          },
+        });
+      }
       let forkTargetId = null;
       let rewindTargetId = null;
-      if (isUser && m.entryId) {
-        forkTargetId = m.entryId;
-        rewindTargetId = m.entryId;
-      } else if (!isUser) {
-        const prevUser = [...list.slice(0, idx)].reverse().find((x) => x.role === 'user' && x.entryId);
-        const nextUser = list.slice(idx + 1).find((x) => x.role === 'user' && x.entryId);
-        forkTargetId = (nextUser || prevUser)?.entryId || null;
-        rewindTargetId = prevUser?.entryId || null;
-      }
-      if (forkTargetId || rewindTargetId) {
-        menuOpts = [];
-        if (forkTargetId) {
-          menuOpts.push({
-            text: 'дивергенция',
-            onActivate: () => openForkModal(forkTargetId, m.text),
-          });
-        }
-        if (rewindTargetId) {
-          menuOpts.push({
-            text: 'скачок в прошлое',
-            onActivate: () => performTimeLeap(rewindTargetId),
-          });
+      if (activeSession()?.source !== 'agy') {
+        if (isUser && m.entryId) {
+          forkTargetId = m.entryId;
+          rewindTargetId = m.entryId;
+        } else if (!isUser) {
+          const prevUser = [...list.slice(0, idx)].reverse().find((x) => x.role === 'user' && x.entryId);
+          const nextUser = list.slice(idx + 1).find((x) => x.role === 'user' && x.entryId);
+          forkTargetId = (nextUser || prevUser)?.entryId || null;
+          rewindTargetId = prevUser?.entryId || null;
         }
       }
+      if (forkTargetId) {
+        opts.push({
+          text: 'дивергенция',
+          onActivate: () => openForkModal(forkTargetId, m.text),
+        });
+      }
+      if (rewindTargetId) {
+        opts.push({
+          text: 'скачок в прошлое',
+          onActivate: () => performTimeLeap(rewindTargetId),
+        });
+      }
+      if (opts.length) menuOpts = opts;
     }
 
     const menuW = 7; // ' (···) '
