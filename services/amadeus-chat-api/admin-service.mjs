@@ -224,9 +224,20 @@ export function createAdminService({
   metaPath = null,
   tokensPath = null,
   resolveUsername = async (id) => id,
+  getStorageUsage = null,
   gateway = null,
 }) {
+  const DEFAULT_QUOTA_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
   const loginChallenges = new Map(); // owner -> { codeHash, expiresAt, attempts }
+
+  function getStorageQuotaBytes(owner) {
+    const meta = loadMeta();
+    const q = Number(meta[String(owner)]?.quotaBytes);
+    if (Number.isFinite(q) && q >= 10 * 1024 * 1024 && q <= 100 * 1024 * 1024 * 1024) {
+      return Math.round(q);
+    }
+    return DEFAULT_QUOTA_BYTES;
+  }
 
   function loadTokensFile() {
     if (!tokensPath || !fs.existsSync(tokensPath)) return {};
@@ -434,6 +445,13 @@ export function createAdminService({
           if (resolved && resolved !== id) username = resolved;
         } catch {}
       }
+      const quotaBytes = getStorageQuotaBytes(id);
+      let storage = { usedBytes: 0, quotaBytes };
+      if (typeof getStorageUsage === "function") {
+        try {
+          storage = await getStorageUsage(id);
+        } catch {}
+      }
       users.push({
         id,
         username: username || "",
@@ -443,6 +461,7 @@ export function createAdminService({
         exec: rights.exec,
         agentId: rights.agentId,
         usage,
+        storage,
       });
     }
 
@@ -505,7 +524,25 @@ export function createAdminService({
     const username = rawUsername
       ? "@" + rawUsername.replace(/^@+/, "")
       : meta[id]?.username || "";
-    meta[id] = { ...(meta[id] || {}), note, ...(username ? { username } : {}), updatedAt: Date.now() };
+    let nextQuotaBytes = meta[id]?.quotaBytes;
+    if (payload?.quotaBytes !== undefined) {
+      const qb = Number(payload.quotaBytes);
+      if (Number.isFinite(qb) && qb >= 10 * 1024 * 1024 && qb <= 100 * 1024 * 1024 * 1024) {
+        nextQuotaBytes = Math.round(qb);
+      }
+    } else if (payload?.quotaMb !== undefined) {
+      const mb = Number(payload.quotaMb);
+      if (Number.isFinite(mb) && mb >= 10 && mb <= 102400) {
+        nextQuotaBytes = Math.round(mb * 1024 * 1024);
+      }
+    }
+    meta[id] = {
+      ...(meta[id] || {}),
+      note,
+      ...(username ? { username } : {}),
+      ...(nextQuotaBytes ? { quotaBytes: nextQuotaBytes } : {}),
+      updatedAt: Date.now(),
+    };
     saveMeta(meta);
 
     if (nextAllowed) {
@@ -596,6 +633,7 @@ export function createAdminService({
   return {
     isAdmin: (owner) => isAdminOwner(owner, openclawConfig),
     getRights: (owner) => getOwnerRights(owner, openclawConfig),
+    getStorageQuotaBytes,
     listUsers,
     addOrUpdateUser,
     removeUser,

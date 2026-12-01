@@ -505,8 +505,24 @@ function buildModalOverlay() {
       });
     }
 
+    const stInfo = u.storage || { usedBytes: 0, quotaBytes: 2 * 1024 * 1024 * 1024 };
+    const fmtBytes = (b) => {
+      const n = Number(b || 0);
+      if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+      if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+      return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    };
+    const defaultQuotaMb = String(Math.round((stInfo.quotaBytes || 2 * 1024 * 1024 * 1024) / (1024 * 1024)));
     const saveNote = async () => {
       await upsertUser({ id: u.id, note: m.note ?? u.note ?? '' }, 'Заметка сохранена');
+    };
+    const saveQuota = async () => {
+      const mb = Number(m.quotaMb !== undefined ? m.quotaMb : defaultQuotaMb);
+      if (!Number.isFinite(mb) || mb < 10 || mb > 102400) {
+        showNotice('Квота должна быть от 10 до 102400 МБ');
+        return;
+      }
+      await upsertUser({ id: u.id, quotaMb: Math.round(mb) }, `Квота хранилища: ${Math.round(mb)} МБ`);
     };
 
     return {
@@ -519,7 +535,7 @@ function buildModalOverlay() {
       label: 'профиль пользователя',
       onDismiss: () => { state.modal = null; draw(); },
       items: [
-        { id: 'ud-box', type: 'box', x: 0, y: 0, width: w, height: h, title: `пользователь ${u.username || u.id}`, color: PALETTE.positive, dividers: [8] },
+        { id: 'ud-box', type: 'box', x: 0, y: 0, width: w, height: h, title: `пользователь ${u.username || u.id}`, color: PALETTE.positive, dividers: [9] },
         modalCloseBtn('ud-close', w),
         { id: 'ud-id', type: 'text', x: 3, y: 2, width: w - 6, text: `ID: ${u.id}   Ник: ${u.username || '—'}   Агент: ${u.agentId}`, color: PALETTE.foreground },
         {
@@ -532,7 +548,7 @@ function buildModalOverlay() {
           color: PALETTE.green,
           marquee: true,
         },
-        { id: 'ud-act', type: 'text', x: 3, y: 4, width: w - 6, text: `Последняя активность: ${formatDateTime(usage.lastActiveAt)}`, color: PALETTE.amber },
+        { id: 'ud-act', type: 'text', x: 3, y: 4, width: w - 6, text: `Активность: ${formatDateTime(usage.lastActiveAt)} · Диск: ${fmtBytes(stInfo.usedBytes)} / ${fmtBytes(stInfo.quotaBytes)}`, color: PALETTE.amber, marquee: true },
         ...(u.admin
           ? [{ id: 'ud-tokbtn', type: 'button', x: w - 24, y: 4, text: '[выдать новый токен]', color: PALETTE.positive, onActivate: () => issueTokenForAdmin(u.id) }]
           : []),
@@ -549,8 +565,21 @@ function buildModalOverlay() {
           onSubmit: saveNote,
         },
         { id: 'ud-nsave', type: 'button', x: w - 14, y: 6, text: '[сохранить]', color: PALETTE.positive, onActivate: saveNote },
-        { id: 'ud-sh', type: 'text', x: 3, y: 9, width: w - 6, text: 'ПОСЛЕДНИЕ ДИАЛОГИ И ЮЗАДЖ:', color: PALETTE.muted },
-        { id: 'ud-scroll', type: 'scroll', x: 2, y: 10, width: w - 4, height: Math.max(3, h - 12), label: 'диалоги пользователя', items: sessItems },
+        { id: 'ud-ql', type: 'text', x: 3, y: 8, width: 17, text: 'Квота диска (МБ):', color: PALETTE.muted },
+        {
+          id: 'ud-quota',
+          type: 'input',
+          x: 21,
+          y: 8,
+          width: 12,
+          value: m.quotaMb !== undefined ? m.quotaMb : defaultQuotaMb,
+          label: 'квота хранилища в мегабайтах',
+          onInput: (v) => { m.quotaMb = v; },
+          onSubmit: saveQuota,
+        },
+        { id: 'ud-qsave', type: 'button', x: 35, y: 8, text: '[задать квоту]', color: PALETTE.positive, onActivate: saveQuota },
+        { id: 'ud-sh', type: 'text', x: 3, y: 10, width: w - 6, text: 'ПОСЛЕДНИЕ ДИАЛОГИ И ЮЗАДЖ:', color: PALETTE.muted },
+        { id: 'ud-scroll', type: 'scroll', x: 2, y: 11, width: w - 4, height: Math.max(3, h - 13), label: 'диалоги пользователя', items: sessItems },
       ],
     };
   }

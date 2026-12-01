@@ -538,7 +538,7 @@ export class FrameMono {
       return;
     }
 
-    const tag = { button: 'button', menu: 'button', input: 'input', textarea: 'textarea', link: 'a', image: 'img' }[
+    const tag = { button: 'button', menu: 'button', input: 'input', textarea: 'textarea', link: 'a', image: 'img', video: 'video' }[
       item.type
     ] || 'span';
     let entry = this.nodes.get(item.id);
@@ -650,10 +650,27 @@ export class FrameMono {
     } else if (tag === 'img') {
       if (el.getAttribute('src') !== item.src) el.src = item.src;
       el.alt = item.label ?? '';
+      el.loading = 'lazy';
+      el.decoding = 'async';
       el.style.opacity = '1';
-      el.style.objectFit = 'contain';
+      el.style.objectFit = item.fit || 'contain';
       el.style.imageRendering = item.pixelated ? 'pixelated' : 'auto';
       el.style.background = item.bg || this.palette.background;
+      el.style.pointerEvents = item.onActivate ? 'auto' : 'none';
+      el.style.cursor = item.onActivate ? 'pointer' : 'default';
+      el.style.zIndex = item.onActivate ? '4' : '';
+    } else if (tag === 'video') {
+      if (el.getAttribute('src') !== item.src) el.src = item.src;
+      el.controls = Boolean(item.controls);
+      el.muted = item.muted !== false;
+      el.playsInline = true;
+      el.preload = item.preload || 'metadata';
+      el.style.opacity = '1';
+      el.style.objectFit = item.fit || 'contain';
+      el.style.background = item.bg || this.palette.background;
+      el.style.pointerEvents = item.controls || item.onActivate ? 'auto' : 'none';
+      el.style.cursor = item.onActivate ? 'pointer' : 'default';
+      el.style.zIndex = item.controls || item.onActivate ? '4' : '';
     } else {
       el.textContent = item.text ?? '';
       if (tag === 'button') {
@@ -1408,7 +1425,7 @@ export class FrameMono {
         }
         continue;
       }
-      if (item.type === 'image') continue;
+      if (item.type === 'image' || item.type === 'video') continue;
 
       const width =
         item.width ??

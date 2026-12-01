@@ -691,3 +691,138 @@ test("24h login codes: issue, redeem, regenerate invalidates old, expiry returns
     await fs.rm(tmp, { recursive: true, force: true });
   }
 });
+
+test("per-user storage quota, chunked upload, attachments send, storage explorer, and artifacts", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "amadeus-storage-"));
+  const userBase = path.join(tmp, "user-repos");
+  const cfgPath = path.join(tmp, "openclaw.json");
+  const openclawConfig = {
+    bindings: [{ agentId: "admin", match: { channel: "telegram", peer: { kind: "direct", id: "364441410" } } }],
+    channels: { telegram: { allowFrom: ["364441410"] } },
+  };
+  await fs.writeFile(cfgPath, JSON.stringify(openclawConfig));
+
+  let lastChatSendParams = null;
+  const { server } = createChatApiServer({
+    gateway: {
+      ready: true,
+      async request(method, params) {
+        if (method === "chat.send") {
+          lastChatSendParams = params;
+          return { ok: true, runId: "run-att-1", status: "accepted" };
+        }
+        return { ok: true };
+      },
+    },
+    openclawConfig,
+    openclawConfigPath: cfgPath,
+    openclawDir: tmp,
+    adminMetaPath: path.join(tmp, "admin-users.json"),
+    artifactsPath: path.join(tmp, "artifacts.json"),
+    internalKey: INTERNAL_KEY,
+    pilot: async () => ({ devices: [], bindings: [] }),
+    stateStore: new StateStore(path.join(tmp, "state.json")),
+    vmOpts: { reposRoot: path.join(tmp, "repos"), userBase },
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+  const hdrs = {
+    "x-amadeus-internal-key": INTERNAL_KEY,
+    "x-amadeus-owner": "364441410",
+    "content-type": "application/json",
+  };
+
+  try {
+    // 1. Update user quota via Kurisu Admin (e.g. 50 MB)
+    const qRes = await fetch(`${base}/admin/api/users/upsert`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ id: "364441410", quotaMb: 50 }),
+    });
+    assert.equal(qRes.status, 200);
+    const qJson = await qRes.json();
+    const meUser = qJson.users.find((u) => u.id === "364441410");
+    assert.equal(meUser.storage.quotaBytes, 50 * 1024 * 1024);
+
+    // 2. Reject upload exceeding quota
+    const overRes = await fetch(`${base}/app/api/storage/upload/init`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ filename: "huge.bin", totalSize: 60 * 1024 * 1024 }),
+    });
+    assert.equal(overRes.status, 413);
+
+    // 3. Chunked upload of a text file into personal storage
+    const initRes = await fetch(`${base}/app/api/storage/upload/init`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ filename: "notes.txt", totalSize: 11, mime: "text/plain" }),
+    });
+    assert.equal(initRes.status, 200);
+    const { uploadId } = await initRes.json();
+
+    const c1 = await fetch(`${base}/app/api/storage/upload/chunk?uploadId=${uploadId}`, {
+      method: "POST",
+      headers: { "x-amadeus-internal-key": INTERNAL_KEY, "x-amadeus-owner": "364441410", "content-type": "application/octet-stream" },
+      body: Buffer.from("hello "),
+    });
+    assert.equal(c1.status, 200);
+
+    const c2 = await fetch(`${base}/app/api/storage/upload/chunk?uploadId=${uploadId}`, {
+      method: "POST",
+      headers: { "x-amadeus-internal-key": INTERNAL_KEY, "x-amadeus-owner": "364441410", "content-type": "application/octet-stream" },
+      body: Buffer.from("world"),
+    });
+    assert.equal(c2.status, 200);
+
+    const finRes = await fetch(`${base}/app/api/storage/upload/finish`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ uploadId, sessionKey: "agent:admin:amadeus:direct:364441410:proj-1", sessionTitle: "Тест" }),
+    });
+    assert.equal(finRes.status, 200);
+    const finJson = await finRes.json();
+    assert.equal(finJson.file.size, 11);
+    assert.equal(finJson.usage.usedBytes, 11);
+
+    // 4. Send message with ONLY attachment (empty text) -> passes OpenClaw attachments
+    const sendRes = await fetch(`${base}/app/api/sessions/send`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({
+        sessionKey: "agent:admin:amadeus:direct:364441410:proj-1",
+        message: "",
+        attachments: [{ relPath: finJson.file.relPath, mime: "text/plain" }],
+      }),
+    });
+    assert.equal(sendRes.status, 200);
+    assert.equal(lastChatSendParams.attachments.length, 1);
+    assert.equal(Buffer.from(lastChatSendParams.attachments[0].content, "base64").toString("utf8"), "hello world");
+
+    // 5. Storage explorer lists uploads dir with recursive size = 11
+    const stList = await fetch(`${base}/app/api/storage/list?path=.`, { headers: hdrs });
+    assert.equal(stList.status, 200);
+    const stJson = await stList.json();
+    const upDir = stJson.dirs.find((d) => d.name === "uploads");
+    assert.ok(upDir && upDir.size === 11 && upDir.fileCount === 1);
+
+    // 6. Artifacts gallery lists our cloud artifact and deletes it cleanly
+    const artRes = await fetch(`${base}/app/api/artifacts`, { headers: hdrs });
+    const artJson = await artRes.json();
+    assert.equal(artJson.items.length, 1);
+    assert.equal(artJson.items[0].source, "cloud");
+
+    const delArt = await fetch(`${base}/app/api/artifacts/delete`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ id: artJson.items[0].id }),
+    });
+    assert.equal(delArt.status, 200);
+    assert.equal((await delArt.json()).usage.usedBytes, 0);
+  } finally {
+    server.close();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});

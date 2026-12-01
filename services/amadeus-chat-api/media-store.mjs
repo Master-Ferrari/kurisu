@@ -5,8 +5,8 @@ import { DatabaseSync } from "node:sqlite";
 
 const DEFAULT_OPENCLAW_DIR =
   process.env.OPENCLAW_STATE_DIR || "/home/nv1c56f5f39540/.openclaw";
-const DEFAULT_REPOS_ROOT = process.env.AMADEUS_VM_REPOS_ROOT || "/home/nv1c56f5f39540/repos";
-const DEFAULT_USER_BASE = process.env.AMADEUS_VM_USER_BASE || "/home/nv1c56f5f39540/user-repos";
+const DEFAULT_REPOS_ROOT = process.env.AMADEUS_VM_REPOS_ROOT || "/home/nv1c56f5f39540/.openclaw/workspace/repos";
+const DEFAULT_USER_BASE = process.env.AMADEUS_VM_USER_BASE || "/home/nv1c56f5f39540/.openclaw/user-repos";
 const DEFAULT_DIST_ROOT = "/opt/kurisu-connect/dist";
 
 const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"]);
@@ -234,7 +234,7 @@ export function createMediaStore({
     } catch {
       return null;
     }
-    if (!stat.isFile() || stat.size <= 0 || stat.size > 150 * 1024 * 1024) return null;
+    if (!stat.isFile() || stat.size <= 0 || stat.size > 4 * 1024 * 1024 * 1024) return null;
     if (!isPathAllowedForOwner(realPath, owner, agentId)) return null;
 
     const token = crypto

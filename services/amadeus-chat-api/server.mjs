@@ -15,6 +15,7 @@ import { GatewayClient } from "./gateway-client.mjs";
 import { createLoginCodeStore } from "./login-codes.mjs";
 import { createMediaStore, stripMediaDirectives } from "./media-store.mjs";
 import { StateStore } from "./state-store.mjs";
+import { createStorageArtifactsService } from "./storage-artifacts.mjs";
 import { createTopicTitleResolver, readTelegramUsernameFromDb } from "./topic-titles.mjs";
 import {
   classifySession,
@@ -127,6 +128,17 @@ function pilotCall(payload, timeoutMs = 8000) {
   });
 }
 
+async function readRawBody(req, maxBytes = 10 * 1024 * 1024) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    total += chunk.length;
+    if (total > maxBytes) throw Object.assign(new Error("Payload too large"), { status: 413 });
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
 async function readJsonBody(req, maxBytes = 256 * 1024) {
   const chunks = [];
   let total = 0;
@@ -159,6 +171,7 @@ export function createChatApiServer({
   adminMetaPath = null,
   adminTokensPath = null,
   loginCodesPath = null,
+  artifactsPath = null,
   loginCodeTtlMs = undefined,
   clock = Date.now,
   internalKey,
@@ -200,6 +213,7 @@ export function createChatApiServer({
     return handle || owner;
   }
 
+  let storageArtifactsRef = null;
   const adminService = createAdminService({
     openclawConfig,
     openclawConfigPath,
@@ -207,8 +221,16 @@ export function createChatApiServer({
     metaPath: adminMetaPath,
     tokensPath: adminTokensPath,
     resolveUsername: resolveOwnerUsername,
+    getStorageUsage: (owner) => storageArtifactsRef?.getUsage(owner),
     gateway,
   });
+  const storageArtifacts = createStorageArtifactsService({
+    ...(vmOpts.userBase ? { userBase: vmOpts.userBase } : {}),
+    artifactsPath,
+    mediaStore,
+    getQuotaBytes: (owner) => adminService.getStorageQuotaBytes(owner),
+  });
+  storageArtifactsRef = storageArtifacts;
   const loginCodes = createLoginCodeStore({
     filePath: loginCodesPath,
     ...(loginCodeTtlMs ? { ttlMs: loginCodeTtlMs } : {}),
@@ -350,9 +372,43 @@ export function createChatApiServer({
           activeRuns.delete(sk);
         }
       }
-      if (p.state === "final" && p.runId && pendingMirrors.has(p.runId)) {
+      if (p.state === "final") {
         const agId = sk.startsWith("agent:admin:") ? "admin" : "main";
-        mirrorFinalReply(p.runId, p.message, owner, agId).catch(() => {});
+        if (p.runId && pendingMirrors.has(p.runId)) {
+          mirrorFinalReply(p.runId, p.message, owner, agId).catch(() => {});
+        }
+        // Index any media/artifact refs from final reply immediately
+        const rawTxt = extractEventText(p.message);
+        const { paths: mPaths } = stripMediaDirectives(rawTxt);
+        const sessMeta = stateStore.getSession(sk);
+        for (const mp of mPaths) {
+          const reg = mediaStore.registerFile(owner, agId, mp);
+          const entry = reg ? mediaStore.getForOwner(reg.token, owner) : null;
+          if (entry?.realPath) {
+            storageArtifacts
+              .recordCloudArtifact(owner, agId, {
+                absPath: entry.realPath,
+                name: entry.name,
+                mime: entry.mime,
+                size: entry.size,
+                sessionKey: sk,
+                sessionTitle: sessMeta?.title || "",
+                origin: "assistant",
+                copyIntoStorage: true,
+              })
+              .catch(() => {});
+          }
+        }
+        if (sessMeta?.workspace?.mode === "pc" && rawTxt) {
+          storageArtifacts
+            .syncFromHistoryMessages(owner, agId, {
+              sessionKey: sk,
+              sessionTitle: sessMeta.title || "",
+              workspace: sessMeta.workspace,
+              messages: [{ role: "assistant", text: rawTxt, timestamp: Date.now() }],
+            })
+            .catch(() => {});
+        }
       } else if ((p.state === "error" || p.state === "aborted") && p.runId) {
         pendingMirrors.delete(p.runId);
       }
@@ -900,7 +956,65 @@ export function createChatApiServer({
         return sendJson(res, 200, { ok: true, created });
       }
 
-      // GET /app/api/media/:token (owner-scoped secure media & file download/preview)
+      // GET /app/api/artifacts
+      if (req.method === "GET" && pathname === "/app/api/artifacts") {
+        const data = await storageArtifacts.listArtifacts(owner, agentId);
+        return sendJson(res, 200, data);
+      }
+
+      // POST /app/api/artifacts/delete (cloud artifacts only)
+      if (req.method === "POST" && pathname === "/app/api/artifacts/delete") {
+        const body = await readJsonBody(req);
+        const result = await storageArtifacts.deleteCloudArtifact(owner, body.id);
+        return sendJson(res, 200, result);
+      }
+
+      // GET /app/api/storage/list?path=...
+      if (req.method === "GET" && pathname === "/app/api/storage/list") {
+        const relPath = urlObj.searchParams.get("path") || ".";
+        const data = await storageArtifacts.listStorageDirectory(owner, agentId, relPath);
+        return sendJson(res, 200, data);
+      }
+
+      // POST /app/api/storage/mkdir
+      if (req.method === "POST" && pathname === "/app/api/storage/mkdir") {
+        const body = await readJsonBody(req);
+        const data = await storageArtifacts.createStorageDir(owner, body.parentRel || ".", body.name);
+        return sendJson(res, 200, data);
+      }
+
+      // POST /app/api/storage/delete
+      if (req.method === "POST" && pathname === "/app/api/storage/delete") {
+        const body = await readJsonBody(req);
+        const data = await storageArtifacts.deleteStorageEntry(owner, body.relPath);
+        return sendJson(res, 200, data);
+      }
+
+      // Chunked upload endpoints (supports large files past Cloudflare's 100MB single-request cap)
+      if (req.method === "POST" && pathname === "/app/api/storage/upload/init") {
+        const body = await readJsonBody(req);
+        const data = await storageArtifacts.initUpload(owner, body);
+        return sendJson(res, 200, data);
+      }
+
+      if (req.method === "POST" && pathname === "/app/api/storage/upload/chunk") {
+        const uploadId = urlObj.searchParams.get("uploadId") || "";
+        const buf = await readRawBody(req, 10 * 1024 * 1024);
+        const data = await storageArtifacts.appendUploadChunk(owner, uploadId, buf);
+        return sendJson(res, 200, data);
+      }
+
+      if (req.method === "POST" && pathname === "/app/api/storage/upload/finish") {
+        const body = await readJsonBody(req);
+        const data = await storageArtifacts.finishUpload(owner, agentId, body.uploadId, {
+          sessionKey: body.sessionKey || "",
+          sessionTitle: body.sessionTitle || "",
+          recordArtifact: body.recordArtifact !== false,
+        });
+        return sendJson(res, 200, data);
+      }
+
+      // GET /app/api/media/:token (owner-scoped secure media & file download/preview with Range support for video)
       if (req.method === "GET" && pathname.startsWith("/app/api/media/")) {
         const token = pathname.slice("/app/api/media/".length).replace(/[^a-f0-9]/gi, "");
         const entry = mediaStore.getForOwner(token, owner);
@@ -913,13 +1027,44 @@ export function createChatApiServer({
         } catch {
           return sendJson(res, 404, { error: "Файл удалён с диска" });
         }
-        const forceDownload = urlObj.searchParams.get("download") === "1" || entry.kind !== "image";
+        const inlineAllowed = entry.kind === "image" || entry.kind === "video" || entry.kind === "audio";
+        const forceDownload = urlObj.searchParams.get("download") === "1" || !inlineAllowed;
         const safeAscii = entry.name.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
         const encodedName = encodeURIComponent(entry.name);
         const disposition = `${forceDownload ? "attachment" : "inline"}; filename="${safeAscii}"; filename*=UTF-8''${encodedName}`;
+        const rangeHeader = !forceDownload ? String(req.headers.range || "") : "";
+        const mRange = rangeHeader.match(/^bytes=(\d*)-(\d*)$/);
+        if (mRange && stat.size > 0) {
+          let start = mRange[1] ? Number(mRange[1]) : 0;
+          let end = mRange[2] ? Number(mRange[2]) : stat.size - 1;
+          if (!mRange[1] && mRange[2]) {
+            start = Math.max(0, stat.size - Number(mRange[2]));
+            end = stat.size - 1;
+          }
+          if (start >= stat.size || start > end) {
+            res.writeHead(416, { "Content-Range": `bytes */${stat.size}` });
+            res.end();
+            return;
+          }
+          end = Math.min(stat.size - 1, end);
+          res.writeHead(206, {
+            "Content-Type": entry.mime,
+            "Content-Range": `bytes ${start}-${end}/${stat.size}`,
+            "Accept-Ranges": "bytes",
+            "Content-Length": String(end - start + 1),
+            "Content-Disposition": disposition,
+            "Cache-Control": "private, max-age=3600",
+            "X-Content-Type-Options": "nosniff",
+          });
+          const stream = fs.createReadStream(entry.realPath, { start, end });
+          stream.on("error", () => { try { res.destroy(); } catch {} });
+          stream.pipe(res);
+          return;
+        }
         res.writeHead(200, {
           "Content-Type": entry.mime,
           "Content-Length": String(stat.size),
+          "Accept-Ranges": "bytes",
           "Content-Disposition": disposition,
           "Cache-Control": "private, max-age=3600",
           "X-Content-Type-Options": "nosniff",
@@ -947,10 +1092,20 @@ export function createChatApiServer({
           resolveFile: (p, opts) => mediaStore.registerFile(owner, agentId, p, opts),
           managedRecords,
         });
+        const sessMeta = stateStore.getSession(key);
+        const workspace = sessMeta?.workspace || { mode: "none" };
+        storageArtifacts
+          .syncFromHistoryMessages(owner, agentId, {
+            sessionKey: key,
+            sessionTitle: sessMeta?.title || "",
+            workspace,
+            messages,
+          })
+          .catch(() => {});
         return sendJson(res, 200, {
           sessionKey: key,
           hasActiveRun: (activeRuns.get(key)?.size || 0) > 0,
-          workspace: stateStore.getSession(key)?.workspace || { mode: "none" },
+          workspace,
           messages,
         });
       }
@@ -960,6 +1115,7 @@ export function createChatApiServer({
         const body = await readJsonBody(req);
         const key = String(body.sessionKey || "");
         const rawMessage = typeof body.message === "string" ? body.message.trim() : "";
+        const attachedFiles = storageArtifacts.resolveUploadedFilesForSend(owner, body.attachments);
         const thinking = VALID_THINKING_LEVELS.has(body.thinking)
           ? body.thinking
           : undefined;
@@ -967,26 +1123,67 @@ export function createChatApiServer({
         if (!isSessionOwnedBy(key, owner, stateStore)) {
           return sendJson(res, 403, { error: "Session does not belong to this user" });
         }
-        if (!rawMessage) {
+        if (!rawMessage && !attachedFiles.length) {
           return sendJson(res, 400, { error: "Message cannot be empty" });
         }
 
-        // Attach concise per-chat workspace context when bound (stripped in UI history display)
-        const ws = stateStore.getSession(key)?.workspace;
-        let outgoing = rawMessage;
-        if (ws?.mode === "vm" && ws.absPath) {
-          outgoing = `[Amadeus workspace: VM dir ${ws.absPath}]\n\n${rawMessage}`;
-        } else if (ws?.mode === "pc" && ws.name) {
-          const pathHint = ws.localPath ? ` (${ws.localPath})` : "";
-          outgoing = `[Amadeus workspace: PC folder "${ws.name}"${pathHint} via amadeus_* tools; clickable Explorer links supported via markdown link to explorer://rel/path or full local path]\n\n${rawMessage}`;
+        // Prepare OpenClaw native attachments (images <= 6MB, other files <= 20MB) + path hints for large files
+        const openclawAttachments = [];
+        const largeFileNotes = [];
+        const sessMeta = stateStore.getSession(key);
+        const sessTitle = sessMeta?.title || String(body.sessionTitle || "");
+        for (const f of attachedFiles) {
+          await storageArtifacts.recordCloudArtifact(owner, agentId, {
+            absPath: f.absPath,
+            name: f.name,
+            mime: f.mime,
+            size: f.size,
+            sessionKey: key,
+            sessionTitle: sessTitle,
+            origin: "user",
+            copyIntoStorage: false,
+          });
+          const canSendInline =
+            (f.kind === "image" && f.size <= 6 * 1024 * 1024) ||
+            (f.kind !== "image" && f.size <= 20 * 1024 * 1024);
+          if (canSendInline) {
+            try {
+              const buf = await fsp.readFile(f.absPath);
+              openclawAttachments.push({
+                fileName: f.name,
+                mimeType: f.mime,
+                content: buf.toString("base64"),
+              });
+            } catch {
+              largeFileNotes.push(`[Прикреплён артефакт: ${f.name} -> ${f.absPath}]`);
+            }
+          } else {
+            const mb = (f.size / (1024 * 1024)).toFixed(1);
+            largeFileNotes.push(`[Прикреплён артефакт: ${f.name} (${mb} MB) -> ${f.absPath}]`);
+          }
         }
 
-        // If mirroring to Telegram topic: post clean silent blockquote of user's message first
+        // Attach concise per-chat workspace context when bound (stripped in UI history display)
+        const ws = sessMeta?.workspace;
+        const userBody = [rawMessage, ...largeFileNotes].filter(Boolean).join("\n\n") || "Прикреплены файлы.";
+        let outgoing = userBody;
+        if (ws?.mode === "vm" && ws.absPath) {
+          outgoing = `[Amadeus workspace: VM dir ${ws.absPath}]\n\n${userBody}`;
+        } else if (ws?.mode === "pc" && ws.name) {
+          const pathHint = ws.localPath ? ` (${ws.localPath})` : "";
+          outgoing = `[Amadeus workspace: PC folder "${ws.name}"${pathHint} via amadeus_* tools; clickable Explorer/artifact links supported via markdown link to explorer://rel/path or full local path]\n\n${userBody}`;
+        }
+
+        // If mirroring to Telegram topic: post clean silent blockquote + any attached files <= 50MB
         let mirrorInfo = null;
         if (wantMirror && botToken) {
           const tgTarget = resolveTelegramTargetFromKey(key);
           if (tgTarget) {
-            const quoteText = rawMessage.length > 3500 ? rawMessage.slice(0, 3500) + "…" : rawMessage;
+            const bigNames = attachedFiles
+              .filter((f) => f.size > 49 * 1024 * 1024)
+              .map((f) => `📎 ${f.name} (${(f.size / (1024 * 1024)).toFixed(1)} MB — в Amadeus)`);
+            const quoteSrc = [rawMessage, ...bigNames].filter(Boolean).join("\n") || attachedFiles.map((f) => `📎 ${f.name}`).join("\n");
+            const quoteText = quoteSrc.length > 3500 ? quoteSrc.slice(0, 3500) + "…" : quoteSrc;
             const echo = await telegramSend(
               botToken,
               {
@@ -998,11 +1195,25 @@ export function createChatApiServer({
               },
               fetchImpl
             ).catch(() => null);
+            let replyToId = echo?.message_id;
+            for (const f of attachedFiles) {
+              if (f.size <= 49 * 1024 * 1024) {
+                const reg = mediaStore.registerFile(owner, agentId, f.absPath, { filename: f.name, mime: f.mime });
+                const entry = reg ? mediaStore.getForOwner(reg.token, owner) : null;
+                if (entry) {
+                  await telegramSendFile(
+                    botToken,
+                    { chatId: tgTarget.chatId, threadId: tgTarget.threadId, replyToMessageId: replyToId, entry },
+                    fetchImpl
+                  ).catch(() => null);
+                }
+              }
+            }
             mirrorInfo = {
               sessionKey: key,
               chatId: tgTarget.chatId,
               threadId: tgTarget.threadId,
-              replyToMessageId: echo?.message_id,
+              replyToMessageId: replyToId,
               sentAt: Date.now(),
               sentKeys: new Set(),
             };
@@ -1015,6 +1226,7 @@ export function createChatApiServer({
           {
             sessionKey: key,
             message: outgoing,
+            ...(openclawAttachments.length ? { attachments: openclawAttachments } : {}),
             ...(thinking ? { thinking } : {}),
             deliver: false, // We deliver mirrored final reply ourselves via reply_to_message_id on the quote
             idempotencyKey: runId,
@@ -1123,6 +1335,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     adminMetaPath: path.join(path.dirname(STATE_PATH), "admin-users.json"),
     adminTokensPath: path.join(path.dirname(STATE_PATH), "admin-tokens.json"),
     loginCodesPath: path.join(path.dirname(STATE_PATH), "login-codes.json"),
+    artifactsPath: path.join(path.dirname(STATE_PATH), "artifacts.json"),
     internalKey,
     stateStore,
   });

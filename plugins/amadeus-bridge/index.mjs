@@ -252,7 +252,7 @@ export default {
         name: "amadeus_write",
         label: "Amadeus Write/Edit File",
         description:
-          "Create, overwrite (mode='write'), or patch (mode='replace') a UTF-8 text file inside the user's connected Amadeus desktop project folder.",
+          "Create, overwrite (mode='write'), or patch (mode='replace') a UTF-8 text file inside the user's connected Amadeus desktop project folder. Чтобы показать пользователю созданный локальный файл как артефакт, упомяни его ссылкой вида [имя](explorer://относительный/путь).",
         parameters: {
           type: "object",
           properties: {
