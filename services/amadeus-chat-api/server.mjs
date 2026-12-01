@@ -970,8 +970,11 @@ export function createChatApiServer({
             .then(() => storageArtifacts.getUsage(owner))
             .catch(() => ({ usedBytes: 0, quotaBytes: 2 * 1024 * 1024 * 1024 })),
         ]);
-        const ocUsage = adminService.getOwnerUsage(owner);
-        const agyStats = agyEnabled ? agyBackend.getOwnerStats(owner) : { sessionsCount: 0, messagesCount: 0, lastActiveAt: 0 };
+        const since7d = Date.now() - 7 * 24 * 60 * 60 * 1000;
+        const ocUsage = adminService.getOwnerUsage(owner, { sinceMs: since7d });
+        const agyStats = agyEnabled
+          ? agyBackend.getOwnerStats(owner, { sinceMs: since7d })
+          : { sessionsCount: 0, messagesCount: 0, lastActiveAt: 0 };
 
         let codex = { ok: false, updatedAt: Date.now(), providers: [], error: "" };
         if (codexRaw && !codexRaw._error && Array.isArray(codexRaw.providers)) {

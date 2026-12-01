@@ -797,8 +797,89 @@ export function createAdminService({
     } catch {}
   }
 
-  function getOwnerUsage(owner) {
+  function collectOwnerUsageSince(openclawDirPath, owner, sinceMs) {
+  const ownerStr = String(owner || "");
+  const out = {
+    sessionsCount: 0,
+    messagesCount: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    totalTokens: 0,
+    lastActiveAt: 0,
+  };
+  if (!ownerStr) return out;
+  const activeSessionKeys = new Set();
+
+  for (const ag of AGENT_IDS) {
+    const dbPath = path.join(openclawDirPath, "agents", ag, "agent", "openclaw-agent.sqlite");
+    if (!fs.existsSync(dbPath)) continue;
+    let db;
+    try {
+      db = new DatabaseSync(dbPath, { open: true, readOnly: true });
+      const sidToKey = new Map();
+      try {
+        const wRows = db.prepare("SELECT session_id, session_key FROM session_windows").all();
+        for (const r of wRows) {
+          if (r.session_id && extractOwnerFromSessionKey(r.session_key) === ownerStr) {
+            sidToKey.set(r.session_id, r.session_key);
+          }
+        }
+      } catch {}
+      try {
+        const nRows = db.prepare("SELECT current_session_id, session_key FROM session_nodes").all();
+        for (const r of nRows) {
+          if (r.current_session_id && extractOwnerFromSessionKey(r.session_key) === ownerStr) {
+            sidToKey.set(r.current_session_id, r.session_key);
+          }
+        }
+      } catch {}
+
+      if (sidToKey.size === 0) continue;
+
+      const evRows = db
+        .prepare("SELECT session_id, created_at, event_json FROM transcript_events WHERE created_at >= ? AND event_json IS NOT NULL")
+        .all(sinceMs);
+      for (const r of evRows) {
+        const sk = sidToKey.get(r.session_id);
+        if (!sk) continue;
+        activeSessionKeys.add(sk);
+        const ts = Number(r.created_at || 0);
+        if (ts > out.lastActiveAt) out.lastActiveAt = ts;
+        let ej;
+        try {
+          ej = JSON.parse(r.event_json);
+        } catch {
+          continue;
+        }
+        if (ej?.type === "message") out.messagesCount += 1;
+        const u = ej?.message?.usage || ej?.usage;
+        if (u && typeof u === "object") {
+          const inp = Number(u.input || u.inputTokens || 0);
+          const outTok = Number(u.output || u.outputTokens || 0);
+          const tot = Number(u.totalTokens || 0);
+          out.inputTokens += inp;
+          out.outputTokens += outTok;
+          out.totalTokens += Math.max(tot, inp + outTok);
+        }
+      }
+    } catch {
+      // Ignore locked or uninitialized DBs
+    } finally {
+      try {
+        db?.close();
+      } catch {}
+    }
+  }
+
+  out.sessionsCount = activeSessionKeys.size;
+  return out;
+}
+
+  function getOwnerUsage(owner, { sinceMs = 0 } = {}) {
     const ownerStr = String(owner || "");
+    if (sinceMs > 0) {
+      return collectOwnerUsageSince(openclawDir, ownerStr, sinceMs);
+    }
     const map = collectUserUsageStats(openclawDir);
     return (
       map.get(ownerStr) || {

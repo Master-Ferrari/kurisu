@@ -590,17 +590,27 @@ export function createAgyBackend({
     }
   }
 
-  function getOwnerStats(owner) {
+  function getOwnerStats(owner, { sinceMs = 0 } = {}) {
     const ownerStr = String(owner);
     let sessionsCount = 0;
     let messagesCount = 0;
     let lastActiveAt = 0;
     for (const s of sessions.values()) {
       if (s.owner !== ownerStr) continue;
-      sessionsCount += 1;
-      messagesCount += Array.isArray(s.messages) ? s.messages.length : 0;
+      const msgs = Array.isArray(s.messages) ? s.messages : [];
       const ts = Number(s.updatedAt || s.createdAt || 0);
-      if (ts > lastActiveAt) lastActiveAt = ts;
+      if (sinceMs > 0) {
+        const recentMsgs = msgs.filter((m) => Number(m.timestamp || 0) >= sinceMs);
+        if (recentMsgs.length > 0 || ts >= sinceMs) {
+          sessionsCount += 1;
+          messagesCount += recentMsgs.length;
+          if (ts > lastActiveAt) lastActiveAt = ts;
+        }
+      } else {
+        sessionsCount += 1;
+        messagesCount += msgs.length;
+        if (ts > lastActiveAt) lastActiveAt = ts;
+      }
     }
     return { sessionsCount, messagesCount, lastActiveAt };
   }

@@ -3638,9 +3638,9 @@ function buildModalOverlay() {
         sy++;
       }
 
-      // 3. Personal usage
+      // 3. Personal usage (last 7 days)
       const p = d.personal || {};
-      pushRich('lm-h-me', [{ text: `ЛИЧНЫЙ РАСХОД · ${state.me?.username || state.me?.owner || ''}`, color: PALETTE.positive, bold: true }]);
+      pushRich('lm-h-me', [{ text: `ЛИЧНЫЙ РАСХОД (7 ДНЕЙ) · ${state.me?.username || state.me?.owner || ''}`, color: PALETTE.positive, bold: true }]);
       pushRich('lm-me-tok', [
         { text: '  Токены Codex: ', color: PALETTE.muted },
         { text: formatTokensShort(p.totalTokens), color: PALETTE.green, bold: true },
@@ -3681,9 +3681,9 @@ function buildModalOverlay() {
           type: 'button',
           x: Math.max(2, w - 9),
           y: 0,
-          text: lim.loading ? '[…]' : '[↻]',
+          text: '[↻]',
           disabled: Boolean(lim.loading),
-          color: PALETTE.muted,
+          color: lim.loading ? PALETTE.dim : PALETTE.muted,
           bg: PALETTE.overlayBg,
           label: 'обновить лимиты',
           onActivate: () => loadLimits(true),
