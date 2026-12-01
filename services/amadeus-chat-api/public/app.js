@@ -586,7 +586,16 @@ const state = {
   midiPlaying: false,
   sfxEnabled: loadPref(SFX_PREF_KEY, '0') === '1',
   fontSize: (() => {
-    const n = Number(loadPref(FONT_SIZE_PREF_KEY, String(DEFAULT_FONT_SIZE)));
+    const ver = loadPref('amadeus.fontSizeDefaultVer', '');
+    const raw = loadPref(FONT_SIZE_PREF_KEY, '');
+    if (ver !== '14') {
+      savePref('amadeus.fontSizeDefaultVer', '14');
+      if (!raw || Number(raw) === 12) {
+        savePref(FONT_SIZE_PREF_KEY, String(DEFAULT_FONT_SIZE));
+        return DEFAULT_FONT_SIZE;
+      }
+    }
+    const n = Number(raw || DEFAULT_FONT_SIZE);
     return FONT_SIZES.includes(n) ? n : DEFAULT_FONT_SIZE;
   })(),
   fontId: (() => {
@@ -724,7 +733,7 @@ function syncMinWindowSize() {
 function applyFontSize(nextSize) {
   const clamped = FONT_SIZES.includes(nextSize)
     ? nextSize
-    : FONT_SIZES.reduce((best, s) => (Math.abs(s - nextSize) < Math.abs(best - nextSize) ? s : best), FONT_SIZE);
+    : FONT_SIZES.reduce((best, s) => (Math.abs(s - nextSize) < Math.abs(best - nextSize) ? s : best), DEFAULT_FONT_SIZE);
   const prev = state.fontSize;
   if (clamped === prev) return;
   state.fontSize = clamped;
@@ -1094,83 +1103,16 @@ function buildSplashItems() {
   });
 
   // Buttons perched directly above the horizontal bar (|@@|____________________) over 'u'
-  const font = activeFont();
   const enterTxt = '[войти]';
-  const minusTxt = '[-]';
-  const sizeLbl = `${state.fontSize}`;
-  const plusTxt = '[+]';
-  const ffPrevTxt = '[<]';
-  const ffLbl = font.label;
-  const ffNextTxt = '[>]';
-  const thPrevTxt = '[<]';
-  const thLbl = theme.label;
-  const thNextTxt = '[>]';
   const midiTxt = state.midiWanted
     ? state.midiPlaying
       ? '[♪ миди:вкл]'
       : '[♪ миди:вкл…]'
     : '[♪ миди:выкл]';
-  const reloadTxt = '[↻ обновить]';
-  const fontCtrlW = textWidth(minusTxt) + textWidth(sizeLbl) + textWidth(plusTxt);
-  const ffCtrlW = textWidth(ffPrevTxt) + textWidth(ffLbl) + textWidth(ffNextTxt);
-  const themeCtrlW = textWidth(thPrevTxt) + textWidth(thLbl) + textWidth(thNextTxt);
-  const reloadW = textWidth(reloadTxt);
-  const allInlineW = textWidth(enterTxt) + 2 + fontCtrlW + 2 + ffCtrlW + 2 + themeCtrlW + 2 + textWidth(midiTxt) + 2 + reloadW;
-  const compactBtnsW = textWidth(enterTxt) + 2 + fontCtrlW + 2 + textWidth(midiTxt);
+  const totalBtnsW = textWidth(enterTxt) + 2 + textWidth(midiTxt);
   const btnY = Math.max(2, Math.min(rows - 2, logoY + 15));
-  const allInline = logoX + 64 + allInlineW + 1 <= cols;
-  const totalBtnsW = allInline ? allInlineW : compactBtnsW;
   const btnX = Math.max(2, Math.min(cols - totalBtnsW - 1, logoX + 64));
-  const minusX = btnX + textWidth(enterTxt) + 2;
-  const sizeX = minusX + textWidth(minusTxt);
-  const plusX = sizeX + textWidth(sizeLbl);
-  const trioAboveFits = btnX + ffCtrlW + 2 + themeCtrlW + 2 + reloadW + 1 <= cols;
-  const pairAboveFits = btnX + ffCtrlW + 2 + themeCtrlW + 1 <= cols;
-
-  let ffPrevX, ffY, thPrevX, thY, midiX, reloadX, reloadY;
-  if (allInline) {
-    ffPrevX = plusX + textWidth(plusTxt) + 2;
-    ffY = btnY;
-    thPrevX = ffPrevX + ffCtrlW + 2;
-    thY = btnY;
-    midiX = thPrevX + themeCtrlW + 2;
-    reloadX = midiX + textWidth(midiTxt) + 2;
-    reloadY = btnY;
-  } else if (trioAboveFits) {
-    ffPrevX = btnX;
-    ffY = Math.max(2, btnY - 2);
-    thPrevX = ffPrevX + ffCtrlW + 2;
-    thY = ffY;
-    reloadX = thPrevX + themeCtrlW + 2;
-    reloadY = ffY;
-    midiX = plusX + textWidth(plusTxt) + 2;
-  } else if (pairAboveFits) {
-    ffPrevX = btnX;
-    ffY = Math.max(2, btnY - 2);
-    thPrevX = ffPrevX + ffCtrlW + 2;
-    thY = ffY;
-    reloadX = btnX;
-    reloadY = Math.max(2, btnY - 4);
-    midiX = plusX + textWidth(plusTxt) + 2;
-  } else {
-    ffPrevX = btnX;
-    ffY = Math.max(2, btnY - 4);
-    thPrevX = btnX;
-    thY = Math.max(2, btnY - 2);
-    reloadX = btnX + themeCtrlW + 2;
-    reloadY = thY;
-    if (reloadX + reloadW + 1 > cols) {
-      reloadX = btnX;
-      reloadY = Math.max(2, btnY - 6);
-    }
-    midiX = plusX + textWidth(plusTxt) + 2;
-  }
-  const ffLblX = ffPrevX + textWidth(ffPrevTxt);
-  const ffNextX = ffLblX + textWidth(ffLbl);
-  const thLblX = thPrevX + textWidth(thPrevTxt);
-  const thNextX = thLblX + textWidth(thLbl);
-  const isMinFs = state.fontSize <= FONT_SIZES[0];
-  const isMaxFs = state.fontSize >= FONT_SIZES[FONT_SIZES.length - 1];
+  const midiX = btnX + textWidth(enterTxt) + 2;
 
   items.push(
     {
@@ -1184,104 +1126,6 @@ function buildSplashItems() {
       onActivate: () => enterWorkspace(),
     },
     {
-      id: 'splash-fs-minus',
-      type: 'button',
-      x: minusX,
-      y: btnY,
-      text: minusTxt,
-      disabled: isMinFs,
-      color: PALETTE.muted,
-      bg: PALETTE.background,
-      label: 'уменьшить кегль',
-      onActivate: () => stepFontSize(-1),
-    },
-    {
-      id: 'splash-fs-val',
-      type: 'text',
-      x: sizeX,
-      y: btnY,
-      width: Math.max(1, textWidth(sizeLbl)),
-      text: sizeLbl,
-      color: state.fontSize !== DEFAULT_FONT_SIZE ? PALETTE.positive : PALETTE.muted,
-      bg: PALETTE.background,
-    },
-    {
-      id: 'splash-fs-plus',
-      type: 'button',
-      x: plusX,
-      y: btnY,
-      text: plusTxt,
-      disabled: isMaxFs,
-      color: PALETTE.muted,
-      bg: PALETTE.background,
-      label: 'увеличить кегль',
-      onActivate: () => stepFontSize(1),
-    },
-    {
-      id: 'splash-ff-prev',
-      type: 'button',
-      x: ffPrevX,
-      y: ffY,
-      text: ffPrevTxt,
-      color: PALETTE.muted,
-      bg: PALETTE.background,
-      label: 'предыдущий шрифт',
-      onActivate: () => stepFontFamily(-1),
-    },
-    {
-      id: 'splash-ff-val',
-      type: 'text',
-      x: ffLblX,
-      y: ffY,
-      width: Math.max(1, textWidth(ffLbl)),
-      text: ffLbl,
-      color: state.fontId !== MONO_FONTS[0].id ? PALETTE.positive : PALETTE.muted,
-      bg: PALETTE.background,
-    },
-    {
-      id: 'splash-ff-next',
-      type: 'button',
-      x: ffNextX,
-      y: ffY,
-      text: ffNextTxt,
-      color: PALETTE.muted,
-      bg: PALETTE.background,
-      label: 'следующий шрифт',
-      onActivate: () => stepFontFamily(1),
-    },
-    {
-      id: 'splash-th-prev',
-      type: 'button',
-      x: thPrevX,
-      y: thY,
-      text: thPrevTxt,
-      color: PALETTE.muted,
-      bg: PALETTE.background,
-      label: 'предыдущая цветовая схема',
-      onActivate: () => stepTheme(-1),
-    },
-    {
-      id: 'splash-th-val',
-      type: 'text',
-      x: thLblX,
-      y: thY,
-      width: Math.max(1, textWidth(thLbl)),
-      text: thLbl,
-      color: state.themeId !== THEMES[0].id ? PALETTE.positive : PALETTE.muted,
-      bg: PALETTE.background,
-    },
-    {
-      id: 'splash-th-next',
-      type: 'button',
-      x: thNextX,
-      y: thY,
-      text: thNextTxt,
-      color: PALETTE.muted,
-      bg: PALETTE.background,
-      label: 'следующая цветовая схема',
-      onActivate: () => stepTheme(1),
-    },
-    {
       id: 'splash-midi',
       type: 'button',
       x: midiX,
@@ -1290,17 +1134,6 @@ function buildSplashItems() {
       color: state.midiWanted ? PALETTE.positive : PALETTE.muted,
       bg: PALETTE.background,
       onActivate: () => toggleMidi(),
-    },
-    {
-      id: 'splash-reload',
-      type: 'button',
-      x: reloadX,
-      y: reloadY,
-      text: reloadTxt,
-      color: PALETTE.muted,
-      bg: PALETTE.background,
-      label: 'обновить интерфейс Amadeus',
-      onActivate: () => reloadApp(),
     }
   );
 
@@ -3162,7 +2995,7 @@ function buildMainItems() {
       width: sidebarW,
       height: panelH,
       color: PALETTE.line,
-      dividers: [2, 4],
+      dividers: [2, panelH - 3],
     });
 
     // Refresh button: "обновить" when space allows, compact "↻" when sidebar is narrow
@@ -3201,12 +3034,30 @@ function buildMainItems() {
           }
           showNotice('Обновлено');
         },
+      }
+    );
+
+    // Integrate scrollbar into right border of box-sidebar (x=1, width=sidebarW-1 -> rail on col sidebarW-1)
+    const sessScrollW = Math.max(10, sidebarW - 1);
+    const sessH = Math.max(3, panelH - 6);
+    const sessBuilt = buildSessionItems(sessScrollW - 1);
+    items.push(
+      {
+        id: 'scroll-sessions',
+        type: 'scroll',
+        x: 1,
+        y: panelTop + 3,
+        width: sessScrollW,
+        height: sessH,
+        label: 'список диалогов',
+        contentRows: sessBuilt.contentRows,
+        items: sessBuilt.items,
       },
       {
         id: 'btn-artifacts',
         type: 'button',
         x: 2,
-        y: panelTop + 3,
+        y: panelTop + panelH - 2,
         width: Math.max(10, sidebarW - 4),
         fullHitWidth: true,
         text: artActive ? '[● артефакты]' : '[артефакты]',
@@ -3215,22 +3066,6 @@ function buildMainItems() {
         onActivate: () => openArtifactsView(),
       }
     );
-
-    // Integrate scrollbar into right border of box-sidebar (x=1, width=sidebarW-1 -> rail on col sidebarW-1)
-    const sessScrollW = Math.max(10, sidebarW - 1);
-    const sessH = Math.max(3, panelH - 6);
-    const sessBuilt = buildSessionItems(sessScrollW - 1);
-    items.push({
-      id: 'scroll-sessions',
-      type: 'scroll',
-      x: 1,
-      y: panelTop + 5,
-      width: sessScrollW,
-      height: sessH,
-      label: 'список диалогов',
-      contentRows: sessBuilt.contentRows,
-      items: sessBuilt.items,
-    });
 
     // 2. Draggable Vertical Splitter (squeezing below 15 cols collapses sidebar into '>' strip)
     items.push({
