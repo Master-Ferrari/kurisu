@@ -562,6 +562,10 @@ const state = {
   platform: 'web',
   maximized: false,
   authed: false,
+  authChecking: true,
+  pendingEnter: false,
+  authEpoch: 0,
+  nativeSseWired: false,
   me: null,
   models: [],
   defaultModel: '',
@@ -626,7 +630,7 @@ function getNative() {
     hasAuth: () => (goApp.HasAuth ? goApp.HasAuth() : Promise.resolve(true)),
     ensureAuth: () => (goApp.EnsureAuth ? goApp.EnsureAuth() : Promise.resolve()),
     logout: () => (goApp.Logout ? goApp.Logout() : Promise.resolve()),
-    loginWithCode: (code) => (goApp.LoginWithCode ? goApp.LoginWithCode(code) : Promise.reject(new Error('Обнови приложение Amadeus'))),
+    loginWithCode: goApp.LoginWithCode ? (code) => goApp.LoginWithCode(code) : null,
     pickFolder: () => goApp.PickFolder(),
     connectFolder: (p) => goApp.ConnectFolder(p),
     disconnectFolder: () => goApp.DisconnectFolder(),
@@ -1389,7 +1393,7 @@ function buildSplashItems() {
   });
 
   // Buttons perched directly above the horizontal bar (|@@|____________________) over 'u'
-  const enterTxt = '[войти]';
+  const enterTxt = state.authChecking && state.pendingEnter ? '[вход…]' : '[войти]';
   const midiTxt = state.midiWanted
     ? state.midiPlaying
       ? '[♪ миди:вкл]'
@@ -1410,6 +1414,7 @@ function buildSplashItems() {
       x: btnX,
       y: btnY,
       text: enterTxt,
+      disabled: Boolean(state.authChecking && state.pendingEnter),
       color: PALETTE.positive,
       bg: PALETTE.background,
       onActivate: () => enterWorkspace(),
@@ -2339,9 +2344,10 @@ function buildModalOverlay() {
             body: JSON.stringify({ code }),
           });
         }
-        await loadAuthenticatedData();
-        state.modal = null;
-        enterWorkspace();
+        state.authEpoch++;
+        state.authChecking = false;
+        state.pendingEnter = true;
+        await loadAuthenticatedData({ epoch: state.authEpoch, openWorkspaceIfPending: true });
       } catch (err) {
         m.busy = false;
         m.error = typeof err === 'string' ? err : err?.message || 'Код устарел';
@@ -4595,6 +4601,9 @@ function draw() {
 // --- Actions ---
 
 async function logoutApp() {
+  state.authEpoch++;
+  state.authChecking = false;
+  state.pendingEnter = false;
   try {
     await api('/app/logout', { method: 'POST', body: '{}' });
   } catch {}
@@ -4625,6 +4634,11 @@ async function logoutApp() {
 
 function enterWorkspace() {
   if (state.screen === 'main') return;
+  if (state.authChecking) {
+    state.pendingEnter = true;
+    draw();
+    return;
+  }
   if (!state.authed) {
     state.modal = {
       kind: 'login-code',
@@ -5449,9 +5463,13 @@ function connectSSE() {
   // Desktop Wails app streams SSE directly from Go via runtime.EventsEmit("amadeus:sse")
   // (bypasses Wails AssetServer's buffered HTTP ResponseWriter!).
   if (getNative() && window.runtime?.EventsOn) {
-    window.runtime.EventsOn('amadeus:sse', (msg) => {
-      if (msg && msg.event) handleStreamEvent(msg.event, msg.data);
-    });
+    if (!state.nativeSseWired) {
+      state.nativeSseWired = true;
+      window.runtime.EventsOn('amadeus:sse', (msg) => {
+        if (!state.authed) return;
+        if (msg && msg.event) handleStreamEvent(msg.event, msg.data);
+      });
+    }
     return;
   }
   if (state.es) state.es.close();
@@ -5626,26 +5644,58 @@ function animTick(now) {
   frame.repaint();
 }
 
-async function loadAuthenticatedData() {
+async function loadAuthenticatedData({ epoch = state.authEpoch, openWorkspaceIfPending = true } = {}) {
   const native = getNative();
-  const [meRes, modelsRes] = await Promise.all([
-    api('/app/api/me'),
-    api('/app/api/models').catch(() => ({ models: [], defaultModel: '' })),
-  ]);
+  const meRes = await api('/app/api/me');
+  if (epoch !== state.authEpoch) return false;
   state.authed = true;
+  state.authChecking = false;
   state.me = meRes;
-  state.models = modelsRes.models || [];
-  state.defaultModel = modelsRes.defaultModel || '';
   if (state.me.thinkingDefault) state.thinking = state.me.thinkingDefault;
   if (!native && state.me.folder?.connected) {
     state.pcMount = { connected: true, name: state.me.folder.name };
   }
-  await refreshSessions();
-  if (state.sessions.length) {
-    await selectSession(state.sessions[0].key);
+  if (state.modal?.kind === 'login-code') {
+    state.modal = null;
   }
+  const shouldEnter = openWorkspaceIfPending && state.pendingEnter;
+  state.pendingEnter = false;
+  if (shouldEnter) {
+    enterWorkspace();
+  } else {
+    draw();
+  }
+
   connectSSE();
-  draw();
+  api('/app/api/models')
+    .then((modelsRes) => {
+      if (epoch !== state.authEpoch || !state.authed) return;
+      state.models = modelsRes.models || [];
+      state.defaultModel = modelsRes.defaultModel || '';
+      draw();
+    })
+    .catch(() => {});
+
+  try {
+    await refreshSessions();
+    if (epoch !== state.authEpoch || !state.authed) return true;
+    if (state.sessions.length && !state.activeKey) {
+      await selectSession(state.sessions[0].key);
+    }
+  } catch {}
+  return true;
+}
+
+function finishUnauthenticatedCheck(epoch) {
+  if (epoch !== state.authEpoch) return;
+  state.authed = false;
+  state.authChecking = false;
+  if (state.pendingEnter) {
+    state.pendingEnter = false;
+    enterWorkspace();
+  } else {
+    draw();
+  }
 }
 
 async function init() {
@@ -5685,6 +5735,12 @@ async function init() {
     state.platform = 'web';
   }
 
+  const epoch = state.authEpoch;
+  if (native && !desktopHasAuth) {
+    state.authed = false;
+    state.authChecking = false;
+  }
+
   draw();
   requestAnimationFrame(animTick);
 
@@ -5692,27 +5748,31 @@ async function init() {
   startMidiIfWanted();
 
   if (native && !desktopHasAuth) {
-    state.authed = false;
     return;
   }
 
   try {
-    await loadAuthenticatedData();
+    await loadAuthenticatedData({ epoch });
   } catch (err) {
+    if (epoch !== state.authEpoch) return;
     if (err?.status === 401 && native?.ensureAuth) {
       try {
         await native.ensureAuth();
-        await loadAuthenticatedData();
+        if (epoch !== state.authEpoch) return;
+        await loadAuthenticatedData({ epoch });
         return;
       } catch {
-        state.authed = false;
+        finishUnauthenticatedCheck(epoch);
         return;
       }
     }
     if (err?.status === 401) {
-      state.authed = false;
+      finishUnauthenticatedCheck(epoch);
       return;
     }
+    state.authChecking = false;
+    state.pendingEnter = false;
+    draw();
     showNotice('Ошибка загрузки: ' + err.message, 10000);
   }
 }

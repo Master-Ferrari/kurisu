@@ -890,22 +890,22 @@ export function createChatApiServer({
       if (req.method === "GET" && pathname === "/app/api/me") {
         let folder = null;
         let pairedDevices = [];
-        try {
-          const d = await pilot({ action: "devices", user: owner });
-          const active = d?.devices?.[0];
-          if (active) {
-            folder = {
-              connected: true,
-              name: active.shares?.[0]?.name || "project",
-              deviceShortId: String(active.id || "").slice(0, 8),
-            };
-          }
-          const b = await pilot({ action: "bindings", user: owner });
-          if (Array.isArray(b?.bindings)) {
-            pairedDevices = b.bindings.map((x) => ({ label: x.label || "PC" }));
-          }
-        } catch {}
-        const username = await resolveOwnerUsername(owner);
+        const [d, b, username] = await Promise.all([
+          pilot({ action: "devices", user: owner }, 2500).catch(() => null),
+          pilot({ action: "bindings", user: owner }, 2500).catch(() => null),
+          resolveOwnerUsername(owner),
+        ]);
+        const active = d?.devices?.[0];
+        if (active) {
+          folder = {
+            connected: true,
+            name: active.shares?.[0]?.name || "project",
+            deviceShortId: String(active.id || "").slice(0, 8),
+          };
+        }
+        if (Array.isArray(b?.bindings)) {
+          pairedDevices = b.bindings.map((x) => ({ label: x.label || "PC" }));
+        }
         return sendJson(res, 200, {
           owner,
           username,

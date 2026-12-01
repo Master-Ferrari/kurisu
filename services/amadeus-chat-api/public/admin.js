@@ -23,6 +23,7 @@ const state = {
   cols: 120,
   rows: 42,
   loading: true,
+  authChecking: true,
   authed: false,
   me: null,
   users: [],
@@ -225,13 +226,16 @@ async function verifyAdminCode() {
   state.loginInfo = '';
   draw();
   try {
-    await api('/admin/auth/verify-code', {
+    const res = await api('/admin/auth/verify-code', {
       method: 'POST',
       body: JSON.stringify({ target, code }),
     });
     state.loginCode = '';
     state.loginStep = 'target';
     state.loginBusy = false;
+    state.authed = true;
+    state.authChecking = false;
+    if (res?.owner) state.me = { owner: res.owner, username: state.loginDisplay || '' };
     await loadUsers();
   } catch (err) {
     state.loginBusy = false;
@@ -252,8 +256,11 @@ async function loginByToken() {
   state.loginError = '';
   draw();
   try {
-    await api('/admin/auth/login-token', { method: 'POST', body: JSON.stringify({ token }) });
+    const res = await api('/admin/auth/login-token', { method: 'POST', body: JSON.stringify({ token }) });
     state.loginToken = '';
+    state.authed = true;
+    state.authChecking = false;
+    if (res?.owner) state.me = { owner: res.owner, username: '' };
     await loadUsers();
   } catch (err) {
     state.loginError = err.message;
@@ -280,6 +287,7 @@ async function issueTokenForAdmin(id) {
 async function logout() {
   await api('/admin/auth/logout', { method: 'POST' }).catch(() => {});
   state.authed = false;
+  state.authChecking = false;
   state.users = [];
   state.me = null;
   state.modal = null;
@@ -356,6 +364,22 @@ function modalCloseBtn(id, w) {
       draw();
     },
   };
+}
+
+function buildCheckingItems() {
+  const cols = state.cols;
+  const rows = state.rows;
+  const w = Math.min(cols - 4, 42);
+  const h = 5;
+  const x = Math.floor((cols - w) / 2);
+  const y = Math.max(2, Math.floor((rows - h) / 2));
+  const msg = 'проверка сессии…';
+  return [
+    { id: 'tb-bg', type: 'text', x: 0, y: 0, width: cols, text: ' '.repeat(cols), bg: PALETTE.titleBg },
+    { id: 'tb-title', type: 'text', x: 2, y: 0, width: 34, text: 'KURISU ADMIN · панель управления', color: PALETTE.positive, bg: PALETTE.titleBg },
+    { id: 'chk-box', type: 'box', x, y, width: w, height: h, title: 'kurisu admin', color: PALETTE.line, titleColor: PALETTE.positive, bg: '#171126' },
+    { id: 'chk-txt', type: 'text', x: x + Math.max(2, Math.floor((w - textWidth(msg)) / 2)), y: y + 2, width: w - 4, text: msg, color: PALETTE.muted },
+  ];
 }
 
 function buildLoginItems() {
@@ -1163,7 +1187,11 @@ function buildMainItems() {
 }
 
 function draw() {
-  const items = state.authed ? buildMainItems() : buildLoginItems();
+  const items = state.authChecking
+    ? buildCheckingItems()
+    : state.authed
+      ? buildMainItems()
+      : buildLoginItems();
   frame.render(items);
 }
 
@@ -1192,7 +1220,24 @@ window.addEventListener('resize', () => {
 async function init() {
   await frame.fontReady;
   draw();
-  await loadUsers();
+  try {
+    const chk = await api('/admin/api/check');
+    state.authed = true;
+    state.authChecking = false;
+    state.me = { owner: chk.owner, username: chk.username || '' };
+    state.loginError = '';
+    draw();
+    await loadUsers();
+  } catch (err) {
+    state.authed = false;
+    state.authChecking = false;
+    state.loading = false;
+    if (err.status === 403) {
+      state.loginError = 'У этой учётной записи нет прав администратора';
+    }
+    draw();
+    setTimeout(() => frame.focus('lg-target'), 0);
+  }
 }
 
 init();
