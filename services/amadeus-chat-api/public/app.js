@@ -1944,7 +1944,6 @@ function buildMessageItems(innerW, viewH) {
       ? [
           { text: 'Личные заметки, ссылки, фрагменты кода и файлы — здесь никто не отвечает.', color: PALETTE.foreground },
           { text: 'Все сообщения и вложения мгновенно видны во всех твоих инстанциях Amadeus на любых устройствах.', color: PALETTE.green },
-          { text: 'В меню (···) у каждой заметки можно скопировать текст или удалить её.', color: PALETTE.muted },
         ]
       : state.activeKey
         ? [
@@ -4947,7 +4946,7 @@ function buildMainItems() {
     value: state.composerText,
     forceClear: state.composerClearFlag,
     noUnderline: true,
-    placeholder: isSelfChatActive() ? 'Записать в самочат' : 'Ответить Курису',
+    placeholder: isSelfChatActive() ? 'Написать' : 'Ответить Курису',
     label: 'поле ввода сообщения',
     disabled: !state.activeKey,
     onInput: (v) => {
