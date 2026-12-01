@@ -384,24 +384,25 @@ export function createChatApiServer({
     return owner;
   }
 
+  const NO_STORE = "no-store, no-cache, must-revalidate";
   const staticFiles = {
-    "/app": { file: "index.html", type: "text/html; charset=utf-8", cache: "no-cache" },
-    "/app/": { file: "index.html", type: "text/html; charset=utf-8", cache: "no-cache" },
-    "/app/styles.css": { file: "styles.css", type: "text/css; charset=utf-8", cache: "no-cache" },
-    "/app/app.js": { file: "app.js", type: "application/javascript; charset=utf-8", cache: "no-cache" },
-    "/app/kas1.js": { file: "kas1.js", type: "application/javascript; charset=utf-8", cache: "no-cache" },
-    "/app/midi.js": { file: "midi.js", type: "application/javascript; charset=utf-8", cache: "no-cache" },
-    "/app/framemono/index.js": { file: "framemono/index.js", type: "application/javascript; charset=utf-8", cache: "no-cache" },
-    "/app/framemono/grid.js": { file: "framemono/grid.js", type: "application/javascript; charset=utf-8", cache: "no-cache" },
-    "/app/framemono/font-coverage.js": { file: "framemono/font-coverage.js", type: "application/javascript; charset=utf-8", cache: "no-cache" },
-    "/app/framemono/style.css": { file: "framemono/style.css", type: "text/css; charset=utf-8", cache: "no-cache" },
+    "/app": { file: "index.html", type: "text/html; charset=utf-8", cache: NO_STORE },
+    "/app/": { file: "index.html", type: "text/html; charset=utf-8", cache: NO_STORE },
+    "/app/styles.css": { file: "styles.css", type: "text/css; charset=utf-8", cache: NO_STORE },
+    "/app/app.js": { file: "app.js", type: "application/javascript; charset=utf-8", cache: NO_STORE },
+    "/app/kas1.js": { file: "kas1.js", type: "application/javascript; charset=utf-8", cache: NO_STORE },
+    "/app/midi.js": { file: "midi.js", type: "application/javascript; charset=utf-8", cache: NO_STORE },
+    "/app/framemono/index.js": { file: "framemono/index.js", type: "application/javascript; charset=utf-8", cache: NO_STORE },
+    "/app/framemono/grid.js": { file: "framemono/grid.js", type: "application/javascript; charset=utf-8", cache: NO_STORE },
+    "/app/framemono/font-coverage.js": { file: "framemono/font-coverage.js", type: "application/javascript; charset=utf-8", cache: NO_STORE },
+    "/app/framemono/style.css": { file: "framemono/style.css", type: "text/css; charset=utf-8", cache: NO_STORE },
     "/app/framemono/fonts/PTMono-Regular.ttf": { file: "framemono/fonts/PTMono-Regular.ttf", type: "font/ttf", cache: "public, max-age=86400" },
     "/app/assets/kurisu.kasc": { file: "assets/kurisu.kasc", type: "application/octet-stream", cache: "public, max-age=86400" },
     "/app/assets/hacking-to-the-gate.mid": { file: "assets/hacking-to-the-gate.mid", type: "audio/midi", cache: "public, max-age=86400" },
-    "/admin": { file: "admin.html", type: "text/html; charset=utf-8", cache: "no-cache" },
-    "/admin/": { file: "admin.html", type: "text/html; charset=utf-8", cache: "no-cache" },
-    "/admin/admin.js": { file: "admin.js", type: "application/javascript; charset=utf-8", cache: "no-cache" },
-    "/admin/styles.css": { file: "styles.css", type: "text/css; charset=utf-8", cache: "no-cache" },
+    "/admin": { file: "admin.html", type: "text/html; charset=utf-8", cache: NO_STORE },
+    "/admin/": { file: "admin.html", type: "text/html; charset=utf-8", cache: NO_STORE },
+    "/admin/admin.js": { file: "admin.js", type: "application/javascript; charset=utf-8", cache: NO_STORE },
+    "/admin/styles.css": { file: "styles.css", type: "text/css; charset=utf-8", cache: NO_STORE },
   };
 
   const server = http.createServer(async (req, res) => {

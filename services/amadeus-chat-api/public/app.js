@@ -297,7 +297,45 @@ const THEMES = [
       scheme: 'dark',
     },
   },
-  // 7. Light #1 — AcerolaFX_DistantPast.ini (_Color1..6 slate-stone & misty sage)
+  // 7. Dark #7 — Graphite Monochrome (AcerolaFX_Narc style dark gray)
+  {
+    id: 'graphite',
+    label: 'графит',
+    scheme: 'dark',
+    acerola: true,
+    logo: ['#f2f2f5', '#c8c8d0', '#8e8e98'],
+    kas1: {
+      rampStops: ['#38383d', '#5c5c64', '#8a8a94', '#b8b8c2', '#dedee6', '#f5f5fa'],
+      cloudHex: '#787882',
+      divHex: '#b4b4be',
+      light: false,
+    },
+    palette: {
+      background: '#141416',
+      foreground: '#e6e6e8',
+      line: '#383840',
+      positive: '#d4d4dc',
+      negative: '#e07882',
+      muted: '#9696a0',
+      dim: '#666670',
+      userAccent: '#f0f0f5',
+      botAccent: '#b8b8c2',
+      green: '#8fd4a4',
+      amber: '#d9be86',
+      amberDim: '#736548',
+      codeBg: '#1c1c20',
+      codeInk: '#e4e4e8',
+      cardBg: '#18181c',
+      overlayBg: '#1a1a1e',
+      activeBg: '#28282e',
+      titleBg: '#0f0f11',
+      placeholder: '#6f6f7a',
+      selectionBg: '#7a7a8888',
+      scrim: 'rgba(10,10,12,0.76)',
+      scheme: 'dark',
+    },
+  },
+  // 8. Light #1 — AcerolaFX_DistantPast.ini (_Color1..6 slate-stone & misty sage)
   {
     id: 'distant-past',
     label: 'distant past',
@@ -411,7 +449,7 @@ const THEMES = [
       scheme: 'light',
     },
   },
-  // 10. Light #4 — Glacier Daylight Snow & Cobalt
+  // 11. Light #4 — Glacier Daylight Snow & Cobalt
   {
     id: 'glacier',
     label: 'ледник',
@@ -446,6 +484,44 @@ const THEMES = [
       placeholder: '#788fa8',
       selectionBg: '#3b82e64d',
       scrim: 'rgba(22,34,51,0.42)',
+      scheme: 'light',
+    },
+  },
+  // 12. Light #5 — Ash / Silver Paper (Monochrome light gray)
+  {
+    id: 'ash',
+    label: 'пепел',
+    scheme: 'light',
+    acerola: false,
+    logo: ['#1f1f24', '#42424c', '#666672'],
+    kas1: {
+      rampStops: ['#cdced4', '#a8a8b2', '#82828c', '#5e5e68', '#3c3c45', '#1b1b21'],
+      cloudHex: '#73737d',
+      divHex: '#4a4a54',
+      light: true,
+    },
+    palette: {
+      background: '#e9e9ec',
+      foreground: '#1d1d21',
+      line: '#bdbdc6',
+      positive: '#33333b',
+      negative: '#b03542',
+      muted: '#5d5d66',
+      dim: '#82828c',
+      userAccent: '#2b2b33',
+      botAccent: '#52525c',
+      green: '#2e6e48',
+      amber: '#8f5e24',
+      amberDim: '#b09d84',
+      codeBg: '#dedee3',
+      codeInk: '#1d1d21',
+      cardBg: '#e3e3e7',
+      overlayBg: '#f1f1f3',
+      activeBg: '#d1d1d8',
+      titleBg: '#dfdfe4',
+      placeholder: '#7a7a84',
+      selectionBg: '#6e6e7a55',
+      scrim: 'rgba(29,29,33,0.42)',
       scheme: 'light',
     },
   },
@@ -743,6 +819,36 @@ function stepFontFamily(delta) {
   applyFontFamily(MONO_FONTS[next].id);
 }
 
+let reloadingApp = false;
+async function reloadApp() {
+  if (reloadingApp) return;
+  reloadingApp = true;
+  showNotice('Обновление Amadeus…', 8000);
+  try {
+    window.AmadeusMIDI?.stop?.();
+  } catch {}
+  try {
+    if (state.es) {
+      state.es.close();
+      state.es = null;
+    }
+  } catch {}
+  const assets = [
+    '/app/',
+    '/app/app.js',
+    '/app/kas1.js',
+    '/app/midi.js',
+    '/app/styles.css',
+    '/app/framemono/index.js',
+    '/app/framemono/grid.js',
+    '/app/framemono/style.css',
+  ];
+  await Promise.all(
+    assets.map((u) => fetch(u, { cache: 'reload', credentials: 'include' }).catch(() => {}))
+  );
+  window.location.replace('/app/?r=' + Date.now());
+}
+
 function setSidebarCollapsed(collapsed) {
   const next = Boolean(collapsed);
   if (state.sidebarCollapsed === next) return;
@@ -994,10 +1100,12 @@ function buildSplashItems() {
       ? '[♪ миди:вкл]'
       : '[♪ миди:вкл…]'
     : '[♪ миди:выкл]';
+  const reloadTxt = '[↻ обновить]';
   const fontCtrlW = textWidth(minusTxt) + textWidth(sizeLbl) + textWidth(plusTxt);
   const ffCtrlW = textWidth(ffPrevTxt) + textWidth(ffLbl) + textWidth(ffNextTxt);
   const themeCtrlW = textWidth(thPrevTxt) + textWidth(thLbl) + textWidth(thNextTxt);
-  const allInlineW = textWidth(enterTxt) + 2 + fontCtrlW + 2 + ffCtrlW + 2 + themeCtrlW + 2 + textWidth(midiTxt);
+  const reloadW = textWidth(reloadTxt);
+  const allInlineW = textWidth(enterTxt) + 2 + fontCtrlW + 2 + ffCtrlW + 2 + themeCtrlW + 2 + textWidth(midiTxt) + 2 + reloadW;
   const compactBtnsW = textWidth(enterTxt) + 2 + fontCtrlW + 2 + textWidth(midiTxt);
   const btnY = Math.max(2, Math.min(rows - 2, logoY + 15));
   const allInline = logoX + 64 + allInlineW + 1 <= cols;
@@ -1006,26 +1114,45 @@ function buildSplashItems() {
   const minusX = btnX + textWidth(enterTxt) + 2;
   const sizeX = minusX + textWidth(minusTxt);
   const plusX = sizeX + textWidth(sizeLbl);
+  const trioAboveFits = btnX + ffCtrlW + 2 + themeCtrlW + 2 + reloadW + 1 <= cols;
   const pairAboveFits = btnX + ffCtrlW + 2 + themeCtrlW + 1 <= cols;
 
-  let ffPrevX, ffY, thPrevX, thY, midiX;
+  let ffPrevX, ffY, thPrevX, thY, midiX, reloadX, reloadY;
   if (allInline) {
     ffPrevX = plusX + textWidth(plusTxt) + 2;
     ffY = btnY;
     thPrevX = ffPrevX + ffCtrlW + 2;
     thY = btnY;
     midiX = thPrevX + themeCtrlW + 2;
+    reloadX = midiX + textWidth(midiTxt) + 2;
+    reloadY = btnY;
+  } else if (trioAboveFits) {
+    ffPrevX = btnX;
+    ffY = Math.max(2, btnY - 2);
+    thPrevX = ffPrevX + ffCtrlW + 2;
+    thY = ffY;
+    reloadX = thPrevX + themeCtrlW + 2;
+    reloadY = ffY;
+    midiX = plusX + textWidth(plusTxt) + 2;
   } else if (pairAboveFits) {
     ffPrevX = btnX;
     ffY = Math.max(2, btnY - 2);
     thPrevX = ffPrevX + ffCtrlW + 2;
     thY = ffY;
+    reloadX = btnX;
+    reloadY = Math.max(2, btnY - 4);
     midiX = plusX + textWidth(plusTxt) + 2;
   } else {
     ffPrevX = btnX;
     ffY = Math.max(2, btnY - 4);
     thPrevX = btnX;
     thY = Math.max(2, btnY - 2);
+    reloadX = btnX + themeCtrlW + 2;
+    reloadY = thY;
+    if (reloadX + reloadW + 1 > cols) {
+      reloadX = btnX;
+      reloadY = Math.max(2, btnY - 6);
+    }
     midiX = plusX + textWidth(plusTxt) + 2;
   }
   const ffLblX = ffPrevX + textWidth(ffPrevTxt);
@@ -1153,6 +1280,17 @@ function buildSplashItems() {
       color: state.midiWanted ? PALETTE.positive : PALETTE.muted,
       bg: PALETTE.background,
       onActivate: () => toggleMidi(),
+    },
+    {
+      id: 'splash-reload',
+      type: 'button',
+      x: reloadX,
+      y: reloadY,
+      text: reloadTxt,
+      color: PALETTE.muted,
+      bg: PALETTE.background,
+      label: 'обновить интерфейс Amadeus',
+      onActivate: () => reloadApp(),
     }
   );
 
@@ -2687,6 +2825,22 @@ function buildMainItems() {
         }
         draw();
       },
+    });
+    sxRight -= 1;
+  }
+
+  const reloadFooterTxt = cols >= 98 ? '[↻ обновить]' : '[↻]';
+  if (sxRight - textWidth(reloadFooterTxt) > 26) {
+    sxRight -= textWidth(reloadFooterTxt);
+    items.push({
+      id: 'st-reload',
+      type: 'button',
+      x: sxRight,
+      y: statusY,
+      text: reloadFooterTxt,
+      color: PALETTE.muted,
+      label: 'обновить интерфейс Amadeus',
+      onActivate: () => reloadApp(),
     });
     sxRight -= 1;
   }
