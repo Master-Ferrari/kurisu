@@ -366,6 +366,17 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
           }).end(JSON.stringify({ ok: true, owner }));
           return;
         }
+        if (urlPath === '/app/logout' && req.method === 'POST') {
+          res.writeHead(200, {
+            'Content-Type': 'application/json',
+            'Cache-Control': 'no-store',
+            'Set-Cookie': [
+              'amadeus_app=; Path=/app; HttpOnly; Secure; SameSite=Strict; Max-Age=0',
+              'amadeus_admin=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0',
+            ],
+          }).end(JSON.stringify({ ok: true }));
+          return;
+        }
         if (urlPath === '/app/auth/request-code' && req.method === 'POST') {
           const data = await body(req);
           const r = await callChatApiJson('POST', '/app/auth/request-code', data);

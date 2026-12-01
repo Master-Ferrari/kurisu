@@ -623,6 +623,7 @@ function getNative() {
   return {
     hasAuth: () => (goApp.HasAuth ? goApp.HasAuth() : Promise.resolve(true)),
     ensureAuth: () => (goApp.EnsureAuth ? goApp.EnsureAuth() : Promise.resolve()),
+    logout: () => (goApp.Logout ? goApp.Logout() : Promise.resolve()),
     loginWithCode: (code) => (goApp.LoginWithCode ? goApp.LoginWithCode(code) : Promise.reject(new Error('Обнови приложение Amadeus'))),
     pickFolder: () => goApp.PickFolder(),
     connectFolder: (p) => goApp.ConnectFolder(p),
@@ -1110,10 +1111,13 @@ function buildSplashItems() {
       ? '[♪ миди:вкл]'
       : '[♪ миди:вкл…]'
     : '[♪ миди:выкл]';
-  const totalBtnsW = textWidth(enterTxt) + 2 + textWidth(midiTxt);
+  const logoutTxt = '[разлогиниться]';
+  const totalBtnsW =
+    textWidth(enterTxt) + 2 + textWidth(midiTxt) + (state.authed ? 2 + textWidth(logoutTxt) : 0);
   const btnY = Math.max(2, Math.min(rows - 2, logoY + 15));
   const btnX = Math.max(2, Math.min(cols - totalBtnsW - 1, logoX + 64));
   const midiX = btnX + textWidth(enterTxt) + 2;
+  const logoutX = midiX + textWidth(midiTxt) + 2;
 
   items.push(
     {
@@ -1137,6 +1141,20 @@ function buildSplashItems() {
       onActivate: () => toggleMidi(),
     }
   );
+
+  if (state.authed) {
+    items.push({
+      id: 'splash-logout',
+      type: 'button',
+      x: logoutX,
+      y: btnY,
+      text: logoutTxt,
+      color: PALETTE.muted,
+      intent: 'danger',
+      bg: PALETTE.background,
+      onActivate: () => logoutApp(),
+    });
+  }
 
   if (state.notice) {
     items.push({
@@ -3866,6 +3884,35 @@ function draw() {
 }
 
 // --- Actions ---
+
+async function logoutApp() {
+  try {
+    await api('/app/logout', { method: 'POST', body: '{}' });
+  } catch {}
+  try {
+    await getNative()?.logout?.();
+  } catch {}
+  try {
+    if (state.es) {
+      state.es.close();
+      state.es = null;
+    }
+  } catch {}
+  state.authed = false;
+  state.me = null;
+  state.sessions = [];
+  state.activeKey = null;
+  state.messages = [];
+  state.artifacts = [];
+  state.pendingAttachments = [];
+  state.pendingPairing = null;
+  state.streamingRunId = null;
+  state.streamingText = '';
+  state.rightView = 'chat';
+  state.modal = null;
+  state.screen = 'splash';
+  showNotice('Вы вышли из аккаунта');
+}
 
 function enterWorkspace() {
   if (state.screen === 'main') return;

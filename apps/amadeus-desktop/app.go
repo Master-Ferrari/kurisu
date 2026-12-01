@@ -185,6 +185,22 @@ func (a *App) HasAuth() bool {
 	return validateInvite(a.cfg.Invite) == nil
 }
 
+func (a *App) Logout() error {
+	a.sseMu.Lock()
+	if a.sseCancel != nil {
+		a.sseCancel()
+		a.sseCancel = nil
+	}
+	a.sseMu.Unlock()
+	a.ws.Disconnect()
+	a.cfg.Invite = ""
+	_ = saveConfig(a.cfg)
+	if jar, err := cookiejar.New(nil); err == nil {
+		a.httpClient.Jar = jar
+	}
+	return nil
+}
+
 func (a *App) LoginWithCode(code string) error {
 	trimmed := strings.TrimSpace(code)
 	if trimmed == "" {
