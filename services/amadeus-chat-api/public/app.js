@@ -2135,6 +2135,91 @@ function buildModalOverlay() {
     };
   }
 
+  if (m.kind === 'footer-settings') {
+    const curFont = activeFont();
+    const curTheme = activeTheme();
+    const fsValStr = String(state.fontSize);
+    const isMinFs = state.fontSize <= FONT_SIZES[0];
+    const isMaxFs = state.fontSize >= FONT_SIZES[FONT_SIZES.length - 1];
+    const sfxTxt = state.sfxEnabled ? '[звуки:вкл]' : '[звуки:выкл]';
+    const midiTxt = state.midiWanted ? '[♪ миди:вкл]' : '[♪ миди:выкл]';
+    const userTag = state.me ? state.me.username || state.me.owner : 'подключение…';
+
+    const twoCol = state.cols - 4 >= 48;
+    const w = Math.min(state.cols - 4, twoCol ? 62 : 42);
+    const h = twoCol ? 15 : 19;
+    const x = Math.floor((state.cols - w) / 2);
+    const y = Math.floor((state.rows - h) / 2);
+    const col1X = 3;
+    const col2X = twoCol ? Math.max(26, Math.floor(w / 2) + 2) : 3;
+
+    const fsRow = 3;
+    const ffRow = 6;
+    const thRow = 9;
+    const sfxRow = twoCol ? 3 : 11;
+    const midiRow = twoCol ? 6 : 13;
+    const relRow = twoCol ? 9 : 15;
+    const splRow = twoCol ? 12 : 17;
+
+    const modalItems = [
+      { id: 'fm-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'настройки интерфейса', color: PALETTE.positive },
+      modalCloseBtn('fm-close', w),
+      // Font size stepper
+      { id: 'fm-fs-lbl', type: 'text', x: col1X, y: fsRow - 1, width: 14, text: 'кегль', color: PALETTE.dim },
+      { id: 'fm-fs-minus', type: 'button', x: col1X, y: fsRow, text: '[-]', disabled: isMinFs, color: PALETTE.muted, label: 'уменьшить кегль', onActivate: () => stepFontSize(-1) },
+      { id: 'fm-fs-val', type: 'text', x: col1X + 4, y: fsRow, width: Math.max(2, textWidth(fsValStr)), text: fsValStr, color: state.fontSize !== DEFAULT_FONT_SIZE ? PALETTE.positive : PALETTE.foreground },
+      { id: 'fm-fs-plus', type: 'button', x: col1X + 5 + textWidth(fsValStr), y: fsRow, text: '[+]', disabled: isMaxFs, color: PALETTE.muted, label: 'увеличить кегль', onActivate: () => stepFontSize(1) },
+      // Font family stepper
+      { id: 'fm-ff-lbl', type: 'text', x: col1X, y: ffRow - 1, width: 14, text: 'шрифт', color: PALETTE.dim },
+      { id: 'fm-ff-prev', type: 'button', x: col1X, y: ffRow, text: '[<]', color: PALETTE.muted, label: 'предыдущий шрифт', onActivate: () => stepFontFamily(-1) },
+      { id: 'fm-ff-val', type: 'text', x: col1X + 4, y: ffRow, width: Math.max(1, textWidth(curFont.label)), text: curFont.label, color: state.fontId !== MONO_FONTS[0].id ? PALETTE.positive : PALETTE.foreground },
+      { id: 'fm-ff-next', type: 'button', x: col1X + 5 + textWidth(curFont.label), y: ffRow, text: '[>]', color: PALETTE.muted, label: 'следующий шрифт', onActivate: () => stepFontFamily(1) },
+      // Theme stepper
+      { id: 'fm-th-lbl', type: 'text', x: col1X, y: thRow - 1, width: 14, text: 'тема', color: PALETTE.dim },
+      { id: 'fm-th-prev', type: 'button', x: col1X, y: thRow, text: '[<]', color: PALETTE.muted, label: 'предыдущая цветовая схема', onActivate: () => stepTheme(-1) },
+      { id: 'fm-th-val', type: 'text', x: col1X + 4, y: thRow, width: Math.max(1, textWidth(curTheme.label)), text: curTheme.label, color: state.themeId !== THEMES[0].id ? PALETTE.positive : PALETTE.foreground },
+      { id: 'fm-th-next', type: 'button', x: col1X + 5 + textWidth(curTheme.label), y: thRow, text: '[>]', color: PALETTE.muted, label: 'следующая цветовая схема', onActivate: () => stepTheme(1) },
+      // Audio & navigation actions
+      { id: 'fm-sfx', type: 'button', x: col2X, y: sfxRow, text: sfxTxt, color: state.sfxEnabled ? PALETTE.positive : PALETTE.muted, onActivate: () => toggleSfx() },
+      { id: 'fm-midi', type: 'button', x: col2X, y: midiRow, text: midiTxt, color: state.midiWanted ? PALETTE.positive : PALETTE.muted, onActivate: () => toggleMidi() },
+      { id: 'fm-reload', type: 'button', x: col2X, y: relRow, text: '[↻ обновить]', color: PALETTE.muted, label: 'обновить интерфейс Amadeus', onActivate: () => { state.modal = null; reloadApp(); } },
+      {
+        id: 'fm-splash',
+        type: 'button',
+        x: col2X,
+        y: splRow,
+        text: '[приветствие]',
+        color: PALETTE.muted,
+        onActivate: () => {
+          state.modal = null;
+          state.screen = 'splash';
+          syncMinWindowSize();
+          const next = computeGridSize();
+          if (next.cols !== state.cols || next.rows !== state.rows) {
+            state.cols = next.cols;
+            state.rows = next.rows;
+            frame.resizeGrid(state.cols, state.rows);
+          }
+          draw();
+        },
+      },
+    ];
+    if (twoCol) {
+      modalItems.push({ id: 'fm-user', type: 'text', x: col1X, y: 12, width: Math.max(8, col2X - col1X - 2), text: fitText(userTag, Math.max(8, col2X - col1X - 2), true), color: PALETTE.muted });
+    }
+    return {
+      id: 'modal-overlay',
+      type: 'overlay',
+      x,
+      y,
+      width: w,
+      height: h,
+      label: 'настройки интерфейса',
+      onDismiss: () => { state.modal = null; draw(); },
+      items: modalItems,
+    };
+  }
+
   if (m.kind === 'confirm-delete') {
     const w = Math.min(state.cols - 4, 58);
     const h = 9;
@@ -3401,20 +3486,40 @@ function buildMainItems() {
 
   // 5. Bottom Footer Status Bar:
   //    Left: ONLY status (connection status / notice / pairing approval)
-  //    Right: EVERYTHING ELSE ([-]12[+] [звуки:…] [♪ миди:…] [приветствие] @tg_username)
+  //    Right: ALL footer buttons inline when space permits, otherwise collapsed into [···] -> modal (just like dialog header)
   const userTag = state.me ? state.me.username || state.me.owner : 'подключение…';
   const sfxTxt = state.sfxEnabled ? '[звуки:вкл]' : '[звуки:выкл]';
   const midiTxt = state.midiWanted ? '[♪ миди:вкл]' : '[♪ миди:выкл]';
-  const splashTxt = cols >= 82 ? '[приветствие]' : '[экран]';
+  const splashTxt = '[приветствие]';
+  const reloadFooterTxt = '[↻ обновить]';
+  const fsValStr = String(state.fontSize);
+  const isMinFs = state.fontSize <= FONT_SIZES[0];
+  const isMaxFs = state.fontSize >= FONT_SIZES[FONT_SIZES.length - 1];
+  const curTheme = activeTheme();
+  const thFullLbl = curTheme.label;
+  const curFont = activeFont();
+  const ffFullLbl = curFont.label;
 
   let sxRight = cols - 1;
-  if (cols >= 66) {
+  const showUserInline = cols >= 54;
+  if (showUserInline) {
     sxRight -= textWidth(userTag);
     items.push({ id: 'st-user', type: 'text', x: sxRight, y: statusY, width: Math.max(1, textWidth(userTag)), text: userTag, color: PALETTE.muted });
     sxRight -= 2;
   }
 
-  if (sxRight - textWidth(splashTxt) > 28) {
+  const fullFooterBtnsW =
+    textWidth(splashTxt) + 1 +
+    textWidth(reloadFooterTxt) + 1 +
+    textWidth(midiTxt) + 1 +
+    textWidth(sfxTxt) + 1 +
+    (6 + textWidth(fsValStr)) + 1 +
+    (6 + textWidth(thFullLbl)) + 1 +
+    (6 + textWidth(ffFullLbl));
+  const minLeftReserve = state.pendingPairing ? 52 : 24;
+  const footerFitsFull = sxRight - fullFooterBtnsW > minLeftReserve;
+
+  if (footerFitsFull) {
     sxRight -= textWidth(splashTxt);
     items.push({
       id: 'st-splash',
@@ -3435,12 +3540,8 @@ function buildMainItems() {
         draw();
       },
     });
-    sxRight -= 1;
-  }
 
-  const reloadFooterTxt = cols >= 98 ? '[↻ обновить]' : '[↻]';
-  if (sxRight - textWidth(reloadFooterTxt) > 26) {
-    sxRight -= textWidth(reloadFooterTxt);
+    sxRight -= 1 + textWidth(reloadFooterTxt);
     items.push({
       id: 'st-reload',
       type: 'button',
@@ -3451,51 +3552,49 @@ function buildMainItems() {
       label: 'обновить интерфейс Amadeus',
       onActivate: () => reloadApp(),
     });
-    sxRight -= 1;
-  }
 
-  sxRight -= textWidth(midiTxt);
-  items.push({ id: 'st-midi', type: 'button', x: sxRight, y: statusY, text: midiTxt, color: state.midiWanted ? PALETTE.positive : PALETTE.muted, onActivate: () => toggleMidi() });
+    sxRight -= 1 + textWidth(midiTxt);
+    items.push({ id: 'st-midi', type: 'button', x: sxRight, y: statusY, text: midiTxt, color: state.midiWanted ? PALETTE.positive : PALETTE.muted, onActivate: () => toggleMidi() });
 
-  sxRight -= 1 + textWidth(sfxTxt);
-  items.push({ id: 'st-sfx', type: 'button', x: sxRight, y: statusY, text: sfxTxt, color: state.sfxEnabled ? PALETTE.positive : PALETTE.muted, onActivate: () => toggleSfx() });
+    sxRight -= 1 + textWidth(sfxTxt);
+    items.push({ id: 'st-sfx', type: 'button', x: sxRight, y: statusY, text: sfxTxt, color: state.sfxEnabled ? PALETTE.positive : PALETTE.muted, onActivate: () => toggleSfx() });
 
-  const fsValStr = String(state.fontSize);
-  const isMinFs = state.fontSize <= FONT_SIZES[0];
-  const isMaxFs = state.fontSize >= FONT_SIZES[FONT_SIZES.length - 1];
-  sxRight -= 1 + 3; // [+]
-  items.push({ id: 'st-fs-plus', type: 'button', x: sxRight, y: statusY, text: '[+]', disabled: isMaxFs, color: PALETTE.muted, label: 'увеличить кегль', onActivate: () => stepFontSize(1) });
-  sxRight -= textWidth(fsValStr);
-  items.push({ id: 'st-fs-val', type: 'text', x: sxRight, y: statusY, width: Math.max(1, textWidth(fsValStr)), text: fsValStr, color: state.fontSize !== DEFAULT_FONT_SIZE ? PALETTE.positive : PALETTE.muted });
-  sxRight -= 3; // [-]
-  items.push({ id: 'st-fs-minus', type: 'button', x: sxRight, y: statusY, text: '[-]', disabled: isMinFs, color: PALETTE.muted, label: 'уменьшить кегль', onActivate: () => stepFontSize(-1) });
+    sxRight -= 1 + 3; // [+]
+    items.push({ id: 'st-fs-plus', type: 'button', x: sxRight, y: statusY, text: '[+]', disabled: isMaxFs, color: PALETTE.muted, label: 'увеличить кегль', onActivate: () => stepFontSize(1) });
+    sxRight -= textWidth(fsValStr);
+    items.push({ id: 'st-fs-val', type: 'text', x: sxRight, y: statusY, width: Math.max(1, textWidth(fsValStr)), text: fsValStr, color: state.fontSize !== DEFAULT_FONT_SIZE ? PALETTE.positive : PALETTE.muted });
+    sxRight -= 3; // [-]
+    items.push({ id: 'st-fs-minus', type: 'button', x: sxRight, y: statusY, text: '[-]', disabled: isMinFs, color: PALETTE.muted, label: 'уменьшить кегль', onActivate: () => stepFontSize(-1) });
 
-  const curTheme = activeTheme();
-  const thIdx = THEMES.findIndex((t) => t.id === curTheme.id) + 1;
-  const thFullLbl = curTheme.label;
-  const thShortLbl = `${thIdx}/${THEMES.length}`;
-  const thUseLbl = sxRight - (1 + 6 + textWidth(thFullLbl)) > 26 ? thFullLbl : thShortLbl;
-  if (sxRight - (1 + 6 + textWidth(thUseLbl)) > 22) {
     sxRight -= 1 + 3; // [>]
     items.push({ id: 'st-th-next', type: 'button', x: sxRight, y: statusY, text: '[>]', color: PALETTE.muted, label: 'следующая цветовая схема', onActivate: () => stepTheme(1) });
-    sxRight -= textWidth(thUseLbl);
-    items.push({ id: 'st-th-val', type: 'text', x: sxRight, y: statusY, width: Math.max(1, textWidth(thUseLbl)), text: thUseLbl, color: state.themeId !== THEMES[0].id ? PALETTE.positive : PALETTE.muted });
+    sxRight -= textWidth(thFullLbl);
+    items.push({ id: 'st-th-val', type: 'text', x: sxRight, y: statusY, width: Math.max(1, textWidth(thFullLbl)), text: thFullLbl, color: state.themeId !== THEMES[0].id ? PALETTE.positive : PALETTE.muted });
     sxRight -= 3; // [<]
     items.push({ id: 'st-th-prev', type: 'button', x: sxRight, y: statusY, text: '[<]', color: PALETTE.muted, label: 'предыдущая цветовая схема', onActivate: () => stepTheme(-1) });
-  }
 
-  const curFont = activeFont();
-  const ffIdx = MONO_FONTS.findIndex((f) => f.id === curFont.id) + 1;
-  const ffFullLbl = curFont.label;
-  const ffShortLbl = `F${ffIdx}`;
-  const ffUseLbl = sxRight - (1 + 6 + textWidth(ffFullLbl)) > 28 ? ffFullLbl : ffShortLbl;
-  if (sxRight - (1 + 6 + textWidth(ffUseLbl)) > 24) {
     sxRight -= 1 + 3; // [>]
     items.push({ id: 'st-ff-next', type: 'button', x: sxRight, y: statusY, text: '[>]', color: PALETTE.muted, label: 'следующий шрифт', onActivate: () => stepFontFamily(1) });
-    sxRight -= textWidth(ffUseLbl);
-    items.push({ id: 'st-ff-val', type: 'text', x: sxRight, y: statusY, width: Math.max(1, textWidth(ffUseLbl)), text: ffUseLbl, color: state.fontId !== MONO_FONTS[0].id ? PALETTE.positive : PALETTE.muted });
+    sxRight -= textWidth(ffFullLbl);
+    items.push({ id: 'st-ff-val', type: 'text', x: sxRight, y: statusY, width: Math.max(1, textWidth(ffFullLbl)), text: ffFullLbl, color: state.fontId !== MONO_FONTS[0].id ? PALETTE.positive : PALETTE.muted });
     sxRight -= 3; // [<]
     items.push({ id: 'st-ff-prev', type: 'button', x: sxRight, y: statusY, text: '[<]', color: PALETTE.muted, label: 'предыдущий шрифт', onActivate: () => stepFontFamily(-1) });
+  } else {
+    const moreTxt = '[···]';
+    sxRight -= textWidth(moreTxt);
+    items.push({
+      id: 'st-footer-more',
+      type: 'button',
+      x: sxRight,
+      y: statusY,
+      text: moreTxt,
+      color: PALETTE.positive,
+      label: 'настройки интерфейса',
+      onActivate: () => {
+        state.modal = { kind: 'footer-settings' };
+        draw();
+      },
+    });
   }
 
   // Left: purely status (+ 1-click pairing confirm if a new PC is awaiting enrollment)
