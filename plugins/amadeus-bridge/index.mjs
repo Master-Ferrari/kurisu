@@ -75,6 +75,22 @@ async function issueLoginCode(owner, topic) {
   return data.code;
 }
 
+async function resolveAccessRequest(reqId, decision, actorOwner) {
+  const internalKey = (await readFile(CHAT_API_KEY_PATH, "utf8")).trim();
+  const res = await fetch(`${CHAT_API_BASE}/internal/access-request/resolve`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-amadeus-internal-key": internalKey,
+    },
+    body: JSON.stringify({ id: String(reqId), decision: String(decision), actorOwner: String(actorOwner) }),
+    redirect: "error",
+    signal: AbortSignal.timeout(15000),
+  });
+  const data = await res.json().catch(() => ({}));
+  return { status: res.status, data };
+}
+
 async function buildWinClientFile(invite) {
   const trailer = Buffer.alloc(128);
   trailer.write(`KURISU-CONNECT/1\n${invite}\n`, "ascii");
@@ -354,6 +370,29 @@ export default {
           return { handled: true };
         }
         const action = ctx.callback.payload;
+        if (typeof action === "string" && action.startsWith("acc:")) {
+          const parts = action.split(":");
+          const decision = parts[1];
+          const reqId = parts[2];
+          if ((decision === "approve" || decision === "deny") && reqId) {
+            const key = `acc:${reqId}`;
+            if (sending.has(key)) return { handled: true };
+            sending.add(key);
+            try {
+              const { status, data } = await resolveAccessRequest(reqId, decision, ctx.senderId);
+              if (data?.needsStart && data?.error) {
+                await ctx.respond.reply({ text: data.error }).catch(() => {});
+              } else if (status >= 400 && data?.error) {
+                await ctx.respond.reply({ text: `Ошибка: ${data.error}` }).catch(() => {});
+              }
+            } catch {
+              await ctx.respond.reply({ text: "Не удалось обработать запрос доступа. Попробуй ещё раз." }).catch(() => {});
+            } finally {
+              sending.delete(key);
+            }
+          }
+          return { handled: true };
+        }
         if (action === "mac") {
           await ctx.respond.editMessage({
             text: "Выбери процессор Mac:",

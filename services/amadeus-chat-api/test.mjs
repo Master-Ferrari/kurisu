@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { parseTelegramInput } from "./admin-service.mjs";
 import { createChatApiServer } from "./server.mjs";
 import { StateStore } from "./state-store.mjs";
 import { shortenTopicTitle } from "./topic-titles.mjs";
@@ -830,6 +831,132 @@ test("per-user storage quota, chunked upload, attachments send, storage explorer
     });
     assert.equal(delArt.status, 200);
     assert.equal((await delArt.json()).usage.usedBytes, 0);
+  } finally {
+    server.close();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("unified Telegram login (username/@/t.me/ID) and admin DM access request approve/deny", async () => {
+  assert.equal(parseTelegramInput("@Cirocular_Now").username, "@Cirocular_Now");
+  assert.equal(parseTelegramInput("cirocular_now").username, "@cirocular_now");
+  assert.equal(parseTelegramInput("https://t.me/Cirocular_Now/").username, "@Cirocular_Now");
+  assert.equal(parseTelegramInput("1127143625").id, "1127143625");
+  assert.equal(parseTelegramInput("not valid!").kind, "invalid");
+
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "amadeus-unified-auth-"));
+  const cfgPath = path.join(tmp, "openclaw.json");
+  const metaPath = path.join(tmp, "admin-users.json");
+  const openclawConfig = {
+    bindings: [
+      { type: "route", agentId: "admin", match: { channel: "telegram", peer: { kind: "direct", id: "364441410" } } },
+    ],
+    channels: {
+      telegram: {
+        allowFrom: ["364441410", "1127143625"],
+        accounts: { default: { botToken: "123:FAKE" } },
+      },
+    },
+  };
+  await fs.writeFile(cfgPath, JSON.stringify(openclawConfig, null, 2));
+  await fs.writeFile(metaPath, JSON.stringify({ "1127143625": { username: "@Cirocular_Now" }, "364441410": { username: "@amamanka" } }));
+
+  let now = 1_700_000_000_000;
+  const tgCalls = [];
+  const mockFetch = async (url, init) => {
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
+    tgCalls.push({ url, body });
+    if (url.includes("/getChat")) {
+      return { ok: true, status: 200, json: async () => ({ ok: true, result: { username: "amamanka" } }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true, result: { message_id: 800 + tgCalls.length } }) };
+  };
+
+  const { server } = createChatApiServer({
+    gateway: { ready: true, async request() { return { ok: true }; } },
+    openclawConfig,
+    openclawConfigPath: cfgPath,
+    openclawDir: tmp,
+    adminMetaPath: metaPath,
+    loginCodesPath: path.join(tmp, "login-codes.json"),
+    accessRequestsPath: path.join(tmp, "access-requests.json"),
+    vmOpts: { userBase: path.join(tmp, "user-repos") },
+    clock: () => now,
+    internalKey: INTERNAL_KEY,
+    pilot: async () => ({ devices: [], bindings: [] }),
+    stateStore: new StateStore(null),
+    fetchImpl: mockFetch,
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+  const hdrs = { "x-amadeus-internal-key": INTERNAL_KEY, "content-type": "application/json" };
+
+  try {
+    // 1. Known user logs in via bare username without @ -> bot sends code in DM -> redeem works
+    const rc1 = await fetch(`${base}/app/auth/request-code`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ target: "cirocular_now" }),
+    });
+    assert.equal(rc1.status, 200);
+    const dm1 = tgCalls.find((c) => c.url.includes("/sendMessage") && c.body.chat_id === "1127143625");
+    assert.ok(dm1, "should DM code to user");
+    const codeMatch = dm1.body.text.match(/<code>([A-Z2-9]{4}-[A-Z2-9]{4})<\/code>/);
+    assert.ok(codeMatch);
+
+    const red1 = await fetch(`${base}/internal/login-code/redeem`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ code: codeMatch[1] }),
+    });
+    assert.equal(red1.status, 200);
+    assert.equal((await red1.json()).owner, "1127143625");
+
+    // 2. Unknown numeric Telegram ID -> 404 with canRequestAccess: true
+    const rc2 = await fetch(`${base}/app/auth/request-code`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ target: "555666777" }),
+    });
+    assert.equal(rc2.status, 404);
+    const rc2j = await rc2.json();
+    assert.equal(rc2j.canRequestAccess, true);
+
+    // 3. Unknown user clicks "попросить доступ у админов" -> bot notifies admin with inline approve/deny buttons
+    const ra1 = await fetch(`${base}/app/auth/request-access`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ target: "555666777" }),
+    });
+    assert.equal(ra1.status, 200);
+    const ra1j = await ra1.json();
+    assert.match(ra1j.id, /^req_/);
+    const adminDm = tgCalls.find(
+      (c) => c.url.includes("/sendMessage") && c.body.chat_id === "364441410" && c.body.reply_markup
+    );
+    assert.ok(adminDm, "admin should receive inline approval card");
+    assert.equal(adminDm.body.reply_markup.inline_keyboard[0][0].callback_data, `amadeus:acc:approve:${ra1j.id}`);
+
+    // 4. Admin approves -> user is added to allowFrom, admin card is edited, user is notified, and user can now request code!
+    const res1 = await fetch(`${base}/internal/access-request/resolve`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ id: ra1j.id, decision: "approve", actorOwner: "364441410" }),
+    });
+    assert.equal(res1.status, 200);
+    assert.equal((await res1.json()).status, "approved");
+    assert.ok(tgCalls.some((c) => c.url.includes("/editMessageText") && c.body.chat_id === "364441410"));
+    assert.ok(tgCalls.some((c) => c.url.includes("/sendMessage") && c.body.chat_id === "555666777"));
+
+    now += 20_000;
+    const rc3 = await fetch(`${base}/app/auth/request-code`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ target: "555666777" }),
+    });
+    assert.equal(rc3.status, 200);
   } finally {
     server.close();
     await fs.rm(tmp, { recursive: true, force: true });

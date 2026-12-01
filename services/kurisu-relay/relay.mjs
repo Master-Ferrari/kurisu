@@ -269,11 +269,20 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
           res.writeHead(r.status, {'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(r.data));
           return;
         }
+        if (mappedPath === '/admin/auth/request-access' && req.method === 'POST') {
+          const data = await body(req);
+          const r = await callChatApiJson('POST', '/admin/auth/request-access', data);
+          res.writeHead(r.status, {'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(r.data));
+          return;
+        }
         if (mappedPath === '/admin/auth/verify-code' && req.method === 'POST') {
           const data = await body(req);
           const r = await callChatApiJson('POST', '/admin/auth/verify-code', data);
           const headers = {'Content-Type':'application/json','Cache-Control':'no-store'};
           if (r.status === 200 && r.data?.ok && r.data?.owner) {
+            if (allowedUsers && !allowedUsers.has(String(r.data.owner))) {
+              await syncAllowedUsersFromChatApi();
+            }
             headers['Set-Cookie'] = makeAdminCookieHeader(r.data.owner);
           }
           res.writeHead(r.status, headers).end(JSON.stringify(r.data));
@@ -357,6 +366,18 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
           }).end(JSON.stringify({ ok: true, owner }));
           return;
         }
+        if (urlPath === '/app/auth/request-code' && req.method === 'POST') {
+          const data = await body(req);
+          const r = await callChatApiJson('POST', '/app/auth/request-code', data);
+          res.writeHead(r.status, {'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(r.data));
+          return;
+        }
+        if (urlPath === '/app/auth/request-access' && req.method === 'POST') {
+          const data = await body(req);
+          const r = await callChatApiJson('POST', '/app/auth/request-access', data);
+          res.writeHead(r.status, {'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(r.data));
+          return;
+        }
         if (urlPath === '/app/login-code' && req.method === 'POST') {
           const data = await body(req);
           const r = await callChatApiJson('POST', '/internal/login-code/redeem', { code: data.code });
@@ -368,6 +389,9 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
             return;
           }
           const owner = String(r.data.owner);
+          if (allowedUsers && !allowedUsers.has(owner)) {
+            await syncAllowedUsersFromChatApi();
+          }
           if (allowedUsers && !allowedUsers.has(owner)) {
             fail(403, 'Нет доступа к Amadeus');
           }

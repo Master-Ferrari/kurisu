@@ -10,7 +10,8 @@ import { fileURLToPath } from "node:url";
 // Prefer IPv4 so Telegram Bot API calls never stall on unreachable IPv6 routes
 dns.setDefaultResultOrder("ipv4first");
 
-import { createAdminService } from "./admin-service.mjs";
+import { createAccessRequestStore } from "./access-requests.mjs";
+import { createAdminService, lookupTelegramIdByUsername } from "./admin-service.mjs";
 import { GatewayClient } from "./gateway-client.mjs";
 import { createLoginCodeStore } from "./login-codes.mjs";
 import { createMediaStore, stripMediaDirectives } from "./media-store.mjs";
@@ -171,6 +172,7 @@ export function createChatApiServer({
   adminMetaPath = null,
   adminTokensPath = null,
   loginCodesPath = null,
+  accessRequestsPath = null,
   artifactsPath = null,
   loginCodeTtlMs = undefined,
   clock = Date.now,
@@ -236,6 +238,11 @@ export function createChatApiServer({
     ...(loginCodeTtlMs ? { ttlMs: loginCodeTtlMs } : {}),
     clock,
   });
+  const accessRequests = createAccessRequestStore({
+    filePath: accessRequestsPath,
+    clock,
+  });
+  const codeCooldown = new Map(); // `${scope}:${owner}` -> lastSentMs
 
   function authenticateInternalKeyOnly(req) {
     const key = String(req.headers["x-amadeus-internal-key"] || "");
@@ -526,6 +533,247 @@ export function createChatApiServer({
         return sendJson(res, 200, redeemed);
       }
 
+      // Unified Amadeus login via Telegram DM code (accepts @username, username, t.me/username, or numeric ID)
+      if (req.method === "POST" && pathname === "/app/auth/request-code") {
+        authenticateInternalKeyOnly(req);
+        const body = await readJsonBody(req);
+        const info = await adminService.resolveTargetIdentity(body.target);
+        if (info.parsed.kind === "invalid") {
+          return sendJson(res, 400, { ok: false, error: info.parsed.error });
+        }
+        if (!info.allowed) {
+          return sendJson(res, 404, {
+            ok: false,
+            code: "NOT_FOUND",
+            canRequestAccess: true,
+            target: info.display,
+            error: `Логин ${info.display} не найден в базе пользователей`,
+          });
+        }
+        const now = clock();
+        const ck = `app:${info.id}`;
+        const prev = codeCooldown.get(ck) || 0;
+        if (now - prev < 10_000) {
+          return sendJson(res, 200, {
+            ok: true,
+            owner: info.id,
+            display: info.username || info.display,
+            reused: true,
+            message: "Код уже отправлен в Telegram — проверь сообщения от бота",
+          });
+        }
+        const issued = loginCodes.issue(info.id, 0);
+        if (botToken) {
+          const sent = await telegramSend(
+            botToken,
+            {
+              chat_id: info.id,
+              text: `🔑 <b>Код для входа в Amadeus:</b> <code>${issued.code}</code>\nДействует 24 часа.`,
+              parse_mode: "HTML",
+            },
+            fetchImpl
+          ).catch(() => null);
+          if (!sent) {
+            return sendJson(res, 502, {
+              ok: false,
+              error: "Бот не смог написать тебе в ЛС. Открой @KurisuMakise17Bot в Telegram, нажми /start и попробуй снова.",
+            });
+          }
+        }
+        codeCooldown.set(ck, now);
+        return sendJson(res, 200, {
+          ok: true,
+          owner: info.id,
+          display: info.username || info.display,
+        });
+      }
+
+      // Unified access request (notifies all admins in Telegram DM with Approve/Deny inline buttons)
+      if (req.method === "POST" && (pathname === "/app/auth/request-access" || pathname === "/admin/auth/request-access")) {
+        authenticateInternalKeyOnly(req);
+        const scope = pathname.startsWith("/admin/") ? "admin" : "app";
+        const body = await readJsonBody(req);
+        const info = await adminService.resolveTargetIdentity(body.target);
+        if (info.parsed.kind === "invalid") {
+          return sendJson(res, 400, { ok: false, error: info.parsed.error });
+        }
+        if (scope === "app" && info.allowed) {
+          return sendJson(res, 200, {
+            ok: true,
+            alreadyAllowed: true,
+            message: "Доступ уже есть — можешь сразу запросить код входа!",
+          });
+        }
+        if (scope === "admin" && info.admin) {
+          return sendJson(res, 200, {
+            ok: true,
+            alreadyAllowed: true,
+            message: "Права администратора уже есть — можешь сразу запросить код входа!",
+          });
+        }
+        const displayFull =
+          info.username && info.id
+            ? `${info.username} (ID: ${info.id})`
+            : info.id
+              ? `ID: ${info.id}`
+              : `${info.username || info.display} (ID пока неизвестен — ещё не писал боту)`;
+        const { request: accReq, reused } = accessRequests.createOrReuse({
+          scope,
+          rawTarget: String(body.target || "").trim(),
+          username: info.username,
+          telegramId: info.id,
+          display: displayFull,
+        });
+        if (!reused && botToken) {
+          const admins = adminService.getAdminOwners();
+          const scopeLabel = scope === "admin" ? "Kurisu Admin (права администратора)" : "Amadeus";
+          const text =
+            `🔔 <b>Запрос доступа в ${escapeTgHtml(scopeLabel)}</b>\n` +
+            `Пользователь: <code>${escapeTgHtml(displayFull)}</code>`;
+          const replyMarkup = {
+            inline_keyboard: [
+              [
+                { text: "✅ Одобрить", callback_data: `amadeus:acc:approve:${accReq.id}` },
+                { text: "❌ Отклонить", callback_data: `amadeus:acc:deny:${accReq.id}` },
+              ],
+            ],
+          };
+          const sentMsgs = [];
+          for (const adminId of admins) {
+            const sent = await telegramSend(
+              botToken,
+              {
+                chat_id: adminId,
+                text,
+                parse_mode: "HTML",
+                reply_markup: replyMarkup,
+              },
+              fetchImpl
+            ).catch(() => null);
+            if (sent?.message_id) {
+              sentMsgs.push({ chatId: String(adminId), messageId: sent.message_id });
+            }
+          }
+          accessRequests.setAdminMessages(accReq.id, sentMsgs);
+        }
+        const hint = info.id
+          ? "Запрос отправлен админам. Как только одобрят, бот напишет тебе в Telegram."
+          : "Запрос отправлен админам. Напиши /start боту @KurisuMakise17Bot в Telegram, чтобы тебя можно было сразу одобрить и прислать код!";
+        return sendJson(res, 200, {
+          ok: true,
+          id: accReq.id,
+          alreadyPending: reused,
+          hasTelegramId: Boolean(info.id),
+          message: reused ? "Запрос уже отправлен админам — ожидай решения." : hint,
+        });
+      }
+
+      // Internal callback endpoint: admin clicked Approve / Deny in Telegram DM
+      if (req.method === "POST" && pathname === "/internal/access-request/resolve") {
+        authenticateInternalKeyOnly(req);
+        const body = await readJsonBody(req);
+        const reqId = String(body.id || "").trim();
+        const decision = String(body.decision || "").trim();
+        const actorOwner = String(body.actorOwner || "").trim();
+        if (!adminService.isAdmin(actorOwner)) {
+          return sendJson(res, 403, { ok: false, error: "Требуются права администратора" });
+        }
+        if (decision !== "approve" && decision !== "deny") {
+          return sendJson(res, 400, { ok: false, error: "Invalid decision" });
+        }
+        const accReq = accessRequests.get(reqId);
+        if (!accReq) {
+          return sendJson(res, 404, { ok: false, error: "Запрос не найден или устарел" });
+        }
+        if (accReq.status !== "pending") {
+          return sendJson(res, 200, {
+            ok: true,
+            alreadyResolved: true,
+            status: accReq.status,
+          });
+        }
+        const actorLabel = await resolveOwnerUsername(actorOwner);
+        const scopeLabel = accReq.scope === "admin" ? "Kurisu Admin" : "Amadeus";
+
+        if (decision === "deny") {
+          accessRequests.markResolved(accReq.id, { status: "denied", resolvedBy: actorOwner });
+          if (botToken && Array.isArray(accReq.adminMessages)) {
+            const finalText =
+              `❌ <b>Запрос доступа в ${escapeTgHtml(scopeLabel)} отклонён</b>\n` +
+              `Пользователь: <code>${escapeTgHtml(accReq.display)}</code>\n` +
+              `Решение: ${escapeTgHtml(actorLabel)}`;
+            for (const m of accReq.adminMessages) {
+              await telegramCall(
+                botToken,
+                "editMessageText",
+                {
+                  chat_id: m.chatId,
+                  message_id: m.messageId,
+                  text: finalText,
+                  parse_mode: "HTML",
+                  reply_markup: { inline_keyboard: [] },
+                },
+                fetchImpl
+              ).catch(() => {});
+            }
+          }
+          return sendJson(res, 200, { ok: true, status: "denied" });
+        }
+
+        // Approve flow: find numeric Telegram ID (re-check SQLite in case user sent /start while waiting)
+        let targetId = accReq.telegramId;
+        if (!targetId && accReq.username) {
+          targetId = lookupTelegramIdByUsername(openclawDir, accReq.username) || "";
+        }
+        if (!targetId) {
+          return sendJson(res, 409, {
+            ok: false,
+            needsStart: true,
+            error: `ID для ${accReq.username || accReq.rawTarget} пока не найден — пользователь ещё не писал /start боту @KurisuMakise17Bot. Как только напишет, нажми «Одобрить» ещё раз или добавь его ID вручную в Kurisu Admin.`,
+          });
+        }
+
+        await adminService.addOrUpdateUser(actorOwner, {
+          id: targetId,
+          username: accReq.username || "",
+          allowed: true,
+          ...(accReq.scope === "admin" ? { admin: true } : {}),
+        });
+        accessRequests.markResolved(accReq.id, {
+          status: "approved",
+          resolvedBy: actorOwner,
+          telegramId: targetId,
+        });
+
+        if (botToken) {
+          const finalDisplay = accReq.username ? `${accReq.username} (ID: ${targetId})` : `ID: ${targetId}`;
+          const finalText =
+            `✅ <b>Доступ в ${escapeTgHtml(scopeLabel)} одобрен</b>\n` +
+            `Пользователь: <code>${escapeTgHtml(finalDisplay)}</code>\n` +
+            `Одобрил: ${escapeTgHtml(actorLabel)}`;
+          for (const m of accReq.adminMessages || []) {
+            await telegramCall(
+              botToken,
+              "editMessageText",
+              {
+                chat_id: m.chatId,
+                message_id: m.messageId,
+                text: finalText,
+                parse_mode: "HTML",
+                reply_markup: { inline_keyboard: [] },
+              },
+              fetchImpl
+            ).catch(() => {});
+          }
+          const userMsg =
+            accReq.scope === "admin"
+              ? "✅ Права администратора Kurisu Admin одобрены! Вернись на сайт и запроси код для входа."
+              : "✅ Доступ в Amadeus одобрен! Вернись в приложение и запроси код для входа.";
+          await telegramSend(botToken, { chat_id: targetId, text: userMsg }, fetchImpl).catch(() => {});
+        }
+        return sendJson(res, 200, { ok: true, status: "approved", owner: targetId });
+      }
+
       // Admin login via personal admin token/password
       if (req.method === "POST" && pathname === "/admin/auth/login-token") {
         authenticateInternalKeyOnly(req);
@@ -538,7 +786,29 @@ export function createChatApiServer({
       if (req.method === "POST" && pathname === "/admin/auth/request-code") {
         authenticateInternalKeyOnly(req);
         const body = await readJsonBody(req);
-        const { owner: targetOwner, code } = adminService.createLoginChallenge(body.target);
+        const info = await adminService.resolveTargetIdentity(body.target);
+        if (info.parsed.kind === "invalid") {
+          return sendJson(res, 400, { ok: false, error: info.parsed.error });
+        }
+        if (!info.allowed) {
+          return sendJson(res, 404, {
+            ok: false,
+            code: "NOT_FOUND",
+            canRequestAccess: true,
+            target: info.display,
+            error: `Логин ${info.display} не найден в базе`,
+          });
+        }
+        if (!info.admin) {
+          return sendJson(res, 403, {
+            ok: false,
+            code: "NOT_ADMIN",
+            canRequestAccess: true,
+            target: info.display,
+            error: `У ${info.display} нет прав администратора Kurisu`,
+          });
+        }
+        const { owner: targetOwner, code } = adminService.createLoginChallengeForOwner(info.id);
         if (botToken) {
           const sent = await telegramSend(
             botToken,
@@ -550,16 +820,22 @@ export function createChatApiServer({
             fetchImpl
           ).catch(() => null);
           if (!sent) {
-            return sendJson(res, 502, { error: "Не удалось отправить код в Telegram" });
+            return sendJson(res, 502, {
+              ok: false,
+              error: "Бот не смог написать тебе в ЛС. Открой @KurisuMakise17Bot в Telegram, нажми /start и попробуй снова.",
+            });
           }
         }
-        return sendJson(res, 200, { ok: true, owner: targetOwner });
+        return sendJson(res, 200, { ok: true, owner: targetOwner, display: info.username || info.display });
       }
 
       if (req.method === "POST" && pathname === "/admin/auth/verify-code") {
         authenticateInternalKeyOnly(req);
         const body = await readJsonBody(req);
-        const verifiedOwner = adminService.verifyLoginChallenge(body.target, body.code);
+        const info = await adminService.resolveTargetIdentity(body.target);
+        const verifiedOwner = info.id
+          ? adminService.verifyLoginChallengeForOwner(info.id, body.code)
+          : adminService.verifyLoginChallenge(body.target, body.code);
         return sendJson(res, 200, { ok: true, owner: verifiedOwner });
       }
 
@@ -1335,6 +1611,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     adminMetaPath: path.join(path.dirname(STATE_PATH), "admin-users.json"),
     adminTokensPath: path.join(path.dirname(STATE_PATH), "admin-tokens.json"),
     loginCodesPath: path.join(path.dirname(STATE_PATH), "login-codes.json"),
+    accessRequestsPath: path.join(path.dirname(STATE_PATH), "access-requests.json"),
     artifactsPath: path.join(path.dirname(STATE_PATH), "artifacts.json"),
     internalKey,
     stateStore,

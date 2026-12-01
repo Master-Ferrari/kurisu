@@ -29,9 +29,17 @@ const state = {
   summary: { totalAllowed: 0, totalAdmins: 0, totalExec: 0, totalTokens: 0, totalMessages: 0, totalSessions: 0 },
   sortBy: 'active', // 'active' | 'tokens' | 'rights'
   filterBy: 'all',  // 'all' | 'allowed' | 'admin' | 'exec'
+  loginMode: 'tg',  // 'tg' | 'token'
+  loginStep: 'target', // 'target' | 'code'
+  loginTarget: '',
+  loginDisplay: '',
+  loginCode: '',
   loginToken: '',
   loginBusy: false,
   loginError: '',
+  loginInfo: '',
+  loginCanRequestAccess: false,
+  loginAccessSent: false,
   notice: '',
   noticeTimer: null,
   modal: null,
@@ -108,6 +116,7 @@ async function api(url, opts = {}) {
   if (!res.ok) {
     const err = new Error(data.error || `HTTP ${res.status}`);
     err.status = res.status;
+    err.data = data;
     throw err;
   }
   return data;
@@ -133,6 +142,102 @@ async function loadUsers() {
   } finally {
     state.loading = false;
     draw();
+  }
+}
+
+async function requestAdminCode() {
+  const target = state.loginTarget.trim();
+  if (!target) {
+    state.loginError = 'Введи логин Telegram (@username или ID)';
+    state.loginCanRequestAccess = false;
+    state.loginInfo = '';
+    draw();
+    setTimeout(() => frame.focus('lg-target'), 0);
+    return;
+  }
+  state.loginBusy = true;
+  state.loginError = '';
+  state.loginInfo = '';
+  state.loginCanRequestAccess = false;
+  state.loginAccessSent = false;
+  draw();
+  try {
+    const res = await api('/admin/auth/request-code', {
+      method: 'POST',
+      body: JSON.stringify({ target }),
+    });
+    state.loginStep = 'code';
+    state.loginDisplay = res.display || target;
+    state.loginCode = '';
+    state.loginError = '';
+    state.loginInfo = '';
+    state.loginBusy = false;
+    draw();
+    setTimeout(() => frame.focus('lg-code'), 0);
+  } catch (err) {
+    state.loginBusy = false;
+    state.loginError = err.message || 'Ошибка проверки логина';
+    state.loginCanRequestAccess = Boolean(err?.data?.canRequestAccess);
+    draw();
+    setTimeout(() => frame.focus('lg-target'), 0);
+  }
+}
+
+async function requestAdminAccess() {
+  const target = state.loginTarget.trim();
+  if (!target || state.loginBusy) return;
+  state.loginBusy = true;
+  state.loginError = '';
+  draw();
+  try {
+    const res = await api('/admin/auth/request-access', {
+      method: 'POST',
+      body: JSON.stringify({ target }),
+    });
+    state.loginBusy = false;
+    if (res.alreadyAllowed) {
+      state.loginCanRequestAccess = false;
+      state.loginInfo = res.message || 'Права уже есть — запроси код входа!';
+    } else {
+      state.loginAccessSent = true;
+      state.loginCanRequestAccess = false;
+      state.loginInfo = res.message || 'Запрос отправлен админам в Telegram.';
+    }
+    draw();
+  } catch (err) {
+    state.loginBusy = false;
+    state.loginError = err.message || 'Не удалось отправить запрос админам';
+    draw();
+  }
+}
+
+async function verifyAdminCode() {
+  const target = state.loginTarget.trim();
+  const code = state.loginCode.trim();
+  if (!code) {
+    state.loginError = 'Введи код из Telegram';
+    draw();
+    setTimeout(() => frame.focus('lg-code'), 0);
+    return;
+  }
+  state.loginBusy = true;
+  state.loginError = '';
+  state.loginInfo = '';
+  draw();
+  try {
+    await api('/admin/auth/verify-code', {
+      method: 'POST',
+      body: JSON.stringify({ target, code }),
+    });
+    state.loginCode = '';
+    state.loginStep = 'target';
+    state.loginBusy = false;
+    await loadUsers();
+  } catch (err) {
+    state.loginBusy = false;
+    state.loginError = err.message || 'Неверный код';
+    draw();
+    setTimeout(() => frame.focus('lg-code'), 0);
   }
 }
 
@@ -262,62 +367,233 @@ function buildLoginItems() {
   ];
 
   const w = Math.min(cols - 4, 62);
-  const h = 11;
+  const innerW = Math.max(20, w - 6);
+  const isToken = state.loginMode === 'token';
+  const step = state.loginStep || 'target';
+  const errLines = state.loginError ? wrapWords('✗ ' + state.loginError, innerW).slice(0, 3) : [];
+  const infoLines = state.loginInfo ? wrapWords('✦ ' + state.loginInfo, innerW).slice(0, 4) : [];
+  const showReqBtn = !isToken && step === 'target' && state.loginCanRequestAccess && !state.loginAccessSent;
+
+  let extraH = 0;
+  if (errLines.length) extraH += 1 + errLines.length;
+  if (showReqBtn) extraH += 2;
+  if (infoLines.length) extraH += 1 + infoLines.length;
+  const h = 9 + extraH;
   const x = Math.floor((cols - w) / 2);
   const y = Math.max(2, Math.floor((rows - h) / 2));
 
-  items.push(
-    { id: 'lg-box', type: 'box', x, y, width: w, height: h, title: 'авторизация администратора', color: PALETTE.positive, bg: '#171126' },
-    { id: 'lg-lbl', type: 'text', x: x + 3, y: y + 2, width: w - 6, text: 'Персональный токен-пароль администратора:', color: PALETTE.muted },
-    {
-      id: 'lg-token',
-      type: 'input',
-      inputType: 'password',
+  const title = isToken
+    ? 'вход по токену'
+    : step === 'target'
+      ? 'вход в kurisu admin'
+      : 'код из telegram';
+
+  items.push({ id: 'lg-box', type: 'box', x, y, width: w, height: h, title, color: PALETTE.positive, bg: '#171126' });
+
+  if (isToken) {
+    const backTxt = '[вход через telegram]';
+    items.push(
+      { id: 'lg-lbl', type: 'text', x: x + 3, y: y + 2, width: innerW, text: 'Персональный токен администратора:', color: PALETTE.muted },
+      {
+        id: 'lg-token',
+        type: 'input',
+        inputType: 'password',
+        x: x + 3,
+        y: y + 4,
+        width: innerW,
+        value: state.loginToken,
+        placeholder: 'ka_...',
+        label: 'токен администратора',
+        maxLength: 128,
+        onInput: (v) => { state.loginToken = v; },
+        onSubmit: () => loginByToken(),
+      },
+      {
+        id: 'lg-ok',
+        type: 'button',
+        x: x + 3,
+        y: y + 6,
+        text: state.loginBusy ? '[проверка…]' : '[войти]',
+        disabled: state.loginBusy,
+        color: PALETTE.positive,
+        onActivate: () => loginByToken(),
+      },
+      {
+        id: 'lg-mode-tg',
+        type: 'button',
+        x: x + w - textWidth(backTxt) - 3,
+        y: y + 6,
+        text: backTxt,
+        color: PALETTE.muted,
+        onActivate: () => {
+          state.loginMode = 'tg';
+          state.loginStep = 'target';
+          state.loginError = '';
+          state.loginInfo = '';
+          draw();
+          setTimeout(() => frame.focus('lg-target'), 0);
+        },
+      }
+    );
+  } else if (step === 'target') {
+    const tokTxt = '[по токену]';
+    items.push(
+      { id: 'lg-lbl', type: 'text', x: x + 3, y: y + 2, width: innerW, text: 'Логин Telegram (@username или ID):', color: PALETTE.muted },
+      {
+        id: 'lg-target',
+        type: 'input',
+        x: x + 3,
+        y: y + 4,
+        width: innerW,
+        value: state.loginTarget,
+        placeholder: '@username или 123456789',
+        label: 'логин telegram',
+        maxLength: 80,
+        onInput: (v) => {
+          state.loginTarget = v;
+          if (state.loginError || state.loginCanRequestAccess || state.loginInfo || state.loginAccessSent) {
+            state.loginError = '';
+            state.loginInfo = '';
+            state.loginCanRequestAccess = false;
+            state.loginAccessSent = false;
+            draw();
+          }
+        },
+        onSubmit: () => requestAdminCode(),
+      },
+      {
+        id: 'lg-req',
+        type: 'button',
+        x: x + 3,
+        y: y + 6,
+        text: state.loginBusy ? '[отправка…]' : '[получить код]',
+        disabled: state.loginBusy,
+        color: PALETTE.positive,
+        onActivate: () => requestAdminCode(),
+      },
+      {
+        id: 'lg-mode-tok',
+        type: 'button',
+        x: x + w - textWidth(tokTxt) - 3,
+        y: y + 6,
+        text: tokTxt,
+        color: PALETTE.muted,
+        onActivate: () => {
+          state.loginMode = 'token';
+          state.loginError = '';
+          state.loginInfo = '';
+          state.loginCanRequestAccess = false;
+          draw();
+          setTimeout(() => frame.focus('lg-token'), 0);
+        },
+      }
+    );
+  } else {
+    const againTxt = '[ещё раз]';
+    items.push(
+      {
+        id: 'lg-sub',
+        type: 'text',
+        x: x + 3,
+        y: y + 2,
+        width: innerW,
+        text: `Код отправлен в ЛС (${fitText(state.loginDisplay || state.loginTarget, Math.max(8, innerW - 22), true)}):`,
+        color: PALETTE.muted,
+      },
+      {
+        id: 'lg-code',
+        type: 'input',
+        x: x + 3,
+        y: y + 4,
+        width: innerW,
+        value: state.loginCode,
+        placeholder: '123456',
+        label: 'код из telegram',
+        maxLength: 16,
+        onInput: (v) => {
+          state.loginCode = v;
+          if (state.loginError) {
+            state.loginError = '';
+            draw();
+          }
+        },
+        onSubmit: () => verifyAdminCode(),
+      },
+      {
+        id: 'lg-verify',
+        type: 'button',
+        x: x + 3,
+        y: y + 6,
+        text: state.loginBusy ? '[проверка…]' : '[войти]',
+        disabled: state.loginBusy,
+        color: PALETTE.positive,
+        onActivate: () => verifyAdminCode(),
+      },
+      {
+        id: 'lg-back',
+        type: 'button',
+        x: x + 15,
+        y: y + 6,
+        text: '[← логин]',
+        color: PALETTE.muted,
+        onActivate: () => {
+          state.loginStep = 'target';
+          state.loginError = '';
+          state.loginInfo = '';
+          draw();
+          setTimeout(() => frame.focus('lg-target'), 0);
+        },
+      },
+      {
+        id: 'lg-again',
+        type: 'button',
+        x: x + w - textWidth(againTxt) - 3,
+        y: y + 6,
+        text: againTxt,
+        disabled: state.loginBusy,
+        color: PALETTE.muted,
+        onActivate: () => requestAdminCode(),
+      }
+    );
+  }
+
+  let curY = y + 8;
+  errLines.forEach((line, i) => {
+    items.push({
+      id: `lg-err-${i}`,
+      type: 'text',
       x: x + 3,
-      y: y + 4,
-      width: w - 6,
-      value: state.loginToken,
-      placeholder: 'ka_...',
-      label: 'токен администратора',
-      maxLength: 128,
-      onInput: (v) => { state.loginToken = v; },
-      onSubmit: () => loginByToken(),
-    },
-    {
-      id: 'lg-ok',
+      y: curY++,
+      width: innerW,
+      text: line,
+      color: PALETTE.negative,
+    });
+  });
+  if (showReqBtn) {
+    curY++;
+    items.push({
+      id: 'lg-ask-access',
       type: 'button',
       x: x + 3,
-      y: y + 7,
-      text: state.loginBusy ? '[проверка…]' : '[войти]',
+      y: curY,
+      text: state.loginBusy ? '[отправка…]' : '[попросить доступ у админов]',
       disabled: state.loginBusy,
       color: PALETTE.positive,
-      onActivate: () => loginByToken(),
-    }
-  );
-
-  if (state.loginError) {
-    items.push({
-      id: 'lg-err',
-      type: 'text',
-      x: x + 3,
-      y: y + h - 2,
-      width: w - 6,
-      text: '✗ ' + state.loginError,
-      color: PALETTE.negative,
-      marquee: true,
+      onActivate: () => requestAdminAccess(),
     });
-  } else if (state.notice) {
-    items.push({
-      id: 'lg-not',
-      type: 'text',
-      x: x + 3,
-      y: y + h - 2,
-      width: w - 6,
-      text: '✦ ' + state.notice,
-      color: PALETTE.amber,
-      marquee: true,
-    });
+    curY += 2;
   }
+  infoLines.forEach((line, i) => {
+    items.push({
+      id: `lg-info-${i}`,
+      type: 'text',
+      x: x + 3,
+      y: curY++,
+      width: innerW,
+      text: line,
+      color: PALETTE.green,
+    });
+  });
   return items;
 }
 

@@ -178,7 +178,29 @@ export function collectUserUsageStats(openclawDir = DEFAULT_OPENCLAW_DIR) {
   return statsByOwner;
 }
 
-/** Resolve @username -> Telegram numeric ID from OpenClaw's telegram message cache */
+/** Parse any user-supplied Telegram identifier: @user, user, t.me/user, https://t.me/user, or numeric ID */
+export function parseTelegramInput(raw) {
+  let s = String(raw || "").trim();
+  if (!s) {
+    return { kind: "invalid", error: "Введи логин Telegram (@username) или числовой ID" };
+  }
+  // Strip common Telegram URL prefixes: https://t.me/foo, t.me/foo, telegram.me/foo
+  s = s.replace(/^(?:https?:\/\/)?(?:www\.)?(?:t\.me|telegram\.me|telegram\.dog)\//i, "");
+  s = s.split(/[?#]/)[0].replace(/\/+$/, "").trim();
+  s = s.replace(/^@+/, "").trim();
+  if (!s) {
+    return { kind: "invalid", error: "Введи логин Telegram (@username) или числовой ID" };
+  }
+  if (/^[1-9]\d{4,18}$/.test(s)) {
+    return { kind: "id", id: s, username: "", handle: "", display: s };
+  }
+  if (/^[a-zA-Z0-9_]{3,32}$/.test(s)) {
+    return { kind: "username", id: "", username: `@${s}`, handle: s.toLowerCase(), display: `@${s}` };
+  }
+  return { kind: "invalid", error: "Некорректный логин Telegram — укажи @username или числовой ID" };
+}
+
+/** Resolve @username -> Telegram numeric ID from OpenClaw's telegram message cache & ingress events */
 export function lookupTelegramIdByUsername(openclawDir, rawHandle) {
   const clean = String(rawHandle || "").trim().replace(/^@+/, "").toLowerCase();
   if (!clean) return null;
@@ -207,6 +229,36 @@ export function lookupTelegramIdByUsername(openclawDir, rawHandle) {
         }
       } catch {}
     }
+    // Also check channel_ingress_events (captures /start even from not-yet-allowed users)
+    try {
+      const ingRows = db
+        .prepare(
+          `SELECT payload_json FROM channel_ingress_events
+           WHERE channel_id = 'telegram'
+             AND lower(payload_json) LIKE ?
+           ORDER BY received_at DESC LIMIT 20`
+        )
+        .all(`%"username":"${clean}"%`);
+      for (const r of ingRows) {
+        try {
+          const parsed = JSON.parse(r.payload_json);
+          const candidates = [
+            parsed?.message?.from,
+            parsed?.message?.chat,
+            parsed?.from,
+            parsed?.chat,
+            parsed?.sender,
+            parsed?.update?.message?.from,
+            parsed?.update?.message?.chat,
+          ];
+          for (const actor of candidates) {
+            if (actor && String(actor.username || "").toLowerCase() === clean && isValidOwner(String(actor.id))) {
+              return String(actor.id);
+            }
+          }
+        } catch {}
+      }
+    } catch {}
   } catch {
   } finally {
     try {
@@ -580,12 +632,102 @@ export function createAdminService({
     return listUsers();
   }
 
-  function createLoginChallenge(rawTarget) {
-    let id = String(rawTarget || "").trim();
-    if (!isValidOwner(id)) {
-      const found = lookupTelegramIdByUsername(openclawDir, id);
-      if (found) id = found;
+  function getAdminOwners() {
+    const allow = getAllowList();
+    const admins = new Set();
+    for (const id of allow) {
+      if (isAdminOwner(id, openclawConfig)) admins.add(id);
     }
+    const bindings = Array.isArray(openclawConfig?.bindings) ? openclawConfig.bindings : [];
+    for (const b of bindings) {
+      const pid = b?.match?.peer?.id;
+      if (
+        b?.match?.channel === "telegram" &&
+        b?.match?.peer?.kind === "direct" &&
+        isValidOwner(String(pid)) &&
+        (b.agentId === "admin" || b.agentId === "admin_safe")
+      ) {
+        admins.add(String(pid));
+      }
+    }
+    return [...admins];
+  }
+
+  /** Resolve any TG login (@user, user, t.me/user, numeric ID) across allowlist + Telegram getChat + SQLite cache */
+  async function resolveTargetIdentity(rawTarget) {
+    const parsed = parseTelegramInput(rawTarget);
+    if (parsed.kind === "invalid") {
+      return { parsed, id: "", username: "", allowed: false, admin: false, display: String(rawTarget || "").trim() };
+    }
+    const allow = getAllowList();
+    const meta = loadMeta();
+    let id = "";
+    let username = parsed.username || "";
+
+    if (parsed.kind === "id") {
+      id = parsed.id;
+      if (meta[id]?.username) {
+        username = meta[id].username;
+      } else {
+        try {
+          const resolved = await resolveUsername(id);
+          if (resolved && resolved !== id && resolved.startsWith("@")) username = resolved;
+        } catch {}
+      }
+    } else {
+      const want = parsed.handle;
+      // 1. Check saved admin-users.json metadata first
+      for (const [uid, entry] of Object.entries(meta)) {
+        const saved = String(entry?.username || "").trim().replace(/^@+/, "").toLowerCase();
+        if (saved && saved === want && isValidOwner(uid)) {
+          id = uid;
+          username = entry.username.startsWith("@") ? entry.username : `@${entry.username}`;
+          break;
+        }
+      }
+      // 2. Resolve live Telegram usernames for all allowed users (cached by resolveUsername)
+      if (!id) {
+        const results = await Promise.all(
+          allow.map(async (uid) => {
+            try {
+              const resolved = await resolveUsername(uid);
+              return { uid, resolved: String(resolved || "") };
+            } catch {
+              return { uid, resolved: "" };
+            }
+          })
+        );
+        for (const { uid, resolved } of results) {
+          const clean = resolved.trim().replace(/^@+/, "").toLowerCase();
+          if (clean && clean === want) {
+            id = uid;
+            username = resolved.startsWith("@") ? resolved : `@${resolved}`;
+            // Persist discovered username into meta for faster lookups
+            if (metaPath && meta[uid]?.username !== username) {
+              meta[uid] = { ...(meta[uid] || {}), username, updatedAt: Date.now() };
+              try {
+                saveMeta(meta);
+              } catch {}
+            }
+            break;
+          }
+        }
+      }
+      // 3. Fallback to OpenClaw SQLite message cache / ingress events (finds non-allowed users who messaged /start!)
+      if (!id) {
+        const found = lookupTelegramIdByUsername(openclawDir, want);
+        if (found) id = found;
+      }
+    }
+
+    const allowed = Boolean(id && allow.includes(id));
+    const admin = Boolean(id && allowed && isAdminOwner(id, openclawConfig));
+    const display = username || id || parsed.display;
+    return { parsed, id, username, allowed, admin, display };
+  }
+
+  function createLoginChallengeForOwner(ownerId) {
+    const id = String(ownerId || "").trim();
     if (!isValidOwner(id) || !isAdminOwner(id, openclawConfig)) {
       throw Object.assign(new Error("Доступ только для администраторов Kurisu"), { status: 403 });
     }
@@ -595,12 +737,8 @@ export function createAdminService({
     return { owner: id, code };
   }
 
-  function verifyLoginChallenge(rawTarget, rawCode) {
-    let id = String(rawTarget || "").trim();
-    if (!isValidOwner(id)) {
-      const found = lookupTelegramIdByUsername(openclawDir, id);
-      if (found) id = found;
-    }
+  function verifyLoginChallengeForOwner(ownerId, rawCode) {
+    const id = String(ownerId || "").trim();
     const entry = loginChallenges.get(id);
     if (!entry || Date.now() > entry.expiresAt) {
       loginChallenges.delete(id);
@@ -623,6 +761,26 @@ export function createAdminService({
     return id;
   }
 
+  function createLoginChallenge(rawTarget) {
+    const parsed = parseTelegramInput(rawTarget);
+    let id = parsed.kind === "id" ? parsed.id : "";
+    if (!id && parsed.kind === "username") {
+      const found = lookupTelegramIdByUsername(openclawDir, parsed.handle);
+      if (found) id = found;
+    }
+    return createLoginChallengeForOwner(id);
+  }
+
+  function verifyLoginChallenge(rawTarget, rawCode) {
+    const parsed = parseTelegramInput(rawTarget);
+    let id = parsed.kind === "id" ? parsed.id : "";
+    if (!id && parsed.kind === "username") {
+      const found = lookupTelegramIdByUsername(openclawDir, parsed.handle);
+      if (found) id = found;
+    }
+    return verifyLoginChallengeForOwner(id, rawCode);
+  }
+
   // Sync initial allowlist file on startup if path configured
   if (allowedUsersOutPath) {
     try {
@@ -632,13 +790,18 @@ export function createAdminService({
 
   return {
     isAdmin: (owner) => isAdminOwner(owner, openclawConfig),
+    getAdminOwners,
+    getAllowList,
     getRights: (owner) => getOwnerRights(owner, openclawConfig),
     getStorageQuotaBytes,
+    resolveTargetIdentity,
     listUsers,
     addOrUpdateUser,
     removeUser,
     createLoginChallenge,
     verifyLoginChallenge,
+    createLoginChallengeForOwner,
+    verifyLoginChallengeForOwner,
     issueAdminToken,
     verifyAdminToken,
   };

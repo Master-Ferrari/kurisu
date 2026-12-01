@@ -914,6 +914,7 @@ async function api(url, opts = {}) {
   if (!res.ok) {
     const err = new Error(data.error || `HTTP ${res.status}`);
     err.status = res.status;
+    err.data = data;
     throw err;
   }
   return data;
@@ -1674,12 +1675,89 @@ function buildModalOverlay() {
   });
 
   if (m.kind === 'login-code') {
-    const w = Math.min(state.cols - 4, 48);
-    const errLines = m.error ? wrapWords(m.error, w - 6).slice(0, 3) : [];
-    const h = 9 + (errLines.length ? errLines.length + 1 : 0);
+    const step = m.step || 'target';
+    const w = Math.min(state.cols - 4, 58);
+    const innerW = Math.max(20, w - 6);
+    const errLines = m.error ? wrapWords(m.error, innerW).slice(0, 3) : [];
+    const infoLines = m.info ? wrapWords(m.info, innerW).slice(0, 4) : [];
+    const showReqBtn = step === 'target' && Boolean(m.canRequestAccess) && !m.accessSent;
+
+    let extraH = 0;
+    if (errLines.length) extraH += 1 + errLines.length;
+    if (showReqBtn) extraH += 2;
+    if (infoLines.length) extraH += 1 + infoLines.length;
+    const h = 9 + extraH;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
-    const submit = async () => {
+
+    const requestCode = async () => {
+      if (m.busy) return;
+      const target = (m.target || '').trim();
+      if (!target) {
+        m.error = 'Введи логин Telegram (@username или ID)';
+        m.canRequestAccess = false;
+        m.info = '';
+        draw();
+        setTimeout(() => frame.focus('lc-target'), 0);
+        return;
+      }
+      m.busy = true;
+      m.error = '';
+      m.info = '';
+      m.canRequestAccess = false;
+      m.accessSent = false;
+      draw();
+      try {
+        const res = await api('/app/auth/request-code', {
+          method: 'POST',
+          body: JSON.stringify({ target }),
+        });
+        m.busy = false;
+        m.step = 'code';
+        m.display = res.display || target;
+        m.info = res.message || '';
+        m.error = '';
+        draw();
+        setTimeout(() => frame.focus('lc-input'), 0);
+      } catch (err) {
+        m.busy = false;
+        m.error = err?.message || 'Ошибка проверки логина';
+        m.canRequestAccess = Boolean(err?.data?.canRequestAccess);
+        draw();
+        setTimeout(() => frame.focus('lc-target'), 0);
+      }
+    };
+
+    const requestAccess = async () => {
+      if (m.busy) return;
+      const target = (m.target || '').trim();
+      if (!target) return;
+      m.busy = true;
+      m.error = '';
+      draw();
+      try {
+        const res = await api('/app/auth/request-access', {
+          method: 'POST',
+          body: JSON.stringify({ target }),
+        });
+        m.busy = false;
+        if (res.alreadyAllowed) {
+          m.canRequestAccess = false;
+          m.info = res.message || 'Доступ уже открыт — запроси код входа!';
+        } else {
+          m.accessSent = true;
+          m.canRequestAccess = false;
+          m.info = res.message || 'Запрос отправлен админам в Telegram.';
+        }
+        draw();
+      } catch (err) {
+        m.busy = false;
+        m.error = err?.message || 'Не удалось отправить запрос админам';
+        draw();
+      }
+    };
+
+    const submitCode = async () => {
       if (m.busy) return;
       const code = (m.code || '').trim();
       if (!code) {
@@ -1690,6 +1768,7 @@ function buildModalOverlay() {
       }
       m.busy = true;
       m.error = '';
+      m.info = '';
       draw();
       try {
         const native = getNative();
@@ -1711,50 +1790,179 @@ function buildModalOverlay() {
         setTimeout(() => frame.focus('lc-input'), 0);
       }
     };
+
     const items = [
-      { id: 'lc-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'вставьте код', color: PALETTE.positive },
-      modalCloseBtn('lc-close', w),
       {
-        id: 'lc-input',
-        type: 'input',
-        x: 3,
-        y: 3,
-        width: w - 6,
-        value: m.code || '',
-        placeholder: 'XXXX-XXXX',
-        label: 'код для входа',
-        maxLength: 24,
-        onInput: (v) => {
-          m.code = v;
-          if (m.error) {
-            m.error = '';
-            draw();
-          }
-        },
-        onSubmit: submit,
+        id: 'lc-box',
+        type: 'box',
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+        title: step === 'target' ? 'вход в amadeus' : 'код из telegram',
+        color: PALETTE.positive,
       },
+      modalCloseBtn('lc-close', w),
     ];
+
+    if (step === 'target') {
+      items.push(
+        { id: 'lc-lbl', type: 'text', x: 3, y: 2, width: innerW, text: 'Логин Telegram (@username или ID):', color: PALETTE.muted },
+        {
+          id: 'lc-target',
+          type: 'input',
+          x: 3,
+          y: 4,
+          width: innerW,
+          value: m.target || '',
+          placeholder: '@username или 123456789',
+          label: 'логин telegram',
+          maxLength: 80,
+          onInput: (v) => {
+            m.target = v;
+            if (m.error || m.canRequestAccess || m.info || m.accessSent) {
+              m.error = '';
+              m.info = '';
+              m.canRequestAccess = false;
+              m.accessSent = false;
+              draw();
+            }
+          },
+          onSubmit: requestCode,
+        },
+        {
+          id: 'lc-req',
+          type: 'button',
+          x: 3,
+          y: 6,
+          text: m.busy ? '[отправка…]' : '[получить код]',
+          disabled: Boolean(m.busy),
+          color: PALETTE.positive,
+          onActivate: requestCode,
+        }
+      );
+      if (w >= 38) {
+        const haveTxt = '[уже есть код]';
+        items.push({
+          id: 'lc-have',
+          type: 'button',
+          x: w - textWidth(haveTxt) - 3,
+          y: 6,
+          text: haveTxt,
+          color: PALETTE.muted,
+          onActivate: () => {
+            m.step = 'code';
+            m.error = '';
+            m.info = '';
+            draw();
+            setTimeout(() => frame.focus('lc-input'), 0);
+          },
+        });
+      }
+    } else {
+      const subTxt = m.display
+        ? `Код отправлен в ЛС (${fitText(m.display, Math.max(8, innerW - 22), true)}):`
+        : 'Код от бота @KurisuMakise17Bot:';
+      items.push(
+        { id: 'lc-sub', type: 'text', x: 3, y: 2, width: innerW, text: subTxt, color: PALETTE.muted },
+        {
+          id: 'lc-input',
+          type: 'input',
+          x: 3,
+          y: 4,
+          width: innerW,
+          value: m.code || '',
+          placeholder: 'XXXX-XXXX',
+          label: 'код для входа',
+          maxLength: 24,
+          onInput: (v) => {
+            m.code = v;
+            if (m.error) {
+              m.error = '';
+              draw();
+            }
+          },
+          onSubmit: submitCode,
+        },
+        {
+          id: 'lc-ok',
+          type: 'button',
+          x: 3,
+          y: 6,
+          text: m.busy ? '[проверка…]' : '[войти]',
+          disabled: Boolean(m.busy),
+          color: PALETTE.positive,
+          onActivate: submitCode,
+        },
+        {
+          id: 'lc-back',
+          type: 'button',
+          x: 15,
+          y: 6,
+          text: '[← логин]',
+          color: PALETTE.muted,
+          onActivate: () => {
+            m.step = 'target';
+            m.error = '';
+            m.info = '';
+            draw();
+            setTimeout(() => frame.focus('lc-target'), 0);
+          },
+        }
+      );
+      if (m.target && w >= 42) {
+        const againTxt = '[ещё раз]';
+        items.push({
+          id: 'lc-again',
+          type: 'button',
+          x: w - textWidth(againTxt) - 3,
+          y: 6,
+          text: againTxt,
+          disabled: Boolean(m.busy),
+          color: PALETTE.muted,
+          onActivate: requestCode,
+        });
+      }
+    }
+
+    let curY = 8;
     errLines.forEach((line, i) => {
       items.push({
         id: `lc-err-${i}`,
         type: 'text',
         x: 3,
-        y: 5 + i,
-        width: w - 6,
+        y: curY++,
+        width: innerW,
         text: line,
         color: PALETTE.negative,
       });
     });
-    items.push({
-      id: 'lc-ok',
-      type: 'button',
-      x: 3,
-      y: h - 3,
-      text: m.busy ? '[проверка…]' : '[войти]',
-      disabled: Boolean(m.busy),
-      color: PALETTE.positive,
-      onActivate: submit,
+    if (showReqBtn) {
+      curY++;
+      items.push({
+        id: 'lc-ask-access',
+        type: 'button',
+        x: 3,
+        y: curY,
+        text: m.busy ? '[отправка…]' : '[попросить доступ у админов]',
+        disabled: Boolean(m.busy),
+        color: PALETTE.positive,
+        onActivate: requestAccess,
+      });
+      curY += 2;
+    }
+    infoLines.forEach((line, i) => {
+      items.push({
+        id: `lc-info-${i}`,
+        type: 'text',
+        x: 3,
+        y: curY++,
+        width: innerW,
+        text: line,
+        color: PALETTE.green,
+      });
     });
+
     return {
       id: 'modal-overlay',
       type: 'overlay',
@@ -1762,7 +1970,7 @@ function buildModalOverlay() {
       y,
       width: w,
       height: h,
-      label: 'вставьте код',
+      label: step === 'target' ? 'вход в amadeus' : 'код из telegram',
       onDismiss: () => {
         if (m.busy) return;
         state.modal = null;
@@ -3708,9 +3916,20 @@ function draw() {
 function enterWorkspace() {
   if (state.screen === 'main') return;
   if (!state.authed) {
-    state.modal = { kind: 'login-code', code: '', error: '', busy: false };
+    state.modal = {
+      kind: 'login-code',
+      step: 'target',
+      target: '',
+      display: '',
+      code: '',
+      error: '',
+      info: '',
+      canRequestAccess: false,
+      accessSent: false,
+      busy: false,
+    };
     draw();
-    setTimeout(() => frame.focus('lc-input'), 0);
+    setTimeout(() => frame.focus('lc-target'), 0);
     return;
   }
   state.screen = 'main';
