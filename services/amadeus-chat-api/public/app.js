@@ -45,7 +45,8 @@ const CALL_FROM_KURISU_END = 136;
 
 const CELL_W = 8;
 const CELL_H = 14;
-const FONT_SIZE = 12;
+const FONT_SIZE = 12; // Base reference size for 8x14 cell geometry
+const DEFAULT_FONT_SIZE = 14;
 const MIDI_PREF_KEY = 'amadeus.midiEnabled';
 const SFX_PREF_KEY = 'amadeus.sfxEnabled';
 const FONT_SIZE_PREF_KEY = 'amadeus.fontSize';
@@ -55,6 +56,7 @@ const SIDEBAR_PREF_KEY = 'amadeus.sidebarCols';
 const SIDEBAR_COLLAPSED_KEY = 'amadeus.sidebarCollapsed';
 const FONT_SIZES = [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 24, 26, 28];
 const MONO_FONTS = [
+  { id: 'roboto-mono', label: 'Roboto Mono', family: 'Roboto Mono' },
   { id: 'pt-mono', label: 'PT Mono', family: 'PT Mono' },
   { id: 'jetbrains-mono', label: 'JetBrains', family: 'JetBrains Mono' },
   { id: 'source-code-pro', label: 'Source Code', family: 'Source Code Pro' },
@@ -63,7 +65,6 @@ const MONO_FONTS = [
   { id: 'ibm-plex-mono', label: 'IBM Plex', family: 'IBM Plex Mono' },
   { id: 'fira-code', label: 'Fira Code', family: 'Fira Code' },
   { id: 'cascadia-mono', label: 'Cascadia', family: 'Cascadia Mono' },
-  { id: 'roboto-mono', label: 'Roboto Mono', family: 'Roboto Mono' },
   { id: 'anonymous-pro', label: 'Anon Pro', family: 'Anonymous Pro' },
 ];
 
@@ -577,8 +578,8 @@ const state = {
   midiPlaying: false,
   sfxEnabled: loadPref(SFX_PREF_KEY, '0') === '1',
   fontSize: (() => {
-    const n = Number(loadPref(FONT_SIZE_PREF_KEY, String(FONT_SIZE)));
-    return FONT_SIZES.includes(n) ? n : FONT_SIZE;
+    const n = Number(loadPref(FONT_SIZE_PREF_KEY, String(DEFAULT_FONT_SIZE)));
+    return FONT_SIZES.includes(n) ? n : DEFAULT_FONT_SIZE;
   })(),
   fontId: (() => {
     const saved = loadPref(FONT_FAMILY_PREF_KEY, MONO_FONTS[0].id);
@@ -735,7 +736,7 @@ function applyFontSize(nextSize) {
 
 function stepFontSize(delta) {
   const idx = FONT_SIZES.indexOf(state.fontSize);
-  const curIdx = idx >= 0 ? idx : FONT_SIZES.indexOf(FONT_SIZE);
+  const curIdx = idx >= 0 ? idx : FONT_SIZES.indexOf(DEFAULT_FONT_SIZE);
   const nextIdx = Math.max(0, Math.min(FONT_SIZES.length - 1, curIdx + delta));
   applyFontSize(FONT_SIZES[nextIdx]);
 }
@@ -936,8 +937,8 @@ function parseMessageBlocks(raw) {
 
 function computeGridSize() {
   const m = getCellMetrics();
-  const minCols = state.screen === 'splash' && state.fontSize <= FONT_SIZE ? SPLASH_MIN_COLS : Math.max(24, Math.floor(420 / m.cellWidth));
-  const minRows = state.screen === 'splash' && state.fontSize <= FONT_SIZE ? SPLASH_MIN_ROWS : Math.max(12, Math.floor(320 / m.cellHeight));
+  const minCols = state.screen === 'splash' && state.fontSize <= DEFAULT_FONT_SIZE ? SPLASH_MIN_COLS : Math.max(24, Math.floor(420 / m.cellWidth));
+  const minRows = state.screen === 'splash' && state.fontSize <= DEFAULT_FONT_SIZE ? SPLASH_MIN_ROWS : Math.max(12, Math.floor(320 / m.cellHeight));
   const cols = Math.max(minCols, Math.floor(window.innerWidth / m.cellWidth));
   const rows = Math.max(minRows, Math.floor(window.innerHeight / m.cellHeight));
   return { cols, rows };
@@ -1192,7 +1193,7 @@ function buildSplashItems() {
       y: btnY,
       width: Math.max(1, textWidth(sizeLbl)),
       text: sizeLbl,
-      color: state.fontSize !== FONT_SIZE ? PALETTE.positive : PALETTE.muted,
+      color: state.fontSize !== DEFAULT_FONT_SIZE ? PALETTE.positive : PALETTE.muted,
       bg: PALETTE.background,
     },
     {
@@ -2857,7 +2858,7 @@ function buildMainItems() {
   sxRight -= 1 + 3; // [+]
   items.push({ id: 'st-fs-plus', type: 'button', x: sxRight, y: statusY, text: '[+]', disabled: isMaxFs, color: PALETTE.muted, label: 'увеличить кегль', onActivate: () => stepFontSize(1) });
   sxRight -= textWidth(fsValStr);
-  items.push({ id: 'st-fs-val', type: 'text', x: sxRight, y: statusY, width: Math.max(1, textWidth(fsValStr)), text: fsValStr, color: state.fontSize !== FONT_SIZE ? PALETTE.positive : PALETTE.muted });
+  items.push({ id: 'st-fs-val', type: 'text', x: sxRight, y: statusY, width: Math.max(1, textWidth(fsValStr)), text: fsValStr, color: state.fontSize !== DEFAULT_FONT_SIZE ? PALETTE.positive : PALETTE.muted });
   sxRight -= 3; // [-]
   items.push({ id: 'st-fs-minus', type: 'button', x: sxRight, y: statusY, text: '[-]', disabled: isMinFs, color: PALETTE.muted, label: 'уменьшить кегль', onActivate: () => stepFontSize(-1) });
 
@@ -3560,7 +3561,7 @@ window.addEventListener('keydown', (e) => {
     }
     if (e.key === '0') {
       e.preventDefault();
-      applyFontSize(FONT_SIZE);
+      applyFontSize(DEFAULT_FONT_SIZE);
       return;
     }
   }
@@ -3642,7 +3643,7 @@ async function loadAuthenticatedData() {
 
 async function init() {
   await frame.fontReady;
-  if (state.fontId !== MONO_FONTS[0].id) {
+  if (state.fontId !== 'pt-mono') {
     applyFontFamily(state.fontId, { persist: false, repaint: false });
   }
   wireWindowEdgeGrips();
