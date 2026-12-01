@@ -16,6 +16,7 @@ import { createAgyBackend, isAgySessionKey } from "./agy-backend.mjs";
 import { GatewayClient } from "./gateway-client.mjs";
 import { createLoginCodeStore } from "./login-codes.mjs";
 import { createMediaStore, stripMediaDirectives } from "./media-store.mjs";
+import { createSelfChatStore, isSelfChatKey, isSelfChatKeyForOwner, selfChatKeyForOwner } from "./self-chat.mjs";
 import { StateStore } from "./state-store.mjs";
 import { createStorageArtifactsService } from "./storage-artifacts.mjs";
 import { createTopicTitleResolver, readTelegramUsernameFromDb } from "./topic-titles.mjs";
@@ -175,6 +176,7 @@ export function createChatApiServer({
   loginCodesPath = null,
   accessRequestsPath = null,
   agySessionsPath = null,
+  selfChatPath = null,
   agyOpts = {},
   artifactsPath = null,
   loginCodeTtlMs = undefined,
@@ -245,6 +247,7 @@ export function createChatApiServer({
     filePath: accessRequestsPath,
     clock,
   });
+  const selfChat = createSelfChatStore({ filePath: selfChatPath });
   const agyBackend = createAgyBackend({
     ...(vmOpts.userBase ? { userBase: vmOpts.userBase } : {}),
     sessionsPath: agySessionsPath,
@@ -1224,6 +1227,9 @@ export function createChatApiServer({
       if (req.method === "POST" && pathname === "/app/api/sessions/read") {
         const body = await readJsonBody(req);
         const key = String(body.sessionKey || "");
+        if (isSelfChatKeyForOwner(key, owner)) {
+          return sendJson(res, 200, { ok: true, lastReadAt: Date.now() });
+        }
         if (!isSessionOwnedBy(key, owner, stateStore)) {
           return sendJson(res, 403, { error: "Session does not belong to this user" });
         }
@@ -1571,6 +1577,20 @@ export function createChatApiServer({
       // GET /app/api/sessions/history?key=...
       if (req.method === "GET" && pathname === "/app/api/sessions/history") {
         const key = urlObj.searchParams.get("key") || "";
+        if (isSelfChatKey(key)) {
+          if (!isSelfChatKeyForOwner(key, owner)) {
+            return sendJson(res, 403, { error: "Session does not belong to this user" });
+          }
+          const messages = selfChat.getHistory(owner, {
+            resolveFile: (p, opts) => mediaStore.registerFile(owner, agentId, p, opts),
+          });
+          return sendJson(res, 200, {
+            sessionKey: key,
+            hasActiveRun: false,
+            workspace: { mode: "none" },
+            messages,
+          });
+        }
         if (!isSessionOwnedBy(key, owner, stateStore)) {
           return sendJson(res, 403, { error: "Session does not belong to this user" });
         }
@@ -1626,12 +1646,59 @@ export function createChatApiServer({
         });
       }
 
+      // POST /app/api/selfchat/delete
+      if (req.method === "POST" && pathname === "/app/api/selfchat/delete") {
+        const body = await readJsonBody(req);
+        const entryId = String(body.entryId || "").trim();
+        if (!entryId) return sendJson(res, 400, { error: "entryId is required" });
+        const deleted = selfChat.deleteMessage(owner, entryId);
+        if (deleted) {
+          broadcastToOwner(owner, "selfchat", {
+            sessionKey: selfChatKeyForOwner(owner),
+            action: "delete",
+            entryId,
+          });
+        }
+        return sendJson(res, 200, { ok: true, deleted });
+      }
+
       // POST /app/api/sessions/send
       if (req.method === "POST" && pathname === "/app/api/sessions/send") {
         const body = await readJsonBody(req);
         const key = String(body.sessionKey || "");
         const rawMessage = typeof body.message === "string" ? body.message.trim() : "";
         const attachedFiles = storageArtifacts.resolveUploadedFilesForSend(owner, body.attachments);
+        if (isSelfChatKey(key)) {
+          if (!isSelfChatKeyForOwner(key, owner)) {
+            return sendJson(res, 403, { error: "Session does not belong to this user" });
+          }
+          if (!rawMessage && !attachedFiles.length) {
+            return sendJson(res, 400, { error: "Message cannot be empty" });
+          }
+          for (const f of attachedFiles) {
+            await storageArtifacts.recordCloudArtifact(owner, agentId, {
+              absPath: f.absPath,
+              name: f.name,
+              mime: f.mime,
+              size: f.size,
+              sessionKey: key,
+              sessionTitle: "Самочат",
+              origin: "user",
+              copyIntoStorage: false,
+            });
+          }
+          const msg = selfChat.appendMessage(owner, {
+            text: rawMessage,
+            filePaths: attachedFiles,
+            resolveFile: (p, opts) => mediaStore.registerFile(owner, agentId, p, opts),
+          });
+          broadcastToOwner(owner, "selfchat", {
+            sessionKey: key,
+            action: "append",
+            message: msg,
+          });
+          return sendJson(res, 200, { ok: true, engine: "self", message: msg });
+        }
         const thinking = VALID_THINKING_LEVELS.has(body.thinking)
           ? body.thinking
           : undefined;
@@ -1936,6 +2003,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     loginCodesPath: path.join(path.dirname(STATE_PATH), "login-codes.json"),
     accessRequestsPath: path.join(path.dirname(STATE_PATH), "access-requests.json"),
     agySessionsPath: path.join(path.dirname(STATE_PATH), "agy-sessions.json"),
+    selfChatPath: path.join(path.dirname(STATE_PATH), "self-chat.json"),
     artifactsPath: path.join(path.dirname(STATE_PATH), "artifacts.json"),
     internalKey,
     stateStore,

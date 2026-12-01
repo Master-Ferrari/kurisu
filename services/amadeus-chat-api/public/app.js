@@ -1938,20 +1938,27 @@ function buildMessageItems(innerW, viewH) {
     const s = activeSession();
     const boxW = Math.max(24, Math.min(innerW - 4, 72));
     const textW = Math.max(16, boxW - 4);
-    const hints = state.activeKey
+    const isSelf = isSelfChatActive();
+    const hints = isSelf
       ? [
-          { text: 'Напиши сообщение в поле ниже и нажми Enter.', color: PALETTE.foreground },
-          { text: 'Кнопка (среда:…) привязывает к этому чату папку на ПК или ВМ.', color: PALETTE.muted },
-          { text: 'У сообщений в меню (···) снизу доступны «дивергенция» и «скачок в прошлое».', color: PALETTE.muted },
-          s?.source === 'telegram'
-            ? { text: '✦ Диалог синхронизирован с Telegram — сообщения и файлы видны в боте.', color: PALETTE.green }
-            : { text: '✦ Этот диалог начат вне Telegram (или как форк) — в Telegram он виден не будет.', color: PALETTE.amber },
+          { text: 'Личные заметки, ссылки, фрагменты кода и файлы — здесь никто не отвечает.', color: PALETTE.foreground },
+          { text: 'Все сообщения и вложения мгновенно видны во всех твоих инстанциях Amadeus на любых устройствах.', color: PALETTE.green },
+          { text: 'В меню (···) у каждой заметки можно скопировать текст или удалить её.', color: PALETTE.muted },
         ]
-      : [
-          { text: 'Выбери диалог слева или нажми (новый диалог).', color: PALETTE.foreground },
-          { text: 'Новые диалоги автоматически создаются как топики в Telegram.', color: PALETTE.green },
-          { text: 'Для каждого чата задаются своя среда (ПК/ВМ), модель и усердие.', color: PALETTE.muted },
-        ];
+      : state.activeKey
+        ? [
+            { text: 'Напиши сообщение в поле ниже и нажми Enter.', color: PALETTE.foreground },
+            { text: 'Кнопка (среда:…) привязывает к этому чату папку на устройстве или сервере Амадеус.', color: PALETTE.muted },
+            { text: 'У сообщений в меню (···) снизу доступны «дивергенция» и «скачок в прошлое».', color: PALETTE.muted },
+            s?.source === 'telegram'
+              ? { text: '✦ Диалог синхронизирован с Telegram — сообщения и файлы видны в боте.', color: PALETTE.green }
+              : { text: '✦ Этот диалог начат вне Telegram (или как форк) — в Telegram он виден не будет.', color: PALETTE.amber },
+          ]
+        : [
+            { text: 'Выбери диалог слева или нажми (новый диалог).', color: PALETTE.foreground },
+            { text: 'Новые диалоги автоматически создаются как топики в Telegram.', color: PALETTE.green },
+            { text: 'Для каждого чата задаются своя среда, модель и усердие.', color: PALETTE.muted },
+          ];
 
     const wrappedHints = hints.map((h) => ({ ...h, lines: wrapWords(h.text, textW) }));
     const totalTextRows = wrappedHints.reduce((acc, h, idx) => acc + h.lines.length + (idx > 0 ? 1 : 0), 0);
@@ -1965,7 +1972,7 @@ function buildMessageItems(innerW, viewH) {
       y: boxY,
       width: boxW,
       height: boxH,
-      title: state.activeKey ? 'пустой диалог' : 'выбери диалог',
+      title: isSelf ? 'самочат' : state.activeKey ? 'пустой диалог' : 'выбери диалог',
       color: PALETTE.line,
       titleColor: PALETTE.positive,
       bg: PALETTE.cardBg,
@@ -2042,7 +2049,14 @@ function buildMessageItems(innerW, viewH) {
       }
       let forkTargetId = null;
       let rewindTargetId = null;
-      if (activeSession()?.source !== 'agy') {
+      if (isSelfChatActive()) {
+        if (m.entryId) {
+          opts.push({
+            text: 'удалить',
+            onActivate: () => deleteSelfChatMessage(m.entryId),
+          });
+        }
+      } else if (activeSession()?.source !== 'agy') {
         if (isUser && m.entryId) {
           forkTargetId = m.entryId;
           rewindTargetId = m.entryId;
@@ -4507,7 +4521,7 @@ function buildMainItems() {
       width: sidebarW,
       height: panelH,
       color: PALETTE.line,
-      dividers: [2, panelH - 5, panelH - 3],
+      dividers: [2, panelH - 7, panelH - 5, panelH - 3],
     });
 
     // Refresh button: "обновить" when space allows, compact "↻" when sidebar is narrow
@@ -4551,8 +4565,9 @@ function buildMainItems() {
 
     // Integrate scrollbar into right border of box-sidebar (x=1, width=sidebarW-1 -> rail on col sidebarW-1)
     const sessScrollW = Math.max(10, sidebarW - 1);
-    const sessH = Math.max(3, panelH - 8);
+    const sessH = Math.max(3, panelH - 10);
     const sessBuilt = buildSessionItems(sessScrollW - 1);
+    const selfActive = isSelfChatActive();
     const limitsOpen = state.modal?.kind === 'limits';
     items.push(
       {
@@ -4565,6 +4580,18 @@ function buildMainItems() {
         label: 'список диалогов',
         contentRows: sessBuilt.contentRows,
         items: sessBuilt.items,
+      },
+      {
+        id: 'btn-selfchat',
+        type: 'button',
+        x: 2,
+        y: panelTop + panelH - 6,
+        width: Math.max(10, sidebarW - 4),
+        fullHitWidth: true,
+        text: selfActive ? '[● самочат]' : '[самочат]',
+        color: selfActive ? PALETTE.positive : PALETTE.muted,
+        bg: selfActive ? PALETTE.activeBg : undefined,
+        onActivate: () => openSelfChat(),
       },
       {
         id: 'btn-limits',
@@ -4689,7 +4716,16 @@ function buildMainItems() {
     dividers: [dividerOffset],
   });
 
-  if (s) {
+  if (isSelfChatActive()) {
+    const yRow1 = panelTop + 1;
+    const titleStr = 'самочат';
+    const subStr = 'личные заметки · синхронизация между устройствами';
+    const subW = textWidth(subStr);
+    items.push({ id: 'chat-title', type: 'text', x: innerRightX, y: yRow1, width: textWidth(titleStr), text: titleStr, color: PALETTE.positive });
+    if (innerRightMax - subW > innerRightX + textWidth(titleStr) + 2) {
+      items.push({ id: 'chat-self-sub', type: 'text', x: innerRightMax - subW, y: yRow1, width: subW, text: subStr, color: PALETTE.dim });
+    }
+  } else if (s) {
     const yRow1 = panelTop + 1;
     const rawTitle = `${s.pinned ? '◆ ' : ''}${s.forkedFrom ? '⑂ ' : ''}${s.title}`;
 
@@ -5555,6 +5591,35 @@ async function performTimeLeap(entryId) {
   }
 }
 
+function selfChatKey() {
+  return state.me?.owner ? `self:${state.me.owner}` : '';
+}
+
+function isSelfChatActive() {
+  const k = selfChatKey();
+  return Boolean(k && state.rightView === 'chat' && state.activeKey === k);
+}
+
+async function openSelfChat() {
+  const k = selfChatKey();
+  if (!k) return;
+  await selectSession(k);
+}
+
+async function deleteSelfChatMessage(entryId) {
+  if (!entryId) return;
+  try {
+    await api('/app/api/selfchat/delete', {
+      method: 'POST',
+      body: JSON.stringify({ entryId }),
+    });
+    state.messages = state.messages.filter((m) => m.entryId !== entryId);
+    draw();
+  } catch (err) {
+    showNotice('Ошибка удаления: ' + err.message);
+  }
+}
+
 async function openLimitsModal() {
   state.modal = { kind: 'limits' };
   draw();
@@ -5960,6 +6025,52 @@ async function sendMessage(overrideText = null) {
   const readyAtts = isOverride ? [] : state.pendingAttachments.filter((a) => a.status === 'ready' && a.relPath);
   if (!text && !readyAtts.length) return;
 
+  if (isSelfChatActive()) {
+    if (!isOverride) {
+      state.composerText = '';
+      state.composerClearFlag = true;
+      state.pendingAttachments = [];
+    }
+    const optimistic = {
+      role: 'user',
+      text,
+      entryId: null,
+      files: readyAtts.map((a) => ({ name: a.name, kind: a.kind, mime: a.mime, size: a.size, url: a.url, downloadUrl: a.downloadUrl })),
+      timestamp: Date.now(),
+    };
+    state.messages.push(optimistic);
+    playSfx('send');
+    draw();
+    frame.scrollToBottom('scroll-messages');
+    try {
+      const res = await api('/app/api/sessions/send', {
+        method: 'POST',
+        body: JSON.stringify({
+          sessionKey: state.activeKey,
+          sessionTitle: 'Самочат',
+          message: text,
+          attachments: readyAtts.map((a) => ({ relPath: a.relPath, mime: a.mime })),
+        }),
+      });
+      if (res?.message?.entryId) {
+        const dupIdx = state.messages.findIndex((m) => m !== optimistic && m.entryId === res.message.entryId);
+        if (dupIdx >= 0) {
+          state.messages = state.messages.filter((m) => m !== optimistic);
+        } else {
+          optimistic.entryId = res.message.entryId;
+          optimistic.timestamp = res.message.timestamp || optimistic.timestamp;
+          if (res.message.files) optimistic.files = res.message.files;
+        }
+        draw();
+      }
+    } catch (err) {
+      state.messages = state.messages.filter((m) => m !== optimistic);
+      showNotice('Ошибка отправки: ' + err.message);
+      draw();
+    }
+    return;
+  }
+
   const s = activeSession();
   const deliver = Boolean(s && s.source === 'telegram' && state.mirrorTelegram);
   const thinkOpts = activeThinkingOptions();
@@ -6041,6 +6152,28 @@ async function handleStreamEvent(eventName, rawData) {
   try {
     const p = typeof rawData === 'string' ? JSON.parse(rawData) : rawData;
     if (!p || typeof p !== 'object') return;
+    if (eventName === 'selfchat') {
+      if (p.sessionKey !== state.activeKey) return;
+      const stickBottom = state.screen === 'main' && frame.isNearBottom('scroll-messages');
+      if (p.action === 'append' && p.message) {
+        const eid = p.message.entryId;
+        if (eid && state.messages.some((m) => m.entryId === eid)) return;
+        const optIdx = state.messages.findIndex(
+          (m) => !m.entryId && m.role === 'user' && m.text === p.message.text && Math.abs((m.timestamp || 0) - (p.message.timestamp || 0)) < 10_000
+        );
+        if (optIdx >= 0) {
+          state.messages[optIdx] = p.message;
+        } else {
+          state.messages.push(p.message);
+        }
+        draw();
+        if (stickBottom) frame.scrollToBottom('scroll-messages');
+      } else if (p.action === 'delete' && p.entryId) {
+        state.messages = state.messages.filter((m) => m.entryId !== p.entryId);
+        draw();
+      }
+      return;
+    }
     if (eventName === 'steps') {
       if (p.sessionKey !== state.activeKey) return;
       state.lastStreamEventAt = Date.now();
@@ -6126,6 +6259,7 @@ function connectSSE() {
   es.addEventListener('chat', (ev) => handleStreamEvent('chat', ev.data));
   es.addEventListener('steps', (ev) => handleStreamEvent('steps', ev.data));
   es.addEventListener('question', (ev) => handleStreamEvent('question', ev.data));
+  es.addEventListener('selfchat', (ev) => handleStreamEvent('selfchat', ev.data));
 }
 
 function wireWindowEdgeGrips() {

@@ -1061,6 +1061,7 @@ rl.on("line", (line) => {
     openclawDir: tmp,
     adminMetaPath: metaPath,
     agySessionsPath: path.join(tmp, "agy-sessions.json"),
+    selfChatPath: path.join(tmp, "self-chat.json"),
     agyOpts: { agyBin: mockBin, bgDebounceMs: 120 },
     vmOpts: { userBase: path.join(tmp, "user-repos") },
     mediaOpts: { agyBrainDir: path.join(tmp, "brain") },
@@ -1152,6 +1153,33 @@ rl.on("line", (line) => {
     assert.equal(limOther.codex.ok, true);
     assert.equal(limOther.agy.enabled, false);
     assert.equal(limOther.agy.items.length, 0);
+
+    // Self-chat: personal cross-device scratchpad with strict owner isolation and no AI replies
+    const scSend = await fetch(`${base}/app/api/sessions/send`, {
+      method: "POST",
+      headers: adminHdrs,
+      body: JSON.stringify({ sessionKey: "self:364441410", message: "Заметка для всех устройств" }),
+    });
+    assert.equal(scSend.status, 200);
+    const scSendJson = await scSend.json();
+    assert.equal(scSendJson.engine, "self");
+    assert.ok(scSendJson.message.entryId);
+
+    const scBlocked = await fetch(`${base}/app/api/sessions/history?key=self:364441410`, { headers: otherHdrs });
+    assert.equal(scBlocked.status, 403);
+
+    const scHist = await (await fetch(`${base}/app/api/sessions/history?key=self:364441410`, { headers: adminHdrs })).json();
+    assert.equal(scHist.messages.length, 1);
+    assert.equal(scHist.messages[0].text, "Заметка для всех устройств");
+
+    const scDel = await fetch(`${base}/app/api/selfchat/delete`, {
+      method: "POST",
+      headers: adminHdrs,
+      body: JSON.stringify({ entryId: scSendJson.message.entryId }),
+    });
+    assert.equal(scDel.status, 200);
+    const scHistAfter = await (await fetch(`${base}/app/api/sessions/history?key=self:364441410`, { headers: adminHdrs })).json();
+    assert.equal(scHistAfter.messages.length, 0);
   } finally {
     server.close();
     await fs.rm(tmp, { recursive: true, force: true });
