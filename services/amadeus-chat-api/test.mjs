@@ -54,21 +54,21 @@ test("formatHistoryMessages strips workspace prefix, keeps entryId and tool badg
   assert.equal(formatted[1].text, "Вот файлы");
 });
 
-test("vm-browser isolates per-user roots and blocks traversal", async () => {
+test("vm-browser isolates per-user personal roots and blocks traversal", async () => {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "amadeus-vm-"));
-  const reposRoot = path.join(tmp, "repos");
   const userBase = path.join(tmp, "user-repos");
-  await fs.mkdir(path.join(reposRoot, "tile-project"), { recursive: true });
-  const opts = { reposRoot, userBase };
+  await fs.mkdir(path.join(userBase, "332387588", "tile-project"), { recursive: true });
+  const opts = { userBase };
   try {
-    // Admin sees repos + personal
-    const adminList = await listVmDirectories("332387588", "repos", ".", opts);
-    assert.ok(adminList.roots.some((r) => r.id === "repos"));
+    // Admin sees ONLY their own personal folder (no shared workspace/repos)
+    const adminList = await listVmDirectories("332387588", "", ".", opts);
+    assert.deepEqual(adminList.roots.map((r) => r.id), ["personal"]);
     assert.ok(adminList.dirs.some((d) => d.name === "tile-project"));
 
-    // Regular friend sees ONLY personal
-    const friendList = await listVmDirectories("941254601", "", ".", opts);
+    // Regular friend sees ONLY their own personal folder and does NOT see admin's projects
+    const friendList = await listVmDirectories("941254601", "repos", ".", opts);
     assert.deepEqual(friendList.roots.map((r) => r.id), ["personal"]);
+    assert.ok(!friendList.dirs.some((d) => d.name === "tile-project"));
 
     const created = await createVmDirectory("941254601", "personal", ".", "my-bot", opts);
     assert.equal(created.name, "my-bot");
@@ -81,8 +81,8 @@ test("vm-browser isolates per-user roots and blocks traversal", async () => {
 test("chat API supports fork, per-chat workspace binding, and Telegram blockquote mirror", async () => {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "amadeus-api-"));
   const stateStore = new StateStore(path.join(tmp, "state.json"));
-  const vmOpts = { reposRoot: path.join(tmp, "repos"), userBase: path.join(tmp, "user-repos") };
-  await fs.mkdir(path.join(vmOpts.reposRoot, "demo"), { recursive: true });
+  const vmOpts = { userBase: path.join(tmp, "user-repos") };
+  await fs.mkdir(path.join(vmOpts.userBase, "332387588", "demo"), { recursive: true });
 
   const tgCalls = [];
   const mockFetch = async (url, init) => {
@@ -155,7 +155,7 @@ test("chat API supports fork, per-chat workspace binding, and Telegram blockquot
       body: JSON.stringify({
         sessionKey: "agent:admin:telegram:direct:332387588:thread:332387588:1",
         mode: "vm",
-        rootId: "repos",
+        rootId: "personal",
         relPath: "demo",
       }),
     });
@@ -410,7 +410,8 @@ test("media attachments & Telegram DM topic creation work with strict owner isol
     internalKey: INTERNAL_KEY,
     pilot: async () => ({ devices: [], bindings: [] }),
     stateStore,
-    mediaOpts: { openclawDir: tmp, reposRoot: path.join(tmp, "repos"), userBase: path.join(tmp, "user-repos") },
+    mediaOpts: { openclawDir: tmp, userBase: path.join(tmp, "user-repos") },
+    vmOpts: { userBase: path.join(tmp, "user-repos") },
     fetchImpl: mockFetch,
   });
 
@@ -460,6 +461,12 @@ test("media attachments & Telegram DM topic creation work with strict owner isol
       headers: { "x-amadeus-internal-key": INTERNAL_KEY, "x-amadeus-owner": "1127143625" },
     });
     assert.equal(otherRes.status, 404);
+
+    // Mirrored external media artifact is stored under noproject/<date>/ (not artifacts/)
+    await new Promise((r) => setTimeout(r, 80));
+    const artList = await (await fetch(`${base}/app/api/artifacts`, { headers: hdrs })).json();
+    assert.equal(artList.items.length, 1);
+    assert.match(artList.items[0].relPath, /^noproject\/\d{4}-\d{2}-\d{2}\/steins-gate\.png$/);
   } finally {
     server.close();
     await fs.rm(tmp, { recursive: true, force: true });
@@ -505,6 +512,7 @@ test("admin API enforces RBAC, manages Telegram contacts, separate server exec r
     openclawDir: tmp,
     adminMetaPath: path.join(tmp, "admin-meta.json"),
     adminTokensPath: path.join(tmp, "admin-tokens.json"),
+    vmOpts: { userBase: path.join(tmp, "user-repos") },
     internalKey: INTERNAL_KEY,
     pilot: async () => ({ devices: [], bindings: [] }),
     stateStore: new StateStore(null),
@@ -614,6 +622,7 @@ test("24h login codes: issue, redeem, regenerate invalidates old, expiry returns
     openclawConfig: { channels: { telegram: { allowFrom: ["364441410"] } } },
     loginCodesPath: path.join(tmp, "login-codes.json"),
     loginCodeTtlMs: 24 * 60 * 60 * 1000,
+    vmOpts: { userBase: path.join(tmp, "user-repos") },
     clock: () => now,
     internalKey: INTERNAL_KEY,
     pilot: async () => ({ devices: [], bindings: [] }),
@@ -722,7 +731,7 @@ test("per-user storage quota, chunked upload, attachments send, storage explorer
     internalKey: INTERNAL_KEY,
     pilot: async () => ({ devices: [], bindings: [] }),
     stateStore: new StateStore(path.join(tmp, "state.json")),
-    vmOpts: { reposRoot: path.join(tmp, "repos"), userBase },
+    vmOpts: { userBase },
   });
 
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));

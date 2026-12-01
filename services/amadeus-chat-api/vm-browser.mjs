@@ -1,24 +1,17 @@
 import fsp from "node:fs/promises";
 import path from "node:path";
 
-const DEFAULT_REPOS_ROOT = "/home/nv1c56f5f39540/.openclaw/workspace/repos";
 const DEFAULT_USER_REPOS_BASE = "/home/nv1c56f5f39540/.openclaw/user-repos";
-// Users allowed to browse the shared workspace/repos directory on minebot (admins + existing pet-project user)
-const SHARED_REPOS_OWNERS = new Set(["332387588", "364441410", "1127143625"]);
 
 export function getVmRootsForOwner(owner, opts = {}) {
-  const reposRoot = opts.reposRoot || DEFAULT_REPOS_ROOT;
   const userBase = opts.userBase || DEFAULT_USER_REPOS_BASE;
-  const roots = [];
-  if (SHARED_REPOS_OWNERS.has(String(owner))) {
-    roots.push({ id: "repos", label: "workspace/repos", rootPath: reposRoot });
-  }
-  roots.push({
-    id: "personal",
-    label: `user-repos/${owner}`,
-    rootPath: path.join(userBase, String(owner)),
-  });
-  return roots;
+  return [
+    {
+      id: "personal",
+      label: `user-repos/${owner}`,
+      rootPath: path.join(userBase, String(owner)),
+    },
+  ];
 }
 
 function isInside(rootReal, target) {

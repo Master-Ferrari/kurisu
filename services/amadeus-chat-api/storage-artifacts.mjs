@@ -371,7 +371,7 @@ export function createStorageArtifactsService({
       } else {
         const usage = await getUsage(ownerStr);
         if (usage.usedBytes + st.size <= usage.quotaBytes) {
-          const destDir = path.join(rootReal, "artifacts", todayFolder());
+          const destDir = path.join(rootReal, "noproject", todayFolder());
           await fsp.mkdir(destDir, { recursive: true, mode: 0o750 });
           const cleanName = sanitizeFilename(prettifyFilename(name || path.basename(realPath)), "artifact");
           const uniq = await ensureUniqueFilePath(destDir, cleanName);

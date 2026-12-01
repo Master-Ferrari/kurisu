@@ -5,7 +5,6 @@ import { DatabaseSync } from "node:sqlite";
 
 const DEFAULT_OPENCLAW_DIR =
   process.env.OPENCLAW_STATE_DIR || "/home/nv1c56f5f39540/.openclaw";
-const DEFAULT_REPOS_ROOT = process.env.AMADEUS_VM_REPOS_ROOT || "/home/nv1c56f5f39540/.openclaw/workspace/repos";
 const DEFAULT_USER_BASE = process.env.AMADEUS_VM_USER_BASE || "/home/nv1c56f5f39540/.openclaw/user-repos";
 const DEFAULT_DIST_ROOT = "/opt/kurisu-connect/dist";
 
@@ -180,7 +179,6 @@ function isWithinDir(fileRealPath, dirPath) {
 
 export function createMediaStore({
   openclawDir = DEFAULT_OPENCLAW_DIR,
-  reposRoot = DEFAULT_REPOS_ROOT,
   userBase = DEFAULT_USER_BASE,
   distRoot = DEFAULT_DIST_ROOT,
   maxEntries = 2000,
@@ -202,6 +200,10 @@ export function createMediaStore({
     if (BLOCKED_BASENAME_RE.test(base) || BLOCKED_SEGMENT_RE.test(normalized)) {
       return false;
     }
+    const legacySharedRepos = path.join(openclawDir, "workspace", "repos");
+    if (isWithinDir(realPath, legacySharedRepos)) {
+      return false;
+    }
     const allowedRoots = [
       path.join(openclawDir, "media"),
       path.join(openclawDir, "tmp"),
@@ -213,7 +215,6 @@ export function createMediaStore({
       allowedRoots.push(
         path.join(openclawDir, "workspace-admin"),
         path.join(openclawDir, "workspace"),
-        reposRoot,
         distRoot
       );
     } else {

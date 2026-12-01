@@ -2520,14 +2520,18 @@ function buildModalOverlay() {
     } else if (tab === 'vm') {
       const vb = state.vmBrowse;
       items.push({ id: 'vm-cur', type: 'text', x: 3, y: 4, width: w - 6, text: `Текущий путь: ${currentFullPath}`, marquee: true, color: ws.mode === 'vm' ? PALETTE.green : PALETTE.muted });
-      let rx = 3;
-      (vb.roots || []).forEach((r) => {
-        const activeRoot = r.id === vb.rootId;
-        const cleanLabel = r.id === 'repos' ? 'проекты' : 'личная';
-        const lbl = activeRoot ? `[● ${cleanLabel}]` : `[${cleanLabel}]`;
-        items.push({ id: `vmr-${r.id}`, type: 'button', x: rx, y: 6, text: lbl, color: activeRoot ? PALETTE.positive : PALETTE.foreground, onActivate: () => loadVmDirs(r.id, '.') });
-        rx += textWidth(lbl) + 2;
-      });
+      if ((vb.roots || []).length > 1) {
+        let rx = 3;
+        (vb.roots || []).forEach((r) => {
+          const activeRoot = r.id === vb.rootId;
+          const cleanLabel = r.id === 'repos' ? 'проекты' : 'личная';
+          const lbl = activeRoot ? `[● ${cleanLabel}]` : `[${cleanLabel}]`;
+          items.push({ id: `vmr-${r.id}`, type: 'button', x: rx, y: 6, text: lbl, color: activeRoot ? PALETTE.positive : PALETTE.foreground, onActivate: () => loadVmDirs(r.id, '.') });
+          rx += textWidth(lbl) + 2;
+        });
+      } else {
+        items.push({ id: 'vmr-only', type: 'text', x: 3, y: 6, width: Math.max(10, w - 33), text: 'личная папка', color: PALETTE.positive });
+      }
       if (vb.relPath && vb.relPath !== '.') {
         items.push({
           id: 'vm-up',
@@ -4137,8 +4141,8 @@ async function loadVmDirs(rootId, relPath) {
     if (relPath) qs.set('path', relPath);
     const data = await api(`/app/api/vm/dirs?${qs.toString()}`);
     state.vmBrowse.roots = data.roots || [];
-    state.vmBrowse.rootId = data.root?.id || rootId || '';
-    state.vmBrowse.relPath = data.relPath || '.';
+    state.vmBrowse.rootId = data.activeRoot || data.root?.id || rootId || 'personal';
+    state.vmBrowse.relPath = data.currentRel || data.relPath || '.';
     state.vmBrowse.dirs = data.dirs || [];
   } catch (err) {
     state.vmBrowse.error = err.message;
