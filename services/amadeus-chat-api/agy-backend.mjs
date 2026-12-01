@@ -798,13 +798,20 @@ export function createAgyBackend({
   }
 
   function abortTurn(sessionKey) {
-    const active = running.get(String(sessionKey || ""));
+    const key = String(sessionKey || "");
+    const active = running.get(key);
     if (!active) return false;
     active.aborted = true;
-    if (active.acpSessionId && acp && !acp.killed) {
-      try {
-        rpcSend({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: active.acpSessionId } });
-      } catch {}
+    running.delete(key);
+    if (active.acpSessionId) {
+      if (activeTurns.get(active.acpSessionId)?.runId === active.runId) {
+        activeTurns.delete(active.acpSessionId);
+      }
+      if (acp && !acp.killed) {
+        try {
+          rpcSend({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: active.acpSessionId } });
+        } catch {}
+      }
     }
     return true;
   }
@@ -1124,7 +1131,7 @@ export function createAgyBackend({
           10 * 60 * 1000
         );
 
-        activeTurns.delete(acpSid);
+        if (activeTurns.get(acpSid)?.runId === runId) activeTurns.delete(acpSid);
         if (running.get(s.key)?.runId === runId) running.delete(s.key);
         resetIdleTimer();
 
@@ -1146,8 +1153,9 @@ export function createAgyBackend({
           onQuestion({ runId, question: collector.pendingQuestion });
         }
       } catch (err) {
-        if (acpSid) activeTurns.delete(acpSid);
+        if (acpSid && activeTurns.get(acpSid)?.runId === runId) activeTurns.delete(acpSid);
         if (running.get(s.key)?.runId === runId) running.delete(s.key);
+        if (activeEntry.aborted) return;
         const msg = err instanceof Error ? err.message : String(err);
         onError({ runId, error: msg });
       }

@@ -581,6 +581,7 @@ const state = {
   streamingRunId: null,
   streamingSteps: [],
   pendingQuestion: null,
+  queuedBySession: {},
   lastStreamEventAt: 0,
   streamWatchdog: null,
   blinkOn: true,
@@ -2006,6 +2007,17 @@ function buildMessageItems(innerW, viewH) {
       streaming: true,
     });
   }
+  const queuedList = state.activeKey ? getQueueForSession(state.activeKey) : [];
+  for (const qItem of queuedList) {
+    list.push({
+      role: 'user',
+      text: qItem.text,
+      files: qItem.files || [],
+      queued: true,
+      queueId: qItem.id,
+      timestamp: qItem.createdAt,
+    });
+  }
 
   const curWs = activeSession()?.workspace || { mode: 'none' };
   const contentW = Math.max(20, innerW - 3);
@@ -2013,16 +2025,22 @@ function buildMessageItems(innerW, viewH) {
   for (let idx = 0; idx < list.length; idx++) {
     const m = list[idx];
     const isUser = m.role === 'user';
-    const railColor = isUser ? PALETTE.positive : PALETTE.botAccent;
+    const isQueued = Boolean(m.queued);
+    const railColor = isQueued ? PALETTE.dim : isUser ? PALETTE.positive : PALETTE.botAccent;
     const who = isUser ? myNick : '@kurisu';
     const toolStr = !isUser && m.tools?.length ? ` [${m.tools.join(', ')}]` : '';
 
-    // Actions dropdown (···) on BOTH user and Kurisu finished messages:
-    //   - On user message: rewinds/forks to the Kurisu reply right before this user message,
-    //     and puts this user message text back into the composer.
-    //   - On Kurisu message: forks after / rewinds before Kurisu's reply.
+    // Actions dropdown (···) on finished messages AND queued messages
     let menuOpts = null;
-    if (!m.streaming) {
+    if (isQueued) {
+      const qKey = state.activeKey;
+      const qId = m.queueId;
+      menuOpts = [
+        { text: 'отправить сейчас', onActivate: () => sendQueuedItemNow(qKey, qId) },
+        { text: 'вернуть в поле ввода', onActivate: () => restoreQueuedItemToComposer(qKey, qId) },
+        { text: 'удалить', onActivate: () => removeQueuedItem(qKey, qId) },
+      ];
+    } else if (!m.streaming) {
       const opts = [];
       const rawCopyText = String(m.text || '');
       if (rawCopyText.trim()) {
@@ -2100,7 +2118,7 @@ function buildMessageItems(innerW, viewH) {
     if (hasFiles && m.files.some((f) => f.kind === 'image')) {
       displayRawText = displayRawText.replace(/!\[[^\]]*\]\((?:\/|file:\/\/\/)[^)\n]+\)/gi, '').trim();
     }
-    const baseTextColor = isUser ? PALETTE.userAccent : PALETTE.foreground;
+    const baseTextColor = isQueued ? PALETTE.muted : isUser ? PALETTE.userAccent : PALETTE.foreground;
     const mdLinks = [];
     const seenMdLinks = new Set();
     const collectLink = (lnk) => {
@@ -2361,8 +2379,8 @@ function buildMessageItems(innerW, viewH) {
       });
     }
 
-    // Bottom bubble line extended ~6 chars right with timestamp in left break + muted flush (···) menu
-    const tsLabel = m.timestamp ? formatShortTime(m.timestamp) : '';
+    // Bottom bubble line extended ~6 chars right with timestamp (or "отправится позже") + muted flush (···) menu
+    const tsLabel = isQueued ? 'отправится позже' : m.timestamp ? formatShortTime(m.timestamp) : '';
     const footText = tsLabel ? `╰─ ${tsLabel} ──────` : '╰────────';
     const footW = textWidth(footText);
     items.push({ id: `mf-${idx}`, type: 'text', x: 1, y, width: footW, text: footText, color: PALETTE.dim });
@@ -4478,15 +4496,22 @@ function buildMainItems() {
   const rightX = collapsed ? 1 : splitterX + 1;
   const rightW = Math.max(30, cols - rightX);
 
-  // Dynamic 2x expandable composer (3 -> up to 6 rows based on wrapped lines, then scrolls)
+  // Dynamic expandable composer (4 -> up to 8 rows based on wrapped lines, then scrolls)
+  const isStreamingNow = Boolean(state.streamingRunId);
   const attachBtnText = '[прикрепить]';
-  const sendBtnText = state.streamingRunId ? '[стоп]' : '[отправить]';
+  const sendBtnText = isStreamingNow ? '[стоп]' : '[отправить]';
+  const sendNowBtnText = '[отправить сейчас]';
+  const sendLaterBtnText = '[отправить после]';
   const attachBtnW = textWidth(attachBtnText);
   const sendBtnW = textWidth(sendBtnText);
-  const rightBtnsW = Math.max(attachBtnW, sendBtnW);
+  const sendNowBtnW = textWidth(sendNowBtnText);
+  const sendLaterBtnW = textWidth(sendLaterBtnText);
+  const rightBtnsW = isStreamingNow
+    ? Math.max(attachBtnW, sendBtnW, sendNowBtnW, sendLaterBtnW)
+    : Math.max(attachBtnW, sendBtnW);
   const inputW = Math.max(12, rightW - rightBtnsW - 6);
   const wrappedLines = state.composerText ? wrapWords(state.composerText, inputW).length : 1;
-  const composerRows = Math.min(6, Math.max(3, wrappedLines));
+  const composerRows = Math.min(8, Math.max(4, wrappedLines));
   const hasAtts = state.pendingAttachments.length > 0;
   const attachRows = hasAtts ? 2 : 0;
   const composerBoxH = composerRows + attachRows + 2;
@@ -4922,45 +4947,96 @@ function buildMainItems() {
     value: state.composerText,
     forceClear: state.composerClearFlag,
     noUnderline: true,
-    placeholder: 'Ответить Курису',
+    placeholder: isSelfChatActive() ? 'Записать в самочат' : 'Ответить Курису',
     label: 'поле ввода сообщения',
     disabled: !state.activeKey,
     onInput: (v) => {
-      const prevRows = Math.min(6, Math.max(3, state.composerText ? wrapWords(state.composerText, inputW).length : 1));
+      const prevRows = Math.min(8, Math.max(4, state.composerText ? wrapWords(state.composerText, inputW).length : 1));
       state.composerText = v;
       state.composerClearFlag = false;
-      const nextRows = Math.min(6, Math.max(3, v ? wrapWords(v, inputW).length : 1));
+      const nextRows = Math.min(8, Math.max(4, v ? wrapWords(v, inputW).length : 1));
       if (nextRows !== prevRows) draw();
     },
-    onSubmit: () => sendMessage(),
+    onSubmit: () => (state.streamingRunId ? enqueueComposerMessage() : sendMessage()),
   });
   state.composerClearFlag = false;
 
-  // Attach button ABOVE Send button (muted as requested), Send / Stop button aligned to BOTTOM of composer
-  items.push(
-    {
-      id: 'btn-attach',
-      type: 'button',
-      x: rightX + rightW - attachBtnW - 2,
-      y: composerBoxY + composerBoxH - 3,
-      text: attachBtnText,
-      color: PALETTE.muted,
-      disabled: !state.activeKey,
-      label: 'прикрепить файл (также работает Ctrl+V и перетаскивание)',
-      onActivate: () => openFilePicker('chat'),
-    },
-    {
-      id: 'btn-send',
-      type: 'button',
-      x: rightX + rightW - sendBtnW - 2,
-      y: composerBoxY + composerBoxH - 2,
-      text: sendBtnText,
-      color: PALETTE.positive,
-      intent: state.streamingRunId ? 'danger' : 'positive',
-      disabled: !state.activeKey,
-      onActivate: () => (state.streamingRunId ? abortRun() : sendMessage()),
-    }
-  );
+  // Right-side composer controls:
+  // Idle:      [прикрепить] + [отправить]
+  // Streaming: [прикрепить] + [отправить сейчас] + [отправить после] + [стоп]
+  if (isStreamingNow) {
+    items.push(
+      {
+        id: 'btn-attach',
+        type: 'button',
+        x: rightX + rightW - attachBtnW - 2,
+        y: composerBoxY + composerBoxH - 5,
+        text: attachBtnText,
+        color: PALETTE.positive,
+        disabled: !state.activeKey,
+        label: 'прикрепить файл (также работает Ctrl+V и перетаскивание)',
+        onActivate: () => openFilePicker('chat'),
+      },
+      {
+        id: 'btn-send-now',
+        type: 'button',
+        x: rightX + rightW - sendNowBtnW - 2,
+        y: composerBoxY + composerBoxH - 4,
+        text: sendNowBtnText,
+        color: PALETTE.positive,
+        disabled: !state.activeKey,
+        label: 'остановить текущий ответ и отправить сразу',
+        onActivate: () => sendNowFromComposer(),
+      },
+      {
+        id: 'btn-send-later',
+        type: 'button',
+        x: rightX + rightW - sendLaterBtnW - 2,
+        y: composerBoxY + composerBoxH - 3,
+        text: sendLaterBtnText,
+        color: PALETTE.positive,
+        disabled: !state.activeKey,
+        label: 'поставить сообщение в очередь после текущего ответа',
+        onActivate: () => enqueueComposerMessage(),
+      },
+      {
+        id: 'btn-send',
+        type: 'button',
+        x: rightX + rightW - sendBtnW - 2,
+        y: composerBoxY + composerBoxH - 2,
+        text: sendBtnText,
+        color: PALETTE.positive,
+        intent: 'danger',
+        disabled: !state.activeKey,
+        onActivate: () => abortRun(),
+      }
+    );
+  } else {
+    items.push(
+      {
+        id: 'btn-attach',
+        type: 'button',
+        x: rightX + rightW - attachBtnW - 2,
+        y: composerBoxY + composerBoxH - 3,
+        text: attachBtnText,
+        color: PALETTE.positive,
+        disabled: !state.activeKey,
+        label: 'прикрепить файл (также работает Ctrl+V и перетаскивание)',
+        onActivate: () => openFilePicker('chat'),
+      },
+      {
+        id: 'btn-send',
+        type: 'button',
+        x: rightX + rightW - sendBtnW - 2,
+        y: composerBoxY + composerBoxH - 2,
+        text: sendBtnText,
+        color: PALETTE.positive,
+        intent: 'positive',
+        disabled: !state.activeKey,
+        onActivate: () => sendMessage(),
+      }
+    );
+  }
   }
 
   // 5. Bottom Footer Status Bar:
@@ -5207,6 +5283,7 @@ async function logoutApp() {
   state.messages = [];
   state.artifacts = [];
   state.pendingAttachments = [];
+  state.queuedBySession = {};
   state.pendingPairing = null;
   state.streamingRunId = null;
   state.streamingText = '';
@@ -5995,7 +6072,162 @@ function openAskQuestionModal(qPayload) {
   draw();
 }
 
-async function sendMessage(overrideText = null) {
+function getQueueForSession(key) {
+  if (!key) return [];
+  const list = state.queuedBySession[key];
+  return Array.isArray(list) ? list : [];
+}
+
+function enqueueComposerMessage() {
+  if (!state.activeKey || isSelfChatActive()) return;
+  if (state.pendingAttachments.some((a) => a.status === 'uploading')) {
+    showNotice('Дождись окончания загрузки файлов…');
+    return;
+  }
+  const text = state.composerText.trim();
+  const readyAtts = state.pendingAttachments.filter((a) => a.status === 'ready' && a.relPath);
+  if (!text && !readyAtts.length) {
+    showNotice('Введи текст или прикрепи файл');
+    setTimeout(() => frame.focus('composer'), 0);
+    return;
+  }
+  const key = state.activeKey;
+  if (!Array.isArray(state.queuedBySession[key])) state.queuedBySession[key] = [];
+  state.queuedBySession[key].push({
+    id: 'q_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+    text,
+    attachments: readyAtts.map((a) => ({ ...a })),
+    files: readyAtts.map((a) => ({ name: a.name, kind: a.kind, mime: a.mime, size: a.size, url: a.url, downloadUrl: a.downloadUrl })),
+    createdAt: Date.now(),
+  });
+  state.composerText = '';
+  state.composerClearFlag = true;
+  state.pendingAttachments = [];
+  playSfx('send');
+  draw();
+  frame.scrollToBottom('scroll-messages');
+  setTimeout(() => frame.focus('composer'), 0);
+}
+
+async function sendNowFromComposer() {
+  if (!state.activeKey || isSelfChatActive()) return;
+  if (state.pendingAttachments.some((a) => a.status === 'uploading')) {
+    showNotice('Дождись окончания загрузки файлов…');
+    return;
+  }
+  const text = state.composerText.trim();
+  const readyAtts = state.pendingAttachments.filter((a) => a.status === 'ready' && a.relPath);
+  const key = state.activeKey;
+  if (!text && !readyAtts.length) {
+    if (getQueueForSession(key).length > 0) {
+      await abortRun({ skipHistoryRefresh: true });
+      await flushQueueForSession(key);
+    } else {
+      showNotice('Введи текст или прикрепи файл');
+      setTimeout(() => frame.focus('composer'), 0);
+    }
+    return;
+  }
+  state.composerText = '';
+  state.composerClearFlag = true;
+  state.pendingAttachments = [];
+  await abortRun({ skipHistoryRefresh: true });
+  await sendMessage(text, {
+    attachments: readyAtts,
+    files: readyAtts.map((a) => ({ name: a.name, kind: a.kind, mime: a.mime, size: a.size, url: a.url, downloadUrl: a.downloadUrl })),
+  });
+}
+
+async function sendQueuedItemNow(sessionKey, qId) {
+  const list = getQueueForSession(sessionKey);
+  const idx = list.findIndex((x) => x.id === qId);
+  if (idx < 0) return;
+  const [item] = list.splice(idx, 1);
+  if (!list.length) delete state.queuedBySession[sessionKey];
+  draw();
+  if (state.activeKey === sessionKey) {
+    if (state.streamingRunId) {
+      await abortRun({ skipHistoryRefresh: true });
+    }
+    await sendMessage(item.text, { attachments: item.attachments, files: item.files });
+  }
+}
+
+function restoreQueuedItemToComposer(sessionKey, qId) {
+  const list = getQueueForSession(sessionKey);
+  const idx = list.findIndex((x) => x.id === qId);
+  if (idx < 0) return;
+  const [item] = list.splice(idx, 1);
+  if (!list.length) delete state.queuedBySession[sessionKey];
+  if (item.text) {
+    state.composerText = state.composerText.trim()
+      ? `${state.composerText.trim()}\n\n${item.text}`
+      : item.text;
+    state.composerClearFlag = false;
+  }
+  if (Array.isArray(item.attachments) && item.attachments.length) {
+    const existing = new Set(state.pendingAttachments.map((a) => a.relPath));
+    for (const att of item.attachments) {
+      if (att.relPath && !existing.has(att.relPath)) {
+        state.pendingAttachments.push({ ...att, status: 'ready' });
+      }
+    }
+  }
+  draw();
+  setTimeout(() => frame.focus('composer'), 0);
+}
+
+function removeQueuedItem(sessionKey, qId) {
+  const list = getQueueForSession(sessionKey);
+  const next = list.filter((x) => x.id !== qId);
+  if (next.length) state.queuedBySession[sessionKey] = next;
+  else delete state.queuedBySession[sessionKey];
+  draw();
+}
+
+const flushingQueues = new Set();
+async function flushQueueForSession(sessionKey) {
+  if (!sessionKey || flushingQueues.has(sessionKey)) return false;
+  const list = getQueueForSession(sessionKey);
+  if (!list.length) return false;
+  flushingQueues.add(sessionKey);
+  const batch = list.splice(0, list.length);
+  delete state.queuedBySession[sessionKey];
+  const combinedText = batch.map((x) => x.text).filter(Boolean).join('\n\n');
+  const combinedAtts = batch.flatMap((x) => x.attachments || []);
+  const combinedFiles = batch.flatMap((x) => x.files || []);
+  try {
+    if (state.activeKey === sessionKey) {
+      await sendMessage(combinedText, { attachments: combinedAtts, files: combinedFiles });
+    } else {
+      const targetSess = state.sessions.find((s) => s.key === sessionKey);
+      const deliver = Boolean(targetSess && targetSess.source === 'telegram' && state.mirrorTelegram);
+      await api('/app/api/sessions/send', {
+        method: 'POST',
+        body: JSON.stringify({
+          sessionKey,
+          sessionTitle: targetSess?.title || '',
+          message: combinedText,
+          attachments: combinedAtts.map((a) => ({ relPath: a.relPath, mime: a.mime })),
+          thinking: targetSess?.thinkingLevel || undefined,
+          deliver,
+        }),
+      });
+      refreshSessions().catch(() => {});
+    }
+    return true;
+  } catch (err) {
+    // Put batch back at the front if sending failed
+    state.queuedBySession[sessionKey] = [...batch, ...getQueueForSession(sessionKey)];
+    showNotice('Ошибка отправки очереди: ' + err.message);
+    draw();
+    return false;
+  } finally {
+    flushingQueues.delete(sessionKey);
+  }
+}
+
+async function sendMessage(overrideText = null, opts = null) {
   if (!state.activeKey || state.streamingRunId) return;
   const isOverride = typeof overrideText === 'string';
   const text = (isOverride ? overrideText : state.composerText).trim();
@@ -6022,7 +6254,14 @@ async function sendMessage(overrideText = null) {
     showNotice('Дождись окончания загрузки файлов…');
     return;
   }
-  const readyAtts = isOverride ? [] : state.pendingAttachments.filter((a) => a.status === 'ready' && a.relPath);
+  const readyAtts = Array.isArray(opts?.attachments)
+    ? opts.attachments.filter((a) => a && a.relPath)
+    : isOverride
+      ? []
+      : state.pendingAttachments.filter((a) => a.status === 'ready' && a.relPath);
+  const displayFiles = Array.isArray(opts?.files)
+    ? opts.files
+    : readyAtts.map((a) => ({ name: a.name, kind: a.kind, mime: a.mime, size: a.size, url: a.url, downloadUrl: a.downloadUrl }));
   if (!text && !readyAtts.length) return;
 
   if (isSelfChatActive()) {
@@ -6085,7 +6324,7 @@ async function sendMessage(overrideText = null) {
   state.messages.push({
     role: 'user',
     text,
-    files: readyAtts.map((a) => ({ name: a.name, kind: a.kind, mime: a.mime, size: a.size, url: a.url, downloadUrl: a.downloadUrl })),
+    files: displayFiles,
     timestamp: Date.now(),
   });
   state.streamingRunId = 'pending';
@@ -6121,20 +6360,26 @@ async function sendMessage(overrideText = null) {
   }
 }
 
-async function abortRun() {
+async function abortRun({ skipHistoryRefresh = false } = {}) {
   if (!state.activeKey || !state.streamingRunId) return;
-  try {
-    await api('/app/api/sessions/abort', {
-      method: 'POST',
-      body: JSON.stringify({ sessionKey: state.activeKey, runId: state.streamingRunId === 'pending' ? undefined : state.streamingRunId }),
-    });
-  } catch {}
+  const prevRunId = state.streamingRunId;
   stopStreamWatchdog();
   state.streamingRunId = null;
   state.streamingText = '';
   state.streamingSteps = [];
   state.pendingQuestion = null;
   state.activeTools = [];
+  draw();
+  try {
+    await api('/app/api/sessions/abort', {
+      method: 'POST',
+      body: JSON.stringify({ sessionKey: state.activeKey, runId: prevRunId === 'pending' ? undefined : prevRunId }),
+    });
+  } catch {}
+  if (skipHistoryRefresh) {
+    await new Promise((r) => setTimeout(r, 120));
+    return;
+  }
   await refreshActiveHistory(true);
 }
 
@@ -6204,6 +6449,9 @@ async function handleStreamEvent(eventName, rawData) {
           playSfx('reply');
           const preview = extractText(p.message).replace(/\s+/g, ' ').trim().slice(0, 140) || 'Новый ответ от Курису';
           notifyUser('Amadeus · Курису ответила', preview);
+          if (getQueueForSession(p.sessionKey).length) {
+            flushQueueForSession(p.sessionKey).catch(() => {});
+          }
         }
         refreshSessions().catch(() => {});
         return;
@@ -6211,12 +6459,19 @@ async function handleStreamEvent(eventName, rawData) {
       state.lastStreamEventAt = Date.now();
       const stickBottom = state.screen === 'main' && frame.isNearBottom('scroll-messages');
       if (p.state === 'delta') {
+        if (p.runId && state.streamingRunId && state.streamingRunId !== 'pending' && state.streamingRunId !== 'active' && p.runId !== state.streamingRunId) {
+          return;
+        }
         state.streamingRunId = p.runId || state.streamingRunId || 'active';
         const t = extractText(p.message);
         if (t) state.streamingText = t;
         draw();
         if (stickBottom) frame.scrollToBottom('scroll-messages');
       } else if (p.state === 'final' || p.state === 'aborted' || p.state === 'error') {
+        if (p.state === 'aborted' && state.streamingRunId === 'pending') return;
+        if (p.runId && state.streamingRunId && state.streamingRunId !== 'pending' && state.streamingRunId !== 'active' && p.runId !== state.streamingRunId) {
+          return;
+        }
         stopStreamWatchdog();
         state.streamingRunId = null;
         state.streamingText = '';
@@ -6234,6 +6489,9 @@ async function handleStreamEvent(eventName, rawData) {
         }
         await refreshActiveHistory(true);
         refreshSessions().catch(() => {});
+        if (p.state === 'final' && getQueueForSession(p.sessionKey).length) {
+          await flushQueueForSession(p.sessionKey);
+        }
       }
     }
   } catch {}
