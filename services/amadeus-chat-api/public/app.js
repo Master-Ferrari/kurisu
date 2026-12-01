@@ -1,44 +1,44 @@
 import { FrameMono, textWidth, fitText, wrapWords } from '/app/framemono/index.js';
 
-// COMPLETE, UNCUT original ASCII logo from native/amadeus.hpp (all 37 non-blank lines)
+// COMPLETE, UNCUT original ASCII logo from native/amadeus.hpp (all 37 non-blank lines; band 0/1/2 tinted by active theme)
 const AMADEUS_LOGO_UNCUT = [
-  { text: '                                                         /@|', color: '#fbdee9' },
-  { text: '                                                       /%@#|', color: '#fbdee9' },
-  { text: '                                                     /%@|@#|', color: '#fbdee9' },
-  { text: '                                                   /%@@/|@@|', color: '#fbdee9' },
-  { text: '                                                 /%@@/  |@@|', color: '#fbdee9' },
-  { text: '                                               /%@@/    |@@|', color: '#fbdee9' },
-  { text: '                                             /%@@/      |@@|', color: '#fbdee9' },
-  { text: '                                           /%@@/  /%#|  |@@|', color: '#fbdee9' },
-  { text: '                                         /%@@/  /%@@#|  |@@|', color: '#fbdee9' },
-  { text: '                                       /%@@/  /%@@@@#|  |@@|', color: '#fbdee9' },
-  { text: '                                     /%@@/  /%@@@@@@#|  |@@|', color: '#fbdee9' },
-  { text: '                                   /%@@/  /%@@@@@@@@#|  |@@|', color: '#fbdee9' },
-  { text: '                                 /%@@/  /%@@tuturu@@#|  |@@|', color: '#fbdee9' },
-  { text: '                               /%@@/  /%@@@@@@@@@@@@#|  |@@|', color: '#fbdee9' },
-  { text: '                             /%@@/  /%@@@@@@@@@@@@@@#|  |@@|', color: '#fbdee9' },
-  { text: '                           /%@@/                        |@@|', color: '#fbdee9' },
-  { text: '                         /%@@/     /@@@@@@@@@@@@@@@/    |@@|____________________', color: '#fbdee9' },
-  { text: '                       /%@@/     /@@@@tuturu@@@@@/   /| |@@@@@@@@@@@@@@@@@@@@@@/', color: '#fbdee9' },
-  { text: '                     /%@@@tuturu@@@@@@@@@/          /@|--------------------|@@|', color: '#fbdee9' },
-  { text: '                   /%@@@@@@@@@@@@@@@@@@/           |@@|                    |@@|', color: '#fbdee9' },
-  { text: '                 /%@@@/                            |@@|                    |@@|', color: '#fbdee9' },
-  { text: '               /%@@/__________    ________    _____|@@|   ________    __   |@@|   ____________', color: '#ffb4d1' },
-  { text: '             /%@@/ |@@@@@@@@@@\\  |@@@@@@@@\\  |@@@@@@@@|  /@@@@@@@@\\  |@@|  |@@|  /@@@@@@@@@@@/', color: '#ffb4d1' },
-  { text: '           /%@@/   |@@| |@| |@|  +-----|@@|  |@@|  |@@|  |@@|  |@@|  |@@|  |@@|  |@@|-----+', color: '#ffb4d1' },
-  { text: '         /%@@/     |@@| |@| |@|   _____|@@|  |@@|  |@@|  |@@|__|@@|  |@@|  |@@|  |@@|______', color: '#ffb4d1' },
-  { text: '       /%@@/       |@@| |@| |@|  |@@@@@@@@|  |@@|  |@@|  |@@@@@@@@|  |@@|  |@@|  |@@@@@@@@@\\', color: '#ffb4d1' },
-  { text: '     /%@@/_________|@@| |@| |@|  |@@|  |@@|  |@@|  |@@|  |@@|-----+  |@@|  |@@|  +------|@@|', color: '#ffb4d1' },
-  { text: '   /%@@/___________|@@| |@| |@|  |@@|__|@@|  |@@|__|@@|  |@@|______  |@@|__|@@|   ______|@@|', color: '#ffb4d1' },
-  { text: ' /%@@@@@@@@@@@@@@@@@@@| |@| |@|  \\@@@@/@@@|  \\@@@@@@@@|  \\@@@@@@@@/  \\@@@@@@@@/ /@@@@@@@@@@/', color: '#ffb4d1' },
-  { text: '+---------------------+ +-+ |@|  +--------+  +--------+  +--------+  +--------+  +---------+', color: '#ffb4d1' },
-  { text: '                            |@|____________________________', color: '#f682b3' },
-  { text: '                            |@@@@@@@@@@@@@@@@@@@tuturu@@@/   ___       |  |      __                   |  /  |  |  |--\\  -|-  /---  |  |', color: '#f682b3' },
-  { text: '                            +-----------------|@@@@@@@@/    /     __   |  |     |    __   _   _ _     | /   |  |  |  /   |   \\__   |  |', color: '#f682b3' },
-  { text: '           MIDI by @estoulsmidistudio         |@@@@@@/      |     __|  |  |     |-- |/   / \\ | | |    |<    |  |  |-\\    |      \\  |  |', color: '#f682b3' },
-  { text: '           SHADER by @Acerola_t               |@@@@/        \\___ <__|  |_ |_    |   |    \\_/ | | |    |  \\  \\__/  |  \\  _|_  ___/  \\__/', color: '#f682b3' },
-  { text: '                                              |@@/', color: '#f682b3' },
-  { text: '                                              |/', color: '#f682b3' },
+  { text: '                                                         /@|', band: 0 },
+  { text: '                                                       /%@#|', band: 0 },
+  { text: '                                                     /%@|@#|', band: 0 },
+  { text: '                                                   /%@@/|@@|', band: 0 },
+  { text: '                                                 /%@@/  |@@|', band: 0 },
+  { text: '                                               /%@@/    |@@|', band: 0 },
+  { text: '                                             /%@@/      |@@|', band: 0 },
+  { text: '                                           /%@@/  /%#|  |@@|', band: 0 },
+  { text: '                                         /%@@/  /%@@#|  |@@|', band: 0 },
+  { text: '                                       /%@@/  /%@@@@#|  |@@|', band: 0 },
+  { text: '                                     /%@@/  /%@@@@@@#|  |@@|', band: 0 },
+  { text: '                                   /%@@/  /%@@@@@@@@#|  |@@|', band: 0 },
+  { text: '                                 /%@@/  /%@@tuturu@@#|  |@@|', band: 0 },
+  { text: '                               /%@@/  /%@@@@@@@@@@@@#|  |@@|', band: 0 },
+  { text: '                             /%@@/  /%@@@@@@@@@@@@@@#|  |@@|', band: 0 },
+  { text: '                           /%@@/                        |@@|', band: 0 },
+  { text: '                         /%@@/     /@@@@@@@@@@@@@@@/    |@@|____________________', band: 0 },
+  { text: '                       /%@@/     /@@@@tuturu@@@@@/   /| |@@@@@@@@@@@@@@@@@@@@@@/', band: 0 },
+  { text: '                     /%@@@tuturu@@@@@@@@@/          /@|--------------------|@@|', band: 0 },
+  { text: '                   /%@@@@@@@@@@@@@@@@@@/           |@@|                    |@@|', band: 0 },
+  { text: '                 /%@@@/                            |@@|                    |@@|', band: 0 },
+  { text: '               /%@@/__________    ________    _____|@@|   ________    __   |@@|   ____________', band: 1 },
+  { text: '             /%@@/ |@@@@@@@@@@\\  |@@@@@@@@\\  |@@@@@@@@|  /@@@@@@@@\\  |@@|  |@@|  /@@@@@@@@@@@/', band: 1 },
+  { text: '           /%@@/   |@@| |@| |@|  +-----|@@|  |@@|  |@@|  |@@|  |@@|  |@@|  |@@|  |@@|-----+', band: 1 },
+  { text: '         /%@@/     |@@| |@| |@|   _____|@@|  |@@|  |@@|  |@@|__|@@|  |@@|  |@@|  |@@|______', band: 1 },
+  { text: '       /%@@/       |@@| |@| |@|  |@@@@@@@@|  |@@|  |@@|  |@@@@@@@@|  |@@|  |@@|  |@@@@@@@@@\\', band: 1 },
+  { text: '     /%@@/_________|@@| |@| |@|  |@@|  |@@|  |@@|  |@@|  |@@|-----+  |@@|  |@@|  +------|@@|', band: 1 },
+  { text: '   /%@@/___________|@@| |@| |@|  |@@|__|@@|  |@@|__|@@|  |@@|______  |@@|__|@@|   ______|@@|', band: 1 },
+  { text: ' /%@@@@@@@@@@@@@@@@@@@| |@| |@|  \\@@@@/@@@|  \\@@@@@@@@|  \\@@@@@@@@/  \\@@@@@@@@/ /@@@@@@@@@@/', band: 1 },
+  { text: '+---------------------+ +-+ |@|  +--------+  +--------+  +--------+  +--------+  +---------+', band: 1 },
+  { text: '                            |@|____________________________', band: 2 },
+  { text: '                            |@@@@@@@@@@@@@@@@@@@tuturu@@@/   ___       |  |      __                   |  /  |  |  |--\\  -|-  /---  |  |', band: 2 },
+  { text: '                            +-----------------|@@@@@@@@/    /     __   |  |     |    __   _   _ _     | /   |  |  |  /   |   \\__   |  |', band: 2 },
+  { text: '           MIDI by @estoulsmidistudio         |@@@@@@/      |     __|  |  |     |-- |/   / \\ | | |    |<    |  |  |-\\    |      \\  |  |', band: 2 },
+  { text: '           SHADER by @Acerola_t               |@@@@/        \\___ <__|  |_ |_    |   |    \\_/ | | |    |  \\  \\__/  |  \\  _|_  ___/  \\__/', band: 2 },
+  { text: '                                              |@@/', band: 2 },
+  { text: '                                              |/', band: 2 },
 ];
 const LOGO_CORE_WIDTH = 94;
 const CALL_FROM_KURISU_END = 136;
@@ -49,26 +49,396 @@ const FONT_SIZE = 12;
 const MIDI_PREF_KEY = 'amadeus.midiEnabled';
 const SFX_PREF_KEY = 'amadeus.sfxEnabled';
 const FONT_SIZE_PREF_KEY = 'amadeus.fontSize';
+const THEME_PREF_KEY = 'amadeus.theme';
 const SIDEBAR_PREF_KEY = 'amadeus.sidebarCols';
 const SIDEBAR_COLLAPSED_KEY = 'amadeus.sidebarCollapsed';
 const FONT_SIZES = [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 24, 26, 28];
 
-const PALETTE = {
-  background: '#130e20',
-  foreground: '#eee2ee',
-  line: '#452e5c',
-  positive: '#ffb4d1',
-  negative: '#ff6b98',
-  muted: '#9b83ad',
-  dim: '#6e5882',
-  userAccent: '#ffd2e4',
-  botAccent: '#c796e8',
-  green: '#8ee0a8',
-  amber: '#ffd18c',
-  codeBg: '#1b132e',
-  activeBg: '#271a40',
-  titleBg: '#100b1b',
-};
+// 10 color schemes: 6 dark + 4 light; 5 adapted from Garrett Gunnell's AcerolaFX shader presets
+const THEMES = [
+  // 1. Dark #1 — AcerolaFX / Amadeus Original
+  {
+    id: 'amadeus',
+    label: 'амадеус',
+    scheme: 'dark',
+    acerola: true,
+    logo: ['#fbdee9', '#ffb4d1', '#f682b3'],
+    kas1: {
+      rampStops: ['#653970', '#9b4990', '#dc589e', '#ff83aa', '#ffbcba', '#fff1e7'],
+      cloudHex: '#a85c9a',
+      divHex: '#d288b8',
+      light: false,
+    },
+    palette: {
+      background: '#130e20',
+      foreground: '#eee2ee',
+      line: '#452e5c',
+      positive: '#ffb4d1',
+      negative: '#ff6b98',
+      muted: '#9b83ad',
+      dim: '#6e5882',
+      userAccent: '#ffd2e4',
+      botAccent: '#c796e8',
+      green: '#8ee0a8',
+      amber: '#ffd18c',
+      amberDim: '#8a6f42',
+      codeBg: '#1b132e',
+      codeInk: '#f3d8f0',
+      cardBg: '#171126',
+      overlayBg: '#19122b',
+      activeBg: '#271a40',
+      titleBg: '#100b1b',
+      placeholder: '#866e98',
+      selectionBg: '#9f4b8688',
+      scrim: 'rgba(12,8,22,0.72)',
+      scheme: 'dark',
+    },
+  },
+  // 2. Dark #2 — AcerolaFX_Crimewave.ini (_BackgroundColor #110301, _ASCIIColor #ff975f)
+  {
+    id: 'crimewave',
+    label: 'crimewave',
+    scheme: 'dark',
+    acerola: true,
+    logo: ['#ffe6d4', '#ff975f', '#d95826'],
+    kas1: {
+      rampStops: ['#471309', '#8c290f', '#d4511d', '#ff975f', '#ffc79e', '#fff0e0'],
+      cloudHex: '#b84922',
+      divHex: '#ff975f',
+      light: false,
+    },
+    palette: {
+      background: '#110301',
+      foreground: '#f7e5da',
+      line: '#592317',
+      positive: '#ff975f',
+      negative: '#ff5c5c',
+      muted: '#b5846e',
+      dim: '#7a4f3d',
+      userAccent: '#ffc39c',
+      botAccent: '#ff975f',
+      green: '#95db8f',
+      amber: '#ffd07a',
+      amberDim: '#8a622e',
+      codeBg: '#1c0905',
+      codeInk: '#ffe4cf',
+      cardBg: '#180704',
+      overlayBg: '#1a0805',
+      activeBg: '#2e110a',
+      titleBg: '#0c0201',
+      placeholder: '#8f5e4a',
+      selectionBg: '#c44d2188',
+      scrim: 'rgba(12,2,1,0.76)',
+      scheme: 'dark',
+    },
+  },
+  // 3. Dark #3 — AcerolaFX_BlueHoney.ini (_Color1 #1d1111, _Color2 #2f252b, _Color3 #3a3950, _Color4 #8d6949)
+  {
+    id: 'blue-honey',
+    label: 'blue honey',
+    scheme: 'dark',
+    acerola: true,
+    logo: ['#f5dfc4', '#dda871', '#8e8bb8'],
+    kas1: {
+      rampStops: ['#2f252b', '#3a3950', '#63556b', '#8d6949', '#cc9863', '#f5dfc4'],
+      cloudHex: '#6a6894',
+      divHex: '#cfa16d',
+      light: false,
+    },
+    palette: {
+      background: '#171012',
+      foreground: '#efe3d6',
+      line: '#3a3950',
+      positive: '#e0ad74',
+      negative: '#e07272',
+      muted: '#9d95ab',
+      dim: '#6e6880',
+      userAccent: '#f2caa0',
+      botAccent: '#a2a0cc',
+      green: '#95d4a0',
+      amber: '#e8b976',
+      amberDim: '#7d623b',
+      codeBg: '#22191e',
+      codeInk: '#f2e2cf',
+      cardBg: '#1e161a',
+      overlayBg: '#21181d',
+      activeBg: '#302c42',
+      titleBg: '#120c0e',
+      placeholder: '#7e778f',
+      selectionBg: '#8d694988',
+      scrim: 'rgba(14,9,11,0.76)',
+      scheme: 'dark',
+    },
+  },
+  // 4. Dark #4 — AcerolaFX_NeonGod.ini (_FogColor #692727, _Color1..8 dusty crimson -> blush)
+  {
+    id: 'neon-god',
+    label: 'neon god',
+    scheme: 'dark',
+    acerola: true,
+    logo: ['#f7dede', '#e5b5b5', '#b26868'],
+    kas1: {
+      rampStops: ['#3d1c22', '#692727', '#8d4c4c', '#b27777', '#d59595', '#efc9c9'],
+      cloudHex: '#9c4c52',
+      divHex: '#d59595',
+      light: false,
+    },
+    palette: {
+      background: '#160d0f',
+      foreground: '#f3e1e1',
+      line: '#572d32',
+      positive: '#e5a4a4',
+      negative: '#ff6e7a',
+      muted: '#ad8689',
+      dim: '#7a565a',
+      userAccent: '#f5c6c6',
+      botAccent: '#d59595',
+      green: '#96d9a6',
+      amber: '#e8be8c',
+      amberDim: '#806444',
+      codeBg: '#211316',
+      codeInk: '#f4d9d9',
+      cardBg: '#1c1013',
+      overlayBg: '#1f1215',
+      activeBg: '#331c20',
+      titleBg: '#11090b',
+      placeholder: '#8a6266',
+      selectionBg: '#a64d5688',
+      scrim: 'rgba(14,7,9,0.76)',
+      scheme: 'dark',
+    },
+  },
+  // 5. Dark #5 — Classic CRT Green Phosphor
+  {
+    id: 'phosphor',
+    label: 'фосфор',
+    scheme: 'dark',
+    acerola: false,
+    logo: ['#dcfce7', '#66f29b', '#2eb86b'],
+    kas1: {
+      rampStops: ['#123822', '#1d6138', '#2f9658', '#54d484', '#8ef5b3', '#e2ffec'],
+      cloudHex: '#2f8a52',
+      divHex: '#66e095',
+      light: false,
+    },
+    palette: {
+      background: '#08140d',
+      foreground: '#d9f2e1',
+      line: '#1e4a30',
+      positive: '#66f29b',
+      negative: '#ff7085',
+      muted: '#73ab88',
+      dim: '#447054',
+      userAccent: '#a2f7c1',
+      botAccent: '#66f29b',
+      green: '#66f29b',
+      amber: '#e8d47c',
+      amberDim: '#786c36',
+      codeBg: '#0e2015',
+      codeInk: '#d2f7df',
+      cardBg: '#0b1a11',
+      overlayBg: '#0d1d13',
+      activeBg: '#163321',
+      titleBg: '#050d08',
+      placeholder: '#4d7d5e',
+      selectionBg: '#2e8f5388',
+      scrim: 'rgba(4,12,7,0.76)',
+      scheme: 'dark',
+    },
+  },
+  // 6. Dark #6 — Deep Cyber Ocean / Ice Cobalt
+  {
+    id: 'abyss',
+    label: 'океан',
+    scheme: 'dark',
+    acerola: false,
+    logo: ['#e0f4ff', '#76d4ff', '#3a94d6'],
+    kas1: {
+      rampStops: ['#163254', '#1f5385', '#2f7ec2', '#5cb8f2', '#9cdbff', '#e8f7ff'],
+      cloudHex: '#3574ad',
+      divHex: '#76c7f5',
+      light: false,
+    },
+    palette: {
+      background: '#0b1220',
+      foreground: '#dfeeff',
+      line: '#274166',
+      positive: '#76d4ff',
+      negative: '#ff758f',
+      muted: '#7ea2c9',
+      dim: '#4d6a8c',
+      userAccent: '#b0e4ff',
+      botAccent: '#76d4ff',
+      green: '#7ee0b0',
+      amber: '#ffd085',
+      amberDim: '#85693c',
+      codeBg: '#111d30',
+      codeInk: '#d6ecff',
+      cardBg: '#0e1829',
+      overlayBg: '#101a2c',
+      activeBg: '#1a2d4a',
+      titleBg: '#070d17',
+      placeholder: '#57789e',
+      selectionBg: '#2d75b888',
+      scrim: 'rgba(6,10,18,0.76)',
+      scheme: 'dark',
+    },
+  },
+  // 7. Light #1 — AcerolaFX_DistantPast.ini (_Color1..6 slate-stone & misty sage)
+  {
+    id: 'distant-past',
+    label: 'distant past',
+    scheme: 'light',
+    acerola: true,
+    logo: ['#3f5e35', '#5d7a46', '#696a7d'],
+    kas1: {
+      rampStops: ['#d0d5b9', '#aac08f', '#899c6d', '#6e7366', '#56586b', '#2e303d'],
+      cloudHex: '#696a7d',
+      divHex: '#4f6b3e',
+      light: true,
+    },
+    palette: {
+      background: '#ebe9e9',
+      foreground: '#252630',
+      line: '#b4b8a6',
+      positive: '#3d6931',
+      negative: '#b83546',
+      muted: '#5f6170',
+      dim: '#838594',
+      userAccent: '#3d6931',
+      botAccent: '#52546e',
+      green: '#2f6e3a',
+      amber: '#995c17',
+      amberDim: '#baa07c',
+      codeBg: '#dde0ce',
+      codeInk: '#252630',
+      cardBg: '#e2e4d8',
+      overlayBg: '#f0efec',
+      activeBg: '#d0d5b9',
+      titleBg: '#dfdedd',
+      placeholder: '#7e808f',
+      selectionBg: '#94b06866',
+      scrim: 'rgba(37,38,48,0.42)',
+      scheme: 'light',
+    },
+  },
+  // 8. Light #2 — Sakura Paper (Light Amadeus counterpart)
+  {
+    id: 'sakura',
+    label: 'сакура',
+    scheme: 'light',
+    acerola: false,
+    logo: ['#99245b', '#c2427d', '#8c5384'],
+    kas1: {
+      rampStops: ['#e8cddc', '#d99cbd', '#c46898', '#a33d73', '#752754', '#3b1530'],
+      cloudHex: '#a35d85',
+      divHex: '#b33974',
+      light: true,
+    },
+    palette: {
+      background: '#faf2f6',
+      foreground: '#2b1829',
+      line: '#d6b4c8',
+      positive: '#b52f6d',
+      negative: '#c92a49',
+      muted: '#73546d',
+      dim: '#9e7e98',
+      userAccent: '#b52f6d',
+      botAccent: '#7a3b8c',
+      green: '#227a4b',
+      amber: '#a65d14',
+      amberDim: '#c7a483',
+      codeBg: '#f0e1ea',
+      codeInk: '#2b1829',
+      cardBg: '#f4e8ef',
+      overlayBg: '#fcf6f9',
+      activeBg: '#ead3e1',
+      titleBg: '#efe1ea',
+      placeholder: '#967690',
+      selectionBg: '#d96ba055',
+      scrim: 'rgba(43,24,41,0.42)',
+      scheme: 'light',
+    },
+  },
+  // 9. Light #3 — Warm Sepia Paper (Lab Notebook)
+  {
+    id: 'paper',
+    label: 'бумага',
+    scheme: 'light',
+    acerola: false,
+    logo: ['#8c3a14', '#b85a27', '#806448'],
+    kas1: {
+      rampStops: ['#dfd3bc', '#c9ae86', '#b08253', '#8f5830', '#633a1e', '#301d10'],
+      cloudHex: '#8f7254',
+      divHex: '#a64d21',
+      light: true,
+    },
+    palette: {
+      background: '#f7f1e3',
+      foreground: '#292118',
+      line: '#cfc0a5',
+      positive: '#a84719',
+      negative: '#bf2e2e',
+      muted: '#6e5e4b',
+      dim: '#998873',
+      userAccent: '#a84719',
+      botAccent: '#704b2c',
+      green: '#2c733d',
+      amber: '#9c5a0f',
+      amberDim: '#c2a684',
+      codeBg: '#ece3cf',
+      codeInk: '#292118',
+      cardBg: '#f1e9d8',
+      overlayBg: '#faf5ea',
+      activeBg: '#e4d7be',
+      titleBg: '#ebe2ce',
+      placeholder: '#91806a',
+      selectionBg: '#c97b4255',
+      scrim: 'rgba(41,33,24,0.42)',
+      scheme: 'light',
+    },
+  },
+  // 10. Light #4 — Glacier Daylight Snow & Cobalt
+  {
+    id: 'glacier',
+    label: 'ледник',
+    scheme: 'light',
+    acerola: false,
+    logo: ['#184aa8', '#2c6fd6', '#4a6e9c'],
+    kas1: {
+      rampStops: ['#c9daf0', '#96b9e3', '#5c91cf', '#326ab5', '#1d4787', '#102547'],
+      cloudHex: '#5a7ea8',
+      divHex: '#2560bd',
+      light: true,
+    },
+    palette: {
+      background: '#f2f6fb',
+      foreground: '#162233',
+      line: '#bdd0e6',
+      positive: '#1f5fd1',
+      negative: '#c92e4b',
+      muted: '#4e6582',
+      dim: '#7c93b0',
+      userAccent: '#1f5fd1',
+      botAccent: '#395299',
+      green: '#1e7850',
+      amber: '#a35d12',
+      amberDim: '#b89f82',
+      codeBg: '#e4edf8',
+      codeInk: '#162233',
+      cardBg: '#eaf1fa',
+      overlayBg: '#f7fafe',
+      activeBg: '#d5e4f5',
+      titleBg: '#e3ecf7',
+      placeholder: '#788fa8',
+      selectionBg: '#3b82e64d',
+      scrim: 'rgba(22,34,51,0.42)',
+      scheme: 'light',
+    },
+  },
+];
+
+const PALETTE = { ...THEMES[0].palette };
 
 function loadPref(key, fallback) {
   try {
@@ -120,6 +490,10 @@ const state = {
   fontSize: (() => {
     const n = Number(loadPref(FONT_SIZE_PREF_KEY, String(FONT_SIZE)));
     return FONT_SIZES.includes(n) ? n : FONT_SIZE;
+  })(),
+  themeId: (() => {
+    const saved = loadPref(THEME_PREF_KEY, THEMES[0].id);
+    return THEMES.some((t) => t.id === saved) ? saved : THEMES[0].id;
   })(),
   notice: '',
   noticeTimer: null,
@@ -273,6 +647,48 @@ function stepFontSize(delta) {
   applyFontSize(FONT_SIZES[nextIdx]);
 }
 
+function activeTheme() {
+  return THEMES.find((t) => t.id === state.themeId) || THEMES[0];
+}
+
+function framePaletteFromCurrent() {
+  return {
+    background: PALETTE.background,
+    foreground: PALETTE.foreground,
+    line: PALETTE.line,
+    positive: PALETTE.positive,
+    negative: PALETTE.negative,
+    surface: PALETTE.codeBg,
+    overlayBg: PALETTE.overlayBg,
+    hoverBg: PALETTE.activeBg,
+    placeholder: PALETTE.placeholder,
+    selectionBg: PALETTE.selectionBg,
+    scrim: PALETTE.scrim,
+    scheme: PALETTE.scheme,
+  };
+}
+
+function applyTheme(themeId, { persist = true, repaint = true } = {}) {
+  const theme = THEMES.find((t) => t.id === themeId) || THEMES[0];
+  state.themeId = theme.id;
+  Object.assign(PALETTE, theme.palette);
+  if (persist) savePref(THEME_PREF_KEY, theme.id);
+  document.documentElement.style.setProperty('--app-bg', PALETTE.background);
+  document.documentElement.style.setProperty('--app-fg', PALETTE.foreground);
+  window.AmadeusKAS1?.setTheme?.(theme.kas1);
+  if (typeof frame !== 'undefined' && frame) {
+    frame.setPalette(framePaletteFromCurrent());
+  }
+  if (repaint) draw();
+}
+
+function stepTheme(delta) {
+  const idx = THEMES.findIndex((t) => t.id === state.themeId);
+  const cur = idx >= 0 ? idx : 0;
+  const next = (cur + delta + THEMES.length) % THEMES.length;
+  applyTheme(THEMES[next].id);
+}
+
 function setSidebarCollapsed(collapsed) {
   const next = Boolean(collapsed);
   if (state.sidebarCollapsed === next) return;
@@ -377,6 +793,8 @@ const initialSize = computeGridSize();
 state.cols = initialSize.cols;
 state.rows = initialSize.rows;
 
+applyTheme(state.themeId, { persist: false, repaint: false });
+
 const initialMetrics = getCellMetrics();
 const frame = new FrameMono({
   columns: state.cols,
@@ -384,13 +802,7 @@ const frame = new FrameMono({
   cellWidth: initialMetrics.cellWidth,
   cellHeight: initialMetrics.cellHeight,
   fontSize: initialMetrics.fontSize,
-  palette: {
-    background: PALETTE.background,
-    foreground: PALETTE.foreground,
-    line: PALETTE.line,
-    positive: PALETTE.positive,
-    negative: PALETTE.negative,
-  },
+  palette: framePaletteFromCurrent(),
   label: 'Amadeus',
   onBeforeCells: (ctx, fm) => {
     if (state.screen === 'splash' && window.AmadeusKAS1) {
@@ -485,6 +897,7 @@ function buildSplashItems() {
   const hideCallBanner = logoX + CALL_FROM_KURISU_END > cols;
   const builtNick = state.me?.username || state.me?.owner || '';
   const builtLabel = builtNick ? fitText(`BUILT for ${builtNick}`, 34, true) : '';
+  const theme = activeTheme();
   const logoLines = AMADEUS_LOGO_UNCUT.map((row, idx) => {
     let text = row.text;
     if (hideCallBanner && idx >= 31 && idx <= 34) {
@@ -494,7 +907,7 @@ function buildSplashItems() {
       // Align directly under "           SHADER by @Acerola_t" while keeping "|@@/" at col 46
       text = '           ' + builtLabel.padEnd(35, ' ') + '|@@/';
     }
-    return { ...row, text };
+    return { text, color: theme.logo[row.band] || PALETTE.positive };
   });
 
   // Opaque ONLY on exact non-space character cells (no empty halo gap so video shows right up to every glyph!)
@@ -514,19 +927,30 @@ function buildSplashItems() {
   const minusTxt = '[-]';
   const sizeLbl = `${state.fontSize}`;
   const plusTxt = '[+]';
+  const thPrevTxt = '[<]';
+  const thLbl = theme.label;
+  const thNextTxt = '[>]';
   const midiTxt = state.midiWanted
     ? state.midiPlaying
       ? '[♪ миди:вкл]'
       : '[♪ миди:вкл…]'
     : '[♪ миди:выкл]';
   const fontCtrlW = textWidth(minusTxt) + textWidth(sizeLbl) + textWidth(plusTxt);
-  const totalBtnsW = textWidth(enterTxt) + 2 + fontCtrlW + 2 + textWidth(midiTxt);
+  const themeCtrlW = textWidth(thPrevTxt) + textWidth(thLbl) + textWidth(thNextTxt);
+  const inlineBtnsW = textWidth(enterTxt) + 2 + fontCtrlW + 2 + themeCtrlW + 2 + textWidth(midiTxt);
+  const compactBtnsW = textWidth(enterTxt) + 2 + fontCtrlW + 2 + textWidth(midiTxt);
   const btnY = Math.max(2, Math.min(rows - 2, logoY + 15));
+  const themeInline = logoX + 64 + inlineBtnsW + 1 <= cols;
+  const totalBtnsW = themeInline ? inlineBtnsW : compactBtnsW;
   const btnX = Math.max(2, Math.min(cols - totalBtnsW - 1, logoX + 64));
   const minusX = btnX + textWidth(enterTxt) + 2;
   const sizeX = minusX + textWidth(minusTxt);
   const plusX = sizeX + textWidth(sizeLbl);
-  const midiX = plusX + textWidth(plusTxt) + 2;
+  const thPrevX = themeInline ? plusX + textWidth(plusTxt) + 2 : btnX;
+  const thY = themeInline ? btnY : Math.max(2, btnY - 2);
+  const thLblX = thPrevX + textWidth(thPrevTxt);
+  const thNextX = thLblX + textWidth(thLbl);
+  const midiX = themeInline ? thNextX + textWidth(thNextTxt) + 2 : plusX + textWidth(plusTxt) + 2;
   const isMinFs = state.fontSize <= FONT_SIZES[0];
   const isMaxFs = state.fontSize >= FONT_SIZES[FONT_SIZES.length - 1];
 
@@ -574,6 +998,38 @@ function buildSplashItems() {
       bg: PALETTE.background,
       label: 'увеличить кегль',
       onActivate: () => stepFontSize(1),
+    },
+    {
+      id: 'splash-th-prev',
+      type: 'button',
+      x: thPrevX,
+      y: thY,
+      text: thPrevTxt,
+      color: PALETTE.muted,
+      bg: PALETTE.background,
+      label: 'предыдущая цветовая схема',
+      onActivate: () => stepTheme(-1),
+    },
+    {
+      id: 'splash-th-val',
+      type: 'text',
+      x: thLblX,
+      y: thY,
+      width: Math.max(1, textWidth(thLbl)),
+      text: thLbl,
+      color: state.themeId !== THEMES[0].id ? PALETTE.positive : PALETTE.muted,
+      bg: PALETTE.background,
+    },
+    {
+      id: 'splash-th-next',
+      type: 'button',
+      x: thNextX,
+      y: thY,
+      text: thNextTxt,
+      color: PALETTE.muted,
+      bg: PALETTE.background,
+      label: 'следующая цветовая схема',
+      onActivate: () => stepTheme(1),
     },
     {
       id: 'splash-midi',
@@ -638,7 +1094,7 @@ function buildSessionItems(innerW) {
       const dotColor = isWorking
         ? state.blinkOn
           ? PALETTE.amber
-          : '#8a6f42'
+          : PALETTE.amberDim
         : isUnread
           ? PALETTE.green
           : PALETTE.dim;
@@ -794,7 +1250,7 @@ function buildMessageItems(innerW, viewH) {
         title: 'amadeus',
         color: PALETTE.line,
         titleColor: PALETTE.positive,
-        bg: '#171126',
+        bg: PALETTE.cardBg,
       },
       {
         id: 'loading-text',
@@ -843,7 +1299,7 @@ function buildMessageItems(innerW, viewH) {
       title: state.activeKey ? 'пустой диалог' : 'выбери диалог',
       color: PALETTE.line,
       titleColor: PALETTE.positive,
-      bg: '#171126',
+      bg: PALETTE.cardBg,
     });
     let hy = boxY + 2;
     wrappedHints.forEach((h, i) => {
@@ -974,7 +1430,7 @@ function buildMessageItems(innerW, viewH) {
         codeLines.forEach((cl, li) => {
           items.push(
             { id: `mcl-${idx}-${bIdx}-${li}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
-            { id: `mcc-${idx}-${bIdx}-${li}`, type: 'text', x: 3, y, width: codeW, text: '│ ' + cl, color: '#f3d8f0', bg: PALETTE.codeBg }
+            { id: `mcc-${idx}-${bIdx}-${li}`, type: 'text', x: 3, y, width: codeW, text: '│ ' + cl, color: PALETTE.codeInk, bg: PALETTE.codeBg }
           );
           y++;
         });
@@ -1118,7 +1574,7 @@ function buildModalOverlay() {
     text: '[X]',
     color: PALETTE.muted,
     intent: 'danger',
-    bg: '#19122b',
+    bg: PALETTE.overlayBg,
     label: 'закрыть',
     onActivate: onClose,
   });
@@ -1250,7 +1706,7 @@ function buildModalOverlay() {
           height: h - 5,
           src: f.url,
           label: f.name || 'изображение',
-          bg: '#130e20',
+          bg: PALETTE.background,
         },
         {
           id: 'mp-dl',
@@ -1543,7 +1999,7 @@ function buildModalOverlay() {
       { id: 'ap-cbox', type: 'box', x: 3, y: 4, width: w - 6, height: cmdLines.length + 2, color: PALETTE.line, bg: PALETTE.codeBg },
     ];
     cmdLines.forEach((line, i) => {
-      items.push({ id: `ap-cl-${i}`, type: 'text', x: 5, y: 5 + i, width: w - 10, text: line, color: '#fff1e7', bg: PALETTE.codeBg });
+      items.push({ id: `ap-cl-${i}`, type: 'text', x: 5, y: 5 + i, width: w - 10, text: line, color: PALETTE.codeInk, bg: PALETTE.codeBg });
     });
     const by = h - 3;
     items.push(
@@ -2138,6 +2594,20 @@ function buildMainItems() {
   sxRight -= 3; // [-]
   items.push({ id: 'st-fs-minus', type: 'button', x: sxRight, y: statusY, text: '[-]', disabled: isMinFs, color: PALETTE.muted, label: 'уменьшить кегль', onActivate: () => stepFontSize(-1) });
 
+  const curTheme = activeTheme();
+  const thIdx = THEMES.findIndex((t) => t.id === curTheme.id) + 1;
+  const thFullLbl = curTheme.label;
+  const thShortLbl = `${thIdx}/${THEMES.length}`;
+  const thUseLbl = sxRight - (1 + 6 + textWidth(thFullLbl)) > 26 ? thFullLbl : thShortLbl;
+  if (sxRight - (1 + 6 + textWidth(thUseLbl)) > 22) {
+    sxRight -= 1 + 3; // [>]
+    items.push({ id: 'st-th-next', type: 'button', x: sxRight, y: statusY, text: '[>]', color: PALETTE.muted, label: 'следующая цветовая схема', onActivate: () => stepTheme(1) });
+    sxRight -= textWidth(thUseLbl);
+    items.push({ id: 'st-th-val', type: 'text', x: sxRight, y: statusY, width: Math.max(1, textWidth(thUseLbl)), text: thUseLbl, color: state.themeId !== THEMES[0].id ? PALETTE.positive : PALETTE.muted });
+    sxRight -= 3; // [<]
+    items.push({ id: 'st-th-prev', type: 'button', x: sxRight, y: statusY, text: '[<]', color: PALETTE.muted, label: 'предыдущая цветовая схема', onActivate: () => stepTheme(-1) });
+  }
+
   // Left: purely status (+ 1-click pairing confirm if a new PC is awaiting enrollment)
   const pcConnected = Boolean(state.pcMount?.connected);
   const curWsMode = s?.workspace?.mode || 'none';
@@ -2334,6 +2804,13 @@ async function approvePendingDevice(req, approve) {
     state.pendingPairing = null;
     showNotice(approve ? `ПК «${req.label || 'PC'}» подтверждён!` : 'Запрос подключения отклонён');
   } catch (err) {
+    if (String(err?.message || '').toLowerCase().includes('unavailable')) {
+      state.pendingPairing = null;
+      draw();
+      pollPendingPairing();
+      showNotice('Запрос устарел — проверяю актуальный…');
+      return;
+    }
     showNotice('Ошибка подтверждения: ' + err.message);
   }
 }

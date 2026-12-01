@@ -1,11 +1,71 @@
 (() => {
   // Exact 16-color violet -> magenta -> rose -> cream ramp from original Amadeus intro.hpp
-  const INK_RGB = [
+  const DEFAULT_INK_RGB = [
     [101, 57, 112], [117, 65, 126], [135, 69, 136], [155, 73, 144],
     [176, 76, 150], [199, 79, 156], [220, 88, 158], [239, 98, 162],
     [252, 114, 168], [255, 131, 170], [255, 150, 174], [255, 170, 180],
     [255, 188, 186], [255, 210, 201], [255, 228, 217], [255, 241, 231],
   ];
+
+  let activeInkRgb = DEFAULT_INK_RGB;
+  let activeCloudRgb = [168, 92, 154];
+  let activeDivRgb = [210, 136, 184];
+  let activeCloudScale = 0.24;
+  let activeDivBase = 0.14;
+  let activeDivSpan = 0.18;
+
+  function parseHexRgb(hex) {
+    const clean = String(hex || "").replace(/^#/, "");
+    if (clean.length !== 6) return [200, 200, 200];
+    return [
+      parseInt(clean.slice(0, 2), 16) || 0,
+      parseInt(clean.slice(2, 4), 16) || 0,
+      parseInt(clean.slice(4, 6), 16) || 0,
+    ];
+  }
+
+  function buildRampFromStops(stops) {
+    if (!Array.isArray(stops) || stops.length < 2) return DEFAULT_INK_RGB;
+    const rgbs = stops.map((s) => (Array.isArray(s) ? s : parseHexRgb(s)));
+    const out = [];
+    for (let i = 0; i < 16; i++) {
+      const t = (i / 15) * (rgbs.length - 1);
+      const idx = Math.min(rgbs.length - 2, Math.floor(t));
+      const f = t - idx;
+      const a = rgbs[idx];
+      const b = rgbs[idx + 1];
+      out.push([
+        Math.round(a[0] + (b[0] - a[0]) * f),
+        Math.round(a[1] + (b[1] - a[1]) * f),
+        Math.round(a[2] + (b[2] - a[2]) * f),
+      ]);
+    }
+    return out;
+  }
+
+  function setTheme(cfg) {
+    if (!cfg) {
+      activeInkRgb = DEFAULT_INK_RGB;
+      activeCloudRgb = [168, 92, 154];
+      activeDivRgb = [210, 136, 184];
+      activeCloudScale = 0.24;
+      activeDivBase = 0.14;
+      activeDivSpan = 0.18;
+      return;
+    }
+    if (Array.isArray(cfg.inkRgb) && cfg.inkRgb.length === 16) {
+      activeInkRgb = cfg.inkRgb;
+    } else if (Array.isArray(cfg.rampStops) && cfg.rampStops.length >= 2) {
+      activeInkRgb = buildRampFromStops(cfg.rampStops);
+    } else {
+      activeInkRgb = DEFAULT_INK_RGB;
+    }
+    activeCloudRgb = cfg.cloudHex ? parseHexRgb(cfg.cloudHex) : [168, 92, 154];
+    activeDivRgb = cfg.divHex ? parseHexRgb(cfg.divHex) : [210, 136, 184];
+    activeCloudScale = cfg.light ? 0.18 : 0.24;
+    activeDivBase = cfg.light ? 0.16 : 0.14;
+    activeDivSpan = cfg.light ? 0.18 : 0.18;
+  }
 
   // Exact Garrett Gunnell (AcerolaFX) 14-glyph table baked into kurisu.kasc:
   //   0..9  : Luminance ramp  ' ' '.' ':' 'c' 'o' 'P' 'O' '?' '@' '█'
@@ -125,9 +185,9 @@
         if (cloud < 0.48) continue;
         const speck = lattice(x * 7 + 13, y * 11 + Math.floor(seconds * 1.4));
         const val = ease((0.45 * cloud + 0.55 * speck - 0.54) / 0.34);
-        const alpha = 0.24 * val * edgeFadeY;
+        const alpha = activeCloudScale * val * edgeFadeY;
         if (alpha < 0.04) continue;
-        ctx.fillStyle = `rgba(168,92,154,${alpha.toFixed(3)})`;
+        ctx.fillStyle = `rgba(${activeCloudRgb[0]},${activeCloudRgb[1]},${activeCloudRgb[2]},${alpha.toFixed(3)})`;
         ctx.fillText(speck > 0.5 ? "1" : "0", x * cw, py, cw);
       }
     }
@@ -150,8 +210,8 @@
         const tick = Math.floor(seconds * (7 + 4 * lattice(slot, 107)));
         const frac = String(1 + Math.floor(999998 * lattice(slot + 137, tick))).padStart(6, "0");
         const label = "0." + frac;
-        const alpha = (0.14 + 0.18 * lattice(slot, cycle + 97)) * env;
-        ctx.fillStyle = `rgba(210,136,184,${alpha.toFixed(3)})`;
+        const alpha = (activeDivBase + activeDivSpan * lattice(slot, cycle + 97)) * env;
+        ctx.fillStyle = `rgba(${activeDivRgb[0]},${activeDivRgb[1]},${activeDivRgb[2]},${alpha.toFixed(3)})`;
         const py = (gy + 0.5) * ch;
         for (let i = 0; i < 8; i++) {
           ctx.fillText(label[i], (gx + i) * cw, py, cw);
@@ -200,7 +260,7 @@
               reelEdge(drawRows - (r + 0.5), c + 0.5, 79, edgeTime);
             if (alpha < 0.05) continue;
 
-            const rgb = INK_RGB[byte >> 4] || INK_RGB[15];
+            const rgb = activeInkRgb[byte >> 4] || activeInkRgb[15];
             ctx.fillStyle = alpha > 0.96
               ? `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`
               : `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${alpha.toFixed(3)})`;
@@ -216,6 +276,7 @@
   window.AmadeusKAS1 = {
     loadReel,
     drawSplash,
+    setTheme,
     isLoaded: () => Boolean(cachedReel),
   };
 })();

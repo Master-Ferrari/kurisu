@@ -17,6 +17,13 @@ const defaults = {
   line: '#412c56',
   positive: '#ffb4d1',
   negative: '#ff7096',
+  surface: '#1b132e',
+  overlayBg: '#19122b',
+  hoverBg: '#271a40',
+  placeholder: '#866e98',
+  selectionBg: '#9f4b8688',
+  scrim: 'rgba(12,8,22,0.72)',
+  scheme: 'dark',
 };
 
 /** Fixed-cell canvas surface; all coordinates and widths are integer cells. */
@@ -52,16 +59,8 @@ export class FrameMono {
     this.element.setAttribute('role', 'group');
     this.element.setAttribute('aria-label', label);
     this.element.style.font = `${fontSize}px/${cellHeight}px ${fontFamily}`;
-    for (const [k, v] of Object.entries({
-      ink: this.palette.foreground,
-      bg: this.palette.background,
-      line: this.palette.line,
-      pos: this.palette.positive,
-      ch: cellHeight + 'px',
-    })) {
-      this.element.style.setProperty('--fm-' + k, v);
-    }
-    this.element.style.background = this.palette.background;
+    this.element.style.setProperty('--fm-ch', cellHeight + 'px');
+    this.applyPaletteVars();
 
     this.canvas = document.createElement('canvas');
     this.canvas.setAttribute('aria-hidden', 'true');
@@ -404,6 +403,43 @@ export class FrameMono {
     return this;
   }
 
+  applyPaletteVars() {
+    const p = this.palette;
+    for (const [k, v] of Object.entries({
+      ink: p.foreground,
+      bg: p.background,
+      line: p.line,
+      pos: p.positive,
+      surface: p.surface || '#1b132e',
+      hover: p.hoverBg || '#271a40',
+      sel: p.selectionBg || '#9f4b8688',
+      scrim: p.scrim || 'rgba(12,8,22,0.72)',
+    })) {
+      this.element.style.setProperty('--fm-' + k, v);
+    }
+    this.element.style.background = p.background;
+    this.element.style.colorScheme = p.scheme === 'light' ? 'light' : 'dark';
+  }
+
+  setPalette(nextPalette = {}) {
+    this.palette = { ...this.palette, ...nextPalette };
+    this.applyPaletteVars();
+    for (const entry of this.nodes.values()) {
+      if (entry.view) {
+        if (entry.isOverlay) {
+          entry.view.setPalette({
+            ...this.palette,
+            background: entry.item?.background || this.palette.overlayBg || this.palette.background,
+          });
+        } else {
+          entry.view.setPalette(this.palette);
+        }
+      }
+    }
+    this.paint();
+    return this;
+  }
+
   setMetrics({ cellWidth, cellHeight, fontSize }) {
     for (const value of [cellWidth, cellHeight, fontSize]) {
       if (!Number.isFinite(value) || value <= 0) throw new RangeError('invalid font metrics');
@@ -604,7 +640,7 @@ export class FrameMono {
       el.style.opacity = '1';
       el.style.objectFit = 'contain';
       el.style.imageRendering = item.pixelated ? 'pixelated' : 'auto';
-      el.style.background = item.bg || '#130e20';
+      el.style.background = item.bg || this.palette.background;
     } else {
       el.textContent = item.text ?? '';
       if (tag === 'button') {
@@ -736,7 +772,7 @@ export class FrameMono {
         cellHeight: this.cellHeight,
         fontSize: this.fontSize,
         fontFamily: this.fontFamily,
-        palette: { ...this.palette, background: item.background || '#19122b' },
+        palette: { ...this.palette, background: item.background || this.palette.overlayBg || '#19122b' },
         label: item.label ?? item.id,
       }).mount(el);
       entry = { el, view, scrim, item, isOverlay: true };
@@ -1425,7 +1461,7 @@ export class FrameMono {
       }
       lines.forEach((line, i) => {
         this.grid.write(item.x, item.y + i, line, {
-          color: isPlaceholder ? item.placeholderColor ?? '#866e98' : color,
+          color: isPlaceholder ? item.placeholderColor ?? p.placeholder ?? '#866e98' : color,
           alpha: item.disabled ? 0.42 : 1,
           bg: item.bg,
         });
@@ -1442,6 +1478,7 @@ export class FrameMono {
 
     if (this.menuInfo) {
       const { x, y, width, options, visibleRows, offset = 0 } = this.menuInfo;
+      const menuBg = p.surface || '#1b132e';
       options.slice(offset, offset + visibleRows).forEach((option, row) => {
         const i = row + offset;
         const active = this.menuHover === i;
@@ -1453,11 +1490,11 @@ export class FrameMono {
               ? p.negative
               : p.positive
             : p.foreground;
-        this.grid.fillBg(x, y + row, width, 1, '#1b132e');
-        this.grid.write(x, y + row, ' '.repeat(width), { color: p.foreground, bg: '#1b132e' });
-        this.grid.write(x, y + row, i === options.length - 1 ? '╰ ' : '├ ', { color: p.foreground, bg: '#1b132e' });
+        this.grid.fillBg(x, y + row, width, 1, menuBg);
+        this.grid.write(x, y + row, ' '.repeat(width), { color: p.foreground, bg: menuBg });
+        this.grid.write(x, y + row, i === options.length - 1 ? '╰ ' : '├ ', { color: p.foreground, bg: menuBg });
         const label = fitText(buttonText(option.text, held, true), width - 2);
-        this.grid.write(x + 2, y + row, label, { color, alpha: option.disabled ? 0.4 : 1, bg: '#1b132e' });
+        this.grid.write(x + 2, y + row, label, { color, alpha: option.disabled ? 0.4 : 1, bg: menuBg });
         if (held) this.emboldenButton(x + 2, y + row, label);
       });
     }
