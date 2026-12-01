@@ -35,7 +35,6 @@ input.fm-node:focus,textarea.fm-node:focus{opacity:1;color:var(--fm-ink);backgro
 .fm-menu-rail{flex:none;background:var(--fm-surface,#1b132e);user-select:none;touch-action:none;cursor:pointer;white-space:pre;line-height:inherit;text-align:center}
 .fm-menu-rail span{display:block;height:var(--fm-ch,14px);line-height:var(--fm-ch,14px)}
 
-.fm-node:disabled + *{pointer-events:none}
 .fm-scroll{position:absolute;z-index:4;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;pointer-events:auto;scrollbar-width:none;outline:0}
 .fm-scroll::-webkit-scrollbar{display:none}
 .fm-scrollbar{position:absolute;z-index:5;pointer-events:auto;touch-action:none;user-select:none;cursor:pointer;outline:0;background:transparent}
