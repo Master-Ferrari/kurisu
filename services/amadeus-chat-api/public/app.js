@@ -1804,53 +1804,73 @@ function renderMarkdownBlocksToItems(
       });
     } else if (b.kind === 'table') {
       const colCount = Math.max(b.headers.length, ...b.rows.map((r) => r.length), 1);
-      const cleanHeaders = Array.from({ length: colCount }, (_, ci) => stripInlineMdPlain(b.headers[ci] || ''));
-      const cleanRows = b.rows.map((r) => Array.from({ length: colCount }, (_, ci) => stripInlineMdPlain(r[ci] || '')));
+      const rawHeaders = Array.from({ length: colCount }, (_, ci) => String(b.headers[ci] || ''));
+      const rawRows = b.rows.map((r) => Array.from({ length: colCount }, (_, ci) => String(r[ci] || '')));
+      const cleanHeaders = rawHeaders.map((h) => stripInlineMdPlain(h));
+      const cleanRows = rawRows.map((r) => r.map((c) => stripInlineMdPlain(c)));
       const widths = Array.from({ length: colCount }, (_, ci) =>
-        Math.max(3, textWidth(cleanHeaders[ci]), ...cleanRows.map((r) => textWidth(r[ci])))
+        Math.max(4, textWidth(cleanHeaders[ci]), ...cleanRows.map((r) => textWidth(r[ci])))
       );
       const overhead = 1 + colCount * 3;
-      const maxCellsTotal = Math.max(colCount * 3, bodyW - overhead);
+      const maxCellsTotal = Math.max(colCount * 4, bodyW - overhead);
       let sumW = widths.reduce((a, v) => a + v, 0);
       while (sumW > maxCellsTotal) {
         let maxI = 0;
         for (let ci = 1; ci < colCount; ci++) if (widths[ci] > widths[maxI]) maxI = ci;
-        if (widths[maxI] <= 3) break;
+        if (widths[maxI] <= 4) break;
         widths[maxI]--;
         sumW--;
       }
-      const padCell = (txt, w) => {
-        const fitted = fitText(txt, w, true);
-        const rem = Math.max(0, w - textWidth(fitted));
-        return ' ' + fitted + ' '.repeat(rem) + ' ';
+      const runsWidth = (runs) => runs.reduce((acc, r) => acc + textWidth(r?.text || ''), 0);
+      const wrapTableCells = (cells, baseStyle) =>
+        cells.map((rawCell, ci) => {
+          const tmpLinks = [];
+          const runs = parseInlineMarkdown(rawCell, baseStyle, tmpLinks);
+          tmpLinks.forEach(collectLink);
+          return wrapRichRuns(runs, widths[ci]);
+        });
+      const emitWrappedRow = (wrappedCols, baseStyle, rowPrefix) => {
+        const rowH = Math.max(1, ...wrappedCols.map((lines) => lines.length));
+        for (let li = 0; li < rowH; li++) {
+          const lineRuns = [{ text: '│', color: PALETTE.line }];
+          wrappedCols.forEach((lines, ci) => {
+            const cellRuns = lines[li] || [];
+            const usedW = runsWidth(cellRuns);
+            const padR = Math.max(0, widths[ci] - usedW);
+            lineRuns.push({ text: ' ', color: baseStyle.color });
+            if (cellRuns.length) lineRuns.push(...cellRuns);
+            lineRuns.push({ text: ' '.repeat(padR + 1), color: baseStyle.color });
+            lineRuns.push({ text: '│', color: PALETTE.line });
+          });
+          pushRail(`${rowPrefix}-r-${li}`);
+          items.push({ id: `${rowPrefix}-${li}`, type: 'rich', x: bodyX, y, width: bodyW, runs: lineRuns });
+          y++;
+        }
       };
+
       const topBorder = '┌' + widths.map((w) => '─'.repeat(w + 2)).join('┬') + '┐';
       const midBorder = '├' + widths.map((w) => '─'.repeat(w + 2)).join('┼') + '┤';
       const botBorder = '└' + widths.map((w) => '─'.repeat(w + 2)).join('┴') + '┘';
+      const hdrStyle = { color: PALETTE.positive, bold: true };
+      const cellStyle = { color: baseTextColor };
+      const wrappedHeader = wrapTableCells(rawHeaders, hdrStyle);
+      const wrappedRows = rawRows.map((row) => wrapTableCells(row, cellStyle));
+      const hasMultiLineRows = wrappedRows.some((wr) => wr.some((lines) => lines.length > 1));
 
       pushRail(`${idPrefix}-tb-rt-${bIdx}`);
       items.push({ id: `${idPrefix}-tb-t-${bIdx}`, type: 'text', x: bodyX, y, width: bodyW, text: topBorder, color: PALETTE.line });
       y++;
-      const hdrRuns = [{ text: '│', color: PALETTE.line }];
-      cleanHeaders.forEach((hTxt, ci) => {
-        hdrRuns.push({ text: padCell(hTxt, widths[ci]), color: PALETTE.positive, bold: true });
-        hdrRuns.push({ text: '│', color: PALETTE.line });
-      });
-      pushRail(`${idPrefix}-tb-rh-${bIdx}`);
-      items.push({ id: `${idPrefix}-tb-h-${bIdx}`, type: 'rich', x: bodyX, y, width: bodyW, runs: hdrRuns });
-      y++;
+      emitWrappedRow(wrappedHeader, hdrStyle, `${idPrefix}-tb-h-${bIdx}`);
       pushRail(`${idPrefix}-tb-rm-${bIdx}`);
       items.push({ id: `${idPrefix}-tb-m-${bIdx}`, type: 'text', x: bodyX, y, width: bodyW, text: midBorder, color: PALETTE.line });
       y++;
-      cleanRows.forEach((row, ri) => {
-        const rRuns = [{ text: '│', color: PALETTE.line }];
-        row.forEach((cTxt, ci) => {
-          rRuns.push({ text: padCell(cTxt, widths[ci]), color: baseTextColor });
-          rRuns.push({ text: '│', color: PALETTE.line });
-        });
-        pushRail(`${idPrefix}-tb-rr-${bIdx}-${ri}`);
-        items.push({ id: `${idPrefix}-tb-r-${bIdx}-${ri}`, type: 'rich', x: bodyX, y, width: bodyW, runs: rRuns });
-        y++;
+      wrappedRows.forEach((wr, ri) => {
+        emitWrappedRow(wr, cellStyle, `${idPrefix}-tb-row-${bIdx}-${ri}`);
+        if (hasMultiLineRows && ri < wrappedRows.length - 1) {
+          pushRail(`${idPrefix}-tb-sr-${bIdx}-${ri}`);
+          items.push({ id: `${idPrefix}-tb-s-${bIdx}-${ri}`, type: 'text', x: bodyX, y, width: bodyW, text: midBorder, color: PALETTE.dim });
+          y++;
+        }
       });
       pushRail(`${idPrefix}-tb-rb-${bIdx}`);
       items.push({ id: `${idPrefix}-tb-b-${bIdx}`, type: 'text', x: bodyX, y, width: bodyW, text: botBorder, color: PALETTE.line });
