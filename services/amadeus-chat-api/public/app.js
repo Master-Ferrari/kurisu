@@ -1181,7 +1181,7 @@ function buildSessionItems(innerW) {
   let y = 0;
 
   const pinned = state.sessions.filter((s) => s.pinned);
-  const projects = state.sessions.filter((s) => !s.pinned && s.source === 'amadeus');
+  const projects = state.sessions.filter((s) => !s.pinned && (s.source === 'amadeus' || s.source === 'agy'));
   const tg = state.sessions.filter((s) => !s.pinned && s.source === 'telegram');
 
   const renderGroup = (heading, list, emptyText, skipIfEmpty = false) => {
@@ -1214,7 +1214,7 @@ function buildSessionItems(innerW) {
 
       const dotCol = 1;
       const btnX = 3;
-      const forkIcon = s.forkedFrom ? '⑂ ' : '';
+      const forkIcon = s.forkedFrom ? '⑂ ' : s.source === 'agy' ? '◈ ' : '';
       const titleBudget = Math.max(6, innerW - btnX - 1 - metaW);
       const label = fitText(`${forkIcon}${s.title}`, titleBudget, true);
 
@@ -2192,11 +2192,13 @@ function buildModalOverlay() {
     const col1X = 3;
     const col2X = Math.floor(w / 2) + 1;
 
-    const curModelId = s.model || state.defaultModel || 'gpt-6.2-astra';
+    const isAgySess = s.source === 'agy';
+    const eligibleModels = state.models.filter((mm) => (isAgySess ? mm.engine === 'agy' || mm.provider === 'agy' : mm.engine !== 'agy' && mm.provider !== 'agy'));
+    const curModelId = s.model || (isAgySess ? eligibleModels[0]?.id || 'agy/gemini-4-neon' : state.defaultModel || 'gpt-6.2-astra');
     const curModelShort = curModelId.includes('/') ? curModelId.split('/').pop() : curModelId;
     const modelLbl = `[модель:${fitText(curModelShort, 15, true)}]`;
     const modelMenuW = textWidth(modelLbl) + 2;
-    const modelOptions = (state.models.length ? state.models : [{ id: curModelId, shortId: curModelShort }]).map((mm) => ({
+    const modelOptions = (eligibleModels.length ? eligibleModels : [{ id: curModelId, shortId: curModelShort }]).map((mm) => ({
       text: (mm.id === curModelId || mm.shortId === curModelShort ? '● ' : '  ') + mm.shortId,
       onActivate: () => patchActiveSession({ model: mm.id }),
     }));
@@ -2439,20 +2441,69 @@ function buildModalOverlay() {
 
   if (m.kind === 'new-project' || m.kind === 'rename') {
     const isRename = m.kind === 'rename';
+    const showEngine = !isRename && Boolean(state.me?.agyEnabled);
+    const engine = m.engine === 'agy' ? 'agy' : 'openclaw';
     const w = Math.min(state.cols - 4, 58);
-    const h = 10;
+    const h = showEngine ? 12 : 10;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
     const submit = async () => {
       const title = (m.title || '').trim();
+      const chosenEngine = showEngine ? engine : 'openclaw';
       state.modal = null;
       draw();
       if (isRename) {
         if (title) await patchActiveSession({ title });
       } else {
-        await createProject(title || 'Новый диалог');
+        await createProject(title || (chosenEngine === 'agy' ? 'Новый диалог AGY' : 'Новый диалог'), chosenEngine);
       }
     };
+    const modalItems = [
+      { id: 'np-box', type: 'box', x: 0, y: 0, width: w, height: h, title: isRename ? 'переименовать диалог' : 'новый диалог', color: PALETTE.positive },
+      modalCloseBtn('np-close', w),
+      { id: 'np-lbl', type: 'text', x: 3, y: 2, width: w - 6, text: 'Название диалога:', color: PALETTE.muted },
+      {
+        id: 'np-input',
+        type: 'input',
+        x: 3,
+        y: 4,
+        width: w - 6,
+        value: m.title || '',
+        placeholder: 'Например: Рефактор бэкенда',
+        label: 'название диалога',
+        maxLength: 72,
+        onInput: (v) => { m.title = v; },
+        onSubmit: submit,
+      },
+    ];
+    if (showEngine) {
+      modalItems.push(
+        { id: 'np-eng-lbl', type: 'text', x: 3, y: 6, width: 9, text: 'Движок:', color: PALETTE.muted },
+        {
+          id: 'np-eng-oc',
+          type: 'button',
+          x: 12,
+          y: 6,
+          text: engine === 'openclaw' ? '[● OpenClaw]' : '[OpenClaw]',
+          color: engine === 'openclaw' ? PALETTE.positive : PALETTE.muted,
+          onActivate: () => { m.engine = 'openclaw'; draw(); },
+        },
+        {
+          id: 'np-eng-agy',
+          type: 'button',
+          x: 26,
+          y: 6,
+          text: engine === 'agy' ? '[● ◈ AGY]' : '[◈ AGY]',
+          color: engine === 'agy' ? PALETTE.positive : PALETTE.muted,
+          onActivate: () => { m.engine = 'agy'; draw(); },
+        }
+      );
+    }
+    const btnY = showEngine ? 9 : 7;
+    modalItems.push(
+      { id: 'np-ok', type: 'button', x: 3, y: btnY, text: isRename ? '[сохранить]' : '[создать]', color: PALETTE.positive, onActivate: submit },
+      { id: 'np-cancel', type: 'button', x: 18, y: btnY, text: '[отмена]', color: PALETTE.muted, intent: 'danger', onActivate: () => { state.modal = null; draw(); } }
+    );
     return {
       id: 'modal-overlay',
       type: 'overlay',
@@ -2462,26 +2513,7 @@ function buildModalOverlay() {
       height: h,
       label: isRename ? 'переименовать диалог' : 'новый диалог',
       onDismiss: () => { state.modal = null; draw(); },
-      items: [
-        { id: 'np-box', type: 'box', x: 0, y: 0, width: w, height: h, title: isRename ? 'переименовать диалог' : 'новый диалог', color: PALETTE.positive },
-        modalCloseBtn('np-close', w),
-        { id: 'np-lbl', type: 'text', x: 3, y: 2, width: w - 6, text: 'Название диалога:', color: PALETTE.muted },
-        {
-          id: 'np-input',
-          type: 'input',
-          x: 3,
-          y: 4,
-          width: w - 6,
-          value: m.title || '',
-          placeholder: 'Например: Рефактор бэкенда',
-          label: 'название диалога',
-          maxLength: 72,
-          onInput: (v) => { m.title = v; },
-          onSubmit: submit,
-        },
-        { id: 'np-ok', type: 'button', x: 3, y: 7, text: isRename ? '[сохранить]' : '[создать]', color: PALETTE.positive, onActivate: submit },
-        { id: 'np-cancel', type: 'button', x: 18, y: 7, text: '[отмена]', color: PALETTE.muted, intent: 'danger', onActivate: () => { state.modal = null; draw(); } },
-      ],
+      items: modalItems,
     };
   }
 
@@ -3390,11 +3422,13 @@ function buildMainItems() {
       envColor = PALETTE.positive;
     }
 
-    const curModelId = s.model || state.defaultModel || 'gpt-6.2-astra';
+    const isAgySess = s.source === 'agy';
+    const eligibleModels = state.models.filter((m) => (isAgySess ? m.engine === 'agy' || m.provider === 'agy' : m.engine !== 'agy' && m.provider !== 'agy'));
+    const curModelId = s.model || (isAgySess ? eligibleModels[0]?.id || 'agy/gemini-4-neon' : state.defaultModel || 'gpt-6.2-astra');
     const curModelShort = curModelId.includes('/') ? curModelId.split('/').pop() : curModelId;
     modelLbl = `[модель:${fitText(curModelShort, 15, true)}]`;
     modelMenuW = textWidth(modelLbl) + 2;
-    modelOptions = (state.models.length ? state.models : [{ id: curModelId, shortId: curModelShort }]).map((m) => ({
+    modelOptions = (eligibleModels.length ? eligibleModels : [{ id: curModelId, shortId: curModelShort }]).map((m) => ({
       text: (m.id === curModelId || m.shortId === curModelShort ? '● ' : '  ') + m.shortId,
       onActivate: () => patchActiveSession({ model: m.id }),
     }));
@@ -4207,12 +4241,18 @@ async function selectSession(key) {
   }
 }
 
-async function createProject(title) {
+async function createProject(title, engine = 'openclaw') {
   try {
-    const res = await api('/app/api/sessions', { method: 'POST', body: JSON.stringify({ title }) });
+    const res = await api('/app/api/sessions', { method: 'POST', body: JSON.stringify({ title, engine }) });
     await refreshSessions();
     if (res.session?.key) await selectSession(res.session.key);
-    showNotice(res.telegramCreated ? 'Диалог создан и добавлен в Telegram' : 'Диалог создан (только в Amadeus)');
+    showNotice(
+      engine === 'agy'
+        ? 'Диалог AGY создан'
+        : res.telegramCreated
+          ? 'Диалог создан и добавлен в Telegram'
+          : 'Диалог создан (только в Amadeus)'
+    );
     frame.focus('composer');
   } catch (err) {
     showNotice('Не удалось создать диалог: ' + err.message);

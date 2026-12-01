@@ -17,7 +17,7 @@ export function isValidOwner(owner) {
  */
 export function isSessionOwnedBy(sessionKey, owner, stateStore = null) {
   if (!isValidOwner(owner) || typeof sessionKey !== "string") return false;
-  const re = new RegExp(`^agent:(?:main|admin|exec|admin_safe):(?:telegram|amadeus):direct:${owner}(?::|$)`);
+  const re = new RegExp(`^agent:(?:main|admin|exec|admin_safe|agy):(?:telegram|amadeus):direct:${owner}(?::|$)`);
   if (re.test(sessionKey)) return true;
   if (stateStore) {
     const meta = stateStore.getSession(sessionKey);

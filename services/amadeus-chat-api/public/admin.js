@@ -828,6 +828,20 @@ function buildModalOverlay() {
           onSubmit: saveQuota,
         },
         { id: 'ud-qsave', type: 'button', x: 35, y: 8, text: '[задать квоту]', color: PALETTE.positive, onActivate: saveQuota },
+        {
+          id: 'ud-agy',
+          type: 'button',
+          x: 52,
+          y: 8,
+          text: u.agy ? '[● AGY: вкл]' : '[○ AGY: выкл]',
+          disabled: !u.allowed,
+          color: u.agy ? PALETTE.positive : PALETTE.muted,
+          onActivate: () =>
+            upsertUser(
+              { id: u.id, agy: !u.agy },
+              !u.agy ? `${u.username || u.id}: доступ к AGY включён` : `${u.username || u.id}: доступ к AGY отключён`
+            ),
+        },
         { id: 'ud-sh', type: 'text', x: 3, y: 10, width: w - 6, text: 'ПОСЛЕДНИЕ ДИАЛОГИ И ЮЗАДЖ:', color: PALETTE.muted },
         { id: 'ud-scroll', type: 'scroll', x: 2, y: 11, width: w - 4, height: Math.max(3, h - 13), label: 'диалоги пользователя', items: sessItems },
       ],
@@ -959,7 +973,8 @@ function buildMainItems() {
   const colTokX = colActX - colTokW - 1;
   const colMsgW = 10;
   const colMsgX = colTokX - colMsgW - 1;
-  const colExecX = colMsgX - 10;
+  const colAgyX = colMsgX - 9;
+  const colExecX = colAgyX - 10;
   const colAdmX = colExecX - 11;
   const colAllowX = colAdmX - 9;
   const colUserW = Math.max(14, colAllowX - 2);
@@ -970,6 +985,7 @@ function buildMainItems() {
     { id: 'th-allow', type: 'text', x: colAllowX + 1, y: hdrY, width: 8, text: 'ДОСТУП', color: PALETTE.muted },
     { id: 'th-adm', type: 'text', x: colAdmX + 1, y: hdrY, width: 10, text: 'АДМИН', color: PALETTE.muted },
     { id: 'th-exec', type: 'text', x: colExecX + 1, y: hdrY, width: 9, text: 'EXEC ВМ', color: PALETTE.muted },
+    { id: 'th-agy', type: 'text', x: colAgyX + 1, y: hdrY, width: 8, text: 'AGY', color: PALETTE.muted },
     { id: 'th-msg', type: 'text', x: colMsgX + 1, y: hdrY, width: colMsgW, text: 'ЧАТ/СООБЩ', color: PALETTE.muted },
     { id: 'th-tok', type: 'text', x: colTokX + 1, y: hdrY, width: colTokW, text: 'ТОКЕНЫ', color: PALETTE.muted },
     { id: 'th-act', type: 'text', x: colActX + 1, y: hdrY, width: colActW, text: 'АКТИВНОСТЬ', color: PALETTE.muted }
@@ -1046,6 +1062,21 @@ function buildMainItems() {
             upsertUser(
               { id: u.id, allowed: true, admin: u.admin, exec: !u.exec },
               !u.exec ? `${u.username || u.id}: выдано право exec на сервере` : `${u.username || u.id}: право exec отключено`
+            ),
+        },
+        {
+          id: `u-agy-${u.id}`,
+          type: 'button',
+          x: colAgyX,
+          y: ry,
+          text: u.agy ? '[● agy]' : '[○ нет]',
+          disabled: !u.allowed,
+          color: u.agy ? PALETTE.positive : PALETTE.muted,
+          label: 'доступ к движку AGY',
+          onActivate: () =>
+            upsertUser(
+              { id: u.id, agy: !u.agy },
+              !u.agy ? `${u.username || u.id}: доступ к AGY включён` : `${u.username || u.id}: доступ к AGY отключён`
             ),
         },
         {

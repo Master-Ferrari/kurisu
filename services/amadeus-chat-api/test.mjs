@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { parseTelegramInput } from "./admin-service.mjs";
+import { parseAgyModelsOutput } from "./agy-backend.mjs";
 import { decodeLoginCodeTimestamp } from "./login-codes.mjs";
 import { createChatApiServer } from "./server.mjs";
 import { StateStore } from "./state-store.mjs";
@@ -961,6 +962,109 @@ test("unified Telegram login (username/@/t.me/ID) and admin DM access request ap
       body: JSON.stringify({ target: "555666777" }),
     });
     assert.equal(rc3.status, 200);
+  } finally {
+    server.close();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("AGY CLI backend: admin permission gate, model parsing, NDJSON turn streaming & conversation resume", async () => {
+  const parsedModels = parseAgyModelsOutput(
+    "gemini-4-neon-low\tGemini 4 Neon (Low)\ngemini-4-neon-high\tGemini 4 Neon (High)\nclaude-opus-5-5-high\tClaude Opus 5.5 (High)\n"
+  );
+  assert.equal(parsedModels.length, 2);
+  assert.equal(parsedModels[0].id, "agy/gemini-4-neon");
+  assert.deepEqual(parsedModels[0].thinkingOptions, ["low", "high"]);
+
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "amadeus-agy-"));
+  const cfgPath = path.join(tmp, "openclaw.json");
+  const metaPath = path.join(tmp, "admin-users.json");
+  const mockBin = path.join(tmp, "mock-agy.sh");
+  await fs.writeFile(
+    mockBin,
+    `#!/bin/sh
+if [ "$1" = "models" ]; then
+  printf "gemini-4-neon-high\tGemini 4 Neon (High)\\nclaude-opus-5-5-high\tClaude Opus 5.5 (High)\\n"
+  exit 0
+fi
+printf '{"event":"init","conversation_id":"conv-agy-123"}\\n'
+printf '{"event":"step_update","step_update":{"conversation_id":"conv-agy-123","step_type":"view_file","tool_name":"view_file"}}\\n'
+printf '{"event":"step_update","step_update":{"conversation_id":"conv-agy-123","step_type":"agent_response","text_delta":"Привет "}}\\n'
+printf '{"event":"step_update","step_update":{"conversation_id":"conv-agy-123","step_type":"agent_response","text_delta":"из AGY!"}}\\n'
+printf '{"event":"result","result":{"conversation_id":"conv-agy-123","status":"SUCCESS","response":"Привет из AGY!"}}\\n'
+`,
+    { mode: 0o755 }
+  );
+
+  const openclawConfig = {
+    bindings: [{ type: "route", agentId: "admin", match: { channel: "telegram", peer: { kind: "direct", id: "364441410" } } }],
+    channels: { telegram: { allowFrom: ["364441410", "1127143625"] } },
+  };
+  await fs.writeFile(cfgPath, JSON.stringify(openclawConfig));
+  await fs.writeFile(metaPath, JSON.stringify({ "364441410": { agy: true } }));
+
+  const { server } = createChatApiServer({
+    gateway: { ready: true, async request(m) { return m === "models.list" ? { models: [] } : m === "sessions.list" ? { sessions: [] } : { ok: true }; } },
+    openclawConfig,
+    openclawConfigPath: cfgPath,
+    openclawDir: tmp,
+    adminMetaPath: metaPath,
+    agySessionsPath: path.join(tmp, "agy-sessions.json"),
+    agyOpts: { agyBin: mockBin },
+    vmOpts: { userBase: path.join(tmp, "user-repos") },
+    internalKey: INTERNAL_KEY,
+    pilot: async () => ({ devices: [], bindings: [] }),
+    stateStore: new StateStore(path.join(tmp, "state.json")),
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+  const adminHdrs = { "x-amadeus-internal-key": INTERNAL_KEY, "x-amadeus-owner": "364441410", "content-type": "application/json" };
+  const otherHdrs = { "x-amadeus-internal-key": INTERNAL_KEY, "x-amadeus-owner": "1127143625", "content-type": "application/json" };
+
+  try {
+    // User without agy flag is strictly blocked from creating AGY sessions and does NOT see AGY models
+    const blockedCreate = await fetch(`${base}/app/api/sessions`, {
+      method: "POST",
+      headers: otherHdrs,
+      body: JSON.stringify({ title: "Нет доступа", engine: "agy" }),
+    });
+    assert.equal(blockedCreate.status, 403);
+    const otherModels = await (await fetch(`${base}/app/api/models`, { headers: otherHdrs })).json();
+    assert.equal(otherModels.models.length, 0);
+
+    // Authorized user sees AGY models and creates AGY session
+    const myModels = await (await fetch(`${base}/app/api/models`, { headers: adminHdrs })).json();
+    assert.ok(myModels.models.some((m) => m.id === "agy/gemini-4-neon"));
+
+    const created = await (
+      await fetch(`${base}/app/api/sessions`, {
+        method: "POST",
+        headers: adminHdrs,
+        body: JSON.stringify({ title: "Тест AGY", engine: "agy" }),
+      })
+    ).json();
+    assert.equal(created.session.source, "agy");
+    const key = created.session.key;
+
+    // Send turn -> streams NDJSON -> saves response & conversationId
+    const sendRes = await fetch(`${base}/app/api/sessions/send`, {
+      method: "POST",
+      headers: adminHdrs,
+      body: JSON.stringify({ sessionKey: key, message: "Скажи привет" }),
+    });
+    assert.equal(sendRes.status, 200);
+
+    // Wait briefly for mock shell script to finish
+    await new Promise((r) => setTimeout(r, 250));
+    const hist = await (
+      await fetch(`${base}/app/api/sessions/history?key=${encodeURIComponent(key)}`, { headers: adminHdrs })
+    ).json();
+    assert.equal(hist.messages.length, 2);
+    assert.equal(hist.messages[0].text, "Скажи привет");
+    assert.equal(hist.messages[1].text, "Привет из AGY!");
+    assert.deepEqual(hist.messages[1].tools, ["view_file"]);
   } finally {
     server.close();
     await fs.rm(tmp, { recursive: true, force: true });

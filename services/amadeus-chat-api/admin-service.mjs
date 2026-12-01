@@ -282,6 +282,11 @@ export function createAdminService({
   const DEFAULT_QUOTA_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
   const loginChallenges = new Map(); // owner -> { codeHash, expiresAt, attempts }
 
+  function hasAgyAccess(owner) {
+    const meta = loadMeta();
+    return Boolean(meta[String(owner)]?.agy);
+  }
+
   function getStorageQuotaBytes(owner) {
     const meta = loadMeta();
     const q = Number(meta[String(owner)]?.quotaBytes);
@@ -511,6 +516,7 @@ export function createAdminService({
         allowed,
         admin: rights.admin,
         exec: rights.exec,
+        agy: Boolean(meta[id]?.agy),
         agentId: rights.agentId,
         usage,
         storage,
@@ -529,6 +535,7 @@ export function createAdminService({
       totalAllowed: users.filter((u) => u.allowed).length,
       totalAdmins: users.filter((u) => u.allowed && u.admin).length,
       totalExec: users.filter((u) => u.allowed && u.exec).length,
+      totalAgy: users.filter((u) => u.allowed && u.agy).length,
       totalTokens: users.reduce((s, u) => s + (u.usage.totalTokens || 0), 0),
       totalMessages: users.reduce((s, u) => s + (u.usage.messagesCount || 0), 0),
       totalSessions: users.reduce((s, u) => s + (u.usage.sessionsCount || 0), 0),
@@ -588,9 +595,11 @@ export function createAdminService({
         nextQuotaBytes = Math.round(mb * 1024 * 1024);
       }
     }
+    const nextAgy = payload?.agy !== undefined ? Boolean(payload.agy) : Boolean(meta[id]?.agy);
     meta[id] = {
       ...(meta[id] || {}),
       note,
+      agy: nextAllowed ? nextAgy : false,
       ...(username ? { username } : {}),
       ...(nextQuotaBytes ? { quotaBytes: nextQuotaBytes } : {}),
       updatedAt: Date.now(),
@@ -790,6 +799,7 @@ export function createAdminService({
 
   return {
     isAdmin: (owner) => isAdminOwner(owner, openclawConfig),
+    hasAgyAccess,
     getAdminOwners,
     getAllowList,
     getRights: (owner) => getOwnerRights(owner, openclawConfig),

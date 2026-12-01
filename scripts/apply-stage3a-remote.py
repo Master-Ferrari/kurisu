@@ -130,9 +130,10 @@ Environment=AMADEUS_CHAT_HOST=127.0.0.1
 Environment=AMADEUS_CHAT_PORT=24785
 Environment=OPENCLAW_CONFIG_PATH={HOME}/.openclaw/openclaw.json
 Environment=AMADEUS_CHAT_KEY_PATH={USER_CHAT_KEY_FILE}
+Environment=PATH={HOME}/.local/bin:{HOME}/.local/opt/node-v24.22.2-linux-x64/bin:/usr/local/bin:/usr/bin:/bin
 Restart=always
 RestartSec=3
-MemoryMax=192M
+MemoryMax=1024M
 UMask=0077
 
 [Install]

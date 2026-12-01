@@ -12,6 +12,7 @@ dns.setDefaultResultOrder("ipv4first");
 
 import { createAccessRequestStore } from "./access-requests.mjs";
 import { createAdminService, lookupTelegramIdByUsername } from "./admin-service.mjs";
+import { createAgyBackend, isAgySessionKey } from "./agy-backend.mjs";
 import { GatewayClient } from "./gateway-client.mjs";
 import { createLoginCodeStore } from "./login-codes.mjs";
 import { createMediaStore, stripMediaDirectives } from "./media-store.mjs";
@@ -173,6 +174,8 @@ export function createChatApiServer({
   adminTokensPath = null,
   loginCodesPath = null,
   accessRequestsPath = null,
+  agySessionsPath = null,
+  agyOpts = {},
   artifactsPath = null,
   loginCodeTtlMs = undefined,
   clock = Date.now,
@@ -241,6 +244,11 @@ export function createChatApiServer({
   const accessRequests = createAccessRequestStore({
     filePath: accessRequestsPath,
     clock,
+  });
+  const agyBackend = createAgyBackend({
+    ...(vmOpts.userBase ? { userBase: vmOpts.userBase } : {}),
+    sessionsPath: agySessionsPath,
+    ...agyOpts,
   });
   const codeCooldown = new Map(); // `${scope}:${owner}` -> lastSentMs
 
@@ -903,6 +911,8 @@ export function createChatApiServer({
           username,
           agentId,
           role: agentId === "admin" ? "admin" : "user",
+          agyEnabled: adminService.hasAgyAccess(owner),
+          agyInstalled: agyBackend.isInstalled(),
           folder: folder || { connected: false },
           pairedDevices,
           thinkingDefault: openclawConfig?.agents?.defaults?.thinkingDefault || "medium",
@@ -971,9 +981,17 @@ export function createChatApiServer({
             };
           } catch {}
         }
+        let allModels = [...modelsCache.models];
+        let agyAuthenticated = false;
+        if (adminService.hasAgyAccess(owner)) {
+          const agyRes = await agyBackend.listModels().catch(() => ({ models: [], authenticated: false }));
+          agyAuthenticated = Boolean(agyRes.authenticated);
+          allModels = [...allModels, ...(agyRes.models || [])];
+        }
         return sendJson(res, 200, {
           defaultModel: openclawConfig?.agents?.defaults?.model?.primary || "",
-          models: modelsCache.models,
+          agyAuthenticated,
+          models: allModels,
         });
       }
 
@@ -995,9 +1013,13 @@ export function createChatApiServer({
         }
         // Include freshly created/forked sessions tracked in stateStore even before first turn
         for (const k of stateStore.listOwnedKeys(owner)) {
-          if (!ownedMap.has(k)) {
+          if (!ownedMap.has(k) && !isAgySessionKey(k)) {
             ownedMap.set(k, classifySession({ key: k, agentId, hasActiveRun: (activeRuns.get(k)?.size || 0) > 0 }, stateStore, titleHints));
           }
+        }
+        // Include AGY sessions owned by this user
+        for (const agySess of agyBackend.listSessionsForOwner(owner, stateStore)) {
+          ownedMap.set(agySess.key, agySess);
         }
         const owned = [...ownedMap.values()].sort(
           (a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || (b.updatedAt || 0) - (a.updatedAt || 0)
@@ -1044,6 +1066,14 @@ export function createChatApiServer({
         }
 
         stateStore.upsertSession(key, localPatch);
+        if (isAgySessionKey(key)) {
+          const updated = agyBackend.patchSession(key, localPatch);
+          if (!updated) return sendJson(res, 404, { error: "AGY session not found" });
+          return sendJson(res, 200, {
+            ok: true,
+            session: agyBackend.formatSessionSummary(updated, stateStore),
+          });
+        }
         if (hasGwPatch) {
           await gateway.request("sessions.patch", gwPatch).catch(() => {});
         }
@@ -1071,11 +1101,13 @@ export function createChatApiServer({
         if (!isSessionOwnedBy(key, owner, stateStore)) {
           return sendJson(res, 403, { error: "Session does not belong to this user" });
         }
-        stateStore.upsertSession(key, { owner, lastReadAt: Date.now() });
+        const readTs = Date.now();
+        stateStore.upsertSession(key, { owner, lastReadAt: readTs });
+        if (isAgySessionKey(key)) agyBackend.patchSession(key, { lastReadAt: readTs });
         return sendJson(res, 200, { ok: true });
       }
 
-      // POST /app/api/sessions/delete (delete dialog from OpenClaw & local state)
+      // POST /app/api/sessions/delete (delete dialog from OpenClaw/AGY & local state)
       if (req.method === "POST" && pathname === "/app/api/sessions/delete") {
         const body = await readJsonBody(req);
         const key = String(body.sessionKey || "");
@@ -1083,18 +1115,47 @@ export function createChatApiServer({
           return sendJson(res, 403, { error: "Session does not belong to this user" });
         }
         activeRuns.delete(key);
-        await gateway.request("sessions.delete", { key }).catch(() => {});
+        if (isAgySessionKey(key)) {
+          agyBackend.deleteSession(key);
+        } else {
+          await gateway.request("sessions.delete", { key }).catch(() => {});
+        }
         stateStore.deleteSession(key);
         return sendJson(res, 200, { ok: true });
       }
 
-      // POST /app/api/sessions (create new dialog — creates a real Telegram DM topic when bot supports threaded mode)
+      // POST /app/api/sessions (create new dialog — OpenClaw/Telegram OR AGY engine)
       if (req.method === "POST" && pathname === "/app/api/sessions") {
         const body = await readJsonBody(req);
+        const engine = body.engine === "agy" ? "agy" : "openclaw";
         const title =
           typeof body.title === "string" && body.title.trim()
             ? body.title.trim().slice(0, 80)
-            : "Новый диалог";
+            : engine === "agy"
+              ? "Новый диалог AGY"
+              : "Новый диалог";
+        if (engine === "agy") {
+          if (!adminService.hasAgyAccess(owner)) {
+            return sendJson(res, 403, { error: "Доступ к AGY не включён для этого аккаунта" });
+          }
+          const created = agyBackend.createSession(owner, {
+            title,
+            model: typeof body.model === "string" ? body.model : "",
+            thinkingLevel: typeof body.thinkingLevel === "string" ? body.thinkingLevel : "high",
+          });
+          stateStore.upsertSession(created.key, {
+            owner,
+            title: created.title,
+            model: created.model,
+            thinkingLevel: created.thinkingLevel,
+            autoApprove: true,
+            workspace: { mode: "none" },
+          });
+          return sendJson(res, 200, {
+            telegramCreated: false,
+            session: agyBackend.formatSessionSummary(created, stateStore),
+          });
+        }
         const wantTelegram = body.telegram !== false && Boolean(botToken);
         let key = "";
         let telegramCreated = false;
@@ -1214,6 +1275,7 @@ export function createChatApiServer({
           return sendJson(res, 400, { error: "Invalid workspace mode" });
         }
         const saved = stateStore.upsertSession(key, { owner, workspace });
+        if (isAgySessionKey(key)) agyBackend.patchSession(key, { workspace });
         return sendJson(res, 200, { ok: true, workspace: saved.workspace });
       }
 
@@ -1361,6 +1423,23 @@ export function createChatApiServer({
         if (!isSessionOwnedBy(key, owner, stateStore)) {
           return sendJson(res, 403, { error: "Session does not belong to this user" });
         }
+        if (isAgySessionKey(key)) {
+          const agySess = agyBackend.getSession(key);
+          if (!agySess || agySess.owner !== owner) {
+            return sendJson(res, 404, { error: "AGY session not found" });
+          }
+          const sessMeta = stateStore.getSession(key);
+          const workspace = sessMeta?.workspace || agySess.workspace || { mode: "none" };
+          const messages = agyBackend.getHistory(key, {
+            resolveFile: (p, opts) => mediaStore.registerFile(owner, agentId, p, opts),
+          });
+          return sendJson(res, 200, {
+            sessionKey: key,
+            hasActiveRun: agyBackend.hasActiveRun(key),
+            workspace,
+            messages,
+          });
+        }
         const limit = Math.min(Math.max(Number(urlObj.searchParams.get("limit") || 600), 1), 1200);
         const hist = await gateway.request("chat.history", { sessionKey: key, limit });
         const managedRecords = mediaStore.readSessionManagedRecords(key);
@@ -1401,6 +1480,73 @@ export function createChatApiServer({
         }
         if (!rawMessage && !attachedFiles.length) {
           return sendJson(res, 400, { error: "Message cannot be empty" });
+        }
+
+        // Route AGY dialogs directly to local agy CLI backend (NDJSON streaming over Amadeus SSE)
+        if (isAgySessionKey(key)) {
+          if (!adminService.hasAgyAccess(owner)) {
+            return sendJson(res, 403, { error: "Доступ к AGY не включён для этого аккаунта" });
+          }
+          const sessMeta = stateStore.getSession(key);
+          const agySess = agyBackend.getSession(key);
+          if (!agySess || agySess.owner !== owner) {
+            return sendJson(res, 404, { error: "AGY session not found" });
+          }
+          const sessTitle = sessMeta?.title || agySess.title || String(body.sessionTitle || "");
+          for (const f of attachedFiles) {
+            await storageArtifacts.recordCloudArtifact(owner, agentId, {
+              absPath: f.absPath,
+              name: f.name,
+              mime: f.mime,
+              size: f.size,
+              sessionKey: key,
+              sessionTitle: sessTitle,
+              origin: "user",
+              copyIntoStorage: false,
+            });
+          }
+          const seenTools = new Set();
+          const result = agyBackend.sendTurn({
+            sessionKey: key,
+            owner,
+            text: rawMessage,
+            attachments: attachedFiles,
+            model: sessMeta?.model || agySess.model,
+            thinkingLevel: thinking || sessMeta?.thinkingLevel || agySess.thinkingLevel || "high",
+            workspace: sessMeta?.workspace || agySess.workspace || { mode: "none" },
+            autoApprove: sessMeta?.autoApprove !== undefined ? Boolean(sessMeta.autoApprove) : Boolean(agySess.autoApprove ?? true),
+            onDelta: ({ runId, text, tools }) => {
+              for (const t of tools || []) {
+                if (!seenTools.has(t)) {
+                  seenTools.add(t);
+                  broadcastToOwner(owner, "tool", { sessionKey: key, runId, data: { name: t, phase: "start" } });
+                }
+              }
+              broadcastToOwner(owner, "chat", {
+                sessionKey: key,
+                runId,
+                state: "delta",
+                message: { role: "assistant", content: [{ type: "text", text }] },
+              });
+            },
+            onFinal: ({ runId, text, aborted }) => {
+              broadcastToOwner(owner, "chat", {
+                sessionKey: key,
+                runId,
+                state: aborted ? "aborted" : "final",
+                message: { role: "assistant", content: [{ type: "text", text }] },
+              });
+            },
+            onError: ({ runId, error }) => {
+              broadcastToOwner(owner, "chat", {
+                sessionKey: key,
+                runId,
+                state: "error",
+                errorMessage: error,
+              });
+            },
+          });
+          return sendJson(res, 200, { ok: true, runId: result.runId, status: "accepted", engine: "agy" });
         }
 
         // Prepare OpenClaw native attachments (images <= 6MB, other files <= 20MB) + path hints for large files
@@ -1534,6 +1680,10 @@ export function createChatApiServer({
         if (!isSessionOwnedBy(key, owner, stateStore)) {
           return sendJson(res, 403, { error: "Session does not belong to this user" });
         }
+        if (isAgySessionKey(key)) {
+          agyBackend.abortTurn(key);
+          return sendJson(res, 200, { ok: true });
+        }
         if (body.runId) {
           pendingMirrors.delete(String(body.runId));
           activeRuns.get(key)?.delete(String(body.runId));
@@ -1612,6 +1762,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     adminTokensPath: path.join(path.dirname(STATE_PATH), "admin-tokens.json"),
     loginCodesPath: path.join(path.dirname(STATE_PATH), "login-codes.json"),
     accessRequestsPath: path.join(path.dirname(STATE_PATH), "access-requests.json"),
+    agySessionsPath: path.join(path.dirname(STATE_PATH), "agy-sessions.json"),
     artifactsPath: path.join(path.dirname(STATE_PATH), "artifacts.json"),
     internalKey,
     stateStore,
