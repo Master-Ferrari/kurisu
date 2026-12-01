@@ -1180,14 +1180,26 @@ function parseMessageBlocks(raw) {
         i++;
         continue;
       }
-      // Blockquote
+      // Blockquote or GitHub-style Alert (> [!NOTE], [!TIP], [!IMPORTANT], [!WARNING], [!CAUTION])
       if (/^\s*>\s?/.test(line)) {
         const qLines = [];
         while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
           qLines.push(lines[i].replace(/^\s*>\s?/, ''));
           i++;
         }
-        parts.push({ kind: 'quote', lines: qLines });
+        const alertM = qLines[0]?.match(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$/i);
+        if (alertM) {
+          const bodyLines = [];
+          if (alertM[2] && alertM[2].trim()) bodyLines.push(alertM[2].trim());
+          bodyLines.push(...qLines.slice(1));
+          parts.push({
+            kind: 'alert',
+            alertType: alertM[1].toUpperCase(),
+            lines: bodyLines.length ? bodyLines : [''],
+          });
+        } else {
+          parts.push({ kind: 'quote', lines: qLines });
+        }
         continue;
       }
       // Checklist / bullet / numbered list item
@@ -1629,6 +1641,240 @@ async function openExplorerLink(link) {
   }
 }
 
+function alertStyleFor(alertType) {
+  const t = String(alertType || 'NOTE').toUpperCase();
+  if (t === 'TIP') return { label: '✦ СОВЕТ', color: PALETTE.green };
+  if (t === 'IMPORTANT') return { label: '◈ ВАЖНО', color: PALETTE.positive };
+  if (t === 'WARNING') return { label: '▲ ВНИМАНИЕ', color: PALETTE.amber };
+  if (t === 'CAUTION') return { label: '✕ ОСТОРОЖНО', color: PALETTE.negative };
+  return { label: 'ℹ ЗАМЕТКА', color: PALETTE.positive };
+}
+
+function renderMarkdownBlocksToItems(
+  blocks,
+  { idPrefix, startY = 0, bodyX = 3, bodyW = 60, railColor = null, baseTextColor = PALETTE.foreground, onCollectLink = null } = {}
+) {
+  const items = [];
+  let y = startY;
+  const pushRail = (id) => {
+    if (railColor) items.push({ id, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
+  };
+  const collectLink = (lnk) => {
+    if (onCollectLink) onCollectLink(lnk);
+  };
+
+  for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
+    const b = blocks[bIdx];
+    if (b.kind === 'code') {
+      const codeW = Math.max(16, bodyW - 1);
+      const codeLines = [];
+      for (const rawLine of b.content.split('\n')) codeLines.push(...wrapWords(rawLine, codeW - 2));
+      const copyKey = `${idPrefix}-${bIdx}`;
+      const copyTxt = state.copiedCodeKey === copyKey ? '[скопировано]' : '[копировать]';
+      const copyW = textWidth(copyTxt);
+      const codeHead = fitText(`╭─ ${b.lang} `, Math.max(4, codeW - copyW - 1), true);
+      const codeRule = Math.max(1, codeW - textWidth(codeHead) - copyW);
+
+      pushRail(`${idPrefix}-cr-${bIdx}-top`);
+      items.push(
+        { id: `${idPrefix}-ch-${bIdx}`, type: 'text', x: bodyX, y, width: Math.max(1, codeW - copyW), text: codeHead + '─'.repeat(codeRule), color: PALETTE.muted, bg: PALETTE.codeBg },
+        {
+          id: `${idPrefix}-cp-${bIdx}`,
+          type: 'button',
+          x: bodyX + Math.max(1, codeW - copyW),
+          y,
+          text: copyTxt,
+          color: state.copiedCodeKey === copyKey ? PALETTE.positive : PALETTE.muted,
+          bg: PALETTE.codeBg,
+          onActivate: () => {
+            navigator.clipboard?.writeText(b.content).catch(() => {});
+            state.copiedCodeKey = copyKey;
+            draw();
+            setTimeout(() => {
+              if (state.copiedCodeKey === copyKey) {
+                state.copiedCodeKey = null;
+                draw();
+              }
+            }, 1400);
+          },
+        }
+      );
+      y++;
+
+      codeLines.forEach((cl, li) => {
+        pushRail(`${idPrefix}-cl-${bIdx}-${li}`);
+        items.push({ id: `${idPrefix}-cc-${bIdx}-${li}`, type: 'text', x: bodyX, y, width: codeW, text: '│ ' + cl, color: PALETTE.codeInk, bg: PALETTE.codeBg });
+        y++;
+      });
+
+      pushRail(`${idPrefix}-cb-r-${bIdx}`);
+      items.push({ id: `${idPrefix}-cb-${bIdx}`, type: 'text', x: bodyX, y, width: codeW, text: '╰' + '─'.repeat(Math.max(1, codeW - 1)), color: PALETTE.dim });
+      y++;
+    } else if (b.kind === 'hr') {
+      pushRail(`${idPrefix}-hr-r-${bIdx}`);
+      items.push({ id: `${idPrefix}-hr-${bIdx}`, type: 'text', x: bodyX, y, width: bodyW, text: '─'.repeat(Math.max(4, Math.min(bodyW, 44))), color: PALETTE.line });
+      y++;
+    } else if (b.kind === 'heading') {
+      const tmpLinks = [];
+      const runs = parseInlineMarkdown(b.text, { color: PALETTE.positive, bold: true }, tmpLinks);
+      tmpLinks.forEach(collectLink);
+      const wrapped = wrapRichRuns(runs, bodyW);
+      wrapped.forEach((rLine, li) => {
+        pushRail(`${idPrefix}-h-r-${bIdx}-${li}`);
+        items.push({ id: `${idPrefix}-hd-${bIdx}-${li}`, type: 'rich', x: bodyX, y, width: bodyW, runs: rLine });
+        y++;
+      });
+    } else if (b.kind === 'alert') {
+      const st = alertStyleFor(b.alertType);
+      const aW = Math.max(8, bodyW - 2);
+      pushRail(`${idPrefix}-al-rh-${bIdx}`);
+      items.push({
+        id: `${idPrefix}-al-h-${bIdx}`,
+        type: 'rich',
+        x: bodyX,
+        y,
+        width: bodyW,
+        bg: PALETTE.codeBg,
+        runs: [
+          { text: '┃ ', color: st.color, bold: true, bg: PALETTE.codeBg },
+          { text: st.label, color: st.color, bold: true, bg: PALETTE.codeBg },
+        ],
+      });
+      y++;
+      b.lines.forEach((al, ai) => {
+        const tmpLinks = [];
+        const runs = parseInlineMarkdown(al, { color: baseTextColor, bg: PALETTE.codeBg }, tmpLinks);
+        tmpLinks.forEach(collectLink);
+        const wrapped = wrapRichRuns(runs, aW);
+        wrapped.forEach((rLine, li) => {
+          pushRail(`${idPrefix}-al-r-${bIdx}-${ai}-${li}`);
+          items.push({
+            id: `${idPrefix}-al-${bIdx}-${ai}-${li}`,
+            type: 'rich',
+            x: bodyX,
+            y,
+            width: bodyW,
+            bg: PALETTE.codeBg,
+            runs: [{ text: '┃ ', color: st.color, bg: PALETTE.codeBg }, ...rLine],
+          });
+          y++;
+        });
+      });
+    } else if (b.kind === 'quote') {
+      const qW = Math.max(8, bodyW - 2);
+      b.lines.forEach((ql, qi) => {
+        const tmpLinks = [];
+        const runs = parseInlineMarkdown(ql, { color: PALETTE.muted, italic: true }, tmpLinks);
+        tmpLinks.forEach(collectLink);
+        const wrapped = wrapRichRuns(runs, qW);
+        wrapped.forEach((rLine, li) => {
+          pushRail(`${idPrefix}-q-r-${bIdx}-${qi}-${li}`);
+          items.push({
+            id: `${idPrefix}-q-${bIdx}-${qi}-${li}`,
+            type: 'rich',
+            x: bodyX,
+            y,
+            width: bodyW,
+            runs: [{ text: '┃ ', color: PALETTE.line }, ...rLine],
+          });
+          y++;
+        });
+      });
+    } else if (b.kind === 'list') {
+      const pad = ' '.repeat(b.indent || 0);
+      const bCol = b.bulletColor === 'green' ? PALETTE.green : b.bulletColor === 'muted' ? PALETTE.muted : PALETTE.positive;
+      const prefixW = (b.indent || 0) + textWidth(b.bullet);
+      const itemW = Math.max(8, bodyW - prefixW);
+      const tmpLinks = [];
+      const runs = parseInlineMarkdown(b.text, { color: baseTextColor }, tmpLinks);
+      tmpLinks.forEach(collectLink);
+      const wrapped = wrapRichRuns(runs, itemW);
+      wrapped.forEach((rLine, li) => {
+        const leadRuns =
+          li === 0
+            ? [
+                ...(pad ? [{ text: pad, color: baseTextColor }] : []),
+                { text: b.bullet, color: bCol, bold: b.bulletColor === 'positive' },
+              ]
+            : [{ text: ' '.repeat(prefixW), color: baseTextColor }];
+        pushRail(`${idPrefix}-l-r-${bIdx}-${li}`);
+        items.push({ id: `${idPrefix}-l-${bIdx}-${li}`, type: 'rich', x: bodyX, y, width: bodyW, runs: [...leadRuns, ...rLine] });
+        y++;
+      });
+    } else if (b.kind === 'table') {
+      const colCount = Math.max(b.headers.length, ...b.rows.map((r) => r.length), 1);
+      const cleanHeaders = Array.from({ length: colCount }, (_, ci) => stripInlineMdPlain(b.headers[ci] || ''));
+      const cleanRows = b.rows.map((r) => Array.from({ length: colCount }, (_, ci) => stripInlineMdPlain(r[ci] || '')));
+      const widths = Array.from({ length: colCount }, (_, ci) =>
+        Math.max(3, textWidth(cleanHeaders[ci]), ...cleanRows.map((r) => textWidth(r[ci])))
+      );
+      const overhead = 1 + colCount * 3;
+      const maxCellsTotal = Math.max(colCount * 3, bodyW - overhead);
+      let sumW = widths.reduce((a, v) => a + v, 0);
+      while (sumW > maxCellsTotal) {
+        let maxI = 0;
+        for (let ci = 1; ci < colCount; ci++) if (widths[ci] > widths[maxI]) maxI = ci;
+        if (widths[maxI] <= 3) break;
+        widths[maxI]--;
+        sumW--;
+      }
+      const padCell = (txt, w) => {
+        const fitted = fitText(txt, w, true);
+        const rem = Math.max(0, w - textWidth(fitted));
+        return ' ' + fitted + ' '.repeat(rem) + ' ';
+      };
+      const topBorder = '┌' + widths.map((w) => '─'.repeat(w + 2)).join('┬') + '┐';
+      const midBorder = '├' + widths.map((w) => '─'.repeat(w + 2)).join('┼') + '┤';
+      const botBorder = '└' + widths.map((w) => '─'.repeat(w + 2)).join('┴') + '┘';
+
+      pushRail(`${idPrefix}-tb-rt-${bIdx}`);
+      items.push({ id: `${idPrefix}-tb-t-${bIdx}`, type: 'text', x: bodyX, y, width: bodyW, text: topBorder, color: PALETTE.line });
+      y++;
+      const hdrRuns = [{ text: '│', color: PALETTE.line }];
+      cleanHeaders.forEach((hTxt, ci) => {
+        hdrRuns.push({ text: padCell(hTxt, widths[ci]), color: PALETTE.positive, bold: true });
+        hdrRuns.push({ text: '│', color: PALETTE.line });
+      });
+      pushRail(`${idPrefix}-tb-rh-${bIdx}`);
+      items.push({ id: `${idPrefix}-tb-h-${bIdx}`, type: 'rich', x: bodyX, y, width: bodyW, runs: hdrRuns });
+      y++;
+      pushRail(`${idPrefix}-tb-rm-${bIdx}`);
+      items.push({ id: `${idPrefix}-tb-m-${bIdx}`, type: 'text', x: bodyX, y, width: bodyW, text: midBorder, color: PALETTE.line });
+      y++;
+      cleanRows.forEach((row, ri) => {
+        const rRuns = [{ text: '│', color: PALETTE.line }];
+        row.forEach((cTxt, ci) => {
+          rRuns.push({ text: padCell(cTxt, widths[ci]), color: baseTextColor });
+          rRuns.push({ text: '│', color: PALETTE.line });
+        });
+        pushRail(`${idPrefix}-tb-rr-${bIdx}-${ri}`);
+        items.push({ id: `${idPrefix}-tb-r-${bIdx}-${ri}`, type: 'rich', x: bodyX, y, width: bodyW, runs: rRuns });
+        y++;
+      });
+      pushRail(`${idPrefix}-tb-rb-${bIdx}`);
+      items.push({ id: `${idPrefix}-tb-b-${bIdx}`, type: 'text', x: bodyX, y, width: bodyW, text: botBorder, color: PALETTE.line });
+      y++;
+    } else {
+      const lineText = b.text ?? b.content ?? '';
+      if (!lineText.trim()) {
+        pushRail(`${idPrefix}-bl-${bIdx}`);
+        y++;
+        continue;
+      }
+      const tmpLinks = [];
+      const runs = parseInlineMarkdown(lineText, { color: baseTextColor }, tmpLinks);
+      tmpLinks.forEach(collectLink);
+      const wrapped = wrapRichRuns(runs, bodyW);
+      wrapped.forEach((rLine, li) => {
+        pushRail(`${idPrefix}-t-${bIdx}-${li}`);
+        items.push({ id: `${idPrefix}-b-${bIdx}-${li}`, type: 'rich', x: bodyX, y, width: bodyW, runs: rLine });
+        y++;
+      });
+    }
+  }
+  return { items, endY: y };
+}
+
 function buildMessageItems(innerW, viewH) {
   const items = [];
   let y = 0;
@@ -1787,10 +2033,14 @@ function buildMessageItems(innerW, viewH) {
     y++;
 
     const hasFiles = Array.isArray(m.files) && m.files.length > 0;
+    const hasArtifacts = Array.isArray(m.artifacts) && m.artifacts.length > 0;
     const explorerLinks = !isUser && !m.streaming ? extractExplorerLinks(m.text, curWs) : [];
-    const displayRawText = explorerLinks.length
+    let displayRawText = explorerLinks.length
       ? String(m.text || '').replace(/\[([^\]]+)\]\(explorer:\/\/[^)]+\)/gi, '').trim()
-      : m.text;
+      : String(m.text || '');
+    if (hasFiles && m.files.some((f) => f.kind === 'image')) {
+      displayRawText = displayRawText.replace(/!\[[^\]]*\]\((?:\/|file:\/\/\/)[^)\n]+\)/gi, '').trim();
+    }
     const baseTextColor = isUser ? PALETTE.userAccent : PALETTE.foreground;
     const mdLinks = [];
     const seenMdLinks = new Set();
@@ -1805,201 +2055,17 @@ function buildMessageItems(innerW, viewH) {
     while (blocks.length > 1 && blocks[0].kind === 'line' && !blocks[0].text.trim()) blocks.shift();
     while (blocks.length > 1 && blocks[blocks.length - 1].kind === 'line' && !blocks[blocks.length - 1].text.trim()) blocks.pop();
 
-    for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
-      const b = blocks[bIdx];
-      if (b.kind === 'code') {
-        const codeW = Math.max(16, contentW - 3);
-        const codeLines = [];
-        for (const rawLine of b.content.split('\n')) codeLines.push(...wrapWords(rawLine, codeW - 2));
-        const copyKey = `${idx}-${bIdx}`;
-        const copyTxt = state.copiedCodeKey === copyKey ? '[скопировано]' : '[копировать]';
-        const copyW = textWidth(copyTxt);
-        const codeHead = fitText(`╭─ ${b.lang} `, Math.max(4, codeW - copyW - 1), true);
-        const codeRule = Math.max(1, codeW - textWidth(codeHead) - copyW);
-
-        items.push(
-          { id: `mcr-${idx}-${bIdx}-top`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
-          { id: `mch-${idx}-${bIdx}`, type: 'text', x: 3, y, width: Math.max(1, codeW - copyW), text: codeHead + '─'.repeat(codeRule), color: PALETTE.muted, bg: PALETTE.codeBg },
-          {
-            id: `mcopy-${idx}-${bIdx}`,
-            type: 'button',
-            x: 3 + Math.max(1, codeW - copyW),
-            y,
-            text: copyTxt,
-            color: state.copiedCodeKey === copyKey ? PALETTE.positive : PALETTE.muted,
-            bg: PALETTE.codeBg,
-            onActivate: () => {
-              navigator.clipboard?.writeText(b.content).catch(() => {});
-              state.copiedCodeKey = copyKey;
-              draw();
-              setTimeout(() => {
-                if (state.copiedCodeKey === copyKey) {
-                  state.copiedCodeKey = null;
-                  draw();
-                }
-              }, 1400);
-            },
-          }
-        );
-        y++;
-
-        codeLines.forEach((cl, li) => {
-          items.push(
-            { id: `mcl-${idx}-${bIdx}-${li}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
-            { id: `mcc-${idx}-${bIdx}-${li}`, type: 'text', x: 3, y, width: codeW, text: '│ ' + cl, color: PALETTE.codeInk, bg: PALETTE.codeBg }
-          );
-          y++;
-        });
-
-        items.push({ id: `mcb-${idx}-${bIdx}`, type: 'text', x: 1, y, width: codeW + 2, text: '│ ╰' + '─'.repeat(Math.max(1, codeW - 1)), color: PALETTE.dim });
-        y++;
-      } else if (b.kind === 'hr') {
-        items.push(
-          { id: `mhr-r-${idx}-${bIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
-          { id: `mhr-${idx}-${bIdx}`, type: 'text', x: 3, y, width: bodyW, text: '─'.repeat(Math.max(4, Math.min(bodyW, 44))), color: PALETTE.line }
-        );
-        y++;
-      } else if (b.kind === 'heading') {
-        const tmpLinks = [];
-        const runs = parseInlineMarkdown(b.text, { color: PALETTE.positive, bold: true }, tmpLinks);
-        tmpLinks.forEach(collectLink);
-        const wrapped = wrapRichRuns(runs, bodyW);
-        wrapped.forEach((rLine, li) => {
-          items.push(
-            { id: `mh-r-${idx}-${bIdx}-${li}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
-            { id: `mhd-${idx}-${bIdx}-${li}`, type: 'rich', x: 3, y, width: bodyW, runs: rLine }
-          );
-          y++;
-        });
-      } else if (b.kind === 'quote') {
-        const qW = Math.max(8, bodyW - 2);
-        b.lines.forEach((ql, qi) => {
-          const tmpLinks = [];
-          const runs = parseInlineMarkdown(ql, { color: PALETTE.muted, italic: true }, tmpLinks);
-          tmpLinks.forEach(collectLink);
-          const wrapped = wrapRichRuns(runs, qW);
-          wrapped.forEach((rLine, li) => {
-            items.push(
-              { id: `mq-r-${idx}-${bIdx}-${qi}-${li}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
-              {
-                id: `mq-${idx}-${bIdx}-${qi}-${li}`,
-                type: 'rich',
-                x: 3,
-                y,
-                width: bodyW,
-                runs: [{ text: '┃ ', color: PALETTE.line }, ...rLine],
-              }
-            );
-            y++;
-          });
-        });
-      } else if (b.kind === 'list') {
-        const pad = ' '.repeat(b.indent || 0);
-        const bCol = b.bulletColor === 'green' ? PALETTE.green : b.bulletColor === 'muted' ? PALETTE.muted : PALETTE.positive;
-        const prefixW = (b.indent || 0) + textWidth(b.bullet);
-        const itemW = Math.max(8, bodyW - prefixW);
-        const tmpLinks = [];
-        const runs = parseInlineMarkdown(b.text, { color: baseTextColor }, tmpLinks);
-        tmpLinks.forEach(collectLink);
-        const wrapped = wrapRichRuns(runs, itemW);
-        wrapped.forEach((rLine, li) => {
-          const leadRuns =
-            li === 0
-              ? [
-                  ...(pad ? [{ text: pad, color: baseTextColor }] : []),
-                  { text: b.bullet, color: bCol, bold: b.bulletColor === 'positive' },
-                ]
-              : [{ text: ' '.repeat(prefixW), color: baseTextColor }];
-          items.push(
-            { id: `ml-r-${idx}-${bIdx}-${li}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
-            { id: `ml-${idx}-${bIdx}-${li}`, type: 'rich', x: 3, y, width: bodyW, runs: [...leadRuns, ...rLine] }
-          );
-          y++;
-        });
-      } else if (b.kind === 'table') {
-        const colCount = Math.max(b.headers.length, ...b.rows.map((r) => r.length), 1);
-        const cleanHeaders = Array.from({ length: colCount }, (_, ci) => stripInlineMdPlain(b.headers[ci] || ''));
-        const cleanRows = b.rows.map((r) => Array.from({ length: colCount }, (_, ci) => stripInlineMdPlain(r[ci] || '')));
-        const widths = Array.from({ length: colCount }, (_, ci) =>
-          Math.max(3, textWidth(cleanHeaders[ci]), ...cleanRows.map((r) => textWidth(r[ci])))
-        );
-        // Shrink widest columns proportionally if table exceeds available width
-        const overhead = 1 + colCount * 3; // │ + (space + content + space + │) * cols
-        const maxCellsTotal = Math.max(colCount * 3, bodyW - overhead);
-        let sumW = widths.reduce((a, v) => a + v, 0);
-        while (sumW > maxCellsTotal) {
-          let maxI = 0;
-          for (let ci = 1; ci < colCount; ci++) if (widths[ci] > widths[maxI]) maxI = ci;
-          if (widths[maxI] <= 3) break;
-          widths[maxI]--;
-          sumW--;
-        }
-        const padCell = (txt, w) => {
-          const fitted = fitText(txt, w, true);
-          const rem = Math.max(0, w - textWidth(fitted));
-          return ' ' + fitted + ' '.repeat(rem) + ' ';
-        };
-        const topBorder = '┌' + widths.map((w) => '─'.repeat(w + 2)).join('┬') + '┐';
-        const midBorder = '├' + widths.map((w) => '─'.repeat(w + 2)).join('┼') + '┤';
-        const botBorder = '└' + widths.map((w) => '─'.repeat(w + 2)).join('┴') + '┘';
-
-        items.push(
-          { id: `mtb-rt-${idx}-${bIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
-          { id: `mtb-t-${idx}-${bIdx}`, type: 'text', x: 3, y, width: bodyW, text: topBorder, color: PALETTE.line }
-        );
-        y++;
-        const hdrRuns = [{ text: '│', color: PALETTE.line }];
-        cleanHeaders.forEach((hTxt, ci) => {
-          hdrRuns.push({ text: padCell(hTxt, widths[ci]), color: PALETTE.positive, bold: true });
-          hdrRuns.push({ text: '│', color: PALETTE.line });
-        });
-        items.push(
-          { id: `mtb-rh-${idx}-${bIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
-          { id: `mtb-h-${idx}-${bIdx}`, type: 'rich', x: 3, y, width: bodyW, runs: hdrRuns }
-        );
-        y++;
-        items.push(
-          { id: `mtb-rm-${idx}-${bIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
-          { id: `mtb-m-${idx}-${bIdx}`, type: 'text', x: 3, y, width: bodyW, text: midBorder, color: PALETTE.line }
-        );
-        y++;
-        cleanRows.forEach((row, ri) => {
-          const rRuns = [{ text: '│', color: PALETTE.line }];
-          row.forEach((cTxt, ci) => {
-            rRuns.push({ text: padCell(cTxt, widths[ci]), color: baseTextColor });
-            rRuns.push({ text: '│', color: PALETTE.line });
-          });
-          items.push(
-            { id: `mtb-rr-${idx}-${bIdx}-${ri}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
-            { id: `mtb-r-${idx}-${bIdx}-${ri}`, type: 'rich', x: 3, y, width: bodyW, runs: rRuns }
-          );
-          y++;
-        });
-        items.push(
-          { id: `mtb-rb-${idx}-${bIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
-          { id: `mtb-b-${idx}-${bIdx}`, type: 'text', x: 3, y, width: bodyW, text: botBorder, color: PALETTE.line }
-        );
-        y++;
-      } else {
-        const lineText = b.text ?? b.content ?? '';
-        if (!lineText.trim()) {
-          items.push({ id: `mbl-${idx}-${bIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
-          y++;
-          continue;
-        }
-        const tmpLinks = [];
-        const runs = parseInlineMarkdown(lineText, { color: baseTextColor }, tmpLinks);
-        tmpLinks.forEach(collectLink);
-        const wrapped = wrapRichRuns(runs, bodyW);
-        wrapped.forEach((rLine, li) => {
-          items.push(
-            { id: `mt-${idx}-${bIdx}-${li}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
-            { id: `mb-${idx}-${bIdx}-${li}`, type: 'rich', x: 3, y, width: bodyW, runs: rLine }
-          );
-          y++;
-        });
-      }
-    }
+    const rendered = renderMarkdownBlocksToItems(blocks, {
+      idPrefix: `m${idx}`,
+      startY: y,
+      bodyX: 3,
+      bodyW,
+      railColor,
+      baseTextColor,
+      onCollectLink: collectLink,
+    });
+    items.push(...rendered.items);
+    y = rendered.endY;
 
     // Render live agent checklist steps if present (AGY update_steps)
     if (Array.isArray(m.steps) && m.steps.length) {
@@ -2047,7 +2113,33 @@ function buildMessageItems(innerW, viewH) {
       });
     }
 
-    // Render clickable buttons for markdown links (https:// or file:/// in user storage)
+    // Render captured Markdown artifacts (.md from write_file or AGY brain/)
+    const shownArtNames = new Set();
+    if (!isUser && !m.streaming && hasArtifacts) {
+      m.artifacts.slice(0, 6).forEach((art, aIdx) => {
+        if (art.name) shownArtNames.add(art.name.toLowerCase());
+        const sz = formatBytes(art.size);
+        const szPart = sz ? ` · ${sz}` : '';
+        const lbl = fitText(art.title || art.name || 'artifact.md', Math.max(10, contentW - textWidth(szPart) - 10), true);
+        items.push(
+          { id: `mar-r-${idx}-${aIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
+          {
+            id: `mar-${idx}-${aIdx}`,
+            type: 'button',
+            x: 3,
+            y,
+            text: `[📄 ${lbl}${szPart}]`,
+            color: PALETTE.positive,
+            bg: PALETTE.codeBg,
+            label: `открыть артефакт ${art.name || lbl}`,
+            onActivate: () => openMarkdownArtifactModal(art),
+          }
+        );
+        y++;
+      });
+    }
+
+    // Render clickable buttons for markdown links (https:// or file:/// in user storage / AGY brain)
     if (!isUser && !m.streaming && mdLinks.length) {
       const ownerId = state.me?.owner || '';
       mdLinks.slice(0, 8).forEach((lnk, li) => {
@@ -2055,10 +2147,13 @@ function buildMessageItems(innerW, viewH) {
         const isFile = /^file:\/\//i.test(lnk.url);
         if (!isWeb && !isFile) return;
         const cleanFilePath = isFile ? decodeURIComponent(lnk.url.replace(/^file:\/\//i, '').replace(/#.*$/, '')) : '';
+        const baseName = cleanFilePath.split('/').pop() || '';
+        const isMdFile = isFile && /\.(?:md|markdown)$/i.test(cleanFilePath);
+        if (isMdFile && baseName && shownArtNames.has(baseName.toLowerCase())) return;
         const storageMarker = ownerId ? `/user-repos/${ownerId}` : '';
         const inPersonalStorage = isFile && storageMarker && cleanFilePath.includes(storageMarker);
-        const btnLabel = fitText(lnk.label || (isWeb ? lnk.url : cleanFilePath.split('/').pop() || 'файл'), Math.max(10, contentW - 10), true);
-        const btnTxt = isWeb ? `[↗ ${btnLabel}]` : inPersonalStorage ? `[📁 ${btnLabel}]` : `[📄 ${btnLabel}]`;
+        const btnLabel = fitText(lnk.label || (isWeb ? lnk.url : baseName || 'файл'), Math.max(10, contentW - 10), true);
+        const btnTxt = isWeb ? `[↗ ${btnLabel}]` : isMdFile ? `[📄 ${btnLabel}]` : inPersonalStorage ? `[📁 ${btnLabel}]` : `[📄 ${btnLabel}]`;
         items.push(
           { id: `mlk-r-${idx}-${li}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
           {
@@ -2072,6 +2167,8 @@ function buildMessageItems(innerW, viewH) {
             onActivate: () => {
               if (isWeb) {
                 window.open(lnk.url, '_blank', 'noopener,noreferrer');
+              } else if (isMdFile) {
+                openMarkdownArtifactByPath(cleanFilePath, lnk.label || baseName);
               } else if (inPersonalStorage) {
                 const rel = cleanFilePath.slice(cleanFilePath.indexOf(storageMarker) + storageMarker.length).replace(/^\/+/, '');
                 if (!rel) {
@@ -2094,13 +2191,37 @@ function buildMessageItems(innerW, viewH) {
       });
     }
 
-    // Render attached media/files received from Kurisu (image preview + download, or direct file download)
+    // Render attached media/files received from Kurisu / AGY (inline image preview + download, or direct file download)
     if (hasFiles) {
       m.files.forEach((f, fIdx) => {
         const sz = formatBytes(f.size);
         const szPart = sz ? ` · ${sz}` : '';
-        items.push({ id: `mfr-${idx}-${fIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
         if (f.kind === 'image') {
+          if (f.url && !m.streaming) {
+            const imgH = 10;
+            const imgW = Math.max(18, Math.min(bodyW - 2, 42));
+            for (let ri = 0; ri < imgH; ri++) {
+              items.push({ id: `mfi-r-${idx}-${fIdx}-${ri}`, type: 'text', x: 1, y: y + ri, width: 2, text: '│ ', color: railColor });
+            }
+            items.push({
+              id: `mfi-${idx}-${fIdx}`,
+              type: 'image',
+              x: 3,
+              y,
+              width: imgW,
+              height: imgH,
+              src: f.url,
+              fit: 'contain',
+              label: f.name || 'image.png',
+              bg: PALETTE.codeBg,
+              onActivate: () => {
+                state.modal = { kind: 'media-preview', file: f };
+                draw();
+              },
+            });
+            y += imgH;
+          }
+          items.push({ id: `mfr-${idx}-${fIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
           const dlTxt = '[↓ скачать]';
           const dlW = textWidth(dlTxt);
           const nameBudget = Math.max(10, contentW - dlW - 9);
@@ -2138,6 +2259,7 @@ function buildMessageItems(innerW, viewH) {
             items.push({ id: `mfs-${idx}-${fIdx}`, type: 'text', x: szX, y, width: Math.max(1, textWidth(sz)), text: sz, color: PALETTE.dim });
           }
         } else {
+          items.push({ id: `mfr-${idx}-${fIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
           const icon = f.kind === 'audio' ? '♪' : f.kind === 'video' ? '▶' : '📄';
           const nameBudget = Math.max(10, contentW - textWidth(szPart) - 10);
           const fileTxt = `[${icon} ${fitText(f.name || 'file', nameBudget, true)}${szPart} ↓]`;
@@ -3094,6 +3216,109 @@ function buildModalOverlay() {
         { id: 'fk-ok', type: 'button', x: 3, y: 9, text: '[создать ветку]', color: PALETTE.positive, onActivate: submit },
         { id: 'fk-cancel', type: 'button', x: 22, y: 9, text: '[отмена]', color: PALETTE.muted, intent: 'danger', onActivate: () => { state.modal = null; draw(); } },
       ],
+    };
+  }
+
+  if (m.kind === 'artifact-md') {
+    const w = Math.max(46, Math.min(state.cols - 4, 92));
+    const h = Math.max(16, Math.min(state.rows - 4, 38));
+    const x = Math.floor((state.cols - w) / 2);
+    const y = Math.floor((state.rows - h) / 2);
+    const scrollW = Math.max(24, w - 4);
+    const scrollH = Math.max(6, h - 6);
+    const bodyW = Math.max(18, scrollW - 3);
+    const scrollItems = [];
+    let contentRows = scrollH;
+
+    if (m.loading) {
+      scrollItems.push({ id: 'amd-load', type: 'text', x: 1, y: 1, width: bodyW, text: 'Загрузка документа…', color: PALETTE.muted });
+    } else if (m.error) {
+      scrollItems.push({ id: 'amd-err', type: 'text', x: 1, y: 1, width: bodyW, text: `Ошибка: ${m.error}`, color: PALETTE.negative, wrap: true, height: 3 });
+    } else {
+      const blocks = parseMessageBlocks(m.content || '');
+      const rendered = renderMarkdownBlocksToItems(blocks, {
+        idPrefix: 'amd',
+        startY: 0,
+        bodyX: 1,
+        bodyW,
+        railColor: null,
+        baseTextColor: PALETTE.foreground,
+      });
+      scrollItems.push(...rendered.items);
+      contentRows = Math.max(scrollH, rendered.endY + 1);
+    }
+
+    const modalItems = [
+      { id: 'amd-box', type: 'box', x: 0, y: 0, width: w, height: h, title: fitText(`артефакт · ${m.title || m.name || 'document.md'}`, w - 10, true), color: PALETTE.positive, dividers: [h - 4] },
+      modalCloseBtn('amd-close', w),
+      {
+        id: 'amd-scroll',
+        type: 'scroll',
+        x: 2,
+        y: 2,
+        width: scrollW,
+        height: scrollH,
+        label: 'просмотр артефакта',
+        contentRows,
+        items: scrollItems,
+      },
+    ];
+    let bx = 3;
+    const by = h - 2;
+    if (!m.loading && !m.error && m.content) {
+      const cpTxt = '[копировать md]';
+      modalItems.push({
+        id: 'amd-copy',
+        type: 'button',
+        x: bx,
+        y: by,
+        text: cpTxt,
+        color: PALETTE.positive,
+        onActivate: () => {
+          navigator.clipboard?.writeText(m.content).catch(() => {});
+          showNotice('Markdown скопирован');
+        },
+      });
+      bx += textWidth(cpTxt) + 2;
+    }
+    if (m.downloadUrl) {
+      const dlTxt = '[↓ скачать]';
+      modalItems.push({
+        id: 'amd-dl',
+        type: 'button',
+        x: bx,
+        y: by,
+        text: dlTxt,
+        color: PALETTE.muted,
+        onActivate: () => downloadMediaFile({ name: m.name || 'artifact.md', downloadUrl: m.downloadUrl, url: m.url }),
+      });
+      bx += textWidth(dlTxt) + 2;
+    }
+    modalItems.push({
+      id: 'amd-done',
+      type: 'button',
+      x: bx,
+      y: by,
+      text: '[закрыть]',
+      color: PALETTE.muted,
+      onActivate: () => {
+        state.modal = null;
+        draw();
+      },
+    });
+    return {
+      id: 'modal-overlay',
+      type: 'overlay',
+      x,
+      y,
+      width: w,
+      height: h,
+      label: m.title || 'артефакт',
+      onDismiss: () => {
+        state.modal = null;
+        draw();
+      },
+      items: modalItems,
     };
   }
 
@@ -5288,6 +5513,61 @@ async function deleteStorageItem(relPath, label) {
   }
 }
 
+async function openMarkdownArtifactModal(art) {
+  if (!art?.url) return;
+  const modal = {
+    kind: 'artifact-md',
+    title: art.title || art.name || 'artifact.md',
+    name: art.name || 'artifact.md',
+    url: art.url,
+    downloadUrl: art.downloadUrl || art.url,
+    loading: true,
+    error: '',
+    content: '',
+  };
+  state.modal = modal;
+  draw();
+  try {
+    const res = await fetch(art.url, { credentials: 'include' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    modal.content = await res.text();
+    modal.loading = false;
+    draw();
+  } catch (err) {
+    modal.loading = false;
+    modal.error = err?.message || 'Не удалось загрузить файл';
+    draw();
+  }
+}
+
+async function openMarkdownArtifactByPath(absPath, label = '') {
+  const modal = {
+    kind: 'artifact-md',
+    title: label || absPath.split('/').pop() || 'document.md',
+    name: absPath.split('/').pop() || 'document.md',
+    url: '',
+    downloadUrl: '',
+    loading: true,
+    error: '',
+    content: '',
+  };
+  state.modal = modal;
+  draw();
+  try {
+    const data = await api(`/app/api/artifact-text?path=${encodeURIComponent(absPath)}`);
+    modal.name = data.name || modal.name;
+    modal.url = data.url || '';
+    modal.downloadUrl = data.downloadUrl || '';
+    modal.content = data.content || '';
+    modal.loading = false;
+    draw();
+  } catch (err) {
+    modal.loading = false;
+    modal.error = err?.message || 'Файл недоступен';
+    draw();
+  }
+}
+
 function openAskQuestionModal(qPayload) {
   if (!qPayload || !Array.isArray(qPayload.questions) || !qPayload.questions.length) return;
   const answers = qPayload.questions.map((q) => (q.multiSelect ? [] : ''));
@@ -5306,6 +5586,25 @@ async function sendMessage(overrideText = null) {
   if (!state.activeKey || state.streamingRunId) return;
   const isOverride = typeof overrideText === 'string';
   const text = (isOverride ? overrideText : state.composerText).trim();
+  if (!isOverride && /^\/artifact\b/i.test(text)) {
+    state.composerText = '';
+    state.composerClearFlag = true;
+    let latestArt = null;
+    for (let i = state.messages.length - 1; i >= 0; i--) {
+      const arts = state.messages[i]?.artifacts;
+      if (Array.isArray(arts) && arts.length) {
+        latestArt = arts[arts.length - 1];
+        break;
+      }
+    }
+    if (latestArt) {
+      openMarkdownArtifactModal(latestArt);
+    } else {
+      showNotice('В этом диалоге пока нет .md-артефактов');
+      draw();
+    }
+    return;
+  }
   if (!isOverride && state.pendingAttachments.some((a) => a.status === 'uploading')) {
     showNotice('Дождись окончания загрузки файлов…');
     return;

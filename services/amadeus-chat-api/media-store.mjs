@@ -50,7 +50,7 @@ const MIME_BY_EXT = {
 };
 
 const BLOCKED_BASENAME_RE = /^(openclaw\.json.*|\.env.*|id_rsa.*|id_ed25519.*|.*\.(key|pem|p12|pfx)|authorized_keys|shadow|passwd)$/i;
-const BLOCKED_SEGMENT_RE = /(?:^|\/)(\.ssh|\.gnupg|credentials|secrets?)(?:\/|$)/i;
+const BLOCKED_SEGMENT_RE = /(?:^|\/)(\.ssh|\.gnupg|\.system_generated|credentials|secrets?)(?:\/|$)/i;
 
 // Matches OpenClaw inline media directives: "MEDIA:/abs/path/file.png" or "MEDIA: /abs/path/file.png"
 export const MEDIA_LINE_RE = /(?:^|\n)[ \t]*MEDIA:[ \t]*([^\n\r]+?)(?=[ \t]*(?:\n|$))/g;
@@ -181,8 +181,11 @@ export function createMediaStore({
   openclawDir = DEFAULT_OPENCLAW_DIR,
   userBase = DEFAULT_USER_BASE,
   distRoot = DEFAULT_DIST_ROOT,
+  agyBrainDir = "",
   maxEntries = 2000,
 } = {}) {
+  const resolvedAgyBrainDir =
+    agyBrainDir || path.join(path.dirname(openclawDir), ".gemini", "antigravity-cli", "brain");
   /** @type {Map<string, { token: string, owner: string, realPath: string, name: string, mime: string, kind: string, size: number }>} */
   const registry = new Map();
 
@@ -215,6 +218,7 @@ export function createMediaStore({
       allowedRoots.push(
         path.join(openclawDir, "workspace-admin"),
         path.join(openclawDir, "workspace"),
+        resolvedAgyBrainDir,
         distRoot
       );
     } else {

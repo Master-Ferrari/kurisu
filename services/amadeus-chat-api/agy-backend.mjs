@@ -144,20 +144,127 @@ function normalizeQuestions(raw) {
     }));
 }
 
+const IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|bmp)$/i;
+const MD_EXT_RE = /\.(?:md|markdown)$/i;
+
 function normalizeSteps(raw) {
   if (!Array.isArray(raw)) return [];
   return raw
-    .filter((s) => s && typeof s.title === "string" && s.title.trim())
-    .map((s) => ({
-      title: s.title.trim(),
-      status: ["pending", "in_progress", "done", "skipped", "failed"].includes(s.status) ? s.status : "pending",
-    }));
+    .map((s) => {
+      if (!s || typeof s !== "object") return null;
+      const title = String(s.title || s.content || s.text || "").trim();
+      if (!title) return null;
+      const rawSt = String(s.status || "pending").toLowerCase();
+      const status =
+        rawSt === "completed" || rawSt === "done"
+          ? "done"
+          : rawSt === "in_progress" || rawSt === "running"
+            ? "in_progress"
+            : rawSt === "skipped" || rawSt === "cancelled"
+              ? "skipped"
+              : rawSt === "failed" || rawSt === "error"
+                ? "failed"
+                : "pending";
+      return { title, status };
+    })
+    .filter(Boolean);
+}
+
+function cleanCandidatePath(raw) {
+  let p = String(raw || "").trim();
+  if (!p) return "";
+  if (/^file:\/\//i.test(p)) {
+    try {
+      p = decodeURIComponent(p.replace(/^file:\/\//i, ""));
+    } catch {
+      p = p.replace(/^file:\/\//i, "");
+    }
+  }
+  p = p.replace(/#.*$/, "").replace(/^["'`(<]+|[.,;:!?)"'`>]+$/g, "");
+  return path.isAbsolute(p) ? p : "";
+}
+
+function fileExistsSafe(p) {
+  try {
+    return Boolean(p) && fs.statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function extractAssetRefsFromText(text, { images, artifacts }) {
+  const s = String(text || "");
+  if (!s) return;
+  // 1. Markdown images: ![alt](/abs/path.png) or ![alt](file:///abs/path.png)
+  const mdImgRe = /!\[([^\]]*)\]\(([^)\n]+)\)/g;
+  let m;
+  while ((m = mdImgRe.exec(s)) !== null) {
+    const p = cleanCandidatePath(m[2]);
+    if (p && IMAGE_EXT_RE.test(p) && fileExistsSafe(p)) {
+      images.set(p, { absPath: p, name: path.basename(p) });
+    }
+  }
+  // 2. Markdown file links: [label](file:///abs/path.ext)
+  const mdLinkRe = /\[([^\]]+)\]\((file:\/\/\/[^)\n]+)\)/gi;
+  while ((m = mdLinkRe.exec(s)) !== null) {
+    const p = cleanCandidatePath(m[2]);
+    if (!p || !fileExistsSafe(p)) continue;
+    if (IMAGE_EXT_RE.test(p)) {
+      images.set(p, { absPath: p, name: path.basename(p) });
+    } else if (MD_EXT_RE.test(p)) {
+      artifacts.set(p, { absPath: p, name: path.basename(p), title: m[1].trim() || path.basename(p) });
+    }
+  }
+  // 3. Bare absolute image paths (e.g. returned by image-generator subagent)
+  const bareImgRe = /(?:^|[\s"'`(])(\/[^\s"'`<>()[\]]+\.(?:png|jpe?g|webp|gif))/gi;
+  while ((m = bareImgRe.exec(s)) !== null) {
+    const p = cleanCandidatePath(m[1]);
+    if (p && fileExistsSafe(p)) {
+      images.set(p, { absPath: p, name: path.basename(p) });
+    }
+  }
+}
+
+function extractAssetRefsFromUnknown(val, acc, depth = 0) {
+  if (!val || depth > 5) return;
+  if (typeof val === "string") {
+    extractAssetRefsFromText(val, acc);
+    return;
+  }
+  if (Array.isArray(val)) {
+    for (const item of val) extractAssetRefsFromUnknown(item, acc, depth + 1);
+    return;
+  }
+  if (typeof val === "object") {
+    for (const k of ["Path", "path", "filePath", "file_path", "outputPath", "imagePath"]) {
+      if (typeof val[k] === "string") {
+        const p = cleanCandidatePath(val[k]);
+        if (p && fileExistsSafe(p)) {
+          if (IMAGE_EXT_RE.test(p)) {
+            acc.images.set(p, { absPath: p, name: path.basename(p) });
+          } else if (MD_EXT_RE.test(p)) {
+            acc.artifacts.set(p, {
+              absPath: p,
+              name: path.basename(p),
+              title: path.basename(p),
+              summary: typeof val.ArtifactMetadata?.Summary === "string" ? val.ArtifactMetadata.Summary : "",
+            });
+          }
+        }
+      }
+    }
+    for (const k of ["text", "content", "result", "output", "rawOutput", "message"]) {
+      if (val[k]) extractAssetRefsFromUnknown(val[k], acc, depth + 1);
+    }
+  }
 }
 
 export function createAgyBackend({
   agyBin = DEFAULT_AGY_BIN,
   sessionsPath = null,
   userBase = DEFAULT_USER_BASE,
+  bgDebounceMs = 1600,
+  onBackgroundEvent = () => {},
   spawnImpl = spawn,
   execFileImpl = execFileAsync,
 } = {}) {
@@ -167,15 +274,19 @@ export function createAgyBackend({
   const running = new Map();
   let modelsCache = { at: 0, models: [], authenticated: null };
 
-  // Persistent lazy-started ACP JSON-RPC child process (auto-shuts down after 20m idle)
+  // Persistent lazy-started ACP JSON-RPC child process (auto-shuts down after 20m idle when no schedules)
   let acp = null;
   let acpInitPromise = null;
   let acpIdleTimer = null;
   let nextRpcId = 1;
   /** @type {Map<number, { resolve: Function, reject: Function }>} */
   const rpcPending = new Map();
-  /** @type {Map<string, Function>} acpSessionId -> onSessionUpdate(update) */
+  /** @type {Map<string, Function>} acpSessionId -> persistent onSessionUpdate(update) */
   const acpSessionListeners = new Map();
+  /** @type {Map<string, object>} acpSessionId -> foreground turn collector */
+  const activeTurns = new Map();
+  /** @type {Map<string, object>} acpSessionId -> unsolicited/scheduled background turn collector */
+  const bgTurns = new Map();
   /** @type {Set<string>} acpSessionIds currently loaded in live ACP server */
   const loadedAcpSessions = new Set();
 
@@ -214,11 +325,21 @@ export function createAgyBackend({
     }
   }
 
+  function hasActiveSchedules() {
+    const now = Date.now();
+    for (const s of sessions.values()) {
+      if (s.scheduleKeepAliveUntil && s.scheduleKeepAliveUntil > now && s.conversationId && loadedAcpSessions.has(s.conversationId)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function resetIdleTimer() {
     clearTimeout(acpIdleTimer);
     if (!acp) return;
     acpIdleTimer = setTimeout(() => {
-      if (running.size === 0 && acp) {
+      if (running.size === 0 && bgTurns.size === 0 && !hasActiveSchedules() && acp) {
         shutdownAcp();
       } else {
         resetIdleTimer();
@@ -230,6 +351,12 @@ export function createAgyBackend({
   function shutdownAcp() {
     clearTimeout(acpIdleTimer);
     acpIdleTimer = null;
+    for (const bg of bgTurns.values()) {
+      clearTimeout(bg.finalizeTimer);
+    }
+    bgTurns.clear();
+    activeTurns.clear();
+    acpSessionListeners.clear();
     const proc = acp;
     acp = null;
     acpInitPromise = null;
@@ -343,6 +470,10 @@ export function createAgyBackend({
           acp = null;
           acpInitPromise = null;
           loadedAcpSessions.clear();
+          for (const bg of bgTurns.values()) clearTimeout(bg.finalizeTimer);
+          bgTurns.clear();
+          activeTurns.clear();
+          acpSessionListeners.clear();
           const errMsg = /auth|login|sign.?in|unauthenticated/i.test(stderrTail)
             ? "AGY на сервере не авторизован — выполни разовый вход в SSH"
             : stderrTail.trim()
@@ -495,7 +626,16 @@ export function createAgyBackend({
   function deleteSession(key) {
     abortTurn(key);
     const s = sessions.get(String(key || ""));
-    if (s?.conversationId) loadedAcpSessions.delete(s.conversationId);
+    if (s?.conversationId) {
+      loadedAcpSessions.delete(s.conversationId);
+      acpSessionListeners.delete(s.conversationId);
+      activeTurns.delete(s.conversationId);
+      const bg = bgTurns.get(s.conversationId);
+      if (bg) {
+        clearTimeout(bg.finalizeTimer);
+        bgTurns.delete(s.conversationId);
+      }
+    }
     const existed = sessions.delete(String(key || ""));
     if (existed) persist();
     return existed;
@@ -505,13 +645,50 @@ export function createAgyBackend({
     const s = sessions.get(String(key || ""));
     if (!s) return [];
     return (s.messages || []).map((m) => {
-      let files = [];
-      if (Array.isArray(m.filePaths) && typeof resolveFile === "function") {
-        for (const fp of m.filePaths) {
-          const f = resolveFile(fp.absPath, { filename: fp.name, mime: fp.mime });
-          if (f) files.push(f);
+      const files = [];
+      const seenFiles = new Set();
+      const artifacts = [];
+      const seenArts = new Set();
+
+      const addFile = (absPath, opts = {}) => {
+        if (!absPath || seenFiles.has(absPath) || typeof resolveFile !== "function") return;
+        const f = resolveFile(absPath, opts);
+        if (f) {
+          seenFiles.add(absPath);
+          files.push(f);
         }
+      };
+      const addArtifact = (art) => {
+        if (!art?.absPath || seenArts.has(art.absPath) || typeof resolveFile !== "function") return;
+        const f = resolveFile(art.absPath, { filename: art.name || path.basename(art.absPath), mime: "text/markdown; charset=utf-8" });
+        if (f) {
+          seenArts.add(art.absPath);
+          artifacts.push({
+            token: f.token,
+            name: f.name,
+            title: art.title || f.name,
+            summary: art.summary || "",
+            size: f.size,
+            url: f.url,
+            downloadUrl: f.downloadUrl,
+          });
+        }
+      };
+
+      if (Array.isArray(m.filePaths)) {
+        for (const fp of m.filePaths) addFile(fp.absPath, { filename: fp.name, mime: fp.mime });
       }
+      if (Array.isArray(m.artifacts)) {
+        for (const a of m.artifacts) addArtifact(a);
+      }
+      // Also auto-resolve any local images or .md file:// artifacts referenced in assistant text
+      if (m.role === "assistant" && m.text) {
+        const scanned = { images: new Map(), artifacts: new Map() };
+        extractAssetRefsFromText(m.text, scanned);
+        for (const img of scanned.images.values()) addFile(img.absPath, { filename: img.name });
+        for (const art of scanned.artifacts.values()) addArtifact(art);
+      }
+
       return {
         role: m.role,
         text: m.text || "",
@@ -519,6 +696,7 @@ export function createAgyBackend({
         tools: Array.isArray(m.tools) ? m.tools : [],
         ...(Array.isArray(m.steps) && m.steps.length ? { steps: m.steps } : {}),
         ...(files.length ? { files } : {}),
+        ...(artifacts.length ? { artifacts } : {}),
         timestamp: m.timestamp || 0,
       };
     });
@@ -543,6 +721,188 @@ export function createAgyBackend({
       } catch {}
     }
     return true;
+  }
+
+  function applyAcpUpdateToCollector(s, col, upd) {
+    const kind = upd?.sessionUpdate;
+    if (kind === "agent_message_chunk" && upd.content?.type === "text" && typeof upd.content.text === "string") {
+      col.accumulatedText += upd.content.text;
+      col.onDelta({ runId: col.runId, text: col.accumulatedText, tools: [...col.toolsSet], steps: col.latestSteps });
+      return true;
+    }
+    if (kind === "plan") {
+      const st = normalizeSteps(upd.entries || upd.steps);
+      if (st.length) {
+        col.latestSteps = st;
+        s.steps = st;
+        persist();
+        col.onSteps({ runId: col.runId, steps: st });
+        return true;
+      }
+      return false;
+    }
+    if (kind === "tool_call" || kind === "tool_call_update") {
+      const name = String(upd.name || upd.title || "").trim();
+      const args = upd.args || upd.rawInput || {};
+      // Capture local images & .md artifacts from tool args/outputs (write_file, image-generator, etc.)
+      extractAssetRefsFromUnknown(args, col.assets);
+      extractAssetRefsFromUnknown(upd.rawOutput || upd.output || upd.result || upd.content, col.assets);
+
+      if (name === "schedule") {
+        const durSec = Number(args.DurationSeconds || 0);
+        const keepMs = args.CronExpression
+          ? 24 * 60 * 60 * 1000
+          : durSec > 0
+            ? Math.min(24 * 60 * 60 * 1000, (durSec + 180) * 1000)
+            : 60 * 60 * 1000;
+        s.scheduleKeepAliveUntil = Math.max(Number(s.scheduleKeepAliveUntil || 0), Date.now() + keepMs);
+        persist();
+        resetIdleTimer();
+      }
+      if (name === "ask_question") {
+        const qs = normalizeQuestions(args.questions);
+        if (qs.length && upd.status !== "completed") {
+          col.pendingQuestion = {
+            id: String(upd.toolCallId || "q_" + crypto.randomBytes(4).toString("hex")),
+            sessionKey: s.key,
+            questions: qs,
+          };
+        }
+        return true;
+      }
+      if (name === "update_steps") {
+        const st = normalizeSteps(args.steps);
+        if (st.length) {
+          col.latestSteps = st;
+          s.steps = st;
+          persist();
+          col.onSteps({ runId: col.runId, steps: st });
+        }
+        return true;
+      }
+      if (name && !IGNORED_TOOL_NAMES.has(name) && !col.toolsSet.has(name)) {
+        col.toolsSet.add(name);
+        col.onDelta({ runId: col.runId, text: col.accumulatedText, tools: [...col.toolsSet], steps: col.latestSteps });
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function finalizeCollectorIntoSession(s, col, { aborted = false } = {}) {
+    const finalText = col.accumulatedText.trim();
+    extractAssetRefsFromText(finalText, col.assets);
+    const filePaths = [...col.assets.images.values()];
+    const artifacts = [...col.assets.artifacts.values()];
+
+    if (aborted) {
+      if (finalText) {
+        s.messages.push({
+          id: "a_" + crypto.randomBytes(4).toString("hex"),
+          role: "assistant",
+          text: finalText + "\n\n_(остановлено)_",
+          tools: [...col.toolsSet],
+          ...(col.latestSteps ? { steps: col.latestSteps } : {}),
+          ...(filePaths.length ? { filePaths } : {}),
+          ...(artifacts.length ? { artifacts } : {}),
+          timestamp: Date.now(),
+        });
+        s.updatedAt = Date.now();
+        persist();
+      }
+      return { finalText, filePaths, artifacts };
+    }
+
+    if (col.pendingQuestion) {
+      s.pendingQuestion = col.pendingQuestion;
+    }
+    if (finalText || col.pendingQuestion || filePaths.length || artifacts.length) {
+      s.messages.push({
+        id: "a_" + crypto.randomBytes(4).toString("hex"),
+        role: "assistant",
+        text: finalText || (col.pendingQuestion ? "Агент задал вопрос — выбери вариант ответа." : "(пустой ответ)"),
+        tools: [...col.toolsSet],
+        ...(col.latestSteps ? { steps: col.latestSteps } : {}),
+        ...(filePaths.length ? { filePaths } : {}),
+        ...(artifacts.length ? { artifacts } : {}),
+        timestamp: Date.now(),
+      });
+      s.updatedAt = Date.now();
+      persist();
+    }
+    return { finalText, filePaths, artifacts };
+  }
+
+  function ensurePersistentAcpListener(s, acpSid) {
+    if (acpSessionListeners.has(acpSid)) return;
+    acpSessionListeners.set(acpSid, (upd) => {
+      const fg = activeTurns.get(acpSid);
+      if (fg) {
+        applyAcpUpdateToCollector(s, fg, upd);
+        return;
+      }
+      // Unsolicited session/update (e.g. `schedule` timer / cron wakeup!)
+      let bg = bgTurns.get(acpSid);
+      if (!bg) {
+        const bgRunId = "agy_bg_" + crypto.randomBytes(5).toString("hex");
+        const seenBgTools = new Set();
+        bg = {
+          runId: bgRunId,
+          accumulatedText: "",
+          toolsSet: new Set(),
+          latestSteps: null,
+          pendingQuestion: null,
+          assets: { images: new Map(), artifacts: new Map() },
+          finalizeTimer: null,
+          onDelta: ({ runId, text, tools }) => {
+            for (const t of tools || []) {
+              if (!seenBgTools.has(t)) {
+                seenBgTools.add(t);
+                onBackgroundEvent({ owner: s.owner, sessionKey: s.key, kind: "tool", runId, name: t });
+              }
+            }
+            onBackgroundEvent({ owner: s.owner, sessionKey: s.key, kind: "delta", runId, text });
+          },
+          onSteps: ({ runId, steps }) => {
+            onBackgroundEvent({ owner: s.owner, sessionKey: s.key, kind: "steps", runId, steps });
+          },
+        };
+        bgTurns.set(acpSid, bg);
+      }
+
+      const touched = applyAcpUpdateToCollector(s, bg, upd);
+      if (!touched && !bg.accumulatedText && !bg.pendingQuestion) {
+        bgTurns.delete(acpSid);
+        return;
+      }
+
+      clearTimeout(bg.finalizeTimer);
+      bg.finalizeTimer = setTimeout(() => {
+        if (bgTurns.get(acpSid) !== bg) return;
+        bgTurns.delete(acpSid);
+        const { finalText } = finalizeCollectorIntoSession(s, bg);
+        onBackgroundEvent({
+          owner: s.owner,
+          sessionKey: s.key,
+          kind: "final",
+          runId: bg.runId,
+          text: finalText,
+          steps: bg.latestSteps,
+          pendingQuestion: bg.pendingQuestion,
+        });
+        if (bg.pendingQuestion) {
+          onBackgroundEvent({
+            owner: s.owner,
+            sessionKey: s.key,
+            kind: "question",
+            runId: bg.runId,
+            question: bg.pendingQuestion,
+          });
+        }
+        resetIdleTimer();
+      }, bgDebounceMs);
+      bg.finalizeTimer.unref?.();
+    });
   }
 
   function sendTurn({
@@ -642,54 +1002,32 @@ export function createAgyBackend({
         if (!acpSid) throw new Error("AGY ACP не вернул sessionId");
         activeEntry.acpSessionId = acpSid;
 
+        // Flush any pending background turn before starting foreground turn
+        const pendingBg = bgTurns.get(acpSid);
+        if (pendingBg) {
+          clearTimeout(pendingBg.finalizeTimer);
+          bgTurns.delete(acpSid);
+          finalizeCollectorIntoSession(s, pendingBg);
+        }
+
         // Set selected model/effort variant cleanly
         const targetModelId = resolveAcpModelId(useModel, useEffort);
         if (targetModelId) {
           await rpcRequest("session/set_model", { sessionId: acpSid, modelId: targetModelId }, 15_000).catch(() => {});
         }
 
-        let accumulatedText = "";
-        const toolsSet = new Set();
-        let latestSteps = null;
-        let pendingQuestion = null;
-
-        acpSessionListeners.set(acpSid, (upd) => {
-          const kind = upd?.sessionUpdate;
-          if (kind === "agent_message_chunk" && upd.content?.type === "text" && typeof upd.content.text === "string") {
-            accumulatedText += upd.content.text;
-            onDelta({ runId, text: accumulatedText, tools: [...toolsSet], steps: latestSteps });
-            return;
-          }
-          if (kind === "tool_call" || kind === "tool_call_update") {
-            const name = String(upd.name || "").trim();
-            const args = upd.args || upd.rawInput || {};
-            if (name === "ask_question") {
-              const qs = normalizeQuestions(args.questions);
-              if (qs.length && upd.status !== "completed") {
-                pendingQuestion = {
-                  id: String(upd.toolCallId || "q_" + crypto.randomBytes(4).toString("hex")),
-                  sessionKey: s.key,
-                  questions: qs,
-                };
-              }
-              return;
-            }
-            if (name === "update_steps") {
-              const st = normalizeSteps(args.steps);
-              if (st.length) {
-                latestSteps = st;
-                s.steps = st;
-                persist();
-                onSteps({ runId, steps: st });
-              }
-              return;
-            }
-            if (name && !IGNORED_TOOL_NAMES.has(name) && !toolsSet.has(name)) {
-              toolsSet.add(name);
-              onDelta({ runId, text: accumulatedText, tools: [...toolsSet], steps: latestSteps });
-            }
-          }
-        });
+        const collector = {
+          runId,
+          accumulatedText: "",
+          toolsSet: new Set(),
+          latestSteps: null,
+          pendingQuestion: null,
+          assets: { images: new Map(), artifacts: new Map() },
+          onDelta,
+          onSteps,
+        };
+        ensurePersistentAcpListener(s, acpSid);
+        activeTurns.set(acpSid, collector);
 
         await rpcRequest(
           "session/prompt",
@@ -700,54 +1038,29 @@ export function createAgyBackend({
           10 * 60 * 1000
         );
 
-        acpSessionListeners.delete(acpSid);
+        activeTurns.delete(acpSid);
         if (running.get(s.key)?.runId === runId) running.delete(s.key);
         resetIdleTimer();
 
-        const finalText = accumulatedText.trim();
         if (activeEntry.aborted) {
-          if (finalText) {
-            s.messages.push({
-              id: "a_" + crypto.randomBytes(4).toString("hex"),
-              role: "assistant",
-              text: finalText + "\n\n_(остановлено)_",
-              tools: [...toolsSet],
-              ...(latestSteps ? { steps: latestSteps } : {}),
-              timestamp: Date.now(),
-            });
-            s.updatedAt = Date.now();
-            persist();
-          }
-          onFinal({ runId, aborted: true, text: finalText, tools: [...toolsSet], steps: latestSteps });
+          const { finalText } = finalizeCollectorIntoSession(s, collector, { aborted: true });
+          onFinal({ runId, aborted: true, text: finalText, tools: [...collector.toolsSet], steps: collector.latestSteps });
           return;
         }
 
-        if (pendingQuestion) {
-          s.pendingQuestion = pendingQuestion;
-        }
-        s.messages.push({
-          id: "a_" + crypto.randomBytes(4).toString("hex"),
-          role: "assistant",
-          text: finalText || (pendingQuestion ? "Агент задал вопрос — выбери вариант ответа." : "(пустой ответ)"),
-          tools: [...toolsSet],
-          ...(latestSteps ? { steps: latestSteps } : {}),
-          timestamp: Date.now(),
-        });
-        s.updatedAt = Date.now();
-        persist();
-
+        const { finalText } = finalizeCollectorIntoSession(s, collector);
         onFinal({
           runId,
           text: finalText,
-          tools: [...toolsSet],
-          steps: latestSteps,
-          pendingQuestion,
+          tools: [...collector.toolsSet],
+          steps: collector.latestSteps,
+          pendingQuestion: collector.pendingQuestion,
         });
-        if (pendingQuestion) {
-          onQuestion({ runId, question: pendingQuestion });
+        if (collector.pendingQuestion) {
+          onQuestion({ runId, question: collector.pendingQuestion });
         }
       } catch (err) {
-        if (acpSid) acpSessionListeners.delete(acpSid);
+        if (acpSid) activeTurns.delete(acpSid);
         if (running.get(s.key)?.runId === runId) running.delete(s.key);
         const msg = err instanceof Error ? err.message : String(err);
         onError({ runId, error: msg });

@@ -248,6 +248,30 @@ export function createChatApiServer({
   const agyBackend = createAgyBackend({
     ...(vmOpts.userBase ? { userBase: vmOpts.userBase } : {}),
     sessionsPath: agySessionsPath,
+    onBackgroundEvent: (ev) => {
+      if (!ev || !ev.owner || !ev.sessionKey) return;
+      if (ev.kind === "tool") {
+        broadcastToOwner(ev.owner, "tool", { sessionKey: ev.sessionKey, runId: ev.runId, data: { name: ev.name, phase: "start" } });
+      } else if (ev.kind === "delta") {
+        broadcastToOwner(ev.owner, "chat", {
+          sessionKey: ev.sessionKey,
+          runId: ev.runId,
+          state: "delta",
+          message: { role: "assistant", content: [{ type: "text", text: ev.text || "" }] },
+        });
+      } else if (ev.kind === "steps") {
+        broadcastToOwner(ev.owner, "steps", { sessionKey: ev.sessionKey, runId: ev.runId, steps: ev.steps || [] });
+      } else if (ev.kind === "question") {
+        broadcastToOwner(ev.owner, "question", { sessionKey: ev.sessionKey, runId: ev.runId, question: ev.question });
+      } else if (ev.kind === "final") {
+        broadcastToOwner(ev.owner, "chat", {
+          sessionKey: ev.sessionKey,
+          runId: ev.runId,
+          state: "final",
+          message: { role: "assistant", content: [{ type: "text", text: ev.text || "" }] },
+        });
+      }
+    },
     ...agyOpts,
   });
   const codeCooldown = new Map(); // `${scope}:${owner}` -> lastSentMs
@@ -1298,6 +1322,25 @@ export function createChatApiServer({
       if (req.method === "GET" && pathname === "/app/api/artifacts") {
         const data = await storageArtifacts.listArtifacts(owner, agentId);
         return sendJson(res, 200, data);
+      }
+
+      // GET /app/api/artifact-text?path=... (read a text/markdown file safely via mediaStore jail)
+      if (req.method === "GET" && pathname === "/app/api/artifact-text") {
+        const rawPath = urlObj.searchParams.get("path") || "";
+        const reg = mediaStore.registerFile(owner, agentId, rawPath);
+        if (!reg) return sendJson(res, 404, { error: "Файл не найден или недоступен" });
+        const entry = mediaStore.getForOwner(reg.token, owner);
+        if (!entry) return sendJson(res, 404, { error: "Файл недоступен" });
+        if (entry.size > 512 * 1024) return sendJson(res, 413, { error: "Файл слишком большой для предпросмотра (> 512 КБ)" });
+        const content = await fsp.readFile(entry.realPath, "utf8");
+        return sendJson(res, 200, {
+          ok: true,
+          name: entry.name,
+          size: entry.size,
+          url: reg.url,
+          downloadUrl: reg.downloadUrl,
+          content,
+        });
       }
 
       // POST /app/api/artifacts/delete (cloud artifacts only)

@@ -968,7 +968,7 @@ test("unified Telegram login (username/@/t.me/ID) and admin DM access request ap
   }
 });
 
-test("AGY CLI ACP backend: admin permission gate, model parsing, streaming, update_steps & ask_question", async () => {
+test("AGY CLI ACP backend: permission gate, models, plan/update_steps, ask_question, artifacts, images & schedule timers", async () => {
   const parsedModels = parseAgyModelsOutput(
     "gemini-4-neon-low\tGemini 4 Neon (Low)\ngemini-4-neon-high\tGemini 4 Neon (High)\nclaude-opus-5-5-high\tClaude Opus 5.5 (High)\n"
   );
@@ -979,11 +979,23 @@ test("AGY CLI ACP backend: admin permission gate, model parsing, streaming, upda
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "amadeus-agy-"));
   const cfgPath = path.join(tmp, "openclaw.json");
   const metaPath = path.join(tmp, "admin-users.json");
+  const brainDir = path.join(tmp, "brain", "conv-1");
+  const sysGenDir = path.join(brainDir, ".system_generated");
+  await fs.mkdir(sysGenDir, { recursive: true });
+  const sampleArtifactPath = path.join(brainDir, "report.md");
+  const sampleImgPath = path.join(brainDir, "art.png");
+  const blockedLogPath = path.join(sysGenDir, "transcript.jsonl");
+  await fs.writeFile(sampleArtifactPath, "# Отчёт\n\n> [!TIP]\n> Всё работает!");
+  await fs.writeFile(sampleImgPath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  await fs.writeFile(blockedLogPath, '{"secret":true}\n');
+
   const mockBin = path.join(tmp, "mock-agy.mjs");
   await fs.writeFile(
     mockBin,
     `#!${process.execPath}
 import readline from "node:readline";
+const ART_PATH = ${JSON.stringify(sampleArtifactPath)};
+const IMG_PATH = ${JSON.stringify(sampleImgPath)};
 if (process.argv[2] === "models") {
   process.stdout.write("gemini-4-neon-high\\tGemini 4 Neon (High)\\nclaude-opus-5-5-high\\tClaude Opus 5.5 (High)\\n");
   process.exit(0);
@@ -1002,10 +1014,16 @@ rl.on("line", (line) => {
   } else if (m.method === "session/prompt") {
     const sid = m.params.sessionId;
     out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call", toolCallId: "t0", name: "view_file", status: "in_progress", args: {} } } });
-    out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call", toolCallId: "t1", name: "update_steps", status: "completed", args: { steps: [{ status: "done", title: "Проверить" }, { status: "in_progress", title: "Спросить" }] } } } });
+    out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "plan", entries: [{ status: "completed", content: "Проверить" }, { status: "in_progress", content: "Спросить" }] } } });
+    out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call", toolCallId: "w1", name: "write_file", status: "completed", args: { Path: ART_PATH, ArtifactMetadata: { Summary: "Сводка" } } } } });
+    out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call", toolCallId: "s1", name: "schedule", status: "completed", args: { DurationSeconds: 1, Prompt: "Напомнить" } } } });
     out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call", toolCallId: "q1", name: "ask_question", status: "pending", args: { questions: [{ question: "Выбери цвет", is_multi_select: false, options: ["Красный", "Синий"] }] } } } });
-    out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Привет **из AGY**!" } } } });
+    out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Привет **из AGY**!\\n\\n![art](" + IMG_PATH + ")" } } } });
     out({ jsonrpc: "2.0", id: m.id, result: { stopReason: "end_turn" } });
+    // Simulate a scheduled timer firing asynchronously after the turn completed!
+    setTimeout(() => {
+      out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "⏰ Напоминание: пора на перерыв!" } } } });
+    }, 100);
   }
 });
 `,
@@ -1026,8 +1044,9 @@ rl.on("line", (line) => {
     openclawDir: tmp,
     adminMetaPath: metaPath,
     agySessionsPath: path.join(tmp, "agy-sessions.json"),
-    agyOpts: { agyBin: mockBin },
+    agyOpts: { agyBin: mockBin, bgDebounceMs: 120 },
     vmOpts: { userBase: path.join(tmp, "user-repos") },
+    mediaOpts: { agyBrainDir: path.join(tmp, "brain") },
     internalKey: INTERNAL_KEY,
     pilot: async () => ({ devices: [], bindings: [] }),
     stateStore: new StateStore(path.join(tmp, "state.json")),
@@ -1064,7 +1083,7 @@ rl.on("line", (line) => {
     assert.equal(created.session.source, "agy");
     const key = created.session.key;
 
-    // Send turn -> ACP streams text, captures update_steps & pending ask_question
+    // Send turn -> ACP streams text, captures native ACP plan, artifact, image, ask_question & scheduled wakeup
     const sendRes = await fetch(`${base}/app/api/sessions/send`, {
       method: "POST",
       headers: adminHdrs,
@@ -1072,17 +1091,31 @@ rl.on("line", (line) => {
     });
     assert.equal(sendRes.status, 200);
 
-    await new Promise((r) => setTimeout(r, 350));
+    await new Promise((r) => setTimeout(r, 550));
     const hist = await (
       await fetch(`${base}/app/api/sessions/history?key=${encodeURIComponent(key)}`, { headers: adminHdrs })
     ).json();
-    assert.equal(hist.messages.length, 2);
+    assert.equal(hist.messages.length, 3, "should include user, assistant reply, and unsolicited scheduled reminder");
     assert.equal(hist.messages[0].text, "Скажи привет");
-    assert.equal(hist.messages[1].text, "Привет **из AGY**!");
-    assert.deepEqual(hist.messages[1].tools, ["view_file"]);
+    assert.ok(hist.messages[1].text.includes("Привет **из AGY**!"));
+    assert.ok(hist.messages[1].tools.includes("view_file"));
     assert.equal(hist.messages[1].steps.length, 2);
+    assert.equal(hist.messages[1].steps[0].status, "done");
+    assert.equal(hist.messages[1].files?.length, 1);
+    assert.equal(hist.messages[1].files[0].kind, "image");
+    assert.equal(hist.messages[1].artifacts?.length, 1);
+    assert.equal(hist.messages[1].artifacts[0].name, "report.md");
     assert.equal(hist.pendingQuestion?.questions?.[0]?.question, "Выбери цвет");
     assert.deepEqual(hist.pendingQuestion?.questions?.[0]?.options, ["Красный", "Синий"]);
+    assert.equal(hist.messages[2].text, "⏰ Напоминание: пора на перерыв!");
+
+    // Artifact text endpoint reads allowed .md artifact and blocks .system_generated logs
+    const artOk = await fetch(`${base}/app/api/artifact-text?path=${encodeURIComponent(sampleArtifactPath)}`, { headers: adminHdrs });
+    assert.equal(artOk.status, 200);
+    assert.ok((await artOk.json()).content.includes("[!TIP]"));
+
+    const artBlocked = await fetch(`${base}/app/api/artifact-text?path=${encodeURIComponent(blockedLogPath)}`, { headers: adminHdrs });
+    assert.equal(artBlocked.status, 404);
   } finally {
     server.close();
     await fs.rm(tmp, { recursive: true, force: true });
