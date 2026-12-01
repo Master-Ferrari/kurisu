@@ -403,21 +403,23 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
         }
         if (
           req.method === 'GET' &&
-          [
-            '/app',
-            '/app/',
-            '/app/styles.css',
-            '/app/app.js',
-            '/app/kas1.js',
-            '/app/midi.js',
-            '/app/framemono/index.js',
-            '/app/framemono/grid.js',
-            '/app/framemono/font-coverage.js',
-            '/app/framemono/style.css',
-            '/app/framemono/fonts/PTMono-Regular.ttf',
-            '/app/assets/kurisu.kasc',
-            '/app/assets/hacking-to-the-gate.mid',
-          ].includes(urlPath)
+          (
+            /^\/app\/framemono\/fonts\/[A-Za-z0-9._-]+\.(?:ttf|woff2)$/.test(urlPath) ||
+            [
+              '/app',
+              '/app/',
+              '/app/styles.css',
+              '/app/app.js',
+              '/app/kas1.js',
+              '/app/midi.js',
+              '/app/framemono/index.js',
+              '/app/framemono/grid.js',
+              '/app/framemono/font-coverage.js',
+              '/app/framemono/style.css',
+              '/app/assets/kurisu.kasc',
+              '/app/assets/hacking-to-the-gate.mid',
+            ].includes(urlPath)
+          )
         ) {
           proxyToChatApi(req, res, null);
           return;

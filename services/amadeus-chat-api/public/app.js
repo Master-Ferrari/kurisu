@@ -49,10 +49,23 @@ const FONT_SIZE = 12;
 const MIDI_PREF_KEY = 'amadeus.midiEnabled';
 const SFX_PREF_KEY = 'amadeus.sfxEnabled';
 const FONT_SIZE_PREF_KEY = 'amadeus.fontSize';
+const FONT_FAMILY_PREF_KEY = 'amadeus.fontFamily';
 const THEME_PREF_KEY = 'amadeus.theme';
 const SIDEBAR_PREF_KEY = 'amadeus.sidebarCols';
 const SIDEBAR_COLLAPSED_KEY = 'amadeus.sidebarCollapsed';
 const FONT_SIZES = [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 24, 26, 28];
+const MONO_FONTS = [
+  { id: 'pt-mono', label: 'PT Mono', family: 'PT Mono' },
+  { id: 'jetbrains-mono', label: 'JetBrains', family: 'JetBrains Mono' },
+  { id: 'source-code-pro', label: 'Source Code', family: 'Source Code Pro' },
+  { id: 'ubuntu-mono', label: 'Ubuntu Mono', family: 'Ubuntu Mono' },
+  { id: 'terminus', label: 'Terminus', family: 'Terminus' },
+  { id: 'ibm-plex-mono', label: 'IBM Plex', family: 'IBM Plex Mono' },
+  { id: 'fira-code', label: 'Fira Code', family: 'Fira Code' },
+  { id: 'cascadia-mono', label: 'Cascadia', family: 'Cascadia Mono' },
+  { id: 'roboto-mono', label: 'Roboto Mono', family: 'Roboto Mono' },
+  { id: 'anonymous-pro', label: 'Anon Pro', family: 'Anonymous Pro' },
+];
 
 // 10 color schemes: 6 dark + 4 light; 5 adapted from Garrett Gunnell's AcerolaFX shader presets
 const THEMES = [
@@ -491,6 +504,10 @@ const state = {
     const n = Number(loadPref(FONT_SIZE_PREF_KEY, String(FONT_SIZE)));
     return FONT_SIZES.includes(n) ? n : FONT_SIZE;
   })(),
+  fontId: (() => {
+    const saved = loadPref(FONT_FAMILY_PREF_KEY, MONO_FONTS[0].id);
+    return MONO_FONTS.some((f) => f.id === saved) ? saved : MONO_FONTS[0].id;
+  })(),
   themeId: (() => {
     const saved = loadPref(THEME_PREF_KEY, THEMES[0].id);
     return THEMES.some((t) => t.id === saved) ? saved : THEMES[0].id;
@@ -691,6 +708,41 @@ function stepTheme(delta) {
   applyTheme(THEMES[next].id);
 }
 
+function activeFont() {
+  return MONO_FONTS.find((f) => f.id === state.fontId) || MONO_FONTS[0];
+}
+
+function fontFamilyCss(font = activeFont()) {
+  if (!font || font.id === 'pt-mono') return '"PT Mono", monospace';
+  return `"${font.family}", "PT Mono", monospace`;
+}
+
+function applyFontFamily(fontId, { persist = true, repaint = true } = {}) {
+  const font = MONO_FONTS.find((f) => f.id === fontId) || MONO_FONTS[0];
+  state.fontId = font.id;
+  if (persist) savePref(FONT_FAMILY_PREF_KEY, font.id);
+  const css = fontFamilyCss(font);
+  if (frame) {
+    frame.setFontFamily(css);
+  }
+  if (repaint) draw();
+  if (document.fonts?.load) {
+    document.fonts
+      .load(`${state.fontSize}px "${font.family}"`)
+      .then(() => {
+        if (state.fontId === font.id && frame) frame.repaint();
+      })
+      .catch(() => {});
+  }
+}
+
+function stepFontFamily(delta) {
+  const idx = MONO_FONTS.findIndex((f) => f.id === state.fontId);
+  const cur = idx >= 0 ? idx : 0;
+  const next = (cur + delta + MONO_FONTS.length) % MONO_FONTS.length;
+  applyFontFamily(MONO_FONTS[next].id);
+}
+
 function setSidebarCollapsed(collapsed) {
   const next = Boolean(collapsed);
   if (state.sidebarCollapsed === next) return;
@@ -804,6 +856,7 @@ frame = new FrameMono({
   cellWidth: initialMetrics.cellWidth,
   cellHeight: initialMetrics.cellHeight,
   fontSize: initialMetrics.fontSize,
+  fontFamily: fontFamilyCss(activeFont()),
   palette: framePaletteFromCurrent(),
   label: 'Amadeus',
   onBeforeCells: (ctx, fm) => {
@@ -925,10 +978,14 @@ function buildSplashItems() {
   });
 
   // Buttons perched directly above the horizontal bar (|@@|____________________) over 'u'
+  const font = activeFont();
   const enterTxt = '[войти]';
   const minusTxt = '[-]';
   const sizeLbl = `${state.fontSize}`;
   const plusTxt = '[+]';
+  const ffPrevTxt = '[<]';
+  const ffLbl = font.label;
+  const ffNextTxt = '[>]';
   const thPrevTxt = '[<]';
   const thLbl = theme.label;
   const thNextTxt = '[>]';
@@ -938,21 +995,43 @@ function buildSplashItems() {
       : '[♪ миди:вкл…]'
     : '[♪ миди:выкл]';
   const fontCtrlW = textWidth(minusTxt) + textWidth(sizeLbl) + textWidth(plusTxt);
+  const ffCtrlW = textWidth(ffPrevTxt) + textWidth(ffLbl) + textWidth(ffNextTxt);
   const themeCtrlW = textWidth(thPrevTxt) + textWidth(thLbl) + textWidth(thNextTxt);
-  const inlineBtnsW = textWidth(enterTxt) + 2 + fontCtrlW + 2 + themeCtrlW + 2 + textWidth(midiTxt);
+  const allInlineW = textWidth(enterTxt) + 2 + fontCtrlW + 2 + ffCtrlW + 2 + themeCtrlW + 2 + textWidth(midiTxt);
   const compactBtnsW = textWidth(enterTxt) + 2 + fontCtrlW + 2 + textWidth(midiTxt);
   const btnY = Math.max(2, Math.min(rows - 2, logoY + 15));
-  const themeInline = logoX + 64 + inlineBtnsW + 1 <= cols;
-  const totalBtnsW = themeInline ? inlineBtnsW : compactBtnsW;
+  const allInline = logoX + 64 + allInlineW + 1 <= cols;
+  const totalBtnsW = allInline ? allInlineW : compactBtnsW;
   const btnX = Math.max(2, Math.min(cols - totalBtnsW - 1, logoX + 64));
   const minusX = btnX + textWidth(enterTxt) + 2;
   const sizeX = minusX + textWidth(minusTxt);
   const plusX = sizeX + textWidth(sizeLbl);
-  const thPrevX = themeInline ? plusX + textWidth(plusTxt) + 2 : btnX;
-  const thY = themeInline ? btnY : Math.max(2, btnY - 2);
+  const pairAboveFits = btnX + ffCtrlW + 2 + themeCtrlW + 1 <= cols;
+
+  let ffPrevX, ffY, thPrevX, thY, midiX;
+  if (allInline) {
+    ffPrevX = plusX + textWidth(plusTxt) + 2;
+    ffY = btnY;
+    thPrevX = ffPrevX + ffCtrlW + 2;
+    thY = btnY;
+    midiX = thPrevX + themeCtrlW + 2;
+  } else if (pairAboveFits) {
+    ffPrevX = btnX;
+    ffY = Math.max(2, btnY - 2);
+    thPrevX = ffPrevX + ffCtrlW + 2;
+    thY = ffY;
+    midiX = plusX + textWidth(plusTxt) + 2;
+  } else {
+    ffPrevX = btnX;
+    ffY = Math.max(2, btnY - 4);
+    thPrevX = btnX;
+    thY = Math.max(2, btnY - 2);
+    midiX = plusX + textWidth(plusTxt) + 2;
+  }
+  const ffLblX = ffPrevX + textWidth(ffPrevTxt);
+  const ffNextX = ffLblX + textWidth(ffLbl);
   const thLblX = thPrevX + textWidth(thPrevTxt);
   const thNextX = thLblX + textWidth(thLbl);
-  const midiX = themeInline ? thNextX + textWidth(thNextTxt) + 2 : plusX + textWidth(plusTxt) + 2;
   const isMinFs = state.fontSize <= FONT_SIZES[0];
   const isMaxFs = state.fontSize >= FONT_SIZES[FONT_SIZES.length - 1];
 
@@ -1000,6 +1079,38 @@ function buildSplashItems() {
       bg: PALETTE.background,
       label: 'увеличить кегль',
       onActivate: () => stepFontSize(1),
+    },
+    {
+      id: 'splash-ff-prev',
+      type: 'button',
+      x: ffPrevX,
+      y: ffY,
+      text: ffPrevTxt,
+      color: PALETTE.muted,
+      bg: PALETTE.background,
+      label: 'предыдущий шрифт',
+      onActivate: () => stepFontFamily(-1),
+    },
+    {
+      id: 'splash-ff-val',
+      type: 'text',
+      x: ffLblX,
+      y: ffY,
+      width: Math.max(1, textWidth(ffLbl)),
+      text: ffLbl,
+      color: state.fontId !== MONO_FONTS[0].id ? PALETTE.positive : PALETTE.muted,
+      bg: PALETTE.background,
+    },
+    {
+      id: 'splash-ff-next',
+      type: 'button',
+      x: ffNextX,
+      y: ffY,
+      text: ffNextTxt,
+      color: PALETTE.muted,
+      bg: PALETTE.background,
+      label: 'следующий шрифт',
+      onActivate: () => stepFontFamily(1),
     },
     {
       id: 'splash-th-prev',
@@ -2610,6 +2721,20 @@ function buildMainItems() {
     items.push({ id: 'st-th-prev', type: 'button', x: sxRight, y: statusY, text: '[<]', color: PALETTE.muted, label: 'предыдущая цветовая схема', onActivate: () => stepTheme(-1) });
   }
 
+  const curFont = activeFont();
+  const ffIdx = MONO_FONTS.findIndex((f) => f.id === curFont.id) + 1;
+  const ffFullLbl = curFont.label;
+  const ffShortLbl = `F${ffIdx}`;
+  const ffUseLbl = sxRight - (1 + 6 + textWidth(ffFullLbl)) > 28 ? ffFullLbl : ffShortLbl;
+  if (sxRight - (1 + 6 + textWidth(ffUseLbl)) > 24) {
+    sxRight -= 1 + 3; // [>]
+    items.push({ id: 'st-ff-next', type: 'button', x: sxRight, y: statusY, text: '[>]', color: PALETTE.muted, label: 'следующий шрифт', onActivate: () => stepFontFamily(1) });
+    sxRight -= textWidth(ffUseLbl);
+    items.push({ id: 'st-ff-val', type: 'text', x: sxRight, y: statusY, width: Math.max(1, textWidth(ffUseLbl)), text: ffUseLbl, color: state.fontId !== MONO_FONTS[0].id ? PALETTE.positive : PALETTE.muted });
+    sxRight -= 3; // [<]
+    items.push({ id: 'st-ff-prev', type: 'button', x: sxRight, y: statusY, text: '[<]', color: PALETTE.muted, label: 'предыдущий шрифт', onActivate: () => stepFontFamily(-1) });
+  }
+
   // Left: purely status (+ 1-click pairing confirm if a new PC is awaiting enrollment)
   const pcConnected = Boolean(state.pcMount?.connected);
   const curWsMode = s?.workspace?.mode || 'none';
@@ -3363,6 +3488,9 @@ async function loadAuthenticatedData() {
 
 async function init() {
   await frame.fontReady;
+  if (state.fontId !== MONO_FONTS[0].id) {
+    applyFontFamily(state.fontId, { persist: false, repaint: false });
+  }
   wireWindowEdgeGrips();
 
   const native = getNative();

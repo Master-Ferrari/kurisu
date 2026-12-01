@@ -1,4 +1,13 @@
 @font-face{font-family:"PT Mono";src:url("./fonts/PTMono-Regular.ttf") format("truetype");font-style:normal;font-weight:400;font-display:swap}
+@font-face{font-family:"JetBrains Mono";src:url("./fonts/JetBrainsMono-Regular.woff2") format("woff2");font-style:normal;font-weight:400;font-display:swap}
+@font-face{font-family:"Source Code Pro";src:url("./fonts/SourceCodePro-Regular.woff2") format("woff2");font-style:normal;font-weight:400;font-display:swap}
+@font-face{font-family:"Ubuntu Mono";src:url("./fonts/UbuntuMono-Regular.ttf") format("truetype");font-style:normal;font-weight:400;font-display:swap}
+@font-face{font-family:"Terminus";src:url("./fonts/TerminusTTF-Regular.ttf") format("truetype");font-style:normal;font-weight:400;font-display:swap}
+@font-face{font-family:"IBM Plex Mono";src:url("./fonts/IBMPlexMono-Regular.woff2") format("woff2");font-style:normal;font-weight:400;font-display:swap}
+@font-face{font-family:"Fira Code";src:url("./fonts/FiraCode-Regular.woff2") format("woff2");font-style:normal;font-weight:400;font-display:swap}
+@font-face{font-family:"Cascadia Mono";src:url("./fonts/CascadiaMono-Regular.ttf") format("truetype");font-style:normal;font-weight:400;font-display:swap}
+@font-face{font-family:"Roboto Mono";src:url("./fonts/RobotoMono-Regular.ttf") format("truetype");font-style:normal;font-weight:400;font-display:swap}
+@font-face{font-family:"Anonymous Pro";src:url("./fonts/AnonymousPro-Regular.ttf") format("truetype");font-style:normal;font-weight:400;font-display:swap}
 .fm{position:relative;isolation:isolate;flex:none;color-scheme:dark;overflow:hidden}
 .fm canvas{position:absolute;inset:0;pointer-events:none}
 .fm-layer{position:absolute;inset:0;overflow:hidden;pointer-events:none}

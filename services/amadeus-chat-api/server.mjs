@@ -413,6 +413,23 @@ export function createChatApiServer({
         return sendJson(res, 200, { ok: true, gatewayReady: Boolean(gateway?.ready) });
       }
 
+      if (req.method === "GET" && /^\/app\/framemono\/fonts\/[A-Za-z0-9._-]+\.(?:ttf|woff2)$/.test(pathname)) {
+        const fontFile = pathname.slice("/app/framemono/fonts/".length);
+        const full = path.join(PUBLIC_DIR, "framemono", "fonts", fontFile);
+        try {
+          const content = await fsp.readFile(full);
+          res.writeHead(200, {
+            "Content-Type": fontFile.endsWith(".woff2") ? "font/woff2" : "font/ttf",
+            "Cache-Control": "public, max-age=86400",
+            "X-Content-Type-Options": "nosniff",
+          });
+          res.end(content);
+        } catch {
+          sendJson(res, 404, { error: "Font not found" });
+        }
+        return;
+      }
+
       if (req.method === "GET" && staticFiles[pathname]) {
         const asset = staticFiles[pathname];
         const full = path.join(PUBLIC_DIR, asset.file);

@@ -440,6 +440,19 @@ export class FrameMono {
     return this;
   }
 
+  setFontFamily(fontFamily) {
+    if (!fontFamily || fontFamily === this.fontFamily) return this;
+    this.fontFamily = fontFamily;
+    this.element.style.font = `${this.fontSize}px/${this.cellHeight}px ${this.fontFamily}`;
+    for (const entry of this.nodes.values()) {
+      if (entry.view) {
+        entry.view.setFontFamily(fontFamily);
+      }
+    }
+    this.paint();
+    return this;
+  }
+
   setMetrics({ cellWidth, cellHeight, fontSize }) {
     for (const value of [cellWidth, cellHeight, fontSize]) {
       if (!Number.isFinite(value) || value <= 0) throw new RangeError('invalid font metrics');
