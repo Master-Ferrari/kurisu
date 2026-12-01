@@ -914,21 +914,34 @@ export function createChatApiServer({
       if (req.method === "GET" && pathname === "/app/api/me") {
         let folder = null;
         let pairedDevices = [];
+        let activeDevices = [];
         const [d, b, username] = await Promise.all([
           pilot({ action: "devices", user: owner }, 2500).catch(() => null),
           pilot({ action: "bindings", user: owner }, 2500).catch(() => null),
           resolveOwnerUsername(owner),
         ]);
+        if (Array.isArray(d?.devices)) {
+          activeDevices = d.devices.map((x) => ({
+            id: String(x.id || ""),
+            shortId: String(x.id || "").slice(0, 8),
+            label: String(x.label || "").trim() || "ПК",
+            folderName: x.shares?.[0]?.name || "",
+          }));
+        }
         const active = d?.devices?.[0];
         if (active) {
           folder = {
             connected: true,
             name: active.shares?.[0]?.name || "project",
             deviceShortId: String(active.id || "").slice(0, 8),
+            deviceLabel: String(active.label || "").trim(),
           };
         }
         if (Array.isArray(b?.bindings)) {
-          pairedDevices = b.bindings.map((x) => ({ label: x.label || "PC" }));
+          pairedDevices = b.bindings.map((x) => ({
+            id: String(x.id || ""),
+            label: String(x.label || "").trim() || "ПК",
+          }));
         }
         return sendJson(res, 200, {
           owner,
@@ -938,8 +951,76 @@ export function createChatApiServer({
           agyEnabled: adminService.hasAgyAccess(owner),
           agyInstalled: agyBackend.isInstalled(),
           folder: folder || { connected: false },
+          activeDevices,
           pairedDevices,
           thinkingDefault: openclawConfig?.agents?.defaults?.thinkingDefault || "medium",
+        });
+      }
+
+      // GET /app/api/limits (Codex quota + AGY quota + personal usage summary)
+      if (req.method === "GET" && pathname === "/app/api/limits") {
+        const refresh = urlObj.searchParams.get("refresh") === "1";
+        const agyEnabled = adminService.hasAgyAccess(owner);
+        const [codexRaw, agyRes, storageUsage] = await Promise.all([
+          gateway.request("usage.status", {}, 10_000).catch((err) => ({ _error: err?.message || "Недоступно" })),
+          agyEnabled
+            ? agyBackend.getUsage({ force: refresh })
+            : Promise.resolve({ ok: false, items: [], updatedAt: Date.now() }),
+          Promise.resolve()
+            .then(() => storageArtifacts.getUsage(owner))
+            .catch(() => ({ usedBytes: 0, quotaBytes: 2 * 1024 * 1024 * 1024 })),
+        ]);
+        const ocUsage = adminService.getOwnerUsage(owner);
+        const agyStats = agyEnabled ? agyBackend.getOwnerStats(owner) : { sessionsCount: 0, messagesCount: 0, lastActiveAt: 0 };
+
+        let codex = { ok: false, updatedAt: Date.now(), providers: [], error: "" };
+        if (codexRaw && !codexRaw._error && Array.isArray(codexRaw.providers)) {
+          codex = {
+            ok: true,
+            updatedAt: Number(codexRaw.updatedAt || Date.now()),
+            providers: codexRaw.providers.map((p) => ({
+              provider: String(p.provider || ""),
+              displayName: String(p.displayName || p.provider || "Codex"),
+              plan: String(p.plan || ""),
+              windows: Array.isArray(p.windows)
+                ? p.windows.map((w) => {
+                    const used = Math.max(0, Math.min(100, Math.round(Number(w.usedPercent ?? 0))));
+                    return {
+                      label: String(w.label || ""),
+                      usedPercent: used,
+                      remainingPercent: 100 - used,
+                      resetAt: Number(w.resetAt || 0),
+                    };
+                  })
+                : [],
+            })),
+          };
+        } else {
+          codex.error = String(codexRaw?._error || "Не удалось получить лимиты Codex");
+        }
+
+        return sendJson(res, 200, {
+          updatedAt: Date.now(),
+          codex,
+          agy: {
+            enabled: agyEnabled,
+            ok: Boolean(agyRes?.ok),
+            updatedAt: Number(agyRes?.updatedAt || Date.now()),
+            items: Array.isArray(agyRes?.items) ? agyRes.items : [],
+            ...(agyRes?.error ? { error: agyRes.error } : {}),
+          },
+          personal: {
+            totalTokens: Number(ocUsage.totalTokens || 0),
+            inputTokens: Number(ocUsage.inputTokens || 0),
+            outputTokens: Number(ocUsage.outputTokens || 0),
+            sessionsCount: Number(ocUsage.sessionsCount || 0),
+            messagesCount: Number(ocUsage.messagesCount || 0),
+            agySessionsCount: Number(agyStats.sessionsCount || 0),
+            agyMessagesCount: Number(agyStats.messagesCount || 0),
+            lastActiveAt: Math.max(Number(ocUsage.lastActiveAt || 0), Number(agyStats.lastActiveAt || 0)),
+            storageUsedBytes: Number(storageUsage?.usedBytes || 0),
+            storageQuotaBytes: Number(storageUsage?.quotaBytes || 2 * 1024 * 1024 * 1024),
+          },
         });
       }
 

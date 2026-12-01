@@ -614,10 +614,11 @@ const state = {
   })(),
   notice: '',
   noticeTimer: null,
-  pcMount: { connected: false, name: '', localPath: '', status: '', match: '' },
+  pcMount: { connected: false, name: '', localPath: '', status: '', match: '', deviceLabel: '' },
   pendingPairing: null,
   pairingPollInFlight: false,
   modal: null,
+  limits: { loading: false, error: '', data: null },
   vmBrowse: { rootId: '', relPath: '.', roots: [], dirs: [], newDirName: '', loading: false, error: '' },
   es: null,
   splashLayout: { logoX: 1, logoY: 20 },
@@ -2343,6 +2344,72 @@ function buildMessageItems(innerW, viewH) {
   return { items, contentRows: Math.max(viewH, y) };
 }
 
+function getDeviceDisplayName() {
+  const candidates = [
+    state.pcMount?.deviceLabel,
+    state.me?.folder?.deviceLabel,
+    state.me?.activeDevices?.[0]?.label,
+    state.me?.pairedDevices?.[0]?.label,
+  ];
+  for (const c of candidates) {
+    const s = String(c || '').trim();
+    if (s && s.toLowerCase() !== 'pc' && s.toLowerCase() !== 'пк') return s;
+  }
+  return state.me?.pairedDevices?.[0]?.label || 'этот ПК';
+}
+
+function formatTokensShort(n) {
+  const v = Number(n || 0);
+  if (!v) return '0';
+  if (v >= 1_000_000) return (v / 1_000_000).toFixed(2) + 'M';
+  if (v >= 1_000) return (v / 1_000).toFixed(1) + 'K';
+  return String(v);
+}
+
+function formatDateTimeFull(ts) {
+  if (!ts) return '—';
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return '—';
+  return (
+    d.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' }) +
+    ' ' +
+    d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
+  );
+}
+
+function formatResetInfo(ts) {
+  if (!ts) return '';
+  const diffMs = ts - Date.now();
+  const dt = formatDateTimeFull(ts);
+  if (diffMs <= 0) return `сброс: ${dt}`;
+  const mins = Math.round(diffMs / 60_000);
+  const days = Math.floor(mins / (24 * 60));
+  const hrs = Math.floor((mins % (24 * 60)) / 60);
+  const remM = mins % 60;
+  const rel = days > 0 ? `${days}д ${hrs}ч` : hrs > 0 ? `${hrs}ч ${remM}м` : `${Math.max(1, remM)}м`;
+  return `сброс: ${dt} (через ${rel})`;
+}
+
+function quotaColor(remainingPct) {
+  if (remainingPct >= 50) return PALETTE.green;
+  if (remainingPct >= 20) return PALETTE.amber;
+  return PALETTE.negative;
+}
+
+function quotaBar(remainingPct, width = 16) {
+  const pct = Math.max(0, Math.min(100, Math.round(Number(remainingPct || 0))));
+  const filled = Math.round((pct / 100) * width);
+  return '█'.repeat(filled) + '░'.repeat(Math.max(0, width - filled));
+}
+
+function localizeWindowLabel(label) {
+  const s = String(label || '').trim();
+  if (/^168h$/i.test(s) || /weekly/i.test(s)) return 'Неделя';
+  if (/^5h$/i.test(s) || /five\s*hour/i.test(s)) return '5 часов';
+  if (/^24h$/i.test(s) || /daily/i.test(s)) return 'Сутки';
+  return s || 'Лимит';
+}
+
 function buildModalOverlay() {
   const m = state.modal;
   if (!m) return null;
@@ -3491,12 +3558,172 @@ function buildModalOverlay() {
     return { id: 'modal-overlay', type: 'overlay', x, y, width: w, height: h, label: 'подтверждение команды', onDismiss: () => reply('deny'), items };
   }
 
+  if (m.kind === 'limits') {
+    const w = Math.max(46, Math.min(state.cols - 4, 72));
+    const h = Math.max(16, Math.min(state.rows - 4, 29));
+    const x = Math.floor((state.cols - w) / 2);
+    const y = Math.floor((state.rows - h) / 2);
+    const scrollW = Math.max(24, w - 4);
+    const scrollH = Math.max(6, h - 6);
+    const bodyW = Math.max(20, scrollW - 3);
+    const lim = state.limits;
+    const d = lim.data;
+    const sItems = [];
+    let sy = 0;
+
+    const pushRich = (id, runs) => {
+      sItems.push({ id, type: 'rich', x: 1, y: sy++, width: bodyW, runs });
+    };
+    const pushText = (id, text, color = PALETTE.foreground) => {
+      sItems.push({ id, type: 'text', x: 1, y: sy++, width: bodyW, text: fitText(text, bodyW, true), color });
+    };
+    const pushQuotaRow = (id, title, remPct, resetAt) => {
+      const col = quotaColor(remPct);
+      const lbl = fitText(title, 12, true).padEnd(12, ' ');
+      const bar = quotaBar(remPct, 14);
+      const pctStr = `${String(remPct).padStart(3, ' ')}%`;
+      const rst = formatResetInfo(resetAt);
+      const runs = [
+        { text: '  ' + lbl + ' ', color: PALETTE.muted },
+        { text: bar, color: col },
+        { text: ` ${pctStr}`, color: col, bold: true },
+      ];
+      if (rst && 2 + 13 + 14 + 5 + 2 + textWidth(rst) <= bodyW) {
+        runs.push({ text: '  ' + rst, color: PALETTE.dim });
+      }
+      pushRich(id, runs);
+      if (rst && 2 + 13 + 14 + 5 + 2 + textWidth(rst) > bodyW) {
+        pushText(`${id}-rst`, '    ' + rst, PALETTE.dim);
+      }
+    };
+
+    if (lim.loading && !d) {
+      pushText('lm-load', 'Загрузка лимитов Codex, AGY и статистики…', PALETTE.muted);
+    } else if (lim.error && !d) {
+      pushText('lm-err', `Ошибка: ${lim.error}`, PALETTE.negative);
+    } else if (d) {
+      // 1. Codex / OpenAI
+      const codexProv = d.codex?.providers?.[0];
+      const planSuffix = codexProv?.plan ? ` (${codexProv.plan})` : '';
+      pushRich('lm-h-codex', [{ text: `CODEX${planSuffix}`, color: PALETTE.positive, bold: true }]);
+      if (d.codex?.ok && codexProv?.windows?.length) {
+        codexProv.windows.forEach((win, wi) => {
+          pushQuotaRow(`lm-cx-${wi}`, localizeWindowLabel(win.label), win.remainingPercent, win.resetAt);
+        });
+      } else {
+        pushText('lm-cx-err', '  ' + (d.codex?.error || 'Нет данных о лимитах Codex'), PALETTE.dim);
+      }
+      sy++;
+
+      // 2. AGY (Antigravity)
+      if (d.agy?.enabled) {
+        pushRich('lm-h-agy', [{ text: 'AGY (Antigravity)', color: PALETTE.positive, bold: true }]);
+        if (d.agy.ok && d.agy.items?.length) {
+          const byGroup = new Map();
+          for (const it of d.agy.items) {
+            if (!byGroup.has(it.group)) byGroup.set(it.group, []);
+            byGroup.get(it.group).push(it);
+          }
+          let gi = 0;
+          for (const [grp, list] of byGroup) {
+            pushText(`lm-ag-g-${gi}`, `  ${grp}:`, PALETTE.foreground);
+            list.forEach((it, ii) => {
+              pushQuotaRow(`lm-ag-${gi}-${ii}`, localizeWindowLabel(it.label), it.remainingPercent, it.resetAt);
+            });
+            gi++;
+          }
+        } else {
+          pushText('lm-ag-err', '  ' + (d.agy.error || 'Не удалось получить лимиты AGY'), PALETTE.dim);
+        }
+        sy++;
+      }
+
+      // 3. Personal usage
+      const p = d.personal || {};
+      pushRich('lm-h-me', [{ text: `ЛИЧНЫЙ РАСХОД · ${state.me?.username || state.me?.owner || ''}`, color: PALETTE.positive, bold: true }]);
+      pushRich('lm-me-tok', [
+        { text: '  Токены Codex: ', color: PALETTE.muted },
+        { text: formatTokensShort(p.totalTokens), color: PALETTE.green, bold: true },
+        { text: ` (вх ${formatTokensShort(p.inputTokens)} / исх ${formatTokensShort(p.outputTokens)})`, color: PALETTE.dim },
+      ]);
+      const agyPart = d.agy?.enabled
+        ? ` · AGY: ${p.agySessionsCount || 0} чат. / ${p.agyMessagesCount || 0} сообщ.`
+        : '';
+      pushRich('lm-me-cnt', [
+        { text: '  Диалоги: ', color: PALETTE.muted },
+        { text: `${p.sessionsCount || 0} чат. / ${p.messagesCount || 0} сообщ.`, color: PALETTE.foreground },
+        ...(agyPart ? [{ text: agyPart, color: PALETTE.dim }] : []),
+      ]);
+      pushRich('lm-me-disk', [
+        { text: '  Хранилище: ', color: PALETTE.muted },
+        { text: `${formatBytes(p.storageUsedBytes || 0)} / ${formatBytes(p.storageQuotaBytes || 0)}`, color: PALETTE.foreground },
+        { text: `  ·  Активность: ${formatDateTimeFull(p.lastActiveAt)}`, color: PALETTE.dim },
+      ]);
+      if (d.updatedAt) {
+        sy++;
+        pushText('lm-upd', `Обновлено: ${formatDateTimeFull(d.updatedAt)}`, PALETTE.dim);
+      }
+    }
+
+    const by = h - 2;
+    const refTxt = lim.loading ? '[обновление…]' : '[↻ обновить]';
+    return {
+      id: 'modal-overlay',
+      type: 'overlay',
+      x,
+      y,
+      width: w,
+      height: h,
+      label: 'лимиты и расход',
+      onDismiss: () => { state.modal = null; draw(); },
+      items: [
+        { id: 'lm-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'лимиты и расход', color: PALETTE.positive, dividers: [h - 4] },
+        modalCloseBtn('lm-close', w),
+        {
+          id: 'lm-scroll',
+          type: 'scroll',
+          x: 2,
+          y: 2,
+          width: scrollW,
+          height: scrollH,
+          label: 'лимиты и личный расход',
+          contentRows: Math.max(scrollH, sy + 1),
+          items: sItems,
+        },
+        {
+          id: 'lm-ref',
+          type: 'button',
+          x: 3,
+          y: by,
+          text: refTxt,
+          disabled: Boolean(lim.loading),
+          color: PALETTE.positive,
+          onActivate: () => loadLimits(true),
+        },
+        {
+          id: 'lm-done',
+          type: 'button',
+          x: 3 + textWidth(refTxt) + 2,
+          y: by,
+          text: '[закрыть]',
+          color: PALETTE.muted,
+          onActivate: () => { state.modal = null; draw(); },
+        },
+      ],
+    };
+  }
+
   if (m.kind === 'workspace') {
     const s = activeSession();
     const tab = m.tab || 'pc';
     const ws = s?.workspace || { mode: 'none' };
-    const w = Math.min(state.cols - 4, tab === 'vm' ? 74 : 66);
-    const h = tab === 'vm' ? Math.min(state.rows - 4, 19) : tab === 'pc' ? 11 : 10;
+    const devFullName = getDeviceDisplayName();
+    const devTabName = fitText(devFullName, 20, true);
+    const activeSet = new Set((state.me?.activeDevices || []).map((d) => d.label));
+    const pairedList = Array.isArray(state.me?.pairedDevices) ? state.me.pairedDevices : [];
+    const hasMultiDevices = pairedList.length > 1;
+    const w = Math.min(state.cols - 4, 74);
+    const h = tab === 'vm' ? Math.min(state.rows - 4, 19) : tab === 'pc' ? (hasMultiDevices ? 14 : 12) : 10;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
 
@@ -3507,29 +3734,73 @@ function buildModalOverlay() {
           ? ws.absPath || ws.relPath || ws.name || 'не задан'
           : 'не задана';
 
+    const noneLbl = tab === 'none' ? '[● без среды]' : '[без среды]';
+    const pcLbl = tab === 'pc' ? `[● ${devTabName}]` : `[${devTabName}]`;
+    const vmLbl = tab === 'vm' ? '[● сервер Амадеус]' : '[сервер Амадеус]';
+    const xNone = 3;
+    const xPc = xNone + textWidth(noneLbl) + 2;
+    const xVm = xPc + textWidth(pcLbl) + 2;
+
     const items = [
-      { id: 'ws-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'среда', color: PALETTE.positive, dividers: [3] },
+      { id: 'ws-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'среда работы и исполнения', color: PALETTE.positive, dividers: [3] },
       modalCloseBtn('ws-close', w),
-      { id: 'ws-tab-none', type: 'button', x: 3, y: 2, text: tab === 'none' ? '[● нет]' : '[нет]', color: tab === 'none' ? PALETTE.positive : PALETTE.foreground, onActivate: () => { m.tab = 'none'; draw(); } },
-      { id: 'ws-tab-pc', type: 'button', x: 13, y: 2, text: tab === 'pc' ? '[● пк]' : '[пк]', color: tab === 'pc' ? PALETTE.positive : PALETTE.foreground, onActivate: () => { m.tab = 'pc'; draw(); } },
-      { id: 'ws-tab-vm', type: 'button', x: 22, y: 2, text: tab === 'vm' ? '[● сервер вм]' : '[сервер вм]', color: tab === 'vm' ? PALETTE.positive : PALETTE.foreground, onActivate: () => { m.tab = 'vm'; loadVmDirs(state.vmBrowse.rootId, state.vmBrowse.relPath); draw(); } },
+      { id: 'ws-tab-none', type: 'button', x: xNone, y: 2, text: noneLbl, color: tab === 'none' ? PALETTE.positive : PALETTE.muted, onActivate: () => { m.tab = 'none'; draw(); } },
+      { id: 'ws-tab-pc', type: 'button', x: xPc, y: 2, text: pcLbl, color: tab === 'pc' ? PALETTE.positive : PALETTE.muted, onActivate: () => { m.tab = 'pc'; draw(); } },
+      { id: 'ws-tab-vm', type: 'button', x: xVm, y: 2, text: vmLbl, color: tab === 'vm' ? PALETTE.positive : PALETTE.muted, onActivate: () => { m.tab = 'vm'; loadVmDirs(state.vmBrowse.rootId, state.vmBrowse.relPath); draw(); } },
     ];
 
     if (tab === 'none') {
       items.push(
         { id: 'wsn-cur', type: 'text', x: 3, y: 5, width: w - 6, text: `Текущий путь: ${currentFullPath}`, marquee: true, color: PALETTE.muted },
-        { id: 'wsn-apply', type: 'button', x: 3, y: 7, text: '[отключить среду]', onActivate: () => bindWorkspace({ mode: 'none' }) }
+        { id: 'wsn-apply', type: 'button', x: 3, y: 7, text: '[отключить среду]', color: PALETTE.positive, onActivate: () => bindWorkspace({ mode: 'none' }) }
       );
     } else if (tab === 'pc') {
       const native = getNative();
-      items.push({ id: 'wsp-cur', type: 'text', x: 3, y: 5, width: w - 6, text: `Текущий путь: ${currentFullPath}`, marquee: true, color: ws.mode === 'pc' ? PALETTE.green : PALETTE.muted });
+      const devOnline = Boolean(state.pcMount?.connected || state.me?.folder?.connected || activeSet.has(devFullName));
+      items.push(
+        {
+          id: 'wsp-dev',
+          type: 'rich',
+          x: 3,
+          y: 5,
+          width: w - 6,
+          runs: [
+            { text: 'Устройство: ', color: PALETTE.muted },
+            { text: fitText(devFullName, Math.max(10, w - 28), true), color: PALETTE.foreground, bold: true },
+            { text: devOnline ? '  ● онлайн' : '  ○ офлайн', color: devOnline ? PALETTE.green : PALETTE.dim },
+          ],
+        },
+        { id: 'wsp-cur', type: 'text', x: 3, y: 6, width: w - 6, text: `Текущий путь: ${currentFullPath}`, marquee: true, color: ws.mode === 'pc' ? PALETTE.green : PALETTE.muted }
+      );
+      if (hasMultiDevices) {
+        const listStr = pairedList
+          .map((d) => `${d.label}${activeSet.has(d.label) ? ' (онлайн)' : ''}`)
+          .join(', ');
+        items.push({
+          id: 'wsp-devs',
+          type: 'text',
+          x: 3,
+          y: 8,
+          width: w - 6,
+          text: `Устройства: ${listStr}`,
+          marquee: true,
+          color: PALETTE.dim,
+        });
+      }
+      const btnY = hasMultiDevices ? 10 : 8;
       if (native) {
+        const pickTxt = fitText(
+          ws.mode === 'pc' ? `[изменить папку на ${devTabName}]` : `[выбрать папку на ${devTabName}]`,
+          w - 6,
+          true
+        );
         items.push({
           id: 'wsp-pick',
           type: 'button',
           x: 3,
-          y: 7,
-          text: ws.mode === 'pc' ? '[изменить папку на пк]' : '[выбрать папку на пк]',
+          y: btnY,
+          text: pickTxt,
+          color: PALETTE.positive,
           onActivate: async () => {
             try {
               const st = await native.pickFolder();
@@ -3545,11 +3816,11 @@ function buildModalOverlay() {
           id: 'wsp-webhint',
           type: 'text',
           x: 3,
-          y: 7,
+          y: btnY,
           width: w - 6,
           wrap: true,
           height: 2,
-          text: 'Локальная папка ПК выбирается в десктоп-приложении.',
+          text: `Локальная папка на устройстве «${devFullName}» выбирается в десктоп-приложении Amadeus.`,
           color: PALETTE.amber,
         });
       }
@@ -4198,7 +4469,7 @@ function buildMainItems() {
       width: sidebarW,
       height: panelH,
       color: PALETTE.line,
-      dividers: [2, panelH - 3],
+      dividers: [2, panelH - 4],
     });
 
     // Refresh button: "обновить" when space allows, compact "↻" when sidebar is narrow
@@ -4242,8 +4513,9 @@ function buildMainItems() {
 
     // Integrate scrollbar into right border of box-sidebar (x=1, width=sidebarW-1 -> rail on col sidebarW-1)
     const sessScrollW = Math.max(10, sidebarW - 1);
-    const sessH = Math.max(3, panelH - 6);
+    const sessH = Math.max(3, panelH - 7);
     const sessBuilt = buildSessionItems(sessScrollW - 1);
+    const limitsOpen = state.modal?.kind === 'limits';
     items.push(
       {
         id: 'scroll-sessions',
@@ -4255,6 +4527,18 @@ function buildMainItems() {
         label: 'список диалогов',
         contentRows: sessBuilt.contentRows,
         items: sessBuilt.items,
+      },
+      {
+        id: 'btn-limits',
+        type: 'button',
+        x: 2,
+        y: panelTop + panelH - 3,
+        width: Math.max(10, sidebarW - 4),
+        fullHitWidth: true,
+        text: limitsOpen ? '[● лимиты]' : '[лимиты]',
+        color: limitsOpen ? PALETTE.positive : PALETTE.muted,
+        bg: limitsOpen ? PALETTE.activeBg : undefined,
+        onActivate: () => openLimitsModal(),
       },
       {
         id: 'btn-artifacts',
@@ -4302,7 +4586,7 @@ function buildMainItems() {
   const innerRightMax = rightX + rightW - 2;
   const availHeaderW = innerRightMax - innerRightX;
 
-  let envText = '[среда:нет]';
+  let envText = '[среда:без среды]';
   let envColor = PALETTE.muted;
   let modelLbl = '';
   let modelMenuW = 0;
@@ -4321,10 +4605,11 @@ function buildMainItems() {
   if (s) {
     const ws = s.workspace || { mode: 'none' };
     if (ws.mode === 'pc') {
-      envText = `[среда:пк\\${fitText(ws.name || 'папка', 14, true)}]`;
+      const devShort = fitText(getDeviceDisplayName(), 12, true);
+      envText = `[среда:${devShort}\\${fitText(ws.name || 'папка', 10, true)}]`;
       envColor = PALETTE.positive;
     } else if (ws.mode === 'vm') {
-      envText = `[среда:вм/${fitText(ws.name || ws.relPath || 'папка', 14, true)}]`;
+      envText = `[среда:сервер Амадеус/${fitText(ws.name || ws.relPath || 'папка', 12, true)}]`;
       envColor = PALETTE.positive;
     }
 
@@ -4729,8 +5014,8 @@ function buildMainItems() {
         : curWsMode === 'pc'
           ? '○ туннель не активен'
           : curWsMode === 'vm'
-            ? '● среда: сервер вм'
-            : '○ папка пк не выбрана';
+            ? '● среда: сервер Амадеус'
+            : '○ среда не выбрана';
   const statusColor = state.notice
     ? PALETTE.amber
     : pcConnected || curWsMode === 'vm'
@@ -5232,6 +5517,27 @@ async function performTimeLeap(entryId) {
   }
 }
 
+async function openLimitsModal() {
+  state.modal = { kind: 'limits' };
+  draw();
+  await loadLimits(false);
+}
+
+async function loadLimits(force = false) {
+  state.limits.loading = true;
+  state.limits.error = '';
+  draw();
+  try {
+    const data = await api(force ? '/app/api/limits?refresh=1' : '/app/api/limits');
+    state.limits.data = data;
+  } catch (err) {
+    state.limits.error = err?.message || 'Не удалось загрузить лимиты';
+  } finally {
+    state.limits.loading = false;
+    draw();
+  }
+}
+
 async function openWorkspaceModal() {
   const s = activeSession();
   if (!s) return;
@@ -5276,7 +5582,11 @@ async function bindWorkspace(payload) {
     if (s) s.workspace = res.workspace;
     state.modal = null;
     draw();
-    showNotice(res.workspace.mode === 'none' ? 'Среда отвязана от чата' : `Среда: ${res.workspace.mode === 'pc' ? 'пк\\' : 'вм/'}${res.workspace.name || ''}`);
+    showNotice(
+      res.workspace.mode === 'none'
+        ? 'Среда отвязана от чата'
+        : `Среда: ${res.workspace.mode === 'pc' ? `${getDeviceDisplayName()}\\` : 'сервер Амадеус/'}${res.workspace.name || ''}`
+    );
   } catch (err) {
     showNotice('Ошибка привязки: ' + err.message);
   }
@@ -5952,7 +6262,11 @@ async function loadAuthenticatedData({ epoch = state.authEpoch, openWorkspaceIfP
   state.me = meRes;
   if (state.me.thinkingDefault) state.thinking = state.me.thinkingDefault;
   if (!native && state.me.folder?.connected) {
-    state.pcMount = { connected: true, name: state.me.folder.name };
+    state.pcMount = {
+      connected: true,
+      name: state.me.folder.name,
+      deviceLabel: state.me.folder.deviceLabel || '',
+    };
   }
   if (state.modal?.kind === 'login-code') {
     state.modal = null;

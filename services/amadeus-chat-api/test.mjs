@@ -1000,6 +1000,10 @@ if (process.argv[2] === "models") {
   process.stdout.write("gemini-4-neon-high\\tGemini 4 Neon (High)\\nclaude-opus-5-5-high\\tClaude Opus 5.5 (High)\\n");
   process.exit(0);
 }
+if (process.argv[2] === "-p" && process.argv[3] === "/usage") {
+  process.stdout.write("Gemini Models\\tWeekly Limit Remaining\\t93%\\t2026-12-08T14:20:38Z\\nGemini Models\\tFive Hour Limit Remaining\\t89%\\t2026-12-02T00:20:38Z\\n");
+  process.exit(0);
+}
 const rl = readline.createInterface({ input: process.stdin });
 const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
 rl.on("line", (line) => {
@@ -1038,7 +1042,20 @@ rl.on("line", (line) => {
   await fs.writeFile(metaPath, JSON.stringify({ "364441410": { agy: true } }));
 
   const { server } = createChatApiServer({
-    gateway: { ready: true, async request(m) { return m === "models.list" ? { models: [] } : m === "sessions.list" ? { sessions: [] } : { ok: true }; } },
+    gateway: {
+      ready: true,
+      async request(m) {
+        if (m === "models.list") return { models: [] };
+        if (m === "sessions.list") return { sessions: [] };
+        if (m === "usage.status") {
+          return {
+            updatedAt: Date.now(),
+            providers: [{ provider: "openai", displayName: "OpenAI", plan: "prolite", windows: [{ label: "168h", usedPercent: 42, resetAt: Date.now() + 3600_000 }] }],
+          };
+        }
+        return { ok: true };
+      },
+    },
     openclawConfig,
     openclawConfigPath: cfgPath,
     openclawDir: tmp,
@@ -1116,6 +1133,20 @@ rl.on("line", (line) => {
 
     const artBlocked = await fetch(`${base}/app/api/artifact-text?path=${encodeURIComponent(blockedLogPath)}`, { headers: adminHdrs });
     assert.equal(artBlocked.status, 404);
+
+    // Limits endpoint returns Codex + AGY quotas + personal usage for AGY-enabled user, and hides AGY for others
+    const limAdmin = await (await fetch(`${base}/app/api/limits`, { headers: adminHdrs })).json();
+    assert.equal(limAdmin.codex.ok, true);
+    assert.equal(limAdmin.codex.providers[0].windows[0].remainingPercent, 58);
+    assert.equal(limAdmin.agy.enabled, true);
+    assert.equal(limAdmin.agy.ok, true);
+    assert.equal(limAdmin.agy.items[0].remainingPercent, 93);
+    assert.equal(limAdmin.personal.agySessionsCount, 1);
+
+    const limOther = await (await fetch(`${base}/app/api/limits`, { headers: otherHdrs })).json();
+    assert.equal(limOther.codex.ok, true);
+    assert.equal(limOther.agy.enabled, false);
+    assert.equal(limOther.agy.items.length, 0);
   } finally {
     server.close();
     await fs.rm(tmp, { recursive: true, force: true });

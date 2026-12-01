@@ -797,6 +797,22 @@ export function createAdminService({
     } catch {}
   }
 
+  function getOwnerUsage(owner) {
+    const ownerStr = String(owner || "");
+    const map = collectUserUsageStats(openclawDir);
+    return (
+      map.get(ownerStr) || {
+        sessionsCount: 0,
+        messagesCount: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        lastActiveAt: 0,
+        sessions: [],
+      }
+    );
+  }
+
   return {
     isAdmin: (owner) => isAdminOwner(owner, openclawConfig),
     hasAgyAccess,
@@ -804,6 +820,7 @@ export function createAdminService({
     getAllowList,
     getRights: (owner) => getOwnerRights(owner, openclawConfig),
     getStorageQuotaBytes,
+    getOwnerUsage,
     resolveTargetIdentity,
     listUsers,
     addOrUpdateUser,

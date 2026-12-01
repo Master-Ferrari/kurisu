@@ -131,6 +131,33 @@ export function parseAgyModelsOutput(stdout) {
   return out;
 }
 
+/** Parse `agy -p "/usage"` tab-separated quota output */
+export function parseAgyUsageOutput(stdout) {
+  const lines = String(stdout || "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const items = [];
+  for (const line of lines) {
+    const parts = line.split("\t").map((s) => s.trim());
+    if (parts.length < 3) continue;
+    const pctMatch = parts[2].match(/(\d+(?:\.\d+)?)\s*%/);
+    if (!pctMatch) continue;
+    const remainingPercent = Math.max(0, Math.min(100, Math.round(Number(pctMatch[1]))));
+    const resetIso = parts[3] || "";
+    const resetMs = resetIso ? Date.parse(resetIso) : 0;
+    items.push({
+      group: parts[0],
+      label: parts[1],
+      remainingPercent,
+      usedPercent: 100 - remainingPercent,
+      resetAt: Number.isFinite(resetMs) && resetMs > 0 ? resetMs : 0,
+      resetIso,
+    });
+  }
+  return items;
+}
+
 function normalizeQuestions(raw) {
   if (!Array.isArray(raw)) return [];
   return raw
@@ -273,6 +300,7 @@ export function createAgyBackend({
   /** @type {Map<string, { runId: string, acpSessionId: string, aborted: boolean }>} */
   const running = new Map();
   let modelsCache = { at: 0, models: [], authenticated: null };
+  let usageCache = { at: 0, ok: false, items: [], error: "" };
 
   // Persistent lazy-started ACP JSON-RPC child process (auto-shuts down after 20m idle when no schedules)
   let acp = null;
@@ -527,6 +555,54 @@ export function createAgyBackend({
     }
     modelsCache = { at: now - 4 * 60 * 1000, models: FALLBACK_MODELS, authenticated: false };
     return { models: FALLBACK_MODELS, authenticated: false, installed: true };
+  }
+
+  async function getUsage({ force = false } = {}) {
+    const now = Date.now();
+    if (!force && usageCache.at > 0 && now - usageCache.at < 60_000) {
+      return {
+        ok: usageCache.ok,
+        updatedAt: usageCache.at,
+        items: usageCache.items,
+        ...(usageCache.error ? { error: usageCache.error } : {}),
+      };
+    }
+    if (!isInstalled()) {
+      return { ok: false, updatedAt: now, items: [], error: "AGY CLI не установлен на сервере" };
+    }
+    try {
+      const { stdout } = await execFileImpl(agyBin, ["-p", "/usage"], {
+        timeout: 15_000,
+        maxBuffer: 1024 * 1024,
+        env: { ...process.env, NO_COLOR: "1" },
+      });
+      const items = parseAgyUsageOutput(stdout);
+      if (items.length) {
+        usageCache = { at: now, ok: true, items, error: "" };
+        return { ok: true, updatedAt: now, items };
+      }
+      usageCache = { at: now, ok: false, items: [], error: "Не удалось разобрать лимиты AGY" };
+      return { ok: false, updatedAt: now, items: [], error: usageCache.error };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      usageCache = { at: now - 45_000, ok: false, items: [], error: msg.slice(0, 180) };
+      return { ok: false, updatedAt: now, items: [], error: usageCache.error };
+    }
+  }
+
+  function getOwnerStats(owner) {
+    const ownerStr = String(owner);
+    let sessionsCount = 0;
+    let messagesCount = 0;
+    let lastActiveAt = 0;
+    for (const s of sessions.values()) {
+      if (s.owner !== ownerStr) continue;
+      sessionsCount += 1;
+      messagesCount += Array.isArray(s.messages) ? s.messages.length : 0;
+      const ts = Number(s.updatedAt || s.createdAt || 0);
+      if (ts > lastActiveAt) lastActiveAt = ts;
+    }
+    return { sessionsCount, messagesCount, lastActiveAt };
   }
 
   function formatSessionSummary(s, stateStore = null) {
@@ -1073,6 +1149,8 @@ export function createAgyBackend({
   return {
     isInstalled,
     listModels,
+    getUsage,
+    getOwnerStats,
     listSessionsForOwner,
     createSession,
     getSession,

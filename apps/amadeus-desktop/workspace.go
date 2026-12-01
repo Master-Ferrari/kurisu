@@ -31,11 +31,12 @@ type pairSession struct {
 }
 
 type FolderStatus struct {
-	Connected bool   `json:"connected"`
-	Name      string `json:"name,omitempty"`
-	LocalPath string `json:"localPath,omitempty"`
-	Status    string `json:"status,omitempty"`
-	Match     string `json:"match,omitempty"`
+	Connected   bool   `json:"connected"`
+	Name        string `json:"name,omitempty"`
+	LocalPath   string `json:"localPath,omitempty"`
+	Status      string `json:"status,omitempty"`
+	Match       string `json:"match,omitempty"`
+	DeviceLabel string `json:"deviceLabel,omitempty"`
 }
 
 type workspaceManager struct {
@@ -58,13 +59,31 @@ func newWorkspaceManager(onStatus func(FolderStatus), onApprove func(root, comma
 	return &workspaceManager{onStatus: onStatus, onApprove: onApprove}
 }
 
+func localDeviceLabel() string {
+	h, _ := os.Hostname()
+	if h == "" {
+		return "Amadeus-PC"
+	}
+	if len(h) > 96 {
+		return h[:96]
+	}
+	return h
+}
+
 func (m *workspaceManager) Status() FolderStatus {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.status
+	s := m.status
+	m.mu.Unlock()
+	if s.DeviceLabel == "" {
+		s.DeviceLabel = localDeviceLabel()
+	}
+	return s
 }
 
 func (m *workspaceManager) setStatus(s FolderStatus) {
+	if s.DeviceLabel == "" {
+		s.DeviceLabel = localDeviceLabel()
+	}
 	m.mu.Lock()
 	m.status = s
 	m.mu.Unlock()
