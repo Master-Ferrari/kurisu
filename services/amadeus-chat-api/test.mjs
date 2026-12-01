@@ -968,7 +968,7 @@ test("unified Telegram login (username/@/t.me/ID) and admin DM access request ap
   }
 });
 
-test("AGY CLI backend: admin permission gate, model parsing, NDJSON turn streaming & conversation resume", async () => {
+test("AGY CLI ACP backend: admin permission gate, model parsing, streaming, update_steps & ask_question", async () => {
   const parsedModels = parseAgyModelsOutput(
     "gemini-4-neon-low\tGemini 4 Neon (Low)\ngemini-4-neon-high\tGemini 4 Neon (High)\nclaude-opus-5-5-high\tClaude Opus 5.5 (High)\n"
   );
@@ -979,19 +979,35 @@ test("AGY CLI backend: admin permission gate, model parsing, NDJSON turn streami
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "amadeus-agy-"));
   const cfgPath = path.join(tmp, "openclaw.json");
   const metaPath = path.join(tmp, "admin-users.json");
-  const mockBin = path.join(tmp, "mock-agy.sh");
+  const mockBin = path.join(tmp, "mock-agy.mjs");
   await fs.writeFile(
     mockBin,
-    `#!/bin/sh
-if [ "$1" = "models" ]; then
-  printf "gemini-4-neon-high\tGemini 4 Neon (High)\\nclaude-opus-5-5-high\tClaude Opus 5.5 (High)\\n"
-  exit 0
-fi
-printf '{"event":"init","conversation_id":"conv-agy-123"}\\n'
-printf '{"event":"step_update","step_update":{"conversation_id":"conv-agy-123","step_type":"view_file","tool_name":"view_file"}}\\n'
-printf '{"event":"step_update","step_update":{"conversation_id":"conv-agy-123","step_type":"agent_response","text_delta":"Привет "}}\\n'
-printf '{"event":"step_update","step_update":{"conversation_id":"conv-agy-123","step_type":"agent_response","text_delta":"из AGY!"}}\\n'
-printf '{"event":"result","result":{"conversation_id":"conv-agy-123","status":"SUCCESS","response":"Привет из AGY!"}}\\n'
+    `#!${process.execPath}
+import readline from "node:readline";
+if (process.argv[2] === "models") {
+  process.stdout.write("gemini-4-neon-high\\tGemini 4 Neon (High)\\nclaude-opus-5-5-high\\tClaude Opus 5.5 (High)\\n");
+  process.exit(0);
+}
+const rl = readline.createInterface({ input: process.stdin });
+const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const m = JSON.parse(line);
+  if (m.method === "initialize") {
+    out({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: 1 } });
+  } else if (m.method === "session/new") {
+    out({ jsonrpc: "2.0", id: m.id, result: { sessionId: "acp-sess-1" } });
+  } else if (m.method === "session/set_model") {
+    out({ jsonrpc: "2.0", id: m.id, result: {} });
+  } else if (m.method === "session/prompt") {
+    const sid = m.params.sessionId;
+    out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call", toolCallId: "t0", name: "view_file", status: "in_progress", args: {} } } });
+    out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call", toolCallId: "t1", name: "update_steps", status: "completed", args: { steps: [{ status: "done", title: "Проверить" }, { status: "in_progress", title: "Спросить" }] } } } });
+    out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call", toolCallId: "q1", name: "ask_question", status: "pending", args: { questions: [{ question: "Выбери цвет", is_multi_select: false, options: ["Красный", "Синий"] }] } } } });
+    out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Привет **из AGY**!" } } } });
+    out({ jsonrpc: "2.0", id: m.id, result: { stopReason: "end_turn" } });
+  }
+});
 `,
     { mode: 0o755 }
   );
@@ -1048,7 +1064,7 @@ printf '{"event":"result","result":{"conversation_id":"conv-agy-123","status":"S
     assert.equal(created.session.source, "agy");
     const key = created.session.key;
 
-    // Send turn -> streams NDJSON -> saves response & conversationId
+    // Send turn -> ACP streams text, captures update_steps & pending ask_question
     const sendRes = await fetch(`${base}/app/api/sessions/send`, {
       method: "POST",
       headers: adminHdrs,
@@ -1056,15 +1072,17 @@ printf '{"event":"result","result":{"conversation_id":"conv-agy-123","status":"S
     });
     assert.equal(sendRes.status, 200);
 
-    // Wait briefly for mock shell script to finish
-    await new Promise((r) => setTimeout(r, 250));
+    await new Promise((r) => setTimeout(r, 350));
     const hist = await (
       await fetch(`${base}/app/api/sessions/history?key=${encodeURIComponent(key)}`, { headers: adminHdrs })
     ).json();
     assert.equal(hist.messages.length, 2);
     assert.equal(hist.messages[0].text, "Скажи привет");
-    assert.equal(hist.messages[1].text, "Привет из AGY!");
+    assert.equal(hist.messages[1].text, "Привет **из AGY**!");
     assert.deepEqual(hist.messages[1].tools, ["view_file"]);
+    assert.equal(hist.messages[1].steps.length, 2);
+    assert.equal(hist.pendingQuestion?.questions?.[0]?.question, "Выбери цвет");
+    assert.deepEqual(hist.pendingQuestion?.questions?.[0]?.options, ["Красный", "Синий"]);
   } finally {
     server.close();
     await fs.rm(tmp, { recursive: true, force: true });

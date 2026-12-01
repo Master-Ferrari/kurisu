@@ -1426,6 +1426,33 @@ export class FrameMono {
         continue;
       }
       if (item.type === 'image' || item.type === 'video') continue;
+      if (item.type === 'rich') {
+        const maxW = item.width ?? this.columns - item.x;
+        let col = item.x;
+        const limitX = item.x + maxW;
+        if (item.bg) this.grid.fillBg(item.x, item.y, maxW, 1, item.bg);
+        for (const run of item.runs ?? []) {
+          if (!run || !run.text) continue;
+          const style = {
+            color: run.color ?? item.color ?? p.foreground,
+            alpha: run.alpha ?? item.alpha ?? 1,
+            ...(run.bg ? { bg: run.bg } : item.bg ? { bg: item.bg } : {}),
+            ...(run.bold ? { bold: true } : {}),
+            ...(run.italic ? { italic: true } : {}),
+            ...(run.strike ? { strike: true } : {}),
+            ...(run.underline ? { underline: true } : {}),
+          };
+          for (const g of glyphs(String(run.text))) {
+            const gw = widthOf(g);
+            if (!gw) continue;
+            if (col + gw > limitX) break;
+            this.grid.write(col, item.y, g, style);
+            col += gw;
+          }
+          if (col >= limitX) break;
+        }
+        continue;
+      }
 
       const width =
         item.width ??
@@ -1570,16 +1597,40 @@ export class FrameMono {
           c.fillStyle = cell.bg;
           c.fillRect(x * cw, py, cell.width * cw, ch);
         }
-        if (!cell.glyph || cell.glyph === ' ') continue;
+        if (!cell.glyph || cell.glyph === ' ') {
+          if (cell.strike || cell.underline) {
+            c.save();
+            c.strokeStyle = cell.color ?? p.foreground;
+            c.globalAlpha = cell.alpha ?? 1;
+            c.lineWidth = Math.max(1, Math.round(this.fontSize / 13));
+            if (cell.strike) {
+              c.beginPath();
+              c.moveTo(x * cw, py + Math.round(0.52 * ch) + 0.5);
+              c.lineTo((x + cell.width) * cw, py + Math.round(0.52 * ch) + 0.5);
+              c.stroke();
+            }
+            if (cell.underline) {
+              c.beginPath();
+              c.moveTo(x * cw, py + ch - 1.5);
+              c.lineTo((x + cell.width) * cw, py + ch - 1.5);
+              c.stroke();
+            }
+            c.restore();
+          }
+          continue;
+        }
         c.save();
         c.fillStyle = cell.color ?? p.foreground;
         c.globalAlpha = cell.alpha ?? 1;
+        if (cell.bold || cell.italic) {
+          c.font = `${cell.italic ? 'italic ' : ''}${cell.bold ? 'bold ' : ''}${this.fontSize}px ${this.fontFamily}`;
+        }
         if (!hasPtMonoGlyph(cell.glyph)) {
           c.textAlign = 'center';
           c.fillText(cell.glyph, (x + cell.width / 2) * cw, py + 0.5 * ch);
-          if (cell.embolden) {
+          if (cell.embolden || cell.bold) {
             c.strokeStyle = cell.color ?? p.foreground;
-            c.lineWidth = 0.6;
+            c.lineWidth = cell.embolden ? 0.6 : 0.35;
             c.lineJoin = 'round';
             c.strokeText(cell.glyph, (x + cell.width / 2) * cw, py + 0.5 * ch);
           }
@@ -1588,11 +1639,27 @@ export class FrameMono {
           c.rect(x * cw, py, cell.width * cw, ch);
           c.clip();
           c.fillText(cell.glyph, x * cw, py + 0.5 * ch, cell.width * cw);
-          if (cell.embolden) {
+          if (cell.embolden || cell.bold) {
             c.strokeStyle = cell.color ?? p.foreground;
-            c.lineWidth = 0.6;
+            c.lineWidth = cell.embolden ? 0.6 : 0.35;
             c.lineJoin = 'round';
             c.strokeText(cell.glyph, x * cw, py + 0.5 * ch, cell.width * cw);
+          }
+        }
+        if (cell.strike || cell.underline) {
+          c.strokeStyle = cell.color ?? p.foreground;
+          c.lineWidth = Math.max(1, Math.round(this.fontSize / 13));
+          if (cell.strike) {
+            c.beginPath();
+            c.moveTo(x * cw, py + Math.round(0.52 * ch) + 0.5);
+            c.lineTo((x + cell.width) * cw, py + Math.round(0.52 * ch) + 0.5);
+            c.stroke();
+          }
+          if (cell.underline) {
+            c.beginPath();
+            c.moveTo(x * cw, py + ch - 1.5);
+            c.lineTo((x + cell.width) * cw, py + ch - 1.5);
+            c.stroke();
           }
         }
         c.restore();

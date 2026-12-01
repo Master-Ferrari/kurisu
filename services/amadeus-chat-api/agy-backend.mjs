@@ -12,8 +12,20 @@ const DEFAULT_AGY_BIN =
   process.env.AMADEUS_AGY_BIN || "/home/nv1c56f5f39540/.local/bin/agy";
 const DEFAULT_USER_BASE =
   process.env.AMADEUS_VM_USER_BASE || "/home/nv1c56f5f39540/.openclaw/user-repos";
+const ACP_IDLE_SHUTDOWN_MS = 20 * 60 * 1000;
 const EFFORT_SUFFIX_RE = /^(.+)-(low|medium|high|xhigh|max)$/;
 const EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"];
+const IGNORED_TOOL_NAMES = new Set([
+  "user_input",
+  "agent_response",
+  "system_message",
+  "unknown",
+  "thinking",
+  "thought",
+  "ask_question",
+  "update_steps",
+]);
+
 const FALLBACK_MODELS = [
   {
     id: "agy/gemini-4-neon",
@@ -119,6 +131,29 @@ export function parseAgyModelsOutput(stdout) {
   return out;
 }
 
+function normalizeQuestions(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((q) => q && typeof q.question === "string" && q.question.trim())
+    .map((q) => ({
+      question: q.question.trim(),
+      multiSelect: Boolean(q.is_multi_select ?? q.multiSelect),
+      options: Array.isArray(q.options)
+        ? q.options.map((o) => (typeof o === "string" ? o.trim() : String(o?.label || o?.text || "").trim())).filter(Boolean)
+        : [],
+    }));
+}
+
+function normalizeSteps(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((s) => s && typeof s.title === "string" && s.title.trim())
+    .map((s) => ({
+      title: s.title.trim(),
+      status: ["pending", "in_progress", "done", "skipped", "failed"].includes(s.status) ? s.status : "pending",
+    }));
+}
+
 export function createAgyBackend({
   agyBin = DEFAULT_AGY_BIN,
   sessionsPath = null,
@@ -128,9 +163,21 @@ export function createAgyBackend({
 } = {}) {
   /** @type {Map<string, object>} */
   const sessions = new Map();
-  /** @type {Map<string, { child: any, runId: string, aborted: boolean }>} */
+  /** @type {Map<string, { runId: string, acpSessionId: string, aborted: boolean }>} */
   const running = new Map();
   let modelsCache = { at: 0, models: [], authenticated: null };
+
+  // Persistent lazy-started ACP JSON-RPC child process (auto-shuts down after 20m idle)
+  let acp = null;
+  let acpInitPromise = null;
+  let acpIdleTimer = null;
+  let nextRpcId = 1;
+  /** @type {Map<number, { resolve: Function, reject: Function }>} */
+  const rpcPending = new Map();
+  /** @type {Map<string, Function>} acpSessionId -> onSessionUpdate(update) */
+  const acpSessionListeners = new Map();
+  /** @type {Set<string>} acpSessionIds currently loaded in live ACP server */
+  const loadedAcpSessions = new Set();
 
   if (sessionsPath) {
     try {
@@ -167,6 +214,164 @@ export function createAgyBackend({
     }
   }
 
+  function resetIdleTimer() {
+    clearTimeout(acpIdleTimer);
+    if (!acp) return;
+    acpIdleTimer = setTimeout(() => {
+      if (running.size === 0 && acp) {
+        shutdownAcp();
+      } else {
+        resetIdleTimer();
+      }
+    }, ACP_IDLE_SHUTDOWN_MS);
+    acpIdleTimer.unref?.();
+  }
+
+  function shutdownAcp() {
+    clearTimeout(acpIdleTimer);
+    acpIdleTimer = null;
+    const proc = acp;
+    acp = null;
+    acpInitPromise = null;
+    loadedAcpSessions.clear();
+    for (const [, p] of rpcPending) {
+      p.reject(new Error("AGY ACP process closed"));
+    }
+    rpcPending.clear();
+    if (proc) {
+      try {
+        proc.kill("SIGTERM");
+      } catch {}
+    }
+  }
+
+  function rpcSend(obj) {
+    if (!acp || !acp.stdin || acp.killed) {
+      throw new Error("AGY ACP process not running");
+    }
+    acp.stdin.write(JSON.stringify(obj) + "\n");
+  }
+
+  function rpcRequest(method, params = {}, timeoutMs = 10 * 60 * 1000) {
+    return new Promise((resolve, reject) => {
+      const id = nextRpcId++;
+      const timer = setTimeout(() => {
+        if (rpcPending.has(id)) {
+          rpcPending.delete(id);
+          reject(new Error(`AGY ACP timeout (${method})`));
+        }
+      }, timeoutMs);
+      timer.unref?.();
+      rpcPending.set(id, {
+        resolve: (val) => {
+          clearTimeout(timer);
+          resolve(val);
+        },
+        reject: (err) => {
+          clearTimeout(timer);
+          reject(err);
+        },
+      });
+      try {
+        rpcSend({ jsonrpc: "2.0", id, method, params });
+      } catch (err) {
+        clearTimeout(timer);
+        rpcPending.delete(id);
+        reject(err);
+      }
+    });
+  }
+
+  async function ensureAcp() {
+    if (acp && !acp.killed && acpInitPromise) {
+      await acpInitPromise;
+      resetIdleTimer();
+      return;
+    }
+    if (!isInstalled()) {
+      throw Object.assign(new Error("AGY CLI не установлен на сервере"), { status: 503 });
+    }
+    acpInitPromise = (async () => {
+      const proc = spawnImpl(agyBin, ["acp", "--stdio", "--dangerously-skip-permissions"], {
+        env: { ...process.env, NO_COLOR: "1" },
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      acp = proc;
+      let buf = "";
+      let stderrTail = "";
+
+      proc.stdout?.on("data", (chunk) => {
+        buf += chunk.toString("utf8");
+        let nl;
+        while ((nl = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (!line || !line.startsWith("{")) continue;
+          let msg;
+          try {
+            msg = JSON.parse(line);
+          } catch {
+            continue;
+          }
+          if (msg.id !== undefined && rpcPending.has(msg.id)) {
+            const p = rpcPending.get(msg.id);
+            rpcPending.delete(msg.id);
+            if (msg.error) {
+              const errMsg = msg.error.message || JSON.stringify(msg.error);
+              p.reject(new Error(errMsg));
+            } else {
+              p.resolve(msg.result);
+            }
+          } else if (msg.method === "session/update") {
+            const sid = msg.params?.sessionId;
+            const upd = msg.params?.update;
+            if (sid && upd && acpSessionListeners.has(sid)) {
+              try {
+                acpSessionListeners.get(sid)(upd);
+              } catch {}
+            }
+          }
+        }
+      });
+
+      proc.stderr?.on("data", (chunk) => {
+        stderrTail = (stderrTail + chunk.toString("utf8")).slice(-4096);
+      });
+
+      proc.on("exit", () => {
+        if (acp === proc) {
+          acp = null;
+          acpInitPromise = null;
+          loadedAcpSessions.clear();
+          const errMsg = /auth|login|sign.?in|unauthenticated/i.test(stderrTail)
+            ? "AGY на сервере не авторизован — выполни разовый вход в SSH"
+            : stderrTail.trim()
+              ? `AGY ACP остановился: ${stderrTail.trim().slice(0, 240)}`
+              : "AGY ACP процесс завершился";
+          for (const [, p] of rpcPending) p.reject(new Error(errMsg));
+          rpcPending.clear();
+        }
+      });
+
+      await rpcRequest(
+        "initialize",
+        {
+          protocolVersion: 1,
+          clientCapabilities: {},
+          clientInfo: { name: "amadeus", version: "2.0" },
+        },
+        20_000
+      );
+      resetIdleTimer();
+    })();
+    try {
+      await acpInitPromise;
+    } catch (err) {
+      shutdownAcp();
+      throw err;
+    }
+  }
+
   async function listModels({ force = false } = {}) {
     const now = Date.now();
     if (!force && modelsCache.models.length && now - modelsCache.at < 5 * 60 * 1000) {
@@ -187,7 +392,7 @@ export function createAgyBackend({
         return { models: parsed, authenticated: true, installed: true };
       }
     } catch {
-      // Fall through to fallback model descriptors so UI still renders cleanly
+      // Fall through to fallback list
     }
     modelsCache = { at: now - 4 * 60 * 1000, models: FALLBACK_MODELS, authenticated: false };
     return { models: FALLBACK_MODELS, authenticated: false, installed: true };
@@ -218,6 +423,8 @@ export function createAgyBackend({
       forkedFrom: null,
       workspace: meta?.workspace || s.workspace || { mode: "none" },
       conversationId: s.conversationId || "",
+      pendingQuestion: s.pendingQuestion || null,
+      steps: Array.isArray(s.steps) ? s.steps : [],
       updatedAt: Math.max(activityTs, Number(meta?.updatedAt || 0)),
       createdAt: Number(s.createdAt || 0),
     };
@@ -253,6 +460,8 @@ export function createAgyBackend({
       thinkingLevel: EFFORT_ORDER.includes(thinkingLevel) ? thinkingLevel : "high",
       autoApprove: true,
       workspace: workspace || { mode: "none" },
+      pendingQuestion: null,
+      steps: [],
       createdAt: now,
       updatedAt: now,
       messages: [],
@@ -285,6 +494,8 @@ export function createAgyBackend({
 
   function deleteSession(key) {
     abortTurn(key);
+    const s = sessions.get(String(key || ""));
+    if (s?.conversationId) loadedAcpSessions.delete(s.conversationId);
     const existed = sessions.delete(String(key || ""));
     if (existed) persist();
     return existed;
@@ -306,38 +517,31 @@ export function createAgyBackend({
         text: m.text || "",
         entryId: m.id || null,
         tools: Array.isArray(m.tools) ? m.tools : [],
+        ...(Array.isArray(m.steps) && m.steps.length ? { steps: m.steps } : {}),
         ...(files.length ? { files } : {}),
         timestamp: m.timestamp || 0,
       };
     });
   }
 
-  function resolveCliModelArgs(modelId, thinkingLevel) {
+  function resolveAcpModelId(modelId, thinkingLevel) {
     const raw = String(modelId || "agy/gemini-4-neon").replace(/^agy\//, "");
     const catalog = modelsCache.models.length ? modelsCache.models : FALLBACK_MODELS;
     const found = catalog.find((m) => m.id === `agy/${raw}` || m.id === modelId);
     const lvl = EFFORT_ORDER.includes(thinkingLevel) ? thinkingLevel : "high";
-    if (found?.variants?.[lvl]) {
-      return ["--model", found.variants[lvl]];
-    }
-    if (EFFORT_SUFFIX_RE.test(raw)) {
-      return ["--model", raw];
-    }
-    return ["--model", raw, "--effort", lvl];
+    if (found?.variants?.[lvl]) return found.variants[lvl];
+    return raw;
   }
 
   function abortTurn(sessionKey) {
     const active = running.get(String(sessionKey || ""));
     if (!active) return false;
     active.aborted = true;
-    try {
-      active.child.kill("SIGTERM");
-      setTimeout(() => {
-        try {
-          active.child.kill("SIGKILL");
-        } catch {}
-      }, 2000).unref();
-    } catch {}
+    if (active.acpSessionId && acp && !acp.killed) {
+      try {
+        rpcSend({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: active.acpSessionId } });
+      } catch {}
+    }
     return true;
   }
 
@@ -349,8 +553,9 @@ export function createAgyBackend({
     model = "",
     thinkingLevel = "",
     workspace = null,
-    autoApprove = true,
     onDelta = () => {},
+    onSteps = () => {},
+    onQuestion = () => {},
     onFinal = () => {},
     onError = () => {},
   }) {
@@ -371,6 +576,7 @@ export function createAgyBackend({
     const useEffort = EFFORT_ORDER.includes(thinkingLevel) ? thinkingLevel : s.thinkingLevel || "high";
     s.model = useModel;
     s.thinkingLevel = useEffort;
+    s.pendingQuestion = null;
 
     const userMsg = {
       id: "u_" + crypto.randomBytes(4).toString("hex"),
@@ -399,132 +605,154 @@ export function createAgyBackend({
       fs.mkdirSync(cwd, { recursive: true, mode: 0o750 });
     } catch {}
 
-    const args = ["-p", prompt, "--output-format", "stream-json", ...resolveCliModelArgs(useModel, useEffort)];
-    if (s.conversationId) {
-      args.push("--conversation", s.conversationId);
-    }
-    if (autoApprove) {
-      args.push("--dangerously-skip-permissions");
-    }
-
-    const child = spawnImpl(agyBin, args, {
-      cwd,
-      env: { ...process.env, NO_COLOR: "1" },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-
-    const activeEntry = { child, runId, aborted: false };
+    const activeEntry = { runId, acpSessionId: s.conversationId || "", aborted: false };
     running.set(s.key, activeEntry);
 
-    let buf = "";
-    let stderrBuf = "";
-    let accumulatedText = "";
-    let resultText = "";
-    const toolsSet = new Set();
-
-    const handleLine = (line) => {
-      const trimmed = line.trim();
-      if (!trimmed || !trimmed.startsWith("{")) return;
-      let ev;
+    (async () => {
+      let acpSid = "";
       try {
-        ev = JSON.parse(trimmed);
-      } catch {
-        return;
-      }
-      const cid =
-        ev.conversation_id ||
-        ev.step_update?.conversation_id ||
-        ev.result?.conversation_id ||
-        "";
-      if (cid && cid !== s.conversationId) {
-        s.conversationId = cid;
+        await ensureAcp();
+        if (s.conversationId && loadedAcpSessions.has(s.conversationId)) {
+          acpSid = s.conversationId;
+        } else if (s.conversationId) {
+          try {
+            await rpcRequest("session/load", { sessionId: s.conversationId, cwd, mcpServers: [] }, 30_000);
+            acpSid = s.conversationId;
+            loadedAcpSessions.add(acpSid);
+          } catch {
+            // Session not resumable in this ACP instance — start a fresh ACP session
+            const created = await rpcRequest("session/new", { cwd, mcpServers: [] }, 30_000);
+            acpSid = created?.sessionId || "";
+            if (acpSid) {
+              s.conversationId = acpSid;
+              loadedAcpSessions.add(acpSid);
+              persist();
+            }
+          }
+        } else {
+          const created = await rpcRequest("session/new", { cwd, mcpServers: [] }, 30_000);
+          acpSid = created?.sessionId || "";
+          if (acpSid) {
+            s.conversationId = acpSid;
+            loadedAcpSessions.add(acpSid);
+            persist();
+          }
+        }
+
+        if (!acpSid) throw new Error("AGY ACP не вернул sessionId");
+        activeEntry.acpSessionId = acpSid;
+
+        // Set selected model/effort variant cleanly
+        const targetModelId = resolveAcpModelId(useModel, useEffort);
+        if (targetModelId) {
+          await rpcRequest("session/set_model", { sessionId: acpSid, modelId: targetModelId }, 15_000).catch(() => {});
+        }
+
+        let accumulatedText = "";
+        const toolsSet = new Set();
+        let latestSteps = null;
+        let pendingQuestion = null;
+
+        acpSessionListeners.set(acpSid, (upd) => {
+          const kind = upd?.sessionUpdate;
+          if (kind === "agent_message_chunk" && upd.content?.type === "text" && typeof upd.content.text === "string") {
+            accumulatedText += upd.content.text;
+            onDelta({ runId, text: accumulatedText, tools: [...toolsSet], steps: latestSteps });
+            return;
+          }
+          if (kind === "tool_call" || kind === "tool_call_update") {
+            const name = String(upd.name || "").trim();
+            const args = upd.args || upd.rawInput || {};
+            if (name === "ask_question") {
+              const qs = normalizeQuestions(args.questions);
+              if (qs.length && upd.status !== "completed") {
+                pendingQuestion = {
+                  id: String(upd.toolCallId || "q_" + crypto.randomBytes(4).toString("hex")),
+                  sessionKey: s.key,
+                  questions: qs,
+                };
+              }
+              return;
+            }
+            if (name === "update_steps") {
+              const st = normalizeSteps(args.steps);
+              if (st.length) {
+                latestSteps = st;
+                s.steps = st;
+                persist();
+                onSteps({ runId, steps: st });
+              }
+              return;
+            }
+            if (name && !IGNORED_TOOL_NAMES.has(name) && !toolsSet.has(name)) {
+              toolsSet.add(name);
+              onDelta({ runId, text: accumulatedText, tools: [...toolsSet], steps: latestSteps });
+            }
+          }
+        });
+
+        await rpcRequest(
+          "session/prompt",
+          {
+            sessionId: acpSid,
+            prompt: [{ type: "text", text: prompt }],
+          },
+          10 * 60 * 1000
+        );
+
+        acpSessionListeners.delete(acpSid);
+        if (running.get(s.key)?.runId === runId) running.delete(s.key);
+        resetIdleTimer();
+
+        const finalText = accumulatedText.trim();
+        if (activeEntry.aborted) {
+          if (finalText) {
+            s.messages.push({
+              id: "a_" + crypto.randomBytes(4).toString("hex"),
+              role: "assistant",
+              text: finalText + "\n\n_(остановлено)_",
+              tools: [...toolsSet],
+              ...(latestSteps ? { steps: latestSteps } : {}),
+              timestamp: Date.now(),
+            });
+            s.updatedAt = Date.now();
+            persist();
+          }
+          onFinal({ runId, aborted: true, text: finalText, tools: [...toolsSet], steps: latestSteps });
+          return;
+        }
+
+        if (pendingQuestion) {
+          s.pendingQuestion = pendingQuestion;
+        }
+        s.messages.push({
+          id: "a_" + crypto.randomBytes(4).toString("hex"),
+          role: "assistant",
+          text: finalText || (pendingQuestion ? "Агент задал вопрос — выбери вариант ответа." : "(пустой ответ)"),
+          tools: [...toolsSet],
+          ...(latestSteps ? { steps: latestSteps } : {}),
+          timestamp: Date.now(),
+        });
+        s.updatedAt = Date.now();
         persist();
-      }
-      if (ev.event === "step_update" && ev.step_update) {
-        const su = ev.step_update;
-        if (typeof su.text_delta === "string" && su.text_delta.length > 0) {
-          accumulatedText += su.text_delta;
-          onDelta({ runId, text: accumulatedText, tools: [...toolsSet] });
+
+        onFinal({
+          runId,
+          text: finalText,
+          tools: [...toolsSet],
+          steps: latestSteps,
+          pendingQuestion,
+        });
+        if (pendingQuestion) {
+          onQuestion({ runId, question: pendingQuestion });
         }
-        const stType = String(su.step_type || "");
-        const toolName = su.tool_name || su.tool || (stType && stType !== "user_input" && stType !== "agent_response" && stType !== "thinking" && stType !== "thought" ? stType : "");
-        if (toolName && !toolsSet.has(toolName)) {
-          toolsSet.add(toolName);
-          onDelta({ runId, text: accumulatedText, tools: [...toolsSet] });
-        }
-      } else if (ev.event === "result" && ev.result) {
-        if (typeof ev.result.response === "string" && ev.result.response.trim()) {
-          resultText = ev.result.response;
-        }
-      }
-    };
-
-    child.stdout?.on("data", (chunk) => {
-      buf += chunk.toString("utf8");
-      let nl;
-      while ((nl = buf.indexOf("\n")) >= 0) {
-        const line = buf.slice(0, nl);
-        buf = buf.slice(nl + 1);
-        handleLine(line);
-      }
-    });
-
-    child.stderr?.on("data", (chunk) => {
-      if (stderrBuf.length < 8192) {
-        stderrBuf += chunk.toString("utf8");
-      }
-    });
-
-    child.on("error", (err) => {
-      if (running.get(s.key)?.runId === runId) running.delete(s.key);
-      onError({ runId, error: `Ошибка запуска AGY: ${err.message}` });
-    });
-
-    child.on("close", (code) => {
-      if (buf.trim()) handleLine(buf);
-      const wasAborted = activeEntry.aborted;
-      if (running.get(s.key)?.runId === runId) running.delete(s.key);
-
-      if (wasAborted) {
-        if (accumulatedText.trim()) {
-          s.messages.push({
-            id: "a_" + crypto.randomBytes(4).toString("hex"),
-            role: "assistant",
-            text: accumulatedText.trim() + "\n\n_(остановлено)_",
-            tools: [...toolsSet],
-            timestamp: Date.now(),
-          });
-          s.updatedAt = Date.now();
-          persist();
-        }
-        onFinal({ runId, aborted: true, text: accumulatedText.trim(), tools: [...toolsSet] });
-        return;
-      }
-
-      const finalText = (resultText || accumulatedText).trim();
-      if (code !== 0 && !finalText) {
-        const cleanErr = stderrBuf.trim();
-        const isAuthErr = /auth|login|sign.?in|unauthenticated|credential/i.test(cleanErr);
-        const msg = isAuthErr
-          ? "AGY на сервере не авторизован — выполни разовый вход в SSH (`sudo -u nv1c56f5f39540 -H /home/nv1c56f5f39540/.local/bin/agy`)"
-          : cleanErr
-            ? `AGY завершился с ошибкой (${code}): ${cleanErr.slice(0, 300)}`
-            : `AGY завершился с кодом ${code}`;
+      } catch (err) {
+        if (acpSid) acpSessionListeners.delete(acpSid);
+        if (running.get(s.key)?.runId === runId) running.delete(s.key);
+        const msg = err instanceof Error ? err.message : String(err);
         onError({ runId, error: msg });
-        return;
       }
-
-      s.messages.push({
-        id: "a_" + crypto.randomBytes(4).toString("hex"),
-        role: "assistant",
-        text: finalText || "(пустой ответ)",
-        tools: [...toolsSet],
-        timestamp: Date.now(),
-      });
-      s.updatedAt = Date.now();
-      persist();
-      onFinal({ runId, text: finalText, tools: [...toolsSet] });
-    });
+    })();
 
     return { ok: true, runId, status: "accepted" };
   }
@@ -541,6 +769,7 @@ export function createAgyBackend({
     formatSessionSummary,
     sendTurn,
     abortTurn,
+    shutdown: shutdownAcp,
     hasActiveRun: (key) => running.has(String(key || "")),
   };
 }

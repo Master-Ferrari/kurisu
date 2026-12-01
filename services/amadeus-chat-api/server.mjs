@@ -1437,6 +1437,8 @@ export function createChatApiServer({
             sessionKey: key,
             hasActiveRun: agyBackend.hasActiveRun(key),
             workspace,
+            pendingQuestion: agySess.pendingQuestion || null,
+            steps: agySess.steps || [],
             messages,
           });
         }
@@ -1528,6 +1530,12 @@ export function createChatApiServer({
                 state: "delta",
                 message: { role: "assistant", content: [{ type: "text", text }] },
               });
+            },
+            onSteps: ({ runId, steps }) => {
+              broadcastToOwner(owner, "steps", { sessionKey: key, runId, steps });
+            },
+            onQuestion: ({ runId, question }) => {
+              broadcastToOwner(owner, "question", { sessionKey: key, runId, question });
             },
             onFinal: ({ runId, text, aborted }) => {
               broadcastToOwner(owner, "chat", {
@@ -1737,6 +1745,11 @@ export function createChatApiServer({
     }
   });
 
+  server.on("close", () => {
+    try {
+      agyBackend.shutdown?.();
+    } catch {}
+  });
   return { server, handleGatewayEvent };
 }
 

@@ -575,6 +575,8 @@ const state = {
   mirrorTelegram: true,
   streamingText: '',
   streamingRunId: null,
+  streamingSteps: [],
+  pendingQuestion: null,
   lastStreamEventAt: 0,
   streamWatchdog: null,
   blinkOn: true,
@@ -939,19 +941,301 @@ function activeThinkingOptions() {
   return ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 }
 
+function parseInlineMarkdown(raw, baseStyle = {}, linksOut = null) {
+  const s = String(raw || '');
+  const runs = [];
+  let buf = '';
+  const flush = () => {
+    if (buf) {
+      runs.push({ ...baseStyle, text: buf });
+      buf = '';
+    }
+  };
+  let i = 0;
+  while (i < s.length) {
+    // Escaped markdown char \* \_ \` \~ \[
+    if (s[i] === '\\' && i + 1 < s.length && '*_`~[]\\'.includes(s[i + 1])) {
+      buf += s[i + 1];
+      i += 2;
+      continue;
+    }
+    // Inline code: `code`
+    if (s[i] === '`') {
+      const end = s.indexOf('`', i + 1);
+      if (end > i + 1) {
+        flush();
+        runs.push({
+          ...baseStyle,
+          text: s.slice(i + 1, end),
+          color: PALETTE.codeInk,
+          bg: PALETTE.codeBg,
+          italic: false,
+        });
+        i = end + 1;
+        continue;
+      }
+    }
+    // Markdown link: [label](url)
+    if (s[i] === '[') {
+      const closeBr = s.indexOf(']', i + 1);
+      if (closeBr > i + 1 && s[closeBr + 1] === '(') {
+        const closePar = s.indexOf(')', closeBr + 2);
+        if (closePar > closeBr + 2) {
+          const label = s.slice(i + 1, closeBr);
+          const url = s.slice(closeBr + 2, closePar).trim();
+          if (/^(?:https?:\/\/|file:\/\/\/|explorer:\/\/)/i.test(url)) {
+            flush();
+            runs.push({ ...baseStyle, text: label, color: PALETTE.positive, underline: true });
+            if (Array.isArray(linksOut)) linksOut.push({ label, url });
+            i = closePar + 1;
+            continue;
+          }
+        }
+      }
+    }
+    // Bold + italic: ***text***
+    if (s.startsWith('***', i)) {
+      const end = s.indexOf('***', i + 3);
+      if (end > i + 3) {
+        flush();
+        runs.push(...parseInlineMarkdown(s.slice(i + 3, end), { ...baseStyle, bold: true, italic: true }, linksOut));
+        i = end + 3;
+        continue;
+      }
+    }
+    // Bold: **text**
+    if (s.startsWith('**', i)) {
+      const end = s.indexOf('**', i + 2);
+      if (end > i + 2) {
+        flush();
+        runs.push(...parseInlineMarkdown(s.slice(i + 2, end), { ...baseStyle, bold: true }, linksOut));
+        i = end + 2;
+        continue;
+      }
+    }
+    // Strikethrough: ~~text~~
+    if (s.startsWith('~~', i)) {
+      const end = s.indexOf('~~', i + 2);
+      if (end > i + 2) {
+        flush();
+        runs.push(...parseInlineMarkdown(s.slice(i + 2, end), { ...baseStyle, strike: true, color: PALETTE.muted }, linksOut));
+        i = end + 2;
+        continue;
+      }
+    }
+    // Italic: *text* (not followed by space)
+    if (s[i] === '*' && s[i + 1] && s[i + 1] !== ' ' && s[i + 1] !== '*') {
+      const end = s.indexOf('*', i + 1);
+      if (end > i + 1 && s[end - 1] !== ' ') {
+        flush();
+        runs.push(...parseInlineMarkdown(s.slice(i + 1, end), { ...baseStyle, italic: true }, linksOut));
+        i = end + 1;
+        continue;
+      }
+    }
+    // Italic: _text_ (word boundary only, preserves snake_case)
+    if (s[i] === '_' && (i === 0 || /[\s([{"'«]/.test(s[i - 1])) && s[i + 1] && s[i + 1] !== ' ' && s[i + 1] !== '_') {
+      const end = s.indexOf('_', i + 1);
+      if (end > i + 1 && s[end - 1] !== ' ' && (!s[end + 1] || /[\s.,;:!?)\]}"'»]/.test(s[end + 1]))) {
+        flush();
+        runs.push(...parseInlineMarkdown(s.slice(i + 1, end), { ...baseStyle, italic: true }, linksOut));
+        i = end + 1;
+        continue;
+      }
+    }
+    buf += s[i];
+    i++;
+  }
+  flush();
+  return runs;
+}
+
+function wrapRichRuns(runs, maxWidth) {
+  const width = Math.max(4, maxWidth);
+  const lines = [];
+  let curLine = [];
+  let curW = 0;
+
+  const pushLine = () => {
+    lines.push(curLine.length ? curLine : [{ text: ' ' }]);
+    curLine = [];
+    curW = 0;
+  };
+  const appendRun = (style, text) => {
+    if (!text) return;
+    const prev = curLine[curLine.length - 1];
+    if (
+      prev &&
+      prev.color === style.color &&
+      prev.bg === style.bg &&
+      Boolean(prev.bold) === Boolean(style.bold) &&
+      Boolean(prev.italic) === Boolean(style.italic) &&
+      Boolean(prev.strike) === Boolean(style.strike) &&
+      Boolean(prev.underline) === Boolean(style.underline)
+    ) {
+      prev.text += text;
+    } else {
+      curLine.push({ ...style, text });
+    }
+    curW += textWidth(text);
+  };
+
+  for (const run of runs) {
+    if (!run || !run.text) continue;
+    const { text: raw, ...style } = run;
+    const tokens = String(raw).replace(/\t/g, '    ').split(/( +)/);
+    for (const tok of tokens) {
+      if (!tok) continue;
+      const tw = textWidth(tok);
+      if (curW + tw <= width) {
+        appendRun(style, tok);
+      } else if (/^ +$/.test(tok)) {
+        if (curW > 0) pushLine();
+      } else if (tw <= width) {
+        if (curW > 0) pushLine();
+        appendRun(style, tok);
+      } else {
+        if (curW > 0) pushLine();
+        let chunk = '';
+        let cw = 0;
+        for (const ch of [...tok]) {
+          const gw = textWidth(ch);
+          if (cw + gw > width && chunk) {
+            appendRun(style, chunk);
+            pushLine();
+            chunk = '';
+            cw = 0;
+          }
+          chunk += ch;
+          cw += gw;
+        }
+        if (chunk) appendRun(style, chunk);
+      }
+    }
+  }
+  if (curLine.length || !lines.length) lines.push(curLine.length ? curLine : [{ text: ' ' }]);
+  return lines;
+}
+
+function stripInlineMdPlain(s) {
+  return String(s || '')
+    .replace(/\[([^\]]+)\]\((?:https?:\/\/|file:\/\/\/|explorer:\/\/)[^)]+\)/gi, '$1')
+    .replace(/\*\*\*([^*]+)\*\*\*/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/~~([^~]+)~~/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/(^|[\s([{"'«])\*([^*\s][^*]*?)\*/g, '$1$2')
+    .trim();
+}
+
+function isTableSepLine(line) {
+  const t = line.trim();
+  return t.includes('|') && /^\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?$/.test(t);
+}
+
+function splitTableRow(line) {
+  let t = line.trim();
+  if (t.startsWith('|')) t = t.slice(1);
+  if (t.endsWith('|')) t = t.slice(0, -1);
+  return t.split('|').map((c) => c.trim());
+}
+
 function parseMessageBlocks(raw) {
   const text = String(raw || '');
   const parts = [];
   const re = /```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g;
   let last = 0;
   let m;
+  const pushTextChunk = (chunk) => {
+    const lines = chunk.split('\n');
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      // Markdown table detection
+      if (line.includes('|') && i + 1 < lines.length && isTableSepLine(lines[i + 1])) {
+        const headers = splitTableRow(line);
+        const rows = [];
+        i += 2;
+        while (i < lines.length && lines[i].includes('|') && lines[i].trim() !== '') {
+          rows.push(splitTableRow(lines[i]));
+          i++;
+        }
+        parts.push({ kind: 'table', headers, rows });
+        continue;
+      }
+      // Horizontal rule
+      if (/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(line)) {
+        parts.push({ kind: 'hr' });
+        i++;
+        continue;
+      }
+      // Heading
+      const hm = line.match(/^\s*(#{1,4})\s+(.+)$/);
+      if (hm) {
+        parts.push({ kind: 'heading', level: hm[1].length, text: hm[2].trim() });
+        i++;
+        continue;
+      }
+      // Blockquote
+      if (/^\s*>\s?/.test(line)) {
+        const qLines = [];
+        while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+          qLines.push(lines[i].replace(/^\s*>\s?/, ''));
+          i++;
+        }
+        parts.push({ kind: 'quote', lines: qLines });
+        continue;
+      }
+      // Checklist / bullet / numbered list item
+      const chkM = line.match(/^(\s*)[-*+]\s+\[([ xX✓])\]\s+(.*)$/);
+      if (chkM) {
+        parts.push({
+          kind: 'list',
+          indent: Math.min(8, Math.floor(chkM[1].length / 2) * 2),
+          bullet: chkM[2] === ' ' ? '☐ ' : '☑ ',
+          bulletColor: chkM[2] === ' ' ? 'muted' : 'green',
+          text: chkM[3],
+        });
+        i++;
+        continue;
+      }
+      const ulM = line.match(/^(\s*)[-*+]\s+(.*)$/);
+      if (ulM) {
+        parts.push({
+          kind: 'list',
+          indent: Math.min(8, Math.floor(ulM[1].length / 2) * 2),
+          bullet: '• ',
+          bulletColor: 'positive',
+          text: ulM[2],
+        });
+        i++;
+        continue;
+      }
+      const olM = line.match(/^(\s*)(\d+\.)\s+(.*)$/);
+      if (olM) {
+        parts.push({
+          kind: 'list',
+          indent: Math.min(8, Math.floor(olM[1].length / 2) * 2),
+          bullet: olM[2] + ' ',
+          bulletColor: 'positive',
+          text: olM[3],
+        });
+        i++;
+        continue;
+      }
+      // Blank line or plain paragraph line
+      parts.push({ kind: 'line', text: line });
+      i++;
+    }
+  };
+
   while ((m = re.exec(text)) !== null) {
-    if (m.index > last) parts.push({ kind: 'text', content: text.slice(last, m.index) });
+    if (m.index > last) pushTextChunk(text.slice(last, m.index));
     parts.push({ kind: 'code', lang: m[1] || 'code', content: m[2].replace(/\n$/, '') });
     last = m.index + m[0].length;
   }
-  if (last < text.length) parts.push({ kind: 'text', content: text.slice(last) });
-  if (!parts.length) parts.push({ kind: 'text', content: '' });
+  if (last < text.length) pushTextChunk(text.slice(last));
+  if (!parts.length) parts.push({ kind: 'line', text: '' });
   return parts;
 }
 
@@ -1439,6 +1723,7 @@ function buildMessageItems(innerW, viewH) {
       role: 'assistant',
       text: state.streamingText || `Пишет${dots}`,
       tools: [...state.activeTools],
+      steps: state.streamingSteps.length ? [...state.streamingSteps] : undefined,
       streaming: true,
     });
   }
@@ -1501,7 +1786,20 @@ function buildMessageItems(innerW, viewH) {
     const displayRawText = explorerLinks.length
       ? String(m.text || '').replace(/\[([^\]]+)\]\(explorer:\/\/[^)]+\)/gi, '').trim()
       : m.text;
+    const baseTextColor = isUser ? PALETTE.userAccent : PALETTE.foreground;
+    const mdLinks = [];
+    const seenMdLinks = new Set();
+    const collectLink = (lnk) => {
+      if (!lnk?.url || seenMdLinks.has(lnk.url)) return;
+      seenMdLinks.add(lnk.url);
+      mdLinks.push(lnk);
+    };
     const blocks = parseMessageBlocks(displayRawText);
+    const bodyW = Math.max(12, contentW - 2);
+    // Trim leading/trailing empty 'line' blocks around code/tables
+    while (blocks.length > 1 && blocks[0].kind === 'line' && !blocks[0].text.trim()) blocks.shift();
+    while (blocks.length > 1 && blocks[blocks.length - 1].kind === 'line' && !blocks[blocks.length - 1].text.trim()) blocks.pop();
+
     for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
       const b = blocks[bIdx];
       if (b.kind === 'code') {
@@ -1550,18 +1848,245 @@ function buildMessageItems(innerW, viewH) {
 
         items.push({ id: `mcb-${idx}-${bIdx}`, type: 'text', x: 1, y, width: codeW + 2, text: '│ ╰' + '─'.repeat(Math.max(1, codeW - 1)), color: PALETTE.dim });
         y++;
+      } else if (b.kind === 'hr') {
+        items.push(
+          { id: `mhr-r-${idx}-${bIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
+          { id: `mhr-${idx}-${bIdx}`, type: 'text', x: 3, y, width: bodyW, text: '─'.repeat(Math.max(4, Math.min(bodyW, 44))), color: PALETTE.line }
+        );
+        y++;
+      } else if (b.kind === 'heading') {
+        const tmpLinks = [];
+        const runs = parseInlineMarkdown(b.text, { color: PALETTE.positive, bold: true }, tmpLinks);
+        tmpLinks.forEach(collectLink);
+        const wrapped = wrapRichRuns(runs, bodyW);
+        wrapped.forEach((rLine, li) => {
+          items.push(
+            { id: `mh-r-${idx}-${bIdx}-${li}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
+            { id: `mhd-${idx}-${bIdx}-${li}`, type: 'rich', x: 3, y, width: bodyW, runs: rLine }
+          );
+          y++;
+        });
+      } else if (b.kind === 'quote') {
+        const qW = Math.max(8, bodyW - 2);
+        b.lines.forEach((ql, qi) => {
+          const tmpLinks = [];
+          const runs = parseInlineMarkdown(ql, { color: PALETTE.muted, italic: true }, tmpLinks);
+          tmpLinks.forEach(collectLink);
+          const wrapped = wrapRichRuns(runs, qW);
+          wrapped.forEach((rLine, li) => {
+            items.push(
+              { id: `mq-r-${idx}-${bIdx}-${qi}-${li}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
+              {
+                id: `mq-${idx}-${bIdx}-${qi}-${li}`,
+                type: 'rich',
+                x: 3,
+                y,
+                width: bodyW,
+                runs: [{ text: '┃ ', color: PALETTE.line }, ...rLine],
+              }
+            );
+            y++;
+          });
+        });
+      } else if (b.kind === 'list') {
+        const pad = ' '.repeat(b.indent || 0);
+        const bCol = b.bulletColor === 'green' ? PALETTE.green : b.bulletColor === 'muted' ? PALETTE.muted : PALETTE.positive;
+        const prefixW = (b.indent || 0) + textWidth(b.bullet);
+        const itemW = Math.max(8, bodyW - prefixW);
+        const tmpLinks = [];
+        const runs = parseInlineMarkdown(b.text, { color: baseTextColor }, tmpLinks);
+        tmpLinks.forEach(collectLink);
+        const wrapped = wrapRichRuns(runs, itemW);
+        wrapped.forEach((rLine, li) => {
+          const leadRuns =
+            li === 0
+              ? [
+                  ...(pad ? [{ text: pad, color: baseTextColor }] : []),
+                  { text: b.bullet, color: bCol, bold: b.bulletColor === 'positive' },
+                ]
+              : [{ text: ' '.repeat(prefixW), color: baseTextColor }];
+          items.push(
+            { id: `ml-r-${idx}-${bIdx}-${li}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
+            { id: `ml-${idx}-${bIdx}-${li}`, type: 'rich', x: 3, y, width: bodyW, runs: [...leadRuns, ...rLine] }
+          );
+          y++;
+        });
+      } else if (b.kind === 'table') {
+        const colCount = Math.max(b.headers.length, ...b.rows.map((r) => r.length), 1);
+        const cleanHeaders = Array.from({ length: colCount }, (_, ci) => stripInlineMdPlain(b.headers[ci] || ''));
+        const cleanRows = b.rows.map((r) => Array.from({ length: colCount }, (_, ci) => stripInlineMdPlain(r[ci] || '')));
+        const widths = Array.from({ length: colCount }, (_, ci) =>
+          Math.max(3, textWidth(cleanHeaders[ci]), ...cleanRows.map((r) => textWidth(r[ci])))
+        );
+        // Shrink widest columns proportionally if table exceeds available width
+        const overhead = 1 + colCount * 3; // │ + (space + content + space + │) * cols
+        const maxCellsTotal = Math.max(colCount * 3, bodyW - overhead);
+        let sumW = widths.reduce((a, v) => a + v, 0);
+        while (sumW > maxCellsTotal) {
+          let maxI = 0;
+          for (let ci = 1; ci < colCount; ci++) if (widths[ci] > widths[maxI]) maxI = ci;
+          if (widths[maxI] <= 3) break;
+          widths[maxI]--;
+          sumW--;
+        }
+        const padCell = (txt, w) => {
+          const fitted = fitText(txt, w, true);
+          const rem = Math.max(0, w - textWidth(fitted));
+          return ' ' + fitted + ' '.repeat(rem) + ' ';
+        };
+        const topBorder = '┌' + widths.map((w) => '─'.repeat(w + 2)).join('┬') + '┐';
+        const midBorder = '├' + widths.map((w) => '─'.repeat(w + 2)).join('┼') + '┤';
+        const botBorder = '└' + widths.map((w) => '─'.repeat(w + 2)).join('┴') + '┘';
+
+        items.push(
+          { id: `mtb-rt-${idx}-${bIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
+          { id: `mtb-t-${idx}-${bIdx}`, type: 'text', x: 3, y, width: bodyW, text: topBorder, color: PALETTE.line }
+        );
+        y++;
+        const hdrRuns = [{ text: '│', color: PALETTE.line }];
+        cleanHeaders.forEach((hTxt, ci) => {
+          hdrRuns.push({ text: padCell(hTxt, widths[ci]), color: PALETTE.positive, bold: true });
+          hdrRuns.push({ text: '│', color: PALETTE.line });
+        });
+        items.push(
+          { id: `mtb-rh-${idx}-${bIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
+          { id: `mtb-h-${idx}-${bIdx}`, type: 'rich', x: 3, y, width: bodyW, runs: hdrRuns }
+        );
+        y++;
+        items.push(
+          { id: `mtb-rm-${idx}-${bIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
+          { id: `mtb-m-${idx}-${bIdx}`, type: 'text', x: 3, y, width: bodyW, text: midBorder, color: PALETTE.line }
+        );
+        y++;
+        cleanRows.forEach((row, ri) => {
+          const rRuns = [{ text: '│', color: PALETTE.line }];
+          row.forEach((cTxt, ci) => {
+            rRuns.push({ text: padCell(cTxt, widths[ci]), color: baseTextColor });
+            rRuns.push({ text: '│', color: PALETTE.line });
+          });
+          items.push(
+            { id: `mtb-rr-${idx}-${bIdx}-${ri}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
+            { id: `mtb-r-${idx}-${bIdx}-${ri}`, type: 'rich', x: 3, y, width: bodyW, runs: rRuns }
+          );
+          y++;
+        });
+        items.push(
+          { id: `mtb-rb-${idx}-${bIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
+          { id: `mtb-b-${idx}-${bIdx}`, type: 'text', x: 3, y, width: bodyW, text: botBorder, color: PALETTE.line }
+        );
+        y++;
       } else {
-        const cleaned = b.content.trimEnd();
-        if (!cleaned && (blocks.length > 1 || hasFiles || explorerLinks.length)) continue;
-        const textLines = wrapWords(cleaned || ' ', contentW - 2);
-        textLines.forEach((tl, li) => {
+        const lineText = b.text ?? b.content ?? '';
+        if (!lineText.trim()) {
+          items.push({ id: `mbl-${idx}-${bIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
+          y++;
+          continue;
+        }
+        const tmpLinks = [];
+        const runs = parseInlineMarkdown(lineText, { color: baseTextColor }, tmpLinks);
+        tmpLinks.forEach(collectLink);
+        const wrapped = wrapRichRuns(runs, bodyW);
+        wrapped.forEach((rLine, li) => {
           items.push(
             { id: `mt-${idx}-${bIdx}-${li}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
-            { id: `mb-${idx}-${bIdx}-${li}`, type: 'text', x: 3, y, width: contentW - 2, text: tl, color: isUser ? PALETTE.userAccent : PALETTE.foreground }
+            { id: `mb-${idx}-${bIdx}-${li}`, type: 'rich', x: 3, y, width: bodyW, runs: rLine }
           );
           y++;
         });
       }
+    }
+
+    // Render live agent checklist steps if present (AGY update_steps)
+    if (Array.isArray(m.steps) && m.steps.length) {
+      items.push(
+        { id: `mst-hr-${idx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
+        { id: `mst-h-${idx}`, type: 'text', x: 3, y, width: bodyW, text: 'шаги:', color: PALETTE.muted }
+      );
+      y++;
+      m.steps.forEach((st, si) => {
+        const icon =
+          st.status === 'done'
+            ? '✓ '
+            : st.status === 'in_progress'
+              ? '◐ '
+              : st.status === 'failed'
+                ? '✕ '
+                : '○ ';
+        const col =
+          st.status === 'done'
+            ? PALETTE.green
+            : st.status === 'in_progress'
+              ? PALETTE.amber
+              : st.status === 'failed'
+                ? PALETTE.negative
+                : PALETTE.dim;
+        items.push(
+          { id: `mst-r-${idx}-${si}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
+          {
+            id: `mst-${idx}-${si}`,
+            type: 'rich',
+            x: 3,
+            y,
+            width: bodyW,
+            runs: [
+              { text: '  ' + icon, color: col, bold: st.status === 'in_progress' },
+              {
+                text: fitText(st.title || '', Math.max(8, bodyW - 5), true),
+                color: st.status === 'done' ? PALETTE.muted : PALETTE.foreground,
+                strike: st.status === 'skipped',
+              },
+            ],
+          }
+        );
+        y++;
+      });
+    }
+
+    // Render clickable buttons for markdown links (https:// or file:/// in user storage)
+    if (!isUser && !m.streaming && mdLinks.length) {
+      const ownerId = state.me?.owner || '';
+      mdLinks.slice(0, 8).forEach((lnk, li) => {
+        const isWeb = /^https?:\/\//i.test(lnk.url);
+        const isFile = /^file:\/\//i.test(lnk.url);
+        if (!isWeb && !isFile) return;
+        const cleanFilePath = isFile ? decodeURIComponent(lnk.url.replace(/^file:\/\//i, '').replace(/#.*$/, '')) : '';
+        const storageMarker = ownerId ? `/user-repos/${ownerId}` : '';
+        const inPersonalStorage = isFile && storageMarker && cleanFilePath.includes(storageMarker);
+        const btnLabel = fitText(lnk.label || (isWeb ? lnk.url : cleanFilePath.split('/').pop() || 'файл'), Math.max(10, contentW - 10), true);
+        const btnTxt = isWeb ? `[↗ ${btnLabel}]` : inPersonalStorage ? `[📁 ${btnLabel}]` : `[📄 ${btnLabel}]`;
+        items.push(
+          { id: `mlk-r-${idx}-${li}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
+          {
+            id: `mlk-${idx}-${li}`,
+            type: 'button',
+            x: 3,
+            y,
+            text: btnTxt,
+            color: PALETTE.positive,
+            bg: PALETTE.codeBg,
+            onActivate: () => {
+              if (isWeb) {
+                window.open(lnk.url, '_blank', 'noopener,noreferrer');
+              } else if (inPersonalStorage) {
+                const rel = cleanFilePath.slice(cleanFilePath.indexOf(storageMarker) + storageMarker.length).replace(/^\/+/, '');
+                if (!rel) {
+                  openStorageAt('.', '');
+                } else {
+                  const parts = rel.split('/');
+                  const dirRel = parts.length > 1 ? parts.slice(0, -1).join('/') : '.';
+                  openStorageAt(dirRel, rel);
+                }
+              } else if (getNative()?.openInExplorer) {
+                openLocalInExplorer(cleanFilePath);
+              } else {
+                navigator.clipboard?.writeText(cleanFilePath).catch(() => {});
+                showNotice(`Путь скопирован: ${cleanFilePath}`);
+              }
+            },
+          }
+        );
+        y++;
+      });
     }
 
     // Render attached media/files received from Kurisu (image preview + download, or direct file download)
@@ -1669,6 +2194,22 @@ function buildMessageItems(innerW, viewH) {
         options: menuOpts,
       });
     }
+    y += 2;
+  }
+
+  if (state.pendingQuestion && state.pendingQuestion.sessionKey === state.activeKey && !state.streamingRunId) {
+    const qCnt = state.pendingQuestion.questions?.length || 1;
+    const btnTxt = qCnt > 1 ? `[? ответить на вопросы агента (${qCnt})]` : '[? ответить на вопрос агента]';
+    items.push({
+      id: 'btn-open-pending-q',
+      type: 'button',
+      x: 2,
+      y,
+      text: btnTxt,
+      color: PALETTE.positive,
+      bg: PALETTE.codeBg,
+      onActivate: () => openAskQuestionModal(state.pendingQuestion),
+    });
     y += 2;
   }
 
@@ -2546,6 +3087,140 @@ function buildModalOverlay() {
         { id: 'fk-input', type: 'input', x: 3, y: 6, width: w - 6, value: m.title || '', label: 'название ветки', maxLength: 72, onInput: (v) => { m.title = v; }, onSubmit: submit },
         { id: 'fk-ok', type: 'button', x: 3, y: 9, text: '[создать ветку]', color: PALETTE.positive, onActivate: submit },
         { id: 'fk-cancel', type: 'button', x: 22, y: 9, text: '[отмена]', color: PALETTE.muted, intent: 'danger', onActivate: () => { state.modal = null; draw(); } },
+      ],
+    };
+  }
+
+  if (m.kind === 'ask-question' && Array.isArray(m.questions) && m.questions.length) {
+    const w = Math.min(state.cols - 4, 72);
+    const innerW = Math.max(24, w - 6);
+    const scrollItems = [];
+    let sy = 0;
+
+    m.questions.forEach((q, qi) => {
+      const sel = m.answers[qi] || (q.multiSelect ? [] : '');
+      const otherVal = m.others[qi] || '';
+      const qTitle = `${m.questions.length > 1 ? `${qi + 1}. ` : ''}${q.question}${q.multiSelect ? ' (можно несколько)' : ''}`;
+      const qLines = wrapWords(qTitle, innerW - 2);
+      qLines.forEach((ql, li) => {
+        scrollItems.push({
+          id: `aq-q-${qi}-${li}`,
+          type: 'rich',
+          x: 1,
+          y: sy++,
+          width: innerW - 2,
+          runs: [{ text: ql, color: PALETTE.positive, bold: true }],
+        });
+      });
+
+      (q.options || []).forEach((opt, oi) => {
+        const isPicked = q.multiSelect ? Array.isArray(sel) && sel.includes(opt) : sel === opt;
+        const prefix = q.multiSelect ? (isPicked ? '[✓] ' : '[ ] ') : isPicked ? '(●) ' : '( ) ';
+        const optTxt = fitText(`${prefix}${opt}`, innerW - 3, true);
+        scrollItems.push({
+          id: `aq-opt-${qi}-${oi}`,
+          type: 'button',
+          x: 2,
+          y: sy++,
+          width: innerW - 2,
+          fullHitWidth: true,
+          text: optTxt,
+          color: isPicked ? PALETTE.positive : PALETTE.foreground,
+          bg: isPicked ? PALETTE.activeBg : undefined,
+          onActivate: () => {
+            if (q.multiSelect) {
+              const cur = Array.isArray(m.answers[qi]) ? [...m.answers[qi]] : [];
+              const idx = cur.indexOf(opt);
+              if (idx >= 0) cur.splice(idx, 1);
+              else cur.push(opt);
+              m.answers[qi] = cur;
+            } else {
+              m.answers[qi] = opt;
+              m.others[qi] = '';
+            }
+            draw();
+          },
+        });
+      });
+
+      scrollItems.push(
+        { id: `aq-ol-${qi}`, type: 'text', x: 2, y: sy, width: 8, text: 'Другое:', color: PALETTE.dim },
+        {
+          id: `aq-other-${qi}`,
+          type: 'input',
+          x: 11,
+          y: sy,
+          width: Math.max(12, innerW - 12),
+          value: otherVal,
+          placeholder: 'свой вариант…',
+          label: `свой ответ на вопрос ${qi + 1}`,
+          maxLength: 200,
+          onInput: (v) => {
+            m.others[qi] = v;
+            if (!q.multiSelect && v.trim()) m.answers[qi] = '';
+          },
+        }
+      );
+      sy += 2;
+    });
+
+    const maxModalH = Math.max(12, state.rows - 4);
+    const h = Math.min(maxModalH, Math.max(12, sy + 6));
+    const x = Math.floor((state.cols - w) / 2);
+    const y = Math.floor((state.rows - h) / 2);
+
+    const submitAnswers = async () => {
+      const lines = [];
+      m.questions.forEach((q, qi) => {
+        const picked = m.answers[qi];
+        const custom = (m.others[qi] || '').trim();
+        let ans = '';
+        if (q.multiSelect) {
+          const arr = Array.isArray(picked) ? [...picked] : [];
+          if (custom) arr.push(custom);
+          ans = arr.join(', ');
+        } else {
+          ans = custom || (typeof picked === 'string' ? picked : '');
+        }
+        if (ans) {
+          lines.push(m.questions.length > 1 ? `${qi + 1}. ${q.question}: ${ans}` : ans);
+        }
+      });
+      if (!lines.length) {
+        showNotice('Выбери хотя бы один вариант или введи свой ответ');
+        return;
+      }
+      state.modal = null;
+      state.pendingQuestion = null;
+      draw();
+      await sendMessage(lines.join('\n'));
+    };
+
+    return {
+      id: 'modal-overlay',
+      type: 'overlay',
+      x,
+      y,
+      width: w,
+      height: h,
+      label: 'вопрос от агента',
+      onDismiss: () => { state.modal = null; draw(); },
+      items: [
+        { id: 'aq-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'вопрос от агента', color: PALETTE.positive, dividers: [h - 4] },
+        modalCloseBtn('aq-close', w),
+        {
+          id: 'aq-scroll',
+          type: 'scroll',
+          x: 2,
+          y: 2,
+          width: w - 4,
+          height: Math.max(4, h - 6),
+          label: 'варианты ответа',
+          contentRows: Math.max(4, sy),
+          items: scrollItems,
+        },
+        { id: 'aq-send', type: 'button', x: 3, y: h - 2, text: '[отправить ответ]', color: PALETTE.positive, onActivate: submitAnswers },
+        { id: 'aq-hide', type: 'button', x: 24, y: h - 2, text: '[свернуть]', color: PALETTE.muted, onActivate: () => { state.modal = null; draw(); } },
       ],
     };
   }
@@ -4161,12 +4836,14 @@ async function refreshActiveHistory(forceClearIfIdle = false) {
     const stickBottom = state.screen === 'main' && frame.isNearBottom('scroll-messages');
     const prevCount = state.messages.length;
     state.messages = hist.messages || [];
+    state.pendingQuestion = hist.pendingQuestion || null;
     const s = activeSession();
     if (hist.workspace && s) s.workspace = hist.workspace;
     if (!hist.hasActiveRun && (forceClearIfIdle || state.streamingRunId)) {
       stopStreamWatchdog();
       state.streamingRunId = null;
       state.streamingText = '';
+      state.streamingSteps = [];
       state.activeTools = [];
     }
     draw();
@@ -4207,6 +4884,8 @@ async function selectSession(key) {
   state.loadingHistory = true;
   state.streamingRunId = null;
   state.streamingText = '';
+  state.streamingSteps = [];
+  state.pendingQuestion = null;
   state.activeTools = [];
   const s = activeSession();
   if (s?.thinkingLevel) state.thinking = s.thinkingLevel;
@@ -4225,6 +4904,7 @@ async function selectSession(key) {
     if (state.activeKey !== key) return;
     state.loadingHistory = false;
     state.messages = hist.messages || [];
+    state.pendingQuestion = hist.pendingQuestion || null;
     if (hist.workspace && s) s.workspace = hist.workspace;
     if (hist.hasActiveRun) {
       state.streamingRunId = 'active';
@@ -4594,14 +5274,29 @@ async function deleteStorageItem(relPath, label) {
   }
 }
 
-async function sendMessage() {
+function openAskQuestionModal(qPayload) {
+  if (!qPayload || !Array.isArray(qPayload.questions) || !qPayload.questions.length) return;
+  const answers = qPayload.questions.map((q) => (q.multiSelect ? [] : ''));
+  const others = qPayload.questions.map(() => '');
+  state.modal = {
+    kind: 'ask-question',
+    id: qPayload.id || '',
+    questions: qPayload.questions,
+    answers,
+    others,
+  };
+  draw();
+}
+
+async function sendMessage(overrideText = null) {
   if (!state.activeKey || state.streamingRunId) return;
-  const text = state.composerText.trim();
-  if (state.pendingAttachments.some((a) => a.status === 'uploading')) {
+  const isOverride = typeof overrideText === 'string';
+  const text = (isOverride ? overrideText : state.composerText).trim();
+  if (!isOverride && state.pendingAttachments.some((a) => a.status === 'uploading')) {
     showNotice('Дождись окончания загрузки файлов…');
     return;
   }
-  const readyAtts = state.pendingAttachments.filter((a) => a.status === 'ready' && a.relPath);
+  const readyAtts = isOverride ? [] : state.pendingAttachments.filter((a) => a.status === 'ready' && a.relPath);
   if (!text && !readyAtts.length) return;
 
   const s = activeSession();
@@ -4609,9 +5304,12 @@ async function sendMessage() {
   const thinkOpts = activeThinkingOptions();
   const thinking = thinkOpts.length ? (thinkOpts.includes(state.thinking) ? state.thinking : thinkOpts[0]) : undefined;
 
-  state.composerText = '';
-  state.composerClearFlag = true;
-  state.pendingAttachments = [];
+  if (!isOverride) {
+    state.composerText = '';
+    state.composerClearFlag = true;
+    state.pendingAttachments = [];
+  }
+  state.pendingQuestion = null;
   state.messages.push({
     role: 'user',
     text,
@@ -4620,6 +5318,7 @@ async function sendMessage() {
   });
   state.streamingRunId = 'pending';
   state.streamingText = '';
+  state.streamingSteps = [];
   state.activeTools = [];
   startStreamWatchdog();
   playSfx('send');
@@ -4661,6 +5360,8 @@ async function abortRun() {
   stopStreamWatchdog();
   state.streamingRunId = null;
   state.streamingText = '';
+  state.streamingSteps = [];
+  state.pendingQuestion = null;
   state.activeTools = [];
   await refreshActiveHistory(true);
 }
@@ -4679,6 +5380,20 @@ async function handleStreamEvent(eventName, rawData) {
   try {
     const p = typeof rawData === 'string' ? JSON.parse(rawData) : rawData;
     if (!p || typeof p !== 'object') return;
+    if (eventName === 'steps') {
+      if (p.sessionKey !== state.activeKey) return;
+      state.lastStreamEventAt = Date.now();
+      state.streamingSteps = Array.isArray(p.steps) ? p.steps : [];
+      draw();
+      return;
+    }
+    if (eventName === 'question') {
+      if (p.sessionKey !== state.activeKey || !p.question?.questions?.length) return;
+      state.pendingQuestion = p.question;
+      playSfx('approval');
+      openAskQuestionModal(p.question);
+      return;
+    }
     if (eventName === 'tool') {
       if (p.sessionKey !== state.activeKey) return;
       state.lastStreamEventAt = Date.now();
@@ -4744,6 +5459,8 @@ function connectSSE() {
   state.es = es;
   es.addEventListener('tool', (ev) => handleStreamEvent('tool', ev.data));
   es.addEventListener('chat', (ev) => handleStreamEvent('chat', ev.data));
+  es.addEventListener('steps', (ev) => handleStreamEvent('steps', ev.data));
+  es.addEventListener('question', (ev) => handleStreamEvent('question', ev.data));
 }
 
 function wireWindowEdgeGrips() {
