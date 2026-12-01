@@ -1694,7 +1694,7 @@ function buildModalOverlay() {
       if (m.busy) return;
       const target = (m.target || '').trim();
       if (!target) {
-        m.error = 'Введи логин Telegram (@username или ID)';
+        m.error = 'Введи логин Telegram';
         m.canRequestAccess = false;
         m.info = '';
         draw();
@@ -1785,7 +1785,7 @@ function buildModalOverlay() {
         enterWorkspace();
       } catch (err) {
         m.busy = false;
-        m.error = typeof err === 'string' ? err : err?.message || 'Неверный код';
+        m.error = typeof err === 'string' ? err : err?.message || 'Код устарел';
         draw();
         setTimeout(() => frame.focus('lc-input'), 0);
       }
@@ -1799,7 +1799,7 @@ function buildModalOverlay() {
         y: 0,
         width: w,
         height: h,
-        title: step === 'target' ? 'вход в amadeus' : 'код из telegram',
+        title: step === 'target' ? 'вход' : 'код из telegram',
         color: PALETTE.positive,
       },
       modalCloseBtn('lc-close', w),
@@ -1807,7 +1807,7 @@ function buildModalOverlay() {
 
     if (step === 'target') {
       items.push(
-        { id: 'lc-lbl', type: 'text', x: 3, y: 2, width: innerW, text: 'Логин Telegram (@username или ID):', color: PALETTE.muted },
+        { id: 'lc-lbl', type: 'text', x: 3, y: 2, width: innerW, text: 'Логин Telegram:', color: PALETTE.muted },
         {
           id: 'lc-target',
           type: 'input',
@@ -1815,7 +1815,7 @@ function buildModalOverlay() {
           y: 4,
           width: innerW,
           value: m.target || '',
-          placeholder: '@username или 123456789',
+          placeholder: '@username',
           label: 'логин telegram',
           maxLength: 80,
           onInput: (v) => {
@@ -1841,24 +1841,6 @@ function buildModalOverlay() {
           onActivate: requestCode,
         }
       );
-      if (w >= 38) {
-        const haveTxt = '[уже есть код]';
-        items.push({
-          id: 'lc-have',
-          type: 'button',
-          x: w - textWidth(haveTxt) - 3,
-          y: 6,
-          text: haveTxt,
-          color: PALETTE.muted,
-          onActivate: () => {
-            m.step = 'code';
-            m.error = '';
-            m.info = '';
-            draw();
-            setTimeout(() => frame.focus('lc-input'), 0);
-          },
-        });
-      }
     } else {
       const subTxt = m.display
         ? `Код отправлен в ЛС (${fitText(m.display, Math.max(8, innerW - 22), true)}):`
@@ -1893,36 +1875,8 @@ function buildModalOverlay() {
           disabled: Boolean(m.busy),
           color: PALETTE.positive,
           onActivate: submitCode,
-        },
-        {
-          id: 'lc-back',
-          type: 'button',
-          x: 15,
-          y: 6,
-          text: '[← логин]',
-          color: PALETTE.muted,
-          onActivate: () => {
-            m.step = 'target';
-            m.error = '';
-            m.info = '';
-            draw();
-            setTimeout(() => frame.focus('lc-target'), 0);
-          },
         }
       );
-      if (m.target && w >= 42) {
-        const againTxt = '[ещё раз]';
-        items.push({
-          id: 'lc-again',
-          type: 'button',
-          x: w - textWidth(againTxt) - 3,
-          y: 6,
-          text: againTxt,
-          disabled: Boolean(m.busy),
-          color: PALETTE.muted,
-          onActivate: requestCode,
-        });
-      }
     }
 
     let curY = 8;

@@ -742,17 +742,17 @@ export function createAdminService({
     const entry = loginChallenges.get(id);
     if (!entry || Date.now() > entry.expiresAt) {
       loginChallenges.delete(id);
-      throw Object.assign(new Error("Код истёк — запроси новый"), { status: 401 });
+      throw Object.assign(new Error("Код устарел"), { status: 410 });
     }
     entry.attempts += 1;
     if (entry.attempts > 5) {
       loginChallenges.delete(id);
-      throw Object.assign(new Error("Слишком много попыток — запроси новый код"), { status: 429 });
+      throw Object.assign(new Error("Код устарел"), { status: 429 });
     }
     const cleanCode = String(rawCode || "").replace(/\s+/g, "");
     const gotHash = crypto.createHash("sha256").update(`${id}:${cleanCode}`).digest("hex");
     if (!crypto.timingSafeEqual(Buffer.from(gotHash), Buffer.from(entry.codeHash))) {
-      throw Object.assign(new Error("Неверный код"), { status: 401 });
+      throw Object.assign(new Error("Код устарел"), { status: 410 });
     }
     loginChallenges.delete(id);
     if (!isAdminOwner(id, openclawConfig)) {

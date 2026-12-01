@@ -568,7 +568,7 @@ export function createChatApiServer({
             botToken,
             {
               chat_id: info.id,
-              text: `🔑 <b>Код для входа в Amadeus:</b> <code>${issued.code}</code>\nДействует 24 часа.`,
+              text: `🔑 <b>Код для входа в Amadeus:</b> <code>${issued.code}</code>`,
               parse_mode: "HTML",
             },
             fetchImpl
@@ -814,7 +814,7 @@ export function createChatApiServer({
             botToken,
             {
               chat_id: targetOwner,
-              text: `🔐 <b>Код входа в Kurisu Admin:</b> <code>${code}</code>\nДействует 5 минут.`,
+              text: `🔐 <b>Код входа в Kurisu Admin:</b> <code>${code}</code>`,
               parse_mode: "HTML",
             },
             fetchImpl

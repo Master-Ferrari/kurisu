@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { parseTelegramInput } from "./admin-service.mjs";
+import { decodeLoginCodeTimestamp } from "./login-codes.mjs";
 import { createChatApiServer } from "./server.mjs";
 import { StateStore } from "./state-store.mjs";
 import { shortenTopicTitle } from "./topic-titles.mjs";
@@ -645,6 +646,8 @@ test("24h login codes: issue, redeem, regenerate invalidates old, expiry returns
     assert.equal(r1.status, 200);
     const c1 = await r1.json();
     assert.match(c1.code, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+    const embeddedTs = decodeLoginCodeTimestamp(c1.code);
+    assert.ok(embeddedTs !== null && Math.abs(now - embeddedTs) <= 5 * 60 * 1000);
 
     // Regenerate -> second code revokes first
     const r2 = await fetch(`${base}/internal/login-code/issue`, {
@@ -687,15 +690,16 @@ test("24h login codes: issue, redeem, regenerate invalidates old, expiry returns
       body: JSON.stringify({ code: c3.code }),
     });
     assert.equal(expTry.status, 410);
-    assert.match((await expTry.json()).error, /просрочился/i);
+    assert.match((await expTry.json()).error, /устарел/i);
 
-    // Unknown code -> 403
+    // Unknown/wrong code -> 410 "Код устарел"
     const badTry = await fetch(`${base}/internal/login-code/redeem`, {
       method: "POST",
       headers: hdrs,
       body: JSON.stringify({ code: "ZZZZ-ZZZZ" }),
     });
-    assert.equal(badTry.status, 403);
+    assert.equal(badTry.status, 410);
+    assert.match((await badTry.json()).error, /устарел/i);
   } finally {
     server.close();
     await fs.rm(tmp, { recursive: true, force: true });

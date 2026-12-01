@@ -148,7 +148,7 @@ async function loadUsers() {
 async function requestAdminCode() {
   const target = state.loginTarget.trim();
   if (!target) {
-    state.loginError = 'Введи логин Telegram (@username или ID)';
+    state.loginError = 'Введи логин Telegram';
     state.loginCanRequestAccess = false;
     state.loginInfo = '';
     draw();
@@ -385,7 +385,7 @@ function buildLoginItems() {
   const title = isToken
     ? 'вход по токену'
     : step === 'target'
-      ? 'вход в kurisu admin'
+      ? 'вход'
       : 'код из telegram';
 
   items.push({ id: 'lg-box', type: 'box', x, y, width: w, height: h, title, color: PALETTE.positive, bg: '#171126' });
@@ -438,7 +438,7 @@ function buildLoginItems() {
   } else if (step === 'target') {
     const tokTxt = '[по токену]';
     items.push(
-      { id: 'lg-lbl', type: 'text', x: x + 3, y: y + 2, width: innerW, text: 'Логин Telegram (@username или ID):', color: PALETTE.muted },
+      { id: 'lg-lbl', type: 'text', x: x + 3, y: y + 2, width: innerW, text: 'Логин Telegram:', color: PALETTE.muted },
       {
         id: 'lg-target',
         type: 'input',
@@ -446,7 +446,7 @@ function buildLoginItems() {
         y: y + 4,
         width: innerW,
         value: state.loginTarget,
-        placeholder: '@username или 123456789',
+        placeholder: '@username',
         label: 'логин telegram',
         maxLength: 80,
         onInput: (v) => {
@@ -489,7 +489,6 @@ function buildLoginItems() {
       }
     );
   } else {
-    const againTxt = '[ещё раз]';
     items.push(
       {
         id: 'lg-sub',
@@ -528,31 +527,6 @@ function buildLoginItems() {
         disabled: state.loginBusy,
         color: PALETTE.positive,
         onActivate: () => verifyAdminCode(),
-      },
-      {
-        id: 'lg-back',
-        type: 'button',
-        x: x + 15,
-        y: y + 6,
-        text: '[← логин]',
-        color: PALETTE.muted,
-        onActivate: () => {
-          state.loginStep = 'target';
-          state.loginError = '';
-          state.loginInfo = '';
-          draw();
-          setTimeout(() => frame.focus('lg-target'), 0);
-        },
-      },
-      {
-        id: 'lg-again',
-        type: 'button',
-        x: x + w - textWidth(againTxt) - 3,
-        y: y + 6,
-        text: againTxt,
-        disabled: state.loginBusy,
-        color: PALETTE.muted,
-        onActivate: () => requestAdminCode(),
       }
     );
   }
