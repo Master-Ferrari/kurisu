@@ -1134,6 +1134,11 @@ rl.on("line", (line) => {
     const artBlocked = await fetch(`${base}/app/api/artifact-text?path=${encodeURIComponent(blockedLogPath)}`, { headers: adminHdrs });
     assert.equal(artBlocked.status, 404);
 
+    // AGY generated image & .md artifact are automatically mirrored into /app/api/artifacts gallery
+    const agyArts = await (await fetch(`${base}/app/api/artifacts`, { headers: adminHdrs })).json();
+    assert.ok(agyArts.items.some((a) => a.name === "art.png" && a.kind === "image" && a.sessionKey === key));
+    assert.ok(agyArts.items.some((a) => a.name === "report.md" && a.kind === "file" && a.sessionKey === key));
+
     // Limits endpoint returns Codex + AGY quotas + personal usage for AGY-enabled user, and hides AGY for others
     const limAdmin = await (await fetch(`${base}/app/api/limits`, { headers: adminHdrs })).json();
     assert.equal(limAdmin.codex.ok, true);

@@ -264,6 +264,8 @@ export function createChatApiServer({
       } else if (ev.kind === "question") {
         broadcastToOwner(ev.owner, "question", { sessionKey: ev.sessionKey, runId: ev.runId, question: ev.question });
       } else if (ev.kind === "final") {
+        const agId = resolveAgentForOwner(ev.owner, openclawConfig);
+        syncAgySessionArtifacts(ev.owner, agId, ev.sessionKey).catch(() => {});
         broadcastToOwner(ev.owner, "chat", {
           sessionKey: ev.sessionKey,
           runId: ev.runId,
@@ -274,6 +276,22 @@ export function createChatApiServer({
     },
     ...agyOpts,
   });
+
+  async function syncAgySessionArtifacts(owner, agentId, key) {
+    const agySess = agyBackend.getSession(key);
+    if (!agySess || agySess.owner !== String(owner)) return;
+    const sessMeta = stateStore.getSession(key);
+    const workspace = sessMeta?.workspace || agySess.workspace || { mode: "none" };
+    const messages = agyBackend.getHistory(key, {
+      resolveFile: (p, opts) => mediaStore.registerFile(owner, agentId, p, opts),
+    });
+    await storageArtifacts.syncFromHistoryMessages(owner, agentId, {
+      sessionKey: key,
+      sessionTitle: sessMeta?.title || agySess.title || "",
+      workspace,
+      messages,
+    });
+  }
   const codeCooldown = new Map(); // `${scope}:${owner}` -> lastSentMs
 
   function authenticateInternalKeyOnly(req) {
@@ -1404,6 +1422,12 @@ export function createChatApiServer({
 
       // GET /app/api/artifacts
       if (req.method === "GET" && pathname === "/app/api/artifacts") {
+        if (adminService.hasAgyAccess(owner)) {
+          const agyList = agyBackend.listSessionsForOwner(owner, stateStore);
+          for (const s of agyList) {
+            await syncAgySessionArtifacts(owner, agentId, s.key).catch(() => {});
+          }
+        }
         const data = await storageArtifacts.listArtifacts(owner, agentId);
         return sendJson(res, 200, data);
       }
@@ -1560,6 +1584,14 @@ export function createChatApiServer({
           const messages = agyBackend.getHistory(key, {
             resolveFile: (p, opts) => mediaStore.registerFile(owner, agentId, p, opts),
           });
+          storageArtifacts
+            .syncFromHistoryMessages(owner, agentId, {
+              sessionKey: key,
+              sessionTitle: sessMeta?.title || agySess.title || "",
+              workspace,
+              messages,
+            })
+            .catch(() => {});
           return sendJson(res, 200, {
             sessionKey: key,
             hasActiveRun: agyBackend.hasActiveRun(key),
@@ -1665,6 +1697,7 @@ export function createChatApiServer({
               broadcastToOwner(owner, "question", { sessionKey: key, runId, question });
             },
             onFinal: ({ runId, text, aborted }) => {
+              syncAgySessionArtifacts(owner, agentId, key).catch(() => {});
               broadcastToOwner(owner, "chat", {
                 sessionKey: key,
                 runId,

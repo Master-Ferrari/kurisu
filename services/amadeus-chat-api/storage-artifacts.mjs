@@ -490,6 +490,24 @@ export function createStorageArtifactsService({
           }
         }
       }
+      if (Array.isArray(m.artifacts)) {
+        for (const a of m.artifacts) {
+          const entry = a?.token ? mediaStore.getForOwner(a.token, owner) : null;
+          if (entry?.realPath) {
+            await recordCloudArtifact(owner, agentId, {
+              absPath: entry.realPath,
+              name: a.name || entry.name,
+              mime: entry.mime || "text/markdown; charset=utf-8",
+              size: a.size || entry.size,
+              sessionKey,
+              sessionTitle,
+              origin: "assistant",
+              createdAt: m.timestamp || Date.now(),
+              copyIntoStorage: true,
+            });
+          }
+        }
+      }
       if (m.role === "assistant" && typeof m.text === "string" && workspace?.mode === "pc") {
         const locals = extractLocalArtifactPaths(m.text);
         for (const loc of locals) {

@@ -2759,6 +2759,9 @@ function buildModalOverlay() {
       bx += bw + 2;
     };
 
+    if (isCloud && /\.(?:md|markdown)$/i.test(a.name || '') && a.url) {
+      addActionBtn('ad-mdview', '[просмотр]', PALETTE.positive, () => openMarkdownArtifactModal(a));
+    }
     if (a.sessionKey) {
       addActionBtn('ad-chat', '[к диалогу]', PALETTE.positive, async () => {
         const sk = a.sessionKey;
@@ -3940,7 +3943,7 @@ function buildArtifactsPaneItems(rightX, panelTop, rightW, panelH) {
   let tx = innerX + textWidth(titleTxt) + 2;
   const tabsDef = [
     { id: 'media', label: 'медиа' },
-    { id: 'files', label: 'файлы' },
+    { id: 'files', label: 'упомянутые файлы' },
     { id: 'storage', label: 'хранилище' },
   ];
   for (const t of tabsDef) {
