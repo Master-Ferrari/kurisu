@@ -3560,11 +3560,11 @@ function buildModalOverlay() {
 
   if (m.kind === 'limits') {
     const w = Math.max(46, Math.min(state.cols - 4, 72));
-    const h = Math.max(16, Math.min(state.rows - 4, 29));
+    const h = Math.max(14, Math.min(state.rows - 4, 24));
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
     const scrollW = Math.max(24, w - 4);
-    const scrollH = Math.max(6, h - 6);
+    const scrollH = Math.max(6, h - 3);
     const bodyW = Math.max(20, scrollW - 3);
     const lim = state.limits;
     const d = lim.data;
@@ -3665,8 +3665,6 @@ function buildModalOverlay() {
       }
     }
 
-    const by = h - 2;
-    const refTxt = lim.loading ? '[обновление…]' : '[↻ обновить]';
     return {
       id: 'modal-overlay',
       type: 'overlay',
@@ -3677,7 +3675,19 @@ function buildModalOverlay() {
       label: 'лимиты и расход',
       onDismiss: () => { state.modal = null; draw(); },
       items: [
-        { id: 'lm-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'лимиты и расход', color: PALETTE.positive, dividers: [h - 4] },
+        { id: 'lm-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'лимиты и расход', color: PALETTE.positive },
+        {
+          id: 'lm-ref',
+          type: 'button',
+          x: Math.max(2, w - 9),
+          y: 0,
+          text: lim.loading ? '[…]' : '[↻]',
+          disabled: Boolean(lim.loading),
+          color: PALETTE.muted,
+          bg: PALETTE.overlayBg,
+          label: 'обновить лимиты',
+          onActivate: () => loadLimits(true),
+        },
         modalCloseBtn('lm-close', w),
         {
           id: 'lm-scroll',
@@ -3689,25 +3699,6 @@ function buildModalOverlay() {
           label: 'лимиты и личный расход',
           contentRows: Math.max(scrollH, sy + 1),
           items: sItems,
-        },
-        {
-          id: 'lm-ref',
-          type: 'button',
-          x: 3,
-          y: by,
-          text: refTxt,
-          disabled: Boolean(lim.loading),
-          color: PALETTE.positive,
-          onActivate: () => loadLimits(true),
-        },
-        {
-          id: 'lm-done',
-          type: 'button',
-          x: 3 + textWidth(refTxt) + 2,
-          y: by,
-          text: '[закрыть]',
-          color: PALETTE.muted,
-          onActivate: () => { state.modal = null; draw(); },
         },
       ],
     };
@@ -4469,7 +4460,7 @@ function buildMainItems() {
       width: sidebarW,
       height: panelH,
       color: PALETTE.line,
-      dividers: [2, panelH - 4],
+      dividers: [2, panelH - 5, panelH - 3],
     });
 
     // Refresh button: "обновить" when space allows, compact "↻" when sidebar is narrow
@@ -4513,7 +4504,7 @@ function buildMainItems() {
 
     // Integrate scrollbar into right border of box-sidebar (x=1, width=sidebarW-1 -> rail on col sidebarW-1)
     const sessScrollW = Math.max(10, sidebarW - 1);
-    const sessH = Math.max(3, panelH - 7);
+    const sessH = Math.max(3, panelH - 8);
     const sessBuilt = buildSessionItems(sessScrollW - 1);
     const limitsOpen = state.modal?.kind === 'limits';
     items.push(
@@ -4532,7 +4523,7 @@ function buildMainItems() {
         id: 'btn-limits',
         type: 'button',
         x: 2,
-        y: panelTop + panelH - 3,
+        y: panelTop + panelH - 4,
         width: Math.max(10, sidebarW - 4),
         fullHitWidth: true,
         text: limitsOpen ? '[● лимиты]' : '[лимиты]',
