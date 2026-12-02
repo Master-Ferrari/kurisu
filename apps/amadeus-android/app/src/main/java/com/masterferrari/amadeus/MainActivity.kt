@@ -51,7 +51,7 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val APP_URL = "https://amadeus.master-ferrari.com/app/"
         private const val APP_HOST = "amadeus.master-ferrari.com"
-        private const val APP_VERSION = "2.1.1"
+        private const val APP_VERSION = "2.1.2"
         private const val DEFAULT_BG = "#130E20"
         private const val NOTIF_CHANNEL_ID = "amadeus_alerts"
     }

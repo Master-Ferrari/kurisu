@@ -669,7 +669,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     const tsLabel = isQueued ? 'отправится позже' : rawTs ? (m.editedAt ? `${rawTs} · ред.` : rawTs) : m.editedAt ? 'ред.' : '';
     if (menuOpts) {
       const lead = '╰─';
-      const trail = tsLabel ? `─ ${tsLabel} ──────` : '────────';
+      const trail = tsLabel ? `─${tsLabel}──────` : '────────';
       items.push(
         { id: `mfl-${idx}`, type: 'text', x: 1, y, width: 2, text: lead, color: railColor },
         {
@@ -687,7 +687,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
         { id: `mf-${idx}`, type: 'text', x: 8, y, width: textWidth(trail), text: trail, color: railColor }
       );
     } else {
-      const footText = tsLabel ? `╰─ ${tsLabel} ──────` : '╰────────';
+      const footText = tsLabel ? `╰─${tsLabel}──────` : '╰────────';
       items.push({ id: `mf-${idx}`, type: 'text', x: 1, y, width: textWidth(footText), text: footText, color: railColor });
     }
     y += 2;
