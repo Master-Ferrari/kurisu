@@ -1012,7 +1012,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
         x: 1,
         y: sy++,
         width: w - 8,
-        text: 'проектов пока нет — создай проект слева',
+        text: 'нет проектов',
         color: PALETTE.dim,
       });
     }
@@ -1079,7 +1079,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     } else {
       const msgs = Array.isArray(m.messages) ? m.messages : [];
       if (!msgs.length) {
-        sItems.push({ id: 'cv-empty', type: 'text', x: 1, y: sy++, width: bodyW, text: 'в этом разговоре нет текстовых сообщений.', color: PALETTE.dim });
+        sItems.push({ id: 'cv-empty', type: 'text', x: 1, y: sy++, width: bodyW, text: 'нет сообщений', color: PALETTE.dim });
       }
       msgs.forEach((msg, mi) => {
         const isU = msg.role === 'user';

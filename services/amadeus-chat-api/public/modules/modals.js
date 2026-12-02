@@ -18,6 +18,296 @@ import { buildDiffsModal } from './diffs-modal.js';
 import { buildProjectsOrConvModal } from './projects-modals.js';
 import { buildSubagentsModal } from './subagents-modal.js';
 
+/**
+ * Shared chat-settings form used BOTH in the `chat-settings` modal overlay ("настройки диалога")
+ * and embedded directly into the background of an empty dialog ("новый диалог").
+ */
+export function buildChatSettingsCardItems(
+  ctx,
+  {
+    session = null,
+    maxWidth = 68,
+    offsetX = 0,
+    offsetY = 0,
+    title = 'настройки диалога',
+    idPrefix = 'cs',
+    showClose = false,
+    isModal = false,
+    borderColor = PALETTE.positive,
+    titleColor = undefined,
+    bg = undefined,
+  } = {}
+) {
+  const {
+    state,
+    frame,
+    draw,
+    activeSession,
+    activeThinkingOptions,
+    patchActiveSession,
+    togglePinSession,
+    toggleAutoApprove,
+    syncActiveSessionToTelegram,
+    openSubagentsModal,
+    compactActiveSession,
+  } = ctx;
+
+  const s = session || activeSession();
+  if (!s) return null;
+
+  const w = Math.max(28, Math.min(maxWidth, 68));
+  const compact = w < 54;
+  const col1X = offsetX + 3;
+  const col2X = compact ? col1X : offsetX + Math.floor(w / 2) + 1;
+
+  const isAgySess = s.source === 'agy';
+  const eligibleModels = state.models.filter((mm) =>
+    isAgySess ? mm.engine === 'agy' || mm.provider === 'agy' : mm.engine !== 'agy' && mm.provider !== 'agy'
+  );
+  const curModelId =
+    s.model || (isAgySess ? eligibleModels[0]?.id || 'agy/gemini-4-neon' : state.defaultModel || 'gpt-6.2-astra');
+  const curModelShort = curModelId.includes('/') ? curModelId.split('/').pop() : curModelId;
+  const modelLbl = `[модель:${fitText(curModelShort, 15, true)}]`;
+  const modelMenuW = textWidth(modelLbl) + 2;
+  const modelOptions = (eligibleModels.length ? eligibleModels : [{ id: curModelId, shortId: curModelShort }]).map(
+    (mm) => ({
+      text: (mm.id === curModelId || mm.shortId === curModelShort ? '● ' : '  ') + mm.shortId,
+      onActivate: () => patchActiveSession({ model: mm.id }),
+    })
+  );
+
+  const thinkOpts = activeThinkingOptions();
+  const curThink = thinkOpts.includes(state.thinking) ? state.thinking : thinkOpts[0] || '—';
+  const thinkLbl = thinkOpts.length ? `[усердие:${curThink}]` : '[усердие:—]';
+  const thinkW = textWidth(thinkLbl) + 2;
+
+  const tgLinked = Boolean(s.tgLinked !== undefined ? s.tgLinked : s.source === 'telegram');
+  const tgOn = Boolean(tgLinked && (s.tgMirrorEnabled !== undefined ? s.tgMirrorEnabled : state.mirrorTelegram));
+  const busyMap = state.chatSettingsBusy || (state.chatSettingsBusy = { syncingTg: false, compacting: false });
+  const syncingTg = Boolean(busyMap.syncingTg);
+  const tgTxt = tgOn ? '[дублировать в тг:вкл]' : syncingTg ? '[перенос в тг…]' : '[продублировать в тг]';
+  const autoTxt = s.autoApprove ? '[автоапрув:вкл]' : '[автоапрув:выкл]';
+  const curProj = (state.projects || []).find((p) => p.id === s.projectId);
+  const moveTxt = curProj ? `[проект:${fitText(curProj.name, 14, true)}]` : '[переместить в проект]';
+
+  const subList = Array.isArray(state.subagentsByParent?.[s.key]) ? state.subagentsByParent[s.key] : [];
+  const subCount = subList.length;
+  const subBtnTxt = `[субагенты: ${subCount}]`;
+
+  const ctxUsed = Number(s.contextUsed || 0);
+  const ctxLim = Number(s.contextLimit || 0);
+  const ctxPct = ctxLim > 0 ? Math.min(100, Math.round((ctxUsed / ctxLim) * 100)) : 0;
+  const ctxText =
+    ctxLim > 0
+      ? `контекст: ${formatTokensShort(ctxUsed)} / ${formatTokensShort(ctxLim)} · ${ctxPct}%`
+      : `контекст: ${formatTokensShort(ctxUsed)} ток.`;
+  const compacting = Boolean(busyMap.compacting);
+  const compactTxt = compacting ? '[сжатие…]' : '[сжать контекст]';
+
+  const divRow = compact ? 22 : 15;
+  const h = compact ? 27 : 19;
+  const id = (suffix) => `${idPrefix}-${suffix}`;
+
+  const items = [
+    {
+      id: id('box'),
+      type: 'box',
+      x: offsetX,
+      y: offsetY,
+      width: w,
+      height: h,
+      title,
+      color: borderColor,
+      ...(titleColor ? { titleColor } : {}),
+      ...(bg ? { bg } : {}),
+      dividers: [divRow],
+    },
+  ];
+
+  if (showClose) {
+    items.push({
+      id: id('close'),
+      type: 'button',
+      x: offsetX + w - 4,
+      y: offsetY,
+      text: '[✕]',
+      color: PALETTE.dim,
+      label: 'закрыть окно',
+      onActivate: () => {
+        state.modal = null;
+        draw();
+      },
+    });
+  }
+
+  // Row coordinates (2-column wide vs 1-column compact)
+  const yRename = offsetY + 2;
+  const yPin = offsetY + (compact ? 4 : 5);
+  const yAuto = offsetY + (compact ? 6 : 8);
+  const yMove = offsetY + (compact ? 8 : 11);
+  const yDel = offsetY + (compact ? 10 : 13);
+
+  const yModel = offsetY + (compact ? 13 : 2);
+  const yThink = offsetY + (compact ? 15 : 5);
+  const yTg = offsetY + (compact ? 17 : 8);
+  const ySub = offsetY + (compact ? 19 : 11);
+
+  const yCtx = offsetY + divRow + 1;
+  const yCompact = compact ? yCtx + 2 : yCtx;
+  const xCompact = compact ? col1X : Math.max(col1X + 20, offsetX + w - textWidth(compactTxt) - 3);
+  const ctxMaxW = compact ? Math.max(12, w - 6) : Math.max(12, w - textWidth(compactTxt) - 8);
+
+  items.push(
+    {
+      id: id('rename'),
+      type: 'button',
+      x: col1X,
+      y: yRename,
+      text: '[переименовать]',
+      onActivate: () => {
+        state.modal = { kind: 'rename', title: s.title || '' };
+        draw();
+        setTimeout(() => frame.focus('np-input'), 0);
+      },
+    },
+    {
+      id: id('pin'),
+      type: 'button',
+      x: col1X,
+      y: yPin,
+      text: s.pinned ? '[открепить]' : '[закрепить]',
+      color: s.pinned ? PALETTE.positive : PALETTE.muted,
+      onActivate: () => {
+        if (isModal) state.modal = null;
+        togglePinSession(s);
+      },
+    },
+    {
+      id: id('auto'),
+      type: 'button',
+      x: col1X,
+      y: yAuto,
+      text: autoTxt,
+      color: s.autoApprove ? PALETTE.positive : PALETTE.muted,
+      onActivate: () => toggleAutoApprove(s),
+    },
+    {
+      id: id('move'),
+      type: 'button',
+      x: col1X,
+      y: yMove,
+      text: moveTxt,
+      color: curProj ? PALETTE.positive : PALETTE.muted,
+      onActivate: () => {
+        state.modal = { kind: 'move-to-project', sessionKey: s.key, currentProjectId: s.projectId || '' };
+        draw();
+      },
+    },
+    {
+      id: id('del'),
+      type: 'button',
+      x: col1X,
+      y: yDel,
+      text: '[удалить диалог]',
+      color: PALETTE.muted,
+      intent: 'danger',
+      onActivate: () => {
+        state.modal = { kind: 'confirm-delete', sessionKey: s.key, title: s.title };
+        draw();
+      },
+    },
+    {
+      id: id('model'),
+      type: 'menu',
+      x: col2X,
+      y: yModel,
+      text: modelLbl,
+      width: modelMenuW,
+      label: 'выбор модели',
+      options: modelOptions,
+    },
+    {
+      id: id('think'),
+      type: 'menu',
+      x: col2X,
+      y: yThink,
+      text: thinkLbl,
+      width: thinkW,
+      disabled: thinkOpts.length === 0,
+      label: 'уровень усердия',
+      options: thinkOpts.map((lvl) => ({
+        text: lvl === curThink ? `● ${lvl}` : `  ${lvl}`,
+        onActivate: () => {
+          state.thinking = lvl;
+          patchActiveSession({ thinkingLevel: lvl });
+        },
+      })),
+    },
+    {
+      id: id('tg'),
+      type: 'button',
+      x: col2X,
+      y: yTg,
+      text: tgTxt,
+      disabled: syncingTg,
+      color: tgOn ? PALETTE.positive : syncingTg ? PALETTE.dim : PALETTE.muted,
+      onActivate: async () => {
+        if (tgOn) {
+          await patchActiveSession({ telegramMirrorEnabled: false });
+          return;
+        }
+        busyMap.syncingTg = true;
+        draw();
+        try {
+          await syncActiveSessionToTelegram();
+        } finally {
+          busyMap.syncingTg = false;
+          draw();
+        }
+      },
+    },
+    {
+      id: id('subagents'),
+      type: 'button',
+      x: col2X,
+      y: ySub,
+      text: subBtnTxt,
+      color: PALETTE.positive,
+      onActivate: () => openSubagentsModal('list'),
+    },
+    {
+      id: id('ctx-lbl'),
+      type: 'text',
+      x: col1X,
+      y: yCtx,
+      width: ctxMaxW,
+      text: fitText(ctxText, ctxMaxW, true),
+      color: ctxPct >= 80 ? PALETTE.amber : PALETTE.muted,
+    },
+    {
+      id: id('compact'),
+      type: 'button',
+      x: xCompact,
+      y: yCompact,
+      text: compactTxt,
+      disabled: compacting,
+      color: compacting ? PALETTE.dim : PALETTE.positive,
+      onActivate: async () => {
+        busyMap.compacting = true;
+        draw();
+        try {
+          await compactActiveSession();
+        } finally {
+          busyMap.compacting = false;
+          draw();
+        }
+      },
+    }
+  );
+
+  return { width: w, height: h, items };
+}
+
 export function buildModalOverlay(ctx) {
   const {
     state,
@@ -582,54 +872,22 @@ export function buildModalOverlay(ctx) {
   if (m.kind === 'chat-settings') {
     const s = activeSession();
     if (!s) return null;
-    const w = Math.min(state.cols - 4, 68);
-    const h = 19;
+    const built = buildChatSettingsCardItems(ctx, {
+      session: s,
+      maxWidth: state.cols - 4,
+      offsetX: 0,
+      offsetY: 0,
+      title: 'настройки диалога',
+      idPrefix: 'cs',
+      showClose: true,
+      isModal: true,
+      borderColor: PALETTE.positive,
+    });
+    if (!built) return null;
+    const w = built.width;
+    const h = built.height;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.max(1, Math.floor((state.rows - h) / 2));
-    const col1X = 3;
-    const col2X = Math.floor(w / 2) + 1;
-
-    const isAgySess = s.source === 'agy';
-    const eligibleModels = state.models.filter((mm) => (isAgySess ? mm.engine === 'agy' || mm.provider === 'agy' : mm.engine !== 'agy' && mm.provider !== 'agy'));
-    const curModelId = s.model || (isAgySess ? eligibleModels[0]?.id || 'agy/gemini-4-neon' : state.defaultModel || 'gpt-6.2-astra');
-    const curModelShort = curModelId.includes('/') ? curModelId.split('/').pop() : curModelId;
-    const modelLbl = `[модель:${fitText(curModelShort, 15, true)}]`;
-    const modelMenuW = textWidth(modelLbl) + 2;
-    const modelOptions = (eligibleModels.length ? eligibleModels : [{ id: curModelId, shortId: curModelShort }]).map((mm) => ({
-      text: (mm.id === curModelId || mm.shortId === curModelShort ? '● ' : '  ') + mm.shortId,
-      onActivate: () => patchActiveSession({ model: mm.id }),
-    }));
-
-    const thinkOpts = activeThinkingOptions();
-    const curThink = thinkOpts.includes(state.thinking) ? state.thinking : thinkOpts[0] || '—';
-    const thinkLbl = thinkOpts.length ? `[усердие:${curThink}]` : '[усердие:—]';
-    const thinkW = textWidth(thinkLbl) + 2;
-
-    const tgLinked = Boolean(s.tgLinked !== undefined ? s.tgLinked : s.source === 'telegram');
-    const tgOn = Boolean(tgLinked && (s.tgMirrorEnabled !== undefined ? s.tgMirrorEnabled : state.mirrorTelegram));
-    const syncingTg = Boolean(m.syncingTg);
-    const tgTxt = tgOn
-      ? '[дублировать в тг:вкл]'
-      : syncingTg
-        ? '[перенос в тг…]'
-        : '[продублировать в тг]';
-    const autoTxt = s.autoApprove ? '[автоапрув:вкл]' : '[автоапрув:выкл]';
-    const curProj = (state.projects || []).find((p) => p.id === s.projectId);
-    const moveTxt = curProj ? `[проект:${fitText(curProj.name, 14, true)}]` : '[переместить в проект]';
-
-    const subList = Array.isArray(state.subagentsByParent?.[s.key]) ? state.subagentsByParent[s.key] : [];
-    const subCount = subList.length;
-    const subBtnTxt = `[субагенты: ${subCount}]`;
-
-    const ctxUsed = Number(s.contextUsed || 0);
-    const ctxLim = Number(s.contextLimit || 0);
-    const ctxPct = ctxLim > 0 ? Math.min(100, Math.round((ctxUsed / ctxLim) * 100)) : 0;
-    const ctxText =
-      ctxLim > 0
-        ? `контекст: ${formatTokensShort(ctxUsed)} / ${formatTokensShort(ctxLim)} (${ctxPct}%)`
-        : `контекст: ${formatTokensShort(ctxUsed)} ток.`;
-    const compacting = Boolean(m.compacting);
-    const compactTxt = compacting ? '[сжатие…]' : '[сжать контекст]';
 
     return {
       id: 'modal-overlay',
@@ -640,156 +898,7 @@ export function buildModalOverlay(ctx) {
       height: h,
       label: 'настройки диалога',
       onDismiss: () => { state.modal = null; draw(); },
-      items: [
-        { id: 'cs-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'настройки диалога', color: PALETTE.positive, dividers: [15] },
-        modalCloseBtn('cs-close', w),
-        // Column 1 (y=2, 5, 8, 11, 13)
-        {
-          id: 'cs-rename',
-          type: 'button',
-          x: col1X,
-          y: 2,
-          text: '[переименовать]',
-          onActivate: () => {
-            state.modal = { kind: 'rename', title: s.title || '' };
-            draw();
-            setTimeout(() => frame.focus('np-input'), 0);
-          },
-        },
-        {
-          id: 'cs-pin',
-          type: 'button',
-          x: col1X,
-          y: 5,
-          text: s.pinned ? '[открепить]' : '[закрепить]',
-          color: s.pinned ? PALETTE.positive : PALETTE.muted,
-          onActivate: () => {
-            state.modal = null;
-            togglePinSession(s);
-          },
-        },
-        {
-          id: 'cs-auto',
-          type: 'button',
-          x: col1X,
-          y: 8,
-          text: autoTxt,
-          color: s.autoApprove ? PALETTE.positive : PALETTE.muted,
-          onActivate: () => toggleAutoApprove(s),
-        },
-        {
-          id: 'cs-move',
-          type: 'button',
-          x: col1X,
-          y: 11,
-          text: moveTxt,
-          color: curProj ? PALETTE.positive : PALETTE.muted,
-          onActivate: () => {
-            state.modal = { kind: 'move-to-project', sessionKey: s.key, currentProjectId: s.projectId || '' };
-            draw();
-          },
-        },
-        {
-          id: 'cs-del',
-          type: 'button',
-          x: col1X,
-          y: 13,
-          text: '[удалить диалог]',
-          color: PALETTE.muted,
-          intent: 'danger',
-          onActivate: () => {
-            state.modal = { kind: 'confirm-delete', sessionKey: s.key, title: s.title };
-            draw();
-          },
-        },
-        // Column 2 (y=2, 5, 8, 11)
-        {
-          id: 'cs-model',
-          type: 'menu',
-          x: col2X,
-          y: 2,
-          text: modelLbl,
-          width: modelMenuW,
-          label: 'выбор модели',
-          options: modelOptions,
-        },
-        {
-          id: 'cs-think',
-          type: 'menu',
-          x: col2X,
-          y: 5,
-          text: thinkLbl,
-          width: thinkW,
-          disabled: thinkOpts.length === 0,
-          label: 'уровень усердия',
-          options: thinkOpts.map((lvl) => ({
-            text: lvl === curThink ? `● ${lvl}` : `  ${lvl}`,
-            onActivate: () => {
-              state.thinking = lvl;
-              patchActiveSession({ thinkingLevel: lvl });
-            },
-          })),
-        },
-        {
-          id: 'cs-tg',
-          type: 'button',
-          x: col2X,
-          y: 8,
-          text: tgTxt,
-          disabled: syncingTg,
-          color: tgOn ? PALETTE.positive : syncingTg ? PALETTE.dim : PALETTE.muted,
-          onActivate: async () => {
-            if (tgOn) {
-              await patchActiveSession({ telegramMirrorEnabled: false });
-              return;
-            }
-            m.syncingTg = true;
-            draw();
-            await syncActiveSessionToTelegram();
-            if (state.modal?.kind === 'chat-settings') {
-              m.syncingTg = false;
-              draw();
-            }
-          },
-        },
-        {
-          id: 'cs-subagents',
-          type: 'button',
-          x: col2X,
-          y: 11,
-          text: subBtnTxt,
-          color: PALETTE.positive,
-          onActivate: () => openSubagentsModal('list'),
-        },
-        // Context window footer (y=16, y=17)
-        {
-          id: 'cs-ctx-lbl',
-          type: 'text',
-          x: col1X,
-          y: 16,
-          width: Math.max(12, w - textWidth(compactTxt) - 8),
-          text: fitText(ctxText, Math.max(12, w - textWidth(compactTxt) - 8), true),
-          color: ctxPct >= 80 ? PALETTE.amber : PALETTE.muted,
-        },
-        {
-          id: 'cs-compact',
-          type: 'button',
-          x: Math.max(col1X + 20, w - textWidth(compactTxt) - 3),
-          y: 16,
-          text: compactTxt,
-          disabled: compacting,
-          color: compacting ? PALETTE.dim : PALETTE.positive,
-          onActivate: async () => {
-            m.compacting = true;
-            draw();
-            await compactActiveSession();
-            if (state.modal?.kind === 'chat-settings') {
-              m.compacting = false;
-              draw();
-            }
-          },
-        },
-      ],
+      items: built.items,
     };
   }
 

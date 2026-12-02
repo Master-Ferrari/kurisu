@@ -2,6 +2,7 @@ import { fitText, textWidth, wrapWords } from '/app/framemono/index.js';
 import { BRAILLE_SPINNER, PALETTE, TYPING_DOTS } from './constants.js';
 import { formatBytes, formatShortTime, formatTokensShort } from './formatters.js';
 import { extractExplorerLinks, parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js';
+import { buildChatSettingsCardItems } from './modals.js';
 
 export function buildMessageItems(ctx, innerW, viewH) {
   const {
@@ -39,7 +40,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
   const items = [];
   let y = 0;
 
-  if (state.loadingHistory) {
+  if (state.loadingHistory || (state.loadingSessions && !state.activeKey)) {
     const boxW = Math.max(26, Math.min(innerW - 4, 44));
     const boxH = 5;
     const boxX = Math.max(2, Math.floor((innerW - boxW) / 2));
@@ -55,7 +56,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
         y: boxY,
         width: boxW,
         height: boxH,
-        title: 'amadeus',
+        title: 'Amadeus',
         color: PALETTE.line,
         titleColor: PALETTE.positive,
         bg: PALETTE.cardBg,
@@ -73,64 +74,107 @@ export function buildMessageItems(ctx, innerW, viewH) {
     return { items, contentRows: Math.max(viewH, boxY + boxH + 2) };
   }
 
-  if (!state.activeKey || (!state.messages.length && !state.streamingRunId)) {
-    const s = activeSession();
-    const boxW = Math.max(24, Math.min(innerW - 4, 72));
-    const textW = Math.max(16, boxW - 4);
-    const isSelf = isSelfChatActive();
-    const hints = isSelf
-      ? [
-          { text: 'личные заметки, ссылки, фрагменты кода и файлы — здесь никто не отвечает.', color: PALETTE.foreground },
-          { text: 'все сообщения и вложения мгновенно видны во всех твоих инстанциях Amadeus на любых устройствах.', color: PALETTE.green },
-        ]
-      : state.activeKey
-        ? [
-            { text: 'напиши сообщение в поле ниже и нажми enter.', color: PALETTE.foreground },
-            { text: 'кнопка (среда:…) привязывает к этому чату папку на устройстве или сервере Amadeus.', color: PALETTE.muted },
-            { text: 'у сообщений в меню (···) снизу доступны «дивергенция» и «скачок в прошлое».', color: PALETTE.muted },
-            s?.source === 'telegram'
-              ? { text: '✦ диалог синхронизирован с telegram — сообщения и файлы видны в боте.', color: PALETTE.green }
-              : { text: '✦ этот диалог начат вне telegram (или как форк) — в telegram он виден не будет.', color: PALETTE.amber },
-          ]
-        : [
-            { text: 'загрузка диалога…', color: PALETTE.foreground },
-            { text: 'новые диалоги автоматически создаются как топики в telegram.', color: PALETTE.green },
-            { text: 'для каждого чата задаются своя среда, модель и усердие.', color: PALETTE.muted },
-          ];
-
-    const wrappedHints = hints.map((h) => ({ ...h, lines: wrapWords(h.text, textW) }));
-    const totalTextRows = wrappedHints.reduce((acc, h, idx) => acc + h.lines.length + (idx > 0 ? 1 : 0), 0);
-    const boxH = totalTextRows + 4;
+  if (!state.activeKey) {
+    const msg = 'чат не выбран';
+    const boxW = Math.max(22, Math.min(innerW - 4, textWidth(msg) + 10));
+    const boxH = 5;
     const boxX = Math.max(2, Math.floor((innerW - boxW) / 2));
     const boxY = Math.max(1, Math.floor((viewH - boxH) / 2));
-    items.push({
-      id: 'welcome-box',
-      type: 'box',
-      x: boxX,
-      y: boxY,
-      width: boxW,
-      height: boxH,
-      title: isSelf ? 'самочат' : state.activeKey ? 'пустой диалог' : 'загрузка диалога',
-      color: PALETTE.line,
+    items.push(
+      {
+        id: 'welcome-box',
+        type: 'box',
+        x: boxX,
+        y: boxY,
+        width: boxW,
+        height: boxH,
+        title: 'Amadeus',
+        color: PALETTE.line,
+        titleColor: PALETTE.positive,
+        bg: PALETTE.cardBg,
+      },
+      {
+        id: 'whint-0',
+        type: 'text',
+        x: boxX + Math.max(2, Math.floor((boxW - textWidth(msg)) / 2)),
+        y: boxY + 2,
+        width: Math.max(10, boxW - 4),
+        text: msg,
+        color: PALETTE.muted,
+      }
+    );
+    return { items, contentRows: Math.max(viewH, boxY + boxH + 2) };
+  }
+
+  if (!state.messages.length && !state.streamingRunId) {
+    if (isSelfChatActive()) {
+      const msg = 'записная книжка';
+      const boxW = Math.max(24, Math.min(innerW - 4, textWidth(msg) + 10));
+      const boxH = 5;
+      const boxX = Math.max(2, Math.floor((innerW - boxW) / 2));
+      const boxY = Math.max(1, Math.floor((viewH - boxH) / 2));
+      items.push(
+        {
+          id: 'welcome-box',
+          type: 'box',
+          x: boxX,
+          y: boxY,
+          width: boxW,
+          height: boxH,
+          title: 'самочат',
+          color: PALETTE.line,
+          titleColor: PALETTE.positive,
+          bg: PALETTE.cardBg,
+        },
+        {
+          id: 'whint-0',
+          type: 'text',
+          x: boxX + Math.max(2, Math.floor((boxW - textWidth(msg)) / 2)),
+          y: boxY + 2,
+          width: Math.max(10, boxW - 4),
+          text: msg,
+          color: PALETTE.muted,
+        }
+      );
+      return { items, contentRows: Math.max(viewH, boxY + boxH + 2) };
+    }
+
+    const s = activeSession();
+    const availW = Math.max(28, innerW - 4);
+    const probe = buildChatSettingsCardItems(ctx, {
+      session: s,
+      maxWidth: availW,
+      offsetX: 0,
+      offsetY: 0,
+      title: 'новый диалог',
+      idPrefix: 'empty-cs',
+      showClose: false,
+      isModal: false,
+      borderColor: PALETTE.line,
       titleColor: PALETTE.positive,
       bg: PALETTE.cardBg,
     });
-    let hy = boxY + 2;
-    wrappedHints.forEach((h, i) => {
-      items.push({
-        id: `whint-${i}`,
-        type: 'text',
-        x: boxX + 2,
-        y: hy,
-        width: textW,
-        height: h.lines.length,
-        wrap: true,
-        text: h.text,
-        color: h.color,
+    if (probe) {
+      const boxX = Math.max(1, Math.floor((innerW - probe.width) / 2));
+      const boxY = Math.max(1, Math.floor((viewH - probe.height) / 2));
+      const placed = buildChatSettingsCardItems(ctx, {
+        session: s,
+        maxWidth: availW,
+        offsetX: boxX,
+        offsetY: boxY,
+        title: 'новый диалог',
+        idPrefix: 'empty-cs',
+        showClose: false,
+        isModal: false,
+        borderColor: PALETTE.line,
+        titleColor: PALETTE.positive,
+        bg: PALETTE.cardBg,
       });
-      hy += h.lines.length + 1;
-    });
-    return { items, contentRows: Math.max(viewH, boxY + boxH + 2) };
+      if (placed) {
+        items.push(...placed.items);
+        return { items, contentRows: Math.max(viewH, boxY + placed.height + 2) };
+      }
+    }
   }
 
   const list = [...state.messages];

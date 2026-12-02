@@ -137,6 +137,8 @@ const state = {
   highlightMsg: null,
   highlightTimer: null,
   loadingHistory: false,
+  loadingSessions: false,
+  chatSettingsBusy: { syncingTg: false, compacting: false },
   composerText: '',
   composerClearFlag: false,
   thinking: 'medium',
@@ -1456,7 +1458,7 @@ function buildSessionItems(innerW) {
 
     if (!isUnFolded) {
       if (!ungrouped.length) {
-        items.push({ id: 'empty-ungrouped', type: 'text', x: 2, y: y++, width: Math.max(1, innerW - 3), text: 'пока нет диалогов', color: PALETTE.dim });
+        items.push({ id: 'empty-ungrouped', type: 'text', x: 2, y: y++, width: Math.max(1, innerW - 3), text: 'нет диалогов', color: PALETTE.dim });
       } else {
         for (const s of ungrouped) renderSessionRow(s);
       }
@@ -2563,7 +2565,7 @@ function buildMainItems() {
 function syncBlinkTimer() {
   const activeSubs = state.activeKey && Array.isArray(state.subagentsByParent[state.activeKey]) ? state.subagentsByParent[state.activeKey] : [];
   const anySubRunning = activeSubs.some((x) => x.status === 'running');
-  const anyWorking = Boolean(state.streamingRunId) || Boolean(state.loadingHistory) || anySubRunning || state.sessions.some((s) => s.hasActiveRun);
+  const anyWorking = Boolean(state.streamingRunId) || Boolean(state.loadingHistory) || Boolean(state.loadingSessions) || anySubRunning || state.sessions.some((s) => s.hasActiveRun);
   if (anyWorking && !state.blinkTimer) {
     state.blinkTimer = setInterval(() => {
       if (state.screen === 'main' && !document.hidden) {
@@ -5531,13 +5533,20 @@ async function loadAuthenticatedData({ epoch = state.authEpoch, openWorkspaceIfP
     })
     .catch(() => {});
 
+  state.loadingSessions = true;
+  draw();
   try {
     await refreshSessions();
     if (epoch !== state.authEpoch || !state.authed) return true;
     if (state.sessions.length && !state.activeKey) {
       await selectSession(state.sessions[0].key);
     }
-  } catch {}
+  } catch {} finally {
+    if (epoch === state.authEpoch) {
+      state.loadingSessions = false;
+      draw();
+    }
+  }
   return true;
 }
 

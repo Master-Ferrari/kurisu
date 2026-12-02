@@ -146,9 +146,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
         x: 2,
         y: 1,
         width: innerW - 4,
-        text: 'пока нет изображений и видео. прикрепи файл в чат или попроси курису создать картинку.',
-        wrap: true,
-        height: 2,
+        text: 'пусто',
         color: PALETTE.dim,
       });
     } else {
@@ -280,7 +278,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
         x: 2,
         y: 1,
         width: innerW - 4,
-        text: 'других файлов пока нет.',
+        text: 'пусто',
         color: PALETTE.dim,
       });
     } else {
