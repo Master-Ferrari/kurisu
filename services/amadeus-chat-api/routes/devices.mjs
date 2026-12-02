@@ -1,8 +1,54 @@
+import { execFile } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 
 import { DESKTOP_LATEST_VERSION, readJsonBody, sendJson } from "./helpers.mjs";
+
+const execFileAsync = promisify(execFile);
+const MAX_STT_BYTES = 20 * 1024 * 1024;
+
+function readRawBody(req, maxBytes = MAX_STT_BYTES) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let settled = false;
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+    req.on("data", (chunk) => {
+      if (settled) return;
+      total += chunk.length;
+      if (total > maxBytes) {
+        fail(Object.assign(new Error("Аудиофайл слишком большой (макс. 20 МБ)"), { status: 413 }));
+        req.resume();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks));
+    });
+    req.on("error", fail);
+  });
+}
+
+function extFromAudioMime(mime = "") {
+  const m = String(mime || "").toLowerCase();
+  if (m.includes("ogg") || m.includes("opus")) return ".ogg";
+  if (m.includes("webm")) return ".webm";
+  if (m.includes("mp4") || m.includes("m4a")) return ".m4a";
+  if (m.includes("mpeg") || m.includes("mp3")) return ".mp3";
+  if (m.includes("wav")) return ".wav";
+  if (m.includes("flac")) return ".flac";
+  return ".webm";
+}
 
 async function readGroqWhisperLimits({ force = false } = {}) {
   const now = Date.now();
@@ -445,6 +491,60 @@ export async function handleDeviceAndMetaRoutes({
       agyAuthenticated,
       models: allModels,
     });
+    return true;
+  }
+
+  // POST /app/api/stt (transcribe recorded voice message via kurisu-stt --json)
+  if (req.method === "POST" && pathname === "/app/api/stt") {
+    let buf;
+    try {
+      buf = await readRawBody(req, MAX_STT_BYTES);
+    } catch (err) {
+      sendJson(res, err?.status || 400, { ok: false, error: err?.message || "ошибка чтения аудио" });
+      return true;
+    }
+    if (!buf || buf.length < 32) {
+      sendJson(res, 400, { ok: false, error: "пустая голосовая запись" });
+      return true;
+    }
+    const sttBin = process.env.AMADEUS_STT_BIN || path.join(os.homedir(), ".local", "bin", "kurisu-stt");
+    const ext = extFromAudioMime(req.headers["content-type"]);
+    const tmpFile = path.join(os.tmpdir(), `amadeus-stt-${crypto.randomBytes(6).toString("hex")}${ext}`);
+    try {
+      await fs.promises.writeFile(tmpFile, buf, { mode: 0o600 });
+      const { stdout } = await execFileAsync(sttBin, ["--json", tmpFile], {
+        timeout: 90_000,
+        maxBuffer: 4 * 1024 * 1024,
+      });
+      const rawLine = String(stdout || "").trim().split(/\r?\n/).pop() || "";
+      let parsed = null;
+      try {
+        parsed = JSON.parse(rawLine);
+      } catch {
+        parsed = { ok: true, text: String(stdout || "").trim() };
+      }
+      if (parsed?.rateLimited) {
+        sendJson(res, 429, {
+          ok: false,
+          rateLimited: true,
+          error: parsed.error || "голосовое api кончилось — напиши текстом",
+        });
+        return true;
+      }
+      if (parsed?.ok === false) {
+        sendJson(res, 500, { ok: false, error: parsed.error || "не удалось расшифровать голосовое" });
+        return true;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        text: String(parsed?.text || "").trim(),
+        provider: String(parsed?.provider || "groq"),
+      });
+    } catch (err) {
+      sendJson(res, 500, { ok: false, error: err?.message || "ошибка расшифровки голоса" });
+    } finally {
+      await fs.promises.unlink(tmpFile).catch(() => {});
+    }
     return true;
   }
 

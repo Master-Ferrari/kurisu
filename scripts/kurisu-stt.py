@@ -27,6 +27,15 @@ GROQ_KEY_PATH = os.environ.get("KURISU_GROQ_KEY_PATH", os.path.expanduser("~/.co
 CACHE_DIR = os.environ.get("KURISU_STT_CACHE", os.path.expanduser("~/.cache/kurisu-stt"))
 LIMITS_PATH = os.path.join(CACHE_DIR, "groq-limits.json")
 GROQ_SUPPORTED_EXTS = {".flac", ".mp3", ".mp4", ".mpeg", ".mpga", ".m4a", ".ogg", ".opus", ".wav", ".webm"}
+RATE_LIMIT_TELEGRAM_TEXT = (
+    "[Системное уведомление STT: лимит голосового API Groq Whisper исчерпан (429 Too Many Requests). "
+    "Голосовое сообщение не удалось расшифровать. Коротко и дружелюбно ответь пользователю, "
+    "что голосовое API сейчас кончилось, и попроси написать сообщение текстом.]"
+)
+
+
+class GroqRateLimitError(RuntimeError):
+    pass
 
 
 def read_groq_key() -> str:
@@ -213,6 +222,8 @@ def transcribe_groq(audio_path: str, language: str, api_key: str) -> str:
         except Exception:
             pass
         save_groq_limits(err.headers, duration_sec=0.0, ok=False, error=f"HTTP {err.code}: {err_body}")
+        if err.code == 429:
+            raise GroqRateLimitError(f"Groq STT HTTP 429 Too Many Requests: {err_body}")
         raise RuntimeError(f"Groq STT HTTP {err.code}: {err_body}")
 
 
@@ -294,6 +305,7 @@ def main() -> int:
     parser.add_argument("--model", default=os.environ.get("KURISU_STT_MODEL", "small"), help="Local fallback model")
     parser.add_argument("--language", default=os.environ.get("KURISU_STT_LANGUAGE", ""))
     parser.add_argument("--local-only", action="store_true", help="Skip Groq API and run local faster-whisper")
+    parser.add_argument("--json", action="store_true", help="Emit JSON result for Amadeus API")
     parser.add_argument("--preload", action="store_true", help="Only download/warm up local fallback model and exit")
     args = parser.parse_args()
 
@@ -305,21 +317,50 @@ def main() -> int:
         return 0
 
     if not os.path.isfile(args.audio_path):
+        if args.json:
+            sys.stdout.write(json.dumps({"ok": False, "error": "аудиофайл не найден"}, ensure_ascii=False) + "\n")
+            return 0
         print(f"Audio file not found: {args.audio_path}", file=sys.stderr)
         return 2
 
     lang = args.language.strip()
     groq_key = "" if args.local_only else read_groq_key()
     text = ""
+    provider = "local"
 
     if groq_key:
         try:
             text = transcribe_groq(args.audio_path, lang, groq_key)
+            provider = "groq"
+        except GroqRateLimitError as exc:
+            print(f"Groq STT rate limited: {exc}", file=sys.stderr)
+            if args.json:
+                sys.stdout.write(
+                    json.dumps(
+                        {
+                            "ok": False,
+                            "rateLimited": True,
+                            "provider": "groq",
+                            "error": "голосовое api кончилось — напиши текстом",
+                        },
+                        ensure_ascii=False,
+                    )
+                    + "\n"
+                )
+                return 0
+            sys.stdout.write(RATE_LIMIT_TELEGRAM_TEXT + "\n")
+            return 0
         except Exception as exc:
             print(f"Groq STT failed, falling back to local faster-whisper: {exc}", file=sys.stderr)
             text = transcribe_local(args.audio_path, args.model, lang)
+            provider = "local"
     else:
         text = transcribe_local(args.audio_path, args.model, lang)
+        provider = "local"
+
+    if args.json:
+        sys.stdout.write(json.dumps({"ok": True, "text": text, "provider": provider}, ensure_ascii=False) + "\n")
+        return 0
 
     if text:
         sys.stdout.write(text + "\n")

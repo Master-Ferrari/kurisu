@@ -91,6 +91,16 @@ const state = {
     narrowMode: 'content',
   },
   pendingAttachments: [],
+  voiceRec: {
+    status: 'idle', // 'idle' | 'recording' | 'transcribing'
+    startedAt: 0,
+    elapsedSec: 0,
+    recorder: null,
+    stream: null,
+    chunks: [],
+    timer: null,
+    cancelled: false,
+  },
   dragOver: false,
   platform: 'web',
   desktopVersion: '',
@@ -2061,6 +2071,10 @@ function buildMainItems() {
 
   const hasReadyFiles = state.pendingAttachments.some((a) => a.status === 'ready');
   const canSendComposer = Boolean(state.composerText.trim()) || hasReadyFiles;
+  const hasComposerText = state.composerText.length > 0;
+  const vr = state.voiceRec;
+  const showVoiceBtn = Boolean(state.activeKey) && (!hasComposerText || vr.status !== 'idle');
+  const textareaH = showVoiceBtn ? Math.max(1, composerRows - 1) : composerRows;
 
   items.push({
     id: 'composer',
@@ -2068,21 +2082,23 @@ function buildMainItems() {
     x: rightX + 2,
     y: composerBoxY + 1 + attachRows,
     width: inputW,
-    height: composerRows,
+    height: textareaH,
     value: state.composerText,
     forceClear: state.composerClearFlag,
     noUnderline: true,
     placeholder: isSelfChatActive() ? 'написать' : 'ответить курису',
     label: 'поле ввода сообщения',
-    disabled: !state.activeKey,
+    disabled: !state.activeKey || vr.status !== 'idle',
     onInput: (v) => {
+      const hadAnyText = state.composerText.length > 0;
       const hadText = Boolean(state.composerText.trim());
       const prevRows = Math.min(8, Math.max(minComposerRows, state.composerText ? wrapWords(state.composerText, inputW).length : 1));
       state.composerText = v;
       state.composerClearFlag = false;
+      const hasAnyText = v.length > 0;
       const hasText = Boolean(v.trim());
       const nextRows = Math.min(8, Math.max(minComposerRows, v ? wrapWords(v, inputW).length : 1));
-      if (nextRows !== prevRows || hadText !== hasText) draw();
+      if (nextRows !== prevRows || hadText !== hasText || hadAnyText !== hasAnyText) draw();
     },
     onSubmit: () => {
       const ready = state.pendingAttachments.some((a) => a.status === 'ready');
@@ -2093,6 +2109,61 @@ function buildMainItems() {
     },
   });
   state.composerClearFlag = false;
+
+  if (showVoiceBtn) {
+    const voiceY = composerBoxY + composerBoxH - 2;
+    if (vr.status === 'recording') {
+      const mm = Math.floor((vr.elapsedSec || 0) / 60);
+      const ss = String((vr.elapsedSec || 0) % 60).padStart(2, '0');
+      const stopTxt = `[● ${mm}:${ss} стоп]`;
+      items.push({
+        id: 'btn-voice',
+        type: 'button',
+        x: rightX + 2,
+        y: voiceY,
+        text: stopTxt,
+        color: PALETTE.positive,
+        label: 'остановить запись и расшифровать',
+        onActivate: () => stopVoiceRecording(false),
+      });
+      const cancelX = rightX + 2 + textWidth(stopTxt) + 2;
+      if (cancelX + textWidth('[отмена]') < btnColX - 1) {
+        items.push({
+          id: 'btn-voice-cancel',
+          type: 'button',
+          x: cancelX,
+          y: voiceY,
+          text: '[отмена]',
+          color: PALETTE.muted,
+          intent: 'danger',
+          label: 'отменить запись голоса',
+          onActivate: () => stopVoiceRecording(true),
+        });
+      }
+    } else if (vr.status === 'transcribing') {
+      items.push({
+        id: 'btn-voice',
+        type: 'button',
+        x: rightX + 2,
+        y: voiceY,
+        text: '[расшифровка…]',
+        color: PALETTE.muted,
+        disabled: true,
+        label: 'расшифровка голосового сообщения',
+      });
+    } else {
+      items.push({
+        id: 'btn-voice',
+        type: 'button',
+        x: rightX + 2,
+        y: voiceY,
+        text: '[голосовуха]',
+        color: PALETTE.positive,
+        label: 'записать голосовое сообщение',
+        onActivate: () => startVoiceRecording(),
+      });
+    }
+  }
 
   // Right-side composer controls — strictly stacked in a single left-aligned column (`btnColX`),
   // with a blank separator row above the send/action group so (отправить) stands apart:
@@ -3635,6 +3706,135 @@ async function loadLimits(force = false) {
   );
 }
 
+function cleanupVoiceRecStream() {
+  const vr = state.voiceRec;
+  if (vr.timer) {
+    clearInterval(vr.timer);
+    vr.timer = null;
+  }
+  if (vr.stream) {
+    try {
+      vr.stream.getTracks().forEach((t) => t.stop());
+    } catch {}
+    vr.stream = null;
+  }
+  vr.recorder = null;
+}
+
+async function startVoiceRecording() {
+  const vr = state.voiceRec;
+  if (vr.status !== 'idle' || !state.activeKey) return;
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+    showNotice('запись голоса недоступна в этом браузере');
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const candidates = ['audio/ogg;codecs=opus', 'audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'];
+    const mimeType = candidates.find((m) => MediaRecorder.isTypeSupported?.(m)) || '';
+    const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+
+    vr.status = 'recording';
+    vr.startedAt = Date.now();
+    vr.elapsedSec = 0;
+    vr.stream = stream;
+    vr.recorder = recorder;
+    vr.chunks = [];
+    vr.cancelled = false;
+
+    recorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) vr.chunks.push(ev.data);
+    };
+    recorder.onstop = async () => {
+      const wasCancelled = vr.cancelled;
+      const mime = recorder.mimeType || mimeType || 'audio/webm';
+      const chunks = vr.chunks.slice();
+      vr.chunks = [];
+      cleanupVoiceRecStream();
+      if (wasCancelled || !chunks.length) {
+        vr.status = 'idle';
+        vr.elapsedSec = 0;
+        draw();
+        return;
+      }
+      const blob = new Blob(chunks, { type: mime });
+      if (blob.size < 64) {
+        vr.status = 'idle';
+        vr.elapsedSec = 0;
+        showNotice('запись слишком короткая');
+        draw();
+        return;
+      }
+      vr.status = 'transcribing';
+      draw();
+      try {
+        const res = await fetch('/app/api/stt', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': mime },
+          body: blob,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 429 || data?.rateLimited) {
+          showNotice(data?.error || 'голосовое api кончилось — напиши текстом');
+        } else if (!res.ok || !data?.ok) {
+          showNotice(data?.error || 'ошибка расшифровки голоса');
+        } else if (data.text) {
+          state.composerText = data.text;
+          state.composerClearFlag = false;
+          setTimeout(() => frame.focus('composer'), 0);
+        } else {
+          showNotice('речь не распознана');
+        }
+      } catch (err) {
+        showNotice(err?.message || 'ошибка отправки голосового');
+      } finally {
+        vr.status = 'idle';
+        vr.elapsedSec = 0;
+        draw();
+      }
+    };
+
+    vr.timer = setInterval(() => {
+      if (vr.status !== 'recording') return;
+      vr.elapsedSec = Math.floor((Date.now() - vr.startedAt) / 1000);
+      draw();
+      if (vr.elapsedSec >= 600) stopVoiceRecording(false);
+    }, 500);
+
+    recorder.start(250);
+    playSfx('click');
+    draw();
+  } catch (err) {
+    cleanupVoiceRecStream();
+    vr.status = 'idle';
+    const msg =
+      err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError'
+        ? isAndroidClient()
+          ? 'нет доступа к микрофону — разреши доступ в настройках приложения'
+          : 'нет доступа к микрофону'
+        : err?.message || 'не удалось включить микрофон';
+    showNotice(msg);
+    draw();
+  }
+}
+
+function stopVoiceRecording(cancel = false) {
+  const vr = state.voiceRec;
+  if (vr.status !== 'recording') return;
+  vr.cancelled = Boolean(cancel);
+  try {
+    if (vr.recorder && vr.recorder.state !== 'inactive') {
+      vr.recorder.stop();
+      return;
+    }
+  } catch {}
+  cleanupVoiceRecStream();
+  vr.status = 'idle';
+  vr.elapsedSec = 0;
+  draw();
+}
+
 async function openWorkspaceModal() {
   const s = activeSession();
   if (!s) return;
@@ -5041,6 +5241,10 @@ document.addEventListener('visibilitychange', () => {
 
 // Android WebView hardware Back button integration
 window.__amadeusBack = () => {
+  if (state.voiceRec?.status === 'recording') {
+    stopVoiceRecording(true);
+    return true;
+  }
   if (frame?.menu) {
     frame.closeMenu();
     return true;

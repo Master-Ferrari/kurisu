@@ -2126,3 +2126,65 @@ test("AGY backend mounts PC workspace directly as cwd + attaches amadeus-pc MCP 
     await fs.rm(tmp, { recursive: true, force: true });
   }
 });
+
+test("POST /app/api/stt transcribes audio and returns HTTP 429 on Whisper rate limit", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "amadeus-stt-api-"));
+  const fakeStt = path.join(tmp, "fake-stt.mjs");
+  const modeFile = path.join(tmp, "mode.txt");
+  await fs.writeFile(
+    fakeStt,
+    [
+      `#!${process.execPath}`,
+      `import fs from "node:fs";`,
+      `const mode = fs.readFileSync(${JSON.stringify(modeFile)}, "utf8").trim();`,
+      `if (mode === "429") {`,
+      `  console.log(JSON.stringify({ ok: false, rateLimited: true, error: "голосовое api кончилось — напиши текстом" }));`,
+      `} else {`,
+      `  console.log(JSON.stringify({ ok: true, text: "привет курису", provider: "groq" }));`,
+      `}`,
+    ].join("\n"),
+    { mode: 0o755 }
+  );
+  await fs.writeFile(modeFile, "ok");
+
+  const prevBin = process.env.AMADEUS_STT_BIN;
+  process.env.AMADEUS_STT_BIN = fakeStt;
+
+  const { server } = createChatApiServer({
+    gateway: { ready: true, async request() { return { ok: true }; } },
+    openclawConfig: { channels: { telegram: { allowFrom: ["364441410"] } } },
+    openclawDir: tmp,
+    adminMetaPath: path.join(tmp, "admin-users.json"),
+    internalKey: INTERNAL_KEY,
+    pilot: async () => ({ devices: [], bindings: [] }),
+    stateStore: new StateStore(path.join(tmp, "state.json")),
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+  const hdrs = {
+    "x-amadeus-internal-key": INTERNAL_KEY,
+    "x-amadeus-owner": "364441410",
+    "content-type": "audio/webm",
+  };
+  try {
+    const fakeAudio = Buffer.alloc(128, 0x42);
+    const rOk = await fetch(`${base}/app/api/stt`, { method: "POST", headers: hdrs, body: fakeAudio });
+    assert.equal(rOk.status, 200);
+    const jOk = await rOk.json();
+    assert.equal(jOk.ok, true);
+    assert.equal(jOk.text, "привет курису");
+
+    await fs.writeFile(modeFile, "429");
+    const r429 = await fetch(`${base}/app/api/stt`, { method: "POST", headers: hdrs, body: fakeAudio });
+    assert.equal(r429.status, 429);
+    const j429 = await r429.json();
+    assert.equal(j429.rateLimited, true);
+    assert.match(j429.error, /напиши текстом/i);
+  } finally {
+    if (prevBin === undefined) delete process.env.AMADEUS_STT_BIN;
+    else process.env.AMADEUS_STT_BIN = prevBin;
+    server.close();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
