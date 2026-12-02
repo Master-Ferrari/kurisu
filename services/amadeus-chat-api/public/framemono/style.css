@@ -29,7 +29,9 @@ input.fm-node:focus,textarea.fm-node:focus{opacity:1;color:var(--fm-ink);backgro
 .fm-menu{position:absolute;background:var(--fm-surface,#1b132e);border:0;z-index:15;pointer-events:auto;display:flex;font:inherit;line-height:inherit}
 .fm-menu-list{flex:1 1 auto;overflow-y:auto;overflow-x:hidden;scrollbar-width:none}
 .fm-menu-list::-webkit-scrollbar{display:none}
-.fm-menu button{display:block;width:100%;height:var(--fm-ch,14px);border:0;background:var(--fm-surface,#1b132e);color:var(--fm-ink);text-align:left;padding:0;margin:0;font:inherit;line-height:inherit;white-space:pre;cursor:pointer}
+.fm-menu button{display:flex;align-items:center;width:100%;height:var(--fm-ch,14px);border:0;background:var(--fm-surface,#1b132e);color:var(--fm-ink);text-align:left;padding:0;margin:0;font:inherit;line-height:inherit;white-space:pre;cursor:pointer}
+.fm-menu-pref{display:inline-block;flex:none;text-align:center;overflow:hidden;line-height:inherit}
+.fm-menu-lbl{display:inline-block;flex:1 1 auto;min-width:0;overflow:hidden;white-space:pre;line-height:inherit}
 .fm-menu button:hover,.fm-menu button:focus{color:var(--fm-pos);outline:0;background:var(--fm-hover,#271a40)}
 .fm-menu button:disabled{opacity:0.4;cursor:default}
 .fm-menu-rail{flex:none;background:var(--fm-surface,#1b132e);user-select:none;touch-action:none;cursor:pointer;white-space:pre;line-height:inherit;text-align:center}

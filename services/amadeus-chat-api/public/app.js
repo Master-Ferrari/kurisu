@@ -1126,7 +1126,7 @@ function buildMainItems() {
     items.push({ id: 'chat-title', type: 'text', x: innerRightX, y: yRow1, width: textWidth(titleStr), text: titleStr, color: PALETTE.positive });
   } else if (s) {
     const yRow1 = panelTop + 1;
-    const rawTitle = `${s.pinned ? '◆ ' : ''}${s.forkedFrom ? '⑂ ' : ''}${s.title}`;
+    const rawTitle = `${s.pinned ? '★ ' : ''}${s.forkedFrom ? '⑂ ' : ''}${s.title}`;
 
     if (allFitSingleRow) {
       let rx = innerRightMax;

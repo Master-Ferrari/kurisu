@@ -199,7 +199,7 @@ export class FrameMono {
     if (held && item.heldText !== undefined) return item.heldText;
     if (item.type === 'menu') {
       const label = buttonText(item.text ?? '', false, true).slice(1, -1);
-      if (item.id === this.menuId) return '╭ ' + label + '  ';
+      if (item.id === this.menuId) return item.compact ? '╭ ' + label : '╭ ' + label + '  ';
       return item.compact ? '(' + label + ')' : ' (' + label + ') ';
     }
     return buttonText(item.text ?? '', held);
@@ -1171,9 +1171,15 @@ export class FrameMono {
     options.forEach((option, index) => {
       const b = document.createElement('button');
       b.type = 'button';
-      const prefix = index === options.length - 1 ? '╰ ' : '├ ';
-      const lbl = fitText(buttonText(option.text, false, true), listW - 2);
-      b.textContent = prefix + lbl;
+      const prefEl = document.createElement('span');
+      prefEl.className = 'fm-menu-pref';
+      prefEl.style.width = this.cellWidth + 'px';
+      prefEl.style.marginRight = this.cellWidth + 'px';
+      prefEl.textContent = index === options.length - 1 ? '╰' : '├';
+      const lblEl = document.createElement('span');
+      lblEl.className = 'fm-menu-lbl';
+      lblEl.textContent = fitText(buttonText(option.text, false, true), listW - 2);
+      b.append(prefEl, lblEl);
       b.setAttribute('role', 'menuitem');
       b.disabled = !!option.disabled;
       b.addEventListener('keydown', (e) => {
