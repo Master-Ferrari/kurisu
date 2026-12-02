@@ -101,7 +101,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
     let contentRows = scrollH;
 
     if (state.artifactsLoading && !mediaList.length) {
-      scrollItems.push({ id: 'art-m-load', type: 'text', x: 2, y: 1, width: innerW - 4, text: 'Загрузка медиа…', color: PALETTE.muted });
+      scrollItems.push({ id: 'art-m-load', type: 'text', x: 2, y: 1, width: innerW - 4, text: 'загрузка медиа…', color: PALETTE.muted });
     } else if (!mediaList.length) {
       scrollItems.push({
         id: 'art-m-empty',
@@ -109,7 +109,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
         x: 2,
         y: 1,
         width: innerW - 4,
-        text: 'Пока нет изображений и видео. Прикрепи файл в чат или попроси Курису создать картинку.',
+        text: 'пока нет изображений и видео. прикрепи файл в чат или попроси курису создать картинку.',
         wrap: true,
         height: 2,
         color: PALETTE.dim,
@@ -235,7 +235,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
     let y = 1;
 
     if (state.artifactsLoading && !fileList.length) {
-      scrollItems.push({ id: 'art-f-load', type: 'text', x: 2, y: 1, width: innerW - 4, text: 'Загрузка файлов…', color: PALETTE.muted });
+      scrollItems.push({ id: 'art-f-load', type: 'text', x: 2, y: 1, width: innerW - 4, text: 'загрузка файлов…', color: PALETTE.muted });
     } else if (!fileList.length) {
       scrollItems.push({
         id: 'art-f-empty',
@@ -243,7 +243,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
         x: 2,
         y: 1,
         width: innerW - 4,
-        text: 'Других файлов пока нет.',
+        text: 'других файлов пока нет.',
         color: PALETTE.dim,
       });
     } else {
@@ -377,11 +377,11 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
   let y = 1;
 
   if (st.loading && !st.dirs.length && !st.files.length) {
-    scrollItems.push({ id: 'se-load', type: 'text', x: 2, y: 1, width: innerW - 4, text: 'Чтение хранилища…', color: PALETTE.muted });
+    scrollItems.push({ id: 'se-load', type: 'text', x: 2, y: 1, width: innerW - 4, text: 'чтение хранилища…', color: PALETTE.muted });
   } else if (st.error) {
     scrollItems.push({ id: 'se-err', type: 'text', x: 2, y: 1, width: innerW - 4, text: st.error, color: PALETTE.negative });
   } else if (!st.dirs.length && !st.files.length) {
-    scrollItems.push({ id: 'se-empty', type: 'text', x: 2, y: 1, width: innerW - 4, text: 'Папка пуста. Перетащи сюда файлы или нажми (↑ загрузить).', color: PALETTE.dim });
+    scrollItems.push({ id: 'se-empty', type: 'text', x: 2, y: 1, width: innerW - 4, text: 'папка пуста. перетащи сюда файлы или нажми (↑ загрузить).', color: PALETTE.dim });
   } else {
     st.dirs.forEach((d, idx) => {
       const delW = 3;

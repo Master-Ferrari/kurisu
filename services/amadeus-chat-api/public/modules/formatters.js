@@ -115,5 +115,5 @@ export function getDeviceDisplayName(state) {
   if (fromActive) return fromActive;
   const fromPaired = String(state.me?.pairedDevices?.[0]?.label || '').trim();
   if (fromPaired) return fromPaired;
-  return state.platform === 'darwin' ? 'Mac' : 'ПК';
+  return state.platform === 'darwin' ? 'mac' : 'ПК';
 }

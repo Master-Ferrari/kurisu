@@ -36,7 +36,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     const boxY = Math.max(1, Math.floor((viewH - boxH) / 2));
     const spin = BRAILLE_SPINNER[state.animFrame % BRAILLE_SPINNER.length];
     const dots = TYPING_DOTS[state.animFrame % TYPING_DOTS.length];
-    const msg = `${spin} Загрузка диалога${dots}`;
+    const msg = `${spin} загрузка диалога${dots}`;
     items.push(
       {
         id: 'loading-box',
@@ -70,22 +70,22 @@ export function buildMessageItems(ctx, innerW, viewH) {
     const isSelf = isSelfChatActive();
     const hints = isSelf
       ? [
-          { text: 'Личные заметки, ссылки, фрагменты кода и файлы — здесь никто не отвечает.', color: PALETTE.foreground },
-          { text: 'Все сообщения и вложения мгновенно видны во всех твоих инстанциях Amadeus на любых устройствах.', color: PALETTE.green },
+          { text: 'личные заметки, ссылки, фрагменты кода и файлы — здесь никто не отвечает.', color: PALETTE.foreground },
+          { text: 'все сообщения и вложения мгновенно видны во всех твоих инстанциях Amadeus на любых устройствах.', color: PALETTE.green },
         ]
       : state.activeKey
         ? [
-            { text: 'Напиши сообщение в поле ниже и нажми Enter.', color: PALETTE.foreground },
-            { text: 'Кнопка (среда:…) привязывает к этому чату папку на устройстве или сервере Амадеус.', color: PALETTE.muted },
-            { text: 'У сообщений в меню (···) снизу доступны «дивергенция» и «скачок в прошлое».', color: PALETTE.muted },
+            { text: 'напиши сообщение в поле ниже и нажми enter.', color: PALETTE.foreground },
+            { text: 'кнопка (среда:…) привязывает к этому чату папку на устройстве или сервере Amadeus.', color: PALETTE.muted },
+            { text: 'у сообщений в меню (···) снизу доступны «дивергенция» и «скачок в прошлое».', color: PALETTE.muted },
             s?.source === 'telegram'
-              ? { text: '✦ Диалог синхронизирован с Telegram — сообщения и файлы видны в боте.', color: PALETTE.green }
-              : { text: '✦ Этот диалог начат вне Telegram (или как форк) — в Telegram он виден не будет.', color: PALETTE.amber },
+              ? { text: '✦ диалог синхронизирован с telegram — сообщения и файлы видны в боте.', color: PALETTE.green }
+              : { text: '✦ этот диалог начат вне telegram (или как форк) — в telegram он виден не будет.', color: PALETTE.amber },
           ]
         : [
-            { text: 'Выбери диалог слева или нажми (новый диалог).', color: PALETTE.foreground },
-            { text: 'Новые диалоги автоматически создаются как топики в Telegram.', color: PALETTE.green },
-            { text: 'Для каждого чата задаются своя среда, модель и усердие.', color: PALETTE.muted },
+            { text: 'выбери диалог слева или нажми (новый диалог).', color: PALETTE.foreground },
+            { text: 'новые диалоги автоматически создаются как топики в telegram.', color: PALETTE.green },
+            { text: 'для каждого чата задаются своя среда, модель и усердие.', color: PALETTE.muted },
           ];
 
     const wrappedHints = hints.map((h) => ({ ...h, lines: wrapWords(h.text, textW) }));
@@ -128,7 +128,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     const dots = TYPING_DOTS[state.animFrame % TYPING_DOTS.length];
     list.push({
       role: 'assistant',
-      text: state.streamingText || `Пишет${dots}`,
+      text: state.streamingText || `пишет${dots}`,
       tools: [...state.activeTools],
       steps: state.streamingSteps.length ? [...state.streamingSteps] : undefined,
       streaming: true,
@@ -188,7 +188,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
                 ta.remove();
               } catch {}
             }
-            showNotice('Текст скопирован');
+            showNotice('текст скопирован');
           },
         });
       }
@@ -394,7 +394,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
                 openLocalInExplorer(cleanFilePath);
               } else {
                 navigator.clipboard?.writeText(cleanFilePath).catch(() => {});
-                showNotice(`Путь скопирован: ${cleanFilePath}`);
+                showNotice(`путь скопирован: ${cleanFilePath}`);
               }
             },
           }

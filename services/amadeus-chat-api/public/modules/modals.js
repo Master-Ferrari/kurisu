@@ -95,7 +95,7 @@ export function buildModalOverlay(ctx) {
       if (m.busy) return;
       const target = (m.target || '').trim();
       if (!target) {
-        m.error = 'Введи логин Telegram';
+        m.error = 'введи логин telegram';
         m.canRequestAccess = false;
         m.info = '';
         draw();
@@ -122,7 +122,7 @@ export function buildModalOverlay(ctx) {
         setTimeout(() => frame.focus('lc-input'), 0);
       } catch (err) {
         m.busy = false;
-        m.error = err?.message || 'Ошибка проверки логина';
+        m.error = err?.message || 'ошибка проверки логина';
         m.canRequestAccess = Boolean(err?.data?.canRequestAccess);
         draw();
         setTimeout(() => frame.focus('lc-target'), 0);
@@ -144,16 +144,16 @@ export function buildModalOverlay(ctx) {
         m.busy = false;
         if (res.alreadyAllowed) {
           m.canRequestAccess = false;
-          m.info = res.message || 'Доступ уже открыт — запроси код входа!';
+          m.info = res.message || 'доступ уже открыт — запроси код входа!';
         } else {
           m.accessSent = true;
           m.canRequestAccess = false;
-          m.info = res.message || 'Запрос отправлен админам в Telegram.';
+          m.info = res.message || 'запрос отправлен админам в telegram.';
         }
         draw();
       } catch (err) {
         m.busy = false;
-        m.error = err?.message || 'Не удалось отправить запрос админам';
+        m.error = err?.message || 'не удалось отправить запрос админам';
         draw();
       }
     };
@@ -162,7 +162,7 @@ export function buildModalOverlay(ctx) {
       if (m.busy) return;
       const code = (m.code || '').trim();
       if (!code) {
-        m.error = 'Вставь код из Telegram';
+        m.error = 'вставь код из telegram';
         draw();
         setTimeout(() => frame.focus('lc-input'), 0);
         return;
@@ -187,7 +187,7 @@ export function buildModalOverlay(ctx) {
         await loadAuthenticatedData({ epoch: state.authEpoch, openWorkspaceIfPending: true });
       } catch (err) {
         m.busy = false;
-        m.error = typeof err === 'string' ? err : err?.message || 'Код устарел';
+        m.error = typeof err === 'string' ? err : err?.message || 'код устарел';
         draw();
         setTimeout(() => frame.focus('lc-input'), 0);
       }
@@ -209,7 +209,7 @@ export function buildModalOverlay(ctx) {
 
     if (step === 'target') {
       items.push(
-        { id: 'lc-lbl', type: 'text', x: 3, y: 2, width: innerW, text: 'Логин Telegram:', color: PALETTE.muted },
+        { id: 'lc-lbl', type: 'text', x: 3, y: 2, width: innerW, text: 'логин telegram:', color: PALETTE.muted },
         {
           id: 'lc-target',
           type: 'input',
@@ -245,8 +245,8 @@ export function buildModalOverlay(ctx) {
       );
     } else {
       const subTxt = m.display
-        ? `Код отправлен в ЛС (${fitText(m.display, Math.max(8, innerW - 22), true)}):`
-        : 'Код от бота @KurisuMakise17Bot:';
+        ? `код отправлен в ЛС (${fitText(m.display, Math.max(8, innerW - 22), true)}):`
+        : 'код от бота @kurisumakise17bot:';
       items.push(
         { id: 'lc-sub', type: 'text', x: 3, y: 2, width: innerW, text: subTxt, color: PALETTE.muted },
         {
@@ -373,8 +373,8 @@ export function buildModalOverlay(ctx) {
     } else {
       const locStr = isCloud ? (a.relPath ? '/' + a.relPath : a.name) : (a.localPath || a.name);
       items.push(
-        { id: 'ad-path-l', type: 'text', x: 2, y: 4, width: w - 4, text: `Расположение: ${locStr}`, color: PALETTE.foreground, marquee: true },
-        { id: 'ad-type-l', type: 'text', x: 2, y: 6, width: w - 4, text: `Тип: ${a.mime || a.kind || 'файл'}${a.createdAt ? ' · ' + formatShortTime(a.createdAt) : ''}`, color: PALETTE.dim, marquee: true }
+        { id: 'ad-path-l', type: 'text', x: 2, y: 4, width: w - 4, text: `расположение: ${locStr}`, color: PALETTE.foreground, marquee: true },
+        { id: 'ad-type-l', type: 'text', x: 2, y: 6, width: w - 4, text: `тип: ${a.mime || a.kind || 'файл'}${a.createdAt ? ' · ' + formatShortTime(a.createdAt) : ''}`, color: PALETTE.dim, marquee: true }
       );
     }
 
@@ -451,7 +451,7 @@ export function buildModalOverlay(ctx) {
       items: [
         { id: 'cda-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'удалить из хранилища', color: PALETTE.negative },
         modalCloseBtn('cda-close', w),
-        { id: 'cda-txt', type: 'text', x: 3, y: 3, width: w - 6, text: `Удалить «${fitText(a.name || '', w - 18, true)}»?`, color: PALETTE.foreground },
+        { id: 'cda-txt', type: 'text', x: 3, y: 3, width: w - 6, text: `удалить «${fitText(a.name || '', w - 18, true)}»?`, color: PALETTE.foreground },
         { id: 'cda-ok', type: 'button', x: 3, y: 6, text: '[удалить]', color: PALETTE.muted, intent: 'danger', onActivate: () => deleteArtifactById(a) },
         { id: 'cda-no', type: 'button', x: 16, y: 6, text: '[отмена]', color: PALETTE.muted, onActivate: () => { state.modal = null; draw(); } },
       ],
@@ -475,7 +475,7 @@ export function buildModalOverlay(ctx) {
       items: [
         { id: 'cds-box', type: 'box', x: 0, y: 0, width: w, height: h, title: m.isDir ? 'удалить папку' : 'удалить файл', color: PALETTE.negative },
         modalCloseBtn('cds-close', w),
-        { id: 'cds-txt', type: 'text', x: 3, y: 3, width: w - 6, text: `Удалить «${fitText(m.label || '', w - 18, true)}» навсегда?`, color: PALETTE.foreground },
+        { id: 'cds-txt', type: 'text', x: 3, y: 3, width: w - 6, text: `удалить «${fitText(m.label || '', w - 18, true)}» навсегда?`, color: PALETTE.foreground },
         { id: 'cds-ok', type: 'button', x: 3, y: 6, text: '[удалить]', color: PALETTE.muted, intent: 'danger', onActivate: () => deleteStorageItem(m.relPath, m.label) },
         { id: 'cds-no', type: 'button', x: 16, y: 6, text: '[отмена]', color: PALETTE.muted, onActivate: () => { state.modal = null; draw(); } },
       ],
@@ -497,7 +497,7 @@ export function buildModalOverlay(ctx) {
           method: 'POST',
           body: JSON.stringify({ parentRel: state.storage.currentRel || '.', name }),
         });
-        showNotice(`Папка «${name}» создана`);
+        showNotice(`папка «${name}» создана`);
         await loadStorageDir(state.storage.currentRel || '.');
       } catch (err) {
         showNotice(err.message);
@@ -515,8 +515,8 @@ export function buildModalOverlay(ctx) {
       items: [
         { id: 'smk-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'новая папка', color: PALETTE.positive },
         modalCloseBtn('smk-close', w),
-        { id: 'smk-l', type: 'text', x: 3, y: 2, width: w - 6, text: 'Имя папки:', color: PALETTE.muted },
-        { id: 'smk-in', type: 'input', x: 3, y: 4, width: w - 6, value: m.name || '', placeholder: 'Например: renders', label: 'имя папки', maxLength: 72, onInput: (v) => { m.name = v; }, onSubmit: submit },
+        { id: 'smk-l', type: 'text', x: 3, y: 2, width: w - 6, text: 'имя папки:', color: PALETTE.muted },
+        { id: 'smk-in', type: 'input', x: 3, y: 4, width: w - 6, value: m.name || '', placeholder: 'например: renders', label: 'имя папки', maxLength: 72, onInput: (v) => { m.name = v; }, onSubmit: submit },
         { id: 'smk-ok', type: 'button', x: 3, y: 7, text: '[создать]', color: PALETTE.positive, onActivate: submit },
         { id: 'smk-no', type: 'button', x: 16, y: 7, text: '[отмена]', color: PALETTE.muted, onActivate: () => { state.modal = null; draw(); } },
       ],
@@ -818,7 +818,7 @@ export function buildModalOverlay(ctx) {
         name: filename,
         downloadUrl: `/app/api/desktop-installer?platform=${encodeURIComponent(plat)}`,
       });
-      showNotice(`Загрузка ${filename} начата…`);
+      showNotice(`загрузка ${filename} начата…`);
     };
     return {
       id: 'modal-overlay',
@@ -839,9 +839,9 @@ export function buildModalOverlay(ctx) {
           y: 2,
           width: w - 6,
           runs: [
-            { text: 'Текущая: ', color: PALETTE.muted },
+            { text: 'текущая: ', color: PALETTE.muted },
             { text: current, color: PALETTE.amber },
-            { text: '  →  Новая: ', color: PALETTE.muted },
+            { text: '  →  новая: ', color: PALETTE.muted },
             { text: `v${latest}`, color: PALETTE.green, bold: true },
           ],
         },
@@ -853,7 +853,7 @@ export function buildModalOverlay(ctx) {
           width: w - 6,
           wrap: true,
           height: 2,
-          text: 'Скачай актуальный установщик для своей системы и запусти его — настройки и авторизация сохранятся.',
+          text: 'скачай актуальный установщик для своей системы и запусти его — настройки и авторизация сохранятся.',
           color: PALETTE.muted,
         },
         {
@@ -861,7 +861,7 @@ export function buildModalOverlay(ctx) {
           type: 'button',
           x: 3,
           y: 7,
-          text: '[↓ скачать для Windows (.exe)]',
+          text: '[↓ скачать для windows (.exe)]',
           color: curPlat === 'windows' ? PALETTE.positive : PALETTE.muted,
           onActivate: () => dlPlatform('windows', 'Amadeus-Windows.exe'),
         },
@@ -870,7 +870,7 @@ export function buildModalOverlay(ctx) {
           type: 'button',
           x: 3,
           y: 9,
-          text: '[↓ скачать для macOS Apple Silicon (.dmg)]',
+          text: '[↓ скачать для macos apple silicon (.dmg)]',
           color: curPlat === 'darwin-arm64' ? PALETTE.positive : PALETTE.muted,
           onActivate: () => dlPlatform('darwin-arm64', 'Amadeus-macOS-arm64.dmg'),
         },
@@ -879,7 +879,7 @@ export function buildModalOverlay(ctx) {
           type: 'button',
           x: 3,
           y: 11,
-          text: '[↓ скачать для macOS Intel (.dmg)]',
+          text: '[↓ скачать для macos intel (.dmg)]',
           color: curPlat === 'darwin-x64' ? PALETTE.positive : PALETTE.muted,
           onActivate: () => dlPlatform('darwin-x64', 'Amadeus-macOS-x86_64.dmg'),
         },
@@ -897,7 +897,7 @@ export function buildModalOverlay(ctx) {
       if (m.busy) return;
       const nextText = String(m.text || '').trim();
       if (!nextText && !m.hasFiles) {
-        showNotice('Сообщение не может быть пустым');
+        showNotice('сообщение не может быть пустым');
         return;
       }
       m.busy = true;
@@ -929,7 +929,7 @@ export function buildModalOverlay(ctx) {
           height: taH,
           value: m.text || '',
           noUnderline: true,
-          placeholder: 'Текст сообщения…',
+          placeholder: 'текст сообщения…',
           label: 'редактирование текста сообщения',
           onInput: (v) => {
             m.text = v;
@@ -980,7 +980,7 @@ export function buildModalOverlay(ctx) {
       items: [
         { id: 'cd-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'удалить диалог', color: PALETTE.negative },
         modalCloseBtn('cd-close', w),
-        { id: 'cd-txt', type: 'text', x: 3, y: 3, width: w - 6, text: `Удалить «${fitText(m.title || '', w - 18, true)}»?`, color: PALETTE.foreground },
+        { id: 'cd-txt', type: 'text', x: 3, y: 3, width: w - 6, text: `удалить «${fitText(m.title || '', w - 18, true)}»?`, color: PALETTE.foreground },
         {
           id: 'cd-ok',
           type: 'button',
@@ -1016,13 +1016,13 @@ export function buildModalOverlay(ctx) {
       if (isRename) {
         if (title) await patchActiveSession({ title });
       } else {
-        await createProject(title || (chosenEngine === 'agy' ? 'Новый диалог AGY' : 'Новый диалог'), chosenEngine);
+        await createProject(title || (chosenEngine === 'agy' ? 'новый диалог AGY' : 'новый диалог'), chosenEngine);
       }
     };
     const modalItems = [
       { id: 'np-box', type: 'box', x: 0, y: 0, width: w, height: h, title: isRename ? 'переименовать диалог' : 'новый диалог', color: PALETTE.positive },
       modalCloseBtn('np-close', w),
-      { id: 'np-lbl', type: 'text', x: 3, y: 2, width: w - 6, text: 'Название диалога:', color: PALETTE.muted },
+      { id: 'np-lbl', type: 'text', x: 3, y: 2, width: w - 6, text: 'название диалога:', color: PALETTE.muted },
       {
         id: 'np-input',
         type: 'input',
@@ -1030,7 +1030,7 @@ export function buildModalOverlay(ctx) {
         y: 4,
         width: w - 6,
         value: m.title || '',
-        placeholder: 'Например: Рефактор бэкенда',
+        placeholder: 'например: рефактор бэкенда',
         label: 'название диалога',
         maxLength: 72,
         onInput: (v) => { m.title = v; },
@@ -1039,13 +1039,13 @@ export function buildModalOverlay(ctx) {
     ];
     if (showEngine) {
       modalItems.push(
-        { id: 'np-eng-lbl', type: 'text', x: 3, y: 6, width: 9, text: 'Движок:', color: PALETTE.muted },
+        { id: 'np-eng-lbl', type: 'text', x: 3, y: 6, width: 9, text: 'движок:', color: PALETTE.muted },
         {
           id: 'np-eng-oc',
           type: 'button',
           x: 12,
           y: 6,
-          text: engine === 'openclaw' ? '[● OpenClaw]' : '[OpenClaw]',
+          text: engine === 'openclaw' ? '[● openclaw]' : '[openclaw]',
           color: engine === 'openclaw' ? PALETTE.positive : PALETTE.muted,
           onActivate: () => { m.engine = 'openclaw'; draw(); },
         },
@@ -1102,8 +1102,8 @@ export function buildModalOverlay(ctx) {
       items: [
         { id: 'fk-box', type: 'box', x: 0, y: 0, width: w, height: h, title: '⑂ дивергенция — новая ветка диалога', color: PALETTE.positive },
         modalCloseBtn('fk-close', w),
-        { id: 'fk-prev', type: 'text', x: 3, y: 2, width: w - 6, text: `Точка: «${fitText(m.excerpt || '', w - 16, true)}»`, color: PALETTE.muted },
-        { id: 'fk-lbl', type: 'text', x: 3, y: 4, width: w - 6, text: 'Название новой мировой линии:', color: PALETTE.foreground },
+        { id: 'fk-prev', type: 'text', x: 3, y: 2, width: w - 6, text: `точка: «${fitText(m.excerpt || '', w - 16, true)}»`, color: PALETTE.muted },
+        { id: 'fk-lbl', type: 'text', x: 3, y: 4, width: w - 6, text: 'название новой мировой линии:', color: PALETTE.foreground },
         { id: 'fk-input', type: 'input', x: 3, y: 6, width: w - 6, value: m.title || '', label: 'название ветки', maxLength: 72, onInput: (v) => { m.title = v; }, onSubmit: submit },
         { id: 'fk-ok', type: 'button', x: 3, y: 9, text: '[создать ветку]', color: PALETTE.positive, onActivate: submit },
         { id: 'fk-cancel', type: 'button', x: 22, y: 9, text: '[отмена]', color: PALETTE.muted, intent: 'danger', onActivate: () => { state.modal = null; draw(); } },
@@ -1123,9 +1123,9 @@ export function buildModalOverlay(ctx) {
     let contentRows = scrollH;
 
     if (m.loading) {
-      scrollItems.push({ id: 'amd-load', type: 'text', x: 1, y: 1, width: bodyW, text: 'Загрузка документа…', color: PALETTE.muted });
+      scrollItems.push({ id: 'amd-load', type: 'text', x: 1, y: 1, width: bodyW, text: 'загрузка документа…', color: PALETTE.muted });
     } else if (m.error) {
-      scrollItems.push({ id: 'amd-err', type: 'text', x: 1, y: 1, width: bodyW, text: `Ошибка: ${m.error}`, color: PALETTE.negative, wrap: true, height: 3 });
+      scrollItems.push({ id: 'amd-err', type: 'text', x: 1, y: 1, width: bodyW, text: `ошибка: ${m.error}`, color: PALETTE.negative, wrap: true, height: 3 });
     } else {
       const blocks = parseMessageBlocks(m.content || '');
       const rendered = renderMarkdownBlocksToItems(blocks, {
@@ -1170,7 +1170,7 @@ export function buildModalOverlay(ctx) {
         color: PALETTE.positive,
         onActivate: () => {
           navigator.clipboard?.writeText(m.content).catch(() => {});
-          showNotice('Markdown скопирован');
+          showNotice('markdown скопирован');
         },
       });
       bx += textWidth(cpTxt) + 2;
@@ -1269,7 +1269,7 @@ export function buildModalOverlay(ctx) {
       });
 
       scrollItems.push(
-        { id: `aq-ol-${qi}`, type: 'text', x: 2, y: sy, width: 8, text: 'Другое:', color: PALETTE.dim },
+        { id: `aq-ol-${qi}`, type: 'text', x: 2, y: sy, width: 8, text: 'другое:', color: PALETTE.dim },
         {
           id: `aq-other-${qi}`,
           type: 'input',
@@ -1312,7 +1312,7 @@ export function buildModalOverlay(ctx) {
         }
       });
       if (!lines.length) {
-        showNotice('Выбери хотя бы один вариант или введи свой ответ');
+        showNotice('выбери хотя бы один вариант или введи свой ответ');
         return;
       }
       state.modal = null;
@@ -1370,7 +1370,7 @@ export function buildModalOverlay(ctx) {
     const items = [
       { id: 'ap-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'подтверждение команды на пк', color: PALETTE.amber },
       modalCloseBtn('ap-close', w, () => reply('deny')),
-      { id: 'ap-dir', type: 'text', x: 3, y: 2, width: w - 6, text: `Папка: ${m.root || 'проект'}`, color: PALETTE.muted, marquee: true },
+      { id: 'ap-dir', type: 'text', x: 3, y: 2, width: w - 6, text: `папка: ${m.root || 'проект'}`, color: PALETTE.muted, marquee: true },
       { id: 'ap-cbox', type: 'box', x: 3, y: 4, width: w - 6, height: cmdLines.length + 2, color: PALETTE.line, bg: PALETTE.codeBg },
     ];
     cmdLines.forEach((line, i) => {
@@ -1425,9 +1425,9 @@ export function buildModalOverlay(ctx) {
     };
 
     if (lim.loading && !d) {
-      pushText('lm-load', 'Загрузка лимитов Codex, AGY и статистики…', PALETTE.muted);
+      pushText('lm-load', 'загрузка лимитов CODEX, AGY и статистики…', PALETTE.muted);
     } else if (lim.error && !d) {
-      pushText('lm-err', `Ошибка: ${lim.error}`, PALETTE.negative);
+      pushText('lm-err', `ошибка: ${lim.error}`, PALETTE.negative);
     } else if (d) {
       // 1. Codex / OpenAI
       const codexProv = d.codex?.providers?.[0];
@@ -1438,13 +1438,13 @@ export function buildModalOverlay(ctx) {
           pushQuotaRow(`lm-cx-${wi}`, localizeWindowLabel(win.label), win.remainingPercent, win.resetAt);
         });
       } else {
-        pushText('lm-cx-err', '  ' + (d.codex?.error || 'Нет данных о лимитах Codex'), PALETTE.dim);
+        pushText('lm-cx-err', '  ' + (d.codex?.error || 'нет данных о лимитах CODEX'), PALETTE.dim);
       }
       sy++;
 
       // 2. AGY (Antigravity)
       if (d.agy?.enabled) {
-        pushRich('lm-h-agy', [{ text: 'AGY (Antigravity)', color: PALETTE.positive, bold: true }]);
+        pushRich('lm-h-agy', [{ text: 'AGY (ANTIGRAVITY)', color: PALETTE.positive, bold: true }]);
         if (d.agy.ok && d.agy.items?.length) {
           const byGroup = new Map();
           for (const it of d.agy.items) {
@@ -1460,7 +1460,7 @@ export function buildModalOverlay(ctx) {
             gi++;
           }
         } else {
-          pushText('lm-ag-err', '  ' + (d.agy.error || 'Не удалось получить лимиты AGY'), PALETTE.dim);
+          pushText('lm-ag-err', '  ' + (d.agy.error || 'не удалось получить лимиты AGY'), PALETTE.dim);
         }
         sy++;
       }
@@ -1469,7 +1469,7 @@ export function buildModalOverlay(ctx) {
       const p = d.personal || {};
       pushRich('lm-h-me', [{ text: `ЛИЧНЫЙ РАСХОД (7 ДНЕЙ) · ${state.me?.username || state.me?.owner || ''}`, color: PALETTE.positive, bold: true }]);
       pushRich('lm-me-tok', [
-        { text: '  Токены Codex: ', color: PALETTE.muted },
+        { text: '  токены CODEX: ', color: PALETTE.muted },
         { text: formatTokensShort(p.totalTokens), color: PALETTE.green, bold: true },
         { text: ` (вх ${formatTokensShort(p.inputTokens)} / исх ${formatTokensShort(p.outputTokens)})`, color: PALETTE.dim },
       ]);
@@ -1477,18 +1477,18 @@ export function buildModalOverlay(ctx) {
         ? ` · AGY: ${p.agySessionsCount || 0} чат. / ${p.agyMessagesCount || 0} сообщ.`
         : '';
       pushRich('lm-me-cnt', [
-        { text: '  Диалоги: ', color: PALETTE.muted },
+        { text: '  диалоги: ', color: PALETTE.muted },
         { text: `${p.sessionsCount || 0} чат. / ${p.messagesCount || 0} сообщ.`, color: PALETTE.foreground },
         ...(agyPart ? [{ text: agyPart, color: PALETTE.dim }] : []),
       ]);
       pushRich('lm-me-disk', [
-        { text: '  Хранилище: ', color: PALETTE.muted },
+        { text: '  хранилище: ', color: PALETTE.muted },
         { text: `${formatBytes(p.storageUsedBytes || 0)} / ${formatBytes(p.storageQuotaBytes || 0)}`, color: PALETTE.foreground },
-        { text: `  ·  Активность: ${formatDateTimeFull(p.lastActiveAt)}`, color: PALETTE.dim },
+        { text: `  ·  активность: ${formatDateTimeFull(p.lastActiveAt)}`, color: PALETTE.dim },
       ]);
       if (d.updatedAt) {
         sy++;
-        pushText('lm-upd', `Обновлено: ${formatDateTimeFull(d.updatedAt)}`, PALETTE.dim);
+        pushText('lm-upd', `обновлено: ${formatDateTimeFull(d.updatedAt)}`, PALETTE.dim);
       }
     }
 
@@ -1572,7 +1572,7 @@ export function buildModalOverlay(ctx) {
 
     const noneLbl = tab === 'none' ? '[● без среды]' : '[без среды]';
     const pcLbl = tab === 'pc' ? `[● ${devTabTitle}]` : `[${devTabTitle}]`;
-    const vmLbl = tab === 'vm' ? '[● сервер Амадеус]' : '[сервер Амадеус]';
+    const vmLbl = tab === 'vm' ? '[● сервер Amadeus]' : '[сервер Amadeus]';
     const xNone = 3;
     const xPc = xNone + textWidth(noneLbl) + 2;
     const xVm = xPc + textWidth(pcLbl) + 2;
@@ -1598,14 +1598,14 @@ export function buildModalOverlay(ctx) {
 
     if (tab === 'none') {
       items.push(
-        { id: 'wsn-cur', type: 'text', x: 3, y: 5, width: w - 6, text: `Текущая среда: ${currentFullPath}`, marquee: true, color: PALETTE.muted },
+        { id: 'wsn-cur', type: 'text', x: 3, y: 5, width: w - 6, text: `текущая среда: ${currentFullPath}`, marquee: true, color: PALETTE.muted },
         { id: 'wsn-apply', type: 'button', x: 3, y: 7, text: '[отключить среду]', color: PALETTE.positive, onActivate: () => bindWorkspace({ mode: 'none' }) }
       );
     } else if (tab === 'pc') {
       const native = getNative();
       items.push(
-        { id: 'wsp-cur', type: 'text', x: 3, y: 5, width: w - 6, text: `Текущая среда: ${currentFullPath}`, marquee: true, color: ws.mode === 'pc' ? PALETTE.green : PALETTE.muted },
-        { id: 'wsp-hdr', type: 'text', x: 3, y: 7, width: w - 6, text: 'Привязанные устройства (можно выбрать любое онлайн-устройство):', color: PALETTE.dim }
+        { id: 'wsp-cur', type: 'text', x: 3, y: 5, width: w - 6, text: `текущая среда: ${currentFullPath}`, marquee: true, color: ws.mode === 'pc' ? PALETTE.green : PALETTE.muted },
+        { id: 'wsp-hdr', type: 'text', x: 3, y: 7, width: w - 6, text: 'привязанные устройства (можно выбрать любое онлайн-устройство):', color: PALETTE.dim }
       );
 
       const devScrollItems = [];
@@ -1617,7 +1617,7 @@ export function buildModalOverlay(ctx) {
           x: 0,
           y: 0,
           width: listW - 2,
-          text: 'Устройства ещё не подключены — выбери папку в десктоп-приложении Amadeus.',
+          text: 'устройства ещё не подключены — выбери папку в десктоп-приложении Amadeus.',
           color: PALETTE.dim,
           wrap: true,
           height: 2,
@@ -1717,7 +1717,7 @@ export function buildModalOverlay(ctx) {
                 });
               }
             } catch (err) {
-              showNotice('Ошибка выбора папки: ' + err.message);
+              showNotice('ошибка выбора папки: ' + err.message);
             }
           },
         });
@@ -1728,14 +1728,14 @@ export function buildModalOverlay(ctx) {
           x: 3,
           y: bottomY,
           width: w - 6,
-          text: 'Выбери любое онлайн-устройство выше; сменить локальную папку можно в десктоп-версии.',
+          text: 'выбери любое онлайн-устройство выше; сменить локальную папку можно в десктоп-версии.',
           marquee: true,
           color: PALETTE.muted,
         });
       }
     } else if (tab === 'vm') {
       const vb = state.vmBrowse;
-      items.push({ id: 'vm-cur', type: 'text', x: 3, y: 4, width: w - 6, text: `Текущий путь: ${currentFullPath}`, marquee: true, color: ws.mode === 'vm' ? PALETTE.green : PALETTE.muted });
+      items.push({ id: 'vm-cur', type: 'text', x: 3, y: 4, width: w - 6, text: `текущий путь: ${currentFullPath}`, marquee: true, color: ws.mode === 'vm' ? PALETTE.green : PALETTE.muted });
       if ((vb.roots || []).length > 1) {
         let rx = 3;
         (vb.roots || []).forEach((r) => {
@@ -1764,7 +1764,7 @@ export function buildModalOverlay(ctx) {
       }
       items.push(
         { id: 'vm-select-here', type: 'button', x: w - 17, y: 6, text: '[✓ выбрать эту]', onActivate: () => bindWorkspace({ mode: 'vm', rootId: vb.rootId, relPath: vb.relPath }) },
-        { id: 'vm-path', type: 'text', x: 3, y: 7, width: w - 6, text: `Обзор: ${vb.relPath === '.' ? '/' : '/' + vb.relPath}`, marquee: true, color: PALETTE.dim }
+        { id: 'vm-path', type: 'text', x: 3, y: 7, width: w - 6, text: `обзор: ${vb.relPath === '.' ? '/' : '/' + vb.relPath}`, marquee: true, color: PALETTE.dim }
       );
 
       const listH = Math.max(4, h - 12);
@@ -1794,13 +1794,13 @@ export function buildModalOverlay(ctx) {
           await api('/app/api/vm/mkdir', { method: 'POST', body: JSON.stringify({ rootId: vb.rootId, parentRel: vb.relPath, name }) });
           vb.newDirName = '';
           await loadVmDirs(vb.rootId, vb.relPath);
-          showNotice(`Папка «${name}» создана`);
+          showNotice(`папка «${name}» создана`);
         } catch (err) {
           showNotice(err.message);
         }
       };
       items.push(
-        { id: 'vm-mkdir-in', type: 'input', x: 3, y: mkY, width: Math.max(14, w - 24), value: vb.newDirName || '', placeholder: 'Новая папка…', label: 'имя новой папки на вм', onInput: (v) => { vb.newDirName = v; }, onSubmit: doMkdir },
+        { id: 'vm-mkdir-in', type: 'input', x: 3, y: mkY, width: Math.max(14, w - 24), value: vb.newDirName || '', placeholder: 'новая папка…', label: 'имя новой папки на вм', onInput: (v) => { vb.newDirName = v; }, onSubmit: doMkdir },
         { id: 'vm-mkdir-btn', type: 'button', x: w - 18, y: mkY, text: '[+ создать]', onActivate: doMkdir }
       );
     }

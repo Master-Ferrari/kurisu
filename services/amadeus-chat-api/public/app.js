@@ -201,7 +201,7 @@ function downloadMediaFile(file) {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  showNotice(`Скачивание: ${file.name || 'файл'}`);
+  showNotice(`скачивание: ${file.name || 'файл'}`);
 }
 
 function getCellMetrics(fs = state.fontSize) {
@@ -344,7 +344,7 @@ let reloadingApp = false;
 async function reloadApp() {
   if (reloadingApp) return;
   reloadingApp = true;
-  showNotice('Обновление Amadeus…', 8000);
+  showNotice('обновление Amadeus…', 8000);
   try {
     window.AmadeusMIDI?.stop?.();
   } catch {}
@@ -745,14 +745,14 @@ async function openExplorerLink(link) {
   if (native?.openInExplorer) {
     try {
       await native.openInExplorer(link.path);
-      showNotice(`Открыто в проводнике: ${link.label}`);
+      showNotice(`открыто в проводнике: ${link.label}`);
     } catch (err) {
       navigator.clipboard?.writeText(link.path).catch(() => {});
-      showNotice(`Не удалось открыть (${err.message || err}) — путь скопирован`);
+      showNotice(`не удалось открыть (${err.message || err}) — путь скопирован`);
     }
   } else {
     navigator.clipboard?.writeText(link.path).catch(() => {});
-    showNotice(`Путь скопирован: ${link.path}`);
+    showNotice(`путь скопирован: ${link.path}`);
   }
 }
 
@@ -957,7 +957,7 @@ function buildMainItems() {
           } else if (state.activeKey) {
             await refreshActiveHistory(true);
           }
-          showNotice('Обновлено');
+          showNotice('обновлено');
         },
       }
     );
@@ -1073,7 +1073,7 @@ function buildMainItems() {
       envText = `[среда:${devShort}\\${fitText(ws.name || 'папка', 10, true)}]`;
       envColor = PALETTE.positive;
     } else if (ws.mode === 'vm') {
-      envText = `[среда:сервер Амадеус/${fitText(ws.name || ws.relPath || 'папка', 12, true)}]`;
+      envText = `[среда:сервер Amadeus/${fitText(ws.name || ws.relPath || 'папка', 12, true)}]`;
       envColor = PALETTE.positive;
     }
 
@@ -1316,7 +1316,7 @@ function buildMainItems() {
     value: state.composerText,
     forceClear: state.composerClearFlag,
     noUnderline: true,
-    placeholder: isSelfChatActive() ? 'Написать' : 'Ответить Курису',
+    placeholder: isSelfChatActive() ? 'написать' : 'ответить курису',
     label: 'поле ввода сообщения',
     disabled: !state.activeKey,
     onInput: (v) => {
@@ -1343,7 +1343,7 @@ function buildMainItems() {
         text: attachBtnText,
         color: PALETTE.positive,
         disabled: !state.activeKey,
-        label: 'прикрепить файл (также работает Ctrl+V и перетаскивание)',
+        label: 'прикрепить файл (также работает CTRL+V и перетаскивание)',
         onActivate: () => openFilePicker('chat'),
       },
       {
@@ -1390,7 +1390,7 @@ function buildMainItems() {
         text: attachBtnText,
         color: PALETTE.positive,
         disabled: !state.activeKey,
-        label: 'прикрепить файл (также работает Ctrl+V и перетаскивание)',
+        label: 'прикрепить файл (также работает CTRL+V и перетаскивание)',
         onActivate: () => openFilePicker('chat'),
       },
       {
@@ -1570,7 +1570,7 @@ function buildMainItems() {
         : curWsMode === 'pc'
           ? '○ туннель не активен'
           : curWsMode === 'vm'
-            ? '● среда: сервер Амадеус'
+            ? '● среда: сервер Amadeus'
             : '○ среда не выбрана';
   const statusColor = state.notice
     ? PALETTE.amber
@@ -1696,7 +1696,7 @@ async function logoutApp() {
   state.rightView = 'chat';
   state.modal = null;
   state.screen = 'splash';
-  showNotice('Вы вышли из аккаунта');
+  showNotice('вы вышли из аккаунта');
 }
 
 function enterWorkspace() {
@@ -1815,16 +1815,16 @@ async function approvePendingDevice(req, approve) {
       body: JSON.stringify({ id: req.id, topic: req.topic ?? 0 }),
     });
     state.pendingPairing = null;
-    showNotice(approve ? `ПК «${req.label || 'PC'}» подтверждён!` : 'Запрос подключения отклонён');
+    showNotice(approve ? `ПК «${req.label || 'PC'}» подтверждён!` : 'запрос подключения отклонён');
   } catch (err) {
     if (String(err?.message || '').toLowerCase().includes('unavailable')) {
       state.pendingPairing = null;
       draw();
       pollPendingPairing();
-      showNotice('Запрос устарел — проверяю актуальный…');
+      showNotice('запрос устарел — проверяю актуальный…');
       return;
     }
-    showNotice('Ошибка подтверждения: ' + err.message);
+    showNotice('ошибка подтверждения: ' + err.message);
   }
 }
 
@@ -1859,13 +1859,13 @@ async function patchSession(key, patch) {
       body: JSON.stringify({ sessionKey: key, ...patch }),
     });
     await refreshSessions();
-    if (patch.title) showNotice(`Переименовано: ${patch.title}`);
-    else if (patch.pinned !== undefined) showNotice(patch.pinned ? 'Диалог закреплён' : 'Диалог откреплён');
-    else if (patch.autoApprove !== undefined) showNotice(patch.autoApprove ? 'Автоапрув команд для диалога: ВКЛ' : 'Автоапрув команд для диалога: ВЫКЛ');
-    else if (patch.model) showNotice(`Модель: ${patch.model.split('/').pop()}`);
-    else if (patch.thinkingLevel) showNotice(`Усердие: ${patch.thinkingLevel}`);
+    if (patch.title) showNotice(`переименовано: ${patch.title}`);
+    else if (patch.pinned !== undefined) showNotice(patch.pinned ? 'диалог закреплён' : 'диалог откреплён');
+    else if (patch.autoApprove !== undefined) showNotice(patch.autoApprove ? 'автоапрув команд для диалога: ВКЛ' : 'автоапрув команд для диалога: ВЫКЛ');
+    else if (patch.model) showNotice(`модель: ${patch.model.split('/').pop()}`);
+    else if (patch.thinkingLevel) showNotice(`усердие: ${patch.thinkingLevel}`);
   } catch (err) {
-    showNotice('Ошибка обновления: ' + err.message);
+    showNotice('ошибка обновления: ' + err.message);
   }
 }
 
@@ -1906,9 +1906,9 @@ async function deleteSession(key) {
     if (!state.activeKey && state.sessions.length) {
       await selectSession(state.sessions[0].key);
     }
-    showNotice('Диалог удалён');
+    showNotice('диалог удалён');
   } catch (err) {
-    showNotice('Ошибка удаления: ' + err.message);
+    showNotice('ошибка удаления: ' + err.message);
   }
 }
 
@@ -1936,7 +1936,7 @@ async function refreshActiveHistory(forceClearIfIdle = false) {
       frame.scrollToBottom('scroll-messages');
     }
   } catch (err) {
-    if (forceClearIfIdle) showNotice('Ошибка истории: ' + err.message);
+    if (forceClearIfIdle) showNotice('ошибка истории: ' + err.message);
   }
 }
 
@@ -2002,7 +2002,7 @@ async function selectSession(key) {
       state.loadingHistory = false;
       draw();
     }
-    showNotice('Ошибка истории: ' + err.message);
+    showNotice('ошибка истории: ' + err.message);
   }
 }
 
@@ -2013,14 +2013,14 @@ async function createProject(title, engine = 'openclaw') {
     if (res.session?.key) await selectSession(res.session.key);
     showNotice(
       engine === 'agy'
-        ? 'Диалог AGY создан'
+        ? 'диалог AGY создан'
         : res.telegramCreated
-          ? 'Диалог создан и добавлен в Telegram'
-          : 'Диалог создан (только в Amadeus)'
+          ? 'диалог создан и добавлен в telegram'
+          : 'диалог создан (только в Amadeus)'
     );
     frame.focus('composer');
   } catch (err) {
-    showNotice('Не удалось создать диалог: ' + err.message);
+    showNotice('не удалось создать диалог: ' + err.message);
   }
 }
 
@@ -2030,7 +2030,7 @@ function openForkModal(entryId, excerpt) {
     kind: 'fork',
     entryId,
     excerpt: String(excerpt || '').replace(/\s+/g, ' ').slice(0, 80),
-    title: `Дивергенция: ${s?.title || 'диалог'}`.slice(0, 64),
+    title: `дивергенция: ${s?.title || 'диалог'}`.slice(0, 64),
   };
   draw();
   setTimeout(() => frame.focus('fk-input'), 0);
@@ -2051,10 +2051,10 @@ async function performFork(entryId, title) {
       }
       frame.focus('composer');
       playSfx('timeleap');
-      showNotice(`Новая мировая линия «${res.session.title}»`);
+      showNotice(`новая мировая линия «${res.session.title}»`);
     }
   } catch (err) {
-    showNotice('Ошибка дивергенции: ' + err.message);
+    showNotice('ошибка дивергенции: ' + err.message);
   }
 }
 
@@ -2072,9 +2072,9 @@ async function performTimeLeap(entryId) {
     }
     frame.focus('composer');
     playSfx('timeleap');
-    showNotice('Скачок в прошлое выполнен — нажми Enter чтобы повторить');
+    showNotice('скачок в прошлое выполнен — нажми enter чтобы повторить');
   } catch (err) {
-    showNotice('Ошибка скачка в прошлое: ' + err.message);
+    showNotice('ошибка скачка в прошлое: ' + err.message);
   }
 }
 
@@ -2122,7 +2122,7 @@ async function editSelfChatMessage(entryId, text) {
   } catch (err) {
     if (state.modal?.kind === 'edit-selfchat') state.modal.busy = false;
     draw();
-    showNotice('Ошибка редактирования: ' + err.message);
+    showNotice('ошибка редактирования: ' + err.message);
   }
 }
 
@@ -2136,7 +2136,7 @@ async function deleteSelfChatMessage(entryId) {
     state.messages = state.messages.filter((m) => m.entryId !== entryId);
     draw();
   } catch (err) {
-    showNotice('Ошибка удаления: ' + err.message);
+    showNotice('ошибка удаления: ' + err.message);
   }
 }
 
@@ -2154,7 +2154,7 @@ async function loadLimits(force = false) {
     const data = await api(force ? '/app/api/limits?refresh=1' : '/app/api/limits');
     state.limits.data = data;
   } catch (err) {
-    state.limits.error = err?.message || 'Не удалось загрузить лимиты';
+    state.limits.error = err?.message || 'не удалось загрузить лимиты';
   } finally {
     state.limits.loading = false;
     draw();
@@ -2209,11 +2209,11 @@ async function bindWorkspace(payload) {
     draw();
     showNotice(
       res.workspace.mode === 'none'
-        ? 'Среда отвязана от чата'
-        : `Среда: ${res.workspace.mode === 'pc' ? `${res.workspace.deviceLabel || getDeviceDisplayName(state)}\\` : 'сервер Амадеус/'}${res.workspace.name || ''}`
+        ? 'среда отвязана от чата'
+        : `среда: ${res.workspace.mode === 'pc' ? `${res.workspace.deviceLabel || getDeviceDisplayName(state)}\\` : 'сервер Amadeus/'}${res.workspace.name || ''}`
     );
   } catch (err) {
-    showNotice('Ошибка привязки: ' + err.message);
+    showNotice('ошибка привязки: ' + err.message);
   }
 }
 
@@ -2287,22 +2287,22 @@ async function handleIncomingFiles(files, target = 'chat') {
     const dir = state.storage.currentRel || '.';
     let okCount = 0;
     for (const f of files) {
-      showNotice(`Загрузка ${f.name || 'файла'}…`, 10000);
+      showNotice(`загрузка ${f.name || 'файла'}…`, 10000);
       try {
         await uploadFileChunked(f, {
           targetDir: dir,
           recordArtifact: true,
           onProgress: (pct) => {
-            showNotice(`Загрузка ${f.name || 'файла'}: ${pct}%`, 10000);
+            showNotice(`загрузка ${f.name || 'файла'}: ${pct}%`, 10000);
           },
         });
         okCount++;
       } catch (err) {
-        showNotice(`Ошибка загрузки ${f.name}: ${err.message}`, 6000);
+        showNotice(`ошибка загрузки ${f.name}: ${err.message}`, 6000);
       }
     }
     if (okCount > 0) {
-      showNotice(`Загружено файлов: ${okCount}`);
+      showNotice(`загружено файлов: ${okCount}`);
       await loadStorageDir(dir);
     }
     return;
@@ -2310,7 +2310,7 @@ async function handleIncomingFiles(files, target = 'chat') {
 
   // Chat attachment mode
   if (!state.activeKey) {
-    showNotice('Сначала выбери диалог слева');
+    showNotice('сначала выбери диалог слева');
     return;
   }
   const s = activeSession();
@@ -2357,7 +2357,7 @@ async function handleIncomingFiles(files, target = 'chat') {
       .catch((err) => {
         entry.status = 'error';
         entry.error = err.message || 'ошибка';
-        showNotice(`Не удалось загрузить ${entry.name}: ${entry.error}`, 6000);
+        showNotice(`не удалось загрузить ${entry.name}: ${entry.error}`, 6000);
         draw();
       });
   }
@@ -2371,7 +2371,7 @@ async function loadArtifacts() {
     state.artifacts = Array.isArray(data.items) ? data.items : [];
     if (data.usage) state.artifactsUsage = data.usage;
   } catch (err) {
-    showNotice('Ошибка загрузки артефактов: ' + err.message);
+    showNotice('ошибка загрузки артефактов: ' + err.message);
   } finally {
     state.artifactsLoading = false;
     draw();
@@ -2391,7 +2391,7 @@ async function loadStorageDir(relPath = '.', highlightRel = '') {
     state.storage.files = Array.isArray(data.files) ? data.files : [];
     if (data.usage) state.artifactsUsage = data.usage;
   } catch (err) {
-    state.storage.error = err.message || 'Ошибка чтения хранилища';
+    state.storage.error = err.message || 'ошибка чтения хранилища';
   } finally {
     state.storage.loading = false;
     draw();
@@ -2427,9 +2427,9 @@ async function deleteArtifactById(art) {
     state.artifacts = state.artifacts.filter((a) => a.id !== art.id);
     state.modal = null;
     draw();
-    showNotice(`Артефакт «${art.name}» удалён из хранилища`);
+    showNotice(`артефакт «${art.name}» удалён из хранилища`);
   } catch (err) {
-    showNotice('Ошибка удаления: ' + err.message);
+    showNotice('ошибка удаления: ' + err.message);
   }
 }
 
@@ -2441,10 +2441,10 @@ async function deleteStorageItem(relPath, label) {
     });
     if (res.usage) state.artifactsUsage = res.usage;
     state.modal = null;
-    showNotice(`Удалено: ${label}`);
+    showNotice(`удалено: ${label}`);
     await loadStorageDir(state.storage.currentRel || '.');
   } catch (err) {
-    showNotice('Ошибка удаления: ' + err.message);
+    showNotice('ошибка удаления: ' + err.message);
   }
 }
 
@@ -2470,7 +2470,7 @@ async function openMarkdownArtifactModal(art) {
     draw();
   } catch (err) {
     modal.loading = false;
-    modal.error = err?.message || 'Не удалось загрузить файл';
+    modal.error = err?.message || 'не удалось загрузить файл';
     draw();
   }
 }
@@ -2498,7 +2498,7 @@ async function openMarkdownArtifactByPath(absPath, label = '') {
     draw();
   } catch (err) {
     modal.loading = false;
-    modal.error = err?.message || 'Файл недоступен';
+    modal.error = err?.message || 'файл недоступен';
     draw();
   }
 }
@@ -2526,13 +2526,13 @@ function getQueueForSession(key) {
 function enqueueComposerMessage() {
   if (!state.activeKey || isSelfChatActive()) return;
   if (state.pendingAttachments.some((a) => a.status === 'uploading')) {
-    showNotice('Дождись окончания загрузки файлов…');
+    showNotice('дождись окончания загрузки файлов…');
     return;
   }
   const text = state.composerText.trim();
   const readyAtts = state.pendingAttachments.filter((a) => a.status === 'ready' && a.relPath);
   if (!text && !readyAtts.length) {
-    showNotice('Введи текст или прикрепи файл');
+    showNotice('введи текст или прикрепи файл');
     setTimeout(() => frame.focus('composer'), 0);
     return;
   }
@@ -2557,7 +2557,7 @@ function enqueueComposerMessage() {
 async function sendNowFromComposer() {
   if (!state.activeKey || isSelfChatActive()) return;
   if (state.pendingAttachments.some((a) => a.status === 'uploading')) {
-    showNotice('Дождись окончания загрузки файлов…');
+    showNotice('дождись окончания загрузки файлов…');
     return;
   }
   const text = state.composerText.trim();
@@ -2568,7 +2568,7 @@ async function sendNowFromComposer() {
       await abortRun({ skipHistoryRefresh: true });
       await flushQueueForSession(key);
     } else {
-      showNotice('Введи текст или прикрепи файл');
+      showNotice('введи текст или прикрепи файл');
       setTimeout(() => frame.focus('composer'), 0);
     }
     return;
@@ -2664,7 +2664,7 @@ async function flushQueueForSession(sessionKey) {
   } catch (err) {
     // Put batch back at the front if sending failed
     state.queuedBySession[sessionKey] = [...batch, ...getQueueForSession(sessionKey)];
-    showNotice('Ошибка отправки очереди: ' + err.message);
+    showNotice('ошибка отправки очереди: ' + err.message);
     draw();
     return false;
   } finally {
@@ -2696,7 +2696,7 @@ async function sendMessage(overrideText = null, opts = null) {
     return;
   }
   if (!isOverride && state.pendingAttachments.some((a) => a.status === 'uploading')) {
-    showNotice('Дождись окончания загрузки файлов…');
+    showNotice('дождись окончания загрузки файлов…');
     return;
   }
   const readyAtts = Array.isArray(opts?.attachments)
@@ -2731,7 +2731,7 @@ async function sendMessage(overrideText = null, opts = null) {
         method: 'POST',
         body: JSON.stringify({
           sessionKey: state.activeKey,
-          sessionTitle: 'Самочат',
+          sessionTitle: 'самочат',
           message: text,
           attachments: readyAtts.map((a) => ({ relPath: a.relPath, mime: a.mime })),
         }),
@@ -2749,7 +2749,7 @@ async function sendMessage(overrideText = null, opts = null) {
       }
     } catch (err) {
       state.messages = state.messages.filter((m) => m !== optimistic);
-      showNotice('Ошибка отправки: ' + err.message);
+      showNotice('ошибка отправки: ' + err.message);
       draw();
     }
     return;
@@ -2799,7 +2799,7 @@ async function sendMessage(overrideText = null, opts = null) {
   } catch (err) {
     stopStreamWatchdog();
     state.streamingRunId = null;
-    state.messages.push({ role: 'assistant', text: `Ошибка отправки: ${err.message}` });
+    state.messages.push({ role: 'assistant', text: `ошибка отправки: ${err.message}` });
     draw();
     frame.scrollToBottom('scroll-messages');
   }
@@ -2932,8 +2932,8 @@ async function handleStreamEvent(eventName, rawData) {
       if (p.sessionKey !== state.activeKey) {
         if (p.state === 'final') {
           playSfx('reply');
-          const preview = extractText(p.message).replace(/\s+/g, ' ').trim().slice(0, 140) || 'Новый ответ от Курису';
-          notifyUser('Amadeus · Курису ответила', preview);
+          const preview = extractText(p.message).replace(/\s+/g, ' ').trim().slice(0, 140) || 'новый ответ от курису';
+          notifyUser('Amadeus · курису ответила', preview);
           if (getQueueForSession(p.sessionKey).length) {
             flushQueueForSession(p.sessionKey).catch(() => {});
           }
@@ -2963,12 +2963,12 @@ async function handleStreamEvent(eventName, rawData) {
         state.activeTools = [];
         if (p.state === 'final') {
           playSfx('reply');
-          const preview = extractText(p.message).replace(/\s+/g, ' ').trim().slice(0, 140) || 'Ответ готов';
-          notifyUser('Amadeus · Курису ответила', preview);
+          const preview = extractText(p.message).replace(/\s+/g, ' ').trim().slice(0, 140) || 'ответ готов';
+          notifyUser('Amadeus · курису ответила', preview);
         } else {
           playSfx('error');
         }
-        if (p.state === 'error' && p.errorMessage) showNotice('Ошибка: ' + p.errorMessage);
+        if (p.state === 'error' && p.errorMessage) showNotice('ошибка: ' + p.errorMessage);
         if (state.activeKey) {
           api('/app/api/sessions/read', { method: 'POST', body: JSON.stringify({ sessionKey: state.activeKey }) }).catch(() => {});
         }
@@ -3252,13 +3252,13 @@ async function init() {
     window.runtime?.EventsOn('amadeus:approval', (req) => {
       if (activeSession()?.autoApprove) {
         native.respondApproval(req.id, 'once');
-        showNotice(`Автоапрув: ${fitText(req.command || '', 48, true)}`);
+        showNotice(`автоапрув: ${fitText(req.command || '', 48, true)}`);
         return;
       }
       state.screen = 'main';
       state.modal = { kind: 'approval', id: req.id, root: req.root, command: req.command };
       playSfx('approval');
-      notifyUser('Amadeus · запрос подтверждения', `Курису хочет выполнить: ${req.command || ''}`);
+      notifyUser('Amadeus · запрос подтверждения', `курису хочет выполнить: ${req.command || ''}`);
       draw();
     });
   } else {
@@ -3303,7 +3303,7 @@ async function init() {
     state.authChecking = false;
     state.pendingEnter = false;
     draw();
-    showNotice('Ошибка загрузки: ' + err.message, 10000);
+    showNotice('ошибка загрузки: ' + err.message, 10000);
   }
 }
 

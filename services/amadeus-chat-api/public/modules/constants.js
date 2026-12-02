@@ -54,16 +54,16 @@ export const SIDEBAR_PREF_KEY = 'amadeus.sidebarCols';
 export const SIDEBAR_COLLAPSED_KEY = 'amadeus.sidebarCollapsed';
 export const FONT_SIZES = [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 24, 26, 28];
 export const MONO_FONTS = [
-  { id: 'roboto-mono', label: 'Roboto Mono', family: 'Roboto Mono' },
-  { id: 'pt-mono', label: 'PT Mono', family: 'PT Mono' },
-  { id: 'jetbrains-mono', label: 'JetBrains', family: 'JetBrains Mono' },
-  { id: 'source-code-pro', label: 'Source Code', family: 'Source Code Pro' },
-  { id: 'ubuntu-mono', label: 'Ubuntu Mono', family: 'Ubuntu Mono' },
-  { id: 'terminus', label: 'Terminus', family: 'Terminus' },
-  { id: 'ibm-plex-mono', label: 'IBM Plex', family: 'IBM Plex Mono' },
-  { id: 'fira-code', label: 'Fira Code', family: 'Fira Code' },
-  { id: 'cascadia-mono', label: 'Cascadia', family: 'Cascadia Mono' },
-  { id: 'anonymous-pro', label: 'Anon Pro', family: 'Anonymous Pro' },
+  { id: 'roboto-mono', label: 'roboto mono', family: 'Roboto Mono' },
+  { id: 'pt-mono', label: 'pt mono', family: 'PT Mono' },
+  { id: 'jetbrains-mono', label: 'jetbrains', family: 'JetBrains Mono' },
+  { id: 'source-code-pro', label: 'source code', family: 'Source Code Pro' },
+  { id: 'ubuntu-mono', label: 'ubuntu mono', family: 'Ubuntu Mono' },
+  { id: 'terminus', label: 'terminus', family: 'Terminus' },
+  { id: 'ibm-plex-mono', label: 'ibm plex', family: 'IBM Plex Mono' },
+  { id: 'fira-code', label: 'fira code', family: 'Fira Code' },
+  { id: 'cascadia-mono', label: 'cascadia', family: 'Cascadia Mono' },
+  { id: 'anonymous-pro', label: 'anon pro', family: 'Anonymous Pro' },
 ];
 
 // 10 color schemes: 6 dark + 4 light; 5 adapted from Garrett Gunnell's AcerolaFX shader presets

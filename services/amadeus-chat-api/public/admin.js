@@ -70,7 +70,7 @@ const frame = new FrameMono({
     positive: PALETTE.positive,
     negative: PALETTE.negative,
   },
-  label: 'Kurisu Admin',
+  label: 'Kurisu admin',
 }).mount(document.querySelector('#surface'));
 
 function showNotice(msg, ms = 3800) {
@@ -138,7 +138,7 @@ async function loadUsers() {
       state.authed = false;
       if (err.status === 403) state.loginError = 'У этой учётной записи нет прав администратора';
     } else {
-      showNotice('Ошибка загрузки: ' + err.message);
+      showNotice('ошибка загрузки: ' + err.message);
     }
   } finally {
     state.loading = false;
@@ -149,7 +149,7 @@ async function loadUsers() {
 async function requestAdminCode() {
   const target = state.loginTarget.trim();
   if (!target) {
-    state.loginError = 'Введи логин Telegram';
+    state.loginError = 'введи логин telegram';
     state.loginCanRequestAccess = false;
     state.loginInfo = '';
     draw();
@@ -177,7 +177,7 @@ async function requestAdminCode() {
     setTimeout(() => frame.focus('lg-code'), 0);
   } catch (err) {
     state.loginBusy = false;
-    state.loginError = err.message || 'Ошибка проверки логина';
+    state.loginError = err.message || 'ошибка проверки логина';
     state.loginCanRequestAccess = Boolean(err?.data?.canRequestAccess);
     draw();
     setTimeout(() => frame.focus('lg-target'), 0);
@@ -198,16 +198,16 @@ async function requestAdminAccess() {
     state.loginBusy = false;
     if (res.alreadyAllowed) {
       state.loginCanRequestAccess = false;
-      state.loginInfo = res.message || 'Права уже есть — запроси код входа!';
+      state.loginInfo = res.message || 'права уже есть — запроси код входа!';
     } else {
       state.loginAccessSent = true;
       state.loginCanRequestAccess = false;
-      state.loginInfo = res.message || 'Запрос отправлен админам в Telegram.';
+      state.loginInfo = res.message || 'запрос отправлен админам в telegram.';
     }
     draw();
   } catch (err) {
     state.loginBusy = false;
-    state.loginError = err.message || 'Не удалось отправить запрос админам';
+    state.loginError = err.message || 'не удалось отправить запрос админам';
     draw();
   }
 }
@@ -216,7 +216,7 @@ async function verifyAdminCode() {
   const target = state.loginTarget.trim();
   const code = state.loginCode.trim();
   if (!code) {
-    state.loginError = 'Введи код из Telegram';
+    state.loginError = 'введи код из telegram';
     draw();
     setTimeout(() => frame.focus('lg-code'), 0);
     return;
@@ -239,7 +239,7 @@ async function verifyAdminCode() {
     await loadUsers();
   } catch (err) {
     state.loginBusy = false;
-    state.loginError = err.message || 'Неверный код';
+    state.loginError = err.message || 'неверный код';
     draw();
     setTimeout(() => frame.focus('lg-code'), 0);
   }
@@ -248,7 +248,7 @@ async function verifyAdminCode() {
 async function loginByToken() {
   const token = state.loginToken.trim();
   if (!token) {
-    state.loginError = 'Введи токен администратора';
+    state.loginError = 'введи токен администратора';
     draw();
     return;
   }
@@ -277,10 +277,10 @@ async function issueTokenForAdmin(id) {
       navigator.clipboard?.writeText(res.token).catch(() => {});
       state.modal = { kind: 'issued-token', owner: res.owner, token: res.token };
       draw();
-      showNotice('Новый токен выдан и скопирован в буфер');
+      showNotice('новый токен выдан и скопирован в буфер');
     }
   } catch (err) {
-    showNotice('Ошибка выдачи токена: ' + err.message, 5000);
+    showNotice('ошибка выдачи токена: ' + err.message, 5000);
   }
 }
 
@@ -302,9 +302,9 @@ async function upsertUser(payload, okMsg) {
     });
     state.users = data.users || [];
     state.summary = data.summary || state.summary;
-    showNotice(okMsg || 'Права обновлены и синхронизированы');
+    showNotice(okMsg || 'права обновлены и синхронизированы');
   } catch (err) {
-    showNotice('Ошибка: ' + err.message, 5000);
+    showNotice('ошибка: ' + err.message, 5000);
   }
 }
 
@@ -316,9 +316,9 @@ async function removeUser(id) {
     });
     state.users = data.users || [];
     state.summary = data.summary || state.summary;
-    showNotice(`Пользователь ${id} удалён из списка дозволенных`);
+    showNotice(`пользователь ${id} удалён из списка дозволенных`);
   } catch (err) {
-    showNotice('Ошибка удаления: ' + err.message, 5000);
+    showNotice('ошибка удаления: ' + err.message, 5000);
   }
 }
 
@@ -417,7 +417,7 @@ function buildLoginItems() {
   if (isToken) {
     const backTxt = '[вход через telegram]';
     items.push(
-      { id: 'lg-lbl', type: 'text', x: x + 3, y: y + 2, width: innerW, text: 'Персональный токен администратора:', color: PALETTE.muted },
+      { id: 'lg-lbl', type: 'text', x: x + 3, y: y + 2, width: innerW, text: 'персональный токен администратора:', color: PALETTE.muted },
       {
         id: 'lg-token',
         type: 'input',
@@ -462,7 +462,7 @@ function buildLoginItems() {
   } else if (step === 'target') {
     const tokTxt = '[по токену]';
     items.push(
-      { id: 'lg-lbl', type: 'text', x: x + 3, y: y + 2, width: innerW, text: 'Логин Telegram:', color: PALETTE.muted },
+      { id: 'lg-lbl', type: 'text', x: x + 3, y: y + 2, width: innerW, text: 'логин telegram:', color: PALETTE.muted },
       {
         id: 'lg-target',
         type: 'input',
@@ -520,7 +520,7 @@ function buildLoginItems() {
         x: x + 3,
         y: y + 2,
         width: innerW,
-        text: `Код отправлен в ЛС (${fitText(state.loginDisplay || state.loginTarget, Math.max(8, innerW - 22), true)}):`,
+        text: `код отправлен в ЛС (${fitText(state.loginDisplay || state.loginTarget, Math.max(8, innerW - 22), true)}):`,
         color: PALETTE.muted,
       },
       {
@@ -616,7 +616,7 @@ function buildModalOverlay() {
       items: [
         { id: 'it-box', type: 'box', x: 0, y: 0, width: w, height: h, title: `токен для ${m.owner}`, color: PALETTE.positive },
         modalCloseBtn('it-close', w),
-        { id: 'it-hint', type: 'text', x: 3, y: 2, width: w - 6, text: 'Сохрани этот токен — повторно он не отобразится:', color: PALETTE.muted },
+        { id: 'it-hint', type: 'text', x: 3, y: 2, width: w - 6, text: 'сохрани этот токен — повторно он не отобразится:', color: PALETTE.muted },
         { id: 'it-tok', type: 'text', x: 3, y: 4, width: w - 6, text: m.token, color: PALETTE.positive, bg: PALETTE.codeBg },
         {
           id: 'it-copy',
@@ -627,7 +627,7 @@ function buildModalOverlay() {
           color: PALETTE.positive,
           onActivate: () => {
             navigator.clipboard?.writeText(m.token).catch(() => {});
-            showNotice('Токен скопирован');
+            showNotice('токен скопирован');
           },
         },
         { id: 'it-done', type: 'button', x: 18, y: 7, text: '[готово]', color: PALETTE.muted, onActivate: () => { state.modal = null; draw(); } },
@@ -644,14 +644,14 @@ function buildModalOverlay() {
       const id = (m.id || '').trim();
       const note = (m.note || '').trim();
       if (!id) {
-        showNotice('Введи Telegram ID или @username');
+        showNotice('введи telegram ID или @username');
         return;
       }
       state.modal = null;
       draw();
       await upsertUser(
         { id, username: id.startsWith('@') ? id : '', note, allowed: true, admin: Boolean(m.admin), exec: Boolean(m.exec) },
-        `Контакт ${id} добавлен в список дозволенных`
+        `контакт ${id} добавлен в список дозволенных`
       );
     };
     return {
@@ -666,7 +666,7 @@ function buildModalOverlay() {
       items: [
         { id: 'au-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'добавить контакт ТГ', color: PALETTE.positive },
         modalCloseBtn('au-close', w),
-        { id: 'au-l1', type: 'text', x: 3, y: 2, width: w - 6, text: 'Telegram ID (или @username, если уже писал боту):', color: PALETTE.muted },
+        { id: 'au-l1', type: 'text', x: 3, y: 2, width: w - 6, text: 'telegram ID (или @username, если уже писал боту):', color: PALETTE.muted },
         {
           id: 'au-id',
           type: 'input',
@@ -679,7 +679,7 @@ function buildModalOverlay() {
           onInput: (v) => { m.id = v; },
           onSubmit: submit,
         },
-        { id: 'au-l2', type: 'text', x: 3, y: 5, width: w - 6, text: 'Заметка / имя (необязательно):', color: PALETTE.muted },
+        { id: 'au-l2', type: 'text', x: 3, y: 5, width: w - 6, text: 'заметка / имя (необязательно):', color: PALETTE.muted },
         {
           id: 'au-note',
           type: 'input',
@@ -687,7 +687,7 @@ function buildModalOverlay() {
           y: 6,
           width: w - 6,
           value: m.note || '',
-          placeholder: 'Например: Дизайнер',
+          placeholder: 'например: дизайнер',
           label: 'заметка',
           onInput: (v) => { m.note = v; },
           onSubmit: submit,
@@ -734,7 +734,7 @@ function buildModalOverlay() {
       items: [
         { id: 'cr-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'удалить из дозволенных', color: PALETTE.negative },
         modalCloseBtn('cr-close', w),
-        { id: 'cr-t', type: 'text', x: 3, y: 3, width: w - 6, text: `Убрать ${u.username || u.id} (${u.id}) из allowlist?`, color: PALETTE.foreground, marquee: true },
+        { id: 'cr-t', type: 'text', x: 3, y: 3, width: w - 6, text: `убрать ${u.username || u.id} (${u.id}) из allowlist?`, color: PALETTE.foreground, marquee: true },
         {
           id: 'cr-ok',
           type: 'button',
@@ -788,15 +788,15 @@ function buildModalOverlay() {
     };
     const defaultQuotaMb = String(Math.round((stInfo.quotaBytes || 2 * 1024 * 1024 * 1024) / (1024 * 1024)));
     const saveNote = async () => {
-      await upsertUser({ id: u.id, note: m.note ?? u.note ?? '' }, 'Заметка сохранена');
+      await upsertUser({ id: u.id, note: m.note ?? u.note ?? '' }, 'заметка сохранена');
     };
     const saveQuota = async () => {
       const mb = Number(m.quotaMb !== undefined ? m.quotaMb : defaultQuotaMb);
       if (!Number.isFinite(mb) || mb < 10 || mb > 102400) {
-        showNotice('Квота должна быть от 10 до 102400 МБ');
+        showNotice('квота должна быть от 10 до 102400 МБ');
         return;
       }
-      await upsertUser({ id: u.id, quotaMb: Math.round(mb) }, `Квота хранилища: ${Math.round(mb)} МБ`);
+      await upsertUser({ id: u.id, quotaMb: Math.round(mb) }, `квота хранилища: ${Math.round(mb)} МБ`);
     };
 
     return {
@@ -811,22 +811,22 @@ function buildModalOverlay() {
       items: [
         { id: 'ud-box', type: 'box', x: 0, y: 0, width: w, height: h, title: `пользователь ${u.username || u.id}`, color: PALETTE.positive, dividers: [9] },
         modalCloseBtn('ud-close', w),
-        { id: 'ud-id', type: 'text', x: 3, y: 2, width: w - 6, text: `ID: ${u.id}   Ник: ${u.username || '—'}   Агент: ${u.agentId}`, color: PALETTE.foreground },
+        { id: 'ud-id', type: 'text', x: 3, y: 2, width: w - 6, text: `ID: ${u.id}   ник: ${u.username || '—'}   агент: ${u.agentId}`, color: PALETTE.foreground },
         {
           id: 'ud-stat',
           type: 'text',
           x: 3,
           y: 3,
           width: w - 6,
-          text: `Токены: ${formatTokens(usage.totalTokens)} (вх ${formatTokens(usage.inputTokens)} / исх ${formatTokens(usage.outputTokens)}) · Чатов: ${usage.sessionsCount || 0} · Сообщ.: ${usage.messagesCount || 0}`,
+          text: `токены: ${formatTokens(usage.totalTokens)} (вх ${formatTokens(usage.inputTokens)} / исх ${formatTokens(usage.outputTokens)}) · чатов: ${usage.sessionsCount || 0} · сообщ.: ${usage.messagesCount || 0}`,
           color: PALETTE.green,
           marquee: true,
         },
-        { id: 'ud-act', type: 'text', x: 3, y: 4, width: w - 6, text: `Активность: ${formatDateTime(usage.lastActiveAt)} · Диск: ${fmtBytes(stInfo.usedBytes)} / ${fmtBytes(stInfo.quotaBytes)}`, color: PALETTE.amber, marquee: true },
+        { id: 'ud-act', type: 'text', x: 3, y: 4, width: w - 6, text: `активность: ${formatDateTime(usage.lastActiveAt)} · диск: ${fmtBytes(stInfo.usedBytes)} / ${fmtBytes(stInfo.quotaBytes)}`, color: PALETTE.amber, marquee: true },
         ...(u.admin
           ? [{ id: 'ud-tokbtn', type: 'button', x: w - 24, y: 4, text: '[выдать новый токен]', color: PALETTE.positive, onActivate: () => issueTokenForAdmin(u.id) }]
           : []),
-        { id: 'ud-nl', type: 'text', x: 3, y: 6, width: 9, text: 'Заметка:', color: PALETTE.muted },
+        { id: 'ud-nl', type: 'text', x: 3, y: 6, width: 9, text: 'заметка:', color: PALETTE.muted },
         {
           id: 'ud-note',
           type: 'input',
@@ -839,7 +839,7 @@ function buildModalOverlay() {
           onSubmit: saveNote,
         },
         { id: 'ud-nsave', type: 'button', x: w - 14, y: 6, text: '[сохранить]', color: PALETTE.positive, onActivate: saveNote },
-        { id: 'ud-ql', type: 'text', x: 3, y: 8, width: 17, text: 'Квота диска (МБ):', color: PALETTE.muted },
+        { id: 'ud-ql', type: 'text', x: 3, y: 8, width: 17, text: 'квота диска (МБ):', color: PALETTE.muted },
         {
           id: 'ud-quota',
           type: 'input',
@@ -898,7 +898,7 @@ function buildMainItems() {
 
   // Summary & Toolbar Box (rows 1..5)
   const sm = state.summary;
-  const summaryLine = `Дозволенных: ${sm.totalAllowed}  │  Админов: ${sm.totalAdmins}  │  Exec на сервере: ${sm.totalExec}  │  Чатов: ${sm.totalSessions}  │  Токенов: ${formatTokens(sm.totalTokens)}`;
+  const summaryLine = `дозволенных: ${sm.totalAllowed}  │  админов: ${sm.totalAdmins}  │  exec на сервере: ${sm.totalExec}  │  чатов: ${sm.totalSessions}  │  токенов: ${formatTokens(sm.totalTokens)}`;
   items.push(
     { id: 'box-top', type: 'box', x: 0, y: 1, width: cols, height: 5, title: 'сводка и управление', color: PALETTE.line, dividers: [3] },
     { id: 'sum-txt', type: 'text', x: 2, y: 2, width: cols - 4, text: summaryLine, color: PALETTE.foreground, marquee: true }
@@ -930,7 +930,7 @@ function buildMainItems() {
     y: 4,
     text: refBtn,
     color: PALETTE.muted,
-    onActivate: () => loadUsers().then(() => showNotice('Данные обновлены')),
+    onActivate: () => loadUsers().then(() => showNotice('данные обновлены')),
   });
   tx += textWidth(refBtn) + 3;
 
@@ -1018,9 +1018,9 @@ function buildMainItems() {
   const visibleUsers = getFilteredSortedUsers();
   const rowItems = [];
   if (state.loading && !visibleUsers.length) {
-    rowItems.push({ id: 'u-load', type: 'text', x: 2, y: 1, width: innerW - 4, text: 'Загрузка пользователей и статистики…', color: PALETTE.muted });
+    rowItems.push({ id: 'u-load', type: 'text', x: 2, y: 1, width: innerW - 4, text: 'загрузка пользователей и статистики…', color: PALETTE.muted });
   } else if (!visibleUsers.length) {
-    rowItems.push({ id: 'u-empty', type: 'text', x: 2, y: 1, width: innerW - 4, text: 'Нет пользователей по выбранному фильтру', color: PALETTE.dim });
+    rowItems.push({ id: 'u-empty', type: 'text', x: 2, y: 1, width: innerW - 4, text: 'нет пользователей по выбранному фильтру', color: PALETTE.dim });
   } else {
     visibleUsers.forEach((u, idx) => {
       const ry = idx * 2;
@@ -1169,7 +1169,7 @@ function buildMainItems() {
   const statusY = rows - 1;
   const footLeft = state.notice
     ? `✦ ${state.notice}`
-    : 'Клик по имени — детали юзаджа · [● админ] и [● exec] переключаются сразу и синхронизируются с OpenClaw & Relay';
+    : 'клик по имени — детали юзаджа · [● админ] и [● exec] переключаются сразу и синхронизируются с openclaw & relay';
   items.push({
     id: 'st-foot',
     type: 'text',
