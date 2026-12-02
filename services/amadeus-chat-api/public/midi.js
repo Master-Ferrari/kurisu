@@ -740,6 +740,11 @@
       { note: 85, t: 0.12, dur: 0.1, wave: "square", vel: 0.7 },
       { note: 81, t: 0.26, dur: 0.18, wave: "triangle", vel: 0.85 },
     ],
+    question: [
+      { note: 76, t: 0.0, dur: 0.09, wave: "triangle", vel: 0.85 },
+      { note: 81, t: 0.09, dur: 0.09, wave: "triangle", vel: 0.9 },
+      { note: 86, t: 0.18, dur: 0.22, wave: "square", vel: 0.55 },
+    ],
     send: [
       { note: 72, t: 0.0, dur: 0.05, wave: "triangle", vel: 0.55 },
       { note: 79, t: 0.045, dur: 0.08, wave: "triangle", vel: 0.5 },

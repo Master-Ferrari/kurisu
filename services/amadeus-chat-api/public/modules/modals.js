@@ -1490,6 +1490,8 @@ export function buildModalOverlay(ctx) {
         });
         state.modal = null;
         state.pendingQuestion = null;
+        const curSess = activeSession();
+        if (curSess) curSess.pendingQuestion = null;
         draw();
         if (res?.mode === 'fallback' && fallbackLines.length) {
           await sendMessage(fallbackLines.join('\n'));

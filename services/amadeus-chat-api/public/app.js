@@ -232,17 +232,25 @@ function toggleSfx() {
   draw();
 }
 
-function notifyUser(title, body) {
+function notifyUser(title, body, { force = false } = {}) {
   const inactive = document.hidden || !document.hasFocus();
-  const native = getNative();
-  if (native?.notifyIfInactive) {
-    native.notifyIfInactive(title, body, inactive).catch?.(() => {});
+  const cleanTitle = String(title || 'Amadeus');
+  const cleanBody = String(body || '');
+  if (window.AmadeusAndroid?.notify) {
+    try {
+      window.AmadeusAndroid.notify(cleanTitle, cleanBody, Boolean(force || inactive));
+    } catch {}
     return;
   }
-  if (!inactive) return;
+  const native = getNative();
+  if (native?.notifyIfInactive) {
+    native.notifyIfInactive(cleanTitle, cleanBody, Boolean(force || inactive)).catch?.(() => {});
+    return;
+  }
+  if (!inactive && !force) return;
   if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
     try {
-      new Notification(title, { body });
+      new Notification(cleanTitle, { body: cleanBody });
     } catch {}
   }
 }
@@ -1071,8 +1079,11 @@ function buildSessionItems(innerW) {
 
   const renderSessionRow = (s) => {
     const isActive = s.key === state.activeKey;
+    const hasQuestion =
+      Boolean(s.pendingQuestion?.questions?.length) ||
+      (isActive && Boolean(state.pendingQuestion?.questions?.length));
     const isWorking = Boolean(s.hasActiveRun) || (isActive && Boolean(state.streamingRunId));
-    const isUnread = !isWorking && !isActive && Boolean(s.unread);
+    const isUnread = !hasQuestion && !isWorking && !isActive && Boolean(s.unread);
     const ws = s.workspace || { mode: 'none' };
     const wsTag = ws.mode === 'pc' ? 'пк' : ws.mode === 'vm' ? 'вм' : '';
     const engTag = s.source === 'agy' ? 'agy' : 'cdx';
@@ -1095,7 +1106,7 @@ function buildSessionItems(innerW) {
       tagRuns.push({ text: (showTags ? ' ' : '') + paddedTime, color: PALETTE.dim });
     }
 
-    // Status dot (no brackets): blinking yellow = working, green = unread, hollow = read
+    // Status glyph: bold yellow '?' = waiting for user's answer, blinking yellow dot = working, green = unread, hollow = read
     const dotChar = isWorking ? (state.blinkOn ? '●' : '○') : isUnread ? '●' : '○';
     const dotColor = isWorking
       ? state.blinkOn
@@ -1107,21 +1118,31 @@ function buildSessionItems(innerW) {
 
     const dotCol = 1;
     const btnX = 3;
-    const pinIcon = s.pinned ? '★ ' : '';
     const forkIcon = s.forkedFrom ? '⑂ ' : '';
     const titleBudget = Math.max(5, innerW - btnX - 1 - (rightColW ? rightColW + 1 : 0));
-    const fullLabel = `${pinIcon}${forkIcon}${s.title}`;
+    const fullLabel = `${forkIcon}${s.title}`;
 
-    items.push({
-      id: `sdot-${s.key}`,
-      type: 'text',
-      x: dotCol,
-      y,
-      width: 2,
-      text: dotChar + ' ',
-      color: dotColor,
-      bg: isActive ? PALETTE.activeBg : undefined,
-    });
+    if (hasQuestion) {
+      items.push({
+        id: `sdot-${s.key}`,
+        type: 'rich',
+        x: dotCol,
+        y,
+        width: 2,
+        runs: [{ text: '? ', color: PALETTE.amber, bold: true, bg: isActive ? PALETTE.activeBg : undefined }],
+      });
+    } else {
+      items.push({
+        id: `sdot-${s.key}`,
+        type: 'text',
+        x: dotCol,
+        y,
+        width: 2,
+        text: dotChar + ' ',
+        color: dotColor,
+        bg: isActive ? PALETTE.activeBg : undefined,
+      });
+    }
     items.push({
       id: `sess-${s.key}`,
       type: 'button',
@@ -1149,9 +1170,9 @@ function buildSessionItems(innerW) {
     y++;
   };
 
-  // 1. Pinned group (ЗАКРЕП)
+  // 1. Pinned group (★ ЗАКРЕП)
   if (pinned.length) {
-    items.push({ id: 'grp-ЗАКРЕП', type: 'text', x: 1, y: y++, width: Math.max(1, innerW - 2), text: 'ЗАКРЕП', color: PALETTE.muted });
+    items.push({ id: 'grp-ЗАКРЕП', type: 'text', x: 1, y: y++, width: Math.max(1, innerW - 2), text: '★ ЗАКРЕП', color: PALETTE.muted });
     for (const s of pinned) renderSessionRow(s);
     y++;
   }
@@ -1806,7 +1827,7 @@ function buildMainItems() {
     items.push({ id: 'chat-title', type: 'text', x: innerRightX, y: yRow1, width: textWidth(titleStr), text: titleStr, color: PALETTE.positive });
   } else if (s) {
     const yRow1 = panelTop + 1;
-    const rawTitle = `${s.pinned ? '★ ' : ''}${s.forkedFrom ? '⑂ ' : ''}${s.title}`;
+    const rawTitle = `${s.forkedFrom ? '⑂ ' : ''}${s.title}`;
 
     // Always use clean 1-row compact header: Title | (среда:…) | (···) -> modal
     const moreTxt = '[···]';
@@ -2435,6 +2456,11 @@ function enterWorkspace() {
     return;
   }
   state.screen = 'main';
+  if (!window.AmadeusAndroid && !getNative() && typeof Notification !== 'undefined' && Notification.permission === 'default') {
+    try {
+      Notification.requestPermission().catch?.(() => {});
+    } catch {}
+  }
   syncMinWindowSize();
   const next = computeGridSize();
   if (next.cols !== state.cols || next.rows !== state.rows) {
@@ -2980,7 +3006,10 @@ async function refreshActiveHistory(forceClearIfIdle = false) {
     state.pendingQuestion = hist.pendingQuestion || null;
     if (Array.isArray(hist.subagents)) state.subagentsByParent[key] = hist.subagents;
     const s = activeSession();
-    if (hist.workspace && s) s.workspace = hist.workspace;
+    if (s) {
+      s.pendingQuestion = hist.pendingQuestion || null;
+      if (hist.workspace) s.workspace = hist.workspace;
+    }
     if (!hist.hasActiveRun && (forceClearIfIdle || state.streamingRunId)) {
       stopStreamWatchdog();
       state.streamingRunId = null;
@@ -3059,7 +3088,10 @@ async function selectSession(key, opts = {}) {
     state.messages = hist.messages || [];
     state.pendingQuestion = hist.pendingQuestion || null;
     if (Array.isArray(hist.subagents)) state.subagentsByParent[key] = hist.subagents;
-    if (hist.workspace && s) s.workspace = hist.workspace;
+    if (s) {
+      s.pendingQuestion = hist.pendingQuestion || null;
+      if (hist.workspace) s.workspace = hist.workspace;
+    }
     if (hist.hasActiveRun) {
       state.streamingRunId = 'active';
       startStreamWatchdog();
@@ -4123,6 +4155,7 @@ async function sendMessage(overrideText = null, opts = null) {
     state.pendingAttachments = [];
   }
   state.pendingQuestion = null;
+  if (s) s.pendingQuestion = null;
   state.messages.push({
     role: 'user',
     text,
@@ -4174,6 +4207,8 @@ async function abortRun({ skipHistoryRefresh = false } = {}) {
   state.streamingStatus = '';
   state.streamingSteps = [];
   state.pendingQuestion = null;
+  const curS = activeSession();
+  if (curS) curS.pendingQuestion = null;
   state.activeTools = [];
   draw();
   try {
@@ -4311,16 +4346,32 @@ async function handleStreamEvent(eventName, rawData) {
       return;
     }
     if (eventName === 'question') {
-      if (p.sessionKey !== state.activeKey) return;
+      const targetSess = state.sessions.find((x) => x.key === p.sessionKey) || null;
       if (!p.question?.questions?.length) {
-        state.pendingQuestion = null;
-        if (state.modal?.kind === 'ask-question') state.modal = null;
+        if (targetSess) targetSess.pendingQuestion = null;
+        if (p.sessionKey === state.activeKey) {
+          state.pendingQuestion = null;
+          if (state.modal?.kind === 'ask-question') state.modal = null;
+        }
         draw();
         return;
       }
-      state.pendingQuestion = p.question;
-      playSfx('approval');
-      openAskQuestionModal(p.question);
+      if (targetSess) targetSess.pendingQuestion = p.question;
+      playSfx('question');
+      const qCount = p.question.questions.length;
+      const firstQ = String(p.question.questions[0]?.question || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+      const chatSuffix = targetSess?.title ? ` · ${targetSess.title}` : '';
+      notifyUser(
+        `Amadeus · вопрос от курису${chatSuffix}`,
+        firstQ || `нужен ответ (${qCount})`,
+        { force: p.sessionKey !== state.activeKey }
+      );
+      if (p.sessionKey === state.activeKey) {
+        state.pendingQuestion = p.question;
+        openAskQuestionModal(p.question);
+      } else {
+        draw();
+      }
       return;
     }
     if (eventName === 'tool') {

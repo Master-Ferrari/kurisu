@@ -1,12 +1,18 @@
 package com.masterferrari.amadeus
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.DownloadManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.view.Gravity
@@ -30,18 +36,23 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val APP_URL = "https://amadeus.master-ferrari.com/app/"
         private const val APP_HOST = "amadeus.master-ferrari.com"
-        private const val APP_VERSION = "2.1.0"
+        private const val APP_VERSION = "2.1.1"
         private const val DEFAULT_BG = "#130E20"
+        private const val NOTIF_CHANNEL_ID = "amadeus_alerts"
     }
 
     private lateinit var rootLayout: FrameLayout
@@ -51,6 +62,12 @@ class MainActivity : AppCompatActivity() {
 
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var lastMainFrameFailed = false
+    @Volatile
+    private var isActivityVisible = false
+    private val notifIdSeq = AtomicInteger(1000)
+
+    private val notificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
 
     private val fileChooserLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -86,6 +103,21 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun getAppVersion(): String = APP_VERSION
+
+        @JavascriptInterface
+        fun notify(title: String?, body: String?, force: Boolean) {
+            if (!force && isActivityVisible) return
+            runOnUiThread {
+                postNativeNotification(title ?: "Amadeus", body ?: "")
+            }
+        }
+
+        @JavascriptInterface
+        fun requestNotificationPermission() {
+            runOnUiThread {
+                ensureNotificationPermission()
+            }
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -129,6 +161,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         applySystemBarColors(DEFAULT_BG, false)
+        ensureNotificationChannel()
+        ensureNotificationPermission()
         configureWebView(webView)
         setupBackHandler()
 
@@ -353,12 +387,80 @@ class MainActivity : AppCompatActivity() {
         controller.isAppearanceLightNavigationBars = isLight
     }
 
+    private fun ensureNotificationChannel() {
+        val nm = getSystemService(NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val channel = NotificationChannel(
+            NOTIF_CHANNEL_ID,
+            "Уведомления Amadeus",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "Ответы и вопросы Kurisu"
+            enableVibration(true)
+        }
+        nm.createNotificationChannel(channel)
+    }
+
+    private fun ensureNotificationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val granted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            try {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun postNativeNotification(title: String, body: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return
+        }
+        ensureNotificationChannel()
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val pendingIntent = PendingIntent.getActivity(this, 0, openIntent, piFlags)
+        val cleanTitle = title.trim().ifEmpty { "Amadeus" }.take(120)
+        val cleanBody = body.trim().take(400)
+        val notification = NotificationCompat.Builder(this, NOTIF_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_amadeus)
+            .setColor(Color.parseColor("#FF6B98"))
+            .setContentTitle(cleanTitle)
+            .setContentText(cleanBody)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(cleanBody))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+        try {
+            NotificationManagerCompat.from(this).notify(notifIdSeq.incrementAndGet(), notification)
+        } catch (_: SecurityException) {
+        } catch (_: Exception) {}
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         webView.saveState(outState)
     }
 
+    override fun onResume() {
+        super.onResume()
+        isActivityVisible = true
+        try {
+            NotificationManagerCompat.from(this).cancelAll()
+        } catch (_: Exception) {}
+    }
+
     override fun onPause() {
+        isActivityVisible = false
         super.onPause()
         CookieManager.getInstance().flush()
     }
