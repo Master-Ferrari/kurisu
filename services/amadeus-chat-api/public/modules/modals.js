@@ -894,7 +894,7 @@ export function buildModalOverlay(ctx) {
     const current = state.desktopVersion ? `v${state.desktopVersion}` : 'старая (< 2.1.0)';
     const curPlat = detectDesktopPlatform(state);
     const w = Math.min(state.cols - 4, 66);
-    const h = 15;
+    const h = 17;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
     const dlPlatform = (plat, filename) => {
@@ -966,6 +966,15 @@ export function buildModalOverlay(ctx) {
           text: '[↓ скачать для macos intel (.dmg)]',
           color: curPlat === 'darwin-x64' ? PALETTE.positive : PALETTE.muted,
           onActivate: () => dlPlatform('darwin-x64', 'Amadeus-macOS-x86_64.dmg'),
+        },
+        {
+          id: 'upd-android',
+          type: 'button',
+          x: 3,
+          y: 13,
+          text: '[↓ скачать для android (.apk)]',
+          color: PALETTE.muted,
+          onActivate: () => dlPlatform('android', 'Amadeus-Android.apk'),
         },
       ],
     };

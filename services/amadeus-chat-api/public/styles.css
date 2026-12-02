@@ -9,18 +9,23 @@ body {
   width: 100%;
   height: 100%;
   overflow: hidden;
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
   background: var(--app-bg, #130e20);
   color: var(--app-fg, #e9dce8);
 }
 
 #surface {
-  width: 100vw;
-  height: 100vh;
+  width: 100%;
+  height: 100%;
+  height: 100dvh;
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
   display: flex;
   align-items: center;
   justify-content: center;
   background: var(--app-bg, #130e20);
   overflow: hidden;
+  overscroll-behavior: none;
 }
 
 .win-edge {

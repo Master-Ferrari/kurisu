@@ -1,0 +1,11 @@
+{
+  "name": "Amadeus",
+  "short_name": "Amadeus",
+  "description": "Amadeus — интерфейс общения с Kurisu",
+  "start_url": "/app/",
+  "scope": "/app/",
+  "display": "standalone",
+  "background_color": "#130e20",
+  "theme_color": "#130e20",
+  "orientation": "any"
+}

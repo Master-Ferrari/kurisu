@@ -135,9 +135,13 @@ export function buildMessageItems(ctx, innerW, viewH) {
   const list = [...state.messages];
   if (state.streamingRunId) {
     const dots = TYPING_DOTS[state.animFrame % TYPING_DOTS.length];
+    const spin = BRAILLE_SPINNER[state.animFrame % BRAILLE_SPINNER.length];
+    const liveStatus = String(state.streamingStatus || '').trim();
     list.push({
       role: 'assistant',
-      text: state.streamingText || `пишет${dots}`,
+      text: state.streamingText || '',
+      liveStatus: liveStatus || (state.streamingText ? '' : `пишет${dots}`),
+      liveSpin: spin,
       tools: [...state.activeTools],
       steps: state.streamingSteps.length ? [...state.streamingSteps] : undefined,
       streaming: true,
@@ -305,20 +309,32 @@ export function buildMessageItems(ctx, innerW, viewH) {
     while (blocks.length > 1 && blocks[0].kind === 'line' && !blocks[0].text.trim()) blocks.shift();
     while (blocks.length > 1 && blocks[blocks.length - 1].kind === 'line' && !blocks[blocks.length - 1].text.trim()) blocks.pop();
 
-    const rendered = renderMarkdownBlocksToItems(blocks, {
-      idPrefix: `m${idx}`,
-      startY: y,
-      bodyX: 3,
-      bodyW,
-      railColor,
-      baseTextColor,
-      copiedCodeKey: state.copiedCodeKey,
-      onCopyCode: copyCode,
-      onCollectLink: collectLink,
-      searchHighlight,
-    });
-    items.push(...rendered.items);
-    y = rendered.endY;
+    if (displayRawText || !m.streaming) {
+      const rendered = renderMarkdownBlocksToItems(blocks, {
+        idPrefix: `m${idx}`,
+        startY: y,
+        bodyX: 3,
+        bodyW,
+        railColor,
+        baseTextColor,
+        copiedCodeKey: state.copiedCodeKey,
+        onCopyCode: copyCode,
+        onCollectLink: collectLink,
+        searchHighlight,
+      });
+      items.push(...rendered.items);
+      y = rendered.endY;
+    }
+
+    // Render live subtask status (AGY & Codex) inside the streaming bubble
+    if (m.streaming && m.liveStatus) {
+      const statusTxt = fitText(`${m.liveSpin || '◐'} ${m.liveStatus}`, Math.max(10, bodyW), true);
+      items.push(
+        { id: `mlst-r-${idx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
+        { id: `mlst-${idx}`, type: 'text', x: 3, y, width: bodyW, text: statusTxt, color: PALETTE.amber }
+      );
+      y++;
+    }
 
     // Render live agent checklist steps if present (AGY update_steps)
     if (Array.isArray(m.steps) && m.steps.length) {

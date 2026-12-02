@@ -174,6 +174,33 @@ function normalizeQuestions(raw) {
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|bmp)$/i;
 const MD_EXT_RE = /\.(?:md|markdown)$/i;
 
+function describeAgyToolStatus(name, upd, args) {
+  const title = typeof upd?.title === "string" ? upd.title.trim() : "";
+  if (title && title !== name && !IGNORED_TOOL_NAMES.has(title.toLowerCase())) {
+    return title.slice(0, 76);
+  }
+  if (typeof args?.toolSummary === "string" && args.toolSummary.trim()) return args.toolSummary.trim().slice(0, 76);
+  if (typeof args?.Description === "string" && args.Description.trim()) return args.Description.trim().slice(0, 76);
+  const low = String(name || "").toLowerCase();
+  if ((low === "read_file" || low === "view_file") && typeof args?.Path === "string") {
+    return `чтение: ${path.basename(args.Path)}`;
+  }
+  if ((low === "write_file" || low === "edit_file") && typeof args?.Path === "string") {
+    return `${low === "write_file" ? "запись" : "правка"}: ${path.basename(args.Path)}`;
+  }
+  if (low === "run_command" && typeof args?.CommandLine === "string") {
+    return `команда: ${args.CommandLine.split(/\r?\n/)[0].trim().slice(0, 56)}`;
+  }
+  if (low === "search_web" && typeof args?.query === "string") {
+    return `поиск: ${args.query.trim().slice(0, 56)}`;
+  }
+  if (low === "invoke_subagent") {
+    return `субагент: ${String(args?.Role || args?.TypeName || "задача").slice(0, 48)}`;
+  }
+  if (name && !IGNORED_TOOL_NAMES.has(low)) return `выполняет: ${name}`;
+  return "";
+}
+
 function normalizeSteps(raw) {
   if (!Array.isArray(raw)) return [];
   return raw
@@ -838,8 +865,14 @@ export function createAgyBackend({
         s.steps = st;
         persist();
         col.onSteps({ runId: col.runId, steps: st });
+        const curStep = st.find((x) => x.status === "in_progress");
+        if (curStep?.title) col.onStatus?.({ runId: col.runId, text: curStep.title });
         return true;
       }
+      return false;
+    }
+    if (kind === "agent_thought_chunk") {
+      col.onStatus?.({ runId: col.runId, text: "размышляет…" });
       return false;
     }
     if (kind === "tool_call" || kind === "tool_call_update") {
@@ -878,6 +911,8 @@ export function createAgyBackend({
           s.steps = st;
           persist();
           col.onSteps({ runId: col.runId, steps: st });
+          const curStep = st.find((x) => x.status === "in_progress");
+          if (curStep?.title) col.onStatus?.({ runId: col.runId, text: curStep.title });
         }
         return true;
       }
@@ -912,6 +947,10 @@ export function createAgyBackend({
           ...(subConvId ? { conversationId: subConvId } : {}),
           output: outStr,
         });
+      }
+      if (upd.status !== "completed") {
+        const stTxt = describeAgyToolStatus(name, upd, args);
+        if (stTxt) col.onStatus?.({ runId: col.runId, text: stTxt });
       }
       if (name && !IGNORED_TOOL_NAMES.has(name) && !col.toolsSet.has(name)) {
         col.toolsSet.add(name);
@@ -999,6 +1038,9 @@ export function createAgyBackend({
           onSteps: ({ runId, steps }) => {
             onBackgroundEvent({ owner: s.owner, sessionKey: s.key, kind: "steps", runId, steps });
           },
+          onStatus: ({ runId, text }) => {
+            onBackgroundEvent({ owner: s.owner, sessionKey: s.key, kind: "status", runId, text });
+          },
         };
         bgTurns.set(acpSid, bg);
       }
@@ -1048,6 +1090,7 @@ export function createAgyBackend({
     workspace = null,
     onDelta = () => {},
     onSteps = () => {},
+    onStatus = () => {},
     onQuestion = () => {},
     onFinal = () => {},
     onError = () => {},
@@ -1158,6 +1201,7 @@ export function createAgyBackend({
           assets: { images: new Map(), artifacts: new Map() },
           onDelta,
           onSteps,
+          onStatus,
         };
         ensurePersistentAcpListener(s, acpSid);
         activeTurns.set(acpSid, collector);

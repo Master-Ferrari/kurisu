@@ -9,6 +9,7 @@ const INSTALLER_FILES = {
   windows: { file: "KurisuConnect.exe", downloadName: "Amadeus-Windows.exe" },
   "darwin-arm64": { file: "Amadeus-macOS-arm64.dmg", downloadName: "Amadeus-macOS-arm64.dmg" },
   "darwin-x64": { file: "Amadeus-macOS-x86_64.dmg", downloadName: "Amadeus-macOS-x86_64.dmg" },
+  android: { file: "Amadeus-Android.apk", downloadName: "Amadeus-Android.apk" },
 };
 
 export async function handleStorageAndMediaRoutes({

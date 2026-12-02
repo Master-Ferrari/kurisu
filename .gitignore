@@ -2,6 +2,9 @@
 *.env
 *.key
 *.pem
+*.p12
+*.jks
+*.keystore
 *.token
 *secret*
 *credentials*
@@ -28,4 +31,6 @@ build/
 !apps/amadeus-desktop/build/windows/
 !apps/amadeus-desktop/build/windows/icon.ico
 apps/amadeus-desktop/build/bin/
+.gradle/
+*.apk
 node_modules/

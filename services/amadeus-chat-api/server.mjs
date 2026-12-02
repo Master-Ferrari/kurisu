@@ -165,6 +165,8 @@ export function createChatApiServer({
         });
       } else if (ev.kind === "steps") {
         broadcastToOwner(ev.owner, "steps", { sessionKey: ev.sessionKey, runId: ev.runId, steps: ev.steps || [] });
+      } else if (ev.kind === "status") {
+        broadcastToOwner(ev.owner, "status", { sessionKey: ev.sessionKey, runId: ev.runId, text: ev.text || "" });
       } else if (ev.kind === "question") {
         broadcastToOwner(ev.owner, "question", { sessionKey: ev.sessionKey, runId: ev.runId, question: ev.question });
       } else if (ev.kind === "final") {
@@ -404,12 +406,62 @@ export function createChatApiServer({
         message: p.message,
         errorMessage: p.errorMessage,
       });
-    } else if (evt.event === "agent" && p.stream === "tool") {
-      broadcastToOwner(owner, "tool", {
-        sessionKey: sk,
-        runId: p.runId,
-        data: p.data,
-      });
+    } else if (evt.event === "agent") {
+      if (p.stream === "tool") {
+        broadcastToOwner(owner, "tool", {
+          sessionKey: sk,
+          runId: p.runId,
+          data: p.data,
+        });
+        const d = p.data || {};
+        const args = d.args || d.input || d.params || {};
+        const tName = String(d.name || d.tool || "").trim();
+        let statusText =
+          (typeof d.summary === "string" && d.summary.trim()) ||
+          (typeof d.title === "string" && d.title.trim()) ||
+          (typeof d.label === "string" && d.label.trim()) ||
+          (typeof d.toolSummary === "string" && d.toolSummary.trim()) ||
+          "";
+        if (!statusText && tName) {
+          const low = tName.toLowerCase();
+          if ((low === "read" || low === "amadeus_read" || low === "read_file") && (args.path || args.file_path)) {
+            statusText = `чтение: ${path.basename(String(args.path || args.file_path))}`;
+          } else if ((low === "write" || low === "edit" || low === "amadeus_write") && (args.path || args.file_path)) {
+            statusText = `правка: ${path.basename(String(args.path || args.file_path))}`;
+          } else if ((low === "exec" || low === "bash" || low === "amadeus_exec") && (args.command || args.cmd)) {
+            statusText = `команда: ${String(args.command || args.cmd).split(/\r?\n/)[0].trim().slice(0, 56)}`;
+          } else if ((low.includes("search") || low === "grep" || low === "web_search") && (args.query || args.pattern)) {
+            statusText = `поиск: ${String(args.query || args.pattern).trim().slice(0, 56)}`;
+          } else if (low === "amadeus_subagent") {
+            statusText = `субагент: ${String(args.role || args.preset || "задача").slice(0, 48)}`;
+          } else if (d.phase !== "end" && d.phase !== "result") {
+            statusText = `выполняет: ${tName}`;
+          }
+        }
+        if (statusText) {
+          broadcastToOwner(owner, "status", {
+            sessionKey: sk,
+            runId: p.runId,
+            text: statusText.slice(0, 80),
+          });
+        }
+      } else if (p.stream === "thinking" || p.stream === "reasoning") {
+        const d = p.data || {};
+        const rawT = typeof d.text === "string" ? d.text : typeof d.delta === "string" ? d.delta : "";
+        const boldM = rawT.match(/\*\*([^*\n]{3,64})\*\*/);
+        const statusText = boldM ? boldM[1].trim() : "размышляет…";
+        broadcastToOwner(owner, "status", {
+          sessionKey: sk,
+          runId: p.runId,
+          text: statusText,
+        });
+      } else if (p.stream === "lifecycle" && p.data?.phase === "start") {
+        broadcastToOwner(owner, "status", {
+          sessionKey: sk,
+          runId: p.runId,
+          text: "думает…",
+        });
+      }
     }
   }
 
@@ -418,6 +470,7 @@ export function createChatApiServer({
     "/app": { file: "index.html", type: "text/html; charset=utf-8", cache: NO_STORE, html: true },
     "/app/": { file: "index.html", type: "text/html; charset=utf-8", cache: NO_STORE, html: true },
     "/app/styles.css": { file: "styles.css", type: "text/css; charset=utf-8", cache: NO_STORE },
+    "/app/manifest.json": { file: "manifest.json", type: "application/manifest+json; charset=utf-8", cache: NO_STORE },
     "/app/app.js": { file: "app.js", type: "application/javascript; charset=utf-8", cache: NO_STORE },
     "/app/kas1.js": { file: "kas1.js", type: "application/javascript; charset=utf-8", cache: NO_STORE },
     "/app/midi.js": { file: "midi.js", type: "application/javascript; charset=utf-8", cache: NO_STORE },

@@ -48,11 +48,20 @@ function savePref(key, value) {
   } catch {}
 }
 
+function isMobileClient() {
+  return Boolean(window.AmadeusAndroid) || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+}
+
 const state = {
   cols: 140,
   rows: 52,
   sidebarCols: Number(loadPref(SIDEBAR_PREF_KEY, '34')) || 34,
-  sidebarCollapsed: loadPref(SIDEBAR_COLLAPSED_KEY, '0') === '1',
+  sidebarCollapsed: (() => {
+    const saved = loadPref(SIDEBAR_COLLAPSED_KEY, '');
+    if (saved === '1') return true;
+    if (saved === '0') return false;
+    return isMobileClient() || window.innerWidth < 700;
+  })(),
   narrowSidebarOpen: false,
   screen: 'splash', // 'splash' | 'main'
   rightView: 'chat', // 'chat' | 'artifacts'
@@ -92,6 +101,7 @@ const state = {
   streamRevealRaf: null,
   streamRevealLastTs: 0,
   streamingRunId: null,
+  streamingStatus: '',
   streamingSteps: [],
   pendingQuestion: null,
   queuedBySession: {},
@@ -321,6 +331,12 @@ function applyTheme(themeId, { persist = true, repaint = true } = {}) {
   if (persist) savePref(THEME_PREF_KEY, theme.id);
   document.documentElement.style.setProperty('--app-bg', PALETTE.background);
   document.documentElement.style.setProperty('--app-fg', PALETTE.foreground);
+  const barBg = PALETTE.titleBg || PALETTE.background;
+  const themeMeta = document.querySelector('meta[name="theme-color"]');
+  if (themeMeta) themeMeta.setAttribute('content', barBg);
+  try {
+    window.AmadeusAndroid?.setThemeColors?.(barBg, PALETTE.scheme === 'light');
+  } catch {}
   window.AmadeusKAS1?.setTheme?.(theme.kas1);
   if (frame) {
     frame.setPalette(framePaletteFromCurrent());
@@ -470,11 +486,54 @@ function activeThinkingOptions() {
 
 function computeGridSize() {
   const m = getCellMetrics();
-  const minCols = state.screen === 'splash' && state.fontSize <= DEFAULT_FONT_SIZE ? SPLASH_MIN_COLS : Math.max(24, Math.floor(420 / m.cellWidth));
-  const minRows = state.screen === 'splash' && state.fontSize <= DEFAULT_FONT_SIZE ? SPLASH_MIN_ROWS : Math.max(12, Math.floor(320 / m.cellHeight));
-  const cols = Math.max(minCols, Math.floor(window.innerWidth / m.cellWidth));
-  const rows = Math.max(minRows, Math.floor(window.innerHeight / m.cellHeight));
+  const surfaceEl = document.getElementById('surface');
+  const rect = surfaceEl?.getBoundingClientRect?.();
+  const vv = window.visualViewport;
+  const rawW = vv && vv.width > 0 ? vv.width : rect && rect.width > 0 ? rect.width : window.innerWidth;
+  const rawH = vv && vv.height > 0 ? vv.height : rect && rect.height > 0 ? rect.height : window.innerHeight;
+  const vw = Math.max(200, Math.floor(rawW || window.innerWidth || 800));
+  const vh = Math.max(200, Math.floor(rawH || window.innerHeight || 600));
+  const fitCols = Math.max(24, Math.floor(vw / m.cellWidth));
+  const fitRows = Math.max(10, Math.floor(vh / m.cellHeight));
+  const isDesktopSplash =
+    Boolean(getNative()) &&
+    state.screen === 'splash' &&
+    state.fontSize <= DEFAULT_FONT_SIZE &&
+    vw >= SPLASH_MIN_COLS * m.cellWidth &&
+    vh >= SPLASH_MIN_ROWS * m.cellHeight;
+  const cols = isDesktopSplash ? Math.max(SPLASH_MIN_COLS, fitCols) : fitCols;
+  const rows = isDesktopSplash ? Math.max(SPLASH_MIN_ROWS, fitRows) : fitRows;
   return { cols, rows };
+}
+
+function reflowGridNow(forceDraw = false) {
+  const next = computeGridSize();
+  if (next.cols !== state.cols || next.rows !== state.rows) {
+    state.cols = next.cols;
+    state.rows = next.rows;
+    if (state.narrowSidebarOpen && !isNarrowWindow()) {
+      state.narrowSidebarOpen = false;
+    }
+    frame.resizeGrid(state.cols, state.rows);
+    draw();
+    return true;
+  }
+  if (forceDraw) draw();
+  return false;
+}
+
+let reflowBurstTimers = [];
+function scheduleReflowBurst() {
+  for (const t of reflowBurstTimers) clearTimeout(t);
+  reflowBurstTimers = [];
+  for (const delay of [0, 50, 140, 300, 550]) {
+    reflowBurstTimers.push(
+      setTimeout(() => {
+        reflowGridNow(false);
+        syncWindowMaximized();
+      }, delay)
+    );
+  }
 }
 
 function clampSidebar(val) {
@@ -501,13 +560,12 @@ frame = new FrameMono({
   label: 'Amadeus',
   onBeforeCells: (ctx, fm) => {
     if (state.screen === 'splash' && window.AmadeusKAS1) {
-      const { logoX } = state.splashLayout;
-      // Right vertical edge of giant 'A' ('|@@|') ends at logoX + 62
+      const { logoX, compact } = state.splashLayout;
       window.AmadeusKAS1.drawSplash(ctx, fm, performance.now(), {
         topRow: 1,
         bottomRow: fm.rows - 1,
-        clipLeftCol: logoX + 63,
-        minDrawCols: Math.round(LOGO_CORE_WIDTH * 0.8),
+        clipLeftCol: compact ? 0 : logoX + 63,
+        minDrawCols: compact ? 10 : Math.round(LOGO_CORE_WIDTH * 0.8),
         mirror: true,
       });
     }
@@ -537,7 +595,8 @@ function buildTitlebarItems() {
     if (!native) return;
     state.maximized = Boolean(await native.toggleMaximize());
     updateResizeHandlesVisibility();
-    draw();
+    reflowGridNow(true);
+    scheduleReflowBurst();
   };
 
   if (isMac) {
@@ -582,15 +641,90 @@ function buildSplashItems() {
   const rows = state.rows;
   const items = [...buildTitlebarItems()];
 
+  const enterTxt = state.authChecking && state.pendingEnter ? '[вход…]' : '[войти]';
+  const midiTxt = state.midiWanted
+    ? state.midiPlaying
+      ? '[♪ миди:вкл]'
+      : '[♪ миди:вкл…]'
+    : '[♪ миди:выкл]';
+  const logoutTxt = '[разлогиниться]';
+  const builtNick = state.me?.username || state.me?.owner || '';
+
+  // Compact centered splash for narrow / mobile viewports
+  if (cols < 72 || rows < 30) {
+    state.splashLayout = { logoX: 0, logoY: 0, compact: true };
+    const boxW = Math.min(cols - 2, 40);
+    const boxH = state.authed ? 13 : 11;
+    const bx = Math.max(1, Math.floor((cols - boxW) / 2));
+    const by = Math.max(2, Math.floor((rows - boxH) / 2));
+    const centerX = (txt) => bx + Math.max(2, Math.floor((boxW - textWidth(txt)) / 2));
+    const titleStr = 'A M A D E U S';
+    const subStr = builtNick ? fitText(`built for ${builtNick}`, boxW - 4, true) : 'система amadeus';
+
+    items.push(
+      { id: 'sp-m-box', type: 'box', x: bx, y: by, width: boxW, height: boxH, color: PALETTE.positive, bg: PALETTE.overlayBg },
+      { id: 'sp-m-title', type: 'text', x: centerX(titleStr), y: by + 2, width: textWidth(titleStr), text: titleStr, color: PALETTE.positive, bg: PALETTE.overlayBg },
+      { id: 'sp-m-sub', type: 'text', x: centerX(subStr), y: by + 4, width: textWidth(subStr), text: subStr, color: PALETTE.muted, bg: PALETTE.overlayBg },
+      {
+        id: 'splash-enter',
+        type: 'button',
+        x: centerX(enterTxt),
+        y: by + 6,
+        text: enterTxt,
+        disabled: Boolean(state.authChecking && state.pendingEnter),
+        color: PALETTE.positive,
+        bg: PALETTE.overlayBg,
+        onActivate: () => enterWorkspace(),
+      },
+      {
+        id: 'splash-midi',
+        type: 'button',
+        x: centerX(midiTxt),
+        y: by + 8,
+        text: midiTxt,
+        color: state.midiWanted ? PALETTE.positive : PALETTE.muted,
+        bg: PALETTE.overlayBg,
+        onActivate: () => toggleMidi(),
+      }
+    );
+    if (state.authed) {
+      items.push({
+        id: 'splash-logout',
+        type: 'button',
+        x: centerX(logoutTxt),
+        y: by + 10,
+        text: logoutTxt,
+        color: PALETTE.muted,
+        intent: 'danger',
+        bg: PALETTE.overlayBg,
+        onActivate: () => logoutApp(),
+      });
+    }
+    if (state.notice) {
+      items.push({
+        id: 'splash-notice',
+        type: 'text',
+        x: 2,
+        y: rows - 1,
+        width: Math.max(8, cols - 4),
+        text: `✦ ${state.notice}`,
+        color: PALETTE.amber,
+        bg: PALETTE.background,
+      });
+    }
+    const modal = buildModalOverlay();
+    if (modal) items.push(modal);
+    return items;
+  }
+
   // Anchor logo to the left side of the window
   const logoX = 1;
   const logoH = AMADEUS_LOGO_UNCUT.length; // 37 rows
   const logoY = Math.max(2, rows - logoH - 1);
-  state.splashLayout = { logoX, logoY };
+  state.splashLayout = { logoX, logoY, compact: false };
 
   // Hide "call from kurisu" text cleanly if it would clip against the right edge of the window
   const hideCallBanner = logoX + CALL_FROM_KURISU_END > cols;
-  const builtNick = state.me?.username || state.me?.owner || '';
   const builtLabel = builtNick ? fitText(`BUILT for ${builtNick}`, 34, true) : '';
   const theme = activeTheme();
   const logoLines = AMADEUS_LOGO_UNCUT.map((row, idx) => {
@@ -618,13 +752,6 @@ function buildSplashItems() {
   });
 
   // Buttons perched directly above the horizontal bar (|@@|____________________) over 'u'
-  const enterTxt = state.authChecking && state.pendingEnter ? '[вход…]' : '[войти]';
-  const midiTxt = state.midiWanted
-    ? state.midiPlaying
-      ? '[♪ миди:вкл]'
-      : '[♪ миди:вкл…]'
-    : '[♪ миди:выкл]';
-  const logoutTxt = '[разлогиниться]';
   const totalBtnsW =
     textWidth(enterTxt) + 2 + textWidth(midiTxt) + (state.authed ? 2 + textWidth(logoutTxt) : 0);
   const btnY = Math.max(2, Math.min(rows - 2, logoY + 15));
@@ -829,9 +956,15 @@ function buildSessionItems(innerW) {
     return { items, contentRows: Math.max(1, y + 1) };
   }
 
-  // Uniform sidebar responsiveness: FIRST hide tags for ALL rows, THEN hide date for ALL rows
-  const showTags = innerW >= 36;
-  const showDate = innerW >= 25;
+  // Uniform sidebar responsiveness: tags (without []) live in their own vertically aligned column,
+  // FIRST hide tags column for ALL rows, THEN hide date column for ALL rows.
+  const hasAnyWs = state.sessions.some((s) => s.workspace?.mode === 'pc' || s.workspace?.mode === 'vm');
+  const hasAnyTg = state.sessions.some((s) => s.source === 'telegram');
+  const tagColW = (hasAnyWs ? 3 : 0) + 3 + (hasAnyTg ? 3 : 0); // e.g. "вм agy tg" = 9 cols
+  const dateColW = 5; // "HH:MM" or "DD.MM"
+  const showDate = innerW >= 24;
+  const showTags = innerW >= 24 + tagColW + 2;
+  const rightColW = (showTags ? tagColW : 0) + (showTags && showDate ? 1 : 0) + (showDate ? dateColW : 0);
 
   const projectsList = Array.isArray(state.projects) ? state.projects : [];
   const validProjectIds = new Set(projectsList.map((p) => p.id));
@@ -843,22 +976,26 @@ function buildSessionItems(innerW) {
     const isWorking = Boolean(s.hasActiveRun) || (isActive && Boolean(state.streamingRunId));
     const isUnread = !isWorking && !isActive && Boolean(s.unread);
     const ws = s.workspace || { mode: 'none' };
-    const wsTag = ws.mode === 'pc' ? '[пк]' : ws.mode === 'vm' ? '[вм]' : '';
-    const engTag = s.source === 'agy' ? '[agy]' : '[cdx]';
-    const tgTag = s.source === 'telegram' ? '[tg]' : '';
+    const wsTag = ws.mode === 'pc' ? 'пк' : ws.mode === 'vm' ? 'вм' : '';
+    const engTag = s.source === 'agy' ? 'agy' : 'cdx';
+    const tgTag = s.source === 'telegram' ? 'tg' : '';
     const timeTag = formatShortTime(s.updatedAt);
 
-    // Uniform metadata state across ALL rows
+    // Fixed-width aligned tag column (no brackets) + aligned date column
     const tagRuns = [];
     if (showTags) {
-      if (wsTag) tagRuns.push({ text: wsTag, color: PALETTE.green });
+      if (hasAnyWs) {
+        tagRuns.push({ text: (wsTag || '  ') + ' ', color: wsTag ? PALETTE.green : PALETTE.dim });
+      }
       tagRuns.push({ text: engTag, color: PALETTE.dim });
-      if (tgTag) tagRuns.push({ text: tgTag, color: PALETTE.dim });
+      if (hasAnyTg) {
+        tagRuns.push({ text: ' ' + (tgTag || '  '), color: PALETTE.dim });
+      }
     }
-    if (showDate && timeTag) {
-      tagRuns.push({ text: (tagRuns.length ? ' ' : '') + timeTag, color: PALETTE.dim });
+    if (showDate) {
+      const paddedTime = (timeTag || '').padStart(dateColW, ' ');
+      tagRuns.push({ text: (showTags ? ' ' : '') + paddedTime, color: PALETTE.dim });
     }
-    const rightMetaW = tagRuns.reduce((acc, r) => acc + textWidth(r.text), 0);
 
     // Status dot (no brackets): blinking yellow = working, green = unread, hollow = read
     const dotChar = isWorking ? (state.blinkOn ? '●' : '○') : isUnread ? '●' : '○';
@@ -874,7 +1011,7 @@ function buildSessionItems(innerW) {
     const btnX = 3;
     const pinIcon = s.pinned ? '★ ' : '';
     const forkIcon = s.forkedFrom ? '⑂ ' : '';
-    const titleBudget = Math.max(5, innerW - btnX - 1 - (rightMetaW ? rightMetaW + 1 : 0));
+    const titleBudget = Math.max(5, innerW - btnX - 1 - (rightColW ? rightColW + 1 : 0));
     const label = fitText(`${pinIcon}${forkIcon}${s.title}`, titleBudget, true);
 
     items.push({
@@ -899,13 +1036,13 @@ function buildSessionItems(innerW) {
       bg: isActive ? PALETTE.activeBg : undefined,
       onActivate: () => selectSession(s.key),
     });
-    if (rightMetaW && innerW - rightMetaW - 1 > btnX + textWidth(label)) {
+    if (rightColW && innerW - rightColW - 1 > btnX + textWidth(label)) {
       items.push({
         id: `smeta-${s.key}`,
         type: 'rich',
-        x: innerW - rightMetaW - 1,
+        x: innerW - rightColW - 1,
         y,
-        width: rightMetaW,
+        width: rightColW,
         runs: tagRuns.map((r) => ({ ...r, bg: isActive ? PALETTE.activeBg : undefined })),
       });
     }
@@ -1176,7 +1313,7 @@ function buildMainItems() {
   const sidebarW = narrowSwap ? Math.max(20, cols - 1) : collapsed ? 0 : clampSidebar(state.sidebarCols);
   const splitterX = sidebarW;
   const rightX = collapsed ? 1 : splitterX + 1;
-  const rightW = Math.max(30, cols - rightX);
+  const rightW = Math.max(18, cols - rightX);
 
   // Dynamic expandable composer (4 -> up to 8 rows based on wrapped lines, then scrolls)
   const isStreamingNow = Boolean(state.streamingRunId);
@@ -1240,15 +1377,11 @@ function buildMainItems() {
       dividers: sbDividers,
     });
 
-    // Top row: [новый диалог] + [поиск] right next to it (+ compact [↻] if space permits)
+    // Top row: [новый диалог] + [поиск] right next to it
     const newBtnTxt = '[новый диалог]';
     const newBtnW = textWidth(newBtnTxt);
     const searchBtnTxt = sidebarW >= 28 ? '[поиск]' : '[⌕]';
-    const searchBtnW = textWidth(searchBtnTxt);
     const searchBtnX = 2 + newBtnW + 1;
-    const refTxt = '[↻]';
-    const refW = textWidth(refTxt);
-    const showRef = sidebarW - refW - 2 >= searchBtnX + searchBtnW + 1;
     const artActive = state.rightView === 'artifacts';
     items.push(
       {
@@ -1278,27 +1411,6 @@ function buildMainItems() {
         },
       }
     );
-    if (showRef) {
-      items.push({
-        id: 'btn-refresh',
-        type: 'button',
-        x: sidebarW - refW - 2,
-        y: panelTop + 1,
-        text: refTxt,
-        color: PALETTE.muted,
-        label: 'обновить список чатов',
-        onActivate: async () => {
-          await refreshSessions();
-          if (state.rightView === 'artifacts') {
-            if (state.artifactsTab === 'storage') await loadStorageDir(state.storage.currentRel || '.');
-            else await loadArtifacts();
-          } else if (state.activeKey) {
-            await refreshActiveHistory(true);
-          }
-          showNotice('обновлено');
-        },
-      });
-    }
 
     if (gsOpen) {
       const gsCloseTxt = '[×]';
@@ -2050,6 +2162,7 @@ async function logoutApp() {
   state.pendingPairing = null;
   state.streamingRunId = null;
   state.streamingText = '';
+  state.streamingStatus = '';
   state.rightView = 'chat';
   state.modal = null;
   state.screen = 'splash';
@@ -2333,6 +2446,7 @@ async function compactActiveSession() {
       stopStreamRevealLoop();
       state.streamingText = '';
       state.streamingTargetText = '';
+      state.streamingStatus = 'сжимаю контекст…';
       startStreamWatchdog();
       draw();
       showNotice('запущено сжатие контекста AGY…');
@@ -2572,6 +2686,7 @@ async function deleteSession(key) {
       state.messages = [];
       state.streamingRunId = null;
       state.streamingText = '';
+      state.streamingStatus = '';
     }
     await refreshSessions();
     if (!state.activeKey && state.sessions.length) {
@@ -2600,6 +2715,7 @@ async function refreshActiveHistory(forceClearIfIdle = false) {
       stopStreamWatchdog();
       state.streamingRunId = null;
       state.streamingText = '';
+      state.streamingStatus = '';
       state.streamingSteps = [];
       state.activeTools = [];
     }
@@ -2645,6 +2761,7 @@ async function selectSession(key, opts = {}) {
   state.loadingHistory = true;
   state.streamingRunId = null;
   state.streamingText = '';
+  state.streamingStatus = '';
   state.streamingSteps = [];
   state.pendingQuestion = null;
   state.activeTools = [];
@@ -3696,6 +3813,7 @@ async function sendMessage(overrideText = null, opts = null) {
   stopStreamRevealLoop();
   state.streamingRunId = 'pending';
   state.streamingText = '';
+  state.streamingStatus = '';
   state.streamingSteps = [];
   state.activeTools = [];
   startStreamWatchdog();
@@ -3734,6 +3852,7 @@ async function abortRun({ skipHistoryRefresh = false } = {}) {
   stopStreamRevealLoop();
   state.streamingRunId = null;
   state.streamingText = '';
+  state.streamingStatus = '';
   state.streamingSteps = [];
   state.pendingQuestion = null;
   state.activeTools = [];
@@ -3815,6 +3934,7 @@ async function handleStreamEvent(eventName, rawData) {
         state.messages = [];
         state.streamingRunId = null;
         state.streamingText = '';
+        state.streamingStatus = '';
         await refreshSessions().catch(() => {});
         if (!state.activeKey && state.sessions.length) {
           await selectSession(state.sessions[0].key);
@@ -3852,10 +3972,22 @@ async function handleStreamEvent(eventName, rawData) {
       }
       return;
     }
+    if (eventName === 'status') {
+      if (p.sessionKey !== state.activeKey) return;
+      state.lastStreamEventAt = Date.now();
+      const nextStatus = String(p.text || '').trim();
+      if (nextStatus !== state.streamingStatus) {
+        state.streamingStatus = nextStatus;
+        draw();
+      }
+      return;
+    }
     if (eventName === 'steps') {
       if (p.sessionKey !== state.activeKey) return;
       state.lastStreamEventAt = Date.now();
       state.streamingSteps = Array.isArray(p.steps) ? p.steps : [];
+      const curStep = state.streamingSteps.find((st) => st && st.status === 'in_progress' && st.title);
+      if (curStep?.title) state.streamingStatus = String(curStep.title).trim();
       draw();
       return;
     }
@@ -3912,6 +4044,7 @@ async function handleStreamEvent(eventName, rawData) {
         stopStreamRevealLoop();
         state.streamingRunId = null;
         state.streamingText = '';
+        state.streamingStatus = '';
         state.activeTools = [];
         if (p.state === 'final') {
           playSfx('reply');
@@ -3948,9 +4081,18 @@ function connectSSE() {
     return;
   }
   if (state.es) state.es.close();
+  let sseOpenedOnce = false;
   const es = new EventSource('/app/api/events', { withCredentials: true });
   state.es = es;
+  es.addEventListener('open', () => {
+    if (sseOpenedOnce && state.authed) {
+      refreshSessions().catch(() => {});
+      if (state.activeKey && !state.streamingRunId) refreshActiveHistory(false).catch(() => {});
+    }
+    sseOpenedOnce = true;
+  });
   es.addEventListener('tool', (ev) => handleStreamEvent('tool', ev.data));
+  es.addEventListener('status', (ev) => handleStreamEvent('status', ev.data));
   es.addEventListener('chat', (ev) => handleStreamEvent('chat', ev.data));
   es.addEventListener('steps', (ev) => handleStreamEvent('steps', ev.data));
   es.addEventListener('question', (ev) => handleStreamEvent('question', ev.data));
@@ -3984,6 +4126,7 @@ function wireWindowEdgeGrips() {
       if (!activeEdge) return;
       activeEdge = null;
       getNative()?.endResize();
+      scheduleReflowBurst();
     };
     el.addEventListener('pointerup', finish);
     el.addEventListener('pointercancel', finish);
@@ -4097,24 +4240,80 @@ async function syncWindowMaximized() {
 }
 
 let resizeTimer = null;
-window.addEventListener('resize', () => {
+const onViewportChange = () => {
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(() => {
-    const next = computeGridSize();
-    if (next.cols !== state.cols || next.rows !== state.rows) {
-      state.cols = next.cols;
-      state.rows = next.rows;
-      if (state.narrowSidebarOpen && !isNarrowWindow()) {
-        state.narrowSidebarOpen = false;
-      }
-      frame.resizeGrid(state.cols, state.rows);
-      draw();
-    }
+    reflowGridNow(false);
     syncWindowMaximized();
-  }, 40);
+  }, 30);
+  scheduleReflowBurst();
+};
+window.addEventListener('resize', onViewportChange);
+window.addEventListener('orientationchange', () => scheduleReflowBurst());
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', onViewportChange);
+}
+if (typeof ResizeObserver !== 'undefined') {
+  const ro = new ResizeObserver(() => {
+    reflowGridNow(false);
+  });
+  ro.observe(document.documentElement);
+  const surfEl = document.getElementById('surface');
+  if (surfEl) ro.observe(surfEl);
+}
+
+let lastAutoRefreshAt = Date.now();
+function silentAutoRefreshIfStale() {
+  if (!state.authed || document.hidden) return;
+  const now = Date.now();
+  if (now - lastAutoRefreshAt < 45_000) return;
+  lastAutoRefreshAt = now;
+  refreshSessions().catch(() => {});
+  if (state.activeKey && !state.streamingRunId && state.rightView === 'chat') {
+    refreshActiveHistory(false).catch(() => {});
+  }
+}
+
+window.addEventListener('pointerup', () => setTimeout(() => { reflowGridNow(false); syncWindowMaximized(); }, 80), { passive: true });
+window.addEventListener('focus', () => {
+  scheduleReflowBurst();
+  silentAutoRefreshIfStale();
+}, { passive: true });
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) {
+    scheduleReflowBurst();
+    silentAutoRefreshIfStale();
+  }
 });
-window.addEventListener('pointerup', () => setTimeout(syncWindowMaximized, 80), { passive: true });
-window.addEventListener('focus', () => setTimeout(syncWindowMaximized, 80), { passive: true });
+
+// Android WebView hardware Back button integration
+window.__amadeusBack = () => {
+  if (state.modal) {
+    if (state.modal.kind === 'approval') getNative()?.respondApproval(state.modal.id, 'deny');
+    state.modal = null;
+    draw();
+    return true;
+  }
+  if (state.chatSearch?.open) {
+    closeChatSearch();
+    return true;
+  }
+  if (state.globalSearch?.open) {
+    closeGlobalSearch();
+    return true;
+  }
+  if (state.narrowSidebarOpen) {
+    state.narrowSidebarOpen = false;
+    draw();
+    return true;
+  }
+  if (state.rightView === 'artifacts') {
+    state.rightView = 'chat';
+    draw();
+    return true;
+  }
+  return false;
+};
 
 let lastAnim = 0;
 function animTick(now) {

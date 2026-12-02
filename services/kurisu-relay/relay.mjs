@@ -444,6 +444,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
             [
               '/app',
               '/app/',
+              '/app/manifest.json',
               '/app/styles.css',
               '/app/app.js',
               '/app/kas1.js',

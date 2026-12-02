@@ -746,6 +746,9 @@ export async function handleSessionRoutes({
         onSteps: ({ runId, steps }) => {
           broadcastToOwner(owner, "steps", { sessionKey: key, runId, steps });
         },
+        onStatus: ({ runId, text }) => {
+          broadcastToOwner(owner, "status", { sessionKey: key, runId, text });
+        },
         onQuestion: ({ runId, question }) => {
           broadcastToOwner(owner, "question", { sessionKey: key, runId, question });
         },
