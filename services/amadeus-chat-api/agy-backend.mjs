@@ -533,11 +533,31 @@ export function createAgyBackend({
     }
   }
 
-  function ownerHasRunningTurn(ownerStr) {
-    for (const r of running.values()) {
+  function ownerHasRunningTurn(ownerStr, excludeSessionKey = "") {
+    for (const [sk, r] of running.entries()) {
+      if (excludeSessionKey && sk === excludeSessionKey) continue;
       if (r.owner === ownerStr) return true;
     }
     return false;
+  }
+
+  function computeBindStamp(dir) {
+    try {
+      const st = fs.statSync(dir);
+      let projSig = "";
+      try {
+        const pst = fs.statSync(path.join(dir, "project"));
+        projSig = `${pst.dev}:${pst.ino}`;
+      } catch {}
+      let sockSig = "";
+      try {
+        const sst = fs.statSync(path.join(dir, "powershell.sock"));
+        sockSig = `${sst.ino}:${sst.ctimeMs}`;
+      } catch {}
+      return `${st.dev}:${st.ino}|${projSig}|${sockSig}`;
+    } catch {
+      return "";
+    }
   }
 
   function hasActiveSchedulesForOwner(ownerStr, client) {
@@ -649,22 +669,33 @@ export function createAgyBackend({
     });
   }
 
-  async function ensureAcp(owner, extraBindDirs = []) {
+  async function ensureAcp(owner, extraBindDirs = [], { excludeSessionKey = "" } = {}) {
     const ownerStr = String(owner || "default");
     const needBinds = (extraBindDirs || []).map((d) => String(d || "").trim()).filter(Boolean);
     const existing = acpClients.get(ownerStr);
     if (existing && existing.proc && !existing.proc.killed && existing.initPromise) {
-      const missingBind = needBinds.some((d) => !existing.boundDirs.has(d));
-      if (!missingBind) {
+      const needsRecycle = needBinds.some((d) => {
+        if (!existing.boundDirs.has(d)) return true;
+        const prevStamp = existing.boundStamps?.get(d) || "";
+        const curStamp = computeBindStamp(d);
+        return Boolean(curStamp && prevStamp && curStamp !== prevStamp);
+      });
+      if (!needsRecycle) {
         await existing.initPromise;
         resetIdleTimer(ownerStr);
         return existing;
       }
-      // Need a newly mounted PC directory inside bwrap — recycle idle client for this owner
-      if (!ownerHasRunningTurn(ownerStr)) {
-        const merged = [...existing.boundDirs, ...needBinds];
+      // Need a newly mounted or reconnected PC directory inside bwrap — recycle client if no other turn is running
+      if (!ownerHasRunningTurn(ownerStr, excludeSessionKey)) {
+        const merged = [...new Set([...existing.boundDirs, ...needBinds])].filter((d) => {
+          try {
+            return fs.existsSync(d);
+          } catch {
+            return false;
+          }
+        });
         shutdownOwnerClient(ownerStr);
-        return ensureAcp(ownerStr, merged);
+        return ensureAcp(ownerStr, merged, { excludeSessionKey });
       }
       await existing.initPromise;
       resetIdleTimer(ownerStr);
@@ -680,6 +711,11 @@ export function createAgyBackend({
     } catch {}
 
     const useBwrap = shouldSandboxOwner(ownerStr);
+    const boundStamps = new Map();
+    for (const d of needBinds) {
+      const st = computeBindStamp(d);
+      if (st) boundStamps.set(d, st);
+    }
     const client = {
       owner: ownerStr,
       proc: null,
@@ -688,6 +724,7 @@ export function createAgyBackend({
       rpcPending: new Map(),
       loadedAcpSessions: new Set(),
       boundDirs: new Set(needBinds),
+      boundStamps,
       sandboxed: useBwrap,
     };
     acpClients.set(ownerStr, client);
@@ -1790,7 +1827,7 @@ export function createAgyBackend({
           runId,
           text: acpClients.get(ownerStr)?.proc ? "инициализация сессии…" : "запуск AGY…",
         });
-        const client = await ensureAcp(ownerStr, extraBindDirs);
+        const client = await ensureAcp(ownerStr, extraBindDirs, { excludeSessionKey: s.key });
 
         const envSig = JSON.stringify({
           mode: workspace?.mode || "none",
