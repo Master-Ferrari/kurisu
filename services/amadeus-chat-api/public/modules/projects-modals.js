@@ -119,9 +119,236 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     };
   }
 
-  // 1. Create or rename a custom project group
-  if (m.kind === 'project-create' || m.kind === 'project-rename') {
-    const isRename = m.kind === 'project-rename';
+  // 1a. Create a custom project group WITH default chat settings (среда, модель, усердие)
+  if (m.kind === 'project-create') {
+    const w = Math.min(state.cols - 4, 68);
+    const h = 18;
+    const x = Math.floor((state.cols - w) / 2);
+    const y = Math.max(1, Math.floor((state.rows - h) / 2));
+
+    const ws = m.workspace || { mode: 'none' };
+    const wsLabel =
+      ws.mode === 'pc'
+        ? `${ws.deviceLabel || 'ПК'}\\${ws.name || 'папка'}`
+        : ws.mode === 'vm'
+          ? `сервер Amadeus/${ws.relPath || '.'}`
+          : 'без среды';
+
+    const curModelId = m.model || '';
+    const allModels = state.models || [];
+    const curModelObj = allModels.find((mm) => mm.id === curModelId) || null;
+    const curModelShort = curModelId
+      ? curModelId.includes('/')
+        ? curModelId.split('/').pop()
+        : curModelId
+      : 'по умолчанию';
+    const modelLbl = `[модель:${fitText(curModelShort, Math.max(10, Math.min(22, w - 18)), true)}]`;
+    const modelMenuW = textWidth(modelLbl) + 2;
+    const modelOptions = [
+      {
+        text: (!curModelId ? '● ' : '  ') + 'по умолчанию',
+        onActivate: () => {
+          m.model = '';
+          draw();
+        },
+      },
+      ...allModels.map((mm) => ({
+        text: (mm.id === curModelId ? '● ' : '  ') + (mm.shortId || mm.id),
+        onActivate: () => {
+          m.model = mm.id;
+          if (m.thinkingLevel && Array.isArray(mm.thinkingOptions) && mm.thinkingOptions.length && !mm.thinkingOptions.includes(m.thinkingLevel)) {
+            m.thinkingLevel = '';
+          }
+          draw();
+        },
+      })),
+    ];
+
+    const thinkChoices =
+      curModelObj?.thinkingOptions?.length
+        ? curModelObj.thinkingOptions
+        : ['low', 'medium', 'high', 'xhigh', 'max'];
+    const curThink = m.thinkingLevel || '';
+    const thinkLbl = `[усердие:${curThink || 'по умолчанию'}]`;
+    const thinkMenuW = textWidth(thinkLbl) + 2;
+    const thinkOptions = [
+      {
+        text: (!curThink ? '● ' : '  ') + 'по умолчанию',
+        onActivate: () => {
+          m.thinkingLevel = '';
+          draw();
+        },
+      },
+      ...thinkChoices.map((lvl) => ({
+        text: (lvl === curThink ? '● ' : '  ') + lvl,
+        onActivate: () => {
+          m.thinkingLevel = lvl;
+          draw();
+        },
+      })),
+    ];
+
+    const submit = async () => {
+      if (m.busy) return;
+      const name = String(m.name || '').trim();
+      if (!name) {
+        showNotice('введи название проекта');
+        setTimeout(() => frame.focus('pc-input'), 0);
+        return;
+      }
+      m.busy = true;
+      draw();
+      await createCustomProject(name, {
+        workspace: m.workspace || { mode: 'none' },
+        model: m.model || '',
+        thinkingLevel: m.thinkingLevel || '',
+      });
+      state.modal = null;
+      draw();
+    };
+
+    const wsBtnTxt = '[выбрать среду]';
+    const wsClearTxt = '[сбросить]';
+    const twoColMenus = 3 + modelMenuW + 2 + thinkMenuW <= w - 3;
+
+    return {
+      id: 'modal-overlay',
+      type: 'overlay',
+      x,
+      y,
+      width: w,
+      height: twoColMenus ? h : h + 2,
+      label: 'новый проект',
+      onDismiss: () => {
+        if (m.busy) return;
+        state.modal = null;
+        draw();
+      },
+      items: [
+        {
+          id: 'pc-box',
+          type: 'box',
+          x: 0,
+          y: 0,
+          width: w,
+          height: twoColMenus ? h : h + 2,
+          title: 'новый проект',
+          color: PALETTE.positive,
+          dividers: [(twoColMenus ? h : h + 2) - 4],
+        },
+        modalCloseBtn('pc-close', w),
+        { id: 'pc-lbl', type: 'text', x: 3, y: 2, width: w - 6, text: 'название проекта:', color: PALETTE.muted },
+        {
+          id: 'pc-input',
+          type: 'input',
+          x: 3,
+          y: 4,
+          width: w - 6,
+          value: m.name || '',
+          placeholder: 'например: бэкенд или учёба',
+          label: 'название проекта',
+          maxLength: 60,
+          onInput: (v) => {
+            m.name = v;
+          },
+          onSubmit: submit,
+        },
+        {
+          id: 'pc-def-hdr',
+          type: 'text',
+          x: 3,
+          y: 6,
+          width: w - 6,
+          text: 'настройки новых чатов по умолчанию:',
+          color: PALETTE.dim,
+        },
+        {
+          id: 'pc-ws-lbl',
+          type: 'text',
+          x: 3,
+          y: 8,
+          width: w - 6,
+          text: `среда: ${fitText(wsLabel, Math.max(10, w - 14), true)}`,
+          color: ws.mode !== 'none' ? PALETTE.green : PALETTE.foreground,
+        },
+        {
+          id: 'pc-ws-pick',
+          type: 'button',
+          x: 3,
+          y: 9,
+          text: wsBtnTxt,
+          color: PALETTE.positive,
+          onActivate: () => openProjectWorkspacePicker(m),
+        },
+        ...(ws.mode !== 'none'
+          ? [
+              {
+                id: 'pc-ws-clr',
+                type: 'button',
+                x: 3 + textWidth(wsBtnTxt) + 2,
+                y: 9,
+                text: wsClearTxt,
+                color: PALETTE.muted,
+                onActivate: () => {
+                  m.workspace = { mode: 'none' };
+                  draw();
+                },
+              },
+            ]
+          : []),
+        {
+          id: 'pc-model',
+          type: 'menu',
+          x: 3,
+          y: 11,
+          width: modelMenuW,
+          text: modelLbl,
+          color: curModelId ? PALETTE.positive : PALETTE.muted,
+          label: 'модель по умолчанию',
+          options: modelOptions,
+        },
+        {
+          id: 'pc-think',
+          type: 'menu',
+          x: twoColMenus ? 3 + modelMenuW + 2 : 3,
+          y: twoColMenus ? 11 : 13,
+          width: thinkMenuW,
+          text: thinkLbl,
+          color: curThink ? PALETTE.positive : PALETTE.muted,
+          label: 'усердие по умолчанию',
+          options: thinkOptions,
+        },
+        {
+          id: 'pc-ok',
+          type: 'button',
+          x: 3,
+          y: (twoColMenus ? h : h + 2) - 2,
+          text: m.busy ? '[создание…]' : '[создать]',
+          disabled: Boolean(m.busy),
+          color: PALETTE.positive,
+          onActivate: submit,
+        },
+        {
+          id: 'pc-cancel',
+          type: 'button',
+          x: 18,
+          y: (twoColMenus ? h : h + 2) - 2,
+          text: '[отмена]',
+          disabled: Boolean(m.busy),
+          color: PALETTE.muted,
+          intent: 'danger',
+          onActivate: () => {
+            state.modal = null;
+            draw();
+          },
+        },
+      ],
+    };
+  }
+
+  // 1b. Rename a custom project group
+  if (m.kind === 'project-rename') {
+    const isRename = true;
     const w = Math.min(state.cols - 4, 56);
     const h = 10;
     const x = Math.floor((state.cols - w) / 2);

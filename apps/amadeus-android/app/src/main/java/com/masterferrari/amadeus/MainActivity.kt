@@ -215,6 +215,11 @@ class MainActivity : AppCompatActivity() {
         wv.addJavascriptInterface(AndroidBridge(), "AmadeusAndroid")
 
         wv.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                lastMainFrameFailed = false
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val uri = request?.url ?: return false
                 val scheme = uri.scheme?.lowercase() ?: ""

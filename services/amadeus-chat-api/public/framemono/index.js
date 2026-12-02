@@ -288,13 +288,36 @@ export class FrameMono {
     );
   }
 
+  scheduleSyncSelection() {
+    if (this._selSyncTimer) return;
+    this._selSyncTimer = setTimeout(() => {
+      this._selSyncTimer = null;
+      if (!this.disposed) this.syncSelection();
+    }, 100);
+  }
+
   syncSelection() {
-    const text = this.grid.cells
-      .map((row) => row.map((c) => (c?.continuation ? '' : c?.glyph ?? ' ')).join(''))
-      .join('\n');
+    const rows = this.grid.cells;
+    const rowCount = rows.length;
+    const lines = new Array(rowCount);
+    for (let y = 0; y < rowCount; y++) {
+      const row = rows[y];
+      let s = '';
+      for (let x = 0; x < row.length; x++) {
+        const c = row[x];
+        if (!c) s += ' ';
+        else if (!c.continuation) s += c.glyph ?? ' ';
+      }
+      lines[y] = s;
+    }
+    const text = lines.join('\n');
     if (this.selectionText.data === text) return;
+    const isTouchDevice =
+      typeof window !== 'undefined' &&
+      (Boolean(window.AmadeusAndroid) || window.matchMedia?.('(pointer: coarse)')?.matches);
     const selection = window.getSelection();
     const inside =
+      !isTouchDevice &&
       selection &&
       this.selection.contains(selection.anchorNode) &&
       this.selection.contains(selection.focusNode);
@@ -307,6 +330,12 @@ export class FrameMono {
     const anchor = inside ? offset(selection.anchorNode, selection.anchorOffset) : 0;
     const focus = inside ? offset(selection.focusNode, selection.focusOffset) : 0;
     this.selectionText.data = text;
+    if (isTouchDevice) {
+      if (this.selection.firstChild !== this.selectionText || this.selection.childNodes.length !== 1) {
+        this.selection.replaceChildren(this.selectionText);
+      }
+      return;
+    }
     const fragment = document.createDocumentFragment();
     let pending = '';
     let special = false;
@@ -316,8 +345,10 @@ export class FrameMono {
         pending = '';
       }
     };
-    this.grid.cells.forEach((row, y) => {
-      for (const cell of row) {
+    for (let y = 0; y < rowCount; y++) {
+      const row = rows[y];
+      for (let x = 0; x < row.length; x++) {
+        const cell = row[x];
         if (cell?.continuation) continue;
         const glyph = cell?.glyph ?? ' ';
         if (cell && glyph !== ' ' && !hasPtMonoGlyph(glyph)) {
@@ -335,7 +366,7 @@ export class FrameMono {
         }
       }
       if (y < this.rows - 1) pending += '\n';
-    });
+    }
     flush();
     this.selection.replaceChildren(special ? fragment : this.selectionText);
     if (inside) {
@@ -373,10 +404,16 @@ export class FrameMono {
     return this;
   }
 
-  resize() {
+  updateSelectionLetterSpacing() {
+    if (!this.context) return;
+    this.context.font = `${this.fontSize}px ${this.fontFamily}`;
+    this.selection.style.letterSpacing = this.cellWidth - this.context.measureText(' ').width + 'px';
+  }
+
+  resize(skipPaint = false) {
     const w = this.columns * this.cellWidth;
     const fullH = this.rows * this.cellHeight;
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
     this.element.style.width = w + 'px';
     this.element.style.height = fullH + 'px';
     let canvasRows = this.rows;
@@ -392,7 +429,8 @@ export class FrameMono {
     this.canvas.style.height = canvasH + 'px';
     if (!this.scrollHost) this.canvas.style.top = '0px';
     this.dpr = dpr;
-    this.paint();
+    this.updateSelectionLetterSpacing();
+    if (!skipPaint) this.paint();
   }
 
   setScale(scale) {
@@ -444,6 +482,7 @@ export class FrameMono {
     if (!fontFamily || fontFamily === this.fontFamily) return this;
     this.fontFamily = fontFamily;
     this.element.style.font = `${this.fontSize}px/${this.cellHeight}px ${this.fontFamily}`;
+    this.updateSelectionLetterSpacing();
     for (const entry of this.nodes.values()) {
       if (entry.view) {
         entry.view.setFontFamily(fontFamily);
@@ -453,7 +492,7 @@ export class FrameMono {
     return this;
   }
 
-  setMetrics({ cellWidth, cellHeight, fontSize }) {
+  setMetrics({ cellWidth, cellHeight, fontSize }, skipPaint = false) {
     for (const value of [cellWidth, cellHeight, fontSize]) {
       if (!Number.isFinite(value) || value <= 0) throw new RangeError('invalid font metrics');
     }
@@ -464,11 +503,22 @@ export class FrameMono {
     this.element.style.setProperty('--fm-ch', cellHeight + 'px');
     for (const entry of this.nodes.values()) {
       if (entry.view) {
-        entry.view.setMetrics({ cellWidth, cellHeight, fontSize });
+        entry.view.setMetrics({ cellWidth, cellHeight, fontSize }, skipPaint);
       }
     }
     this.closeMenu();
-    this.resize();
+    this.resize(skipPaint);
+    return this;
+  }
+
+  setMetricsAndGrid(metrics, columns, rows) {
+    this.setMetrics(metrics, true);
+    if (this.columns !== columns || this.rows !== rows) {
+      this.columns = columns;
+      this.rows = rows;
+      this.grid = new Grid(columns, rows);
+      this.resize(true);
+    }
     return this;
   }
 
@@ -533,7 +583,14 @@ export class FrameMono {
       this.reconcileSplitter(item);
       return;
     }
-    if (item.type === 'art' || item.type === 'box' || item.type === 'vline' || item.type === 'line') {
+    if (
+      item.type === 'art' ||
+      item.type === 'box' ||
+      item.type === 'vline' ||
+      item.type === 'line' ||
+      item.type === 'text' ||
+      item.type === 'rich'
+    ) {
       // Pure canvas-grid primitives don't need individual DOM nodes
       return;
     }
@@ -879,15 +936,25 @@ export class FrameMono {
         },
         { passive: false }
       );
-      el.addEventListener('scroll', () => {
-        if (view.hovered !== null || view.menuHover !== null) {
-          view.hovered = null;
-          view.menuHover = null;
-          view.layoutCells();
-        }
-        view.paintCanvas();
-        this.updateScrollbar(entry);
-      });
+      let scrollRaf = 0;
+      el.addEventListener(
+        'scroll',
+        () => {
+          if (scrollRaf) return;
+          scrollRaf = requestAnimationFrame(() => {
+            scrollRaf = 0;
+            if (this.disposed || view.disposed) return;
+            if (view.hovered !== null || view.menuHover !== null) {
+              view.hovered = null;
+              view.menuHover = null;
+              view.layoutCells();
+            }
+            view.paintCanvas();
+            this.updateScrollbar(entry);
+          });
+        },
+        { passive: true }
+      );
       el.addEventListener('scrollend', () => {
         el.scrollTop = Math.round(el.scrollTop / this.cellHeight) * this.cellHeight;
       });
@@ -1564,7 +1631,7 @@ export class FrameMono {
       });
     }
 
-    this.syncSelection();
+    this.scheduleSyncSelection();
   }
 
   paintCanvas() {
@@ -1575,42 +1642,92 @@ export class FrameMono {
     let startRow = 0;
     if (this.scrollHost && visRows < this.rows) {
       startRow = Math.max(0, Math.min(this.rows - visRows, Math.floor(this.scrollHost.scrollTop / ch)));
-      this.canvas.style.top = startRow * ch + 'px';
-    } else {
+      const nextTop = startRow * ch + 'px';
+      if (this.canvas.style.top !== nextTop) this.canvas.style.top = nextTop;
+    } else if (this.canvas.style.top !== '0px') {
       this.canvas.style.top = '0px';
     }
     const endRow = Math.min(this.rows, startRow + visRows);
+    const cols = this.columns;
+    const baseFont = `${this.fontSize}px ${this.fontFamily}`;
 
     c.setTransform(this.dpr ?? 1, 0, 0, this.dpr ?? 1, 0, 0);
+    c.globalAlpha = 1;
     c.fillStyle = p.background;
-    c.fillRect(0, 0, this.columns * cw, (endRow - startRow) * ch);
-    c.font = `${this.fontSize}px ${this.fontFamily}`;
-    this.selection.style.letterSpacing = cw - c.measureText(' ').width + 'px';
+    c.fillRect(0, 0, cols * cw, (endRow - startRow) * ch);
+    c.font = baseFont;
     c.textBaseline = 'middle';
+    c.textAlign = 'left';
 
     if (typeof this.onBeforeCells === 'function') {
       c.save();
       this.onBeforeCells(c, this);
       c.restore();
-      c.font = `${this.fontSize}px ${this.fontFamily}`;
+      c.globalAlpha = 1;
+      c.font = baseFont;
       c.textBaseline = 'middle';
+      c.textAlign = 'left';
     }
 
+    let curFill = p.background;
+    let curAlpha = 1;
+    let curFont = baseFont;
+    let curAlign = 'left';
+    const strikeLineW = Math.max(1, Math.round(this.fontSize / 13));
+    const gridCells = this.grid.cells;
+
     for (let y = startRow; y < endRow; y++) {
+      const row = gridCells[y];
+      if (!row) continue;
       const py = (y - startRow) * ch;
-      for (let x = 0; x < this.columns; x++) {
-        const cell = this.grid.cells[y][x];
-        if (!cell || cell.continuation) continue;
-        if (cell.bg) {
-          c.fillStyle = cell.bg;
-          c.fillRect(x * cw, py, cell.width * cw, ch);
+      const midY = py + 0.5 * ch;
+
+      // Pass 1: batch contiguous horizontal background fills
+      let bx = 0;
+      while (bx < cols) {
+        const cell = row[bx];
+        const bg = cell && !cell.continuation ? cell.bg : null;
+        if (!bg) {
+          bx++;
+          continue;
         }
-        if (!cell.glyph || cell.glyph === ' ') {
+        let span = cell.width || 1;
+        let nx = bx + span;
+        while (nx < cols) {
+          const nc = row[nx];
+          if (!nc || nc.continuation || nc.bg !== bg) break;
+          const nw = nc.width || 1;
+          span += nw;
+          nx += nw;
+        }
+        if (curAlpha !== 1) {
+          c.globalAlpha = 1;
+          curAlpha = 1;
+        }
+        if (curFill !== bg) {
+          c.fillStyle = bg;
+          curFill = bg;
+        }
+        c.fillRect(bx * cw, py, span * cw, ch);
+        bx = nx;
+      }
+
+      // Pass 2: draw glyphs without per-cell save()/clip()/restore() GPU thrash
+      for (let x = 0; x < cols; x++) {
+        const cell = row[x];
+        if (!cell || cell.continuation) continue;
+        const g = cell.glyph;
+        const color = cell.color ?? p.foreground;
+        const alpha = cell.alpha ?? 1;
+
+        if (!g || g === ' ') {
           if (cell.strike || cell.underline) {
-            c.save();
-            c.strokeStyle = cell.color ?? p.foreground;
-            c.globalAlpha = cell.alpha ?? 1;
-            c.lineWidth = Math.max(1, Math.round(this.fontSize / 13));
+            if (curAlpha !== alpha) {
+              c.globalAlpha = alpha;
+              curAlpha = alpha;
+            }
+            c.strokeStyle = color;
+            c.lineWidth = strikeLineW;
             if (cell.strike) {
               c.beginPath();
               c.moveTo(x * cw, py + Math.round(0.52 * ch) + 0.5);
@@ -1623,40 +1740,57 @@ export class FrameMono {
               c.lineTo((x + cell.width) * cw, py + ch - 1.5);
               c.stroke();
             }
-            c.restore();
           }
           continue;
         }
-        c.save();
-        c.fillStyle = cell.color ?? p.foreground;
-        c.globalAlpha = cell.alpha ?? 1;
-        if (cell.bold || cell.italic) {
-          c.font = `${cell.italic ? 'italic ' : ''}${cell.bold ? 'bold ' : ''}${this.fontSize}px ${this.fontFamily}`;
+
+        if (curAlpha !== alpha) {
+          c.globalAlpha = alpha;
+          curAlpha = alpha;
         }
-        if (!hasPtMonoGlyph(cell.glyph)) {
-          c.textAlign = 'center';
-          c.fillText(cell.glyph, (x + cell.width / 2) * cw, py + 0.5 * ch);
+        if (curFill !== color) {
+          c.fillStyle = color;
+          curFill = color;
+        }
+        const wantFont =
+          cell.bold || cell.italic
+            ? `${cell.italic ? 'italic ' : ''}${cell.bold ? 'bold ' : ''}${baseFont}`
+            : baseFont;
+        if (curFont !== wantFont) {
+          c.font = wantFont;
+          curFont = wantFont;
+        }
+
+        const isNativeGlyph = hasPtMonoGlyph(g);
+        const wantAlign = isNativeGlyph ? 'left' : 'center';
+        if (curAlign !== wantAlign) {
+          c.textAlign = wantAlign;
+          curAlign = wantAlign;
+        }
+
+        if (!isNativeGlyph) {
+          const cx = (x + cell.width * 0.5) * cw;
+          c.fillText(g, cx, midY);
           if (cell.embolden || cell.bold) {
-            c.strokeStyle = cell.color ?? p.foreground;
+            c.strokeStyle = color;
             c.lineWidth = cell.embolden ? 0.6 : 0.35;
             c.lineJoin = 'round';
-            c.strokeText(cell.glyph, (x + cell.width / 2) * cw, py + 0.5 * ch);
+            c.strokeText(g, cx, midY);
           }
         } else {
-          c.beginPath();
-          c.rect(x * cw, py, cell.width * cw, ch);
-          c.clip();
-          c.fillText(cell.glyph, x * cw, py + 0.5 * ch, cell.width * cw);
+          const cellPxW = cell.width * cw;
+          c.fillText(g, x * cw, midY, cellPxW);
           if (cell.embolden || cell.bold) {
-            c.strokeStyle = cell.color ?? p.foreground;
+            c.strokeStyle = color;
             c.lineWidth = cell.embolden ? 0.6 : 0.35;
             c.lineJoin = 'round';
-            c.strokeText(cell.glyph, x * cw, py + 0.5 * ch, cell.width * cw);
+            c.strokeText(g, x * cw, midY, cellPxW);
           }
         }
+
         if (cell.strike || cell.underline) {
-          c.strokeStyle = cell.color ?? p.foreground;
-          c.lineWidth = Math.max(1, Math.round(this.fontSize / 13));
+          c.strokeStyle = color;
+          c.lineWidth = strikeLineW;
           if (cell.strike) {
             c.beginPath();
             c.moveTo(x * cw, py + Math.round(0.52 * ch) + 0.5);
@@ -1670,14 +1804,16 @@ export class FrameMono {
             c.stroke();
           }
         }
-        c.restore();
       }
     }
 
-    for (const u of this.inputUnderlines) {
-      if (u.y < startRow || u.y >= endRow) continue;
-      c.fillStyle = u.active ? p.positive : p.line;
-      c.fillRect(u.x * cw, (u.y - startRow + 1) * ch - 1, u.width * cw, 1);
+    if (this.inputUnderlines.length) {
+      if (curAlpha !== 1) c.globalAlpha = 1;
+      for (const u of this.inputUnderlines) {
+        if (u.y < startRow || u.y >= endRow) continue;
+        c.fillStyle = u.active ? p.positive : p.line;
+        c.fillRect(u.x * cw, (u.y - startRow + 1) * ch - 1, u.width * cw, 1);
+      }
     }
   }
 
@@ -1740,6 +1876,8 @@ export class FrameMono {
     }
     clearInterval(this.marqueeTimer);
     this.marqueeTimer = null;
+    clearTimeout(this._selSyncTimer);
+    this._selSyncTimer = null;
     this.closeMenu();
     window.removeEventListener('pointerup', this.releaseHold);
     window.removeEventListener('pointercancel', this.releaseHold);

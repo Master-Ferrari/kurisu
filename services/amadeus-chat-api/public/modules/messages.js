@@ -629,7 +629,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
 
   if (state.pendingQuestion && state.pendingQuestion.sessionKey === state.activeKey && !state.streamingRunId) {
     const qCnt = state.pendingQuestion.questions?.length || 1;
-    const btnTxt = qCnt > 1 ? `[? ответить на вопросы агента (${qCnt})]` : '[? ответить на вопрос агента]';
+    const btnTxt = qCnt > 1 ? `[? ответить на вопросы агента: ${qCnt}]` : '[? ответить на вопрос агента]';
     items.push({
       id: 'btn-open-pending-q',
       type: 'button',
@@ -648,15 +648,16 @@ export function buildMessageItems(ctx, innerW, viewH) {
     const visibleSubs = subs.filter((x) => x.status === 'running').concat(subs.filter((x) => x.status !== 'running')).slice(0, 3);
     if (visibleSubs.length) {
       const spin = BRAILLE_SPINNER[state.animFrame % BRAILLE_SPINNER.length];
-      const runCnt = subs.filter((x) => x.status === 'running').length;
-      const allBtnTxt = `[все (${subs.length})]`;
+      const subRailColor = PALETTE.dim;
+      const allBtnTxt = '[список]';
       const allBtnW = textWidth(allBtnTxt);
-      const hdrTxt = runCnt > 0 ? `╭─ субагенты · активно ${runCnt} ` : `╭─ субагенты (${subs.length}) `;
-      const hdrW = Math.min(contentW - allBtnW - 2, textWidth(hdrTxt));
-      const ruleW = Math.max(1, Math.min(contentW, 56) - hdrW - allBtnW);
+      const hdrTxt = `╭─ субагенты: ${subs.length} `;
+      const targetBarW = Math.min(contentW, 56);
+      const hdrW = Math.min(Math.max(10, targetBarW - allBtnW - 2), textWidth(hdrTxt));
+      const ruleW = Math.max(1, targetBarW - hdrW - allBtnW - 1);
       items.push(
-        { id: 'subbar-h', type: 'text', x: 1, y, width: hdrW + ruleW, text: fitText(hdrTxt, hdrW, true) + '─'.repeat(ruleW), color: runCnt > 0 ? PALETTE.amber : PALETTE.line },
-        { id: 'subbar-all', type: 'button', x: 1 + hdrW + ruleW, y, text: allBtnTxt, color: PALETTE.muted, onActivate: () => openSubagentsModal('list') }
+        { id: 'subbar-h', type: 'text', x: 1, y, width: hdrW + ruleW, text: fitText(hdrTxt, hdrW, true) + '─'.repeat(ruleW), color: subRailColor },
+        { id: 'subbar-all', type: 'button', x: 1 + hdrW + ruleW + 1, y, text: allBtnTxt, color: PALETTE.muted, onActivate: () => openSubagentsModal('list') }
       );
       y++;
       visibleSubs.forEach((sub, si) => {
@@ -668,11 +669,11 @@ export function buildMessageItems(ctx, innerW, viewH) {
         const logTxt = '[лог]';
         const actTxt = isRun ? '[стоп]' : sub.outputText ? '[в чат]' : '';
         const rightW = textWidth(logTxt) + (actTxt ? 1 + textWidth(actTxt) : 0);
-        const labelBudget = Math.max(12, Math.min(contentW, 56) - rightW - 4);
-        const rowLbl = fitText(`${icon} ${sub.role} (${eng}${ctxPart})`, labelBudget, true);
+        const labelBudget = Math.max(12, targetBarW - rightW - 4);
+        const rowLbl = fitText(`${icon} ${sub.role} · ${eng}${ctxPart}`, labelBudget, true);
         const btnX = 3 + textWidth(rowLbl) + 2;
         items.push(
-          { id: `subbar-r-${si}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: runCnt > 0 ? PALETTE.amber : PALETTE.line },
+          { id: `subbar-r-${si}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: subRailColor },
           { id: `subbar-l-${si}`, type: 'text', x: 3, y, width: textWidth(rowLbl), text: rowLbl, color: col },
           { id: `subbar-log-${si}`, type: 'button', x: btnX, y, text: logTxt, color: PALETTE.positive, onActivate: () => openSubagentDetail(sub.id) }
         );
@@ -690,7 +691,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
         }
         y++;
       });
-      items.push({ id: 'subbar-f', type: 'text', x: 1, y, width: 12, text: '╰───────────', color: PALETTE.dim });
+      items.push({ id: 'subbar-f', type: 'text', x: 1, y, width: 12, text: '╰───────────', color: subRailColor });
       y += 2;
     }
   }

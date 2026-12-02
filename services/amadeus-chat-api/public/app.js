@@ -294,18 +294,21 @@ function applyFontSize(nextSize) {
   if (clamped === prev) return;
   state.fontSize = clamped;
   savePref(FONT_SIZE_PREF_KEY, String(clamped));
-  frame.setMetrics(getCellMetrics(clamped));
-  syncMinWindowSize();
-  getNative()?.scaleWindow(prev, clamped);
-  const applyGrid = () => {
-    const g = computeGridSize();
-    state.cols = g.cols;
-    state.rows = g.rows;
-    frame.resizeGrid(state.cols, state.rows);
-    draw();
-  };
-  applyGrid();
-  setTimeout(applyGrid, 90);
+  const metrics = getCellMetrics(clamped);
+  const g = computeGridSize();
+  state.cols = g.cols;
+  state.rows = g.rows;
+  if (state.narrowSidebarOpen && !isNarrowWindow()) {
+    state.narrowSidebarOpen = false;
+  }
+  frame.setMetricsAndGrid(metrics, state.cols, state.rows);
+  const native = getNative();
+  if (native) {
+    syncMinWindowSize();
+    native.scaleWindow(prev, clamped);
+    setTimeout(() => reflowGridNow(false), 90);
+  }
+  draw();
 }
 
 function stepFontSize(delta) {
@@ -404,7 +407,8 @@ let reloadingApp = false;
 async function reloadApp() {
   if (reloadingApp) return;
   reloadingApp = true;
-  showNotice('обновление Amadeus…', 8000);
+  state.modal = null;
+  showNotice('обновление Amadeus…', 6000);
   try {
     window.AmadeusMIDI?.stop?.();
   } catch {}
@@ -414,20 +418,29 @@ async function reloadApp() {
       state.es = null;
     }
   } catch {}
-  const assets = [
-    '/app/',
-    '/app/app.js',
-    '/app/kas1.js',
-    '/app/midi.js',
-    '/app/styles.css',
-    '/app/framemono/index.js',
-    '/app/framemono/grid.js',
-    '/app/framemono/style.css',
-  ];
-  await Promise.all(
-    assets.map((u) => fetch(u, { cache: 'reload', credentials: 'include' }).catch(() => {}))
-  );
-  window.location.replace('/app/?r=' + Date.now());
+  // Safety valve: never lock the app if navigation is cancelled on mobile WebView
+  setTimeout(() => {
+    reloadingApp = false;
+  }, 4000);
+  // Desktop Wails uses an AssetServer proxy that benefits from a quick bounded pre-fetch;
+  // Web & Android WebView already receive Cache-Control: no-store + versioned query params.
+  if (getNative()) {
+    const assets = ['/app/', '/app/app.js', '/app/styles.css', '/app/framemono/index.js'];
+    await Promise.race([
+      Promise.all(assets.map((u) => fetch(u, { cache: 'reload', credentials: 'include' }).catch(() => {}))),
+      new Promise((r) => setTimeout(r, 1500)),
+    ]);
+  }
+  const targetUrl = `${window.location.origin}/app/?r=${Date.now()}`;
+  try {
+    window.location.replace(targetUrl);
+  } catch {
+    try {
+      window.location.href = targetUrl;
+    } catch {
+      window.location.reload();
+    }
+  }
 }
 
 function isNarrowWindow() {
@@ -1149,7 +1162,14 @@ function buildSessionItems(innerW) {
     text: '[новый проект]',
     color: PALETTE.positive,
     onActivate: () => {
-      state.modal = { kind: 'project-create', name: '' };
+      state.modal = {
+        kind: 'project-create',
+        name: '',
+        workspace: { mode: 'none' },
+        model: '',
+        thinkingLevel: '',
+        busy: false,
+      };
       draw();
       setTimeout(() => frame.focus('pc-input'), 0);
     },
@@ -1160,28 +1180,36 @@ function buildSessionItems(innerW) {
   for (const proj of projectsList) {
     const pSessions = state.sessions.filter((s) => !s.pinned && s.projectId === proj.id);
     const isFolded = Boolean(state.collapsedProjects?.[proj.id]);
-    const foldGlyph = isFolded ? '▸' : '▾';
+    const foldBtnTxt = isFolded ? '[▸]' : '[▾]';
     const menuW = 5; // '[···]'
     const addTxt = '[+]';
     const addW = textWidth(addTxt);
-    const menuX = Math.max(8, innerW - menuW - 1);
-    const addX = Math.max(5, menuX - addW - 1);
-    const headW = Math.max(4, addX - 2);
-    const countSuffix = isFolded && pSessions.length ? ` (${pSessions.length})` : '';
-    const headText = fitText(`${foldGlyph} ${String(proj.name || 'проект').toUpperCase()}${countSuffix}`, headW, true);
+    const menuX = Math.max(10, innerW - menuW - 1);
+    const addX = Math.max(7, menuX - addW - 1);
+    const titleX = 5;
+    const headW = Math.max(4, addX - titleX - 1);
+    const countSuffix = isFolded && pSessions.length ? ` · ${pSessions.length}` : '';
+    const headText = fitText(`${String(proj.name || 'проект').toUpperCase()}${countSuffix}`, headW, true);
 
     items.push(
       {
-        id: `pgrp-${proj.id}`,
+        id: `pfold-${proj.id}`,
         type: 'button',
         x: 1,
         y,
-        width: headW,
-        fullHitWidth: true,
-        text: headText,
+        text: foldBtnTxt,
         color: PALETTE.muted,
         label: isFolded ? `развернуть проект ${proj.name}` : `свернуть проект ${proj.name}`,
         onActivate: () => toggleProjectCollapsed(proj.id),
+      },
+      {
+        id: `pgrp-${proj.id}`,
+        type: 'text',
+        x: titleX,
+        y,
+        width: headW,
+        text: headText,
+        color: PALETTE.muted,
       },
       {
         id: `padd-${proj.id}`,
@@ -2505,13 +2533,24 @@ window.addEventListener('keydown', (e) => {
     }
     return;
   }
-  if (e.key === 'Escape' && !state.modal) {
+  if (e.key === 'Escape' && !state.modal && !frame.menu) {
     if (state.chatSearch.open) {
       e.preventDefault();
       closeChatSearch();
     } else if (state.globalSearch.open) {
       e.preventDefault();
       closeGlobalSearch();
+    } else if (state.screen === 'main' && state.sidebarCollapsed && !state.narrowSidebarOpen) {
+      e.preventDefault();
+      try {
+        document.activeElement?.blur?.();
+      } catch {}
+      if (isNarrowWindow()) {
+        state.narrowSidebarOpen = true;
+        draw();
+      } else {
+        setSidebarCollapsed(false);
+      }
     }
   }
 });
@@ -2595,9 +2634,10 @@ function setStreamingTargetText(fullText) {
   }
 }
 
-async function createCustomProject(name) {
+async function createCustomProject(name, defaults = null) {
   try {
-    const res = await api('/app/api/projects', { method: 'POST', body: JSON.stringify({ name }) });
+    const payload = defaults ? { name, defaults } : { name };
+    const res = await api('/app/api/projects', { method: 'POST', body: JSON.stringify(payload) });
     if (Array.isArray(res.projects)) state.projects = res.projects;
     else await refreshSessions();
     draw();
@@ -4375,6 +4415,8 @@ document.addEventListener('visibilitychange', () => {
   let pinchStartDist = 0;
   let pinchStartIdx = 0;
   let pinchLastIdx = -1;
+  let pinchPendingIdx = -1;
+  let pinchRaf = 0;
 
   const touchDist = (t0, t1) => Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
   const currentFontIdx = () => {
@@ -4387,19 +4429,30 @@ document.addEventListener('visibilitychange', () => {
     return best;
   };
 
+  const flushPinch = () => {
+    pinchRaf = 0;
+    if (pinchPendingIdx < 0 || pinchPendingIdx === pinchLastIdx) return;
+    pinchLastIdx = pinchPendingIdx;
+    const nextSize = FONT_SIZES[pinchLastIdx];
+    applyFontSize(nextSize);
+    showNotice(`кегль: ${nextSize}`, 800);
+  };
+
   window.addEventListener(
     'touchstart',
     (e) => {
       if (e.touches && e.touches.length === 2) {
         const d = touchDist(e.touches[0], e.touches[1]);
-        if (d > 10) {
+        if (d > 8) {
+          e.preventDefault();
           pinchStartDist = d;
           pinchStartIdx = currentFontIdx();
           pinchLastIdx = pinchStartIdx;
+          pinchPendingIdx = pinchStartIdx;
         }
       }
     },
-    { passive: true, capture: true }
+    { passive: false, capture: true }
   );
 
   window.addEventListener(
@@ -4407,22 +4460,21 @@ document.addEventListener('visibilitychange', () => {
     (e) => {
       if (!e.touches || e.touches.length !== 2) return;
       const d = touchDist(e.touches[0], e.touches[1]);
-      if (d <= 10) return;
+      if (d <= 8) return;
+      e.preventDefault();
       if (pinchStartDist <= 0) {
         pinchStartDist = d;
         pinchStartIdx = currentFontIdx();
         pinchLastIdx = pinchStartIdx;
+        pinchPendingIdx = pinchStartIdx;
         return;
       }
-      e.preventDefault();
       const ratio = d / pinchStartDist;
-      const deltaSteps = Math.round(Math.log(ratio) / Math.log(1.11));
+      const deltaSteps = Math.round(Math.log(ratio) / Math.log(1.085));
       const targetIdx = Math.max(0, Math.min(FONT_SIZES.length - 1, pinchStartIdx + deltaSteps));
-      if (targetIdx !== pinchLastIdx) {
-        pinchLastIdx = targetIdx;
-        const nextSize = FONT_SIZES[targetIdx];
-        applyFontSize(nextSize);
-        showNotice(`кегль: ${nextSize}`, 900);
+      if (targetIdx !== pinchLastIdx && targetIdx !== pinchPendingIdx) {
+        pinchPendingIdx = targetIdx;
+        if (!pinchRaf) pinchRaf = requestAnimationFrame(flushPinch);
       }
     },
     { passive: false, capture: true }
@@ -4430,8 +4482,13 @@ document.addEventListener('visibilitychange', () => {
 
   const endPinch = (e) => {
     if (!e.touches || e.touches.length < 2) {
+      if (pinchRaf) {
+        cancelAnimationFrame(pinchRaf);
+        flushPinch();
+      }
       pinchStartDist = 0;
       pinchLastIdx = -1;
+      pinchPendingIdx = -1;
     }
   };
   window.addEventListener('touchend', endPinch, { passive: true, capture: true });
