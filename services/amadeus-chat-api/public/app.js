@@ -30,6 +30,7 @@ import {
   isDesktopOutdated,
 } from './modules/formatters.js';
 import { buildArtifactsPaneItems as buildArtifactsPaneItemsMod } from './modules/artifacts-pane.js';
+import { setMarkdownUiHandlers } from './modules/markdown.js';
 import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js';
 import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js';
 
@@ -1537,7 +1538,8 @@ function buildMainItems() {
   const rightX = collapsed ? 1 : splitterX + 1;
   const rightW = Math.max(18, cols - rightX);
 
-  // Dynamic expandable composer (4 -> up to 8 rows based on wrapped lines, then scrolls)
+  // Dynamic expandable composer (4/5 -> up to 8 rows based on wrapped lines, then scrolls)
+  // All composer action buttons are stacked strictly in a single left-aligned column!
   const isStreamingNow = Boolean(state.streamingRunId);
   const showComposerSelfBtn = !isSelfChatActive();
   const attachBtnText = '[прикрепить]';
@@ -1550,18 +1552,14 @@ function buildMainItems() {
   const selfBtnW = textWidth(selfBtnText);
   const sendNowBtnW = textWidth(sendNowBtnText);
   const sendLaterBtnW = textWidth(sendLaterBtnText);
-  const selfInline = showComposerSelfBtn && rightW >= 46;
-  const idleRowW = selfInline ? selfBtnW + 1 + sendBtnW : Math.max(attachBtnW, sendBtnW, showComposerSelfBtn ? selfBtnW : 0);
-  const streamRowW = Math.max(
-    attachBtnW,
-    sendNowBtnW,
-    sendLaterBtnW,
-    selfInline ? selfBtnW + 1 + sendBtnW : sendBtnW
-  );
-  const rightBtnsW = isStreamingNow ? streamRowW : Math.max(attachBtnW, idleRowW);
+  const rightBtnsW = isStreamingNow
+    ? Math.max(attachBtnW, sendBtnW, sendNowBtnW, sendLaterBtnW, showComposerSelfBtn ? selfBtnW : 0)
+    : Math.max(attachBtnW, sendBtnW, showComposerSelfBtn ? selfBtnW : 0);
+  const btnColX = rightX + rightW - rightBtnsW - 2;
   const inputW = Math.max(12, rightW - rightBtnsW - 6);
+  const minComposerRows = isStreamingNow && showComposerSelfBtn ? 5 : 4;
   const wrappedLines = state.composerText ? wrapWords(state.composerText, inputW).length : 1;
-  const composerRows = Math.min(8, Math.max(4, wrappedLines));
+  const composerRows = Math.min(8, Math.max(minComposerRows, wrappedLines));
   const hasAtts = state.pendingAttachments.length > 0;
   const attachRows = hasAtts ? 2 : 0;
   const composerBoxH = composerRows + attachRows + 2;
@@ -2049,27 +2047,35 @@ function buildMainItems() {
   });
   state.composerClearFlag = false;
 
-  // Right-side composer controls:
-  // Idle:      [прикрепить] + ([в самочат] next to [отправить])
-  // Streaming: [прикрепить] + [отправить сейчас] + [отправить после] + ([в самочат] next to [стоп])
+  // Right-side composer controls — strictly stacked in a single left-aligned column (`btnColX`):
+  // Idle:      [прикрепить] / [в самочат] / [отправить]
+  // Streaming: [прикрепить] / [в самочат] / [отправить сейчас] / [отправить после] / [стоп]
+  const colButtons = [];
+  colButtons.push({
+    id: 'btn-attach',
+    type: 'button',
+    text: attachBtnText,
+    color: PALETTE.positive,
+    disabled: !state.activeKey,
+    label: 'прикрепить файл (также работает CTRL+V и перетаскивание)',
+    onActivate: () => openFilePicker('chat'),
+  });
+  if (showComposerSelfBtn) {
+    colButtons.push({
+      id: 'btn-send-self',
+      type: 'button',
+      text: selfBtnText,
+      color: canSendComposer ? PALETTE.muted : PALETTE.dim,
+      disabled: !state.activeKey || !canSendComposer,
+      label: 'отправить текст и вложения в самочат',
+      onActivate: () => sendComposerToSelfChat(),
+    });
+  }
   if (isStreamingNow) {
-    items.push(
-      {
-        id: 'btn-attach',
-        type: 'button',
-        x: rightX + rightW - attachBtnW - 2,
-        y: composerBoxY + composerBoxH - 5,
-        text: attachBtnText,
-        color: PALETTE.positive,
-        disabled: !state.activeKey,
-        label: 'прикрепить файл (также работает CTRL+V и перетаскивание)',
-        onActivate: () => openFilePicker('chat'),
-      },
+    colButtons.push(
       {
         id: 'btn-send-now',
         type: 'button',
-        x: rightX + rightW - sendNowBtnW - 2,
-        y: composerBoxY + composerBoxH - 4,
         text: sendNowBtnText,
         color: canSendComposer ? PALETTE.positive : PALETTE.dim,
         disabled: !state.activeKey || !canSendComposer,
@@ -2079,70 +2085,26 @@ function buildMainItems() {
       {
         id: 'btn-send-later',
         type: 'button',
-        x: rightX + rightW - sendLaterBtnW - 2,
-        y: composerBoxY + composerBoxH - 3,
         text: sendLaterBtnText,
         color: canSendComposer ? PALETTE.positive : PALETTE.dim,
         disabled: !state.activeKey || !canSendComposer,
         label: 'поставить сообщение в очередь после текущего ответа',
         onActivate: () => enqueueComposerMessage(),
+      },
+      {
+        id: 'btn-send',
+        type: 'button',
+        text: sendBtnText,
+        color: PALETTE.positive,
+        intent: 'danger',
+        disabled: !state.activeKey,
+        onActivate: () => abortRun(),
       }
     );
-    if (showComposerSelfBtn && selfInline) {
-      items.push({
-        id: 'btn-send-self',
-        type: 'button',
-        x: rightX + rightW - sendBtnW - 2 - 1 - selfBtnW,
-        y: composerBoxY + composerBoxH - 2,
-        text: selfBtnText,
-        color: canSendComposer ? PALETTE.muted : PALETTE.dim,
-        disabled: !state.activeKey || !canSendComposer,
-        label: 'отправить текст и вложения в самочат',
-        onActivate: () => sendComposerToSelfChat(),
-      });
-    }
-    items.push({
-      id: 'btn-send',
-      type: 'button',
-      x: rightX + rightW - sendBtnW - 2,
-      y: composerBoxY + composerBoxH - 2,
-      text: sendBtnText,
-      color: PALETTE.positive,
-      intent: 'danger',
-      disabled: !state.activeKey,
-      onActivate: () => abortRun(),
-    });
   } else {
-    const attachRowOffset = showComposerSelfBtn && !selfInline ? 4 : 3;
-    items.push({
-      id: 'btn-attach',
-      type: 'button',
-      x: rightX + rightW - attachBtnW - 2,
-      y: composerBoxY + composerBoxH - attachRowOffset,
-      text: attachBtnText,
-      color: PALETTE.positive,
-      disabled: !state.activeKey,
-      label: 'прикрепить файл (также работает CTRL+V и перетаскивание)',
-      onActivate: () => openFilePicker('chat'),
-    });
-    if (showComposerSelfBtn) {
-      items.push({
-        id: 'btn-send-self',
-        type: 'button',
-        x: selfInline ? rightX + rightW - sendBtnW - 2 - 1 - selfBtnW : rightX + rightW - selfBtnW - 2,
-        y: selfInline ? composerBoxY + composerBoxH - 2 : composerBoxY + composerBoxH - 3,
-        text: selfBtnText,
-        color: canSendComposer ? PALETTE.muted : PALETTE.dim,
-        disabled: !state.activeKey || !canSendComposer,
-        label: 'отправить текст и вложения в самочат',
-        onActivate: () => sendComposerToSelfChat(),
-      });
-    }
-    items.push({
+    colButtons.push({
       id: 'btn-send',
       type: 'button',
-      x: rightX + rightW - sendBtnW - 2,
-      y: composerBoxY + composerBoxH - 2,
       text: sendBtnText,
       color: canSendComposer ? PALETTE.positive : PALETTE.dim,
       intent: 'positive',
@@ -2150,6 +2112,11 @@ function buildMainItems() {
       onActivate: () => sendMessage(),
     });
   }
+  const btnBottomY = composerBoxY + composerBoxH - 2;
+  const btnStartY = Math.max(composerBoxY + 1 + attachRows, btnBottomY - colButtons.length + 1);
+  colButtons.forEach((btn, bi) => {
+    items.push({ ...btn, x: btnColX, y: btnStartY + bi });
+  });
   }
 
   // 5. Bottom Footer Status Bar:
@@ -5026,7 +4993,19 @@ function finishUnauthenticatedCheck(epoch) {
   }
 }
 
-async function init() {
+function init() {
+  setMarkdownUiHandlers({
+    onRedraw: () => draw(),
+    onPreviewImage: (file) => {
+      if (!file?.url) return;
+      state.modal = { kind: 'media-preview', file };
+      draw();
+    },
+  });
+  return _initAsync();
+}
+
+async function _initAsync() {
   await frame.fontReady;
   if (state.fontId !== 'pt-mono') {
     applyFontFamily(state.fontId, { persist: false, repaint: false });

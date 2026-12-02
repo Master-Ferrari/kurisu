@@ -1,5 +1,17 @@
 import { fitText, textWidth, wrapWords } from '/app/framemono/index.js';
 import { PALETTE } from './constants.js';
+import {
+  getOrRenderMermaid,
+  isMermaidCodeShown,
+  toggleMermaidCodeShown,
+} from './mermaid-renderer.js';
+
+let mdUiHandlers = { onRedraw: null, onPreviewImage: null };
+const carouselSlideIndex = new Map();
+
+export function setMarkdownUiHandlers({ onRedraw = null, onPreviewImage = null } = {}) {
+  mdUiHandlers = { onRedraw, onPreviewImage };
+}
 
 export function parseInlineMarkdown(raw, baseStyle = {}, linksOut = null) {
   const s = String(raw || '');
@@ -219,16 +231,20 @@ export function splitTableRow(line) {
 }
 
 export function parseMessageBlocks(raw) {
-  const text = String(raw || '');
+  const text = String(raw || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   const parts = [];
-  const re = /```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g;
-  let last = 0;
-  let m;
   const pushTextChunk = (chunk) => {
     const lines = chunk.split('\n');
     let i = 0;
     while (i < lines.length) {
       const line = lines[i];
+      // Standalone Markdown image: ![alt](src)
+      const imgM = line.match(/^\s*!\[([^\]]*)\]\(([^)\n]+)\)\s*$/);
+      if (imgM) {
+        parts.push({ kind: 'image', alt: imgM[1].trim(), src: imgM[2].trim() });
+        i++;
+        continue;
+      }
       // Markdown table detection
       if (line.includes('|') && i + 1 < lines.length && isTableSepLine(lines[i + 1])) {
         const headers = splitTableRow(line);
@@ -319,12 +335,62 @@ export function parseMessageBlocks(raw) {
     }
   };
 
-  while ((m = re.exec(text)) !== null) {
-    if (m.index > last) pushTextChunk(text.slice(last, m.index));
-    parts.push({ kind: 'code', lang: m[1] || 'code', content: m[2].replace(/\n$/, '') });
-    last = m.index + m[0].length;
+  // Unified fence scanner supporting 3+ backticks (handles nested ```code``` inside ````carousel```` and ```mermaid```)
+  const srcLines = text.split('\n');
+  const textBuf = [];
+  const flushTextBuf = () => {
+    if (!textBuf.length) return;
+    pushTextChunk(textBuf.join('\n'));
+    textBuf.length = 0;
+  };
+
+  let idx = 0;
+  while (idx < srcLines.length) {
+    const openM = srcLines[idx].match(/^\s*(`{3,})([a-zA-Z0-9_+-]*)\s*$/);
+    if (!openM) {
+      textBuf.push(srcLines[idx]);
+      idx++;
+      continue;
+    }
+    const tickLen = openM[1].length;
+    const lang = (openM[2] || '').trim();
+    const closeRe = new RegExp(`^\\s*\`{${tickLen},}\\s*$`);
+    let endIdx = -1;
+    for (let j = idx + 1; j < srcLines.length; j++) {
+      if (closeRe.test(srcLines[j])) {
+        endIdx = j;
+        break;
+      }
+    }
+    if (endIdx < 0) {
+      // Unclosed fence (e.g. mid-stream) — treat remaining lines as fence body if mermaid/carousel/code
+      textBuf.push(srcLines[idx]);
+      idx++;
+      continue;
+    }
+    flushTextBuf();
+    const body = srcLines.slice(idx + 1, endIdx).join('\n');
+    const lowLang = lang.toLowerCase();
+    if (lowLang === 'carousel') {
+      const rawSlides = body
+        .split(/^\s*<!--\s*slide\s*-->\s*$/im)
+        .map((s) => s.trim())
+        .filter((s, si, arr) => s.length > 0 || arr.length === 1);
+      const parsedSlides = rawSlides.map((slideRaw) => {
+        const sb = parseMessageBlocks(slideRaw);
+        while (sb.length > 1 && sb[0].kind === 'line' && !sb[0].text.trim()) sb.shift();
+        while (sb.length > 1 && sb[sb.length - 1].kind === 'line' && !sb[sb.length - 1].text.trim()) sb.pop();
+        return sb;
+      });
+      parts.push({ kind: 'carousel', slides: parsedSlides.length ? parsedSlides : [[{ kind: 'line', text: '' }]] });
+    } else if (lowLang === 'mermaid') {
+      parts.push({ kind: 'mermaid', content: body.replace(/\n$/, '') });
+    } else {
+      parts.push({ kind: 'code', lang: lang || 'code', content: body.replace(/\n$/, '') });
+    }
+    idx = endIdx + 1;
   }
-  if (last < text.length) pushTextChunk(text.slice(last));
+  flushTextBuf();
   if (!parts.length) parts.push({ kind: 'line', text: '' });
   return parts;
 }
@@ -432,13 +498,43 @@ export function highlightRunsForSearch(runs, searchHighlight, rowY) {
 
 export function renderMarkdownBlocksToItems(
   blocks,
-  { idPrefix, startY = 0, bodyX = 3, bodyW = 60, railColor = null, baseTextColor = PALETTE.foreground, onCollectLink = null, onOpenLink = null, copiedCodeKey = null, onCopyCode = null, searchHighlight = null } = {}
+  {
+    idPrefix,
+    startY = 0,
+    bodyX = 3,
+    bodyW = 60,
+    railColor = null,
+    baseTextColor = PALETTE.foreground,
+    onCollectLink = null,
+    onOpenLink = null,
+    copiedCodeKey = null,
+    onCopyCode = null,
+    searchHighlight = null,
+    isStreaming = false,
+    messageFiles = null,
+    onRedraw = null,
+    onPreviewImage = null,
+  } = {}
 ) {
+  const triggerRedraw = onRedraw || mdUiHandlers.onRedraw;
+  const triggerPreview = onPreviewImage || mdUiHandlers.onPreviewImage;
   const items = [];
   let y = startY;
   let linkHitSeq = 0;
   const pushRail = (id) => {
     if (railColor) items.push({ id, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
+  };
+  const resolveImageSrc = (rawSrc) => {
+    const s = String(rawSrc || '').trim();
+    if (!s) return '';
+    if (/^(?:https?:\/\/|\/app\/api\/media\/|data:image\/)/i.test(s)) return s;
+    const clean = s.replace(/^file:\/\//i, '').replace(/#.*$/, '');
+    const base = clean.split('/').pop()?.toLowerCase() || '';
+    if (base && Array.isArray(messageFiles)) {
+      const hit = messageFiles.find((f) => f && f.url && f.name && f.name.toLowerCase() === base);
+      if (hit?.url) return hit.url;
+    }
+    return '';
   };
   const collectLink = (lnk) => {
     if (onCollectLink) onCollectLink(lnk);
@@ -522,6 +618,401 @@ export function renderMarkdownBlocksToItems(
       pushRail(`${idPrefix}-cb-r-${bIdx}`);
       items.push({ id: `${idPrefix}-cb-${bIdx}`, type: 'text', x: bodyX, y, width: codeW, text: '╰' + '─'.repeat(Math.max(1, codeW - 1)), color: PALETTE.dim, bg: PALETTE.codeBg });
       y++;
+    } else if (b.kind === 'mermaid') {
+      const boxW = Math.max(20, bodyW - 1);
+      const mmdKey = `${idPrefix}-mmd-${bIdx}`;
+      const showCode = isMermaidCodeShown(mmdKey);
+      const mmdRes = !isStreaming ? getOrRenderMermaid(b.content, triggerRedraw) : { status: 'streaming' };
+      const copyTxt = copiedCodeKey === mmdKey ? '[скопировано]' : '[копировать]';
+      const toggleTxt = showCode ? '[диаграмма]' : '[код]';
+      const zoomTxt = mmdRes.status === 'ready' ? '[увеличить]' : '';
+      const btns = [toggleTxt, ...(zoomTxt ? [zoomTxt] : []), copyTxt];
+      const btnsTotalW = btns.reduce((acc, s, i) => acc + textWidth(s) + (i > 0 ? 1 : 0), 0);
+      const headLbl = fitText('╭─ mermaid ', Math.max(4, boxW - btnsTotalW - 1), true);
+      const ruleW = Math.max(1, boxW - textWidth(headLbl) - btnsTotalW);
+
+      pushRail(`${idPrefix}-mr-${bIdx}-top`);
+      items.push({
+        id: `${idPrefix}-mh-${bIdx}`,
+        type: 'text',
+        x: bodyX,
+        y,
+        width: Math.max(1, boxW - btnsTotalW),
+        text: headLbl + '─'.repeat(ruleW),
+        color: PALETTE.dim,
+        bg: PALETTE.codeBg,
+      });
+      let bx = bodyX + Math.max(1, boxW - btnsTotalW);
+      items.push({
+        id: `${idPrefix}-mtog-${bIdx}`,
+        type: 'button',
+        x: bx,
+        y,
+        text: toggleTxt,
+        color: PALETTE.muted,
+        bg: PALETTE.codeBg,
+        onActivate: () => {
+          toggleMermaidCodeShown(mmdKey);
+          triggerRedraw?.();
+        },
+      });
+      bx += textWidth(toggleTxt) + 1;
+      if (zoomTxt) {
+        items.push({
+          id: `${idPrefix}-mzm-${bIdx}`,
+          type: 'button',
+          x: bx,
+          y,
+          text: zoomTxt,
+          color: PALETTE.positive,
+          bg: PALETTE.codeBg,
+          onActivate: () => {
+            triggerPreview?.({
+              name: 'diagram.svg',
+              kind: 'image',
+              url: mmdRes.dataUrl,
+              downloadUrl: mmdRes.dataUrl,
+            });
+          },
+        });
+        bx += textWidth(zoomTxt) + 1;
+      }
+      items.push({
+        id: `${idPrefix}-mcp-${bIdx}`,
+        type: 'button',
+        x: bx,
+        y,
+        text: copyTxt,
+        color: copiedCodeKey === mmdKey ? PALETTE.positive : PALETTE.dim,
+        bg: PALETTE.codeBg,
+        onActivate: () => {
+          if (onCopyCode) onCopyCode(mmdKey, b.content);
+          else navigator.clipboard?.writeText(b.content).catch(() => {});
+        },
+      });
+      y++;
+
+      if (!showCode && mmdRes.status === 'ready' && mmdRes.dataUrl) {
+        const imgW = Math.max(14, boxW - 3);
+        const aspect = (mmdRes.height || 360) / Math.max(1, mmdRes.width || 640);
+        // Approximate cell aspect (cellWidth ~ 0.55 * cellHeight)
+        const imgH = Math.max(7, Math.min(20, Math.round(aspect * imgW * 0.56) + 1));
+        for (let ri = 0; ri < imgH; ri++) {
+          pushRail(`${idPrefix}-mir-${bIdx}-${ri}`);
+          items.push({
+            id: `${idPrefix}-mil-${bIdx}-${ri}`,
+            type: 'text',
+            x: bodyX,
+            y: y + ri,
+            width: 2,
+            text: '│ ',
+            color: PALETTE.dim,
+            bg: PALETTE.codeBg,
+          });
+        }
+        items.push({
+          id: `${idPrefix}-mimg-${bIdx}`,
+          type: 'image',
+          x: bodyX + 2,
+          y,
+          width: imgW,
+          height: imgH,
+          src: mmdRes.dataUrl,
+          fit: 'contain',
+          label: 'mermaid диаграмма',
+          bg: PALETTE.codeBg,
+          onActivate: () => {
+            triggerPreview?.({
+              name: 'diagram.svg',
+              kind: 'image',
+              url: mmdRes.dataUrl,
+              downloadUrl: mmdRes.dataUrl,
+            });
+          },
+        });
+        y += imgH;
+      } else {
+        if (!showCode && (mmdRes.status === 'loading' || mmdRes.status === 'streaming')) {
+          pushRail(`${idPrefix}-mld-r-${bIdx}`);
+          items.push({
+            id: `${idPrefix}-mld-${bIdx}`,
+            type: 'rich',
+            x: bodyX,
+            y,
+            width: boxW,
+            bg: PALETTE.codeBg,
+            runs: [
+              { text: '│ ', color: PALETTE.dim, bg: PALETTE.codeBg },
+              {
+                text: mmdRes.status === 'streaming' ? '◐ ожидание завершения диаграммы…' : '◐ рендер диаграммы mermaid…',
+                color: PALETTE.amber,
+                bg: PALETTE.codeBg,
+              },
+            ],
+          });
+          y++;
+        } else {
+          if (!showCode && mmdRes.status === 'error') {
+            pushRail(`${idPrefix}-merr-r-${bIdx}`);
+            items.push({
+              id: `${idPrefix}-merr-${bIdx}`,
+              type: 'rich',
+              x: bodyX,
+              y,
+              width: boxW,
+              bg: PALETTE.codeBg,
+              runs: [
+                { text: '│ ', color: PALETTE.dim, bg: PALETTE.codeBg },
+                { text: fitText(`✕ mermaid: ${mmdRes.error || 'ошибка синтаксиса'}`, Math.max(8, boxW - 2), true), color: PALETTE.negative, bg: PALETTE.codeBg },
+              ],
+            });
+            y++;
+          }
+          const codeLines = [];
+          for (const rawLine of b.content.split('\n')) codeLines.push(...wrapWords(rawLine, Math.max(8, boxW - 2)));
+          codeLines.forEach((cl, li) => {
+            pushRail(`${idPrefix}-mcl-${bIdx}-${li}`);
+            items.push({
+              id: `${idPrefix}-mcc-${bIdx}-${li}`,
+              type: 'rich',
+              x: bodyX,
+              y,
+              width: boxW,
+              bg: PALETTE.codeBg,
+              runs: [
+                { text: '│ ', color: PALETTE.dim, bg: PALETTE.codeBg },
+                ...highlightRunsForSearch([{ text: cl, color: PALETTE.codeInk, bg: PALETTE.codeBg }], searchHighlight, y),
+              ],
+            });
+            y++;
+          });
+        }
+      }
+
+      pushRail(`${idPrefix}-mb-r-${bIdx}`);
+      items.push({
+        id: `${idPrefix}-mb-${bIdx}`,
+        type: 'text',
+        x: bodyX,
+        y,
+        width: boxW,
+        text: '╰' + '─'.repeat(Math.max(1, boxW - 1)),
+        color: PALETTE.dim,
+        bg: PALETTE.codeBg,
+      });
+      y++;
+    } else if (b.kind === 'carousel') {
+      const boxW = Math.max(22, bodyW - 1);
+      const slides = Array.isArray(b.slides) && b.slides.length ? b.slides : [[{ kind: 'line', text: '' }]];
+      const total = slides.length;
+      const carKey = `${idPrefix}-car-${bIdx}`;
+      const rawCur = Number(carouselSlideIndex.get(carKey) || 0);
+      const curIdx = Math.max(0, Math.min(total - 1, rawCur));
+      const prevTxt = '[‹]';
+      const nextTxt = '[›]';
+      const navW = total > 1 ? textWidth(prevTxt) + 1 + textWidth(nextTxt) : 0;
+      const dotsStr = total > 1 && total <= 10 ? ' ' + slides.map((_, si) => (si === curIdx ? '●' : '○')).join('') + ' ' : ' ';
+      const titleBase = `╭─ карусель · ${curIdx + 1}/${total}${dotsStr}`;
+      const headText = fitText(titleBase, Math.max(8, boxW - navW - 1), true);
+      const ruleW = Math.max(1, boxW - textWidth(headText) - navW);
+
+      pushRail(`${idPrefix}-carr-${bIdx}-top`);
+      items.push({
+        id: `${idPrefix}-carh-${bIdx}`,
+        type: 'text',
+        x: bodyX,
+        y,
+        width: Math.max(1, boxW - navW),
+        text: headText + '─'.repeat(ruleW),
+        color: PALETTE.dim,
+        bg: PALETTE.codeBg,
+      });
+      if (total > 1) {
+        const navX = bodyX + Math.max(1, boxW - navW);
+        items.push(
+          {
+            id: `${idPrefix}-carprev-${bIdx}`,
+            type: 'button',
+            x: navX,
+            y,
+            text: prevTxt,
+            color: PALETTE.positive,
+            bg: PALETTE.codeBg,
+            label: 'предыдущий слайд',
+            onActivate: () => {
+              carouselSlideIndex.set(carKey, (curIdx - 1 + total) % total);
+              triggerRedraw?.();
+            },
+          },
+          {
+            id: `${idPrefix}-carnext-${bIdx}`,
+            type: 'button',
+            x: navX + textWidth(prevTxt) + 1,
+            y,
+            text: nextTxt,
+            color: PALETTE.positive,
+            bg: PALETTE.codeBg,
+            label: 'следующий слайд',
+            onActivate: () => {
+              carouselSlideIndex.set(carKey, (curIdx + 1) % total);
+              triggerRedraw?.();
+            },
+          }
+        );
+      }
+      y++;
+
+      const slideStartY = y;
+      const innerBodyX = bodyX + 2;
+      const innerBodyW = Math.max(12, boxW - 3);
+      const slideRendered = renderMarkdownBlocksToItems(slides[curIdx], {
+        idPrefix: `${idPrefix}-car${bIdx}s${curIdx}`,
+        startY: y,
+        bodyX: innerBodyX,
+        bodyW: innerBodyW,
+        railColor: null,
+        baseTextColor,
+        onCollectLink,
+        onOpenLink,
+        copiedCodeKey,
+        onCopyCode,
+        searchHighlight,
+        isStreaming,
+        messageFiles,
+        onRedraw: triggerRedraw,
+        onPreviewImage: triggerPreview,
+      });
+      const slideEndY = Math.max(slideStartY + 1, slideRendered.endY);
+      for (let ry = slideStartY; ry < slideEndY; ry++) {
+        if (railColor) {
+          items.push({ id: `${idPrefix}-carrr-${bIdx}-${ry}`, type: 'text', x: 1, y: ry, width: 2, text: '│ ', color: railColor });
+        }
+        items.push({
+          id: `${idPrefix}-carbg-${bIdx}-${ry}`,
+          type: 'text',
+          x: bodyX,
+          y: ry,
+          width: 2,
+          text: '│ ',
+          color: PALETTE.dim,
+          bg: PALETTE.codeBg,
+        });
+      }
+      items.push(...slideRendered.items);
+      y = slideEndY;
+
+      pushRail(`${idPrefix}-carb-r-${bIdx}`);
+      if (total > 1) {
+        const bPrevTxt = '[‹ назад]';
+        const bNextTxt = '[далее ›]';
+        const bNavW = textWidth(bPrevTxt) + 1 + textWidth(bNextTxt);
+        const footRuleW = Math.max(1, boxW - bNavW - 1);
+        items.push(
+          {
+            id: `${idPrefix}-carb-${bIdx}`,
+            type: 'text',
+            x: bodyX,
+            y,
+            width: Math.max(1, boxW - bNavW),
+            text: '╰' + '─'.repeat(Math.max(1, footRuleW)),
+            color: PALETTE.dim,
+            bg: PALETTE.codeBg,
+          },
+          {
+            id: `${idPrefix}-carbprev-${bIdx}`,
+            type: 'button',
+            x: bodyX + Math.max(1, boxW - bNavW),
+            y,
+            text: bPrevTxt,
+            color: PALETTE.muted,
+            bg: PALETTE.codeBg,
+            onActivate: () => {
+              carouselSlideIndex.set(carKey, (curIdx - 1 + total) % total);
+              triggerRedraw?.();
+            },
+          },
+          {
+            id: `${idPrefix}-carbnext-${bIdx}`,
+            type: 'button',
+            x: bodyX + Math.max(1, boxW - bNavW) + textWidth(bPrevTxt) + 1,
+            y,
+            text: bNextTxt,
+            color: PALETTE.muted,
+            bg: PALETTE.codeBg,
+            onActivate: () => {
+              carouselSlideIndex.set(carKey, (curIdx + 1) % total);
+              triggerRedraw?.();
+            },
+          }
+        );
+      } else {
+        items.push({
+          id: `${idPrefix}-carb-${bIdx}`,
+          type: 'text',
+          x: bodyX,
+          y,
+          width: boxW,
+          text: '╰' + '─'.repeat(Math.max(1, boxW - 1)),
+          color: PALETTE.dim,
+          bg: PALETTE.codeBg,
+        });
+      }
+      y++;
+    } else if (b.kind === 'image') {
+      const resolvedUrl = resolveImageSrc(b.src);
+      if (resolvedUrl) {
+        const imgW = Math.max(16, Math.min(bodyW - 2, 44));
+        const imgH = 10;
+        for (let ri = 0; ri < imgH; ri++) {
+          if (railColor) items.push({ id: `${idPrefix}-imgr-${bIdx}-${ri}`, type: 'text', x: 1, y: y + ri, width: 2, text: '│ ', color: railColor });
+        }
+        items.push({
+          id: `${idPrefix}-img-${bIdx}`,
+          type: 'image',
+          x: bodyX,
+          y,
+          width: imgW,
+          height: imgH,
+          src: resolvedUrl,
+          fit: 'contain',
+          label: b.alt || 'изображение',
+          bg: PALETTE.codeBg,
+          onActivate: () => {
+            triggerPreview?.({
+              name: b.alt || 'image.png',
+              kind: 'image',
+              url: resolvedUrl,
+              downloadUrl: resolvedUrl,
+            });
+          },
+        });
+        y += imgH;
+        if (b.alt) {
+          pushRail(`${idPrefix}-imgc-r-${bIdx}`);
+          items.push({
+            id: `${idPrefix}-imgc-${bIdx}`,
+            type: 'text',
+            x: bodyX,
+            y,
+            width: bodyW,
+            text: fitText(b.alt, bodyW, true),
+            color: PALETTE.dim,
+          });
+          y++;
+        }
+      } else {
+        pushRail(`${idPrefix}-imgf-r-${bIdx}`);
+        items.push({
+          id: `${idPrefix}-imgf-${bIdx}`,
+          type: 'text',
+          x: bodyX,
+          y,
+          width: bodyW,
+          text: fitText(`🖼 ${b.alt || b.src || 'изображение'}`, bodyW, true),
+          color: PALETTE.muted,
+        });
+        y++;
+      }
     } else if (b.kind === 'hr') {
       pushRail(`${idPrefix}-hr-r-${bIdx}`);
       items.push({ id: `${idPrefix}-hr-${bIdx}`, type: 'text', x: bodyX, y, width: bodyW, text: '─'.repeat(Math.max(4, Math.min(bodyW, 44))), color: PALETTE.dim });

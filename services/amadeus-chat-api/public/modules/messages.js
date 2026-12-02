@@ -293,7 +293,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     let displayRawText = explorerLinks.length
       ? String(m.text || '').replace(/\[([^\]]+)\]\(explorer:\/\/[^)]+\)/gi, '').trim()
       : String(m.text || '');
-    if (hasFiles && m.files.some((f) => f.kind === 'image')) {
+    if (hasFiles && m.files.some((f) => f.kind === 'image') && !/```+\s*carousel/i.test(displayRawText)) {
       displayRawText = displayRawText.replace(/!\[[^\]]*\]\((?:\/|file:\/\/\/)[^)\n]+\)/gi, '').trim();
     }
     const baseTextColor = isQueued ? PALETTE.muted : isUser ? PALETTE.userAccent : PALETTE.foreground;
@@ -359,6 +359,8 @@ export function buildMessageItems(ctx, innerW, viewH) {
         onCollectLink: collectLink,
         onOpenLink: openInlineOrCardLink,
         searchHighlight,
+        isStreaming: Boolean(m.streaming),
+        messageFiles: m.files || null,
       });
       items.push(...rendered.items);
       y = rendered.endY;
