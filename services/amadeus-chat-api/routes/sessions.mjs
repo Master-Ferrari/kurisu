@@ -453,6 +453,38 @@ export async function handleSessionRoutes({
     return true;
   }
 
+  // POST /app/api/selfchat/forward (duplicate a message from another dialog into self-chat with origin backlink)
+  if (req.method === "POST" && pathname === "/app/api/selfchat/forward") {
+    const body = await readJsonBody(req);
+    const rawOrigin = body.origin && typeof body.origin === "object" ? body.origin : null;
+    if (rawOrigin?.sessionKey && !isSessionOwnedBy(String(rawOrigin.sessionKey), owner, stateStore)) {
+      sendJson(res, 403, { error: "Source session does not belong to this user" });
+      return true;
+    }
+    const filePaths = [];
+    if (Array.isArray(body.mediaTokens)) {
+      for (const tok of body.mediaTokens.slice(0, 20)) {
+        const entry = mediaStore.getForOwner(String(tok || ""), owner);
+        if (entry?.realPath) {
+          filePaths.push({ absPath: entry.realPath, name: entry.name, mime: entry.mime });
+        }
+      }
+    }
+    const msg = selfChat.appendMessage(owner, {
+      text: typeof body.text === "string" ? body.text : "",
+      filePaths,
+      origin: rawOrigin,
+      resolveFile: (p, opts) => mediaStore.registerFile(owner, agentId, p, { ...opts, includeMissing: true }),
+    });
+    broadcastToOwner(owner, "selfchat", {
+      sessionKey: selfChatKeyForOwner(owner),
+      action: "append",
+      message: msg,
+    });
+    sendJson(res, 200, { ok: true, message: msg });
+    return true;
+  }
+
   // POST /app/api/selfchat/edit
   if (req.method === "POST" && pathname === "/app/api/selfchat/edit") {
     const body = await readJsonBody(req);

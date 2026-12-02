@@ -1188,12 +1188,39 @@ rl.on("line", (line) => {
     });
     assert.equal(scEditOther.status, 404);
 
+    // Forward a message from another dialog into self-chat with origin backlink
+    const scFwd = await fetch(`${base}/app/api/selfchat/forward`, {
+      method: "POST",
+      headers: adminHdrs,
+      body: JSON.stringify({
+        text: "Важный вывод из AGY",
+        origin: { sessionKey: key, sessionTitle: "AGY тест", entryId: "e-agy-1", role: "assistant", timestamp: 12345 },
+      }),
+    });
+    assert.equal(scFwd.status, 200);
+    const scFwdJson = await scFwd.json();
+    assert.equal(scFwdJson.message.origin?.sessionKey, key);
+    assert.equal(scFwdJson.message.origin?.entryId, "e-agy-1");
+    assert.equal(scFwdJson.message.origin?.role, "assistant");
+
+    const scFwdOther = await fetch(`${base}/app/api/selfchat/forward`, {
+      method: "POST",
+      headers: otherHdrs,
+      body: JSON.stringify({ text: "Чужой форвард", origin: { sessionKey: key } }),
+    });
+    assert.equal(scFwdOther.status, 403);
+
     const scDel = await fetch(`${base}/app/api/selfchat/delete`, {
       method: "POST",
       headers: adminHdrs,
       body: JSON.stringify({ entryId: scSendJson.message.entryId }),
     });
     assert.equal(scDel.status, 200);
+    await fetch(`${base}/app/api/selfchat/delete`, {
+      method: "POST",
+      headers: adminHdrs,
+      body: JSON.stringify({ entryId: scFwdJson.message.entryId }),
+    });
     const scHistAfter = await (await fetch(`${base}/app/api/sessions/history?key=self:364441410`, { headers: adminHdrs })).json();
     assert.equal(scHistAfter.messages.length, 0);
   } finally {

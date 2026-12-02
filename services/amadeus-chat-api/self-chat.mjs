@@ -59,6 +59,7 @@ export function createSelfChatStore({ filePath = null, maxMessagesPerOwner = 100
       text: String(m.text || ""),
       entryId: m.id,
       ...(files.length ? { files } : {}),
+      ...(m.origin && m.origin.sessionKey ? { origin: m.origin } : {}),
       timestamp: Number(m.timestamp || 0),
       ...(m.editedAt ? { editedAt: Number(m.editedAt) } : {}),
     };
@@ -69,7 +70,7 @@ export function createSelfChatStore({ filePath = null, maxMessagesPerOwner = 100
     return list.map((m) => formatMessage(m, resolveFile));
   }
 
-  function appendMessage(owner, { text = "", filePaths = [], resolveFile = null } = {}) {
+  function appendMessage(owner, { text = "", filePaths = [], origin = null, resolveFile = null } = {}) {
     const ownerStr = String(owner || "");
     if (!isValidOwner(ownerStr)) throw Object.assign(new Error("Invalid owner"), { status: 400 });
     const cleanText = String(text || "").trim();
@@ -81,11 +82,22 @@ export function createSelfChatStore({ filePath = null, maxMessagesPerOwner = 100
     if (!cleanText && !cleanFiles.length) {
       throw Object.assign(new Error("Message cannot be empty"), { status: 400 });
     }
+    const cleanOrigin =
+      origin && typeof origin === "object" && typeof origin.sessionKey === "string" && origin.sessionKey.trim()
+        ? {
+            sessionKey: origin.sessionKey.trim().slice(0, 200),
+            sessionTitle: String(origin.sessionTitle || "").trim().slice(0, 120),
+            entryId: String(origin.entryId || "").trim().slice(0, 120),
+            role: origin.role === "assistant" ? "assistant" : "user",
+            timestamp: Number(origin.timestamp || 0),
+          }
+        : null;
     const rec = {
       id: "sc_" + crypto.randomBytes(6).toString("hex"),
       role: "user",
       text: cleanText,
       filePaths: cleanFiles,
+      ...(cleanOrigin ? { origin: cleanOrigin } : {}),
       timestamp: Date.now(),
     };
     let list = byOwner.get(ownerStr);

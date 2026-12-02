@@ -76,6 +76,9 @@ const state = {
   sessions: [],
   activeKey: null,
   messages: [],
+  messageRowMap: [],
+  highlightMsg: null,
+  highlightTimer: null,
   loadingHistory: false,
   composerText: '',
   composerClearFlag: false,
@@ -822,6 +825,8 @@ function getUiCtx() {
     openEditSelfChatModal,
     editSelfChatMessage,
     deleteSelfChatMessage,
+    forwardMessageToSelfChat,
+    jumpToSelfChatOrigin,
     loadAuthenticatedData,
     loadLimits,
     loadVmDirs,
@@ -1985,17 +1990,23 @@ function startStreamWatchdog() {
   }, 2500);
 }
 
-async function selectSession(key) {
+async function selectSession(key, opts = {}) {
   stopStreamWatchdog();
   state.rightView = 'chat';
   state.activeKey = key;
   state.messages = [];
+  state.messageRowMap = [];
   state.loadingHistory = true;
   state.streamingRunId = null;
   state.streamingText = '';
   state.streamingSteps = [];
   state.pendingQuestion = null;
   state.activeTools = [];
+  if (state.highlightTimer) {
+    clearTimeout(state.highlightTimer);
+    state.highlightTimer = null;
+  }
+  state.highlightMsg = opts?.jumpTo || null;
   const s = activeSession();
   if (s?.thinkingLevel) state.thinking = s.thinkingLevel;
   getNative()?.setAutoApprove(Boolean(s?.autoApprove));
@@ -2020,10 +2031,37 @@ async function selectSession(key) {
       startStreamWatchdog();
     }
     draw();
-    if (state.screen === 'main') frame.scrollToBottom('scroll-messages');
+    if (state.screen === 'main') {
+      const jt = opts?.jumpTo;
+      if (jt && Array.isArray(state.messageRowMap) && state.messageRowMap.length) {
+        const needle = String(jt.text || '').trim();
+        let hit = jt.entryId ? state.messageRowMap.find((r) => r.entryId && r.entryId === jt.entryId) : null;
+        if (!hit && jt.timestamp) {
+          hit = state.messageRowMap.find((r) => r.timestamp === Number(jt.timestamp) && (!needle || r.text === needle));
+        }
+        if (!hit && needle) {
+          hit = state.messageRowMap.find((r) => r.text === needle || (needle.length >= 16 && r.text.includes(needle.slice(0, 40))));
+        }
+        if (hit) {
+          frame.scrollTo('scroll-messages', Math.max(0, hit.y - 2));
+          state.highlightTimer = setTimeout(() => {
+            state.highlightMsg = null;
+            state.highlightTimer = null;
+            draw();
+          }, 2600);
+        } else {
+          state.highlightMsg = null;
+          frame.scrollToBottom('scroll-messages');
+          showNotice('сообщение не найдено в последних 600 сообщениях');
+        }
+      } else {
+        frame.scrollToBottom('scroll-messages');
+      }
+    }
   } catch (err) {
     if (state.activeKey === key) {
       state.loadingHistory = false;
+      state.highlightMsg = null;
       draw();
     }
     showNotice('ошибка истории: ' + err.message);
@@ -2148,6 +2186,61 @@ async function editSelfChatMessage(entryId, text) {
     draw();
     showNotice('ошибка редактирования: ' + err.message);
   }
+}
+
+async function forwardMessageToSelfChat(msg) {
+  if (!msg || !state.activeKey || isSelfChatActive()) return;
+  const mediaTokens = (Array.isArray(msg.files) ? msg.files : [])
+    .filter((f) => f && !f.missing && f.token)
+    .map((f) => f.token);
+  const text = String(msg.text || '').trim();
+  if (!text && !mediaTokens.length) {
+    showNotice('сообщение пустое');
+    return;
+  }
+  const cur = activeSession();
+  try {
+    await api('/app/api/selfchat/forward', {
+      method: 'POST',
+      body: JSON.stringify({
+        text,
+        mediaTokens,
+        origin: {
+          sessionKey: state.activeKey,
+          sessionTitle: cur?.title || '',
+          entryId: msg.entryId || '',
+          role: msg.role === 'assistant' ? 'assistant' : 'user',
+          timestamp: Number(msg.timestamp || 0),
+        },
+      }),
+    });
+    showNotice('отправлено в самочат');
+  } catch (err) {
+    showNotice('ошибка отправки в самочат: ' + err.message);
+  }
+}
+
+async function jumpToSelfChatOrigin(msg) {
+  const origin = msg?.origin;
+  if (!origin?.sessionKey) return;
+  let target = state.sessions.find((s) => s.key === origin.sessionKey);
+  if (!target) {
+    try {
+      await refreshSessions();
+      target = state.sessions.find((s) => s.key === origin.sessionKey);
+    } catch {}
+  }
+  if (!target) {
+    showNotice('исходный диалог не найден или удалён');
+    return;
+  }
+  await selectSession(origin.sessionKey, {
+    jumpTo: {
+      entryId: origin.entryId || '',
+      timestamp: Number(origin.timestamp || 0),
+      text: String(msg.text || ''),
+    },
+  });
 }
 
 async function deleteSelfChatMessage(entryId) {

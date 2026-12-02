@@ -17,6 +17,8 @@ export function buildMessageItems(ctx, innerW, viewH) {
     removeQueuedItem,
     openEditSelfChatModal,
     deleteSelfChatMessage,
+    forwardMessageToSelfChat,
+    jumpToSelfChatOrigin,
     openForkModal,
     performTimeLeap,
     openExplorerLink,
@@ -151,12 +153,22 @@ export function buildMessageItems(ctx, innerW, viewH) {
   const curWs = activeSession()?.workspace || { mode: 'none' };
   const contentW = Math.max(20, innerW - 3);
   const myNick = state.me?.username || 'вы';
+  const rowMap = [];
+  const hl = state.highlightMsg;
   for (let idx = 0; idx < list.length; idx++) {
     const m = list[idx];
     const isUser = m.role === 'user';
     const isQueued = Boolean(m.queued);
-    const railColor = isQueued ? PALETTE.dim : isUser ? PALETTE.positive : PALETTE.botAccent;
-    const who = isUser ? myNick : '@kurisu';
+    const isHighlighted =
+      Boolean(hl) &&
+      !isQueued &&
+      !m.streaming &&
+      ((hl.entryId && m.entryId && hl.entryId === m.entryId) ||
+        (hl.timestamp && m.timestamp && Number(hl.timestamp) === Number(m.timestamp) && String(m.text || '').trim() === String(hl.text || '').trim()));
+    rowMap.push({ idx, entryId: m.entryId || '', timestamp: Number(m.timestamp || 0), text: String(m.text || '').trim(), y });
+    const railColor = isHighlighted ? PALETTE.green : isQueued ? PALETTE.dim : isUser ? PALETTE.positive : PALETTE.botAccent;
+    const who = isSelfChatActive() && m.origin?.role === 'assistant' ? '@kurisu' : isUser ? myNick : '@kurisu';
+    const originTag = isSelfChatActive() && m.origin?.sessionTitle ? ` · из: ${m.origin.sessionTitle}` : '';
     const toolStr = !isUser && m.tools?.length ? ` [${m.tools.join(', ')}]` : '';
 
     // Actions dropdown (···) on finished messages AND queued messages
@@ -197,6 +209,12 @@ export function buildMessageItems(ctx, innerW, viewH) {
       let forkTargetId = null;
       let rewindTargetId = null;
       if (isSelfChatActive()) {
+        if (m.origin?.sessionKey) {
+          opts.push({
+            text: 'найти в диалоге',
+            onActivate: () => jumpToSelfChatOrigin(m),
+          });
+        }
         if (m.entryId) {
           opts.push(
             {
@@ -209,15 +227,21 @@ export function buildMessageItems(ctx, innerW, viewH) {
             }
           );
         }
-      } else if (activeSession()?.source !== 'agy') {
-        if (isUser && m.entryId) {
-          forkTargetId = m.entryId;
-          rewindTargetId = m.entryId;
-        } else if (!isUser) {
-          const prevUser = [...list.slice(0, idx)].reverse().find((x) => x.role === 'user' && x.entryId);
-          const nextUser = list.slice(idx + 1).find((x) => x.role === 'user' && x.entryId);
-          forkTargetId = (nextUser || prevUser)?.entryId || null;
-          rewindTargetId = prevUser?.entryId || null;
+      } else {
+        opts.push({
+          text: 'отправить в самочат',
+          onActivate: () => forwardMessageToSelfChat(m),
+        });
+        if (activeSession()?.source !== 'agy') {
+          if (isUser && m.entryId) {
+            forkTargetId = m.entryId;
+            rewindTargetId = m.entryId;
+          } else if (!isUser) {
+            const prevUser = [...list.slice(0, idx)].reverse().find((x) => x.role === 'user' && x.entryId);
+            const nextUser = list.slice(idx + 1).find((x) => x.role === 'user' && x.entryId);
+            forkTargetId = (nextUser || prevUser)?.entryId || null;
+            rewindTargetId = prevUser?.entryId || null;
+          }
         }
       }
       if (forkTargetId) {
@@ -236,8 +260,8 @@ export function buildMessageItems(ctx, innerW, viewH) {
     }
 
     const menuW = 7; // ' (···) '
-    const maxBubbleTopW = Math.max(22, Math.min(contentW - 2, 48));
-    const headerLeft = fitText(`╭─ ${who}${toolStr} `, maxBubbleTopW - 3, true);
+    const maxBubbleTopW = Math.max(22, Math.min(contentW - 2, 56));
+    const headerLeft = fitText(`╭─ ${who}${originTag}${toolStr} `, maxBubbleTopW - 3, true);
     const bubbleLineW = Math.min(maxBubbleTopW, Math.max(textWidth(headerLeft) + 4, 28));
     const ruleFill = Math.max(1, bubbleLineW - textWidth(headerLeft));
 
@@ -570,5 +594,6 @@ export function buildMessageItems(ctx, innerW, viewH) {
     y += 2;
   }
 
+  state.messageRowMap = rowMap;
   return { items, contentRows: Math.max(viewH, y) };
 }
