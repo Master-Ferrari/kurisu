@@ -445,6 +445,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
               '/app',
               '/app/',
               '/app/manifest.json',
+              '/app/sw.js',
               '/app/styles.css',
               '/app/app.js',
               '/app/kas1.js',
@@ -455,6 +456,9 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
               '/app/framemono/style.css',
               '/app/assets/kurisu.kasc',
               '/app/assets/hacking-to-the-gate.mid',
+              '/app/assets/apple-touch-icon.png',
+              '/app/assets/icon-192.png',
+              '/app/assets/icon-512.png',
             ].includes(urlPath)
           )
         ) {
