@@ -89,6 +89,7 @@ const state = {
   defaultModel: '',
   sessions: [],
   projects: [],
+  ungroupedDefaults: { workspace: { mode: 'none' }, model: '', thinkingLevel: '' },
   activeKey: null,
   messages: [],
   messageRowMap: [],
@@ -1109,7 +1110,7 @@ function buildSessionItems(innerW) {
     const pinIcon = s.pinned ? '★ ' : '';
     const forkIcon = s.forkedFrom ? '⑂ ' : '';
     const titleBudget = Math.max(5, innerW - btnX - 1 - (rightColW ? rightColW + 1 : 0));
-    const label = fitText(`${pinIcon}${forkIcon}${s.title}`, titleBudget, true);
+    const fullLabel = `${pinIcon}${forkIcon}${s.title}`;
 
     items.push({
       id: `sdot-${s.key}`,
@@ -1128,12 +1129,14 @@ function buildSessionItems(innerW) {
       y,
       width: Math.max(4, innerW - btnX),
       fullHitWidth: true,
-      text: label,
+      marquee: true,
+      marqueeWidth: titleBudget,
+      text: fullLabel,
       color: isActive ? PALETTE.positive : PALETTE.muted,
       bg: isActive ? PALETTE.activeBg : undefined,
       onActivate: () => selectSession(s.key),
     });
-    if (rightColW && innerW - rightColW - 1 > btnX + textWidth(label)) {
+    if (rightColW && innerW - rightColW - 1 >= btnX + titleBudget) {
       items.push({
         id: `smeta-${s.key}`,
         type: 'rich',
@@ -1153,14 +1156,14 @@ function buildSessionItems(innerW) {
     y++;
   }
 
-  // 2. Button (новый проект) right below pinned
+  // 2. Button (новый проект) right below pinned (same muted color as (новый диалог) and (поиск))
   items.push({
     id: 'btn-new-custom-project',
     type: 'button',
     x: 1,
     y: y++,
     text: '[новый проект]',
-    color: PALETTE.positive,
+    color: PALETTE.muted,
     onActivate: () => {
       state.modal = {
         kind: 'project-create',
@@ -1217,7 +1220,7 @@ function buildSessionItems(innerW) {
         x: addX,
         y,
         text: addTxt,
-        color: PALETTE.muted,
+        color: PALETTE.dim,
         label: `новый диалог в проекте ${proj.name}`,
         onActivate: () => {
           const defModel = proj.defaults?.model || '';
@@ -1257,14 +1260,83 @@ function buildSessionItems(innerW) {
     y++;
   }
 
-  // 4. Ungrouped chats
-  if (ungrouped.length || !projectsList.length) {
+  // 4. Ungrouped chats (behaves like a collapsible group with (+) and (···) -> standard chat settings)
+  {
     const ungroupedHeading = projectsList.length ? 'БЕЗ ПРОЕКТА' : 'ЧАТЫ';
-    items.push({ id: `grp-${ungroupedHeading}`, type: 'text', x: 1, y: y++, width: Math.max(1, innerW - 2), text: ungroupedHeading, color: PALETTE.muted });
-    if (!ungrouped.length) {
-      items.push({ id: 'empty-ungrouped', type: 'text', x: 2, y: y++, width: Math.max(1, innerW - 3), text: 'пока нет диалогов', color: PALETTE.dim });
-    } else {
-      for (const s of ungrouped) renderSessionRow(s);
+    const isUnFolded = Boolean(state.collapsedProjects?.['__ungrouped__']);
+    const foldBtnTxt = isUnFolded ? '[▸]' : '[▾]';
+    const menuW = 5;
+    const addTxt = '[+]';
+    const addW = textWidth(addTxt);
+    const menuX = Math.max(10, innerW - menuW - 1);
+    const addX = Math.max(7, menuX - addW - 1);
+    const titleX = 5;
+    const headW = Math.max(4, addX - titleX - 1);
+    const countSuffix = isUnFolded && ungrouped.length ? ` · ${ungrouped.length}` : '';
+    const headText = fitText(`${ungroupedHeading}${countSuffix}`, headW, true);
+
+    items.push(
+      {
+        id: 'pfold-__ungrouped__',
+        type: 'button',
+        x: 1,
+        y,
+        text: foldBtnTxt,
+        color: PALETTE.muted,
+        label: isUnFolded ? `развернуть «${ungroupedHeading.toLowerCase()}»` : `свернуть «${ungroupedHeading.toLowerCase()}»`,
+        onActivate: () => toggleProjectCollapsed('__ungrouped__'),
+      },
+      {
+        id: 'grp-ungrouped-title',
+        type: 'text',
+        x: titleX,
+        y,
+        width: headW,
+        text: headText,
+        color: PALETTE.muted,
+      },
+      {
+        id: 'padd-__ungrouped__',
+        type: 'button',
+        x: addX,
+        y,
+        text: addTxt,
+        color: PALETTE.dim,
+        label: 'новый диалог без проекта',
+        onActivate: () => {
+          const defModel = state.ungroupedDefaults?.model || '';
+          state.modal = {
+            kind: 'new-project',
+            title: '',
+            projectId: '',
+            engine: defModel.startsWith('agy/') ? 'agy' : 'openclaw',
+          };
+          draw();
+          setTimeout(() => frame.focus('np-input'), 0);
+        },
+      },
+      {
+        id: 'pmenu-__ungrouped__',
+        type: 'button',
+        x: menuX,
+        y,
+        text: '[···]',
+        color: PALETTE.dim,
+        label: 'настроить стандартный чат',
+        onActivate: () => {
+          state.modal = { kind: 'ungrouped-menu' };
+          draw();
+        },
+      }
+    );
+    y++;
+
+    if (!isUnFolded) {
+      if (!ungrouped.length) {
+        items.push({ id: 'empty-ungrouped', type: 'text', x: 2, y: y++, width: Math.max(1, innerW - 3), text: 'пока нет диалогов', color: PALETTE.dim });
+      } else {
+        for (const s of ungrouped) renderSessionRow(s);
+      }
     }
     y++;
   }
@@ -1345,6 +1417,7 @@ function getUiCtx() {
     createCustomProject,
     renameCustomProject,
     saveProjectDefaults,
+    saveUngroupedDefaults,
     deleteCustomProject,
     moveSessionToProject,
     openProjectWorkspacePicker,
@@ -1502,9 +1575,15 @@ function buildMainItems() {
         x: 2,
         y: panelTop + 1,
         text: newBtnTxt,
-        color: PALETTE.positive,
+        color: PALETTE.muted,
         onActivate: () => {
-          state.modal = { kind: 'new-project', title: '' };
+          const defModel = state.ungroupedDefaults?.model || '';
+          state.modal = {
+            kind: 'new-project',
+            title: '',
+            projectId: '',
+            engine: defModel.startsWith('agy/') ? 'agy' : 'openclaw',
+          };
           draw();
           setTimeout(() => frame.focus('np-input'), 0);
         },
@@ -2432,6 +2511,9 @@ async function refreshSessions() {
   const data = await api('/app/api/sessions');
   state.sessions = data.sessions || [];
   if (Array.isArray(data.projects)) state.projects = data.projects;
+  if (data.ungroupedDefaults && typeof data.ungroupedDefaults === 'object') {
+    state.ungroupedDefaults = data.ungroupedDefaults;
+  }
   draw();
 }
 
@@ -2671,7 +2753,21 @@ async function saveProjectDefaults(projectId, defaults) {
     if (Array.isArray(res.projects)) state.projects = res.projects;
     else await refreshSessions();
     draw();
-    showNotice('настройки проекта по умолчанию сохранены');
+    showNotice('настройки стандартного чата сохранены');
+  } catch (err) {
+    showNotice('ошибка сохранения настроек: ' + err.message);
+  }
+}
+
+async function saveUngroupedDefaults(defaults) {
+  try {
+    const res = await api('/app/api/projects/ungrouped-defaults', {
+      method: 'POST',
+      body: JSON.stringify({ defaults }),
+    });
+    if (res?.ungroupedDefaults) state.ungroupedDefaults = res.ungroupedDefaults;
+    draw();
+    showNotice('настройки стандартного чата сохранены');
   } catch (err) {
     showNotice('ошибка сохранения настроек: ' + err.message);
   }

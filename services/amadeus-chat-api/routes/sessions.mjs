@@ -81,7 +81,10 @@ export async function handleSessionRoutes({
       (a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || (b.updatedAt || 0) - (a.updatedAt || 0)
     );
     const projects = projectsStore ? projectsStore.listForOwner(owner) : [];
-    sendJson(res, 200, { sessions: owned, projects });
+    const ungroupedDefaults = projectsStore
+      ? projectsStore.getUngroupedDefaults(owner)
+      : { workspace: { mode: "none" }, model: "", thinkingLevel: "" };
+    sendJson(res, 200, { sessions: owned, projects, ungroupedDefaults });
     return true;
   }
 
@@ -219,7 +222,7 @@ export async function handleSessionRoutes({
       sendJson(res, 404, { error: "проект не найден" });
       return true;
     }
-    const projDefs = projectObj?.defaults || {};
+    const projDefs = projectObj?.defaults || (projectsStore ? projectsStore.getUngroupedDefaults(owner) : {});
     const inheritedModel = typeof body.model === "string" && body.model.trim() ? body.model.trim() : projDefs.model || "";
     const inheritedThink =
       typeof body.thinkingLevel === "string" && VALID_THINKING_LEVELS.has(body.thinkingLevel)

@@ -309,6 +309,43 @@ export function buildMessageItems(ctx, innerW, viewH) {
     while (blocks.length > 1 && blocks[0].kind === 'line' && !blocks[0].text.trim()) blocks.shift();
     while (blocks.length > 1 && blocks[blocks.length - 1].kind === 'line' && !blocks[blocks.length - 1].text.trim()) blocks.pop();
 
+    const openInlineOrCardLink = (rawUrl, label = '') => {
+      const url = String(rawUrl || '').trim();
+      if (!url) return;
+      const ownerId = state.me?.owner || '';
+      if (/^conversation:\/\//i.test(url)) {
+        const convId = url.replace(/^conversation:\/\//i, '').replace(/[/?#].*$/, '').trim();
+        openConversationLink?.(convId, label || 'разговор');
+      } else if (/^https?:\/\//i.test(url)) {
+        window.open(url, '_blank', 'noopener,noreferrer');
+      } else if (/^explorer:\/\//i.test(url)) {
+        let target = url.replace(/^explorer:\/\//i, '');
+        try { target = decodeURIComponent(target); } catch {}
+        openExplorerLink({ path: target, label: label || target });
+      } else if (/^file:\/\//i.test(url)) {
+        let cleanFilePath = url.replace(/^file:\/\//i, '').replace(/#.*$/, '');
+        try { cleanFilePath = decodeURIComponent(cleanFilePath); } catch {}
+        const baseName = cleanFilePath.split('/').pop() || '';
+        const isMdFile = /\.(?:md|markdown)$/i.test(cleanFilePath);
+        const storageMarker = ownerId ? `/user-repos/${ownerId}` : '';
+        const inPersonalStorage = Boolean(storageMarker && cleanFilePath.includes(storageMarker));
+        if (isMdFile) {
+          openMarkdownArtifactByPath(cleanFilePath, label || baseName);
+        } else if (inPersonalStorage) {
+          const rel = cleanFilePath.slice(cleanFilePath.indexOf(storageMarker) + storageMarker.length).replace(/^\/+/, '');
+          const parts = rel ? rel.split('/') : [];
+          const dirRel = parts.length > 1 ? parts.slice(0, -1).join('/') : '.';
+          openArtifactsView?.('storage');
+          loadStorageDir?.(dirRel, rel);
+        } else if (getNative()?.openInExplorer) {
+          openExplorerLink({ path: cleanFilePath, label: baseName || cleanFilePath });
+        } else {
+          navigator.clipboard?.writeText(cleanFilePath).catch(() => {});
+          showNotice(`путь скопирован: ${cleanFilePath}`);
+        }
+      }
+    };
+
     if (displayRawText || !m.streaming) {
       const rendered = renderMarkdownBlocksToItems(blocks, {
         idPrefix: `m${idx}`,
@@ -320,6 +357,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
         copiedCodeKey: state.copiedCodeKey,
         onCopyCode: copyCode,
         onCollectLink: collectLink,
+        onOpenLink: openInlineOrCardLink,
         searchHighlight,
       });
       items.push(...rendered.items);

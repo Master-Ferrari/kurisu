@@ -43,6 +43,8 @@ function normalizeDefaults(raw = {}) {
 export function createProjectsStore({ filePath = null } = {}) {
   /** @type {Map<string, object>} id -> project */
   const projects = new Map();
+  /** @type {Map<string, object>} owner -> normalized defaults for ungrouped chats */
+  const ungroupedDefaults = new Map();
 
   if (filePath && fs.existsSync(filePath)) {
     try {
@@ -60,6 +62,12 @@ export function createProjectsStore({ filePath = null } = {}) {
           });
         }
       }
+      if (parsed && parsed.ungroupedDefaults && typeof parsed.ungroupedDefaults === "object") {
+        for (const [ow, defs] of Object.entries(parsed.ungroupedDefaults)) {
+          if (!isValidOwner(String(ow))) continue;
+          ungroupedDefaults.set(String(ow), normalizeDefaults(defs));
+        }
+      }
     } catch {}
   }
 
@@ -68,9 +76,38 @@ export function createProjectsStore({ filePath = null } = {}) {
     try {
       fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
       const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify({ projects: [...projects.values()] }, null, 2) + "\n", { mode: 0o600 });
+      const payload = {
+        projects: [...projects.values()],
+        ungroupedDefaults: Object.fromEntries(ungroupedDefaults.entries()),
+      };
+      fs.writeFileSync(tmp, JSON.stringify(payload, null, 2) + "\n", { mode: 0o600 });
       fs.renameSync(tmp, filePath);
     } catch {}
+  }
+
+  function getUngroupedDefaults(owner) {
+    const ownerStr = String(owner || "");
+    const defs = ungroupedDefaults.get(ownerStr) || normalizeDefaults({});
+    return {
+      workspace: { ...(defs.workspace || { mode: "none" }) },
+      model: defs.model || "",
+      thinkingLevel: defs.thinkingLevel || "",
+    };
+  }
+
+  function setUngroupedDefaults(owner, defaults = {}) {
+    const ownerStr = String(owner || "");
+    if (!isValidOwner(ownerStr)) throw Object.assign(new Error("Invalid owner"), { status: 400 });
+    const prev = ungroupedDefaults.get(ownerStr) || normalizeDefaults({});
+    const merged = {
+      workspace: defaults.workspace !== undefined ? defaults.workspace : prev.workspace,
+      model: defaults.model !== undefined ? defaults.model : prev.model,
+      thinkingLevel: defaults.thinkingLevel !== undefined ? defaults.thinkingLevel : prev.thinkingLevel,
+    };
+    const next = normalizeDefaults(merged);
+    ungroupedDefaults.set(ownerStr, next);
+    persist();
+    return getUngroupedDefaults(ownerStr);
   }
 
   function format(p) {
@@ -175,5 +212,7 @@ export function createProjectsStore({ filePath = null } = {}) {
     create,
     patch,
     remove,
+    getUngroupedDefaults,
+    setUngroupedDefaults,
   };
 }

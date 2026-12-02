@@ -45,12 +45,29 @@ export function parseInlineMarkdown(raw, baseStyle = {}, linksOut = null) {
           const url = s.slice(closeBr + 2, closePar).trim();
           if (/^(?:https?:\/\/|file:\/\/\/|explorer:\/\/|conversation:\/\/)/i.test(url)) {
             flush();
-            runs.push({ ...baseStyle, text: label, color: PALETTE.positive, underline: true });
+            runs.push({ ...baseStyle, text: label, color: PALETTE.positive, underline: true, href: url, linkLabel: label });
             if (Array.isArray(linksOut)) linksOut.push({ label, url });
             i = closePar + 1;
             continue;
           }
         }
+      }
+    }
+    // Bare web / conversation URL: https://... or http://... or conversation://...
+    if (
+      (s[i] === 'h' && (s.startsWith('https://', i) || s.startsWith('http://', i))) ||
+      (s[i] === 'c' && s.startsWith('conversation://', i))
+    ) {
+      const rest = s.slice(i);
+      const mUrl = rest.match(/^(?:https?:\/\/|conversation:\/\/)[^\s<>)\]"'`]+/i);
+      if (mUrl && mUrl[0].length > 10) {
+        let url = mUrl[0];
+        while (url.length > 10 && /[.,;:!?]$/.test(url)) url = url.slice(0, -1);
+        flush();
+        runs.push({ ...baseStyle, text: url, color: PALETTE.positive, underline: true, href: url, linkLabel: url });
+        if (Array.isArray(linksOut)) linksOut.push({ label: url, url });
+        i += url.length;
+        continue;
       }
     }
     // Bold + italic: ***text***
@@ -128,6 +145,7 @@ export function wrapRichRuns(runs, maxWidth) {
       prev &&
       prev.color === style.color &&
       prev.bg === style.bg &&
+      prev.href === style.href &&
       Boolean(prev.bold) === Boolean(style.bold) &&
       Boolean(prev.italic) === Boolean(style.italic) &&
       Boolean(prev.strike) === Boolean(style.strike) &&
@@ -414,15 +432,50 @@ export function highlightRunsForSearch(runs, searchHighlight, rowY) {
 
 export function renderMarkdownBlocksToItems(
   blocks,
-  { idPrefix, startY = 0, bodyX = 3, bodyW = 60, railColor = null, baseTextColor = PALETTE.foreground, onCollectLink = null, copiedCodeKey = null, onCopyCode = null, searchHighlight = null } = {}
+  { idPrefix, startY = 0, bodyX = 3, bodyW = 60, railColor = null, baseTextColor = PALETTE.foreground, onCollectLink = null, onOpenLink = null, copiedCodeKey = null, onCopyCode = null, searchHighlight = null } = {}
 ) {
   const items = [];
   let y = startY;
+  let linkHitSeq = 0;
   const pushRail = (id) => {
     if (railColor) items.push({ id, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
   };
   const collectLink = (lnk) => {
     if (onCollectLink) onCollectLink(lnk);
+  };
+  const activateLink = (url, label) => {
+    if (onOpenLink) {
+      onOpenLink(url, label);
+    } else if (/^https?:\/\//i.test(url)) {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    }
+  };
+  const emitInlineLinkHits = (rowY, startX, runs, maxW) => {
+    let col = startX;
+    const limitX = startX + maxW;
+    for (const run of runs || []) {
+      if (!run || !run.text) continue;
+      const rw = textWidth(String(run.text));
+      if (run.href && rw > 0 && col < limitX) {
+        const hitW = Math.min(rw, limitX - col);
+        const targetUrl = run.href;
+        const targetLabel = run.linkLabel || run.text;
+        items.push({
+          id: `${idPrefix}-ilnk-${linkHitSeq++}`,
+          type: 'button',
+          hitOnly: true,
+          x: col,
+          y: rowY,
+          width: Math.max(1, hitW),
+          fullHitWidth: true,
+          text: String(run.text),
+          label: `открыть ссылку ${targetLabel}`,
+          onActivate: () => activateLink(targetUrl, targetLabel),
+        });
+      }
+      col += rw;
+      if (col >= limitX) break;
+    }
   };
 
   for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
@@ -467,7 +520,7 @@ export function renderMarkdownBlocksToItems(
       });
 
       pushRail(`${idPrefix}-cb-r-${bIdx}`);
-      items.push({ id: `${idPrefix}-cb-${bIdx}`, type: 'text', x: bodyX, y, width: codeW, text: '╰' + '─'.repeat(Math.max(1, codeW - 1)), color: PALETTE.dim });
+      items.push({ id: `${idPrefix}-cb-${bIdx}`, type: 'text', x: bodyX, y, width: codeW, text: '╰' + '─'.repeat(Math.max(1, codeW - 1)), color: PALETTE.dim, bg: PALETTE.codeBg });
       y++;
     } else if (b.kind === 'hr') {
       pushRail(`${idPrefix}-hr-r-${bIdx}`);
@@ -479,8 +532,10 @@ export function renderMarkdownBlocksToItems(
       tmpLinks.forEach(collectLink);
       const wrapped = wrapRichRuns(runs, bodyW);
       wrapped.forEach((rLine, li) => {
+        const finalRuns = highlightRunsForSearch(rLine, searchHighlight, y);
         pushRail(`${idPrefix}-h-r-${bIdx}-${li}`);
-        items.push({ id: `${idPrefix}-hd-${bIdx}-${li}`, type: 'rich', x: bodyX, y, width: bodyW, runs: highlightRunsForSearch(rLine, searchHighlight, y) });
+        items.push({ id: `${idPrefix}-hd-${bIdx}-${li}`, type: 'rich', x: bodyX, y, width: bodyW, runs: finalRuns });
+        emitInlineLinkHits(y, bodyX, finalRuns, bodyW);
         y++;
       });
     } else if (b.kind === 'alert') {
@@ -506,6 +561,7 @@ export function renderMarkdownBlocksToItems(
         tmpLinks.forEach(collectLink);
         const wrapped = wrapRichRuns(runs, aW);
         wrapped.forEach((rLine, li) => {
+          const finalRuns = [{ text: '┃ ', color: st.color, bg: PALETTE.codeBg }, ...highlightRunsForSearch(rLine, searchHighlight, y)];
           pushRail(`${idPrefix}-al-r-${bIdx}-${ai}-${li}`);
           items.push({
             id: `${idPrefix}-al-${bIdx}-${ai}-${li}`,
@@ -514,8 +570,9 @@ export function renderMarkdownBlocksToItems(
             y,
             width: bodyW,
             bg: PALETTE.codeBg,
-            runs: [{ text: '┃ ', color: st.color, bg: PALETTE.codeBg }, ...highlightRunsForSearch(rLine, searchHighlight, y)],
+            runs: finalRuns,
           });
+          emitInlineLinkHits(y, bodyX, finalRuns, bodyW);
           y++;
         });
       });
@@ -527,6 +584,7 @@ export function renderMarkdownBlocksToItems(
         tmpLinks.forEach(collectLink);
         const wrapped = wrapRichRuns(runs, qW);
         wrapped.forEach((rLine, li) => {
+          const finalRuns = [{ text: '┃ ', color: PALETTE.dim }, ...highlightRunsForSearch(rLine, searchHighlight, y)];
           pushRail(`${idPrefix}-q-r-${bIdx}-${qi}-${li}`);
           items.push({
             id: `${idPrefix}-q-${bIdx}-${qi}-${li}`,
@@ -534,8 +592,9 @@ export function renderMarkdownBlocksToItems(
             x: bodyX,
             y,
             width: bodyW,
-            runs: [{ text: '┃ ', color: PALETTE.dim }, ...highlightRunsForSearch(rLine, searchHighlight, y)],
+            runs: finalRuns,
           });
+          emitInlineLinkHits(y, bodyX, finalRuns, bodyW);
           y++;
         });
       });
@@ -556,8 +615,10 @@ export function renderMarkdownBlocksToItems(
                 { text: b.bullet, color: bCol, bold: b.bulletColor === 'positive' },
               ]
             : [{ text: ' '.repeat(prefixW), color: baseTextColor }];
+        const finalRuns = [...leadRuns, ...highlightRunsForSearch(rLine, searchHighlight, y)];
         pushRail(`${idPrefix}-l-r-${bIdx}-${li}`);
-        items.push({ id: `${idPrefix}-l-${bIdx}-${li}`, type: 'rich', x: bodyX, y, width: bodyW, runs: [...leadRuns, ...highlightRunsForSearch(rLine, searchHighlight, y)] });
+        items.push({ id: `${idPrefix}-l-${bIdx}-${li}`, type: 'rich', x: bodyX, y, width: bodyW, runs: finalRuns });
+        emitInlineLinkHits(y, bodyX, finalRuns, bodyW);
         y++;
       });
     } else if (b.kind === 'table') {
@@ -579,6 +640,13 @@ export function renderMarkdownBlocksToItems(
         widths[maxI]--;
         sumW--;
       }
+      const topBorder = '┌' + widths.map((w) => '─'.repeat(w + 2)).join('┬') + '┐';
+      const midBorder = '├' + widths.map((w) => '─'.repeat(w + 2)).join('┼') + '┤';
+      const botBorder = '└' + widths.map((w) => '─'.repeat(w + 2)).join('┴') + '┘';
+      const tableW = Math.min(bodyW, textWidth(topBorder));
+      const tableBg = PALETTE.codeBg;
+      const tableBorderColor = PALETTE.dim;
+
       const runsWidth = (runs) => runs.reduce((acc, r) => acc + textWidth(r?.text || ''), 0);
       const wrapTableCells = (cells, baseStyle) =>
         cells.map((rawCell, ci) => {
@@ -590,48 +658,46 @@ export function renderMarkdownBlocksToItems(
       const emitWrappedRow = (wrappedCols, baseStyle, rowPrefix) => {
         const rowH = Math.max(1, ...wrappedCols.map((lines) => lines.length));
         for (let li = 0; li < rowH; li++) {
-          const lineRuns = [{ text: '│', color: PALETTE.dim }];
+          const lineRuns = [{ text: '│', color: tableBorderColor, bg: tableBg }];
           wrappedCols.forEach((lines, ci) => {
             const cellRuns = lines[li] || [];
             const usedW = runsWidth(cellRuns);
             const padR = Math.max(0, widths[ci] - usedW);
-            lineRuns.push({ text: ' ', color: baseStyle.color });
+            lineRuns.push({ text: ' ', color: baseStyle.color, bg: tableBg });
             if (cellRuns.length) lineRuns.push(...highlightRunsForSearch(cellRuns, searchHighlight, y));
-            lineRuns.push({ text: ' '.repeat(padR + 1), color: baseStyle.color });
-            lineRuns.push({ text: '│', color: PALETTE.dim });
+            lineRuns.push({ text: ' '.repeat(padR + 1), color: baseStyle.color, bg: tableBg });
+            lineRuns.push({ text: '│', color: tableBorderColor, bg: tableBg });
           });
           pushRail(`${rowPrefix}-r-${li}`);
-          items.push({ id: `${rowPrefix}-${li}`, type: 'rich', x: bodyX, y, width: bodyW, runs: lineRuns });
+          items.push({ id: `${rowPrefix}-${li}`, type: 'rich', x: bodyX, y, width: tableW, bg: tableBg, runs: lineRuns });
+          emitInlineLinkHits(y, bodyX, lineRuns, tableW);
           y++;
         }
       };
 
-      const topBorder = '┌' + widths.map((w) => '─'.repeat(w + 2)).join('┬') + '┐';
-      const midBorder = '├' + widths.map((w) => '─'.repeat(w + 2)).join('┼') + '┤';
-      const botBorder = '└' + widths.map((w) => '─'.repeat(w + 2)).join('┴') + '┘';
-      const hdrStyle = { color: PALETTE.positive, bold: true };
-      const cellStyle = { color: baseTextColor };
+      const hdrStyle = { color: PALETTE.positive, bold: true, bg: tableBg };
+      const cellStyle = { color: baseTextColor, bg: tableBg };
       const wrappedHeader = wrapTableCells(rawHeaders, hdrStyle);
       const wrappedRows = rawRows.map((row) => wrapTableCells(row, cellStyle));
       const hasMultiLineRows = wrappedRows.some((wr) => wr.some((lines) => lines.length > 1));
 
       pushRail(`${idPrefix}-tb-rt-${bIdx}`);
-      items.push({ id: `${idPrefix}-tb-t-${bIdx}`, type: 'text', x: bodyX, y, width: bodyW, text: topBorder, color: PALETTE.line });
+      items.push({ id: `${idPrefix}-tb-t-${bIdx}`, type: 'text', x: bodyX, y, width: tableW, text: topBorder, color: tableBorderColor, bg: tableBg });
       y++;
       emitWrappedRow(wrappedHeader, hdrStyle, `${idPrefix}-tb-h-${bIdx}`);
       pushRail(`${idPrefix}-tb-rm-${bIdx}`);
-      items.push({ id: `${idPrefix}-tb-m-${bIdx}`, type: 'text', x: bodyX, y, width: bodyW, text: midBorder, color: PALETTE.line });
+      items.push({ id: `${idPrefix}-tb-m-${bIdx}`, type: 'text', x: bodyX, y, width: tableW, text: midBorder, color: tableBorderColor, bg: tableBg });
       y++;
       wrappedRows.forEach((wr, ri) => {
         emitWrappedRow(wr, cellStyle, `${idPrefix}-tb-row-${bIdx}-${ri}`);
         if (hasMultiLineRows && ri < wrappedRows.length - 1) {
           pushRail(`${idPrefix}-tb-sr-${bIdx}-${ri}`);
-          items.push({ id: `${idPrefix}-tb-s-${bIdx}-${ri}`, type: 'text', x: bodyX, y, width: bodyW, text: midBorder, color: PALETTE.dim });
+          items.push({ id: `${idPrefix}-tb-s-${bIdx}-${ri}`, type: 'text', x: bodyX, y, width: tableW, text: midBorder, color: tableBorderColor, bg: tableBg });
           y++;
         }
       });
       pushRail(`${idPrefix}-tb-rb-${bIdx}`);
-      items.push({ id: `${idPrefix}-tb-b-${bIdx}`, type: 'text', x: bodyX, y, width: bodyW, text: botBorder, color: PALETTE.line });
+      items.push({ id: `${idPrefix}-tb-b-${bIdx}`, type: 'text', x: bodyX, y, width: tableW, text: botBorder, color: tableBorderColor, bg: tableBg });
       y++;
     } else {
       const lineText = b.text ?? b.content ?? '';
@@ -645,8 +711,10 @@ export function renderMarkdownBlocksToItems(
       tmpLinks.forEach(collectLink);
       const wrapped = wrapRichRuns(runs, bodyW);
       wrapped.forEach((rLine, li) => {
+        const finalRuns = highlightRunsForSearch(rLine, searchHighlight, y);
         pushRail(`${idPrefix}-t-${bIdx}-${li}`);
-        items.push({ id: `${idPrefix}-b-${bIdx}-${li}`, type: 'rich', x: bodyX, y, width: bodyW, runs: highlightRunsForSearch(rLine, searchHighlight, y) });
+        items.push({ id: `${idPrefix}-b-${bIdx}-${li}`, type: 'rich', x: bodyX, y, width: bodyW, runs: finalRuns });
+        emitInlineLinkHits(y, bodyX, finalRuns, bodyW);
         y++;
       });
     }

@@ -222,7 +222,8 @@ export class FrameMono {
     return [...this.items].reverse().find((i) => {
       if (!i.marquee || !i.width) return false;
       const txt = String(i.text ?? '');
-      if (textWidth(txt) <= i.width) return false;
+      const clipW = i.marqueeWidth ?? i.width;
+      if (textWidth(txt) <= clipW) return false;
       return x >= i.x && x < i.x + i.width && y >= i.y && y < i.y + (i.height ?? 1);
     }) || null;
   }
@@ -240,7 +241,8 @@ export class FrameMono {
       this.paint();
       return;
     }
-    const maxShift = Math.max(0, glyphs(String(item.text ?? '')).length - (item.width ?? 1));
+    const clipW = item.marqueeWidth ?? item.width ?? 1;
+    const maxShift = Math.max(0, glyphs(String(item.text ?? '')).length - clipW);
     if (maxShift <= 0) return;
     this.marqueeTimer = setInterval(() => {
       if (this.disposed || this.marqueeId !== nextId) {
@@ -1389,7 +1391,7 @@ export class FrameMono {
     this.inputUnderlines = [];
 
     for (const item of this.items) {
-      if (item.type === 'overlay' || item.type === 'drag') continue;
+      if (item.type === 'overlay' || item.type === 'drag' || item.hitOnly) continue;
       if (item.type === 'scroll') {
         const entry = this.nodes.get(item.id);
         if (entry?.rail) {
@@ -1580,16 +1582,16 @@ export class FrameMono {
           : ['button', 'link', 'menu'].includes(item.type)
             ? this.displayText(item)
             : value;
-      const wrapW = item.type === 'textarea' ? Math.max(1, width - 1) : width;
+      const wrapW = item.type === 'textarea' ? Math.max(1, width - 1) : item.marqueeWidth ?? width;
       let lines;
       if (item.wrap || item.type === 'textarea') {
         lines = wrapWords(text, wrapW).slice(0, height);
       } else if (item.marquee && item.id === this.marqueeId && this.marqueeOffset > 0) {
         const gs = glyphs(String(text));
         const sliced = gs.slice(this.marqueeOffset).join('');
-        lines = [fitText(sliced, width, false)];
+        lines = [fitText(sliced, wrapW, false)];
       } else {
-        lines = [fitText(text, width, item.ellipsis ?? true)];
+        lines = [fitText(text, wrapW, item.ellipsis ?? true)];
       }
       lines.forEach((line, i) => {
         this.grid.write(item.x, item.y + i, line, {

@@ -12,12 +12,68 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     createCustomProject,
     renameCustomProject,
     saveProjectDefaults,
+    saveUngroupedDefaults,
     deleteCustomProject,
     moveSessionToProject,
     openProjectWorkspacePicker,
     openConversationLink,
     copyCode,
   } = ctx;
+
+  // 0a. Ungrouped ("БЕЗ ПРОЕКТА") menu modal — ONLY (настроить стандартный чат)
+  if (m.kind === 'ungrouped-menu') {
+    const w = Math.min(state.cols - 4, 48);
+    const h = 7;
+    const x = Math.floor((state.cols - w) / 2);
+    const y = Math.max(1, Math.floor((state.rows - h) / 2));
+    const defs = state.ungroupedDefaults || {};
+    return {
+      id: 'modal-overlay',
+      type: 'overlay',
+      x,
+      y,
+      width: w,
+      height: h,
+      label: 'без проекта',
+      onDismiss: () => {
+        state.modal = null;
+        draw();
+      },
+      items: [
+        {
+          id: 'um-box',
+          type: 'box',
+          x: 0,
+          y: 0,
+          width: w,
+          height: h,
+          title: 'без проекта',
+          color: PALETTE.positive,
+        },
+        modalCloseBtn('um-close', w),
+        {
+          id: 'um-def',
+          type: 'button',
+          x: 3,
+          y: 3,
+          text: '[настроить стандартный чат]',
+          color: PALETTE.positive,
+          onActivate: () => {
+            state.modal = {
+              kind: 'project-defaults',
+              isUngrouped: true,
+              projectId: '',
+              workspace: defs.workspace ? { ...defs.workspace } : { mode: 'none' },
+              model: defs.model || '',
+              thinkingLevel: defs.thinkingLevel || '',
+              busy: false,
+            };
+            draw();
+          },
+        },
+      ],
+    };
+  }
 
   // 0. Project actions menu modal (opened by project header (···))
   if (m.kind === 'project-menu') {
@@ -70,7 +126,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           type: 'button',
           x: 3,
           y: 4,
-          text: '[настроить чат по умолчанию]',
+          text: '[настроить стандартный чат]',
           color: PALETTE.positive,
           onActivate: () => {
             state.modal = {
@@ -434,10 +490,11 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     };
   }
 
-  // 2. Configure default chat settings (среда, модель, усердие) for a project
+  // 2. Configure default chat settings (среда, модель, усердие) for a project or ungrouped chats
   if (m.kind === 'project-defaults') {
-    const proj = (state.projects || []).find((p) => p.id === m.projectId);
-    if (!proj) return null;
+    const isUngrouped = Boolean(m.isUngrouped);
+    const proj = isUngrouped ? null : (state.projects || []).find((p) => p.id === m.projectId);
+    if (!isUngrouped && !proj) return null;
     const w = Math.min(state.cols - 4, 68);
     const h = 15;
     const x = Math.floor((state.cols - w) / 2);
@@ -509,11 +566,16 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
       if (m.busy) return;
       m.busy = true;
       draw();
-      await saveProjectDefaults(proj.id, {
+      const payload = {
         workspace: m.workspace || { mode: 'none' },
         model: m.model || '',
         thinkingLevel: m.thinkingLevel || '',
-      });
+      };
+      if (isUngrouped) {
+        await saveUngroupedDefaults(payload);
+      } else {
+        await saveProjectDefaults(proj.id, payload);
+      }
       state.modal = null;
       draw();
     };
@@ -528,7 +590,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
       y,
       width: w,
       height: h,
-      label: 'чат по умолчанию для проекта',
+      label: 'настроить стандартный чат',
       onDismiss: () => {
         if (m.busy) return;
         state.modal = null;
@@ -542,7 +604,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           y: 0,
           width: w,
           height: h,
-          title: fitText(`по умолчанию · ${proj.name}`, w - 10, true),
+          title: fitText(isUngrouped ? 'стандартный чат · без проекта' : `стандартный чат · ${proj.name}`, w - 10, true),
           color: PALETTE.positive,
           dividers: [h - 4],
         },
@@ -553,7 +615,9 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           x: 3,
           y: 2,
           width: w - 6,
-          text: 'новые чаты в этом проекте будут автоматически наследовать:',
+          text: isUngrouped
+            ? 'новые чаты без проекта будут автоматически наследовать:'
+            : 'новые чаты в этом проекте будут автоматически наследовать:',
           color: PALETTE.muted,
         },
         {

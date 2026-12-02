@@ -66,7 +66,20 @@ export async function handleProjectRoutes({
 
   // GET /app/api/projects
   if (req.method === "GET" && pathname === "/app/api/projects") {
-    sendJson(res, 200, { projects: projectsStore.listForOwner(owner) });
+    sendJson(res, 200, {
+      projects: projectsStore.listForOwner(owner),
+      ungroupedDefaults: projectsStore.getUngroupedDefaults(owner),
+    });
+    return true;
+  }
+
+  // POST /app/api/projects/ungrouped-defaults (configure default chat settings for ungrouped chats)
+  if (req.method === "POST" && pathname === "/app/api/projects/ungrouped-defaults") {
+    const body = await readJsonBody(req);
+    const defaults = await normalizeIncomingDefaults(body.defaults || body, owner, vmOpts);
+    const saved = projectsStore.setUngroupedDefaults(owner, defaults);
+    broadcastToOwner(owner, "sessions", { action: "projects_changed" });
+    sendJson(res, 200, { ok: true, ungroupedDefaults: saved });
     return true;
   }
 

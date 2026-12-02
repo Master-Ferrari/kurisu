@@ -108,7 +108,8 @@ export class Grid {
       if (y >= 0 && y < this.rows && x >= 0 && x + w <= this.columns) {
         const prevBg = this.cells[y][x]?.bg;
         this.erase(x, y); if (w === 2) this.erase(x + 1, y);
-        this.cells[y][x] = { glyph: g, width: w, ...(prevBg && !style.bg ? { bg: prevBg } : {}), ...style };
+        const nextBg = style.bg !== undefined ? style.bg : prevBg;
+        this.cells[y][x] = { glyph: g, width: w, ...style, ...(nextBg ? { bg: nextBg } : { bg: undefined }) };
         if (w === 2) this.cells[y][x + 1] = { continuation: true };
       }
       x += w;
