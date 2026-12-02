@@ -20,6 +20,8 @@ export function buildMessageItems(ctx, innerW, viewH) {
     openForkModal,
     performTimeLeap,
     openExplorerLink,
+    openArtifactsView,
+    loadStorageDir,
     openMarkdownArtifactByPath,
     openMarkdownArtifactModal,
     downloadMediaFile,
@@ -244,7 +246,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
 
     const hasFiles = Array.isArray(m.files) && m.files.length > 0;
     const hasArtifacts = Array.isArray(m.artifacts) && m.artifacts.length > 0;
-    const explorerLinks = !isUser && !m.streaming ? extractExplorerLinks(m.text, curWs) : [];
+    const explorerLinks = !isUser && !m.streaming ? extractExplorerLinks(m.text, curWs, state.pcMount) : [];
     let displayRawText = explorerLinks.length
       ? String(m.text || '').replace(/\[([^\]]+)\]\(explorer:\/\/[^)]+\)/gi, '').trim()
       : String(m.text || '');
@@ -383,15 +385,12 @@ export function buildMessageItems(ctx, innerW, viewH) {
                 openMarkdownArtifactByPath(cleanFilePath, lnk.label || baseName);
               } else if (inPersonalStorage) {
                 const rel = cleanFilePath.slice(cleanFilePath.indexOf(storageMarker) + storageMarker.length).replace(/^\/+/, '');
-                if (!rel) {
-                  openStorageAt('.', '');
-                } else {
-                  const parts = rel.split('/');
-                  const dirRel = parts.length > 1 ? parts.slice(0, -1).join('/') : '.';
-                  openStorageAt(dirRel, rel);
-                }
+                const parts = rel ? rel.split('/') : [];
+                const dirRel = parts.length > 1 ? parts.slice(0, -1).join('/') : '.';
+                openArtifactsView?.('storage');
+                loadStorageDir?.(dirRel, rel);
               } else if (getNative()?.openInExplorer) {
-                openLocalInExplorer(cleanFilePath);
+                openExplorerLink({ path: cleanFilePath, label: baseName || cleanFilePath });
               } else {
                 navigator.clipboard?.writeText(cleanFilePath).catch(() => {});
                 showNotice(`путь скопирован: ${cleanFilePath}`);

@@ -1325,6 +1325,12 @@ test("multi-device /app/api/me, cross-device workspace binding, cache-busted HTM
     assert.equal(isDesktopOutdated({ desktopVersion: "2.0.5", me: { desktopLatestVersion: "2.1.0" } }, true), true);
     assert.equal(isDesktopOutdated({ desktopVersion: "2.1.0", me: { desktopLatestVersion: "2.1.0" } }, true), false);
     assert.equal(isDesktopOutdated({ desktopVersion: "", me: { desktopLatestVersion: "2.1.0" } }, false), false);
+
+    // 6. Verify markdown extractExplorerLinks works cleanly with no global state (non-PC / Telegram chats)
+    const mdSrc = await fs.readFile(new URL("./public/modules/markdown.js", import.meta.url), "utf8");
+    assert.ok(!/\bstate\./.test(mdSrc), "markdown.js must not reference undefined global state");
+    const msgSrc = await fs.readFile(new URL("./public/modules/messages.js", import.meta.url), "utf8");
+    assert.ok(!/\bopenStorageAt\b|\bopenLocalInExplorer\b/.test(msgSrc), "messages.js must not call undefined helpers");
   } finally {
     server.close();
     await fs.rm(tmp, { recursive: true, force: true });

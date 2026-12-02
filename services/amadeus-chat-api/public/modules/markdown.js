@@ -311,7 +311,7 @@ export function parseMessageBlocks(raw) {
   return parts;
 }
 
-export function extractExplorerLinks(rawText, ws) {
+export function extractExplorerLinks(rawText, ws, pcMount = null) {
   if (!rawText || typeof rawText !== 'string') return [];
   const links = [];
   const seen = new Set();
@@ -342,8 +342,8 @@ export function extractExplorerLinks(rawText, ws) {
   }
 
   // 3. When PC workspace is bound (or mounted), auto-detect matching Windows/local paths in Kurisu's reply
-  const pcRoot = (ws?.mode === 'pc' ? ws.localPath : '') || state.pcMount?.localPath || '';
-  const pcName = (ws?.mode === 'pc' ? ws.name : '') || state.pcMount?.name || '';
+  const pcRoot = (ws?.mode === 'pc' ? ws.localPath : '') || pcMount?.localPath || '';
+  const pcName = (ws?.mode === 'pc' ? ws.name : '') || pcMount?.name || '';
   if (pcRoot || pcName) {
     const rootLower = pcRoot.replace(/\//g, '\\').toLowerCase().replace(/\\+$/, '');
     const winRe = /([A-Za-z]:\\[^\n\r`"'<>|?*]+)/g;
