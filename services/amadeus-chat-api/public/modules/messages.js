@@ -7,6 +7,31 @@ import { buildChatSettingsCardItems } from './modals.js';
 const messageLayoutCache = new WeakMap();
 const MAX_VARIANTS_PER_MSG = 3;
 
+function measureRenderedItemsWidth(arr) {
+  let maxW = 0;
+  for (let i = 0; i < arr.length; i++) {
+    const it = arr[i];
+    if (!it || it.hitOnly) continue;
+    let w = 0;
+    if (it.type === 'rich' && Array.isArray(it.runs)) {
+      if (it.runs.length === 1 && it.runs[0]?.text === ' ') {
+        w = 0;
+      } else {
+        for (let j = 0; j < it.runs.length; j++) {
+          w += textWidth(String(it.runs[j]?.text || ''));
+        }
+      }
+    } else if (it.type === 'text' || it.type === 'button' || it.type === 'link') {
+      w = textWidth(String(it.text || '').trimEnd());
+    } else if (it.type === 'image' || it.type === 'video' || it.type === 'box') {
+      w = Number(it.width || 0);
+    }
+    const rightEdge = (Number(it.x) || 0) + w;
+    if (rightEdge > maxW) maxW = rightEdge;
+  }
+  return maxW;
+}
+
 export function buildMessageItems(ctx, innerW, viewH) {
   const {
     state,
@@ -374,14 +399,30 @@ export function buildMessageItems(ctx, innerW, viewH) {
       if (opts.length) menuOpts = opts;
     }
 
-    const menuW = 7; // ' (···) '
-    const maxBubbleTopW = Math.max(22, Math.min(contentW - 2, 56));
-    const headerLeft = fitText(`╭─ ${who}${originTag}${toolStr} `, maxBubbleTopW - 3, true);
-    const bubbleLineW = Math.min(maxBubbleTopW, Math.max(textWidth(headerLeft) + 4, 28));
-    const ruleFill = Math.max(1, bubbleLineW - textWidth(headerLeft));
+    const isSelfAssistant = isSelfChatActive() && m.origin?.role === 'assistant';
+    const alignRight = isUser && !isSelfAssistant;
+    const rightRailX = Math.max(4, innerW - 2);
+    const fullRightBodyW = Math.max(12, rightRailX - 2);
+    const wantLeftGap = Math.max(6, Math.min(18, Math.floor(innerW * 0.18)));
+    const userMaxBodyW = fullRightBodyW > 25 ? Math.max(25, fullRightBodyW - wantLeftGap) : fullRightBodyW;
 
-    items.push({ id: `mh-${idx}`, type: 'text', x: 1, y, width: bubbleLineW, text: headerLeft + '─'.repeat(ruleFill), color: railColor });
-    y++;
+    const maxBubbleTopW = Math.max(22, Math.min(alignRight ? rightRailX : contentW - 2, 56));
+    let mhItem = null;
+    if (alignRight) {
+      // Placeholder updated once body + attachments width is known
+      mhItem = { id: `mh-${idx}`, type: 'text', x: 1, y, width: 1, text: '', color: railColor };
+      items.push(mhItem);
+      y++;
+    } else {
+      const headerLeft = fitText(`╭─ ${who}${originTag}${toolStr} `, maxBubbleTopW - 3, true);
+      const bubbleLineW = Math.min(maxBubbleTopW, Math.max(textWidth(headerLeft) + 4, 28));
+      const ruleFill = Math.max(1, bubbleLineW - textWidth(headerLeft));
+      items.push({ id: `mh-${idx}`, type: 'text', x: 1, y, width: bubbleLineW, text: headerLeft + '─'.repeat(ruleFill), color: railColor });
+      y++;
+    }
+
+    const bodyStartY = y;
+    let rightBubbleMaxW = 0;
 
     const hasFiles = Array.isArray(m.files) && m.files.length > 0;
     const hasArtifacts = Array.isArray(m.artifacts) && m.artifacts.length > 0;
@@ -401,7 +442,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
       mdLinks.push(lnk);
     };
     const rawBlocks = parseMessageBlocks(displayRawText);
-    const bodyW = Math.max(12, contentW - 2);
+    const bodyW = alignRight ? userMaxBodyW : Math.max(12, contentW - 2);
     // Trim leading/trailing empty 'line' blocks around code/tables without mutating cached blocks
     let bStart = 0;
     let bEnd = rawBlocks.length;
@@ -422,7 +463,8 @@ export function buildMessageItems(ctx, innerW, viewH) {
           messageLayoutCache.set(m, variants);
         }
         const copiedThis = state.copiedCodeKey && state.copiedCodeKey.startsWith(`m${idx}-`) ? state.copiedCodeKey : '';
-        const cacheKey = `${idx}|${bodyW}|${baseTextColor}|${railColor}|${PALETTE.codeBg}|${PALETTE.codeInk}|${PALETTE.positive}|${PALETTE.dim}|${PALETTE.muted}|${copiedThis}|${displayRawText.length}:${displayRawText}`;
+        const alignTag = alignRight ? 'R' : 'L';
+        const cacheKey = `${alignTag}|${idx}|${bodyW}|${baseTextColor}|${railColor}|${PALETTE.codeBg}|${PALETTE.codeInk}|${PALETTE.positive}|${PALETTE.dim}|${PALETTE.muted}|${copiedThis}|${displayRawText.length}:${displayRawText}`;
         let cached = variants.get(cacheKey);
         if (!cached) {
           const cachedLinks = [];
@@ -430,9 +472,9 @@ export function buildMessageItems(ctx, innerW, viewH) {
           const rendered = renderMarkdownBlocksToItems(blocks, {
             idPrefix: `m${idx}`,
             startY: 0,
-            bodyX: 3,
+            bodyX: alignRight ? 0 : 3,
             bodyW,
-            railColor,
+            railColor: alignRight ? null : railColor,
             baseTextColor,
             copiedCodeKey: copiedThis || null,
             onCopyCode: copyCode,
@@ -446,7 +488,8 @@ export function buildMessageItems(ctx, innerW, viewH) {
             isStreaming: false,
             messageFiles: m.files || null,
           });
-          cached = { items: rendered.items, height: rendered.endY, links: cachedLinks };
+          const measuredW = alignRight ? measureRenderedItemsWidth(rendered.items) : 0;
+          cached = { items: rendered.items, height: rendered.endY, links: cachedLinks, measuredW };
           if (variants.size >= MAX_VARIANTS_PER_MSG) {
             const oldestKey = variants.keys().next().value;
             variants.delete(oldestKey);
@@ -457,11 +500,14 @@ export function buildMessageItems(ctx, innerW, viewH) {
           variants.delete(cacheKey);
           variants.set(cacheKey, cached);
         }
+        const actualW = alignRight ? Math.max(1, Math.min(bodyW, cached.measuredW || 1)) : 0;
+        const xOff = alignRight ? Math.max(1, rightRailX - 1 - actualW) : 0;
+        if (alignRight && actualW > rightBubbleMaxW) rightBubbleMaxW = actualW;
         const yOff = y;
         const relItems = cached.items;
         for (let k = 0; k < relItems.length; k++) {
           const it = relItems[k];
-          items.push({ ...it, y: it.y + yOff });
+          items.push(xOff ? { ...it, x: it.x + xOff, y: it.y + yOff } : { ...it, y: it.y + yOff });
         }
         for (let k = 0; k < cached.links.length; k++) collectLink(cached.links[k]);
         y += cached.height;
@@ -469,9 +515,9 @@ export function buildMessageItems(ctx, innerW, viewH) {
         const rendered = renderMarkdownBlocksToItems(blocks, {
           idPrefix: `m${idx}`,
           startY: y,
-          bodyX: 3,
+          bodyX: alignRight ? 0 : 3,
           bodyW,
-          railColor,
+          railColor: alignRight ? null : railColor,
           baseTextColor,
           copiedCodeKey: state.copiedCodeKey,
           onCopyCode: copyCode,
@@ -481,7 +527,18 @@ export function buildMessageItems(ctx, innerW, viewH) {
           isStreaming: Boolean(m.streaming),
           messageFiles: m.files || null,
         });
-        items.push(...rendered.items);
+        if (alignRight) {
+          const measuredW = measureRenderedItemsWidth(rendered.items);
+          const actualW = Math.max(1, Math.min(bodyW, measuredW || 1));
+          const xOff = Math.max(1, rightRailX - 1 - actualW);
+          if (actualW > rightBubbleMaxW) rightBubbleMaxW = actualW;
+          for (let k = 0; k < rendered.items.length; k++) {
+            const it = rendered.items[k];
+            items.push({ ...it, x: it.x + xOff });
+          }
+        } else {
+          items.push(...rendered.items);
+        }
         y = rendered.endY;
       }
     }
@@ -642,10 +699,16 @@ export function buildMessageItems(ctx, innerW, viewH) {
       m.files.forEach((f, fIdx) => {
         if (f.missing) {
           const missTxt = fitText(`✕ файл «${f.name || 'без имени'}» не найден`, Math.max(12, bodyW), true);
-          items.push(
-            { id: `mfr-${idx}-${fIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
-            { id: `mfm-${idx}-${fIdx}`, type: 'text', x: 3, y, width: Math.max(12, bodyW), text: missTxt, color: PALETTE.dim }
-          );
+          const missW = textWidth(missTxt);
+          if (alignRight) {
+            if (missW > rightBubbleMaxW) rightBubbleMaxW = missW;
+            items.push({ id: `mfm-${idx}-${fIdx}`, type: 'text', x: Math.max(1, rightRailX - 1 - missW), y, width: missW, text: missTxt, color: PALETTE.dim });
+          } else {
+            items.push(
+              { id: `mfr-${idx}-${fIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
+              { id: `mfm-${idx}-${fIdx}`, type: 'text', x: 3, y, width: Math.max(12, bodyW), text: missTxt, color: PALETTE.dim }
+            );
+          }
           y++;
           return;
         }
@@ -655,13 +718,17 @@ export function buildMessageItems(ctx, innerW, viewH) {
           if (f.url && !m.streaming) {
             const imgH = 10;
             const imgW = Math.max(18, Math.min(bodyW - 2, 42));
-            for (let ri = 0; ri < imgH; ri++) {
-              items.push({ id: `mfi-r-${idx}-${fIdx}-${ri}`, type: 'text', x: 1, y: y + ri, width: 2, text: '│ ', color: railColor });
+            if (alignRight) {
+              if (imgW > rightBubbleMaxW) rightBubbleMaxW = imgW;
+            } else {
+              for (let ri = 0; ri < imgH; ri++) {
+                items.push({ id: `mfi-r-${idx}-${fIdx}-${ri}`, type: 'text', x: 1, y: y + ri, width: 2, text: '│ ', color: railColor });
+              }
             }
             items.push({
               id: `mfi-${idx}-${fIdx}`,
               type: 'image',
-              x: 3,
+              x: alignRight ? Math.max(1, rightRailX - 1 - imgW) : 3,
               y,
               width: imgW,
               height: imgH,
@@ -676,17 +743,22 @@ export function buildMessageItems(ctx, innerW, viewH) {
             });
             y += imgH;
           }
-          items.push({ id: `mfr-${idx}-${fIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
+          if (!alignRight) items.push({ id: `mfr-${idx}-${fIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
           const dlTxt = '[↓ скачать]';
           const dlW = textWidth(dlTxt);
-          const nameBudget = Math.max(10, contentW - dlW - 9);
+          const availRowW = alignRight ? bodyW : contentW;
+          const nameBudget = Math.max(10, availRowW - dlW - 9);
           const prevTxt = `[🖼 ${fitText(f.name || 'image.png', nameBudget, true)}]`;
           const prevW = textWidth(prevTxt);
+          const szW = sz ? textWidth(sz) : 0;
+          const totalRowW = prevW + 1 + dlW + (szW && prevW + 1 + dlW + 1 + szW <= availRowW ? 1 + szW : 0);
+          const rowStartX = alignRight ? Math.max(1, rightRailX - 1 - totalRowW) : 3;
+          if (alignRight && totalRowW > rightBubbleMaxW) rightBubbleMaxW = totalRowW;
           items.push(
             {
               id: `mfv-${idx}-${fIdx}`,
               type: 'button',
-              x: 3,
+              x: rowStartX,
               y,
               text: prevTxt,
               color: PALETTE.positive,
@@ -700,7 +772,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
             {
               id: `mfd-${idx}-${fIdx}`,
               type: 'button',
-              x: 3 + prevW + 1,
+              x: rowStartX + prevW + 1,
               y,
               text: dlTxt,
               color: PALETTE.muted,
@@ -709,19 +781,23 @@ export function buildMessageItems(ctx, innerW, viewH) {
               onActivate: () => downloadMediaFile(f),
             }
           );
-          const szX = 3 + prevW + 1 + dlW + 1;
-          if (sz && szX + textWidth(sz) < innerW) {
-            items.push({ id: `mfs-${idx}-${fIdx}`, type: 'text', x: szX, y, width: Math.max(1, textWidth(sz)), text: sz, color: PALETTE.dim });
+          const szX = rowStartX + prevW + 1 + dlW + 1;
+          const szLimit = alignRight ? rightRailX - 1 : innerW;
+          if (sz && szX + szW <= szLimit) {
+            items.push({ id: `mfs-${idx}-${fIdx}`, type: 'text', x: szX, y, width: Math.max(1, szW), text: sz, color: PALETTE.dim });
           }
         } else {
-          items.push({ id: `mfr-${idx}-${fIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
+          if (!alignRight) items.push({ id: `mfr-${idx}-${fIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
           const icon = f.kind === 'audio' ? '♪' : f.kind === 'video' ? '▶' : '📄';
-          const nameBudget = Math.max(10, contentW - textWidth(szPart) - 10);
+          const availRowW = alignRight ? bodyW : contentW;
+          const nameBudget = Math.max(10, availRowW - textWidth(szPart) - 10);
           const fileTxt = `[${icon} ${fitText(f.name || 'file', nameBudget, true)}${szPart} ↓]`;
+          const fileW = textWidth(fileTxt);
+          if (alignRight && fileW > rightBubbleMaxW) rightBubbleMaxW = fileW;
           items.push({
             id: `mfd-${idx}-${fIdx}`,
             type: 'button',
-            x: 3,
+            x: alignRight ? Math.max(1, rightRailX - 1 - fileW) : 3,
             y,
             text: fileTxt,
             color: PALETTE.positive,
@@ -786,10 +862,55 @@ export function buildMessageItems(ctx, innerW, viewH) {
       y++;
     }
 
-    // Bottom bubble line: (···) placed LEFT of the timestamp, all in dimmed frame color
+    // Finalize right-aligned user bubble: draw right vertical rail + header + mirrored footer
     const rawTs = m.timestamp ? formatShortTime(m.timestamp) : '';
     const tsLabel = isQueued ? 'отправится позже' : rawTs ? (m.editedAt ? `${rawTs} · ред.` : rawTs) : m.editedAt ? 'ред.' : '';
-    if (menuOpts) {
+    if (alignRight) {
+      for (let ry = bodyStartY; ry < y; ry++) {
+        items.push({ id: `mrr-${idx}-${ry}`, type: 'text', x: rightRailX - 1, y: ry, width: 2, text: ' │', color: railColor });
+      }
+      const whoRightPart = fitText(`${who}${originTag}${toolStr}`, Math.max(6, maxBubbleTopW - 6), true);
+      const headerSuffix = ` ${whoRightPart} ─╮`;
+      const headerSuffixW = textWidth(headerSuffix);
+      const targetTopW = Math.min(maxBubbleTopW, Math.max(headerSuffixW + 4, Math.min(rightBubbleMaxW + 4, maxBubbleTopW), 22));
+      const ruleFill = Math.max(1, targetTopW - headerSuffixW);
+      const topText = '─'.repeat(ruleFill) + headerSuffix;
+      const topW = textWidth(topText);
+      mhItem.x = Math.max(1, rightRailX + 1 - topW);
+      mhItem.width = topW;
+      mhItem.text = topText;
+
+      if (menuOpts) {
+        const tail = '─╯';
+        const lead = tsLabel ? `──────${tsLabel}─` : '────────';
+        const leadW = textWidth(lead);
+        const menuX = Math.max(1, rightRailX - 6);
+        const leadX = Math.max(1, menuX - leadW);
+        const clippedLead = leadX + leadW > menuX ? lead.slice(lead.length - Math.max(0, menuX - leadX)) : lead;
+        if (clippedLead) {
+          items.push({ id: `mf-${idx}`, type: 'text', x: leadX, y, width: textWidth(clippedLead), text: clippedLead, color: railColor });
+        }
+        items.push(
+          {
+            id: `mact-${idx}`,
+            type: 'menu',
+            compact: true,
+            x: menuX,
+            y,
+            width: 5,
+            text: '[···]',
+            color: railColor,
+            label: 'действия с сообщением',
+            options: menuOpts,
+          },
+          { id: `mfl-${idx}`, type: 'text', x: rightRailX - 1, y, width: 2, text: tail, color: railColor }
+        );
+      } else {
+        const footText = tsLabel ? `──────${tsLabel}─╯` : '────────╯';
+        const footW = textWidth(footText);
+        items.push({ id: `mf-${idx}`, type: 'text', x: Math.max(1, rightRailX + 1 - footW), y, width: footW, text: footText, color: railColor });
+      }
+    } else if (menuOpts) {
       const lead = '╰─';
       const trail = tsLabel ? `─${tsLabel}──────` : '────────';
       items.push(
