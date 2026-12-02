@@ -311,7 +311,6 @@ export function buildMessageItems(ctx, innerW, viewH) {
     const railColor = isHighlighted ? PALETTE.green : PALETTE.dim;
     const who = isSelfChatActive() && m.origin?.role === 'assistant' ? '@kurisu' : isUser ? myNick : '@kurisu';
     const originTag = isSelfChatActive() && m.origin?.sessionTitle ? ` · из: ${m.origin.sessionTitle}` : '';
-    const toolStr = !isUser && m.tools?.length ? ` [${m.tools.join(', ')}]` : '';
 
     // Actions dropdown (···) on finished messages AND queued messages
     let menuOpts = null;
@@ -406,6 +405,25 @@ export function buildMessageItems(ctx, innerW, viewH) {
     const wantLeftGap = Math.max(6, Math.min(18, Math.floor(innerW * 0.18)));
     const userMaxBodyW = fullRightBodyW > 25 ? Math.max(25, fullRightBodyW - wantLeftGap) : fullRightBodyW;
 
+    if (!alignRight && !isUser && Array.isArray(m.tools) && m.tools.length) {
+      const toolsW = Math.max(12, innerW - 4);
+      const toolLines = wrapWords(m.tools.join(', '), toolsW);
+      for (let ti = 0; ti < toolLines.length; ti++) {
+        items.push({
+          id: `mt-${idx}-${ti}`,
+          type: 'text',
+          x: 2,
+          y,
+          width: toolsW,
+          ellipsis: false,
+          marquee: false,
+          text: toolLines[ti],
+          color: PALETTE.dim,
+        });
+        y++;
+      }
+    }
+
     const maxBubbleTopW = Math.max(22, Math.min(alignRight ? rightRailX : contentW - 2, 56));
     let mhItem = null;
     if (alignRight) {
@@ -414,7 +432,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
       items.push(mhItem);
       y++;
     } else {
-      const headerLeft = fitText(`╭─ ${who}${originTag}${toolStr} `, maxBubbleTopW - 3, true);
+      const headerLeft = fitText(`╭─ ${who}${originTag} `, maxBubbleTopW - 3, true);
       const bubbleLineW = Math.min(maxBubbleTopW, Math.max(textWidth(headerLeft) + 4, 28));
       const ruleFill = Math.max(1, bubbleLineW - textWidth(headerLeft));
       items.push({ id: `mh-${idx}`, type: 'text', x: 1, y, width: bubbleLineW, text: headerLeft + '─'.repeat(ruleFill), color: railColor });
@@ -869,7 +887,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
       for (let ry = bodyStartY; ry < y; ry++) {
         items.push({ id: `mrr-${idx}-${ry}`, type: 'text', x: rightRailX - 1, y: ry, width: 2, text: ' │', color: railColor });
       }
-      const whoRightPart = fitText(`${who}${originTag}${toolStr}`, Math.max(6, maxBubbleTopW - 6), true);
+      const whoRightPart = fitText(`${who}${originTag}`, Math.max(6, maxBubbleTopW - 6), true);
       const headerSuffix = ` ${whoRightPart} ─╮`;
       const headerSuffixW = textWidth(headerSuffix);
       const targetTopW = Math.min(maxBubbleTopW, Math.max(headerSuffixW + 4, Math.min(rightBubbleMaxW + 4, maxBubbleTopW), 22));
