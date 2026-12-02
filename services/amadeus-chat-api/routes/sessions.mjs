@@ -109,6 +109,23 @@ export async function handleSessionRoutes({
       }
       ownedMap.set(agySess.key, agySess);
     }
+    // Suppress accidental shadow native Telegram thread sessions when a non-native AGY/Amadeus dialog owns that topic
+    const claimedThreads = new Set();
+    for (const item of ownedMap.values()) {
+      const k = String(item?.key || "");
+      if (/:telegram:direct:[1-9]\d{0,18}:thread:[1-9]\d{0,18}:\d+$/.test(k)) continue;
+      if (item?.tgLinked && item?.tgMirrorEnabled && Number(item?.tgThreadId) > 0) {
+        claimedThreads.add(Number(item.tgThreadId));
+      }
+    }
+    if (claimedThreads.size > 0) {
+      for (const [k] of [...ownedMap.entries()]) {
+        const m = k.match(/:telegram:direct:[1-9]\d{0,18}:thread:[1-9]\d{0,18}:(\d+)$/);
+        if (m && claimedThreads.has(Number(m[1]))) {
+          ownedMap.delete(k);
+        }
+      }
+    }
     const owned = [...ownedMap.values()].sort(
       (a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || (b.updatedAt || 0) - (a.updatedAt || 0)
     );

@@ -302,11 +302,14 @@ const THINK_LABELS = {
 };
 
 function buildThinkPickerPayload(info) {
-  const cur = String(info?.thinkingLevel || "medium");
+  const isAgy = info?.engine === "agy";
+  const cur = String(info?.thinkingLevel || (isAgy ? "high" : "medium"));
   const opts = Array.isArray(info?.thinkingOptions) && info.thinkingOptions.length
     ? info.thinkingOptions
-    : ["off", "low", "medium", "high", "xhigh"];
-  const uniqueOpts = opts.includes("off") ? opts : ["off", ...opts];
+    : isAgy
+      ? ["low", "medium", "high", "xhigh"]
+      : ["off", "low", "medium", "high", "xhigh"];
+  const uniqueOpts = isAgy ? opts : opts.includes("off") ? opts : ["off", ...opts];
   const rows = [];
   for (let i = 0; i < uniqueOpts.length; i += 2) {
     rows.push(
@@ -319,19 +322,23 @@ function buildThinkPickerPayload(info) {
       })
     );
   }
+  const engineLine = isAgy ? "движок: AGY\n" : "";
   return {
-    text: `уровень размышлений: ${cur}\nвыбери уровень:`,
+    text: `${engineLine}уровень размышлений: ${cur}\nвыбери уровень:`,
     buttons: rows,
   };
 }
 
 function buildModelPickerPayload(info) {
+  const isAgy = info?.engine === "agy";
   const cur = String(info?.model || info?.defaultModel || "");
   const models = Array.isArray(info?.models) ? info.models : [];
   const btns = [];
   for (const m of models.slice(0, 20)) {
     const isActive = m.id === cur || m.shortId === cur;
-    const label = m.shortId || m.name || m.id;
+    const label = isAgy
+      ? String(m.name || m.shortId || m.id).replace(/^AGY\s*·\s*/i, "").trim()
+      : m.shortId || m.name || m.id;
     // Keep Telegram callback_data strictly <= 64 bytes
     const cbVal = Buffer.byteLength(`amadeus:model:${m.id}`, "utf8") <= 64 ? m.id : m.shortId;
     if (Buffer.byteLength(`amadeus:model:${cbVal}`, "utf8") > 64) continue;
@@ -344,11 +351,17 @@ function buildModelPickerPayload(info) {
   for (let i = 0; i < btns.length; i += 2) {
     rows.push(btns.slice(i, i + 2));
   }
-  const curLabel = cur.includes("/") ? cur.split("/").pop() : cur || "по умолчанию";
+  const curObj = models.find((m) => m.id === cur || m.shortId === cur);
+  const curLabel = isAgy && curObj?.name
+    ? String(curObj.name).replace(/^AGY\s*·\s*/i, "").trim()
+    : cur.includes("/")
+      ? cur.split("/").pop()
+      : cur || "по умолчанию";
+  const engineLine = isAgy ? "движок: AGY\n" : "";
   return {
     text: rows.length
-      ? `текущая модель: ${curLabel}\nвыбери модель:`
-      : `текущая модель: ${curLabel}\nсписок моделей недоступен.`,
+      ? `${engineLine}текущая модель: ${curLabel}\nвыбери модель:`
+      : `${engineLine}текущая модель: ${curLabel}\nсписок моделей недоступен.`,
     buttons: rows,
   };
 }
@@ -900,8 +913,8 @@ export default {
       },
     });
 
-    // Intercept /limits, /status (compact limits only), /think (interactive picker), /model (interactive picker) in Telegram DM
-    // Using `before_dispatch` which fires on ALL normal Telegram DM messages before OpenClaw's built-in text command handlers!
+    // Intercept /limits, /status, /think, /model AND inbound messages in Telegram DM topics
+    // linked to AGY or non-native Amadeus dialogs, before OpenClaw's built-in handlers run!
     api.on("before_dispatch", async (ev, ctx) => {
       if (ev?.channel !== "telegram" || ev.isGroup) return { handled: false };
       const owner = String(ev.senderId || ctx?.senderId || "").trim();
@@ -911,77 +924,103 @@ export default {
         return { handled: false };
       }
       const raw = String(ev.body || ev.content || "").trim();
-      if (!raw.startsWith("/")) return { handled: false };
       const token = getBotToken();
-      if (!token) return { handled: false };
       const sessionKey = String(ev.sessionKey || ctx?.sessionKey || "").trim();
       const thMatch = sessionKey.match(/:thread:\d+:(\d+)$/);
       const threadId = thMatch ? Number(thMatch[1]) : 0;
 
-      // /limits or /status -> compact limits ONLY
-      if (/^\/(?:limits|status)(?:@[a-z0-9_]+)?(?:\s+.*)?$/i.test(raw)) {
-        try {
-          const { ok, data } = await callChatApiInternal("/internal/telegram/limits", { owner }, 15_000);
-          await sendTelegramMessage(token, {
-            chatId: owner,
-            threadId,
-            text: ok && data?.text ? data.text : "не удалось получить лимиты.",
-          });
-        } catch {
-          await sendTelegramMessage(token, { chatId: owner, threadId, text: "не удалось получить лимиты." }).catch(() => {});
-        }
-        return { handled: true };
-      }
-
-      // /think [level] -> interactive level picker (or direct change if arg passed)
-      const thinkMatch = raw.match(/^\/think(?:@[a-z0-9_]+)?(?:\s+(\S+))?$/i);
-      if (thinkMatch) {
-        const arg = String(thinkMatch[1] || "").trim().toLowerCase();
-        try {
-          if (arg && Object.prototype.hasOwnProperty.call(THINK_LABELS, arg)) {
-            await callChatApiInternal("/internal/telegram/session-patch", { owner, sessionKey, threadId, thinkingLevel: arg }, 10_000);
+      if (raw.startsWith("/") && token) {
+        // /limits or /status -> compact limits ONLY
+        if (/^\/(?:limits|status)(?:@[a-z0-9_]+)?(?:\s+.*)?$/i.test(raw)) {
+          try {
+            const { ok, data } = await callChatApiInternal("/internal/telegram/limits", { owner }, 15_000);
+            await sendTelegramMessage(token, {
+              chatId: owner,
+              threadId,
+              text: ok && data?.text ? data.text : "не удалось получить лимиты.",
+            });
+          } catch {
+            await sendTelegramMessage(token, { chatId: owner, threadId, text: "не удалось получить лимиты." }).catch(() => {});
           }
-          const { data: info } = await callChatApiInternal("/internal/telegram/session-info", { owner, sessionKey, threadId }, 10_000);
-          const picker = buildThinkPickerPayload(info);
-          await sendTelegramMessage(token, {
-            chatId: owner,
-            threadId,
-            text: picker.text,
-            buttons: picker.buttons,
-          });
-        } catch {
-          await sendTelegramMessage(token, { chatId: owner, threadId, text: "не удалось открыть выбор уровня размышлений." }).catch(() => {});
+          return { handled: true };
         }
-        return { handled: true };
-      }
 
-      // /model [query] or /models -> interactive model picker (or direct switch if arg passed)
-      const modelMatch = raw.match(/^\/models?(?:@[a-z0-9_]+)?(?:\s+(.+))?$/i);
-      if (modelMatch) {
-        const arg = String(modelMatch[1] || "").trim().toLowerCase();
-        try {
-          let { data: info } = await callChatApiInternal("/internal/telegram/session-info", { owner, sessionKey, threadId }, 12_000);
-          if (arg && Array.isArray(info?.models)) {
-            const matched = info.models.find(
-              (m) => m.id.toLowerCase() === arg || m.shortId.toLowerCase() === arg || m.shortId.toLowerCase().includes(arg)
-            );
-            if (matched) {
-              await callChatApiInternal("/internal/telegram/session-patch", { owner, sessionKey, threadId, model: matched.id }, 10_000);
-              const refreshed = await callChatApiInternal("/internal/telegram/session-info", { owner, sessionKey, threadId }, 10_000);
-              if (refreshed.data?.ok) info = refreshed.data;
+        // /think [level] -> interactive level picker (resolves AGY or OpenClaw automatically!)
+        const thinkMatch = raw.match(/^\/think(?:@[a-z0-9_]+)?(?:\s+(\S+))?$/i);
+        if (thinkMatch) {
+          const arg = String(thinkMatch[1] || "").trim().toLowerCase();
+          try {
+            if (arg && Object.prototype.hasOwnProperty.call(THINK_LABELS, arg)) {
+              await callChatApiInternal("/internal/telegram/session-patch", { owner, sessionKey, threadId, thinkingLevel: arg }, 10_000);
             }
+            const { data: info } = await callChatApiInternal("/internal/telegram/session-info", { owner, sessionKey, threadId }, 10_000);
+            const picker = buildThinkPickerPayload(info);
+            await sendTelegramMessage(token, {
+              chatId: owner,
+              threadId,
+              text: picker.text,
+              buttons: picker.buttons,
+            });
+          } catch {
+            await sendTelegramMessage(token, { chatId: owner, threadId, text: "не удалось открыть выбор уровня размышлений." }).catch(() => {});
           }
-          const picker = buildModelPickerPayload(info);
-          await sendTelegramMessage(token, {
-            chatId: owner,
-            threadId,
-            text: picker.text,
-            buttons: picker.buttons,
-          });
-        } catch {
-          await sendTelegramMessage(token, { chatId: owner, threadId, text: "не удалось открыть выбор модели." }).catch(() => {});
+          return { handled: true };
         }
-        return { handled: true };
+
+        // /model [query] or /models -> interactive model picker (resolves AGY or OpenClaw automatically!)
+        const modelMatch = raw.match(/^\/models?(?:@[a-z0-9_]+)?(?:\s+(.+))?$/i);
+        if (modelMatch) {
+          const arg = String(modelMatch[1] || "").trim().toLowerCase();
+          try {
+            let { data: info } = await callChatApiInternal("/internal/telegram/session-info", { owner, sessionKey, threadId }, 12_000);
+            if (arg && Array.isArray(info?.models)) {
+              const matched = info.models.find(
+                (m) =>
+                  m.id.toLowerCase() === arg ||
+                  m.shortId.toLowerCase() === arg ||
+                  m.shortId.toLowerCase().includes(arg) ||
+                  String(m.name || "").toLowerCase().includes(arg)
+              );
+              if (matched) {
+                await callChatApiInternal("/internal/telegram/session-patch", { owner, sessionKey, threadId, model: matched.id }, 10_000);
+                const refreshed = await callChatApiInternal("/internal/telegram/session-info", { owner, sessionKey, threadId }, 10_000);
+                if (refreshed.data?.ok) info = refreshed.data;
+              }
+            }
+            const picker = buildModelPickerPayload(info);
+            await sendTelegramMessage(token, {
+              chatId: owner,
+              threadId,
+              text: picker.text,
+              buttons: picker.buttons,
+            });
+          } catch {
+            await sendTelegramMessage(token, { chatId: owner, threadId, text: "не удалось открыть выбор модели." }).catch(() => {});
+          }
+          return { handled: true };
+        }
+      }
+
+      // Route messages (and /stop, /new, /compact) in Telegram DM topics actively linked to AGY or Amadeus sessions
+      if (threadId > 0 && raw) {
+        try {
+          const { ok, data } = await callChatApiInternal(
+            "/internal/telegram/inbound",
+            {
+              owner,
+              sessionKey,
+              threadId,
+              text: raw,
+              messageId: ev.messageId || ctx?.messageId || "",
+              replyToBody: ev.replyToBody || ctx?.replyToBody || "",
+              replyToSender: ev.replyToSender || ctx?.replyToSender || "",
+            },
+            15_000
+          );
+          if (ok && data?.claimed) {
+            return { handled: true };
+          }
+        } catch {}
       }
 
       return { handled: false };

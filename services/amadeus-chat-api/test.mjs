@@ -2695,3 +2695,226 @@ test("default mirrorTelegram setting, non-TG backfill sync, disconnect tail appe
     await fs.rm(tmp, { recursive: true, force: true });
   }
 });
+
+test("2-way Telegram topic routing: inbound messages, /model, /think, and shadow suppression for AGY chats", async () => {
+  const { EventEmitter } = await import("node:events");
+  const { PassThrough } = await import("node:stream");
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "amadeus-tgagy-"));
+  const tgCalls = [];
+  const gwPatches = [];
+
+  const mockFetch = async (url, init = {}) => {
+    const method = String(url).split("/").pop();
+    const body = typeof init.body === "string" ? JSON.parse(init.body) : {};
+    tgCalls.push({ method, body });
+    if (method === "createForumTopic") {
+      return new Response(JSON.stringify({ ok: true, result: { message_thread_id: 777, name: body.name } }), { status: 200 });
+    }
+    if (method === "sendMessage") {
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 9100 + tgCalls.length } }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+  };
+
+  function fakeSpawn() {
+    const child = new EventEmitter();
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.killed = false;
+    child.kill = () => { child.killed = true; child.emit("exit", 0, null); };
+    let buf = "";
+    child.stdin.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      let nl;
+      while ((nl = buf.indexOf("\n")) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line);
+        if (msg.method === "initialize") {
+          child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }) + "\n");
+        } else if (msg.method === "session/new") {
+          child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "agy-tg-sid-1" } }) + "\n");
+        } else if (msg.method === "session/set_model") {
+          child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\n");
+        } else if (msg.method === "session/prompt") {
+          const text = msg.params?.prompt?.[0]?.text || "";
+          child.stdout.write(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: {
+                sessionId: msg.params.sessionId,
+                update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `AGY ответ: ${text}` } },
+              },
+            }) + "\n"
+          );
+          child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }) + "\n");
+        }
+      }
+    });
+    return child;
+  }
+
+  const openclawConfig = {
+    agents: { defaults: { model: { primary: "openai/gpt-6.2-astra" }, thinkingDefault: "medium" } },
+    bindings: [{ agentId: "admin", match: { channel: "telegram", peer: { kind: "direct", id: "364441410" } } }],
+    channels: { telegram: { allowFrom: ["364441410"], accounts: { default: { botToken: "123456:TEST_TOKEN" } } } },
+  };
+  const cfgPath = path.join(tmp, "openclaw.json");
+  await fs.writeFile(cfgPath, JSON.stringify(openclawConfig));
+  const stateStore = new StateStore(path.join(tmp, "state.json"));
+
+  const { server } = createChatApiServer({
+    gateway: {
+      ready: true,
+      async request(method, params) {
+        if (method === "sessions.list") {
+          return {
+            sessions: [
+              // Shadow native TG session on the SAME threadId 777 -> must be hidden from sidebar!
+              { key: "agent:admin:telegram:direct:364441410:thread:364441410:777", updatedAt: Date.now() },
+              // Normal unrelated TG thread 888 -> must stay visible!
+              { key: "agent:admin:telegram:direct:364441410:thread:364441410:888", updatedAt: Date.now() - 1000 },
+            ],
+          };
+        }
+        if (method === "sessions.patch") {
+          gwPatches.push(params);
+          return { ok: true };
+        }
+        if (method === "models.list") {
+          return {
+            models: [{ id: "gpt-6.2-astra", provider: "openai", name: "Codex Astra", reasoning: true, thinkingLevels: ["low", "medium", "high"] }],
+          };
+        }
+        return {};
+      },
+    },
+    openclawConfig,
+    openclawConfigPath: cfgPath,
+    openclawDir: tmp,
+    adminMetaPath: path.join(tmp, "admin-users.json"),
+    agySessionsPath: path.join(tmp, "agy-sessions.json"),
+    agyOpts: {
+      agyBin: "agy",
+      sandbox: false,
+      userBase: path.join(tmp, "user-repos"),
+      spawnImpl: fakeSpawn,
+      execFileImpl: async () => ({
+        stdout: "gemini-4-neon-high\tGemini 4 Neon (High)\nclaude-opus-5-5-medium\tClaude Opus 5.5 (Medium)\nclaude-opus-5-5-high\tClaude Opus 5.5 (High)\n",
+      }),
+    },
+    internalKey: INTERNAL_KEY,
+    fetchImpl: mockFetch,
+    pilot: async () => ({ devices: [], bindings: [] }),
+    stateStore,
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+  const hdrs = { "x-amadeus-internal-key": INTERNAL_KEY, "x-amadeus-owner": "364441410", "content-type": "application/json" };
+  const intHdrs = { "x-amadeus-internal-key": INTERNAL_KEY, "content-type": "application/json" };
+
+  try {
+    // Enable AGY for owner
+    await fetch(`${base}/admin/api/users/upsert`, { method: "POST", headers: hdrs, body: JSON.stringify({ id: "364441410", agy: true }) });
+
+    // Create AGY chat mirrored to Telegram topic 777
+    const cRes = await fetch(`${base}/app/api/sessions`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ title: "тест2", engine: "agy", telegram: true }),
+    });
+    assert.equal(cRes.status, 200);
+    const { session: agySess } = await cRes.json();
+    assert.equal(agySess.tgThreadId, 777);
+
+    // 1. /internal/telegram/session-info with native TG sessionKey + threadId 777 MUST return AGY engine & AGY models!
+    const infoRes = await fetch(`${base}/internal/telegram/session-info`, {
+      method: "POST",
+      headers: intHdrs,
+      body: JSON.stringify({
+        owner: "364441410",
+        sessionKey: "agent:admin:telegram:direct:364441410:thread:364441410:777",
+        threadId: 777,
+      }),
+    });
+    assert.equal(infoRes.status, 200);
+    const info = await infoRes.json();
+    assert.equal(info.engine, "agy");
+    assert.equal(info.sessionKey, agySess.key);
+    assert.ok(info.models.some((m) => m.id === "agy/claude-opus-5-5"));
+    assert.ok(!info.models.some((m) => m.id === "openai/gpt-6.2-astra"));
+
+    // 2. /internal/telegram/session-patch switches AGY model + thinkingLevel without touching OpenClaw gateway!
+    const patchRes = await fetch(`${base}/internal/telegram/session-patch`, {
+      method: "POST",
+      headers: intHdrs,
+      body: JSON.stringify({ owner: "364441410", threadId: 777, model: "agy/claude-opus-5-5", thinkingLevel: "medium" }),
+    });
+    assert.equal(patchRes.status, 200);
+    const patched = await patchRes.json();
+    assert.equal(patched.engine, "agy");
+    assert.equal(patched.model, "agy/claude-opus-5-5");
+    assert.equal(patched.thinkingLevel, "medium");
+    assert.equal(gwPatches.length, 0);
+
+    // 3. /internal/telegram/inbound routes Telegram topic 777 user message into AGY & mirrors reply back to Telegram!
+    tgCalls.length = 0;
+    const inRes = await fetch(`${base}/internal/telegram/inbound`, {
+      method: "POST",
+      headers: intHdrs,
+      body: JSON.stringify({
+        owner: "364441410",
+        sessionKey: "agent:admin:telegram:direct:364441410:thread:364441410:777",
+        threadId: 777,
+        text: "продолжаем в телеге",
+        messageId: 9001,
+      }),
+    });
+    assert.equal(inRes.status, 200);
+    const inJson = await inRes.json();
+    assert.equal(inJson.claimed, true);
+    assert.equal(inJson.engine, "agy");
+    assert.equal(inJson.sessionKey, agySess.key);
+
+    await new Promise((r) => setTimeout(r, 120));
+
+    // Verify Amadeus history now contains BOTH user Telegram message and AGY reply!
+    const histRes = await fetch(`${base}/app/api/sessions/history?key=${encodeURIComponent(agySess.key)}`, { headers: hdrs });
+    const histJson = await histRes.json();
+    assert.equal(histJson.messages.length, 2);
+    assert.equal(histJson.messages[0].role, "user");
+    assert.equal(histJson.messages[0].text, "продолжаем в телеге");
+    assert.equal(histJson.messages[1].role, "assistant");
+    assert.match(histJson.messages[1].text, /AGY ответ: продолжаем в телеге/);
+
+    // Verify Telegram received AGY's reply in topic 777 replying to messageId 9001!
+    const sentMsgs = tgCalls.filter((c) => c.method === "sendMessage");
+    assert.equal(sentMsgs.length, 1);
+    assert.equal(sentMsgs[0].body.message_thread_id, 777);
+    assert.equal(sentMsgs[0].body.reply_parameters?.message_id, 9001);
+    assert.match(sentMsgs[0].body.text, /AGY ответ: продолжаем в телеге/);
+
+    // 4. Unlinked Telegram topic 888 is NOT claimed (stays native OpenClaw)
+    const unlinkedRes = await fetch(`${base}/internal/telegram/inbound`, {
+      method: "POST",
+      headers: intHdrs,
+      body: JSON.stringify({ owner: "364441410", threadId: 888, text: "обычный чат", messageId: 9002 }),
+    });
+    assert.equal((await unlinkedRes.json()).claimed, false);
+
+    // 5. GET /app/api/sessions suppresses shadow native TG session 777 while keeping 888 and AGY тест2!
+    const listJson = await (await fetch(`${base}/app/api/sessions`, { headers: hdrs })).json();
+    const keys = listJson.sessions.map((s) => s.key);
+    assert.ok(keys.includes(agySess.key));
+    assert.ok(!keys.includes("agent:admin:telegram:direct:364441410:thread:364441410:777"));
+    assert.ok(keys.includes("agent:admin:telegram:direct:364441410:thread:364441410:888"));
+  } finally {
+    server.close();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});

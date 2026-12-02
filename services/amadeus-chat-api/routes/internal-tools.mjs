@@ -1,7 +1,12 @@
+import crypto from "node:crypto";
+
+import { isAgySessionKey } from "../agy-backend.mjs";
+import { recordMirroredMessage, sendSingleMessageToTelegram } from "../telegram-sync.mjs";
 import { isSessionOwnedBy, isValidOwner, resolveAgentForOwner } from "../user-scope.mjs";
-import { readJsonBody, sendJson } from "./helpers.mjs";
+import { readJsonBody, sendJson, telegramCall } from "./helpers.mjs";
 
 const VALID_THINKING = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
+const NATIVE_TG_THREAD_RE = /:telegram:direct:[1-9]\d{0,18}:thread:[1-9]\d{0,18}:(\d+)$/;
 
 function formatTokensShort(n) {
   const v = Number(n || 0);
@@ -30,15 +35,89 @@ function formatResetShort(resetAt) {
   return `сброс через ${days}д ${hrs % 24}ч`;
 }
 
-function resolveTelegramSessionKey(owner, openclawConfig, { sessionKey = "", threadId = 0 } = {}) {
-  const sk = String(sessionKey || "").trim();
-  if (sk) return sk;
-  const agentId = resolveAgentForOwner(owner, openclawConfig);
-  const tid = Number(threadId || 0);
-  if (Number.isSafeInteger(tid) && tid > 0) {
-    return `agent:${agentId}:telegram:direct:${owner}:thread:${owner}:${tid}`;
+function extractThreadId(body = {}) {
+  const explicit = Number(body.threadId || 0);
+  if (Number.isSafeInteger(explicit) && explicit > 0) return explicit;
+  const sk = String(body.sessionKey || "").trim();
+  const m = sk.match(/:thread:\d+:(\d+)$/);
+  if (m) {
+    const parsed = Number(m[1]);
+    if (Number.isSafeInteger(parsed) && parsed > 0) return parsed;
   }
-  return `agent:${agentId}:telegram:direct:${owner}`;
+  return 0;
+}
+
+/**
+ * Resolve a Telegram DM topic (`threadId`) to a linked non-native Amadeus/AGY session
+ * if one actively owns this topic (`telegramMirror.enabled !== false`).
+ */
+function findLinkedSessionForThread(owner, threadId, stateStore, agyBackend) {
+  const tid = Number(threadId || 0);
+  if (!Number.isSafeInteger(tid) || tid <= 0 || !stateStore) return null;
+  const ownerStr = String(owner);
+  const candidates = [];
+  for (const k of stateStore.listOwnedKeys(ownerStr)) {
+    if (NATIVE_TG_THREAD_RE.test(k)) continue;
+    const meta = stateStore.getSession(k);
+    const tm = meta?.telegramMirror;
+    if (!tm || typeof tm !== "object") continue;
+    if (Number(tm.threadId || 0) !== tid) continue;
+    if (tm.enabled === false) continue;
+    if (isAgySessionKey(k)) {
+      const agySess = agyBackend?.getSession?.(k);
+      if (!agySess || agySess.owner !== ownerStr) continue;
+      candidates.push({
+        sessionKey: k,
+        engine: "agy",
+        linked: true,
+        threadId: tid,
+        score: Number(tm.lastSyncedAt || meta.updatedAt || agySess.updatedAt || 0),
+      });
+    } else {
+      candidates.push({
+        sessionKey: k,
+        engine: "openclaw",
+        linked: true,
+        threadId: tid,
+        score: Number(tm.lastSyncedAt || meta.updatedAt || 0),
+      });
+    }
+  }
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => (b.engine === "agy" ? 1 : 0) - (a.engine === "agy" ? 1 : 0) || b.score - a.score);
+  return candidates[0];
+}
+
+function resolveTelegramSession(owner, openclawConfig, body, stateStore, agyBackend) {
+  const tid = extractThreadId(body);
+  if (tid > 0) {
+    const linked = findLinkedSessionForThread(owner, tid, stateStore, agyBackend);
+    if (linked) return linked;
+  }
+  const sk = String(body?.sessionKey || "").trim();
+  if (sk) {
+    return {
+      sessionKey: sk,
+      engine: isAgySessionKey(sk) ? "agy" : "openclaw",
+      linked: false,
+      threadId: tid,
+    };
+  }
+  const agentId = resolveAgentForOwner(owner, openclawConfig);
+  if (tid > 0) {
+    return {
+      sessionKey: `agent:${agentId}:telegram:direct:${owner}:thread:${owner}:${tid}`,
+      engine: "openclaw",
+      linked: false,
+      threadId: tid,
+    };
+  }
+  return {
+    sessionKey: `agent:${agentId}:telegram:direct:${owner}`,
+    engine: "openclaw",
+    linked: false,
+    threadId: 0,
+  };
 }
 
 async function getOpenClawModels(gateway, modelsCacheRef) {
@@ -78,9 +157,15 @@ export async function handleInternalToolsRoutes({
   adminService,
   agyBackend,
   storageArtifacts,
+  mediaStore,
   dialogSearch,
   modelsCacheRef,
   pcWorkspaceProxy,
+  botToken,
+  fetchImpl,
+  activeRuns,
+  pendingMirrors,
+  syncAgySessionArtifacts,
   resolveOwnerForEventKey,
   broadcastToOwner,
 }) {
@@ -223,9 +308,45 @@ export async function handleInternalToolsRoutes({
       sendJson(res, 400, { ok: false, error: "Invalid owner" });
       return true;
     }
-    const key = resolveTelegramSessionKey(owner, openclawConfig, body);
+    const resolved = resolveTelegramSession(owner, openclawConfig, body, stateStore, agyBackend);
+    const key = resolved.sessionKey;
     if (!isSessionOwnedBy(key, owner, stateStore)) {
       sendJson(res, 403, { ok: false, error: "Session does not belong to this user" });
+      return true;
+    }
+    if (isAgySessionKey(key)) {
+      const agySess = agyBackend?.getSession?.(key);
+      if (!agySess || agySess.owner !== owner) {
+        sendJson(res, 404, { ok: false, error: "AGY session not found" });
+        return true;
+      }
+      const meta = stateStore.getSession(key) || null;
+      const agyModelsRes = await agyBackend.listModels({ force: false }).catch(() => ({ models: [] }));
+      const models = Array.isArray(agyModelsRes?.models) ? agyModelsRes.models : [];
+      const defaultModel = models[0]?.id || "agy/gemini-4-neon";
+      const currentModel = meta?.model || agySess.model || defaultModel;
+      const currentThink = meta?.thinkingLevel || agySess.thinkingLevel || "high";
+      const modelObj = models.find((m) => m.id === currentModel || m.shortId === currentModel) || null;
+      const thinkingOptions =
+        Array.isArray(modelObj?.thinkingOptions) && modelObj.thinkingOptions.length
+          ? modelObj.thinkingOptions
+          : ["low", "medium", "high", "xhigh"];
+      sendJson(res, 200, {
+        ok: true,
+        engine: "agy",
+        sessionKey: key,
+        model: currentModel,
+        defaultModel,
+        thinkingLevel: currentThink,
+        thinkingOptions,
+        models: models.map((m) => ({
+          id: m.id,
+          shortId: m.shortId || m.id,
+          name: m.name || m.id,
+          provider: m.provider || "agy",
+          thinkingOptions: m.thinkingOptions || ["low", "medium", "high"],
+        })),
+      });
       return true;
     }
     const [models, listRes] = await Promise.all([
@@ -251,6 +372,7 @@ export async function handleInternalToolsRoutes({
 
     sendJson(res, 200, {
       ok: true,
+      engine: "openclaw",
       sessionKey: key,
       model: currentModel,
       defaultModel,
@@ -276,7 +398,8 @@ export async function handleInternalToolsRoutes({
       sendJson(res, 400, { ok: false, error: "Invalid owner" });
       return true;
     }
-    const key = resolveTelegramSessionKey(owner, openclawConfig, body);
+    const resolved = resolveTelegramSession(owner, openclawConfig, body, stateStore, agyBackend);
+    const key = resolved.sessionKey;
     if (!isSessionOwnedBy(key, owner, stateStore)) {
       sendJson(res, 403, { ok: false, error: "Session does not belong to this user" });
       return true;
@@ -302,14 +425,290 @@ export async function handleInternalToolsRoutes({
       return true;
     }
     stateStore.upsertSession(key, localPatch);
-    await gateway.request("sessions.patch", gwPatch).catch(() => {});
+    if (isAgySessionKey(key)) {
+      agyBackend?.patchSession?.(key, localPatch);
+    } else {
+      await gateway.request("sessions.patch", gwPatch).catch(() => {});
+    }
     broadcastToOwner(owner, "sessions", { action: "patched", sessionKey: key });
     sendJson(res, 200, {
       ok: true,
+      engine: isAgySessionKey(key) ? "agy" : "openclaw",
       sessionKey: key,
       ...(localPatch.model ? { model: localPatch.model } : {}),
       ...(localPatch.thinkingLevel ? { thinkingLevel: localPatch.thinkingLevel } : {}),
     });
+    return true;
+  }
+
+  // POST /internal/telegram/inbound (route inbound Telegram topic messages & commands into linked AGY or non-native Amadeus sessions)
+  if (req.method === "POST" && pathname === "/internal/telegram/inbound") {
+    authenticateInternalKeyOnly(req);
+    const body = await readJsonBody(req);
+    const owner = String(body.owner || "").trim();
+    if (!isValidOwner(owner)) {
+      sendJson(res, 400, { ok: false, error: "Invalid owner" });
+      return true;
+    }
+    const threadId = extractThreadId(body);
+    if (!threadId) {
+      sendJson(res, 200, { ok: true, claimed: false });
+      return true;
+    }
+    const linked = findLinkedSessionForThread(owner, threadId, stateStore, agyBackend);
+    if (!linked) {
+      sendJson(res, 200, { ok: true, claimed: false });
+      return true;
+    }
+    const key = linked.sessionKey;
+    const agentId = resolveAgentForOwner(owner, openclawConfig);
+    const rawText = String(body.text || "").trim();
+    const incomingMsgId = Number(body.messageId || 0);
+    const replyToMessageId = Number.isSafeInteger(incomingMsgId) && incomingMsgId > 0 ? incomingMsgId : undefined;
+    const replyToBody = typeof body.replyToBody === "string" ? body.replyToBody.trim() : "";
+
+    const replyTg = async (text) => {
+      if (!botToken || !String(text || "").trim()) return;
+      await telegramCall(
+        botToken,
+        "sendMessage",
+        {
+          chat_id: owner,
+          message_thread_id: threadId,
+          text: String(text).slice(0, 4000),
+          ...(replyToMessageId ? { reply_parameters: { message_id: replyToMessageId } } : {}),
+        },
+        fetchImpl
+      ).catch(() => {});
+    };
+
+    if (linked.engine === "agy") {
+      if (!adminService.hasAgyAccess(owner)) {
+        await replyTg("Доступ к AGY не включён для этого аккаунта.");
+        sendJson(res, 200, { ok: true, claimed: true, engine: "agy" });
+        return true;
+      }
+      const agySess = agyBackend?.getSession?.(key);
+      if (!agySess || agySess.owner !== owner) {
+        sendJson(res, 200, { ok: true, claimed: false });
+        return true;
+      }
+      if (/^\/stop(?:@[a-z0-9_]+)?(?:\s|$)/i.test(rawText)) {
+        const stopped = agyBackend.abortTurn(key);
+        await replyTg(stopped ? "остановлено." : "активного ответа AGY сейчас нет.");
+        sendJson(res, 200, { ok: true, claimed: true, engine: "agy", command: "stop" });
+        return true;
+      }
+      if (/^\/(?:new|reset)(?:@[a-z0-9_]+)?(?:\s|$)/i.test(rawText)) {
+        agyBackend.abortTurn(key);
+        agySess.conversationId = "";
+        agySess.replayContextMessages = null;
+        agyBackend.patchSession(key, {});
+        await replyTg("контекст AGY сброшен.");
+        broadcastToOwner(owner, "sessions", { action: "patched", sessionKey: key });
+        sendJson(res, 200, { ok: true, claimed: true, engine: "agy", command: "new" });
+        return true;
+      }
+      if (!rawText) {
+        sendJson(res, 200, { ok: true, claimed: true, engine: "agy" });
+        return true;
+      }
+      if (agyBackend.hasActiveRun(key)) {
+        await replyTg("Дождись завершения текущего ответа AGY или отправь /stop.");
+        sendJson(res, 200, { ok: true, claimed: true, engine: "agy", busy: true });
+        return true;
+      }
+
+      const effectiveText = replyToBody
+        ? `[В ответ на сообщение: ${replyToBody.slice(0, 600)}]\n\n${rawText}`
+        : rawText;
+      const sessMeta = stateStore.getSession(key) || {};
+      recordMirroredMessage(stateStore, key, owner, {
+        role: "user",
+        text: effectiveText,
+        tgMsgIds: replyToMessageId ? [replyToMessageId] : [],
+        chatId: owner,
+        threadId,
+      });
+
+      const sendTyping = () => {
+        if (!botToken) return;
+        telegramCall(
+          botToken,
+          "sendChatAction",
+          { chat_id: owner, message_thread_id: threadId, action: "typing" },
+          fetchImpl
+        ).catch(() => {});
+      };
+      sendTyping();
+      const typingTimer = setInterval(sendTyping, 4500);
+      typingTimer.unref?.();
+      const stopTyping = () => clearInterval(typingTimer);
+
+      const seenTools = new Set();
+      let result;
+      try {
+        result = agyBackend.sendTurn({
+          sessionKey: key,
+          owner,
+          text: effectiveText,
+          model: sessMeta?.model || agySess.model,
+          thinkingLevel: sessMeta?.thinkingLevel || agySess.thinkingLevel || "high",
+          workspace: sessMeta?.workspace || agySess.workspace || { mode: "none" },
+          onDelta: ({ runId, text, tools }) => {
+            for (const t of tools || []) {
+              if (!seenTools.has(t)) {
+                seenTools.add(t);
+                broadcastToOwner(owner, "tool", { sessionKey: key, runId, data: { name: t, phase: "start" } });
+              }
+            }
+            broadcastToOwner(owner, "chat", {
+              sessionKey: key,
+              runId,
+              state: "delta",
+              message: { role: "assistant", content: [{ type: "text", text }] },
+            });
+          },
+          onSteps: ({ runId, steps }) => {
+            broadcastToOwner(owner, "steps", { sessionKey: key, runId, steps });
+          },
+          onStatus: ({ runId, text }) => {
+            broadcastToOwner(owner, "status", { sessionKey: key, runId, text });
+          },
+          onQuestion: ({ runId, question }) => {
+            broadcastToOwner(owner, "question", { sessionKey: key, runId, question });
+          },
+          onFinal: ({ runId, text, aborted }) => {
+            stopTyping();
+            syncAgySessionArtifacts?.(owner, agentId, key)?.catch?.(() => {});
+            const lastMsg = agySess.messages?.[agySess.messages.length - 1];
+            const outFiles =
+              lastMsg?.role === "assistant" && Array.isArray(lastMsg.filePaths) && lastMsg.filePaths.length
+                ? lastMsg.filePaths
+                : [];
+            if (botToken && (String(text || "").trim() || outFiles.length)) {
+              sendSingleMessageToTelegram({
+                botToken,
+                chatId: owner,
+                threadId,
+                role: "assistant",
+                text: String(text || ""),
+                files: outFiles,
+                owner,
+                agentId,
+                mediaStore,
+                fetchImpl,
+                disableNotification: false,
+                replyToMessageId,
+              })
+                .then((sent) => {
+                  recordMirroredMessage(stateStore, key, owner, {
+                    role: "assistant",
+                    text: String(text || ""),
+                    files: outFiles,
+                    tgMsgIds: sent.tgMsgIds,
+                    chatId: owner,
+                    threadId,
+                  });
+                })
+                .catch(() => {});
+            }
+            broadcastToOwner(owner, "chat", {
+              sessionKey: key,
+              runId,
+              state: aborted ? "aborted" : "final",
+              message: { role: "assistant", content: [{ type: "text", text }] },
+            });
+          },
+          onError: ({ runId, error }) => {
+            stopTyping();
+            replyTg(`⚠️ ${error || "Ошибка AGY"}`).catch(() => {});
+            broadcastToOwner(owner, "chat", {
+              sessionKey: key,
+              runId,
+              state: "error",
+              errorMessage: error,
+            });
+          },
+        });
+      } catch (err) {
+        stopTyping();
+        await replyTg(`⚠️ ${err?.message || "Не удалось запустить AGY"}`);
+        sendJson(res, 200, { ok: true, claimed: true, engine: "agy", error: err?.message || String(err) });
+        return true;
+      }
+
+      broadcastToOwner(owner, "sessions", { action: "sent", sessionKey: key, runId: result.runId });
+      sendJson(res, 200, { ok: true, claimed: true, engine: "agy", sessionKey: key, runId: result.runId });
+      return true;
+    }
+
+    // Linked non-native OpenClaw session (started in Amadeus, then synced to a Telegram topic)
+    if (!rawText) {
+      sendJson(res, 200, { ok: true, claimed: true, engine: "openclaw" });
+      return true;
+    }
+    if (/^\/stop(?:@[a-z0-9_]+)?(?:\s|$)/i.test(rawText)) {
+      await gateway.request("chat.abort", { sessionKey: key }).catch(() => {});
+      await replyTg("остановлено.");
+      sendJson(res, 200, { ok: true, claimed: true, engine: "openclaw", command: "stop" });
+      return true;
+    }
+    const sessMeta = stateStore.getSession(key) || {};
+    const ws = sessMeta?.workspace;
+    let outgoing = replyToBody ? `[В ответ на сообщение: ${replyToBody.slice(0, 600)}]\n\n${rawText}` : rawText;
+    if (ws?.mode === "vm" && ws.absPath) {
+      outgoing = `[Amadeus workspace: VM dir ${ws.absPath}]\n\n${outgoing}`;
+    } else if (ws?.mode === "pc" && (ws.name || ws.deviceLabel)) {
+      const devHint = ws.deviceLabel ? ` on device "${ws.deviceLabel}"` : "";
+      const pathHint = ws.localPath ? ` (${ws.localPath})` : "";
+      outgoing = `[Amadeus workspace: PC folder "${ws.name || "project"}"${devHint}${pathHint} via amadeus_* tools; clickable Explorer/artifact links supported via markdown link to explorer://rel/path or full local path]\n\n${outgoing}`;
+    }
+    recordMirroredMessage(stateStore, key, owner, {
+      role: "user",
+      text: rawText,
+      tgMsgIds: replyToMessageId ? [replyToMessageId] : [],
+      chatId: owner,
+      threadId,
+    });
+    const runId = crypto.randomUUID();
+    const resp = await gateway.request(
+      "chat.send",
+      {
+        sessionKey: key,
+        message: outgoing,
+        deliver: false,
+        idempotencyKey: runId,
+      },
+      60_000
+    );
+    const finalRunId = resp?.runId || runId;
+    if (activeRuns) {
+      let runSet = activeRuns.get(key);
+      if (!runSet) {
+        runSet = new Set();
+        activeRuns.set(key, runSet);
+      }
+      runSet.add(finalRunId);
+      setTimeout(() => {
+        activeRuns.get(key)?.delete(finalRunId);
+        if (activeRuns.get(key)?.size === 0) activeRuns.delete(key);
+      }, 15 * 60 * 1000).unref?.();
+    }
+    if (pendingMirrors) {
+      pendingMirrors.set(finalRunId, {
+        sessionKey: key,
+        chatId: owner,
+        threadId,
+        replyToMessageId,
+        sentAt: Date.now(),
+        sentKeys: new Set(),
+      });
+      setTimeout(() => pendingMirrors.delete(finalRunId), 15 * 60 * 1000).unref?.();
+    }
+    broadcastToOwner(owner, "status", { sessionKey: key, runId: finalRunId, text: "ожидание ответа…" });
+    broadcastToOwner(owner, "sessions", { action: "sent", sessionKey: key, runId: finalRunId });
+    sendJson(res, 200, { ok: true, claimed: true, engine: "openclaw", sessionKey: key, runId: finalRunId });
     return true;
   }
 
