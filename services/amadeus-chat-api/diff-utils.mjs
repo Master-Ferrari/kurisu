@@ -376,7 +376,21 @@ export function extractDiffsFromToolCall(name, rawArgs, { contentBlocks = null, 
     return out;
   }
 
-  // 3. amadeus_write (PC workspace tool)
+  // 3. amadeus_edit / amadeus_write (PC workspace tools)
+  if (low === "amadeus_edit") {
+    const p = pickString(args, ["path", "file_path", "filePath"]);
+    if (!p) return out;
+    const target = pickRawString(args, ["target", "old_string", "oldText"]) ?? "";
+    const replacement = pickRawString(args, ["replacement", "new_string", "newText"]) ?? "";
+    if (target || replacement) {
+      const d = computeUnifiedDiff(target, replacement);
+      if (d.added > 0 || d.removed > 0 || target !== replacement) {
+        out.push({ path: p, status: "modified", ...d, sourceHint: "pc" });
+      }
+    }
+    return out;
+  }
+
   if (low === "amadeus_write") {
     const p = pickString(args, ["path", "file_path", "filePath"]);
     if (!p) return out;

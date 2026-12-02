@@ -1,6 +1,7 @@
 import { spawn, execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -258,16 +259,24 @@ function describeAgyToolStatus(name, upd, args) {
   if (typeof args?.toolSummary === "string" && args.toolSummary.trim()) return args.toolSummary.trim().slice(0, 76);
   if (typeof args?.Description === "string" && args.Description.trim()) return args.Description.trim().slice(0, 76);
   const low = String(name || "").toLowerCase();
-  if ((low === "read_file" || low === "view_file") && typeof args?.Path === "string") {
-    return `чтение: ${path.basename(args.Path)}`;
+  if ((low === "read_file" || low === "view_file" || low === "amadeus_read") && typeof (args?.Path || args?.path) === "string") {
+    return `чтение: ${path.basename(args.Path || args.path)}`;
   }
-  if ((low === "write_file" || low === "edit_file") && typeof args?.Path === "string") {
-    return `${low === "write_file" ? "запись" : "правка"}: ${path.basename(args.Path)}`;
+  if ((low === "write_file" || low === "edit_file" || low === "amadeus_write" || low === "amadeus_edit") && typeof (args?.Path || args?.path) === "string") {
+    const verb = low === "write_file" || low === "amadeus_write" ? "запись" : "правка";
+    return `${verb}: ${path.basename(args.Path || args.path)}`;
   }
-  if (low === "run_command" && typeof args?.CommandLine === "string") {
-    return `команда: ${args.CommandLine.split(/\r?\n/)[0].trim().slice(0, 56)}`;
+  if (low === "amadeus_list") {
+    const p = typeof args?.path === "string" && args.path.trim() && args.path.trim() !== "." ? `: ${args.path.trim().slice(0, 48)}` : "…";
+    return `список файлов${p}`;
   }
-  if (low === "search_web" && typeof args?.query === "string") {
+  if (low === "amadeus_status") {
+    return "проверка связи с ПК…";
+  }
+  if ((low === "run_command" || low === "amadeus_exec") && typeof (args?.CommandLine || args?.command) === "string") {
+    return `команда: ${String(args.CommandLine || args.command).split(/\r?\n/)[0].trim().slice(0, 56)}`;
+  }
+  if ((low === "search_web" || low === "amadeus_search") && typeof args?.query === "string") {
     return `поиск: ${args.query.trim().slice(0, 56)}`;
   }
   if (low === "invoke_subagent") {
@@ -464,6 +473,9 @@ export function createAgyBackend({
   mountsRoot = DEFAULT_MOUNTS_ROOT,
   pcMcpScript = DEFAULT_PC_MCP_SCRIPT,
   pilotCall = null,
+  pcProxy = null,
+  getPcBridgeUrl = null,
+  sessionInitTimeoutMs = 60_000,
   bgDebounceMs = 1600,
   onBackgroundEvent = () => {},
   spawnImpl = spawn,
@@ -541,25 +553,6 @@ export function createAgyBackend({
     return false;
   }
 
-  function computeBindStamp(dir) {
-    try {
-      const st = fs.statSync(dir);
-      let projSig = "";
-      try {
-        const pst = fs.statSync(path.join(dir, "project"));
-        projSig = `${pst.dev}:${pst.ino}`;
-      } catch {}
-      let sockSig = "";
-      try {
-        const sst = fs.statSync(path.join(dir, "powershell.sock"));
-        sockSig = `${sst.ino}:${sst.ctimeMs}`;
-      } catch {}
-      return `${st.dev}:${st.ino}|${projSig}|${sockSig}`;
-    } catch {
-      return "";
-    }
-  }
-
   function hasActiveSchedulesForOwner(ownerStr, client) {
     const now = Date.now();
     for (const s of sessions.values()) {
@@ -620,9 +613,21 @@ export function createAgyBackend({
     client.proc = null;
     client.initPromise = null;
     if (proc) {
+      let exited = false;
+      proc.once?.("exit", () => {
+        exited = true;
+      });
       try {
         proc.kill("SIGTERM");
       } catch {}
+      const killTimer = setTimeout(() => {
+        if (!exited && !proc.killed) {
+          try {
+            proc.kill("SIGKILL");
+          } catch {}
+        }
+      }, 2500);
+      killTimer.unref?.();
     }
   }
 
@@ -674,26 +679,15 @@ export function createAgyBackend({
     const needBinds = (extraBindDirs || []).map((d) => String(d || "").trim()).filter(Boolean);
     const existing = acpClients.get(ownerStr);
     if (existing && existing.proc && !existing.proc.killed && existing.initPromise) {
-      const needsRecycle = needBinds.some((d) => {
-        if (!existing.boundDirs.has(d)) return true;
-        const prevStamp = existing.boundStamps?.get(d) || "";
-        const curStamp = computeBindStamp(d);
-        return Boolean(curStamp && prevStamp && curStamp !== prevStamp);
-      });
+      const needsRecycle = needBinds.some((d) => !existing.boundDirs.has(d));
       if (!needsRecycle) {
         await existing.initPromise;
         resetIdleTimer(ownerStr);
         return existing;
       }
-      // Need a newly mounted or reconnected PC directory inside bwrap — recycle client if no other turn is running
+      // Need a newly requested bind directory inside bwrap — recycle client if no other turn is running
       if (!ownerHasRunningTurn(ownerStr, excludeSessionKey)) {
-        const merged = [...new Set([...existing.boundDirs, ...needBinds])].filter((d) => {
-          try {
-            return fs.existsSync(d);
-          } catch {
-            return false;
-          }
-        });
+        const merged = [...new Set([...existing.boundDirs, ...needBinds])];
         shutdownOwnerClient(ownerStr);
         return ensureAcp(ownerStr, merged, { excludeSessionKey });
       }
@@ -711,11 +705,6 @@ export function createAgyBackend({
     } catch {}
 
     const useBwrap = shouldSandboxOwner(ownerStr);
-    const boundStamps = new Map();
-    for (const d of needBinds) {
-      const st = computeBindStamp(d);
-      if (st) boundStamps.set(d, st);
-    }
     const client = {
       owner: ownerStr,
       proc: null,
@@ -724,7 +713,6 @@ export function createAgyBackend({
       rpcPending: new Map(),
       loadedAcpSessions: new Set(),
       boundDirs: new Set(needBinds),
-      boundStamps,
       sandboxed: useBwrap,
     };
     acpClients.set(ownerStr, client);
@@ -834,8 +822,9 @@ export function createAgyBackend({
         stderrTail = (stderrTail + chunk.toString("utf8")).slice(-4096);
       });
 
-      proc.on("exit", () => {
+      proc.on("exit", (code, signal) => {
         if (acpClients.get(ownerStr) === client && client.proc === proc) {
+          console.error(`[agy-backend] ACP exited for owner=${ownerStr} code=${code} signal=${signal} stderr=${stderrTail.trim().slice(-200)}`);
           acpClients.delete(ownerStr);
           clearTimeout(client.idleTimer);
           client.proc = null;
@@ -1418,7 +1407,39 @@ export function createAgyBackend({
           const resolvedP = candP && !path.isAbsolute(candP) && col.cwd ? path.resolve(col.cwd, candP) : candP;
           col.preSnapshots.set(callKey, snapshotTextFileSafe(resolvedP));
         }
-        const snap = col.preSnapshots?.get(callKey) || null;
+        let snap = col.preSnapshots?.get(callKey) || null;
+        if (!snap && lowName === "amadeus_write") {
+          const rawOut = upd.rawOutput || upd.output || upd.result;
+          const tryParseOut = (val) => {
+            if (!val) return null;
+            if (typeof val === "object" && !Array.isArray(val)) {
+              if (typeof val.existedBefore === "boolean") return val;
+              if (Array.isArray(val.content)) {
+                for (const blk of val.content) {
+                  if (blk && typeof blk.text === "string" && blk.text.trim().startsWith("{")) {
+                    try {
+                      const p = JSON.parse(blk.text);
+                      if (typeof p.existedBefore === "boolean") return p;
+                    } catch {}
+                  }
+                }
+              }
+            } else if (typeof val === "string" && val.trim().startsWith("{")) {
+              try {
+                const p = JSON.parse(val);
+                if (typeof p.existedBefore === "boolean") return p;
+              } catch {}
+            }
+            return null;
+          };
+          const parsedOut = tryParseOut(rawOut) || tryParseOut({ content: upd.content });
+          if (parsedOut) {
+            snap = {
+              existed: Boolean(parsedOut.existedBefore),
+              content: typeof parsedOut.previousContent === "string" ? parsedOut.previousContent : null,
+            };
+          }
+        }
         const extracted = extractDiffsFromToolCall(name, args, {
           contentBlocks: Array.isArray(upd.content) ? upd.content : null,
           preContent: snap?.content ?? null,
@@ -1722,125 +1743,200 @@ export function createAgyBackend({
       persist();
     }
 
-    async function resolvePcMount(ownerId, ws) {
-      if (ws?.mode !== "pc" || typeof pilotCall !== "function") return null;
-      let res;
+    async function probePcContext(ownerId, ws) {
+      if (ws?.mode !== "pc") return null;
+      const scope = {
+        owner: String(ownerId),
+        bindingId: String(ws.bindingId || ""),
+        deviceId: String(ws.deviceId || ""),
+        deviceLabel: String(ws.deviceLabel || ""),
+        localPath: String(ws.localPath || ""),
+        name: String(ws.name || ""),
+      };
+      if (pcProxy && typeof pcProxy.probeContext === "function") {
+        return pcProxy.probeContext(scope, { timeoutMs: 3500 });
+      }
+      if (typeof pilotCall !== "function") return null;
       try {
-        res = await pilotCall({ action: "devices", user: String(ownerId) });
-      } catch (err) {
-        return { online: false, wantedLabel: ws.deviceLabel || ws.name || "ПК", error: err?.message || "relay unavailable", onlineNames: [] };
-      }
-      const list = Array.isArray(res?.devices) ? res.devices : [];
-      let dev = null;
-      if (ws.bindingId || ws.deviceLabel || ws.deviceId) {
-        dev =
-          (ws.bindingId && list.find((d) => d.binding === ws.bindingId)) ||
-          (ws.deviceLabel && list.find((d) => d.label && d.label.toLowerCase() === String(ws.deviceLabel).toLowerCase())) ||
-          (ws.deviceId && list.find((d) => d.id === ws.deviceId)) ||
-          null;
-      } else {
-        dev = list[0] || null;
-      }
-      if (!dev?.id || !UUID_RE.test(dev.id)) {
-        return {
-          online: false,
-          wantedLabel: ws.deviceLabel || ws.name || "ПК",
-          onlineNames: list.map((d) => d.label || d.id?.slice(0, 8)).filter(Boolean),
-        };
-      }
-      const projectDir = path.join(mountsRoot, dev.id, "project");
-      try {
-        if (!fs.statSync(projectDir).isDirectory()) throw new Error("not a dir");
-        const rootReal = fs.realpathSync(projectDir);
+        const res = await pilotCall({ action: "devices", user: String(ownerId) });
+        const list = Array.isArray(res?.devices) ? res.devices : [];
+        const onlineNames = list.map((d) => d.label || d.id?.slice(0, 8)).filter(Boolean);
+        let dev = null;
+        if (ws.bindingId || ws.deviceLabel || ws.deviceId) {
+          dev =
+            (ws.bindingId && list.find((d) => d.binding === ws.bindingId)) ||
+            (ws.deviceLabel && list.find((d) => d.label && d.label.toLowerCase() === String(ws.deviceLabel).toLowerCase())) ||
+            (ws.deviceId && list.find((d) => d.id === ws.deviceId)) ||
+            null;
+        } else {
+          dev = list[0] || null;
+        }
+        if (!dev?.id || !UUID_RE.test(dev.id)) {
+          return { online: false, wantedLabel: ws.deviceLabel || ws.name || "ПК", onlineNames };
+        }
+        const projectDir = path.join(mountsRoot, dev.id, "project");
+        const dirents = await fsp.readdir(projectDir, { withFileTypes: true }).catch(() => null);
+        if (!dirents) {
+          return { online: false, wantedLabel: dev.label || ws.deviceLabel || ws.name || "ПК", onlineNames };
+        }
+        dirents.sort((a, b) => (a.isDirectory() ? 0 : 1) - (b.isDirectory() ? 0 : 1) || a.name.localeCompare(b.name));
+        const entries = dirents.slice(0, 40).map((d) => (d.isDirectory() ? `${d.name}/` : d.name));
+        const docs = [];
+        for (const docName of ["AGENTS.md", "CLAUDE.md"]) {
+          if (!dirents.some((d) => d.isFile() && d.name === docName)) continue;
+          try {
+            const raw = (await fsp.readFile(path.join(projectDir, docName), "utf8")).trim();
+            if (raw) docs.push({ name: docName, text: raw.slice(0, 6000) });
+          } catch {}
+        }
         return {
           online: true,
           deviceId: dev.id,
           deviceLabel: dev.label || ws.deviceLabel || "ПК",
           folderName: dev.shares?.[0]?.name || ws.name || "project",
-          rootReal,
+          localPath: ws.localPath || "",
+          entries,
+          docs,
         };
-      } catch {
-        return {
-          online: false,
-          wantedLabel: dev.label || ws.deviceLabel || ws.name || "ПК",
-          onlineNames: list.map((d) => d.label || d.id?.slice(0, 8)).filter(Boolean),
-        };
+      } catch (err) {
+        return { online: false, wantedLabel: ws.deviceLabel || ws.name || "ПК", error: err?.message || "relay unavailable", onlineNames: [] };
       }
+    }
+
+    function buildPcWorkspaceNotice(ws, pcInfo) {
+      const targetLabel = pcInfo?.deviceLabel || ws.deviceLabel || ws.name || "ПК";
+      const pathHint = ws.localPath || pcInfo?.folderName || ws.name || "папка проекта";
+      if (pcInfo && pcInfo.online) {
+        const lines = [
+          `[Среда работы: проект на ПК пользователя «${targetLabel}» (${pathHint}).`,
+          `- Для ВСЕХ операций с файлами и командами на ПК используй MCP-инструменты: amadeus_list, amadeus_read, amadeus_edit, amadeus_write, amadeus_search, amadeus_exec, amadeus_status.`,
+          `- НЕ используй встроенные read_file / edit_file / write_file / run_command для работы с проектом на ПК — они относятся к локальной песочнице Linux VM, а не к ПК пользователя.`,
+          `- При правке существующих файлов на ПК предпочитай amadeus_edit (точечная замена); при создании нового файла — amadeus_write.`,
+          `- Все пути в amadeus_* передавай относительными от корня папки проекта.]`,
+        ];
+        if (Array.isArray(pcInfo.entries) && pcInfo.entries.length) {
+          lines.push(`[Корень проекта на ПК: ${pcInfo.entries.join(", ")}]`);
+        }
+        if (Array.isArray(pcInfo.docs) && pcInfo.docs.length) {
+          for (const doc of pcInfo.docs) {
+            lines.push(`[Инструкции проекта из ${doc.name}:]\n${doc.text}`);
+          }
+        }
+        return lines.join("\n\n");
+      }
+      const onStr = pcInfo?.onlineNames?.length ? ` Онлайн сейчас: ${pcInfo.onlineNames.join(", ")}.` : "";
+      return `[Среда работы: к этому диалогу привязана папка на ПК «${pcInfo?.wantedLabel || targetLabel}» (${pathHint}), но устройство сейчас офлайн.${onStr} Не подменяй проект локальными файлами с VM; если нужно проверить подключение позже, вызови amadeus_status, иначе сообщи пользователю открыть Amadeus на этом ПК.]`;
     }
 
     const ownerStr = String(owner);
     const activeEntry = { runId, owner: ownerStr, acpSessionId: s.conversationId || "", aborted: false };
     running.set(s.key, activeEntry);
 
+    const isTimeoutError = (err) => /AGY ACP timeout/i.test(String(err?.message || err || ""));
+    const checkAborted = () => {
+      if (!activeEntry.aborted) return false;
+      if (running.get(s.key)?.runId === runId) running.delete(s.key);
+      onFinal({ runId, aborted: true, text: "", tools: [], steps: null });
+      return true;
+    };
+
     (async () => {
       let acpSid = "";
       try {
         let cwd = path.join(userBase, ownerStr);
         let mcpServers = [];
-        let extraBindDirs = [];
         let wsNotice = "";
 
         if (workspace?.mode === "vm" && workspace.absPath && fs.existsSync(workspace.absPath)) {
           cwd = workspace.absPath;
         } else if (workspace?.mode === "pc") {
-          onStatus?.({ runId, text: "подключение среды пк…" });
-          const pcMount = await resolvePcMount(owner, workspace);
-          if (pcMount?.online && pcMount.rootReal) {
-            cwd = pcMount.rootReal;
-            const pcDevDir = path.dirname(pcMount.rootReal);
-            extraBindDirs.push(pcDevDir);
-            if (pcMcpScript && fs.existsSync(pcMcpScript)) {
-              mcpServers = [
-                {
-                  name: "amadeus-pc",
-                  command: process.execPath,
-                  args: [pcMcpScript],
-                  env: [
+          // Hybrid PC mode: keep AGY cwd on fast local VM disk so session/new never stalls on SSHFS,
+          // and expose the PC dynamically through amadeus-pc MCP (survives PC reconnects & UUID changes).
+          if (pcMcpScript && fs.existsSync(pcMcpScript)) {
+            const bridgeUrl = typeof getPcBridgeUrl === "function" ? getPcBridgeUrl() : "";
+            const scopedToken =
+              pcProxy && bridgeUrl
+                ? pcProxy.mintToken({
+                    owner: ownerStr,
+                    bindingId: String(workspace.bindingId || ""),
+                    deviceId: String(workspace.deviceId || ""),
+                    deviceLabel: String(workspace.deviceLabel || ""),
+                    localPath: String(workspace.localPath || ""),
+                    name: String(workspace.name || ""),
+                  })
+                : "";
+            const mcpEnv =
+              bridgeUrl && scopedToken
+                ? [
+                    { name: "AMADEUS_PC_API_URL", value: bridgeUrl },
+                    { name: "AMADEUS_PC_TOKEN", value: scopedToken },
+                    { name: "AMADEUS_OWNER", value: ownerStr },
+                  ]
+                : [
                     { name: "AMADEUS_OWNER", value: ownerStr },
                     { name: "AMADEUS_BINDING_ID", value: String(workspace.bindingId || "") },
-                    { name: "AMADEUS_DEVICE_ID", value: String(pcMount.deviceId || workspace.deviceId || "") },
-                    { name: "AMADEUS_DEVICE_LABEL", value: String(pcMount.deviceLabel || workspace.deviceLabel || "") },
-                    { name: "AMADEUS_MOUNT_DIR", value: pcMount.rootReal },
-                    { name: "AMADEUS_SOCK_PATH", value: path.join(pcDevDir, "powershell.sock") },
+                    { name: "AMADEUS_DEVICE_ID", value: String(workspace.deviceId || "") },
+                    { name: "AMADEUS_DEVICE_LABEL", value: String(workspace.deviceLabel || "") },
                     { name: "AMADEUS_MOUNTS_ROOT", value: String(mountsRoot) },
-                  ],
-                },
-              ];
-            }
-            wsNotice = [
-              `[Среда работы: папка на ПК пользователя «${pcMount.deviceLabel}» (${workspace.localPath || pcMount.folderName}) смонтирована напрямую в текущую рабочую директорию ${cwd}.`,
-              `- Штатные файловые инструменты (read_file, edit_file, write_file, поиск) работают прямо с файлами этой папки ПК.`,
-              mcpServers.length
-                ? `- Для выполнения shell-команд (тесты, сборка, git и т.д.) на самом ПК пользователя используй MCP-инструмент amadeus_exec (PowerShell на Windows / zsh на macOS), а НЕ run_command (который выполняется на Linux-сервере VM).]`
-                : `- Примечание: локальные команды run_command выполняются на Linux-сервере VM, а не на ПК пользователя.]`,
-            ].join("\n");
-          } else if (pcMount && !pcMount.online) {
-            const onStr = pcMount.onlineNames?.length ? ` Онлайн сейчас: ${pcMount.onlineNames.join(", ")}.` : "";
-            wsNotice = `[Среда работы: к этому диалогу привязана папка на ПК «${pcMount.wantedLabel}» (${workspace.localPath || workspace.name || "папка"}), но устройство сейчас офлайн и не примонтировано.${onStr} Не используй чужие файлы с сервера VM вместо проекта с ПК; сообщи пользователю, что нужно открыть Amadeus на этом ПК.]`;
+                  ];
+            mcpServers = [
+              {
+                name: "amadeus-pc",
+                command: process.execPath,
+                args: [pcMcpScript],
+                env: mcpEnv,
+              },
+            ];
           }
         }
         try {
           fs.mkdirSync(cwd, { recursive: true, mode: 0o750 });
         } catch {}
 
-        onStatus?.({
-          runId,
-          text: acpClients.get(ownerStr)?.proc ? "инициализация сессии…" : "запуск AGY…",
-        });
-        const client = await ensureAcp(ownerStr, extraBindDirs, { excludeSessionKey: s.key });
+        // Stable env signature: excludes ephemeral PC device UUID so PC reconnects never wipe conversationId!
+        const envSig =
+          workspace?.mode === "pc"
+            ? JSON.stringify({
+                mode: "pc",
+                binding: String(workspace.bindingId || workspace.deviceLabel || workspace.name || ""),
+                localPath: String(workspace.localPath || ""),
+                mcp: mcpServers.length > 0,
+              })
+            : JSON.stringify({
+                mode: workspace?.mode || "none",
+                cwd,
+                mcp: mcpServers.length > 0,
+              });
 
-        const envSig = JSON.stringify({
-          mode: workspace?.mode || "none",
-          cwd,
-          mcp: mcpServers.length > 0,
-        });
         const envChanged = Boolean(
           s.conversationId &&
             (s.lastAcpEnvSig ? s.lastAcpEnvSig !== envSig : workspace?.mode === "pc" || workspace?.mode === "vm")
         );
+        const needsPcContextProbe =
+          workspace?.mode === "pc" &&
+          (!s.conversationId || envChanged || !s.pcNoticeSentForSig || s.pcNoticeSentForSig !== envSig);
+
+        if (needsPcContextProbe) {
+          onStatus?.({ runId, text: "подключение среды пк…" });
+          const pcInfo = await probePcContext(ownerStr, workspace);
+          if (checkAborted()) return;
+          wsNotice = buildPcWorkspaceNotice(workspace, pcInfo);
+        }
+
+        const wasWarm = Boolean(acpClients.get(ownerStr)?.proc && !acpClients.get(ownerStr)?.proc?.killed);
+        onStatus?.({
+          runId,
+          text: wasWarm ? "инициализация сессии…" : "запуск AGY…",
+        });
+        let client = await ensureAcp(ownerStr, [], { excludeSessionKey: s.key });
+        if (checkAborted()) return;
+
         if (envChanged) {
           client.loadedAcpSessions.delete(s.conversationId);
           s.conversationId = "";
+        }
+
+        const ensureReplayContext = () => {
           if (!replayInjected && s.messages.length > 1) {
             const priorCtx = buildReplayContextBlock(s.messages.slice(0, -1));
             if (priorCtx) {
@@ -1848,16 +1944,36 @@ export function createAgyBackend({
               replayInjected = true;
             }
           }
-        }
+        };
 
-        const createFreshSession = async () => {
+        const createFreshSession = async (targetClient) => {
           try {
-            return await rpcRequest(client, "session/new", { cwd, mcpServers }, 30_000);
+            return await rpcRequest(targetClient, "session/new", { cwd, mcpServers }, sessionInitTimeoutMs);
           } catch (err) {
-            if (!mcpServers.length) throw err;
-            // Fallback without MCP servers if ACP rejects MCP handshake, keeping direct mounted PC cwd
+            // Never launch a concurrent second session/new when the first one timed out!
+            if (isTimeoutError(err) || !mcpServers.length) throw err;
+            console.error(`[agy-backend] session/new with MCP failed (${err?.message || err}); retrying without MCP`);
             mcpServers = [];
-            return await rpcRequest(client, "session/new", { cwd, mcpServers: [] }, 30_000);
+            return await rpcRequest(targetClient, "session/new", { cwd, mcpServers: [] }, sessionInitTimeoutMs);
+          }
+        };
+
+        const openFreshWithRecovery = async () => {
+          try {
+            return await createFreshSession(client);
+          } catch (err) {
+            if (!isTimeoutError(err)) throw err;
+            console.error(`[agy-backend] session/new timed out for owner=${ownerStr}; recycling ACP process`);
+            if (!ownerHasRunningTurn(ownerStr, s.key)) {
+              shutdownOwnerClient(ownerStr);
+              if (checkAborted()) return null;
+              onStatus?.({ runId, text: "перезапуск AGY…" });
+              client = await ensureAcp(ownerStr, [], { excludeSessionKey: s.key });
+              if (checkAborted()) return null;
+              onStatus?.({ runId, text: "инициализация сессии…" });
+              return await createFreshSession(client);
+            }
+            throw err;
           }
         };
 
@@ -1867,12 +1983,22 @@ export function createAgyBackend({
         } else if (s.conversationId) {
           onStatus?.({ runId, text: "инициализация сессии…" });
           try {
-            await rpcRequest(client, "session/load", { sessionId: s.conversationId, cwd, mcpServers }, 30_000);
+            await rpcRequest(client, "session/load", { sessionId: s.conversationId, cwd, mcpServers }, sessionInitTimeoutMs);
             acpSid = s.conversationId;
             client.loadedAcpSessions.add(acpSid);
-          } catch {
-            // Session not resumable in this ACP instance — start a fresh ACP session
-            const created = await createFreshSession();
+          } catch (loadErr) {
+            if (checkAborted()) return;
+            if (isTimeoutError(loadErr) && !ownerHasRunningTurn(ownerStr, s.key)) {
+              console.error(`[agy-backend] session/load timed out for owner=${ownerStr}; recycling ACP process`);
+              shutdownOwnerClient(ownerStr);
+              onStatus?.({ runId, text: "перезапуск AGY…" });
+              client = await ensureAcp(ownerStr, [], { excludeSessionKey: s.key });
+              if (checkAborted()) return;
+              onStatus?.({ runId, text: "инициализация сессии…" });
+            }
+            // Session not resumable in this ACP instance — start a fresh ACP session with replay handoff
+            const created = await openFreshWithRecovery();
+            if (!created && activeEntry.aborted) return;
             acpSid = created?.sessionId || "";
             if (acpSid) {
               s.conversationId = acpSid;
@@ -1882,7 +2008,8 @@ export function createAgyBackend({
           }
         } else {
           onStatus?.({ runId, text: "инициализация сессии…" });
-          const created = await createFreshSession();
+          const created = await openFreshWithRecovery();
+          if (!created && activeEntry.aborted) return;
           acpSid = created?.sessionId || "";
           if (acpSid) {
             s.conversationId = acpSid;
@@ -1890,13 +2017,23 @@ export function createAgyBackend({
             openedFresh = true;
           }
         }
+        if (checkAborted()) return;
+
+        if (openedFresh || envChanged) {
+          ensureReplayContext();
+        }
         if (acpSid) {
           s.lastAcpEnvSig = envSig;
           persist();
         }
-        if (wsNotice && (openedFresh || envChanged || workspace?.mode === "pc")) {
-          // Include concise workspace notice when entering/using PC workspace so agent knows cwd & amadeus_exec
-          if (openedFresh || envChanged || !s.pcNoticeSentForSig || s.pcNoticeSentForSig !== envSig) {
+        if (workspace?.mode === "pc" && (openedFresh || envChanged || !s.pcNoticeSentForSig || s.pcNoticeSentForSig !== envSig)) {
+          if (!wsNotice) {
+            onStatus?.({ runId, text: "подключение среды пк…" });
+            const pcInfo = await probePcContext(ownerStr, workspace);
+            if (checkAborted()) return;
+            wsNotice = buildPcWorkspaceNotice(workspace, pcInfo);
+          }
+          if (wsNotice) {
             prompt = wsNotice + "\n\n" + prompt;
             s.pcNoticeSentForSig = envSig;
             persist();
@@ -1919,6 +2056,7 @@ export function createAgyBackend({
         if (targetModelId) {
           onStatus?.({ runId, text: "настройка модели…" });
           await rpcRequest(client, "session/set_model", { sessionId: acpSid, modelId: targetModelId }, 15_000).catch(() => {});
+          if (checkAborted()) return;
         }
 
         const collector = {
@@ -1975,8 +2113,13 @@ export function createAgyBackend({
       } catch (err) {
         if (acpSid && activeTurns.get(acpSid)?.runId === runId) activeTurns.delete(acpSid);
         if (running.get(s.key)?.runId === runId) running.delete(s.key);
+        if (isTimeoutError(err) && !ownerHasRunningTurn(ownerStr, s.key)) {
+          console.error(`[agy-backend] Shutting down wedged ACP after timeout for owner=${ownerStr}: ${err?.message || err}`);
+          shutdownOwnerClient(ownerStr);
+        }
         if (activeEntry.aborted) return;
         const msg = err instanceof Error ? err.message : String(err);
+        console.error(`[agy-backend] sendTurn error owner=${ownerStr} key=${s.key}: ${msg}`);
         onError({ runId, error: msg });
       }
     })();

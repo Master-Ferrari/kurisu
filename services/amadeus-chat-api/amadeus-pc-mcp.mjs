@@ -1,16 +1,24 @@
 #!/usr/bin/env node
 /**
  * Minimal zero-dependency stdio MCP server exposing Amadeus PC workspace tools
- * (`amadeus_status`, `amadeus_list`, `amadeus_read`, `amadeus_write`, `amadeus_search`, `amadeus_exec`)
+ * (`amadeus_status`, `amadeus_list`, `amadeus_read`, `amadeus_edit`, `amadeus_write`, `amadeus_search`, `amadeus_exec`)
  * to AGY ACP sessions bound to a user's PC (`workspace.mode === "pc"`).
  *
- * Strictly scoped to the authenticated owner passed via environment variables.
+ * Preferred mode (inside bwrap sandbox): proxies calls over localhost HTTP (`AMADEUS_PC_API_URL`)
+ * using a per-workspace scoped bearer token (`AMADEUS_PC_TOKEN`), so PC reconnects and UUID rotations
+ * work seamlessly without restarting bwrap or mounting FUSE inside the sandbox.
+ *
+ * Fallback mode (direct): resolves local mount via `AMADEUS_MOUNT_DIR` or `pilot-files`.
  */
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
+import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import readline from "node:readline";
+
+const PC_API_URL = String(process.env.AMADEUS_PC_API_URL || "").trim();
+const PC_TOKEN = String(process.env.AMADEUS_PC_TOKEN || "").trim();
 
 const OWNER = String(process.env.AMADEUS_OWNER || "").trim();
 const BINDING_ID = String(process.env.AMADEUS_BINDING_ID || "").trim();
@@ -24,7 +32,7 @@ const PILOT_BIN = String(process.env.AMADEUS_PILOT_BIN || "/opt/kurisu-connect/p
 const OWNER_ID_RE = /^[1-9]\d{0,18}$/;
 const UUID_RE = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const SKIP_DIRS = new Set([".git", "node_modules", ".venv", "venv", "__pycache__", ".next", "dist", "build", "target", ".cache"]);
-const MAX_READ_BYTES = 64 * 1024;
+const MAX_READ_BYTES = 128 * 1024;
 const MAX_READ_LINES = 400;
 const MAX_WRITE_BYTES = 512 * 1024;
 const MAX_LIST_ENTRIES = 200;
@@ -32,6 +40,59 @@ const MAX_SEARCH_MATCHES = 50;
 const MAX_SEARCH_FILE_BYTES = 512 * 1024;
 const MAX_EXEC_CMD_BYTES = 4096;
 const MAX_EXEC_OUT_CHARS = 32 * 1024;
+
+function callPcBridge(tool, args = {}) {
+  return new Promise((resolve) => {
+    let urlObj;
+    try {
+      urlObj = new URL(PC_API_URL);
+    } catch {
+      return resolve({ ok: false, error: "Invalid AMADEUS_PC_API_URL" });
+    }
+    const payload = JSON.stringify({ tool, args });
+    const reqTimeout = tool === "amadeus_exec" ? 135_000 : 25_000;
+    const req = http.request(
+      {
+        hostname: urlObj.hostname,
+        port: Number(urlObj.port || 80),
+        path: urlObj.pathname + urlObj.search,
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "content-length": Buffer.byteLength(payload),
+          authorization: `Bearer ${PC_TOKEN}`,
+        },
+        timeout: reqTimeout,
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          const text = Buffer.concat(chunks).toString("utf8");
+          try {
+            const parsed = JSON.parse(text || "{}");
+            if (res.statusCode && res.statusCode >= 400 && parsed.ok === undefined) {
+              resolve({ ok: false, error: parsed.error || `HTTP ${res.statusCode}` });
+            } else {
+              resolve(parsed);
+            }
+          } catch {
+            resolve({ ok: false, error: `Invalid bridge response (HTTP ${res.statusCode || 0})` });
+          }
+        });
+      }
+    );
+    req.on("timeout", () => {
+      req.destroy();
+      resolve({ ok: false, error: `PC bridge request timed out (${tool})` });
+    });
+    req.on("error", (err) => {
+      resolve({ ok: false, error: `PC bridge unavailable: ${err.message}` });
+    });
+    req.write(payload);
+    req.end();
+  });
+}
 
 function pilotCall(payload) {
   return new Promise((resolve, reject) => {
@@ -99,7 +160,6 @@ async function resolveWorkspace() {
   if (!OWNER || !OWNER_ID_RE.test(OWNER)) {
     return { ok: false, error: "Invalid or missing AMADEUS_OWNER." };
   }
-  // Inside bwrap sandbox, mount dir and shell socket are pre-verified & bind-mounted by agy-backend (no sudo needed).
   if (DIRECT_MOUNT_DIR) {
     try {
       const st = await fs.stat(DIRECT_MOUNT_DIR);
@@ -173,8 +233,9 @@ async function resolveWorkspace() {
 
 async function toolStatus() {
   const ws = await resolveWorkspace();
-  if (!ws.ok) return { connected: false, error: ws.error };
+  if (!ws.ok) return { ok: false, connected: false, error: ws.error };
   return {
+    ok: true,
     connected: true,
     deviceLabel: ws.deviceLabel,
     folderName: ws.folderName,
@@ -188,14 +249,16 @@ async function toolList(args = {}) {
   if (!ws.ok) return { ok: false, error: ws.error };
   const target = await safeResolvePath(ws.rootReal, typeof args.path === "string" ? args.path : ".");
   const dirents = await fs.readdir(target, { withFileTypes: true });
-  const entries = [];
-  for (const d of dirents.slice(0, MAX_LIST_ENTRIES)) {
-    let size;
-    if (d.isFile()) {
-      try { size = (await fs.stat(path.join(target, d.name))).size; } catch {}
-    }
-    entries.push({ name: d.name, type: d.isDirectory() ? "dir" : d.isFile() ? "file" : "other", ...(size !== undefined ? { size } : {}) });
-  }
+  dirents.sort((a, b) => {
+    const ad = a.isDirectory() ? 0 : 1;
+    const bd = b.isDirectory() ? 0 : 1;
+    if (ad !== bd) return ad - bd;
+    return a.name.localeCompare(b.name);
+  });
+  const entries = dirents.slice(0, MAX_LIST_ENTRIES).map((d) => ({
+    name: d.name,
+    type: d.isDirectory() ? "dir" : d.isFile() ? "file" : "other",
+  }));
   return { ok: true, path: path.relative(ws.rootReal, target).replace(/\\/g, "/") || ".", entries, truncated: dirents.length > MAX_LIST_ENTRIES };
 }
 
@@ -221,7 +284,44 @@ async function toolRead(args = {}) {
   };
 }
 
+async function toolEdit(args = {}) {
+  const ws = await resolveWorkspace();
+  if (!ws.ok) return { ok: false, error: ws.error };
+  if (typeof args.path !== "string" || !args.path.trim()) return { ok: false, error: "Parameter 'path' is required." };
+  const targetText =
+    typeof args.target === "string"
+      ? args.target
+      : typeof args.old_string === "string"
+        ? args.old_string
+        : null;
+  const replacement =
+    typeof args.replacement === "string"
+      ? args.replacement
+      : typeof args.new_string === "string"
+        ? args.new_string
+        : null;
+  if (!targetText) return { ok: false, error: "Parameter 'target' must be a non-empty string." };
+  if (replacement === null) return { ok: false, error: "Parameter 'replacement' must be a string." };
+  const target = await safeResolvePath(ws.rootReal, args.path);
+  const raw = await fs.readFile(target, "utf8");
+  if (!raw.includes(targetText)) return { ok: false, error: "Target text not found in file." };
+  let count = 0;
+  let pos = 0;
+  while ((pos = raw.indexOf(targetText, pos)) !== -1) {
+    count++;
+    pos += targetText.length;
+  }
+  if (count > 1 && !args.replaceAll) {
+    return { ok: false, error: `Target text matched ${count} times. Provide more context or set replaceAll=true.` };
+  }
+  const next = args.replaceAll ? raw.split(targetText).join(replacement) : raw.replace(targetText, () => replacement);
+  if (Buffer.byteLength(next, "utf8") > MAX_WRITE_BYTES) return { ok: false, error: `Result exceeds ${MAX_WRITE_BYTES} bytes.` };
+  await fs.writeFile(target, next, "utf8");
+  return { ok: true, path: path.relative(ws.rootReal, target).replace(/\\/g, "/"), replacements: args.replaceAll ? count : 1, bytes: Buffer.byteLength(next, "utf8") };
+}
+
 async function toolWrite(args = {}) {
+  if (String(args.mode || "").toLowerCase() === "replace") return toolEdit(args);
   const ws = await resolveWorkspace();
   if (!ws.ok) return { ok: false, error: ws.error };
   if (typeof args.path !== "string" || !args.path.trim()) return { ok: false, error: "Parameter 'path' is required." };
@@ -283,7 +383,7 @@ async function toolExec(args = {}) {
   const command = typeof args.command === "string" ? args.command : "";
   if (!command.trim()) return { ok: false, error: "Parameter 'command' is required." };
   if (Buffer.byteLength(command, "utf8") > MAX_EXEC_CMD_BYTES) return { ok: false, error: `Command exceeds ${MAX_EXEC_CMD_BYTES} bytes.` };
-  const timeoutMs = Math.min(Math.max(Number(args.timeoutMs ?? 130000) || 130000, 1000), 132000);
+  const timeoutMs = Math.min(Math.max(Number(args.timeoutMs ?? 120000) || 120000, 1000), 132000);
   return new Promise((resolve) => {
     const conn = net.createConnection(ws.sockPath);
     let raw = "";
@@ -326,12 +426,12 @@ async function toolExec(args = {}) {
 const TOOLS = [
   {
     name: "amadeus_status",
-    description: "Check connection status of the user's PC workspace mounted via Amadeus.",
+    description: "Check live connection status of the user's PC workspace mounted via Amadeus.",
     inputSchema: { type: "object", properties: {} },
   },
   {
     name: "amadeus_list",
-    description: "List files and directories inside the user's mounted PC project folder.",
+    description: "List files and directories inside the user's connected PC project folder.",
     inputSchema: {
       type: "object",
       properties: { path: { type: "string", description: "Relative path inside the PC project folder (default '.')" } },
@@ -339,7 +439,7 @@ const TOOLS = [
   },
   {
     name: "amadeus_read",
-    description: "Read a text file inside the user's mounted PC project folder.",
+    description: "Read a text file inside the user's connected PC project folder.",
     inputSchema: {
       type: "object",
       required: ["path"],
@@ -351,8 +451,22 @@ const TOOLS = [
     },
   },
   {
+    name: "amadeus_edit",
+    description: "Surgically replace an exact substring inside an existing text file in the user's PC project folder. Prefer this over amadeus_write when editing existing files.",
+    inputSchema: {
+      type: "object",
+      required: ["path", "target", "replacement"],
+      properties: {
+        path: { type: "string", description: "Relative file path inside the PC project folder" },
+        target: { type: "string", description: "Exact existing text to replace (include surrounding lines for uniqueness)" },
+        replacement: { type: "string", description: "Replacement text" },
+        replaceAll: { type: "boolean", description: "Replace all occurrences instead of requiring a single unique match" },
+      },
+    },
+  },
+  {
     name: "amadeus_write",
-    description: "Create or overwrite a text file inside the user's mounted PC project folder.",
+    description: "Create a new file or overwrite an entire text file inside the user's connected PC project folder.",
     inputSchema: {
       type: "object",
       required: ["path", "content"],
@@ -364,7 +478,7 @@ const TOOLS = [
   },
   {
     name: "amadeus_search",
-    description: "Search filenames and text content inside the user's mounted PC project folder.",
+    description: "Search filenames and text content inside the user's connected PC project folder.",
     inputSchema: {
       type: "object",
       required: ["query"],
@@ -388,11 +502,23 @@ const TOOLS = [
   },
 ];
 
+const VALID_TOOLS = new Set(TOOLS.map((t) => t.name));
+
 function send(msg) {
   process.stdout.write(JSON.stringify(msg) + "\n");
 }
 
+let inFlight = 0;
+let stdinClosed = false;
+function maybeExit() {
+  if (stdinClosed && inFlight <= 0) process.exit(0);
+}
+
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("close", () => {
+  stdinClosed = true;
+  maybeExit();
+});
 rl.on("line", async (line) => {
   const trimmed = line.trim();
   if (!trimmed) return;
@@ -404,6 +530,7 @@ rl.on("line", async (line) => {
   }
   const { id, method, params } = req;
   if (id === undefined || id === null) return; // Notification
+  inFlight++;
   try {
     if (method === "initialize") {
       send({
@@ -412,7 +539,7 @@ rl.on("line", async (line) => {
         result: {
           protocolVersion: params?.protocolVersion || "2024-11-05",
           capabilities: { tools: {} },
-          serverInfo: { name: "amadeus-pc", version: "1.0.0" },
+          serverInfo: { name: "amadeus-pc", version: "2.0.0" },
         },
       });
       return;
@@ -428,16 +555,21 @@ rl.on("line", async (line) => {
     if (method === "tools/call") {
       const name = String(params?.name || "");
       const args = params?.arguments && typeof params.arguments === "object" ? params.arguments : {};
-      let payload;
-      if (name === "amadeus_status") payload = await toolStatus();
-      else if (name === "amadeus_list") payload = await toolList(args);
-      else if (name === "amadeus_read") payload = await toolRead(args);
-      else if (name === "amadeus_write") payload = await toolWrite(args);
-      else if (name === "amadeus_search") payload = await toolSearch(args);
-      else if (name === "amadeus_exec") payload = await toolExec(args);
-      else {
+      if (!VALID_TOOLS.has(name)) {
         send({ jsonrpc: "2.0", id, error: { code: -32601, message: `Unknown tool: ${name}` } });
         return;
+      }
+      let payload;
+      if (PC_API_URL && PC_TOKEN) {
+        payload = await callPcBridge(name, args);
+      } else {
+        if (name === "amadeus_status") payload = await toolStatus();
+        else if (name === "amadeus_list") payload = await toolList(args);
+        else if (name === "amadeus_read") payload = await toolRead(args);
+        else if (name === "amadeus_edit") payload = await toolEdit(args);
+        else if (name === "amadeus_write") payload = await toolWrite(args);
+        else if (name === "amadeus_search") payload = await toolSearch(args);
+        else if (name === "amadeus_exec") payload = await toolExec(args);
       }
       send({
         jsonrpc: "2.0",
@@ -452,5 +584,8 @@ rl.on("line", async (line) => {
     send({ jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${method}` } });
   } catch (err) {
     send({ jsonrpc: "2.0", id, error: { code: -32000, message: err instanceof Error ? err.message : String(err) } });
+  } finally {
+    inFlight--;
+    maybeExit();
   }
 });

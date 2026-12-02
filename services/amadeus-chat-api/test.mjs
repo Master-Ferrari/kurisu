@@ -2006,28 +2006,58 @@ test("AGY backend supports fork (divergence) and rewind (time-leap) with context
   assert.equal(orig.replayContextMessages.length, 2);
 });
 
-test("AGY backend mounts PC workspace directly as cwd + attaches amadeus-pc MCP server", async () => {
+test("AGY backend hybrid PC mode keeps fast local cwd, auto-probes AGENTS.md, survives UUID reconnects, and proxies amadeus_edit/write diffs", async () => {
   const { createAgyBackend } = await import("./agy-backend.mjs");
+  const { createPcWorkspaceProxy } = await import("./pc-workspace-proxy.mjs");
   const { spawn } = await import("node:child_process");
   const { EventEmitter } = await import("node:events");
   const { PassThrough } = await import("node:stream");
 
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "amadeus-agypc-"));
-  const devId = "1df51b2c-60e9-4b91-a18d-6c888d7b49ce";
-  const projectDir = path.join(tmp, "mounts", devId, "project");
-  await fs.mkdir(projectDir, { recursive: true });
-  await fs.writeFile(path.join(projectDir, "README.md"), "# Sleep project\n");
+  const devId1 = "1df51b2c-60e9-4b91-a18d-6c888d7b49ce";
+  const devId2 = "9ab42d1e-77c3-4e82-b10a-3d217f8c51ab";
+  const projectDir1 = path.join(tmp, "mounts", devId1, "project");
+  const projectDir2 = path.join(tmp, "mounts", devId2, "project");
+  await fs.mkdir(path.join(projectDir1, "src"), { recursive: true });
+  await fs.mkdir(path.join(projectDir2, "src"), { recursive: true });
+  await fs.writeFile(path.join(projectDir1, "README.md"), "# Sleep project\n");
+  await fs.writeFile(path.join(projectDir1, "AGENTS.md"), "Always run tests before deploy.\n");
+  await fs.writeFile(path.join(projectDir1, "src", "app.js"), "const version = 1;\nconsole.log(version);\n");
+  await fs.writeFile(path.join(projectDir2, "src", "app.js"), "const version = 1;\nconsole.log(version);\n");
+
+  let activeDevId = devId1;
+  const mockPilot = async ({ action }) =>
+    action === "devices"
+      ? { devices: [{ id: activeDevId, binding: "b-pc1", label: "DESKTOP-TEST", shares: [{ name: "sleep" }] }] }
+      : {};
+
+  // Spin up chat API server to test scoped /internal/pc-tools HTTP bridge end-to-end
+  const { server } = createChatApiServer({
+    gateway: { ready: true, async request() { return { ok: true }; } },
+    openclawConfig: { channels: { telegram: { allowFrom: ["364441410"] } } },
+    openclawDir: tmp,
+    adminMetaPath: path.join(tmp, "admin-users.json"),
+    internalKey: INTERNAL_KEY,
+    pilot: mockPilot,
+    agyOpts: { mountsRoot: path.join(tmp, "mounts") },
+    stateStore: new StateStore(path.join(tmp, "state.json")),
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const bridgeUrl = `http://127.0.0.1:${port}/internal/pc-tools`;
 
   const seenSessionNews = [];
   const seenPrompts = [];
+  let spawnCount = 0;
 
   function fakeSpawn() {
+    spawnCount++;
     const child = new EventEmitter();
     child.stdin = new PassThrough();
     child.stdout = new PassThrough();
     child.stderr = new PassThrough();
     child.killed = false;
-    child.kill = () => { child.killed = true; child.emit("close", 0); };
+    child.kill = () => { child.killed = true; child.emit("exit", 0, null); };
     let buf = "";
     child.stdin.on("data", (chunk) => {
       buf += chunk.toString("utf8");
@@ -2063,14 +2093,15 @@ test("AGY backend mounts PC workspace directly as cwd + attaches amadeus-pc MCP 
     return child;
   }
 
+  const pcProxy = createPcWorkspaceProxy({ pilot: mockPilot, mountsRoot: path.join(tmp, "mounts"), deviceCacheTtlMs: 50 });
   const agy = createAgyBackend({
     agyBin: "agy",
+    sandbox: false,
     userBase: path.join(tmp, "user-repos"),
     mountsRoot: path.join(tmp, "mounts"),
-    pilotCall: async ({ action }) =>
-      action === "devices"
-        ? { devices: [{ id: devId, binding: "b-pc1", label: "DESKTOP-TEST", shares: [{ name: "sleep" }] }] }
-        : {},
+    pilotCall: mockPilot,
+    pcProxy,
+    getPcBridgeUrl: () => bridgeUrl,
     spawnImpl: fakeSpawn,
   });
 
@@ -2080,6 +2111,7 @@ test("AGY backend mounts PC workspace directly as cwd + attaches amadeus-pc MCP 
       workspace: { mode: "pc", bindingId: "b-pc1", deviceLabel: "DESKTOP-TEST", localPath: "C:\\repos\\sleep", name: "sleep" },
     });
 
+    // Turn 1: fast local VM cwd (NOT slow SSHFS mount!), MCP bridge attached, AGENTS.md + root entries probed!
     await new Promise((resolve, reject) => {
       agy.sendTurn({
         sessionKey: sess.key,
@@ -2091,17 +2123,44 @@ test("AGY backend mounts PC workspace directly as cwd + attaches amadeus-pc MCP 
       });
     });
 
+    assert.equal(spawnCount, 1);
     assert.equal(seenSessionNews.length, 1);
-    assert.equal(seenSessionNews[0].cwd, await fs.realpath(projectDir));
+    assert.equal(seenSessionNews[0].cwd, path.join(tmp, "user-repos", "364441410"));
     assert.equal(seenSessionNews[0].mcpServers.length, 1);
     assert.equal(seenSessionNews[0].mcpServers[0].name, "amadeus-pc");
-    assert.match(seenPrompts[0].prompt[0].text, /amadeus_exec/);
+    const mcpEnvMap = Object.fromEntries(seenSessionNews[0].mcpServers[0].env.map((e) => [e.name, e.value]));
+    assert.equal(mcpEnvMap.AMADEUS_PC_API_URL, bridgeUrl);
+    assert.match(mcpEnvMap.AMADEUS_PC_TOKEN, /^[a-f0-9]{64}$/);
+    assert.match(seenPrompts[0].prompt[0].text, /amadeus_edit/);
+    assert.match(seenPrompts[0].prompt[0].text, /Always run tests before deploy/);
+    assert.match(seenPrompts[0].prompt[0].text, /README\.md/);
 
-    // Verify amadeus-pc-mcp.mjs responds to MCP initialize + tools/list
+    // Turn 2 AFTER PC reconnects with a BRAND NEW UUID (devId2):
+    // conversationId is preserved AND ACP process is NOT restarted!
+    activeDevId = devId2;
+    await new Promise((resolve, reject) => {
+      agy.sendTurn({
+        sessionKey: sess.key,
+        owner: "364441410",
+        text: "а теперь после реконнекта?",
+        workspace: sess.workspace,
+        onFinal: resolve,
+        onError: (e) => reject(new Error(e.error)),
+      });
+    });
+    assert.equal(spawnCount, 1);
+    assert.equal(seenSessionNews.length, 1);
+    assert.equal(sess.conversationId, "sid-1");
+
+    // Verify amadeus-pc-mcp.mjs responds to initialize + tools/list + live amadeus_edit via direct/bridge
     const mcpPath = path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "amadeus-pc-mcp.mjs");
     const mcpOut = await new Promise((resolve, reject) => {
       const proc = spawn(process.execPath, [mcpPath], {
-        env: { ...process.env, AMADEUS_OWNER: "364441410", AMADEUS_MOUNTS_ROOT: path.join(tmp, "mounts") },
+        env: {
+          ...process.env,
+          AMADEUS_OWNER: "364441410",
+          AMADEUS_MOUNT_DIR: projectDir2,
+        },
         stdio: ["pipe", "pipe", "pipe"],
       });
       const lines = [];
@@ -2112,7 +2171,7 @@ test("AGY backend mounts PC workspace directly as cwd + attaches amadeus-pc MCP 
         while ((nl = buf.indexOf("\n")) !== -1) {
           lines.push(JSON.parse(buf.slice(0, nl)));
           buf = buf.slice(nl + 1);
-          if (lines.length >= 2) {
+          if (lines.length >= 3) {
             proc.kill();
             resolve(lines);
           }
@@ -2121,12 +2180,177 @@ test("AGY backend mounts PC workspace directly as cwd + attaches amadeus-pc MCP 
       proc.once("error", reject);
       proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } }) + "\n");
       proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }) + "\n");
+      proc.stdin.write(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 3,
+          method: "tools/call",
+          params: { name: "amadeus_edit", arguments: { path: "src/app.js", target: "const version = 1;", replacement: "const version = 2;" } },
+        }) + "\n"
+      );
     });
     assert.equal(mcpOut[0].result.serverInfo.name, "amadeus-pc");
     const toolNames = mcpOut[1].result.tools.map((t) => t.name);
     assert.ok(toolNames.includes("amadeus_exec"));
+    assert.ok(toolNames.includes("amadeus_edit"));
     assert.ok(toolNames.includes("amadeus_read"));
     assert.ok(toolNames.includes("amadeus_list"));
+    const editRes = JSON.parse(mcpOut[2].result.content[0].text);
+    assert.equal(editRes.ok, true);
+    assert.match(await fs.readFile(path.join(projectDir2, "src", "app.js"), "utf8"), /const version = 2;/);
+
+    // Verify /internal/pc-tools rejects invalid bearer tokens with 403
+    const badBridge = await fetch(bridgeUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer deadbeef" },
+      body: JSON.stringify({ tool: "amadeus_status", args: {} }),
+    });
+    assert.equal(badBridge.status, 403);
+
+    // Verify pcProxy resolves dynamically after UUID rotation and returns previousContent on amadeus_write overwrite
+    const scope = pcProxy.verifyAuthHeader(`Bearer ${mcpEnvMap.AMADEUS_PC_TOKEN}`);
+    assert.equal(scope?.owner, "364441410");
+    await new Promise((r) => setTimeout(r, 60));
+    const listAfterRot = await pcProxy.executeTool(scope, "amadeus_list", { path: "src" });
+    assert.equal(listAfterRot.ok, true);
+    assert.ok(listAfterRot.entries.some((e) => e.name === "app.js"));
+    const writeAfterRot = await pcProxy.executeTool(scope, "amadeus_write", {
+      path: "src/app.js",
+      content: "const version = 3;\n",
+    });
+    assert.equal(writeAfterRot.ok, true);
+    assert.equal(writeAfterRot.existedBefore, true);
+    assert.match(writeAfterRot.previousContent, /const version = 2;/);
+
+    // Verify diff-utils extracts amadeus_edit with PC explorer path
+    const editDiffs = enrichDiffEntries(
+      extractDiffsFromToolCall("amadeus_edit", {
+        path: "src/app.js",
+        target: "const version = 1;",
+        replacement: "const version = 2;",
+      }),
+      { owner: "364441410", workspace: sess.workspace }
+    );
+    assert.equal(editDiffs.length, 1);
+    assert.equal(editDiffs[0].added, 1);
+    assert.equal(editDiffs[0].removed, 1);
+    assert.equal(editDiffs[0].explorerPath, "C:\\repos\\sleep\\src\\app.js");
+  } finally {
+    agy.shutdown();
+    server.close();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("AGY backend recovers cleanly from wedged session/new timeout and honors abortTurn before session/prompt", async () => {
+  const { createAgyBackend } = await import("./agy-backend.mjs");
+  const { EventEmitter } = await import("node:events");
+  const { PassThrough } = await import("node:stream");
+
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "amadeus-agy-stab-"));
+  let spawnCount = 0;
+  let sessionNewCalls = [];
+  let promptCalls = 0;
+  let mode = "hang-first-proc";
+
+  function fakeSpawn() {
+    const procIdx = ++spawnCount;
+    const child = new EventEmitter();
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.killed = false;
+    child.kill = () => { child.killed = true; child.emit("exit", 0, null); };
+    let buf = "";
+    child.stdin.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      let nl;
+      while ((nl = buf.indexOf("\n")) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line);
+        if (msg.method === "initialize") {
+          child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }) + "\n");
+        } else if (msg.method === "session/new") {
+          sessionNewCalls.push({ procIdx, mcpCount: (msg.params?.mcpServers || []).length });
+          if (mode === "hang-first-proc" && procIdx === 1) {
+            // Simulate wedged ACP process on proc #1 (never answers session/new)
+            return;
+          }
+          if (mode === "slow-for-abort") {
+            setTimeout(() => {
+              if (!child.killed) {
+                child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: `sid-ab-${procIdx}` } }) + "\n");
+              }
+            }, 90);
+            return;
+          }
+          child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: `sid-ok-${procIdx}` } }) + "\n");
+        } else if (msg.method === "session/set_model") {
+          child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\n");
+        } else if (msg.method === "session/prompt") {
+          promptCalls++;
+          child.stdout.write(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: {
+                sessionId: msg.params.sessionId,
+                update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "recovered!" } },
+              },
+            }) + "\n"
+          );
+          child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }) + "\n");
+        }
+      }
+    });
+    return child;
+  }
+
+  const agy = createAgyBackend({
+    agyBin: "agy",
+    sandbox: false,
+    userBase: path.join(tmp, "user-repos"),
+    sessionInitTimeoutMs: 120,
+    spawnImpl: fakeSpawn,
+  });
+
+  try {
+    // 1. Proc #1 hangs on session/new -> must NOT fire a 2nd concurrent session/new on proc #1;
+    //    must recycle cleanly to proc #2 and complete the turn!
+    const s1 = agy.createSession("364441410", { title: "Timeout recovery" });
+    const res1 = await new Promise((resolve, reject) => {
+      agy.sendTurn({
+        sessionKey: s1.key,
+        owner: "364441410",
+        text: "привет",
+        onFinal: resolve,
+        onError: (e) => reject(new Error(e.error)),
+      });
+    });
+    assert.equal(res1.text, "recovered!");
+    assert.equal(spawnCount, 2);
+    assert.equal(sessionNewCalls.filter((c) => c.procIdx === 1).length, 1);
+    assert.equal(sessionNewCalls.filter((c) => c.procIdx === 2).length, 1);
+
+    // 2. Abort during session/new -> must stop cleanly and NEVER invoke session/prompt!
+    mode = "slow-for-abort";
+    const beforePrompts = promptCalls;
+    const s2 = agy.createSession("364441410", { title: "Abort during init" });
+    const abortedRes = await new Promise((resolve, reject) => {
+      agy.sendTurn({
+        sessionKey: s2.key,
+        owner: "364441410",
+        text: "отмени меня",
+        onFinal: resolve,
+        onError: (e) => reject(new Error(e.error)),
+      });
+      setTimeout(() => agy.abortTurn(s2.key), 25);
+    });
+    assert.equal(abortedRes.aborted, true);
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(promptCalls, beforePrompts);
   } finally {
     agy.shutdown();
     await fs.rm(tmp, { recursive: true, force: true });

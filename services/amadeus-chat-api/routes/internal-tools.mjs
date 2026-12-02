@@ -80,9 +80,28 @@ export async function handleInternalToolsRoutes({
   storageArtifacts,
   dialogSearch,
   modelsCacheRef,
+  pcWorkspaceProxy,
   resolveOwnerForEventKey,
   broadcastToOwner,
 }) {
+  // POST /internal/pc-tools (scoped bearer-token bridge for sandboxed amadeus-pc MCP server)
+  if (req.method === "POST" && pathname === "/internal/pc-tools") {
+    if (!pcWorkspaceProxy) {
+      sendJson(res, 503, { ok: false, error: "PC workspace proxy is not configured" });
+      return true;
+    }
+    const scope = pcWorkspaceProxy.verifyAuthHeader(req.headers.authorization);
+    if (!scope) {
+      sendJson(res, 403, { ok: false, error: "Unauthorized PC workspace token" });
+      return true;
+    }
+    const body = await readJsonBody(req, 1024 * 1024);
+    const tool = String(body.tool || "").trim();
+    const args = body.args && typeof body.args === "object" ? body.args : {};
+    const result = await pcWorkspaceProxy.executeTool(scope, tool, args);
+    sendJson(res, 200, result);
+    return true;
+  }
   // POST /internal/search/dialogs (cross-dialog search for the same owner)
   if (req.method === "POST" && pathname === "/internal/search/dialogs") {
     authenticateInternalKeyOnly(req);

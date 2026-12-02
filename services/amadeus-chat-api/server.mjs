@@ -16,6 +16,7 @@ import { createDialogSearchService } from "./dialog-search.mjs";
 import { GatewayClient } from "./gateway-client.mjs";
 import { createLoginCodeStore } from "./login-codes.mjs";
 import { createMediaStore, stripMediaDirectives } from "./media-store.mjs";
+import { createPcWorkspaceProxy } from "./pc-workspace-proxy.mjs";
 import { createProjectsStore } from "./projects.mjs";
 import { handleAdminRoutes } from "./routes/admin.mjs";
 import { handleAuthAndInternalRoutes } from "./routes/auth.mjs";
@@ -145,11 +146,27 @@ export function createChatApiServer({
   const selfChat = createSelfChatStore({ filePath: selfChatPath });
   const projectsStore = createProjectsStore({ filePath: projectsPath });
   let subagentManagerRef = null;
+  let serverRef = null;
+
+  const pcWorkspaceProxy = createPcWorkspaceProxy({
+    pilot,
+    ...(agyOpts?.mountsRoot ? { mountsRoot: agyOpts.mountsRoot } : {}),
+  });
+
+  const getPcBridgeUrl = () => {
+    const addr = serverRef?.address?.();
+    if (addr && typeof addr === "object" && addr.port) {
+      return `http://127.0.0.1:${addr.port}/internal/pc-tools`;
+    }
+    return `http://${HOST}:${PORT}/internal/pc-tools`;
+  };
 
   const agyBackend = createAgyBackend({
     ...(vmOpts.userBase ? { userBase: vmOpts.userBase } : {}),
     sessionsPath: agySessionsPath,
-    pilotCall,
+    pilotCall: pilot,
+    pcProxy: pcWorkspaceProxy,
+    getPcBridgeUrl,
     onBackgroundEvent: (ev) => {
       if (!ev || !ev.owner || !ev.sessionKey) return;
       if (ev.kind === "native_subagent") {
@@ -625,6 +642,7 @@ export function createChatApiServer({
           storageArtifacts,
           dialogSearch,
           modelsCacheRef,
+          pcWorkspaceProxy,
           resolveOwnerForEventKey,
           broadcastToOwner,
         })
@@ -806,6 +824,7 @@ export function createChatApiServer({
     }
   });
 
+  serverRef = server;
   server.on("close", () => {
     try {
       agyBackend.shutdown?.();
