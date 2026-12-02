@@ -2127,11 +2127,11 @@ test("AGY backend hybrid PC mode keeps fast local cwd, auto-probes AGENTS.md, su
     assert.equal(seenSessionNews.length, 1);
     assert.equal(seenSessionNews[0].cwd, path.join(tmp, "user-repos", "364441410"));
     assert.equal(seenSessionNews[0].mcpServers.length, 1);
-    assert.equal(seenSessionNews[0].mcpServers[0].name, "amadeus-pc");
+    assert.equal(seenSessionNews[0].mcpServers[0].name, "pc");
     const mcpEnvMap = Object.fromEntries(seenSessionNews[0].mcpServers[0].env.map((e) => [e.name, e.value]));
     assert.equal(mcpEnvMap.AMADEUS_PC_API_URL, bridgeUrl);
     assert.match(mcpEnvMap.AMADEUS_PC_TOKEN, /^[a-f0-9]{64}$/);
-    assert.match(seenPrompts[0].prompt[0].text, /amadeus_edit/);
+    assert.match(seenPrompts[0].prompt[0].text, /pc edit/i);
     assert.match(seenPrompts[0].prompt[0].text, /Always run tests before deploy/);
     assert.match(seenPrompts[0].prompt[0].text, /README\.md/);
 
@@ -2169,11 +2169,22 @@ test("AGY backend hybrid PC mode keeps fast local cwd, auto-probes AGENTS.md, su
         buf += c;
         let nl;
         while ((nl = buf.indexOf("\n")) !== -1) {
-          lines.push(JSON.parse(buf.slice(0, nl)));
+          const parsed = JSON.parse(buf.slice(0, nl));
+          lines.push(parsed);
           buf = buf.slice(nl + 1);
-          if (lines.length >= 3) {
+          if (parsed.id === 3) {
+            proc.stdin.write(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: 4,
+                method: "tools/call",
+                params: { name: "amadeus_read", arguments: { path: "src/app.js" } },
+              }) + "\n"
+            );
+          }
+          if (lines.length >= 4) {
             proc.kill();
-            resolve(lines);
+            resolve(lines.sort((a, b) => a.id - b.id));
           }
         }
       });
@@ -2185,19 +2196,23 @@ test("AGY backend hybrid PC mode keeps fast local cwd, auto-probes AGENTS.md, su
           jsonrpc: "2.0",
           id: 3,
           method: "tools/call",
-          params: { name: "amadeus_edit", arguments: { path: "src/app.js", target: "const version = 1;", replacement: "const version = 2;" } },
+          params: { name: "edit", arguments: { path: "src/app.js", target: "const version = 1;", replacement: "const version = 2;" } },
         }) + "\n"
       );
     });
-    assert.equal(mcpOut[0].result.serverInfo.name, "amadeus-pc");
+    assert.equal(mcpOut[0].result.serverInfo.name, "pc");
     const toolNames = mcpOut[1].result.tools.map((t) => t.name);
-    assert.ok(toolNames.includes("amadeus_exec"));
-    assert.ok(toolNames.includes("amadeus_edit"));
-    assert.ok(toolNames.includes("amadeus_read"));
-    assert.ok(toolNames.includes("amadeus_list"));
+    assert.ok(toolNames.includes("exec"));
+    assert.ok(toolNames.includes("edit"));
+    assert.ok(toolNames.includes("read"));
+    assert.ok(toolNames.includes("list"));
     const editRes = JSON.parse(mcpOut[2].result.content[0].text);
     assert.equal(editRes.ok, true);
     assert.match(await fs.readFile(path.join(projectDir2, "src", "app.js"), "utf8"), /const version = 2;/);
+    // Legacy amadeus_* alias still works for older conversations
+    const aliasReadRes = JSON.parse(mcpOut[3].result.content[0].text);
+    assert.equal(aliasReadRes.ok, true);
+    assert.match(aliasReadRes.text || aliasReadRes.content || "", /const version = 2;/);
 
     // Verify /internal/pc-tools rejects invalid bearer tokens with 403
     const badBridge = await fetch(bridgeUrl, {
@@ -2211,10 +2226,10 @@ test("AGY backend hybrid PC mode keeps fast local cwd, auto-probes AGENTS.md, su
     const scope = pcProxy.verifyAuthHeader(`Bearer ${mcpEnvMap.AMADEUS_PC_TOKEN}`);
     assert.equal(scope?.owner, "364441410");
     await new Promise((r) => setTimeout(r, 60));
-    const listAfterRot = await pcProxy.executeTool(scope, "amadeus_list", { path: "src" });
+    const listAfterRot = await pcProxy.executeTool(scope, "list", { path: "src" });
     assert.equal(listAfterRot.ok, true);
     assert.ok(listAfterRot.entries.some((e) => e.name === "app.js"));
-    const writeAfterRot = await pcProxy.executeTool(scope, "amadeus_write", {
+    const writeAfterRot = await pcProxy.executeTool(scope, "write", {
       path: "src/app.js",
       content: "const version = 3;\n",
     });
@@ -2222,9 +2237,9 @@ test("AGY backend hybrid PC mode keeps fast local cwd, auto-probes AGENTS.md, su
     assert.equal(writeAfterRot.existedBefore, true);
     assert.match(writeAfterRot.previousContent, /const version = 2;/);
 
-    // Verify diff-utils extracts amadeus_edit with PC explorer path
+    // Verify diff-utils extracts both mcp_pc_edit and legacy amadeus_edit with PC explorer path
     const editDiffs = enrichDiffEntries(
-      extractDiffsFromToolCall("amadeus_edit", {
+      extractDiffsFromToolCall("mcp_pc_edit", {
         path: "src/app.js",
         target: "const version = 1;",
         replacement: "const version = 2;",
@@ -3085,6 +3100,140 @@ test("AGY session/prompt uses sliding inactivity timeout and persists partial re
     assert.equal(savedMsgs.length, 2);
     assert.match(savedMsgs[1].text, /Прогресс до рестарта/);
     assert.match(savedMsgs[1].text, /прервано: перезапуск сервера/);
+  } finally {
+    agy.shutdown();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("AGY and OpenClaw history capture exec commands, exit codes, and stdout/stderr", async () => {
+  const { EventEmitter } = await import("node:events");
+  const { PassThrough } = await import("node:stream");
+  const { createAgyBackend } = await import("./agy-backend.mjs");
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "amadeus-exec-hist-"));
+
+  function fakeSpawn() {
+    const child = new EventEmitter();
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.killed = false;
+    child.kill = () => { child.killed = true; child.emit("exit", 0, null); };
+    let buf = "";
+    child.stdin.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      let nl;
+      while ((nl = buf.indexOf("\n")) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line);
+        if (msg.method === "initialize") {
+          child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }) + "\n");
+        } else if (msg.method === "session/new") {
+          child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sid-exec-1" } }) + "\n");
+        } else if (msg.method === "session/set_model") {
+          child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\n");
+        } else if (msg.method === "session/prompt") {
+          const sid = msg.params.sessionId;
+          // Emit PC exec start + completed output
+          child.stdout.write(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: {
+                sessionId: sid,
+                update: {
+                  sessionUpdate: "tool_call",
+                  toolCallId: "tc-1",
+                  name: "mcp_pc_exec",
+                  status: "in_progress",
+                  args: { command: "git status -sb" },
+                },
+              },
+            }) + "\n"
+          );
+          child.stdout.write(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: {
+                sessionId: sid,
+                update: {
+                  sessionUpdate: "tool_call_update",
+                  toolCallId: "tc-1",
+                  name: "mcp_pc_exec",
+                  status: "completed",
+                  content: [{ type: "text", text: JSON.stringify({ ok: true, exitCode: 0, stdout: "## main\n M app.js\n", stderr: "" }) }],
+                },
+              },
+            }) + "\n"
+          );
+          child.stdout.write(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: {
+                sessionId: sid,
+                update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Проверил статус." } },
+              },
+            }) + "\n"
+          );
+          child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }) + "\n");
+        }
+      }
+    });
+    return child;
+  }
+
+  const agy = createAgyBackend({
+    agyBin: "agy",
+    sandbox: false,
+    userBase: path.join(tmp, "user-repos"),
+    spawnImpl: fakeSpawn,
+  });
+
+  try {
+    const s = agy.createSession("364441410", { title: "Exec capture" });
+    await new Promise((resolve, reject) => {
+      agy.sendTurn({
+        sessionKey: s.key,
+        owner: "364441410",
+        text: "проверь git",
+        onFinal: resolve,
+        onError: (e) => reject(new Error(e.error)),
+      });
+    });
+    const hist = agy.getHistory(s.key);
+    assert.equal(hist.length, 2);
+    assert.equal(hist[1].execs.length, 1);
+    assert.equal(hist[1].execs[0].cmd, "git status -sb");
+    assert.equal(hist[1].execs[0].target, "pc");
+    assert.equal(hist[1].execs[0].exitCode, 0);
+    assert.match(hist[1].execs[0].stdout, /M app\.js/);
+
+    // Also verify OpenClaw formatHistoryMessages captures exec + toolResult
+    const ocHist = formatHistoryMessages([
+      { role: "user", content: [{ type: "text", text: "запусти тесты" }], timestamp: 1000 },
+      {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "call-42", name: "exec", arguments: { command: "pytest -q", cwd: "/srv/app" } }],
+        timestamp: 1001,
+      },
+      {
+        role: "toolResult",
+        toolCallId: "call-42",
+        content: [{ type: "text", text: "3 passed in 0.4s\nCommand exited with code 0" }],
+        timestamp: 1002,
+      },
+      { role: "assistant", content: [{ type: "text", text: "Тесты зелёные!" }], timestamp: 1003 },
+    ]);
+    assert.equal(ocHist.length, 2);
+    assert.equal(ocHist[1].execs.length, 1);
+    assert.equal(ocHist[1].execs[0].cmd, "pytest -q");
+    assert.equal(ocHist[1].execs[0].cwd, "/srv/app");
+    assert.equal(ocHist[1].execs[0].exitCode, 0);
+    assert.match(ocHist[1].execs[0].output, /3 passed/);
   } finally {
     agy.shutdown();
     await fs.rm(tmp, { recursive: true, force: true });

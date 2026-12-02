@@ -1,4 +1,4 @@
-import { fitText, textWidth } from '/app/framemono/index.js';
+import { fitText, textWidth, wrapWords } from '/app/framemono/index.js';
 import { PALETTE } from './constants.js';
 
 export function buildDiffsModal(ctx, m, modalCloseBtn) {
@@ -481,6 +481,293 @@ export function buildDiffsModal(ctx, m, modalCloseBtn) {
     width: w,
     height: h,
     label: `изменения: ${diffs.length}`,
+    onDismiss: () => {
+      state.modal = null;
+      draw();
+    },
+    items,
+  };
+}
+
+export function buildExecsModal(ctx, m, modalCloseBtn) {
+  const { state, draw, showNotice } = ctx;
+  if (m.kind !== 'message-execs' || !Array.isArray(m.execs)) return null;
+
+  const execs = m.execs;
+  const selIdx = typeof m.selectedIdx === 'number' && m.selectedIdx >= 0 && m.selectedIdx < execs.length ? m.selectedIdx : -1;
+  const w = Math.max(44, Math.min(state.cols - 4, 96));
+  const h = Math.max(14, Math.min(state.rows - 4, 34));
+  const x = Math.floor((state.cols - w) / 2);
+  const y = Math.floor((state.rows - h) / 2);
+  const innerW = w - 4;
+
+  const copyText = (txt, notice) => {
+    const val = String(txt || '');
+    if (!val) return;
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(val).catch(() => {});
+    }
+    showNotice(notice);
+  };
+
+  const statusBadge = (ex) => {
+    if (typeof ex.exitCode === 'number') {
+      return ex.exitCode === 0
+        ? { text: 'ok', color: PALETTE.green }
+        : { text: `код ${ex.exitCode}`, color: PALETTE.negative };
+    }
+    if (ex.status === 'failed') return { text: 'ошибка', color: PALETTE.negative };
+    if (ex.status === 'running') return { text: 'выполняется', color: PALETTE.amber };
+    return { text: 'готово', color: PALETTE.muted };
+  };
+
+  // --- DETAIL VIEW ---
+  if (selIdx >= 0) {
+    const ex = execs[selIdx];
+    const badge = statusBadge(ex);
+    const tgt = ex.target === 'pc' ? 'pc' : 'vm';
+    const fullOut = [ex.stdout, ex.stderr, ex.output].filter((s) => typeof s === 'string' && s.trim()).join('\n');
+    const items = [
+      { id: 'ex-box', type: 'box', x: 0, y: 0, width: w, height: h, title: `команда ${selIdx + 1}/${execs.length}`, color: PALETTE.positive, dividers: [2, 4] },
+      modalCloseBtn('ex-close', w),
+    ];
+
+    let tx = 2;
+    if (execs.length > 1) {
+      const backTxt = '[← к списку]';
+      items.push({
+        id: 'ex-back',
+        type: 'button',
+        x: tx,
+        y: 1,
+        text: backTxt,
+        color: PALETTE.muted,
+        onActivate: () => {
+          m.selectedIdx = -1;
+          draw();
+        },
+      });
+      tx += textWidth(backTxt) + 2;
+    }
+    const copyCmdTxt = '[копировать команду]';
+    items.push({
+      id: 'ex-cp-cmd',
+      type: 'button',
+      x: tx,
+      y: 1,
+      text: copyCmdTxt,
+      color: PALETTE.positive,
+      onActivate: () => copyText(ex.cmd, 'команда скопирована'),
+    });
+    tx += textWidth(copyCmdTxt) + 1;
+    if (fullOut) {
+      const copyOutTxt = '[копировать вывод]';
+      if (tx + textWidth(copyOutTxt) <= w - 2) {
+        items.push({
+          id: 'ex-cp-out',
+          type: 'button',
+          x: tx,
+          y: 1,
+          text: copyOutTxt,
+          color: PALETTE.muted,
+          onActivate: () => copyText(fullOut, 'вывод скопирован'),
+        });
+      }
+    }
+
+    const metaParts = [tgt, badge.text];
+    if (ex.cwd) metaParts.push(ex.cwd);
+    items.push({
+      id: 'ex-meta',
+      type: 'rich',
+      x: 2,
+      y: 3,
+      width: innerW,
+      runs: [
+        { text: `${tgt} · `, color: PALETTE.muted },
+        { text: badge.text, color: badge.color, bold: badge.color === PALETTE.negative },
+        ...(ex.cwd ? [{ text: ` · ${fitText(ex.cwd, Math.max(8, innerW - textWidth(tgt) - textWidth(badge.text) - 8), true)}`, color: PALETTE.dim }] : []),
+      ],
+    });
+
+    const scrollY = 5;
+    const scrollH = Math.max(4, h - scrollY - 1);
+    const scrollW = w - 2;
+    const viewW = Math.max(12, scrollW - 3);
+    const scrollItems = [];
+    let ry = 0;
+
+    // Command block
+    const cmdRawLines = String(ex.cmd || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+    cmdRawLines.forEach((cl, ci) => {
+      const pref = ci === 0 ? '$ ' : '  ';
+      const wrapped = wrapWords(pref + cl, viewW);
+      wrapped.forEach((wl, wi) => {
+        scrollItems.push({
+          id: `ex-cmd-${ci}-${wi}`,
+          type: 'text',
+          x: 1,
+          y: ry++,
+          width: viewW,
+          ellipsis: false,
+          marquee: false,
+          text: wl,
+          color: PALETTE.positive,
+          bg: PALETTE.codeBg,
+        });
+      });
+    });
+    ry++;
+
+    const appendOutputSection = (label, rawText, color, prefixId) => {
+      const clean = String(rawText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trimEnd();
+      if (!clean) return false;
+      if (label) {
+        scrollItems.push({ id: `${prefixId}-h`, type: 'text', x: 1, y: ry++, width: viewW, text: label, color: PALETTE.dim });
+      }
+      const lines = clean.split('\n').slice(0, 400);
+      lines.forEach((ln, li) => {
+        const wrapped = wrapWords(ln || ' ', viewW);
+        wrapped.forEach((wl, wi) => {
+          scrollItems.push({
+            id: `${prefixId}-${li}-${wi}`,
+            type: 'text',
+            x: 1,
+            y: ry++,
+            width: viewW,
+            ellipsis: false,
+            marquee: false,
+            text: wl,
+            color,
+          });
+        });
+      });
+      ry++;
+      return true;
+    };
+
+    const hadStdout = appendOutputSection(ex.stderr ? 'stdout:' : '', ex.stdout, PALETTE.foreground, 'ex-out');
+    const hadStderr = appendOutputSection(ex.stdout ? 'stderr:' : '', ex.stderr, PALETTE.negative, 'ex-err');
+    const hadRaw = !hadStdout && !hadStderr ? appendOutputSection('', ex.output, PALETTE.foreground, 'ex-raw') : false;
+    if (!hadStdout && !hadStderr && !hadRaw) {
+      scrollItems.push({ id: 'ex-empty', type: 'text', x: 1, y: ry++, width: viewW, text: '(нет вывода)', color: PALETTE.dim });
+    }
+
+    items.push({
+      id: 'ex-scroll',
+      type: 'scroll',
+      x: 1,
+      y: scrollY,
+      width: scrollW,
+      height: scrollH,
+      label: 'вывод команды',
+      contentRows: Math.max(scrollH, ry + 1),
+      items: scrollItems,
+    });
+
+    return {
+      id: 'modal-overlay',
+      type: 'overlay',
+      x,
+      y,
+      width: w,
+      height: h,
+      label: 'вывод команды',
+      onDismiss: () => {
+        state.modal = null;
+        draw();
+      },
+      items,
+    };
+  }
+
+  // --- LIST VIEW ---
+  const items = [
+    { id: 'exl-box', type: 'box', x: 0, y: 0, width: w, height: h, title: `команды: ${execs.length}`, color: PALETTE.positive, dividers: [2] },
+    modalCloseBtn('exl-close', w),
+    { id: 'exl-hint', type: 'text', x: 2, y: 1, width: innerW, text: 'выбери команду, чтобы посмотреть полный вывод', color: PALETTE.muted },
+  ];
+
+  const scrollY = 3;
+  const scrollH = Math.max(4, h - scrollY - 1);
+  const scrollW = w - 2;
+  const listInnerW = Math.max(12, scrollW - 3);
+  const scrollItems = [];
+  let ry = 0;
+
+  execs.forEach((ex, idx) => {
+    const badge = statusBadge(ex);
+    const tgt = ex.target === 'pc' ? 'pc' : 'vm';
+    const firstLine = String(ex.cmd || '').split(/\r?\n/)[0].trim();
+    const prefix = `${tgt} · ${badge.text}`;
+    const cmdBudget = Math.max(10, listInnerW - textWidth(prefix) - 6);
+    const cmdDisp = `$ ${fitText(firstLine, cmdBudget, true)}`;
+    scrollItems.push(
+      {
+        id: `exl-btn-${idx}`,
+        type: 'button',
+        x: 1,
+        y: ry,
+        width: listInnerW,
+        fullHitWidth: true,
+        marquee: true,
+        marqueeWidth: Math.max(10, listInnerW - textWidth(prefix) - 3),
+        text: cmdDisp,
+        color: PALETTE.positive,
+        onActivate: () => {
+          m.selectedIdx = idx;
+          draw();
+        },
+      },
+      {
+        id: `exl-st-${idx}`,
+        type: 'rich',
+        x: Math.max(2, listInnerW - textWidth(prefix)),
+        y: ry,
+        width: textWidth(prefix) + 1,
+        runs: [
+          { text: `${tgt} · `, color: PALETTE.dim },
+          { text: badge.text, color: badge.color },
+        ],
+      }
+    );
+    const outPreview = String(ex.stdout || ex.stderr || ex.output || '').trim().split(/\r?\n/)[0]?.trim() || '';
+    if (outPreview) {
+      scrollItems.push({
+        id: `exl-out-${idx}`,
+        type: 'text',
+        x: 3,
+        y: ry + 1,
+        width: Math.max(8, listInnerW - 3),
+        text: fitText(outPreview, Math.max(8, listInnerW - 3), true),
+        color: PALETTE.dim,
+      });
+      ry += 3;
+    } else {
+      ry += 2;
+    }
+  });
+
+  items.push({
+    id: 'exl-scroll',
+    type: 'scroll',
+    x: 1,
+    y: scrollY,
+    width: scrollW,
+    height: scrollH,
+    label: 'список команд',
+    contentRows: Math.max(scrollH, ry + 1),
+    items: scrollItems,
+  });
+
+  return {
+    id: 'modal-overlay',
+    type: 'overlay',
+    x,
+    y,
+    width: w,
+    height: h,
+    label: `команды: ${execs.length}`,
     onDismiss: () => {
       state.modal = null;
       draw();

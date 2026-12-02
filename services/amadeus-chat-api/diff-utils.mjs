@@ -376,8 +376,10 @@ export function extractDiffsFromToolCall(name, rawArgs, { contentBlocks = null, 
     return out;
   }
 
-  // 3. amadeus_edit / amadeus_write (PC workspace tools)
-  if (low === "amadeus_edit") {
+  // 3. PC workspace edit / write tools (mcp_pc_edit, mcp_amadeus-pc_amadeus_edit, amadeus_edit, ...)
+  const pcSubMatch = low.match(/^(?:mcp_(?:amadeus-pc|pc)_)?(?:amadeus_)?(edit|write|delete|exec)$/);
+  const isPcPrefixed = /^(?:mcp_(?:amadeus-pc|pc)_|amadeus_)/.test(low);
+  if (isPcPrefixed && pcSubMatch?.[1] === "edit") {
     const p = pickString(args, ["path", "file_path", "filePath"]);
     if (!p) return out;
     const target = pickRawString(args, ["target", "old_string", "oldText"]) ?? "";
@@ -391,7 +393,7 @@ export function extractDiffsFromToolCall(name, rawArgs, { contentBlocks = null, 
     return out;
   }
 
-  if (low === "amadeus_write") {
+  if (isPcPrefixed && pcSubMatch?.[1] === "write") {
     const p = pickString(args, ["path", "file_path", "filePath"]);
     if (!p) return out;
     const mode = String(args.mode || "write").toLowerCase();
@@ -503,7 +505,7 @@ export function extractDiffsFromToolCall(name, rawArgs, { contentBlocks = null, 
   }
 
   // 7. Explicit delete tools
-  if (low === "delete_file" || low === "remove_file" || low === "unlink" || low === "amadeus_delete") {
+  if (low === "delete_file" || low === "remove_file" || low === "unlink" || (isPcPrefixed && pcSubMatch?.[1] === "delete")) {
     const p = pickString(args, ["Path", "TargetFile", "path", "file_path", "filePath"]);
     if (p) {
       out.push({ path: p, ...buildDeletedFileDiff(typeof preContent === "string" ? preContent : "") });
@@ -512,14 +514,15 @@ export function extractDiffsFromToolCall(name, rawArgs, { contentBlocks = null, 
   }
 
   // 8. Simple unambiguous `rm <file>` / `Remove-Item <file>` in shell tools
-  if (low === "run_command" || low === "exec" || low === "bash" || low === "amadeus_exec") {
+  const isPcExec = isPcPrefixed && pcSubMatch?.[1] === "exec";
+  if (low === "run_command" || low === "exec" || low === "bash" || isPcExec) {
     const cmd = pickString(args, ["CommandLine", "command", "cmd"]);
     const rmPaths = extractSimpleRmPaths(cmd);
     for (const p of rmPaths) {
       out.push({
         path: p,
         ...buildDeletedFileDiff(""),
-        ...(low === "amadeus_exec" ? { sourceHint: "pc" } : {}),
+        ...(isPcExec ? { sourceHint: "pc" } : {}),
       });
     }
   }

@@ -251,38 +251,102 @@ function parseElicitationSchema(requestedSchema) {
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|bmp)$/i;
 const MD_EXT_RE = /\.(?:md|markdown)$/i;
 
+function stripPcToolPrefix(name) {
+  const low = String(name || "").trim().toLowerCase();
+  const isPc = /^(?:mcp_(?:amadeus-pc|pc)_|amadeus_)/.test(low);
+  const short = low.replace(/^mcp_(?:amadeus-pc|pc)_/, "").replace(/^amadeus_/, "");
+  return { low, short, isPc };
+}
+
+function tryExtractTextOutput(val) {
+  if (!val) return "";
+  if (typeof val === "string") return val;
+  if (Array.isArray(val)) {
+    return val
+      .map((blk) => (blk && typeof blk.text === "string" ? blk.text : typeof blk === "string" ? blk : ""))
+      .filter(Boolean)
+      .join("\n");
+  }
+  if (typeof val === "object") {
+    if (Array.isArray(val.content)) return tryExtractTextOutput(val.content);
+    if (typeof val.output === "string") return val.output;
+    if (typeof val.stdout === "string" || typeof val.stderr === "string") return JSON.stringify(val);
+    if (typeof val.text === "string") return val.text;
+  }
+  return "";
+}
+
+function parseExecOutputPayload(rawVal) {
+  let obj = null;
+  if (rawVal && typeof rawVal === "object" && !Array.isArray(rawVal) && (typeof rawVal.stdout === "string" || typeof rawVal.stderr === "string" || typeof rawVal.exitCode === "number")) {
+    obj = rawVal;
+  } else {
+    const txt = tryExtractTextOutput(rawVal).trim();
+    if (txt.startsWith("{")) {
+      try {
+        const parsed = JSON.parse(txt);
+        if (parsed && typeof parsed === "object" && (typeof parsed.stdout === "string" || typeof parsed.stderr === "string" || typeof parsed.exitCode === "number" || typeof parsed.error === "string")) {
+          obj = parsed;
+        }
+      } catch {}
+    }
+    if (!obj) {
+      let exitCode = null;
+      const mCode = txt.match(/(?:Command exited with code|exit(?:ed)?(?: with)? code)\s+(-?\d+)/i);
+      if (mCode) exitCode = Number(mCode[1]);
+      return {
+        exitCode,
+        stdout: "",
+        stderr: "",
+        output: txt.slice(0, 8000),
+      };
+    }
+  }
+  const stdout = typeof obj.stdout === "string" ? obj.stdout.slice(0, 8000) : "";
+  const stderr = typeof obj.stderr === "string" ? obj.stderr.slice(0, 4000) : "";
+  const errStr = typeof obj.error === "string" ? obj.error.slice(0, 1000) : "";
+  const exitCode = typeof obj.exitCode === "number" ? obj.exitCode : obj.ok === false ? 1 : obj.ok === true ? 0 : null;
+  const combinedStderr = stderr || errStr;
+  return {
+    exitCode,
+    stdout,
+    stderr: combinedStderr,
+    output: !stdout && !combinedStderr && errStr ? errStr : "",
+  };
+}
+
 function describeAgyToolStatus(name, upd, args) {
   const title = typeof upd?.title === "string" ? upd.title.trim() : "";
-  if (title && title !== name && !IGNORED_TOOL_NAMES.has(title.toLowerCase())) {
+  if (title && title !== name && !IGNORED_TOOL_NAMES.has(title.toLowerCase()) && !/^mcp_/i.test(title)) {
     return title.slice(0, 76);
   }
   if (typeof args?.toolSummary === "string" && args.toolSummary.trim()) return args.toolSummary.trim().slice(0, 76);
   if (typeof args?.Description === "string" && args.Description.trim()) return args.Description.trim().slice(0, 76);
-  const low = String(name || "").toLowerCase();
-  if ((low === "read_file" || low === "view_file" || low === "amadeus_read") && typeof (args?.Path || args?.path) === "string") {
+  const { low, short, isPc } = stripPcToolPrefix(name);
+  if ((short === "read_file" || short === "view_file" || (isPc && short === "read")) && typeof (args?.Path || args?.path) === "string") {
     return `чтение: ${path.basename(args.Path || args.path)}`;
   }
-  if ((low === "write_file" || low === "edit_file" || low === "amadeus_write" || low === "amadeus_edit") && typeof (args?.Path || args?.path) === "string") {
-    const verb = low === "write_file" || low === "amadeus_write" ? "запись" : "правка";
+  if ((short === "write_file" || short === "edit_file" || (isPc && (short === "write" || short === "edit"))) && typeof (args?.Path || args?.path) === "string") {
+    const verb = short === "write_file" || short === "write" ? "запись" : "правка";
     return `${verb}: ${path.basename(args.Path || args.path)}`;
   }
-  if (low === "amadeus_list") {
+  if (isPc && short === "list") {
     const p = typeof args?.path === "string" && args.path.trim() && args.path.trim() !== "." ? `: ${args.path.trim().slice(0, 48)}` : "…";
     return `список файлов${p}`;
   }
-  if (low === "amadeus_status") {
+  if (isPc && short === "status") {
     return "проверка связи с ПК…";
   }
-  if ((low === "run_command" || low === "amadeus_exec") && typeof (args?.CommandLine || args?.command) === "string") {
-    return `команда: ${String(args.CommandLine || args.command).split(/\r?\n/)[0].trim().slice(0, 56)}`;
+  if ((short === "run_command" || short === "exec" || short === "bash") && typeof (args?.CommandLine || args?.command || args?.cmd) === "string") {
+    return `команда: ${String(args.CommandLine || args.command || args.cmd).split(/\r?\n/)[0].trim().slice(0, 56)}`;
   }
-  if ((low === "search_web" || low === "amadeus_search") && typeof args?.query === "string") {
+  if ((short === "search_web" || (isPc && short === "search")) && typeof args?.query === "string") {
     return `поиск: ${args.query.trim().slice(0, 56)}`;
   }
   if (low === "invoke_subagent") {
     return `субагент: ${String(args?.Role || args?.TypeName || "задача").slice(0, 48)}`;
   }
-  if (name && !IGNORED_TOOL_NAMES.has(low)) return `выполняет: ${name}`;
+  if (name && !IGNORED_TOOL_NAMES.has(low)) return `выполняет: ${isPc ? `pc:${short}` : short}`;
   return "";
 }
 
@@ -1323,6 +1387,7 @@ export function createAgyBackend({
         ...(files.length ? { files } : {}),
         ...(artifacts.length ? { artifacts } : {}),
         ...(diffs.length ? { diffs } : {}),
+        ...(Array.isArray(m.execs) && m.execs.length ? { execs: m.execs } : {}),
         timestamp: m.timestamp || 0,
       };
     });
@@ -1479,6 +1544,40 @@ export function createAgyBackend({
       extractAssetRefsFromUnknown(upd.rawOutput || upd.output || upd.result || upd.content, col.assets);
 
       // Capture file diffs (create / edit / delete) deduplicated by toolCallId
+      const { short: shortTool, isPc: isPcTool } = stripPcToolPrefix(name);
+      if (col.execsByCallId && (shortTool === "run_command" || shortTool === "exec" || shortTool === "bash" || shortTool === "shell")) {
+        const callKey = String(upd.toolCallId || `exec:${col.execsByCallId.size}`);
+        const prevEx = col.execsByCallId.get(callKey) || {
+          cmd: "",
+          cwd: "",
+          target: isPcTool ? "pc" : "vm",
+          exitCode: null,
+          stdout: "",
+          stderr: "",
+          output: "",
+          status: "running",
+        };
+        const cmdVal = String(args?.CommandLine || args?.command || args?.cmd || "").trim();
+        if (cmdVal) prevEx.cmd = cmdVal.slice(0, 1000);
+        const cwdVal = String(args?.Cwd || args?.cwd || args?.workdir || "").trim();
+        if (cwdVal) prevEx.cwd = cwdVal.slice(0, 300);
+        if (isPcTool) prevEx.target = "pc";
+        const rawOut = upd.rawOutput ?? upd.output ?? upd.result ?? upd.content;
+        if (rawOut !== undefined && rawOut !== null) {
+          const parsedEx = parseExecOutputPayload(rawOut);
+          if (parsedEx.exitCode !== null) prevEx.exitCode = parsedEx.exitCode;
+          if (parsedEx.stdout) prevEx.stdout = parsedEx.stdout;
+          if (parsedEx.stderr) prevEx.stderr = parsedEx.stderr;
+          if (parsedEx.output) prevEx.output = parsedEx.output;
+        }
+        if (upd.status === "completed") {
+          prevEx.status = prevEx.exitCode && prevEx.exitCode !== 0 ? "failed" : "completed";
+        } else if (upd.status === "failed" || upd.status === "error") {
+          prevEx.status = "failed";
+        }
+        col.execsByCallId.set(callKey, prevEx);
+      }
+
       if (col.diffsByCallId) {
         const callKey = String(upd.toolCallId || `${name}:${col.diffsByCallId.size}`);
         const lowName = name.toLowerCase();
@@ -1497,7 +1596,7 @@ export function createAgyBackend({
           col.preSnapshots.set(callKey, snapshotTextFileSafe(resolvedP));
         }
         let snap = col.preSnapshots?.get(callKey) || null;
-        if (!snap && lowName === "amadeus_write") {
+        if (!snap && isPcTool && shortTool === "write") {
           const rawOut = upd.rawOutput || upd.output || upd.result;
           const tryParseOut = (val) => {
             if (!val) return null;
@@ -1644,9 +1743,12 @@ export function createAgyBackend({
     const filePaths = [...col.assets.images.values()];
     const artifacts = [...col.assets.artifacts.values()];
     const rawDiffs = col.diffsByCallId ? mergeDiffEntries([...col.diffsByCallId.values()].flat()) : [];
+    const execs = col.execsByCallId
+      ? [...col.execsByCallId.values()].filter((e) => e && e.cmd).slice(0, 20)
+      : [];
 
     if (aborted || interruptedReason) {
-      if (finalText || rawDiffs.length || filePaths.length || artifacts.length || (col.toolsSet && col.toolsSet.size > 0)) {
+      if (finalText || rawDiffs.length || execs.length || filePaths.length || artifacts.length || (col.toolsSet && col.toolsSet.size > 0)) {
         const suffix = aborted ? "_(остановлено)_" : `_(прервано: ${interruptedReason})_`;
         col._finalized = true;
         s.messages.push({
@@ -1658,12 +1760,13 @@ export function createAgyBackend({
           ...(filePaths.length ? { filePaths } : {}),
           ...(artifacts.length ? { artifacts } : {}),
           ...(rawDiffs.length ? { diffs: rawDiffs } : {}),
+          ...(execs.length ? { execs } : {}),
           timestamp: Date.now(),
         });
         s.updatedAt = Date.now();
         persist();
       }
-      return { finalText, filePaths, artifacts, diffs: rawDiffs, pendingQuestion: null };
+      return { finalText, filePaths, artifacts, diffs: rawDiffs, execs, pendingQuestion: null };
     }
 
     const livePending =
@@ -1675,7 +1778,7 @@ export function createAgyBackend({
     } else if (s.pendingQuestion && col.completedQuestionIds?.has(s.pendingQuestion.id)) {
       s.pendingQuestion = null;
     }
-    if (finalText || livePending || filePaths.length || artifacts.length || rawDiffs.length) {
+    if (finalText || livePending || filePaths.length || artifacts.length || rawDiffs.length || execs.length) {
       col._finalized = true;
       s.messages.push({
         id: "a_" + crypto.randomBytes(4).toString("hex"),
@@ -1686,12 +1789,13 @@ export function createAgyBackend({
         ...(filePaths.length ? { filePaths } : {}),
         ...(artifacts.length ? { artifacts } : {}),
         ...(rawDiffs.length ? { diffs: rawDiffs } : {}),
+        ...(execs.length ? { execs } : {}),
         timestamp: Date.now(),
       });
       s.updatedAt = Date.now();
       persist();
     }
-    return { finalText, filePaths, artifacts, diffs: rawDiffs, pendingQuestion: livePending };
+    return { finalText, filePaths, artifacts, diffs: rawDiffs, execs, pendingQuestion: livePending };
   }
 
   function ensurePersistentAcpListener(s, acpSid) {
@@ -1716,6 +1820,7 @@ export function createAgyBackend({
           completedQuestionIds: new Set(),
           assets: { images: new Map(), artifacts: new Map() },
           diffsByCallId: new Map(),
+          execsByCallId: new Map(),
           preSnapshots: new Map(),
           cwd: s.workspace?.mode === "vm" && s.workspace?.absPath ? s.workspace.absPath : path.join(userBase, String(s.owner)),
           finalizeTimer: null,
@@ -1905,10 +2010,10 @@ export function createAgyBackend({
       if (pcInfo && pcInfo.online) {
         const lines = [
           `[Среда работы: проект на ПК пользователя «${targetLabel}» (${pathHint}).`,
-          `- Для ВСЕХ операций с файлами и командами на ПК используй MCP-инструменты: amadeus_list, amadeus_read, amadeus_edit, amadeus_write, amadeus_search, amadeus_exec, amadeus_status.`,
+          `- Для ВСЕХ операций с файлами и командами на ПК используй MCP-инструменты сервера «pc»: list, read, edit, write, search, exec, status.`,
           `- НЕ используй встроенные read_file / edit_file / write_file / run_command для работы с проектом на ПК — они относятся к локальной песочнице Linux VM, а не к ПК пользователя.`,
-          `- При правке существующих файлов на ПК предпочитай amadeus_edit (точечная замена); при создании нового файла — amadeus_write.`,
-          `- Все пути в amadeus_* передавай относительными от корня папки проекта.]`,
+          `- При правке существующих файлов на ПК предпочитай pc edit (точечная замена); при создании нового файла — pc write.`,
+          `- Все пути в инструментах сервера «pc» передавай относительными от корня папки проекта.]`,
         ];
         if (Array.isArray(pcInfo.entries) && pcInfo.entries.length) {
           lines.push(`[Корень проекта на ПК: ${pcInfo.entries.join(", ")}]`);
@@ -1979,7 +2084,7 @@ export function createAgyBackend({
                   ];
             mcpServers = [
               {
-                name: "amadeus-pc",
+                name: "pc",
                 command: process.execPath,
                 args: [pcMcpScript],
                 env: mcpEnv,
@@ -2166,6 +2271,7 @@ export function createAgyBackend({
           completedQuestionIds: new Set(),
           assets: { images: new Map(), artifacts: new Map() },
           diffsByCallId: new Map(),
+          execsByCallId: new Map(),
           preSnapshots: new Map(),
           cwd,
           onDelta,

@@ -572,13 +572,14 @@ export function createPcWorkspaceProxy({
   }
 
   async function executeTool(scope, toolName, args = {}) {
-    if (toolName === "amadeus_status") return toolStatus(scope);
-    if (toolName === "amadeus_list") return toolList(scope, args);
-    if (toolName === "amadeus_read") return toolRead(scope, args);
-    if (toolName === "amadeus_edit") return toolEdit(scope, args);
-    if (toolName === "amadeus_write") return toolWrite(scope, args);
-    if (toolName === "amadeus_search") return toolSearch(scope, args);
-    if (toolName === "amadeus_exec") return toolExec(scope, args);
+    const clean = String(toolName || "").replace(/^mcp_(?:amadeus-pc|pc)_/i, "").replace(/^amadeus_/i, "");
+    if (clean === "status") return toolStatus(scope);
+    if (clean === "list") return toolList(scope, args);
+    if (clean === "read") return toolRead(scope, args);
+    if (clean === "edit") return toolEdit(scope, args);
+    if (clean === "write") return toolWrite(scope, args);
+    if (clean === "search") return toolSearch(scope, args);
+    if (clean === "exec") return toolExec(scope, args);
     return { ok: false, error: `Unknown PC tool: ${toolName}` };
   }
 
@@ -634,9 +635,9 @@ export function createPcWorkspaceProxy({
                 return {
                   name,
                   text:
-                    trimmed.length > MAX_CONTEXT_DOC_CHARS
-                      ? trimmed.slice(0, MAX_CONTEXT_DOC_CHARS) + "\n...[обрезано, полная версия через amadeus_read]"
-                      : trimmed,
+                      trimmed.length > MAX_CONTEXT_DOC_CHARS
+                        ? trimmed.slice(0, MAX_CONTEXT_DOC_CHARS) + "\n...[обрезано, полная версия через pc:read]"
+                        : trimmed,
                 };
               } catch {
                 return null;

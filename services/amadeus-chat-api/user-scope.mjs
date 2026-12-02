@@ -197,6 +197,70 @@ function extractToolDiffs(content) {
   return diffs;
 }
 
+function extractToolExecs(content) {
+  if (!Array.isArray(content)) return [];
+  const execs = [];
+  for (const block of content) {
+    if (!block || (block.type !== "toolCall" && block.type !== "tool_use") || typeof block.name !== "string") continue;
+    const low = block.name.trim().toLowerCase();
+    const isPc = /^(?:mcp_(?:amadeus-pc|pc)_|amadeus_)/.test(low);
+    const short = low.replace(/^mcp_(?:amadeus-pc|pc)_/, "").replace(/^amadeus_/, "");
+    if (short !== "exec" && short !== "run_command" && short !== "bash" && short !== "shell") continue;
+    const rawArgs = block.arguments ?? block.input ?? block.args ?? {};
+    let args = rawArgs;
+    if (typeof rawArgs === "string") {
+      try {
+        args = JSON.parse(rawArgs);
+      } catch {
+        args = {};
+      }
+    }
+    const cmd = String(args?.CommandLine || args?.command || args?.cmd || "").trim();
+    if (!cmd) continue;
+    const cwd = String(args?.Cwd || args?.cwd || args?.workdir || "").trim();
+    execs.push({
+      callId: String(block.id || block.toolCallId || ""),
+      cmd: cmd.slice(0, 1000),
+      cwd: cwd.slice(0, 300),
+      target: isPc ? "pc" : "vm",
+      exitCode: null,
+      stdout: "",
+      stderr: "",
+      output: "",
+      status: "completed",
+    });
+  }
+  return execs;
+}
+
+function attachToolResultToExec(execRec, m) {
+  if (!execRec || !m) return;
+  const rawTxt = extractTextBlocks(m.content).trim();
+  if (!rawTxt) return;
+  if (rawTxt.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(rawTxt);
+      if (parsed && typeof parsed === "object" && (typeof parsed.stdout === "string" || typeof parsed.stderr === "string" || typeof parsed.exitCode === "number" || typeof parsed.error === "string")) {
+        if (typeof parsed.exitCode === "number") execRec.exitCode = parsed.exitCode;
+        else if (parsed.ok === false) execRec.exitCode = 1;
+        else if (parsed.ok === true) execRec.exitCode = 0;
+        if (typeof parsed.stdout === "string") execRec.stdout = parsed.stdout.slice(0, 8000);
+        if (typeof parsed.stderr === "string" || typeof parsed.error === "string") {
+          execRec.stderr = String(parsed.stderr || parsed.error || "").slice(0, 4000);
+        }
+        execRec.status = execRec.exitCode && execRec.exitCode !== 0 ? "failed" : "completed";
+        return;
+      }
+    } catch {}
+  }
+  const mCode = rawTxt.match(/(?:Command exited with code|exit(?:ed)?(?: with)? code)\s+(-?\d+)/i);
+  if (mCode) {
+    execRec.exitCode = Number(mCode[1]);
+    execRec.status = execRec.exitCode !== 0 ? "failed" : "completed";
+  }
+  execRec.output = rawTxt.slice(0, 8000);
+}
+
 /**
  * Clean OpenClaw transcript history into user-friendly chat messages
  * (hides raw internal toolResult dumps, strips workspace context prefix & MEDIA: lines,
@@ -211,6 +275,14 @@ export function formatHistoryMessages(
   let pendingTools = [];
   let pendingFiles = [];
   let pendingDiffs = [];
+  let pendingExecs = [];
+  let pendingExecById = new Map();
+
+  const finalizeExecs = (list) =>
+    list
+      .filter((e) => e && e.cmd)
+      .slice(0, 20)
+      .map(({ callId: _drop, ...rest }) => rest);
 
   const finalizeDiffs = (rawList) => {
     if (!rawList.length) return [];
@@ -264,9 +336,10 @@ export function formatHistoryMessages(
     if (!m || typeof m !== "object") continue;
     const entryId = m?.__openclaw?.id || m?.id || null;
     if (m.role === "user") {
-      if (pendingFiles.length || pendingDiffs.length) {
+      if (pendingFiles.length || pendingDiffs.length || pendingExecs.length) {
         const files = dedupeFiles(pendingFiles);
         const diffs = finalizeDiffs(pendingDiffs);
+        const execs = finalizeExecs(pendingExecs);
         out.push({
           role: "assistant",
           text: "",
@@ -274,10 +347,13 @@ export function formatHistoryMessages(
           tools: [...new Set(pendingTools)],
           ...(files.length ? { files } : {}),
           ...(diffs.length ? { diffs } : {}),
+          ...(execs.length ? { execs } : {}),
           timestamp: m.timestamp || 0,
         });
         pendingFiles = [];
         pendingDiffs = [];
+        pendingExecs = [];
+        pendingExecById = new Map();
       }
       const rawText = extractTextBlocks(m.content).replace(WS_CONTEXT_PREFIX_RE, "");
       const { cleanText } = stripMediaDirectives(rawText);
@@ -293,11 +369,18 @@ export function formatHistoryMessages(
       }
       pendingTools = [];
       pendingDiffs = [];
+      pendingExecs = [];
+      pendingExecById = new Map();
       continue;
     }
     if (m.role === "toolResult" || m.role === "tool") {
       const refs = extractRawMediaRefsFromMessage(m);
       if (refs.length) pendingFiles.push(...resolveRefs(refs));
+      const resCallId = String(m.toolCallId || m.tool_call_id || m.id || "");
+      const matchedExec = (resCallId && pendingExecById.get(resCallId)) || (pendingExecs.length ? pendingExecs[pendingExecs.length - 1] : null);
+      if (matchedExec && (resCallId ? pendingExecById.has(resCallId) : !matchedExec.output && !matchedExec.stdout && !matchedExec.stderr)) {
+        attachToolResultToExec(matchedExec, m);
+      }
       continue;
     }
     if (m.role === "assistant") {
@@ -305,6 +388,13 @@ export function formatHistoryMessages(
       if (tools.length) pendingTools.push(...tools);
       const tDiffs = extractToolDiffs(m.content);
       if (tDiffs.length) pendingDiffs.push(...tDiffs);
+      const tExecs = extractToolExecs(m.content);
+      if (tExecs.length) {
+        for (const ex of tExecs) {
+          pendingExecs.push(ex);
+          if (ex.callId) pendingExecById.set(ex.callId, ex);
+        }
+      }
       const refs = extractRawMediaRefsFromMessage(m);
       if (refs.length) pendingFiles.push(...resolveRefs(refs));
       if (entryId && managedByMsgId.has(entryId)) {
@@ -315,6 +405,7 @@ export function formatHistoryMessages(
       if (cleanText) {
         const files = dedupeFiles(pendingFiles);
         const diffs = finalizeDiffs(pendingDiffs);
+        const execs = finalizeExecs(pendingExecs);
         out.push({
           role: "assistant",
           text: cleanText,
@@ -322,20 +413,24 @@ export function formatHistoryMessages(
           tools: [...new Set(pendingTools)],
           ...(files.length ? { files } : {}),
           ...(diffs.length ? { diffs } : {}),
+          ...(execs.length ? { execs } : {}),
           timestamp: m.timestamp || 0,
         });
         pendingTools = [];
         pendingFiles = [];
         pendingDiffs = [];
+        pendingExecs = [];
+        pendingExecById = new Map();
       }
       continue;
     }
   }
 
-  // Flush any trailing files/diffs sent without accompanying assistant text
-  if (pendingFiles.length || pendingDiffs.length) {
+  // Flush any trailing files/diffs/execs sent without accompanying assistant text
+  if (pendingFiles.length || pendingDiffs.length || pendingExecs.length) {
     const files = dedupeFiles(pendingFiles);
     const diffs = finalizeDiffs(pendingDiffs);
+    const execs = finalizeExecs(pendingExecs);
     out.push({
       role: "assistant",
       text: "",
@@ -343,6 +438,7 @@ export function formatHistoryMessages(
       tools: [...new Set(pendingTools)],
       ...(files.length ? { files } : {}),
       ...(diffs.length ? { diffs } : {}),
+      ...(execs.length ? { execs } : {}),
       timestamp: Date.now(),
     });
   }

@@ -50,7 +50,7 @@ function callPcBridge(tool, args = {}) {
       return resolve({ ok: false, error: "Invalid AMADEUS_PC_API_URL" });
     }
     const payload = JSON.stringify({ tool, args });
-    const reqTimeout = tool === "amadeus_exec" ? 135_000 : 25_000;
+    const reqTimeout = tool === "exec" || tool === "amadeus_exec" ? 135_000 : 25_000;
     const req = http.request(
       {
         hostname: urlObj.hostname,
@@ -425,12 +425,12 @@ async function toolExec(args = {}) {
 
 const TOOLS = [
   {
-    name: "amadeus_status",
+    name: "status",
     description: "Check live connection status of the user's PC workspace mounted via Amadeus.",
     inputSchema: { type: "object", properties: {} },
   },
   {
-    name: "amadeus_list",
+    name: "list",
     description: "List files and directories inside the user's connected PC project folder.",
     inputSchema: {
       type: "object",
@@ -438,7 +438,7 @@ const TOOLS = [
     },
   },
   {
-    name: "amadeus_read",
+    name: "read",
     description: "Read a text file inside the user's connected PC project folder.",
     inputSchema: {
       type: "object",
@@ -451,8 +451,8 @@ const TOOLS = [
     },
   },
   {
-    name: "amadeus_edit",
-    description: "Surgically replace an exact substring inside an existing text file in the user's PC project folder. Prefer this over amadeus_write when editing existing files.",
+    name: "edit",
+    description: "Surgically replace an exact substring inside an existing text file in the user's PC project folder. Prefer this over write when editing existing files.",
     inputSchema: {
       type: "object",
       required: ["path", "target", "replacement"],
@@ -465,7 +465,7 @@ const TOOLS = [
     },
   },
   {
-    name: "amadeus_write",
+    name: "write",
     description: "Create a new file or overwrite an entire text file inside the user's connected PC project folder.",
     inputSchema: {
       type: "object",
@@ -477,7 +477,7 @@ const TOOLS = [
     },
   },
   {
-    name: "amadeus_search",
+    name: "search",
     description: "Search filenames and text content inside the user's connected PC project folder.",
     inputSchema: {
       type: "object",
@@ -489,7 +489,7 @@ const TOOLS = [
     },
   },
   {
-    name: "amadeus_exec",
+    name: "exec",
     description: "Run a shell command directly on the user's connected PC inside their project folder (PowerShell on Windows, zsh on macOS). Always use this instead of run_command when executing commands on the user's PC.",
     inputSchema: {
       type: "object",
@@ -502,6 +502,15 @@ const TOOLS = [
   },
 ];
 
+const TOOL_ALIASES = {
+  amadeus_status: "status",
+  amadeus_list: "list",
+  amadeus_read: "read",
+  amadeus_edit: "edit",
+  amadeus_write: "write",
+  amadeus_search: "search",
+  amadeus_exec: "exec",
+};
 const VALID_TOOLS = new Set(TOOLS.map((t) => t.name));
 
 function send(msg) {
@@ -539,7 +548,7 @@ rl.on("line", async (line) => {
         result: {
           protocolVersion: params?.protocolVersion || "2024-11-05",
           capabilities: { tools: {} },
-          serverInfo: { name: "amadeus-pc", version: "2.0.0" },
+          serverInfo: { name: "pc", version: "2.1.0" },
         },
       });
       return;
@@ -553,23 +562,24 @@ rl.on("line", async (line) => {
       return;
     }
     if (method === "tools/call") {
-      const name = String(params?.name || "");
+      const rawName = String(params?.name || "");
+      const name = TOOL_ALIASES[rawName] || rawName;
       const args = params?.arguments && typeof params.arguments === "object" ? params.arguments : {};
       if (!VALID_TOOLS.has(name)) {
-        send({ jsonrpc: "2.0", id, error: { code: -32601, message: `Unknown tool: ${name}` } });
+        send({ jsonrpc: "2.0", id, error: { code: -32601, message: `Unknown tool: ${rawName}` } });
         return;
       }
       let payload;
       if (PC_API_URL && PC_TOKEN) {
         payload = await callPcBridge(name, args);
       } else {
-        if (name === "amadeus_status") payload = await toolStatus();
-        else if (name === "amadeus_list") payload = await toolList(args);
-        else if (name === "amadeus_read") payload = await toolRead(args);
-        else if (name === "amadeus_edit") payload = await toolEdit(args);
-        else if (name === "amadeus_write") payload = await toolWrite(args);
-        else if (name === "amadeus_search") payload = await toolSearch(args);
-        else if (name === "amadeus_exec") payload = await toolExec(args);
+        if (name === "status") payload = await toolStatus();
+        else if (name === "list") payload = await toolList(args);
+        else if (name === "read") payload = await toolRead(args);
+        else if (name === "edit") payload = await toolEdit(args);
+        else if (name === "write") payload = await toolWrite(args);
+        else if (name === "search") payload = await toolSearch(args);
+        else if (name === "exec") payload = await toolExec(args);
       }
       send({
         jsonrpc: "2.0",

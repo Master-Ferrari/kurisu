@@ -7,6 +7,65 @@ import { buildChatSettingsCardItems } from './modals.js';
 const messageLayoutCache = new WeakMap();
 const MAX_VARIANTS_PER_MSG = 3;
 
+const BUILTIN_TOOL_SHORT = {
+  read_file: 'read',
+  view_file: 'read',
+  edit_file: 'edit',
+  replace_file_content: 'edit',
+  multi_replace_file_content: 'edit',
+  str_replace_editor: 'edit',
+  apply_patch: 'patch',
+  write_file: 'write',
+  write_to_file: 'write',
+  create_file: 'write',
+  delete_file: 'delete',
+  remove_file: 'delete',
+  run_command: 'exec',
+  command_status: 'exec',
+  list_dir: 'list',
+  find_by_name: 'find',
+  grep_search: 'grep',
+  search_web: 'web',
+  web_search: 'web',
+  web_fetch: 'fetch',
+  invoke_subagent: 'subagent',
+  define_subagent: 'subagent',
+  manage_subagents: 'subagent',
+  run_workflow: 'workflow',
+  read_terminal: 'terminal',
+};
+
+function formatToolsSummary(tools) {
+  if (!Array.isArray(tools) || !tools.length) return '';
+  const pcTools = [];
+  const otherTools = [];
+  const seenPc = new Set();
+  const seenOther = new Set();
+  for (const raw of tools) {
+    const name = String(raw || '').trim();
+    if (!name) continue;
+    const low = name.toLowerCase();
+    const isPc = /^(?:mcp_(?:amadeus-pc|pc)_|amadeus_)/.test(low);
+    if (isPc) {
+      const short = low.replace(/^mcp_(?:amadeus-pc|pc)_/, '').replace(/^amadeus_/, '').replace(/[_-]+/g, ' ').trim();
+      if (short && !seenPc.has(short)) {
+        seenPc.add(short);
+        pcTools.push(short);
+      }
+      continue;
+    }
+    const short = BUILTIN_TOOL_SHORT[low] || low.replace(/^mcp_/, '').replace(/[_-]+/g, ' ').trim();
+    if (short && !seenOther.has(short)) {
+      seenOther.add(short);
+      otherTools.push(short);
+    }
+  }
+  const parts = [];
+  if (pcTools.length) parts.push(`pc: ${pcTools.join(', ')}`);
+  if (otherTools.length) parts.push(otherTools.join(', '));
+  return parts.join(' · ');
+}
+
 function measureRenderedItemsWidth(arr) {
   let maxW = 0;
   for (let i = 0; i < arr.length; i++) {
@@ -405,22 +464,71 @@ export function buildMessageItems(ctx, innerW, viewH) {
     const wantLeftGap = Math.max(6, Math.min(18, Math.floor(innerW * 0.18)));
     const userMaxBodyW = fullRightBodyW > 25 ? Math.max(25, fullRightBodyW - wantLeftGap) : fullRightBodyW;
 
-    if (!alignRight && !isUser && Array.isArray(m.tools) && m.tools.length) {
-      const toolsW = Math.max(12, innerW - 4);
-      const toolLines = wrapWords(m.tools.join(', '), toolsW);
-      for (let ti = 0; ti < toolLines.length; ti++) {
-        items.push({
-          id: `mt-${idx}-${ti}`,
-          type: 'text',
-          x: 2,
-          y,
-          width: toolsW,
-          ellipsis: false,
-          marquee: false,
-          text: toolLines[ti],
-          color: PALETTE.dim,
-        });
-        y++;
+    if (!alignRight && !isUser) {
+      const toolsSummary = formatToolsSummary(m.tools);
+      const metaW = Math.max(12, innerW - 4);
+      if (toolsSummary) {
+        const toolLines = wrapWords(toolsSummary, metaW);
+        for (let ti = 0; ti < toolLines.length; ti++) {
+          items.push({
+            id: `mt-${idx}-${ti}`,
+            type: 'text',
+            x: 2,
+            y,
+            width: metaW,
+            ellipsis: false,
+            marquee: false,
+            text: toolLines[ti],
+            color: PALETTE.dim,
+          });
+          y++;
+        }
+      }
+      const execList = Array.isArray(m.execs) ? m.execs.filter((e) => e && e.cmd) : [];
+      if (execList.length) {
+        const maxInline = execList.length > 5 ? 4 : execList.length;
+        for (let ei = 0; ei < maxInline; ei++) {
+          const ex = execList[ei];
+          const firstLine = String(ex.cmd || '').split(/\r?\n/)[0].trim();
+          const codeTag = typeof ex.exitCode === 'number' && ex.exitCode !== 0 ? ` · код ${ex.exitCode}` : '';
+          const cmdTxt = `$ ${firstLine}${codeTag}`;
+          items.push({
+            id: `mex-${idx}-${ei}`,
+            type: 'button',
+            x: 2,
+            y,
+            width: Math.min(metaW, Math.max(4, textWidth(cmdTxt))),
+            marquee: true,
+            marqueeWidth: metaW,
+            text: cmdTxt,
+            color: PALETTE.dim,
+            label: `показать вывод команды: ${firstLine}`,
+            onActivate: () => {
+              state.modal = { kind: 'message-execs', execs: execList, selectedIdx: ei };
+              draw();
+            },
+          });
+          y++;
+        }
+        if (execList.length > maxInline) {
+          const moreCount = execList.length - maxInline;
+          const moreTxt = `… ещё команд: ${moreCount}`;
+          items.push({
+            id: `mex-more-${idx}`,
+            type: 'button',
+            x: 2,
+            y,
+            width: Math.min(metaW, textWidth(moreTxt)),
+            text: moreTxt,
+            color: PALETTE.dim,
+            label: `показать все команды (${execList.length})`,
+            onActivate: () => {
+              state.modal = { kind: 'message-execs', execs: execList, selectedIdx: -1 };
+              draw();
+            },
+          });
+          y++;
+        }
       }
     }
 
@@ -851,15 +959,19 @@ export function buildMessageItems(ctx, innerW, viewH) {
       });
     }
 
-    // Render clickable (изменения: n) button when Kurisu edited, created, or deleted files
-    if (!isUser && !m.streaming && Array.isArray(m.diffs) && m.diffs.length > 0) {
-      const diffBtnTxt = `[изменения: ${m.diffs.length}]`;
-      items.push(
-        { id: `mdf-r-${idx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
-        {
+    // Render clickable (изменения: n) and/or (команды: n) buttons inside Kurisu's bubble
+    const hasDiffsBtn = !isUser && !m.streaming && Array.isArray(m.diffs) && m.diffs.length > 0;
+    const msgExecs = !isUser && !m.streaming && Array.isArray(m.execs) ? m.execs.filter((e) => e && e.cmd) : [];
+    const hasExecsBtn = msgExecs.length > 0;
+    if (hasDiffsBtn || hasExecsBtn) {
+      items.push({ id: `mdf-r-${idx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
+      let bx = 3;
+      if (hasDiffsBtn) {
+        const diffBtnTxt = `[изменения: ${m.diffs.length}]`;
+        items.push({
           id: `mdf-${idx}`,
           type: 'button',
-          x: 3,
+          x: bx,
           y,
           text: diffBtnTxt,
           color: PALETTE.positive,
@@ -875,8 +987,36 @@ export function buildMessageItems(ctx, innerW, viewH) {
             };
             draw();
           },
+        });
+        bx += textWidth(diffBtnTxt) + 1;
+      }
+      if (hasExecsBtn) {
+        const execBtnTxt = `[команды: ${msgExecs.length}]`;
+        const execBtnW = textWidth(execBtnTxt);
+        if (hasDiffsBtn && bx + execBtnW > innerW - 1) {
+          y++;
+          items.push({ id: `mexb-r-${idx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
+          bx = 3;
         }
-      );
+        items.push({
+          id: `mexb-${idx}`,
+          type: 'button',
+          x: bx,
+          y,
+          text: execBtnTxt,
+          color: PALETTE.positive,
+          bg: PALETTE.codeBg,
+          label: `показать выполненные команды (${msgExecs.length})`,
+          onActivate: () => {
+            state.modal = {
+              kind: 'message-execs',
+              execs: msgExecs,
+              selectedIdx: msgExecs.length === 1 ? 0 : -1,
+            };
+            draw();
+          },
+        });
+      }
       y++;
     }
 
