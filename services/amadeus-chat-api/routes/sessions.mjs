@@ -453,6 +453,30 @@ export async function handleSessionRoutes({
     return true;
   }
 
+  // POST /app/api/selfchat/edit
+  if (req.method === "POST" && pathname === "/app/api/selfchat/edit") {
+    const body = await readJsonBody(req);
+    const entryId = String(body.entryId || "").trim();
+    if (!entryId) {
+      sendJson(res, 400, { error: "entryId is required" });
+      return true;
+    }
+    const updated = selfChat.editMessage(owner, entryId, body.text, {
+      resolveFile: (p, opts) => mediaStore.registerFile(owner, agentId, p, opts),
+    });
+    if (!updated) {
+      sendJson(res, 404, { error: "Сообщение не найдено" });
+      return true;
+    }
+    broadcastToOwner(owner, "selfchat", {
+      sessionKey: selfChatKeyForOwner(owner),
+      action: "edit",
+      message: updated,
+    });
+    sendJson(res, 200, { ok: true, message: updated });
+    return true;
+  }
+
   // POST /app/api/selfchat/delete
   if (req.method === "POST" && pathname === "/app/api/selfchat/delete") {
     const body = await readJsonBody(req);

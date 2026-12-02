@@ -819,6 +819,8 @@ function getUiCtx() {
     sendQueuedItemNow,
     restoreQueuedItemToComposer,
     removeQueuedItem,
+    openEditSelfChatModal,
+    editSelfChatMessage,
     deleteSelfChatMessage,
     loadAuthenticatedData,
     loadLimits,
@@ -2091,6 +2093,39 @@ async function openSelfChat() {
   await selectSession(k);
 }
 
+function openEditSelfChatModal(msg) {
+  if (!msg?.entryId) return;
+  state.modal = {
+    kind: 'edit-selfchat',
+    entryId: msg.entryId,
+    text: String(msg.text || ''),
+    hasFiles: Array.isArray(msg.files) && msg.files.length > 0,
+    busy: false,
+  };
+  draw();
+  setTimeout(() => frame.focus('esc-input'), 0);
+}
+
+async function editSelfChatMessage(entryId, text) {
+  if (!entryId) return;
+  try {
+    const res = await api('/app/api/selfchat/edit', {
+      method: 'POST',
+      body: JSON.stringify({ entryId, text }),
+    });
+    if (res?.message) {
+      const idx = state.messages.findIndex((m) => m.entryId === entryId);
+      if (idx >= 0) state.messages[idx] = res.message;
+    }
+    if (state.modal?.kind === 'edit-selfchat') state.modal = null;
+    draw();
+  } catch (err) {
+    if (state.modal?.kind === 'edit-selfchat') state.modal.busy = false;
+    draw();
+    showNotice('Ошибка редактирования: ' + err.message);
+  }
+}
+
 async function deleteSelfChatMessage(entryId) {
   if (!entryId) return;
   try {
@@ -2857,6 +2892,12 @@ async function handleStreamEvent(eventName, rawData) {
         }
         draw();
         if (stickBottom) frame.scrollToBottom('scroll-messages');
+      } else if (p.action === 'edit' && p.message?.entryId) {
+        const idx = state.messages.findIndex((m) => m.entryId === p.message.entryId);
+        if (idx >= 0) {
+          state.messages[idx] = p.message;
+          draw();
+        }
       } else if (p.action === 'delete' && p.entryId) {
         state.messages = state.messages.filter((m) => m.entryId !== p.entryId);
         draw();

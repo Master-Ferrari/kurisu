@@ -1172,6 +1172,22 @@ rl.on("line", (line) => {
     assert.equal(scHist.messages.length, 1);
     assert.equal(scHist.messages[0].text, "Заметка для всех устройств");
 
+    const scEdit = await fetch(`${base}/app/api/selfchat/edit`, {
+      method: "POST",
+      headers: adminHdrs,
+      body: JSON.stringify({ entryId: scSendJson.message.entryId, text: "Обновлённая заметка" }),
+    });
+    assert.equal(scEdit.status, 200);
+    const scEditJson = await scEdit.json();
+    assert.equal(scEditJson.message.text, "Обновлённая заметка");
+    assert.ok(scEditJson.message.editedAt > 0);
+    const scEditOther = await fetch(`${base}/app/api/selfchat/edit`, {
+      method: "POST",
+      headers: otherHdrs,
+      body: JSON.stringify({ entryId: scSendJson.message.entryId, text: "Чужая правка" }),
+    });
+    assert.equal(scEditOther.status, 404);
+
     const scDel = await fetch(`${base}/app/api/selfchat/delete`, {
       method: "POST",
       headers: adminHdrs,

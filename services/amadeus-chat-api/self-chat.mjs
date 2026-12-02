@@ -60,6 +60,7 @@ export function createSelfChatStore({ filePath = null, maxMessagesPerOwner = 100
       entryId: m.id,
       ...(files.length ? { files } : {}),
       timestamp: Number(m.timestamp || 0),
+      ...(m.editedAt ? { editedAt: Number(m.editedAt) } : {}),
     };
   }
 
@@ -100,6 +101,23 @@ export function createSelfChatStore({ filePath = null, maxMessagesPerOwner = 100
     return formatMessage(rec, resolveFile);
   }
 
+  function editMessage(owner, entryId, text, { resolveFile = null } = {}) {
+    const ownerStr = String(owner || "");
+    const list = byOwner.get(ownerStr);
+    if (!list || !entryId) return null;
+    const rec = list.find((m) => m.id === String(entryId));
+    if (!rec) return null;
+    const cleanText = String(text ?? "").trim();
+    const hasFiles = Array.isArray(rec.filePaths) && rec.filePaths.length > 0;
+    if (!cleanText && !hasFiles) {
+      throw Object.assign(new Error("Message cannot be empty"), { status: 400 });
+    }
+    rec.text = cleanText;
+    rec.editedAt = Date.now();
+    persist();
+    return formatMessage(rec, resolveFile);
+  }
+
   function deleteMessage(owner, entryId) {
     const ownerStr = String(owner || "");
     const list = byOwner.get(ownerStr);
@@ -114,6 +132,7 @@ export function createSelfChatStore({ filePath = null, maxMessagesPerOwner = 100
   return {
     getHistory,
     appendMessage,
+    editMessage,
     deleteMessage,
   };
 }

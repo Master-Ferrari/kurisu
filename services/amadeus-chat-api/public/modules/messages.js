@@ -15,6 +15,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     sendQueuedItemNow,
     restoreQueuedItemToComposer,
     removeQueuedItem,
+    openEditSelfChatModal,
     deleteSelfChatMessage,
     openForkModal,
     performTimeLeap,
@@ -195,10 +196,16 @@ export function buildMessageItems(ctx, innerW, viewH) {
       let rewindTargetId = null;
       if (isSelfChatActive()) {
         if (m.entryId) {
-          opts.push({
-            text: 'удалить',
-            onActivate: () => deleteSelfChatMessage(m.entryId),
-          });
+          opts.push(
+            {
+              text: 'редактировать',
+              onActivate: () => openEditSelfChatModal(m),
+            },
+            {
+              text: 'удалить',
+              onActivate: () => deleteSelfChatMessage(m.entryId),
+            }
+          );
         }
       } else if (activeSession()?.source !== 'agy') {
         if (isUser && m.entryId) {
@@ -265,6 +272,8 @@ export function buildMessageItems(ctx, innerW, viewH) {
       bodyW,
       railColor,
       baseTextColor,
+      copiedCodeKey: state.copiedCodeKey,
+      onCopyCode: copyCode,
       onCollectLink: collectLink,
     });
     items.push(...rendered.items);
@@ -506,7 +515,8 @@ export function buildMessageItems(ctx, innerW, viewH) {
     }
 
     // Bottom bubble line extended ~6 chars right with timestamp (or "отправится позже") + muted flush (···) menu
-    const tsLabel = isQueued ? 'отправится позже' : m.timestamp ? formatShortTime(m.timestamp) : '';
+    const rawTs = m.timestamp ? formatShortTime(m.timestamp) : '';
+    const tsLabel = isQueued ? 'отправится позже' : rawTs ? (m.editedAt ? `${rawTs} · ред.` : rawTs) : m.editedAt ? 'ред.' : '';
     const footText = tsLabel ? `╰─ ${tsLabel} ──────` : '╰────────';
     const footW = textWidth(footText);
     items.push({ id: `mf-${idx}`, type: 'text', x: 1, y, width: footW, text: footText, color: PALETTE.dim });

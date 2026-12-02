@@ -56,6 +56,7 @@ export function buildModalOverlay(ctx) {
     deleteArtifactById,
     deleteStorageItem,
     loadStorageDir,
+    editSelfChatMessage,
     copyCode,
   } = ctx;
   const m = state.modal;
@@ -881,6 +882,82 @@ export function buildModalOverlay(ctx) {
           text: '[↓ скачать для macOS Intel (.dmg)]',
           color: curPlat === 'darwin-x64' ? PALETTE.positive : PALETTE.muted,
           onActivate: () => dlPlatform('darwin-x64', 'Amadeus-macOS-x86_64.dmg'),
+        },
+      ],
+    };
+  }
+
+  if (m.kind === 'edit-selfchat') {
+    const w = Math.max(42, Math.min(state.cols - 4, 74));
+    const taH = Math.max(5, Math.min(12, state.rows - 10));
+    const h = taH + 7;
+    const x = Math.floor((state.cols - w) / 2);
+    const y = Math.floor((state.rows - h) / 2);
+    const submit = async () => {
+      if (m.busy) return;
+      const nextText = String(m.text || '').trim();
+      if (!nextText && !m.hasFiles) {
+        showNotice('Сообщение не может быть пустым');
+        return;
+      }
+      m.busy = true;
+      draw();
+      await editSelfChatMessage(m.entryId, nextText);
+    };
+    return {
+      id: 'modal-overlay',
+      type: 'overlay',
+      x,
+      y,
+      width: w,
+      height: h,
+      label: 'редактировать сообщение',
+      onDismiss: () => {
+        if (m.busy) return;
+        state.modal = null;
+        draw();
+      },
+      items: [
+        { id: 'esc-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'редактировать сообщение', color: PALETTE.positive, dividers: [h - 4] },
+        modalCloseBtn('esc-close', w),
+        {
+          id: 'esc-input',
+          type: 'textarea',
+          x: 3,
+          y: 2,
+          width: w - 6,
+          height: taH,
+          value: m.text || '',
+          noUnderline: true,
+          placeholder: 'Текст сообщения…',
+          label: 'редактирование текста сообщения',
+          onInput: (v) => {
+            m.text = v;
+          },
+          onSubmit: submit,
+        },
+        {
+          id: 'esc-ok',
+          type: 'button',
+          x: 3,
+          y: h - 2,
+          text: m.busy ? '[сохранение…]' : '[сохранить]',
+          disabled: Boolean(m.busy),
+          color: PALETTE.positive,
+          onActivate: submit,
+        },
+        {
+          id: 'esc-cancel',
+          type: 'button',
+          x: 19,
+          y: h - 2,
+          text: '[отмена]',
+          disabled: Boolean(m.busy),
+          color: PALETTE.muted,
+          onActivate: () => {
+            state.modal = null;
+            draw();
+          },
         },
       ],
     };
