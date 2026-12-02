@@ -177,6 +177,18 @@ function isWithinDir(fileRealPath, dirPath) {
   return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
 }
 
+function isRawPathWithinDir(absFilePath, dirPath) {
+  if (!dirPath || !absFilePath) return false;
+  let dirResolved;
+  try {
+    dirResolved = fs.realpathSync(dirPath);
+  } catch {
+    dirResolved = path.resolve(dirPath);
+  }
+  const rel = path.relative(dirResolved, path.resolve(absFilePath));
+  return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+}
+
 export function createMediaStore({
   openclawDir = DEFAULT_OPENCLAW_DIR,
   userBase = DEFAULT_USER_BASE,
@@ -197,16 +209,7 @@ export function createMediaStore({
     return p;
   }
 
-  function isPathAllowedForOwner(realPath, owner, agentId) {
-    const normalized = realPath.replace(/\\/g, "/");
-    const base = path.basename(realPath);
-    if (BLOCKED_BASENAME_RE.test(base) || BLOCKED_SEGMENT_RE.test(normalized)) {
-      return false;
-    }
-    const legacySharedRepos = path.join(openclawDir, "workspace", "repos");
-    if (isWithinDir(realPath, legacySharedRepos)) {
-      return false;
-    }
+  function getAllowedRootsForOwner(owner, agentId) {
     const allowedRoots = [
       path.join(openclawDir, "media"),
       path.join(openclawDir, "tmp"),
@@ -224,10 +227,28 @@ export function createMediaStore({
     } else {
       allowedRoots.push(path.join(openclawDir, "workspace"));
     }
-    return allowedRoots.some((root) => isWithinDir(realPath, root));
+    return allowedRoots;
   }
 
-  function registerFile(owner, agentId, rawPath, { filename = "", mime = "" } = {}) {
+  function isPathAllowedForOwner(realPath, owner, agentId, { allowNonExistent = false } = {}) {
+    const normalized = realPath.replace(/\\/g, "/");
+    const base = path.basename(realPath);
+    if (BLOCKED_BASENAME_RE.test(base) || BLOCKED_SEGMENT_RE.test(normalized)) {
+      return false;
+    }
+    const checkFn = allowNonExistent ? isRawPathWithinDir : isWithinDir;
+    const legacySharedRepos = path.join(openclawDir, "workspace", "repos");
+    if (checkFn(realPath, legacySharedRepos)) {
+      return false;
+    }
+    if (checkFn(realPath, userBase) && !checkFn(realPath, path.join(userBase, String(owner)))) {
+      return false;
+    }
+    const allowedRoots = getAllowedRootsForOwner(owner, agentId);
+    return allowedRoots.some((root) => checkFn(realPath, root));
+  }
+
+  function registerFile(owner, agentId, rawPath, { filename = "", mime = "", includeMissing = false } = {}) {
     if (!rawPath || typeof rawPath !== "string") return null;
     const expanded = expandHome(rawPath.trim());
     if (!path.isAbsolute(expanded)) return null;
@@ -237,7 +258,20 @@ export function createMediaStore({
       realPath = fs.realpathSync(expanded);
       stat = fs.statSync(realPath);
     } catch {
-      return null;
+      if (!includeMissing) return null;
+      const resolvedMissing = path.resolve(expanded);
+      if (!isPathAllowedForOwner(resolvedMissing, owner, agentId, { allowNonExistent: true })) return null;
+      const resolvedMime = guessMime(filename || resolvedMissing, mime);
+      const kind = guessMediaKind(filename || resolvedMissing, resolvedMime);
+      const name = prettifyFilename(filename || path.basename(resolvedMissing));
+      const token =
+        "missing_" +
+        crypto
+          .createHash("sha256")
+          .update(`${owner}:${resolvedMissing}`)
+          .digest("hex")
+          .slice(0, 16);
+      return { token, name, mime: resolvedMime, kind, size: 0, missing: true };
     }
     if (!stat.isFile() || stat.size <= 0 || stat.size > 4 * 1024 * 1024 * 1024) return null;
     if (!isPathAllowedForOwner(realPath, owner, agentId)) return null;

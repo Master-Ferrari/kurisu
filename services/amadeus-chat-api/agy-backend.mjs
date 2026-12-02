@@ -754,9 +754,8 @@ export function createAgyBackend({
             name: f.name,
             title: art.title || f.name,
             summary: art.summary || "",
-            size: f.size,
-            url: f.url,
-            downloadUrl: f.downloadUrl,
+            size: f.size || 0,
+            ...(f.missing ? { missing: true } : { url: f.url, downloadUrl: f.downloadUrl }),
           });
         }
       };

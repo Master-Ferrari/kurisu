@@ -332,6 +332,15 @@ export function buildMessageItems(ctx, innerW, viewH) {
     if (!isUser && !m.streaming && hasArtifacts) {
       m.artifacts.slice(0, 6).forEach((art, aIdx) => {
         if (art.name) shownArtNames.add(art.name.toLowerCase());
+        if (art.missing) {
+          const missTxt = fitText(`✕ файл «${art.name || art.title || 'без имени'}» не найден`, Math.max(12, bodyW), true);
+          items.push(
+            { id: `mar-r-${idx}-${aIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
+            { id: `mar-${idx}-${aIdx}`, type: 'text', x: 3, y, width: Math.max(12, bodyW), text: missTxt, color: PALETTE.dim }
+          );
+          y++;
+          return;
+        }
         const sz = formatBytes(art.size);
         const szPart = sz ? ` · ${sz}` : '';
         const lbl = fitText(art.title || art.name || 'artifact.md', Math.max(10, contentW - textWidth(szPart) - 10), true);
@@ -405,6 +414,15 @@ export function buildMessageItems(ctx, innerW, viewH) {
     // Render attached media/files received from Kurisu / AGY (inline image preview + download, or direct file download)
     if (hasFiles) {
       m.files.forEach((f, fIdx) => {
+        if (f.missing) {
+          const missTxt = fitText(`✕ файл «${f.name || 'без имени'}» не найден`, Math.max(12, bodyW), true);
+          items.push(
+            { id: `mfr-${idx}-${fIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
+            { id: `mfm-${idx}-${fIdx}`, type: 'text', x: 3, y, width: Math.max(12, bodyW), text: missTxt, color: PALETTE.dim }
+          );
+          y++;
+          return;
+        }
         const sz = formatBytes(f.size);
         const szPart = sz ? ` · ${sz}` : '';
         if (f.kind === 'image') {

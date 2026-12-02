@@ -384,7 +384,7 @@ export async function handleSessionRoutes({
         return true;
       }
       const messages = selfChat.getHistory(owner, {
-        resolveFile: (p, opts) => mediaStore.registerFile(owner, agentId, p, opts),
+        resolveFile: (p, opts) => mediaStore.registerFile(owner, agentId, p, { ...opts, includeMissing: true }),
       });
       sendJson(res, 200, {
         sessionKey: key,
@@ -407,7 +407,7 @@ export async function handleSessionRoutes({
       const sessMeta = stateStore.getSession(key);
       const workspace = sessMeta?.workspace || agySess.workspace || { mode: "none" };
       const messages = agyBackend.getHistory(key, {
-        resolveFile: (p, opts) => mediaStore.registerFile(owner, agentId, p, opts),
+        resolveFile: (p, opts) => mediaStore.registerFile(owner, agentId, p, { ...opts, includeMissing: true }),
       });
       storageArtifacts
         .syncFromHistoryMessages(owner, agentId, {
@@ -431,7 +431,7 @@ export async function handleSessionRoutes({
     const hist = await gateway.request("chat.history", { sessionKey: key, limit });
     const managedRecords = mediaStore.readSessionManagedRecords(key);
     const messages = formatHistoryMessages(hist?.messages, {
-      resolveFile: (p, opts) => mediaStore.registerFile(owner, agentId, p, opts),
+      resolveFile: (p, opts) => mediaStore.registerFile(owner, agentId, p, { ...opts, includeMissing: true }),
       managedRecords,
     });
     const sessMeta = stateStore.getSession(key);

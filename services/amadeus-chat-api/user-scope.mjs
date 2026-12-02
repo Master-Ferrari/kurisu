@@ -167,9 +167,13 @@ export function formatHistoryMessages(rawMessages, { resolveFile = null, managed
 
   const dedupeFiles = (list) => {
     const seen = new Set();
+    const liveNames = new Set(
+      list.filter((f) => f && !f.missing && f.name).map((f) => String(f.name).toLowerCase())
+    );
     const res = [];
     for (const f of list) {
       if (!f || !f.token || seen.has(f.token)) continue;
+      if (f.missing && f.name && liveNames.has(String(f.name).toLowerCase())) continue;
       seen.add(f.token);
       res.push(f);
     }

@@ -1331,6 +1331,21 @@ test("multi-device /app/api/me, cross-device workspace binding, cache-busted HTM
     assert.ok(!/\bstate\./.test(mdSrc), "markdown.js must not reference undefined global state");
     const msgSrc = await fs.readFile(new URL("./public/modules/messages.js", import.meta.url), "utf8");
     assert.ok(!/\bopenStorageAt\b|\bopenLocalInExplorer\b/.test(msgSrc), "messages.js must not call undefined helpers");
+
+    // 7. Deleted files referenced in messages return { missing: true, name } while blocked paths stay null
+    const { createMediaStore } = await import("./media-store.mjs");
+    const ms = createMediaStore({ openclawDir: path.join(tmp, "oc"), userBase: path.join(tmp, "user-repos") });
+    const missingAllowed = ms.registerFile("364441410", "admin", path.join(tmp, "user-repos", "364441410", "deleted-photo.png"), {
+      includeMissing: true,
+    });
+    assert.equal(missingAllowed?.missing, true);
+    assert.equal(missingAllowed?.name, "deleted-photo.png");
+    const missingOtherUser = ms.registerFile("364441410", "admin", path.join(tmp, "user-repos", "999999999", "secret.png"), {
+      includeMissing: true,
+    });
+    assert.equal(missingOtherUser, null);
+    const missingBlocked = ms.registerFile("364441410", "admin", "/etc/shadow", { includeMissing: true });
+    assert.equal(missingBlocked, null);
   } finally {
     server.close();
     await fs.rm(tmp, { recursive: true, force: true });
