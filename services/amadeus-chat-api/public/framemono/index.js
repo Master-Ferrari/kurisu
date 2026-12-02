@@ -192,6 +192,32 @@ function drawBoxGlyph(c, g, px, py, cw, ch, color, alpha, gapLevel) {
   c.stroke();
 }
 
+function drawBrailleGlyph(c, cp, px, py, cw, ch, color, alpha) {
+  const mask = cp - 0x2800;
+  if (!mask) return;
+  const rows = mask & 0xc0 ? 4 : 3;
+  const r = Math.max(0.85, Math.min(cw * 0.145, ch * 0.088));
+  const stepX = Math.max(r * 2.5, cw * 0.42);
+  const stepY = Math.max(r * 2.5, rows === 4 ? ch * 0.19 : ch * 0.22);
+  const x0 = px + cw * 0.5 - stepX * 0.5;
+  const y0 = py + ch * 0.5 - stepY * ((rows - 1) * 0.5);
+  c.globalAlpha = alpha;
+  c.fillStyle = color;
+  c.beginPath();
+  const bits = [0x01, 0x02, 0x04, 0x40, 0x08, 0x10, 0x20, 0x80];
+  for (let col = 0; col < 2; col++) {
+    const cx = x0 + col * stepX;
+    for (let row = 0; row < rows; row++) {
+      if (mask & bits[col * 4 + row]) {
+        const cy = y0 + row * stepY;
+        c.moveTo(cx + r, cy);
+        c.arc(cx, cy, r, 0, Math.PI * 2);
+      }
+    }
+  }
+  c.fill();
+}
+
 function boxGlyphSvg(g, cw, ch, gapLevel) {
   const isHeavy = g === '┃' || g === '━';
   const lw = isHeavy
@@ -695,7 +721,7 @@ export class FrameMono {
     this._selSyncTimer = setTimeout(() => {
       this._selSyncTimer = null;
       if (!this.disposed) this.syncSelection();
-    }, 100);
+    }, 350);
   }
 
   syncSelection() {
@@ -2288,6 +2314,13 @@ export class FrameMono {
         if (BOX_GLYPHS.has(g)) {
           drawBoxGlyph(c, g, x * cw, py, cw, ch, color, alpha, this.boxGap);
           curAlpha = alpha;
+          continue;
+        }
+        const gCode = g.length === 1 ? g.charCodeAt(0) : 0;
+        if (gCode >= 0x2800 && gCode <= 0x28ff) {
+          drawBrailleGlyph(c, gCode, x * cw, py, cw, ch, color, alpha);
+          curAlpha = alpha;
+          curFill = color;
           continue;
         }
 

@@ -2658,20 +2658,26 @@ function buildMainItems() {
   return items;
 }
 
+let lastAnimTickAt = 0;
 function syncBlinkTimer() {
   const activeSubs = state.activeKey && Array.isArray(state.subagentsByParent[state.activeKey]) ? state.subagentsByParent[state.activeKey] : [];
   const anySubRunning = activeSubs.some((x) => x.status === 'running');
   const anyWorking = Boolean(state.streamingRunId) || Boolean(state.loadingHistory) || Boolean(state.loadingSessions) || anySubRunning || state.sessions.some((s) => s.hasActiveRun);
   if (anyWorking && !state.blinkTimer) {
-    state.blinkTimer = setInterval(() => {
-      if (state.screen === 'main' && !document.hidden) {
-        state.animFrame = (state.animFrame + 1) % 120;
-        state.blinkOn = Math.floor(state.animFrame / 3) % 2 === 0;
-        draw();
-      }
-    }, 120);
+    lastAnimTickAt = performance.now();
+    const tick = (now) => {
+      if (!state.blinkTimer) return;
+      state.blinkTimer = requestAnimationFrame(tick);
+      if (state.screen !== 'main' || document.hidden) return;
+      if (now - lastAnimTickAt < 110) return;
+      lastAnimTickAt = now;
+      state.animFrame = (state.animFrame + 1) % 120;
+      state.blinkOn = Math.floor(state.animFrame / 3) % 2 === 0;
+      draw();
+    };
+    state.blinkTimer = requestAnimationFrame(tick);
   } else if (!anyWorking && state.blinkTimer) {
-    clearInterval(state.blinkTimer);
+    cancelAnimationFrame(state.blinkTimer);
     state.blinkTimer = null;
     state.blinkOn = true;
     state.animFrame = 0;
