@@ -124,6 +124,7 @@ export function classifySession(s, stateStore = null, titleHints = null) {
     thinkingLevel: meta?.thinkingLevel || s.thinkingLevel || s.thinkingDefault || "medium",
     thinkingOptions,
     forkedFrom: meta?.forkedFrom || null,
+    projectId: meta?.projectId || "",
     workspace: meta?.workspace || { mode: "none" },
     updatedAt: Math.max(s.updatedAt || s.createdAt || 0, meta?.updatedAt || 0),
     createdAt: s.createdAt || 0,

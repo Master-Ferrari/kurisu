@@ -1,6 +1,6 @@
 import { fitText, textWidth, wrapWords } from '/app/framemono/index.js';
 import { BRAILLE_SPINNER, PALETTE, TYPING_DOTS } from './constants.js';
-import { formatBytes, formatShortTime } from './formatters.js';
+import { formatBytes, formatShortTime, formatTokensShort } from './formatters.js';
 import { extractExplorerLinks, parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js';
 
 export function buildMessageItems(ctx, innerW, viewH) {
@@ -26,6 +26,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     openForkModal,
     performTimeLeap,
     openExplorerLink,
+    openConversationLink,
     openArtifactsView,
     loadStorageDir,
     openMarkdownArtifactByPath,
@@ -170,7 +171,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
       ((hl.entryId && m.entryId && hl.entryId === m.entryId) ||
         (hl.timestamp && m.timestamp && Number(hl.timestamp) === Number(m.timestamp) && String(m.text || '').trim() === String(hl.text || '').trim()));
     rowMap.push({ idx, entryId: m.entryId || '', timestamp: Number(m.timestamp || 0), text: String(m.text || '').trim(), y });
-    const railColor = isHighlighted ? PALETTE.green : isQueued ? PALETTE.dim : isUser ? PALETTE.positive : PALETTE.botAccent;
+    const railColor = isHighlighted ? PALETTE.green : PALETTE.dim;
     const who = isSelfChatActive() && m.origin?.role === 'assistant' ? '@kurisu' : isUser ? myNick : '@kurisu';
     const originTag = isSelfChatActive() && m.origin?.sessionTitle ? ` · из: ${m.origin.sessionTitle}` : '';
     const toolStr = !isUser && m.tools?.length ? ` [${m.tools.join(', ')}]` : '';
@@ -390,21 +391,31 @@ export function buildMessageItems(ctx, innerW, viewH) {
       });
     }
 
-    // Render clickable buttons for markdown links (https:// or file:/// in user storage / AGY brain)
+    // Render clickable buttons for markdown links (https://, file:///, or conversation://<uuid>)
     if (!isUser && !m.streaming && mdLinks.length) {
       const ownerId = state.me?.owner || '';
       mdLinks.slice(0, 8).forEach((lnk, li) => {
         const isWeb = /^https?:\/\//i.test(lnk.url);
         const isFile = /^file:\/\//i.test(lnk.url);
-        if (!isWeb && !isFile) return;
+        const isConv = /^conversation:\/\//i.test(lnk.url);
+        if (!isWeb && !isFile && !isConv) return;
+        const convId = isConv ? lnk.url.replace(/^conversation:\/\//i, '').replace(/[/?#].*$/, '').trim() : '';
         const cleanFilePath = isFile ? decodeURIComponent(lnk.url.replace(/^file:\/\//i, '').replace(/#.*$/, '')) : '';
         const baseName = cleanFilePath.split('/').pop() || '';
         const isMdFile = isFile && /\.(?:md|markdown)$/i.test(cleanFilePath);
         if (isMdFile && baseName && shownArtNames.has(baseName.toLowerCase())) return;
         const storageMarker = ownerId ? `/user-repos/${ownerId}` : '';
         const inPersonalStorage = isFile && storageMarker && cleanFilePath.includes(storageMarker);
-        const btnLabel = fitText(lnk.label || (isWeb ? lnk.url : baseName || 'файл'), Math.max(10, contentW - 10), true);
-        const btnTxt = isWeb ? `[↗ ${btnLabel}]` : isMdFile ? `[📄 ${btnLabel}]` : inPersonalStorage ? `[📁 ${btnLabel}]` : `[📄 ${btnLabel}]`;
+        const btnLabel = fitText(lnk.label || (isConv ? `разговор ${convId.slice(0, 8)}` : isWeb ? lnk.url : baseName || 'файл'), Math.max(10, contentW - 10), true);
+        const btnTxt = isConv
+          ? `[💬 ${btnLabel}]`
+          : isWeb
+            ? `[↗ ${btnLabel}]`
+            : isMdFile
+              ? `[📄 ${btnLabel}]`
+              : inPersonalStorage
+                ? `[📁 ${btnLabel}]`
+                : `[📄 ${btnLabel}]`;
         items.push(
           { id: `mlk-r-${idx}-${li}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
           {
@@ -416,7 +427,9 @@ export function buildMessageItems(ctx, innerW, viewH) {
             color: PALETTE.positive,
             bg: PALETTE.codeBg,
             onActivate: () => {
-              if (isWeb) {
+              if (isConv) {
+                openConversationLink?.(convId, lnk.label || 'разговор');
+              } else if (isWeb) {
                 window.open(lnk.url, '_blank', 'noopener,noreferrer');
               } else if (isMdFile) {
                 openMarkdownArtifactByPath(cleanFilePath, lnk.label || baseName);
@@ -559,25 +572,31 @@ export function buildMessageItems(ctx, innerW, viewH) {
       });
     }
 
-    // Bottom bubble line extended ~6 chars right with timestamp (or "отправится позже") + muted flush (···) menu
+    // Bottom bubble line: (···) placed LEFT of the timestamp, all in dimmed frame color
     const rawTs = m.timestamp ? formatShortTime(m.timestamp) : '';
     const tsLabel = isQueued ? 'отправится позже' : rawTs ? (m.editedAt ? `${rawTs} · ред.` : rawTs) : m.editedAt ? 'ред.' : '';
-    const footText = tsLabel ? `╰─ ${tsLabel} ──────` : '╰────────';
-    const footW = textWidth(footText);
-    items.push({ id: `mf-${idx}`, type: 'text', x: 1, y, width: footW, text: footText, color: PALETTE.dim });
     if (menuOpts) {
-      items.push({
-        id: `mact-${idx}`,
-        type: 'menu',
-        compact: true,
-        x: 1 + footW,
-        y,
-        width: 5,
-        text: '[···]',
-        color: PALETTE.dim,
-        label: 'действия с сообщением',
-        options: menuOpts,
-      });
+      const lead = '╰─';
+      const trail = tsLabel ? `─ ${tsLabel} ──────` : '────────';
+      items.push(
+        { id: `mfl-${idx}`, type: 'text', x: 1, y, width: 2, text: lead, color: railColor },
+        {
+          id: `mact-${idx}`,
+          type: 'menu',
+          compact: true,
+          x: 3,
+          y,
+          width: 5,
+          text: '[···]',
+          color: railColor,
+          label: 'действия с сообщением',
+          options: menuOpts,
+        },
+        { id: `mf-${idx}`, type: 'text', x: 8, y, width: textWidth(trail), text: trail, color: railColor }
+      );
+    } else {
+      const footText = tsLabel ? `╰─ ${tsLabel} ──────` : '╰────────';
+      items.push({ id: `mf-${idx}`, type: 'text', x: 1, y, width: textWidth(footText), text: footText, color: railColor });
     }
     y += 2;
   }
@@ -619,11 +638,17 @@ export function buildMessageItems(ctx, innerW, viewH) {
         const icon = isRun ? spin : sub.status === 'done' ? '✓' : sub.status === 'error' ? '✕' : '○';
         const col = isRun ? PALETTE.amber : sub.status === 'done' ? PALETTE.green : sub.status === 'error' ? PALETTE.negative : PALETTE.dim;
         const eng = sub.engine === 'agy' ? 'AGY' : 'openclaw';
+        const ctxPart =
+          sub.contextUsed > 0
+            ? sub.contextLimit > 0
+              ? ` · ${formatTokensShort(sub.contextUsed)}/${formatTokensShort(sub.contextLimit)}`
+              : ` · ${formatTokensShort(sub.contextUsed)}`
+            : '';
         const logTxt = '[лог]';
         const actTxt = isRun ? '[стоп]' : sub.outputText ? '[в чат]' : '';
         const rightW = textWidth(logTxt) + (actTxt ? 1 + textWidth(actTxt) : 0);
         const labelBudget = Math.max(12, Math.min(contentW, 56) - rightW - 4);
-        const rowLbl = fitText(`${icon} ${sub.role} (${eng})`, labelBudget, true);
+        const rowLbl = fitText(`${icon} ${sub.role} (${eng}${ctxPart})`, labelBudget, true);
         const btnX = 3 + textWidth(rowLbl) + 2;
         items.push(
           { id: `subbar-r-${si}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: runCnt > 0 ? PALETTE.amber : PALETTE.line },

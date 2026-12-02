@@ -1549,3 +1549,295 @@ test("subagents (all 3 stages): native discovery, presets/spawn/follow-up/abort/
     await fs.rm(tmp, { recursive: true, force: true });
   }
 });
+
+test("custom projects CRUD, defaults inheritance, move, dissolve vs delete-with-chats, and dialog/project search isolation", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "amadeus-proj-"));
+  const userBase = path.join(tmp, "user-repos");
+  await fs.mkdir(path.join(userBase, "364441410", "myproj"), { recursive: true });
+  const openclawConfig = {
+    agents: { defaults: { model: { primary: "openai/gpt-6.2-astra" }, thinkingDefault: "medium" } },
+    bindings: [{ agentId: "admin", match: { channel: "telegram", peer: { kind: "direct", id: "364441410" } } }],
+    channels: { telegram: { allowFrom: ["364441410", "999111222"] } },
+  };
+  const deletedKeys = [];
+  const patchedCalls = [];
+  const histories = new Map();
+  const sessList = [];
+
+  const { server } = createChatApiServer({
+    gateway: {
+      ready: true,
+      async request(method, params) {
+        if (method === "sessions.list") return { sessions: sessList };
+        if (method === "sessions.patch") {
+          patchedCalls.push(params);
+          return { ok: true };
+        }
+        if (method === "sessions.delete") {
+          deletedKeys.push(params.key);
+          return { ok: true };
+        }
+        if (method === "chat.history") {
+          return { messages: histories.get(params.sessionKey) || [] };
+        }
+        if (method === "models.list") {
+          return {
+            models: [
+              { id: "gpt-6.2-astra", provider: "openai", name: "GPT 6.2 Astra", reasoning: true, thinkingLevels: ["low", "medium", "high"] },
+              { id: "gpt-6.2-sol", provider: "openai", name: "GPT 6.2 Sol", reasoning: true, thinkingLevels: ["low", "high"] },
+            ],
+          };
+        }
+        if (method === "usage.status") {
+          return {
+            updatedAt: Date.now(),
+            providers: [{ provider: "openai", displayName: "Codex", plan: "Pro", windows: [{ label: "5h", usedPercent: 25, resetAt: Date.now() + 3600_000 }] }],
+          };
+        }
+        return { ok: true };
+      },
+    },
+    openclawConfig,
+    openclawDir: tmp,
+    projectsPath: path.join(tmp, "projects.json"),
+    selfChatPath: path.join(tmp, "self-chat.json"),
+    adminMetaPath: path.join(tmp, "admin-users.json"),
+    internalKey: INTERNAL_KEY,
+    pilot: async () => ({ devices: [], bindings: [] }),
+    stateStore: new StateStore(path.join(tmp, "state.json")),
+    vmOpts: { userBase },
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+  const hdrsA = { "x-amadeus-internal-key": INTERNAL_KEY, "x-amadeus-owner": "364441410", "content-type": "application/json" };
+  const hdrsB = { "x-amadeus-internal-key": INTERNAL_KEY, "x-amadeus-owner": "999111222", "content-type": "application/json" };
+  const intHdrs = { "x-amadeus-internal-key": INTERNAL_KEY, "content-type": "application/json" };
+
+  try {
+    // 1. Create project A & configure defaults (VM dir + model + thinking)
+    const pCreate = await fetch(`${base}/app/api/projects`, {
+      method: "POST",
+      headers: hdrsA,
+      body: JSON.stringify({ name: "Альфа" }),
+    });
+    assert.equal(pCreate.status, 200);
+    const { project: projA } = await pCreate.json();
+    assert.equal(projA.name, "Альфа");
+
+    const pPatch = await fetch(`${base}/app/api/projects/patch`, {
+      method: "POST",
+      headers: hdrsA,
+      body: JSON.stringify({
+        id: projA.id,
+        name: "Проект Альфа",
+        defaults: {
+          workspace: { mode: "vm", relPath: "myproj" },
+          model: "openai/gpt-6.2-sol",
+          thinkingLevel: "high",
+        },
+      }),
+    });
+    assert.equal(pPatch.status, 200);
+    const { project: projA2 } = await pPatch.json();
+    assert.equal(projA2.name, "Проект Альфа");
+    assert.equal(projA2.defaults.model, "openai/gpt-6.2-sol");
+    assert.equal(projA2.defaults.thinkingLevel, "high");
+    assert.equal(projA2.defaults.workspace.mode, "vm");
+
+    // Owner B cannot patch Owner A's project
+    const crossPatch = await fetch(`${base}/app/api/projects/patch`, {
+      method: "POST",
+      headers: hdrsB,
+      body: JSON.stringify({ id: projA.id, name: "Взлом" }),
+    });
+    assert.equal(crossPatch.status, 404);
+
+    // 2. Create two sessions inside projA — they inherit defaults automatically!
+    const s1Res = await fetch(`${base}/app/api/sessions`, {
+      method: "POST",
+      headers: hdrsA,
+      body: JSON.stringify({ title: "Чат 1", projectId: projA.id, telegram: false }),
+    });
+    assert.equal(s1Res.status, 200);
+    const { session: s1 } = await s1Res.json();
+    assert.equal(s1.projectId, projA.id);
+    assert.equal(s1.model, "openai/gpt-6.2-sol");
+    assert.equal(s1.thinkingLevel, "high");
+    assert.equal(s1.workspace.mode, "vm");
+
+    const s2Res = await fetch(`${base}/app/api/sessions`, {
+      method: "POST",
+      headers: hdrsA,
+      body: JSON.stringify({ title: "Чат 2", projectId: projA.id, telegram: false }),
+    });
+    const { session: s2 } = await s2Res.json();
+
+    // Ungrouped session for Owner A + secret session for Owner B
+    const s3Res = await fetch(`${base}/app/api/sessions`, {
+      method: "POST",
+      headers: hdrsA,
+      body: JSON.stringify({ title: "Вне проекта", telegram: false }),
+    });
+    const { session: s3 } = await s3Res.json();
+
+    const sBRes = await fetch(`${base}/app/api/sessions`, {
+      method: "POST",
+      headers: hdrsB,
+      body: JSON.stringify({ title: "Чужой секрет", telegram: false }),
+    });
+    const { session: sB } = await sBRes.json();
+
+    histories.set(s1.key, [{ role: "user", content: [{ type: "text", text: "обсуждаем квантовый реактор в проекте альфа" }], timestamp: 1000 }]);
+    histories.set(s2.key, [{ role: "assistant", content: [{ type: "text", text: "чертеж квантовый реактор готов" }], timestamp: 2000 }]);
+    histories.set(s3.key, [{ role: "user", content: [{ type: "text", text: "квантовый реактор упомянут вне проекта" }], timestamp: 3000 }]);
+    histories.set(sB.key, [{ role: "user", content: [{ type: "text", text: "квантовый реактор чужого пользователя" }], timestamp: 4000 }]);
+
+    // 3. Search within project from s1 -> finds s2 ONLY (not s3 ungrouped, not sB other owner!)
+    const projSearch = await fetch(`${base}/internal/search/project`, {
+      method: "POST",
+      headers: intHdrs,
+      body: JSON.stringify({ parentSessionKey: s1.key, query: "квантовый реактор" }),
+    });
+    assert.equal(projSearch.status, 200);
+    const projSearchJson = await projSearch.json();
+    assert.equal(projSearchJson.ok, true);
+    assert.equal(projSearchJson.results.length, 1);
+    assert.equal(projSearchJson.results[0].sessionKey, s2.key);
+
+    // 4. Search across ALL dialogs of owner A from s1 -> finds s2 & s3, NEVER sB!
+    const allSearch = await fetch(`${base}/internal/search/dialogs`, {
+      method: "POST",
+      headers: intHdrs,
+      body: JSON.stringify({ parentSessionKey: s1.key, query: "квантовый реактор" }),
+    });
+    assert.equal(allSearch.status, 200);
+    const allSearchJson = await allSearch.json();
+    assert.equal(allSearchJson.ok, true);
+    const foundKeys = allSearchJson.results.map((r) => r.sessionKey);
+    assert.ok(foundKeys.includes(s2.key));
+    assert.ok(foundKeys.includes(s3.key));
+    assert.ok(!foundKeys.includes(sB.key));
+
+    // 5. Move s3 into projA, then dissolve projA -> all chats remain intact with empty projectId
+    const mvRes = await fetch(`${base}/app/api/sessions/move`, {
+      method: "POST",
+      headers: hdrsA,
+      body: JSON.stringify({ sessionKey: s3.key, projectId: projA.id }),
+    });
+    assert.equal(mvRes.status, 200);
+
+    const disRes = await fetch(`${base}/app/api/projects/delete`, {
+      method: "POST",
+      headers: hdrsA,
+      body: JSON.stringify({ id: projA.id, mode: "dissolve" }),
+    });
+    assert.equal(disRes.status, 200);
+    assert.equal(deletedKeys.length, 0);
+    const listAfterDissolve = await (await fetch(`${base}/app/api/sessions`, { headers: hdrsA })).json();
+    assert.equal(listAfterDissolve.projects.length, 0);
+    assert.ok(listAfterDissolve.sessions.some((x) => x.key === s1.key && x.projectId === ""));
+
+    // 6. Create project B, move s2 into it, then delete WITH CHATS -> s2 gets deleted!
+    const pB = (await (await fetch(`${base}/app/api/projects`, { method: "POST", headers: hdrsA, body: JSON.stringify({ name: "Бета" }) })).json()).project;
+    await fetch(`${base}/app/api/sessions/move`, { method: "POST", headers: hdrsA, body: JSON.stringify({ sessionKey: s2.key, projectId: pB.id }) });
+    const delWithChats = await fetch(`${base}/app/api/projects/delete`, {
+      method: "POST",
+      headers: hdrsA,
+      body: JSON.stringify({ id: pB.id, mode: "with_chats" }),
+    });
+    assert.equal(delWithChats.status, 200);
+    assert.equal((await delWithChats.json()).deletedSessionsCount, 1);
+    assert.ok(deletedKeys.includes(s2.key));
+
+    // 7. Telegram internal /limits, /session-info, /session-patch
+    const tgLim = await (await fetch(`${base}/internal/telegram/limits`, { method: "POST", headers: intHdrs, body: JSON.stringify({ owner: "364441410" }) })).json();
+    assert.equal(tgLim.ok, true);
+    assert.match(tgLim.text, /лимиты/i);
+    assert.match(tgLim.text, /осталось 75%/i);
+
+    const tgInfo = await (await fetch(`${base}/internal/telegram/session-info`, { method: "POST", headers: intHdrs, body: JSON.stringify({ owner: "364441410" }) })).json();
+    assert.equal(tgInfo.ok, true);
+    assert.equal(tgInfo.models.length, 2);
+
+    const tgPatch = await (await fetch(`${base}/internal/telegram/session-patch`, {
+      method: "POST",
+      headers: intHdrs,
+      body: JSON.stringify({ owner: "364441410", thinkingLevel: "high", model: "openai/gpt-6.2-sol" }),
+    })).json();
+    assert.equal(tgPatch.ok, true);
+    assert.equal(tgPatch.thinkingLevel, "high");
+    assert.equal(tgPatch.model, "openai/gpt-6.2-sol");
+  } finally {
+    server.close();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("conversation://<uuid> reader returns AGY transcript + context window and enforces AGY access", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "amadeus-conv-"));
+  const brainDir = path.join(tmp, "brain");
+  const convId = "18997888-13f1-47fe-b365-3a7d29400264";
+  const logsDir = path.join(brainDir, convId, ".system_generated", "logs");
+  await fs.mkdir(logsDir, { recursive: true });
+  await fs.writeFile(
+    path.join(logsDir, "transcript.jsonl"),
+    [
+      JSON.stringify({ step_index: 0, type: "USER_INPUT", content: "<USER_REQUEST>\nпроверь файл\n</USER_REQUEST>", created_at: "2026-12-02T01:40:00Z" }),
+      JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", model: "claude-opus-5-5-medium", input_tokens: 12000, cache_read_tokens: 4000, output_tokens: 350, content: "Готово: файл проверен.", created_at: "2026-12-02T01:40:10Z" }),
+    ].join("\n") + "\n"
+  );
+
+  const cfgPath = path.join(tmp, "openclaw.json");
+  const openclawConfig = {
+    bindings: [{ agentId: "admin", match: { channel: "telegram", peer: { kind: "direct", id: "364441410" } } }],
+    channels: { telegram: { allowFrom: ["364441410", "777888999"] } },
+  };
+  await fs.writeFile(cfgPath, JSON.stringify(openclawConfig));
+  const { server } = createChatApiServer({
+    gateway: { ready: true, async request() { return { ok: true }; } },
+    openclawConfig,
+    openclawConfigPath: cfgPath,
+    openclawDir: tmp,
+    adminMetaPath: path.join(tmp, "admin-users.json"),
+    agyBrainDir: brainDir,
+    internalKey: INTERNAL_KEY,
+    pilot: async () => ({ devices: [], bindings: [] }),
+    stateStore: new StateStore(path.join(tmp, "state.json")),
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+  const hdrsAdmin = { "x-amadeus-internal-key": INTERNAL_KEY, "x-amadeus-owner": "364441410", "content-type": "application/json" };
+  const hdrsNonAgy = { "x-amadeus-internal-key": INTERNAL_KEY, "x-amadeus-owner": "777888999", "content-type": "application/json" };
+
+  try {
+    // Enable AGY for admin user
+    await fetch(`${base}/admin/api/users/upsert`, { method: "POST", headers: hdrsAdmin, body: JSON.stringify({ id: "364441410", agy: true }) });
+
+    // Non-AGY user is denied 403
+    const denied = await fetch(`${base}/app/api/conversation?id=${convId}`, { headers: hdrsNonAgy });
+    assert.equal(denied.status, 403);
+
+    // Path traversal rejected 404
+    const trav = await fetch(`${base}/app/api/conversation?id=..%2F..%2Fetc%2Fpasswd`, { headers: hdrsAdmin });
+    assert.equal(trav.status, 404);
+
+    // Valid UUID succeeds with messages + context window stats
+    const okRes = await fetch(`${base}/app/api/conversation?id=${convId}`, { headers: hdrsAdmin });
+    assert.equal(okRes.status, 200);
+    const data = await okRes.json();
+    assert.equal(data.ok, true);
+    assert.equal(data.model, "claude-opus-5-5-medium");
+    assert.equal(data.contextUsed, 16350);
+    assert.equal(data.contextLimit, 200000);
+    assert.equal(data.messages.length, 2);
+    assert.equal(data.messages[0].text, "проверь файл");
+    assert.equal(data.messages[1].text, "Готово: файл проверен.");
+  } finally {
+    server.close();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});

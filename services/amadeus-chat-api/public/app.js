@@ -53,6 +53,7 @@ const state = {
   rows: 52,
   sidebarCols: Number(loadPref(SIDEBAR_PREF_KEY, '34')) || 34,
   sidebarCollapsed: loadPref(SIDEBAR_COLLAPSED_KEY, '0') === '1',
+  narrowSidebarOpen: false,
   screen: 'splash', // 'splash' | 'main'
   rightView: 'chat', // 'chat' | 'artifacts'
   artifactsTab: 'media', // 'media' | 'files' | 'storage'
@@ -74,6 +75,7 @@ const state = {
   models: [],
   defaultModel: '',
   sessions: [],
+  projects: [],
   activeKey: null,
   messages: [],
   messageRowMap: [],
@@ -113,7 +115,15 @@ const state = {
     return FONT_SIZES.includes(n) ? n : DEFAULT_FONT_SIZE;
   })(),
   fontId: (() => {
-    const saved = loadPref(FONT_FAMILY_PREF_KEY, MONO_FONTS[0].id);
+    const ver = loadPref('amadeus.fontDefaultVer', '');
+    const saved = loadPref(FONT_FAMILY_PREF_KEY, '');
+    if (ver !== 'ibm') {
+      savePref('amadeus.fontDefaultVer', 'ibm');
+      if (!saved || saved === 'roboto-mono' || saved === 'pt-mono') {
+        savePref(FONT_FAMILY_PREF_KEY, MONO_FONTS[0].id);
+        return MONO_FONTS[0].id;
+      }
+    }
     return MONO_FONTS.some((f) => f.id === saved) ? saved : MONO_FONTS[0].id;
   })(),
   themeId: (() => {
@@ -376,9 +386,17 @@ async function reloadApp() {
   window.location.replace('/app/?r=' + Date.now());
 }
 
+function isNarrowWindow() {
+  return state.cols < 82 || window.innerWidth < 680;
+}
+
 function setSidebarCollapsed(collapsed) {
   const next = Boolean(collapsed);
-  if (state.sidebarCollapsed === next) return;
+  state.narrowSidebarOpen = false;
+  if (state.sidebarCollapsed === next) {
+    draw();
+    return;
+  }
   state.sidebarCollapsed = next;
   savePref(SIDEBAR_COLLAPSED_KEY, next ? '1' : '0');
   syncMinWindowSize();
@@ -662,86 +680,183 @@ function buildSessionItems(innerW) {
   const items = [];
   let y = 0;
 
+  const projectsList = Array.isArray(state.projects) ? state.projects : [];
+  const validProjectIds = new Set(projectsList.map((p) => p.id));
   const pinned = state.sessions.filter((s) => s.pinned);
-  const projects = state.sessions.filter((s) => !s.pinned && (s.source === 'amadeus' || s.source === 'agy'));
-  const tg = state.sessions.filter((s) => !s.pinned && s.source === 'telegram');
+  const ungrouped = state.sessions.filter((s) => !s.pinned && (!s.projectId || !validProjectIds.has(s.projectId)));
 
-  const renderGroup = (heading, list, emptyText, skipIfEmpty = false) => {
-    if (skipIfEmpty && !list.length) return;
-    items.push({ id: `grp-${heading}`, type: 'text', x: 1, y: y++, width: Math.max(1, innerW - 2), text: heading, color: PALETTE.muted });
-    if (!list.length) {
-      items.push({ id: `empty-${heading}`, type: 'text', x: 2, y: y++, width: Math.max(1, innerW - 3), text: emptyText, color: PALETTE.dim });
-      y++;
-      return;
-    }
-    for (const s of list) {
-      const isActive = s.key === state.activeKey;
-      const isWorking = Boolean(s.hasActiveRun) || (isActive && Boolean(state.streamingRunId));
-      const isUnread = !isWorking && !isActive && Boolean(s.unread);
-      const ws = s.workspace || { mode: 'none' };
-      const wsTag = ws.mode === 'pc' ? '[пк]' : ws.mode === 'vm' ? '[вм]' : '';
-      const timeTag = formatShortTime(s.updatedAt);
-      const rightMeta = [wsTag, timeTag].filter(Boolean).join(' ');
-      const metaW = rightMeta ? textWidth(rightMeta) + 1 : 0;
+  const renderSessionRow = (s) => {
+    const isActive = s.key === state.activeKey;
+    const isWorking = Boolean(s.hasActiveRun) || (isActive && Boolean(state.streamingRunId));
+    const isUnread = !isWorking && !isActive && Boolean(s.unread);
+    const ws = s.workspace || { mode: 'none' };
+    const wsTag = ws.mode === 'pc' ? '[пк]' : ws.mode === 'vm' ? '[вм]' : '';
+    const engTag = s.source === 'agy' ? '[agy]' : '[cdx]';
+    const tgTag = s.source === 'telegram' ? '[tg]' : '';
+    const timeTag = formatShortTime(s.updatedAt);
 
-      // Status dot (no brackets): blinking yellow = working, green = unread, hollow = read
-      const dotChar = isWorking ? (state.blinkOn ? '●' : '○') : isUnread ? '●' : '○';
-      const dotColor = isWorking
-        ? state.blinkOn
-          ? PALETTE.amber
-          : PALETTE.amberDim
-        : isUnread
-          ? PALETTE.green
-          : PALETTE.dim;
+    // Build right metadata runs: [вм]/[пк] in green, [agy]/[cdx] + [tg] + time in dim
+    const tagRuns = [];
+    if (wsTag) tagRuns.push({ text: wsTag, color: PALETTE.green });
+    tagRuns.push({ text: engTag, color: PALETTE.dim });
+    if (tgTag) tagRuns.push({ text: tgTag, color: PALETTE.dim });
 
-      const dotCol = 1;
-      const btnX = 3;
-      const forkIcon = s.forkedFrom ? '⑂ ' : s.source === 'agy' ? '◈ ' : '';
-      const titleBudget = Math.max(6, innerW - btnX - 1 - metaW);
-      const label = fitText(`${forkIcon}${s.title}`, titleBudget, true);
+    const tagsWidth = tagRuns.reduce((acc, r) => acc + textWidth(r.text), 0);
+    const showTime = Boolean(timeTag) && innerW - tagsWidth - textWidth(timeTag) - 12 >= 10;
+    if (showTime) tagRuns.push({ text: ' ' + timeTag, color: PALETTE.dim });
+    const rightMetaW = tagRuns.reduce((acc, r) => acc + textWidth(r.text), 0);
 
+    // Status dot (no brackets): blinking yellow = working, green = unread, hollow = read
+    const dotChar = isWorking ? (state.blinkOn ? '●' : '○') : isUnread ? '●' : '○';
+    const dotColor = isWorking
+      ? state.blinkOn
+        ? PALETTE.amber
+        : PALETTE.amberDim
+      : isUnread
+        ? PALETTE.green
+        : PALETTE.dim;
+
+    const dotCol = 1;
+    const btnX = 3;
+    const pinIcon = s.pinned ? '★ ' : '';
+    const forkIcon = s.forkedFrom ? '⑂ ' : '';
+    const titleBudget = Math.max(5, innerW - btnX - 1 - (rightMetaW ? rightMetaW + 1 : 0));
+    const label = fitText(`${pinIcon}${forkIcon}${s.title}`, titleBudget, true);
+
+    items.push({
+      id: `sdot-${s.key}`,
+      type: 'text',
+      x: dotCol,
+      y,
+      width: 2,
+      text: dotChar + ' ',
+      color: dotColor,
+      bg: isActive ? PALETTE.activeBg : undefined,
+    });
+    items.push({
+      id: `sess-${s.key}`,
+      type: 'button',
+      x: btnX,
+      y,
+      width: Math.max(4, innerW - btnX),
+      fullHitWidth: true,
+      text: label,
+      color: isActive ? PALETTE.positive : PALETTE.muted,
+      bg: isActive ? PALETTE.activeBg : undefined,
+      onActivate: () => selectSession(s.key),
+    });
+    if (rightMetaW && innerW - rightMetaW - 1 > btnX + textWidth(label)) {
       items.push({
-        id: `sdot-${s.key}`,
-        type: 'text',
-        x: dotCol,
+        id: `smeta-${s.key}`,
+        type: 'rich',
+        x: innerW - rightMetaW - 1,
         y,
-        width: 2,
-        text: dotChar + ' ',
-        color: dotColor,
-        bg: isActive ? PALETTE.activeBg : undefined,
+        width: rightMetaW,
+        runs: tagRuns.map((r) => ({ ...r, bg: isActive ? PALETTE.activeBg : undefined })),
       });
-      items.push({
-        id: `sess-${s.key}`,
-        type: 'button',
-        x: btnX,
-        y,
-        width: Math.max(4, innerW - btnX),
-        fullHitWidth: true,
-        text: label,
-        color: isActive ? PALETTE.positive : PALETTE.muted,
-        bg: isActive ? PALETTE.activeBg : undefined,
-        onActivate: () => selectSession(s.key),
-      });
-      if (rightMeta && innerW - textWidth(rightMeta) - 1 > btnX + textWidth(label)) {
-        items.push({
-          id: `smeta-${s.key}`,
-          type: 'text',
-          x: innerW - textWidth(rightMeta) - 1,
-          y,
-          width: textWidth(rightMeta),
-          text: rightMeta,
-          color: ws.mode !== 'none' ? PALETTE.green : PALETTE.dim,
-          bg: isActive ? PALETTE.activeBg : undefined,
-        });
-      }
-      y++;
     }
     y++;
   };
 
-  renderGroup('ЗАКРЕПЛЕННЫЕ', pinned, '', true);
-  renderGroup('ДИАЛОГИ', projects, 'пока нет диалогов');
-  renderGroup('TELEGRAM', tg, 'нет диалогов');
+  // 1. Pinned group (ЗАКРЕП)
+  if (pinned.length) {
+    items.push({ id: 'grp-ЗАКРЕП', type: 'text', x: 1, y: y++, width: Math.max(1, innerW - 2), text: 'ЗАКРЕП', color: PALETTE.muted });
+    for (const s of pinned) renderSessionRow(s);
+    y++;
+  }
+
+  // 2. Button (новый проект) right below pinned
+  items.push({
+    id: 'btn-new-custom-project',
+    type: 'button',
+    x: 1,
+    y: y++,
+    text: '[новый проект]',
+    color: PALETTE.positive,
+    onActivate: () => {
+      state.modal = { kind: 'project-create', name: '' };
+      draw();
+      setTimeout(() => frame.focus('pc-input'), 0);
+    },
+  });
+  y++;
+
+  // 3. Custom project groups (each with uppercase title, [+] new dialog in project, and (···) menu)
+  for (const proj of projectsList) {
+    const pSessions = state.sessions.filter((s) => !s.pinned && s.projectId === proj.id);
+    const menuW = 5; // '[···]'
+    const addTxt = '[+]';
+    const addW = textWidth(addTxt);
+    const menuX = Math.max(8, innerW - menuW - 1);
+    const addX = Math.max(5, menuX - addW - 1);
+    const headW = Math.max(4, addX - 2);
+    const headText = fitText(String(proj.name || 'проект').toUpperCase(), headW, true);
+
+    items.push(
+      {
+        id: `pgrp-${proj.id}`,
+        type: 'text',
+        x: 1,
+        y,
+        width: headW,
+        text: headText,
+        color: PALETTE.muted,
+      },
+      {
+        id: `padd-${proj.id}`,
+        type: 'button',
+        x: addX,
+        y,
+        text: addTxt,
+        color: PALETTE.muted,
+        label: `новый диалог в проекте ${proj.name}`,
+        onActivate: () => {
+          const defModel = proj.defaults?.model || '';
+          state.modal = {
+            kind: 'new-project',
+            title: '',
+            projectId: proj.id,
+            engine: defModel.startsWith('agy/') ? 'agy' : 'openclaw',
+          };
+          draw();
+          setTimeout(() => frame.focus('np-input'), 0);
+        },
+      },
+      {
+        id: `pmenu-${proj.id}`,
+        type: 'button',
+        x: menuX,
+        y,
+        text: '[···]',
+        color: PALETTE.dim,
+        label: `меню проекта ${proj.name}`,
+        onActivate: () => {
+          state.modal = { kind: 'project-menu', projectId: proj.id };
+          draw();
+        },
+      }
+    );
+    y++;
+
+    if (!pSessions.length) {
+      items.push({ id: `pempty-${proj.id}`, type: 'text', x: 2, y: y++, width: Math.max(1, innerW - 3), text: 'нет диалогов', color: PALETTE.dim });
+    } else {
+      for (const s of pSessions) renderSessionRow(s);
+    }
+    y++;
+  }
+
+  // 4. Ungrouped chats (no Telegram / Dialogs split)
+  if (ungrouped.length || !projectsList.length) {
+    const ungroupedHeading = projectsList.length ? 'БЕЗ ПРОЕКТА' : 'ЧАТЫ';
+    items.push({ id: `grp-${ungroupedHeading}`, type: 'text', x: 1, y: y++, width: Math.max(1, innerW - 2), text: ungroupedHeading, color: PALETTE.muted });
+    if (!ungrouped.length) {
+      items.push({ id: 'empty-ungrouped', type: 'text', x: 2, y: y++, width: Math.max(1, innerW - 3), text: 'пока нет диалогов', color: PALETTE.dim });
+    } else {
+      for (const s of ungrouped) renderSessionRow(s);
+    }
+    y++;
+  }
 
   return { items, contentRows: Math.max(1, y) };
 }
@@ -815,6 +930,13 @@ function getUiCtx() {
     reloadApp,
     patchActiveSession,
     createProject,
+    createCustomProject,
+    renameCustomProject,
+    saveProjectDefaults,
+    deleteCustomProject,
+    moveSessionToProject,
+    openProjectWorkspacePicker,
+    openConversationLink,
     deleteSession,
     performFork,
     performTimeLeap,
@@ -887,7 +1009,8 @@ function buildMainItems() {
   const panelH = Math.max(10, panelBottom - panelTop + 1);
 
   const collapsed = Boolean(state.sidebarCollapsed);
-  const sidebarW = collapsed ? 0 : clampSidebar(state.sidebarCols);
+  const narrowSwap = collapsed && Boolean(state.narrowSidebarOpen);
+  const sidebarW = narrowSwap ? Math.max(20, cols - 1) : collapsed ? 0 : clampSidebar(state.sidebarCols);
   const splitterX = sidebarW;
   const rightX = collapsed ? 1 : splitterX + 1;
   const rightW = Math.max(30, cols - rightX);
@@ -916,8 +1039,8 @@ function buildMainItems() {
 
   const items = [...buildTitlebarItems()];
 
-  if (collapsed) {
-    // 1-char vertical strip of '>' that expands the left sidebar back when clicked
+  if (collapsed && !narrowSwap) {
+    // 1-char vertical strip of '>' — on narrow windows swaps full-screen to dialog list without resizing window
     items.push({
       id: 'btn-expand-sidebar',
       type: 'button',
@@ -930,10 +1053,17 @@ function buildMainItems() {
       text: Array(panelH).fill('>').join('\n'),
       color: PALETTE.dim,
       label: 'развернуть панель диалогов',
-      onActivate: () => setSidebarCollapsed(false),
+      onActivate: () => {
+        if (isNarrowWindow()) {
+          state.narrowSidebarOpen = true;
+          draw();
+        } else {
+          setSidebarCollapsed(false);
+        }
+      },
     });
   } else {
-    // 1. Left Rounded Panel (Sidebar)
+    // 1. Left Rounded Panel (Sidebar — full-width when in narrow-window swap mode)
     items.push({
       id: 'box-sidebar',
       type: 'box',
@@ -1040,32 +1170,55 @@ function buildMainItems() {
       }
     );
 
-    // 2. Draggable Vertical Splitter (squeezing below 15 cols collapses sidebar into '>' strip)
-    items.push({
-      id: 'sidebar-splitter',
-      type: 'splitter',
-      x: splitterX,
-      y: panelTop + 1,
-      height: Math.max(2, panelH - 2),
-      color: PALETTE.dim,
-      onDrag: (colX) => {
-        if (colX < 15) {
-          setSidebarCollapsed(true);
-          return;
-        }
-        const next = clampSidebar(colX);
-        if (next !== state.sidebarCols) {
-          state.sidebarCols = next;
-          savePref(SIDEBAR_PREF_KEY, next);
+    if (narrowSwap) {
+      // Right-edge '<' strip to return back to active dialog without resizing window
+      items.push({
+        id: 'btn-close-narrow-sidebar',
+        type: 'button',
+        x: cols - 1,
+        y: panelTop,
+        width: 1,
+        height: panelH,
+        wrap: true,
+        fullHitWidth: true,
+        text: Array(panelH).fill('<').join('\n'),
+        color: PALETTE.dim,
+        label: 'вернуться к диалогу',
+        onActivate: () => {
+          state.narrowSidebarOpen = false;
           draw();
-        }
-      },
-    });
+        },
+      });
+    } else {
+      // 2. Draggable Vertical Splitter (squeezing below 15 cols collapses sidebar into '>' strip)
+      items.push({
+        id: 'sidebar-splitter',
+        type: 'splitter',
+        x: splitterX,
+        y: panelTop + 1,
+        height: Math.max(2, panelH - 2),
+        color: PALETTE.dim,
+        onDrag: (colX) => {
+          if (colX < 15) {
+            setSidebarCollapsed(true);
+            return;
+          }
+          const next = clampSidebar(colX);
+          if (next !== state.sidebarCols) {
+            state.sidebarCols = next;
+            savePref(SIDEBAR_PREF_KEY, next);
+            draw();
+          }
+        },
+      });
+    }
   }
 
-  // 3. Right Panel: either Artifacts/Storage view OR Chat + Composer
+  // 3. Right Panel: either Artifacts/Storage view OR Chat + Composer (hidden while narrow-window sidebar swap is open)
   const s = activeSession();
-  if (state.rightView === 'artifacts') {
+  if (narrowSwap) {
+    // Full-screen sidebar replaces right panel
+  } else if (state.rightView === 'artifacts') {
     items.push(...buildArtifactsPaneItems(rightX, panelTop, rightW, panelH));
   } else {
   const innerRightX = rightX + 2;
@@ -1085,6 +1238,7 @@ function buildMainItems() {
   let tgTxt = 'начат не в тг';
   let autoTxt = '[автоапрув:выкл]';
   const renTxt = '[переименовать]';
+  const moveProjTxt = '[в проект]';
   const delTxt = '[удалить]';
   let pinTxt = '[закрепить]';
 
@@ -1125,7 +1279,7 @@ function buildMainItems() {
   const runningSubCnt = activeSubs.filter((x) => x.status === 'running').length;
   const subTxt = runningSubCnt > 0 ? `[◐ субагенты:${runningSubCnt}]` : activeSubs.length ? `[субагенты:${activeSubs.length}]` : '[субагенты]';
 
-  const leftBtnsW = s ? textWidth(renTxt) + 1 + textWidth(pinTxt) + 1 + textWidth(delTxt) : 0;
+  const leftBtnsW = s ? textWidth(renTxt) + 1 + textWidth(pinTxt) + 1 + textWidth(moveProjTxt) + 1 + textWidth(delTxt) : 0;
   const rightBtnsW = s ? textWidth(subTxt) + 1 + textWidth(envText) + 1 + textWidth(autoTxt) + 1 + modelMenuW + 1 + thinkW + 1 + textWidth(tgTxt) : 0;
   const allFitSingleRow = !s || availHeaderW >= leftBtnsW + rightBtnsW + 18;
   const dividerOffset = 2;
@@ -1170,7 +1324,8 @@ function buildMainItems() {
       const titleW = textWidth(fittedTitle);
       const renX = innerRightX + titleW + 2;
       const pinX = renX + textWidth(renTxt) + 1;
-      const delX = pinX + textWidth(pinTxt) + 1;
+      const moveProjX = pinX + textWidth(pinTxt) + 1;
+      const delX = moveProjX + textWidth(moveProjTxt) + 1;
 
       items.push(
         { id: 'chat-title', type: 'text', x: innerRightX, y: yRow1, width: titleW, text: fittedTitle, color: PALETTE.positive },
@@ -1188,6 +1343,18 @@ function buildMainItems() {
           },
         },
         { id: 'btn-pin-cur', type: 'button', x: pinX, y: yRow1, text: pinTxt, color: s.pinned ? PALETTE.positive : PALETTE.muted, onActivate: () => togglePinSession(s) },
+        {
+          id: 'btn-move-cur',
+          type: 'button',
+          x: moveProjX,
+          y: yRow1,
+          text: moveProjTxt,
+          color: s.projectId ? PALETTE.positive : PALETTE.muted,
+          onActivate: () => {
+            state.modal = { kind: 'move-to-project', sessionKey: s.key, currentProjectId: s.projectId || '' };
+            draw();
+          },
+        },
         {
           id: 'btn-del-cur',
           type: 'button',
@@ -1899,7 +2066,134 @@ async function syncDesktopFolderForSession(session) {
 async function refreshSessions() {
   const data = await api('/app/api/sessions');
   state.sessions = data.sessions || [];
+  if (Array.isArray(data.projects)) state.projects = data.projects;
   draw();
+}
+
+async function createCustomProject(name) {
+  try {
+    const res = await api('/app/api/projects', { method: 'POST', body: JSON.stringify({ name }) });
+    if (Array.isArray(res.projects)) state.projects = res.projects;
+    else await refreshSessions();
+    draw();
+    showNotice(`проект «${res.project?.name || name}» создан`);
+  } catch (err) {
+    showNotice('ошибка создания проекта: ' + err.message);
+  }
+}
+
+async function renameCustomProject(projectId, name) {
+  try {
+    const res = await api('/app/api/projects/patch', {
+      method: 'POST',
+      body: JSON.stringify({ id: projectId, name }),
+    });
+    if (Array.isArray(res.projects)) state.projects = res.projects;
+    else await refreshSessions();
+    draw();
+    showNotice(`проект переименован: ${name}`);
+  } catch (err) {
+    showNotice('ошибка переименования: ' + err.message);
+  }
+}
+
+async function saveProjectDefaults(projectId, defaults) {
+  try {
+    const res = await api('/app/api/projects/patch', {
+      method: 'POST',
+      body: JSON.stringify({ id: projectId, defaults }),
+    });
+    if (Array.isArray(res.projects)) state.projects = res.projects;
+    else await refreshSessions();
+    draw();
+    showNotice('настройки проекта по умолчанию сохранены');
+  } catch (err) {
+    showNotice('ошибка сохранения настроек: ' + err.message);
+  }
+}
+
+async function deleteCustomProject(projectId, mode = 'dissolve') {
+  try {
+    const res = await api('/app/api/projects/delete', {
+      method: 'POST',
+      body: JSON.stringify({ id: projectId, mode }),
+    });
+    if (Array.isArray(res.projects)) state.projects = res.projects;
+    await refreshSessions();
+    if (state.activeKey && !isSelfChatActive() && !state.sessions.some((s) => s.key === state.activeKey)) {
+      state.activeKey = null;
+      state.messages = [];
+      if (state.sessions.length) await selectSession(state.sessions[0].key);
+    }
+    showNotice(
+      mode === 'with_chats'
+        ? `проект удалён (чатов удалено: ${res.deletedSessionsCount || 0})`
+        : 'проект расформирован — чаты сохранены'
+    );
+  } catch (err) {
+    showNotice('ошибка удаления проекта: ' + err.message);
+  }
+}
+
+async function moveSessionToProject(sessionKey, projectId) {
+  try {
+    await api('/app/api/sessions/move', {
+      method: 'POST',
+      body: JSON.stringify({ sessionKey, projectId: projectId || '' }),
+    });
+    await refreshSessions();
+    const proj = (state.projects || []).find((p) => p.id === projectId);
+    showNotice(proj ? `диалог перемещён в «${proj.name}»` : 'диалог убран из проекта');
+  } catch (err) {
+    showNotice('ошибка перемещения: ' + err.message);
+  }
+}
+
+async function openProjectWorkspacePicker(projectDefaultsModal) {
+  const ws = projectDefaultsModal?.workspace || { mode: 'none' };
+  const hasDevices = Boolean(state.me?.devices?.length || state.me?.pairedDevices?.length);
+  const initialTab = ws.mode === 'vm' ? 'vm' : ws.mode === 'pc' ? 'pc' : getNative() || hasDevices ? 'pc' : 'vm';
+  state.modal = { kind: 'workspace', tab: initialTab, forProjectModal: projectDefaultsModal };
+  draw();
+  refreshMe(true);
+  if (initialTab === 'vm') {
+    await loadVmDirs(ws.rootId || state.vmBrowse.rootId, ws.relPath || '.');
+  }
+}
+
+async function openConversationLink(convId, label = 'разговор') {
+  const cid = String(convId || '').trim();
+  if (!cid) return;
+  state.modal = {
+    kind: 'conversation-view',
+    convId: cid,
+    label: String(label || 'разговор'),
+    title: String(label || 'разговор'),
+    loading: true,
+    error: '',
+    model: '',
+    contextUsed: 0,
+    contextLimit: 0,
+    messages: [],
+  };
+  draw();
+  try {
+    const res = await api(`/app/api/conversation?id=${encodeURIComponent(cid)}`);
+    if (state.modal?.kind !== 'conversation-view' || state.modal.convId !== cid) return;
+    state.modal.loading = false;
+    state.modal.title = res.title || label || 'разговор';
+    state.modal.model = res.model || '';
+    state.modal.contextUsed = Number(res.contextUsed || 0);
+    state.modal.contextLimit = Number(res.contextLimit || 0);
+    state.modal.messages = Array.isArray(res.messages) ? res.messages : [];
+    draw();
+  } catch (err) {
+    if (state.modal?.kind === 'conversation-view' && state.modal.convId === cid) {
+      state.modal.loading = false;
+      state.modal.error = err.message || 'не удалось загрузить разговор';
+      draw();
+    }
+  }
 }
 
 async function patchSession(key, patch) {
@@ -2014,6 +2308,7 @@ function startStreamWatchdog() {
 
 async function selectSession(key, opts = {}) {
   stopStreamWatchdog();
+  state.narrowSidebarOpen = false;
   state.rightView = 'chat';
   state.activeKey = key;
   state.messages = [];
@@ -2091,13 +2386,16 @@ async function selectSession(key, opts = {}) {
   }
 }
 
-async function createProject(title, engine = 'openclaw') {
+async function createProject(title, engine = 'openclaw', projectId = '') {
   try {
-    const res = await api('/app/api/sessions', { method: 'POST', body: JSON.stringify({ title, engine }) });
+    const res = await api('/app/api/sessions', {
+      method: 'POST',
+      body: JSON.stringify({ title, engine, ...(projectId ? { projectId } : {}) }),
+    });
     await refreshSessions();
     if (res.session?.key) await selectSession(res.session.key);
     showNotice(
-      engine === 'agy'
+      res.session?.source === 'agy'
         ? 'диалог AGY создан'
         : res.telegramCreated
           ? 'диалог создан и добавлен в telegram'
@@ -2691,6 +2989,7 @@ async function loadStorageDir(relPath = '.', highlightRel = '') {
 }
 
 async function openArtifactsView(tab = null) {
+  state.narrowSidebarOpen = false;
   state.rightView = 'artifacts';
   if (tab) state.artifactsTab = tab;
   draw();
@@ -3469,6 +3768,9 @@ window.addEventListener('resize', () => {
     if (next.cols !== state.cols || next.rows !== state.rows) {
       state.cols = next.cols;
       state.rows = next.rows;
+      if (state.narrowSidebarOpen && !isNarrowWindow()) {
+        state.narrowSidebarOpen = false;
+      }
       frame.resizeGrid(state.cols, state.rows);
       draw();
     }

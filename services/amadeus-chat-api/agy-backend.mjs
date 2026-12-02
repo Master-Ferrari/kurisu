@@ -638,6 +638,7 @@ export function createAgyBackend({
       thinkingLevel: meta?.thinkingLevel || s.thinkingLevel || "high",
       thinkingOptions: modelObj?.thinkingOptions || ["low", "medium", "high", "xhigh"],
       forkedFrom: null,
+      projectId: meta?.projectId !== undefined ? String(meta.projectId || "") : String(s.projectId || ""),
       workspace: meta?.workspace || s.workspace || { mode: "none" },
       conversationId: s.conversationId || "",
       pendingQuestion: s.pendingQuestion || null,
@@ -658,7 +659,7 @@ export function createAgyBackend({
     return out;
   }
 
-  function createSession(owner, { title = "", model = "", thinkingLevel = "high", workspace = null, hidden = false, parentSessionKey = "" } = {}) {
+  function createSession(owner, { title = "", model = "", thinkingLevel = "high", workspace = null, projectId = "", hidden = false, parentSessionKey = "" } = {}) {
     const ownerStr = String(owner);
     if (!isValidOwner(ownerStr)) throw new Error("Invalid owner");
     const slug = (hidden ? "sub-" : "agy-") + crypto.randomBytes(4).toString("hex");
@@ -676,6 +677,7 @@ export function createAgyBackend({
       model: defaultModel,
       thinkingLevel: EFFORT_ORDER.includes(thinkingLevel) ? thinkingLevel : "high",
       autoApprove: true,
+      projectId: String(projectId || ""),
       workspace: workspace || { mode: "none" },
       ...(hidden ? { hidden: true } : {}),
       ...(parentSessionKey ? { parentSessionKey: String(parentSessionKey) } : {}),
@@ -705,6 +707,7 @@ export function createAgyBackend({
       s.thinkingLevel = patch.thinkingLevel;
     }
     if (patch.workspace && typeof patch.workspace === "object") s.workspace = patch.workspace;
+    if (typeof patch.projectId === "string") s.projectId = patch.projectId;
     if (typeof patch.lastReadAt === "number") s.lastReadAt = patch.lastReadAt;
     s.updatedAt = Date.now();
     persist();
@@ -883,6 +886,15 @@ export function createAgyBackend({
               ? "error"
               : "running";
         const rawOut = upd.rawOutput || upd.output || upd.result || "";
+        const outStr = typeof rawOut === "string" ? rawOut : rawOut ? JSON.stringify(rawOut).slice(0, 2000) : "";
+        let subConvId =
+          rawOut && typeof rawOut === "object" && typeof rawOut.conversationId === "string"
+            ? rawOut.conversationId
+            : "";
+        if (!subConvId && outStr) {
+          const cidM = outStr.match(/\b([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/i);
+          if (cidM) subConvId = cidM[1];
+        }
         onBackgroundEvent({
           owner: s.owner,
           sessionKey: s.key,
@@ -893,7 +905,8 @@ export function createAgyBackend({
           prompt: String(args.Prompt || "").slice(0, 600),
           model: String(args.Model || "inherit"),
           status: st,
-          output: typeof rawOut === "string" ? rawOut : rawOut ? JSON.stringify(rawOut).slice(0, 2000) : "",
+          ...(subConvId ? { conversationId: subConvId } : {}),
+          output: outStr,
         });
       }
       if (name && !IGNORED_TOOL_NAMES.has(name) && !col.toolsSet.has(name)) {

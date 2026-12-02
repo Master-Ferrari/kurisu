@@ -43,7 +43,7 @@ export function parseInlineMarkdown(raw, baseStyle = {}, linksOut = null) {
         if (closePar > closeBr + 2) {
           const label = s.slice(i + 1, closeBr);
           const url = s.slice(closeBr + 2, closePar).trim();
-          if (/^(?:https?:\/\/|file:\/\/\/|explorer:\/\/)/i.test(url)) {
+          if (/^(?:https?:\/\/|file:\/\/\/|explorer:\/\/|conversation:\/\/)/i.test(url)) {
             flush();
             runs.push({ ...baseStyle, text: label, color: PALETTE.positive, underline: true });
             if (Array.isArray(linksOut)) linksOut.push({ label, url });
@@ -179,7 +179,7 @@ export function wrapRichRuns(runs, maxWidth) {
 
 export function stripInlineMdPlain(s) {
   return String(s || '')
-    .replace(/\[([^\]]+)\]\((?:https?:\/\/|file:\/\/\/|explorer:\/\/)[^)]+\)/gi, '$1')
+    .replace(/\[([^\]]+)\]\((?:https?:\/\/|file:\/\/\/|explorer:\/\/|conversation:\/\/)[^)]+\)/gi, '$1')
     .replace(/\*\*\*([^*]+)\*\*\*/g, '$1')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/~~([^~]+)~~/g, '$1')

@@ -12,13 +12,17 @@ dns.setDefaultResultOrder("ipv4first");
 import { createAccessRequestStore } from "./access-requests.mjs";
 import { createAdminService } from "./admin-service.mjs";
 import { createAgyBackend } from "./agy-backend.mjs";
+import { createDialogSearchService } from "./dialog-search.mjs";
 import { GatewayClient } from "./gateway-client.mjs";
 import { createLoginCodeStore } from "./login-codes.mjs";
 import { createMediaStore, stripMediaDirectives } from "./media-store.mjs";
+import { createProjectsStore } from "./projects.mjs";
 import { handleAdminRoutes } from "./routes/admin.mjs";
 import { handleAuthAndInternalRoutes } from "./routes/auth.mjs";
 import { createPilotSnapshotCache, handleDeviceAndMetaRoutes } from "./routes/devices.mjs";
 import { digest, extractEventText, pilotCall, sendJson, telegramSend, telegramSendFile } from "./routes/helpers.mjs";
+import { handleInternalToolsRoutes } from "./routes/internal-tools.mjs";
+import { handleProjectRoutes } from "./routes/projects.mjs";
 import { handleSessionRoutes } from "./routes/sessions.mjs";
 import { handleStorageAndMediaRoutes } from "./routes/storage.mjs";
 import { handleInternalSubagentRoutes, handleSubagentRoutes } from "./routes/subagents.mjs";
@@ -59,6 +63,8 @@ export function createChatApiServer({
   agySessionsPath = null,
   selfChatPath = null,
   subagentsPath = null,
+  projectsPath = null,
+  agyBrainDir = undefined,
   agyOpts = {},
   artifactsPath = null,
   loginCodeTtlMs = undefined,
@@ -136,6 +142,7 @@ export function createChatApiServer({
     clock,
   });
   const selfChat = createSelfChatStore({ filePath: selfChatPath });
+  const projectsStore = createProjectsStore({ filePath: projectsPath });
   let subagentManagerRef = null;
 
   const agyBackend = createAgyBackend({
@@ -202,6 +209,15 @@ export function createChatApiServer({
     syncAgySessionArtifacts,
   });
   subagentManagerRef = subagentManager;
+
+  const dialogSearch = createDialogSearchService({
+    gateway,
+    stateStore,
+    agyBackend,
+    selfChat,
+    projectsStore,
+    resolveTopicTitles,
+  });
 
   function authenticateInternalKeyOnly(req) {
     const key = String(req.headers["x-amadeus-internal-key"] || "");
@@ -516,6 +532,27 @@ export function createChatApiServer({
       }
 
       if (
+        await handleInternalToolsRoutes({
+          req,
+          res,
+          pathname,
+          authenticateInternalKeyOnly,
+          openclawConfig,
+          gateway,
+          stateStore,
+          adminService,
+          agyBackend,
+          storageArtifacts,
+          dialogSearch,
+          modelsCacheRef,
+          resolveOwnerForEventKey,
+          broadcastToOwner,
+        })
+      ) {
+        return;
+      }
+
+      if (
         await handleAdminRoutes({
           req,
           res,
@@ -590,7 +627,28 @@ export function createChatApiServer({
           owner,
           agentId,
           stateStore,
+          adminService,
+          agyBackend,
           subagentManager,
+          agyBrainDir,
+        })
+      ) {
+        return;
+      }
+
+      if (
+        await handleProjectRoutes({
+          req,
+          res,
+          pathname,
+          owner,
+          gateway,
+          stateStore,
+          agyBackend,
+          projectsStore,
+          vmOpts,
+          activeRuns,
+          broadcastToOwner,
         })
       ) {
         return;
@@ -621,6 +679,7 @@ export function createChatApiServer({
           resolveTopicTitles,
           syncAgySessionArtifacts,
           subagentManager,
+          projectsStore,
         })
       ) {
         return;
@@ -698,6 +757,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     agySessionsPath: path.join(path.dirname(STATE_PATH), "agy-sessions.json"),
     selfChatPath: path.join(path.dirname(STATE_PATH), "self-chat.json"),
     subagentsPath: path.join(path.dirname(STATE_PATH), "subagents.json"),
+    projectsPath: path.join(path.dirname(STATE_PATH), "projects.json"),
     artifactsPath: path.join(path.dirname(STATE_PATH), "artifacts.json"),
     internalKey,
     stateStore,

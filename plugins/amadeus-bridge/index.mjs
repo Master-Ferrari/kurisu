@@ -91,15 +91,26 @@ async function resolveAccessRequest(reqId, decision, actorOwner) {
   return { status: res.status, data };
 }
 
-async function delegateAmadeusSubagent(parentSessionKey, params) {
+async function callChatApiInternal(pathname, body, timeoutMs = 20_000) {
   const internalKey = (await readFile(CHAT_API_KEY_PATH, "utf8")).trim();
-  const res = await fetch(`${CHAT_API_BASE}/internal/subagents/delegate`, {
+  const res = await fetch(`${CHAT_API_BASE}${pathname}`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       "x-amadeus-internal-key": internalKey,
     },
-    body: JSON.stringify({
+    body: JSON.stringify(body),
+    redirect: "error",
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok, status: res.status, data };
+}
+
+async function delegateAmadeusSubagent(parentSessionKey, params) {
+  const { ok, status, data } = await callChatApiInternal(
+    "/internal/subagents/delegate",
+    {
       parentSessionKey: String(parentSessionKey || ""),
       engine: params.engine || "agy",
       preset: params.preset || "researcher",
@@ -110,15 +121,152 @@ async function delegateAmadeusSubagent(parentSessionKey, params) {
       prompt: params.prompt || "",
       wait: params.wait !== false,
       timeoutMs: Number(params.timeoutMs || 180_000),
-    }),
-    redirect: "error",
-    signal: AbortSignal.timeout(210_000),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok || !data?.ok) {
-    throw new Error(data?.error || `Subagent delegation failed (${res.status})`);
+    },
+    210_000
+  );
+  if (!ok || !data?.ok) {
+    throw new Error(data?.error || `Subagent delegation failed (${status})`);
   }
   return data.subagent;
+}
+
+async function searchOwnerDialogs(parentSessionKey, params) {
+  const { ok, status, data } = await callChatApiInternal(
+    "/internal/search/dialogs",
+    {
+      parentSessionKey: String(parentSessionKey || ""),
+      query: params.query || "",
+      includeCurrent: Boolean(params.includeCurrent),
+      includeSelfChat: params.includeSelfChat !== false,
+      limit: params.limit,
+      maxPerDialog: params.maxPerDialog,
+    },
+    25_000
+  );
+  if (!ok) {
+    throw new Error(data?.error || `Dialog search failed (${status})`);
+  }
+  return data;
+}
+
+async function searchOwnerProject(parentSessionKey, params) {
+  const { ok, status, data } = await callChatApiInternal(
+    "/internal/search/project",
+    {
+      parentSessionKey: String(parentSessionKey || ""),
+      query: params.query || "",
+      projectId: params.projectId || "",
+      projectName: params.projectName || "",
+      includeCurrent: Boolean(params.includeCurrent),
+      limit: params.limit,
+      maxPerDialog: params.maxPerDialog,
+    },
+    25_000
+  );
+  if (!ok) {
+    throw new Error(data?.error || `Project search failed (${status})`);
+  }
+  return data;
+}
+
+const THINK_LABELS = {
+  off: "выкл",
+  minimal: "минимум",
+  low: "низкий",
+  medium: "средний",
+  high: "высокий",
+  xhigh: "макс",
+  max: "макс",
+  ultra: "ультра",
+};
+
+function buildThinkPickerPayload(info) {
+  const cur = String(info?.thinkingLevel || "medium");
+  const opts = Array.isArray(info?.thinkingOptions) && info.thinkingOptions.length
+    ? info.thinkingOptions
+    : ["off", "low", "medium", "high", "xhigh"];
+  const uniqueOpts = opts.includes("off") ? opts : ["off", ...opts];
+  const rows = [];
+  for (let i = 0; i < uniqueOpts.length; i += 2) {
+    rows.push(
+      uniqueOpts.slice(i, i + 2).map((lv) => {
+        const lbl = THINK_LABELS[lv] ? `${lv} (${THINK_LABELS[lv]})` : lv;
+        return {
+          text: lv === cur ? `● ${lbl}` : lbl,
+          callback_data: `amadeus:think:${lv}`,
+        };
+      })
+    );
+  }
+  return {
+    text: `уровень размышлений: ${cur}\nвыбери уровень:`,
+    buttons: rows,
+  };
+}
+
+function buildModelPickerPayload(info) {
+  const cur = String(info?.model || info?.defaultModel || "");
+  const models = Array.isArray(info?.models) ? info.models : [];
+  const btns = [];
+  for (const m of models.slice(0, 20)) {
+    const isActive = m.id === cur || m.shortId === cur;
+    const label = m.shortId || m.name || m.id;
+    // Keep Telegram callback_data strictly <= 64 bytes
+    const cbVal = Buffer.byteLength(`amadeus:model:${m.id}`, "utf8") <= 64 ? m.id : m.shortId;
+    if (Buffer.byteLength(`amadeus:model:${cbVal}`, "utf8") > 64) continue;
+    btns.push({
+      text: isActive ? `● ${label}` : label,
+      callback_data: `amadeus:model:${cbVal}`,
+    });
+  }
+  const rows = [];
+  for (let i = 0; i < btns.length; i += 2) {
+    rows.push(btns.slice(i, i + 2));
+  }
+  const curLabel = cur.includes("/") ? cur.split("/").pop() : cur || "по умолчанию";
+  return {
+    text: rows.length
+      ? `текущая модель: ${curLabel}\nвыбери модель:`
+      : `текущая модель: ${curLabel}\nсписок моделей недоступен.`,
+    buttons: rows,
+  };
+}
+
+async function sendTelegramMessage(token, { chatId, threadId, text, buttons } = {}) {
+  const payload = {
+    chat_id: String(chatId),
+    text: String(text || ""),
+    ...(threadId ? { message_thread_id: Number(threadId) } : {}),
+    ...(Array.isArray(buttons) && buttons.length ? { reply_markup: { inline_keyboard: buttons } } : {}),
+  };
+  const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    redirect: "error",
+    signal: AbortSignal.timeout(15000),
+  });
+  const parsed = await res.json().catch(() => ({}));
+  if (!res.ok || !parsed.ok) throw new Error("Telegram sendMessage failed");
+  return parsed.result;
+}
+
+async function syncTelegramCommandsMenu(token) {
+  if (!token) return;
+  const commands = [
+    { command: "limits", description: "лимиты и квоты" },
+    { command: "think", description: "уровень размышлений" },
+    { command: "model", description: "выбрать модель" },
+    { command: "new", description: "сбросить контекст" },
+    { command: "stop", description: "остановить ответ" },
+  ];
+  await fetch(`https://api.telegram.org/bot${token}/setMyCommands`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ commands }),
+    redirect: "error",
+    signal: AbortSignal.timeout(10000),
+  }).catch(() => {});
 }
 
 async function buildWinClientFile(invite) {
@@ -438,6 +586,185 @@ export default {
       { name: "amadeus_subagent" }
     );
 
+    api.registerTool(
+      (ctx) => ({
+        name: "amadeus_search_dialogs",
+        label: "Amadeus Search User Dialogs",
+        description:
+          "Search across other dialogs (Telegram, Amadeus, AGY, and self-chat notes) belonging to the SAME user. Strictly isolated to the current user's own history. Use this when the user references something discussed in another chat.",
+        parameters: {
+          type: "object",
+          properties: {
+            query: {
+              type: "string",
+              description: "Keywords or phrase to search for (case-insensitive).",
+            },
+            includeCurrent: {
+              type: "boolean",
+              description: "Also include the current dialog in results (default false).",
+            },
+            includeSelfChat: {
+              type: "boolean",
+              description: "Also search the user's self-chat notes (default true).",
+            },
+            limit: {
+              type: "integer",
+              minimum: 1,
+              maximum: 25,
+              description: "Max matching dialogs to return (default 12).",
+            },
+          },
+          required: ["query"],
+          additionalProperties: false,
+        },
+        execute: wrap((params) => searchOwnerDialogs(ctx.sessionKey, params)),
+      }),
+      { name: "amadeus_search_dialogs" }
+    );
+
+    api.registerTool(
+      (ctx) => ({
+        name: "amadeus_search_project",
+        label: "Amadeus Search Within Project",
+        description:
+          "Search specifically across dialogs belonging to the current chat's Amadeus project group (or a named project of the SAME user). Use this when the user asks to recall context from the same project.",
+        parameters: {
+          type: "object",
+          properties: {
+            query: {
+              type: "string",
+              description: "Keywords or phrase to search for (case-insensitive).",
+            },
+            projectName: {
+              type: "string",
+              description: "Optional project name to search in; omit to search the current dialog's project.",
+            },
+            projectId: {
+              type: "string",
+              description: "Optional explicit project ID.",
+            },
+            includeCurrent: {
+              type: "boolean",
+              description: "Also include the current dialog in results (default false).",
+            },
+            limit: {
+              type: "integer",
+              minimum: 1,
+              maximum: 25,
+              description: "Max matching dialogs to return (default 12).",
+            },
+          },
+          required: ["query"],
+          additionalProperties: false,
+        },
+        execute: wrap((params) => searchOwnerProject(ctx.sessionKey, params)),
+      }),
+      { name: "amadeus_search_project" }
+    );
+
+    // Sync compact Russian Telegram command menu (/limits, /think, /model, /new, /stop) after Telegram startup finishes
+    api.on("gateway_start", () => {
+      for (const delayMs of [12_000, 35_000]) {
+        setTimeout(() => {
+          const token = getBotToken();
+          if (token) syncTelegramCommandsMenu(token).catch(() => {});
+        }, delayMs).unref?.();
+      }
+    });
+
+    // Register /limits plugin command
+    api.registerCommand({
+      name: "limits",
+      description: "лимиты и квоты",
+      channels: ["telegram"],
+      async handler(ctx) {
+        const owner = String(ctx.senderId || "");
+        if (!/^[1-9]\d{0,18}$/.test(owner)) return { text: "не удалось определить пользователя." };
+        const { ok, data } = await callChatApiInternal("/internal/telegram/limits", { owner }, 15_000);
+        return { text: ok && data?.text ? data.text : "не удалось получить лимиты." };
+      },
+    });
+
+    // Intercept /limits, /status (compact limits only), /think (interactive picker), /model (interactive picker) in Telegram DM
+    api.on("inbound_claim", async (ev) => {
+      if (ev?.channel !== "telegram" || ev.isGroup || !ev.commandAuthorized) return { handled: false };
+      const owner = String(ev.senderId || "");
+      if (!/^[1-9]\d{0,18}$/.test(owner)) return { handled: false };
+      const raw = String(ev.body || ev.content || "").trim();
+      if (!raw.startsWith("/")) return { handled: false };
+      const token = getBotToken();
+      if (!token) return { handled: false };
+      const threadId = ev.threadId ? Number(ev.threadId) : 0;
+
+      // /limits or /status -> compact limits ONLY
+      if (/^\/(?:limits|status)(?:@[a-z0-9_]+)?(?:\s+.*)?$/i.test(raw)) {
+        try {
+          const { ok, data } = await callChatApiInternal("/internal/telegram/limits", { owner }, 15_000);
+          await sendTelegramMessage(token, {
+            chatId: owner,
+            threadId,
+            text: ok && data?.text ? data.text : "не удалось получить лимиты.",
+          });
+        } catch {
+          await sendTelegramMessage(token, { chatId: owner, threadId, text: "не удалось получить лимиты." }).catch(() => {});
+        }
+        return { handled: true };
+      }
+
+      // /think [level] -> interactive level picker (or direct change if arg passed)
+      const thinkMatch = raw.match(/^\/think(?:@[a-z0-9_]+)?(?:\s+(\S+))?$/i);
+      if (thinkMatch) {
+        const arg = String(thinkMatch[1] || "").trim().toLowerCase();
+        try {
+          if (arg && Object.prototype.hasOwnProperty.call(THINK_LABELS, arg)) {
+            await callChatApiInternal("/internal/telegram/session-patch", { owner, threadId, thinkingLevel: arg }, 10_000);
+          }
+          const { data: info } = await callChatApiInternal("/internal/telegram/session-info", { owner, threadId }, 10_000);
+          const picker = buildThinkPickerPayload(info);
+          await sendTelegramMessage(token, {
+            chatId: owner,
+            threadId,
+            text: picker.text,
+            buttons: picker.buttons,
+          });
+        } catch {
+          await sendTelegramMessage(token, { chatId: owner, threadId, text: "не удалось открыть выбор уровня размышлений." }).catch(() => {});
+        }
+        return { handled: true };
+      }
+
+      // /model [query] or /models -> interactive model picker (or direct switch if arg passed)
+      const modelMatch = raw.match(/^\/models?(?:@[a-z0-9_]+)?(?:\s+(.+))?$/i);
+      if (modelMatch) {
+        const arg = String(modelMatch[1] || "").trim().toLowerCase();
+        try {
+          let { data: info } = await callChatApiInternal("/internal/telegram/session-info", { owner, threadId }, 12_000);
+          if (arg && Array.isArray(info?.models)) {
+            const matched = info.models.find(
+              (m) => m.id.toLowerCase() === arg || m.shortId.toLowerCase() === arg || m.shortId.toLowerCase().includes(arg)
+            );
+            if (matched) {
+              await callChatApiInternal("/internal/telegram/session-patch", { owner, threadId, model: matched.id }, 10_000);
+              const refreshed = await callChatApiInternal("/internal/telegram/session-info", { owner, threadId }, 10_000);
+              if (refreshed.data?.ok) info = refreshed.data;
+            }
+          }
+          const picker = buildModelPickerPayload(info);
+          await sendTelegramMessage(token, {
+            chatId: owner,
+            threadId,
+            text: picker.text,
+            buttons: picker.buttons,
+          });
+        } catch {
+          await sendTelegramMessage(token, { chatId: owner, threadId, text: "не удалось открыть выбор модели." }).catch(() => {});
+        }
+        return { handled: true };
+      }
+
+      return { handled: false };
+    });
+
     // Interactive button callbacks for Amadeus installer delivery (replaces old amadeus-delivery)
     const sending = new Set();
     api.registerInteractiveHandler({
@@ -454,6 +781,59 @@ export default {
           return { handled: true };
         }
         const action = ctx.callback.payload;
+        if (typeof action === "string" && action.startsWith("think:")) {
+          const level = action.slice("think:".length).trim().toLowerCase();
+          if (level && Object.prototype.hasOwnProperty.call(THINK_LABELS, level)) {
+            try {
+              await callChatApiInternal(
+                "/internal/telegram/session-patch",
+                { owner: ctx.senderId, threadId: ctx.threadId ?? 0, thinkingLevel: level },
+                10_000
+              );
+              const { data: info } = await callChatApiInternal(
+                "/internal/telegram/session-info",
+                { owner: ctx.senderId, threadId: ctx.threadId ?? 0 },
+                10_000
+              );
+              const picker = buildThinkPickerPayload(info);
+              await ctx.respond.editMessage({ text: picker.text, buttons: picker.buttons }).catch(() => {});
+            } catch {
+              await ctx.respond.reply({ text: "не удалось сменить уровень размышлений." }).catch(() => {});
+            }
+          }
+          return { handled: true };
+        }
+        if (typeof action === "string" && action.startsWith("model:")) {
+          const chosen = action.slice("model:".length).trim();
+          if (chosen) {
+            try {
+              const { data: info0 } = await callChatApiInternal(
+                "/internal/telegram/session-info",
+                { owner: ctx.senderId, threadId: ctx.threadId ?? 0 },
+                10_000
+              );
+              const matched = Array.isArray(info0?.models)
+                ? info0.models.find((m) => m.id === chosen || m.shortId === chosen)
+                : null;
+              const targetModel = matched ? matched.id : chosen;
+              await callChatApiInternal(
+                "/internal/telegram/session-patch",
+                { owner: ctx.senderId, threadId: ctx.threadId ?? 0, model: targetModel },
+                10_000
+              );
+              const { data: info } = await callChatApiInternal(
+                "/internal/telegram/session-info",
+                { owner: ctx.senderId, threadId: ctx.threadId ?? 0 },
+                10_000
+              );
+              const picker = buildModelPickerPayload(info);
+              await ctx.respond.editMessage({ text: picker.text, buttons: picker.buttons }).catch(() => {});
+            } catch {
+              await ctx.respond.reply({ text: "не удалось сменить модель." }).catch(() => {});
+            }
+          }
+          return { handled: true };
+        }
         if (typeof action === "string" && action.startsWith("acc:")) {
           const parts = action.split(":");
           const decision = parts[1];

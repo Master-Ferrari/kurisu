@@ -1,7 +1,19 @@
 import { fitText, textWidth } from '/app/framemono/index.js';
 import { BRAILLE_SPINNER, PALETTE } from './constants.js';
-import { formatShortTime } from './formatters.js';
+import { formatShortTime, formatTokensShort } from './formatters.js';
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js';
+
+function formatSubagentContext(sub) {
+  const used = Number(sub?.contextUsed || 0);
+  const limit = Number(sub?.contextLimit || 0);
+  if (used <= 0 && limit <= 0) return '';
+  if (used > 0 && limit > 0) {
+    const pct = Math.min(100, Math.round((used / limit) * 100));
+    return `контекст: ${formatTokensShort(used)}/${formatTokensShort(limit)} (${pct}%)`;
+  }
+  if (used > 0) return `контекст: ${formatTokensShort(used)} ток.`;
+  return `окно: ${formatTokensShort(limit)}`;
+}
 
 const PRESET_DEFS = [
   { id: 'researcher', label: 'исследователь', engine: 'openclaw', mode: 'read-only' },
@@ -31,7 +43,6 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
     loadSubagentHistory,
     sendSubagentFollowUp,
     abortSubagent,
-    deleteSubagent,
     insertSubagentOutputToChat,
     copyCode,
   } = ctx;
@@ -107,7 +118,7 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
           y: sy++,
           width: bodyW,
           text: fitText(`╭─ ${who}${tStr} ────────`, bodyW, true),
-          color: isU ? PALETTE.positive : PALETTE.botAccent,
+          color: PALETTE.dim,
         });
         const blocks = parseMessageBlocks(String(msg.text || ''));
         const rendered = renderMarkdownBlocksToItems(blocks, {
@@ -115,7 +126,7 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
           startY: sy,
           bodyX: 3,
           bodyW: Math.max(12, bodyW - 2),
-          railColor: isU ? PALETTE.positive : PALETTE.botAccent,
+          railColor: PALETTE.dim,
           baseTextColor: isU ? PALETTE.userAccent : PALETTE.foreground,
           copiedCodeKey: state.copiedCodeKey,
           onCopyCode: copyCode,
@@ -129,7 +140,16 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
     }
 
     const engTag = sub?.engine === 'agy' ? 'AGY' : 'openclaw';
-    const metaStr = `${statusIcon} ${statusText} · ${engTag} · ${sub?.mode || 'read-only'} · ${formatElapsed(sub?.startedAt, sub?.finishedAt)}`;
+    const ctxStr = formatSubagentContext(sub);
+    const metaStr = [
+      `${statusIcon} ${statusText}`,
+      engTag,
+      sub?.mode || 'read-only',
+      ctxStr,
+      formatElapsed(sub?.startedAt, sub?.finishedAt),
+    ]
+      .filter(Boolean)
+      .join(' · ');
     const divY = h - footerH;
     const items = [
       {
@@ -259,22 +279,6 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
         onActivate: () => insertSubagentOutputToChat(sub),
       });
       ax += textWidth(insTxt) + 2;
-    }
-    if (sub?.id && !isRunning) {
-      items.push({
-        id: 'sd-del',
-        type: 'button',
-        x: ax,
-        y: actY,
-        text: '[удалить]',
-        color: PALETTE.muted,
-        intent: 'danger',
-        onActivate: async () => {
-          await deleteSubagent(sub.id);
-          m.view = 'list';
-          draw();
-        },
-      });
     }
 
     return {
@@ -620,13 +624,6 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
             onActivate: () => insertSubagentOutputToChat(sub),
           });
         }
-        btns.push({
-          id: `sal-del-${idx}`,
-          text: '[×]',
-          color: PALETTE.muted,
-          intent: 'danger',
-          onActivate: () => deleteSubagent(sub.id),
-        });
       }
 
       let bx = innerW;
@@ -648,7 +645,12 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
 
       const headBudget = Math.max(12, bx - 1);
       const natTag = sub.native ? ' · авто' : '';
-      const headLine = fitText(`${icon} ${sub.role} · ${engStr} · ${sub.mode}${natTag}${timeStr ? ' · ' + timeStr : ''}`, headBudget, true);
+      const ctxTag = formatSubagentContext(sub);
+      const headLine = fitText(
+        `${icon} ${sub.role} · ${engStr} · ${sub.mode}${natTag}${ctxTag ? ' · ' + ctxTag : ''}${timeStr ? ' · ' + timeStr : ''}`,
+        headBudget,
+        true
+      );
       sItems.push({
         id: `sal-h-${idx}`,
         type: 'text',

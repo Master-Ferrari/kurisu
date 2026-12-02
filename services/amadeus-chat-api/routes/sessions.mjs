@@ -41,6 +41,7 @@ export async function handleSessionRoutes({
   resolveTopicTitles,
   syncAgySessionArtifacts,
   subagentManager,
+  projectsStore,
 }) {
   // GET /app/api/sessions
   if (req.method === "GET" && pathname === "/app/api/sessions") {
@@ -72,7 +73,8 @@ export async function handleSessionRoutes({
     const owned = [...ownedMap.values()].sort(
       (a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || (b.updatedAt || 0) - (a.updatedAt || 0)
     );
-    sendJson(res, 200, { sessions: owned });
+    const projects = projectsStore ? projectsStore.listForOwner(owner) : [];
+    sendJson(res, 200, { sessions: owned, projects });
     return true;
   }
 
@@ -116,6 +118,14 @@ export async function handleSessionRoutes({
       localPatch.thinkingLevel = body.thinkingLevel;
       gwPatch.thinkingLevel = body.thinkingLevel;
       hasGwPatch = true;
+    }
+    if (typeof body.projectId === "string") {
+      const cleanPid = body.projectId.trim();
+      if (cleanPid && projectsStore && !projectsStore.getForOwner(cleanPid, owner)) {
+        sendJson(res, 404, { error: "проект не найден" });
+        return true;
+      }
+      localPatch.projectId = cleanPid;
     }
 
     stateStore.upsertSession(key, localPatch);
@@ -193,10 +203,32 @@ export async function handleSessionRoutes({
     return true;
   }
 
-  // POST /app/api/sessions (create new dialog — OpenClaw/Telegram OR AGY)
+  // POST /app/api/sessions (create new dialog — OpenClaw/Telegram OR AGY; inherits optional project defaults)
   if (req.method === "POST" && pathname === "/app/api/sessions") {
     const body = await readJsonBody(req);
-    const engine = body.engine === "agy" ? "agy" : "openclaw";
+    const rawProjectId = typeof body.projectId === "string" ? body.projectId.trim() : "";
+    const projectObj = rawProjectId && projectsStore ? projectsStore.getForOwner(rawProjectId, owner) : null;
+    if (rawProjectId && !projectObj) {
+      sendJson(res, 404, { error: "проект не найден" });
+      return true;
+    }
+    const projDefs = projectObj?.defaults || {};
+    const inheritedModel = typeof body.model === "string" && body.model.trim() ? body.model.trim() : projDefs.model || "";
+    const inheritedThink =
+      typeof body.thinkingLevel === "string" && VALID_THINKING_LEVELS.has(body.thinkingLevel)
+        ? body.thinkingLevel
+        : projDefs.thinkingLevel && VALID_THINKING_LEVELS.has(projDefs.thinkingLevel)
+          ? projDefs.thinkingLevel
+          : "";
+    const inheritedWorkspace =
+      projDefs.workspace && projDefs.workspace.mode && projDefs.workspace.mode !== "none"
+        ? { ...projDefs.workspace }
+        : { mode: "none" };
+
+    let engine = body.engine === "agy" ? "agy" : body.engine === "openclaw" ? "openclaw" : "";
+    if (!engine) {
+      engine = inheritedModel.startsWith("agy/") && adminService.hasAgyAccess(owner) ? "agy" : "openclaw";
+    }
     const title =
       typeof body.title === "string" && body.title.trim()
         ? body.title.trim().slice(0, 80)
@@ -210,8 +242,10 @@ export async function handleSessionRoutes({
       }
       const created = agyBackend.createSession(owner, {
         title,
-        model: typeof body.model === "string" ? body.model : "",
-        thinkingLevel: typeof body.thinkingLevel === "string" ? body.thinkingLevel : "high",
+        model: inheritedModel.startsWith("agy/") ? inheritedModel : "",
+        thinkingLevel: inheritedThink || "high",
+        workspace: inheritedWorkspace,
+        projectId: projectObj?.id || "",
       });
       stateStore.upsertSession(created.key, {
         owner,
@@ -219,7 +253,8 @@ export async function handleSessionRoutes({
         model: created.model,
         thinkingLevel: created.thinkingLevel,
         autoApprove: true,
-        workspace: { mode: "none" },
+        projectId: projectObj?.id || "",
+        workspace: inheritedWorkspace,
       });
       broadcastToOwner(owner, "sessions", { action: "created", sessionKey: created.key });
       sendJson(res, 200, {
@@ -247,12 +282,19 @@ export async function handleSessionRoutes({
     if (!key) {
       key = mintProjectSessionKey(agentId, owner);
     }
+    const ocModel = inheritedModel && !inheritedModel.startsWith("agy/") ? inheritedModel : "";
     stateStore.upsertSession(key, {
       owner,
       title,
-      workspace: { mode: "none" },
+      ...(ocModel ? { model: ocModel } : {}),
+      ...(inheritedThink ? { thinkingLevel: inheritedThink } : {}),
+      ...(projectObj?.id ? { projectId: projectObj.id } : {}),
+      workspace: inheritedWorkspace,
     });
-    await gateway.request("sessions.patch", { key, label: title }).catch(() => {});
+    const gwPatch = { key, label: title };
+    if (ocModel) gwPatch.model = ocModel;
+    if (inheritedThink) gwPatch.thinkingLevel = inheritedThink;
+    await gateway.request("sessions.patch", gwPatch).catch(() => {});
     broadcastToOwner(owner, "sessions", { action: "created", sessionKey: key });
     sendJson(res, 200, {
       telegramCreated,
@@ -292,6 +334,7 @@ export async function handleSessionRoutes({
       owner,
       title,
       forkedFrom: sourceKey,
+      ...(srcMeta?.projectId ? { projectId: srcMeta.projectId } : {}),
       workspace: srcMeta?.workspace || { mode: "none" },
     });
     await gateway.request("sessions.patch", { key: newKey, label: title }).catch(() => {});

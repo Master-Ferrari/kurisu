@@ -14,6 +14,7 @@ import {
   quotaColor,
 } from './formatters.js';
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js';
+import { buildProjectsOrConvModal } from './projects-modals.js';
 import { buildSubagentsModal } from './subagents-modal.js';
 
 export function buildModalOverlay(ctx) {
@@ -575,7 +576,7 @@ export function buildModalOverlay(ctx) {
     const s = activeSession();
     if (!s) return null;
     const w = Math.min(state.cols - 4, 68);
-    const h = 14;
+    const h = 16;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
     const col1X = 3;
@@ -600,6 +601,8 @@ export function buildModalOverlay(ctx) {
     const isTg = s.source === 'telegram';
     const tgTxt = isTg ? (state.mirrorTelegram ? '[дублировать в тг:вкл]' : '[дублировать в тг:выкл]') : 'начат не в тг';
     const autoTxt = s.autoApprove ? '[автоапрув:вкл]' : '[автоапрув:выкл]';
+    const curProj = (state.projects || []).find((p) => p.id === s.projectId);
+    const moveTxt = curProj ? `[проект:${fitText(curProj.name, 14, true)}]` : '[переместить в проект]';
 
     return {
       id: 'modal-overlay',
@@ -613,7 +616,7 @@ export function buildModalOverlay(ctx) {
       items: [
         { id: 'cs-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'настройки диалога', color: PALETTE.positive },
         modalCloseBtn('cs-close', w),
-        // Column 1 (2-row spacing between items: y=2, y=5, y=8, y=11)
+        // Column 1 (y=2, 5, 8, 11, 13)
         {
           id: 'cs-rename',
           type: 'button',
@@ -648,10 +651,22 @@ export function buildModalOverlay(ctx) {
           onActivate: () => toggleAutoApprove(s),
         },
         {
-          id: 'cs-del',
+          id: 'cs-move',
           type: 'button',
           x: col1X,
           y: 11,
+          text: moveTxt,
+          color: curProj ? PALETTE.positive : PALETTE.muted,
+          onActivate: () => {
+            state.modal = { kind: 'move-to-project', sessionKey: s.key, currentProjectId: s.projectId || '' };
+            draw();
+          },
+        },
+        {
+          id: 'cs-del',
+          type: 'button',
+          x: col1X,
+          y: 13,
           text: '[удалить диалог]',
           color: PALETTE.muted,
           intent: 'danger',
@@ -660,7 +675,7 @@ export function buildModalOverlay(ctx) {
             draw();
           },
         },
-        // Column 2 (2-row spacing between items: y=2, y=5, y=8)
+        // Column 2 (y=2, 5, 8, 11)
         {
           id: 'cs-model',
           type: 'menu',
@@ -726,6 +741,9 @@ export function buildModalOverlay(ctx) {
   if (m.kind === 'subagents') {
     return buildSubagentsModal(ctx, m, modalCloseBtn);
   }
+
+  const projOrConv = buildProjectsOrConvModal(ctx, m, modalCloseBtn);
+  if (projOrConv) return projOrConv;
 
   if (m.kind === 'footer-settings') {
     const curFont = activeFont();
@@ -1033,13 +1051,14 @@ export function buildModalOverlay(ctx) {
     const y = Math.floor((state.rows - h) / 2);
     const submit = async () => {
       const title = (m.title || '').trim();
-      const chosenEngine = showEngine ? engine : 'openclaw';
+      const chosenEngine = showEngine ? (m.engine || '') : 'openclaw';
+      const projId = m.projectId || '';
       state.modal = null;
       draw();
       if (isRename) {
         if (title) await patchActiveSession({ title });
       } else {
-        await createProject(title || (chosenEngine === 'agy' ? 'новый диалог AGY' : 'новый диалог'), chosenEngine);
+        await createProject(title || (chosenEngine === 'agy' ? 'новый диалог AGY' : 'новый диалог'), chosenEngine, projId);
       }
     };
     const modalItems = [
@@ -1556,8 +1575,18 @@ export function buildModalOverlay(ctx) {
 
   if (m.kind === 'workspace') {
     const s = activeSession();
+    const isProjPick = Boolean(m.forProjectModal);
     const tab = m.tab || 'pc';
-    const ws = s?.workspace || { mode: 'none' };
+    const ws = isProjPick ? (m.forProjectModal.workspace || { mode: 'none' }) : (s?.workspace || { mode: 'none' });
+    const applyWsChoice = (payload) => {
+      if (isProjPick) {
+        m.forProjectModal.workspace = payload;
+        state.modal = m.forProjectModal;
+        draw();
+      } else {
+        bindWorkspace(payload);
+      }
+    };
     const localDevLabel = String(state.pcMount?.deviceLabel || '').trim();
     const devFullName = getDeviceDisplayName(state);
     const unifiedDevices = Array.isArray(state.me?.devices) ? state.me.devices : [];
@@ -1600,6 +1629,10 @@ export function buildModalOverlay(ctx) {
     const xPc = xNone + textWidth(noneLbl) + 2;
     const xVm = xPc + textWidth(pcLbl) + 2;
 
+    const dismissWs = () => {
+      state.modal = isProjPick ? m.forProjectModal : null;
+      draw();
+    };
     const items = [
       { id: 'ws-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'среда работы и исполнения', color: PALETTE.positive, dividers: [3] },
       {
@@ -1613,7 +1646,7 @@ export function buildModalOverlay(ctx) {
         label: 'обновить список устройств',
         onActivate: () => refreshMe(true),
       },
-      modalCloseBtn('ws-close', w),
+      modalCloseBtn('ws-close', w, dismissWs),
       { id: 'ws-tab-none', type: 'button', x: xNone, y: 2, text: noneLbl, color: tab === 'none' ? PALETTE.positive : PALETTE.muted, onActivate: () => { m.tab = 'none'; draw(); } },
       { id: 'ws-tab-pc', type: 'button', x: xPc, y: 2, text: pcLbl, color: tab === 'pc' ? PALETTE.positive : PALETTE.muted, onActivate: () => { m.tab = 'pc'; refreshMe(true); draw(); } },
       { id: 'ws-tab-vm', type: 'button', x: xVm, y: 2, text: vmLbl, color: tab === 'vm' ? PALETTE.positive : PALETTE.muted, onActivate: () => { m.tab = 'vm'; loadVmDirs(state.vmBrowse.rootId, state.vmBrowse.relPath); draw(); } },
@@ -1622,7 +1655,7 @@ export function buildModalOverlay(ctx) {
     if (tab === 'none') {
       items.push(
         { id: 'wsn-cur', type: 'text', x: 3, y: 5, width: w - 6, text: `текущая среда: ${currentFullPath}`, marquee: true, color: PALETTE.muted },
-        { id: 'wsn-apply', type: 'button', x: 3, y: 7, text: '[отключить среду]', color: PALETTE.positive, onActivate: () => bindWorkspace({ mode: 'none' }) }
+        { id: 'wsn-apply', type: 'button', x: 3, y: 7, text: '[отключить среду]', color: PALETTE.positive, onActivate: () => applyWsChoice({ mode: 'none' }) }
       );
     } else if (tab === 'pc') {
       const native = getNative();
@@ -1688,7 +1721,7 @@ export function buildModalOverlay(ctx) {
               color: isBound || dev.online ? PALETTE.positive : PALETTE.muted,
               label: `использовать среду устройства ${dev.label}`,
               onActivate: () =>
-                bindWorkspace({
+                applyWsChoice({
                   mode: 'pc',
                   bindingId: dev.bindingId || '',
                   deviceId: dev.deviceId || '',
@@ -1730,7 +1763,7 @@ export function buildModalOverlay(ctx) {
               if (st?.localPath) {
                 const devLbl = String(st.deviceLabel || localDevLabel || '').trim();
                 const matched = devicesList.find((d) => devLbl && d.label.toLowerCase() === devLbl.toLowerCase());
-                await bindWorkspace({
+                await applyWsChoice({
                   mode: 'pc',
                   localPath: st.localPath,
                   name: st.name,
@@ -1786,7 +1819,7 @@ export function buildModalOverlay(ctx) {
         });
       }
       items.push(
-        { id: 'vm-select-here', type: 'button', x: w - 17, y: 6, text: '[✓ выбрать эту]', onActivate: () => bindWorkspace({ mode: 'vm', rootId: vb.rootId, relPath: vb.relPath }) },
+        { id: 'vm-select-here', type: 'button', x: w - 17, y: 6, text: '[✓ выбрать эту]', onActivate: () => applyWsChoice({ mode: 'vm', rootId: vb.rootId, relPath: vb.relPath }) },
         { id: 'vm-path', type: 'text', x: 3, y: 7, width: w - 6, text: `обзор: ${vb.relPath === '.' ? '/' : '/' + vb.relPath}`, marquee: true, color: PALETTE.dim }
       );
 
@@ -1803,7 +1836,7 @@ export function buildModalOverlay(ctx) {
           const nextRel = vb.relPath === '.' ? d.name : `${vb.relPath}/${d.name}`;
           dirItems.push(
             { id: `vmd-${di}`, type: 'button', x: 1, y: di, width: w - 22, text: `[▸ ${d.name}/]`, onActivate: () => loadVmDirs(vb.rootId, nextRel) },
-            { id: `vmpick-${di}`, type: 'button', x: w - 19, y: di, text: '[✓ выбрать]', color: PALETTE.green, onActivate: () => bindWorkspace({ mode: 'vm', rootId: vb.rootId, relPath: nextRel }) }
+            { id: `vmpick-${di}`, type: 'button', x: w - 19, y: di, text: '[✓ выбрать]', color: PALETTE.green, onActivate: () => applyWsChoice({ mode: 'vm', rootId: vb.rootId, relPath: nextRel }) }
           );
         });
       }
@@ -1828,7 +1861,7 @@ export function buildModalOverlay(ctx) {
       );
     }
 
-    return { id: 'modal-overlay', type: 'overlay', x, y, width: w, height: h, label: 'настройка среды', onDismiss: () => { state.modal = null; draw(); }, items };
+    return { id: 'modal-overlay', type: 'overlay', x, y, width: w, height: h, label: 'настройка среды', onDismiss: dismissWs, items };
   }
 
   return null;

@@ -186,18 +186,22 @@ WantedBy=default.target
                 print(f"[bridge] Updated {dst_b.name}")
                 bridge_changed = True
 
-    # Ensure amadeus_subagent is whitelisted in openclaw.json tools.alsoAllow
+    # Ensure amadeus tools (subagent + dialog/project search) are whitelisted in openclaw.json tools.alsoAllow
     oc_cfg_path = HOME / ".openclaw" / "openclaw.json"
     if oc_cfg_path.exists():
         import json
         cfg = json.loads(oc_cfg_path.read_text(encoding="utf-8"))
         also = cfg.setdefault("tools", {}).setdefault("alsoAllow", [])
-        if "amadeus_subagent" not in also:
-            also.append("amadeus_subagent")
+        added_tools = []
+        for tname in ("amadeus_subagent", "amadeus_search_dialogs", "amadeus_search_project"):
+            if tname not in also:
+                also.append(tname)
+                added_tools.append(tname)
+        if added_tools:
             oc_cfg_path.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
             os.chown(oc_cfg_path, UID, GID)
             os.chmod(oc_cfg_path, 0o600)
-            print("[bridge] Added amadeus_subagent to openclaw.json tools.alsoAllow")
+            print(f"[bridge] Added {', '.join(added_tools)} to openclaw.json tools.alsoAllow")
             bridge_changed = True
 
     if bridge_changed:

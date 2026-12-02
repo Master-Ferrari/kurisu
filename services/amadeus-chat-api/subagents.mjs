@@ -55,6 +55,98 @@ export const SUBAGENT_PRESETS = [
 
 const PRESET_MAP = new Map(SUBAGENT_PRESETS.map((p) => [p.id, p]));
 const VALID_THINKING = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const DEFAULT_AGY_BRAIN_DIR =
+  process.env.AMADEUS_AGY_BRAIN_DIR || "/home/nv1c56f5f39540/.gemini/antigravity-cli/brain";
+
+export function inferContextLimitForModel(model = "") {
+  const m = String(model || "").toLowerCase();
+  if (!m) return 0;
+  if (m.includes("gemini")) return 1_000_000;
+  if (m.includes("claude")) return 200_000;
+  if (m.includes("gpt-5") || m.includes("gpt-6") || m.includes("codex")) return 258_400;
+  if (m.includes("gpt-4")) return 128_000;
+  return 200_000;
+}
+
+/**
+ * Safely reads an AGY brain transcript by strict UUID and extracts readable messages + context window stats.
+ */
+export function readAgyBrainTranscript(conversationId, { brainDir = DEFAULT_AGY_BRAIN_DIR } = {}) {
+  const cid = String(conversationId || "").trim();
+  if (!UUID_RE.test(cid)) return null;
+  const logPath = path.join(brainDir, cid, ".system_generated", "logs", "transcript.jsonl");
+  if (!fs.existsSync(logPath)) return null;
+  let raw = "";
+  try {
+    raw = fs.readFileSync(logPath, "utf8");
+  } catch {
+    return null;
+  }
+  const lines = raw.split(/\r?\n/);
+  const messages = [];
+  let model = "";
+  let lastContextUsed = 0;
+  let totalInputTokens = 0;
+  let totalOutputTokens = 0;
+  let firstUserPrompt = "";
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let row = null;
+    try {
+      row = JSON.parse(trimmed);
+    } catch {
+      continue;
+    }
+    if (!row || typeof row !== "object") continue;
+    if (typeof row.model === "string" && row.model) model = row.model;
+    const inTok = Number(row.input_tokens || 0);
+    const cacheTok = Number(row.cache_read_tokens || 0);
+    const outTok = Number(row.output_tokens || 0);
+    if (inTok > 0 || cacheTok > 0 || outTok > 0) {
+      totalInputTokens += inTok;
+      totalOutputTokens += outTok;
+      lastContextUsed = Math.max(lastContextUsed, inTok + cacheTok + outTok);
+    }
+
+    const ts = row.created_at ? Date.parse(row.created_at) || 0 : 0;
+    const type = String(row.type || "");
+    const content = typeof row.content === "string" ? row.content : "";
+
+    if (type === "USER_INPUT" && content) {
+      const m = content.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i);
+      const clean = (m ? m[1] : content).trim();
+      if (clean) {
+        if (!firstUserPrompt) firstUserPrompt = clean;
+        messages.push({ role: "user", text: clean, timestamp: ts });
+      }
+    } else if (type === "SYSTEM_MESSAGE" && content && !messages.length) {
+      // Subagent initial task often arrives as a <SYSTEM_MESSAGE> or direct prompt
+      const m = content.match(/content=([\s\S]+)$/);
+      const clean = (m ? m[1] : content).replace(/<\/?SYSTEM_MESSAGE>/gi, "").trim();
+      if (clean && clean.length < 4000) {
+        if (!firstUserPrompt) firstUserPrompt = clean;
+        messages.push({ role: "user", text: clean.slice(0, 2000), timestamp: ts });
+      }
+    } else if (type === "PLANNER_RESPONSE" && content.trim()) {
+      messages.push({ role: "assistant", text: content.trim(), timestamp: ts });
+    }
+  }
+
+  const contextLimit = inferContextLimitForModel(model);
+  return {
+    id: cid,
+    title: firstUserPrompt ? firstUserPrompt.replace(/\s+/g, " ").slice(0, 64) : `разговор ${cid.slice(0, 8)}`,
+    model,
+    contextUsed: lastContextUsed,
+    contextLimit,
+    inputTokens: totalInputTokens,
+    outputTokens: totalOutputTokens,
+    messages,
+  };
+}
 
 export function isSubagentSessionKey(key, stateStore = null) {
   if (typeof key !== "string" || !key) return false;
@@ -131,6 +223,7 @@ export function createSubagentManager({
       owner: rec.owner,
       parentSessionKey: rec.parentSessionKey,
       childSessionKey: rec.childSessionKey || "",
+      conversationId: rec.conversationId || "",
       engine: rec.engine,
       preset: rec.preset || "custom",
       role: rec.role || "субагент",
@@ -145,12 +238,62 @@ export function createSubagentManager({
       error: rec.error || "",
       filesCount: Array.isArray(rec.files) ? rec.files.length : 0,
       artifactsCount: Array.isArray(rec.artifacts) ? rec.artifacts.length : 0,
+      contextUsed: Number(rec.contextUsed || 0),
+      contextLimit: Number(rec.contextLimit || 0),
+      inputTokens: Number(rec.inputTokens || 0),
+      outputTokens: Number(rec.outputTokens || 0),
       native: Boolean(rec.native),
       canFollowUp: !rec.native && Boolean(rec.childSessionKey),
       startedAt: Number(rec.startedAt || 0),
       updatedAt: Number(rec.updatedAt || 0),
       finishedAt: Number(rec.finishedAt || 0),
     };
+  }
+
+  function refreshAgyContextStats(rec) {
+    if (!rec || rec.engine !== "agy") return false;
+    const cid =
+      rec.conversationId ||
+      (rec.childSessionKey ? agyBackend?.getSession?.(rec.childSessionKey)?.conversationId || "" : "");
+    if (!cid || !UUID_RE.test(cid)) return false;
+    rec.conversationId = cid;
+    const parsed = readAgyBrainTranscript(cid);
+    if (!parsed) return false;
+    let changed = false;
+    if (parsed.contextUsed > 0 && parsed.contextUsed !== rec.contextUsed) {
+      rec.contextUsed = parsed.contextUsed;
+      changed = true;
+    }
+    if (parsed.contextLimit > 0 && parsed.contextLimit !== rec.contextLimit) {
+      rec.contextLimit = parsed.contextLimit;
+      changed = true;
+    }
+    if (parsed.inputTokens > 0) rec.inputTokens = parsed.inputTokens;
+    if (parsed.outputTokens > 0) rec.outputTokens = parsed.outputTokens;
+    if (parsed.model && (!rec.model || rec.model === "inherit")) rec.model = parsed.model;
+    return changed;
+  }
+
+  async function refreshOpenClawContextStats(rec) {
+    if (!rec || rec.engine !== "openclaw" || !rec.childSessionKey) return false;
+    try {
+      const res = await gateway?.request?.("sessions.list", { limit: 250 });
+      const all = Array.isArray(res?.sessions) ? res.sessions : [];
+      const found = all.find((s) => (s?.key || s?.sessionKey) === rec.childSessionKey);
+      if (!found) return false;
+      const used = Number(found.totalTokens || found.inputTokens || 0);
+      const limit = Number(found.contextTokens || found.contextWindow || inferContextLimitForModel(found.model || rec.model) || 0);
+      if (used > 0) rec.contextUsed = used;
+      if (limit > 0) rec.contextLimit = limit;
+      if (Number(found.inputTokens || 0) > 0) rec.inputTokens = Number(found.inputTokens);
+      if (Number(found.outputTokens || 0) > 0) rec.outputTokens = Number(found.outputTokens);
+      if (found.model && !rec.model) {
+        rec.model = found.modelProvider ? `${found.modelProvider}/${found.model}` : String(found.model);
+      }
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   function emitUpdate(rec, action = "update") {
@@ -359,6 +502,7 @@ export function createSubagentManager({
           const lastAssistant = [...hist].reverse().find((m) => m.role === "assistant");
           if (lastAssistant?.files?.length) rec.files = lastAssistant.files;
           if (lastAssistant?.artifacts?.length) rec.artifacts = lastAssistant.artifacts;
+          refreshAgyContextStats(rec);
           syncAgySessionArtifacts(ownerStr, agentId, created.key).catch(() => {});
           persist();
           emitUpdate(rec, "final");
@@ -493,6 +637,7 @@ export function createSubagentManager({
           rec.status = aborted ? "aborted" : "done";
           rec.updatedAt = Date.now();
           rec.finishedAt = rec.updatedAt;
+          refreshAgyContextStats(rec);
           syncAgySessionArtifacts(rec.owner, agentId, rec.childSessionKey).catch(() => {});
           persist();
           emitUpdate(rec, "final");
@@ -591,21 +736,38 @@ export function createSubagentManager({
     if (!rec) throw Object.assign(new Error("Субагент не найден"), { status: 404 });
     let messages = [];
     if (rec.native && !rec.childSessionKey) {
-      if (rec.prompt) messages.push({ role: "user", text: rec.prompt, timestamp: rec.startedAt });
-      if (rec.outputText || rec.error) {
-        messages.push({
-          role: "assistant",
-          text: rec.outputText || `ошибка: ${rec.error}`,
-          tools: rec.tools || [],
-          timestamp: rec.finishedAt || rec.updatedAt,
-        });
+      if (rec.engine === "agy" && rec.conversationId && UUID_RE.test(rec.conversationId)) {
+        const parsed = readAgyBrainTranscript(rec.conversationId);
+        if (parsed) {
+          if (parsed.contextUsed > 0) rec.contextUsed = parsed.contextUsed;
+          if (parsed.contextLimit > 0) rec.contextLimit = parsed.contextLimit;
+          if (parsed.inputTokens > 0) rec.inputTokens = parsed.inputTokens;
+          if (parsed.outputTokens > 0) rec.outputTokens = parsed.outputTokens;
+          if (parsed.model && (!rec.model || rec.model === "inherit")) rec.model = parsed.model;
+          if (parsed.messages?.length) messages = parsed.messages;
+        }
+      }
+      if (!messages.length) {
+        if (rec.prompt) messages.push({ role: "user", text: rec.prompt, timestamp: rec.startedAt });
+        if (rec.outputText || rec.error) {
+          messages.push({
+            role: "assistant",
+            text: rec.outputText || `ошибка: ${rec.error}`,
+            tools: rec.tools || [],
+            timestamp: rec.finishedAt || rec.updatedAt,
+          });
+        }
       }
     } else if (rec.engine === "agy" && rec.childSessionKey) {
+      refreshAgyContextStats(rec);
       messages = agyBackend.getHistory(rec.childSessionKey, {
         resolveFile: (p, opts) => mediaStore?.registerFile?.(owner, agentId, p, { ...opts, includeMissing: true }),
       });
     } else if (rec.childSessionKey) {
-      const hist = await gateway.request("chat.history", { sessionKey: rec.childSessionKey, limit: 200 }).catch(() => null);
+      const [hist] = await Promise.all([
+        gateway.request("chat.history", { sessionKey: rec.childSessionKey, limit: 200 }).catch(() => null),
+        refreshOpenClawContextStats(rec),
+      ]);
       const managedRecords = mediaStore?.readSessionManagedRecords?.(rec.childSessionKey) || [];
       messages = formatHistoryMessages(hist?.messages, {
         resolveFile: (p, opts) => mediaStore?.registerFile?.(owner, agentId, p, { ...opts, includeMissing: true }),
@@ -616,6 +778,24 @@ export function createSubagentManager({
       subagent: formatSummary(rec),
       messages,
     };
+  }
+
+  function findByConversationIdForOwner(convId, owner) {
+    const cid = String(convId || "").trim().toLowerCase();
+    const ownerStr = String(owner || "");
+    if (!cid) return null;
+    for (const rec of records.values()) {
+      if (rec.owner !== ownerStr) continue;
+      if (String(rec.conversationId || "").toLowerCase() === cid) return rec;
+      if (rec.childSessionKey && rec.engine === "agy") {
+        const s = agyBackend?.getSession?.(rec.childSessionKey);
+        if (s?.conversationId && String(s.conversationId).toLowerCase() === cid) {
+          rec.conversationId = s.conversationId;
+          return rec;
+        }
+      }
+    }
+    return null;
   }
 
   function recordNativeAgySubagent(ev) {
@@ -629,6 +809,7 @@ export function createSubagentManager({
         owner: String(ev.owner),
         parentSessionKey: String(ev.sessionKey),
         childSessionKey: "",
+        conversationId: typeof ev.conversationId === "string" ? ev.conversationId : "",
         engine: "agy",
         preset: ev.typeName === "image-generator" ? "artist" : ev.typeName === "research" ? "researcher" : "custom",
         role: String(ev.role || ev.typeName || "subagent").slice(0, 48),
@@ -654,10 +835,12 @@ export function createSubagentManager({
       if (ev.role) rec.role = String(ev.role).slice(0, 48);
       if (ev.prompt && !rec.prompt) rec.prompt = String(ev.prompt);
       if (ev.output) rec.outputText = String(ev.output);
+      if (ev.conversationId && !rec.conversationId) rec.conversationId = String(ev.conversationId);
       if (ev.status) rec.status = ev.status;
       rec.updatedAt = now;
       if (rec.status === "done" || rec.status === "error") rec.finishedAt = now;
     }
+    if (rec.conversationId) refreshAgyContextStats(rec);
     persist();
     emitUpdate(rec, "update");
   }
@@ -668,45 +851,73 @@ export function createSubagentManager({
     let changed = false;
     for (const s of rawSessions) {
       const k = s?.key || s?.sessionKey || "";
+      if (!k) continue;
+      // Update context stats for any tracked OpenClaw subagent session (managed OR native)
+      const trackedId = byChildKey.get(k);
+      if (trackedId) {
+        const tracked = records.get(trackedId);
+        if (tracked && tracked.owner === ownerStr) {
+          const used = Number(s.totalTokens || s.inputTokens || 0);
+          const limit = Number(s.contextTokens || s.contextWindow || inferContextLimitForModel(s.model || tracked.model) || 0);
+          if (used > 0 && used !== tracked.contextUsed) {
+            tracked.contextUsed = used;
+            changed = true;
+          }
+          if (limit > 0 && limit !== tracked.contextLimit) {
+            tracked.contextLimit = limit;
+            changed = true;
+          }
+          if (Number(s.inputTokens || 0) > 0) tracked.inputTokens = Number(s.inputTokens);
+          if (Number(s.outputTokens || 0) > 0) tracked.outputTokens = Number(s.outputTokens);
+          if (s.model && !tracked.model) {
+            tracked.model = s.modelProvider ? `${s.modelProvider}/${s.model}` : String(s.model);
+          }
+        }
+        continue;
+      }
       const parentKey = String(s?.spawnedBy || s?.parentSessionKey || "").trim();
-      if (!k || !parentKey || !/:subagent:/.test(k)) continue;
+      if (!parentKey || !/:subagent:/.test(k)) continue;
       // Only adopt if parent belongs to this owner
       const parentOwned =
         new RegExp(`^agent:(?:main|admin|exec|admin_safe):(?:telegram|amadeus):direct:${ownerStr}(?::|$)`).test(parentKey) ||
         stateStore?.getSession(parentKey)?.owner === ownerStr;
       if (!parentOwned) continue;
-      if (!byChildKey.has(k)) {
-        const id = "nat_oc_" + crypto.createHash("sha256").update(k).digest("hex").slice(0, 12);
-        const now = Date.now();
-        const rec = {
-          id,
-          owner: ownerStr,
-          parentSessionKey: parentKey,
-          childSessionKey: k,
-          engine: "openclaw",
-          preset: "custom",
-          role: String(s.label || s.title || "субагент openclaw").slice(0, 48),
-          mode: "write",
-          model: String(s.model || ""),
-          thinkingLevel: String(s.thinkingLevel || "medium"),
-          prompt: "",
-          status: s.hasActiveRun ? "running" : "done",
-          tools: [],
-          outputText: String(s.lastMessagePreview || ""),
-          error: "",
-          files: [],
-          artifacts: [],
-          native: true,
-          startedAt: Number(s.createdAt || s.updatedAt || now),
-          updatedAt: Number(s.updatedAt || now),
-          finishedAt: s.hasActiveRun ? 0 : Number(s.updatedAt || now),
-          runId: "",
-        };
-        records.set(id, rec);
-        byChildKey.set(k, id);
-        stateStore?.upsertSession(k, { owner: ownerStr, isSubagent: true, hidden: true, parentSessionKey: parentKey });
-        changed = true;
-      }
+      const id = "nat_oc_" + crypto.createHash("sha256").update(k).digest("hex").slice(0, 12);
+      const now = Date.now();
+      const used = Number(s.totalTokens || s.inputTokens || 0);
+      const limit = Number(s.contextTokens || s.contextWindow || inferContextLimitForModel(s.model) || 0);
+      const rec = {
+        id,
+        owner: ownerStr,
+        parentSessionKey: parentKey,
+        childSessionKey: k,
+        engine: "openclaw",
+        preset: "custom",
+        role: String(s.label || s.title || "субагент openclaw").slice(0, 48),
+        mode: "write",
+        model: s.modelProvider && s.model ? `${s.modelProvider}/${s.model}` : String(s.model || ""),
+        thinkingLevel: String(s.thinkingLevel || "medium"),
+        prompt: "",
+        status: s.hasActiveRun ? "running" : "done",
+        tools: [],
+        outputText: String(s.lastMessagePreview || ""),
+        error: "",
+        files: [],
+        artifacts: [],
+        contextUsed: used,
+        contextLimit: limit,
+        inputTokens: Number(s.inputTokens || 0),
+        outputTokens: Number(s.outputTokens || 0),
+        native: true,
+        startedAt: Number(s.createdAt || s.updatedAt || now),
+        updatedAt: Number(s.updatedAt || now),
+        finishedAt: s.hasActiveRun ? 0 : Number(s.updatedAt || now),
+        runId: "",
+      };
+      records.set(id, rec);
+      byChildKey.set(k, id);
+      stateStore?.upsertSession(k, { owner: ownerStr, isSubagent: true, hidden: true, parentSessionKey: parentKey });
+      changed = true;
     }
     if (changed) {
       pruneOwner(ownerStr);
@@ -752,6 +963,14 @@ export function createSubagentManager({
         persist();
         emitUpdate(rec, rec.status);
         resolveWaiters(rec);
+        refreshOpenClawContextStats(rec)
+          .then((ok) => {
+            if (ok) {
+              persist();
+              emitUpdate(rec, "update");
+            }
+          })
+          .catch(() => {});
       }
       return true;
     }
@@ -830,6 +1049,7 @@ export function createSubagentManager({
   return {
     listForOwner,
     getForOwner,
+    findByConversationIdForOwner,
     spawn,
     sendFollowUp,
     abort,
