@@ -1144,8 +1144,23 @@ export class FrameMono {
           entry.item.onSubmit?.(el.value);
         }
         if (e.key === 'Enter' && !e.shiftKey && entry.item.type === 'textarea') {
-          e.preventDefault();
-          entry.item.onSubmit?.(el.value);
+          const mobileEnterNewline =
+            entry.item.enterNewline !== undefined
+              ? Boolean(entry.item.enterNewline)
+              : typeof window !== 'undefined' &&
+                (Boolean(window.AmadeusAndroid) ||
+                  Boolean(window.webkit?.messageHandlers?.amadeusIos) ||
+                  /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '') ||
+                  Boolean(window.matchMedia?.('(pointer: coarse)')?.matches));
+          if (mobileEnterNewline) {
+            if (e.ctrlKey || e.metaKey) {
+              e.preventDefault();
+              entry.item.onSubmit?.(el.value);
+            }
+          } else {
+            e.preventDefault();
+            entry.item.onSubmit?.(el.value);
+          }
         }
         if (e.key === 'ArrowDown' && entry.item.type === 'menu') {
           e.preventDefault();
@@ -1183,6 +1198,8 @@ export class FrameMono {
       if (document.activeElement !== el) el.value = item.value ?? '';
       else if (item.value === '' && el.value !== '' && item.forceClear) el.value = '';
       el.disabled = !!item.disabled;
+      if (item.enterKeyHint) el.enterKeyHint = item.enterKeyHint;
+      else if (item.enterNewline) el.enterKeyHint = 'enter';
     } else if (tag === 'img') {
       if (el.getAttribute('src') !== item.src) el.src = item.src;
       el.alt = item.label ?? '';

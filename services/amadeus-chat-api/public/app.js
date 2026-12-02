@@ -2231,6 +2231,8 @@ function buildMainItems() {
     noUnderline: true,
     placeholder: isSelfChatActive() ? 'написать' : 'ответить курису',
     label: 'поле ввода сообщения',
+    enterNewline: isMobileClient(),
+    enterKeyHint: isMobileClient() ? 'enter' : 'send',
     disabled: !state.activeKey || vr.status !== 'idle',
     onInput: (v) => {
       const hadAnyText = state.composerText.length > 0;
