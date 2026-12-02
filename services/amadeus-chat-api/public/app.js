@@ -68,8 +68,8 @@ const state = {
   })(),
   narrowSidebarOpen: false,
   screen: 'splash', // 'splash' | 'main'
-  rightView: 'chat', // 'chat' | 'artifacts'
-  artifactsTab: 'media', // 'media' | 'files' | 'storage'
+  rightView: 'chat', // 'chat' | 'artifacts' | 'storage'
+  artifactsTab: 'media', // 'media' | 'files'
   artifacts: [],
   artifactsLoading: false,
   artifactsUsage: { usedBytes: 0, quotaBytes: 2 * 1024 * 1024 * 1024 },
@@ -1453,6 +1453,7 @@ function getUiCtx() {
     updatePcStatus,
     refreshMe,
     openArtifactsView,
+    openStorageView,
     loadArtifacts,
     loadStorageDir,
     openFilePicker,
@@ -1502,17 +1503,26 @@ function buildMainItems() {
 
   // Dynamic expandable composer (4 -> up to 8 rows based on wrapped lines, then scrolls)
   const isStreamingNow = Boolean(state.streamingRunId);
+  const showComposerSelfBtn = !isSelfChatActive();
   const attachBtnText = '[прикрепить]';
   const sendBtnText = isStreamingNow ? '[стоп]' : '[отправить]';
+  const selfBtnText = '[в самочат]';
   const sendNowBtnText = '[отправить сейчас]';
   const sendLaterBtnText = '[отправить после]';
   const attachBtnW = textWidth(attachBtnText);
   const sendBtnW = textWidth(sendBtnText);
+  const selfBtnW = textWidth(selfBtnText);
   const sendNowBtnW = textWidth(sendNowBtnText);
   const sendLaterBtnW = textWidth(sendLaterBtnText);
-  const rightBtnsW = isStreamingNow
-    ? Math.max(attachBtnW, sendBtnW, sendNowBtnW, sendLaterBtnW)
-    : Math.max(attachBtnW, sendBtnW);
+  const selfInline = showComposerSelfBtn && rightW >= 46;
+  const idleRowW = selfInline ? selfBtnW + 1 + sendBtnW : Math.max(attachBtnW, sendBtnW, showComposerSelfBtn ? selfBtnW : 0);
+  const streamRowW = Math.max(
+    attachBtnW,
+    sendNowBtnW,
+    sendLaterBtnW,
+    selfInline ? selfBtnW + 1 + sendBtnW : sendBtnW
+  );
+  const rightBtnsW = isStreamingNow ? streamRowW : Math.max(attachBtnW, idleRowW);
   const inputW = Math.max(12, rightW - rightBtnsW - 6);
   const wrappedLines = state.composerText ? wrapWords(state.composerText, inputW).length : 1;
   const composerRows = Math.min(8, Math.max(4, wrappedLines));
@@ -1550,7 +1560,9 @@ function buildMainItems() {
   } else {
     // 1. Left Rounded Panel (Sidebar — full-width when in narrow-window swap mode)
     const gsOpen = Boolean(state.globalSearch?.open);
-    const sbDividers = gsOpen ? [2, 4, panelH - 7, panelH - 5, panelH - 3] : [2, panelH - 7, panelH - 5, panelH - 3];
+    const sbDividers = gsOpen
+      ? [2, 4, panelH - 9, panelH - 7, panelH - 5, panelH - 3]
+      : [2, panelH - 9, panelH - 7, panelH - 5, panelH - 3];
     items.push({
       id: 'box-sidebar',
       type: 'box',
@@ -1562,12 +1574,14 @@ function buildMainItems() {
       dividers: sbDividers,
     });
 
-    // Top row: [новый диалог] + [поиск] right next to it
+    // Top row: [новый диалог] on left, [поиск] pinned to the right edge of the sidebar box
     const newBtnTxt = '[новый диалог]';
     const newBtnW = textWidth(newBtnTxt);
     const searchBtnTxt = sidebarW >= 28 ? '[поиск]' : '[⌕]';
-    const searchBtnX = 2 + newBtnW + 1;
+    const searchBtnW = textWidth(searchBtnTxt);
+    const searchBtnX = Math.max(2 + newBtnW + 1, sidebarW - searchBtnW - 2);
     const artActive = state.rightView === 'artifacts';
+    const storageActive = state.rightView === 'storage';
     items.push(
       {
         id: 'btn-new-proj',
@@ -1636,7 +1650,7 @@ function buildMainItems() {
     // Integrate scrollbar into right border of box-sidebar (x=1, width=sidebarW-1 -> rail on col sidebarW-1)
     const sessScrollW = Math.max(10, sidebarW - 1);
     const sessTopOffset = gsOpen ? 5 : 3;
-    const sessH = Math.max(3, panelH - 7 - sessTopOffset);
+    const sessH = Math.max(3, panelH - 9 - sessTopOffset);
     const sessBuilt = buildSessionItems(sessScrollW - 1);
     const selfActive = isSelfChatActive();
     const limitsOpen = state.modal?.kind === 'limits';
@@ -1656,7 +1670,7 @@ function buildMainItems() {
         id: 'btn-selfchat',
         type: 'button',
         x: 2,
-        y: panelTop + panelH - 6,
+        y: panelTop + panelH - 8,
         width: Math.max(10, sidebarW - 4),
         fullHitWidth: true,
         text: selfActive ? '[● самочат]' : '[самочат]',
@@ -1668,7 +1682,7 @@ function buildMainItems() {
         id: 'btn-limits',
         type: 'button',
         x: 2,
-        y: panelTop + panelH - 4,
+        y: panelTop + panelH - 6,
         width: Math.max(10, sidebarW - 4),
         fullHitWidth: true,
         text: limitsOpen ? '[● лимиты]' : '[лимиты]',
@@ -1680,13 +1694,25 @@ function buildMainItems() {
         id: 'btn-artifacts',
         type: 'button',
         x: 2,
-        y: panelTop + panelH - 2,
+        y: panelTop + panelH - 4,
         width: Math.max(10, sidebarW - 4),
         fullHitWidth: true,
         text: artActive ? '[● артефакты]' : '[артефакты]',
         color: artActive ? PALETTE.positive : PALETTE.muted,
         bg: artActive ? PALETTE.activeBg : undefined,
         onActivate: () => openArtifactsView(),
+      },
+      {
+        id: 'btn-storage',
+        type: 'button',
+        x: 2,
+        y: panelTop + panelH - 2,
+        width: Math.max(10, sidebarW - 4),
+        fullHitWidth: true,
+        text: storageActive ? '[● хранилище]' : '[хранилище]',
+        color: storageActive ? PALETTE.positive : PALETTE.muted,
+        bg: storageActive ? PALETTE.activeBg : undefined,
+        onActivate: () => openStorageView(),
       }
     );
 
@@ -1738,7 +1764,7 @@ function buildMainItems() {
   const s = activeSession();
   if (narrowSwap) {
     // Full-screen sidebar replaces right panel
-  } else if (state.rightView === 'artifacts') {
+  } else if (state.rightView === 'artifacts' || state.rightView === 'storage') {
     items.push(...buildArtifactsPaneItems(rightX, panelTop, rightW, panelH));
   } else {
   const innerRightX = rightX + 2;
@@ -1988,8 +2014,8 @@ function buildMainItems() {
   state.composerClearFlag = false;
 
   // Right-side composer controls:
-  // Idle:      [прикрепить] + [отправить]
-  // Streaming: [прикрепить] + [отправить сейчас] + [отправить после] + [стоп]
+  // Idle:      [прикрепить] + ([в самочат] next to [отправить])
+  // Streaming: [прикрепить] + [отправить сейчас] + [отправить после] + ([в самочат] next to [стоп])
   if (isStreamingNow) {
     items.push(
       {
@@ -2024,44 +2050,69 @@ function buildMainItems() {
         disabled: !state.activeKey || !canSendComposer,
         label: 'поставить сообщение в очередь после текущего ответа',
         onActivate: () => enqueueComposerMessage(),
-      },
-      {
-        id: 'btn-send',
-        type: 'button',
-        x: rightX + rightW - sendBtnW - 2,
-        y: composerBoxY + composerBoxH - 2,
-        text: sendBtnText,
-        color: PALETTE.positive,
-        intent: 'danger',
-        disabled: !state.activeKey,
-        onActivate: () => abortRun(),
       }
     );
-  } else {
-    items.push(
-      {
-        id: 'btn-attach',
+    if (showComposerSelfBtn && selfInline) {
+      items.push({
+        id: 'btn-send-self',
         type: 'button',
-        x: rightX + rightW - attachBtnW - 2,
-        y: composerBoxY + composerBoxH - 3,
-        text: attachBtnText,
-        color: PALETTE.positive,
-        disabled: !state.activeKey,
-        label: 'прикрепить файл (также работает CTRL+V и перетаскивание)',
-        onActivate: () => openFilePicker('chat'),
-      },
-      {
-        id: 'btn-send',
-        type: 'button',
-        x: rightX + rightW - sendBtnW - 2,
+        x: rightX + rightW - sendBtnW - 2 - 1 - selfBtnW,
         y: composerBoxY + composerBoxH - 2,
-        text: sendBtnText,
-        color: canSendComposer ? PALETTE.positive : PALETTE.dim,
-        intent: 'positive',
+        text: selfBtnText,
+        color: canSendComposer ? PALETTE.muted : PALETTE.dim,
         disabled: !state.activeKey || !canSendComposer,
-        onActivate: () => sendMessage(),
-      }
-    );
+        label: 'отправить текст и вложения в самочат',
+        onActivate: () => sendComposerToSelfChat(),
+      });
+    }
+    items.push({
+      id: 'btn-send',
+      type: 'button',
+      x: rightX + rightW - sendBtnW - 2,
+      y: composerBoxY + composerBoxH - 2,
+      text: sendBtnText,
+      color: PALETTE.positive,
+      intent: 'danger',
+      disabled: !state.activeKey,
+      onActivate: () => abortRun(),
+    });
+  } else {
+    const attachRowOffset = showComposerSelfBtn && !selfInline ? 4 : 3;
+    items.push({
+      id: 'btn-attach',
+      type: 'button',
+      x: rightX + rightW - attachBtnW - 2,
+      y: composerBoxY + composerBoxH - attachRowOffset,
+      text: attachBtnText,
+      color: PALETTE.positive,
+      disabled: !state.activeKey,
+      label: 'прикрепить файл (также работает CTRL+V и перетаскивание)',
+      onActivate: () => openFilePicker('chat'),
+    });
+    if (showComposerSelfBtn) {
+      items.push({
+        id: 'btn-send-self',
+        type: 'button',
+        x: selfInline ? rightX + rightW - sendBtnW - 2 - 1 - selfBtnW : rightX + rightW - selfBtnW - 2,
+        y: selfInline ? composerBoxY + composerBoxH - 2 : composerBoxY + composerBoxH - 3,
+        text: selfBtnText,
+        color: canSendComposer ? PALETTE.muted : PALETTE.dim,
+        disabled: !state.activeKey || !canSendComposer,
+        label: 'отправить текст и вложения в самочат',
+        onActivate: () => sendComposerToSelfChat(),
+      });
+    }
+    items.push({
+      id: 'btn-send',
+      type: 'button',
+      x: rightX + rightW - sendBtnW - 2,
+      y: composerBoxY + composerBoxH - 2,
+      text: sendBtnText,
+      color: canSendComposer ? PALETTE.positive : PALETTE.dim,
+      intent: 'positive',
+      disabled: !state.activeKey || !canSendComposer,
+      onActivate: () => sendMessage(),
+    });
   }
   }
 
@@ -2258,7 +2309,7 @@ function buildMainItems() {
     const dh = 5;
     const dx = Math.floor((cols - dw) / 2);
     const dy = Math.floor((rows - dh) / 2);
-    const dMsg = state.rightView === 'artifacts' && state.artifactsTab === 'storage'
+    const dMsg = state.rightView === 'storage'
       ? 'отпусти файлы чтобы загрузить в хранилище'
       : 'отпусти файлы чтобы прикрепить к диалогу';
     items.push(
@@ -3175,6 +3226,42 @@ async function editSelfChatMessage(entryId, text) {
   }
 }
 
+async function sendComposerToSelfChat() {
+  const selfKey = selfChatKey();
+  if (!selfKey) return;
+  if (state.pendingAttachments.some((a) => a.status === 'uploading')) {
+    showNotice('дождись окончания загрузки файлов…');
+    return;
+  }
+  const text = state.composerText.trim();
+  const readyAtts = state.pendingAttachments.filter((a) => a.status === 'ready' && a.relPath);
+  if (!text && !readyAtts.length) return;
+  state.composerText = '';
+  state.composerClearFlag = true;
+  state.pendingAttachments = [];
+  playSfx('send');
+  draw();
+  try {
+    await api('/app/api/sessions/send', {
+      method: 'POST',
+      body: JSON.stringify({
+        sessionKey: selfKey,
+        sessionTitle: 'самочат',
+        message: text,
+        attachments: readyAtts.map((a) => ({ relPath: a.relPath, mime: a.mime })),
+      }),
+    });
+    showNotice('отправлено в самочат');
+    setTimeout(() => frame.focus('composer'), 0);
+  } catch (err) {
+    // Restore draft if sending failed
+    if (text && !state.composerText) state.composerText = text;
+    if (readyAtts.length && !state.pendingAttachments.length) state.pendingAttachments = readyAtts;
+    draw();
+    showNotice('ошибка отправки в самочат: ' + err.message);
+  }
+}
+
 async function forwardMessageToSelfChat(msg) {
   if (!msg || !state.activeKey || isSelfChatActive()) return;
   const mediaTokens = (Array.isArray(msg.files) ? msg.files : [])
@@ -3655,23 +3742,32 @@ async function loadStorageDir(relPath = '.', highlightRel = '') {
 }
 
 async function openArtifactsView(tab = null) {
+  if (tab === 'storage') {
+    await openStorageView();
+    return;
+  }
   state.narrowSidebarOpen = false;
   state.rightView = 'artifacts';
-  if (tab) state.artifactsTab = tab;
-  draw();
-  if (state.artifactsTab === 'storage') {
-    await loadStorageDir(state.storage.currentRel || '.');
-  } else {
-    await loadArtifacts();
+  if (tab === 'media' || tab === 'files') {
+    state.artifactsTab = tab;
+  } else if (state.artifactsTab !== 'files') {
+    state.artifactsTab = 'media';
   }
+  draw();
+  await loadArtifacts();
+}
+
+async function openStorageView(relPath = null, highlightRel = '') {
+  state.narrowSidebarOpen = false;
+  state.rightView = 'storage';
+  const dir = relPath !== null && relPath !== undefined ? relPath : (state.storage.currentRel || '.');
+  draw();
+  await loadStorageDir(dir, highlightRel);
 }
 
 async function openCloudLocationInStorage(art) {
   state.modal = null;
-  state.rightView = 'artifacts';
-  state.artifactsTab = 'storage';
-  const dir = art.dirRel || '.';
-  await loadStorageDir(dir, art.relPath || '');
+  await openStorageView(art.dirRel || '.', art.relPath || '');
 }
 
 async function deleteArtifactById(art) {
@@ -4380,7 +4476,7 @@ window.addEventListener('paste', (e) => {
   }
   if (!files.length) return;
   e.preventDefault();
-  const target = state.rightView === 'artifacts' && state.artifactsTab === 'storage' ? 'storage' : 'chat';
+  const target = state.rightView === 'storage' ? 'storage' : 'chat';
   handleIncomingFiles(files, target);
 });
 
@@ -4418,7 +4514,7 @@ window.addEventListener('drop', (e) => {
   const files = Array.from(e.dataTransfer?.files || []);
   if (!files.length) return;
   e.preventDefault();
-  const target = state.rightView === 'artifacts' && state.artifactsTab === 'storage' ? 'storage' : 'chat';
+  const target = state.rightView === 'storage' ? 'storage' : 'chat';
   handleIncomingFiles(files, target);
 });
 
@@ -4600,6 +4696,99 @@ document.addEventListener('visibilitychange', () => {
   window.addEventListener('touchcancel', endPinch, { passive: true, capture: true });
 })();
 
+// Mobile horizontal swipe left/right between panels in fullscreen (collapsed sidebar) mode
+(() => {
+  let swActive = false;
+  let swMulti = false;
+  let swStartX = 0;
+  let swStartY = 0;
+  let swStartAt = 0;
+
+  window.addEventListener(
+    'touchstart',
+    (e) => {
+      if (!e.touches || e.touches.length !== 1) {
+        swMulti = true;
+        swActive = false;
+        return;
+      }
+      if (state.screen !== 'main' || state.modal || !state.sidebarCollapsed) {
+        swActive = false;
+        return;
+      }
+      const tag = e.target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') {
+        swActive = false;
+        return;
+      }
+      const t = e.touches[0];
+      swStartX = t.clientX;
+      swStartY = t.clientY;
+      swStartAt = Date.now();
+      swMulti = false;
+      swActive = true;
+    },
+    { passive: true }
+  );
+
+  window.addEventListener(
+    'touchmove',
+    (e) => {
+      if (!swActive) return;
+      if (e.touches && e.touches.length > 1) {
+        swMulti = true;
+        swActive = false;
+      }
+    },
+    { passive: true }
+  );
+
+  window.addEventListener(
+    'touchend',
+    (e) => {
+      if (!swActive || swMulti) {
+        swActive = false;
+        return;
+      }
+      swActive = false;
+      const t = e.changedTouches?.[0];
+      if (!t || state.screen !== 'main' || state.modal || !state.sidebarCollapsed) return;
+      const dx = t.clientX - swStartX;
+      const dy = t.clientY - swStartY;
+      const dt = Date.now() - swStartAt;
+      if (dt > 700 || Math.abs(dx) < 56 || Math.abs(dx) < Math.abs(dy) * 1.6) return;
+
+      if (dx > 0 && !state.narrowSidebarOpen) {
+        try {
+          document.activeElement?.blur?.();
+        } catch {}
+        if (isNarrowWindow()) {
+          state.narrowSidebarOpen = true;
+          draw();
+        } else {
+          setSidebarCollapsed(false);
+        }
+      } else if (dx < 0 && state.narrowSidebarOpen) {
+        try {
+          document.activeElement?.blur?.();
+        } catch {}
+        state.narrowSidebarOpen = false;
+        draw();
+      }
+    },
+    { passive: true }
+  );
+
+  window.addEventListener(
+    'touchcancel',
+    () => {
+      swActive = false;
+      swMulti = false;
+    },
+    { passive: true }
+  );
+})();
+
 // Android WebView hardware Back button integration
 window.__amadeusBack = () => {
   if (state.modal) {
@@ -4621,7 +4810,7 @@ window.__amadeusBack = () => {
     draw();
     return true;
   }
-  if (state.rightView === 'artifacts') {
+  if (state.rightView === 'artifacts' || state.rightView === 'storage') {
     state.rightView = 'chat';
     draw();
     return true;

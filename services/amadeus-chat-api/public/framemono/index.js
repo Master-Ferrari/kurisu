@@ -255,7 +255,12 @@ export class FrameMono {
       return;
     }
     const clipW = item.marqueeWidth ?? item.width ?? 1;
-    const maxShift = Math.max(0, glyphs(this.marqueeText(item)).length - clipW);
+    const gs = glyphs(this.marqueeText(item));
+    let maxShift = 0;
+    while (maxShift < gs.length && textWidth(gs.slice(maxShift).join('')) > clipW) {
+      maxShift++;
+    }
+    this.paint();
     if (maxShift <= 0) return;
     this.marqueeTimer = setInterval(() => {
       if (this.disposed || this.marqueeId !== nextId) {
@@ -639,10 +644,12 @@ export class FrameMono {
       });
       el.addEventListener('pointerenter', () => {
         this.hovered = item.id;
+        if (this.isMarqueeItem(entry.item)) this.setMarqueeTarget(entry.item);
         this.paint();
       });
       el.addEventListener('pointerleave', () => {
         if (this.hovered === item.id) this.hovered = null;
+        if (this.marqueeId === item.id) this.setMarqueeTarget(null);
         this.paint();
       });
       el.addEventListener('click', (e) => {
@@ -1599,7 +1606,7 @@ export class FrameMono {
       let lines;
       if (item.wrap || item.type === 'textarea') {
         lines = wrapWords(text, wrapW).slice(0, height);
-      } else if (item.marquee !== false && item.id === this.marqueeId && this.marqueeOffset > 0) {
+      } else if (item.marquee !== false && item.id === this.marqueeId) {
         const gs = glyphs(String(text));
         const sliced = gs.slice(this.marqueeOffset).join('');
         lines = [fitText(sliced, wrapW, false)];

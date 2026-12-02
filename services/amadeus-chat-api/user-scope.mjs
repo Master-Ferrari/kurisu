@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { enrichDiffEntries, extractDiffsFromToolCall, mergeDiffEntries } from "./diff-utils.mjs";
 import { extractRawMediaRefsFromMessage, stripMediaDirectives } from "./media-store.mjs";
 
 export const OWNER_RE = /^[1-9]\d{0,18}$/;
@@ -160,23 +161,56 @@ function extractToolNames(content) {
   if (!Array.isArray(content)) return [];
   const names = [];
   for (const block of content) {
-    if (block && block.type === "toolCall" && typeof block.name === "string") {
+    if (block && (block.type === "toolCall" || block.type === "tool_use") && typeof block.name === "string") {
       names.push(block.name);
     }
   }
   return names;
 }
 
+function extractToolDiffs(content) {
+  if (!Array.isArray(content)) return [];
+  const diffs = [];
+  for (const block of content) {
+    if (!block || (block.type !== "toolCall" && block.type !== "tool_use") || typeof block.name !== "string") continue;
+    const rawArgs = block.arguments ?? block.input ?? block.args ?? {};
+    let parsedArgs = rawArgs;
+    if (typeof rawArgs === "string") {
+      try {
+        parsedArgs = JSON.parse(rawArgs);
+      } catch {
+        parsedArgs = {};
+      }
+    }
+    const extracted = extractDiffsFromToolCall(block.name, parsedArgs);
+    if (extracted.length) diffs.push(...extracted);
+  }
+  return diffs;
+}
+
 /**
  * Clean OpenClaw transcript history into user-friendly chat messages
  * (hides raw internal toolResult dumps, strips workspace context prefix & MEDIA: lines,
- * preserves entryId for forking, and attaches downloadable/previewable media files).
+ * preserves entryId for forking, and attaches downloadable/previewable media files & file diffs).
  */
-export function formatHistoryMessages(rawMessages, { resolveFile = null, managedRecords = [] } = {}) {
+export function formatHistoryMessages(
+  rawMessages,
+  { resolveFile = null, managedRecords = [], owner = "", workspace = null, userBase = undefined } = {}
+) {
   if (!Array.isArray(rawMessages)) return [];
   const out = [];
   let pendingTools = [];
   let pendingFiles = [];
+  let pendingDiffs = [];
+
+  const finalizeDiffs = (rawList) => {
+    if (!rawList.length) return [];
+    return enrichDiffEntries(mergeDiffEntries(rawList), {
+      owner,
+      workspace,
+      ...(userBase ? { userBase } : {}),
+    });
+  };
 
   const dedupeFiles = (list) => {
     const seen = new Set();
@@ -221,16 +255,20 @@ export function formatHistoryMessages(rawMessages, { resolveFile = null, managed
     if (!m || typeof m !== "object") continue;
     const entryId = m?.__openclaw?.id || m?.id || null;
     if (m.role === "user") {
-      if (pendingFiles.length) {
+      if (pendingFiles.length || pendingDiffs.length) {
+        const files = dedupeFiles(pendingFiles);
+        const diffs = finalizeDiffs(pendingDiffs);
         out.push({
           role: "assistant",
           text: "",
           entryId: null,
           tools: [...new Set(pendingTools)],
-          files: dedupeFiles(pendingFiles),
+          ...(files.length ? { files } : {}),
+          ...(diffs.length ? { diffs } : {}),
           timestamp: m.timestamp || 0,
         });
         pendingFiles = [];
+        pendingDiffs = [];
       }
       const rawText = extractTextBlocks(m.content).replace(WS_CONTEXT_PREFIX_RE, "");
       const { cleanText } = stripMediaDirectives(rawText);
@@ -245,6 +283,7 @@ export function formatHistoryMessages(rawMessages, { resolveFile = null, managed
         });
       }
       pendingTools = [];
+      pendingDiffs = [];
       continue;
     }
     if (m.role === "toolResult" || m.role === "tool") {
@@ -255,6 +294,8 @@ export function formatHistoryMessages(rawMessages, { resolveFile = null, managed
     if (m.role === "assistant") {
       const tools = extractToolNames(m.content);
       if (tools.length) pendingTools.push(...tools);
+      const tDiffs = extractToolDiffs(m.content);
+      if (tDiffs.length) pendingDiffs.push(...tDiffs);
       const refs = extractRawMediaRefsFromMessage(m);
       if (refs.length) pendingFiles.push(...resolveRefs(refs));
       if (entryId && managedByMsgId.has(entryId)) {
@@ -264,29 +305,35 @@ export function formatHistoryMessages(rawMessages, { resolveFile = null, managed
       const { cleanText } = stripMediaDirectives(extractTextBlocks(m.content));
       if (cleanText) {
         const files = dedupeFiles(pendingFiles);
+        const diffs = finalizeDiffs(pendingDiffs);
         out.push({
           role: "assistant",
           text: cleanText,
           entryId,
           tools: [...new Set(pendingTools)],
           ...(files.length ? { files } : {}),
+          ...(diffs.length ? { diffs } : {}),
           timestamp: m.timestamp || 0,
         });
         pendingTools = [];
         pendingFiles = [];
+        pendingDiffs = [];
       }
       continue;
     }
   }
 
-  // Flush any trailing files sent without accompanying assistant text
-  if (pendingFiles.length) {
+  // Flush any trailing files/diffs sent without accompanying assistant text
+  if (pendingFiles.length || pendingDiffs.length) {
+    const files = dedupeFiles(pendingFiles);
+    const diffs = finalizeDiffs(pendingDiffs);
     out.push({
       role: "assistant",
       text: "",
       entryId: null,
       tools: [...new Set(pendingTools)],
-      files: dedupeFiles(pendingFiles),
+      ...(files.length ? { files } : {}),
+      ...(diffs.length ? { diffs } : {}),
       timestamp: Date.now(),
     });
   }

@@ -28,6 +28,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     openExplorerLink,
     openConversationLink,
     openArtifactsView,
+    openStorageView,
     loadStorageDir,
     openMarkdownArtifactByPath,
     openMarkdownArtifactModal,
@@ -335,8 +336,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
           const rel = cleanFilePath.slice(cleanFilePath.indexOf(storageMarker) + storageMarker.length).replace(/^\/+/, '');
           const parts = rel ? rel.split('/') : [];
           const dirRel = parts.length > 1 ? parts.slice(0, -1).join('/') : '.';
-          openArtifactsView?.('storage');
-          loadStorageDir?.(dirRel, rel);
+          openStorageView?.(dirRel, rel);
         } else if (getNative()?.openInExplorer) {
           openExplorerLink({ path: cleanFilePath, label: baseName || cleanFilePath });
         } else {
@@ -501,8 +501,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
                 const rel = cleanFilePath.slice(cleanFilePath.indexOf(storageMarker) + storageMarker.length).replace(/^\/+/, '');
                 const parts = rel ? rel.split('/') : [];
                 const dirRel = parts.length > 1 ? parts.slice(0, -1).join('/') : '.';
-                openArtifactsView?.('storage');
-                loadStorageDir?.(dirRel, rel);
+                openStorageView?.(dirRel, rel);
               } else if (getNative()?.openInExplorer) {
                 openExplorerLink({ path: cleanFilePath, label: baseName || cleanFilePath });
               } else {
@@ -634,6 +633,35 @@ export function buildMessageItems(ctx, innerW, viewH) {
         );
         y++;
       });
+    }
+
+    // Render clickable (изменения: n) button when Kurisu edited, created, or deleted files
+    if (!isUser && !m.streaming && Array.isArray(m.diffs) && m.diffs.length > 0) {
+      const diffBtnTxt = `[изменения: ${m.diffs.length}]`;
+      items.push(
+        { id: `mdf-r-${idx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
+        {
+          id: `mdf-${idx}`,
+          type: 'button',
+          x: 3,
+          y,
+          text: diffBtnTxt,
+          color: PALETTE.positive,
+          bg: PALETTE.codeBg,
+          label: `показать изменённые файлы (${m.diffs.length})`,
+          onActivate: () => {
+            state.modal = {
+              kind: 'message-diffs',
+              diffs: m.diffs,
+              selectedIdx: -1,
+              viewMode: 'diff',
+              filePreview: null,
+            };
+            draw();
+          },
+        }
+      );
+      y++;
     }
 
     // Bottom bubble line: (···) placed LEFT of the timestamp, all in dimmed frame color

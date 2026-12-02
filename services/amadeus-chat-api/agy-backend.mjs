@@ -4,6 +4,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 
+import {
+  enrichDiffEntries,
+  extractDiffsFromToolCall,
+  mergeDiffEntries,
+  snapshotTextFileSafe,
+} from "./diff-utils.mjs";
 import { isValidOwner } from "./user-scope.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -871,9 +877,10 @@ export function createAgyBackend({
     return existed;
   }
 
-  function getHistory(key, { resolveFile = null } = {}) {
+  function getHistory(key, { resolveFile = null, workspace = null } = {}) {
     const s = sessions.get(String(key || ""));
     if (!s) return [];
+    const effWs = workspace || s.workspace || { mode: "none" };
     return (s.messages || []).map((m) => {
       const files = [];
       const seenFiles = new Set();
@@ -918,6 +925,11 @@ export function createAgyBackend({
         for (const art of scanned.artifacts.values()) addArtifact(art);
       }
 
+      const diffs =
+        Array.isArray(m.diffs) && m.diffs.length
+          ? enrichDiffEntries(m.diffs, { owner: s.owner, workspace: effWs, userBase })
+          : [];
+
       return {
         role: m.role,
         text: m.text || "",
@@ -926,6 +938,7 @@ export function createAgyBackend({
         ...(Array.isArray(m.steps) && m.steps.length ? { steps: m.steps } : {}),
         ...(files.length ? { files } : {}),
         ...(artifacts.length ? { artifacts } : {}),
+        ...(diffs.length ? { diffs } : {}),
         timestamp: m.timestamp || 0,
       };
     });
@@ -1075,6 +1088,35 @@ export function createAgyBackend({
       extractAssetRefsFromUnknown(args, col.assets);
       extractAssetRefsFromUnknown(upd.rawOutput || upd.output || upd.result || upd.content, col.assets);
 
+      // Capture file diffs (create / edit / delete) deduplicated by toolCallId
+      if (col.diffsByCallId) {
+        const callKey = String(upd.toolCallId || `${name}:${col.diffsByCallId.size}`);
+        const lowName = name.toLowerCase();
+        if (
+          col.preSnapshots &&
+          !col.preSnapshots.has(callKey) &&
+          upd.status !== "completed" &&
+          (lowName === "write_file" ||
+            lowName === "write_to_file" ||
+            lowName === "write" ||
+            lowName === "delete_file" ||
+            lowName === "remove_file")
+        ) {
+          const candP = String(args.Path || args.TargetFile || args.path || args.file_path || args.filePath || "").trim();
+          const resolvedP = candP && !path.isAbsolute(candP) && col.cwd ? path.resolve(col.cwd, candP) : candP;
+          col.preSnapshots.set(callKey, snapshotTextFileSafe(resolvedP));
+        }
+        const snap = col.preSnapshots?.get(callKey) || null;
+        const extracted = extractDiffsFromToolCall(name, args, {
+          contentBlocks: Array.isArray(upd.content) ? upd.content : null,
+          preContent: snap?.content ?? null,
+          existedBefore: snap?.existed ?? null,
+        });
+        if (extracted.length) {
+          col.diffsByCallId.set(callKey, extracted);
+        }
+      }
+
       if (name === "schedule") {
         const durSec = Number(args.DurationSeconds || 0);
         const keepMs = args.CronExpression
@@ -1175,23 +1217,25 @@ export function createAgyBackend({
     extractAssetRefsFromText(finalText, col.assets);
     const filePaths = [...col.assets.images.values()];
     const artifacts = [...col.assets.artifacts.values()];
+    const rawDiffs = col.diffsByCallId ? mergeDiffEntries([...col.diffsByCallId.values()].flat()) : [];
 
     if (aborted) {
-      if (finalText) {
+      if (finalText || rawDiffs.length) {
         s.messages.push({
           id: "a_" + crypto.randomBytes(4).toString("hex"),
           role: "assistant",
-          text: finalText + "\n\n_(остановлено)_",
+          text: (finalText ? finalText + "\n\n" : "") + "_(остановлено)_",
           tools: [...col.toolsSet],
           ...(col.latestSteps ? { steps: col.latestSteps } : {}),
           ...(filePaths.length ? { filePaths } : {}),
           ...(artifacts.length ? { artifacts } : {}),
+          ...(rawDiffs.length ? { diffs: rawDiffs } : {}),
           timestamp: Date.now(),
         });
         s.updatedAt = Date.now();
         persist();
       }
-      return { finalText, filePaths, artifacts };
+      return { finalText, filePaths, artifacts, diffs: rawDiffs };
     }
 
     const livePending =
@@ -1203,7 +1247,7 @@ export function createAgyBackend({
     } else if (s.pendingQuestion && col.completedQuestionIds?.has(s.pendingQuestion.id)) {
       s.pendingQuestion = null;
     }
-    if (finalText || livePending || filePaths.length || artifacts.length) {
+    if (finalText || livePending || filePaths.length || artifacts.length || rawDiffs.length) {
       s.messages.push({
         id: "a_" + crypto.randomBytes(4).toString("hex"),
         role: "assistant",
@@ -1212,12 +1256,13 @@ export function createAgyBackend({
         ...(col.latestSteps ? { steps: col.latestSteps } : {}),
         ...(filePaths.length ? { filePaths } : {}),
         ...(artifacts.length ? { artifacts } : {}),
+        ...(rawDiffs.length ? { diffs: rawDiffs } : {}),
         timestamp: Date.now(),
       });
       s.updatedAt = Date.now();
       persist();
     }
-    return { finalText, filePaths, artifacts, pendingQuestion: livePending };
+    return { finalText, filePaths, artifacts, diffs: rawDiffs, pendingQuestion: livePending };
   }
 
   function ensurePersistentAcpListener(s, acpSid) {
@@ -1241,6 +1286,9 @@ export function createAgyBackend({
           pendingQuestion: null,
           completedQuestionIds: new Set(),
           assets: { images: new Map(), artifacts: new Map() },
+          diffsByCallId: new Map(),
+          preSnapshots: new Map(),
+          cwd: s.workspace?.mode === "vm" && s.workspace?.absPath ? s.workspace.absPath : path.join(userBase, String(s.owner)),
           finalizeTimer: null,
           onQuestion: ({ runId, question }) => {
             onBackgroundEvent({ owner: s.owner, sessionKey: s.key, kind: "question", runId, question });
@@ -1419,6 +1467,9 @@ export function createAgyBackend({
           pendingQuestion: null,
           completedQuestionIds: new Set(),
           assets: { images: new Map(), artifacts: new Map() },
+          diffsByCallId: new Map(),
+          preSnapshots: new Map(),
+          cwd,
           onDelta,
           onSteps,
           onStatus,

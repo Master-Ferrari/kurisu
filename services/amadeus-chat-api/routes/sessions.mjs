@@ -466,6 +466,7 @@ export async function handleSessionRoutes({
       const workspace = sessMeta?.workspace || agySess.workspace || { mode: "none" };
       const messages = agyBackend.getHistory(key, {
         resolveFile: (p, opts) => mediaStore.registerFile(owner, agentId, p, { ...opts, includeMissing: true }),
+        workspace,
       });
       storageArtifacts
         .syncFromHistoryMessages(owner, agentId, {
@@ -489,12 +490,15 @@ export async function handleSessionRoutes({
     const limit = Math.min(Math.max(Number(urlObj.searchParams.get("limit") || 600), 1), 1200);
     const hist = await gateway.request("chat.history", { sessionKey: key, limit });
     const managedRecords = mediaStore.readSessionManagedRecords(key);
+    const sessMeta = stateStore.getSession(key);
+    const workspace = sessMeta?.workspace || { mode: "none" };
     const messages = formatHistoryMessages(hist?.messages, {
       resolveFile: (p, opts) => mediaStore.registerFile(owner, agentId, p, { ...opts, includeMissing: true }),
       managedRecords,
+      owner,
+      workspace,
+      userBase: vmOpts?.userBase,
     });
-    const sessMeta = stateStore.getSession(key);
-    const workspace = sessMeta?.workspace || { mode: "none" };
     storageArtifacts
       .syncFromHistoryMessages(owner, agentId, {
         sessionKey: key,

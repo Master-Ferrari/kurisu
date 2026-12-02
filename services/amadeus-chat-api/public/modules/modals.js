@@ -14,6 +14,7 @@ import {
   quotaColor,
 } from './formatters.js';
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js';
+import { buildDiffsModal } from './diffs-modal.js';
 import { buildProjectsOrConvModal } from './projects-modals.js';
 import { buildSubagentsModal } from './subagents-modal.js';
 
@@ -78,6 +79,9 @@ export function buildModalOverlay(ctx) {
     label: 'закрыть',
     onActivate: onClose,
   });
+
+  const diffsOverlay = buildDiffsModal(ctx, m, modalCloseBtn);
+  if (diffsOverlay) return diffsOverlay;
 
   if (m.kind === 'login-code') {
     const step = m.step || 'target';

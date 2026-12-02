@@ -15,8 +15,8 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
     downloadMediaFile,
   } = ctx;
   const items = [];
-  const tab = state.artifactsTab || 'media';
-  const isStorage = tab === 'storage';
+  const isStorage = state.rightView === 'storage';
+  const tab = state.artifactsTab === 'files' ? 'files' : 'media';
   const dividers = isStorage ? [2, 4] : [2];
 
   items.push({
@@ -30,34 +30,35 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
     dividers,
   });
 
-  // Single header row: title + all 3 tabs + quota + refresh
+  // Single header row: title (+ tabs for artifacts) + quota + refresh
   const yHdr = panelTop + 1;
   const innerX = rightX + 2;
   const innerMax = rightX + rightW - 2;
-  const titleTxt = rightW >= 62 ? 'артефакты' : 'арт.';
+  const titleTxt = isStorage ? 'хранилище' : rightW >= 62 ? 'артефакты' : 'арт.';
   items.push({ id: 'art-title', type: 'text', x: innerX, y: yHdr, width: textWidth(titleTxt), text: titleTxt, color: PALETTE.positive });
 
   let tx = innerX + textWidth(titleTxt) + 2;
-  const tabsDef = [
-    { id: 'media', label: 'медиа' },
-    { id: 'files', label: 'упомянутые файлы' },
-    { id: 'storage', label: 'хранилище' },
-  ];
-  for (const t of tabsDef) {
-    const active = tab === t.id;
-    const lbl = active ? `[● ${t.label}]` : `[${t.label}]`;
-    const w = textWidth(lbl);
-    if (tx + w < innerMax - 4) {
-      items.push({
-        id: `art-tab-${t.id}`,
-        type: 'button',
-        x: tx,
-        y: yHdr,
-        text: lbl,
-        color: active ? PALETTE.positive : PALETTE.muted,
-        onActivate: () => openArtifactsView(t.id),
-      });
-      tx += w + 1;
+  if (!isStorage) {
+    const tabsDef = [
+      { id: 'media', label: 'медиа' },
+      { id: 'files', label: 'упомянутые файлы' },
+    ];
+    for (const t of tabsDef) {
+      const active = tab === t.id;
+      const lbl = active ? `[● ${t.label}]` : `[${t.label}]`;
+      const w = textWidth(lbl);
+      if (tx + w < innerMax - 4) {
+        items.push({
+          id: `art-tab-${t.id}`,
+          type: 'button',
+          x: tx,
+          y: yHdr,
+          text: lbl,
+          color: active ? PALETTE.positive : PALETTE.muted,
+          onActivate: () => openArtifactsView(t.id),
+        });
+        tx += w + 1;
+      }
     }
   }
 
@@ -93,7 +94,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
   const scrollW = Math.max(20, rightW - 1);
   const innerW = scrollW - 1;
 
-  if (tab === 'media') {
+  if (!isStorage && tab === 'media') {
     const scrollY = panelTop + 3;
     const scrollH = Math.max(4, panelH - 4);
     const mediaList = state.artifacts.filter((a) => a.kind === 'image' || a.kind === 'video');
@@ -227,7 +228,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
     return items;
   }
 
-  if (tab === 'files') {
+  if (!isStorage && tab === 'files') {
     const scrollY = panelTop + 3;
     const scrollH = Math.max(4, panelH - 4);
     const fileList = state.artifacts.filter((a) => a.kind !== 'image' && a.kind !== 'video');

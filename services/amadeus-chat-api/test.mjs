@@ -6,6 +6,13 @@ import test from "node:test";
 
 import { parseTelegramInput } from "./admin-service.mjs";
 import { parseAgyModelsOutput } from "./agy-backend.mjs";
+import {
+  computeUnifiedDiff,
+  enrichDiffEntries,
+  extractDiffsFromToolCall,
+  mergeDiffEntries,
+  parseApplyPatchText,
+} from "./diff-utils.mjs";
 import { decodeLoginCodeTimestamp } from "./login-codes.mjs";
 import { createChatApiServer } from "./server.mjs";
 import { StateStore } from "./state-store.mjs";
@@ -1867,4 +1874,101 @@ test("conversation://<uuid> reader returns AGY transcript + context window and e
     server.close();
     await fs.rm(tmp, { recursive: true, force: true });
   }
+});
+
+test("diff-utils and formatHistoryMessages extract unified diffs, counts, and storage/explorer links", () => {
+  // 1. Direct unified diff
+  const u = computeUnifiedDiff("a\nb\nc\n", "a\nB\nc\nd\n");
+  assert.equal(u.added, 2);
+  assert.equal(u.removed, 1);
+  assert.ok(u.lines.some((l) => l.kind === "del" && l.text === "b"));
+  assert.ok(u.lines.some((l) => l.kind === "add" && l.text === "B"));
+  assert.ok(u.lines.some((l) => l.kind === "add" && l.text === "d"));
+
+  // 2. Codex apply_patch parsing (Add / Update / Delete)
+  const patch = [
+    "*** Begin Patch",
+    "*** Add File: src/new.js",
+    "+const x = 1;",
+    "+export default x;",
+    "*** Update File: src/app.js",
+    "@@ -1,3 +1,3 @@",
+    " const a = 1;",
+    "-const b = 2;",
+    "+const b = 3;",
+    " const c = 4;",
+    "*** Delete File: src/old.js",
+    "*** End Patch",
+  ].join("\n");
+  const parsed = parseApplyPatchText(patch);
+  assert.equal(parsed.length, 3);
+  assert.equal(parsed[0].status, "created");
+  assert.equal(parsed[0].added, 2);
+  assert.equal(parsed[1].status, "modified");
+  assert.equal(parsed[1].added, 1);
+  assert.equal(parsed[1].removed, 1);
+  assert.equal(parsed[2].status, "deleted");
+
+  // 3. Merging multiple edits + enriching for VM storage vs PC explorer
+  const merged = mergeDiffEntries([
+    ...extractDiffsFromToolCall("edit_file", {
+      Path: "/tmp/user-repos/364441410/proj/a.js",
+      Target: "old1",
+      Replacement: "new1\nnew2",
+    }),
+    ...extractDiffsFromToolCall("edit_file", {
+      Path: "/tmp/user-repos/364441410/proj/a.js",
+      Target: "old2",
+      Replacement: "new3",
+    }),
+  ]);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].added, 3);
+  assert.equal(merged[0].removed, 2);
+
+  const enrichedVm = enrichDiffEntries(merged, {
+    owner: "364441410",
+    workspace: { mode: "vm", absPath: "/tmp/user-repos/364441410/proj" },
+    userBase: "/tmp/user-repos",
+  });
+  assert.equal(enrichedVm[0].storageRel, "proj/a.js");
+  assert.equal(enrichedVm[0].storageDir, "proj");
+  assert.equal(enrichedVm[0].vmAbsPath, "/tmp/user-repos/364441410/proj/a.js");
+
+  // 4. formatHistoryMessages with OpenClaw amadeus_write + apply_patch on PC workspace
+  const hist = formatHistoryMessages(
+    [
+      { role: "user", content: [{ type: "text", text: "обнови файлы" }], timestamp: 1 },
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "toolCall",
+            name: "amadeus_write",
+            arguments: { path: "src/index.ts", mode: "replace", target: "v1", replacement: "v2\nv3" },
+          },
+          {
+            type: "toolCall",
+            name: "apply_patch",
+            arguments: { input: "*** Begin Patch\n*** Delete File: src/legacy.ts\n*** End Patch" },
+          },
+        ],
+        timestamp: 2,
+      },
+      { role: "toolResult", content: [{ type: "text", text: "ok" }], timestamp: 3 },
+      { role: "assistant", content: [{ type: "text", text: "Готово!" }], timestamp: 4 },
+    ],
+    {
+      owner: "364441410",
+      workspace: { mode: "pc", localPath: "C:\\Users\\demo\\project", name: "project" },
+    }
+  );
+  assert.equal(hist.length, 2);
+  assert.equal(hist[1].diffs.length, 2);
+  assert.equal(hist[1].diffs[0].name, "index.ts");
+  assert.equal(hist[1].diffs[0].added, 2);
+  assert.equal(hist[1].diffs[0].removed, 1);
+  assert.equal(hist[1].diffs[0].explorerPath, "C:\\Users\\demo\\project\\src\\index.ts");
+  assert.equal(hist[1].diffs[1].status, "deleted");
+  assert.equal(hist[1].diffs[1].explorerPath, "C:\\Users\\demo\\project\\src\\legacy.ts");
 });
