@@ -607,6 +607,7 @@ function buildModalOverlay() {
     return {
       id: 'modal-overlay',
       type: 'overlay',
+      scrimTopRows: 1,
       x,
       y,
       width: w,
@@ -657,6 +658,7 @@ function buildModalOverlay() {
     return {
       id: 'modal-overlay',
       type: 'overlay',
+      scrimTopRows: 1,
       x,
       y,
       width: w,
@@ -725,6 +727,7 @@ function buildModalOverlay() {
     return {
       id: 'modal-overlay',
       type: 'overlay',
+      scrimTopRows: 1,
       x,
       y,
       width: w,
@@ -802,6 +805,7 @@ function buildModalOverlay() {
     return {
       id: 'modal-overlay',
       type: 'overlay',
+      scrimTopRows: 1,
       x,
       y,
       width: w,

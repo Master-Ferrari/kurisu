@@ -1413,7 +1413,7 @@ export function buildModalOverlay(ctx) {
       const runs = [
         { text: '  ' + lbl + ' ', color: PALETTE.muted },
         { text: bar, color: col },
-        { text: ` ${pctStr}`, color: col, bold: true },
+        { text: ` ${pctStr}`, color: col },
       ];
       if (rst && 2 + 13 + 14 + 5 + 2 + textWidth(rst) <= bodyW) {
         runs.push({ text: '  ' + rst, color: PALETTE.dim });
@@ -1432,7 +1432,7 @@ export function buildModalOverlay(ctx) {
       // 1. Codex / OpenAI
       const codexProv = d.codex?.providers?.[0];
       const planSuffix = codexProv?.plan ? ` (${codexProv.plan})` : '';
-      pushRich('lm-h-codex', [{ text: `CODEX${planSuffix}`, color: PALETTE.positive, bold: true }]);
+      pushRich('lm-h-codex', [{ text: `CODEX${planSuffix}`, color: PALETTE.positive }]);
       if (d.codex?.ok && codexProv?.windows?.length) {
         codexProv.windows.forEach((win, wi) => {
           pushQuotaRow(`lm-cx-${wi}`, localizeWindowLabel(win.label), win.remainingPercent, win.resetAt);
@@ -1444,7 +1444,7 @@ export function buildModalOverlay(ctx) {
 
       // 2. AGY (Antigravity)
       if (d.agy?.enabled) {
-        pushRich('lm-h-agy', [{ text: 'AGY (ANTIGRAVITY)', color: PALETTE.positive, bold: true }]);
+        pushRich('lm-h-agy', [{ text: 'AGY (ANTIGRAVITY)', color: PALETTE.positive }]);
         if (d.agy.ok && d.agy.items?.length) {
           const byGroup = new Map();
           for (const it of d.agy.items) {
@@ -1467,10 +1467,10 @@ export function buildModalOverlay(ctx) {
 
       // 3. Personal usage (last 7 days)
       const p = d.personal || {};
-      pushRich('lm-h-me', [{ text: `ЛИЧНЫЙ РАСХОД (7 ДНЕЙ) · ${state.me?.username || state.me?.owner || ''}`, color: PALETTE.positive, bold: true }]);
+      pushRich('lm-h-me', [{ text: `ЛИЧНЫЙ РАСХОД (7 ДНЕЙ) · ${state.me?.username || state.me?.owner || ''}`, color: PALETTE.positive }]);
       pushRich('lm-me-tok', [
         { text: '  токены CODEX: ', color: PALETTE.muted },
-        { text: formatTokensShort(p.totalTokens), color: PALETTE.green, bold: true },
+        { text: formatTokensShort(p.totalTokens), color: PALETTE.green },
         { text: ` (вх ${formatTokensShort(p.inputTokens)} / исх ${formatTokensShort(p.outputTokens)})`, color: PALETTE.dim },
       ]);
       const agyPart = d.agy?.enabled

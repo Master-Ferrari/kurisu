@@ -853,7 +853,12 @@ function buildArtifactsPaneItems(rightX, panelTop, rightW, panelH) {
 }
 
 function buildModalOverlay() {
-  return buildModalOverlayMod(getUiCtx());
+  const overlay = buildModalOverlayMod(getUiCtx());
+  if (overlay && overlay.type === 'overlay') {
+    overlay.scrimTopRows = 1;
+    overlay.y = Math.max(1, Number(overlay.y || 1));
+  }
+  return overlay;
 }
 
 function buildMainItems() {
@@ -1306,6 +1311,9 @@ function buildMainItems() {
     });
   }
 
+  const hasReadyFiles = state.pendingAttachments.some((a) => a.status === 'ready');
+  const canSendComposer = Boolean(state.composerText.trim()) || hasReadyFiles;
+
   items.push({
     id: 'composer',
     type: 'textarea',
@@ -1320,13 +1328,21 @@ function buildMainItems() {
     label: 'поле ввода сообщения',
     disabled: !state.activeKey,
     onInput: (v) => {
+      const hadText = Boolean(state.composerText.trim());
       const prevRows = Math.min(8, Math.max(4, state.composerText ? wrapWords(state.composerText, inputW).length : 1));
       state.composerText = v;
       state.composerClearFlag = false;
+      const hasText = Boolean(v.trim());
       const nextRows = Math.min(8, Math.max(4, v ? wrapWords(v, inputW).length : 1));
-      if (nextRows !== prevRows) draw();
+      if (nextRows !== prevRows || hadText !== hasText) draw();
     },
-    onSubmit: () => (state.streamingRunId ? enqueueComposerMessage() : sendMessage()),
+    onSubmit: () => {
+      const ready = state.pendingAttachments.some((a) => a.status === 'ready');
+      const uploading = state.pendingAttachments.some((a) => a.status === 'uploading');
+      if (!state.composerText.trim() && !ready && !uploading) return;
+      if (state.streamingRunId) enqueueComposerMessage();
+      else sendMessage();
+    },
   });
   state.composerClearFlag = false;
 
@@ -1352,8 +1368,8 @@ function buildMainItems() {
         x: rightX + rightW - sendNowBtnW - 2,
         y: composerBoxY + composerBoxH - 4,
         text: sendNowBtnText,
-        color: PALETTE.positive,
-        disabled: !state.activeKey,
+        color: canSendComposer ? PALETTE.positive : PALETTE.dim,
+        disabled: !state.activeKey || !canSendComposer,
         label: 'остановить текущий ответ и отправить сразу',
         onActivate: () => sendNowFromComposer(),
       },
@@ -1363,8 +1379,8 @@ function buildMainItems() {
         x: rightX + rightW - sendLaterBtnW - 2,
         y: composerBoxY + composerBoxH - 3,
         text: sendLaterBtnText,
-        color: PALETTE.positive,
-        disabled: !state.activeKey,
+        color: canSendComposer ? PALETTE.positive : PALETTE.dim,
+        disabled: !state.activeKey || !canSendComposer,
         label: 'поставить сообщение в очередь после текущего ответа',
         onActivate: () => enqueueComposerMessage(),
       },
@@ -1399,9 +1415,9 @@ function buildMainItems() {
         x: rightX + rightW - sendBtnW - 2,
         y: composerBoxY + composerBoxH - 2,
         text: sendBtnText,
-        color: PALETTE.positive,
+        color: canSendComposer ? PALETTE.positive : PALETTE.dim,
         intent: 'positive',
-        disabled: !state.activeKey,
+        disabled: !state.activeKey || !canSendComposer,
         onActivate: () => sendMessage(),
       }
     );

@@ -810,7 +810,9 @@ export class FrameMono {
       this.element.append(scrim, el);
     }
     entry.item = item;
-    const { el, view } = entry;
+    const { el, view, scrim } = entry;
+    const scrimTopRows = Number(item.scrimTopRows ?? 0);
+    scrim.style.top = scrimTopRows > 0 ? scrimTopRows * this.cellHeight + 'px' : '0';
     Object.assign(el.style, {
       left: item.x * this.cellWidth + 'px',
       top: item.y * this.cellHeight + 'px',
