@@ -941,11 +941,20 @@ export function createAgyBackend({
     const hasActiveRun = running.has(s.key);
     const modelId = meta?.model || s.model || "agy/gemini-4-neon";
     const inferredLimit = String(modelId).toLowerCase().includes("claude") ? 200_000 : 1_000_000;
+    const tm = meta?.telegramMirror && typeof meta.telegramMirror === "object" ? meta.telegramMirror : null;
+    const tgThreadId = Number(tm?.threadId || 0);
+    const tgLinked = tgThreadId > 0;
+    const tgMirrorEnabled = tgLinked ? (tm && typeof tm.enabled === "boolean" ? tm.enabled : true) : false;
+    const tgDesynced = Boolean(tm?.desynced);
     return {
       key: s.key,
       agentId: "agy",
       engine: "agy",
       source: "agy",
+      tgLinked,
+      tgMirrorEnabled,
+      tgThreadId,
+      tgDesynced,
       title: meta?.title || s.title || "Новый диалог AGY",
       pinned: Boolean(meta?.pinned !== undefined ? meta.pinned : s.pinned),
       autoApprove: meta?.autoApprove !== undefined ? Boolean(meta.autoApprove) : Boolean(s.autoApprove ?? true),

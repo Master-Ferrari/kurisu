@@ -120,11 +120,20 @@ export function classifySession(s, stateStore = null, titleHints = null) {
         : 258_400;
   const contextUsed = Number(s.totalTokens || s.inputTokens || meta?.contextUsed || 0);
   const contextLimit = Number(s.contextTokens || s.contextWindow || meta?.contextLimit || inferredLimit || 0);
+  const tm = meta?.telegramMirror && typeof meta.telegramMirror === "object" ? meta.telegramMirror : null;
+  const tgThreadId = Number(tm?.threadId || threadId || 0);
+  const tgLinked = Boolean(isTelegram || tgThreadId > 0);
+  const tgMirrorEnabled = tgLinked ? (tm && typeof tm.enabled === "boolean" ? tm.enabled : true) : false;
+  const tgDesynced = Boolean(tm?.desynced);
 
   return {
     key,
     agentId: s.agentId || (key.startsWith("agent:admin:") ? "admin" : "main"),
     source: isTelegram ? "telegram" : "amadeus",
+    tgLinked,
+    tgMirrorEnabled,
+    tgThreadId,
+    tgDesynced,
     title: meta?.title || s.label || s.title || s.displayName || defaultTitle,
     pinned: Boolean(meta?.pinned !== undefined ? meta.pinned : s.pinned),
     autoApprove: Boolean(meta?.autoApprove),

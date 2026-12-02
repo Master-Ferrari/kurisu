@@ -1525,6 +1525,7 @@ function getUiCtx() {
     toggleAutoApprove,
     reloadApp,
     patchActiveSession,
+    syncActiveSessionToTelegram,
     compactActiveSession,
     createProject,
     createCustomProject,
@@ -3154,6 +3155,9 @@ async function patchSession(key, patch) {
     else if (patch.autoApprove !== undefined) showNotice(patch.autoApprove ? 'автоапрув команд для диалога: ВКЛ' : 'автоапрув команд для диалога: ВЫКЛ');
     else if (patch.model) showNotice(`модель: ${patch.model.split('/').pop()}`);
     else if (patch.thinkingLevel) showNotice(`усердие: ${patch.thinkingLevel}`);
+    else if (typeof patch.telegramMirrorEnabled === 'boolean') {
+      showNotice(patch.telegramMirrorEnabled ? 'дублирование в тг включено' : 'дублирование в тг выключено');
+    }
   } catch (err) {
     showNotice('ошибка обновления: ' + err.message);
   }
@@ -3162,6 +3166,29 @@ async function patchSession(key, patch) {
 async function patchActiveSession(patch) {
   if (!state.activeKey) return;
   await patchSession(state.activeKey, patch);
+}
+
+async function syncActiveSessionToTelegram() {
+  if (!state.activeKey) return;
+  try {
+    const res = await api('/app/api/sessions/telegram-sync', {
+      method: 'POST',
+      body: JSON.stringify({ sessionKey: state.activeKey }),
+    });
+    await refreshSessions();
+    const count = Number(res?.syncedCount || 0);
+    if (res?.mode === 'created') {
+      showNotice(count > 0 ? `перенесено в тг: ${count} сообщ.` : 'диалог связан с тг');
+    } else if (res?.mode === 'appended') {
+      showNotice(`досинхронизировано в тг: ${count} сообщ.`);
+    } else if (res?.mode === 'rebuilt') {
+      showNotice(`история в тг синхронизирована: ${count} сообщ.`);
+    } else {
+      showNotice('дублирование в тг включено');
+    }
+  } catch (err) {
+    showNotice('ошибка переноса в тг: ' + err.message);
+  }
 }
 
 async function togglePinSession(session) {
@@ -3354,10 +3381,12 @@ async function createProject(title, engine = 'openclaw', projectId = '') {
     if (res.session?.key) await selectSession(res.session.key);
     showNotice(
       res.session?.source === 'agy'
-        ? 'диалог AGY создан'
+        ? res.telegramCreated
+          ? 'диалог AGY создан и добавлен в telegram'
+          : 'диалог AGY создан'
         : res.telegramCreated
           ? 'диалог создан и добавлен в telegram'
-          : 'диалог создан (только в Amadeus)'
+          : 'диалог создан · только в Amadeus'
     );
     frame.focus('composer');
   } catch (err) {
@@ -4585,7 +4614,12 @@ async function flushQueueForSession(sessionKey) {
       await sendMessage(combinedText, { attachments: combinedAtts, files: combinedFiles });
     } else {
       const targetSess = state.sessions.find((s) => s.key === sessionKey);
-      const deliver = Boolean(targetSess && targetSess.source === 'telegram' && state.mirrorTelegram);
+      const deliver = Boolean(
+        targetSess &&
+          (targetSess.tgMirrorEnabled !== undefined
+            ? targetSess.tgMirrorEnabled
+            : targetSess.source === 'telegram' && state.mirrorTelegram)
+      );
       await api('/app/api/sessions/send', {
         method: 'POST',
         body: JSON.stringify({
@@ -4695,7 +4729,12 @@ async function sendMessage(overrideText = null, opts = null) {
   }
 
   const s = activeSession();
-  const deliver = Boolean(s && s.source === 'telegram' && state.mirrorTelegram);
+  const deliver = Boolean(
+    s &&
+      (s.tgMirrorEnabled !== undefined
+        ? s.tgMirrorEnabled
+        : s.source === 'telegram' && state.mirrorTelegram)
+  );
   const thinkOpts = activeThinkingOptions();
   const thinking = thinkOpts.length ? (thinkOpts.includes(state.thinking) ? state.thinking : thinkOpts[0]) : undefined;
 

@@ -67,6 +67,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
               engine: defs.engine || (defs.model?.startsWith('agy/') ? 'agy' : 'openclaw'),
               model: defs.model || '',
               thinkingLevel: defs.thinkingLevel || '',
+              mirrorTelegram: defs.mirrorTelegram !== undefined ? Boolean(defs.mirrorTelegram) : true,
               busy: false,
             };
             draw();
@@ -137,6 +138,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
               engine: proj.defaults?.engine || (proj.defaults?.model?.startsWith('agy/') ? 'agy' : 'openclaw'),
               model: proj.defaults?.model || '',
               thinkingLevel: proj.defaults?.thinkingLevel || '',
+              mirrorTelegram: proj.defaults?.mirrorTelegram !== undefined ? Boolean(proj.defaults.mirrorTelegram) : true,
               busy: false,
             };
             draw();
@@ -177,13 +179,14 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     };
   }
 
-  // 1a. Create a custom project group WITH default chat settings (среда, движок, модель, усердие)
+  // 1a. Create a custom project group WITH default chat settings (среда, движок, модель, усердие, дублировать в тг)
   if (m.kind === 'project-create') {
     const canAgy = Boolean(state.me?.agyEnabled);
     const curEngine = m.engine === 'agy' && canAgy ? 'agy' : 'openclaw';
+    const curMirrorTg = m.mirrorTelegram !== undefined ? Boolean(m.mirrorTelegram) : true;
     const engRowH = canAgy ? 2 : 0;
     const w = Math.min(state.cols - 4, 68);
-    const h = 18 + engRowH;
+    const h = 20 + engRowH;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.max(1, Math.floor((state.rows - h) / 2));
 
@@ -266,6 +269,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
         engine: curEngine,
         model: curModelObj ? m.model || '' : '',
         thinkingLevel: m.thinkingLevel || '',
+        mirrorTelegram: curMirrorTg,
       });
       state.modal = null;
       draw();
@@ -418,6 +422,18 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           options: thinkOptions,
         },
         {
+          id: 'pc-tg',
+          type: 'button',
+          x: 3,
+          y: twoColMenus ? modelY + 2 : modelY + 4,
+          text: curMirrorTg ? '[☑ дублировать в тг]' : '[☐ дублировать в тг]',
+          color: curMirrorTg ? PALETTE.positive : PALETTE.muted,
+          onActivate: () => {
+            m.mirrorTelegram = !curMirrorTg;
+            draw();
+          },
+        },
+        {
           id: 'pc-ok',
           type: 'button',
           x: 3,
@@ -533,16 +549,17 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     };
   }
 
-  // 2. Configure default chat settings (среда, движок, модель, усердие) for a project or ungrouped chats
+  // 2. Configure default chat settings (среда, движок, модель, усердие, дублировать в тг) for a project or ungrouped chats
   if (m.kind === 'project-defaults') {
     const isUngrouped = Boolean(m.isUngrouped);
     const proj = isUngrouped ? null : (state.projects || []).find((p) => p.id === m.projectId);
     if (!isUngrouped && !proj) return null;
     const canAgy = Boolean(state.me?.agyEnabled);
     const curEngine = m.engine === 'agy' && canAgy ? 'agy' : 'openclaw';
+    const curMirrorTg = m.mirrorTelegram !== undefined ? Boolean(m.mirrorTelegram) : true;
     const engRowH = canAgy ? 2 : 0;
     const w = Math.min(state.cols - 4, 68);
-    const h = Math.max(10, Math.min(state.rows - 2, 12 + engRowH));
+    const h = Math.max(12, Math.min(state.rows - 2, 14 + engRowH));
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.max(1, Math.floor((state.rows - h) / 2));
 
@@ -572,6 +589,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
         engine: curEngine,
         model: effectiveModel,
         thinkingLevel: m.thinkingLevel || '',
+        mirrorTelegram: curMirrorTg,
       };
     }
 
@@ -618,7 +636,8 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
       sameWs(init.workspace, ws) &&
       (init.engine || 'openclaw') === curEngine &&
       (init.model || '') === effectiveModel &&
-      (init.thinkingLevel || '') === (m.thinkingLevel || '')
+      (init.thinkingLevel || '') === (m.thinkingLevel || '') &&
+      Boolean(init.mirrorTelegram !== undefined ? init.mirrorTelegram : true) === curMirrorTg
     );
 
     const modelLbl = `[модель:${fitText(curModelShort, 22, true)}]`;
@@ -682,6 +701,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
         engine: curEngine,
         model: effectiveModel,
         thinkingLevel: m.thinkingLevel || '',
+        mirrorTelegram: curMirrorTg,
       };
       if (isUngrouped) {
         await saveUngroupedDefaults(payload);
@@ -833,6 +853,18 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           width: thinkMenuW,
           label: 'усердие по умолчанию',
           options: thinkOptions,
+        },
+        {
+          id: 'pd-tg',
+          type: 'button',
+          x: 3,
+          y: 11 + engRowH,
+          text: curMirrorTg ? '[☑ дублировать в тг]' : '[☐ дублировать в тг]',
+          color: curMirrorTg ? PALETTE.positive : PALETTE.muted,
+          onActivate: () => {
+            m.mirrorTelegram = !curMirrorTg;
+            draw();
+          },
         },
         ...(isChanged || m.busy
           ? [

@@ -186,8 +186,13 @@ export async function handleProjectRoutes({
 async function normalizeIncomingDefaults(raw, owner, vmOpts) {
   if (!raw || typeof raw !== "object") return {};
   const out = {};
+  if (typeof raw.engine === "string") {
+    const eng = raw.engine.trim().toLowerCase();
+    if (eng === "" || eng === "openclaw" || eng === "agy") out.engine = eng;
+  }
   if (typeof raw.model === "string") out.model = raw.model.trim().slice(0, 120);
   if (typeof raw.thinkingLevel === "string") out.thinkingLevel = raw.thinkingLevel.trim();
+  if (typeof raw.mirrorTelegram === "boolean") out.mirrorTelegram = raw.mirrorTelegram;
   if (raw.workspace && typeof raw.workspace === "object") {
     if (raw.workspace.mode === "vm") {
       const resolved = await resolveVmPath(owner, String(raw.workspace.rootId || "personal"), String(raw.workspace.relPath || "."), vmOpts);

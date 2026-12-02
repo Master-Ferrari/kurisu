@@ -2223,3 +2223,247 @@ test("buildBwrapAgyArgs isolates owner inside tmpfs home with only own repo, agy
   assert.ok(!joined.includes("kurisu-stt-groq.key"));
   assert.equal(args.slice(-4).join(" "), "/home/demo/.local/bin/agy acp --stdio --dangerously-skip-permissions");
 });
+
+test("default mirrorTelegram setting, non-TG backfill sync, disconnect tail append, and diverged unity rebuild", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "amadeus-tgsync-"));
+  const tgCalls = [];
+  let nextThreadId = 500;
+  let nextMsgId = 1000;
+  let failDeleteMessage = false;
+
+  const mockFetch = async (url, init = {}) => {
+    const u = String(url);
+    const method = u.split("/").pop();
+    const body = typeof init.body === "string" ? JSON.parse(init.body) : {};
+    tgCalls.push({ method, body });
+    if (method === "createForumTopic") {
+      const tid = ++nextThreadId;
+      return new Response(JSON.stringify({ ok: true, result: { message_thread_id: tid, name: body.name } }), { status: 200 });
+    }
+    if (method === "sendMessage") {
+      const mid = ++nextMsgId;
+      return new Response(JSON.stringify({ ok: true, result: { message_id: mid } }), { status: 200 });
+    }
+    if (method === "deleteMessage") {
+      if (failDeleteMessage) {
+        return new Response(JSON.stringify({ ok: false, description: "message can't be deleted" }), { status: 400 });
+      }
+      return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+    }
+    if (method === "deleteForumTopic" || method === "editForumTopic") {
+      return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ ok: true, result: {} }), { status: 200 });
+  };
+
+  const histories = new Map();
+  let handleEvtRef = null;
+  const openclawConfig = {
+    agents: { defaults: { model: { primary: "openai/gpt-6.2-astra" }, thinkingDefault: "medium" } },
+    bindings: [{ agentId: "admin", match: { channel: "telegram", peer: { kind: "direct", id: "364441410" } } }],
+    channels: { telegram: { allowFrom: ["364441410"], accounts: { default: { botToken: "123456:TEST_TOKEN" } } } },
+  };
+
+  const stateStore = new StateStore(path.join(tmp, "state.json"));
+  const { server, handleGatewayEvent } = createChatApiServer({
+    gateway: {
+      ready: true,
+      async request(method, params) {
+        if (method === "sessions.list") return { sessions: [] };
+        if (method === "sessions.patch") return { ok: true };
+        if (method === "chat.history") {
+          return { messages: histories.get(params.sessionKey) || [] };
+        }
+        if (method === "chat.send") {
+          const runId = params.idempotencyKey || "run-1";
+          const arr = histories.get(params.sessionKey) || [];
+          arr.push({ role: "user", content: [{ type: "text", text: params.message }], timestamp: Date.now() });
+          const replyText = `Ответ на: ${params.message}`;
+          arr.push({ role: "assistant", content: [{ type: "text", text: replyText }], timestamp: Date.now() + 1 });
+          histories.set(params.sessionKey, arr);
+          setTimeout(() => {
+            handleEvtRef?.({
+              event: "chat",
+              payload: {
+                sessionKey: params.sessionKey,
+                runId,
+                state: "final",
+                message: { role: "assistant", content: [{ type: "text", text: replyText }] },
+              },
+            });
+          }, 10);
+          return { runId, status: "accepted" };
+        }
+        return {};
+      },
+    },
+    openclawConfig,
+    openclawDir: tmp,
+    adminMetaPath: path.join(tmp, "admin-users.json"),
+    projectsPath: path.join(tmp, "projects.json"),
+    internalKey: INTERNAL_KEY,
+    botToken: "123456:TEST_TOKEN",
+    fetchImpl: mockFetch,
+    pilot: async () => ({ devices: [], bindings: [] }),
+    stateStore,
+  });
+  handleEvtRef = handleGatewayEvent;
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+  const hdrs = {
+    "x-amadeus-internal-key": INTERNAL_KEY,
+    "x-amadeus-owner": "364441410",
+    "content-type": "application/json",
+  };
+
+  try {
+    // 1. Set ungrouped default mirrorTelegram = false -> new chat stays outside TG
+    const defRes = await fetch(`${base}/app/api/projects/ungrouped-defaults`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ defaults: { mirrorTelegram: false } }),
+    });
+    assert.equal(defRes.status, 200);
+    assert.equal((await defRes.json()).ungroupedDefaults.mirrorTelegram, false);
+
+    const cRes = await fetch(`${base}/app/api/sessions`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ title: "Локальный чат", engine: "openclaw" }),
+    });
+    assert.equal(cRes.status, 200);
+    const cJson = await cRes.json();
+    assert.equal(cJson.telegramCreated, false);
+    assert.equal(cJson.session.tgLinked, false);
+    assert.equal(cJson.session.tgMirrorEnabled, false);
+    assert.equal(tgCalls.filter((c) => c.method === "createForumTopic").length, 0);
+
+    const sk = cJson.session.key;
+    // Populate 2 turns before syncing to TG
+    histories.set(sk, [
+      { role: "user", content: [{ type: "text", text: "первый вопрос" }], timestamp: 1000 },
+      { role: "assistant", content: [{ type: "text", text: "первый ответ" }], timestamp: 1001 },
+      { role: "user", content: [{ type: "text", text: "второй вопрос" }], timestamp: 1002 },
+      { role: "assistant", content: [{ type: "text", text: "второй ответ" }], timestamp: 1003 },
+    ]);
+
+    // 2. Backfill into Telegram via /app/api/sessions/telegram-sync
+    const s1 = await fetch(`${base}/app/api/sessions/telegram-sync`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ sessionKey: sk, paceMs: 0 }),
+    });
+    assert.equal(s1.status, 200);
+    const s1Json = await s1.json();
+    assert.equal(s1Json.mode, "created");
+    assert.equal(s1Json.syncedCount, 4);
+    assert.equal(s1Json.threadId, 501);
+    assert.equal(s1Json.session.tgLinked, true);
+    assert.equal(s1Json.session.tgMirrorEnabled, true);
+    const sent1 = tgCalls.filter((c) => c.method === "sendMessage");
+    assert.equal(sent1.length, 4);
+    assert.match(sent1[0].body.text, /первый вопрос/);
+    assert.equal(sent1[1].body.text, "первый ответ");
+    assert.match(sent1[2].body.text, /второй вопрос/);
+    assert.equal(sent1[3].body.text, "второй ответ");
+
+    // 3. Live mirroring works going forward on this non-native linked chat
+    tgCalls.length = 0;
+    const sendLive = await fetch(`${base}/app/api/sessions/send`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ sessionKey: sk, message: "живое сообщение", deliver: true }),
+    });
+    assert.equal(sendLive.status, 200);
+    assert.equal((await sendLive.json()).mirrored, true);
+    await new Promise((r) => setTimeout(r, 80));
+    const liveSent = tgCalls.filter((c) => c.method === "sendMessage");
+    assert.equal(liveSent.length, 2);
+    assert.equal(liveSent[0].body.message_thread_id, 501);
+    assert.match(liveSent[0].body.text, /живое сообщение/);
+    assert.equal(liveSent[1].body.text, "Ответ на: живое сообщение");
+
+    // 4. Disconnect from TG, add 1 more turn while disconnected, then re-sync -> appends ONLY missing tail
+    const disc = await fetch(`${base}/app/api/sessions/patch`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ sessionKey: sk, telegramMirrorEnabled: false }),
+    });
+    assert.equal(disc.status, 200);
+    assert.equal((await disc.json()).session.tgMirrorEnabled, false);
+
+    tgCalls.length = 0;
+    const sendOff = await fetch(`${base}/app/api/sessions/send`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ sessionKey: sk, message: "оффлайн сообщение", deliver: false }),
+    });
+    assert.equal(sendOff.status, 200);
+    assert.equal((await sendOff.json()).mirrored, false);
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(tgCalls.filter((c) => c.method === "sendMessage").length, 0);
+
+    const s2 = await fetch(`${base}/app/api/sessions/telegram-sync`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ sessionKey: sk, paceMs: 0 }),
+    });
+    assert.equal(s2.status, 200);
+    const s2Json = await s2.json();
+    assert.equal(s2Json.mode, "appended");
+    assert.equal(s2Json.syncedCount, 2);
+    assert.equal(s2Json.threadId, 501);
+    const appendedSent = tgCalls.filter((c) => c.method === "sendMessage");
+    assert.equal(appendedSent.length, 2);
+    assert.match(appendedSent[0].body.text, /оффлайн сообщение/);
+    assert.equal(appendedSent[1].body.text, "Ответ на: оффлайн сообщение");
+
+    // 5. Diverged history (simulated rewind replacing tail):
+    // 5a. When deleteMessage succeeds -> deletes ONLY stale messages in same topic and replays new suffix
+    const curHist = histories.get(sk);
+    histories.set(sk, [
+      ...curHist.slice(0, 4),
+      { role: "user", content: [{ type: "text", text: "переписанная ветка" }], timestamp: 2000 },
+      { role: "assistant", content: [{ type: "text", text: "новый ответ ветки" }], timestamp: 2001 },
+    ]);
+    tgCalls.length = 0;
+    const s3 = await fetch(`${base}/app/api/sessions/telegram-sync`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ sessionKey: sk, paceMs: 0 }),
+    });
+    assert.equal(s3.status, 200);
+    const s3Json = await s3.json();
+    assert.equal(s3Json.mode, "rebuilt");
+    assert.equal(s3Json.threadId, 501);
+    assert.equal(s3Json.syncedCount, 2);
+    assert.ok(tgCalls.filter((c) => c.method === "deleteMessage").length >= 4);
+    assert.equal(tgCalls.filter((c) => c.method === "deleteForumTopic").length, 0);
+
+    // 5b. When deleteMessage fails (e.g. >48h old) -> cleanly deletes topic, creates new topic 502, replays all 6 messages!
+    failDeleteMessage = true;
+    histories.set(sk, [
+      ...curHist.slice(0, 2),
+      { role: "user", content: [{ type: "text", text: "полностью новая ветка" }], timestamp: 3000 },
+    ]);
+    tgCalls.length = 0;
+    const s4 = await fetch(`${base}/app/api/sessions/telegram-sync`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ sessionKey: sk, paceMs: 0 }),
+    });
+    assert.equal(s4.status, 200);
+    const s4Json = await s4.json();
+    assert.equal(s4Json.mode, "rebuilt");
+    assert.equal(s4Json.threadId, 502);
+    assert.equal(s4Json.syncedCount, 3);
+    assert.equal(tgCalls.filter((c) => c.method === "deleteForumTopic").length, 1);
+    assert.equal(tgCalls.filter((c) => c.method === "createForumTopic").length, 1);
+    assert.equal(tgCalls.filter((c) => c.method === "sendMessage").length, 3);
+  } finally {
+    server.close();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});

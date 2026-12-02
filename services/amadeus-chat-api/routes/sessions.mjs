@@ -6,14 +6,22 @@ import { isAgySessionKey } from "../agy-backend.mjs";
 import { isSelfChatKey, isSelfChatKeyForOwner, selfChatKeyForOwner } from "../self-chat.mjs";
 import { isSubagentSessionKey, readAgyBrainTranscript } from "../subagents.mjs";
 import {
+  isTelegramMirrorEnabled,
+  markMirrorDesynced,
+  recordMirroredMessage,
+  resolveEffectiveTelegramTarget,
+  sendSingleMessageToTelegram,
+  snapshotTelegramBaseline,
+  syncSessionToTelegram,
+} from "../telegram-sync.mjs";
+import {
   classifySession,
   formatHistoryMessages,
   isSessionOwnedBy,
   mintProjectSessionKey,
-  resolveTelegramTargetFromKey,
 } from "../user-scope.mjs";
 import { resolveVmPath } from "../vm-browser.mjs";
-import { escapeTgHtml, readJsonBody, sendJson, telegramCall, telegramSend, telegramSendFile } from "./helpers.mjs";
+import { readJsonBody, sendJson, telegramCall } from "./helpers.mjs";
 
 const VALID_THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
 
@@ -43,6 +51,30 @@ export async function handleSessionRoutes({
   subagentManager,
   projectsStore,
 }) {
+  async function loadNormalizedSessionHistory(key) {
+    if (isAgySessionKey(key)) {
+      const agySess = agyBackend.getSession(key);
+      if (!agySess || agySess.owner !== owner) return [];
+      const sessMeta = stateStore.getSession(key);
+      const workspace = sessMeta?.workspace || agySess.workspace || { mode: "none" };
+      return agyBackend.getHistory(key, {
+        resolveFile: (p, opts) => mediaStore.registerFile(owner, agentId, p, { ...opts, includeMissing: true }),
+        workspace,
+      });
+    }
+    const hist = await gateway.request("chat.history", { sessionKey: key, limit: 600 }).catch(() => null);
+    const managedRecords = mediaStore.readSessionManagedRecords(key);
+    const sessMeta = stateStore.getSession(key);
+    const workspace = sessMeta?.workspace || { mode: "none" };
+    return formatHistoryMessages(hist?.messages, {
+      resolveFile: (p, opts) => mediaStore.registerFile(owner, agentId, p, { ...opts, includeMissing: true }),
+      managedRecords,
+      owner,
+      workspace,
+      userBase: vmOpts?.userBase,
+    });
+  }
+
   // GET /app/api/sessions
   if (req.method === "GET" && pathname === "/app/api/sessions") {
     const result = await gateway.request("sessions.list", {
@@ -83,12 +115,12 @@ export async function handleSessionRoutes({
     const projects = projectsStore ? projectsStore.listForOwner(owner) : [];
     const ungroupedDefaults = projectsStore
       ? projectsStore.getUngroupedDefaults(owner)
-      : { workspace: { mode: "none" }, model: "", thinkingLevel: "" };
+      : { workspace: { mode: "none" }, engine: "", model: "", thinkingLevel: "", mirrorTelegram: true };
     sendJson(res, 200, { sessions: owned, projects, ungroupedDefaults });
     return true;
   }
 
-  // POST /app/api/sessions/patch (rename, pin/unpin, model, thinkingLevel, autoApprove)
+  // POST /app/api/sessions/patch (rename, pin/unpin, model, thinkingLevel, autoApprove, telegramMirrorEnabled)
   if (req.method === "POST" && pathname === "/app/api/sessions/patch") {
     const body = await readJsonBody(req);
     const key = String(body.sessionKey || "");
@@ -139,6 +171,42 @@ export async function handleSessionRoutes({
     }
 
     stateStore.upsertSession(key, localPatch);
+    if (typeof body.telegramMirrorEnabled === "boolean") {
+      const tgTarget = resolveEffectiveTelegramTarget(key, stateStore);
+      if (body.telegramMirrorEnabled === false) {
+        const hist = await loadNormalizedSessionHistory(key);
+        snapshotTelegramBaseline(stateStore, key, owner, hist, {
+          enabled: false,
+          chatId: tgTarget?.chatId || owner,
+          threadId: tgTarget?.threadId || 0,
+        });
+      } else if (tgTarget) {
+        const prevMeta = stateStore.getSession(key) || {};
+        const prevTm = prevMeta.telegramMirror && typeof prevMeta.telegramMirror === "object" ? prevMeta.telegramMirror : {};
+        stateStore.upsertSession(key, {
+          owner,
+          telegramMirror: {
+            ...prevTm,
+            enabled: true,
+            chatId: String(prevTm.chatId || tgTarget.chatId || owner),
+            threadId: Number(prevTm.threadId || tgTarget.threadId || 0),
+          },
+        });
+      }
+    }
+
+    if (localPatch.title && botToken) {
+      const tgTarget = resolveEffectiveTelegramTarget(key, stateStore);
+      if (tgTarget?.threadId) {
+        telegramCall(
+          botToken,
+          "editForumTopic",
+          { chat_id: tgTarget.chatId, message_thread_id: tgTarget.threadId, name: localPatch.title },
+          fetchImpl
+        ).catch(() => {});
+      }
+    }
+
     if (isAgySessionKey(key)) {
       const updated = agyBackend.patchSession(key, localPatch);
       if (!updated) {
@@ -155,21 +223,57 @@ export async function handleSessionRoutes({
     if (hasGwPatch) {
       await gateway.request("sessions.patch", gwPatch).catch(() => {});
     }
-    if (localPatch.title && botToken) {
-      const tgTarget = resolveTelegramTargetFromKey(key);
-      if (tgTarget?.threadId) {
-        telegramCall(
-          botToken,
-          "editForumTopic",
-          { chat_id: tgTarget.chatId, message_thread_id: tgTarget.threadId, name: localPatch.title },
-          fetchImpl
-        ).catch(() => {});
-      }
-    }
     broadcastToOwner(owner, "sessions", { action: "patched", sessionKey: key });
     sendJson(res, 200, {
       ok: true,
       session: classifySession({ key, agentId }, stateStore, resolveTopicTitles(owner)),
+    });
+    return true;
+  }
+
+  // POST /app/api/sessions/telegram-sync (create/backfill/reconcile Telegram topic & link dialog going forward)
+  if (req.method === "POST" && pathname === "/app/api/sessions/telegram-sync") {
+    const body = await readJsonBody(req);
+    const key = String(body.sessionKey || "").trim();
+    if (isSelfChatKey(key)) {
+      sendJson(res, 400, { error: "Самочат нельзя перенести в Telegram" });
+      return true;
+    }
+    if (!isSessionOwnedBy(key, owner, stateStore)) {
+      sendJson(res, 403, { error: "Session does not belong to this user" });
+      return true;
+    }
+    const meta = stateStore.getSession(key) || {};
+    const agySess = isAgySessionKey(key) ? agyBackend.getSession(key) : null;
+    if (isAgySessionKey(key) && (!agySess || agySess.owner !== owner)) {
+      sendJson(res, 404, { error: "AGY session not found" });
+      return true;
+    }
+    const title = String(meta.title || agySess?.title || body.title || "Диалог Amadeus").trim().slice(0, 80);
+    const messages = await loadNormalizedSessionHistory(key);
+    const syncRes = await syncSessionToTelegram({
+      sessionKey: key,
+      owner,
+      agentId,
+      title,
+      messages,
+      botToken,
+      stateStore,
+      mediaStore,
+      fetchImpl,
+      ...(typeof body.paceMs === "number" ? { paceMs: Math.max(0, Math.min(500, body.paceMs)) } : {}),
+    });
+    broadcastToOwner(owner, "sessions", { action: "patched", sessionKey: key });
+    const sessionSummary = isAgySessionKey(key)
+      ? agyBackend.formatSessionSummary(agySess, stateStore)
+      : classifySession({ key, agentId }, stateStore, resolveTopicTitles(owner));
+    sendJson(res, 200, {
+      ok: true,
+      mode: syncRes.mode,
+      threadId: syncRes.threadId,
+      syncedCount: syncRes.syncedCount,
+      totalCount: syncRes.totalCount,
+      session: sessionSummary,
     });
     return true;
   }
@@ -251,6 +355,9 @@ export async function handleSessionRoutes({
         : engine === "agy"
           ? "Новый диалог AGY"
           : "Новый диалог";
+    const defaultMirrorTg = projDefs.mirrorTelegram !== undefined ? Boolean(projDefs.mirrorTelegram) : true;
+    const wantTelegram = (typeof body.telegram === "boolean" ? body.telegram : defaultMirrorTg) && Boolean(botToken);
+
     if (engine === "agy") {
       if (!adminService.hasAgyAccess(owner)) {
         sendJson(res, 403, { error: "Доступ к AGY не включён для этого аккаунта" });
@@ -263,6 +370,17 @@ export async function handleSessionRoutes({
         workspace: inheritedWorkspace,
         projectId: projectObj?.id || "",
       });
+      let agyThreadId = 0;
+      if (wantTelegram) {
+        const topic = await telegramCall(
+          botToken,
+          "createForumTopic",
+          { chat_id: owner, name: title },
+          fetchImpl
+        ).catch(() => null);
+        const tid = Number(topic?.message_thread_id || 0);
+        if (Number.isSafeInteger(tid) && tid > 0) agyThreadId = tid;
+      }
       stateStore.upsertSession(created.key, {
         owner,
         title: created.title,
@@ -271,17 +389,27 @@ export async function handleSessionRoutes({
         autoApprove: true,
         projectId: projectObj?.id || "",
         workspace: inheritedWorkspace,
+        telegramMirror: {
+          enabled: agyThreadId > 0,
+          chatId: owner,
+          threadId: agyThreadId,
+          syncedKeys: [],
+          syncedMsgIds: [],
+          baselineCaptured: true,
+          desynced: false,
+          ...(agyThreadId > 0 ? { lastSyncedAt: Date.now() } : {}),
+        },
       });
       broadcastToOwner(owner, "sessions", { action: "created", sessionKey: created.key });
       sendJson(res, 200, {
-        telegramCreated: false,
+        telegramCreated: agyThreadId > 0,
         session: agyBackend.formatSessionSummary(created, stateStore),
       });
       return true;
     }
-    const wantTelegram = body.telegram !== false && Boolean(botToken);
     let key = "";
     let telegramCreated = false;
+    let ocThreadId = 0;
     if (wantTelegram) {
       const topic = await telegramCall(
         botToken,
@@ -289,10 +417,11 @@ export async function handleSessionRoutes({
         { chat_id: owner, name: title },
         fetchImpl
       ).catch(() => null);
-      const tid = topic?.message_thread_id;
-      if (Number.isSafeInteger(Number(tid)) && Number(tid) > 0) {
-        key = `agent:${agentId}:telegram:direct:${owner}:thread:${owner}:${Number(tid)}`;
+      const tid = Number(topic?.message_thread_id || 0);
+      if (Number.isSafeInteger(tid) && tid > 0) {
+        key = `agent:${agentId}:telegram:direct:${owner}:thread:${owner}:${tid}`;
         telegramCreated = true;
+        ocThreadId = tid;
       }
     }
     if (!key) {
@@ -306,6 +435,16 @@ export async function handleSessionRoutes({
       ...(inheritedThink ? { thinkingLevel: inheritedThink } : {}),
       ...(projectObj?.id ? { projectId: projectObj.id } : {}),
       workspace: inheritedWorkspace,
+      telegramMirror: {
+        enabled: telegramCreated,
+        chatId: owner,
+        threadId: ocThreadId,
+        syncedKeys: [],
+        syncedMsgIds: [],
+        baselineCaptured: true,
+        desynced: false,
+        ...(telegramCreated ? { lastSyncedAt: Date.now() } : {}),
+      },
     });
     const gwPatch = { key, label: title };
     if (ocModel) gwPatch.model = ocModel;
@@ -402,6 +541,7 @@ export async function handleSessionRoutes({
     }
     if (isAgySessionKey(key)) {
       const rwRes = agyBackend.rewindSession(key, owner, entryId);
+      markMirrorDesynced(stateStore, key, owner);
       broadcastToOwner(owner, "sessions", { action: "patched", sessionKey: key });
       sendJson(res, 200, {
         ok: true,
@@ -414,6 +554,7 @@ export async function handleSessionRoutes({
       sessionKey: key,
       entryId,
     });
+    markMirrorDesynced(stateStore, key, owner);
     sendJson(res, 200, {
       ok: true,
       sessionKey: key,
@@ -755,7 +896,6 @@ export async function handleSessionRoutes({
       return true;
     }
     const thinking = VALID_THINKING_LEVELS.has(body.thinking) ? body.thinking : undefined;
-    const wantMirror = Boolean(body.deliver) && key.includes(":telegram:direct:");
     if (!isSessionOwnedBy(key, owner, stateStore)) {
       sendJson(res, 403, { error: "Session does not belong to this user" });
       return true;
@@ -764,6 +904,9 @@ export async function handleSessionRoutes({
       sendJson(res, 400, { error: "Message cannot be empty" });
       return true;
     }
+
+    const tgTarget = resolveEffectiveTelegramTarget(key, stateStore);
+    const wantMirror = isTelegramMirrorEnabled(key, stateStore, body.deliver) && Boolean(botToken) && Boolean(tgTarget);
 
     if (isAgySessionKey(key)) {
       if (!adminService.hasAgyAccess(owner)) {
@@ -789,6 +932,35 @@ export async function handleSessionRoutes({
           copyIntoStorage: false,
         });
       }
+
+      let agyReplyToId;
+      if (wantMirror && tgTarget) {
+        const echo = await sendSingleMessageToTelegram({
+          botToken,
+          chatId: tgTarget.chatId,
+          threadId: tgTarget.threadId,
+          role: "user",
+          text: rawMessage,
+          files: attachedFiles,
+          owner,
+          agentId,
+          mediaStore,
+          fetchImpl,
+          disableNotification: true,
+        }).catch(() => ({ tgMsgIds: [], firstMsgId: undefined }));
+        agyReplyToId = echo.firstMsgId;
+        recordMirroredMessage(stateStore, key, owner, {
+          role: "user",
+          text: rawMessage,
+          files: attachedFiles,
+          tgMsgIds: echo.tgMsgIds,
+          chatId: tgTarget.chatId,
+          threadId: tgTarget.threadId,
+        });
+      } else if (tgTarget) {
+        markMirrorDesynced(stateStore, key, owner);
+      }
+
       const seenTools = new Set();
       const result = agyBackend.sendTurn({
         sessionKey: key,
@@ -824,6 +996,33 @@ export async function handleSessionRoutes({
         },
         onFinal: ({ runId, text, aborted }) => {
           syncAgySessionArtifacts(owner, agentId, key).catch(() => {});
+          if (wantMirror && tgTarget && String(text || "").trim()) {
+            sendSingleMessageToTelegram({
+              botToken,
+              chatId: tgTarget.chatId,
+              threadId: tgTarget.threadId,
+              role: "assistant",
+              text,
+              owner,
+              agentId,
+              mediaStore,
+              fetchImpl,
+              disableNotification: false,
+              replyToMessageId: agyReplyToId,
+            })
+              .then((sent) => {
+                recordMirroredMessage(stateStore, key, owner, {
+                  role: "assistant",
+                  text,
+                  tgMsgIds: sent.tgMsgIds,
+                  chatId: tgTarget.chatId,
+                  threadId: tgTarget.threadId,
+                });
+              })
+              .catch(() => {});
+          } else if (tgTarget && !wantMirror && String(text || "").trim()) {
+            markMirrorDesynced(stateStore, key, owner);
+          }
           broadcastToOwner(owner, "chat", {
             sessionKey: key,
             runId,
@@ -841,7 +1040,7 @@ export async function handleSessionRoutes({
         },
       });
       broadcastToOwner(owner, "sessions", { action: "sent", sessionKey: key, runId: result.runId });
-      sendJson(res, 200, { ok: true, runId: result.runId, status: "accepted", engine: "agy" });
+      sendJson(res, 200, { ok: true, runId: result.runId, status: "accepted", engine: "agy", mirrored: wantMirror });
       return true;
     }
 
@@ -892,50 +1091,38 @@ export async function handleSessionRoutes({
     }
 
     let mirrorInfo = null;
-    if (wantMirror && botToken) {
-      const tgTarget = resolveTelegramTargetFromKey(key);
-      if (tgTarget) {
-        const bigNames = attachedFiles
-          .filter((f) => f.size > 49 * 1024 * 1024)
-          .map((f) => `📎 ${f.name} (${(f.size / (1024 * 1024)).toFixed(1)} MB — в Amadeus)`);
-        const quoteSrc =
-          [rawMessage, ...bigNames].filter(Boolean).join("\n") ||
-          attachedFiles.map((f) => `📎 ${f.name}`).join("\n");
-        const quoteText = quoteSrc.length > 3500 ? quoteSrc.slice(0, 3500) + "…" : quoteSrc;
-        const echo = await telegramSend(
-          botToken,
-          {
-            chat_id: tgTarget.chatId,
-            ...(tgTarget.threadId ? { message_thread_id: tgTarget.threadId } : {}),
-            text: `<b>💻 Из Amadeus:</b>\n<blockquote>${escapeTgHtml(quoteText)}</blockquote>`,
-            parse_mode: "HTML",
-            disable_notification: true,
-          },
-          fetchImpl
-        ).catch(() => null);
-        let replyToId = echo?.message_id;
-        for (const f of attachedFiles) {
-          if (f.size <= 49 * 1024 * 1024) {
-            const reg = mediaStore.registerFile(owner, agentId, f.absPath, { filename: f.name, mime: f.mime });
-            const entry = reg ? mediaStore.getForOwner(reg.token, owner) : null;
-            if (entry) {
-              await telegramSendFile(
-                botToken,
-                { chatId: tgTarget.chatId, threadId: tgTarget.threadId, replyToMessageId: replyToId, entry },
-                fetchImpl
-              ).catch(() => null);
-            }
-          }
-        }
-        mirrorInfo = {
-          sessionKey: key,
-          chatId: tgTarget.chatId,
-          threadId: tgTarget.threadId,
-          replyToMessageId: replyToId,
-          sentAt: Date.now(),
-          sentKeys: new Set(),
-        };
-      }
+    if (wantMirror && tgTarget) {
+      const echo = await sendSingleMessageToTelegram({
+        botToken,
+        chatId: tgTarget.chatId,
+        threadId: tgTarget.threadId,
+        role: "user",
+        text: rawMessage,
+        files: attachedFiles,
+        owner,
+        agentId,
+        mediaStore,
+        fetchImpl,
+        disableNotification: true,
+      }).catch(() => ({ tgMsgIds: [], firstMsgId: undefined }));
+      recordMirroredMessage(stateStore, key, owner, {
+        role: "user",
+        text: rawMessage,
+        files: attachedFiles,
+        tgMsgIds: echo.tgMsgIds,
+        chatId: tgTarget.chatId,
+        threadId: tgTarget.threadId,
+      });
+      mirrorInfo = {
+        sessionKey: key,
+        chatId: tgTarget.chatId,
+        threadId: tgTarget.threadId,
+        replyToMessageId: echo.firstMsgId,
+        sentAt: Date.now(),
+        sentKeys: new Set(),
+      };
+    } else if (tgTarget) {
+      markMirrorDesynced(stateStore, key, owner);
     }
 
     const runId = crypto.randomUUID();

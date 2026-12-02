@@ -40,7 +40,8 @@ function normalizeDefaults(raw = {}) {
   const rawThink = typeof src.thinkingLevel === "string" ? src.thinkingLevel.trim() : "";
   const thinkingLevel = VALID_THINKING.has(rawThink) ? rawThink : "";
   const workspace = normalizeWorkspace(src.workspace);
-  return { workspace, engine, model, thinkingLevel };
+  const mirrorTelegram = src.mirrorTelegram !== undefined ? Boolean(src.mirrorTelegram) : true;
+  return { workspace, engine, model, thinkingLevel, mirrorTelegram };
 }
 
 export function createProjectsStore({ filePath = null } = {}) {
@@ -96,6 +97,7 @@ export function createProjectsStore({ filePath = null } = {}) {
       engine: defs.engine || "",
       model: defs.model || "",
       thinkingLevel: defs.thinkingLevel || "",
+      mirrorTelegram: defs.mirrorTelegram !== undefined ? Boolean(defs.mirrorTelegram) : true,
     };
   }
 
@@ -108,6 +110,7 @@ export function createProjectsStore({ filePath = null } = {}) {
       engine: defaults.engine !== undefined ? defaults.engine : prev.engine,
       model: defaults.model !== undefined ? defaults.model : prev.model,
       thinkingLevel: defaults.thinkingLevel !== undefined ? defaults.thinkingLevel : prev.thinkingLevel,
+      mirrorTelegram: defaults.mirrorTelegram !== undefined ? Boolean(defaults.mirrorTelegram) : prev.mirrorTelegram,
     };
     const next = normalizeDefaults(merged);
     ungroupedDefaults.set(ownerStr, next);
@@ -125,6 +128,7 @@ export function createProjectsStore({ filePath = null } = {}) {
         engine: p.defaults?.engine || "",
         model: p.defaults?.model || "",
         thinkingLevel: p.defaults?.thinkingLevel || "",
+        mirrorTelegram: p.defaults?.mirrorTelegram !== undefined ? Boolean(p.defaults.mirrorTelegram) : true,
       },
       createdAt: p.createdAt,
       updatedAt: p.updatedAt,
@@ -196,6 +200,7 @@ export function createProjectsStore({ filePath = null } = {}) {
         engine: defaults.engine !== undefined ? defaults.engine : rec.defaults.engine,
         model: defaults.model !== undefined ? defaults.model : rec.defaults.model,
         thinkingLevel: defaults.thinkingLevel !== undefined ? defaults.thinkingLevel : rec.defaults.thinkingLevel,
+        mirrorTelegram: defaults.mirrorTelegram !== undefined ? Boolean(defaults.mirrorTelegram) : rec.defaults.mirrorTelegram,
       };
       rec.defaults = normalizeDefaults(merged);
     }

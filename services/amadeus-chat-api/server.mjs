@@ -30,6 +30,7 @@ import { createSelfChatStore } from "./self-chat.mjs";
 import { StateStore } from "./state-store.mjs";
 import { createStorageArtifactsService } from "./storage-artifacts.mjs";
 import { createSubagentManager } from "./subagents.mjs";
+import { recordMirroredMessage } from "./telegram-sync.mjs";
 import { createTopicTitleResolver, readTelegramUsernameFromDb } from "./topic-titles.mjs";
 import { isValidOwner, resolveAgentForOwner } from "./user-scope.mjs";
 
@@ -260,8 +261,12 @@ export function createChatApiServer({
   async function mirrorOneAssistantPayload(mirror, rawText, mediaPaths, owner, agentId) {
     const cleanText = String(rawText || "").trim();
     const dedupKey = cleanText ? crypto.createHash("sha256").update(cleanText).digest("hex").slice(0, 16) : "";
+    const sentIds = [];
+    const sentFiles = [];
+    let didSendText = false;
     if (cleanText && !mirror.sentKeys.has(dedupKey)) {
       mirror.sentKeys.add(dedupKey);
+      didSendText = true;
       const chunks = [];
       for (let i = 0; i < cleanText.length; i += 4000) {
         chunks.push(cleanText.slice(i, i + 4000));
@@ -274,7 +279,10 @@ export function createChatApiServer({
           ...(mirror.replyToMessageId ? { reply_parameters: { message_id: mirror.replyToMessageId } } : {}),
         };
         const sent = await telegramSend(botToken, payload, fetchImpl).catch(() => null);
-        if (sent?.message_id) mirror.replyToMessageId = undefined;
+        if (sent?.message_id) {
+          sentIds.push(Number(sent.message_id));
+          mirror.replyToMessageId = undefined;
+        }
       }
     }
     for (const p of mediaPaths || []) {
@@ -287,8 +295,22 @@ export function createChatApiServer({
           { chatId: mirror.chatId, threadId: mirror.threadId, replyToMessageId: mirror.replyToMessageId, entry },
           fetchImpl
         );
-        if (sent?.message_id) mirror.replyToMessageId = undefined;
+        if (sent?.message_id) {
+          sentIds.push(Number(sent.message_id));
+          mirror.replyToMessageId = undefined;
+        }
+        sentFiles.push({ name: entry.name || "", token: entry.token || "" });
       }
+    }
+    if (mirror.sessionKey && (didSendText || sentFiles.length)) {
+      recordMirroredMessage(stateStore, mirror.sessionKey, owner, {
+        role: "assistant",
+        text: didSendText ? cleanText : "",
+        files: sentFiles,
+        tgMsgIds: sentIds,
+        chatId: mirror.chatId,
+        threadId: mirror.threadId,
+      });
     }
   }
 

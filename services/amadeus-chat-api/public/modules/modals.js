@@ -42,6 +42,7 @@ export function buildModalOverlay(ctx) {
     toggleAutoApprove,
     reloadApp,
     patchActiveSession,
+    syncActiveSessionToTelegram,
     compactActiveSession,
     createProject,
     deleteSession,
@@ -604,8 +605,14 @@ export function buildModalOverlay(ctx) {
     const thinkLbl = thinkOpts.length ? `[усердие:${curThink}]` : '[усердие:—]';
     const thinkW = textWidth(thinkLbl) + 2;
 
-    const isTg = s.source === 'telegram';
-    const tgTxt = isTg ? (state.mirrorTelegram ? '[дублировать в тг:вкл]' : '[дублировать в тг:выкл]') : 'начат не в тг';
+    const tgLinked = Boolean(s.tgLinked !== undefined ? s.tgLinked : s.source === 'telegram');
+    const tgOn = Boolean(tgLinked && (s.tgMirrorEnabled !== undefined ? s.tgMirrorEnabled : state.mirrorTelegram));
+    const syncingTg = Boolean(m.syncingTg);
+    const tgTxt = tgOn
+      ? '[дублировать в тг:вкл]'
+      : syncingTg
+        ? '[перенос в тг…]'
+        : '[продублировать в тг]';
     const autoTxt = s.autoApprove ? '[автоапрув:вкл]' : '[автоапрув:выкл]';
     const curProj = (state.projects || []).find((p) => p.id === s.projectId);
     const moveTxt = curProj ? `[проект:${fitText(curProj.name, 14, true)}]` : '[переместить в проект]';
@@ -723,28 +730,28 @@ export function buildModalOverlay(ctx) {
             },
           })),
         },
-        isTg
-          ? {
-              id: 'cs-tg',
-              type: 'button',
-              x: col2X,
-              y: 8,
-              text: tgTxt,
-              color: state.mirrorTelegram ? PALETTE.positive : PALETTE.muted,
-              onActivate: () => {
-                state.mirrorTelegram = !state.mirrorTelegram;
-                draw();
-              },
+        {
+          id: 'cs-tg',
+          type: 'button',
+          x: col2X,
+          y: 8,
+          text: tgTxt,
+          disabled: syncingTg,
+          color: tgOn ? PALETTE.positive : syncingTg ? PALETTE.dim : PALETTE.muted,
+          onActivate: async () => {
+            if (tgOn) {
+              await patchActiveSession({ telegramMirrorEnabled: false });
+              return;
             }
-          : {
-              id: 'cs-tg-lbl',
-              type: 'text',
-              x: col2X,
-              y: 8,
-              width: textWidth(tgTxt),
-              text: tgTxt,
-              color: PALETTE.muted,
-            },
+            m.syncingTg = true;
+            draw();
+            await syncActiveSessionToTelegram();
+            if (state.modal?.kind === 'chat-settings') {
+              m.syncingTg = false;
+              draw();
+            }
+          },
+        },
         {
           id: 'cs-subagents',
           type: 'button',
