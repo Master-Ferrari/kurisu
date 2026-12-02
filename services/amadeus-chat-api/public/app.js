@@ -91,6 +91,9 @@ const state = {
     narrowMode: 'content',
   },
   pendingAttachments: [],
+  micDeviceId: loadPref('amadeus.micDeviceId', ''),
+  micDeviceLabel: loadPref('amadeus.micDeviceLabel', ''),
+  audioInputDevices: [],
   voiceRec: {
     status: 'idle', // 'idle' | 'recording' | 'transcribing'
     startedAt: 0,
@@ -2152,16 +2155,65 @@ function buildMainItems() {
         label: 'расшифровка голосового сообщения',
       });
     } else {
+      const voiceTxt = '[голосовуха]';
       items.push({
         id: 'btn-voice',
         type: 'button',
         x: rightX + 2,
         y: voiceY,
-        text: '[голосовуха]',
+        text: voiceTxt,
         color: PALETTE.positive,
         label: 'записать голосовое сообщение',
         onActivate: () => startVoiceRecording(),
       });
+      const micX = rightX + 2 + textWidth(voiceTxt) + 2;
+      const availMicW = btnColX - 2 - micX;
+      if (availMicW >= 8) {
+        const matchedDev = state.micDeviceId
+          ? state.audioInputDevices.find((d) => d.deviceId === state.micDeviceId)
+          : null;
+        const rawMicName = state.micDeviceId
+          ? (matchedDev?.label || state.micDeviceLabel || 'микрофон')
+          : 'микрофон: авто';
+        const maxMicLbl = Math.max(4, availMicW - 2);
+        const micLbl = fitText(rawMicName.toLowerCase(), maxMicLbl, true);
+        const micTxt = `[${micLbl}]`;
+        const namedDevs = state.audioInputDevices.filter((d) => d.deviceId && d.label);
+        const micOptions = [
+          {
+            text: (!state.micDeviceId ? '● ' : '  ') + 'по умолчанию',
+            onActivate: () => selectMicDevice('', ''),
+          },
+          ...namedDevs.map((d) => ({
+            text: (state.micDeviceId === d.deviceId ? '● ' : '  ') + d.label.toLowerCase(),
+            onActivate: () => selectMicDevice(d.deviceId, d.label),
+          })),
+          ...(!namedDevs.length
+            ? [
+                {
+                  text: '  разрешить список микрофонов',
+                  onActivate: () => refreshAudioInputDevices(true),
+                },
+              ]
+            : []),
+          {
+            text: '  ↻ обновить микрофоны',
+            onActivate: () => refreshAudioInputDevices(false),
+          },
+        ];
+        items.push({
+          id: 'btn-mic-select',
+          type: 'menu',
+          x: micX,
+          y: voiceY,
+          compact: true,
+          text: micTxt,
+          width: textWidth(micTxt),
+          color: PALETTE.muted,
+          label: 'выбрать микрофон',
+          options: micOptions,
+        });
+      }
     }
   }
 
@@ -3706,6 +3758,55 @@ async function loadLimits(force = false) {
   );
 }
 
+function selectMicDevice(deviceId, label) {
+  state.micDeviceId = String(deviceId || '');
+  state.micDeviceLabel = String(label || '');
+  savePref('amadeus.micDeviceId', state.micDeviceId);
+  savePref('amadeus.micDeviceLabel', state.micDeviceLabel);
+  draw();
+}
+
+async function refreshAudioInputDevices(requestPermission = false) {
+  if (!navigator.mediaDevices?.enumerateDevices) return;
+  if (requestPermission && navigator.mediaDevices.getUserMedia) {
+    try {
+      const s = await navigator.mediaDevices.getUserMedia({ audio: true });
+      s.getTracks().forEach((t) => t.stop());
+    } catch (err) {
+      showNotice(err?.name === 'NotAllowedError' ? 'нет доступа к микрофону' : (err?.message || 'ошибка микрофона'));
+      return;
+    }
+  }
+  try {
+    const all = await navigator.mediaDevices.enumerateDevices();
+    const seen = new Set();
+    const inputs = [];
+    for (const d of all) {
+      if (d.kind !== 'audioinput') continue;
+      if (!d.deviceId || d.deviceId === 'default' || d.deviceId === 'communications') continue;
+      if (seen.has(d.deviceId)) continue;
+      seen.add(d.deviceId);
+      inputs.push({ deviceId: d.deviceId, label: String(d.label || '').trim() });
+    }
+    state.audioInputDevices = inputs;
+    if (state.micDeviceId) {
+      const cur = inputs.find((d) => d.deviceId === state.micDeviceId);
+      if (cur?.label && cur.label !== state.micDeviceLabel) {
+        state.micDeviceLabel = cur.label;
+        savePref('amadeus.micDeviceLabel', cur.label);
+      }
+    }
+    draw();
+  } catch {}
+}
+
+if (typeof navigator !== 'undefined' && navigator.mediaDevices) {
+  refreshAudioInputDevices(false);
+  try {
+    navigator.mediaDevices.addEventListener?.('devicechange', () => refreshAudioInputDevices(false));
+  } catch {}
+}
+
 function cleanupVoiceRecStream() {
   const vr = state.voiceRec;
   if (vr.timer) {
@@ -3729,7 +3830,21 @@ async function startVoiceRecording() {
     return;
   }
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    let stream;
+    if (state.micDeviceId) {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: state.micDeviceId } } });
+      } catch (e) {
+        if (e?.name === 'OverconstrainedError' || e?.name === 'NotFoundError') {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        } else {
+          throw e;
+        }
+      }
+    } else {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    }
+    refreshAudioInputDevices(false);
     const candidates = ['audio/ogg;codecs=opus', 'audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'];
     const mimeType = candidates.find((m) => MediaRecorder.isTypeSupported?.(m)) || '';
     const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);

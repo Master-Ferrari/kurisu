@@ -1,6 +1,8 @@
 import dns from "node:dns";
+import fsSync from "node:fs";
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import os from "node:os";
+import path, { join } from "node:path";
 
 dns.setDefaultResultOrder("ipv4first");
 
@@ -15,12 +17,131 @@ import {
   amadeusStatus,
   amadeusWrite,
   defaultPilotCall,
+  resolveOwnerFromSessionKey,
 } from "./core.mjs";
 
 const DIST_DIR = "/opt/kurisu-connect/dist";
 const CHAT_API_KEY_PATH = "/home/nv1c56f5f39540/.config/amadeus-chat-api.key";
 const CHAT_API_BASE = "http://127.0.0.1:24785";
 const REGEN_BUTTONS = [[{ text: "Перегенерировать код", callback_data: "amadeus:regen" }]];
+const SANDBOX_HOME = "/home/nv1c56f5f39540";
+const SANDBOX_USER_REPOS_BASE = "/home/nv1c56f5f39540/.openclaw/user-repos";
+const SANDBOX_BWRAP_BIN = "/usr/bin/bwrap";
+const SAFE_AGENT_WORKSPACE_FILES = new Set([
+  "MEMORY.md",
+  "SOUL.md",
+  "USER.md",
+  "AGENTS.md",
+  "TOOLS.md",
+  "IDENTITY.md",
+  "HEARTBEAT.md",
+  "BOOTSTRAP.md",
+]);
+
+function shellQuoteSingle(str) {
+  return `'${String(str).replace(/'/g, `'\\''`)}'`;
+}
+
+function isPathInside(baseDir, candidatePath) {
+  const rel = path.relative(baseDir, candidatePath);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+function resolveRealOrParent(targetPath) {
+  try {
+    return fsSync.realpathSync(targetPath);
+  } catch {
+    let probe = path.dirname(targetPath);
+    const tail = [path.basename(targetPath)];
+    for (let i = 0; i < 16; i++) {
+      try {
+        return path.join(fsSync.realpathSync(probe), ...tail.reverse());
+      } catch {
+        const next = path.dirname(probe);
+        if (next === probe) break;
+        tail.push(path.basename(probe));
+        probe = next;
+      }
+    }
+    return path.resolve(targetPath);
+  }
+}
+
+function isAllowedVmSandboxPath(rawPath, owner, agentWorkspaceDir = "") {
+  if (typeof rawPath !== "string" || !rawPath.trim()) return true;
+  let cleaned = rawPath.trim();
+  if (cleaned === "~" || cleaned.startsWith("~/")) {
+    cleaned = path.join(SANDBOX_HOME, cleaned.slice(2));
+  }
+  const ownerRepoDir = path.join(SANDBOX_USER_REPOS_BASE, String(owner));
+  const baseForRel = agentWorkspaceDir && fsSync.existsSync(agentWorkspaceDir) ? agentWorkspaceDir : ownerRepoDir;
+  const abs = path.isAbsolute(cleaned) ? path.resolve(cleaned) : path.resolve(baseForRel, cleaned);
+  const real = resolveRealOrParent(abs);
+
+  const realOwnerRepo = resolveRealOrParent(ownerRepoDir);
+  if (isPathInside(realOwnerRepo, real)) return true;
+  if (isPathInside("/tmp", real) || isPathInside("/var/tmp", real)) return true;
+
+  // Allow Kurisu's own persona/memory markdown files inside workspace/workspace-admin (but NEVER workspace/repos/* or configs)
+  for (const wsRoot of [
+    agentWorkspaceDir,
+    path.join(SANDBOX_HOME, ".openclaw", "workspace"),
+    path.join(SANDBOX_HOME, ".openclaw", "workspace-admin"),
+  ].filter(Boolean)) {
+    const realWs = resolveRealOrParent(wsRoot);
+    if (isPathInside(realWs, real)) {
+      const rel = path.relative(realWs, real).replace(/\\/g, "/");
+      if (!rel || SAFE_AGENT_WORKSPACE_FILES.has(rel) || rel === "memory" || rel.startsWith("memory/")) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function extractPatchPaths(patchText) {
+  const out = [];
+  for (const line of String(patchText || "").split(/\r?\n/)) {
+    const m = line.match(/^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s*(.+)$/);
+    if (m && m[1]) out.push(m[1].trim());
+  }
+  return out;
+}
+
+function buildOpenClawBwrapCommand(command, owner, rawWorkdir = "") {
+  const ownerRepoDir = path.join(SANDBOX_USER_REPOS_BASE, String(owner));
+  try {
+    fsSync.mkdirSync(ownerRepoDir, { recursive: true, mode: 0o750 });
+  } catch {}
+  let safeCwd = ownerRepoDir;
+  if (typeof rawWorkdir === "string" && rawWorkdir.trim()) {
+    const resolved = path.isAbsolute(rawWorkdir) ? path.resolve(rawWorkdir) : path.resolve(ownerRepoDir, rawWorkdir);
+    if (isPathInside(resolveRealOrParent(ownerRepoDir), resolveRealOrParent(resolved)) && fsSync.existsSync(resolved)) {
+      safeCwd = resolved;
+    }
+  }
+  const parts = [SANDBOX_BWRAP_BIN];
+  for (const sysDir of ["/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc"]) {
+    if (fsSync.existsSync(sysDir)) parts.push("--ro-bind", sysDir, sysDir);
+  }
+  const nodeOptDir = path.join(SANDBOX_HOME, ".local", "opt");
+  if (fsSync.existsSync(nodeOptDir)) parts.push("--ro-bind", nodeOptDir, nodeOptDir);
+  parts.push(
+    "--dev", "/dev",
+    "--proc", "/proc",
+    "--tmpfs", "/tmp",
+    "--tmpfs", SANDBOX_HOME,
+    "--bind", ownerRepoDir, ownerRepoDir,
+    "--unshare-pid",
+    "--die-with-parent",
+    "--chdir", safeCwd,
+    "--",
+    "/bin/bash",
+    "-lc",
+    String(command || "")
+  );
+  return parts.map(shellQuoteSingle).join(" ");
+}
 
 function toToolResult(payload) {
   return {
@@ -364,6 +485,77 @@ export default {
   name: "Amadeus workspace bridge",
   register(api) {
     const getBotToken = () => api.config?.channels?.telegram?.accounts?.default?.botToken;
+
+    // Enforce VM sandbox for ALL users (including admins) on OpenClaw/Codex filesystem & shell tools.
+    // Keep AMADEUS_SANDBOX_EXEMPT_OWNERS env knob for future elevation if needed.
+    if (typeof api.on === "function" && process.env.AMADEUS_SANDBOX !== "0") {
+      const exemptOwners = new Set(
+        String(process.env.AMADEUS_SANDBOX_EXEMPT_OWNERS || "")
+          .split(",")
+          .map((x) => x.trim())
+          .filter(Boolean)
+      );
+      const FS_TOOLS = new Set([
+        "read",
+        "write",
+        "edit",
+        "apply_patch",
+        "read_file",
+        "write_file",
+        "edit_file",
+        "list_dir",
+        "find_by_name",
+        "grep_search",
+      ]);
+      const EXEC_TOOLS = new Set(["exec", "bash", "run_command"]);
+
+      api.on("before_tool_call", (event, ctx) => {
+        const toolName = String(event?.toolName || "").trim().toLowerCase();
+        if (!toolName || toolName.startsWith("amadeus_")) return;
+        const sessionKey = String(ctx?.sessionKey || event?.sessionKey || "");
+        const owner = resolveOwnerFromSessionKey(sessionKey);
+        if (!owner || exemptOwners.has(owner)) return;
+
+        const params = event?.params && typeof event.params === "object" ? event.params : {};
+        const wsDir = String(ctx?.workspaceDir || "");
+
+        if (FS_TOOLS.has(toolName)) {
+          const pathsToCheck = [];
+          for (const k of ["path", "file_path", "filePath", "target", "directory", "cwd", "workdir", "SearchPath", "Path"]) {
+            if (typeof params[k] === "string" && params[k].trim()) pathsToCheck.push(params[k]);
+          }
+          if (Array.isArray(params.paths)) {
+            for (const p of params.paths) if (typeof p === "string" && p.trim()) pathsToCheck.push(p);
+          }
+          if (toolName === "apply_patch" && typeof params.input === "string") {
+            pathsToCheck.push(...extractPatchPaths(params.input));
+          }
+          for (const p of pathsToCheck) {
+            if (!isAllowedVmSandboxPath(p, owner, wsDir)) {
+              return {
+                block: true,
+                blockReason: `Доступ к пути «${p}» за пределами пользовательской папки ограничен песочницей. Работай внутри ${SANDBOX_USER_REPOS_BASE}/${owner} или используй amadeus_* для папки на ПК.`,
+              };
+            }
+          }
+          return;
+        }
+
+        if (EXEC_TOOLS.has(toolName) && typeof params.command === "string" && params.command.trim()) {
+          if (fsSync.existsSync(SANDBOX_BWRAP_BIN)) {
+            const rawWd = typeof params.workdir === "string" ? params.workdir : typeof params.cwd === "string" ? params.cwd : "";
+            const wrapped = buildOpenClawBwrapCommand(params.command, owner, rawWd);
+            return {
+              params: {
+                ...params,
+                command: wrapped,
+                ...(params.workdir !== undefined ? { workdir: path.join(SANDBOX_USER_REPOS_BASE, owner) } : {}),
+              },
+            };
+          }
+        }
+      });
+    }
 
     api.registerTool(
       (ctx) => ({

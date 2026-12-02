@@ -1,6 +1,7 @@
 import { spawn, execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -17,6 +18,8 @@ const execFileAsync = promisify(execFile);
 
 const DEFAULT_AGY_BIN =
   process.env.AMADEUS_AGY_BIN || "/home/nv1c56f5f39540/.local/bin/agy";
+const DEFAULT_BWRAP_BIN =
+  process.env.AMADEUS_BWRAP_BIN || "/usr/bin/bwrap";
 const DEFAULT_USER_BASE =
   process.env.AMADEUS_VM_USER_BASE || "/home/nv1c56f5f39540/.openclaw/user-repos";
 const DEFAULT_MOUNTS_ROOT =
@@ -386,8 +389,76 @@ function extractAssetRefsFromUnknown(val, acc, depth = 0) {
   }
 }
 
+export function buildBwrapAgyArgs({
+  owner,
+  homeDir = os.homedir(),
+  userBase = DEFAULT_USER_BASE,
+  agyBin = DEFAULT_AGY_BIN,
+  pcMcpScript = DEFAULT_PC_MCP_SCRIPT,
+  extraBindDirs = [],
+  existsSync = fs.existsSync,
+} = {}) {
+  const args = [];
+  for (const sysDir of ["/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc"]) {
+    if (existsSync(sysDir)) args.push("--ro-bind", sysDir, sysDir);
+  }
+  args.push("--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp");
+  args.push("--tmpfs", homeDir);
+
+  const nodeOptDir = path.join(homeDir, ".local", "opt");
+  if (existsSync(nodeOptDir)) args.push("--ro-bind", nodeOptDir, nodeOptDir);
+  const execRoot = path.dirname(path.dirname(process.execPath));
+  if (execRoot && execRoot !== "/" && !execRoot.startsWith("/usr") && !execRoot.startsWith(nodeOptDir) && existsSync(execRoot)) {
+    args.push("--ro-bind", execRoot, execRoot);
+  }
+  if (agyBin && path.isAbsolute(agyBin) && existsSync(agyBin)) {
+    args.push("--ro-bind", agyBin, agyBin);
+  }
+  if (pcMcpScript && path.isAbsolute(pcMcpScript) && existsSync(pcMcpScript)) {
+    args.push("--ro-bind", pcMcpScript, pcMcpScript);
+  }
+
+  for (const agyStateDir of [
+    path.join(homeDir, ".gemini"),
+    path.join(homeDir, ".config", "antigravity"),
+  ]) {
+    if (existsSync(agyStateDir)) args.push("--bind", agyStateDir, agyStateDir);
+  }
+
+  const ownerRepoDir = path.join(userBase, String(owner));
+  args.push("--bind", ownerRepoDir, ownerRepoDir);
+
+  const seenExtra = new Set([ownerRepoDir]);
+  for (const d of extraBindDirs || []) {
+    const clean = String(d || "").trim();
+    if (!clean || seenExtra.has(clean)) continue;
+    if (existsSync(clean)) {
+      seenExtra.add(clean);
+      args.push("--bind", clean, clean);
+    }
+  }
+
+  args.push(
+    "--unshare-pid",
+    "--die-with-parent",
+    "--",
+    agyBin,
+    "acp",
+    "--stdio",
+    "--dangerously-skip-permissions"
+  );
+  return args;
+}
+
 export function createAgyBackend({
   agyBin = DEFAULT_AGY_BIN,
+  bwrapBin = DEFAULT_BWRAP_BIN,
+  sandbox = process.env.AMADEUS_SANDBOX !== "0",
+  sandboxExemptOwners = String(process.env.AMADEUS_SANDBOX_EXEMPT_OWNERS || "")
+    .split(",")
+    .map((x) => x.trim())
+    .filter(Boolean),
+  homeDir = os.homedir(),
   sessionsPath = null,
   userBase = DEFAULT_USER_BASE,
   mountsRoot = DEFAULT_MOUNTS_ROOT,
@@ -400,27 +471,31 @@ export function createAgyBackend({
 } = {}) {
   /** @type {Map<string, object>} */
   const sessions = new Map();
-  /** @type {Map<string, { runId: string, acpSessionId: string, aborted: boolean }>} */
+  /** @type {Map<string, { runId: string, owner: string, acpSessionId: string, aborted: boolean }>} */
   const running = new Map();
   let modelsCache = { at: 0, models: [], authenticated: null };
   let usageCache = { at: 0, ok: false, items: [], error: "" };
 
-  // Persistent lazy-started ACP JSON-RPC child process (auto-shuts down after 20m idle when no schedules)
-  let acp = null;
-  let acpInitPromise = null;
-  let acpIdleTimer = null;
+  const exemptOwnerSet = new Set((sandboxExemptOwners || []).map(String));
+  const shouldSandboxOwner = (ownerStr) =>
+    Boolean(
+      sandbox &&
+        !exemptOwnerSet.has(String(ownerStr)) &&
+        bwrapBin &&
+        fs.existsSync(bwrapBin)
+    );
+
+  // Per-owner lazy-started ACP JSON-RPC child processes (each isolated via bwrap; auto-shuts down after 20m idle)
+  /** @type {Map<string, { owner: string, proc: any, initPromise: Promise<void>|null, idleTimer: any, rpcPending: Map<number, any>, loadedAcpSessions: Set<string>, boundDirs: Set<string> }>} */
+  const acpClients = new Map();
   let nextRpcId = 1;
-  /** @type {Map<number, { resolve: Function, reject: Function }>} */
-  const rpcPending = new Map();
   /** @type {Map<string, Function>} acpSessionId -> persistent onSessionUpdate(update) */
   const acpSessionListeners = new Map();
   /** @type {Map<string, object>} acpSessionId -> foreground turn collector */
   const activeTurns = new Map();
   /** @type {Map<string, object>} acpSessionId -> unsolicited/scheduled background turn collector */
   const bgTurns = new Map();
-  /** @type {Set<string>} acpSessionIds currently loaded in live ACP server */
-  const loadedAcpSessions = new Set();
-  /** @type {Map<string, { rpcId: number|string, sessionId: string, toolCallId: string, sessionKey: string, questions: Array<object> }>} sessionKey -> live elicitation/create request */
+  /** @type {Map<string, { rpcId: number|string, owner: string, sessionId: string, toolCallId: string, sessionKey: string, questions: Array<object> }>} sessionKey -> live elicitation/create request */
   const pendingElicitations = new Map();
 
   if (sessionsPath) {
@@ -458,47 +533,72 @@ export function createAgyBackend({
     }
   }
 
-  function hasActiveSchedules() {
+  function ownerHasRunningTurn(ownerStr) {
+    for (const r of running.values()) {
+      if (r.owner === ownerStr) return true;
+    }
+    return false;
+  }
+
+  function hasActiveSchedulesForOwner(ownerStr, client) {
     const now = Date.now();
     for (const s of sessions.values()) {
-      if (s.scheduleKeepAliveUntil && s.scheduleKeepAliveUntil > now && s.conversationId && loadedAcpSessions.has(s.conversationId)) {
+      if (
+        String(s.owner) === ownerStr &&
+        s.scheduleKeepAliveUntil &&
+        s.scheduleKeepAliveUntil > now &&
+        s.conversationId &&
+        client.loadedAcpSessions.has(s.conversationId)
+      ) {
         return true;
       }
     }
     return false;
   }
 
-  function resetIdleTimer() {
-    clearTimeout(acpIdleTimer);
-    if (!acp) return;
-    acpIdleTimer = setTimeout(() => {
-      if (running.size === 0 && bgTurns.size === 0 && !hasActiveSchedules() && acp) {
-        shutdownAcp();
+  function resetIdleTimer(ownerStr) {
+    const client = acpClients.get(String(ownerStr));
+    if (!client) return;
+    clearTimeout(client.idleTimer);
+    if (!client.proc) return;
+    client.idleTimer = setTimeout(() => {
+      const hasBg = [...bgTurns.keys()].some((sid) => client.loadedAcpSessions.has(sid));
+      if (!ownerHasRunningTurn(client.owner) && !hasBg && !hasActiveSchedulesForOwner(client.owner, client)) {
+        shutdownOwnerClient(client.owner);
       } else {
-        resetIdleTimer();
+        resetIdleTimer(client.owner);
       }
     }, ACP_IDLE_SHUTDOWN_MS);
-    acpIdleTimer.unref?.();
+    client.idleTimer.unref?.();
   }
 
-  function shutdownAcp() {
-    clearTimeout(acpIdleTimer);
-    acpIdleTimer = null;
-    for (const bg of bgTurns.values()) {
-      clearTimeout(bg.finalizeTimer);
+  function shutdownOwnerClient(ownerStr) {
+    const key = String(ownerStr);
+    const client = acpClients.get(key);
+    if (!client) return;
+    acpClients.delete(key);
+    clearTimeout(client.idleTimer);
+    client.idleTimer = null;
+    for (const sid of client.loadedAcpSessions) {
+      const bg = bgTurns.get(sid);
+      if (bg) {
+        clearTimeout(bg.finalizeTimer);
+        bgTurns.delete(sid);
+      }
+      activeTurns.delete(sid);
+      acpSessionListeners.delete(sid);
     }
-    bgTurns.clear();
-    activeTurns.clear();
-    acpSessionListeners.clear();
-    pendingElicitations.clear();
-    const proc = acp;
-    acp = null;
-    acpInitPromise = null;
-    loadedAcpSessions.clear();
-    for (const [, p] of rpcPending) {
+    for (const [sk, pe] of pendingElicitations) {
+      if (pe.owner === key) pendingElicitations.delete(sk);
+    }
+    client.loadedAcpSessions.clear();
+    for (const [, p] of client.rpcPending) {
       p.reject(new Error("AGY ACP process closed"));
     }
-    rpcPending.clear();
+    client.rpcPending.clear();
+    const proc = client.proc;
+    client.proc = null;
+    client.initPromise = null;
     if (proc) {
       try {
         proc.kill("SIGTERM");
@@ -506,24 +606,30 @@ export function createAgyBackend({
     }
   }
 
-  function rpcSend(obj) {
-    if (!acp || !acp.stdin || acp.killed) {
-      throw new Error("AGY ACP process not running");
+  function shutdownAcp() {
+    for (const ownerKey of [...acpClients.keys()]) {
+      shutdownOwnerClient(ownerKey);
     }
-    acp.stdin.write(JSON.stringify(obj) + "\n");
   }
 
-  function rpcRequest(method, params = {}, timeoutMs = 10 * 60 * 1000) {
+  function rpcSend(client, obj) {
+    if (!client || !client.proc || !client.proc.stdin || client.proc.killed) {
+      throw new Error("AGY ACP process not running");
+    }
+    client.proc.stdin.write(JSON.stringify(obj) + "\n");
+  }
+
+  function rpcRequest(client, method, params = {}, timeoutMs = 10 * 60 * 1000) {
     return new Promise((resolve, reject) => {
       const id = nextRpcId++;
       const timer = setTimeout(() => {
-        if (rpcPending.has(id)) {
-          rpcPending.delete(id);
+        if (client.rpcPending.has(id)) {
+          client.rpcPending.delete(id);
           reject(new Error(`AGY ACP timeout (${method})`));
         }
       }, timeoutMs);
       timer.unref?.();
-      rpcPending.set(id, {
+      client.rpcPending.set(id, {
         resolve: (val) => {
           clearTimeout(timer);
           resolve(val);
@@ -534,30 +640,76 @@ export function createAgyBackend({
         },
       });
       try {
-        rpcSend({ jsonrpc: "2.0", id, method, params });
+        rpcSend(client, { jsonrpc: "2.0", id, method, params });
       } catch (err) {
         clearTimeout(timer);
-        rpcPending.delete(id);
+        client.rpcPending.delete(id);
         reject(err);
       }
     });
   }
 
-  async function ensureAcp() {
-    if (acp && !acp.killed && acpInitPromise) {
-      await acpInitPromise;
-      resetIdleTimer();
-      return;
+  async function ensureAcp(owner, extraBindDirs = []) {
+    const ownerStr = String(owner || "default");
+    const needBinds = (extraBindDirs || []).map((d) => String(d || "").trim()).filter(Boolean);
+    const existing = acpClients.get(ownerStr);
+    if (existing && existing.proc && !existing.proc.killed && existing.initPromise) {
+      const missingBind = needBinds.some((d) => !existing.boundDirs.has(d));
+      if (!missingBind) {
+        await existing.initPromise;
+        resetIdleTimer(ownerStr);
+        return existing;
+      }
+      // Need a newly mounted PC directory inside bwrap — recycle idle client for this owner
+      if (!ownerHasRunningTurn(ownerStr)) {
+        const merged = [...existing.boundDirs, ...needBinds];
+        shutdownOwnerClient(ownerStr);
+        return ensureAcp(ownerStr, merged);
+      }
+      await existing.initPromise;
+      resetIdleTimer(ownerStr);
+      return existing;
     }
     if (!isInstalled()) {
       throw Object.assign(new Error("AGY CLI не установлен на сервере"), { status: 503 });
     }
-    acpInitPromise = (async () => {
-      const proc = spawnImpl(agyBin, ["acp", "--stdio", "--dangerously-skip-permissions"], {
+
+    const ownerRepoDir = path.join(userBase, ownerStr);
+    try {
+      fs.mkdirSync(ownerRepoDir, { recursive: true, mode: 0o750 });
+    } catch {}
+
+    const useBwrap = shouldSandboxOwner(ownerStr);
+    const client = {
+      owner: ownerStr,
+      proc: null,
+      initPromise: null,
+      idleTimer: null,
+      rpcPending: new Map(),
+      loadedAcpSessions: new Set(),
+      boundDirs: new Set(needBinds),
+      sandboxed: useBwrap,
+    };
+    acpClients.set(ownerStr, client);
+
+    client.initPromise = (async () => {
+      const spawnCmd = useBwrap ? bwrapBin : agyBin;
+      const spawnArgs = useBwrap
+        ? buildBwrapAgyArgs({
+            owner: ownerStr,
+            homeDir,
+            userBase,
+            agyBin,
+            pcMcpScript,
+            extraBindDirs: [...client.boundDirs],
+          })
+        : ["acp", "--stdio", "--dangerously-skip-permissions"];
+
+      const proc = spawnImpl(spawnCmd, spawnArgs, {
         env: { ...process.env, NO_COLOR: "1" },
         stdio: ["pipe", "pipe", "pipe"],
       });
-      acp = proc;
+      client.proc = proc;
       let buf = "";
       let stderrTail = "";
 
@@ -574,9 +726,9 @@ export function createAgyBackend({
           } catch {
             continue;
           }
-          if (msg.id !== undefined && rpcPending.has(msg.id)) {
-            const p = rpcPending.get(msg.id);
-            rpcPending.delete(msg.id);
+          if (msg.id !== undefined && client.rpcPending.has(msg.id)) {
+            const p = client.rpcPending.get(msg.id);
+            client.rpcPending.delete(msg.id);
             if (msg.error) {
               const errMsg = msg.error.message || JSON.stringify(msg.error);
               p.reject(new Error(errMsg));
@@ -592,7 +744,7 @@ export function createAgyBackend({
             const qs = parsedQs.length ? parsedQs : fallbackQs;
             if (!targetSess || !qs.length) {
               try {
-                rpcSend({ jsonrpc: "2.0", id: msg.id, result: { action: "cancel" } });
+                rpcSend(client, { jsonrpc: "2.0", id: msg.id, result: { action: "cancel" } });
               } catch {}
             } else {
               const qId = String(msg.params?.toolCallId || `elic_${msg.id}`);
@@ -604,6 +756,7 @@ export function createAgyBackend({
               };
               pendingElicitations.set(targetSess.key, {
                 rpcId: msg.id,
+                owner: ownerStr,
                 sessionId: sid,
                 toolCallId: qId,
                 sessionKey: targetSess.key,
@@ -626,7 +779,7 @@ export function createAgyBackend({
             }
           } else if (msg.id !== undefined && msg.method) {
             try {
-              rpcSend({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: `Method not supported: ${msg.method}` } });
+              rpcSend(client, { jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: `Method not supported: ${msg.method}` } });
             } catch {}
           } else if (msg.method === "session/update") {
             const sid = msg.params?.sessionId;
@@ -645,26 +798,36 @@ export function createAgyBackend({
       });
 
       proc.on("exit", () => {
-        if (acp === proc) {
-          acp = null;
-          acpInitPromise = null;
-          loadedAcpSessions.clear();
-          for (const bg of bgTurns.values()) clearTimeout(bg.finalizeTimer);
-          bgTurns.clear();
-          activeTurns.clear();
-          acpSessionListeners.clear();
-          pendingElicitations.clear();
+        if (acpClients.get(ownerStr) === client && client.proc === proc) {
+          acpClients.delete(ownerStr);
+          clearTimeout(client.idleTimer);
+          client.proc = null;
+          client.initPromise = null;
+          for (const sid of client.loadedAcpSessions) {
+            const bg = bgTurns.get(sid);
+            if (bg) {
+              clearTimeout(bg.finalizeTimer);
+              bgTurns.delete(sid);
+            }
+            activeTurns.delete(sid);
+            acpSessionListeners.delete(sid);
+          }
+          for (const [sk, pe] of pendingElicitations) {
+            if (pe.owner === ownerStr) pendingElicitations.delete(sk);
+          }
+          client.loadedAcpSessions.clear();
           const errMsg = /auth|login|sign.?in|unauthenticated/i.test(stderrTail)
             ? "AGY на сервере не авторизован — выполни разовый вход в SSH"
             : stderrTail.trim()
               ? `AGY ACP остановился: ${stderrTail.trim().slice(0, 240)}`
               : "AGY ACP процесс завершился";
-          for (const [, p] of rpcPending) p.reject(new Error(errMsg));
-          rpcPending.clear();
+          for (const [, p] of client.rpcPending) p.reject(new Error(errMsg));
+          client.rpcPending.clear();
         }
       });
 
       await rpcRequest(
+        client,
         "initialize",
         {
           protocolVersion: 1,
@@ -673,12 +836,13 @@ export function createAgyBackend({
         },
         20_000
       );
-      resetIdleTimer();
+      resetIdleTimer(ownerStr);
     })();
     try {
-      await acpInitPromise;
+      await client.initPromise;
+      return client;
     } catch (err) {
-      shutdownAcp();
+      shutdownOwnerClient(ownerStr);
       throw err;
     }
   }
@@ -1071,12 +1235,13 @@ export function createAgyBackend({
       return { ok: true, mode: "fallback" };
     }
     pendingElicitations.delete(key);
-    if (!acp || acp.killed) {
+    const client = acpClients.get(String(pending.owner || s.owner));
+    if (!client?.proc || client.proc.killed) {
       return { ok: true, mode: "fallback" };
     }
 
     if (action !== "accept") {
-      rpcSend({ jsonrpc: "2.0", id: pending.rpcId, result: { action: "cancel" } });
+      rpcSend(client, { jsonrpc: "2.0", id: pending.rpcId, result: { action: "cancel" } });
       return { ok: true, mode: "elicitation", action: "cancel" };
     }
 
@@ -1116,7 +1281,7 @@ export function createAgyBackend({
       }
     });
 
-    rpcSend({ jsonrpc: "2.0", id: pending.rpcId, result: { action: "accept", content } });
+    rpcSend(client, { jsonrpc: "2.0", id: pending.rpcId, result: { action: "accept", content } });
     return { ok: true, mode: "elicitation", content };
   }
 
@@ -1125,9 +1290,10 @@ export function createAgyBackend({
     const pending = pendingElicitations.get(key);
     if (pending) {
       pendingElicitations.delete(key);
-      if (acp && !acp.killed) {
+      const pClient = acpClients.get(String(pending.owner || ""));
+      if (pClient?.proc && !pClient.proc.killed) {
         try {
-          rpcSend({ jsonrpc: "2.0", id: pending.rpcId, result: { action: "cancel" } });
+          rpcSend(pClient, { jsonrpc: "2.0", id: pending.rpcId, result: { action: "cancel" } });
         } catch {}
       }
       const sess = sessions.get(key);
@@ -1144,9 +1310,10 @@ export function createAgyBackend({
       if (activeTurns.get(active.acpSessionId)?.runId === active.runId) {
         activeTurns.delete(active.acpSessionId);
       }
-      if (acp && !acp.killed) {
+      const aClient = acpClients.get(String(active.owner || ""));
+      if (aClient?.proc && !aClient.proc.killed) {
         try {
-          rpcSend({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: active.acpSessionId } });
+          rpcSend(aClient, { jsonrpc: "2.0", method: "session/cancel", params: { sessionId: active.acpSessionId } });
         } catch {}
       }
     }
@@ -1222,7 +1389,7 @@ export function createAgyBackend({
             : 60 * 60 * 1000;
         s.scheduleKeepAliveUntil = Math.max(Number(s.scheduleKeepAliveUntil || 0), Date.now() + keepMs);
         persist();
-        resetIdleTimer();
+        resetIdleTimer(s.owner);
       }
       if (name === "ask_question") {
         const callId = String(upd.toolCallId || "");
@@ -1437,7 +1604,7 @@ export function createAgyBackend({
             question: pendingQuestion,
           });
         }
-        resetIdleTimer();
+        resetIdleTimer(s.owner);
       }, bgDebounceMs);
       bg.finalizeTimer.unref?.();
     });
@@ -1552,14 +1719,16 @@ export function createAgyBackend({
       }
     }
 
-    const activeEntry = { runId, acpSessionId: s.conversationId || "", aborted: false };
+    const ownerStr = String(owner);
+    const activeEntry = { runId, owner: ownerStr, acpSessionId: s.conversationId || "", aborted: false };
     running.set(s.key, activeEntry);
 
     (async () => {
       let acpSid = "";
       try {
-        let cwd = path.join(userBase, String(owner));
+        let cwd = path.join(userBase, ownerStr);
         let mcpServers = [];
+        let extraBindDirs = [];
         let wsNotice = "";
 
         if (workspace?.mode === "vm" && workspace.absPath && fs.existsSync(workspace.absPath)) {
@@ -1568,6 +1737,8 @@ export function createAgyBackend({
           const pcMount = await resolvePcMount(owner, workspace);
           if (pcMount?.online && pcMount.rootReal) {
             cwd = pcMount.rootReal;
+            const pcDevDir = path.dirname(pcMount.rootReal);
+            extraBindDirs.push(pcDevDir);
             if (pcMcpScript && fs.existsSync(pcMcpScript)) {
               mcpServers = [
                 {
@@ -1575,10 +1746,12 @@ export function createAgyBackend({
                   command: process.execPath,
                   args: [pcMcpScript],
                   env: [
-                    { name: "AMADEUS_OWNER", value: String(owner) },
+                    { name: "AMADEUS_OWNER", value: ownerStr },
                     { name: "AMADEUS_BINDING_ID", value: String(workspace.bindingId || "") },
                     { name: "AMADEUS_DEVICE_ID", value: String(pcMount.deviceId || workspace.deviceId || "") },
                     { name: "AMADEUS_DEVICE_LABEL", value: String(pcMount.deviceLabel || workspace.deviceLabel || "") },
+                    { name: "AMADEUS_MOUNT_DIR", value: pcMount.rootReal },
+                    { name: "AMADEUS_SOCK_PATH", value: path.join(pcDevDir, "powershell.sock") },
                     { name: "AMADEUS_MOUNTS_ROOT", value: String(mountsRoot) },
                   ],
                 },
@@ -1600,6 +1773,8 @@ export function createAgyBackend({
           fs.mkdirSync(cwd, { recursive: true, mode: 0o750 });
         } catch {}
 
+        const client = await ensureAcp(ownerStr, extraBindDirs);
+
         const envSig = JSON.stringify({
           mode: workspace?.mode || "none",
           cwd,
@@ -1610,7 +1785,7 @@ export function createAgyBackend({
             (s.lastAcpEnvSig ? s.lastAcpEnvSig !== envSig : workspace?.mode === "pc" || workspace?.mode === "vm")
         );
         if (envChanged) {
-          loadedAcpSessions.delete(s.conversationId);
+          client.loadedAcpSessions.delete(s.conversationId);
           s.conversationId = "";
           if (!replayInjected && s.messages.length > 1) {
             const priorCtx = buildReplayContextBlock(s.messages.slice(0, -1));
@@ -1623,31 +1798,30 @@ export function createAgyBackend({
 
         const createFreshSession = async () => {
           try {
-            return await rpcRequest("session/new", { cwd, mcpServers }, 30_000);
+            return await rpcRequest(client, "session/new", { cwd, mcpServers }, 30_000);
           } catch (err) {
             if (!mcpServers.length) throw err;
             // Fallback without MCP servers if ACP rejects MCP handshake, keeping direct mounted PC cwd
             mcpServers = [];
-            return await rpcRequest("session/new", { cwd, mcpServers: [] }, 30_000);
+            return await rpcRequest(client, "session/new", { cwd, mcpServers: [] }, 30_000);
           }
         };
 
-        await ensureAcp();
         let openedFresh = false;
-        if (s.conversationId && loadedAcpSessions.has(s.conversationId)) {
+        if (s.conversationId && client.loadedAcpSessions.has(s.conversationId)) {
           acpSid = s.conversationId;
         } else if (s.conversationId) {
           try {
-            await rpcRequest("session/load", { sessionId: s.conversationId, cwd, mcpServers }, 30_000);
+            await rpcRequest(client, "session/load", { sessionId: s.conversationId, cwd, mcpServers }, 30_000);
             acpSid = s.conversationId;
-            loadedAcpSessions.add(acpSid);
+            client.loadedAcpSessions.add(acpSid);
           } catch {
             // Session not resumable in this ACP instance — start a fresh ACP session
             const created = await createFreshSession();
             acpSid = created?.sessionId || "";
             if (acpSid) {
               s.conversationId = acpSid;
-              loadedAcpSessions.add(acpSid);
+              client.loadedAcpSessions.add(acpSid);
               openedFresh = true;
             }
           }
@@ -1656,7 +1830,7 @@ export function createAgyBackend({
           acpSid = created?.sessionId || "";
           if (acpSid) {
             s.conversationId = acpSid;
-            loadedAcpSessions.add(acpSid);
+            client.loadedAcpSessions.add(acpSid);
             openedFresh = true;
           }
         }
@@ -1687,7 +1861,7 @@ export function createAgyBackend({
         // Set selected model/effort variant cleanly
         const targetModelId = resolveAcpModelId(useModel, useEffort);
         if (targetModelId) {
-          await rpcRequest("session/set_model", { sessionId: acpSid, modelId: targetModelId }, 15_000).catch(() => {});
+          await rpcRequest(client, "session/set_model", { sessionId: acpSid, modelId: targetModelId }, 15_000).catch(() => {});
         }
 
         const collector = {
@@ -1710,6 +1884,7 @@ export function createAgyBackend({
         activeTurns.set(acpSid, collector);
 
         await rpcRequest(
+          client,
           "session/prompt",
           {
             sessionId: acpSid,
@@ -1720,7 +1895,7 @@ export function createAgyBackend({
 
         if (activeTurns.get(acpSid)?.runId === runId) activeTurns.delete(acpSid);
         if (running.get(s.key)?.runId === runId) running.delete(s.key);
-        resetIdleTimer();
+        resetIdleTimer(ownerStr);
 
         if (activeEntry.aborted) {
           const { finalText } = finalizeCollectorIntoSession(s, collector, { aborted: true });

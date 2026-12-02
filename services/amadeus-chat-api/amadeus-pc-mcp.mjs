@@ -16,6 +16,8 @@ const OWNER = String(process.env.AMADEUS_OWNER || "").trim();
 const BINDING_ID = String(process.env.AMADEUS_BINDING_ID || "").trim();
 const DEVICE_ID = String(process.env.AMADEUS_DEVICE_ID || "").trim();
 const DEVICE_LABEL = String(process.env.AMADEUS_DEVICE_LABEL || "").trim();
+const DIRECT_MOUNT_DIR = String(process.env.AMADEUS_MOUNT_DIR || "").trim();
+const DIRECT_SOCK_PATH = String(process.env.AMADEUS_SOCK_PATH || "").trim();
 const MOUNTS_ROOT = String(process.env.AMADEUS_MOUNTS_ROOT || "/run/amadeus-workspaces").trim();
 const PILOT_BIN = String(process.env.AMADEUS_PILOT_BIN || "/opt/kurisu-connect/pilot-files").trim();
 
@@ -96,6 +98,26 @@ async function safeResolvePath(rootReal, relPath = ".", { allowMissing = false }
 async function resolveWorkspace() {
   if (!OWNER || !OWNER_ID_RE.test(OWNER)) {
     return { ok: false, error: "Invalid or missing AMADEUS_OWNER." };
+  }
+  // Inside bwrap sandbox, mount dir and shell socket are pre-verified & bind-mounted by agy-backend (no sudo needed).
+  if (DIRECT_MOUNT_DIR) {
+    try {
+      const st = await fs.stat(DIRECT_MOUNT_DIR);
+      if (!st.isDirectory()) throw new Error("not a directory");
+      const rootReal = await fs.realpath(DIRECT_MOUNT_DIR);
+      const sockPath = DIRECT_SOCK_PATH || path.join(path.dirname(rootReal), "powershell.sock");
+      return {
+        ok: true,
+        connected: true,
+        deviceId: DEVICE_ID || path.basename(path.dirname(rootReal)),
+        deviceLabel: DEVICE_LABEL || "PC",
+        folderName: path.basename(rootReal) || "project",
+        rootReal,
+        sockPath,
+      };
+    } catch {
+      return { ok: false, connected: false, error: "Mounted project folder is not accessible right now. Reconnect Amadeus on PC." };
+    }
   }
   let res;
   try {

@@ -976,6 +976,8 @@ test("unified Telegram login (username/@/t.me/ID) and admin DM access request ap
 });
 
 test("AGY CLI ACP backend: permission gate, models, plan/update_steps, ask_question, artifacts, images & schedule timers", async () => {
+  const prevSandbox = process.env.AMADEUS_SANDBOX;
+  process.env.AMADEUS_SANDBOX = "0";
   const parsedModels = parseAgyModelsOutput(
     "gemini-4-neon-low\tGemini 4 Neon (Low)\ngemini-4-neon-high\tGemini 4 Neon (High)\nclaude-opus-5-5-high\tClaude Opus 5.5 (High)\n"
   );
@@ -1231,6 +1233,8 @@ rl.on("line", (line) => {
     const scHistAfter = await (await fetch(`${base}/app/api/sessions/history?key=self:364441410`, { headers: adminHdrs })).json();
     assert.equal(scHistAfter.messages.length, 0);
   } finally {
+    if (prevSandbox === undefined) delete process.env.AMADEUS_SANDBOX;
+    else process.env.AMADEUS_SANDBOX = prevSandbox;
     server.close();
     await fs.rm(tmp, { recursive: true, force: true });
   }
@@ -2187,4 +2191,35 @@ test("POST /app/api/stt transcribes audio and returns HTTP 429 on Whisper rate l
     server.close();
     await fs.rm(tmp, { recursive: true, force: true });
   }
+});
+
+test("buildBwrapAgyArgs isolates owner inside tmpfs home with only own repo, agy state and PC mount", async () => {
+  const { buildBwrapAgyArgs } = await import("./agy-backend.mjs");
+  const existing = new Set([
+    "/usr",
+    "/lib",
+    "/bin",
+    "/etc",
+    "/home/demo/.local/opt",
+    "/home/demo/.local/bin/agy",
+    "/home/demo/.local/share/amadeus-chat-api/amadeus-pc-mcp.mjs",
+    "/home/demo/.gemini",
+    "/run/amadeus-workspaces/dev-1",
+  ]);
+  const args = buildBwrapAgyArgs({
+    owner: "332387588",
+    homeDir: "/home/demo",
+    userBase: "/home/demo/.openclaw/user-repos",
+    agyBin: "/home/demo/.local/bin/agy",
+    pcMcpScript: "/home/demo/.local/share/amadeus-chat-api/amadeus-pc-mcp.mjs",
+    extraBindDirs: ["/run/amadeus-workspaces/dev-1"],
+    existsSync: (p) => existing.has(p),
+  });
+  const joined = args.join(" ");
+  assert.match(joined, /--tmpfs \/home\/demo\b/);
+  assert.match(joined, /--bind \/home\/demo\/\.openclaw\/user-repos\/332387588 \/home\/demo\/\.openclaw\/user-repos\/332387588/);
+  assert.match(joined, /--bind \/run\/amadeus-workspaces\/dev-1 \/run\/amadeus-workspaces\/dev-1/);
+  assert.ok(!joined.includes("openclaw.json"));
+  assert.ok(!joined.includes("kurisu-stt-groq.key"));
+  assert.equal(args.slice(-4).join(" "), "/home/demo/.local/bin/agy acp --stdio --dangerously-skip-permissions");
 });
