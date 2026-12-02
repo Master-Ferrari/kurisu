@@ -423,6 +423,14 @@ async function readAndroidApkFile() {
   };
 }
 
+async function readIosIpaFile() {
+  const filename = "Amadeus-iOS.ipa";
+  return {
+    name: filename,
+    bytes: await readFile(join(DIST_DIR, filename)),
+  };
+}
+
 async function resolveBoundUserLabel(token, ctx) {
   if (typeof ctx.senderUsername === "string" && ctx.senderUsername.trim()) {
     return "@" + ctx.senderUsername.trim().replace(/^@+/, "");
@@ -1094,7 +1102,7 @@ export default {
           }
           return { handled: true };
         }
-        if (!["win", "intel", "arm64", "android"].includes(action)) {
+        if (!["win", "intel", "arm64", "android", "ios"].includes(action)) {
           return { handled: true };
         }
         const key = `${ctx.callback.chatId}:${ctx.callback.messageId}`;
@@ -1119,6 +1127,33 @@ export default {
               parseMode: "HTML",
               buttons: REGEN_BUTTONS,
             });
+          } else if (action === "ios") {
+            const code = await issueLoginCode(ctx.senderId, ctx.threadId ?? 0);
+            const iosCaption =
+              `<b>Amadeus для iOS</b>\n\n` +
+              `Код для входа: <code>${code}</code>\n\n` +
+              `<b>Вариант 1 (без переподписи, Safari PWA):</b>\n` +
+              `Открой https://amadeus.master-ferrari.com/app/ в Safari → «Поделиться» → «На экран Домой».\n\n` +
+              `<b>Вариант 2 (нативный .ipa):</b>\n` +
+              `Установи файл выше через AltStore / SideStore / Sideloadly / TrollStore.`;
+            let ipaFile = null;
+            try {
+              ipaFile = await readIosIpaFile();
+            } catch {}
+            if (ipaFile) {
+              await sendDocument(token, ctx, ipaFile, {
+                caption: iosCaption,
+                parseMode: "HTML",
+                buttons: REGEN_BUTTONS,
+              });
+            } else {
+              await sendTelegramMessage(token, {
+                chatId: ctx.callback.chatId,
+                threadId: ctx.threadId,
+                text: `Amadeus для iOS (Safari PWA):\nhttps://amadeus.master-ferrari.com/app/\n«Поделиться» → «На экран Домой».\n\nКод для входа: ${code}`,
+                buttons: REGEN_BUTTONS,
+              });
+            }
           } else {
             const [file, code] = await Promise.all([
               readMacDmgFile(action),

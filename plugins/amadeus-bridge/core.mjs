@@ -79,6 +79,7 @@ export const AMADEUS_PLATFORM_BUTTONS = [
   ],
   [
     { text: "Android", callback_data: "amadeus:android" },
+    { text: "iOS", callback_data: "amadeus:ios" },
   ],
 ];
 

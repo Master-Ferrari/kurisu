@@ -54,8 +54,20 @@ function isAndroidClient() {
   return Boolean(window.AmadeusAndroid) || /Android/i.test(navigator.userAgent || '');
 }
 
+function isIosClient() {
+  return (
+    Boolean(window.webkit?.messageHandlers?.amadeusIos) ||
+    /iPhone|iPad|iPod/i.test(navigator.userAgent || '') ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  );
+}
+
 function isMobileClient() {
-  return isAndroidClient() || /iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+  return isAndroidClient() || isIosClient() || /Mobile/i.test(navigator.userAgent || '');
+}
+
+if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && !window.go?.main?.App) {
+  navigator.serviceWorker.register('/app/sw.js', { scope: '/app/' }).catch(() => {});
 }
 
 const state = {
@@ -160,13 +172,13 @@ const state = {
   midiPlaying: false,
   sfxEnabled: loadPref(SFX_PREF_KEY, '0') === '1',
   fontSize: (() => {
-    const android = isAndroidClient();
-    const defFs = android ? 12 : DEFAULT_FONT_SIZE;
+    const mobileSmall = isAndroidClient() || (isIosClient() && Math.min(window.innerWidth || 999, window.innerHeight || 999) < 700);
+    const defFs = mobileSmall ? 12 : DEFAULT_FONT_SIZE;
     const ver = loadPref('amadeus.fontSizeDefaultVer', '');
     const raw = loadPref(FONT_SIZE_PREF_KEY, '');
-    if (android) {
-      if (ver !== 'android-12') {
-        savePref('amadeus.fontSizeDefaultVer', 'android-12');
+    if (mobileSmall) {
+      if (ver !== 'mobile-12' && ver !== 'android-12') {
+        savePref('amadeus.fontSizeDefaultVer', 'mobile-12');
         if (!raw || Number(raw) === 14) {
           savePref(FONT_SIZE_PREF_KEY, '12');
           return 12;
@@ -292,6 +304,17 @@ function notifyUser(title, body, { force = false } = {}) {
     } catch {}
     return;
   }
+  if (window.webkit?.messageHandlers?.amadeusIos) {
+    try {
+      window.webkit.messageHandlers.amadeusIos.postMessage({
+        type: 'notify',
+        title: cleanTitle,
+        body: cleanBody,
+        force: Boolean(force || inactive),
+      });
+    } catch {}
+    return;
+  }
   const native = getNative();
   if (native?.notifyIfInactive) {
     native.notifyIfInactive(cleanTitle, cleanBody, Boolean(force || inactive)).catch?.(() => {});
@@ -412,6 +435,13 @@ function applyTheme(themeId, { persist = true, repaint = true } = {}) {
   if (themeMeta) themeMeta.setAttribute('content', barBg);
   try {
     window.AmadeusAndroid?.setThemeColors?.(barBg, PALETTE.scheme === 'light');
+  } catch {}
+  try {
+    window.webkit?.messageHandlers?.amadeusIos?.postMessage({
+      type: 'setThemeColors',
+      bg: barBg,
+      isLight: PALETTE.scheme === 'light',
+    });
   } catch {}
   window.AmadeusKAS1?.setTheme?.(theme.kas1);
   if (frame) {
