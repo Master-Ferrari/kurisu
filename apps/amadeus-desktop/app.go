@@ -181,6 +181,12 @@ func (a *App) consumeSSEOnce(ctx context.Context) error {
 	return scanner.Err()
 }
 
+const appVersion = "2.1.0"
+
+func (a *App) GetAppVersion() string {
+	return appVersion
+}
+
 func (a *App) HasAuth() bool {
 	return validateInvite(a.cfg.Invite) == nil
 }

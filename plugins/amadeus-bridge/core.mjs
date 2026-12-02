@@ -236,7 +236,29 @@ export async function resolveActiveWorkspace(sessionKey, deps = {}) {
     };
   }
 
-  const dev = list[0];
+  // Respect explicit per-chat device binding (allows using Device A's workspace from Device B / Web!)
+  const chatMeta = readSessionStateMeta(sessionKey, deps.statePath);
+  const wsMeta = chatMeta?.workspace;
+  let dev = null;
+  if (wsMeta?.mode === "pc" && (wsMeta.bindingId || wsMeta.deviceLabel || wsMeta.deviceId)) {
+    dev =
+      (wsMeta.bindingId && list.find((d) => d.binding && d.binding === wsMeta.bindingId)) ||
+      (wsMeta.deviceLabel && list.find((d) => d.label && d.label.toLowerCase() === String(wsMeta.deviceLabel).toLowerCase())) ||
+      (wsMeta.deviceId && list.find((d) => d.id === wsMeta.deviceId)) ||
+      null;
+    if (!dev) {
+      const onlineNames = list.map((d) => d.label || d.shares?.[0]?.name || d.id.slice(0, 8)).join(", ");
+      const wantedName = wsMeta.deviceLabel || wsMeta.name || "выбранное устройство";
+      return {
+        ok: false,
+        owner,
+        connected: false,
+        error: `Устройство «${wantedName}», привязанное к этому чату, сейчас не в сети. Онлайн: ${onlineNames}. Выбери другое устройство в «Среда работы и исполнения» или открой Amadeus на «${wantedName}».`,
+      };
+    }
+  } else {
+    dev = list[0];
+  }
   if (!dev?.id || !UUID_RE.test(dev.id)) {
     return { ok: false, owner, error: "Invalid device ID returned by Amadeus relay." };
   }
@@ -255,6 +277,8 @@ export async function resolveActiveWorkspace(sessionKey, deps = {}) {
       owner,
       connected: true,
       deviceId: dev.id,
+      bindingId: dev.binding || "",
+      deviceLabel: dev.label || "",
       folderName,
       rootReal,
       sockPath,

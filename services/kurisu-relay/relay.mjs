@@ -226,7 +226,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     }
     if(route==='/devices'){
       const visible=[...devices.values()].filter(d=>d.owner===owner&&d.mounted&&d.tunnel&&!d.tunnel.destroyed);
-      return {devices:visible.map(d=>({id:d.id,mode:'sshfs-powershell',shares:d.shares}))};
+      return {devices:visible.map(d=>({id:d.id,binding:d.binding||'',label:d.label||'',mode:'sshfs-powershell',shares:d.shares}))};
     }
     fail(404,'Unknown endpoint');
   });
@@ -440,6 +440,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
           req.method === 'GET' &&
           (
             /^\/app\/framemono\/fonts\/[A-Za-z0-9._-]+\.(?:ttf|woff2)$/.test(urlPath) ||
+            /^\/app\/modules\/[A-Za-z0-9._-]+\.js$/.test(urlPath) ||
             [
               '/app',
               '/app/',

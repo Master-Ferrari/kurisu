@@ -1,0 +1,547 @@
+import { fitText, textWidth, wrapWords } from '/app/framemono/index.js';
+import { BRAILLE_SPINNER, PALETTE, TYPING_DOTS } from './constants.js';
+import { formatBytes, formatShortTime } from './formatters.js';
+import { extractExplorerLinks, parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js';
+
+export function buildMessageItems(ctx, innerW, viewH) {
+  const {
+    state,
+    draw,
+    showNotice,
+    getNative,
+    activeSession,
+    isSelfChatActive,
+    getQueueForSession,
+    sendQueuedItemNow,
+    restoreQueuedItemToComposer,
+    removeQueuedItem,
+    deleteSelfChatMessage,
+    openForkModal,
+    performTimeLeap,
+    openExplorerLink,
+    openMarkdownArtifactByPath,
+    openMarkdownArtifactModal,
+    downloadMediaFile,
+    copyCode,
+    openAskQuestionModal,
+  } = ctx;
+  const items = [];
+  let y = 0;
+
+  if (state.loadingHistory) {
+    const boxW = Math.max(26, Math.min(innerW - 4, 44));
+    const boxH = 5;
+    const boxX = Math.max(2, Math.floor((innerW - boxW) / 2));
+    const boxY = Math.max(1, Math.floor((viewH - boxH) / 2));
+    const spin = BRAILLE_SPINNER[state.animFrame % BRAILLE_SPINNER.length];
+    const dots = TYPING_DOTS[state.animFrame % TYPING_DOTS.length];
+    const msg = `${spin} Загрузка диалога${dots}`;
+    items.push(
+      {
+        id: 'loading-box',
+        type: 'box',
+        x: boxX,
+        y: boxY,
+        width: boxW,
+        height: boxH,
+        title: 'amadeus',
+        color: PALETTE.line,
+        titleColor: PALETTE.positive,
+        bg: PALETTE.cardBg,
+      },
+      {
+        id: 'loading-text',
+        type: 'text',
+        x: boxX + Math.max(2, Math.floor((boxW - textWidth(msg)) / 2)),
+        y: boxY + 2,
+        width: Math.max(10, boxW - 4),
+        text: msg,
+        color: PALETTE.positive,
+      }
+    );
+    return { items, contentRows: Math.max(viewH, boxY + boxH + 2) };
+  }
+
+  if (!state.activeKey || (!state.messages.length && !state.streamingRunId)) {
+    const s = activeSession();
+    const boxW = Math.max(24, Math.min(innerW - 4, 72));
+    const textW = Math.max(16, boxW - 4);
+    const isSelf = isSelfChatActive();
+    const hints = isSelf
+      ? [
+          { text: 'Личные заметки, ссылки, фрагменты кода и файлы — здесь никто не отвечает.', color: PALETTE.foreground },
+          { text: 'Все сообщения и вложения мгновенно видны во всех твоих инстанциях Amadeus на любых устройствах.', color: PALETTE.green },
+        ]
+      : state.activeKey
+        ? [
+            { text: 'Напиши сообщение в поле ниже и нажми Enter.', color: PALETTE.foreground },
+            { text: 'Кнопка (среда:…) привязывает к этому чату папку на устройстве или сервере Амадеус.', color: PALETTE.muted },
+            { text: 'У сообщений в меню (···) снизу доступны «дивергенция» и «скачок в прошлое».', color: PALETTE.muted },
+            s?.source === 'telegram'
+              ? { text: '✦ Диалог синхронизирован с Telegram — сообщения и файлы видны в боте.', color: PALETTE.green }
+              : { text: '✦ Этот диалог начат вне Telegram (или как форк) — в Telegram он виден не будет.', color: PALETTE.amber },
+          ]
+        : [
+            { text: 'Выбери диалог слева или нажми (новый диалог).', color: PALETTE.foreground },
+            { text: 'Новые диалоги автоматически создаются как топики в Telegram.', color: PALETTE.green },
+            { text: 'Для каждого чата задаются своя среда, модель и усердие.', color: PALETTE.muted },
+          ];
+
+    const wrappedHints = hints.map((h) => ({ ...h, lines: wrapWords(h.text, textW) }));
+    const totalTextRows = wrappedHints.reduce((acc, h, idx) => acc + h.lines.length + (idx > 0 ? 1 : 0), 0);
+    const boxH = totalTextRows + 4;
+    const boxX = Math.max(2, Math.floor((innerW - boxW) / 2));
+    const boxY = Math.max(1, Math.floor((viewH - boxH) / 2));
+    items.push({
+      id: 'welcome-box',
+      type: 'box',
+      x: boxX,
+      y: boxY,
+      width: boxW,
+      height: boxH,
+      title: isSelf ? 'самочат' : state.activeKey ? 'пустой диалог' : 'выбери диалог',
+      color: PALETTE.line,
+      titleColor: PALETTE.positive,
+      bg: PALETTE.cardBg,
+    });
+    let hy = boxY + 2;
+    wrappedHints.forEach((h, i) => {
+      items.push({
+        id: `whint-${i}`,
+        type: 'text',
+        x: boxX + 2,
+        y: hy,
+        width: textW,
+        height: h.lines.length,
+        wrap: true,
+        text: h.text,
+        color: h.color,
+      });
+      hy += h.lines.length + 1;
+    });
+    return { items, contentRows: Math.max(viewH, boxY + boxH + 2) };
+  }
+
+  const list = [...state.messages];
+  if (state.streamingRunId) {
+    const dots = TYPING_DOTS[state.animFrame % TYPING_DOTS.length];
+    list.push({
+      role: 'assistant',
+      text: state.streamingText || `Пишет${dots}`,
+      tools: [...state.activeTools],
+      steps: state.streamingSteps.length ? [...state.streamingSteps] : undefined,
+      streaming: true,
+    });
+  }
+  const queuedList = state.activeKey ? getQueueForSession(state.activeKey) : [];
+  for (const qItem of queuedList) {
+    list.push({
+      role: 'user',
+      text: qItem.text,
+      files: qItem.files || [],
+      queued: true,
+      queueId: qItem.id,
+      timestamp: qItem.createdAt,
+    });
+  }
+
+  const curWs = activeSession()?.workspace || { mode: 'none' };
+  const contentW = Math.max(20, innerW - 3);
+  const myNick = state.me?.username || 'вы';
+  for (let idx = 0; idx < list.length; idx++) {
+    const m = list[idx];
+    const isUser = m.role === 'user';
+    const isQueued = Boolean(m.queued);
+    const railColor = isQueued ? PALETTE.dim : isUser ? PALETTE.positive : PALETTE.botAccent;
+    const who = isUser ? myNick : '@kurisu';
+    const toolStr = !isUser && m.tools?.length ? ` [${m.tools.join(', ')}]` : '';
+
+    // Actions dropdown (···) on finished messages AND queued messages
+    let menuOpts = null;
+    if (isQueued) {
+      const qKey = state.activeKey;
+      const qId = m.queueId;
+      menuOpts = [
+        { text: 'отправить сейчас', onActivate: () => sendQueuedItemNow(qKey, qId) },
+        { text: 'вернуть в поле ввода', onActivate: () => restoreQueuedItemToComposer(qKey, qId) },
+        { text: 'удалить', onActivate: () => removeQueuedItem(qKey, qId) },
+      ];
+    } else if (!m.streaming) {
+      const opts = [];
+      const rawCopyText = String(m.text || '');
+      if (rawCopyText.trim()) {
+        opts.push({
+          text: 'копировать текст',
+          onActivate: () => {
+            if (navigator.clipboard?.writeText) {
+              navigator.clipboard.writeText(rawCopyText).catch(() => {});
+            } else {
+              try {
+                const ta = document.createElement('textarea');
+                ta.value = rawCopyText;
+                ta.style.position = 'fixed';
+                ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                ta.select();
+                document.execCommand('copy');
+                ta.remove();
+              } catch {}
+            }
+            showNotice('Текст скопирован');
+          },
+        });
+      }
+      let forkTargetId = null;
+      let rewindTargetId = null;
+      if (isSelfChatActive()) {
+        if (m.entryId) {
+          opts.push({
+            text: 'удалить',
+            onActivate: () => deleteSelfChatMessage(m.entryId),
+          });
+        }
+      } else if (activeSession()?.source !== 'agy') {
+        if (isUser && m.entryId) {
+          forkTargetId = m.entryId;
+          rewindTargetId = m.entryId;
+        } else if (!isUser) {
+          const prevUser = [...list.slice(0, idx)].reverse().find((x) => x.role === 'user' && x.entryId);
+          const nextUser = list.slice(idx + 1).find((x) => x.role === 'user' && x.entryId);
+          forkTargetId = (nextUser || prevUser)?.entryId || null;
+          rewindTargetId = prevUser?.entryId || null;
+        }
+      }
+      if (forkTargetId) {
+        opts.push({
+          text: 'дивергенция',
+          onActivate: () => openForkModal(forkTargetId, m.text),
+        });
+      }
+      if (rewindTargetId) {
+        opts.push({
+          text: 'скачок в прошлое',
+          onActivate: () => performTimeLeap(rewindTargetId),
+        });
+      }
+      if (opts.length) menuOpts = opts;
+    }
+
+    const menuW = 7; // ' (···) '
+    const maxBubbleTopW = Math.max(22, Math.min(contentW - 2, 48));
+    const headerLeft = fitText(`╭─ ${who}${toolStr} `, maxBubbleTopW - 3, true);
+    const bubbleLineW = Math.min(maxBubbleTopW, Math.max(textWidth(headerLeft) + 4, 28));
+    const ruleFill = Math.max(1, bubbleLineW - textWidth(headerLeft));
+
+    items.push({ id: `mh-${idx}`, type: 'text', x: 1, y, width: bubbleLineW, text: headerLeft + '─'.repeat(ruleFill), color: railColor });
+    y++;
+
+    const hasFiles = Array.isArray(m.files) && m.files.length > 0;
+    const hasArtifacts = Array.isArray(m.artifacts) && m.artifacts.length > 0;
+    const explorerLinks = !isUser && !m.streaming ? extractExplorerLinks(m.text, curWs) : [];
+    let displayRawText = explorerLinks.length
+      ? String(m.text || '').replace(/\[([^\]]+)\]\(explorer:\/\/[^)]+\)/gi, '').trim()
+      : String(m.text || '');
+    if (hasFiles && m.files.some((f) => f.kind === 'image')) {
+      displayRawText = displayRawText.replace(/!\[[^\]]*\]\((?:\/|file:\/\/\/)[^)\n]+\)/gi, '').trim();
+    }
+    const baseTextColor = isQueued ? PALETTE.muted : isUser ? PALETTE.userAccent : PALETTE.foreground;
+    const mdLinks = [];
+    const seenMdLinks = new Set();
+    const collectLink = (lnk) => {
+      if (!lnk?.url || seenMdLinks.has(lnk.url)) return;
+      seenMdLinks.add(lnk.url);
+      mdLinks.push(lnk);
+    };
+    const blocks = parseMessageBlocks(displayRawText);
+    const bodyW = Math.max(12, contentW - 2);
+    // Trim leading/trailing empty 'line' blocks around code/tables
+    while (blocks.length > 1 && blocks[0].kind === 'line' && !blocks[0].text.trim()) blocks.shift();
+    while (blocks.length > 1 && blocks[blocks.length - 1].kind === 'line' && !blocks[blocks.length - 1].text.trim()) blocks.pop();
+
+    const rendered = renderMarkdownBlocksToItems(blocks, {
+      idPrefix: `m${idx}`,
+      startY: y,
+      bodyX: 3,
+      bodyW,
+      railColor,
+      baseTextColor,
+      onCollectLink: collectLink,
+    });
+    items.push(...rendered.items);
+    y = rendered.endY;
+
+    // Render live agent checklist steps if present (AGY update_steps)
+    if (Array.isArray(m.steps) && m.steps.length) {
+      items.push(
+        { id: `mst-hr-${idx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
+        { id: `mst-h-${idx}`, type: 'text', x: 3, y, width: bodyW, text: 'шаги:', color: PALETTE.muted }
+      );
+      y++;
+      m.steps.forEach((st, si) => {
+        const icon =
+          st.status === 'done'
+            ? '✓ '
+            : st.status === 'in_progress'
+              ? '◐ '
+              : st.status === 'failed'
+                ? '✕ '
+                : '○ ';
+        const col =
+          st.status === 'done'
+            ? PALETTE.green
+            : st.status === 'in_progress'
+              ? PALETTE.amber
+              : st.status === 'failed'
+                ? PALETTE.negative
+                : PALETTE.dim;
+        items.push(
+          { id: `mst-r-${idx}-${si}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
+          {
+            id: `mst-${idx}-${si}`,
+            type: 'rich',
+            x: 3,
+            y,
+            width: bodyW,
+            runs: [
+              { text: '  ' + icon, color: col, bold: st.status === 'in_progress' },
+              {
+                text: fitText(st.title || '', Math.max(8, bodyW - 5), true),
+                color: st.status === 'done' ? PALETTE.muted : PALETTE.foreground,
+                strike: st.status === 'skipped',
+              },
+            ],
+          }
+        );
+        y++;
+      });
+    }
+
+    // Render captured Markdown artifacts (.md from write_file or AGY brain/)
+    const shownArtNames = new Set();
+    if (!isUser && !m.streaming && hasArtifacts) {
+      m.artifacts.slice(0, 6).forEach((art, aIdx) => {
+        if (art.name) shownArtNames.add(art.name.toLowerCase());
+        const sz = formatBytes(art.size);
+        const szPart = sz ? ` · ${sz}` : '';
+        const lbl = fitText(art.title || art.name || 'artifact.md', Math.max(10, contentW - textWidth(szPart) - 10), true);
+        items.push(
+          { id: `mar-r-${idx}-${aIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
+          {
+            id: `mar-${idx}-${aIdx}`,
+            type: 'button',
+            x: 3,
+            y,
+            text: `[📄 ${lbl}${szPart}]`,
+            color: PALETTE.positive,
+            bg: PALETTE.codeBg,
+            label: `открыть артефакт ${art.name || lbl}`,
+            onActivate: () => openMarkdownArtifactModal(art),
+          }
+        );
+        y++;
+      });
+    }
+
+    // Render clickable buttons for markdown links (https:// or file:/// in user storage / AGY brain)
+    if (!isUser && !m.streaming && mdLinks.length) {
+      const ownerId = state.me?.owner || '';
+      mdLinks.slice(0, 8).forEach((lnk, li) => {
+        const isWeb = /^https?:\/\//i.test(lnk.url);
+        const isFile = /^file:\/\//i.test(lnk.url);
+        if (!isWeb && !isFile) return;
+        const cleanFilePath = isFile ? decodeURIComponent(lnk.url.replace(/^file:\/\//i, '').replace(/#.*$/, '')) : '';
+        const baseName = cleanFilePath.split('/').pop() || '';
+        const isMdFile = isFile && /\.(?:md|markdown)$/i.test(cleanFilePath);
+        if (isMdFile && baseName && shownArtNames.has(baseName.toLowerCase())) return;
+        const storageMarker = ownerId ? `/user-repos/${ownerId}` : '';
+        const inPersonalStorage = isFile && storageMarker && cleanFilePath.includes(storageMarker);
+        const btnLabel = fitText(lnk.label || (isWeb ? lnk.url : baseName || 'файл'), Math.max(10, contentW - 10), true);
+        const btnTxt = isWeb ? `[↗ ${btnLabel}]` : isMdFile ? `[📄 ${btnLabel}]` : inPersonalStorage ? `[📁 ${btnLabel}]` : `[📄 ${btnLabel}]`;
+        items.push(
+          { id: `mlk-r-${idx}-${li}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
+          {
+            id: `mlk-${idx}-${li}`,
+            type: 'button',
+            x: 3,
+            y,
+            text: btnTxt,
+            color: PALETTE.positive,
+            bg: PALETTE.codeBg,
+            onActivate: () => {
+              if (isWeb) {
+                window.open(lnk.url, '_blank', 'noopener,noreferrer');
+              } else if (isMdFile) {
+                openMarkdownArtifactByPath(cleanFilePath, lnk.label || baseName);
+              } else if (inPersonalStorage) {
+                const rel = cleanFilePath.slice(cleanFilePath.indexOf(storageMarker) + storageMarker.length).replace(/^\/+/, '');
+                if (!rel) {
+                  openStorageAt('.', '');
+                } else {
+                  const parts = rel.split('/');
+                  const dirRel = parts.length > 1 ? parts.slice(0, -1).join('/') : '.';
+                  openStorageAt(dirRel, rel);
+                }
+              } else if (getNative()?.openInExplorer) {
+                openLocalInExplorer(cleanFilePath);
+              } else {
+                navigator.clipboard?.writeText(cleanFilePath).catch(() => {});
+                showNotice(`Путь скопирован: ${cleanFilePath}`);
+              }
+            },
+          }
+        );
+        y++;
+      });
+    }
+
+    // Render attached media/files received from Kurisu / AGY (inline image preview + download, or direct file download)
+    if (hasFiles) {
+      m.files.forEach((f, fIdx) => {
+        const sz = formatBytes(f.size);
+        const szPart = sz ? ` · ${sz}` : '';
+        if (f.kind === 'image') {
+          if (f.url && !m.streaming) {
+            const imgH = 10;
+            const imgW = Math.max(18, Math.min(bodyW - 2, 42));
+            for (let ri = 0; ri < imgH; ri++) {
+              items.push({ id: `mfi-r-${idx}-${fIdx}-${ri}`, type: 'text', x: 1, y: y + ri, width: 2, text: '│ ', color: railColor });
+            }
+            items.push({
+              id: `mfi-${idx}-${fIdx}`,
+              type: 'image',
+              x: 3,
+              y,
+              width: imgW,
+              height: imgH,
+              src: f.url,
+              fit: 'contain',
+              label: f.name || 'image.png',
+              bg: PALETTE.codeBg,
+              onActivate: () => {
+                state.modal = { kind: 'media-preview', file: f };
+                draw();
+              },
+            });
+            y += imgH;
+          }
+          items.push({ id: `mfr-${idx}-${fIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
+          const dlTxt = '[↓ скачать]';
+          const dlW = textWidth(dlTxt);
+          const nameBudget = Math.max(10, contentW - dlW - 9);
+          const prevTxt = `[🖼 ${fitText(f.name || 'image.png', nameBudget, true)}]`;
+          const prevW = textWidth(prevTxt);
+          items.push(
+            {
+              id: `mfv-${idx}-${fIdx}`,
+              type: 'button',
+              x: 3,
+              y,
+              text: prevTxt,
+              color: PALETTE.positive,
+              bg: PALETTE.codeBg,
+              label: `открыть изображение ${f.name}`,
+              onActivate: () => {
+                state.modal = { kind: 'media-preview', file: f };
+                draw();
+              },
+            },
+            {
+              id: `mfd-${idx}-${fIdx}`,
+              type: 'button',
+              x: 3 + prevW + 1,
+              y,
+              text: dlTxt,
+              color: PALETTE.muted,
+              bg: PALETTE.codeBg,
+              label: `скачать ${f.name}`,
+              onActivate: () => downloadMediaFile(f),
+            }
+          );
+          const szX = 3 + prevW + 1 + dlW + 1;
+          if (sz && szX + textWidth(sz) < innerW) {
+            items.push({ id: `mfs-${idx}-${fIdx}`, type: 'text', x: szX, y, width: Math.max(1, textWidth(sz)), text: sz, color: PALETTE.dim });
+          }
+        } else {
+          items.push({ id: `mfr-${idx}-${fIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
+          const icon = f.kind === 'audio' ? '♪' : f.kind === 'video' ? '▶' : '📄';
+          const nameBudget = Math.max(10, contentW - textWidth(szPart) - 10);
+          const fileTxt = `[${icon} ${fitText(f.name || 'file', nameBudget, true)}${szPart} ↓]`;
+          items.push({
+            id: `mfd-${idx}-${fIdx}`,
+            type: 'button',
+            x: 3,
+            y,
+            text: fileTxt,
+            color: PALETTE.positive,
+            bg: PALETTE.codeBg,
+            label: `скачать файл ${f.name}`,
+            onActivate: () => downloadMediaFile(f),
+          });
+        }
+        y++;
+      });
+    }
+
+    // Render clickable PC Explorer / Finder links extracted from Kurisu's message
+    if (explorerLinks.length) {
+      explorerLinks.forEach((lnk, lIdx) => {
+        const nameBudget = Math.max(10, contentW - 8);
+        const btnTxt = `[📂 ${fitText(lnk.label, nameBudget, true)}]`;
+        items.push(
+          { id: `mer-${idx}-${lIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
+          {
+            id: `mel-${idx}-${lIdx}`,
+            type: 'button',
+            x: 3,
+            y,
+            text: btnTxt,
+            color: PALETTE.positive,
+            bg: PALETTE.codeBg,
+            label: `открыть в проводнике ${lnk.path}`,
+            onActivate: () => openExplorerLink(lnk),
+          }
+        );
+        y++;
+      });
+    }
+
+    // Bottom bubble line extended ~6 chars right with timestamp (or "отправится позже") + muted flush (···) menu
+    const tsLabel = isQueued ? 'отправится позже' : m.timestamp ? formatShortTime(m.timestamp) : '';
+    const footText = tsLabel ? `╰─ ${tsLabel} ──────` : '╰────────';
+    const footW = textWidth(footText);
+    items.push({ id: `mf-${idx}`, type: 'text', x: 1, y, width: footW, text: footText, color: PALETTE.dim });
+    if (menuOpts) {
+      items.push({
+        id: `mact-${idx}`,
+        type: 'menu',
+        compact: true,
+        x: 1 + footW,
+        y,
+        width: 5,
+        text: '[···]',
+        color: PALETTE.dim,
+        label: 'действия с сообщением',
+        options: menuOpts,
+      });
+    }
+    y += 2;
+  }
+
+  if (state.pendingQuestion && state.pendingQuestion.sessionKey === state.activeKey && !state.streamingRunId) {
+    const qCnt = state.pendingQuestion.questions?.length || 1;
+    const btnTxt = qCnt > 1 ? `[? ответить на вопросы агента (${qCnt})]` : '[? ответить на вопрос агента]';
+    items.push({
+      id: 'btn-open-pending-q',
+      type: 'button',
+      x: 2,
+      y,
+      text: btnTxt,
+      color: PALETTE.positive,
+      bg: PALETTE.codeBg,
+      onActivate: () => openAskQuestionModal(state.pendingQuestion),
+    });
+    y += 2;
+  }
+
+  return { items, contentRows: Math.max(viewH, y) };
+}

@@ -10,7 +10,7 @@ $remoteArchive = "/tmp/kurisu-stage3a.tar.gz"
 
 Push-Location $RepoRoot
 try {
-    & tar.exe -czf $localArchive services/amadeus-chat-api services/kurisu-relay/relay.mjs scripts/apply-stage3a-remote.py
+    & tar.exe -czf $localArchive services/amadeus-chat-api services/kurisu-relay/relay.mjs services/kurisu-relay/device-sessions.mjs services/kurisu-relay/enrollment.mjs plugins/amadeus-bridge/core.mjs scripts/apply-stage3a-remote.py scripts/patch-openclaw-ram.py
     if ($LASTEXITCODE -ne 0) { throw "tar.exe failed ($LASTEXITCODE)" }
     & scp.exe -q -o BatchMode=yes $localArchive "${HostAlias}:${remoteArchive}"
     if ($LASTEXITCODE -ne 0) { throw "scp.exe failed ($LASTEXITCODE)" }

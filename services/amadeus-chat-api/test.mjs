@@ -1185,3 +1185,132 @@ rl.on("line", (line) => {
     await fs.rm(tmp, { recursive: true, force: true });
   }
 });
+
+test("multi-device /app/api/me, cross-device workspace binding, cache-busted HTML & module serving", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "amadeus-multidev-"));
+  const stateStore = new StateStore(path.join(tmp, "state.json"));
+  const distDir = path.join(tmp, "dist");
+  await fs.mkdir(distDir, { recursive: true });
+  await fs.writeFile(path.join(distDir, "KurisuConnect.exe"), Buffer.from("MZ-FAKE-EXE"));
+
+  let pilotCalls = 0;
+  let sentOutgoing = "";
+  const mockGateway = {
+    ready: true,
+    async request(method, params) {
+      if (method === "chat.send") {
+        sentOutgoing = params.message;
+        return { ok: true, runId: "run-md-1", status: "accepted" };
+      }
+      return { ok: true };
+    },
+  };
+
+  const { server } = createChatApiServer({
+    gateway: mockGateway,
+    openclawConfig: {
+      bindings: [{ agentId: "admin", match: { channel: "telegram", peer: { kind: "direct", id: "364441410" } } }],
+    },
+    internalKey: INTERNAL_KEY,
+    stateStore,
+    distRoot: distDir,
+    pilot: async (payload) => {
+      pilotCalls++;
+      if (payload.action === "devices") {
+        return {
+          devices: [
+            { id: "dev-work-1", binding: "bind-work", label: "DESKTOP-WORK", shares: [{ name: "kurisu-repo" }] },
+            { id: "dev-mac-2", binding: "bind-mac", label: "MacBook-Pro", shares: [{ name: "notes" }] },
+          ],
+        };
+      }
+      if (payload.action === "bindings") {
+        return {
+          bindings: [
+            { id: "bind-work", label: "DESKTOP-WORK" },
+            { id: "bind-mac", label: "MacBook-Pro" },
+            { id: "bind-home", label: "HOME-PC" },
+          ],
+        };
+      }
+      return { ok: true };
+    },
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+  const hdrs = {
+    "x-amadeus-internal-key": INTERNAL_KEY,
+    "x-amadeus-owner": "364441410",
+    "content-type": "application/json",
+  };
+
+  try {
+    // 1. Unified multi-device /app/api/me + desktopLatestVersion + 3s cache
+    const me1 = await (await fetch(`${base}/app/api/me`, { headers: hdrs })).json();
+    assert.equal(me1.desktopLatestVersion, "2.1.0");
+    assert.equal(me1.devices.length, 3);
+    assert.equal(me1.devices.filter((d) => d.online).length, 2);
+    assert.equal(me1.devices.find((d) => d.bindingId === "bind-work")?.folderName, "kurisu-repo");
+    assert.equal(me1.devices.find((d) => d.bindingId === "bind-home")?.online, false);
+    const callsAfterFirst = pilotCalls;
+    await fetch(`${base}/app/api/me`, { headers: hdrs });
+    assert.equal(pilotCalls, callsAfterFirst, "second /app/api/me within 3s should use pilotCache");
+
+    // 2. Cross-device remote workspace binding (without localPath!) + prompt hint
+    const sk = "agent:admin:amadeus:direct:364441410:proj-remote";
+    stateStore.upsertSession(sk, { owner: "364441410", title: "Remote Work" });
+    const wsRes = await fetch(`${base}/app/api/sessions/workspace`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({
+        sessionKey: sk,
+        mode: "pc",
+        bindingId: "bind-work",
+        deviceId: "dev-work-1",
+        deviceLabel: "DESKTOP-WORK",
+        name: "kurisu-repo",
+      }),
+    });
+    assert.equal(wsRes.status, 200);
+    const wsJson = await wsRes.json();
+    assert.equal(wsJson.workspace.bindingId, "bind-work");
+    assert.equal(wsJson.workspace.deviceLabel, "DESKTOP-WORK");
+
+    const sendRes = await fetch(`${base}/app/api/sessions/send`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ sessionKey: sk, message: "Посмотри файлы" }),
+    });
+    assert.equal(sendRes.status, 200);
+    assert.match(sentOutgoing, /on device "DESKTOP-WORK"/);
+
+    // 3. Cache-busted index.html & ES module serving
+    const html = await (await fetch(`${base}/app/`)).text();
+    assert.match(html, /\/app\/app\.js\?v=[a-z0-9]+/);
+    assert.match(html, /\/app\/styles\.css\?v=[a-z0-9]+/);
+
+    const modRes = await fetch(`${base}/app/modules/formatters.js`);
+    assert.equal(modRes.status, 200);
+    assert.match(await modRes.text(), /export function isDesktopOutdated/);
+
+    // 4. Desktop installer streaming endpoint
+    const instRes = await fetch(`${base}/app/api/desktop-installer?platform=windows`, { headers: hdrs });
+    assert.equal(instRes.status, 200);
+    assert.equal(await instRes.text(), "MZ-FAKE-EXE");
+
+    // 5. Desktop version comparison helper
+    const { compareSemver, isDesktopOutdated } = await import("./public/modules/formatters.js");
+    assert.equal(compareSemver("2.0.9", "2.1.0"), -1);
+    assert.equal(compareSemver("2.1.0", "2.1.0"), 0);
+    assert.equal(compareSemver("2.2.0", "2.1.0"), 1);
+    assert.equal(isDesktopOutdated({ desktopVersion: "", me: { desktopLatestVersion: "2.1.0" } }, true), true);
+    assert.equal(isDesktopOutdated({ desktopVersion: "2.0.5", me: { desktopLatestVersion: "2.1.0" } }, true), true);
+    assert.equal(isDesktopOutdated({ desktopVersion: "2.1.0", me: { desktopLatestVersion: "2.1.0" } }, true), false);
+    assert.equal(isDesktopOutdated({ desktopVersion: "", me: { desktopLatestVersion: "2.1.0" } }, false), false);
+  } finally {
+    server.close();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});

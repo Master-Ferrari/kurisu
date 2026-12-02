@@ -1,0 +1,759 @@
+import crypto from "node:crypto";
+import fsp from "node:fs/promises";
+import path from "node:path";
+
+import { isAgySessionKey } from "../agy-backend.mjs";
+import { isSelfChatKey, isSelfChatKeyForOwner, selfChatKeyForOwner } from "../self-chat.mjs";
+import {
+  classifySession,
+  formatHistoryMessages,
+  isSessionOwnedBy,
+  mintProjectSessionKey,
+  resolveTelegramTargetFromKey,
+} from "../user-scope.mjs";
+import { resolveVmPath } from "../vm-browser.mjs";
+import { escapeTgHtml, readJsonBody, sendJson, telegramCall, telegramSend, telegramSendFile } from "./helpers.mjs";
+
+const VALID_THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
+
+export async function handleSessionRoutes({
+  req,
+  res,
+  pathname,
+  urlObj,
+  owner,
+  agentId,
+  gateway,
+  stateStore,
+  adminService,
+  agyBackend,
+  selfChat,
+  storageArtifacts,
+  mediaStore,
+  vmOpts,
+  botToken,
+  fetchImpl,
+  activeRuns,
+  pendingMirrors,
+  pilotCache,
+  broadcastToOwner,
+  resolveTopicTitles,
+  syncAgySessionArtifacts,
+}) {
+  // GET /app/api/sessions
+  if (req.method === "GET" && pathname === "/app/api/sessions") {
+    const result = await gateway.request("sessions.list", {
+      limit: 250,
+      includeLastMessage: true,
+    });
+    const all = Array.isArray(result?.sessions) ? result.sessions : [];
+    const titleHints = resolveTopicTitles(owner);
+    const ownedMap = new Map();
+    for (const s of all) {
+      const k = s.key || s.sessionKey;
+      if (isSessionOwnedBy(k, owner, stateStore)) {
+        const enriched = { ...s, hasActiveRun: Boolean(s.hasActiveRun) || (activeRuns.get(k)?.size || 0) > 0 };
+        ownedMap.set(k, classifySession(enriched, stateStore, titleHints));
+      }
+    }
+    for (const k of stateStore.listOwnedKeys(owner)) {
+      if (!ownedMap.has(k) && !isAgySessionKey(k)) {
+        ownedMap.set(k, classifySession({ key: k, agentId, hasActiveRun: (activeRuns.get(k)?.size || 0) > 0 }, stateStore, titleHints));
+      }
+    }
+    for (const agySess of agyBackend.listSessionsForOwner(owner, stateStore)) {
+      ownedMap.set(agySess.key, agySess);
+    }
+    const owned = [...ownedMap.values()].sort(
+      (a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || (b.updatedAt || 0) - (a.updatedAt || 0)
+    );
+    sendJson(res, 200, { sessions: owned });
+    return true;
+  }
+
+  // POST /app/api/sessions/patch (rename, pin/unpin, model, thinkingLevel, autoApprove)
+  if (req.method === "POST" && pathname === "/app/api/sessions/patch") {
+    const body = await readJsonBody(req);
+    const key = String(body.sessionKey || "");
+    if (!isSessionOwnedBy(key, owner, stateStore)) {
+      sendJson(res, 403, { error: "Session does not belong to this user" });
+      return true;
+    }
+    const localPatch = { owner };
+    const gwPatch = { key };
+    let hasGwPatch = false;
+
+    if (typeof body.title === "string") {
+      const cleanTitle = body.title.trim().slice(0, 80);
+      if (!cleanTitle) {
+        sendJson(res, 400, { error: "Название чата не может быть пустым" });
+        return true;
+      }
+      localPatch.title = cleanTitle;
+      gwPatch.label = cleanTitle;
+      hasGwPatch = true;
+    }
+    if (typeof body.pinned === "boolean") {
+      localPatch.pinned = body.pinned;
+      gwPatch.pinned = body.pinned;
+      hasGwPatch = true;
+    }
+    if (typeof body.autoApprove === "boolean") {
+      localPatch.autoApprove = body.autoApprove;
+    }
+    if (typeof body.model === "string" && body.model.trim()) {
+      const cleanModel = body.model.trim().slice(0, 120);
+      localPatch.model = cleanModel;
+      gwPatch.model = cleanModel;
+      hasGwPatch = true;
+    }
+    if (typeof body.thinkingLevel === "string" && VALID_THINKING_LEVELS.has(body.thinkingLevel)) {
+      localPatch.thinkingLevel = body.thinkingLevel;
+      gwPatch.thinkingLevel = body.thinkingLevel;
+      hasGwPatch = true;
+    }
+
+    stateStore.upsertSession(key, localPatch);
+    if (isAgySessionKey(key)) {
+      const updated = agyBackend.patchSession(key, localPatch);
+      if (!updated) {
+        sendJson(res, 404, { error: "AGY session not found" });
+        return true;
+      }
+      broadcastToOwner(owner, "sessions", { action: "patched", sessionKey: key });
+      sendJson(res, 200, {
+        ok: true,
+        session: agyBackend.formatSessionSummary(updated, stateStore),
+      });
+      return true;
+    }
+    if (hasGwPatch) {
+      await gateway.request("sessions.patch", gwPatch).catch(() => {});
+    }
+    if (localPatch.title && botToken) {
+      const tgTarget = resolveTelegramTargetFromKey(key);
+      if (tgTarget?.threadId) {
+        telegramCall(
+          botToken,
+          "editForumTopic",
+          { chat_id: tgTarget.chatId, message_thread_id: tgTarget.threadId, name: localPatch.title },
+          fetchImpl
+        ).catch(() => {});
+      }
+    }
+    broadcastToOwner(owner, "sessions", { action: "patched", sessionKey: key });
+    sendJson(res, 200, {
+      ok: true,
+      session: classifySession({ key, agentId }, stateStore, resolveTopicTitles(owner)),
+    });
+    return true;
+  }
+
+  // POST /app/api/sessions/read
+  if (req.method === "POST" && pathname === "/app/api/sessions/read") {
+    const body = await readJsonBody(req);
+    const key = String(body.sessionKey || "");
+    if (isSelfChatKeyForOwner(key, owner)) {
+      sendJson(res, 200, { ok: true, lastReadAt: Date.now() });
+      return true;
+    }
+    if (!isSessionOwnedBy(key, owner, stateStore)) {
+      sendJson(res, 403, { error: "Session does not belong to this user" });
+      return true;
+    }
+    const readTs = Date.now();
+    stateStore.upsertSession(key, { owner, lastReadAt: readTs });
+    if (isAgySessionKey(key)) agyBackend.patchSession(key, { lastReadAt: readTs });
+    sendJson(res, 200, { ok: true });
+    return true;
+  }
+
+  // POST /app/api/sessions/delete
+  if (req.method === "POST" && pathname === "/app/api/sessions/delete") {
+    const body = await readJsonBody(req);
+    const key = String(body.sessionKey || "");
+    if (!isSessionOwnedBy(key, owner, stateStore)) {
+      sendJson(res, 403, { error: "Session does not belong to this user" });
+      return true;
+    }
+    activeRuns.delete(key);
+    if (isAgySessionKey(key)) {
+      agyBackend.deleteSession(key);
+    } else {
+      await gateway.request("sessions.delete", { key }).catch(() => {});
+    }
+    stateStore.deleteSession(key);
+    broadcastToOwner(owner, "sessions", { action: "deleted", sessionKey: key });
+    sendJson(res, 200, { ok: true });
+    return true;
+  }
+
+  // POST /app/api/sessions (create new dialog — OpenClaw/Telegram OR AGY)
+  if (req.method === "POST" && pathname === "/app/api/sessions") {
+    const body = await readJsonBody(req);
+    const engine = body.engine === "agy" ? "agy" : "openclaw";
+    const title =
+      typeof body.title === "string" && body.title.trim()
+        ? body.title.trim().slice(0, 80)
+        : engine === "agy"
+          ? "Новый диалог AGY"
+          : "Новый диалог";
+    if (engine === "agy") {
+      if (!adminService.hasAgyAccess(owner)) {
+        sendJson(res, 403, { error: "Доступ к AGY не включён для этого аккаунта" });
+        return true;
+      }
+      const created = agyBackend.createSession(owner, {
+        title,
+        model: typeof body.model === "string" ? body.model : "",
+        thinkingLevel: typeof body.thinkingLevel === "string" ? body.thinkingLevel : "high",
+      });
+      stateStore.upsertSession(created.key, {
+        owner,
+        title: created.title,
+        model: created.model,
+        thinkingLevel: created.thinkingLevel,
+        autoApprove: true,
+        workspace: { mode: "none" },
+      });
+      broadcastToOwner(owner, "sessions", { action: "created", sessionKey: created.key });
+      sendJson(res, 200, {
+        telegramCreated: false,
+        session: agyBackend.formatSessionSummary(created, stateStore),
+      });
+      return true;
+    }
+    const wantTelegram = body.telegram !== false && Boolean(botToken);
+    let key = "";
+    let telegramCreated = false;
+    if (wantTelegram) {
+      const topic = await telegramCall(
+        botToken,
+        "createForumTopic",
+        { chat_id: owner, name: title },
+        fetchImpl
+      ).catch(() => null);
+      const tid = topic?.message_thread_id;
+      if (Number.isSafeInteger(Number(tid)) && Number(tid) > 0) {
+        key = `agent:${agentId}:telegram:direct:${owner}:thread:${owner}:${Number(tid)}`;
+        telegramCreated = true;
+      }
+    }
+    if (!key) {
+      key = mintProjectSessionKey(agentId, owner);
+    }
+    stateStore.upsertSession(key, {
+      owner,
+      title,
+      workspace: { mode: "none" },
+    });
+    await gateway.request("sessions.patch", { key, label: title }).catch(() => {});
+    broadcastToOwner(owner, "sessions", { action: "created", sessionKey: key });
+    sendJson(res, 200, {
+      telegramCreated,
+      session: classifySession({ key, agentId, updatedAt: Date.now(), createdAt: Date.now() }, stateStore),
+    });
+    return true;
+  }
+
+  // POST /app/api/sessions/fork
+  if (req.method === "POST" && pathname === "/app/api/sessions/fork") {
+    const body = await readJsonBody(req);
+    const sourceKey = String(body.sessionKey || "");
+    const entryId = String(body.entryId || "").trim();
+    if (!isSessionOwnedBy(sourceKey, owner, stateStore)) {
+      sendJson(res, 403, { error: "Source session does not belong to this user" });
+      return true;
+    }
+    if (!entryId) {
+      sendJson(res, 400, { error: "entryId is required to fork" });
+      return true;
+    }
+    const srcMeta = stateStore.getSession(sourceKey);
+    const forkRes = await gateway.request("sessions.fork", {
+      sessionKey: sourceKey,
+      entryId,
+    });
+    const newKey = forkRes?.sessionKey;
+    if (!newKey) {
+      sendJson(res, 502, { error: "Gateway fork did not return a sessionKey" });
+      return true;
+    }
+    const title =
+      typeof body.title === "string" && body.title.trim()
+        ? body.title.trim().slice(0, 80)
+        : `Форк: ${srcMeta?.title || "диалог"}`;
+    stateStore.upsertSession(newKey, {
+      owner,
+      title,
+      forkedFrom: sourceKey,
+      workspace: srcMeta?.workspace || { mode: "none" },
+    });
+    await gateway.request("sessions.patch", { key: newKey, label: title }).catch(() => {});
+    broadcastToOwner(owner, "sessions", { action: "created", sessionKey: newKey });
+    sendJson(res, 200, {
+      session: classifySession({ key: newKey, agentId, updatedAt: Date.now(), createdAt: Date.now() }, stateStore),
+      editorText: forkRes?.editorText || "",
+    });
+    return true;
+  }
+
+  // POST /app/api/sessions/rewind
+  if (req.method === "POST" && pathname === "/app/api/sessions/rewind") {
+    const body = await readJsonBody(req);
+    const key = String(body.sessionKey || "");
+    const entryId = String(body.entryId || "").trim();
+    if (!isSessionOwnedBy(key, owner, stateStore)) {
+      sendJson(res, 403, { error: "Session does not belong to this user" });
+      return true;
+    }
+    if (!entryId) {
+      sendJson(res, 400, { error: "entryId is required to rewind" });
+      return true;
+    }
+    const rwRes = await gateway.request("sessions.rewind", {
+      sessionKey: key,
+      entryId,
+    });
+    sendJson(res, 200, {
+      ok: true,
+      sessionKey: key,
+      editorText: rwRes?.editorText || "",
+    });
+    return true;
+  }
+
+  // POST /app/api/sessions/workspace (bind none / pc [any device!] / vm folder)
+  if (req.method === "POST" && pathname === "/app/api/sessions/workspace") {
+    const body = await readJsonBody(req);
+    const key = String(body.sessionKey || "");
+    if (!isSessionOwnedBy(key, owner, stateStore)) {
+      sendJson(res, 403, { error: "Session does not belong to this user" });
+      return true;
+    }
+    const mode = body.mode;
+    let workspace = { mode: "none" };
+    if (mode === "pc") {
+      const localPath = typeof body.localPath === "string" ? body.localPath.trim() : "";
+      const bindingId = typeof body.bindingId === "string" ? body.bindingId.trim().slice(0, 128) : "";
+      const deviceId = typeof body.deviceId === "string" ? body.deviceId.trim().slice(0, 128) : "";
+      const deviceLabel = typeof body.deviceLabel === "string" ? body.deviceLabel.trim().slice(0, 80) : "";
+      if (!localPath && !bindingId && !deviceId && !deviceLabel) {
+        sendJson(res, 400, { error: "localPath or device binding is required for mode=pc" });
+        return true;
+      }
+      const rawName = typeof body.name === "string" ? body.name.trim() : "";
+      const name = rawName || (localPath ? path.basename(localPath) : "") || deviceLabel || "ПК";
+      workspace = {
+        mode: "pc",
+        name,
+        ...(localPath ? { localPath } : {}),
+        ...(bindingId ? { bindingId } : {}),
+        ...(deviceId ? { deviceId } : {}),
+        ...(deviceLabel ? { deviceLabel } : {}),
+      };
+    } else if (mode === "vm") {
+      const rootId = typeof body.rootId === "string" ? body.rootId : "";
+      const relPath = typeof body.relPath === "string" ? body.relPath : ".";
+      const resolved = await resolveVmPath(owner, rootId, relPath, vmOpts);
+      workspace = {
+        mode: "vm",
+        rootId: resolved.root.id,
+        relPath: resolved.relPath,
+        absPath: resolved.absPath,
+        name: resolved.relPath === "." ? resolved.root.label : path.basename(resolved.absPath),
+      };
+    } else if (mode !== "none") {
+      sendJson(res, 400, { error: "Invalid workspace mode" });
+      return true;
+    }
+    const saved = stateStore.upsertSession(key, { owner, workspace });
+    if (isAgySessionKey(key)) agyBackend.patchSession(key, { workspace });
+    pilotCache?.invalidate?.(owner);
+    broadcastToOwner(owner, "sessions", { action: "workspace", sessionKey: key, workspace: saved.workspace });
+    sendJson(res, 200, { ok: true, workspace: saved.workspace });
+    return true;
+  }
+
+  // GET /app/api/sessions/history?key=...
+  if (req.method === "GET" && pathname === "/app/api/sessions/history") {
+    const key = urlObj.searchParams.get("key") || "";
+    if (isSelfChatKey(key)) {
+      if (!isSelfChatKeyForOwner(key, owner)) {
+        sendJson(res, 403, { error: "Session does not belong to this user" });
+        return true;
+      }
+      const messages = selfChat.getHistory(owner, {
+        resolveFile: (p, opts) => mediaStore.registerFile(owner, agentId, p, opts),
+      });
+      sendJson(res, 200, {
+        sessionKey: key,
+        hasActiveRun: false,
+        workspace: { mode: "none" },
+        messages,
+      });
+      return true;
+    }
+    if (!isSessionOwnedBy(key, owner, stateStore)) {
+      sendJson(res, 403, { error: "Session does not belong to this user" });
+      return true;
+    }
+    if (isAgySessionKey(key)) {
+      const agySess = agyBackend.getSession(key);
+      if (!agySess || agySess.owner !== owner) {
+        sendJson(res, 404, { error: "AGY session not found" });
+        return true;
+      }
+      const sessMeta = stateStore.getSession(key);
+      const workspace = sessMeta?.workspace || agySess.workspace || { mode: "none" };
+      const messages = agyBackend.getHistory(key, {
+        resolveFile: (p, opts) => mediaStore.registerFile(owner, agentId, p, opts),
+      });
+      storageArtifacts
+        .syncFromHistoryMessages(owner, agentId, {
+          sessionKey: key,
+          sessionTitle: sessMeta?.title || agySess.title || "",
+          workspace,
+          messages,
+        })
+        .catch(() => {});
+      sendJson(res, 200, {
+        sessionKey: key,
+        hasActiveRun: agyBackend.hasActiveRun(key),
+        workspace,
+        pendingQuestion: agySess.pendingQuestion || null,
+        steps: agySess.steps || [],
+        messages,
+      });
+      return true;
+    }
+    const limit = Math.min(Math.max(Number(urlObj.searchParams.get("limit") || 600), 1), 1200);
+    const hist = await gateway.request("chat.history", { sessionKey: key, limit });
+    const managedRecords = mediaStore.readSessionManagedRecords(key);
+    const messages = formatHistoryMessages(hist?.messages, {
+      resolveFile: (p, opts) => mediaStore.registerFile(owner, agentId, p, opts),
+      managedRecords,
+    });
+    const sessMeta = stateStore.getSession(key);
+    const workspace = sessMeta?.workspace || { mode: "none" };
+    storageArtifacts
+      .syncFromHistoryMessages(owner, agentId, {
+        sessionKey: key,
+        sessionTitle: sessMeta?.title || "",
+        workspace,
+        messages,
+      })
+      .catch(() => {});
+    sendJson(res, 200, {
+      sessionKey: key,
+      hasActiveRun: (activeRuns.get(key)?.size || 0) > 0,
+      workspace,
+      messages,
+    });
+    return true;
+  }
+
+  // POST /app/api/selfchat/delete
+  if (req.method === "POST" && pathname === "/app/api/selfchat/delete") {
+    const body = await readJsonBody(req);
+    const entryId = String(body.entryId || "").trim();
+    if (!entryId) {
+      sendJson(res, 400, { error: "entryId is required" });
+      return true;
+    }
+    const deleted = selfChat.deleteMessage(owner, entryId);
+    if (deleted) {
+      broadcastToOwner(owner, "selfchat", {
+        sessionKey: selfChatKeyForOwner(owner),
+        action: "delete",
+        entryId,
+      });
+    }
+    sendJson(res, 200, { ok: true, deleted });
+    return true;
+  }
+
+  // POST /app/api/sessions/send
+  if (req.method === "POST" && pathname === "/app/api/sessions/send") {
+    const body = await readJsonBody(req);
+    const key = String(body.sessionKey || "");
+    const rawMessage = typeof body.message === "string" ? body.message.trim() : "";
+    const attachedFiles = storageArtifacts.resolveUploadedFilesForSend(owner, body.attachments);
+    if (isSelfChatKey(key)) {
+      if (!isSelfChatKeyForOwner(key, owner)) {
+        sendJson(res, 403, { error: "Session does not belong to this user" });
+        return true;
+      }
+      if (!rawMessage && !attachedFiles.length) {
+        sendJson(res, 400, { error: "Message cannot be empty" });
+        return true;
+      }
+      for (const f of attachedFiles) {
+        await storageArtifacts.recordCloudArtifact(owner, agentId, {
+          absPath: f.absPath,
+          name: f.name,
+          mime: f.mime,
+          size: f.size,
+          sessionKey: key,
+          sessionTitle: "Самочат",
+          origin: "user",
+          copyIntoStorage: false,
+        });
+      }
+      const msg = selfChat.appendMessage(owner, {
+        text: rawMessage,
+        filePaths: attachedFiles,
+        resolveFile: (p, opts) => mediaStore.registerFile(owner, agentId, p, opts),
+      });
+      broadcastToOwner(owner, "selfchat", {
+        sessionKey: key,
+        action: "append",
+        message: msg,
+      });
+      sendJson(res, 200, { ok: true, engine: "self", message: msg });
+      return true;
+    }
+    const thinking = VALID_THINKING_LEVELS.has(body.thinking) ? body.thinking : undefined;
+    const wantMirror = Boolean(body.deliver) && key.includes(":telegram:direct:");
+    if (!isSessionOwnedBy(key, owner, stateStore)) {
+      sendJson(res, 403, { error: "Session does not belong to this user" });
+      return true;
+    }
+    if (!rawMessage && !attachedFiles.length) {
+      sendJson(res, 400, { error: "Message cannot be empty" });
+      return true;
+    }
+
+    if (isAgySessionKey(key)) {
+      if (!adminService.hasAgyAccess(owner)) {
+        sendJson(res, 403, { error: "Доступ к AGY не включён для этого аккаунта" });
+        return true;
+      }
+      const sessMeta = stateStore.getSession(key);
+      const agySess = agyBackend.getSession(key);
+      if (!agySess || agySess.owner !== owner) {
+        sendJson(res, 404, { error: "AGY session not found" });
+        return true;
+      }
+      const sessTitle = sessMeta?.title || agySess.title || String(body.sessionTitle || "");
+      for (const f of attachedFiles) {
+        await storageArtifacts.recordCloudArtifact(owner, agentId, {
+          absPath: f.absPath,
+          name: f.name,
+          mime: f.mime,
+          size: f.size,
+          sessionKey: key,
+          sessionTitle: sessTitle,
+          origin: "user",
+          copyIntoStorage: false,
+        });
+      }
+      const seenTools = new Set();
+      const result = agyBackend.sendTurn({
+        sessionKey: key,
+        owner,
+        text: rawMessage,
+        attachments: attachedFiles,
+        model: sessMeta?.model || agySess.model,
+        thinkingLevel: thinking || sessMeta?.thinkingLevel || agySess.thinkingLevel || "high",
+        workspace: sessMeta?.workspace || agySess.workspace || { mode: "none" },
+        autoApprove: sessMeta?.autoApprove !== undefined ? Boolean(sessMeta.autoApprove) : Boolean(agySess.autoApprove ?? true),
+        onDelta: ({ runId, text, tools }) => {
+          for (const t of tools || []) {
+            if (!seenTools.has(t)) {
+              seenTools.add(t);
+              broadcastToOwner(owner, "tool", { sessionKey: key, runId, data: { name: t, phase: "start" } });
+            }
+          }
+          broadcastToOwner(owner, "chat", {
+            sessionKey: key,
+            runId,
+            state: "delta",
+            message: { role: "assistant", content: [{ type: "text", text }] },
+          });
+        },
+        onSteps: ({ runId, steps }) => {
+          broadcastToOwner(owner, "steps", { sessionKey: key, runId, steps });
+        },
+        onQuestion: ({ runId, question }) => {
+          broadcastToOwner(owner, "question", { sessionKey: key, runId, question });
+        },
+        onFinal: ({ runId, text, aborted }) => {
+          syncAgySessionArtifacts(owner, agentId, key).catch(() => {});
+          broadcastToOwner(owner, "chat", {
+            sessionKey: key,
+            runId,
+            state: aborted ? "aborted" : "final",
+            message: { role: "assistant", content: [{ type: "text", text }] },
+          });
+        },
+        onError: ({ runId, error }) => {
+          broadcastToOwner(owner, "chat", {
+            sessionKey: key,
+            runId,
+            state: "error",
+            errorMessage: error,
+          });
+        },
+      });
+      broadcastToOwner(owner, "sessions", { action: "sent", sessionKey: key, runId: result.runId });
+      sendJson(res, 200, { ok: true, runId: result.runId, status: "accepted", engine: "agy" });
+      return true;
+    }
+
+    const openclawAttachments = [];
+    const largeFileNotes = [];
+    const sessMeta = stateStore.getSession(key);
+    const sessTitle = sessMeta?.title || String(body.sessionTitle || "");
+    for (const f of attachedFiles) {
+      await storageArtifacts.recordCloudArtifact(owner, agentId, {
+        absPath: f.absPath,
+        name: f.name,
+        mime: f.mime,
+        size: f.size,
+        sessionKey: key,
+        sessionTitle: sessTitle,
+        origin: "user",
+        copyIntoStorage: false,
+      });
+      const canSendInline =
+        (f.kind === "image" && f.size <= 6 * 1024 * 1024) ||
+        (f.kind !== "image" && f.size <= 20 * 1024 * 1024);
+      if (canSendInline) {
+        try {
+          const buf = await fsp.readFile(f.absPath);
+          openclawAttachments.push({
+            fileName: f.name,
+            mimeType: f.mime,
+            content: buf.toString("base64"),
+          });
+        } catch {
+          largeFileNotes.push(`[Прикреплён артефакт: ${f.name} -> ${f.absPath}]`);
+        }
+      } else {
+        const mb = (f.size / (1024 * 1024)).toFixed(1);
+        largeFileNotes.push(`[Прикреплён артефакт: ${f.name} (${mb} MB) -> ${f.absPath}]`);
+      }
+    }
+
+    const ws = sessMeta?.workspace;
+    const userBody = [rawMessage, ...largeFileNotes].filter(Boolean).join("\n\n") || "Прикреплены файлы.";
+    let outgoing = userBody;
+    if (ws?.mode === "vm" && ws.absPath) {
+      outgoing = `[Amadeus workspace: VM dir ${ws.absPath}]\n\n${userBody}`;
+    } else if (ws?.mode === "pc" && (ws.name || ws.deviceLabel)) {
+      const devHint = ws.deviceLabel ? ` on device "${ws.deviceLabel}"` : "";
+      const pathHint = ws.localPath ? ` (${ws.localPath})` : "";
+      outgoing = `[Amadeus workspace: PC folder "${ws.name || "project"}"${devHint}${pathHint} via amadeus_* tools; clickable Explorer/artifact links supported via markdown link to explorer://rel/path or full local path]\n\n${userBody}`;
+    }
+
+    let mirrorInfo = null;
+    if (wantMirror && botToken) {
+      const tgTarget = resolveTelegramTargetFromKey(key);
+      if (tgTarget) {
+        const bigNames = attachedFiles
+          .filter((f) => f.size > 49 * 1024 * 1024)
+          .map((f) => `📎 ${f.name} (${(f.size / (1024 * 1024)).toFixed(1)} MB — в Amadeus)`);
+        const quoteSrc =
+          [rawMessage, ...bigNames].filter(Boolean).join("\n") ||
+          attachedFiles.map((f) => `📎 ${f.name}`).join("\n");
+        const quoteText = quoteSrc.length > 3500 ? quoteSrc.slice(0, 3500) + "…" : quoteSrc;
+        const echo = await telegramSend(
+          botToken,
+          {
+            chat_id: tgTarget.chatId,
+            ...(tgTarget.threadId ? { message_thread_id: tgTarget.threadId } : {}),
+            text: `<b>💻 Из Amadeus:</b>\n<blockquote>${escapeTgHtml(quoteText)}</blockquote>`,
+            parse_mode: "HTML",
+            disable_notification: true,
+          },
+          fetchImpl
+        ).catch(() => null);
+        let replyToId = echo?.message_id;
+        for (const f of attachedFiles) {
+          if (f.size <= 49 * 1024 * 1024) {
+            const reg = mediaStore.registerFile(owner, agentId, f.absPath, { filename: f.name, mime: f.mime });
+            const entry = reg ? mediaStore.getForOwner(reg.token, owner) : null;
+            if (entry) {
+              await telegramSendFile(
+                botToken,
+                { chatId: tgTarget.chatId, threadId: tgTarget.threadId, replyToMessageId: replyToId, entry },
+                fetchImpl
+              ).catch(() => null);
+            }
+          }
+        }
+        mirrorInfo = {
+          sessionKey: key,
+          chatId: tgTarget.chatId,
+          threadId: tgTarget.threadId,
+          replyToMessageId: replyToId,
+          sentAt: Date.now(),
+          sentKeys: new Set(),
+        };
+      }
+    }
+
+    const runId = crypto.randomUUID();
+    const resp = await gateway.request(
+      "chat.send",
+      {
+        sessionKey: key,
+        message: outgoing,
+        ...(openclawAttachments.length ? { attachments: openclawAttachments } : {}),
+        ...(thinking ? { thinking } : {}),
+        deliver: false,
+        idempotencyKey: runId,
+      },
+      60000
+    );
+    const finalRunId = resp?.runId || runId;
+    let runSet = activeRuns.get(key);
+    if (!runSet) {
+      runSet = new Set();
+      activeRuns.set(key, runSet);
+    }
+    runSet.add(finalRunId);
+    setTimeout(() => {
+      activeRuns.get(key)?.delete(finalRunId);
+      if (activeRuns.get(key)?.size === 0) activeRuns.delete(key);
+    }, 15 * 60 * 1000).unref?.();
+    if (mirrorInfo) {
+      pendingMirrors.set(finalRunId, mirrorInfo);
+      setTimeout(() => pendingMirrors.delete(finalRunId), 15 * 60 * 1000).unref?.();
+    }
+    broadcastToOwner(owner, "sessions", { action: "sent", sessionKey: key, runId: finalRunId });
+    sendJson(res, 200, { ok: true, runId: finalRunId, status: resp?.status, mirrored: Boolean(mirrorInfo) });
+    return true;
+  }
+
+  // POST /app/api/sessions/abort
+  if (req.method === "POST" && pathname === "/app/api/sessions/abort") {
+    const body = await readJsonBody(req);
+    const key = String(body.sessionKey || "");
+    if (!isSessionOwnedBy(key, owner, stateStore)) {
+      sendJson(res, 403, { error: "Session does not belong to this user" });
+      return true;
+    }
+    if (isAgySessionKey(key)) {
+      agyBackend.abortTurn(key);
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+    if (body.runId) {
+      pendingMirrors.delete(String(body.runId));
+      activeRuns.get(key)?.delete(String(body.runId));
+      if (activeRuns.get(key)?.size === 0) activeRuns.delete(key);
+    } else {
+      activeRuns.delete(key);
+    }
+    await gateway.request("chat.abort", {
+      sessionKey: key,
+      ...(body.runId ? { runId: String(body.runId) } : {}),
+    });
+    sendJson(res, 200, { ok: true });
+    return true;
+  }
+
+  return false;
+}

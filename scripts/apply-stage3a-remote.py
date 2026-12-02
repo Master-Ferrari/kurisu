@@ -27,6 +27,9 @@ CHAT_KEY_FILE = Path("/etc/kurisu-connect/chat-api.key")
 USER_CHAT_KEY_FILE = HOME / ".config/amadeus-chat-api.key"
 RELAY_FILE = Path("/opt/kurisu-connect/relay.mjs")
 RELAY_BAK = Path("/opt/kurisu-connect/relay.mjs.before-stage3a")
+RELAY_SESSIONS_FILE = Path("/opt/kurisu-connect/device-sessions.mjs")
+RELAY_ENROLL_FILE = Path("/opt/kurisu-connect/enrollment.mjs")
+BRIDGE_CORE_FILE = Path("/opt/kurisu-connect/plugins/amadeus-bridge/core.mjs")
 RELAY_DROPIN_DIR = Path("/etc/systemd/system/kurisu-relay.service.d")
 RELAY_DROPIN = RELAY_DROPIN_DIR / "chat-api.conf"
 
@@ -147,13 +150,45 @@ WantedBy=default.target
     run_user_systemctl("restart", "amadeus-chat-api.service")
     print("[service] Started amadeus-chat-api.service")
 
-    # 4. Backup & update kurisu-relay.mjs + LoadCredential drop-in
+    # 4. Backup & update kurisu-relay files (multi-device sessions + enrollment + relay)
     if not RELAY_BAK.exists() and RELAY_FILE.exists():
         shutil.copy2(RELAY_FILE, RELAY_BAK)
         print(f"[backup] Saved {RELAY_BAK}")
     RELAY_FILE.write_text(relay_src.read_text(encoding="utf-8").replace("\r\n", "\n"), encoding="utf-8")
     os.chown(RELAY_FILE, 0, 0)
     os.chmod(RELAY_FILE, 0o644)
+
+    for rel_sub, dst_path in [
+        ("services/kurisu-relay/device-sessions.mjs", RELAY_SESSIONS_FILE),
+        ("services/kurisu-relay/enrollment.mjs", RELAY_ENROLL_FILE),
+    ]:
+        src_p = staging / rel_sub
+        if src_p.exists():
+            dst_path.write_text(src_p.read_text(encoding="utf-8").replace("\r\n", "\n"), encoding="utf-8")
+            os.chown(dst_path, 0, 0)
+            os.chmod(dst_path, 0o644)
+            print(f"[relay] Installed {dst_path.name}")
+
+    # 5. Update amadeus-bridge core.mjs (multi-device workspace routing) if changed
+    bridge_core_src = staging / "plugins/amadeus-bridge/core.mjs"
+    if bridge_core_src.exists() and BRIDGE_CORE_FILE.parent.exists():
+        new_core = bridge_core_src.read_text(encoding="utf-8").replace("\r\n", "\n")
+        old_core = BRIDGE_CORE_FILE.read_text(encoding="utf-8") if BRIDGE_CORE_FILE.exists() else ""
+        if new_core != old_core:
+            BRIDGE_CORE_FILE.write_text(new_core, encoding="utf-8")
+            os.chown(BRIDGE_CORE_FILE, 0, 0)
+            os.chmod(BRIDGE_CORE_FILE, 0o644)
+            print("[bridge] Updated amadeus-bridge/core.mjs (restarting openclaw-gateway)")
+            run_user_systemctl("restart", "openclaw-gateway.service")
+
+    # 6. Verify OpenClaw low-memory RAM patches are intact
+    ram_patch_script = staging / "scripts/patch-openclaw-ram.py"
+    if ram_patch_script.exists():
+        rp = subprocess.run([sys.executable, str(ram_patch_script), "verify"], capture_output=True, text=True)
+        if rp.stdout.strip():
+            print(rp.stdout.strip())
+        if rp.returncode != 0:
+            print(f"[warn] RAM patch verify exited {rp.returncode}: {rp.stderr.strip()}")
 
     RELAY_DROPIN_DIR.mkdir(parents=True, exist_ok=True)
     RELAY_DROPIN.write_text(
