@@ -1153,6 +1153,7 @@ export async function handleSessionRoutes({
       pendingMirrors.set(finalRunId, mirrorInfo);
       setTimeout(() => pendingMirrors.delete(finalRunId), 15 * 60 * 1000).unref?.();
     }
+    broadcastToOwner(owner, "status", { sessionKey: key, runId: finalRunId, text: "ожидание ответа…" });
     broadcastToOwner(owner, "sessions", { action: "sent", sessionKey: key, runId: finalRunId });
     sendJson(res, 200, { ok: true, runId: finalRunId, status: resp?.status, mirrored: Boolean(mirrorInfo) });
     return true;

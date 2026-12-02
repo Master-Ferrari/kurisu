@@ -1047,7 +1047,8 @@ export function createAgyBackend({
     abortTurn(key);
     const s = sessions.get(String(key || ""));
     if (s?.conversationId) {
-      loadedAcpSessions.delete(s.conversationId);
+      const ownerClient = acpClients.get(String(s.owner || ""));
+      ownerClient?.loadedAcpSessions?.delete(s.conversationId);
       acpSessionListeners.delete(s.conversationId);
       activeTurns.delete(s.conversationId);
       const bg = bgTurns.get(s.conversationId);
@@ -1124,7 +1125,8 @@ export function createAgyBackend({
     }
     abortTurn(key);
     if (s.conversationId) {
-      loadedAcpSessions.delete(s.conversationId);
+      const ownerClient = acpClients.get(String(owner));
+      ownerClient?.loadedAcpSessions?.delete(s.conversationId);
       acpSessionListeners.delete(s.conversationId);
       activeTurns.delete(s.conversationId);
       const bg = bgTurns.get(s.conversationId);
@@ -1333,6 +1335,7 @@ export function createAgyBackend({
     const kind = upd?.sessionUpdate;
     if (kind === "agent_message_chunk" && upd.content?.type === "text" && typeof upd.content.text === "string") {
       col.accumulatedText += upd.content.text;
+      col.onStatus?.({ runId: col.runId, text: "пишет…" });
       col.onDelta({ runId: col.runId, text: col.accumulatedText, tools: [...col.toolsSet], steps: col.latestSteps });
       return true;
     }
@@ -1743,6 +1746,7 @@ export function createAgyBackend({
         if (workspace?.mode === "vm" && workspace.absPath && fs.existsSync(workspace.absPath)) {
           cwd = workspace.absPath;
         } else if (workspace?.mode === "pc") {
+          onStatus?.({ runId, text: "подключение среды пк…" });
           const pcMount = await resolvePcMount(owner, workspace);
           if (pcMount?.online && pcMount.rootReal) {
             cwd = pcMount.rootReal;
@@ -1782,6 +1786,10 @@ export function createAgyBackend({
           fs.mkdirSync(cwd, { recursive: true, mode: 0o750 });
         } catch {}
 
+        onStatus?.({
+          runId,
+          text: acpClients.get(ownerStr)?.proc ? "инициализация сессии…" : "запуск AGY…",
+        });
         const client = await ensureAcp(ownerStr, extraBindDirs);
 
         const envSig = JSON.stringify({
@@ -1820,6 +1828,7 @@ export function createAgyBackend({
         if (s.conversationId && client.loadedAcpSessions.has(s.conversationId)) {
           acpSid = s.conversationId;
         } else if (s.conversationId) {
+          onStatus?.({ runId, text: "инициализация сессии…" });
           try {
             await rpcRequest(client, "session/load", { sessionId: s.conversationId, cwd, mcpServers }, 30_000);
             acpSid = s.conversationId;
@@ -1835,6 +1844,7 @@ export function createAgyBackend({
             }
           }
         } else {
+          onStatus?.({ runId, text: "инициализация сессии…" });
           const created = await createFreshSession();
           acpSid = created?.sessionId || "";
           if (acpSid) {
@@ -1870,6 +1880,7 @@ export function createAgyBackend({
         // Set selected model/effort variant cleanly
         const targetModelId = resolveAcpModelId(useModel, useEffort);
         if (targetModelId) {
+          onStatus?.({ runId, text: "настройка модели…" });
           await rpcRequest(client, "session/set_model", { sessionId: acpSid, modelId: targetModelId }, 15_000).catch(() => {});
         }
 
@@ -1892,6 +1903,7 @@ export function createAgyBackend({
         ensurePersistentAcpListener(s, acpSid);
         activeTurns.set(acpSid, collector);
 
+        onStatus?.({ runId, text: "ожидание ответа…" });
         await rpcRequest(
           client,
           "session/prompt",

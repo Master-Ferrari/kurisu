@@ -141,7 +141,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     list.push({
       role: 'assistant',
       text: state.streamingText || '',
-      liveStatus: liveStatus || (state.streamingText ? '' : `пишет${dots}`),
+      liveStatus: liveStatus || (state.streamingText ? '' : `ожидание ответа${dots}`),
       liveSpin: spin,
       tools: [...state.activeTools],
       steps: state.streamingSteps.length ? [...state.streamingSteps] : undefined,

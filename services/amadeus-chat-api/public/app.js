@@ -4754,7 +4754,7 @@ async function sendMessage(overrideText = null, opts = null) {
   stopStreamRevealLoop();
   state.streamingRunId = 'pending';
   state.streamingText = '';
-  state.streamingStatus = '';
+  state.streamingStatus = 'отправка…';
   state.streamingSteps = [];
   state.activeTools = [];
   startStreamWatchdog();
@@ -4967,8 +4967,11 @@ async function handleStreamEvent(eventName, rawData) {
       if (p.sessionKey !== state.activeKey) return;
       state.lastStreamEventAt = Date.now();
       const name = p.data?.name || p.data?.tool;
-      if (name && !state.activeTools.includes(name)) {
-        state.activeTools.push(name);
+      if (name) {
+        if (!state.activeTools.includes(name)) state.activeTools.push(name);
+        if (!state.streamingStatus || state.streamingStatus === 'отправка…' || state.streamingStatus === 'ожидание ответа…') {
+          state.streamingStatus = `выполняет ${name}…`;
+        }
         draw();
       }
       return;
@@ -4995,6 +4998,7 @@ async function handleStreamEvent(eventName, rawData) {
         state.streamingRunId = p.runId || state.streamingRunId || 'active';
         const t = extractText(p.message);
         if (t) {
+          state.streamingStatus = 'пишет…';
           setStreamingTargetText(t);
         } else {
           draw();

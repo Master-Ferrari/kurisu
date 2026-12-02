@@ -1996,9 +1996,11 @@ test("AGY backend supports fork (divergence) and rewind (time-leap) with context
   assert.equal(forked.session.replayContextMessages.length, 2);
   assert.equal(orig.messages.length, 4);
 
-  // Rewind original at u_2 -> truncates original to [u_1, a_1] and returns editorText
+  // Rewind original at u_2 -> truncates original to [u_1, a_1] and returns editorText (even with active conversationId!)
+  orig.conversationId = "conv-rewind-test-1";
   const rw = agy.rewindSession(orig.key, "364441410", "u_2");
   assert.equal(rw.ok, true);
+  assert.equal(orig.conversationId, "");
   assert.equal(rw.editorText, "второй вопрос");
   assert.equal(orig.messages.length, 2);
   assert.equal(orig.replayContextMessages.length, 2);
