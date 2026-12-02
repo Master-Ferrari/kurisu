@@ -4370,6 +4370,74 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
+// Global two-finger pinch-to-zoom gesture on touch devices: gradually changes font size anywhere in the app
+(() => {
+  let pinchStartDist = 0;
+  let pinchStartIdx = 0;
+  let pinchLastIdx = -1;
+
+  const touchDist = (t0, t1) => Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+  const currentFontIdx = () => {
+    const exact = FONT_SIZES.indexOf(state.fontSize);
+    if (exact >= 0) return exact;
+    let best = 0;
+    for (let i = 1; i < FONT_SIZES.length; i++) {
+      if (Math.abs(FONT_SIZES[i] - state.fontSize) < Math.abs(FONT_SIZES[best] - state.fontSize)) best = i;
+    }
+    return best;
+  };
+
+  window.addEventListener(
+    'touchstart',
+    (e) => {
+      if (e.touches && e.touches.length === 2) {
+        const d = touchDist(e.touches[0], e.touches[1]);
+        if (d > 10) {
+          pinchStartDist = d;
+          pinchStartIdx = currentFontIdx();
+          pinchLastIdx = pinchStartIdx;
+        }
+      }
+    },
+    { passive: true, capture: true }
+  );
+
+  window.addEventListener(
+    'touchmove',
+    (e) => {
+      if (!e.touches || e.touches.length !== 2) return;
+      const d = touchDist(e.touches[0], e.touches[1]);
+      if (d <= 10) return;
+      if (pinchStartDist <= 0) {
+        pinchStartDist = d;
+        pinchStartIdx = currentFontIdx();
+        pinchLastIdx = pinchStartIdx;
+        return;
+      }
+      e.preventDefault();
+      const ratio = d / pinchStartDist;
+      const deltaSteps = Math.round(Math.log(ratio) / Math.log(1.11));
+      const targetIdx = Math.max(0, Math.min(FONT_SIZES.length - 1, pinchStartIdx + deltaSteps));
+      if (targetIdx !== pinchLastIdx) {
+        pinchLastIdx = targetIdx;
+        const nextSize = FONT_SIZES[targetIdx];
+        applyFontSize(nextSize);
+        showNotice(`кегль: ${nextSize}`, 900);
+      }
+    },
+    { passive: false, capture: true }
+  );
+
+  const endPinch = (e) => {
+    if (!e.touches || e.touches.length < 2) {
+      pinchStartDist = 0;
+      pinchLastIdx = -1;
+    }
+  };
+  window.addEventListener('touchend', endPinch, { passive: true, capture: true });
+  window.addEventListener('touchcancel', endPinch, { passive: true, capture: true });
+})();
+
 // Android WebView hardware Back button integration
 window.__amadeusBack = () => {
   if (state.modal) {

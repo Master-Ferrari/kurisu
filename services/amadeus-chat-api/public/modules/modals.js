@@ -1657,12 +1657,15 @@ export function buildModalOverlay(ctx) {
     const hasMultiDevices = devicesList.length > 1;
     const devTabTitle = hasMultiDevices ? `устройства (${devicesList.length})` : fitText(devFullName, 20, true);
     const w = Math.min(state.cols - 4, 78);
-    const pcListRows = Math.min(7, Math.max(2, devicesList.length || 1));
+    const pcHintText = 'выбери любое онлайн-устройство выше; сменить локальную папку можно в десктоп-версии.';
+    const pcHintLines = !getNative() ? wrapWords(pcHintText, Math.max(16, w - 6)) : [];
+    const pcFooterRows = getNative() ? 1 : Math.max(1, pcHintLines.length);
+    const pcListRows = Math.min(7, Math.max(2, devicesList.length || 2));
     const h =
       tab === 'vm'
         ? Math.min(state.rows - 4, 19)
         : tab === 'pc'
-          ? Math.min(state.rows - 4, 11 + pcListRows)
+          ? Math.min(state.rows - 4, 10 + pcListRows + pcFooterRows)
           : 10;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
@@ -1718,17 +1721,20 @@ export function buildModalOverlay(ctx) {
 
       const devScrollItems = [];
       const listW = Math.max(24, w - 6);
+      let emptyRows = 2;
       if (!devicesList.length) {
+        const emptyTxt = 'устройства ещё не подключены — выбери папку в десктоп-приложении Amadeus.';
+        emptyRows = Math.max(2, wrapWords(emptyTxt, Math.max(14, listW - 2)).length);
         devScrollItems.push({
           id: 'wsp-empty',
           type: 'text',
           x: 0,
           y: 0,
           width: listW - 2,
-          text: 'устройства ещё не подключены — выбери папку в десктоп-приложении Amadeus.',
+          text: emptyTxt,
           color: PALETTE.dim,
           wrap: true,
-          height: 2,
+          height: emptyRows,
         });
       } else {
         devicesList.forEach((dev, di) => {
@@ -1786,19 +1792,20 @@ export function buildModalOverlay(ctx) {
         });
       }
 
+      const actualScrollH = Math.max(2, h - 10 - pcFooterRows);
       items.push({
         id: 'wsp-dev-scroll',
         type: 'scroll',
         x: 3,
         y: 8,
         width: listW,
-        height: pcListRows,
+        height: actualScrollH,
         label: 'список устройств',
-        contentRows: Math.max(pcListRows, devicesList.length || 2),
+        contentRows: Math.max(actualScrollH, devicesList.length || emptyRows),
         items: devScrollItems,
       });
 
-      const bottomY = h - 2;
+      const bottomY = h - 1 - pcFooterRows;
       if (native) {
         const pickTxt = fitText(`[выбрать папку на этом ПК${localDevLabel ? ` (${localDevLabel})` : ''}]`, w - 6, true);
         items.push({
@@ -1836,8 +1843,9 @@ export function buildModalOverlay(ctx) {
           x: 3,
           y: bottomY,
           width: w - 6,
-          text: 'выбери любое онлайн-устройство выше; сменить локальную папку можно в десктоп-версии.',
-          marquee: true,
+          height: pcFooterRows,
+          wrap: true,
+          text: pcHintText,
           color: PALETTE.muted,
         });
       }
