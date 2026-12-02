@@ -807,9 +807,9 @@ export function buildModalOverlay(ctx) {
 
   if (m.kind === 'update-desktop') {
     const latest = state.me?.desktopLatestVersion || '2.1.0';
-    const current = state.desktopVersion || '< 2.1.0 (старая сборка)';
+    const current = state.desktopVersion ? `v${state.desktopVersion}` : 'старая (< 2.1.0)';
     const curPlat = detectDesktopPlatform(state);
-    const w = Math.min(state.cols - 4, 64);
+    const w = Math.min(state.cols - 4, 66);
     const h = 15;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
@@ -839,9 +839,9 @@ export function buildModalOverlay(ctx) {
           y: 2,
           width: w - 6,
           runs: [
-            { text: 'Текущая сборка: ', color: PALETTE.muted },
+            { text: 'Текущая: ', color: PALETTE.muted },
             { text: current, color: PALETTE.amber },
-            { text: '   →   Новая: ', color: PALETTE.muted },
+            { text: '  →  Новая: ', color: PALETTE.muted },
             { text: `v${latest}`, color: PALETTE.green, bold: true },
           ],
         },
