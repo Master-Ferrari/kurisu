@@ -16,7 +16,10 @@
       "amadeus_read",
       "amadeus_write",
       "amadeus_search",
-      "amadeus_exec"
+      "amadeus_exec",
+      "amadeus_subagent",
+      "amadeus_search_dialogs",
+      "amadeus_search_project"
     ]
   },
   "configSchema": {

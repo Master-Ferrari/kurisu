@@ -174,6 +174,7 @@ WantedBy=default.target
     for rel_b, dst_b in [
         ("plugins/amadeus-bridge/core.mjs", BRIDGE_CORE_FILE),
         ("plugins/amadeus-bridge/index.mjs", BRIDGE_CORE_FILE.parent / "index.mjs"),
+        ("plugins/amadeus-bridge/openclaw.plugin.json", BRIDGE_CORE_FILE.parent / "openclaw.plugin.json"),
     ]:
         src_b = staging / rel_b
         if src_b.exists() and dst_b.parent.exists():
