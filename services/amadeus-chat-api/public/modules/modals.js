@@ -72,12 +72,13 @@ export function buildChatSettingsCardItems(
   const modelOptions = (eligibleModels.length ? eligibleModels : [{ id: curModelId, shortId: curModelShort }]).map(
     (mm) => ({
       text: (mm.id === curModelId || mm.shortId === curModelShort ? '● ' : '  ') + mm.shortId,
-      onActivate: () => patchActiveSession({ model: mm.id }),
+      onActivate: () => patchActiveSession({ model: mm.id }, s.key),
     })
   );
 
-  const thinkOpts = activeThinkingOptions();
-  const curThink = thinkOpts.includes(state.thinking) ? state.thinking : thinkOpts[0] || '—';
+  const thinkOpts = activeThinkingOptions(s);
+  const rawThink = s.key === state.activeKey ? state.thinking : s.thinkingLevel || state.thinking;
+  const curThink = thinkOpts.includes(rawThink) ? rawThink : thinkOpts[0] || '—';
   const thinkLbl = thinkOpts.length ? `[усердие:${curThink}]` : '[усердие:—]';
   const thinkW = textWidth(thinkLbl) + 2;
 
@@ -165,7 +166,7 @@ export function buildChatSettingsCardItems(
       y: yRename,
       text: '[переименовать]',
       onActivate: () => {
-        state.modal = { kind: 'rename', title: s.title || '' };
+        state.modal = { kind: 'rename', sessionKey: s.key, title: s.title || '' };
         draw();
         setTimeout(() => frame.focus('np-input'), 0);
       },
@@ -238,8 +239,8 @@ export function buildChatSettingsCardItems(
       options: thinkOpts.map((lvl) => ({
         text: lvl === curThink ? `● ${lvl}` : `  ${lvl}`,
         onActivate: () => {
-          state.thinking = lvl;
-          patchActiveSession({ thinkingLevel: lvl });
+          if (s.key === state.activeKey) state.thinking = lvl;
+          patchActiveSession({ thinkingLevel: lvl }, s.key);
         },
       })),
     },
@@ -253,13 +254,13 @@ export function buildChatSettingsCardItems(
       color: tgOn ? PALETTE.positive : syncingTg ? PALETTE.dim : PALETTE.muted,
       onActivate: async () => {
         if (tgOn) {
-          await patchActiveSession({ telegramMirrorEnabled: false });
+          await patchActiveSession({ telegramMirrorEnabled: false }, s.key);
           return;
         }
         busyMap.syncingTg = true;
         draw();
         try {
-          await syncActiveSessionToTelegram();
+          await syncActiveSessionToTelegram(s.key);
         } finally {
           busyMap.syncingTg = false;
           draw();
@@ -273,7 +274,12 @@ export function buildChatSettingsCardItems(
       y: ySub,
       text: subBtnTxt,
       color: PALETTE.positive,
-      onActivate: () => openSubagentsModal('list'),
+      onActivate: async () => {
+        if (s.key !== state.activeKey && ctx.selectSession) {
+          await ctx.selectSession(s.key);
+        }
+        openSubagentsModal('list');
+      },
     },
     {
       id: id('ctx-lbl'),
@@ -296,7 +302,7 @@ export function buildChatSettingsCardItems(
         busyMap.compacting = true;
         draw();
         try {
-          await compactActiveSession();
+          await compactActiveSession(s.key);
         } finally {
           busyMap.compacting = false;
           draw();
@@ -870,7 +876,7 @@ export function buildModalOverlay(ctx) {
   }
 
   if (m.kind === 'chat-settings') {
-    const s = activeSession();
+    const s = (m.sessionKey ? state.sessions.find((x) => x.key === m.sessionKey) : null) || activeSession();
     if (!s) return null;
     const built = buildChatSettingsCardItems(ctx, {
       session: s,
@@ -1264,7 +1270,7 @@ export function buildModalOverlay(ctx) {
       state.modal = null;
       draw();
       if (isRename) {
-        if (title) await patchActiveSession({ title });
+        if (title) await patchActiveSession({ title }, m.sessionKey || state.activeKey);
       } else {
         await createProject(title || (chosenEngine === 'agy' ? 'новый диалог AGY' : 'новый диалог'), chosenEngine, projId);
       }

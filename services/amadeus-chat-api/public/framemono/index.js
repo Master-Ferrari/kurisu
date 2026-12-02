@@ -287,6 +287,7 @@ export class FrameMono {
     this.nodes = new Map();
     this.focused = null;
     this.hovered = null;
+    this.hoveredGroup = null;
     this.scale = 1;
     this.disposed = false;
     this.inputUnderlines = [];
@@ -414,7 +415,14 @@ export class FrameMono {
         return;
       }
       const { x, y } = cellAt(e);
-      const hit = this.hitAt(x, y);
+      const prevHoverGroup = this.hoveredGroup;
+      let hit = this.hitAt(x, y);
+      let nextHoverGroup = hit?.hoverGroup ?? null;
+      if (nextHoverGroup && nextHoverGroup !== prevHoverGroup) {
+        this.hoveredGroup = nextHoverGroup;
+        hit = this.hitAt(x, y);
+        nextHoverGroup = hit?.hoverGroup ?? nextHoverGroup;
+      }
       this.selection.style.cursor = hit
         ? hit.type === 'input' || hit.type === 'textarea'
           ? 'text'
@@ -424,16 +432,18 @@ export class FrameMono {
       const nextMenuHover = hit?.menuIndex ?? null;
       const mHit = this.marqueeAt(x, y);
       this.setMarqueeTarget(mHit);
-      if (nextHover !== this.hovered || nextMenuHover !== this.menuHover) {
+      if (nextHover !== this.hovered || nextMenuHover !== this.menuHover || nextHoverGroup !== prevHoverGroup) {
         this.hovered = nextHover;
+        this.hoveredGroup = nextHoverGroup;
         this.menuHover = nextMenuHover;
         this.paint();
       }
     });
     this.selection.addEventListener('pointerleave', () => {
       if (!this.touchMarquee?.active) this.setMarqueeTarget(null);
-      if (this.hovered !== null || this.menuHover !== null) {
+      if (this.hovered !== null || this.menuHover !== null || this.hoveredGroup !== null) {
         this.hovered = null;
+        this.hoveredGroup = null;
         this.menuHover = null;
         this.paint();
       }
@@ -586,6 +596,17 @@ export class FrameMono {
     }, 115);
   }
 
+  isItemHoverVisible(item) {
+    if (!item?.hoverOnly) return true;
+    const grp = item.hoverGroup ?? item.id;
+    return (
+      this.hovered === item.id ||
+      this.focused === item.id ||
+      this.menuId === item.id ||
+      (this.hoveredGroup !== null && this.hoveredGroup === grp)
+    );
+  }
+
   hitAt(x, y) {
     if (this.menuInfo) {
       const m = this.menuInfo;
@@ -603,6 +624,7 @@ export class FrameMono {
       if (
         (t === 'button' || t === 'link' || t === 'menu' || t === 'input' || t === 'textarea') &&
         !i.disabled &&
+        (!i.hoverOnly || this.isItemHoverVisible(i)) &&
         y >= i.y &&
         y < i.y + (i.height ?? 1) &&
         x >= i.x + this.actionOffset(i) &&
@@ -1051,11 +1073,13 @@ export class FrameMono {
       });
       el.addEventListener('pointerenter', () => {
         this.hovered = item.id;
+        this.hoveredGroup = entry.item.hoverGroup ?? null;
         if (this.isMarqueeItem(entry.item)) this.setMarqueeTarget(entry.item);
         this.paint();
       });
       el.addEventListener('pointerleave', () => {
         if (this.hovered === item.id) this.hovered = null;
+        if (this.hoveredGroup && this.hoveredGroup === entry.item.hoverGroup) this.hoveredGroup = null;
         if (this.marqueeId === item.id) this.setMarqueeTarget(null);
         this.paint();
       });
@@ -1375,9 +1399,10 @@ export class FrameMono {
           scrollRaf = requestAnimationFrame(() => {
             scrollRaf = 0;
             if (this.disposed || view.disposed) return;
-            const hoveredCleared = view.hovered !== null || view.menuHover !== null;
+            const hoveredCleared = view.hovered !== null || view.menuHover !== null || view.hoveredGroup !== null;
             if (hoveredCleared) {
               view.hovered = null;
+              view.hoveredGroup = null;
               view.menuHover = null;
             }
             if (!view.syncVirtualWindow(hoveredCleared) && hoveredCleared) {
@@ -1873,6 +1898,7 @@ export class FrameMono {
 
     for (const item of this.items) {
       if (item.type === 'overlay' || item.type === 'drag' || item.hitOnly) continue;
+      if (item.hoverOnly && !this.isItemHoverVisible(item)) continue;
       if (isVirtualized) {
         const ih =
           item.height !== undefined

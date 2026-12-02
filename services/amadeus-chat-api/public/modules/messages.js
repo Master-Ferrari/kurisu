@@ -49,7 +49,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     const boxX = Math.max(2, Math.floor((innerW - boxW) / 2));
     const boxY = Math.max(1, Math.floor((viewH - boxH) / 2));
     const spin = BRAILLE_SPINNER[state.animFrame % BRAILLE_SPINNER.length];
-    const dots = TYPING_DOTS[state.animFrame % TYPING_DOTS.length];
+    const dots = TYPING_DOTS[Math.floor(state.animFrame / 3) % TYPING_DOTS.length];
     const msg = `${spin} загрузка диалога${dots}`;
     items.push(
       {
@@ -182,7 +182,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
 
   const list = [...state.messages];
   if (state.streamingRunId) {
-    const dots = TYPING_DOTS[state.animFrame % TYPING_DOTS.length];
+    const dots = TYPING_DOTS[Math.floor(state.animFrame / 3) % TYPING_DOTS.length];
     const spin = BRAILLE_SPINNER[state.animFrame % BRAILLE_SPINNER.length];
     const liveStatus = String(state.streamingStatus || '').trim();
     list.push({

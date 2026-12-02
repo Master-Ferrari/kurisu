@@ -678,7 +678,14 @@ function activeModelMeta() {
   return state.models.find((m) => m.id === id || m.shortId === id) || null;
 }
 
-function activeThinkingOptions() {
+function activeThinkingOptions(session = null) {
+  if (session) {
+    const mid = session.model || '';
+    const m = state.models.find((x) => x.id === mid || x.shortId === mid || (mid.includes('/') && x.shortId === mid.split('/').pop()));
+    if (m) return m.thinkingOptions || [];
+    if (Array.isArray(session.thinkingOptions) && session.thinkingOptions.length) return session.thinkingOptions;
+    return ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+  }
   const m = activeModelMeta();
   if (m) return m.thinkingOptions || [];
   const s = activeSession();
@@ -1324,6 +1331,7 @@ function buildSessionItems(innerW) {
       fullHitWidth: true,
       marquee: true,
       marqueeWidth: titleBudget,
+      hoverGroup: s.key,
       text: fullLabel,
       color: isActive ? PALETTE.positive : PALETTE.muted,
       bg: isActive ? PALETTE.activeBg : undefined,
@@ -1339,6 +1347,23 @@ function buildSessionItems(innerW) {
         runs: tagRuns.map((r) => ({ ...r, bg: isActive ? PALETTE.activeBg : undefined })),
       });
     }
+    const rowMenuX = Math.max(btnX + 2, innerW - 6);
+    items.push({
+      id: `smenu-${s.key}`,
+      type: 'button',
+      x: rowMenuX,
+      y,
+      text: '[···]',
+      color: PALETTE.dim,
+      bg: isActive ? PALETTE.activeBg : PALETTE.background,
+      hoverGroup: s.key,
+      hoverOnly: true,
+      label: `настройки диалога ${s.title}`,
+      onActivate: () => {
+        state.modal = { kind: 'chat-settings', sessionKey: s.key };
+        draw();
+      },
+    });
     y++;
   };
 
@@ -2640,11 +2665,11 @@ function syncBlinkTimer() {
   if (anyWorking && !state.blinkTimer) {
     state.blinkTimer = setInterval(() => {
       if (state.screen === 'main' && !document.hidden) {
-        state.animFrame = (state.animFrame + 1) % 40;
-        state.blinkOn = state.animFrame % 2 === 0;
+        state.animFrame = (state.animFrame + 1) % 120;
+        state.blinkOn = Math.floor(state.animFrame / 3) % 2 === 0;
         draw();
       }
-    }, 320);
+    }, 120);
   } else if (!anyWorking && state.blinkTimer) {
     clearInterval(state.blinkTimer);
     state.blinkTimer = null;
@@ -3002,9 +3027,9 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
-async function compactActiveSession() {
-  const key = state.activeKey;
-  if (!key || isSelfChatActive()) return;
+async function compactActiveSession(targetKey = state.activeKey) {
+  const key = targetKey || state.activeKey;
+  if (!key || (key === state.activeKey && isSelfChatActive())) return;
   try {
     const res = await api('/app/api/sessions/compact', {
       method: 'POST',
@@ -3012,17 +3037,19 @@ async function compactActiveSession() {
     });
     if (res?.engine === 'agy') {
       state.modal = null;
-      state.streamingRunId = res.runId || 'active';
-      stopStreamRevealLoop();
-      state.streamingText = '';
-      state.streamingTargetText = '';
-      state.streamingStatus = 'сжимаю контекст…';
-      startStreamWatchdog();
+      if (key === state.activeKey) {
+        state.streamingRunId = res.runId || 'active';
+        stopStreamRevealLoop();
+        state.streamingText = '';
+        state.streamingTargetText = '';
+        state.streamingStatus = 'сжимаю контекст…';
+        startStreamWatchdog();
+      }
       draw();
       showNotice('запущено сжатие контекста AGY…');
     } else {
       await refreshSessions();
-      await refreshActiveHistory(true);
+      if (key === state.activeKey) await refreshActiveHistory(true);
       showNotice('контекст сжат');
     }
   } catch (err) {
@@ -3247,17 +3274,19 @@ async function patchSession(key, patch) {
   }
 }
 
-async function patchActiveSession(patch) {
-  if (!state.activeKey) return;
-  await patchSession(state.activeKey, patch);
+async function patchActiveSession(patch, targetKey = state.activeKey) {
+  const key = targetKey || state.activeKey;
+  if (!key) return;
+  await patchSession(key, patch);
 }
 
-async function syncActiveSessionToTelegram() {
-  if (!state.activeKey) return;
+async function syncActiveSessionToTelegram(targetKey = state.activeKey) {
+  const key = targetKey || state.activeKey;
+  if (!key) return;
   try {
     const res = await api('/app/api/sessions/telegram-sync', {
       method: 'POST',
-      body: JSON.stringify({ sessionKey: state.activeKey }),
+      body: JSON.stringify({ sessionKey: key }),
     });
     await refreshSessions();
     const count = Number(res?.syncedCount || 0);
