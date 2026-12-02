@@ -13,6 +13,7 @@
   let activeCloudScale = 0.24;
   let activeDivBase = 0.14;
   let activeDivSpan = 0.18;
+  let activeLight = false;
 
   function parseHexRgb(hex) {
     const clean = String(hex || "").replace(/^#/, "");
@@ -65,6 +66,7 @@
     activeCloudScale = cfg.light ? 0.18 : 0.24;
     activeDivBase = cfg.light ? 0.16 : 0.14;
     activeDivSpan = cfg.light ? 0.18 : 0.18;
+    activeLight = Boolean(cfg.light);
   }
 
   // Exact Garrett Gunnell (AcerolaFX) 14-glyph table baked into kurisu.kasc:
@@ -248,7 +250,10 @@
             let sx = Math.min(reel.cols - 1, Math.floor(((c + 0.5) / drawCols) * reel.cols));
             if (mirror) sx = reel.cols - 1 - sx;
             const byte = reel.buf[rowBase + sx];
-            const glyphIdx = byte & 15;
+            const rawGlyphIdx = byte & 15;
+            if (rawGlyphIdx >= 14) continue;
+            // On light themes, invert luminance glyphs (0..9 -> 9..0) & ink ramp so ink draws shadows instead of a photo-negative
+            const glyphIdx = activeLight && rawGlyphIdx < 10 ? 9 - rawGlyphIdx : rawGlyphIdx;
             if (glyphIdx === 0 || glyphIdx >= 14) continue;
             const chGlyph = table[glyphIdx];
             if (!chGlyph || chGlyph === " ") continue;
@@ -260,7 +265,8 @@
               reelEdge(drawRows - (r + 0.5), c + 0.5, 79, edgeTime);
             if (alpha < 0.05) continue;
 
-            const rgb = activeInkRgb[byte >> 4] || activeInkRgb[15];
+            const rampIdx = activeLight ? 15 - (byte >> 4) : (byte >> 4);
+            const rgb = activeInkRgb[rampIdx] || activeInkRgb[15];
             ctx.fillStyle = alpha > 0.96
               ? `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`
               : `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${alpha.toFixed(3)})`;

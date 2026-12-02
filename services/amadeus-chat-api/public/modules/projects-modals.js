@@ -634,13 +634,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     }
 
     const used = Number(m.contextUsed || 0);
-    const lim = Number(m.contextLimit || 0);
-    const ctxPart =
-      used > 0 && lim > 0
-        ? `контекст: ${formatTokensShort(used)}/${formatTokensShort(lim)} (${Math.min(100, Math.round((used / lim) * 100))}%)`
-        : used > 0
-          ? `контекст: ${formatTokensShort(used)} ток.`
-          : '';
+    const ctxPart = used > 0 ? `контекст: ${formatTokensShort(used)}` : '';
     const metaStr = [m.model || '', ctxPart, m.convId ? m.convId.slice(0, 8) : ''].filter(Boolean).join(' · ');
 
     return {

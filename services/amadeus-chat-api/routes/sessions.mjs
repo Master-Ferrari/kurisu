@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { isAgySessionKey } from "../agy-backend.mjs";
 import { isSelfChatKey, isSelfChatKeyForOwner, selfChatKeyForOwner } from "../self-chat.mjs";
-import { isSubagentSessionKey } from "../subagents.mjs";
+import { isSubagentSessionKey, readAgyBrainTranscript } from "../subagents.mjs";
 import {
   classifySession,
   formatHistoryMessages,
@@ -68,6 +68,13 @@ export async function handleSessionRoutes({
       }
     }
     for (const agySess of agyBackend.listSessionsForOwner(owner, stateStore)) {
+      if (agySess.conversationId) {
+        const brain = readAgyBrainTranscript(agySess.conversationId);
+        if (brain) {
+          if (brain.contextUsed > 0) agySess.contextUsed = brain.contextUsed;
+          if (brain.contextLimit > 0) agySess.contextLimit = brain.contextLimit;
+        }
+      }
       ownedMap.set(agySess.key, agySess);
     }
     const owned = [...ownedMap.values()].sort(
@@ -500,6 +507,64 @@ export async function handleSessionRoutes({
       subagents: subagentManager?.listForOwner?.(owner, { parentSessionKey: key })?.items || [],
       messages,
     });
+    return true;
+  }
+
+  // POST /app/api/sessions/compact (compact conversation context window)
+  if (req.method === "POST" && pathname === "/app/api/sessions/compact") {
+    const body = await readJsonBody(req);
+    const key = String(body.sessionKey || "").trim();
+    if (!isSessionOwnedBy(key, owner, stateStore)) {
+      sendJson(res, 403, { error: "Session does not belong to this user" });
+      return true;
+    }
+    if (isAgySessionKey(key)) {
+      const agySess = agyBackend.getSession(key);
+      if (!agySess || agySess.owner !== owner) {
+        sendJson(res, 404, { error: "AGY session not found" });
+        return true;
+      }
+      const sessMeta = stateStore.getSession(key);
+      const ws = sessMeta?.workspace || agySess.workspace || { mode: "none" };
+      const r = agyBackend.sendTurn({
+        sessionKey: key,
+        owner,
+        text: "/compact",
+        model: sessMeta?.model || agySess.model,
+        thinkingLevel: sessMeta?.thinkingLevel || agySess.thinkingLevel,
+        workspace: ws,
+        onDelta: ({ runId, text }) => {
+          broadcastToOwner(owner, "chat", {
+            sessionKey: key,
+            runId,
+            state: "delta",
+            message: { role: "assistant", content: [{ type: "text", text }] },
+          });
+        },
+        onFinal: ({ runId, text }) => {
+          broadcastToOwner(owner, "chat", {
+            sessionKey: key,
+            runId,
+            state: "final",
+            message: { role: "assistant", content: [{ type: "text", text }] },
+          });
+          broadcastToOwner(owner, "sessions", { action: "compacted", sessionKey: key });
+        },
+        onError: ({ runId, error }) => {
+          broadcastToOwner(owner, "chat", {
+            sessionKey: key,
+            runId,
+            state: "error",
+            errorMessage: error,
+          });
+        },
+      });
+      sendJson(res, 200, { ok: true, engine: "agy", runId: r.runId });
+      return true;
+    }
+    const compactRes = await gateway.request("sessions.compact", { key }, 60_000);
+    broadcastToOwner(owner, "sessions", { action: "compacted", sessionKey: key });
+    sendJson(res, 200, { ok: true, engine: "openclaw", result: compactRes || {} });
     return true;
   }
 

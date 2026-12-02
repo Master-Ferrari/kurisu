@@ -5,14 +5,8 @@ import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js';
 
 function formatSubagentContext(sub) {
   const used = Number(sub?.contextUsed || 0);
-  const limit = Number(sub?.contextLimit || 0);
-  if (used <= 0 && limit <= 0) return '';
-  if (used > 0 && limit > 0) {
-    const pct = Math.min(100, Math.round((used / limit) * 100));
-    return `контекст: ${formatTokensShort(used)}/${formatTokensShort(limit)} (${pct}%)`;
-  }
-  if (used > 0) return `контекст: ${formatTokensShort(used)} ток.`;
-  return `окно: ${formatTokensShort(limit)}`;
+  if (used <= 0) return '';
+  return `контекст: ${formatTokensShort(used)}`;
 }
 
 const PRESET_DEFS = [
@@ -253,15 +247,16 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
 
     const actY = h - 2;
     let ax = 3;
-    if (isRunning && sub?.id) {
-      const stopTxt = '[стоп]';
+    if (sub?.id) {
+      const stopTxt = '[остановить]';
       items.push({
         id: 'sd-stop',
         type: 'button',
         x: ax,
         y: actY,
         text: stopTxt,
-        color: PALETTE.positive,
+        disabled: !isRunning,
+        color: isRunning ? PALETTE.positive : PALETTE.dim,
         intent: 'danger',
         onActivate: () => abortSubagent(sub.id),
       });

@@ -1577,6 +1577,10 @@ test("custom projects CRUD, defaults inheritance, move, dissolve vs delete-with-
           deletedKeys.push(params.key);
           return { ok: true };
         }
+        if (method === "sessions.compact") {
+          patchedCalls.push({ compact: params.key });
+          return { ok: true, compacted: true };
+        }
         if (method === "chat.history") {
           return { messages: histories.get(params.sessionKey) || [] };
         }
@@ -1719,6 +1723,29 @@ test("custom projects CRUD, defaults inheritance, move, dissolve vs delete-with-
     assert.ok(foundKeys.includes(s2.key));
     assert.ok(foundKeys.includes(s3.key));
     assert.ok(!foundKeys.includes(sB.key));
+
+    // 4b. UI global search endpoint GET /app/api/search/dialogs?q=... (titleMatches + contentMatches + owner isolation)
+    const uiSearch = await fetch(`${base}/app/api/search/dialogs?q=${encodeURIComponent("квантовый")}`, { headers: hdrsA });
+    assert.equal(uiSearch.status, 200);
+    const uiSearchJson = await uiSearch.json();
+    assert.equal(uiSearchJson.ok, true);
+    assert.ok(uiSearchJson.contentMatches.length >= 2);
+    assert.ok(!uiSearchJson.contentMatches.some((x) => x.sessionKey === sB.key));
+
+    // 4c. Compact session context endpoint POST /app/api/sessions/compact + owner isolation
+    const compBad = await fetch(`${base}/app/api/sessions/compact`, {
+      method: "POST",
+      headers: hdrsB,
+      body: JSON.stringify({ sessionKey: s1.key }),
+    });
+    assert.equal(compBad.status, 403);
+    const compOk = await fetch(`${base}/app/api/sessions/compact`, {
+      method: "POST",
+      headers: hdrsA,
+      body: JSON.stringify({ sessionKey: s1.key }),
+    });
+    assert.equal(compOk.status, 200);
+    assert.ok(patchedCalls.some((c) => c.compact === s1.key));
 
     // 5. Move s3 into projA, then dissolve projA -> all chats remain intact with empty projectId
     const mvRes = await fetch(`${base}/app/api/sessions/move`, {

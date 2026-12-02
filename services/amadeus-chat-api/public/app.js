@@ -87,10 +87,24 @@ const state = {
   thinking: 'medium',
   mirrorTelegram: true,
   streamingText: '',
+  streamingTargetText: '',
+  streamingShownLen: 0,
+  streamRevealRaf: null,
+  streamRevealLastTs: 0,
   streamingRunId: null,
   streamingSteps: [],
   pendingQuestion: null,
   queuedBySession: {},
+  chatSearch: { open: false, query: '', activeIndex: 0, matchRows: [] },
+  globalSearch: { open: false, query: '', loading: false, timer: null, reqId: 0, titleMatches: [], contentMatches: [] },
+  collapsedProjects: (() => {
+    try {
+      const parsed = JSON.parse(loadPref('amadeus.collapsedProjects', '{}'));
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  })(),
   lastStreamEventAt: 0,
   streamWatchdog: null,
   blinkOn: true,
@@ -676,9 +690,148 @@ function buildSplashItems() {
 }
 
 // --- Screen 2: Main Workspace ---
+function buildHighlightedRuns(text, needleLower, baseColor, bg) {
+  const s = String(text || '');
+  if (!needleLower) return [{ text: s, color: baseColor, ...(bg ? { bg } : {}) }];
+  const low = s.toLowerCase();
+  const nLen = needleLower.length;
+  const runs = [];
+  let pos = 0;
+  let idx = low.indexOf(needleLower, pos);
+  while (idx >= 0) {
+    if (idx > pos) runs.push({ text: s.slice(pos, idx), color: baseColor, ...(bg ? { bg } : {}) });
+    runs.push({ text: s.slice(idx, idx + nLen), color: PALETTE.background, bg: PALETTE.positive, bold: true });
+    pos = idx + nLen;
+    idx = low.indexOf(needleLower, pos);
+  }
+  if (pos < s.length) runs.push({ text: s.slice(pos), color: baseColor, ...(bg ? { bg } : {}) });
+  return runs.length ? runs : [{ text: s, color: baseColor, ...(bg ? { bg } : {}) }];
+}
+
 function buildSessionItems(innerW) {
   const items = [];
   let y = 0;
+
+  // Global search mode: replace session list with highlighted Title matches first, then Content matches
+  const gs = state.globalSearch;
+  const gsQ = gs?.open ? String(gs.query || '').trim() : '';
+  if (gsQ) {
+    const needleLower = gsQ.toLowerCase();
+    // Instant local title matches (always up to date even while content search is loading)
+    const localTitleMatches = (state.sessions || []).filter((s) =>
+      String(s.title || '').toLowerCase().includes(needleLower)
+    );
+    const contentHits = Array.isArray(gs.contentMatches) ? gs.contentMatches : [];
+
+    items.push({ id: 'gs-h-titles', type: 'text', x: 1, y: y++, width: Math.max(1, innerW - 2), text: 'ПО НАЗВАНИЯМ', color: PALETTE.muted });
+    if (!localTitleMatches.length) {
+      items.push({ id: 'gs-no-t', type: 'text', x: 2, y: y++, width: Math.max(1, innerW - 3), text: 'нет совпадений', color: PALETTE.dim });
+    } else {
+      localTitleMatches.forEach((s, ti) => {
+        const fitted = fitText(s.title || s.key, Math.max(6, innerW - 4), true);
+        items.push(
+          {
+            id: `gs-tb-${ti}`,
+            type: 'button',
+            x: 1,
+            y,
+            width: Math.max(4, innerW - 2),
+            fullHitWidth: true,
+            text: ' ',
+            color: PALETTE.muted,
+            label: `открыть диалог ${s.title}`,
+            onActivate: () => {
+              closeGlobalSearch();
+              selectSession(s.key);
+            },
+          },
+          {
+            id: `gs-tr-${ti}`,
+            type: 'rich',
+            x: 2,
+            y,
+            width: Math.max(4, innerW - 3),
+            runs: buildHighlightedRuns(fitted, needleLower, PALETTE.foreground),
+          }
+        );
+        y++;
+      });
+    }
+    y++;
+
+    items.push({
+      id: 'gs-h-content',
+      type: 'text',
+      x: 1,
+      y: y++,
+      width: Math.max(1, innerW - 2),
+      text: gs.loading ? 'ПО СОДЕРЖИМОМУ…' : 'ПО СОДЕРЖИМОМУ',
+      color: PALETTE.muted,
+    });
+    if (!contentHits.length) {
+      items.push({
+        id: 'gs-no-c',
+        type: 'text',
+        x: 2,
+        y: y++,
+        width: Math.max(1, innerW - 3),
+        text: gs.loading ? 'поиск по сообщениям…' : 'нет совпадений',
+        color: PALETTE.dim,
+      });
+    } else {
+      contentHits.forEach((hit, ci) => {
+        const titleLine = fitText(hit.title || hit.sessionKey, Math.max(6, innerW - 4), true);
+        const snipLine = fitText(hit.snippet || '', Math.max(6, innerW - 4), true);
+        const activateHit = () => {
+          closeGlobalSearch();
+          selectSession(hit.sessionKey, {
+            jumpTo: {
+              timestamp: hit.timestamp || 0,
+              text: gsQ,
+            },
+          });
+        };
+        items.push(
+          {
+            id: `gs-cb-${ci}`,
+            type: 'button',
+            x: 1,
+            y,
+            width: Math.max(4, innerW - 2),
+            height: 2,
+            fullHitWidth: true,
+            text: ' ',
+            color: PALETTE.muted,
+            label: `открыть совпадение в ${hit.title}`,
+            onActivate: activateHit,
+          },
+          {
+            id: `gs-ct-${ci}`,
+            type: 'text',
+            x: 2,
+            y,
+            width: Math.max(4, innerW - 3),
+            text: titleLine,
+            color: PALETTE.positive,
+          },
+          {
+            id: `gs-cs-${ci}`,
+            type: 'rich',
+            x: 2,
+            y: y + 1,
+            width: Math.max(4, innerW - 3),
+            runs: buildHighlightedRuns(snipLine, needleLower, PALETTE.muted),
+          }
+        );
+        y += 3;
+      });
+    }
+    return { items, contentRows: Math.max(1, y + 1) };
+  }
+
+  // Uniform sidebar responsiveness: FIRST hide tags for ALL rows, THEN hide date for ALL rows
+  const showTags = innerW >= 36;
+  const showDate = innerW >= 25;
 
   const projectsList = Array.isArray(state.projects) ? state.projects : [];
   const validProjectIds = new Set(projectsList.map((p) => p.id));
@@ -695,15 +848,16 @@ function buildSessionItems(innerW) {
     const tgTag = s.source === 'telegram' ? '[tg]' : '';
     const timeTag = formatShortTime(s.updatedAt);
 
-    // Build right metadata runs: [вм]/[пк] in green, [agy]/[cdx] + [tg] + time in dim
+    // Uniform metadata state across ALL rows
     const tagRuns = [];
-    if (wsTag) tagRuns.push({ text: wsTag, color: PALETTE.green });
-    tagRuns.push({ text: engTag, color: PALETTE.dim });
-    if (tgTag) tagRuns.push({ text: tgTag, color: PALETTE.dim });
-
-    const tagsWidth = tagRuns.reduce((acc, r) => acc + textWidth(r.text), 0);
-    const showTime = Boolean(timeTag) && innerW - tagsWidth - textWidth(timeTag) - 12 >= 10;
-    if (showTime) tagRuns.push({ text: ' ' + timeTag, color: PALETTE.dim });
+    if (showTags) {
+      if (wsTag) tagRuns.push({ text: wsTag, color: PALETTE.green });
+      tagRuns.push({ text: engTag, color: PALETTE.dim });
+      if (tgTag) tagRuns.push({ text: tgTag, color: PALETTE.dim });
+    }
+    if (showDate && timeTag) {
+      tagRuns.push({ text: (tagRuns.length ? ' ' : '') + timeTag, color: PALETTE.dim });
+    }
     const rightMetaW = tagRuns.reduce((acc, r) => acc + textWidth(r.text), 0);
 
     // Status dot (no brackets): blinking yellow = working, green = unread, hollow = read
@@ -781,26 +935,32 @@ function buildSessionItems(innerW) {
   });
   y++;
 
-  // 3. Custom project groups (each with uppercase title, [+] new dialog in project, and (···) menu)
+  // 3. Collapsible custom project groups
   for (const proj of projectsList) {
     const pSessions = state.sessions.filter((s) => !s.pinned && s.projectId === proj.id);
+    const isFolded = Boolean(state.collapsedProjects?.[proj.id]);
+    const foldGlyph = isFolded ? '▸' : '▾';
     const menuW = 5; // '[···]'
     const addTxt = '[+]';
     const addW = textWidth(addTxt);
     const menuX = Math.max(8, innerW - menuW - 1);
     const addX = Math.max(5, menuX - addW - 1);
     const headW = Math.max(4, addX - 2);
-    const headText = fitText(String(proj.name || 'проект').toUpperCase(), headW, true);
+    const countSuffix = isFolded && pSessions.length ? ` (${pSessions.length})` : '';
+    const headText = fitText(`${foldGlyph} ${String(proj.name || 'проект').toUpperCase()}${countSuffix}`, headW, true);
 
     items.push(
       {
         id: `pgrp-${proj.id}`,
-        type: 'text',
+        type: 'button',
         x: 1,
         y,
         width: headW,
+        fullHitWidth: true,
         text: headText,
         color: PALETTE.muted,
+        label: isFolded ? `развернуть проект ${proj.name}` : `свернуть проект ${proj.name}`,
+        onActivate: () => toggleProjectCollapsed(proj.id),
       },
       {
         id: `padd-${proj.id}`,
@@ -838,15 +998,17 @@ function buildSessionItems(innerW) {
     );
     y++;
 
-    if (!pSessions.length) {
-      items.push({ id: `pempty-${proj.id}`, type: 'text', x: 2, y: y++, width: Math.max(1, innerW - 3), text: 'нет диалогов', color: PALETTE.dim });
-    } else {
-      for (const s of pSessions) renderSessionRow(s);
+    if (!isFolded) {
+      if (!pSessions.length) {
+        items.push({ id: `pempty-${proj.id}`, type: 'text', x: 2, y: y++, width: Math.max(1, innerW - 3), text: 'нет диалогов', color: PALETTE.dim });
+      } else {
+        for (const s of pSessions) renderSessionRow(s);
+      }
     }
     y++;
   }
 
-  // 4. Ungrouped chats (no Telegram / Dialogs split)
+  // 4. Ungrouped chats
   if (ungrouped.length || !projectsList.length) {
     const ungroupedHeading = projectsList.length ? 'БЕЗ ПРОЕКТА' : 'ЧАТЫ';
     items.push({ id: `grp-${ungroupedHeading}`, type: 'text', x: 1, y: y++, width: Math.max(1, innerW - 2), text: ungroupedHeading, color: PALETTE.muted });
@@ -929,6 +1091,7 @@ function getUiCtx() {
     toggleAutoApprove,
     reloadApp,
     patchActiveSession,
+    compactActiveSession,
     createProject,
     createCustomProject,
     renameCustomProject,
@@ -1064,6 +1227,8 @@ function buildMainItems() {
     });
   } else {
     // 1. Left Rounded Panel (Sidebar — full-width when in narrow-window swap mode)
+    const gsOpen = Boolean(state.globalSearch?.open);
+    const sbDividers = gsOpen ? [2, 4, panelH - 7, panelH - 5, panelH - 3] : [2, panelH - 7, panelH - 5, panelH - 3];
     items.push({
       id: 'box-sidebar',
       type: 'box',
@@ -1072,12 +1237,18 @@ function buildMainItems() {
       width: sidebarW,
       height: panelH,
       color: PALETTE.line,
-      dividers: [2, panelH - 7, panelH - 5, panelH - 3],
+      dividers: sbDividers,
     });
 
-    // Refresh button: "обновить" when space allows, compact "↻" when sidebar is narrow
-    const refTxt = sidebarW >= 30 ? '[обновить]' : '[↻]';
+    // Top row: [новый диалог] + [поиск] right next to it (+ compact [↻] if space permits)
+    const newBtnTxt = '[новый диалог]';
+    const newBtnW = textWidth(newBtnTxt);
+    const searchBtnTxt = sidebarW >= 28 ? '[поиск]' : '[⌕]';
+    const searchBtnW = textWidth(searchBtnTxt);
+    const searchBtnX = 2 + newBtnW + 1;
+    const refTxt = '[↻]';
     const refW = textWidth(refTxt);
+    const showRef = sidebarW - refW - 2 >= searchBtnX + searchBtnW + 1;
     const artActive = state.rightView === 'artifacts';
     items.push(
       {
@@ -1085,7 +1256,7 @@ function buildMainItems() {
         type: 'button',
         x: 2,
         y: panelTop + 1,
-        text: '[новый диалог]',
+        text: newBtnTxt,
         color: PALETTE.positive,
         onActivate: () => {
           state.modal = { kind: 'new-project', title: '' };
@@ -1094,9 +1265,24 @@ function buildMainItems() {
         },
       },
       {
+        id: 'btn-global-search',
+        type: 'button',
+        x: searchBtnX,
+        y: panelTop + 1,
+        text: searchBtnTxt,
+        color: gsOpen ? PALETTE.positive : PALETTE.muted,
+        label: 'поиск по всем диалогам',
+        onActivate: () => {
+          if (state.globalSearch.open) closeGlobalSearch();
+          else openGlobalSearch();
+        },
+      }
+    );
+    if (showRef) {
+      items.push({
         id: 'btn-refresh',
         type: 'button',
-        x: Math.max(17, sidebarW - refW - 2),
+        x: sidebarW - refW - 2,
         y: panelTop + 1,
         text: refTxt,
         color: PALETTE.muted,
@@ -1111,12 +1297,43 @@ function buildMainItems() {
           }
           showNotice('обновлено');
         },
-      }
-    );
+      });
+    }
+
+    if (gsOpen) {
+      const gsCloseTxt = '[×]';
+      const gsCloseW = textWidth(gsCloseTxt);
+      items.push(
+        {
+          id: 'global-search-in',
+          type: 'input',
+          x: 2,
+          y: panelTop + 3,
+          width: Math.max(8, sidebarW - gsCloseW - 5),
+          value: state.globalSearch.query || '',
+          placeholder: 'поиск по диалогам…',
+          label: 'поиск по всем диалогам',
+          maxLength: 100,
+          onInput: (v) => updateGlobalSearchQuery(v),
+          onSubmit: () => updateGlobalSearchQuery(state.globalSearch.query || '', true),
+        },
+        {
+          id: 'global-search-close',
+          type: 'button',
+          x: Math.max(10, sidebarW - gsCloseW - 2),
+          y: panelTop + 3,
+          text: gsCloseTxt,
+          color: PALETTE.muted,
+          label: 'закрыть поиск',
+          onActivate: () => closeGlobalSearch(),
+        }
+      );
+    }
 
     // Integrate scrollbar into right border of box-sidebar (x=1, width=sidebarW-1 -> rail on col sidebarW-1)
     const sessScrollW = Math.max(10, sidebarW - 1);
-    const sessH = Math.max(3, panelH - 10);
+    const sessTopOffset = gsOpen ? 5 : 3;
+    const sessH = Math.max(3, panelH - 7 - sessTopOffset);
     const sessBuilt = buildSessionItems(sessScrollW - 1);
     const selfActive = isSelfChatActive();
     const limitsOpen = state.modal?.kind === 'limits';
@@ -1125,7 +1342,7 @@ function buildMainItems() {
         id: 'scroll-sessions',
         type: 'scroll',
         x: 1,
-        y: panelTop + 3,
+        y: panelTop + sessTopOffset,
         width: sessScrollW,
         height: sessH,
         label: 'список диалогов',
@@ -1227,20 +1444,6 @@ function buildMainItems() {
 
   let envText = '[среда:без среды]';
   let envColor = PALETTE.muted;
-  let modelLbl = '';
-  let modelMenuW = 0;
-  let modelOptions = [];
-  let thinkOpts = [];
-  let curThink = '—';
-  let thinkLbl = '[усердие:—]';
-  let thinkW = 0;
-  let isTg = false;
-  let tgTxt = 'начат не в тг';
-  let autoTxt = '[автоапрув:выкл]';
-  const renTxt = '[переименовать]';
-  const moveProjTxt = '[в проект]';
-  const delTxt = '[удалить]';
-  let pinTxt = '[закрепить]';
 
   if (s) {
     const ws = s.workspace || { mode: 'none' };
@@ -1252,37 +1455,10 @@ function buildMainItems() {
       envText = `[среда:сервер Amadeus/${fitText(ws.name || ws.relPath || 'папка', 12, true)}]`;
       envColor = PALETTE.positive;
     }
-
-    const isAgySess = s.source === 'agy';
-    const eligibleModels = state.models.filter((m) => (isAgySess ? m.engine === 'agy' || m.provider === 'agy' : m.engine !== 'agy' && m.provider !== 'agy'));
-    const curModelId = s.model || (isAgySess ? eligibleModels[0]?.id || 'agy/gemini-4-neon' : state.defaultModel || 'gpt-6.2-astra');
-    const curModelShort = curModelId.includes('/') ? curModelId.split('/').pop() : curModelId;
-    modelLbl = `[модель:${fitText(curModelShort, 15, true)}]`;
-    modelMenuW = textWidth(modelLbl) + 2;
-    modelOptions = (eligibleModels.length ? eligibleModels : [{ id: curModelId, shortId: curModelShort }]).map((m) => ({
-      text: (m.id === curModelId || m.shortId === curModelShort ? '● ' : '  ') + m.shortId,
-      onActivate: () => patchActiveSession({ model: m.id }),
-    }));
-
-    thinkOpts = activeThinkingOptions();
-    curThink = thinkOpts.includes(state.thinking) ? state.thinking : thinkOpts[0] || '—';
-    thinkLbl = thinkOpts.length ? `[усердие:${curThink}]` : '[усердие:—]';
-    thinkW = textWidth(thinkLbl) + 2;
-
-    isTg = s.source === 'telegram';
-    tgTxt = isTg ? (state.mirrorTelegram ? '[дублировать в тг:вкл]' : '[дублировать в тг:выкл]') : 'начат не в тг';
-    autoTxt = s.autoApprove ? '[автоапрув:вкл]' : '[автоапрув:выкл]';
-    pinTxt = s.pinned ? '[открепить]' : '[закрепить]';
   }
 
-  const activeSubs = s && Array.isArray(state.subagentsByParent[s.key]) ? state.subagentsByParent[s.key] : [];
-  const runningSubCnt = activeSubs.filter((x) => x.status === 'running').length;
-  const subTxt = runningSubCnt > 0 ? `[◐ субагенты:${runningSubCnt}]` : activeSubs.length ? `[субагенты:${activeSubs.length}]` : '[субагенты]';
-
-  const leftBtnsW = s ? textWidth(renTxt) + 1 + textWidth(pinTxt) + 1 + textWidth(moveProjTxt) + 1 + textWidth(delTxt) : 0;
-  const rightBtnsW = s ? textWidth(subTxt) + 1 + textWidth(envText) + 1 + textWidth(autoTxt) + 1 + modelMenuW + 1 + thinkW + 1 + textWidth(tgTxt) : 0;
-  const allFitSingleRow = !s || availHeaderW >= leftBtnsW + rightBtnsW + 18;
-  const dividerOffset = 2;
+  const csOpen = Boolean(state.chatSearch?.open);
+  const dividerOffset = csOpen ? 4 : 2;
 
   items.push({
     id: 'box-chat',
@@ -1292,7 +1468,7 @@ function buildMainItems() {
     width: rightW,
     height: chatBoxH,
     color: PALETTE.line,
-    dividers: [dividerOffset],
+    dividers: csOpen ? [2, 4] : [2],
   });
 
   if (isSelfChatActive()) {
@@ -1303,145 +1479,34 @@ function buildMainItems() {
     const yRow1 = panelTop + 1;
     const rawTitle = `${s.pinned ? '★ ' : ''}${s.forkedFrom ? '⑂ ' : ''}${s.title}`;
 
-    if (allFitSingleRow) {
-      let rx = innerRightMax;
-      const tgW = textWidth(tgTxt);
-      rx -= tgW;
-      const tgX = rx;
-      rx -= 1 + thinkW;
-      const thinkX = rx;
-      rx -= 1 + modelMenuW;
-      const modelX = rx;
-      rx -= 1 + textWidth(autoTxt);
-      const autoX = rx;
-      rx -= 1 + textWidth(envText);
-      const envX = rx;
-      rx -= 1 + textWidth(subTxt);
-      const subX = rx;
+    // Always use clean 1-row compact header: Title | (среда:…) | (···) -> modal
+    const moreTxt = '[···]';
+    const moreW = textWidth(moreTxt);
+    const moreX = innerRightMax - moreW;
+    const maxEnvW = Math.max(10, Math.min(textWidth(envText), availHeaderW - moreW - 12));
+    const compactEnv = textWidth(envText) > maxEnvW ? `[${fitText(envText.slice(1, -1), maxEnvW - 2, true)}]` : envText;
+    const envW = textWidth(compactEnv);
+    const envX = Math.max(innerRightX + 8, moreX - 2 - envW);
+    const maxTitleW = Math.max(6, envX - 2 - innerRightX);
+    const fittedTitle = fitText(rawTitle, maxTitleW, true);
 
-      const maxTitleW = Math.max(8, subX - 2 - innerRightX - leftBtnsW - 2);
-      const fittedTitle = fitText(rawTitle, maxTitleW, true);
-      const titleW = textWidth(fittedTitle);
-      const renX = innerRightX + titleW + 2;
-      const pinX = renX + textWidth(renTxt) + 1;
-      const moveProjX = pinX + textWidth(pinTxt) + 1;
-      const delX = moveProjX + textWidth(moveProjTxt) + 1;
-
-      items.push(
-        { id: 'chat-title', type: 'text', x: innerRightX, y: yRow1, width: titleW, text: fittedTitle, color: PALETTE.positive },
-        {
-          id: 'btn-rename',
-          type: 'button',
-          x: renX,
-          y: yRow1,
-          text: renTxt,
-          color: PALETTE.muted,
-          onActivate: () => {
-            state.modal = { kind: 'rename', title: s.title || '' };
-            draw();
-            setTimeout(() => frame.focus('np-input'), 0);
-          },
+    items.push(
+      { id: 'chat-title', type: 'text', x: innerRightX, y: yRow1, width: textWidth(fittedTitle), text: fittedTitle, color: PALETTE.positive },
+      { id: 'btn-workspace', type: 'button', x: envX, y: yRow1, text: compactEnv, color: envColor, onActivate: () => openWorkspaceModal() },
+      {
+        id: 'btn-chat-more',
+        type: 'button',
+        x: moreX,
+        y: yRow1,
+        text: moreTxt,
+        color: PALETTE.positive,
+        label: 'настройки диалога',
+        onActivate: () => {
+          state.modal = { kind: 'chat-settings' };
+          draw();
         },
-        { id: 'btn-pin-cur', type: 'button', x: pinX, y: yRow1, text: pinTxt, color: s.pinned ? PALETTE.positive : PALETTE.muted, onActivate: () => togglePinSession(s) },
-        {
-          id: 'btn-move-cur',
-          type: 'button',
-          x: moveProjX,
-          y: yRow1,
-          text: moveProjTxt,
-          color: s.projectId ? PALETTE.positive : PALETTE.muted,
-          onActivate: () => {
-            state.modal = { kind: 'move-to-project', sessionKey: s.key, currentProjectId: s.projectId || '' };
-            draw();
-          },
-        },
-        {
-          id: 'btn-del-cur',
-          type: 'button',
-          x: delX,
-          y: yRow1,
-          text: delTxt,
-          color: PALETTE.muted,
-          intent: 'danger',
-          onActivate: () => {
-            state.modal = { kind: 'confirm-delete', sessionKey: s.key, title: s.title };
-            draw();
-          },
-        },
-        { id: 'btn-subagents', type: 'button', x: subX, y: yRow1, text: subTxt, color: runningSubCnt > 0 ? PALETTE.positive : PALETTE.muted, onActivate: () => openSubagentsModal('list') },
-        { id: 'btn-workspace', type: 'button', x: envX, y: yRow1, text: envText, color: envColor, onActivate: () => openWorkspaceModal() },
-        { id: 'btn-auto-approve', type: 'button', x: autoX, y: yRow1, text: autoTxt, color: s.autoApprove ? PALETTE.positive : PALETTE.muted, onActivate: () => toggleAutoApprove(s) },
-        { id: 'menu-model', type: 'menu', x: modelX, y: yRow1, text: modelLbl, width: modelMenuW, label: 'выбор модели', options: modelOptions },
-        {
-          id: 'menu-thinking',
-          type: 'menu',
-          x: thinkX,
-          y: yRow1,
-          text: thinkLbl,
-          width: thinkW,
-          disabled: thinkOpts.length === 0,
-          label: 'уровень усердия рассуждений',
-          options: thinkOpts.map((lvl) => ({
-            text: lvl === curThink ? `● ${lvl}` : `  ${lvl}`,
-            onActivate: () => {
-              state.thinking = lvl;
-              patchActiveSession({ thinkingLevel: lvl });
-            },
-          })),
-        },
-        isTg
-          ? {
-              id: 'btn-mirror',
-              type: 'button',
-              x: tgX,
-              y: yRow1,
-              text: tgTxt,
-              color: state.mirrorTelegram ? PALETTE.positive : PALETTE.muted,
-              onActivate: () => {
-                state.mirrorTelegram = !state.mirrorTelegram;
-                draw();
-              },
-            }
-          : {
-              id: 'lbl-mirror',
-              type: 'text',
-              x: tgX,
-              y: yRow1,
-              width: tgW,
-              text: tgTxt,
-              color: PALETTE.muted,
-            }
-      );
-    } else {
-      // Compact 1-row header with 3 equal elements: Title | (среда:…) | (···) -> modal
-      const moreTxt = '[···]';
-      const moreW = textWidth(moreTxt);
-      const moreX = innerRightMax - moreW;
-      const maxEnvW = Math.max(10, Math.min(textWidth(envText), availHeaderW - moreW - 12));
-      const compactEnv = textWidth(envText) > maxEnvW ? `[${fitText(envText.slice(1, -1), maxEnvW - 2, true)}]` : envText;
-      const envW = textWidth(compactEnv);
-      const envX = Math.max(innerRightX + 8, moreX - 2 - envW);
-      const maxTitleW = Math.max(6, envX - 2 - innerRightX);
-      const fittedTitle = fitText(rawTitle, maxTitleW, true);
-
-      items.push(
-        { id: 'chat-title', type: 'text', x: innerRightX, y: yRow1, width: textWidth(fittedTitle), text: fittedTitle, color: PALETTE.positive },
-        { id: 'btn-workspace', type: 'button', x: envX, y: yRow1, text: compactEnv, color: envColor, onActivate: () => openWorkspaceModal() },
-        {
-          id: 'btn-chat-more',
-          type: 'button',
-          x: moreX,
-          y: yRow1,
-          text: moreTxt,
-          color: PALETTE.positive,
-          label: 'настройки диалога',
-          onActivate: () => {
-            state.modal = { kind: 'chat-settings' };
-            draw();
-          },
-        }
-      );
-    }
+      }
+    );
   } else {
     items.push({
       id: 'chat-title',
@@ -1470,6 +1535,81 @@ function buildMainItems() {
     contentRows: msgBuilt.contentRows,
     items: msgBuilt.items,
   });
+
+  // Render inline Ctrl+F search bar AFTER buildMessageItems so matchRows count is fresh!
+  if (csOpen) {
+    const syBar = panelTop + 3;
+    const totalM = state.chatSearch.matchRows?.length || 0;
+    const curM = totalM > 0 ? Math.min(totalM, (state.chatSearch.activeIndex || 0) + 1) : 0;
+    const cntStr = `${curM}/${totalM}`;
+    const prevTxt = '[↑]';
+    const nextTxt = '[↓]';
+    const closeTxt = '[×]';
+    const closeX = innerRightMax - textWidth(closeTxt);
+    const nextX = closeX - 1 - textWidth(nextTxt);
+    const prevX = nextX - 1 - textWidth(prevTxt);
+    const cntW = textWidth(cntStr);
+    const cntX = prevX - 1 - cntW;
+    const lblTxt = 'найти:';
+    const inX = innerRightX + textWidth(lblTxt) + 1;
+    const inW = Math.max(8, cntX - 2 - inX);
+    items.push(
+      { id: 'csbar-lbl', type: 'text', x: innerRightX, y: syBar, width: textWidth(lblTxt), text: lblTxt, color: PALETTE.muted },
+      {
+        id: 'chat-search-in',
+        type: 'input',
+        x: inX,
+        y: syBar,
+        width: inW,
+        value: state.chatSearch.query || '',
+        placeholder: 'поиск в диалоге…',
+        label: 'поиск по сообщениям диалога',
+        maxLength: 100,
+        onInput: (v) => {
+          state.chatSearch.query = v;
+          state.chatSearch.activeIndex = 0;
+          draw();
+          if (state.chatSearch.matchRows?.length) {
+            frame.scrollTo('scroll-messages', Math.max(0, state.chatSearch.matchRows[0] - 3));
+          }
+        },
+        onSubmit: () => jumpChatSearchMatch(1),
+      },
+      { id: 'csbar-cnt', type: 'text', x: cntX, y: syBar, width: cntW, text: cntStr, color: totalM > 0 ? PALETTE.positive : PALETTE.dim },
+      {
+        id: 'csbar-prev',
+        type: 'button',
+        x: prevX,
+        y: syBar,
+        text: prevTxt,
+        disabled: totalM === 0,
+        color: totalM > 0 ? PALETTE.muted : PALETTE.dim,
+        label: 'предыдущее совпадение',
+        onActivate: () => jumpChatSearchMatch(-1),
+      },
+      {
+        id: 'csbar-next',
+        type: 'button',
+        x: nextX,
+        y: syBar,
+        text: nextTxt,
+        disabled: totalM === 0,
+        color: totalM > 0 ? PALETTE.muted : PALETTE.dim,
+        label: 'следующее совпадение',
+        onActivate: () => jumpChatSearchMatch(1),
+      },
+      {
+        id: 'csbar-close',
+        type: 'button',
+        x: closeX,
+        y: syBar,
+        text: closeTxt,
+        color: PALETTE.muted,
+        label: 'закрыть поиск',
+        onActivate: () => closeChatSearch(),
+      }
+    );
+  }
 
   // 4. Rounded Composer Box (NO background fill, NO underline, 2x auto-expand, ASCII scrollbar)
   items.push({
@@ -2070,6 +2210,193 @@ async function refreshSessions() {
   draw();
 }
 
+function toggleProjectCollapsed(projectId) {
+  if (!projectId) return;
+  const next = !state.collapsedProjects[projectId];
+  if (next) state.collapsedProjects[projectId] = true;
+  else delete state.collapsedProjects[projectId];
+  savePref('amadeus.collapsedProjects', JSON.stringify(state.collapsedProjects));
+  draw();
+}
+
+function openGlobalSearch() {
+  state.globalSearch.open = true;
+  draw();
+  setTimeout(() => frame.focus('global-search-in'), 0);
+}
+
+function closeGlobalSearch() {
+  if (state.globalSearch.timer) {
+    clearTimeout(state.globalSearch.timer);
+    state.globalSearch.timer = null;
+  }
+  state.globalSearch.open = false;
+  state.globalSearch.query = '';
+  state.globalSearch.loading = false;
+  state.globalSearch.titleMatches = [];
+  state.globalSearch.contentMatches = [];
+  state.globalSearch.reqId++;
+  draw();
+}
+
+function updateGlobalSearchQuery(val, immediate = false) {
+  const q = String(val || '');
+  state.globalSearch.query = q;
+  if (!q.trim()) {
+    closeGlobalSearch();
+    return;
+  }
+  if (state.globalSearch.timer) {
+    clearTimeout(state.globalSearch.timer);
+    state.globalSearch.timer = null;
+  }
+  state.globalSearch.loading = true;
+  draw();
+  const reqId = ++state.globalSearch.reqId;
+  const run = async () => {
+    try {
+      const res = await api(`/app/api/search/dialogs?q=${encodeURIComponent(q.trim())}`);
+      if (reqId !== state.globalSearch.reqId || !state.globalSearch.open) return;
+      state.globalSearch.titleMatches = Array.isArray(res.titleMatches) ? res.titleMatches : [];
+      state.globalSearch.contentMatches = Array.isArray(res.contentMatches) ? res.contentMatches : [];
+    } catch {
+      if (reqId !== state.globalSearch.reqId) return;
+      state.globalSearch.contentMatches = [];
+    } finally {
+      if (reqId === state.globalSearch.reqId) {
+        state.globalSearch.loading = false;
+        draw();
+      }
+    }
+  };
+  if (immediate) run();
+  else state.globalSearch.timer = setTimeout(run, 180);
+}
+
+function openChatSearch() {
+  if (state.screen !== 'main' || state.rightView !== 'chat' || !state.activeKey) return;
+  state.chatSearch.open = true;
+  draw();
+  setTimeout(() => frame.focus('chat-search-in'), 0);
+}
+
+function closeChatSearch() {
+  state.chatSearch.open = false;
+  state.chatSearch.query = '';
+  state.chatSearch.activeIndex = 0;
+  state.chatSearch.matchRows = [];
+  draw();
+}
+
+function jumpChatSearchMatch(delta) {
+  const rows = state.chatSearch.matchRows || [];
+  if (!rows.length) return;
+  const n = rows.length;
+  state.chatSearch.activeIndex = ((state.chatSearch.activeIndex || 0) + delta + n) % n;
+  draw();
+  const targetRow = rows[state.chatSearch.activeIndex];
+  if (typeof targetRow === 'number') {
+    frame.scrollTo('scroll-messages', Math.max(0, targetRow - 3));
+  }
+}
+
+window.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyF' || e.key.toLowerCase() === 'f')) {
+    if (state.screen === 'main' && state.rightView === 'chat' && !state.modal) {
+      e.preventDefault();
+      openChatSearch();
+    }
+    return;
+  }
+  if (e.key === 'Escape' && !state.modal) {
+    if (state.chatSearch.open) {
+      e.preventDefault();
+      closeChatSearch();
+    } else if (state.globalSearch.open) {
+      e.preventDefault();
+      closeGlobalSearch();
+    }
+  }
+});
+
+async function compactActiveSession() {
+  const key = state.activeKey;
+  if (!key || isSelfChatActive()) return;
+  try {
+    const res = await api('/app/api/sessions/compact', {
+      method: 'POST',
+      body: JSON.stringify({ sessionKey: key }),
+    });
+    if (res?.engine === 'agy') {
+      state.modal = null;
+      state.streamingRunId = res.runId || 'active';
+      stopStreamRevealLoop();
+      state.streamingText = '';
+      state.streamingTargetText = '';
+      startStreamWatchdog();
+      draw();
+      showNotice('запущено сжатие контекста AGY…');
+    } else {
+      await refreshSessions();
+      await refreshActiveHistory(true);
+      showNotice('контекст сжат');
+    }
+  } catch (err) {
+    showNotice('ошибка сжатия: ' + err.message);
+  }
+}
+
+function stopStreamRevealLoop() {
+  if (state.streamRevealRaf) {
+    cancelAnimationFrame(state.streamRevealRaf);
+    state.streamRevealRaf = null;
+  }
+  state.streamingTargetText = '';
+  state.streamingShownLen = 0;
+  state.streamRevealLastTs = 0;
+}
+
+function setStreamingTargetText(fullText) {
+  const target = String(fullText || '');
+  state.streamingTargetText = target;
+  if (target.length < state.streamingShownLen) {
+    state.streamingShownLen = 0;
+    state.streamingText = '';
+  }
+  if (!state.streamRevealRaf && state.streamingShownLen < target.length) {
+    const step = (now) => {
+      state.streamRevealRaf = null;
+      if (!state.streamingRunId) return;
+      const tgt = state.streamingTargetText || '';
+      const curLen = state.streamingShownLen || 0;
+      if (curLen >= tgt.length) return;
+      // ~33fps buttery-smooth adaptive typewriter cadence
+      if (now - (state.streamRevealLastTs || 0) < 28) {
+        state.streamRevealRaf = requestAnimationFrame(step);
+        return;
+      }
+      state.streamRevealLastTs = now;
+      const rem = tgt.length - curLen;
+      const advance = Math.max(2, Math.min(rem, Math.ceil(rem * 0.22)));
+      let nextLen = Math.min(tgt.length, curLen + advance);
+      // Avoid splitting UTF-16 surrogate pairs (emojis)
+      if (nextLen < tgt.length) {
+        const code = tgt.charCodeAt(nextLen - 1);
+        if (code >= 0xd800 && code <= 0xdbff) nextLen++;
+      }
+      state.streamingShownLen = nextLen;
+      const stickBottom = state.screen === 'main' && frame.isNearBottom('scroll-messages');
+      state.streamingText = tgt.slice(0, nextLen);
+      draw();
+      if (stickBottom) frame.scrollToBottom('scroll-messages');
+      if (nextLen < tgt.length) {
+        state.streamRevealRaf = requestAnimationFrame(step);
+      }
+    };
+    state.streamRevealRaf = requestAnimationFrame(step);
+  }
+}
+
 async function createCustomProject(name) {
   try {
     const res = await api('/app/api/projects', { method: 'POST', body: JSON.stringify({ name }) });
@@ -2308,7 +2635,9 @@ function startStreamWatchdog() {
 
 async function selectSession(key, opts = {}) {
   stopStreamWatchdog();
+  stopStreamRevealLoop();
   state.narrowSidebarOpen = false;
+  if (state.chatSearch?.open) closeChatSearch();
   state.rightView = 'chat';
   state.activeKey = key;
   state.messages = [];
@@ -2358,7 +2687,8 @@ async function selectSession(key, opts = {}) {
           hit = state.messageRowMap.find((r) => r.timestamp === Number(jt.timestamp) && (!needle || r.text === needle));
         }
         if (!hit && needle) {
-          hit = state.messageRowMap.find((r) => r.text === needle || (needle.length >= 16 && r.text.includes(needle.slice(0, 40))));
+          const nl = needle.toLowerCase();
+          hit = state.messageRowMap.find((r) => r.text === needle || r.text.toLowerCase().includes(nl));
         }
         if (hit) {
           frame.scrollTo('scroll-messages', Math.max(0, hit.y - 2));
@@ -3363,6 +3693,7 @@ async function sendMessage(overrideText = null, opts = null) {
     files: displayFiles,
     timestamp: Date.now(),
   });
+  stopStreamRevealLoop();
   state.streamingRunId = 'pending';
   state.streamingText = '';
   state.streamingSteps = [];
@@ -3400,6 +3731,7 @@ async function abortRun({ skipHistoryRefresh = false } = {}) {
   if (!state.activeKey || !state.streamingRunId) return;
   const prevRunId = state.streamingRunId;
   stopStreamWatchdog();
+  stopStreamRevealLoop();
   state.streamingRunId = null;
   state.streamingText = '';
   state.streamingSteps = [];
@@ -3565,15 +3897,19 @@ async function handleStreamEvent(eventName, rawData) {
         }
         state.streamingRunId = p.runId || state.streamingRunId || 'active';
         const t = extractText(p.message);
-        if (t) state.streamingText = t;
-        draw();
-        if (stickBottom) frame.scrollToBottom('scroll-messages');
+        if (t) {
+          setStreamingTargetText(t);
+        } else {
+          draw();
+          if (stickBottom) frame.scrollToBottom('scroll-messages');
+        }
       } else if (p.state === 'final' || p.state === 'aborted' || p.state === 'error') {
         if (p.state === 'aborted' && state.streamingRunId === 'pending') return;
         if (p.runId && state.streamingRunId && state.streamingRunId !== 'pending' && state.streamingRunId !== 'active' && p.runId !== state.streamingRunId) {
           return;
         }
         stopStreamWatchdog();
+        stopStreamRevealLoop();
         state.streamingRunId = null;
         state.streamingText = '';
         state.activeTools = [];

@@ -377,9 +377,44 @@ export function alertStyleFor(alertType) {
   return { label: 'ℹ ЗАМЕТКА', color: PALETTE.positive };
 }
 
+export function highlightRunsForSearch(runs, searchHighlight, rowY) {
+  if (!searchHighlight?.needleLower || !Array.isArray(runs) || !runs.length) return runs;
+  const needle = searchHighlight.needleLower;
+  const nLen = needle.length;
+  const out = [];
+  for (const run of runs) {
+    const txt = String(run?.text || '');
+    if (!txt) continue;
+    const low = txt.toLowerCase();
+    let pos = 0;
+    let idx = low.indexOf(needle, pos);
+    if (idx < 0) {
+      out.push(run);
+      continue;
+    }
+    while (idx >= 0) {
+      if (idx > pos) out.push({ ...run, text: txt.slice(pos, idx) });
+      const matchNum = searchHighlight.counter.n++;
+      searchHighlight.matchRows.push(rowY);
+      const isFocused = matchNum === searchHighlight.activeIndex;
+      out.push({
+        ...run,
+        text: txt.slice(idx, idx + nLen),
+        color: PALETTE.background,
+        bg: isFocused ? PALETTE.positive : PALETTE.amber,
+        bold: isFocused || Boolean(run.bold),
+      });
+      pos = idx + nLen;
+      idx = low.indexOf(needle, pos);
+    }
+    if (pos < txt.length) out.push({ ...run, text: txt.slice(pos) });
+  }
+  return out;
+}
+
 export function renderMarkdownBlocksToItems(
   blocks,
-  { idPrefix, startY = 0, bodyX = 3, bodyW = 60, railColor = null, baseTextColor = PALETTE.foreground, onCollectLink = null, copiedCodeKey = null, onCopyCode = null } = {}
+  { idPrefix, startY = 0, bodyX = 3, bodyW = 60, railColor = null, baseTextColor = PALETTE.foreground, onCollectLink = null, copiedCodeKey = null, onCopyCode = null, searchHighlight = null } = {}
 ) {
   const items = [];
   let y = startY;
@@ -404,14 +439,14 @@ export function renderMarkdownBlocksToItems(
 
       pushRail(`${idPrefix}-cr-${bIdx}-top`);
       items.push(
-        { id: `${idPrefix}-ch-${bIdx}`, type: 'text', x: bodyX, y, width: Math.max(1, codeW - copyW), text: codeHead + '─'.repeat(codeRule), color: PALETTE.muted, bg: PALETTE.codeBg },
+        { id: `${idPrefix}-ch-${bIdx}`, type: 'text', x: bodyX, y, width: Math.max(1, codeW - copyW), text: codeHead + '─'.repeat(codeRule), color: PALETTE.dim, bg: PALETTE.codeBg },
         {
           id: `${idPrefix}-cp-${bIdx}`,
           type: 'button',
           x: bodyX + Math.max(1, codeW - copyW),
           y,
           text: copyTxt,
-          color: copiedCodeKey === copyKey ? PALETTE.positive : PALETTE.muted,
+          color: copiedCodeKey === copyKey ? PALETTE.positive : PALETTE.dim,
           bg: PALETTE.codeBg,
           onActivate: () => {
             if (onCopyCode) onCopyCode(copyKey, b.content);
@@ -423,7 +458,11 @@ export function renderMarkdownBlocksToItems(
 
       codeLines.forEach((cl, li) => {
         pushRail(`${idPrefix}-cl-${bIdx}-${li}`);
-        items.push({ id: `${idPrefix}-cc-${bIdx}-${li}`, type: 'text', x: bodyX, y, width: codeW, text: '│ ' + cl, color: PALETTE.codeInk, bg: PALETTE.codeBg });
+        const codeRuns = [
+          { text: '│ ', color: PALETTE.dim, bg: PALETTE.codeBg },
+          ...highlightRunsForSearch([{ text: cl, color: PALETTE.codeInk, bg: PALETTE.codeBg }], searchHighlight, y),
+        ];
+        items.push({ id: `${idPrefix}-cc-${bIdx}-${li}`, type: 'rich', x: bodyX, y, width: codeW, bg: PALETTE.codeBg, runs: codeRuns });
         y++;
       });
 
@@ -432,7 +471,7 @@ export function renderMarkdownBlocksToItems(
       y++;
     } else if (b.kind === 'hr') {
       pushRail(`${idPrefix}-hr-r-${bIdx}`);
-      items.push({ id: `${idPrefix}-hr-${bIdx}`, type: 'text', x: bodyX, y, width: bodyW, text: '─'.repeat(Math.max(4, Math.min(bodyW, 44))), color: PALETTE.line });
+      items.push({ id: `${idPrefix}-hr-${bIdx}`, type: 'text', x: bodyX, y, width: bodyW, text: '─'.repeat(Math.max(4, Math.min(bodyW, 44))), color: PALETTE.dim });
       y++;
     } else if (b.kind === 'heading') {
       const tmpLinks = [];
@@ -441,7 +480,7 @@ export function renderMarkdownBlocksToItems(
       const wrapped = wrapRichRuns(runs, bodyW);
       wrapped.forEach((rLine, li) => {
         pushRail(`${idPrefix}-h-r-${bIdx}-${li}`);
-        items.push({ id: `${idPrefix}-hd-${bIdx}-${li}`, type: 'rich', x: bodyX, y, width: bodyW, runs: rLine });
+        items.push({ id: `${idPrefix}-hd-${bIdx}-${li}`, type: 'rich', x: bodyX, y, width: bodyW, runs: highlightRunsForSearch(rLine, searchHighlight, y) });
         y++;
       });
     } else if (b.kind === 'alert') {
@@ -475,7 +514,7 @@ export function renderMarkdownBlocksToItems(
             y,
             width: bodyW,
             bg: PALETTE.codeBg,
-            runs: [{ text: '┃ ', color: st.color, bg: PALETTE.codeBg }, ...rLine],
+            runs: [{ text: '┃ ', color: st.color, bg: PALETTE.codeBg }, ...highlightRunsForSearch(rLine, searchHighlight, y)],
           });
           y++;
         });
@@ -495,7 +534,7 @@ export function renderMarkdownBlocksToItems(
             x: bodyX,
             y,
             width: bodyW,
-            runs: [{ text: '┃ ', color: PALETTE.line }, ...rLine],
+            runs: [{ text: '┃ ', color: PALETTE.dim }, ...highlightRunsForSearch(rLine, searchHighlight, y)],
           });
           y++;
         });
@@ -518,7 +557,7 @@ export function renderMarkdownBlocksToItems(
               ]
             : [{ text: ' '.repeat(prefixW), color: baseTextColor }];
         pushRail(`${idPrefix}-l-r-${bIdx}-${li}`);
-        items.push({ id: `${idPrefix}-l-${bIdx}-${li}`, type: 'rich', x: bodyX, y, width: bodyW, runs: [...leadRuns, ...rLine] });
+        items.push({ id: `${idPrefix}-l-${bIdx}-${li}`, type: 'rich', x: bodyX, y, width: bodyW, runs: [...leadRuns, ...highlightRunsForSearch(rLine, searchHighlight, y)] });
         y++;
       });
     } else if (b.kind === 'table') {
@@ -551,15 +590,15 @@ export function renderMarkdownBlocksToItems(
       const emitWrappedRow = (wrappedCols, baseStyle, rowPrefix) => {
         const rowH = Math.max(1, ...wrappedCols.map((lines) => lines.length));
         for (let li = 0; li < rowH; li++) {
-          const lineRuns = [{ text: '│', color: PALETTE.line }];
+          const lineRuns = [{ text: '│', color: PALETTE.dim }];
           wrappedCols.forEach((lines, ci) => {
             const cellRuns = lines[li] || [];
             const usedW = runsWidth(cellRuns);
             const padR = Math.max(0, widths[ci] - usedW);
             lineRuns.push({ text: ' ', color: baseStyle.color });
-            if (cellRuns.length) lineRuns.push(...cellRuns);
+            if (cellRuns.length) lineRuns.push(...highlightRunsForSearch(cellRuns, searchHighlight, y));
             lineRuns.push({ text: ' '.repeat(padR + 1), color: baseStyle.color });
-            lineRuns.push({ text: '│', color: PALETTE.line });
+            lineRuns.push({ text: '│', color: PALETTE.dim });
           });
           pushRail(`${rowPrefix}-r-${li}`);
           items.push({ id: `${rowPrefix}-${li}`, type: 'rich', x: bodyX, y, width: bodyW, runs: lineRuns });
@@ -607,7 +646,7 @@ export function renderMarkdownBlocksToItems(
       const wrapped = wrapRichRuns(runs, bodyW);
       wrapped.forEach((rLine, li) => {
         pushRail(`${idPrefix}-t-${bIdx}-${li}`);
-        items.push({ id: `${idPrefix}-b-${bIdx}-${li}`, type: 'rich', x: bodyX, y, width: bodyW, runs: rLine });
+        items.push({ id: `${idPrefix}-b-${bIdx}-${li}`, type: 'rich', x: bodyX, y, width: bodyW, runs: highlightRunsForSearch(rLine, searchHighlight, y) });
         y++;
       });
     }

@@ -7,15 +7,63 @@ export async function handleProjectRoutes({
   req,
   res,
   pathname,
+  urlObj,
   owner,
   gateway,
   stateStore,
   agyBackend,
   projectsStore,
+  dialogSearch,
   vmOpts,
   activeRuns,
   broadcastToOwner,
 }) {
+  // GET /app/api/search/dialogs?q=... (global owner-scoped search across dialog titles & contents)
+  if (req.method === "GET" && pathname === "/app/api/search/dialogs") {
+    const q = String(urlObj?.searchParams?.get("q") || "").trim();
+    if (!q) {
+      sendJson(res, 200, { ok: true, query: "", titleMatches: [], contentMatches: [] });
+      return true;
+    }
+    const raw = await dialogSearch.search({
+      owner,
+      scope: "all",
+      query: q,
+      includeCurrent: true,
+      includeSelfChat: true,
+      limit: 25,
+      maxPerDialog: 3,
+    });
+    const results = Array.isArray(raw?.results) ? raw.results : [];
+    const titleMatches = results
+      .filter((r) => r.titleMatched)
+      .map((r) => ({
+        sessionKey: r.sessionKey,
+        title: r.title,
+        source: r.source,
+        projectId: r.projectId,
+        projectName: r.projectName,
+        updatedAt: r.updatedAt,
+      }));
+    const contentMatches = [];
+    for (const r of results) {
+      for (const hit of r.matches || []) {
+        contentMatches.push({
+          sessionKey: r.sessionKey,
+          title: r.title,
+          source: r.source,
+          projectId: r.projectId,
+          projectName: r.projectName,
+          role: hit.role,
+          timestamp: hit.timestamp,
+          snippet: hit.snippet,
+        });
+      }
+    }
+    sendJson(res, 200, { ok: true, query: q, titleMatches, contentMatches });
+    return true;
+  }
+
   // GET /app/api/projects
   if (req.method === "GET" && pathname === "/app/api/projects") {
     sendJson(res, 200, { projects: projectsStore.listForOwner(owner) });

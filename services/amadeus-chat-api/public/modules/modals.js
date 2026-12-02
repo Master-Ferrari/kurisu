@@ -40,6 +40,7 @@ export function buildModalOverlay(ctx) {
     toggleAutoApprove,
     reloadApp,
     patchActiveSession,
+    compactActiveSession,
     createProject,
     deleteSession,
     performFork,
@@ -576,9 +577,9 @@ export function buildModalOverlay(ctx) {
     const s = activeSession();
     if (!s) return null;
     const w = Math.min(state.cols - 4, 68);
-    const h = 16;
+    const h = 19;
     const x = Math.floor((state.cols - w) / 2);
-    const y = Math.floor((state.rows - h) / 2);
+    const y = Math.max(1, Math.floor((state.rows - h) / 2));
     const col1X = 3;
     const col2X = Math.floor(w / 2) + 1;
 
@@ -604,6 +605,20 @@ export function buildModalOverlay(ctx) {
     const curProj = (state.projects || []).find((p) => p.id === s.projectId);
     const moveTxt = curProj ? `[проект:${fitText(curProj.name, 14, true)}]` : '[переместить в проект]';
 
+    const subList = Array.isArray(state.subagentsByParent?.[s.key]) ? state.subagentsByParent[s.key] : [];
+    const subCount = subList.length;
+    const subBtnTxt = `[субагенты: ${subCount}]`;
+
+    const ctxUsed = Number(s.contextUsed || 0);
+    const ctxLim = Number(s.contextLimit || 0);
+    const ctxPct = ctxLim > 0 ? Math.min(100, Math.round((ctxUsed / ctxLim) * 100)) : 0;
+    const ctxText =
+      ctxLim > 0
+        ? `контекст: ${formatTokensShort(ctxUsed)} / ${formatTokensShort(ctxLim)} (${ctxPct}%)`
+        : `контекст: ${formatTokensShort(ctxUsed)} ток.`;
+    const compacting = Boolean(m.compacting);
+    const compactTxt = compacting ? '[сжатие…]' : '[сжать контекст]';
+
     return {
       id: 'modal-overlay',
       type: 'overlay',
@@ -614,7 +629,7 @@ export function buildModalOverlay(ctx) {
       label: 'настройки диалога',
       onDismiss: () => { state.modal = null; draw(); },
       items: [
-        { id: 'cs-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'настройки диалога', color: PALETTE.positive },
+        { id: 'cs-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'настройки диалога', color: PALETTE.positive, dividers: [15] },
         modalCloseBtn('cs-close', w),
         // Column 1 (y=2, 5, 8, 11, 13)
         {
@@ -730,9 +745,37 @@ export function buildModalOverlay(ctx) {
           type: 'button',
           x: col2X,
           y: 11,
-          text: '[субагенты]',
+          text: subBtnTxt,
           color: PALETTE.positive,
           onActivate: () => openSubagentsModal('list'),
+        },
+        // Context window footer (y=16, y=17)
+        {
+          id: 'cs-ctx-lbl',
+          type: 'text',
+          x: col1X,
+          y: 16,
+          width: Math.max(12, w - textWidth(compactTxt) - 8),
+          text: fitText(ctxText, Math.max(12, w - textWidth(compactTxt) - 8), true),
+          color: ctxPct >= 80 ? PALETTE.amber : PALETTE.muted,
+        },
+        {
+          id: 'cs-compact',
+          type: 'button',
+          x: Math.max(col1X + 20, w - textWidth(compactTxt) - 3),
+          y: 16,
+          text: compactTxt,
+          disabled: compacting,
+          color: compacting ? PALETTE.dim : PALETTE.positive,
+          onActivate: async () => {
+            m.compacting = true;
+            draw();
+            await compactActiveSession();
+            if (state.modal?.kind === 'chat-settings') {
+              m.compacting = false;
+              draw();
+            }
+          },
         },
       ],
     };

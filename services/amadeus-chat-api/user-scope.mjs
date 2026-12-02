@@ -109,6 +109,16 @@ export function classifySession(s, stateStore = null, titleHints = null) {
   const lastReadAt = Number(meta?.lastReadAt || s.lastReadAt || 0);
   const hasActiveRun = Boolean(s.hasActiveRun);
   const unread = !hasActiveRun && (lastReadAt > 0 ? activityTs > lastReadAt : Boolean(s.unread));
+  const modelLower = String(fullModel || "").toLowerCase();
+  const inferredLimit = modelLower.includes("gemini")
+    ? 1_000_000
+    : modelLower.includes("claude")
+      ? 200_000
+      : modelLower.includes("gpt-4")
+        ? 128_000
+        : 258_400;
+  const contextUsed = Number(s.totalTokens || s.inputTokens || meta?.contextUsed || 0);
+  const contextLimit = Number(s.contextTokens || s.contextWindow || meta?.contextLimit || inferredLimit || 0);
 
   return {
     key,
@@ -123,6 +133,8 @@ export function classifySession(s, stateStore = null, titleHints = null) {
     model: fullModel,
     thinkingLevel: meta?.thinkingLevel || s.thinkingLevel || s.thinkingDefault || "medium",
     thinkingOptions,
+    contextUsed,
+    contextLimit,
     forkedFrom: meta?.forkedFrom || null,
     projectId: meta?.projectId || "",
     workspace: meta?.workspace || { mode: "none" },

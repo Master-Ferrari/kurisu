@@ -160,6 +160,15 @@ export function buildMessageItems(ctx, innerW, viewH) {
   const myNick = state.me?.username || 'вы';
   const rowMap = [];
   const hl = state.highlightMsg;
+  const rawSearchQ = state.chatSearch?.open ? String(state.chatSearch.query || '').trim() : '';
+  const searchHighlight = rawSearchQ
+    ? {
+        needleLower: rawSearchQ.toLowerCase(),
+        activeIndex: Number(state.chatSearch.activeIndex || 0),
+        counter: { n: 0 },
+        matchRows: [],
+      }
+    : null;
   for (let idx = 0; idx < list.length; idx++) {
     const m = list[idx];
     const isUser = m.role === 'user';
@@ -306,6 +315,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
       copiedCodeKey: state.copiedCodeKey,
       onCopyCode: copyCode,
       onCollectLink: collectLink,
+      searchHighlight,
     });
     items.push(...rendered.items);
     y = rendered.endY;
@@ -638,12 +648,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
         const icon = isRun ? spin : sub.status === 'done' ? '✓' : sub.status === 'error' ? '✕' : '○';
         const col = isRun ? PALETTE.amber : sub.status === 'done' ? PALETTE.green : sub.status === 'error' ? PALETTE.negative : PALETTE.dim;
         const eng = sub.engine === 'agy' ? 'AGY' : 'openclaw';
-        const ctxPart =
-          sub.contextUsed > 0
-            ? sub.contextLimit > 0
-              ? ` · ${formatTokensShort(sub.contextUsed)}/${formatTokensShort(sub.contextLimit)}`
-              : ` · ${formatTokensShort(sub.contextUsed)}`
-            : '';
+        const ctxPart = sub.contextUsed > 0 ? ` · ${formatTokensShort(sub.contextUsed)}` : '';
         const logTxt = '[лог]';
         const actTxt = isRun ? '[стоп]' : sub.outputText ? '[в чат]' : '';
         const rightW = textWidth(logTxt) + (actTxt ? 1 + textWidth(actTxt) : 0);
@@ -675,5 +680,11 @@ export function buildMessageItems(ctx, innerW, viewH) {
   }
 
   state.messageRowMap = rowMap;
+  if (state.chatSearch) {
+    state.chatSearch.matchRows = searchHighlight ? searchHighlight.matchRows : [];
+    if (state.chatSearch.matchRows.length && state.chatSearch.activeIndex >= state.chatSearch.matchRows.length) {
+      state.chatSearch.activeIndex = 0;
+    }
+  }
   return { items, contentRows: Math.max(viewH, y) };
 }

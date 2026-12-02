@@ -260,13 +260,20 @@ async function syncTelegramCommandsMenu(token) {
     { command: "new", description: "сбросить контекст" },
     { command: "stop", description: "остановить ответ" },
   ];
-  await fetch(`https://api.telegram.org/bot${token}/setMyCommands`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ commands }),
-    redirect: "error",
-    signal: AbortSignal.timeout(10000),
-  }).catch(() => {});
+  const payloads = [
+    { commands },
+    { commands, scope: { type: "all_private_chats" } },
+    { commands, scope: { type: "all_private_chats" }, language_code: "ru" },
+  ];
+  for (const body of payloads) {
+    await fetch(`https://api.telegram.org/bot${token}/setMyCommands`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      redirect: "error",
+      signal: AbortSignal.timeout(10000),
+    }).catch(() => {});
+  }
 }
 
 async function buildWinClientFile(invite) {
@@ -686,15 +693,22 @@ export default {
     });
 
     // Intercept /limits, /status (compact limits only), /think (interactive picker), /model (interactive picker) in Telegram DM
-    api.on("inbound_claim", async (ev) => {
-      if (ev?.channel !== "telegram" || ev.isGroup || !ev.commandAuthorized) return { handled: false };
-      const owner = String(ev.senderId || "");
+    // Using `before_dispatch` which fires on ALL normal Telegram DM messages before OpenClaw's built-in text command handlers!
+    api.on("before_dispatch", async (ev, ctx) => {
+      if (ev?.channel !== "telegram" || ev.isGroup) return { handled: false };
+      const owner = String(ev.senderId || ctx?.senderId || "").trim();
       if (!/^[1-9]\d{0,18}$/.test(owner)) return { handled: false };
+      const allowList = api.config?.channels?.telegram?.allowFrom || api.config?.channels?.telegram?.accounts?.default?.allowFrom || [];
+      if (Array.isArray(allowList) && allowList.length && !allowList.map(String).includes(owner)) {
+        return { handled: false };
+      }
       const raw = String(ev.body || ev.content || "").trim();
       if (!raw.startsWith("/")) return { handled: false };
       const token = getBotToken();
       if (!token) return { handled: false };
-      const threadId = ev.threadId ? Number(ev.threadId) : 0;
+      const sessionKey = String(ev.sessionKey || ctx?.sessionKey || "").trim();
+      const thMatch = sessionKey.match(/:thread:\d+:(\d+)$/);
+      const threadId = thMatch ? Number(thMatch[1]) : 0;
 
       // /limits or /status -> compact limits ONLY
       if (/^\/(?:limits|status)(?:@[a-z0-9_]+)?(?:\s+.*)?$/i.test(raw)) {
@@ -717,9 +731,9 @@ export default {
         const arg = String(thinkMatch[1] || "").trim().toLowerCase();
         try {
           if (arg && Object.prototype.hasOwnProperty.call(THINK_LABELS, arg)) {
-            await callChatApiInternal("/internal/telegram/session-patch", { owner, threadId, thinkingLevel: arg }, 10_000);
+            await callChatApiInternal("/internal/telegram/session-patch", { owner, sessionKey, threadId, thinkingLevel: arg }, 10_000);
           }
-          const { data: info } = await callChatApiInternal("/internal/telegram/session-info", { owner, threadId }, 10_000);
+          const { data: info } = await callChatApiInternal("/internal/telegram/session-info", { owner, sessionKey, threadId }, 10_000);
           const picker = buildThinkPickerPayload(info);
           await sendTelegramMessage(token, {
             chatId: owner,
@@ -738,14 +752,14 @@ export default {
       if (modelMatch) {
         const arg = String(modelMatch[1] || "").trim().toLowerCase();
         try {
-          let { data: info } = await callChatApiInternal("/internal/telegram/session-info", { owner, threadId }, 12_000);
+          let { data: info } = await callChatApiInternal("/internal/telegram/session-info", { owner, sessionKey, threadId }, 12_000);
           if (arg && Array.isArray(info?.models)) {
             const matched = info.models.find(
               (m) => m.id.toLowerCase() === arg || m.shortId.toLowerCase() === arg || m.shortId.toLowerCase().includes(arg)
             );
             if (matched) {
-              await callChatApiInternal("/internal/telegram/session-patch", { owner, threadId, model: matched.id }, 10_000);
-              const refreshed = await callChatApiInternal("/internal/telegram/session-info", { owner, threadId }, 10_000);
+              await callChatApiInternal("/internal/telegram/session-patch", { owner, sessionKey, threadId, model: matched.id }, 10_000);
+              const refreshed = await callChatApiInternal("/internal/telegram/session-info", { owner, sessionKey, threadId }, 10_000);
               if (refreshed.data?.ok) info = refreshed.data;
             }
           }

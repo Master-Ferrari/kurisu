@@ -623,6 +623,8 @@ export function createAgyBackend({
     const activityTs = Number(s.updatedAt || s.createdAt || 0);
     const lastReadAt = Number(meta?.lastReadAt || s.lastReadAt || 0);
     const hasActiveRun = running.has(s.key);
+    const modelId = meta?.model || s.model || "agy/gemini-4-neon";
+    const inferredLimit = String(modelId).toLowerCase().includes("claude") ? 200_000 : 1_000_000;
     return {
       key: s.key,
       agentId: "agy",
@@ -634,9 +636,11 @@ export function createAgyBackend({
       hasActiveRun,
       unread: !hasActiveRun && lastReadAt > 0 && activityTs > lastReadAt,
       lastReadAt,
-      model: meta?.model || s.model || "agy/gemini-4-neon",
+      model: modelId,
       thinkingLevel: meta?.thinkingLevel || s.thinkingLevel || "high",
       thinkingOptions: modelObj?.thinkingOptions || ["low", "medium", "high", "xhigh"],
+      contextUsed: Number(s.contextUsed || meta?.contextUsed || 0),
+      contextLimit: Number(s.contextLimit || meta?.contextLimit || inferredLimit),
       forkedFrom: null,
       projectId: meta?.projectId !== undefined ? String(meta.projectId || "") : String(s.projectId || ""),
       workspace: meta?.workspace || s.workspace || { mode: "none" },
