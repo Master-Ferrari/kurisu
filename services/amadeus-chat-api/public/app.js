@@ -186,11 +186,19 @@ const state = {
     return THEMES.some((t) => t.id === saved) ? saved : THEMES[0].id;
   })(),
   boxGap: (() => {
-    const raw = loadPref(BOX_STYLE_PREF_KEY, '0');
+    const ver = loadPref('amadeus.boxGapDefaultVer', '');
+    const raw = loadPref(BOX_STYLE_PREF_KEY, '');
+    if (ver !== '2') {
+      savePref('amadeus.boxGapDefaultVer', '2');
+      if (!raw || raw === '0' || raw === 'solid') {
+        savePref(BOX_STYLE_PREF_KEY, '2');
+        return 2;
+      }
+    }
     if (raw === 'gapped') return 4;
     if (raw === 'solid') return 0;
     const n = Number(raw);
-    return Number.isInteger(n) && n >= 0 && n <= 4 ? n : 0;
+    return raw !== '' && Number.isInteger(n) && n >= 0 && n <= 4 ? n : 2;
   })(),
   notice: '',
   noticeTimer: null,
@@ -3602,13 +3610,16 @@ async function loadVmDirs(rootId, relPath) {
     state.vmBrowse.dirs = data.dirs || [];
     if (state.modal?.kind === 'workspace' && state.modal.tab === 'vm') {
       const rp = state.vmBrowse.relPath || '.';
-      state.modal.draftWs = {
+      const nextVm = {
         mode: 'vm',
         rootId: state.vmBrowse.rootId,
         relPath: rp,
         absPath: state.vmBrowse.absPath || '',
         name: rp === '.' ? 'сервер Amadeus' : rp.split('/').pop(),
       };
+      state.modal.draftWs = nextVm;
+      if (!state.modal.draftsByTab) state.modal.draftsByTab = {};
+      state.modal.draftsByTab.vm = { ...nextVm };
     }
   } catch (err) {
     state.vmBrowse.error = err.message;

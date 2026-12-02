@@ -155,6 +155,51 @@ function drawBoxGlyph(c, g, px, py, cw, ch, color, alpha, gapLevel) {
   c.stroke();
 }
 
+function boxGlyphSvg(g, cw, ch, gapLevel) {
+  const isHeavy = g === '┃' || g === '━';
+  const lw = isHeavy
+    ? Math.max(2, Math.round(cw / 4.2))
+    : Math.max(1, Math.round(cw / 8.5));
+  const half = lw % 2 === 1 ? 0.5 : 0;
+  const cx = Math.floor(cw / 2) + half;
+  const cy = Math.floor(ch / 2) + half;
+  const lvl = Math.max(0, Math.min(4, Number(gapLevel) || 0));
+  const frac = lvl / 4;
+  const gx = lvl > 0 ? Math.min(cw * 0.24, Math.max(0.35 * lvl, cw * 0.16 * frac)) : 0;
+  const gy = lvl > 0 ? Math.min(ch * 0.24, Math.max(0.5 * lvl, ch * 0.16 * frac)) : 0;
+  const x0 = gx;
+  const x1 = cw - gx;
+  const y0 = gy;
+  const y1 = ch - gy;
+  const r = Math.max(1, Math.min(x1 - cx, cx - x0, y1 - cy, cy - y0));
+
+  let d = '';
+  if (g === '│' || g === '┃') {
+    d = `M${cx},${y0} L${cx},${y1}`;
+  } else if (g === '├') {
+    d = `M${cx},${y0} L${cx},${y1} M${cx},${cy} L${x1},${cy}`;
+  } else if (g === '╰') {
+    d = `M${cx},${y0} L${cx},${cy - r} A${r},${r} 0 0 0 ${cx + r},${cy} L${x1},${cy}`;
+  }
+
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('width', String(cw));
+  svg.setAttribute('height', String(ch));
+  svg.setAttribute('viewBox', `0 0 ${cw} ${ch}`);
+  svg.setAttribute('aria-hidden', 'true');
+  svg.style.display = 'block';
+  const path = document.createElementNS(ns, 'path');
+  path.setAttribute('d', d);
+  path.setAttribute('fill', 'none');
+  path.setAttribute('stroke', 'currentColor');
+  path.setAttribute('stroke-width', String(lw));
+  path.setAttribute('stroke-linecap', 'butt');
+  path.setAttribute('stroke-linejoin', 'miter');
+  svg.append(path);
+  return svg;
+}
+
 const defaults = {
   background: '#130e20',
   foreground: '#e9dce8',
@@ -179,7 +224,7 @@ export class FrameMono {
     cellHeight = 14,
     fontSize = 12,
     fontFamily = '"PT Mono", monospace',
-    boxGap = 0,
+    boxGap = 2,
     palette = {},
     label = 'text interface',
     onBeforeCells = null,
@@ -195,7 +240,7 @@ export class FrameMono {
       cellHeight,
       fontSize,
       fontFamily,
-      boxGap: Math.max(0, Math.min(4, Number(boxGap) || 0)),
+      boxGap: Math.max(0, Math.min(4, Number.isFinite(Number(boxGap)) ? Math.round(Number(boxGap)) : 2)),
       onBeforeCells,
     });
     this.palette = { ...defaults, ...palette };
@@ -1432,8 +1477,9 @@ export class FrameMono {
       const prefEl = document.createElement('span');
       prefEl.className = 'fm-menu-pref';
       prefEl.style.width = this.cellWidth + 'px';
+      prefEl.style.height = this.cellHeight + 'px';
       prefEl.style.marginRight = this.cellWidth + 'px';
-      prefEl.textContent = index === options.length - 1 ? '╰' : '├';
+      prefEl.append(boxGlyphSvg(index === options.length - 1 ? '╰' : '├', this.cellWidth, this.cellHeight, this.boxGap));
       const lblEl = document.createElement('span');
       lblEl.className = 'fm-menu-lbl';
       lblEl.textContent = fitText(buttonText(option.text, false, true), listW - 2);
@@ -1470,8 +1516,10 @@ export class FrameMono {
         for (let r = 0; r < visibleRows; r++) {
           const sp = document.createElement('span');
           const thumb = r >= start && r < start + length;
-          sp.textContent = thumb ? '┃' : '│';
+          sp.style.width = this.cellWidth + 'px';
+          sp.style.height = this.cellHeight + 'px';
           sp.style.color = thumb ? (railHover || drag ? this.palette.positive : this.palette.foreground) : this.palette.line;
+          sp.append(boxGlyphSvg(thumb ? '┃' : '│', this.cellWidth, this.cellHeight, this.boxGap));
           nodes.push(sp);
         }
         rail.replaceChildren(...nodes);

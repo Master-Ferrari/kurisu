@@ -1734,6 +1734,7 @@ export function buildModalOverlay(ctx) {
     const liveWs = isProjPick ? (m.forProjectModal.workspace || { mode: 'none' }) : (s?.workspace || { mode: 'none' });
     if (!m.initialWs) m.initialWs = { ...liveWs };
     if (!m.draftWs) m.draftWs = { ...liveWs };
+    if (!m.draftsByTab) m.draftsByTab = {};
 
     const localDevLabel = String(state.pcMount?.deviceLabel || '').trim();
     const unifiedDevices = Array.isArray(state.me?.devices) ? state.me.devices : [];
@@ -1750,23 +1751,40 @@ export function buildModalOverlay(ctx) {
           };
         });
 
+    const isSameDevice = (wsObj, dev) => {
+      if (!wsObj || wsObj.mode !== 'pc') return false;
+      if (!dev) return !devicesList.length;
+      return Boolean(
+        (wsObj.bindingId && dev.bindingId && wsObj.bindingId === dev.bindingId) ||
+        (wsObj.deviceId && dev.deviceId && wsObj.deviceId === dev.deviceId) ||
+        (wsObj.deviceLabel && dev.label && wsObj.deviceLabel.toLowerCase() === dev.label.toLowerCase())
+      );
+    };
+
     const matchDeviceIndex = (wsObj) => {
       if (!wsObj || wsObj.mode !== 'pc' || !devicesList.length) return 0;
-      const idx = devicesList.findIndex(
-        (dev) =>
-          (wsObj.bindingId && dev.bindingId && wsObj.bindingId === dev.bindingId) ||
-          (wsObj.deviceId && dev.deviceId && wsObj.deviceId === dev.deviceId) ||
-          (wsObj.deviceLabel && dev.label && wsObj.deviceLabel.toLowerCase() === dev.label.toLowerCase())
-      );
+      const idx = devicesList.findIndex((dev) => isSameDevice(wsObj, dev));
       return idx >= 0 ? idx : 0;
     };
 
     if (!m.tab || m.tab === 'pc' || m.tab === 'pc:auto') {
       if (m.draftWs.mode === 'vm') m.tab = 'vm';
-      else if (m.draftWs.mode === 'pc') m.tab = `pc:${matchDeviceIndex(m.draftWs)}`;
+      else if (m.draftWs.mode === 'pc') m.tab = devicesList.length ? `pc:${matchDeviceIndex(m.draftWs)}` : 'pc:auto';
       else m.tab = 'none';
     }
-    const tab = m.tab;
+    const tab = m.tab === 'pc:auto' ? 'pc:0' : m.tab;
+    if (m.tab !== 'pc:auto' && !m.draftsByTab[tab]) {
+      m.draftsByTab[tab] = { ...m.draftWs };
+    }
+
+    const normRel = (r) => {
+      const cleaned = String(r || '.').trim().replace(/^\/+|\/+$/g, '');
+      return !cleaned || cleaned === '.' ? '.' : cleaned;
+    };
+    const normLocalPath = (p) => {
+      const s = String(p || '').trim().replace(/[\\/]+$/, '').replace(/\\/g, '/');
+      return /^[a-zA-Z]:/.test(s) ? s.toLowerCase() : s;
+    };
 
     const sameWorkspace = (a, b) => {
       const ma = a?.mode || 'none';
@@ -1774,15 +1792,27 @@ export function buildModalOverlay(ctx) {
       if (ma !== mb) return false;
       if (ma === 'none') return true;
       if (ma === 'vm') {
-        return (a.rootId || 'personal') === (b.rootId || 'personal') && (a.relPath || '.') === (b.relPath || '.');
+        const absA = String(a.absPath || '').trim().replace(/\/+$/, '');
+        const absB = String(b.absPath || '').trim().replace(/\/+$/, '');
+        if (absA && absB) return absA === absB;
+        const rA = String(a.rootId || '').trim();
+        const rB = String(b.rootId || '').trim();
+        const sameRoot = !rA || !rB || rA === rB;
+        return sameRoot && normRel(a.relPath) === normRel(b.relPath);
       }
       if (ma === 'pc') {
+        const aLbl = String(a.deviceLabel || '').trim().toLowerCase();
+        const bLbl = String(b.deviceLabel || '').trim().toLowerCase();
         const sameDev =
           (a.bindingId && b.bindingId && a.bindingId === b.bindingId) ||
           (a.deviceId && b.deviceId && a.deviceId === b.deviceId) ||
-          (String(a.deviceLabel || '').toLowerCase() === String(b.deviceLabel || '').toLowerCase());
-        const samePath = String(a.localPath || '') === String(b.localPath || '') && String(a.name || '') === String(b.name || '');
-        return Boolean(sameDev && samePath);
+          (aLbl && bLbl && aLbl === bLbl) ||
+          (!a.bindingId && !b.bindingId && !a.deviceId && !b.deviceId && (!aLbl || !bLbl));
+        if (!sameDev) return false;
+        const pA = normLocalPath(a.localPath);
+        const pB = normLocalPath(b.localPath);
+        if (pA && pB) return pA === pB;
+        return pA === pB && String(a.name || '').trim() === String(b.name || '').trim();
       }
       return false;
     };
@@ -1793,25 +1823,24 @@ export function buildModalOverlay(ctx) {
         return [wsObj.deviceLabel || 'пк', wsObj.localPath || wsObj.name].filter(Boolean).join(' · ') || 'пк';
       }
       if (wsObj.mode === 'vm') {
-        const rp = wsObj.relPath && wsObj.relPath !== '.' ? wsObj.relPath : '';
-        return rp ? `сервер Amadeus/${rp}` : 'сервер Amadeus/';
+        const rp = normRel(wsObj.relPath);
+        return rp !== '.' ? `сервер Amadeus/${rp}` : 'сервер Amadeus/';
       }
       return 'не задана';
     };
 
     const isChanged = !sameWorkspace(m.initialWs, m.draftWs);
 
-    const buildDeviceDraft = (dev) => {
-      const isThisMachine = Boolean(localDevLabel && dev?.label && dev.label.toLowerCase() === localDevLabel.toLowerCase());
+    const buildDeviceDraft = (tabId, dev) => {
+      if (m.draftsByTab[tabId]) return { ...m.draftsByTab[tabId] };
+      if (isSameDevice(m.initialWs, dev)) return { ...m.initialWs };
+      const isThisMachine = Boolean(
+        !dev || (localDevLabel && dev.label && dev.label.toLowerCase() === localDevLabel.toLowerCase())
+      );
       const preserveLocal =
         isThisMachine && state.pcMount?.localPath
-          ? { localPath: state.pcMount.localPath, name: state.pcMount.name || dev.folderName || dev.label || 'пк' }
-          : m.initialWs?.mode === 'pc' &&
-              ((m.initialWs.bindingId && dev?.bindingId && m.initialWs.bindingId === dev.bindingId) ||
-                (m.initialWs.deviceLabel && dev?.label && m.initialWs.deviceLabel.toLowerCase() === dev.label.toLowerCase())) &&
-              m.initialWs.localPath
-            ? { localPath: m.initialWs.localPath, name: m.initialWs.name || dev.folderName || dev.label || 'пк' }
-            : {};
+          ? { localPath: state.pcMount.localPath, name: state.pcMount.name || dev?.folderName || dev?.label || 'пк' }
+          : {};
       return {
         mode: 'pc',
         bindingId: dev?.bindingId || '',
@@ -1822,7 +1851,7 @@ export function buildModalOverlay(ctx) {
       };
     };
 
-    // Build flat top-level tab list: (без среды), (пк 1), (пк 2)..., (сервер Amadeus)
+    // Build left-column environment list: (без среды), (пк 1), (пк 2)..., (сервер Amadeus)
     const tabDefs = [
       {
         id: 'none',
@@ -1830,31 +1859,34 @@ export function buildModalOverlay(ctx) {
         onSelect: () => {
           m.tab = 'none';
           m.draftWs = { mode: 'none' };
+          m.draftsByTab.none = { ...m.draftWs };
           draw();
         },
       },
     ];
     if (devicesList.length) {
       devicesList.forEach((dev, di) => {
-        const shortName = fitText(dev.label || `пк ${di + 1}`, 18, true);
+        const tabId = `pc:${di}`;
         tabDefs.push({
-          id: `pc:${di}`,
-          label: shortName,
+          id: tabId,
+          label: dev.label || `пк ${di + 1}`,
           onSelect: () => {
-            m.tab = `pc:${di}`;
-            m.draftWs = buildDeviceDraft(dev);
+            m.tab = tabId;
+            m.draftWs = buildDeviceDraft(tabId, dev);
+            m.draftsByTab[tabId] = { ...m.draftWs };
             draw();
           },
         });
       });
     } else {
-      const fallbackDevName = fitText(localDevLabel || getDeviceDisplayName(state) || 'пк', 18, true);
+      const fallbackDevName = localDevLabel || getDeviceDisplayName(state) || 'пк';
       tabDefs.push({
         id: 'pc:0',
         label: fallbackDevName,
         onSelect: () => {
           m.tab = 'pc:0';
-          m.draftWs = buildDeviceDraft(null);
+          m.draftWs = buildDeviceDraft('pc:0', null);
+          m.draftsByTab['pc:0'] = { ...m.draftWs };
           draw();
         },
       });
@@ -1864,46 +1896,38 @@ export function buildModalOverlay(ctx) {
       label: 'сервер Amadeus',
       onSelect: () => {
         m.tab = 'vm';
-        const rp = m.initialWs?.mode === 'vm' ? m.initialWs.relPath || '.' : state.vmBrowse.relPath || '.';
-        const rid = m.initialWs?.mode === 'vm' ? m.initialWs.rootId || 'personal' : state.vmBrowse.rootId || 'personal';
-        m.draftWs = {
-          mode: 'vm',
-          rootId: rid,
-          relPath: rp,
-          absPath: m.initialWs?.mode === 'vm' ? m.initialWs.absPath || '' : state.vmBrowse.absPath || '',
-          name: rp === '.' ? 'сервер Amadeus' : rp.split('/').pop(),
-        };
+        const savedVm = m.draftsByTab.vm || (m.initialWs?.mode === 'vm' ? m.initialWs : null);
+        const rp = savedVm ? normRel(savedVm.relPath) : normRel(state.vmBrowse.relPath);
+        const rid = savedVm ? (savedVm.rootId || state.vmBrowse.rootId || 'personal') : (state.vmBrowse.rootId || 'personal');
+        m.draftWs = savedVm
+          ? { ...savedVm }
+          : {
+              mode: 'vm',
+              rootId: rid,
+              relPath: rp,
+              absPath: state.vmBrowse.absPath || '',
+              name: rp === '.' ? 'сервер Amadeus' : rp.split('/').pop(),
+            };
+        m.draftsByTab.vm = { ...m.draftWs };
         loadVmDirs(rid, rp);
         draw();
       },
     });
 
-    const w = Math.min(state.cols - 4, 78);
-    // Lay out top-level tabs across 1 or 2 rows cleanly
-    const placedTabs = [];
-    let tx = 3;
-    let ty = 2;
-    for (const td of tabDefs) {
-      const active = tab === td.id;
-      const text = active ? `[● ${td.label}]` : `[${td.label}]`;
-      const tw = textWidth(text);
-      if (tx > 3 && tx + tw > w - 3) {
-        tx = 3;
-        ty += 1;
-      }
-      placedTabs.push({ ...td, active, text, x: tx, y: ty, w: tw });
-      tx += tw + 2;
-    }
-    const tabDivY = ty + 1;
-    const bodyTop = tabDivY + 1;
+    const w = Math.min(state.cols - 4, 82);
+    const splitX = Math.max(20, Math.min(28, Math.floor(w * 0.34)));
+    const leftInnerW = Math.max(14, splitX - 3);
+    const rightX = splitX + 2;
+    const rightW = Math.max(18, w - rightX - 2);
+    const h = Math.max(11, Math.min(state.rows - 2, 16));
+    const footDivY = h - 3;
+    const bodyTop = 2;
+    const bodyH = Math.max(4, footDivY - bodyTop);
+    const x = Math.floor((state.cols - w) / 2);
+    const y = Math.max(1, Math.floor((state.rows - h) / 2));
 
     const isVmTab = tab === 'vm';
     const isPcTab = tab.startsWith('pc:');
-    const bodyH = isVmTab ? Math.max(8, Math.min(11, state.rows - tabDivY - 8)) : 5;
-    const footDivY = bodyTop + bodyH;
-    const h = Math.min(state.rows - 2, footDivY + 3);
-    const x = Math.floor((state.cols - w) / 2);
-    const y = Math.max(1, Math.floor((state.rows - h) / 2));
 
     const dismissWs = () => {
       state.modal = isProjPick ? m.forProjectModal : null;
@@ -1927,6 +1951,26 @@ export function buildModalOverlay(ctx) {
     const applyTxt = '[применить]';
     const applyW = textWidth(applyTxt);
     const applyX = Math.max(2, w - applyW - 2);
+    const borderCol = PALETTE.positive;
+
+    const leftNeedsScroll = tabDefs.length > bodyH;
+    const leftBtnW = leftNeedsScroll ? Math.max(10, leftInnerW - 1) : leftInnerW;
+    const leftTabItems = tabDefs.map((td, ti) => {
+      const active = tab === td.id;
+      const maxLblW = Math.max(6, leftBtnW - (active ? 4 : 2));
+      const lbl = fitText(td.label, maxLblW, true);
+      return {
+        id: `ws-tab-${ti}`,
+        type: 'button',
+        x: 0,
+        y: ti,
+        width: leftBtnW,
+        fullHitWidth: true,
+        text: active ? `[● ${lbl}]` : `[${lbl}]`,
+        color: active ? PALETTE.positive : PALETTE.muted,
+        onActivate: td.onSelect,
+      };
+    });
 
     const items = [
       {
@@ -1937,8 +1981,25 @@ export function buildModalOverlay(ctx) {
         width: w,
         height: h,
         title: fitText('среда работы и исполнения', Math.max(10, cancelX - 8), true),
-        color: PALETTE.positive,
-        dividers: [tabDivY, h - 3],
+        color: borderCol,
+        dividers: [footDivY],
+      },
+      {
+        id: 'ws-col-div',
+        type: 'vline',
+        x: splitX,
+        y: 1,
+        height: Math.max(1, footDivY - 1),
+        color: borderCol,
+      },
+      {
+        id: 'ws-col-join',
+        type: 'text',
+        x: splitX,
+        y: footDivY,
+        width: 1,
+        text: '┴',
+        color: borderCol,
       },
       {
         id: 'ws-ref',
@@ -1963,25 +2024,27 @@ export function buildModalOverlay(ctx) {
         label: 'отмена',
         onActivate: dismissWs,
       },
-      ...placedTabs.map((pt, pi) => ({
-        id: `ws-tab-${pi}`,
-        type: 'button',
-        x: pt.x,
-        y: pt.y,
-        text: pt.text,
-        color: pt.active ? PALETTE.positive : PALETTE.muted,
-        onActivate: pt.onSelect,
-      })),
+      {
+        id: 'ws-tabs-scroll',
+        type: 'scroll',
+        x: 2,
+        y: bodyTop,
+        width: splitX - 2,
+        height: bodyH,
+        label: 'список сред',
+        contentRows: Math.max(bodyH, leftTabItems.length),
+        items: leftTabItems,
+      },
     ];
 
     if (tab === 'none') {
       items.push({
         id: 'wsn-desc',
         type: 'text',
-        x: 3,
-        y: bodyTop + 1,
-        width: w - 6,
-        height: 2,
+        x: rightX,
+        y: bodyTop,
+        width: rightW,
+        height: Math.max(3, bodyH - 1),
         wrap: true,
         text: 'среда не привязана — Kurisu работает без доступа к файлам на устройстве или сервере.',
         color: PALETTE.muted,
@@ -1995,8 +2058,6 @@ export function buildModalOverlay(ctx) {
       );
       const statusDot = dev ? (dev.online ? '● онлайн' : '○ офлайн') : native && state.pcMount?.connected ? '● онлайн' : '○ не подключено';
       const statusCol = (dev ? dev.online : Boolean(state.pcMount?.connected)) ? PALETTE.green : PALETTE.dim;
-      const devNameStr = dev?.label || localDevLabel || getDeviceDisplayName(state) || 'пк';
-      const selfSuffix = isThisMachine ? ' · этот пк' : '';
       const folderStr = m.draftWs?.mode === 'pc' && (m.draftWs.localPath || m.draftWs.name)
         ? m.draftWs.localPath || m.draftWs.name
         : dev?.folderName || 'не выбрана';
@@ -2005,21 +2066,20 @@ export function buildModalOverlay(ctx) {
         {
           id: 'wsp-dev-st',
           type: 'rich',
-          x: 3,
+          x: rightX,
           y: bodyTop,
-          width: w - 6,
+          width: rightW,
           runs: [
             { text: statusDot, color: statusCol },
-            { text: ` · ${devNameStr}`, color: PALETTE.foreground, bold: true },
-            ...(selfSuffix ? [{ text: selfSuffix, color: PALETTE.positive }] : []),
+            ...(isThisMachine ? [{ text: ' · этот пк', color: PALETTE.positive }] : []),
           ],
         },
         {
           id: 'wsp-dev-folder',
           type: 'text',
-          x: 3,
-          y: bodyTop + 1,
-          width: w - 6,
+          x: rightX,
+          y: bodyTop + 2,
+          width: rightW,
           text: `папка: ${folderStr}`,
           color: PALETTE.muted,
           marquee: true,
@@ -2030,9 +2090,9 @@ export function buildModalOverlay(ctx) {
         items.push({
           id: 'wsp-pick',
           type: 'button',
-          x: 3,
-          y: bodyTop + 3,
-          text: '[выбрать папку на этом пк]',
+          x: rightX,
+          y: bodyTop + 4,
+          text: '[выбрать папку]',
           color: PALETTE.positive,
           onActivate: async () => {
             try {
@@ -2049,6 +2109,7 @@ export function buildModalOverlay(ctx) {
                   ...(matched?.bindingId ? { bindingId: matched.bindingId } : dev?.bindingId ? { bindingId: dev.bindingId } : {}),
                   ...(matched?.deviceId ? { deviceId: matched.deviceId } : dev?.deviceId ? { deviceId: dev.deviceId } : {}),
                 };
+                m.draftsByTab[tab] = { ...m.draftWs };
                 draw();
               }
             } catch (err) {
@@ -2060,10 +2121,10 @@ export function buildModalOverlay(ctx) {
         items.push({
           id: 'wsp-webhint',
           type: 'text',
-          x: 3,
-          y: bodyTop + 3,
-          width: w - 6,
-          height: 2,
+          x: rightX,
+          y: bodyTop + 4,
+          width: rightW,
+          height: 3,
           wrap: true,
           text: 'сменить локальную папку можно в десктоп-версии Amadeus на этом устройстве.',
           color: PALETTE.dim,
@@ -2077,9 +2138,9 @@ export function buildModalOverlay(ctx) {
       items.push({
         id: 'vm-path',
         type: 'text',
-        x: 3,
+        x: rightX,
         y: bodyTop,
-        width: Math.max(10, w - 6 - (hasUp ? upW + 2 : 0)),
+        width: Math.max(10, rightW - (hasUp ? upW + 2 : 0)),
         text: `обзор: ${vb.relPath === '.' ? '/' : '/' + vb.relPath}`,
         marquee: true,
         color: PALETTE.dim,
@@ -2088,7 +2149,7 @@ export function buildModalOverlay(ctx) {
         items.push({
           id: 'vm-up',
           type: 'button',
-          x: w - 3 - upW,
+          x: rightX + rightW - upW,
           y: bodyTop,
           text: upBtnTxt,
           color: PALETTE.muted,
@@ -2100,16 +2161,16 @@ export function buildModalOverlay(ctx) {
         });
       }
 
-      const mkY = h - 4;
+      const mkY = footDivY - 1;
       const listY = bodyTop + 1;
       const listH = Math.max(3, mkY - listY - 1);
       const dirItems = [];
       if (vb.loading) {
-        dirItems.push({ id: 'vmload', type: 'text', x: 0, y: 0, width: w - 6, text: 'загрузка…', color: PALETTE.muted });
+        dirItems.push({ id: 'vmload', type: 'text', x: 0, y: 0, width: rightW, text: 'загрузка…', color: PALETTE.muted });
       } else if (vb.error) {
-        dirItems.push({ id: 'vmerr', type: 'text', x: 0, y: 0, width: w - 6, text: vb.error, color: PALETTE.negative });
+        dirItems.push({ id: 'vmerr', type: 'text', x: 0, y: 0, width: rightW, text: vb.error, color: PALETTE.negative });
       } else if (!vb.dirs.length) {
-        dirItems.push({ id: 'vmempty', type: 'text', x: 0, y: 0, width: w - 6, text: 'пусто', color: PALETTE.dim });
+        dirItems.push({ id: 'vmempty', type: 'text', x: 0, y: 0, width: rightW, text: 'пусто', color: PALETTE.dim });
       } else {
         vb.dirs.forEach((d, di) => {
           const nextRel = vb.relPath === '.' ? d.name : `${vb.relPath}/${d.name}`;
@@ -2118,7 +2179,7 @@ export function buildModalOverlay(ctx) {
             type: 'button',
             x: 0,
             y: di,
-            width: Math.max(10, w - 6),
+            width: Math.max(10, rightW),
             fullHitWidth: true,
             text: `[▸ ${d.name}/]`,
             color: PALETTE.positive,
@@ -2129,9 +2190,9 @@ export function buildModalOverlay(ctx) {
       items.push({
         id: 'vm-dir-scroll',
         type: 'scroll',
-        x: 3,
+        x: rightX,
         y: listY,
-        width: w - 3,
+        width: w - rightX,
         height: listH,
         label: 'папки на сервере',
         contentRows: Math.max(listH, dirItems.length),
@@ -2150,50 +2211,52 @@ export function buildModalOverlay(ctx) {
           showNotice(err.message);
         }
       };
+      const mkBtnTxt = '[+ создать]';
+      const mkBtnW = textWidth(mkBtnTxt);
+      const mkInW = Math.max(10, rightW - mkBtnW - 2);
       items.push(
         {
           id: 'vm-mkdir-in',
           type: 'input',
-          x: 3,
+          x: rightX,
           y: mkY,
-          width: Math.max(14, w - 20),
+          width: mkInW,
           value: vb.newDirName || '',
           placeholder: 'новая папка…',
           label: 'имя новой папки на сервере',
           onInput: (v) => { vb.newDirName = v; },
           onSubmit: doMkdir,
         },
-        { id: 'vm-mkdir-btn', type: 'button', x: w - 15, y: mkY, text: '[+ создать]', color: PALETTE.muted, onActivate: doMkdir }
+        { id: 'vm-mkdir-btn', type: 'button', x: rightX + rightW - mkBtnW, y: mkY, text: mkBtnTxt, color: PALETTE.muted, onActivate: doMkdir }
       );
     }
 
-    // Unified calm footer for current/new environment path + (применить) inscribed in bottom border
+    // Unified calm footer for current/new environment path; (применить) only when changed, matching border color
     const footPrefix = isChanged ? 'новая среда: ' : 'текущая среда: ';
     const footLine = `${footPrefix}${formatWsUnified(m.draftWs)}`;
-    items.push(
-      {
-        id: 'ws-footer-path',
-        type: 'text',
-        x: 3,
-        y: h - 2,
-        width: w - 6,
-        text: footLine,
-        color: PALETTE.muted,
-        marquee: true,
-      },
-      {
+    items.push({
+      id: 'ws-footer-path',
+      type: 'text',
+      x: 3,
+      y: h - 2,
+      width: w - 6,
+      text: footLine,
+      color: PALETTE.muted,
+      marquee: true,
+    });
+    if (isChanged) {
+      items.push({
         id: 'ws-apply',
         type: 'button',
         x: applyX,
         y: h - 1,
         text: applyTxt,
-        disabled: !isChanged,
-        color: isChanged ? PALETTE.positive : PALETTE.dim,
+        color: borderCol,
         bg: PALETTE.overlayBg,
         label: 'применить выбранную среду',
         onActivate: commitApply,
-      }
-    );
+      });
+    }
 
     return { id: 'modal-overlay', type: 'overlay', x, y, width: w, height: h, label: 'настройка среды', onDismiss: dismissWs, items };
   }
