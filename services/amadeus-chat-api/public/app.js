@@ -750,9 +750,9 @@ function buildTitlebarItems() {
       items.push({ id: 'win-drag', type: 'drag', x: dragStart, y: 0, width: controlsStart - dragStart, height: 1, onDoubleClick: onToggleMax });
     }
     items.push(
-      { id: 'win-min', type: 'button', x: cols - 12, y: 0, text: '[_]', color: PALETTE.muted, bg: PALETTE.titleBg, label: 'свернуть окно', onActivate: () => native.minimize() },
+      { id: 'win-min', type: 'button', x: cols - 12, y: 0, text: '[−]', color: PALETTE.muted, bg: PALETTE.titleBg, label: 'свернуть окно', onActivate: () => native.minimize() },
       { id: 'win-max', type: 'button', x: cols - 8, y: 0, text: state.maximized ? '[❐]' : '[□]', color: PALETTE.muted, bg: PALETTE.titleBg, label: 'развернуть окно', onActivate: onToggleMax },
-      { id: 'win-close', type: 'button', x: cols - 4, y: 0, text: '[X]', color: PALETTE.muted, intent: 'danger', bg: PALETTE.titleBg, label: 'закрыть окно', onActivate: () => native.close() }
+      { id: 'win-close', type: 'button', x: cols - 4, y: 0, text: '[×]', color: PALETTE.muted, intent: 'danger', bg: PALETTE.titleBg, label: 'закрыть окно', onActivate: () => native.close() }
     );
   } else if (!isSplash) {
     items.push({ id: 'tb-brand', type: 'text', x: 1, y: 0, width: 7, text: 'Amadeus', color: PALETTE.positive, bg: PALETTE.titleBg });
@@ -2203,19 +2203,21 @@ function buildMainItems() {
           ? state.audioInputDevices.find((d) => d.deviceId === state.micDeviceId)
           : null;
         const rawMicName = state.micDeviceId
-          ? (matchedDev?.label || state.micDeviceLabel || 'микрофон')
+          ? (cleanMicLabel(matchedDev?.label || state.micDeviceLabel) || 'микрофон')
           : 'микрофон: авто';
         const maxMicLbl = Math.max(4, availMicW - 2);
-        const micLbl = fitText(rawMicName.toLowerCase(), maxMicLbl, true);
+        const micLbl = fitText(rawMicName, maxMicLbl, true);
         const micTxt = `[${micLbl}]`;
-        const namedDevs = state.audioInputDevices.filter((d) => d.deviceId && d.label);
+        const namedDevs = state.audioInputDevices
+          .map((d) => ({ deviceId: d.deviceId, label: cleanMicLabel(d.label) }))
+          .filter((d) => d.deviceId && d.label);
         const micOptions = [
           {
             text: (!state.micDeviceId ? '● ' : '  ') + 'по умолчанию',
             onActivate: () => selectMicDevice('', ''),
           },
           ...namedDevs.map((d) => ({
-            text: (state.micDeviceId === d.deviceId ? '● ' : '  ') + d.label.toLowerCase(),
+            text: (state.micDeviceId === d.deviceId ? '● ' : '  ') + d.label,
             onActivate: () => selectMicDevice(d.deviceId, d.label),
           })),
           ...(!namedDevs.length
@@ -3788,9 +3790,13 @@ async function loadLimits(force = false) {
   );
 }
 
+function cleanMicLabel(raw) {
+  return String(raw || '').replace(/[()]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
 function selectMicDevice(deviceId, label) {
   state.micDeviceId = String(deviceId || '');
-  state.micDeviceLabel = String(label || '');
+  state.micDeviceLabel = cleanMicLabel(label);
   savePref('amadeus.micDeviceId', state.micDeviceId);
   savePref('amadeus.micDeviceLabel', state.micDeviceLabel);
   draw();
@@ -3816,7 +3822,7 @@ async function refreshAudioInputDevices(requestPermission = false) {
       if (!d.deviceId || d.deviceId === 'default' || d.deviceId === 'communications') continue;
       if (seen.has(d.deviceId)) continue;
       seen.add(d.deviceId);
-      inputs.push({ deviceId: d.deviceId, label: String(d.label || '').trim() });
+      inputs.push({ deviceId: d.deviceId, label: cleanMicLabel(d.label) });
     }
     state.audioInputDevices = inputs;
     if (state.micDeviceId) {

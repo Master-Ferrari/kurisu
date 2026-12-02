@@ -17,6 +17,7 @@ const BOX_GLYPHS = new Set([
   '╭', '╮', '╯', '╰',
   '├', '┤', '┬', '┴', '┼',
   '═', '║',
+  '−', '□', '❐', '×',
 ]);
 
 function drawBoxGlyph(c, g, px, py, cw, ch, color, alpha, gapLevel) {
@@ -151,6 +152,42 @@ function drawBoxGlyph(c, g, px, py, cw, ch, color, alpha, gapLevel) {
       c.lineTo(cx + off, y1);
       break;
     }
+    case '−': {
+      const halfW = Math.max(2, Math.floor(cw * 0.34));
+      c.moveTo(cx - halfW, cy);
+      c.lineTo(cx + halfW, cy);
+      break;
+    }
+    case '□': {
+      const side = Math.max(4, Math.min(cw - 2, Math.round(ch * 0.44)));
+      const rx = Math.round(cx - side / 2) + half;
+      const ry = Math.round(cy - side / 2) + half;
+      c.rect(rx, ry, side, side);
+      break;
+    }
+    case '❐': {
+      const side = Math.max(4, Math.min(cw - 3, Math.round(ch * 0.38)));
+      const off = Math.max(2, Math.round(side * 0.28));
+      const fx = Math.round(cx - side / 2 - off * 0.4) + half;
+      const fy = Math.round(cy - side / 2 + off * 0.4) + half;
+      const bx = fx + off;
+      const by = fy - off;
+      c.rect(fx, fy, side, side);
+      c.moveTo(bx, fy);
+      c.lineTo(bx, by);
+      c.lineTo(bx + side, by);
+      c.lineTo(bx + side, by + side);
+      c.lineTo(fx + side, by + side);
+      break;
+    }
+    case '×': {
+      const d = Math.max(2.5, Math.min(cw * 0.34, ch * 0.22));
+      c.moveTo(cx - d, cy - d);
+      c.lineTo(cx + d, cy + d);
+      c.moveTo(cx + d, cy - d);
+      c.lineTo(cx - d, cy + d);
+      break;
+    }
   }
   c.stroke();
 }
@@ -178,6 +215,8 @@ function boxGlyphSvg(g, cw, ch, gapLevel) {
     d = `M${cx},${y0} L${cx},${y1}`;
   } else if (g === '├') {
     d = `M${cx},${y0} L${cx},${y1} M${cx},${cy} L${x1},${cy}`;
+  } else if (g === '╭') {
+    d = `M${x1},${cy} L${cx + r},${cy} A${r},${r} 0 0 0 ${cx},${cy + r} L${cx},${y1}`;
   } else if (g === '╰') {
     d = `M${cx},${y0} L${cx},${cy - r} A${r},${r} 0 0 0 ${cx + r},${cy} L${x1},${cy}`;
   }
@@ -449,7 +488,10 @@ export class FrameMono {
     if (held && item.heldText !== undefined) return item.heldText;
     if (item.type === 'menu') {
       const label = buttonText(item.text ?? '', false, true).slice(1, -1);
-      if (item.id === this.menuId) return item.compact ? '╭ ' + label : '╭ ' + label + '  ';
+      if (item.id === this.menuId) {
+        const corner = this.menuUp ? '╰' : '╭';
+        return item.compact ? corner + ' ' + label : corner + ' ' + label + '  ';
+      }
       return item.compact ? '(' + label + ')' : ' (' + label + ') ';
     }
     return buttonText(item.text ?? '', held);
@@ -1494,16 +1536,37 @@ export class FrameMono {
     menu.setAttribute('aria-label', item.label ?? item.text);
     const options = item.options ?? [];
     const desiredW = Math.max(2, ...options.map((o) => textWidth(buttonText(o.text, false, true)) + 2));
-    const y = item.y + 1;
-    const maxVisible = Math.max(1, Math.min(options.length, Math.min(14, this.rows - y)));
-    const visibleRows = this.scrollHost
-      ? Math.max(1, Math.min(options.length, Math.min(14, this.rows - y)))
-      : maxVisible;
+    const wantRows = Math.max(1, Math.min(options.length, 14));
+    let availBelow = Math.max(0, this.rows - (item.y + 1));
+    let availAbove = Math.max(0, item.y);
     if (this.scrollHost) {
-      const neededBottom = (y + visibleRows) * this.cellHeight;
-      const viewBottom = this.scrollHost.scrollTop + this.scrollHost.clientHeight;
-      if (neededBottom > viewBottom) {
-        this.scrollHost.scrollTop = Math.max(0, neededBottom - this.scrollHost.clientHeight);
+      const viewTopRow = Math.floor(this.scrollHost.scrollTop / this.cellHeight);
+      const viewBotRow = Math.floor((this.scrollHost.scrollTop + this.scrollHost.clientHeight) / this.cellHeight);
+      const visBelow = Math.max(0, Math.min(this.rows, viewBotRow) - (item.y + 1));
+      const visAbove = Math.max(0, item.y - viewTopRow);
+      if (availBelow >= wantRows && visBelow < wantRows && visAbove >= wantRows) {
+        availBelow = visBelow;
+        availAbove = visAbove;
+      }
+    }
+    const openUp = availBelow < wantRows && availAbove > availBelow;
+    this.menuUp = openUp;
+    const visibleRows = openUp
+      ? Math.max(1, Math.min(wantRows, availAbove))
+      : Math.max(1, Math.min(wantRows, Math.max(1, availBelow)));
+    const y = openUp ? Math.max(0, item.y - visibleRows) : item.y + 1;
+    if (this.scrollHost) {
+      if (openUp) {
+        const neededTop = y * this.cellHeight;
+        if (neededTop < this.scrollHost.scrollTop) {
+          this.scrollHost.scrollTop = Math.max(0, neededTop);
+        }
+      } else {
+        const neededBottom = (y + visibleRows) * this.cellHeight;
+        const viewBottom = this.scrollHost.scrollTop + this.scrollHost.clientHeight;
+        if (neededBottom > viewBottom) {
+          this.scrollHost.scrollTop = Math.max(0, neededBottom - this.scrollHost.clientHeight);
+        }
       }
     }
     const needsScroll = options.length > visibleRows;
@@ -1532,7 +1595,10 @@ export class FrameMono {
       prefEl.style.width = this.cellWidth + 'px';
       prefEl.style.height = this.cellHeight + 'px';
       prefEl.style.marginRight = this.cellWidth + 'px';
-      prefEl.append(boxGlyphSvg(index === options.length - 1 ? '╰' : '├', this.cellWidth, this.cellHeight, this.boxGap));
+      const prefChar = openUp
+        ? (index === 0 ? '╭' : '├')
+        : (index === options.length - 1 ? '╰' : '├');
+      prefEl.append(boxGlyphSvg(prefChar, this.cellWidth, this.cellHeight, this.boxGap));
       const lblEl = document.createElement('span');
       lblEl.className = 'fm-menu-lbl';
       lblEl.textContent = fitText(buttonText(option.text, false, true), listW - 2);
@@ -1643,7 +1709,7 @@ export class FrameMono {
     });
     this.element.append(menu);
     this.menu = menu;
-    this.menuInfo = { x, y, width: totalW, options, visibleRows, offset: 0 };
+    this.menuInfo = { x, y, width: totalW, options, visibleRows, offset: 0, openUp };
     ACTIVE_MENU_VIEWS.add(this);
     this.paint();
     trigger.setAttribute('aria-expanded', 'true');
@@ -1657,6 +1723,7 @@ export class FrameMono {
     if (restoreFocus) this.menuTrigger?.focus();
     this.menu = null;
     this.menuId = null;
+    this.menuUp = false;
     this.menuTrigger = null;
     this.menuInfo = null;
     this.menuHover = null;
@@ -1904,7 +1971,7 @@ export class FrameMono {
     }
 
     if (this.menuInfo) {
-      const { x, y, width, options, visibleRows, offset = 0 } = this.menuInfo;
+      const { x, y, width, options, visibleRows, offset = 0, openUp = false } = this.menuInfo;
       const menuBg = p.surface || '#1b132e';
       options.slice(offset, offset + visibleRows).forEach((option, row) => {
         const i = row + offset;
@@ -1919,7 +1986,8 @@ export class FrameMono {
             : p.foreground;
         this.grid.fillBg(x, y + row, width, 1, menuBg);
         this.grid.write(x, y + row, ' '.repeat(width), { color: p.foreground, bg: menuBg });
-        this.grid.write(x, y + row, i === options.length - 1 ? '╰ ' : '├ ', { color: p.foreground, bg: menuBg });
+        const lead = openUp ? (i === 0 ? '╭ ' : '├ ') : (i === options.length - 1 ? '╰ ' : '├ ');
+        this.grid.write(x, y + row, lead, { color: p.foreground, bg: menuBg });
         const label = fitText(buttonText(option.text, held, true), width - 2);
         this.grid.write(x + 2, y + row, label, { color, alpha: option.disabled ? 0.4 : 1, bg: menuBg });
         if (held) this.emboldenButton(x + 2, y + row, label);
