@@ -294,6 +294,14 @@ async function readMacDmgFile(platform) {
   };
 }
 
+async function readAndroidApkFile() {
+  const filename = "Amadeus-Android.apk";
+  return {
+    name: filename,
+    bytes: await readFile(join(DIST_DIR, filename)),
+  };
+}
+
 async function resolveBoundUserLabel(token, ctx) {
   if (typeof ctx.senderUsername === "string" && ctx.senderUsername.trim()) {
     return "@" + ctx.senderUsername.trim().replace(/^@+/, "");
@@ -378,7 +386,7 @@ export default {
         name: "amadeus_send_installer",
         label: "Amadeus Send Installer Card",
         description:
-          "Send an interactive Telegram card with Mac/Windows buttons so the user can download their personalized Amadeus desktop client. Call this only when the user wants to download, install, or set up Amadeus.",
+          "Send an interactive Telegram card with Mac/Windows/Android buttons so the user can download their Amadeus client. Call this only when the user wants to download, install, or set up Amadeus.",
         parameters: {
           type: "object",
           properties: {},
@@ -894,7 +902,7 @@ export default {
           }
           return { handled: true };
         }
-        if (!["win", "intel", "arm64"].includes(action)) {
+        if (!["win", "intel", "arm64", "android"].includes(action)) {
           return { handled: true };
         }
         const key = `${ctx.callback.chatId}:${ctx.callback.messageId}`;
@@ -908,6 +916,16 @@ export default {
             const boundUser = await resolveBoundUserLabel(token, ctx);
             await sendDocument(token, ctx, await buildWinClientFile(invite), {
               caption: `Открой Amadeus и выбери рабочую папку.\nПерсональный файл: забинжен на пользователя ${boundUser}`,
+            });
+          } else if (action === "android") {
+            const [file, code] = await Promise.all([
+              readAndroidApkFile(),
+              issueLoginCode(ctx.senderId, ctx.threadId ?? 0),
+            ]);
+            await sendDocument(token, ctx, file, {
+              caption: `Код для входа: <code>${code}</code>`,
+              parseMode: "HTML",
+              buttons: REGEN_BUTTONS,
             });
           } else {
             const [file, code] = await Promise.all([

@@ -55,6 +55,7 @@ test("amadeusSendInstaller sends inline buttons to exact DM chat and topic", asy
   assert.equal(captured.body.message_thread_id, 999);
   assert.equal(captured.body.reply_markup.inline_keyboard[0][0].callback_data, "amadeus:mac");
   assert.equal(captured.body.reply_markup.inline_keyboard[0][1].callback_data, "amadeus:win");
+  assert.equal(captured.body.reply_markup.inline_keyboard[1][0].callback_data, "amadeus:android");
 });
 
 test("safeResolvePath blocks traversal, absolute paths, and symlink escapes", async () => {

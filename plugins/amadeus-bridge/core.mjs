@@ -77,6 +77,9 @@ export const AMADEUS_PLATFORM_BUTTONS = [
     { text: "Mac", callback_data: "amadeus:mac" },
     { text: "Windows", callback_data: "amadeus:win" },
   ],
+  [
+    { text: "Android", callback_data: "amadeus:android" },
+  ],
 ];
 
 export const AMADEUS_MAC_ARCH_BUTTONS = [
@@ -123,7 +126,7 @@ export async function amadeusSendInstaller(sessionKey, botToken, deps = {}) {
     ok: true,
     sent: true,
     messageId: data.result?.message_id,
-    note: "Installer selection card with Mac/Windows buttons has been sent directly to the chat. Do not duplicate it or attach extra images.",
+    note: "Installer selection card with Mac/Windows/Android buttons has been sent directly to the chat. Do not duplicate it or attach extra images.",
   };
 }
 
