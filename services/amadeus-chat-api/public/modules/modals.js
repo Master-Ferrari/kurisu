@@ -1731,19 +1731,11 @@ export function buildModalOverlay(ctx) {
   if (m.kind === 'workspace') {
     const s = activeSession();
     const isProjPick = Boolean(m.forProjectModal);
-    const tab = m.tab || 'pc';
-    const ws = isProjPick ? (m.forProjectModal.workspace || { mode: 'none' }) : (s?.workspace || { mode: 'none' });
-    const applyWsChoice = (payload) => {
-      if (isProjPick) {
-        m.forProjectModal.workspace = payload;
-        state.modal = m.forProjectModal;
-        draw();
-      } else {
-        bindWorkspace(payload);
-      }
-    };
+    const liveWs = isProjPick ? (m.forProjectModal.workspace || { mode: 'none' }) : (s?.workspace || { mode: 'none' });
+    if (!m.initialWs) m.initialWs = { ...liveWs };
+    if (!m.draftWs) m.draftWs = { ...liveWs };
+
     const localDevLabel = String(state.pcMount?.deviceLabel || '').trim();
-    const devFullName = getDeviceDisplayName(state);
     const unifiedDevices = Array.isArray(state.me?.devices) ? state.me.devices : [];
     const devicesList = unifiedDevices.length
       ? unifiedDevices
@@ -1757,46 +1749,201 @@ export function buildModalOverlay(ctx) {
             folderName: on?.folderName || '',
           };
         });
-    const hasMultiDevices = devicesList.length > 1;
-    const devTabTitle = hasMultiDevices ? `устройства: ${devicesList.length}` : fitText(devFullName, 20, true);
+
+    const matchDeviceIndex = (wsObj) => {
+      if (!wsObj || wsObj.mode !== 'pc' || !devicesList.length) return 0;
+      const idx = devicesList.findIndex(
+        (dev) =>
+          (wsObj.bindingId && dev.bindingId && wsObj.bindingId === dev.bindingId) ||
+          (wsObj.deviceId && dev.deviceId && wsObj.deviceId === dev.deviceId) ||
+          (wsObj.deviceLabel && dev.label && wsObj.deviceLabel.toLowerCase() === dev.label.toLowerCase())
+      );
+      return idx >= 0 ? idx : 0;
+    };
+
+    if (!m.tab || m.tab === 'pc' || m.tab === 'pc:auto') {
+      if (m.draftWs.mode === 'vm') m.tab = 'vm';
+      else if (m.draftWs.mode === 'pc') m.tab = `pc:${matchDeviceIndex(m.draftWs)}`;
+      else m.tab = 'none';
+    }
+    const tab = m.tab;
+
+    const sameWorkspace = (a, b) => {
+      const ma = a?.mode || 'none';
+      const mb = b?.mode || 'none';
+      if (ma !== mb) return false;
+      if (ma === 'none') return true;
+      if (ma === 'vm') {
+        return (a.rootId || 'personal') === (b.rootId || 'personal') && (a.relPath || '.') === (b.relPath || '.');
+      }
+      if (ma === 'pc') {
+        const sameDev =
+          (a.bindingId && b.bindingId && a.bindingId === b.bindingId) ||
+          (a.deviceId && b.deviceId && a.deviceId === b.deviceId) ||
+          (String(a.deviceLabel || '').toLowerCase() === String(b.deviceLabel || '').toLowerCase());
+        const samePath = String(a.localPath || '') === String(b.localPath || '') && String(a.name || '') === String(b.name || '');
+        return Boolean(sameDev && samePath);
+      }
+      return false;
+    };
+
+    const formatWsUnified = (wsObj) => {
+      if (!wsObj || wsObj.mode === 'none') return 'не задана';
+      if (wsObj.mode === 'pc') {
+        return [wsObj.deviceLabel || 'пк', wsObj.localPath || wsObj.name].filter(Boolean).join(' · ') || 'пк';
+      }
+      if (wsObj.mode === 'vm') {
+        const rp = wsObj.relPath && wsObj.relPath !== '.' ? wsObj.relPath : '';
+        return rp ? `сервер Amadeus/${rp}` : 'сервер Amadeus/';
+      }
+      return 'не задана';
+    };
+
+    const isChanged = !sameWorkspace(m.initialWs, m.draftWs);
+
+    const buildDeviceDraft = (dev) => {
+      const isThisMachine = Boolean(localDevLabel && dev?.label && dev.label.toLowerCase() === localDevLabel.toLowerCase());
+      const preserveLocal =
+        isThisMachine && state.pcMount?.localPath
+          ? { localPath: state.pcMount.localPath, name: state.pcMount.name || dev.folderName || dev.label || 'пк' }
+          : m.initialWs?.mode === 'pc' &&
+              ((m.initialWs.bindingId && dev?.bindingId && m.initialWs.bindingId === dev.bindingId) ||
+                (m.initialWs.deviceLabel && dev?.label && m.initialWs.deviceLabel.toLowerCase() === dev.label.toLowerCase())) &&
+              m.initialWs.localPath
+            ? { localPath: m.initialWs.localPath, name: m.initialWs.name || dev.folderName || dev.label || 'пк' }
+            : {};
+      return {
+        mode: 'pc',
+        bindingId: dev?.bindingId || '',
+        deviceId: dev?.deviceId || '',
+        deviceLabel: dev?.label || localDevLabel || 'пк',
+        name: dev?.folderName || dev?.label || localDevLabel || 'пк',
+        ...preserveLocal,
+      };
+    };
+
+    // Build flat top-level tab list: (без среды), (пк 1), (пк 2)..., (сервер Amadeus)
+    const tabDefs = [
+      {
+        id: 'none',
+        label: 'без среды',
+        onSelect: () => {
+          m.tab = 'none';
+          m.draftWs = { mode: 'none' };
+          draw();
+        },
+      },
+    ];
+    if (devicesList.length) {
+      devicesList.forEach((dev, di) => {
+        const shortName = fitText(dev.label || `пк ${di + 1}`, 18, true);
+        tabDefs.push({
+          id: `pc:${di}`,
+          label: shortName,
+          onSelect: () => {
+            m.tab = `pc:${di}`;
+            m.draftWs = buildDeviceDraft(dev);
+            draw();
+          },
+        });
+      });
+    } else {
+      const fallbackDevName = fitText(localDevLabel || getDeviceDisplayName(state) || 'пк', 18, true);
+      tabDefs.push({
+        id: 'pc:0',
+        label: fallbackDevName,
+        onSelect: () => {
+          m.tab = 'pc:0';
+          m.draftWs = buildDeviceDraft(null);
+          draw();
+        },
+      });
+    }
+    tabDefs.push({
+      id: 'vm',
+      label: 'сервер Amadeus',
+      onSelect: () => {
+        m.tab = 'vm';
+        const rp = m.initialWs?.mode === 'vm' ? m.initialWs.relPath || '.' : state.vmBrowse.relPath || '.';
+        const rid = m.initialWs?.mode === 'vm' ? m.initialWs.rootId || 'personal' : state.vmBrowse.rootId || 'personal';
+        m.draftWs = {
+          mode: 'vm',
+          rootId: rid,
+          relPath: rp,
+          absPath: m.initialWs?.mode === 'vm' ? m.initialWs.absPath || '' : state.vmBrowse.absPath || '',
+          name: rp === '.' ? 'сервер Amadeus' : rp.split('/').pop(),
+        };
+        loadVmDirs(rid, rp);
+        draw();
+      },
+    });
+
     const w = Math.min(state.cols - 4, 78);
-    const pcHintText = 'выбери любое онлайн-устройство выше; сменить локальную папку можно в десктоп-версии.';
-    const pcHintLines = !getNative() ? wrapWords(pcHintText, Math.max(16, w - 6)) : [];
-    const pcFooterRows = getNative() ? 1 : Math.max(1, pcHintLines.length);
-    const pcListRows = Math.min(7, Math.max(2, devicesList.length || 2));
-    const h =
-      tab === 'vm'
-        ? Math.min(state.rows - 4, 19)
-        : tab === 'pc'
-          ? Math.min(state.rows - 4, 10 + pcListRows + pcFooterRows)
-          : 10;
+    // Lay out top-level tabs across 1 or 2 rows cleanly
+    const placedTabs = [];
+    let tx = 3;
+    let ty = 2;
+    for (const td of tabDefs) {
+      const active = tab === td.id;
+      const text = active ? `[● ${td.label}]` : `[${td.label}]`;
+      const tw = textWidth(text);
+      if (tx > 3 && tx + tw > w - 3) {
+        tx = 3;
+        ty += 1;
+      }
+      placedTabs.push({ ...td, active, text, x: tx, y: ty, w: tw });
+      tx += tw + 2;
+    }
+    const tabDivY = ty + 1;
+    const bodyTop = tabDivY + 1;
+
+    const isVmTab = tab === 'vm';
+    const isPcTab = tab.startsWith('pc:');
+    const bodyH = isVmTab ? Math.max(8, Math.min(11, state.rows - tabDivY - 8)) : 5;
+    const footDivY = bodyTop + bodyH;
+    const h = Math.min(state.rows - 2, footDivY + 3);
     const x = Math.floor((state.cols - w) / 2);
-    const y = Math.floor((state.rows - h) / 2);
-
-    const currentFullPath =
-      ws.mode === 'pc'
-        ? [ws.deviceLabel, ws.localPath || ws.name].filter(Boolean).join(' · ') || 'не задан'
-        : ws.mode === 'vm'
-          ? ws.absPath || ws.relPath || ws.name || 'не задан'
-          : 'не задана';
-
-    const noneLbl = tab === 'none' ? '[● без среды]' : '[без среды]';
-    const pcLbl = tab === 'pc' ? `[● ${devTabTitle}]` : `[${devTabTitle}]`;
-    const vmLbl = tab === 'vm' ? '[● сервер Amadeus]' : '[сервер Amadeus]';
-    const xNone = 3;
-    const xPc = xNone + textWidth(noneLbl) + 2;
-    const xVm = xPc + textWidth(pcLbl) + 2;
+    const y = Math.max(1, Math.floor((state.rows - h) / 2));
 
     const dismissWs = () => {
       state.modal = isProjPick ? m.forProjectModal : null;
       draw();
     };
+    const commitApply = async () => {
+      if (!isChanged) return;
+      const payload = m.draftWs || { mode: 'none' };
+      if (isProjPick) {
+        m.forProjectModal.workspace = { ...payload };
+        state.modal = m.forProjectModal;
+        draw();
+      } else {
+        await bindWorkspace(payload);
+      }
+    };
+
+    const cancelTxt = '[отмена]';
+    const cancelW = textWidth(cancelTxt);
+    const cancelX = Math.max(2, w - cancelW - 2);
+    const applyTxt = '[применить]';
+    const applyW = textWidth(applyTxt);
+    const applyX = Math.max(2, w - applyW - 2);
+
     const items = [
-      { id: 'ws-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'среда работы и исполнения', color: PALETTE.positive, dividers: [3] },
+      {
+        id: 'ws-box',
+        type: 'box',
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+        title: fitText('среда работы и исполнения', Math.max(10, cancelX - 8), true),
+        color: PALETTE.positive,
+        dividers: [tabDivY, h - 3],
+      },
       {
         id: 'ws-ref',
         type: 'button',
-        x: Math.max(2, w - 9),
+        x: Math.max(2, cancelX - 4),
         y: 0,
         text: '[↻]',
         color: PALETTE.muted,
@@ -1804,136 +1951,105 @@ export function buildModalOverlay(ctx) {
         label: 'обновить список устройств',
         onActivate: () => refreshMe(true),
       },
-      modalCloseBtn('ws-close', w, dismissWs),
-      { id: 'ws-tab-none', type: 'button', x: xNone, y: 2, text: noneLbl, color: tab === 'none' ? PALETTE.positive : PALETTE.muted, onActivate: () => { m.tab = 'none'; draw(); } },
-      { id: 'ws-tab-pc', type: 'button', x: xPc, y: 2, text: pcLbl, color: tab === 'pc' ? PALETTE.positive : PALETTE.muted, onActivate: () => { m.tab = 'pc'; refreshMe(true); draw(); } },
-      { id: 'ws-tab-vm', type: 'button', x: xVm, y: 2, text: vmLbl, color: tab === 'vm' ? PALETTE.positive : PALETTE.muted, onActivate: () => { m.tab = 'vm'; loadVmDirs(state.vmBrowse.rootId, state.vmBrowse.relPath); draw(); } },
+      {
+        id: 'ws-cancel',
+        type: 'button',
+        x: cancelX,
+        y: 0,
+        text: cancelTxt,
+        color: PALETTE.muted,
+        intent: 'danger',
+        bg: PALETTE.overlayBg,
+        label: 'отмена',
+        onActivate: dismissWs,
+      },
+      ...placedTabs.map((pt, pi) => ({
+        id: `ws-tab-${pi}`,
+        type: 'button',
+        x: pt.x,
+        y: pt.y,
+        text: pt.text,
+        color: pt.active ? PALETTE.positive : PALETTE.muted,
+        onActivate: pt.onSelect,
+      })),
     ];
 
     if (tab === 'none') {
-      items.push(
-        { id: 'wsn-cur', type: 'text', x: 3, y: 5, width: w - 6, text: `текущая среда: ${currentFullPath}`, marquee: true, color: PALETTE.muted },
-        { id: 'wsn-apply', type: 'button', x: 3, y: 7, text: '[отключить среду]', color: PALETTE.positive, onActivate: () => applyWsChoice({ mode: 'none' }) }
-      );
-    } else if (tab === 'pc') {
-      const native = getNative();
-      items.push(
-        { id: 'wsp-cur', type: 'text', x: 3, y: 5, width: w - 6, text: `текущая среда: ${currentFullPath}`, marquee: true, color: ws.mode === 'pc' ? PALETTE.green : PALETTE.muted },
-        { id: 'wsp-hdr', type: 'text', x: 3, y: 7, width: w - 6, text: 'привязанные устройства · можно выбрать любое онлайн-устройство:', color: PALETTE.dim }
-      );
-
-      const devScrollItems = [];
-      const listW = Math.max(24, w - 6);
-      let emptyRows = 2;
-      if (!devicesList.length) {
-        const emptyTxt = 'устройства ещё не подключены — выбери папку в десктоп-приложении Amadeus.';
-        emptyRows = Math.max(2, wrapWords(emptyTxt, Math.max(14, listW - 2)).length);
-        devScrollItems.push({
-          id: 'wsp-empty',
-          type: 'text',
-          x: 0,
-          y: 0,
-          width: listW - 2,
-          text: emptyTxt,
-          color: PALETTE.dim,
-          wrap: true,
-          height: emptyRows,
-        });
-      } else {
-        devicesList.forEach((dev, di) => {
-          const isThisMachine = Boolean(localDevLabel && dev.label && dev.label.toLowerCase() === localDevLabel.toLowerCase());
-          const isBound =
-            ws.mode === 'pc' &&
-            ((ws.bindingId && dev.bindingId && ws.bindingId === dev.bindingId) ||
-              (ws.deviceId && dev.deviceId && ws.deviceId === dev.deviceId) ||
-              (!ws.bindingId && ws.deviceLabel && dev.label && ws.deviceLabel.toLowerCase() === dev.label.toLowerCase()));
-          const pickTxt = isBound ? '[● выбрано]' : '[✓ выбрать]';
-          const pickW = textWidth(pickTxt);
-          const pickX = Math.max(16, listW - pickW - 2);
-          const dot = dev.online ? '● ' : '○ ';
-          const selfTag = isThisMachine ? ' · этот пк' : '';
-          const folderTag = dev.online
-            ? dev.folderName
-              ? ` · папка: ${dev.folderName}`
-              : ' · онлайн'
-            : ' · офлайн';
-          const maxLabelW = Math.max(8, pickX - 2 - textWidth(dot) - textWidth(selfTag) - textWidth(folderTag));
-          const lblText = fitText(dev.label || 'ПК', maxLabelW, true);
-          devScrollItems.push(
-            {
-              id: `wsp-drow-${di}`,
-              type: 'rich',
-              x: 0,
-              y: di,
-              width: Math.max(10, pickX - 1),
-              runs: [
-                { text: dot, color: dev.online ? PALETTE.green : PALETTE.dim },
-                { text: lblText, color: dev.online ? PALETTE.foreground : PALETTE.muted, bold: dev.online },
-                ...(selfTag ? [{ text: selfTag, color: PALETTE.positive }] : []),
-                { text: fitText(folderTag, Math.max(0, pickX - 2 - textWidth(dot) - textWidth(lblText) - textWidth(selfTag)), true), color: dev.online ? PALETTE.muted : PALETTE.dim },
-              ],
-            },
-            {
-              id: `wsp-dpick-${di}`,
-              type: 'button',
-              x: pickX,
-              y: di,
-              text: pickTxt,
-              color: isBound || dev.online ? PALETTE.positive : PALETTE.muted,
-              label: `использовать среду устройства ${dev.label}`,
-              onActivate: () =>
-                applyWsChoice({
-                  mode: 'pc',
-                  bindingId: dev.bindingId || '',
-                  deviceId: dev.deviceId || '',
-                  deviceLabel: dev.label || 'ПК',
-                  name: dev.folderName || dev.label || 'ПК',
-                  ...(isThisMachine && state.pcMount?.localPath ? { localPath: state.pcMount.localPath } : {}),
-                }),
-            }
-          );
-        });
-      }
-
-      const actualScrollH = Math.max(2, h - 10 - pcFooterRows);
       items.push({
-        id: 'wsp-dev-scroll',
-        type: 'scroll',
+        id: 'wsn-desc',
+        type: 'text',
         x: 3,
-        y: 8,
-        width: listW,
-        height: actualScrollH,
-        label: 'список устройств',
-        contentRows: Math.max(actualScrollH, devicesList.length || emptyRows),
-        items: devScrollItems,
+        y: bodyTop + 1,
+        width: w - 6,
+        height: 2,
+        wrap: true,
+        text: 'среда не привязана — Kurisu работает без доступа к файлам на устройстве или сервере.',
+        color: PALETTE.muted,
       });
+    } else if (isPcTab) {
+      const native = getNative();
+      const devIdx = Math.max(0, Number(tab.slice(3)) || 0);
+      const dev = devicesList[devIdx] || null;
+      const isThisMachine = Boolean(
+        native && (!dev || (localDevLabel && dev.label && dev.label.toLowerCase() === localDevLabel.toLowerCase()))
+      );
+      const statusDot = dev ? (dev.online ? '● онлайн' : '○ офлайн') : native && state.pcMount?.connected ? '● онлайн' : '○ не подключено';
+      const statusCol = (dev ? dev.online : Boolean(state.pcMount?.connected)) ? PALETTE.green : PALETTE.dim;
+      const devNameStr = dev?.label || localDevLabel || getDeviceDisplayName(state) || 'пк';
+      const selfSuffix = isThisMachine ? ' · этот пк' : '';
+      const folderStr = m.draftWs?.mode === 'pc' && (m.draftWs.localPath || m.draftWs.name)
+        ? m.draftWs.localPath || m.draftWs.name
+        : dev?.folderName || 'не выбрана';
 
-      const bottomY = h - 1 - pcFooterRows;
-      if (native) {
-        const pickLabel = `выбрать папку на этом пк${localDevLabel ? ` · ${localDevLabel}` : ''}`;
-        const pickTxt = `[${fitText(pickLabel, Math.max(12, w - 8), true)}]`;
+      items.push(
+        {
+          id: 'wsp-dev-st',
+          type: 'rich',
+          x: 3,
+          y: bodyTop,
+          width: w - 6,
+          runs: [
+            { text: statusDot, color: statusCol },
+            { text: ` · ${devNameStr}`, color: PALETTE.foreground, bold: true },
+            ...(selfSuffix ? [{ text: selfSuffix, color: PALETTE.positive }] : []),
+          ],
+        },
+        {
+          id: 'wsp-dev-folder',
+          type: 'text',
+          x: 3,
+          y: bodyTop + 1,
+          width: w - 6,
+          text: `папка: ${folderStr}`,
+          color: PALETTE.muted,
+          marquee: true,
+        }
+      );
+
+      if (isThisMachine && native) {
         items.push({
           id: 'wsp-pick',
           type: 'button',
           x: 3,
-          y: bottomY,
-          text: pickTxt,
+          y: bodyTop + 3,
+          text: '[выбрать папку на этом пк]',
           color: PALETTE.positive,
           onActivate: async () => {
             try {
               const st = await native.pickFolder();
               if (st) updatePcStatus(st);
               if (st?.localPath) {
-                const devLbl = String(st.deviceLabel || localDevLabel || '').trim();
+                const devLbl = String(st.deviceLabel || localDevLabel || dev?.label || '').trim();
                 const matched = devicesList.find((d) => devLbl && d.label.toLowerCase() === devLbl.toLowerCase());
-                await applyWsChoice({
+                m.draftWs = {
                   mode: 'pc',
                   localPath: st.localPath,
                   name: st.name,
-                  deviceLabel: devLbl,
-                  ...(matched?.bindingId ? { bindingId: matched.bindingId } : {}),
-                  ...(matched?.deviceId ? { deviceId: matched.deviceId } : {}),
-                });
+                  deviceLabel: devLbl || 'пк',
+                  ...(matched?.bindingId ? { bindingId: matched.bindingId } : dev?.bindingId ? { bindingId: dev.bindingId } : {}),
+                  ...(matched?.deviceId ? { deviceId: matched.deviceId } : dev?.deviceId ? { deviceId: dev.deviceId } : {}),
+                };
+                draw();
               }
             } catch (err) {
               showNotice('ошибка выбора папки: ' + err.message);
@@ -1945,36 +2061,37 @@ export function buildModalOverlay(ctx) {
           id: 'wsp-webhint',
           type: 'text',
           x: 3,
-          y: bottomY,
+          y: bodyTop + 3,
           width: w - 6,
-          height: pcFooterRows,
+          height: 2,
           wrap: true,
-          text: pcHintText,
-          color: PALETTE.muted,
+          text: 'сменить локальную папку можно в десктоп-версии Amadeus на этом устройстве.',
+          color: PALETTE.dim,
         });
       }
-    } else if (tab === 'vm') {
+    } else if (isVmTab) {
       const vb = state.vmBrowse;
-      items.push({ id: 'vm-cur', type: 'text', x: 3, y: 4, width: w - 6, text: `текущий путь: ${currentFullPath}`, marquee: true, color: ws.mode === 'vm' ? PALETTE.green : PALETTE.muted });
-      if ((vb.roots || []).length > 1) {
-        let rx = 3;
-        (vb.roots || []).forEach((r) => {
-          const activeRoot = r.id === vb.rootId;
-          const cleanLabel = r.id === 'repos' ? 'проекты' : 'личная';
-          const lbl = activeRoot ? `[● ${cleanLabel}]` : `[${cleanLabel}]`;
-          items.push({ id: `vmr-${r.id}`, type: 'button', x: rx, y: 6, text: lbl, color: activeRoot ? PALETTE.positive : PALETTE.foreground, onActivate: () => loadVmDirs(r.id, '.') });
-          rx += textWidth(lbl) + 2;
-        });
-      } else {
-        items.push({ id: 'vmr-only', type: 'text', x: 3, y: 6, width: Math.max(10, w - 33), text: 'личная папка', color: PALETTE.positive });
-      }
-      if (vb.relPath && vb.relPath !== '.') {
+      const upBtnTxt = '[↑ вверх]';
+      const hasUp = Boolean(vb.relPath && vb.relPath !== '.');
+      const upW = hasUp ? textWidth(upBtnTxt) : 0;
+      items.push({
+        id: 'vm-path',
+        type: 'text',
+        x: 3,
+        y: bodyTop,
+        width: Math.max(10, w - 6 - (hasUp ? upW + 2 : 0)),
+        text: `обзор: ${vb.relPath === '.' ? '/' : '/' + vb.relPath}`,
+        marquee: true,
+        color: PALETTE.dim,
+      });
+      if (hasUp) {
         items.push({
           id: 'vm-up',
           type: 'button',
-          x: w - 28,
-          y: 6,
-          text: '[↑ вверх]',
+          x: w - 3 - upW,
+          y: bodyTop,
+          text: upBtnTxt,
+          color: PALETTE.muted,
           onActivate: () => {
             const parts = vb.relPath.split('/').filter(Boolean);
             parts.pop();
@@ -1982,31 +2099,45 @@ export function buildModalOverlay(ctx) {
           },
         });
       }
-      items.push(
-        { id: 'vm-select-here', type: 'button', x: w - 17, y: 6, text: '[✓ выбрать эту]', onActivate: () => applyWsChoice({ mode: 'vm', rootId: vb.rootId, relPath: vb.relPath }) },
-        { id: 'vm-path', type: 'text', x: 3, y: 7, width: w - 6, text: `обзор: ${vb.relPath === '.' ? '/' : '/' + vb.relPath}`, marquee: true, color: PALETTE.dim }
-      );
 
-      const listH = Math.max(4, h - 12);
+      const mkY = h - 4;
+      const listY = bodyTop + 1;
+      const listH = Math.max(3, mkY - listY - 1);
       const dirItems = [];
       if (vb.loading) {
-        dirItems.push({ id: 'vmload', type: 'text', x: 1, y: 0, width: w - 8, text: 'загрузка…', color: PALETTE.muted });
+        dirItems.push({ id: 'vmload', type: 'text', x: 0, y: 0, width: w - 6, text: 'загрузка…', color: PALETTE.muted });
       } else if (vb.error) {
-        dirItems.push({ id: 'vmerr', type: 'text', x: 1, y: 0, width: w - 8, text: vb.error, color: PALETTE.negative });
+        dirItems.push({ id: 'vmerr', type: 'text', x: 0, y: 0, width: w - 6, text: vb.error, color: PALETTE.negative });
       } else if (!vb.dirs.length) {
-        dirItems.push({ id: 'vmempty', type: 'text', x: 1, y: 0, width: w - 8, text: 'подпапок нет', color: PALETTE.dim });
+        dirItems.push({ id: 'vmempty', type: 'text', x: 0, y: 0, width: w - 6, text: 'пусто', color: PALETTE.dim });
       } else {
         vb.dirs.forEach((d, di) => {
           const nextRel = vb.relPath === '.' ? d.name : `${vb.relPath}/${d.name}`;
-          dirItems.push(
-            { id: `vmd-${di}`, type: 'button', x: 1, y: di, width: w - 22, text: `[▸ ${d.name}/]`, onActivate: () => loadVmDirs(vb.rootId, nextRel) },
-            { id: `vmpick-${di}`, type: 'button', x: w - 19, y: di, text: '[✓ выбрать]', color: PALETTE.green, onActivate: () => applyWsChoice({ mode: 'vm', rootId: vb.rootId, relPath: nextRel }) }
-          );
+          dirItems.push({
+            id: `vmd-${di}`,
+            type: 'button',
+            x: 0,
+            y: di,
+            width: Math.max(10, w - 6),
+            fullHitWidth: true,
+            text: `[▸ ${d.name}/]`,
+            color: PALETTE.positive,
+            onActivate: () => loadVmDirs(vb.rootId, nextRel),
+          });
         });
       }
+      items.push({
+        id: 'vm-dir-scroll',
+        type: 'scroll',
+        x: 3,
+        y: listY,
+        width: w - 3,
+        height: listH,
+        label: 'папки на сервере',
+        contentRows: Math.max(listH, dirItems.length),
+        items: dirItems,
+      });
 
-      items.push({ id: 'vm-dir-scroll', type: 'scroll', x: 3, y: 9, width: w - 6, height: listH, label: 'папки на сервере', items: dirItems });
-      const mkY = h - 2;
       const doMkdir = async () => {
         const name = (vb.newDirName || '').trim();
         if (!name) return;
@@ -2020,10 +2151,49 @@ export function buildModalOverlay(ctx) {
         }
       };
       items.push(
-        { id: 'vm-mkdir-in', type: 'input', x: 3, y: mkY, width: Math.max(14, w - 24), value: vb.newDirName || '', placeholder: 'новая папка…', label: 'имя новой папки на вм', onInput: (v) => { vb.newDirName = v; }, onSubmit: doMkdir },
-        { id: 'vm-mkdir-btn', type: 'button', x: w - 18, y: mkY, text: '[+ создать]', onActivate: doMkdir }
+        {
+          id: 'vm-mkdir-in',
+          type: 'input',
+          x: 3,
+          y: mkY,
+          width: Math.max(14, w - 20),
+          value: vb.newDirName || '',
+          placeholder: 'новая папка…',
+          label: 'имя новой папки на сервере',
+          onInput: (v) => { vb.newDirName = v; },
+          onSubmit: doMkdir,
+        },
+        { id: 'vm-mkdir-btn', type: 'button', x: w - 15, y: mkY, text: '[+ создать]', color: PALETTE.muted, onActivate: doMkdir }
       );
     }
+
+    // Unified calm footer for current/new environment path + (применить) inscribed in bottom border
+    const footPrefix = isChanged ? 'новая среда: ' : 'текущая среда: ';
+    const footLine = `${footPrefix}${formatWsUnified(m.draftWs)}`;
+    items.push(
+      {
+        id: 'ws-footer-path',
+        type: 'text',
+        x: 3,
+        y: h - 2,
+        width: w - 6,
+        text: footLine,
+        color: PALETTE.muted,
+        marquee: true,
+      },
+      {
+        id: 'ws-apply',
+        type: 'button',
+        x: applyX,
+        y: h - 1,
+        text: applyTxt,
+        disabled: !isChanged,
+        color: isChanged ? PALETTE.positive : PALETTE.dim,
+        bg: PALETTE.overlayBg,
+        label: 'применить выбранную среду',
+        onActivate: commitApply,
+      }
+    );
 
     return { id: 'modal-overlay', type: 'overlay', x, y, width: w, height: h, label: 'настройка среды', onDismiss: dismissWs, items };
   }

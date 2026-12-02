@@ -2914,10 +2914,15 @@ async function moveSessionToProject(sessionKey, projectId) {
 }
 
 async function openProjectWorkspacePicker(projectDefaultsModal) {
-  const ws = projectDefaultsModal?.workspace || { mode: 'none' };
-  const hasDevices = Boolean(state.me?.devices?.length || state.me?.pairedDevices?.length);
-  const initialTab = ws.mode === 'vm' ? 'vm' : ws.mode === 'pc' ? 'pc' : getNative() || hasDevices ? 'pc' : 'vm';
-  state.modal = { kind: 'workspace', tab: initialTab, forProjectModal: projectDefaultsModal };
+  const ws = projectDefaultsModal?.workspace ? { ...projectDefaultsModal.workspace } : { mode: 'none' };
+  const initialTab = ws.mode === 'vm' ? 'vm' : ws.mode === 'pc' ? 'pc:auto' : 'none';
+  state.modal = {
+    kind: 'workspace',
+    tab: initialTab,
+    initialWs: { ...ws },
+    draftWs: { ...ws },
+    forProjectModal: projectDefaultsModal,
+  };
   draw();
   refreshMe(true);
   if (initialTab === 'vm') {
@@ -3566,10 +3571,14 @@ async function loadLimits(force = false) {
 async function openWorkspaceModal() {
   const s = activeSession();
   if (!s) return;
-  const ws = s.workspace || { mode: 'none' };
-  const hasDevices = Boolean(state.me?.devices?.length || state.me?.pairedDevices?.length);
-  const initialTab = ws.mode === 'vm' ? 'vm' : ws.mode === 'pc' ? 'pc' : getNative() || hasDevices ? 'pc' : 'vm';
-  state.modal = { kind: 'workspace', tab: initialTab };
+  const ws = s.workspace ? { ...s.workspace } : { mode: 'none' };
+  const initialTab = ws.mode === 'vm' ? 'vm' : ws.mode === 'pc' ? 'pc:auto' : 'none';
+  state.modal = {
+    kind: 'workspace',
+    tab: initialTab,
+    initialWs: { ...ws },
+    draftWs: { ...ws },
+  };
   draw();
   refreshMe(true);
   if (initialTab === 'vm') {
@@ -3589,7 +3598,18 @@ async function loadVmDirs(rootId, relPath) {
     state.vmBrowse.roots = data.roots || [];
     state.vmBrowse.rootId = data.activeRoot || data.root?.id || rootId || 'personal';
     state.vmBrowse.relPath = data.currentRel || data.relPath || '.';
+    state.vmBrowse.absPath = data.currentAbs || '';
     state.vmBrowse.dirs = data.dirs || [];
+    if (state.modal?.kind === 'workspace' && state.modal.tab === 'vm') {
+      const rp = state.vmBrowse.relPath || '.';
+      state.modal.draftWs = {
+        mode: 'vm',
+        rootId: state.vmBrowse.rootId,
+        relPath: rp,
+        absPath: state.vmBrowse.absPath || '',
+        name: rp === '.' ? 'сервер Amadeus' : rp.split('/').pop(),
+      };
+    }
   } catch (err) {
     state.vmBrowse.error = err.message;
   } finally {
