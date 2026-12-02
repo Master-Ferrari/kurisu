@@ -48,8 +48,12 @@ function savePref(key, value) {
   } catch {}
 }
 
+function isAndroidClient() {
+  return Boolean(window.AmadeusAndroid) || /Android/i.test(navigator.userAgent || '');
+}
+
 function isMobileClient() {
-  return Boolean(window.AmadeusAndroid) || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+  return isAndroidClient() || /iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
 }
 
 const state = {
@@ -126,17 +130,27 @@ const state = {
   midiPlaying: false,
   sfxEnabled: loadPref(SFX_PREF_KEY, '0') === '1',
   fontSize: (() => {
+    const android = isAndroidClient();
+    const defFs = android ? 12 : DEFAULT_FONT_SIZE;
     const ver = loadPref('amadeus.fontSizeDefaultVer', '');
     const raw = loadPref(FONT_SIZE_PREF_KEY, '');
-    if (ver !== '14') {
+    if (android) {
+      if (ver !== 'android-12') {
+        savePref('amadeus.fontSizeDefaultVer', 'android-12');
+        if (!raw || Number(raw) === 14) {
+          savePref(FONT_SIZE_PREF_KEY, '12');
+          return 12;
+        }
+      }
+    } else if (ver !== '14') {
       savePref('amadeus.fontSizeDefaultVer', '14');
       if (!raw || Number(raw) === 12) {
         savePref(FONT_SIZE_PREF_KEY, String(DEFAULT_FONT_SIZE));
         return DEFAULT_FONT_SIZE;
       }
     }
-    const n = Number(raw || DEFAULT_FONT_SIZE);
-    return FONT_SIZES.includes(n) ? n : DEFAULT_FONT_SIZE;
+    const n = Number(raw || defFs);
+    return FONT_SIZES.includes(n) ? n : defFs;
   })(),
   fontId: (() => {
     const ver = loadPref('amadeus.fontDefaultVer', '');

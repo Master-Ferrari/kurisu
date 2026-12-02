@@ -77,6 +77,7 @@
 
   let loadedReelPromise = null;
   let cachedReel = null;
+  let occupiedMask = new Uint8Array(0);
 
   function ease(t) {
     const x = Math.max(0, Math.min(1, t));
@@ -181,50 +182,15 @@
     ctx.textBaseline = "middle";
     ctx.textAlign = "left";
 
-    // 1. Subtle 0/1 binary cloud grain
-    for (let y = topRow; y < bottomRow; y++) {
-      const py = (y + 0.5) * ch;
-      const edgeFadeY = ease((bottomRow - y) / 4);
-      for (let x = 0; x < cols; x += 2) {
-        const cloud = noise(x * 0.055 + seconds * 0.032, y * 0.055 - seconds * 0.021);
-        if (cloud < 0.48) continue;
-        const speck = lattice(x * 7 + 13, y * 11 + Math.floor(seconds * 1.4));
-        const val = ease((0.45 * cloud + 0.55 * speck - 0.54) / 0.34);
-        const alpha = activeCloudScale * val * edgeFadeY;
-        if (alpha < 0.04) continue;
-        ctx.fillStyle = `rgba(${activeCloudRgb[0]},${activeCloudRgb[1]},${activeCloudRgb[2]},${alpha.toFixed(3)})`;
-        ctx.fillText(speck > 0.5 ? "1" : "0", x * cw, py, cw);
-      }
+    // Dynamic per-cell mask: cells occupied by a visible video glyph suppress background 0/1 & divergence chars
+    const totalCells = cols * rows;
+    if (occupiedMask.length < totalCells) {
+      occupiedMask = new Uint8Array(totalCells);
+    } else {
+      occupiedMask.fill(0, 0, totalCells);
     }
 
-    // 2. Floating Steins;Gate divergence numbers (0.XXXXXX)
-    const slotW = 18;
-    const slotH = 5;
-    for (let row = topRow + 1; row < bottomRow - 2; row += slotH) {
-      for (let col = 2; col + 8 < cols - 2; col += slotW) {
-        const slot = Math.floor(row / slotH) * 251 + Math.floor(col / slotW);
-        const period = 2.4 + 1.8 * lattice(slot, 19);
-        const clock = seconds / period + lattice(slot, 29);
-        const cycle = Math.floor(clock);
-        const phase = clock - cycle;
-        const env = ease(phase / 0.14) * ease((0.7 - phase) / 0.18);
-        if (env <= 0.02) continue;
-
-        const gx = col + Math.floor(lattice(slot, cycle + 47) * Math.max(1, Math.min(slotW, cols - col - 2) - 8));
-        const gy = row + Math.floor(lattice(slot, cycle + 71) * Math.max(1, Math.min(slotH, bottomRow - row - 1) - 1));
-        const tick = Math.floor(seconds * (7 + 4 * lattice(slot, 107)));
-        const frac = String(1 + Math.floor(999998 * lattice(slot + 137, tick))).padStart(6, "0");
-        const label = "0." + frac;
-        const alpha = (activeDivBase + activeDivSpan * lattice(slot, cycle + 97)) * env;
-        ctx.fillStyle = `rgba(${activeDivRgb[0]},${activeDivRgb[1]},${activeDivRgb[2]},${alpha.toFixed(3)})`;
-        const py = (gy + 0.5) * ch;
-        for (let i = 0; i < 8; i++) {
-          ctx.fillText(label[i], (gx + i) * cw, py, cw);
-        }
-      }
-    }
-
-    // 3. AcerolaFX ASCII clip expanding from clipLeftCol to right wall without top-edge clipping
+    // 1. AcerolaFX ASCII clip (drawn first to record exact non-space occupied cells dynamically per frame)
     if (reel && cols > clipLeftCol) {
       const availCols = cols - clipLeftCol;
       const availRows = Math.max(1, videoBottomRow - videoTopRow);
@@ -246,6 +212,7 @@
           const sy = Math.min(reel.rows - 1, Math.floor(((r + 0.5) / drawRows) * reel.rows));
           const rowBase = frameOff + sy * reel.cols;
           const py = (y + 0.5) * ch;
+          const maskRow = y * cols;
 
           for (let c = 0; c < drawCols; c++) {
             const x = offX + c;
@@ -268,6 +235,8 @@
               reelEdge(drawRows - (r + 0.5), c + 0.5, 79, edgeTime);
             if (alpha < 0.05) continue;
 
+            occupiedMask[maskRow + x] = 1;
+
             const rampIdx = activeLight ? 15 - (byte >> 4) : (byte >> 4);
             const rgb = activeInkRgb[rampIdx] || activeInkRgb[15];
             ctx.fillStyle = alpha > 0.96
@@ -275,6 +244,54 @@
               : `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${alpha.toFixed(3)})`;
             ctx.fillText(chGlyph, x * cw, py, cw);
           }
+        }
+      }
+    }
+
+    // 2. Subtle 0/1 binary cloud grain (only in cells NOT occupied by a visible video glyph)
+    for (let y = topRow; y < bottomRow; y++) {
+      const py = (y + 0.5) * ch;
+      const edgeFadeY = ease((bottomRow - y) / 4);
+      const maskRow = y * cols;
+      for (let x = 0; x < cols; x += 2) {
+        if (occupiedMask[maskRow + x]) continue;
+        const cloud = noise(x * 0.055 + seconds * 0.032, y * 0.055 - seconds * 0.021);
+        if (cloud < 0.48) continue;
+        const speck = lattice(x * 7 + 13, y * 11 + Math.floor(seconds * 1.4));
+        const val = ease((0.45 * cloud + 0.55 * speck - 0.54) / 0.34);
+        const alpha = activeCloudScale * val * edgeFadeY;
+        if (alpha < 0.04) continue;
+        ctx.fillStyle = `rgba(${activeCloudRgb[0]},${activeCloudRgb[1]},${activeCloudRgb[2]},${alpha.toFixed(3)})`;
+        ctx.fillText(speck > 0.5 ? "1" : "0", x * cw, py, cw);
+      }
+    }
+
+    // 3. Floating Steins;Gate divergence numbers (0.XXXXXX) — per-cell masked against video glyphs
+    const slotW = 18;
+    const slotH = 5;
+    for (let row = topRow + 1; row < bottomRow - 2; row += slotH) {
+      for (let col = 2; col + 8 < cols - 2; col += slotW) {
+        const slot = Math.floor(row / slotH) * 251 + Math.floor(col / slotW);
+        const period = 2.4 + 1.8 * lattice(slot, 19);
+        const clock = seconds / period + lattice(slot, 29);
+        const cycle = Math.floor(clock);
+        const phase = clock - cycle;
+        const env = ease(phase / 0.14) * ease((0.7 - phase) / 0.18);
+        if (env <= 0.02) continue;
+
+        const gx = col + Math.floor(lattice(slot, cycle + 47) * Math.max(1, Math.min(slotW, cols - col - 2) - 8));
+        const gy = row + Math.floor(lattice(slot, cycle + 71) * Math.max(1, Math.min(slotH, bottomRow - row - 1) - 1));
+        const tick = Math.floor(seconds * (7 + 4 * lattice(slot, 107)));
+        const frac = String(1 + Math.floor(999998 * lattice(slot + 137, tick))).padStart(6, "0");
+        const label = "0." + frac;
+        const alpha = (activeDivBase + activeDivSpan * lattice(slot, cycle + 97)) * env;
+        ctx.fillStyle = `rgba(${activeDivRgb[0]},${activeDivRgb[1]},${activeDivRgb[2]},${alpha.toFixed(3)})`;
+        const py = (gy + 0.5) * ch;
+        const maskRow = gy * cols;
+        for (let i = 0; i < 8; i++) {
+          const cx = gx + i;
+          if (cx >= 0 && cx < cols && occupiedMask[maskRow + cx]) continue;
+          ctx.fillText(label[i], cx * cw, py, cw);
         }
       }
     }
