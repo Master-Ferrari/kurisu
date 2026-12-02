@@ -1065,7 +1065,7 @@ function buildMainItems() {
   let thinkLbl = '[усердие:—]';
   let thinkW = 0;
   let isTg = false;
-  let tgTxt = '[начат не в тг]';
+  let tgTxt = 'начат не в тг';
   let autoTxt = '[автоапрув:выкл]';
   const renTxt = '[переименовать]';
   const delTxt = '[удалить]';
@@ -1099,7 +1099,7 @@ function buildMainItems() {
     thinkW = textWidth(thinkLbl) + 2;
 
     isTg = s.source === 'telegram';
-    tgTxt = isTg ? (state.mirrorTelegram ? '[дублировать в тг:вкл]' : '[дублировать в тг:выкл]') : '[начат не в тг]';
+    tgTxt = isTg ? (state.mirrorTelegram ? '[дублировать в тг:вкл]' : '[дублировать в тг:выкл]') : 'начат не в тг';
     autoTxt = s.autoApprove ? '[автоапрув:вкл]' : '[автоапрув:выкл]';
     pinTxt = s.pinned ? '[открепить]' : '[закрепить]';
   }
@@ -1198,20 +1198,28 @@ function buildMainItems() {
             },
           })),
         },
-        {
-          id: 'btn-mirror',
-          type: 'button',
-          x: tgX,
-          y: yRow1,
-          text: tgTxt,
-          disabled: !isTg,
-          color: isTg ? (state.mirrorTelegram ? PALETTE.positive : PALETTE.muted) : PALETTE.dim,
-          onActivate: () => {
-            if (!isTg) return;
-            state.mirrorTelegram = !state.mirrorTelegram;
-            draw();
-          },
-        }
+        isTg
+          ? {
+              id: 'btn-mirror',
+              type: 'button',
+              x: tgX,
+              y: yRow1,
+              text: tgTxt,
+              color: state.mirrorTelegram ? PALETTE.positive : PALETTE.muted,
+              onActivate: () => {
+                state.mirrorTelegram = !state.mirrorTelegram;
+                draw();
+              },
+            }
+          : {
+              id: 'lbl-mirror',
+              type: 'text',
+              x: tgX,
+              y: yRow1,
+              width: tgW,
+              text: tgTxt,
+              color: PALETTE.muted,
+            }
       );
     } else {
       // Compact 1-row header with 3 equal elements: Title | (среда:…) | (···) -> modal

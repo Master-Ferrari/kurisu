@@ -596,7 +596,7 @@ export function buildModalOverlay(ctx) {
     const thinkW = textWidth(thinkLbl) + 2;
 
     const isTg = s.source === 'telegram';
-    const tgTxt = isTg ? (state.mirrorTelegram ? '[дублировать в тг:вкл]' : '[дублировать в тг:выкл]') : '[начат не в тг]';
+    const tgTxt = isTg ? (state.mirrorTelegram ? '[дублировать в тг:вкл]' : '[дублировать в тг:выкл]') : 'начат не в тг';
     const autoTxt = s.autoApprove ? '[автоапрув:вкл]' : '[автоапрув:выкл]';
 
     return {
@@ -686,20 +686,28 @@ export function buildModalOverlay(ctx) {
             },
           })),
         },
-        {
-          id: 'cs-tg',
-          type: 'button',
-          x: col2X,
-          y: 8,
-          text: tgTxt,
-          disabled: !isTg,
-          color: isTg ? (state.mirrorTelegram ? PALETTE.positive : PALETTE.muted) : PALETTE.dim,
-          onActivate: () => {
-            if (!isTg) return;
-            state.mirrorTelegram = !state.mirrorTelegram;
-            draw();
-          },
-        },
+        isTg
+          ? {
+              id: 'cs-tg',
+              type: 'button',
+              x: col2X,
+              y: 8,
+              text: tgTxt,
+              color: state.mirrorTelegram ? PALETTE.positive : PALETTE.muted,
+              onActivate: () => {
+                state.mirrorTelegram = !state.mirrorTelegram;
+                draw();
+              },
+            }
+          : {
+              id: 'cs-tg-lbl',
+              type: 'text',
+              x: col2X,
+              y: 8,
+              width: textWidth(tgTxt),
+              text: tgTxt,
+              color: PALETTE.muted,
+            },
       ],
     };
   }
