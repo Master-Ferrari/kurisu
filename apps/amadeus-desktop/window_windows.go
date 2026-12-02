@@ -86,9 +86,39 @@ func (w *winWindowCtrl) setMinSize(width, height int) {
 			if curH < reqH {
 				curH = reqH
 			}
+			left := cur.Left
+			top := cur.Top
+			mon, _, _ := procMonitorFromWindow.Call(hwnd, monitorDefaultToNearest)
+			if mon != 0 {
+				var mi monitorInfo
+				mi.CbSize = uint32(unsafe.Sizeof(mi))
+				if r1, _, _ := procGetMonitorInfoW.Call(mon, uintptr(unsafe.Pointer(&mi))); r1 != 0 {
+					wrk := mi.RcWork
+					maxW := wrk.Right - wrk.Left
+					maxH := wrk.Bottom - wrk.Top
+					if curW > maxW {
+						curW = maxW
+					}
+					if curH > maxH {
+						curH = maxH
+					}
+					if left+curW > wrk.Right {
+						left = wrk.Right - curW
+					}
+					if top+curH > wrk.Bottom {
+						top = wrk.Bottom - curH
+					}
+					if left < wrk.Left {
+						left = wrk.Left
+					}
+					if top < wrk.Top {
+						top = wrk.Top
+					}
+				}
+			}
 			procSetWindowPos.Call(
 				hwnd, 0,
-				uintptr(cur.Left), uintptr(cur.Top),
+				uintptr(left), uintptr(top),
 				uintptr(curW), uintptr(curH),
 				swpNoZOrder|swpNoActivate,
 			)

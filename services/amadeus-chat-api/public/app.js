@@ -361,10 +361,10 @@ function syncMinWindowSize() {
   if (state.screen === 'splash') {
     const wantW = Math.min(maxW, SPLASH_MIN_COLS * m.cellWidth);
     const wantH = Math.min(maxH, SPLASH_MIN_ROWS * m.cellHeight);
-    native.setMinWindowSize(wantW, wantH);
+    return native.setMinWindowSize(wantW, wantH);
   } else {
     const baseW = state.sidebarCollapsed ? 420 : 620;
-    native.setMinWindowSize(Math.min(maxW, baseW), Math.min(maxH, 460));
+    return native.setMinWindowSize(Math.min(maxW, baseW), Math.min(maxH, 460));
   }
 }
 
@@ -384,13 +384,19 @@ function applyFontSize(nextSize) {
     state.narrowSidebarOpen = false;
   }
   frame.setMetricsAndGrid(metrics, state.cols, state.rows);
+  draw();
+  scheduleReflowBurst();
   const native = getNative();
   if (native) {
-    syncMinWindowSize();
-    native.scaleWindow(prev, clamped);
-    setTimeout(() => reflowGridNow(false), 90);
+    Promise.allSettled([
+      Promise.resolve(syncMinWindowSize()),
+      Promise.resolve(native.scaleWindow(prev, clamped)),
+    ]).then(() => {
+      reflowGridNow(false);
+      syncWindowMaximized();
+      scheduleReflowBurst();
+    });
   }
-  draw();
 }
 
 function stepFontSize(delta) {
@@ -554,6 +560,7 @@ function setSidebarCollapsed(collapsed) {
   savePref(SIDEBAR_COLLAPSED_KEY, next ? '1' : '0');
   syncMinWindowSize();
   draw();
+  if (getNative()) scheduleReflowBurst();
 }
 
 function updateResizeHandlesVisibility() {
@@ -631,7 +638,11 @@ function computeGridSize() {
 
 function reflowGridNow(forceDraw = false) {
   const next = computeGridSize();
-  if (next.cols !== state.cols || next.rows !== state.rows) {
+  if (
+    next.cols !== state.cols ||
+    next.rows !== state.rows ||
+    (frame && (frame.columns !== next.cols || frame.rows !== next.rows))
+  ) {
     state.cols = next.cols;
     state.rows = next.rows;
     if (state.narrowSidebarOpen && !isNarrowWindow()) {
