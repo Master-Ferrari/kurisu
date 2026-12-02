@@ -205,7 +205,7 @@ function extractToolExecs(content) {
     const low = block.name.trim().toLowerCase();
     const isPc = /^(?:mcp_(?:amadeus-pc|pc)_|amadeus_)/.test(low);
     const short = low.replace(/^mcp_(?:amadeus-pc|pc)_/, "").replace(/^amadeus_/, "");
-    if (short !== "exec" && short !== "run_command" && short !== "bash" && short !== "shell") continue;
+    if (short !== "exec" && short !== "run_command" && short !== "bash" && short !== "shell" && short !== "gateway_exec") continue;
     const rawArgs = block.arguments ?? block.input ?? block.args ?? {};
     let args = rawArgs;
     if (typeof rawArgs === "string") {
@@ -235,8 +235,32 @@ function extractToolExecs(content) {
 
 function attachToolResultToExec(execRec, m) {
   if (!execRec || !m) return;
+  if (typeof m.details?.exitCode === "number") {
+    execRec.exitCode = m.details.exitCode;
+    execRec.status = execRec.exitCode !== 0 ? "failed" : "completed";
+  }
+  if (!execRec.cwd && typeof m.details?.cwd === "string" && m.details.cwd.trim()) {
+    execRec.cwd = m.details.cwd.trim().slice(0, 300);
+  }
   const rawTxt = extractTextBlocks(m.content).trim();
   if (!rawTxt) return;
+  if (rawTxt.startsWith("[")) {
+    try {
+      const arr = JSON.parse(rawTxt);
+      if (Array.isArray(arr)) {
+        const joined = arr.map((x) => (x && typeof x.text === "string" ? x.text : "")).filter(Boolean).join("\n").trim();
+        if (joined) {
+          const mCode = joined.match(/(?:Command exited with code|exit(?:ed)?(?: with)? code)\s+(-?\d+)/i);
+          if (mCode && execRec.exitCode === null) {
+            execRec.exitCode = Number(mCode[1]);
+            execRec.status = execRec.exitCode !== 0 ? "failed" : "completed";
+          }
+          execRec.output = joined.slice(0, 8000);
+          return;
+        }
+      }
+    } catch {}
+  }
   if (rawTxt.startsWith("{")) {
     try {
       const parsed = JSON.parse(rawTxt);
@@ -254,7 +278,7 @@ function attachToolResultToExec(execRec, m) {
     } catch {}
   }
   const mCode = rawTxt.match(/(?:Command exited with code|exit(?:ed)?(?: with)? code)\s+(-?\d+)/i);
-  if (mCode) {
+  if (mCode && execRec.exitCode === null) {
     execRec.exitCode = Number(mCode[1]);
     execRec.status = execRec.exitCode !== 0 ? "failed" : "completed";
   }
@@ -268,7 +292,16 @@ function attachToolResultToExec(execRec, m) {
  */
 export function formatHistoryMessages(
   rawMessages,
-  { resolveFile = null, managedRecords = [], owner = "", workspace = null, userBase = undefined } = {}
+  {
+    resolveFile = null,
+    managedRecords = [],
+    owner = "",
+    workspace = null,
+    userBase = undefined,
+    turnMeta = [],
+    sessionModel = "",
+    sessionThinkingLevel = "",
+  } = {}
 ) {
   if (!Array.isArray(rawMessages)) return [];
   const out = [];
@@ -277,6 +310,29 @@ export function formatHistoryMessages(
   let pendingDiffs = [];
   let pendingExecs = [];
   let pendingExecById = new Map();
+  let pendingModel = "";
+  let pendingThinking = "";
+
+  const sortedTurnMeta = Array.isArray(turnMeta)
+    ? [...turnMeta].filter((x) => x && Number(x.ts || 0) > 0).sort((a, b) => Number(a.ts) - Number(b.ts))
+    : [];
+  const resolveTurnEffort = (msgTs, msgModel) => {
+    const ts = Number(msgTs || 0);
+    if (ts > 0 && sortedTurnMeta.length) {
+      let best = null;
+      for (const tm of sortedTurnMeta) {
+        const dt = ts - Number(tm.ts || 0);
+        if (dt >= -5000 && dt <= 20 * 60 * 1000) best = tm;
+      }
+      if (best?.thinkingLevel) return String(best.thinkingLevel);
+    }
+    if (sessionThinkingLevel && msgModel) {
+      const sShort = String(sessionModel || "").split("/").pop();
+      const mShort = String(msgModel || "").split("/").pop();
+      if (!sShort || sShort === mShort) return String(sessionThinkingLevel);
+    }
+    return "";
+  };
 
   const finalizeExecs = (list) =>
     list
@@ -371,6 +427,8 @@ export function formatHistoryMessages(
       pendingDiffs = [];
       pendingExecs = [];
       pendingExecById = new Map();
+      pendingModel = "";
+      pendingThinking = "";
       continue;
     }
     if (m.role === "toolResult" || m.role === "tool") {
@@ -384,6 +442,12 @@ export function formatHistoryMessages(
       continue;
     }
     if (m.role === "assistant") {
+      if (typeof m.model === "string" && m.model.trim()) {
+        pendingModel = m.provider && !m.model.includes("/") ? `${m.provider}/${m.model}` : m.model.trim();
+      }
+      if (typeof (m.thinkingLevel || m.reasoningEffort) === "string" && (m.thinkingLevel || m.reasoningEffort).trim()) {
+        pendingThinking = String(m.thinkingLevel || m.reasoningEffort).trim();
+      }
       const tools = extractToolNames(m.content);
       if (tools.length) pendingTools.push(...tools);
       const tDiffs = extractToolDiffs(m.content);
@@ -406,11 +470,15 @@ export function formatHistoryMessages(
         const files = dedupeFiles(pendingFiles);
         const diffs = finalizeDiffs(pendingDiffs);
         const execs = finalizeExecs(pendingExecs);
+        const effModel = pendingModel || "";
+        const effThink = pendingThinking || resolveTurnEffort(m.timestamp, effModel);
         out.push({
           role: "assistant",
           text: cleanText,
           entryId,
           tools: [...new Set(pendingTools)],
+          ...(effModel ? { model: effModel } : {}),
+          ...(effThink ? { thinkingLevel: effThink } : {}),
           ...(files.length ? { files } : {}),
           ...(diffs.length ? { diffs } : {}),
           ...(execs.length ? { execs } : {}),
@@ -421,6 +489,8 @@ export function formatHistoryMessages(
         pendingDiffs = [];
         pendingExecs = [];
         pendingExecById = new Map();
+        pendingModel = "";
+        pendingThinking = "";
       }
       continue;
     }

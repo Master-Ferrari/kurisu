@@ -1388,6 +1388,8 @@ export function createAgyBackend({
         ...(artifacts.length ? { artifacts } : {}),
         ...(diffs.length ? { diffs } : {}),
         ...(Array.isArray(m.execs) && m.execs.length ? { execs: m.execs } : {}),
+        ...(m.model ? { model: m.model } : {}),
+        ...(m.thinkingLevel ? { thinkingLevel: m.thinkingLevel } : {}),
         timestamp: m.timestamp || 0,
       };
     });
@@ -1761,6 +1763,8 @@ export function createAgyBackend({
           ...(artifacts.length ? { artifacts } : {}),
           ...(rawDiffs.length ? { diffs: rawDiffs } : {}),
           ...(execs.length ? { execs } : {}),
+          ...(col.model ? { model: col.model } : {}),
+          ...(col.thinkingLevel ? { thinkingLevel: col.thinkingLevel } : {}),
           timestamp: Date.now(),
         });
         s.updatedAt = Date.now();
@@ -1790,6 +1794,8 @@ export function createAgyBackend({
         ...(artifacts.length ? { artifacts } : {}),
         ...(rawDiffs.length ? { diffs: rawDiffs } : {}),
         ...(execs.length ? { execs } : {}),
+        ...(col.model ? { model: col.model } : {}),
+        ...(col.thinkingLevel ? { thinkingLevel: col.thinkingLevel } : {}),
         timestamp: Date.now(),
       });
       s.updatedAt = Date.now();
@@ -1822,6 +1828,8 @@ export function createAgyBackend({
           diffsByCallId: new Map(),
           execsByCallId: new Map(),
           preSnapshots: new Map(),
+          model: s.model || "",
+          thinkingLevel: s.thinkingLevel || "",
           cwd: s.workspace?.mode === "vm" && s.workspace?.absPath ? s.workspace.absPath : path.join(userBase, String(s.owner)),
           finalizeTimer: null,
           onQuestion: ({ runId, question }) => {
@@ -2273,6 +2281,8 @@ export function createAgyBackend({
           diffsByCallId: new Map(),
           execsByCallId: new Map(),
           preSnapshots: new Map(),
+          model: useModel,
+          thinkingLevel: useEffort,
           cwd,
           onDelta,
           onSteps,

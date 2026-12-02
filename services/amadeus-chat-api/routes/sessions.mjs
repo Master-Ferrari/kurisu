@@ -50,6 +50,7 @@ export async function handleSessionRoutes({
   syncAgySessionArtifacts,
   subagentManager,
   projectsStore,
+  openclawConfig = null,
 }) {
   async function loadNormalizedSessionHistory(key) {
     if (isAgySessionKey(key)) {
@@ -691,12 +692,16 @@ export async function handleSessionRoutes({
     const managedRecords = mediaStore.readSessionManagedRecords(key);
     const sessMeta = stateStore.getSession(key);
     const workspace = sessMeta?.workspace || { mode: "none" };
+    const defaultOpenClawThinking = String(openclawConfig?.agents?.defaults?.thinkingDefault || "");
     const messages = formatHistoryMessages(hist?.messages, {
       resolveFile: (p, opts) => mediaStore.registerFile(owner, agentId, p, { ...opts, includeMissing: true }),
       managedRecords,
       owner,
       workspace,
       userBase: vmOpts?.userBase,
+      turnMeta: Array.isArray(sessMeta?.turnMeta) ? sessMeta.turnMeta : [],
+      sessionModel: sessMeta?.model || "",
+      sessionThinkingLevel: sessMeta?.thinkingLevel || defaultOpenClawThinking,
     });
     storageArtifacts
       .syncFromHistoryMessages(owner, agentId, {
@@ -1143,6 +1148,13 @@ export async function handleSessionRoutes({
     }
 
     const runId = crypto.randomUUID();
+    const sentThinking = thinking || sessMeta?.thinkingLevel || String(openclawConfig?.agents?.defaults?.thinkingDefault || "");
+    const sentModel = sessMeta?.model || String(openclawConfig?.agents?.defaults?.model?.primary || "");
+    if (sentThinking || sentModel) {
+      const prevMeta = Array.isArray(sessMeta?.turnMeta) ? sessMeta.turnMeta : [];
+      const nextMeta = [...prevMeta, { ts: Date.now(), model: sentModel, thinkingLevel: sentThinking }].slice(-60);
+      stateStore.upsertSession(key, { owner, turnMeta: nextMeta });
+    }
     const resp = await gateway.request(
       "chat.send",
       {

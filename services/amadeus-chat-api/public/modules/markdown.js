@@ -62,8 +62,16 @@ export function parseInlineMarkdown(raw, baseStyle = {}, linksOut = null) {
         const closePar = s.indexOf(')', closeBr + 2);
         if (closePar > closeBr + 2) {
           const label = s.slice(i + 1, closeBr);
-          const url = s.slice(closeBr + 2, closePar).trim();
-          if (/^(?:https?:\/\/|file:\/\/\/|explorer:\/\/|conversation:\/\/)/i.test(url)) {
+          const rawUrl = s.slice(closeBr + 2, closePar).trim();
+          let url = '';
+          if (/^(?:https?:\/\/|file:\/\/\/|explorer:\/\/|conversation:\/\/)/i.test(rawUrl)) {
+            url = rawUrl;
+          } else if (/^\/[^\s<>)"'`]+$/.test(rawUrl)) {
+            url = `file://${rawUrl}`;
+          } else if (/^[A-Za-z]:[\\/][^\n<>)"'`]+$/.test(rawUrl)) {
+            url = `explorer://${rawUrl}`;
+          }
+          if (url) {
             flush();
             runs.push({ ...baseStyle, text: label, color: PALETTE.positive, underline: true, href: url, linkLabel: label });
             if (Array.isArray(linksOut)) linksOut.push({ label, url });
@@ -223,7 +231,7 @@ export function wrapRichRuns(runs, maxWidth) {
 
 export function stripInlineMdPlain(s) {
   return String(s || '')
-    .replace(/\[([^\]]+)\]\((?:https?:\/\/|file:\/\/\/|explorer:\/\/|conversation:\/\/)[^)]+\)/gi, '$1')
+    .replace(/\[([^\]]+)\]\((?:https?:\/\/|file:\/\/\/|explorer:\/\/|conversation:\/\/|\/|[A-Za-z]:[\\/])[^)]+\)/gi, '$1')
     .replace(/\*\*\*([^*]+)\*\*\*/g, '$1')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/~~([^~]+)~~/g, '$1')

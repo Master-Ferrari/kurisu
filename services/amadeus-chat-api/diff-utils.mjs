@@ -513,21 +513,133 @@ export function extractDiffsFromToolCall(name, rawArgs, { contentBlocks = null, 
     return out;
   }
 
-  // 8. Simple unambiguous `rm <file>` / `Remove-Item <file>` in shell tools
+  // 8. Simple unambiguous shell file ops (rm, printf/echo/cat-heredoc redirect > / >>)
   const isPcExec = isPcPrefixed && pcSubMatch?.[1] === "exec";
-  if (low === "run_command" || low === "exec" || low === "bash" || isPcExec) {
+  if (low === "run_command" || low === "exec" || low === "bash" || low === "gateway_exec" || isPcExec) {
     const cmd = pickString(args, ["CommandLine", "command", "cmd"]);
+    const workdir = pickString(args, ["workdir", "cwd", "Cwd"]);
+    const resolveRel = (p) => {
+      if (!p) return "";
+      if (isPcExec || path.isAbsolute(p) || /^[A-Za-z]:[\\/]/.test(p) || !workdir) return p;
+      return path.posix.join(workdir.replace(/\\/g, "/").replace(/\/+$/, ""), p.replace(/^\.\//, ""));
+    };
     const rmPaths = extractSimpleRmPaths(cmd);
     for (const p of rmPaths) {
       out.push({
-        path: p,
+        path: resolveRel(p),
         ...buildDeletedFileDiff(""),
         ...(isPcExec ? { sourceHint: "pc" } : {}),
       });
     }
+    const writeOps = extractShellWriteOps(cmd);
+    for (const op of writeOps) {
+      const targetPath = resolveRel(op.path);
+      if (!targetPath) continue;
+      if (op.append) {
+        const addedLines = splitLines(op.content);
+        const lines = addedLines.length ? [{ kind: "hunk", text: `@@ +append ${addedLines.length} @@` }] : [];
+        for (let i = 0; i < Math.min(addedLines.length, MAX_DIFF_LINES_PER_FILE - 1); i++) {
+          lines.push({ kind: "add", text: clipLine(addedLines[i]) });
+        }
+        out.push({
+          path: targetPath,
+          status: "modified",
+          added: addedLines.length,
+          removed: 0,
+          lines,
+          truncated: addedLines.length > MAX_DIFF_LINES_PER_FILE - 1,
+          ...(isPcExec ? { sourceHint: "pc" } : {}),
+        });
+      } else {
+        out.push({
+          path: targetPath,
+          ...buildCreatedFileDiff(op.content),
+          ...(isPcExec ? { sourceHint: "pc" } : {}),
+        });
+      }
+    }
   }
 
   return out;
+}
+
+function unescapeShellDoubleQuotes(s) {
+  return String(s || "")
+    .replace(/\\n/g, "\n")
+    .replace(/\\t/g, "\t")
+    .replace(/\\"/g, '"')
+    .replace(/\\\\/g, "\\");
+}
+
+function cleanShellTargetPath(raw) {
+  const p = String(raw || "").trim().replace(/^['"]|['"]$/g, "");
+  if (!p || p === "/dev/null" || p.startsWith("&") || p.startsWith("-") || p.includes("$") || p.includes("*")) return "";
+  return p;
+}
+
+function extractShellWriteOps(commandStr) {
+  const cmd = String(commandStr || "");
+  if (!cmd || (!cmd.includes(">") && !/\btee\b/.test(cmd))) return [];
+  const ops = [];
+  const seen = new Set();
+  const pushOp = (targetRaw, append, content) => {
+    const p = cleanShellTargetPath(targetRaw);
+    if (!p) return;
+    const key = `${p}:${append ? "a" : "w"}:${content.slice(0, 64)}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    ops.push({ path: p, append: Boolean(append), content: String(content || "") });
+  };
+
+  // 1. Heredoc: cat <<'EOF' > file  OR  cat > file <<'EOF'  OR  tee [-a] file <<'EOF'
+  const hdRe = /(?:cat\s+(?:(>>?)\s*(['"]?[^\s;&|<>'"]+['"]?)\s+)?<<-?\s*['"]?([A-Za-z0-9_]+)['"]?(?:\s*(>>?)\s*(['"]?[^\s;&|<>'"]+['"]?))?|tee\s+(-a\s+)?(['"]?[^\s;&|<>'"]+['"]?)\s+<<-?\s*['"]?([A-Za-z0-9_]+)['"]?)[^\n]*\n([\s\S]*?)\n[ \t]*\3\b/g;
+  let m;
+  while ((m = hdRe.exec(cmd)) !== null) {
+    if (m[7]) {
+      pushOp(m[7], Boolean(m[6]), m[9] || "");
+    } else {
+      const redir = m[1] || m[4] || ">";
+      const tgt = m[2] || m[5] || "";
+      pushOp(tgt, redir === ">>", m[9] || "");
+    }
+  }
+
+  // 2. printf / echo redirected to a file (> or >>) within simple command segments
+  const segments = cmd.split(/(?:\s*&&\s*|\s*;\s*|\r?\n)/);
+  for (const seg of segments) {
+    const s = seg.trim();
+    if (!s || !/(?:^|\s)(?:printf|echo)\s/.test(s)) continue;
+    const redirM = s.match(/^(?:printf|echo)\s+([\s\S]+?)\s*(>>?)\s*(['"]?[^\s;&|<>'"]+['"]?)\s*$/);
+    if (!redirM) continue;
+    const isPrintf = /^printf\s/.test(s);
+    const argsStr = redirM[1].trim();
+    const append = redirM[2] === ">>";
+    const target = redirM[3];
+    // Extract quoted tokens (preserving single-quoted literal text & double-quoted unescaped text)
+    const tokens = [];
+    const tokRe = /'([^']*)'|"((?:\\.|[^"\\])*)"/g;
+    let tm;
+    while ((tm = tokRe.exec(argsStr)) !== null) {
+      if (tm[1] !== undefined) tokens.push(tm[1]);
+      else tokens.push(unescapeShellDoubleQuotes(tm[2]));
+    }
+    if (!tokens.length) continue;
+    let content = "";
+    if (isPrintf) {
+      if (tokens.length >= 2 && /^%s(?:\\n|\n)?$/.test(tokens[0])) {
+        content = tokens.slice(1).join("\n");
+      } else if (tokens.length === 1) {
+        content = unescapeShellDoubleQuotes(tokens[0]);
+      } else {
+        content = tokens.slice(1).join("\n");
+      }
+    } else {
+      content = tokens.join(" ");
+    }
+    if (content) pushOp(target, append, content);
+  }
+
+  return ops;
 }
 
 /**

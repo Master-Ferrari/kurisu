@@ -3211,29 +3211,56 @@ test("AGY and OpenClaw history capture exec commands, exit codes, and stdout/std
     assert.equal(hist[1].execs[0].target, "pc");
     assert.equal(hist[1].execs[0].exitCode, 0);
     assert.match(hist[1].execs[0].stdout, /M app\.js/);
+    assert.ok(hist[1].model);
+    assert.equal(hist[1].thinkingLevel, "high");
 
-    // Also verify OpenClaw formatHistoryMessages captures exec + toolResult
-    const ocHist = formatHistoryMessages([
-      { role: "user", content: [{ type: "text", text: "запусти тесты" }], timestamp: 1000 },
+    // Also verify OpenClaw formatHistoryMessages captures gateway_exec + shell-redirect diffs + model/effort!
+    const ocHist = formatHistoryMessages(
+      [
+        { role: "user", content: [{ type: "text", text: "создай и измени файл" }], timestamp: 1000 },
+        {
+          role: "assistant",
+          model: "gpt-6.2-sol",
+          provider: "openai",
+          content: [
+            {
+              type: "toolCall",
+              id: "call-42",
+              name: "gateway_exec",
+              arguments: {
+                workdir: "/home/demo/.openclaw/user-repos/364441410",
+                command: "printf '%s\\n' 'строка 1' > amadeus-test.txt && printf '%s\\n' 'строка 2' >> amadeus-test.txt",
+              },
+            },
+          ],
+          timestamp: 1001,
+        },
+        {
+          role: "toolResult",
+          toolCallId: "call-42",
+          toolName: "gateway_exec",
+          details: { exitCode: 0, cwd: "/home/demo/.openclaw/user-repos/364441410" },
+          content: [{ type: "text", text: "ok" }],
+          timestamp: 1002,
+        },
+        { role: "assistant", model: "gpt-6.2-sol", provider: "openai", content: [{ type: "text", text: "Готово!" }], timestamp: 1003 },
+      ],
       {
-        role: "assistant",
-        content: [{ type: "toolCall", id: "call-42", name: "exec", arguments: { command: "pytest -q", cwd: "/srv/app" } }],
-        timestamp: 1001,
-      },
-      {
-        role: "toolResult",
-        toolCallId: "call-42",
-        content: [{ type: "text", text: "3 passed in 0.4s\nCommand exited with code 0" }],
-        timestamp: 1002,
-      },
-      { role: "assistant", content: [{ type: "text", text: "Тесты зелёные!" }], timestamp: 1003 },
-    ]);
+        owner: "364441410",
+        userBase: "/home/demo/.openclaw/user-repos",
+        turnMeta: [{ ts: 999, model: "openai/gpt-6.2-sol", thinkingLevel: "medium" }],
+      }
+    );
     assert.equal(ocHist.length, 2);
+    assert.equal(ocHist[1].model, "openai/gpt-6.2-sol");
+    assert.equal(ocHist[1].thinkingLevel, "medium");
     assert.equal(ocHist[1].execs.length, 1);
-    assert.equal(ocHist[1].execs[0].cmd, "pytest -q");
-    assert.equal(ocHist[1].execs[0].cwd, "/srv/app");
     assert.equal(ocHist[1].execs[0].exitCode, 0);
-    assert.match(ocHist[1].execs[0].output, /3 passed/);
+    assert.equal(ocHist[1].execs[0].cwd, "/home/demo/.openclaw/user-repos/364441410");
+    assert.equal(ocHist[1].diffs.length, 1);
+    assert.equal(ocHist[1].diffs[0].name, "amadeus-test.txt");
+    assert.equal(ocHist[1].diffs[0].storageRel, "amadeus-test.txt");
+    assert.equal(ocHist[1].diffs[0].added, 2);
   } finally {
     agy.shutdown();
     await fs.rm(tmp, { recursive: true, force: true });

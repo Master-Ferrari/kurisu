@@ -21,6 +21,7 @@ const BUILTIN_TOOL_SHORT = {
   delete_file: 'delete',
   remove_file: 'delete',
   run_command: 'exec',
+  gateway_exec: 'exec',
   command_status: 'exec',
   list_dir: 'list',
   find_by_name: 'find',
@@ -532,7 +533,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
       }
     }
 
-    const maxBubbleTopW = Math.max(22, Math.min(alignRight ? rightRailX : contentW - 2, 56));
+    const maxBubbleTopW = Math.max(22, Math.min(alignRight ? rightRailX : contentW - 2, 74));
     let mhItem = null;
     if (alignRight) {
       // Placeholder updated once body + attachments width is known
@@ -540,7 +541,17 @@ export function buildMessageItems(ctx, innerW, viewH) {
       items.push(mhItem);
       y++;
     } else {
-      const headerLeft = fitText(`╭─ ${who}${originTag} `, maxBubbleTopW - 3, true);
+      const curSess = activeSession();
+      const rawMsgModel = m.model || (m.streaming ? curSess?.model || '' : '');
+      const rawMsgEffort = m.thinkingLevel || (m.streaming ? state.thinking || curSess?.thinkingLevel || '' : '');
+      const shortModel = rawMsgModel
+        ? String(rawMsgModel).includes('/')
+          ? String(rawMsgModel).split('/').pop()
+          : String(rawMsgModel)
+        : '';
+      const effortTag = rawMsgEffort && rawMsgEffort !== 'off' ? ` · ${rawMsgEffort}` : '';
+      const modelMetaTag = !isUser && shortModel ? ` · ${shortModel}${effortTag}` : '';
+      const headerLeft = fitText(`╭─ ${who}${modelMetaTag}${originTag} `, maxBubbleTopW - 3, true);
       const bubbleLineW = Math.min(maxBubbleTopW, Math.max(textWidth(headerLeft) + 4, 28));
       const ruleFill = Math.max(1, bubbleLineW - textWidth(headerLeft));
       items.push({ id: `mh-${idx}`, type: 'text', x: 1, y, width: bubbleLineW, text: headerLeft + '─'.repeat(ruleFill), color: railColor });

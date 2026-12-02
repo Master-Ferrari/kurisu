@@ -647,16 +647,56 @@ export function buildModalOverlay(ctx) {
 
   if (m.kind === 'artifact-detail' && m.artifact) {
     const a = m.artifact;
-    const isMedia = a.source === 'cloud' && (a.kind === 'image' || a.kind === 'video') && a.url;
-    const w = Math.max(44, Math.min(state.cols - 4, isMedia ? 86 : 68));
-    const h = isMedia ? Math.max(18, Math.min(state.rows - 4, 34)) : 12;
+    const isCloud = a.source === 'cloud';
+    const isMedia = isCloud && (a.kind === 'image' || a.kind === 'video') && a.url;
+    const isPreviewableText =
+      isCloud &&
+      !isMedia &&
+      Boolean(a.url) &&
+      (a.kind === 'text' ||
+        /^text\/|^application\/(?:json|xml|javascript|x-yaml|toml)/i.test(String(a.mime || '')) ||
+        /\.(?:txt|md|markdown|json|jsonl|log|csv|tsv|yml|yaml|toml|ini|cfg|conf|env|js|mjs|cjs|ts|tsx|jsx|py|go|rs|c|cc|cpp|h|hpp|java|kt|rb|php|sh|bash|zsh|ps1|bat|cmd|sql|html|htm|css|scss|xml|svg|gitignore|dockerfile|makefile)$/i.test(
+          String(a.name || '')
+        ));
+    const isRichPreview = isMedia || isPreviewableText;
+    const w = Math.max(44, Math.min(state.cols - 4, isRichPreview ? 86 : 68));
+    const h = isRichPreview ? Math.max(18, Math.min(state.rows - 4, 34)) : 12;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
-    const isCloud = a.source === 'cloud';
     const srcLabel = isCloud ? 'облако · обзор сред' : `локальный пк${a.workspaceName ? ' · ' + a.workspaceName : ''}`;
     const sz = a.size ? formatBytes(a.size) : '';
     const dlgTitle = a.sessionTitle || (state.sessions.find((s) => s.key === a.sessionKey)?.title) || '';
     const metaLine = [srcLabel, sz, dlgTitle ? `диалог: ${dlgTitle}` : ''].filter(Boolean).join(' · ');
+
+    if (isPreviewableText && (!m.textPreview || m.textPreview.url !== a.url)) {
+      const targetUrl = a.url;
+      m.textPreview = { url: targetUrl, loading: true, loaded: false, error: '', text: '' };
+      fetch(targetUrl, { credentials: 'include' })
+        .then(async (resp) => {
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const raw = await resp.text();
+          if (state.modal !== m || m.textPreview?.url !== targetUrl) return;
+          m.textPreview = {
+            url: targetUrl,
+            loading: false,
+            loaded: true,
+            error: '',
+            text: raw.length > 128 * 1024 ? raw.slice(0, 128 * 1024) + '\n\n… (файл обрезан для предпросмотра)' : raw,
+          };
+          draw();
+        })
+        .catch((err) => {
+          if (state.modal !== m || m.textPreview?.url !== targetUrl) return;
+          m.textPreview = {
+            url: targetUrl,
+            loading: false,
+            loaded: true,
+            error: err?.message || 'не удалось прочитать файл',
+            text: '',
+          };
+          draw();
+        });
+    }
 
     const items = [
       { id: 'ad-box', type: 'box', x: 0, y: 0, width: w, height: h, title: fitText(a.name || 'артефакт', w - 10, true), color: PALETTE.positive },
@@ -679,6 +719,57 @@ export function buildModalOverlay(ctx) {
         label: a.name || 'артефакт',
         bg: PALETTE.background,
       });
+    } else if (isPreviewableText) {
+      const tp = m.textPreview;
+      const scrollY = 4;
+      const scrollH = Math.max(6, h - 7);
+      const scrollW = w - 2;
+      const lineW = Math.max(12, scrollW - 3);
+      const sItems = [];
+      let ry = 0;
+      if (tp?.loading) {
+        sItems.push({ id: 'ad-tp-ld', type: 'text', x: 1, y: ry++, width: lineW, text: 'загрузка файла…', color: PALETTE.muted });
+      } else if (tp?.error) {
+        sItems.push({ id: 'ad-tp-err', type: 'text', x: 1, y: ry++, width: lineW, text: `ошибка: ${tp.error}`, color: PALETTE.negative });
+      } else {
+        const cleanText = String(tp?.text || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+        const rawLines = cleanText ? cleanText.split('\n') : [];
+        if (!rawLines.length) {
+          sItems.push({ id: 'ad-tp-empty', type: 'text', x: 1, y: ry++, width: lineW, text: '(пустой файл)', color: PALETTE.dim });
+        } else {
+          const capped = rawLines.slice(0, 500);
+          capped.forEach((ln, li) => {
+            const wrapped = wrapWords(ln || ' ', lineW);
+            wrapped.forEach((wl, wi) => {
+              sItems.push({
+                id: `ad-tp-${li}-${wi}`,
+                type: 'text',
+                x: 1,
+                y: ry++,
+                width: lineW,
+                ellipsis: false,
+                marquee: false,
+                text: wl,
+                color: PALETTE.foreground,
+              });
+            });
+          });
+          if (rawLines.length > 500) {
+            sItems.push({ id: 'ad-tp-more', type: 'text', x: 1, y: ry++, width: lineW, text: `… ещё строк: ${rawLines.length - 500} (скачай файл целиком)`, color: PALETTE.dim });
+          }
+        }
+      }
+      items.push({
+        id: 'ad-text-scroll',
+        type: 'scroll',
+        x: 1,
+        y: scrollY,
+        width: scrollW,
+        height: scrollH,
+        label: 'предпросмотр файла',
+        contentRows: Math.max(scrollH, ry + 1),
+        items: sItems,
+      });
     } else {
       const locStr = isCloud ? (a.relPath ? '/' + a.relPath : a.name) : (a.localPath || a.name);
       items.push(
@@ -697,7 +788,13 @@ export function buildModalOverlay(ctx) {
     };
 
     if (isCloud && /\.(?:md|markdown)$/i.test(a.name || '') && a.url) {
-      addActionBtn('ad-mdview', '[просмотр]', PALETTE.positive, () => openMarkdownArtifactModal(a));
+      addActionBtn('ad-mdview', '[markdown]', PALETTE.positive, () => openMarkdownArtifactModal(a));
+    }
+    if (isPreviewableText && m.textPreview?.loaded && m.textPreview.text) {
+      addActionBtn('ad-cp', '[копировать]', PALETTE.positive, () => {
+        navigator.clipboard?.writeText(m.textPreview.text).catch(() => {});
+        showNotice('содержимое файла скопировано');
+      });
     }
     if (a.sessionKey) {
       addActionBtn('ad-chat', '[к диалогу]', PALETTE.positive, async () => {

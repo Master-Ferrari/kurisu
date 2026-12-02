@@ -786,6 +786,7 @@ export function createChatApiServer({
           syncAgySessionArtifacts,
           subagentManager,
           projectsStore,
+          openclawConfig,
         })
       ) {
         return;
