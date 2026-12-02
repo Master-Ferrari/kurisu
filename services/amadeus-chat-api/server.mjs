@@ -148,6 +148,7 @@ export function createChatApiServer({
   const agyBackend = createAgyBackend({
     ...(vmOpts.userBase ? { userBase: vmOpts.userBase } : {}),
     sessionsPath: agySessionsPath,
+    pilotCall,
     onBackgroundEvent: (ev) => {
       if (!ev || !ev.owner || !ev.sessionKey) return;
       if (ev.kind === "native_subagent") {

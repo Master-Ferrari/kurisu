@@ -1595,7 +1595,9 @@ function buildMainItems() {
     : Math.max(attachBtnW, sendBtnW, showComposerSelfBtn ? selfBtnW : 0);
   const btnColX = rightX + rightW - rightBtnsW - 2;
   const inputW = Math.max(12, rightW - rightBtnsW - 6);
-  const minComposerRows = isStreamingNow && showComposerSelfBtn ? 5 : 4;
+  const topBtnCount = 1 + (showComposerSelfBtn ? 1 : 0);
+  const bottomBtnCount = isStreamingNow ? 3 : 1;
+  const minComposerRows = Math.max(4, topBtnCount + 1 + bottomBtnCount);
   const wrappedLines = state.composerText ? wrapWords(state.composerText, inputW).length : 1;
   const composerRows = Math.min(8, Math.max(minComposerRows, wrappedLines));
   const hasAtts = state.pendingAttachments.length > 0;
@@ -2069,11 +2071,11 @@ function buildMainItems() {
     disabled: !state.activeKey,
     onInput: (v) => {
       const hadText = Boolean(state.composerText.trim());
-      const prevRows = Math.min(8, Math.max(4, state.composerText ? wrapWords(state.composerText, inputW).length : 1));
+      const prevRows = Math.min(8, Math.max(minComposerRows, state.composerText ? wrapWords(state.composerText, inputW).length : 1));
       state.composerText = v;
       state.composerClearFlag = false;
       const hasText = Boolean(v.trim());
-      const nextRows = Math.min(8, Math.max(4, v ? wrapWords(v, inputW).length : 1));
+      const nextRows = Math.min(8, Math.max(minComposerRows, v ? wrapWords(v, inputW).length : 1));
       if (nextRows !== prevRows || hadText !== hasText) draw();
     },
     onSubmit: () => {
@@ -2086,75 +2088,81 @@ function buildMainItems() {
   });
   state.composerClearFlag = false;
 
-  // Right-side composer controls — strictly stacked in a single left-aligned column (`btnColX`):
-  // Idle:      [прикрепить] / [в самочат] / [отправить]
-  // Streaming: [прикрепить] / [в самочат] / [отправить сейчас] / [отправить после] / [стоп]
-  const colButtons = [];
-  colButtons.push({
-    id: 'btn-attach',
-    type: 'button',
-    text: attachBtnText,
-    color: PALETTE.positive,
-    disabled: !state.activeKey,
-    label: 'прикрепить файл (также работает CTRL+V и перетаскивание)',
-    onActivate: () => openFilePicker('chat'),
-  });
+  // Right-side composer controls — strictly stacked in a single left-aligned column (`btnColX`),
+  // with a blank separator row above the send/action group so (отправить) stands apart:
+  // Idle:      [прикрепить] / [в самочат] / (gap) / [отправить]
+  // Streaming: [прикрепить] / [в самочат] / (gap) / [отправить сейчас] / [отправить после] / [стоп]
+  const topButtons = [
+    {
+      id: 'btn-attach',
+      type: 'button',
+      text: attachBtnText,
+      color: PALETTE.positive,
+      disabled: !state.activeKey,
+      label: 'прикрепить файл (также работает CTRL+V и перетаскивание)',
+      onActivate: () => openFilePicker('chat'),
+    },
+  ];
   if (showComposerSelfBtn) {
-    colButtons.push({
+    topButtons.push({
       id: 'btn-send-self',
       type: 'button',
       text: selfBtnText,
-      color: canSendComposer ? PALETTE.muted : PALETTE.dim,
+      color: canSendComposer ? PALETTE.positive : PALETTE.dim,
       disabled: !state.activeKey || !canSendComposer,
       label: 'отправить текст и вложения в самочат',
       onActivate: () => sendComposerToSelfChat(),
     });
   }
-  if (isStreamingNow) {
-    colButtons.push(
-      {
-        id: 'btn-send-now',
-        type: 'button',
-        text: sendNowBtnText,
-        color: canSendComposer ? PALETTE.positive : PALETTE.dim,
-        disabled: !state.activeKey || !canSendComposer,
-        label: 'остановить текущий ответ и отправить сразу',
-        onActivate: () => sendNowFromComposer(),
-      },
-      {
-        id: 'btn-send-later',
-        type: 'button',
-        text: sendLaterBtnText,
-        color: canSendComposer ? PALETTE.positive : PALETTE.dim,
-        disabled: !state.activeKey || !canSendComposer,
-        label: 'поставить сообщение в очередь после текущего ответа',
-        onActivate: () => enqueueComposerMessage(),
-      },
-      {
-        id: 'btn-send',
-        type: 'button',
-        text: sendBtnText,
-        color: PALETTE.positive,
-        intent: 'danger',
-        disabled: !state.activeKey,
-        onActivate: () => abortRun(),
-      }
-    );
-  } else {
-    colButtons.push({
-      id: 'btn-send',
-      type: 'button',
-      text: sendBtnText,
-      color: canSendComposer ? PALETTE.positive : PALETTE.dim,
-      intent: 'positive',
-      disabled: !state.activeKey || !canSendComposer,
-      onActivate: () => sendMessage(),
-    });
-  }
+  const bottomButtons = isStreamingNow
+    ? [
+        {
+          id: 'btn-send-now',
+          type: 'button',
+          text: sendNowBtnText,
+          color: canSendComposer ? PALETTE.positive : PALETTE.dim,
+          disabled: !state.activeKey || !canSendComposer,
+          label: 'остановить текущий ответ и отправить сразу',
+          onActivate: () => sendNowFromComposer(),
+        },
+        {
+          id: 'btn-send-later',
+          type: 'button',
+          text: sendLaterBtnText,
+          color: canSendComposer ? PALETTE.positive : PALETTE.dim,
+          disabled: !state.activeKey || !canSendComposer,
+          label: 'поставить сообщение в очередь после текущего ответа',
+          onActivate: () => enqueueComposerMessage(),
+        },
+        {
+          id: 'btn-send',
+          type: 'button',
+          text: sendBtnText,
+          color: PALETTE.positive,
+          intent: 'danger',
+          disabled: !state.activeKey,
+          onActivate: () => abortRun(),
+        },
+      ]
+    : [
+        {
+          id: 'btn-send',
+          type: 'button',
+          text: sendBtnText,
+          color: canSendComposer ? PALETTE.positive : PALETTE.dim,
+          intent: 'positive',
+          disabled: !state.activeKey || !canSendComposer,
+          onActivate: () => sendMessage(),
+        },
+      ];
+  const btnTopY = composerBoxY + 1 + attachRows;
   const btnBottomY = composerBoxY + composerBoxH - 2;
-  const btnStartY = Math.max(composerBoxY + 1 + attachRows, btnBottomY - colButtons.length + 1);
-  colButtons.forEach((btn, bi) => {
-    items.push({ ...btn, x: btnColX, y: btnStartY + bi });
+  const bottomStartY = Math.max(btnTopY + topButtons.length + 1, btnBottomY - bottomButtons.length + 1);
+  topButtons.forEach((btn, bi) => {
+    items.push({ ...btn, x: btnColX, y: btnTopY + bi });
+  });
+  bottomButtons.forEach((btn, bi) => {
+    items.push({ ...btn, x: btnColX, y: bottomStartY + bi });
   });
   }
 

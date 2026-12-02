@@ -1999,3 +1999,130 @@ test("AGY backend supports fork (divergence) and rewind (time-leap) with context
   assert.equal(orig.messages.length, 2);
   assert.equal(orig.replayContextMessages.length, 2);
 });
+
+test("AGY backend mounts PC workspace directly as cwd + attaches amadeus-pc MCP server", async () => {
+  const { createAgyBackend } = await import("./agy-backend.mjs");
+  const { spawn } = await import("node:child_process");
+  const { EventEmitter } = await import("node:events");
+  const { PassThrough } = await import("node:stream");
+
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "amadeus-agypc-"));
+  const devId = "1df51b2c-60e9-4b91-a18d-6c888d7b49ce";
+  const projectDir = path.join(tmp, "mounts", devId, "project");
+  await fs.mkdir(projectDir, { recursive: true });
+  await fs.writeFile(path.join(projectDir, "README.md"), "# Sleep project\n");
+
+  const seenSessionNews = [];
+  const seenPrompts = [];
+
+  function fakeSpawn() {
+    const child = new EventEmitter();
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.killed = false;
+    child.kill = () => { child.killed = true; child.emit("close", 0); };
+    let buf = "";
+    child.stdin.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      let nl;
+      while ((nl = buf.indexOf("\n")) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line);
+        if (msg.method === "initialize") {
+          child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }) + "\n");
+        } else if (msg.method === "session/new") {
+          seenSessionNews.push(msg.params);
+          child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: `sid-${seenSessionNews.length}` } }) + "\n");
+        } else if (msg.method === "session/set_model") {
+          child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\n");
+        } else if (msg.method === "session/prompt") {
+          seenPrompts.push(msg.params);
+          child.stdout.write(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: {
+                sessionId: msg.params.sessionId,
+                update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok-pc" } },
+              },
+            }) + "\n"
+          );
+          child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }) + "\n");
+        }
+      }
+    });
+    return child;
+  }
+
+  const agy = createAgyBackend({
+    agyBin: "agy",
+    userBase: path.join(tmp, "user-repos"),
+    mountsRoot: path.join(tmp, "mounts"),
+    pilotCall: async ({ action }) =>
+      action === "devices"
+        ? { devices: [{ id: devId, binding: "b-pc1", label: "DESKTOP-TEST", shares: [{ name: "sleep" }] }] }
+        : {},
+    spawnImpl: fakeSpawn,
+  });
+
+  try {
+    const sess = agy.createSession("364441410", {
+      title: "PC AGY",
+      workspace: { mode: "pc", bindingId: "b-pc1", deviceLabel: "DESKTOP-TEST", localPath: "C:\\repos\\sleep", name: "sleep" },
+    });
+
+    await new Promise((resolve, reject) => {
+      agy.sendTurn({
+        sessionKey: sess.key,
+        owner: "364441410",
+        text: "проверь README",
+        workspace: sess.workspace,
+        onFinal: resolve,
+        onError: (e) => reject(new Error(e.error)),
+      });
+    });
+
+    assert.equal(seenSessionNews.length, 1);
+    assert.equal(seenSessionNews[0].cwd, await fs.realpath(projectDir));
+    assert.equal(seenSessionNews[0].mcpServers.length, 1);
+    assert.equal(seenSessionNews[0].mcpServers[0].name, "amadeus-pc");
+    assert.match(seenPrompts[0].prompt[0].text, /amadeus_exec/);
+
+    // Verify amadeus-pc-mcp.mjs responds to MCP initialize + tools/list
+    const mcpPath = path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "amadeus-pc-mcp.mjs");
+    const mcpOut = await new Promise((resolve, reject) => {
+      const proc = spawn(process.execPath, [mcpPath], {
+        env: { ...process.env, AMADEUS_OWNER: "364441410", AMADEUS_MOUNTS_ROOT: path.join(tmp, "mounts") },
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      const lines = [];
+      let buf = "";
+      proc.stdout.setEncoding("utf8").on("data", (c) => {
+        buf += c;
+        let nl;
+        while ((nl = buf.indexOf("\n")) !== -1) {
+          lines.push(JSON.parse(buf.slice(0, nl)));
+          buf = buf.slice(nl + 1);
+          if (lines.length >= 2) {
+            proc.kill();
+            resolve(lines);
+          }
+        }
+      });
+      proc.once("error", reject);
+      proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } }) + "\n");
+      proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }) + "\n");
+    });
+    assert.equal(mcpOut[0].result.serverInfo.name, "amadeus-pc");
+    const toolNames = mcpOut[1].result.tools.map((t) => t.name);
+    assert.ok(toolNames.includes("amadeus_exec"));
+    assert.ok(toolNames.includes("amadeus_read"));
+    assert.ok(toolNames.includes("amadeus_list"));
+  } finally {
+    agy.shutdown();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});

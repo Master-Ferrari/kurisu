@@ -2,6 +2,7 @@ import { spawn, execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import {
@@ -18,6 +19,13 @@ const DEFAULT_AGY_BIN =
   process.env.AMADEUS_AGY_BIN || "/home/nv1c56f5f39540/.local/bin/agy";
 const DEFAULT_USER_BASE =
   process.env.AMADEUS_VM_USER_BASE || "/home/nv1c56f5f39540/.openclaw/user-repos";
+const DEFAULT_MOUNTS_ROOT =
+  process.env.AMADEUS_MOUNTS_ROOT || "/run/amadeus-workspaces";
+const DEFAULT_PC_MCP_SCRIPT = path.join(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "amadeus-pc-mcp.mjs"
+);
+const UUID_RE = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const ACP_IDLE_SHUTDOWN_MS = 20 * 60 * 1000;
 const EFFORT_SUFFIX_RE = /^(.+)-(low|medium|high|xhigh|max)$/;
 const EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"];
@@ -382,6 +390,9 @@ export function createAgyBackend({
   agyBin = DEFAULT_AGY_BIN,
   sessionsPath = null,
   userBase = DEFAULT_USER_BASE,
+  mountsRoot = DEFAULT_MOUNTS_ROOT,
+  pcMcpScript = DEFAULT_PC_MCP_SCRIPT,
+  pilotCall = null,
   bgDebounceMs = 1600,
   onBackgroundEvent = () => {},
   spawnImpl = spawn,
@@ -1484,20 +1495,62 @@ export function createAgyBackend({
         ? `${prompt}\n\n[Прикреплённые файлы в хранилище пользователя:\n${refs}]`
         : `Пользователь прикрепил файлы (ознакомься с ними и ответь):\n${refs}`;
     }
+    let replayInjected = false;
     if (Array.isArray(s.replayContextMessages) && s.replayContextMessages.length) {
       const ctxBlock = buildReplayContextBlock(s.replayContextMessages);
-      if (ctxBlock) prompt = ctxBlock + prompt;
+      if (ctxBlock) {
+        prompt = ctxBlock + prompt;
+        replayInjected = true;
+      }
       s.replayContextMessages = null;
       persist();
     }
 
-    let cwd = path.join(userBase, String(owner));
-    if (workspace?.mode === "vm" && workspace.absPath && fs.existsSync(workspace.absPath)) {
-      cwd = workspace.absPath;
+    async function resolvePcMount(ownerId, ws) {
+      if (ws?.mode !== "pc" || typeof pilotCall !== "function") return null;
+      let res;
+      try {
+        res = await pilotCall({ action: "devices", user: String(ownerId) });
+      } catch (err) {
+        return { online: false, wantedLabel: ws.deviceLabel || ws.name || "ПК", error: err?.message || "relay unavailable", onlineNames: [] };
+      }
+      const list = Array.isArray(res?.devices) ? res.devices : [];
+      let dev = null;
+      if (ws.bindingId || ws.deviceLabel || ws.deviceId) {
+        dev =
+          (ws.bindingId && list.find((d) => d.binding === ws.bindingId)) ||
+          (ws.deviceLabel && list.find((d) => d.label && d.label.toLowerCase() === String(ws.deviceLabel).toLowerCase())) ||
+          (ws.deviceId && list.find((d) => d.id === ws.deviceId)) ||
+          null;
+      } else {
+        dev = list[0] || null;
+      }
+      if (!dev?.id || !UUID_RE.test(dev.id)) {
+        return {
+          online: false,
+          wantedLabel: ws.deviceLabel || ws.name || "ПК",
+          onlineNames: list.map((d) => d.label || d.id?.slice(0, 8)).filter(Boolean),
+        };
+      }
+      const projectDir = path.join(mountsRoot, dev.id, "project");
+      try {
+        if (!fs.statSync(projectDir).isDirectory()) throw new Error("not a dir");
+        const rootReal = fs.realpathSync(projectDir);
+        return {
+          online: true,
+          deviceId: dev.id,
+          deviceLabel: dev.label || ws.deviceLabel || "ПК",
+          folderName: dev.shares?.[0]?.name || ws.name || "project",
+          rootReal,
+        };
+      } catch {
+        return {
+          online: false,
+          wantedLabel: dev.label || ws.deviceLabel || ws.name || "ПК",
+          onlineNames: list.map((d) => d.label || d.id?.slice(0, 8)).filter(Boolean),
+        };
+      }
     }
-    try {
-      fs.mkdirSync(cwd, { recursive: true, mode: 0o750 });
-    } catch {}
 
     const activeEntry = { runId, acpSessionId: s.conversationId || "", aborted: false };
     running.set(s.key, activeEntry);
@@ -1505,30 +1558,117 @@ export function createAgyBackend({
     (async () => {
       let acpSid = "";
       try {
+        let cwd = path.join(userBase, String(owner));
+        let mcpServers = [];
+        let wsNotice = "";
+
+        if (workspace?.mode === "vm" && workspace.absPath && fs.existsSync(workspace.absPath)) {
+          cwd = workspace.absPath;
+        } else if (workspace?.mode === "pc") {
+          const pcMount = await resolvePcMount(owner, workspace);
+          if (pcMount?.online && pcMount.rootReal) {
+            cwd = pcMount.rootReal;
+            if (pcMcpScript && fs.existsSync(pcMcpScript)) {
+              mcpServers = [
+                {
+                  name: "amadeus-pc",
+                  command: process.execPath,
+                  args: [pcMcpScript],
+                  env: [
+                    { name: "AMADEUS_OWNER", value: String(owner) },
+                    { name: "AMADEUS_BINDING_ID", value: String(workspace.bindingId || "") },
+                    { name: "AMADEUS_DEVICE_ID", value: String(pcMount.deviceId || workspace.deviceId || "") },
+                    { name: "AMADEUS_DEVICE_LABEL", value: String(pcMount.deviceLabel || workspace.deviceLabel || "") },
+                    { name: "AMADEUS_MOUNTS_ROOT", value: String(mountsRoot) },
+                  ],
+                },
+              ];
+            }
+            wsNotice = [
+              `[Среда работы: папка на ПК пользователя «${pcMount.deviceLabel}» (${workspace.localPath || pcMount.folderName}) смонтирована напрямую в текущую рабочую директорию ${cwd}.`,
+              `- Штатные файловые инструменты (read_file, edit_file, write_file, поиск) работают прямо с файлами этой папки ПК.`,
+              mcpServers.length
+                ? `- Для выполнения shell-команд (тесты, сборка, git и т.д.) на самом ПК пользователя используй MCP-инструмент amadeus_exec (PowerShell на Windows / zsh на macOS), а НЕ run_command (который выполняется на Linux-сервере VM).]`
+                : `- Примечание: локальные команды run_command выполняются на Linux-сервере VM, а не на ПК пользователя.]`,
+            ].join("\n");
+          } else if (pcMount && !pcMount.online) {
+            const onStr = pcMount.onlineNames?.length ? ` Онлайн сейчас: ${pcMount.onlineNames.join(", ")}.` : "";
+            wsNotice = `[Среда работы: к этому диалогу привязана папка на ПК «${pcMount.wantedLabel}» (${workspace.localPath || workspace.name || "папка"}), но устройство сейчас офлайн и не примонтировано.${onStr} Не используй чужие файлы с сервера VM вместо проекта с ПК; сообщи пользователю, что нужно открыть Amadeus на этом ПК.]`;
+          }
+        }
+        try {
+          fs.mkdirSync(cwd, { recursive: true, mode: 0o750 });
+        } catch {}
+
+        const envSig = JSON.stringify({
+          mode: workspace?.mode || "none",
+          cwd,
+          mcp: mcpServers.length > 0,
+        });
+        const envChanged = Boolean(
+          s.conversationId &&
+            (s.lastAcpEnvSig ? s.lastAcpEnvSig !== envSig : workspace?.mode === "pc" || workspace?.mode === "vm")
+        );
+        if (envChanged) {
+          loadedAcpSessions.delete(s.conversationId);
+          s.conversationId = "";
+          if (!replayInjected && s.messages.length > 1) {
+            const priorCtx = buildReplayContextBlock(s.messages.slice(0, -1));
+            if (priorCtx) {
+              prompt = priorCtx + prompt;
+              replayInjected = true;
+            }
+          }
+        }
+
+        const createFreshSession = async () => {
+          try {
+            return await rpcRequest("session/new", { cwd, mcpServers }, 30_000);
+          } catch (err) {
+            if (!mcpServers.length) throw err;
+            // Fallback without MCP servers if ACP rejects MCP handshake, keeping direct mounted PC cwd
+            mcpServers = [];
+            return await rpcRequest("session/new", { cwd, mcpServers: [] }, 30_000);
+          }
+        };
+
         await ensureAcp();
+        let openedFresh = false;
         if (s.conversationId && loadedAcpSessions.has(s.conversationId)) {
           acpSid = s.conversationId;
         } else if (s.conversationId) {
           try {
-            await rpcRequest("session/load", { sessionId: s.conversationId, cwd, mcpServers: [] }, 30_000);
+            await rpcRequest("session/load", { sessionId: s.conversationId, cwd, mcpServers }, 30_000);
             acpSid = s.conversationId;
             loadedAcpSessions.add(acpSid);
           } catch {
             // Session not resumable in this ACP instance — start a fresh ACP session
-            const created = await rpcRequest("session/new", { cwd, mcpServers: [] }, 30_000);
+            const created = await createFreshSession();
             acpSid = created?.sessionId || "";
             if (acpSid) {
               s.conversationId = acpSid;
               loadedAcpSessions.add(acpSid);
-              persist();
+              openedFresh = true;
             }
           }
         } else {
-          const created = await rpcRequest("session/new", { cwd, mcpServers: [] }, 30_000);
+          const created = await createFreshSession();
           acpSid = created?.sessionId || "";
           if (acpSid) {
             s.conversationId = acpSid;
             loadedAcpSessions.add(acpSid);
+            openedFresh = true;
+          }
+        }
+        if (acpSid) {
+          s.lastAcpEnvSig = envSig;
+          persist();
+        }
+        if (wsNotice && (openedFresh || envChanged || workspace?.mode === "pc")) {
+          // Include concise workspace notice when entering/using PC workspace so agent knows cwd & amadeus_exec
+          if (openedFresh || envChanged || !s.pcNoticeSentForSig || s.pcNoticeSentForSig !== envSig) {
+            prompt = wsNotice + "\n\n" + prompt;
+            s.pcNoticeSentForSig = envSig;
             persist();
           }
         }
