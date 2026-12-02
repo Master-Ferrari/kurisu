@@ -3,13 +3,20 @@
   // for "Hacking to the Gate.mid" (all 16 channels including drums, ADSR sustain,
   // CC7/CC11 expression, CC64 sustain pedal, and pitch bend).
   let audioCtx = null;
-  let masterGain = null;
-  let noiseBuffer = null;
+  let liveGain = null;
+  let bufferGain = null;
+  let bufferSource = null;
+  let renderedBuffer = null;
+  let renderPromise = null;
+  const noiseBuffers = new Map();
   let parsedTrack = null;
   let playing = false;
+  let playSessionId = 0;
   let schedulerTimer = null;
+  let schedulerWorker = null;
   let startTime = 0;
   let nextIdx = 0;
+  let usingBufferMode = false;
   let activeNodes = new Set();
 
   function readVarLen(view, pos, end) {
@@ -216,23 +223,26 @@
   }
 
   function getNoiseBuffer(ctx) {
-    if (noiseBuffer && noiseBuffer.sampleRate === ctx.sampleRate) return noiseBuffer;
-    const len = Math.floor(ctx.sampleRate * 0.5);
-    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const sr = ctx.sampleRate;
+    const cached = noiseBuffers.get(sr);
+    if (cached) return cached;
+    const len = Math.floor(sr * 0.5);
+    const buf = ctx.createBuffer(1, len, sr);
     const data = buf.getChannelData(0);
     for (let i = 0; i < len; i++) {
       data[i] = Math.random() * 2 - 1;
     }
-    noiseBuffer = buf;
+    noiseBuffers.set(sr, buf);
     return buf;
   }
 
-  function trackNode(node) {
+  function trackNode(node, liveOnly = true) {
+    if (!liveOnly) return;
     activeNodes.add(node);
     node.onended = () => activeNodes.delete(node);
   }
 
-  function scheduleDrum(ctx, dest, n, when) {
+  function scheduleDrum(ctx, dest, n, when, liveOnly = true) {
     const vel = (n.vel / 127) * Math.max(0.35, n.chGain);
     const note = n.note;
 
@@ -249,7 +259,7 @@
       g.gain.exponentialRampToValueAtTime(0.0001, when + 0.14);
       osc.connect(g);
       g.connect(dest);
-      trackNode(osc);
+      trackNode(osc, liveOnly);
       osc.start(when);
       osc.stop(when + 0.15);
       return;
@@ -271,7 +281,7 @@
       src.connect(bp);
       bp.connect(g);
       g.connect(dest);
-      trackNode(src);
+      trackNode(src, liveOnly);
       src.start(when);
       src.stop(when + 0.14);
 
@@ -284,7 +294,7 @@
       bg.gain.exponentialRampToValueAtTime(0.0001, when + 0.075);
       body.connect(bg);
       bg.connect(dest);
-      trackNode(body);
+      trackNode(body, liveOnly);
       body.start(when);
       body.stop(when + 0.08);
       return;
@@ -305,7 +315,7 @@
       g.gain.exponentialRampToValueAtTime(0.0001, when + 0.15);
       osc.connect(g);
       g.connect(dest);
-      trackNode(osc);
+      trackNode(osc, liveOnly);
       osc.start(when);
       osc.stop(when + 0.16);
       return;
@@ -328,7 +338,7 @@
     src.connect(hp);
     hp.connect(g);
     g.connect(dest);
-    trackNode(src);
+    trackNode(src, liveOnly);
     src.start(when);
     src.stop(when + decay + 0.02);
   }
@@ -365,7 +375,7 @@
     return { wave: "triangle", cutoff: 3400, attack: 0.005, decay: 0.22, sustain: 0.42, release: 0.09, gain: 0.13 };
   }
 
-  function scheduleMelodic(ctx, dest, n, when) {
+  function scheduleMelodic(ctx, dest, n, when, liveOnly = true) {
     const prof = voiceProfile(n.program, n.note);
     const freq = midiToFreq(n.note, n.bend);
     // Keep sub-40Hz bass audible by nudging extreme sub-bass harmonics via filter rather than silence
@@ -399,14 +409,69 @@
     osc.connect(flt);
     flt.connect(g);
     g.connect(dest);
-    trackNode(osc);
+    trackNode(osc, liveOnly);
     osc.start(when);
     osc.stop(releaseEnd + 0.02);
   }
 
+  function buildMasterChain(ctx, dest) {
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -16;
+    comp.knee.value = 18;
+    comp.ratio.value = 6;
+    comp.attack.value = 0.005;
+    comp.release.value = 0.12;
+
+    const tone = ctx.createBiquadFilter();
+    tone.type = "lowpass";
+    tone.frequency.value = Math.min(10500, ctx.sampleRate * 0.45);
+
+    const master = ctx.createGain();
+    master.gain.value = 0.42;
+
+    master.connect(comp);
+    comp.connect(tone);
+    tone.connect(dest);
+    return master;
+  }
+
+  function stopLiveScheduler() {
+    clearInterval(schedulerTimer);
+    schedulerTimer = null;
+    if (schedulerWorker) {
+      try {
+        schedulerWorker.terminate();
+      } catch {}
+      schedulerWorker = null;
+    }
+  }
+
+  function stopLiveNodes() {
+    for (const node of activeNodes) {
+      try {
+        node.stop();
+      } catch {}
+    }
+    activeNodes.clear();
+  }
+
+  function stopBufferSource() {
+    if (bufferSource) {
+      try {
+        bufferSource.stop();
+      } catch {}
+      try {
+        bufferSource.disconnect();
+      } catch {}
+      bufferSource = null;
+    }
+    usingBufferMode = false;
+  }
+
   function scheduleChunk() {
-    if (!playing || !audioCtx || !parsedTrack) return;
-    const lookahead = 0.28;
+    if (!playing || usingBufferMode || !audioCtx || !parsedTrack || !liveGain) return;
+    // Generous 4.5s lookahead survives window drag & UI pauses even before OfflineAudioContext finishes
+    const lookahead = 4.5;
     const now = audioCtx.currentTime;
     let rel = now - startTime;
 
@@ -420,47 +485,136 @@
     while (nextIdx < notes.length && notes[nextIdx].start <= rel + lookahead) {
       const n = notes[nextIdx++];
       const scheduledAt = startTime + n.start;
-      // Drop only notes that fell way behind (>0.4s) after a tab wake; keep normal tight notes
       if (scheduledAt < now - 0.4) continue;
       const when = Math.max(now + 0.005, scheduledAt);
       if (n.ch === 9) {
-        scheduleDrum(audioCtx, masterGain, n, when);
+        scheduleDrum(audioCtx, liveGain, n, when, true);
       } else {
-        scheduleMelodic(audioCtx, masterGain, n, when);
+        scheduleMelodic(audioCtx, liveGain, n, when, true);
       }
     }
+  }
+
+  function startLiveTicker() {
+    stopLiveScheduler();
+    const tick = () => {
+      if (playing && !usingBufferMode && audioCtx && audioCtx.state === "running") {
+        scheduleChunk();
+      }
+    };
+    // Prefer a background Web Worker clock so browser tab throttling never starves the lookahead
+    if (typeof Worker !== "undefined" && typeof Blob !== "undefined" && typeof URL !== "undefined") {
+      try {
+        const blob = new Blob(["setInterval(() => postMessage(1), 250);"], { type: "application/javascript" });
+        const url = URL.createObjectURL(blob);
+        const w = new Worker(url);
+        URL.revokeObjectURL(url);
+        w.onmessage = tick;
+        w.onerror = () => {
+          if (schedulerWorker === w) {
+            stopLiveScheduler();
+            schedulerTimer = setInterval(tick, 250);
+          }
+        };
+        schedulerWorker = w;
+        return;
+      } catch {}
+    }
+    schedulerTimer = setInterval(tick, 250);
+  }
+
+  function startBufferPlayback(offsetSec = 0, crossfadeFromLive = false) {
+    if (!playing || !audioCtx || !renderedBuffer || !parsedTrack || !bufferGain) return;
+    stopBufferSource();
+    const dur = parsedTrack.duration;
+    const safeOffset = ((offsetSec % dur) + dur) % dur;
+    const src = audioCtx.createBufferSource();
+    src.buffer = renderedBuffer;
+    src.loop = true;
+    src.loopStart = 0;
+    src.loopEnd = Math.min(renderedBuffer.duration, dur);
+    src.connect(bufferGain);
+
+    const now = audioCtx.currentTime;
+    bufferGain.gain.cancelScheduledValues(now);
+    if (crossfadeFromLive && liveGain) {
+      const fadeDur = 0.14;
+      bufferGain.gain.setValueAtTime(0.0001, now);
+      bufferGain.gain.linearRampToValueAtTime(1.0, now + fadeDur);
+      liveGain.gain.cancelScheduledValues(now);
+      liveGain.gain.setValueAtTime(liveGain.gain.value || 0.42, now);
+      liveGain.gain.linearRampToValueAtTime(0.0001, now + fadeDur);
+      stopLiveScheduler();
+      setTimeout(() => {
+        if (usingBufferMode) stopLiveNodes();
+      }, Math.ceil(fadeDur * 1000) + 60);
+    } else {
+      bufferGain.gain.setValueAtTime(1.0, now);
+      stopLiveScheduler();
+      stopLiveNodes();
+    }
+
+    usingBufferMode = true;
+    bufferSource = src;
+    src.start(now, safeOffset);
+  }
+
+  function ensurePreRenderedBuffer() {
+    if (renderedBuffer) return Promise.resolve(renderedBuffer);
+    if (renderPromise) return renderPromise;
+    if (!parsedTrack) return Promise.resolve(null);
+    const OfflineAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    if (!OfflineAC) return Promise.resolve(null);
+
+    renderPromise = (async () => {
+      try {
+        const dur = parsedTrack.duration;
+        const sr = dur > 180 ? 22050 : 24000;
+        const length = Math.max(sr, Math.ceil((dur + 0.5) * sr));
+        const offline = new OfflineAC(1, length, sr);
+        const master = buildMasterChain(offline, offline.destination);
+        const notes = parsedTrack.notes;
+        const BATCH = 200;
+        for (let i = 0; i < notes.length; i += BATCH) {
+          const end = Math.min(notes.length, i + BATCH);
+          for (let j = i; j < end; j++) {
+            const n = notes[j];
+            const when = Math.max(0.001, n.start);
+            if (n.ch === 9) {
+              scheduleDrum(offline, master, n, when, false);
+            } else {
+              scheduleMelodic(offline, master, n, when, false);
+            }
+          }
+          // Yield to UI between batches so pre-rendering never causes a single frame drop
+          await new Promise((r) => setTimeout(r, 4));
+        }
+        const buf = await offline.startRendering();
+        renderedBuffer = buf;
+        return buf;
+      } catch {
+        return null;
+      } finally {
+        renderPromise = null;
+      }
+    })();
+
+    return renderPromise;
   }
 
   function ensureAudio() {
     if (audioCtx) return;
     const AC = window.AudioContext || window.webkitAudioContext;
     audioCtx = new AC();
-
-    const comp = audioCtx.createDynamicsCompressor();
-    comp.threshold.value = -16;
-    comp.knee.value = 18;
-    comp.ratio.value = 6;
-    comp.attack.value = 0.005;
-    comp.release.value = 0.12;
-
-    const tone = audioCtx.createBiquadFilter();
-    tone.type = "lowpass";
-    tone.frequency.value = 12000;
-
-    masterGain = audioCtx.createGain();
-    masterGain.gain.value = 0.42;
-
-    masterGain.connect(comp);
-    comp.connect(tone);
-    tone.connect(audioCtx.destination);
+    liveGain = buildMasterChain(audioCtx, audioCtx.destination);
+    bufferGain = audioCtx.createGain();
+    bufferGain.gain.value = 1.0;
+    bufferGain.connect(audioCtx.destination);
   }
 
   async function start() {
     if (playing) {
-      if (audioCtx && audioCtx.state === "suspended") {
-        await audioCtx.resume().catch(() => {});
-      }
-      return true;
+      return unlockIfWanted();
     }
     if (!parsedTrack) {
       const res = await fetch("/app/assets/hacking-to-the-gate.mid");
@@ -471,18 +625,38 @@
     if (audioCtx.state === "suspended") {
       await audioCtx.resume().catch(() => {});
     }
+    const sid = ++playSessionId;
     playing = true;
+    usingBufferMode = false;
     startTime = audioCtx.currentTime + 0.04;
     nextIdx = 0;
-    if (audioCtx.state === "running") {
-      scheduleChunk();
-    }
-    clearInterval(schedulerTimer);
-    schedulerTimer = setInterval(() => {
-      if (playing && audioCtx && audioCtx.state === "running") {
-        scheduleChunk();
+
+    if (renderedBuffer) {
+      if (audioCtx.state === "running") {
+        startBufferPlayback(0, false);
       }
-    }, 50);
+      return audioCtx.state === "running";
+    }
+
+    // Start background off-thread OfflineAudioContext render immediately (even if suspended!)
+    const preRender = ensurePreRenderedBuffer();
+
+    if (audioCtx.state === "running") {
+      liveGain.gain.cancelScheduledValues(audioCtx.currentTime);
+      liveGain.gain.setValueAtTime(0.42, audioCtx.currentTime);
+      scheduleChunk();
+      startLiveTicker();
+    }
+
+    // Seamlessly hand off to pure native audio-thread buffer loop once ready
+    preRender.then((buf) => {
+      if (!buf || !playing || sid !== playSessionId || !audioCtx || audioCtx.state !== "running" || usingBufferMode) {
+        return;
+      }
+      const elapsed = Math.max(0, audioCtx.currentTime - startTime);
+      startBufferPlayback(elapsed, true);
+    });
+
     return audioCtx.state === "running";
   }
 
@@ -496,9 +670,25 @@
       }
     }
     if (audioCtx.state === "running") {
+      if (usingBufferMode && bufferSource) return true;
+      const sid = playSessionId;
       startTime = audioCtx.currentTime + 0.04;
       nextIdx = 0;
-      scheduleChunk();
+      if (renderedBuffer) {
+        startBufferPlayback(0, false);
+      } else {
+        liveGain.gain.cancelScheduledValues(audioCtx.currentTime);
+        liveGain.gain.setValueAtTime(0.42, audioCtx.currentTime);
+        scheduleChunk();
+        startLiveTicker();
+        ensurePreRenderedBuffer().then((buf) => {
+          if (!buf || !playing || sid !== playSessionId || !audioCtx || audioCtx.state !== "running" || usingBufferMode) {
+            return;
+          }
+          const elapsed = Math.max(0, audioCtx.currentTime - startTime);
+          startBufferPlayback(elapsed, true);
+        });
+      }
       return true;
     }
     return false;
@@ -506,14 +696,10 @@
 
   function stop() {
     playing = false;
-    clearInterval(schedulerTimer);
-    schedulerTimer = null;
-    for (const node of activeNodes) {
-      try {
-        node.stop();
-      } catch {}
-    }
-    activeNodes.clear();
+    playSessionId++;
+    stopLiveScheduler();
+    stopBufferSource();
+    stopLiveNodes();
     if (audioCtx && audioCtx.state === "running") {
       audioCtx.suspend().catch(() => {});
     }

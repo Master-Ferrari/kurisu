@@ -165,8 +165,11 @@
     const rows = fm.rows;
     const topRow = opts.topRow ?? 1;
     const bottomRow = opts.bottomRow ?? rows - 1;
+    const videoTopRow = opts.videoTopRow ?? topRow;
+    const videoBottomRow = opts.videoBottomRow ?? bottomRow;
     const clipLeftCol = Math.max(0, Math.min(cols, opts.clipLeftCol ?? Math.floor(cols * 0.45)));
     const minDrawCols = opts.minDrawCols ?? 75;
+    const minDrawRows = opts.minDrawRows ?? 12;
     const mirror = opts.mirror !== false;
     const table = mirror ? ACEROLA_MIRROR : ACEROLA_DIRECT;
 
@@ -224,22 +227,22 @@
     // 3. AcerolaFX ASCII clip expanding from clipLeftCol to right wall without top-edge clipping
     if (reel && cols > clipLeftCol) {
       const availCols = cols - clipLeftCol;
-      const availRows = Math.max(1, bottomRow - topRow);
+      const availRows = Math.max(1, videoBottomRow - videoTopRow);
       const sidePx = Math.min(availCols * cw, availRows * ch);
       const drawCols = Math.floor(sidePx / cw);
       const drawRows = Math.floor(sidePx / ch);
 
-      // Hide video cleanly if it would be smaller than 80% of logo width
-      if (drawCols >= minDrawCols && drawRows >= 12) {
+      // Hide video cleanly if it would be smaller than minimum threshold
+      if (drawCols >= minDrawCols && drawRows >= minDrawRows) {
         // Center horizontally in [clipLeftCol .. cols] when wide screen has extra horizontal room
         const offX = clipLeftCol + Math.floor((availCols - drawCols) / 2);
-        // Never clip against top edge (offY >= topRow), vertically centered cleanly
-        const offY = topRow + Math.floor((availRows - drawRows) / 2);
+        // Never clip against top edge (offY >= videoTopRow), vertically centered cleanly
+        const offY = videoTopRow + Math.floor((availRows - drawRows) / 2);
 
         const frameOff = frameOffset(reel, Math.floor(nowMs));
         for (let r = 0; r < drawRows; r++) {
           const y = offY + r;
-          if (y < topRow || y >= bottomRow) continue;
+          if (y < videoTopRow || y >= videoBottomRow) continue;
           const sy = Math.min(reel.rows - 1, Math.floor(((r + 0.5) / drawRows) * reel.rows));
           const rowBase = frameOff + sy * reel.cols;
           const py = (y + 0.5) * ch;

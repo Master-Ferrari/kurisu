@@ -560,12 +560,14 @@ frame = new FrameMono({
   label: 'Amadeus',
   onBeforeCells: (ctx, fm) => {
     if (state.screen === 'splash' && window.AmadeusKAS1) {
-      const { logoX, compact } = state.splashLayout;
+      const { logoX, compact, animTop, animBottom } = state.splashLayout;
       window.AmadeusKAS1.drawSplash(ctx, fm, performance.now(), {
         topRow: 1,
         bottomRow: fm.rows - 1,
+        ...(compact ? { videoTopRow: animTop ?? 4, videoBottomRow: animBottom ?? fm.rows - 6 } : {}),
         clipLeftCol: compact ? 0 : logoX + 63,
         minDrawCols: compact ? 10 : Math.round(LOGO_CORE_WIDTH * 0.8),
+        minDrawRows: compact ? 8 : 12,
         mirror: true,
       });
     }
@@ -650,56 +652,124 @@ function buildSplashItems() {
   const logoutTxt = '[разлогиниться]';
   const builtNick = state.me?.username || state.me?.owner || '';
 
-  // Compact centered splash for narrow / mobile viewports
+  // Compact mobile splash: title centered on top, unobstructed Kurisu animation in center, bare buttons below (no modal box!)
   if (cols < 72 || rows < 30) {
-    state.splashLayout = { logoX: 0, logoY: 0, compact: true };
-    const boxW = Math.min(cols - 2, 40);
-    const boxH = state.authed ? 13 : 11;
-    const bx = Math.max(1, Math.floor((cols - boxW) / 2));
-    const by = Math.max(2, Math.floor((rows - boxH) / 2));
-    const centerX = (txt) => bx + Math.max(2, Math.floor((boxW - textWidth(txt)) / 2));
+    const centerX = (txt) => Math.max(1, Math.floor((cols - textWidth(txt)) / 2));
     const titleStr = 'A M A D E U S';
-    const subStr = builtNick ? fitText(`built for ${builtNick}`, boxW - 4, true) : 'система amadeus';
+    const showSub = Boolean(builtNick) && rows >= 22;
+    const subStr = showSub ? fitText(`built for ${builtNick}`, Math.max(10, cols - 4), true) : '';
+    const titleY = 2;
+    const animTop = showSub ? 5 : 4;
 
-    items.push(
-      { id: 'sp-m-box', type: 'box', x: bx, y: by, width: boxW, height: boxH, color: PALETTE.positive, bg: PALETTE.overlayBg },
-      { id: 'sp-m-title', type: 'text', x: centerX(titleStr), y: by + 2, width: textWidth(titleStr), text: titleStr, color: PALETTE.positive, bg: PALETTE.overlayBg },
-      { id: 'sp-m-sub', type: 'text', x: centerX(subStr), y: by + 4, width: textWidth(subStr), text: subStr, color: PALETTE.muted, bg: PALETTE.overlayBg },
-      {
-        id: 'splash-enter',
-        type: 'button',
-        x: centerX(enterTxt),
-        y: by + 6,
-        text: enterTxt,
-        disabled: Boolean(state.authChecking && state.pendingEnter),
-        color: PALETTE.positive,
-        bg: PALETTE.overlayBg,
-        onActivate: () => enterWorkspace(),
-      },
-      {
-        id: 'splash-midi',
-        type: 'button',
-        x: centerX(midiTxt),
-        y: by + 8,
-        text: midiTxt,
-        color: state.midiWanted ? PALETTE.positive : PALETTE.muted,
-        bg: PALETTE.overlayBg,
-        onActivate: () => toggleMidi(),
-      }
-    );
-    if (state.authed) {
+    const singleRowBtns = textWidth(enterTxt) + 2 + textWidth(midiTxt) <= cols - 4;
+    const btnBlockH = state.authed ? (singleRowBtns ? 3 : 5) : (singleRowBtns ? 1 : 3);
+    const btnStartY = Math.max(animTop + 8, rows - btnBlockH - 2);
+    const animBottom = Math.max(animTop + 6, btnStartY - 1);
+
+    state.splashLayout = { logoX: 0, logoY: 0, compact: true, animTop, animBottom };
+
+    items.push({
+      id: 'sp-m-title',
+      type: 'text',
+      x: centerX(titleStr),
+      y: titleY,
+      width: textWidth(titleStr),
+      text: titleStr,
+      color: PALETTE.positive,
+      bg: PALETTE.background,
+    });
+    if (showSub) {
       items.push({
-        id: 'splash-logout',
-        type: 'button',
-        x: centerX(logoutTxt),
-        y: by + 10,
-        text: logoutTxt,
+        id: 'sp-m-sub',
+        type: 'text',
+        x: centerX(subStr),
+        y: titleY + 1,
+        width: textWidth(subStr),
+        text: subStr,
         color: PALETTE.muted,
-        intent: 'danger',
-        bg: PALETTE.overlayBg,
-        onActivate: () => logoutApp(),
+        bg: PALETTE.background,
       });
     }
+
+    if (singleRowBtns) {
+      const pairW = textWidth(enterTxt) + 2 + textWidth(midiTxt);
+      const enterX = Math.max(1, Math.floor((cols - pairW) / 2));
+      const midiX = enterX + textWidth(enterTxt) + 2;
+      items.push(
+        {
+          id: 'splash-enter',
+          type: 'button',
+          x: enterX,
+          y: btnStartY,
+          text: enterTxt,
+          disabled: Boolean(state.authChecking && state.pendingEnter),
+          color: PALETTE.positive,
+          bg: PALETTE.background,
+          onActivate: () => enterWorkspace(),
+        },
+        {
+          id: 'splash-midi',
+          type: 'button',
+          x: midiX,
+          y: btnStartY,
+          text: midiTxt,
+          color: state.midiWanted ? PALETTE.positive : PALETTE.muted,
+          bg: PALETTE.background,
+          onActivate: () => toggleMidi(),
+        }
+      );
+      if (state.authed) {
+        items.push({
+          id: 'splash-logout',
+          type: 'button',
+          x: centerX(logoutTxt),
+          y: btnStartY + 2,
+          text: logoutTxt,
+          color: PALETTE.muted,
+          intent: 'danger',
+          bg: PALETTE.background,
+          onActivate: () => logoutApp(),
+        });
+      }
+    } else {
+      items.push(
+        {
+          id: 'splash-enter',
+          type: 'button',
+          x: centerX(enterTxt),
+          y: btnStartY,
+          text: enterTxt,
+          disabled: Boolean(state.authChecking && state.pendingEnter),
+          color: PALETTE.positive,
+          bg: PALETTE.background,
+          onActivate: () => enterWorkspace(),
+        },
+        {
+          id: 'splash-midi',
+          type: 'button',
+          x: centerX(midiTxt),
+          y: btnStartY + 2,
+          text: midiTxt,
+          color: state.midiWanted ? PALETTE.positive : PALETTE.muted,
+          bg: PALETTE.background,
+          onActivate: () => toggleMidi(),
+        }
+      );
+      if (state.authed) {
+        items.push({
+          id: 'splash-logout',
+          type: 'button',
+          x: centerX(logoutTxt),
+          y: btnStartY + 4,
+          text: logoutTxt,
+          color: PALETTE.muted,
+          intent: 'danger',
+          bg: PALETTE.background,
+          onActivate: () => logoutApp(),
+        });
+      }
+    }
+
     if (state.notice) {
       items.push({
         id: 'splash-notice',
