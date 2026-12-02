@@ -1631,77 +1631,104 @@ export function buildModalOverlay(ctx) {
     const pushText = (id, text, color = PALETTE.foreground) => {
       sItems.push({ id, type: 'text', x: 1, y: sy++, width: bodyW, text: fitText(text, bodyW, true), color });
     };
-    const pushQuotaRow = (id, title, remPct, resetAt) => {
+    const pushQuotaRow = (id, title, remPct, resetAt, detail = '') => {
       const col = quotaColor(remPct);
-      const lbl = fitText(title, 12, true).padEnd(12, ' ');
+      const lbl = fitText(title, 14, true).padEnd(14, ' ');
       const bar = quotaBar(remPct, 14);
       const pctStr = `${String(remPct).padStart(3, ' ')}%`;
       const rst = formatResetInfo(resetAt);
+      const extra = [detail, rst].filter(Boolean).join(' · ');
       const runs = [
         { text: '  ' + lbl + ' ', color: PALETTE.muted },
         { text: bar, color: col },
         { text: ` ${pctStr}`, color: col },
       ];
-      if (rst && 2 + 13 + 14 + 5 + 2 + textWidth(rst) <= bodyW) {
-        runs.push({ text: '  ' + rst, color: PALETTE.dim });
+      const baseLen = 2 + 15 + 14 + 5;
+      if (extra && baseLen + 2 + textWidth(extra) <= bodyW) {
+        runs.push({ text: '  ' + extra, color: PALETTE.dim });
       }
       pushRich(id, runs);
-      if (rst && 2 + 13 + 14 + 5 + 2 + textWidth(rst) > bodyW) {
-        pushText(`${id}-rst`, '    ' + rst, PALETTE.dim);
+      if (extra && baseLen + 2 + textWidth(extra) > bodyW) {
+        pushText(`${id}-rst`, '    ' + extra, PALETTE.dim);
       }
     };
 
-    if (lim.loading && !d) {
-      pushText('lm-load', 'загрузка лимитов CODEX, AGY и статистики…', PALETTE.muted);
-    } else if (lim.error && !d) {
-      pushText('lm-err', `ошибка: ${lim.error}`, PALETTE.negative);
-    } else if (d) {
-      // 1. Codex / OpenAI
-      const codexProv = d.codex?.providers?.[0];
-      const planSuffix = codexProv?.plan ? ` (${codexProv.plan})` : '';
-      pushRich('lm-h-codex', [{ text: `CODEX${planSuffix}`, color: PALETTE.positive }]);
-      if (d.codex?.ok && codexProv?.windows?.length) {
-        codexProv.windows.forEach((win, wi) => {
-          pushQuotaRow(`lm-cx-${wi}`, localizeWindowLabel(win.label), win.remainingPercent, win.resetAt);
-        });
+    const srcState = lim.sources || {};
+    const agyEnabled = Boolean(d?.agy?.enabled ?? state.me?.agyEnabled);
+
+    // 1. Codex / OpenAI
+    const codexProv = d?.codex?.providers?.[0];
+    const planSuffix = codexProv?.plan ? ` · ${String(codexProv.plan).toUpperCase()}` : '';
+    pushRich('lm-h-codex', [{ text: `CODEX${planSuffix}`, color: PALETTE.positive }]);
+    if (srcState.codex === 'loading') {
+      pushText('lm-cx-load', '  подключение к codex…', PALETTE.muted);
+    } else if (d?.codex?.ok && codexProv?.windows?.length) {
+      codexProv.windows.forEach((win, wi) => {
+        pushQuotaRow(`lm-cx-${wi}`, localizeWindowLabel(win.label), win.remainingPercent, win.resetAt);
+      });
+    } else {
+      pushText('lm-cx-err', '  ' + (d?.codex?.error || 'нет данных о лимитах codex'), PALETTE.dim);
+    }
+    sy++;
+
+    // 2. AGY (Antigravity)
+    if (agyEnabled) {
+      pushRich('lm-h-agy', [{ text: 'AGY · ANTIGRAVITY', color: PALETTE.positive }]);
+      if (srcState.agy === 'loading') {
+        pushText('lm-ag-load', '  подключение к agy…', PALETTE.muted);
+      } else if (d?.agy?.ok && d.agy.items?.length) {
+        const byGroup = new Map();
+        for (const it of d.agy.items) {
+          if (!byGroup.has(it.group)) byGroup.set(it.group, []);
+          byGroup.get(it.group).push(it);
+        }
+        let gi = 0;
+        for (const [grp, list] of byGroup) {
+          pushText(`lm-ag-g-${gi}`, `  ${grp}:`, PALETTE.foreground);
+          list.forEach((it, ii) => {
+            pushQuotaRow(`lm-ag-${gi}-${ii}`, localizeWindowLabel(it.label), it.remainingPercent, it.resetAt);
+          });
+          gi++;
+        }
       } else {
-        pushText('lm-cx-err', '  ' + (d.codex?.error || 'нет данных о лимитах CODEX'), PALETTE.dim);
+        pushText('lm-ag-err', '  ' + (d?.agy?.error || 'не удалось получить лимиты agy'), PALETTE.dim);
       }
       sy++;
+    }
 
-      // 2. AGY (Antigravity)
-      if (d.agy?.enabled) {
-        pushRich('lm-h-agy', [{ text: 'AGY (ANTIGRAVITY)', color: PALETTE.positive }]);
-        if (d.agy.ok && d.agy.items?.length) {
-          const byGroup = new Map();
-          for (const it of d.agy.items) {
-            if (!byGroup.has(it.group)) byGroup.set(it.group, []);
-            byGroup.get(it.group).push(it);
-          }
-          let gi = 0;
-          for (const [grp, list] of byGroup) {
-            pushText(`lm-ag-g-${gi}`, `  ${grp}:`, PALETTE.foreground);
-            list.forEach((it, ii) => {
-              pushQuotaRow(`lm-ag-${gi}-${ii}`, localizeWindowLabel(it.label), it.remainingPercent, it.resetAt);
-            });
-            gi++;
-          }
-        } else {
-          pushText('lm-ag-err', '  ' + (d.agy.error || 'не удалось получить лимиты AGY'), PALETTE.dim);
-        }
-        sy++;
+    // 3. Groq Whisper STT
+    const wh = d?.whisper;
+    const whModelTag = wh?.model ? ` · ${String(wh.model).toUpperCase()}` : ' · WHISPER-LARGE-V3';
+    pushRich('lm-h-whisper', [{ text: `GROQ WHISPER${whModelTag}`, color: PALETTE.positive }]);
+    if (srcState.whisper === 'loading') {
+      pushText('lm-wh-load', '  подключение к groq whisper…', PALETTE.muted);
+    } else if (wh?.ok && wh.windows?.length) {
+      wh.windows.forEach((win, wi) => {
+        pushQuotaRow(`lm-wh-${wi}`, win.label, win.remainingPercent, win.resetAt, win.detail || '');
+      });
+      if (wh.fallback) {
+        pushText('lm-wh-fb', `  резерв: ${wh.fallback}`, PALETTE.dim);
       }
+    } else if (wh?.provider === 'local') {
+      pushText('lm-wh-loc', `  локальный режим: ${wh.model || 'faster-whisper small'}`, PALETTE.muted);
+    } else {
+      pushText('lm-wh-err', '  ' + (wh?.error || 'нет данных о лимитах whisper'), PALETTE.dim);
+    }
+    sy++;
 
-      // 3. Personal usage (last 7 days)
-      const p = d.personal || {};
-      pushRich('lm-h-me', [{ text: `ЛИЧНЫЙ РАСХОД (7 ДНЕЙ) · ${state.me?.username || state.me?.owner || ''}`, color: PALETTE.positive }]);
+    // 4. Personal usage (last 7 days)
+    pushRich('lm-h-me', [{ text: `ЛИЧНЫЙ РАСХОД · 7 ДНЕЙ · ${state.me?.username || state.me?.owner || ''}`, color: PALETTE.positive }]);
+    if (srcState.personal === 'loading') {
+      pushText('lm-me-load', '  подключение к статистике…', PALETTE.muted);
+    } else if (d?.personal) {
+      const p = d.personal;
       pushRich('lm-me-tok', [
-        { text: '  токены CODEX: ', color: PALETTE.muted },
+        { text: '  токены codex: ', color: PALETTE.muted },
         { text: formatTokensShort(p.totalTokens), color: PALETTE.green },
-        { text: ` (вх ${formatTokensShort(p.inputTokens)} / исх ${formatTokensShort(p.outputTokens)})`, color: PALETTE.dim },
+        { text: ` · вх ${formatTokensShort(p.inputTokens)} / исх ${formatTokensShort(p.outputTokens)}`, color: PALETTE.dim },
       ]);
-      const agyPart = d.agy?.enabled
-        ? ` · AGY: ${p.agySessionsCount || 0} чат. / ${p.agyMessagesCount || 0} сообщ.`
+      const agyPart = agyEnabled
+        ? ` · agy: ${p.agySessionsCount || 0} чат. / ${p.agyMessagesCount || 0} сообщ.`
         : '';
       pushRich('lm-me-cnt', [
         { text: '  диалоги: ', color: PALETTE.muted },
@@ -1711,12 +1738,14 @@ export function buildModalOverlay(ctx) {
       pushRich('lm-me-disk', [
         { text: '  хранилище: ', color: PALETTE.muted },
         { text: `${formatBytes(p.storageUsedBytes || 0)} / ${formatBytes(p.storageQuotaBytes || 0)}`, color: PALETTE.foreground },
-        { text: `  ·  активность: ${formatDateTimeFull(p.lastActiveAt)}`, color: PALETTE.dim },
+        { text: ` · активность: ${formatDateTimeFull(p.lastActiveAt)}`, color: PALETTE.dim },
       ]);
-      if (d.updatedAt) {
-        sy++;
-        pushText('lm-upd', `обновлено: ${formatDateTimeFull(d.updatedAt)}`, PALETTE.dim);
-      }
+    } else {
+      pushText('lm-me-err', '  не удалось загрузить статистику', PALETTE.dim);
+    }
+    if (d?.updatedAt && !lim.loading) {
+      sy++;
+      pushText('lm-upd', `обновлено: ${formatDateTimeFull(d.updatedAt)}`, PALETTE.dim);
     }
 
     return {

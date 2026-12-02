@@ -1,4 +1,109 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
 import { DESKTOP_LATEST_VERSION, readJsonBody, sendJson } from "./helpers.mjs";
+
+async function readGroqWhisperLimits({ force = false } = {}) {
+  const now = Date.now();
+  const home = os.homedir();
+  const keyPath = process.env.AMADEUS_GROQ_KEY_PATH || path.join(home, ".config", "kurisu-stt-groq.key");
+  const limitsPath = process.env.AMADEUS_GROQ_LIMITS_PATH || path.join(home, ".cache", "kurisu-stt", "groq-limits.json");
+  const fallbackExists = fs.existsSync(path.join(home, ".local", "share", "kurisu-stt-venv", "bin", "python"));
+
+  let apiKey = String(process.env.GROQ_API_KEY || "").trim();
+  if (!apiKey) {
+    try {
+      apiKey = fs.readFileSync(keyPath, "utf8").trim();
+    } catch {}
+  }
+
+  let cached = null;
+  try {
+    cached = JSON.parse(fs.readFileSync(limitsPath, "utf8"));
+  } catch {}
+
+  if (!apiKey) {
+    return {
+      enabled: fallbackExists,
+      ok: false,
+      provider: fallbackExists ? "local" : "none",
+      model: fallbackExists ? "faster-whisper small" : "",
+      fallback: "",
+      updatedAt: now,
+      windows: [],
+      error: fallbackExists ? "" : "groq api ключ не настроен",
+    };
+  }
+
+  let probeError = "";
+  if (force || !cached) {
+    try {
+      const r = await fetch("https://api.groq.com/openai/v1/models/whisper-large-v3", {
+        headers: { Authorization: `Bearer ${apiKey}` },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!r.ok) {
+        probeError = `groq api HTTP ${r.status}`;
+      }
+    } catch (err) {
+      probeError = err?.message || "не удалось подключиться к groq";
+    }
+  }
+
+  const audioLim = Math.max(1, Number(cached?.audioSecondsLimit || 7200));
+  const rawAudioResetAt = Number(cached?.audioSecondsResetAt || 0);
+  const audioExpired = rawAudioResetAt > 0 && now >= rawAudioResetAt;
+  const audioRem = audioExpired
+    ? audioLim
+    : Math.max(0, Math.min(audioLim, cached?.audioSecondsRemaining !== undefined ? Number(cached.audioSecondsRemaining) : audioLim));
+  const audioRemPct = Math.max(0, Math.min(100, Math.round((audioRem / audioLim) * 100)));
+
+  const reqLim = Math.max(1, Number(cached?.requestsLimit || 2000));
+  const rawReqResetAt = Number(cached?.requestsResetAt || 0);
+  const reqExpired = rawReqResetAt > 0 && now >= rawReqResetAt;
+  const reqRem = reqExpired
+    ? reqLim
+    : Math.max(0, Math.min(reqLim, cached?.requestsRemaining !== undefined ? Number(cached.requestsRemaining) : reqLim));
+  const reqRemPct = Math.max(0, Math.min(100, Math.round((reqRem / reqLim) * 100)));
+
+  const fmtMin = (sec) => {
+    const mins = Math.round(sec / 60);
+    return mins >= 1 || sec === 0 ? `${mins} мин` : `${Math.round(sec)} сек`;
+  };
+
+  return {
+    enabled: true,
+    ok: !probeError && (cached ? cached.ok !== false || audioExpired || reqExpired : true),
+    provider: "groq",
+    model: String(cached?.model || "whisper-large-v3"),
+    fallback: fallbackExists ? "локальный faster-whisper small" : "",
+    updatedAt: Number(cached?.updatedAt || now),
+    totalRequests: Number(cached?.totalRequests || 0),
+    totalAudioSeconds: Number(cached?.totalAudioSeconds || 0),
+    windows: [
+      {
+        label: "аудио / час",
+        usedPercent: 100 - audioRemPct,
+        remainingPercent: audioRemPct,
+        remaining: audioRem,
+        limit: audioLim,
+        detail: `${fmtMin(audioRem)} / ${fmtMin(audioLim)}`,
+        resetAt: rawAudioResetAt > now ? rawAudioResetAt : 0,
+      },
+      {
+        label: "запросы / день",
+        usedPercent: 100 - reqRemPct,
+        remainingPercent: reqRemPct,
+        remaining: reqRem,
+        limit: reqLim,
+        detail: `${reqRem} / ${reqLim}`,
+        resetAt: rawReqResetAt > now ? rawReqResetAt : 0,
+      },
+    ],
+    ...(probeError ? { error: probeError } : cached?.error && cached.ok === false ? { error: String(cached.error) } : {}),
+  };
+}
 
 export function createPilotSnapshotCache({ pilot, clock, ttlMs = 3000 }) {
   const cache = new Map();
@@ -134,62 +239,80 @@ export async function handleDeviceAndMetaRoutes({
     return true;
   }
 
-  // GET /app/api/limits (Codex quota + AGY quota + 7-day personal usage summary)
+  // GET /app/api/limits (Codex quota + AGY quota + Groq Whisper STT + 7-day personal usage; supports ?source=codex|agy|whisper|personal)
   if (req.method === "GET" && pathname === "/app/api/limits") {
     const refresh = urlObj.searchParams.get("refresh") === "1";
+    const source = String(urlObj.searchParams.get("source") || "").trim().toLowerCase();
     const agyEnabled = adminService.hasAgyAccess(owner);
-    const [codexRaw, agyRes, storageUsage] = await Promise.all([
-      gateway.request("usage.status", {}, 10_000).catch((err) => ({ _error: err?.message || "Недоступно" })),
-      agyEnabled
-        ? agyBackend.getUsage({ force: refresh })
-        : Promise.resolve({ ok: false, items: [], updatedAt: Date.now() }),
-      Promise.resolve()
-        .then(() => storageArtifacts.getUsage(owner))
-        .catch(() => ({ usedBytes: 0, quotaBytes: 2 * 1024 * 1024 * 1024 })),
-    ]);
-    const since7d = Date.now() - 7 * 24 * 60 * 60 * 1000;
-    const ocUsage = adminService.getOwnerUsage(owner, { sinceMs: since7d });
-    const agyStats = agyEnabled
-      ? agyBackend.getOwnerStats(owner, { sinceMs: since7d })
-      : { sessionsCount: 0, messagesCount: 0, lastActiveAt: 0 };
 
-    let codex = { ok: false, updatedAt: Date.now(), providers: [], error: "" };
-    if (codexRaw && !codexRaw._error && Array.isArray(codexRaw.providers)) {
-      codex = {
-        ok: true,
-        updatedAt: Number(codexRaw.updatedAt || Date.now()),
-        providers: codexRaw.providers.map((p) => ({
-          provider: String(p.provider || ""),
-          displayName: String(p.displayName || p.provider || "Codex"),
-          plan: String(p.plan || ""),
-          windows: Array.isArray(p.windows)
-            ? p.windows.map((w) => {
-                const used = Math.max(0, Math.min(100, Math.round(Number(w.usedPercent ?? 0))));
-                return {
-                  label: String(w.label || ""),
-                  usedPercent: used,
-                  remainingPercent: 100 - used,
-                  resetAt: Number(w.resetAt || 0),
-                };
-              })
-            : [],
-        })),
+    const fetchCodex = async () => {
+      const codexRaw = await gateway.request("usage.status", {}, 10_000).catch((err) => ({ _error: err?.message || "недоступно" }));
+      if (codexRaw && !codexRaw._error && Array.isArray(codexRaw.providers)) {
+        return {
+          ok: true,
+          updatedAt: Number(codexRaw.updatedAt || Date.now()),
+          providers: codexRaw.providers.map((p) => ({
+            provider: String(p.provider || ""),
+            displayName: String(p.displayName || p.provider || "Codex"),
+            plan: String(p.plan || ""),
+            windows: Array.isArray(p.windows)
+              ? p.windows.map((w) => {
+                  const used = Math.max(0, Math.min(100, Math.round(Number(w.usedPercent ?? 0))));
+                  return {
+                    label: String(w.label || ""),
+                    usedPercent: used,
+                    remainingPercent: 100 - used,
+                    resetAt: Number(w.resetAt || 0),
+                  };
+                })
+              : [],
+          })),
+        };
+      }
+      return {
+        ok: false,
+        updatedAt: Date.now(),
+        providers: [],
+        error: String(codexRaw?._error || "не удалось получить лимиты codex"),
       };
-    } else {
-      codex.error = String(codexRaw?._error || "Не удалось получить лимиты Codex");
-    }
+    };
 
-    sendJson(res, 200, {
-      updatedAt: Date.now(),
-      codex,
-      agy: {
-        enabled: agyEnabled,
+    const fetchAgy = async () => {
+      if (!agyEnabled) {
+        return { enabled: false, ok: false, updatedAt: Date.now(), items: [] };
+      }
+      const agyRes = await agyBackend.getUsage({ force: refresh }).catch((err) => ({ ok: false, error: err?.message || "недоступно", items: [] }));
+      return {
+        enabled: true,
         ok: Boolean(agyRes?.ok),
         updatedAt: Number(agyRes?.updatedAt || Date.now()),
         items: Array.isArray(agyRes?.items) ? agyRes.items : [],
         ...(agyRes?.error ? { error: agyRes.error } : {}),
-      },
-      personal: {
+      };
+    };
+
+    const fetchWhisper = async () => {
+      return readGroqWhisperLimits({ force: refresh }).catch((err) => ({
+        enabled: true,
+        ok: false,
+        provider: "groq",
+        model: "whisper-large-v3",
+        updatedAt: Date.now(),
+        windows: [],
+        error: err?.message || "не удалось получить лимиты whisper",
+      }));
+    };
+
+    const fetchPersonal = async () => {
+      const storageUsage = await Promise.resolve()
+        .then(() => storageArtifacts.getUsage(owner))
+        .catch(() => ({ usedBytes: 0, quotaBytes: 2 * 1024 * 1024 * 1024 }));
+      const since7d = Date.now() - 7 * 24 * 60 * 60 * 1000;
+      const ocUsage = adminService.getOwnerUsage(owner, { sinceMs: since7d });
+      const agyStats = agyEnabled
+        ? agyBackend.getOwnerStats(owner, { sinceMs: since7d })
+        : { sessionsCount: 0, messagesCount: 0, lastActiveAt: 0 };
+      return {
         totalTokens: Number(ocUsage.totalTokens || 0),
         inputTokens: Number(ocUsage.inputTokens || 0),
         outputTokens: Number(ocUsage.outputTokens || 0),
@@ -200,7 +323,39 @@ export async function handleDeviceAndMetaRoutes({
         lastActiveAt: Math.max(Number(ocUsage.lastActiveAt || 0), Number(agyStats.lastActiveAt || 0)),
         storageUsedBytes: Number(storageUsage?.usedBytes || 0),
         storageQuotaBytes: Number(storageUsage?.quotaBytes || 2 * 1024 * 1024 * 1024),
-      },
+      };
+    };
+
+    if (source === "codex") {
+      sendJson(res, 200, { source: "codex", updatedAt: Date.now(), codex: await fetchCodex() });
+      return true;
+    }
+    if (source === "agy") {
+      sendJson(res, 200, { source: "agy", updatedAt: Date.now(), agy: await fetchAgy() });
+      return true;
+    }
+    if (source === "whisper") {
+      sendJson(res, 200, { source: "whisper", updatedAt: Date.now(), whisper: await fetchWhisper() });
+      return true;
+    }
+    if (source === "personal") {
+      sendJson(res, 200, { source: "personal", updatedAt: Date.now(), personal: await fetchPersonal() });
+      return true;
+    }
+
+    const [codex, agy, whisper, personal] = await Promise.all([
+      fetchCodex(),
+      fetchAgy(),
+      fetchWhisper(),
+      fetchPersonal(),
+    ]);
+
+    sendJson(res, 200, {
+      updatedAt: Date.now(),
+      codex,
+      agy,
+      whisper,
+      personal,
     });
     return true;
   }

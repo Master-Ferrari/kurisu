@@ -206,7 +206,13 @@ const state = {
   pendingPairing: null,
   pairingPollInFlight: false,
   modal: null,
-  limits: { loading: false, error: '', data: null },
+  limits: {
+    loading: false,
+    error: '',
+    data: null,
+    sources: { codex: 'idle', agy: 'idle', whisper: 'idle', personal: 'idle' },
+    reqId: 0,
+  },
   subagentsByParent: {},
   subagentMaxConcurrent: 3,
   subagentDetail: { id: '', loading: false, error: '', subagent: null, messages: [] },
@@ -3570,18 +3576,63 @@ function upsertSubagentInState(sub) {
 }
 
 async function loadLimits(force = false) {
+  const reqId = (state.limits.reqId || 0) + 1;
+  state.limits.reqId = reqId;
+  const agyEnabled = Boolean(state.me?.agyEnabled);
+  const activeSources = ['codex', ...(agyEnabled ? ['agy'] : []), 'whisper', 'personal'];
+
+  if (!state.limits.data) {
+    state.limits.data = {
+      updatedAt: 0,
+      codex: null,
+      agy: { enabled: agyEnabled },
+      whisper: null,
+      personal: null,
+    };
+  } else {
+    state.limits.data.agy = { ...(state.limits.data.agy || {}), enabled: agyEnabled };
+  }
+  state.limits.sources = {
+    codex: 'loading',
+    agy: agyEnabled ? 'loading' : 'disabled',
+    whisper: 'loading',
+    personal: 'loading',
+  };
   state.limits.loading = true;
   state.limits.error = '';
   draw();
-  try {
-    const data = await api(force ? '/app/api/limits?refresh=1' : '/app/api/limits');
-    state.limits.data = data;
-  } catch (err) {
-    state.limits.error = err?.message || 'не удалось загрузить лимиты';
-  } finally {
-    state.limits.loading = false;
-    draw();
-  }
+
+  await Promise.all(
+    activeSources.map((src) =>
+      api(`/app/api/limits?source=${encodeURIComponent(src)}${force ? '&refresh=1' : ''}`)
+        .then((res) => {
+          if (state.limits.reqId !== reqId) return;
+          if (!state.limits.data) state.limits.data = {};
+          state.limits.data[src] = res?.[src] ?? null;
+          state.limits.data.updatedAt = Math.max(
+            Number(state.limits.data.updatedAt || 0),
+            Number(res?.updatedAt || Date.now())
+          );
+          state.limits.sources[src] = 'done';
+        })
+        .catch((err) => {
+          if (state.limits.reqId !== reqId) return;
+          if (!state.limits.data) state.limits.data = {};
+          state.limits.data[src] = {
+            ...(state.limits.data[src] || {}),
+            ...(src === 'agy' ? { enabled: agyEnabled } : {}),
+            ok: false,
+            error: err?.message || 'ошибка подключения',
+          };
+          state.limits.sources[src] = 'error';
+        })
+        .finally(() => {
+          if (state.limits.reqId !== reqId) return;
+          state.limits.loading = activeSources.some((k) => state.limits.sources[k] === 'loading');
+          draw();
+        })
+    )
+  );
 }
 
 async function openWorkspaceModal() {
