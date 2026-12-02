@@ -352,7 +352,7 @@ export function buildModalOverlay(ctx) {
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
     const isCloud = a.source === 'cloud';
-    const srcLabel = isCloud ? 'облако (хранилище)' : `локальный ПК${a.workspaceName ? ' · ' + a.workspaceName : ''}`;
+    const srcLabel = isCloud ? 'облако · обзор сред' : `локальный пк${a.workspaceName ? ' · ' + a.workspaceName : ''}`;
     const sz = a.size ? formatBytes(a.size) : '';
     const dlgTitle = a.sessionTitle || (state.sessions.find((s) => s.key === a.sessionKey)?.title) || '';
     const metaLine = [srcLabel, sz, dlgTitle ? `диалог: ${dlgTitle}` : ''].filter(Boolean).join(' · ');
@@ -1752,7 +1752,7 @@ export function buildModalOverlay(ctx) {
           };
         });
     const hasMultiDevices = devicesList.length > 1;
-    const devTabTitle = hasMultiDevices ? `устройства (${devicesList.length})` : fitText(devFullName, 20, true);
+    const devTabTitle = hasMultiDevices ? `устройства: ${devicesList.length}` : fitText(devFullName, 20, true);
     const w = Math.min(state.cols - 4, 78);
     const pcHintText = 'выбери любое онлайн-устройство выше; сменить локальную папку можно в десктоп-версии.';
     const pcHintLines = !getNative() ? wrapWords(pcHintText, Math.max(16, w - 6)) : [];
@@ -1813,7 +1813,7 @@ export function buildModalOverlay(ctx) {
       const native = getNative();
       items.push(
         { id: 'wsp-cur', type: 'text', x: 3, y: 5, width: w - 6, text: `текущая среда: ${currentFullPath}`, marquee: true, color: ws.mode === 'pc' ? PALETTE.green : PALETTE.muted },
-        { id: 'wsp-hdr', type: 'text', x: 3, y: 7, width: w - 6, text: 'привязанные устройства (можно выбрать любое онлайн-устройство):', color: PALETTE.dim }
+        { id: 'wsp-hdr', type: 'text', x: 3, y: 7, width: w - 6, text: 'привязанные устройства · можно выбрать любое онлайн-устройство:', color: PALETTE.dim }
       );
 
       const devScrollItems = [];
@@ -1845,7 +1845,7 @@ export function buildModalOverlay(ctx) {
           const pickW = textWidth(pickTxt);
           const pickX = Math.max(16, listW - pickW - 2);
           const dot = dev.online ? '● ' : '○ ';
-          const selfTag = isThisMachine ? ' (этот ПК)' : '';
+          const selfTag = isThisMachine ? ' · этот пк' : '';
           const folderTag = dev.online
             ? dev.folderName
               ? ` · папка: ${dev.folderName}`
@@ -1904,7 +1904,8 @@ export function buildModalOverlay(ctx) {
 
       const bottomY = h - 1 - pcFooterRows;
       if (native) {
-        const pickTxt = fitText(`[выбрать папку на этом ПК${localDevLabel ? ` (${localDevLabel})` : ''}]`, w - 6, true);
+        const pickLabel = `выбрать папку на этом пк${localDevLabel ? ` · ${localDevLabel}` : ''}`;
+        const pickTxt = `[${fitText(pickLabel, Math.max(12, w - 8), true)}]`;
         items.push({
           id: 'wsp-pick',
           type: 'button',

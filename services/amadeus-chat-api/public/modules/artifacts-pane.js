@@ -11,6 +11,8 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
     openArtifactsView,
     loadArtifacts,
     loadStorageDir,
+    toggleStorageTreeNode,
+    setStorageTreeCols,
     openFilePicker,
     downloadMediaFile,
   } = ctx;
@@ -34,11 +36,45 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
   const yHdr = panelTop + 1;
   const innerX = rightX + 2;
   const innerMax = rightX + rightW - 2;
-  const titleTxt = isStorage ? 'хранилище' : rightW >= 62 ? 'артефакты' : 'арт.';
+  const titleTxt = isStorage ? 'обзор сред' : rightW >= 62 ? 'артефакты' : 'арт.';
   items.push({ id: 'art-title', type: 'text', x: innerX, y: yHdr, width: textWidth(titleTxt), text: titleTxt, color: PALETTE.positive });
 
   let tx = innerX + textWidth(titleTxt) + 2;
-  if (!isStorage) {
+  const splitStorage = isStorage && rightW >= 46;
+  if (isStorage && !splitStorage) {
+    const mode = state.storage.narrowMode === 'tree' ? 'tree' : 'content';
+    const treeTabLbl = mode === 'tree' ? '[● дерево]' : '[дерево]';
+    const listTabLbl = mode === 'content' ? '[● файлы]' : '[файлы]';
+    if (tx + textWidth(treeTabLbl) + 1 + textWidth(listTabLbl) < innerMax - 4) {
+      items.push(
+        {
+          id: 'st-narrow-tree',
+          type: 'button',
+          x: tx,
+          y: yHdr,
+          text: treeTabLbl,
+          color: mode === 'tree' ? PALETTE.positive : PALETTE.muted,
+          onActivate: () => {
+            state.storage.narrowMode = 'tree';
+            draw();
+          },
+        },
+        {
+          id: 'st-narrow-list',
+          type: 'button',
+          x: tx + textWidth(treeTabLbl) + 1,
+          y: yHdr,
+          text: listTabLbl,
+          color: mode === 'content' ? PALETTE.positive : PALETTE.muted,
+          onActivate: () => {
+            state.storage.narrowMode = 'content';
+            draw();
+          },
+        }
+      );
+      tx += textWidth(treeTabLbl) + 1 + textWidth(listTabLbl) + 1;
+    }
+  } else if (!isStorage) {
     const tabsDef = [
       { id: 'media', label: 'медиа' },
       { id: 'files', label: 'упомянутые файлы' },
@@ -315,7 +351,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
     return items;
   }
 
-  // Tab 3: Storage Explorer ('storage')
+  // Environment Browser ('обзор сред') — vertical splitscreen: folder tree on left | selected folder contents on right
   const st = state.storage;
   const yBar = panelTop + 3;
   const upBtn = st.parentRel !== null ? '[↑ вверх]' : '';
@@ -374,46 +410,136 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
 
   const scrollY = panelTop + 5;
   const scrollH = Math.max(4, panelH - 6);
-  const scrollItems = [];
-  let y = 1;
 
-  if (st.loading && !st.dirs.length && !st.files.length) {
-    scrollItems.push({ id: 'se-load', type: 'text', x: 2, y: 1, width: innerW - 4, text: 'чтение хранилища…', color: PALETTE.muted });
-  } else if (st.error) {
-    scrollItems.push({ id: 'se-err', type: 'text', x: 2, y: 1, width: innerW - 4, text: st.error, color: PALETTE.negative });
-  } else if (!st.dirs.length && !st.files.length) {
-    scrollItems.push({ id: 'se-empty', type: 'text', x: 2, y: 1, width: innerW - 4, text: 'папка пуста. перетащи сюда файлы или нажми (↑ загрузить).', color: PALETTE.dim });
-  } else {
-    st.dirs.forEach((d, idx) => {
-      const delW = 3;
-      const szTxt = `${formatBytes(d.size)} · ${d.fileCount} ф.`;
-      const szW = textWidth(szTxt);
-      const nameW = Math.max(10, innerW - szW - delW - 6);
-      scrollItems.push(
+  // Build recursive folder tree items
+  const buildTreeItems = (treeInnerW) => {
+    const tItems = [];
+    let ty = 1;
+    const expanded = st.expandedDirs || { '.': true };
+    const childrenMap = st.treeChildren || {};
+    const loadingMap = st.treeLoading || {};
+    const curRel = st.currentRel || '.';
+
+    const visit = (relPath, label, depth) => {
+      const isRoot = relPath === '.';
+      const isSelected = curRel === relPath;
+      const isOpen = Boolean(expanded[relPath]);
+      const bg = isSelected ? PALETTE.activeBg : undefined;
+      const indent = Math.min(depth * 2, Math.max(0, treeInnerW - 10));
+      const foldX = 1 + indent;
+      const foldTxt = isOpen ? '[▾]' : '[▸]';
+      const nameX = foldX + 4;
+      const nameW = Math.max(4, treeInnerW - nameX);
+
+      tItems.push(
         {
+          id: `st-tfold-${relPath}`,
+          type: 'button',
+          x: foldX,
+          y: ty,
+          text: foldTxt,
+          color: isSelected ? PALETTE.positive : PALETTE.muted,
+          bg,
+          label: isOpen ? `свернуть ${label}` : `развернуть ${label}`,
+          onActivate: () => toggleStorageTreeNode(relPath),
+        },
+        {
+          id: `st-tname-${relPath}`,
+          type: 'button',
+          x: nameX,
+          y: ty,
+          width: nameW,
+          fullHitWidth: true,
+          text: isRoot ? '/ сервер Amadeus' : `${label}/`,
+          color: isSelected ? PALETTE.positive : PALETTE.foreground,
+          bg,
+          onActivate: () => {
+            st.expandedDirs[relPath] = true;
+            if (!splitStorage) st.narrowMode = 'content';
+            loadStorageDir(relPath, '');
+          },
+        }
+      );
+      ty++;
+
+      if (isOpen) {
+        if (loadingMap[relPath]) {
+          tItems.push({
+            id: `st-tload-${relPath}`,
+            type: 'text',
+            x: Math.min(treeInnerW - 5, foldX + 2),
+            y: ty++,
+            width: Math.max(4, treeInnerW - foldX - 2),
+            text: 'загрузка…',
+            color: PALETTE.dim,
+          });
+        } else {
+          const kids = Array.isArray(childrenMap[relPath]) ? childrenMap[relPath] : [];
+          for (const d of kids) {
+            visit(d.relPath, d.name, depth + 1);
+          }
+        }
+      }
+    };
+
+    visit('.', '/', 0);
+    return { items: tItems, contentRows: Math.max(scrollH, ty + 1) };
+  };
+
+  // Build selected folder contents items
+  const buildContentItems = (paneInnerW) => {
+    const cItems = [];
+    let y = 1;
+
+    if (st.loading && !st.dirs.length && !st.files.length) {
+      cItems.push({ id: 'se-load', type: 'text', x: 2, y: 1, width: Math.max(8, paneInnerW - 4), text: 'чтение обзора сред…', color: PALETTE.muted });
+    } else if (st.error) {
+      cItems.push({ id: 'se-err', type: 'text', x: 2, y: 1, width: Math.max(8, paneInnerW - 4), text: st.error, color: PALETTE.negative });
+    } else if (!st.dirs.length && !st.files.length) {
+      cItems.push({
+        id: 'se-empty',
+        type: 'text',
+        x: 2,
+        y: 1,
+        width: Math.max(8, paneInnerW - 4),
+        wrap: true,
+        height: 2,
+        text: 'папка пуста. перетащи сюда файлы или нажми (↑ загрузить).',
+        color: PALETTE.dim,
+      });
+    } else {
+      st.dirs.forEach((d, idx) => {
+        const delW = 3;
+        const szTxt = paneInnerW >= 34 ? `${formatBytes(d.size)} · ${d.fileCount} ф.` : formatBytes(d.size);
+        const szW = textWidth(szTxt);
+        const showMeta = paneInnerW >= 26;
+        const nameW = Math.max(8, paneInnerW - (showMeta ? szW + 2 : 0) - delW - 4);
+        cItems.push({
           id: `sed-${idx}`,
           type: 'button',
           x: 2,
           y,
           width: nameW,
           fullHitWidth: true,
-          text: `[▸ ${fitText(d.name + '/', nameW - 4, true)}]`,
+          text: `[▸ ${d.name}/]`,
           color: PALETTE.positive,
           onActivate: () => loadStorageDir(d.relPath, ''),
-        },
-        {
-          id: `sedsz-${idx}`,
-          type: 'text',
-          x: innerW - szW - delW - 3,
-          y,
-          width: szW,
-          text: szTxt,
-          color: PALETTE.muted,
-        },
-        {
+        });
+        if (showMeta) {
+          cItems.push({
+            id: `sedsz-${idx}`,
+            type: 'text',
+            x: paneInnerW - szW - delW - 3,
+            y,
+            width: szW,
+            text: szTxt,
+            color: PALETTE.muted,
+          });
+        }
+        cItems.push({
           id: `sedel-${idx}`,
           type: 'button',
-          x: innerW - delW - 1,
+          x: paneInnerW - delW - 1,
           y,
           text: '[X]',
           color: PALETTE.muted,
@@ -423,31 +549,30 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
             state.modal = { kind: 'confirm-delete-storage', relPath: d.relPath, label: d.name + '/', isDir: true };
             draw();
           },
-        }
-      );
-      y++;
-    });
+        });
+        y++;
+      });
 
-    if (st.dirs.length && st.files.length) y++;
+      if (st.dirs.length && st.files.length) y++;
 
-    st.files.forEach((f, idx) => {
-      const hl = st.highlightRel && st.highlightRel === f.relPath;
-      const bg = hl ? PALETTE.activeBg : undefined;
-      const dlW = 3;
-      const delW = 3;
-      const szTxt = formatBytes(f.size);
-      const szW = textWidth(szTxt);
-      const nameW = Math.max(10, innerW - szW - dlW - delW - 7);
-      const icon = f.kind === 'image' ? '🖼 ' : f.kind === 'video' ? '▶ ' : f.kind === 'audio' ? '♪ ' : '📄 ';
-      scrollItems.push(
-        {
+      st.files.forEach((f, idx) => {
+        const hl = st.highlightRel && st.highlightRel === f.relPath;
+        const bg = hl ? PALETTE.activeBg : undefined;
+        const dlW = 3;
+        const delW = 3;
+        const szTxt = formatBytes(f.size);
+        const szW = textWidth(szTxt);
+        const showSz = paneInnerW >= 30;
+        const nameW = Math.max(8, paneInnerW - (showSz ? szW + 2 : 0) - dlW - delW - 5);
+        const icon = f.kind === 'image' ? '🖼 ' : f.kind === 'video' ? '▶ ' : f.kind === 'audio' ? '♪ ' : '📄 ';
+        cItems.push({
           id: `sef-${idx}`,
           type: 'button',
           x: 2,
           y,
           width: nameW,
           fullHitWidth: true,
-          text: fitText(icon + f.name, nameW, true),
+          text: icon + f.name,
           color: hl ? PALETTE.positive : PALETTE.foreground,
           bg,
           onActivate: () => {
@@ -468,58 +593,125 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
             state.modal = { kind: 'artifact-detail', artifact: art };
             draw();
           },
-        },
-        {
-          id: `sefsz-${idx}`,
-          type: 'text',
-          x: innerW - szW - dlW - delW - 4,
-          y,
-          width: szW,
-          text: szTxt,
-          color: PALETTE.muted,
-          bg,
-        },
-        {
-          id: `sefdl-${idx}`,
-          type: 'button',
-          x: innerW - dlW - delW - 2,
-          y,
-          text: '[↓]',
-          color: PALETTE.muted,
-          label: `скачать ${f.name}`,
-          bg,
-          onActivate: () => downloadMediaFile(f),
-        },
-        {
-          id: `sefdel-${idx}`,
-          type: 'button',
-          x: innerW - delW - 1,
-          y,
-          text: '[X]',
-          color: PALETTE.muted,
-          intent: 'danger',
-          label: `удалить ${f.name}`,
-          bg,
-          onActivate: () => {
-            state.modal = { kind: 'confirm-delete-storage', relPath: f.relPath, label: f.name, isDir: false };
-            draw();
-          },
+        });
+        if (showSz) {
+          cItems.push({
+            id: `sefsz-${idx}`,
+            type: 'text',
+            x: paneInnerW - szW - dlW - delW - 4,
+            y,
+            width: szW,
+            text: szTxt,
+            color: PALETTE.muted,
+            bg,
+          });
         }
-      );
-      y++;
+        cItems.push(
+          {
+            id: `sefdl-${idx}`,
+            type: 'button',
+            x: paneInnerW - dlW - delW - 2,
+            y,
+            text: '[↓]',
+            color: PALETTE.muted,
+            label: `скачать ${f.name}`,
+            bg,
+            onActivate: () => downloadMediaFile(f),
+          },
+          {
+            id: `sefdel-${idx}`,
+            type: 'button',
+            x: paneInnerW - delW - 1,
+            y,
+            text: '[X]',
+            color: PALETTE.muted,
+            intent: 'danger',
+            label: `удалить ${f.name}`,
+            bg,
+            onActivate: () => {
+              state.modal = { kind: 'confirm-delete-storage', relPath: f.relPath, label: f.name, isDir: false };
+              draw();
+            },
+          }
+        );
+        y++;
+      });
+    }
+    return { items: cItems, contentRows: Math.max(scrollH, y + 1) };
+  };
+
+  if (splitStorage) {
+    const minTreeW = 16;
+    const maxTreeW = Math.max(minTreeW, Math.floor((rightW - 3) * 0.48));
+    const treeW = Math.max(minTreeW, Math.min(maxTreeW, Number(st.treeCols || 26)));
+    const splitX = rightX + 1 + treeW;
+    const contentX = splitX + 1;
+    const contentScrollW = Math.max(18, rightX + rightW - contentX);
+    const treeBuilt = buildTreeItems(Math.max(10, treeW - 1));
+    const contentBuilt = buildContentItems(Math.max(14, contentScrollW - 1));
+
+    items.push(
+      {
+        id: 'scroll-storage-tree',
+        type: 'scroll',
+        x: rightX + 1,
+        y: scrollY,
+        width: treeW,
+        height: scrollH,
+        label: 'дерево папок',
+        contentRows: treeBuilt.contentRows,
+        items: treeBuilt.items,
+      },
+      {
+        id: 'storage-tree-splitter',
+        type: 'splitter',
+        x: splitX,
+        y: scrollY,
+        height: scrollH,
+        color: PALETTE.line,
+        onDrag: (colX) => {
+          const nextW = colX - (rightX + 1);
+          setStorageTreeCols(Math.max(minTreeW, Math.min(maxTreeW, nextW)));
+        },
+      },
+      {
+        id: 'scroll-artifacts',
+        type: 'scroll',
+        x: contentX,
+        y: scrollY,
+        width: contentScrollW,
+        height: scrollH,
+        label: 'содержимое папки',
+        contentRows: contentBuilt.contentRows,
+        items: contentBuilt.items,
+      }
+    );
+  } else if (st.narrowMode === 'tree') {
+    const treeBuilt = buildTreeItems(Math.max(12, innerW));
+    items.push({
+      id: 'scroll-storage-tree',
+      type: 'scroll',
+      x: scrollX,
+      y: scrollY,
+      width: scrollW,
+      height: scrollH,
+      label: 'дерево папок',
+      contentRows: treeBuilt.contentRows,
+      items: treeBuilt.items,
+    });
+  } else {
+    const contentBuilt = buildContentItems(Math.max(14, innerW));
+    items.push({
+      id: 'scroll-artifacts',
+      type: 'scroll',
+      x: scrollX,
+      y: scrollY,
+      width: scrollW,
+      height: scrollH,
+      label: 'содержимое папки',
+      contentRows: contentBuilt.contentRows,
+      items: contentBuilt.items,
     });
   }
-
-  items.push({
-    id: 'scroll-artifacts',
-    type: 'scroll',
-    x: scrollX,
-    y: scrollY,
-    width: scrollW,
-    height: scrollH,
-    label: 'файлы хранилища',
-    contentRows: Math.max(scrollH, y + 1),
-    items: scrollItems,
-  });
   return items;
 }

@@ -144,7 +144,7 @@ export function buildDiffsModal(ctx, m, modalCloseBtn) {
       tx += textWidth(diffTabTxt) + 1 + textWidth(fileTabTxt) + 2;
     }
 
-    const locTxt = d.storageRel ? '[в хранилище]' : d.explorerPath ? '[найти в проводнике]' : '';
+    const locTxt = d.storageRel ? '[в обзор сред]' : d.explorerPath ? '[найти в проводнике]' : '';
     if (locTxt) {
       const locW = textWidth(locTxt);
       const locX = Math.max(tx, w - 2 - locW);
@@ -339,7 +339,7 @@ export function buildDiffsModal(ctx, m, modalCloseBtn) {
     const statW = textWidth(statPlainText(d));
     const prevBtnTxt = '[просмотр]';
     const prevBtnW = textWidth(prevBtnTxt);
-    const locBtnTxt = d.storageRel ? '[в хранилище]' : d.explorerPath ? '[в проводнике]' : '';
+    const locBtnTxt = d.storageRel ? '[в обзор сред]' : d.explorerPath ? '[в проводнике]' : '';
     const locBtnW = locBtnTxt ? textWidth(locBtnTxt) : 0;
     const rightBtnsW = prevBtnW + (locBtnW ? 1 + locBtnW : 0);
     const wideSingleRow = listInnerW >= 62;

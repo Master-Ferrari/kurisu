@@ -73,7 +73,20 @@ const state = {
   artifacts: [],
   artifactsLoading: false,
   artifactsUsage: { usedBytes: 0, quotaBytes: 2 * 1024 * 1024 * 1024 },
-  storage: { currentRel: '.', parentRel: null, dirs: [], files: [], loading: false, error: '', highlightRel: '' },
+  storage: {
+    currentRel: '.',
+    parentRel: null,
+    dirs: [],
+    files: [],
+    loading: false,
+    error: '',
+    highlightRel: '',
+    treeChildren: {},
+    expandedDirs: { '.': true },
+    treeLoading: {},
+    treeCols: Number(loadPref('amadeus.storageTreeCols', '26')) || 26,
+    narrowMode: 'content',
+  },
   pendingAttachments: [],
   dragOver: false,
   platform: 'web',
@@ -1477,6 +1490,8 @@ function getUiCtx() {
     openStorageView,
     loadArtifacts,
     loadStorageDir,
+    toggleStorageTreeNode,
+    setStorageTreeCols,
     openFilePicker,
     openExplorerLink,
     openMarkdownArtifactByPath,
@@ -1730,7 +1745,7 @@ function buildMainItems() {
         y: panelTop + panelH - 2,
         width: Math.max(10, sidebarW - 4),
         fullHitWidth: true,
-        text: storageActive ? '[● хранилище]' : '[хранилище]',
+        text: storageActive ? '[● обзор сред]' : '[обзор сред]',
         color: storageActive ? PALETTE.positive : PALETTE.muted,
         bg: storageActive ? PALETTE.activeBg : undefined,
         onActivate: () => openStorageView(),
@@ -2331,7 +2346,7 @@ function buildMainItems() {
     const dx = Math.floor((cols - dw) / 2);
     const dy = Math.floor((rows - dh) / 2);
     const dMsg = state.rightView === 'storage'
-      ? 'отпусти файлы чтобы загрузить в хранилище'
+      ? 'отпусти файлы чтобы загрузить в обзор сред'
       : 'отпусти файлы чтобы прикрепить к диалогу';
     items.push(
       { id: 'drop-box', type: 'box', x: dx, y: dy, width: dw, height: dh, color: PALETTE.positive, bg: PALETTE.overlayBg },
@@ -3753,6 +3768,48 @@ async function loadArtifacts() {
   }
 }
 
+function setStorageTreeCols(cols) {
+  const next = Math.max(14, Math.min(60, Math.round(Number(cols) || 26)));
+  if (next !== state.storage.treeCols) {
+    state.storage.treeCols = next;
+    savePref('amadeus.storageTreeCols', String(next));
+    draw();
+  }
+}
+
+async function loadStorageTreeChildren(relPath = '.', { force = false } = {}) {
+  const key = relPath || '.';
+  if (!force && Array.isArray(state.storage.treeChildren[key])) return state.storage.treeChildren[key];
+  if (state.storage.treeLoading[key]) return state.storage.treeChildren[key] || [];
+  state.storage.treeLoading[key] = true;
+  draw();
+  try {
+    const data = await api(`/app/api/storage/list?path=${encodeURIComponent(key)}`);
+    const dirs = Array.isArray(data.dirs) ? data.dirs : [];
+    state.storage.treeChildren[data.currentRel || key] = dirs;
+    if (data.usage) state.artifactsUsage = data.usage;
+    return dirs;
+  } catch {
+    return state.storage.treeChildren[key] || [];
+  } finally {
+    delete state.storage.treeLoading[key];
+    draw();
+  }
+}
+
+async function toggleStorageTreeNode(relPath = '.') {
+  const key = relPath || '.';
+  const isOpen = Boolean(state.storage.expandedDirs[key]);
+  if (isOpen) {
+    state.storage.expandedDirs[key] = false;
+    draw();
+    return;
+  }
+  state.storage.expandedDirs[key] = true;
+  draw();
+  await loadStorageTreeChildren(key, { force: false });
+}
+
 async function loadStorageDir(relPath = '.', highlightRel = '') {
   state.storage.loading = true;
   state.storage.error = '';
@@ -3760,13 +3817,31 @@ async function loadStorageDir(relPath = '.', highlightRel = '') {
   draw();
   try {
     const data = await api(`/app/api/storage/list?path=${encodeURIComponent(relPath || '.')}`);
-    state.storage.currentRel = data.currentRel || '.';
+    const cur = data.currentRel || '.';
+    state.storage.currentRel = cur;
     state.storage.parentRel = data.parentRel ?? null;
     state.storage.dirs = Array.isArray(data.dirs) ? data.dirs : [];
     state.storage.files = Array.isArray(data.files) ? data.files : [];
+    state.storage.treeChildren[cur] = state.storage.dirs;
+    state.storage.expandedDirs['.'] = true;
+    const ancestors = ['.'];
+    if (cur !== '.') {
+      const parts = cur.split('/').filter(Boolean);
+      let acc = '';
+      for (const p of parts) {
+        acc = acc ? `${acc}/${p}` : p;
+        state.storage.expandedDirs[acc] = true;
+        if (acc !== cur) ancestors.push(acc);
+      }
+    }
     if (data.usage) state.artifactsUsage = data.usage;
+    for (const anc of ancestors) {
+      if (anc !== cur && !Array.isArray(state.storage.treeChildren[anc])) {
+        loadStorageTreeChildren(anc).catch(() => {});
+      }
+    }
   } catch (err) {
-    state.storage.error = err.message || 'ошибка чтения хранилища';
+    state.storage.error = err.message || 'ошибка чтения обзора сред';
   } finally {
     state.storage.loading = false;
     draw();
@@ -3826,8 +3901,23 @@ async function deleteStorageItem(relPath, label) {
     });
     if (res.usage) state.artifactsUsage = res.usage;
     state.modal = null;
+    // Purge deleted directory & its descendants from cached tree
+    const cleanDel = String(relPath || '').replace(/^\/+|\/+$/g, '');
+    if (cleanDel) {
+      for (const k of Object.keys(state.storage.treeChildren)) {
+        if (k === cleanDel || k.startsWith(cleanDel + '/')) {
+          delete state.storage.treeChildren[k];
+          delete state.storage.expandedDirs[k];
+        }
+      }
+    }
+    const cur = state.storage.currentRel || '.';
+    const nextDir =
+      cleanDel && (cur === cleanDel || cur.startsWith(cleanDel + '/'))
+        ? (cleanDel.includes('/') ? cleanDel.slice(0, cleanDel.lastIndexOf('/')) : '.')
+        : cur;
     showNotice(`удалено: ${label}`);
-    await loadStorageDir(state.storage.currentRel || '.');
+    await loadStorageDir(nextDir);
   } catch (err) {
     showNotice('ошибка удаления: ' + err.message);
   }
