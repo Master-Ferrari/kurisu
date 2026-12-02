@@ -35,6 +35,7 @@ export function buildModalOverlay(ctx) {
     stepFontSize,
     stepFontFamily,
     stepTheme,
+    toggleBoxStyle,
     toggleSfx,
     toggleMidi,
     togglePinSession,
@@ -800,12 +801,13 @@ export function buildModalOverlay(ctx) {
     const isMaxFs = state.fontSize >= FONT_SIZES[FONT_SIZES.length - 1];
     const sfxTxt = state.sfxEnabled ? '[звуки:вкл]' : '[звуки:выкл]';
     const midiTxt = state.midiWanted ? '[♪ миди:вкл]' : '[♪ миди:выкл]';
+    const boxStyleTxt = state.boxStyle === 'gapped' ? '[рамки:зазор]' : '[рамки:слитно]';
     const userTag = state.me ? state.me.username || state.me.owner : 'подключение…';
     const showDesktopUpdate = isDesktopOutdated(state, Boolean(getNative()));
 
     const twoCol = state.cols - 4 >= 48;
     const w = Math.min(state.cols - 4, twoCol ? 62 : 42);
-    const h = twoCol ? (showDesktopUpdate ? 17 : 15) : (showDesktopUpdate ? 21 : 19);
+    const h = twoCol ? (showDesktopUpdate ? 19 : 17) : (showDesktopUpdate ? 23 : 21);
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
     const col1X = 3;
@@ -814,10 +816,11 @@ export function buildModalOverlay(ctx) {
     const fsRow = 3;
     const ffRow = 6;
     const thRow = 9;
-    const sfxRow = twoCol ? 3 : 11;
-    const midiRow = twoCol ? 6 : 13;
-    const relRow = twoCol ? 9 : 15;
-    const splRow = twoCol ? 12 : 17;
+    const bsRow = 12;
+    const sfxRow = twoCol ? 3 : 14;
+    const midiRow = twoCol ? 6 : 16;
+    const relRow = twoCol ? 9 : 18;
+    const splRow = twoCol ? 12 : 20;
 
     const modalItems = [
       { id: 'fm-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'настройки интерфейса', color: PALETTE.positive },
@@ -837,6 +840,9 @@ export function buildModalOverlay(ctx) {
       { id: 'fm-th-prev', type: 'button', x: col1X, y: thRow, text: '[<]', color: PALETTE.muted, label: 'предыдущая цветовая схема', onActivate: () => stepTheme(-1) },
       { id: 'fm-th-val', type: 'text', x: col1X + 4, y: thRow, width: Math.max(1, textWidth(curTheme.label)), text: curTheme.label, color: state.themeId !== THEMES[0].id ? PALETTE.positive : PALETTE.foreground },
       { id: 'fm-th-next', type: 'button', x: col1X + 5 + textWidth(curTheme.label), y: thRow, text: '[>]', color: PALETTE.muted, label: 'следующая цветовая схема', onActivate: () => stepTheme(1) },
+      // Box border drawing mode
+      { id: 'fm-bs-lbl', type: 'text', x: col1X, y: bsRow - 1, width: 14, text: 'рамки', color: PALETTE.dim },
+      { id: 'fm-bs-btn', type: 'button', x: col1X, y: bsRow, text: boxStyleTxt, color: state.boxStyle === 'gapped' ? PALETTE.positive : PALETTE.muted, onActivate: () => toggleBoxStyle() },
       // Audio & navigation actions
       { id: 'fm-sfx', type: 'button', x: col2X, y: sfxRow, text: sfxTxt, color: state.sfxEnabled ? PALETTE.positive : PALETTE.muted, onActivate: () => toggleSfx() },
       { id: 'fm-midi', type: 'button', x: col2X, y: midiRow, text: midiTxt, color: state.midiWanted ? PALETTE.positive : PALETTE.muted, onActivate: () => toggleMidi() },
@@ -867,7 +873,7 @@ export function buildModalOverlay(ctx) {
         id: 'fm-update-app',
         type: 'button',
         x: twoCol ? col2X : col1X,
-        y: twoCol ? 14 : 19,
+        y: twoCol ? 15 : 21,
         text: '[↑ обновить сборку]',
         color: PALETTE.positive,
         label: 'скачать новую сборку приложения Amadeus',
@@ -878,7 +884,7 @@ export function buildModalOverlay(ctx) {
       });
     }
     if (twoCol) {
-      modalItems.push({ id: 'fm-user', type: 'text', x: col1X, y: 12, width: Math.max(8, col2X - col1X - 2), text: fitText(userTag, Math.max(8, col2X - col1X - 2), true), color: PALETTE.muted });
+      modalItems.push({ id: 'fm-user', type: 'text', x: col1X, y: 15, width: Math.max(8, col2X - col1X - 2), text: fitText(userTag, Math.max(8, col2X - col1X - 2), true), color: PALETTE.muted });
     }
     return {
       id: 'modal-overlay',

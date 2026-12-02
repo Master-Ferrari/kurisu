@@ -11,6 +11,148 @@ export function buttonText(text, held = false, bracket = false) {
 
 const ACTIVE_MENU_VIEWS = new Set();
 
+const BOX_GLYPHS = new Set([
+  '─', '━', '│', '┃', '┆',
+  '┌', '┐', '└', '┘',
+  '╭', '╮', '╯', '╰',
+  '├', '┤', '┬', '┴', '┼',
+  '═', '║',
+]);
+
+function drawBoxGlyph(c, g, px, py, cw, ch, color, alpha, gapped) {
+  const isHeavy = g === '┃' || g === '━';
+  const lw = isHeavy
+    ? Math.max(2, Math.round(cw / 4.2))
+    : Math.max(1, Math.round(cw / 8.5));
+  const half = lw % 2 === 1 ? 0.5 : 0;
+  const cx = px + Math.floor(cw / 2) + half;
+  const cy = py + Math.floor(ch / 2) + half;
+  const gx = gapped ? Math.max(1, Math.min(2, Math.round(cw * 0.14))) : 0;
+  const gy = gapped ? Math.max(1, Math.min(2, Math.round(ch * 0.11))) : 0;
+  const x0 = px + gx;
+  const x1 = px + cw - gx;
+  const y0 = py + gy;
+  const y1 = py + ch - gy;
+  const r = Math.max(1, Math.min(x1 - cx, cx - x0, y1 - cy, cy - y0));
+
+  c.globalAlpha = alpha;
+  c.strokeStyle = color;
+  c.lineWidth = lw;
+  c.lineCap = 'butt';
+  c.lineJoin = 'miter';
+  c.beginPath();
+
+  switch (g) {
+    case '─':
+    case '━':
+      c.moveTo(x0, cy);
+      c.lineTo(x1, cy);
+      break;
+    case '│':
+    case '┃':
+      c.moveTo(cx, y0);
+      c.lineTo(cx, y1);
+      break;
+    case '┆': {
+      const span = Math.max(3, y1 - y0);
+      const seg = Math.max(1.5, span / 5);
+      for (let i = 0; i < 3; i++) {
+        const sy = y0 + i * (span / 3) + (span / 3 - seg) * 0.5;
+        c.moveTo(cx, sy);
+        c.lineTo(cx, Math.min(y1, sy + seg));
+      }
+      break;
+    }
+    case '┌':
+      c.moveTo(x1, cy);
+      c.lineTo(cx, cy);
+      c.lineTo(cx, y1);
+      break;
+    case '┐':
+      c.moveTo(x0, cy);
+      c.lineTo(cx, cy);
+      c.lineTo(cx, y1);
+      break;
+    case '└':
+      c.moveTo(cx, y0);
+      c.lineTo(cx, cy);
+      c.lineTo(x1, cy);
+      break;
+    case '┘':
+      c.moveTo(cx, y0);
+      c.lineTo(cx, cy);
+      c.lineTo(x0, cy);
+      break;
+    case '╭':
+      c.moveTo(x1, cy);
+      c.arcTo(cx, cy, cx, y1, r);
+      c.lineTo(cx, y1);
+      break;
+    case '╮':
+      c.moveTo(x0, cy);
+      c.arcTo(cx, cy, cx, y1, r);
+      c.lineTo(cx, y1);
+      break;
+    case '╰':
+      c.moveTo(cx, y0);
+      c.arcTo(cx, cy, x1, cy, r);
+      c.lineTo(x1, cy);
+      break;
+    case '╯':
+      c.moveTo(cx, y0);
+      c.arcTo(cx, cy, x0, cy, r);
+      c.lineTo(x0, cy);
+      break;
+    case '├':
+      c.moveTo(cx, y0);
+      c.lineTo(cx, y1);
+      c.moveTo(cx, cy);
+      c.lineTo(x1, cy);
+      break;
+    case '┤':
+      c.moveTo(cx, y0);
+      c.lineTo(cx, y1);
+      c.moveTo(x0, cy);
+      c.lineTo(cx, cy);
+      break;
+    case '┬':
+      c.moveTo(x0, cy);
+      c.lineTo(x1, cy);
+      c.moveTo(cx, cy);
+      c.lineTo(cx, y1);
+      break;
+    case '┴':
+      c.moveTo(x0, cy);
+      c.lineTo(x1, cy);
+      c.moveTo(cx, y0);
+      c.lineTo(cx, cy);
+      break;
+    case '┼':
+      c.moveTo(x0, cy);
+      c.lineTo(x1, cy);
+      c.moveTo(cx, y0);
+      c.lineTo(cx, y1);
+      break;
+    case '═': {
+      const off = Math.max(1.5, Math.round(ch * 0.14));
+      c.moveTo(x0, cy - off);
+      c.lineTo(x1, cy - off);
+      c.moveTo(x0, cy + off);
+      c.lineTo(x1, cy + off);
+      break;
+    }
+    case '║': {
+      const off = Math.max(1.5, Math.round(cw * 0.18));
+      c.moveTo(cx - off, y0);
+      c.lineTo(cx - off, y1);
+      c.moveTo(cx + off, y0);
+      c.lineTo(cx + off, y1);
+      break;
+    }
+  }
+  c.stroke();
+}
+
 const defaults = {
   background: '#130e20',
   foreground: '#e9dce8',
@@ -35,6 +177,7 @@ export class FrameMono {
     cellHeight = 14,
     fontSize = 12,
     fontFamily = '"PT Mono", monospace',
+    boxStyle = 'solid',
     palette = {},
     label = 'text interface',
     onBeforeCells = null,
@@ -43,7 +186,16 @@ export class FrameMono {
     for (const value of [cellWidth, cellHeight, fontSize]) {
       if (!Number.isFinite(value) || value <= 0) throw new RangeError('invalid font metrics');
     }
-    Object.assign(this, { columns, rows, cellWidth, cellHeight, fontSize, fontFamily, onBeforeCells });
+    Object.assign(this, {
+      columns,
+      rows,
+      cellWidth,
+      cellHeight,
+      fontSize,
+      fontFamily,
+      boxStyle: boxStyle === 'gapped' ? 'gapped' : 'solid',
+      onBeforeCells,
+    });
     this.palette = { ...defaults, ...palette };
     this.items = [];
     this.nodes = new Map();
@@ -498,6 +650,19 @@ export class FrameMono {
     return this;
   }
 
+  setBoxStyle(boxStyle) {
+    const next = boxStyle === 'gapped' ? 'gapped' : 'solid';
+    if (next === this.boxStyle) return this;
+    this.boxStyle = next;
+    for (const entry of this.nodes.values()) {
+      if (entry.view) {
+        entry.view.setBoxStyle(next);
+      }
+    }
+    this.paintCanvas();
+    return this;
+  }
+
   setFontFamily(fontFamily) {
     if (!fontFamily || fontFamily === this.fontFamily) return this;
     this.fontFamily = fontFamily;
@@ -881,6 +1046,7 @@ export class FrameMono {
         cellHeight: this.cellHeight,
         fontSize: this.fontSize,
         fontFamily: this.fontFamily,
+        boxStyle: this.boxStyle,
         palette: { ...this.palette, background: item.background || this.palette.overlayBg || '#19122b' },
         label: item.label ?? item.id,
       }).mount(el);
@@ -931,6 +1097,7 @@ export class FrameMono {
         cellHeight: this.cellHeight,
         fontSize: this.fontSize,
         fontFamily: this.fontFamily,
+        boxStyle: this.boxStyle,
         palette: this.palette,
         label: item.label ?? item.id,
       }).mount(el);
@@ -1766,6 +1933,12 @@ export class FrameMono {
               c.stroke();
             }
           }
+          continue;
+        }
+
+        if (BOX_GLYPHS.has(g)) {
+          drawBoxGlyph(c, g, x * cw, py, cw, ch, color, alpha, this.boxStyle === 'gapped');
+          curAlpha = alpha;
           continue;
         }
 

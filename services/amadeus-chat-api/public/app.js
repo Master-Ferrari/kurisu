@@ -1,6 +1,7 @@
 import { FrameMono, textWidth, fitText, wrapWords } from '/app/framemono/index.js';
 import {
   AMADEUS_LOGO_UNCUT,
+  BOX_STYLE_PREF_KEY,
   BRAILLE_SPINNER,
   CALL_FROM_KURISU_END,
   CELL_H,
@@ -184,6 +185,7 @@ const state = {
     const saved = loadPref(THEME_PREF_KEY, THEMES[0].id);
     return THEMES.some((t) => t.id === saved) ? saved : THEMES[0].id;
   })(),
+  boxStyle: loadPref(BOX_STYLE_PREF_KEY, 'solid') === 'gapped' ? 'gapped' : 'solid',
   notice: '',
   noticeTimer: null,
   pcMount: { connected: false, name: '', localPath: '', status: '', match: '', deviceLabel: '' },
@@ -427,6 +429,13 @@ function stepFontFamily(delta) {
   applyFontFamily(MONO_FONTS[next].id);
 }
 
+function toggleBoxStyle() {
+  state.boxStyle = state.boxStyle === 'gapped' ? 'solid' : 'gapped';
+  savePref(BOX_STYLE_PREF_KEY, state.boxStyle);
+  if (frame) frame.setBoxStyle(state.boxStyle);
+  draw();
+}
+
 let reloadingApp = false;
 async function reloadApp() {
   if (reloadingApp) return;
@@ -607,6 +616,7 @@ frame = new FrameMono({
   cellHeight: initialMetrics.cellHeight,
   fontSize: initialMetrics.fontSize,
   fontFamily: fontFamilyCss(activeFont()),
+  boxStyle: state.boxStyle,
   palette: framePaletteFromCurrent(),
   label: 'Amadeus',
   onBeforeCells: (ctx, fm) => {
@@ -1445,6 +1455,7 @@ function getUiCtx() {
     stepFontSize,
     stepFontFamily,
     stepTheme,
+    toggleBoxStyle,
     toggleSfx,
     toggleMidi,
     togglePinSession,
@@ -2150,6 +2161,7 @@ function buildMainItems() {
   const thFullLbl = curTheme.label;
   const curFont = activeFont();
   const ffFullLbl = curFont.label;
+  const boxStyleTxt = state.boxStyle === 'gapped' ? '[рамки:зазор]' : '[рамки:слитно]';
 
   let sxRight = cols - 1;
   const showUserInline = cols >= 54;
@@ -2165,6 +2177,7 @@ function buildMainItems() {
     textWidth(reloadFooterTxt) + 1 +
     textWidth(midiTxt) + 1 +
     textWidth(sfxTxt) + 1 +
+    textWidth(boxStyleTxt) + 1 +
     (6 + textWidth(fsValStr)) + 1 +
     (6 + textWidth(thFullLbl)) + 1 +
     (6 + textWidth(ffFullLbl));
@@ -2228,6 +2241,18 @@ function buildMainItems() {
 
     sxRight -= 1 + textWidth(sfxTxt);
     items.push({ id: 'st-sfx', type: 'button', x: sxRight, y: statusY, text: sfxTxt, color: state.sfxEnabled ? PALETTE.positive : PALETTE.muted, onActivate: () => toggleSfx() });
+
+    sxRight -= 1 + textWidth(boxStyleTxt);
+    items.push({
+      id: 'st-box-style',
+      type: 'button',
+      x: sxRight,
+      y: statusY,
+      text: boxStyleTxt,
+      color: state.boxStyle === 'gapped' ? PALETTE.positive : PALETTE.muted,
+      label: 'режим отрисовки рамок: слитно или с зазором',
+      onActivate: () => toggleBoxStyle(),
+    });
 
     sxRight -= 1 + 3; // [+]
     items.push({ id: 'st-fs-plus', type: 'button', x: sxRight, y: statusY, text: '[+]', disabled: isMaxFs, color: PALETTE.muted, label: 'увеличить кегль', onActivate: () => stepFontSize(1) });

@@ -49,6 +49,7 @@ export const MIDI_PREF_KEY = 'amadeus.midiEnabled';
 export const SFX_PREF_KEY = 'amadeus.sfxEnabled';
 export const FONT_SIZE_PREF_KEY = 'amadeus.fontSize';
 export const FONT_FAMILY_PREF_KEY = 'amadeus.fontFamily';
+export const BOX_STYLE_PREF_KEY = 'amadeus.boxStyle';
 export const THEME_PREF_KEY = 'amadeus.theme';
 export const SIDEBAR_PREF_KEY = 'amadeus.sidebarCols';
 export const SIDEBAR_COLLAPSED_KEY = 'amadeus.sidebarCollapsed';
