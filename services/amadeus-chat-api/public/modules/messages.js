@@ -19,6 +19,10 @@ export function buildMessageItems(ctx, innerW, viewH) {
     deleteSelfChatMessage,
     forwardMessageToSelfChat,
     jumpToSelfChatOrigin,
+    openSubagentsModal,
+    openSubagentDetail,
+    abortSubagent,
+    insertSubagentOutputToChat,
     openForkModal,
     performTimeLeap,
     openExplorerLink,
@@ -592,6 +596,57 @@ export function buildMessageItems(ctx, innerW, viewH) {
       onActivate: () => openAskQuestionModal(state.pendingQuestion),
     });
     y += 2;
+  }
+
+  if (!isSelfChatActive() && state.activeKey) {
+    const subs = Array.isArray(state.subagentsByParent?.[state.activeKey]) ? state.subagentsByParent[state.activeKey] : [];
+    const visibleSubs = subs.filter((x) => x.status === 'running').concat(subs.filter((x) => x.status !== 'running')).slice(0, 3);
+    if (visibleSubs.length) {
+      const spin = BRAILLE_SPINNER[state.animFrame % BRAILLE_SPINNER.length];
+      const runCnt = subs.filter((x) => x.status === 'running').length;
+      const allBtnTxt = `[все (${subs.length})]`;
+      const allBtnW = textWidth(allBtnTxt);
+      const hdrTxt = runCnt > 0 ? `╭─ субагенты · активно ${runCnt} ` : `╭─ субагенты (${subs.length}) `;
+      const hdrW = Math.min(contentW - allBtnW - 2, textWidth(hdrTxt));
+      const ruleW = Math.max(1, Math.min(contentW, 56) - hdrW - allBtnW);
+      items.push(
+        { id: 'subbar-h', type: 'text', x: 1, y, width: hdrW + ruleW, text: fitText(hdrTxt, hdrW, true) + '─'.repeat(ruleW), color: runCnt > 0 ? PALETTE.amber : PALETTE.line },
+        { id: 'subbar-all', type: 'button', x: 1 + hdrW + ruleW, y, text: allBtnTxt, color: PALETTE.muted, onActivate: () => openSubagentsModal('list') }
+      );
+      y++;
+      visibleSubs.forEach((sub, si) => {
+        const isRun = sub.status === 'running';
+        const icon = isRun ? spin : sub.status === 'done' ? '✓' : sub.status === 'error' ? '✕' : '○';
+        const col = isRun ? PALETTE.amber : sub.status === 'done' ? PALETTE.green : sub.status === 'error' ? PALETTE.negative : PALETTE.dim;
+        const eng = sub.engine === 'agy' ? 'AGY' : 'openclaw';
+        const logTxt = '[лог]';
+        const actTxt = isRun ? '[стоп]' : sub.outputText ? '[в чат]' : '';
+        const rightW = textWidth(logTxt) + (actTxt ? 1 + textWidth(actTxt) : 0);
+        const labelBudget = Math.max(12, Math.min(contentW, 56) - rightW - 4);
+        const rowLbl = fitText(`${icon} ${sub.role} (${eng})`, labelBudget, true);
+        const btnX = 3 + textWidth(rowLbl) + 2;
+        items.push(
+          { id: `subbar-r-${si}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: runCnt > 0 ? PALETTE.amber : PALETTE.line },
+          { id: `subbar-l-${si}`, type: 'text', x: 3, y, width: textWidth(rowLbl), text: rowLbl, color: col },
+          { id: `subbar-log-${si}`, type: 'button', x: btnX, y, text: logTxt, color: PALETTE.positive, onActivate: () => openSubagentDetail(sub.id) }
+        );
+        if (actTxt) {
+          items.push({
+            id: `subbar-act-${si}`,
+            type: 'button',
+            x: btnX + textWidth(logTxt) + 1,
+            y,
+            text: actTxt,
+            color: isRun ? PALETTE.positive : PALETTE.muted,
+            ...(isRun ? { intent: 'danger' } : {}),
+            onActivate: () => (isRun ? abortSubagent(sub.id) : insertSubagentOutputToChat(sub)),
+          });
+        }
+        y++;
+      });
+      items.push({ id: 'subbar-f', type: 'text', x: 1, y, width: 12, text: '╰───────────', color: PALETTE.dim });
+      y += 2;
+    }
   }
 
   state.messageRowMap = rowMap;

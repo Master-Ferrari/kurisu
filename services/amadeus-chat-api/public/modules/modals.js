@@ -14,6 +14,7 @@ import {
   quotaColor,
 } from './formatters.js';
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js';
+import { buildSubagentsModal } from './subagents-modal.js';
 
 export function buildModalOverlay(ctx) {
   const {
@@ -57,6 +58,7 @@ export function buildModalOverlay(ctx) {
     deleteStorageItem,
     loadStorageDir,
     editSelfChatMessage,
+    openSubagentsModal,
     copyCode,
   } = ctx;
   const m = state.modal;
@@ -708,8 +710,21 @@ export function buildModalOverlay(ctx) {
               text: tgTxt,
               color: PALETTE.muted,
             },
+        {
+          id: 'cs-subagents',
+          type: 'button',
+          x: col2X,
+          y: 11,
+          text: '[субагенты]',
+          color: PALETTE.positive,
+          onActivate: () => openSubagentsModal('list'),
+        },
       ],
     };
+  }
+
+  if (m.kind === 'subagents') {
+    return buildSubagentsModal(ctx, m, modalCloseBtn);
   }
 
   if (m.kind === 'footer-settings') {

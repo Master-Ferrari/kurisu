@@ -91,6 +91,36 @@ async function resolveAccessRequest(reqId, decision, actorOwner) {
   return { status: res.status, data };
 }
 
+async function delegateAmadeusSubagent(parentSessionKey, params) {
+  const internalKey = (await readFile(CHAT_API_KEY_PATH, "utf8")).trim();
+  const res = await fetch(`${CHAT_API_BASE}/internal/subagents/delegate`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-amadeus-internal-key": internalKey,
+    },
+    body: JSON.stringify({
+      parentSessionKey: String(parentSessionKey || ""),
+      engine: params.engine || "agy",
+      preset: params.preset || "researcher",
+      role: params.role || "",
+      mode: params.mode || "",
+      model: params.model || "",
+      thinkingLevel: params.thinkingLevel || "",
+      prompt: params.prompt || "",
+      wait: params.wait !== false,
+      timeoutMs: Number(params.timeoutMs || 180_000),
+    }),
+    redirect: "error",
+    signal: AbortSignal.timeout(210_000),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.error || `Subagent delegation failed (${res.status})`);
+  }
+  return data.subagent;
+}
+
 async function buildWinClientFile(invite) {
   const trailer = Buffer.alloc(128);
   trailer.write(`KURISU-CONNECT/1\n${invite}\n`, "ascii");
@@ -352,6 +382,60 @@ export default {
         execute: wrap((params) => amadeusExec(ctx.sessionKey, params)),
       }),
       { name: "amadeus_exec" }
+    );
+
+    api.registerTool(
+      (ctx) => ({
+        name: "amadeus_subagent",
+        label: "Amadeus Subagent Delegate (OpenClaw / AGY)",
+        description:
+          "Delegate a focused subtask to a managed Amadeus subagent running on AGY (Antigravity / Gemini / image-generator) or OpenClaw. Visible live in the user's Amadeus UI with progress, logs, and abort controls. Use engine='agy' + preset='artist' for image generation, or preset='researcher'/'coder'/'reviewer' for parallel work.",
+        parameters: {
+          type: "object",
+          properties: {
+            prompt: {
+              type: "string",
+              description: "Clear, self-contained instructions for the subagent.",
+            },
+            engine: {
+              type: "string",
+              enum: ["agy", "openclaw"],
+              description: "Target engine: 'agy' (default, Antigravity/Gemini/image-generator) or 'openclaw'.",
+            },
+            preset: {
+              type: "string",
+              enum: ["researcher", "coder", "reviewer", "artist", "custom"],
+              description: "Role preset: researcher, coder, reviewer, artist (image gen), or custom.",
+            },
+            role: {
+              type: "string",
+              description: "Optional short display role label.",
+            },
+            mode: {
+              type: "string",
+              enum: ["read-only", "write"],
+              description: "Access guardrail: 'read-only' or 'write'.",
+            },
+            model: {
+              type: "string",
+              description: "Optional explicit model ID.",
+            },
+            thinkingLevel: {
+              type: "string",
+              enum: ["low", "medium", "high", "xhigh"],
+              description: "Optional reasoning effort level.",
+            },
+            wait: {
+              type: "boolean",
+              description: "Wait for subagent completion and return its output + generated file paths (default true).",
+            },
+          },
+          required: ["prompt"],
+          additionalProperties: false,
+        },
+        execute: wrap((params) => delegateAmadeusSubagent(ctx.sessionKey, params)),
+      }),
+      { name: "amadeus_subagent" }
     );
 
     // Interactive button callbacks for Amadeus installer delivery (replaces old amadeus-delivery)

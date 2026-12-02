@@ -21,9 +21,11 @@ import { createPilotSnapshotCache, handleDeviceAndMetaRoutes } from "./routes/de
 import { digest, extractEventText, pilotCall, sendJson, telegramSend, telegramSendFile } from "./routes/helpers.mjs";
 import { handleSessionRoutes } from "./routes/sessions.mjs";
 import { handleStorageAndMediaRoutes } from "./routes/storage.mjs";
+import { handleInternalSubagentRoutes, handleSubagentRoutes } from "./routes/subagents.mjs";
 import { createSelfChatStore } from "./self-chat.mjs";
 import { StateStore } from "./state-store.mjs";
 import { createStorageArtifactsService } from "./storage-artifacts.mjs";
+import { createSubagentManager } from "./subagents.mjs";
 import { createTopicTitleResolver, readTelegramUsernameFromDb } from "./topic-titles.mjs";
 import { isValidOwner, resolveAgentForOwner } from "./user-scope.mjs";
 
@@ -56,6 +58,7 @@ export function createChatApiServer({
   accessRequestsPath = null,
   agySessionsPath = null,
   selfChatPath = null,
+  subagentsPath = null,
   agyOpts = {},
   artifactsPath = null,
   loginCodeTtlMs = undefined,
@@ -133,12 +136,17 @@ export function createChatApiServer({
     clock,
   });
   const selfChat = createSelfChatStore({ filePath: selfChatPath });
+  let subagentManagerRef = null;
 
   const agyBackend = createAgyBackend({
     ...(vmOpts.userBase ? { userBase: vmOpts.userBase } : {}),
     sessionsPath: agySessionsPath,
     onBackgroundEvent: (ev) => {
       if (!ev || !ev.owner || !ev.sessionKey) return;
+      if (ev.kind === "native_subagent") {
+        subagentManagerRef?.recordNativeAgySubagent(ev);
+        return;
+      }
       if (ev.kind === "tool") {
         broadcastToOwner(ev.owner, "tool", { sessionKey: ev.sessionKey, runId: ev.runId, data: { name: ev.name, phase: "start" } });
       } else if (ev.kind === "delta") {
@@ -181,6 +189,19 @@ export function createChatApiServer({
       messages,
     });
   }
+
+  const subagentManager = createSubagentManager({
+    filePath: subagentsPath,
+    gateway,
+    agyBackend,
+    stateStore,
+    adminService,
+    mediaStore,
+    storageArtifacts,
+    broadcastToOwner,
+    syncAgySessionArtifacts,
+  });
+  subagentManagerRef = subagentManager;
 
   function authenticateInternalKeyOnly(req) {
     const key = String(req.headers["x-amadeus-internal-key"] || "");
@@ -297,6 +318,7 @@ export function createChatApiServer({
   }
 
   function handleGatewayEvent(evt) {
+    if (subagentManager.handleGatewayEvent(evt)) return;
     const p = evt?.payload;
     if (!p || typeof p !== "object") return;
     const sk = p.sessionKey;
@@ -479,6 +501,21 @@ export function createChatApiServer({
       }
 
       if (
+        await handleInternalSubagentRoutes({
+          req,
+          res,
+          pathname,
+          authenticateInternalKeyOnly,
+          openclawConfig,
+          stateStore,
+          subagentManager,
+          resolveOwnerForEventKey,
+        })
+      ) {
+        return;
+      }
+
+      if (
         await handleAdminRoutes({
           req,
           res,
@@ -545,6 +582,21 @@ export function createChatApiServer({
       }
 
       if (
+        await handleSubagentRoutes({
+          req,
+          res,
+          pathname,
+          urlObj,
+          owner,
+          agentId,
+          stateStore,
+          subagentManager,
+        })
+      ) {
+        return;
+      }
+
+      if (
         await handleSessionRoutes({
           req,
           res,
@@ -568,6 +620,7 @@ export function createChatApiServer({
           broadcastToOwner,
           resolveTopicTitles,
           syncAgySessionArtifacts,
+          subagentManager,
         })
       ) {
         return;
@@ -644,6 +697,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     accessRequestsPath: path.join(path.dirname(STATE_PATH), "access-requests.json"),
     agySessionsPath: path.join(path.dirname(STATE_PATH), "agy-sessions.json"),
     selfChatPath: path.join(path.dirname(STATE_PATH), "self-chat.json"),
+    subagentsPath: path.join(path.dirname(STATE_PATH), "subagents.json"),
     artifactsPath: path.join(path.dirname(STATE_PATH), "artifacts.json"),
     internalKey,
     stateStore,

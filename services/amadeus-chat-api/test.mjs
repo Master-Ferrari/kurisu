@@ -1378,3 +1378,174 @@ test("multi-device /app/api/me, cross-device workspace binding, cache-busted HTM
     await fs.rm(tmp, { recursive: true, force: true });
   }
 });
+
+test("subagents (all 3 stages): native discovery, presets/spawn/follow-up/abort/cap, and OpenClaw<->AGY delegate", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "amadeus-subagents-"));
+  const stateStore = new StateStore(path.join(tmp, "state.json"));
+  const sentToGateway = [];
+  let handleEvtRef = null;
+
+  const mockGateway = {
+    ready: true,
+    async request(method, params) {
+      if (method === "sessions.list") {
+        return {
+          sessions: [
+            { key: "agent:admin:telegram:direct:364441410:thread:364441410:10", updatedAt: 500 },
+            {
+              key: "agent:admin:subagent:native-1",
+              spawnedBy: "agent:admin:telegram:direct:364441410:thread:364441410:10",
+              label: "нативный воркер",
+              updatedAt: 550,
+            },
+          ],
+        };
+      }
+      if (method === "chat.send") {
+        sentToGateway.push(params);
+        const runId = params.idempotencyKey || "sub-run-1";
+        if (params.message.includes("AUTO_COMPLETE")) {
+          setTimeout(() => {
+            handleEvtRef?.({
+              event: "chat",
+              payload: {
+                sessionKey: params.sessionKey,
+                runId,
+                state: "final",
+                message: { role: "assistant", content: [{ type: "text", text: "Готово: анализ завершён" }] },
+              },
+            });
+          }, 25);
+        }
+        return { ok: true, runId, status: "accepted" };
+      }
+      if (method === "chat.history") {
+        return {
+          messages: [
+            { role: "user", content: [{ type: "text", text: "Проверь код" }], timestamp: 10 },
+            { role: "assistant", content: [{ type: "text", text: "Готово: анализ завершён" }], timestamp: 20 },
+          ],
+        };
+      }
+      return { ok: true };
+    },
+  };
+
+  const { server, handleGatewayEvent } = createChatApiServer({
+    gateway: mockGateway,
+    openclawConfig: {
+      bindings: [{ agentId: "admin", match: { channel: "telegram", peer: { kind: "direct", id: "364441410" } } }],
+    },
+    internalKey: INTERNAL_KEY,
+    stateStore,
+    subagentsPath: path.join(tmp, "subagents.json"),
+    pilot: async () => ({ devices: [], bindings: [] }),
+  });
+  handleEvtRef = handleGatewayEvent;
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+  const hdrs = {
+    "x-amadeus-internal-key": INTERNAL_KEY,
+    "x-amadeus-owner": "364441410",
+    "content-type": "application/json",
+  };
+  const otherHdrs = {
+    "x-amadeus-internal-key": INTERNAL_KEY,
+    "x-amadeus-owner": "1127143625",
+    "content-type": "application/json",
+  };
+  const parentKey = "agent:admin:telegram:direct:364441410:thread:364441410:10";
+
+  try {
+    // Stage 1: Native OpenClaw :subagent: hidden from sidebar, auto-discovered under parent
+    const sessList = await (await fetch(`${base}/app/api/sessions`, { headers: hdrs })).json();
+    assert.equal(sessList.sessions.some((s) => s.key.includes(":subagent:")), false);
+    const subList1 = await (await fetch(`${base}/app/api/subagents?parentKey=${encodeURIComponent(parentKey)}`, { headers: hdrs })).json();
+    assert.equal(subList1.items.length, 1);
+    assert.equal(subList1.items[0].native, true);
+    assert.equal(subList1.presets.length, 5);
+
+    // Stage 2: Spawn managed subagent (read-only researcher) + live event completion + follow-up + isolation
+    const sp1 = await fetch(`${base}/app/api/subagents/spawn`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ parentSessionKey: parentKey, preset: "researcher", engine: "openclaw", prompt: "AUTO_COMPLETE найди баги" }),
+    });
+    assert.equal(sp1.status, 200);
+    const sp1Json = await sp1.json();
+    assert.equal(sp1Json.subagent.role, "исследователь");
+    assert.equal(sp1Json.subagent.mode, "read-only");
+    assert.match(sentToGateway[0].message, /режим read-only/);
+
+    await new Promise((r) => setTimeout(r, 60));
+    const histRes = await fetch(`${base}/app/api/subagents/history?id=${encodeURIComponent(sp1Json.subagent.id)}`, { headers: hdrs });
+    assert.equal(histRes.status, 200);
+    const histJson = await histRes.json();
+    assert.equal(histJson.subagent.status, "done");
+    assert.equal(histJson.subagent.outputText, "Готово: анализ завершён");
+
+    // Cross-owner isolation: another user cannot read or abort this subagent
+    const crossHist = await fetch(`${base}/app/api/subagents/history?id=${encodeURIComponent(sp1Json.subagent.id)}`, { headers: otherHdrs });
+    assert.equal(crossHist.status, 404);
+
+    // Follow-up message into completed subagent + abort
+    const fu = await fetch(`${base}/app/api/subagents/send`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ id: sp1Json.subagent.id, text: "уточни пункт 2" }),
+    });
+    assert.equal(fu.status, 200);
+    const ab = await fetch(`${base}/app/api/subagents/abort`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ id: sp1Json.subagent.id }),
+    });
+    assert.equal(ab.status, 200);
+    assert.equal((await ab.json()).subagent.status, "aborted");
+
+    // Stage 3: Internal cross-engine delegate endpoint (used by OpenClaw amadeus_subagent tool)
+    const delRes = await fetch(`${base}/internal/subagents/delegate`, {
+      method: "POST",
+      headers: { "x-amadeus-internal-key": INTERNAL_KEY, "content-type": "application/json" },
+      body: JSON.stringify({
+        parentSessionKey: parentKey,
+        engine: "openclaw",
+        preset: "reviewer",
+        prompt: "AUTO_COMPLETE проверь PR",
+        wait: true,
+        timeoutMs: 5000,
+      }),
+    });
+    assert.equal(delRes.status, 200);
+    const delJson = await delRes.json();
+    assert.equal(delJson.ok, true);
+    assert.equal(delJson.subagent.status, "done");
+    assert.equal(delJson.subagent.outputText, "Готово: анализ завершён");
+
+    // Concurrency cap: 3 running allowed, 4th returns 429
+    const runningIds = [];
+    for (let i = 0; i < 3; i++) {
+      const r = await fetch(`${base}/app/api/subagents/spawn`, {
+        method: "POST",
+        headers: hdrs,
+        body: JSON.stringify({ parentSessionKey: parentKey, preset: "coder", engine: "openclaw", prompt: `долгая задача ${i}` }),
+      });
+      assert.equal(r.status, 200);
+      runningIds.push((await r.json()).subagent.id);
+    }
+    const overCap = await fetch(`${base}/app/api/subagents/spawn`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ parentSessionKey: parentKey, preset: "coder", engine: "openclaw", prompt: "четвёртая задача" }),
+    });
+    assert.equal(overCap.status, 429);
+    for (const rid of runningIds) {
+      await fetch(`${base}/app/api/subagents/delete`, { method: "POST", headers: hdrs, body: JSON.stringify({ id: rid }) });
+    }
+  } finally {
+    server.close();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});

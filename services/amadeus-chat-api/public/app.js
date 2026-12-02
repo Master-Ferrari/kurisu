@@ -127,6 +127,9 @@ const state = {
   pairingPollInFlight: false,
   modal: null,
   limits: { loading: false, error: '', data: null },
+  subagentsByParent: {},
+  subagentMaxConcurrent: 3,
+  subagentDetail: { id: '', loading: false, error: '', subagent: null, messages: [] },
   vmBrowse: { rootId: '', relPath: '.', roots: [], dirs: [], newDirName: '', loading: false, error: '' },
   es: null,
   splashLayout: { logoX: 1, logoY: 20 },
@@ -827,6 +830,15 @@ function getUiCtx() {
     deleteSelfChatMessage,
     forwardMessageToSelfChat,
     jumpToSelfChatOrigin,
+    openSubagentsModal,
+    openSubagentDetail,
+    loadSubagents,
+    spawnSubagent,
+    loadSubagentHistory,
+    sendSubagentFollowUp,
+    abortSubagent,
+    deleteSubagent,
+    insertSubagentOutputToChat,
     loadAuthenticatedData,
     loadLimits,
     loadVmDirs,
@@ -1109,8 +1121,12 @@ function buildMainItems() {
     pinTxt = s.pinned ? '[открепить]' : '[закрепить]';
   }
 
+  const activeSubs = s && Array.isArray(state.subagentsByParent[s.key]) ? state.subagentsByParent[s.key] : [];
+  const runningSubCnt = activeSubs.filter((x) => x.status === 'running').length;
+  const subTxt = runningSubCnt > 0 ? `[◐ субагенты:${runningSubCnt}]` : activeSubs.length ? `[субагенты:${activeSubs.length}]` : '[субагенты]';
+
   const leftBtnsW = s ? textWidth(renTxt) + 1 + textWidth(pinTxt) + 1 + textWidth(delTxt) : 0;
-  const rightBtnsW = s ? textWidth(envText) + 1 + textWidth(autoTxt) + 1 + modelMenuW + 1 + thinkW + 1 + textWidth(tgTxt) : 0;
+  const rightBtnsW = s ? textWidth(subTxt) + 1 + textWidth(envText) + 1 + textWidth(autoTxt) + 1 + modelMenuW + 1 + thinkW + 1 + textWidth(tgTxt) : 0;
   const allFitSingleRow = !s || availHeaderW >= leftBtnsW + rightBtnsW + 18;
   const dividerOffset = 2;
 
@@ -1146,8 +1162,10 @@ function buildMainItems() {
       const autoX = rx;
       rx -= 1 + textWidth(envText);
       const envX = rx;
+      rx -= 1 + textWidth(subTxt);
+      const subX = rx;
 
-      const maxTitleW = Math.max(8, envX - 2 - innerRightX - leftBtnsW - 2);
+      const maxTitleW = Math.max(8, subX - 2 - innerRightX - leftBtnsW - 2);
       const fittedTitle = fitText(rawTitle, maxTitleW, true);
       const titleW = textWidth(fittedTitle);
       const renX = innerRightX + titleW + 2;
@@ -1183,6 +1201,7 @@ function buildMainItems() {
             draw();
           },
         },
+        { id: 'btn-subagents', type: 'button', x: subX, y: yRow1, text: subTxt, color: runningSubCnt > 0 ? PALETTE.positive : PALETTE.muted, onActivate: () => openSubagentsModal('list') },
         { id: 'btn-workspace', type: 'button', x: envX, y: yRow1, text: envText, color: envColor, onActivate: () => openWorkspaceModal() },
         { id: 'btn-auto-approve', type: 'button', x: autoX, y: yRow1, text: autoTxt, color: s.autoApprove ? PALETTE.positive : PALETTE.muted, onActivate: () => toggleAutoApprove(s) },
         { id: 'menu-model', type: 'menu', x: modelX, y: yRow1, text: modelLbl, width: modelMenuW, label: 'выбор модели', options: modelOptions },
@@ -1645,7 +1664,9 @@ function buildMainItems() {
 }
 
 function syncBlinkTimer() {
-  const anyWorking = Boolean(state.streamingRunId) || Boolean(state.loadingHistory) || state.sessions.some((s) => s.hasActiveRun);
+  const activeSubs = state.activeKey && Array.isArray(state.subagentsByParent[state.activeKey]) ? state.subagentsByParent[state.activeKey] : [];
+  const anySubRunning = activeSubs.some((x) => x.status === 'running');
+  const anyWorking = Boolean(state.streamingRunId) || Boolean(state.loadingHistory) || anySubRunning || state.sessions.some((s) => s.hasActiveRun);
   if (anyWorking && !state.blinkTimer) {
     state.blinkTimer = setInterval(() => {
       if (state.screen === 'main' && !document.hidden) {
@@ -1951,6 +1972,7 @@ async function refreshActiveHistory(forceClearIfIdle = false) {
     const prevCount = state.messages.length;
     state.messages = hist.messages || [];
     state.pendingQuestion = hist.pendingQuestion || null;
+    if (Array.isArray(hist.subagents)) state.subagentsByParent[key] = hist.subagents;
     const s = activeSession();
     if (hist.workspace && s) s.workspace = hist.workspace;
     if (!hist.hasActiveRun && (forceClearIfIdle || state.streamingRunId)) {
@@ -2025,6 +2047,7 @@ async function selectSession(key, opts = {}) {
     state.loadingHistory = false;
     state.messages = hist.messages || [];
     state.pendingQuestion = hist.pendingQuestion || null;
+    if (Array.isArray(hist.subagents)) state.subagentsByParent[key] = hist.subagents;
     if (hist.workspace && s) s.workspace = hist.workspace;
     if (hist.hasActiveRun) {
       state.streamingRunId = 'active';
@@ -2261,6 +2284,158 @@ async function openLimitsModal() {
   state.modal = { kind: 'limits' };
   draw();
   await loadLimits(false);
+}
+
+async function openSubagentsModal(view = 'list') {
+  if (!state.activeKey || isSelfChatActive()) return;
+  state.modal = {
+    kind: 'subagents',
+    view,
+    preset: 'researcher',
+    engine: 'openclaw',
+    mode: 'read-only',
+    role: '',
+    prompt: '',
+    detailId: '',
+    followText: '',
+    busy: false,
+  };
+  draw();
+  await loadSubagents(state.activeKey);
+}
+
+async function openSubagentDetail(subId) {
+  if (!subId) return;
+  state.modal = {
+    kind: 'subagents',
+    view: 'detail',
+    detailId: subId,
+    followText: '',
+    busy: false,
+  };
+  draw();
+  await loadSubagentHistory(subId);
+}
+
+async function loadSubagents(parentKey = state.activeKey) {
+  if (!parentKey || isSelfChatActive()) return;
+  try {
+    const data = await api(`/app/api/subagents?parentKey=${encodeURIComponent(parentKey)}`);
+    state.subagentsByParent[parentKey] = Array.isArray(data?.items) ? data.items : [];
+    if (data?.maxConcurrent) state.subagentMaxConcurrent = data.maxConcurrent;
+    draw();
+  } catch {}
+}
+
+async function spawnSubagent(payload) {
+  try {
+    const res = await api('/app/api/subagents/spawn', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    if (res?.subagent) {
+      upsertSubagentInState(res.subagent);
+      showNotice(`субагент «${res.subagent.role}» запущен`);
+      draw();
+      return res.subagent;
+    }
+  } catch (err) {
+    showNotice('ошибка запуска субагента: ' + err.message);
+  }
+  return null;
+}
+
+async function loadSubagentHistory(id) {
+  state.subagentDetail = { id, loading: true, error: '', subagent: state.subagentDetail?.subagent || null, messages: [] };
+  draw();
+  try {
+    const data = await api(`/app/api/subagents/history?id=${encodeURIComponent(id)}`);
+    if (state.subagentDetail?.id !== id) return;
+    state.subagentDetail = {
+      id,
+      loading: false,
+      error: '',
+      subagent: data.subagent || null,
+      messages: Array.isArray(data.messages) ? data.messages : [],
+    };
+    if (data.subagent) upsertSubagentInState(data.subagent);
+  } catch (err) {
+    if (state.subagentDetail?.id === id) {
+      state.subagentDetail = { id, loading: false, error: err.message || 'не удалось загрузить лог', subagent: null, messages: [] };
+    }
+  } finally {
+    draw();
+  }
+}
+
+async function sendSubagentFollowUp(id, text) {
+  try {
+    const res = await api('/app/api/subagents/send', {
+      method: 'POST',
+      body: JSON.stringify({ id, text }),
+    });
+    if (res?.subagent) upsertSubagentInState(res.subagent);
+    if (state.subagentDetail?.id === id) {
+      state.subagentDetail.messages = [...(state.subagentDetail.messages || []), { role: 'user', text, timestamp: Date.now() }];
+    }
+    draw();
+    return true;
+  } catch (err) {
+    showNotice('ошибка отправки субагенту: ' + err.message);
+    return false;
+  }
+}
+
+async function abortSubagent(id) {
+  try {
+    const res = await api('/app/api/subagents/abort', {
+      method: 'POST',
+      body: JSON.stringify({ id }),
+    });
+    if (res?.subagent) upsertSubagentInState(res.subagent);
+    showNotice('субагент остановлен');
+    draw();
+  } catch (err) {
+    showNotice('ошибка остановки: ' + err.message);
+  }
+}
+
+async function deleteSubagent(id) {
+  try {
+    await api('/app/api/subagents/delete', {
+      method: 'POST',
+      body: JSON.stringify({ id }),
+    });
+    for (const k of Object.keys(state.subagentsByParent)) {
+      state.subagentsByParent[k] = (state.subagentsByParent[k] || []).filter((x) => x.id !== id);
+    }
+    draw();
+  } catch (err) {
+    showNotice('ошибка удаления: ' + err.message);
+  }
+}
+
+function insertSubagentOutputToChat(sub) {
+  const txt = String(sub?.outputText || '').trim();
+  if (!txt) return;
+  const block = `[результат субагента «${sub.role}»]:\n${txt}`;
+  state.composerText = state.composerText.trim() ? `${state.composerText.trim()}\n\n${block}` : block;
+  state.composerClearFlag = false;
+  state.modal = null;
+  draw();
+  setTimeout(() => frame.focus('composer'), 0);
+  showNotice('результат субагента вставлен в поле ввода');
+}
+
+function upsertSubagentInState(sub) {
+  if (!sub?.id || !sub?.parentSessionKey) return;
+  const pk = sub.parentSessionKey;
+  const cur = Array.isArray(state.subagentsByParent[pk]) ? [...state.subagentsByParent[pk]] : [];
+  const idx = cur.findIndex((x) => x.id === sub.id);
+  if (idx >= 0) cur[idx] = sub;
+  else cur.unshift(sub);
+  cur.sort((a, b) => (b.status === 'running' ? 1 : 0) - (a.status === 'running' ? 1 : 0) || (b.updatedAt || b.startedAt) - (a.updatedAt || a.startedAt));
+  state.subagentsByParent[pk] = cur;
 }
 
 async function loadLimits(force = false) {
@@ -2968,6 +3143,31 @@ async function handleStreamEvent(eventName, rawData) {
   try {
     const p = typeof rawData === 'string' ? JSON.parse(rawData) : rawData;
     if (!p || typeof p !== 'object') return;
+    if (eventName === 'subagent') {
+      const sub = p.subagent;
+      if (p.action === 'delete' && sub?.id) {
+        const pk = p.parentSessionKey || sub.parentSessionKey;
+        if (pk && Array.isArray(state.subagentsByParent[pk])) {
+          state.subagentsByParent[pk] = state.subagentsByParent[pk].filter((x) => x.id !== sub.id);
+        }
+        draw();
+        return;
+      }
+      if (sub?.id) {
+        upsertSubagentInState(sub);
+        if (p.action === 'final' || p.action === 'done') {
+          playSfx('reply');
+          notifyUser('Amadeus · субагент завершил работу', `${sub.role}: ${sub.outputPreview || 'готово'}`);
+          if (state.modal?.kind === 'subagents' && state.modal.view === 'detail' && state.modal.detailId === sub.id) {
+            loadSubagentHistory(sub.id);
+          }
+        } else if (p.action === 'error') {
+          playSfx('error');
+        }
+        draw();
+      }
+      return;
+    }
     if (eventName === 'sessions') {
       scheduleSessionsSync();
       if (p.action === 'workspace' && p.sessionKey === state.activeKey && p.workspace) {
@@ -3121,6 +3321,7 @@ function connectSSE() {
   es.addEventListener('question', (ev) => handleStreamEvent('question', ev.data));
   es.addEventListener('selfchat', (ev) => handleStreamEvent('selfchat', ev.data));
   es.addEventListener('sessions', (ev) => handleStreamEvent('sessions', ev.data));
+  es.addEventListener('subagent', (ev) => handleStreamEvent('subagent', ev.data));
 }
 
 function wireWindowEdgeGrips() {

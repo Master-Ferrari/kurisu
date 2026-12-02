@@ -169,17 +169,40 @@ WantedBy=default.target
             os.chmod(dst_path, 0o644)
             print(f"[relay] Installed {dst_path.name}")
 
-    # 5. Update amadeus-bridge core.mjs (multi-device workspace routing) if changed
-    bridge_core_src = staging / "plugins/amadeus-bridge/core.mjs"
-    if bridge_core_src.exists() and BRIDGE_CORE_FILE.parent.exists():
-        new_core = bridge_core_src.read_text(encoding="utf-8").replace("\r\n", "\n")
-        old_core = BRIDGE_CORE_FILE.read_text(encoding="utf-8") if BRIDGE_CORE_FILE.exists() else ""
-        if new_core != old_core:
-            BRIDGE_CORE_FILE.write_text(new_core, encoding="utf-8")
-            os.chown(BRIDGE_CORE_FILE, 0, 0)
-            os.chmod(BRIDGE_CORE_FILE, 0o644)
-            print("[bridge] Updated amadeus-bridge/core.mjs (restarting openclaw-gateway)")
-            run_user_systemctl("restart", "openclaw-gateway.service")
+    # 5. Update amadeus-bridge plugin files (multi-device routing + amadeus_subagent tool) if changed
+    bridge_changed = False
+    for rel_b, dst_b in [
+        ("plugins/amadeus-bridge/core.mjs", BRIDGE_CORE_FILE),
+        ("plugins/amadeus-bridge/index.mjs", BRIDGE_CORE_FILE.parent / "index.mjs"),
+    ]:
+        src_b = staging / rel_b
+        if src_b.exists() and dst_b.parent.exists():
+            new_txt = src_b.read_text(encoding="utf-8").replace("\r\n", "\n")
+            old_txt = dst_b.read_text(encoding="utf-8") if dst_b.exists() else ""
+            if new_txt != old_txt:
+                dst_b.write_text(new_txt, encoding="utf-8")
+                os.chown(dst_b, 0, 0)
+                os.chmod(dst_b, 0o644)
+                print(f"[bridge] Updated {dst_b.name}")
+                bridge_changed = True
+
+    # Ensure amadeus_subagent is whitelisted in openclaw.json tools.alsoAllow
+    oc_cfg_path = HOME / ".openclaw" / "openclaw.json"
+    if oc_cfg_path.exists():
+        import json
+        cfg = json.loads(oc_cfg_path.read_text(encoding="utf-8"))
+        also = cfg.setdefault("tools", {}).setdefault("alsoAllow", [])
+        if "amadeus_subagent" not in also:
+            also.append("amadeus_subagent")
+            oc_cfg_path.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            os.chown(oc_cfg_path, UID, GID)
+            os.chmod(oc_cfg_path, 0o600)
+            print("[bridge] Added amadeus_subagent to openclaw.json tools.alsoAllow")
+            bridge_changed = True
+
+    if bridge_changed:
+        print("[bridge] Restarting openclaw-gateway.service")
+        run_user_systemctl("restart", "openclaw-gateway.service")
 
     # 6. Verify OpenClaw low-memory RAM patches are intact
     ram_patch_script = staging / "scripts/patch-openclaw-ram.py"

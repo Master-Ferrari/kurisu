@@ -4,6 +4,7 @@ import path from "node:path";
 
 import { isAgySessionKey } from "../agy-backend.mjs";
 import { isSelfChatKey, isSelfChatKeyForOwner, selfChatKeyForOwner } from "../self-chat.mjs";
+import { isSubagentSessionKey } from "../subagents.mjs";
 import {
   classifySession,
   formatHistoryMessages,
@@ -39,6 +40,7 @@ export async function handleSessionRoutes({
   broadcastToOwner,
   resolveTopicTitles,
   syncAgySessionArtifacts,
+  subagentManager,
 }) {
   // GET /app/api/sessions
   if (req.method === "GET" && pathname === "/app/api/sessions") {
@@ -47,16 +49,19 @@ export async function handleSessionRoutes({
       includeLastMessage: true,
     });
     const all = Array.isArray(result?.sessions) ? result.sessions : [];
+    subagentManager?.syncNativeOpenClawSessions?.(owner, all);
     const titleHints = resolveTopicTitles(owner);
     const ownedMap = new Map();
     for (const s of all) {
       const k = s.key || s.sessionKey;
+      if (isSubagentSessionKey(k, stateStore)) continue;
       if (isSessionOwnedBy(k, owner, stateStore)) {
         const enriched = { ...s, hasActiveRun: Boolean(s.hasActiveRun) || (activeRuns.get(k)?.size || 0) > 0 };
         ownedMap.set(k, classifySession(enriched, stateStore, titleHints));
       }
     }
     for (const k of stateStore.listOwnedKeys(owner)) {
+      if (isSubagentSessionKey(k, stateStore)) continue;
       if (!ownedMap.has(k) && !isAgySessionKey(k)) {
         ownedMap.set(k, classifySession({ key: k, agentId, hasActiveRun: (activeRuns.get(k)?.size || 0) > 0 }, stateStore, titleHints));
       }
@@ -423,6 +428,7 @@ export async function handleSessionRoutes({
         workspace,
         pendingQuestion: agySess.pendingQuestion || null,
         steps: agySess.steps || [],
+        subagents: subagentManager?.listForOwner?.(owner, { parentSessionKey: key })?.items || [],
         messages,
       });
       return true;
@@ -448,6 +454,7 @@ export async function handleSessionRoutes({
       sessionKey: key,
       hasActiveRun: (activeRuns.get(key)?.size || 0) > 0,
       workspace,
+      subagents: subagentManager?.listForOwner?.(owner, { parentSessionKey: key })?.items || [],
       messages,
     });
     return true;

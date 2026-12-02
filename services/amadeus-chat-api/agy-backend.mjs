@@ -651,17 +651,17 @@ export function createAgyBackend({
     const ownerStr = String(owner);
     const out = [];
     for (const s of sessions.values()) {
-      if (s.owner === ownerStr) {
+      if (s.owner === ownerStr && !s.hidden) {
         out.push(formatSessionSummary(s, stateStore));
       }
     }
     return out;
   }
 
-  function createSession(owner, { title = "", model = "", thinkingLevel = "high", workspace = null } = {}) {
+  function createSession(owner, { title = "", model = "", thinkingLevel = "high", workspace = null, hidden = false, parentSessionKey = "" } = {}) {
     const ownerStr = String(owner);
     if (!isValidOwner(ownerStr)) throw new Error("Invalid owner");
-    const slug = "agy-" + crypto.randomBytes(4).toString("hex");
+    const slug = (hidden ? "sub-" : "agy-") + crypto.randomBytes(4).toString("hex");
     const key = `agent:agy:amadeus:direct:${ownerStr}:${slug}`;
     const now = Date.now();
     const defaultModel =
@@ -677,6 +677,8 @@ export function createAgyBackend({
       thinkingLevel: EFFORT_ORDER.includes(thinkingLevel) ? thinkingLevel : "high",
       autoApprove: true,
       workspace: workspace || { mode: "none" },
+      ...(hidden ? { hidden: true } : {}),
+      ...(parentSessionKey ? { parentSessionKey: String(parentSessionKey) } : {}),
       pendingQuestion: null,
       steps: [],
       createdAt: now,
@@ -871,6 +873,28 @@ export function createAgyBackend({
           col.onSteps({ runId: col.runId, steps: st });
         }
         return true;
+      }
+      if (name === "invoke_subagent") {
+        const callId = String(upd.toolCallId || `agy_sub_${crypto.randomBytes(4).toString("hex")}`);
+        const st =
+          upd.status === "completed"
+            ? "done"
+            : upd.status === "failed" || upd.status === "error"
+              ? "error"
+              : "running";
+        const rawOut = upd.rawOutput || upd.output || upd.result || "";
+        onBackgroundEvent({
+          owner: s.owner,
+          sessionKey: s.key,
+          kind: "native_subagent",
+          callId,
+          role: String(args.Role || args.TypeName || "subagent"),
+          typeName: String(args.TypeName || "subagent"),
+          prompt: String(args.Prompt || "").slice(0, 600),
+          model: String(args.Model || "inherit"),
+          status: st,
+          output: typeof rawOut === "string" ? rawOut : rawOut ? JSON.stringify(rawOut).slice(0, 2000) : "",
+        });
       }
       if (name && !IGNORED_TOOL_NAMES.has(name) && !col.toolsSet.has(name)) {
         col.toolsSet.add(name);
