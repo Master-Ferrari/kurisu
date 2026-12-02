@@ -93,7 +93,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
               : { text: '✦ этот диалог начат вне telegram (или как форк) — в telegram он виден не будет.', color: PALETTE.amber },
           ]
         : [
-            { text: 'выбери диалог слева или нажми (новый диалог).', color: PALETTE.foreground },
+            { text: 'загрузка диалога…', color: PALETTE.foreground },
             { text: 'новые диалоги автоматически создаются как топики в telegram.', color: PALETTE.green },
             { text: 'для каждого чата задаются своя среда, модель и усердие.', color: PALETTE.muted },
           ];
@@ -110,7 +110,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
       y: boxY,
       width: boxW,
       height: boxH,
-      title: isSelf ? 'самочат' : state.activeKey ? 'пустой диалог' : 'выбери диалог',
+      title: isSelf ? 'самочат' : state.activeKey ? 'пустой диалог' : 'загрузка диалога',
       color: PALETTE.line,
       titleColor: PALETTE.positive,
       bg: PALETTE.cardBg,

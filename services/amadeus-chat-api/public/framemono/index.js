@@ -299,6 +299,19 @@ export class FrameMono {
     };
 
     this.pressed = null;
+    this.touchMarquee = null;
+    this.touchMarqueeTimer = null;
+    this._suppressNextClick = 0;
+    this.cancelTouchMarquee = () => {
+      clearTimeout(this.touchMarqueeTimer);
+      this.touchMarqueeTimer = null;
+      if (this.touchMarquee?.active) {
+        this.setMarqueeTarget(null);
+      }
+      this.touchMarquee = null;
+      this.selection.style.userSelect = '';
+      this.selection.style.webkitUserSelect = '';
+    };
     this.selection.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       const { x, y } = cellAt(e);
@@ -307,8 +320,33 @@ export class FrameMono {
         this.pressed = hit.menuIndex !== undefined ? { menuIndex: hit.menuIndex } : { id: hit.id };
         this.paint();
       }
+      if (e.pointerType === 'touch' || e.pointerType === 'pen') {
+        this.cancelTouchMarquee();
+        const mHit = this.marqueeAt(x, y);
+        if (mHit) {
+          this.selection.style.userSelect = 'none';
+          this.selection.style.webkitUserSelect = 'none';
+          const tm = { clientX: e.clientX, clientY: e.clientY, item: mHit, active: false };
+          this.touchMarquee = tm;
+          this.touchMarqueeTimer = setTimeout(() => {
+            if (this.disposed || this.touchMarquee !== tm) return;
+            tm.active = true;
+            this._suppressNextClick = Date.now() + 600;
+            try { window.getSelection()?.removeAllRanges(); } catch {}
+            if (this.pressed) this.pressed = null;
+            this.setMarqueeTarget(tm.item, true);
+          }, 260);
+        }
+      }
+    });
+    this.selection.addEventListener('contextmenu', (e) => {
+      if (this.touchMarquee) e.preventDefault();
     });
     this.releaseHold = () => {
+      if (this.touchMarquee) {
+        if (this.touchMarquee.active) this._suppressNextClick = Date.now() + 500;
+        this.cancelTouchMarquee();
+      }
       if (this.pressed) {
         this.pressed = null;
         this.paint();
@@ -323,6 +361,15 @@ export class FrameMono {
     window.addEventListener('keyup', this.releaseKey);
 
     this.selection.addEventListener('pointermove', (e) => {
+      if (e.pointerType === 'touch') {
+        if (this.touchMarquee) {
+          const dist = Math.hypot(e.clientX - this.touchMarquee.clientX, e.clientY - this.touchMarquee.clientY);
+          if ((!this.touchMarquee.active && dist > 10) || (this.touchMarquee.active && dist > 32)) {
+            this.cancelTouchMarquee();
+          }
+        }
+        return;
+      }
       const { x, y } = cellAt(e);
       const hit = this.hitAt(x, y);
       this.selection.style.cursor = hit
@@ -341,7 +388,7 @@ export class FrameMono {
       }
     });
     this.selection.addEventListener('pointerleave', () => {
-      this.setMarqueeTarget(null);
+      if (!this.touchMarquee?.active) this.setMarqueeTarget(null);
       if (this.hovered !== null || this.menuHover !== null) {
         this.hovered = null;
         this.menuHover = null;
@@ -349,6 +396,10 @@ export class FrameMono {
       }
     });
     this.selection.addEventListener('click', (e) => {
+      if (this._suppressNextClick && Date.now() < this._suppressNextClick) {
+        this._suppressNextClick = 0;
+        return;
+      }
       if (!window.getSelection()?.isCollapsed) return;
       const { x, y } = cellAt(e);
       const hit = this.hitAt(x, y);
@@ -440,15 +491,17 @@ export class FrameMono {
     }) || null;
   }
 
-  setMarqueeTarget(item) {
+  setMarqueeTarget(item, immediate = false) {
     const nextId = item?.id ?? null;
     if (nextId === this.marqueeId) return;
     clearInterval(this.marqueeTimer);
     this.marqueeTimer = null;
+    clearTimeout(this.touchMarqueeTimer);
+    this.touchMarqueeTimer = null;
     this.marqueeId = nextId;
     this.marqueeOffset = 0;
     this.marqueeDir = 1;
-    this.marqueePause = 4;
+    this.marqueePause = immediate ? 0 : 4;
     if (!item) {
       this.paint();
       return;
@@ -2124,6 +2177,8 @@ export class FrameMono {
     }
     clearInterval(this.marqueeTimer);
     this.marqueeTimer = null;
+    clearTimeout(this.touchMarqueeTimer);
+    this.touchMarqueeTimer = null;
     clearTimeout(this._selSyncTimer);
     this._selSyncTimer = null;
     this.closeMenu();

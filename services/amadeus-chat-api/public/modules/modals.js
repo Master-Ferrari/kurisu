@@ -806,25 +806,31 @@ export function buildModalOverlay(ctx) {
     const showDesktopUpdate = isDesktopOutdated(state, Boolean(getNative()));
 
     const twoCol = state.cols - 4 >= 48;
-    const w = Math.min(state.cols - 4, twoCol ? 62 : 42);
-    const h = twoCol ? (showDesktopUpdate ? 19 : 17) : (showDesktopUpdate ? 23 : 21);
+    const w = Math.max(24, Math.min(state.cols - 4, twoCol ? 62 : 42));
+    const col1X = 1;
+    const col2X = twoCol ? Math.max(24, Math.floor(w / 2)) : 1;
+    const col1MaxValW = twoCol ? Math.max(6, col2X - col1X - 11) : Math.max(6, w - 15);
+    const fontLbl = fitText(curFont.label, col1MaxValW, true);
+    const themeLbl = fitText(curTheme.label, col1MaxValW, true);
+
+    const fsRow = 1;
+    const ffRow = 4;
+    const thRow = 7;
+    const bsRow = 10;
+    const sfxRow = twoCol ? 1 : 12;
+    const midiRow = twoCol ? 4 : 14;
+    const relRow = twoCol ? 7 : 16;
+    const splRow = twoCol ? 10 : 18;
+    const updRow = twoCol ? 13 : 20;
+    const userRow = twoCol ? 13 : (showDesktopUpdate ? 22 : 20);
+    const contentRows = Math.max(splRow + 2, showDesktopUpdate ? updRow + 2 : 0, userRow + 2);
+
+    const h = Math.max(7, Math.min(state.rows - 2, contentRows + 3));
+    const scrollH = Math.max(4, h - 3);
     const x = Math.floor((state.cols - w) / 2);
-    const y = Math.floor((state.rows - h) / 2);
-    const col1X = 3;
-    const col2X = twoCol ? Math.max(26, Math.floor(w / 2) + 2) : 3;
+    const y = Math.max(1, Math.floor((state.rows - h) / 2));
 
-    const fsRow = 3;
-    const ffRow = 6;
-    const thRow = 9;
-    const bsRow = 12;
-    const sfxRow = twoCol ? 3 : 14;
-    const midiRow = twoCol ? 6 : 16;
-    const relRow = twoCol ? 9 : 18;
-    const splRow = twoCol ? 12 : 20;
-
-    const modalItems = [
-      { id: 'fm-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'настройки интерфейса', color: PALETTE.positive },
-      modalCloseBtn('fm-close', w),
+    const contentItems = [
       // Font size stepper
       { id: 'fm-fs-lbl', type: 'text', x: col1X, y: fsRow - 1, width: 14, text: 'кегль', color: PALETTE.dim },
       { id: 'fm-fs-minus', type: 'button', x: col1X, y: fsRow, text: '[-]', disabled: isMinFs, color: PALETTE.muted, label: 'уменьшить кегль', onActivate: () => stepFontSize(-1) },
@@ -833,13 +839,13 @@ export function buildModalOverlay(ctx) {
       // Font family stepper
       { id: 'fm-ff-lbl', type: 'text', x: col1X, y: ffRow - 1, width: 14, text: 'шрифт', color: PALETTE.dim },
       { id: 'fm-ff-prev', type: 'button', x: col1X, y: ffRow, text: '[<]', color: PALETTE.muted, label: 'предыдущий шрифт', onActivate: () => stepFontFamily(-1) },
-      { id: 'fm-ff-val', type: 'text', x: col1X + 4, y: ffRow, width: Math.max(1, textWidth(curFont.label)), text: curFont.label, color: state.fontId !== MONO_FONTS[0].id ? PALETTE.positive : PALETTE.foreground },
-      { id: 'fm-ff-next', type: 'button', x: col1X + 5 + textWidth(curFont.label), y: ffRow, text: '[>]', color: PALETTE.muted, label: 'следующий шрифт', onActivate: () => stepFontFamily(1) },
+      { id: 'fm-ff-val', type: 'text', x: col1X + 4, y: ffRow, width: Math.max(1, textWidth(fontLbl)), text: curFont.label, marquee: true, color: state.fontId !== MONO_FONTS[0].id ? PALETTE.positive : PALETTE.foreground },
+      { id: 'fm-ff-next', type: 'button', x: col1X + 5 + textWidth(fontLbl), y: ffRow, text: '[>]', color: PALETTE.muted, label: 'следующий шрифт', onActivate: () => stepFontFamily(1) },
       // Theme stepper
       { id: 'fm-th-lbl', type: 'text', x: col1X, y: thRow - 1, width: 14, text: 'тема', color: PALETTE.dim },
       { id: 'fm-th-prev', type: 'button', x: col1X, y: thRow, text: '[<]', color: PALETTE.muted, label: 'предыдущая цветовая схема', onActivate: () => stepTheme(-1) },
-      { id: 'fm-th-val', type: 'text', x: col1X + 4, y: thRow, width: Math.max(1, textWidth(curTheme.label)), text: curTheme.label, color: state.themeId !== THEMES[0].id ? PALETTE.positive : PALETTE.foreground },
-      { id: 'fm-th-next', type: 'button', x: col1X + 5 + textWidth(curTheme.label), y: thRow, text: '[>]', color: PALETTE.muted, label: 'следующая цветовая схема', onActivate: () => stepTheme(1) },
+      { id: 'fm-th-val', type: 'text', x: col1X + 4, y: thRow, width: Math.max(1, textWidth(themeLbl)), text: curTheme.label, marquee: true, color: state.themeId !== THEMES[0].id ? PALETTE.positive : PALETTE.foreground },
+      { id: 'fm-th-next', type: 'button', x: col1X + 5 + textWidth(themeLbl), y: thRow, text: '[>]', color: PALETTE.muted, label: 'следующая цветовая схема', onActivate: () => stepTheme(1) },
       // Box border drawing mode
       { id: 'fm-bs-lbl', type: 'text', x: col1X, y: bsRow - 1, width: 14, text: 'рамки', color: PALETTE.dim },
       { id: 'fm-bs-btn', type: 'button', x: col1X, y: bsRow, text: boxStyleTxt, color: state.boxGap > 0 ? PALETTE.positive : PALETTE.muted, onActivate: () => toggleBoxStyle() },
@@ -869,11 +875,11 @@ export function buildModalOverlay(ctx) {
       },
     ];
     if (showDesktopUpdate) {
-      modalItems.push({
+      contentItems.push({
         id: 'fm-update-app',
         type: 'button',
         x: twoCol ? col2X : col1X,
-        y: twoCol ? 15 : 21,
+        y: updRow,
         text: '[↑ обновить сборку]',
         color: PALETTE.positive,
         label: 'скачать новую сборку приложения Amadeus',
@@ -883,9 +889,33 @@ export function buildModalOverlay(ctx) {
         },
       });
     }
-    if (twoCol) {
-      modalItems.push({ id: 'fm-user', type: 'text', x: col1X, y: 15, width: Math.max(8, col2X - col1X - 2), text: fitText(userTag, Math.max(8, col2X - col1X - 2), true), color: PALETTE.muted });
-    }
+    const userW = twoCol ? Math.max(8, col2X - col1X - 2) : Math.max(8, w - 6);
+    contentItems.push({
+      id: 'fm-user',
+      type: 'text',
+      x: col1X,
+      y: userRow,
+      width: userW,
+      text: userTag,
+      marquee: true,
+      color: PALETTE.muted,
+    });
+
+    const modalItems = [
+      { id: 'fm-box', type: 'box', x: 0, y: 0, width: w, height: h, title: fitText('настройки интерфейса', Math.max(8, w - 10), true), color: PALETTE.positive },
+      modalCloseBtn('fm-close', w),
+      {
+        id: 'fm-scroll',
+        type: 'scroll',
+        x: 2,
+        y: 2,
+        width: w - 2,
+        height: scrollH,
+        label: 'настройки интерфейса',
+        contentRows: Math.max(scrollH, contentRows),
+        items: contentItems,
+      },
+    ];
     return {
       id: 'modal-overlay',
       type: 'overlay',

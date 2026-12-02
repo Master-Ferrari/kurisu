@@ -1915,7 +1915,7 @@ function buildMainItems() {
       x: innerRightX,
       y: panelTop + 1,
       width: Math.max(10, availHeaderW),
-      text: 'выбери диалог слева',
+      text: 'загрузка диалога',
       color: PALETTE.muted,
     });
   }
@@ -3743,7 +3743,7 @@ async function handleIncomingFiles(files, target = 'chat') {
 
   // Chat attachment mode
   if (!state.activeKey) {
-    showNotice('сначала выбери диалог слева');
+    showNotice('сначала выбери диалог');
     return;
   }
   const s = activeSession();
@@ -4982,10 +4982,18 @@ document.addEventListener('visibilitychange', () => {
 
 // Android WebView hardware Back button integration
 window.__amadeusBack = () => {
+  if (frame?.menu) {
+    frame.closeMenu();
+    return true;
+  }
   if (state.modal) {
     if (state.modal.kind === 'approval') getNative()?.respondApproval(state.modal.id, 'deny');
-    state.modal = null;
+    state.modal = state.modal.forProjectModal || null;
     draw();
+    return true;
+  }
+  if (state.screen === 'splash' && state.authed) {
+    enterWorkspace();
     return true;
   }
   if (state.chatSearch?.open) {
@@ -4996,13 +5004,14 @@ window.__amadeusBack = () => {
     closeGlobalSearch();
     return true;
   }
-  if (state.narrowSidebarOpen) {
-    state.narrowSidebarOpen = false;
+  if (state.rightView === 'artifacts' || state.rightView === 'storage') {
+    state.rightView = 'chat';
+    if (state.sidebarCollapsed) state.narrowSidebarOpen = true;
     draw();
     return true;
   }
-  if (state.rightView === 'artifacts' || state.rightView === 'storage') {
-    state.rightView = 'chat';
+  if (state.sidebarCollapsed && !state.narrowSidebarOpen) {
+    state.narrowSidebarOpen = true;
     draw();
     return true;
   }

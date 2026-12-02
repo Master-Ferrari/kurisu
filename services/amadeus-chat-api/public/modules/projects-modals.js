@@ -542,16 +542,16 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     const curEngine = m.engine === 'agy' && canAgy ? 'agy' : 'openclaw';
     const engRowH = canAgy ? 2 : 0;
     const w = Math.min(state.cols - 4, 68);
-    const h = 15 + engRowH;
+    const h = Math.max(10, Math.min(state.rows - 2, 12 + engRowH));
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.max(1, Math.floor((state.rows - h) / 2));
 
     const ws = m.workspace || { mode: 'none' };
     const wsLabel =
       ws.mode === 'pc'
-        ? `${ws.deviceLabel || 'ПК'}\\${ws.name || 'папка'}`
+        ? [ws.deviceLabel || 'пк', ws.localPath || ws.name].filter(Boolean).join(' · ') || 'пк'
         : ws.mode === 'vm'
-          ? `сервер Amadeus/${ws.relPath || '.'}`
+          ? (ws.relPath && ws.relPath !== '.' ? `сервер Amadeus/${ws.relPath}` : 'сервер Amadeus/')
           : 'без среды';
 
     const curModelId = m.model || '';
@@ -559,11 +559,68 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
       curEngine === 'agy' ? mm.engine === 'agy' || String(mm.id || '').startsWith('agy/') : mm.engine !== 'agy' && !String(mm.id || '').startsWith('agy/')
     );
     const curModelObj = allModels.find((mm) => mm.id === curModelId) || null;
+    const effectiveModel = curModelObj ? curModelId : '';
     const curModelShort = curModelObj
       ? curModelId.includes('/')
         ? curModelId.split('/').pop()
         : curModelId
       : 'по умолчанию';
+
+    if (!m.initialDefaults) {
+      m.initialDefaults = {
+        workspace: ws ? { ...ws } : { mode: 'none' },
+        engine: curEngine,
+        model: effectiveModel,
+        thinkingLevel: m.thinkingLevel || '',
+      };
+    }
+
+    const normRel = (r) => {
+      const cleaned = String(r || '.').trim().replace(/^\/+|\/+$/g, '');
+      return !cleaned || cleaned === '.' ? '.' : cleaned;
+    };
+    const normLocalPath = (p) => {
+      const s = String(p || '').trim().replace(/[\\/]+$/, '').replace(/\\/g, '/');
+      return /^[a-zA-Z]:/.test(s) ? s.toLowerCase() : s;
+    };
+    const sameWs = (a, b) => {
+      const ma = a?.mode || 'none';
+      const mb = b?.mode || 'none';
+      if (ma !== mb) return false;
+      if (ma === 'none') return true;
+      if (ma === 'vm') {
+        const absA = String(a.absPath || '').trim().replace(/\/+$/, '');
+        const absB = String(b.absPath || '').trim().replace(/\/+$/, '');
+        if (absA && absB) return absA === absB;
+        const rA = String(a.rootId || '').trim();
+        const rB = String(b.rootId || '').trim();
+        return (!rA || !rB || rA === rB) && normRel(a.relPath) === normRel(b.relPath);
+      }
+      if (ma === 'pc') {
+        const aLbl = String(a.deviceLabel || '').trim().toLowerCase();
+        const bLbl = String(b.deviceLabel || '').trim().toLowerCase();
+        const sameDev =
+          (a.bindingId && b.bindingId && a.bindingId === b.bindingId) ||
+          (a.deviceId && b.deviceId && a.deviceId === b.deviceId) ||
+          (aLbl && bLbl && aLbl === bLbl) ||
+          (!a.bindingId && !b.bindingId && !a.deviceId && !b.deviceId && (!aLbl || !bLbl));
+        if (!sameDev) return false;
+        const pA = normLocalPath(a.localPath);
+        const pB = normLocalPath(b.localPath);
+        if (pA && pB) return pA === pB;
+        return pA === pB && String(a.name || '').trim() === String(b.name || '').trim();
+      }
+      return false;
+    };
+
+    const init = m.initialDefaults;
+    const isChanged = !(
+      sameWs(init.workspace, ws) &&
+      (init.engine || 'openclaw') === curEngine &&
+      (init.model || '') === effectiveModel &&
+      (init.thinkingLevel || '') === (m.thinkingLevel || '')
+    );
+
     const modelLbl = `[модель:${fitText(curModelShort, 22, true)}]`;
     const modelMenuW = textWidth(modelLbl) + 2;
     const modelOptions = [
@@ -610,14 +667,20 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
       })),
     ];
 
-    const save = async () => {
+    const dismissPd = () => {
       if (m.busy) return;
+      state.modal = null;
+      draw();
+    };
+
+    const save = async () => {
+      if (m.busy || !isChanged) return;
       m.busy = true;
       draw();
       const payload = {
         workspace: m.workspace || { mode: 'none' },
         engine: curEngine,
-        model: curModelObj ? m.model || '' : '',
+        model: effectiveModel,
         thinkingLevel: m.thinkingLevel || '',
       };
       if (isUngrouped) {
@@ -633,6 +696,13 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     const wsClearTxt = `[сбросить]`;
     const ocBtnTxt = curEngine === 'openclaw' ? '[● openclaw]' : '[openclaw]';
     const agyBtnTxt = curEngine === 'agy' ? '[● AGY]' : '[AGY]';
+    const borderCol = PALETTE.positive;
+    const cancelTxt = '[отмена]';
+    const cancelW = textWidth(cancelTxt);
+    const cancelX = Math.max(2, w - cancelW - 2);
+    const applyTxt = m.busy ? '[применение…]' : '[применить]';
+    const applyW = textWidth(applyTxt);
+    const applyX = Math.max(2, w - applyW - 2);
 
     return {
       id: 'modal-overlay',
@@ -642,11 +712,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
       width: w,
       height: h,
       label: 'настроить стандартный чат',
-      onDismiss: () => {
-        if (m.busy) return;
-        state.modal = null;
-        draw();
-      },
+      onDismiss: dismissPd,
       items: [
         {
           id: 'pd-box',
@@ -655,11 +721,22 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           y: 0,
           width: w,
           height: h,
-          title: fitText(isUngrouped ? 'стандартный чат · без проекта' : `стандартный чат · ${proj.name}`, w - 10, true),
-          color: PALETTE.positive,
-          dividers: [h - 4],
+          title: fitText(isUngrouped ? 'стандартный чат · без проекта' : `стандартный чат · ${proj.name}`, Math.max(10, cancelX - 4), true),
+          color: borderCol,
         },
-        modalCloseBtn('pd-close', w),
+        {
+          id: 'pd-cancel',
+          type: 'button',
+          x: cancelX,
+          y: 0,
+          text: cancelTxt,
+          disabled: Boolean(m.busy),
+          color: PALETTE.muted,
+          intent: 'danger',
+          bg: PALETTE.overlayBg,
+          label: 'отмена',
+          onActivate: dismissPd,
+        },
         {
           id: 'pd-hint',
           type: 'text',
@@ -677,7 +754,8 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           x: 3,
           y: 4,
           width: w - 6,
-          text: `среда: ${fitText(wsLabel, Math.max(10, w - 14), true)}`,
+          text: `среда: ${wsLabel}`,
+          marquee: true,
           color: ws.mode !== 'none' ? PALETTE.green : PALETTE.foreground,
         },
         {
@@ -756,29 +834,22 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           label: 'усердие по умолчанию',
           options: thinkOptions,
         },
-        {
-          id: 'pd-save',
-          type: 'button',
-          x: 3,
-          y: h - 2,
-          text: m.busy ? '[сохранение…]' : '[сохранить]',
-          disabled: Boolean(m.busy),
-          color: PALETTE.positive,
-          onActivate: save,
-        },
-        {
-          id: 'pd-cancel',
-          type: 'button',
-          x: 18,
-          y: h - 2,
-          text: '[отмена]',
-          disabled: Boolean(m.busy),
-          color: PALETTE.muted,
-          onActivate: () => {
-            state.modal = null;
-            draw();
-          },
-        },
+        ...(isChanged || m.busy
+          ? [
+              {
+                id: 'pd-save',
+                type: 'button',
+                x: applyX,
+                y: h - 1,
+                text: applyTxt,
+                disabled: Boolean(m.busy),
+                color: borderCol,
+                bg: PALETTE.overlayBg,
+                label: 'применить настройки стандартного чата',
+                onActivate: save,
+              },
+            ]
+          : []),
       ],
     };
   }
