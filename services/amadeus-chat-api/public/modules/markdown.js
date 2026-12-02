@@ -13,8 +13,16 @@ export function setMarkdownUiHandlers({ onRedraw = null, onPreviewImage = null }
   mdUiHandlers = { onRedraw, onPreviewImage };
 }
 
+const PARSE_BLOCKS_CACHE = new Map();
+const PARSE_BLOCKS_CACHE_MAX = 500;
+const PLAIN_INLINE_MD_RE = /[\\*_`~[]|https?:\/\/|conversation:\/\//i;
+
 export function parseInlineMarkdown(raw, baseStyle = {}, linksOut = null) {
   const s = String(raw || '');
+  if (!s) return [];
+  if (!PLAIN_INLINE_MD_RE.test(s)) {
+    return [{ ...baseStyle, text: s }];
+  }
   const runs = [];
   let buf = '';
   const flush = () => {
@@ -150,7 +158,7 @@ export function wrapRichRuns(runs, maxWidth) {
     curLine = [];
     curW = 0;
   };
-  const appendRun = (style, text) => {
+  const appendRun = (style, text, knownWidth = -1) => {
     if (!text) return;
     const prev = curLine[curLine.length - 1];
     if (
@@ -167,23 +175,29 @@ export function wrapRichRuns(runs, maxWidth) {
     } else {
       curLine.push({ ...style, text });
     }
-    curW += textWidth(text);
+    curW += knownWidth >= 0 ? knownWidth : textWidth(text);
   };
 
   for (const run of runs) {
     if (!run || !run.text) continue;
     const { text: raw, ...style } = run;
-    const tokens = String(raw).replace(/\t/g, '    ').split(/( +)/);
+    const str = String(raw).indexOf('\t') >= 0 ? String(raw).replace(/\t/g, '    ') : String(raw);
+    const totalW = textWidth(str);
+    if (curW + totalW <= width) {
+      appendRun(style, str, totalW);
+      continue;
+    }
+    const tokens = str.split(/( +)/);
     for (const tok of tokens) {
       if (!tok) continue;
       const tw = textWidth(tok);
       if (curW + tw <= width) {
-        appendRun(style, tok);
-      } else if (/^ +$/.test(tok)) {
+        appendRun(style, tok, tw);
+      } else if (tok.charCodeAt(0) === 32 && tok.trim().length === 0) {
         if (curW > 0) pushLine();
       } else if (tw <= width) {
         if (curW > 0) pushLine();
-        appendRun(style, tok);
+        appendRun(style, tok, tw);
       } else {
         if (curW > 0) pushLine();
         let chunk = '';
@@ -191,7 +205,7 @@ export function wrapRichRuns(runs, maxWidth) {
         for (const ch of [...tok]) {
           const gw = textWidth(ch);
           if (cw + gw > width && chunk) {
-            appendRun(style, chunk);
+            appendRun(style, chunk, cw);
             pushLine();
             chunk = '';
             cw = 0;
@@ -199,7 +213,7 @@ export function wrapRichRuns(runs, maxWidth) {
           chunk += ch;
           cw += gw;
         }
-        if (chunk) appendRun(style, chunk);
+        if (chunk) appendRun(style, chunk, cw);
       }
     }
   }
@@ -231,7 +245,14 @@ export function splitTableRow(line) {
 }
 
 export function parseMessageBlocks(raw) {
-  const text = String(raw || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const rawStr = String(raw || '');
+  const cached = PARSE_BLOCKS_CACHE.get(rawStr);
+  if (cached) {
+    PARSE_BLOCKS_CACHE.delete(rawStr);
+    PARSE_BLOCKS_CACHE.set(rawStr, cached);
+    return cached;
+  }
+  const text = rawStr.indexOf('\r') >= 0 ? rawStr.replace(/\r\n/g, '\n').replace(/\r/g, '\n') : rawStr;
   const parts = [];
   const pushTextChunk = (chunk) => {
     const lines = chunk.split('\n');
@@ -377,10 +398,12 @@ export function parseMessageBlocks(raw) {
         .map((s) => s.trim())
         .filter((s, si, arr) => s.length > 0 || arr.length === 1);
       const parsedSlides = rawSlides.map((slideRaw) => {
-        const sb = parseMessageBlocks(slideRaw);
-        while (sb.length > 1 && sb[0].kind === 'line' && !sb[0].text.trim()) sb.shift();
-        while (sb.length > 1 && sb[sb.length - 1].kind === 'line' && !sb[sb.length - 1].text.trim()) sb.pop();
-        return sb;
+        const sbRaw = parseMessageBlocks(slideRaw);
+        let s0 = 0;
+        let s1 = sbRaw.length;
+        while (s1 - s0 > 1 && sbRaw[s0].kind === 'line' && !sbRaw[s0].text.trim()) s0++;
+        while (s1 - s0 > 1 && sbRaw[s1 - 1].kind === 'line' && !sbRaw[s1 - 1].text.trim()) s1--;
+        return s0 === 0 && s1 === sbRaw.length ? sbRaw : sbRaw.slice(s0, s1);
       });
       parts.push({ kind: 'carousel', slides: parsedSlides.length ? parsedSlides : [[{ kind: 'line', text: '' }]] });
     } else if (lowLang === 'mermaid') {
@@ -392,6 +415,11 @@ export function parseMessageBlocks(raw) {
   }
   flushTextBuf();
   if (!parts.length) parts.push({ kind: 'line', text: '' });
+  if (PARSE_BLOCKS_CACHE.size >= PARSE_BLOCKS_CACHE_MAX) {
+    const oldestKey = PARSE_BLOCKS_CACHE.keys().next().value;
+    PARSE_BLOCKS_CACHE.delete(oldestKey);
+  }
+  PARSE_BLOCKS_CACHE.set(rawStr, parts);
   return parts;
 }
 

@@ -4,6 +4,9 @@ import { formatBytes, formatShortTime, formatTokensShort } from './formatters.js
 import { extractExplorerLinks, parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js';
 import { buildChatSettingsCardItems } from './modals.js';
 
+const messageLayoutCache = new WeakMap();
+const MAX_VARIANTS_PER_MSG = 3;
+
 export function buildMessageItems(ctx, innerW, viewH) {
   const {
     state,
@@ -218,6 +221,57 @@ export function buildMessageItems(ctx, innerW, viewH) {
         matchRows: [],
       }
     : null;
+
+  const openInlineOrCardLink = (rawUrl, label = '') => {
+    const url = String(rawUrl || '').trim();
+    if (!url) return;
+    const ownerId = state.me?.owner || '';
+    if (/^conversation:\/\//i.test(url)) {
+      const convId = url.replace(/^conversation:\/\//i, '').replace(/[/?#].*$/, '').trim();
+      openConversationLink?.(convId, label || 'разговор');
+    } else if (/^https?:\/\//i.test(url)) {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    } else if (/^explorer:\/\//i.test(url)) {
+      let target = url.replace(/^explorer:\/\//i, '');
+      try { target = decodeURIComponent(target); } catch {}
+      openExplorerLink({ path: target, label: label || target });
+    } else if (/^file:\/\//i.test(url)) {
+      let cleanFilePath = url.replace(/^file:\/\//i, '').replace(/#.*$/, '');
+      try { cleanFilePath = decodeURIComponent(cleanFilePath); } catch {}
+      const baseName = cleanFilePath.split('/').pop() || '';
+      const isMdFile = /\.(?:md|markdown)$/i.test(cleanFilePath);
+      const storageMarker = ownerId ? `/user-repos/${ownerId}` : '';
+      const inPersonalStorage = Boolean(storageMarker && cleanFilePath.includes(storageMarker));
+      if (isMdFile) {
+        openMarkdownArtifactByPath(cleanFilePath, label || baseName);
+      } else if (inPersonalStorage) {
+        const rel = cleanFilePath.slice(cleanFilePath.indexOf(storageMarker) + storageMarker.length).replace(/^\/+/, '');
+        const parts = rel ? rel.split('/') : [];
+        const dirRel = parts.length > 1 ? parts.slice(0, -1).join('/') : '.';
+        openStorageView?.(dirRel, rel);
+      } else if (getNative()?.openInExplorer) {
+        openExplorerLink({ path: cleanFilePath, label: baseName || cleanFilePath });
+      } else {
+        navigator.clipboard?.writeText(cleanFilePath).catch(() => {});
+        showNotice(`путь скопирован: ${cleanFilePath}`);
+      }
+    }
+  };
+
+  // Precompute nearest previous/next user entryId in O(N) instead of O(N^2)
+  const prevUserIds = new Array(list.length);
+  const nextUserIds = new Array(list.length);
+  let lastUserEid = null;
+  for (let i = 0; i < list.length; i++) {
+    prevUserIds[i] = lastUserEid;
+    if (list[i].role === 'user' && list[i].entryId) lastUserEid = list[i].entryId;
+  }
+  let nextUserEid = null;
+  for (let i = list.length - 1; i >= 0; i--) {
+    nextUserIds[i] = nextUserEid;
+    if (list[i].role === 'user' && list[i].entryId) nextUserEid = list[i].entryId;
+  }
+
   for (let idx = 0; idx < list.length; idx++) {
     const m = list[idx];
     const isUser = m.role === 'user';
@@ -299,10 +353,10 @@ export function buildMessageItems(ctx, innerW, viewH) {
           forkTargetId = m.entryId;
           rewindTargetId = m.entryId;
         } else if (!isUser) {
-          const prevUser = [...list.slice(0, idx)].reverse().find((x) => x.role === 'user' && x.entryId);
-          const nextUser = list.slice(idx + 1).find((x) => x.role === 'user' && x.entryId);
-          forkTargetId = (nextUser || prevUser)?.entryId || null;
-          rewindTargetId = prevUser?.entryId || null;
+          const prevUserId = prevUserIds[idx];
+          const nextUserId = nextUserIds[idx];
+          forkTargetId = nextUserId || prevUserId || null;
+          rewindTargetId = prevUserId || null;
         }
       }
       if (forkTargetId) {
@@ -346,66 +400,90 @@ export function buildMessageItems(ctx, innerW, viewH) {
       seenMdLinks.add(lnk.url);
       mdLinks.push(lnk);
     };
-    const blocks = parseMessageBlocks(displayRawText);
+    const rawBlocks = parseMessageBlocks(displayRawText);
     const bodyW = Math.max(12, contentW - 2);
-    // Trim leading/trailing empty 'line' blocks around code/tables
-    while (blocks.length > 1 && blocks[0].kind === 'line' && !blocks[0].text.trim()) blocks.shift();
-    while (blocks.length > 1 && blocks[blocks.length - 1].kind === 'line' && !blocks[blocks.length - 1].text.trim()) blocks.pop();
-
-    const openInlineOrCardLink = (rawUrl, label = '') => {
-      const url = String(rawUrl || '').trim();
-      if (!url) return;
-      const ownerId = state.me?.owner || '';
-      if (/^conversation:\/\//i.test(url)) {
-        const convId = url.replace(/^conversation:\/\//i, '').replace(/[/?#].*$/, '').trim();
-        openConversationLink?.(convId, label || 'разговор');
-      } else if (/^https?:\/\//i.test(url)) {
-        window.open(url, '_blank', 'noopener,noreferrer');
-      } else if (/^explorer:\/\//i.test(url)) {
-        let target = url.replace(/^explorer:\/\//i, '');
-        try { target = decodeURIComponent(target); } catch {}
-        openExplorerLink({ path: target, label: label || target });
-      } else if (/^file:\/\//i.test(url)) {
-        let cleanFilePath = url.replace(/^file:\/\//i, '').replace(/#.*$/, '');
-        try { cleanFilePath = decodeURIComponent(cleanFilePath); } catch {}
-        const baseName = cleanFilePath.split('/').pop() || '';
-        const isMdFile = /\.(?:md|markdown)$/i.test(cleanFilePath);
-        const storageMarker = ownerId ? `/user-repos/${ownerId}` : '';
-        const inPersonalStorage = Boolean(storageMarker && cleanFilePath.includes(storageMarker));
-        if (isMdFile) {
-          openMarkdownArtifactByPath(cleanFilePath, label || baseName);
-        } else if (inPersonalStorage) {
-          const rel = cleanFilePath.slice(cleanFilePath.indexOf(storageMarker) + storageMarker.length).replace(/^\/+/, '');
-          const parts = rel ? rel.split('/') : [];
-          const dirRel = parts.length > 1 ? parts.slice(0, -1).join('/') : '.';
-          openStorageView?.(dirRel, rel);
-        } else if (getNative()?.openInExplorer) {
-          openExplorerLink({ path: cleanFilePath, label: baseName || cleanFilePath });
-        } else {
-          navigator.clipboard?.writeText(cleanFilePath).catch(() => {});
-          showNotice(`путь скопирован: ${cleanFilePath}`);
-        }
-      }
-    };
+    // Trim leading/trailing empty 'line' blocks around code/tables without mutating cached blocks
+    let bStart = 0;
+    let bEnd = rawBlocks.length;
+    while (bEnd - bStart > 1 && rawBlocks[bStart].kind === 'line' && !rawBlocks[bStart].text.trim()) bStart++;
+    while (bEnd - bStart > 1 && rawBlocks[bEnd - 1].kind === 'line' && !rawBlocks[bEnd - 1].text.trim()) bEnd--;
+    const blocks = bStart === 0 && bEnd === rawBlocks.length ? rawBlocks : rawBlocks.slice(bStart, bEnd);
 
     if (displayRawText || !m.streaming) {
-      const rendered = renderMarkdownBlocksToItems(blocks, {
-        idPrefix: `m${idx}`,
-        startY: y,
-        bodyX: 3,
-        bodyW,
-        railColor,
-        baseTextColor,
-        copiedCodeKey: state.copiedCodeKey,
-        onCopyCode: copyCode,
-        onCollectLink: collectLink,
-        onOpenLink: openInlineOrCardLink,
-        searchHighlight,
-        isStreaming: Boolean(m.streaming),
-        messageFiles: m.files || null,
-      });
-      items.push(...rendered.items);
-      y = rendered.endY;
+      const canCacheLayout =
+        !m.streaming &&
+        !isQueued &&
+        !rawSearchQ &&
+        !blocks.some((b) => b.kind === 'mermaid' || b.kind === 'carousel' || b.kind === 'image');
+      if (canCacheLayout) {
+        let variants = messageLayoutCache.get(m);
+        if (!variants) {
+          variants = new Map();
+          messageLayoutCache.set(m, variants);
+        }
+        const copiedThis = state.copiedCodeKey && state.copiedCodeKey.startsWith(`m${idx}-`) ? state.copiedCodeKey : '';
+        const cacheKey = `${idx}|${bodyW}|${baseTextColor}|${railColor}|${PALETTE.codeBg}|${PALETTE.codeInk}|${PALETTE.positive}|${PALETTE.dim}|${PALETTE.muted}|${copiedThis}|${displayRawText.length}:${displayRawText}`;
+        let cached = variants.get(cacheKey);
+        if (!cached) {
+          const cachedLinks = [];
+          const seenCached = new Set();
+          const rendered = renderMarkdownBlocksToItems(blocks, {
+            idPrefix: `m${idx}`,
+            startY: 0,
+            bodyX: 3,
+            bodyW,
+            railColor,
+            baseTextColor,
+            copiedCodeKey: copiedThis || null,
+            onCopyCode: copyCode,
+            onCollectLink: (lnk) => {
+              if (!lnk?.url || seenCached.has(lnk.url)) return;
+              seenCached.add(lnk.url);
+              cachedLinks.push(lnk);
+            },
+            onOpenLink: openInlineOrCardLink,
+            searchHighlight: null,
+            isStreaming: false,
+            messageFiles: m.files || null,
+          });
+          cached = { items: rendered.items, height: rendered.endY, links: cachedLinks };
+          if (variants.size >= MAX_VARIANTS_PER_MSG) {
+            const oldestKey = variants.keys().next().value;
+            variants.delete(oldestKey);
+          }
+          variants.set(cacheKey, cached);
+        } else {
+          // Refresh LRU order
+          variants.delete(cacheKey);
+          variants.set(cacheKey, cached);
+        }
+        const yOff = y;
+        const relItems = cached.items;
+        for (let k = 0; k < relItems.length; k++) {
+          const it = relItems[k];
+          items.push({ ...it, y: it.y + yOff });
+        }
+        for (let k = 0; k < cached.links.length; k++) collectLink(cached.links[k]);
+        y += cached.height;
+      } else {
+        const rendered = renderMarkdownBlocksToItems(blocks, {
+          idPrefix: `m${idx}`,
+          startY: y,
+          bodyX: 3,
+          bodyW,
+          railColor,
+          baseTextColor,
+          copiedCodeKey: state.copiedCodeKey,
+          onCopyCode: copyCode,
+          onCollectLink: collectLink,
+          onOpenLink: openInlineOrCardLink,
+          searchHighlight,
+          isStreaming: Boolean(m.streaming),
+          messageFiles: m.files || null,
+        });
+        items.push(...rendered.items);
+        y = rendered.endY;
+      }
     }
 
     // Render live subtask status (AGY & Codex) inside the streaming bubble

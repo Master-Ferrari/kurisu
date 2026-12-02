@@ -370,30 +370,79 @@ function syncMinWindowSize() {
   }
 }
 
-function applyFontSize(nextSize) {
-  const clamped = FONT_SIZES.includes(nextSize)
-    ? nextSize
-    : FONT_SIZES.reduce((best, s) => (Math.abs(s - nextSize) < Math.abs(best - nextSize) ? s : best), DEFAULT_FONT_SIZE);
-  const prev = state.fontSize;
-  if (clamped === prev) return;
+let fontSizeRaf = 0;
+let pendingFontTarget = null;
+let pendingFontOrigin = null;
+let fontApplySeq = 0;
+let fontScaleInFlight = false;
+let fontScaleFallbackTimer = null;
+
+function commitFontSize(prev, clamped) {
+  const seq = ++fontApplySeq;
+  if (fontScaleFallbackTimer) {
+    clearTimeout(fontScaleFallbackTimer);
+    fontScaleFallbackTimer = null;
+  }
   state.fontSize = clamped;
   savePref(FONT_SIZE_PREF_KEY, String(clamped));
-  const metrics = getCellMetrics(clamped);
-  const g = computeGridSize();
-  state.cols = g.cols;
-  state.rows = g.rows;
-  if (state.narrowSidebarOpen && !isNarrowWindow()) {
-    state.narrowSidebarOpen = false;
-  }
-  frame.setMetricsAndGrid(metrics, state.cols, state.rows);
-  draw();
-  scheduleReflowBurst();
+
+  const applyMetricsAndDraw = () => {
+    const metrics = getCellMetrics(state.fontSize);
+    const g = computeGridSize();
+    state.cols = g.cols;
+    state.rows = g.rows;
+    if (state.narrowSidebarOpen && !isNarrowWindow()) {
+      state.narrowSidebarOpen = false;
+    }
+    frame.setMetricsAndGrid(metrics, state.cols, state.rows);
+    draw();
+  };
+
   const native = getNative();
+  if (native && !state.maximized) {
+    fontScaleInFlight = true;
+    let rendered = false;
+    const finish = () => {
+      if (seq !== fontApplySeq) return;
+      if (fontScaleFallbackTimer) {
+        clearTimeout(fontScaleFallbackTimer);
+        fontScaleFallbackTimer = null;
+      }
+      fontScaleInFlight = false;
+      if (!rendered) {
+        rendered = true;
+        applyMetricsAndDraw();
+      } else {
+        reflowGridNow(false);
+      }
+      syncWindowMaximized();
+      scheduleReflowBurst();
+    };
+    fontScaleFallbackTimer = setTimeout(() => {
+      fontScaleFallbackTimer = null;
+      if (seq !== fontApplySeq || rendered) return;
+      fontScaleInFlight = false;
+      rendered = true;
+      applyMetricsAndDraw();
+    }, 55);
+    Promise.allSettled([
+      Promise.resolve(syncMinWindowSize()),
+      Promise.resolve(native.scaleWindow(prev, clamped)),
+    ]).then(() => {
+      requestAnimationFrame(finish);
+    });
+    return;
+  }
+
+  fontScaleInFlight = false;
+  applyMetricsAndDraw();
+  scheduleReflowBurst();
   if (native) {
     Promise.allSettled([
       Promise.resolve(syncMinWindowSize()),
       Promise.resolve(native.scaleWindow(prev, clamped)),
     ]).then(() => {
+      if (seq !== fontApplySeq) return;
       reflowGridNow(false);
       syncWindowMaximized();
       scheduleReflowBurst();
@@ -401,8 +450,29 @@ function applyFontSize(nextSize) {
   }
 }
 
+function applyFontSize(nextSize) {
+  const clamped = FONT_SIZES.includes(nextSize)
+    ? nextSize
+    : FONT_SIZES.reduce((best, s) => (Math.abs(s - nextSize) < Math.abs(best - nextSize) ? s : best), DEFAULT_FONT_SIZE);
+  const currentEffective = pendingFontTarget !== null ? pendingFontTarget : state.fontSize;
+  if (clamped === currentEffective) return;
+  if (pendingFontOrigin === null) pendingFontOrigin = state.fontSize;
+  pendingFontTarget = clamped;
+  if (fontSizeRaf) return;
+  fontSizeRaf = requestAnimationFrame(() => {
+    fontSizeRaf = 0;
+    const fromSize = pendingFontOrigin !== null ? pendingFontOrigin : state.fontSize;
+    const toSize = pendingFontTarget;
+    pendingFontOrigin = null;
+    pendingFontTarget = null;
+    if (toSize === null || toSize === fromSize) return;
+    commitFontSize(fromSize, toSize);
+  });
+}
+
 function stepFontSize(delta) {
-  const idx = FONT_SIZES.indexOf(state.fontSize);
+  const curSize = pendingFontTarget !== null ? pendingFontTarget : state.fontSize;
+  const idx = FONT_SIZES.indexOf(curSize);
   const curIdx = idx >= 0 ? idx : FONT_SIZES.indexOf(DEFAULT_FONT_SIZE);
   const nextIdx = Math.max(0, Math.min(FONT_SIZES.length - 1, curIdx + delta));
   applyFontSize(FONT_SIZES[nextIdx]);
@@ -639,6 +709,7 @@ function computeGridSize() {
 }
 
 function reflowGridNow(forceDraw = false) {
+  if (fontScaleInFlight && !forceDraw) return false;
   const next = computeGridSize();
   if (
     next.cols !== state.cols ||
@@ -650,7 +721,7 @@ function reflowGridNow(forceDraw = false) {
     if (state.narrowSidebarOpen && !isNarrowWindow()) {
       state.narrowSidebarOpen = false;
     }
-    frame.resizeGrid(state.cols, state.rows);
+    frame.resizeGrid(state.cols, state.rows, true);
     draw();
     return true;
   }
@@ -5236,8 +5307,13 @@ if (window.visualViewport) {
   window.visualViewport.addEventListener('resize', onViewportChange);
 }
 if (typeof ResizeObserver !== 'undefined') {
+  let roRaf = 0;
   const ro = new ResizeObserver(() => {
-    reflowGridNow(false);
+    if (roRaf) return;
+    roRaf = requestAnimationFrame(() => {
+      roRaf = 0;
+      reflowGridNow(false);
+    });
   });
   ro.observe(document.documentElement);
   const surfEl = document.getElementById('surface');

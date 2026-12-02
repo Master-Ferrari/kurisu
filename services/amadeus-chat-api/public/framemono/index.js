@@ -291,6 +291,10 @@ export class FrameMono {
     this.disposed = false;
     this.inputUnderlines = [];
     this.overlayScrim = null;
+    this._laidOutStart = 0;
+    this._laidOutEnd = 0;
+    this._selStartRow = 0;
+    this._selEndRow = 0;
 
     this.element = document.createElement('div');
     this.element.className = 'fm';
@@ -526,11 +530,13 @@ export class FrameMono {
   }
 
   marqueeAt(x, y) {
-    return [...this.items].reverse().find((i) => {
-      if (!this.isMarqueeItem(i)) return false;
+    for (let k = this.items.length - 1; k >= 0; k--) {
+      const i = this.items[k];
+      if (!this.isMarqueeItem(i)) continue;
       const hitW = i.width ?? i.marqueeWidth ?? 1;
-      return x >= i.x && x < i.x + hitW && y >= i.y && y < i.y + (i.height ?? 1);
-    }) || null;
+      if (x >= i.x && x < i.x + hitW && y >= i.y && y < i.y + (i.height ?? 1)) return i;
+    }
+    return null;
   }
 
   setMarqueeTarget(item, immediate = false) {
@@ -591,15 +597,75 @@ export class FrameMono {
         return !option.disabled && x >= m.x + 2 && x < m.x + 2 + width ? { menuIndex: index } : null;
       }
     }
-    return [...this.items].reverse().find(
-      (i) =>
-        ['button', 'link', 'menu', 'input', 'textarea'].includes(i.type) &&
+    for (let k = this.items.length - 1; k >= 0; k--) {
+      const i = this.items[k];
+      const t = i.type;
+      if (
+        (t === 'button' || t === 'link' || t === 'menu' || t === 'input' || t === 'textarea') &&
         !i.disabled &&
-        x >= i.x + this.actionOffset(i) &&
-        x < i.x + (i.type === 'input' || i.type === 'textarea' ? i.width : this.actionWidth(i)) &&
         y >= i.y &&
-        y < i.y + (i.height ?? 1)
-    );
+        y < i.y + (i.height ?? 1) &&
+        x >= i.x + this.actionOffset(i) &&
+        x < i.x + (t === 'input' || t === 'textarea' ? i.width : this.actionWidth(i))
+      ) {
+        return i;
+      }
+    }
+    return undefined;
+  }
+
+  visibleRowBounds(bufferRows = 24) {
+    if (!this.scrollHost) {
+      return { startRow: 0, endRow: this.rows, visStart: 0, visEnd: this.rows };
+    }
+    const ch = this.cellHeight || 1;
+    const hostH = this.scrollHost.clientHeight || (this.viewportRows ?? this.rows) * ch;
+    const visRows = Math.min(this.rows, Math.max(4, Math.ceil(hostH / ch) + 2));
+    const visStart = Math.max(0, Math.min(Math.max(0, this.rows - visRows), Math.floor(this.scrollHost.scrollTop / ch)));
+    const visEnd = Math.min(this.rows, visStart + visRows);
+    const startRow = Math.max(0, visStart - bufferRows);
+    const endRow = Math.min(this.rows, visEnd + bufferRows);
+    return { startRow, endRow, visStart, visEnd };
+  }
+
+  reconcileVirtualNodes(startRow, endRow) {
+    const keepIds = new Set();
+    for (let k = 0; k < this.items.length; k++) {
+      const item = this.items[k];
+      const t = item.type;
+      if (t === 'art' || t === 'box' || t === 'vline' || t === 'line' || t === 'text' || t === 'rich') continue;
+      const ih = item.height ?? 1;
+      const inRange = item.y + ih > startRow && item.y < endRow;
+      const pinned = item.id === this.focused || item.id === this.menuId || t === 'scroll' || t === 'overlay';
+      if (inRange || pinned) {
+        keepIds.add(item.id);
+        this.reconcile(item);
+      }
+    }
+    for (const [id, entry] of this.nodes) {
+      if (!keepIds.has(id)) {
+        entry.view?.dispose();
+        entry.rail?.remove();
+        entry.scrim?.remove();
+        entry.el.remove();
+        this.nodes.delete(id);
+      }
+    }
+  }
+
+  syncVirtualWindow(force = false) {
+    if (!this.scrollHost || this.disposed) return false;
+    const { startRow, endRow, visStart, visEnd } = this.visibleRowBounds(24);
+    const margin = 4;
+    const needRelayout =
+      force ||
+      this._laidOutEnd <= this._laidOutStart ||
+      visStart < this._laidOutStart + (this._laidOutStart > 0 ? margin : 0) ||
+      visEnd > this._laidOutEnd - (this._laidOutEnd < this.rows ? margin : 0);
+    if (!needRelayout) return false;
+    this.reconcileVirtualNodes(startRow, endRow);
+    this.layoutCells();
+    return true;
   }
 
   scheduleSyncSelection() {
@@ -613,24 +679,47 @@ export class FrameMono {
   syncSelection() {
     const rows = this.grid.cells;
     const rowCount = rows.length;
-    const lines = new Array(rowCount);
-    for (let y = 0; y < rowCount; y++) {
+    let startRow = 0;
+    let endRow = rowCount;
+    if (this.scrollHost) {
+      const bounds = this.visibleRowBounds(24);
+      startRow = Math.max(0, Math.min(rowCount, bounds.startRow));
+      endRow = Math.max(startRow, Math.min(rowCount, bounds.endRow));
+    }
+    const span = endRow - startRow;
+    const lines = new Array(span);
+    for (let y = startRow; y < endRow; y++) {
       const row = rows[y];
       let s = '';
-      for (let x = 0; x < row.length; x++) {
-        const c = row[x];
-        if (!c) s += ' ';
-        else if (!c.continuation) s += c.glyph ?? ' ';
+      if (row) {
+        for (let x = 0; x < row.length; x++) {
+          const c = row[x];
+          if (!c) s += ' ';
+          else if (!c.continuation) s += c.glyph ?? ' ';
+        }
       }
-      lines[y] = s;
+      lines[y - startRow] = s;
     }
     const text = lines.join('\n');
-    if (this.selectionText.data === text) return;
+    const sameWindow = this._selStartRow === startRow && this._selEndRow === endRow;
+    if (sameWindow && this.selectionText.data === text) return;
+    this._selStartRow = startRow;
+    this._selEndRow = endRow;
+    if (this.scrollHost && (startRow > 0 || endRow < rowCount)) {
+      this.selection.style.top = startRow * this.cellHeight + 'px';
+      this.selection.style.bottom = 'auto';
+      this.selection.style.height = span * this.cellHeight + 'px';
+    } else {
+      this.selection.style.top = '0px';
+      this.selection.style.bottom = '0px';
+      this.selection.style.height = '';
+    }
     const isTouchDevice =
       typeof window !== 'undefined' &&
       (Boolean(window.AmadeusAndroid) || window.matchMedia?.('(pointer: coarse)')?.matches);
     const selection = window.getSelection();
     const inside =
+      sameWindow &&
       !isTouchDevice &&
       selection &&
       this.selection.contains(selection.anchorNode) &&
@@ -659,27 +748,29 @@ export class FrameMono {
         pending = '';
       }
     };
-    for (let y = 0; y < rowCount; y++) {
+    for (let y = startRow; y < endRow; y++) {
       const row = rows[y];
-      for (let x = 0; x < row.length; x++) {
-        const cell = row[x];
-        if (cell?.continuation) continue;
-        const glyph = cell?.glyph ?? ' ';
-        if (cell && glyph !== ' ' && !hasPtMonoGlyph(glyph)) {
-          special = true;
-          flush();
-          const box = document.createElement('span');
-          box.className = 'fm-fallback';
-          box.style.width = cell.width * this.cellWidth + 'px';
-          const ink = document.createElement('span');
-          ink.textContent = glyph;
-          box.append(ink);
-          fragment.append(box);
-        } else {
-          pending += glyph;
+      if (row) {
+        for (let x = 0; x < row.length; x++) {
+          const cell = row[x];
+          if (cell?.continuation) continue;
+          const glyph = cell?.glyph ?? ' ';
+          if (cell && glyph !== ' ' && !hasPtMonoGlyph(glyph)) {
+            special = true;
+            flush();
+            const box = document.createElement('span');
+            box.className = 'fm-fallback';
+            box.style.width = cell.width * this.cellWidth + 'px';
+            const ink = document.createElement('span');
+            ink.textContent = glyph;
+            box.append(ink);
+            fragment.append(box);
+          } else {
+            pending += glyph;
+          }
         }
       }
-      if (y < this.rows - 1) pending += '\n';
+      if (y < endRow - 1) pending += '\n';
     }
     flush();
     this.selection.replaceChildren(special ? fragment : this.selectionText);
@@ -709,12 +800,14 @@ export class FrameMono {
     return this;
   }
 
-  resizeGrid(columns, rows) {
+  resizeGrid(columns, rows, skipPaint = false) {
     if (this.columns === columns && this.rows === rows) return this;
     this.columns = columns;
     this.rows = rows;
     this.grid = new Grid(columns, rows);
-    this.resize();
+    this._laidOutStart = 0;
+    this._laidOutEnd = 0;
+    this.resize(skipPaint);
     return this;
   }
 
@@ -844,6 +937,8 @@ export class FrameMono {
       this.columns = columns;
       this.rows = rows;
       this.grid = new Grid(columns, rows);
+      this._laidOutStart = 0;
+      this._laidOutEnd = 0;
       this.resize(true);
     }
     return this;
@@ -879,16 +974,21 @@ export class FrameMono {
         this.closeMenu();
       }
     }
-    for (const [id, entry] of this.nodes) {
-      if (!ids.has(id)) {
-        entry.view?.dispose();
-        entry.rail?.remove();
-        entry.scrim?.remove();
-        entry.el.remove();
-        this.nodes.delete(id);
+    if (this.scrollHost) {
+      const { startRow, endRow } = this.visibleRowBounds(24);
+      this.reconcileVirtualNodes(startRow, endRow);
+    } else {
+      for (const [id, entry] of this.nodes) {
+        if (!ids.has(id)) {
+          entry.view?.dispose();
+          entry.rail?.remove();
+          entry.scrim?.remove();
+          entry.el.remove();
+          this.nodes.delete(id);
+        }
       }
+      for (const item of this.items) this.reconcile(item);
     }
-    for (const item of this.items) this.reconcile(item);
     this.paint();
     return this;
   }
@@ -1275,9 +1375,12 @@ export class FrameMono {
           scrollRaf = requestAnimationFrame(() => {
             scrollRaf = 0;
             if (this.disposed || view.disposed) return;
-            if (view.hovered !== null || view.menuHover !== null) {
+            const hoveredCleared = view.hovered !== null || view.menuHover !== null;
+            if (hoveredCleared) {
               view.hovered = null;
               view.menuHover = null;
+            }
+            if (!view.syncVirtualWindow(hoveredCleared) && hoveredCleared) {
               view.layoutCells();
             }
             view.paintCanvas();
@@ -1306,11 +1409,13 @@ export class FrameMono {
         view.grid = new Grid(columns, rows);
         view.columns = columns;
         view.rows = rows;
+        view._laidOutStart = 0;
+        view._laidOutEnd = 0;
       }
-      view.resize();
+      view.resize(true);
     }
     view.render(children);
-    this.updateScrollbar(entry);
+    this.updateScrollbar(entry, false);
   }
 
   scrollbarMetrics(entry) {
@@ -1471,7 +1576,7 @@ export class FrameMono {
     );
   }
 
-  updateScrollbar(entry) {
+  updateScrollbar(entry, repaint = true) {
     const { rail, item } = entry;
     const m = this.scrollbarMetrics(entry);
     Object.assign(rail.style, {
@@ -1484,7 +1589,7 @@ export class FrameMono {
     rail.setAttribute('aria-label', item.label ?? 'прокрутка');
     rail.setAttribute('aria-valuemax', String(m.max / this.cellHeight));
     rail.setAttribute('aria-valuenow', String(Math.round(entry.el.scrollTop / this.cellHeight)));
-    this.paint();
+    if (repaint) this.paint();
   }
 
   getNode(id) {
@@ -1499,6 +1604,8 @@ export class FrameMono {
     const entry = this.getNode(id);
     if (!entry?.view) return this;
     entry.el.scrollTop = Math.max(0, row) * this.cellHeight;
+    entry.view.syncVirtualWindow();
+    entry.view.paintCanvas();
     this.updateScrollbar(entry);
     return this;
   }
@@ -1507,6 +1614,8 @@ export class FrameMono {
     const entry = this.getNode(id);
     if (!entry?.view) return this;
     entry.el.scrollTop = Math.max(0, entry.el.scrollHeight - entry.el.clientHeight);
+    entry.view.syncVirtualWindow();
+    entry.view.paintCanvas();
     this.updateScrollbar(entry);
     return this;
   }
@@ -1744,11 +1853,39 @@ export class FrameMono {
 
   layoutCells() {
     const p = this.palette;
-    this.grid.clear();
+    const isVirtualized = Boolean(this.scrollHost);
+    let rangeStart = 0;
+    let rangeEnd = this.rows;
+    if (isVirtualized) {
+      const bounds = this.visibleRowBounds(24);
+      rangeStart = bounds.startRow;
+      rangeEnd = bounds.endRow;
+      if (this._laidOutEnd > this._laidOutStart) {
+        this.grid.clearRange(this._laidOutStart, this._laidOutEnd);
+      }
+      this.grid.clearRange(rangeStart, rangeEnd);
+    } else {
+      this.grid.clear();
+    }
+    let writtenStart = rangeStart;
+    let writtenEnd = rangeEnd;
     this.inputUnderlines = [];
 
     for (const item of this.items) {
       if (item.type === 'overlay' || item.type === 'drag' || item.hitOnly) continue;
+      if (isVirtualized) {
+        const ih =
+          item.height !== undefined
+            ? item.height
+            : item.type === 'art'
+              ? (item.lines?.length ?? 1)
+              : item.type === 'vline' || item.type === 'splitter'
+                ? Math.max(1, this.rows - item.y)
+                : 1;
+        if (item.y + ih <= rangeStart || item.y >= rangeEnd) continue;
+        if (item.y < writtenStart) writtenStart = Math.max(0, item.y);
+        if (item.y + ih > writtenEnd) writtenEnd = Math.min(this.rows, item.y + ih);
+      }
       if (item.type === 'scroll') {
         const entry = this.nodes.get(item.id);
         if (entry?.rail) {
@@ -1992,6 +2129,18 @@ export class FrameMono {
         this.grid.write(x + 2, y + row, label, { color, alpha: option.disabled ? 0.4 : 1, bg: menuBg });
         if (held) this.emboldenButton(x + 2, y + row, label);
       });
+      if (isVirtualized) {
+        if (y < writtenStart) writtenStart = Math.max(0, y);
+        if (y + visibleRows > writtenEnd) writtenEnd = Math.min(this.rows, y + visibleRows);
+      }
+    }
+
+    if (isVirtualized) {
+      this._laidOutStart = writtenStart;
+      this._laidOutEnd = writtenEnd;
+    } else {
+      this._laidOutStart = 0;
+      this._laidOutEnd = this.rows;
     }
 
     this.scheduleSyncSelection();
@@ -2011,6 +2160,9 @@ export class FrameMono {
       this.canvas.style.top = '0px';
     }
     const endRow = Math.min(this.rows, startRow + visRows);
+    if (this.scrollHost && (startRow < this._laidOutStart || endRow > this._laidOutEnd)) {
+      this.syncVirtualWindow(true);
+    }
     const cols = this.columns;
     const baseFont = `${this.fontSize}px ${this.fontFamily}`;
 
