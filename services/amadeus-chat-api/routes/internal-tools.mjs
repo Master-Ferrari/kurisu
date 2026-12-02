@@ -169,6 +169,26 @@ export async function handleInternalToolsRoutes({
   resolveOwnerForEventKey,
   broadcastToOwner,
 }) {
+  // GET /internal/active-runs (deploy safety check: list active AGY & OpenClaw turns)
+  if (req.method === "GET" && pathname === "/internal/active-runs") {
+    authenticateInternalKeyOnly(req);
+    const agyRuns = typeof agyBackend?.getActiveRuns === "function" ? agyBackend.getActiveRuns() : [];
+    const openclawRuns = [];
+    if (activeRuns) {
+      for (const [sessionKey, runSet] of activeRuns.entries()) {
+        if (runSet && runSet.size > 0) {
+          openclawRuns.push({ sessionKey, count: runSet.size, runIds: [...runSet] });
+        }
+      }
+    }
+    sendJson(res, 200, {
+      ok: true,
+      agyRuns,
+      openclawRuns,
+      totalActive: agyRuns.length + openclawRuns.length,
+    });
+    return true;
+  }
   // POST /internal/pc-tools (scoped bearer-token bridge for sandboxed amadeus-pc MCP server)
   if (req.method === "POST" && pathname === "/internal/pc-tools") {
     if (!pcWorkspaceProxy) {

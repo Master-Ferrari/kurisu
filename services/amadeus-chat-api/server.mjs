@@ -831,12 +831,18 @@ export function createChatApiServer({
   });
 
   serverRef = server;
-  server.on("close", () => {
+  let didShutdown = false;
+  const shutdown = (reason = "перезапуск сервера") => {
+    if (didShutdown) return;
+    didShutdown = true;
     try {
-      agyBackend.shutdown?.();
+      agyBackend.shutdown?.(reason);
     } catch {}
+  };
+  server.on("close", () => {
+    shutdown("перезапуск сервера");
   });
-  return { server, handleGatewayEvent };
+  return { server, handleGatewayEvent, shutdown };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -853,7 +859,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     token: gatewayToken,
     onEvent: (evt) => handlerRef?.(evt),
   });
-  const { server, handleGatewayEvent } = createChatApiServer({
+  const { server, handleGatewayEvent, shutdown } = createChatApiServer({
     gateway,
     openclawConfig,
     openclawConfigPath: OPENCLAW_CONFIG_PATH,
@@ -871,6 +877,22 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   });
   handlerRef = handleGatewayEvent;
   gateway.start();
+
+  let exiting = false;
+  const handleSignal = (sig) => {
+    if (exiting) return;
+    exiting = true;
+    console.log(`[amadeus-chat-api] received ${sig}, flushing active AGY turns and shutting down…`);
+    shutdown("перезапуск сервера");
+    try {
+      server.close(() => process.exit(0));
+    } catch {
+      process.exit(0);
+    }
+    setTimeout(() => process.exit(0), 2000).unref?.();
+  };
+  process.on("SIGTERM", () => handleSignal("SIGTERM"));
+  process.on("SIGINT", () => handleSignal("SIGINT"));
 
   server.listen(PORT, HOST, () => {
     console.log(`[amadeus-chat-api] listening on http://${HOST}:${PORT}`);

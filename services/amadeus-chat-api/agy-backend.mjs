@@ -476,6 +476,8 @@ export function createAgyBackend({
   pcProxy = null,
   getPcBridgeUrl = null,
   sessionInitTimeoutMs = 60_000,
+  promptInactivityTimeoutMs = 10 * 60 * 1000,
+  promptMaxDurationMs = 2 * 60 * 60 * 1000,
   bgDebounceMs = 1600,
   onBackgroundEvent = () => {},
   spawnImpl = spawn,
@@ -483,7 +485,7 @@ export function createAgyBackend({
 } = {}) {
   /** @type {Map<string, object>} */
   const sessions = new Map();
-  /** @type {Map<string, { runId: string, owner: string, acpSessionId: string, aborted: boolean }>} */
+  /** @type {Map<string, { runId: string, owner: string, acpSessionId: string, aborted: boolean, startedAt: number }>} */
   const running = new Map();
   let modelsCache = { at: 0, models: [], authenticated: null };
   let usageCache = { at: 0, ok: false, items: [], error: "" };
@@ -507,6 +509,8 @@ export function createAgyBackend({
   const activeTurns = new Map();
   /** @type {Map<string, object>} acpSessionId -> unsolicited/scheduled background turn collector */
   const bgTurns = new Map();
+  /** @type {Map<string, { touch: Function, pause: Function, resume: Function }>} acpSessionId -> prompt inactivity watchdog */
+  const promptActivityWatchers = new Map();
   /** @type {Map<string, { rpcId: number|string, owner: string, sessionId: string, toolCallId: string, sessionKey: string, questions: Array<object> }>} sessionKey -> live elicitation/create request */
   const pendingElicitations = new Map();
 
@@ -585,10 +589,30 @@ export function createAgyBackend({
     client.idleTimer.unref?.();
   }
 
-  function shutdownOwnerClient(ownerStr) {
+  function flushClientTurns(client, reason = "") {
+    if (!client) return;
+    for (const sid of client.loadedAcpSessions) {
+      const targetSess = [...sessions.values()].find((x) => x.conversationId === sid) || null;
+      const fg = activeTurns.get(sid);
+      if (fg && targetSess && !fg._finalized) {
+        try {
+          finalizeCollectorIntoSession(targetSess, fg, { interruptedReason: reason || "процесс AGY перезапущен" });
+        } catch {}
+      }
+      const bg = bgTurns.get(sid);
+      if (bg && targetSess && !bg._finalized) {
+        try {
+          finalizeCollectorIntoSession(targetSess, bg, { interruptedReason: reason || "процесс AGY перезапущен" });
+        } catch {}
+      }
+    }
+  }
+
+  function shutdownOwnerClient(ownerStr, { reason = "" } = {}) {
     const key = String(ownerStr);
     const client = acpClients.get(key);
     if (!client) return;
+    if (reason) flushClientTurns(client, reason);
     acpClients.delete(key);
     clearTimeout(client.idleTimer);
     client.idleTimer = null;
@@ -600,6 +624,7 @@ export function createAgyBackend({
       }
       activeTurns.delete(sid);
       acpSessionListeners.delete(sid);
+      promptActivityWatchers.delete(sid);
     }
     for (const [sk, pe] of pendingElicitations) {
       if (pe.owner === key) pendingElicitations.delete(sk);
@@ -631,10 +656,24 @@ export function createAgyBackend({
     }
   }
 
-  function shutdownAcp() {
+  function shutdownAcp(reason = "перезапуск сервера") {
     for (const ownerKey of [...acpClients.keys()]) {
-      shutdownOwnerClient(ownerKey);
+      shutdownOwnerClient(ownerKey, { reason });
     }
+  }
+
+  function getActiveRuns() {
+    const out = [];
+    for (const [sessionKey, r] of running.entries()) {
+      out.push({
+        sessionKey,
+        owner: r.owner,
+        runId: r.runId,
+        acpSessionId: r.acpSessionId || "",
+        startedAt: r.startedAt || 0,
+      });
+    }
+    return out;
   }
 
   function rpcSend(client, obj) {
@@ -644,30 +683,74 @@ export function createAgyBackend({
     client.proc.stdin.write(JSON.stringify(obj) + "\n");
   }
 
-  function rpcRequest(client, method, params = {}, timeoutMs = 10 * 60 * 1000) {
+  function rpcRequest(client, method, params = {}, timeoutMs = 10 * 60 * 1000, { inactivityTimeoutMs = 0, sessionId = "" } = {}) {
     return new Promise((resolve, reject) => {
       const id = nextRpcId++;
-      const timer = setTimeout(() => {
-        if (client.rpcPending.has(id)) {
-          client.rpcPending.delete(id);
-          reject(new Error(`AGY ACP timeout (${method})`));
+      let idleTimer = null;
+      let watcher = null;
+      const cleanup = () => {
+        clearTimeout(maxTimer);
+        clearTimeout(idleTimer);
+        idleTimer = null;
+        if (sessionId && watcher && promptActivityWatchers.get(sessionId) === watcher) {
+          promptActivityWatchers.delete(sessionId);
         }
+      };
+      const fail = (err) => {
+        if (!client.rpcPending.has(id)) return;
+        client.rpcPending.delete(id);
+        cleanup();
+        reject(err);
+      };
+      const maxTimer = setTimeout(() => {
+        const suffix = inactivityTimeoutMs > 0 ? ": max duration reached" : "";
+        fail(new Error(`AGY ACP timeout (${method}${suffix})`));
       }, timeoutMs);
-      timer.unref?.();
+      maxTimer.unref?.();
+
+      if (inactivityTimeoutMs > 0 && sessionId) {
+        let paused = false;
+        const armIdle = () => {
+          clearTimeout(idleTimer);
+          if (paused) return;
+          idleTimer = setTimeout(() => {
+            const mins = Math.max(1, Math.round(inactivityTimeoutMs / 60_000));
+            fail(new Error(`AGY ACP timeout (${method}: no activity for ${mins}m)`));
+          }, inactivityTimeoutMs);
+          idleTimer.unref?.();
+        };
+        watcher = {
+          touch: () => {
+            if (!paused) armIdle();
+          },
+          pause: () => {
+            paused = true;
+            clearTimeout(idleTimer);
+            idleTimer = null;
+          },
+          resume: () => {
+            paused = false;
+            armIdle();
+          },
+        };
+        promptActivityWatchers.set(sessionId, watcher);
+        armIdle();
+      }
+
       client.rpcPending.set(id, {
         resolve: (val) => {
-          clearTimeout(timer);
+          cleanup();
           resolve(val);
         },
         reject: (err) => {
-          clearTimeout(timer);
+          cleanup();
           reject(err);
         },
       });
       try {
         rpcSend(client, { jsonrpc: "2.0", id, method, params });
       } catch (err) {
-        clearTimeout(timer);
+        cleanup();
         client.rpcPending.delete(id);
         reject(err);
       }
@@ -787,6 +870,7 @@ export function createAgyBackend({
                 sessionKey: targetSess.key,
                 questions: qs,
               });
+              promptActivityWatchers.get(sid)?.pause();
               targetSess.pendingQuestion = qPayload;
               persist();
               if (fg) {
@@ -809,6 +893,7 @@ export function createAgyBackend({
           } else if (msg.method === "session/update") {
             const sid = msg.params?.sessionId;
             const upd = msg.params?.update;
+            if (sid) promptActivityWatchers.get(sid)?.touch();
             if (sid && upd && acpSessionListeners.has(sid)) {
               try {
                 acpSessionListeners.get(sid)(upd);
@@ -825,6 +910,7 @@ export function createAgyBackend({
       proc.on("exit", (code, signal) => {
         if (acpClients.get(ownerStr) === client && client.proc === proc) {
           console.error(`[agy-backend] ACP exited for owner=${ownerStr} code=${code} signal=${signal} stderr=${stderrTail.trim().slice(-200)}`);
+          flushClientTurns(client, "процесс AGY завершился");
           acpClients.delete(ownerStr);
           clearTimeout(client.idleTimer);
           client.proc = null;
@@ -837,6 +923,7 @@ export function createAgyBackend({
             }
             activeTurns.delete(sid);
             acpSessionListeners.delete(sid);
+            promptActivityWatchers.delete(sid);
           }
           for (const [sk, pe] of pendingElicitations) {
             if (pe.owner === ownerStr) pendingElicitations.delete(sk);
@@ -1279,6 +1366,7 @@ export function createAgyBackend({
 
     if (action !== "accept") {
       rpcSend(client, { jsonrpc: "2.0", id: pending.rpcId, result: { action: "cancel" } });
+      promptActivityWatchers.get(pending.sessionId)?.resume();
       return { ok: true, mode: "elicitation", action: "cancel" };
     }
 
@@ -1319,6 +1407,7 @@ export function createAgyBackend({
     });
 
     rpcSend(client, { jsonrpc: "2.0", id: pending.rpcId, result: { action: "accept", content } });
+    promptActivityWatchers.get(pending.sessionId)?.resume();
     return { ok: true, mode: "elicitation", content };
   }
 
@@ -1545,19 +1634,25 @@ export function createAgyBackend({
     return false;
   }
 
-  function finalizeCollectorIntoSession(s, col, { aborted = false } = {}) {
+  function finalizeCollectorIntoSession(s, col, { aborted = false, interruptedReason = "" } = {}) {
+    if (!col) return { finalText: "", filePaths: [], artifacts: [], diffs: [], pendingQuestion: null };
     const finalText = col.accumulatedText.trim();
+    if (col._finalized) {
+      return { finalText, filePaths: [], artifacts: [], diffs: [], pendingQuestion: null, alreadyFinalized: true };
+    }
     extractAssetRefsFromText(finalText, col.assets);
     const filePaths = [...col.assets.images.values()];
     const artifacts = [...col.assets.artifacts.values()];
     const rawDiffs = col.diffsByCallId ? mergeDiffEntries([...col.diffsByCallId.values()].flat()) : [];
 
-    if (aborted) {
-      if (finalText || rawDiffs.length) {
+    if (aborted || interruptedReason) {
+      if (finalText || rawDiffs.length || filePaths.length || artifacts.length || (col.toolsSet && col.toolsSet.size > 0)) {
+        const suffix = aborted ? "_(остановлено)_" : `_(прервано: ${interruptedReason})_`;
+        col._finalized = true;
         s.messages.push({
           id: "a_" + crypto.randomBytes(4).toString("hex"),
           role: "assistant",
-          text: (finalText ? finalText + "\n\n" : "") + "_(остановлено)_",
+          text: (finalText ? finalText + "\n\n" : "") + suffix,
           tools: [...col.toolsSet],
           ...(col.latestSteps ? { steps: col.latestSteps } : {}),
           ...(filePaths.length ? { filePaths } : {}),
@@ -1568,7 +1663,7 @@ export function createAgyBackend({
         s.updatedAt = Date.now();
         persist();
       }
-      return { finalText, filePaths, artifacts, diffs: rawDiffs };
+      return { finalText, filePaths, artifacts, diffs: rawDiffs, pendingQuestion: null };
     }
 
     const livePending =
@@ -1581,6 +1676,7 @@ export function createAgyBackend({
       s.pendingQuestion = null;
     }
     if (finalText || livePending || filePaths.length || artifacts.length || rawDiffs.length) {
+      col._finalized = true;
       s.messages.push({
         id: "a_" + crypto.randomBytes(4).toString("hex"),
         role: "assistant",
@@ -1829,7 +1925,7 @@ export function createAgyBackend({
     }
 
     const ownerStr = String(owner);
-    const activeEntry = { runId, owner: ownerStr, acpSessionId: s.conversationId || "", aborted: false };
+    const activeEntry = { runId, owner: ownerStr, acpSessionId: s.conversationId || "", aborted: false, startedAt: Date.now() };
     running.set(s.key, activeEntry);
 
     const isTimeoutError = (err) => /AGY ACP timeout/i.test(String(err?.message || err || ""));
@@ -1842,6 +1938,8 @@ export function createAgyBackend({
 
     (async () => {
       let acpSid = "";
+      let client = null;
+      let collector = null;
       try {
         let cwd = path.join(userBase, ownerStr);
         let mcpServers = [];
@@ -1928,7 +2026,7 @@ export function createAgyBackend({
           runId,
           text: wasWarm ? "инициализация сессии…" : "запуск AGY…",
         });
-        let client = await ensureAcp(ownerStr, [], { excludeSessionKey: s.key });
+        client = await ensureAcp(ownerStr, [], { excludeSessionKey: s.key });
         if (checkAborted()) return;
 
         if (envChanged) {
@@ -2059,7 +2157,7 @@ export function createAgyBackend({
           if (checkAborted()) return;
         }
 
-        const collector = {
+        collector = {
           runId,
           accumulatedText: "",
           toolsSet: new Set(),
@@ -2086,7 +2184,8 @@ export function createAgyBackend({
             sessionId: acpSid,
             prompt: [{ type: "text", text: prompt }],
           },
-          10 * 60 * 1000
+          promptMaxDurationMs,
+          { inactivityTimeoutMs: promptInactivityTimeoutMs, sessionId: acpSid }
         );
 
         if (activeTurns.get(acpSid)?.runId === runId) activeTurns.delete(acpSid);
@@ -2113,12 +2212,34 @@ export function createAgyBackend({
       } catch (err) {
         if (acpSid && activeTurns.get(acpSid)?.runId === runId) activeTurns.delete(acpSid);
         if (running.get(s.key)?.runId === runId) running.delete(s.key);
-        if (isTimeoutError(err) && !ownerHasRunningTurn(ownerStr, s.key)) {
-          console.error(`[agy-backend] Shutting down wedged ACP after timeout for owner=${ownerStr}: ${err?.message || err}`);
-          shutdownOwnerClient(ownerStr);
+        const msg = err instanceof Error ? err.message : String(err);
+        if (collector && !collector._finalized) {
+          const friendlyReason = activeEntry.aborted
+            ? ""
+            : isTimeoutError(err)
+              ? "таймаут ожидания ответа"
+              : /process closed|завершился/i.test(msg)
+                ? "перезапуск процесса AGY"
+                : msg.slice(0, 120);
+          try {
+            finalizeCollectorIntoSession(s, collector, {
+              aborted: Boolean(activeEntry.aborted),
+              interruptedReason: friendlyReason,
+            });
+          } catch {}
+        }
+        if (isTimeoutError(err)) {
+          if (acpSid && client?.proc && !client.proc.killed) {
+            try {
+              rpcSend(client, { jsonrpc: "2.0", method: "session/cancel", params: { sessionId: acpSid } });
+            } catch {}
+          }
+          if (!ownerHasRunningTurn(ownerStr, s.key)) {
+            console.error(`[agy-backend] Shutting down wedged ACP after timeout for owner=${ownerStr}: ${msg}`);
+            shutdownOwnerClient(ownerStr);
+          }
         }
         if (activeEntry.aborted) return;
-        const msg = err instanceof Error ? err.message : String(err);
         console.error(`[agy-backend] sendTurn error owner=${ownerStr} key=${s.key}: ${msg}`);
         onError({ runId, error: msg });
       }
@@ -2145,6 +2266,7 @@ export function createAgyBackend({
     answerQuestion,
     abortTurn,
     shutdown: shutdownAcp,
+    getActiveRuns,
     hasActiveRun: (key) => running.has(String(key || "")),
   };
 }

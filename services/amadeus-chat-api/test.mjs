@@ -2918,3 +2918,175 @@ test("2-way Telegram topic routing: inbound messages, /model, /think, and shadow
     await fs.rm(tmp, { recursive: true, force: true });
   }
 });
+
+test("AGY session/prompt uses sliding inactivity timeout and persists partial replies on timeout or server shutdown", async () => {
+  const { EventEmitter } = await import("node:events");
+  const { PassThrough } = await import("node:stream");
+  const { createAgyBackend } = await import("./agy-backend.mjs");
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "amadeus-agy-inactivity-"));
+  const sessionsFile = path.join(tmp, "agy-sessions.json");
+  let mode = "streaming-long";
+  let cancelCount = 0;
+
+  function fakeSpawn() {
+    const child = new EventEmitter();
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.killed = false;
+    child.kill = () => {
+      if (!child.killed) {
+        child.killed = true;
+        child.emit("exit", 0, "SIGTERM");
+      }
+    };
+    let buf = "";
+    child.stdin.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      let nl;
+      while ((nl = buf.indexOf("\n")) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line);
+        if (msg.method === "initialize") {
+          child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }) + "\n");
+        } else if (msg.method === "session/new") {
+          child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: `sid-${mode}` } }) + "\n");
+        } else if (msg.method === "session/load") {
+          child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\n");
+        } else if (msg.method === "session/set_model") {
+          child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\n");
+        } else if (msg.method === "session/cancel") {
+          cancelCount += 1;
+        } else if (msg.method === "session/prompt") {
+          const sid = msg.params.sessionId;
+          if (mode === "streaming-long") {
+            // Emit 4 chunks spaced 60ms apart = 240ms total (> 130ms inactivity timeout!)
+            for (let k = 1; k <= 4; k++) {
+              setTimeout(() => {
+                if (child.killed) return;
+                child.stdout.write(
+                  JSON.stringify({
+                    jsonrpc: "2.0",
+                    method: "session/update",
+                    params: {
+                      sessionId: sid,
+                      update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `часть-${k} ` } },
+                    },
+                  }) + "\n"
+                );
+              }, k * 60);
+            }
+            setTimeout(() => {
+              if (child.killed) return;
+              child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }) + "\n");
+            }, 270);
+          } else if (mode === "stall-after-partial") {
+            // Emit partial answer then go silent past 130ms inactivity timeout
+            setTimeout(() => {
+              if (child.killed) return;
+              child.stdout.write(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  method: "session/update",
+                  params: {
+                    sessionId: sid,
+                    update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Успел исправить 3 файла" } },
+                  },
+                }) + "\n"
+              );
+            }, 20);
+          } else if (mode === "shutdown-mid-turn") {
+            setTimeout(() => {
+              if (child.killed) return;
+              child.stdout.write(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  method: "session/update",
+                  params: {
+                    sessionId: sid,
+                    update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Прогресс до рестарта" } },
+                  },
+                }) + "\n"
+              );
+            }, 20);
+          }
+        }
+      }
+    });
+    return child;
+  }
+
+  const agy = createAgyBackend({
+    agyBin: "agy",
+    sandbox: false,
+    userBase: path.join(tmp, "user-repos"),
+    sessionsPath: sessionsFile,
+    promptInactivityTimeoutMs: 130,
+    promptMaxDurationMs: 2000,
+    spawnImpl: fakeSpawn,
+  });
+
+  try {
+    // 1. Long active streaming turn > inactivityTimeoutMs succeeds without timing out!
+    const s1 = agy.createSession("364441410", { title: "Long active turn" });
+    const okRes = await new Promise((resolve, reject) => {
+      agy.sendTurn({
+        sessionKey: s1.key,
+        owner: "364441410",
+        text: "делай длинную задачу",
+        onFinal: resolve,
+        onError: (e) => reject(new Error(e.error)),
+      });
+    });
+    assert.equal(okRes.text, "часть-1 часть-2 часть-3 часть-4");
+
+    // 2. Real silence timeout persists partial reply into session history AND sends session/cancel!
+    mode = "stall-after-partial";
+    const s2 = agy.createSession("364441410", { title: "Stall after partial" });
+    const errRes = await new Promise((resolve, reject) => {
+      agy.sendTurn({
+        sessionKey: s2.key,
+        owner: "364441410",
+        text: "начни и зависни",
+        onFinal: () => reject(new Error("expected timeout error")),
+        onError: resolve,
+      });
+    });
+    assert.match(errRes.error, /AGY ACP timeout \(session\/prompt: no activity/);
+    assert.ok(cancelCount >= 1);
+    const hist2 = agy.getHistory(s2.key);
+    assert.equal(hist2.length, 2);
+    assert.equal(hist2[1].role, "assistant");
+    assert.match(hist2[1].text, /Успел исправить 3 файла/);
+    assert.match(hist2[1].text, /прервано: таймаут ожидания ответа/);
+
+    // 3. Graceful shutdown mid-turn flushes partial reply to agy-sessions.json on disk!
+    mode = "shutdown-mid-turn";
+    const s3 = agy.createSession("364441410", { title: "Shutdown mid turn" });
+    await new Promise((resolve) => {
+      agy.sendTurn({
+        sessionKey: s3.key,
+        owner: "364441410",
+        text: "работай до рестарта",
+        onDelta: ({ text }) => {
+          if (text.includes("Прогресс до рестарта")) {
+            assert.equal(agy.getActiveRuns().length, 1);
+            agy.shutdown("перезапуск сервера");
+            resolve();
+          }
+        },
+        onError: () => {},
+      });
+    });
+    const persisted = JSON.parse(await fs.readFile(sessionsFile, "utf8"));
+    const savedMsgs = persisted.sessions[s3.key]?.messages || [];
+    assert.equal(savedMsgs.length, 2);
+    assert.match(savedMsgs[1].text, /Прогресс до рестарта/);
+    assert.match(savedMsgs[1].text, /прервано: перезапуск сервера/);
+  } finally {
+    agy.shutdown();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
