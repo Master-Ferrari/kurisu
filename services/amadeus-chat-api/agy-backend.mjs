@@ -162,13 +162,72 @@ function normalizeQuestions(raw) {
   if (!Array.isArray(raw)) return [];
   return raw
     .filter((q) => q && typeof q.question === "string" && q.question.trim())
-    .map((q) => ({
-      question: q.question.trim(),
-      multiSelect: Boolean(q.is_multi_select ?? q.multiSelect),
-      options: Array.isArray(q.options)
-        ? q.options.map((o) => (typeof o === "string" ? o.trim() : String(o?.label || o?.text || "").trim())).filter(Boolean)
-        : [],
-    }));
+    .map((q, idx) => {
+      const pairs = Array.isArray(q.options)
+        ? q.options
+            .map((o, oi) => {
+              if (typeof o === "string") {
+                const label = o.trim();
+                return label ? { value: String(oi + 1), label } : null;
+              }
+              const label = String(o?.title || o?.label || o?.text || o?.const || "").trim();
+              const value = String(o?.const ?? o?.value ?? oi + 1);
+              return label ? { value, label } : null;
+            })
+            .filter(Boolean)
+        : [];
+      return {
+        key: `q${idx + 1}`,
+        otherKey: `q${idx + 1}_other`,
+        allowOther: true,
+        question: q.question.trim(),
+        multiSelect: Boolean(q.is_multi_select ?? q.multiSelect),
+        options: pairs.map((p) => p.label),
+        optionValues: pairs.map((p) => p.value),
+      };
+    });
+}
+
+function parseElicitationSchema(requestedSchema) {
+  const props = requestedSchema?.properties;
+  if (!props || typeof props !== "object") return [];
+  const mainKeys = Object.keys(props).filter((k) => !k.endsWith("_other"));
+  mainKeys.sort((a, b) => {
+    const ma = a.match(/^q(\d+)$/);
+    const mb = b.match(/^q(\d+)$/);
+    if (ma && mb) return Number(ma[1]) - Number(mb[1]);
+    return 0;
+  });
+  const out = [];
+  for (const key of mainKeys) {
+    const prop = props[key];
+    if (!prop || typeof prop !== "object") continue;
+    const multiSelect = prop.type === "array";
+    const otherKey = Object.prototype.hasOwnProperty.call(props, `${key}_other`) ? `${key}_other` : "";
+    const rawOpts = multiSelect
+      ? prop.items?.anyOf || prop.items?.oneOf || prop.items?.enum || []
+      : prop.oneOf || prop.anyOf || prop.enum || [];
+    const pairs = Array.isArray(rawOpts)
+      ? rawOpts
+          .map((o, oi) => {
+            if (typeof o === "string") return { value: o, label: o };
+            const label = String(o?.title || o?.label || o?.const || "").trim();
+            const value = String(o?.const ?? o?.value ?? oi + 1);
+            return label ? { value, label } : null;
+          })
+          .filter(Boolean)
+      : [];
+    out.push({
+      key,
+      otherKey,
+      allowOther: Boolean(otherKey),
+      question: String(prop.title || prop.description || key).trim(),
+      multiSelect,
+      options: pairs.map((p) => p.label),
+      optionValues: pairs.map((p) => p.value),
+    });
+  }
+  return out;
 }
 
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|bmp)$/i;
@@ -344,6 +403,8 @@ export function createAgyBackend({
   const bgTurns = new Map();
   /** @type {Set<string>} acpSessionIds currently loaded in live ACP server */
   const loadedAcpSessions = new Set();
+  /** @type {Map<string, { rpcId: number|string, sessionId: string, toolCallId: string, sessionKey: string, questions: Array<object> }>} sessionKey -> live elicitation/create request */
+  const pendingElicitations = new Map();
 
   if (sessionsPath) {
     try {
@@ -412,6 +473,7 @@ export function createAgyBackend({
     bgTurns.clear();
     activeTurns.clear();
     acpSessionListeners.clear();
+    pendingElicitations.clear();
     const proc = acp;
     acp = null;
     acpInitPromise = null;
@@ -504,6 +566,51 @@ export function createAgyBackend({
             } else {
               p.resolve(msg.result);
             }
+          } else if (msg.id !== undefined && msg.method === "elicitation/create") {
+            const sid = String(msg.params?.sessionId || "");
+            const targetSess = [...sessions.values()].find((x) => x.conversationId === sid) || null;
+            const parsedQs = parseElicitationSchema(msg.params?.requestedSchema);
+            const fg = sid ? activeTurns.get(sid) : null;
+            const fallbackQs = fg?.pendingQuestion?.questions || targetSess?.pendingQuestion?.questions || [];
+            const qs = parsedQs.length ? parsedQs : fallbackQs;
+            if (!targetSess || !qs.length) {
+              try {
+                rpcSend({ jsonrpc: "2.0", id: msg.id, result: { action: "cancel" } });
+              } catch {}
+            } else {
+              const qId = String(msg.params?.toolCallId || `elic_${msg.id}`);
+              const qPayload = {
+                id: qId,
+                sessionKey: targetSess.key,
+                questions: qs,
+                isElicitation: true,
+              };
+              pendingElicitations.set(targetSess.key, {
+                rpcId: msg.id,
+                sessionId: sid,
+                toolCallId: qId,
+                sessionKey: targetSess.key,
+                questions: qs,
+              });
+              targetSess.pendingQuestion = qPayload;
+              persist();
+              if (fg) {
+                fg.pendingQuestion = qPayload;
+                fg.onQuestion?.({ runId: fg.runId, question: qPayload });
+              } else {
+                onBackgroundEvent({
+                  owner: targetSess.owner,
+                  sessionKey: targetSess.key,
+                  kind: "question",
+                  runId: bgTurns.get(sid)?.runId || "elic",
+                  question: qPayload,
+                });
+              }
+            }
+          } else if (msg.id !== undefined && msg.method) {
+            try {
+              rpcSend({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: `Method not supported: ${msg.method}` } });
+            } catch {}
           } else if (msg.method === "session/update") {
             const sid = msg.params?.sessionId;
             const upd = msg.params?.update;
@@ -529,6 +636,7 @@ export function createAgyBackend({
           bgTurns.clear();
           activeTurns.clear();
           acpSessionListeners.clear();
+          pendingElicitations.clear();
           const errMsg = /auth|login|sign.?in|unauthenticated/i.test(stderrTail)
             ? "AGY на сервере не авторизован — выполни разовый вход в SSH"
             : stderrTail.trim()
@@ -543,7 +651,7 @@ export function createAgyBackend({
         "initialize",
         {
           protocolVersion: 1,
-          clientCapabilities: {},
+          clientCapabilities: { elicitation: { form: {} } },
           clientInfo: { name: "amadeus", version: "2.0" },
         },
         20_000
@@ -832,10 +940,95 @@ export function createAgyBackend({
     return raw;
   }
 
+  function answerQuestion(sessionKey, owner, { questionId = "", answers = [], action = "accept" } = {}) {
+    const key = String(sessionKey || "");
+    const s = sessions.get(key);
+    if (!s || s.owner !== String(owner)) {
+      throw Object.assign(new Error("AGY session not found"), { status: 404 });
+    }
+    const pending = pendingElicitations.get(key) || null;
+    const fg = s.conversationId ? activeTurns.get(s.conversationId) : null;
+    const resolvedQid = String(pending?.toolCallId || questionId || s.pendingQuestion?.id || "");
+    if (fg && resolvedQid) {
+      fg.completedQuestionIds?.add(resolvedQid);
+      if (fg.pendingQuestion && (!resolvedQid || fg.pendingQuestion.id === resolvedQid)) {
+        fg.pendingQuestion = null;
+      }
+    }
+    s.pendingQuestion = null;
+    persist();
+
+    if (!pending) {
+      return { ok: true, mode: "fallback" };
+    }
+    pendingElicitations.delete(key);
+    if (!acp || acp.killed) {
+      return { ok: true, mode: "fallback" };
+    }
+
+    if (action !== "accept") {
+      rpcSend({ jsonrpc: "2.0", id: pending.rpcId, result: { action: "cancel" } });
+      return { ok: true, mode: "elicitation", action: "cancel" };
+    }
+
+    const content = {};
+    const list = Array.isArray(answers) ? answers : [];
+    pending.questions.forEach((q, qi) => {
+      const a = list[qi] || {};
+      const otherText = a.otherChecked ? String(a.otherText || "").trim() : "";
+      if (q.multiSelect) {
+        const rawSel = Array.isArray(a.selected) ? a.selected : [];
+        const vals = rawSel
+          .map((item) => {
+            const str = String(item || "").trim();
+            if (!str) return "";
+            const byVal = Array.isArray(q.optionValues) && q.optionValues.includes(str) ? str : "";
+            if (byVal) return byVal;
+            const idx = Array.isArray(q.options) ? q.options.indexOf(str) : -1;
+            return idx >= 0 ? String(q.optionValues?.[idx] ?? idx + 1) : "";
+          })
+          .filter(Boolean);
+        if (vals.length) content[q.key] = vals;
+        if (otherText && q.otherKey) content[q.otherKey] = otherText;
+      } else {
+        if (otherText && q.otherKey) {
+          content[q.otherKey] = otherText;
+        } else if (typeof a.selected === "string" && a.selected.trim()) {
+          const str = a.selected.trim();
+          const byVal = Array.isArray(q.optionValues) && q.optionValues.includes(str) ? str : "";
+          if (byVal) {
+            content[q.key] = byVal;
+          } else {
+            const idx = Array.isArray(q.options) ? q.options.indexOf(str) : -1;
+            if (idx >= 0) content[q.key] = String(q.optionValues?.[idx] ?? idx + 1);
+            else if (q.otherKey) content[q.otherKey] = str;
+          }
+        }
+      }
+    });
+
+    rpcSend({ jsonrpc: "2.0", id: pending.rpcId, result: { action: "accept", content } });
+    return { ok: true, mode: "elicitation", content };
+  }
+
   function abortTurn(sessionKey) {
     const key = String(sessionKey || "");
+    const pending = pendingElicitations.get(key);
+    if (pending) {
+      pendingElicitations.delete(key);
+      if (acp && !acp.killed) {
+        try {
+          rpcSend({ jsonrpc: "2.0", id: pending.rpcId, result: { action: "cancel" } });
+        } catch {}
+      }
+      const sess = sessions.get(key);
+      if (sess && sess.pendingQuestion) {
+        sess.pendingQuestion = null;
+        persist();
+      }
+    }
     const active = running.get(key);
-    if (!active) return false;
+    if (!active) return Boolean(pending);
     active.aborted = true;
     running.delete(key);
     if (active.acpSessionId) {
@@ -894,10 +1087,26 @@ export function createAgyBackend({
         resetIdleTimer();
       }
       if (name === "ask_question") {
+        const callId = String(upd.toolCallId || "");
+        if (upd.status === "completed" || upd.status === "failed" || upd.status === "cancelled") {
+          if (callId) col.completedQuestionIds?.add(callId);
+          if (col.pendingQuestion && (!callId || col.pendingQuestion.id === callId)) {
+            col.pendingQuestion = null;
+          }
+          if (pendingElicitations.get(s.key)?.toolCallId === callId) {
+            pendingElicitations.delete(s.key);
+          }
+          if (s.pendingQuestion && (!callId || s.pendingQuestion.id === callId)) {
+            s.pendingQuestion = null;
+            persist();
+          }
+          col.onQuestion?.({ runId: col.runId, question: null });
+          return true;
+        }
         const qs = normalizeQuestions(args.questions);
-        if (qs.length && upd.status !== "completed") {
+        if (qs.length && !pendingElicitations.has(s.key) && (!callId || !col.completedQuestionIds?.has(callId))) {
           col.pendingQuestion = {
-            id: String(upd.toolCallId || "q_" + crypto.randomBytes(4).toString("hex")),
+            id: callId || "q_" + crypto.randomBytes(4).toString("hex"),
             sessionKey: s.key,
             questions: qs,
           };
@@ -985,14 +1194,20 @@ export function createAgyBackend({
       return { finalText, filePaths, artifacts };
     }
 
-    if (col.pendingQuestion) {
-      s.pendingQuestion = col.pendingQuestion;
+    const livePending =
+      col.pendingQuestion && !col.completedQuestionIds?.has(col.pendingQuestion.id)
+        ? col.pendingQuestion
+        : null;
+    if (livePending) {
+      s.pendingQuestion = livePending;
+    } else if (s.pendingQuestion && col.completedQuestionIds?.has(s.pendingQuestion.id)) {
+      s.pendingQuestion = null;
     }
-    if (finalText || col.pendingQuestion || filePaths.length || artifacts.length) {
+    if (finalText || livePending || filePaths.length || artifacts.length) {
       s.messages.push({
         id: "a_" + crypto.randomBytes(4).toString("hex"),
         role: "assistant",
-        text: finalText || (col.pendingQuestion ? "Агент задал вопрос — выбери вариант ответа." : "(пустой ответ)"),
+        text: finalText || (livePending ? "Агент задал вопрос — выбери вариант ответа." : "(пустой ответ)"),
         tools: [...col.toolsSet],
         ...(col.latestSteps ? { steps: col.latestSteps } : {}),
         ...(filePaths.length ? { filePaths } : {}),
@@ -1002,7 +1217,7 @@ export function createAgyBackend({
       s.updatedAt = Date.now();
       persist();
     }
-    return { finalText, filePaths, artifacts };
+    return { finalText, filePaths, artifacts, pendingQuestion: livePending };
   }
 
   function ensurePersistentAcpListener(s, acpSid) {
@@ -1024,8 +1239,12 @@ export function createAgyBackend({
           toolsSet: new Set(),
           latestSteps: null,
           pendingQuestion: null,
+          completedQuestionIds: new Set(),
           assets: { images: new Map(), artifacts: new Map() },
           finalizeTimer: null,
+          onQuestion: ({ runId, question }) => {
+            onBackgroundEvent({ owner: s.owner, sessionKey: s.key, kind: "question", runId, question });
+          },
           onDelta: ({ runId, text, tools }) => {
             for (const t of tools || []) {
               if (!seenBgTools.has(t)) {
@@ -1055,7 +1274,7 @@ export function createAgyBackend({
       bg.finalizeTimer = setTimeout(() => {
         if (bgTurns.get(acpSid) !== bg) return;
         bgTurns.delete(acpSid);
-        const { finalText } = finalizeCollectorIntoSession(s, bg);
+        const { finalText, pendingQuestion } = finalizeCollectorIntoSession(s, bg);
         onBackgroundEvent({
           owner: s.owner,
           sessionKey: s.key,
@@ -1063,15 +1282,15 @@ export function createAgyBackend({
           runId: bg.runId,
           text: finalText,
           steps: bg.latestSteps,
-          pendingQuestion: bg.pendingQuestion,
+          pendingQuestion,
         });
-        if (bg.pendingQuestion) {
+        if (pendingQuestion && !pendingQuestion.isElicitation) {
           onBackgroundEvent({
             owner: s.owner,
             sessionKey: s.key,
             kind: "question",
             runId: bg.runId,
-            question: bg.pendingQuestion,
+            question: pendingQuestion,
           });
         }
         resetIdleTimer();
@@ -1198,10 +1417,12 @@ export function createAgyBackend({
           toolsSet: new Set(),
           latestSteps: null,
           pendingQuestion: null,
+          completedQuestionIds: new Set(),
           assets: { images: new Map(), artifacts: new Map() },
           onDelta,
           onSteps,
           onStatus,
+          onQuestion,
         };
         ensurePersistentAcpListener(s, acpSid);
         activeTurns.set(acpSid, collector);
@@ -1225,16 +1446,16 @@ export function createAgyBackend({
           return;
         }
 
-        const { finalText } = finalizeCollectorIntoSession(s, collector);
+        const { finalText, pendingQuestion } = finalizeCollectorIntoSession(s, collector);
         onFinal({
           runId,
           text: finalText,
           tools: [...collector.toolsSet],
           steps: collector.latestSteps,
-          pendingQuestion: collector.pendingQuestion,
+          pendingQuestion,
         });
-        if (collector.pendingQuestion) {
-          onQuestion({ runId, question: collector.pendingQuestion });
+        if (pendingQuestion && !pendingQuestion.isElicitation) {
+          onQuestion({ runId, question: pendingQuestion });
         }
       } catch (err) {
         if (acpSid && activeTurns.get(acpSid)?.runId === runId) activeTurns.delete(acpSid);
@@ -1261,6 +1482,7 @@ export function createAgyBackend({
     getHistory,
     formatSessionSummary,
     sendTurn,
+    answerQuestion,
     abortTurn,
     shutdown: shutdownAcp,
     hasActiveRun: (key) => running.has(String(key || "")),

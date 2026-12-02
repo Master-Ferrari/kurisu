@@ -665,7 +665,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     y += 2;
   }
 
-  if (state.pendingQuestion && state.pendingQuestion.sessionKey === state.activeKey && !state.streamingRunId) {
+  if (state.pendingQuestion && state.pendingQuestion.sessionKey === state.activeKey) {
     const qCnt = state.pendingQuestion.questions?.length || 1;
     const btnTxt = qCnt > 1 ? `[? ответить на вопросы агента: ${qCnt}]` : '[? ответить на вопрос агента]';
     items.push({

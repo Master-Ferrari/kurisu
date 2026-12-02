@@ -218,13 +218,26 @@ export class FrameMono {
     return item.fullHitWidth && item.width ? item.width : textWidth(text.trimEnd());
   }
 
+  marqueeText(item) {
+    if (!item) return '';
+    return ['button', 'link', 'menu'].includes(item.type) ? this.displayText(item) : String(item.text ?? '');
+  }
+
+  isMarqueeItem(item) {
+    if (!item || item.marquee === false || item.wrap || item.hitOnly || (item.height ?? 1) > 1) return false;
+    if (!['text', 'button', 'link'].includes(item.type)) return false;
+    const clipW = item.marqueeWidth ?? item.width;
+    if (!clipW || clipW < 2) return false;
+    const txt = this.marqueeText(item);
+    if (!txt || /^[\s─━═│┃┆╭╮╰╯┌┐└┘├┤┬┴┼]+$/.test(txt)) return false;
+    return textWidth(txt) > clipW;
+  }
+
   marqueeAt(x, y) {
     return [...this.items].reverse().find((i) => {
-      if (!i.marquee || !i.width) return false;
-      const txt = String(i.text ?? '');
-      const clipW = i.marqueeWidth ?? i.width;
-      if (textWidth(txt) <= clipW) return false;
-      return x >= i.x && x < i.x + i.width && y >= i.y && y < i.y + (i.height ?? 1);
+      if (!this.isMarqueeItem(i)) return false;
+      const hitW = i.width ?? i.marqueeWidth ?? 1;
+      return x >= i.x && x < i.x + hitW && y >= i.y && y < i.y + (i.height ?? 1);
     }) || null;
   }
 
@@ -242,7 +255,7 @@ export class FrameMono {
       return;
     }
     const clipW = item.marqueeWidth ?? item.width ?? 1;
-    const maxShift = Math.max(0, glyphs(String(item.text ?? '')).length - clipW);
+    const maxShift = Math.max(0, glyphs(this.marqueeText(item)).length - clipW);
     if (maxShift <= 0) return;
     this.marqueeTimer = setInterval(() => {
       if (this.disposed || this.marqueeId !== nextId) {
@@ -1586,7 +1599,7 @@ export class FrameMono {
       let lines;
       if (item.wrap || item.type === 'textarea') {
         lines = wrapWords(text, wrapW).slice(0, height);
-      } else if (item.marquee && item.id === this.marqueeId && this.marqueeOffset > 0) {
+      } else if (item.marquee !== false && item.id === this.marqueeId && this.marqueeOffset > 0) {
         const gs = glyphs(String(text));
         const sliced = gs.slice(this.marqueeOffset).join('');
         lines = [fitText(sliced, wrapW, false)];

@@ -513,6 +513,28 @@ export async function handleSessionRoutes({
     return true;
   }
 
+  // POST /app/api/sessions/answer (submit structured answer to a pending AGY elicitation / ask_question)
+  if (req.method === "POST" && pathname === "/app/api/sessions/answer") {
+    const body = await readJsonBody(req);
+    const key = String(body.sessionKey || "").trim();
+    if (!isSessionOwnedBy(key, owner, stateStore)) {
+      sendJson(res, 403, { error: "Session does not belong to this user" });
+      return true;
+    }
+    if (!isAgySessionKey(key)) {
+      sendJson(res, 200, { ok: true, mode: "fallback" });
+      return true;
+    }
+    const result = agyBackend.answerQuestion(key, owner, {
+      questionId: String(body.questionId || ""),
+      answers: Array.isArray(body.answers) ? body.answers : [],
+      action: body.action === "cancel" ? "cancel" : "accept",
+    });
+    broadcastToOwner(owner, "question", { sessionKey: key, question: null });
+    sendJson(res, 200, result);
+    return true;
+  }
+
   // POST /app/api/sessions/compact (compact conversation context window)
   if (req.method === "POST" && pathname === "/app/api/sessions/compact") {
     const body = await readJsonBody(req);

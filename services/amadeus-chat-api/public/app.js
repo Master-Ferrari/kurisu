@@ -1192,7 +1192,7 @@ function buildSessionItems(innerW) {
     const titleX = 5;
     const headW = Math.max(4, addX - titleX - 1);
     const countSuffix = isFolded && pSessions.length ? ` · ${pSessions.length}` : '';
-    const headText = fitText(`${String(proj.name || 'проект').toUpperCase()}${countSuffix}`, headW, true);
+    const headText = `${String(proj.name || 'проект').toUpperCase()}${countSuffix}`;
 
     items.push(
       {
@@ -1273,7 +1273,7 @@ function buildSessionItems(innerW) {
     const titleX = 5;
     const headW = Math.max(4, addX - titleX - 1);
     const countSuffix = isUnFolded && ungrouped.length ? ` · ${ungrouped.length}` : '';
-    const headText = fitText(`${ungroupedHeading}${countSuffix}`, headW, true);
+    const headText = `${ungroupedHeading}${countSuffix}`;
 
     items.push(
       {
@@ -1791,10 +1791,9 @@ function buildMainItems() {
     const envW = textWidth(compactEnv);
     const envX = Math.max(innerRightX + 8, moreX - 2 - envW);
     const maxTitleW = Math.max(6, envX - 2 - innerRightX);
-    const fittedTitle = fitText(rawTitle, maxTitleW, true);
 
     items.push(
-      { id: 'chat-title', type: 'text', x: innerRightX, y: yRow1, width: textWidth(fittedTitle), text: fittedTitle, color: PALETTE.positive },
+      { id: 'chat-title', type: 'text', x: innerRightX, y: yRow1, width: maxTitleW, text: rawTitle, color: PALETTE.positive },
       { id: 'btn-workspace', type: 'button', x: envX, y: yRow1, text: compactEnv, color: envColor, onActivate: () => openWorkspaceModal() },
       {
         id: 'btn-chat-more',
@@ -2239,13 +2238,13 @@ function buildMainItems() {
         : PALETTE.muted;
 
   const maxStatusW = Math.max(12, sxRight - (state.pendingPairing ? 28 : 3));
-  const clippedStatus = fitText(statusText, maxStatusW, true);
-  items.push({ id: 'st-status', type: 'text', x: 1, y: statusY, width: textWidth(clippedStatus), text: clippedStatus, color: statusColor });
+  const statusDisplayW = Math.min(maxStatusW, textWidth(statusText));
+  items.push({ id: 'st-status', type: 'text', x: 1, y: statusY, width: statusDisplayW, text: statusText, color: statusColor });
 
   if (!state.notice && state.pendingPairing) {
     const req = state.pendingPairing;
     const appTxt = `[✓ подтвердить ${req.match}]`;
-    const px = 1 + textWidth(clippedStatus) + 2;
+    const px = 1 + statusDisplayW + 2;
     if (px + textWidth(appTxt) + 5 < sxRight) {
       items.push(
         { id: 'st-pair-ok', type: 'button', x: px, y: statusY, text: appTxt, color: PALETTE.positive, onActivate: () => approvePendingDevice(req, true) },
@@ -3765,12 +3764,16 @@ function openAskQuestionModal(qPayload) {
   if (!qPayload || !Array.isArray(qPayload.questions) || !qPayload.questions.length) return;
   const answers = qPayload.questions.map((q) => (q.multiSelect ? [] : ''));
   const others = qPayload.questions.map(() => '');
+  const otherChecked = qPayload.questions.map(() => false);
   state.modal = {
     kind: 'ask-question',
     id: qPayload.id || '',
+    isElicitation: Boolean(qPayload.isElicitation),
     questions: qPayload.questions,
     answers,
     others,
+    otherChecked,
+    busy: false,
   };
   draw();
 }
@@ -4212,7 +4215,13 @@ async function handleStreamEvent(eventName, rawData) {
       return;
     }
     if (eventName === 'question') {
-      if (p.sessionKey !== state.activeKey || !p.question?.questions?.length) return;
+      if (p.sessionKey !== state.activeKey) return;
+      if (!p.question?.questions?.length) {
+        state.pendingQuestion = null;
+        if (state.modal?.kind === 'ask-question') state.modal = null;
+        draw();
+        return;
+      }
       state.pendingQuestion = p.question;
       playSfx('approval');
       openAskQuestionModal(p.question);

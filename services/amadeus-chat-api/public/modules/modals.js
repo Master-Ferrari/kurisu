@@ -1315,11 +1315,15 @@ export function buildModalOverlay(ctx) {
     const innerW = Math.max(24, w - 6);
     const scrollItems = [];
     let sy = 0;
+    if (!Array.isArray(m.otherChecked)) {
+      m.otherChecked = m.questions.map(() => false);
+    }
 
     m.questions.forEach((q, qi) => {
       const sel = m.answers[qi] || (q.multiSelect ? [] : '');
       const otherVal = m.others[qi] || '';
-      const qTitle = `${m.questions.length > 1 ? `${qi + 1}. ` : ''}${q.question}${q.multiSelect ? ' (можно несколько)' : ''}`;
+      const otherPicked = Boolean(m.otherChecked[qi]);
+      const qTitle = `${m.questions.length > 1 ? `${qi + 1}. ` : ''}${q.question}${q.multiSelect ? ' · можно несколько' : ''}`;
       const qLines = wrapWords(qTitle, innerW - 2);
       qLines.forEach((ql, li) => {
         scrollItems.push({
@@ -1333,9 +1337,12 @@ export function buildModalOverlay(ctx) {
       });
 
       (q.options || []).forEach((opt, oi) => {
-        const isPicked = q.multiSelect ? Array.isArray(sel) && sel.includes(opt) : sel === opt;
+        const optLabel = typeof opt === 'string' ? opt : String(opt?.label || opt?.title || '');
+        const optVal = Array.isArray(q.optionValues) && q.optionValues[oi] !== undefined ? String(q.optionValues[oi]) : optLabel;
+        const isPicked = q.multiSelect
+          ? Array.isArray(sel) && (sel.includes(optVal) || sel.includes(optLabel))
+          : !otherPicked && (sel === optVal || sel === optLabel);
         const prefix = q.multiSelect ? (isPicked ? '[✓] ' : '[ ] ') : isPicked ? '(●) ' : '( ) ';
-        const optTxt = fitText(`${prefix}${opt}`, innerW - 3, true);
         scrollItems.push({
           id: `aq-opt-${qi}-${oi}`,
           type: 'button',
@@ -1343,44 +1350,81 @@ export function buildModalOverlay(ctx) {
           y: sy++,
           width: innerW - 2,
           fullHitWidth: true,
-          text: optTxt,
+          text: `${prefix}${optLabel}`,
           color: isPicked ? PALETTE.positive : PALETTE.foreground,
           bg: isPicked ? PALETTE.activeBg : undefined,
           onActivate: () => {
             if (q.multiSelect) {
               const cur = Array.isArray(m.answers[qi]) ? [...m.answers[qi]] : [];
-              const idx = cur.indexOf(opt);
+              const idx = cur.indexOf(optVal);
               if (idx >= 0) cur.splice(idx, 1);
-              else cur.push(opt);
+              else cur.push(optVal);
               m.answers[qi] = cur;
             } else {
-              m.answers[qi] = opt;
-              m.others[qi] = '';
+              m.answers[qi] = isPicked ? '' : optVal;
+              m.otherChecked[qi] = false;
             }
             draw();
           },
         });
       });
 
-      scrollItems.push(
-        { id: `aq-ol-${qi}`, type: 'text', x: 2, y: sy, width: 8, text: 'другое:', color: PALETTE.dim },
-        {
-          id: `aq-other-${qi}`,
-          type: 'input',
-          x: 11,
-          y: sy,
-          width: Math.max(12, innerW - 12),
-          value: otherVal,
-          placeholder: 'свой вариант…',
-          label: `свой ответ на вопрос ${qi + 1}`,
-          maxLength: 200,
-          onInput: (v) => {
-            m.others[qi] = v;
-            if (!q.multiSelect && v.trim()) m.answers[qi] = '';
+      if (q.allowOther !== false) {
+        const otherBulletTxt = q.multiSelect
+          ? otherPicked
+            ? '[✓] другое:'
+            : '[ ] другое:'
+          : otherPicked
+            ? '(●) другое:'
+            : '( ) другое:';
+        const otherBulletW = textWidth(otherBulletTxt);
+        scrollItems.push(
+          {
+            id: `aq-obtn-${qi}`,
+            type: 'button',
+            x: 2,
+            y: sy,
+            width: otherBulletW,
+            text: otherBulletTxt,
+            color: otherPicked ? PALETTE.positive : PALETTE.muted,
+            bg: otherPicked ? PALETTE.activeBg : undefined,
+            label: `выбрать свой вариант для вопроса ${qi + 1}`,
+            onActivate: () => {
+              const next = !m.otherChecked[qi];
+              m.otherChecked[qi] = next;
+              if (next && !q.multiSelect) m.answers[qi] = '';
+              draw();
+              if (next) setTimeout(() => frame.focus(`aq-other-${qi}`), 0);
+            },
           },
-        }
-      );
-      sy += 2;
+          {
+            id: `aq-other-${qi}`,
+            type: 'input',
+            x: 2 + otherBulletW + 1,
+            y: sy,
+            width: Math.max(10, innerW - otherBulletW - 3),
+            value: otherVal,
+            placeholder: 'свой вариант…',
+            label: `свой ответ на вопрос ${qi + 1}`,
+            maxLength: 200,
+            onInput: (v) => {
+              m.others[qi] = v;
+              const hasTxt = Boolean(String(v || '').trim());
+              if (hasTxt && !m.otherChecked[qi]) {
+                m.otherChecked[qi] = true;
+                if (!q.multiSelect) m.answers[qi] = '';
+                draw();
+              } else if (!hasTxt && m.otherChecked[qi]) {
+                m.otherChecked[qi] = false;
+                draw();
+              }
+            },
+          }
+        );
+        sy += 2;
+      } else {
+        sy += 1;
+      }
     });
 
     const maxModalH = Math.max(12, state.rows - 4);
@@ -1389,30 +1433,68 @@ export function buildModalOverlay(ctx) {
     const y = Math.floor((state.rows - h) / 2);
 
     const submitAnswers = async () => {
-      const lines = [];
+      if (m.busy) return;
+      const structuredAnswers = [];
+      const fallbackLines = [];
+      let answeredCount = 0;
+
       m.questions.forEach((q, qi) => {
         const picked = m.answers[qi];
-        const custom = (m.others[qi] || '').trim();
-        let ans = '';
+        const otherOn = Boolean(m.otherChecked[qi]);
+        const custom = otherOn ? (m.others[qi] || '').trim() : '';
+        const optLabelFor = (val) => {
+          const idx = Array.isArray(q.optionValues) ? q.optionValues.indexOf(String(val)) : -1;
+          return idx >= 0 && q.options?.[idx] ? q.options[idx] : String(val);
+        };
+
         if (q.multiSelect) {
           const arr = Array.isArray(picked) ? [...picked] : [];
-          if (custom) arr.push(custom);
-          ans = arr.join(', ');
+          structuredAnswers.push({ selected: arr, otherChecked: otherOn, otherText: custom });
+          const displayArr = arr.map(optLabelFor);
+          if (custom) displayArr.push(custom);
+          if (displayArr.length) {
+            answeredCount++;
+            fallbackLines.push(m.questions.length > 1 ? `${qi + 1}. ${q.question}: ${displayArr.join(', ')}` : displayArr.join(', '));
+          }
         } else {
-          ans = custom || (typeof picked === 'string' ? picked : '');
-        }
-        if (ans) {
-          lines.push(m.questions.length > 1 ? `${qi + 1}. ${q.question}: ${ans}` : ans);
+          const selStr = !otherOn && typeof picked === 'string' ? picked : '';
+          structuredAnswers.push({ selected: selStr, otherChecked: otherOn, otherText: custom });
+          const ansDisplay = custom || (selStr ? optLabelFor(selStr) : '');
+          if (ansDisplay) {
+            answeredCount++;
+            fallbackLines.push(m.questions.length > 1 ? `${qi + 1}. ${q.question}: ${ansDisplay}` : ansDisplay);
+          }
         }
       });
-      if (!lines.length) {
+
+      if (!answeredCount) {
         showNotice('выбери хотя бы один вариант или введи свой ответ');
         return;
       }
-      state.modal = null;
-      state.pendingQuestion = null;
+
+      m.busy = true;
       draw();
-      await sendMessage(lines.join('\n'));
+      try {
+        const res = await api('/app/api/sessions/answer', {
+          method: 'POST',
+          body: JSON.stringify({
+            sessionKey: state.activeKey,
+            questionId: m.id || '',
+            answers: structuredAnswers,
+            action: 'accept',
+          }),
+        });
+        state.modal = null;
+        state.pendingQuestion = null;
+        draw();
+        if (res?.mode === 'fallback' && fallbackLines.length) {
+          await sendMessage(fallbackLines.join('\n'));
+        }
+      } catch (err) {
+        m.busy = false;
+        draw();
+        showNotice('ошибка отправки ответа: ' + err.message);
+      }
     };
 
     return {
@@ -1438,7 +1520,16 @@ export function buildModalOverlay(ctx) {
           contentRows: Math.max(4, sy),
           items: scrollItems,
         },
-        { id: 'aq-send', type: 'button', x: 3, y: h - 2, text: '[отправить ответ]', color: PALETTE.positive, onActivate: submitAnswers },
+        {
+          id: 'aq-send',
+          type: 'button',
+          x: 3,
+          y: h - 2,
+          text: m.busy ? '[отправка…]' : '[отправить ответ]',
+          disabled: Boolean(m.busy),
+          color: PALETTE.positive,
+          onActivate: submitAnswers,
+        },
         { id: 'aq-hide', type: 'button', x: 24, y: h - 2, text: '[свернуть]', color: PALETTE.muted, onActivate: () => { state.modal = null; draw(); } },
       ],
     };
