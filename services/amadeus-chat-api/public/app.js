@@ -185,7 +185,13 @@ const state = {
     const saved = loadPref(THEME_PREF_KEY, THEMES[0].id);
     return THEMES.some((t) => t.id === saved) ? saved : THEMES[0].id;
   })(),
-  boxStyle: loadPref(BOX_STYLE_PREF_KEY, 'solid') === 'gapped' ? 'gapped' : 'solid',
+  boxGap: (() => {
+    const raw = loadPref(BOX_STYLE_PREF_KEY, '0');
+    if (raw === 'gapped') return 4;
+    if (raw === 'solid') return 0;
+    const n = Number(raw);
+    return Number.isInteger(n) && n >= 0 && n <= 4 ? n : 0;
+  })(),
   notice: '',
   noticeTimer: null,
   pcMount: { connected: false, name: '', localPath: '', status: '', match: '', deviceLabel: '' },
@@ -430,9 +436,9 @@ function stepFontFamily(delta) {
 }
 
 function toggleBoxStyle() {
-  state.boxStyle = state.boxStyle === 'gapped' ? 'solid' : 'gapped';
-  savePref(BOX_STYLE_PREF_KEY, state.boxStyle);
-  if (frame) frame.setBoxStyle(state.boxStyle);
+  state.boxGap = ((Number(state.boxGap) || 0) + 1) % 5;
+  savePref(BOX_STYLE_PREF_KEY, String(state.boxGap));
+  if (frame) frame.setBoxGap(state.boxGap);
   draw();
 }
 
@@ -616,7 +622,7 @@ frame = new FrameMono({
   cellHeight: initialMetrics.cellHeight,
   fontSize: initialMetrics.fontSize,
   fontFamily: fontFamilyCss(activeFont()),
-  boxStyle: state.boxStyle,
+  boxGap: state.boxGap,
   palette: framePaletteFromCurrent(),
   label: 'Amadeus',
   onBeforeCells: (ctx, fm) => {
@@ -2161,7 +2167,7 @@ function buildMainItems() {
   const thFullLbl = curTheme.label;
   const curFont = activeFont();
   const ffFullLbl = curFont.label;
-  const boxStyleTxt = state.boxStyle === 'gapped' ? '[рамки:зазор]' : '[рамки:слитно]';
+  const boxStyleTxt = `[зазор: ${state.boxGap}]`;
 
   let sxRight = cols - 1;
   const showUserInline = cols >= 54;
@@ -2249,8 +2255,8 @@ function buildMainItems() {
       x: sxRight,
       y: statusY,
       text: boxStyleTxt,
-      color: state.boxStyle === 'gapped' ? PALETTE.positive : PALETTE.muted,
-      label: 'режим отрисовки рамок: слитно или с зазором',
+      color: state.boxGap > 0 ? PALETTE.positive : PALETTE.muted,
+      label: 'величина зазора между символами рамок (0–4)',
       onActivate: () => toggleBoxStyle(),
     });
 

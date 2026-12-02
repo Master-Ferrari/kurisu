@@ -19,7 +19,7 @@ const BOX_GLYPHS = new Set([
   '═', '║',
 ]);
 
-function drawBoxGlyph(c, g, px, py, cw, ch, color, alpha, gapped) {
+function drawBoxGlyph(c, g, px, py, cw, ch, color, alpha, gapLevel) {
   const isHeavy = g === '┃' || g === '━';
   const lw = isHeavy
     ? Math.max(2, Math.round(cw / 4.2))
@@ -27,8 +27,10 @@ function drawBoxGlyph(c, g, px, py, cw, ch, color, alpha, gapped) {
   const half = lw % 2 === 1 ? 0.5 : 0;
   const cx = px + Math.floor(cw / 2) + half;
   const cy = py + Math.floor(ch / 2) + half;
-  const gx = gapped ? Math.max(1, Math.min(2, Math.round(cw * 0.14))) : 0;
-  const gy = gapped ? Math.max(1, Math.min(2, Math.round(ch * 0.11))) : 0;
+  const lvl = Math.max(0, Math.min(4, Number(gapLevel) || 0));
+  const frac = lvl / 4;
+  const gx = lvl > 0 ? Math.min(cw * 0.24, Math.max(0.35 * lvl, cw * 0.16 * frac)) : 0;
+  const gy = lvl > 0 ? Math.min(ch * 0.24, Math.max(0.5 * lvl, ch * 0.16 * frac)) : 0;
   const x0 = px + gx;
   const x1 = px + cw - gx;
   const y0 = py + gy;
@@ -177,7 +179,7 @@ export class FrameMono {
     cellHeight = 14,
     fontSize = 12,
     fontFamily = '"PT Mono", monospace',
-    boxStyle = 'solid',
+    boxGap = 0,
     palette = {},
     label = 'text interface',
     onBeforeCells = null,
@@ -193,7 +195,7 @@ export class FrameMono {
       cellHeight,
       fontSize,
       fontFamily,
-      boxStyle: boxStyle === 'gapped' ? 'gapped' : 'solid',
+      boxGap: Math.max(0, Math.min(4, Number(boxGap) || 0)),
       onBeforeCells,
     });
     this.palette = { ...defaults, ...palette };
@@ -650,13 +652,13 @@ export class FrameMono {
     return this;
   }
 
-  setBoxStyle(boxStyle) {
-    const next = boxStyle === 'gapped' ? 'gapped' : 'solid';
-    if (next === this.boxStyle) return this;
-    this.boxStyle = next;
+  setBoxGap(boxGap) {
+    const next = Math.max(0, Math.min(4, Math.round(Number(boxGap) || 0)));
+    if (next === this.boxGap) return this;
+    this.boxGap = next;
     for (const entry of this.nodes.values()) {
       if (entry.view) {
-        entry.view.setBoxStyle(next);
+        entry.view.setBoxGap(next);
       }
     }
     this.paintCanvas();
@@ -1046,7 +1048,7 @@ export class FrameMono {
         cellHeight: this.cellHeight,
         fontSize: this.fontSize,
         fontFamily: this.fontFamily,
-        boxStyle: this.boxStyle,
+        boxGap: this.boxGap,
         palette: { ...this.palette, background: item.background || this.palette.overlayBg || '#19122b' },
         label: item.label ?? item.id,
       }).mount(el);
@@ -1097,7 +1099,7 @@ export class FrameMono {
         cellHeight: this.cellHeight,
         fontSize: this.fontSize,
         fontFamily: this.fontFamily,
-        boxStyle: this.boxStyle,
+        boxGap: this.boxGap,
         palette: this.palette,
         label: item.label ?? item.id,
       }).mount(el);
@@ -1937,7 +1939,7 @@ export class FrameMono {
         }
 
         if (BOX_GLYPHS.has(g)) {
-          drawBoxGlyph(c, g, x * cw, py, cw, ch, color, alpha, this.boxStyle === 'gapped');
+          drawBoxGlyph(c, g, x * cw, py, cw, ch, color, alpha, this.boxGap);
           curAlpha = alpha;
           continue;
         }

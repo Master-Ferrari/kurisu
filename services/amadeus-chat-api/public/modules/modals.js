@@ -801,7 +801,7 @@ export function buildModalOverlay(ctx) {
     const isMaxFs = state.fontSize >= FONT_SIZES[FONT_SIZES.length - 1];
     const sfxTxt = state.sfxEnabled ? '[звуки:вкл]' : '[звуки:выкл]';
     const midiTxt = state.midiWanted ? '[♪ миди:вкл]' : '[♪ миди:выкл]';
-    const boxStyleTxt = state.boxStyle === 'gapped' ? '[рамки:зазор]' : '[рамки:слитно]';
+    const boxStyleTxt = `[зазор: ${state.boxGap}]`;
     const userTag = state.me ? state.me.username || state.me.owner : 'подключение…';
     const showDesktopUpdate = isDesktopOutdated(state, Boolean(getNative()));
 
@@ -842,7 +842,7 @@ export function buildModalOverlay(ctx) {
       { id: 'fm-th-next', type: 'button', x: col1X + 5 + textWidth(curTheme.label), y: thRow, text: '[>]', color: PALETTE.muted, label: 'следующая цветовая схема', onActivate: () => stepTheme(1) },
       // Box border drawing mode
       { id: 'fm-bs-lbl', type: 'text', x: col1X, y: bsRow - 1, width: 14, text: 'рамки', color: PALETTE.dim },
-      { id: 'fm-bs-btn', type: 'button', x: col1X, y: bsRow, text: boxStyleTxt, color: state.boxStyle === 'gapped' ? PALETTE.positive : PALETTE.muted, onActivate: () => toggleBoxStyle() },
+      { id: 'fm-bs-btn', type: 'button', x: col1X, y: bsRow, text: boxStyleTxt, color: state.boxGap > 0 ? PALETTE.positive : PALETTE.muted, onActivate: () => toggleBoxStyle() },
       // Audio & navigation actions
       { id: 'fm-sfx', type: 'button', x: col2X, y: sfxRow, text: sfxTxt, color: state.sfxEnabled ? PALETTE.positive : PALETTE.muted, onActivate: () => toggleSfx() },
       { id: 'fm-midi', type: 'button', x: col2X, y: midiRow, text: midiTxt, color: state.midiWanted ? PALETTE.positive : PALETTE.muted, onActivate: () => toggleMidi() },
