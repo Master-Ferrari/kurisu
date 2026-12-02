@@ -2200,6 +2200,7 @@ test("buildBwrapAgyArgs isolates owner inside tmpfs home with only own repo, agy
     "/lib",
     "/bin",
     "/etc",
+    "/run/systemd/resolve",
     "/home/demo/.local/opt",
     "/home/demo/.local/bin/agy",
     "/home/demo/.local/share/amadeus-chat-api/amadeus-pc-mcp.mjs",
@@ -2216,6 +2217,7 @@ test("buildBwrapAgyArgs isolates owner inside tmpfs home with only own repo, agy
     existsSync: (p) => existing.has(p),
   });
   const joined = args.join(" ");
+  assert.match(joined, /--ro-bind \/run\/systemd\/resolve \/run\/systemd\/resolve/);
   assert.match(joined, /--tmpfs \/home\/demo\b/);
   assert.match(joined, /--bind \/home\/demo\/\.openclaw\/user-repos\/332387588 \/home\/demo\/\.openclaw\/user-repos\/332387588/);
   assert.match(joined, /--bind \/run\/amadeus-workspaces\/dev-1 \/run\/amadeus-workspaces\/dev-1/);

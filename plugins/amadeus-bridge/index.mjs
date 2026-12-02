@@ -121,7 +121,7 @@ function buildOpenClawBwrapCommand(command, owner, rawWorkdir = "") {
     }
   }
   const parts = [SANDBOX_BWRAP_BIN];
-  for (const sysDir of ["/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc"]) {
+  for (const sysDir of ["/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc", "/run/systemd/resolve", "/run/resolvconf"]) {
     if (fsSync.existsSync(sysDir)) parts.push("--ro-bind", sysDir, sysDir);
   }
   const nodeOptDir = path.join(SANDBOX_HOME, ".local", "opt");

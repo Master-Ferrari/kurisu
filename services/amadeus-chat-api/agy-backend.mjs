@@ -399,7 +399,7 @@ export function buildBwrapAgyArgs({
   existsSync = fs.existsSync,
 } = {}) {
   const args = [];
-  for (const sysDir of ["/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc"]) {
+  for (const sysDir of ["/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc", "/run/systemd/resolve", "/run/resolvconf"]) {
     if (existsSync(sysDir)) args.push("--ro-bind", sysDir, sysDir);
   }
   args.push("--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp");
