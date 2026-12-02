@@ -782,7 +782,7 @@ export function createAgyBackend({
       thinkingOptions: modelObj?.thinkingOptions || ["low", "medium", "high", "xhigh"],
       contextUsed: Number(s.contextUsed || meta?.contextUsed || 0),
       contextLimit: Number(s.contextLimit || meta?.contextLimit || inferredLimit),
-      forkedFrom: null,
+      forkedFrom: s.forkedFrom || meta?.forkedFrom || null,
       projectId: meta?.projectId !== undefined ? String(meta.projectId || "") : String(s.projectId || ""),
       workspace: meta?.workspace || s.workspace || { mode: "none" },
       conversationId: s.conversationId || "",
@@ -875,6 +875,91 @@ export function createAgyBackend({
     const existed = sessions.delete(String(key || ""));
     if (existed) persist();
     return existed;
+  }
+
+  function buildReplayContextBlock(replayMsgs) {
+    if (!Array.isArray(replayMsgs) || !replayMsgs.length) return "";
+    const parts = [];
+    let totalChars = 0;
+    const MAX_CTX_CHARS = 16_000;
+    for (const m of replayMsgs.slice(-24)) {
+      const roleLbl = m.role === "assistant" ? "Assistant" : "User";
+      const body = String(m.text || "").trim().slice(0, 2000);
+      if (!body) continue;
+      const chunk = `${roleLbl}:\n${body}`;
+      if (totalChars + chunk.length > MAX_CTX_CHARS && parts.length > 0) break;
+      parts.push(chunk);
+      totalChars += chunk.length;
+    }
+    if (!parts.length) return "";
+    return `[Контекст предыдущей ветки диалога до точки форка/скачка в прошлое — продолжай естественно, учитывая эту историю:]\n\n${parts.join("\n\n---\n\n")}\n\n[Текущее сообщение пользователя:]\n`;
+  }
+
+  function forkSession(sourceKey, owner, entryId, { title = "" } = {}) {
+    const src = sessions.get(String(sourceKey || ""));
+    if (!src || src.owner !== String(owner)) {
+      throw Object.assign(new Error("AGY session not found"), { status: 404 });
+    }
+    const msgs = Array.isArray(src.messages) ? src.messages : [];
+    const idx = msgs.findIndex((m) => m && m.id === String(entryId || ""));
+    if (idx < 0) {
+      throw Object.assign(new Error("Точка ветвления не найдена в истории AGY"), { status: 404 });
+    }
+    const kept = JSON.parse(JSON.stringify(msgs.slice(0, idx)));
+    const editorText = msgs[idx]?.role === "user" ? String(msgs[idx].text || "") : "";
+    const cleanTitle =
+      String(title || "").trim().slice(0, 80) || `Форк: ${src.title || "диалог AGY"}`.slice(0, 80);
+    const created = createSession(owner, {
+      title: cleanTitle,
+      model: src.model,
+      thinkingLevel: src.thinkingLevel,
+      workspace: src.workspace ? JSON.parse(JSON.stringify(src.workspace)) : { mode: "none" },
+      projectId: src.projectId || "",
+    });
+    created.autoApprove = src.autoApprove !== undefined ? Boolean(src.autoApprove) : true;
+    created.forkedFrom = src.key;
+    created.messages = kept;
+    if (kept.length) {
+      created.replayContextMessages = kept.slice(-24).map((m) => ({ role: m.role, text: m.text || "" }));
+    }
+    created.updatedAt = Date.now();
+    persist();
+    return { session: created, editorText };
+  }
+
+  function rewindSession(sessionKey, owner, entryId) {
+    const key = String(sessionKey || "");
+    const s = sessions.get(key);
+    if (!s || s.owner !== String(owner)) {
+      throw Object.assign(new Error("AGY session not found"), { status: 404 });
+    }
+    const msgs = Array.isArray(s.messages) ? s.messages : [];
+    const idx = msgs.findIndex((m) => m && m.id === String(entryId || ""));
+    if (idx < 0) {
+      throw Object.assign(new Error("Сообщение не найдено в истории AGY"), { status: 404 });
+    }
+    abortTurn(key);
+    if (s.conversationId) {
+      loadedAcpSessions.delete(s.conversationId);
+      acpSessionListeners.delete(s.conversationId);
+      activeTurns.delete(s.conversationId);
+      const bg = bgTurns.get(s.conversationId);
+      if (bg) {
+        clearTimeout(bg.finalizeTimer);
+        bgTurns.delete(s.conversationId);
+      }
+      s.conversationId = "";
+    }
+    const editorText = msgs[idx]?.role === "user" ? String(msgs[idx].text || "") : "";
+    s.messages = msgs.slice(0, idx);
+    s.pendingQuestion = null;
+    s.steps = [];
+    s.replayContextMessages = s.messages.length
+      ? s.messages.slice(-24).map((m) => ({ role: m.role, text: m.text || "" }))
+      : null;
+    s.updatedAt = Date.now();
+    persist();
+    return { ok: true, sessionKey: key, editorText };
   }
 
   function getHistory(key, { resolveFile = null, workspace = null } = {}) {
@@ -1399,6 +1484,12 @@ export function createAgyBackend({
         ? `${prompt}\n\n[Прикреплённые файлы в хранилище пользователя:\n${refs}]`
         : `Пользователь прикрепил файлы (ознакомься с ними и ответь):\n${refs}`;
     }
+    if (Array.isArray(s.replayContextMessages) && s.replayContextMessages.length) {
+      const ctxBlock = buildReplayContextBlock(s.replayContextMessages);
+      if (ctxBlock) prompt = ctxBlock + prompt;
+      s.replayContextMessages = null;
+      persist();
+    }
 
     let cwd = path.join(userBase, String(owner));
     if (workspace?.mode === "vm" && workspace.absPath && fs.existsSync(workspace.absPath)) {
@@ -1530,6 +1621,8 @@ export function createAgyBackend({
     getSession,
     patchSession,
     deleteSession,
+    forkSession,
+    rewindSession,
     getHistory,
     formatSessionSummary,
     sendTurn,

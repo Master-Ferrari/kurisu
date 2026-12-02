@@ -1972,3 +1972,30 @@ test("diff-utils and formatHistoryMessages extract unified diffs, counts, and st
   assert.equal(hist[1].diffs[1].status, "deleted");
   assert.equal(hist[1].diffs[1].explorerPath, "C:\\Users\\demo\\project\\src\\legacy.ts");
 });
+
+test("AGY backend supports fork (divergence) and rewind (time-leap) with context handoff", async () => {
+  const { createAgyBackend } = await import("./agy-backend.mjs");
+  const agy = createAgyBackend({ agyBin: "agy" });
+  const orig = agy.createSession("364441410", { title: "AGY тест", model: "agy/gemini-4-neon", thinkingLevel: "high" });
+  orig.messages.push(
+    { id: "u_1", role: "user", text: "первый вопрос", timestamp: 10 },
+    { id: "a_1", role: "assistant", text: "первый ответ", timestamp: 20 },
+    { id: "u_2", role: "user", text: "второй вопрос", timestamp: 30 },
+    { id: "a_2", role: "assistant", text: "второй ответ", timestamp: 40 }
+  );
+
+  // Fork at u_2 -> keeps [u_1, a_1], returns editorText "второй вопрос", preserves original untouched
+  const forked = agy.forkSession(orig.key, "364441410", "u_2", { title: "Ветка 2" });
+  assert.equal(forked.editorText, "второй вопрос");
+  assert.equal(forked.session.forkedFrom, orig.key);
+  assert.equal(forked.session.messages.length, 2);
+  assert.equal(forked.session.replayContextMessages.length, 2);
+  assert.equal(orig.messages.length, 4);
+
+  // Rewind original at u_2 -> truncates original to [u_1, a_1] and returns editorText
+  const rw = agy.rewindSession(orig.key, "364441410", "u_2");
+  assert.equal(rw.ok, true);
+  assert.equal(rw.editorText, "второй вопрос");
+  assert.equal(orig.messages.length, 2);
+  assert.equal(orig.replayContextMessages.length, 2);
+});

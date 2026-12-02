@@ -1571,8 +1571,11 @@ export class FrameMono {
         document.activeElement === this.nodes.get(item.id)?.el;
 
       if (item.type === 'input' || item.type === 'textarea') {
-        if (!item.noUnderline) {
+        if (item.underline === true) {
           this.inputUnderlines.push({ x: item.x, y: item.y + height - 1, width, active: isFocusedInput });
+        }
+        if (item.type === 'input' && !item.bg && p.surface) {
+          this.grid.fillBg(item.x, item.y, width, height, p.surface);
         }
         if (item.type === 'textarea') {
           const entry = this.nodes.get(item.id);
@@ -1617,7 +1620,7 @@ export class FrameMono {
         this.grid.write(item.x, item.y + i, line, {
           color: isPlaceholder ? item.placeholderColor ?? p.placeholder ?? '#866e98' : color,
           alpha: item.disabled ? 0.42 : 1,
-          bg: item.bg,
+          bg: item.bg ?? (item.type === 'input' ? p.surface : undefined),
         });
         if (held && ['button', 'menu', 'link'].includes(item.type)) this.emboldenButton(item.x, item.y + i, line);
         if (item.type === 'menu' && item.id === this.menuId && i === 0) {

@@ -64,6 +64,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
               isUngrouped: true,
               projectId: '',
               workspace: defs.workspace ? { ...defs.workspace } : { mode: 'none' },
+              engine: defs.engine || (defs.model?.startsWith('agy/') ? 'agy' : 'openclaw'),
               model: defs.model || '',
               thinkingLevel: defs.thinkingLevel || '',
               busy: false,
@@ -133,6 +134,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
               kind: 'project-defaults',
               projectId: proj.id,
               workspace: proj.defaults?.workspace ? { ...proj.defaults.workspace } : { mode: 'none' },
+              engine: proj.defaults?.engine || (proj.defaults?.model?.startsWith('agy/') ? 'agy' : 'openclaw'),
               model: proj.defaults?.model || '',
               thinkingLevel: proj.defaults?.thinkingLevel || '',
               busy: false,
@@ -175,10 +177,13 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     };
   }
 
-  // 1a. Create a custom project group WITH default chat settings (среда, модель, усердие)
+  // 1a. Create a custom project group WITH default chat settings (среда, движок, модель, усердие)
   if (m.kind === 'project-create') {
+    const canAgy = Boolean(state.me?.agyEnabled);
+    const curEngine = m.engine === 'agy' && canAgy ? 'agy' : 'openclaw';
+    const engRowH = canAgy ? 2 : 0;
     const w = Math.min(state.cols - 4, 68);
-    const h = 18;
+    const h = 18 + engRowH;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.max(1, Math.floor((state.rows - h) / 2));
 
@@ -191,9 +196,11 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           : 'без среды';
 
     const curModelId = m.model || '';
-    const allModels = state.models || [];
+    const allModels = (state.models || []).filter((mm) =>
+      curEngine === 'agy' ? mm.engine === 'agy' || String(mm.id || '').startsWith('agy/') : mm.engine !== 'agy' && !String(mm.id || '').startsWith('agy/')
+    );
     const curModelObj = allModels.find((mm) => mm.id === curModelId) || null;
-    const curModelShort = curModelId
+    const curModelShort = curModelObj
       ? curModelId.includes('/')
         ? curModelId.split('/').pop()
         : curModelId
@@ -256,7 +263,8 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
       draw();
       await createCustomProject(name, {
         workspace: m.workspace || { mode: 'none' },
-        model: m.model || '',
+        engine: curEngine,
+        model: curModelObj ? m.model || '' : '',
         thinkingLevel: m.thinkingLevel || '',
       });
       state.modal = null;
@@ -266,6 +274,10 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     const wsBtnTxt = '[выбрать среду]';
     const wsClearTxt = '[сбросить]';
     const twoColMenus = 3 + modelMenuW + 2 + thinkMenuW <= w - 3;
+    const modelY = 11 + engRowH;
+    const totalH = twoColMenus ? h : h + 2;
+    const ocBtnTxt = curEngine === 'openclaw' ? '[● openclaw]' : '[openclaw]';
+    const agyBtnTxt = curEngine === 'agy' ? '[● AGY]' : '[AGY]';
 
     return {
       id: 'modal-overlay',
@@ -273,7 +285,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
       x,
       y,
       width: w,
-      height: twoColMenus ? h : h + 2,
+      height: totalH,
       label: 'новый проект',
       onDismiss: () => {
         if (m.busy) return;
@@ -287,10 +299,10 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           x: 0,
           y: 0,
           width: w,
-          height: twoColMenus ? h : h + 2,
+          height: totalH,
           title: 'новый проект',
           color: PALETTE.positive,
-          dividers: [(twoColMenus ? h : h + 2) - 4],
+          dividers: [totalH - 4],
         },
         modalCloseBtn('pc-close', w),
         { id: 'pc-lbl', type: 'text', x: 3, y: 2, width: w - 6, text: 'название проекта:', color: PALETTE.muted },
@@ -352,14 +364,45 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
               },
             ]
           : []),
+        ...(canAgy
+          ? [
+              { id: 'pc-eng-lbl', type: 'text', x: 3, y: 11, width: 8, text: 'движок:', color: PALETTE.muted },
+              {
+                id: 'pc-eng-oc',
+                type: 'button',
+                x: 11,
+                y: 11,
+                text: ocBtnTxt,
+                color: curEngine === 'openclaw' ? PALETTE.positive : PALETTE.muted,
+                onActivate: () => {
+                  m.engine = 'openclaw';
+                  if (String(m.model || '').startsWith('agy/')) m.model = '';
+                  draw();
+                },
+              },
+              {
+                id: 'pc-eng-agy',
+                type: 'button',
+                x: 11 + textWidth(ocBtnTxt) + 2,
+                y: 11,
+                text: agyBtnTxt,
+                color: curEngine === 'agy' ? PALETTE.positive : PALETTE.muted,
+                onActivate: () => {
+                  m.engine = 'agy';
+                  if (m.model && !String(m.model).startsWith('agy/')) m.model = '';
+                  draw();
+                },
+              },
+            ]
+          : []),
         {
           id: 'pc-model',
           type: 'menu',
           x: 3,
-          y: 11,
+          y: modelY,
           width: modelMenuW,
           text: modelLbl,
-          color: curModelId ? PALETTE.positive : PALETTE.muted,
+          color: curModelObj ? PALETTE.positive : PALETTE.muted,
           label: 'модель по умолчанию',
           options: modelOptions,
         },
@@ -367,7 +410,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           id: 'pc-think',
           type: 'menu',
           x: twoColMenus ? 3 + modelMenuW + 2 : 3,
-          y: twoColMenus ? 11 : 13,
+          y: twoColMenus ? modelY : modelY + 2,
           width: thinkMenuW,
           text: thinkLbl,
           color: curThink ? PALETTE.positive : PALETTE.muted,
@@ -378,7 +421,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           id: 'pc-ok',
           type: 'button',
           x: 3,
-          y: (twoColMenus ? h : h + 2) - 2,
+          y: totalH - 2,
           text: m.busy ? '[создание…]' : '[создать]',
           disabled: Boolean(m.busy),
           color: PALETTE.positive,
@@ -388,7 +431,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           id: 'pc-cancel',
           type: 'button',
           x: 18,
-          y: (twoColMenus ? h : h + 2) - 2,
+          y: totalH - 2,
           text: '[отмена]',
           disabled: Boolean(m.busy),
           color: PALETTE.muted,
@@ -490,13 +533,16 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     };
   }
 
-  // 2. Configure default chat settings (среда, модель, усердие) for a project or ungrouped chats
+  // 2. Configure default chat settings (среда, движок, модель, усердие) for a project or ungrouped chats
   if (m.kind === 'project-defaults') {
     const isUngrouped = Boolean(m.isUngrouped);
     const proj = isUngrouped ? null : (state.projects || []).find((p) => p.id === m.projectId);
     if (!isUngrouped && !proj) return null;
+    const canAgy = Boolean(state.me?.agyEnabled);
+    const curEngine = m.engine === 'agy' && canAgy ? 'agy' : 'openclaw';
+    const engRowH = canAgy ? 2 : 0;
     const w = Math.min(state.cols - 4, 68);
-    const h = 15;
+    const h = 15 + engRowH;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.max(1, Math.floor((state.rows - h) / 2));
 
@@ -509,9 +555,11 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           : 'без среды';
 
     const curModelId = m.model || '';
-    const allModels = state.models || [];
+    const allModels = (state.models || []).filter((mm) =>
+      curEngine === 'agy' ? mm.engine === 'agy' || String(mm.id || '').startsWith('agy/') : mm.engine !== 'agy' && !String(mm.id || '').startsWith('agy/')
+    );
     const curModelObj = allModels.find((mm) => mm.id === curModelId) || null;
-    const curModelShort = curModelId
+    const curModelShort = curModelObj
       ? curModelId.includes('/')
         ? curModelId.split('/').pop()
         : curModelId
@@ -568,7 +616,8 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
       draw();
       const payload = {
         workspace: m.workspace || { mode: 'none' },
-        model: m.model || '',
+        engine: curEngine,
+        model: curModelObj ? m.model || '' : '',
         thinkingLevel: m.thinkingLevel || '',
       };
       if (isUngrouped) {
@@ -582,6 +631,8 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
 
     const wsBtnTxt = `[выбрать среду]`;
     const wsClearTxt = `[сбросить]`;
+    const ocBtnTxt = curEngine === 'openclaw' ? '[● openclaw]' : '[openclaw]';
+    const agyBtnTxt = curEngine === 'agy' ? '[● AGY]' : '[AGY]';
 
     return {
       id: 'modal-overlay',
@@ -654,11 +705,42 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
               },
             ]
           : []),
+        ...(canAgy
+          ? [
+              { id: 'pd-eng-lbl', type: 'text', x: 3, y: 7, width: 8, text: 'движок:', color: PALETTE.muted },
+              {
+                id: 'pd-eng-oc',
+                type: 'button',
+                x: 11,
+                y: 7,
+                text: ocBtnTxt,
+                color: curEngine === 'openclaw' ? PALETTE.positive : PALETTE.muted,
+                onActivate: () => {
+                  m.engine = 'openclaw';
+                  if (String(m.model || '').startsWith('agy/')) m.model = '';
+                  draw();
+                },
+              },
+              {
+                id: 'pd-eng-agy',
+                type: 'button',
+                x: 11 + textWidth(ocBtnTxt) + 2,
+                y: 7,
+                text: agyBtnTxt,
+                color: curEngine === 'agy' ? PALETTE.positive : PALETTE.muted,
+                onActivate: () => {
+                  m.engine = 'agy';
+                  if (m.model && !String(m.model).startsWith('agy/')) m.model = '';
+                  draw();
+                },
+              },
+            ]
+          : []),
         {
           id: 'pd-model',
           type: 'menu',
           x: 3,
-          y: 7,
+          y: 7 + engRowH,
           text: modelLbl,
           width: modelMenuW,
           label: 'модель по умолчанию',
@@ -668,7 +750,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           id: 'pd-think',
           type: 'menu',
           x: 3,
-          y: 9,
+          y: 9 + engRowH,
           text: thinkLbl,
           width: thinkMenuW,
           label: 'усердие по умолчанию',

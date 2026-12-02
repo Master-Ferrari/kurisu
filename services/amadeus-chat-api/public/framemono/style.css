@@ -23,7 +23,8 @@ button.fm-node:disabled{cursor:default}
 input.fm-node,textarea.fm-node{width:auto;min-width:0;appearance:none}
 textarea.fm-node{resize:none;white-space:pre-wrap;overflow-y:auto;scrollbar-width:none;word-break:break-word;-webkit-overflow-scrolling:touch;touch-action:pan-y}
 textarea.fm-node::-webkit-scrollbar{display:none}
-input.fm-node:focus,textarea.fm-node:focus{opacity:1;color:var(--fm-ink);background:var(--fm-bg);caret-color:var(--fm-pos)}
+input.fm-node:focus{opacity:1;color:var(--fm-ink);background:var(--fm-surface,var(--fm-bg));caret-color:var(--fm-pos)}
+textarea.fm-node:focus{opacity:1;color:var(--fm-ink);background:var(--fm-bg);caret-color:var(--fm-pos)}
 .fm-node::selection{background:var(--fm-sel,#6f3c68);color:var(--fm-ink)}
 
 .fm-menu{position:absolute;background:var(--fm-surface,#1b132e);border:0;z-index:15;pointer-events:auto;display:flex;font:inherit;line-height:inherit}

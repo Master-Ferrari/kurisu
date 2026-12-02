@@ -251,16 +251,14 @@ export function buildMessageItems(ctx, innerW, viewH) {
           text: 'отправить в самочат',
           onActivate: () => forwardMessageToSelfChat(m),
         });
-        if (activeSession()?.source !== 'agy') {
-          if (isUser && m.entryId) {
-            forkTargetId = m.entryId;
-            rewindTargetId = m.entryId;
-          } else if (!isUser) {
-            const prevUser = [...list.slice(0, idx)].reverse().find((x) => x.role === 'user' && x.entryId);
-            const nextUser = list.slice(idx + 1).find((x) => x.role === 'user' && x.entryId);
-            forkTargetId = (nextUser || prevUser)?.entryId || null;
-            rewindTargetId = prevUser?.entryId || null;
-          }
+        if (isUser && m.entryId) {
+          forkTargetId = m.entryId;
+          rewindTargetId = m.entryId;
+        } else if (!isUser) {
+          const prevUser = [...list.slice(0, idx)].reverse().find((x) => x.role === 'user' && x.entryId);
+          const nextUser = list.slice(idx + 1).find((x) => x.role === 'user' && x.entryId);
+          forkTargetId = (nextUser || prevUser)?.entryId || null;
+          rewindTargetId = prevUser?.entryId || null;
         }
       }
       if (forkTargetId) {

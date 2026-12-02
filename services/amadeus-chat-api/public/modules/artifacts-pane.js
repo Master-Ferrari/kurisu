@@ -411,12 +411,13 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
   const scrollY = panelTop + 5;
   const scrollH = Math.max(4, panelH - 6);
 
-  // Build recursive folder tree items
+  // Build recursive tree items (both folders AND files!)
   const buildTreeItems = (treeInnerW) => {
     const tItems = [];
     let ty = 1;
     const expanded = st.expandedDirs || { '.': true };
     const childrenMap = st.treeChildren || {};
+    const filesMap = st.treeFiles || {};
     const loadingMap = st.treeLoading || {};
     const curRel = st.currentRel || '.';
 
@@ -478,6 +479,50 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
           for (const d of kids) {
             visit(d.relPath, d.name, depth + 1);
           }
+          const dirFiles = Array.isArray(filesMap[relPath]) ? filesMap[relPath] : [];
+          const fileIndent = Math.min((depth + 1) * 2, Math.max(0, treeInnerW - 8));
+          const fileX = 1 + fileIndent;
+          const fileW = Math.max(4, treeInnerW - fileX);
+          dirFiles.forEach((f, fi) => {
+            const fHl = Boolean(st.highlightRel && st.highlightRel === f.relPath);
+            const fBg = fHl ? PALETTE.activeBg : undefined;
+            const icon = f.kind === 'image' ? '🖼 ' : f.kind === 'video' ? '▶ ' : f.kind === 'audio' ? '♪ ' : '📄 ';
+            tItems.push({
+              id: `st-tfile-${relPath}-${fi}`,
+              type: 'button',
+              x: fileX,
+              y: ty++,
+              width: fileW,
+              fullHitWidth: true,
+              text: icon + f.name,
+              color: fHl ? PALETTE.positive : PALETTE.muted,
+              bg: fBg,
+              onActivate: () => {
+                if (st.currentRel !== relPath) {
+                  loadStorageDir(relPath, f.relPath);
+                } else {
+                  st.highlightRel = f.relPath;
+                }
+                if (!splitStorage) st.narrowMode = 'content';
+                const art = state.artifacts.find((a) => a.source === 'cloud' && a.relPath === f.relPath) || {
+                  id: f.token || f.relPath,
+                  source: 'cloud',
+                  inStorage: true,
+                  name: f.name,
+                  kind: f.kind,
+                  mime: f.mime,
+                  size: f.size,
+                  relPath: f.relPath,
+                  dirRel: f.dirRel,
+                  url: f.url,
+                  downloadUrl: f.downloadUrl,
+                  createdAt: f.mtime,
+                };
+                state.modal = { kind: 'artifact-detail', artifact: art };
+                draw();
+              },
+            });
+          });
         }
       }
     };
@@ -502,9 +547,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
         x: 2,
         y: 1,
         width: Math.max(8, paneInnerW - 4),
-        wrap: true,
-        height: 2,
-        text: 'папка пуста. перетащи сюда файлы или нажми (↑ загрузить).',
+        text: 'пусто',
         color: PALETTE.dim,
       });
     } else {

@@ -237,7 +237,13 @@ export async function handleSessionRoutes({
 
     let engine = body.engine === "agy" ? "agy" : body.engine === "openclaw" ? "openclaw" : "";
     if (!engine) {
-      engine = inheritedModel.startsWith("agy/") && adminService.hasAgyAccess(owner) ? "agy" : "openclaw";
+      if (projDefs.engine === "agy" && adminService.hasAgyAccess(owner)) {
+        engine = "agy";
+      } else if (projDefs.engine === "openclaw") {
+        engine = "openclaw";
+      } else {
+        engine = inheritedModel.startsWith("agy/") && adminService.hasAgyAccess(owner) ? "agy" : "openclaw";
+      }
     }
     const title =
       typeof body.title === "string" && body.title.trim()
@@ -327,6 +333,31 @@ export async function handleSessionRoutes({
       return true;
     }
     const srcMeta = stateStore.getSession(sourceKey);
+    if (isAgySessionKey(sourceKey)) {
+      if (!adminService.hasAgyAccess(owner)) {
+        sendJson(res, 403, { error: "Доступ к AGY не включён для этого аккаунта" });
+        return true;
+      }
+      const { session: created, editorText } = agyBackend.forkSession(sourceKey, owner, entryId, {
+        title: typeof body.title === "string" ? body.title : "",
+      });
+      stateStore.upsertSession(created.key, {
+        owner,
+        title: created.title,
+        model: created.model,
+        thinkingLevel: created.thinkingLevel,
+        autoApprove: created.autoApprove,
+        forkedFrom: sourceKey,
+        ...(created.projectId ? { projectId: created.projectId } : {}),
+        workspace: created.workspace || { mode: "none" },
+      });
+      broadcastToOwner(owner, "sessions", { action: "created", sessionKey: created.key });
+      sendJson(res, 200, {
+        session: agyBackend.formatSessionSummary(created, stateStore),
+        editorText,
+      });
+      return true;
+    }
     const forkRes = await gateway.request("sessions.fork", {
       sessionKey: sourceKey,
       entryId,
@@ -367,6 +398,16 @@ export async function handleSessionRoutes({
     }
     if (!entryId) {
       sendJson(res, 400, { error: "entryId is required to rewind" });
+      return true;
+    }
+    if (isAgySessionKey(key)) {
+      const rwRes = agyBackend.rewindSession(key, owner, entryId);
+      broadcastToOwner(owner, "sessions", { action: "patched", sessionKey: key });
+      sendJson(res, 200, {
+        ok: true,
+        sessionKey: key,
+        editorText: rwRes?.editorText || "",
+      });
       return true;
     }
     const rwRes = await gateway.request("sessions.rewind", {

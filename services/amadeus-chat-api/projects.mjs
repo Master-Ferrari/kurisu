@@ -5,6 +5,7 @@ import path from "node:path";
 import { isValidOwner } from "./user-scope.mjs";
 
 const VALID_THINKING = new Set(["", "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
+const VALID_ENGINE = new Set(["", "openclaw", "agy"]);
 
 function normalizeWorkspace(ws) {
   if (!ws || typeof ws !== "object") return { mode: "none" };
@@ -33,11 +34,13 @@ function normalizeWorkspace(ws) {
 
 function normalizeDefaults(raw = {}) {
   const src = raw && typeof raw === "object" ? raw : {};
+  const rawEngine = typeof src.engine === "string" ? src.engine.trim().toLowerCase() : "";
+  const engine = VALID_ENGINE.has(rawEngine) ? rawEngine : "";
   const model = typeof src.model === "string" ? src.model.trim().slice(0, 120) : "";
   const rawThink = typeof src.thinkingLevel === "string" ? src.thinkingLevel.trim() : "";
   const thinkingLevel = VALID_THINKING.has(rawThink) ? rawThink : "";
   const workspace = normalizeWorkspace(src.workspace);
-  return { workspace, model, thinkingLevel };
+  return { workspace, engine, model, thinkingLevel };
 }
 
 export function createProjectsStore({ filePath = null } = {}) {
@@ -90,6 +93,7 @@ export function createProjectsStore({ filePath = null } = {}) {
     const defs = ungroupedDefaults.get(ownerStr) || normalizeDefaults({});
     return {
       workspace: { ...(defs.workspace || { mode: "none" }) },
+      engine: defs.engine || "",
       model: defs.model || "",
       thinkingLevel: defs.thinkingLevel || "",
     };
@@ -101,6 +105,7 @@ export function createProjectsStore({ filePath = null } = {}) {
     const prev = ungroupedDefaults.get(ownerStr) || normalizeDefaults({});
     const merged = {
       workspace: defaults.workspace !== undefined ? defaults.workspace : prev.workspace,
+      engine: defaults.engine !== undefined ? defaults.engine : prev.engine,
       model: defaults.model !== undefined ? defaults.model : prev.model,
       thinkingLevel: defaults.thinkingLevel !== undefined ? defaults.thinkingLevel : prev.thinkingLevel,
     };
@@ -117,6 +122,7 @@ export function createProjectsStore({ filePath = null } = {}) {
       name: p.name,
       defaults: {
         workspace: { ...(p.defaults?.workspace || { mode: "none" }) },
+        engine: p.defaults?.engine || "",
         model: p.defaults?.model || "",
         thinkingLevel: p.defaults?.thinkingLevel || "",
       },
@@ -187,6 +193,7 @@ export function createProjectsStore({ filePath = null } = {}) {
     if (defaults && typeof defaults === "object") {
       const merged = {
         workspace: defaults.workspace !== undefined ? defaults.workspace : rec.defaults.workspace,
+        engine: defaults.engine !== undefined ? defaults.engine : rec.defaults.engine,
         model: defaults.model !== undefined ? defaults.model : rec.defaults.model,
         thinkingLevel: defaults.thinkingLevel !== undefined ? defaults.thinkingLevel : rec.defaults.thinkingLevel,
       };

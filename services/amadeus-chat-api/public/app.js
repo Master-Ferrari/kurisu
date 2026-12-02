@@ -83,6 +83,7 @@ const state = {
     error: '',
     highlightRel: '',
     treeChildren: {},
+    treeFiles: {},
     expandedDirs: { '.': true },
     treeLoading: {},
     treeCols: Number(loadPref('amadeus.storageTreeCols', '26')) || 26,
@@ -1204,6 +1205,7 @@ function buildSessionItems(innerW) {
         kind: 'project-create',
         name: '',
         workspace: { mode: 'none' },
+        engine: 'openclaw',
         model: '',
         thinkingLevel: '',
         busy: false,
@@ -1259,11 +1261,12 @@ function buildSessionItems(innerW) {
         label: `новый диалог в проекте ${proj.name}`,
         onActivate: () => {
           const defModel = proj.defaults?.model || '';
+          const defEngine = proj.defaults?.engine || (defModel.startsWith('agy/') ? 'agy' : 'openclaw');
           state.modal = {
             kind: 'new-project',
             title: '',
             projectId: proj.id,
-            engine: defModel.startsWith('agy/') ? 'agy' : 'openclaw',
+            engine: defEngine,
           };
           draw();
           setTimeout(() => frame.focus('np-input'), 0);
@@ -1340,11 +1343,12 @@ function buildSessionItems(innerW) {
         label: 'новый диалог без проекта',
         onActivate: () => {
           const defModel = state.ungroupedDefaults?.model || '';
+          const defEngine = state.ungroupedDefaults?.engine || (defModel.startsWith('agy/') ? 'agy' : 'openclaw');
           state.modal = {
             kind: 'new-project',
             title: '',
             projectId: '',
-            engine: defModel.startsWith('agy/') ? 'agy' : 'openclaw',
+            engine: defEngine,
           };
           draw();
           setTimeout(() => frame.focus('np-input'), 0);
@@ -1519,6 +1523,15 @@ function buildModalOverlay() {
   if (overlay && overlay.type === 'overlay') {
     overlay.scrimTopRows = 1;
     overlay.y = Math.max(1, Number(overlay.y || 1));
+    if (Array.isArray(overlay.items) && overlay.width > 4) {
+      for (const it of overlay.items) {
+        if (it && it.type === 'scroll' && typeof it.x === 'number' && typeof it.width === 'number') {
+          if (it.x + it.width >= overlay.width - 5) {
+            it.width = Math.max(2, overlay.width - it.x);
+          }
+        }
+      }
+    }
   }
   return overlay;
 }
@@ -1626,11 +1639,12 @@ function buildMainItems() {
         color: PALETTE.muted,
         onActivate: () => {
           const defModel = state.ungroupedDefaults?.model || '';
+          const defEngine = state.ungroupedDefaults?.engine || (defModel.startsWith('agy/') ? 'agy' : 'openclaw');
           state.modal = {
             kind: 'new-project',
             title: '',
             projectId: '',
-            engine: defModel.startsWith('agy/') ? 'agy' : 'openclaw',
+            engine: defEngine,
           };
           draw();
           setTimeout(() => frame.focus('np-input'), 0);
@@ -3746,14 +3760,19 @@ function setStorageTreeCols(cols) {
 
 async function loadStorageTreeChildren(relPath = '.', { force = false } = {}) {
   const key = relPath || '.';
-  if (!force && Array.isArray(state.storage.treeChildren[key])) return state.storage.treeChildren[key];
+  if (!force && Array.isArray(state.storage.treeChildren[key]) && Array.isArray(state.storage.treeFiles[key])) {
+    return state.storage.treeChildren[key];
+  }
   if (state.storage.treeLoading[key]) return state.storage.treeChildren[key] || [];
   state.storage.treeLoading[key] = true;
   draw();
   try {
     const data = await api(`/app/api/storage/list?path=${encodeURIComponent(key)}`);
+    const resolvedKey = data.currentRel || key;
     const dirs = Array.isArray(data.dirs) ? data.dirs : [];
-    state.storage.treeChildren[data.currentRel || key] = dirs;
+    const files = Array.isArray(data.files) ? data.files : [];
+    state.storage.treeChildren[resolvedKey] = dirs;
+    state.storage.treeFiles[resolvedKey] = files;
     if (data.usage) state.artifactsUsage = data.usage;
     return dirs;
   } catch {
@@ -3790,6 +3809,7 @@ async function loadStorageDir(relPath = '.', highlightRel = '') {
     state.storage.dirs = Array.isArray(data.dirs) ? data.dirs : [];
     state.storage.files = Array.isArray(data.files) ? data.files : [];
     state.storage.treeChildren[cur] = state.storage.dirs;
+    state.storage.treeFiles[cur] = state.storage.files;
     state.storage.expandedDirs['.'] = true;
     const ancestors = ['.'];
     if (cur !== '.') {
@@ -3803,7 +3823,7 @@ async function loadStorageDir(relPath = '.', highlightRel = '') {
     }
     if (data.usage) state.artifactsUsage = data.usage;
     for (const anc of ancestors) {
-      if (anc !== cur && !Array.isArray(state.storage.treeChildren[anc])) {
+      if (anc !== cur && (!Array.isArray(state.storage.treeChildren[anc]) || !Array.isArray(state.storage.treeFiles[anc]))) {
         loadStorageTreeChildren(anc).catch(() => {});
       }
     }
@@ -3874,6 +3894,7 @@ async function deleteStorageItem(relPath, label) {
       for (const k of Object.keys(state.storage.treeChildren)) {
         if (k === cleanDel || k.startsWith(cleanDel + '/')) {
           delete state.storage.treeChildren[k];
+          delete state.storage.treeFiles[k];
           delete state.storage.expandedDirs[k];
         }
       }

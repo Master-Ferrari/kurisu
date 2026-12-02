@@ -902,61 +902,16 @@ export function renderMarkdownBlocksToItems(
       y = slideEndY;
 
       pushRail(`${idPrefix}-carb-r-${bIdx}`);
-      if (total > 1) {
-        const bPrevTxt = '[‹ назад]';
-        const bNextTxt = '[далее ›]';
-        const bNavW = textWidth(bPrevTxt) + 1 + textWidth(bNextTxt);
-        const footRuleW = Math.max(1, boxW - bNavW - 1);
-        items.push(
-          {
-            id: `${idPrefix}-carb-${bIdx}`,
-            type: 'text',
-            x: bodyX,
-            y,
-            width: Math.max(1, boxW - bNavW),
-            text: '╰' + '─'.repeat(Math.max(1, footRuleW)),
-            color: PALETTE.dim,
-            bg: PALETTE.codeBg,
-          },
-          {
-            id: `${idPrefix}-carbprev-${bIdx}`,
-            type: 'button',
-            x: bodyX + Math.max(1, boxW - bNavW),
-            y,
-            text: bPrevTxt,
-            color: PALETTE.muted,
-            bg: PALETTE.codeBg,
-            onActivate: () => {
-              carouselSlideIndex.set(carKey, (curIdx - 1 + total) % total);
-              triggerRedraw?.();
-            },
-          },
-          {
-            id: `${idPrefix}-carbnext-${bIdx}`,
-            type: 'button',
-            x: bodyX + Math.max(1, boxW - bNavW) + textWidth(bPrevTxt) + 1,
-            y,
-            text: bNextTxt,
-            color: PALETTE.muted,
-            bg: PALETTE.codeBg,
-            onActivate: () => {
-              carouselSlideIndex.set(carKey, (curIdx + 1) % total);
-              triggerRedraw?.();
-            },
-          }
-        );
-      } else {
-        items.push({
-          id: `${idPrefix}-carb-${bIdx}`,
-          type: 'text',
-          x: bodyX,
-          y,
-          width: boxW,
-          text: '╰' + '─'.repeat(Math.max(1, boxW - 1)),
-          color: PALETTE.dim,
-          bg: PALETTE.codeBg,
-        });
-      }
+      items.push({
+        id: `${idPrefix}-carb-${bIdx}`,
+        type: 'text',
+        x: bodyX,
+        y,
+        width: boxW,
+        text: '╰' + '─'.repeat(Math.max(1, boxW - 1)),
+        color: PALETTE.dim,
+        bg: PALETTE.codeBg,
+      });
       y++;
     } else if (b.kind === 'image') {
       const resolvedUrl = resolveImageSrc(b.src);
