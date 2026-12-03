@@ -2115,10 +2115,11 @@ export function buildModalOverlay(ctx) {
     if (!m.draftWs) m.draftWs = { ...liveWs };
     if (!m.draftsByTab) m.draftsByTab = {};
 
+    const nativeApp = getNative();
     const localDevLabel = String(state.pcMount?.deviceLabel || '').trim();
     const unifiedDevices = Array.isArray(state.me?.devices) ? state.me.devices : [];
-    const devicesList = unifiedDevices.length
-      ? unifiedDevices
+    const baseDevicesList = unifiedDevices.length
+      ? unifiedDevices.map((d) => ({ ...d }))
       : (state.me?.pairedDevices || []).map((p) => {
           const on = (state.me?.activeDevices || []).find((a) => a.bindingId === p.id || a.label === p.label);
           return {
@@ -2129,10 +2130,35 @@ export function buildModalOverlay(ctx) {
             folderName: on?.folderName || '',
           };
         });
+    const hasLocalInList = Boolean(
+      localDevLabel &&
+        baseDevicesList.some((d) => d.label && d.label.toLowerCase() === localDevLabel.toLowerCase())
+    );
+    const devicesList =
+      nativeApp && !hasLocalInList
+        ? [
+            {
+              bindingId: '',
+              deviceId: '',
+              label: localDevLabel || (state.platform === 'darwin' ? 'этот mac' : 'этот пк'),
+              online: Boolean(state.pcMount?.connected),
+              folderName: state.pcMount?.name || '',
+              isLocalOnly: true,
+            },
+            ...baseDevicesList,
+          ]
+        : baseDevicesList;
 
     const isSameDevice = (wsObj, dev) => {
       if (!wsObj || wsObj.mode !== 'pc') return false;
       if (!dev) return !devicesList.length;
+      if (dev.isLocalOnly) {
+        if (wsObj.bindingId || wsObj.deviceId) return false;
+        return Boolean(
+          (wsObj.deviceLabel && localDevLabel && wsObj.deviceLabel.toLowerCase() === localDevLabel.toLowerCase()) ||
+            !wsObj.deviceLabel
+        );
+      }
       return Boolean(
         (wsObj.bindingId && dev.bindingId && wsObj.bindingId === dev.bindingId) ||
         (wsObj.deviceId && dev.deviceId && wsObj.deviceId === dev.deviceId) ||
@@ -2214,7 +2240,7 @@ export function buildModalOverlay(ctx) {
       if (m.draftsByTab[tabId]) return { ...m.draftsByTab[tabId] };
       if (isSameDevice(m.initialWs, dev)) return { ...m.initialWs };
       const isThisMachine = Boolean(
-        !dev || (localDevLabel && dev.label && dev.label.toLowerCase() === localDevLabel.toLowerCase())
+        !dev || dev.isLocalOnly || (localDevLabel && dev.label && dev.label.toLowerCase() === localDevLabel.toLowerCase())
       );
       const preserveLocal =
         isThisMachine && state.pcMount?.localPath
@@ -2433,10 +2459,16 @@ export function buildModalOverlay(ctx) {
       const devIdx = Math.max(0, Number(tab.slice(3)) || 0);
       const dev = devicesList[devIdx] || null;
       const isThisMachine = Boolean(
-        native && (!dev || (localDevLabel && dev.label && dev.label.toLowerCase() === localDevLabel.toLowerCase()))
+        native && (!dev || dev.isLocalOnly || (localDevLabel && dev.label && dev.label.toLowerCase() === localDevLabel.toLowerCase()))
       );
-      const statusDot = dev ? (dev.online ? '● онлайн' : '○ офлайн') : native && state.pcMount?.connected ? '● онлайн' : '○ не подключено';
-      const statusCol = (dev ? dev.online : Boolean(state.pcMount?.connected)) ? PALETTE.green : PALETTE.dim;
+      const statusDot = dev && !dev.isLocalOnly
+        ? dev.online
+          ? '● онлайн'
+          : '○ офлайн'
+        : native && state.pcMount?.connected
+          ? '● онлайн'
+          : '○ не подключено';
+      const statusCol = (dev && !dev.isLocalOnly ? dev.online : Boolean(state.pcMount?.connected)) ? PALETTE.green : PALETTE.dim;
       const folderStr = m.draftWs?.mode === 'pc' && (m.draftWs.localPath || m.draftWs.name)
         ? m.draftWs.localPath || m.draftWs.name
         : dev?.folderName || 'не выбрана';
