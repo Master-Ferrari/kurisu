@@ -470,7 +470,7 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
           y: curY,
           width: Math.max(14, w - 13),
           value: m.role || '',
-          placeholder: 'например: архитектор БД',
+          placeholder: 'название роли...',
           label: 'роль субагента',
           maxLength: 48,
           onInput: (v) => {

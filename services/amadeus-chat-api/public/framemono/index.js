@@ -1194,6 +1194,7 @@ export class FrameMono {
 
     if (tag === 'input') {
       el.type = item.inputType ?? 'text';
+      el.placeholder = item.placeholder ?? '';
       el.autocomplete = item.autocomplete ?? 'off';
       if (document.activeElement !== el) el.value = item.value ?? '';
       el.maxLength = item.maxLength ?? 512;

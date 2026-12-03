@@ -689,7 +689,7 @@ function buildModalOverlay() {
           y: 6,
           width: w - 6,
           value: m.note || '',
-          placeholder: 'например: дизайнер',
+          placeholder: 'заметка...',
           label: 'заметка',
           onInput: (v) => { m.note = v; },
           onSubmit: submit,
