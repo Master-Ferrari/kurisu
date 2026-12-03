@@ -31,10 +31,10 @@ import {
   getDeviceDisplayName,
   isDesktopOutdated,
 } from './modules/formatters.js';
-import { buildArtifactsPaneItems as buildArtifactsPaneItemsMod } from './modules/artifacts-pane.js';
-import { setMarkdownUiHandlers } from './modules/markdown.js';
-import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js';
+import { buildArtifactsPaneItems as buildArtifactsPaneItemsMod } from './modules/artifacts-pane.js?v=3.0.1';
+import { setMarkdownUiHandlers } from './modules/markdown.js?v=3.0.1';
+import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.1';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.1';
 
 function loadPref(key, fallback) {
   try {
@@ -1405,7 +1405,7 @@ function buildSessionItems(innerW) {
 
   // 3. Collapsible custom project groups
   for (const proj of projectsList) {
-    const pSessions = topLevelSessions.filter((s) => !s.pinned && s.projectId === proj.id);
+    const pSessions = state.sessions.filter((s) => !s.pinned && s.projectId === proj.id);
     const isFolded = Boolean(state.collapsedProjects?.[proj.id]);
     const foldBtnTxt = isFolded ? '[▸]' : '[▾]';
     const menuW = 5; // '[···]'

@@ -353,7 +353,6 @@ export function buildModalOverlay(ctx) {
     deleteStorageItem,
     loadStorageDir,
     editSelfChatMessage,
-    openSubagentsModal,
     copyCode,
   } = ctx;
   const m = state.modal;
