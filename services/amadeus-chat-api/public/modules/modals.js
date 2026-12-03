@@ -648,14 +648,19 @@ export function buildModalOverlay(ctx) {
   if (m.kind === 'artifact-detail' && m.artifact) {
     const a = m.artifact;
     const isCloud = a.source === 'cloud';
-    const isMedia = isCloud && (a.kind === 'image' || a.kind === 'video') && a.url;
+    const previewUrl =
+      a.url ||
+      (!isCloud && a.localPath
+        ? `/app/api/pc-file?path=${encodeURIComponent(a.localPath)}${a.deviceId ? '&deviceId=' + encodeURIComponent(a.deviceId) : ''}${a.sessionKey ? '&sessionKey=' + encodeURIComponent(a.sessionKey) : ''}`
+        : '');
+    const dlUrl = a.downloadUrl || (previewUrl ? (previewUrl.includes('?') ? previewUrl + '&download=1' : previewUrl + '?download=1') : '');
+    const isMedia = (a.kind === 'image' || a.kind === 'video') && Boolean(previewUrl);
     const isPreviewableText =
-      isCloud &&
       !isMedia &&
-      Boolean(a.url) &&
+      Boolean(previewUrl) &&
       (a.kind === 'text' ||
         /^text\/|^application\/(?:json|xml|javascript|x-yaml|toml)/i.test(String(a.mime || '')) ||
-        /\.(?:txt|md|markdown|json|jsonl|log|csv|tsv|yml|yaml|toml|ini|cfg|conf|env|js|mjs|cjs|ts|tsx|jsx|py|go|rs|c|cc|cpp|h|hpp|java|kt|rb|php|sh|bash|zsh|ps1|bat|cmd|sql|html|htm|css|scss|xml|svg|gitignore|dockerfile|makefile)$/i.test(
+        /\.(?:txt|md|markdown|json|jsonl|log|csv|tsv|yml|yaml|toml|ini|cfg|conf|env|js|mjs|cjs|ts|tsx|jsx|cs|csproj|sln|gd|tscn|tres|py|go|rs|c|cc|cpp|h|hpp|java|kt|rb|php|sh|bash|zsh|ps1|bat|cmd|sql|html|htm|css|scss|xml|svg|gitignore|dockerfile|makefile)$/i.test(
           String(a.name || '')
         ));
     const isRichPreview = isMedia || isPreviewableText;
@@ -663,17 +668,22 @@ export function buildModalOverlay(ctx) {
     const h = isRichPreview ? Math.max(18, Math.min(state.rows - 4, 34)) : 12;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
-    const srcLabel = isCloud ? 'облако · обзор сред' : `локальный пк${a.workspaceName ? ' · ' + a.workspaceName : ''}`;
+    const srcLabel = isCloud
+      ? 'облако · обзор сред'
+      : `локальный пк${a.deviceLabel ? ' · ' + a.deviceLabel : a.workspaceName ? ' · ' + a.workspaceName : ''}${a.folderName ? ' / ' + a.folderName : ''}`;
     const sz = a.size ? formatBytes(a.size) : '';
     const dlgTitle = a.sessionTitle || (state.sessions.find((s) => s.key === a.sessionKey)?.title) || '';
     const metaLine = [srcLabel, sz, dlgTitle ? `диалог: ${dlgTitle}` : ''].filter(Boolean).join(' · ');
 
-    if (isPreviewableText && (!m.textPreview || m.textPreview.url !== a.url)) {
-      const targetUrl = a.url;
+    if (isPreviewableText && (!m.textPreview || m.textPreview.url !== previewUrl)) {
+      const targetUrl = previewUrl;
       m.textPreview = { url: targetUrl, loading: true, loaded: false, error: '', text: '' };
       fetch(targetUrl, { credentials: 'include' })
         .then(async (resp) => {
-          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          if (!resp.ok) {
+            const j = await resp.json().catch(() => null);
+            throw new Error(j?.error || `HTTP ${resp.status}`);
+          }
           const raw = await resp.text();
           if (state.modal !== m || m.textPreview?.url !== targetUrl) return;
           m.textPreview = {
@@ -712,7 +722,7 @@ export function buildModalOverlay(ctx) {
         y: 4,
         width: w - 4,
         height: h - 7,
-        src: a.url,
+        src: previewUrl,
         fit: 'contain',
         controls: a.kind === 'video',
         muted: false,
@@ -787,8 +797,8 @@ export function buildModalOverlay(ctx) {
       bx += bw + 2;
     };
 
-    if (isCloud && /\.(?:md|markdown)$/i.test(a.name || '') && a.url) {
-      addActionBtn('ad-mdview', '[markdown]', PALETTE.positive, () => openMarkdownArtifactModal(a));
+    if (/\.(?:md|markdown)$/i.test(a.name || '') && previewUrl) {
+      addActionBtn('ad-mdview', '[markdown]', PALETTE.positive, () => openMarkdownArtifactModal({ ...a, url: previewUrl, downloadUrl: dlUrl }));
     }
     if (isPreviewableText && m.textPreview?.loaded && m.textPreview.text) {
       addActionBtn('ad-cp', '[копировать]', PALETTE.positive, () => {
@@ -810,8 +820,8 @@ export function buildModalOverlay(ctx) {
         openExplorerLink({ path: a.localPath, label: a.name });
       });
     }
-    if (isCloud && (a.downloadUrl || a.url)) {
-      addActionBtn('ad-dl', '[↓ скачать]', PALETTE.muted, () => downloadMediaFile(a));
+    if (dlUrl) {
+      addActionBtn('ad-dl', '[↓ скачать]', PALETTE.muted, () => downloadMediaFile({ ...a, url: previewUrl, downloadUrl: dlUrl }));
     }
     if (isCloud) {
       addActionBtn(
@@ -1478,11 +1488,12 @@ export function buildModalOverlay(ctx) {
     const scrollItems = [];
     let contentRows = scrollH;
 
+    const isMdDoc = /\.(?:md|markdown)$/i.test(String(m.name || m.title || ''));
     if (m.loading) {
-      scrollItems.push({ id: 'amd-load', type: 'text', x: 1, y: 1, width: bodyW, text: 'загрузка документа…', color: PALETTE.muted });
+      scrollItems.push({ id: 'amd-load', type: 'text', x: 1, y: 1, width: bodyW, text: 'загрузка файла…', color: PALETTE.muted });
     } else if (m.error) {
       scrollItems.push({ id: 'amd-err', type: 'text', x: 1, y: 1, width: bodyW, text: `ошибка: ${m.error}`, color: PALETTE.negative, wrap: true, height: 3 });
-    } else {
+    } else if (isMdDoc) {
       const blocks = parseMessageBlocks(m.content || '');
       const rendered = renderMarkdownBlocksToItems(blocks, {
         idPrefix: 'amd',
@@ -1496,10 +1507,38 @@ export function buildModalOverlay(ctx) {
       });
       scrollItems.push(...rendered.items);
       contentRows = Math.max(scrollH, rendered.endY + 1);
+    } else {
+      const cleanText = String(m.content || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+      const rawLines = cleanText ? cleanText.split('\n') : [];
+      let ry = 0;
+      if (!rawLines.length) {
+        scrollItems.push({ id: 'amd-empty', type: 'text', x: 1, y: ry++, width: bodyW, text: '(пустой файл)', color: PALETTE.dim });
+      } else {
+        rawLines.slice(0, 800).forEach((ln, li) => {
+          const wrapped = wrapWords(ln || ' ', bodyW);
+          wrapped.forEach((wl, wi) => {
+            scrollItems.push({
+              id: `amd-ln-${li}-${wi}`,
+              type: 'text',
+              x: 1,
+              y: ry++,
+              width: bodyW,
+              ellipsis: false,
+              marquee: false,
+              text: wl,
+              color: PALETTE.foreground,
+            });
+          });
+        });
+        if (rawLines.length > 800) {
+          scrollItems.push({ id: 'amd-more', type: 'text', x: 1, y: ry++, width: bodyW, text: `… ещё строк: ${rawLines.length - 800}`, color: PALETTE.dim });
+        }
+      }
+      contentRows = Math.max(scrollH, ry + 1);
     }
 
     const modalItems = [
-      { id: 'amd-box', type: 'box', x: 0, y: 0, width: w, height: h, title: fitText(`артефакт · ${m.title || m.name || 'document.md'}`, w - 10, true), color: PALETTE.positive, dividers: [h - 4] },
+      { id: 'amd-box', type: 'box', x: 0, y: 0, width: w, height: h, title: fitText(`${isMdDoc ? 'артефакт' : 'файл'} · ${m.title || m.name || 'document'}`, w - 10, true), color: PALETTE.positive, dividers: [h - 4] },
       modalCloseBtn('amd-close', w),
       {
         id: 'amd-scroll',
@@ -1508,7 +1547,7 @@ export function buildModalOverlay(ctx) {
         y: 2,
         width: scrollW,
         height: scrollH,
-        label: 'просмотр артефакта',
+        label: 'просмотр файла',
         contentRows,
         items: scrollItems,
       },
@@ -1516,7 +1555,7 @@ export function buildModalOverlay(ctx) {
     let bx = 3;
     const by = h - 2;
     if (!m.loading && !m.error && m.content) {
-      const cpTxt = '[копировать md]';
+      const cpTxt = isMdDoc ? '[копировать md]' : '[копировать]';
       modalItems.push({
         id: 'amd-copy',
         type: 'button',
@@ -1526,10 +1565,23 @@ export function buildModalOverlay(ctx) {
         color: PALETTE.positive,
         onActivate: () => {
           navigator.clipboard?.writeText(m.content).catch(() => {});
-          showNotice('markdown скопирован');
+          showNotice('текст скопирован');
         },
       });
       bx += textWidth(cpTxt) + 2;
+    }
+    if (m.localPath && getNative()?.openInExplorer) {
+      const expTxt = '[📂 в проводнике]';
+      modalItems.push({
+        id: 'amd-exp',
+        type: 'button',
+        x: bx,
+        y: by,
+        text: expTxt,
+        color: PALETTE.muted,
+        onActivate: () => openExplorerLink({ path: m.localPath, label: m.name || m.title || 'файл' }),
+      });
+      bx += textWidth(expTxt) + 2;
     }
     if (m.downloadUrl) {
       const dlTxt = '[↓ скачать]';

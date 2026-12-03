@@ -12,6 +12,7 @@ const STALE_UPLOAD_MS = 2 * 60 * 60 * 1000;
 const BLOCKED_NAME_RE = /^(openclaw\.json.*|\.env.*|id_rsa.*|id_ed25519.*|authorized_keys|shadow|passwd)$/i;
 const EXPLORER_MD_RE = /\[([^\]]+)\]\((explorer:\/\/[^)\s]+)\)/gi;
 const EXPLORER_RAW_RE = /\bexplorer:\/\/[^\s<>"'`)\]]+/gi;
+const FILE_MD_RE = /\[([^\]]+)\]\((file:\/\/\/[^)\s]+)\)/gi;
 
 function isInside(rootReal, target) {
   const rel = path.relative(rootReal, target);
@@ -122,6 +123,17 @@ export function extractLocalArtifactPaths(text) {
   EXPLORER_RAW_RE.lastIndex = 0;
   while ((m = EXPLORER_RAW_RE.exec(text)) !== null) {
     add("", m[0]);
+  }
+  FILE_MD_RE.lastIndex = 0;
+  while ((m = FILE_MD_RE.exec(text)) !== null) {
+    let raw = String(m[2] || "").replace(/#.*$/, "");
+    raw = raw.replace(/^file:\/\/\/(?=[A-Za-z]:)/i, "").replace(/^file:\/\//i, "");
+    try {
+      raw = decodeURIComponent(raw);
+    } catch {}
+    // Ignore VM cloud/system paths — only capture local PC paths (Windows C:/... or /Users/...)
+    if (/^\/(?:home|tmp|var|etc|opt|usr)\//i.test(raw)) continue;
+    add(m[1], raw);
   }
   return found;
 }

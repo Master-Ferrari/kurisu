@@ -3550,3 +3550,112 @@ rl.on("line", (line) => {
     await fs.rm(tmp, { recursive: true, force: true });
   }
 });
+
+test("PC file links (/app/api/artifact-text, /app/api/pc-file) and Environment Browser PC roots work with strict owner isolation", async () => {
+  const { extractLocalArtifactPaths } = await import("./storage-artifacts.mjs");
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "amadeus-pc-browse-"));
+  const mountsRoot = path.join(tmp, "mounts");
+  const devId = "9ef96bfd-7af8-4f16-85c6-c9c327a242ad";
+  const projRoot = path.join(mountsRoot, devId, "project");
+  await fs.mkdir(path.join(projRoot, "RISK-OF-TRAIN", "tools"), { recursive: true });
+  await fs.writeFile(path.join(projRoot, "RISK-OF-TRAIN", "package.json"), '{"name":"risk-of-train","scripts":{"check":"node tools/godot.mjs"}}\n');
+  await fs.writeFile(path.join(projRoot, "RISK-OF-TRAIN", "tools", "godot.mjs"), "console.log('ok');\n");
+  await fs.writeFile(path.join(projRoot, ".env"), "SECRET=nope\n");
+
+  const openclawConfig = {
+    agents: { defaults: { model: { primary: "openai/gpt-6.2-astra" }, thinkingDefault: "medium" } },
+    bindings: [{ agentId: "admin", match: { channel: "telegram", peer: { kind: "direct", id: "364441410" } } }],
+    channels: { telegram: { allowFrom: ["364441410", "999111222"] } },
+  };
+  const { server } = createChatApiServer({
+    gateway: { ready: true, async request() { return { ok: true, sessions: [] }; } },
+    openclawConfig,
+    openclawDir: tmp,
+    artifactsPath: path.join(tmp, "artifacts.json"),
+    adminMetaPath: path.join(tmp, "admin-users.json"),
+    internalKey: INTERNAL_KEY,
+    pilot: async (req) => {
+      if (req.action === "devices" && String(req.user) === "364441410") {
+        return {
+          devices: [
+            {
+              id: devId,
+              binding: "bind-1",
+              label: "Pecarnya-REREMASTERED",
+              shares: [{ id: "folder1", name: "death-world-marathon", write: true }],
+            },
+          ],
+        };
+      }
+      return { devices: [] };
+    },
+    agyOpts: { mountsRoot },
+    stateStore: new StateStore(path.join(tmp, "state.json")),
+    vmOpts: { userBase: path.join(tmp, "user-repos") },
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+  const hdrsA = { "x-amadeus-internal-key": INTERNAL_KEY, "x-amadeus-owner": "364441410" };
+  const hdrsB = { "x-amadeus-internal-key": INTERNAL_KEY, "x-amadeus-owner": "999111222" };
+
+  try {
+    // 1. extractLocalArtifactPaths picks up file:///C:/... links
+    const extracted = extractLocalArtifactPaths(
+      "Готово: [package.json](file:///C:/Users/Pecarnya-REREMASTER/YandexDisk/_active/_4/death-world-marathon/RISK-OF-TRAIN/package.json)"
+    );
+    assert.equal(extracted.length, 1);
+    assert.equal(extracted[0].name, "package.json");
+    assert.match(extracted[0].path, /^C:\/Users\//);
+
+    // 2. /app/api/artifact-text resolves Windows PC file link (even with leading / or slightly different username)
+    const artRes = await fetch(
+      `${base}/app/api/artifact-text?path=${encodeURIComponent("/C:/Users/Pecarnya-REREMASTER/YandexDisk/_active/_4/death-world-marathon/RISK-OF-TRAIN/package.json")}`,
+      { headers: hdrsA }
+    );
+    assert.equal(artRes.status, 200);
+    const artJson = await artRes.json();
+    assert.equal(artJson.ok, true);
+    assert.equal(artJson.source, "pc");
+    assert.equal(artJson.name, "package.json");
+    assert.match(artJson.content, /risk-of-train/);
+    assert.ok(artJson.url.startsWith("/app/api/pc-file?"));
+
+    // Blocked secret (.env) and cross-owner are rejected
+    const envRes = await fetch(`${base}/app/api/artifact-text?path=${encodeURIComponent("C:/Users/x/death-world-marathon/.env")}`, { headers: hdrsA });
+    assert.equal(envRes.status, 404);
+    const crossRes = await fetch(`${base}/app/api/artifact-text?path=${encodeURIComponent("RISK-OF-TRAIN/package.json")}`, { headers: hdrsB });
+    assert.equal(crossRes.status, 404);
+
+    // 3. /app/api/pc-file streams file directly and enforces owner isolation
+    const fileRes = await fetch(`${base}${artJson.url}`, { headers: hdrsA });
+    assert.equal(fileRes.status, 200);
+    assert.match(await fileRes.text(), /risk-of-train/);
+    const crossFile = await fetch(`${base}${artJson.url}`, { headers: hdrsB });
+    assert.equal(crossFile.status, 404);
+
+    // 4. /app/api/storage/list returns pcRoots and supports browsing root=pc:<deviceId>
+    const rootListRes = await fetch(`${base}/app/api/storage/list?path=.`, { headers: hdrsA });
+    assert.equal(rootListRes.status, 200);
+    const rootList = await rootListRes.json();
+    assert.equal(rootList.pcRoots.length, 1);
+    assert.equal(rootList.pcRoots[0].id, `pc:${devId}`);
+    assert.equal(rootList.pcRoots[0].folderName, "death-world-marathon");
+
+    const pcDirRes = await fetch(`${base}/app/api/storage/list?root=${encodeURIComponent(`pc:${devId}`)}&path=RISK-OF-TRAIN`, { headers: hdrsA });
+    assert.equal(pcDirRes.status, 200);
+    const pcDir = await pcDirRes.json();
+    assert.equal(pcDir.source, "pc");
+    assert.ok(pcDir.dirs.some((d) => d.name === "tools"));
+    assert.ok(pcDir.files.some((f) => f.name === "package.json" && f.url.startsWith("/app/api/pc-file?")));
+    assert.ok(!pcDir.files.some((f) => f.name === ".env"));
+
+    // Cross-owner cannot browse owner A's PC root
+    const crossPcDir = await fetch(`${base}/app/api/storage/list?root=${encodeURIComponent(`pc:${devId}`)}&path=.`, { headers: hdrsB });
+    assert.equal(crossPcDir.status, 404);
+  } finally {
+    server.close();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});

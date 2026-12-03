@@ -89,6 +89,8 @@ const state = {
   artifactsLoading: false,
   artifactsUsage: { usedBytes: 0, quotaBytes: 2 * 1024 * 1024 * 1024 },
   storage: {
+    currentRoot: 'cloud',
+    pcRoots: [],
     currentRel: '.',
     parentRel: null,
     dirs: [],
@@ -1571,18 +1573,36 @@ function buildSessionItems(innerW) {
 }
 
 async function openExplorerLink(link) {
+  let targetPath = String(link?.path || '')
+    .replace(/^file:\/\/\/(?=[A-Za-z]:)/i, '')
+    .replace(/^file:\/\//i, '')
+    .replace(/^\/+(?=[A-Za-z]:[\\/])/, '')
+    .trim();
+  const mountName = String(state.pcMount?.name || '').trim();
+  const mountLocal = String(state.pcMount?.localPath || '').replace(/\\/g, '/').replace(/\/+$/, '');
+  const normTarget = targetPath.replace(/\\/g, '/');
+  if (mountName && /^[A-Za-z]:\//.test(normTarget)) {
+    const matchesBoundRoot = mountLocal && normTarget.toLowerCase().startsWith(mountLocal.toLowerCase() + '/');
+    if (!matchesBoundRoot) {
+      const needle = `/${mountName.toLowerCase()}/`;
+      const idx = normTarget.toLowerCase().lastIndexOf(needle);
+      if (idx >= 0) {
+        targetPath = normTarget.slice(idx + needle.length);
+      }
+    }
+  }
   const native = getNative();
   if (native?.openInExplorer) {
     try {
-      await native.openInExplorer(link.path);
+      await native.openInExplorer(targetPath);
       showNotice(`открыто в проводнике: ${link.label}`);
     } catch (err) {
-      navigator.clipboard?.writeText(link.path).catch(() => {});
+      navigator.clipboard?.writeText(targetPath).catch(() => {});
       showNotice(`не удалось открыть (${err.message || err}) — путь скопирован`);
     }
   } else {
-    navigator.clipboard?.writeText(link.path).catch(() => {});
-    showNotice(`путь скопирован: ${link.path}`);
+    navigator.clipboard?.writeText(targetPath).catch(() => {});
+    showNotice(`путь скопирован: ${targetPath}`);
   }
 }
 
@@ -4469,73 +4489,101 @@ function setStorageTreeCols(cols) {
   }
 }
 
-async function loadStorageTreeChildren(relPath = '.', { force = false } = {}) {
-  const key = relPath || '.';
-  if (!force && Array.isArray(state.storage.treeChildren[key]) && Array.isArray(state.storage.treeFiles[key])) {
-    return state.storage.treeChildren[key];
+function storageNodeKey(root, relPath = '.') {
+  const r = root || 'cloud';
+  const rel = relPath || '.';
+  return r === 'cloud' ? rel : `${r}::${rel}`;
+}
+
+async function loadStorageTreeChildren(relPath = '.', { force = false, root = 'cloud' } = {}) {
+  const r = root || 'cloud';
+  const rel = relPath || '.';
+  const nodeKey = storageNodeKey(r, rel);
+  if (!force && Array.isArray(state.storage.treeChildren[nodeKey]) && Array.isArray(state.storage.treeFiles[nodeKey])) {
+    return state.storage.treeChildren[nodeKey];
   }
-  if (state.storage.treeLoading[key]) return state.storage.treeChildren[key] || [];
-  state.storage.treeLoading[key] = true;
+  if (state.storage.treeLoading[nodeKey]) return state.storage.treeChildren[nodeKey] || [];
+  state.storage.treeLoading[nodeKey] = true;
   draw();
   try {
-    const data = await api(`/app/api/storage/list?path=${encodeURIComponent(key)}`);
-    const resolvedKey = data.currentRel || key;
+    const q = r === 'cloud'
+      ? `path=${encodeURIComponent(rel)}`
+      : `root=${encodeURIComponent(r)}&path=${encodeURIComponent(rel)}`;
+    const data = await api(`/app/api/storage/list?${q}`);
+    const resolvedRel = data.currentRel || rel;
+    const resolvedKey = storageNodeKey(r, resolvedRel);
     const dirs = Array.isArray(data.dirs) ? data.dirs : [];
     const files = Array.isArray(data.files) ? data.files : [];
     state.storage.treeChildren[resolvedKey] = dirs;
     state.storage.treeFiles[resolvedKey] = files;
+    if (r === 'cloud' && Array.isArray(data.pcRoots)) {
+      state.storage.pcRoots = data.pcRoots;
+    }
     if (data.usage) state.artifactsUsage = data.usage;
     return dirs;
   } catch {
-    return state.storage.treeChildren[key] || [];
+    return state.storage.treeChildren[nodeKey] || [];
   } finally {
-    delete state.storage.treeLoading[key];
+    delete state.storage.treeLoading[nodeKey];
     draw();
   }
 }
 
-async function toggleStorageTreeNode(relPath = '.') {
-  const key = relPath || '.';
-  const isOpen = Boolean(state.storage.expandedDirs[key]);
+async function toggleStorageTreeNode(relPath = '.', root = 'cloud') {
+  const r = root || 'cloud';
+  const rel = relPath || '.';
+  const nodeKey = storageNodeKey(r, rel);
+  const isOpen = Boolean(state.storage.expandedDirs[nodeKey]);
   if (isOpen) {
-    state.storage.expandedDirs[key] = false;
+    state.storage.expandedDirs[nodeKey] = false;
     draw();
     return;
   }
-  state.storage.expandedDirs[key] = true;
+  state.storage.expandedDirs[nodeKey] = true;
   draw();
-  await loadStorageTreeChildren(key, { force: false });
+  await loadStorageTreeChildren(rel, { force: false, root: r });
 }
 
-async function loadStorageDir(relPath = '.', highlightRel = '') {
+async function loadStorageDir(relPath = '.', highlightRel = '', root = null) {
+  const r = root !== null && root !== undefined ? root : (state.storage.currentRoot || 'cloud');
+  state.storage.currentRoot = r;
   state.storage.loading = true;
   state.storage.error = '';
   if (highlightRel !== undefined) state.storage.highlightRel = highlightRel;
   draw();
   try {
-    const data = await api(`/app/api/storage/list?path=${encodeURIComponent(relPath || '.')}`);
+    const q = r === 'cloud'
+      ? `path=${encodeURIComponent(relPath || '.')}`
+      : `root=${encodeURIComponent(r)}&path=${encodeURIComponent(relPath || '.')}`;
+    const data = await api(`/app/api/storage/list?${q}`);
     const cur = data.currentRel || '.';
+    const curNodeKey = storageNodeKey(r, cur);
     state.storage.currentRel = cur;
     state.storage.parentRel = data.parentRel ?? null;
     state.storage.dirs = Array.isArray(data.dirs) ? data.dirs : [];
     state.storage.files = Array.isArray(data.files) ? data.files : [];
-    state.storage.treeChildren[cur] = state.storage.dirs;
-    state.storage.treeFiles[cur] = state.storage.files;
-    state.storage.expandedDirs['.'] = true;
+    state.storage.treeChildren[curNodeKey] = state.storage.dirs;
+    state.storage.treeFiles[curNodeKey] = state.storage.files;
+    if (r === 'cloud' && Array.isArray(data.pcRoots)) {
+      state.storage.pcRoots = data.pcRoots;
+    }
+    const rootNodeKey = storageNodeKey(r, '.');
+    state.storage.expandedDirs[rootNodeKey] = true;
     const ancestors = ['.'];
     if (cur !== '.') {
       const parts = cur.split('/').filter(Boolean);
       let acc = '';
       for (const p of parts) {
         acc = acc ? `${acc}/${p}` : p;
-        state.storage.expandedDirs[acc] = true;
+        state.storage.expandedDirs[storageNodeKey(r, acc)] = true;
         if (acc !== cur) ancestors.push(acc);
       }
     }
     if (data.usage) state.artifactsUsage = data.usage;
     for (const anc of ancestors) {
-      if (anc !== cur && (!Array.isArray(state.storage.treeChildren[anc]) || !Array.isArray(state.storage.treeFiles[anc]))) {
-        loadStorageTreeChildren(anc).catch(() => {});
+      const ancKey = storageNodeKey(r, anc);
+      if (anc !== cur && (!Array.isArray(state.storage.treeChildren[ancKey]) || !Array.isArray(state.storage.treeFiles[ancKey]))) {
+        loadStorageTreeChildren(anc, { root: r }).catch(() => {});
       }
     }
   } catch (err) {
@@ -4562,17 +4610,18 @@ async function openArtifactsView(tab = null) {
   await loadArtifacts();
 }
 
-async function openStorageView(relPath = null, highlightRel = '') {
+async function openStorageView(relPath = null, highlightRel = '', root = null) {
   state.narrowSidebarOpen = false;
   state.rightView = 'storage';
+  const r = root !== null && root !== undefined ? root : (relPath !== null && relPath !== undefined ? 'cloud' : (state.storage.currentRoot || 'cloud'));
   const dir = relPath !== null && relPath !== undefined ? relPath : (state.storage.currentRel || '.');
   draw();
-  await loadStorageDir(dir, highlightRel);
+  await loadStorageDir(dir, highlightRel, r);
 }
 
 async function openCloudLocationInStorage(art) {
   state.modal = null;
-  await openStorageView(art.dirRel || '.', art.relPath || '');
+  await openStorageView(art.dirRel || '.', art.relPath || '', 'cloud');
 }
 
 async function deleteArtifactById(art) {
@@ -4650,10 +4699,17 @@ async function openMarkdownArtifactModal(art) {
 }
 
 async function openMarkdownArtifactByPath(absPath, label = '') {
+  const cleanP = String(absPath || '')
+    .replace(/^file:\/\/\/(?=[A-Za-z]:)/i, '')
+    .replace(/^file:\/\//i, '')
+    .replace(/^\/+(?=[A-Za-z]:[\\/])/, '');
+  const baseName = cleanP.split(/[\\/]/).pop() || 'document.md';
   const modal = {
     kind: 'artifact-md',
-    title: label || absPath.split('/').pop() || 'document.md',
-    name: absPath.split('/').pop() || 'document.md',
+    title: label || baseName,
+    name: baseName,
+    localPath: cleanP,
+    source: 'cloud',
     url: '',
     downloadUrl: '',
     loading: true,
@@ -4663,8 +4719,11 @@ async function openMarkdownArtifactByPath(absPath, label = '') {
   state.modal = modal;
   draw();
   try {
-    const data = await api(`/app/api/artifact-text?path=${encodeURIComponent(absPath)}`);
+    const sk = state.activeKey ? `&sessionKey=${encodeURIComponent(state.activeKey)}` : '';
+    const data = await api(`/app/api/artifact-text?path=${encodeURIComponent(cleanP)}${sk}`);
     modal.name = data.name || modal.name;
+    modal.source = data.source || 'cloud';
+    if (data.localPath) modal.localPath = data.localPath;
     modal.url = data.url || '';
     modal.downloadUrl = data.downloadUrl || '';
     modal.content = data.content || '';

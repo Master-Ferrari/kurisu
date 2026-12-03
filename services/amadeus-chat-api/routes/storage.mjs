@@ -25,6 +25,7 @@ export async function handleStorageAndMediaRoutes({
   stateStore,
   storageArtifacts,
   mediaStore,
+  pcProxy = null,
   syncAgySessionArtifacts,
   distRoot = "/opt/kurisu-connect/dist",
 }) {
@@ -88,32 +89,109 @@ export async function handleStorageAndMediaRoutes({
     return true;
   }
 
-  // GET /app/api/artifact-text?path=... (read a text/markdown file safely via mediaStore jail)
+  // GET /app/api/artifact-text?path=...&sessionKey=...&deviceId=... (read text/markdown/code safely from VM jail OR connected PC)
   if (req.method === "GET" && pathname === "/app/api/artifact-text") {
     const rawPath = urlObj.searchParams.get("path") || "";
+    const sessionKey = urlObj.searchParams.get("sessionKey") || "";
+    const deviceId = urlObj.searchParams.get("deviceId") || "";
     const reg = mediaStore.registerFile(owner, agentId, rawPath);
-    if (!reg) {
-      sendJson(res, 404, { error: "Файл не найден или недоступен" });
+    if (reg) {
+      const entry = mediaStore.getForOwner(reg.token, owner);
+      if (!entry) {
+        sendJson(res, 404, { error: "Файл недоступен" });
+        return true;
+      }
+      if (entry.size > 512 * 1024) {
+        sendJson(res, 413, { error: "Файл слишком большой для предпросмотра (> 512 КБ)" });
+        return true;
+      }
+      const content = await fsp.readFile(entry.realPath, "utf8");
+      sendJson(res, 200, {
+        ok: true,
+        source: "cloud",
+        name: entry.name,
+        size: entry.size,
+        url: reg.url,
+        downloadUrl: reg.downloadUrl,
+        content,
+      });
       return true;
     }
-    const entry = mediaStore.getForOwner(reg.token, owner);
-    if (!entry) {
-      sendJson(res, 404, { error: "Файл недоступен" });
+    if (pcProxy?.resolveOwnerPcFile) {
+      const sessWs = sessionKey ? stateStore?.getSession?.(sessionKey)?.workspace || null : null;
+      const pcFile = await pcProxy.resolveOwnerPcFile(owner, rawPath, {
+        sessionWorkspace: sessWs,
+        deviceId,
+      });
+      if (pcFile) {
+        if (pcFile.size > 512 * 1024) {
+          sendJson(res, 413, { error: "Файл слишком большой для предпросмотра (> 512 КБ)" });
+          return true;
+        }
+        const buf = await fsp.readFile(pcFile.absPath);
+        if (buf.subarray(0, 1024).includes(0)) {
+          sendJson(res, 415, { error: "Бинарный файл — предпросмотр текста недоступен" });
+          return true;
+        }
+        const q = `deviceId=${encodeURIComponent(pcFile.deviceId)}&path=${encodeURIComponent(pcFile.relPath)}`;
+        sendJson(res, 200, {
+          ok: true,
+          source: "pc",
+          name: pcFile.name,
+          size: pcFile.size,
+          relPath: pcFile.relPath,
+          deviceId: pcFile.deviceId,
+          deviceLabel: pcFile.deviceLabel,
+          folderName: pcFile.folderName,
+          localPath: pcFile.localPath,
+          url: `/app/api/pc-file?${q}`,
+          downloadUrl: `/app/api/pc-file?${q}&download=1`,
+          content: buf.toString("utf8"),
+        });
+        return true;
+      }
+    }
+    sendJson(res, 404, { error: "Файл не найден или недоступен" });
+    return true;
+  }
+
+  // GET /app/api/pc-file?deviceId=...&path=...&download=1 (owner-scoped file streaming from connected PC share)
+  if (req.method === "GET" && pathname === "/app/api/pc-file") {
+    const rawPath = urlObj.searchParams.get("path") || "";
+    const deviceId = urlObj.searchParams.get("deviceId") || "";
+    const sessionKey = urlObj.searchParams.get("sessionKey") || "";
+    if (!pcProxy?.resolveOwnerPcFile) {
+      sendJson(res, 503, { error: "Подключение ПК недоступно" });
       return true;
     }
-    if (entry.size > 512 * 1024) {
-      sendJson(res, 413, { error: "Файл слишком большой для предпросмотра (> 512 КБ)" });
-      return true;
-    }
-    const content = await fsp.readFile(entry.realPath, "utf8");
-    sendJson(res, 200, {
-      ok: true,
-      name: entry.name,
-      size: entry.size,
-      url: reg.url,
-      downloadUrl: reg.downloadUrl,
-      content,
+    const sessWs = sessionKey ? stateStore?.getSession?.(sessionKey)?.workspace || null : null;
+    const pcFile = await pcProxy.resolveOwnerPcFile(owner, rawPath, {
+      sessionWorkspace: sessWs,
+      deviceId,
     });
+    if (!pcFile) {
+      sendJson(res, 404, { error: "Файл на ПК не найден или устройство офлайн" });
+      return true;
+    }
+    const inlineAllowed =
+      pcFile.kind === "image" ||
+      pcFile.kind === "video" ||
+      pcFile.kind === "audio" ||
+      /^text\/|^application\/(?:json|xml|javascript|x-yaml|toml)/i.test(pcFile.mime);
+    const forceDownload = urlObj.searchParams.get("download") === "1" || !inlineAllowed;
+    const safeAscii = pcFile.name.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
+    const encodedName = encodeURIComponent(pcFile.name);
+    const disposition = `${forceDownload ? "attachment" : "inline"}; filename="${safeAscii}"; filename*=UTF-8''${encodedName}`;
+    res.writeHead(200, {
+      "Content-Type": pcFile.mime,
+      "Content-Length": String(pcFile.size),
+      "Content-Disposition": disposition,
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+    });
+    const stream = fs.createReadStream(pcFile.absPath);
+    stream.on("error", () => { try { res.destroy(); } catch {} });
+    stream.pipe(res);
     return true;
   }
 
@@ -125,11 +203,36 @@ export async function handleStorageAndMediaRoutes({
     return true;
   }
 
-  // GET /app/api/storage/list?path=...
+  // GET /app/api/storage/list?root=...&path=...
   if (req.method === "GET" && pathname === "/app/api/storage/list") {
+    const rootParam = String(urlObj.searchParams.get("root") || "").trim();
     const relPath = urlObj.searchParams.get("path") || ".";
-    const data = await storageArtifacts.listStorageDirectory(owner, agentId, relPath);
-    sendJson(res, 200, data);
+    if (rootParam.startsWith("pc:")) {
+      const devId = rootParam.slice(3).trim();
+      if (!pcProxy?.listOwnerPcDirectory) {
+        sendJson(res, 503, { error: "Подключение ПК недоступно" });
+        return true;
+      }
+      const data = await pcProxy.listOwnerPcDirectory(owner, devId, relPath);
+      sendJson(res, 200, data);
+      return true;
+    }
+    const [data, pcWsList] = await Promise.all([
+      storageArtifacts.listStorageDirectory(owner, agentId, relPath),
+      pcProxy?.listConnectedWorkspaces ? pcProxy.listConnectedWorkspaces(owner).catch(() => []) : Promise.resolve([]),
+    ]);
+    sendJson(res, 200, {
+      ...data,
+      root: "cloud",
+      source: "cloud",
+      pcRoots: pcWsList.map((w) => ({
+        id: `pc:${w.deviceId}`,
+        deviceId: w.deviceId,
+        bindingId: w.bindingId,
+        label: w.label,
+        folderName: w.folderName,
+      })),
+    });
     return true;
   }
 

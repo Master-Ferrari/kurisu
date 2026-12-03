@@ -717,6 +717,7 @@ export function createChatApiServer({
           stateStore,
           storageArtifacts,
           mediaStore,
+          pcProxy: pcWorkspaceProxy,
           syncAgySessionArtifacts,
           distRoot,
         })

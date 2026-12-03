@@ -7,6 +7,20 @@ import { buildChatSettingsCardItems } from './modals.js';
 const messageLayoutCache = new WeakMap();
 const MAX_VARIANTS_PER_MSG = 3;
 
+const PREVIEWABLE_FILE_EXT_RE =
+  /\.(?:md|markdown|txt|json|jsonl|log|csv|tsv|yml|yaml|toml|ini|cfg|conf|js|mjs|cjs|ts|tsx|jsx|cs|csproj|sln|gd|tscn|tres|py|go|rs|c|cc|cpp|h|hpp|java|kt|rb|php|sh|bash|zsh|ps1|bat|cmd|sql|html|htm|css|scss|xml|svg)$/i;
+
+function cleanFileUrlToPath(url) {
+  let p = String(url || '')
+    .replace(/^file:\/\/\/(?=[A-Za-z]:)/i, '')
+    .replace(/^file:\/\//i, '')
+    .replace(/#.*$/, '');
+  try {
+    p = decodeURIComponent(p);
+  } catch {}
+  return p.replace(/^\/+(?=[A-Za-z]:[\\/])/, '');
+}
+
 const BUILTIN_TOOL_SHORT = {
   read_file: 'read',
   view_file: 'read',
@@ -322,19 +336,18 @@ export function buildMessageItems(ctx, innerW, viewH) {
       try { target = decodeURIComponent(target); } catch {}
       openExplorerLink({ path: target, label: label || target });
     } else if (/^file:\/\//i.test(url)) {
-      let cleanFilePath = url.replace(/^file:\/\//i, '').replace(/#.*$/, '');
-      try { cleanFilePath = decodeURIComponent(cleanFilePath); } catch {}
-      const baseName = cleanFilePath.split('/').pop() || '';
-      const isMdFile = /\.(?:md|markdown)$/i.test(cleanFilePath);
+      const cleanFilePath = cleanFileUrlToPath(url);
+      const baseName = cleanFilePath.split(/[\\/]/).pop() || '';
+      const isPreviewable = PREVIEWABLE_FILE_EXT_RE.test(cleanFilePath);
       const storageMarker = ownerId ? `/user-repos/${ownerId}` : '';
       const inPersonalStorage = Boolean(storageMarker && cleanFilePath.includes(storageMarker));
-      if (isMdFile) {
-        openMarkdownArtifactByPath(cleanFilePath, label || baseName);
-      } else if (inPersonalStorage) {
+      if (inPersonalStorage && !/\.(?:md|markdown)$/i.test(cleanFilePath)) {
         const rel = cleanFilePath.slice(cleanFilePath.indexOf(storageMarker) + storageMarker.length).replace(/^\/+/, '');
         const parts = rel ? rel.split('/') : [];
         const dirRel = parts.length > 1 ? parts.slice(0, -1).join('/') : '.';
         openStorageView?.(dirRel, rel);
+      } else if (isPreviewable) {
+        openMarkdownArtifactByPath(cleanFilePath, label || baseName);
       } else if (getNative()?.openInExplorer) {
         openExplorerLink({ path: cleanFilePath, label: baseName || cleanFilePath });
       } else {
@@ -795,9 +808,10 @@ export function buildMessageItems(ctx, innerW, viewH) {
         const isConv = /^conversation:\/\//i.test(lnk.url);
         if (!isWeb && !isFile && !isConv) return;
         const convId = isConv ? lnk.url.replace(/^conversation:\/\//i, '').replace(/[/?#].*$/, '').trim() : '';
-        const cleanFilePath = isFile ? decodeURIComponent(lnk.url.replace(/^file:\/\//i, '').replace(/#.*$/, '')) : '';
-        const baseName = cleanFilePath.split('/').pop() || '';
+        const cleanFilePath = isFile ? cleanFileUrlToPath(lnk.url) : '';
+        const baseName = cleanFilePath.split(/[\\/]/).pop() || '';
         const isMdFile = isFile && /\.(?:md|markdown)$/i.test(cleanFilePath);
+        const isPreviewable = isFile && PREVIEWABLE_FILE_EXT_RE.test(cleanFilePath);
         if (isMdFile && baseName && shownArtNames.has(baseName.toLowerCase())) return;
         const storageMarker = ownerId ? `/user-repos/${ownerId}` : '';
         const inPersonalStorage = isFile && storageMarker && cleanFilePath.includes(storageMarker);
@@ -826,13 +840,13 @@ export function buildMessageItems(ctx, innerW, viewH) {
                 openConversationLink?.(convId, lnk.label || 'разговор');
               } else if (isWeb) {
                 window.open(lnk.url, '_blank', 'noopener,noreferrer');
-              } else if (isMdFile) {
-                openMarkdownArtifactByPath(cleanFilePath, lnk.label || baseName);
-              } else if (inPersonalStorage) {
+              } else if (inPersonalStorage && !isMdFile) {
                 const rel = cleanFilePath.slice(cleanFilePath.indexOf(storageMarker) + storageMarker.length).replace(/^\/+/, '');
                 const parts = rel ? rel.split('/') : [];
                 const dirRel = parts.length > 1 ? parts.slice(0, -1).join('/') : '.';
                 openStorageView?.(dirRel, rel);
+              } else if (isPreviewable) {
+                openMarkdownArtifactByPath(cleanFilePath, lnk.label || baseName);
               } else if (getNative()?.openInExplorer) {
                 openExplorerLink({ path: cleanFilePath, label: baseName || cleanFilePath });
               } else {

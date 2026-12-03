@@ -14,6 +14,8 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
     toggleStorageTreeNode,
     setStorageTreeCols,
     openFilePicker,
+    openExplorerLink,
+    getNative,
     downloadMediaFile,
   } = ctx;
   const items = [];
@@ -108,7 +110,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
     text: refTxt,
     color: PALETTE.muted,
     label: 'обновить',
-    onActivate: () => (isStorage ? loadStorageDir(state.storage.currentRel || '.') : loadArtifacts()),
+    onActivate: () => (isStorage ? loadStorageDir(state.storage.currentRel || '.', '', state.storage.currentRoot || 'cloud') : loadArtifacts()),
   });
 
   const u = state.artifactsUsage || { usedBytes: 0, quotaBytes: 2 * 1024 * 1024 * 1024 };
@@ -351,37 +353,57 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
 
   // Environment Browser ('обзор сред') — vertical splitscreen: folder tree on left | selected folder contents on right
   const st = state.storage;
+  const curRoot = st.currentRoot || 'cloud';
+  const isPcRoot = curRoot.startsWith('pc:');
+  const pcRoots = (() => {
+    if (Array.isArray(st.pcRoots) && st.pcRoots.length) return st.pcRoots;
+    const devs = Array.isArray(state.me?.activeDevices) ? state.me.activeDevices : [];
+    return devs
+      .filter((d) => d && d.id)
+      .map((d) => ({
+        id: `pc:${d.id}`,
+        deviceId: d.id,
+        bindingId: d.bindingId || '',
+        label: d.label || d.shortId || 'пк',
+        folderName: d.folderName || 'project',
+      }));
+  })();
+  const activePcMeta = isPcRoot ? pcRoots.find((r) => r.id === curRoot) || null : null;
+  const nodeKeyOf = (r, rel) => (r === 'cloud' ? rel || '.' : `${r}::${rel || '.'}`);
+
   const yBar = panelTop + 3;
   const upBtn = st.parentRel !== null ? '[↑ вверх]' : '';
   const mkBtn = '[+ папка]';
   const ulBtn = '[↑ загрузить]';
   let rx = innerMax;
 
-  rx -= textWidth(ulBtn);
-  items.push({
-    id: 'st-exp-upfile',
-    type: 'button',
-    x: rx,
-    y: yBar,
-    text: ulBtn,
-    color: PALETTE.positive,
-    label: 'загрузить файл в эту папку',
-    onActivate: () => openFilePicker('storage'),
-  });
-  rx -= 1 + textWidth(mkBtn);
-  items.push({
-    id: 'st-exp-mkdir',
-    type: 'button',
-    x: rx,
-    y: yBar,
-    text: mkBtn,
-    color: PALETTE.muted,
-    onActivate: () => {
-      state.modal = { kind: 'storage-mkdir', name: '' };
-      draw();
-      setTimeout(() => frame.focus('smk-in'), 0);
-    },
-  });
+  if (!isPcRoot) {
+    rx -= textWidth(ulBtn);
+    items.push({
+      id: 'st-exp-upfile',
+      type: 'button',
+      x: rx,
+      y: yBar,
+      text: ulBtn,
+      color: PALETTE.positive,
+      label: 'загрузить файл в эту папку',
+      onActivate: () => openFilePicker('storage'),
+    });
+    rx -= 1 + textWidth(mkBtn);
+    items.push({
+      id: 'st-exp-mkdir',
+      type: 'button',
+      x: rx,
+      y: yBar,
+      text: mkBtn,
+      color: PALETTE.muted,
+      onActivate: () => {
+        state.modal = { kind: 'storage-mkdir', name: '' };
+        draw();
+        setTimeout(() => frame.focus('smk-in'), 0);
+      },
+    });
+  }
   if (upBtn) {
     rx -= 1 + textWidth(upBtn);
     items.push({
@@ -391,10 +413,12 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
       y: yBar,
       text: upBtn,
       color: PALETTE.muted,
-      onActivate: () => loadStorageDir(st.parentRel || '.', ''),
+      onActivate: () => loadStorageDir(st.parentRel || '.', '', curRoot),
     });
   }
-  const pathStr = `📂 /${st.currentRel === '.' ? '' : st.currentRel}`;
+  const pathStr = isPcRoot
+    ? `💻 ${activePcMeta?.label || 'пк'}/${activePcMeta?.folderName || ''}${st.currentRel === '.' ? '' : '/' + st.currentRel}`
+    : `📂 /${st.currentRel === '.' ? '' : st.currentRel}`;
   items.push({
     id: 'st-exp-path',
     type: 'text',
@@ -409,7 +433,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
   const scrollY = panelTop + 5;
   const scrollH = Math.max(4, panelH - 6);
 
-  // Build recursive tree items (both folders AND files!)
+  // Build recursive tree items (both folders AND files!) across cloud + all connected PC environments
   const buildTreeItems = (treeInnerW) => {
     const tItems = [];
     let ty = 1;
@@ -419,10 +443,11 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
     const loadingMap = st.treeLoading || {};
     const curRel = st.currentRel || '.';
 
-    const visit = (relPath, label, depth) => {
+    const visit = (rootId, rootLabel, relPath, label, depth) => {
       const isRoot = relPath === '.';
-      const isSelected = curRel === relPath;
-      const isOpen = Boolean(expanded[relPath]);
+      const nKey = nodeKeyOf(rootId, relPath);
+      const isSelected = curRoot === rootId && curRel === relPath;
+      const isOpen = Boolean(expanded[nKey]);
       const bg = isSelected ? PALETTE.activeBg : undefined;
       const indent = Math.min(depth * 2, Math.max(0, treeInnerW - 10));
       const foldX = 1 + indent;
@@ -432,7 +457,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
 
       tItems.push(
         {
-          id: `st-tfold-${relPath}`,
+          id: `st-tfold-${nKey}`,
           type: 'button',
           x: foldX,
           y: ty,
@@ -440,31 +465,31 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
           color: isSelected ? PALETTE.positive : PALETTE.muted,
           bg,
           label: isOpen ? `свернуть ${label}` : `развернуть ${label}`,
-          onActivate: () => toggleStorageTreeNode(relPath),
+          onActivate: () => toggleStorageTreeNode(relPath, rootId),
         },
         {
-          id: `st-tname-${relPath}`,
+          id: `st-tname-${nKey}`,
           type: 'button',
           x: nameX,
           y: ty,
           width: nameW,
           fullHitWidth: true,
-          text: isRoot ? '/ сервер Amadeus' : `${label}/`,
+          text: isRoot ? rootLabel : `${label}/`,
           color: isSelected ? PALETTE.positive : PALETTE.foreground,
           bg,
           onActivate: () => {
-            st.expandedDirs[relPath] = true;
+            st.expandedDirs[nKey] = true;
             if (!splitStorage) st.narrowMode = 'content';
-            loadStorageDir(relPath, '');
+            loadStorageDir(relPath, '', rootId);
           },
         }
       );
       ty++;
 
       if (isOpen) {
-        if (loadingMap[relPath]) {
+        if (loadingMap[nKey]) {
           tItems.push({
-            id: `st-tload-${relPath}`,
+            id: `st-tload-${nKey}`,
             type: 'text',
             x: Math.min(treeInnerW - 5, foldX + 2),
             y: ty++,
@@ -473,20 +498,21 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
             color: PALETTE.dim,
           });
         } else {
-          const kids = Array.isArray(childrenMap[relPath]) ? childrenMap[relPath] : [];
+          const kids = Array.isArray(childrenMap[nKey]) ? childrenMap[nKey] : [];
           for (const d of kids) {
-            visit(d.relPath, d.name, depth + 1);
+            visit(rootId, rootLabel, d.relPath, d.name, depth + 1);
           }
-          const dirFiles = Array.isArray(filesMap[relPath]) ? filesMap[relPath] : [];
+          const dirFiles = Array.isArray(filesMap[nKey]) ? filesMap[nKey] : [];
           const fileIndent = Math.min((depth + 1) * 2, Math.max(0, treeInnerW - 8));
           const fileX = 1 + fileIndent;
           const fileW = Math.max(4, treeInnerW - fileX);
+          const isPc = rootId.startsWith('pc:');
           dirFiles.forEach((f, fi) => {
-            const fHl = Boolean(st.highlightRel && st.highlightRel === f.relPath);
+            const fHl = Boolean(curRoot === rootId && st.highlightRel && st.highlightRel === f.relPath);
             const fBg = fHl ? PALETTE.activeBg : undefined;
             const icon = f.kind === 'image' ? '🖼 ' : f.kind === 'video' ? '▶ ' : f.kind === 'audio' ? '♪ ' : '📄 ';
             tItems.push({
-              id: `st-tfile-${relPath}-${fi}`,
+              id: `st-tfile-${nKey}-${fi}`,
               type: 'button',
               x: fileX,
               y: ty++,
@@ -496,26 +522,43 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
               color: fHl ? PALETTE.positive : PALETTE.muted,
               bg: fBg,
               onActivate: () => {
-                if (st.currentRel !== relPath) {
-                  loadStorageDir(relPath, f.relPath);
+                if (curRoot !== rootId || st.currentRel !== relPath) {
+                  loadStorageDir(relPath, f.relPath, rootId);
                 } else {
                   st.highlightRel = f.relPath;
                 }
                 if (!splitStorage) st.narrowMode = 'content';
-                const art = state.artifacts.find((a) => a.source === 'cloud' && a.relPath === f.relPath) || {
-                  id: f.token || f.relPath,
-                  source: 'cloud',
-                  inStorage: true,
-                  name: f.name,
-                  kind: f.kind,
-                  mime: f.mime,
-                  size: f.size,
-                  relPath: f.relPath,
-                  dirRel: f.dirRel,
-                  url: f.url,
-                  downloadUrl: f.downloadUrl,
-                  createdAt: f.mtime,
-                };
+                const art = !isPc
+                  ? state.artifacts.find((a) => a.source === 'cloud' && a.relPath === f.relPath) || {
+                      id: f.token || f.relPath,
+                      source: 'cloud',
+                      inStorage: true,
+                      name: f.name,
+                      kind: f.kind,
+                      mime: f.mime,
+                      size: f.size,
+                      relPath: f.relPath,
+                      dirRel: f.dirRel,
+                      url: f.url,
+                      downloadUrl: f.downloadUrl,
+                      createdAt: f.mtime,
+                    }
+                  : {
+                      id: `${rootId}:${f.relPath}`,
+                      source: 'pc',
+                      deviceId: f.deviceId,
+                      deviceLabel: f.deviceLabel,
+                      folderName: f.folderName,
+                      name: f.name,
+                      kind: f.kind,
+                      mime: f.mime,
+                      size: f.size,
+                      relPath: f.relPath,
+                      localPath: f.localPath || f.relPath,
+                      url: f.url,
+                      downloadUrl: f.downloadUrl,
+                      createdAt: f.mtime,
+                    };
                 state.modal = { kind: 'artifact-detail', artifact: art };
                 draw();
               },
@@ -525,7 +568,12 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
       }
     };
 
-    visit('.', '/', 0);
+    visit('cloud', '/ сервер Amadeus', '.', '/', 0);
+    for (const pcr of pcRoots) {
+      ty++;
+      const pcTitle = `💻 ${pcr.label}${pcr.folderName ? ' · ' + pcr.folderName : ''}`;
+      visit(pcr.id, pcTitle, '.', pcr.folderName || pcr.label, 0);
+    }
     return { items: tItems, contentRows: Math.max(scrollH, ty + 1) };
   };
 
@@ -550,11 +598,11 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
       });
     } else {
       st.dirs.forEach((d, idx) => {
-        const delW = 3;
-        const szTxt = paneInnerW >= 34 ? `${formatBytes(d.size)} · ${d.fileCount} ф.` : formatBytes(d.size);
+        const delW = isPcRoot ? 0 : 3;
+        const szTxt = isPcRoot ? '' : (paneInnerW >= 34 ? `${formatBytes(d.size)} · ${d.fileCount} ф.` : formatBytes(d.size));
         const szW = textWidth(szTxt);
-        const showMeta = paneInnerW >= 26;
-        const nameW = Math.max(8, paneInnerW - (showMeta ? szW + 2 : 0) - delW - 4);
+        const showMeta = !isPcRoot && paneInnerW >= 26;
+        const nameW = Math.max(8, paneInnerW - (showMeta ? szW + 2 : 0) - (delW ? delW + 1 : 0) - 3);
         cItems.push({
           id: `sed-${idx}`,
           type: 'button',
@@ -564,7 +612,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
           fullHitWidth: true,
           text: `[▸ ${d.name}/]`,
           color: PALETTE.positive,
-          onActivate: () => loadStorageDir(d.relPath, ''),
+          onActivate: () => loadStorageDir(d.relPath, '', curRoot),
         });
         if (showMeta) {
           cItems.push({
@@ -577,20 +625,22 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
             color: PALETTE.muted,
           });
         }
-        cItems.push({
-          id: `sedel-${idx}`,
-          type: 'button',
-          x: paneInnerW - delW - 1,
-          y,
-          text: '[X]',
-          color: PALETTE.muted,
-          intent: 'danger',
-          label: `удалить папку ${d.name}`,
-          onActivate: () => {
-            state.modal = { kind: 'confirm-delete-storage', relPath: d.relPath, label: d.name + '/', isDir: true };
-            draw();
-          },
-        });
+        if (!isPcRoot) {
+          cItems.push({
+            id: `sedel-${idx}`,
+            type: 'button',
+            x: paneInnerW - delW - 1,
+            y,
+            text: '[X]',
+            color: PALETTE.muted,
+            intent: 'danger',
+            label: `удалить папку ${d.name}`,
+            onActivate: () => {
+              state.modal = { kind: 'confirm-delete-storage', relPath: d.relPath, label: d.name + '/', isDir: true };
+              draw();
+            },
+          });
+        }
         y++;
       });
 
@@ -600,11 +650,12 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
         const hl = st.highlightRel && st.highlightRel === f.relPath;
         const bg = hl ? PALETTE.activeBg : undefined;
         const dlW = 3;
-        const delW = 3;
-        const szTxt = formatBytes(f.size);
+        const canExp = isPcRoot && Boolean(getNative?.()?.openInExplorer);
+        const rightActW = isPcRoot ? (canExp ? 4 : 0) : 3;
+        const szTxt = f.size ? formatBytes(f.size) : '';
         const szW = textWidth(szTxt);
-        const showSz = paneInnerW >= 30;
-        const nameW = Math.max(8, paneInnerW - (showSz ? szW + 2 : 0) - dlW - delW - 5);
+        const showSz = Boolean(szTxt) && paneInnerW >= 30;
+        const nameW = Math.max(8, paneInnerW - (showSz ? szW + 2 : 0) - dlW - (rightActW ? rightActW + 1 : 0) - 4);
         const icon = f.kind === 'image' ? '🖼 ' : f.kind === 'video' ? '▶ ' : f.kind === 'audio' ? '♪ ' : '📄 ';
         cItems.push({
           id: `sef-${idx}`,
@@ -617,20 +668,37 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
           color: hl ? PALETTE.positive : PALETTE.foreground,
           bg,
           onActivate: () => {
-            const art = state.artifacts.find((a) => a.source === 'cloud' && a.relPath === f.relPath) || {
-              id: f.token || f.relPath,
-              source: 'cloud',
-              inStorage: true,
-              name: f.name,
-              kind: f.kind,
-              mime: f.mime,
-              size: f.size,
-              relPath: f.relPath,
-              dirRel: f.dirRel,
-              url: f.url,
-              downloadUrl: f.downloadUrl,
-              createdAt: f.mtime,
-            };
+            const art = !isPcRoot
+              ? state.artifacts.find((a) => a.source === 'cloud' && a.relPath === f.relPath) || {
+                  id: f.token || f.relPath,
+                  source: 'cloud',
+                  inStorage: true,
+                  name: f.name,
+                  kind: f.kind,
+                  mime: f.mime,
+                  size: f.size,
+                  relPath: f.relPath,
+                  dirRel: f.dirRel,
+                  url: f.url,
+                  downloadUrl: f.downloadUrl,
+                  createdAt: f.mtime,
+                }
+              : {
+                  id: `${curRoot}:${f.relPath}`,
+                  source: 'pc',
+                  deviceId: f.deviceId,
+                  deviceLabel: f.deviceLabel,
+                  folderName: f.folderName,
+                  name: f.name,
+                  kind: f.kind,
+                  mime: f.mime,
+                  size: f.size,
+                  relPath: f.relPath,
+                  localPath: f.localPath || f.relPath,
+                  url: f.url,
+                  downloadUrl: f.downloadUrl,
+                  createdAt: f.mtime,
+                };
             state.modal = { kind: 'artifact-detail', artifact: art };
             draw();
           },
@@ -639,7 +707,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
           cItems.push({
             id: `sefsz-${idx}`,
             type: 'text',
-            x: paneInnerW - szW - dlW - delW - 4,
+            x: paneInnerW - szW - dlW - (rightActW ? rightActW + 1 : 0) - 3,
             y,
             width: szW,
             text: szTxt,
@@ -647,22 +715,22 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
             bg,
           });
         }
-        cItems.push(
-          {
-            id: `sefdl-${idx}`,
-            type: 'button',
-            x: paneInnerW - dlW - delW - 2,
-            y,
-            text: '[↓]',
-            color: PALETTE.muted,
-            label: `скачать ${f.name}`,
-            bg,
-            onActivate: () => downloadMediaFile(f),
-          },
-          {
+        cItems.push({
+          id: `sefdl-${idx}`,
+          type: 'button',
+          x: paneInnerW - dlW - (rightActW ? rightActW + 1 : 0) - 1,
+          y,
+          text: '[↓]',
+          color: PALETTE.muted,
+          label: `скачать ${f.name}`,
+          bg,
+          onActivate: () => downloadMediaFile(f),
+        });
+        if (!isPcRoot) {
+          cItems.push({
             id: `sefdel-${idx}`,
             type: 'button',
-            x: paneInnerW - delW - 1,
+            x: paneInnerW - rightActW - 1,
             y,
             text: '[X]',
             color: PALETTE.muted,
@@ -673,8 +741,20 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
               state.modal = { kind: 'confirm-delete-storage', relPath: f.relPath, label: f.name, isDir: false };
               draw();
             },
-          }
-        );
+          });
+        } else if (canExp) {
+          cItems.push({
+            id: `sefexp-${idx}`,
+            type: 'button',
+            x: paneInnerW - rightActW - 1,
+            y,
+            text: '[📂]',
+            color: PALETTE.muted,
+            label: `открыть в проводнике ${f.name}`,
+            bg,
+            onActivate: () => openExplorerLink?.({ path: f.localPath || f.relPath, label: f.name }),
+          });
+        }
         y++;
       });
     }

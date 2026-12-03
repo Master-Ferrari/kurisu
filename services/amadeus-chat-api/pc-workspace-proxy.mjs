@@ -3,7 +3,11 @@ import fsp from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 
+import { guessMediaKind, guessMime } from "./media-store.mjs";
 import { isValidOwner } from "./user-scope.mjs";
+
+const BLOCKED_PC_BASENAME_RE = /^(openclaw\.json.*|\.env.*|id_rsa.*|id_ed25519.*|.*\.(key|pem|p12|pfx)|authorized_keys|shadow|passwd)$/i;
+const BLOCKED_PC_SEGMENT_RE = /(?:^|\/)(\.ssh|\.gnupg|credentials)(?:\/|$)/i;
 
 const DEFAULT_MOUNTS_ROOT =
   process.env.AMADEUS_MOUNTS_ROOT || "/run/amadeus-workspaces";
@@ -655,10 +659,246 @@ export function createPcWorkspaceProxy({
     return result;
   }
 
+  async function listConnectedWorkspaces(owner, { forceRefresh = false, timeoutMs = 3500 } = {}) {
+    const ownerStr = String(owner || "").trim();
+    if (!isValidOwner(ownerStr)) return [];
+    const devRes = await listOwnerDevices(ownerStr, { forceRefresh });
+    if (!devRes.ok || !Array.isArray(devRes.devices) || !devRes.devices.length) return [];
+    const out = [];
+    for (const dev of devRes.devices) {
+      if (!dev?.id || !UUID_RE.test(dev.id)) continue;
+      const projectDir = path.join(mountsRoot, dev.id, "project");
+      try {
+        const rootReal = await withTimeout(
+          (async () => {
+            const st = await fsp.stat(projectDir);
+            if (!st.isDirectory()) throw new Error("not a dir");
+            return await fsp.realpath(projectDir);
+          })(),
+          timeoutMs,
+          "PC mount check"
+        );
+        out.push({
+          deviceId: dev.id,
+          bindingId: String(dev.binding || ""),
+          label: String(dev.label || dev.id.slice(0, 8)),
+          folderName: String(dev.shares?.[0]?.name || "project"),
+          rootReal,
+        });
+      } catch {}
+    }
+    return out;
+  }
+
+  function extractRelativePcCandidates(rawPath, ws, sessionWorkspace = null) {
+    let clean = String(rawPath || "").trim();
+    if (!clean) return [];
+    clean = clean.replace(/^file:\/\/\/(?=[A-Za-z]:)/i, "");
+    clean = clean.replace(/^file:\/\//i, "");
+    clean = clean.replace(/#.*$/, "");
+    try {
+      clean = decodeURIComponent(clean);
+    } catch {}
+    clean = clean.replace(/^\/+(?=[A-Za-z]:[\\/])/, "");
+    clean = clean.replace(/\\/g, "/").trim();
+    if (!clean) return [];
+
+    const cands = [];
+    const add = (r) => {
+      const s = String(r || "").replace(/^\/+/, "").trim();
+      if (s && !cands.includes(s)) cands.push(s);
+    };
+
+    // 1. Direct mount path: /run/amadeus-workspaces/<id>/project/...
+    const mountPrefix = `/run/amadeus-workspaces/${ws.deviceId}/project/`;
+    if (clean.toLowerCase().startsWith(mountPrefix.toLowerCase())) {
+      add(clean.slice(mountPrefix.length));
+    }
+    const rootPrefix = ws.rootReal.replace(/\\/g, "/").replace(/\/+$/, "") + "/";
+    if (clean.startsWith(rootPrefix)) {
+      add(clean.slice(rootPrefix.length));
+    }
+
+    // 2. Match against session's bound Windows/macOS localPath prefix
+    const wsLocal = String(sessionWorkspace?.localPath || "").replace(/\\/g, "/").replace(/\/+$/, "");
+    if (wsLocal && clean.toLowerCase().startsWith(wsLocal.toLowerCase() + "/")) {
+      add(clean.slice(wsLocal.length + 1));
+    }
+
+    // 3. Match by mounted share folder name segment (resilient even if Windows username/drive differs slightly)
+    const folderName = String(ws.folderName || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    if (folderName) {
+      const lowClean = clean.toLowerCase();
+      const needle = `/${folderName.toLowerCase()}/`;
+      const idx = lowClean.lastIndexOf(needle);
+      if (idx >= 0) {
+        add(clean.slice(idx + needle.length));
+      } else if (lowClean.startsWith(folderName.toLowerCase() + "/")) {
+        add(clean.slice(folderName.length + 1));
+      }
+    }
+
+    // 4. Already a clean relative path
+    if (!path.isAbsolute(clean) && !/^[A-Za-z]:/.test(clean)) {
+      add(clean);
+    }
+
+    return cands;
+  }
+
+  async function resolveOwnerPcFile(owner, rawPath, { sessionWorkspace = null, deviceId = "", forceRefresh = false } = {}) {
+    const ownerStr = String(owner || "").trim();
+    if (!isValidOwner(ownerStr) || !rawPath || typeof rawPath !== "string") return null;
+    let workspaces = await listConnectedWorkspaces(ownerStr, { forceRefresh });
+    if (!workspaces.length && !forceRefresh) {
+      workspaces = await listConnectedWorkspaces(ownerStr, { forceRefresh: true });
+    }
+    if (!workspaces.length) return null;
+
+    // Order workspaces: exact deviceId first, then session binding/label, then remaining online devices
+    const ordered = [...workspaces].sort((a, b) => {
+      const score = (w) => {
+        let s = 0;
+        if (deviceId && w.deviceId === deviceId) s += 100;
+        if (sessionWorkspace?.bindingId && w.bindingId === sessionWorkspace.bindingId) s += 50;
+        if (sessionWorkspace?.deviceLabel && w.label.toLowerCase() === String(sessionWorkspace.deviceLabel).toLowerCase()) s += 30;
+        if (sessionWorkspace?.deviceId && w.deviceId === sessionWorkspace.deviceId) s += 20;
+        return s;
+      };
+      return score(b) - score(a);
+    });
+
+    const filtered = deviceId ? ordered.filter((w) => w.deviceId === deviceId) : ordered;
+    for (const ws of filtered) {
+      const relCandidates = extractRelativePcCandidates(rawPath, ws, sessionWorkspace);
+      for (const rel of relCandidates) {
+        if (BLOCKED_PC_SEGMENT_RE.test(rel) || BLOCKED_PC_BASENAME_RE.test(path.basename(rel))) continue;
+        try {
+          const absPath = await safeResolvePath(ws.rootReal, rel, { allowMissing: false });
+          const relNorm = path.relative(ws.rootReal, absPath).replace(/\\/g, "/");
+          if (BLOCKED_PC_SEGMENT_RE.test(relNorm) || BLOCKED_PC_BASENAME_RE.test(path.basename(absPath))) continue;
+          const st = await withTimeout(fsp.stat(absPath), 4000, "PC stat");
+          if (!st.isFile()) continue;
+          const name = path.basename(absPath);
+          const mime = guessMime(name);
+          const kind = guessMediaKind(name, mime);
+          const wsLocal = String(sessionWorkspace?.localPath || "").replace(/[\\/]+$/, "");
+          const localPath = wsLocal
+            ? `${wsLocal}${wsLocal.includes("\\") ? "\\" : "/"}${relNorm.replace(/\//g, wsLocal.includes("\\") ? "\\" : "/")}`
+            : relNorm;
+          return {
+            absPath,
+            relPath: relNorm,
+            dirRel: path.dirname(relNorm) === "." ? "." : path.dirname(relNorm).replace(/\\/g, "/"),
+            name,
+            size: st.size,
+            mtime: st.mtimeMs || 0,
+            mime,
+            kind,
+            deviceId: ws.deviceId,
+            deviceLabel: ws.label,
+            folderName: ws.folderName,
+            localPath,
+          };
+        } catch {}
+      }
+    }
+    return null;
+  }
+
+  async function listOwnerPcDirectory(owner, deviceId, relPath = ".", { forceRefresh = false } = {}) {
+    const ownerStr = String(owner || "").trim();
+    if (!isValidOwner(ownerStr)) {
+      throw Object.assign(new Error("Invalid owner"), { status: 400 });
+    }
+    let workspaces = await listConnectedWorkspaces(ownerStr, { forceRefresh });
+    let ws = workspaces.find((w) => w.deviceId === deviceId);
+    if (!ws && !forceRefresh) {
+      workspaces = await listConnectedWorkspaces(ownerStr, { forceRefresh: true });
+      ws = workspaces.find((w) => w.deviceId === deviceId);
+    }
+    if (!ws) {
+      throw Object.assign(new Error("Устройство ПК не подключено или недоступно"), { status: 404 });
+    }
+    const cleanRel = typeof relPath === "string" && relPath.trim() ? relPath.replace(/\\/g, "/").replace(/^\/+/, "") : ".";
+    const targetDir = await safeResolvePath(ws.rootReal, cleanRel, { allowMissing: false });
+    const resolvedRel = path.relative(ws.rootReal, targetDir).replace(/\\/g, "/") || ".";
+    const dirents = await withTimeout(fsp.readdir(targetDir, { withFileTypes: true }), 8000, "PC readdir");
+
+    const dirs = [];
+    const files = [];
+    for (const d of dirents.slice(0, 400)) {
+      if (!d.name || d.name === "." || d.name === "..") continue;
+      const childRel = resolvedRel === "." ? d.name : `${resolvedRel}/${d.name}`;
+      if (BLOCKED_PC_SEGMENT_RE.test(childRel)) continue;
+      if (d.isDirectory()) {
+        dirs.push({
+          type: "dir",
+          source: "pc",
+          deviceId: ws.deviceId,
+          deviceLabel: ws.label,
+          folderName: ws.folderName,
+          name: d.name,
+          relPath: childRel,
+          size: 0,
+          fileCount: 0,
+          mtime: 0,
+        });
+      } else if (d.isFile()) {
+        if (BLOCKED_PC_BASENAME_RE.test(d.name)) continue;
+        const full = path.join(targetDir, d.name);
+        const st = await withTimeout(fsp.stat(full), 2500, "PC file stat").catch(() => null);
+        const mime = guessMime(d.name);
+        const kind = guessMediaKind(d.name, mime);
+        const q = `deviceId=${encodeURIComponent(ws.deviceId)}&path=${encodeURIComponent(childRel)}`;
+        files.push({
+          type: "file",
+          source: "pc",
+          deviceId: ws.deviceId,
+          deviceLabel: ws.label,
+          folderName: ws.folderName,
+          name: d.name,
+          relPath: childRel,
+          dirRel: resolvedRel,
+          localPath: childRel,
+          size: st?.size || 0,
+          mime,
+          kind,
+          mtime: st?.mtimeMs || 0,
+          url: `/app/api/pc-file?${q}`,
+          downloadUrl: `/app/api/pc-file?${q}&download=1`,
+        });
+      }
+    }
+    dirs.sort((a, b) => a.name.localeCompare(b.name));
+    files.sort((a, b) => (b.mtime || 0) - (a.mtime || 0) || a.name.localeCompare(b.name));
+
+    const parentRel =
+      resolvedRel === "."
+        ? null
+        : path.dirname(resolvedRel) === "."
+          ? "."
+          : path.dirname(resolvedRel).replace(/\\/g, "/");
+    return {
+      root: `pc:${ws.deviceId}`,
+      source: "pc",
+      deviceId: ws.deviceId,
+      deviceLabel: ws.label,
+      folderName: ws.folderName,
+      currentRel: resolvedRel,
+      parentRel,
+      dirs,
+      files,
+    };
+  }
+
   return {
     mintToken,
     verifyAuthHeader,
     invalidateOwnerCache,
+    listConnectedWorkspaces,
+    resolveOwnerPcFile,
+    listOwnerPcDirectory,
     resolveLiveWorkspace,
     executeTool,
     probeContext,
