@@ -21,7 +21,7 @@ $remoteArchive = "/tmp/kurisu-stage1.tar.gz"
 
 Push-Location $RepoRoot
 try {
-    & $tarExe -czf $localArchive config plugins/amadeus-bridge scripts/apply-stage1-remote.py
+    & $tarExe -czf $localArchive config plugins/amadeus-bridge scripts/apply-stage1-remote.py scripts/omit-agent-timezone.py
     if ($LASTEXITCODE -ne 0) {
         throw "tar.exe failed with exit code $LASTEXITCODE"
     }

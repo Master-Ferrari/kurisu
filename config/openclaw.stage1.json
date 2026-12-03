@@ -54,7 +54,7 @@
       "systemAgent": {
         "agentId": "main"
       },
-      "userTimezone": "Europe/Volgograd"
+      "userTimezone": "UTC"
     },
     "entries": {
       "main": {

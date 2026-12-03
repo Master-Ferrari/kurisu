@@ -279,6 +279,7 @@ def apply_stage1(staging: Path):
         if val.returncode != 0:
             raise RuntimeError("openclaw config validate FAILED")
         print("[validate] Config is valid!")
+        subprocess.run([sys.executable, str(staging / "scripts/omit-agent-timezone.py")], check=True)
 
     except Exception as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)
