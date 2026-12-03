@@ -148,9 +148,17 @@ export function createChatApiServer({
   let subagentManagerRef = null;
   let serverRef = null;
 
+  let agyBackendRef = null;
   const pcWorkspaceProxy = createPcWorkspaceProxy({
     pilot,
     ...(agyOpts?.mountsRoot ? { mountsRoot: agyOpts.mountsRoot } : {}),
+    isSessionReadOnly: (sessionKey) => {
+      if (!sessionKey) return false;
+      const meta = stateStore.getSession(sessionKey);
+      if (meta && typeof meta.readOnly === "boolean") return meta.readOnly;
+      const agyS = agyBackendRef?.getSession?.(sessionKey);
+      return Boolean(agyS?.readOnly);
+    },
   });
 
   const getPcBridgeUrl = () => {
@@ -201,6 +209,7 @@ export function createChatApiServer({
     },
     ...agyOpts,
   });
+  agyBackendRef = agyBackend;
 
   async function syncAgySessionArtifacts(owner, agentId, key) {
     const agySess = agyBackend.getSession(key);

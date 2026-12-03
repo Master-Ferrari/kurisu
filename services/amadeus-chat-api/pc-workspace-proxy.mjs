@@ -104,6 +104,7 @@ export function createPcWorkspaceProxy({
   pilot = null,
   mountsRoot = DEFAULT_MOUNTS_ROOT,
   deviceCacheTtlMs = 2500,
+  isSessionReadOnly = null,
 } = {}) {
   /** @type {Map<string, object>} sha256(token) -> scope */
   const tokenScopes = new Map();
@@ -116,18 +117,29 @@ export function createPcWorkspaceProxy({
     return crypto.createHash("sha256").update(String(raw || "")).digest("hex");
   }
 
-  function mintToken({ owner, bindingId = "", deviceId = "", deviceLabel = "", localPath = "", name = "" } = {}) {
+  function mintToken({
+    owner,
+    sessionKey = "",
+    bindingId = "",
+    deviceId = "",
+    deviceLabel = "",
+    localPath = "",
+    name = "",
+    readOnly = false,
+  } = {}) {
     const ownerStr = String(owner || "").trim();
     if (!isValidOwner(ownerStr)) throw new Error("Invalid owner for PC token");
     const scope = {
       owner: ownerStr,
+      sessionKey: String(sessionKey || "").trim(),
       bindingId: String(bindingId || "").trim(),
       deviceId: String(deviceId || "").trim(),
       deviceLabel: String(deviceLabel || "").trim(),
       localPath: String(localPath || "").trim(),
       name: String(name || "").trim(),
+      readOnly: Boolean(readOnly),
     };
-    const scopeKey = JSON.stringify([scope.owner, scope.bindingId, scope.deviceLabel, scope.deviceId]);
+    const scopeKey = JSON.stringify([scope.owner, scope.sessionKey, scope.bindingId, scope.deviceLabel, scope.deviceId]);
     const existingRaw = scopeToToken.get(scopeKey);
     if (existingRaw && tokenScopes.has(hashToken(existingRaw))) {
       tokenScopes.set(hashToken(existingRaw), scope);
@@ -577,6 +589,16 @@ export function createPcWorkspaceProxy({
 
   async function executeTool(scope, toolName, args = {}) {
     const clean = String(toolName || "").replace(/^mcp_(?:amadeus-pc|pc)_/i, "").replace(/^amadeus_/i, "");
+    const readOnlyActive =
+      Boolean(scope?.readOnly) ||
+      Boolean(scope?.sessionKey && typeof isSessionReadOnly === "function" && isSessionReadOnly(scope.sessionKey));
+    if (readOnlyActive && (clean === "edit" || clean === "write" || clean === "exec")) {
+      return {
+        ok: false,
+        readOnlyBlocked: true,
+        error: "Режим «только чтение» (read-only) включён для этого чата — изменение файлов и выполнение команд запрещены.",
+      };
+    }
     if (clean === "status") return toolStatus(scope);
     if (clean === "list") return toolList(scope, args);
     if (clean === "read") return toolRead(scope, args);

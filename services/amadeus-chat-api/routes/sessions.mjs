@@ -76,6 +76,124 @@ export async function handleSessionRoutes({
     });
   }
 
+  function sideChatMsgSig(m) {
+    if (!m || typeof m !== "object") return "";
+    return `${m.entryId || m.id || ""}|${Number(m.timestamp || 0)}|${String(m.text || "").length}`;
+  }
+
+  function formatParentMsgsForSideChat(msgs, maxTotalChars = 22000) {
+    if (!Array.isArray(msgs) || !msgs.length) return "";
+    const formatted = [];
+    for (const m of msgs) {
+      if (!m || (m.role !== "user" && m.role !== "assistant")) continue;
+      const who = m.role === "user" ? "Пользователь" : "Ассистент";
+      let body = String(m.text || "").trim();
+      if (body.length > 2200) body = body.slice(0, 2200) + "\n…[обрезано]";
+      const extras = [];
+      if (Array.isArray(m.tools) && m.tools.length) extras.push(`инструменты: ${m.tools.slice(0, 10).join(", ")}`);
+      if (Array.isArray(m.diffs) && m.diffs.length) {
+        extras.push(`изменены файлы: ${m.diffs.slice(0, 8).map((d) => d.name || d.path).filter(Boolean).join(", ")}`);
+      }
+      const metaLine = extras.length ? ` (${extras.join("; ")})` : "";
+      if (!body && !metaLine) continue;
+      formatted.push(`${who}${metaLine}:\n${body || "(без текста)"}`);
+    }
+    // Keep newest entries within budget
+    const kept = [];
+    let total = 0;
+    for (let i = formatted.length - 1; i >= 0; i--) {
+      const chunk = formatted[i];
+      if (kept.length > 0 && total + chunk.length + 2 > maxTotalChars) break;
+      kept.push(chunk);
+      total += chunk.length + 2;
+    }
+    kept.reverse();
+    return kept.join("\n\n");
+  }
+
+  async function buildSideChatParentSync(sideKey) {
+    const sideMeta = stateStore.getSession(sideKey);
+    const agySide = isAgySessionKey(sideKey) ? agyBackend.getSession(sideKey) : null;
+    const parentKey = String(sideMeta?.sideChatOf || agySide?.sideChatOf || "").trim();
+    if (!parentKey || !isSessionOwnedBy(parentKey, owner, stateStore)) return "";
+
+    const parentMeta = stateStore.getSession(parentKey);
+    const agyParent = isAgySessionKey(parentKey) ? agyBackend.getSession(parentKey) : null;
+    const parentTitle = String(parentMeta?.title || agyParent?.title || "основной чат").trim();
+    const parentMsgs = await loadNormalizedSessionHistory(parentKey);
+
+    const prevCount = Number(sideMeta?.sideChatSyncedCount || 0);
+    const prevSig = String(sideMeta?.sideChatSyncedTailSig || "");
+    const parts = [];
+
+    if (prevCount <= 0) {
+      const slice = parentMsgs.slice(-24);
+      const body = formatParentMsgsForSideChat(slice, 24000);
+      if (body) {
+        parts.push(
+          `[Сайд-чат привязан к основному диалогу «${parentTitle}». Актуальный контекст основного диалога (последние ${slice.length} из ${parentMsgs.length} сообщ.):\n\n${body}\n\nОтвечай на вопросы пользователя с учётом контекста основного диалога, не дублируя и не продолжая основную задачу без просьбы.]`
+        );
+      } else {
+        parts.push(`[Сайд-чат привязан к основному диалогу «${parentTitle}» (в основном диалоге пока нет завершённых сообщений).]`);
+      }
+    } else if (
+      parentMsgs.length > prevCount &&
+      (!prevSig || sideChatMsgSig(parentMsgs[prevCount - 1]) === prevSig)
+    ) {
+      const delta = parentMsgs.slice(prevCount);
+      const body = formatParentMsgsForSideChat(delta, 20000);
+      if (body) {
+        parts.push(
+          `[Обновления из основного диалога «${parentTitle}» (+${delta.length} новых сообщ. с твоего последнего ответа):\n\n${body}]`
+        );
+      }
+    } else if (
+      parentMsgs.length < prevCount ||
+      (prevCount > 0 && prevSig && sideChatMsgSig(parentMsgs[prevCount - 1]) !== prevSig)
+    ) {
+      const slice = parentMsgs.slice(-16);
+      const body = formatParentMsgsForSideChat(slice, 20000);
+      if (body) {
+        parts.push(
+          `[Основной диалог «${parentTitle}» изменился — актуальный срез (${slice.length} из ${parentMsgs.length} сообщ.):\n\n${body}]`
+        );
+      }
+    }
+
+    // Also attach live in-progress state if the parent dialog is actively running right now!
+    if (isAgySessionKey(parentKey)) {
+      const snap = agyBackend.getActiveRunSnapshot?.(parentKey);
+      if (snap) {
+        const liveLines = [];
+        if (snap.status) liveLines.push(`статус: ${snap.status}`);
+        if (Array.isArray(snap.steps) && snap.steps.length) {
+          liveLines.push(
+            `этапы: ${snap.steps.map((st) => `[${st.status}] ${st.title}`).join("; ")}`
+          );
+        }
+        if (Array.isArray(snap.tools) && snap.tools.length) {
+          liveLines.push(`инструменты: ${snap.tools.slice(-10).join(", ")}`);
+        }
+        if (snap.text && snap.text.trim()) {
+          liveLines.push(`текущий черновик ответа:\n${snap.text.trim().slice(-2000)}`);
+        }
+        if (liveLines.length) {
+          parts.push(`[Основной диалог «${parentTitle}» прямо сейчас в работе:\n${liveLines.join("\n")}]`);
+        }
+      }
+    } else if ((activeRuns.get(parentKey)?.size || 0) > 0) {
+      parts.push(`[Основной диалог «${parentTitle}» прямо сейчас генерирует ответ.]`);
+    }
+
+    const nextSig = parentMsgs.length ? sideChatMsgSig(parentMsgs[parentMsgs.length - 1]) : "";
+    stateStore.upsertSession(sideKey, {
+      owner,
+      sideChatSyncedCount: parentMsgs.length,
+      sideChatSyncedTailSig: nextSig,
+    });
+    return parts.join("\n\n");
+  }
+
   // GET /app/api/sessions
   if (req.method === "GET" && pathname === "/app/api/sessions") {
     const result = await gateway.request("sessions.list", {
@@ -159,6 +277,8 @@ export async function handleSessionRoutes({
       sendJson(res, 403, { error: "Session does not belong to this user" });
       return true;
     }
+    const existingMeta = stateStore.getSession(key);
+    const isSideChat = Boolean(existingMeta?.sideChatOf || (isAgySessionKey(key) && agyBackend.getSession(key)?.sideChatOf));
     const localPatch = { owner };
     const gwPatch = { key };
     let hasGwPatch = false;
@@ -174,12 +294,19 @@ export async function handleSessionRoutes({
       hasGwPatch = true;
     }
     if (typeof body.pinned === "boolean") {
-      localPatch.pinned = body.pinned;
-      gwPatch.pinned = body.pinned;
+      if (isSideChat && body.pinned) {
+        sendJson(res, 400, { error: "Сайд-чат нельзя закрепить — он привязан к основному диалогу" });
+        return true;
+      }
+      localPatch.pinned = isSideChat ? false : body.pinned;
+      gwPatch.pinned = localPatch.pinned;
       hasGwPatch = true;
     }
     if (typeof body.autoApprove === "boolean") {
       localPatch.autoApprove = body.autoApprove;
+    }
+    if (typeof body.readOnly === "boolean") {
+      localPatch.readOnly = body.readOnly;
     }
     if (typeof body.model === "string" && body.model.trim()) {
       const cleanModel = body.model.trim().slice(0, 120);
@@ -193,6 +320,10 @@ export async function handleSessionRoutes({
       hasGwPatch = true;
     }
     if (typeof body.projectId === "string") {
+      if (isSideChat) {
+        sendJson(res, 400, { error: "Сайд-чат нельзя перенести в другой проект — он всегда под родительским чатом" });
+        return true;
+      }
       const cleanPid = body.projectId.trim();
       if (cleanPid && projectsStore && !projectsStore.getForOwner(cleanPid, owner)) {
         sendJson(res, 404, { error: "проект не найден" });
@@ -343,8 +474,119 @@ export async function handleSessionRoutes({
       await gateway.request("sessions.delete", { key }).catch(() => {});
     }
     stateStore.deleteSession(key);
+    // Detach any side-chats whose parent was just deleted so they are never orphaned
+    for (const k of stateStore.listOwnedKeys(owner)) {
+      const m = stateStore.getSession(k);
+      if (m?.sideChatOf === key) {
+        stateStore.upsertSession(k, { owner, sideChatOf: "" });
+        if (isAgySessionKey(k)) agyBackend.patchSession(k, { sideChatOf: "" });
+      }
+    }
     broadcastToOwner(owner, "sessions", { action: "deleted", sessionKey: key });
     sendJson(res, 200, { ok: true });
+    return true;
+  }
+
+  // POST /app/api/sessions/side-chat (create a read-only side-chat nested under a parent dialog)
+  if (req.method === "POST" && pathname === "/app/api/sessions/side-chat") {
+    const body = await readJsonBody(req);
+    const rawParentKey = String(body.parentSessionKey || body.sessionKey || "").trim();
+    if (!rawParentKey || isSelfChatKey(rawParentKey)) {
+      sendJson(res, 400, { error: "Для самочата нельзя создать сайд-чат" });
+      return true;
+    }
+    if (!isSessionOwnedBy(rawParentKey, owner, stateStore)) {
+      sendJson(res, 403, { error: "Parent session does not belong to this user" });
+      return true;
+    }
+    const rawParentMeta = stateStore.getSession(rawParentKey);
+    const rawParentAgy = isAgySessionKey(rawParentKey) ? agyBackend.getSession(rawParentKey) : null;
+    // Always keep side-chat tree 1 level deep (attach to root parent if called on a side-chat)
+    const parentKey = String(rawParentMeta?.sideChatOf || rawParentAgy?.sideChatOf || rawParentKey).trim();
+    const parentMeta = stateStore.getSession(parentKey);
+    const parentAgy = isAgySessionKey(parentKey) ? agyBackend.getSession(parentKey) : null;
+    const isParentAgy = isAgySessionKey(parentKey);
+
+    let existingSideCount = 0;
+    for (const k of stateStore.listOwnedKeys(owner)) {
+      if (stateStore.getSession(k)?.sideChatOf === parentKey) existingSideCount++;
+    }
+    const cleanTitle =
+      typeof body.title === "string" && body.title.trim()
+        ? body.title.trim().slice(0, 80)
+        : existingSideCount === 0
+          ? "сайд-чат"
+          : `сайд-чат ${existingSideCount + 1}`;
+    const inheritedWorkspace = parentMeta?.workspace || parentAgy?.workspace || { mode: "none" };
+    const inheritedProjectId = String(parentMeta?.projectId || parentAgy?.projectId || "");
+    const inheritedThink = parentMeta?.thinkingLevel || parentAgy?.thinkingLevel || "medium";
+    const inheritedModel = parentMeta?.model || parentAgy?.model || "";
+
+    if (isParentAgy) {
+      if (!adminService.hasAgyAccess(owner)) {
+        sendJson(res, 403, { error: "Доступ к AGY не включён для этого аккаунта" });
+        return true;
+      }
+      if (!agyBackend.isInstalled()) {
+        sendJson(res, 503, { error: "AGY CLI не установлен на сервере" });
+        return true;
+      }
+      const created = agyBackend.createSession(owner, {
+        title: cleanTitle,
+        model: inheritedModel.startsWith("agy/") ? inheritedModel : "",
+        thinkingLevel: inheritedThink,
+        workspace: inheritedWorkspace,
+        projectId: inheritedProjectId,
+        readOnly: true,
+        sideChatOf: parentKey,
+      });
+      stateStore.upsertSession(created.key, {
+        owner,
+        title: created.title,
+        model: created.model,
+        thinkingLevel: created.thinkingLevel,
+        autoApprove: parentMeta?.autoApprove !== undefined ? Boolean(parentMeta.autoApprove) : Boolean(parentAgy?.autoApprove ?? true),
+        readOnly: true,
+        pinned: false,
+        sideChatOf: parentKey,
+        sideChatSyncedCount: 0,
+        sideChatSyncedTailSig: "",
+        projectId: inheritedProjectId,
+        workspace: inheritedWorkspace,
+      });
+      broadcastToOwner(owner, "sessions", { action: "created", sessionKey: created.key });
+      sendJson(res, 200, {
+        ok: true,
+        session: agyBackend.formatSessionSummary(created, stateStore),
+      });
+      return true;
+    }
+
+    const key = mintProjectSessionKey(agentId, owner, `side-${crypto.randomBytes(3).toString("hex")}`);
+    const ocModel = inheritedModel && !inheritedModel.startsWith("agy/") ? inheritedModel : "";
+    const now = Date.now();
+    stateStore.upsertSession(key, {
+      owner,
+      title: cleanTitle,
+      ...(ocModel ? { model: ocModel } : {}),
+      thinkingLevel: inheritedThink,
+      autoApprove: Boolean(parentMeta?.autoApprove),
+      readOnly: true,
+      pinned: false,
+      sideChatOf: parentKey,
+      sideChatSyncedCount: 0,
+      sideChatSyncedTailSig: "",
+      projectId: inheritedProjectId,
+      workspace: inheritedWorkspace,
+    });
+    const gwPatch = { key, label: cleanTitle, thinkingLevel: inheritedThink };
+    if (ocModel) gwPatch.model = ocModel;
+    await gateway.request("sessions.patch", gwPatch).catch(() => {});
+    broadcastToOwner(owner, "sessions", { action: "created", sessionKey: key });
+    sendJson(res, 200, {
+      ok: true,
+      session: classifySession({ key, agentId, updatedAt: now, createdAt: now }, stateStore),
+    });
     return true;
   }
 
@@ -1009,6 +1251,9 @@ export async function handleSessionRoutes({
         markMirrorDesynced(stateStore, key, owner);
       }
 
+      const sideChatContextPrefix = await buildSideChatParentSync(key);
+      const effectiveReadOnly =
+        sessMeta?.readOnly !== undefined ? Boolean(sessMeta.readOnly) : Boolean(agySess.readOnly);
       const seenTools = new Set();
       const result = agyBackend.sendTurn({
         sessionKey: key,
@@ -1019,6 +1264,8 @@ export async function handleSessionRoutes({
         thinkingLevel: thinking || sessMeta?.thinkingLevel || agySess.thinkingLevel || "high",
         workspace: sessMeta?.workspace || agySess.workspace || { mode: "none" },
         autoApprove: sessMeta?.autoApprove !== undefined ? Boolean(sessMeta.autoApprove) : Boolean(agySess.autoApprove ?? true),
+        readOnly: effectiveReadOnly,
+        contextPrefix: sideChatContextPrefix,
         onDelta: ({ runId, text, tools }) => {
           for (const t of tools || []) {
             if (!seenTools.has(t)) {
@@ -1136,6 +1383,26 @@ export async function handleSessionRoutes({
       const devHint = ws.deviceLabel ? ` on device "${ws.deviceLabel}"` : "";
       const pathHint = ws.localPath ? ` (${ws.localPath})` : "";
       outgoing = `[Amadeus workspace: PC folder "${ws.name || "project"}"${devHint}${pathHint} via amadeus_* tools; clickable Explorer/artifact links supported via markdown link to explorer://rel/path or full local path]\n\n${userBody}`;
+    }
+    const sideChatContextPrefix = await buildSideChatParentSync(key);
+    const effectiveReadOnly = Boolean(sessMeta?.readOnly);
+    const prevPromptReadOnly = Boolean(sessMeta?.lastPromptReadOnly);
+    const ctxHeaderParts = [];
+    if (sideChatContextPrefix) ctxHeaderParts.push(sideChatContextPrefix);
+    if (effectiveReadOnly) {
+      ctxHeaderParts.push(
+        "[Режим «только чтение» (read-only): НЕ изменяй, НЕ создавай и НЕ удаляй файлы, НЕ запускай команды, изменяющие состояние. Можно только читать файлы, искать и отвечать на вопросы.]"
+      );
+    } else if (prevPromptReadOnly) {
+      ctxHeaderParts.push(
+        "[Режим «только чтение» отключён — теперь при необходимости можно изменять файлы и выполнять команды.]"
+      );
+    }
+    if (effectiveReadOnly !== prevPromptReadOnly) {
+      stateStore.upsertSession(key, { owner, lastPromptReadOnly: effectiveReadOnly });
+    }
+    if (ctxHeaderParts.length) {
+      outgoing = `<!--AMADEUS_CTX_START-->\n${ctxHeaderParts.join("\n\n")}\n<!--AMADEUS_CTX_END-->\n\n${outgoing}`;
     }
 
     let mirrorInfo = null;

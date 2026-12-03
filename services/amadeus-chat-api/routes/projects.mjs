@@ -169,12 +169,26 @@ export async function handleProjectRoutes({
       sendJson(res, 403, { error: "Session does not belong to this user" });
       return true;
     }
+    const existingMeta = stateStore.getSession(key);
+    const isSideChat = Boolean(existingMeta?.sideChatOf || (isAgySessionKey(key) && agyBackend.getSession(key)?.sideChatOf));
+    if (isSideChat) {
+      sendJson(res, 400, { error: "Сайд-чат нельзя перенести в другой проект — он всегда под родительским чатом" });
+      return true;
+    }
     if (projectId && !projectsStore.getForOwner(projectId, owner)) {
       sendJson(res, 404, { error: "проект не найден" });
       return true;
     }
     stateStore.upsertSession(key, { owner, projectId });
     if (isAgySessionKey(key)) agyBackend.patchSession(key, { projectId });
+    // Keep any child side-chats grouped under the same project as their parent
+    for (const k of stateStore.listOwnedKeys(owner)) {
+      const m = stateStore.getSession(k);
+      if (m?.sideChatOf === key) {
+        stateStore.upsertSession(k, { owner, projectId });
+        if (isAgySessionKey(k)) agyBackend.patchSession(k, { projectId });
+      }
+    }
     broadcastToOwner(owner, "sessions", { action: "moved", sessionKey: key, projectId });
     sendJson(res, 200, { ok: true, sessionKey: key, projectId });
     return true;

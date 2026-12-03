@@ -1167,6 +1167,8 @@ export function createAgyBackend({
     const tgLinked = tgThreadId > 0;
     const tgMirrorEnabled = tgLinked ? (tm && typeof tm.enabled === "boolean" ? tm.enabled : true) : false;
     const tgDesynced = Boolean(tm?.desynced);
+    const sideChatOf = String(meta?.sideChatOf !== undefined ? meta.sideChatOf : s.sideChatOf || "");
+    const readOnly = Boolean(meta?.readOnly !== undefined ? meta.readOnly : s.readOnly);
     return {
       key: s.key,
       agentId: "agy",
@@ -1177,8 +1179,10 @@ export function createAgyBackend({
       tgThreadId,
       tgDesynced,
       title: meta?.title || s.title || "Новый диалог AGY",
-      pinned: Boolean(meta?.pinned !== undefined ? meta.pinned : s.pinned),
+      pinned: sideChatOf ? false : Boolean(meta?.pinned !== undefined ? meta.pinned : s.pinned),
       autoApprove: meta?.autoApprove !== undefined ? Boolean(meta.autoApprove) : Boolean(s.autoApprove ?? true),
+      readOnly,
+      sideChatOf,
       hasActiveRun,
       activeRunStartedAt: activeSnap?.startedAt || 0,
       unread: !hasActiveRun && lastReadAt > 0 && activityTs > lastReadAt,
@@ -1210,10 +1214,13 @@ export function createAgyBackend({
     return out;
   }
 
-  function createSession(owner, { title = "", model = "", thinkingLevel = "high", workspace = null, projectId = "", hidden = false, parentSessionKey = "" } = {}) {
+  function createSession(
+    owner,
+    { title = "", model = "", thinkingLevel = "high", workspace = null, projectId = "", hidden = false, parentSessionKey = "", readOnly = false, sideChatOf = "" } = {}
+  ) {
     const ownerStr = String(owner);
     if (!isValidOwner(ownerStr)) throw new Error("Invalid owner");
-    const slug = (hidden ? "sub-" : "agy-") + crypto.randomBytes(4).toString("hex");
+    const slug = (hidden ? "sub-" : sideChatOf ? "side-" : "agy-") + crypto.randomBytes(4).toString("hex");
     const key = `agent:agy:amadeus:direct:${ownerStr}:${slug}`;
     const now = Date.now();
     const defaultModel =
@@ -1228,6 +1235,8 @@ export function createAgyBackend({
       model: defaultModel,
       thinkingLevel: EFFORT_ORDER.includes(thinkingLevel) ? thinkingLevel : "high",
       autoApprove: true,
+      readOnly: Boolean(readOnly),
+      sideChatOf: String(sideChatOf || ""),
       projectId: String(projectId || ""),
       workspace: workspace || { mode: "none" },
       ...(hidden ? { hidden: true } : {}),
@@ -1251,8 +1260,10 @@ export function createAgyBackend({
     const s = sessions.get(String(key || ""));
     if (!s) return null;
     if (typeof patch.title === "string" && patch.title.trim()) s.title = patch.title.trim().slice(0, 80);
-    if (typeof patch.pinned === "boolean") s.pinned = patch.pinned;
+    if (typeof patch.pinned === "boolean") s.pinned = s.sideChatOf ? false : patch.pinned;
     if (typeof patch.autoApprove === "boolean") s.autoApprove = patch.autoApprove;
+    if (typeof patch.readOnly === "boolean") s.readOnly = patch.readOnly;
+    if (typeof patch.sideChatOf === "string") s.sideChatOf = patch.sideChatOf;
     if (typeof patch.model === "string" && patch.model.startsWith("agy/")) s.model = patch.model;
     if (typeof patch.thinkingLevel === "string" && EFFORT_ORDER.includes(patch.thinkingLevel)) {
       s.thinkingLevel = patch.thinkingLevel;
@@ -1962,6 +1973,8 @@ export function createAgyBackend({
     model = "",
     thinkingLevel = "",
     workspace = null,
+    readOnly = undefined,
+    contextPrefix = "",
     onDelta = () => {},
     onSteps = () => {},
     onStatus = () => {},
@@ -2000,12 +2013,33 @@ export function createAgyBackend({
     s.updatedAt = now;
     persist();
 
+    const effectiveReadOnly = typeof readOnly === "boolean" ? readOnly : Boolean(s.readOnly);
+    const prevPromptReadOnly = Boolean(s.lastPromptReadOnly);
+    s.readOnly = effectiveReadOnly;
+    s.lastPromptReadOnly = effectiveReadOnly;
+
     let prompt = userMsg.text;
     if (attachments.length) {
       const refs = attachments.map((a) => `- ${a.name}: ${a.absPath}`).join("\n");
       prompt = prompt
         ? `${prompt}\n\n[Прикреплённые файлы в хранилище пользователя:\n${refs}]`
         : `Пользователь прикрепил файлы (ознакомься с ними и ответь):\n${refs}`;
+    }
+    const prefixBlocks = [];
+    if (typeof contextPrefix === "string" && contextPrefix.trim()) {
+      prefixBlocks.push(contextPrefix.trim());
+    }
+    if (effectiveReadOnly) {
+      prefixBlocks.push(
+        "[Режим «только чтение» (read-only): НЕ изменяй, НЕ создавай и НЕ удаляй файлы, НЕ запускай команды, изменяющие состояние (edit/write/delete/run_command/exec). Можно только читать файлы, искать и отвечать на вопросы.]"
+      );
+    } else if (prevPromptReadOnly) {
+      prefixBlocks.push(
+        "[Режим «только чтение» отключён — теперь при необходимости можно изменять файлы и выполнять команды.]"
+      );
+    }
+    if (prefixBlocks.length) {
+      prompt = `${prefixBlocks.join("\n\n")}\n\n${prompt}`;
     }
     let replayInjected = false;
     if (Array.isArray(s.replayContextMessages) && s.replayContextMessages.length) {
@@ -2143,6 +2177,7 @@ export function createAgyBackend({
               pcProxy && bridgeUrl
                 ? pcProxy.mintToken({
                     owner: ownerStr,
+                    sessionKey: s.key,
                     bindingId: String(workspace.bindingId || ""),
                     deviceId: String(workspace.deviceId || ""),
                     deviceLabel: String(workspace.deviceLabel || ""),

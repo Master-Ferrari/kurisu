@@ -1257,10 +1257,28 @@ function buildSessionItems(innerW) {
 
   const projectsList = Array.isArray(state.projects) ? state.projects : [];
   const validProjectIds = new Set(projectsList.map((p) => p.id));
-  const pinned = state.sessions.filter((s) => s.pinned);
-  const ungrouped = state.sessions.filter((s) => !s.pinned && (!s.projectId || !validProjectIds.has(s.projectId)));
+  const sessionKeySet = new Set(state.sessions.map((s) => s.key));
+  const sideChildrenByParent = new Map();
+  const topLevelSessions = [];
+  for (const s of state.sessions) {
+    if (s.sideChatOf && sessionKeySet.has(s.sideChatOf)) {
+      let list = sideChildrenByParent.get(s.sideChatOf);
+      if (!list) {
+        list = [];
+        sideChildrenByParent.set(s.sideChatOf, list);
+      }
+      list.push(s);
+    } else {
+      topLevelSessions.push(s);
+    }
+  }
+  for (const kids of sideChildrenByParent.values()) {
+    kids.sort((a, b) => Number(a.createdAt || a.updatedAt || 0) - Number(b.createdAt || b.updatedAt || 0));
+  }
+  const pinned = topLevelSessions.filter((s) => s.pinned);
+  const ungrouped = topLevelSessions.filter((s) => !s.pinned && (!s.projectId || !validProjectIds.has(s.projectId)));
 
-  const renderSessionRow = (s) => {
+  const renderSessionRow = (s, { isSideChild = false, isLastChild = false } = {}) => {
     const isActive = s.key === state.activeKey;
     const hasQuestion =
       Boolean(s.pendingQuestion?.questions?.length) ||
@@ -1302,12 +1320,24 @@ function buildSessionItems(innerW) {
         ? PALETTE.green
         : PALETTE.dim;
 
-    const dotCol = 1;
-    const btnX = 3;
-    const forkIcon = s.forkedFrom ? '⑂ ' : '';
-    const titleBudget = Math.max(5, innerW - btnX - 1 - (rightColW ? rightColW + 1 : 0));
+    const branchW = isSideChild ? 2 : 0;
+    const dotCol = 1 + branchW;
+    const btnX = dotCol + 2;
+    const forkIcon = !isSideChild && s.forkedFrom ? '⑂ ' : '';
+    const titleBudget = Math.max(4, innerW - btnX - 1 - (rightColW ? rightColW + 1 : 0));
     const fullLabel = `${forkIcon}${s.title}`;
 
+    if (isSideChild) {
+      items.push({
+        id: `stree-${s.key}`,
+        type: 'text',
+        x: 1,
+        y,
+        width: 2,
+        text: isLastChild ? '└─' : '├─',
+        color: PALETTE.dim,
+      });
+    }
     if (hasQuestion) {
       items.push({
         id: `sdot-${s.key}`,
@@ -1372,6 +1402,15 @@ function buildSessionItems(innerW) {
       },
     });
     y++;
+
+    if (!isSideChild) {
+      const kids = sideChildrenByParent.get(s.key);
+      if (kids && kids.length) {
+        kids.forEach((kid, ki) => {
+          renderSessionRow(kid, { isSideChild: true, isLastChild: ki === kids.length - 1 });
+        });
+      }
+    }
   };
 
   // 1. Pinned group (★ ЗАКРЕП)
@@ -1407,7 +1446,7 @@ function buildSessionItems(innerW) {
 
   // 3. Collapsible custom project groups
   for (const proj of projectsList) {
-    const pSessions = state.sessions.filter((s) => !s.pinned && s.projectId === proj.id);
+    const pSessions = topLevelSessions.filter((s) => !s.pinned && s.projectId === proj.id);
     const isFolded = Boolean(state.collapsedProjects?.[proj.id]);
     const foldBtnTxt = isFolded ? '[▸]' : '[▾]';
     const menuW = 5; // '[···]'
@@ -1657,6 +1696,8 @@ function getUiCtx() {
     toggleMidi,
     togglePinSession,
     toggleAutoApprove,
+    toggleReadOnly,
+    createSideChat,
     reloadApp,
     patchActiveSession,
     syncActiveSessionToTelegram,
@@ -2065,35 +2106,68 @@ function buildMainItems() {
     items.push({ id: 'chat-title', type: 'text', x: innerRightX, y: yRow1, width: textWidth(titleStr), text: titleStr, color: PALETTE.positive });
   } else if (s) {
     const yRow1 = panelTop + 1;
-    const rawTitle = `${s.forkedFrom ? '⑂ ' : ''}${s.title}`;
+    const rawTitle = `${s.sideChatOf ? '└─ ' : s.forkedFrom ? '⑂ ' : ''}${s.title}`;
 
-    // Always use clean 1-row compact header: Title | (среда:…) | (···) -> modal
+    // Always use clean 1-row compact header: Title [· чтение] | (среда:…) | (+сайд) | (···) -> modal
     const moreTxt = '[···]';
     const moreW = textWidth(moreTxt);
     const moreX = innerRightMax - moreW;
-    const maxEnvW = Math.max(10, Math.min(textWidth(envText), availHeaderW - moreW - 12));
+    const showSideBtn = availHeaderW >= 46;
+    const sideTxt = '[+сайд]';
+    const sideW = showSideBtn ? textWidth(sideTxt) : 0;
+    const sideX = showSideBtn ? moreX - 1 - sideW : moreX;
+    const rightAnchorX = showSideBtn ? sideX : moreX;
+
+    const maxEnvW = Math.max(10, Math.min(textWidth(envText), availHeaderW - moreW - (showSideBtn ? sideW + 1 : 0) - 12));
     const compactEnv = textWidth(envText) > maxEnvW ? `[${fitText(envText.slice(1, -1), maxEnvW - 2, true)}]` : envText;
     const envW = textWidth(compactEnv);
-    const envX = Math.max(innerRightX + 8, moreX - 2 - envW);
+    const envX = Math.max(innerRightX + 8, rightAnchorX - 2 - envW);
     const maxTitleW = Math.max(6, envX - 2 - innerRightX);
 
-    items.push(
-      { id: 'chat-title', type: 'text', x: innerRightX, y: yRow1, width: maxTitleW, text: rawTitle, color: PALETTE.positive },
-      { id: 'btn-workspace', type: 'button', x: envX, y: yRow1, text: compactEnv, color: envColor, onActivate: () => openWorkspaceModal() },
-      {
-        id: 'btn-chat-more',
-        type: 'button',
-        x: moreX,
+    if (s.readOnly) {
+      const roTag = maxTitleW >= 22 ? ' · только чтение' : ' · ro';
+      const roTagW = textWidth(roTag);
+      const tPart = fitText(rawTitle, Math.max(4, maxTitleW - roTagW), true);
+      items.push({
+        id: 'chat-title',
+        type: 'rich',
+        x: innerRightX,
         y: yRow1,
-        text: moreTxt,
-        color: PALETTE.positive,
-        label: 'настройки диалога',
-        onActivate: () => {
-          state.modal = { kind: 'chat-settings' };
-          draw();
-        },
-      }
-    );
+        width: maxTitleW,
+        runs: [
+          { text: tPart, color: PALETTE.positive },
+          { text: roTag, color: PALETTE.amber },
+        ],
+      });
+    } else {
+      items.push({ id: 'chat-title', type: 'text', x: innerRightX, y: yRow1, width: maxTitleW, text: rawTitle, color: PALETTE.positive });
+    }
+    items.push({ id: 'btn-workspace', type: 'button', x: envX, y: yRow1, text: compactEnv, color: envColor, onActivate: () => openWorkspaceModal() });
+    if (showSideBtn) {
+      items.push({
+        id: 'btn-chat-side',
+        type: 'button',
+        x: sideX,
+        y: yRow1,
+        text: sideTxt,
+        color: PALETTE.muted,
+        label: 'создать сайд-чат с контекстом этого диалога',
+        onActivate: () => createSideChat(s.sideChatOf || s.key),
+      });
+    }
+    items.push({
+      id: 'btn-chat-more',
+      type: 'button',
+      x: moreX,
+      y: yRow1,
+      text: moreTxt,
+      color: PALETTE.positive,
+      label: 'настройки диалога',
+      onActivate: () => {
+        state.modal = { kind: 'chat-settings' };
+        draw();
+      },
+    });
   } else {
     items.push({
       id: 'chat-title',
@@ -3299,6 +3373,7 @@ async function patchSession(key, patch) {
     if (patch.title) showNotice(`переименовано: ${patch.title}`);
     else if (patch.pinned !== undefined) showNotice(patch.pinned ? 'диалог закреплён' : 'диалог откреплён');
     else if (patch.autoApprove !== undefined) showNotice(patch.autoApprove ? 'автоапрув команд для диалога: ВКЛ' : 'автоапрув команд для диалога: ВЫКЛ');
+    else if (patch.readOnly !== undefined) showNotice(patch.readOnly ? 'режим только чтение: ВКЛ' : 'режим только чтение: ВЫКЛ');
     else if (patch.model) showNotice(`модель: ${patch.model.split('/').pop()}`);
     else if (patch.thinkingLevel) showNotice(`усердие: ${patch.thinkingLevel}`);
     else if (typeof patch.telegramMirrorEnabled === 'boolean') {
@@ -3351,6 +3426,31 @@ async function toggleAutoApprove(session) {
   }
   draw();
   await patchSession(session.key, { autoApprove: next });
+}
+
+async function toggleReadOnly(session) {
+  const next = !session.readOnly;
+  session.readOnly = next;
+  draw();
+  await patchSession(session.key, { readOnly: next });
+}
+
+async function createSideChat(parentSessionKey = state.activeKey) {
+  const parentKey = String(parentSessionKey || '').trim();
+  if (!parentKey || parentKey === selfChatKey() || parentKey.startsWith('self:')) return;
+  try {
+    const res = await api('/app/api/sessions/side-chat', {
+      method: 'POST',
+      body: JSON.stringify({ parentSessionKey: parentKey }),
+    });
+    await refreshSessions();
+    if (res?.session?.key) {
+      await selectSession(res.session.key);
+      showNotice('сайд-чат создан (только чтение)');
+    }
+  } catch (err) {
+    showNotice('ошибка создания сайд-чата: ' + err.message);
+  }
 }
 
 async function deleteSession(key) {

@@ -47,6 +47,9 @@ export function buildChatSettingsCardItems(
     patchActiveSession,
     togglePinSession,
     toggleAutoApprove,
+    toggleReadOnly,
+    createSideChat,
+    selectSession,
     syncActiveSessionToTelegram,
     openSubagentsModal,
     compactActiveSession,
@@ -55,6 +58,7 @@ export function buildChatSettingsCardItems(
   const s = session || activeSession();
   if (!s) return null;
 
+  const isSideChat = Boolean(s.sideChatOf);
   const w = Math.max(28, Math.min(maxWidth, 68));
   const compact = w < 54;
   const col1X = offsetX + 3;
@@ -87,6 +91,7 @@ export function buildChatSettingsCardItems(
   const busyMap = state.chatSettingsBusy || (state.chatSettingsBusy = { syncingTg: false, compacting: false });
   const syncingTg = Boolean(busyMap.syncingTg);
   const tgTxt = tgOn ? '[дублировать в тг:вкл]' : syncingTg ? '[перенос в тг…]' : '[продублировать в тг]';
+  const roTxt = s.readOnly ? '[только чтение:вкл]' : '[только чтение:выкл]';
   const autoTxt = s.autoApprove ? '[автоапрув:вкл]' : '[автоапрув:выкл]';
   const curProj = (state.projects || []).find((p) => p.id === s.projectId);
   const moveTxt = curProj ? `[проект:${fitText(curProj.name, 14, true)}]` : '[переместить в проект]';
@@ -105,8 +110,152 @@ export function buildChatSettingsCardItems(
   const compacting = Boolean(busyMap.compacting);
   const compactTxt = compacting ? '[сжатие…]' : '[сжать контекст]';
 
-  const divRow = compact ? 22 : 15;
-  const h = compact ? 27 : 19;
+  // Dynamic clean vertical layout for regular vs side-chat (no pin/move/tg on side-chats)
+  const leftButtons = [
+    {
+      key: 'rename',
+      text: '[переименовать]',
+      onActivate: () => {
+        state.modal = { kind: 'rename', sessionKey: s.key, title: s.title || '' };
+        draw();
+        setTimeout(() => frame.focus('np-input'), 0);
+      },
+    },
+    ...(isSideChat
+      ? [
+          {
+            key: 'parent',
+            text: '[← основной чат]',
+            color: PALETTE.positive,
+            onActivate: () => {
+              if (isModal) state.modal = null;
+              selectSession?.(s.sideChatOf);
+            },
+          },
+        ]
+      : [
+          {
+            key: 'pin',
+            text: s.pinned ? '[открепить]' : '[закрепить]',
+            color: s.pinned ? PALETTE.positive : PALETTE.muted,
+            onActivate: () => {
+              if (isModal) state.modal = null;
+              togglePinSession(s);
+            },
+          },
+        ]),
+    {
+      key: 'ro',
+      text: roTxt,
+      color: s.readOnly ? PALETTE.positive : PALETTE.muted,
+      onActivate: () => toggleReadOnly?.(s),
+    },
+    {
+      key: 'auto',
+      text: autoTxt,
+      color: s.autoApprove ? PALETTE.positive : PALETTE.muted,
+      onActivate: () => toggleAutoApprove(s),
+    },
+    ...(!isSideChat
+      ? [
+          {
+            key: 'move',
+            text: moveTxt,
+            color: curProj ? PALETTE.positive : PALETTE.muted,
+            onActivate: () => {
+              state.modal = { kind: 'move-to-project', sessionKey: s.key, currentProjectId: s.projectId || '' };
+              draw();
+            },
+          },
+        ]
+      : []),
+    {
+      key: 'del',
+      text: '[удалить диалог]',
+      color: PALETTE.muted,
+      intent: 'danger',
+      onActivate: () => {
+        state.modal = { kind: 'confirm-delete', sessionKey: s.key, title: s.title };
+        draw();
+      },
+    },
+  ];
+
+  const rightButtons = [
+    {
+      key: 'model',
+      type: 'menu',
+      text: modelLbl,
+      width: modelMenuW,
+      label: 'выбор модели',
+      options: modelOptions,
+    },
+    {
+      key: 'think',
+      type: 'menu',
+      text: thinkLbl,
+      width: thinkW,
+      disabled: thinkOpts.length === 0,
+      label: 'уровень усердия',
+      options: thinkOpts.map((lvl) => ({
+        text: lvl === curThink ? `● ${lvl}` : `  ${lvl}`,
+        onActivate: () => {
+          if (s.key === state.activeKey) state.thinking = lvl;
+          patchActiveSession({ thinkingLevel: lvl }, s.key);
+        },
+      })),
+    },
+    {
+      key: 'sidechat',
+      text: '[+ сайд-чат]',
+      color: PALETTE.positive,
+      onActivate: async () => {
+        if (isModal) state.modal = null;
+        await createSideChat?.(s.sideChatOf || s.key);
+      },
+    },
+    ...(!isSideChat
+      ? [
+          {
+            key: 'tg',
+            text: tgTxt,
+            disabled: syncingTg,
+            color: tgOn ? PALETTE.positive : syncingTg ? PALETTE.dim : PALETTE.muted,
+            onActivate: async () => {
+              if (tgOn) {
+                await patchActiveSession({ telegramMirrorEnabled: false }, s.key);
+                return;
+              }
+              busyMap.syncingTg = true;
+              draw();
+              try {
+                await syncActiveSessionToTelegram(s.key);
+              } finally {
+                busyMap.syncingTg = false;
+                draw();
+              }
+            },
+          },
+        ]
+      : []),
+    {
+      key: 'subagents',
+      text: subBtnTxt,
+      color: PALETTE.positive,
+      onActivate: async () => {
+        if (s.key !== state.activeKey && selectSession) {
+          await selectSession(s.key);
+        }
+        openSubagentsModal('list');
+      },
+    },
+  ];
+
+  const rowStep = 2;
+  const leftRowsH = leftButtons.length * rowStep;
+  const rightRowsH = rightButtons.length * rowStep;
+  const divRow = compact ? 2 + leftRowsH + 1 + rightRowsH : 2 + Math.max(leftRowsH, rightRowsH);
+  const h = compact ? divRow + 5 : divRow + 4;
   const id = (suffix) => `${idPrefix}-${suffix}`;
 
   const items = [
@@ -117,7 +266,7 @@ export function buildChatSettingsCardItems(
       y: offsetY,
       width: w,
       height: h,
-      title,
+      title: isSideChat && title === 'настройки диалога' ? 'настройки сайд-чата' : title,
       color: borderColor,
       ...(titleColor ? { titleColor } : {}),
       ...(bg ? { bg } : {}),
@@ -141,17 +290,36 @@ export function buildChatSettingsCardItems(
     });
   }
 
-  // Row coordinates (2-column wide vs 1-column compact)
-  const yRename = offsetY + 2;
-  const yPin = offsetY + (compact ? 4 : 5);
-  const yAuto = offsetY + (compact ? 6 : 8);
-  const yMove = offsetY + (compact ? 8 : 11);
-  const yDel = offsetY + (compact ? 10 : 13);
+  leftButtons.forEach((btn, i) => {
+    items.push({
+      id: id(btn.key),
+      type: btn.type || 'button',
+      x: col1X,
+      y: offsetY + 2 + i * rowStep,
+      text: btn.text,
+      ...(btn.color ? { color: btn.color } : {}),
+      ...(btn.intent ? { intent: btn.intent } : {}),
+      ...(btn.disabled !== undefined ? { disabled: btn.disabled } : {}),
+      onActivate: btn.onActivate,
+    });
+  });
 
-  const yModel = offsetY + (compact ? 13 : 2);
-  const yThink = offsetY + (compact ? 15 : 5);
-  const yTg = offsetY + (compact ? 17 : 8);
-  const ySub = offsetY + (compact ? 19 : 11);
+  const rightStartY = compact ? offsetY + 2 + leftRowsH + 1 : offsetY + 2;
+  rightButtons.forEach((btn, i) => {
+    items.push({
+      id: id(btn.key),
+      type: btn.type || 'button',
+      x: col2X,
+      y: rightStartY + i * rowStep,
+      text: btn.text,
+      ...(btn.width ? { width: btn.width } : {}),
+      ...(btn.label ? { label: btn.label } : {}),
+      ...(btn.options ? { options: btn.options } : {}),
+      ...(btn.color ? { color: btn.color } : {}),
+      ...(btn.disabled !== undefined ? { disabled: btn.disabled } : {}),
+      ...(btn.onActivate ? { onActivate: btn.onActivate } : {}),
+    });
+  });
 
   const yCtx = offsetY + divRow + 1;
   const yCompact = compact ? yCtx + 2 : yCtx;
@@ -159,128 +327,6 @@ export function buildChatSettingsCardItems(
   const ctxMaxW = compact ? Math.max(12, w - 6) : Math.max(12, w - textWidth(compactTxt) - 8);
 
   items.push(
-    {
-      id: id('rename'),
-      type: 'button',
-      x: col1X,
-      y: yRename,
-      text: '[переименовать]',
-      onActivate: () => {
-        state.modal = { kind: 'rename', sessionKey: s.key, title: s.title || '' };
-        draw();
-        setTimeout(() => frame.focus('np-input'), 0);
-      },
-    },
-    {
-      id: id('pin'),
-      type: 'button',
-      x: col1X,
-      y: yPin,
-      text: s.pinned ? '[открепить]' : '[закрепить]',
-      color: s.pinned ? PALETTE.positive : PALETTE.muted,
-      onActivate: () => {
-        if (isModal) state.modal = null;
-        togglePinSession(s);
-      },
-    },
-    {
-      id: id('auto'),
-      type: 'button',
-      x: col1X,
-      y: yAuto,
-      text: autoTxt,
-      color: s.autoApprove ? PALETTE.positive : PALETTE.muted,
-      onActivate: () => toggleAutoApprove(s),
-    },
-    {
-      id: id('move'),
-      type: 'button',
-      x: col1X,
-      y: yMove,
-      text: moveTxt,
-      color: curProj ? PALETTE.positive : PALETTE.muted,
-      onActivate: () => {
-        state.modal = { kind: 'move-to-project', sessionKey: s.key, currentProjectId: s.projectId || '' };
-        draw();
-      },
-    },
-    {
-      id: id('del'),
-      type: 'button',
-      x: col1X,
-      y: yDel,
-      text: '[удалить диалог]',
-      color: PALETTE.muted,
-      intent: 'danger',
-      onActivate: () => {
-        state.modal = { kind: 'confirm-delete', sessionKey: s.key, title: s.title };
-        draw();
-      },
-    },
-    {
-      id: id('model'),
-      type: 'menu',
-      x: col2X,
-      y: yModel,
-      text: modelLbl,
-      width: modelMenuW,
-      label: 'выбор модели',
-      options: modelOptions,
-    },
-    {
-      id: id('think'),
-      type: 'menu',
-      x: col2X,
-      y: yThink,
-      text: thinkLbl,
-      width: thinkW,
-      disabled: thinkOpts.length === 0,
-      label: 'уровень усердия',
-      options: thinkOpts.map((lvl) => ({
-        text: lvl === curThink ? `● ${lvl}` : `  ${lvl}`,
-        onActivate: () => {
-          if (s.key === state.activeKey) state.thinking = lvl;
-          patchActiveSession({ thinkingLevel: lvl }, s.key);
-        },
-      })),
-    },
-    {
-      id: id('tg'),
-      type: 'button',
-      x: col2X,
-      y: yTg,
-      text: tgTxt,
-      disabled: syncingTg,
-      color: tgOn ? PALETTE.positive : syncingTg ? PALETTE.dim : PALETTE.muted,
-      onActivate: async () => {
-        if (tgOn) {
-          await patchActiveSession({ telegramMirrorEnabled: false }, s.key);
-          return;
-        }
-        busyMap.syncingTg = true;
-        draw();
-        try {
-          await syncActiveSessionToTelegram(s.key);
-        } finally {
-          busyMap.syncingTg = false;
-          draw();
-        }
-      },
-    },
-    {
-      id: id('subagents'),
-      type: 'button',
-      x: col2X,
-      y: ySub,
-      text: subBtnTxt,
-      color: PALETTE.positive,
-      onActivate: async () => {
-        if (s.key !== state.activeKey && ctx.selectSession) {
-          await ctx.selectSession(s.key);
-        }
-        openSubagentsModal('list');
-      },
-    },
     {
       id: id('ctx-lbl'),
       type: 'text',

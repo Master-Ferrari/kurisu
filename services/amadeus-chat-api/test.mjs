@@ -3551,6 +3551,180 @@ rl.on("line", (line) => {
   }
 });
 
+test("readOnly mode, hard PC proxy read-only gate, and side-chats with incremental parent sync & constraints", async () => {
+  const { createPcWorkspaceProxy } = await import("./pc-workspace-proxy.mjs");
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "amadeus-sidechat-"));
+  const openclawConfig = {
+    agents: { defaults: { model: { primary: "openai/gpt-6.2-astra" }, thinkingDefault: "medium" } },
+    bindings: [{ agentId: "admin", match: { channel: "telegram", peer: { kind: "direct", id: "364441410" } } }],
+    channels: { telegram: { allowFrom: ["364441410"] } },
+  };
+  const histories = new Map();
+  const sentPayloads = [];
+  const sessList = [];
+
+  const { server } = createChatApiServer({
+    gateway: {
+      ready: true,
+      async request(method, params) {
+        if (method === "sessions.list") return { sessions: sessList };
+        if (method === "sessions.patch") return { ok: true };
+        if (method === "sessions.delete") return { ok: true };
+        if (method === "chat.history") return { messages: histories.get(params.sessionKey) || [] };
+        if (method === "chat.send") {
+          sentPayloads.push({ sessionKey: params.sessionKey, message: params.message });
+          const arr = histories.get(params.sessionKey) || [];
+          arr.push({ id: `u_${arr.length}`, role: "user", content: [{ type: "text", text: params.message }], timestamp: Date.now() });
+          arr.push({ id: `a_${arr.length}`, role: "assistant", content: [{ type: "text", text: `ответ #${arr.length}` }], timestamp: Date.now() + 1 });
+          histories.set(params.sessionKey, arr);
+          return { ok: true, runId: `run_${sentPayloads.length}` };
+        }
+        return { ok: true };
+      },
+    },
+    openclawConfig,
+    openclawDir: tmp,
+    projectsPath: path.join(tmp, "projects.json"),
+    selfChatPath: path.join(tmp, "self-chat.json"),
+    adminMetaPath: path.join(tmp, "admin-users.json"),
+    internalKey: INTERNAL_KEY,
+    pilot: async () => ({ devices: [], bindings: [] }),
+    stateStore: new StateStore(path.join(tmp, "state.json")),
+    vmOpts: { userBase: path.join(tmp, "user-repos") },
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+  const hdrs = { "x-amadeus-internal-key": INTERNAL_KEY, "x-amadeus-owner": "364441410", "content-type": "application/json" };
+
+  try {
+    // 1. Create project + parent chat (default readOnly = false)
+    const pRes = await fetch(`${base}/app/api/projects`, { method: "POST", headers: hdrs, body: JSON.stringify({ name: "Проект 1" }) });
+    const { project } = await pRes.json();
+    const sRes = await fetch(`${base}/app/api/sessions`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ title: "Основной", projectId: project.id, telegram: false }),
+    });
+    const { session: parent } = await sRes.json();
+    assert.equal(parent.readOnly, false);
+    assert.equal(parent.sideChatOf, "");
+
+    // Add initial messages to parent
+    histories.set(parent.key, [
+      { id: "m1", role: "user", content: [{ type: "text", text: "Делаем новый модуль авторизации" }], timestamp: 1000 },
+      { id: "m2", role: "assistant", content: [{ type: "text", text: "Выбрал JWT + httpOnly cookie" }], timestamp: 1001 },
+    ]);
+
+    // 2. Create side-chat attached to parent
+    const sideRes = await fetch(`${base}/app/api/sessions/side-chat`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ parentSessionKey: parent.key }),
+    });
+    assert.equal(sideRes.status, 200);
+    const { session: side } = await sideRes.json();
+    assert.equal(side.sideChatOf, parent.key);
+    assert.equal(side.readOnly, true);
+    assert.equal(side.pinned, false);
+    assert.equal(side.projectId, project.id);
+
+    // 3. Constraints: cannot pin or move a side-chat
+    const pinFail = await fetch(`${base}/app/api/sessions/patch`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ sessionKey: side.key, pinned: true }),
+    });
+    assert.equal(pinFail.status, 400);
+
+    const moveFail = await fetch(`${base}/app/api/sessions/move`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ sessionKey: side.key, projectId: "" }),
+    });
+    assert.equal(moveFail.status, 400);
+
+    // 4. First question in side-chat receives full initial parent context + read-only notice
+    const send1 = await fetch(`${base}/app/api/sessions/send`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ sessionKey: side.key, message: "Почему именно JWT?" }),
+    });
+    assert.equal(send1.status, 200);
+    assert.match(sentPayloads[0].message, /JWT \+ httpOnly cookie/);
+    assert.match(sentPayloads[0].message, /только чтение/);
+
+    // History endpoint strips the internal <!--AMADEUS_CTX_START--> prefix so user sees clean question!
+    const sideHistRes = await fetch(`${base}/app/api/sessions/history?key=${encodeURIComponent(side.key)}`, { headers: hdrs });
+    const sideHist = await sideHistRes.json();
+    assert.equal(sideHist.messages[0].text, "Почему именно JWT?");
+
+    // 5. Append new messages to parent -> next question in side-chat attaches ONLY the incremental delta!
+    histories.get(parent.key).push(
+      { id: "m3", role: "user", content: [{ type: "text", text: "Добавь refresh token" }], timestamp: 2000 },
+      { id: "m4", role: "assistant", content: [{ type: "text", text: "Добавил ротацию refresh token в Redis" }], timestamp: 2001 }
+    );
+    const send2 = await fetch(`${base}/app/api/sessions/send`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ sessionKey: side.key, message: "Как хранится refresh?" }),
+    });
+    assert.equal(send2.status, 200);
+    assert.match(sentPayloads[1].message, /\+2 новых сообщ/);
+    assert.match(sentPayloads[1].message, /ротацию refresh token в Redis/);
+    assert.doesNotMatch(sentPayloads[1].message, /Делаем новый модуль авторизации/);
+
+    // 6. Toggle readOnly OFF on side-chat -> allowed and notifies model
+    const roOff = await fetch(`${base}/app/api/sessions/patch`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ sessionKey: side.key, readOnly: false }),
+    });
+    assert.equal(roOff.status, 200);
+    assert.equal((await roOff.json()).session.readOnly, false);
+
+    await fetch(`${base}/app/api/sessions/send`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ sessionKey: side.key, message: "Теперь поправь конфиг" }),
+    });
+    assert.match(sentPayloads[2].message, /отключён/);
+
+    // 7. Hard PC proxy read-only gate blocks edit/write/exec dynamically
+    let roFlag = true;
+    const pcProxy = createPcWorkspaceProxy({
+      isSessionReadOnly: (sk) => sk === side.key && roFlag,
+    });
+    const tok = pcProxy.mintToken({ owner: "364441410", sessionKey: side.key, deviceLabel: "PC" });
+    const scope = pcProxy.verifyAuthHeader(`Bearer ${tok}`);
+    for (const tool of ["edit", "write", "exec"]) {
+      const blocked = await pcProxy.executeTool(scope, tool, { path: "a.txt", content: "x", command: "dir" });
+      assert.equal(blocked.ok, false);
+      assert.equal(blocked.readOnlyBlocked, true);
+    }
+    roFlag = false;
+    const unblocked = await pcProxy.executeTool(scope, "exec", { command: "" });
+    assert.equal(unblocked.readOnlyBlocked, undefined);
+    assert.match(unblocked.error, /Parameter 'command' is required/);
+
+    // 8. Deleting parent detaches side-chat cleanly instead of orphaning
+    const delParent = await fetch(`${base}/app/api/sessions/delete`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ sessionKey: parent.key }),
+    });
+    assert.equal(delParent.status, 200);
+    const listAfter = await (await fetch(`${base}/app/api/sessions`, { headers: hdrs })).json();
+    const detachedSide = listAfter.sessions.find((x) => x.key === side.key);
+    assert.ok(detachedSide);
+    assert.equal(detachedSide.sideChatOf, "");
+  } finally {
+    server.close();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
 test("PC file links (/app/api/artifact-text, /app/api/pc-file) and Environment Browser PC roots work with strict owner isolation", async () => {
   const { extractLocalArtifactPaths } = await import("./storage-artifacts.mjs");
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "amadeus-pc-browse-"));

@@ -4,6 +4,17 @@ import { extractRawMediaRefsFromMessage, stripMediaDirectives } from "./media-st
 
 export const OWNER_RE = /^[1-9]\d{0,18}$/;
 export const WS_CONTEXT_PREFIX_RE = /^\[Amadeus workspace:[^\n]+\]\n\n/;
+export const AMADEUS_CTX_BLOCK_RE = /^<!--AMADEUS_CTX_START-->[\s\S]*?<!--AMADEUS_CTX_END-->\s*/;
+
+export function stripAmadeusContextPrefixes(raw) {
+  let out = String(raw || "");
+  for (let i = 0; i < 4; i++) {
+    const next = out.replace(AMADEUS_CTX_BLOCK_RE, "").replace(WS_CONTEXT_PREFIX_RE, "");
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
 
 export function isValidOwner(owner) {
   return typeof owner === "string" && OWNER_RE.test(owner);
@@ -135,8 +146,10 @@ export function classifySession(s, stateStore = null, titleHints = null) {
     tgThreadId,
     tgDesynced,
     title: meta?.title || s.label || s.title || s.displayName || defaultTitle,
-    pinned: Boolean(meta?.pinned !== undefined ? meta.pinned : s.pinned),
+    pinned: Boolean(meta?.sideChatOf ? false : meta?.pinned !== undefined ? meta.pinned : s.pinned),
     autoApprove: Boolean(meta?.autoApprove),
+    readOnly: Boolean(meta?.readOnly),
+    sideChatOf: typeof meta?.sideChatOf === "string" ? meta.sideChatOf : "",
     hasActiveRun,
     activeRunStartedAt: Number(s.activeRunStartedAt || 0),
     unread,
@@ -412,7 +425,7 @@ export function formatHistoryMessages(
         pendingExecs = [];
         pendingExecById = new Map();
       }
-      const rawText = extractTextBlocks(m.content).replace(WS_CONTEXT_PREFIX_RE, "");
+      const rawText = stripAmadeusContextPrefixes(extractTextBlocks(m.content));
       const { cleanText } = stripMediaDirectives(rawText);
       const userFiles = dedupeFiles(resolveRefs(extractRawMediaRefsFromMessage(m)));
       if (cleanText || userFiles.length) {
