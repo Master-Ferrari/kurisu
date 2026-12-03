@@ -536,6 +536,7 @@ export function createChatApiServer({
     "/app/framemono/fonts/PTMono-Regular.ttf": { file: "framemono/fonts/PTMono-Regular.ttf", type: "font/ttf", cache: "public, max-age=86400" },
     "/app/assets/kurisu.kasc": { file: "assets/kurisu.kasc", type: "application/octet-stream", cache: "public, max-age=86400" },
     "/app/assets/hacking-to-the-gate.mid": { file: "assets/hacking-to-the-gate.mid", type: "audio/midi", cache: "public, max-age=86400" },
+    "/app/framemono-guide.html": { file: "framemono-guide.html", type: "text/html; charset=utf-8", cache: NO_STORE },
     "/admin": { file: "admin.html", type: "text/html; charset=utf-8", cache: NO_STORE, html: true },
     "/admin/": { file: "admin.html", type: "text/html; charset=utf-8", cache: NO_STORE, html: true },
     "/admin/admin.js": { file: "admin.js", type: "application/javascript; charset=utf-8", cache: NO_STORE },
