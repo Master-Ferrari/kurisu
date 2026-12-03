@@ -1,0 +1,923 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+import { isValidOwner } from "./user-scope.mjs";
+
+export const ENGINE_CAPABILITIES = Object.freeze({
+  codex: Object.freeze({
+    fork: true,
+    rewind: true,
+    compact: true,
+    thinking: true,
+    modelSwitch: true,
+    workspace: true,
+    autoApprove: true,
+    readOnly: true,
+    telegramSync: true,
+  }),
+  agy: Object.freeze({
+    fork: false,
+    rewind: false,
+    compact: true,
+    thinking: true,
+    modelSwitch: true,
+    workspace: true,
+    autoApprove: true,
+    readOnly: true,
+    telegramSync: true,
+  }),
+});
+
+export function capabilitiesForEngine(engine) {
+  return ENGINE_CAPABILITIES[engine === "agy" ? "agy" : "codex"];
+}
+
+function safeJsonParse(raw, fallback) {
+  if (typeof raw !== "string" || !raw) return fallback;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+
+export function normalizeWorkspaceSpec(ws) {
+  if (!ws || typeof ws !== "object") return { mode: "none" };
+  if (ws.mode === "vm" && typeof ws.absPath === "string" && ws.absPath) {
+    return {
+      mode: "vm",
+      ...(ws.rootId ? { rootId: String(ws.rootId) } : {}),
+      relPath: String(ws.relPath || "."),
+      absPath: String(ws.absPath),
+      ...(ws.name ? { name: String(ws.name).slice(0, 120) } : {}),
+    };
+  }
+  if (ws.mode === "pc") {
+    return {
+      mode: "pc",
+      ...(ws.name ? { name: String(ws.name).slice(0, 120) } : {}),
+      ...(ws.deviceId ? { deviceId: String(ws.deviceId).slice(0, 80) } : {}),
+      ...(ws.bindingId ? { bindingId: String(ws.bindingId).slice(0, 80) } : {}),
+      ...(ws.deviceShortId ? { deviceShortId: String(ws.deviceShortId).slice(0, 24) } : {}),
+      ...(ws.deviceLabel ? { deviceLabel: String(ws.deviceLabel).slice(0, 80) } : {}),
+      ...(ws.localPath ? { localPath: String(ws.localPath).slice(0, 300) } : {}),
+    };
+  }
+  return { mode: "none" };
+}
+
+export function isV3SessionKey(key) {
+  return typeof key === "string" && /^v3:(?:codex|agy):[1-9]\d{0,18}:[a-z0-9_-]+$/i.test(key);
+}
+
+export function createAmadeusDb({ dbPath }) {
+  if (!dbPath) throw new Error("dbPath is required for createAmadeusDb");
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
+
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA synchronous = NORMAL;
+    PRAGMA foreign_keys = ON;
+    PRAGMA busy_timeout = 5000;
+
+    CREATE TABLE IF NOT EXISTS sessions (
+      session_key TEXT PRIMARY KEY,
+      owner TEXT NOT NULL,
+      engine TEXT NOT NULL CHECK (engine IN ('codex', 'agy')),
+      title TEXT NOT NULL,
+      model TEXT NOT NULL DEFAULT '',
+      thinking_level TEXT NOT NULL DEFAULT 'medium',
+      project_id TEXT NOT NULL DEFAULT '',
+      pinned INTEGER NOT NULL DEFAULT 0,
+      auto_approve INTEGER NOT NULL DEFAULT 0,
+      read_only INTEGER NOT NULL DEFAULT 0,
+      unread INTEGER NOT NULL DEFAULT 0,
+      forked_from TEXT,
+      workspace_json TEXT NOT NULL DEFAULT '{"mode":"none"}',
+      engine_thread_id TEXT NOT NULL DEFAULT '',
+      engine_cwd TEXT NOT NULL DEFAULT '',
+      tg_thread_id INTEGER,
+      tg_mirror_enabled INTEGER NOT NULL DEFAULT 0,
+      context_used INTEGER NOT NULL DEFAULT 0,
+      context_limit INTEGER NOT NULL DEFAULT 0,
+      input_tokens INTEGER NOT NULL DEFAULT 0,
+      output_tokens INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS idx_sessions_owner_updated
+      ON sessions(owner, pinned DESC, updated_at DESC);
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_owner_tg_thread
+      ON sessions(owner, tg_thread_id)
+      WHERE tg_thread_id IS NOT NULL AND tg_thread_id > 0;
+
+    CREATE TABLE IF NOT EXISTS messages (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      entry_id TEXT NOT NULL UNIQUE,
+      session_key TEXT NOT NULL REFERENCES sessions(session_key) ON DELETE CASCADE,
+      owner TEXT NOT NULL,
+      role TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'system')),
+      kind TEXT NOT NULL DEFAULT 'chat',
+      text TEXT NOT NULL DEFAULT '',
+      model TEXT NOT NULL DEFAULT '',
+      thinking_level TEXT NOT NULL DEFAULT '',
+      engine_turn_id TEXT NOT NULL DEFAULT '',
+      tools_json TEXT NOT NULL DEFAULT '[]',
+      execs_json TEXT NOT NULL DEFAULT '[]',
+      diffs_json TEXT NOT NULL DEFAULT '[]',
+      artifacts_json TEXT NOT NULL DEFAULT '[]',
+      files_json TEXT NOT NULL DEFAULT '[]',
+      origin_json TEXT,
+      status TEXT NOT NULL DEFAULT 'complete' CHECK (status IN ('streaming', 'complete', 'aborted', 'error')),
+      created_at INTEGER NOT NULL,
+      edited_at INTEGER
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS idx_messages_session_seq
+      ON messages(session_key, seq ASC);
+
+    CREATE INDEX IF NOT EXISTS idx_messages_owner_created
+      ON messages(owner, created_at DESC);
+
+    CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+      text,
+      session_key UNINDEXED,
+      owner UNINDEXED,
+      entry_id UNINDEXED,
+      tokenize = 'unicode61 remove_diacritics 2'
+    );
+
+    CREATE TRIGGER IF NOT EXISTS trg_messages_ai AFTER INSERT ON messages BEGIN
+      INSERT INTO messages_fts(rowid, text, session_key, owner, entry_id)
+      VALUES (new.seq, new.text, new.session_key, new.owner, new.entry_id);
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_messages_ad AFTER DELETE ON messages BEGIN
+      DELETE FROM messages_fts WHERE rowid = old.seq;
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_messages_au AFTER UPDATE OF text ON messages BEGIN
+      DELETE FROM messages_fts WHERE rowid = old.seq;
+      INSERT INTO messages_fts(rowid, text, session_key, owner, entry_id)
+      VALUES (new.seq, new.text, new.session_key, new.owner, new.entry_id);
+    END;
+
+    CREATE TABLE IF NOT EXISTS tg_message_links (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      entry_id TEXT NOT NULL REFERENCES messages(entry_id) ON DELETE CASCADE,
+      session_key TEXT NOT NULL REFERENCES sessions(session_key) ON DELETE CASCADE,
+      owner TEXT NOT NULL,
+      tg_thread_id INTEGER NOT NULL,
+      tg_message_id INTEGER NOT NULL,
+      direction TEXT NOT NULL CHECK (direction IN ('inbound', 'outbound')),
+      created_at INTEGER NOT NULL,
+      UNIQUE(owner, tg_thread_id, tg_message_id)
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS idx_tg_links_entry
+      ON tg_message_links(entry_id);
+    CREATE INDEX IF NOT EXISTS idx_tg_links_session
+      ON tg_message_links(session_key, id ASC);
+  `);
+
+  // Recover any stale streaming messages from an abrupt process crash/restart
+  function recoverInterruptedTurns() {
+    const stale = db
+      .prepare("SELECT seq, text FROM messages WHERE status = 'streaming'")
+      .all();
+    if (!stale.length) return 0;
+    const upd = db.prepare(
+      "UPDATE messages SET status = 'aborted', text = ?, edited_at = ? WHERE seq = ?"
+    );
+    const now = Date.now();
+    for (const row of stale) {
+      const base = String(row.text || "").trim();
+      const nextText = base
+        ? `${base}\n\n_(прервано при перезапуске сервиса)_`
+        : "_(ответ прерван при перезапуске сервиса)_";
+      upd.run(nextText, now, row.seq);
+    }
+    return stale.length;
+  }
+  recoverInterruptedTurns();
+
+  function hydrateSession(row) {
+    if (!row) return null;
+    const engine = row.engine === "agy" ? "agy" : "codex";
+    const workspace = normalizeWorkspaceSpec(safeJsonParse(row.workspace_json, { mode: "none" }));
+    const tgLinked = Boolean(row.tg_thread_id && Number(row.tg_thread_id) > 0);
+    return {
+      key: row.session_key,
+      owner: row.owner,
+      engine,
+      // Keep UI `source` backwards-compatible (`'agy'` vs `'openclaw'` for cdx badge)
+      source: engine === "agy" ? "agy" : "openclaw",
+      title: row.title,
+      model: row.model || "",
+      thinkingLevel: row.thinking_level || "medium",
+      projectId: row.project_id || "",
+      pinned: Boolean(row.pinned),
+      autoApprove: Boolean(row.auto_approve),
+      readOnly: Boolean(row.read_only),
+      unread: Boolean(row.unread),
+      forkedFrom: row.forked_from || null,
+      workspace,
+      engineThreadId: row.engine_thread_id || "",
+      engineCwd: row.engine_cwd || "",
+      tgThreadId: tgLinked ? Number(row.tg_thread_id) : null,
+      tgLinked,
+      tgMirrorEnabled: tgLinked && Boolean(row.tg_mirror_enabled),
+      contextUsed: Number(row.context_used || 0),
+      contextLimit: Number(row.context_limit || 0),
+      inputTokens: Number(row.input_tokens || 0),
+      outputTokens: Number(row.output_tokens || 0),
+      capabilities: capabilitiesForEngine(engine),
+      createdAt: Number(row.created_at || 0),
+      updatedAt: Number(row.updated_at || 0),
+    };
+  }
+
+  function hydrateMessage(row, { resolveFile = null } = {}) {
+    if (!row) return null;
+    const rawFiles = safeJsonParse(row.files_json, []);
+    const files = [];
+    if (Array.isArray(rawFiles)) {
+      for (const f of rawFiles) {
+        if (!f || typeof f !== "object") continue;
+        if (f.url && f.name) {
+          files.push(f);
+        } else if (f.absPath && typeof resolveFile === "function") {
+          const resolved = resolveFile(f.absPath, { filename: f.name, mime: f.mime });
+          if (resolved) files.push(resolved);
+        }
+      }
+    }
+    const tools = safeJsonParse(row.tools_json, []);
+    const execs = safeJsonParse(row.execs_json, []);
+    const diffs = safeJsonParse(row.diffs_json, []);
+    const artifacts = safeJsonParse(row.artifacts_json, []);
+    const origin = safeJsonParse(row.origin_json, null);
+
+    return {
+      seq: Number(row.seq),
+      entryId: row.entry_id,
+      role: row.role,
+      kind: row.kind || "chat",
+      text: row.text || "",
+      model: row.model || "",
+      thinkingLevel: row.thinking_level || "",
+      engineTurnId: row.engine_turn_id || "",
+      status: row.status || "complete",
+      ...(tools.length ? { tools } : {}),
+      ...(execs.length ? { execs } : {}),
+      ...(diffs.length ? { diffs } : {}),
+      ...(artifacts.length ? { artifacts } : {}),
+      ...(files.length ? { files } : {}),
+      ...(origin ? { origin } : {}),
+      timestamp: Number(row.created_at || 0),
+      ...(row.edited_at ? { editedAt: Number(row.edited_at) } : {}),
+    };
+  }
+
+  function createSession(
+    owner,
+    {
+      engine = "codex",
+      title = "новый диалог",
+      model = "",
+      thinkingLevel = "medium",
+      projectId = "",
+      workspace = { mode: "none" },
+      forkedFrom = null,
+      engineThreadId = "",
+      engineCwd = "",
+      tgThreadId = null,
+      tgMirrorEnabled = false,
+      autoApprove = false,
+      readOnly = false,
+    } = {}
+  ) {
+    const ownerStr = String(owner || "");
+    if (!isValidOwner(ownerStr)) throw Object.assign(new Error("Invalid owner"), { status: 400 });
+    const normEngine = engine === "agy" ? "agy" : "codex";
+    const id = crypto.randomBytes(8).toString("hex");
+    const sessionKey = `v3:${normEngine}:${ownerStr}:${id}`;
+    const now = Date.now();
+    const cleanTitle = String(title || "новый диалог").trim().slice(0, 120) || "новый диалог";
+    const cleanWs = normalizeWorkspaceSpec(workspace);
+    const validTgTid = tgThreadId && Number(tgThreadId) > 0 ? Number(tgThreadId) : null;
+
+    db.prepare(`
+      INSERT INTO sessions (
+        session_key, owner, engine, title, model, thinking_level, project_id,
+        pinned, auto_approve, read_only, unread, forked_from, workspace_json,
+        engine_thread_id, engine_cwd, tg_thread_id, tg_mirror_enabled,
+        created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      sessionKey,
+      ownerStr,
+      normEngine,
+      cleanTitle,
+      String(model || "").trim().slice(0, 120),
+      String(thinkingLevel || "medium").trim().slice(0, 24) || "medium",
+      String(projectId || "").trim().slice(0, 60),
+      autoApprove ? 1 : 0,
+      readOnly ? 1 : 0,
+      forkedFrom ? String(forkedFrom) : null,
+      JSON.stringify(cleanWs),
+      String(engineThreadId || ""),
+      String(engineCwd || ""),
+      validTgTid,
+      validTgTid && tgMirrorEnabled ? 1 : 0,
+      now,
+      now
+    );
+
+    return getSession(sessionKey, ownerStr);
+  }
+
+  function getSession(sessionKey, owner = null) {
+    if (!sessionKey) return null;
+    const row = owner
+      ? db
+          .prepare("SELECT * FROM sessions WHERE session_key = ? AND owner = ?")
+          .get(String(sessionKey), String(owner))
+      : db.prepare("SELECT * FROM sessions WHERE session_key = ?").get(String(sessionKey));
+    return hydrateSession(row);
+  }
+
+  function listSessionsForOwner(owner) {
+    const ownerStr = String(owner || "");
+    if (!isValidOwner(ownerStr)) return [];
+    const rows = db
+      .prepare(
+        "SELECT * FROM sessions WHERE owner = ? ORDER BY pinned DESC, updated_at DESC"
+      )
+      .all(ownerStr);
+    return rows.map(hydrateSession);
+  }
+
+  function findSessionByTgThread(owner, tgThreadId) {
+    const ownerStr = String(owner || "");
+    const tid = Number(tgThreadId || 0);
+    if (!isValidOwner(ownerStr) || !Number.isInteger(tid) || tid <= 0) return null;
+    const row = db
+      .prepare("SELECT * FROM sessions WHERE owner = ? AND tg_thread_id = ?")
+      .get(ownerStr, tid);
+    return hydrateSession(row);
+  }
+
+  function patchSession(sessionKey, owner, patch = {}) {
+    const existing = getSession(sessionKey, owner);
+    if (!existing) return null;
+
+    const sets = [];
+    const vals = [];
+    const push = (col, val) => {
+      sets.push(`${col} = ?`);
+      vals.push(val);
+    };
+
+    if (typeof patch.title === "string") {
+      const t = patch.title.trim().slice(0, 120);
+      if (t) push("title", t);
+    }
+    if (typeof patch.model === "string") push("model", patch.model.trim().slice(0, 120));
+    if (typeof patch.thinkingLevel === "string") {
+      push("thinking_level", patch.thinkingLevel.trim().slice(0, 24));
+    }
+    if (typeof patch.projectId === "string") push("project_id", patch.projectId.trim().slice(0, 60));
+    if (patch.pinned !== undefined) push("pinned", patch.pinned ? 1 : 0);
+    if (patch.autoApprove !== undefined) push("auto_approve", patch.autoApprove ? 1 : 0);
+    if (patch.readOnly !== undefined) push("read_only", patch.readOnly ? 1 : 0);
+    if (patch.unread !== undefined) push("unread", patch.unread ? 1 : 0);
+    if (patch.workspace !== undefined) {
+      push("workspace_json", JSON.stringify(normalizeWorkspaceSpec(patch.workspace)));
+    }
+    if (typeof patch.engineThreadId === "string") push("engine_thread_id", patch.engineThreadId);
+    if (typeof patch.engineCwd === "string") push("engine_cwd", patch.engineCwd);
+    if (patch.tgThreadId !== undefined) {
+      const tid = patch.tgThreadId && Number(patch.tgThreadId) > 0 ? Number(patch.tgThreadId) : null;
+      if (tid) {
+        // Detach any old session of same owner bound to the same threadId
+        db.prepare(
+          "UPDATE sessions SET tg_thread_id = NULL, tg_mirror_enabled = 0 WHERE owner = ? AND tg_thread_id = ? AND session_key != ?"
+        ).run(existing.owner, tid, existing.key);
+      }
+      push("tg_thread_id", tid);
+    }
+    if (patch.telegramMirrorEnabled !== undefined) {
+      push("tg_mirror_enabled", patch.telegramMirrorEnabled ? 1 : 0);
+    }
+    if (typeof patch.contextUsed === "number") push("context_used", Math.max(0, Math.round(patch.contextUsed)));
+    if (typeof patch.contextLimit === "number") push("context_limit", Math.max(0, Math.round(patch.contextLimit)));
+    if (typeof patch.addInputTokens === "number" && patch.addInputTokens > 0) {
+      sets.push("input_tokens = input_tokens + ?");
+      vals.push(Math.round(patch.addInputTokens));
+    }
+    if (typeof patch.addOutputTokens === "number" && patch.addOutputTokens > 0) {
+      sets.push("output_tokens = output_tokens + ?");
+      vals.push(Math.round(patch.addOutputTokens));
+    }
+    if (patch.touchUpdatedAt !== false) {
+      push("updated_at", Date.now());
+    }
+
+    if (sets.length > 0) {
+      vals.push(existing.key, existing.owner);
+      db.prepare(`UPDATE sessions SET ${sets.join(", ")} WHERE session_key = ? AND owner = ?`).run(
+        ...vals
+      );
+    }
+    return getSession(existing.key, existing.owner);
+  }
+
+  function deleteSession(sessionKey, owner) {
+    const res = db
+      .prepare("DELETE FROM sessions WHERE session_key = ? AND owner = ?")
+      .run(String(sessionKey), String(owner));
+    return res.changes > 0;
+  }
+
+  function clearProjectFromSessions(owner, projectId) {
+    db.prepare(
+      "UPDATE sessions SET project_id = '', updated_at = ? WHERE owner = ? AND project_id = ?"
+    ).run(Date.now(), String(owner), String(projectId));
+  }
+
+  function deleteSessionsByProject(owner, projectId) {
+    const rows = db
+      .prepare("SELECT session_key FROM sessions WHERE owner = ? AND project_id = ?")
+      .all(String(owner), String(projectId));
+    if (!rows.length) return [];
+    db.prepare("DELETE FROM sessions WHERE owner = ? AND project_id = ?").run(
+      String(owner),
+      String(projectId)
+    );
+    return rows.map((r) => r.session_key);
+  }
+
+  function appendMessage({
+    sessionKey,
+    owner,
+    entryId = `msg_${crypto.randomBytes(8).toString("hex")}`,
+    role = "user",
+    kind = "chat",
+    text = "",
+    model = "",
+    thinkingLevel = "",
+    engineTurnId = "",
+    tools = [],
+    execs = [],
+    diffs = [],
+    artifacts = [],
+    files = [],
+    origin = null,
+    status = "complete",
+    createdAt = Date.now(),
+  }) {
+    const info = db
+      .prepare(`
+        INSERT INTO messages (
+          entry_id, session_key, owner, role, kind, text, model, thinking_level,
+          engine_turn_id, tools_json, execs_json, diffs_json, artifacts_json,
+          files_json, origin_json, status, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        entryId,
+        sessionKey,
+        owner,
+        role,
+        kind,
+        String(text || ""),
+        String(model || ""),
+        String(thinkingLevel || ""),
+        String(engineTurnId || ""),
+        JSON.stringify(tools || []),
+        JSON.stringify(execs || []),
+        JSON.stringify(diffs || []),
+        JSON.stringify(artifacts || []),
+        JSON.stringify(files || []),
+        origin ? JSON.stringify(origin) : null,
+        status,
+        createdAt
+      );
+
+    db.prepare("UPDATE sessions SET updated_at = ? WHERE session_key = ?").run(
+      createdAt,
+      sessionKey
+    );
+
+    return getMessageBySeq(Number(info.lastInsertRowid));
+  }
+
+  function updateMessage(entryId, patch = {}) {
+    const sets = [];
+    const vals = [];
+    const push = (col, val) => {
+      sets.push(`${col} = ?`);
+      vals.push(val);
+    };
+
+    if (patch.text !== undefined) push("text", String(patch.text || ""));
+    if (patch.model !== undefined) push("model", String(patch.model || ""));
+    if (patch.thinkingLevel !== undefined) push("thinking_level", String(patch.thinkingLevel || ""));
+    if (patch.engineTurnId !== undefined) push("engine_turn_id", String(patch.engineTurnId || ""));
+    if (patch.tools !== undefined) push("tools_json", JSON.stringify(patch.tools || []));
+    if (patch.execs !== undefined) push("execs_json", JSON.stringify(patch.execs || []));
+    if (patch.diffs !== undefined) push("diffs_json", JSON.stringify(patch.diffs || []));
+    if (patch.artifacts !== undefined) push("artifacts_json", JSON.stringify(patch.artifacts || []));
+    if (patch.files !== undefined) push("files_json", JSON.stringify(patch.files || []));
+    if (patch.status !== undefined) push("status", String(patch.status));
+    if (patch.editedAt !== undefined) push("edited_at", patch.editedAt ? Number(patch.editedAt) : null);
+
+    if (!sets.length) return getMessage(entryId);
+    vals.push(String(entryId));
+    db.prepare(`UPDATE messages SET ${sets.join(", ")} WHERE entry_id = ?`).run(...vals);
+    return getMessage(entryId);
+  }
+
+  function getMessageBySeq(seq, opts = {}) {
+    const row = db.prepare("SELECT * FROM messages WHERE seq = ?").get(Number(seq));
+    return hydrateMessage(row, opts);
+  }
+
+  function getMessage(entryId, opts = {}) {
+    const row = db.prepare("SELECT * FROM messages WHERE entry_id = ?").get(String(entryId || ""));
+    return hydrateMessage(row, opts);
+  }
+
+  function listMessages(sessionKey, { limit = 600, includeStreaming = false, resolveFile = null } = {}) {
+    const lim = Math.max(1, Math.min(2000, Number(limit || 600)));
+    const rows = includeStreaming
+      ? db
+          .prepare(
+            `SELECT * FROM (
+               SELECT * FROM messages WHERE session_key = ? ORDER BY seq DESC LIMIT ?
+             ) ORDER BY seq ASC`
+          )
+          .all(String(sessionKey), lim)
+      : db
+          .prepare(
+            `SELECT * FROM (
+               SELECT * FROM messages WHERE session_key = ? AND status != 'streaming' ORDER BY seq DESC LIMIT ?
+             ) ORDER BY seq ASC`
+          )
+          .all(String(sessionKey), lim);
+    return rows.map((r) => hydrateMessage(r, { resolveFile }));
+  }
+
+  function listRawMessageRows(sessionKey) {
+    return db
+      .prepare("SELECT * FROM messages WHERE session_key = ? ORDER BY seq ASC")
+      .all(String(sessionKey));
+  }
+
+  /**
+   * Rewinds a session at `targetEntryId` (inclusive: deletes `targetEntryId` and everything after it,
+   * returning the user text of `targetEntryId` for composer restoration plus affected `entryId`s & `beforeTurnId`).
+   */
+  function rewindMessagesFromEntry(sessionKey, targetEntryId) {
+    const rows = listRawMessageRows(sessionKey);
+    const idx = rows.findIndex((r) => r.entry_id === String(targetEntryId));
+    if (idx < 0) return null;
+
+    const targetRow = rows[idx];
+    const removedRows = rows.slice(idx);
+    const removedEntryIds = removedRows.map((r) => r.entry_id);
+    const tgRows = db
+      .prepare(
+        `SELECT tg_thread_id, tg_message_id FROM tg_message_links
+         WHERE session_key = ? AND entry_id IN (${removedEntryIds.map(() => "?").join(",")})`
+      )
+      .all(sessionKey, ...removedEntryIds);
+
+    // Find the earliest Codex turnId at or after idx for native thread/revert
+    let beforeTurnId = "";
+    for (const r of removedRows) {
+      if (r.engine_turn_id) {
+        beforeTurnId = r.engine_turn_id;
+        break;
+      }
+    }
+
+    db.prepare("DELETE FROM messages WHERE session_key = ? AND seq >= ?").run(
+      sessionKey,
+      targetRow.seq
+    );
+    db.prepare("UPDATE sessions SET updated_at = ? WHERE session_key = ?").run(
+      Date.now(),
+      sessionKey
+    );
+
+    return {
+      editorText: targetRow.role === "user" ? String(targetRow.text || "") : "",
+      removedEntryIds,
+      beforeTurnId,
+      tgMessagesToDelete: tgRows.map((r) => ({
+        tgThreadId: Number(r.tg_thread_id),
+        tgMessageId: Number(r.tg_message_id),
+      })),
+    };
+  }
+
+  /**
+   * Copies messages strictly before `uptoEntryId` (if `uptoEntryId` is a user message we want to fork from
+   * before re-editing, or inclusive if assistant message) into `newSessionKey`.
+   * Matches existing Amadeus UI Divergence UX: clicking Divergence on user message copies prior messages
+   * and returns `editorText = targetRow.text`; clicking on assistant message copies up to and including it.
+   */
+  function copyMessagesForFork(sourceSessionKey, newSessionKey, newOwner, targetEntryId) {
+    const rows = listRawMessageRows(sourceSessionKey).filter((r) => r.status !== "streaming");
+    const idx = rows.findIndex((r) => r.entry_id === String(targetEntryId));
+    if (idx < 0) return null;
+
+    const targetRow = rows[idx];
+    const isUserTarget = targetRow.role === "user";
+    const sliceEnd = isUserTarget ? idx : idx + 1;
+    const prefixRows = rows.slice(0, sliceEnd);
+
+    // Find last engine_turn_id inside retained prefixRows for Codex `thread/fork`
+    let lastTurnId = "";
+    for (let i = prefixRows.length - 1; i >= 0; i--) {
+      if (prefixRows[i].engine_turn_id) {
+        lastTurnId = prefixRows[i].engine_turn_id;
+        break;
+      }
+    }
+
+    const ins = db.prepare(`
+      INSERT INTO messages (
+        entry_id, session_key, owner, role, kind, text, model, thinking_level,
+        engine_turn_id, tools_json, execs_json, diffs_json, artifacts_json,
+        files_json, origin_json, status, created_at, edited_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const r of prefixRows) {
+        const newEntryId = `msg_${crypto.randomBytes(8).toString("hex")}`;
+        ins.run(
+          newEntryId,
+          newSessionKey,
+          newOwner,
+          r.role,
+          r.kind,
+          r.text,
+          r.model,
+          r.thinking_level,
+          r.engine_turn_id,
+          r.tools_json,
+          r.execs_json,
+          r.diffs_json,
+          r.artifacts_json,
+          r.files_json,
+          r.origin_json,
+          r.status === "streaming" ? "complete" : r.status,
+          r.created_at,
+          r.edited_at
+        );
+      }
+      db.exec("COMMIT");
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw err;
+    }
+
+    return {
+      editorText: isUserTarget ? String(targetRow.text || "") : "",
+      lastTurnId,
+      copiedCount: prefixRows.length,
+    };
+  }
+
+  // Telegram relational link helpers
+  function recordTgLink({ entryId, sessionKey, owner, tgThreadId, tgMessageId, direction }) {
+    if (!entryId || !tgThreadId || !tgMessageId) return;
+    db.prepare(`
+      INSERT OR IGNORE INTO tg_message_links (
+        entry_id, session_key, owner, tg_thread_id, tg_message_id, direction, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      String(entryId),
+      String(sessionKey),
+      String(owner),
+      Number(tgThreadId),
+      Number(tgMessageId),
+      direction === "inbound" ? "inbound" : "outbound",
+      Date.now()
+    );
+  }
+
+  function hasTgMessageId(owner, tgThreadId, tgMessageId) {
+    if (!tgMessageId || !tgThreadId) return false;
+    const row = db
+      .prepare(
+        "SELECT 1 AS ok FROM tg_message_links WHERE owner = ? AND tg_thread_id = ? AND tg_message_id = ?"
+      )
+      .get(String(owner), Number(tgThreadId), Number(tgMessageId));
+    return Boolean(row?.ok);
+  }
+
+  function hasTgLinkForEntry(entryId, tgThreadId) {
+    const row = db
+      .prepare("SELECT 1 AS ok FROM tg_message_links WHERE entry_id = ? AND tg_thread_id = ? LIMIT 1")
+      .get(String(entryId), Number(tgThreadId));
+    return Boolean(row?.ok);
+  }
+
+  function listUnsyncedMessagesForTg(sessionKey, tgThreadId, { resolveFile = null } = {}) {
+    const rows = db
+      .prepare(
+        `SELECT m.* FROM messages m
+         WHERE m.session_key = ?
+           AND m.status = 'complete'
+           AND m.kind = 'chat'
+           AND NOT EXISTS (
+             SELECT 1 FROM tg_message_links l
+             WHERE l.entry_id = m.entry_id AND l.tg_thread_id = ?
+           )
+         ORDER BY m.seq ASC`
+      )
+      .all(String(sessionKey), Number(tgThreadId));
+    return rows.map((r) => hydrateMessage(r, { resolveFile }));
+  }
+
+  function searchDialogs(owner, rawQuery, { selfChatHistory = [] } = {}) {
+    const ownerStr = String(owner || "");
+    const q = String(rawQuery || "").trim();
+    if (!isValidOwner(ownerStr) || !q) {
+      return { titleMatches: [], contentMatches: [] };
+    }
+    const lowerQ = q.toLowerCase();
+
+    const sessions = listSessionsForOwner(ownerStr);
+    const titleByKey = new Map(sessions.map((s) => [s.key, s.title]));
+    const titleMatches = sessions
+      .filter((s) => s.title.toLowerCase().includes(lowerQ))
+      .slice(0, 25)
+      .map((s) => ({
+        sessionKey: s.key,
+        title: s.title,
+        source: s.source,
+        updatedAt: s.updatedAt,
+      }));
+
+    // Build safe FTS5 token query + fallback LIKE for punctuation/substrings
+    const ftsTokens = q
+      .replace(/[^\p{L}\p{N}_]+/gu, " ")
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 8);
+
+    let msgRows = [];
+    if (ftsTokens.length > 0) {
+      const ftsExpr = ftsTokens.map((t) => `"${t.replace(/"/g, '""')}"*`).join(" AND ");
+      try {
+        msgRows = db
+          .prepare(
+            `SELECT m.session_key, m.entry_id, m.text, m.created_at
+             FROM messages_fts f
+             JOIN messages m ON m.seq = f.rowid
+             WHERE f.messages_fts MATCH ? AND m.owner = ?
+             ORDER BY m.created_at DESC
+             LIMIT 40`
+          )
+          .all(ftsExpr, ownerStr);
+      } catch {
+        msgRows = [];
+      }
+    }
+    if (!msgRows.length) {
+      msgRows = db
+        .prepare(
+          `SELECT session_key, entry_id, text, created_at
+           FROM messages
+           WHERE owner = ? AND lower(text) LIKE ?
+           ORDER BY created_at DESC
+           LIMIT 40`
+        )
+        .all(ownerStr, `%${lowerQ}%`);
+    }
+
+    const contentMatches = [];
+    const seenSessions = new Set();
+    for (const r of msgRows) {
+      if (seenSessions.has(r.session_key)) continue;
+      seenSessions.add(r.session_key);
+      const text = String(r.text || "").replace(/\s+/g, " ").trim();
+      const pos = text.toLowerCase().indexOf(lowerQ);
+      const start = pos > 40 ? pos - 40 : 0;
+      const snippet = (start > 0 ? "…" : "") + text.slice(start, start + 140) + (text.length > start + 140 ? "…" : "");
+      contentMatches.push({
+        sessionKey: r.session_key,
+        entryId: r.entry_id,
+        title: titleByKey.get(r.session_key) || "диалог",
+        snippet,
+        timestamp: Number(r.created_at || 0),
+      });
+      if (contentMatches.length >= 25) break;
+    }
+
+    // Also include self-chat matches if provided
+    if (Array.isArray(selfChatHistory)) {
+      for (let i = selfChatHistory.length - 1; i >= 0; i--) {
+        const m = selfChatHistory[i];
+        const t = String(m?.text || "");
+        if (t.toLowerCase().includes(lowerQ)) {
+          contentMatches.push({
+            sessionKey: `self:${ownerStr}`,
+            entryId: m.entryId,
+            title: "избранное / заметки",
+            snippet: t.replace(/\s+/g, " ").trim().slice(0, 140),
+            timestamp: Number(m.timestamp || 0),
+          });
+          break;
+        }
+      }
+    }
+
+    return { titleMatches, contentMatches };
+  }
+
+  function getOwnerUsageStats(owner) {
+    const ownerStr = String(owner || "");
+    const sessStats = db
+      .prepare(
+        `SELECT
+           COUNT(*) AS sessionsCount,
+           SUM(CASE WHEN engine = 'agy' THEN 1 ELSE 0 END) AS agySessionsCount,
+           COALESCE(SUM(input_tokens), 0) AS inputTokens,
+           COALESCE(SUM(output_tokens), 0) AS outputTokens,
+           COALESCE(MAX(updated_at), 0) AS lastActiveAt
+         FROM sessions
+         WHERE owner = ?`
+      )
+      .get(ownerStr);
+
+    const msgStats = db
+      .prepare(
+        `SELECT
+           COUNT(*) AS messagesCount,
+           SUM(CASE WHEN s.engine = 'agy' THEN 1 ELSE 0 END) AS agyMessagesCount
+         FROM messages m
+         JOIN sessions s ON s.session_key = m.session_key
+         WHERE m.owner = ?`
+      )
+      .get(ownerStr);
+
+    const inputTokens = Number(sessStats?.inputTokens || 0);
+    const outputTokens = Number(sessStats?.outputTokens || 0);
+    return {
+      totalTokens: inputTokens + outputTokens,
+      inputTokens,
+      outputTokens,
+      sessionsCount: Number(sessStats?.sessionsCount || 0),
+      messagesCount: Number(msgStats?.messagesCount || 0),
+      agySessionsCount: Number(sessStats?.agySessionsCount || 0),
+      agyMessagesCount: Number(msgStats?.agyMessagesCount || 0),
+      lastActiveAt: Number(sessStats?.lastActiveAt || 0),
+    };
+  }
+
+  function close() {
+    try {
+      db.close();
+    } catch {}
+  }
+
+  return {
+    rawDb: db,
+    createSession,
+    getSession,
+    listSessionsForOwner,
+    findSessionByTgThread,
+    patchSession,
+    deleteSession,
+    clearProjectFromSessions,
+    deleteSessionsByProject,
+    appendMessage,
+    updateMessage,
+    getMessage,
+    getMessageBySeq,
+    listMessages,
+    rewindMessagesFromEntry,
+    copyMessagesForFork,
+    recordTgLink,
+    hasTgMessageId,
+    hasTgLinkForEntry,
+    listUnsyncedMessagesForTg,
+    searchDialogs,
+    getOwnerUsageStats,
+    close,
+  };
+}

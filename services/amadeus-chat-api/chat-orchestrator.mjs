@@ -1,0 +1,672 @@
+import crypto from "node:crypto";
+import path from "node:path";
+
+import { stripMediaDirectives } from "./media-store.mjs";
+import { resolveExecutionWorkspace } from "./sandbox.mjs";
+
+export function createChatOrchestrator({
+  db,
+  codexEngine,
+  agyEngine,
+  eventBus,
+  telegramBridge,
+  mediaStore,
+  storageArtifacts,
+  pcWorkspaceProxy,
+  adminService,
+  pcApiUrl,
+  userBase,
+}) {
+  /**
+   * Live foreground turn state by sessionKey:
+   * `{ runId, owner, assistantEntryId, startedAt, status, text, tools, steps, pendingQuestion }`
+   */
+  const activeRuns = new Map();
+
+  function getEngine(engineName) {
+    return engineName === "agy" ? agyEngine : codexEngine;
+  }
+
+  function getActiveRun(sessionKey) {
+    return activeRuns.get(String(sessionKey)) || null;
+  }
+
+  function hasAnyActiveRun() {
+    return activeRuns.size > 0;
+  }
+
+  function listActiveRuns() {
+    return [...activeRuns.entries()].map(([sessionKey, r]) => ({
+      sessionKey,
+      owner: r.owner,
+      runId: r.runId,
+      startedAt: r.startedAt,
+      status: r.status,
+    }));
+  }
+
+  function resolveSessionAttachments(owner, rawAttachments = []) {
+    const resolvedFiles = [];
+    const mediaEntries = [];
+    const engineAttachments = [];
+
+    if (!Array.isArray(rawAttachments)) {
+      return { resolvedFiles, mediaEntries, engineAttachments };
+    }
+
+    const ownerDir = path.join(userBase, String(owner));
+    for (const att of rawAttachments) {
+      if (!att || typeof att !== "object") continue;
+      let absPath = "";
+      if (typeof att.absPath === "string" && path.isAbsolute(att.absPath)) {
+        absPath = att.absPath;
+      } else if (typeof att.relPath === "string" && att.relPath) {
+        const cleanRel = att.relPath.replace(/\\/g, "/").replace(/^\/+/, "");
+        const candidate = path.resolve(ownerDir, cleanRel);
+        const relCheck = path.relative(ownerDir, candidate);
+        if (!relCheck.startsWith("..") && !path.isAbsolute(relCheck)) {
+          absPath = candidate;
+        }
+      }
+      if (!absPath) continue;
+      const reg = mediaStore.registerFile(owner, "main", absPath, {
+        filename: att.name || path.basename(absPath),
+        mime: att.mime || "",
+      });
+      if (reg) {
+        resolvedFiles.push({
+          absPath,
+          name: reg.name,
+          mime: reg.mime,
+          kind: reg.kind,
+          size: reg.size,
+          token: reg.token,
+          url: reg.url,
+          downloadUrl: reg.downloadUrl,
+        });
+        const entry = mediaStore.getForOwner(reg.token, owner);
+        if (entry) mediaEntries.push(entry);
+        engineAttachments.push({
+          absPath: entry?.realPath || absPath,
+          name: reg.name,
+          mime: reg.mime,
+        });
+      }
+    }
+
+    return { resolvedFiles, mediaEntries, engineAttachments };
+  }
+
+  function collectAssistantMedia(owner, session, rawText, diffs = [], generatedPaths = []) {
+    const { cleanText, paths: mediaPaths = [] } = stripMediaDirectives(String(rawText || ""));
+    const candidatePaths = new Set([...mediaPaths, ...(generatedPaths || [])]);
+
+    // Also surface newly created markdown/image artifacts on VM disk
+    for (const d of diffs) {
+      if (d?.path && path.isAbsolute(d.path) && /\.(?:png|jpe?g|webp|gif|svg|pdf|md)$/i.test(d.path)) {
+        candidatePaths.add(d.path);
+      }
+    }
+
+    const files = [];
+    const artifacts = [];
+    const mediaEntries = [];
+
+    for (const p of candidatePaths) {
+      const reg = mediaStore.registerFile(owner, "main", p);
+      if (!reg) continue;
+      const entry = mediaStore.getForOwner(reg.token, owner);
+      if (/\.(?:md|markdown)$/i.test(reg.name)) {
+        artifacts.push({
+          name: reg.name,
+          path: entry?.realPath || p,
+          url: reg.url,
+          downloadUrl: reg.downloadUrl,
+        });
+      } else {
+        files.push({
+          absPath: entry?.realPath || p,
+          name: reg.name,
+          mime: reg.mime,
+          kind: reg.kind,
+          size: reg.size,
+          token: reg.token,
+          url: reg.url,
+          downloadUrl: reg.downloadUrl,
+        });
+        if (entry) mediaEntries.push(entry);
+      }
+      storageArtifacts
+        .recordLocalArtifact?.(owner, "main", {
+          absPath: entry?.realPath || p,
+          sessionKey: session.key,
+          sessionTitle: session.title,
+        })
+        ?.catch?.(() => {});
+    }
+
+    return { cleanText, files, artifacts, mediaEntries };
+  }
+
+  function startTurn({
+    sessionKey,
+    owner,
+    text = "",
+    attachments = [],
+    thinkingOverride = "",
+    origin = { source: "web" },
+    inboundTgMessageId = 0,
+  }) {
+    const ownerStr = String(owner);
+    let session = db.getSession(sessionKey, ownerStr);
+    if (!session) {
+      throw Object.assign(new Error("Сессия не найдена"), { status: 404 });
+    }
+    if (session.engine === "agy" && !adminService.hasAgyAccess(ownerStr)) {
+      throw Object.assign(new Error("Нет доступа к движку AGY"), { status: 403 });
+    }
+    if (activeRuns.has(session.key)) {
+      throw Object.assign(new Error("В этом диалоге уже выполняется ход"), { status: 409 });
+    }
+
+    if (thinkingOverride && thinkingOverride !== session.thinkingLevel) {
+      session = db.patchSession(session.key, ownerStr, {
+        thinkingLevel: thinkingOverride,
+        touchUpdatedAt: false,
+      });
+    }
+
+    const { resolvedFiles, mediaEntries: userMediaEntries, engineAttachments } =
+      resolveSessionAttachments(ownerStr, attachments);
+
+    const cleanUserText = String(text || "").trim();
+    if (!cleanUserText && !engineAttachments.length) {
+      throw Object.assign(new Error("Пустое сообщение"), { status: 400 });
+    }
+
+    // Auto-title brand new untitled dialogs from the first user prompt
+    const existingHistory = db.listMessages(session.key, { limit: 2 });
+    if (
+      existingHistory.length === 0 &&
+      cleanUserText &&
+      /^(новый диалог|new chat|диалог)$/i.test(session.title.trim())
+    ) {
+      const autoTitle = cleanUserText.replace(/\s+/g, " ").slice(0, 56).trim();
+      if (autoTitle) {
+        session = db.patchSession(session.key, ownerStr, { title: autoTitle });
+        telegramBridge.renameTopicIfLinked(session, autoTitle).catch(() => {});
+      }
+    }
+
+    // 1. Synchronously commit user message & streaming assistant placeholder BEFORE returning!
+    const recentMessagesPrior =
+      session.engine === "agy" ? db.listMessages(session.key, { limit: 24 }) : [];
+
+    const userMsg = db.appendMessage({
+      sessionKey: session.key,
+      owner: ownerStr,
+      role: "user",
+      text: cleanUserText,
+      model: session.model,
+      thinkingLevel: session.thinkingLevel,
+      files: resolvedFiles,
+      origin,
+      status: "complete",
+    });
+
+    if (inboundTgMessageId > 0 && session.tgThreadId) {
+      db.recordTgLink({
+        entryId: userMsg.entryId,
+        sessionKey: session.key,
+        owner: ownerStr,
+        tgThreadId: session.tgThreadId,
+        tgMessageId: inboundTgMessageId,
+        direction: "inbound",
+      });
+    } else if (session.tgMirrorEnabled && session.tgThreadId) {
+      telegramBridge
+        .mirrorMessageAsync(session.key, ownerStr, userMsg, { mediaEntries: userMediaEntries })
+        .catch(() => {});
+    }
+
+    const runId = `run_${crypto.randomBytes(8).toString("hex")}`;
+    const assistantPlaceholder = db.appendMessage({
+      sessionKey: session.key,
+      owner: ownerStr,
+      role: "assistant",
+      text: "",
+      model: session.model,
+      thinkingLevel: session.thinkingLevel,
+      status: "streaming",
+    });
+
+    const liveRun = {
+      runId,
+      owner: ownerStr,
+      sessionKey: session.key,
+      engine: session.engine,
+      assistantEntryId: assistantPlaceholder.entryId,
+      startedAt: Date.now(),
+      status: "запуск…",
+      text: "",
+      tools: [],
+      steps: [],
+      pendingQuestion: null,
+    };
+    activeRuns.set(session.key, liveRun);
+
+    eventBus.broadcast(ownerStr, "sessions", {
+      action: "sent",
+      sessionKey: session.key,
+      runId,
+    });
+    eventBus.broadcast(ownerStr, "status", {
+      sessionKey: session.key,
+      runId,
+      text: liveRun.status,
+    });
+
+    // 2. Execute turn asynchronously in background
+    const completionPromise = (async () => {
+      const engine = getEngine(session.engine);
+      const isAdmin = adminService.isAdmin(ownerStr);
+      const workspaceEnv = resolveExecutionWorkspace({
+        session,
+        userBase,
+        pcWorkspaceProxy,
+        pcApiUrl,
+        isAdmin,
+      });
+
+      try {
+        const result = await engine.runTurn({
+          session,
+          text: cleanUserText,
+          attachments: engineAttachments,
+          recentMessages: recentMessagesPrior,
+          workspaceEnv,
+          onThreadReady: ({ engineThreadId, engineCwd }) => {
+            if (
+              engineThreadId &&
+              (engineThreadId !== session.engineThreadId || engineCwd !== session.engineCwd)
+            ) {
+              session =
+                db.patchSession(session.key, ownerStr, {
+                  engineThreadId,
+                  engineCwd,
+                  touchUpdatedAt: false,
+                }) || session;
+            }
+          },
+          onDelta: (deltaText) => {
+            liveRun.text = deltaText;
+            liveRun.status = "пишет…";
+            eventBus.broadcast(ownerStr, "chat", {
+              sessionKey: session.key,
+              runId,
+              state: "delta",
+              message: deltaText,
+            });
+          },
+          onStatus: (statusText) => {
+            liveRun.status = statusText;
+            eventBus.broadcast(ownerStr, "status", {
+              sessionKey: session.key,
+              runId,
+              text: statusText,
+            });
+          },
+          onSteps: (steps) => {
+            liveRun.steps = steps;
+            eventBus.broadcast(ownerStr, "steps", {
+              sessionKey: session.key,
+              runId,
+              steps,
+            });
+          },
+          onTool: (toolName) => {
+            if (!liveRun.tools.includes(toolName)) {
+              liveRun.tools.push(toolName);
+            }
+            eventBus.broadcast(ownerStr, "tool", {
+              sessionKey: session.key,
+              runId,
+              data: { name: toolName },
+            });
+          },
+          onQuestion: (questionPayload) => {
+            liveRun.pendingQuestion = questionPayload;
+            eventBus.broadcast(ownerStr, "question", {
+              sessionKey: session.key,
+              runId,
+              question: questionPayload,
+            });
+          },
+          onTokenUsage: ({ contextUsed, contextLimit, inputTokens, outputTokens }) => {
+            db.patchSession(session.key, ownerStr, {
+              ...(contextUsed > 0 ? { contextUsed } : {}),
+              ...(contextLimit > 0 ? { contextLimit } : {}),
+              ...(inputTokens > 0 ? { addInputTokens: inputTokens } : {}),
+              ...(outputTokens > 0 ? { addOutputTokens: outputTokens } : {}),
+              touchUpdatedAt: false,
+            });
+          },
+          onCheckpoint: ({ text: cpText, tools, execs, diffs }) => {
+            db.updateMessage(assistantPlaceholder.entryId, {
+              text: cpText,
+              tools,
+              execs,
+              diffs,
+            });
+          },
+        });
+
+        const { cleanText, files, artifacts, mediaEntries } = collectAssistantMedia(
+          ownerStr,
+          session,
+          result.text,
+          result.diffs,
+          result.generatedPaths
+        );
+
+        let finalText = cleanText.trim();
+        if (result.status === "error") {
+          const errNote = `⚠️ ${result.errorMessage || "Ошибка выполнения"}`;
+          finalText = finalText ? `${finalText}\n\n${errNote}` : errNote;
+        } else if (result.status === "aborted" && !finalText) {
+          finalText = "_(остановлено)_";
+        } else if (!finalText && !files.length && !result.diffs?.length && !result.execs?.length) {
+          finalText = "_(пустой ответ)_";
+        }
+
+        // Estimate token count for AGY where ACP doesn't push tokenUsage events
+        if (session.engine === "agy") {
+          const estIn = Math.ceil(cleanUserText.length / 4);
+          const estOut = Math.ceil(finalText.length / 4);
+          db.patchSession(session.key, ownerStr, {
+            addInputTokens: estIn,
+            addOutputTokens: estOut,
+          });
+        }
+
+        const savedAssistant = db.updateMessage(assistantPlaceholder.entryId, {
+          text: finalText,
+          engineTurnId: result.engineTurnId || "",
+          tools: result.tools || [],
+          execs: result.execs || [],
+          diffs: result.diffs || [],
+          artifacts,
+          files,
+          status: result.status,
+        });
+
+        // Mark unread if originated from Telegram or background
+        if (origin?.source === "telegram") {
+          db.patchSession(session.key, ownerStr, { unread: true, touchUpdatedAt: false });
+        }
+
+        activeRuns.delete(session.key);
+
+        const sseState =
+          result.status === "error"
+            ? "error"
+            : result.status === "aborted"
+              ? "aborted"
+              : "final";
+
+        eventBus.broadcast(ownerStr, "chat", {
+          sessionKey: session.key,
+          runId,
+          state: sseState,
+          message: finalText,
+          ...(result.errorMessage ? { errorMessage: result.errorMessage } : {}),
+        });
+        eventBus.broadcast(ownerStr, "sessions", {
+          action: "turn_completed",
+          sessionKey: session.key,
+        });
+
+        const freshSession = db.getSession(session.key, ownerStr);
+        if (freshSession?.tgMirrorEnabled && freshSession.tgThreadId && savedAssistant) {
+          await telegramBridge
+            .mirrorMessageAsync(freshSession.key, ownerStr, savedAssistant, { mediaEntries })
+            .catch(() => {});
+        }
+
+        return savedAssistant;
+      } catch (unexpectedErr) {
+        const errText = `⚠️ ${unexpectedErr?.message || "Внутренняя ошибка хода"}`;
+        db.updateMessage(assistantPlaceholder.entryId, {
+          text: errText,
+          status: "error",
+        });
+        activeRuns.delete(session.key);
+        eventBus.broadcast(ownerStr, "chat", {
+          sessionKey: session.key,
+          runId,
+          state: "error",
+          message: errText,
+          errorMessage: unexpectedErr?.message || "Внутренняя ошибка",
+        });
+        return null;
+      }
+    })();
+
+    return {
+      runId,
+      userMessage: userMsg,
+      assistantEntryId: assistantPlaceholder.entryId,
+      completionPromise,
+    };
+  }
+
+  async function abortTurn(sessionKey, owner) {
+    const sess = db.getSession(sessionKey, owner);
+    if (!sess) return false;
+    const run = activeRuns.get(sess.key);
+    if (!run) return false;
+    return getEngine(sess.engine).abortTurn(sess.key);
+  }
+
+  async function answerQuestion(sessionKey, owner, payload) {
+    const sess = db.getSession(sessionKey, owner);
+    if (!sess) throw Object.assign(new Error("Сессия не найдена"), { status: 404 });
+    const res = await getEngine(sess.engine).answerQuestion(sess.key, payload);
+    const run = activeRuns.get(sess.key);
+    if (run) run.pendingQuestion = null;
+    return res;
+  }
+
+  async function forkSession(sessionKey, owner, { entryId, title }) {
+    const source = db.getSession(sessionKey, owner);
+    if (!source) throw Object.assign(new Error("Сессия не найдена"), { status: 404 });
+    if (!source.capabilities.fork) {
+      throw Object.assign(new Error("Этот движок не поддерживает ветвление истории"), {
+        status: 400,
+      });
+    }
+    if (activeRuns.has(source.key)) {
+      await abortTurn(source.key, owner);
+    }
+
+    const forkTitle =
+      String(title || `${source.title} (ветка)`).trim().slice(0, 120) || "ветка";
+    const created = db.createSession(owner, {
+      engine: source.engine,
+      title: forkTitle,
+      model: source.model,
+      thinkingLevel: source.thinkingLevel,
+      projectId: source.projectId,
+      workspace: source.workspace,
+      forkedFrom: source.key,
+      autoApprove: source.autoApprove,
+      readOnly: source.readOnly,
+    });
+
+    const copied = db.copyMessagesForFork(source.key, created.key, owner, entryId);
+    if (!copied) {
+      db.deleteSession(created.key, owner);
+      throw Object.assign(new Error("Сообщение для ветвления не найдено"), { status: 404 });
+    }
+
+    if (source.engine === "codex" && source.engineThreadId) {
+      const workspaceEnv = resolveExecutionWorkspace({
+        session: source,
+        userBase,
+        pcWorkspaceProxy,
+        pcApiUrl,
+        isAdmin: adminService.isAdmin(owner),
+      });
+      const forkedEngine = await codexEngine
+        .forkSession({
+          sourceSession: source,
+          lastTurnId: copied.lastTurnId,
+          workspaceEnv,
+        })
+        .catch(() => ({ engineThreadId: "" }));
+      if (forkedEngine.engineThreadId) {
+        db.patchSession(created.key, owner, {
+          engineThreadId: forkedEngine.engineThreadId,
+          engineCwd: workspaceEnv.cwd,
+          touchUpdatedAt: false,
+        });
+      }
+    }
+
+    const finalSess = db.getSession(created.key, owner);
+    eventBus.broadcast(owner, "sessions", { action: "created", sessionKey: finalSess.key });
+    return {
+      session: finalSess,
+      editorText: copied.editorText,
+    };
+  }
+
+  async function rewindSession(sessionKey, owner, { entryId }) {
+    const sess = db.getSession(sessionKey, owner);
+    if (!sess) throw Object.assign(new Error("Сессия не найдена"), { status: 404 });
+    if (!sess.capabilities.rewind) {
+      throw Object.assign(new Error("Откат сообщений отключён для этого движка"), {
+        status: 400,
+      });
+    }
+    if (activeRuns.has(sess.key)) {
+      await abortTurn(sess.key, owner);
+    }
+
+    const rewound = db.rewindMessagesFromEntry(sess.key, entryId);
+    if (!rewound) {
+      throw Object.assign(new Error("Сообщение не найдено"), { status: 404 });
+    }
+
+    if (sess.engine === "codex" && sess.engineThreadId) {
+      const workspaceEnv = resolveExecutionWorkspace({
+        session: sess,
+        userBase,
+        pcWorkspaceProxy,
+        pcApiUrl,
+        isAdmin: adminService.isAdmin(owner),
+      });
+      const rev = await codexEngine
+        .rewindSession({
+          session: sess,
+          beforeTurnId: rewound.beforeTurnId,
+          workspaceEnv,
+        })
+        .catch(() => ({ resetThread: true }));
+      if (rev.resetThread) {
+        db.patchSession(sess.key, owner, { engineThreadId: "", touchUpdatedAt: false });
+      }
+    }
+
+    if (rewound.tgMessagesToDelete.length > 0) {
+      telegramBridge.deleteRewoundMessages(owner, rewound.tgMessagesToDelete).catch(() => {});
+    }
+
+    eventBus.broadcast(owner, "sessions", { action: "rewound", sessionKey: sess.key });
+    return { editorText: rewound.editorText };
+  }
+
+  async function compactSession(sessionKey, owner) {
+    const sess = db.getSession(sessionKey, owner);
+    if (!sess) throw Object.assign(new Error("Сессия не найдена"), { status: 404 });
+    if (activeRuns.has(sess.key)) {
+      throw Object.assign(new Error("Дождитесь завершения текущего хода"), { status: 409 });
+    }
+
+    if (sess.engine === "agy") {
+      const started = startTurn({
+        sessionKey: sess.key,
+        owner,
+        text: "/compact",
+        origin: { source: "web" },
+      });
+      return { engine: "agy", runId: started.runId };
+    }
+
+    const workspaceEnv = resolveExecutionWorkspace({
+      session: sess,
+      userBase,
+      pcWorkspaceProxy,
+      pcApiUrl,
+      isAdmin: adminService.isAdmin(owner),
+    });
+    await codexEngine.compactSession({ session: sess, workspaceEnv });
+    return { engine: "codex" };
+  }
+
+  function handleBackgroundTurn({ owner, sessionKey, text, tools, execs, diffs }) {
+    const sess = db.getSession(sessionKey, owner);
+    if (!sess) return;
+    const { cleanText, files, artifacts, mediaEntries } = collectAssistantMedia(
+      owner,
+      sess,
+      text,
+      diffs,
+      []
+    );
+    const saved = db.appendMessage({
+      sessionKey: sess.key,
+      owner,
+      role: "assistant",
+      text: cleanText || "_(фоновое уведомление)_",
+      model: sess.model,
+      thinkingLevel: sess.thinkingLevel,
+      tools,
+      execs,
+      diffs,
+      artifacts,
+      files,
+      status: "complete",
+    });
+    db.patchSession(sess.key, owner, { unread: true });
+    eventBus.broadcast(owner, "chat", {
+      sessionKey: sess.key,
+      runId: `bg_${saved.entryId}`,
+      state: "final",
+      message: saved.text,
+    });
+    eventBus.broadcast(owner, "sessions", {
+      action: "turn_completed",
+      sessionKey: sess.key,
+    });
+    if (sess.tgMirrorEnabled && sess.tgThreadId) {
+      telegramBridge
+        .mirrorMessageAsync(sess.key, owner, saved, { mediaEntries })
+        .catch(() => {});
+    }
+  }
+
+  return {
+    activeRuns,
+    getActiveRun,
+    hasAnyActiveRun,
+    listActiveRuns,
+    startTurn,
+    abortTurn,
+    answerQuestion,
+    forkSession,
+    rewindSession,
+    compactSession,
+    handleBackgroundTurn,
+  };
+}

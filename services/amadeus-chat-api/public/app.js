@@ -244,9 +244,8 @@ const state = {
     sources: { codex: 'idle', agy: 'idle', whisper: 'idle', personal: 'idle' },
     reqId: 0,
   },
-  subagentsByParent: {},
-  subagentMaxConcurrent: 3,
-  subagentDetail: { id: '', loading: false, error: '', subagent: null, messages: [] },
+  sendingInFlight: 0,
+  lastSseSeq: 0,
   vmBrowse: { rootId: '', relPath: '.', roots: [], dirs: [], newDirName: '', loading: false, error: '' },
   es: null,
   splashLayout: { logoX: 1, logoY: 20 },
@@ -1257,28 +1256,10 @@ function buildSessionItems(innerW) {
 
   const projectsList = Array.isArray(state.projects) ? state.projects : [];
   const validProjectIds = new Set(projectsList.map((p) => p.id));
-  const sessionKeySet = new Set(state.sessions.map((s) => s.key));
-  const sideChildrenByParent = new Map();
-  const topLevelSessions = [];
-  for (const s of state.sessions) {
-    if (s.sideChatOf && sessionKeySet.has(s.sideChatOf)) {
-      let list = sideChildrenByParent.get(s.sideChatOf);
-      if (!list) {
-        list = [];
-        sideChildrenByParent.set(s.sideChatOf, list);
-      }
-      list.push(s);
-    } else {
-      topLevelSessions.push(s);
-    }
-  }
-  for (const kids of sideChildrenByParent.values()) {
-    kids.sort((a, b) => Number(a.createdAt || a.updatedAt || 0) - Number(b.createdAt || b.updatedAt || 0));
-  }
-  const pinned = topLevelSessions.filter((s) => s.pinned);
-  const ungrouped = topLevelSessions.filter((s) => !s.pinned && (!s.projectId || !validProjectIds.has(s.projectId)));
+  const pinned = state.sessions.filter((s) => s.pinned);
+  const ungrouped = state.sessions.filter((s) => !s.pinned && (!s.projectId || !validProjectIds.has(s.projectId)));
 
-  const renderSessionRow = (s, { isSideChild = false, isLastChild = false } = {}) => {
+  const renderSessionRow = (s) => {
     const isActive = s.key === state.activeKey;
     const hasQuestion =
       Boolean(s.pendingQuestion?.questions?.length) ||
@@ -1320,24 +1301,11 @@ function buildSessionItems(innerW) {
         ? PALETTE.green
         : PALETTE.dim;
 
-    const branchW = isSideChild ? 2 : 0;
-    const dotCol = 1 + branchW;
+    const dotCol = 1;
     const btnX = dotCol + 2;
-    const forkIcon = !isSideChild && s.forkedFrom ? '⑂ ' : '';
+    const forkIcon = s.forkedFrom ? '⑂ ' : '';
     const titleBudget = Math.max(4, innerW - btnX - 1 - (rightColW ? rightColW + 1 : 0));
     const fullLabel = `${forkIcon}${s.title}`;
-
-    if (isSideChild) {
-      items.push({
-        id: `stree-${s.key}`,
-        type: 'text',
-        x: 1,
-        y,
-        width: 2,
-        text: isLastChild ? '└─' : '├─',
-        color: PALETTE.dim,
-      });
-    }
     if (hasQuestion) {
       items.push({
         id: `sdot-${s.key}`,
@@ -1402,15 +1370,6 @@ function buildSessionItems(innerW) {
       },
     });
     y++;
-
-    if (!isSideChild) {
-      const kids = sideChildrenByParent.get(s.key);
-      if (kids && kids.length) {
-        kids.forEach((kid, ki) => {
-          renderSessionRow(kid, { isSideChild: true, isLastChild: ki === kids.length - 1 });
-        });
-      }
-    }
   };
 
   // 1. Pinned group (★ ЗАКРЕП)
@@ -1697,7 +1656,6 @@ function getUiCtx() {
     togglePinSession,
     toggleAutoApprove,
     toggleReadOnly,
-    createSideChat,
     reloadApp,
     patchActiveSession,
     syncActiveSessionToTelegram,
@@ -1726,15 +1684,6 @@ function getUiCtx() {
     deleteSelfChatMessage,
     forwardMessageToSelfChat,
     jumpToSelfChatOrigin,
-    openSubagentsModal,
-    openSubagentDetail,
-    loadSubagents,
-    spawnSubagent,
-    loadSubagentHistory,
-    sendSubagentFollowUp,
-    abortSubagent,
-    deleteSubagent,
-    insertSubagentOutputToChat,
     loadAuthenticatedData,
     loadLimits,
     loadVmDirs,
@@ -2106,7 +2055,7 @@ function buildMainItems() {
     items.push({ id: 'chat-title', type: 'text', x: innerRightX, y: yRow1, width: textWidth(titleStr), text: titleStr, color: PALETTE.positive });
   } else if (s) {
     const yRow1 = panelTop + 1;
-    const rawTitle = `${s.sideChatOf ? '└─ ' : s.forkedFrom ? '⑂ ' : ''}${s.title}`;
+    const rawTitle = `${s.forkedFrom ? '⑂ ' : ''}${s.title}`;
 
     // Always use clean 1-row compact header: Title [· чтение] | (среда:…) | (···) -> modal
     const moreTxt = '[···]';
@@ -2747,9 +2696,7 @@ function buildMainItems() {
 
 let lastAnimTickAt = 0;
 function syncBlinkTimer() {
-  const activeSubs = state.activeKey && Array.isArray(state.subagentsByParent[state.activeKey]) ? state.subagentsByParent[state.activeKey] : [];
-  const anySubRunning = activeSubs.some((x) => x.status === 'running');
-  const anyWorking = Boolean(state.streamingRunId) || Boolean(state.loadingHistory) || Boolean(state.loadingSessions) || anySubRunning || state.sessions.some((s) => s.hasActiveRun);
+  const anyWorking = Boolean(state.streamingRunId) || Boolean(state.loadingHistory) || Boolean(state.loadingSessions) || state.sessions.some((s) => s.hasActiveRun);
   if (anyWorking && !state.blinkTimer) {
     lastAnimTickAt = performance.now();
     const tick = (now) => {
@@ -3421,24 +3368,6 @@ async function toggleReadOnly(session) {
   await patchSession(session.key, { readOnly: next });
 }
 
-async function createSideChat(parentSessionKey = state.activeKey) {
-  const parentKey = String(parentSessionKey || '').trim();
-  if (!parentKey || parentKey === selfChatKey() || parentKey.startsWith('self:')) return;
-  try {
-    const res = await api('/app/api/sessions/side-chat', {
-      method: 'POST',
-      body: JSON.stringify({ parentSessionKey: parentKey }),
-    });
-    await refreshSessions();
-    if (res?.session?.key) {
-      await selectSession(res.session.key);
-      showNotice('сайд-чат создан (только чтение)');
-    }
-  } catch (err) {
-    showNotice('ошибка создания сайд-чата: ' + err.message);
-  }
-}
-
 async function deleteSession(key) {
   if (!key) return;
   try {
@@ -3511,26 +3440,36 @@ function syncActiveRunFromHistory(hist) {
   }
 }
 
+let historyReqEpoch = 0;
+let historyPollInFlight = false;
+
 async function refreshActiveHistory(forceClearIfIdle = false) {
   const key = state.activeKey;
   if (!key) return;
+  if (!forceClearIfIdle && (historyPollInFlight || state.sendingInFlight > 0)) return;
+  const reqEpoch = ++historyReqEpoch;
+  if (!forceClearIfIdle) historyPollInFlight = true;
   try {
     const hist = await api(`/app/api/sessions/history?key=${encodeURIComponent(key)}&limit=600`);
-    if (state.activeKey !== key) return;
+    if (state.activeKey !== key || reqEpoch !== historyReqEpoch) return;
+    if (!forceClearIfIdle && state.sendingInFlight > 0) return;
+    if (typeof hist.seq === 'number' && hist.seq > state.lastSseSeq) {
+      state.lastSseSeq = hist.seq;
+    }
     const stickBottom = state.screen === 'main' && frame.isNearBottom('scroll-messages');
     const prevCount = state.messages.length;
     state.messages = hist.messages || [];
     state.pendingQuestion = hist.pendingQuestion || null;
-    if (Array.isArray(hist.subagents)) state.subagentsByParent[key] = hist.subagents;
     const s = activeSession();
     if (s) {
       s.pendingQuestion = hist.pendingQuestion || null;
+      if (hist.capabilities) s.capabilities = hist.capabilities;
       if (hist.workspace) s.workspace = hist.workspace;
       if (hist.activeRunStartedAt) s.activeRunStartedAt = hist.activeRunStartedAt;
     }
     if (hist.hasActiveRun) {
       syncActiveRunFromHistory(hist);
-    } else if (forceClearIfIdle || state.streamingRunId) {
+    } else if (forceClearIfIdle || (state.streamingRunId && state.streamingRunId !== 'pending')) {
       stopStreamWatchdog();
       state.streamingRunId = null;
       state.streamingStartedAt = 0;
@@ -3545,6 +3484,8 @@ async function refreshActiveHistory(forceClearIfIdle = false) {
     }
   } catch (err) {
     if (forceClearIfIdle) showNotice('ошибка истории: ' + err.message);
+  } finally {
+    if (!forceClearIfIdle) historyPollInFlight = false;
   }
 }
 
@@ -3563,15 +3504,17 @@ function startStreamWatchdog() {
       stopStreamWatchdog();
       return;
     }
-    if (Date.now() - state.lastStreamEventAt >= 3000) {
+    if (state.sendingInFlight > 0) return;
+    if (Date.now() - state.lastStreamEventAt >= 12000) {
       refreshActiveHistory(false).catch(() => {});
     }
-  }, 2500);
+  }, 5000);
 }
 
 async function selectSession(key, opts = {}) {
   stopStreamWatchdog();
   stopStreamRevealLoop();
+  const reqEpoch = ++historyReqEpoch;
   state.narrowSidebarOpen = false;
   if (state.chatSearch?.open) closeChatSearch();
   state.rightView = 'chat';
@@ -3605,13 +3548,16 @@ async function selectSession(key, opts = {}) {
 
   try {
     const hist = await api(`/app/api/sessions/history?key=${encodeURIComponent(key)}&limit=600`);
-    if (state.activeKey !== key) return;
+    if (state.activeKey !== key || reqEpoch !== historyReqEpoch) return;
+    if (typeof hist.seq === 'number' && hist.seq > state.lastSseSeq) {
+      state.lastSseSeq = hist.seq;
+    }
     state.loadingHistory = false;
     state.messages = hist.messages || [];
     state.pendingQuestion = hist.pendingQuestion || null;
-    if (Array.isArray(hist.subagents)) state.subagentsByParent[key] = hist.subagents;
     if (s) {
       s.pendingQuestion = hist.pendingQuestion || null;
+      if (hist.capabilities) s.capabilities = hist.capabilities;
       if (hist.workspace) s.workspace = hist.workspace;
       if (hist.activeRunStartedAt) s.activeRunStartedAt = hist.activeRunStartedAt;
     }
@@ -3891,188 +3837,6 @@ async function openLimitsModal() {
   state.modal = { kind: 'limits' };
   draw();
   await loadLimits(false);
-}
-
-async function openSubagentsModal(view = 'list') {
-  if (!state.activeKey || isSelfChatActive()) return;
-  state.modal = {
-    kind: 'subagents',
-    view,
-    preset: 'researcher',
-    engine: 'openclaw',
-    mode: 'read-only',
-    role: '',
-    prompt: '',
-    detailId: '',
-    followText: '',
-    busy: false,
-  };
-  draw();
-  await loadSubagents(state.activeKey);
-}
-
-async function openSubagentDetail(subId) {
-  if (!subId) return;
-  state.modal = {
-    kind: 'subagents',
-    view: 'detail',
-    detailId: subId,
-    followText: '',
-    busy: false,
-  };
-  draw();
-  await loadSubagentHistory(subId);
-}
-
-async function loadSubagents(parentKey = state.activeKey) {
-  if (!parentKey || isSelfChatActive()) return;
-  try {
-    const data = await api(`/app/api/subagents?parentKey=${encodeURIComponent(parentKey)}`);
-    state.subagentsByParent[parentKey] = Array.isArray(data?.items) ? data.items : [];
-    if (data?.maxConcurrent) state.subagentMaxConcurrent = data.maxConcurrent;
-    draw();
-  } catch {}
-}
-
-async function spawnSubagent(payload) {
-  try {
-    const res = await api('/app/api/subagents/spawn', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-    if (res?.subagent) {
-      upsertSubagentInState(res.subagent);
-      showNotice(`субагент «${res.subagent.role}» запущен`);
-      draw();
-      return res.subagent;
-    }
-  } catch (err) {
-    showNotice('ошибка запуска субагента: ' + err.message);
-  }
-  return null;
-}
-
-let subagentDetailPollTimer = null;
-function stopSubagentDetailPoll() {
-  if (subagentDetailPollTimer) {
-    clearTimeout(subagentDetailPollTimer);
-    subagentDetailPollTimer = null;
-  }
-}
-
-async function loadSubagentHistory(id, { silent = false } = {}) {
-  stopSubagentDetailPoll();
-  if (!silent || state.subagentDetail?.id !== id) {
-    state.subagentDetail = {
-      id,
-      loading: true,
-      error: '',
-      subagent: state.subagentDetail?.id === id ? state.subagentDetail.subagent : null,
-      messages: state.subagentDetail?.id === id ? state.subagentDetail.messages || [] : [],
-    };
-    draw();
-  }
-  try {
-    const data = await api(`/app/api/subagents/history?id=${encodeURIComponent(id)}`);
-    if (state.subagentDetail?.id !== id) return;
-    state.subagentDetail = {
-      id,
-      loading: false,
-      error: '',
-      subagent: data.subagent || null,
-      messages: Array.isArray(data.messages) ? data.messages : [],
-    };
-    if (data.subagent) upsertSubagentInState(data.subagent);
-    if (
-      data.subagent?.status === 'running' &&
-      state.modal?.kind === 'subagents' &&
-      state.modal.view === 'detail' &&
-      state.modal.detailId === id
-    ) {
-      subagentDetailPollTimer = setTimeout(() => {
-        subagentDetailPollTimer = null;
-        if (state.modal?.kind === 'subagents' && state.modal.view === 'detail' && state.modal.detailId === id) {
-          loadSubagentHistory(id, { silent: true }).catch(() => {});
-        }
-      }, 4000);
-    }
-  } catch (err) {
-    if (state.subagentDetail?.id === id && !silent) {
-      state.subagentDetail = { id, loading: false, error: err.message || 'не удалось загрузить лог', subagent: null, messages: [] };
-    }
-  } finally {
-    draw();
-  }
-}
-
-async function sendSubagentFollowUp(id, text) {
-  try {
-    const res = await api('/app/api/subagents/send', {
-      method: 'POST',
-      body: JSON.stringify({ id, text }),
-    });
-    if (res?.subagent) upsertSubagentInState(res.subagent);
-    if (state.subagentDetail?.id === id) {
-      state.subagentDetail.messages = [...(state.subagentDetail.messages || []), { role: 'user', text, timestamp: Date.now() }];
-    }
-    draw();
-    return true;
-  } catch (err) {
-    showNotice('ошибка отправки субагенту: ' + err.message);
-    return false;
-  }
-}
-
-async function abortSubagent(id) {
-  try {
-    const res = await api('/app/api/subagents/abort', {
-      method: 'POST',
-      body: JSON.stringify({ id }),
-    });
-    if (res?.subagent) upsertSubagentInState(res.subagent);
-    showNotice('субагент остановлен');
-    draw();
-  } catch (err) {
-    showNotice('ошибка остановки: ' + err.message);
-  }
-}
-
-async function deleteSubagent(id) {
-  try {
-    await api('/app/api/subagents/delete', {
-      method: 'POST',
-      body: JSON.stringify({ id }),
-    });
-    for (const k of Object.keys(state.subagentsByParent)) {
-      state.subagentsByParent[k] = (state.subagentsByParent[k] || []).filter((x) => x.id !== id);
-    }
-    draw();
-  } catch (err) {
-    showNotice('ошибка удаления: ' + err.message);
-  }
-}
-
-function insertSubagentOutputToChat(sub) {
-  const txt = String(sub?.outputText || '').trim();
-  if (!txt) return;
-  const block = `[результат субагента «${sub.role}»]:\n${txt}`;
-  state.composerText = state.composerText.trim() ? `${state.composerText.trim()}\n\n${block}` : block;
-  state.composerClearFlag = false;
-  state.modal = null;
-  draw();
-  setTimeout(() => frame.focus('composer'), 0);
-  showNotice('результат субагента вставлен в поле ввода');
-}
-
-function upsertSubagentInState(sub) {
-  if (!sub?.id || !sub?.parentSessionKey) return;
-  const pk = sub.parentSessionKey;
-  const cur = Array.isArray(state.subagentsByParent[pk]) ? [...state.subagentsByParent[pk]] : [];
-  const idx = cur.findIndex((x) => x.id === sub.id);
-  if (idx >= 0) cur[idx] = sub;
-  else cur.unshift(sub);
-  cur.sort((a, b) => (b.status === 'running' ? 1 : 0) - (a.status === 'running' ? 1 : 0) || (b.updatedAt || b.startedAt) - (a.updatedAt || a.startedAt));
-  state.subagentsByParent[pk] = cur;
 }
 
 async function loadLimits(force = false) {
@@ -5100,6 +4864,9 @@ async function sendMessage(overrideText = null, opts = null) {
   }
   state.pendingQuestion = null;
   if (s) s.pendingQuestion = null;
+  historyReqEpoch++;
+  state.sendingInFlight++;
+  const sendKey = state.activeKey;
   const optimisticUserMsg = {
     role: 'user',
     text,
@@ -5123,7 +4890,7 @@ async function sendMessage(overrideText = null, opts = null) {
     const res = await api('/app/api/sessions/send', {
       method: 'POST',
       body: JSON.stringify({
-        sessionKey: state.activeKey,
+        sessionKey: sendKey,
         sessionTitle: s?.title || '',
         message: text,
         attachments: readyAtts.map((a) => ({ relPath: a.relPath, mime: a.mime })),
@@ -5131,16 +4898,26 @@ async function sendMessage(overrideText = null, opts = null) {
         deliver,
       }),
     });
-    state.streamingRunId = res.runId || 'active';
-    state.lastStreamEventAt = Date.now();
+    if (res?.entryId) optimisticUserMsg.entryId = res.entryId;
+    if (typeof res?.seq === 'number' && res.seq > state.lastSseSeq) {
+      state.lastSseSeq = res.seq;
+    }
+    if (state.activeKey === sendKey && state.streamingRunId === 'pending') {
+      state.streamingRunId = res.runId || 'active';
+      state.lastStreamEventAt = Date.now();
+    }
     draw();
   } catch (err) {
-    stopStreamWatchdog();
-    state.streamingRunId = null;
-    state.streamingStartedAt = 0;
-    state.messages.push({ role: 'assistant', text: `ошибка отправки: ${err.message}` });
-    draw();
-    frame.scrollToBottom('scroll-messages');
+    if (state.activeKey === sendKey) {
+      stopStreamWatchdog();
+      state.streamingRunId = null;
+      state.streamingStartedAt = 0;
+      state.messages.push({ role: 'assistant', text: `ошибка отправки: ${err.message}` });
+      draw();
+      frame.scrollToBottom('scroll-messages');
+    }
+  } finally {
+    state.sendingInFlight = Math.max(0, state.sendingInFlight - 1);
   }
 }
 
@@ -5195,33 +4972,17 @@ async function handleStreamEvent(eventName, rawData) {
   try {
     const p = typeof rawData === 'string' ? JSON.parse(rawData) : rawData;
     if (!p || typeof p !== 'object') return;
-    if (eventName === 'subagent') {
-      const sub = p.subagent;
-      if (p.action === 'delete' && sub?.id) {
-        const pk = p.parentSessionKey || sub.parentSessionKey;
-        if (pk && Array.isArray(state.subagentsByParent[pk])) {
-          state.subagentsByParent[pk] = state.subagentsByParent[pk].filter((x) => x.id !== sub.id);
-        }
-        draw();
-        return;
-      }
-      if (sub?.id) {
-        upsertSubagentInState(sub);
-        if (p.action === 'final' || p.action === 'done') {
-          playSfx('reply');
-          notifyUser('Amadeus · субагент завершил работу', `${sub.role}: ${sub.outputPreview || 'готово'}`);
-          if (state.modal?.kind === 'subagents' && state.modal.view === 'detail' && state.modal.detailId === sub.id) {
-            loadSubagentHistory(sub.id);
-          }
-        } else if (p.action === 'error') {
-          playSfx('error');
-        }
-        draw();
-      }
-      return;
+    if (typeof p.seq === 'number' && p.seq > state.lastSseSeq) {
+      state.lastSseSeq = p.seq;
     }
     if (eventName === 'sessions') {
       scheduleSessionsSync();
+      if (p.action === 'resync') {
+        if (state.activeKey && !state.sendingInFlight) {
+          refreshActiveHistory(false).catch(() => {});
+        }
+        return;
+      }
       if (p.action === 'workspace' && p.sessionKey === state.activeKey && p.workspace) {
         const s = activeSession();
         if (s) {
@@ -5423,12 +5184,13 @@ function connectSSE() {
   }
   if (state.es) state.es.close();
   let sseOpenedOnce = false;
-  const es = new EventSource('/app/api/events', { withCredentials: true });
+  const esUrl = state.lastSseSeq > 0 ? `/app/api/events?afterSeq=${state.lastSseSeq}` : '/app/api/events';
+  const es = new EventSource(esUrl, { withCredentials: true });
   state.es = es;
   es.addEventListener('open', () => {
     if (sseOpenedOnce && state.authed) {
       refreshSessions().catch(() => {});
-      if (state.activeKey && !state.streamingRunId) refreshActiveHistory(false).catch(() => {});
+      if (state.activeKey && !state.streamingRunId && !state.sendingInFlight) refreshActiveHistory(false).catch(() => {});
     }
     sseOpenedOnce = true;
   });
@@ -5439,7 +5201,6 @@ function connectSSE() {
   es.addEventListener('question', (ev) => handleStreamEvent('question', ev.data));
   es.addEventListener('selfchat', (ev) => handleStreamEvent('selfchat', ev.data));
   es.addEventListener('sessions', (ev) => handleStreamEvent('sessions', ev.data));
-  es.addEventListener('subagent', (ev) => handleStreamEvent('subagent', ev.data));
 }
 
 function wireWindowEdgeGrips() {

@@ -1,5 +1,3 @@
-import { isAgySessionKey } from "../agy-backend.mjs";
-import { isSessionOwnedBy } from "../user-scope.mjs";
 import { resolveVmPath } from "../vm-browser.mjs";
 import { readJsonBody, sendJson } from "./helpers.mjs";
 
@@ -9,57 +7,24 @@ export async function handleProjectRoutes({
   pathname,
   urlObj,
   owner,
-  gateway,
-  stateStore,
-  agyBackend,
+  db,
+  selfChat,
+  chatOrchestrator,
   projectsStore,
-  dialogSearch,
   vmOpts,
-  activeRuns,
-  broadcastToOwner,
+  eventBus,
 }) {
-  // GET /app/api/search/dialogs?q=... (global owner-scoped search across dialog titles & contents)
+  // GET /app/api/search/dialogs?q=...
   if (req.method === "GET" && pathname === "/app/api/search/dialogs") {
     const q = String(urlObj?.searchParams?.get("q") || "").trim();
     if (!q) {
       sendJson(res, 200, { ok: true, query: "", titleMatches: [], contentMatches: [] });
       return true;
     }
-    const raw = await dialogSearch.search({
-      owner,
-      scope: "all",
-      query: q,
-      includeCurrent: true,
-      includeSelfChat: true,
-      limit: 25,
-      maxPerDialog: 3,
+    const selfHistory = selfChat.getHistory(owner);
+    const { titleMatches, contentMatches } = db.searchDialogs(owner, q, {
+      selfChatHistory: selfHistory,
     });
-    const results = Array.isArray(raw?.results) ? raw.results : [];
-    const titleMatches = results
-      .filter((r) => r.titleMatched)
-      .map((r) => ({
-        sessionKey: r.sessionKey,
-        title: r.title,
-        source: r.source,
-        projectId: r.projectId,
-        projectName: r.projectName,
-        updatedAt: r.updatedAt,
-      }));
-    const contentMatches = [];
-    for (const r of results) {
-      for (const hit of r.matches || []) {
-        contentMatches.push({
-          sessionKey: r.sessionKey,
-          title: r.title,
-          source: r.source,
-          projectId: r.projectId,
-          projectName: r.projectName,
-          role: hit.role,
-          timestamp: hit.timestamp,
-          snippet: hit.snippet,
-        });
-      }
-    }
     sendJson(res, 200, { ok: true, query: q, titleMatches, contentMatches });
     return true;
   }
@@ -73,41 +38,44 @@ export async function handleProjectRoutes({
     return true;
   }
 
-  // POST /app/api/projects/ungrouped-defaults (configure default chat settings for ungrouped chats)
+  // POST /app/api/projects/ungrouped-defaults
   if (req.method === "POST" && pathname === "/app/api/projects/ungrouped-defaults") {
     const body = await readJsonBody(req);
     const defaults = await normalizeIncomingDefaults(body.defaults || body, owner, vmOpts);
     const saved = projectsStore.setUngroupedDefaults(owner, defaults);
-    broadcastToOwner(owner, "sessions", { action: "projects_changed" });
+    eventBus.broadcast(owner, "sessions", { action: "projects_changed" });
     sendJson(res, 200, { ok: true, ungroupedDefaults: saved });
     return true;
   }
 
-  // POST /app/api/projects (create custom project group)
+  // POST /app/api/projects
   if (req.method === "POST" && pathname === "/app/api/projects") {
     const body = await readJsonBody(req);
     const defaults = await normalizeIncomingDefaults(body.defaults, owner, vmOpts);
     const project = projectsStore.create(owner, { name: body.name || "", defaults });
-    broadcastToOwner(owner, "sessions", { action: "projects_changed", projectId: project.id });
+    eventBus.broadcast(owner, "sessions", { action: "projects_changed", projectId: project.id });
     sendJson(res, 200, { ok: true, project, projects: projectsStore.listForOwner(owner) });
     return true;
   }
 
-  // POST /app/api/projects/patch (rename or edit default workspace/model/thinkingLevel)
+  // POST /app/api/projects/patch
   if (req.method === "POST" && pathname === "/app/api/projects/patch") {
     const body = await readJsonBody(req);
     const id = String(body.id || "").trim();
-    const defaults = body.defaults !== undefined ? await normalizeIncomingDefaults(body.defaults, owner, vmOpts) : undefined;
+    const defaults =
+      body.defaults !== undefined
+        ? await normalizeIncomingDefaults(body.defaults, owner, vmOpts)
+        : undefined;
     const project = projectsStore.patch(id, owner, {
       ...(typeof body.name === "string" ? { name: body.name } : {}),
       ...(defaults !== undefined ? { defaults } : {}),
     });
-    broadcastToOwner(owner, "sessions", { action: "projects_changed", projectId: project.id });
+    eventBus.broadcast(owner, "sessions", { action: "projects_changed", projectId: project.id });
     sendJson(res, 200, { ok: true, project, projects: projectsStore.listForOwner(owner) });
     return true;
   }
 
-  // POST /app/api/projects/delete (mode: 'dissolve' | 'with_chats')
+  // POST /app/api/projects/delete
   if (req.method === "POST" && pathname === "/app/api/projects/delete") {
     const body = await readJsonBody(req);
     const id = String(body.id || "").trim();
@@ -118,39 +86,22 @@ export async function handleProjectRoutes({
       return true;
     }
 
-    // Collect all owned sessions assigned to this project (stateStore + agyBackend)
-    const targetKeys = new Set();
-    for (const k of stateStore.listOwnedKeys(owner)) {
-      const meta = stateStore.getSession(k);
-      if (meta?.projectId === id) targetKeys.add(k);
-    }
-    for (const agySess of agyBackend.listSessionsForOwner(owner, stateStore)) {
-      if (agySess.projectId === id) targetKeys.add(agySess.key);
-    }
-
     let deletedSessionsCount = 0;
     if (mode === "with_chats") {
-      for (const k of targetKeys) {
-        if (!isSessionOwnedBy(k, owner, stateStore)) continue;
-        activeRuns.delete(k);
-        if (isAgySessionKey(k)) {
-          agyBackend.deleteSession(k);
-        } else {
-          await gateway.request("sessions.delete", { key: k }).catch(() => {});
-        }
-        stateStore.deleteSession(k);
-        deletedSessionsCount++;
+      const ownedInProj = db
+        .listSessionsForOwner(owner)
+        .filter((s) => s.projectId === id);
+      for (const s of ownedInProj) {
+        await chatOrchestrator.abortTurn(s.key, owner).catch(() => {});
       }
+      const deletedKeys = db.deleteSessionsByProject(owner, id);
+      deletedSessionsCount = deletedKeys.length;
     } else {
-      // dissolve: keep all chats intact, just remove their projectId
-      for (const k of targetKeys) {
-        stateStore.upsertSession(k, { owner, projectId: "" });
-        if (isAgySessionKey(k)) agyBackend.patchSession(k, { projectId: "" });
-      }
+      db.clearProjectFromSessions(owner, id);
     }
 
     projectsStore.remove(id, owner);
-    broadcastToOwner(owner, "sessions", { action: "projects_changed", projectId: id });
+    eventBus.broadcast(owner, "sessions", { action: "projects_changed", projectId: id });
     sendJson(res, 200, {
       ok: true,
       mode,
@@ -160,36 +111,22 @@ export async function handleProjectRoutes({
     return true;
   }
 
-  // POST /app/api/sessions/move (assign or clear a session's projectId)
+  // POST /app/api/sessions/move
   if (req.method === "POST" && pathname === "/app/api/sessions/move") {
     const body = await readJsonBody(req);
     const key = String(body.sessionKey || "").trim();
     const projectId = String(body.projectId || "").trim();
-    if (!isSessionOwnedBy(key, owner, stateStore)) {
-      sendJson(res, 403, { error: "Session does not belong to this user" });
-      return true;
-    }
-    const existingMeta = stateStore.getSession(key);
-    const isSideChat = Boolean(existingMeta?.sideChatOf || (isAgySessionKey(key) && agyBackend.getSession(key)?.sideChatOf));
-    if (isSideChat) {
-      sendJson(res, 400, { error: "Сайд-чат нельзя перенести в другой проект — он всегда под родительским чатом" });
+    const sess = db.getSession(key, owner);
+    if (!sess) {
+      sendJson(res, 404, { error: "Диалог не найден" });
       return true;
     }
     if (projectId && !projectsStore.getForOwner(projectId, owner)) {
       sendJson(res, 404, { error: "проект не найден" });
       return true;
     }
-    stateStore.upsertSession(key, { owner, projectId });
-    if (isAgySessionKey(key)) agyBackend.patchSession(key, { projectId });
-    // Keep any child side-chats grouped under the same project as their parent
-    for (const k of stateStore.listOwnedKeys(owner)) {
-      const m = stateStore.getSession(k);
-      if (m?.sideChatOf === key) {
-        stateStore.upsertSession(k, { owner, projectId });
-        if (isAgySessionKey(k)) agyBackend.patchSession(k, { projectId });
-      }
-    }
-    broadcastToOwner(owner, "sessions", { action: "moved", sessionKey: key, projectId });
+    db.patchSession(key, owner, { projectId, touchUpdatedAt: false });
+    eventBus.broadcast(owner, "sessions", { action: "moved", sessionKey: key, projectId });
     sendJson(res, 200, { ok: true, sessionKey: key, projectId });
     return true;
   }
@@ -202,20 +139,30 @@ async function normalizeIncomingDefaults(raw, owner, vmOpts) {
   const out = {};
   if (typeof raw.engine === "string") {
     const eng = raw.engine.trim().toLowerCase();
-    if (eng === "" || eng === "openclaw" || eng === "agy") out.engine = eng;
+    if (eng === "" || eng === "openclaw" || eng === "codex" || eng === "agy") {
+      out.engine = eng === "codex" ? "openclaw" : eng;
+    }
   }
   if (typeof raw.model === "string") out.model = raw.model.trim().slice(0, 120);
   if (typeof raw.thinkingLevel === "string") out.thinkingLevel = raw.thinkingLevel.trim();
   if (typeof raw.mirrorTelegram === "boolean") out.mirrorTelegram = raw.mirrorTelegram;
   if (raw.workspace && typeof raw.workspace === "object") {
     if (raw.workspace.mode === "vm") {
-      const resolved = await resolveVmPath(owner, String(raw.workspace.rootId || "personal"), String(raw.workspace.relPath || "."), vmOpts);
+      const resolved = await resolveVmPath(
+        owner,
+        String(raw.workspace.rootId || "personal"),
+        String(raw.workspace.relPath || "."),
+        vmOpts
+      );
       out.workspace = {
         mode: "vm",
         rootId: resolved.root.id,
         relPath: resolved.relPath,
         absPath: resolved.absPath,
-        name: resolved.relPath === "." ? resolved.root.label : resolved.relPath.split("/").pop(),
+        name:
+          resolved.relPath === "."
+            ? resolved.root.label
+            : resolved.relPath.split("/").pop(),
       };
     } else if (raw.workspace.mode === "pc") {
       out.workspace = {

@@ -20,13 +20,10 @@ export async function handleStorageAndMediaRoutes({
   owner,
   agentId,
   vmOpts,
-  adminService,
-  agyBackend,
-  stateStore,
+  db,
   storageArtifacts,
   mediaStore,
   pcProxy = null,
-  syncAgySessionArtifacts,
   distRoot = "/opt/kurisu-connect/dist",
 }) {
   // GET /app/api/desktop-installer?platform=windows|darwin-arm64|darwin-x64
@@ -78,12 +75,6 @@ export async function handleStorageAndMediaRoutes({
 
   // GET /app/api/artifacts
   if (req.method === "GET" && pathname === "/app/api/artifacts") {
-    if (adminService.hasAgyAccess(owner)) {
-      const agyList = agyBackend.listSessionsForOwner(owner, stateStore);
-      for (const s of agyList) {
-        await syncAgySessionArtifacts(owner, agentId, s.key).catch(() => {});
-      }
-    }
     const data = await storageArtifacts.listArtifacts(owner, agentId);
     sendJson(res, 200, data);
     return true;
@@ -118,7 +109,7 @@ export async function handleStorageAndMediaRoutes({
       return true;
     }
     if (pcProxy?.resolveOwnerPcFile) {
-      const sessWs = sessionKey ? stateStore?.getSession?.(sessionKey)?.workspace || null : null;
+      const sessWs = sessionKey ? db?.getSession?.(sessionKey, owner)?.workspace || null : null;
       const pcFile = await pcProxy.resolveOwnerPcFile(owner, rawPath, {
         sessionWorkspace: sessWs,
         deviceId,

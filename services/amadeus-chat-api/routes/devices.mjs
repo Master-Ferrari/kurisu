@@ -83,15 +83,13 @@ async function readGroqWhisperLimits({ force = false } = {}) {
   }
 
   let probeError = "";
-  if (force || !cached) {
+  if (force) {
     try {
       const r = await fetch("https://api.groq.com/openai/v1/models/whisper-large-v3", {
         headers: { Authorization: `Bearer ${apiKey}` },
-        signal: AbortSignal.timeout(5000),
+        signal: AbortSignal.timeout(4000),
       });
-      if (!r.ok) {
-        probeError = `groq api HTTP ${r.status}`;
-      }
+      if (!r.ok) probeError = `groq api HTTP ${r.status}`;
     } catch (err) {
       probeError = err?.message || "не удалось подключиться к groq";
     }
@@ -102,7 +100,13 @@ async function readGroqWhisperLimits({ force = false } = {}) {
   const audioExpired = rawAudioResetAt > 0 && now >= rawAudioResetAt;
   const audioRem = audioExpired
     ? audioLim
-    : Math.max(0, Math.min(audioLim, cached?.audioSecondsRemaining !== undefined ? Number(cached.audioSecondsRemaining) : audioLim));
+    : Math.max(
+        0,
+        Math.min(
+          audioLim,
+          cached?.audioSecondsRemaining !== undefined ? Number(cached.audioSecondsRemaining) : audioLim
+        )
+      );
   const audioRemPct = Math.max(0, Math.min(100, Math.round((audioRem / audioLim) * 100)));
 
   const reqLim = Math.max(1, Number(cached?.requestsLimit || 2000));
@@ -110,7 +114,10 @@ async function readGroqWhisperLimits({ force = false } = {}) {
   const reqExpired = rawReqResetAt > 0 && now >= rawReqResetAt;
   const reqRem = reqExpired
     ? reqLim
-    : Math.max(0, Math.min(reqLim, cached?.requestsRemaining !== undefined ? Number(cached.requestsRemaining) : reqLim));
+    : Math.max(
+        0,
+        Math.min(reqLim, cached?.requestsRemaining !== undefined ? Number(cached.requestsRemaining) : reqLim)
+      );
   const reqRemPct = Math.max(0, Math.min(100, Math.round((reqRem / reqLim) * 100)));
 
   const fmtMin = (sec) => {
@@ -147,7 +154,11 @@ async function readGroqWhisperLimits({ force = false } = {}) {
         resetAt: rawReqResetAt > now ? rawReqResetAt : 0,
       },
     ],
-    ...(probeError ? { error: probeError } : cached?.error && cached.ok === false ? { error: String(cached.error) } : {}),
+    ...(probeError
+      ? { error: probeError }
+      : cached?.error && cached.ok === false
+        ? { error: String(cached.error) }
+        : {}),
   };
 }
 
@@ -200,13 +211,16 @@ export function buildUnifiedDevicesList(d, b) {
   for (const p of pairedDevices) {
     let on = onlineByBinding.get(p.id) || null;
     if (!on) {
-      on = activeDevices.find((x) => !x.bindingId && !matchedOnlineIds.has(x.id) && x.label === p.label) || null;
+      on =
+        activeDevices.find(
+          (x) => !x.bindingId && !matchedOnlineIds.has(x.id) && x.label === p.label
+        ) || null;
     }
     if (on) matchedOnlineIds.add(on.id);
     devices.push({
       bindingId: p.id,
       deviceId: on?.id || "",
-      shortId: (on?.shortId || p.id.slice(0, 8)),
+      shortId: on?.shortId || p.id.slice(0, 8),
       label: (on?.label && on.label !== "ПК" ? on.label : p.label) || "ПК",
       online: Boolean(on),
       folderName: on?.folderName || "",
@@ -226,7 +240,10 @@ export function buildUnifiedDevicesList(d, b) {
     });
   }
 
-  devices.sort((a, bItem) => Number(bItem.online) - Number(a.online) || a.label.localeCompare(bItem.label));
+  devices.sort(
+    (a, bItem) =>
+      Number(bItem.online) - Number(a.online) || a.label.localeCompare(bItem.label)
+  );
 
   const primary = activeDevices[0] || null;
   const folder = primary
@@ -251,13 +268,13 @@ export async function handleDeviceAndMetaRoutes({
   owner,
   agentId,
   openclawConfig,
-  gateway,
+  db,
+  codexEngine,
+  agyEngine,
   adminService,
-  agyBackend,
   storageArtifacts,
   pilot,
   pilotCache,
-  modelsCacheRef,
   resolveOwnerUsername,
 }) {
   // GET /app/api/me
@@ -267,14 +284,17 @@ export async function handleDeviceAndMetaRoutes({
       pilotCache.get(owner, { force }),
       resolveOwnerUsername(owner),
     ]);
-    const { folder, activeDevices, pairedDevices, devices } = buildUnifiedDevicesList(snap.d, snap.b);
+    const { folder, activeDevices, pairedDevices, devices } = buildUnifiedDevicesList(
+      snap.d,
+      snap.b
+    );
     sendJson(res, 200, {
       owner,
       username,
       agentId,
       role: agentId === "admin" ? "admin" : "user",
       agyEnabled: adminService.hasAgyAccess(owner),
-      agyInstalled: agyBackend.isInstalled(),
+      agyInstalled: agyEngine.isAvailable(),
       desktopLatestVersion: DESKTOP_LATEST_VERSION,
       folder,
       activeDevices,
@@ -285,88 +305,31 @@ export async function handleDeviceAndMetaRoutes({
     return true;
   }
 
-  // GET /app/api/limits (Codex quota + AGY quota + Groq Whisper STT + 7-day personal usage; supports ?source=codex|agy|whisper|personal)
+  // GET /app/api/limits
   if (req.method === "GET" && pathname === "/app/api/limits") {
     const refresh = urlObj.searchParams.get("refresh") === "1";
     const source = String(urlObj.searchParams.get("source") || "").trim().toLowerCase();
     const agyEnabled = adminService.hasAgyAccess(owner);
 
-    const fetchCodex = async () => {
-      const codexRaw = await gateway.request("usage.status", {}, 10_000).catch((err) => ({ _error: err?.message || "недоступно" }));
-      if (codexRaw && !codexRaw._error && Array.isArray(codexRaw.providers)) {
-        return {
-          ok: true,
-          updatedAt: Number(codexRaw.updatedAt || Date.now()),
-          providers: codexRaw.providers.map((p) => ({
-            provider: String(p.provider || ""),
-            displayName: String(p.displayName || p.provider || "Codex"),
-            plan: String(p.plan || ""),
-            windows: Array.isArray(p.windows)
-              ? p.windows.map((w) => {
-                  const used = Math.max(0, Math.min(100, Math.round(Number(w.usedPercent ?? 0))));
-                  return {
-                    label: String(w.label || ""),
-                    usedPercent: used,
-                    remainingPercent: 100 - used,
-                    resetAt: Number(w.resetAt || 0),
-                  };
-                })
-              : [],
-          })),
-        };
-      }
-      return {
-        ok: false,
-        updatedAt: Date.now(),
-        providers: [],
-        error: String(codexRaw?._error || "не удалось получить лимиты codex"),
-      };
-    };
+    const fetchCodex = () => codexEngine.getRateLimits({ force: refresh });
 
     const fetchAgy = async () => {
       if (!agyEnabled) {
         return { enabled: false, ok: false, updatedAt: Date.now(), items: [] };
       }
-      const agyRes = await agyBackend.getUsage({ force: refresh }).catch((err) => ({ ok: false, error: err?.message || "недоступно", items: [] }));
-      return {
-        enabled: true,
-        ok: Boolean(agyRes?.ok),
-        updatedAt: Number(agyRes?.updatedAt || Date.now()),
-        items: Array.isArray(agyRes?.items) ? agyRes.items : [],
-        ...(agyRes?.error ? { error: agyRes.error } : {}),
-      };
+      const r = await agyEngine.getRateLimits({ force: refresh });
+      return { enabled: true, ...r };
     };
 
-    const fetchWhisper = async () => {
-      return readGroqWhisperLimits({ force: refresh }).catch((err) => ({
-        enabled: true,
-        ok: false,
-        provider: "groq",
-        model: "whisper-large-v3",
-        updatedAt: Date.now(),
-        windows: [],
-        error: err?.message || "не удалось получить лимиты whisper",
-      }));
-    };
+    const fetchWhisper = () => readGroqWhisperLimits({ force: refresh });
 
     const fetchPersonal = async () => {
       const storageUsage = await Promise.resolve()
         .then(() => storageArtifacts.getUsage(owner))
         .catch(() => ({ usedBytes: 0, quotaBytes: 2 * 1024 * 1024 * 1024 }));
-      const since7d = Date.now() - 7 * 24 * 60 * 60 * 1000;
-      const ocUsage = adminService.getOwnerUsage(owner, { sinceMs: since7d });
-      const agyStats = agyEnabled
-        ? agyBackend.getOwnerStats(owner, { sinceMs: since7d })
-        : { sessionsCount: 0, messagesCount: 0, lastActiveAt: 0 };
+      const v3Stats = db.getOwnerUsageStats(owner);
       return {
-        totalTokens: Number(ocUsage.totalTokens || 0),
-        inputTokens: Number(ocUsage.inputTokens || 0),
-        outputTokens: Number(ocUsage.outputTokens || 0),
-        sessionsCount: Number(ocUsage.sessionsCount || 0),
-        messagesCount: Number(ocUsage.messagesCount || 0),
-        agySessionsCount: Number(agyStats.sessionsCount || 0),
-        agyMessagesCount: Number(agyStats.messagesCount || 0),
-        lastActiveAt: Math.max(Number(ocUsage.lastActiveAt || 0), Number(agyStats.lastActiveAt || 0)),
+        ...v3Stats,
         storageUsedBytes: Number(storageUsage?.usedBytes || 0),
         storageQuotaBytes: Number(storageUsage?.quotaBytes || 2 * 1024 * 1024 * 1024),
       };
@@ -395,14 +358,7 @@ export async function handleDeviceAndMetaRoutes({
       fetchWhisper(),
       fetchPersonal(),
     ]);
-
-    sendJson(res, 200, {
-      updatedAt: Date.now(),
-      codex,
-      agy,
-      whisper,
-      personal,
-    });
+    sendJson(res, 200, { updatedAt: Date.now(), codex, agy, whisper, personal });
     return true;
   }
 
@@ -457,59 +413,49 @@ export async function handleDeviceAndMetaRoutes({
 
   // GET /app/api/models
   if (req.method === "GET" && pathname === "/app/api/models") {
-    const now = Date.now();
-    if (!modelsCacheRef.models.length || now - modelsCacheRef.at > 60_000) {
-      try {
-        const resModels = await gateway.request("models.list", {});
-        const raw = Array.isArray(resModels?.models) ? resModels.models : [];
-        modelsCacheRef.at = now;
-        modelsCacheRef.models = raw
-          .filter((m) => m && m.id && !String(m.id).includes("-healthcare"))
-          .map((m) => ({
-            id: m.provider ? `${m.provider}/${m.id}` : String(m.id),
-            shortId: String(m.id),
-            name: String(m.name || m.id),
-            provider: String(m.provider || ""),
-            reasoning: Boolean(m.reasoning),
-            thinkingOptions: Array.isArray(m.thinkingLevels)
-              ? m.thinkingLevels.map((x) => (typeof x === "string" ? x : x?.id)).filter(Boolean)
-              : m.reasoning
-                ? ["low", "medium", "high", "xhigh", "max", "ultra"]
-                : [],
-          }));
-      } catch {}
-    }
-    let allModels = [...modelsCacheRef.models];
+    const codexModels = await codexEngine.listModels();
+    let allModels = [...codexModels];
     let agyAuthenticated = false;
     if (adminService.hasAgyAccess(owner)) {
-      const agyRes = await agyBackend.listModels().catch(() => ({ models: [], authenticated: false }));
-      agyAuthenticated = Boolean(agyRes.authenticated);
-      allModels = [...allModels, ...(agyRes.models || [])];
+      const agyModels = await agyEngine.listModels();
+      agyAuthenticated = agyModels.length > 0;
+      allModels = [...allModels, ...agyModels];
     }
+    const defaultModel =
+      codexModels.find((m) => m.isDefault)?.id ||
+      openclawConfig?.agents?.defaults?.model?.primary ||
+      "openai/gpt-6.2-astra";
     sendJson(res, 200, {
-      defaultModel: openclawConfig?.agents?.defaults?.model?.primary || "",
+      defaultModel,
       agyAuthenticated,
       models: allModels,
     });
     return true;
   }
 
-  // POST /app/api/stt (transcribe recorded voice message via kurisu-stt --json)
+  // POST /app/api/stt
   if (req.method === "POST" && pathname === "/app/api/stt") {
     let buf;
     try {
       buf = await readRawBody(req, MAX_STT_BYTES);
     } catch (err) {
-      sendJson(res, err?.status || 400, { ok: false, error: err?.message || "ошибка чтения аудио" });
+      sendJson(res, err?.status || 400, {
+        ok: false,
+        error: err?.message || "ошибка чтения аудио",
+      });
       return true;
     }
     if (!buf || buf.length < 32) {
       sendJson(res, 400, { ok: false, error: "пустая голосовая запись" });
       return true;
     }
-    const sttBin = process.env.AMADEUS_STT_BIN || path.join(os.homedir(), ".local", "bin", "kurisu-stt");
+    const sttBin =
+      process.env.AMADEUS_STT_BIN || path.join(os.homedir(), ".local", "bin", "kurisu-stt");
     const ext = extFromAudioMime(req.headers["content-type"]);
-    const tmpFile = path.join(os.tmpdir(), `amadeus-stt-${crypto.randomBytes(6).toString("hex")}${ext}`);
+    const tmpFile = path.join(
+      os.tmpdir(),
+      `amadeus-stt-${crypto.randomBytes(6).toString("hex")}${ext}`
+    );
     try {
       await fs.promises.writeFile(tmpFile, buf, { mode: 0o600 });
       const { stdout } = await execFileAsync(sttBin, ["--json", tmpFile], {
@@ -532,7 +478,10 @@ export async function handleDeviceAndMetaRoutes({
         return true;
       }
       if (parsed?.ok === false) {
-        sendJson(res, 500, { ok: false, error: parsed.error || "не удалось расшифровать голосовое" });
+        sendJson(res, 500, {
+          ok: false,
+          error: parsed.error || "не удалось расшифровать голосовое",
+        });
         return true;
       }
       sendJson(res, 200, {

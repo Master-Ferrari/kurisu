@@ -1023,8 +1023,13 @@ export default {
         }
       }
 
-      // Route messages (and /stop, /new, /compact) in Telegram DM topics actively linked to AGY or Amadeus sessions
-      if (threadId > 0 && raw) {
+      // Route messages (and /stop, /new, /compact, or media) in Telegram DM topics actively linked to Amadeus sessions
+      const mediaPaths = Array.isArray(ev.mediaPaths)
+        ? ev.mediaPaths
+        : Array.isArray(ev.attachments)
+          ? ev.attachments.map((a) => a?.path || a?.absPath || "").filter(Boolean)
+          : [];
+      if (threadId > 0 && (raw || mediaPaths.length > 0)) {
         try {
           const { ok, data } = await callChatApiInternal(
             "/internal/telegram/inbound",
@@ -1033,6 +1038,7 @@ export default {
               sessionKey,
               threadId,
               text: raw,
+              mediaPaths,
               messageId: ev.messageId || ctx?.messageId || "",
               replyToBody: ev.replyToBody || ctx?.replyToBody || "",
               replyToSender: ev.replyToSender || ctx?.replyToSender || "",

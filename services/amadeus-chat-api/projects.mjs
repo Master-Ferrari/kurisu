@@ -5,7 +5,7 @@ import path from "node:path";
 import { isValidOwner } from "./user-scope.mjs";
 
 const VALID_THINKING = new Set(["", "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
-const VALID_ENGINE = new Set(["", "openclaw", "agy"]);
+const VALID_ENGINE = new Set(["", "openclaw", "codex", "agy"]);
 
 function normalizeWorkspace(ws) {
   if (!ws || typeof ws !== "object") return { mode: "none" };

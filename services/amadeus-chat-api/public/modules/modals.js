@@ -16,7 +16,6 @@ import {
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js';
 import { buildDiffsModal, buildExecsModal } from './diffs-modal.js';
 import { buildProjectsOrConvModal } from './projects-modals.js';
-import { buildSubagentsModal } from './subagents-modal.js';
 
 /**
  * Shared chat-settings form used BOTH in the `chat-settings` modal overlay ("настройки диалога")
@@ -48,17 +47,13 @@ export function buildChatSettingsCardItems(
     togglePinSession,
     toggleAutoApprove,
     toggleReadOnly,
-    createSideChat,
-    selectSession,
     syncActiveSessionToTelegram,
-    openSubagentsModal,
     compactActiveSession,
   } = ctx;
 
   const s = session || activeSession();
   if (!s) return null;
 
-  const isSideChat = Boolean(s.sideChatOf);
   const w = Math.max(28, Math.min(maxWidth, 68));
   const compact = w < 54;
   const col1X = offsetX + 3;
@@ -96,10 +91,6 @@ export function buildChatSettingsCardItems(
   const curProj = (state.projects || []).find((p) => p.id === s.projectId);
   const moveTxt = curProj ? `[проект:${fitText(curProj.name, 14, true)}]` : '[переместить в проект]';
 
-  const subList = Array.isArray(state.subagentsByParent?.[s.key]) ? state.subagentsByParent[s.key] : [];
-  const subCount = subList.length;
-  const subBtnTxt = `[субагенты: ${subCount}]`;
-
   const ctxUsed = Number(s.contextUsed || 0);
   const ctxLim = Number(s.contextLimit || 0);
   const ctxPct = ctxLim > 0 ? Math.min(100, Math.round((ctxUsed / ctxLim) * 100)) : 0;
@@ -110,7 +101,6 @@ export function buildChatSettingsCardItems(
   const compacting = Boolean(busyMap.compacting);
   const compactTxt = compacting ? '[сжатие…]' : '[сжать контекст]';
 
-  // Dynamic clean vertical layout for regular vs side-chat (no pin/move/tg on side-chats)
   const leftButtons = [
     {
       key: 'rename',
@@ -121,29 +111,15 @@ export function buildChatSettingsCardItems(
         setTimeout(() => frame.focus('np-input'), 0);
       },
     },
-    ...(isSideChat
-      ? [
-          {
-            key: 'parent',
-            text: '[← основной чат]',
-            color: PALETTE.positive,
-            onActivate: () => {
-              if (isModal) state.modal = null;
-              selectSession?.(s.sideChatOf);
-            },
-          },
-        ]
-      : [
-          {
-            key: 'pin',
-            text: s.pinned ? '[открепить]' : '[закрепить]',
-            color: s.pinned ? PALETTE.positive : PALETTE.muted,
-            onActivate: () => {
-              if (isModal) state.modal = null;
-              togglePinSession(s);
-            },
-          },
-        ]),
+    {
+      key: 'pin',
+      text: s.pinned ? '[открепить]' : '[закрепить]',
+      color: s.pinned ? PALETTE.positive : PALETTE.muted,
+      onActivate: () => {
+        if (isModal) state.modal = null;
+        togglePinSession(s);
+      },
+    },
     {
       key: 'ro',
       text: roTxt,
@@ -156,19 +132,15 @@ export function buildChatSettingsCardItems(
       color: s.autoApprove ? PALETTE.positive : PALETTE.muted,
       onActivate: () => toggleAutoApprove(s),
     },
-    ...(!isSideChat
-      ? [
-          {
-            key: 'move',
-            text: moveTxt,
-            color: curProj ? PALETTE.positive : PALETTE.muted,
-            onActivate: () => {
-              state.modal = { kind: 'move-to-project', sessionKey: s.key, currentProjectId: s.projectId || '' };
-              draw();
-            },
-          },
-        ]
-      : []),
+    {
+      key: 'move',
+      text: moveTxt,
+      color: curProj ? PALETTE.positive : PALETTE.muted,
+      onActivate: () => {
+        state.modal = { kind: 'move-to-project', sessionKey: s.key, currentProjectId: s.projectId || '' };
+        draw();
+      },
+    },
     {
       key: 'del',
       text: '[удалить диалог]',
@@ -205,48 +177,24 @@ export function buildChatSettingsCardItems(
         },
       })),
     },
-    ...(!isSideChat
-      ? [
-          {
-            key: 'sidechat',
-            text: '[сайдчат]',
-            color: PALETTE.positive,
-            onActivate: async () => {
-              if (isModal) state.modal = null;
-              await createSideChat?.(s.key);
-            },
-          },
-          {
-            key: 'tg',
-            text: tgTxt,
-            disabled: syncingTg,
-            color: tgOn ? PALETTE.positive : syncingTg ? PALETTE.dim : PALETTE.muted,
-            onActivate: async () => {
-              if (tgOn) {
-                await patchActiveSession({ telegramMirrorEnabled: false }, s.key);
-                return;
-              }
-              busyMap.syncingTg = true;
-              draw();
-              try {
-                await syncActiveSessionToTelegram(s.key);
-              } finally {
-                busyMap.syncingTg = false;
-                draw();
-              }
-            },
-          },
-        ]
-      : []),
     {
-      key: 'subagents',
-      text: subBtnTxt,
-      color: PALETTE.positive,
+      key: 'tg',
+      text: tgTxt,
+      disabled: syncingTg,
+      color: tgOn ? PALETTE.positive : syncingTg ? PALETTE.dim : PALETTE.muted,
       onActivate: async () => {
-        if (s.key !== state.activeKey && selectSession) {
-          await selectSession(s.key);
+        if (tgOn) {
+          await patchActiveSession({ telegramMirrorEnabled: false }, s.key);
+          return;
         }
-        openSubagentsModal('list');
+        busyMap.syncingTg = true;
+        draw();
+        try {
+          await syncActiveSessionToTelegram(s.key);
+        } finally {
+          busyMap.syncingTg = false;
+          draw();
+        }
       },
     },
   ];
@@ -266,7 +214,7 @@ export function buildChatSettingsCardItems(
       y: offsetY,
       width: w,
       height: h,
-      title: isSideChat && title === 'настройки диалога' ? 'настройки сайд-чата' : title,
+      title,
       color: borderColor,
       ...(titleColor ? { titleColor } : {}),
       ...(bg ? { bg } : {}),
@@ -1062,10 +1010,6 @@ export function buildModalOverlay(ctx) {
       onDismiss: () => { state.modal = null; draw(); },
       items: built.items,
     };
-  }
-
-  if (m.kind === 'subagents') {
-    return buildSubagentsModal(ctx, m, modalCloseBtn);
   }
 
   const projOrConv = buildProjectsOrConvModal(ctx, m, modalCloseBtn);

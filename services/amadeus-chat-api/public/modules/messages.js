@@ -122,10 +122,6 @@ export function buildMessageItems(ctx, innerW, viewH) {
     deleteSelfChatMessage,
     forwardMessageToSelfChat,
     jumpToSelfChatOrigin,
-    openSubagentsModal,
-    openSubagentDetail,
-    abortSubagent,
-    insertSubagentOutputToChat,
     openForkModal,
     performTimeLeap,
     openExplorerLink,
@@ -448,14 +444,19 @@ export function buildMessageItems(ctx, innerW, viewH) {
           text: 'отправить в самочат',
           onActivate: () => forwardMessageToSelfChat(m),
         });
+        const curSess = activeSession();
+        const caps = curSess?.capabilities || {
+          fork: curSess?.source !== 'agy',
+          rewind: curSess?.source !== 'agy',
+        };
         if (isUser && m.entryId) {
-          forkTargetId = m.entryId;
-          rewindTargetId = m.entryId;
+          if (caps.fork) forkTargetId = m.entryId;
+          if (caps.rewind) rewindTargetId = m.entryId;
         } else if (!isUser) {
           const prevUserId = prevUserIds[idx];
           const nextUserId = nextUserIds[idx];
-          forkTargetId = nextUserId || prevUserId || null;
-          rewindTargetId = prevUserId || null;
+          if (caps.fork) forkTargetId = nextUserId || prevUserId || null;
+          if (caps.rewind) rewindTargetId = prevUserId || null;
         }
       }
       if (forkTargetId) {
@@ -1149,61 +1150,6 @@ export function buildMessageItems(ctx, innerW, viewH) {
       onActivate: () => openAskQuestionModal(state.pendingQuestion),
     });
     y += 2;
-  }
-
-  if (!isSelfChatActive() && state.activeKey) {
-    const subs = Array.isArray(state.subagentsByParent?.[state.activeKey]) ? state.subagentsByParent[state.activeKey] : [];
-    const visibleSubs = subs.filter((x) => x.status === 'running').concat(subs.filter((x) => x.status !== 'running')).slice(0, 3);
-    if (visibleSubs.length) {
-      const spin = BRAILLE_SPINNER[state.animFrame % BRAILLE_SPINNER.length];
-      const subRailColor = PALETTE.dim;
-      const allBtnTxt = '[список]';
-      const allBtnW = textWidth(allBtnTxt);
-      const hdrTxt = `╭─ субагенты: ${subs.length} `;
-      const targetBarW = Math.min(contentW, 68);
-      const hdrW = Math.min(Math.max(10, targetBarW - allBtnW - 2), textWidth(hdrTxt));
-      const ruleW = Math.max(1, targetBarW - hdrW - allBtnW - 1);
-      items.push(
-        { id: 'subbar-h', type: 'text', x: 1, y, width: hdrW + ruleW, text: fitText(hdrTxt, hdrW, true) + '─'.repeat(ruleW), color: subRailColor },
-        { id: 'subbar-all', type: 'button', x: 1 + hdrW + ruleW + 1, y, text: allBtnTxt, color: PALETTE.muted, onActivate: () => openSubagentsModal('list') }
-      );
-      y++;
-      visibleSubs.forEach((sub, si) => {
-        const isRun = sub.status === 'running';
-        const icon = isRun ? spin : sub.status === 'done' ? '✓' : sub.status === 'error' ? '✕' : '○';
-        const col = isRun ? PALETTE.amber : sub.status === 'done' ? PALETTE.green : sub.status === 'error' ? PALETTE.negative : PALETTE.dim;
-        const eng = sub.engine === 'agy' ? 'AGY' : 'openclaw';
-        const ctxPart = sub.contextUsed > 0 ? ` · ${formatTokensShort(sub.contextUsed)}` : '';
-        const durStr = formatElapsed(sub.startedAt, isRun ? 0 : sub.finishedAt);
-        const durPart = durStr ? ` · ${durStr}` : '';
-        const logTxt = '[лог]';
-        const actTxt = isRun ? '[стоп]' : sub.outputText ? '[в чат]' : '';
-        const rightW = textWidth(logTxt) + (actTxt ? 1 + textWidth(actTxt) : 0);
-        const labelBudget = Math.max(12, targetBarW - rightW - 4);
-        const rowLbl = fitText(`${icon} ${sub.role} · ${eng}${ctxPart}${durPart}`, labelBudget, true);
-        const btnX = 3 + textWidth(rowLbl) + 2;
-        items.push(
-          { id: `subbar-r-${si}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: subRailColor },
-          { id: `subbar-l-${si}`, type: 'text', x: 3, y, width: textWidth(rowLbl), text: rowLbl, color: col },
-          { id: `subbar-log-${si}`, type: 'button', x: btnX, y, text: logTxt, color: PALETTE.positive, onActivate: () => openSubagentDetail(sub.id) }
-        );
-        if (actTxt) {
-          items.push({
-            id: `subbar-act-${si}`,
-            type: 'button',
-            x: btnX + textWidth(logTxt) + 1,
-            y,
-            text: actTxt,
-            color: isRun ? PALETTE.positive : PALETTE.muted,
-            ...(isRun ? { intent: 'danger' } : {}),
-            onActivate: () => (isRun ? abortSubagent(sub.id) : insertSubagentOutputToChat(sub)),
-          });
-        }
-        y++;
-      });
-      items.push({ id: 'subbar-f', type: 'text', x: 1, y, width: 12, text: '╰───────────', color: subRailColor });
-      y += 2;
-    }
   }
 
   state.messageRowMap = rowMap;
