@@ -681,27 +681,32 @@ export function buildMessageItems(ctx, innerW, viewH) {
       }
     }
 
-    // Render live subtask status (AGY & Codex) inside the streaming bubble
+    // Render live subtask status (AGY & Codex) inside the streaming bubble (wrapped, never clipped)
     if (m.streaming && (m.liveStatus || m.startedAt)) {
       const elapsed = m.startedAt ? formatElapsed(m.startedAt, 0) : '';
-      const rawLine = m.liveStatus
-        ? `${m.liveSpin || '◐'} ${m.liveStatus}${elapsed ? ' · ' + elapsed : ''}`
-        : `${m.liveSpin || '◐'} ${elapsed}`;
-      const statusTxt = fitText(rawLine, Math.max(10, bodyW), true);
-      items.push(
-        { id: `mlst-r-${idx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
-        { id: `mlst-${idx}`, type: 'text', x: 3, y, width: bodyW, text: statusTxt, color: PALETTE.amber }
-      );
-      y++;
+      const rawBody = m.liveStatus
+        ? `${m.liveStatus}${elapsed ? ' · ' + elapsed : ''}`
+        : elapsed;
+      const spinGlyph = m.liveSpin || '◐';
+      const statusLines = wrapWords(rawBody, Math.max(10, bodyW - 2));
+      statusLines.forEach((line, li) => {
+        const prefix = li === 0 ? `${spinGlyph} ` : '  ';
+        items.push(
+          { id: `mlst-r-${idx}-${li}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
+          { id: `mlst-${idx}-${li}`, type: 'text', x: 3, y, width: bodyW, text: prefix + line, color: PALETTE.amber }
+        );
+        y++;
+      });
     }
 
-    // Render live agent checklist steps if present (AGY update_steps)
+    // Render live agent checklist steps if present (AGY update_steps), wrapping long lines cleanly
     if (Array.isArray(m.steps) && m.steps.length) {
       items.push(
         { id: `mst-hr-${idx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
         { id: `mst-h-${idx}`, type: 'text', x: 3, y, width: bodyW, text: 'шаги:', color: PALETTE.muted }
       );
       y++;
+      const stepTextW = Math.max(8, bodyW - 4);
       m.steps.forEach((st, si) => {
         const icon =
           st.status === 'done'
@@ -719,25 +724,30 @@ export function buildMessageItems(ctx, innerW, viewH) {
               : st.status === 'failed'
                 ? PALETTE.negative
                 : PALETTE.dim;
-        items.push(
-          { id: `mst-r-${idx}-${si}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
-          {
-            id: `mst-${idx}-${si}`,
-            type: 'rich',
-            x: 3,
-            y,
-            width: bodyW,
-            runs: [
-              { text: '  ' + icon, color: col, bold: st.status === 'in_progress' },
-              {
-                text: fitText(st.title || '', Math.max(8, bodyW - 5), true),
-                color: st.status === 'done' ? PALETTE.muted : PALETTE.foreground,
-                strike: st.status === 'skipped',
-              },
-            ],
-          }
-        );
-        y++;
+        const stepLines = wrapWords(String(st.title || ''), stepTextW);
+        stepLines.forEach((line, li) => {
+          items.push(
+            { id: `mst-r-${idx}-${si}-${li}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
+            {
+              id: `mst-${idx}-${si}-${li}`,
+              type: 'rich',
+              x: 3,
+              y,
+              width: bodyW,
+              runs: [
+                li === 0
+                  ? { text: '  ' + icon, color: col, bold: st.status === 'in_progress' }
+                  : { text: '    ', color: col },
+                {
+                  text: line,
+                  color: st.status === 'done' ? PALETTE.muted : PALETTE.foreground,
+                  strike: st.status === 'skipped',
+                },
+              ],
+            }
+          );
+          y++;
+        });
       });
     }
 
