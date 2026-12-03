@@ -25,6 +25,13 @@ textarea.fm-node{resize:none;white-space:pre-wrap;overflow-y:auto;scrollbar-widt
 textarea.fm-node::-webkit-scrollbar{display:none}
 input.fm-node:focus{opacity:1;color:var(--fm-ink);background:var(--fm-surface,var(--fm-bg));caret-color:var(--fm-pos)}
 textarea.fm-node:focus{opacity:1;color:var(--fm-ink);background:var(--fm-bg);caret-color:var(--fm-pos)}
+textarea.fm-native-text{opacity:1;z-index:4;pointer-events:auto;color:var(--fm-ink);background:var(--fm-bg);caret-color:var(--fm-pos);caret-shape:block;-webkit-text-fill-color:currentColor}
+textarea.fm-native-text::placeholder{opacity:1;color:var(--fm-placeholder);-webkit-text-fill-color:currentColor}
+textarea.fm-wide-caret:focus{caret-color:transparent}
+.fm-caret-mirror{position:absolute;z-index:5;pointer-events:none;user-select:none;overflow:hidden;color:transparent;font:inherit;line-height:inherit;white-space:pre-wrap;word-break:break-word}
+.fm-caret-mirror>span::before{content:"";position:absolute;width:3px;height:var(--fm-ch);background:var(--fm-pos);animation:fm-caret-blink 1s step-end infinite}
+@keyframes fm-caret-blink{50%{opacity:0}}
+@media(prefers-reduced-motion:reduce){.fm-caret-mirror>span::before{animation:none}}
 .fm-node::selection{background:var(--fm-sel,#6f3c68);color:var(--fm-ink)}
 
 .fm-menu{position:absolute;background:var(--fm-surface,#1b132e);border:0;z-index:15;pointer-events:auto;display:flex;font:inherit;line-height:inherit}

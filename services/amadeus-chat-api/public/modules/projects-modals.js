@@ -317,7 +317,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           y: 4,
           width: w - 6,
           value: m.name || '',
-          placeholder: 'например: бэкенд или учёба',
           label: 'название проекта',
           maxLength: 60,
           onInput: (v) => {
@@ -426,7 +425,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           type: 'button',
           x: 3,
           y: twoColMenus ? modelY + 2 : modelY + 4,
-          text: curMirrorTg ? '[☑ дублировать в тг]' : '[☐ дублировать в тг]',
+          text: `[дублировать в тг: ${curMirrorTg ? 'вкл' : 'выкл'}]`,
           color: curMirrorTg ? PALETTE.positive : PALETTE.muted,
           onActivate: () => {
             m.mirrorTelegram = !curMirrorTg;
@@ -515,7 +514,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           y: 4,
           width: w - 6,
           value: m.name || '',
-          placeholder: 'например: бэкенд или учёба',
           label: 'название проекта',
           maxLength: 60,
           onInput: (v) => {
@@ -859,7 +857,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           type: 'button',
           x: 3,
           y: 11 + engRowH,
-          text: curMirrorTg ? '[☑ дублировать в тг]' : '[☐ дублировать в тг]',
+          text: `[дублировать в тг: ${curMirrorTg ? 'вкл' : 'выкл'}]`,
           color: curMirrorTg ? PALETTE.positive : PALETTE.muted,
           onActivate: () => {
             m.mirrorTelegram = !curMirrorTg;

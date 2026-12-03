@@ -693,6 +693,7 @@ export class FrameMono {
     for (const [id, entry] of this.nodes) {
       if (!keepIds.has(id)) {
         entry.view?.dispose();
+        entry.caretMirror?.remove();
         entry.rail?.remove();
         entry.scrim?.remove();
         entry.el.remove();
@@ -900,6 +901,7 @@ export class FrameMono {
     const p = this.palette;
     for (const [k, v] of Object.entries({
       ink: p.foreground,
+      placeholder: p.placeholder,
       bg: p.background,
       line: p.line,
       pos: p.positive,
@@ -1029,6 +1031,7 @@ export class FrameMono {
       for (const [id, entry] of this.nodes) {
         if (!ids.has(id)) {
           entry.view?.dispose();
+          entry.caretMirror?.remove();
           entry.rail?.remove();
           entry.scrim?.remove();
           entry.el.remove();
@@ -1076,6 +1079,7 @@ export class FrameMono {
     let entry = this.nodes.get(item.id);
     if (entry && entry.el.tagName.toLowerCase() !== tag) {
       entry.view?.dispose();
+      entry.caretMirror?.remove();
       entry.rail?.remove();
       entry.scrim?.remove();
       entry.el.remove();
@@ -1125,6 +1129,7 @@ export class FrameMono {
         this.paint();
       });
       if (tag === 'textarea') {
+        if (item.nativeText && !CSS.supports('caret-shape', 'block')) this.installWideCaret(entry);
         el.addEventListener('scroll', () => {
           this.updateTextareaScrollbar(entry);
         });
@@ -1195,11 +1200,14 @@ export class FrameMono {
       el.disabled = !!item.disabled;
       if (item.inputMode) el.inputMode = item.inputMode;
     } else if (tag === 'textarea') {
-      if (document.activeElement !== el) el.value = item.value ?? '';
+      el.classList.toggle('fm-native-text', !!item.nativeText);
+      el.placeholder = item.nativeText ? item.placeholder ?? '' : '';
+      if (document.activeElement !== el && el.value !== (item.value ?? '')) el.value = item.value ?? '';
       else if (item.value === '' && el.value !== '' && item.forceClear) el.value = '';
       el.disabled = !!item.disabled;
       if (item.enterKeyHint) el.enterKeyHint = item.enterKeyHint;
       else if (item.enterNewline) el.enterKeyHint = 'enter';
+      entry.syncCaret?.();
     } else if (tag === 'img') {
       if (el.getAttribute('src') !== item.src) el.src = item.src;
       el.alt = item.label ?? '';
@@ -1493,6 +1501,54 @@ export class FrameMono {
     const travel = height - length;
     const start = max ? Math.round((entry.el.scrollTop / max) * travel) : 0;
     return { height, max, length, travel, start };
+  }
+
+  // In older WebViews mirror native wrapping to draw only the insertion mark.
+  // The textarea still owns the text, selection, clipboard and IME.
+  installWideCaret(entry) {
+    const { el } = entry;
+    const mirror = document.createElement('div');
+    mirror.className = 'fm-caret-mirror';
+    mirror.setAttribute('aria-hidden', 'true');
+    const before = document.createTextNode('');
+    const after = document.createElement('span');
+    mirror.append(before, after);
+    el.classList.add('fm-wide-caret');
+    const sync = () => {
+      if (document.activeElement !== el || el.selectionStart !== el.selectionEnd) {
+        mirror.remove();
+        return;
+      }
+      if (!mirror.isConnected) el.after(mirror);
+      const { left, top, width, height } = el.style;
+      Object.assign(mirror.style, { left, top, width, height });
+      const pos = el.selectionStart;
+      before.data = el.value.slice(0, pos);
+      after.textContent = el.value.slice(pos) || '\u200b';
+      mirror.scrollTop = el.scrollTop;
+      mirror.scrollLeft = el.scrollLeft;
+    };
+    for (const event of ['focus', 'blur', 'input', 'selectionchange', 'keyup', 'pointerup', 'scroll']) {
+      el.addEventListener(event, sync);
+    }
+    entry.syncCaret = sync;
+    entry.caretMirror = mirror;
+  }
+
+  drawScrollbar(entry) {
+    const { item } = entry;
+    const { max, start, length } = this.scrollbarMetrics(entry);
+    if (!max) return;
+    const x = item.x + item.width - 1;
+    const thumbColor = entry.railHover || entry.drag ? this.palette.positive : this.palette.foreground;
+    for (let row = 0; row < item.height; row++) {
+      const y = item.y + row;
+      const thumb = row >= start && row < start + length;
+      // An embedded rail shares the border already painted in this cell.
+      const cell = this.grid.cells[y]?.[x];
+      const trackColor = cell?.glyph === '│' ? cell.color : this.palette.line;
+      this.grid.write(x, y, thumb ? '┃' : '│', { color: thumb ? thumbColor : trackColor });
+    }
   }
 
   createTextareaScrollbar(entry) {
@@ -1958,15 +2014,7 @@ export class FrameMono {
       if (item.type === 'scroll') {
         const entry = this.nodes.get(item.id);
         if (entry?.rail) {
-          const m = this.scrollbarMetrics(entry);
-          if (m.max) {
-            for (let row = 0; row < item.height; row++) {
-              const thumb = row >= m.start && row < m.start + m.length;
-              this.grid.write(item.x + item.width - 1, item.y + row, thumb ? '┃' : '│', {
-                color: thumb ? (entry.railHover || entry.drag ? p.positive : p.foreground) : p.line,
-              });
-            }
-          }
+          this.drawScrollbar(entry);
         }
         continue;
       }
@@ -2123,16 +2171,10 @@ export class FrameMono {
         if (item.type === 'textarea') {
           const entry = this.nodes.get(item.id);
           if (entry?.el && entry.el.scrollHeight > entry.el.clientHeight + 2) {
-            const m = this.scrollbarMetrics(entry);
-            for (let row = 0; row < height; row++) {
-              const thumb = row >= m.start && row < m.start + m.length;
-              this.grid.write(item.x + width - 1, item.y + row, thumb ? '┃' : '│', {
-                color: thumb ? (entry.railHover || entry.drag ? p.positive : p.foreground) : p.line,
-              });
-            }
+            this.drawScrollbar(entry);
           }
         }
-        if (isFocusedInput) continue;
+        if (isFocusedInput || item.nativeText) continue;
       }
 
       const rawVal =

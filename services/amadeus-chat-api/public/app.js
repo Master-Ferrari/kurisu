@@ -2306,6 +2306,7 @@ function buildMainItems() {
   items.push({
     id: 'composer',
     type: 'textarea',
+    nativeText: true,
     x: rightX + 2,
     y: composerBoxY + 1 + attachRows,
     width: inputW,
