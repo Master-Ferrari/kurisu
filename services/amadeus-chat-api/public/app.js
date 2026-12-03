@@ -2108,20 +2108,15 @@ function buildMainItems() {
     const yRow1 = panelTop + 1;
     const rawTitle = `${s.sideChatOf ? '└─ ' : s.forkedFrom ? '⑂ ' : ''}${s.title}`;
 
-    // Always use clean 1-row compact header: Title [· чтение] | (среда:…) | (+сайд) | (···) -> modal
+    // Always use clean 1-row compact header: Title [· чтение] | (среда:…) | (···) -> modal
     const moreTxt = '[···]';
     const moreW = textWidth(moreTxt);
     const moreX = innerRightMax - moreW;
-    const showSideBtn = availHeaderW >= 46;
-    const sideTxt = '[+сайд]';
-    const sideW = showSideBtn ? textWidth(sideTxt) : 0;
-    const sideX = showSideBtn ? moreX - 1 - sideW : moreX;
-    const rightAnchorX = showSideBtn ? sideX : moreX;
 
-    const maxEnvW = Math.max(10, Math.min(textWidth(envText), availHeaderW - moreW - (showSideBtn ? sideW + 1 : 0) - 12));
+    const maxEnvW = Math.max(10, Math.min(textWidth(envText), availHeaderW - moreW - 12));
     const compactEnv = textWidth(envText) > maxEnvW ? `[${fitText(envText.slice(1, -1), maxEnvW - 2, true)}]` : envText;
     const envW = textWidth(compactEnv);
-    const envX = Math.max(innerRightX + 8, rightAnchorX - 2 - envW);
+    const envX = Math.max(innerRightX + 8, moreX - 2 - envW);
     const maxTitleW = Math.max(6, envX - 2 - innerRightX);
 
     if (s.readOnly) {
@@ -2142,32 +2137,22 @@ function buildMainItems() {
     } else {
       items.push({ id: 'chat-title', type: 'text', x: innerRightX, y: yRow1, width: maxTitleW, text: rawTitle, color: PALETTE.positive });
     }
-    items.push({ id: 'btn-workspace', type: 'button', x: envX, y: yRow1, text: compactEnv, color: envColor, onActivate: () => openWorkspaceModal() });
-    if (showSideBtn) {
-      items.push({
-        id: 'btn-chat-side',
+    items.push(
+      { id: 'btn-workspace', type: 'button', x: envX, y: yRow1, text: compactEnv, color: envColor, onActivate: () => openWorkspaceModal() },
+      {
+        id: 'btn-chat-more',
         type: 'button',
-        x: sideX,
+        x: moreX,
         y: yRow1,
-        text: sideTxt,
-        color: PALETTE.muted,
-        label: 'создать сайд-чат с контекстом этого диалога',
-        onActivate: () => createSideChat(s.sideChatOf || s.key),
-      });
-    }
-    items.push({
-      id: 'btn-chat-more',
-      type: 'button',
-      x: moreX,
-      y: yRow1,
-      text: moreTxt,
-      color: PALETTE.positive,
-      label: 'настройки диалога',
-      onActivate: () => {
-        state.modal = { kind: 'chat-settings' };
-        draw();
-      },
-    });
+        text: moreTxt,
+        color: PALETTE.positive,
+        label: 'настройки диалога',
+        onActivate: () => {
+          state.modal = { kind: 'chat-settings' };
+          draw();
+        },
+      }
+    );
   } else {
     items.push({
       id: 'chat-title',
@@ -5114,12 +5099,13 @@ async function sendMessage(overrideText = null, opts = null) {
   }
   state.pendingQuestion = null;
   if (s) s.pendingQuestion = null;
-  state.messages.push({
+  const optimisticUserMsg = {
     role: 'user',
     text,
     files: displayFiles,
     timestamp: Date.now(),
-  });
+  };
+  state.messages.push(optimisticUserMsg);
   stopStreamRevealLoop();
   state.streamingRunId = 'pending';
   state.streamingStartedAt = Date.now();
@@ -5144,6 +5130,17 @@ async function sendMessage(overrideText = null, opts = null) {
         deliver,
       }),
     });
+    if (res?.contextSummary) {
+      const uIdx = state.messages.lastIndexOf(optimisticUserMsg);
+      const ctxMsg = {
+        role: 'user',
+        kind: 'context',
+        text: String(res.contextSummary),
+        timestamp: Math.max(0, optimisticUserMsg.timestamp - 1),
+      };
+      if (uIdx >= 0) state.messages.splice(uIdx, 0, ctxMsg);
+      else state.messages.push(ctxMsg);
+    }
     state.streamingRunId = res.runId || 'active';
     state.lastStreamEventAt = Date.now();
     draw();

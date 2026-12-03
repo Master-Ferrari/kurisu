@@ -1337,8 +1337,9 @@ export function createAgyBackend({
     created.autoApprove = src.autoApprove !== undefined ? Boolean(src.autoApprove) : true;
     created.forkedFrom = src.key;
     created.messages = kept;
-    if (kept.length) {
-      created.replayContextMessages = kept.slice(-24).map((m) => ({ role: m.role, text: m.text || "" }));
+    const replayKept = kept.filter((m) => m && m.kind !== "context");
+    if (replayKept.length) {
+      created.replayContextMessages = replayKept.slice(-24).map((m) => ({ role: m.role, text: m.text || "" }));
     }
     created.updatedAt = Date.now();
     persist();
@@ -1373,8 +1374,9 @@ export function createAgyBackend({
     s.messages = msgs.slice(0, idx);
     s.pendingQuestion = null;
     s.steps = [];
-    s.replayContextMessages = s.messages.length
-      ? s.messages.slice(-24).map((m) => ({ role: m.role, text: m.text || "" }))
+    const replayMsgs = s.messages.filter((m) => m && m.kind !== "context");
+    s.replayContextMessages = replayMsgs.length
+      ? replayMsgs.slice(-24).map((m) => ({ role: m.role, text: m.text || "" }))
       : null;
     s.updatedAt = Date.now();
     persist();
@@ -1436,6 +1438,7 @@ export function createAgyBackend({
 
       return {
         role: m.role,
+        ...(m.kind ? { kind: m.kind } : {}),
         text: m.text || "",
         entryId: m.id || null,
         tools: Array.isArray(m.tools) ? m.tools : [],
@@ -1975,6 +1978,7 @@ export function createAgyBackend({
     workspace = null,
     readOnly = undefined,
     contextPrefix = "",
+    contextSummary = "",
     onDelta = () => {},
     onSteps = () => {},
     onStatus = () => {},
@@ -2002,6 +2006,16 @@ export function createAgyBackend({
     s.pendingQuestion = null;
     s.steps = [];
 
+    const cleanCtxSummary = typeof contextSummary === "string" ? contextSummary.replace(/\s+/g, " ").trim() : "";
+    if (cleanCtxSummary) {
+      s.messages.push({
+        id: "ctx_" + crypto.randomBytes(4).toString("hex"),
+        role: "user",
+        kind: "context",
+        text: cleanCtxSummary,
+        timestamp: Math.max(0, now - 1),
+      });
+    }
     const userMsg = {
       id: "u_" + crypto.randomBytes(4).toString("hex"),
       role: "user",

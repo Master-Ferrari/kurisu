@@ -115,16 +115,17 @@ export async function handleSessionRoutes({
     const sideMeta = stateStore.getSession(sideKey);
     const agySide = isAgySessionKey(sideKey) ? agyBackend.getSession(sideKey) : null;
     const parentKey = String(sideMeta?.sideChatOf || agySide?.sideChatOf || "").trim();
-    if (!parentKey || !isSessionOwnedBy(parentKey, owner, stateStore)) return "";
+    if (!parentKey || !isSessionOwnedBy(parentKey, owner, stateStore)) return { promptBlock: "", summary: "" };
 
     const parentMeta = stateStore.getSession(parentKey);
     const agyParent = isAgySessionKey(parentKey) ? agyBackend.getSession(parentKey) : null;
     const parentTitle = String(parentMeta?.title || agyParent?.title || "основной чат").trim();
-    const parentMsgs = await loadNormalizedSessionHistory(parentKey);
+    const parentMsgs = (await loadNormalizedSessionHistory(parentKey)).filter((m) => m && m.kind !== "context");
 
     const prevCount = Number(sideMeta?.sideChatSyncedCount || 0);
     const prevSig = String(sideMeta?.sideChatSyncedTailSig || "");
     const parts = [];
+    let summaryBase = "";
 
     if (prevCount <= 0) {
       const slice = parentMsgs.slice(-24);
@@ -133,8 +134,10 @@ export async function handleSessionRoutes({
         parts.push(
           `[Сайд-чат привязан к основному диалогу «${parentTitle}». Актуальный контекст основного диалога (последние ${slice.length} из ${parentMsgs.length} сообщ.):\n\n${body}\n\nОтвечай на вопросы пользователя с учётом контекста основного диалога, не дублируя и не продолжая основную задачу без просьбы.]`
         );
+        summaryBase = `контекст основного чата · ${slice.length} сообщ.`;
       } else {
         parts.push(`[Сайд-чат привязан к основному диалогу «${parentTitle}» (в основном диалоге пока нет завершённых сообщений).]`);
+        summaryBase = `контекст основного чата · 0 сообщ.`;
       }
     } else if (
       parentMsgs.length > prevCount &&
@@ -146,6 +149,7 @@ export async function handleSessionRoutes({
         parts.push(
           `[Обновления из основного диалога «${parentTitle}» (+${delta.length} новых сообщ. с твоего последнего ответа):\n\n${body}]`
         );
+        summaryBase = `обновление из основного чата · +${delta.length} сообщ.`;
       }
     } else if (
       parentMsgs.length < prevCount ||
@@ -157,10 +161,12 @@ export async function handleSessionRoutes({
         parts.push(
           `[Основной диалог «${parentTitle}» изменился — актуальный срез (${slice.length} из ${parentMsgs.length} сообщ.):\n\n${body}]`
         );
+        summaryBase = `обновление контекста основного чата · ${slice.length} сообщ.`;
       }
     }
 
     // Also attach live in-progress state if the parent dialog is actively running right now!
+    let hasLiveActive = false;
     if (isAgySessionKey(parentKey)) {
       const snap = agyBackend.getActiveRunSnapshot?.(parentKey);
       if (snap) {
@@ -179,11 +185,21 @@ export async function handleSessionRoutes({
         }
         if (liveLines.length) {
           parts.push(`[Основной диалог «${parentTitle}» прямо сейчас в работе:\n${liveLines.join("\n")}]`);
+          hasLiveActive = true;
         }
       }
     } else if ((activeRuns.get(parentKey)?.size || 0) > 0) {
       parts.push(`[Основной диалог «${parentTitle}» прямо сейчас генерирует ответ.]`);
+      hasLiveActive = true;
     }
+
+    const summary = summaryBase
+      ? hasLiveActive
+        ? `${summaryBase} · агент в работе`
+        : summaryBase
+      : hasLiveActive
+        ? `контекст основного чата · агент в работе`
+        : "";
 
     const nextSig = parentMsgs.length ? sideChatMsgSig(parentMsgs[parentMsgs.length - 1]) : "";
     stateStore.upsertSession(sideKey, {
@@ -191,7 +207,7 @@ export async function handleSessionRoutes({
       sideChatSyncedCount: parentMsgs.length,
       sideChatSyncedTailSig: nextSig,
     });
-    return parts.join("\n\n");
+    return { promptBlock: parts.join("\n\n"), summary };
   }
 
   // GET /app/api/sessions
@@ -1251,7 +1267,7 @@ export async function handleSessionRoutes({
         markMirrorDesynced(stateStore, key, owner);
       }
 
-      const sideChatContextPrefix = await buildSideChatParentSync(key);
+      const sideChatSync = await buildSideChatParentSync(key);
       const effectiveReadOnly =
         sessMeta?.readOnly !== undefined ? Boolean(sessMeta.readOnly) : Boolean(agySess.readOnly);
       const seenTools = new Set();
@@ -1265,7 +1281,8 @@ export async function handleSessionRoutes({
         workspace: sessMeta?.workspace || agySess.workspace || { mode: "none" },
         autoApprove: sessMeta?.autoApprove !== undefined ? Boolean(sessMeta.autoApprove) : Boolean(agySess.autoApprove ?? true),
         readOnly: effectiveReadOnly,
-        contextPrefix: sideChatContextPrefix,
+        contextPrefix: sideChatSync.promptBlock,
+        contextSummary: sideChatSync.summary,
         onDelta: ({ runId, text, tools }) => {
           for (const t of tools || []) {
             if (!seenTools.has(t)) {
@@ -1335,7 +1352,14 @@ export async function handleSessionRoutes({
         },
       });
       broadcastToOwner(owner, "sessions", { action: "sent", sessionKey: key, runId: result.runId });
-      sendJson(res, 200, { ok: true, runId: result.runId, status: "accepted", engine: "agy", mirrored: wantMirror });
+      sendJson(res, 200, {
+        ok: true,
+        runId: result.runId,
+        status: "accepted",
+        engine: "agy",
+        mirrored: wantMirror,
+        ...(sideChatSync.summary ? { contextSummary: sideChatSync.summary } : {}),
+      });
       return true;
     }
 
@@ -1384,11 +1408,14 @@ export async function handleSessionRoutes({
       const pathHint = ws.localPath ? ` (${ws.localPath})` : "";
       outgoing = `[Amadeus workspace: PC folder "${ws.name || "project"}"${devHint}${pathHint} via amadeus_* tools; clickable Explorer/artifact links supported via markdown link to explorer://rel/path or full local path]\n\n${userBody}`;
     }
-    const sideChatContextPrefix = await buildSideChatParentSync(key);
+    const sideChatSync = await buildSideChatParentSync(key);
     const effectiveReadOnly = Boolean(sessMeta?.readOnly);
     const prevPromptReadOnly = Boolean(sessMeta?.lastPromptReadOnly);
     const ctxHeaderParts = [];
-    if (sideChatContextPrefix) ctxHeaderParts.push(sideChatContextPrefix);
+    if (sideChatSync.summary) {
+      ctxHeaderParts.push(`<!--AMADEUS_CTX_SUMMARY:${sideChatSync.summary.replace(/-->/g, "—")}-->`);
+    }
+    if (sideChatSync.promptBlock) ctxHeaderParts.push(sideChatSync.promptBlock);
     if (effectiveReadOnly) {
       ctxHeaderParts.push(
         "[Режим «только чтение» (read-only): НЕ изменяй, НЕ создавай и НЕ удаляй файлы, НЕ запускай команды, изменяющие состояние. Можно только читать файлы, искать и отвечать на вопросы.]"
@@ -1478,7 +1505,13 @@ export async function handleSessionRoutes({
     }
     broadcastToOwner(owner, "status", { sessionKey: key, runId: finalRunId, text: "ожидание ответа…" });
     broadcastToOwner(owner, "sessions", { action: "sent", sessionKey: key, runId: finalRunId });
-    sendJson(res, 200, { ok: true, runId: finalRunId, status: resp?.status, mirrored: Boolean(mirrorInfo) });
+    sendJson(res, 200, {
+      ok: true,
+      runId: finalRunId,
+      status: resp?.status,
+      mirrored: Boolean(mirrorInfo),
+      ...(sideChatSync.summary ? { contextSummary: sideChatSync.summary } : {}),
+    });
     return true;
   }
 

@@ -363,16 +363,40 @@ export function buildMessageItems(ctx, innerW, viewH) {
   let lastUserEid = null;
   for (let i = 0; i < list.length; i++) {
     prevUserIds[i] = lastUserEid;
-    if (list[i].role === 'user' && list[i].entryId) lastUserEid = list[i].entryId;
+    if (list[i].role === 'user' && list[i].kind !== 'context' && list[i].entryId) lastUserEid = list[i].entryId;
   }
   let nextUserEid = null;
   for (let i = list.length - 1; i >= 0; i--) {
     nextUserIds[i] = nextUserEid;
-    if (list[i].role === 'user' && list[i].entryId) nextUserEid = list[i].entryId;
+    if (list[i].role === 'user' && list[i].kind !== 'context' && list[i].entryId) nextUserEid = list[i].entryId;
   }
 
   for (let idx = 0; idx < list.length; idx++) {
     const m = list[idx];
+    if (m.kind === 'context') {
+      const rightRailX = Math.max(12, innerW - 2);
+      const maxCtxW = Math.max(14, rightRailX - 2);
+      const nickSuffix = ` · ${myNick}`;
+      const bodyMaxW = Math.max(8, maxCtxW - textWidth(nickSuffix) - 2);
+      const ctxBody = fitText(String(m.text || 'контекст основного чата').trim(), bodyMaxW, true);
+      const lineW = 2 + textWidth(ctxBody) + textWidth(nickSuffix);
+      const cx = Math.max(1, rightRailX + 1 - lineW);
+      rowMap.push({ idx, entryId: m.entryId || '', timestamp: Number(m.timestamp || 0), text: ctxBody, y });
+      items.push({
+        id: `mctx-${idx}`,
+        type: 'rich',
+        x: cx,
+        y,
+        width: lineW,
+        runs: [
+          { text: '↳ ', color: PALETTE.dim },
+          { text: ctxBody, color: PALETTE.muted },
+          { text: nickSuffix, color: PALETTE.dim },
+        ],
+      });
+      y += 1;
+      continue;
+    }
     const isUser = m.role === 'user';
     const isQueued = Boolean(m.queued);
     const isHighlighted =

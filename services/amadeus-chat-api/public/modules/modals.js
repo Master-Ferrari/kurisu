@@ -205,17 +205,17 @@ export function buildChatSettingsCardItems(
         },
       })),
     },
-    {
-      key: 'sidechat',
-      text: '[+ сайд-чат]',
-      color: PALETTE.positive,
-      onActivate: async () => {
-        if (isModal) state.modal = null;
-        await createSideChat?.(s.sideChatOf || s.key);
-      },
-    },
     ...(!isSideChat
       ? [
+          {
+            key: 'sidechat',
+            text: '[сайдчат]',
+            color: PALETTE.positive,
+            onActivate: async () => {
+              if (isModal) state.modal = null;
+              await createSideChat?.(s.key);
+            },
+          },
           {
             key: 'tg',
             text: tgTxt,

@@ -3652,13 +3652,19 @@ test("readOnly mode, hard PC proxy read-only gate, and side-chats with increment
       body: JSON.stringify({ sessionKey: side.key, message: "Почему именно JWT?" }),
     });
     assert.equal(send1.status, 200);
+    const send1Json = await send1.json();
+    assert.match(send1Json.contextSummary || "", /контекст основного чата · 2 сообщ/);
     assert.match(sentPayloads[0].message, /JWT \+ httpOnly cookie/);
     assert.match(sentPayloads[0].message, /только чтение/);
 
-    // History endpoint strips the internal <!--AMADEUS_CTX_START--> prefix so user sees clean question!
+    // History endpoint emits a special 1-line user-authored context message right before the clean user question!
     const sideHistRes = await fetch(`${base}/app/api/sessions/history?key=${encodeURIComponent(side.key)}`, { headers: hdrs });
     const sideHist = await sideHistRes.json();
-    assert.equal(sideHist.messages[0].text, "Почему именно JWT?");
+    assert.equal(sideHist.messages[0].role, "user");
+    assert.equal(sideHist.messages[0].kind, "context");
+    assert.match(sideHist.messages[0].text, /контекст основного чата · 2 сообщ/);
+    assert.equal(sideHist.messages[1].role, "user");
+    assert.equal(sideHist.messages[1].text, "Почему именно JWT?");
 
     // 5. Append new messages to parent -> next question in side-chat attaches ONLY the incremental delta!
     histories.get(parent.key).push(
@@ -3671,6 +3677,8 @@ test("readOnly mode, hard PC proxy read-only gate, and side-chats with increment
       body: JSON.stringify({ sessionKey: side.key, message: "Как хранится refresh?" }),
     });
     assert.equal(send2.status, 200);
+    const send2Json = await send2.json();
+    assert.match(send2Json.contextSummary || "", /обновление из основного чата · \+2 сообщ/);
     assert.match(sentPayloads[1].message, /\+2 новых сообщ/);
     assert.match(sentPayloads[1].message, /ротацию refresh token в Redis/);
     assert.doesNotMatch(sentPayloads[1].message, /Делаем новый модуль авторизации/);

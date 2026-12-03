@@ -5,6 +5,15 @@ import { extractRawMediaRefsFromMessage, stripMediaDirectives } from "./media-st
 export const OWNER_RE = /^[1-9]\d{0,18}$/;
 export const WS_CONTEXT_PREFIX_RE = /^\[Amadeus workspace:[^\n]+\]\n\n/;
 export const AMADEUS_CTX_BLOCK_RE = /^<!--AMADEUS_CTX_START-->[\s\S]*?<!--AMADEUS_CTX_END-->\s*/;
+const AMADEUS_CTX_SUMMARY_RE = /<!--AMADEUS_CTX_SUMMARY:([\s\S]*?)-->/;
+
+export function extractAmadeusContextSummary(raw) {
+  const s = String(raw || "");
+  const blockMatch = s.match(AMADEUS_CTX_BLOCK_RE);
+  if (!blockMatch) return "";
+  const sumMatch = blockMatch[0].match(AMADEUS_CTX_SUMMARY_RE);
+  return sumMatch ? String(sumMatch[1] || "").replace(/\s+/g, " ").trim() : "";
+}
 
 export function stripAmadeusContextPrefixes(raw) {
   let out = String(raw || "");
@@ -425,9 +434,20 @@ export function formatHistoryMessages(
         pendingExecs = [];
         pendingExecById = new Map();
       }
-      const rawText = stripAmadeusContextPrefixes(extractTextBlocks(m.content));
+      const fullRawText = extractTextBlocks(m.content);
+      const ctxSummary = extractAmadeusContextSummary(fullRawText);
+      const rawText = stripAmadeusContextPrefixes(fullRawText);
       const { cleanText } = stripMediaDirectives(rawText);
       const userFiles = dedupeFiles(resolveRefs(extractRawMediaRefsFromMessage(m)));
+      if (ctxSummary) {
+        out.push({
+          role: "user",
+          kind: "context",
+          text: ctxSummary,
+          entryId: null,
+          timestamp: m.timestamp ? Math.max(0, Number(m.timestamp) - 1) : 0,
+        });
+      }
       if (cleanText || userFiles.length) {
         out.push({
           role: "user",
