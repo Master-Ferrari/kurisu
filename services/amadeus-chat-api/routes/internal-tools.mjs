@@ -189,6 +189,25 @@ export async function handleInternalToolsRoutes({
     });
     return true;
   }
+  // Resolve the parent from the trusted caller session, never from tool arguments.
+  if (req.method === "POST" && pathname === "/internal/parent-context") {
+    let scope;
+    if (req.headers.authorization) {
+      scope = pcWorkspaceProxy?.verifyAuthHeader(req.headers.authorization);
+      if (scope?.purpose !== "parent-context") {
+        sendJson(res, 403, { ok: false, error: "Invalid context token" });
+        return true;
+      }
+    } else {
+      authenticateInternalKeyOnly(req);
+    }
+    const body = await readJsonBody(req);
+    const key = scope?.sessionKey ?? String(body.sessionKey || "");
+    const owner = scope?.owner ?? resolveOwnerForEventKey(key);
+    const result = await dialogSearch.readParent(owner, key, body.args || {});
+    sendJson(res, 200, result);
+    return true;
+  }
   // POST /internal/pc-tools (scoped bearer-token bridge for sandboxed amadeus-pc MCP server)
   if (req.method === "POST" && pathname === "/internal/pc-tools") {
     if (!pcWorkspaceProxy) {
@@ -196,7 +215,7 @@ export async function handleInternalToolsRoutes({
       return true;
     }
     const scope = pcWorkspaceProxy.verifyAuthHeader(req.headers.authorization);
-    if (!scope) {
+    if (!scope || scope.purpose !== "pc") {
       sendJson(res, 403, { ok: false, error: "Unauthorized PC workspace token" });
       return true;
     }

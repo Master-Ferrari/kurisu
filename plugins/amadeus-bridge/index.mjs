@@ -815,6 +815,28 @@ export default {
     );
 
     api.registerTool(
+      (ctx) => /:side-[a-f0-9]+$/.test(ctx.sessionKey || "") ? {
+        name: "amadeus_parent_context",
+        label: "Amadeus Parent Context",
+        description: "Read missing context from this side chat’s own parent dialog only when needed. Omit query for recent messages, or provide a case-insensitive phrase.",
+        parameters: {
+          type: "object",
+          properties: {
+            query: { type: "string" },
+            limit: { type: "integer", minimum: 1, maximum: 16 },
+          },
+          additionalProperties: false,
+        },
+        execute: wrap(async (args) => {
+          const { ok, data } = await callChatApiInternal("/internal/parent-context", { sessionKey: ctx.sessionKey, args });
+          if (!ok) throw new Error(data.error || "Parent context unavailable");
+          return data;
+        }),
+      } : null,
+      { name: "amadeus_parent_context" }
+    );
+
+    api.registerTool(
       (ctx) => ({
         name: "amadeus_search_dialogs",
         label: "Amadeus Search User Dialogs",

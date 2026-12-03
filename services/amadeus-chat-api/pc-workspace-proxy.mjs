@@ -120,6 +120,7 @@ export function createPcWorkspaceProxy({
   function mintToken({
     owner,
     sessionKey = "",
+    purpose = "pc",
     bindingId = "",
     deviceId = "",
     deviceLabel = "",
@@ -131,6 +132,7 @@ export function createPcWorkspaceProxy({
     if (!isValidOwner(ownerStr)) throw new Error("Invalid owner for PC token");
     const scope = {
       owner: ownerStr,
+      purpose,
       sessionKey: String(sessionKey || "").trim(),
       bindingId: String(bindingId || "").trim(),
       deviceId: String(deviceId || "").trim(),
@@ -139,7 +141,7 @@ export function createPcWorkspaceProxy({
       name: String(name || "").trim(),
       readOnly: Boolean(readOnly),
     };
-    const scopeKey = JSON.stringify([scope.owner, scope.sessionKey, scope.bindingId, scope.deviceLabel, scope.deviceId]);
+    const scopeKey = JSON.stringify([scope.purpose, scope.owner, scope.sessionKey, scope.bindingId, scope.deviceLabel, scope.deviceId]);
     const existingRaw = scopeToToken.get(scopeKey);
     if (existingRaw && tokenScopes.has(hashToken(existingRaw))) {
       tokenScopes.set(hashToken(existingRaw), scope);

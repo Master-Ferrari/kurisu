@@ -3551,7 +3551,7 @@ rl.on("line", (line) => {
   }
 });
 
-test("readOnly mode, hard PC proxy read-only gate, and side-chats with incremental parent sync & constraints", async () => {
+test("readOnly mode, hard PC proxy read-only gate, and side-chats with on-demand parent context & constraints", async () => {
   const { createPcWorkspaceProxy } = await import("./pc-workspace-proxy.mjs");
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "amadeus-sidechat-"));
   const openclawConfig = {
@@ -3562,6 +3562,7 @@ test("readOnly mode, hard PC proxy read-only gate, and side-chats with increment
   const histories = new Map();
   const sentPayloads = [];
   const sessList = [];
+  const historyReads = [];
 
   const { server } = createChatApiServer({
     gateway: {
@@ -3570,7 +3571,10 @@ test("readOnly mode, hard PC proxy read-only gate, and side-chats with increment
         if (method === "sessions.list") return { sessions: sessList };
         if (method === "sessions.patch") return { ok: true };
         if (method === "sessions.delete") return { ok: true };
-        if (method === "chat.history") return { messages: histories.get(params.sessionKey) || [] };
+        if (method === "chat.history") {
+          historyReads.push(params.sessionKey);
+          return { messages: histories.get(params.sessionKey) || [] };
+        }
         if (method === "chat.send") {
           sentPayloads.push({ sessionKey: params.sessionKey, message: params.message });
           const arr = histories.get(params.sessionKey) || [];
@@ -3645,7 +3649,7 @@ test("readOnly mode, hard PC proxy read-only gate, and side-chats with increment
     });
     assert.equal(moveFail.status, 400);
 
-    // 4. First question in side-chat receives full initial parent context + read-only notice
+    // 4. Sending must not read or inject parent history, even on the first turn.
     const send1 = await fetch(`${base}/app/api/sessions/send`, {
       method: "POST",
       headers: hdrs,
@@ -3653,20 +3657,16 @@ test("readOnly mode, hard PC proxy read-only gate, and side-chats with increment
     });
     assert.equal(send1.status, 200);
     const send1Json = await send1.json();
-    assert.match(send1Json.contextSummary || "", /контекст основного чата · 2 сообщ/);
-    assert.match(sentPayloads[0].message, /JWT \+ httpOnly cookie/);
+    assert.equal(send1Json.contextSummary, undefined);
+    assert.doesNotMatch(sentPayloads[0].message, /httpOnly cookie/);
     assert.match(sentPayloads[0].message, /только чтение/);
 
-    // History endpoint emits a special 1-line user-authored context message right before the clean user question!
     const sideHistRes = await fetch(`${base}/app/api/sessions/history?key=${encodeURIComponent(side.key)}`, { headers: hdrs });
     const sideHist = await sideHistRes.json();
-    assert.equal(sideHist.messages[0].role, "user");
-    assert.equal(sideHist.messages[0].kind, "context");
-    assert.match(sideHist.messages[0].text, /контекст основного чата · 2 сообщ/);
-    assert.equal(sideHist.messages[1].role, "user");
-    assert.equal(sideHist.messages[1].text, "Почему именно JWT?");
+    assert.equal(sideHist.messages[0].text, "Почему именно JWT?");
+    assert.ok(!sideHist.messages.some((m) => m.kind === "context"));
 
-    // 5. Append new messages to parent -> next question in side-chat attaches ONLY the incremental delta!
+    // Parent updates remain invisible until explicitly requested.
     histories.get(parent.key).push(
       { id: "m3", role: "user", content: [{ type: "text", text: "Добавь refresh token" }], timestamp: 2000 },
       { id: "m4", role: "assistant", content: [{ type: "text", text: "Добавил ротацию refresh token в Redis" }], timestamp: 2001 }
@@ -3678,10 +3678,17 @@ test("readOnly mode, hard PC proxy read-only gate, and side-chats with increment
     });
     assert.equal(send2.status, 200);
     const send2Json = await send2.json();
-    assert.match(send2Json.contextSummary || "", /обновление из основного чата · \+2 сообщ/);
-    assert.match(sentPayloads[1].message, /\+2 новых сообщ/);
-    assert.match(sentPayloads[1].message, /ротацию refresh token в Redis/);
-    assert.doesNotMatch(sentPayloads[1].message, /Делаем новый модуль авторизации/);
+    assert.equal(send2Json.contextSummary, undefined);
+    assert.doesNotMatch(sentPayloads[1].message, /ротацию refresh token в Redis/);
+    assert.ok(!historyReads.includes(parent.key));
+    const context = (key, args = {}) => fetch(base + "/internal/parent-context", {
+      method: "POST", headers: hdrs, body: JSON.stringify({ sessionKey: key, args }),
+    });
+    const latest = await (await context(side.key, { limit: 1 })).json();
+    assert.deepEqual(latest.messages.map((m) => m.text), ["Добавил ротацию refresh token в Redis"]);
+    const hit = await (await context(side.key, { query: "JWT" })).json();
+    assert.deepEqual(hit.messages.map((m) => m.text), ["Выбрал JWT + httpOnly cookie"]);
+    assert.equal((await context(parent.key)).status, 403);
 
     // 6. Toggle readOnly OFF on side-chat -> allowed and notifies model
     const roOff = await fetch(`${base}/app/api/sessions/patch`, {
@@ -3727,6 +3734,7 @@ test("readOnly mode, hard PC proxy read-only gate, and side-chats with increment
     const detachedSide = listAfter.sessions.find((x) => x.key === side.key);
     assert.ok(detachedSide);
     assert.equal(detachedSide.sideChatOf, "");
+    assert.equal((await context(side.key)).status, 403);
   } finally {
     server.close();
     await fs.rm(tmp, { recursive: true, force: true });

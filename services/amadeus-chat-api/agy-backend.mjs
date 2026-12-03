@@ -1301,6 +1301,7 @@ export function createAgyBackend({
     let totalChars = 0;
     const MAX_CTX_CHARS = 16_000;
     for (const m of replayMsgs.slice(-24)) {
+      if (m.kind === "context") continue;
       const roleLbl = m.role === "assistant" ? "Assistant" : "User";
       const body = String(m.text || "").trim().slice(0, 2000);
       if (!body) continue;
@@ -1387,7 +1388,7 @@ export function createAgyBackend({
     const s = sessions.get(String(key || ""));
     if (!s) return [];
     const effWs = workspace || s.workspace || { mode: "none" };
-    return (s.messages || []).map((m) => {
+    return (s.messages || []).filter((m) => m.kind !== "context").map((m) => {
       const files = [];
       const seenFiles = new Set();
       const artifacts = [];
@@ -1977,8 +1978,6 @@ export function createAgyBackend({
     thinkingLevel = "",
     workspace = null,
     readOnly = undefined,
-    contextPrefix = "",
-    contextSummary = "",
     onDelta = () => {},
     onSteps = () => {},
     onStatus = () => {},
@@ -2006,16 +2005,6 @@ export function createAgyBackend({
     s.pendingQuestion = null;
     s.steps = [];
 
-    const cleanCtxSummary = typeof contextSummary === "string" ? contextSummary.replace(/\s+/g, " ").trim() : "";
-    if (cleanCtxSummary) {
-      s.messages.push({
-        id: "ctx_" + crypto.randomBytes(4).toString("hex"),
-        role: "user",
-        kind: "context",
-        text: cleanCtxSummary,
-        timestamp: Math.max(0, now - 1),
-      });
-    }
     const userMsg = {
       id: "u_" + crypto.randomBytes(4).toString("hex"),
       role: "user",
@@ -2040,9 +2029,6 @@ export function createAgyBackend({
         : `Пользователь прикрепил файлы (ознакомься с ними и ответь):\n${refs}`;
     }
     const prefixBlocks = [];
-    if (typeof contextPrefix === "string" && contextPrefix.trim()) {
-      prefixBlocks.push(contextPrefix.trim());
-    }
     if (effectiveReadOnly) {
       prefixBlocks.push(
         "[Режим «только чтение» (read-only): НЕ изменяй, НЕ создавай и НЕ удаляй файлы, НЕ запускай команды, изменяющие состояние (edit/write/delete/run_command/exec). Можно только читать файлы, искать и отвечать на вопросы.]"
@@ -2223,6 +2209,20 @@ export function createAgyBackend({
             ];
           }
         }
+        if (s.sideChatOf && pcProxy && getPcBridgeUrl && pcMcpScript) {
+          const url = new URL("/internal/parent-context", getPcBridgeUrl()).href;
+          const token = pcProxy.mintToken({ owner: ownerStr, sessionKey: s.key, purpose: "parent-context" });
+          mcpServers.push({
+            name: "side_chat",
+            command: process.execPath,
+            args: [pcMcpScript],
+            env: [
+              { name: "AMADEUS_CONTEXT_ONLY", value: "1" },
+              { name: "AMADEUS_PC_API_URL", value: url },
+              { name: "AMADEUS_PC_TOKEN", value: token },
+            ],
+          });
+        }
         try {
           fs.mkdirSync(cwd, { recursive: true, mode: 0o750 });
         } catch {}
@@ -2285,7 +2285,7 @@ export function createAgyBackend({
             return await rpcRequest(targetClient, "session/new", { cwd, mcpServers }, sessionInitTimeoutMs);
           } catch (err) {
             // Never launch a concurrent second session/new when the first one timed out!
-            if (isTimeoutError(err) || !mcpServers.length) throw err;
+            if (isTimeoutError(err) || !mcpServers.length || s.sideChatOf) throw err;
             console.error(`[agy-backend] session/new with MCP failed (${err?.message || err}); retrying without MCP`);
             mcpServers = [];
             return await rpcRequest(targetClient, "session/new", { cwd, mcpServers: [] }, sessionInitTimeoutMs);

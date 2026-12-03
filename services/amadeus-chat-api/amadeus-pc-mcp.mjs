@@ -423,7 +423,18 @@ async function toolExec(args = {}) {
   });
 }
 
-const TOOLS = [
+const TOOLS = process.env.AMADEUS_CONTEXT_ONLY === "1" ? [{
+  name: "amadeus_parent_context",
+  description: "Read missing context from this side chat’s own parent dialog only when needed. Omit query for recent messages, or provide a case-insensitive phrase.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      query: { type: "string" },
+      limit: { type: "integer", minimum: 1, maximum: 16 },
+    },
+    additionalProperties: false,
+  },
+}] : [
   {
     name: "status",
     description: "Check live connection status of the user's PC workspace mounted via Amadeus.",

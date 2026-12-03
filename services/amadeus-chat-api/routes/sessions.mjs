@@ -76,140 +76,6 @@ export async function handleSessionRoutes({
     });
   }
 
-  function sideChatMsgSig(m) {
-    if (!m || typeof m !== "object") return "";
-    return `${m.entryId || m.id || ""}|${Number(m.timestamp || 0)}|${String(m.text || "").length}`;
-  }
-
-  function formatParentMsgsForSideChat(msgs, maxTotalChars = 22000) {
-    if (!Array.isArray(msgs) || !msgs.length) return "";
-    const formatted = [];
-    for (const m of msgs) {
-      if (!m || (m.role !== "user" && m.role !== "assistant")) continue;
-      const who = m.role === "user" ? "Пользователь" : "Ассистент";
-      let body = String(m.text || "").trim();
-      if (body.length > 2200) body = body.slice(0, 2200) + "\n…[обрезано]";
-      const extras = [];
-      if (Array.isArray(m.tools) && m.tools.length) extras.push(`инструменты: ${m.tools.slice(0, 10).join(", ")}`);
-      if (Array.isArray(m.diffs) && m.diffs.length) {
-        extras.push(`изменены файлы: ${m.diffs.slice(0, 8).map((d) => d.name || d.path).filter(Boolean).join(", ")}`);
-      }
-      const metaLine = extras.length ? ` (${extras.join("; ")})` : "";
-      if (!body && !metaLine) continue;
-      formatted.push(`${who}${metaLine}:\n${body || "(без текста)"}`);
-    }
-    // Keep newest entries within budget
-    const kept = [];
-    let total = 0;
-    for (let i = formatted.length - 1; i >= 0; i--) {
-      const chunk = formatted[i];
-      if (kept.length > 0 && total + chunk.length + 2 > maxTotalChars) break;
-      kept.push(chunk);
-      total += chunk.length + 2;
-    }
-    kept.reverse();
-    return kept.join("\n\n");
-  }
-
-  async function buildSideChatParentSync(sideKey) {
-    const sideMeta = stateStore.getSession(sideKey);
-    const agySide = isAgySessionKey(sideKey) ? agyBackend.getSession(sideKey) : null;
-    const parentKey = String(sideMeta?.sideChatOf || agySide?.sideChatOf || "").trim();
-    if (!parentKey || !isSessionOwnedBy(parentKey, owner, stateStore)) return { promptBlock: "", summary: "" };
-
-    const parentMeta = stateStore.getSession(parentKey);
-    const agyParent = isAgySessionKey(parentKey) ? agyBackend.getSession(parentKey) : null;
-    const parentTitle = String(parentMeta?.title || agyParent?.title || "основной чат").trim();
-    const parentMsgs = (await loadNormalizedSessionHistory(parentKey)).filter((m) => m && m.kind !== "context");
-
-    const prevCount = Number(sideMeta?.sideChatSyncedCount || 0);
-    const prevSig = String(sideMeta?.sideChatSyncedTailSig || "");
-    const parts = [];
-    let summaryBase = "";
-
-    if (prevCount <= 0) {
-      const slice = parentMsgs.slice(-24);
-      const body = formatParentMsgsForSideChat(slice, 24000);
-      if (body) {
-        parts.push(
-          `[Сайд-чат привязан к основному диалогу «${parentTitle}». Актуальный контекст основного диалога (последние ${slice.length} из ${parentMsgs.length} сообщ.):\n\n${body}\n\nОтвечай на вопросы пользователя с учётом контекста основного диалога, не дублируя и не продолжая основную задачу без просьбы.]`
-        );
-        summaryBase = `контекст основного чата · ${slice.length} сообщ.`;
-      } else {
-        parts.push(`[Сайд-чат привязан к основному диалогу «${parentTitle}» (в основном диалоге пока нет завершённых сообщений).]`);
-        summaryBase = `контекст основного чата · 0 сообщ.`;
-      }
-    } else if (
-      parentMsgs.length > prevCount &&
-      (!prevSig || sideChatMsgSig(parentMsgs[prevCount - 1]) === prevSig)
-    ) {
-      const delta = parentMsgs.slice(prevCount);
-      const body = formatParentMsgsForSideChat(delta, 20000);
-      if (body) {
-        parts.push(
-          `[Обновления из основного диалога «${parentTitle}» (+${delta.length} новых сообщ. с твоего последнего ответа):\n\n${body}]`
-        );
-        summaryBase = `обновление из основного чата · +${delta.length} сообщ.`;
-      }
-    } else if (
-      parentMsgs.length < prevCount ||
-      (prevCount > 0 && prevSig && sideChatMsgSig(parentMsgs[prevCount - 1]) !== prevSig)
-    ) {
-      const slice = parentMsgs.slice(-16);
-      const body = formatParentMsgsForSideChat(slice, 20000);
-      if (body) {
-        parts.push(
-          `[Основной диалог «${parentTitle}» изменился — актуальный срез (${slice.length} из ${parentMsgs.length} сообщ.):\n\n${body}]`
-        );
-        summaryBase = `обновление контекста основного чата · ${slice.length} сообщ.`;
-      }
-    }
-
-    // Also attach live in-progress state if the parent dialog is actively running right now!
-    let hasLiveActive = false;
-    if (isAgySessionKey(parentKey)) {
-      const snap = agyBackend.getActiveRunSnapshot?.(parentKey);
-      if (snap) {
-        const liveLines = [];
-        if (snap.status) liveLines.push(`статус: ${snap.status}`);
-        if (Array.isArray(snap.steps) && snap.steps.length) {
-          liveLines.push(
-            `этапы: ${snap.steps.map((st) => `[${st.status}] ${st.title}`).join("; ")}`
-          );
-        }
-        if (Array.isArray(snap.tools) && snap.tools.length) {
-          liveLines.push(`инструменты: ${snap.tools.slice(-10).join(", ")}`);
-        }
-        if (snap.text && snap.text.trim()) {
-          liveLines.push(`текущий черновик ответа:\n${snap.text.trim().slice(-2000)}`);
-        }
-        if (liveLines.length) {
-          parts.push(`[Основной диалог «${parentTitle}» прямо сейчас в работе:\n${liveLines.join("\n")}]`);
-          hasLiveActive = true;
-        }
-      }
-    } else if ((activeRuns.get(parentKey)?.size || 0) > 0) {
-      parts.push(`[Основной диалог «${parentTitle}» прямо сейчас генерирует ответ.]`);
-      hasLiveActive = true;
-    }
-
-    const summary = summaryBase
-      ? hasLiveActive
-        ? `${summaryBase} · агент в работе`
-        : summaryBase
-      : hasLiveActive
-        ? `контекст основного чата · агент в работе`
-        : "";
-
-    const nextSig = parentMsgs.length ? sideChatMsgSig(parentMsgs[parentMsgs.length - 1]) : "";
-    stateStore.upsertSession(sideKey, {
-      owner,
-      sideChatSyncedCount: parentMsgs.length,
-      sideChatSyncedTailSig: nextSig,
-    });
-    return { promptBlock: parts.join("\n\n"), summary };
-  }
-
   // GET /app/api/sessions
   if (req.method === "GET" && pathname === "/app/api/sessions") {
     const result = await gateway.request("sessions.list", {
@@ -565,8 +431,6 @@ export async function handleSessionRoutes({
         readOnly: true,
         pinned: false,
         sideChatOf: parentKey,
-        sideChatSyncedCount: 0,
-        sideChatSyncedTailSig: "",
         projectId: inheritedProjectId,
         workspace: inheritedWorkspace,
       });
@@ -590,8 +454,6 @@ export async function handleSessionRoutes({
       readOnly: true,
       pinned: false,
       sideChatOf: parentKey,
-      sideChatSyncedCount: 0,
-      sideChatSyncedTailSig: "",
       projectId: inheritedProjectId,
       workspace: inheritedWorkspace,
     });
@@ -1267,7 +1129,6 @@ export async function handleSessionRoutes({
         markMirrorDesynced(stateStore, key, owner);
       }
 
-      const sideChatSync = await buildSideChatParentSync(key);
       const effectiveReadOnly =
         sessMeta?.readOnly !== undefined ? Boolean(sessMeta.readOnly) : Boolean(agySess.readOnly);
       const seenTools = new Set();
@@ -1281,8 +1142,6 @@ export async function handleSessionRoutes({
         workspace: sessMeta?.workspace || agySess.workspace || { mode: "none" },
         autoApprove: sessMeta?.autoApprove !== undefined ? Boolean(sessMeta.autoApprove) : Boolean(agySess.autoApprove ?? true),
         readOnly: effectiveReadOnly,
-        contextPrefix: sideChatSync.promptBlock,
-        contextSummary: sideChatSync.summary,
         onDelta: ({ runId, text, tools }) => {
           for (const t of tools || []) {
             if (!seenTools.has(t)) {
@@ -1358,7 +1217,6 @@ export async function handleSessionRoutes({
         status: "accepted",
         engine: "agy",
         mirrored: wantMirror,
-        ...(sideChatSync.summary ? { contextSummary: sideChatSync.summary } : {}),
       });
       return true;
     }
@@ -1408,14 +1266,9 @@ export async function handleSessionRoutes({
       const pathHint = ws.localPath ? ` (${ws.localPath})` : "";
       outgoing = `[Amadeus workspace: PC folder "${ws.name || "project"}"${devHint}${pathHint} via amadeus_* tools; clickable Explorer/artifact links supported via markdown link to explorer://rel/path or full local path]\n\n${userBody}`;
     }
-    const sideChatSync = await buildSideChatParentSync(key);
     const effectiveReadOnly = Boolean(sessMeta?.readOnly);
     const prevPromptReadOnly = Boolean(sessMeta?.lastPromptReadOnly);
     const ctxHeaderParts = [];
-    if (sideChatSync.summary) {
-      ctxHeaderParts.push(`<!--AMADEUS_CTX_SUMMARY:${sideChatSync.summary.replace(/-->/g, "—")}-->`);
-    }
-    if (sideChatSync.promptBlock) ctxHeaderParts.push(sideChatSync.promptBlock);
     if (effectiveReadOnly) {
       ctxHeaderParts.push(
         "[Режим «только чтение» (read-only): НЕ изменяй, НЕ создавай и НЕ удаляй файлы, НЕ запускай команды, изменяющие состояние. Можно только читать файлы, искать и отвечать на вопросы.]"
@@ -1510,7 +1363,6 @@ export async function handleSessionRoutes({
       runId: finalRunId,
       status: resp?.status,
       mirrored: Boolean(mirrorInfo),
-      ...(sideChatSync.summary ? { contextSummary: sideChatSync.summary } : {}),
     });
     return true;
   }

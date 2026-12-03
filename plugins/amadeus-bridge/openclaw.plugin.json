@@ -19,6 +19,7 @@
       "amadeus_exec",
       "amadeus_subagent",
       "amadeus_search_dialogs",
+      "amadeus_parent_context",
       "amadeus_search_project"
     ]
   },

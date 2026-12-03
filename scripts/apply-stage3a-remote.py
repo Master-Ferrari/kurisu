@@ -194,7 +194,7 @@ WantedBy=default.target
         cfg = json.loads(oc_cfg_path.read_text(encoding="utf-8"))
         also = cfg.setdefault("tools", {}).setdefault("alsoAllow", [])
         added_tools = []
-        for tname in ("amadeus_subagent", "amadeus_search_dialogs", "amadeus_search_project"):
+        for tname in ("amadeus_subagent", "amadeus_search_dialogs", "amadeus_search_project", "amadeus_parent_context"):
             if tname not in also:
                 also.append(tname)
                 added_tools.append(tname)

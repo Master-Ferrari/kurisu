@@ -207,5 +207,33 @@ export function createDialogSearchService({
     };
   }
 
-  return { search };
+  async function readParent(owner, sessionKey, { query = "", limit = 8 } = {}) {
+    const side = stateStore.getSession(sessionKey);
+    const key = side?.sideChatOf;
+    if (!key || side.owner !== owner || !isSessionOwnedBy(key, owner, stateStore)) {
+      throw Object.assign(new Error("No accessible parent dialog for this side chat"), { status: 403 });
+    }
+    const needle = String(query).trim().toLowerCase().slice(0, 256);
+    const count = Math.min(16, Math.max(1, Math.trunc(Number(limit)) || 8));
+    let history;
+    if (isAgySessionKey(key)) {
+      if (agyBackend.getSession(key)?.owner !== owner) {
+        throw Object.assign(new Error("Parent dialog unavailable"), { status: 403 });
+      }
+      history = agyBackend.getHistory(key);
+    } else {
+      const result = await gateway.request("chat.history", { sessionKey: key, limit: 600 });
+      history = formatHistoryMessages(result.messages);
+    }
+    const matches = history.filter((m) =>
+      (m.role === "user" || m.role === "assistant") && m.kind !== "context" && m.text &&
+      (!needle || m.text.toLowerCase().includes(needle))
+    );
+    const messages = matches.slice(-count).map(({ role, timestamp, text }) => ({
+      role, timestamp, text: text.length > 2400 ? makeSnippet(text, needle, 2400) : text,
+    }));
+    return { ok: true, messages, moreMatches: matches.length > messages.length };
+  }
+
+  return { search, readParent };
 }

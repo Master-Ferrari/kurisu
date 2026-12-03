@@ -5131,17 +5131,6 @@ async function sendMessage(overrideText = null, opts = null) {
         deliver,
       }),
     });
-    if (res?.contextSummary) {
-      const uIdx = state.messages.lastIndexOf(optimisticUserMsg);
-      const ctxMsg = {
-        role: 'user',
-        kind: 'context',
-        text: String(res.contextSummary),
-        timestamp: Math.max(0, optimisticUserMsg.timestamp - 1),
-      };
-      if (uIdx >= 0) state.messages.splice(uIdx, 0, ctxMsg);
-      else state.messages.push(ctxMsg);
-    }
     state.streamingRunId = res.runId || 'active';
     state.lastStreamEventAt = Date.now();
     draw();
