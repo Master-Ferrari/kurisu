@@ -22,6 +22,31 @@ export function formatShortTime(ts) {
   }
 }
 
+export function formatElapsed(startedAt, finishedAt = 0) {
+  const s = Number(startedAt || 0);
+  if (!s) return '';
+  const end = Number(finishedAt || 0) || Date.now();
+  const sec = Math.max(0, Math.floor((end - s) / 1000));
+  if (sec < 60) return `${sec}с`;
+  const m = Math.floor(sec / 60);
+  if (m < 60) return `${m}м ${String(sec % 60).padStart(2, '0')}с`;
+  const h = Math.floor(m / 60);
+  return `${h}ч ${String(m % 60).padStart(2, '0')}м`;
+}
+
+export function formatElapsedCompact(startedAt, finishedAt = 0) {
+  const s = Number(startedAt || 0);
+  if (!s) return '';
+  const end = Number(finishedAt || 0) || Date.now();
+  const sec = Math.max(0, Math.floor((end - s) / 1000));
+  if (sec < 60) return `${sec}с`;
+  const m = Math.floor(sec / 60);
+  if (m < 10) return `${m}м${String(sec % 60).padStart(2, '0')}с`;
+  if (m < 60) return `${m}м`;
+  const h = Math.floor(m / 60);
+  return `${h}ч${String(m % 60).padStart(2, '0')}м`;
+}
+
 export function formatTokensShort(n) {
   const v = Number(n || 0);
   if (!Number.isFinite(v) || v <= 0) return '0';

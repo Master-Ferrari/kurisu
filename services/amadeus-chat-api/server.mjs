@@ -220,6 +220,7 @@ export function createChatApiServer({
 
   const subagentManager = createSubagentManager({
     filePath: subagentsPath,
+    ...(agyBrainDir ? { brainDir: agyBrainDir } : {}),
     gateway,
     agyBackend,
     stateStore,
@@ -389,6 +390,7 @@ export function createChatApiServer({
         let set = activeRuns.get(sk);
         if (!set) {
           set = new Set();
+          set.startedAt = Date.now();
           activeRuns.set(sk, set);
         }
         set.add(p.runId);

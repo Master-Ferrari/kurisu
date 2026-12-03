@@ -1,6 +1,6 @@
 import { fitText, textWidth } from '/app/framemono/index.js';
 import { BRAILLE_SPINNER, PALETTE } from './constants.js';
-import { formatShortTime, formatTokensShort } from './formatters.js';
+import { formatElapsed, formatShortTime, formatTokensShort } from './formatters.js';
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js';
 
 function formatSubagentContext(sub) {
@@ -16,16 +16,6 @@ const PRESET_DEFS = [
   { id: 'artist', label: 'художник', engine: 'agy', mode: 'write' },
   { id: 'custom', label: 'своя задача', engine: 'openclaw', mode: 'read-only' },
 ];
-
-function formatElapsed(startedAt, finishedAt) {
-  const s = Number(startedAt || 0);
-  if (!s) return '';
-  const end = Number(finishedAt || 0) || Date.now();
-  const sec = Math.max(0, Math.round((end - s) / 1000));
-  if (sec < 60) return `${sec}с`;
-  const m = Math.floor(sec / 60);
-  return `${m}м ${sec % 60}с`;
-}
 
 export function buildSubagentsModal(ctx, m, modalCloseBtn) {
   const {
@@ -98,8 +88,9 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
       if (!msgs.length && sub?.prompt) {
         msgs.push({ role: 'user', text: sub.prompt });
       }
-      if (!msgs.length && sub?.outputText) {
-        msgs.push({ role: 'assistant', text: sub.outputText });
+      const hasAssistantMsg = msgs.some((x) => x.role === 'assistant' && String(x.text || '').trim());
+      if (!hasAssistantMsg && sub?.outputText) {
+        msgs.push({ role: 'assistant', text: sub.outputText, tools: sub.tools || [], streaming: isRunning });
       }
       msgs.forEach((msg, mi) => {
         const isU = msg.role === 'user';
@@ -140,7 +131,7 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
       engTag,
       sub?.mode || 'read-only',
       ctxStr,
-      formatElapsed(sub?.startedAt, sub?.finishedAt),
+      formatElapsed(sub?.startedAt, isRunning ? 0 : sub?.finishedAt),
     ]
       .filter(Boolean)
       .join(' · ');
@@ -586,7 +577,9 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
       const icon = isRun ? spin : sub.status === 'done' ? '✓' : sub.status === 'error' ? '✕' : '○';
       const stCol = isRun ? PALETTE.amber : sub.status === 'done' ? PALETTE.green : sub.status === 'error' ? PALETTE.negative : PALETTE.dim;
       const engStr = sub.engine === 'agy' ? 'AGY' : 'openclaw';
-      const timeStr = isRun ? formatElapsed(sub.startedAt, 0) : formatShortTime(sub.finishedAt || sub.updatedAt);
+      const timeStr = isRun
+        ? formatElapsed(sub.startedAt, 0)
+        : formatElapsed(sub.startedAt, sub.finishedAt) || formatShortTime(sub.finishedAt || sub.updatedAt);
 
       // Right-aligned action buttons on top line of card
       const btns = [];

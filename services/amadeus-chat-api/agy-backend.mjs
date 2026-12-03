@@ -740,6 +740,49 @@ export function createAgyBackend({
     return out;
   }
 
+  function getActiveRunSnapshot(key) {
+    const k = String(key || "");
+    if (!k) return null;
+    const s = sessions.get(k);
+    const r = running.get(k);
+    if (r) {
+      const acpSid = r.acpSessionId || s?.conversationId || "";
+      const col = acpSid ? activeTurns.get(acpSid) : null;
+      return {
+        runId: r.runId,
+        startedAt: Number(r.startedAt || 0),
+        status: String(col?.lastStatus || r.lastStatus || ""),
+        text: String(col?.accumulatedText || ""),
+        tools: col?.toolsSet ? [...col.toolsSet] : [],
+        steps:
+          Array.isArray(col?.latestSteps) && col.latestSteps.length
+            ? col.latestSteps
+            : Array.isArray(s?.steps)
+              ? s.steps
+              : [],
+      };
+    }
+    if (s?.conversationId) {
+      const bg = bgTurns.get(s.conversationId);
+      if (bg) {
+        return {
+          runId: bg.runId,
+          startedAt: Number(bg.startedAt || 0),
+          status: String(bg.lastStatus || ""),
+          text: String(bg.accumulatedText || ""),
+          tools: bg.toolsSet ? [...bg.toolsSet] : [],
+          steps:
+            Array.isArray(bg.latestSteps) && bg.latestSteps.length
+              ? bg.latestSteps
+              : Array.isArray(s.steps)
+                ? s.steps
+                : [],
+        };
+      }
+    }
+    return null;
+  }
+
   function rpcSend(client, obj) {
     if (!client || !client.proc || !client.proc.stdin || client.proc.killed) {
       throw new Error("AGY ACP process not running");
@@ -1115,7 +1158,8 @@ export function createAgyBackend({
     );
     const activityTs = Number(s.updatedAt || s.createdAt || 0);
     const lastReadAt = Number(meta?.lastReadAt || s.lastReadAt || 0);
-    const hasActiveRun = running.has(s.key);
+    const activeSnap = getActiveRunSnapshot(s.key);
+    const hasActiveRun = Boolean(activeSnap);
     const modelId = meta?.model || s.model || "agy/gemini-4-neon";
     const inferredLimit = String(modelId).toLowerCase().includes("claude") ? 200_000 : 1_000_000;
     const tm = meta?.telegramMirror && typeof meta.telegramMirror === "object" ? meta.telegramMirror : null;
@@ -1136,6 +1180,7 @@ export function createAgyBackend({
       pinned: Boolean(meta?.pinned !== undefined ? meta.pinned : s.pinned),
       autoApprove: meta?.autoApprove !== undefined ? Boolean(meta.autoApprove) : Boolean(s.autoApprove ?? true),
       hasActiveRun,
+      activeRunStartedAt: activeSnap?.startedAt || 0,
       unread: !hasActiveRun && lastReadAt > 0 && activityTs > lastReadAt,
       lastReadAt,
       model: modelId,
@@ -1692,22 +1737,39 @@ export function createAgyBackend({
       }
       if (name === "invoke_subagent") {
         const callId = String(upd.toolCallId || `agy_sub_${crypto.randomBytes(4).toString("hex")}`);
-        const st =
-          upd.status === "completed"
-            ? "done"
-            : upd.status === "failed" || upd.status === "error"
-              ? "error"
-              : "running";
-        const rawOut = upd.rawOutput || upd.output || upd.result || "";
-        const outStr = typeof rawOut === "string" ? rawOut : rawOut ? JSON.stringify(rawOut).slice(0, 2000) : "";
+        // invoke_subagent runs the child agent asynchronously in the background:
+        // upd.status === "completed" only means the subagent was spawned, NOT that it finished!
+        const st = upd.status === "failed" || upd.status === "error" ? "error" : "running";
+        const collectOutText = (val, depth = 0) => {
+          if (val === undefined || val === null || depth > 4) return "";
+          if (typeof val === "string") return val;
+          if (Array.isArray(val)) return val.map((x) => collectOutText(x, depth + 1)).filter(Boolean).join("\n");
+          if (typeof val === "object") {
+            if (typeof val.text === "string") return val.text;
+            if (val.content !== undefined) return collectOutText(val.content, depth + 1);
+            try {
+              return JSON.stringify(val);
+            } catch {
+              return "";
+            }
+          }
+          return String(val);
+        };
+        const rawOut = upd.rawOutput ?? upd.output ?? upd.result ?? null;
+        const outParts = [collectOutText(rawOut), collectOutText(upd.content)].filter(Boolean);
+        const combinedOut = outParts.join("\n").trim();
         let subConvId =
           rawOut && typeof rawOut === "object" && typeof rawOut.conversationId === "string"
             ? rawOut.conversationId
             : "";
-        if (!subConvId && outStr) {
-          const cidM = outStr.match(/\b([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/i);
+        if (!subConvId && combinedOut) {
+          const cidM =
+            combinedOut.match(/"conversationId"\s*:\s*"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"/i) ||
+            combinedOut.match(/\b([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/i);
           if (cidM) subConvId = cidM[1];
         }
+        const isLaunchBoilerplate = /created the following subagent|logAbsoluteUri|"conversationId"/i.test(combinedOut);
+        const cleanOut = st === "error" ? combinedOut.slice(0, 2000) : isLaunchBoilerplate ? "" : combinedOut.slice(0, 2000);
         onBackgroundEvent({
           owner: s.owner,
           sessionKey: s.key,
@@ -1715,11 +1777,11 @@ export function createAgyBackend({
           callId,
           role: String(args.Role || args.TypeName || "subagent"),
           typeName: String(args.TypeName || "subagent"),
-          prompt: String(args.Prompt || "").slice(0, 600),
+          prompt: String(args.Prompt || "").slice(0, 1200),
           model: String(args.Model || "inherit"),
           status: st,
           ...(subConvId ? { conversationId: subConvId } : {}),
-          output: outStr,
+          ...(cleanOut ? { output: cleanOut } : {}),
         });
       }
       if (upd.status !== "completed") {
@@ -1819,6 +1881,8 @@ export function createAgyBackend({
         const seenBgTools = new Set();
         bg = {
           runId: bgRunId,
+          startedAt: Date.now(),
+          lastStatus: "",
           accumulatedText: "",
           toolsSet: new Set(),
           latestSteps: null,
@@ -1848,6 +1912,7 @@ export function createAgyBackend({
             onBackgroundEvent({ owner: s.owner, sessionKey: s.key, kind: "steps", runId, steps });
           },
           onStatus: ({ runId, text }) => {
+            if (typeof text === "string") bg.lastStatus = text;
             onBackgroundEvent({ owner: s.owner, sessionKey: s.key, kind: "status", runId, text });
           },
         };
@@ -1922,6 +1987,7 @@ export function createAgyBackend({
     s.model = useModel;
     s.thinkingLevel = useEffort;
     s.pendingQuestion = null;
+    s.steps = [];
 
     const userMsg = {
       id: "u_" + crypto.randomBytes(4).toString("hex"),
@@ -2038,8 +2104,17 @@ export function createAgyBackend({
     }
 
     const ownerStr = String(owner);
-    const activeEntry = { runId, owner: ownerStr, acpSessionId: s.conversationId || "", aborted: false, startedAt: Date.now() };
+    const activeEntry = { runId, owner: ownerStr, acpSessionId: s.conversationId || "", aborted: false, startedAt: Date.now(), lastStatus: "отправка…" };
     running.set(s.key, activeEntry);
+    let collector = null;
+    const rawOnStatus = onStatus;
+    onStatus = (ev) => {
+      if (ev && typeof ev.text === "string") {
+        activeEntry.lastStatus = ev.text;
+        if (collector) collector.lastStatus = ev.text;
+      }
+      rawOnStatus?.(ev);
+    };
 
     const isTimeoutError = (err) => /AGY ACP timeout/i.test(String(err?.message || err || ""));
     const checkAborted = () => {
@@ -2052,7 +2127,6 @@ export function createAgyBackend({
     (async () => {
       let acpSid = "";
       let client = null;
-      let collector = null;
       try {
         let cwd = path.join(userBase, ownerStr);
         let mcpServers = [];
@@ -2272,6 +2346,7 @@ export function createAgyBackend({
 
         collector = {
           runId,
+          lastStatus: activeEntry.lastStatus || "",
           accumulatedText: "",
           toolsSet: new Set(),
           latestSteps: null,
@@ -2383,6 +2458,7 @@ export function createAgyBackend({
     abortTurn,
     shutdown: shutdownAcp,
     getActiveRuns,
-    hasActiveRun: (key) => running.has(String(key || "")),
+    getActiveRunSnapshot,
+    hasActiveRun: (key) => Boolean(getActiveRunSnapshot(key)),
   };
 }

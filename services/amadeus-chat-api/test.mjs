@@ -16,6 +16,7 @@ import {
 import { decodeLoginCodeTimestamp } from "./login-codes.mjs";
 import { createChatApiServer } from "./server.mjs";
 import { StateStore } from "./state-store.mjs";
+import { createSubagentManager, readAgyBrainTranscript } from "./subagents.mjs";
 import { shortenTopicTitle } from "./topic-titles.mjs";
 import {
   classifySession,
@@ -3261,6 +3262,289 @@ test("AGY and OpenClaw history capture exec commands, exit codes, and stdout/std
     assert.equal(ocHist[1].diffs[0].name, "amadeus-test.txt");
     assert.equal(ocHist[1].diffs[0].storageRel, "amadeus-test.txt");
     assert.equal(ocHist[1].diffs[0].added, 2);
+  } finally {
+    agy.shutdown();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("readAgyBrainTranscript and native AGY subagent manager recover full logs, send_message reports, and live running progress", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "amadeus-sub-transcript-"));
+  const brainDir = path.join(tmp, "brain");
+  const parentCid = "11111111-1111-4111-8111-111111111111";
+  const doneCid = "22222222-2222-4222-8222-222222222222";
+  const runningCid = "33333333-3333-4333-8333-333333333333";
+
+  try {
+    // 1. Finished subagent with SYSTEM_MESSAGE (>4000 chars), tool_calls, send_message report, and final PLANNER_RESPONSE
+    const doneLogs = path.join(brainDir, doneCid, ".system_generated", "logs");
+    await fs.mkdir(doneLogs, { recursive: true });
+    const longTask = "Прочитай все файлы модуля UI и реализуй HUD. " + "x".repeat(4200);
+    const doneRows = [
+      {
+        step_index: 0,
+        source: "SYSTEM",
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        created_at: "2026-12-02T23:47:17Z",
+        content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-02T23:47:17Z sender=${parentCid} priority=MESSAGE_PRIORITY_HIGH content=${longTask}\n</SYSTEM_MESSAGE>`,
+      },
+      {
+        step_index: 1,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-02T23:48:00Z",
+        model: "gemini-4-hydrogen-tiered-high",
+        input_tokens: 9200,
+        cache_read_tokens: 12000,
+        output_tokens: 350,
+        tool_calls: [
+          {
+            name: "mcp_pc_read",
+            args: { path: '"src/Hud.cs"', toolSummary: '"Read Hud.cs"' },
+          },
+        ],
+      },
+      {
+        step_index: 2,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-02T23:56:08Z",
+        model: "gemini-4-hydrogen-tiered-high",
+        input_tokens: 2500,
+        cache_read_tokens: 120000,
+        output_tokens: 1800,
+        tool_calls: [
+          {
+            name: "send_message",
+            args: {
+              Recipient: JSON.stringify(parentCid),
+              Message: JSON.stringify("## Итог работы HUD\n- Реализованы все панели\n- `dotnet build`: 0 ошибок"),
+            },
+          },
+        ],
+      },
+      {
+        step_index: 3,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-02T23:56:18Z",
+        model: "gemini-4-hydrogen-tiered-high",
+        input_tokens: 3900,
+        cache_read_tokens: 124000,
+        output_tokens: 110,
+        content: "Готово. Отчёт отправлен координатору.",
+      },
+    ];
+    await fs.writeFile(path.join(doneLogs, "transcript.jsonl"), doneRows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+
+    const parsedDone = readAgyBrainTranscript(doneCid, { brainDir });
+    assert.ok(parsedDone);
+    assert.equal(parsedDone.status, "done");
+    assert.equal(parsedDone.parentConversationId, parentCid);
+    assert.equal(parsedDone.startedAt, Date.parse("2026-12-02T23:47:17Z"));
+    assert.equal(parsedDone.finishedAt, Date.parse("2026-12-02T23:56:18Z"));
+    assert.ok(parsedDone.tools.includes("mcp_pc_read"));
+    assert.ok(parsedDone.messages.some((m) => m.role === "user" && m.text.includes("реализуй HUD")));
+    assert.ok(parsedDone.messages.some((m) => m.role === "assistant" && m.text.includes("Итог работы HUD")));
+    assert.ok(parsedDone.messages.some((m) => m.role === "assistant" && m.text.includes("Готово.")));
+    assert.match(parsedDone.lastAssistantText, /Итог работы HUD/);
+
+    // 2. Currently running subagent (only tool calls so far, no final content)
+    const runLogs = path.join(brainDir, runningCid, ".system_generated", "logs");
+    await fs.mkdir(runLogs, { recursive: true });
+    const nowIso = new Date().toISOString();
+    const runRows = [
+      {
+        step_index: 0,
+        source: "SYSTEM",
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        created_at: nowIso,
+        content: `<SYSTEM_MESSAGE>\n[Message] sender=${parentCid} content=Проверь сеть и UDP\n</SYSTEM_MESSAGE>`,
+      },
+      {
+        step_index: 1,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: nowIso,
+        model: "gemini-4-hydrogen-tiered-high",
+        input_tokens: 5000,
+        cache_read_tokens: 0,
+        output_tokens: 200,
+        tool_calls: [
+          { name: "mcp_pc_read", args: { path: '"src/Net/Udp.cs"', toolSummary: '"Read Udp.cs"' } },
+        ],
+      },
+    ];
+    await fs.writeFile(path.join(runLogs, "transcript.jsonl"), runRows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+
+    const parsedRun = readAgyBrainTranscript(runningCid, { brainDir });
+    assert.ok(parsedRun);
+    assert.equal(parsedRun.status, "running");
+    assert.equal(parsedRun.finishedAt, 0);
+    assert.ok(parsedRun.messages.some((m) => m.role === "assistant" && m.text.includes("Read Udp.cs")));
+
+    // 3. Parent transcript with "Created the following subagent" -> auto-discovery for legacy record with empty convId!
+    const parentLogs = path.join(brainDir, parentCid, ".system_generated", "logs");
+    await fs.mkdir(parentLogs, { recursive: true });
+    const parentRows = [
+      {
+        step_index: 10,
+        source: "MODEL",
+        type: "GENERIC",
+        status: "DONE",
+        created_at: "2026-12-02T23:47:17Z",
+        content: `Created the following subagent:\n{\n  "conversationId": "${doneCid}"\n}`,
+      },
+    ];
+    await fs.writeFile(path.join(parentLogs, "transcript.jsonl"), parentRows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+
+    const subStorePath = path.join(tmp, "subagents.json");
+    await fs.writeFile(
+      subStorePath,
+      JSON.stringify({
+        items: [
+          {
+            id: "nat_agy_legacy_1",
+            owner: "364441410",
+            parentSessionKey: "agy:364441410:parent1",
+            childSessionKey: "",
+            conversationId: "",
+            engine: "agy",
+            role: "View and UI HUD Worker",
+            prompt: "Прочитай все файлы модуля UI и реализуй HUD.",
+            status: "done",
+            tools: [],
+            outputText: "",
+            native: true,
+            startedAt: Date.parse("2026-12-02T23:47:15Z"),
+            updatedAt: Date.parse("2026-12-02T23:47:16Z"),
+            finishedAt: Date.parse("2026-12-02T23:47:16Z"),
+          },
+        ],
+      })
+    );
+
+    const mgr = createSubagentManager({
+      filePath: subStorePath,
+      brainDir,
+      agyBackend: {
+        getSession: (k) => (k === "agy:364441410:parent1" ? { key: k, conversationId: parentCid } : null),
+      },
+    });
+    const hist = await mgr.getHistory({ id: "nat_agy_legacy_1", owner: "364441410", agentId: "admin" });
+    assert.equal(hist.subagent.conversationId, doneCid);
+    assert.equal(hist.subagent.status, "done");
+    assert.equal(hist.subagent.finishedAt, Date.parse("2026-12-02T23:56:18Z"));
+    assert.ok(hist.subagent.contextUsed > 100000);
+    assert.match(hist.subagent.outputText, /Итог работы HUD/);
+    assert.ok(hist.messages.some((m) => m.role === "assistant" && m.text.includes("Итог работы HUD")));
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("AGY getActiveRunSnapshot exposes live steps, status, and startedAt + invoke_subagent parses upd.content", async () => {
+  const { createAgyBackend } = await import("./agy-backend.mjs");
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "amadeus-agy-snap-"));
+  const fakeAgy = path.join(tmp, "fake-agy.mjs");
+  const subConvId = "44444444-4444-4444-8444-444444444444";
+  const fakeScript = `#!${process.execPath}
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+  } else if (msg.method === "session/new") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "snap-sid-1" } });
+  } else if (msg.method === "session/set_model") {
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+  } else if (msg.method === "session/prompt") {
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "snap-sid-1",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "tc-steps",
+          title: "update_steps",
+          rawInput: { steps: [{ title: "Шаг 1", status: "done" }, { title: "Шаг 2", status: "in_progress" }] },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "snap-sid-1",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "tc-sub-1",
+          title: "invoke_subagent",
+          status: "completed",
+          rawInput: { Role: "HUD Worker", TypeName: "worker", Prompt: "Сделай HUD" },
+          content: [{ type: "content", content: { type: "text", text: 'Created the following subagent:\\n{"conversationId":"${subConvId}"}' } }],
+        },
+      },
+    });
+    setTimeout(() => {
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: "snap-sid-1",
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Готово!" } },
+        },
+      });
+      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+    }, 350);
+  }
+});
+`;
+  await fs.writeFile(fakeAgy, fakeScript, { mode: 0o755 });
+
+  const bgEvents = [];
+  const agy = createAgyBackend({
+    filePath: path.join(tmp, "agy-sessions.json"),
+    agyBin: fakeAgy,
+    userBase: path.join(tmp, "repos"),
+    onBackgroundEvent: (ev) => bgEvents.push(ev),
+  });
+  try {
+    const s = agy.createSession("364441410", { title: "snap test", model: "agy/gemini-4-neon", thinkingLevel: "high" });
+    let midSnap = null;
+    await new Promise((resolve, reject) => {
+      agy.sendTurn({
+        sessionKey: s.key,
+        owner: "364441410",
+        text: "запусти тест",
+        onSteps: () => {
+          midSnap = agy.getActiveRunSnapshot(s.key);
+        },
+        onFinal: resolve,
+        onError: (e) => reject(new Error(e.error)),
+      });
+    });
+    assert.ok(midSnap, "snapshot should be present while turn is active");
+    assert.ok(midSnap.startedAt > 0);
+    assert.equal(midSnap.steps.length, 2);
+    assert.equal(midSnap.steps[1].title, "Шаг 2");
+    assert.equal(midSnap.steps[1].status, "in_progress");
+
+    const subEv = bgEvents.find((e) => e.kind === "native_subagent");
+    assert.ok(subEv, "native_subagent event should be emitted");
+    assert.equal(subEv.conversationId, subConvId);
+    assert.equal(subEv.status, "running");
+    assert.equal(subEv.output, undefined);
   } finally {
     agy.shutdown();
     await fs.rm(tmp, { recursive: true, force: true });

@@ -26,6 +26,7 @@ import {
 } from './modules/constants.js';
 import {
   formatBytes,
+  formatElapsedCompact,
   formatShortTime,
   getDeviceDisplayName,
   isDesktopOutdated,
@@ -149,6 +150,7 @@ const state = {
   streamRevealRaf: null,
   streamRevealLastTs: 0,
   streamingRunId: null,
+  streamingStartedAt: 0,
   streamingStatus: '',
   streamingSteps: [],
   pendingQuestion: null,
@@ -1267,7 +1269,10 @@ function buildSessionItems(innerW) {
     const wsTag = ws.mode === 'pc' ? 'пк' : ws.mode === 'vm' ? 'вм' : '';
     const engTag = s.source === 'agy' ? 'agy' : 'cdx';
     const tgTag = s.source === 'telegram' ? 'tg' : '';
-    const timeTag = formatShortTime(s.updatedAt);
+    const runStart = isWorking
+      ? Number((isActive && state.streamingStartedAt) || s.activeRunStartedAt || s.updatedAt || 0)
+      : 0;
+    const timeTag = isWorking && runStart ? formatElapsedCompact(runStart, 0) : formatShortTime(s.updatedAt);
 
     // Fixed-width aligned tag column (no brackets) + aligned date column
     const tagRuns = [];
@@ -1282,7 +1287,7 @@ function buildSessionItems(innerW) {
     }
     if (showDate) {
       const paddedTime = (timeTag || '').padStart(dateColW, ' ');
-      tagRuns.push({ text: (showTags ? ' ' : '') + paddedTime, color: PALETTE.dim });
+      tagRuns.push({ text: (showTags ? ' ' : '') + paddedTime, color: isWorking && runStart ? PALETTE.amber : PALETTE.dim });
     }
 
     // Status glyph: bold yellow '?' = waiting for user's answer, blinking yellow dot = working, green = unread, hollow = read
@@ -2745,6 +2750,7 @@ async function logoutApp() {
   state.queuedBySession = {};
   state.pendingPairing = null;
   state.streamingRunId = null;
+  state.streamingStartedAt = 0;
   state.streamingText = '';
   state.streamingStatus = '';
   state.rightView = 'chat';
@@ -3047,6 +3053,7 @@ async function compactActiveSession(targetKey = state.activeKey) {
       state.modal = null;
       if (key === state.activeKey) {
         state.streamingRunId = res.runId || 'active';
+        state.streamingStartedAt = Date.now();
         stopStreamRevealLoop();
         state.streamingText = '';
         state.streamingTargetText = '';
@@ -3351,6 +3358,53 @@ async function deleteSession(key) {
   }
 }
 
+function inferActiveRunStart(messages) {
+  if (!Array.isArray(messages) || !messages.length) return 0;
+  const now = Date.now();
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m && m.role === 'user') {
+      const ts = Number(m.timestamp || 0);
+      if (ts > 0 && ts <= now && now - ts < 6 * 60 * 60 * 1000) return ts;
+      break;
+    }
+  }
+  return 0;
+}
+
+function syncActiveRunFromHistory(hist) {
+  if (!hist || !hist.hasActiveRun) return;
+  if (!state.streamingRunId) {
+    state.streamingRunId = hist.activeRunId || 'active';
+    startStreamWatchdog();
+  }
+  const srvStart = Number(hist.activeRunStartedAt || 0);
+  if (srvStart > 0) {
+    state.streamingStartedAt = srvStart;
+  } else if (!state.streamingStartedAt) {
+    const s = activeSession();
+    state.streamingStartedAt = Number(s?.activeRunStartedAt || 0) || inferActiveRunStart(hist.messages) || Date.now();
+  }
+  if (Array.isArray(hist.steps) && hist.steps.length) {
+    state.streamingSteps = hist.steps;
+  }
+  const srvStatus = String(hist.activeRunStatus || '').trim();
+  if (srvStatus && (!state.streamingStatus || state.streamingStatus === 'отправка…' || state.streamingStatus === 'ожидание ответа…')) {
+    state.streamingStatus = srvStatus;
+  } else if (!state.streamingStatus && state.streamingSteps.length) {
+    const curStep = state.streamingSteps.find((st) => st && st.status === 'in_progress' && st.title);
+    if (curStep?.title) state.streamingStatus = String(curStep.title).trim();
+  }
+  if (typeof hist.activeRunText === 'string' && hist.activeRunText && !state.streamingText) {
+    state.streamingText = hist.activeRunText;
+    state.streamingTargetText = hist.activeRunText;
+    state.streamingShownLen = hist.activeRunText.length;
+  }
+  if (Array.isArray(hist.activeRunTools) && hist.activeRunTools.length && !state.activeTools.length) {
+    state.activeTools = [...hist.activeRunTools];
+  }
+}
+
 async function refreshActiveHistory(forceClearIfIdle = false) {
   const key = state.activeKey;
   if (!key) return;
@@ -3366,10 +3420,14 @@ async function refreshActiveHistory(forceClearIfIdle = false) {
     if (s) {
       s.pendingQuestion = hist.pendingQuestion || null;
       if (hist.workspace) s.workspace = hist.workspace;
+      if (hist.activeRunStartedAt) s.activeRunStartedAt = hist.activeRunStartedAt;
     }
-    if (!hist.hasActiveRun && (forceClearIfIdle || state.streamingRunId)) {
+    if (hist.hasActiveRun) {
+      syncActiveRunFromHistory(hist);
+    } else if (forceClearIfIdle || state.streamingRunId) {
       stopStreamWatchdog();
       state.streamingRunId = null;
+      state.streamingStartedAt = 0;
       state.streamingText = '';
       state.streamingStatus = '';
       state.streamingSteps = [];
@@ -3416,6 +3474,7 @@ async function selectSession(key, opts = {}) {
   state.messageRowMap = [];
   state.loadingHistory = true;
   state.streamingRunId = null;
+  state.streamingStartedAt = 0;
   state.streamingText = '';
   state.streamingStatus = '';
   state.streamingSteps = [];
@@ -3448,10 +3507,10 @@ async function selectSession(key, opts = {}) {
     if (s) {
       s.pendingQuestion = hist.pendingQuestion || null;
       if (hist.workspace) s.workspace = hist.workspace;
+      if (hist.activeRunStartedAt) s.activeRunStartedAt = hist.activeRunStartedAt;
     }
     if (hist.hasActiveRun) {
-      state.streamingRunId = 'active';
-      startStreamWatchdog();
+      syncActiveRunFromHistory(hist);
     }
     draw();
     if (state.screen === 'main') {
@@ -3787,9 +3846,26 @@ async function spawnSubagent(payload) {
   return null;
 }
 
-async function loadSubagentHistory(id) {
-  state.subagentDetail = { id, loading: true, error: '', subagent: state.subagentDetail?.subagent || null, messages: [] };
-  draw();
+let subagentDetailPollTimer = null;
+function stopSubagentDetailPoll() {
+  if (subagentDetailPollTimer) {
+    clearTimeout(subagentDetailPollTimer);
+    subagentDetailPollTimer = null;
+  }
+}
+
+async function loadSubagentHistory(id, { silent = false } = {}) {
+  stopSubagentDetailPoll();
+  if (!silent || state.subagentDetail?.id !== id) {
+    state.subagentDetail = {
+      id,
+      loading: true,
+      error: '',
+      subagent: state.subagentDetail?.id === id ? state.subagentDetail.subagent : null,
+      messages: state.subagentDetail?.id === id ? state.subagentDetail.messages || [] : [],
+    };
+    draw();
+  }
   try {
     const data = await api(`/app/api/subagents/history?id=${encodeURIComponent(id)}`);
     if (state.subagentDetail?.id !== id) return;
@@ -3801,8 +3877,21 @@ async function loadSubagentHistory(id) {
       messages: Array.isArray(data.messages) ? data.messages : [],
     };
     if (data.subagent) upsertSubagentInState(data.subagent);
+    if (
+      data.subagent?.status === 'running' &&
+      state.modal?.kind === 'subagents' &&
+      state.modal.view === 'detail' &&
+      state.modal.detailId === id
+    ) {
+      subagentDetailPollTimer = setTimeout(() => {
+        subagentDetailPollTimer = null;
+        if (state.modal?.kind === 'subagents' && state.modal.view === 'detail' && state.modal.detailId === id) {
+          loadSubagentHistory(id, { silent: true }).catch(() => {});
+        }
+      }, 4000);
+    }
   } catch (err) {
-    if (state.subagentDetail?.id === id) {
+    if (state.subagentDetail?.id === id && !silent) {
       state.subagentDetail = { id, loading: false, error: err.message || 'не удалось загрузить лог', subagent: null, messages: [] };
     }
   } finally {
@@ -4874,6 +4963,7 @@ async function sendMessage(overrideText = null, opts = null) {
   });
   stopStreamRevealLoop();
   state.streamingRunId = 'pending';
+  state.streamingStartedAt = Date.now();
   state.streamingText = '';
   state.streamingStatus = 'отправка…';
   state.streamingSteps = [];
@@ -4901,6 +4991,7 @@ async function sendMessage(overrideText = null, opts = null) {
   } catch (err) {
     stopStreamWatchdog();
     state.streamingRunId = null;
+    state.streamingStartedAt = 0;
     state.messages.push({ role: 'assistant', text: `ошибка отправки: ${err.message}` });
     draw();
     frame.scrollToBottom('scroll-messages');
@@ -4913,6 +5004,7 @@ async function abortRun({ skipHistoryRefresh = false } = {}) {
   stopStreamWatchdog();
   stopStreamRevealLoop();
   state.streamingRunId = null;
+  state.streamingStartedAt = 0;
   state.streamingText = '';
   state.streamingStatus = '';
   state.streamingSteps = [];
@@ -5039,6 +5131,11 @@ async function handleStreamEvent(eventName, rawData) {
     if (eventName === 'status') {
       if (p.sessionKey !== state.activeKey) return;
       state.lastStreamEventAt = Date.now();
+      if (!state.streamingRunId) {
+        state.streamingRunId = p.runId || 'active';
+        startStreamWatchdog();
+      }
+      if (!state.streamingStartedAt) state.streamingStartedAt = Date.now();
       const nextStatus = String(p.text || '').trim();
       if (nextStatus !== state.streamingStatus) {
         state.streamingStatus = nextStatus;
@@ -5049,6 +5146,11 @@ async function handleStreamEvent(eventName, rawData) {
     if (eventName === 'steps') {
       if (p.sessionKey !== state.activeKey) return;
       state.lastStreamEventAt = Date.now();
+      if (!state.streamingRunId) {
+        state.streamingRunId = p.runId || 'active';
+        startStreamWatchdog();
+      }
+      if (!state.streamingStartedAt) state.streamingStartedAt = Date.now();
       state.streamingSteps = Array.isArray(p.steps) ? p.steps : [];
       const curStep = state.streamingSteps.find((st) => st && st.status === 'in_progress' && st.title);
       if (curStep?.title) state.streamingStatus = String(curStep.title).trim();
@@ -5117,6 +5219,7 @@ async function handleStreamEvent(eventName, rawData) {
           return;
         }
         state.streamingRunId = p.runId || state.streamingRunId || 'active';
+        if (!state.streamingStartedAt) state.streamingStartedAt = Date.now();
         const t = extractText(p.message);
         if (t) {
           state.streamingStatus = 'пишет…';
@@ -5133,8 +5236,10 @@ async function handleStreamEvent(eventName, rawData) {
         stopStreamWatchdog();
         stopStreamRevealLoop();
         state.streamingRunId = null;
+        state.streamingStartedAt = 0;
         state.streamingText = '';
         state.streamingStatus = '';
+        state.streamingSteps = [];
         state.activeTools = [];
         if (p.state === 'final') {
           playSfx('reply');

@@ -90,14 +90,27 @@ export async function handleSessionRoutes({
       const k = s.key || s.sessionKey;
       if (isSubagentSessionKey(k, stateStore)) continue;
       if (isSessionOwnedBy(k, owner, stateStore)) {
-        const enriched = { ...s, hasActiveRun: Boolean(s.hasActiveRun) || (activeRuns.get(k)?.size || 0) > 0 };
+        const runSet = activeRuns.get(k);
+        const enriched = {
+          ...s,
+          hasActiveRun: Boolean(s.hasActiveRun) || (runSet?.size || 0) > 0,
+          activeRunStartedAt: Number(runSet?.startedAt || 0),
+        };
         ownedMap.set(k, classifySession(enriched, stateStore, titleHints));
       }
     }
     for (const k of stateStore.listOwnedKeys(owner)) {
       if (isSubagentSessionKey(k, stateStore)) continue;
       if (!ownedMap.has(k) && !isAgySessionKey(k)) {
-        ownedMap.set(k, classifySession({ key: k, agentId, hasActiveRun: (activeRuns.get(k)?.size || 0) > 0 }, stateStore, titleHints));
+        const runSet = activeRuns.get(k);
+        ownedMap.set(
+          k,
+          classifySession(
+            { key: k, agentId, hasActiveRun: (runSet?.size || 0) > 0, activeRunStartedAt: Number(runSet?.startedAt || 0) },
+            stateStore,
+            titleHints
+          )
+        );
       }
     }
     for (const agySess of agyBackend.listSessionsForOwner(owner, stateStore)) {
@@ -676,12 +689,23 @@ export async function handleSessionRoutes({
           messages,
         })
         .catch(() => {});
+      const activeSnap = agyBackend.getActiveRunSnapshot?.(key) || null;
+      const hasActiveRun = Boolean(activeSnap) || agyBackend.hasActiveRun(key);
       sendJson(res, 200, {
         sessionKey: key,
-        hasActiveRun: agyBackend.hasActiveRun(key),
+        hasActiveRun,
+        ...(activeSnap
+          ? {
+              activeRunId: activeSnap.runId,
+              activeRunStartedAt: activeSnap.startedAt || 0,
+              activeRunStatus: activeSnap.status || "",
+              activeRunText: activeSnap.text || "",
+              activeRunTools: activeSnap.tools || [],
+            }
+          : {}),
         workspace,
         pendingQuestion: agySess.pendingQuestion || null,
-        steps: agySess.steps || [],
+        steps: (activeSnap?.steps?.length ? activeSnap.steps : agySess.steps) || [],
         subagents: subagentManager?.listForOwner?.(owner, { parentSessionKey: key })?.items || [],
         messages,
       });
@@ -711,9 +735,11 @@ export async function handleSessionRoutes({
         messages,
       })
       .catch(() => {});
+    const ocRunSet = activeRuns.get(key);
     sendJson(res, 200, {
       sessionKey: key,
-      hasActiveRun: (activeRuns.get(key)?.size || 0) > 0,
+      hasActiveRun: (ocRunSet?.size || 0) > 0,
+      activeRunStartedAt: Number(ocRunSet?.startedAt || 0),
       workspace,
       subagents: subagentManager?.listForOwner?.(owner, { parentSessionKey: key })?.items || [],
       messages,
@@ -1171,6 +1197,7 @@ export async function handleSessionRoutes({
     let runSet = activeRuns.get(key);
     if (!runSet) {
       runSet = new Set();
+      runSet.startedAt = Date.now();
       activeRuns.set(key, runSet);
     }
     runSet.add(finalRunId);

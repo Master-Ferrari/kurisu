@@ -1,6 +1,6 @@
 import { fitText, textWidth, wrapWords } from '/app/framemono/index.js';
 import { BRAILLE_SPINNER, PALETTE, TYPING_DOTS } from './constants.js';
-import { formatBytes, formatShortTime, formatTokensShort } from './formatters.js';
+import { formatBytes, formatElapsed, formatShortTime, formatTokensShort } from './formatters.js';
 import { extractExplorerLinks, parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js';
 import { buildChatSettingsCardItems } from './modals.js';
 
@@ -275,6 +275,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
       text: state.streamingText || '',
       liveStatus: liveStatus || (state.streamingText ? '' : `ожидание ответа${dots}`),
       liveSpin: spin,
+      startedAt: Number(state.streamingStartedAt || 0),
       tools: [...state.activeTools],
       steps: state.streamingSteps.length ? [...state.streamingSteps] : undefined,
       streaming: true,
@@ -681,8 +682,12 @@ export function buildMessageItems(ctx, innerW, viewH) {
     }
 
     // Render live subtask status (AGY & Codex) inside the streaming bubble
-    if (m.streaming && m.liveStatus) {
-      const statusTxt = fitText(`${m.liveSpin || '◐'} ${m.liveStatus}`, Math.max(10, bodyW), true);
+    if (m.streaming && (m.liveStatus || m.startedAt)) {
+      const elapsed = m.startedAt ? formatElapsed(m.startedAt, 0) : '';
+      const rawLine = m.liveStatus
+        ? `${m.liveSpin || '◐'} ${m.liveStatus}${elapsed ? ' · ' + elapsed : ''}`
+        : `${m.liveSpin || '◐'} ${elapsed}`;
+      const statusTxt = fitText(rawLine, Math.max(10, bodyW), true);
       items.push(
         { id: `mlst-r-${idx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
         { id: `mlst-${idx}`, type: 'text', x: 3, y, width: bodyW, text: statusTxt, color: PALETTE.amber }
@@ -702,7 +707,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
           st.status === 'done'
             ? '✓ '
             : st.status === 'in_progress'
-              ? '◐ '
+              ? `${m.streaming && m.liveSpin ? m.liveSpin : '◐'} `
               : st.status === 'failed'
                 ? '✕ '
                 : '○ ';
@@ -1130,7 +1135,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
       const allBtnTxt = '[список]';
       const allBtnW = textWidth(allBtnTxt);
       const hdrTxt = `╭─ субагенты: ${subs.length} `;
-      const targetBarW = Math.min(contentW, 56);
+      const targetBarW = Math.min(contentW, 68);
       const hdrW = Math.min(Math.max(10, targetBarW - allBtnW - 2), textWidth(hdrTxt));
       const ruleW = Math.max(1, targetBarW - hdrW - allBtnW - 1);
       items.push(
@@ -1144,11 +1149,13 @@ export function buildMessageItems(ctx, innerW, viewH) {
         const col = isRun ? PALETTE.amber : sub.status === 'done' ? PALETTE.green : sub.status === 'error' ? PALETTE.negative : PALETTE.dim;
         const eng = sub.engine === 'agy' ? 'AGY' : 'openclaw';
         const ctxPart = sub.contextUsed > 0 ? ` · ${formatTokensShort(sub.contextUsed)}` : '';
+        const durStr = formatElapsed(sub.startedAt, isRun ? 0 : sub.finishedAt);
+        const durPart = durStr ? ` · ${durStr}` : '';
         const logTxt = '[лог]';
         const actTxt = isRun ? '[стоп]' : sub.outputText ? '[в чат]' : '';
         const rightW = textWidth(logTxt) + (actTxt ? 1 + textWidth(actTxt) : 0);
         const labelBudget = Math.max(12, targetBarW - rightW - 4);
-        const rowLbl = fitText(`${icon} ${sub.role} · ${eng}${ctxPart}`, labelBudget, true);
+        const rowLbl = fitText(`${icon} ${sub.role} · ${eng}${ctxPart}${durPart}`, labelBudget, true);
         const btnX = 3 + textWidth(rowLbl) + 2;
         items.push(
           { id: `subbar-r-${si}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: subRailColor },
