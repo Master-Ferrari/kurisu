@@ -62,6 +62,8 @@ func runProjectCommand(ctx context.Context, root, script string) map[string]any 
 	defer cancel()
 
 	cmd := exec.CommandContext(runCtx, "powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encodePowerShell(script))
+	// A background child can inherit the output pipes after the shell exits.
+	cmd.WaitDelay = 2 * time.Second
 	cmd.Dir = root
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	var outBuf, errBuf limitedBuffer
@@ -69,6 +71,12 @@ func runProjectCommand(ctx context.Context, root, script string) map[string]any 
 	cmd.Stderr = &errBuf
 
 	err := cmd.Run()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		return map[string]any{"error": "Оболочка завершилась, но дочерний процесс не закрыл вывод.", "stdout": outBuf.text(), "stderr": errBuf.text()}
+	}
+	if runCtx.Err() != nil {
+		return map[string]any{"error": runCtx.Err().Error(), "stdout": outBuf.text(), "stderr": errBuf.text()}
+	}
 	exitCode := 0
 	if err != nil {
 		var exitErr *exec.ExitError

@@ -312,24 +312,23 @@ func (m *workspaceManager) runOnce(ctx context.Context, client *http.Client, cfg
 			}()
 
 		case "amadeus-powershell":
-			select {
-			case busy <- struct{}{}:
-			default:
-				_ = newCh.Reject(ssh.ResourceShortage, "Команда уже выполняется.")
-				continue
-			}
 			ch, chReqs, err := newCh.Accept()
 			if err != nil {
-				<-busy
 				continue
 			}
 			go ssh.DiscardRequests(chReqs)
+			select {
+			case busy <- struct{}{}:
+			default:
+				go func() {
+					defer ch.Close()
+					_ = json.NewEncoder(ch).Encode(map[string]string{"error": "Другая команда ещё выполняется. Дождитесь её завершения."})
+				}()
+				continue
+			}
 			script := string(newCh.ExtraData())
 			go func() {
-				defer func() {
-					<-busy
-					ch.Close()
-				}()
+				defer ch.Close()
 				m.mu.Lock()
 				autoOk := m.sessionApprove || m.dialogAutoApprove
 				m.mu.Unlock()
@@ -352,6 +351,7 @@ func (m *workspaceManager) runOnce(ctx context.Context, client *http.Client, cfg
 				} else {
 					result = runProjectCommand(ctx, rootPath, script)
 				}
+				<-busy
 				_ = json.NewEncoder(ch).Encode(result)
 			}()
 
