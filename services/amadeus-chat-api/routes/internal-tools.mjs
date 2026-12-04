@@ -88,20 +88,50 @@ export async function handleInternalToolsRoutes({
     return true;
   }
 
-  // POST /internal/legacy-chat (scoped bearer-token bridge for agent read_legacy_chat MCP tool)
+  // POST /internal/legacy-chat (scoped bearer-token bridge for agent read_chat / read_legacy_chat MCP tool)
   if (req.method === "POST" && pathname === "/internal/legacy-chat") {
     const scope = pcWorkspaceProxy?.verifyAuthHeader(req.headers.authorization);
     if (!scope || (scope.purpose !== "legacy-chat" && scope.purpose !== "pc")) {
-      sendJson(res, 403, { ok: false, error: "Unauthorized legacy-chat token" });
+      sendJson(res, 403, { ok: false, error: "Unauthorized chat-reference token" });
       return true;
     }
-    if (!legacyReader) {
-      sendJson(res, 503, { ok: false, error: "Legacy chat archive is unavailable" });
+    const body = (await readJsonBody(req, 128 * 1024)) || {};
+    const rawRef = String(body.ref || "").trim();
+
+    if (!rawRef) {
+      const v3Res = db.readChatForAgent(scope.owner, {});
+      const legRes = legacyReader ? legacyReader.readForAgent(scope.owner, {}) : { archivedDialogs: [] };
+      sendJson(res, 200, {
+        ok: true,
+        dialogs: v3Res.dialogs || [],
+        archivedDialogs: legRes.dialogs || legRes.archivedDialogs || [],
+      });
       return true;
     }
-    const body = await readJsonBody(req, 128 * 1024);
-    const result = legacyReader.readForAgent(scope.owner, body || {});
-    sendJson(res, 200, result);
+
+    const isLegacyRef =
+      /amadeus:\/\/legacy\//i.test(rawRef) ||
+      /^legacy:/i.test(rawRef) ||
+      /\bleg_[a-f0-9]{10}\b/i.test(rawRef);
+
+    if (isLegacyRef) {
+      if (!legacyReader) {
+        sendJson(res, 503, { ok: false, error: "Legacy chat archive is unavailable" });
+        return true;
+      }
+      sendJson(res, 200, legacyReader.readForAgent(scope.owner, body));
+      return true;
+    }
+
+    const v3Result = db.readChatForAgent(scope.owner, body);
+    if (!v3Result.ok && legacyReader) {
+      const fallbackLeg = legacyReader.readForAgent(scope.owner, body);
+      if (fallbackLeg?.ok) {
+        sendJson(res, 200, fallbackLeg);
+        return true;
+      }
+    }
+    sendJson(res, 200, v3Result);
     return true;
   }
 

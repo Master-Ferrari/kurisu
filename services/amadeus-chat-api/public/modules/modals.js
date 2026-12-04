@@ -13,9 +13,9 @@ import {
   quotaBar,
   quotaColor,
 } from './formatters.js';
-import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.5';
-import { buildDiffsModal, buildExecsModal } from './diffs-modal.js?v=3.0.5';
-import { buildProjectsOrConvModal } from './projects-modals.js?v=3.0.5';
+import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.6';
+import { buildDiffsModal, buildExecsModal } from './diffs-modal.js?v=3.0.6';
+import { buildProjectsOrConvModal } from './projects-modals.js?v=3.0.6';
 
 /**
  * Shared chat-settings form used BOTH in the `chat-settings` modal overlay ("настройки диалога")
@@ -49,13 +49,15 @@ export function buildChatSettingsCardItems(
     toggleReadOnly,
     syncActiveSessionToTelegram,
     compactActiveSession,
+    copySessionRefLink,
+    openAskNeighborModal,
   } = ctx;
 
   const s = session || activeSession();
   if (!s) return null;
 
   const w = Math.max(28, Math.min(maxWidth, 68));
-  const compact = w < 54;
+  const compact = w < 58;
   const col1X = offsetX + 3;
   const col2X = compact ? col1X : offsetX + Math.floor(w / 2) + 1;
 
@@ -162,8 +164,24 @@ export function buildChatSettingsCardItems(
     },
   ];
 
+  const isRefCopied = state.copiedCodeKey === `sess-ref:${s.key}`;
+  const refButtons = [
+    {
+      key: 'copy-ref',
+      text: isRefCopied ? '[скопировано]' : '[скопировать ссылку]',
+      color: isRefCopied ? PALETTE.positive : PALETTE.muted,
+      onActivate: () => copySessionRefLink?.(s),
+    },
+    {
+      key: 'ask-neighbor',
+      text: '[спросить в соседнем чате]',
+      color: PALETTE.positive,
+      onActivate: () => openAskNeighborModal?.(s),
+    },
+  ];
+
   const rightButtons = isLegacy
-    ? []
+    ? [...refButtons]
     : [
         {
           key: 'model',
@@ -208,16 +226,15 @@ export function buildChatSettingsCardItems(
             }
           },
         },
+        ...refButtons,
       ];
 
   const rowStep = 2;
   const leftRowsH = leftButtons.length * rowStep;
   const rightRowsH = rightButtons.length * rowStep;
-  const divRow = isLegacy
-    ? 2 + leftRowsH
-    : compact
-      ? 2 + leftRowsH + 1 + rightRowsH
-      : 2 + Math.max(leftRowsH, rightRowsH);
+  const divRow = compact
+    ? 2 + leftRowsH + (rightRowsH ? 1 + rightRowsH : 0)
+    : 2 + Math.max(leftRowsH, rightRowsH);
   const h = isLegacy ? divRow + 1 : compact ? divRow + 5 : divRow + 4;
   const id = (suffix) => `${idPrefix}-${suffix}`;
 
@@ -352,6 +369,7 @@ export function buildModalOverlay(ctx) {
     syncActiveSessionToTelegram,
     compactActiveSession,
     createProject,
+    openProjectWorkspacePicker,
     deleteSession,
     performFork,
     selectSession,
@@ -1371,28 +1389,206 @@ export function buildModalOverlay(ctx) {
     };
   }
 
-  if (m.kind === 'new-project' || m.kind === 'rename') {
-    const isRename = m.kind === 'rename';
-    const showEngine = !isRename && Boolean(state.me?.agyEnabled);
-    const engine = m.engine === 'agy' ? 'agy' : 'openclaw';
+  if (m.kind === 'rename') {
     const w = Math.min(state.cols - 4, 58);
-    const h = showEngine ? 12 : 10;
+    const h = 10;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
     const submit = async () => {
       const title = (m.title || '').trim();
-      const chosenEngine = showEngine ? (m.engine || '') : 'openclaw';
-      const projId = m.projectId || '';
       state.modal = null;
       draw();
-      if (isRename) {
-        if (title) await patchActiveSession({ title }, m.sessionKey || state.activeKey);
-      } else {
-        await createProject(title || 'новый диалог', chosenEngine, projId);
-      }
+      if (title) await patchActiveSession({ title }, m.sessionKey || state.activeKey);
     };
+    return {
+      id: 'modal-overlay',
+      type: 'overlay',
+      x,
+      y,
+      width: w,
+      height: h,
+      label: 'переименовать диалог',
+      onDismiss: () => { state.modal = null; draw(); },
+      items: [
+        { id: 'np-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'переименовать диалог', color: PALETTE.positive },
+        modalCloseBtn('np-close', w),
+        { id: 'np-lbl', type: 'text', x: 3, y: 2, width: w - 6, text: 'название диалога:', color: PALETTE.muted },
+        {
+          id: 'np-input',
+          type: 'input',
+          x: 3,
+          y: 4,
+          width: w - 6,
+          value: m.title || '',
+          placeholder: 'название диалога...',
+          label: 'название диалога',
+          maxLength: 72,
+          onInput: (v) => { m.title = v; },
+          onSubmit: submit,
+        },
+        { id: 'np-ok', type: 'button', x: 3, y: 7, text: '[сохранить]', color: PALETTE.positive, onActivate: submit },
+        { id: 'np-cancel', type: 'button', x: 18, y: 7, text: '[отмена]', color: PALETTE.muted, intent: 'danger', onActivate: () => { state.modal = null; draw(); } },
+      ],
+    };
+  }
+
+  if (m.kind === 'new-project') {
+    const canAgy = Boolean(state.me?.agyEnabled);
+    const engine = m.engine === 'agy' && canAgy ? 'agy' : 'openclaw';
+    const w = Math.min(state.cols - 4, 66);
+
+    const curProjId = m.projectId || '';
+    const projects = state.projects || [];
+    const curProj = projects.find((p) => p.id === curProjId) || null;
+    const projLbl = curProj
+      ? `[проект:${fitText(curProj.name, 14, true)}]`
+      : '[проект:без проекта]';
+    const projMenuW = textWidth(projLbl) + 2;
+    const projOptions = [
+      {
+        text: (!curProj ? '● ' : '  ') + 'без проекта',
+        onActivate: () => {
+          m.projectId = '';
+          draw();
+        },
+      },
+      ...projects.map((p) => ({
+        text: (curProj?.id === p.id ? '● ' : '  ') + p.name,
+        onActivate: () => {
+          m.projectId = p.id;
+          draw();
+        },
+      })),
+    ];
+
+    const ws = m.workspace || { mode: 'none' };
+    const wsShort =
+      ws.mode === 'pc'
+        ? `[среда:${fitText(ws.deviceLabel || 'пк', 10, true)}\\${fitText(ws.name || 'папка', 10, true)}]`
+        : ws.mode === 'vm'
+          ? `[среда:сервер Amadeus/${fitText(ws.relPath || '.', 10, true)}]`
+          : '[среда:без среды]';
+    const wsBtnW = textWidth(wsShort);
+
+    const eligibleModels = (state.models || []).filter((mm) =>
+      engine === 'agy'
+        ? mm.engine === 'agy' || String(mm.id || '').startsWith('agy/')
+        : mm.engine !== 'agy' && !String(mm.id || '').startsWith('agy/')
+    );
+    const curModelId = m.model || '';
+    const curModelObj =
+      eligibleModels.find((mm) => mm.id === curModelId || mm.shortId === curModelId) || null;
+    const curModelShort = curModelObj
+      ? (curModelObj.id.includes('/') ? curModelObj.id.split('/').pop() : curModelObj.id)
+      : 'по умолчанию';
+    const modelLbl = `[модель:${fitText(curModelShort, Math.max(10, Math.min(20, w - 18)), true)}]`;
+    const modelMenuW = textWidth(modelLbl) + 2;
+    const modelOptions = [
+      {
+        text: (!curModelObj ? '● ' : '  ') + 'по умолчанию',
+        onActivate: () => {
+          m.model = '';
+          draw();
+        },
+      },
+      ...eligibleModels.map((mm) => ({
+        text: (curModelObj?.id === mm.id ? '● ' : '  ') + String(mm.shortId || mm.id).replace(/^agy:/i, ''),
+        onActivate: () => {
+          m.model = mm.id;
+          if (
+            m.thinkingLevel &&
+            Array.isArray(mm.thinkingOptions) &&
+            mm.thinkingOptions.length &&
+            !mm.thinkingOptions.includes(m.thinkingLevel)
+          ) {
+            m.thinkingLevel = '';
+          }
+          draw();
+        },
+      })),
+    ];
+
+    const thinkChoices = curModelObj?.thinkingOptions?.length
+      ? curModelObj.thinkingOptions
+      : ['low', 'medium', 'high', 'xhigh', 'max'];
+    const curThink = m.thinkingLevel || '';
+    const thinkLbl = `[усердие:${curThink || 'по умолчанию'}]`;
+    const thinkMenuW = textWidth(thinkLbl) + 2;
+    const thinkOptions = [
+      {
+        text: (!curThink ? '● ' : '  ') + 'по умолчанию',
+        onActivate: () => {
+          m.thinkingLevel = '';
+          draw();
+        },
+      },
+      ...thinkChoices.map((lvl) => ({
+        text: (lvl === curThink ? '● ' : '  ') + lvl,
+        onActivate: () => {
+          m.thinkingLevel = lvl;
+          draw();
+        },
+      })),
+    ];
+
+    const curMirrorTg = m.mirrorTelegram !== undefined ? Boolean(m.mirrorTelegram) : true;
+    const curRo = Boolean(m.readOnly);
+    const tgBtnTxt = `[дублировать в тг: ${curMirrorTg ? 'вкл' : 'выкл'}]`;
+    const roBtnTxt = `[только чтение: ${curRo ? 'вкл' : 'выкл'}]`;
+
+    let ry = canAgy ? 9 : 6;
+    const projWsInline = 3 + projMenuW + 2 + wsBtnW <= w - 3;
+    const projY = ry;
+    const wsY = projWsInline ? ry : ry + 2;
+    ry = wsY + 2;
+
+    const modelThinkInline = 3 + modelMenuW + 2 + thinkMenuW <= w - 3;
+    const modelY = ry;
+    const thinkY = modelThinkInline ? ry : ry + 2;
+    ry = thinkY + 2;
+
+    const tgRoInline = 3 + textWidth(tgBtnTxt) + 2 + textWidth(roBtnTxt) <= w - 3;
+    const tgY = ry;
+    const roY = tgRoInline ? ry : ry + 2;
+    const divY = roY + 2;
+    const btnY = divY + 1;
+    const h = divY + 3;
+
+    const x = Math.floor((state.cols - w) / 2);
+    const y = Math.max(1, Math.floor((state.rows - h) / 2));
+
+    const submit = async () => {
+      if (m.busy) return;
+      m.busy = true;
+      const title = (m.title || '').trim();
+      const chosenEngine = canAgy ? engine : 'openclaw';
+      const projId = m.projectId || '';
+      const extraOpts = {
+        model: curModelObj ? curModelObj.id : '',
+        thinkingLevel: m.thinkingLevel || '',
+        workspace: m.workspace ? { ...m.workspace } : { mode: 'none' },
+        mirrorTelegram: curMirrorTg,
+        readOnly: curRo,
+        autoApprove: Boolean(m.autoApprove),
+        initialDraft: m.initialDraft || '',
+      };
+      state.modal = null;
+      draw();
+      await createProject(title || 'новый диалог', chosenEngine, projId, extraOpts);
+    };
+
     const modalItems = [
-      { id: 'np-box', type: 'box', x: 0, y: 0, width: w, height: h, title: isRename ? 'переименовать диалог' : 'новый диалог', color: PALETTE.positive },
+      {
+        id: 'np-box',
+        type: 'box',
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+        title: 'новый диалог',
+        color: PALETTE.positive,
+        dividers: [divY],
+      },
       modalCloseBtn('np-close', w),
       { id: 'np-lbl', type: 'text', x: 3, y: 2, width: w - 6, text: 'название диалога:', color: PALETTE.muted },
       {
@@ -1409,7 +1605,8 @@ export function buildModalOverlay(ctx) {
         onSubmit: submit,
       },
     ];
-    if (showEngine) {
+
+    if (canAgy) {
       const cxBtnTxt = engine === 'openclaw' ? '[● codex]' : '[codex]';
       const agyBtnTxt = engine === 'agy' ? '[● antigravity]' : '[antigravity]';
       modalItems.push(
@@ -1421,7 +1618,11 @@ export function buildModalOverlay(ctx) {
           y: 6,
           text: cxBtnTxt,
           color: engine === 'openclaw' ? PALETTE.positive : PALETTE.muted,
-          onActivate: () => { m.engine = 'openclaw'; draw(); },
+          onActivate: () => {
+            m.engine = 'openclaw';
+            if (String(m.model || '').startsWith('agy/')) m.model = '';
+            draw();
+          },
         },
         {
           id: 'np-eng-agy',
@@ -1430,7 +1631,11 @@ export function buildModalOverlay(ctx) {
           y: 6,
           text: agyBtnTxt,
           color: engine === 'agy' ? PALETTE.positive : PALETTE.muted,
-          onActivate: () => { m.engine = 'agy'; draw(); },
+          onActivate: () => {
+            m.engine = 'agy';
+            if (m.model && !String(m.model).startsWith('agy/')) m.model = '';
+            draw();
+          },
         }
       );
       if (engine === 'agy') {
@@ -1445,11 +1650,101 @@ export function buildModalOverlay(ctx) {
         });
       }
     }
-    const btnY = showEngine ? 9 : 7;
+
     modalItems.push(
-      { id: 'np-ok', type: 'button', x: 3, y: btnY, text: isRename ? '[сохранить]' : '[создать]', color: PALETTE.positive, onActivate: submit },
-      { id: 'np-cancel', type: 'button', x: 18, y: btnY, text: '[отмена]', color: PALETTE.muted, intent: 'danger', onActivate: () => { state.modal = null; draw(); } }
+      {
+        id: 'np-proj',
+        type: 'menu',
+        x: 3,
+        y: projY,
+        width: projMenuW,
+        text: projLbl,
+        color: curProj ? PALETTE.positive : PALETTE.muted,
+        label: 'группа диалога',
+        options: projOptions,
+      },
+      {
+        id: 'np-ws',
+        type: 'button',
+        x: projWsInline ? 3 + projMenuW + 2 : 3,
+        y: wsY,
+        text: wsShort,
+        color: ws.mode !== 'none' ? PALETTE.positive : PALETTE.muted,
+        label: 'выбрать среду диалога',
+        onActivate: () => openProjectWorkspacePicker?.(m),
+      },
+      {
+        id: 'np-model',
+        type: 'menu',
+        x: 3,
+        y: modelY,
+        width: modelMenuW,
+        text: modelLbl,
+        color: curModelObj ? PALETTE.positive : PALETTE.muted,
+        label: 'модель диалога',
+        options: modelOptions,
+      },
+      {
+        id: 'np-think',
+        type: 'menu',
+        x: modelThinkInline ? 3 + modelMenuW + 2 : 3,
+        y: thinkY,
+        width: thinkMenuW,
+        text: thinkLbl,
+        color: curThink ? PALETTE.positive : PALETTE.muted,
+        label: 'уровень усердия',
+        options: thinkOptions,
+      },
+      {
+        id: 'np-tg',
+        type: 'button',
+        x: 3,
+        y: tgY,
+        text: tgBtnTxt,
+        color: curMirrorTg ? PALETTE.positive : PALETTE.muted,
+        onActivate: () => {
+          m.mirrorTelegram = !curMirrorTg;
+          draw();
+        },
+      },
+      {
+        id: 'np-ro',
+        type: 'button',
+        x: tgRoInline ? 3 + textWidth(tgBtnTxt) + 2 : 3,
+        y: roY,
+        text: roBtnTxt,
+        color: curRo ? PALETTE.positive : PALETTE.muted,
+        onActivate: () => {
+          m.readOnly = !curRo;
+          draw();
+        },
+      },
+      {
+        id: 'np-ok',
+        type: 'button',
+        x: 3,
+        y: btnY,
+        text: m.busy ? '[создание…]' : '[создать]',
+        disabled: Boolean(m.busy),
+        color: PALETTE.positive,
+        onActivate: submit,
+      },
+      {
+        id: 'np-cancel',
+        type: 'button',
+        x: 18,
+        y: btnY,
+        text: '[отмена]',
+        disabled: Boolean(m.busy),
+        color: PALETTE.muted,
+        intent: 'danger',
+        onActivate: () => {
+          state.modal = null;
+          draw();
+        },
+      }
     );
+
     return {
       id: 'modal-overlay',
       type: 'overlay',
@@ -1457,8 +1752,12 @@ export function buildModalOverlay(ctx) {
       y,
       width: w,
       height: h,
-      label: isRename ? 'переименовать диалог' : 'новый диалог',
-      onDismiss: () => { state.modal = null; draw(); },
+      label: 'новый диалог',
+      onDismiss: () => {
+        if (m.busy) return;
+        state.modal = null;
+        draw();
+      },
       items: modalItems,
     };
   }

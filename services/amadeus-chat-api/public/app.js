@@ -31,10 +31,10 @@ import {
   getDeviceDisplayName,
   isDesktopOutdated,
 } from './modules/formatters.js';
-import { buildArtifactsPaneItems as buildArtifactsPaneItemsMod } from './modules/artifacts-pane.js?v=3.0.5';
-import { setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.5';
-import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.5';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.5';
+import { buildArtifactsPaneItems as buildArtifactsPaneItemsMod } from './modules/artifacts-pane.js?v=3.0.6';
+import { setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.6';
+import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.6';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.6';
 
 function loadPref(key, fallback) {
   try {
@@ -711,6 +711,123 @@ function copyTextToClipboard(text) {
     document.execCommand('copy');
     ta.remove();
   } catch {}
+}
+
+function getSessionRefUri(session) {
+  if (!session) return '';
+  if (session.chatRef) return String(session.chatRef);
+  if (session.legacyRef) return String(session.legacyRef);
+  const k = String(session.key || '');
+  if (!k) return '';
+  if (isLegacySessionKey(k)) {
+    return `amadeus://legacy/${k.replace(/^legacy:/, '')}`;
+  }
+  const shortId = k.split(':').pop() || k;
+  return `amadeus://chat/${shortId}`;
+}
+
+function copySessionRefLink(session) {
+  const s = session || activeSession();
+  const ref = getSessionRefUri(s);
+  if (!ref) return;
+  copyTextToClipboard(ref);
+  const copyKey = `sess-ref:${s.key}`;
+  state.copiedCodeKey = copyKey;
+  showNotice(`ссылка скопирована: ${ref}`);
+  draw();
+  setTimeout(() => {
+    if (state.copiedCodeKey === copyKey) {
+      state.copiedCodeKey = null;
+      draw();
+    }
+  }, 1600);
+}
+
+function openNewDialogModal(opts = {}) {
+  const projectId = opts.projectId !== undefined ? String(opts.projectId || '') : '';
+  const proj = projectId ? (state.projects || []).find((p) => p.id === projectId) : null;
+  const baseDefs = proj?.defaults || state.ungroupedDefaults || {};
+
+  const rawModel =
+    opts.model !== undefined ? String(opts.model || '') : String(baseDefs.model || '');
+  const rawEngine =
+    opts.engine ||
+    baseDefs.engine ||
+    (rawModel.startsWith('agy/') ? 'agy' : 'openclaw');
+  const engine = rawEngine === 'agy' && state.me?.agyEnabled ? 'agy' : 'openclaw';
+
+  const matchedModel = rawModel
+    ? (state.models || []).find((mm) => {
+        const isAgyMod = mm.engine === 'agy' || String(mm.id || '').startsWith('agy/');
+        if ((engine === 'agy') !== isAgyMod) return false;
+        return mm.id === rawModel || mm.shortId === rawModel;
+      })
+    : null;
+
+  state.modal = {
+    kind: 'new-project',
+    title: typeof opts.title === 'string' ? opts.title : '',
+    projectId: proj ? proj.id : '',
+    engine,
+    model: matchedModel ? matchedModel.id : '',
+    thinkingLevel:
+      opts.thinkingLevel !== undefined
+        ? String(opts.thinkingLevel || '')
+        : String(baseDefs.thinkingLevel || ''),
+    workspace: opts.workspace
+      ? { ...opts.workspace }
+      : baseDefs.workspace
+        ? { ...baseDefs.workspace }
+        : { mode: 'none' },
+    mirrorTelegram:
+      opts.mirrorTelegram !== undefined
+        ? Boolean(opts.mirrorTelegram)
+        : baseDefs.mirrorTelegram !== undefined
+          ? Boolean(baseDefs.mirrorTelegram)
+          : true,
+    readOnly: Boolean(
+      opts.readOnly !== undefined ? opts.readOnly : baseDefs.readOnly
+    ),
+    autoApprove: Boolean(
+      opts.autoApprove !== undefined ? opts.autoApprove : baseDefs.autoApprove
+    ),
+    initialDraft: typeof opts.initialDraft === 'string' ? opts.initialDraft : '',
+    busy: false,
+  };
+  draw();
+  setTimeout(() => {
+    frame.focus('np-input');
+    const inEl = frame.getNode('np-input')?.el;
+    if (inEl && typeof inEl.setSelectionRange === 'function') {
+      const len = inEl.value.length;
+      inEl.setSelectionRange(len, len);
+    }
+  }, 0);
+}
+
+function openAskNeighborModal(session) {
+  const s = session || activeSession();
+  if (!s) return;
+  const ref = getSessionRefUri(s);
+  const isLeg = Boolean(s.legacy || isLegacySessionKey(s.key));
+  const proj = s.projectId ? (state.projects || []).find((p) => p.id === s.projectId) : null;
+  const fallbackMirrorTg =
+    proj?.defaults?.mirrorTelegram !== undefined
+      ? Boolean(proj.defaults.mirrorTelegram)
+      : state.ungroupedDefaults?.mirrorTelegram !== false;
+
+  openNewDialogModal({
+    title: `${s.title || 'диалог'} - вопрос`.slice(0, 72),
+    projectId: s.projectId || '',
+    engine: s.source === 'agy' || s.engine === 'agy' ? 'agy' : 'openclaw',
+    model: s.model || '',
+    thinkingLevel: s.thinkingLevel || '',
+    workspace: s.workspace ? { ...s.workspace } : { mode: 'none' },
+    mirrorTelegram: isLeg ? fallbackMirrorTg : Boolean(s.tgMirrorEnabled),
+    readOnly: Boolean(!isLeg && s.readOnly),
+    autoApprove: Boolean(!isLeg && s.autoApprove),
+    initialDraft: ref ? `Прочти этот диалог: ${ref}\n` : '',
+  });
 }
 
 function persistDraftToServer(sessionKey, rawText, { keepalive = false } = {}) {
@@ -1562,18 +1679,7 @@ function buildSessionItems(innerW) {
         text: addTxt,
         color: PALETTE.dim,
         label: `новый диалог в проекте ${proj.name}`,
-        onActivate: () => {
-          const defModel = proj.defaults?.model || '';
-          const defEngine = proj.defaults?.engine || (defModel.startsWith('agy/') ? 'agy' : 'openclaw');
-          state.modal = {
-            kind: 'new-project',
-            title: '',
-            projectId: proj.id,
-            engine: defEngine,
-          };
-          draw();
-          setTimeout(() => frame.focus('np-input'), 0);
-        },
+        onActivate: () => openNewDialogModal({ projectId: proj.id }),
       },
       {
         id: `pmenu-${proj.id}`,
@@ -1644,18 +1750,7 @@ function buildSessionItems(innerW) {
         text: addTxt,
         color: PALETTE.dim,
         label: 'новый диалог без проекта',
-        onActivate: () => {
-          const defModel = state.ungroupedDefaults?.model || '';
-          const defEngine = state.ungroupedDefaults?.engine || (defModel.startsWith('agy/') ? 'agy' : 'openclaw');
-          state.modal = {
-            kind: 'new-project',
-            title: '',
-            projectId: '',
-            engine: defEngine,
-          };
-          draw();
-          setTimeout(() => frame.focus('np-input'), 0);
-        },
+        onActivate: () => openNewDialogModal({ projectId: '' }),
       },
       {
         id: 'pmenu-__ungrouped__',
@@ -1821,6 +1916,8 @@ function getUiCtx() {
     deleteArtifactById,
     deleteStorageItem,
     copyCode,
+    copySessionRefLink,
+    openAskNeighborModal,
     openAskQuestionModal,
   };
 }
@@ -1972,18 +2069,7 @@ function buildMainItems() {
         y: panelTop + 1,
         text: newBtnTxt,
         color: PALETTE.muted,
-        onActivate: () => {
-          const defModel = state.ungroupedDefaults?.model || '';
-          const defEngine = state.ungroupedDefaults?.engine || (defModel.startsWith('agy/') ? 'agy' : 'openclaw');
-          state.modal = {
-            kind: 'new-project',
-            title: '',
-            projectId: '',
-            engine: defEngine,
-          };
-          draw();
-          setTimeout(() => frame.focus('np-input'), 0);
-        },
+        onActivate: () => openNewDialogModal({ projectId: '' }),
       },
       {
         id: 'btn-global-search',
@@ -3905,12 +3991,34 @@ async function selectSession(key, opts = {}) {
   }
 }
 
-async function createProject(title, engine = 'openclaw', projectId = '') {
+async function createProject(title, engine = 'openclaw', projectId = '', extraOpts = {}) {
   try {
+    const payload = {
+      title,
+      engine,
+      ...(projectId ? { projectId } : {}),
+      ...(extraOpts.model ? { model: extraOpts.model } : {}),
+      ...(extraOpts.thinkingLevel ? { thinkingLevel: extraOpts.thinkingLevel } : {}),
+      ...(extraOpts.workspace ? { workspace: extraOpts.workspace } : {}),
+      ...(extraOpts.mirrorTelegram !== undefined ? { mirrorTelegram: Boolean(extraOpts.mirrorTelegram) } : {}),
+      ...(extraOpts.readOnly !== undefined ? { readOnly: Boolean(extraOpts.readOnly) } : {}),
+      ...(extraOpts.autoApprove !== undefined ? { autoApprove: Boolean(extraOpts.autoApprove) } : {}),
+      ...(extraOpts.initialDraft ? { initialDraft: extraOpts.initialDraft } : {}),
+    };
     const res = await api('/app/api/sessions', {
       method: 'POST',
-      body: JSON.stringify({ title, engine, ...(projectId ? { projectId } : {}) }),
+      body: JSON.stringify(payload),
     });
+    const seedDraft =
+      typeof res.draftText === 'string'
+        ? res.draftText
+        : typeof extraOpts.initialDraft === 'string'
+          ? extraOpts.initialDraft
+          : '';
+    if (res.session?.key && seedDraft) {
+      state.draftsBySession[res.session.key] = seedDraft;
+      state.lastSavedDraftBySession[res.session.key] = seedDraft;
+    }
     await refreshSessions();
     if (res.session?.key) await selectSession(res.session.key);
     showNotice(
@@ -3923,6 +4031,11 @@ async function createProject(title, engine = 'openclaw', projectId = '') {
           : 'диалог codex создан · только в Amadeus'
     );
     frame.focus('composer');
+    const compEl = frame.getNode('composer')?.el;
+    if (compEl && typeof compEl.setSelectionRange === 'function') {
+      const len = compEl.value.length;
+      compEl.setSelectionRange(len, len);
+    }
   } catch (err) {
     showNotice('не удалось создать диалог: ' + err.message);
   }

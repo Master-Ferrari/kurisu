@@ -44,6 +44,63 @@ export async function handleSessionRoutes({
   const resolveFile = (absPath, opts) =>
     mediaStore.registerFile(owner, "main", absPath, opts);
 
+  async function resolveRequestedWorkspace(rawWs, { strictVm = false } = {}) {
+    if (!rawWs || typeof rawWs !== "object") return { mode: "none" };
+    if (rawWs.mode === "vm") {
+      try {
+        const resolved = await resolveVmPath(
+          owner,
+          String(rawWs.rootId || "personal"),
+          String(rawWs.relPath || "."),
+          vmOpts
+        );
+        return {
+          mode: "vm",
+          rootId: resolved.root.id,
+          relPath: resolved.relPath,
+          absPath: resolved.absPath,
+          name:
+            resolved.relPath === "."
+              ? resolved.root.label
+              : resolved.relPath.split("/").pop(),
+        };
+      } catch (err) {
+        if (strictVm) throw err;
+        return { mode: "none" };
+      }
+    }
+    if (rawWs.mode === "pc") {
+      const snap = await pilotCache.get(owner, { force: strictVm });
+      const onlineList = Array.isArray(snap.d?.devices) ? snap.d.devices : [];
+      const pairedList = Array.isArray(snap.b?.bindings) ? snap.b.bindings : [];
+      const targetBinding = String(rawWs.bindingId || "").trim();
+      const targetDev = String(rawWs.deviceId || "").trim();
+      const matchedOnline =
+        onlineList.find(
+          (x) =>
+            (targetDev && x.id === targetDev) ||
+            (targetBinding && x.binding === targetBinding)
+        ) || onlineList[0];
+      const matchedPaired = pairedList.find((x) => x.id === targetBinding);
+
+      return {
+        mode: "pc",
+        name: String(
+          rawWs.name || matchedOnline?.shares?.[0]?.name || "project"
+        ).slice(0, 120),
+        bindingId: String(
+          targetBinding || matchedOnline?.binding || matchedPaired?.id || ""
+        ),
+        deviceId: String(targetDev || matchedOnline?.id || ""),
+        deviceLabel: String(
+          rawWs.deviceLabel || matchedOnline?.label || matchedPaired?.label || "ПК"
+        ),
+        localPath: String(rawWs.localPath || ""),
+      };
+    }
+    return { mode: "none" };
+  }
+
   async function enrichSessionWithModels(sess) {
     const models =
       sess.engine === "agy"
@@ -126,20 +183,44 @@ export async function handleSessionRoutes({
       return true;
     }
     const engine = normalizeEngineName(requestedEngine, agyAllowed);
+    const engineModels =
+      engine === "agy"
+        ? await agyEngine.listModels().catch(() => [])
+        : await codexEngine.listModels().catch(() => []);
 
-    let defaultModel = String(body.model || baseDefs?.model || "").trim();
-    if (engine === "agy" && !defaultModel.startsWith("agy/")) {
-      const agyModels = await agyEngine.listModels().catch(() => []);
-      defaultModel = agyModels[0]?.id || "agy/gemini-4-neon";
-    } else if (engine === "codex" && defaultModel.startsWith("agy/")) {
-      defaultModel = "openai/gpt-6.2-astra";
-    } else if (engine === "codex" && !defaultModel) {
-      defaultModel = "openai/gpt-6.2-astra";
+    const requestedModel = String(body.model || baseDefs?.model || "").trim();
+    const matchedModel = requestedModel
+      ? engineModels.find(
+          (m) => m.id === requestedModel || m.shortId === requestedModel
+        )
+      : null;
+
+    let defaultModel = "";
+    if (matchedModel) {
+      defaultModel = matchedModel.id;
+    } else if (
+      requestedModel &&
+      engineModels.length === 0 &&
+      (engine === "agy" ? requestedModel.startsWith("agy/") : !requestedModel.startsWith("agy/"))
+    ) {
+      defaultModel = requestedModel;
+    } else if (engine === "agy") {
+      defaultModel = engineModels[0]?.id || "agy/gemini-4-neon";
+    } else {
+      defaultModel =
+        engineModels.find((m) => m.isDefault)?.id ||
+        engineModels[0]?.id ||
+        "openai/gpt-6.2-astra";
     }
 
     const thinkingLevel = VALID_THINKING.has(String(body.thinkingLevel || baseDefs?.thinkingLevel || ""))
       ? String(body.thinkingLevel || baseDefs?.thinkingLevel)
       : "medium";
+
+    const resolvedWorkspace =
+      body.workspace && typeof body.workspace === "object"
+        ? await resolveRequestedWorkspace(body.workspace, { strictVm: false })
+        : baseDefs?.workspace || { mode: "none" };
 
     const title = String(body.title || "новый диалог").trim().slice(0, 120) || "новый диалог";
     let session = db.createSession(owner, {
@@ -148,8 +229,20 @@ export async function handleSessionRoutes({
       model: defaultModel,
       thinkingLevel,
       projectId: project ? project.id : "",
-      workspace: baseDefs?.workspace || { mode: "none" },
+      workspace: resolvedWorkspace,
+      autoApprove: Boolean(
+        body.autoApprove !== undefined ? body.autoApprove : baseDefs?.autoApprove
+      ),
+      readOnly: Boolean(
+        body.readOnly !== undefined ? body.readOnly : baseDefs?.readOnly
+      ),
     });
+
+    const initialDraft =
+      typeof body.initialDraft === "string" ? body.initialDraft.slice(0, 64 * 1024) : "";
+    if (initialDraft) {
+      db.setDraft(owner, session.key, initialDraft);
+    }
 
     const wantTg =
       body.mirrorTelegram !== undefined
@@ -172,7 +265,12 @@ export async function handleSessionRoutes({
       action: "created",
       sessionKey: enriched.key,
     });
-    sendJson(res, 200, { ok: true, session: enriched, telegramCreated });
+    sendJson(res, 200, {
+      ok: true,
+      session: enriched,
+      telegramCreated,
+      ...(initialDraft ? { draftText: initialDraft } : {}),
+    });
     return true;
   }
 
@@ -516,54 +614,7 @@ export async function handleSessionRoutes({
       return true;
     }
 
-    let workspace = { mode: "none" };
-    if (body.mode === "vm") {
-      const resolved = await resolveVmPath(
-        owner,
-        String(body.rootId || "personal"),
-        String(body.relPath || "."),
-        vmOpts
-      );
-      workspace = {
-        mode: "vm",
-        rootId: resolved.root.id,
-        relPath: resolved.relPath,
-        absPath: resolved.absPath,
-        name:
-          resolved.relPath === "."
-            ? resolved.root.label
-            : resolved.relPath.split("/").pop(),
-      };
-    } else if (body.mode === "pc") {
-      const snap = await pilotCache.get(owner, { force: true });
-      const onlineList = Array.isArray(snap.d?.devices) ? snap.d.devices : [];
-      const pairedList = Array.isArray(snap.b?.bindings) ? snap.b.bindings : [];
-      const targetBinding = String(body.bindingId || "").trim();
-      const targetDev = String(body.deviceId || "").trim();
-      const matchedOnline =
-        onlineList.find(
-          (x) =>
-            (targetDev && x.id === targetDev) ||
-            (targetBinding && x.binding === targetBinding)
-        ) || onlineList[0];
-      const matchedPaired = pairedList.find((x) => x.id === targetBinding);
-
-      workspace = {
-        mode: "pc",
-        name:
-          String(
-            body.name || matchedOnline?.shares?.[0]?.name || "project"
-          ).slice(0, 120),
-        bindingId: String(
-          targetBinding || matchedOnline?.binding || matchedPaired?.id || ""
-        ),
-        deviceId: String(targetDev || matchedOnline?.id || ""),
-        deviceLabel: String(
-          body.deviceLabel || matchedOnline?.label || matchedPaired?.label || "ПК"
-        ),
-        localPath: String(body.localPath || ""),
-      };
-    }
+    const workspace = await resolveRequestedWorkspace(body, { strictVm: true });
 
     const updated = db.patchSession(key, owner, {
       workspace,

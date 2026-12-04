@@ -437,18 +437,7 @@ async function toolExec(args = {}) {
   });
 }
 
-const TOOLS = process.env.AMADEUS_CONTEXT_ONLY === "1" ? [{
-  name: "amadeus_parent_context",
-  description: "Read missing context from this side chat’s own parent dialog only when needed. Omit query for recent messages, or provide a case-insensitive phrase.",
-  inputSchema: {
-    type: "object",
-    properties: {
-      query: { type: "string" },
-      limit: { type: "integer", minimum: 1, maximum: 16 },
-    },
-    additionalProperties: false,
-  },
-}] : [
+const TOOLS = [
   {
     name: "status",
     description: "Check live connection status of the user's PC workspace mounted via Amadeus.",
@@ -527,21 +516,21 @@ const TOOLS = process.env.AMADEUS_CONTEXT_ONLY === "1" ? [{
   },
 ];
 
-const LEGACY_CHAT_TOOL = {
-  name: "read_legacy_chat",
+const CHAT_REF_TOOL = {
+  name: "read_chat",
   description:
-    "Read an archived conversation from the previous version of Amadeus when the user references amadeus://legacy/<id> or leg_<id> (or omit ref to list the user's archived chats).",
+    "Read another Amadeus conversation belonging to this user — either a current dialog (amadeus://chat/<id>) or an archived v2 dialog (amadeus://legacy/leg_<id>), or omit ref to list the user's dialogs. Always call this tool when the user references amadeus://chat/... or amadeus://legacy/...",
   inputSchema: {
     type: "object",
     properties: {
       ref: {
         type: "string",
         description:
-          "Archived chat reference such as amadeus://legacy/leg_... or leg_... (omit to list archived chats)",
+          "Dialog reference URI such as amadeus://chat/<id> or amadeus://legacy/leg_<id> (omit to list dialogs)",
       },
       query: {
         type: "string",
-        description: "Optional substring filter to search inside the archived chat",
+        description: "Optional substring filter to search inside the dialog",
       },
       offset: {
         type: "integer",
@@ -556,8 +545,8 @@ const LEGACY_CHAT_TOOL = {
 };
 
 const ACTIVE_TOOLS = ONLY_LEGACY
-  ? [LEGACY_CHAT_TOOL]
-  : [...TOOLS, ...(LEGACY_API_URL && LEGACY_TOKEN ? [LEGACY_CHAT_TOOL] : [])];
+  ? [CHAT_REF_TOOL]
+  : [...TOOLS, ...(LEGACY_API_URL && LEGACY_TOKEN ? [CHAT_REF_TOOL] : [])];
 
 const TOOL_ALIASES = {
   amadeus_status: "status",
@@ -567,8 +556,10 @@ const TOOL_ALIASES = {
   amadeus_write: "write",
   amadeus_search: "search",
   amadeus_exec: "exec",
-  amadeus_legacy_chat: "read_legacy_chat",
-  amadeus_read_legacy_chat: "read_legacy_chat",
+  read_legacy_chat: "read_chat",
+  amadeus_read_chat: "read_chat",
+  amadeus_legacy_chat: "read_chat",
+  amadeus_read_legacy_chat: "read_chat",
 };
 const VALID_TOOLS = new Set(ACTIVE_TOOLS.map((t) => t.name));
 
@@ -629,7 +620,7 @@ rl.on("line", async (line) => {
         return;
       }
       let payload;
-      if (name === "read_legacy_chat") {
+      if (name === "read_chat") {
         payload = await callLegacyChatBridge(args);
       } else if (PC_API_URL && PC_TOKEN) {
         payload = await callPcBridge(name, args);

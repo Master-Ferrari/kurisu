@@ -178,6 +178,7 @@ export function createLegacyArchiveReader({ archiveDbPath, userBase } = {}) {
       rawLegacyKey: row.session_key,
       legacy: true,
       legacyId: legId,
+      chatRef: `amadeus://legacy/${legId}`,
       legacyRef: `amadeus://legacy/${legId}`,
       legacySnippet: buildLegacySnippet(legId),
       owner,

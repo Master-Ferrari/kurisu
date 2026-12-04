@@ -877,6 +877,40 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
     assert.equal(afterSendDrafts.data.drafts[keyB], "Другой черновик для Б");
     assert.equal(afterSendDrafts.data.drafts[selfKey], "Черновик в самочате");
 
+    // 4b. Create a neighbor dialog cloning settings + initialDraft ("Прочти этот диалог: *ссылка*\n")
+    const chatARef = c1.data.session.chatRef;
+    assert.match(chatARef, /^amadeus:\/\/chat\/[a-f0-9]{16}$/);
+    const neighborCreated = await apiCall(port, "POST", "/app/api/sessions", {
+      owner: ADMIN_OWNER,
+      body: {
+        title: "Чат А - вопрос",
+        engine: "codex",
+        model: "openai/gpt-6.2-astra",
+        thinkingLevel: "medium",
+        readOnly: true,
+        autoApprove: true,
+        mirrorTelegram: false,
+        initialDraft: `Прочти этот диалог: ${chatARef}\n`,
+      },
+    });
+    assert.equal(neighborCreated.status, 200);
+    assert.equal(neighborCreated.data.session.title, "Чат А - вопрос");
+    assert.equal(neighborCreated.data.session.readOnly, true);
+    assert.equal(neighborCreated.data.session.autoApprove, true);
+    assert.equal(neighborCreated.data.draftText, `Прочти этот диалог: ${chatARef}\n`);
+    const neighborHist = await apiCall(
+      port,
+      "GET",
+      `/app/api/sessions/history?key=${encodeURIComponent(neighborCreated.data.session.key)}`,
+      { owner: ADMIN_OWNER }
+    );
+    assert.equal(neighborHist.data.draftText, `Прочти этот диалог: ${chatARef}\n`);
+
+    const userV3 = await apiCall(port, "POST", "/app/api/sessions", {
+      owner: USER_OWNER,
+      body: { title: "Личный v3 чат юзера", engine: "codex", mirrorTelegram: false },
+    });
+
     // 5. End-to-end stdio MCP `amadeus-pc-mcp.mjs` test with real workspaceEnv.mcpAmadeus spec!
     assert.ok(capturedMcpSpec?.envMap?.AMADEUS_LEGACY_TOKEN, "resolveExecutionWorkspace should inject mcpAmadeus with legacy-chat token");
     const callMcp = (requests) =>
@@ -910,20 +944,30 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
 
     const mcpResponses = await callMcp([
       { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} },
-      { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "read_legacy_chat", arguments: { ref: adminLegacy.legacySnippet } } },
-      { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "read_legacy_chat", arguments: { ref: userLegacy.legacyRef } } },
+      { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "read_chat", arguments: { ref: chatARef } } },
+      { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "read_legacy_chat", arguments: { ref: adminLegacy.legacySnippet } } },
+      { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "read_chat", arguments: { ref: userLegacy.legacyRef } } },
+      { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "read_chat", arguments: { ref: userV3.data.session.chatRef } } },
     ]);
-    assert.equal(mcpResponses.length, 3);
+    assert.equal(mcpResponses.length, 5);
     const listedTools = mcpResponses[0].result.tools.map((t) => t.name);
-    assert.deepEqual(listedTools, ["read_legacy_chat"]);
+    assert.deepEqual(listedTools, ["read_chat"]);
 
-    const ownLegacyRes = JSON.parse(mcpResponses[1].result.content[0].text);
+    const ownV3Res = JSON.parse(mcpResponses[1].result.content[0].text);
+    assert.equal(ownV3Res.ok, true);
+    assert.equal(ownV3Res.messages.length, 2);
+    assert.match(ownV3Res.messages[0].text, /Недописанная мысль в чате А/);
+
+    const ownLegacyRes = JSON.parse(mcpResponses[2].result.content[0].text);
     assert.equal(ownLegacyRes.ok, true);
     assert.equal(ownLegacyRes.messages.length, 2);
     assert.match(ownLegacyRes.messages[1].text, /24785/);
 
-    const crossLegacyRes = JSON.parse(mcpResponses[2].result.content[0].text);
+    const crossLegacyRes = JSON.parse(mcpResponses[3].result.content[0].text);
     assert.equal(crossLegacyRes.ok, false, "Agent must NOT be able to read another owner's legacy chat");
+
+    const crossV3Res = JSON.parse(mcpResponses[4].result.content[0].text);
+    assert.equal(crossV3Res.ok, false, "Agent must NOT be able to read another owner's v3 chat");
 
     // 6. Deleting legacy session hides it in UI overrides without removing row from amadeus-legacy-archive.db
     const delLegacy = await apiCall(port, "POST", "/app/api/sessions/delete", {

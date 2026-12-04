@@ -230,8 +230,10 @@ export function createAmadeusDb({ dbPath }) {
     const engine = row.engine === "agy" ? "agy" : "codex";
     const workspace = normalizeWorkspaceSpec(safeJsonParse(row.workspace_json, { mode: "none" }));
     const tgLinked = Boolean(row.tg_thread_id && Number(row.tg_thread_id) > 0);
+    const shortId = String(row.session_key || "").split(":").pop() || "";
     return {
       key: row.session_key,
+      chatRef: shortId ? `amadeus://chat/${shortId}` : `amadeus://chat/${row.session_key}`,
       owner: row.owner,
       engine,
       // Keep UI `source` backwards-compatible (`'agy'` vs `'openclaw'` for cdx badge)
@@ -1012,6 +1014,109 @@ export function createAmadeusDb({ dbPath }) {
     return getLegacyOverridesMap(ownerStr).get(keyStr) || null;
   }
 
+  function normalizeV3ChatRef(rawRef) {
+    const s = String(rawRef || "").trim();
+    if (!s) return "";
+    const uriMatch = s.match(/amadeus:\/\/chat\/([a-f0-9]{8,32})/i);
+    if (uriMatch) return uriMatch[1].toLowerCase();
+    const keyMatch = s.match(/^v3:(?:codex|agy):\d+:([a-f0-9]{8,32})$/i);
+    if (keyMatch) return keyMatch[1].toLowerCase();
+    const bareMatch = s.match(/\b([a-f0-9]{16})\b/i);
+    if (bareMatch) return bareMatch[1].toLowerCase();
+    return s;
+  }
+
+  function readChatForAgent(owner, { ref = "", query = "", offset = null, limit = 60 } = {}) {
+    const ownerStr = String(owner || "");
+    if (!isValidOwner(ownerStr)) {
+      return { ok: false, error: "Invalid owner" };
+    }
+    const sessions = listSessionsForOwner(ownerStr);
+    const normId = normalizeV3ChatRef(ref);
+    if (!normId) {
+      return {
+        ok: true,
+        dialogs: sessions.slice(0, 50).map((s) => ({
+          ref: s.chatRef,
+          title: s.title,
+          engine: s.engine,
+          updatedAt: s.updatedAt,
+        })),
+      };
+    }
+
+    const matched = sessions.find(
+      (s) =>
+        s.key === ref ||
+        s.chatRef.toLowerCase() === `amadeus://chat/${normId}` ||
+        s.key.toLowerCase().endsWith(`:${normId}`)
+    );
+    if (!matched) {
+      return { ok: false, error: `Dialog not found or access denied: ${ref}` };
+    }
+
+    const allRows = db
+      .prepare(
+        `SELECT entry_id, role, text, tools_json, execs_json, diffs_json, status, created_at
+         FROM messages
+         WHERE session_key = ? AND role IN ('user', 'assistant')
+         ORDER BY seq ASC`
+      )
+      .all(matched.key);
+
+    let items = [];
+    for (const r of allRows) {
+      if (r.status === "streaming" && !String(r.text || "").trim()) continue;
+      const tools = safeJsonParse(r.tools_json, []);
+      const execs = safeJsonParse(r.execs_json, []);
+      const diffs = safeJsonParse(r.diffs_json, []);
+      const cleanText = String(r.text || "").trim();
+      if (!cleanText && !tools.length && !execs.length && !diffs.length) continue;
+      items.push({
+        role: r.role,
+        text: cleanText.length > 8000 ? cleanText.slice(0, 8000) + "\n…[truncated]" : cleanText,
+        ...(tools.length ? { tools } : {}),
+        ...(execs.length
+          ? {
+              execs: execs.slice(0, 10).map((e) => ({
+                cmd: e.command || e.cmd || "",
+                exitCode: e.exitCode ?? 0,
+              })),
+            }
+          : {}),
+        ...(diffs.length ? { changedFiles: diffs.map((d) => d.path).filter(Boolean) } : {}),
+        timestamp: Number(r.created_at || 0),
+      });
+    }
+
+    const q = String(query || "").trim().toLowerCase();
+    if (q) {
+      items = items.filter((m) => m.text.toLowerCase().includes(q));
+    }
+
+    const totalMessages = items.length;
+    const clampedLimit = Math.max(1, Math.min(120, Number(limit) || 60));
+    const start =
+      offset !== null && offset !== undefined && Number.isFinite(Number(offset))
+        ? Math.max(0, Math.min(totalMessages, Math.floor(Number(offset))))
+        : Math.max(0, totalMessages - clampedLimit);
+    const slice = items.slice(start, start + clampedLimit);
+
+    return {
+      ok: true,
+      ref: matched.chatRef,
+      title: matched.title,
+      engine: matched.engine,
+      model: matched.model,
+      totalMessages,
+      offset: start,
+      returnedCount: slice.length,
+      hasMoreBefore: start > 0,
+      hasMoreAfter: start + slice.length < totalMessages,
+      messages: slice,
+    };
+  }
+
   function close() {
     try {
       db.close();
@@ -1046,6 +1151,7 @@ export function createAmadeusDb({ dbPath }) {
     setDraft,
     getLegacyOverridesMap,
     upsertLegacyOverride,
+    readChatForAgent,
     close,
   };
 }

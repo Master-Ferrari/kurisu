@@ -5,7 +5,7 @@ import {
   isMermaidCodeShown,
   setMermaidFontMetrics,
   toggleMermaidCodeShown,
-} from './mermaid-renderer.js?v=3.0.5';
+} from './mermaid-renderer.js?v=3.0.6';
 
 export { setMermaidFontMetrics };
 
