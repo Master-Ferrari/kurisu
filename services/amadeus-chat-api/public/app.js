@@ -3437,6 +3437,8 @@ let appliedSessionsRequest = 0;
 async function refreshSessions() {
   const epoch = state.authEpoch;
   const request = ++sessionsRequest;
+  const draftsAtRequest = { ...state.draftsBySession };
+  const pendingDrafts = new Set(Object.keys(state.draftDirtyBySession));
   const data = await api('/app/api/sessions');
   if (epoch !== state.authEpoch || request < appliedSessionsRequest) return;
   appliedSessionsRequest = request;
@@ -3461,7 +3463,7 @@ async function refreshSessions() {
     if (sk) knownKeys.add(sk);
     for (const k of knownKeys) {
       if (!k || isLegacySessionKey(k)) continue;
-      if (state.draftDirtyBySession[k]) continue;
+      if (pendingDrafts.has(k) || state.draftDirtyBySession[k] || state.draftsBySession[k] !== draftsAtRequest[k]) continue;
       const txt = String(serverDrafts[k] || '');
       state.draftsBySession[k] = txt;
       state.lastSavedDraftBySession[k] = txt;
@@ -4028,6 +4030,7 @@ async function refreshActiveHistory(forceClearIfIdle = false) {
       syncActiveRunFromHistory(hist);
     } else if (forceClearIfIdle || (state.streamingRunId && state.streamingRunId !== 'pending')) {
       stopStreamWatchdog();
+      stopStreamRevealLoop();
       state.streamingRunId = null;
       state.streamingStartedAt = 0;
       state.streamingText = '';
@@ -4039,8 +4042,10 @@ async function refreshActiveHistory(forceClearIfIdle = false) {
     if (state.screen === 'main' && (stickBottom || state.messages.length > prevCount)) {
       frame.scrollToBottom('scroll-messages');
     }
+    return hist;
   } catch (err) {
     if (forceClearIfIdle) showNotice('ошибка истории: ' + err.message);
+    return null;
   } finally {
     if (!forceClearIfIdle) historyPollInFlight = false;
   }
@@ -5309,17 +5314,19 @@ async function sendNowFromComposer() {
   const key = state.activeKey;
   if (!text && !readyAtts.length) {
     if (getQueueForSession(key).length > 0) {
-      await abortRun({ skipHistoryRefresh: true });
-      await flushQueueForSession(key);
+      if (await abortRun() && state.activeKey === key) await flushQueueForSession(key);
     } else {
       showNotice('введи текст или прикрепи файл');
       setTimeout(() => frame.focus('composer'), 0);
     }
     return;
   }
-  applyComposerTextForActive('', { syncServer: true, immediate: true });
-  state.pendingAttachments = [];
-  await abortRun({ skipHistoryRefresh: true });
+  const submittedDraft = state.composerText;
+  if (!await abortRun() || state.activeKey !== key || state.streamingRunId) return;
+  if (state.composerText === submittedDraft) {
+    applyComposerTextForActive('', { syncServer: true, immediate: true });
+  }
+  state.pendingAttachments = state.pendingAttachments.filter(a => !readyAtts.includes(a));
   await sendMessage(text, {
     attachments: readyAtts,
     files: readyAtts.map((a) => ({ name: a.name, kind: a.kind, mime: a.mime, size: a.size, url: a.url, downloadUrl: a.downloadUrl })),
@@ -5327,18 +5334,15 @@ async function sendNowFromComposer() {
 }
 
 async function sendQueuedItemNow(sessionKey, qId) {
+  if (state.activeKey !== sessionKey || !getQueueForSession(sessionKey).some(item => item.id === qId)) return;
+  if (!await abortRun() || state.activeKey !== sessionKey || state.streamingRunId) return;
   const list = getQueueForSession(sessionKey);
   const idx = list.findIndex((x) => x.id === qId);
   if (idx < 0) return;
   const [item] = list.splice(idx, 1);
   if (!list.length) delete state.queuedBySession[sessionKey];
   draw();
-  if (state.activeKey === sessionKey) {
-    if (state.streamingRunId) {
-      await abortRun({ skipHistoryRefresh: true });
-    }
-    await sendMessage(item.text, { attachments: item.attachments, files: item.files });
-  }
+  await sendMessage(item.text, { attachments: item.attachments, files: item.files });
 }
 
 function restoreQueuedItemToComposer(sessionKey, qId) {
@@ -5594,32 +5598,49 @@ async function sendMessage(overrideText = null, opts = null) {
   }
 }
 
-async function abortRun({ skipHistoryRefresh = false } = {}) {
-  if (!state.activeKey || !state.streamingRunId) return;
-  const prevRunId = state.streamingRunId;
-  stopStreamWatchdog();
-  stopStreamRevealLoop();
-  state.streamingRunId = null;
-  state.streamingStartedAt = 0;
-  state.streamingText = '';
-  state.streamingStatus = '';
-  state.streamingSteps = [];
-  state.pendingQuestion = null;
-  const curS = activeSession();
-  if (curS) curS.pendingQuestion = null;
-  state.activeTools = [];
-  draw();
+const stoppingSessions = new Set();
+
+async function abortRun() {
+  const key = state.activeKey;
+  if (!key || stoppingSessions.has(key)) return false;
+  if (!state.streamingRunId) return true;
+  stoppingSessions.add(key);
   try {
-    await api('/app/api/sessions/abort', {
-      method: 'POST',
-      body: JSON.stringify({ sessionKey: state.activeKey, runId: prevRunId === 'pending' ? undefined : prevRunId }),
+    // A pending send may not have reached the server yet.
+    const deadline = Date.now() + 15000;
+    while (state.activeKey === key && state.streamingRunId === 'pending' && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    if (state.activeKey !== key) return false;
+    if (state.streamingRunId === 'pending') {
+      showNotice('отправка ещё не подтверждена');
+      return false;
+    }
+    const runId = state.streamingRunId;
+    if (runId) await api('/app/api/sessions/abort', {
+      method: 'POST', body: JSON.stringify({ sessionKey: key, runId }),
     });
-  } catch {}
-  if (skipHistoryRefresh) {
-    await new Promise((r) => setTimeout(r, 120));
-    return;
+
+    // The abort acknowledgement can precede the saved partial reply.
+    const stopDeadline = Date.now() + 15000;
+    let delay = 200;
+    while (state.activeKey === key) {
+      const hist = await refreshActiveHistory(true);
+      if (state.activeKey !== key || hist === null) return false;
+      if (hist && !hist.hasActiveRun) return true;
+      if (hist?.activeRunId && runId && runId !== 'active' && hist.activeRunId !== runId) return false;
+      if (Date.now() >= stopDeadline) break;
+      await new Promise(resolve => setTimeout(resolve, delay));
+      delay = Math.min(delay * 2, 1000);
+    }
+    if (state.activeKey === key) showNotice('остановка ответа ещё не подтверждена');
+    return false;
+  } catch (err) {
+    showNotice('ошибка остановки: ' + err.message);
+    return false;
+  } finally {
+    stoppingSessions.delete(key);
   }
-  await refreshActiveHistory(true);
 }
 
 function extractText(msg) {
@@ -5840,14 +5861,7 @@ async function handleStreamEvent(eventName, rawData) {
         if (p.runId && state.streamingRunId && state.streamingRunId !== 'pending' && state.streamingRunId !== 'active' && p.runId !== state.streamingRunId) {
           return;
         }
-        stopStreamWatchdog();
-        stopStreamRevealLoop();
-        state.streamingRunId = null;
-        state.streamingStartedAt = 0;
-        state.streamingText = '';
-        state.streamingStatus = '';
-        state.streamingSteps = [];
-        state.activeTools = [];
+        // Keep the live bubble until history replaces it with the saved reply.
         if (p.state === 'final') {
           playSfx('reply');
           const preview = extractText(p.message).replace(/\s+/g, ' ').trim().slice(0, 140) || 'ответ готов';
@@ -5858,7 +5872,7 @@ async function handleStreamEvent(eventName, rawData) {
         if (p.state === 'error' && p.errorMessage) showNotice('ошибка: ' + p.errorMessage);
         await refreshActiveHistory(true);
         refreshSessions().catch(() => {});
-        if (p.state === 'final' && getQueueForSession(p.sessionKey).length) {
+        if (p.state === 'final' && !stoppingSessions.has(p.sessionKey) && getQueueForSession(p.sessionKey).length) {
           await flushQueueForSession(p.sessionKey);
         }
       }
