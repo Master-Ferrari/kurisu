@@ -235,8 +235,10 @@ export function createTelegramBridge({
     return sentCount;
   }
 
-  function mirrorMessageAsync(sessionKey, owner, message, { mediaEntries = [] } = {}) {
+  function mirrorMessageAsync(sessionKey, owner, message, { mediaEntries = [], draftSettled } = {}) {
     return enqueueForSession(sessionKey, async () => {
+      // Keep an already-sent draft from arriving after the durable reply.
+      if (draftSettled) await draftSettled;
       const sess = db.getSession(sessionKey, owner);
       if (!sess || !sess.tgMirrorEnabled || !sess.tgThreadId) return 0;
       return sendSingleEntryToTopic(sess, message, { mediaEntries });

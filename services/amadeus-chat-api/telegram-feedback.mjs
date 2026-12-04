@@ -5,29 +5,28 @@ import { stripMediaDirectives } from "./media-store.mjs";
 function latestUpdate(send, interval) {
   let wanted;
   let delivered;
-  let busy = false;
+  let pending;
   let closed = false;
   let final = false;
   let nextAt = 0;
   let timer;
 
   function schedule() {
-    if (closed || busy || timer || wanted === delivered) return;
+    if (closed || pending || timer || wanted === delivered) return;
     const delay = nextAt - Date.now();
     if (delay > 0) {
       timer = setTimeout(() => { timer = null; schedule(); }, delay);
       timer.unref();
       return;
     }
-    void flush();
+    pending = flush();
   }
 
   async function flush() {
-    busy = true;
     const value = wanted;
     nextAt = Date.now() + interval;
     const result = await send(value);
-    busy = false;
+    pending = null;
     if (result.ok) delivered = value;
     else if ([400, 401, 403, 404].includes(result.status) || result.retryAfter > 60) closed = true;
     else nextAt = Math.max(nextAt, Date.now() + (result.retryAfter || 3) * 1000);
@@ -45,6 +44,7 @@ function latestUpdate(send, interval) {
     stop() {
       closed = true;
       clearTimeout(timer);
+      return pending;
     },
   };
 }
@@ -61,16 +61,20 @@ export function createTurnFeedback({ call, owner, threadId, messageId }) {
       }), 1100)
     : null;
   reactions?.set("👀");
-  const thinkingTimer = reactions && setTimeout(() => reactions.set("🤔"), 1600);
-  thinkingTimer?.unref();
+  let reacted = false;
 
   function react(emoji) {
-    clearTimeout(thinkingTimer);
+    reacted = true;
     reactions?.set(emoji);
   }
 
   const draftId = randomInt(1, 0x7fffffff);
-  const drafts = latestUpdate((rawText) => {
+  const drafts = latestUpdate(async (rawText) => {
+    if (rawText === "") {
+      const result = await call("sendMessageDraft", { ...topic, draft_id: draftId, text: "" });
+      // Older Bot API versions accept text drafts but reject the thinking placeholder.
+      return result.status === 400 ? { ok: true } : result;
+    }
     const { cleanText } = stripMediaDirectives(rawText);
     if (!cleanText) return { ok: true };
     let text = cleanText;
@@ -80,8 +84,14 @@ export function createTurnFeedback({ call, owner, threadId, messageId }) {
       if (/[\uDC00-\uDFFF]/u.test(text[start])) start++;
       text = "…" + text.slice(start);
     }
-    return call("sendMessageDraft", { ...topic, draft_id: draftId, text }, controller.signal);
+    return call("sendMessageDraft", { ...topic, draft_id: draftId, text });
   }, 1000);
+
+  const thinkingTimer = setTimeout(() => {
+    if (!reacted) reactions?.set("🤔");
+    drafts.set("");
+  }, 1600);
+  thinkingTimer.unref();
 
   let typingInFlight = false;
   let nextTypingAt = 0;
@@ -106,7 +116,10 @@ export function createTurnFeedback({ call, owner, threadId, messageId }) {
     tool() { react("👨‍💻"); },
     writing(text) {
       react("✍");
-      if (text) drafts.set(text);
+      if (text) {
+        clearTimeout(thinkingTimer);
+        drafts.set(text);
+      }
     },
     question() { react("🤔"); },
     finish(status) {
@@ -114,8 +127,8 @@ export function createTurnFeedback({ call, owner, threadId, messageId }) {
       clearTimeout(thinkingTimer);
       reactions?.set(status === "error" ? "😱" : status === "aborted" ? "😴" : "👍", true);
       clearInterval(typingTimer);
-      drafts.stop();
       controller.abort();
+      return drafts.stop();
     },
   };
 }

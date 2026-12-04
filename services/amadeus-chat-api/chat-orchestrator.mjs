@@ -415,7 +415,7 @@ export function createChatOrchestrator(opts) {
           status: result.status,
         });
 
-        feedback?.finish(result.status);
+        const draftSettled = feedback?.finish(result.status);
 
         // Mark unread if originated from Telegram or another dialog's agent
         if (origin?.source === "telegram" || origin?.source === "agent") {
@@ -446,7 +446,7 @@ export function createChatOrchestrator(opts) {
         const freshSession = db.getSession(session.key, ownerStr);
         if (freshSession?.tgMirrorEnabled && freshSession.tgThreadId && savedAssistant) {
           await telegramBridge
-            .mirrorMessageAsync(freshSession.key, ownerStr, savedAssistant, { mediaEntries })
+            .mirrorMessageAsync(freshSession.key, ownerStr, savedAssistant, { mediaEntries, draftSettled })
             .catch(() => {});
         }
 

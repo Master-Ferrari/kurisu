@@ -452,9 +452,9 @@ test("Telegram turn feedback coalesces drafts, respects flood waits and stops wi
     },
   });
   const tick = async (ms) => {
-    await Promise.resolve();
+    await new Promise(setImmediate);
     t.mock.timers.tick(ms);
-    await Promise.resolve();
+    await new Promise(setImmediate);
   };
   const drafts = () => calls.filter((c) => c.method === "sendMessageDraft");
   const reactions = () => calls.filter((c) => c.method === "setMessageReaction")
@@ -473,20 +473,52 @@ test("Telegram turn feedback coalesces drafts, respects flood waits and stops wi
   assert.deepEqual(reactions(), ["👀", "✍", "👨‍💻"]);
 
   feedback.writing("аб😀" + "я".repeat(4094));
-  await tick(1000);
+  await tick(950);
   assert.ok(drafts().at(-1).body.text.isWellFormed());
   assert.equal(drafts().at(-1).body.text, "…" + "я".repeat(4094));
   assert.equal(calls.filter((c) => c.method === "sendChatAction").length, 2);
 
   feedback.writing("отложенный черновик");
   feedback.finish("aborted");
-  assert.ok(drafts()[0].signal.aborted);
+  assert.ok(calls.find((c) => c.method === "sendChatAction").signal.aborted);
   await tick(5000);
   assert.equal(reactions().at(-1), "😴");
   assert.ok(!drafts().some((c) => c.body.text === "отложенный черновик"));
   const afterStop = calls.length;
   await tick(10000);
   assert.equal(calls.length, afterStop);
+});
+
+test("Telegram shows thinking before the first token and settles an outstanding draft before delivery", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"] });
+  const drafts = [];
+  let release;
+  const feedback = createTurnFeedback({
+    owner: ADMIN_OWNER, threadId: 19,
+    call: async (method, body) => {
+      if (method !== "sendMessageDraft") return { ok: true };
+      drafts.push(body);
+      if (!body.text) return { ok: false, status: 400 };
+      return new Promise((resolve) => { release = () => resolve({ ok: true }); });
+    },
+  });
+  t.mock.timers.tick(1600);
+  await new Promise(setImmediate);
+  assert.equal(drafts[0].text, "");
+  feedback.writing("начало");
+  t.mock.timers.tick(1000);
+  await new Promise(setImmediate);
+  assert.equal(drafts[1].text, "начало");
+  assert.equal(drafts[1].draft_id, drafts[0].draft_id);
+  feedback.writing("новая версия");
+  let settled = false;
+  const done = feedback.finish("complete").then(() => { settled = true; });
+  t.mock.timers.tick(5000);
+  await new Promise(setImmediate);
+  assert.equal(settled, false);
+  release();
+  await done;
+  assert.equal(drafts.length, 2);
 });
 
 test("5. Full HTTP + SSE + Bi-directional Telegram + Capability Gating integration", async () => {
