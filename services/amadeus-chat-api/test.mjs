@@ -2211,6 +2211,36 @@ test("Standalone Telegram poller handles DM, topics, commands, voice STT, status
     const dmSess2 = db.findSessionByTgThread(USER_OWNER, 0);
     assert.ok(dmSess2 && dmSess2.key !== dmSess.key);
 
+    // Creating a topic alone publishes an empty dialog, including when Telegram redelivers the event.
+    const serviceMessage = {
+      message_id: 720, message_thread_id: 720,
+      from: { id: Number(USER_OWNER), is_bot: false },
+      chat: { id: Number(USER_OWNER), type: "private" },
+      forum_topic_created: { name: "планы" },
+    };
+    const sessions = async (owner) => (await apiCall(port, "GET", "/app/api/sessions", { owner })).data;
+    const beforeCreate = await sessions(USER_OWNER);
+    const turnsBefore = seenPrompts.length;
+    await Promise.all([1, 2].map(() => telegramPoller.processUpdate({ message: serviceMessage })));
+    const afterCreate = await sessions(USER_OWNER);
+    const imported = afterCreate.sessions.filter((s) => s.tgThreadId === 720);
+    assert.equal(afterCreate.sessions.length, beforeCreate.sessions.length + 1);
+    assert.equal(afterCreate.seq, beforeCreate.seq + 1);
+    assert.equal(imported.length, 1);
+    assert.equal(imported[0].title, "планы");
+    assert.equal(imported[0].tgMirrorEnabled, true);
+    assert.equal(db.listMessages(imported[0].key).length, 0);
+    assert.equal(seenPrompts.length, turnsBefore);
+    assert.ok(!(await sessions(ADMIN_OWNER)).sessions.some((s) => s.key === imported[0].key));
+    await telegramPoller.processUpdate({ message: { ...serviceMessage, message_id: 721,
+      forum_topic_created: undefined, text: "первая запись" } });
+    assert.equal(db.findSessionByTgThread(USER_OWNER, 720).key, imported[0].key);
+    assert.equal(db.listMessages(imported[0].key)[0].text, "первая запись");
+
+    await telegramPoller.processUpdate({ message: { ...serviceMessage, message_id: 730,
+      message_thread_id: undefined, forum_topic_created: { name: "New Topic", is_name_implicit: true } } });
+    assert.equal(db.findSessionByTgThread(USER_OWNER, 730).title, "новый диалог");
+
     // 4. Voice message in a new topic (threadId=777) -> downloaded + transcribed + new topic session
     await telegramPoller.processUpdate({
       update_id: 1005,

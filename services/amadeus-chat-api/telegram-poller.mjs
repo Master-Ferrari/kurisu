@@ -305,6 +305,10 @@ export function createTelegramPoller({
     const cleanTitle =
       String(title || "").trim().slice(0, 120) || (threadId === 0 ? "telegram" : "новый диалог");
 
+    // A concurrent update may have linked this topic while the model list was loading.
+    const linked = db.findSessionByTgThread(owner, threadId);
+    if (linked) return linked;
+
     const sess = db.createSession(owner, {
       engine,
       title: cleanTitle,
@@ -722,7 +726,15 @@ export function createTelegramPoller({
       return;
     }
 
-    // Ignore pure service messages (topic created/edited, pinned, etc.)
+    if (msg.forum_topic_created) {
+      const topicId = threadId || messageId;
+      if (topicId > 0 && !db.findSessionByTgThread(owner, topicId)) {
+        const topic = msg.forum_topic_created;
+        await createSessionForThread(owner, topicId, { title: topic.is_name_implicit ? "" : topic.name });
+      }
+      return;
+    }
+
     if (msg.forum_topic_edited?.name && threadId > 0) {
       const linked = db.findSessionByTgThread(owner, threadId);
       if (linked) {
@@ -734,7 +746,7 @@ export function createTelegramPoller({
       }
       return;
     }
-    if (msg.forum_topic_created || msg.forum_topic_closed || msg.forum_topic_reopened) {
+    if (msg.forum_topic_closed || msg.forum_topic_reopened) {
       return;
     }
 
@@ -872,7 +884,8 @@ export function createTelegramPoller({
       ? `[В ответ на сообщение: ${replyBody.slice(0, 600)}]\n\n${combinedText}`
       : combinedText;
 
-    const topicTitle = String(msg.reply_to_message?.forum_topic_created?.name || "").trim();
+    const topic = msg.reply_to_message?.forum_topic_created;
+    const topicTitle = topic?.is_name_implicit ? "" : topic?.name;
     const session = await ensureSessionForThread(owner, threadId, { topicTitle });
 
     try {
