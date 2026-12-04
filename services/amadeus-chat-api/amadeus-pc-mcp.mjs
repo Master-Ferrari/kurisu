@@ -597,6 +597,21 @@ const ACTIVE_TOOLS = ONLY_LEGACY
     }]
   : [...TOOLS, ...(LEGACY_API_URL && LEGACY_TOKEN ? INTER_CHAT_TOOLS : [])];
 
+if (ONLY_LEGACY && process.env.AMADEUS_CODEX_STEPS === "1") {
+  ACTIVE_TOOLS.push({
+    name: "update_steps",
+    description: "Show the full current coding checklist in this chat. Send it again when a step changes.",
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object", required: ["steps"], additionalProperties: false,
+      properties: { steps: { type: "array", minItems: 1, items: {
+        type: "object", required: ["title", "status"], additionalProperties: false,
+        properties: { title: { type: "string", minLength: 1 }, status: { enum: ["pending", "in_progress", "done"] } },
+      } } },
+    },
+  });
+}
+
 const TOOL_ALIASES = {
   amadeus_status: "status",
   amadeus_list: "list",
@@ -678,7 +693,12 @@ rl.on("line", (line) => {
           send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: guide }] } });
           return;
         }
-        if (name === "read_chat") {
+        if (name === "update_steps") {
+          const valid = Array.isArray(args.steps) && args.steps.length > 0 && args.steps.every(
+            step => typeof step?.title === "string" && step.title.trim() && ["pending", "in_progress", "done"].includes(step.status)
+          );
+          payload = valid ? { ok: true } : { ok: false, error: "Expected steps with a title and status." };
+        } else if (name === "read_chat") {
           payload = await callLegacyChatBridge({ ...args, action: "read" }, 25_000);
         } else if (name === "send_to_chat") {
           const wantsWait = Boolean(args.waitForReply ?? args.wait);

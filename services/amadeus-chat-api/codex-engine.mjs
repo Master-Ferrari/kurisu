@@ -24,7 +24,7 @@ export function buildCodexThreadConfig(workspaceEnv) {
     servers[workspaceEnv.mcpAmadeus.name] = {
       command: workspaceEnv.mcpAmadeus.command,
       args: workspaceEnv.mcpAmadeus.args,
-      env: workspaceEnv.mcpAmadeus.envMap,
+      env: { ...workspaceEnv.mcpAmadeus.envMap, AMADEUS_CODEX_STEPS: "1" },
       default_tools_approval_mode: "approve",
     };
   }
@@ -598,6 +598,12 @@ export function createCodexEngine({
         }
         turn.checkpoint?.();
       } else if (item.type === "mcpToolCall") {
+        if (item.server === "amadeus" && item.tool === "update_steps") {
+          if (!item.error && !item.result?.isError && item.status === "completed" && Array.isArray(item.arguments?.steps)) {
+            turn.onSteps?.(item.arguments.steps);
+          }
+          return;
+        }
         // Extract PC file diffs or exec results returned by amadeus-pc-mcp
         const contentItems = item.result?.content;
         if (Array.isArray(contentItems)) {
@@ -769,7 +775,10 @@ export function createCodexEngine({
 
     const promptText = formatPromptText({
       text,
-      workspaceHint: workspaceEnv.workspaceHint,
+      workspaceHint: [
+        workspaceEnv.workspaceHint,
+        workspaceEnv.mcpAmadeus && "[В задачах на код из нескольких шагов сразу покажи пункты через amadeus.update_steps и отмечай их по мере выполнения.]",
+      ].filter(Boolean).join("\n"),
       attachmentPaths: otherAttachments,
     });
 
