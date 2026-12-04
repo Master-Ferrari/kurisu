@@ -1725,14 +1725,20 @@ function buildSessionItems(innerW) {
     const menuW = 5; // '[···]'
     const addTxt = '[+]';
     const addW = textWidth(addTxt);
-    const menuX = Math.max(10, innerW - menuW - 1);
-    const addX = Math.max(7, menuX - addW - 1);
+    const moves = [-1, 1].filter(step => projectsList[index + step]);
+    const gap = innerW < 22 ? 0 : 1;
+    const menuX = innerW - menuW - gap;
+    const addX = menuX - addW - gap;
     const titleX = 5;
-    const wrapActions = canReorder && addX - 8 - titleX < 5;
+    const arrowsW = moves.length * 3;
+    const inlineArrowsX = addX - gap - arrowsW;
+    const wrapActions = hoverOnly ? addX < 10 : canReorder && inlineArrowsX < titleX + 5;
     const actionsY = wrapActions ? y + 1 : y;
-    const upX = wrapActions ? 1 : addX - 8;
-    const titleEnd = wrapActions ? innerW : canReorder ? upX : addX;
-    const headW = Math.max(1, titleEnd - titleX - 1);
+    const titleEnd = wrapActions ? innerW - 1 : hoverOnly ? addX - gap : inlineArrowsX - gap;
+    // Hover actions paint over the end of the title. Touch actions keep their own space.
+    const arrowsX = hoverOnly ? titleEnd - arrowsW : Math.max(1, inlineArrowsX);
+    const arrowsY = hoverOnly ? y : actionsY + Number(inlineArrowsX < 1);
+    const headW = Math.max(1, titleEnd - titleX);
     const countSuffix = isFolded && pSessions.length ? ` · ${pSessions.length}` : '';
     const headText = `${String(proj.name || 'проект').toUpperCase()}${countSuffix}`;
 
@@ -1786,14 +1792,13 @@ function buildSessionItems(innerW) {
         },
       }
     );
-    for (const step of [-1, 1]) {
-      if (!projectsList[index + step]) continue;
+    for (const [slot, step] of moves.entries()) {
       const up = step < 0;
       items.push({
         id: `pmove-${proj.id}-${up ? 'up' : 'down'}`,
         type: 'button',
-        x: up ? upX : upX + 4,
-        y: actionsY,
+        x: arrowsX + slot * 3,
+        y: arrowsY,
         text: up ? '[↑]' : '[↓]',
         color: PALETTE.muted,
         hoverGroup,
@@ -1802,7 +1807,7 @@ function buildSessionItems(innerW) {
         onActivate: () => moveSidebarProject(proj.id, step),
       });
     }
-    y = actionsY + 1;
+    y = Math.max(actionsY, arrowsY) + 1;
 
     if (!isFolded) {
       if (!pSessions.length) {
