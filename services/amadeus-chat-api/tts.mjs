@@ -29,7 +29,7 @@ export async function synthesizeSpeech(text, signal) {
     body: JSON.stringify({
       contents: [{ parts: [{ text }] }],
       generationConfig: { responseModalities: ["AUDIO"], speechConfig: {
-        voiceConfig: { prebuiltVoiceConfig: { voiceName: "Kore" } },
+        voiceConfig: { prebuiltVoiceConfig: { voiceName: "Nika" } },
       } },
     }),
   });
