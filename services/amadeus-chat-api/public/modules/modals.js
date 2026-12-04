@@ -81,7 +81,6 @@ export function buildChatSettingsCardItems(
     s.model || (isAgySess ? eligibleModels[0]?.id || 'agy/gemini-4-neon' : state.defaultModel || 'gpt-6.2-astra');
   const curModelShort = curModelId.includes('/') ? curModelId.split('/').pop() : curModelId;
   const modelLbl = `[модель:${fitText(curModelShort, 15, true)}]`;
-  const modelMenuW = textWidth(modelLbl) + 2;
   const modelOptions = (eligibleModels.length ? eligibleModels : [{ id: curModelId, shortId: curModelShort }]).map(
     (mm) => {
       const cleanShort = String(mm.shortId || mm.id || '').replace(/^agy:/i, '');
@@ -96,7 +95,6 @@ export function buildChatSettingsCardItems(
   const rawThink = s.key === state.activeKey ? state.thinking : s.thinkingLevel || state.thinking;
   const curThink = thinkOpts.includes(rawThink) ? rawThink : thinkOpts[0] || '—';
   const thinkLbl = thinkOpts.length ? `[усердие:${curThink}]` : '[усердие:—]';
-  const thinkW = textWidth(thinkLbl) + 2;
 
   const tgLinked = Boolean(s.tgLinked !== undefined ? s.tgLinked : s.source === 'telegram');
   const tgOn = Boolean(tgLinked && (s.tgMirrorEnabled !== undefined ? s.tgMirrorEnabled : state.mirrorTelegram));
@@ -199,7 +197,6 @@ export function buildChatSettingsCardItems(
           key: 'model',
           type: 'menu',
           text: modelLbl,
-          width: modelMenuW,
           label: 'выбор модели',
           options: modelOptions,
         },
@@ -207,7 +204,6 @@ export function buildChatSettingsCardItems(
           key: 'think',
           type: 'menu',
           text: thinkLbl,
-          width: thinkW,
           disabled: thinkOpts.length === 0,
           label: 'уровень усердия',
           options: thinkOpts.map((lvl) => ({
@@ -304,7 +300,7 @@ export function buildChatSettingsCardItems(
       x: col2X,
       y: rightStartY + i * rowStep,
       text: btn.text,
-      ...(btn.width ? { width: btn.width } : {}),
+      ...(btn.type === 'menu' ? { compact: true } : {}),
       ...(btn.label ? { label: btn.label } : {}),
       ...(btn.options ? { options: btn.options } : {}),
       ...(btn.color ? { color: btn.color } : {}),
