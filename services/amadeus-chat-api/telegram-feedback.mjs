@@ -1,7 +1,71 @@
+// Send only the newest pending value, with one request in flight per method.
+function latestUpdate(send, interval) {
+  let wanted;
+  let delivered;
+  let busy = false;
+  let closed = false;
+  let final = false;
+  let nextAt = 0;
+  let timer;
+
+  function schedule() {
+    if (closed || busy || timer || wanted === delivered) return;
+    const delay = nextAt - Date.now();
+    if (delay > 0) {
+      timer = setTimeout(() => { timer = null; schedule(); }, delay);
+      timer.unref();
+      return;
+    }
+    void flush();
+  }
+
+  async function flush() {
+    busy = true;
+    const value = wanted;
+    nextAt = Date.now() + interval;
+    const result = await send(value);
+    busy = false;
+    if (result.ok) delivered = value;
+    else if ([400, 401, 403, 404].includes(result.status) || result.retryAfter > 60) closed = true;
+    else nextAt = Math.max(nextAt, Date.now() + (result.retryAfter || 3) * 1000);
+    if (final && value === wanted) closed = true;
+    schedule();
+  }
+
+  return {
+    set(value, isFinal = false) {
+      if (closed || final) return;
+      wanted = value;
+      final = isFinal;
+      schedule();
+    },
+    stop() {
+      closed = true;
+      clearTimeout(timer);
+    },
+  };
+}
+
 // A turn's Telegram presence is transient and independent of the message outbox.
-export function createTurnFeedback({ call, owner, threadId }) {
+export function createTurnFeedback({ call, owner, threadId, messageId }) {
   const topic = { chat_id: Number(owner), message_thread_id: threadId };
   const controller = new AbortController();
+  const reactions = Number.isSafeInteger(messageId) && messageId > 0
+    ? latestUpdate((emoji) => call("setMessageReaction", {
+        chat_id: topic.chat_id,
+        message_id: messageId,
+        reaction: [{ type: "emoji", emoji }],
+      }), 1100)
+    : null;
+  reactions?.set("👀");
+  const thinkingTimer = reactions && setTimeout(() => reactions.set("🤔"), 1600);
+  thinkingTimer?.unref();
+
+  function react(emoji) {
+    clearTimeout(thinkingTimer);
+    reactions?.set(emoji);
+  }
+
   let typingInFlight = false;
   let nextTypingAt = 0;
 
@@ -22,7 +86,13 @@ export function createTurnFeedback({ call, owner, threadId }) {
   void sendTyping();
 
   return {
-    finish() {
+    tool() { react("👨‍💻"); },
+    writing() { react("✍"); },
+    question() { react("🤔"); },
+    finish(status) {
+      if (controller.signal.aborted) return;
+      clearTimeout(thinkingTimer);
+      reactions?.set(status === "error" ? "😱" : status === "aborted" ? "😴" : "👍", true);
       clearInterval(typingTimer);
       controller.abort();
     },

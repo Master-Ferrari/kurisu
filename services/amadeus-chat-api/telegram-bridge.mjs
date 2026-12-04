@@ -89,12 +89,13 @@ export function createTelegramBridge({
     return { ok: false, error: "exhausted retries" };
   }
 
-  function startTurnFeedback(session) {
+  function startTurnFeedback(session, messageId) {
     const { key, owner, tgThreadId } = session;
     if (!session.tgMirrorEnabled || !tgThreadId) return null;
     return createTurnFeedback({
       owner,
       threadId: tgThreadId,
+      messageId,
       async call(method, payload, signal) {
         try {
           const linked = db.getSession(key, owner);

@@ -633,6 +633,11 @@ test("5. Full HTTP + SSE + Bi-directional Telegram + Capability Gating integrati
     assert.equal(inbound1.data.claimed, true);
     await new Promise((r) => setTimeout(r, 120));
 
+    const receivedReaction = tgCalls.find(({ method }) => method === "setMessageReaction");
+    assert.deepEqual(receivedReaction?.body, {
+      chat_id: Number(ADMIN_OWNER), message_id: 7777, reaction: [{ type: "emoji", emoji: "👀" }],
+    });
+
     // Duplicate webhook/update with same messageId=7777 is ignored!
     const inboundDup = await apiCall(port, "POST", "/internal/telegram/inbound", {
       internalOnly: true,

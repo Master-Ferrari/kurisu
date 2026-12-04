@@ -289,7 +289,7 @@ export function createChatOrchestrator(opts) {
           ? `[Сообщение от @kurisu из соседнего диалога${origin.sessionTitle ? ` «${origin.sessionTitle}»` : ""}${origin.chatRef ? ` (${origin.chatRef})` : ""}]\n\n${cleanUserText}`
           : cleanUserText;
 
-      const feedback = telegramBridge.startTurnFeedback(session);
+      const feedback = telegramBridge.startTurnFeedback(session, inboundTgMessageId);
       try {
         const result = await engine.runTurn({
           session,
@@ -311,6 +311,7 @@ export function createChatOrchestrator(opts) {
             }
           },
           onDelta: (deltaText) => {
+            feedback?.writing();
             liveRun.text = deltaText;
             liveRun.status = "пишет…";
             eventBus.broadcast(ownerStr, "chat", {
@@ -337,6 +338,7 @@ export function createChatOrchestrator(opts) {
             });
           },
           onTool: (toolName) => {
+            feedback?.tool();
             if (!liveRun.tools.includes(toolName)) {
               liveRun.tools.push(toolName);
             }
@@ -347,6 +349,7 @@ export function createChatOrchestrator(opts) {
             });
           },
           onQuestion: (questionPayload) => {
+            feedback?.question();
             liveRun.pendingQuestion = questionPayload;
             eventBus.broadcast(ownerStr, "question", {
               sessionKey: session.key,
@@ -373,7 +376,6 @@ export function createChatOrchestrator(opts) {
           },
         });
 
-        feedback?.finish();
         const { cleanText, files, artifacts, mediaEntries } = collectAssistantMedia(
           ownerStr,
           session,
@@ -413,6 +415,8 @@ export function createChatOrchestrator(opts) {
           status: result.status,
         });
 
+        feedback?.finish(result.status);
+
         // Mark unread if originated from Telegram or another dialog's agent
         if (origin?.source === "telegram" || origin?.source === "agent") {
           db.patchSession(session.key, ownerStr, { unread: true, touchUpdatedAt: false });
@@ -448,7 +452,7 @@ export function createChatOrchestrator(opts) {
 
         return savedAssistant;
       } catch (unexpectedErr) {
-        feedback?.finish();
+        feedback?.finish("error");
         const errText = `⚠️ ${unexpectedErr?.message || "Внутренняя ошибка хода"}`;
         db.updateMessage(assistantPlaceholder.entryId, {
           text: errText,
