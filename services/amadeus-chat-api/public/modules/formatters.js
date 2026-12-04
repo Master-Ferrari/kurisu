@@ -1,6 +1,15 @@
 import { PALETTE } from './constants.js';
 import { DESKTOP_LATEST_VERSION } from './desktop-release.js';
 
+export function sessionIndicator(session, { hasQuestion, isWorking, blinkOn } = {}) {
+  if (hasQuestion) return { text: '?', color: PALETTE.amber, bold: true };
+  if (isWorking) return blinkOn
+    ? { text: '●', color: PALETTE.amber }
+    : { text: '○', color: PALETTE.amberDim };
+  const completed = session.lastTurnStatus === 'complete';
+  return { text: session.unread ? '●' : '○', color: completed ? PALETTE.green : PALETTE.dim };
+}
+
 export function formatBytes(bytes) {
   const n = Number(bytes || 0);
   if (n < 1024) return `${n} B`;

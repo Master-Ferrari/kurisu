@@ -16,6 +16,8 @@ import { createPcApprovals } from "./pc-approvals.mjs";
 import { findOnlinePc } from "./pc-workspace-proxy.mjs";
 import { connectionTokens, findWorkspaceDevice, numberDevices, pcDisplayName, sameWorkspace } from "./public/modules/workspace.js";
 import { textWidth } from "./public/framemono/grid.js";
+import { sessionIndicator } from "./public/modules/formatters.js";
+import { PALETTE } from "./public/modules/constants.js";
 import { createEventBus } from "./event-bus.mjs";
 import { runLegacyArchive } from "./legacy-archive.mjs";
 import { buildSandboxSpawn } from "./sandbox.mjs";
@@ -696,6 +698,11 @@ test("5. Full HTTP + SSE + Bi-directional Telegram + Capability Gating integrati
     const codexKey = created.data.session.key;
     assert.equal(created.data.session.tgThreadId, 4242);
     assert.equal(created.data.session.capabilities.rewind, true);
+    const listedChat = async () => {
+      const list = await apiCall(port, "GET", "/app/api/sessions");
+      return list.data.sessions.find(session => session.key === codexKey);
+    };
+    assert.deepEqual(sessionIndicator(await listedChat()), { text: "○", color: PALETTE.dim });
 
     // B. Hold turn mid-flight and verify /history IMMEDIATELY shows user message & hasActiveRun=true!
     let releaseTurn;
@@ -711,6 +718,10 @@ test("5. Full HTTP + SSE + Bi-directional Telegram + Capability Gating integrati
     const midHist = await apiCall(port, "GET", `/app/api/sessions/history?key=${encodeURIComponent(codexKey)}`);
     assert.equal(midHist.status, 200);
     assert.equal(midHist.data.hasActiveRun, true);
+    const working = await listedChat();
+    assert.equal(working.lastTurnStatus, "streaming");
+    assert.deepEqual(sessionIndicator(working, { isWorking: working.hasActiveRun, blinkOn: true }),
+      { text: "●", color: PALETTE.amber });
     assert.equal(midHist.data.messages.length, 1);
     assert.equal(midHist.data.messages[0].text, "Проверка мгновенной записи");
 
@@ -733,18 +744,14 @@ test("5. Full HTTP + SSE + Bi-directional Telegram + Capability Gating integrati
     assert.equal(doneHist.data.messages[0].steps, undefined);
     assert.equal(doneHist.data.messages[1].text, "Привет! Ответ на: Проверка мгновенной записи");
 
-    const listUnread = async () => {
-      const list = await apiCall(port, "GET", "/app/api/sessions");
-      return list.data.sessions.find(session => session.key === codexKey).unread;
-    };
     const readEntry = entryId => apiCall(port, "POST", "/app/api/sessions/read", {
       body: { sessionKey: codexKey, entryId },
     });
-    assert.equal(await listUnread(), true);
+    assert.deepEqual(sessionIndicator(await listedChat()), { text: "●", color: PALETTE.green });
     assert.equal((await readEntry(doneHist.data.messages[0].entryId)).data.cleared, false);
-    assert.equal(await listUnread(), true);
+    assert.deepEqual(sessionIndicator(await listedChat()), { text: "●", color: PALETTE.green });
     assert.equal((await readEntry(doneHist.data.messages[1].entryId)).data.cleared, true);
-    assert.equal(await listUnread(), false);
+    assert.deepEqual(sessionIndicator(await listedChat()), { text: "○", color: PALETTE.green });
 
     // Verify outbound TG echo + assistant reply were sent & linked
     const sendMsgCalls = tgCalls.filter((c) => c.method === "sendMessage");
@@ -947,7 +954,7 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
     );
   ocAgentDb
     .prepare(`INSERT INTO transcript_events (session_id, seq, event_json, message_role, created_at) VALUES (?, ?, ?, ?, ?)`)
-    .run("win_u99", 4, JSON.stringify({ role: "assistant", content: [{ type: "text", text: "Текущая папка /home/user" }] }), "assistant", 1701000019000);
+    .run("win_u99", 4, JSON.stringify({ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Текущая папка /home/user" }] }), "assistant", 1701000019000);
   ocAgentDb.close();
 
   const archiveDbPath = path.join(tmp, "amadeus-legacy-archive.db");
@@ -1022,6 +1029,8 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
     const userLegacy = userSessionsRes.data.sessions.find((s) => s.legacy);
     assert.ok(userLegacy, "User should see archived OpenClaw session");
     assert.equal(userLegacy.title, "Секретный чат юзера");
+    assert.equal(adminLegacy.lastTurnStatus, null);
+    assert.deepEqual(sessionIndicator(userLegacy), { text: "○", color: PALETTE.green });
     assert.ok(!adminSessionsRes.data.sessions.some((s) => s.key === userLegacy.key));
 
     // 2. History reconstructs both AGY and merged OpenClaw tool+text turns cleanly

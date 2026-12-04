@@ -260,6 +260,7 @@ export function createAmadeusDb({ dbPath }) {
       autoApprove: Boolean(row.auto_approve),
       readOnly: Boolean(row.read_only),
       unread: Boolean(row.unread),
+      lastTurnStatus: row.last_turn_status ?? null,
       forkedFrom: row.forked_from || null,
       workspace,
       engineThreadId: row.engine_thread_id || "",
@@ -379,13 +380,20 @@ export function createAmadeusDb({ dbPath }) {
     return getSession(sessionKey, ownerStr);
   }
 
+  // Use the existing session/seq index to read one conversation entry, including older turns.
+  const selectSessions = `SELECT s.*,
+    (SELECT CASE WHEN m.role = 'assistant' THEN m.status END FROM messages m
+     WHERE m.session_key = s.session_key AND m.role IN ('user', 'assistant')
+     ORDER BY m.seq DESC LIMIT 1) AS last_turn_status
+    FROM sessions s`;
+
   function getSession(sessionKey, owner = null) {
     if (!sessionKey) return null;
     const row = owner
       ? db
-          .prepare("SELECT * FROM sessions WHERE session_key = ? AND owner = ?")
+          .prepare(selectSessions + " WHERE s.session_key = ? AND s.owner = ?")
           .get(String(sessionKey), String(owner))
-      : db.prepare("SELECT * FROM sessions WHERE session_key = ?").get(String(sessionKey));
+      : db.prepare(selectSessions + " WHERE s.session_key = ?").get(String(sessionKey));
     return hydrateSession(row);
   }
 
@@ -394,7 +402,7 @@ export function createAmadeusDb({ dbPath }) {
     if (!isValidOwner(ownerStr)) return [];
     const rows = db
       .prepare(
-        "SELECT * FROM sessions WHERE owner = ? ORDER BY pinned DESC, updated_at DESC"
+        selectSessions + " WHERE s.owner = ? ORDER BY s.pinned DESC, s.updated_at DESC"
       )
       .all(ownerStr);
     return rows.map(hydrateSession);
@@ -405,7 +413,7 @@ export function createAmadeusDb({ dbPath }) {
     const tid = Number(tgThreadId || 0);
     if (!isValidOwner(ownerStr) || !Number.isInteger(tid) || tid <= 0) return null;
     const row = db
-      .prepare("SELECT * FROM sessions WHERE owner = ? AND tg_thread_id = ?")
+      .prepare(selectSessions + " WHERE s.owner = ? AND s.tg_thread_id = ?")
       .get(ownerStr, tid);
     return hydrateSession(row);
   }

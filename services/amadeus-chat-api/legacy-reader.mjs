@@ -197,6 +197,7 @@ export function createLegacyArchiveReader({ archiveDbPath, userBase } = {}) {
       autoApprove: false,
       readOnly: true,
       unread: false,
+      lastTurnStatus: row.last_turn_status ?? null,
       forkedFrom: null,
       workspace,
       tgLinked: false,
@@ -222,7 +223,14 @@ export function createLegacyArchiveReader({ archiveDbPath, userBase } = {}) {
     try {
       const rows = conn
         .prepare(
-          `SELECT s.*
+          `SELECT s.*,
+             (SELECT CASE WHEN m.role = 'assistant' AND json_valid(m.raw_event_json) THEN
+               CASE WHEN json_extract(m.raw_event_json, '$.status') = 'complete'
+                      OR coalesce(json_extract(m.raw_event_json, '$.message.stopReason'),
+                                  json_extract(m.raw_event_json, '$.stopReason')) = 'stop' THEN 'complete' END
+              END FROM legacy_messages m WHERE m.session_key = s.session_key
+                AND m.role IN ('user', 'assistant', 'toolResult', 'tool')
+              ORDER BY m.id DESC LIMIT 1) AS last_turn_status
            FROM legacy_sessions s
            WHERE s.owner = ?
              AND s.source IN ('agy', 'openclaw')

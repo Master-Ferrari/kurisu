@@ -30,6 +30,7 @@ import {
   formatShortTime,
   getDeviceDisplayName,
   isDesktopOutdated,
+  sessionIndicator,
 } from './modules/formatters.js';
 import { buildArtifactsPaneItems as buildArtifactsPaneItemsMod } from './modules/artifacts-pane.js?v=3.0.6';
 import { setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.6';
@@ -1591,7 +1592,6 @@ function buildSessionItems(innerW) {
       Boolean(s.pendingQuestion?.questions?.length) ||
       (isActive && Boolean(state.pendingQuestion?.questions?.length));
     const isWorking = Boolean(s.hasActiveRun) || (isActive && Boolean(state.streamingRunId));
-    const isUnread = !hasQuestion && !isWorking && Boolean(s.unread);
     const ws = s.workspace || { mode: 'none' };
     const wsTag = ws.mode === 'pc' ? 'пк' : ws.mode === 'vm' ? 'вм' : '';
     const engTag = s.source === 'agy' ? 'agy' : 'cdx';
@@ -1617,42 +1617,21 @@ function buildSessionItems(innerW) {
       tagRuns.push({ text: (showTags ? ' ' : '') + paddedTime, color: isWorking && runStart ? PALETTE.amber : PALETTE.dim });
     }
 
-    // Status glyph: bold yellow '?' = waiting for user's answer, blinking yellow dot = working, green = unread, hollow = read
-    const dotChar = isWorking ? (state.blinkOn ? '●' : '○') : isUnread ? '●' : '○';
-    const dotColor = isWorking
-      ? state.blinkOn
-        ? PALETTE.amber
-        : PALETTE.amberDim
-      : isUnread
-        ? PALETTE.green
-        : PALETTE.dim;
+    const indicator = sessionIndicator(s, { hasQuestion, isWorking, blinkOn: state.blinkOn });
 
     const dotCol = 1;
     const btnX = dotCol + 2;
     const forkIcon = s.forkedFrom ? '⑂ ' : '';
     const titleBudget = Math.max(4, innerW - btnX - 1 - (rightColW ? rightColW + 1 : 0));
     const fullLabel = `${forkIcon}${s.title}`;
-    if (hasQuestion) {
-      items.push({
-        id: `sdot-${s.key}`,
-        type: 'rich',
-        x: dotCol,
-        y,
-        width: 2,
-        runs: [{ text: '? ', color: PALETTE.amber, bold: true, bg: isActive ? PALETTE.activeBg : undefined }],
-      });
-    } else {
-      items.push({
-        id: `sdot-${s.key}`,
-        type: 'text',
-        x: dotCol,
-        y,
-        width: 2,
-        text: dotChar + ' ',
-        color: dotColor,
-        bg: isActive ? PALETTE.activeBg : undefined,
-      });
-    }
+    items.push({
+      id: `sdot-${s.key}`,
+      type: 'rich',
+      x: dotCol,
+      y,
+      width: 2,
+      runs: [{ ...indicator, text: indicator.text + ' ', bg: isActive ? PALETTE.activeBg : undefined }],
+    });
     items.push({
       id: `sess-${s.key}`,
       type: 'button',
@@ -3237,6 +3216,7 @@ async function logoutApp() {
   } catch {}
   state.authed = false;
   state.me = null;
+  legacyTurnLookups.clear();
   state.clientConnected = false;
   state.sessions = [];
   state.activeKey = null;
@@ -3414,9 +3394,50 @@ async function syncDesktopFolderForSession(session) {
   }
 }
 
+// The hosted UI can update while the API is still serving active turns on the previous version.
+const legacyTurnLookups = new Map();
+async function fillMissingTurnStatuses(sessions, epoch) {
+  for (const s of sessions) {
+    if (epoch !== state.authEpoch || state.sessions !== sessions) return;
+    if (s.hasActiveRun) legacyTurnLookups.delete(s.key);
+    if (s.lastTurnStatus !== undefined || s.legacy || s.hasActiveRun) continue;
+    let lookup = legacyTurnLookups.get(s.key);
+    if (!lookup || lookup.updatedAt !== s.updatedAt) {
+      lookup = {
+        updatedAt: s.updatedAt,
+        result: api('/app/api/sessions/history?limit=1&key=' + encodeURIComponent(s.key))
+          .then(hist => {
+            const last = hist.messages?.at(-1);
+            return !hist.hasActiveRun && last?.role === 'assistant' ? last.status : null;
+          }),
+      };
+      legacyTurnLookups.set(s.key, lookup);
+    }
+    try {
+      const status = await lookup.result;
+      if (epoch !== state.authEpoch || state.sessions !== sessions) return;
+      s.lastTurnStatus = status;
+      if (status === 'complete') draw();
+    } catch {
+      if (legacyTurnLookups.get(s.key) === lookup) legacyTurnLookups.delete(s.key);
+    }
+  }
+}
+
+let sessionsRequest = 0;
+let appliedSessionsRequest = 0;
 async function refreshSessions() {
+  const epoch = state.authEpoch;
+  const request = ++sessionsRequest;
   const data = await api('/app/api/sessions');
+  if (epoch !== state.authEpoch || request < appliedSessionsRequest) return;
+  appliedSessionsRequest = request;
   state.sessions = data.sessions || [];
+  if (state.sessions.some(s => !s.legacy && !s.hasActiveRun && s.lastTurnStatus === undefined)) {
+    fillMissingTurnStatuses(state.sessions, epoch);
+  } else {
+    legacyTurnLookups.clear();
+  }
   if (Array.isArray(data.projects)) state.projects = data.projects;
   if (data.ungroupedDefaults && typeof data.ungroupedDefaults === 'object') {
     state.ungroupedDefaults = data.ungroupedDefaults;
@@ -5752,7 +5773,7 @@ async function handleStreamEvent(eventName, rawData) {
             flushQueueForSession(p.sessionKey).catch(() => {});
           }
         }
-        refreshSessions().catch(() => {});
+        if (p.state === 'final' || p.state === 'aborted' || p.state === 'error') scheduleSessionsSync();
         return;
       }
       state.lastStreamEventAt = Date.now();
