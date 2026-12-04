@@ -1542,7 +1542,10 @@ export class FrameMono {
     if (item.locked || entry.wasLocked) {
       view.selection.inert = !!item.locked;
       for (const node of view.nodes.values()) {
-        if (node.item.allowWhenLocked) continue;
+        if (node.item.allowWhenLocked) {
+          node.el.classList.toggle('fm-pane-action', !!item.locked);
+          continue;
+        }
         if (item.locked) node.el.inert = true;
         else if (node.view || node.isSplitter) node.el.inert = false;
         if (node.rail) node.rail.inert = !!item.locked;

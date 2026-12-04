@@ -1160,6 +1160,7 @@ function buildTitlebarItems() {
   const native = getNative();
   const isDesktop = Boolean(native);
   const isMac = isDesktop && state.platform === 'darwin';
+  const panesX = isMac ? 15 : isDesktop ? cols - 18 : 9;
   const items = [];
 
   items.push({
@@ -1188,8 +1189,9 @@ function buildTitlebarItems() {
     );
     let dragStart = 13;
     if (!isSplash) {
-      items.push({ id: 'tb-brand', type: 'text', x: 14, y: 0, width: 7, text: 'Amadeus', color: PALETTE.positive, bg: PALETTE.titleBg });
-      dragStart = 26;
+      const brandX = panesX + 5;
+      items.push({ id: 'tb-brand', type: 'text', x: brandX, y: 0, width: Math.min(7, cols - brandX), text: 'Amadeus', color: PALETTE.positive, bg: PALETTE.titleBg });
+      dragStart = brandX + 8;
     }
     if (cols - dragStart > 2) {
       items.push({ id: 'win-drag', type: 'drag', x: dragStart, y: 0, width: cols - dragStart, height: 1, onDoubleClick: onToggleMax });
@@ -1197,10 +1199,11 @@ function buildTitlebarItems() {
   } else if (isDesktop) {
     let dragStart = 0;
     if (!isSplash) {
-      items.push({ id: 'tb-brand', type: 'text', x: 1, y: 0, width: 7, text: 'Amadeus', color: PALETTE.positive, bg: PALETTE.titleBg });
-      dragStart = 13;
+      const brandW = Math.min(7, panesX - 2);
+      items.push({ id: 'tb-brand', type: 'text', x: 1, y: 0, width: brandW, text: 'Amadeus', color: PALETTE.positive, bg: PALETTE.titleBg });
+      dragStart = brandW + 2;
     }
-    const controlsStart = cols - 12;
+    const controlsStart = isSplash ? cols - 12 : panesX;
     if (controlsStart > dragStart) {
       items.push({ id: 'win-drag', type: 'drag', x: dragStart, y: 0, width: controlsStart - dragStart, height: 1, onDoubleClick: onToggleMax });
     }
@@ -1213,7 +1216,9 @@ function buildTitlebarItems() {
     items.push({ id: 'tb-brand', type: 'text', x: 1, y: 0, width: 7, text: 'Amadeus', color: PALETTE.positive, bg: PALETTE.titleBg });
   }
 
-  if (!isSplash) items.push({ id: 'tb-panes', type: 'button', x: isMac ? 22 : 9, y: 0,
+  if (isDesktop && !isSplash) items.push({ id: 'tb-panes-separator', type: 'text', x: isMac ? panesX - 2 : panesX + 4, y: 0,
+    text: '·', color: PALETTE.muted, bg: PALETTE.titleBg });
+  if (!isSplash) items.push({ id: 'tb-panes', type: 'button', x: panesX, y: 0,
     text: editingLayout ? '[✓]' : '[⊞]', label: editingLayout ? 'завершить настройку окон' : 'настроить окна',
     color: editingLayout ? PALETTE.positive : PALETTE.muted, bg: PALETTE.titleBg, onActivate: togglePaneEditor });
   return items;
@@ -2343,7 +2348,7 @@ function buildPaneWorkspace(rect) {
     const pane = panes.get(id);
     const active = layout.active === id;
     const chat = pane.rightView === 'chat';
-    const title = chat ? (isSelfChatActive(pane) ? 'самочат' : activeSession(pane)?.title || 'выбери чат')
+    const title = chat ? (isSelfChatActive(pane) ? 'самочат' : activeSession(pane)?.title || '')
       : pane.rightView === 'storage' ? 'обзор сред' : 'артефакты';
     let content = chat ? buildChatPane(pane, width, height) : buildArtifactsPaneItemsMod(getUiCtx(pane), 0, 0, width, height);
     if (editingLayout) {
@@ -2352,11 +2357,11 @@ function buildPaneWorkspace(rect) {
       const closeW = Math.min(width - 2, textWidth(closeText));
       const closeX = width - closeW - 1;
       const titleW = (positions.length > 1 ? closeX : width) - 3;
-      if (titleW > 0) content.push({ id: 'pane-title', type: 'text', x: 2, y: 1, width: titleW, text: title, color: PALETTE.positive });
+      if (title && titleW > 0) content.push({ id: 'pane-title', type: 'text', x: 2, y: 1, width: titleW, text: title, color: PALETTE.positive });
       if (positions.length > 1) content.push({ id: 'pane-close', type: 'button', x: closeX, y: 1, width: closeW,
         text: closeText, label: 'закрыть окно', allowWhenLocked: true, color: PALETTE.muted, onActivate: () => closePane(id) });
     }
-    items.push({ id: 'pane-' + id, type: 'pane', x, y, width, height, active, label: title, items: content,
+    items.push({ id: 'pane-' + id, type: 'pane', x, y, width, height, active, label: title || 'пустое окно', items: content,
       inactive: !editingLayout && !active, locked: editingLayout, onActivate: () => activatePane(id) });
   }
   if (divider) items.push({ id: 'pane-divider', type: 'splitter', ...divider, color: PALETTE.dim,
