@@ -31,10 +31,10 @@ import {
   getDeviceDisplayName,
   isDesktopOutdated,
 } from './modules/formatters.js';
-import { buildArtifactsPaneItems as buildArtifactsPaneItemsMod } from './modules/artifacts-pane.js?v=3.0.1';
-import { setMarkdownUiHandlers } from './modules/markdown.js?v=3.0.1';
-import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.1';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.1';
+import { buildArtifactsPaneItems as buildArtifactsPaneItemsMod } from './modules/artifacts-pane.js?v=3.0.2';
+import { setMarkdownUiHandlers } from './modules/markdown.js?v=3.0.2';
+import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.2';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.2';
 
 function loadPref(key, fallback) {
   try {
@@ -3088,7 +3088,7 @@ async function compactActiveSession(targetKey = state.activeKey) {
         startStreamWatchdog();
       }
       draw();
-      showNotice('запущено сжатие контекста AGY…');
+      showNotice('запущено сжатие контекста antigravity…');
     } else {
       await refreshSessions();
       if (key === state.activeKey) await refreshActiveHistory(true);
@@ -3614,11 +3614,11 @@ async function createProject(title, engine = 'openclaw', projectId = '') {
     showNotice(
       res.session?.source === 'agy'
         ? res.telegramCreated
-          ? 'диалог AGY создан и добавлен в telegram'
-          : 'диалог AGY создан'
+          ? 'диалог antigravity создан и добавлен в telegram'
+          : 'диалог antigravity создан'
         : res.telegramCreated
-          ? 'диалог создан и добавлен в telegram'
-          : 'диалог создан · только в Amadeus'
+          ? 'диалог codex создан и добавлен в telegram'
+          : 'диалог codex создан · только в Amadeus'
     );
     frame.focus('composer');
   } catch (err) {

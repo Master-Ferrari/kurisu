@@ -219,7 +219,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
         },
       },
       ...allModels.map((mm) => ({
-        text: (mm.id === curModelId ? '● ' : '  ') + (mm.shortId || mm.id),
+        text: (mm.id === curModelId ? '● ' : '  ') + String(mm.shortId || mm.id).replace(/^agy:/i, ''),
         onActivate: () => {
           m.model = mm.id;
           if (m.thinkingLevel && Array.isArray(mm.thinkingOptions) && mm.thinkingOptions.length && !mm.thinkingOptions.includes(m.thinkingLevel)) {
@@ -280,8 +280,8 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     const twoColMenus = 3 + modelMenuW + 2 + thinkMenuW <= w - 3;
     const modelY = 11 + engRowH;
     const totalH = twoColMenus ? h : h + 2;
-    const ocBtnTxt = curEngine === 'openclaw' ? '[● openclaw]' : '[openclaw]';
-    const agyBtnTxt = curEngine === 'agy' ? '[● AGY]' : '[AGY]';
+    const ocBtnTxt = curEngine === 'openclaw' ? '[● codex]' : '[codex]';
+    const agyBtnTxt = curEngine === 'agy' ? '[● antigravity]' : '[antigravity]';
 
     return {
       id: 'modal-overlay',
@@ -649,7 +649,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
         },
       },
       ...allModels.map((mm) => ({
-        text: (mm.id === curModelId ? '● ' : '  ') + (mm.shortId || mm.id),
+        text: (mm.id === curModelId ? '● ' : '  ') + String(mm.shortId || mm.id).replace(/^agy:/i, ''),
         onActivate: () => {
           m.model = mm.id;
           if (m.thinkingLevel && Array.isArray(mm.thinkingOptions) && mm.thinkingOptions.length && !mm.thinkingOptions.includes(m.thinkingLevel)) {
@@ -712,8 +712,8 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
 
     const wsBtnTxt = `[выбрать среду]`;
     const wsClearTxt = `[сбросить]`;
-    const ocBtnTxt = curEngine === 'openclaw' ? '[● openclaw]' : '[openclaw]';
-    const agyBtnTxt = curEngine === 'agy' ? '[● AGY]' : '[AGY]';
+    const ocBtnTxt = curEngine === 'openclaw' ? '[● codex]' : '[codex]';
+    const agyBtnTxt = curEngine === 'agy' ? '[● antigravity]' : '[antigravity]';
     const borderCol = PALETTE.positive;
     const cancelTxt = '[отмена]';
     const cancelW = textWidth(cancelTxt);

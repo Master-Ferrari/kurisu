@@ -859,15 +859,15 @@ function buildModalOverlay() {
         {
           id: 'ud-agy',
           type: 'button',
-          x: 52,
+          x: 50,
           y: 8,
-          text: u.agy ? '[● AGY: вкл]' : '[○ AGY: выкл]',
+          text: u.agy ? '[● antigravity: вкл]' : '[○ antigravity: выкл]',
           disabled: !u.allowed,
           color: u.agy ? PALETTE.positive : PALETTE.muted,
           onActivate: () =>
             upsertUser(
               { id: u.id, agy: !u.agy },
-              !u.agy ? `${u.username || u.id}: доступ к AGY включён` : `${u.username || u.id}: доступ к AGY отключён`
+              !u.agy ? `${u.username || u.id}: доступ к antigravity включён` : `${u.username || u.id}: доступ к antigravity отключён`
             ),
         },
         { id: 'ud-sh', type: 'text', x: 3, y: 10, width: w - 6, text: 'ПОСЛЕДНИЕ ДИАЛОГИ И ЮЗАДЖ:', color: PALETTE.muted },
@@ -1001,7 +1001,7 @@ function buildMainItems() {
   const colTokX = colActX - colTokW - 1;
   const colMsgW = 10;
   const colMsgX = colTokX - colMsgW - 1;
-  const colAgyX = colMsgX - 9;
+  const colAgyX = colMsgX - 17;
   const colExecX = colAgyX - 10;
   const colAdmX = colExecX - 11;
   const colAllowX = colAdmX - 9;
@@ -1013,7 +1013,7 @@ function buildMainItems() {
     { id: 'th-allow', type: 'text', x: colAllowX + 1, y: hdrY, width: 8, text: 'ДОСТУП', color: PALETTE.muted },
     { id: 'th-adm', type: 'text', x: colAdmX + 1, y: hdrY, width: 10, text: 'АДМИН', color: PALETTE.muted },
     { id: 'th-exec', type: 'text', x: colExecX + 1, y: hdrY, width: 9, text: 'EXEC ВМ', color: PALETTE.muted },
-    { id: 'th-agy', type: 'text', x: colAgyX + 1, y: hdrY, width: 8, text: 'AGY', color: PALETTE.muted },
+    { id: 'th-agy', type: 'text', x: colAgyX + 1, y: hdrY, width: 14, text: 'ANTIGRAVITY', color: PALETTE.muted },
     { id: 'th-msg', type: 'text', x: colMsgX + 1, y: hdrY, width: colMsgW, text: 'ЧАТ/СООБЩ', color: PALETTE.muted },
     { id: 'th-tok', type: 'text', x: colTokX + 1, y: hdrY, width: colTokW, text: 'ТОКЕНЫ', color: PALETTE.muted },
     { id: 'th-act', type: 'text', x: colActX + 1, y: hdrY, width: colActW, text: 'АКТИВНОСТЬ', color: PALETTE.muted }
@@ -1097,14 +1097,14 @@ function buildMainItems() {
           type: 'button',
           x: colAgyX,
           y: ry,
-          text: u.agy ? '[● agy]' : '[○ нет]',
+          text: u.agy ? '[● antigravity]' : '[○ нет]',
           disabled: !u.allowed,
           color: u.agy ? PALETTE.positive : PALETTE.muted,
-          label: 'доступ к движку AGY',
+          label: 'доступ к движку antigravity',
           onActivate: () =>
             upsertUser(
               { id: u.id, agy: !u.agy },
-              !u.agy ? `${u.username || u.id}: доступ к AGY включён` : `${u.username || u.id}: доступ к AGY отключён`
+              !u.agy ? `${u.username || u.id}: доступ к antigravity включён` : `${u.username || u.id}: доступ к antigravity отключён`
             ),
         },
         {

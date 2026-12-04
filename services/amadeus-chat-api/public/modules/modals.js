@@ -14,8 +14,8 @@ import {
   quotaColor,
 } from './formatters.js';
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js';
-import { buildDiffsModal, buildExecsModal } from './diffs-modal.js';
-import { buildProjectsOrConvModal } from './projects-modals.js';
+import { buildDiffsModal, buildExecsModal } from './diffs-modal.js?v=3.0.2';
+import { buildProjectsOrConvModal } from './projects-modals.js?v=3.0.2';
 
 /**
  * Shared chat-settings form used BOTH in the `chat-settings` modal overlay ("настройки диалога")
@@ -69,10 +69,13 @@ export function buildChatSettingsCardItems(
   const modelLbl = `[модель:${fitText(curModelShort, 15, true)}]`;
   const modelMenuW = textWidth(modelLbl) + 2;
   const modelOptions = (eligibleModels.length ? eligibleModels : [{ id: curModelId, shortId: curModelShort }]).map(
-    (mm) => ({
-      text: (mm.id === curModelId || mm.shortId === curModelShort ? '● ' : '  ') + mm.shortId,
-      onActivate: () => patchActiveSession({ model: mm.id }, s.key),
-    })
+    (mm) => {
+      const cleanShort = String(mm.shortId || mm.id || '').replace(/^agy:/i, '');
+      return {
+        text: (mm.id === curModelId || mm.shortId === curModelShort || cleanShort === curModelShort ? '● ' : '  ') + cleanShort,
+        onActivate: () => patchActiveSession({ model: mm.id }, s.key),
+      };
+    }
   );
 
   const thinkOpts = activeThinkingOptions(s);
@@ -1371,7 +1374,7 @@ export function buildModalOverlay(ctx) {
       if (isRename) {
         if (title) await patchActiveSession({ title }, m.sessionKey || state.activeKey);
       } else {
-        await createProject(title || (chosenEngine === 'agy' ? 'новый диалог AGY' : 'новый диалог'), chosenEngine, projId);
+        await createProject(title || 'новый диалог', chosenEngine, projId);
       }
     };
     const modalItems = [
@@ -1393,6 +1396,8 @@ export function buildModalOverlay(ctx) {
       },
     ];
     if (showEngine) {
+      const cxBtnTxt = engine === 'openclaw' ? '[● codex]' : '[codex]';
+      const agyBtnTxt = engine === 'agy' ? '[● antigravity]' : '[antigravity]';
       modalItems.push(
         { id: 'np-eng-lbl', type: 'text', x: 3, y: 6, width: 9, text: 'движок:', color: PALETTE.muted },
         {
@@ -1400,16 +1405,16 @@ export function buildModalOverlay(ctx) {
           type: 'button',
           x: 12,
           y: 6,
-          text: engine === 'openclaw' ? '[● openclaw]' : '[openclaw]',
+          text: cxBtnTxt,
           color: engine === 'openclaw' ? PALETTE.positive : PALETTE.muted,
           onActivate: () => { m.engine = 'openclaw'; draw(); },
         },
         {
           id: 'np-eng-agy',
           type: 'button',
-          x: 26,
+          x: 12 + textWidth(cxBtnTxt) + 2,
           y: 6,
-          text: engine === 'agy' ? '[● ◈ AGY]' : '[◈ AGY]',
+          text: agyBtnTxt,
           color: engine === 'agy' ? PALETTE.positive : PALETTE.muted,
           onActivate: () => { m.engine = 'agy'; draw(); },
         }
@@ -1934,11 +1939,11 @@ export function buildModalOverlay(ctx) {
     }
     sy++;
 
-    // 2. AGY (Antigravity)
+    // 2. Antigravity
     if (agyEnabled) {
-      pushRich('lm-h-agy', [{ text: 'AGY · ANTIGRAVITY', color: PALETTE.positive }]);
+      pushRich('lm-h-agy', [{ text: 'ANTIGRAVITY', color: PALETTE.positive }]);
       if (srcState.agy === 'loading') {
-        pushText('lm-ag-load', '  подключение к agy…', PALETTE.muted);
+        pushText('lm-ag-load', '  подключение к antigravity…', PALETTE.muted);
       } else if (d?.agy?.ok && d.agy.items?.length) {
         const byGroup = new Map();
         for (const it of d.agy.items) {
@@ -1954,7 +1959,7 @@ export function buildModalOverlay(ctx) {
           gi++;
         }
       } else {
-        pushText('lm-ag-err', '  ' + (d?.agy?.error || 'не удалось получить лимиты agy'), PALETTE.dim);
+        pushText('lm-ag-err', '  ' + (d?.agy?.error || 'не удалось получить лимиты antigravity'), PALETTE.dim);
       }
       sy++;
     }
@@ -1991,7 +1996,7 @@ export function buildModalOverlay(ctx) {
         { text: ` · вх ${formatTokensShort(p.inputTokens)} / исх ${formatTokensShort(p.outputTokens)}`, color: PALETTE.dim },
       ]);
       const agyPart = agyEnabled
-        ? ` · agy: ${p.agySessionsCount || 0} чат. / ${p.agyMessagesCount || 0} сообщ.`
+        ? ` · antigravity: ${p.agySessionsCount || 0} чат. / ${p.agyMessagesCount || 0} сообщ.`
         : '';
       pushRich('lm-me-cnt', [
         { text: '  диалоги: ', color: PALETTE.muted },
