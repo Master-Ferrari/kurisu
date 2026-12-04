@@ -421,6 +421,8 @@ export function buildMessageItems(ctx, innerW, viewH) {
         : isUser
           ? myNick
           : '@kurisu';
+    const speechKey = JSON.stringify([state.activeKey, m.entryId || [idx, m.timestamp]]);
+    const canSpeak = m.role === 'assistant' || isAgentOrigin || (isSelfChatActive() && m.origin?.role === 'assistant');
     const originTag =
       (isSelfChatActive() || isAgentOrigin) && m.origin?.sessionTitle
         ? ` · из: ${m.origin.sessionTitle}`
@@ -460,6 +462,9 @@ export function buildMessageItems(ctx, innerW, viewH) {
             showNotice('текст скопирован');
           },
         });
+      }
+      if (canSpeak && rawCopyText.trim()) {
+        opts.push({ text: 'озвучить', onActivate: () => ctx.speechPlayer.start(speechKey, rawCopyText) });
       }
       let forkTargetId = null;
       let rewindTargetId = null;

@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { synthesizeSpeech } from "../tts.mjs";
 
 import { DESKTOP_LATEST_VERSION, readJsonBody, sendJson } from "./helpers.mjs";
 
@@ -291,6 +292,22 @@ export async function handleDeviceAndMetaRoutes({
       sendJson(res, 200, { ok: true });
     } else {
       sendJson(res, 404, { error: "запрос подтверждения недоступен" });
+    }
+    return true;
+  }
+
+  if (req.method === "POST" && pathname === "/app/api/tts") {
+    const body = await readJsonBody(req, 16 * 1024);
+    const controller = new AbortController();
+    res.once("close", () => controller.abort());
+    try {
+      const wav = await synthesizeSpeech(body?.text, controller.signal);
+      if (!res.destroyed) {
+        res.writeHead(200, { "Content-Type": "audio/wav", "Content-Length": wav.length, "Cache-Control": "no-store" });
+        res.end(wav);
+      }
+    } catch (err) {
+      if (!res.destroyed) sendJson(res, err.status || 502, { error: err.status ? err.message : "ошибка соединения с сервисом озвучки" });
     }
     return true;
   }

@@ -34,6 +34,7 @@ import {
 import { buildArtifactsPaneItems as buildArtifactsPaneItemsMod } from './modules/artifacts-pane.js?v=3.0.6';
 import { setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.6';
 import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.7';
+import { createSpeechPlayer } from './modules/speech.js';
 import { findWorkspaceDevice } from './modules/workspace.js';
 import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.6';
 
@@ -1932,9 +1933,13 @@ async function refreshMe(force = false) {
   } catch {}
 }
 
+const speechPlayer = createSpeechPlayer(draw, showNotice);
+window.addEventListener('pagehide', speechPlayer.stop);
+
 function getUiCtx() {
   return {
     state,
+    speechPlayer,
     frame,
     draw,
     showNotice,
@@ -3174,6 +3179,7 @@ function draw() {
 // --- Actions ---
 
 async function logoutApp() {
+  speechPlayer.stop();
   state.authEpoch++;
   state.authChecking = false;
   state.pendingEnter = false;
@@ -3960,6 +3966,7 @@ function startStreamWatchdog() {
 async function selectSession(key, opts = {}) {
   const prevKey = state.activeKey;
   if (prevKey && prevKey !== key) {
+    speechPlayer.stop();
     if (state.voiceRec?.status === 'recording') {
       stopVoiceRecording(true);
     }
