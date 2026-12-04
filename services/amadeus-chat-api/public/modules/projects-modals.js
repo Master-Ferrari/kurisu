@@ -1,4 +1,4 @@
-import { fitText, textWidth } from '/app/framemono/index.js';
+import { fitText, textWidth, wrapWords } from '/app/framemono/index.js';
 import { formatWorkspaceSummary, pcDisplayName, sameWorkspace } from './workspace.js';
 import { PALETTE } from './constants.js';
 import { formatTokensShort } from './formatters.js';
@@ -558,9 +558,17 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     const canAgy = Boolean(state.me?.agyEnabled);
     const curEngine = m.engine === 'agy' && canAgy ? 'agy' : 'openclaw';
     const curMirrorTg = m.mirrorTelegram !== undefined ? Boolean(m.mirrorTelegram) : true;
-    const engRowH = canAgy ? 2 : 0;
     const w = Math.min(state.cols - 4, 68);
-    const h = Math.max(12, Math.min(state.rows - 2, 14 + engRowH));
+    const ocBtnTxt = curEngine === 'openclaw' ? '[● codex]' : '[codex]';
+    const agyBtnTxt = curEngine === 'agy' ? '[● antigravity]' : '[antigravity]';
+    const codexX = 11 + textWidth(ocBtnTxt) <= w - 2 ? 11 : 3;
+    const codexY = codexX === 11 ? 7 : 8;
+    const agyInlineX = codexX + textWidth(ocBtnTxt) + 2;
+    const agyInline = agyInlineX + textWidth(agyBtnTxt) <= w - 2;
+    const agyY = agyInline ? codexY : codexY + 1;
+    const warningLines = curEngine === 'agy' ? wrapWords('agy не поддерживает откат сообщений', w - 6) : [];
+    const modelY = canAgy ? agyY + warningLines.length + 2 : 7;
+    const h = modelY + 7;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.max(1, Math.floor((state.rows - h) / 2));
 
@@ -599,7 +607,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     );
 
     const modelLbl = `[модель:${fitText(curModelShort, 22, true)}]`;
-    const modelMenuW = textWidth(modelLbl) + 2;
     const modelOptions = [
       {
         text: (!curModelId ? '● ' : '  ') + 'по умолчанию',
@@ -626,7 +633,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
         : ['low', 'medium', 'high', 'xhigh', 'max'];
     const curThink = m.thinkingLevel || '';
     const thinkLbl = `[усердие:${curThink || 'по умолчанию'}]`;
-    const thinkMenuW = textWidth(thinkLbl) + 2;
     const thinkOptions = [
       {
         text: (!curThink ? '● ' : '  ') + 'по умолчанию',
@@ -672,8 +678,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
 
     const wsBtnTxt = `[выбрать среду]`;
     const wsClearTxt = `[сбросить]`;
-    const ocBtnTxt = curEngine === 'openclaw' ? '[● codex]' : '[codex]';
-    const agyBtnTxt = curEngine === 'agy' ? '[● antigravity]' : '[antigravity]';
     const borderCol = PALETTE.positive;
     const cancelTxt = '[отмена]';
     const cancelW = textWidth(cancelTxt);
@@ -767,8 +771,8 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
               {
                 id: 'pd-eng-oc',
                 type: 'button',
-                x: 11,
-                y: 7,
+                x: codexX,
+                y: codexY,
                 text: ocBtnTxt,
                 color: curEngine === 'openclaw' ? PALETTE.positive : PALETTE.muted,
                 onActivate: () => {
@@ -780,8 +784,8 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
               {
                 id: 'pd-eng-agy',
                 type: 'button',
-                x: 11 + textWidth(ocBtnTxt) + 2,
-                y: 7,
+                x: agyInline ? agyInlineX : 3,
+                y: agyY,
                 text: agyBtnTxt,
                 color: curEngine === 'agy' ? PALETTE.positive : PALETTE.muted,
                 onActivate: () => {
@@ -792,23 +796,26 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
               },
             ]
           : []),
+        ...warningLines.map((text, i) => ({
+          id: `pd-agy-warn-${i}`, type: 'text', x: 3, y: agyY + 1 + i, text, color: PALETTE.amber,
+        })),
         {
           id: 'pd-model',
           type: 'menu',
+          compact: true,
           x: 3,
-          y: 7 + engRowH,
+          y: modelY,
           text: modelLbl,
-          width: modelMenuW,
           label: 'модель по умолчанию',
           options: modelOptions,
         },
         {
           id: 'pd-think',
           type: 'menu',
+          compact: true,
           x: 3,
-          y: 9 + engRowH,
+          y: modelY + 2,
           text: thinkLbl,
-          width: thinkMenuW,
           label: 'усердие по умолчанию',
           options: thinkOptions,
         },
@@ -816,7 +823,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           id: 'pd-tg',
           type: 'button',
           x: 3,
-          y: 11 + engRowH,
+          y: modelY + 4,
           text: `[дублировать в тг: ${curMirrorTg ? 'вкл' : 'выкл'}]`,
           color: curMirrorTg ? PALETTE.positive : PALETTE.muted,
           onActivate: () => {
