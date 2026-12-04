@@ -1194,7 +1194,7 @@ export function buildModalOverlay(ctx) {
     const current = state.desktopVersion ? `v${state.desktopVersion}` : 'старая (< 2.1.0)';
     const curPlat = detectDesktopPlatform(state);
     const w = Math.min(state.cols - 4, 66);
-    const h = 17;
+    const h = 14;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
     const dlPlatform = (plat, filename) => {
@@ -1230,21 +1230,10 @@ export function buildModalOverlay(ctx) {
           ],
         },
         {
-          id: 'upd-desc',
-          type: 'text',
-          x: 3,
-          y: 4,
-          width: w - 6,
-          wrap: true,
-          height: 2,
-          text: 'скачай актуальный установщик для своей системы и запусти его — настройки и авторизация сохранятся.',
-          color: PALETTE.muted,
-        },
-        {
           id: 'upd-win',
           type: 'button',
           x: 3,
-          y: 7,
+          y: 4,
           text: '[↓ скачать для windows (.exe)]',
           color: curPlat === 'windows' ? PALETTE.positive : PALETTE.muted,
           onActivate: () => dlPlatform('windows', 'Amadeus-Windows.exe'),
@@ -1253,7 +1242,7 @@ export function buildModalOverlay(ctx) {
           id: 'upd-mac-arm',
           type: 'button',
           x: 3,
-          y: 9,
+          y: 6,
           text: '[↓ скачать для macos apple silicon (.dmg)]',
           color: curPlat === 'darwin-arm64' ? PALETTE.positive : PALETTE.muted,
           onActivate: () => dlPlatform('darwin-arm64', 'Amadeus-macOS-arm64.dmg'),
@@ -1262,7 +1251,7 @@ export function buildModalOverlay(ctx) {
           id: 'upd-mac-x64',
           type: 'button',
           x: 3,
-          y: 11,
+          y: 8,
           text: '[↓ скачать для macos intel (.dmg)]',
           color: curPlat === 'darwin-x64' ? PALETTE.positive : PALETTE.muted,
           onActivate: () => dlPlatform('darwin-x64', 'Amadeus-macOS-x86_64.dmg'),
@@ -1271,7 +1260,7 @@ export function buildModalOverlay(ctx) {
           id: 'upd-android',
           type: 'button',
           x: 3,
-          y: 13,
+          y: 10,
           text: '[↓ скачать для android (.apk)]',
           color: PALETTE.muted,
           onActivate: () => dlPlatform('android', 'Amadeus-Android.apk'),
