@@ -113,7 +113,7 @@ export function buildChatSettingsCardItems(
   const ctxPct = ctxLim > 0 ? Math.min(100, Math.round((ctxUsed / ctxLim) * 100)) : 0;
   const ctxText = Number.isFinite(ctxUsed)
     ? `контекст: ${formatTokensShort(ctxUsed)}${ctxLim > 0 ? `/${formatTokensShort(ctxLim)} · ${ctxPct}%` : ' ток.'}`
-    : `контекст: ${isModal && !usage ? 'загрузка...' : usage?.statusText || 'нет данных'}`;
+    : `контекст: ${(isModal && !usage) || usage?.pending ? 'загрузка...' : usage?.statusText || 'нет данных'}`;
   const compacting = Boolean(busyMap.compacting);
   const compactTxt = compacting ? '[сжатие…]' : '[сжать контекст]';
 

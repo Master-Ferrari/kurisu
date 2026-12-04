@@ -172,7 +172,7 @@ export function createChatOrchestrator(opts) {
     }
     const snapshot = (s) => {
       const run = activeRuns.get(sessionKey);
-      if (!s || (run && !run.hasUsage)) return { contextUsed: null, contextLimit: 0 };
+      if (!s || (run && !run.hasUsage)) return { contextUsed: null, contextLimit: 0, pending: Boolean(run) };
       if (!s.engineThreadId) return { contextUsed: 0, contextLimit: 0 };
       return { contextUsed: s.contextMeasuredAt ? s.contextUsed : null, contextLimit: s.contextLimit };
     };
@@ -333,12 +333,6 @@ export function createChatOrchestrator(opts) {
       agentHopDepth: Math.max(0, Number(agentHopDepth) || 0),
       agentChain: Array.isArray(agentChain) ? [...agentChain] : [session.key],
     };
-    function contextChanging() {
-      if (liveRun.hasUsage) {
-        liveRun.hasUsage = false;
-        saveTokenUsage(session, { contextUsed: null });
-      }
-    }
     activeRuns.set(session.key, liveRun);
     if (!compact) saveTokenUsage(session, { contextUsed: null });
 
@@ -392,7 +386,6 @@ export function createChatOrchestrator(opts) {
           },
           onDelta: (deltaText) => {
             if (compact) return;
-            if (deltaText !== liveRun.text) contextChanging();
             feedback?.writing(deltaText);
             liveRun.text = deltaText;
             liveRun.status = "пишет…";
@@ -422,7 +415,6 @@ export function createChatOrchestrator(opts) {
             });
           },
           onTool: (toolName) => {
-            contextChanging();
             feedback?.tool(toolName);
             if (!liveRun.tools.includes(toolName)) {
               liveRun.tools.push(toolName);
@@ -452,7 +444,10 @@ export function createChatOrchestrator(opts) {
           },
           onCompaction: ({ before, after }) => {
             if (compact) return;
-            if (after == null) saveTokenUsage(session, { contextUsed: null });
+            if (after == null) {
+              liveRun.hasUsage = false;
+              saveTokenUsage(session, { contextUsed: null });
+            }
             db.appendMessage({ sessionKey: session.key, owner: ownerStr, role: "system",
               kind: "compaction", text: compactionText(before, after) });
             eventBus.broadcast(ownerStr, "sessions", { action: "compacted", sessionKey: session.key });

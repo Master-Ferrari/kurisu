@@ -544,7 +544,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     return send({ id, result: { thread: { id: tid }, sessionId: tid } });
   }
   if (method === "thread/read") {
-    const file = require("node:path").join(__dirname, "rollout-" + sid + ".jsonl");
+    const file = require("node:path").join(__dirname, "rollout-" + sid + "_" + require("node:crypto").randomUUID() + ".jsonl");
     require("node:fs").writeFileSync(file, JSON.stringify({ type: "event_msg", payload: {
       type: "token_count", info: { last_token_usage: { total_tokens: 321 }, model_context_window: 16000 }
     } }) + "\\n" + JSON.stringify({ type: "response_item", payload: "x".repeat(160000) }) + "\\n");

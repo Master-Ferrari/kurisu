@@ -714,7 +714,10 @@ export function createCodexEngine({
     const client = await ensureClient(session.owner, workspaceEnv.extraBindDirs, { unsandboxed: Boolean(workspaceEnv.unsandboxed) });
     const threadId = session.engineThreadId;
     const { thread } = await rpcCall(client, "thread/read", { threadId, includeTurns: false }, 10_000);
-    if (thread?.id !== threadId || !thread.path || !path.basename(thread.path).endsWith(`-${threadId}.jsonl`)) return null;
+    if (thread?.id !== threadId || !thread.path) return null;
+    // Codex may append a second UUID after the thread ID in the rollout filename.
+    const filename = path.basename(thread.path).replace(/_[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.jsonl$/i, ".jsonl");
+    if (!filename.endsWith(`-${threadId}.jsonl`)) return null;
     return readRolloutUsage(thread.path);
   }
 
