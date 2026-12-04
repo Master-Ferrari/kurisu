@@ -26,6 +26,7 @@ import {
   upsertWorkspaceItem,
   workspaceSidebarTag,
 } from "./public/modules/workspace.js";
+import { PaneLayout } from "./public/modules/pane-layout.js";
 import { textWidth } from "./public/framemono/grid.js";
 import { sessionIndicator } from "./public/modules/formatters.js";
 import { PALETTE } from "./public/modules/constants.js";
@@ -94,6 +95,43 @@ async function apiCall(port, method, urlPath, { owner = ADMIN_OWNER, body = unde
   const json = await res.json().catch(() => ({}));
   return { status: res.status, data: json };
 }
+
+test("pane layout keeps one active pane and one shared column divider for every split order", () => {
+  const rect = { x: 10, y: 2, width: 83, height: 30 };
+  function explore(path) {
+    const layout = new PaneLayout();
+    for (const choice of path) layout.add(choice);
+    const ids = layout.ids;
+    assert.equal(ids.length, path.length + 1);
+    assert.ok(ids.includes(layout.active));
+    const choices = layout.choices();
+    assert.equal(choices.length, [4, 6, 2, 0][ids.length - 1]);
+    if (ids.length === 4) {
+      layout.ratio = 0.35;
+      const { panes, divider } = layout.geometry(rect, false);
+      assert.equal(divider.height, rect.height);
+      for (const pane of panes) {
+        assert.equal(pane.height, rect.height / 2);
+        assert.ok(pane.x + pane.width === divider.x || pane.x === divider.x + 1);
+      }
+    }
+    for (const id of ids) {
+      const copy = new PaneLayout();
+      for (const choice of path) copy.add(choice);
+      copy.active = id;
+      copy.remove(id);
+      assert.equal(copy.ids.length, Math.max(1, ids.length - 1));
+      assert.ok(copy.ids.includes(copy.active));
+      for (const remaining of copy.ids) {
+        const b = copy.bounds(remaining);
+        const count = copy.cells.filter(cell => cell === remaining).length;
+        assert.equal((b.endX - b.x) * (b.endY - b.y), count);
+      }
+    }
+    for (const choice of choices) explore([...path, choice]);
+  }
+  explore([]);
+});
 
 test("Google TTS reports only provider-observed quota details", async (t) => {
   const { synthesizeSpeech, getTtsQuotaNotice } = await import("./tts.mjs?quota-test");

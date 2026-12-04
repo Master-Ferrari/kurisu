@@ -1200,6 +1200,7 @@ export class FrameMono {
   }
 
   reconcile(item) {
+    if (item.type === 'pane') return this.reconcilePane(item);
     if (item.type === 'selectableText') {
       this.reconcileTextRegion(item);
       return;
@@ -1500,6 +1501,54 @@ export class FrameMono {
       width: (item.width ?? 1) * this.cellWidth + 'px',
       height: (item.height ?? 1) * this.cellHeight + 'px',
     });
+  }
+
+  reconcilePane(item) {
+    let entry = this.nodes.get(item.id);
+    if (!entry) {
+      const el = document.createElement('div');
+      el.className = 'fm-pane';
+      el.dataset.fmId = item.id;
+      const view = new FrameMono({
+        columns: item.width, rows: item.height, cellWidth: this.cellWidth, cellHeight: this.cellHeight,
+        fontSize: this.fontSize, fontFamily: this.fontFamily, boxGap: this.boxGap, palette: this.palette,
+        label: item.label,
+      }).mount(el);
+      const activate = document.createElement('button');
+      activate.className = 'fm-pane-activate';
+      activate.type = 'button';
+      activate.addEventListener('click', e => {
+        e.preventDefault();
+        e.stopPropagation();
+        entry.item.onActivate?.();
+      });
+      el.append(activate);
+      this.layer.append(el);
+      entry = { el, view, activate, isPane: true, item };
+      this.nodes.set(item.id, entry);
+    }
+    const { el, view, activate } = entry;
+    entry.item = item;
+    Object.assign(el.style, {
+      left: item.x * this.cellWidth + 'px', top: item.y * this.cellHeight + 'px',
+      width: item.width * this.cellWidth + 'px', height: item.height * this.cellHeight + 'px',
+      opacity: item.inactive ? '0.6' : '1',
+    });
+    activate.hidden = !item.inactive;
+    activate.setAttribute('aria-label', 'активировать окно · ' + item.label);
+    view.element.inert = !!item.inactive;
+    if (view.columns !== item.width || view.rows !== item.height) view.resizeGrid(item.width, item.height, true);
+    view.render(item.items);
+    if (item.locked || entry.wasLocked) {
+      view.selection.inert = !!item.locked;
+      for (const node of view.nodes.values()) {
+        if (node.item.allowWhenLocked) continue;
+        if (item.locked) node.el.inert = true;
+        else if (node.view || node.isSplitter) node.el.inert = false;
+        if (node.rail) node.rail.inert = !!item.locked;
+      }
+    }
+    entry.wasLocked = item.locked;
   }
 
   reconcileOverlay(item) {
@@ -1884,6 +1933,7 @@ export class FrameMono {
   getNode(id) {
     if (this.nodes.has(id)) return this.nodes.get(id);
     for (const entry of this.nodes.values()) {
+      if (entry.isPane && !entry.item.active) continue;
       const found = entry.view?.getNode(id);
       if (found) return found;
     }
@@ -2176,7 +2226,7 @@ export class FrameMono {
     this.inputUnderlines = [];
 
     for (const item of this.items) {
-      if (item.type === 'overlay' || item.type === 'drag' || item.type === 'selectableText' || item.hitOnly) continue;
+      if (item.type === 'overlay' || item.type === 'pane' || item.type === 'drag' || item.type === 'selectableText' || item.hitOnly) continue;
       if (item.hoverOnly && !this.isItemHoverVisible(item)) continue;
       if (isVirtualized) {
         const ih =

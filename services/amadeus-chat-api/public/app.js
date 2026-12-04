@@ -1,3 +1,4 @@
+import { PaneLayout } from './modules/pane-layout.js';
 import { FrameMono, textWidth, fitText, wrapWords } from '/app/framemono/index.js';
 import {
   AMADEUS_LOGO_UNCUT,
@@ -86,7 +87,7 @@ if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && !window.
   navigator.serviceWorker.register('/app/sw.js', { scope: '/app/' }).catch(() => {});
 }
 
-const state = {
+const sharedState = {
   cols: 140,
   rows: 52,
   sidebarCols: Number(loadPref(SIDEBAR_PREF_KEY, '34')) || 34,
@@ -98,42 +99,12 @@ const state = {
   })(),
   narrowSidebarOpen: false,
   screen: 'splash', // 'splash' | 'main'
-  rightView: 'chat', // 'chat' | 'artifacts' | 'storage'
-  artifactsTab: 'media', // 'media' | 'files'
   artifacts: [],
   artifactsLoading: false,
   artifactsUsage: { usedBytes: 0, quotaBytes: 2 * 1024 * 1024 * 1024 },
-  storage: {
-    currentRoot: 'cloud',
-    pcRoots: [],
-    currentRel: '.',
-    parentRel: null,
-    dirs: [],
-    files: [],
-    loading: false,
-    error: '',
-    highlightRel: '',
-    treeChildren: {},
-    treeFiles: {},
-    expandedDirs: { '.': true },
-    treeLoading: {},
-    treeCols: Number(loadPref('amadeus.storageTreeCols', '26')) || 26,
-    narrowMode: 'content',
-  },
-  pendingAttachments: [],
   micDeviceId: loadPref('amadeus.micDeviceId', ''),
   micDeviceLabel: loadPref('amadeus.micDeviceLabel', ''),
   audioInputDevices: [],
-  voiceRec: {
-    status: 'idle', // 'idle' | 'recording' | 'transcribing'
-    startedAt: 0,
-    elapsedSec: 0,
-    recorder: null,
-    stream: null,
-    chunks: [],
-    timer: null,
-    cancelled: false,
-  },
   dragOver: false,
   platform: 'web',
   desktopVersion: '',
@@ -152,16 +123,8 @@ const state = {
   sidebarProjectOrder: [],
   expandedSidebarGroups: new Set(),
   ungroupedDefaults: { workspace: { mode: 'none' }, model: '', thinkingLevel: '' },
-  activeKey: null,
-  messages: [],
-  messageRowMap: [],
-  highlightMsg: null,
-  highlightTimer: null,
-  loadingHistory: false,
   loadingSessions: false,
   chatSettingsBusy: { syncingTg: false, compacting: false },
-  composerText: '',
-  composerClearFlag: false,
   clientId:
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
       ? crypto.randomUUID()
@@ -170,20 +133,8 @@ const state = {
   draftDirtyBySession: {},
   draftSaveTimers: {},
   lastSavedDraftBySession: {},
-  thinking: 'medium',
   mirrorTelegram: true,
-  streamingText: '',
-  streamingTargetText: '',
-  streamingShownLen: 0,
-  streamRevealRaf: null,
-  streamRevealLastTs: 0,
-  streamingRunId: null,
-  streamingStartedAt: 0,
-  streamingStatus: '',
-  streamingSteps: [],
-  pendingQuestion: null,
   queuedBySession: {},
-  chatSearch: { open: false, query: '', activeIndex: 0, matchRows: [] },
   globalSearch: { open: false, query: '', loading: false, timer: null, reqId: 0, titleMatches: [], contentMatches: [] },
   collapsedProjects: (() => {
     try {
@@ -193,12 +144,9 @@ const state = {
       return {};
     }
   })(),
-  lastStreamEventAt: 0,
-  streamWatchdog: null,
   blinkOn: true,
   animFrame: 0,
   blinkTimer: null,
-  activeTools: [],
   copiedCodeKey: null,
   midiWanted: loadPref(MIDI_PREF_KEY, '1') !== '0',
   midiPlaying: false,
@@ -270,12 +218,86 @@ const state = {
     sources: { codex: 'idle', agy: 'idle', whisper: 'idle', personal: 'idle' },
     reqId: 0,
   },
-  sendingInFlight: 0,
   lastSseSeq: 0,
   vmBrowse: { rootId: '', relPath: '.', roots: [], dirs: [], newDirName: '', loading: false, error: '' },
   es: null,
   splashLayout: { logoX: 1, logoY: 20 },
 };
+let layout = new PaneLayout();
+let editingLayout = false;
+const panes = new Map();
+
+// Existing application actions address the selected pane. Pane-bound requests and
+// renderers retain their own state, while account data and dialogs stay shared.
+function createPane(id) {
+  const local = {
+    paneId: id, historyEpoch: 0, historyPolling: false, selection: null, hiddenScroll: null, messageBodyExpansion: new Map(),
+    rightView: 'chat', // 'chat' | 'artifacts' | 'storage'
+    artifactsTab: 'media', // 'media' | 'files'
+    storage: {
+      currentRoot: 'cloud',
+      pcRoots: [],
+      currentRel: '.',
+      parentRel: null,
+      dirs: [],
+      files: [],
+      loading: false,
+      error: '',
+      highlightRel: '',
+      treeChildren: {},
+      treeFiles: {},
+      expandedDirs: { '.': true },
+      treeLoading: {},
+      treeCols: Number(loadPref('amadeus.storageTreeCols', '26')) || 26,
+      narrowMode: 'content',
+    },
+    pendingAttachments: [],
+    voiceRec: {
+      status: 'idle', // 'idle' | 'recording' | 'transcribing'
+      startedAt: 0,
+      elapsedSec: 0,
+      recorder: null,
+      stream: null,
+      chunks: [],
+      timer: null,
+      cancelled: false,
+    },
+    activeKey: null,
+    messages: [],
+    messageRowMap: [],
+    highlightMsg: null,
+    highlightTimer: null,
+    loadingHistory: false,
+    composerText: '',
+    composerClearFlag: false,
+    thinking: 'medium',
+    streamingText: '',
+    streamingTargetText: '',
+    streamingShownLen: 0,
+    streamRevealRaf: null,
+    streamRevealLastTs: 0,
+    streamingRunId: null,
+    streamingStartedAt: 0,
+    streamingStatus: '',
+    streamingSteps: [],
+    pendingQuestion: null,
+    chatSearch: { open: false, query: '', activeIndex: 0, matchRows: [] },
+    lastStreamEventAt: 0,
+    streamWatchdog: null,
+    activeTools: [],
+    sendingInFlight: 0,
+  };
+  const pane = new Proxy(local, {
+    get: (target, key) => Object.hasOwn(target, key) ? target[key] : sharedState[key],
+    set(target, key, value) {
+      (Object.hasOwn(target, key) ? target : sharedState)[key] = value;
+      return true;
+    },
+  });
+  panes.set(id, pane);
+  return pane;
+}
+let state = createPane(layout.active);
 
 function getNative() {
   const goApp = window.go?.main?.App;
@@ -787,8 +809,8 @@ async function respondToPcApproval(m, decision) {
   }
 }
 
-function activeSession() {
-  return state.sessions.find((s) => s.key === state.activeKey) || null;
+function activeSession(pane = state) {
+  return pane.sessions.find((s) => s.key === pane.activeKey) || null;
 }
 
 function isLegacySessionKey(key) {
@@ -1167,7 +1189,7 @@ function buildTitlebarItems() {
     let dragStart = 13;
     if (!isSplash) {
       items.push({ id: 'tb-brand', type: 'text', x: 14, y: 0, width: 7, text: 'Amadeus', color: PALETTE.positive, bg: PALETTE.titleBg });
-      dragStart = 22;
+      dragStart = 26;
     }
     if (cols - dragStart > 2) {
       items.push({ id: 'win-drag', type: 'drag', x: dragStart, y: 0, width: cols - dragStart, height: 1, onDoubleClick: onToggleMax });
@@ -1176,7 +1198,7 @@ function buildTitlebarItems() {
     let dragStart = 0;
     if (!isSplash) {
       items.push({ id: 'tb-brand', type: 'text', x: 1, y: 0, width: 7, text: 'Amadeus', color: PALETTE.positive, bg: PALETTE.titleBg });
-      dragStart = 9;
+      dragStart = 13;
     }
     const controlsStart = cols - 12;
     if (controlsStart > dragStart) {
@@ -1191,6 +1213,9 @@ function buildTitlebarItems() {
     items.push({ id: 'tb-brand', type: 'text', x: 1, y: 0, width: 7, text: 'Amadeus', color: PALETTE.positive, bg: PALETTE.titleBg });
   }
 
+  if (!isSplash) items.push({ id: 'tb-panes', type: 'button', x: isMac ? 22 : 9, y: 0,
+    text: editingLayout ? '[✓]' : '[⊞]', label: editingLayout ? 'завершить настройку окон' : 'настроить окна',
+    color: editingLayout ? PALETTE.positive : PALETTE.muted, bg: PALETTE.titleBg, onActivate: togglePaneEditor });
   return items;
 }
 
@@ -1949,20 +1974,20 @@ window.addEventListener('offline', () => {
 const speechPlayer = createSpeechPlayer(draw, showNotice);
 window.addEventListener('pagehide', speechPlayer.stop);
 
-function getUiCtx() {
+function getUiCtx(pane = state) {
   return {
-    state,
+    state: pane,
     speechPlayer,
     frame,
     draw,
     showNotice,
     api,
     getNative,
-    activeSession,
+    activeSession: () => activeSession(pane),
     activeThinkingOptions,
     activeFont,
     activeTheme,
-    isSelfChatActive,
+    isSelfChatActive: () => isSelfChatActive(pane),
     getCellMetrics,
     computeGridSize,
     syncMinWindowSize,
@@ -2034,12 +2059,331 @@ function getUiCtx() {
   };
 }
 
-function buildMessageItems(innerW, viewH) {
-  return buildMessageItemsMod(getUiCtx(), innerW, viewH);
+function buildChatPane(pane, rightW, chatBoxH) {
+  const rightX = 0;
+  const panelTop = 0;
+  const s = activeSession(pane);
+  const items = [];
+  const innerRightX = rightX + 2;
+  const innerRightMax = rightX + rightW - 2;
+  const availHeaderW = innerRightMax - innerRightX;
+
+  let envText = '[среда:без среды]';
+  let envColor = PALETTE.muted;
+
+  if (s) {
+    const ws = s.workspace || { mode: 'none' };
+    if (workspaceItems(ws).length > 0) {
+      envText = formatWorkspaceBadge(ws, pane.me?.devices, fitText, getDeviceDisplayName(state));
+      envColor = PALETTE.positive;
+    }
+  }
+
+  const csOpen = !editingLayout && Boolean(pane.chatSearch?.open);
+  const dividerOffset = csOpen ? 4 : 2;
+
+  items.push({
+    id: 'box-chat',
+    type: 'box',
+    x: rightX,
+    y: panelTop,
+    width: rightW,
+    height: chatBoxH,
+    color: PALETTE.line,
+    dividers: csOpen ? [2, 4] : [2],
+  });
+
+  if (!editingLayout && isSelfChatActive(pane)) {
+    const yRow1 = panelTop + 1;
+    const titleStr = 'самочат';
+    items.push({ id: 'chat-title', type: 'text', x: innerRightX, y: yRow1, width: textWidth(titleStr), text: titleStr, color: PALETTE.positive });
+  } else if (!editingLayout && s && rightW < 33) {
+    const more = '[···]';
+    items.push({ id: 'chat-title', type: 'text', x: 1, y: 1, width: Math.max(1, rightW - textWidth(more) - 3), text: s.title, color: PALETTE.positive },
+      { id: 'btn-chat-more', type: 'button', x: Math.max(1, rightW - textWidth(more) - 1), y: 1, text: more, color: PALETTE.muted, onActivate: () => openChatSettings(s) });
+  } else if (!editingLayout && s) {
+    const yRow1 = panelTop + 1;
+    const rawTitle = `${s.forkedFrom ? '⑂ ' : ''}${s.title}`;
+
+    // Always use clean 1-row compact header: Title [· чтение] | (среда:…) | (···) -> modal
+    const moreTxt = '[···]';
+    const moreW = textWidth(moreTxt);
+    const moreX = innerRightMax - moreW;
+
+    if (s.legacy || isLegacySessionKey(s.key)) {
+      const archLbl = 'архив';
+      const archW = textWidth(archLbl);
+      const archX = Math.max(innerRightX + 8, moreX - 2 - archW);
+      const maxTitleW = Math.max(6, archX - 2 - innerRightX);
+      items.push(
+        { id: 'chat-title', type: 'text', x: innerRightX, y: yRow1, width: maxTitleW, text: rawTitle, color: PALETTE.positive },
+        { id: 'lbl-legacy-arch', type: 'text', x: archX, y: yRow1, width: archW, text: archLbl, color: PALETTE.dim },
+        {
+          id: 'btn-chat-more',
+          type: 'button',
+          x: moreX,
+          y: yRow1,
+          text: moreTxt,
+          color: PALETTE.positive,
+          label: 'настройки диалога',
+          onActivate: () => openChatSettings(s),
+        }
+      );
+    } else {
+      const maxEnvW = Math.max(10, Math.min(textWidth(envText), availHeaderW - moreW - 12));
+      const compactEnv = textWidth(envText) > maxEnvW ? `[${fitText(envText.slice(1, -1), maxEnvW - 2, true)}]` : envText;
+      const envW = textWidth(compactEnv);
+      const envX = Math.max(innerRightX + 8, moreX - 2 - envW);
+      const maxTitleW = Math.max(6, envX - 2 - innerRightX);
+
+      if (s.readOnly) {
+        const roTag = maxTitleW >= 22 ? ' · только чтение' : ' · ro';
+        const roTagW = textWidth(roTag);
+        const tPart = fitText(rawTitle, Math.max(4, maxTitleW - roTagW), true);
+        items.push({
+          id: 'chat-title',
+          type: 'rich',
+          x: innerRightX,
+          y: yRow1,
+          width: maxTitleW,
+          runs: [
+            { text: tPart, color: PALETTE.positive },
+            { text: roTag, color: PALETTE.amber },
+          ],
+        });
+      } else {
+        items.push({ id: 'chat-title', type: 'text', x: innerRightX, y: yRow1, width: maxTitleW, text: rawTitle, color: PALETTE.positive });
+      }
+      items.push(
+        { id: 'btn-workspace', type: 'button', x: envX, y: yRow1, text: compactEnv, color: envColor, onActivate: () => openWorkspaceModal() },
+        {
+          id: 'btn-chat-more',
+          type: 'button',
+          x: moreX,
+          y: yRow1,
+          text: moreTxt,
+          color: PALETTE.positive,
+          label: 'настройки диалога',
+          onActivate: () => openChatSettings(s),
+        }
+      );
+    }
+  } else if (!editingLayout && pane.activeKey) {
+    items.push({
+      id: 'chat-title',
+      type: 'text',
+      x: innerRightX,
+      y: panelTop + 1,
+      width: Math.max(10, availHeaderW),
+      text: 'загрузка диалога',
+      color: PALETTE.muted,
+    });
+  }
+
+  // Integrate scrollbar into right border of box-chat (x=rightX+1, width=rightW-1 -> rail on col rightX+rightW-1)
+  const msgTop = panelTop + dividerOffset + 1;
+  const msgScrollW = Math.max(2, rightW - 1);
+  const msgH = Math.max(1, panelTop + chatBoxH - 1 - msgTop);
+  if (!pane.activeKey) {
+    const width = Math.max(1, rightW - 2);
+    items.push({ id: 'empty-pane', type: 'text', x: Math.max(1, Math.floor((rightW - Math.min(width, 10)) / 2)),
+      y: Math.min(chatBoxH - 2, Math.max(2, Math.floor(chatBoxH / 2))), width, text: 'выбери чат', color: PALETTE.muted });
+    return items;
+  }
+  const msgBuilt = buildMessageItemsMod(getUiCtx(pane), msgScrollW - 1, msgH);
+  items.push({
+    id: 'scroll-messages',
+    type: 'scroll',
+    x: rightX + 1,
+    y: msgTop,
+    width: msgScrollW,
+    height: msgH,
+    label: 'сообщения чата',
+    contentRows: msgBuilt.contentRows,
+    items: msgBuilt.items,
+  });
+
+  // Render inline Ctrl+F search bar AFTER buildMessageItems so matchRows count is fresh!
+  if (csOpen) {
+    const syBar = panelTop + 3;
+    const totalM = pane.chatSearch.matchRows?.length || 0;
+    const curM = totalM > 0 ? Math.min(totalM, (pane.chatSearch.activeIndex || 0) + 1) : 0;
+    const cntStr = `${curM}/${totalM}`;
+    const prevTxt = '[↑]';
+    const nextTxt = '[↓]';
+    const closeTxt = '[×]';
+    const closeX = innerRightMax - textWidth(closeTxt);
+    const nextX = closeX - 1 - textWidth(nextTxt);
+    const prevX = nextX - 1 - textWidth(prevTxt);
+    const cntW = textWidth(cntStr);
+    const cntX = prevX - 1 - cntW;
+    const lblTxt = 'найти:';
+    const inX = innerRightX + textWidth(lblTxt) + 1;
+    const inW = Math.max(8, cntX - 2 - inX);
+    items.push(
+      { id: 'csbar-lbl', type: 'text', x: innerRightX, y: syBar, width: textWidth(lblTxt), text: lblTxt, color: PALETTE.muted },
+      {
+        id: 'chat-search-in',
+        type: 'input',
+        x: inX,
+        y: syBar,
+        width: inW,
+        value: pane.chatSearch.query || '',
+        placeholder: 'поиск в диалоге…',
+        label: 'поиск по сообщениям диалога',
+        maxLength: 100,
+        onInput: (v) => {
+          pane.chatSearch.query = v;
+          pane.chatSearch.activeIndex = 0;
+          draw();
+          if (pane.chatSearch.matchRows?.length) {
+            frame.scrollTo('scroll-messages', Math.max(0, pane.chatSearch.matchRows[0] - 3));
+          }
+        },
+        onSubmit: () => jumpChatSearchMatch(1),
+      },
+      { id: 'csbar-cnt', type: 'text', x: cntX, y: syBar, width: cntW, text: cntStr, color: totalM > 0 ? PALETTE.positive : PALETTE.dim },
+      {
+        id: 'csbar-prev',
+        type: 'button',
+        x: prevX,
+        y: syBar,
+        text: prevTxt,
+        disabled: totalM === 0,
+        color: totalM > 0 ? PALETTE.muted : PALETTE.dim,
+        label: 'предыдущее совпадение',
+        onActivate: () => jumpChatSearchMatch(-1),
+      },
+      {
+        id: 'csbar-next',
+        type: 'button',
+        x: nextX,
+        y: syBar,
+        text: nextTxt,
+        disabled: totalM === 0,
+        color: totalM > 0 ? PALETTE.muted : PALETTE.dim,
+        label: 'следующее совпадение',
+        onActivate: () => jumpChatSearchMatch(1),
+      },
+      {
+        id: 'csbar-close',
+        type: 'button',
+        x: closeX,
+        y: syBar,
+        text: closeTxt,
+        color: PALETTE.muted,
+        label: 'закрыть поиск',
+        onActivate: () => closeChatSearch(),
+      }
+    );
+  }
+  return items;
 }
 
-function buildArtifactsPaneItems(rightX, panelTop, rightW, panelH) {
-  return buildArtifactsPaneItemsMod(getUiCtx(), rightX, panelTop, rightW, panelH);
+function paneView(pane) {
+  return frame?.nodes.get('pane-' + pane.paneId)?.view;
+}
+
+function rememberSelection() {
+  const el = frame.getNode('composer')?.el;
+  if (el && state.rightView === 'chat' && state.activeKey) {
+    state.selection = [el.selectionStart, el.selectionEnd, el.selectionDirection, el.scrollTop];
+  }
+}
+
+function activatePane(id) {
+  if (id === state.paneId || !panes.has(id)) return;
+  rememberSelection();
+  frame.closeMenus();
+  layout.active = id;
+  state = panes.get(id);
+  if (state.activeKey && !isLegacyActive()) state.composerText = state.draftsBySession[state.activeKey] ?? state.composerText;
+  state.composerClearFlag = true;
+  const session = activeSession();
+  getNative()?.setAutoApprove(Boolean(session?.autoApprove));
+  if (session && state.rightView === 'chat') syncDesktopFolderForSession(session);
+  draw();
+  const el = frame.getNode('composer')?.el;
+  if (el && state.selection) {
+    const [start, end, direction, top] = state.selection;
+    el.setSelectionRange(start, end, direction);
+    el.scrollTop = top;
+  }
+}
+
+function togglePaneEditor() {
+  frame.closeMenus();
+  editingLayout = !editingLayout;
+  state.narrowSidebarOpen = false;
+  draw();
+}
+
+function closePane(id) {
+  if (layout.ids.length === 1) return;
+  const pane = panes.get(id);
+  layout.remove(id);
+  if (layout.active !== state.paneId) activatePane(layout.active);
+  releasePane(pane);
+  panes.delete(id);
+  draw();
+}
+
+function releasePane(pane) {
+  pane.historyEpoch++;
+  clearInterval(pane.streamWatchdog);
+  cancelAnimationFrame(pane.streamRevealRaf);
+  clearTimeout(pane.highlightTimer);
+  if (pane.voiceRec.status === 'recording') stopVoiceRecording(true, pane.voiceRec);
+}
+
+function buildPaneWorkspace(rect) {
+  const { panes: positions, controls, divider, grid } = layout.geometry(rect, editingLayout);
+  const items = [];
+  for (const { id, x, y, width, height } of positions) {
+    const pane = panes.get(id);
+    const active = layout.active === id;
+    const chat = pane.rightView === 'chat';
+    const title = chat ? (isSelfChatActive(pane) ? 'самочат' : activeSession(pane)?.title || 'выбери чат')
+      : pane.rightView === 'storage' ? 'обзор сред' : 'артефакты';
+    let content = chat ? buildChatPane(pane, width, height) : buildArtifactsPaneItemsMod(getUiCtx(pane), 0, 0, width, height);
+    if (editingLayout) {
+      content = content.filter(item => item.y !== 1);
+      const closeText = '[закрыть окно]';
+      const closeW = Math.min(width - 2, textWidth(closeText));
+      const closeX = width - closeW - 1;
+      const titleW = (positions.length > 1 ? closeX : width) - 3;
+      if (titleW > 0) content.push({ id: 'pane-title', type: 'text', x: 2, y: 1, width: titleW, text: title, color: PALETTE.positive });
+      if (positions.length > 1) content.push({ id: 'pane-close', type: 'button', x: closeX, y: 1, width: closeW,
+        text: closeText, label: 'закрыть окно', allowWhenLocked: true, color: PALETTE.muted, onActivate: () => closePane(id) });
+    }
+    items.push({ id: 'pane-' + id, type: 'pane', x, y, width, height, active, label: title, items: content,
+      inactive: !editingLayout && !active, locked: editingLayout, onActivate: () => activatePane(id) });
+  }
+  if (divider) items.push({ id: 'pane-divider', type: 'splitter', ...divider, color: PALETTE.dim,
+    onDrag: col => {
+      const min = Math.min(16, Math.max(2, Math.floor((grid.width - 1) / 3)));
+      const width = Math.max(2, grid.width - 1);
+      layout.ratio = Math.max(min, Math.min(width - min, col - grid.x)) / width;
+      draw();
+    } });
+  for (const c of controls) {
+    const vertical = c.axis === 'x';
+    const length = vertical ? c.height : c.width;
+    const span = Math.max(1, length - (length > 5 ? 4 : 2));
+    const inset = Math.floor((length - span) / 2);
+    const lines = span < 3 ? Array(span).fill('+') : ['︵', ...Array(span - 2).fill('+'), '︶'];
+    items.push({ id: 'pane-add-' + [c.axis, c.side, c.target ?? 'all'].join('-'), type: 'button',
+      x: c.x + (vertical ? 0 : inset), y: c.y + (vertical ? inset : 0),
+      width: vertical ? 1 : span, height: vertical ? span : 1, fullHitWidth: true, wrap: vertical,
+      text: vertical ? lines.join('\n') : span >= 3 ? '[' + '+'.repeat(span - 2) + ']' : '+',
+      label: 'добавить окно ' + (vertical ? (c.side ? 'справа' : 'слева') : (c.side ? 'снизу' : 'сверху')) + (c.target === null ? ' для всей области' : ''),
+      color: PALETTE.muted, onActivate: () => {
+        const id = layout.add(c);
+        if (id) createPane(id);
+        draw();
+      } });
+  }
+  return items;
 }
 
 function buildModalOverlay() {
@@ -2077,9 +2421,10 @@ function buildMainItems() {
 
   // The composer grows with wrapped text until it reaches its available height.
   // All composer action buttons are stacked strictly in a single left-aligned column!
-  const activeSessForLayout = activeSession();
-  const legacyComposerActive = Boolean(isLegacySessionKey(state.activeKey) || activeSessForLayout?.legacy);
-  const isStreamingNow = Boolean(state.streamingRunId);
+  const chatSelected = state.rightView === 'chat' && Boolean(state.activeKey);
+  const activeSessForLayout = chatSelected ? activeSession() : null;
+  const legacyComposerActive = chatSelected && Boolean(isLegacySessionKey(state.activeKey) || activeSessForLayout?.legacy);
+  const isStreamingNow = chatSelected && Boolean(state.streamingRunId);
   const showComposerSelfBtn = !isSelfChatActive();
   const attachBtnText = '[прикрепить]';
   const sendBtnText = isStreamingNow ? '[стоп]' : '[отправить]';
@@ -2099,13 +2444,13 @@ function buildMainItems() {
   const topBtnCount = 1 + (showComposerSelfBtn ? 1 : 0);
   const bottomBtnCount = isStreamingNow ? 3 : 1;
   const minComposerRows = Math.max(4, topBtnCount + 1 + bottomBtnCount);
-  const hasAtts = !legacyComposerActive && state.pendingAttachments.length > 0;
+  const hasAtts = chatSelected && !legacyComposerActive && state.pendingAttachments.length > 0;
   const attachRows = hasAtts ? 2 : 0;
-  const showVoiceBtn = Boolean(state.activeKey) && !legacyComposerActive;
+  const showVoiceBtn = chatSelected && !legacyComposerActive;
   const voiceRows = showVoiceBtn ? 1 : 0;
   const maxComposerRows = Math.max(minComposerRows, Math.min(16 + voiceRows, panelH - 8 - attachRows - 2));
   const rowsForText = (text) => Math.min(maxComposerRows, Math.max(minComposerRows, (text ? wrapWords(text, inputW).length : 1) + voiceRows));
-  const composerRows = rowsForText(state.composerText);
+  const composerRows = rowsForText(chatSelected ? state.composerText : '');
 
   const legInnerW = Math.max(12, rightW - 4);
   const legSnippetText = legacyComposerActive
@@ -2124,7 +2469,7 @@ function buildMainItems() {
     ? 2 + legIntroLines.length + (2 + legSnippetLines.length)
     : composerRows + attachRows + 2;
   const composerBoxY = panelBottom - composerBoxH + 1;
-  const chatBoxH = Math.max(8, composerBoxY - panelTop);
+  const chatBoxH = Math.max(2, composerBoxY - panelTop);
 
   const items = [...buildTitlebarItems()];
 
@@ -2344,216 +2689,9 @@ function buildMainItems() {
     }
   }
 
-  // 3. Right Panel: either Artifacts/Storage view OR Chat + Composer (hidden while narrow-window sidebar swap is open)
-  const s = activeSession();
-  if (narrowSwap) {
-    // Full-screen sidebar replaces right panel
-  } else if (state.rightView === 'artifacts' || state.rightView === 'storage') {
-    items.push(...buildArtifactsPaneItems(rightX, panelTop, rightW, panelH));
-  } else {
-  const innerRightX = rightX + 2;
-  const innerRightMax = rightX + rightW - 2;
-  const availHeaderW = innerRightMax - innerRightX;
-
-  let envText = '[среда:без среды]';
-  let envColor = PALETTE.muted;
-
-  if (s) {
-    const ws = s.workspace || { mode: 'none' };
-    if (workspaceItems(ws).length > 0) {
-      envText = formatWorkspaceBadge(ws, state.me?.devices, fitText, getDeviceDisplayName(state));
-      envColor = PALETTE.positive;
-    }
-  }
-
-  const csOpen = Boolean(state.chatSearch?.open);
-  const dividerOffset = csOpen ? 4 : 2;
-
-  items.push({
-    id: 'box-chat',
-    type: 'box',
-    x: rightX,
-    y: panelTop,
-    width: rightW,
-    height: chatBoxH,
-    color: PALETTE.line,
-    dividers: csOpen ? [2, 4] : [2],
-  });
-
-  if (isSelfChatActive()) {
-    const yRow1 = panelTop + 1;
-    const titleStr = 'самочат';
-    items.push({ id: 'chat-title', type: 'text', x: innerRightX, y: yRow1, width: textWidth(titleStr), text: titleStr, color: PALETTE.positive });
-  } else if (s) {
-    const yRow1 = panelTop + 1;
-    const rawTitle = `${s.forkedFrom ? '⑂ ' : ''}${s.title}`;
-
-    // Always use clean 1-row compact header: Title [· чтение] | (среда:…) | (···) -> modal
-    const moreTxt = '[···]';
-    const moreW = textWidth(moreTxt);
-    const moreX = innerRightMax - moreW;
-
-    if (s.legacy || isLegacySessionKey(s.key)) {
-      const archLbl = 'архив';
-      const archW = textWidth(archLbl);
-      const archX = Math.max(innerRightX + 8, moreX - 2 - archW);
-      const maxTitleW = Math.max(6, archX - 2 - innerRightX);
-      items.push(
-        { id: 'chat-title', type: 'text', x: innerRightX, y: yRow1, width: maxTitleW, text: rawTitle, color: PALETTE.positive },
-        { id: 'lbl-legacy-arch', type: 'text', x: archX, y: yRow1, width: archW, text: archLbl, color: PALETTE.dim },
-        {
-          id: 'btn-chat-more',
-          type: 'button',
-          x: moreX,
-          y: yRow1,
-          text: moreTxt,
-          color: PALETTE.positive,
-          label: 'настройки диалога',
-          onActivate: () => openChatSettings(s),
-        }
-      );
-    } else {
-      const maxEnvW = Math.max(10, Math.min(textWidth(envText), availHeaderW - moreW - 12));
-      const compactEnv = textWidth(envText) > maxEnvW ? `[${fitText(envText.slice(1, -1), maxEnvW - 2, true)}]` : envText;
-      const envW = textWidth(compactEnv);
-      const envX = Math.max(innerRightX + 8, moreX - 2 - envW);
-      const maxTitleW = Math.max(6, envX - 2 - innerRightX);
-
-      if (s.readOnly) {
-        const roTag = maxTitleW >= 22 ? ' · только чтение' : ' · ro';
-        const roTagW = textWidth(roTag);
-        const tPart = fitText(rawTitle, Math.max(4, maxTitleW - roTagW), true);
-        items.push({
-          id: 'chat-title',
-          type: 'rich',
-          x: innerRightX,
-          y: yRow1,
-          width: maxTitleW,
-          runs: [
-            { text: tPart, color: PALETTE.positive },
-            { text: roTag, color: PALETTE.amber },
-          ],
-        });
-      } else {
-        items.push({ id: 'chat-title', type: 'text', x: innerRightX, y: yRow1, width: maxTitleW, text: rawTitle, color: PALETTE.positive });
-      }
-      items.push(
-        { id: 'btn-workspace', type: 'button', x: envX, y: yRow1, text: compactEnv, color: envColor, onActivate: () => openWorkspaceModal() },
-        {
-          id: 'btn-chat-more',
-          type: 'button',
-          x: moreX,
-          y: yRow1,
-          text: moreTxt,
-          color: PALETTE.positive,
-          label: 'настройки диалога',
-          onActivate: () => openChatSettings(s),
-        }
-      );
-    }
-  } else {
-    items.push({
-      id: 'chat-title',
-      type: 'text',
-      x: innerRightX,
-      y: panelTop + 1,
-      width: Math.max(10, availHeaderW),
-      text: 'загрузка диалога',
-      color: PALETTE.muted,
-    });
-  }
-
-  // Integrate scrollbar into right border of box-chat (x=rightX+1, width=rightW-1 -> rail on col rightX+rightW-1)
-  const msgTop = panelTop + dividerOffset + 1;
-  const msgScrollW = Math.max(20, rightW - 1);
-  const msgH = Math.max(3, panelTop + chatBoxH - 1 - msgTop);
-  const msgBuilt = buildMessageItems(msgScrollW - 1, msgH);
-  items.push({
-    id: 'scroll-messages',
-    type: 'scroll',
-    x: rightX + 1,
-    y: msgTop,
-    width: msgScrollW,
-    height: msgH,
-    label: 'сообщения чата',
-    contentRows: msgBuilt.contentRows,
-    items: msgBuilt.items,
-  });
-
-  // Render inline Ctrl+F search bar AFTER buildMessageItems so matchRows count is fresh!
-  if (csOpen) {
-    const syBar = panelTop + 3;
-    const totalM = state.chatSearch.matchRows?.length || 0;
-    const curM = totalM > 0 ? Math.min(totalM, (state.chatSearch.activeIndex || 0) + 1) : 0;
-    const cntStr = `${curM}/${totalM}`;
-    const prevTxt = '[↑]';
-    const nextTxt = '[↓]';
-    const closeTxt = '[×]';
-    const closeX = innerRightMax - textWidth(closeTxt);
-    const nextX = closeX - 1 - textWidth(nextTxt);
-    const prevX = nextX - 1 - textWidth(prevTxt);
-    const cntW = textWidth(cntStr);
-    const cntX = prevX - 1 - cntW;
-    const lblTxt = 'найти:';
-    const inX = innerRightX + textWidth(lblTxt) + 1;
-    const inW = Math.max(8, cntX - 2 - inX);
-    items.push(
-      { id: 'csbar-lbl', type: 'text', x: innerRightX, y: syBar, width: textWidth(lblTxt), text: lblTxt, color: PALETTE.muted },
-      {
-        id: 'chat-search-in',
-        type: 'input',
-        x: inX,
-        y: syBar,
-        width: inW,
-        value: state.chatSearch.query || '',
-        placeholder: 'поиск в диалоге…',
-        label: 'поиск по сообщениям диалога',
-        maxLength: 100,
-        onInput: (v) => {
-          state.chatSearch.query = v;
-          state.chatSearch.activeIndex = 0;
-          draw();
-          if (state.chatSearch.matchRows?.length) {
-            frame.scrollTo('scroll-messages', Math.max(0, state.chatSearch.matchRows[0] - 3));
-          }
-        },
-        onSubmit: () => jumpChatSearchMatch(1),
-      },
-      { id: 'csbar-cnt', type: 'text', x: cntX, y: syBar, width: cntW, text: cntStr, color: totalM > 0 ? PALETTE.positive : PALETTE.dim },
-      {
-        id: 'csbar-prev',
-        type: 'button',
-        x: prevX,
-        y: syBar,
-        text: prevTxt,
-        disabled: totalM === 0,
-        color: totalM > 0 ? PALETTE.muted : PALETTE.dim,
-        label: 'предыдущее совпадение',
-        onActivate: () => jumpChatSearchMatch(-1),
-      },
-      {
-        id: 'csbar-next',
-        type: 'button',
-        x: nextX,
-        y: syBar,
-        text: nextTxt,
-        disabled: totalM === 0,
-        color: totalM > 0 ? PALETTE.muted : PALETTE.dim,
-        label: 'следующее совпадение',
-        onActivate: () => jumpChatSearchMatch(1),
-      },
-      {
-        id: 'csbar-close',
-        type: 'button',
-        x: closeX,
-        y: syBar,
-        text: closeTxt,
-        color: PALETTE.muted,
-        label: 'закрыть поиск',
-        onActivate: () => closeChatSearch(),
-      }
-    );
-  }
+  if (!narrowSwap) {
+    items.push(...buildPaneWorkspace({ x: rightX, y: panelTop, width: rightW, height: chatBoxH }));
+    const composerStart = items.length;
 
   // 4. Rounded Composer Box (NO background fill, NO underline, 2x auto-expand, ASCII scrollbar)
   items.push({
@@ -2688,10 +2826,10 @@ function buildMainItems() {
     y: composerBoxY + 1 + attachRows,
     width: inputW,
     height: textareaH,
-    value: state.composerText,
+    value: chatSelected ? state.composerText : '',
     forceClear: state.composerClearFlag,
     noUnderline: true,
-    placeholder: isSelfChatActive() ? 'написать' : 'ответить курису',
+    placeholder: !chatSelected ? '' : isSelfChatActive() ? 'написать' : 'ответить курису',
     label: 'поле ввода сообщения',
     enterNewline: isMobileClient(),
     enterKeyHint: isMobileClient() ? 'enter' : 'send',
@@ -2902,6 +3040,14 @@ function buildMainItems() {
   bottomButtons.forEach((btn, bi) => {
     items.push({ ...btn, x: btnColX, y: bottomStartY + bi });
   });
+  }
+  if (!chatSelected || editingLayout) {
+    for (const item of items.slice(composerStart)) {
+      if (['textarea', 'button', 'menu'].includes(item.type)) {
+        item.disabled = true;
+        item.color = PALETTE.dim;
+      }
+    }
   }
   }
 
@@ -3160,6 +3306,7 @@ function markDisplayedChatRead() {
   if (state.screen !== 'main' || state.rightView !== 'chat' || state.modal || state.loadingHistory ||
       (state.sidebarCollapsed && state.narrowSidebarOpen) || document.hidden || !document.hasFocus()) return;
   const session = activeSession();
+  if (editingLayout) return;
   const entryId = state.messages.at(-1)?.entryId;
   if (!session?.unread || !entryId || readAttempts.get(session) === entryId) return;
   readAttempts.set(session, entryId);
@@ -3173,11 +3320,28 @@ function markDisplayedChatRead() {
 }
 
 function draw() {
+  const showPanes = state.screen === 'main' && !(state.sidebarCollapsed && state.narrowSidebarOpen);
+  if (!showPanes) {
+    for (const pane of panes.values()) {
+      const view = paneView(pane);
+      if (view) pane.hiddenScroll = { key: pane.activeKey, tab: pane.rightView,
+        rows: [...view.nodes.values()].filter(n => n.item.type === 'scroll').map(n => [n.item.id, n.el.scrollTop / view.cellHeight]) };
+    }
+  }
   syncBlinkTimer();
   const items = normalizeButtonColorsAndBounds(
     state.screen === 'splash' ? buildSplashItems() : buildMainItems()
   );
   frame.render(items);
+  if (showPanes) {
+    for (const pane of panes.values()) {
+      const saved = pane.hiddenScroll;
+      if (saved?.key === pane.activeKey && saved?.tab === pane.rightView) {
+        for (const [id, row] of saved.rows) paneView(pane)?.scrollTo(id, row);
+      }
+      pane.hiddenScroll = null;
+    }
+  }
   markDisplayedChatRead();
 }
 
@@ -3185,6 +3349,11 @@ function draw() {
 
 async function logoutApp() {
   speechPlayer.stop();
+  for (const pane of panes.values()) releasePane(pane);
+  panes.clear();
+  layout = new PaneLayout();
+  editingLayout = false;
+  state = createPane(layout.active);
   state.authEpoch++;
   state.authChecking = false;
   state.pendingEnter = false;
@@ -3595,6 +3764,10 @@ function jumpChatSearchMatch(delta) {
 
 window.addEventListener('keydown', (e) => {
   if (visiblePairing()) return;
+  if (editingLayout && !state.modal) {
+    if (e.key === 'Escape') { e.preventDefault(); togglePaneEditor(); }
+    return;
+  }
   if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyF' || e.key.toLowerCase() === 'f')) {
     if (state.screen === 'main' && state.rightView === 'chat' && !state.modal) {
       e.preventDefault();
@@ -3674,36 +3847,36 @@ async function compactActiveSession(targetKey = state.activeKey) {
   }
 }
 
-function stopStreamRevealLoop() {
-  if (state.streamRevealRaf) {
-    cancelAnimationFrame(state.streamRevealRaf);
-    state.streamRevealRaf = null;
+function stopStreamRevealLoop(pane = state) {
+  if (pane.streamRevealRaf) {
+    cancelAnimationFrame(pane.streamRevealRaf);
+    pane.streamRevealRaf = null;
   }
-  state.streamingTargetText = '';
-  state.streamingShownLen = 0;
-  state.streamRevealLastTs = 0;
+  pane.streamingTargetText = '';
+  pane.streamingShownLen = 0;
+  pane.streamRevealLastTs = 0;
 }
 
-function setStreamingTargetText(fullText) {
+function setStreamingTargetText(fullText, pane = state) {
   const target = String(fullText || '');
-  state.streamingTargetText = target;
-  if (target.length < state.streamingShownLen) {
-    state.streamingShownLen = 0;
-    state.streamingText = '';
+  pane.streamingTargetText = target;
+  if (target.length < pane.streamingShownLen) {
+    pane.streamingShownLen = 0;
+    pane.streamingText = '';
   }
-  if (!state.streamRevealRaf && state.streamingShownLen < target.length) {
+  if (!pane.streamRevealRaf && pane.streamingShownLen < target.length) {
     const step = (now) => {
-      state.streamRevealRaf = null;
-      if (!state.streamingRunId) return;
-      const tgt = state.streamingTargetText || '';
-      const curLen = state.streamingShownLen || 0;
+      pane.streamRevealRaf = null;
+      if (!pane.streamingRunId) return;
+      const tgt = pane.streamingTargetText || '';
+      const curLen = pane.streamingShownLen || 0;
       if (curLen >= tgt.length) return;
       // ~33fps buttery-smooth adaptive typewriter cadence
-      if (now - (state.streamRevealLastTs || 0) < 28) {
-        state.streamRevealRaf = requestAnimationFrame(step);
+      if (now - (pane.streamRevealLastTs || 0) < 28) {
+        pane.streamRevealRaf = requestAnimationFrame(step);
         return;
       }
-      state.streamRevealLastTs = now;
+      pane.streamRevealLastTs = now;
       const rem = tgt.length - curLen;
       const advance = Math.max(2, Math.min(rem, Math.ceil(rem * 0.22)));
       let nextLen = Math.min(tgt.length, curLen + advance);
@@ -3712,16 +3885,16 @@ function setStreamingTargetText(fullText) {
         const code = tgt.charCodeAt(nextLen - 1);
         if (code >= 0xd800 && code <= 0xdbff) nextLen++;
       }
-      state.streamingShownLen = nextLen;
-      const stickBottom = state.screen === 'main' && frame.isNearBottom('scroll-messages');
-      state.streamingText = tgt.slice(0, nextLen);
+      pane.streamingShownLen = nextLen;
+      const stickBottom = pane.screen === 'main' && paneView(pane)?.isNearBottom('scroll-messages');
+      pane.streamingText = tgt.slice(0, nextLen);
       draw();
-      if (stickBottom) frame.scrollToBottom('scroll-messages');
+      if (stickBottom) paneView(pane)?.scrollToBottom('scroll-messages');
       if (nextLen < tgt.length) {
-        state.streamRevealRaf = requestAnimationFrame(step);
+        pane.streamRevealRaf = requestAnimationFrame(step);
       }
     };
-    state.streamRevealRaf = requestAnimationFrame(step);
+    pane.streamRevealRaf = requestAnimationFrame(step);
   }
 }
 
@@ -3954,6 +4127,26 @@ async function toggleReadOnly(session) {
   await patchSession(session.key, { readOnly: next });
 }
 
+function clearDeletedChat(key) {
+  let clearedActive = false;
+  for (const pane of panes.values()) {
+    if (pane.activeKey !== key) continue;
+    releasePane(pane);
+    pane.activeKey = null;
+    pane.messages = [];
+    pane.pendingAttachments = [];
+    pane.composerText = '';
+    pane.composerClearFlag = true;
+    pane.loadingHistory = false;
+    pane.pendingQuestion = null;
+    pane.streamingRunId = null;
+    pane.streamingText = '';
+    pane.streamingStatus = '';
+    clearedActive ||= pane === state && pane.rightView === 'chat';
+  }
+  return clearedActive;
+}
+
 async function deleteSession(key) {
   if (!key) return;
   try {
@@ -3961,16 +4154,10 @@ async function deleteSession(key) {
       method: 'POST',
       body: JSON.stringify({ sessionKey: key }),
     });
-    if (state.activeKey === key) {
-      stopStreamWatchdog();
-      state.activeKey = null;
-      state.messages = [];
-      state.streamingRunId = null;
-      state.streamingText = '';
-      state.streamingStatus = '';
-    }
+    const previous = state;
+    const cleared = clearDeletedChat(key);
     await refreshSessions();
-    if (!state.activeKey && state.sessions.length) {
+    if (cleared && panes.size === 1 && state === previous && !state.activeKey && state.sessions.length) {
       await selectSession(state.sessions[0].key);
     }
     showNotice('диалог удалён');
@@ -3993,60 +4180,58 @@ function inferActiveRunStart(messages) {
   return 0;
 }
 
-function syncActiveRunFromHistory(hist) {
+function syncActiveRunFromHistory(hist, pane = state) {
   if (!hist || !hist.hasActiveRun) return;
-  if (!state.streamingRunId) {
-    state.streamingRunId = hist.activeRunId || 'active';
-    startStreamWatchdog();
+  if (!pane.streamingRunId) {
+    pane.streamingRunId = hist.activeRunId || 'active';
+    startStreamWatchdog(pane);
   }
   const srvStart = Number(hist.activeRunStartedAt || 0);
   if (srvStart > 0) {
-    state.streamingStartedAt = srvStart;
-  } else if (!state.streamingStartedAt) {
-    const s = activeSession();
-    state.streamingStartedAt = Number(s?.activeRunStartedAt || 0) || inferActiveRunStart(hist.messages) || Date.now();
+    pane.streamingStartedAt = srvStart;
+  } else if (!pane.streamingStartedAt) {
+    const s = activeSession(pane);
+    pane.streamingStartedAt = Number(s?.activeRunStartedAt || 0) || inferActiveRunStart(hist.messages) || Date.now();
   }
   if (Array.isArray(hist.steps) && hist.steps.length) {
-    state.streamingSteps = hist.steps;
+    pane.streamingSteps = hist.steps;
   }
   const srvStatus = String(hist.activeRunStatus || '').trim();
-  if (srvStatus && (!state.streamingStatus || state.streamingStatus === 'отправка…' || state.streamingStatus === 'ожидание ответа…')) {
-    state.streamingStatus = srvStatus;
-  } else if (!state.streamingStatus && state.streamingSteps.length) {
-    const curStep = state.streamingSteps.find((st) => st && st.status === 'in_progress' && st.title);
-    if (curStep?.title) state.streamingStatus = String(curStep.title).trim();
+  if (srvStatus && (!pane.streamingStatus || pane.streamingStatus === 'отправка…' || pane.streamingStatus === 'ожидание ответа…')) {
+    pane.streamingStatus = srvStatus;
+  } else if (!pane.streamingStatus && pane.streamingSteps.length) {
+    const curStep = pane.streamingSteps.find((st) => st && st.status === 'in_progress' && st.title);
+    if (curStep?.title) pane.streamingStatus = String(curStep.title).trim();
   }
-  if (typeof hist.activeRunText === 'string' && hist.activeRunText && !state.streamingText) {
-    state.streamingText = hist.activeRunText;
-    state.streamingTargetText = hist.activeRunText;
-    state.streamingShownLen = hist.activeRunText.length;
+  if (typeof hist.activeRunText === 'string' && hist.activeRunText && !pane.streamingText) {
+    pane.streamingText = hist.activeRunText;
+    pane.streamingTargetText = hist.activeRunText;
+    pane.streamingShownLen = hist.activeRunText.length;
   }
-  if (Array.isArray(hist.activeRunTools) && hist.activeRunTools.length && !state.activeTools.length) {
-    state.activeTools = [...hist.activeRunTools];
+  if (Array.isArray(hist.activeRunTools) && hist.activeRunTools.length && !pane.activeTools.length) {
+    pane.activeTools = [...hist.activeRunTools];
   }
 }
 
-let historyReqEpoch = 0;
-let historyPollInFlight = false;
-
-async function refreshActiveHistory(forceClearIfIdle = false) {
-  const key = state.activeKey;
+async function refreshActiveHistory(forceClearIfIdle = false, pane = state) {
+  const key = pane.activeKey;
   if (!key) return;
-  if (!forceClearIfIdle && (historyPollInFlight || state.sendingInFlight > 0)) return;
-  const reqEpoch = ++historyReqEpoch;
-  if (!forceClearIfIdle) historyPollInFlight = true;
+  if (!forceClearIfIdle && (pane.historyPolling || pane.sendingInFlight > 0)) return;
+  const reqEpoch = ++pane.historyEpoch;
+  if (!forceClearIfIdle) pane.historyPolling = true;
   try {
     const hist = await api(`/app/api/sessions/history?key=${encodeURIComponent(key)}&limit=600`);
-    if (state.activeKey !== key || reqEpoch !== historyReqEpoch) return;
-    if (!forceClearIfIdle && state.sendingInFlight > 0) return;
-    if (typeof hist.seq === 'number' && hist.seq > state.lastSseSeq) {
-      state.lastSseSeq = hist.seq;
+    if (pane.activeKey !== key || reqEpoch !== pane.historyEpoch) return;
+    if (!forceClearIfIdle && pane.sendingInFlight > 0) return;
+    if (typeof hist.seq === 'number' && hist.seq > pane.lastSseSeq) {
+      pane.lastSseSeq = hist.seq;
     }
-    const stickBottom = state.screen === 'main' && frame.isNearBottom('scroll-messages');
-    const prevCount = state.messages.length;
-    state.messages = hist.messages || [];
-    state.pendingQuestion = hist.pendingQuestion || null;
-    const s = activeSession();
+    const stickBottom = pane.screen === 'main' && paneView(pane)?.isNearBottom('scroll-messages');
+    const wasLoading = pane.loadingHistory;
+    pane.loadingHistory = false;
+    pane.messages = hist.messages || [];
+    pane.pendingQuestion = hist.pendingQuestion || null;
+    const s = activeSession(pane);
     if (s) {
       s.pendingQuestion = hist.pendingQuestion || null;
       if (hist.capabilities) s.capabilities = hist.capabilities;
@@ -4054,118 +4239,121 @@ async function refreshActiveHistory(forceClearIfIdle = false) {
       if (hist.activeRunStartedAt) s.activeRunStartedAt = hist.activeRunStartedAt;
     }
     if (hist.hasActiveRun) {
-      syncActiveRunFromHistory(hist);
-    } else if (forceClearIfIdle || (state.streamingRunId && state.streamingRunId !== 'pending')) {
-      stopStreamWatchdog();
-      stopStreamRevealLoop();
-      state.streamingRunId = null;
-      state.streamingStartedAt = 0;
-      state.streamingText = '';
-      state.streamingStatus = '';
-      state.streamingSteps = [];
-      state.activeTools = [];
+      syncActiveRunFromHistory(hist, pane);
+    } else if (forceClearIfIdle || (pane.streamingRunId && pane.streamingRunId !== 'pending')) {
+      stopStreamWatchdog(pane);
+      stopStreamRevealLoop(pane);
+      pane.streamingRunId = null;
+      pane.streamingStartedAt = 0;
+      pane.streamingText = '';
+      pane.streamingStatus = '';
+      pane.streamingSteps = [];
+      pane.activeTools = [];
     }
     draw();
-    if (state.screen === 'main' && (stickBottom || state.messages.length > prevCount)) {
-      frame.scrollToBottom('scroll-messages');
+    if (pane.screen === 'main' && (stickBottom || wasLoading)) {
+      paneView(pane)?.scrollToBottom('scroll-messages');
     }
     return hist;
   } catch (err) {
     if (forceClearIfIdle) showNotice('ошибка истории: ' + err.message);
     return null;
   } finally {
-    if (!forceClearIfIdle) historyPollInFlight = false;
+    if (!forceClearIfIdle) pane.historyPolling = false;
   }
 }
 
-function stopStreamWatchdog() {
-  if (state.streamWatchdog) {
-    clearInterval(state.streamWatchdog);
-    state.streamWatchdog = null;
+function stopStreamWatchdog(pane = state) {
+  if (pane.streamWatchdog) {
+    clearInterval(pane.streamWatchdog);
+    pane.streamWatchdog = null;
   }
 }
 
-function startStreamWatchdog() {
-  stopStreamWatchdog();
-  state.lastStreamEventAt = Date.now();
-  state.streamWatchdog = setInterval(() => {
-    if (!state.streamingRunId) {
-      stopStreamWatchdog();
+function startStreamWatchdog(pane = state) {
+  stopStreamWatchdog(pane);
+  pane.lastStreamEventAt = Date.now();
+  pane.streamWatchdog = setInterval(() => {
+    if (!pane.streamingRunId) {
+      stopStreamWatchdog(pane);
       return;
     }
-    if (state.sendingInFlight > 0) return;
-    if (Date.now() - state.lastStreamEventAt >= 12000) {
-      refreshActiveHistory(false).catch(() => {});
+    if (pane.sendingInFlight > 0) return;
+    if (Date.now() - pane.lastStreamEventAt >= 12000) {
+      refreshActiveHistory(false, pane).catch(() => {});
     }
   }, 5000);
 }
 
 async function selectSession(key, opts = {}) {
-  const prevKey = state.activeKey;
+  const pane = state;
+  pane.selection = null;
+  pane.hiddenScroll = null;
+  const prevKey = pane.activeKey;
   if (prevKey && prevKey !== key) {
     speechPlayer.stop();
-    if (state.voiceRec?.status === 'recording') {
-      stopVoiceRecording(true);
+    if (pane.voiceRec?.status === 'recording') {
+      stopVoiceRecording(true, pane.voiceRec);
     }
     if (!isLegacySessionKey(prevKey)) {
-      state.draftsBySession[prevKey] = state.composerText;
-      persistDraftToServer(prevKey, state.composerText);
+      pane.draftsBySession[prevKey] = pane.composerText;
+      persistDraftToServer(prevKey, pane.composerText);
     }
-    state.pendingAttachments = [];
+    pane.pendingAttachments = [];
   }
 
-  stopStreamWatchdog();
-  stopStreamRevealLoop();
-  const reqEpoch = ++historyReqEpoch;
-  state.narrowSidebarOpen = false;
-  if (state.chatSearch?.open) closeChatSearch();
-  state.rightView = 'chat';
-  state.activeKey = key;
-  const selected = activeSession();
+  stopStreamWatchdog(pane);
+  stopStreamRevealLoop(pane);
+  const reqEpoch = ++pane.historyEpoch;
+  pane.narrowSidebarOpen = false;
+  pane.chatSearch = { open: false, query: '', activeIndex: 0, matchRows: [] };
+  pane.rightView = 'chat';
+  pane.activeKey = key;
+  const selected = activeSession(pane);
   if (selected?.engineThreadId && !selected.legacy && !selected.hasActiveRun && !selected.contextMeasuredAt) {
     // Warm an older thread's counter before the settings window is opened.
     api(`/app/api/sessions/context?key=${encodeURIComponent(key)}`).catch(() => {});
   }
-  state.messages = [];
-  state.messageRowMap = [];
-  state.loadingHistory = true;
-  state.streamingRunId = null;
-  state.streamingStartedAt = 0;
-  state.streamingText = '';
-  state.streamingStatus = '';
-  state.streamingSteps = [];
-  state.pendingQuestion = null;
-  state.activeTools = [];
-  if (state.highlightTimer) {
-    clearTimeout(state.highlightTimer);
-    state.highlightTimer = null;
+  pane.messages = [];
+  pane.messageRowMap = [];
+  pane.loadingHistory = true;
+  pane.streamingRunId = null;
+  pane.streamingStartedAt = 0;
+  pane.streamingText = '';
+  pane.streamingStatus = '';
+  pane.streamingSteps = [];
+  pane.pendingQuestion = null;
+  pane.activeTools = [];
+  if (pane.highlightTimer) {
+    clearTimeout(pane.highlightTimer);
+    pane.highlightTimer = null;
   }
-  state.highlightMsg = opts?.jumpTo || null;
-  const s = activeSession();
+  pane.highlightMsg = opts?.jumpTo || null;
+  const s = activeSession(pane);
   const targetIsLegacy = Boolean(isLegacySessionKey(key) || s?.legacy);
   if (prevKey !== key) {
-    state.composerText = targetIsLegacy ? '' : (state.draftsBySession[key] ?? '');
-    state.composerClearFlag = true;
-  } else if (targetIsLegacy && state.composerText !== '') {
-    state.composerText = '';
-    state.composerClearFlag = true;
+    pane.composerText = targetIsLegacy ? '' : (pane.draftsBySession[key] ?? '');
+    pane.composerClearFlag = true;
+  } else if (targetIsLegacy && pane.composerText !== '') {
+    pane.composerText = '';
+    pane.composerClearFlag = true;
   }
-  if (s?.thinkingLevel) state.thinking = s.thinkingLevel;
+  if (s?.thinkingLevel) pane.thinking = s.thinkingLevel;
   getNative()?.setAutoApprove(Boolean(s?.autoApprove));
   draw();
-  if (state.screen === 'main') frame.scrollTo('scroll-messages', 0);
+  if (pane.screen === 'main') paneView(pane)?.scrollTo('scroll-messages', 0);
 
   syncDesktopFolderForSession(s);
 
   try {
     const hist = await api(`/app/api/sessions/history?key=${encodeURIComponent(key)}&limit=600`);
-    if (state.activeKey !== key || reqEpoch !== historyReqEpoch) return;
-    if (typeof hist.seq === 'number' && hist.seq > state.lastSseSeq) {
-      state.lastSseSeq = hist.seq;
+    if (pane.activeKey !== key || reqEpoch !== pane.historyEpoch) return;
+    if (typeof hist.seq === 'number' && hist.seq > pane.lastSseSeq) {
+      pane.lastSseSeq = hist.seq;
     }
-    state.loadingHistory = false;
-    state.messages = hist.messages || [];
-    state.pendingQuestion = hist.pendingQuestion || null;
+    pane.loadingHistory = false;
+    pane.messages = hist.messages || [];
+    pane.pendingQuestion = hist.pendingQuestion || null;
     if (s) {
       s.pendingQuestion = hist.pendingQuestion || null;
       if (hist.capabilities) s.capabilities = hist.capabilities;
@@ -4176,56 +4364,56 @@ async function selectSession(key, opts = {}) {
       if (hist.legacySnippet) s.legacySnippet = hist.legacySnippet;
     }
     if (hist.legacy || isLegacySessionKey(key)) {
-      if (state.composerText !== '') {
-        state.composerText = '';
-        state.composerClearFlag = true;
+      if (pane.composerText !== '') {
+        pane.composerText = '';
+        pane.composerClearFlag = true;
       }
     } else if (typeof hist.draftText === 'string') {
-      state.lastSavedDraftBySession[key] = hist.draftText;
-      if (!state.draftDirtyBySession[key]) {
-        state.draftsBySession[key] = hist.draftText;
-        if (state.composerText !== hist.draftText) {
-          state.composerText = hist.draftText;
-          state.composerClearFlag = true;
+      pane.lastSavedDraftBySession[key] = hist.draftText;
+      if (!pane.draftDirtyBySession[key]) {
+        pane.draftsBySession[key] = hist.draftText;
+        if (pane.composerText !== hist.draftText) {
+          pane.composerText = hist.draftText;
+          pane.composerClearFlag = true;
         }
       }
     }
     if (hist.hasActiveRun) {
-      syncActiveRunFromHistory(hist);
+      syncActiveRunFromHistory(hist, pane);
     }
     draw();
-    if (state.screen === 'main') {
+    if (pane.screen === 'main') {
       const jt = opts?.jumpTo;
-      if (jt && Array.isArray(state.messageRowMap) && state.messageRowMap.length) {
+      if (jt && Array.isArray(pane.messageRowMap) && pane.messageRowMap.length) {
         const needle = String(jt.text || '').trim();
-        let hit = jt.entryId ? state.messageRowMap.find((r) => r.entryId && r.entryId === jt.entryId) : null;
+        let hit = jt.entryId ? pane.messageRowMap.find((r) => r.entryId && r.entryId === jt.entryId) : null;
         if (!hit && jt.timestamp) {
-          hit = state.messageRowMap.find((r) => r.timestamp === Number(jt.timestamp) && (!needle || r.text === needle));
+          hit = pane.messageRowMap.find((r) => r.timestamp === Number(jt.timestamp) && (!needle || r.text === needle));
         }
         if (!hit && needle) {
           const nl = needle.toLowerCase();
-          hit = state.messageRowMap.find((r) => r.text === needle || r.text.toLowerCase().includes(nl));
+          hit = pane.messageRowMap.find((r) => r.text === needle || r.text.toLowerCase().includes(nl));
         }
         if (hit) {
-          frame.scrollTo('scroll-messages', Math.max(0, hit.y - 2));
-          state.highlightTimer = setTimeout(() => {
-            state.highlightMsg = null;
-            state.highlightTimer = null;
+          paneView(pane)?.scrollTo('scroll-messages', Math.max(0, hit.y - 2));
+          pane.highlightTimer = setTimeout(() => {
+            pane.highlightMsg = null;
+            pane.highlightTimer = null;
             draw();
           }, 2600);
         } else {
-          state.highlightMsg = null;
-          frame.scrollToBottom('scroll-messages');
+          pane.highlightMsg = null;
+          paneView(pane)?.scrollToBottom('scroll-messages');
           showNotice('сообщение не найдено в последних 600 сообщениях');
         }
       } else {
-        frame.scrollToBottom('scroll-messages');
+        paneView(pane)?.scrollToBottom('scroll-messages');
       }
     }
   } catch (err) {
-    if (state.activeKey === key) {
-      state.loadingHistory = false;
-      state.highlightMsg = null;
+    if (pane.activeKey === key && reqEpoch === pane.historyEpoch) {
+      pane.loadingHistory = false;
+      pane.highlightMsg = null;
       draw();
     }
     showNotice('ошибка истории: ' + err.message);
@@ -4350,9 +4538,9 @@ function selfChatKey() {
   return state.me?.owner ? `self:${state.me.owner}` : '';
 }
 
-function isSelfChatActive() {
+function isSelfChatActive(pane = state) {
   const k = selfChatKey();
-  return Boolean(k && state.rightView === 'chat' && state.activeKey === k);
+  return Boolean(k && pane.rightView === 'chat' && pane.activeKey === k);
 }
 
 async function openSelfChat() {
@@ -4395,6 +4583,7 @@ async function editSelfChatMessage(entryId, text) {
 }
 
 async function sendComposerToSelfChat() {
+  const pane = state;
   const selfKey = selfChatKey();
   if (!selfKey) return;
   if (state.pendingAttachments.some((a) => a.status === 'uploading')) {
@@ -4427,7 +4616,7 @@ async function sendComposerToSelfChat() {
     if (text && !state.composerText && state.activeKey === originKey) {
       applyComposerTextForActive(text, { syncServer: true, immediate: true });
     }
-    if (readyAtts.length && !state.pendingAttachments.length) state.pendingAttachments = readyAtts;
+    if (pane.activeKey === originKey && readyAtts.length && !pane.pendingAttachments.length) pane.pendingAttachments = readyAtts;
     draw();
     showNotice('ошибка отправки в самочат: ' + err.message);
   }
@@ -4622,8 +4811,7 @@ if (typeof navigator !== 'undefined' && navigator.mediaDevices) {
   } catch {}
 }
 
-function cleanupVoiceRecStream() {
-  const vr = state.voiceRec;
+function cleanupVoiceRecStream(vr) {
   if (vr.timer) {
     clearInterval(vr.timer);
     vr.timer = null;
@@ -4686,7 +4874,7 @@ async function startVoiceRecording() {
       const mime = recorder.mimeType || mimeType || 'audio/webm';
       const chunks = vr.chunks.slice();
       vr.chunks = [];
-      cleanupVoiceRecStream();
+      cleanupVoiceRecStream(vr);
       if (wasCancelled || !chunks.length) {
         vr.status = 'idle';
         vr.elapsedSec = 0;
@@ -4717,7 +4905,7 @@ async function startVoiceRecording() {
           showNotice(data?.error || 'ошибка расшифровки голоса');
         } else if (data.text) {
           if (epoch !== state.authEpoch) return;
-          const active = sessionKey === state.activeKey;
+          const active = sessionKey === state.activeKey && state.rightView === 'chat';
           const draft = active ? state.composerText : (state.draftsBySession[sessionKey] ?? '');
           const separator = draft && !draft.endsWith('\n') ? '\n' : '';
           const text = draft + separator + data.text;
@@ -4743,14 +4931,14 @@ async function startVoiceRecording() {
       if (vr.status !== 'recording') return;
       vr.elapsedSec = Math.floor((Date.now() - vr.startedAt) / 1000);
       draw();
-      if (vr.elapsedSec >= 600) stopVoiceRecording(false);
+      if (vr.elapsedSec >= 600) stopVoiceRecording(false, vr);
     }, 500);
 
     recorder.start(250);
     playSfx('click');
     draw();
   } catch (err) {
-    cleanupVoiceRecStream();
+    cleanupVoiceRecStream(vr);
     vr.status = 'idle';
     const msg =
       err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError'
@@ -4763,8 +4951,7 @@ async function startVoiceRecording() {
   }
 }
 
-function stopVoiceRecording(cancel = false) {
-  const vr = state.voiceRec;
+function stopVoiceRecording(cancel = false, vr = state.voiceRec) {
   if (vr.status !== 'recording') return;
   vr.cancelled = Boolean(cancel);
   try {
@@ -4773,7 +4960,7 @@ function stopVoiceRecording(cancel = false) {
       return;
     }
   } catch {}
-  cleanupVoiceRecStream();
+  cleanupVoiceRecStream(vr);
   vr.status = 'idle';
   vr.elapsedSec = 0;
   draw();
@@ -4926,8 +5113,10 @@ async function uploadFileChunked(file, { targetDir = '', sessionKey = '', sessio
 
 async function handleIncomingFiles(files, target = 'chat') {
   if (!files || !files.length) return;
+  if (editingLayout) return;
   if (target === 'storage') {
-    const dir = state.storage.currentRel || '.';
+    const storage = state.storage;
+    const dir = storage.currentRel || '.';
     let okCount = 0;
     for (const f of files) {
       showNotice(`загрузка ${f.name || 'файла'}…`, 10000);
@@ -4946,12 +5135,13 @@ async function handleIncomingFiles(files, target = 'chat') {
     }
     if (okCount > 0) {
       showNotice(`загружено файлов: ${okCount}`);
-      await loadStorageDir(dir);
+      await loadStorageDir(dir, '', null, storage);
     }
     return;
   }
 
   // Chat attachment mode
+  if (state.rightView !== 'chat') return;
   if (!state.activeKey) {
     showNotice('сначала выбери диалог');
     return;
@@ -5040,15 +5230,15 @@ function storageNodeKey(root, relPath = '.') {
   return r === 'cloud' ? rel : `${r}::${rel}`;
 }
 
-async function loadStorageTreeChildren(relPath = '.', { force = false, root = 'cloud' } = {}) {
+async function loadStorageTreeChildren(relPath = '.', { force = false, root = 'cloud', storage = state.storage } = {}) {
   const r = root || 'cloud';
   const rel = relPath || '.';
   const nodeKey = storageNodeKey(r, rel);
-  if (!force && Array.isArray(state.storage.treeChildren[nodeKey]) && Array.isArray(state.storage.treeFiles[nodeKey])) {
-    return state.storage.treeChildren[nodeKey];
+  if (!force && Array.isArray(storage.treeChildren[nodeKey]) && Array.isArray(storage.treeFiles[nodeKey])) {
+    return storage.treeChildren[nodeKey];
   }
-  if (state.storage.treeLoading[nodeKey]) return state.storage.treeChildren[nodeKey] || [];
-  state.storage.treeLoading[nodeKey] = true;
+  if (storage.treeLoading[nodeKey]) return storage.treeChildren[nodeKey] || [];
+  storage.treeLoading[nodeKey] = true;
   draw();
   try {
     const q = r === 'cloud'
@@ -5059,82 +5249,85 @@ async function loadStorageTreeChildren(relPath = '.', { force = false, root = 'c
     const resolvedKey = storageNodeKey(r, resolvedRel);
     const dirs = Array.isArray(data.dirs) ? data.dirs : [];
     const files = Array.isArray(data.files) ? data.files : [];
-    state.storage.treeChildren[resolvedKey] = dirs;
-    state.storage.treeFiles[resolvedKey] = files;
+    storage.treeChildren[resolvedKey] = dirs;
+    storage.treeFiles[resolvedKey] = files;
     if (r === 'cloud' && Array.isArray(data.pcRoots)) {
-      state.storage.pcRoots = data.pcRoots;
+      storage.pcRoots = data.pcRoots;
     }
     if (data.usage) state.artifactsUsage = data.usage;
     return dirs;
   } catch {
-    return state.storage.treeChildren[nodeKey] || [];
+    return storage.treeChildren[nodeKey] || [];
   } finally {
-    delete state.storage.treeLoading[nodeKey];
+    delete storage.treeLoading[nodeKey];
     draw();
   }
 }
 
 async function toggleStorageTreeNode(relPath = '.', root = 'cloud') {
+  const storage = state.storage;
   const r = root || 'cloud';
   const rel = relPath || '.';
   const nodeKey = storageNodeKey(r, rel);
-  const isOpen = Boolean(state.storage.expandedDirs[nodeKey]);
+  const isOpen = Boolean(storage.expandedDirs[nodeKey]);
   if (isOpen) {
-    state.storage.expandedDirs[nodeKey] = false;
+    storage.expandedDirs[nodeKey] = false;
     draw();
     return;
   }
-  state.storage.expandedDirs[nodeKey] = true;
+  storage.expandedDirs[nodeKey] = true;
   draw();
-  await loadStorageTreeChildren(rel, { force: false, root: r });
+  await loadStorageTreeChildren(rel, { force: false, root: r, storage });
 }
 
-async function loadStorageDir(relPath = '.', highlightRel = '', root = null) {
-  const r = root !== null && root !== undefined ? root : (state.storage.currentRoot || 'cloud');
-  state.storage.currentRoot = r;
-  state.storage.loading = true;
-  state.storage.error = '';
-  if (highlightRel !== undefined) state.storage.highlightRel = highlightRel;
+async function loadStorageDir(relPath = '.', highlightRel = '', root = null, storage = state.storage) {
+  const request = storage.request = (storage.request || 0) + 1;
+  const r = root !== null && root !== undefined ? root : (storage.currentRoot || 'cloud');
+  storage.currentRoot = r;
+  storage.loading = true;
+  storage.error = '';
+  if (highlightRel !== undefined) storage.highlightRel = highlightRel;
   draw();
   try {
     const q = r === 'cloud'
       ? `path=${encodeURIComponent(relPath || '.')}`
       : `root=${encodeURIComponent(r)}&path=${encodeURIComponent(relPath || '.')}`;
     const data = await api(`/app/api/storage/list?${q}`);
+    if (request !== storage.request) return;
     const cur = data.currentRel || '.';
     const curNodeKey = storageNodeKey(r, cur);
-    state.storage.currentRel = cur;
-    state.storage.parentRel = data.parentRel ?? null;
-    state.storage.dirs = Array.isArray(data.dirs) ? data.dirs : [];
-    state.storage.files = Array.isArray(data.files) ? data.files : [];
-    state.storage.treeChildren[curNodeKey] = state.storage.dirs;
-    state.storage.treeFiles[curNodeKey] = state.storage.files;
+    storage.currentRel = cur;
+    storage.parentRel = data.parentRel ?? null;
+    storage.dirs = Array.isArray(data.dirs) ? data.dirs : [];
+    storage.files = Array.isArray(data.files) ? data.files : [];
+    storage.treeChildren[curNodeKey] = storage.dirs;
+    storage.treeFiles[curNodeKey] = storage.files;
     if (r === 'cloud' && Array.isArray(data.pcRoots)) {
-      state.storage.pcRoots = data.pcRoots;
+      storage.pcRoots = data.pcRoots;
     }
     const rootNodeKey = storageNodeKey(r, '.');
-    state.storage.expandedDirs[rootNodeKey] = true;
+    storage.expandedDirs[rootNodeKey] = true;
     const ancestors = ['.'];
     if (cur !== '.') {
       const parts = cur.split('/').filter(Boolean);
       let acc = '';
       for (const p of parts) {
         acc = acc ? `${acc}/${p}` : p;
-        state.storage.expandedDirs[storageNodeKey(r, acc)] = true;
+        storage.expandedDirs[storageNodeKey(r, acc)] = true;
         if (acc !== cur) ancestors.push(acc);
       }
     }
     if (data.usage) state.artifactsUsage = data.usage;
     for (const anc of ancestors) {
       const ancKey = storageNodeKey(r, anc);
-      if (anc !== cur && (!Array.isArray(state.storage.treeChildren[ancKey]) || !Array.isArray(state.storage.treeFiles[ancKey]))) {
-        loadStorageTreeChildren(anc, { root: r }).catch(() => {});
+      if (anc !== cur && (!Array.isArray(storage.treeChildren[ancKey]) || !Array.isArray(storage.treeFiles[ancKey]))) {
+        loadStorageTreeChildren(anc, { root: r, storage }).catch(() => {});
       }
     }
   } catch (err) {
-    state.storage.error = err.message || 'ошибка чтения обзора сред';
+    if (request === storage.request) storage.error = err.message || 'ошибка чтения обзора сред';
   } finally {
-    state.storage.loading = false;
+    if (request === storage.request) storage.loading = false;
     draw();
   }
 }
@@ -5458,14 +5651,15 @@ async function flushQueueForSession(sessionKey) {
 }
 
 async function sendMessage(overrideText = null, opts = null) {
-  if (!state.activeKey || state.streamingRunId || isLegacyActive()) return;
+  const pane = state;
+  if (pane.rightView !== 'chat' || !pane.activeKey || pane.streamingRunId || isLegacyActive()) return;
   const isOverride = typeof overrideText === 'string';
-  const text = (isOverride ? overrideText : state.composerText).trim();
+  const text = (isOverride ? overrideText : pane.composerText).trim();
   if (!isOverride && /^\/artifact\b/i.test(text)) {
     applyComposerTextForActive('', { syncServer: true, immediate: true });
     let latestArt = null;
-    for (let i = state.messages.length - 1; i >= 0; i--) {
-      const arts = state.messages[i]?.artifacts;
+    for (let i = pane.messages.length - 1; i >= 0; i--) {
+      const arts = pane.messages[i]?.artifacts;
       if (Array.isArray(arts) && arts.length) {
         latestArt = arts[arts.length - 1];
         break;
@@ -5479,7 +5673,7 @@ async function sendMessage(overrideText = null, opts = null) {
     }
     return;
   }
-  if (!isOverride && state.pendingAttachments.some((a) => a.status === 'uploading')) {
+  if (!isOverride && pane.pendingAttachments.some((a) => a.status === 'uploading')) {
     showNotice('дождись окончания загрузки файлов…');
     return;
   }
@@ -5487,7 +5681,7 @@ async function sendMessage(overrideText = null, opts = null) {
     ? opts.attachments.filter((a) => a && a.relPath)
     : isOverride
       ? []
-      : state.pendingAttachments.filter((a) => a.status === 'ready' && a.relPath);
+      : pane.pendingAttachments.filter((a) => a.status === 'ready' && a.relPath);
   const displayFiles = Array.isArray(opts?.files)
     ? opts.files
     : readyAtts.map((a) => ({ name: a.name, kind: a.kind, mime: a.mime, size: a.size, url: a.url, downloadUrl: a.downloadUrl }));
@@ -5495,16 +5689,16 @@ async function sendMessage(overrideText = null, opts = null) {
 
   if (isSelfChatActive()) {
     if (!isOverride) {
-      if (state.draftSaveTimers[state.activeKey]) {
-        clearTimeout(state.draftSaveTimers[state.activeKey]);
-        delete state.draftSaveTimers[state.activeKey];
+      if (pane.draftSaveTimers[pane.activeKey]) {
+        clearTimeout(pane.draftSaveTimers[pane.activeKey]);
+        delete pane.draftSaveTimers[pane.activeKey];
       }
-      delete state.draftDirtyBySession[state.activeKey];
-      state.draftsBySession[state.activeKey] = '';
-      state.lastSavedDraftBySession[state.activeKey] = '';
-      state.composerText = '';
-      state.composerClearFlag = true;
-      state.pendingAttachments = [];
+      delete pane.draftDirtyBySession[pane.activeKey];
+      pane.draftsBySession[pane.activeKey] = '';
+      pane.lastSavedDraftBySession[pane.activeKey] = '';
+      pane.composerText = '';
+      pane.composerClearFlag = true;
+      pane.pendingAttachments = [];
     }
     const optimistic = {
       role: 'user',
@@ -5513,15 +5707,15 @@ async function sendMessage(overrideText = null, opts = null) {
       files: readyAtts.map((a) => ({ name: a.name, kind: a.kind, mime: a.mime, size: a.size, url: a.url, downloadUrl: a.downloadUrl })),
       timestamp: Date.now(),
     };
-    state.messages.push(optimistic);
+    pane.messages.push(optimistic);
     playSfx('send');
     draw();
-    frame.scrollToBottom('scroll-messages');
+    paneView(pane)?.scrollToBottom('scroll-messages');
     try {
       const res = await api('/app/api/sessions/send', {
         method: 'POST',
         body: JSON.stringify({
-          sessionKey: state.activeKey,
+          sessionKey: pane.activeKey,
           sessionTitle: 'самочат',
           message: text,
           attachments: readyAtts.map((a) => ({ relPath: a.relPath, mime: a.mime })),
@@ -5529,9 +5723,9 @@ async function sendMessage(overrideText = null, opts = null) {
         }),
       });
       if (res?.message?.entryId) {
-        const dupIdx = state.messages.findIndex((m) => m !== optimistic && m.entryId === res.message.entryId);
+        const dupIdx = pane.messages.findIndex((m) => m !== optimistic && m.entryId === res.message.entryId);
         if (dupIdx >= 0) {
-          state.messages = state.messages.filter((m) => m !== optimistic);
+          pane.messages = pane.messages.filter((m) => m !== optimistic);
         } else {
           optimistic.entryId = res.message.entryId;
           optimistic.timestamp = res.message.timestamp || optimistic.timestamp;
@@ -5540,58 +5734,58 @@ async function sendMessage(overrideText = null, opts = null) {
         draw();
       }
     } catch (err) {
-      state.messages = state.messages.filter((m) => m !== optimistic);
+      pane.messages = pane.messages.filter((m) => m !== optimistic);
       showNotice('ошибка отправки: ' + err.message);
       draw();
     }
     return;
   }
 
-  const s = activeSession();
+  const s = activeSession(pane);
   const deliver = Boolean(
     s &&
       (s.tgMirrorEnabled !== undefined
         ? s.tgMirrorEnabled
-        : s.source === 'telegram' && state.mirrorTelegram)
+        : s.source === 'telegram' && pane.mirrorTelegram)
   );
   const thinkOpts = activeThinkingOptions();
-  const thinking = thinkOpts.length ? (thinkOpts.includes(state.thinking) ? state.thinking : thinkOpts[0]) : undefined;
+  const thinking = thinkOpts.length ? (thinkOpts.includes(pane.thinking) ? pane.thinking : thinkOpts[0]) : undefined;
 
   if (!isOverride) {
-    if (state.draftSaveTimers[state.activeKey]) {
-      clearTimeout(state.draftSaveTimers[state.activeKey]);
-      delete state.draftSaveTimers[state.activeKey];
+    if (pane.draftSaveTimers[pane.activeKey]) {
+      clearTimeout(pane.draftSaveTimers[pane.activeKey]);
+      delete pane.draftSaveTimers[pane.activeKey];
     }
-    delete state.draftDirtyBySession[state.activeKey];
-    state.draftsBySession[state.activeKey] = '';
-    state.lastSavedDraftBySession[state.activeKey] = '';
-    state.composerText = '';
-    state.composerClearFlag = true;
-    state.pendingAttachments = [];
+    delete pane.draftDirtyBySession[pane.activeKey];
+    pane.draftsBySession[pane.activeKey] = '';
+    pane.lastSavedDraftBySession[pane.activeKey] = '';
+    pane.composerText = '';
+    pane.composerClearFlag = true;
+    pane.pendingAttachments = [];
   }
-  state.pendingQuestion = null;
+  pane.pendingQuestion = null;
   if (s) s.pendingQuestion = null;
-  historyReqEpoch++;
-  state.sendingInFlight++;
-  const sendKey = state.activeKey;
+  pane.historyEpoch++;
+  pane.sendingInFlight++;
+  const sendKey = pane.activeKey;
   const optimisticUserMsg = {
     role: 'user',
     text,
     files: displayFiles,
     timestamp: Date.now(),
   };
-  state.messages.push(optimisticUserMsg);
-  stopStreamRevealLoop();
-  state.streamingRunId = 'pending';
-  state.streamingStartedAt = Date.now();
-  state.streamingText = '';
-  state.streamingStatus = 'отправка…';
-  state.streamingSteps = [];
-  state.activeTools = [];
-  startStreamWatchdog();
+  pane.messages.push(optimisticUserMsg);
+  stopStreamRevealLoop(pane);
+  pane.streamingRunId = 'pending';
+  pane.streamingStartedAt = Date.now();
+  pane.streamingText = '';
+  pane.streamingStatus = 'отправка…';
+  pane.streamingSteps = [];
+  pane.activeTools = [];
+  startStreamWatchdog(pane);
   playSfx('send');
   draw();
-  frame.scrollToBottom('scroll-messages');
+  paneView(pane)?.scrollToBottom('scroll-messages');
 
   try {
     const res = await api('/app/api/sessions/send', {
@@ -5608,25 +5802,25 @@ async function sendMessage(overrideText = null, opts = null) {
       }),
     });
     if (res?.entryId) optimisticUserMsg.entryId = res.entryId;
-    if (typeof res?.seq === 'number' && res.seq > state.lastSseSeq) {
-      state.lastSseSeq = res.seq;
+    if (typeof res?.seq === 'number' && res.seq > pane.lastSseSeq) {
+      pane.lastSseSeq = res.seq;
     }
-    if (state.activeKey === sendKey && state.streamingRunId === 'pending') {
-      state.streamingRunId = res.runId || 'active';
-      state.lastStreamEventAt = Date.now();
+    if (pane.activeKey === sendKey && pane.streamingRunId === 'pending') {
+      pane.streamingRunId = res.runId || 'active';
+      pane.lastStreamEventAt = Date.now();
     }
     draw();
   } catch (err) {
-    if (state.activeKey === sendKey) {
-      stopStreamWatchdog();
-      state.streamingRunId = null;
-      state.streamingStartedAt = 0;
-      state.messages.push({ role: 'assistant', text: `ошибка отправки: ${err.message}` });
+    if (pane.activeKey === sendKey) {
+      stopStreamWatchdog(pane);
+      pane.streamingRunId = null;
+      pane.streamingStartedAt = 0;
+      pane.messages.push({ role: 'assistant', text: `ошибка отправки: ${err.message}` });
       draw();
-      frame.scrollToBottom('scroll-messages');
+      paneView(pane)?.scrollToBottom('scroll-messages');
     }
   } finally {
-    state.sendingInFlight = Math.max(0, state.sendingInFlight - 1);
+    pane.sendingInFlight = Math.max(0, pane.sendingInFlight - 1);
   }
 }
 
@@ -5696,12 +5890,103 @@ function scheduleSessionsSync() {
   }, 250);
 }
 
+function updatePaneFromEvent(pane, eventName, p) {
+  if (eventName === 'selfchat') {
+    const stickBottom = pane.screen === 'main' && paneView(pane)?.isNearBottom('scroll-messages');
+    if (p.action === 'append' && p.message) {
+      const eid = p.message.entryId;
+      if (eid && pane.messages.some((m) => m.entryId === eid)) return;
+      const optIdx = pane.messages.findIndex(
+        (m) => !m.entryId && m.role === 'user' && m.text === p.message.text && Math.abs((m.timestamp || 0) - (p.message.timestamp || 0)) < 10_000
+      );
+      if (optIdx >= 0) {
+        pane.messages[optIdx] = p.message;
+      } else {
+        pane.messages.push(p.message);
+      }
+      draw();
+      if (stickBottom) paneView(pane)?.scrollToBottom('scroll-messages');
+    } else if (p.action === 'edit' && p.message?.entryId) {
+      const idx = pane.messages.findIndex((m) => m.entryId === p.message.entryId);
+      if (idx >= 0) {
+        pane.messages[idx] = p.message;
+        draw();
+      }
+    } else if (p.action === 'delete' && p.entryId) {
+      pane.messages = pane.messages.filter((m) => m.entryId !== p.entryId);
+      draw();
+    }
+    return;
+  }
+  if (eventName === 'status') {
+    pane.lastStreamEventAt = Date.now();
+    if (!pane.streamingRunId) {
+      pane.streamingRunId = p.runId || 'active';
+      startStreamWatchdog(pane);
+    }
+    if (!pane.streamingStartedAt) pane.streamingStartedAt = Date.now();
+    const nextStatus = String(p.text || '').trim();
+    if (nextStatus !== pane.streamingStatus) {
+      pane.streamingStatus = nextStatus;
+      draw();
+    }
+    return;
+  }
+  if (eventName === 'steps') {
+    pane.lastStreamEventAt = Date.now();
+    if (!pane.streamingRunId) {
+      pane.streamingRunId = p.runId || 'active';
+      startStreamWatchdog(pane);
+    }
+    if (!pane.streamingStartedAt) pane.streamingStartedAt = Date.now();
+    pane.streamingSteps = Array.isArray(p.steps) ? p.steps : [];
+    const curStep = pane.streamingSteps.find((st) => st && st.status === 'in_progress' && st.title);
+    if (curStep?.title) pane.streamingStatus = String(curStep.title).trim();
+    draw();
+    return;
+  }
+  if (eventName === 'tool') {
+    pane.lastStreamEventAt = Date.now();
+    const name = p.data?.name || p.data?.tool;
+    if (name) {
+      if (!pane.activeTools.includes(name)) pane.activeTools.push(name);
+      if (!pane.streamingStatus || pane.streamingStatus === 'отправка…' || pane.streamingStatus === 'ожидание ответа…') {
+        pane.streamingStatus = `выполняет ${name}…`;
+      }
+      draw();
+    }
+    return;
+  }
+  if (eventName === 'chat' && p.state === 'delta') {
+    pane.lastStreamEventAt = Date.now();
+    const stickBottom = pane.screen === 'main' && paneView(pane)?.isNearBottom('scroll-messages');
+    if (p.runId && pane.streamingRunId && pane.streamingRunId !== 'pending' && pane.streamingRunId !== 'active' && p.runId !== pane.streamingRunId) {
+      return;
+    }
+    pane.streamingRunId = p.runId || pane.streamingRunId || 'active';
+    if (!pane.streamingStartedAt) pane.streamingStartedAt = Date.now();
+    const t = extractText(p.message);
+    if (t) {
+      pane.streamingStatus = 'пишет…';
+      setStreamingTargetText(t, pane);
+    } else {
+      draw();
+      if (stickBottom) paneView(pane)?.scrollToBottom('scroll-messages');
+    }
+  }
+}
+
 async function handleStreamEvent(eventName, rawData) {
   try {
     const p = typeof rawData === 'string' ? JSON.parse(rawData) : rawData;
     if (!p || typeof p !== 'object') return;
     if (typeof p.seq === 'number' && p.seq > state.lastSseSeq) {
       state.lastSseSeq = p.seq;
+    }
+    const matching = p.sessionKey ? [...panes.values()].filter(pane => pane.activeKey === p.sessionKey) : [];
+    if (['selfchat', 'status', 'steps', 'tool'].includes(eventName) || (eventName === 'chat' && p.state === 'delta')) {
+      for (const pane of matching) updatePaneFromEvent(pane, eventName, p);
+      return;
     }
     if (eventName === 'pc-approval') return await syncPcApprovals();
     if (eventName === 'sessions') {
@@ -5720,14 +6005,12 @@ async function handleStreamEvent(eventName, rawData) {
         }
         return;
       }
-      if (p.action === 'compacted' && p.sessionKey === state.activeKey) {
-        refreshActiveHistory(false).catch(() => {});
+      for (const pane of matching) {
+        if (p.action === 'compacted' || (p.action === 'sent' && !pane.sendingInFlight)) refreshActiveHistory(false, pane);
       }
       scheduleSessionsSync();
       if (p.action === 'resync') {
-        if (state.activeKey && !state.sendingInFlight) {
-          refreshActiveHistory(false).catch(() => {});
-        }
+        refreshOpenHistories();
         return;
       }
       if (p.action === 'workspace' && p.sessionKey === state.activeKey && p.workspace) {
@@ -5736,20 +6019,12 @@ async function handleStreamEvent(eventName, rawData) {
           s.workspace = p.workspace;
           draw();
         }
-      } else if (p.action === 'sent' && p.sessionKey === state.activeKey && !state.streamingRunId) {
-        refreshActiveHistory(false).catch(() => {});
-      } else if (p.action === 'deleted' && p.sessionKey === state.activeKey) {
-        stopStreamWatchdog();
-        state.activeKey = null;
-        state.messages = [];
-        state.streamingRunId = null;
-        state.streamingText = '';
-        state.streamingStatus = '';
+      } else if (p.action === 'deleted' && p.sessionKey) {
+        const previous = state;
+        const cleared = clearDeletedChat(p.sessionKey);
         await refreshSessions().catch(() => {});
-        if (!state.activeKey && state.sessions.length) {
+        if (cleared && panes.size === 1 && state === previous && !state.activeKey && state.sessions.length) {
           await selectSession(state.sessions[0].key);
-        } else {
-          draw();
         }
       }
       if (p.action === 'deleted' && p.sessionKey) {
@@ -5778,64 +6053,9 @@ async function handleStreamEvent(eventName, rawData) {
       }
       return;
     }
-    if (eventName === 'selfchat') {
-      if (p.sessionKey !== state.activeKey) return;
-      const stickBottom = state.screen === 'main' && frame.isNearBottom('scroll-messages');
-      if (p.action === 'append' && p.message) {
-        const eid = p.message.entryId;
-        if (eid && state.messages.some((m) => m.entryId === eid)) return;
-        const optIdx = state.messages.findIndex(
-          (m) => !m.entryId && m.role === 'user' && m.text === p.message.text && Math.abs((m.timestamp || 0) - (p.message.timestamp || 0)) < 10_000
-        );
-        if (optIdx >= 0) {
-          state.messages[optIdx] = p.message;
-        } else {
-          state.messages.push(p.message);
-        }
-        draw();
-        if (stickBottom) frame.scrollToBottom('scroll-messages');
-      } else if (p.action === 'edit' && p.message?.entryId) {
-        const idx = state.messages.findIndex((m) => m.entryId === p.message.entryId);
-        if (idx >= 0) {
-          state.messages[idx] = p.message;
-          draw();
-        }
-      } else if (p.action === 'delete' && p.entryId) {
-        state.messages = state.messages.filter((m) => m.entryId !== p.entryId);
-        draw();
-      }
-      return;
-    }
-    if (eventName === 'status') {
-      if (p.sessionKey !== state.activeKey) return;
-      state.lastStreamEventAt = Date.now();
-      if (!state.streamingRunId) {
-        state.streamingRunId = p.runId || 'active';
-        startStreamWatchdog();
-      }
-      if (!state.streamingStartedAt) state.streamingStartedAt = Date.now();
-      const nextStatus = String(p.text || '').trim();
-      if (nextStatus !== state.streamingStatus) {
-        state.streamingStatus = nextStatus;
-        draw();
-      }
-      return;
-    }
-    if (eventName === 'steps') {
-      if (p.sessionKey !== state.activeKey) return;
-      state.lastStreamEventAt = Date.now();
-      if (!state.streamingRunId) {
-        state.streamingRunId = p.runId || 'active';
-        startStreamWatchdog();
-      }
-      if (!state.streamingStartedAt) state.streamingStartedAt = Date.now();
-      state.streamingSteps = Array.isArray(p.steps) ? p.steps : [];
-      const curStep = state.streamingSteps.find((st) => st && st.status === 'in_progress' && st.title);
-      if (curStep?.title) state.streamingStatus = String(curStep.title).trim();
-      draw();
-      return;
-    }
+
     if (eventName === 'question') {
+      for (const pane of matching) pane.pendingQuestion = p.question?.questions?.length ? p.question : null;
       const targetSess = state.sessions.find((x) => x.key === p.sessionKey) || null;
       if (!p.question?.questions?.length) {
         if (targetSess) targetSess.pendingQuestion = null;
@@ -5856,7 +6076,7 @@ async function handleStreamEvent(eventName, rawData) {
         firstQ || `нужен ответ (${qCount})`,
         { force: p.sessionKey !== state.activeKey }
       );
-      if (p.sessionKey === state.activeKey) {
+      if (!editingLayout && state.rightView === 'chat' && p.sessionKey === state.activeKey) {
         state.pendingQuestion = p.question;
         openAskQuestionModal(p.question);
       } else {
@@ -5864,70 +6084,31 @@ async function handleStreamEvent(eventName, rawData) {
       }
       return;
     }
-    if (eventName === 'tool') {
-      if (p.sessionKey !== state.activeKey) return;
-      state.lastStreamEventAt = Date.now();
-      const name = p.data?.name || p.data?.tool;
-      if (name) {
-        if (!state.activeTools.includes(name)) state.activeTools.push(name);
-        if (!state.streamingStatus || state.streamingStatus === 'отправка…' || state.streamingStatus === 'ожидание ответа…') {
-          state.streamingStatus = `выполняет ${name}…`;
-        }
-        draw();
+    if (eventName === 'chat' && ['final', 'aborted', 'error'].includes(p.state)) {
+      const relevant = matching.filter(pane => !(p.state === 'aborted' && pane.streamingRunId === 'pending') &&
+        (!p.runId || !pane.streamingRunId || ['pending', 'active', p.runId].includes(pane.streamingRunId)));
+      if (matching.length && !relevant.length) return;
+      if (p.state === 'final') {
+        playSfx('reply');
+        const preview = extractText(p.message).replace(/\s+/g, ' ').trim().slice(0, 140) || 'ответ готов';
+        notifyUser(p.kind === 'compaction' ? 'Amadeus · сжатие контекста' : 'Amadeus · курису ответила', preview);
+      } else if (matching.includes(state)) {
+        playSfx('error');
+        if (p.errorMessage) showNotice('ошибка: ' + p.errorMessage);
       }
-      return;
-    }
-    if (eventName === 'chat') {
-      if (p.sessionKey !== state.activeKey) {
-        if (p.state === 'final') {
-          playSfx('reply');
-          const preview = extractText(p.message).replace(/\s+/g, ' ').trim().slice(0, 140) || 'новый ответ от курису';
-          notifyUser(p.kind === 'compaction' ? 'Amadeus · сжатие контекста' : 'Amadeus · курису ответила', preview);
-          if (getQueueForSession(p.sessionKey).length) {
-            flushQueueForSession(p.sessionKey).catch(() => {});
-          }
-        }
-        if (p.state === 'final' || p.state === 'aborted' || p.state === 'error') scheduleSessionsSync();
-        return;
-      }
-      state.lastStreamEventAt = Date.now();
-      const stickBottom = state.screen === 'main' && frame.isNearBottom('scroll-messages');
-      if (p.state === 'delta') {
-        if (p.runId && state.streamingRunId && state.streamingRunId !== 'pending' && state.streamingRunId !== 'active' && p.runId !== state.streamingRunId) {
-          return;
-        }
-        state.streamingRunId = p.runId || state.streamingRunId || 'active';
-        if (!state.streamingStartedAt) state.streamingStartedAt = Date.now();
-        const t = extractText(p.message);
-        if (t) {
-          state.streamingStatus = 'пишет…';
-          setStreamingTargetText(t);
-        } else {
-          draw();
-          if (stickBottom) frame.scrollToBottom('scroll-messages');
-        }
-      } else if (p.state === 'final' || p.state === 'aborted' || p.state === 'error') {
-        if (p.state === 'aborted' && state.streamingRunId === 'pending') return;
-        if (p.runId && state.streamingRunId && state.streamingRunId !== 'pending' && state.streamingRunId !== 'active' && p.runId !== state.streamingRunId) {
-          return;
-        }
-        // Keep the live bubble until history replaces it with the saved reply.
-        if (p.state === 'final') {
-          playSfx('reply');
-          const preview = extractText(p.message).replace(/\s+/g, ' ').trim().slice(0, 140) || 'ответ готов';
-          notifyUser(p.kind === 'compaction' ? 'Amadeus · сжатие контекста' : 'Amadeus · курису ответила', preview);
-        } else {
-          playSfx('error');
-        }
-        if (p.state === 'error' && p.errorMessage) showNotice('ошибка: ' + p.errorMessage);
-        await refreshActiveHistory(true);
-        refreshSessions().catch(() => {});
-        if (p.state === 'final' && !stoppingSessions.has(p.sessionKey) && getQueueForSession(p.sessionKey).length) {
-          await flushQueueForSession(p.sessionKey);
-        }
+      await Promise.all(relevant.map(pane => refreshActiveHistory(true, pane)));
+      scheduleSessionsSync();
+      if (p.state === 'final' && !stoppingSessions.has(p.sessionKey) && getQueueForSession(p.sessionKey).length) {
+        await flushQueueForSession(p.sessionKey);
       }
     }
   } catch {}
+}
+
+function refreshOpenHistories() {
+  for (const pane of panes.values()) {
+    if (pane.activeKey && pane.rightView === 'chat') refreshActiveHistory(false, pane);
+  }
 }
 
 function connectSSE() {
@@ -5951,7 +6132,7 @@ function connectSSE() {
   es.addEventListener('open', () => {
     if (sseOpenedOnce && state.authed) {
       refreshSessions().catch(() => {});
-      if (state.activeKey && !state.streamingRunId && !state.sendingInFlight) refreshActiveHistory(false).catch(() => {});
+      refreshOpenHistories();
     }
     syncPcApprovals().catch(() => {});
     sseOpenedOnce = true;
@@ -6146,9 +6327,7 @@ function silentAutoRefreshIfStale() {
   if (now - lastAutoRefreshAt < 45_000) return;
   lastAutoRefreshAt = now;
   refreshSessions().catch(() => {});
-  if (state.activeKey && !state.streamingRunId && state.rightView === 'chat') {
-    refreshActiveHistory(false).catch(() => {});
-  }
+  refreshOpenHistories();
 }
 
 window.addEventListener('pointerup', () => setTimeout(() => { reflowGridNow(false); syncWindowMaximized(); }, 80), { passive: true });
@@ -6369,6 +6548,7 @@ window.__amadeusBack = () => {
     draw();
     return true;
   }
+  if (editingLayout) { togglePaneEditor(); return true; }
   if (state.screen === 'splash' && state.authed) {
     enterWorkspace();
     return true;
