@@ -2410,7 +2410,7 @@ export function buildModalOverlay(ctx) {
           };
         });
     const localDevice = nativeApp && findWorkspaceDevice({
-      mode: 'pc', deviceId: state.pcMount?.deviceId, deviceLabel: localDevLabel,
+      mode: 'pc', bindingId: state.pcMount?.bindingId, deviceId: state.pcMount?.deviceId, deviceLabel: localDevLabel,
     }, baseDevicesList);
     const devicesList =
       nativeApp && !localDevice

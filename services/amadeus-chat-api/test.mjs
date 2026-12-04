@@ -131,6 +131,15 @@ test("PC workspace identity survives reordering, reconnects and duplicate hostna
   assert.equal(sameWorkspace(a, b), false);
   assert.equal(sameWorkspace(a, { ...a, deviceId: "a-now" }), true);
   assert.equal(findWorkspaceDevice({ mode: "pc", deviceLabel: "studio" }, devices), null);
+  assert.equal(findWorkspaceDevice({ mode: "pc", deviceId: "stale-id", deviceLabel: "studio" }, devices), null);
+  const distinct = [
+    { bindingId: "b", deviceId: "", label: "Pecarnya-REREMASTERED" },
+    { bindingId: "a", deviceId: "a-now", label: "DESKTOP-U98VK0F" },
+  ];
+  assert.equal(
+    findWorkspaceDevice({ mode: "pc", deviceId: "stale-session-id", deviceLabel: "Pecarnya-REREMASTERED" }, distinct),
+    distinct[0]
+  );
   const online = devices.map(d => ({ binding: d.bindingId, id: d.deviceId, label: d.label }));
   assert.equal(findOnlinePc(online, a), online[1]);
   assert.equal(findOnlinePc(online.slice(0, 1), a), undefined);

@@ -5,8 +5,13 @@ function deviceLabel(device) {
 export function findWorkspaceDevice(workspace, devices) {
   if (!workspace || workspace.mode !== 'pc') return null;
   if (workspace.bindingId) return devices.find(d => d.bindingId === workspace.bindingId) || null;
-  if (workspace.deviceId) return devices.find(d => d.deviceId === workspace.deviceId) || null;
-  const matches = devices.filter(d => deviceLabel(d) === deviceLabel(workspace));
+  if (workspace.deviceId) {
+    const byId = devices.find(d => d.deviceId === workspace.deviceId);
+    if (byId) return byId;
+  }
+  const label = deviceLabel(workspace);
+  if (!label) return null;
+  const matches = devices.filter(d => deviceLabel(d) === label);
   return matches.length === 1 ? matches[0] : null;
 }
 
