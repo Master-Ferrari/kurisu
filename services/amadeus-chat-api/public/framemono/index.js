@@ -2145,7 +2145,7 @@ export class FrameMono {
         for (const run of item.runs ?? []) {
           if (!run || !run.text) continue;
           const style = {
-            color: run.color ?? item.color ?? p.foreground,
+            color: (run.strike && p.muted) || run.color || item.color || p.foreground,
             alpha: run.alpha ?? item.alpha ?? 1,
             ...(run.bg ? { bg: run.bg } : item.bg ? { bg: item.bg } : {}),
             ...(run.bold ? { bold: true } : {}),

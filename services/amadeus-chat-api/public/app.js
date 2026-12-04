@@ -407,7 +407,7 @@ function commitFontSize(prev, clamped) {
     const g = computeGridSize();
     state.cols = g.cols;
     state.rows = g.rows;
-    if (state.narrowSidebarOpen && !isNarrowWindow()) {
+    if (state.narrowSidebarOpen && !isMobileClient() && !isNarrowWindow()) {
       state.narrowSidebarOpen = false;
     }
     frame.setMetricsAndGrid(metrics, state.cols, state.rows);
@@ -502,6 +502,7 @@ function framePaletteFromCurrent() {
   return {
     background: PALETTE.background,
     foreground: PALETTE.foreground,
+    muted: PALETTE.muted,
     line: PALETTE.line,
     positive: PALETTE.positive,
     negative: PALETTE.negative,
@@ -1051,7 +1052,7 @@ function reflowGridNow(forceDraw = false) {
   ) {
     state.cols = next.cols;
     state.rows = next.rows;
-    if (state.narrowSidebarOpen && !isNarrowWindow()) {
+    if (state.narrowSidebarOpen && !isMobileClient() && !isNarrowWindow()) {
       state.narrowSidebarOpen = false;
     }
     frame.resizeGrid(state.cols, state.rows, true);
@@ -2086,8 +2087,10 @@ function buildMainItems() {
   const minComposerRows = Math.max(4, topBtnCount + 1 + bottomBtnCount);
   const hasAtts = !legacyComposerActive && state.pendingAttachments.length > 0;
   const attachRows = hasAtts ? 2 : 0;
-  const maxComposerRows = Math.max(minComposerRows, Math.min(16, panelH - 8 - attachRows - 2));
-  const rowsForText = (text) => Math.min(maxComposerRows, Math.max(minComposerRows, text ? wrapWords(text, inputW).length : 1));
+  const showVoiceBtn = Boolean(state.activeKey) && !legacyComposerActive;
+  const voiceRows = showVoiceBtn ? 1 : 0;
+  const maxComposerRows = Math.max(minComposerRows, Math.min(16 + voiceRows, panelH - 8 - attachRows - 2));
+  const rowsForText = (text) => Math.min(maxComposerRows, Math.max(minComposerRows, (text ? wrapWords(text, inputW).length : 1) + voiceRows));
   const composerRows = rowsForText(state.composerText);
 
   const legInnerW = Math.max(12, rightW - 4);
@@ -2670,9 +2673,7 @@ function buildMainItems() {
 
   const hasReadyFiles = state.pendingAttachments.some((a) => a.status === 'ready');
   const canSendComposer = Boolean(state.composerText.trim()) || hasReadyFiles;
-  const hasComposerText = state.composerText.length > 0;
   const vr = state.voiceRec;
-  const showVoiceBtn = Boolean(state.activeKey) && (!hasComposerText || vr.status !== 'idle');
   const textareaH = showVoiceBtn ? Math.max(1, composerRows - 1) : composerRows;
 
   items.push({
@@ -2757,7 +2758,7 @@ function buildMainItems() {
         label: 'расшифровка голосового сообщения',
       });
     } else {
-      const voiceTxt = '[голосовуха]';
+      const voiceTxt = '[войс]';
       items.push({
         id: 'btn-voice',
         type: 'button',
@@ -2776,8 +2777,8 @@ function buildMainItems() {
           : null;
         const rawMicName = state.micDeviceId
           ? (cleanMicLabel(matchedDev?.label || state.micDeviceLabel) || 'микрофон')
-          : 'микрофон: авто';
-        const maxMicLbl = Math.max(4, availMicW - 2);
+          : 'авто';
+        const maxMicLbl = Math.min(8, availMicW - 2);
         const micLbl = fitText(rawMicName, maxMicLbl, true);
         const micTxt = `[${micLbl}]`;
         const namedDevs = state.audioInputDevices
@@ -3239,6 +3240,10 @@ function enterWorkspace() {
     return;
   }
   state.screen = 'main';
+  if (isMobileClient()) {
+    state.sidebarCollapsed = true;
+    state.narrowSidebarOpen = true;
+  }
   if (!window.AmadeusAndroid && !getNative() && typeof Notification !== 'undefined' && Notification.permission === 'default') {
     try {
       Notification.requestPermission().catch?.(() => {});
@@ -4431,7 +4436,7 @@ async function loadLimits(force = false) {
 }
 
 function cleanMicLabel(raw) {
-  return String(raw || '').replace(/[()]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+  return String(raw || '').replace(/\bmicrophone\b/gi, ' ').replace(/[()]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
 function selectMicDevice(deviceId, label) {
@@ -4462,7 +4467,7 @@ async function refreshAudioInputDevices(requestPermission = false) {
       if (!d.deviceId || d.deviceId === 'default' || d.deviceId === 'communications') continue;
       if (seen.has(d.deviceId)) continue;
       seen.add(d.deviceId);
-      inputs.push({ deviceId: d.deviceId, label: cleanMicLabel(d.label) });
+      inputs.push({ deviceId: d.deviceId, label: cleanMicLabel(d.label) || (d.label ? 'микрофон' : '') });
     }
     state.audioInputDevices = inputs;
     if (state.micDeviceId) {
@@ -4499,6 +4504,8 @@ function cleanupVoiceRecStream() {
 }
 
 async function startVoiceRecording() {
+  const sessionKey = state.activeKey;
+  const epoch = state.authEpoch;
   const vr = state.voiceRec;
   if (vr.status !== 'idle' || !state.activeKey || isLegacyActive()) return;
   if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
@@ -4519,6 +4526,10 @@ async function startVoiceRecording() {
       }
     } else {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    }
+    if (sessionKey !== state.activeKey || epoch !== state.authEpoch || vr.status !== 'idle') {
+      stream.getTracks().forEach(track => track.stop());
+      return;
     }
     refreshAudioInputDevices(false);
     const candidates = ['audio/ogg;codecs=opus', 'audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'];
@@ -4571,8 +4582,17 @@ async function startVoiceRecording() {
         } else if (!res.ok || !data?.ok) {
           showNotice(data?.error || 'ошибка расшифровки голоса');
         } else if (data.text) {
-          applyComposerTextForActive(data.text, { syncServer: true, immediate: false });
-          setTimeout(() => frame.focus('composer'), 0);
+          if (epoch !== state.authEpoch) return;
+          const active = sessionKey === state.activeKey;
+          const draft = active ? state.composerText : (state.draftsBySession[sessionKey] ?? '');
+          const separator = draft && !draft.endsWith('\n') ? '\n' : '';
+          const text = draft + separator + data.text;
+          if (active) {
+            applyComposerTextForActive(text, { syncServer: true });
+            setTimeout(() => { if (sessionKey === state.activeKey) frame.focus('composer'); }, 0);
+          } else {
+            scheduleDraftSave(sessionKey, text);
+          }
         } else {
           showNotice('речь не распознана');
         }
@@ -6231,7 +6251,7 @@ async function loadAuthenticatedData({ epoch = state.authEpoch, openWorkspaceIfP
   if (state.modal?.kind === 'login-code') {
     state.modal = null;
   }
-  const shouldEnter = openWorkspaceIfPending && state.pendingEnter;
+  const shouldEnter = openWorkspaceIfPending && (state.pendingEnter || isMobileClient());
   state.pendingEnter = false;
   if (shouldEnter) {
     enterWorkspace();
@@ -6255,7 +6275,7 @@ async function loadAuthenticatedData({ epoch = state.authEpoch, openWorkspaceIfP
   try {
     await refreshSessions();
     if (epoch !== state.authEpoch || !state.authed) return true;
-    if (state.sessions.length && !state.activeKey) {
+    if (state.sessions.length && !state.activeKey && !isMobileClient()) {
       await selectSession(state.sessions[0].key);
     }
   } catch {} finally {

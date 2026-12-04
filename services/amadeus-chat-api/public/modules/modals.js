@@ -175,7 +175,7 @@ export function buildChatSettingsCardItems(
     },
     {
       key: 'ask-neighbor',
-      text: '[спросить в соседнем чате]',
+      text: '[спросить в новом чате]',
       color: PALETTE.positive,
       onActivate: () => openAskNeighborModal?.(s),
     },
