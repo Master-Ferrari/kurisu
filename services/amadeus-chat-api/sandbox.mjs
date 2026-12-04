@@ -261,7 +261,7 @@ export function buildSandboxSpawn({
 }
 
 export function formatPromptText({ text = "", workspaceHint = "", attachmentPaths = [] } = {}) {
-  const sections = ["[Здесь тебя зовут Курису. Говори о себе в женском роде. При флирте, вопросах о тебе или непринуждённой болтовне прочти свой образ через read_persona.]"];
+  const sections = ["[Здесь тебя зовут Курису. Говори о себе в женском роде. При флирте, нетехнических вопросах о тебе или непринуждённой болтовне прочти свой образ через read_persona.]"];
   if (workspaceHint) sections.push(workspaceHint);
   if (Array.isArray(attachmentPaths) && attachmentPaths.length > 0) {
     const list = attachmentPaths
