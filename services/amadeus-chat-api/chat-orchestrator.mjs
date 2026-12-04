@@ -311,7 +311,7 @@ export function createChatOrchestrator(opts) {
             }
           },
           onDelta: (deltaText) => {
-            feedback?.writing();
+            feedback?.writing(deltaText);
             liveRun.text = deltaText;
             liveRun.status = "пишет…";
             eventBus.broadcast(ownerStr, "chat", {

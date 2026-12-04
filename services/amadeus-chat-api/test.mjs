@@ -19,6 +19,7 @@ import { createEventBus } from "./event-bus.mjs";
 import { runLegacyArchive } from "./legacy-archive.mjs";
 import { buildSandboxSpawn } from "./sandbox.mjs";
 import { createChatApiServer } from "./server.mjs";
+import { createTurnFeedback } from "./telegram-feedback.mjs";
 
 const INTERNAL_KEY = "k".repeat(48);
 const ADMIN_OWNER = "332387588";
@@ -435,6 +436,59 @@ test("4. AGY CLI parsers and bwrap sandbox builder work deterministically", () =
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
+test("Telegram turn feedback coalesces drafts, respects flood waits and stops with the turn", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: 10000 });
+  const calls = [];
+  let rejectDraft = true;
+  const feedback = createTurnFeedback({
+    owner: ADMIN_OWNER, threadId: 17, messageId: 23,
+    call: async (method, body, signal) => {
+      calls.push({ method, body, signal });
+      if (method === "sendMessageDraft" && rejectDraft) {
+        rejectDraft = false;
+        return { ok: false, status: 429, retryAfter: 2 };
+      }
+      return { ok: true };
+    },
+  });
+  const tick = async (ms) => {
+    await Promise.resolve();
+    t.mock.timers.tick(ms);
+    await Promise.resolve();
+  };
+  const drafts = () => calls.filter((c) => c.method === "sendMessageDraft");
+  const reactions = () => calls.filter((c) => c.method === "setMessageReaction")
+    .map((c) => c.body.reaction[0].emoji);
+
+  feedback.writing("пер");
+  feedback.writing("первая");
+  feedback.writing("первая строка\nMEDIA: /tmp/private.png");
+  await tick(1900);
+  assert.equal(drafts().length, 1);
+  await tick(100);
+  assert.deepEqual(drafts().map((c) => c.body.text), ["пер", "первая строка"]);
+  assert.equal(drafts()[0].body.draft_id, drafts()[1].body.draft_id);
+  feedback.tool();
+  await tick(1100);
+  assert.deepEqual(reactions(), ["👀", "✍", "👨‍💻"]);
+
+  feedback.writing("аб😀" + "я".repeat(4094));
+  await tick(1000);
+  assert.ok(drafts().at(-1).body.text.isWellFormed());
+  assert.equal(drafts().at(-1).body.text, "…" + "я".repeat(4094));
+  assert.equal(calls.filter((c) => c.method === "sendChatAction").length, 2);
+
+  feedback.writing("отложенный черновик");
+  feedback.finish("aborted");
+  assert.ok(drafts()[0].signal.aborted);
+  await tick(5000);
+  assert.equal(reactions().at(-1), "😴");
+  assert.ok(!drafts().some((c) => c.body.text === "отложенный черновик"));
+  const afterStop = calls.length;
+  await tick(10000);
+  assert.equal(calls.length, afterStop);
+});
+
 test("5. Full HTTP + SSE + Bi-directional Telegram + Capability Gating integration", async () => {
   const tmp = makeTempDir("amadeus-srv-");
   const tgCalls = [];
@@ -444,6 +498,9 @@ test("5. Full HTTP + SSE + Bi-directional Telegram + Capability Gating integrati
     const method = String(url).split("/").pop();
     const body = init?.body ? JSON.parse(init.body) : {};
     tgCalls.push({ method, body });
+    if (method === "sendMessageDraft" && tgCalls.some((c) => c.method === "setMessageReaction")) {
+      return Response.json({ ok: false, description: "drafts unavailable" }, { status: 400 });
+    }
     if (method === "createForumTopic") {
       return new Response(JSON.stringify({ ok: true, result: { message_thread_id: 4242 } }), { status: 200 });
     }
@@ -609,6 +666,11 @@ test("5. Full HTTP + SSE + Bi-directional Telegram + Capability Gating integrati
 
     // Verify outbound TG echo + assistant reply were sent & linked
     const sendMsgCalls = tgCalls.filter((c) => c.method === "sendMessage");
+    const firstDraft = tgCalls.find(({ method }) => method === "sendMessageDraft");
+    assert.ok(firstDraft.body.draft_id > 0);
+    assert.equal(firstDraft.body.text, "Привет!");
+    assert.equal(firstDraft.body.message_thread_id, 4242);
+    assert.ok(tgCalls.indexOf(firstDraft) < tgCalls.indexOf(sendMsgCalls[1]));
     assert.equal(sendMsgCalls.length, 2);
     assert.match(sendMsgCalls[0].body.text, /💻 Из Amadeus:/);
     assert.match(sendMsgCalls[1].body.text, /Привет! Ответ на:/);
@@ -652,6 +714,8 @@ test("5. Full HTTP + SSE + Bi-directional Telegram + Capability Gating integrati
 
     const afterTgHist = await apiCall(port, "GET", `/app/api/sessions/history?key=${encodeURIComponent(codexKey)}`);
     assert.equal(afterTgHist.data.messages.length, 4);
+    assert.equal(tgCalls.filter((c) => c.method === "sendMessage" && c.body.text ===
+      "Привет! Ответ на: Вопрос из Телеграма").length, 1);
 
     // D. AGY session enforces capability gating (no destructive rewind/fork)
     const agyCreated = await apiCall(port, "POST", "/app/api/sessions", {

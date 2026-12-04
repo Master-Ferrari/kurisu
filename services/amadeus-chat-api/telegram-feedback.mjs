@@ -1,3 +1,6 @@
+import { randomInt } from "node:crypto";
+import { stripMediaDirectives } from "./media-store.mjs";
+
 // Send only the newest pending value, with one request in flight per method.
 function latestUpdate(send, interval) {
   let wanted;
@@ -66,6 +69,20 @@ export function createTurnFeedback({ call, owner, threadId, messageId }) {
     reactions?.set(emoji);
   }
 
+  const draftId = randomInt(1, 0x7fffffff);
+  const drafts = latestUpdate((rawText) => {
+    const { cleanText } = stripMediaDirectives(rawText);
+    if (!cleanText) return { ok: true };
+    let text = cleanText;
+    if (text.length > 4096) {
+      // Keep the newest text visible without cutting a UTF-16 surrogate pair.
+      let start = text.length - 4095;
+      if (/[\uDC00-\uDFFF]/u.test(text[start])) start++;
+      text = "…" + text.slice(start);
+    }
+    return call("sendMessageDraft", { ...topic, draft_id: draftId, text }, controller.signal);
+  }, 1000);
+
   let typingInFlight = false;
   let nextTypingAt = 0;
 
@@ -87,13 +104,17 @@ export function createTurnFeedback({ call, owner, threadId, messageId }) {
 
   return {
     tool() { react("👨‍💻"); },
-    writing() { react("✍"); },
+    writing(text) {
+      react("✍");
+      if (text) drafts.set(text);
+    },
     question() { react("🤔"); },
     finish(status) {
       if (controller.signal.aborted) return;
       clearTimeout(thinkingTimer);
       reactions?.set(status === "error" ? "😱" : status === "aborted" ? "😴" : "👍", true);
       clearInterval(typingTimer);
+      drafts.stop();
       controller.abort();
     },
   };
