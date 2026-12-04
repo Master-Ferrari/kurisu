@@ -1193,7 +1193,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
       { id: `tts-forward-${idx}`, type: 'button', text: '[+5]', label: 'вперёд на пять секунд', disabled: player.processing, onActivate: () => player.seekBy(5) },
       { id: `tts-status-${idx}`, type: 'text', text: player.processing
         ? `${BRAILLE_SPINNER[state.animFrame % BRAILLE_SPINNER.length]} обработка`
-        : `${playbackTime(player.elapsed)}/${playbackTime(player.duration)}` },
+        : `${playbackTime(player.elapsed)}/${player.duration == null ? '…' : playbackTime(player.duration)}` },
     ] : [];
     y = addMessageFooter(items, idx, y, innerW, alignRight, railColor, menuOpts, media, tsLabel, foldButton);
     y += 2;
