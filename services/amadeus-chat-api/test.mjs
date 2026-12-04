@@ -973,6 +973,7 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
       mcpAmadeus: specA,
       mcpPc: { name: "pc", command: process.execPath, args: ["amadeus-pc-mcp.mjs"], envMap: { AMADEUS_PC_TOKEN: "tok" } },
     });
+    assert.equal(cdxCfg.features?.default_mode_request_user_input, true);
     assert.equal(cdxCfg.mcp_servers.amadeus.default_tools_approval_mode, "approve");
     assert.equal(cdxCfg.mcp_servers.pc.default_tools_approval_mode, "approve");
 

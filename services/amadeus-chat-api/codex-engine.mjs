@@ -14,6 +14,11 @@ const TURN_INACTIVITY_MS = 12 * 60 * 1000;
 const TURN_MAX_DURATION_MS = 2 * 60 * 60 * 1000;
 
 export function buildCodexThreadConfig(workspaceEnv) {
+  const cfg = {
+    features: {
+      default_mode_request_user_input: true,
+    },
+  };
   const servers = {};
   if (workspaceEnv?.mcpAmadeus) {
     servers[workspaceEnv.mcpAmadeus.name] = {
@@ -31,8 +36,10 @@ export function buildCodexThreadConfig(workspaceEnv) {
       default_tools_approval_mode: "approve",
     };
   }
-  if (!Object.keys(servers).length) return null;
-  return { mcp_servers: servers };
+  if (Object.keys(servers).length) {
+    cfg.mcp_servers = servers;
+  }
+  return cfg;
 }
 
 function parseUnifiedDiffLines(diffText = "") {
@@ -94,13 +101,22 @@ function extractQuestionsFromCodexRequest(params) {
     .filter((q) => q && typeof q.question === "string" && q.question.trim())
     .map((q, idx) => {
       const opts = Array.isArray(q.options) ? q.options : [];
+      const parsedOpts = opts
+        .map((o) => {
+          const label = String(o?.label || "").trim();
+          const desc = String(o?.description || "").trim();
+          if (!label) return null;
+          const display = desc && desc.toLowerCase() !== label.toLowerCase() ? `${label} — ${desc}` : label;
+          return { display, value: label };
+        })
+        .filter(Boolean);
       return {
         key: String(q.id || `q${idx + 1}`),
         question: q.question.trim(),
         multiSelect: false,
-        options: opts.map((o) => String(o.label || "")).filter(Boolean),
-        optionValues: opts.map((o) => String(o.label || "")).filter(Boolean),
-        allowOther: q.isOther !== false,
+        options: parsedOpts.map((o) => o.display),
+        optionValues: parsedOpts.map((o) => o.value),
+        allowOther: q.isOther !== false || parsedOpts.length === 0,
       };
     });
 }
@@ -220,7 +236,7 @@ export function createCodexEngine({
     const spawnSpec = buildSandboxSpawn({
       owner: ownerStr,
       binPath: codexBin,
-      binArgs: ["app-server"],
+      binArgs: ["-c", "features.default_mode_request_user_input=true", "app-server"],
       authHomeSubdirs: [".codex"],
       userBase,
       bwrapBin,
@@ -666,7 +682,7 @@ export function createCodexEngine({
   function buildThreadLoadSig(tid, cwd, sandboxMode, workspaceEnv) {
     const pcTok = workspaceEnv?.mcpPc?.envMap?.AMADEUS_PC_TOKEN || "";
     const amTok = workspaceEnv?.mcpAmadeus?.envMap?.AMADEUS_LEGACY_TOKEN || "";
-    return `${tid}:${cwd}:${sandboxMode}:${pcTok}:${amTok}:mcp-approve-v1`;
+    return `${tid}:${cwd}:${sandboxMode}:${pcTok}:${amTok}:mcp-approve-v2`;
   }
 
   async function ensureThreadLoaded(client, session, workspaceEnv) {
