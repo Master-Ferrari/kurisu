@@ -10,6 +10,43 @@ export function findWorkspaceDevice(workspace, devices) {
   return matches.length === 1 ? matches[0] : null;
 }
 
+// The relay lists pairings in enrollment order, including PCs that are offline.
+export function numberDevices(devices, pairedDevices) {
+  const ids = new Set(pairedDevices.map(p => p.id));
+  for (const id of devices.map(d => d.bindingId).sort()) ids.add(id);
+  const numbers = new Map([...ids].map((id, i) => [id, i + 1]));
+  return devices.map(d => ({ ...d, number: numbers.get(d.bindingId) }))
+    .sort((a, b) => a.number - b.number);
+}
+
+export function pcDisplayName(ref, devices = [], fallback = 'пк') {
+  const device = ref?.number ? ref : findWorkspaceDevice({ ...ref, mode: 'pc' }, devices);
+  const name = device?.label || ref?.deviceLabel || ref?.label || fallback;
+  return device?.number ? `пк${device.number}·${name}` : name;
+}
+
+// All token glyphs occupy one grid cell. Leave room for the count of hidden PCs.
+export function connectionTokens(connected, devices, width) {
+  const token = (name, online) => ({ text: (online == null ? '?' : online ? '✓' : '○') + name, online });
+  const client = token('клиент', connected);
+  if (width < client.text.length) return [];
+  const tokens = [client];
+  let remaining = width - client.text.length;
+  for (const [i, device] of devices.entries()) {
+    const pc = token('пк' + device.number, connected ? device.online : null);
+    const after = devices.length - i - 1;
+    const reserve = after ? 2 + String(after).length : 0;
+    if (1 + pc.text.length + reserve > remaining) {
+      const more = '+' + (after + 1);
+      if (more.length + 1 <= remaining) tokens.push({ text: more, online: null });
+      break;
+    }
+    tokens.push(pc);
+    remaining -= 1 + pc.text.length;
+  }
+  return tokens;
+}
+
 export const normRel = (r) => {
   const cleaned = String(r || '.').trim().replace(/^\/+|\/+$/g, '');
   return !cleaned || cleaned === '.' ? '.' : cleaned;

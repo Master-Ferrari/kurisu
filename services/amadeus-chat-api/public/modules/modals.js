@@ -1,5 +1,5 @@
 import { fitText, textWidth, wrapWords } from '/app/framemono/index.js';
-import { findWorkspaceDevice, normRel, sameWorkspace } from './workspace.js';
+import { findWorkspaceDevice, normRel, pcDisplayName, sameWorkspace } from './workspace.js';
 import { DESKTOP_LATEST_VERSION } from './desktop-release.js';
 import { DEFAULT_FONT_SIZE, MONO_FONTS, PALETTE, THEMES } from './constants.js';
 import {
@@ -702,7 +702,7 @@ export function buildModalOverlay(ctx) {
     const y = Math.floor((state.rows - h) / 2);
     const srcLabel = isCloud
       ? 'облако · обзор сред'
-      : `локальный пк${a.deviceLabel ? ' · ' + a.deviceLabel : a.workspaceName ? ' · ' + a.workspaceName : ''}${a.folderName ? ' / ' + a.folderName : ''}`;
+      : `локальный пк${a.deviceLabel ? ' · ' + pcDisplayName(a, state.me?.devices) : a.workspaceName ? ' · ' + a.workspaceName : ''}${a.folderName ? ' / ' + a.folderName : ''}`;
     const sz = a.size ? formatBytes(a.size) : '';
     const dlgTitle = a.sessionTitle || (state.sessions.find((s) => s.key === a.sessionKey)?.title) || '';
     const metaLine = [srcLabel, sz, dlgTitle ? `диалог: ${dlgTitle}` : ''].filter(Boolean).join(' · ');
@@ -1457,7 +1457,7 @@ export function buildModalOverlay(ctx) {
     const ws = m.workspace || { mode: 'none' };
     const wsShort =
       ws.mode === 'pc'
-        ? `[среда:${fitText(ws.deviceLabel || 'пк', 10, true)}\\${fitText(ws.name || 'папка', 10, true)}]`
+        ? `[среда:${fitText(pcDisplayName(ws, state.me?.devices), 10, true)}\\${fitText(ws.name || 'папка', 10, true)}]`
         : ws.mode === 'vm'
           ? `[среда:сервер Amadeus/${fitText(ws.relPath || '.', 10, true)}]`
           : '[среда:без среды]';
@@ -2173,7 +2173,7 @@ export function buildModalOverlay(ctx) {
     const items = [
       { id: 'ap-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'подтверждение команды на пк', color: PALETTE.amber },
       modalCloseBtn('ap-close', w, () => reply('deny')),
-      { id: 'ap-dir', type: 'text', x: 3, y: 2, width: w - 6, text: [m.deviceLabel, m.root || 'проект'].filter(Boolean).join(' · '), color: PALETTE.muted, marquee: true },
+      { id: 'ap-dir', type: 'text', x: 3, y: 2, width: w - 6, text: [pcDisplayName(m, state.me?.devices, ''), m.root || 'проект'].filter(Boolean).join(' · '), color: PALETTE.muted, marquee: true },
       { id: 'ap-cbox', type: 'box', x: 3, y: 4, width: w - 6, height: visibleLines + 2, color: PALETTE.line, bg: PALETTE.codeBg },
     ];
     items.push({
@@ -2417,7 +2417,7 @@ export function buildModalOverlay(ctx) {
     const formatWsUnified = (wsObj) => {
       if (!wsObj || wsObj.mode === 'none') return 'не задана';
       if (wsObj.mode === 'pc') {
-        return [wsObj.deviceLabel || 'пк', wsObj.localPath || wsObj.name].filter(Boolean).join(' · ') || 'пк';
+        return [pcDisplayName(wsObj, devicesList), wsObj.localPath || wsObj.name].filter(Boolean).join(' · ') || 'пк';
       }
       if (wsObj.mode === 'vm') {
         const rp = normRel(wsObj.relPath);
@@ -2460,11 +2460,11 @@ export function buildModalOverlay(ctx) {
       },
     ];
     if (devicesList.length) {
-      devicesList.forEach((dev, di) => {
+      devicesList.forEach((dev) => {
         const tabId = tabForDevice(dev);
         tabDefs.push({
           id: tabId,
-          label: dev.label || `пк ${di + 1}`,
+          label: pcDisplayName(dev),
           onSelect: () => {
             m.tab = tabId;
             m.draftWs = buildDeviceDraft(tabId, dev);
@@ -2561,6 +2561,7 @@ export function buildModalOverlay(ctx) {
         y: ti,
         width: leftBtnW,
         fullHitWidth: true,
+        label: td.label,
         text: active ? `[● ${lbl}]` : `[${lbl}]`,
         color: active ? PALETTE.positive : PALETTE.muted,
         onActivate: td.onSelect,
@@ -2648,14 +2649,12 @@ export function buildModalOverlay(ctx) {
       const native = getNative();
       const dev = draftDevice;
       const isThisMachine = isLocalDevice(dev);
-      const statusDot = dev && !dev.isLocalOnly
-        ? dev.online
-          ? '● онлайн'
-          : '○ офлайн'
-        : native && state.pcMount?.connected
-          ? '● онлайн'
-          : '○ не подключено';
-      const statusCol = (dev && !dev.isLocalOnly ? dev.online : Boolean(state.pcMount?.connected)) ? PALETTE.green : PALETTE.dim;
+      const linked = dev && !dev.isLocalOnly;
+      const online = linked ? state.clientConnected && dev.online : native && state.pcMount?.connected;
+      const statusDot = online ? '● онлайн' : linked
+        ? (state.clientConnected ? '○ офлайн' : '? статус неизвестен')
+        : '○ не подключено';
+      const statusCol = online ? PALETTE.green : PALETTE.dim;
       const folderStr = m.draftWs?.mode === 'pc' && (m.draftWs.localPath || m.draftWs.name)
         ? m.draftWs.localPath || m.draftWs.name
         : dev?.folderName || 'не выбрана';

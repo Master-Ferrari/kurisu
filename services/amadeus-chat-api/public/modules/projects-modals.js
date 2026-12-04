@@ -1,5 +1,5 @@
 import { fitText, textWidth } from '/app/framemono/index.js';
-import { sameWorkspace } from './workspace.js';
+import { pcDisplayName, sameWorkspace } from './workspace.js';
 import { PALETTE } from './constants.js';
 import { formatTokensShort } from './formatters.js';
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js';
@@ -194,7 +194,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     const ws = m.workspace || { mode: 'none' };
     const wsLabel =
       ws.mode === 'pc'
-        ? `${ws.deviceLabel || 'ПК'}\\${ws.name || 'папка'}`
+        ? `${pcDisplayName(ws, state.me?.devices)}\\${ws.name || 'папка'}`
         : ws.mode === 'vm'
           ? `сервер Amadeus/${ws.relPath || '.'}`
           : 'без среды';
@@ -565,7 +565,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     const ws = m.workspace || { mode: 'none' };
     const wsLabel =
       ws.mode === 'pc'
-        ? [ws.deviceLabel || 'пк', ws.localPath || ws.name].filter(Boolean).join(' · ') || 'пк'
+        ? [pcDisplayName(ws, state.me?.devices), ws.localPath || ws.name].filter(Boolean).join(' · ') || 'пк'
         : ws.mode === 'vm'
           ? (ws.relPath && ws.relPath !== '.' ? `сервер Amadeus/${ws.relPath}` : 'сервер Amadeus/')
           : 'без среды';

@@ -35,7 +35,7 @@ import { buildArtifactsPaneItems as buildArtifactsPaneItemsMod } from './modules
 import { setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.6';
 import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.7';
 import { createSpeechPlayer } from './modules/speech.js';
-import { findWorkspaceDevice } from './modules/workspace.js';
+import { connectionTokens, findWorkspaceDevice, numberDevices, pcDisplayName } from './modules/workspace.js';
 import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.6';
 
 function loadPref(key, fallback) {
@@ -129,6 +129,7 @@ const state = {
   maximized: false,
   authed: false,
   authChecking: true,
+  clientConnected: false,
   pendingEnter: false,
   authEpoch: 0,
   nativeSseWired: false,
@@ -709,7 +710,7 @@ function showPcApproval(prompt, remote) {
   state.screen = 'main';
   state.modal = { ...prompt, kind: 'approval', remote };
   playSfx('approval');
-  notifyUser('Amadeus · подтверждение команды', prompt.deviceLabel || 'команда на пк');
+  notifyUser('Amadeus · подтверждение команды', pcDisplayName(prompt, state.me?.devices, 'команда на пк'));
   draw();
 }
 
@@ -747,7 +748,7 @@ async function handleNativeApproval(req) {
       }
     }
   }
-  showPcApproval({ ...req, deviceLabel: mount?.deviceLabel }, false);
+  showPcApproval({ ...req, deviceId, deviceLabel: mount?.deviceLabel }, false);
 }
 
 async function respondToPcApproval(m, decision) {
@@ -1919,20 +1920,47 @@ function copyCode(copyKey, content) {
   }, 1400);
 }
 
-async function refreshMe(force = false) {
-  try {
-    const meRes = await api(force ? '/app/api/me?refresh=1' : '/app/api/me');
-    state.me = meRes;
-    if (!getNative() && state.me?.folder?.connected) {
-      state.pcMount = {
-        connected: true,
-        name: state.me.folder.name,
-        deviceLabel: state.me.folder.deviceLabel || '',
-      };
-    }
-    draw();
-  } catch {}
+function applyMe(me) {
+  state.me = { ...me, devices: numberDevices(me.devices || [], me.pairedDevices || []) };
+  state.clientConnected = true;
+  if (!getNative()) state.pcMount = { ...me.folder };
 }
+
+let meRequest = 0;
+let lastMeCheck = 0;
+async function refreshMe(force = false) {
+  if (!state.authed) return;
+  const epoch = state.authEpoch;
+  const request = ++meRequest;
+  const current = () => request === meRequest && epoch === state.authEpoch && state.authed;
+  lastMeCheck = Date.now();
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
+  try {
+    const me = await api(force ? '/app/api/me?refresh=1' : '/app/api/me', { signal: controller.signal, cache: 'no-store' });
+    if (current()) {
+      if (!me.owner) throw new Error('missing account');
+      applyMe(me);
+    }
+  } catch {
+    if (current()) state.clientConnected = false;
+  } finally {
+    clearTimeout(timeout);
+    if (current()) draw();
+  }
+}
+
+function checkVisibleConnection() {
+  if (!document.hidden && Date.now() - lastMeCheck >= 12_000) refreshMe();
+}
+setInterval(checkVisibleConnection, 15_000);
+window.addEventListener('online', () => refreshMe());
+window.addEventListener('offline', () => {
+  meRequest++;
+  lastMeCheck = 0;
+  state.clientConnected = false;
+  draw();
+});
 
 const speechPlayer = createSpeechPlayer(draw, showNotice);
 window.addEventListener('pagehide', speechPlayer.stop);
@@ -2347,7 +2375,7 @@ function buildMainItems() {
   if (s) {
     const ws = s.workspace || { mode: 'none' };
     if (ws.mode === 'pc') {
-      const devShort = fitText(ws.deviceLabel || getDeviceDisplayName(state), 12, true);
+      const devShort = fitText(pcDisplayName(ws, state.me?.devices, getDeviceDisplayName(state)), 12, true);
       envText = `[среда:${devShort}\\${fitText(ws.name || 'папка', 10, true)}]`;
       envColor = PALETTE.positive;
     } else if (ws.mode === 'vm') {
@@ -3066,30 +3094,22 @@ function buildMainItems() {
   }
 
   // Left: purely status (+ 1-click pairing confirm if a new PC is awaiting enrollment)
-  const pcConnected = Boolean(state.pcMount?.connected);
-  const curWsMode = s?.workspace?.mode || 'none';
-  const statusText = state.notice
-    ? `✦ ${state.notice}`
-    : pcConnected
-      ? '● туннель активен'
-      : state.pcMount?.status
-        ? `○ туннель: ${state.pcMount.status}`
-        : curWsMode === 'pc'
-          ? '○ туннель не активен'
-          : curWsMode === 'vm'
-            ? '● среда: сервер Amadeus'
-            : '○ среда не выбрана';
-  const statusColor = state.notice
-    ? PALETTE.amber
-    : pcConnected || curWsMode === 'vm'
-      ? PALETTE.green
-      : state.pcMount?.match
-        ? PALETTE.amber
-        : PALETTE.muted;
-
-  const maxStatusW = Math.max(12, sxRight - (state.pendingPairing ? 28 : 3));
-  const statusDisplayW = Math.min(maxStatusW, textWidth(statusText));
-  items.push({ id: 'st-status', type: 'text', x: 1, y: statusY, width: statusDisplayW, text: statusText, color: statusColor });
+  const availableW = Math.max(0, sxRight - 2);
+  const maxStatusW = state.pendingPairing && !state.notice && availableW >= 33 ? availableW - 26 : availableW;
+  let statusDisplayW = 0;
+  if (state.notice) {
+    const msg = '✦ ' + state.notice;
+    statusDisplayW = Math.min(maxStatusW, textWidth(msg));
+    items.push({ id: 'st-status', type: 'text', x: 1, y: statusY, width: statusDisplayW, text: msg, color: PALETTE.amber });
+  } else {
+    for (const token of connectionTokens(state.clientConnected, state.me?.devices || [], maxStatusW)) {
+      const width = textWidth(token.text);
+      if (statusDisplayW) statusDisplayW++;
+      items.push({ id: 'st-link-' + statusDisplayW, type: 'text', x: 1 + statusDisplayW, y: statusY,
+        width, text: token.text, color: token.online ? PALETTE.green : PALETTE.muted });
+      statusDisplayW += width;
+    }
+  }
 
   if (!state.notice && state.pendingPairing) {
     const req = state.pendingPairing;
@@ -3217,6 +3237,7 @@ async function logoutApp() {
   } catch {}
   state.authed = false;
   state.me = null;
+  state.clientConnected = false;
   state.sessions = [];
   state.activeKey = null;
   state.messages = [];
@@ -4727,7 +4748,7 @@ async function bindWorkspace(payload) {
     showNotice(
       res.workspace.mode === 'none'
         ? 'среда отвязана от чата'
-        : `среда: ${res.workspace.mode === 'pc' ? `${res.workspace.deviceLabel || getDeviceDisplayName(state)}\\` : 'сервер Amadeus/'}${res.workspace.name || ''}`
+        : `среда: ${res.workspace.mode === 'pc' ? `${pcDisplayName(res.workspace, state.me?.devices, getDeviceDisplayName(state))}\\` : 'сервер Amadeus/'}${res.workspace.name || ''}`
     );
   } catch (err) {
     showNotice('ошибка привязки: ' + err.message);
@@ -5987,6 +6008,7 @@ if (typeof ResizeObserver !== 'undefined') {
 let lastAutoRefreshAt = Date.now();
 function silentAutoRefreshIfStale() {
   if (!state.authed || document.hidden) return;
+  checkVisibleConnection();
   const now = Date.now();
   if (now - lastAutoRefreshAt < 45_000) return;
   lastAutoRefreshAt = now;
@@ -6246,20 +6268,14 @@ function animTick(now) {
 }
 
 async function loadAuthenticatedData({ epoch = state.authEpoch, openWorkspaceIfPending = true } = {}) {
-  const native = getNative();
   const meRes = await api('/app/api/me');
   if (epoch !== state.authEpoch) return false;
+  if (!meRes.owner) throw new Error('missing account');
   state.authed = true;
   state.authChecking = false;
-  state.me = meRes;
+  applyMe(meRes);
+  lastMeCheck = Date.now();
   if (state.me.thinkingDefault) state.thinking = state.me.thinkingDefault;
-  if (!native && state.me.folder?.connected) {
-    state.pcMount = {
-      connected: true,
-      name: state.me.folder.name,
-      deviceLabel: state.me.folder.deviceLabel || '',
-    };
-  }
   if (state.modal?.kind === 'login-code') {
     state.modal = null;
   }

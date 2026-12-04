@@ -1,5 +1,6 @@
 import { fitText, textWidth } from '/app/framemono/index.js';
 import { PALETTE } from './constants.js';
+import { pcDisplayName } from './workspace.js';
 import { formatBytes, formatShortTime } from './formatters.js';
 
 export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
@@ -417,7 +418,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
     });
   }
   const pathStr = isPcRoot
-    ? `💻 ${activePcMeta?.label || 'пк'}/${activePcMeta?.folderName || ''}${st.currentRel === '.' ? '' : '/' + st.currentRel}`
+    ? `💻 ${pcDisplayName(activePcMeta, state.me?.devices)}/${activePcMeta?.folderName || ''}${st.currentRel === '.' ? '' : '/' + st.currentRel}`
     : `📂 /${st.currentRel === '.' ? '' : st.currentRel}`;
   items.push({
     id: 'st-exp-path',
@@ -571,7 +572,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
     visit('cloud', '/ сервер Amadeus', '.', '/', 0);
     for (const pcr of pcRoots) {
       ty++;
-      const pcTitle = `💻 ${pcr.label}${pcr.folderName ? ' · ' + pcr.folderName : ''}`;
+      const pcTitle = `💻 ${pcDisplayName(pcr, state.me?.devices)}${pcr.folderName ? ' · ' + pcr.folderName : ''}`;
       visit(pcr.id, pcTitle, '.', pcr.folderName || pcr.label, 0);
     }
     return { items: tItems, contentRows: Math.max(scrollH, ty + 1) };

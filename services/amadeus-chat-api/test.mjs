@@ -14,7 +14,8 @@ import { buildCodexThreadConfig } from "./codex-engine.mjs";
 import { createAmadeusDb } from "./db.mjs";
 import { createPcApprovals } from "./pc-approvals.mjs";
 import { findOnlinePc } from "./pc-workspace-proxy.mjs";
-import { findWorkspaceDevice, sameWorkspace } from "./public/modules/workspace.js";
+import { connectionTokens, findWorkspaceDevice, numberDevices, pcDisplayName, sameWorkspace } from "./public/modules/workspace.js";
+import { textWidth } from "./public/framemono/grid.js";
 import { createEventBus } from "./event-bus.mjs";
 import { runLegacyArchive } from "./legacy-archive.mjs";
 import { buildSandboxSpawn } from "./sandbox.mjs";
@@ -98,6 +99,32 @@ test("PC workspace identity survives reordering, reconnects and duplicate hostna
   assert.equal(findOnlinePc(online.slice(0, 1), a), undefined);
   assert.equal(findOnlinePc(online, { deviceLabel: "studio" }), undefined);
   assert.equal(findOnlinePc(online.slice(0, 1), { deviceLabel: "STUDIO" }), online[0]);
+});
+
+test("PC numbers follow pairings through reconnects and agree across UI surfaces", () => {
+  const pairings = [{ id: "b" }, { id: "a" }];
+  const devices = [
+    { bindingId: "a", deviceId: "session-a", label: "Studio", online: true },
+    { bindingId: "b", deviceId: "", label: "Studio", online: false },
+  ];
+  const rows = numberDevices(devices, pairings);
+  assert.deepEqual(rows.map(d => pcDisplayName(d)), ["пк1·Studio", "пк2·Studio"]);
+  assert.equal(pcDisplayName({ bindingId: "a", deviceLabel: "Old name" }, rows), "пк2·Studio");
+  assert.equal(pcDisplayName({ deviceLabel: "Studio" }, rows), "Studio");
+  const reconnected = numberDevices([{ ...devices[1], deviceId: "new-b", online: true }, devices[0]], pairings);
+  assert.equal(pcDisplayName({ deviceId: "new-b" }, reconnected), "пк1·Studio");
+  assert.equal(devices[1].label, "Studio");
+});
+
+test("footer distinguishes client and PC connections and fits whole tokens", () => {
+  const devices = [{ number: 1, online: false }, { number: 2, online: true }];
+  const line = (connected, devices, width) => connectionTokens(connected, devices, width).map(t => t.text).join(" ");
+  assert.equal(line(true, [], 7), "✓клиент");
+  assert.equal(line(true, devices, 17), "✓клиент ○пк1 ✓пк2");
+  assert.equal(line(false, devices, 17), "○клиент ?пк1 ?пк2");
+  assert.equal(line(true, devices, 15), "✓клиент ○пк1 +1");
+  const many = Array.from({ length: 64 }, (_, i) => ({ number: i + 1, online: i % 2 === 0 }));
+  for (let w = 0; w <= 128; w++) assert.ok(textWidth(line(true, many, w)) <= w);
 });
 
 test("a remote PC prompt can be answered once by the window that started its turn", async () => {
