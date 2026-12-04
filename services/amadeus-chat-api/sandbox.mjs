@@ -176,28 +176,43 @@ export function buildSandboxSpawn({
   args.push("--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp");
   args.push("--tmpfs", homeDir);
 
+  const mountedRoots = ["/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc"];
+  const isAlreadyMounted = (targetPath) =>
+    Boolean(targetPath) && mountedRoots.some((root) => isSubpathOrSame(root, targetPath));
+
   const localOpt = path.join(homeDir, ".local", "opt");
   if (fs.existsSync(localOpt)) {
     args.push("--ro-bind", localOpt, localOpt);
+    mountedRoots.push(localOpt);
   }
   const localBin = path.join(homeDir, ".local", "bin");
   if (fs.existsSync(localBin)) {
     args.push("--ro-bind", localBin, localBin);
+    mountedRoots.push(localBin);
+  }
+
+  for (const sub of authHomeSubdirs) {
+    const full = path.join(homeDir, sub);
+    if (fs.existsSync(full)) {
+      args.push("--bind", full, full);
+      mountedRoots.push(full);
+    }
   }
 
   const execRoot = path.dirname(path.dirname(process.execPath));
   if (
     execRoot &&
     execRoot !== "/" &&
-    !execRoot.startsWith("/usr") &&
-    !isSubpathOrSame(localOpt, execRoot) &&
+    execRoot !== homeDir &&
+    !isAlreadyMounted(execRoot) &&
     fs.existsSync(execRoot)
   ) {
     args.push("--ro-bind", execRoot, execRoot);
+    mountedRoots.push(execRoot);
   }
 
   if (path.isAbsolute(binPath) && fs.existsSync(binPath)) {
-    // Also bind parent runtime dir if symlinked into ~/.local/share/...
+    // Bind parent runtime dir if binPath is a symlink into e.g. ~/.local/share/... outside mounted roots
     try {
       const realBin = fs.realpathSync(binPath);
       const realDir = path.dirname(path.dirname(realBin));
@@ -205,24 +220,21 @@ export function buildSandboxSpawn({
         realDir &&
         realDir !== "/" &&
         realDir !== homeDir &&
-        !realDir.startsWith("/usr") &&
+        !isAlreadyMounted(realBin) &&
+        !isAlreadyMounted(realDir) &&
         fs.existsSync(realDir)
       ) {
         args.push("--ro-bind", realDir, realDir);
+        mountedRoots.push(realDir);
       }
     } catch {}
-    args.push("--ro-bind", binPath, binPath);
-  }
-
-  if (fs.existsSync(PC_MCP_SCRIPT)) {
-    args.push("--ro-bind", PC_MCP_SCRIPT, PC_MCP_SCRIPT);
-  }
-
-  for (const sub of authHomeSubdirs) {
-    const full = path.join(homeDir, sub);
-    if (fs.existsSync(full)) {
-      args.push("--bind", full, full);
+    if (!isAlreadyMounted(binPath)) {
+      args.push("--ro-bind", binPath, binPath);
     }
+  }
+
+  if (fs.existsSync(PC_MCP_SCRIPT) && !isAlreadyMounted(PC_MCP_SCRIPT)) {
+    args.push("--ro-bind", PC_MCP_SCRIPT, PC_MCP_SCRIPT);
   }
 
   args.push("--bind", ownerRoot, ownerRoot);

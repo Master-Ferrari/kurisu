@@ -245,7 +245,8 @@ export function createCodexEngine({
       client.closed = true;
       if (clients.get(ownerStr) === client) clients.delete(ownerStr);
       if (client.idleTimer) clearTimeout(client.idleTimer);
-      const errMsg = `Codex app-server exited (code=${code ?? "null"}, signal=${signal ?? "null"})`;
+      const detail = client.stderrTail.trim().split("\n").slice(-3).join(" | ").slice(0, 240);
+      const errMsg = `Codex app-server exited (code=${code ?? "null"}, signal=${signal ?? "null"})${detail ? `: ${detail}` : ""}`;
       for (const [, p] of client.pendingRpc) {
         clearTimeout(p.timer);
         p.reject(new Error(errMsg));

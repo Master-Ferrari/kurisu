@@ -791,7 +791,7 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
     const adminLegacy = adminSessionsRes.data.sessions.find((s) => s.legacy);
     assert.ok(adminLegacy, "Admin should see archived AGY session");
     assert.equal(adminLegacy.title, "Архивный план рефакторинга");
-    assert.match(adminLegacy.legacySnippet, /^прочитай архивный диалог amadeus:\/\/legacy\/leg_[a-f0-9]{10}$/);
+    assert.match(adminLegacy.legacySnippet, /^amadeus:\/\/legacy\/leg_[a-f0-9]{10}$/);
 
     const userSessionsRes = await apiCall(port, "GET", "/app/api/sessions", { owner: USER_OWNER });
     const userLegacy = userSessionsRes.data.sessions.find((s) => s.legacy);

@@ -31,10 +31,10 @@ import {
   getDeviceDisplayName,
   isDesktopOutdated,
 } from './modules/formatters.js';
-import { buildArtifactsPaneItems as buildArtifactsPaneItemsMod } from './modules/artifacts-pane.js?v=3.0.3';
-import { setMarkdownUiHandlers } from './modules/markdown.js?v=3.0.3';
-import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.3';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.3';
+import { buildArtifactsPaneItems as buildArtifactsPaneItemsMod } from './modules/artifacts-pane.js?v=3.0.4';
+import { setMarkdownUiHandlers } from './modules/markdown.js?v=3.0.4';
+import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.4';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.4';
 
 function loadPref(key, fallback) {
   try {
@@ -1894,13 +1894,14 @@ function buildMainItems() {
 
   const legInnerW = Math.max(12, rightW - 4);
   const legSnippetText = legacyComposerActive
-    ? activeSessForLayout?.legacySnippet ||
-      `прочитай архивный диалог ${activeSessForLayout?.legacyRef || 'amadeus://legacy/' + String(state.activeKey || '').replace(/^legacy:/, '')}`
+    ? activeSessForLayout?.legacyRef ||
+      activeSessForLayout?.legacySnippet ||
+      'amadeus://legacy/' + String(state.activeKey || '').replace(/^legacy:/, '')
     : '';
   const legIntroLines = legacyComposerActive
     ? [
         ...wrapWords('прошу прощения, это диалог из старой версии Amadeus', legInnerW),
-        ...wrapWords('ты можешь на него сослаться следующей фразой:', legInnerW),
+        ...wrapWords('ты можешь на него сослаться в другом диалоге:', legInnerW),
       ]
     : [];
   const legSnippetLines = legacyComposerActive ? wrapWords(legSnippetText, Math.max(8, legInnerW - 2)) : [];
@@ -2396,7 +2397,7 @@ function buildMainItems() {
     const doCopyLegacyRef = () => {
       copyTextToClipboard(legSnippetText);
       state.copiedCodeKey = copyKey;
-      showNotice('фраза со ссылкой скопирована');
+      showNotice('ссылка скопирована');
       draw();
       setTimeout(() => {
         if (state.copiedCodeKey === copyKey) {
@@ -2415,7 +2416,6 @@ function buildMainItems() {
         width: Math.max(1, snipBoxW - copyW),
         text: '╭' + '─'.repeat(ruleW),
         color: PALETTE.dim,
-        bg: PALETTE.codeBg,
       },
       {
         id: 'btn-copy-legacy-ref',
@@ -2424,7 +2424,6 @@ function buildMainItems() {
         y: ly,
         text: copyTxt,
         color: PALETTE.positive,
-        bg: PALETTE.codeBg,
         label: 'скопировать ссылку на архивный диалог',
         onActivate: doCopyLegacyRef,
       }
@@ -2438,10 +2437,9 @@ function buildMainItems() {
         x: lx,
         y: ly++,
         width: snipBoxW,
-        bg: PALETTE.codeBg,
         runs: [
-          { text: '│ ', color: PALETTE.dim, bg: PALETTE.codeBg },
-          { text: cl, color: PALETTE.codeInk, bg: PALETTE.codeBg },
+          { text: '│ ', color: PALETTE.dim },
+          { text: cl, color: PALETTE.foreground },
         ],
       });
     });
@@ -2454,7 +2452,6 @@ function buildMainItems() {
       width: snipBoxW,
       text: '╰' + '─'.repeat(Math.max(1, snipBoxW - 1)),
       color: PALETTE.dim,
-      bg: PALETTE.codeBg,
     });
   } else {
   if (hasAtts) {

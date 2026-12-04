@@ -14,8 +14,8 @@ import {
   quotaColor,
 } from './formatters.js';
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js';
-import { buildDiffsModal, buildExecsModal } from './diffs-modal.js?v=3.0.3';
-import { buildProjectsOrConvModal } from './projects-modals.js?v=3.0.3';
+import { buildDiffsModal, buildExecsModal } from './diffs-modal.js?v=3.0.4';
+import { buildProjectsOrConvModal } from './projects-modals.js?v=3.0.4';
 
 /**
  * Shared chat-settings form used BOTH in the `chat-settings` modal overlay ("настройки диалога")
@@ -1433,6 +1433,17 @@ export function buildModalOverlay(ctx) {
           onActivate: () => { m.engine = 'agy'; draw(); },
         }
       );
+      if (engine === 'agy') {
+        modalItems.push({
+          id: 'np-agy-warn',
+          type: 'text',
+          x: 3,
+          y: 7,
+          width: w - 6,
+          text: 'agy не поддерживает откат сообщений',
+          color: PALETTE.amber,
+        });
+      }
     }
     const btnY = showEngine ? 9 : 7;
     modalItems.push(

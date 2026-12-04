@@ -36,7 +36,7 @@ export function legacyIdForRawKey(owner, rawSessionKey) {
 }
 
 export function buildLegacySnippet(legId) {
-  return `прочитай архивный диалог amadeus://legacy/${legId}`;
+  return `amadeus://legacy/${legId}`;
 }
 
 function stripContextHeaders(raw) {
