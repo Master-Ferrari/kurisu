@@ -767,7 +767,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
         if (item.y >= end) continue;
         if (item.height && item.y + item.height > end) item = { ...item, height: end - item.y };
         const isRail = item.type === 'text' && item.x === 1 && item.text === '│ ';
-        const alpha = folded && item.y >= end - 2 && !isRail ? (item.y === end - 1 ? 0.75 : 0.85) : 1;
+        const alpha = folded && item.y >= end - 2 && !isRail ? (item.y === end - 1 ? 0.40 : 0.65) : 1;
         if (item.type === 'rich' && (alpha < 1 || strikeMultiline)) {
           item = { ...item, runs: item.runs.map(run => ({
             ...run, alpha: (run.alpha ?? 1) * alpha, ...(strikeMultiline ? { strike: true } : {}),
