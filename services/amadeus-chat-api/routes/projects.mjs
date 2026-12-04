@@ -1,4 +1,5 @@
 import { isLegacySessionKey } from "../legacy-reader.mjs";
+import { normalizeWorkspaceSpec } from "../sandbox.mjs";
 import { resolveVmPath } from "../vm-browser.mjs";
 import { readJsonBody, sendJson } from "./helpers.mjs";
 
@@ -180,6 +181,16 @@ async function normalizeIncomingDefaults(raw, owner, vmOpts, isAdmin = false) {
   if (typeof raw.thinkingLevel === "string") out.thinkingLevel = raw.thinkingLevel.trim();
   if (typeof raw.mirrorTelegram === "boolean") out.mirrorTelegram = raw.mirrorTelegram;
   if (raw.workspace && typeof raw.workspace === "object") {
+    if (raw.workspace.mode === "multi" && Array.isArray(raw.workspace.items)) {
+      const resolvedItems = [];
+      for (const item of raw.workspace.items) {
+        if (!item || typeof item !== "object" || item.mode === "multi" || item.mode === "none") continue;
+        const sub = await normalizeIncomingDefaults({ workspace: item }, owner, vmOpts, isAdmin);
+        if (sub.workspace && sub.workspace.mode !== "none") resolvedItems.push(sub.workspace);
+      }
+      out.workspace = normalizeWorkspaceSpec({ mode: "multi", items: resolvedItems });
+      return out;
+    }
     if (raw.workspace.mode === "host") {
       if (!isAdmin) {
         throw Object.assign(new Error("среда vm Amadeus доступна только администраторам"), { status: 403 });

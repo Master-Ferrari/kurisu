@@ -1,6 +1,7 @@
 import { isLegacySessionKey, LEGACY_CAPABILITIES } from "../legacy-reader.mjs";
 import { isSelfChatKeyForOwner, selfChatKeyForOwner } from "../self-chat.mjs";
 import { findOnlinePc } from "../pc-workspace-proxy.mjs";
+import { normalizeWorkspaceSpec, workspaceItems } from "../sandbox.mjs";
 import { resolveVmPath } from "../vm-browser.mjs";
 import { readJsonBody, sendJson } from "./helpers.mjs";
 
@@ -48,6 +49,15 @@ export async function handleSessionRoutes({
 
   async function resolveRequestedWorkspace(rawWs, { strictVm = false } = {}) {
     if (!rawWs || typeof rawWs !== "object") return { mode: "none" };
+    if (rawWs.mode === "multi" && Array.isArray(rawWs.items)) {
+      const resolvedItems = [];
+      for (const item of rawWs.items) {
+        if (!item || typeof item !== "object" || item.mode === "multi" || item.mode === "none") continue;
+        const r = await resolveRequestedWorkspace(item, { strictVm });
+        if (r && r.mode !== "none") resolvedItems.push(r);
+      }
+      return normalizeWorkspaceSpec({ mode: "multi", items: resolvedItems });
+    }
     if (rawWs.mode === "host") {
       if (!isAdmin) {
         if (strictVm) {
@@ -228,9 +238,9 @@ export async function handleSessionRoutes({
     const resolvedWorkspace =
       body.workspace && typeof body.workspace === "object"
         ? await resolveRequestedWorkspace(body.workspace, { strictVm: false })
-        : baseDefs?.workspace?.mode === "host" && !isAdmin
-          ? { mode: "none" }
-          : baseDefs?.workspace || { mode: "none" };
+        : isAdmin
+          ? normalizeWorkspaceSpec(baseDefs?.workspace)
+          : normalizeWorkspaceSpec({ mode: "multi", items: workspaceItems(baseDefs?.workspace).filter((i) => i.mode !== "host") });
 
     const title = String(body.title || "новый диалог").trim().slice(0, 120) || "новый диалог";
     let session = db.createSession(owner, {

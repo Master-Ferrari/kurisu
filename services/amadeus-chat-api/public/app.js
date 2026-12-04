@@ -36,8 +36,18 @@ import { buildArtifactsPaneItems as buildArtifactsPaneItemsMod } from './modules
 import { setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.6';
 import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.7';
 import { createSpeechPlayer } from './modules/speech.js';
-import { connectionTokens, findWorkspaceDevice, numberDevices, pcDisplayName } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.6';
+import {
+  connectionTokens,
+  findWorkspaceDevice,
+  formatWorkspaceBadge,
+  formatWorkspaceSummary,
+  numberDevices,
+  pcDisplayName,
+  upsertWorkspaceItem,
+  workspaceItems,
+  workspaceSidebarTag,
+} from './modules/workspace.js';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.8';
 
 function loadPref(key, fallback) {
   try {
@@ -1573,7 +1583,7 @@ function buildSessionItems(innerW) {
 
   // Uniform sidebar responsiveness: tags (without []) live in their own vertically aligned column,
   // FIRST hide tags column for ALL rows, THEN hide date column for ALL rows.
-  const hasAnyWs = state.sessions.some((s) => s.workspace?.mode === 'pc' || s.workspace?.mode === 'vm' || s.workspace?.mode === 'host');
+  const hasAnyWs = state.sessions.some((s) => workspaceItems(s.workspace).length > 0);
   const hasAnyTg = state.sessions.some((s) => s.source === 'telegram');
   const tagColW = (hasAnyWs ? 3 : 0) + 3 + (hasAnyTg ? 3 : 0); // e.g. "вм agy tg" = 9 cols
   const dateColW = 5; // "HH:MM" or "DD.MM"
@@ -1593,7 +1603,8 @@ function buildSessionItems(innerW) {
       (isActive && Boolean(state.pendingQuestion?.questions?.length));
     const isWorking = Boolean(s.hasActiveRun) || (isActive && Boolean(state.streamingRunId));
     const ws = s.workspace || { mode: 'none' };
-    const wsTag = ws.mode === 'pc' ? 'пк' : ws.mode === 'vm' ? 'вм' : ws.mode === 'host' ? 'vm' : '';
+    const wsInfo = workspaceSidebarTag(ws);
+    const wsTag = wsInfo.text;
     const engTag = s.source === 'agy' ? 'agy' : 'cdx';
     const tgTag = s.source === 'telegram' ? 'tg' : '';
     const runStart = isWorking
@@ -1605,7 +1616,7 @@ function buildSessionItems(innerW) {
     const tagRuns = [];
     if (showTags) {
       if (hasAnyWs) {
-        tagRuns.push({ text: (wsTag || '  ') + ' ', color: ws.mode === 'host' ? PALETTE.amber : wsTag ? PALETTE.green : PALETTE.dim });
+        tagRuns.push({ text: (wsTag || '  ') + ' ', color: wsInfo.hasHost ? PALETTE.amber : wsTag ? PALETTE.green : PALETTE.dim });
       }
       tagRuns.push({ text: engTag, color: PALETTE.dim });
       if (hasAnyTg) {
@@ -2353,15 +2364,8 @@ function buildMainItems() {
 
   if (s) {
     const ws = s.workspace || { mode: 'none' };
-    if (ws.mode === 'pc') {
-      const devShort = fitText(pcDisplayName(ws, state.me?.devices, getDeviceDisplayName(state)), 12, true);
-      envText = `[среда:${devShort}\\${fitText(ws.name || 'папка', 10, true)}]`;
-      envColor = PALETTE.positive;
-    } else if (ws.mode === 'host') {
-      envText = '[среда:vm Amadeus]';
-      envColor = PALETTE.positive;
-    } else if (ws.mode === 'vm') {
-      envText = `[среда:сервер Amadeus/${fitText(ws.name || ws.relPath || 'папка', 12, true)}]`;
+    if (workspaceItems(ws).length > 0) {
+      envText = formatWorkspaceBadge(ws, state.me?.devices, fitText, getDeviceDisplayName(state));
       envColor = PALETTE.positive;
     }
   }
@@ -3379,21 +3383,25 @@ async function approvePendingDevice(req, approve) {
 async function syncDesktopFolderForSession(session) {
   if (!session || state.streamingRunId) return;
   const native = getNative();
-  const ws = session.workspace || { mode: 'none' };
-  if (ws.mode === 'pc' && ws.localPath && native?.connectFolder) {
-    const localDev = String(state.pcMount?.deviceLabel || '').trim().toLowerCase();
-    const targetDev = String(ws.deviceLabel || '').trim().toLowerCase();
-    const devices = state.me?.devices || [];
-    if (devices.length) {
-      const local = findWorkspaceDevice({ mode: 'pc', ...state.pcMount }, devices);
-      if (!local || findWorkspaceDevice(ws, devices) !== local) return;
-    } else if (!localDev || targetDev !== localDev) return;
-    if (!state.pcMount.connected || state.pcMount.localPath !== ws.localPath) {
-      try {
-        const st = await native.connectFolder(ws.localPath);
-        if (st) updatePcStatus(st);
-      } catch {}
-    }
+  if (!native?.connectFolder) return;
+  const pcItems = workspaceItems(session.workspace).filter((i) => i.mode === 'pc' && i.localPath);
+  if (!pcItems.length) return;
+  const localDev = String(state.pcMount?.deviceLabel || '').trim().toLowerCase();
+  const devices = state.me?.devices || [];
+  let matchedPc = null;
+  if (devices.length) {
+    const local = findWorkspaceDevice({ mode: 'pc', ...state.pcMount }, devices);
+    if (!local) return;
+    matchedPc = pcItems.find((item) => findWorkspaceDevice(item, devices) === local) || null;
+  } else if (localDev) {
+    matchedPc = pcItems.find((item) => String(item.deviceLabel || '').trim().toLowerCase() === localDev) || null;
+  }
+  if (!matchedPc) return;
+  if (!state.pcMount.connected || state.pcMount.localPath !== matchedPc.localPath) {
+    try {
+      const st = await native.connectFolder(matchedPc.localPath);
+      if (st) updatePcStatus(st);
+    } catch {}
   }
 }
 
@@ -3765,20 +3773,31 @@ async function moveSessionToProject(sessionKey, projectId) {
   }
 }
 
+function cloneWorkspaceDraft(ws) {
+  if (!ws || typeof ws !== 'object') return { mode: 'none' };
+  if (ws.mode === 'multi' && Array.isArray(ws.items)) {
+    return { mode: 'multi', items: ws.items.map((x) => ({ ...x })) };
+  }
+  return { ...ws };
+}
+
 async function openProjectWorkspacePicker(projectDefaultsModal) {
-  const ws = projectDefaultsModal?.workspace ? { ...projectDefaultsModal.workspace } : { mode: 'none' };
-  const initialTab = ws.mode === 'vm' ? 'vm' : ws.mode === 'host' ? 'host' : ws.mode === 'pc' ? 'pc:auto' : 'none';
+  const ws = cloneWorkspaceDraft(projectDefaultsModal?.workspace);
+  const items = workspaceItems(ws);
+  const vmItem = items.find((i) => i.mode === 'vm') || null;
+  const first = items[0] || null;
+  const initialTab = first?.mode === 'vm' ? 'vm' : first?.mode === 'host' ? 'host' : '';
   state.modal = {
     kind: 'workspace',
     tab: initialTab,
-    initialWs: { ...ws },
-    draftWs: { ...ws },
+    initialWs: cloneWorkspaceDraft(ws),
+    draftWs: cloneWorkspaceDraft(ws),
     forProjectModal: projectDefaultsModal,
   };
   draw();
   refreshMe(true);
-  if (initialTab === 'vm') {
-    await loadVmDirs(ws.rootId || state.vmBrowse.rootId, ws.relPath || '.');
+  if (vmItem) {
+    await loadVmDirs(vmItem.rootId || state.vmBrowse.rootId, vmItem.relPath || '.');
   }
 }
 
@@ -4709,18 +4728,21 @@ function stopVoiceRecording(cancel = false) {
 async function openWorkspaceModal() {
   const s = activeSession();
   if (!s || s.legacy || isLegacySessionKey(s.key)) return;
-  const ws = s.workspace ? { ...s.workspace } : { mode: 'none' };
-  const initialTab = ws.mode === 'vm' ? 'vm' : ws.mode === 'host' ? 'host' : ws.mode === 'pc' ? 'pc:auto' : 'none';
+  const ws = cloneWorkspaceDraft(s.workspace);
+  const items = workspaceItems(ws);
+  const vmItem = items.find((i) => i.mode === 'vm') || null;
+  const first = items[0] || null;
+  const initialTab = first?.mode === 'vm' ? 'vm' : first?.mode === 'host' ? 'host' : '';
   state.modal = {
     kind: 'workspace',
     tab: initialTab,
-    initialWs: { ...ws },
-    draftWs: { ...ws },
+    initialWs: cloneWorkspaceDraft(ws),
+    draftWs: cloneWorkspaceDraft(ws),
   };
   draw();
   refreshMe(true);
-  if (initialTab === 'vm') {
-    await loadVmDirs(ws.rootId || state.vmBrowse.rootId, ws.relPath || '.');
+  if (vmItem) {
+    await loadVmDirs(vmItem.rootId || state.vmBrowse.rootId, vmItem.relPath || '.');
   }
 }
 
@@ -4738,7 +4760,7 @@ async function loadVmDirs(rootId, relPath) {
     state.vmBrowse.relPath = data.currentRel || data.relPath || '.';
     state.vmBrowse.absPath = data.currentAbs || '';
     state.vmBrowse.dirs = data.dirs || [];
-    if (state.modal?.kind === 'workspace' && state.modal.tab === 'vm') {
+    if (state.modal?.kind === 'workspace' && (state.modal.tab === 'vm' || workspaceItems(state.modal.draftWs).some((i) => i.mode === 'vm'))) {
       const rp = state.vmBrowse.relPath || '.';
       const nextVm = {
         mode: 'vm',
@@ -4747,9 +4769,9 @@ async function loadVmDirs(rootId, relPath) {
         absPath: state.vmBrowse.absPath || '',
         name: rp === '.' ? 'сервер Amadeus' : rp.split('/').pop(),
       };
-      state.modal.draftWs = nextVm;
       if (!state.modal.draftsByTab) state.modal.draftsByTab = {};
       state.modal.draftsByTab.vm = { ...nextVm };
+      state.modal.draftWs = upsertWorkspaceItem(state.modal.draftWs, nextVm, state.me?.devices || []);
     }
   } catch (err) {
     state.vmBrowse.error = err.message;
@@ -4771,11 +4793,9 @@ async function bindWorkspace(payload) {
     state.modal = null;
     draw();
     showNotice(
-      res.workspace.mode === 'none'
+      workspaceItems(res.workspace).length === 0
         ? 'среда отвязана от чата'
-        : res.workspace.mode === 'host'
-          ? 'среда: vm Amadeus'
-        : `среда: ${res.workspace.mode === 'pc' ? `${pcDisplayName(res.workspace, state.me?.devices, getDeviceDisplayName(state))}\\` : 'сервер Amadeus/'}${res.workspace.name || ''}`
+        : `среда: ${formatWorkspaceSummary(res.workspace, state.me?.devices, getDeviceDisplayName(state))}`
     );
   } catch (err) {
     showNotice('ошибка привязки: ' + err.message);

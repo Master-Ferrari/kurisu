@@ -1,5 +1,5 @@
 import { fitText, textWidth } from '/app/framemono/index.js';
-import { pcDisplayName, sameWorkspace } from './workspace.js';
+import { formatWorkspaceSummary, pcDisplayName, sameWorkspace } from './workspace.js';
 import { PALETTE } from './constants.js';
 import { formatTokensShort } from './formatters.js';
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js';
@@ -192,14 +192,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     const y = Math.max(1, Math.floor((state.rows - h) / 2));
 
     const ws = m.workspace || { mode: 'none' };
-    const wsLabel =
-      ws.mode === 'pc'
-        ? `${pcDisplayName(ws, state.me?.devices)}\\${ws.name || 'папка'}`
-        : ws.mode === 'vm'
-          ? `сервер Amadeus/${ws.relPath || '.'}`
-          : ws.mode === 'host'
-            ? 'vm Amadeus'
-          : 'без среды';
+    const wsLabel = formatWorkspaceSummary(ws, state.me?.devices);
 
     const curModelId = m.model || '';
     const allModels = (state.models || []).filter((mm) =>
@@ -565,14 +558,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     const y = Math.max(1, Math.floor((state.rows - h) / 2));
 
     const ws = m.workspace || { mode: 'none' };
-    const wsLabel =
-      ws.mode === 'pc'
-        ? [pcDisplayName(ws, state.me?.devices), ws.localPath || ws.name].filter(Boolean).join(' · ') || 'пк'
-        : ws.mode === 'vm'
-          ? (ws.relPath && ws.relPath !== '.' ? `сервер Amadeus/${ws.relPath}` : 'сервер Amadeus/')
-          : ws.mode === 'host'
-            ? 'vm Amadeus'
-          : 'без среды';
+    const wsLabel = formatWorkspaceSummary(ws, state.me?.devices);
 
     const curModelId = m.model || '';
     const allModels = (state.models || []).filter((mm) =>

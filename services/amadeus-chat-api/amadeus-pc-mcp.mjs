@@ -22,6 +22,10 @@ const PC_TOKEN = String(process.env.AMADEUS_PC_TOKEN || "").trim();
 const LEGACY_API_URL = String(process.env.AMADEUS_LEGACY_API_URL || "").trim();
 const LEGACY_TOKEN = String(process.env.AMADEUS_LEGACY_TOKEN || "").trim();
 const ONLY_LEGACY = String(process.env.AMADEUS_ONLY_LEGACY || "") === "1";
+const PC_MULTI = String(process.env.AMADEUS_PC_MULTI || "") === "1";
+const PC_TARGETS_HINT = String(process.env.AMADEUS_PC_TARGETS || "").trim();
+const PC_TRANSFER = String(process.env.AMADEUS_PC_TRANSFER || "") === "1";
+const PC_TRANSFER_HINT = String(process.env.AMADEUS_PC_TRANSFER_TARGETS || "").trim();
 
 const OWNER = String(process.env.AMADEUS_OWNER || "").trim();
 const BINDING_ID = String(process.env.AMADEUS_BINDING_ID || "").trim();
@@ -97,7 +101,7 @@ function callHttpJson(apiUrl, bearerToken, bodyObj, reqTimeout = 25_000) {
 }
 
 function callPcBridge(tool, args = {}) {
-  const reqTimeout = tool === "exec" || tool === "amadeus_exec" ? 135_000 : 25_000;
+  const reqTimeout = tool === "exec" || tool === "amadeus_exec" || tool === "transfer" ? 135_000 : 25_000;
   return callHttpJson(PC_API_URL, PC_TOKEN, { tool, args }, reqTimeout);
 }
 
@@ -586,6 +590,77 @@ const SEND_TO_CHAT_TOOL = {
   },
 };
 
+const PC_TRANSFER_TOOL = {
+  name: "transfer",
+  description:
+    "Copy one or more files or folders directly between attached environments (binary-safe, streamed on the server without passing file contents through chat context)." +
+    (PC_TRANSFER_HINT ? ` Available endpoints: ${PC_TRANSFER_HINT}.` : ""),
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  inputSchema: {
+    type: "object",
+    required: ["from", "to", "paths"],
+    properties: {
+      from: {
+        type: "string",
+        description:
+          "Source environment" + (PC_TRANSFER_HINT ? ` (${PC_TRANSFER_HINT})` : " (e.g. 'pc1', 'pc2', 'pc', 'vm', 'host')"),
+      },
+      to: {
+        type: "string",
+        description:
+          "Destination environment" + (PC_TRANSFER_HINT ? ` (${PC_TRANSFER_HINT})` : " (e.g. 'pc1', 'pc2', 'pc', 'vm', 'host')"),
+      },
+      paths: {
+        type: "array",
+        minItems: 1,
+        items: { type: "string" },
+        description: "One or more source file or directory paths relative to the source environment root (absolute paths allowed when source is 'host')",
+      },
+      destDir: {
+        type: "string",
+        description: "Destination directory in 'to' (default '.'). Files and folders are placed inside this directory.",
+      },
+      destPath: {
+        type: "string",
+        description: "Exact destination file path when copying a single file with rename (mutually exclusive with multiple paths or directory sources).",
+      },
+      overwrite: {
+        type: "boolean",
+        description: "Overwrite existing files at destination (default true).",
+      },
+      includeIgnored: {
+        type: "boolean",
+        description: "Include .git/node_modules/build/dist when copying a directory recursively (default false).",
+      },
+    },
+  },
+};
+
+function buildPcTools() {
+  const pcParamDesc = PC_TARGETS_HINT
+    ? `Target PC (${PC_TARGETS_HINT}). Pass alias like 'pc1', 'pc2', or device label.`
+    : "Target PC alias (e.g. 'pc1', 'pc2') or device label.";
+  const base = TOOLS.map((t) => {
+    if (!PC_MULTI) return t;
+    const props = {
+      pc: { type: "string", description: pcParamDesc },
+      ...(t.inputSchema?.properties || {}),
+    };
+    const req = Array.isArray(t.inputSchema?.required) ? [...t.inputSchema.required] : [];
+    if (t.name !== "status" && !req.includes("pc")) req.unshift("pc");
+    return {
+      ...t,
+      inputSchema: {
+        ...t.inputSchema,
+        ...(req.length ? { required: req } : {}),
+        properties: props,
+      },
+    };
+  });
+  if (PC_TRANSFER) base.push(PC_TRANSFER_TOOL);
+  return base;
+}
+
 const INTER_CHAT_TOOLS = [CHAT_REF_TOOL, SEND_TO_CHAT_TOOL];
 
 const ACTIVE_TOOLS = ONLY_LEGACY
@@ -595,7 +670,7 @@ const ACTIVE_TOOLS = ONLY_LEGACY
       annotations: { readOnlyHint: true, openWorldHint: false },
       inputSchema: { type: "object", properties: {}, additionalProperties: false },
     }]
-  : [...TOOLS, ...(LEGACY_API_URL && LEGACY_TOKEN ? INTER_CHAT_TOOLS : [])];
+  : [...buildPcTools(), ...(LEGACY_API_URL && LEGACY_TOKEN ? INTER_CHAT_TOOLS : [])];
 
 if (ONLY_LEGACY && process.env.AMADEUS_CODEX_STEPS === "1") {
   ACTIVE_TOOLS.push({
@@ -620,6 +695,7 @@ const TOOL_ALIASES = {
   amadeus_write: "write",
   amadeus_search: "search",
   amadeus_exec: "exec",
+  amadeus_transfer: "transfer",
   read_legacy_chat: "read_chat",
   amadeus_read_chat: "read_chat",
   amadeus_legacy_chat: "read_chat",

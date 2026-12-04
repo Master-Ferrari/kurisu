@@ -3,7 +3,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+import { normalizeWorkspaceSpec } from "./sandbox.mjs";
 import { isValidOwner } from "./user-scope.mjs";
+
+export { normalizeWorkspaceSpec };
 
 export const ENGINE_CAPABILITIES = Object.freeze({
   codex: Object.freeze({
@@ -41,34 +44,6 @@ function safeJsonParse(raw, fallback) {
   } catch {
     return fallback;
   }
-}
-
-export function normalizeWorkspaceSpec(ws) {
-  if (!ws || typeof ws !== "object") return { mode: "none" };
-  if (ws.mode === "host") {
-    return { mode: "host", name: "vm Amadeus" };
-  }
-  if (ws.mode === "vm" && typeof ws.absPath === "string" && ws.absPath) {
-    return {
-      mode: "vm",
-      ...(ws.rootId ? { rootId: String(ws.rootId) } : {}),
-      relPath: String(ws.relPath || "."),
-      absPath: String(ws.absPath),
-      ...(ws.name ? { name: String(ws.name).slice(0, 120) } : {}),
-    };
-  }
-  if (ws.mode === "pc") {
-    return {
-      mode: "pc",
-      ...(ws.name ? { name: String(ws.name).slice(0, 120) } : {}),
-      ...(ws.deviceId ? { deviceId: String(ws.deviceId).slice(0, 80) } : {}),
-      ...(ws.bindingId ? { bindingId: String(ws.bindingId).slice(0, 80) } : {}),
-      ...(ws.deviceShortId ? { deviceShortId: String(ws.deviceShortId).slice(0, 24) } : {}),
-      ...(ws.deviceLabel ? { deviceLabel: String(ws.deviceLabel).slice(0, 80) } : {}),
-      ...(ws.localPath ? { localPath: String(ws.localPath).slice(0, 300) } : {}),
-    };
-  }
-  return { mode: "none" };
 }
 
 export function isV3SessionKey(key) {

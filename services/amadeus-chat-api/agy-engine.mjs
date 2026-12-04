@@ -701,6 +701,9 @@ export function createAgyEngine({
     const envSig = JSON.stringify({
       cwd: workspaceEnv.cwd,
       hasPc: Boolean(workspaceEnv.mcpPc),
+      pcTok: workspaceEnv.mcpPc?.envMap?.AMADEUS_PC_TOKEN || "",
+      pcMulti: workspaceEnv.mcpPc?.envMap?.AMADEUS_PC_MULTI || "",
+      pcTransfer: workspaceEnv.mcpPc?.envMap?.AMADEUS_PC_TRANSFER || "",
       hasAmadeus: Boolean(workspaceEnv.mcpAmadeus),
     });
 

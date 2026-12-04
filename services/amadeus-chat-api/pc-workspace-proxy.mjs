@@ -1,9 +1,12 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
 import fsp from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
+import { pipeline } from "node:stream/promises";
 
 import { guessMediaKind, guessMime } from "./media-store.mjs";
+import { workspaceItems } from "./sandbox.mjs";
 import { isValidOwner } from "./user-scope.mjs";
 
 const BLOCKED_PC_BASENAME_RE = /^(openclaw\.json.*|\.env.*|id_rsa.*|id_ed25519.*|.*\.(key|pem|p12|pfx)|authorized_keys|shadow|passwd)$/i;
@@ -37,6 +40,9 @@ const MAX_SEARCH_FILE_BYTES = 512 * 1024;
 const MAX_EXEC_CMD_BYTES = 4096;
 const MAX_EXEC_OUT_CHARS = 32 * 1024;
 const MAX_CONTEXT_DOC_CHARS = 6000;
+const MAX_TRANSFER_FILES = 500;
+const MAX_TRANSFER_BYTES = 200 * 1024 * 1024;
+const MAX_TRANSFER_DEPTH = 24;
 
 function withTimeout(promise, ms, label = "operation") {
   let timer;
@@ -137,22 +143,61 @@ export function createPcWorkspaceProxy({
     deviceLabel = "",
     localPath = "",
     name = "",
+    pcs = null,
+    vmRoot = "",
+    hostEnabled = false,
+    hostCwd = "",
+    transferEnabled = false,
     readOnly = false,
   } = {}) {
     const ownerStr = String(owner || "").trim();
     if (!isValidOwner(ownerStr)) throw new Error("Invalid owner for PC token");
+    const normalizedPcs = Array.isArray(pcs) && pcs.length
+      ? pcs.map((p, i) => ({
+          alias: String(p.alias || `pc${i + 1}`).trim(),
+          bindingId: String(p.bindingId || "").trim(),
+          deviceId: String(p.deviceId || "").trim(),
+          deviceLabel: String(p.deviceLabel || "").trim(),
+          localPath: String(p.localPath || "").trim(),
+          name: String(p.name || "").trim(),
+        }))
+      : purpose === "pc"
+        ? [{
+            alias: "pc1",
+            bindingId: String(bindingId || "").trim(),
+            deviceId: String(deviceId || "").trim(),
+            deviceLabel: String(deviceLabel || "").trim(),
+            localPath: String(localPath || "").trim(),
+            name: String(name || "").trim(),
+          }]
+        : [];
     const scope = {
       owner: ownerStr,
       purpose,
       sessionKey: String(sessionKey || "").trim(),
-      bindingId: String(bindingId || "").trim(),
-      deviceId: String(deviceId || "").trim(),
-      deviceLabel: String(deviceLabel || "").trim(),
-      localPath: String(localPath || "").trim(),
-      name: String(name || "").trim(),
+      bindingId: String(bindingId || normalizedPcs[0]?.bindingId || "").trim(),
+      deviceId: String(deviceId || normalizedPcs[0]?.deviceId || "").trim(),
+      deviceLabel: String(deviceLabel || normalizedPcs[0]?.deviceLabel || "").trim(),
+      localPath: String(localPath || normalizedPcs[0]?.localPath || "").trim(),
+      name: String(name || normalizedPcs[0]?.name || "").trim(),
+      pcs: normalizedPcs,
+      vmRoot: String(vmRoot || "").trim(),
+      hostEnabled: Boolean(hostEnabled),
+      hostCwd: String(hostCwd || "").trim(),
+      transferEnabled: Boolean(transferEnabled),
       readOnly: Boolean(readOnly),
     };
-    const scopeKey = JSON.stringify([scope.purpose, scope.owner, scope.sessionKey, scope.bindingId, scope.deviceLabel, scope.deviceId]);
+    const scopeKey = JSON.stringify([
+      scope.purpose,
+      scope.owner,
+      scope.sessionKey,
+      scope.pcs,
+      scope.vmRoot,
+      scope.hostEnabled,
+      scope.hostCwd,
+      scope.transferEnabled,
+      scope.readOnly,
+    ]);
     const existingRaw = scopeToToken.get(scopeKey);
     if (existingRaw && tokenScopes.has(hashToken(existingRaw))) {
       tokenScopes.set(hashToken(existingRaw), scope);
@@ -287,15 +332,386 @@ export function createPcWorkspaceProxy({
     }
   }
 
-  async function toolStatus(scope) {
-    const ws = await resolveLiveWorkspace(scope, { forceRefresh: true, timeoutMs: 4500 });
+  function getScopePcs(scope) {
+    if (Array.isArray(scope?.pcs) && scope.pcs.length > 0) return scope.pcs;
+    return [{
+      alias: "pc1",
+      bindingId: String(scope?.bindingId || "").trim(),
+      deviceId: String(scope?.deviceId || "").trim(),
+      deviceLabel: String(scope?.deviceLabel || "").trim(),
+      localPath: String(scope?.localPath || "").trim(),
+      name: String(scope?.name || "").trim(),
+    }];
+  }
+
+  function selectPcTarget(scope, rawTarget) {
+    const pcs = getScopePcs(scope);
+    const raw = String(rawTarget ?? "").trim();
+    const low = raw.toLowerCase();
+    const listSummary = pcs.map((p) => `${p.alias} (${p.deviceLabel || p.name || "PC"})`).join(", ");
+
+    if (!raw) {
+      if (pcs.length === 1) return { ok: true, target: pcs[0] };
+      return {
+        ok: false,
+        error: `Multiple PCs are attached to this chat. Pass parameter 'pc' with one of: ${listSummary}.`,
+      };
+    }
+
+    if (pcs.length === 1 && low === "pc") {
+      return { ok: true, target: pcs[0] };
+    }
+
+    const numMatch = low.match(/^(?:pc|пк)?(\d+)$/i);
+    if (numMatch) {
+      const idx = Number(numMatch[1]) - 1;
+      if (idx >= 0 && idx < pcs.length) return { ok: true, target: pcs[idx] };
+    }
+
+    const byAlias = pcs.find((p) => p.alias.toLowerCase() === low);
+    if (byAlias) return { ok: true, target: byAlias };
+
+    const byId = pcs.find((p) => (p.bindingId && p.bindingId === raw) || (p.deviceId && p.deviceId === raw));
+    if (byId) return { ok: true, target: byId };
+
+    const byLabel = pcs.filter((p) => p.deviceLabel && p.deviceLabel.toLowerCase() === low);
+    if (byLabel.length === 1) return { ok: true, target: byLabel[0] };
+
+    const byName = pcs.filter((p) => p.name && p.name.toLowerCase() === low);
+    if (byName.length === 1) return { ok: true, target: byName[0] };
+
+    return {
+      ok: false,
+      error: `Unknown or ambiguous PC target '${raw}'. Available PCs: ${listSummary}.`,
+    };
+  }
+
+  function describeTransferEndpoints(scope) {
+    const pcs = getScopePcs(scope);
+    const out = pcs.length === 1
+      ? [`pc (${pcs[0].deviceLabel || pcs[0].name || "PC"})`]
+      : pcs.map((p) => `${p.alias} (${p.deviceLabel || p.name || "PC"})`);
+    if (scope?.vmRoot) out.push("vm (сервер Amadeus)");
+    if (scope?.hostEnabled) out.push("host (vm Amadeus)");
+    return out.join(", ");
+  }
+
+  async function resolveTransferEndpoint(scope, rawEndpoint) {
+    const raw = String(rawEndpoint ?? "").trim();
+    const low = raw.toLowerCase();
+    if (!raw) {
+      return { ok: false, error: `Endpoint is required. Available: ${describeTransferEndpoints(scope)}.` };
+    }
+    if (low === "host" || low === "vm amadeus" || low === "minebot") {
+      if (!scope?.hostEnabled) {
+        return { ok: false, error: "Environment 'host' (vm Amadeus) is not attached to this chat." };
+      }
+      const rootReal = scope.hostCwd ? await fsp.realpath(scope.hostCwd).catch(() => scope.hostCwd) : "/";
+      return {
+        ok: true,
+        kind: "host",
+        id: "host",
+        label: "host (vm Amadeus)",
+        rootReal,
+        allowAbsolute: true,
+        unrestricted: true,
+      };
+    }
+    if (low === "vm" || low === "server" || low === "сервер" || low === "сервер amadeus") {
+      if (scope?.vmRoot) {
+        const rootReal = await fsp.realpath(scope.vmRoot);
+        return {
+          ok: true,
+          kind: "vm",
+          id: "vm",
+          label: "vm (сервер Amadeus)",
+          rootReal,
+          allowAbsolute: false,
+          unrestricted: false,
+        };
+      }
+      if (scope?.hostEnabled) {
+        const rootReal = scope.hostCwd ? await fsp.realpath(scope.hostCwd).catch(() => scope.hostCwd) : "/";
+        return {
+          ok: true,
+          kind: "host",
+          id: "host",
+          label: "host (vm Amadeus)",
+          rootReal,
+          allowAbsolute: true,
+          unrestricted: true,
+        };
+      }
+      return { ok: false, error: "No VM environment (сервер Amadeus / vm Amadeus) is attached to this chat." };
+    }
+    const sel = selectPcTarget(scope, raw);
+    if (!sel.ok) {
+      return { ok: false, error: `Unknown transfer endpoint '${raw}'. Available: ${describeTransferEndpoints(scope)}.` };
+    }
+    const ws = await resolveLiveWorkspace({ ...scope, ...sel.target }, { timeoutMs: 4500 });
+    if (!ws.ok) {
+      return { ok: false, error: `${sel.target.alias} (${sel.target.deviceLabel || "PC"}): ${ws.error}` };
+    }
+    return {
+      ok: true,
+      kind: "pc",
+      id: `pc:${ws.deviceId}`,
+      label: `${sel.target.alias} (${ws.deviceLabel})`,
+      rootReal: ws.rootReal,
+      allowAbsolute: false,
+      unrestricted: false,
+    };
+  }
+
+  async function resolveEndpointPath(ep, rawPath, { allowMissing = false } = {}) {
+    const cleaned = typeof rawPath === "string" && rawPath.trim() !== "" ? rawPath.trim() : ".";
+    if (cleaned.includes("\0")) throw new Error("Invalid null byte in path");
+    if (ep.allowAbsolute) {
+      return path.isAbsolute(cleaned) ? path.resolve(cleaned) : path.resolve(ep.rootReal, cleaned);
+    }
+    const resolved = await safeResolvePath(ep.rootReal, cleaned, { allowMissing });
+    const rel = path.relative(ep.rootReal, resolved).replace(/\\/g, "/");
+    if (rel && rel !== "." && (BLOCKED_PC_SEGMENT_RE.test(rel) || BLOCKED_PC_BASENAME_RE.test(path.basename(resolved)))) {
+      throw new Error(`Access to sensitive file is blocked: ${rel}`);
+    }
+    return resolved;
+  }
+
+  function formatEndpointRel(ep, absPath) {
+    if (ep.allowAbsolute) {
+      const rel = path.relative(ep.rootReal, absPath).replace(/\\/g, "/");
+      return rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel : absPath;
+    }
+    return path.relative(ep.rootReal, absPath).replace(/\\/g, "/") || ".";
+  }
+
+  async function toolTransfer(scope, args = {}) {
+    if (!scope?.transferEnabled) {
+      return {
+        ok: false,
+        error: "Transfer requires at least two environments attached to this chat.",
+      };
+    }
+    const rawPaths = Array.isArray(args.paths)
+      ? args.paths
+      : typeof args.paths === "string"
+        ? [args.paths]
+        : typeof args.path === "string"
+          ? [args.path]
+          : typeof args.source === "string"
+            ? [args.source]
+            : [];
+    const cleanPaths = rawPaths.map((p) => String(p ?? "").trim()).filter(Boolean);
+    if (!cleanPaths.length) {
+      return { ok: false, error: "Parameter 'paths' (array of source file/folder paths) is required." };
+    }
+    const hasDestPath = typeof args.destPath === "string" && args.destPath.trim() !== "";
+    if (hasDestPath && cleanPaths.length > 1) {
+      return { ok: false, error: "'destPath' can only be used with a single source file. Use 'destDir' for multiple paths." };
+    }
+    const destDirRaw = typeof args.destDir === "string" && args.destDir.trim() ? args.destDir.trim() : ".";
+    const overwrite = args.overwrite !== false;
+    const includeIgnored = Boolean(args.includeIgnored);
+
+    const [srcEp, dstEp] = await Promise.all([
+      resolveTransferEndpoint(scope, args.from),
+      resolveTransferEndpoint(scope, args.to),
+    ]);
+    if (!srcEp.ok) return { ok: false, error: `Source 'from': ${srcEp.error}` };
+    if (!dstEp.ok) return { ok: false, error: `Destination 'to': ${dstEp.error}` };
+    if (srcEp.id === dstEp.id && srcEp.rootReal === dstEp.rootReal) {
+      return { ok: false, error: "Source and destination environments must be different." };
+    }
+
+    const copied = [];
+    const skipped = [];
+    let filesCopied = 0;
+    let totalBytes = 0;
+    let limitError = "";
+
+    const joinDest = (baseDir, relSeg) => {
+      const b = baseDir.replace(/\\/g, "/").replace(/\/+$/, "");
+      const r = relSeg.replace(/\\/g, "/").replace(/^\/+/, "");
+      if (!b || b === ".") return r || ".";
+      if (!r || r === ".") return b;
+      return `${b}/${r}`;
+    };
+
+    const copySingleFile = async (srcAbs, dstRawTarget) => {
+      const st = await fsp.lstat(srcAbs);
+      if (st.isSymbolicLink()) {
+        skipped.push({ path: formatEndpointRel(srcEp, srcAbs), reason: "symlink skipped" });
+        return;
+      }
+      if (!st.isFile()) return;
+      if (filesCopied + 1 > MAX_TRANSFER_FILES) {
+        limitError = `Transfer limit exceeded (max ${MAX_TRANSFER_FILES} files per call).`;
+        return;
+      }
+      if (totalBytes + st.size > MAX_TRANSFER_BYTES) {
+        limitError = `Transfer size limit exceeded (max ${Math.round(MAX_TRANSFER_BYTES / (1024 * 1024))} MB per call).`;
+        return;
+      }
+      let dstAbs;
+      try {
+        dstAbs = await resolveEndpointPath(dstEp, dstRawTarget, { allowMissing: true });
+      } catch (err) {
+        skipped.push({ path: formatEndpointRel(srcEp, srcAbs), reason: err?.message || "blocked destination" });
+        return;
+      }
+      if (!overwrite) {
+        const exists = await fsp.stat(dstAbs).then(() => true).catch(() => false);
+        if (exists) {
+          skipped.push({ path: formatEndpointRel(dstEp, dstAbs), reason: "exists (overwrite=false)" });
+          return;
+        }
+      }
+      await fsp.mkdir(path.dirname(dstAbs), { recursive: true });
+      await pipeline(fs.createReadStream(srcAbs), fs.createWriteStream(dstAbs));
+      filesCopied++;
+      totalBytes += st.size;
+      if (copied.length < 50) {
+        copied.push({
+          from: formatEndpointRel(srcEp, srcAbs),
+          to: formatEndpointRel(dstEp, dstAbs),
+          bytes: st.size,
+        });
+      }
+    };
+
+    const copyDirRecursive = async (srcDirAbs, dstDirTarget, depth = 0) => {
+      if (limitError) return;
+      if (depth > MAX_TRANSFER_DEPTH) {
+        skipped.push({ path: formatEndpointRel(srcEp, srcDirAbs), reason: "max directory depth exceeded" });
+        return;
+      }
+      const dirents = await fsp.readdir(srcDirAbs, { withFileTypes: true });
+      for (const d of dirents) {
+        if (limitError) return;
+        if (!d.name || d.name === "." || d.name === "..") continue;
+        const childSrc = path.join(srcDirAbs, d.name);
+        const childDstTarget = joinDest(dstDirTarget, d.name);
+        if (d.isSymbolicLink()) {
+          skipped.push({ path: formatEndpointRel(srcEp, childSrc), reason: "symlink skipped" });
+          continue;
+        }
+        if (d.isDirectory()) {
+          if (!includeIgnored && SKIP_DIRS.has(d.name)) {
+            skipped.push({ path: formatEndpointRel(srcEp, childSrc), reason: "ignored dir skipped" });
+            continue;
+          }
+          if (!srcEp.unrestricted && BLOCKED_PC_SEGMENT_RE.test(formatEndpointRel(srcEp, childSrc))) {
+            skipped.push({ path: formatEndpointRel(srcEp, childSrc), reason: "sensitive dir blocked" });
+            continue;
+          }
+          await copyDirRecursive(childSrc, childDstTarget, depth + 1);
+        } else if (d.isFile()) {
+          if (!srcEp.unrestricted && BLOCKED_PC_BASENAME_RE.test(d.name)) {
+            skipped.push({ path: formatEndpointRel(srcEp, childSrc), reason: "sensitive file blocked" });
+            continue;
+          }
+          await copySingleFile(childSrc, childDstTarget);
+        }
+      }
+    };
+
+    try {
+      await withTimeout(
+        (async () => {
+          for (const rawP of cleanPaths) {
+            if (limitError) break;
+            const srcAbs = await resolveEndpointPath(srcEp, rawP, { allowMissing: false });
+            const st = await fsp.lstat(srcAbs);
+            if (st.isSymbolicLink()) {
+              skipped.push({ path: rawP, reason: "symlink skipped" });
+              continue;
+            }
+            if (st.isFile()) {
+              const dstTarget = hasDestPath ? args.destPath.trim() : joinDest(destDirRaw, path.basename(srcAbs));
+              await copySingleFile(srcAbs, dstTarget);
+            } else if (st.isDirectory()) {
+              if (hasDestPath) {
+                throw new Error("'destPath' cannot be used with a directory source; use 'destDir' instead.");
+              }
+              const normP = rawP.replace(/\\/g, "/").replace(/\/+$/, "");
+              const subBase = normP === "." || normP === "" ? destDirRaw : joinDest(destDirRaw, path.basename(srcAbs));
+              await copyDirRecursive(srcAbs, subBase, 0);
+            } else {
+              skipped.push({ path: rawP, reason: "unsupported file type" });
+            }
+          }
+        })(),
+        125_000,
+        "Transfer"
+      );
+    } catch (err) {
+      return {
+        ok: false,
+        from: srcEp.label,
+        to: dstEp.label,
+        filesCopied,
+        totalBytes,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+
+    return {
+      ok: !limitError,
+      ...(limitError ? { error: limitError } : {}),
+      from: srcEp.label,
+      to: dstEp.label,
+      filesCopied,
+      totalBytes,
+      copied,
+      ...(filesCopied > copied.length ? { copiedTruncated: true } : {}),
+      ...(skipped.length ? { skipped: skipped.slice(0, 30) } : {}),
+    };
+  }
+
+  async function toolStatus(scope, args = {}) {
+    const pcs = getScopePcs(scope);
+    if (pcs.length >= 2 && !String(args?.pc || "").trim()) {
+      const statuses = await Promise.all(
+        pcs.map(async (p) => {
+          const ws = await resolveLiveWorkspace({ ...scope, ...p }, { forceRefresh: true, timeoutMs: 4500 });
+          if (!ws.ok) {
+            return {
+              pc: p.alias,
+              connected: false,
+              deviceLabel: p.deviceLabel || p.name || "ПК",
+              ...(p.localPath ? { localPath: p.localPath } : {}),
+              error: ws.error,
+            };
+          }
+          return {
+            pc: p.alias,
+            connected: true,
+            deviceLabel: ws.deviceLabel,
+            folderName: ws.folderName,
+            ...(ws.localPath ? { localPath: ws.localPath } : {}),
+          };
+        })
+      );
+      return {
+        ok: true,
+        multi: true,
+        pcs: statuses,
+        ...(scope?.transferEnabled ? { transferTargets: describeTransferEndpoints(scope) } : {}),
+        note: "Pass parameter 'pc' (e.g. 'pc1', 'pc2', or device label) to list, read, edit, write, search, exec.",
+      };
+    }
+    const sel = selectPcTarget(scope, args?.pc);
+    if (!sel.ok) return sel;
+    const ws = await resolveLiveWorkspace({ ...scope, ...sel.target }, { forceRefresh: true, timeoutMs: 4500 });
     if (!ws.ok) return { ok: false, connected: false, error: ws.error };
     return {
       ok: true,
       connected: true,
+      ...(pcs.length >= 2 ? { pc: sel.target.alias } : {}),
       deviceLabel: ws.deviceLabel,
       folderName: ws.folderName,
       ...(ws.localPath ? { localPath: ws.localPath } : {}),
+      ...(scope?.transferEnabled ? { transferTargets: describeTransferEndpoints(scope) } : {}),
       note: "Use amadeus_list, amadeus_read, amadeus_edit, amadeus_write, amadeus_search, amadeus_exec to work inside this PC project folder.",
     };
   }
@@ -599,20 +1015,24 @@ export function createPcWorkspaceProxy({
     const readOnlyActive =
       Boolean(scope?.readOnly) ||
       Boolean(scope?.sessionKey && typeof isSessionReadOnly === "function" && isSessionReadOnly(scope.sessionKey));
-    if (readOnlyActive && (clean === "edit" || clean === "write" || clean === "exec")) {
+    if (readOnlyActive && (clean === "edit" || clean === "write" || clean === "exec" || clean === "transfer")) {
       return {
         ok: false,
         readOnlyBlocked: true,
         error: "Режим «только чтение» (read-only) включён для этого чата — изменение файлов и выполнение команд запрещены.",
       };
     }
-    if (clean === "status") return toolStatus(scope);
-    if (clean === "list") return toolList(scope, args);
-    if (clean === "read") return toolRead(scope, args);
-    if (clean === "edit") return toolEdit(scope, args);
-    if (clean === "write") return toolWrite(scope, args);
-    if (clean === "search") return toolSearch(scope, args);
-    if (clean === "exec") return toolExec(scope, args);
+    if (clean === "status") return toolStatus(scope, args);
+    if (clean === "transfer") return toolTransfer(scope, args);
+    const sel = selectPcTarget(scope, args?.pc);
+    if (!sel.ok) return sel;
+    const targetScope = { ...scope, ...sel.target };
+    if (clean === "list") return toolList(targetScope, args);
+    if (clean === "read") return toolRead(targetScope, args);
+    if (clean === "edit") return toolEdit(targetScope, args);
+    if (clean === "write") return toolWrite(targetScope, args);
+    if (clean === "search") return toolSearch(targetScope, args);
+    if (clean === "exec") return toolExec(targetScope, args);
     return { ok: false, error: `Unknown PC tool: ${toolName}` };
   }
 
@@ -784,14 +1204,17 @@ export function createPcWorkspaceProxy({
     }
     if (!workspaces.length) return null;
 
+    const sessionPcs = workspaceItems(sessionWorkspace).filter((i) => i.mode === "pc");
     // Order workspaces: exact deviceId first, then session binding/label, then remaining online devices
     const ordered = [...workspaces].sort((a, b) => {
       const score = (w) => {
         let s = 0;
         if (deviceId && w.deviceId === deviceId) s += 100;
-        if (sessionWorkspace?.bindingId && w.bindingId === sessionWorkspace.bindingId) s += 50;
-        if (sessionWorkspace?.deviceLabel && w.label.toLowerCase() === String(sessionWorkspace.deviceLabel).toLowerCase()) s += 30;
-        if (sessionWorkspace?.deviceId && w.deviceId === sessionWorkspace.deviceId) s += 20;
+        for (const sp of sessionPcs) {
+          if (sp.bindingId && w.bindingId === sp.bindingId) s += 50;
+          if (sp.deviceLabel && w.label.toLowerCase() === String(sp.deviceLabel).toLowerCase()) s += 30;
+          if (sp.deviceId && w.deviceId === sp.deviceId) s += 20;
+        }
         return s;
       };
       return score(b) - score(a);

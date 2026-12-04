@@ -2,38 +2,11 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
+import { normalizeWorkspaceSpec } from "./sandbox.mjs";
 import { isValidOwner } from "./user-scope.mjs";
 
 const VALID_THINKING = new Set(["", "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
 const VALID_ENGINE = new Set(["", "openclaw", "codex", "agy"]);
-
-function normalizeWorkspace(ws) {
-  if (!ws || typeof ws !== "object") return { mode: "none" };
-  if (ws.mode === "host") {
-    return { mode: "host", name: "vm Amadeus" };
-  }
-  if (ws.mode === "vm" && typeof ws.absPath === "string" && ws.absPath) {
-    return {
-      mode: "vm",
-      ...(ws.rootId ? { rootId: String(ws.rootId) } : {}),
-      relPath: String(ws.relPath || "."),
-      absPath: String(ws.absPath),
-      ...(ws.name ? { name: String(ws.name).slice(0, 120) } : {}),
-    };
-  }
-  if (ws.mode === "pc") {
-    return {
-      mode: "pc",
-      ...(ws.name ? { name: String(ws.name).slice(0, 120) } : {}),
-      ...(ws.deviceId ? { deviceId: String(ws.deviceId).slice(0, 80) } : {}),
-      ...(ws.bindingId ? { bindingId: String(ws.bindingId).slice(0, 80) } : {}),
-      ...(ws.deviceShortId ? { deviceShortId: String(ws.deviceShortId).slice(0, 24) } : {}),
-      ...(ws.deviceLabel ? { deviceLabel: String(ws.deviceLabel).slice(0, 80) } : {}),
-      ...(ws.localPath ? { localPath: String(ws.localPath).slice(0, 300) } : {}),
-    };
-  }
-  return { mode: "none" };
-}
 
 function normalizeDefaults(raw = {}) {
   const src = raw && typeof raw === "object" ? raw : {};
@@ -42,7 +15,7 @@ function normalizeDefaults(raw = {}) {
   const model = typeof src.model === "string" ? src.model.trim().slice(0, 120) : "";
   const rawThink = typeof src.thinkingLevel === "string" ? src.thinkingLevel.trim() : "";
   const thinkingLevel = VALID_THINKING.has(rawThink) ? rawThink : "";
-  const workspace = normalizeWorkspace(src.workspace);
+  const workspace = normalizeWorkspaceSpec(src.workspace);
   const mirrorTelegram = src.mirrorTelegram !== undefined ? Boolean(src.mirrorTelegram) : true;
   return { workspace, engine, model, thinkingLevel, mirrorTelegram };
 }
@@ -96,7 +69,7 @@ export function createProjectsStore({ filePath = null } = {}) {
     const ownerStr = String(owner || "");
     const defs = ungroupedDefaults.get(ownerStr) || normalizeDefaults({});
     return {
-      workspace: { ...(defs.workspace || { mode: "none" }) },
+      workspace: normalizeWorkspaceSpec(defs.workspace),
       engine: defs.engine || "",
       model: defs.model || "",
       thinkingLevel: defs.thinkingLevel || "",
@@ -127,7 +100,7 @@ export function createProjectsStore({ filePath = null } = {}) {
       owner: p.owner,
       name: p.name,
       defaults: {
-        workspace: { ...(p.defaults?.workspace || { mode: "none" }) },
+        workspace: normalizeWorkspaceSpec(p.defaults?.workspace),
         engine: p.defaults?.engine || "",
         model: p.defaults?.model || "",
         thinkingLevel: p.defaults?.thinkingLevel || "",

@@ -28,9 +28,76 @@ function isSubpathOrSame(parentDir, targetPath) {
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
+function normalizeLeafWorkspace(ws) {
+  if (!ws || typeof ws !== "object") return null;
+  if (ws.mode === "host") {
+    return { mode: "host", name: "vm Amadeus" };
+  }
+  if (ws.mode === "vm" && typeof ws.absPath === "string" && ws.absPath) {
+    return {
+      mode: "vm",
+      ...(ws.rootId ? { rootId: String(ws.rootId) } : {}),
+      relPath: String(ws.relPath || "."),
+      absPath: String(ws.absPath),
+      ...(ws.name ? { name: String(ws.name).slice(0, 120) } : {}),
+    };
+  }
+  if (ws.mode === "pc") {
+    return {
+      mode: "pc",
+      ...(ws.name ? { name: String(ws.name).slice(0, 120) } : {}),
+      ...(ws.deviceId ? { deviceId: String(ws.deviceId).slice(0, 80) } : {}),
+      ...(ws.bindingId ? { bindingId: String(ws.bindingId).slice(0, 80) } : {}),
+      ...(ws.deviceShortId ? { deviceShortId: String(ws.deviceShortId).slice(0, 24) } : {}),
+      ...(ws.deviceLabel ? { deviceLabel: String(ws.deviceLabel).slice(0, 80) } : {}),
+      ...(ws.localPath ? { localPath: String(ws.localPath).slice(0, 300) } : {}),
+    };
+  }
+  return null;
+}
+
+function workspaceItemKey(item) {
+  if (!item || typeof item !== "object") return "";
+  if (item.mode === "vm") return "vm";
+  if (item.mode === "host") return "host";
+  if (item.mode === "pc") {
+    if (item.bindingId) return `pc:b:${item.bindingId}`;
+    if (item.deviceId) return `pc:d:${item.deviceId}`;
+    return `pc:l:${String(item.deviceLabel || item.name || "pc").trim().toLowerCase()}`;
+  }
+  return "";
+}
+
+export function workspaceItems(ws) {
+  if (!ws || typeof ws !== "object" || ws.mode === "none") return [];
+  if (ws.mode === "multi" && Array.isArray(ws.items)) {
+    return ws.items.filter(
+      (x) => x && typeof x === "object" && x.mode && x.mode !== "none" && x.mode !== "multi"
+    );
+  }
+  return ws.mode ? [ws] : [];
+}
+
+export function normalizeWorkspaceSpec(ws) {
+  if (!ws || typeof ws !== "object") return { mode: "none" };
+  if (ws.mode === "multi" && Array.isArray(ws.items)) {
+    const dedup = new Map();
+    for (const raw of ws.items) {
+      const leaf = normalizeLeafWorkspace(raw);
+      if (!leaf) continue;
+      dedup.set(workspaceItemKey(leaf), leaf);
+    }
+    const items = [...dedup.values()];
+    if (items.length === 0) return { mode: "none" };
+    if (items.length === 1) return items[0];
+    return { mode: "multi", items };
+  }
+  return normalizeLeafWorkspace(ws) || { mode: "none" };
+}
+
 /**
  * Resolves the safe working directory on the VM and optional PC MCP bridge configuration
- * for a session (`workspace.mode`: `'none'` | `'vm'` | `'pc'` | `'host'`).
+ * for a session (`workspace.mode`: `'none'` | `'vm'` | `'pc'` | `'host'` | `'multi'`).
  */
 export function resolveExecutionWorkspace({
   session,
@@ -41,14 +108,17 @@ export function resolveExecutionWorkspace({
 }) {
   const owner = String(session.owner);
   const ownerRoot = ensureOwnerWorkspaceDir(owner, userBase);
-  const ws = session.workspace || { mode: "none" };
+  const items = workspaceItems(session.workspace);
+  const hostItem = items.find((i) => i.mode === "host") || null;
+  const vmItem = items.find((i) => i.mode === "vm") || null;
+  const pcItems = items.filter((i) => i.mode === "pc");
 
   let cwd = ownerRoot;
   const extraBindDirs = [];
   let unsandboxed = false;
   let mcpPc = null;
   let mcpAmadeus = null;
-  let workspaceHint = "";
+  const hintParts = [];
 
   if (pcWorkspaceProxy && pcApiUrl) {
     const legacyUrl = pcApiUrl.replace(/\/internal\/pc-tools$/, "/internal/legacy-chat");
@@ -72,36 +142,93 @@ export function resolveExecutionWorkspace({
     };
   }
 
-  if (ws.mode === "host" && isAdmin) {
-    unsandboxed = true;
-    workspaceHint = `[Amadeus host VM workspace (vm Amadeus): ${cwd}. Running directly on the host VM without bwrap sandbox or filesystem restrictions.${session.readOnly ? " (READ-ONLY)" : ""}]`;
-  } else if (ws.mode === "vm" && typeof ws.absPath === "string" && ws.absPath) {
-    const candidate = path.resolve(ws.absPath);
+  let vmRoot = "";
+  if (vmItem && typeof vmItem.absPath === "string" && vmItem.absPath) {
+    const candidate = path.resolve(vmItem.absPath);
     if (fs.existsSync(candidate)) {
       if (isSubpathOrSame(ownerRoot, candidate)) {
         cwd = candidate;
+        vmRoot = candidate;
       } else if (isAdmin) {
         cwd = candidate;
+        vmRoot = candidate;
         extraBindDirs.push(candidate);
       }
     }
-    workspaceHint = `[Amadeus VM workspace: ${cwd}${session.readOnly ? " (READ-ONLY)" : ""}]`;
-  } else if (ws.mode === "pc" && pcWorkspaceProxy && pcApiUrl) {
+    hintParts.push(`[Amadeus VM workspace: ${cwd}${session.readOnly ? " (READ-ONLY)" : ""}]`);
+  }
+
+  const hostActive = Boolean(hostItem && isAdmin);
+  if (hostActive) {
+    unsandboxed = true;
+    hintParts.push(
+      `[Amadeus host VM workspace (vm Amadeus): ${cwd}. Running directly on the host VM without bwrap sandbox or filesystem restrictions.${session.readOnly ? " (READ-ONLY)" : ""}]`
+    );
+  }
+
+  if (pcItems.length > 0 && pcWorkspaceProxy && pcApiUrl) {
+    const pcs = pcItems.map((pc, idx) => ({
+      alias: `pc${idx + 1}`,
+      bindingId: pc.bindingId || "",
+      deviceId: pc.deviceId || "",
+      deviceLabel: pc.deviceLabel || "",
+      localPath: pc.localPath || "",
+      name: pc.name || "",
+    }));
+
+    const transferTargets = [];
+    if (pcs.length === 1) {
+      transferTargets.push(`pc (${pcs[0].deviceLabel || pcs[0].name || "PC"})`);
+    } else {
+      for (const p of pcs) {
+        transferTargets.push(`${p.alias} (${p.deviceLabel || p.name || "PC"})`);
+      }
+    }
+    if (vmRoot) {
+      const vmLbl =
+        vmItem.relPath && vmItem.relPath !== "." ? `сервер Amadeus/${vmItem.relPath}` : "сервер Amadeus";
+      transferTargets.push(`vm (${vmLbl})`);
+    }
+    if (hostActive) {
+      transferTargets.push("host (vm Amadeus)");
+    }
+
+    const transferEnabled = pcs.length >= 2 || Boolean(vmRoot) || hostActive;
     const token = pcWorkspaceProxy.mintToken({
       owner,
       sessionKey: session.key,
       purpose: "pc",
-      bindingId: ws.bindingId || "",
-      deviceId: ws.deviceId || "",
-      deviceLabel: ws.deviceLabel || "",
-      localPath: ws.localPath || "",
-      name: ws.name || "",
+      bindingId: pcs[0].bindingId,
+      deviceId: pcs[0].deviceId,
+      deviceLabel: pcs[0].deviceLabel,
+      localPath: pcs[0].localPath,
+      name: pcs[0].name,
+      pcs,
+      vmRoot,
+      hostEnabled: hostActive,
+      hostCwd: hostActive ? cwd : "",
+      transferEnabled,
       readOnly: Boolean(session.readOnly),
     });
+
     const envMap = {
       AMADEUS_PC_API_URL: pcApiUrl,
       AMADEUS_PC_TOKEN: token,
       AMADEUS_OWNER: owner,
+      ...(pcs.length >= 2
+        ? {
+            AMADEUS_PC_MULTI: "1",
+            AMADEUS_PC_TARGETS: pcs
+              .map((p) => `${p.alias} (${p.deviceLabel || p.name || "PC"})`)
+              .join(", "),
+          }
+        : {}),
+      ...(transferEnabled
+        ? {
+            AMADEUS_PC_TRANSFER: "1",
+            AMADEUS_PC_TRANSFER_TARGETS: transferTargets.join(", "),
+          }
+        : {}),
     };
     mcpPc = {
       name: "pc",
@@ -110,11 +237,29 @@ export function resolveExecutionWorkspace({
       envMap,
       envList: Object.entries(envMap).map(([name, value]) => ({ name, value })),
     };
-    const label = [ws.deviceLabel, ws.name || ws.localPath].filter(Boolean).join(" · ") || "PC";
-    workspaceHint =
-      `[Amadeus PC workspace connected via MCP server "pc": ${label}` +
-      `${session.readOnly ? " (READ-ONLY mode: write/edit/exec disabled)" : ""}. ` +
-      `Use pc tools (status, list, read, edit, write, search, exec) to inspect and work with files on the user's computer.]`;
+
+    if (pcs.length === 1) {
+      const label = [pcs[0].deviceLabel, pcs[0].name || pcs[0].localPath].filter(Boolean).join(" · ") || "PC";
+      hintParts.push(
+        `[Amadeus PC workspace connected via MCP server "pc": ${label}` +
+          `${session.readOnly ? " (READ-ONLY mode: write/edit/exec disabled)" : ""}. ` +
+          `Use pc tools (status, list, read, edit, write, search, exec${transferEnabled ? ", transfer" : ""}) to inspect and work with files on the user's computer.]`
+      );
+    } else {
+      const desc = pcs
+        .map((p) => `${p.alias} = ${[p.deviceLabel, p.name || p.localPath].filter(Boolean).join(" · ") || "PC"}`)
+        .join("; ");
+      hintParts.push(
+        `[Amadeus PC workspaces connected via MCP server "pc": ${desc}` +
+          `${session.readOnly ? " (READ-ONLY mode: write/edit/exec/transfer disabled)" : ""}. ` +
+          `Pass parameter pc (${pcs.map((p) => `"${p.alias}"`).join(", ")} or device label) to pc tools (status, list, read, edit, write, search, exec).]`
+      );
+    }
+    if (transferEnabled) {
+      hintParts.push(
+        `[Use pc.transfer to copy files or folders directly between attached environments without passing file contents through chat context. Available transfer endpoints: ${transferTargets.join(", ")}.]`
+      );
+    }
   }
 
   return {
@@ -124,7 +269,7 @@ export function resolveExecutionWorkspace({
     unsandboxed,
     mcpPc,
     mcpAmadeus,
-    workspaceHint,
+    workspaceHint: hintParts.join("\n"),
   };
 }
 

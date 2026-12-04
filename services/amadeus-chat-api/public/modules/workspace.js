@@ -30,6 +30,12 @@ export function pcDisplayName(ref, devices = [], fallback = 'пк') {
   return device?.number ? `пк${device.number}·${name}` : name;
 }
 
+function pcCompactTag(ref, devices = [], fallback = 'пк') {
+  const device = ref?.number ? ref : findWorkspaceDevice({ ...ref, mode: 'pc' }, devices);
+  if (device?.number) return `пк${device.number}`;
+  return device?.label || ref?.deviceLabel || ref?.label || fallback;
+}
+
 // All token glyphs occupy one grid cell. Leave room for the count of hidden PCs.
 export function connectionTokens(connected, devices, width) {
   const token = (name, online) => ({ text: (online == null ? '?' : online ? '●' : '○') + name, online });
@@ -61,7 +67,74 @@ const normLocalPath = (p) => {
   return /^[a-zA-Z]:/.test(s) ? s.toLowerCase() : s;
 };
 
-export const sameWorkspace = (a, b) => {
+export function workspaceItems(ws) {
+  if (!ws || typeof ws !== 'object' || ws.mode === 'none') return [];
+  if (ws.mode === 'multi' && Array.isArray(ws.items)) {
+    return ws.items.filter(x => x && typeof x === 'object' && x.mode && x.mode !== 'none' && x.mode !== 'multi');
+  }
+  return ws.mode ? [ws] : [];
+}
+
+function samePcIdentity(a, b, devices = []) {
+  if (a?.mode !== 'pc' || b?.mode !== 'pc') return false;
+  const devA = devices.length ? findWorkspaceDevice(a, devices) : null;
+  const devB = devices.length ? findWorkspaceDevice(b, devices) : null;
+  if (devA && devB) return devA === devB;
+  if (a.bindingId && b.bindingId) return a.bindingId === b.bindingId;
+  if (a.deviceId && b.deviceId) return a.deviceId === b.deviceId;
+  if (a.bindingId || b.bindingId || a.deviceId || b.deviceId) {
+    if (devA && b.bindingId) return devA.bindingId === b.bindingId;
+    if (devB && a.bindingId) return devB.bindingId === a.bindingId;
+    return false;
+  }
+  return deviceLabel(a) !== '' && deviceLabel(a) === deviceLabel(b);
+}
+
+function matchesItemTarget(item, target, devices = []) {
+  if (!item || !target) return false;
+  if (typeof target === 'string') return item.mode === target;
+  if (item.mode !== target.mode) return false;
+  if (item.mode === 'vm' || item.mode === 'host') return true;
+  if (item.mode === 'pc') return samePcIdentity(item, target, devices);
+  return false;
+}
+
+export function packWorkspace(items, devices = []) {
+  const dedup = [];
+  for (const raw of items || []) {
+    if (!raw || typeof raw !== 'object' || !raw.mode || raw.mode === 'none' || raw.mode === 'multi') continue;
+    const idx = dedup.findIndex(existing => matchesItemTarget(existing, raw, devices));
+    if (idx >= 0) dedup[idx] = { ...raw };
+    else dedup.push({ ...raw });
+  }
+  if (dedup.length === 0) return { mode: 'none' };
+  if (dedup.length === 1) return dedup[0];
+  return { mode: 'multi', items: dedup };
+}
+
+export function findWorkspaceItem(ws, target, devices = []) {
+  return workspaceItems(ws).find(item => matchesItemTarget(item, target, devices)) || null;
+}
+
+export function toggleWorkspaceItem(ws, candidate, devices = []) {
+  const list = workspaceItems(ws);
+  const idx = list.findIndex(item => matchesItemTarget(item, candidate, devices));
+  if (idx >= 0) {
+    const next = list.filter((_, i) => i !== idx);
+    return packWorkspace(next, devices);
+  }
+  return packWorkspace([...list, { ...candidate }], devices);
+}
+
+export function upsertWorkspaceItem(ws, candidate, devices = []) {
+  const list = workspaceItems(ws);
+  const idx = list.findIndex(item => matchesItemTarget(item, candidate, devices));
+  if (idx < 0) return ws;
+  const next = list.map((item, i) => (i === idx ? { ...candidate } : item));
+  return packWorkspace(next, devices);
+}
+
+const sameLeafWorkspace = (a, b) => {
   const ma = a?.mode || 'none';
   const mb = b?.mode || 'none';
   if (ma !== mb) return false;
@@ -90,3 +163,77 @@ export const sameWorkspace = (a, b) => {
   }
   return false;
 };
+
+export const sameWorkspace = (a, b) => {
+  const la = workspaceItems(a);
+  const lb = workspaceItems(b);
+  if (la.length !== lb.length) return false;
+  if (la.length === 0) return true;
+  if (la.length === 1) return sameLeafWorkspace(la[0], lb[0]);
+  const used = new Set();
+  for (const ia of la) {
+    const idx = lb.findIndex((ib, j) => !used.has(j) && sameLeafWorkspace(ia, ib));
+    if (idx < 0) return false;
+    used.add(idx);
+  }
+  return true;
+};
+
+export function formatWorkspaceSummary(ws, devices = [], fallbackPc = 'пк') {
+  const items = workspaceItems(ws);
+  if (!items.length) return 'без среды';
+  const fmtOne = (item, compact) => {
+    if (item.mode === 'host') return 'vm Amadeus';
+    if (item.mode === 'vm') {
+      const rp = normRel(item.relPath);
+      return rp !== '.' ? `сервер Amadeus/${rp}` : 'сервер Amadeus/';
+    }
+    if (item.mode === 'pc') {
+      const name = pcDisplayName(item, devices, fallbackPc);
+      if (compact) return name;
+      return [name, item.localPath || item.name].filter(Boolean).join(' · ') || fallbackPc;
+    }
+    return '';
+  };
+  if (items.length === 1) return fmtOne(items[0], false) || 'без среды';
+  return items.map(it => fmtOne(it, true)).filter(Boolean).join(' + ') || 'без среды';
+}
+
+export function formatWorkspaceBadge(ws, devices = [], fitTextFn = (s) => s, fallbackPc = 'пк') {
+  const items = workspaceItems(ws);
+  if (!items.length) return '[среда:без среды]';
+  if (items.length === 1) {
+    const it = items[0];
+    if (it.mode === 'pc') {
+      const devShort = fitTextFn(pcDisplayName(it, devices, fallbackPc), 12, true);
+      return `[среда:${devShort}\\${fitTextFn(it.name || 'папка', 10, true)}]`;
+    }
+    if (it.mode === 'vm') {
+      return `[среда:сервер Amadeus/${fitTextFn(it.name || it.relPath || 'папка', 12, true)}]`;
+    }
+    if (it.mode === 'host') return '[среда:vm Amadeus]';
+  }
+  const parts = items.map(it => {
+    if (it.mode === 'pc') return fitTextFn(pcCompactTag(it, devices, fallbackPc), 10, true);
+    if (it.mode === 'vm') return 'вм';
+    if (it.mode === 'host') return 'vm Amadeus';
+    return '';
+  }).filter(Boolean);
+  return `[среда:${fitTextFn(parts.join(' + '), 24, true)}]`;
+}
+
+export function workspaceSidebarTag(ws) {
+  const items = workspaceItems(ws);
+  if (!items.length) return { text: '', hasHost: false };
+  if (items.length === 1) {
+    const m = items[0].mode;
+    if (m === 'pc') return { text: 'пк', hasHost: false };
+    if (m === 'vm') return { text: 'вм', hasHost: false };
+    if (m === 'host') return { text: 'vm', hasHost: true };
+    return { text: '', hasHost: false };
+  }
+  return {
+    text: `${Math.min(9, items.length)}с`,
+    hasHost: items.some(i => i.mode === 'host'),
+  };
+}

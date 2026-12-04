@@ -14,7 +14,18 @@ import { buildCodexThreadConfig } from "./codex-engine.mjs";
 import { createAmadeusDb } from "./db.mjs";
 import { createPcApprovals } from "./pc-approvals.mjs";
 import { findOnlinePc } from "./pc-workspace-proxy.mjs";
-import { connectionTokens, findWorkspaceDevice, numberDevices, pcDisplayName, sameWorkspace } from "./public/modules/workspace.js";
+import {
+  connectionTokens,
+  findWorkspaceDevice,
+  formatWorkspaceBadge,
+  formatWorkspaceSummary,
+  numberDevices,
+  pcDisplayName,
+  sameWorkspace,
+  toggleWorkspaceItem,
+  upsertWorkspaceItem,
+  workspaceSidebarTag,
+} from "./public/modules/workspace.js";
 import { textWidth } from "./public/framemono/grid.js";
 import { sessionIndicator } from "./public/modules/formatters.js";
 import { PALETTE } from "./public/modules/constants.js";
@@ -1530,6 +1541,266 @@ test("vm Amadeus (host) environment is admin-only and disables bwrap sandbox", a
     assert.ok(userRun);
     assert.equal(userRun.workspaceEnv.unsandboxed, false);
     assert.equal(userRun.workspaceEnv.cwd, path.join(userBase, USER_OWNER));
+  } finally {
+    shutdown();
+    await new Promise((r) => server.close(r));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("multi-workspace checkboxes, multi-PC MCP routing, and binary-safe file transfer work end-to-end", async () => {
+  // 1. Frontend multi-workspace helpers
+  const devices = [
+    { bindingId: "b1", deviceId: "11111111-1111-4111-8111-111111111111", label: "Pecarnya", number: 1, online: true },
+    { bindingId: "b2", deviceId: "22222222-2222-4222-8222-222222222222", label: "DESKTOP-U98VK0F", number: 2, online: true },
+  ];
+  const pc1 = { mode: "pc", bindingId: "b1", deviceId: devices[0].deviceId, deviceLabel: "Pecarnya", name: "alpha" };
+  const pc2 = { mode: "pc", bindingId: "b2", deviceId: devices[1].deviceId, deviceLabel: "DESKTOP-U98VK0F", name: "beta" };
+  const host = { mode: "host", name: "vm Amadeus" };
+
+  let ws = { mode: "none" };
+  assert.equal(formatWorkspaceSummary(ws, devices), "без среды");
+  ws = toggleWorkspaceItem(ws, pc1, devices);
+  assert.equal(ws.mode, "pc");
+  ws = toggleWorkspaceItem(ws, pc2, devices);
+  assert.equal(ws.mode, "multi");
+  assert.equal(ws.items.length, 2);
+  ws = toggleWorkspaceItem(ws, host, devices);
+  assert.equal(ws.items.length, 3);
+  assert.equal(sameWorkspace(ws, { mode: "multi", items: [host, pc2, pc1] }), true);
+  assert.equal(formatWorkspaceSummary(ws, devices), "пк1·Pecarnya + пк2·DESKTOP-U98VK0F + vm Amadeus");
+  assert.equal(formatWorkspaceBadge(ws, devices), "[среда:пк1 + пк2 + vm Amadeus]");
+  assert.deepEqual(workspaceSidebarTag(ws), { text: "3с", hasHost: true });
+
+  ws = upsertWorkspaceItem(ws, { ...pc1, localPath: "C:\\work\\alpha" }, devices);
+  assert.equal(ws.items.find((i) => i.bindingId === "b1").localPath, "C:\\work\\alpha");
+  ws = toggleWorkspaceItem(ws, host, devices);
+  ws = toggleWorkspaceItem(ws, pc2, devices);
+  assert.equal(ws.mode, "pc");
+  ws = toggleWorkspaceItem(ws, pc1, devices);
+  assert.deepEqual(ws, { mode: "none" });
+  assert.equal(formatWorkspaceSummary(ws, devices), "без среды");
+
+  // 2. End-to-end backend + real amadeus-pc-mcp.mjs over HTTP bridge with 2 PCs + сервер Amadeus + vm Amadeus
+  const tmp = makeTempDir("amadeus-multi-ws-");
+  const userBase = path.join(tmp, "user-repos");
+  const mountsRoot = path.join(tmp, "mounts");
+  const hostDropDir = path.join(tmp, "host-drop");
+  fs.mkdirSync(hostDropDir, { recursive: true });
+
+  const dev1Id = devices[0].deviceId;
+  const dev2Id = devices[1].deviceId;
+  const pc1Root = path.join(mountsRoot, dev1Id, "project");
+  const pc2Root = path.join(mountsRoot, dev2Id, "project");
+  fs.mkdirSync(path.join(pc1Root, "bundle", "nested"), { recursive: true });
+  fs.mkdirSync(path.join(pc1Root, "bundle", ".git"), { recursive: true });
+  fs.mkdirSync(pc2Root, { recursive: true });
+
+  const binaryPayload = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff, 0xfe, 0x42]);
+  fs.writeFileSync(path.join(pc1Root, "logo.png"), binaryPayload);
+  fs.writeFileSync(path.join(pc1Root, "hello.txt"), "from pc1\n", "utf8");
+  fs.writeFileSync(path.join(pc1Root, "bundle", "nested", "data.txt"), "nested-ok", "utf8");
+  fs.writeFileSync(path.join(pc1Root, "bundle", ".git", "HEAD"), "ref: refs/heads/main\n", "utf8");
+  fs.writeFileSync(path.join(pc1Root, "bundle", ".env"), "SECRET=nope\n", "utf8");
+  fs.writeFileSync(path.join(pc2Root, "hello.txt"), "from pc2\n", "utf8");
+
+  const vmSubdir = path.join(userBase, ADMIN_OWNER, "shared");
+  fs.mkdirSync(vmSubdir, { recursive: true });
+
+  let capturedMcpSpec = null;
+  let capturedHint = "";
+  const fakeCodex = {
+    name: "codex",
+    isAvailable: () => true,
+    listModels: async () => [
+      { id: "openai/gpt-6.2-astra", shortId: "gpt-6.2-astra", name: "GPT-6.2 Astra", provider: "openai", engine: "codex", reasoning: true, thinkingOptions: ["medium"], isDefault: true },
+    ],
+    getRateLimits: async () => ({ ok: true, providers: [] }),
+    runTurn: async ({ workspaceEnv }) => {
+      capturedMcpSpec = workspaceEnv.mcpPc;
+      capturedHint = workspaceEnv.workspaceHint;
+      return { status: "complete", text: "ok", engineThreadId: "thr_m", engineTurnId: "trn_m", tools: [], execs: [], diffs: [], generatedPaths: [] };
+    },
+    abortTurn: async () => false,
+    answerQuestion: async () => ({ ok: false }),
+    forkSession: async () => ({ engineThreadId: "" }),
+    rewindSession: async () => ({ ok: true }),
+    compactSession: async () => ({ ok: true }),
+    shutdownAll: () => {},
+  };
+  const fakeAgy = {
+    name: "agy",
+    isAvailable: () => false,
+    listModels: async () => [],
+    getRateLimits: async () => ({ ok: false, items: [] }),
+    runTurn: async () => ({ status: "complete", text: "", engineThreadId: "", engineTurnId: "", tools: [], execs: [], diffs: [], generatedPaths: [] }),
+    abortTurn: async () => false,
+    answerQuestion: async () => ({ ok: false }),
+    shutdownAll: () => {},
+  };
+
+  const { server, shutdown } = createChatApiServer({
+    openclawConfig: makeOpenClawConfig(),
+    openclawDir: tmp,
+    dbPath: path.join(tmp, "amadeus.db"),
+    projectsPath: path.join(tmp, "projects.json"),
+    internalKey: INTERNAL_KEY,
+    vmOpts: { userBase },
+    mountsRoot,
+    pilot: async ({ action }) => {
+      if (action === "devices") {
+        return {
+          devices: [
+            { id: dev1Id, binding: "b1", label: "Pecarnya", shares: [{ name: "alpha" }] },
+            { id: dev2Id, binding: "b2", label: "DESKTOP-U98VK0F", shares: [{ name: "beta" }] },
+          ],
+        };
+      }
+      if (action === "bindings") {
+        return {
+          bindings: [
+            { id: "b1", label: "Pecarnya" },
+            { id: "b2", label: "DESKTOP-U98VK0F" },
+          ],
+        };
+      }
+      return {};
+    },
+    codexEngine: fakeCodex,
+    agyEngine: fakeAgy,
+  });
+
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+
+  const callPcMcp = (mcpSpec, rpcCalls) =>
+    new Promise((resolve, reject) => {
+      const child = spawn(mcpSpec.command, mcpSpec.args, {
+        env: { ...process.env, ...mcpSpec.envMap },
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      let out = "";
+      child.stdout.setEncoding("utf8").on("data", (c) => { out += c; });
+      child.on("error", reject);
+      child.on("close", () => {
+        const lines = out.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+        resolve(lines.map((l) => JSON.parse(l)));
+      });
+      for (const req of rpcCalls) child.stdin.write(JSON.stringify(req) + "\n");
+      child.stdin.end();
+    });
+
+  try {
+    // Non-admin cannot bind multi containing host
+    const userSess = await apiCall(port, "POST", "/app/api/sessions", {
+      owner: USER_OWNER,
+      body: { title: "User multi", mirrorTelegram: false },
+    });
+    const forbiddenMulti = await apiCall(port, "POST", "/app/api/sessions/workspace", {
+      owner: USER_OWNER,
+      body: { sessionKey: userSess.data.session.key, mode: "multi", items: [pc1, host] },
+    });
+    assert.equal(forbiddenMulti.status, 403);
+
+    // Admin binds PC1 + PC2 + сервер Amadeus/shared + vm Amadeus
+    const adminSess = await apiCall(port, "POST", "/app/api/sessions", {
+      owner: ADMIN_OWNER,
+      body: { title: "Admin multi", mirrorTelegram: false },
+    });
+    const bindRes = await apiCall(port, "POST", "/app/api/sessions/workspace", {
+      owner: ADMIN_OWNER,
+      body: {
+        sessionKey: adminSess.data.session.key,
+        mode: "multi",
+        items: [pc1, pc2, { mode: "vm", rootId: "personal", relPath: "shared" }, host],
+      },
+    });
+    assert.equal(bindRes.status, 200);
+    assert.equal(bindRes.data.workspace.mode, "multi");
+    assert.equal(bindRes.data.workspace.items.length, 4);
+
+    await apiCall(port, "POST", "/app/api/sessions/send", {
+      owner: ADMIN_OWNER,
+      body: { sessionKey: adminSess.data.session.key, message: "sync" },
+    });
+    await new Promise((r) => setTimeout(r, 120));
+    assert.ok(capturedMcpSpec);
+    assert.equal(capturedMcpSpec.envMap.AMADEUS_PC_MULTI, "1");
+    assert.equal(capturedMcpSpec.envMap.AMADEUS_PC_TRANSFER, "1");
+    assert.match(capturedHint, /pc\.transfer/);
+
+    const mcpRes = await callPcMcp(capturedMcpSpec, [
+      { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} },
+      { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "status", arguments: {} } },
+      { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "read", arguments: { path: "hello.txt" } } },
+      { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "read", arguments: { pc: "pc1", path: "hello.txt" } } },
+      { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "read", arguments: { pc: "пк2", path: "hello.txt" } } },
+      { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "transfer", arguments: { from: "pc1", to: "pc2", paths: ["logo.png"], destDir: "assets" } } },
+      { jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "transfer", arguments: { from: "pc2", to: "vm", paths: ["hello.txt"], destPath: "renamed.txt" } } },
+      { jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "transfer", arguments: { from: "pc1", to: "pc2", paths: ["bundle"], destDir: "imported" } } },
+      { jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "transfer", arguments: { from: "pc1", to: "host", paths: ["logo.png"], destDir: hostDropDir } } },
+    ]);
+
+    const tools = mcpRes[0].result.tools;
+    const readTool = tools.find((t) => t.name === "read");
+    const transferTool = tools.find((t) => t.name === "transfer");
+    assert.ok(readTool.inputSchema.required.includes("pc"));
+    assert.ok(transferTool);
+
+    const statusPayload = JSON.parse(mcpRes[1].result.content[0].text);
+    assert.equal(statusPayload.ok, true);
+    assert.equal(statusPayload.multi, true);
+    assert.equal(statusPayload.pcs.length, 2);
+    assert.equal(statusPayload.pcs[0].connected, true);
+    assert.equal(statusPayload.pcs[1].connected, true);
+
+    const missingPcRead = JSON.parse(mcpRes[2].result.content[0].text);
+    assert.equal(missingPcRead.ok, false);
+    assert.match(missingPcRead.error, /Multiple PCs/);
+
+    const readPc1 = JSON.parse(mcpRes[3].result.content[0].text);
+    assert.equal(readPc1.ok, true);
+    assert.match(readPc1.content, /from pc1/);
+
+    const readPc2 = JSON.parse(mcpRes[4].result.content[0].text);
+    assert.equal(readPc2.ok, true);
+    assert.match(readPc2.content, /from pc2/);
+
+    // Binary transfer PC1 -> PC2
+    const xferBin = JSON.parse(mcpRes[5].result.content[0].text);
+    assert.equal(xferBin.ok, true);
+    assert.equal(xferBin.filesCopied, 1);
+    assert.deepEqual(fs.readFileSync(path.join(pc2Root, "assets", "logo.png")), binaryPayload);
+
+    // Rename transfer PC2 -> VM (сервер Amadeus/shared)
+    const xferVm = JSON.parse(mcpRes[6].result.content[0].text);
+    assert.equal(xferVm.ok, true);
+    assert.equal(fs.readFileSync(path.join(vmSubdir, "renamed.txt"), "utf8"), "from pc2\n");
+
+    // Folder transfer skips .git and blocks .env
+    const xferDir = JSON.parse(mcpRes[7].result.content[0].text);
+    assert.equal(xferDir.ok, true);
+    assert.equal(xferDir.filesCopied, 1);
+    assert.equal(fs.readFileSync(path.join(pc2Root, "imported", "bundle", "nested", "data.txt"), "utf8"), "nested-ok");
+    assert.equal(fs.existsSync(path.join(pc2Root, "imported", "bundle", ".git")), false);
+    assert.equal(fs.existsSync(path.join(pc2Root, "imported", "bundle", ".env")), false);
+
+    // Host transfer PC1 -> vm Amadeus absolute path
+    const xferHost = JSON.parse(mcpRes[8].result.content[0].text);
+    assert.equal(xferHost.ok, true);
+    assert.deepEqual(fs.readFileSync(path.join(hostDropDir, "logo.png")), binaryPayload);
+
+    // Read-only session blocks transfer
+    await apiCall(port, "POST", "/app/api/sessions/patch", {
+      owner: ADMIN_OWNER,
+      body: { sessionKey: adminSess.data.session.key, readOnly: true },
+    });
+    const roRes = await callPcMcp(capturedMcpSpec, [
+      { jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "transfer", arguments: { from: "pc1", to: "pc2", paths: ["hello.txt"] } } },
+    ]);
+    const roPayload = JSON.parse(roRes[0].result.content[0].text);
+    assert.equal(roPayload.ok, false);
+    assert.equal(roPayload.readOnlyBlocked, true);
   } finally {
     shutdown();
     await new Promise((r) => server.close(r));

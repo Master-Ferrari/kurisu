@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { workspaceItems } from "./sandbox.mjs";
 
 const DEFAULT_USER_BASE =
   process.env.AMADEUS_VM_USER_BASE || "/home/nv1c56f5f39540/.openclaw/user-repos";
@@ -731,16 +732,22 @@ export function enrichDiffEntries(entries, { owner = "", workspace = null, userB
   if (!Array.isArray(entries) || !entries.length) return [];
   const ownerStr = String(owner || "");
   const storageRoot = ownerStr ? path.resolve(userBase, ownerStr).replace(/\\/g, "/") : "";
+  const wsItems = workspaceItems(workspace);
+  const vmItem = wsItems.find((i) => i.mode === "vm") || null;
+  const pcItems = wsItems.filter((i) => i.mode === "pc");
   const wsMode = workspace?.mode || "none";
-  const wsVmAbs = wsMode === "vm" && workspace?.absPath ? String(workspace.absPath).replace(/\\/g, "/").replace(/\/+$/, "") : "";
-  const wsPcLocal = wsMode === "pc" && workspace?.localPath ? String(workspace.localPath).trim() : "";
+  const wsVmAbs = vmItem?.absPath ? String(vmItem.absPath).replace(/\\/g, "/").replace(/\/+$/, "") : "";
+  const wsPcLocal = pcItems.find((i) => i.localPath)?.localPath?.trim() || "";
+  const wsPcLocals = pcItems.map((i) => String(i.localPath || "").trim()).filter(Boolean);
+  // wsVmAbs & wsPcLocal computed above from workspaceItems
+  // wsPcLocal computed above from workspaceItems
 
   return entries.map((e) => {
     const rawPath = String(e.path || "").trim();
     const normPosix = rawPath.replace(/\\/g, "/");
     const isWinAbs = /^[A-Za-z]:[\\/]/.test(rawPath);
     const isPosixAbs = normPosix.startsWith("/");
-    const isPcHint = e.sourceHint === "pc" || wsMode === "pc" || isWinAbs;
+    const isPcHint = e.sourceHint === "pc" || pcItems.length > 0 && !isPosixAbs || isWinAbs;
 
     let absVm = "";
     let storageRel = "";
@@ -760,7 +767,15 @@ export function enrichDiffEntries(entries, { owner = "", workspace = null, userB
       }
     } else if (isWinAbs) {
       explorerPath = rawPath;
-      if (wsPcLocal) {
+      for (const pcBase of wsPcLocals) {
+        const lowBase = pcBase.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+        const lowRaw = rawPath.replace(/\//g, "\\").toLowerCase();
+        if (lowRaw.startsWith(lowBase + "\\")) {
+          displayPath = rawPath.slice(pcBase.length + 1).replace(/\\/g, "/");
+          break;
+        }
+      }
+      if (false && wsPcLocal) {
         const lowBase = wsPcLocal.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
         const lowRaw = rawPath.replace(/\//g, "\\").toLowerCase();
         if (lowRaw.startsWith(lowBase + "\\")) {
