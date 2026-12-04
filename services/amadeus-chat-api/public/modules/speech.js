@@ -54,6 +54,7 @@ export function createSpeechPlayer(draw, showNotice) {
       session.clips[index] ??= loadClip(session, index);
       const clip = await session.clips[index];
       if (current !== session || session.version !== version) return;
+      session.durations[index] = clip.duration;
       const source = session.context.createBufferSource();
       source.buffer = clip;
       source.connect(session.context.destination);
@@ -81,6 +82,10 @@ export function createSpeechPlayer(draw, showNotice) {
       const context = new (window.AudioContext || window.webkitAudioContext)();
       session = { key, context, controller: new AbortController(), parts: speechChunks(text), clips: [], version: 0 };
       current = session;
+      session.paused = false;
+      session.index = 0;
+      session.offset = 0;
+      session.durations = [];
       const ready = context.resume();
       draw();
       await ready;
@@ -91,5 +96,36 @@ export function createSpeechPlayer(draw, showNotice) {
     }
   }
 
-  return { start, stop };
+  async function togglePause() {
+    const session = current;
+    if (!session) return;
+    session.paused = !session.paused;
+    draw();
+    try {
+      if (session.paused) await session.context.suspend();
+      else await session.context.resume();
+    } catch {
+      if (current === session) {
+        stop();
+        showNotice('не удалось переключить воспроизведение');
+      }
+    }
+  }
+
+  function rewind() {
+    const session = current;
+    if (!session) return;
+    let index = session.index;
+    let offset = (session.source ? session.context.currentTime - session.startedAt : session.offset) - 5;
+    while (offset < 0 && index > 0) {
+      index--;
+      offset += session.durations[index];
+    }
+    playClip(session, index, Math.max(0, offset));
+  }
+
+  return { start, stop, togglePause, rewind,
+    get key() { return current?.key; },
+    get paused() { return Boolean(current?.paused); },
+  };
 }

@@ -107,15 +107,14 @@ function measureRenderedItemsWidth(arr) {
   return maxW;
 }
 
-function addMessageFooter(items, idx, y, innerW, alignRight, color, menu, timestamp, toggle) {
+function addMessageFooter(items, idx, y, innerW, alignRight, color, menu, media, timestamp, toggle) {
   const edge = alignRight ? Math.max(4, innerW - 2) : 1;
   const available = alignRight ? edge : Math.max(1, innerW - 2);
   const fields = [];
   if (menu) fields.push({ id: `mact-${idx}`, type: 'menu', compact: true, text: '[···]', options: menu, label: 'действия с сообщением' });
+  fields.push(...media);
   if (timestamp) fields.push({ id: `mts-${idx}`, type: 'text', text: timestamp });
-  const fieldWidth = parts => parts.reduce((w, part) => w + textWidth(part.text), Math.max(0, parts.length - 1));
-  const wrapToggle = toggle && 2 + fieldWidth([...fields, toggle]) > available;
-  if (toggle && !wrapToggle) fields.push(toggle);
+  if (toggle) fields.push(toggle);
 
   let x = edge;
   const place = (part) => {
@@ -125,16 +124,17 @@ function addMessageFooter(items, idx, y, innerW, alignRight, color, menu, timest
   };
   place({ id: `mfl-${idx}`, type: 'text', text: alignRight ? '─╯' : '╰─' });
   fields.forEach((field, i) => {
-    if (i) place({ id: `mf-div-${idx}-${i}`, type: 'text', text: '─' });
+    const used = Math.abs(x - edge);
+    if (used + (i ? 1 : 0) + textWidth(field.text) > available) {
+      y++;
+      x = edge;
+    } else if (i) {
+      place({ id: `mf-div-${idx}-${i}`, type: 'text', text: '─' });
+    }
     place(field);
   });
-  const fill = Math.min(timestamp || toggle ? 6 : 8, available - 2 - fieldWidth(fields));
+  const fill = Math.min(timestamp || toggle ? 6 : 8, available - Math.abs(x - edge));
   if (fill > 0) place({ id: `mf-${idx}`, type: 'text', text: '─'.repeat(fill) });
-  if (wrapToggle) {
-    y++;
-    x = edge;
-    place(toggle);
-  }
   return y;
 }
 
@@ -1180,7 +1180,13 @@ export function buildMessageItems(ctx, innerW, viewH) {
       mhItem.text = topText;
 
     }
-    y = addMessageFooter(items, idx, y, innerW, alignRight, railColor, menuOpts, tsLabel, foldButton);
+    const player = ctx.speechPlayer;
+    const media = player?.key === speechKey ? [
+      { id: `tts-pause-${idx}`, type: 'button', text: player.paused ? '[▶]' : '[Ⅱ]', label: player.paused ? 'продолжить' : 'пауза', onActivate: player.togglePause },
+      { id: `tts-stop-${idx}`, type: 'button', text: '[■]', label: 'стоп', onActivate: player.stop },
+      { id: `tts-back-${idx}`, type: 'button', text: '[-5]', label: 'назад на пять секунд', onActivate: player.rewind },
+    ] : [];
+    y = addMessageFooter(items, idx, y, innerW, alignRight, railColor, menuOpts, media, tsLabel, foldButton);
     y += 2;
   }
 
