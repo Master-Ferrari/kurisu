@@ -88,23 +88,445 @@ export async function handleInternalToolsRoutes({
     return true;
   }
 
-  // POST /internal/legacy-chat (scoped bearer-token bridge for agent read_chat / read_legacy_chat MCP tool)
+  const DEFAULT_INLINE_CHAR_BUDGET = 28_000;
+  const MAX_AGENT_SEND_HOPS = 2;
+  const DEFAULT_SEND_WAIT_MS = 85_000;
+
+  function buildChatStateSummary(sess, { isLegacy = false } = {}) {
+    if (!sess) return null;
+    if (isLegacy || sess.legacy) {
+      return {
+        ref: sess.legacyRef || sess.chatRef || "",
+        title: sess.title || "архивный диалог",
+        engine: sess.source === "agy" || sess.engine === "agy" ? "antigravity" : "codex",
+        activeModel: sess.model || "archived",
+        thinkingLevel: sess.thinkingLevel || "medium",
+        readOnly: true,
+        state: "archived_readonly",
+      };
+    }
+    const liveRun = chatOrchestrator.getActiveRun(sess.key);
+    const state = liveRun
+      ? liveRun.pendingQuestion
+        ? "waiting_for_user_answer"
+        : "running"
+      : "idle";
+    return {
+      ref: sess.chatRef,
+      title: sess.title,
+      engine: sess.engine === "agy" ? "antigravity" : "codex",
+      activeModel:
+        sess.model || (sess.engine === "agy" ? "agy/gemini-4-neon" : "openai/gpt-6.2-astra"),
+      thinkingLevel: sess.thinkingLevel || "medium",
+      readOnly: Boolean(sess.readOnly),
+      workspaceMode: sess.workspace?.mode || "none",
+      state,
+      ...(liveRun
+        ? {
+            activeStatus: liveRun.status || "выполняется…",
+            elapsedSeconds: Math.max(0, Math.round((Date.now() - liveRun.startedAt) / 1000)),
+            ...(liveRun.text
+              ? { streamingPreview: String(liveRun.text).slice(-600) }
+              : {}),
+          }
+        : {}),
+    };
+  }
+
+  function buildMessageIndexItem(m) {
+    const cleanOneLine = String(m.text || "").replace(/\s+/g, " ").trim();
+    return {
+      num: m.num,
+      role: m.fromAgentChat ? `user (@kurisu из ${m.fromAgentChat})` : m.role,
+      chars: m.chars,
+      preview:
+        cleanOneLine.length > 140 ? cleanOneLine.slice(0, 140) + "…" : cleanOneLine,
+      ...(m.tools?.length ? { toolsCount: m.tools.length } : {}),
+      ...(m.changedFiles?.length ? { changedFiles: m.changedFiles } : {}),
+    };
+  }
+
+  function stripInternalMsgFields(m, singleMsgCap = DEFAULT_INLINE_CHAR_BUDGET) {
+    const txt = String(m.text || "");
+    const cappedText =
+      txt.length > singleMsgCap
+        ? `${txt.slice(0, singleMsgCap)}\n…[сообщение #${m.num} обрезано до ${singleMsgCap} из ${txt.length} симв.]`
+        : txt;
+    return {
+      num: m.num,
+      role: m.role,
+      ...(m.fromAgentChat ? { fromAgentChat: m.fromAgentChat } : {}),
+      text: cappedText,
+      ...(m.tools ? { tools: m.tools } : {}),
+      ...(m.execs ? { execs: m.execs } : {}),
+      ...(m.changedFiles ? { changedFiles: m.changedFiles } : {}),
+      ...(m.timestamp ? { timestamp: m.timestamp } : {}),
+    };
+  }
+
+  function evaluateStatefulChatRead({
+    owner,
+    callerKey,
+    chatSummary,
+    allMessages,
+    body = {},
+  }) {
+    const totalMessages = allMessages.length;
+    const targetRef = chatSummary.ref;
+    const effectiveCaller = String(callerKey || "__anon__");
+    const maxInlineChars = Math.max(
+      1000,
+      Math.min(
+        60_000,
+        Number(body._testMaxChars || body.maxChars || DEFAULT_INLINE_CHAR_BUDGET) ||
+          DEFAULT_INLINE_CHAR_BUDGET
+      )
+    );
+
+    const hasExplicitRange =
+      (body.fromMessage !== undefined && body.fromMessage !== null) ||
+      (body.toMessage !== undefined && body.toMessage !== null);
+    const q = String(body.query || "").trim().toLowerCase();
+
+    // 1. Explicit range or search query requested by the model
+    if (hasExplicitRange || q) {
+      const fromNum =
+        body.fromMessage !== undefined && body.fromMessage !== null
+          ? Math.max(1, Math.floor(Number(body.fromMessage) || 1))
+          : 1;
+      const toNum =
+        body.toMessage !== undefined && body.toMessage !== null
+          ? Math.min(totalMessages, Math.max(fromNum, Math.floor(Number(body.toMessage) || totalMessages)))
+          : totalMessages;
+
+      let selected = allMessages.filter((m) => m.num >= fromNum && m.num <= toNum);
+      if (q) {
+        selected = selected.filter((m) => m.text.toLowerCase().includes(q));
+      }
+
+      const packed = [];
+      let usedChars = 0;
+      let truncatedByBudget = false;
+      for (const m of selected) {
+        const cost = Math.max(40, m.chars);
+        if (packed.length > 0 && usedChars + cost > maxInlineChars) {
+          truncatedByBudget = true;
+          break;
+        }
+        packed.push(stripInternalMsgFields(m, maxInlineChars));
+        usedChars += Math.min(cost, maxInlineChars);
+      }
+
+      const lastReturnedNum = packed.length ? packed[packed.length - 1].num : 0;
+      if (!q && lastReturnedNum === totalMessages && totalMessages > 0) {
+        db.setAgentReadCursor(
+          owner,
+          effectiveCaller,
+          targetRef,
+          allMessages[totalMessages - 1].cursorVal
+        );
+      }
+
+      return {
+        ok: true,
+        mode: "selected_range",
+        chat: chatSummary,
+        totalMessages,
+        returnedCount: packed.length,
+        ...(packed.length
+          ? {
+              returnedRange: {
+                fromMessage: packed[0].num,
+                toMessage: lastReturnedNum,
+              },
+            }
+          : {}),
+        ...(truncatedByBudget
+          ? {
+              partialSelection: true,
+              remainingIndex: selected
+                .slice(packed.length)
+                .map(buildMessageIndexItem),
+              hint: `Выбранный диапазон превысил лимит (${maxInlineChars} симв.); возвращены сообщения по #${lastReturnedNum}. Запроси следующие по номерам из remainingIndex.`,
+            }
+          : {}),
+        messages: packed,
+      };
+    }
+
+    // 2. Stateful cursor mode: 1st call -> full chat; subsequent call -> only new messages since last read!
+    const resetCursor = Boolean(body.resetCursor);
+    const prevCursor = resetCursor
+      ? 0
+      : db.getAgentReadCursor(owner, effectiveCaller, targetRef);
+
+    let mode = prevCursor === 0 ? "initial_full" : "incremental_new";
+    let candidates = allMessages;
+    if (prevCursor > 0) {
+      const maxCur = totalMessages > 0 ? allMessages[totalMessages - 1].cursorVal : 0;
+      if (totalMessages > 0 && maxCur < prevCursor) {
+        mode = "rewound_full";
+        candidates = allMessages;
+      } else {
+        candidates = allMessages.filter((m) => m.cursorVal > prevCursor);
+      }
+    }
+
+    if (candidates.length === 0) {
+      return {
+        ok: true,
+        mode,
+        chat: chatSummary,
+        totalMessages,
+        newMessagesCount: 0,
+        messages: [],
+        hint:
+          totalMessages > 0
+            ? `Новых сообщений с прошлого вызова нет (все ${totalMessages} сообщ. уже прочитаны этим агентом). Чтобы перечитать конкретные сообщения, передай fromMessage и toMessage (1..${totalMessages}) или resetCursor=true.`
+            : "В диалоге пока нет завершённых сообщений.",
+      };
+    }
+
+    const totalCandidateChars = candidates.reduce((acc, m) => acc + m.chars, 0);
+    if (totalCandidateChars > maxInlineChars) {
+      // Do NOT advance cursor blindly — return compact index so the model chooses which messages to read!
+      return {
+        ok: true,
+        mode,
+        tooLarge: true,
+        selectionRequired: true,
+        chat: chatSummary,
+        totalMessages,
+        unreadMessagesCount: candidates.length,
+        totalChars: totalCandidateChars,
+        maxInlineChars,
+        messages: [],
+        messageIndex: candidates.map(buildMessageIndexItem),
+        hint: `Объём сообщений (${totalCandidateChars} симв.) превышает лимит одного чтения (${maxInlineChars} симв.). Выбери нужные сообщения из messageIndex и вызови read_chat повторно с параметрами fromMessage и toMessage (например fromMessage=${candidates[0].num}, toMessage=${Math.min(candidates[candidates.length - 1].num, candidates[0].num + 4)}).`,
+      };
+    }
+
+    const lastCandidate = candidates[candidates.length - 1];
+    db.setAgentReadCursor(owner, effectiveCaller, targetRef, lastCandidate.cursorVal);
+
+    return {
+      ok: true,
+      mode,
+      chat: chatSummary,
+      totalMessages,
+      returnedCount: candidates.length,
+      messages: candidates.map((m) => stripInternalMsgFields(m, maxInlineChars)),
+    };
+  }
+
+  // POST /internal/legacy-chat (scoped bearer-token bridge for agent read_chat & send_to_chat MCP tools)
   if (req.method === "POST" && pathname === "/internal/legacy-chat") {
     const scope = pcWorkspaceProxy?.verifyAuthHeader(req.headers.authorization);
     if (!scope || (scope.purpose !== "legacy-chat" && scope.purpose !== "pc")) {
       sendJson(res, 403, { ok: false, error: "Unauthorized chat-reference token" });
       return true;
     }
-    const body = (await readJsonBody(req, 128 * 1024)) || {};
+    const body = (await readJsonBody(req, 256 * 1024)) || {};
+    const action = String(body.action || "read").trim().toLowerCase();
     const rawRef = String(body.ref || "").trim();
+    const callerKey = String(scope.sessionKey || "").trim();
 
-    if (!rawRef) {
-      const v3Res = db.readChatForAgent(scope.owner, {});
-      const legRes = legacyReader ? legacyReader.readForAgent(scope.owner, {}) : { archivedDialogs: [] };
+    // --- Action: SEND message from calling agent into another v3 dialog ---
+    if (action === "send") {
+      const cleanMessage = String(body.message || "").trim();
+      if (!rawRef) {
+        sendJson(res, 200, { ok: false, error: "Параметр ref обязателен (например amadeus://chat/<id>)." });
+        return true;
+      }
+      if (!cleanMessage) {
+        sendJson(res, 200, { ok: false, error: "Текст сообщения (message) не может быть пустым." });
+        return true;
+      }
+      if (
+        /amadeus:\/\/legacy\//i.test(rawRef) ||
+        /^legacy:/i.test(rawRef) ||
+        /\bleg_[a-f0-9]{10}\b/i.test(rawRef)
+      ) {
+        sendJson(res, 200, {
+          ok: false,
+          error: "Это архивный диалог v2 (только чтение) — отправить сообщение в него нельзя.",
+        });
+        return true;
+      }
+
+      const targetSession = db.resolveSessionByAgentRef(scope.owner, rawRef);
+      if (!targetSession) {
+        sendJson(res, 200, {
+          ok: false,
+          error: `Целевой диалог "${rawRef}" не найден или принадлежит другому пользователю.`,
+        });
+        return true;
+      }
+      if (callerKey && targetSession.key === callerKey) {
+        sendJson(res, 200, {
+          ok: false,
+          error: "Нельзя отправить сообщение в собственный диалог.",
+        });
+        return true;
+      }
+
+      const callerRun = callerKey ? chatOrchestrator.getActiveRun(callerKey) : null;
+      const callerHopDepth = Number(callerRun?.agentHopDepth || 0);
+      const callerChain = Array.isArray(callerRun?.agentChain)
+        ? callerRun.agentChain
+        : callerKey
+          ? [callerKey]
+          : [];
+
+      if (callerChain.includes(targetSession.key)) {
+        sendJson(res, 200, {
+          ok: false,
+          error: "Отправка заблокирована: обнаружен цикл взаимных вызовов между диалогами.",
+        });
+        return true;
+      }
+      if (callerHopDepth >= MAX_AGENT_SEND_HOPS) {
+        sendJson(res, 200, {
+          ok: false,
+          error: `Достигнут лимит вложенных пересылок между диалогами без участия пользователя (максимум ${MAX_AGENT_SEND_HOPS}).`,
+        });
+        return true;
+      }
+
+      if (chatOrchestrator.getActiveRun(targetSession.key)) {
+        sendJson(res, 200, {
+          ok: false,
+          busy: true,
+          chat: buildChatStateSummary(targetSession),
+          error: "В целевом диалоге сейчас уже выполняется ход. Дождись его завершения или проверь статус через read_chat.",
+        });
+        return true;
+      }
+
+      const callerSession = callerKey ? db.getSession(callerKey, scope.owner) : null;
+      let started;
+      try {
+        started = chatOrchestrator.startTurn({
+          sessionKey: targetSession.key,
+          owner: scope.owner,
+          text: cleanMessage,
+          origin: {
+            source: "agent",
+            sessionKey: callerSession?.key || callerKey || "",
+            sessionTitle: callerSession?.title || "",
+            chatRef: callerSession?.chatRef || "",
+          },
+          agentHopDepth: callerHopDepth + 1,
+          agentChain: [...callerChain, targetSession.key],
+        });
+      } catch (err) {
+        sendJson(res, 200, {
+          ok: false,
+          chat: buildChatStateSummary(targetSession),
+          error: err?.message || "Не удалось запустить ход в целевом диалоге.",
+        });
+        return true;
+      }
+
+      if (callerKey && started.userMessage?.seq) {
+        db.setAgentReadCursor(
+          scope.owner,
+          callerKey,
+          targetSession.chatRef,
+          started.userMessage.seq
+        );
+      }
+
+      const waitForReply = Boolean(body.waitForReply ?? body.wait);
+      if (!waitForReply) {
+        const freshTarget = db.getSession(targetSession.key, scope.owner) || targetSession;
+        sendJson(res, 200, {
+          ok: true,
+          sent: true,
+          waited: false,
+          runId: started.runId,
+          chat: buildChatStateSummary(freshTarget),
+          hint: "Сообщение доставлено, ход запущен в фоне. Проверить ответ можно через read_chat.",
+        });
+        return true;
+      }
+
+      const waitTimeoutMs = Math.max(
+        200,
+        Math.min(
+          DEFAULT_SEND_WAIT_MS,
+          Number(body._testWaitTimeoutMs || DEFAULT_SEND_WAIT_MS) || DEFAULT_SEND_WAIT_MS
+        )
+      );
+      const TIMED_OUT = Symbol("timed_out");
+      let timer = null;
+      const raceRes = await Promise.race([
+        started.completionPromise,
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve(TIMED_OUT), waitTimeoutMs);
+          timer.unref?.();
+        }),
+      ]).finally(() => {
+        if (timer) clearTimeout(timer);
+      });
+
+      const freshTarget = db.getSession(targetSession.key, scope.owner) || targetSession;
+      if (raceRes === TIMED_OUT) {
+        sendJson(res, 200, {
+          ok: true,
+          sent: true,
+          waited: true,
+          completed: false,
+          chat: buildChatStateSummary(freshTarget),
+          hint: "Целевой диалог принял сообщение и продолжает выполнять ход. Проверь готовый ответ позже через read_chat.",
+        });
+        return true;
+      }
+
+      if (callerKey && raceRes?.seq) {
+        db.setAgentReadCursor(scope.owner, callerKey, freshTarget.chatRef, raceRes.seq);
+      }
+
       sendJson(res, 200, {
         ok: true,
-        dialogs: v3Res.dialogs || [],
-        archivedDialogs: legRes.dialogs || legRes.archivedDialogs || [],
+        sent: true,
+        waited: true,
+        completed: true,
+        chat: buildChatStateSummary(freshTarget),
+        reply: raceRes
+          ? {
+              role: "assistant",
+              text: raceRes.text || "",
+              status: raceRes.status || "complete",
+              ...(raceRes.tools?.length ? { tools: raceRes.tools } : {}),
+              ...(raceRes.diffs?.length
+                ? { changedFiles: raceRes.diffs.map((d) => d.path).filter(Boolean) }
+                : {}),
+            }
+          : null,
+      });
+      return true;
+    }
+
+    // --- Action: READ dialog (stateful per-caller cursor + budget-aware messageIndex + live chat status) ---
+    if (!rawRef) {
+      const v3List = db
+        .listSessionsForOwner(scope.owner)
+        .filter((s) => s.key !== callerKey)
+        .slice(0, 50)
+        .map((s) => buildChatStateSummary(s));
+      const legList = legacyReader
+        ? legacyReader
+            .listSessionsForOwner(scope.owner, {
+              overridesMap: db.getLegacyOverridesMap(scope.owner),
+            })
+            .slice(0, 50)
+            .map((s) => buildChatStateSummary(s, { isLegacy: true }))
+        : [];
+      sendJson(res, 200, {
+        ok: true,
+        dialogs: v3List,
+        archivedDialogs: legList,
       });
       return true;
     }
@@ -119,19 +541,69 @@ export async function handleInternalToolsRoutes({
         sendJson(res, 503, { ok: false, error: "Legacy chat archive is unavailable" });
         return true;
       }
-      sendJson(res, 200, legacyReader.readForAgent(scope.owner, body));
+      const legData = legacyReader.getSessionAndMessages(scope.owner, rawRef, {
+        limit: 5000,
+        overridesMap: db.getLegacyOverridesMap(scope.owner),
+      });
+      if (!legData) {
+        sendJson(res, 200, {
+          ok: false,
+          error: `Архивный диалог "${rawRef}" не найден или принадлежит другому пользователю.`,
+        });
+        return true;
+      }
+      const legMessages = (legData.allMessages || []).map((m, i) => {
+        const txt = String(m.text || "").trim();
+        return {
+          num: i + 1,
+          cursorVal: i + 1,
+          role: m.role,
+          text: txt,
+          chars: txt.length,
+          ...(m.tools?.length ? { tools: m.tools } : {}),
+          ...(m.execs?.length
+            ? {
+                execs: m.execs.slice(0, 10).map((e) => ({
+                  cmd: e.cmd || e.command || "",
+                  exitCode: e.exitCode ?? 0,
+                })),
+              }
+            : {}),
+          ...(m.diffs?.length
+            ? { changedFiles: m.diffs.map((d) => d.path).filter(Boolean) }
+            : {}),
+          timestamp: Number(m.timestamp || 0),
+        };
+      });
+      const out = evaluateStatefulChatRead({
+        owner: scope.owner,
+        callerKey,
+        chatSummary: buildChatStateSummary(legData.session, { isLegacy: true }),
+        allMessages: legMessages,
+        body,
+      });
+      sendJson(res, 200, out);
       return true;
     }
 
-    const v3Result = db.readChatForAgent(scope.owner, body);
-    if (!v3Result.ok && legacyReader) {
-      const fallbackLeg = legacyReader.readForAgent(scope.owner, body);
-      if (fallbackLeg?.ok) {
-        sendJson(res, 200, fallbackLeg);
-        return true;
-      }
+    const v3Sess = db.resolveSessionByAgentRef(scope.owner, rawRef);
+    if (!v3Sess) {
+      sendJson(res, 200, {
+        ok: false,
+        error: `Диалог "${rawRef}" не найден или принадлежит другому пользователю.`,
+      });
+      return true;
     }
-    sendJson(res, 200, v3Result);
+
+    const v3Messages = db.getAgentMessagesForSession(v3Sess.key);
+    const out = evaluateStatefulChatRead({
+      owner: scope.owner,
+      callerKey,
+      chatSummary: buildChatStateSummary(v3Sess),
+      allMessages: v3Messages,
+      body,
+    });
+    sendJson(res, 200, out);
     return true;
   }
 

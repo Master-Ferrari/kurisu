@@ -113,6 +113,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     showNotice,
     getNative,
     activeSession,
+    selectSession,
     isSelfChatActive,
     getQueueForSession,
     sendQueuedItemNow,
@@ -380,8 +381,17 @@ export function buildMessageItems(ctx, innerW, viewH) {
         (hl.timestamp && m.timestamp && Number(hl.timestamp) === Number(m.timestamp) && String(m.text || '').trim() === String(hl.text || '').trim()));
     rowMap.push({ idx, entryId: m.entryId || '', timestamp: Number(m.timestamp || 0), text: String(m.text || '').trim(), y });
     const railColor = isHighlighted ? PALETTE.green : PALETTE.dim;
-    const who = isSelfChatActive() && m.origin?.role === 'assistant' ? '@kurisu' : isUser ? myNick : '@kurisu';
-    const originTag = isSelfChatActive() && m.origin?.sessionTitle ? ` · из: ${m.origin.sessionTitle}` : '';
+    const isAgentOrigin = isUser && m.origin?.source === 'agent';
+    const who =
+      (isSelfChatActive() && m.origin?.role === 'assistant') || isAgentOrigin
+        ? '@kurisu'
+        : isUser
+          ? myNick
+          : '@kurisu';
+    const originTag =
+      (isSelfChatActive() || isAgentOrigin) && m.origin?.sessionTitle
+        ? ` · из: ${m.origin.sessionTitle}`
+        : '';
 
     // Actions dropdown (···) on finished messages AND queued messages
     let menuOpts = null;
@@ -440,6 +450,12 @@ export function buildMessageItems(ctx, innerW, viewH) {
           );
         }
       } else {
+        if (isAgentOrigin && m.origin?.sessionKey) {
+          opts.push({
+            text: 'открыть диалог-источник',
+            onActivate: () => selectSession?.(m.origin.sessionKey),
+          });
+        }
         opts.push({
           text: 'отправить в самочат',
           onActivate: () => forwardMessageToSelfChat(m),

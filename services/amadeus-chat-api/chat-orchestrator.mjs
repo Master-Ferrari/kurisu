@@ -156,6 +156,8 @@ export function createChatOrchestrator(opts) {
     thinkingOverride = "",
     origin = { source: "web" },
     inboundTgMessageId = 0,
+    agentHopDepth = 0,
+    agentChain = null,
   }) {
     const ownerStr = String(owner);
     let session = db.getSession(sessionKey, ownerStr);
@@ -252,6 +254,8 @@ export function createChatOrchestrator(opts) {
       tools: [],
       steps: [],
       pendingQuestion: null,
+      agentHopDepth: Math.max(0, Number(agentHopDepth) || 0),
+      agentChain: Array.isArray(agentChain) ? [...agentChain] : [session.key],
     };
     activeRuns.set(session.key, liveRun);
 
@@ -278,10 +282,15 @@ export function createChatOrchestrator(opts) {
         isAdmin,
       });
 
+      const promptTextForEngine =
+        origin?.source === "agent"
+          ? `[Сообщение от @kurisu из соседнего диалога${origin.sessionTitle ? ` «${origin.sessionTitle}»` : ""}${origin.chatRef ? ` (${origin.chatRef})` : ""}]\n\n${cleanUserText}`
+          : cleanUserText;
+
       try {
         const result = await engine.runTurn({
           session,
-          text: cleanUserText,
+          text: promptTextForEngine,
           attachments: engineAttachments,
           recentMessages: recentMessagesPrior,
           workspaceEnv,
@@ -400,8 +409,8 @@ export function createChatOrchestrator(opts) {
           status: result.status,
         });
 
-        // Mark unread if originated from Telegram or background
-        if (origin?.source === "telegram") {
+        // Mark unread if originated from Telegram or another dialog's agent
+        if (origin?.source === "telegram" || origin?.source === "agent") {
           db.patchSession(session.key, ownerStr, { unread: true, touchUpdatedAt: false });
         }
 

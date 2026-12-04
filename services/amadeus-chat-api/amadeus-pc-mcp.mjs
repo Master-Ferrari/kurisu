@@ -101,11 +101,11 @@ function callPcBridge(tool, args = {}) {
   return callHttpJson(PC_API_URL, PC_TOKEN, { tool, args }, reqTimeout);
 }
 
-function callLegacyChatBridge(args = {}) {
+function callLegacyChatBridge(args = {}, reqTimeout = 25_000) {
   if (!LEGACY_API_URL || !LEGACY_TOKEN) {
-    return Promise.resolve({ ok: false, error: "Legacy chat archive bridge is not configured" });
+    return Promise.resolve({ ok: false, error: "Amadeus chat bridge is not configured" });
   }
-  return callHttpJson(LEGACY_API_URL, LEGACY_TOKEN, args, 20_000);
+  return callHttpJson(LEGACY_API_URL, LEGACY_TOKEN, args, reqTimeout);
 }
 
 function pilotCall(payload) {
@@ -519,7 +519,7 @@ const TOOLS = [
 const CHAT_REF_TOOL = {
   name: "read_chat",
   description:
-    "Read another Amadeus conversation belonging to this user — either a current dialog (amadeus://chat/<id>) or an archived v2 dialog (amadeus://legacy/leg_<id>), or omit ref to list the user's dialogs. Always call this tool when the user references amadeus://chat/... or amadeus://legacy/...",
+    "Read another Amadeus dialog belonging to this user (amadeus://chat/<id> or archived amadeus://legacy/leg_<id>), or omit ref to list dialogs. First call loads the full dialog; subsequent calls from this agent automatically load ONLY new messages added since the last call. If the text exceeds the single-call size budget, returns messageIndex so you can select specific messages via fromMessage/toMessage. Always returns the target dialog's active engine/model and live run state.",
   inputSchema: {
     type: "object",
     properties: {
@@ -528,25 +528,60 @@ const CHAT_REF_TOOL = {
         description:
           "Dialog reference URI such as amadeus://chat/<id> or amadeus://legacy/leg_<id> (omit to list dialogs)",
       },
+      fromMessage: {
+        type: "integer",
+        minimum: 1,
+        description:
+          "Optional 1-based start message number when reading specific messages from messageIndex or re-reading earlier history",
+      },
+      toMessage: {
+        type: "integer",
+        minimum: 1,
+        description:
+          "Optional 1-based end message number (inclusive) when reading specific messages from messageIndex",
+      },
       query: {
         type: "string",
-        description: "Optional substring filter to search inside the dialog",
+        description: "Optional case-insensitive substring filter inside the dialog",
       },
-      offset: {
-        type: "integer",
-        description: "Optional 0-based message index offset for pagination",
-      },
-      limit: {
-        type: "integer",
-        description: "Max messages to return (1..120, default 60; returns most recent when offset is omitted)",
+      resetCursor: {
+        type: "boolean",
+        description: "Set true only if you need to reset your incremental read cursor and re-read from the start",
       },
     },
   },
 };
 
+const SEND_TO_CHAT_TOOL = {
+  name: "send_to_chat",
+  description:
+    "Send a message into another live Amadeus dialog (amadeus://chat/<id>) belonging to the same user. Set waitForReply=true if you want to wait for that dialog's agent to finish answering and receive its reply directly; leave waitForReply=false to trigger the turn in the background and check later via read_chat.",
+  inputSchema: {
+    type: "object",
+    required: ["ref", "message"],
+    properties: {
+      ref: {
+        type: "string",
+        description: "Target live dialog reference URI (amadeus://chat/<id>)",
+      },
+      message: {
+        type: "string",
+        description: "Message text to send to the target dialog",
+      },
+      waitForReply: {
+        type: "boolean",
+        description:
+          "If true, wait for the target dialog's agent to reply and return its response. If false (default), start asynchronously and return immediately.",
+      },
+    },
+  },
+};
+
+const INTER_CHAT_TOOLS = [CHAT_REF_TOOL, SEND_TO_CHAT_TOOL];
+
 const ACTIVE_TOOLS = ONLY_LEGACY
-  ? [CHAT_REF_TOOL]
-  : [...TOOLS, ...(LEGACY_API_URL && LEGACY_TOKEN ? [CHAT_REF_TOOL] : [])];
+  ? INTER_CHAT_TOOLS
+  : [...TOOLS, ...(LEGACY_API_URL && LEGACY_TOKEN ? INTER_CHAT_TOOLS : [])];
 
 const TOOL_ALIASES = {
   amadeus_status: "status",
@@ -560,6 +595,8 @@ const TOOL_ALIASES = {
   amadeus_read_chat: "read_chat",
   amadeus_legacy_chat: "read_chat",
   amadeus_read_legacy_chat: "read_chat",
+  amadeus_send_to_chat: "send_to_chat",
+  send_chat: "send_to_chat",
 };
 const VALID_TOOLS = new Set(ACTIVE_TOOLS.map((t) => t.name));
 
@@ -578,7 +615,8 @@ rl.on("close", () => {
   stdinClosed = true;
   maybeExit();
 });
-rl.on("line", async (line) => {
+let lineQueue = Promise.resolve();
+rl.on("line", (line) => {
   const trimmed = line.trim();
   if (!trimmed) return;
   let req;
@@ -590,64 +628,72 @@ rl.on("line", async (line) => {
   const { id, method, params } = req;
   if (id === undefined || id === null) return; // Notification
   inFlight++;
-  try {
-    if (method === "initialize") {
-      send({
-        jsonrpc: "2.0",
-        id,
-        result: {
-          protocolVersion: params?.protocolVersion || "2024-11-05",
-          capabilities: { tools: {} },
-          serverInfo: { name: ONLY_LEGACY ? "amadeus" : "pc", version: "3.0.0" },
-        },
-      });
-      return;
-    }
-    if (method === "ping") {
-      send({ jsonrpc: "2.0", id, result: {} });
-      return;
-    }
-    if (method === "tools/list") {
-      send({ jsonrpc: "2.0", id, result: { tools: ACTIVE_TOOLS } });
-      return;
-    }
-    if (method === "tools/call") {
-      const rawName = String(params?.name || "");
-      const name = TOOL_ALIASES[rawName] || rawName;
-      const args = params?.arguments && typeof params.arguments === "object" ? params.arguments : {};
-      if (!VALID_TOOLS.has(name)) {
-        send({ jsonrpc: "2.0", id, error: { code: -32601, message: `Unknown tool: ${rawName}` } });
+  lineQueue = lineQueue.then(async () => {
+    try {
+      if (method === "initialize") {
+        send({
+          jsonrpc: "2.0",
+          id,
+          result: {
+            protocolVersion: params?.protocolVersion || "2024-11-05",
+            capabilities: { tools: {} },
+            serverInfo: { name: ONLY_LEGACY ? "amadeus" : "pc", version: "3.0.0" },
+          },
+        });
         return;
       }
-      let payload;
-      if (name === "read_chat") {
-        payload = await callLegacyChatBridge(args);
-      } else if (PC_API_URL && PC_TOKEN) {
-        payload = await callPcBridge(name, args);
-      } else {
-        if (name === "status") payload = await toolStatus();
-        else if (name === "list") payload = await toolList(args);
-        else if (name === "read") payload = await toolRead(args);
-        else if (name === "edit") payload = await toolEdit(args);
-        else if (name === "write") payload = await toolWrite(args);
-        else if (name === "search") payload = await toolSearch(args);
-        else if (name === "exec") payload = await toolExec(args);
+      if (method === "ping") {
+        send({ jsonrpc: "2.0", id, result: {} });
+        return;
       }
-      send({
-        jsonrpc: "2.0",
-        id,
-        result: {
-          content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
-          isError: payload?.ok === false,
-        },
-      });
-      return;
+      if (method === "tools/list") {
+        send({ jsonrpc: "2.0", id, result: { tools: ACTIVE_TOOLS } });
+        return;
+      }
+      if (method === "tools/call") {
+        const rawName = String(params?.name || "");
+        const name = TOOL_ALIASES[rawName] || rawName;
+        const args = params?.arguments && typeof params.arguments === "object" ? params.arguments : {};
+        if (!VALID_TOOLS.has(name)) {
+          send({ jsonrpc: "2.0", id, error: { code: -32601, message: `Unknown tool: ${rawName}` } });
+          return;
+        }
+        let payload;
+        if (name === "read_chat") {
+          payload = await callLegacyChatBridge({ ...args, action: "read" }, 25_000);
+        } else if (name === "send_to_chat") {
+          const wantsWait = Boolean(args.waitForReply ?? args.wait);
+          payload = await callLegacyChatBridge(
+            { ...args, action: "send" },
+            wantsWait ? 95_000 : 25_000
+          );
+        } else if (PC_API_URL && PC_TOKEN) {
+          payload = await callPcBridge(name, args);
+        } else {
+          if (name === "status") payload = await toolStatus();
+          else if (name === "list") payload = await toolList(args);
+          else if (name === "read") payload = await toolRead(args);
+          else if (name === "edit") payload = await toolEdit(args);
+          else if (name === "write") payload = await toolWrite(args);
+          else if (name === "search") payload = await toolSearch(args);
+          else if (name === "exec") payload = await toolExec(args);
+        }
+        send({
+          jsonrpc: "2.0",
+          id,
+          result: {
+            content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+            isError: payload?.ok === false,
+          },
+        });
+        return;
+      }
+      send({ jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${method}` } });
+    } catch (err) {
+      send({ jsonrpc: "2.0", id, error: { code: -32000, message: err instanceof Error ? err.message : String(err) } });
+    } finally {
+      inFlight--;
+      maybeExit();
     }
-    send({ jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${method}` } });
-  } catch (err) {
-    send({ jsonrpc: "2.0", id, error: { code: -32000, message: err instanceof Error ? err.message : String(err) } });
-  } finally {
-    inFlight--;
-    maybeExit();
-  }
+  });
 });

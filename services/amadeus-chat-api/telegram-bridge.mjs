@@ -137,7 +137,12 @@ export function createTelegramBridge({
       return 0;
     }
 
-    const prefix = message.role === "user" ? "💻 Из Amadeus:\n" : "";
+    const prefix =
+      message.role === "user"
+        ? message.origin?.source === "agent"
+          ? `🤖 @kurisu${message.origin.sessionTitle ? ` (из «${message.origin.sessionTitle}»)` : ""}:\n`
+          : "💻 Из Amadeus:\n"
+        : "";
     const fullText = message.text ? `${prefix}${message.text}` : prefix.trim();
     const chunks = splitTelegramText(fullText);
 

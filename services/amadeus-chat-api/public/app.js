@@ -33,7 +33,7 @@ import {
 } from './modules/formatters.js';
 import { buildArtifactsPaneItems as buildArtifactsPaneItemsMod } from './modules/artifacts-pane.js?v=3.0.6';
 import { setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.6';
-import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.6';
+import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.7';
 import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.6';
 
 function loadPref(key, fallback) {

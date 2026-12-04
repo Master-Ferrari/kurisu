@@ -735,7 +735,7 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
     openclawConfig: makeOpenClawConfig(),
   });
 
-  let capturedMcpSpec = null;
+  const mcpSpecsBySession = new Map();
   const mockCodexEngine = {
     name: "codex",
     isAvailable: () => true,
@@ -743,9 +743,11 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
       { id: "openai/gpt-6.2-astra", shortId: "gpt-6.2-astra", name: "GPT-6.2 Astra", provider: "openai", engine: "codex", thinkingOptions: ["medium"], isDefault: true },
     ],
     getRateLimits: async () => ({ ok: true, updatedAt: Date.now(), providers: [] }),
-    runTurn: async ({ text, workspaceEnv, onThreadReady }) => {
+    runTurn: async ({ session, text, workspaceEnv, onThreadReady }) => {
       onThreadReady?.({ engineThreadId: "thr_mcp_test", engineCwd: tmp });
-      capturedMcpSpec = workspaceEnv?.mcpAmadeus || null;
+      if (session?.key && workspaceEnv?.mcpAmadeus) {
+        mcpSpecsBySession.set(session.key, workspaceEnv.mcpAmadeus);
+      }
       return {
         status: "complete",
         text: `Проверил: ${text}`,
@@ -911,14 +913,15 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
       body: { title: "Личный v3 чат юзера", engine: "codex", mirrorTelegram: false },
     });
 
-    // 5. End-to-end stdio MCP `amadeus-pc-mcp.mjs` test with real workspaceEnv.mcpAmadeus spec!
-    assert.ok(capturedMcpSpec?.envMap?.AMADEUS_LEGACY_TOKEN, "resolveExecutionWorkspace should inject mcpAmadeus with legacy-chat token");
+    // 5. End-to-end stdio MCP `amadeus-pc-mcp.mjs` test with real workspaceEnv.mcpAmadeus spec for Chat A!
+    const specA = mcpSpecsBySession.get(keyA);
+    assert.ok(specA?.envMap?.AMADEUS_LEGACY_TOKEN, "resolveExecutionWorkspace should inject mcpAmadeus with legacy-chat token");
     const callMcp = (requests) =>
       new Promise((resolve, reject) => {
-        const proc = spawn(capturedMcpSpec.command, capturedMcpSpec.args, {
+        const proc = spawn(specA.command, specA.args, {
           env: {
             ...process.env,
-            ...capturedMcpSpec.envMap,
+            ...specA.envMap,
           },
           stdio: ["pipe", "pipe", "pipe"],
         });
@@ -942,32 +945,116 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
         proc.stdin.end();
       });
 
+    const chatBRef = c2.data.session.chatRef;
     const mcpResponses = await callMcp([
       { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} },
       { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "read_chat", arguments: { ref: chatARef } } },
-      { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "read_legacy_chat", arguments: { ref: adminLegacy.legacySnippet } } },
-      { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "read_chat", arguments: { ref: userLegacy.legacyRef } } },
-      { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "read_chat", arguments: { ref: userV3.data.session.chatRef } } },
+      { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "read_chat", arguments: { ref: chatARef } } },
+      { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "read_legacy_chat", arguments: { ref: adminLegacy.legacySnippet } } },
+      { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "read_chat", arguments: { ref: userLegacy.legacyRef } } },
+      { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "read_chat", arguments: { ref: userV3.data.session.chatRef } } },
+      { jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "send_to_chat", arguments: { ref: chatARef, message: "Пишу сам себе", waitForReply: true } } },
+      { jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "send_to_chat", arguments: { ref: chatBRef, message: "Привет из чата А!", waitForReply: true } } },
+      { jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "read_chat", arguments: { ref: chatBRef } } },
     ]);
-    assert.equal(mcpResponses.length, 5);
+    assert.equal(mcpResponses.length, 9);
     const listedTools = mcpResponses[0].result.tools.map((t) => t.name);
-    assert.deepEqual(listedTools, ["read_chat"]);
+    assert.deepEqual(listedTools, ["read_chat", "send_to_chat"]);
 
+    // 1st call -> full load + chat metadata (activeModel, state)
     const ownV3Res = JSON.parse(mcpResponses[1].result.content[0].text);
     assert.equal(ownV3Res.ok, true);
+    assert.equal(ownV3Res.mode, "initial_full");
+    assert.equal(ownV3Res.chat.activeModel, "openai/gpt-6.2-astra");
+    assert.equal(ownV3Res.chat.state, "idle");
     assert.equal(ownV3Res.messages.length, 2);
     assert.match(ownV3Res.messages[0].text, /Недописанная мысль в чате А/);
 
-    const ownLegacyRes = JSON.parse(mcpResponses[2].result.content[0].text);
+    // 2nd call -> incremental load with 0 new messages!
+    const secondReadSame = JSON.parse(mcpResponses[2].result.content[0].text);
+    assert.equal(secondReadSame.ok, true);
+    assert.equal(secondReadSame.mode, "incremental_new");
+    assert.equal(secondReadSame.newMessagesCount, 0);
+    assert.equal(secondReadSame.messages.length, 0);
+
+    const ownLegacyRes = JSON.parse(mcpResponses[3].result.content[0].text);
     assert.equal(ownLegacyRes.ok, true);
+    assert.equal(ownLegacyRes.chat.state, "archived_readonly");
     assert.equal(ownLegacyRes.messages.length, 2);
     assert.match(ownLegacyRes.messages[1].text, /24785/);
 
-    const crossLegacyRes = JSON.parse(mcpResponses[3].result.content[0].text);
+    const crossLegacyRes = JSON.parse(mcpResponses[4].result.content[0].text);
     assert.equal(crossLegacyRes.ok, false, "Agent must NOT be able to read another owner's legacy chat");
 
-    const crossV3Res = JSON.parse(mcpResponses[4].result.content[0].text);
+    const crossV3Res = JSON.parse(mcpResponses[5].result.content[0].text);
     assert.equal(crossV3Res.ok, false, "Agent must NOT be able to read another owner's v3 chat");
+
+    // Self-send blocked (`capturedMcpSpec` belongs to keyA -> chatARef)
+    const selfSendRes = JSON.parse(mcpResponses[6].result.content[0].text);
+    assert.equal(selfSendRes.ok, false);
+
+    // send_to_chat(waitForReply=true) from Chat A -> Chat B returns Chat B's reply AND advances cursor!
+    const sendWaitRes = JSON.parse(mcpResponses[7].result.content[0].text);
+    assert.equal(sendWaitRes.ok, true);
+    assert.equal(sendWaitRes.waited, true);
+    assert.equal(sendWaitRes.completed, true);
+    assert.match(sendWaitRes.reply.text, /Привет из чата А!/);
+
+    const readBAfterWait = JSON.parse(mcpResponses[8].result.content[0].text);
+    assert.equal(readBAfterWait.ok, true);
+    assert.equal(readBAfterWait.mode, "incremental_new");
+    assert.equal(readBAfterWait.newMessagesCount, 0, "Cursor already includes reply returned by waitForReply=true");
+
+    // Verify Chat B history stores origin={source:'agent', sessionTitle:'Чат А'} for UI `@kurisu · из: Чат А` header!
+    const histB = await apiCall(port, "GET", `/app/api/sessions/history?key=${encodeURIComponent(keyB)}`, { owner: ADMIN_OWNER });
+    assert.equal(histB.data.messages[0].origin?.source, "agent");
+    assert.equal(histB.data.messages[0].origin?.sessionTitle, "Чат А");
+
+    // Add a large message to Chat B & verify incremental `tooLarge` -> `messageIndex` -> `fromMessage`/`toMessage` selection!
+    const bigText = "Длинный отчёт. ".repeat(120); // ~1800 chars
+    await apiCall(port, "POST", "/app/api/sessions/send", {
+      owner: ADMIN_OWNER,
+      body: { sessionKey: keyB, message: bigText },
+    });
+    await new Promise((r) => setTimeout(r, 100));
+
+    const budgetMcp = await callMcp([
+      {
+        jsonrpc: "2.0",
+        id: 10,
+        method: "tools/call",
+        params: { name: "read_chat", arguments: { ref: chatBRef, _testMaxChars: 1000 } },
+      },
+      {
+        jsonrpc: "2.0",
+        id: 11,
+        method: "tools/call",
+        params: { name: "read_chat", arguments: { ref: chatBRef, fromMessage: 3, toMessage: 4 } },
+      },
+      {
+        jsonrpc: "2.0",
+        id: 12,
+        method: "tools/call",
+        params: { name: "read_chat", arguments: { ref: chatBRef } },
+      },
+    ]);
+    const tooLargeRes = JSON.parse(budgetMcp[0].result.content[0].text);
+    assert.equal(tooLargeRes.ok, true);
+    assert.equal(tooLargeRes.mode, "incremental_new");
+    assert.equal(tooLargeRes.tooLarge, true);
+    assert.equal(tooLargeRes.selectionRequired, true);
+    assert.equal(tooLargeRes.messageIndex.length, 2);
+    assert.equal(tooLargeRes.messageIndex[0].num, 3);
+    assert.equal(tooLargeRes.messageIndex[1].num, 4);
+
+    const selectedSliceRes = JSON.parse(budgetMcp[1].result.content[0].text);
+    assert.equal(selectedSliceRes.ok, true);
+    assert.equal(selectedSliceRes.mode, "selected_range");
+    assert.equal(selectedSliceRes.messages.length, 2);
+    assert.equal(selectedSliceRes.messages[0].num, 3);
+
+    const afterSelectRes = JSON.parse(budgetMcp[2].result.content[0].text);
+    assert.equal(afterSelectRes.newMessagesCount, 0, "Reading through final message advances cursor");
 
     // 6. Deleting legacy session hides it in UI overrides without removing row from amadeus-legacy-archive.db
     const delLegacy = await apiCall(port, "POST", "/app/api/sessions/delete", {

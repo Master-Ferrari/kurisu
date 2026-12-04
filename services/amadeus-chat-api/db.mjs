@@ -202,6 +202,15 @@ export function createAmadeusDb({ dbPath }) {
       updated_at INTEGER NOT NULL,
       PRIMARY KEY (owner, legacy_key)
     ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS agent_read_cursors (
+      owner TEXT NOT NULL,
+      caller_key TEXT NOT NULL,
+      target_ref TEXT NOT NULL,
+      last_cursor INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (owner, caller_key, target_ref)
+    ) STRICT;
   `);
 
   // Recover any stale streaming messages from an abrupt process crash/restart
@@ -1117,6 +1126,91 @@ export function createAmadeusDb({ dbPath }) {
     };
   }
 
+  function getAgentReadCursor(owner, callerKey, targetRef) {
+    if (!owner || !callerKey || !targetRef) return 0;
+    const row = db
+      .prepare(
+        "SELECT last_cursor FROM agent_read_cursors WHERE owner = ? AND caller_key = ? AND target_ref = ?"
+      )
+      .get(String(owner), String(callerKey), String(targetRef));
+    return Number(row?.last_cursor || 0);
+  }
+
+  function setAgentReadCursor(owner, callerKey, targetRef, cursorVal) {
+    if (!owner || !callerKey || !targetRef) return;
+    const val = Math.max(0, Math.floor(Number(cursorVal) || 0));
+    db.prepare(`
+      INSERT INTO agent_read_cursors (owner, caller_key, target_ref, last_cursor, updated_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(owner, caller_key, target_ref) DO UPDATE SET
+        last_cursor = excluded.last_cursor,
+        updated_at = excluded.updated_at
+    `).run(String(owner), String(callerKey), String(targetRef), val, Date.now());
+  }
+
+  function resolveSessionByAgentRef(owner, rawRef) {
+    const ownerStr = String(owner || "");
+    if (!isValidOwner(ownerStr)) return null;
+    const normId = normalizeV3ChatRef(rawRef);
+    if (!normId) return null;
+    const sessions = listSessionsForOwner(ownerStr);
+    return (
+      sessions.find(
+        (s) =>
+          s.key === rawRef ||
+          s.chatRef.toLowerCase() === `amadeus://chat/${normId}` ||
+          s.key.toLowerCase().endsWith(`:${normId}`)
+      ) || null
+    );
+  }
+
+  function getAgentMessagesForSession(sessionKey) {
+    const allRows = db
+      .prepare(
+        `SELECT seq, entry_id, role, text, tools_json, execs_json, diffs_json, origin_json, status, created_at
+         FROM messages
+         WHERE session_key = ? AND role IN ('user', 'assistant')
+         ORDER BY seq ASC`
+      )
+      .all(String(sessionKey || ""));
+
+    const out = [];
+    for (const r of allRows) {
+      if (r.status === "streaming") continue;
+      const tools = safeJsonParse(r.tools_json, []);
+      const execs = safeJsonParse(r.execs_json, []);
+      const diffs = safeJsonParse(r.diffs_json, []);
+      const origin = safeJsonParse(r.origin_json, null);
+      const cleanText = String(r.text || "").trim();
+      if (!cleanText && !tools.length && !execs.length && !diffs.length) continue;
+      const num = out.length + 1;
+      out.push({
+        num,
+        cursorVal: Number(r.seq),
+        role: r.role,
+        ...(origin?.source === "agent"
+          ? {
+              fromAgentChat: origin.chatRef || origin.sessionTitle || "@kurisu",
+            }
+          : {}),
+        text: cleanText,
+        chars: cleanText.length,
+        ...(tools.length ? { tools } : {}),
+        ...(execs.length
+          ? {
+              execs: execs.slice(0, 10).map((e) => ({
+                cmd: e.command || e.cmd || "",
+                exitCode: e.exitCode ?? 0,
+              })),
+            }
+          : {}),
+        ...(diffs.length ? { changedFiles: diffs.map((d) => d.path).filter(Boolean) } : {}),
+        timestamp: Number(r.created_at || 0),
+      });
+    }
+    return out;
+  }
+
   function close() {
     try {
       db.close();
@@ -1151,6 +1245,10 @@ export function createAmadeusDb({ dbPath }) {
     setDraft,
     getLegacyOverridesMap,
     upsertLegacyOverride,
+    getAgentReadCursor,
+    setAgentReadCursor,
+    resolveSessionByAgentRef,
+    getAgentMessagesForSession,
     readChatForAgent,
     close,
   };
