@@ -2227,7 +2227,7 @@ export class FrameMono {
       lines.forEach((line, i) => {
         this.grid.write(item.x, item.y + i, line, {
           color: isPlaceholder ? item.placeholderColor ?? p.placeholder ?? '#866e98' : color,
-          alpha: item.disabled ? 0.42 : 1,
+          alpha: (item.alpha ?? 1) * (item.disabled ? 0.42 : 1),
           bg: item.bg ?? (item.type === 'input' ? p.surface : undefined),
         });
         if (held && ['button', 'menu', 'link'].includes(item.type)) this.emboldenButton(item.x, item.y + i, line);

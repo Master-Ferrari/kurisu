@@ -6,6 +6,7 @@ import { buildChatSettingsCardItems } from './modals.js?v=3.0.6';
 
 const messageLayoutCache = new WeakMap();
 const MAX_VARIANTS_PER_MSG = 3;
+const PREVIEW_ROWS = 20;
 
 const PREVIEWABLE_FILE_EXT_RE =
   /\.(?:md|markdown|txt|json|jsonl|log|csv|tsv|yml|yaml|toml|ini|cfg|conf|js|mjs|cjs|ts|tsx|jsx|cs|csproj|sln|gd|tscn|tres|py|go|rs|c|cc|cpp|h|hpp|java|kt|rb|php|sh|bash|zsh|ps1|bat|cmd|sql|html|htm|css|scss|xml|svg)$/i;
@@ -106,6 +107,37 @@ function measureRenderedItemsWidth(arr) {
   return maxW;
 }
 
+function addMessageFooter(items, idx, y, innerW, alignRight, color, menu, timestamp, toggle) {
+  const edge = alignRight ? Math.max(4, innerW - 2) : 1;
+  const available = alignRight ? edge : Math.max(1, innerW - 2);
+  const fields = [];
+  if (menu) fields.push({ id: `mact-${idx}`, type: 'menu', compact: true, text: '[···]', options: menu, label: 'действия с сообщением' });
+  if (timestamp) fields.push({ id: `mts-${idx}`, type: 'text', text: timestamp });
+  const fieldWidth = parts => parts.reduce((w, part) => w + textWidth(part.text), Math.max(0, parts.length - 1));
+  const wrapToggle = toggle && 2 + fieldWidth([...fields, toggle]) > available;
+  if (toggle && !wrapToggle) fields.push(toggle);
+
+  let x = edge;
+  const place = (part) => {
+    const width = textWidth(part.text);
+    items.push({ color, ...part, width, x: alignRight ? x - width + 1 : x, y });
+    x += alignRight ? -width : width;
+  };
+  place({ id: `mfl-${idx}`, type: 'text', text: alignRight ? '─╯' : '╰─' });
+  fields.forEach((field, i) => {
+    if (i) place({ id: `mf-div-${idx}-${i}`, type: 'text', text: '─' });
+    place(field);
+  });
+  const fill = Math.min(timestamp || toggle ? 6 : 8, available - 2 - fieldWidth(fields));
+  if (fill > 0) place({ id: `mf-${idx}`, type: 'text', text: '─'.repeat(fill) });
+  if (wrapToggle) {
+    y++;
+    x = edge;
+    place(toggle);
+  }
+  return y;
+}
+
 export function buildMessageItems(ctx, innerW, viewH) {
   const {
     state,
@@ -120,6 +152,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     restoreQueuedItemToComposer,
     removeQueuedItem,
     openEditSelfChatModal,
+    editSelfChatMessage,
     deleteSelfChatMessage,
     forwardMessageToSelfChat,
     jumpToSelfChatOrigin,
@@ -444,6 +477,11 @@ export function buildMessageItems(ctx, innerW, viewH) {
               onActivate: () => openEditSelfChatModal(m),
             },
             {
+              text: 'зачеркнуть',
+              disabled: !rawCopyText.trim(),
+              onActivate: () => editSelfChatMessage(m.entryId, '~~' + rawCopyText + '~~'),
+            },
+            {
               text: 'удалить',
               onActivate: () => deleteSelfChatMessage(m.entryId),
             }
@@ -591,6 +629,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     }
 
     const bodyStartY = y;
+    const firstBodyItem = items.length;
     let rightBubbleMaxW = 0;
 
     const hasFiles = Array.isArray(m.files) && m.files.length > 0;
@@ -610,7 +649,9 @@ export function buildMessageItems(ctx, innerW, viewH) {
       seenMdLinks.add(lnk.url);
       mdLinks.push(lnk);
     };
-    const rawBlocks = parseMessageBlocks(displayRawText);
+    const strikeMultiline = isSelfChatActive() && displayRawText.includes('\n') && displayRawText.startsWith('~~') &&
+      displayRawText.indexOf('~~', 2) === displayRawText.length - 2;
+    const rawBlocks = parseMessageBlocks(strikeMultiline ? displayRawText.slice(2, -2) : displayRawText);
     const bodyW = alignRight ? userMaxBodyW : Math.max(12, contentW - 2);
     // Trim leading/trailing empty 'line' blocks around code/tables without mutating cached blocks
     let bStart = 0;
@@ -711,6 +752,43 @@ export function buildMessageItems(ctx, innerW, viewH) {
         y = rendered.endY;
       }
     }
+
+    // Only the Markdown body folds. Attachments, tools and actions keep their own layout.
+    const bodyKey = JSON.stringify([state.activeKey, m.streaming ? 'stream:' + state.streamingRunId :
+      isQueued ? 'queue:' + m.queueId : m.entryId || [m.timestamp, idx]]);
+    const expanded = state.expandedMessageBodies?.has(bodyKey);
+    const canFold = !rawSearchQ && y - bodyStartY > PREVIEW_ROWS;
+    const folded = canFold && !expanded;
+    if (folded || strikeMultiline) {
+      const end = folded ? bodyStartY + PREVIEW_ROWS : y;
+      let writeAt = firstBodyItem;
+      for (let i = firstBodyItem; i < items.length; i++) {
+        let item = items[i];
+        if (item.y >= end) continue;
+        if (item.height && item.y + item.height > end) item = { ...item, height: end - item.y };
+        const isRail = item.type === 'text' && item.x === 1 && item.text === '│ ';
+        const alpha = folded && item.y >= end - 2 && !isRail ? (item.y === end - 1 ? 0.75 : 0.85) : 1;
+        if (item.type === 'rich' && (alpha < 1 || strikeMultiline)) {
+          item = { ...item, runs: item.runs.map(run => ({
+            ...run, alpha: (run.alpha ?? 1) * alpha, ...(strikeMultiline ? { strike: true } : {}),
+          })) };
+        } else if (alpha < 1) {
+          item = { ...item, alpha };
+        }
+        items[writeAt++] = item;
+      }
+      items.length = writeAt;
+      y = end;
+    }
+    const foldButton = canFold ? {
+      id: `mfold-${idx}`, type: 'button', text: expanded ? '[свернуть]' : '[показать целиком]', color: PALETTE.muted,
+      onActivate: () => {
+        state.expandedMessageBodies ??= new Set();
+        if (expanded) state.expandedMessageBodies.delete(bodyKey);
+        else state.expandedMessageBodies.add(bodyKey);
+        draw();
+      },
+    } : null;
 
     // Render live subtask status (AGY & Codex) inside the streaming bubble (wrapped, never clipped)
     if (m.streaming && (m.liveStatus || m.startedAt)) {
@@ -1096,59 +1174,8 @@ export function buildMessageItems(ctx, innerW, viewH) {
       mhItem.width = topW;
       mhItem.text = topText;
 
-      if (menuOpts) {
-        const tail = '─╯';
-        const lead = tsLabel ? `──────${tsLabel}─` : '────────';
-        const leadW = textWidth(lead);
-        const menuX = Math.max(1, rightRailX - 6);
-        const leadX = Math.max(1, menuX - leadW);
-        const clippedLead = leadX + leadW > menuX ? lead.slice(lead.length - Math.max(0, menuX - leadX)) : lead;
-        if (clippedLead) {
-          items.push({ id: `mf-${idx}`, type: 'text', x: leadX, y, width: textWidth(clippedLead), text: clippedLead, color: railColor });
-        }
-        items.push(
-          {
-            id: `mact-${idx}`,
-            type: 'menu',
-            compact: true,
-            x: menuX,
-            y,
-            width: 5,
-            text: '[···]',
-            color: railColor,
-            label: 'действия с сообщением',
-            options: menuOpts,
-          },
-          { id: `mfl-${idx}`, type: 'text', x: rightRailX - 1, y, width: 2, text: tail, color: railColor }
-        );
-      } else {
-        const footText = tsLabel ? `──────${tsLabel}─╯` : '────────╯';
-        const footW = textWidth(footText);
-        items.push({ id: `mf-${idx}`, type: 'text', x: Math.max(1, rightRailX + 1 - footW), y, width: footW, text: footText, color: railColor });
-      }
-    } else if (menuOpts) {
-      const lead = '╰─';
-      const trail = tsLabel ? `─${tsLabel}──────` : '────────';
-      items.push(
-        { id: `mfl-${idx}`, type: 'text', x: 1, y, width: 2, text: lead, color: railColor },
-        {
-          id: `mact-${idx}`,
-          type: 'menu',
-          compact: true,
-          x: 3,
-          y,
-          width: 5,
-          text: '[···]',
-          color: railColor,
-          label: 'действия с сообщением',
-          options: menuOpts,
-        },
-        { id: `mf-${idx}`, type: 'text', x: 8, y, width: textWidth(trail), text: trail, color: railColor }
-      );
-    } else {
-      const footText = tsLabel ? `╰─${tsLabel}──────` : '╰────────';
-      items.push({ id: `mf-${idx}`, type: 'text', x: 1, y, width: textWidth(footText), text: footText, color: railColor });
     }
+    y = addMessageFooter(items, idx, y, innerW, alignRight, railColor, menuOpts, tsLabel, foldButton);
     y += 2;
   }
 
