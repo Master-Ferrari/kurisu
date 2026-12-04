@@ -400,8 +400,14 @@ export function buildMessageItems(ctx, innerW, viewH) {
     prevUserIds[i] = lastUserEid;
     if (list[i].role === 'user' && list[i].kind !== 'context' && list[i].entryId) lastUserEid = list[i].entryId;
   }
+  const isKurisuReply = m => m.role === 'assistant' ||
+    (m.role === 'user' && m.origin?.source === 'agent') ||
+    (isSelfChatActive() && m.origin?.role === 'assistant');
+  let latestReply = -1;
   let nextUserEid = null;
   for (let i = list.length - 1; i >= 0; i--) {
+    const message = list[i];
+    if (latestReply < 0 && message.kind !== 'context' && message.text && isKurisuReply(message)) latestReply = i;
     nextUserIds[i] = nextUserEid;
     if (list[i].role === 'user' && list[i].kind !== 'context' && list[i].entryId) nextUserEid = list[i].entryId;
   }
@@ -427,7 +433,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
           ? myNick
           : '@kurisu';
     const speechKey = JSON.stringify([state.activeKey, m.entryId || [idx, m.timestamp]]);
-    const canSpeak = m.role === 'assistant' || isAgentOrigin || (isSelfChatActive() && m.origin?.role === 'assistant');
+    const canSpeak = isKurisuReply(m);
     const originTag =
       (isSelfChatActive() || isAgentOrigin) && m.origin?.sessionTitle
         ? ` · из: ${m.origin.sessionTitle}`
@@ -766,7 +772,12 @@ export function buildMessageItems(ctx, innerW, viewH) {
     // Only the Markdown body folds. Attachments, tools and actions keep their own layout.
     const bodyKey = JSON.stringify([state.activeKey, m.streaming ? 'stream:' + state.streamingRunId :
       isQueued ? 'queue:' + m.queueId : m.entryId || [m.timestamp, idx]]);
-    const expanded = state.expandedMessageBodies?.has(bodyKey);
+    // A live answer and its saved copy follow the same user entry.
+    const question = list[idx - 1];
+    const foldKey = m.role === 'assistant' && question?.role === 'user' && question.entryId
+      ? JSON.stringify([state.activeKey, 'reply', question.entryId])
+      : bodyKey;
+    const expanded = state.messageBodyExpansion?.get(foldKey) ?? (idx === latestReply);
     const canFold = !rawSearchQ && y - bodyStartY > PREVIEW_ROWS;
     const folded = canFold && !expanded;
     if (folded || strikeMultiline) {
@@ -807,9 +818,9 @@ export function buildMessageItems(ctx, innerW, viewH) {
     const foldButton = canFold ? {
       id: `mfold-${idx}`, type: 'button', text: expanded ? '[свернуть]' : '[показать целиком]',
       onActivate: () => {
-        state.expandedMessageBodies ??= new Set();
-        if (expanded) state.expandedMessageBodies.delete(bodyKey);
-        else state.expandedMessageBodies.add(bodyKey);
+        state.messageBodyExpansion ??= new Map();
+        state.messageBodyExpansion.set(foldKey, !expanded);
+
         draw();
       },
     } : null;
