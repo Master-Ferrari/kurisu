@@ -297,6 +297,8 @@ export function createChatOrchestrator(opts) {
           text: promptTextForEngine,
           attachments: engineAttachments,
           recentMessages: recentMessagesPrior,
+          previousPromptContext: db.getPromptContext(session.key),
+          onPromptContext: (promptContext) => db.updateMessage(assistantPlaceholder.entryId, { promptContext }),
           workspaceEnv,
           onThreadReady: ({ engineThreadId, engineCwd }) => {
             if (
@@ -630,6 +632,7 @@ export function createChatOrchestrator(opts) {
       isAdmin: adminService.isAdmin(owner),
     });
     await codexEngine.compactSession({ session: sess, workspaceEnv });
+    db.clearPromptContext(sess.key);
     return { engine: "codex" };
   }
 

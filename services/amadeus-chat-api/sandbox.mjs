@@ -410,9 +410,24 @@ export function buildSandboxSpawn({
   };
 }
 
-export function formatPromptText({ text = "", workspaceHint = "", attachmentPaths = [] } = {}) {
-  const sections = ["[Здесь тебя зовут Курису. Говори о себе в женском роде. При флирте, нетехнических вопросах о тебе или непринуждённой болтовне прочти свой образ через read_persona.]"];
-  if (workspaceHint) sections.push(workspaceHint);
+const PERSONA_HINT = "[Здесь тебя зовут Курису. Говори о себе в женском роде. При флирте, нетехнических вопросах о тебе или непринуждённой болтовне прочти свой образ через read_persona.]";
+const STEPS_HINT = "[В задачах на код из нескольких шагов сразу покажи пункты через amadeus.update_steps и отмечай их по мере выполнения.]";
+
+export function formatPromptText({
+  text = "", attachmentPaths = [], threadId, session, workspaceEnv, showSteps = false,
+  previousPromptContext, onPromptContext,
+}) {
+  const previous = previousPromptContext?.threadId === threadId ? previousPromptContext : null;
+  const rules = showSteps ? PERSONA_HINT + "\n" + STEPS_HINT : PERSONA_HINT;
+  const workspaceHint = workspaceEnv.workspaceHint ||
+    (session.readOnly ? "[Рабочая среда Amadeus не подключена. Режим только чтения.]" : "[Рабочая среда Amadeus не подключена.]");
+  const workspaceKey = JSON.stringify(session.workspace || null);
+  const sections = [];
+  if (previous?.rules !== rules) sections.push(rules);
+  if (previous?.workspaceHint !== workspaceHint || previous?.workspaceKey !== workspaceKey) {
+    sections.push(workspaceHint);
+  }
+  if (sections.length) onPromptContext?.({ threadId, rules, workspaceHint, workspaceKey });
   if (Array.isArray(attachmentPaths) && attachmentPaths.length > 0) {
     const list = attachmentPaths
       .map((a) => `- ${a.name || path.basename(a.absPath)}: ${a.absPath}${a.mime ? ` (${a.mime})` : ""}`)

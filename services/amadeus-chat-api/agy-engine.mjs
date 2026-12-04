@@ -786,6 +786,8 @@ export function createAgyEngine({
     recentMessages = [],
     workspaceEnv,
     onThreadReady,
+    previousPromptContext,
+    onPromptContext,
     onDelta,
     onStatus,
     onSteps,
@@ -814,9 +816,14 @@ export function createAgyEngine({
       ).catch(() => {});
     }
 
-    const basePrompt = formatPromptText({
+    const compact = text === "/compact" && !attachments.length;
+    const basePrompt = compact && !rehydrated ? "/compact" : formatPromptText({
       text,
-      workspaceHint: workspaceEnv.workspaceHint,
+      threadId: acpSessionId,
+      session,
+      workspaceEnv,
+      previousPromptContext,
+      onPromptContext,
       attachmentPaths: attachments,
     });
     const fullPrompt = rehydrated
@@ -890,6 +897,7 @@ export function createAgyEngine({
         { activityHook }
       );
 
+      if (compact) onPromptContext?.(null);
       const stopReason = String(promptRes?.stopReason || "");
       const isCancelled = collector.aborted || stopReason === "cancelled";
       return {

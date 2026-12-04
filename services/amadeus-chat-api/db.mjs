@@ -209,6 +209,23 @@ export function createAmadeusDb({ dbPath }) {
     db.exec("ALTER TABLE messages ADD COLUMN steps_json TEXT NOT NULL DEFAULT '[]'");
   }
 
+  if (!db.prepare("PRAGMA table_info(messages)").all().some(column => column.name === "prompt_context_json")) {
+    db.exec("ALTER TABLE messages ADD COLUMN prompt_context_json TEXT");
+  }
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_messages_prompt_context ON messages(session_key, seq DESC)
+    WHERE prompt_context_json IS NOT NULL`);
+
+  function getPromptContext(sessionKey) {
+    const row = db.prepare(`SELECT prompt_context_json, status FROM messages
+      WHERE session_key = ? AND prompt_context_json IS NOT NULL ORDER BY seq DESC LIMIT 1`).get(sessionKey);
+    // An interrupted turn may have delivered only part of the new context. Send it again.
+    return row?.status === "complete" ? safeJsonParse(row.prompt_context_json, null) : null;
+  }
+
+  function clearPromptContext(sessionKey) {
+    db.prepare("UPDATE messages SET prompt_context_json = NULL WHERE session_key = ? AND prompt_context_json IS NOT NULL").run(sessionKey);
+  }
+
   // Recover any stale streaming messages from an abrupt process crash/restart
   function recoverInterruptedTurns() {
     const stale = db
@@ -600,6 +617,7 @@ export function createAmadeusDb({ dbPath }) {
     if (patch.model !== undefined) push("model", String(patch.model || ""));
     if (patch.thinkingLevel !== undefined) push("thinking_level", String(patch.thinkingLevel || ""));
     if (patch.engineTurnId !== undefined) push("engine_turn_id", String(patch.engineTurnId || ""));
+    if (patch.promptContext !== undefined) push("prompt_context_json", JSON.stringify(patch.promptContext));
     if (patch.steps !== undefined) push("steps_json", JSON.stringify(patch.steps || []));
     if (patch.tools !== undefined) push("tools_json", JSON.stringify(patch.tools || []));
     if (patch.execs !== undefined) push("execs_json", JSON.stringify(patch.execs || []));
@@ -1301,6 +1319,8 @@ export function createAmadeusDb({ dbPath }) {
 
   return {
     rawDb: db,
+    getPromptContext,
+    clearPromptContext,
     createSession,
     getSession,
     listSessionsForOwner,

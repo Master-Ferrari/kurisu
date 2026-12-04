@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
 
 import { createAgyEngine, parseAgyModelsOutput, parseAgyUsageOutput } from "./agy-engine.mjs";
-import { buildCodexThreadConfig } from "./codex-engine.mjs";
+import { buildCodexThreadConfig, createCodexEngine } from "./codex-engine.mjs";
 import { createAmadeusDb } from "./db.mjs";
 import { createPcApprovals } from "./pc-approvals.mjs";
 import { findOnlinePc } from "./pc-workspace-proxy.mjs";
@@ -522,6 +522,86 @@ test("4. AGY CLI parsers and bwrap sandbox builder work deterministically", () =
   assert.equal(spec.sandboxed, false);
   assert.equal(spec.command, process.execPath);
   fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test("engine prompts bootstrap once, follow workspace changes and recover across reloads", {
+  skip: process.platform === "win32", timeout: 20_000,
+}, async (t) => {
+  const tmp = makeTempDir("amadeus-prompt-");
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const bin = path.join(tmp, "engine.cjs");
+  const capture = path.join(tmp, "prompt.json");
+  fs.writeFileSync(bin, `#!${process.execPath}
+if (!process.argv.includes("app-server") && !process.argv.includes("acp")) process.exit(0);
+const send = (msg) => console.log(JSON.stringify(msg));
+require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method, params } = JSON.parse(line);
+  if (id == null) return;
+  const sid = params?.threadId || params?.sessionId;
+  if (sid === "lost") return send({ id, error: { code: -1, message: "missing session" } });
+  if (method === "thread/start" || method === "session/new") {
+    const tid = require("node:crypto").randomUUID();
+    return send({ id, result: { thread: { id: tid }, sessionId: tid } });
+  }
+  if (method === "turn/start" || method === "session/prompt") {
+    require("node:fs").writeFileSync(${JSON.stringify(capture)}, JSON.stringify(params.input || params.prompt));
+    send({ id, result: { turn: { id: "turn" } } });
+    if (method === "turn/start") send({ method: "turn/completed", params: { threadId: sid, turn: { status: "completed" } } });
+    return;
+  }
+  send({ id, result: {} });
+});
+`, { mode: 0o700 });
+
+  for (const kind of ["codex", "agy"]) {
+    const launch = () => kind === "codex" ? createCodexEngine({ codexBin: bin, userBase: tmp })
+      : createAgyEngine({ agyBin: bin, userBase: tmp });
+    let engine = launch();
+    const dbPath = path.join(tmp, kind + ".db");
+    let db = createAmadeusDb({ dbPath });
+    const session = db.createSession(USER_OWNER, { engine: kind });
+    const workspaceEnv = { cwd: tmp, unsandboxed: true, workspaceHint: "workspace A",
+      mcpAmadeus: { name: "amadeus", command: bin, args: [], envMap: {}, envList: [] } };
+    try {
+      async function prompt(attachments = [], status = "complete") {
+        const previousPromptContext = db.getPromptContext(session.key);
+        const entry = db.appendMessage({ sessionKey: session.key, owner: USER_OWNER, role: "assistant", text: "", status: "streaming" });
+        const result = await engine.runTurn({ session, workspaceEnv, text: "да", attachments, previousPromptContext,
+          onPromptContext: (promptContext) => db.updateMessage(entry.entryId, { promptContext }),
+        });
+        assert.equal(result.status, "complete");
+        db.updateMessage(entry.entryId, { status });
+        session.engineThreadId = result.engineThreadId;
+        return JSON.parse(fs.readFileSync(capture, "utf8"))[0].text;
+      }
+      const initial = await prompt();
+      assert.match(initial, /read_persona/);
+      assert.match(initial, /workspace A/);
+      assert.equal(initial.includes("amadeus.update_steps"), kind === "codex");
+      assert.equal(await prompt(), "да");
+      engine.shutdownAll();
+      engine = launch();
+      db.close();
+      db = createAmadeusDb({ dbPath });
+      assert.equal(await prompt(), "да");
+      workspaceEnv.workspaceHint = "workspace B";
+      assert.equal(await prompt(), "workspace B\n\nда");
+      workspaceEnv.workspaceHint = "";
+      assert.match(await prompt(), /^\[Рабочая среда Amadeus не подключена\.\]/);
+      const file = await prompt([{ name: "note.txt", absPath: path.join(tmp, "note.txt") }]);
+      assert.match(file, /^\[Attached files in workspace:/);
+      assert.doesNotMatch(file, /read_persona/);
+      workspaceEnv.workspaceHint = "workspace C";
+      await prompt([], "aborted");
+      assert.match(await prompt(), /read_persona/);
+      session.engineThreadId = "lost";
+      assert.match(await prompt(), /read_persona/);
+      assert.equal(await prompt(), "да");
+    } finally {
+      engine.shutdownAll();
+      db.close();
+    }
+  }
 });
 
 test("AGY session/load history is not delivered as a new reply", {

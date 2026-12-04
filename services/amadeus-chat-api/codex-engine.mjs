@@ -258,7 +258,7 @@ export function createCodexEngine({
       boundDirs: spawnSpec.boundDirs,
       nextId: 1,
       pendingRpc: new Map(),
-      loadedThreads: new Set(),
+      loadedThreads: new Map(), // threadId -> current load signature
       closed: false,
       stderrTail: "",
       idleTimer: null,
@@ -501,6 +501,11 @@ export function createCodexEngine({
     if (!turn) return;
     turn.touchWatchdog();
 
+    if (method === "thread/compacted" || (method === "item/completed" && params.item?.type === "contextCompaction")) {
+      turn.onPromptContext?.(null);
+      return;
+    }
+
     if (method === "turn/started") {
       if (params.turn?.id) turn.turnId = params.turn.id;
       return;
@@ -703,7 +708,7 @@ export function createCodexEngine({
 
     if (session.engineThreadId) {
       const sig = buildThreadLoadSig(session.engineThreadId, cwd, sandboxMode, workspaceEnv);
-      if (client.loadedThreads.has(sig)) {
+      if (client.loadedThreads.get(session.engineThreadId) === sig) {
         return session.engineThreadId;
       }
       try {
@@ -722,7 +727,7 @@ export function createCodexEngine({
           45_000
         );
         const tid = res?.thread?.id || session.engineThreadId;
-        client.loadedThreads.add(buildThreadLoadSig(tid, cwd, sandboxMode, workspaceEnv));
+        client.loadedThreads.set(tid, buildThreadLoadSig(tid, cwd, sandboxMode, workspaceEnv));
         return tid;
       } catch {
         // Fall through to fresh thread/start if resume fails
@@ -743,7 +748,7 @@ export function createCodexEngine({
     );
     const tid = String(res?.thread?.id || "");
     if (!tid) throw new Error("Codex app-server did not return a threadId");
-    client.loadedThreads.add(buildThreadLoadSig(tid, cwd, sandboxMode, workspaceEnv));
+    client.loadedThreads.set(tid, buildThreadLoadSig(tid, cwd, sandboxMode, workspaceEnv));
     return tid;
   }
 
@@ -753,6 +758,8 @@ export function createCodexEngine({
     attachments = [],
     workspaceEnv,
     onThreadReady,
+    previousPromptContext,
+    onPromptContext,
     onDelta,
     onStatus,
     onSteps,
@@ -779,10 +786,12 @@ export function createCodexEngine({
 
     const promptText = formatPromptText({
       text,
-      workspaceHint: [
-        workspaceEnv.workspaceHint,
-        workspaceEnv.mcpAmadeus && "[В задачах на код из нескольких шагов сразу покажи пункты через amadeus.update_steps и отмечай их по мере выполнения.]",
-      ].filter(Boolean).join("\n"),
+      threadId,
+      session,
+      workspaceEnv,
+      previousPromptContext,
+      onPromptContext,
+      showSteps: Boolean(workspaceEnv.mcpAmadeus),
       attachmentPaths: otherAttachments,
     });
 
@@ -831,6 +840,7 @@ export function createCodexEngine({
         onTool,
         onQuestion,
         onTokenUsage,
+        onPromptContext,
         rebuildText() {
           this.text = [...this.messageItems.values()].join("\n\n").trim();
           const now = Date.now();
