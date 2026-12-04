@@ -219,6 +219,10 @@ export function createAmadeusDb({ dbPath }) {
     db.exec("ALTER TABLE sessions ADD COLUMN context_measured_at INTEGER NOT NULL DEFAULT 0");
   }
 
+  if (!db.prepare("PRAGMA table_info(sessions)").all().some(column => column.name === "context_invalidated_at")) {
+    db.exec("ALTER TABLE sessions ADD COLUMN context_invalidated_at INTEGER NOT NULL DEFAULT 0");
+  }
+
   function getPromptContext(sessionKey) {
     const row = db.prepare(`SELECT prompt_context_json, status FROM messages
       WHERE session_key = ? AND prompt_context_json IS NOT NULL ORDER BY seq DESC LIMIT 1`).get(sessionKey);
@@ -289,6 +293,7 @@ export function createAmadeusDb({ dbPath }) {
       tgMirrorEnabled: tgLinked && Boolean(row.tg_mirror_enabled),
       contextUsed: row.context_measured_at || row.context_used > 0 ? Number(row.context_used) : null,
       contextMeasuredAt: Number(row.context_measured_at || 0),
+      contextInvalidatedAt: Number(row.context_invalidated_at || 0),
       contextLimit: Number(row.context_limit || 0),
       inputTokens: Number(row.input_tokens || 0),
       outputTokens: Number(row.output_tokens || 0),
@@ -486,13 +491,15 @@ export function createAmadeusDb({ dbPath }) {
       push("tg_mirror_enabled", patch.telegramMirrorEnabled ? 1 : 0);
     }
     const contextChanged = (patch.engineThreadId !== undefined && patch.engineThreadId !== existing.engineThreadId) ||
-      (patch.model !== undefined && patch.model !== existing.model);
+      (patch.model !== undefined && patch.model !== existing.model) ||
+      (existing.engine === "agy" && patch.thinkingLevel !== undefined && patch.thinkingLevel !== existing.thinkingLevel);
     if (Number.isSafeInteger(patch.contextUsed) && patch.contextUsed >= 0) {
       push("context_used", patch.contextUsed);
       push("context_measured_at", Date.now());
     } else if (patch.contextUsed === null || contextChanged) {
       push("context_used", 0);
       push("context_measured_at", 0);
+      push("context_invalidated_at", Date.now());
     }
     if (Number.isSafeInteger(patch.contextLimit) && patch.contextLimit > 0) {
       push("context_limit", patch.contextLimit);

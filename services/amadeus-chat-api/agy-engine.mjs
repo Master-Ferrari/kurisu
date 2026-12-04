@@ -1,5 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
+import { readUsageOnLoad } from "./context-usage.mjs";
 import path from "node:path";
 import readline from "node:readline";
 import { promisify } from "node:util";
@@ -251,6 +252,7 @@ export function createAgyEngine({
       boundDirs: spawnSpec.boundDirs,
       nextId: 1,
       pendingRpc: new Map(),
+      usageReaders: new Map(),
       loadedSessions: new Map(), // acpSid -> { envSig, sessionKey }
       closed: false,
       stderrTail: "",
@@ -456,7 +458,9 @@ export function createAgyEngine({
       if (!loaded || !update || clients.get(client.clientKey) !== client) return;
       if (update.sessionUpdate === "usage_update" && Number.isSafeInteger(update.used) && update.used >= 0) {
         loaded.usage = { contextUsed: update.used, contextLimit: update.size };
-        if (!loaded.loading) {
+        const reader = client.usageReaders.get(acpSid);
+        if (reader) reader(loaded.usage);
+        else if (!loaded.loading) {
           const turn = findForegroundTurnByAcpId(client.owner, acpSid);
           if (turn) turn.onTokenUsage?.(loaded.usage);
           else onBackgroundUsage?.(client.owner, loaded.sessionKey, acpSid, loaded.usage);
@@ -690,7 +694,16 @@ export function createAgyEngine({
     return lv ? `${cleanModel}-${lv}` : cleanModel;
   }
 
-  async function ensureSessionLoaded(client, session, workspaceEnv, recentMessages = [], requireExisting = false) {
+  async function readContextUsage({ session, workspaceEnv }) {
+    const client = await ensureClient(session.owner, workspaceEnv.extraBindDirs, { unsandboxed: Boolean(workspaceEnv.unsandboxed) });
+    const loaded = client.loadedSessions.get(session.engineThreadId);
+    if (loaded?.sessionKey === session.key && !loaded.loading && loaded.usage && session.contextMeasuredAt) {
+      return loaded.usage;
+    }
+    return readUsageOnLoad(client, session.engineThreadId, () => ensureSessionLoaded(client, session, workspaceEnv, [], true, true));
+  }
+
+  async function ensureSessionLoaded(client, session, workspaceEnv, recentMessages = [], requireExisting = false, reloadUsage = false) {
     const mcpServers = [];
     if (workspaceEnv.mcpAmadeus) {
       mcpServers.push({
@@ -723,7 +736,7 @@ export function createAgyEngine({
     };
     if (session.engineThreadId) {
       const loaded = client.loadedSessions.get(session.engineThreadId);
-      if (loaded?.envSig === envSig && !loaded.loading) {
+      if (!reloadUsage && loaded?.envSig === envSig && !loaded.loading) {
         loaded.sessionKey = session.key;
         return { acpSessionId: session.engineThreadId, rehydrated: false };
       }
@@ -739,7 +752,7 @@ export function createAgyEngine({
             cwd: workspaceEnv.cwd,
             mcpServers,
           },
-          SESSION_LOAD_TIMEOUT_MS,
+          reloadUsage ? 10_000 : SESSION_LOAD_TIMEOUT_MS,
           { onResult: () => { loading.loading = false; } }
         );
         return { acpSessionId: session.engineThreadId, rehydrated: false };
@@ -1097,6 +1110,7 @@ export function createAgyEngine({
     runTurn,
     abortTurn,
     answerQuestion,
+    readContextUsage,
     shutdownAll,
   };
 }

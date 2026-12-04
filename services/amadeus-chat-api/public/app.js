@@ -1702,10 +1702,7 @@ function buildSessionItems(innerW) {
       hoverGroup: s.key,
       hoverOnly: true,
       label: `настройки диалога ${s.title}`,
-      onActivate: () => {
-        state.modal = { kind: 'chat-settings', sessionKey: s.key };
-        draw();
-      },
+      onActivate: () => openChatSettings(s),
     });
     y++;
   };
@@ -2412,10 +2409,7 @@ function buildMainItems() {
           text: moreTxt,
           color: PALETTE.positive,
           label: 'настройки диалога',
-          onActivate: () => {
-            state.modal = { kind: 'chat-settings' };
-            draw();
-          },
+          onActivate: () => openChatSettings(s),
         }
       );
     } else {
@@ -2453,10 +2447,7 @@ function buildMainItems() {
           text: moreTxt,
           color: PALETTE.positive,
           label: 'настройки диалога',
-          onActivate: () => {
-            state.modal = { kind: 'chat-settings' };
-            draw();
-          },
+          onActivate: () => openChatSettings(s),
         }
       );
     }
@@ -3633,6 +3624,32 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
+async function refreshSettingsContext(modal, verify = false) {
+  const request = ++modal.contextRequest;
+  const previous = modal.usage;
+  clearTimeout(modal.contextTimer);
+  try {
+    const usage = await api(`/app/api/sessions/context?key=${encodeURIComponent(modal.sessionKey)}${verify ? '&verify=1' : ''}`);
+    if (state.modal === modal && request === modal.contextRequest && modal.usage === previous) modal.usage = usage;
+  } catch {
+    if (state.modal === modal && request === modal.contextRequest && modal.usage === previous) modal.usage = null;
+  } finally {
+    if (state.modal === modal && request === modal.contextRequest) {
+      draw();
+      modal.contextTimer = setTimeout(() => {
+        if (state.modal === modal) refreshSettingsContext(modal, !Number.isFinite(modal.usage?.contextUsed));
+      }, 5000);
+    }
+  }
+}
+
+function openChatSettings(session) {
+  const modal = { kind: 'chat-settings', sessionKey: session.key, contextRequest: 0, usage: null };
+  state.modal = modal;
+  draw();
+  if (!session.legacy) refreshSettingsContext(modal, true);
+}
+
 async function compactActiveSession(targetKey = state.activeKey) {
   const key = targetKey || state.activeKey;
   if (!key || (key === state.activeKey && isSelfChatActive())) return;
@@ -4097,6 +4114,11 @@ async function selectSession(key, opts = {}) {
   if (state.chatSearch?.open) closeChatSearch();
   state.rightView = 'chat';
   state.activeKey = key;
+  const selected = activeSession();
+  if (selected?.engineThreadId && !selected.legacy && !selected.hasActiveRun && !selected.contextMeasuredAt) {
+    // Warm an older thread's counter before the settings window is opened.
+    api(`/app/api/sessions/context?key=${encodeURIComponent(key)}`).catch(() => {});
+  }
   state.messages = [];
   state.messageRowMap = [];
   state.loadingHistory = true;
@@ -5676,7 +5698,14 @@ async function handleStreamEvent(eventName, rawData) {
     }
     if (eventName === 'pc-approval') return await syncPcApprovals();
     if (eventName === 'sessions') {
+      const modal = state.modal?.kind === 'chat-settings' && state.modal.sessionKey === p.sessionKey ? state.modal : null;
+      if (modal && ['sent', 'patched', 'rewound', 'turn_completed'].includes(p.action)) {
+        if (p.action !== 'turn_completed') modal.usage = null;
+        refreshSettingsContext(modal);
+        draw();
+      }
       if (p.action === 'context_usage') {
+        if (modal) modal.usage = p;
         const session = state.sessions.find(s => s.key === p.sessionKey);
         if (session) {
           Object.assign(session, { contextUsed: p.contextUsed, contextLimit: p.contextLimit, contextMeasuredAt: p.contextMeasuredAt });

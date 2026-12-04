@@ -106,14 +106,14 @@ export function buildChatSettingsCardItems(
   const curProj = (state.projects || []).find((p) => p.id === s.projectId);
   const moveTxt = curProj ? `[проект:${fitText(curProj.name, 14, true)}]` : '[переместить в проект]';
 
-  const ctxUsed = s.contextUsed;
-  const measured = Number.isFinite(ctxUsed) && (ctxUsed > 0 || s.contextMeasuredAt > 0);
-  const ctxLim = Number(s.contextLimit || 0);
+  const usage = isModal ? state.modal?.usage : s;
+  const empty = !s.engineThreadId && !s.hasActiveRun && !state.streamingRunId;
+  const ctxUsed = !isModal && empty ? 0 : usage?.contextUsed;
+  const ctxLim = Number(usage?.contextLimit || 0);
   const ctxPct = ctxLim > 0 ? Math.min(100, Math.round((ctxUsed / ctxLim) * 100)) : 0;
-  const when = s.contextMeasuredAt ? formatShortTime(s.contextMeasuredAt) : 'посл. замер';
-  const ctxText = measured
-    ? `контекст · ${when} · ${formatTokensShort(ctxUsed)}${ctxLim > 0 ? `/${formatTokensShort(ctxLim)} · ${ctxPct}%` : ' ток.'}`
-    : 'контекст: нет замера';
+  const ctxText = Number.isFinite(ctxUsed)
+    ? `контекст: ${formatTokensShort(ctxUsed)}${ctxLim > 0 ? `/${formatTokensShort(ctxLim)} · ${ctxPct}%` : ' ток.'}`
+    : 'контекст: —';
   const compacting = Boolean(busyMap.compacting);
   const compactTxt = compacting ? '[сжатие…]' : '[сжать контекст]';
 

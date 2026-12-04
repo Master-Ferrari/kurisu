@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import { readRolloutUsage } from "./context-usage.mjs";
 import path from "node:path";
 import readline from "node:readline";
 
@@ -498,6 +499,19 @@ export function createCodexEngine({
     }
 
     const turn = findActiveTurnByThread(client.owner, params.threadId);
+    if (method === "thread/tokenUsage/updated" && params.tokenUsage) {
+      const { last, modelContextWindow } = params.tokenUsage;
+      const used = last?.totalTokens ?? (Number.isSafeInteger(last?.inputTokens) && Number.isSafeInteger(last?.outputTokens)
+        ? last.inputTokens + last.outputTokens : null);
+      if (!Number.isSafeInteger(used) || used < 0) return;
+      const usage = { contextUsed: used, contextLimit: modelContextWindow || 0 };
+      if (!turn || turn.clientKey !== client.clientKey || !turn.turnId || (params.turnId && params.turnId !== turn.turnId)) return;
+      turn.touchWatchdog();
+      turn.contextUsed = used;
+      if (turn.compaction) turn.compaction.after = used;
+      turn.onTokenUsage?.({ ...usage, inputTokens: last.inputTokens || 0, outputTokens: last.outputTokens || 0 });
+      return;
+    }
     if (!turn || turn.clientKey !== client.clientKey) return;
     const notificationTurnId = params.turnId || params.turn?.id;
     if (turn.turnId && notificationTurnId && notificationTurnId !== turn.turnId) return;
@@ -670,27 +684,6 @@ export function createCodexEngine({
       return;
     }
 
-    if (method === "thread/tokenUsage/updated" && params.tokenUsage) {
-      const tu = params.tokenUsage;
-      // The cumulative total includes earlier requests, even across compactions.
-      const last = tu.last;
-      const used = last?.totalTokens ?? (Number.isSafeInteger(last?.inputTokens) && Number.isSafeInteger(last?.outputTokens)
-        ? last.inputTokens + last.outputTokens : null);
-      if (!Number.isSafeInteger(used) || used < 0) return;
-      turn.contextUsed = used;
-      if (turn.compaction) turn.compaction.after = used;
-      const limit = Number(tu.modelContextWindow || 0);
-      const inTok = Number(tu.last?.inputTokens || 0);
-      const outTok = Number(tu.last?.outputTokens || 0);
-      turn.onTokenUsage?.({
-        contextUsed: used,
-        contextLimit: limit,
-        inputTokens: inTok,
-        outputTokens: outTok,
-      });
-      return;
-    }
-
     if (method === "turn/completed") {
       const t = params.turn || {};
       if (t.id) turn.turnId = t.id;
@@ -715,6 +708,14 @@ export function createCodexEngine({
     const pcTok = workspaceEnv?.mcpPc?.envMap?.AMADEUS_PC_TOKEN || "";
     const amTok = workspaceEnv?.mcpAmadeus?.envMap?.AMADEUS_LEGACY_TOKEN || "";
     return `${tid}:${cwd}:${sandboxMode}:${pcTok}:${amTok}:mcp-approve-v2`;
+  }
+
+  async function readContextUsage({ session, workspaceEnv }) {
+    const client = await ensureClient(session.owner, workspaceEnv.extraBindDirs, { unsandboxed: Boolean(workspaceEnv.unsandboxed) });
+    const threadId = session.engineThreadId;
+    const { thread } = await rpcCall(client, "thread/read", { threadId, includeTurns: false }, 10_000);
+    if (thread?.id !== threadId || !thread.path || !path.basename(thread.path).endsWith(`-${threadId}.jsonl`)) return null;
+    return readRolloutUsage(thread.path);
   }
 
   async function ensureThreadLoaded(client, session, workspaceEnv, requireExisting = false) {
@@ -1293,6 +1294,7 @@ export function createCodexEngine({
     answerQuestion,
     forkSession,
     rewindSession,
+    readContextUsage,
     shutdownAll,
   };
 }

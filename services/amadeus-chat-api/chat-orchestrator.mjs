@@ -22,6 +22,7 @@ export function createChatOrchestrator(opts) {
    * `{ runId, owner, assistantEntryId, startedAt, status, text, tools, steps, pendingQuestion }`
    */
   const activeRuns = new Map();
+  const contextReads = new Map();
 
   function getEngine(engineName) {
     return engineName === "agy" ? agyEngine : codexEngine;
@@ -163,6 +164,52 @@ export function createChatOrchestrator(opts) {
     });
   }
 
+  async function getContextUsage(sessionKey, owner, verify = false) {
+    const session = db.getSession(sessionKey, owner);
+    if (!session) throw Object.assign(new Error("диалог не найден"), { status: 404 });
+    if (session.engine === "agy" && !adminService.hasAgyAccess(owner)) {
+      throw Object.assign(new Error("нет доступа к движку"), { status: 403 });
+    }
+    const snapshot = (s) => {
+      const run = activeRuns.get(sessionKey);
+      if (!s || (run && !run.hasUsage)) return { contextUsed: null, contextLimit: 0 };
+      if (!s.engineThreadId) return { contextUsed: 0, contextLimit: 0 };
+      return { contextUsed: s.contextMeasuredAt ? s.contextUsed : null, contextLimit: s.contextLimit };
+    };
+    if (activeRuns.has(sessionKey) || !session.engineThreadId || (!verify && session.contextMeasuredAt)) {
+      return snapshot(session);
+    }
+    if (contextReads.has(sessionKey)) return contextReads.get(sessionKey);
+    const read = (async () => {
+      const workspaceEnv = resolveExecutionWorkspace({
+        session, userBase, pcWorkspaceProxy, pcApiUrl: opts.pcApiUrl, isAdmin: adminService.isAdmin(owner),
+      });
+      const usage = await getEngine(session.engine).readContextUsage({ session, workspaceEnv }).catch(() => null);
+      const current = db.getSession(sessionKey, owner);
+      if (!current || activeRuns.has(sessionKey) || current.engineThreadId !== session.engineThreadId ||
+          current.model !== session.model || current.thinkingLevel !== session.thinkingLevel ||
+          current.updatedAt !== session.updatedAt || current.contextMeasuredAt !== session.contextMeasuredAt ||
+          current.contextInvalidatedAt !== session.contextInvalidatedAt) {
+        return snapshot(current);
+      }
+      // The rollout writer can lag behind a live engine notification for the same thread.
+      if (usage?.reportedAt && usage.reportedAt < Math.max(current.contextMeasuredAt, current.contextInvalidatedAt)) {
+        return snapshot(current);
+      }
+      if (!usage) return { contextUsed: null, contextLimit: 0 };
+      if (!current.contextMeasuredAt || current.contextUsed !== usage.contextUsed || current.contextLimit !== usage.contextLimit) {
+        saveTokenUsage(current, usage);
+      }
+      return usage;
+    })();
+    contextReads.set(sessionKey, read);
+    try {
+      return await read;
+    } finally {
+      contextReads.delete(sessionKey);
+    }
+  }
+
   function startTurn({
     sessionKey,
     owner,
@@ -286,7 +333,14 @@ export function createChatOrchestrator(opts) {
       agentHopDepth: Math.max(0, Number(agentHopDepth) || 0),
       agentChain: Array.isArray(agentChain) ? [...agentChain] : [session.key],
     };
+    function contextChanging() {
+      if (liveRun.hasUsage) {
+        liveRun.hasUsage = false;
+        saveTokenUsage(session, { contextUsed: null });
+      }
+    }
     activeRuns.set(session.key, liveRun);
+    if (!compact) saveTokenUsage(session, { contextUsed: null });
 
     eventBus.broadcast(ownerStr, "sessions", {
       action: "sent",
@@ -311,6 +365,9 @@ export function createChatOrchestrator(opts) {
       let compactBefore = session.contextUsed;
       let compactUsage = null;
       try {
+        // ACP replays history on load. Keep that replay outside the new prompt.
+        const reading = session.engine === "agy" && contextReads.get(session.key);
+        if (reading) await reading.catch(() => {});
         const result = await engine.runTurn({
           session,
           text: promptTextForEngine,
@@ -335,6 +392,7 @@ export function createChatOrchestrator(opts) {
           },
           onDelta: (deltaText) => {
             if (compact) return;
+            if (deltaText !== liveRun.text) contextChanging();
             feedback?.writing(deltaText);
             liveRun.text = deltaText;
             liveRun.status = "пишет…";
@@ -364,6 +422,7 @@ export function createChatOrchestrator(opts) {
             });
           },
           onTool: (toolName) => {
+            contextChanging();
             feedback?.tool(toolName);
             if (!liveRun.tools.includes(toolName)) {
               liveRun.tools.push(toolName);
@@ -386,7 +445,10 @@ export function createChatOrchestrator(opts) {
           onContextBefore: (used) => { compactBefore = used; },
           onTokenUsage: (usage) => {
             if (compact) compactUsage = usage;
-            else saveTokenUsage(session, usage);
+            else {
+              liveRun.hasUsage = true;
+              saveTokenUsage(session, usage);
+            }
           },
           onCompaction: ({ before, after }) => {
             if (compact) return;
@@ -478,6 +540,9 @@ export function createChatOrchestrator(opts) {
         });
 
         const freshSession = db.getSession(session.key, ownerStr);
+        if (!compact && result.status === "complete" && freshSession?.engineThreadId && !freshSession.contextMeasuredAt) {
+          getContextUsage(session.key, ownerStr).catch(() => {});
+        }
         if (freshSession?.tgMirrorEnabled && freshSession.tgThreadId !== null && freshSession.tgThreadId !== undefined && savedAssistant) {
           await telegramBridge
             .mirrorMessageAsync(freshSession.key, ownerStr, savedAssistant, { mediaEntries, draftSettled })
@@ -650,7 +715,7 @@ export function createChatOrchestrator(opts) {
 
   function handleBackgroundUsage(owner, sessionKey, threadId, usage) {
     const session = db.getSession(sessionKey, owner);
-    if (session?.engineThreadId === threadId) saveTokenUsage(session, usage);
+    if (session?.engineThreadId === threadId && !activeRuns.has(sessionKey)) saveTokenUsage(session, usage);
   }
 
   function handleBackgroundTurn({ owner, sessionKey, text, tools, execs, diffs }) {
@@ -708,5 +773,6 @@ export function createChatOrchestrator(opts) {
     compactSession,
     handleBackgroundTurn,
     handleBackgroundUsage,
+    getContextUsage,
   };
 }

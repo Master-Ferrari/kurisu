@@ -182,6 +182,13 @@ export async function handleSessionRoutes({
     return true;
   }
 
+  if (req.method === "GET" && pathname === "/app/api/sessions/context") {
+    const key = String(urlObj.searchParams.get("key") || "").trim();
+    const usage = await chatOrchestrator.getContextUsage(key, owner, urlObj.searchParams.get("verify") === "1");
+    sendJson(res, 200, usage);
+    return true;
+  }
+
   // GET /app/api/sessions/history?key=...&limit=600
   if (req.method === "GET" && pathname === "/app/api/sessions/history") {
     const key = String(urlObj.searchParams.get("key") || "").trim();

@@ -543,6 +543,19 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     const tid = require("node:crypto").randomUUID();
     return send({ id, result: { thread: { id: tid }, sessionId: tid } });
   }
+  if (method === "thread/read") {
+    const file = require("node:path").join(__dirname, "rollout-" + sid + ".jsonl");
+    require("node:fs").writeFileSync(file, JSON.stringify({ type: "event_msg", payload: {
+      type: "token_count", info: { last_token_usage: { total_tokens: 321 }, model_context_window: 16000 }
+    } }) + "\\n" + JSON.stringify({ type: "response_item", payload: "x".repeat(160000) }) + "\\n");
+    return send({ id, result: { thread: { id: sid, path: file } } });
+  }
+  if (method === "session/load") {
+    send({ id, result: {} });
+    setImmediate(() => send({ method: "session/update", params: { sessionId: sid,
+      update: { sessionUpdate: "usage_update", used: 321, size: 16000 } } }));
+    return;
+  }
   const automatic = method === "turn/start" && params.input[0].text.endsWith("auto-compaction-test");
   if (method === "thread/compact/start" || automatic) {
     send({ id, result: {} });
@@ -594,6 +607,9 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
         return JSON.parse(fs.readFileSync(capture, "utf8"))[0].text;
       }
       const initial = await prompt();
+      const usageSnapshot = await engine.readContextUsage({ session, workspaceEnv });
+      assert.equal(usageSnapshot.contextUsed, 321);
+      assert.equal(usageSnapshot.contextLimit, 16000);
       assert.match(initial, /read_persona/);
       assert.match(initial, /workspace A/);
       assert.equal(initial.includes("amadeus.update_steps"), kind === "codex");
@@ -801,6 +817,7 @@ test("5. Full HTTP + SSE + Bi-directional Telegram + Capability Gating integrati
   };
 
   let codexTurnTrigger = null;
+  let rolloutTimestamp = 0;
   const mockCodexEngine = {
     name: "codex",
     isAvailable: () => true,
@@ -821,6 +838,7 @@ test("5. Full HTTP + SSE + Bi-directional Telegram + Capability Gating integrati
       updatedAt: Date.now(),
       providers: [{ provider: "openai", displayName: "Codex", plan: "pro", windows: [{ label: "7д", usedPercent: 10, remainingPercent: 90, resetAt: Date.now() + 3600_000 }] }],
     }),
+    readContextUsage: async () => ({ contextUsed: 1199, contextLimit: 128000, reportedAt: rolloutTimestamp }),
     runTurn: async ({ text, onThreadReady, onDelta, onTokenUsage, onSteps, compact }) => {
       if (compact) {
         await codexTurnTrigger?.();
@@ -874,6 +892,7 @@ test("5. Full HTTP + SSE + Bi-directional Telegram + Capability Gating integrati
       updatedAt: Date.now(),
       items: [{ group: "Gemini", label: "Carbon", remainingPercent: 92, usedPercent: 8, resetAt: 0 }],
     }),
+    readContextUsage: async () => ({ contextUsed: 420, contextLimit: 1000 }),
     runTurn: async ({ text, onThreadReady, onDelta, onTokenUsage, compact }) => {
       if (compact) return { status: "complete" };
       onThreadReady?.({ engineThreadId: "acp_sess_1", engineCwd: tmp });
@@ -938,6 +957,10 @@ test("5. Full HTTP + SSE + Bi-directional Telegram + Capability Gating integrati
     assert.deepEqual(sessionIndicator(await listedChat()), { text: "○", color: PALETTE.dim });
 
     assert.equal((await listedChat()).contextUsed, null);
+    const context = (key, verify = false, owner = ADMIN_OWNER) =>
+      apiCall(port, "GET", `/app/api/sessions/context?key=${encodeURIComponent(key)}&verify=${Number(verify)}`, { owner });
+    assert.equal((await context(codexKey)).data.contextUsed, 0);
+    assert.equal((await context(codexKey, true, USER_OWNER)).status, 404);
     const compactChat = key => apiCall(port, "POST", "/app/api/sessions/compact", { body: { sessionKey: key } });
     assert.equal((await compactChat(codexKey)).status, 409);
 
@@ -955,6 +978,7 @@ test("5. Full HTTP + SSE + Bi-directional Telegram + Capability Gating integrati
     const midHist = await apiCall(port, "GET", `/app/api/sessions/history?key=${encodeURIComponent(codexKey)}`);
     assert.equal(midHist.status, 200);
     assert.equal(midHist.data.hasActiveRun, true);
+    assert.equal((await context(codexKey, true)).data.contextUsed, null);
     const working = await listedChat();
     assert.equal(working.lastTurnStatus, "streaming");
     assert.deepEqual(sessionIndicator(working, { isWorking: working.hasActiveRun, blinkOn: true }),
@@ -1047,18 +1071,20 @@ test("5. Full HTTP + SSE + Bi-directional Telegram + Capability Gating integrati
       "Привет! Ответ на: Вопрос из Телеграма").length, 1);
 
     // Acceptance is only the start. Persist a single technical result after the engine finishes.
+    assert.equal((await context(codexKey)).data.contextUsed, 1200);
+    assert.equal((await context(codexKey, true)).data.contextUsed, 1199);
     const gate = Promise.withResolvers();
     codexTurnTrigger = () => gate.promise;
     assert.equal((await compactChat(codexKey)).status, 200);
     assert.equal((await compactChat(codexKey)).status, 409);
-    assert.equal((await listedChat()).contextUsed, 1200);
+    assert.equal((await context(codexKey, true)).data.contextUsed, null);
     gate.resolve();
     codexTurnTrigger = null;
     const compactHistory = await apiCall(port, "GET", `/app/api/sessions/history?key=${encodeURIComponent(codexKey)}`);
     const note = compactHistory.data.messages.at(-1);
     assert.equal(note.kind, "compaction");
     assert.equal(note.role, "system");
-    assert.match(note.text.replace(/\s/g, ""), /до:1200ток.→после:240ток./);
+    assert.match(note.text.replace(/\s/g, ""), /до:1199ток.→после:240ток./);
     assert.equal(compactHistory.data.messages.length, 5);
     assert.equal((await listedChat()).contextUsed, 240);
     assert.ok((await listedChat()).contextMeasuredAt > 0);
@@ -1097,6 +1123,14 @@ test("5. Full HTTP + SSE + Bi-directional Telegram + Capability Gating integrati
       body: { sessionKey: agyKey, entryId: agySend.data.entryId },
     });
     assert.equal(agyRewindAttempt.status, 400);
+
+    // A buffered rollout from before a model change must not resurrect its counter.
+    rolloutTimestamp = 1;
+    const changedModel = await apiCall(port, "POST", "/app/api/sessions/patch", {
+      body: { sessionKey: codexKey, model: "openai/another-model" },
+    });
+    assert.equal(changedModel.status, 200);
+    assert.equal((await context(codexKey, true)).data.contextUsed, null);
 
     // E. Codex native fork & rewind work cleanly (and delete rewound TG messages!)
     const codexFork = await apiCall(port, "POST", "/app/api/sessions/fork", {
