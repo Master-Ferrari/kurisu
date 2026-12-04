@@ -106,13 +106,14 @@ export function buildChatSettingsCardItems(
   const curProj = (state.projects || []).find((p) => p.id === s.projectId);
   const moveTxt = curProj ? `[проект:${fitText(curProj.name, 14, true)}]` : '[переместить в проект]';
 
-  const ctxUsed = Number(s.contextUsed || 0);
+  const ctxUsed = s.contextUsed;
+  const measured = Number.isFinite(ctxUsed) && (ctxUsed > 0 || s.contextMeasuredAt > 0);
   const ctxLim = Number(s.contextLimit || 0);
   const ctxPct = ctxLim > 0 ? Math.min(100, Math.round((ctxUsed / ctxLim) * 100)) : 0;
-  const ctxText =
-    ctxLim > 0
-      ? `контекст: ${formatTokensShort(ctxUsed)} / ${formatTokensShort(ctxLim)} · ${ctxPct}%`
-      : `контекст: ${formatTokensShort(ctxUsed)} ток.`;
+  const when = s.contextMeasuredAt ? formatShortTime(s.contextMeasuredAt) : 'посл. замер';
+  const ctxText = measured
+    ? `контекст · ${when} · ${formatTokensShort(ctxUsed)}${ctxLim > 0 ? `/${formatTokensShort(ctxLim)} · ${ctxPct}%` : ' ток.'}`
+    : 'контекст: нет замера';
   const compacting = Boolean(busyMap.compacting);
   const compactTxt = compacting ? '[сжатие…]' : '[сжать контекст]';
 
@@ -331,8 +332,8 @@ export function buildChatSettingsCardItems(
         x: xCompact,
         y: yCompact,
         text: compactTxt,
-        disabled: compacting,
-        color: compacting ? PALETTE.dim : PALETTE.positive,
+        disabled: compacting || s.hasActiveRun || !s.engineThreadId,
+        color: compacting || s.hasActiveRun || !s.engineThreadId ? PALETTE.dim : PALETTE.positive,
         onActivate: async () => {
           busyMap.compacting = true;
           draw();

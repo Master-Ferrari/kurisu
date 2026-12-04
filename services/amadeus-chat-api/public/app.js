@@ -3641,24 +3641,10 @@ async function compactActiveSession(targetKey = state.activeKey) {
       method: 'POST',
       body: JSON.stringify({ sessionKey: key }),
     });
-    if (res?.engine === 'agy') {
-      state.modal = null;
-      if (key === state.activeKey) {
-        state.streamingRunId = res.runId || 'active';
-        state.streamingStartedAt = Date.now();
-        stopStreamRevealLoop();
-        state.streamingText = '';
-        state.streamingTargetText = '';
-        state.streamingStatus = 'сжимаю контекст…';
-        startStreamWatchdog();
-      }
-      draw();
-      showNotice('запущено сжатие контекста antigravity…');
-    } else {
-      await refreshSessions();
-      if (key === state.activeKey) await refreshActiveHistory(true);
-      showNotice('контекст сжат');
-    }
+    if (key === state.activeKey && state.modal?.kind === 'chat-settings') state.modal = null;
+    showNotice(res?.runId ? 'сжатие контекста запущено' : 'команда сжатия отправлена');
+    if (key === state.activeKey) await refreshActiveHistory(false);
+    await refreshSessions();
   } catch (err) {
     showNotice('ошибка сжатия: ' + err.message);
   }
@@ -5690,6 +5676,17 @@ async function handleStreamEvent(eventName, rawData) {
     }
     if (eventName === 'pc-approval') return await syncPcApprovals();
     if (eventName === 'sessions') {
+      if (p.action === 'context_usage') {
+        const session = state.sessions.find(s => s.key === p.sessionKey);
+        if (session) {
+          Object.assign(session, { contextUsed: p.contextUsed, contextLimit: p.contextLimit, contextMeasuredAt: p.contextMeasuredAt });
+          if (state.activeKey === p.sessionKey || state.modal?.sessionKey === p.sessionKey) draw();
+        }
+        return;
+      }
+      if (p.action === 'compacted' && p.sessionKey === state.activeKey) {
+        refreshActiveHistory(false).catch(() => {});
+      }
       scheduleSessionsSync();
       if (p.action === 'resync') {
         if (state.activeKey && !state.sendingInFlight) {
@@ -5849,7 +5846,7 @@ async function handleStreamEvent(eventName, rawData) {
         if (p.state === 'final') {
           playSfx('reply');
           const preview = extractText(p.message).replace(/\s+/g, ' ').trim().slice(0, 140) || 'новый ответ от курису';
-          notifyUser('Amadeus · курису ответила', preview);
+          notifyUser(p.kind === 'compaction' ? 'Amadeus · сжатие контекста' : 'Amadeus · курису ответила', preview);
           if (getQueueForSession(p.sessionKey).length) {
             flushQueueForSession(p.sessionKey).catch(() => {});
           }
@@ -5882,7 +5879,7 @@ async function handleStreamEvent(eventName, rawData) {
         if (p.state === 'final') {
           playSfx('reply');
           const preview = extractText(p.message).replace(/\s+/g, ' ').trim().slice(0, 140) || 'ответ готов';
-          notifyUser('Amadeus · курису ответила', preview);
+          notifyUser(p.kind === 'compaction' ? 'Amadeus · сжатие контекста' : 'Amadeus · курису ответила', preview);
         } else {
           playSfx('error');
         }

@@ -320,7 +320,8 @@ export function buildMessageItems(ctx, innerW, viewH) {
     const spin = BRAILLE_SPINNER[state.animFrame % BRAILLE_SPINNER.length];
     const liveStatus = String(state.streamingStatus || '').trim();
     list.push({
-      role: 'assistant',
+      role: liveStatus === 'сжатие контекста…' ? 'system' : 'assistant',
+      kind: liveStatus === 'сжатие контекста…' ? 'compaction' : 'chat',
       text: state.streamingText || '',
       liveStatus: liveStatus || (state.streamingText ? '' : `ожидание ответа${dots}`),
       liveSpin: spin,
@@ -424,6 +425,15 @@ export function buildMessageItems(ctx, innerW, viewH) {
       ((hl.entryId && m.entryId && hl.entryId === m.entryId) ||
         (hl.timestamp && m.timestamp && Number(hl.timestamp) === Number(m.timestamp) && String(m.text || '').trim() === String(hl.text || '').trim()));
     rowMap.push({ idx, entryId: m.entryId || '', timestamp: Number(m.timestamp || 0), text: String(m.text || '').trim(), y });
+    if (m.kind === 'compaction' && m.role === 'system') {
+      const lines = wrapWords(m.text || m.liveStatus, contentW);
+      for (const [i, line] of lines.entries()) {
+        items.push({ id: `compact-${idx}-${i}`, type: 'text', x: 1, y: y++, width: contentW,
+          text: line, color: PALETTE.muted });
+      }
+      y++;
+      continue;
+    }
     const railColor = isHighlighted ? PALETTE.muted : PALETTE.dim;
     const isAgentOrigin = isUser && m.origin?.source === 'agent';
     const who =

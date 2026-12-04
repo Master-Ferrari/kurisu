@@ -795,7 +795,7 @@ export function createTelegramPoller({
         }
         try {
           await chatOrchestrator.compactSession(linked.key, owner);
-          if (linked.engine === "codex") await sendText(owner, threadId, "контекст сжат.");
+          if (!linked.tgMirrorEnabled) await sendText(owner, threadId, "сжатие запущено · результат появится в Amadeus");
         } catch (err) {
           await sendText(owner, threadId, `⚠️ ${err?.message || "не удалось сжать контекст"}`);
         }

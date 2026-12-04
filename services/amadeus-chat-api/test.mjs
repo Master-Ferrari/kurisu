@@ -543,6 +543,25 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     const tid = require("node:crypto").randomUUID();
     return send({ id, result: { thread: { id: tid }, sessionId: tid } });
   }
+  const automatic = method === "turn/start" && params.input[0].text.endsWith("auto-compaction-test");
+  if (method === "thread/compact/start" || automatic) {
+    send({ id, result: {} });
+    const event = (method, extra) => send({ method, params: { threadId: sid, turnId: "cmp", ...extra } });
+    event("turn/started", { turn: { id: "cmp" } });
+    if (automatic) event("thread/tokenUsage/updated", { tokenUsage: { last: { totalTokens: 1200 } } });
+    event("item/started", { item: { type: "contextCompaction" } });
+    event("thread/tokenUsage/updated", { tokenUsage: { total: { totalTokens: 999999 } } });
+    event("thread/tokenUsage/updated", { tokenUsage: { last: { totalTokens: 0 }, total: { totalTokens: 999999 } } });
+    event("thread/tokenUsage/updated", { tokenUsage: { last: { totalTokens: 240 }, modelContextWindow: 128000 } });
+    event("item/completed", { item: { type: "contextCompaction" } });
+    event("thread/compacted", {});
+    setImmediate(() => event("turn/completed", { turn: { id: "cmp", status: "completed" } }));
+    return;
+  }
+  if (method === "session/prompt" && params.prompt[0].text === "/compact") {
+    send({ method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "usage_update", used: 240, size: 128000 } } });
+    return send({ id, result: { stopReason: "end_turn" } });
+  }
   if (method === "turn/start" || method === "session/prompt") {
     require("node:fs").writeFileSync(${JSON.stringify(capture)}, JSON.stringify(params.input || params.prompt));
     send({ id, result: { turn: { id: "turn" } } });
@@ -594,7 +613,23 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       workspaceEnv.workspaceHint = "workspace C";
       await prompt([], "aborted");
       assert.match(await prompt(), /read_persona/);
+      const usage = [];
+      const resets = [];
+      const compact = () => engine.runTurn({ session, workspaceEnv, compact: true, text: "/compact",
+        onTokenUsage: ({ contextUsed }) => usage.push(contextUsed),
+        onPromptContext: value => resets.push(value) });
+      assert.equal((await compact()).status, "complete");
+      assert.deepEqual(usage, kind === "codex" ? [0, 240] : [240]);
+      assert.deepEqual(resets, [null]);
+      if (kind === "codex") {
+        const events = [];
+        const res = await engine.runTurn({ session, workspaceEnv, text: "auto-compaction-test",
+          onCompaction: sizes => events.push(sizes) });
+        assert.equal(res.status, "complete");
+        assert.deepEqual(events, [{ before: 1200, after: 240 }]);
+      }
       session.engineThreadId = "lost";
+      await assert.rejects(compact(), /missing session/);
       assert.match(await prompt(), /read_persona/);
       assert.equal(await prompt(), "да");
     } finally {
@@ -786,7 +821,12 @@ test("5. Full HTTP + SSE + Bi-directional Telegram + Capability Gating integrati
       updatedAt: Date.now(),
       providers: [{ provider: "openai", displayName: "Codex", plan: "pro", windows: [{ label: "7д", usedPercent: 10, remainingPercent: 90, resetAt: Date.now() + 3600_000 }] }],
     }),
-    runTurn: async ({ text, onThreadReady, onDelta, onTokenUsage, onSteps }) => {
+    runTurn: async ({ text, onThreadReady, onDelta, onTokenUsage, onSteps, compact }) => {
+      if (compact) {
+        await codexTurnTrigger?.();
+        onTokenUsage({ contextUsed: 240, contextLimit: 128000 });
+        return { status: "complete" };
+      }
       onThreadReady?.({ engineThreadId: "thr_codex_1", engineCwd: tmp });
       if (codexTurnTrigger) {
         onSteps([{ title: "Проверка", status: "in_progress" }]);
@@ -834,8 +874,10 @@ test("5. Full HTTP + SSE + Bi-directional Telegram + Capability Gating integrati
       updatedAt: Date.now(),
       items: [{ group: "Gemini", label: "Carbon", remainingPercent: 92, usedPercent: 8, resetAt: 0 }],
     }),
-    runTurn: async ({ text, onThreadReady, onDelta }) => {
+    runTurn: async ({ text, onThreadReady, onDelta, onTokenUsage, compact }) => {
+      if (compact) return { status: "complete" };
       onThreadReady?.({ engineThreadId: "acp_sess_1", engineCwd: tmp });
+      onTokenUsage({ contextUsed: 420, contextLimit: 1000 });
       onDelta?.(`AGY ответ: ${text}`);
       return {
         status: "complete",
@@ -894,6 +936,10 @@ test("5. Full HTTP + SSE + Bi-directional Telegram + Capability Gating integrati
       return list.data.sessions.find(session => session.key === codexKey);
     };
     assert.deepEqual(sessionIndicator(await listedChat()), { text: "○", color: PALETTE.dim });
+
+    assert.equal((await listedChat()).contextUsed, null);
+    const compactChat = key => apiCall(port, "POST", "/app/api/sessions/compact", { body: { sessionKey: key } });
+    assert.equal((await compactChat(codexKey)).status, 409);
 
     // B. Hold turn mid-flight and verify /history IMMEDIATELY shows user message & hasActiveRun=true!
     let releaseTurn;
@@ -1000,6 +1046,32 @@ test("5. Full HTTP + SSE + Bi-directional Telegram + Capability Gating integrati
     assert.equal(tgCalls.filter((c) => c.method === "sendMessage" && c.body.text ===
       "Привет! Ответ на: Вопрос из Телеграма").length, 1);
 
+    // Acceptance is only the start. Persist a single technical result after the engine finishes.
+    const gate = Promise.withResolvers();
+    codexTurnTrigger = () => gate.promise;
+    assert.equal((await compactChat(codexKey)).status, 200);
+    assert.equal((await compactChat(codexKey)).status, 409);
+    assert.equal((await listedChat()).contextUsed, 1200);
+    gate.resolve();
+    codexTurnTrigger = null;
+    const compactHistory = await apiCall(port, "GET", `/app/api/sessions/history?key=${encodeURIComponent(codexKey)}`);
+    const note = compactHistory.data.messages.at(-1);
+    assert.equal(note.kind, "compaction");
+    assert.equal(note.role, "system");
+    assert.match(note.text.replace(/\s/g, ""), /до:1200ток.→после:240ток./);
+    assert.equal(compactHistory.data.messages.length, 5);
+    assert.equal((await listedChat()).contextUsed, 240);
+    assert.ok((await listedChat()).contextMeasuredAt > 0);
+    codexTurnTrigger = () => { throw new Error("test compact failure"); };
+    assert.equal((await compactChat(codexKey)).status, 200);
+    codexTurnTrigger = null;
+    const failedHistory = await apiCall(port, "GET", `/app/api/sessions/history?key=${encodeURIComponent(codexKey)}`);
+    const failure = failedHistory.data.messages.at(-1);
+    assert.equal(failure.status, "error");
+    assert.equal(failure.kind, "compaction");
+    assert.match(failure.text, /не удалось сжать контекст/);
+    assert.equal((await listedChat()).contextUsed, 240);
+
     // D. AGY session enforces capability gating (no destructive rewind/fork)
     const agyCreated = await apiCall(port, "POST", "/app/api/sessions", {
       body: { title: "AGY тест", engine: "agy", mirrorTelegram: false },
@@ -1014,6 +1086,12 @@ test("5. Full HTTP + SSE + Bi-directional Telegram + Capability Gating integrati
     });
     assert.equal(agySend.status, 200);
     await new Promise((r) => setTimeout(r, 100));
+
+    assert.equal((await compactChat(agyKey)).status, 200);
+    const agyHistory = await apiCall(port, "GET", `/app/api/sessions/history?key=${encodeURIComponent(agyKey)}`);
+    assert.match(agyHistory.data.messages.at(-1).text, /до: 420 ток. → после: нет замера/);
+    const sessionsAfter = await apiCall(port, "GET", "/app/api/sessions");
+    assert.equal(sessionsAfter.data.sessions.find(s => s.key === agyKey).contextUsed, null);
 
     const agyRewindAttempt = await apiCall(port, "POST", "/app/api/sessions/rewind", {
       body: { sessionKey: agyKey, entryId: agySend.data.entryId },

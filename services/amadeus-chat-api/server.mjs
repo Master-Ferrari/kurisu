@@ -195,6 +195,7 @@ export function createChatApiServer({
     createAgyEngine({
       userBase,
       onBackgroundTurn: (bg) => orchestratorRef?.handleBackgroundTurn(bg),
+      onBackgroundUsage: (...args) => orchestratorRef?.handleBackgroundUsage(...args),
     });
 
   let serverRef = null;

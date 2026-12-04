@@ -148,6 +148,21 @@ export function createChatOrchestrator(opts) {
     return { cleanText, files, artifacts, mediaEntries };
   }
 
+  function compactionText(before, after) {
+    const tokens = (n) => Number.isSafeInteger(n) ? n.toLocaleString("ru-RU") + " ток." : "нет замера";
+    return `контекст сжат · до: ${tokens(before)} → после: ${tokens(after)}`;
+  }
+
+  function saveTokenUsage(session, { contextUsed, contextLimit, inputTokens, outputTokens }) {
+    const updated = db.patchSession(session.key, session.owner, {
+      contextUsed, contextLimit, addInputTokens: inputTokens, addOutputTokens: outputTokens, touchUpdatedAt: false,
+    });
+    if (updated) eventBus.broadcast(session.owner, "sessions", {
+      action: "context_usage", sessionKey: session.key, contextUsed: updated.contextUsed,
+      contextLimit: updated.contextLimit, contextMeasuredAt: updated.contextMeasuredAt,
+    });
+  }
+
   function startTurn({
     sessionKey,
     owner,
@@ -157,6 +172,7 @@ export function createChatOrchestrator(opts) {
     approvalClient = "",
     origin = { source: "web" },
     inboundTgMessageId = 0,
+    compactFromMenu = false,
     agentHopDepth = 0,
     agentChain = null,
   }) {
@@ -187,10 +203,19 @@ export function createChatOrchestrator(opts) {
       throw Object.assign(new Error("Пустое сообщение"), { status: 400 });
     }
 
+    const compact = compactFromMenu || (origin?.source !== "agent" && cleanUserText === "/compact" && !engineAttachments.length);
+    if (compact && !session.engineThreadId) {
+      throw Object.assign(new Error("пока нечего сжимать"), { status: 409 });
+    }
+
+    const workspaceEnv = resolveExecutionWorkspace({
+      session, userBase, pcWorkspaceProxy, pcApiUrl: opts.pcApiUrl, isAdmin: adminService.isAdmin(ownerStr),
+    });
+
     // Auto-title brand new untitled dialogs from the first user prompt
     const existingHistory = db.listMessages(session.key, { limit: 2 });
     if (
-      existingHistory.length === 0 &&
+      !compact && existingHistory.length === 0 &&
       cleanUserText &&
       /^(новый диалог|new chat|диалог)$/i.test(session.title.trim())
     ) {
@@ -205,7 +230,7 @@ export function createChatOrchestrator(opts) {
     const recentMessagesPrior =
       session.engine === "agy" ? db.listMessages(session.key, { limit: 24 }) : [];
 
-    const userMsg = db.appendMessage({
+    const userMsg = compactFromMenu ? null : db.appendMessage({
       sessionKey: session.key,
       owner: ownerStr,
       role: "user",
@@ -218,7 +243,7 @@ export function createChatOrchestrator(opts) {
     });
 
     const hasTg = session.tgThreadId !== null && session.tgThreadId !== undefined && Number(session.tgThreadId) >= 0;
-    if (inboundTgMessageId > 0 && hasTg) {
+    if (userMsg && inboundTgMessageId > 0 && hasTg) {
       db.recordTgLink({
         entryId: userMsg.entryId,
         sessionKey: session.key,
@@ -227,7 +252,7 @@ export function createChatOrchestrator(opts) {
         tgMessageId: inboundTgMessageId,
         direction: "inbound",
       });
-    } else if (session.tgMirrorEnabled && hasTg) {
+    } else if (userMsg && session.tgMirrorEnabled && hasTg) {
       telegramBridge
         .mirrorMessageAsync(session.key, ownerStr, userMsg, { mediaEntries: userMediaEntries })
         .catch(() => {});
@@ -237,8 +262,9 @@ export function createChatOrchestrator(opts) {
     const assistantPlaceholder = db.appendMessage({
       sessionKey: session.key,
       owner: ownerStr,
-      role: "assistant",
-      text: "",
+      role: compact ? "system" : "assistant",
+      kind: compact ? "compaction" : "chat",
+      text: compact ? "сжатие контекста…" : "",
       model: session.model,
       thinkingLevel: session.thinkingLevel,
       status: "streaming",
@@ -252,7 +278,7 @@ export function createChatOrchestrator(opts) {
       engine: session.engine,
       assistantEntryId: assistantPlaceholder.entryId,
       startedAt: Date.now(),
-      status: "запуск…",
+      status: compact ? "сжатие контекста…" : "запуск…",
       text: "",
       tools: [],
       steps: [],
@@ -276,25 +302,19 @@ export function createChatOrchestrator(opts) {
     // 2. Execute turn asynchronously in background
     const completionPromise = (async () => {
       const engine = getEngine(session.engine);
-      const isAdmin = adminService.isAdmin(ownerStr);
-      const workspaceEnv = resolveExecutionWorkspace({
-        session,
-        userBase,
-        pcWorkspaceProxy,
-        pcApiUrl: opts.pcApiUrl,
-        isAdmin,
-      });
-
       const promptTextForEngine =
         origin?.source === "agent"
           ? `[Сообщение от @kurisu из соседнего диалога${origin.sessionTitle ? ` «${origin.sessionTitle}»` : ""}${origin.chatRef ? ` (${origin.chatRef})` : ""}]\n\n${cleanUserText}`
           : cleanUserText;
 
-      const feedback = telegramBridge.startTurnFeedback(session, inboundTgMessageId);
+      const feedback = compact ? null : telegramBridge.startTurnFeedback(session, inboundTgMessageId);
+      let compactBefore = session.contextUsed;
+      let compactUsage = null;
       try {
         const result = await engine.runTurn({
           session,
           text: promptTextForEngine,
+          compact,
           attachments: engineAttachments,
           recentMessages: recentMessagesPrior,
           previousPromptContext: db.getPromptContext(session.key),
@@ -314,6 +334,7 @@ export function createChatOrchestrator(opts) {
             }
           },
           onDelta: (deltaText) => {
+            if (compact) return;
             feedback?.writing(deltaText);
             liveRun.text = deltaText;
             liveRun.status = "пишет…";
@@ -325,6 +346,7 @@ export function createChatOrchestrator(opts) {
             });
           },
           onStatus: (statusText) => {
+            if (compact) return;
             liveRun.status = statusText;
             eventBus.broadcast(ownerStr, "status", {
               sessionKey: session.key,
@@ -361,16 +383,20 @@ export function createChatOrchestrator(opts) {
               question: questionPayload,
             });
           },
-          onTokenUsage: ({ contextUsed, contextLimit, inputTokens, outputTokens }) => {
-            db.patchSession(session.key, ownerStr, {
-              ...(contextUsed > 0 ? { contextUsed } : {}),
-              ...(contextLimit > 0 ? { contextLimit } : {}),
-              ...(inputTokens > 0 ? { addInputTokens: inputTokens } : {}),
-              ...(outputTokens > 0 ? { addOutputTokens: outputTokens } : {}),
-              touchUpdatedAt: false,
-            });
+          onContextBefore: (used) => { compactBefore = used; },
+          onTokenUsage: (usage) => {
+            if (compact) compactUsage = usage;
+            else saveTokenUsage(session, usage);
+          },
+          onCompaction: ({ before, after }) => {
+            if (compact) return;
+            if (after == null) saveTokenUsage(session, { contextUsed: null });
+            db.appendMessage({ sessionKey: session.key, owner: ownerStr, role: "system",
+              kind: "compaction", text: compactionText(before, after) });
+            eventBus.broadcast(ownerStr, "sessions", { action: "compacted", sessionKey: session.key });
           },
           onCheckpoint: ({ text: cpText, tools, execs, diffs }) => {
+            if (compact) return;
             db.updateMessage(assistantPlaceholder.entryId, {
               text: cpText,
               tools,
@@ -380,16 +406,20 @@ export function createChatOrchestrator(opts) {
           },
         });
 
-        const { cleanText, files, artifacts, mediaEntries } = collectAssistantMedia(
-          ownerStr,
-          session,
-          result.text,
-          result.diffs,
-          result.generatedPaths
-        );
+        const { cleanText, files, artifacts, mediaEntries } = compact
+          ? { cleanText: "", files: [], artifacts: [], mediaEntries: [] }
+          : collectAssistantMedia(ownerStr, session, result.text, result.diffs, result.generatedPaths);
 
         let finalText = cleanText.trim();
-        if (result.status === "error") {
+        if (compact) {
+          if (result.status === "complete") {
+            saveTokenUsage(session, compactUsage || { contextUsed: null });
+            finalText = compactionText(compactBefore, compactUsage?.contextUsed);
+          } else {
+            finalText = result.status === "aborted" ? "сжатие контекста остановлено" :
+              `не удалось сжать контекст: ${result.errorMessage || "ошибка движка"}`;
+          }
+        } else if (result.status === "error") {
           const errNote = `⚠️ ${result.errorMessage || "Ошибка выполнения"}`;
           finalText = finalText ? `${finalText}\n\n${errNote}` : errNote;
         } else if (result.status === "aborted" && !finalText) {
@@ -398,8 +428,8 @@ export function createChatOrchestrator(opts) {
           finalText = "_(пустой ответ)_";
         }
 
-        // Estimate token count for AGY where ACP doesn't push tokenUsage events
-        if (session.engine === "agy") {
+        // ACP reports context occupancy separately from these per-message estimates.
+        if (session.engine === "agy" && !compact) {
           const estIn = Math.ceil(cleanUserText.length / 4);
           const estOut = Math.ceil(finalText.length / 4);
           db.patchSession(session.key, ownerStr, {
@@ -438,6 +468,7 @@ export function createChatOrchestrator(opts) {
           sessionKey: session.key,
           runId,
           state: sseState,
+          ...(compact ? { kind: "compaction" } : {}),
           message: finalText,
           ...(result.errorMessage ? { errorMessage: result.errorMessage } : {}),
         });
@@ -456,8 +487,8 @@ export function createChatOrchestrator(opts) {
         return savedAssistant;
       } catch (unexpectedErr) {
         feedback?.finish("error");
-        const errText = `⚠️ ${unexpectedErr?.message || "Внутренняя ошибка хода"}`;
-        db.updateMessage(assistantPlaceholder.entryId, {
+        const errText = `${compact ? "не удалось сжать контекст:" : "⚠️"} ${unexpectedErr?.message || "внутренняя ошибка хода"}`;
+        const failed = db.updateMessage(assistantPlaceholder.entryId, {
           text: errText,
           status: "error",
         });
@@ -469,12 +500,16 @@ export function createChatOrchestrator(opts) {
           message: errText,
           errorMessage: unexpectedErr?.message || "Внутренняя ошибка",
         });
+        if (compact && session.tgMirrorEnabled && failed) {
+          await telegramBridge.mirrorMessageAsync(session.key, ownerStr, failed).catch(() => {});
+        }
         return null;
       }
     })();
 
     return {
       runId,
+      engine: session.engine,
       userMessage: userMsg,
       assistantEntryId: assistantPlaceholder.entryId,
       completionPromise,
@@ -603,37 +638,19 @@ export function createChatOrchestrator(opts) {
       telegramBridge.deleteRewoundMessages(owner, rewound.tgMessagesToDelete).catch(() => {});
     }
 
+    db.patchSession(sess.key, owner, { contextUsed: null, touchUpdatedAt: false });
     eventBus.broadcast(owner, "sessions", { action: "rewound", sessionKey: sess.key });
     return { editorText: rewound.editorText };
   }
 
-  async function compactSession(sessionKey, owner) {
-    const sess = db.getSession(sessionKey, owner);
-    if (!sess) throw Object.assign(new Error("Сессия не найдена"), { status: 404 });
-    if (activeRuns.has(sess.key)) {
-      throw Object.assign(new Error("Дождитесь завершения текущего хода"), { status: 409 });
-    }
+  function compactSession(sessionKey, owner) {
+    const started = startTurn({ sessionKey, owner, text: "/compact", compactFromMenu: true });
+    return { engine: started.engine, runId: started.runId };
+  }
 
-    if (sess.engine === "agy") {
-      const started = startTurn({
-        sessionKey: sess.key,
-        owner,
-        text: "/compact",
-        origin: { source: "web" },
-      });
-      return { engine: "agy", runId: started.runId };
-    }
-
-    const workspaceEnv = resolveExecutionWorkspace({
-      session: sess,
-      userBase,
-      pcWorkspaceProxy,
-      pcApiUrl: opts.pcApiUrl,
-      isAdmin: adminService.isAdmin(owner),
-    });
-    await codexEngine.compactSession({ session: sess, workspaceEnv });
-    db.clearPromptContext(sess.key);
-    return { engine: "codex" };
+  function handleBackgroundUsage(owner, sessionKey, threadId, usage) {
+    const session = db.getSession(sessionKey, owner);
+    if (session?.engineThreadId === threadId) saveTokenUsage(session, usage);
   }
 
   function handleBackgroundTurn({ owner, sessionKey, text, tools, execs, diffs }) {
@@ -690,5 +707,6 @@ export function createChatOrchestrator(opts) {
     rewindSession,
     compactSession,
     handleBackgroundTurn,
+    handleBackgroundUsage,
   };
 }

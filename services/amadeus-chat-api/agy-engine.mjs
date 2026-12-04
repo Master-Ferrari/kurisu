@@ -153,6 +153,7 @@ export function createAgyEngine({
   bwrapBin = DEFAULT_BWRAP_BIN,
   userBase = DEFAULT_USER_BASE,
   onBackgroundTurn = null,
+  onBackgroundUsage = null,
 } = {}) {
   /** @type {Map<string, object>} owner -> persistent agy acp client */
   const clients = new Map();
@@ -453,6 +454,16 @@ export function createAgyEngine({
       const update = msg.params.update;
       const loaded = client.loadedSessions.get(acpSid);
       if (!loaded || !update || clients.get(client.clientKey) !== client) return;
+      if (update.sessionUpdate === "usage_update" && Number.isSafeInteger(update.used) && update.used >= 0) {
+        loaded.usage = { contextUsed: update.used, contextLimit: update.size };
+        if (!loaded.loading) {
+          const turn = findForegroundTurnByAcpId(client.owner, acpSid);
+          if (turn) turn.onTokenUsage?.(loaded.usage);
+          else onBackgroundUsage?.(client.owner, loaded.sessionKey, acpSid, loaded.usage);
+        }
+        return;
+      }
+      if (loaded.loading) return;
 
       const fgTurn = findForegroundTurnByAcpId(client.owner, acpSid);
       if (fgTurn) {
@@ -679,7 +690,7 @@ export function createAgyEngine({
     return lv ? `${cleanModel}-${lv}` : cleanModel;
   }
 
-  async function ensureSessionLoaded(client, session, workspaceEnv, recentMessages = []) {
+  async function ensureSessionLoaded(client, session, workspaceEnv, recentMessages = [], requireExisting = false) {
     const mcpServers = [];
     if (workspaceEnv.mcpAmadeus) {
       mcpServers.push({
@@ -712,12 +723,13 @@ export function createAgyEngine({
     };
     if (session.engineThreadId) {
       const loaded = client.loadedSessions.get(session.engineThreadId);
-      if (loaded?.envSig === envSig) {
+      if (loaded?.envSig === envSig && !loaded.loading) {
         loaded.sessionKey = session.key;
         return { acpSessionId: session.engineThreadId, rehydrated: false };
       }
       // ACP replays history as session/update notifications before session/load completes.
-      client.loadedSessions.delete(session.engineThreadId);
+      const loading = { envSig, sessionKey: session.key, loading: true };
+      client.loadedSessions.set(session.engineThreadId, loading);
       try {
         await rpcCall(
           client,
@@ -728,10 +740,12 @@ export function createAgyEngine({
             mcpServers,
           },
           SESSION_LOAD_TIMEOUT_MS,
-          { onResult: () => registerSession(session.engineThreadId) }
+          { onResult: () => { loading.loading = false; } }
         );
         return { acpSessionId: session.engineThreadId, rehydrated: false };
-      } catch {
+      } catch (err) {
+        client.loadedSessions.delete(session.engineThreadId);
+        if (requireExisting) throw err;
         // Session file missing or incompatible — create a new ACP session below
       }
     }
@@ -771,7 +785,7 @@ export function createAgyEngine({
     const slice = recentMessages.slice(-20);
     const lines = ["[Контекст предыдущих сообщений этого диалога:]"];
     for (const m of slice) {
-      if (!m?.text) continue;
+      if (!m?.text || m.role === "system") continue;
       const roleLabel = m.role === "user" ? "Пользователь" : "Ассистент";
       lines.push(`${roleLabel}: ${String(m.text).slice(0, 4000)}`);
     }
@@ -793,6 +807,9 @@ export function createAgyEngine({
     onSteps,
     onTool,
     onQuestion,
+    onTokenUsage,
+    onContextBefore,
+    compact = text === "/compact" && !attachments.length,
     onCheckpoint,
   }) {
     const ownerStr = String(session.owner);
@@ -802,7 +819,8 @@ export function createAgyEngine({
       client,
       session,
       workspaceEnv,
-      recentMessages
+      recentMessages,
+      compact
     );
     onThreadReady?.({ engineThreadId: acpSessionId, engineCwd: workspaceEnv.cwd });
 
@@ -816,8 +834,10 @@ export function createAgyEngine({
       ).catch(() => {});
     }
 
-    const compact = text === "/compact" && !attachments.length;
-    const basePrompt = compact && !rehydrated ? "/compact" : formatPromptText({
+    const loaded = client.loadedSessions.get(acpSessionId);
+    if (compact && loaded?.usage) onContextBefore?.(loaded.usage.contextUsed);
+    if (compact && loaded) delete loaded.usage;
+    const basePrompt = compact ? "/compact" : formatPromptText({
       text,
       threadId: acpSessionId,
       session,
@@ -852,6 +872,7 @@ export function createAgyEngine({
       onSteps,
       onTool,
       onQuestion,
+      onTokenUsage,
       touchWatchdog() {
         activityHook.touch?.();
       },
@@ -897,9 +918,13 @@ export function createAgyEngine({
         { activityHook }
       );
 
-      if (compact) onPromptContext?.(null);
       const stopReason = String(promptRes?.stopReason || "");
       const isCancelled = collector.aborted || stopReason === "cancelled";
+      if (compact && !isCancelled) {
+        if (/^nothing to compact(?: yet)?[.!]?$/i.test(collector.text.trim())) throw new Error("пока нечего сжимать");
+        if (stopReason !== "end_turn") throw new Error("движок не подтвердил сжатие");
+        onPromptContext?.(null);
+      }
       return {
         status: isCancelled ? "aborted" : "complete",
         text: collector.text.trim(),

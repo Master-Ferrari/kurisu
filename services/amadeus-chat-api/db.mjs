@@ -215,6 +215,10 @@ export function createAmadeusDb({ dbPath }) {
   db.exec(`CREATE INDEX IF NOT EXISTS idx_messages_prompt_context ON messages(session_key, seq DESC)
     WHERE prompt_context_json IS NOT NULL`);
 
+  if (!db.prepare("PRAGMA table_info(sessions)").all().some(column => column.name === "context_measured_at")) {
+    db.exec("ALTER TABLE sessions ADD COLUMN context_measured_at INTEGER NOT NULL DEFAULT 0");
+  }
+
   function getPromptContext(sessionKey) {
     const row = db.prepare(`SELECT prompt_context_json, status FROM messages
       WHERE session_key = ? AND prompt_context_json IS NOT NULL ORDER BY seq DESC LIMIT 1`).get(sessionKey);
@@ -283,7 +287,8 @@ export function createAmadeusDb({ dbPath }) {
       tgThreadId: tgTid,
       tgLinked,
       tgMirrorEnabled: tgLinked && Boolean(row.tg_mirror_enabled),
-      contextUsed: Number(row.context_used || 0),
+      contextUsed: row.context_measured_at || row.context_used > 0 ? Number(row.context_used) : null,
+      contextMeasuredAt: Number(row.context_measured_at || 0),
       contextLimit: Number(row.context_limit || 0),
       inputTokens: Number(row.input_tokens || 0),
       outputTokens: Number(row.output_tokens || 0),
@@ -480,8 +485,20 @@ export function createAmadeusDb({ dbPath }) {
     if (patch.telegramMirrorEnabled !== undefined) {
       push("tg_mirror_enabled", patch.telegramMirrorEnabled ? 1 : 0);
     }
-    if (typeof patch.contextUsed === "number") push("context_used", Math.max(0, Math.round(patch.contextUsed)));
-    if (typeof patch.contextLimit === "number") push("context_limit", Math.max(0, Math.round(patch.contextLimit)));
+    const contextChanged = (patch.engineThreadId !== undefined && patch.engineThreadId !== existing.engineThreadId) ||
+      (patch.model !== undefined && patch.model !== existing.model);
+    if (Number.isSafeInteger(patch.contextUsed) && patch.contextUsed >= 0) {
+      push("context_used", patch.contextUsed);
+      push("context_measured_at", Date.now());
+    } else if (patch.contextUsed === null || contextChanged) {
+      push("context_used", 0);
+      push("context_measured_at", 0);
+    }
+    if (Number.isSafeInteger(patch.contextLimit) && patch.contextLimit > 0) {
+      push("context_limit", patch.contextLimit);
+    } else if (contextChanged) {
+      push("context_limit", 0);
+    }
     if (typeof patch.addInputTokens === "number" && patch.addInputTokens > 0) {
       sets.push("input_tokens = input_tokens + ?");
       vals.push(Math.round(patch.addInputTokens));

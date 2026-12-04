@@ -498,11 +498,25 @@ export function createCodexEngine({
     }
 
     const turn = findActiveTurnByThread(client.owner, params.threadId);
-    if (!turn) return;
+    if (!turn || turn.clientKey !== client.clientKey) return;
+    const notificationTurnId = params.turnId || params.turn?.id;
+    if (turn.turnId && notificationTurnId && notificationTurnId !== turn.turnId) return;
     turn.touchWatchdog();
-
+    if (method === "item/started" && params.item?.type === "contextCompaction") {
+      turn.compaction = { before: turn.contextUsed, after: null };
+      turn.compactionConfirmed = false;
+      return;
+    }
     if (method === "thread/compacted" || (method === "item/completed" && params.item?.type === "contextCompaction")) {
-      turn.onPromptContext?.(null);
+      if (!turn.compactionConfirmed) {
+        turn.compactionConfirmed = true;
+        turn.onPromptContext?.(null);
+        if (!turn.compact) {
+          turn.onCompaction?.(turn.compaction || { before: null, after: null });
+          turn.contextUsed = turn.compaction?.after ?? null;
+        }
+      }
+      turn.compaction = null;
       return;
     }
 
@@ -658,12 +672,13 @@ export function createCodexEngine({
 
     if (method === "thread/tokenUsage/updated" && params.tokenUsage) {
       const tu = params.tokenUsage;
-      const used = Number(
-        tu.last?.totalTokens ||
-          (Number(tu.last?.inputTokens || 0) + Number(tu.last?.outputTokens || 0)) ||
-          tu.total?.totalTokens ||
-          0
-      );
+      // The cumulative total includes earlier requests, even across compactions.
+      const last = tu.last;
+      const used = last?.totalTokens ?? (Number.isSafeInteger(last?.inputTokens) && Number.isSafeInteger(last?.outputTokens)
+        ? last.inputTokens + last.outputTokens : null);
+      if (!Number.isSafeInteger(used) || used < 0) return;
+      turn.contextUsed = used;
+      if (turn.compaction) turn.compaction.after = used;
       const limit = Number(tu.modelContextWindow || 0);
       const inTok = Number(tu.last?.inputTokens || 0);
       const outTok = Number(tu.last?.outputTokens || 0);
@@ -684,6 +699,8 @@ export function createCodexEngine({
         turn.finish("aborted");
       } else if (st === "failed") {
         turn.finishWithError(t.error?.message || "Ошибка выполнения Codex");
+      } else if (turn.compact && !turn.compactionConfirmed) {
+        turn.finishWithError("движок не подтвердил сжатие");
       } else {
         turn.finish("complete");
       }
@@ -700,7 +717,7 @@ export function createCodexEngine({
     return `${tid}:${cwd}:${sandboxMode}:${pcTok}:${amTok}:mcp-approve-v2`;
   }
 
-  async function ensureThreadLoaded(client, session, workspaceEnv) {
+  async function ensureThreadLoaded(client, session, workspaceEnv, requireExisting = false) {
     const model = stripModelPrefix(session.model);
     const sandboxMode = session.readOnly ? "read-only" : workspaceEnv?.unsandboxed ? "danger-full-access" : "workspace-write";
     const config = buildThreadConfig(workspaceEnv);
@@ -729,7 +746,8 @@ export function createCodexEngine({
         const tid = res?.thread?.id || session.engineThreadId;
         client.loadedThreads.set(tid, buildThreadLoadSig(tid, cwd, sandboxMode, workspaceEnv));
         return tid;
-      } catch {
+      } catch (err) {
+        if (requireExisting) throw err;
         // Fall through to fresh thread/start if resume fails
       }
     }
@@ -766,12 +784,14 @@ export function createCodexEngine({
     onTool,
     onQuestion,
     onTokenUsage,
+    onCompaction,
+    compact = false,
     onCheckpoint,
   }) {
     const ownerStr = String(session.owner);
     onStatus?.("запуск среды codex…");
     const client = await ensureClient(ownerStr, workspaceEnv.extraBindDirs, { unsandboxed: Boolean(workspaceEnv.unsandboxed) });
-    const threadId = await ensureThreadLoaded(client, session, workspaceEnv);
+    const threadId = await ensureThreadLoaded(client, session, workspaceEnv, compact);
     onThreadReady?.({ engineThreadId: threadId, engineCwd: workspaceEnv.cwd });
 
     const imageAttachments = [];
@@ -784,7 +804,7 @@ export function createCodexEngine({
       }
     }
 
-    const promptText = formatPromptText({
+    const promptText = compact ? "" : formatPromptText({
       text,
       threadId,
       session,
@@ -840,7 +860,12 @@ export function createCodexEngine({
         onTool,
         onQuestion,
         onTokenUsage,
+        onCompaction,
         onPromptContext,
+        contextUsed: session.engineThreadId === threadId ? session.contextUsed : null,
+        compaction: compact ? { before: session.contextUsed, after: null } : null,
+        compact,
+        compactionConfirmed: false,
         rebuildText() {
           this.text = [...this.messageItems.values()].join("\n\n").trim();
           const now = Date.now();
@@ -939,8 +964,8 @@ export function createCodexEngine({
       onStatus?.("думает…");
       rpcCall(
         client,
-        "turn/start",
-        {
+        compact ? "thread/compact/start" : "turn/start",
+        compact ? { threadId } : {
           threadId,
           input,
           cwd: workspaceEnv.cwd,
@@ -1085,19 +1110,6 @@ export function createCodexEngine({
       25_000
     );
     return { ok: true, resetThread: false };
-  }
-
-  async function compactSession({ session, workspaceEnv }) {
-    if (!session.engineThreadId) return { ok: true };
-    const client = await ensureClient(session.owner, workspaceEnv.extraBindDirs, { unsandboxed: Boolean(workspaceEnv.unsandboxed) });
-    await ensureThreadLoaded(client, session, workspaceEnv);
-    await rpcCall(
-      client,
-      "thread/compact/start",
-      { threadId: session.engineThreadId },
-      60_000
-    );
-    return { ok: true };
   }
 
   async function probeSystemRpc(method, params = {}) {
@@ -1281,7 +1293,6 @@ export function createCodexEngine({
     answerQuestion,
     forkSession,
     rewindSession,
-    compactSession,
     shutdownAll,
   };
 }

@@ -856,7 +856,6 @@ export async function handleInternalToolsRoutes({
     if (/^\/compact(?:@[a-z0-9_]+)?(?:\s|$)/i.test(rawText)) {
       try {
         await chatOrchestrator.compactSession(linked.key, owner);
-        if (linked.engine === "codex") await replyTg("контекст сжат.");
       } catch (err) {
         await replyTg(`⚠️ ${err?.message || "не удалось сжать контекст"}`);
       }
