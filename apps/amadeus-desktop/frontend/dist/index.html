@@ -12,34 +12,38 @@
 </head>
 <body>
   <div class="box">
-    <p id="msg">Подключение к серверу…</p>
-    <button id="retry" onclick="start()">(повторить)</button>
+    <p id="msg">подключение к серверу…</p>
+    <button id="retry" onclick="location.replace('/')">(повторить)</button>
   </div>
   <script>
+    const msg = document.getElementById("msg");
+    const retry = document.getElementById("retry");
+
+    function showVpnHint() {
+      msg.textContent = "проверь vpn";
+      retry.style.display = "inline-block";
+    }
+
     async function start() {
-      const msg = document.getElementById("msg");
-      const btn = document.getElementById("retry");
-      btn.style.display = "none";
-      msg.textContent = "Авторизация в Amadeus…";
+      const timer = setTimeout(showVpnHint, 3000);
+      const app = window.go?.main?.App;
       try {
-        if (window.go && window.go.main && window.go.main.App) {
-          const hasAuth = window.go.main.App.HasAuth ? await window.go.main.App.HasAuth() : true;
-          if (hasAuth) {
-            await window.go.main.App.EnsureAuth();
-          }
-        }
-        window.location.replace("/app/");
+        if (app && (!app.HasAuth || await app.HasAuth())) await app.EnsureAuth();
       } catch (e) {
-        const text = e && e.message ? e.message : String(e);
-        if (/инвайт/i.test(text)) {
-          window.location.replace("/app/");
+        if (!/инвайт/i.test(String(e))) {
+          clearTimeout(timer);
+          showVpnHint();
           return;
         }
-        msg.textContent = "Не удалось подключиться: " + text;
-        btn.style.display = "inline-block";
       }
+      window.location.replace("/app/");
     }
-    window.addEventListener("load", () => setTimeout(start, 100));
+
+    if (location.pathname === "/app/" || location.pathname === "/app") {
+      showVpnHint();
+    } else {
+      window.addEventListener("load", start, { once: true });
+    }
   </script>
 </body>
 </html>

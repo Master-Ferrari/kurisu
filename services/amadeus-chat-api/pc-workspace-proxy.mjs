@@ -100,10 +100,21 @@ async function readSmallUtf8Safe(filePath, maxBytes = MAX_DIFF_SNAPSHOT_BYTES) {
   }
 }
 
+// Relay binding IDs survive reconnects. A hostname alone can identify a legacy
+// workspace only when exactly one online device has that name.
+export function findOnlinePc(devices, { bindingId, deviceId, deviceLabel }) {
+  if (bindingId) return devices.find(d => d.binding === bindingId || (!d.binding && d.id === bindingId));
+  if (deviceId) return devices.find(d => d.id === deviceId);
+  const label = String(deviceLabel || "").trim().toLowerCase();
+  const matches = label ? devices.filter(d => String(d.label || "").trim().toLowerCase() === label) : devices;
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 export function createPcWorkspaceProxy({
   pilot = null,
   mountsRoot = DEFAULT_MOUNTS_ROOT,
   deviceCacheTtlMs = 2500,
+  pcApprovals = null,
   isSessionReadOnly = null,
 } = {}) {
   /** @type {Map<string, object>} sha256(token) -> scope */
@@ -207,24 +218,15 @@ export function createPcWorkspaceProxy({
         error: "No Amadeus desktop workspace is currently online for this user.",
       };
     }
-    let dev = null;
-    if (scope.bindingId || scope.deviceLabel || scope.deviceId) {
-      dev =
-        (scope.bindingId && list.find((d) => d.binding === scope.bindingId)) ||
-        (scope.deviceLabel && list.find((d) => d.label && d.label.toLowerCase() === scope.deviceLabel.toLowerCase())) ||
-        (scope.deviceId && list.find((d) => d.id === scope.deviceId)) ||
-        null;
-      if (!dev) {
-        return {
-          ok: false,
-          connected: false,
-          wantedLabel: scope.deviceLabel || scope.name || "ПК",
-          onlineNames,
-          error: `Bound PC "${scope.deviceLabel || scope.bindingId || scope.deviceId}" is offline. Online devices: ${onlineNames.join(", ")}.`,
-        };
-      }
-    } else {
-      dev = list[0];
+    const dev = findOnlinePc(list, scope);
+    if (!dev) {
+      return {
+        ok: false,
+        connected: false,
+        wantedLabel: scope.deviceLabel || scope.name || "ПК",
+        onlineNames,
+        error: "The selected PC is offline or ambiguous. Select a device in the workspace menu.",
+      };
     }
     if (!dev?.id || !UUID_RE.test(dev.id)) {
       return { ok: false, connected: false, error: "Invalid device ID from relay.", onlineNames };
@@ -576,11 +578,14 @@ export function createPcWorkspaceProxy({
 
     const ws = await resolveLiveWorkspace(scope, { timeoutMs: 4500 });
     if (!ws.ok) return { ok: false, error: ws.error };
-    const first = await runExecOnce(ws.sockPath);
+    const execute = device => pcApprovals
+      ? pcApprovals.track(scope, device, command, () => runExecOnce(device.sockPath))
+      : runExecOnce(device.sockPath);
+    const first = await execute(ws);
     if (first._sockErr) {
       const ws2 = await resolveLiveWorkspace(scope, { forceRefresh: true, timeoutMs: 4500 });
       if (ws2.ok && ws2.sockPath !== ws.sockPath) {
-        const second = await runExecOnce(ws2.sockPath);
+        const second = await execute(ws2);
         delete second._sockErr;
         return second;
       }

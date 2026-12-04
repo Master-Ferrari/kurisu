@@ -483,7 +483,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
       }
       if (rewindTargetId) {
         opts.push({
-          text: 'скачок в прошлое',
+          text: 'изменить прошлое',
           onActivate: () => performTimeLeap(rewindTargetId),
         });
       }

@@ -275,8 +275,26 @@ export async function handleDeviceAndMetaRoutes({
   storageArtifacts,
   pilot,
   pilotCache,
+  pcApprovals,
   resolveOwnerUsername,
 }) {
+  if (req.method === "POST" && pathname.startsWith("/app/api/pc-approvals/")) {
+    const body = await readJsonBody(req, 32 * 1024);
+    if (pathname === "/app/api/pc-approvals/route") {
+      const controller = new AbortController();
+      res.once("close", () => controller.abort());
+      const reply = await pcApprovals.route(owner, body, controller.signal);
+      if (!res.destroyed) sendJson(res, 200, reply);
+    } else if (pathname === "/app/api/pc-approvals/pending") {
+      sendJson(res, 200, { prompts: pcApprovals.list(owner, body.client) });
+    } else if (pathname === "/app/api/pc-approvals/answer" && pcApprovals.answer(owner, body)) {
+      sendJson(res, 200, { ok: true });
+    } else {
+      sendJson(res, 404, { error: "запрос подтверждения недоступен" });
+    }
+    return true;
+  }
+
   // GET /app/api/me
   if (req.method === "GET" && pathname === "/app/api/me") {
     const force = urlObj.searchParams.get("refresh") === "1";

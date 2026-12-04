@@ -1,5 +1,6 @@
 import { fitText, textWidth, wrapWords } from '/app/framemono/index.js';
-import { DEFAULT_FONT_SIZE, FONT_SIZES, MONO_FONTS, PALETTE, THEMES } from './constants.js';
+import { findWorkspaceDevice, normRel, sameWorkspace } from './workspace.js';
+import { DEFAULT_FONT_SIZE, MONO_FONTS, PALETTE, THEMES } from './constants.js';
 import {
   detectDesktopPlatform,
   formatBytes,
@@ -356,6 +357,7 @@ export function buildModalOverlay(ctx) {
     activeTheme,
     computeGridSize,
     syncMinWindowSize,
+    fontSizes: FONT_SIZES,
     stepFontSize,
     stepFontFamily,
     stepTheme,
@@ -378,6 +380,7 @@ export function buildModalOverlay(ctx) {
     loadLimits,
     loadVmDirs,
     bindWorkspace,
+    respondToPcApproval,
     updatePcStatus,
     refreshMe,
     openExplorerLink,
@@ -2171,35 +2174,28 @@ export function buildModalOverlay(ctx) {
 
   if (m.kind === 'approval') {
     const w = Math.min(state.cols - 4, 74);
-    const cmdLines = wrapWords(m.command || '', w - 8).slice(0, 6);
-    const h = 11 + cmdLines.length;
+    const cmdLines = wrapWords(m.command || '', Math.max(1, w - 12));
+    const visibleLines = Math.min(cmdLines.length, Math.max(1, state.rows - 13), 8);
+    const h = 11 + visibleLines;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
-    const reply = (dec) => {
-      if (dec === 'session') {
-        const cur = activeSession();
-        if (cur && !cur.autoApprove) {
-          patchActiveSession({ autoApprove: true });
-        }
-      }
-      getNative()?.respondApproval(m.id, dec);
-      state.modal = null;
-      draw();
-    };
+    const reply = (decision) => respondToPcApproval(m, decision);
     const items = [
       { id: 'ap-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'подтверждение команды на пк', color: PALETTE.amber },
       modalCloseBtn('ap-close', w, () => reply('deny')),
-      { id: 'ap-dir', type: 'text', x: 3, y: 2, width: w - 6, text: `папка: ${m.root || 'проект'}`, color: PALETTE.muted, marquee: true },
-      { id: 'ap-cbox', type: 'box', x: 3, y: 4, width: w - 6, height: cmdLines.length + 2, color: PALETTE.line, bg: PALETTE.codeBg },
+      { id: 'ap-dir', type: 'text', x: 3, y: 2, width: w - 6, text: [m.deviceLabel, m.root || 'проект'].filter(Boolean).join(' · '), color: PALETTE.muted, marquee: true },
+      { id: 'ap-cbox', type: 'box', x: 3, y: 4, width: w - 6, height: visibleLines + 2, color: PALETTE.line, bg: PALETTE.codeBg },
     ];
-    cmdLines.forEach((line, i) => {
-      items.push({ id: `ap-cl-${i}`, type: 'text', x: 5, y: 5 + i, width: w - 10, text: line, color: PALETTE.codeInk, bg: PALETTE.codeBg });
+    items.push({
+      id: 'ap-command', type: 'scroll', x: 5, y: 5, width: w - 10, height: visibleLines,
+      contentRows: cmdLines.length, label: 'команда',
+      items: cmdLines.map((text, i) => ({ id: `ap-cl-${i}`, type: 'text', x: 0, y: i, width: w - 12, text, color: PALETTE.codeInk })),
     });
     const by = h - 3;
     items.push(
       { id: 'ap-once', type: 'button', x: 3, y: by, text: '[разрешить 1 раз]', color: PALETTE.positive, onActivate: () => reply('once') },
-      { id: 'ap-sess', type: 'button', x: 23, y: by, text: '[на всю сессию]', color: PALETTE.positive, onActivate: () => reply('session') },
-      { id: 'ap-deny', type: 'button', x: 42, y: by, text: '[отклонить]', color: PALETTE.muted, intent: 'danger', onActivate: () => reply('deny') }
+      ...(m.remote ? [] : [{ id: 'ap-sess', type: 'button', x: 23, y: by, text: '[на всю сессию]', color: PALETTE.positive, onActivate: () => reply('session') }]),
+      { id: 'ap-deny', type: 'button', x: m.remote ? w - textWidth('[отклонить]') - 2 : 42, y: by, text: '[отклонить]', color: PALETTE.muted, intent: 'danger', onActivate: () => reply('deny') }
     );
     return { id: 'modal-overlay', type: 'overlay', x, y, width: w, height: h, label: 'подтверждение команды', onDismiss: () => reply('deny'), items };
   }
@@ -2402,16 +2398,15 @@ export function buildModalOverlay(ctx) {
             folderName: on?.folderName || '',
           };
         });
-    const hasLocalInList = Boolean(
-      localDevLabel &&
-        baseDevicesList.some((d) => d.label && d.label.toLowerCase() === localDevLabel.toLowerCase())
-    );
+    const localDevice = nativeApp && findWorkspaceDevice({
+      mode: 'pc', deviceId: state.pcMount?.deviceId, deviceLabel: localDevLabel,
+    }, baseDevicesList);
     const devicesList =
-      nativeApp && !hasLocalInList
+      nativeApp && !localDevice
         ? [
             {
               bindingId: '',
-              deviceId: '',
+              deviceId: state.pcMount?.deviceId || '',
               label: localDevLabel || (state.platform === 'darwin' ? 'этот mac' : 'этот пк'),
               online: Boolean(state.pcMount?.connected),
               folderName: state.pcMount?.name || '',
@@ -2421,78 +2416,13 @@ export function buildModalOverlay(ctx) {
           ]
         : baseDevicesList;
 
-    const isSameDevice = (wsObj, dev) => {
-      if (!wsObj || wsObj.mode !== 'pc') return false;
-      if (!dev) return !devicesList.length;
-      if (dev.isLocalOnly) {
-        if (wsObj.bindingId || wsObj.deviceId) return false;
-        return Boolean(
-          (wsObj.deviceLabel && localDevLabel && wsObj.deviceLabel.toLowerCase() === localDevLabel.toLowerCase()) ||
-            !wsObj.deviceLabel
-        );
-      }
-      return Boolean(
-        (wsObj.bindingId && dev.bindingId && wsObj.bindingId === dev.bindingId) ||
-        (wsObj.deviceId && dev.deviceId && wsObj.deviceId === dev.deviceId) ||
-        (wsObj.deviceLabel && dev.label && wsObj.deviceLabel.toLowerCase() === dev.label.toLowerCase())
-      );
-    };
-
-    const matchDeviceIndex = (wsObj) => {
-      if (!wsObj || wsObj.mode !== 'pc' || !devicesList.length) return 0;
-      const idx = devicesList.findIndex((dev) => isSameDevice(wsObj, dev));
-      return idx >= 0 ? idx : 0;
-    };
-
-    if (!m.tab || m.tab === 'pc' || m.tab === 'pc:auto') {
-      if (m.draftWs.mode === 'vm') m.tab = 'vm';
-      else if (m.draftWs.mode === 'pc') m.tab = devicesList.length ? `pc:${matchDeviceIndex(m.draftWs)}` : 'pc:auto';
-      else m.tab = 'none';
-    }
-    const tab = m.tab === 'pc:auto' ? 'pc:0' : m.tab;
-    if (m.tab !== 'pc:auto' && !m.draftsByTab[tab]) {
-      m.draftsByTab[tab] = { ...m.draftWs };
-    }
-
-    const normRel = (r) => {
-      const cleaned = String(r || '.').trim().replace(/^\/+|\/+$/g, '');
-      return !cleaned || cleaned === '.' ? '.' : cleaned;
-    };
-    const normLocalPath = (p) => {
-      const s = String(p || '').trim().replace(/[\\/]+$/, '').replace(/\\/g, '/');
-      return /^[a-zA-Z]:/.test(s) ? s.toLowerCase() : s;
-    };
-
-    const sameWorkspace = (a, b) => {
-      const ma = a?.mode || 'none';
-      const mb = b?.mode || 'none';
-      if (ma !== mb) return false;
-      if (ma === 'none') return true;
-      if (ma === 'vm') {
-        const absA = String(a.absPath || '').trim().replace(/\/+$/, '');
-        const absB = String(b.absPath || '').trim().replace(/\/+$/, '');
-        if (absA && absB) return absA === absB;
-        const rA = String(a.rootId || '').trim();
-        const rB = String(b.rootId || '').trim();
-        const sameRoot = !rA || !rB || rA === rB;
-        return sameRoot && normRel(a.relPath) === normRel(b.relPath);
-      }
-      if (ma === 'pc') {
-        const aLbl = String(a.deviceLabel || '').trim().toLowerCase();
-        const bLbl = String(b.deviceLabel || '').trim().toLowerCase();
-        const sameDev =
-          (a.bindingId && b.bindingId && a.bindingId === b.bindingId) ||
-          (a.deviceId && b.deviceId && a.deviceId === b.deviceId) ||
-          (aLbl && bLbl && aLbl === bLbl) ||
-          (!a.bindingId && !b.bindingId && !a.deviceId && !b.deviceId && (!aLbl || !bLbl));
-        if (!sameDev) return false;
-        const pA = normLocalPath(a.localPath);
-        const pB = normLocalPath(b.localPath);
-        if (pA && pB) return pA === pB;
-        return pA === pB && String(a.name || '').trim() === String(b.name || '').trim();
-      }
-      return false;
-    };
+    const tabForDevice = (dev) => 'pc:' + (dev?.bindingId || dev?.deviceId || dev?.label || 'local');
+    const isLocalDevice = (dev) => Boolean(nativeApp && (dev?.isLocalOnly || (dev && dev === localDevice)));
+    const initialDevice = findWorkspaceDevice(m.initialWs, devicesList);
+    const draftDevice = findWorkspaceDevice(m.draftWs, devicesList);
+    const tab = m.draftWs.mode === 'pc' ? (draftDevice || !devicesList.length ? tabForDevice(draftDevice) : 'pc:auto') : m.draftWs.mode || 'none';
+    m.tab = tab;
+    if (!m.draftsByTab[tab]) m.draftsByTab[tab] = { ...m.draftWs };
 
     const formatWsUnified = (wsObj) => {
       if (!wsObj || wsObj.mode === 'none') return 'не задана';
@@ -2510,10 +2440,8 @@ export function buildModalOverlay(ctx) {
 
     const buildDeviceDraft = (tabId, dev) => {
       if (m.draftsByTab[tabId]) return { ...m.draftsByTab[tabId] };
-      if (isSameDevice(m.initialWs, dev)) return { ...m.initialWs };
-      const isThisMachine = Boolean(
-        !dev || dev.isLocalOnly || (localDevLabel && dev.label && dev.label.toLowerCase() === localDevLabel.toLowerCase())
-      );
+      if (dev && dev === initialDevice) return { ...m.initialWs };
+      const isThisMachine = isLocalDevice(dev);
       const preserveLocal =
         isThisMachine && state.pcMount?.localPath
           ? { localPath: state.pcMount.localPath, name: state.pcMount.name || dev?.folderName || dev?.label || 'пк' }
@@ -2543,7 +2471,7 @@ export function buildModalOverlay(ctx) {
     ];
     if (devicesList.length) {
       devicesList.forEach((dev, di) => {
-        const tabId = `pc:${di}`;
+        const tabId = tabForDevice(dev);
         tabDefs.push({
           id: tabId,
           label: dev.label || `пк ${di + 1}`,
@@ -2558,12 +2486,12 @@ export function buildModalOverlay(ctx) {
     } else {
       const fallbackDevName = localDevLabel || getDeviceDisplayName(state) || 'пк';
       tabDefs.push({
-        id: 'pc:0',
+        id: 'pc:local',
         label: fallbackDevName,
         onSelect: () => {
-          m.tab = 'pc:0';
-          m.draftWs = buildDeviceDraft('pc:0', null);
-          m.draftsByTab['pc:0'] = { ...m.draftWs };
+          m.tab = 'pc:local';
+          m.draftWs = buildDeviceDraft('pc:local', null);
+          m.draftsByTab['pc:local'] = { ...m.draftWs };
           draw();
         },
       });
@@ -2637,7 +2565,7 @@ export function buildModalOverlay(ctx) {
       const maxLblW = Math.max(6, leftBtnW - (active ? 4 : 2));
       const lbl = fitText(td.label, maxLblW, true);
       return {
-        id: `ws-tab-${ti}`,
+        id: `ws-tab-${td.id}`,
         type: 'button',
         x: 0,
         y: ti,
@@ -2728,11 +2656,8 @@ export function buildModalOverlay(ctx) {
       });
     } else if (isPcTab) {
       const native = getNative();
-      const devIdx = Math.max(0, Number(tab.slice(3)) || 0);
-      const dev = devicesList[devIdx] || null;
-      const isThisMachine = Boolean(
-        native && (!dev || dev.isLocalOnly || (localDevLabel && dev.label && dev.label.toLowerCase() === localDevLabel.toLowerCase()))
-      );
+      const dev = draftDevice;
+      const isThisMachine = isLocalDevice(dev);
       const statusDot = dev && !dev.isLocalOnly
         ? dev.online
           ? '● онлайн'
@@ -2783,7 +2708,7 @@ export function buildModalOverlay(ctx) {
               if (st) updatePcStatus(st);
               if (st?.localPath) {
                 const devLbl = String(st.deviceLabel || localDevLabel || dev?.label || '').trim();
-                const matched = devicesList.find((d) => devLbl && d.label.toLowerCase() === devLbl.toLowerCase());
+                const matched = findWorkspaceDevice({ mode: 'pc', deviceId: st.deviceId, deviceLabel: devLbl }, devicesList) || dev;
                 m.draftWs = {
                   mode: 'pc',
                   localPath: st.localPath,

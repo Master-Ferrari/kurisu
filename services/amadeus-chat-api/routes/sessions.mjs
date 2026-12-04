@@ -1,5 +1,6 @@
 import { isLegacySessionKey, LEGACY_CAPABILITIES } from "../legacy-reader.mjs";
 import { isSelfChatKeyForOwner, selfChatKeyForOwner } from "../self-chat.mjs";
+import { findOnlinePc } from "../pc-workspace-proxy.mjs";
 import { resolveVmPath } from "../vm-browser.mjs";
 import { readJsonBody, sendJson } from "./helpers.mjs";
 
@@ -75,12 +76,9 @@ export async function handleSessionRoutes({
       const pairedList = Array.isArray(snap.b?.bindings) ? snap.b.bindings : [];
       const targetBinding = String(rawWs.bindingId || "").trim();
       const targetDev = String(rawWs.deviceId || "").trim();
-      const matchedOnline =
-        onlineList.find(
-          (x) =>
-            (targetDev && x.id === targetDev) ||
-            (targetBinding && x.binding === targetBinding)
-        ) || onlineList[0];
+      const matchedOnline = findOnlinePc(onlineList, {
+        bindingId: targetBinding, deviceId: targetDev, deviceLabel: rawWs.deviceLabel,
+      });
       const matchedPaired = pairedList.find((x) => x.id === targetBinding);
 
       return {
@@ -91,9 +89,9 @@ export async function handleSessionRoutes({
         bindingId: String(
           targetBinding || matchedOnline?.binding || matchedPaired?.id || ""
         ),
-        deviceId: String(targetDev || matchedOnline?.id || ""),
+        deviceId: String(matchedOnline?.id || targetDev || ""),
         deviceLabel: String(
-          rawWs.deviceLabel || matchedOnline?.label || matchedPaired?.label || "ПК"
+          matchedOnline?.label || matchedPaired?.label || rawWs.deviceLabel || "ПК"
         ),
         localPath: String(rawWs.localPath || ""),
       };
@@ -430,6 +428,7 @@ export async function handleSessionRoutes({
       text: body.message || "",
       attachments: Array.isArray(body.attachments) ? body.attachments : [],
       thinkingOverride: VALID_THINKING.has(String(body.thinking || "")) ? String(body.thinking) : "",
+      approvalClient: /^[a-f0-9]{32}$/.test(body.approvalClient || "") ? body.approvalClient : "",
       origin: { source: "web" },
     });
     if (body.clearDraft !== false) {

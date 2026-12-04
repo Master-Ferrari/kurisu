@@ -1,4 +1,5 @@
 import { fitText, textWidth } from '/app/framemono/index.js';
+import { sameWorkspace } from './workspace.js';
 import { PALETTE } from './constants.js';
 import { formatTokensShort } from './formatters.js';
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js';
@@ -591,47 +592,9 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
       };
     }
 
-    const normRel = (r) => {
-      const cleaned = String(r || '.').trim().replace(/^\/+|\/+$/g, '');
-      return !cleaned || cleaned === '.' ? '.' : cleaned;
-    };
-    const normLocalPath = (p) => {
-      const s = String(p || '').trim().replace(/[\\/]+$/, '').replace(/\\/g, '/');
-      return /^[a-zA-Z]:/.test(s) ? s.toLowerCase() : s;
-    };
-    const sameWs = (a, b) => {
-      const ma = a?.mode || 'none';
-      const mb = b?.mode || 'none';
-      if (ma !== mb) return false;
-      if (ma === 'none') return true;
-      if (ma === 'vm') {
-        const absA = String(a.absPath || '').trim().replace(/\/+$/, '');
-        const absB = String(b.absPath || '').trim().replace(/\/+$/, '');
-        if (absA && absB) return absA === absB;
-        const rA = String(a.rootId || '').trim();
-        const rB = String(b.rootId || '').trim();
-        return (!rA || !rB || rA === rB) && normRel(a.relPath) === normRel(b.relPath);
-      }
-      if (ma === 'pc') {
-        const aLbl = String(a.deviceLabel || '').trim().toLowerCase();
-        const bLbl = String(b.deviceLabel || '').trim().toLowerCase();
-        const sameDev =
-          (a.bindingId && b.bindingId && a.bindingId === b.bindingId) ||
-          (a.deviceId && b.deviceId && a.deviceId === b.deviceId) ||
-          (aLbl && bLbl && aLbl === bLbl) ||
-          (!a.bindingId && !b.bindingId && !a.deviceId && !b.deviceId && (!aLbl || !bLbl));
-        if (!sameDev) return false;
-        const pA = normLocalPath(a.localPath);
-        const pB = normLocalPath(b.localPath);
-        if (pA && pB) return pA === pB;
-        return pA === pB && String(a.name || '').trim() === String(b.name || '').trim();
-      }
-      return false;
-    };
-
     const init = m.initialDefaults;
     const isChanged = !(
-      sameWs(init.workspace, ws) &&
+      sameWorkspace(init.workspace, ws) &&
       (init.engine || 'openclaw') === curEngine &&
       (init.model || '') === effectiveModel &&
       (init.thinkingLevel || '') === (m.thinkingLevel || '') &&

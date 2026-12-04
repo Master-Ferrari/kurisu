@@ -22,11 +22,11 @@ extension UIColor {
 final class AmadeusWebState: ObservableObject {
     @Published var bgColor: Color = Color(uiColor: UIColor(hex: DEFAULT_BG_HEX) ?? .black)
     @Published var isLightTheme: Bool = false
-    @Published var offlineError: String? = nil
+    @Published var showVpnHint = false
     weak var webView: WKWebView?
 
     func reload() {
-        offlineError = nil
+        showVpnHint = false
         webView?.load(URLRequest(url: APP_URL, cachePolicy: .reloadIgnoringLocalCacheData))
     }
 }
@@ -68,6 +68,8 @@ struct AmadeusWebView: UIViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate {
         let state: AmadeusWebState
         private var downloadDestination: URL?
+        private var hintTimer: Timer?
+        private var loadingNavigation: WKNavigation?
 
         init(state: AmadeusWebState) {
             self.state = state
@@ -168,18 +170,25 @@ struct AmadeusWebView: UIViewRepresentable {
             }
         }
 
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            DispatchQueue.main.async {
-                self.state.offlineError = nil
+        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            loadingNavigation = navigation
+            state.showVpnHint = false
+            hintTimer?.invalidate()
+            hintTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: false) { [weak self] _ in
+                self?.state.showVpnHint = true
             }
         }
 
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            guard navigation === loadingNavigation else { return }
+            hintTimer?.invalidate()
+            state.showVpnHint = false
+        }
+
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-            let nsErr = error as NSError
-            if nsErr.code == NSURLErrorCancelled { return }
-            DispatchQueue.main.async {
-                self.state.offlineError = error.localizedDescription
-            }
+            guard navigation === loadingNavigation, (error as NSError).code != NSURLErrorCancelled else { return }
+            hintTimer?.invalidate()
+            state.showVpnHint = true
         }
 
         func webView(
@@ -207,12 +216,9 @@ struct ContentView: View {
             AmadeusWebView(state: state)
                 .ignoresSafeArea(.container, edges: [.top, .bottom])
 
-            if let err = state.offlineError {
+            if state.showVpnHint {
                 VStack(spacing: 14) {
-                    Text("Amadeus")
-                        .font(.system(size: 20, weight: .bold, design: .monospaced))
-                        .foregroundColor(Color(red: 1.0, green: 0.706, blue: 0.82))
-                    Text("нет подключения к серверу\n\(err)")
+                    Text("проверь vpn")
                         .font(.system(size: 13, design: .monospaced))
                         .foregroundColor(Color(red: 0.914, green: 0.863, blue: 0.91))
                         .multilineTextAlignment(.center)

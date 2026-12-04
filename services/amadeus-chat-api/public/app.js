@@ -10,7 +10,7 @@ import {
   FONT_FAMILY_PREF_KEY,
   FONT_SIZE,
   FONT_SIZE_PREF_KEY,
-  FONT_SIZES,
+  FONT_SIZES as ALL_FONT_SIZES,
   LOGO_CORE_WIDTH,
   MIDI_PREF_KEY,
   MONO_FONTS,
@@ -34,6 +34,7 @@ import {
 import { buildArtifactsPaneItems as buildArtifactsPaneItemsMod } from './modules/artifacts-pane.js?v=3.0.6';
 import { setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.6';
 import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.7';
+import { findWorkspaceDevice } from './modules/workspace.js';
 import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.6';
 
 function loadPref(key, fallback) {
@@ -66,6 +67,8 @@ function isIosClient() {
 function isMobileClient() {
   return isAndroidClient() || isIosClient() || /Mobile/i.test(navigator.userAgent || '');
 }
+
+const FONT_SIZES = isMobileClient() ? ALL_FONT_SIZES.filter(size => size <= 15) : ALL_FONT_SIZES;
 
 if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && !window.go?.main?.App) {
   navigator.serviceWorker.register('/app/sw.js', { scope: '/app/' }).catch(() => {});
@@ -205,7 +208,7 @@ const state = {
         return DEFAULT_FONT_SIZE;
       }
     }
-    const n = Number(raw || defFs);
+    const n = Math.min(Number(raw || defFs), FONT_SIZES[FONT_SIZES.length - 1]);
     return FONT_SIZES.includes(n) ? n : defFs;
   })(),
   fontId: (() => {
@@ -679,6 +682,93 @@ async function api(url, opts = {}) {
     throw err;
   }
   return data;
+}
+
+// This per-window key is sent only in authenticated requests, never in SSE or chat history.
+function getApprovalClient() {
+  const create = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+  try {
+    const saved = sessionStorage.getItem('amadeus.approvalClient');
+    if (/^[a-f0-9]{32}$/.test(saved || '')) return saved;
+    const key = create();
+    sessionStorage.setItem('amadeus.approvalClient', key);
+    return key;
+  } catch {
+    return create();
+  }
+}
+
+const approvalClient = getApprovalClient();
+const approvalApi = (action, body = {}) => api('/app/api/pc-approvals/' + action, {
+  method: 'POST', body: JSON.stringify({ ...body, client: approvalClient }),
+});
+
+function showPcApproval(prompt, remote) {
+  state.screen = 'main';
+  state.modal = { ...prompt, kind: 'approval', remote };
+  playSfx('approval');
+  notifyUser('Amadeus · подтверждение команды', prompt.deviceLabel || 'команда на пк');
+  draw();
+}
+
+let approvalSync = 0;
+async function syncPcApprovals() {
+  if (!state.authed) return;
+  const seq = ++approvalSync;
+  const { prompts } = await approvalApi('pending');
+  if (seq !== approvalSync || !state.authed) return;
+  const current = state.modal;
+  if (current?.kind === 'approval' && (!current.remote || prompts.some(p => p.id === current.id))) return;
+  if (prompts.length) showPcApproval(prompts[0], true);
+  else if (current?.kind === 'approval' && current.remote) {
+    state.modal = null;
+    draw();
+  }
+}
+
+async function handleNativeApproval(req) {
+  const mount = state.pcMount;
+  const device = findWorkspaceDevice({ mode: 'pc', ...mount }, state.me?.devices || []);
+  const deviceId = mount?.deviceId || device?.deviceId;
+  if (deviceId && state.authed) {
+    try {
+      const result = await approvalApi('route', { deviceId, root: req.root, command: req.command });
+      if (!result.local) {
+        await getNative()?.respondApproval(req.id, result.decision === 'once' ? 'once' : 'deny');
+        return;
+      }
+    } catch (err) {
+      // Older servers have no routing endpoint. A lost in-flight decision expires closed.
+      if (err.status !== 404) {
+        await getNative()?.respondApproval(req.id, 'deny');
+        return;
+      }
+    }
+  }
+  showPcApproval({ ...req, deviceLabel: mount?.deviceLabel }, false);
+}
+
+async function respondToPcApproval(m, decision) {
+  if (m.busy) return;
+  m.busy = true;
+  try {
+    if (m.remote) {
+      await approvalApi('answer', { id: m.id, decision });
+    } else {
+      if (decision === 'session' && activeSession() && !activeSession().autoApprove) {
+        patchActiveSession({ autoApprove: true });
+      }
+      await getNative()?.respondApproval(m.id, decision);
+    }
+    if (state.modal === m) state.modal = null;
+  } catch (err) {
+    if (err.status === 404 && state.modal === m) state.modal = null;
+    showNotice('ошибка подтверждения: ' + err.message);
+  } finally {
+    m.busy = false;
+    draw();
+    syncPcApprovals().catch(() => {});
+  }
 }
 
 function activeSession() {
@@ -1858,6 +1948,7 @@ function getUiCtx() {
     getCellMetrics,
     computeGridSize,
     syncMinWindowSize,
+    fontSizes: FONT_SIZES,
     stepFontSize,
     stepFontFamily,
     stepTheme,
@@ -1899,6 +1990,7 @@ function getUiCtx() {
     loadLimits,
     loadVmDirs,
     bindWorkspace,
+    respondToPcApproval,
     updatePcStatus,
     refreshMe,
     openArtifactsView,
@@ -1963,7 +2055,7 @@ function buildMainItems() {
   const rightX = collapsed ? 1 : splitterX + 1;
   const rightW = Math.max(18, cols - rightX);
 
-  // Dynamic expandable composer (4/5 -> up to 8 rows based on wrapped lines, then scrolls)
+  // The composer grows with wrapped text until it reaches its available height.
   // All composer action buttons are stacked strictly in a single left-aligned column!
   const activeSessForLayout = activeSession();
   const legacyComposerActive = Boolean(isLegacySessionKey(state.activeKey) || activeSessForLayout?.legacy);
@@ -1987,10 +2079,11 @@ function buildMainItems() {
   const topBtnCount = 1 + (showComposerSelfBtn ? 1 : 0);
   const bottomBtnCount = isStreamingNow ? 3 : 1;
   const minComposerRows = Math.max(4, topBtnCount + 1 + bottomBtnCount);
-  const wrappedLines = state.composerText ? wrapWords(state.composerText, inputW).length : 1;
-  const composerRows = Math.min(8, Math.max(minComposerRows, wrappedLines));
   const hasAtts = !legacyComposerActive && state.pendingAttachments.length > 0;
   const attachRows = hasAtts ? 2 : 0;
+  const maxComposerRows = Math.max(minComposerRows, Math.min(16, panelH - 8 - attachRows - 2));
+  const rowsForText = (text) => Math.min(maxComposerRows, Math.max(minComposerRows, text ? wrapWords(text, inputW).length : 1));
+  const composerRows = rowsForText(state.composerText);
 
   const legInnerW = Math.max(12, rightW - 4);
   const legSnippetText = legacyComposerActive
@@ -2596,7 +2689,7 @@ function buildMainItems() {
     onInput: (v) => {
       const hadAnyText = state.composerText.length > 0;
       const hadText = Boolean(state.composerText.trim());
-      const prevRows = Math.min(8, Math.max(minComposerRows, state.composerText ? wrapWords(state.composerText, inputW).length : 1));
+      const prevRows = rowsForText(state.composerText);
       state.composerText = v;
       state.composerClearFlag = false;
       if (state.activeKey && !isLegacyActive()) {
@@ -2604,7 +2697,7 @@ function buildMainItems() {
       }
       const hasAnyText = v.length > 0;
       const hasText = Boolean(v.trim());
-      const nextRows = Math.min(8, Math.max(minComposerRows, v ? wrapWords(v, inputW).length : 1));
+      const nextRows = rowsForText(v);
       if (nextRows !== prevRows || hadText !== hasText || hadAnyText !== hasAnyText) draw();
     },
     onSubmit: () => {
@@ -3256,8 +3349,11 @@ async function syncDesktopFolderForSession(session) {
   if (ws.mode === 'pc' && ws.localPath && native?.connectFolder) {
     const localDev = String(state.pcMount?.deviceLabel || '').trim().toLowerCase();
     const targetDev = String(ws.deviceLabel || '').trim().toLowerCase();
-    // Only auto-mount a saved local path if this chat belongs to THIS machine (not a remote PC)
-    if (targetDev && localDev && targetDev !== localDev) return;
+    const devices = state.me?.devices || [];
+    if (devices.length) {
+      const local = findWorkspaceDevice({ mode: 'pc', ...state.pcMount }, devices);
+      if (!local || findWorkspaceDevice(ws, devices) !== local) return;
+    } else if (!localDev || targetDev !== localDev) return;
     if (!state.pcMount.connected || state.pcMount.localPath !== ws.localPath) {
       try {
         const st = await native.connectFolder(ws.localPath);
@@ -5339,6 +5435,7 @@ async function sendMessage(overrideText = null, opts = null) {
       method: 'POST',
       body: JSON.stringify({
         sessionKey: sendKey,
+        approvalClient,
         sessionTitle: s?.title || '',
         message: text,
         attachments: readyAtts.map((a) => ({ relPath: a.relPath, mime: a.mime })),
@@ -5408,6 +5505,8 @@ function extractText(msg) {
   return '';
 }
 
+window.addEventListener('focus', () => syncPcApprovals().catch(() => {}));
+
 let sessionsSyncTimer = null;
 function scheduleSessionsSync() {
   if (sessionsSyncTimer) return;
@@ -5424,6 +5523,7 @@ async function handleStreamEvent(eventName, rawData) {
     if (typeof p.seq === 'number' && p.seq > state.lastSseSeq) {
       state.lastSseSeq = p.seq;
     }
+    if (eventName === 'pc-approval') return await syncPcApprovals();
     if (eventName === 'sessions') {
       scheduleSessionsSync();
       if (p.action === 'resync') {
@@ -5665,6 +5765,7 @@ function connectSSE() {
       refreshSessions().catch(() => {});
       if (state.activeKey && !state.streamingRunId && !state.sendingInFlight) refreshActiveHistory(false).catch(() => {});
     }
+    syncPcApprovals().catch(() => {});
     sseOpenedOnce = true;
   });
   es.addEventListener('tool', (ev) => handleStreamEvent('tool', ev.data));
@@ -5674,6 +5775,7 @@ function connectSSE() {
   es.addEventListener('question', (ev) => handleStreamEvent('question', ev.data));
   es.addEventListener('selfchat', (ev) => handleStreamEvent('selfchat', ev.data));
   es.addEventListener('sessions', (ev) => handleStreamEvent('sessions', ev.data));
+  es.addEventListener('pc-approval', (ev) => handleStreamEvent('pc-approval', ev.data));
   es.addEventListener('draft', (ev) => handleStreamEvent('draft', ev.data));
 }
 
@@ -5796,7 +5898,7 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.key === 'Escape' && state.modal) {
     e.preventDefault();
-    if (state.modal.kind === 'approval') getNative()?.respondApproval(state.modal.id, 'deny');
+    if (state.modal.kind === 'approval') return void respondToPcApproval(state.modal, 'deny');
     state.modal = null;
     draw();
   }
@@ -6061,7 +6163,10 @@ window.__amadeusBack = () => {
     return true;
   }
   if (state.modal) {
-    if (state.modal.kind === 'approval') getNative()?.respondApproval(state.modal.id, 'deny');
+    if (state.modal.kind === 'approval') {
+      respondToPcApproval(state.modal, 'deny');
+      return true;
+    }
     state.modal = state.modal.forProjectModal || null;
     draw();
     return true;
@@ -6128,6 +6233,7 @@ async function loadAuthenticatedData({ epoch = state.authEpoch, openWorkspaceIfP
   }
 
   connectSSE();
+  syncPcApprovals().catch(() => {});
   api('/app/api/models')
     .then((modelsRes) => {
       if (epoch !== state.authEpoch || !state.authed) return;
@@ -6200,18 +6306,7 @@ async function _initAsync() {
     syncMinWindowSize();
     native.getFolderStatus().then(updatePcStatus).catch(() => {});
     window.runtime?.EventsOn('amadeus:folder', (st) => updatePcStatus(st));
-    window.runtime?.EventsOn('amadeus:approval', (req) => {
-      if (activeSession()?.autoApprove) {
-        native.respondApproval(req.id, 'once');
-        showNotice(`автоапрув: ${fitText(req.command || '', 48, true)}`);
-        return;
-      }
-      state.screen = 'main';
-      state.modal = { kind: 'approval', id: req.id, root: req.root, command: req.command };
-      playSfx('approval');
-      notifyUser('Amadeus · запрос подтверждения', `курису хочет выполнить: ${req.command || ''}`);
-      draw();
-    });
+    window.runtime?.EventsOn('amadeus:approval', handleNativeApproval);
   } else {
     state.platform = 'web';
   }

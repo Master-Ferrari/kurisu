@@ -36,6 +36,7 @@ type FolderStatus struct {
 	LocalPath   string `json:"localPath,omitempty"`
 	Status      string `json:"status,omitempty"`
 	Match       string `json:"match,omitempty"`
+	DeviceID    string `json:"deviceId,omitempty"`
 	DeviceLabel string `json:"deviceLabel,omitempty"`
 }
 
@@ -280,7 +281,7 @@ func (m *workspaceManager) runOnce(ctx context.Context, client *http.Client, cfg
 	go func() {
 		for req := range reqs {
 			if req.Type == "amadeus-ready" {
-				m.setStatus(FolderStatus{Connected: true, Name: folderName, LocalPath: rootPath, Status: "Подключено"})
+				m.setStatus(FolderStatus{Connected: true, DeviceID: sess.Device, Name: folderName, LocalPath: rootPath, Status: "Подключено"})
 			}
 			if req.WantReply {
 				_ = req.Reply(true, nil)

@@ -12,6 +12,9 @@ import zlib from "node:zlib";
 import { parseAgyModelsOutput, parseAgyUsageOutput } from "./agy-engine.mjs";
 import { buildCodexThreadConfig } from "./codex-engine.mjs";
 import { createAmadeusDb } from "./db.mjs";
+import { createPcApprovals } from "./pc-approvals.mjs";
+import { findOnlinePc } from "./pc-workspace-proxy.mjs";
+import { findWorkspaceDevice, sameWorkspace } from "./public/modules/workspace.js";
 import { createEventBus } from "./event-bus.mjs";
 import { runLegacyArchive } from "./legacy-archive.mjs";
 import { buildSandboxSpawn } from "./sandbox.mjs";
@@ -76,6 +79,71 @@ async function apiCall(port, method, urlPath, { owner = ADMIN_OWNER, body = unde
   const json = await res.json().catch(() => ({}));
   return { status: res.status, data: json };
 }
+
+test("PC workspace identity survives reordering, reconnects and duplicate hostnames", () => {
+  const a = { mode: "pc", bindingId: "a", deviceId: "old-a", deviceLabel: "studio", name: "project" };
+  const b = { ...a, bindingId: "b", deviceId: "b-now" };
+  const devices = [
+    { bindingId: "b", deviceId: "b-now", label: "studio" },
+    { bindingId: "a", deviceId: "a-now", label: "studio" },
+  ];
+  assert.equal(findWorkspaceDevice(a, devices), devices[1]);
+  assert.equal(findWorkspaceDevice(b, devices), devices[0]);
+  assert.equal(sameWorkspace(a, b), false);
+  assert.equal(sameWorkspace(a, { ...a, deviceId: "a-now" }), true);
+  assert.equal(findWorkspaceDevice({ mode: "pc", deviceLabel: "studio" }, devices), null);
+  const online = devices.map(d => ({ binding: d.bindingId, id: d.deviceId, label: d.label }));
+  assert.equal(findOnlinePc(online, a), online[1]);
+  assert.equal(findOnlinePc(online.slice(0, 1), a), undefined);
+  assert.equal(findOnlinePc(online, { deviceLabel: "studio" }), undefined);
+  assert.equal(findOnlinePc(online.slice(0, 1), { deviceLabel: "STUDIO" }), online[0]);
+});
+
+test("a remote PC prompt can be answered once by the window that started its turn", async () => {
+  const run = { sessionKey: "chat", owner: "1", approvalClient: "origin" };
+  const router = createPcApprovals({ getRun: () => run, notify: () => {} });
+  let complete;
+  const command = "git status";
+  const device = { deviceId: "target", deviceLabel: "studio" };
+  const execution = router.track(run, device, command, () => new Promise(resolve => { complete = resolve; }));
+  const body = { deviceId: "target", client: "other", command, root: "project" };
+  const signal = new AbortController().signal;
+  try {
+    assert.deepEqual(await router.route("2", body, signal), { local: true });
+    assert.deepEqual(await router.route("1", { ...body, deviceId: "another" }, signal), { local: true });
+    assert.deepEqual(await router.route("1", { ...body, command: "different" }, signal), { local: true });
+    assert.deepEqual(await router.route("1", { ...body, client: "origin" }, signal), { local: true });
+    const result = router.route("1", body, signal);
+    assert.deepEqual(router.list("1", "other"), []);
+    const [prompt] = router.list("1", "origin");
+    assert.equal(prompt.command, command);
+    assert.equal(prompt.deviceLabel, "studio");
+    const answer = { id: prompt.id, decision: "once", client: "origin" };
+    assert.equal(router.answer("2", answer), false);
+    assert.equal(router.answer("1", { ...answer, client: "other" }), false);
+    assert.equal(router.answer("1", { ...answer, decision: "session" }), false);
+    assert.equal(router.answer("1", answer), true);
+    assert.deepEqual(await result, { decision: "once" });
+    assert.equal(router.answer("1", answer), false);
+  } finally {
+    complete();
+    await execution;
+  }
+});
+
+test("a disconnected or unanswered approval expires closed", async () => {
+  const run = { sessionKey: "chat", owner: "1", approvalClient: "origin" };
+  const router = createPcApprovals({ getRun: () => run, notify: () => {}, timeoutMs: 15 });
+  for (const abort of [true, false]) {
+    const controller = new AbortController();
+    await router.track(run, { deviceId: "target" }, "pwd", async () => {
+      const result = router.route("1", { deviceId: "target", client: "other", command: "pwd" }, controller.signal);
+      if (abort) controller.abort();
+      assert.deepEqual(await result, { decision: "deny" });
+      assert.deepEqual(router.list("1", "origin"), []);
+    });
+  }
+});
 
 test("1. Legacy archive migrator preserves AGY, OpenClaw (incl. zstd), self-chat, projects, and raw snapshots", () => {
   const tmp = makeTempDir("amadeus-archive-");

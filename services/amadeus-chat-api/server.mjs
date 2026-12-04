@@ -21,6 +21,7 @@ import { runLegacyArchive } from "./legacy-archive.mjs";
 import { createLegacyArchiveReader } from "./legacy-reader.mjs";
 import { createLoginCodeStore } from "./login-codes.mjs";
 import { createMediaStore } from "./media-store.mjs";
+import { createPcApprovals } from "./pc-approvals.mjs";
 import { createPcWorkspaceProxy } from "./pc-workspace-proxy.mjs";
 import { createProjectsStore } from "./projects.mjs";
 import { handleAdminRoutes } from "./routes/admin.mjs";
@@ -156,7 +157,13 @@ export function createChatApiServer({
   const selfChat = createSelfChatStore({ filePath: selfChatPath });
   const projectsStore = createProjectsStore({ filePath: projectsPath });
 
+  let orchestratorRef = null;
+  const pcApprovals = createPcApprovals({
+    getRun: key => orchestratorRef?.getActiveRun(key),
+    notify: owner => eventBus.broadcast(owner, "pc-approval", {}),
+  });
   const pcWorkspaceProxy = createPcWorkspaceProxy({
+    pcApprovals,
     pilot,
     ...(mountsRoot ? { mountsRoot } : {}),
     isSessionReadOnly: (sessionKey) => {
@@ -172,7 +179,6 @@ export function createChatApiServer({
     fetchImpl,
   });
 
-  let orchestratorRef = null;
   const codexEngine =
     customCodexEngine ||
     createCodexEngine({
@@ -400,6 +406,7 @@ export function createChatApiServer({
           storageArtifacts,
           pilot,
           pilotCache,
+          pcApprovals,
           resolveOwnerUsername,
         })
       ) {

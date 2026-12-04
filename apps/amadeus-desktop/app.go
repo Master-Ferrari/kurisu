@@ -61,9 +61,6 @@ func NewApp() *App {
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
-	if err := a.EnsureAuth(); err == nil {
-		a.startEventStream()
-	}
 }
 
 func (a *App) domReady(ctx context.Context) {
@@ -501,7 +498,6 @@ func (a *App) requestUserApproval(root, command string) string {
 		"root":    root,
 		"command": command,
 	})
-	a.winCtrl.showNotification("Amadeus · запрос подтверждения", "Курису хочет выполнить: "+command, false)
 
 	select {
 	case dec := <-ch:
@@ -525,13 +521,27 @@ func (a *App) RespondApproval(id, decision string) {
 	}
 }
 
-// ProxyHandler forwards /, /app, and /app/* from Wails WebView to https://amadeus.master-ferrari.com
+// The local launcher is available even when the relay cannot be reached.
+func serveLauncher(w http.ResponseWriter, status int) {
+	page, err := assets.ReadFile("frontend/dist/index.html")
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_, _ = w.Write(page)
+}
+
+// ProxyHandler forwards /app and /app/* from Wails WebView to https://amadeus.master-ferrari.com
 // using Go's authenticated CookieJar so there are zero CORS or SameSite cookie issues.
 func (a *App) ProxyHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		targetPath := r.URL.Path
 		if targetPath == "/" || targetPath == "" {
-			targetPath = "/app/"
+			serveLauncher(w, http.StatusOK)
+			return
 		}
 		if !strings.HasPrefix(targetPath, "/app") {
 			http.NotFound(w, r)
@@ -542,7 +552,17 @@ func (a *App) ProxyHandler() http.Handler {
 			targetURL += "?" + r.URL.RawQuery
 		}
 
-		upReq, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL, r.Body)
+		ctx := r.Context()
+		entry := r.Method == http.MethodGet && (targetPath == "/app/" || targetPath == "/app")
+		var deadline *time.Timer
+		if entry {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithCancel(ctx)
+			deadline = time.AfterFunc(3*time.Second, cancel)
+			defer deadline.Stop()
+			defer cancel()
+		}
+		upReq, err := http.NewRequestWithContext(ctx, r.Method, targetURL, r.Body)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
@@ -556,7 +576,14 @@ func (a *App) ProxyHandler() http.Handler {
 		upReq.Header.Set("User-Agent", "Amadeus/2.0")
 
 		upRes, err := a.httpClient.Do(upReq)
+		if deadline != nil {
+			deadline.Stop()
+		}
 		if err != nil {
+			if entry {
+				serveLauncher(w, http.StatusServiceUnavailable)
+				return
+			}
 			http.Error(w, "Не удалось подключиться к серверу Amadeus: "+err.Error(), http.StatusBadGateway)
 			return
 		}

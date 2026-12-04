@@ -59,7 +59,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rootLayout: FrameLayout
     private lateinit var webView: WebView
     private lateinit var offlineOverlay: LinearLayout
-    private lateinit var offlineReasonText: TextView
+    private val showVpnHint = Runnable { offlineOverlay.visibility = View.VISIBLE }
 
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var pendingWebPermissionRequest: PermissionRequest? = null
@@ -178,9 +178,8 @@ class MainActivity : AppCompatActivity() {
         configureWebView(webView)
         setupBackHandler()
 
-        if (savedInstanceState != null) {
-            webView.restoreState(savedInstanceState)
-        } else {
+        webView.postDelayed(showVpnHint, 3000)
+        if (savedInstanceState == null || webView.restoreState(savedInstanceState) == null) {
             webView.loadUrl(APP_URL)
         }
     }
@@ -198,21 +197,12 @@ class MainActivity : AppCompatActivity() {
             visibility = View.GONE
         }
 
-        val title = TextView(this).apply {
-            text = "A M A D E U S"
-            setTextColor(Color.parseColor("#FF6B98"))
-            textSize = 20f
-            typeface = Typeface.MONOSPACE
-            gravity = Gravity.CENTER
-        }
-
-        offlineReasonText = TextView(this).apply {
-            text = "нет подключения к серверу"
-            setTextColor(Color.parseColor("#B2A5BE"))
+        val hint = TextView(this).apply {
+            text = "проверь vpn"
+            setTextColor(Color.parseColor("#EEE2EE"))
             textSize = 14f
             typeface = Typeface.MONOSPACE
             gravity = Gravity.CENTER
-            setPadding(0, 28, 0, 36)
         }
 
         val retryBtn = Button(this).apply {
@@ -220,17 +210,18 @@ class MainActivity : AppCompatActivity() {
             isAllCaps = false
             setTextColor(Color.parseColor("#FF6B98"))
             setBackgroundColor(Color.TRANSPARENT)
-            textSize = 16f
+            textSize = 14f
             typeface = Typeface.MONOSPACE
             setOnClickListener {
                 lastMainFrameFailed = false
                 offlineOverlay.visibility = View.GONE
+                webView.removeCallbacks(showVpnHint)
+                webView.postDelayed(showVpnHint, 3000)
                 webView.loadUrl(APP_URL)
             }
         }
 
-        container.addView(title)
-        container.addView(offlineReasonText)
+        container.addView(hint)
         container.addView(retryBtn)
         return container
     }
@@ -280,10 +271,19 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
+            override fun onPageCommitVisible(view: WebView?, url: String?) {
+                super.onPageCommitVisible(view, url)
+                if (!lastMainFrameFailed && url == wv.url) {
+                    wv.removeCallbacks(showVpnHint)
+                    offlineOverlay.visibility = View.GONE
+                }
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 CookieManager.getInstance().flush()
-                if (!lastMainFrameFailed) {
+                if (!lastMainFrameFailed && url == wv.url) {
+                    wv.removeCallbacks(showVpnHint)
                     offlineOverlay.visibility = View.GONE
                 }
             }
@@ -296,12 +296,7 @@ class MainActivity : AppCompatActivity() {
                 super.onReceivedError(view, request, error)
                 if (request?.isForMainFrame == true) {
                     lastMainFrameFailed = true
-                    val desc = error?.description?.toString()?.takeIf { it.isNotBlank() }
-                    offlineReasonText.text = if (desc != null) {
-                        "нет подключения к серверу\n($desc)"
-                    } else {
-                        "нет подключения к серверу"
-                    }
+                    wv.removeCallbacks(showVpnHint)
                     offlineOverlay.visibility = View.VISIBLE
                 }
             }
@@ -503,6 +498,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
+        webView.removeCallbacks(showVpnHint)
         webView.destroy()
         super.onDestroy()
     }
