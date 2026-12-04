@@ -2175,9 +2175,7 @@ export class FrameMono {
       const color = item.disabled
         ? item.color ?? p.foreground
         : active && ['button', 'link', 'menu', 'input', 'textarea'].includes(item.type)
-          ? item.intent === 'danger'
-            ? p.negative
-            : p.positive
+          ? item.hoverColor ?? (item.intent === 'danger' ? p.negative : p.positive)
           : item.color ?? p.foreground;
 
       const isFocusedInput =
@@ -2234,7 +2232,7 @@ export class FrameMono {
         if (item.type === 'menu' && item.id === this.menuId && i === 0) {
           const corner = this.grid.cells[item.y]?.[item.x];
           if (corner) {
-            corner.color = p.foreground;
+            corner.color = item.hoverColor ?? p.foreground;
             corner.embolden = false;
           }
         }

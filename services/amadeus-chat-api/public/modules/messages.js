@@ -120,7 +120,7 @@ function addMessageFooter(items, idx, y, innerW, alignRight, color, menu, timest
   let x = edge;
   const place = (part) => {
     const width = textWidth(part.text);
-    items.push({ color, ...part, width, x: alignRight ? x - width + 1 : x, y });
+    items.push({ ...part, color, hoverColor: color, width, x: alignRight ? x - width + 1 : x, y });
     x += alignRight ? -width : width;
   };
   place({ id: `mfl-${idx}`, type: 'text', text: alignRight ? '─╯' : '╰─' });
@@ -413,7 +413,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
       ((hl.entryId && m.entryId && hl.entryId === m.entryId) ||
         (hl.timestamp && m.timestamp && Number(hl.timestamp) === Number(m.timestamp) && String(m.text || '').trim() === String(hl.text || '').trim()));
     rowMap.push({ idx, entryId: m.entryId || '', timestamp: Number(m.timestamp || 0), text: String(m.text || '').trim(), y });
-    const railColor = isHighlighted ? PALETTE.green : PALETTE.dim;
+    const railColor = isHighlighted ? PALETTE.muted : PALETTE.dim;
     const isAgentOrigin = isUser && m.origin?.source === 'agent';
     const who =
       (isSelfChatActive() && m.origin?.role === 'assistant') || isAgentOrigin
@@ -781,7 +781,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
       y = end;
     }
     const foldButton = canFold ? {
-      id: `mfold-${idx}`, type: 'button', text: expanded ? '[свернуть]' : '[показать целиком]', color: PALETTE.muted,
+      id: `mfold-${idx}`, type: 'button', text: expanded ? '[свернуть]' : '[показать целиком]',
       onActivate: () => {
         state.expandedMessageBodies ??= new Set();
         if (expanded) state.expandedMessageBodies.delete(bodyKey);
