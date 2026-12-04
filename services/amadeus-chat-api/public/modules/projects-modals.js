@@ -185,11 +185,8 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     const canAgy = Boolean(state.me?.agyEnabled);
     const curEngine = m.engine === 'agy' && canAgy ? 'agy' : 'openclaw';
     const curMirrorTg = m.mirrorTelegram !== undefined ? Boolean(m.mirrorTelegram) : true;
-    const engRowH = canAgy ? 2 : 0;
     const w = Math.min(state.cols - 4, 68);
-    const h = 20 + engRowH;
     const x = Math.floor((state.cols - w) / 2);
-    const y = Math.max(1, Math.floor((state.rows - h) / 2));
 
     const ws = m.workspace || { mode: 'none' };
     const wsLabel = formatWorkspaceSummary(ws, state.me?.devices);
@@ -198,17 +195,16 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     const allModels = (state.models || []).filter((mm) =>
       curEngine === 'agy' ? mm.engine === 'agy' || String(mm.id || '').startsWith('agy/') : mm.engine !== 'agy' && !String(mm.id || '').startsWith('agy/')
     );
-    const curModelObj = allModels.find((mm) => mm.id === curModelId) || null;
-    const curModelShort = curModelObj
-      ? curModelId.includes('/')
-        ? curModelId.split('/').pop()
-        : curModelId
-      : 'по умолчанию';
-    const modelLbl = `[модель:${fitText(curModelShort, Math.max(10, Math.min(22, w - 18)), true)}]`;
-    const modelMenuW = textWidth(modelLbl) + 2;
+    const curModelObj = allModels.find(mm => mm.id === curModelId);
+    const defaultModel = curEngine === 'agy' ? allModels[0] : allModels.find(mm => mm.isDefault) || allModels[0];
+    const defaultModelId = defaultModel?.id || (curEngine === 'agy' ? 'agy/gemini-4-neon' : 'openai/gpt-6.2-astra');
+    const defaultModelName = defaultModelId.split('/').pop();
+    const modelName = curModelObj ? curModelObj.id.split('/').pop() : defaultModelName;
+    const modelLbl = `[модель:${fitText(modelName, Math.min(22, w - 13), true)}]`;
+    const modelMenuW = textWidth(modelLbl);
     const modelOptions = [
       {
-        text: (!curModelId ? '● ' : '  ') + 'по умолчанию',
+        text: (!curModelObj ? '● ' : '  ') + 'авто · ' + defaultModelName,
         onActivate: () => {
           m.model = '';
           draw();
@@ -226,16 +222,18 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
       })),
     ];
 
+    const modelThinking = (curModelObj || defaultModel)?.thinkingOptions;
     const thinkChoices =
-      curModelObj?.thinkingOptions?.length
-        ? curModelObj.thinkingOptions
+      modelThinking?.length
+        ? modelThinking
         : ['low', 'medium', 'high', 'xhigh', 'max'];
     const curThink = m.thinkingLevel || '';
-    const thinkLbl = `[усердие:${curThink || 'по умолчанию'}]`;
-    const thinkMenuW = textWidth(thinkLbl) + 2;
+    const defaultThink = 'medium';
+    const thinkLbl = `[усердие:${curThink || defaultThink}]`;
+    const thinkMenuW = textWidth(thinkLbl);
     const thinkOptions = [
       {
-        text: (!curThink ? '● ' : '  ') + 'по умолчанию',
+        text: (!curThink ? '● ' : '  ') + 'авто · ' + defaultThink,
         onActivate: () => {
           m.thinkingLevel = '';
           draw();
@@ -274,10 +272,20 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     const wsBtnTxt = '[выбрать среду]';
     const wsClearTxt = '[сбросить]';
     const twoColMenus = 3 + modelMenuW + 2 + thinkMenuW <= w - 3;
-    const modelY = 11 + engRowH;
-    const totalH = twoColMenus ? h : h + 2;
     const ocBtnTxt = curEngine === 'openclaw' ? '[● codex]' : '[codex]';
     const agyBtnTxt = curEngine === 'agy' ? '[● antigravity]' : '[antigravity]';
+    const codexX = 11 + textWidth(ocBtnTxt) <= w - 2 ? 11 : 3;
+    const codexY = codexX === 11 ? 11 : 12;
+    const agyInlineX = codexX + textWidth(ocBtnTxt) + 2;
+    const agyInline = agyInlineX + textWidth(agyBtnTxt) <= w - 2;
+    const agyY = agyInline ? codexY : codexY + 1;
+    const modelY = canAgy ? agyY + 2 : 11;
+    const tgY = modelY + (twoColMenus ? 2 : 4);
+    const totalH = tgY + 3;
+    const y = Math.max(1, Math.floor((state.rows - totalH) / 2));
+    const createText = m.busy ? '[создание…]' : '[создать]';
+    const cancelText = '[отменить]';
+    const cancelX = w - textWidth(cancelText) - 2;
 
     return {
       id: 'modal-overlay',
@@ -300,11 +308,9 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           y: 0,
           width: w,
           height: totalH,
-          title: 'новый проект',
+          title: fitText('новый проект', cancelX - 5, true),
           color: PALETTE.positive,
-          dividers: [totalH - 4],
         },
-        modalCloseBtn('pc-close', w),
         { id: 'pc-lbl', type: 'text', x: 3, y: 2, width: w - 6, text: 'название проекта:', color: PALETTE.muted },
         {
           id: 'pc-input',
@@ -369,8 +375,8 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
               {
                 id: 'pc-eng-oc',
                 type: 'button',
-                x: 11,
-                y: 11,
+                x: codexX,
+                y: codexY,
                 text: ocBtnTxt,
                 color: curEngine === 'openclaw' ? PALETTE.positive : PALETTE.muted,
                 onActivate: () => {
@@ -382,8 +388,8 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
               {
                 id: 'pc-eng-agy',
                 type: 'button',
-                x: 11 + textWidth(ocBtnTxt) + 2,
-                y: 11,
+                x: agyInline ? agyInlineX : 3,
+                y: agyY,
                 text: agyBtnTxt,
                 color: curEngine === 'agy' ? PALETTE.positive : PALETTE.muted,
                 onActivate: () => {
@@ -397,30 +403,32 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
         {
           id: 'pc-model',
           type: 'menu',
+          compact: true,
           x: 3,
           y: modelY,
           width: modelMenuW,
           text: modelLbl,
           color: curModelObj ? PALETTE.positive : PALETTE.muted,
-          label: 'модель по умолчанию',
+          label: `модель: ${modelName}`,
           options: modelOptions,
         },
         {
           id: 'pc-think',
           type: 'menu',
+          compact: true,
           x: twoColMenus ? 3 + modelMenuW + 2 : 3,
           y: twoColMenus ? modelY : modelY + 2,
           width: thinkMenuW,
           text: thinkLbl,
           color: curThink ? PALETTE.positive : PALETTE.muted,
-          label: 'усердие по умолчанию',
+          label: `усердие: ${curThink || defaultThink}`,
           options: thinkOptions,
         },
         {
           id: 'pc-tg',
           type: 'button',
           x: 3,
-          y: twoColMenus ? modelY + 2 : modelY + 4,
+          y: tgY,
           text: `[дублировать в тг: ${curMirrorTg ? 'вкл' : 'выкл'}]`,
           color: curMirrorTg ? PALETTE.positive : PALETTE.muted,
           onActivate: () => {
@@ -431,9 +439,9 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
         {
           id: 'pc-ok',
           type: 'button',
-          x: 3,
-          y: totalH - 2,
-          text: m.busy ? '[создание…]' : '[создать]',
+          x: w - textWidth(createText) - 2,
+          y: totalH - 1,
+          text: createText,
           disabled: Boolean(m.busy),
           color: PALETTE.positive,
           onActivate: submit,
@@ -441,9 +449,9 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
         {
           id: 'pc-cancel',
           type: 'button',
-          x: 18,
-          y: totalH - 2,
-          text: '[отмена]',
+          x: cancelX,
+          y: 0,
+          text: cancelText,
           disabled: Boolean(m.busy),
           color: PALETTE.muted,
           intent: 'danger',
