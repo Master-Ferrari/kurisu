@@ -243,7 +243,7 @@ export function buildChatSettingsCardItems(
   const divRow = compact
     ? 2 + leftRowsH + (rightRowsH ? 1 + rightRowsH : 0)
     : 2 + Math.max(leftRowsH, rightRowsH);
-  const h = isLegacy ? divRow + 1 : compact ? divRow + 5 : divRow + 4;
+  const h = isLegacy ? divRow + 1 : compact ? divRow + 5 : divRow + 3;
   const id = (suffix) => `${idPrefix}-${suffix}`;
 
   const items = [
