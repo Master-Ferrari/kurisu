@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fsp from "node:fs/promises";
 
-export const DESKTOP_LATEST_VERSION = "2.1.1";
+export { DESKTOP_LATEST_VERSION } from "../public/modules/desktop-release.js";
 
 export function digest(str) {
   return crypto.createHash("sha256").update(str).digest();

@@ -1,4 +1,5 @@
 import { PALETTE } from './constants.js';
+import { DESKTOP_LATEST_VERSION } from './desktop-release.js';
 
 export function formatBytes(bytes) {
   const n = Number(bytes || 0);
@@ -113,8 +114,8 @@ export function compareSemver(a, b) {
 
 export function isDesktopOutdated(state, isNative) {
   if (!isNative) return false;
-  const latest = String(state.me?.desktopLatestVersion || '').trim();
-  if (!latest) return false;
+  const latest = DESKTOP_LATEST_VERSION;
+  if (!state.me) return false;
   const current = String(state.desktopVersion || '').trim();
   if (!current) return true; // Legacy .exe/.dmg without GetAppVersion()
   return compareSemver(current, latest) < 0;

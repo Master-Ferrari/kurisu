@@ -1,5 +1,6 @@
 import { fitText, textWidth, wrapWords } from '/app/framemono/index.js';
 import { findWorkspaceDevice, normRel, sameWorkspace } from './workspace.js';
+import { DESKTOP_LATEST_VERSION } from './desktop-release.js';
 import { DEFAULT_FONT_SIZE, MONO_FONTS, PALETTE, THEMES } from './constants.js';
 import {
   detectDesktopPlatform,
@@ -1189,7 +1190,7 @@ export function buildModalOverlay(ctx) {
   }
 
   if (m.kind === 'update-desktop') {
-    const latest = state.me?.desktopLatestVersion;
+    const latest = DESKTOP_LATEST_VERSION;
     const current = state.desktopVersion ? `v${state.desktopVersion}` : 'старая (< 2.1.0)';
     const curPlat = detectDesktopPlatform(state);
     const w = Math.min(state.cols - 4, 66);
