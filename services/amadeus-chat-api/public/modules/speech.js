@@ -112,15 +112,16 @@ export function createSpeechPlayer(draw, showNotice) {
     }
   }
 
-  function rewind() {
+  function seekBy(seconds) {
     const session = current;
     if (!session || session.processing) return;
-    const position = Math.max(0, elapsed() - 5);
-    const index = session.clips.findLastIndex(clip => clip.start <= position);
+    const position = Math.max(0, elapsed() + seconds);
+    if (position >= session.duration) return stop();
+    const index = session.clips.findIndex(clip => position < clip.start + clip.buffer.duration);
     playClip(session, index, position - session.clips[index].start);
   }
 
-  return { start, stop, togglePause, rewind,
+  return { start, stop, togglePause, seekBy,
     get processing() { return Boolean(current?.processing); },
     get duration() { return current?.duration || 0; },
     get elapsed() { return elapsed(); },

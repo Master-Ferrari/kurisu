@@ -1189,7 +1189,8 @@ export function buildMessageItems(ctx, innerW, viewH) {
     const media = player?.key === speechKey ? [
       { id: `tts-pause-${idx}`, type: 'button', text: player.paused ? '[▸]' : '[Ⅱ]', label: player.paused ? 'продолжить' : 'пауза', onActivate: player.togglePause },
       { id: `tts-stop-${idx}`, type: 'button', text: '[■]', label: 'стоп', onActivate: player.stop },
-      { id: `tts-back-${idx}`, type: 'button', text: '[-5]', label: 'назад на пять секунд', onActivate: player.rewind },
+      { id: `tts-back-${idx}`, type: 'button', text: '[-5]', label: 'назад на пять секунд', disabled: player.processing, onActivate: () => player.seekBy(-5) },
+      { id: `tts-forward-${idx}`, type: 'button', text: '[+5]', label: 'вперёд на пять секунд', disabled: player.processing, onActivate: () => player.seekBy(5) },
       { id: `tts-status-${idx}`, type: 'text', text: player.processing
         ? `${BRAILLE_SPINNER[state.animFrame % BRAILLE_SPINNER.length]} обработка`
         : `${playbackTime(player.elapsed)}/${playbackTime(player.duration)}` },
