@@ -128,6 +128,7 @@ export function createAmadeusDb({ dbPath }) {
       thinking_level TEXT NOT NULL DEFAULT '',
       engine_turn_id TEXT NOT NULL DEFAULT '',
       tools_json TEXT NOT NULL DEFAULT '[]',
+      steps_json TEXT NOT NULL DEFAULT '[]',
       execs_json TEXT NOT NULL DEFAULT '[]',
       diffs_json TEXT NOT NULL DEFAULT '[]',
       artifacts_json TEXT NOT NULL DEFAULT '[]',
@@ -213,6 +214,10 @@ export function createAmadeusDb({ dbPath }) {
     ) STRICT;
   `);
 
+  if (!db.prepare("PRAGMA table_info(messages)").all().some(column => column.name === "steps_json")) {
+    db.exec("ALTER TABLE messages ADD COLUMN steps_json TEXT NOT NULL DEFAULT '[]'");
+  }
+
   // Recover any stale streaming messages from an abrupt process crash/restart
   function recoverInterruptedTurns() {
     const stale = db
@@ -287,6 +292,7 @@ export function createAmadeusDb({ dbPath }) {
         }
       }
     }
+    const steps = safeJsonParse(row.steps_json, []);
     const tools = safeJsonParse(row.tools_json, []);
     const execs = safeJsonParse(row.execs_json, []);
     const diffs = safeJsonParse(row.diffs_json, []);
@@ -302,6 +308,7 @@ export function createAmadeusDb({ dbPath }) {
       model: row.model || "",
       thinkingLevel: row.thinking_level || "",
       engineTurnId: row.engine_turn_id || "",
+      ...(steps.length ? { steps } : {}),
       status: row.status || "complete",
       ...(tools.length ? { tools } : {}),
       ...(execs.length ? { execs } : {}),
@@ -574,6 +581,7 @@ export function createAmadeusDb({ dbPath }) {
     if (patch.model !== undefined) push("model", String(patch.model || ""));
     if (patch.thinkingLevel !== undefined) push("thinking_level", String(patch.thinkingLevel || ""));
     if (patch.engineTurnId !== undefined) push("engine_turn_id", String(patch.engineTurnId || ""));
+    if (patch.steps !== undefined) push("steps_json", JSON.stringify(patch.steps || []));
     if (patch.tools !== undefined) push("tools_json", JSON.stringify(patch.tools || []));
     if (patch.execs !== undefined) push("execs_json", JSON.stringify(patch.execs || []));
     if (patch.diffs !== undefined) push("diffs_json", JSON.stringify(patch.diffs || []));
@@ -701,8 +709,8 @@ export function createAmadeusDb({ dbPath }) {
       INSERT INTO messages (
         entry_id, session_key, owner, role, kind, text, model, thinking_level,
         engine_turn_id, tools_json, execs_json, diffs_json, artifacts_json,
-        files_json, origin_json, status, created_at, edited_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        steps_json, files_json, origin_json, status, created_at, edited_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     db.exec("BEGIN IMMEDIATE");
@@ -723,6 +731,7 @@ export function createAmadeusDb({ dbPath }) {
           r.execs_json,
           r.diffs_json,
           r.artifacts_json,
+          r.steps_json,
           r.files_json,
           r.origin_json,
           r.status === "streaming" ? "complete" : r.status,

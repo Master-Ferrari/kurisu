@@ -330,6 +330,7 @@ export function createChatOrchestrator(opts) {
             });
           },
           onSteps: (steps) => {
+            db.updateMessage(assistantPlaceholder.entryId, { steps });
             liveRun.steps = steps;
             eventBus.broadcast(ownerStr, "steps", {
               sessionKey: session.key,

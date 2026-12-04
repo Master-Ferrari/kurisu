@@ -297,7 +297,7 @@ test("2. SQLite core recovers interrupted streaming turns, runs FTS5 search, for
     role: "user",
     text: "Как устроен квантовый телепорт?",
   });
-  db1.appendMessage({
+  const partial = db1.appendMessage({
     sessionKey: sess.key,
     owner: ADMIN_OWNER,
     role: "assistant",
@@ -305,6 +305,8 @@ test("2. SQLite core recovers interrupted streaming turns, runs FTS5 search, for
     engineTurnId: "turn_01",
     status: "streaming",
   });
+  const interruptedSteps = [{ title: "Проверка", status: "in_progress" }];
+  db1.updateMessage(partial.entryId, { steps: interruptedSteps });
   db1.close();
 
   // Re-open DB -> streaming turn must be automatically recovered as 'aborted' (never lost!)
@@ -312,6 +314,7 @@ test("2. SQLite core recovers interrupted streaming turns, runs FTS5 search, for
   const recovered = db2.listMessages(sess.key);
   assert.equal(recovered.length, 2);
   assert.equal(recovered[1].status, "aborted");
+  assert.deepEqual(recovered[1].steps, interruptedSteps);
   assert.match(recovered[1].text, /Частичный ответ до падения/);
   assert.match(recovered[1].text, /прервано при перезапуске/);
 
@@ -330,6 +333,7 @@ test("2. SQLite core recovers interrupted streaming turns, runs FTS5 search, for
   const forkSess = db2.createSession(ADMIN_OWNER, { engine: "codex", title: "Форк" });
   const forked = db2.copyMessagesForFork(sess.key, forkSess.key, ADMIN_OWNER, u2.entryId);
   assert.equal(forked.copiedCount, 2);
+  assert.deepEqual(db2.listMessages(forkSess.key)[1].steps, interruptedSteps);
   assert.equal(forked.editorText, "Второй вопрос");
   assert.equal(forked.lastTurnId, "turn_01");
 
@@ -566,9 +570,13 @@ test("5. Full HTTP + SSE + Bi-directional Telegram + Capability Gating integrati
       updatedAt: Date.now(),
       providers: [{ provider: "openai", displayName: "Codex", plan: "pro", windows: [{ label: "7д", usedPercent: 10, remainingPercent: 90, resetAt: Date.now() + 3600_000 }] }],
     }),
-    runTurn: async ({ text, onThreadReady, onDelta, onTokenUsage }) => {
+    runTurn: async ({ text, onThreadReady, onDelta, onTokenUsage, onSteps }) => {
       onThreadReady?.({ engineThreadId: "thr_codex_1", engineCwd: tmp });
-      if (codexTurnTrigger) await codexTurnTrigger();
+      if (codexTurnTrigger) {
+        onSteps([{ title: "Проверка", status: "in_progress" }]);
+        await codexTurnTrigger();
+        onSteps([{ title: "Проверка", status: "done" }]);
+      }
       onDelta?.("Привет! ");
       onDelta?.(`Привет! Ответ на: ${text}`);
       onTokenUsage?.({ contextUsed: 1200, contextLimit: 128000, inputTokens: 200, outputTokens: 50 });
@@ -694,6 +702,8 @@ test("5. Full HTTP + SSE + Bi-directional Telegram + Capability Gating integrati
     const doneHist = await apiCall(port, "GET", `/app/api/sessions/history?key=${encodeURIComponent(codexKey)}`);
     assert.equal(doneHist.data.hasActiveRun, false);
     assert.equal(doneHist.data.messages.length, 2);
+    assert.deepEqual(doneHist.data.messages[1].steps, [{ title: "Проверка", status: "done" }]);
+    assert.equal(doneHist.data.messages[0].steps, undefined);
     assert.equal(doneHist.data.messages[1].text, "Привет! Ответ на: Проверка мгновенной записи");
 
     // Verify outbound TG echo + assistant reply were sent & linked
