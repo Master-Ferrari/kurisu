@@ -20,7 +20,7 @@ import { sessionIndicator } from "./public/modules/formatters.js";
 import { PALETTE } from "./public/modules/constants.js";
 import { createEventBus } from "./event-bus.mjs";
 import { runLegacyArchive } from "./legacy-archive.mjs";
-import { buildSandboxSpawn } from "./sandbox.mjs";
+import { buildSandboxSpawn, resolveExecutionWorkspace } from "./sandbox.mjs";
 import { createChatApiServer } from "./server.mjs";
 import { createTurnFeedback } from "./telegram-feedback.mjs";
 
@@ -1357,6 +1357,170 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
     const rawCount = checkArchiveDb.prepare(`SELECT COUNT(*) AS cnt FROM legacy_sessions WHERE owner = ?`).get(ADMIN_OWNER).cnt;
     checkArchiveDb.close();
     assert.equal(rawCount, 1, "Read-only archive DB must remain untouched");
+  } finally {
+    shutdown();
+    await new Promise((r) => server.close(r));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("vm Amadeus (host) environment is admin-only and disables bwrap sandbox", async () => {
+  assert.equal(sameWorkspace({ mode: "host" }, { mode: "host", name: "vm Amadeus" }), true);
+  assert.equal(sameWorkspace({ mode: "host" }, { mode: "none" }), false);
+
+  const tmp = makeTempDir("amadeus-host-ws-");
+  const userBase = path.join(tmp, "user-repos");
+  const capturedRuns = [];
+
+  const fakeCodex = {
+    name: "codex",
+    isAvailable: () => true,
+    listModels: async () => [
+      { id: "openai/gpt-6.2-astra", shortId: "gpt-6.2-astra", name: "GPT-6.2 Astra", provider: "openai", engine: "codex", reasoning: true, thinkingOptions: ["medium"], isDefault: true },
+    ],
+    getRateLimits: async () => ({ ok: true, providers: [] }),
+    runTurn: async ({ session, workspaceEnv }) => {
+      capturedRuns.push({ sessionKey: session.key, owner: session.owner, workspaceEnv });
+      return { status: "complete", text: "ok", engineThreadId: "thr_host", engineTurnId: "trn_1", tools: [], execs: [], diffs: [], generatedPaths: [] };
+    },
+    abortTurn: async () => false,
+    answerQuestion: async () => ({ ok: false }),
+    forkSession: async () => ({ engineThreadId: "" }),
+    rewindSession: async () => ({ ok: true }),
+    compactSession: async () => ({ ok: true }),
+    shutdownAll: () => {},
+  };
+
+  const fakeAgy = {
+    name: "agy",
+    isAvailable: () => false,
+    listModels: async () => [],
+    getRateLimits: async () => ({ ok: false, items: [] }),
+    runTurn: async () => ({ status: "complete", text: "", engineThreadId: "", engineTurnId: "", tools: [], execs: [], diffs: [], generatedPaths: [] }),
+    abortTurn: async () => false,
+    answerQuestion: async () => ({ ok: false }),
+    shutdownAll: () => {},
+  };
+
+  const { server, shutdown } = createChatApiServer({
+    openclawConfig: makeOpenClawConfig(),
+    openclawDir: tmp,
+    dbPath: path.join(tmp, "amadeus.db"),
+    projectsPath: path.join(tmp, "projects.json"),
+    internalKey: INTERNAL_KEY,
+    vmOpts: { userBase },
+    pilot: async () => ({ devices: [], bindings: [] }),
+    codexEngine: fakeCodex,
+    agyEngine: fakeAgy,
+  });
+
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+
+  try {
+    const adminEnv = resolveExecutionWorkspace({
+      session: { owner: ADMIN_OWNER, key: "v3:codex:test:1", workspace: { mode: "host", name: "vm Amadeus" } },
+      userBase,
+      isAdmin: true,
+    });
+    assert.equal(adminEnv.unsandboxed, true);
+    assert.equal(adminEnv.cwd, path.join(userBase, ADMIN_OWNER));
+    assert.match(adminEnv.workspaceHint, /vm Amadeus/);
+
+    const userEnv = resolveExecutionWorkspace({
+      session: { owner: USER_OWNER, key: "v3:codex:test:2", workspace: { mode: "host", name: "vm Amadeus" } },
+      userBase,
+      isAdmin: false,
+    });
+    assert.equal(userEnv.unsandboxed, false);
+    assert.equal(userEnv.cwd, path.join(userBase, USER_OWNER));
+    assert.equal(userEnv.workspaceHint, "");
+
+    const directSpawn = buildSandboxSpawn({
+      owner: ADMIN_OWNER,
+      binPath: "/usr/bin/env",
+      binArgs: ["true"],
+      userBase,
+      sandboxEnabled: false,
+    });
+    assert.equal(directSpawn.sandboxed, false);
+    assert.equal(directSpawn.command, "/usr/bin/env");
+    assert.deepEqual(directSpawn.args, ["true"]);
+
+    const meAdmin = await apiCall(port, "GET", "/app/api/me", { owner: ADMIN_OWNER });
+    assert.equal(meAdmin.status, 200);
+    assert.equal(meAdmin.data.isAdmin, true);
+    assert.equal(meAdmin.data.role, "admin");
+
+    const meUser = await apiCall(port, "GET", "/app/api/me", { owner: USER_OWNER });
+    assert.equal(meUser.status, 200);
+    assert.equal(meUser.data.isAdmin, false);
+    assert.equal(meUser.data.role, "user");
+
+    const adminHostSess = await apiCall(port, "POST", "/app/api/sessions", {
+      owner: ADMIN_OWNER,
+      body: { title: "Host test", workspace: { mode: "host" }, mirrorTelegram: false },
+    });
+    assert.equal(adminHostSess.status, 200);
+    assert.deepEqual(adminHostSess.data.session.workspace, { mode: "host", name: "vm Amadeus" });
+
+    const adminNormalSess = await apiCall(port, "POST", "/app/api/sessions", {
+      owner: ADMIN_OWNER,
+      body: { title: "Normal test", mirrorTelegram: false },
+    });
+    assert.equal(adminNormalSess.status, 200);
+    const bindAdmin = await apiCall(port, "POST", "/app/api/sessions/workspace", {
+      owner: ADMIN_OWNER,
+      body: { sessionKey: adminNormalSess.data.session.key, mode: "host" },
+    });
+    assert.equal(bindAdmin.status, 200);
+    assert.deepEqual(bindAdmin.data.workspace, { mode: "host", name: "vm Amadeus" });
+
+    const userAttemptCreate = await apiCall(port, "POST", "/app/api/sessions", {
+      owner: USER_OWNER,
+      body: { title: "User try host", workspace: { mode: "host" }, mirrorTelegram: false },
+    });
+    assert.equal(userAttemptCreate.status, 200);
+    assert.deepEqual(userAttemptCreate.data.session.workspace, { mode: "none" });
+
+    const bindUser = await apiCall(port, "POST", "/app/api/sessions/workspace", {
+      owner: USER_OWNER,
+      body: { sessionKey: userAttemptCreate.data.session.key, mode: "host" },
+    });
+    assert.equal(bindUser.status, 403);
+
+    const adminProj = await apiCall(port, "POST", "/app/api/projects", {
+      owner: ADMIN_OWNER,
+      body: { name: "ops", defaults: { workspace: { mode: "host" } } },
+    });
+    assert.equal(adminProj.status, 200);
+    assert.deepEqual(adminProj.data.project.defaults.workspace, { mode: "host", name: "vm Amadeus" });
+
+    const userProj = await apiCall(port, "POST", "/app/api/projects", {
+      owner: USER_OWNER,
+      body: { name: "ops", defaults: { workspace: { mode: "host" } } },
+    });
+    assert.equal(userProj.status, 403);
+
+    await apiCall(port, "POST", "/app/api/sessions/send", {
+      owner: ADMIN_OWNER,
+      body: { sessionKey: adminHostSess.data.session.key, message: "hello host" },
+    });
+    await apiCall(port, "POST", "/app/api/sessions/send", {
+      owner: USER_OWNER,
+      body: { sessionKey: userAttemptCreate.data.session.key, message: "hello user" },
+    });
+    await new Promise((r) => setTimeout(r, 100));
+
+    const hostRun = capturedRuns.find((r) => r.sessionKey === adminHostSess.data.session.key);
+    assert.ok(hostRun);
+    assert.equal(hostRun.workspaceEnv.unsandboxed, true);
+    assert.equal(hostRun.workspaceEnv.cwd, path.join(userBase, ADMIN_OWNER));
+
+    const userRun = capturedRuns.find((r) => r.sessionKey === userAttemptCreate.data.session.key);
+    assert.ok(userRun);
+    assert.equal(userRun.workspaceEnv.unsandboxed, false);
+    assert.equal(userRun.workspaceEnv.cwd, path.join(userBase, USER_OWNER));
   } finally {
     shutdown();
     await new Promise((r) => server.close(r));

@@ -1573,7 +1573,7 @@ function buildSessionItems(innerW) {
 
   // Uniform sidebar responsiveness: tags (without []) live in their own vertically aligned column,
   // FIRST hide tags column for ALL rows, THEN hide date column for ALL rows.
-  const hasAnyWs = state.sessions.some((s) => s.workspace?.mode === 'pc' || s.workspace?.mode === 'vm');
+  const hasAnyWs = state.sessions.some((s) => s.workspace?.mode === 'pc' || s.workspace?.mode === 'vm' || s.workspace?.mode === 'host');
   const hasAnyTg = state.sessions.some((s) => s.source === 'telegram');
   const tagColW = (hasAnyWs ? 3 : 0) + 3 + (hasAnyTg ? 3 : 0); // e.g. "вм agy tg" = 9 cols
   const dateColW = 5; // "HH:MM" or "DD.MM"
@@ -1593,7 +1593,7 @@ function buildSessionItems(innerW) {
       (isActive && Boolean(state.pendingQuestion?.questions?.length));
     const isWorking = Boolean(s.hasActiveRun) || (isActive && Boolean(state.streamingRunId));
     const ws = s.workspace || { mode: 'none' };
-    const wsTag = ws.mode === 'pc' ? 'пк' : ws.mode === 'vm' ? 'вм' : '';
+    const wsTag = ws.mode === 'pc' ? 'пк' : ws.mode === 'vm' ? 'вм' : ws.mode === 'host' ? 'vm' : '';
     const engTag = s.source === 'agy' ? 'agy' : 'cdx';
     const tgTag = s.source === 'telegram' ? 'tg' : '';
     const runStart = isWorking
@@ -1605,7 +1605,7 @@ function buildSessionItems(innerW) {
     const tagRuns = [];
     if (showTags) {
       if (hasAnyWs) {
-        tagRuns.push({ text: (wsTag || '  ') + ' ', color: wsTag ? PALETTE.green : PALETTE.dim });
+        tagRuns.push({ text: (wsTag || '  ') + ' ', color: ws.mode === 'host' ? PALETTE.amber : wsTag ? PALETTE.green : PALETTE.dim });
       }
       tagRuns.push({ text: engTag, color: PALETTE.dim });
       if (hasAnyTg) {
@@ -2356,6 +2356,9 @@ function buildMainItems() {
     if (ws.mode === 'pc') {
       const devShort = fitText(pcDisplayName(ws, state.me?.devices, getDeviceDisplayName(state)), 12, true);
       envText = `[среда:${devShort}\\${fitText(ws.name || 'папка', 10, true)}]`;
+      envColor = PALETTE.positive;
+    } else if (ws.mode === 'host') {
+      envText = '[среда:vm Amadeus]';
       envColor = PALETTE.positive;
     } else if (ws.mode === 'vm') {
       envText = `[среда:сервер Amadeus/${fitText(ws.name || ws.relPath || 'папка', 12, true)}]`;
@@ -3764,7 +3767,7 @@ async function moveSessionToProject(sessionKey, projectId) {
 
 async function openProjectWorkspacePicker(projectDefaultsModal) {
   const ws = projectDefaultsModal?.workspace ? { ...projectDefaultsModal.workspace } : { mode: 'none' };
-  const initialTab = ws.mode === 'vm' ? 'vm' : ws.mode === 'pc' ? 'pc:auto' : 'none';
+  const initialTab = ws.mode === 'vm' ? 'vm' : ws.mode === 'host' ? 'host' : ws.mode === 'pc' ? 'pc:auto' : 'none';
   state.modal = {
     kind: 'workspace',
     tab: initialTab,
@@ -4707,7 +4710,7 @@ async function openWorkspaceModal() {
   const s = activeSession();
   if (!s || s.legacy || isLegacySessionKey(s.key)) return;
   const ws = s.workspace ? { ...s.workspace } : { mode: 'none' };
-  const initialTab = ws.mode === 'vm' ? 'vm' : ws.mode === 'pc' ? 'pc:auto' : 'none';
+  const initialTab = ws.mode === 'vm' ? 'vm' : ws.mode === 'host' ? 'host' : ws.mode === 'pc' ? 'pc:auto' : 'none';
   state.modal = {
     kind: 'workspace',
     tab: initialTab,
@@ -4770,6 +4773,8 @@ async function bindWorkspace(payload) {
     showNotice(
       res.workspace.mode === 'none'
         ? 'среда отвязана от чата'
+        : res.workspace.mode === 'host'
+          ? 'среда: vm Amadeus'
         : `среда: ${res.workspace.mode === 'pc' ? `${pcDisplayName(res.workspace, state.me?.devices, getDeviceDisplayName(state))}\\` : 'сервер Amadeus/'}${res.workspace.name || ''}`
     );
   } catch (err) {

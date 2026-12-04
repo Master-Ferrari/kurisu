@@ -178,17 +178,17 @@ export function createAgyEngine({
     }
   }
 
-  function hasActiveTurnForOwner(ownerStr) {
+  function hasActiveTurnForClient(clientKey) {
     for (const t of activeTurns.values()) {
-      if (t.owner === ownerStr) return true;
+      if (t.clientKey === clientKey) return true;
     }
     return false;
   }
 
-  function shutdownClient(ownerStr, reason = "shutdown") {
-    const client = clients.get(ownerStr);
+  function shutdownClient(clientKey, reason = "shutdown") {
+    const client = clients.get(clientKey);
     if (!client) return;
-    clients.delete(ownerStr);
+    clients.delete(clientKey);
     if (client.idleTimer) clearTimeout(client.idleTimer);
     for (const [, p] of client.pendingRpc) {
       clearTimeout(p.timer);
@@ -200,31 +200,32 @@ export function createAgyEngine({
     } catch {}
   }
 
-  function touchIdleTimer(ownerStr) {
-    const client = clients.get(ownerStr);
+  function touchIdleTimer(clientKey) {
+    const client = clients.get(clientKey);
     if (!client) return;
     if (client.idleTimer) clearTimeout(client.idleTimer);
     client.idleTimer = setTimeout(() => {
-      if (!hasActiveTurnForOwner(ownerStr) && Date.now() >= client.keepAliveUntil) {
-        shutdownClient(ownerStr, "idle");
+      if (!hasActiveTurnForClient(clientKey) && Date.now() >= client.keepAliveUntil) {
+        shutdownClient(clientKey, "idle");
       } else {
-        touchIdleTimer(ownerStr);
+        touchIdleTimer(clientKey);
       }
     }, IDLE_SHUTDOWN_MS);
     client.idleTimer.unref?.();
   }
 
-  async function ensureClient(owner, extraBindDirs = []) {
+  async function ensureClient(owner, extraBindDirs = [], { unsandboxed = false } = {}) {
     const ownerStr = String(owner);
-    const existing = clients.get(ownerStr);
+    const clientKey = unsandboxed ? `${ownerStr}:host` : ownerStr;
+    const existing = clients.get(clientKey);
     if (existing && !existing.closed) {
-      const missingDir = extraBindDirs.some((d) => d && !existing.boundDirs.has(path.resolve(d)));
-      if (!missingDir || hasActiveTurnForOwner(ownerStr)) {
-        touchIdleTimer(ownerStr);
+      const missingDir = !unsandboxed && extraBindDirs.some((d) => d && !existing.boundDirs.has(path.resolve(d)));
+      if (!missingDir || hasActiveTurnForClient(clientKey)) {
+        touchIdleTimer(clientKey);
         await existing.readyPromise;
         return existing;
       }
-      shutdownClient(ownerStr, "rebind");
+      shutdownClient(clientKey, "rebind");
     }
 
     const spawnSpec = buildSandboxSpawn({
@@ -235,6 +236,7 @@ export function createAgyEngine({
       userBase,
       bwrapBin,
       extraBindDirs,
+      ...(unsandboxed ? { sandboxEnabled: false } : {}),
     });
 
     const proc = spawn(spawnSpec.command, spawnSpec.args, {
@@ -245,6 +247,8 @@ export function createAgyEngine({
     const client = {
       owner: ownerStr,
       proc,
+      clientKey,
+      unsandboxed: Boolean(unsandboxed),
       boundDirs: spawnSpec.boundDirs,
       nextId: 1,
       pendingRpc: new Map(),
@@ -276,7 +280,7 @@ export function createAgyEngine({
 
     proc.once("close", (code, signal) => {
       client.closed = true;
-      if (clients.get(ownerStr) === client) clients.delete(ownerStr);
+      if (clients.get(clientKey) === client) clients.delete(clientKey);
       if (client.idleTimer) clearTimeout(client.idleTimer);
       const authHint = /auth|login|credential|unauthenticated/i.test(client.stderrTail)
         ? " (требуется авторизация agy acp --login)"
@@ -288,7 +292,7 @@ export function createAgyEngine({
       }
       client.pendingRpc.clear();
       for (const [sk, turn] of activeTurns.entries()) {
-        if (turn.owner === ownerStr) {
+        if (turn.clientKey === clientKey) {
           turn.finishWithError(errMsg);
           activeTurns.delete(sk);
         }
@@ -297,7 +301,7 @@ export function createAgyEngine({
 
     proc.once("error", (err) => {
       client.closed = true;
-      if (clients.get(ownerStr) === client) clients.delete(ownerStr);
+      if (clients.get(clientKey) === client) clients.delete(clientKey);
       for (const [, p] of client.pendingRpc) {
         clearTimeout(p.timer);
         p.reject(err);
@@ -305,8 +309,8 @@ export function createAgyEngine({
       client.pendingRpc.clear();
     });
 
-    clients.set(ownerStr, client);
-    touchIdleTimer(ownerStr);
+    clients.set(clientKey, client);
+    touchIdleTimer(clientKey);
 
     client.readyPromise = rpcCall(
       client,
@@ -322,7 +326,7 @@ export function createAgyEngine({
     try {
       await client.readyPromise;
     } catch (err) {
-      shutdownClient(ownerStr, "init-failed");
+      shutdownClient(clientKey, "init-failed");
       throw err;
     }
 
@@ -394,7 +398,7 @@ export function createAgyEngine({
   }
 
   function handleIncomingMessage(client, msg) {
-    touchIdleTimer(client.owner);
+    touchIdleTimer(client.clientKey);
 
     // 1. RPC response
     if (msg.id !== undefined && !msg.method) {
@@ -788,7 +792,7 @@ export function createAgyEngine({
   }) {
     const ownerStr = String(session.owner);
     onStatus?.("запуск среды agy…");
-    const client = await ensureClient(ownerStr, workspaceEnv.extraBindDirs);
+    const client = await ensureClient(ownerStr, workspaceEnv.extraBindDirs, { unsandboxed: Boolean(workspaceEnv.unsandboxed) });
     const { acpSessionId, rehydrated } = await ensureSessionLoaded(
       client,
       session,
@@ -822,6 +826,7 @@ export function createAgyEngine({
     const collector = {
       owner: ownerStr,
       sessionKey: session.key,
+      clientKey: client.clientKey,
       acpSessionId,
       cwd: workspaceEnv.cwd,
       workspace: session.workspace,
@@ -911,7 +916,7 @@ export function createAgyEngine({
         try {
           sendRaw(client, { method: "session/cancel", params: { sessionId: acpSessionId } });
         } catch {}
-        shutdownClient(ownerStr, "prompt-timeout");
+        shutdownClient(client.clientKey, "prompt-timeout");
       }
       return {
         status: "error",
@@ -946,7 +951,7 @@ export function createAgyEngine({
       } catch {}
       turn.onQuestion?.(null);
     }
-    const client = clients.get(turn.owner);
+    const client = clients.get(turn.clientKey);
     if (client && !client.closed && turn.acpSessionId) {
       try {
         sendRaw(client, { method: "session/cancel", params: { sessionId: turn.acpSessionId } });

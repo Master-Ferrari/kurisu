@@ -9,6 +9,9 @@ const VALID_ENGINE = new Set(["", "openclaw", "codex", "agy"]);
 
 function normalizeWorkspace(ws) {
   if (!ws || typeof ws !== "object") return { mode: "none" };
+  if (ws.mode === "host") {
+    return { mode: "host", name: "vm Amadeus" };
+  }
   if (ws.mode === "vm" && typeof ws.absPath === "string" && ws.absPath) {
     return {
       mode: "vm",

@@ -1460,7 +1460,9 @@ export function buildModalOverlay(ctx) {
         ? `[среда:${fitText(pcDisplayName(ws, state.me?.devices), 10, true)}\\${fitText(ws.name || 'папка', 10, true)}]`
         : ws.mode === 'vm'
           ? `[среда:сервер Amadeus/${fitText(ws.relPath || '.', 10, true)}]`
-          : '[среда:без среды]';
+          : ws.mode === 'host'
+            ? '[среда:vm Amadeus]'
+            : '[среда:без среды]';
     const wsBtnW = textWidth(wsShort);
 
     const eligibleModels = (state.models || []).filter((mm) =>
@@ -2438,6 +2440,7 @@ export function buildModalOverlay(ctx) {
       if (wsObj.mode === 'pc') {
         return [pcDisplayName(wsObj, devicesList), wsObj.localPath || wsObj.name].filter(Boolean).join(' · ') || 'пк';
       }
+      if (wsObj.mode === 'host') return 'vm Amadeus';
       if (wsObj.mode === 'vm') {
         const rp = normRel(wsObj.relPath);
         return rp !== '.' ? `сервер Amadeus/${rp}` : 'сервер Amadeus/';
@@ -2529,6 +2532,19 @@ export function buildModalOverlay(ctx) {
     });
 
     const w = Math.min(state.cols - 4, 82);
+    const isAdmin = Boolean(state.me?.isAdmin || state.me?.role === 'admin');
+    if (isAdmin) {
+      tabDefs.push({
+        id: 'host',
+        label: 'vm Amadeus',
+        onSelect: () => {
+          m.tab = 'host';
+          m.draftWs = { mode: 'host', name: 'vm Amadeus' };
+          m.draftsByTab.host = { ...m.draftWs };
+          draw();
+        },
+      });
+    }
     const splitX = Math.max(20, Math.min(28, Math.floor(w * 0.34)));
     const leftInnerW = Math.max(14, splitX - 3);
     const rightX = splitX + 2;
@@ -2664,6 +2680,33 @@ export function buildModalOverlay(ctx) {
         text: 'среда не привязана — Kurisu работает без доступа к файлам на устройстве или сервере.',
         color: PALETTE.muted,
       });
+    } else if (tab === 'host') {
+      const warnText = 'свободен от bwrap и любых ограничений';
+      const warnLines = Math.max(1, Math.ceil(textWidth(warnText) / Math.max(10, rightW)));
+      items.push(
+        {
+          id: 'wsh-warn',
+          type: 'text',
+          x: rightX,
+          y: bodyTop,
+          width: rightW,
+          height: warnLines + 1,
+          wrap: true,
+          text: warnText,
+          color: PALETTE.amber,
+        },
+        {
+          id: 'wsh-desc',
+          type: 'text',
+          x: rightX,
+          y: bodyTop + warnLines + 1,
+          width: rightW,
+          height: Math.max(2, bodyH - warnLines - 2),
+          wrap: true,
+          text: 'выполнение напрямую на хост-машине Amadeus, стартовая директория стандартная.',
+          color: PALETTE.muted,
+        }
+      );
     } else if (isPcTab) {
       const native = getNative();
       const dev = draftDevice;

@@ -184,17 +184,17 @@ export function createCodexEngine({
     }
   }
 
-  function hasActiveTurnForOwner(ownerStr) {
+  function hasActiveTurnForClient(clientKey) {
     for (const t of activeTurns.values()) {
-      if (t.owner === ownerStr) return true;
+      if (t.clientKey === clientKey) return true;
     }
     return false;
   }
 
-  function shutdownClient(ownerStr, reason = "shutdown") {
-    const client = clients.get(ownerStr);
+  function shutdownClient(clientKey, reason = "shutdown") {
+    const client = clients.get(clientKey);
     if (!client) return;
-    clients.delete(ownerStr);
+    clients.delete(clientKey);
     if (client.idleTimer) clearTimeout(client.idleTimer);
     for (const [, pending] of client.pendingRpc) {
       clearTimeout(pending.timer);
@@ -206,31 +206,32 @@ export function createCodexEngine({
     } catch {}
   }
 
-  function touchIdleTimer(ownerStr) {
-    const client = clients.get(ownerStr);
+  function touchIdleTimer(clientKey) {
+    const client = clients.get(clientKey);
     if (!client) return;
     if (client.idleTimer) clearTimeout(client.idleTimer);
     client.idleTimer = setTimeout(() => {
-      if (!hasActiveTurnForOwner(ownerStr)) {
-        shutdownClient(ownerStr, "idle");
+      if (!hasActiveTurnForClient(clientKey)) {
+        shutdownClient(clientKey, "idle");
       } else {
-        touchIdleTimer(ownerStr);
+        touchIdleTimer(clientKey);
       }
     }, IDLE_SHUTDOWN_MS);
     client.idleTimer.unref?.();
   }
 
-  async function ensureClient(owner, extraBindDirs = []) {
+  async function ensureClient(owner, extraBindDirs = [], { unsandboxed = false } = {}) {
     const ownerStr = String(owner);
-    const existing = clients.get(ownerStr);
+    const clientKey = unsandboxed ? `${ownerStr}:host` : ownerStr;
+    const existing = clients.get(clientKey);
     if (existing && !existing.closed) {
-      const missingDir = extraBindDirs.some((d) => d && !existing.boundDirs.has(path.resolve(d)));
-      if (!missingDir || hasActiveTurnForOwner(ownerStr)) {
-        touchIdleTimer(ownerStr);
+      const missingDir = !unsandboxed && extraBindDirs.some((d) => d && !existing.boundDirs.has(path.resolve(d)));
+      if (!missingDir || hasActiveTurnForClient(clientKey)) {
+        touchIdleTimer(clientKey);
         await existing.readyPromise;
         return existing;
       }
-      shutdownClient(ownerStr, "rebind");
+      shutdownClient(clientKey, "rebind");
     }
 
     const spawnSpec = buildSandboxSpawn({
@@ -241,6 +242,7 @@ export function createCodexEngine({
       userBase,
       bwrapBin,
       extraBindDirs,
+      ...(unsandboxed ? { sandboxEnabled: false } : {}),
     });
 
     const proc = spawn(spawnSpec.command, spawnSpec.args, {
@@ -251,6 +253,8 @@ export function createCodexEngine({
     const client = {
       owner: ownerStr,
       proc,
+      clientKey,
+      unsandboxed: Boolean(unsandboxed),
       boundDirs: spawnSpec.boundDirs,
       nextId: 1,
       pendingRpc: new Map(),
@@ -281,7 +285,7 @@ export function createCodexEngine({
 
     proc.once("close", (code, signal) => {
       client.closed = true;
-      if (clients.get(ownerStr) === client) clients.delete(ownerStr);
+      if (clients.get(clientKey) === client) clients.delete(clientKey);
       if (client.idleTimer) clearTimeout(client.idleTimer);
       const detail = client.stderrTail.trim().split("\n").slice(-3).join(" | ").slice(0, 240);
       const errMsg = `Codex app-server exited (code=${code ?? "null"}, signal=${signal ?? "null"})${detail ? `: ${detail}` : ""}`;
@@ -291,7 +295,7 @@ export function createCodexEngine({
       }
       client.pendingRpc.clear();
       for (const [sk, turn] of activeTurns.entries()) {
-        if (turn.owner === ownerStr) {
+        if (turn.clientKey === clientKey) {
           turn.finishWithError(errMsg);
           activeTurns.delete(sk);
         }
@@ -300,7 +304,7 @@ export function createCodexEngine({
 
     proc.once("error", (err) => {
       client.closed = true;
-      if (clients.get(ownerStr) === client) clients.delete(ownerStr);
+      if (clients.get(clientKey) === client) clients.delete(clientKey);
       for (const [, p] of client.pendingRpc) {
         clearTimeout(p.timer);
         p.reject(err);
@@ -308,8 +312,8 @@ export function createCodexEngine({
       client.pendingRpc.clear();
     });
 
-    clients.set(ownerStr, client);
-    touchIdleTimer(ownerStr);
+    clients.set(clientKey, client);
+    touchIdleTimer(clientKey);
 
     client.readyPromise = (async () => {
       await rpcCall(
@@ -327,7 +331,7 @@ export function createCodexEngine({
     try {
       await client.readyPromise;
     } catch (err) {
-      shutdownClient(ownerStr, "init-failed");
+      shutdownClient(clientKey, "init-failed");
       throw err;
     }
 
@@ -373,7 +377,7 @@ export function createCodexEngine({
   }
 
   function handleIncomingMessage(client, msg) {
-    touchIdleTimer(client.owner);
+    touchIdleTimer(client.clientKey);
 
     // 1. Response to client-initiated RPC
     if (msg.id !== undefined && !msg.method) {
@@ -693,7 +697,7 @@ export function createCodexEngine({
 
   async function ensureThreadLoaded(client, session, workspaceEnv) {
     const model = stripModelPrefix(session.model);
-    const sandboxMode = session.readOnly ? "read-only" : "workspace-write";
+    const sandboxMode = session.readOnly ? "read-only" : workspaceEnv?.unsandboxed ? "danger-full-access" : "workspace-write";
     const config = buildThreadConfig(workspaceEnv);
     const cwd = workspaceEnv.cwd;
 
@@ -759,7 +763,7 @@ export function createCodexEngine({
   }) {
     const ownerStr = String(session.owner);
     onStatus?.("запуск среды codex…");
-    const client = await ensureClient(ownerStr, workspaceEnv.extraBindDirs);
+    const client = await ensureClient(ownerStr, workspaceEnv.extraBindDirs, { unsandboxed: Boolean(workspaceEnv.unsandboxed) });
     const threadId = await ensureThreadLoaded(client, session, workspaceEnv);
     onThreadReady?.({ engineThreadId: threadId, engineCwd: workspaceEnv.cwd });
 
@@ -807,6 +811,7 @@ export function createCodexEngine({
         owner: ownerStr,
         sessionKey: session.key,
         threadId,
+        clientKey: client.clientKey,
         turnId: "",
         cwd: workspaceEnv.cwd,
         workspace: session.workspace,
@@ -967,7 +972,7 @@ export function createCodexEngine({
       } catch {}
       turn.onQuestion?.(null);
     }
-    const client = clients.get(turn.owner);
+    const client = clients.get(turn.clientKey);
     if (client && !client.closed && turn.turnId) {
       await rpcCall(
         client,
@@ -1033,7 +1038,7 @@ export function createCodexEngine({
     if (!sourceSession.engineThreadId) {
       return { engineThreadId: "" };
     }
-    const client = await ensureClient(sourceSession.owner, workspaceEnv.extraBindDirs);
+    const client = await ensureClient(sourceSession.owner, workspaceEnv.extraBindDirs, { unsandboxed: Boolean(workspaceEnv.unsandboxed) });
     const config = buildThreadConfig(workspaceEnv);
     const res = await rpcCall(
       client,
@@ -1044,7 +1049,7 @@ export function createCodexEngine({
         model: stripModelPrefix(sourceSession.model),
         cwd: workspaceEnv.cwd,
         approvalPolicy: "never",
-        sandbox: sourceSession.readOnly ? "read-only" : "workspace-write",
+        sandbox: sourceSession.readOnly ? "read-only" : workspaceEnv?.unsandboxed ? "danger-full-access" : "workspace-write",
         ...(config ? { config } : {}),
         excludeTurns: true,
       },
@@ -1059,7 +1064,7 @@ export function createCodexEngine({
       // Rewound before the very first turn — reset engine thread cleanly
       return { ok: true, resetThread: true };
     }
-    const client = await ensureClient(session.owner, workspaceEnv.extraBindDirs);
+    const client = await ensureClient(session.owner, workspaceEnv.extraBindDirs, { unsandboxed: Boolean(workspaceEnv.unsandboxed) });
     await rpcCall(
       client,
       "thread/revert",
@@ -1074,7 +1079,7 @@ export function createCodexEngine({
 
   async function compactSession({ session, workspaceEnv }) {
     if (!session.engineThreadId) return { ok: true };
-    const client = await ensureClient(session.owner, workspaceEnv.extraBindDirs);
+    const client = await ensureClient(session.owner, workspaceEnv.extraBindDirs, { unsandboxed: Boolean(workspaceEnv.unsandboxed) });
     await ensureThreadLoaded(client, session, workspaceEnv);
     await rpcCall(
       client,

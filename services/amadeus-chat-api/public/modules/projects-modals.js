@@ -197,6 +197,8 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
         ? `${pcDisplayName(ws, state.me?.devices)}\\${ws.name || 'папка'}`
         : ws.mode === 'vm'
           ? `сервер Amadeus/${ws.relPath || '.'}`
+          : ws.mode === 'host'
+            ? 'vm Amadeus'
           : 'без среды';
 
     const curModelId = m.model || '';
@@ -568,6 +570,8 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
         ? [pcDisplayName(ws, state.me?.devices), ws.localPath || ws.name].filter(Boolean).join(' · ') || 'пк'
         : ws.mode === 'vm'
           ? (ws.relPath && ws.relPath !== '.' ? `сервер Amadeus/${ws.relPath}` : 'сервер Amadeus/')
+          : ws.mode === 'host'
+            ? 'vm Amadeus'
           : 'без среды';
 
     const curModelId = m.model || '';

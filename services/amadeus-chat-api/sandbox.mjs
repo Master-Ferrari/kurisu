@@ -30,7 +30,7 @@ function isSubpathOrSame(parentDir, targetPath) {
 
 /**
  * Resolves the safe working directory on the VM and optional PC MCP bridge configuration
- * for a session (`workspace.mode`: `'none'` | `'vm'` | `'pc'`).
+ * for a session (`workspace.mode`: `'none'` | `'vm'` | `'pc'` | `'host'`).
  */
 export function resolveExecutionWorkspace({
   session,
@@ -45,6 +45,7 @@ export function resolveExecutionWorkspace({
 
   let cwd = ownerRoot;
   const extraBindDirs = [];
+  let unsandboxed = false;
   let mcpPc = null;
   let mcpAmadeus = null;
   let workspaceHint = "";
@@ -71,7 +72,10 @@ export function resolveExecutionWorkspace({
     };
   }
 
-  if (ws.mode === "vm" && typeof ws.absPath === "string" && ws.absPath) {
+  if (ws.mode === "host" && isAdmin) {
+    unsandboxed = true;
+    workspaceHint = `[Amadeus host VM workspace (vm Amadeus): ${cwd}. Running directly on the host VM without bwrap sandbox or filesystem restrictions.${session.readOnly ? " (READ-ONLY)" : ""}]`;
+  } else if (ws.mode === "vm" && typeof ws.absPath === "string" && ws.absPath) {
     const candidate = path.resolve(ws.absPath);
     if (fs.existsSync(candidate)) {
       if (isSubpathOrSame(ownerRoot, candidate)) {
@@ -117,6 +121,7 @@ export function resolveExecutionWorkspace({
     ownerRoot,
     cwd,
     extraBindDirs,
+    unsandboxed,
     mcpPc,
     mcpAmadeus,
     workspaceHint,

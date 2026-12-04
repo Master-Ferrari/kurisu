@@ -60,7 +60,7 @@ export const sameWorkspace = (a, b) => {
   const ma = a?.mode || 'none';
   const mb = b?.mode || 'none';
   if (ma !== mb) return false;
-  if (ma === 'none') return true;
+  if (ma === 'none' || ma === 'host') return true;
   if (ma === 'vm') {
     const absA = String(a.absPath || '').trim().replace(/\/+$/, '');
     const absB = String(b.absPath || '').trim().replace(/\/+$/, '');

@@ -444,6 +444,7 @@ export function createChatApiServer({
           selfChat,
           chatOrchestrator,
           projectsStore,
+          adminService,
           vmOpts,
           eventBus,
         })

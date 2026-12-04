@@ -45,6 +45,9 @@ function safeJsonParse(raw, fallback) {
 
 export function normalizeWorkspaceSpec(ws) {
   if (!ws || typeof ws !== "object") return { mode: "none" };
+  if (ws.mode === "host") {
+    return { mode: "host", name: "vm Amadeus" };
+  }
   if (ws.mode === "vm" && typeof ws.absPath === "string" && ws.absPath) {
     return {
       mode: "vm",

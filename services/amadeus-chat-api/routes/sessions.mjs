@@ -42,11 +42,21 @@ export async function handleSessionRoutes({
   eventBus,
 }) {
   const agyAllowed = adminService.hasAgyAccess(owner);
+  const isAdmin = adminService.isAdmin(owner);
   const resolveFile = (absPath, opts) =>
     mediaStore.registerFile(owner, "main", absPath, opts);
 
   async function resolveRequestedWorkspace(rawWs, { strictVm = false } = {}) {
     if (!rawWs || typeof rawWs !== "object") return { mode: "none" };
+    if (rawWs.mode === "host") {
+      if (!isAdmin) {
+        if (strictVm) {
+          throw Object.assign(new Error("среда vm Amadeus доступна только администраторам"), { status: 403 });
+        }
+        return { mode: "none" };
+      }
+      return { mode: "host", name: "vm Amadeus" };
+    }
     if (rawWs.mode === "vm") {
       try {
         const resolved = await resolveVmPath(
@@ -218,7 +228,9 @@ export async function handleSessionRoutes({
     const resolvedWorkspace =
       body.workspace && typeof body.workspace === "object"
         ? await resolveRequestedWorkspace(body.workspace, { strictVm: false })
-        : baseDefs?.workspace || { mode: "none" };
+        : baseDefs?.workspace?.mode === "host" && !isAdmin
+          ? { mode: "none" }
+          : baseDefs?.workspace || { mode: "none" };
 
     const title = String(body.title || "новый диалог").trim().slice(0, 120) || "новый диалог";
     let session = db.createSession(owner, {

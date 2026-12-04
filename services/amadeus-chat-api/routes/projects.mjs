@@ -13,9 +13,11 @@ export async function handleProjectRoutes({
   selfChat,
   chatOrchestrator,
   projectsStore,
+  adminService = null,
   vmOpts,
   eventBus,
 }) {
+  const isAdmin = Boolean(adminService?.isAdmin?.(owner));
   // GET /app/api/search/dialogs?q=...
   if (req.method === "GET" && pathname === "/app/api/search/dialogs") {
     const q = String(urlObj?.searchParams?.get("q") || "").trim();
@@ -49,7 +51,7 @@ export async function handleProjectRoutes({
   // POST /app/api/projects/ungrouped-defaults
   if (req.method === "POST" && pathname === "/app/api/projects/ungrouped-defaults") {
     const body = await readJsonBody(req);
-    const defaults = await normalizeIncomingDefaults(body.defaults || body, owner, vmOpts);
+    const defaults = await normalizeIncomingDefaults(body.defaults || body, owner, vmOpts, isAdmin);
     const saved = projectsStore.setUngroupedDefaults(owner, defaults);
     eventBus.broadcast(owner, "sessions", { action: "projects_changed" });
     sendJson(res, 200, { ok: true, ungroupedDefaults: saved });
@@ -59,7 +61,7 @@ export async function handleProjectRoutes({
   // POST /app/api/projects
   if (req.method === "POST" && pathname === "/app/api/projects") {
     const body = await readJsonBody(req);
-    const defaults = await normalizeIncomingDefaults(body.defaults, owner, vmOpts);
+    const defaults = await normalizeIncomingDefaults(body.defaults, owner, vmOpts, isAdmin);
     const project = projectsStore.create(owner, { name: body.name || "", defaults });
     eventBus.broadcast(owner, "sessions", { action: "projects_changed", projectId: project.id });
     sendJson(res, 200, { ok: true, project, projects: projectsStore.listForOwner(owner) });
@@ -72,7 +74,7 @@ export async function handleProjectRoutes({
     const id = String(body.id || "").trim();
     const defaults =
       body.defaults !== undefined
-        ? await normalizeIncomingDefaults(body.defaults, owner, vmOpts)
+        ? await normalizeIncomingDefaults(body.defaults, owner, vmOpts, isAdmin)
         : undefined;
     const project = projectsStore.patch(id, owner, {
       ...(typeof body.name === "string" ? { name: body.name } : {}),
@@ -165,7 +167,7 @@ export async function handleProjectRoutes({
   return false;
 }
 
-async function normalizeIncomingDefaults(raw, owner, vmOpts) {
+async function normalizeIncomingDefaults(raw, owner, vmOpts, isAdmin = false) {
   if (!raw || typeof raw !== "object") return {};
   const out = {};
   if (typeof raw.engine === "string") {
@@ -178,7 +180,12 @@ async function normalizeIncomingDefaults(raw, owner, vmOpts) {
   if (typeof raw.thinkingLevel === "string") out.thinkingLevel = raw.thinkingLevel.trim();
   if (typeof raw.mirrorTelegram === "boolean") out.mirrorTelegram = raw.mirrorTelegram;
   if (raw.workspace && typeof raw.workspace === "object") {
-    if (raw.workspace.mode === "vm") {
+    if (raw.workspace.mode === "host") {
+      if (!isAdmin) {
+        throw Object.assign(new Error("среда vm Amadeus доступна только администраторам"), { status: 403 });
+      }
+      out.workspace = { mode: "host", name: "vm Amadeus" };
+    } else if (raw.workspace.mode === "vm") {
       const resolved = await resolveVmPath(
         owner,
         String(raw.workspace.rootId || "personal"),
