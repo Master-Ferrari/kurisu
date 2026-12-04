@@ -27,7 +27,7 @@ export async function synthesizeSpeech(text, signal) {
     method: "POST", signal: AbortSignal.any([signal, AbortSignal.timeout(85000)]),
     headers: { "Content-Type": "application/json", "x-goog-api-key": key.trim() },
     body: JSON.stringify({
-      contents: [{ parts: [{ text: "Read the following text aloud verbatim in its original language:\n\n" + text }] }],
+      contents: [{ parts: [{ text }] }],
       generationConfig: { responseModalities: ["AUDIO"], speechConfig: {
         voiceConfig: { prebuiltVoiceConfig: { voiceName: "Kore" } },
       } },
