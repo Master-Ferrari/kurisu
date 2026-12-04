@@ -276,6 +276,7 @@ export function createAdminService({
   metaPath = null,
   tokensPath = null,
   resolveUsername = async (id) => id,
+  lookupUsernameOwner = null,
   getStorageUsage = null,
   gateway = null,
 }) {
@@ -548,7 +549,7 @@ export function createAdminService({
     const rawUsername = String(payload?.username || "").trim();
     if (!isValidOwner(id) && (id.startsWith("@") || rawUsername)) {
       const handle = id.startsWith("@") ? id : rawUsername;
-      const found = lookupTelegramIdByUsername(openclawDir, handle);
+      const found = lookupUsernameOwner?.(handle) || lookupTelegramIdByUsername(openclawDir, handle);
       if (found) id = found;
     }
     if (!isValidOwner(id)) {
@@ -722,9 +723,9 @@ export function createAdminService({
           }
         }
       }
-      // 3. Fallback to OpenClaw SQLite message cache / ingress events (finds non-allowed users who messaged /start!)
+      // 3. Fallback to Amadeus tg_users / OpenClaw SQLite message cache (finds non-allowed users who messaged /start!)
       if (!id) {
-        const found = lookupTelegramIdByUsername(openclawDir, want);
+        const found = lookupUsernameOwner?.(want) || lookupTelegramIdByUsername(openclawDir, want);
         if (found) id = found;
       }
     }

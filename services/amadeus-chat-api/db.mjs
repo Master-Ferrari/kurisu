@@ -190,6 +190,19 @@ export function createAmadeusDb({ dbPath }) {
       updated_at INTEGER NOT NULL,
       PRIMARY KEY (owner, caller_key, target_ref)
     ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS tg_users (
+      owner TEXT PRIMARY KEY,
+      username TEXT NOT NULL DEFAULT '',
+      first_name TEXT NOT NULL DEFAULT '',
+      updated_at INTEGER NOT NULL
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS tg_kv (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL DEFAULT '',
+      updated_at INTEGER NOT NULL
+    ) STRICT;
   `);
 
   if (!db.prepare("PRAGMA table_info(messages)").all().some(column => column.name === "steps_json")) {
@@ -217,11 +230,18 @@ export function createAmadeusDb({ dbPath }) {
   }
   recoverInterruptedTurns();
 
+  function normalizeTgThreadId(raw) {
+    if (raw === null || raw === undefined || raw === "") return null;
+    const n = Number(raw);
+    return Number.isInteger(n) && n >= 0 ? n : null;
+  }
+
   function hydrateSession(row) {
     if (!row) return null;
     const engine = row.engine === "agy" ? "agy" : "codex";
     const workspace = normalizeWorkspaceSpec(safeJsonParse(row.workspace_json, { mode: "none" }));
-    const tgLinked = Boolean(row.tg_thread_id && Number(row.tg_thread_id) > 0);
+    const tgTid = normalizeTgThreadId(row.tg_thread_id);
+    const tgLinked = tgTid !== null;
     const shortId = String(row.session_key || "").split(":").pop() || "";
     return {
       key: row.session_key,
@@ -243,7 +263,7 @@ export function createAmadeusDb({ dbPath }) {
       workspace,
       engineThreadId: row.engine_thread_id || "",
       engineCwd: row.engine_cwd || "",
-      tgThreadId: tgLinked ? Number(row.tg_thread_id) : null,
+      tgThreadId: tgTid,
       tgLinked,
       tgMirrorEnabled: tgLinked && Boolean(row.tg_mirror_enabled),
       contextUsed: Number(row.context_used || 0),
@@ -326,7 +346,12 @@ export function createAmadeusDb({ dbPath }) {
     const now = Date.now();
     const cleanTitle = String(title || "новый диалог").trim().slice(0, 120) || "новый диалог";
     const cleanWs = normalizeWorkspaceSpec(workspace);
-    const validTgTid = tgThreadId && Number(tgThreadId) > 0 ? Number(tgThreadId) : null;
+    const validTgTid = normalizeTgThreadId(tgThreadId);
+    if (validTgTid !== null) {
+      db.prepare(
+        "UPDATE sessions SET tg_thread_id = NULL, tg_mirror_enabled = 0 WHERE owner = ? AND tg_thread_id = ?"
+      ).run(ownerStr, validTgTid);
+    }
 
     db.prepare(`
       INSERT INTO sessions (
@@ -350,7 +375,7 @@ export function createAmadeusDb({ dbPath }) {
       String(engineThreadId || ""),
       String(engineCwd || ""),
       validTgTid,
-      validTgTid && tgMirrorEnabled ? 1 : 0,
+      validTgTid !== null && tgMirrorEnabled ? 1 : 0,
       now,
       now
     );
@@ -388,10 +413,10 @@ export function createAmadeusDb({ dbPath }) {
 
   function findSessionByTgThread(owner, tgThreadId) {
     const ownerStr = String(owner || "");
-    const tid = Number(tgThreadId || 0);
-    if (!isValidOwner(ownerStr) || !Number.isInteger(tid) || tid <= 0) return null;
+    const tid = normalizeTgThreadId(tgThreadId);
+    if (!isValidOwner(ownerStr) || tid === null) return null;
     const row = db
-      .prepare(selectSessions + " WHERE s.owner = ? AND s.tg_thread_id = ?")
+      .prepare(selectSessions + " WHERE s.owner = ? AND s.tg_thread_id = ? ORDER BY s.updated_at DESC LIMIT 1")
       .get(ownerStr, tid);
     return hydrateSession(row);
   }
@@ -426,8 +451,8 @@ export function createAmadeusDb({ dbPath }) {
     if (typeof patch.engineThreadId === "string") push("engine_thread_id", patch.engineThreadId);
     if (typeof patch.engineCwd === "string") push("engine_cwd", patch.engineCwd);
     if (patch.tgThreadId !== undefined) {
-      const tid = patch.tgThreadId && Number(patch.tgThreadId) > 0 ? Number(patch.tgThreadId) : null;
-      if (tid) {
+      const tid = normalizeTgThreadId(patch.tgThreadId);
+      if (tid !== null) {
         // Detach any old session of same owner bound to the same threadId
         db.prepare(
           "UPDATE sessions SET tg_thread_id = NULL, tg_mirror_enabled = 0 WHERE owner = ? AND tg_thread_id = ? AND session_key != ?"
@@ -748,7 +773,8 @@ export function createAmadeusDb({ dbPath }) {
 
   // Telegram relational link helpers
   function recordTgLink({ entryId, sessionKey, owner, tgThreadId, tgMessageId, direction }) {
-    if (!entryId || !tgThreadId || !tgMessageId) return;
+    const tid = normalizeTgThreadId(tgThreadId);
+    if (!entryId || tid === null || !tgMessageId) return;
     db.prepare(`
       INSERT OR IGNORE INTO tg_message_links (
         entry_id, session_key, owner, tg_thread_id, tg_message_id, direction, created_at
@@ -757,7 +783,7 @@ export function createAmadeusDb({ dbPath }) {
       String(entryId),
       String(sessionKey),
       String(owner),
-      Number(tgThreadId),
+      tid,
       Number(tgMessageId),
       direction === "inbound" ? "inbound" : "outbound",
       Date.now()
@@ -765,13 +791,66 @@ export function createAmadeusDb({ dbPath }) {
   }
 
   function hasTgMessageId(owner, tgThreadId, tgMessageId) {
-    if (!tgMessageId || !tgThreadId) return false;
+    const tid = normalizeTgThreadId(tgThreadId);
+    if (!tgMessageId || tid === null) return false;
     const row = db
       .prepare(
         "SELECT 1 AS ok FROM tg_message_links WHERE owner = ? AND tg_thread_id = ? AND tg_message_id = ?"
       )
-      .get(String(owner), Number(tgThreadId), Number(tgMessageId));
+      .get(String(owner), tid, Number(tgMessageId));
     return Boolean(row?.ok);
+  }
+
+  function upsertTgUser(owner, { username = "", firstName = "" } = {}) {
+    const ownerStr = String(owner || "").trim();
+    if (!isValidOwner(ownerStr)) return;
+    const cleanUser = String(username || "").trim().replace(/^@+/, "");
+    const cleanFirst = String(firstName || "").trim().slice(0, 120);
+    db.prepare(`
+      INSERT INTO tg_users (owner, username, first_name, updated_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(owner) DO UPDATE SET
+        username = CASE WHEN excluded.username != '' THEN excluded.username ELSE tg_users.username END,
+        first_name = CASE WHEN excluded.first_name != '' THEN excluded.first_name ELSE tg_users.first_name END,
+        updated_at = excluded.updated_at
+    `).run(ownerStr, cleanUser, cleanFirst, Date.now());
+  }
+
+  function getTgUser(owner) {
+    const ownerStr = String(owner || "").trim();
+    if (!isValidOwner(ownerStr)) return null;
+    const row = db
+      .prepare("SELECT owner, username, first_name, updated_at FROM tg_users WHERE owner = ?")
+      .get(ownerStr);
+    if (!row) return null;
+    return {
+      owner: row.owner,
+      username: row.username ? `@${row.username}` : "",
+      firstName: row.first_name || "",
+      updatedAt: Number(row.updated_at || 0),
+    };
+  }
+
+  function findOwnerByTgUsername(rawHandle) {
+    const clean = String(rawHandle || "").trim().replace(/^@+/, "").toLowerCase();
+    if (!clean) return null;
+    const row = db
+      .prepare("SELECT owner FROM tg_users WHERE lower(username) = ? ORDER BY updated_at DESC LIMIT 1")
+      .get(clean);
+    return row?.owner ? String(row.owner) : null;
+  }
+
+  function getTgKv(key) {
+    const row = db.prepare("SELECT value FROM tg_kv WHERE key = ?").get(String(key || ""));
+    return row ? String(row.value) : null;
+  }
+
+  function setTgKv(key, value) {
+    db.prepare(`
+      INSERT INTO tg_kv (key, value, updated_at)
+      VALUES (?, ?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+    `).run(String(key || ""), String(value ?? ""), Date.now());
   }
 
   function hasTgLinkForEntry(entryId, tgThreadId) {
@@ -1242,6 +1321,11 @@ export function createAmadeusDb({ dbPath }) {
     hasTgMessageId,
     hasTgLinkForEntry,
     listUnsyncedMessagesForTg,
+    upsertTgUser,
+    getTgUser,
+    findOwnerByTgUsername,
+    getTgKv,
+    setTgKv,
     searchDialogs,
     getOwnerUsageStats,
     getDraft,

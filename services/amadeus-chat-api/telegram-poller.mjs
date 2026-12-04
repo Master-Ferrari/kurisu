@@ -1,0 +1,978 @@
+import { execFile } from "node:child_process";
+import crypto from "node:crypto";
+import fsp from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+
+import { isValidOwner } from "./user-scope.mjs";
+import { escapeTgHtml, telegramCall, telegramSend } from "./routes/helpers.mjs";
+
+const execFileAsync = promisify(execFile);
+
+const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024;
+const VALID_THINKING = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
+
+const THINK_LABELS = {
+  off: "выкл",
+  minimal: "минимум",
+  low: "низкий",
+  medium: "средний",
+  high: "высокий",
+  xhigh: "макс",
+  max: "макс",
+  ultra: "ультра",
+};
+
+const REGEN_BUTTONS = [[{ text: "Перегенерировать код", callback_data: "amadeus:regen" }]];
+const AMADEUS_PLATFORM_BUTTONS = [
+  [
+    { text: "Windows", callback_data: "amadeus:win" },
+    { text: "macOS", callback_data: "amadeus:mac" },
+  ],
+  [
+    { text: "Android", callback_data: "amadeus:android" },
+    { text: "iOS", callback_data: "amadeus:ios" },
+  ],
+];
+const AMADEUS_MAC_ARCH_BUTTONS = [
+  [
+    { text: "Apple Silicon (M1-M4)", callback_data: "amadeus:arm64" },
+    { text: "Intel Mac", callback_data: "amadeus:intel" },
+  ],
+];
+
+function formatTokensShort(n) {
+  const v = Number(n || 0);
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`;
+  if (v >= 1_000) return `${(v / 1_000).toFixed(1)}K`;
+  return String(Math.round(v));
+}
+
+function formatResetShort(resetAt) {
+  const ms = Number(resetAt || 0) - Date.now();
+  if (!Number.isFinite(ms) || ms <= 0) return "";
+  const mins = Math.round(ms / 60_000);
+  if (mins < 60) return `сброс через ${mins}м`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 48) return `сброс через ${hrs}ч ${mins % 60}м`;
+  const days = Math.floor(hrs / 24);
+  return `сброс через ${days}д ${hrs % 24}ч`;
+}
+
+export function buildThinkPickerPayload(info) {
+  const isAgy = info?.engine === "agy";
+  const cur = String(info?.thinkingLevel || (isAgy ? "high" : "medium"));
+  const opts =
+    Array.isArray(info?.thinkingOptions) && info.thinkingOptions.length
+      ? info.thinkingOptions
+      : isAgy
+        ? ["low", "medium", "high", "xhigh"]
+        : ["off", "low", "medium", "high", "xhigh"];
+  const uniqueOpts = isAgy ? opts : opts.includes("off") ? opts : ["off", ...opts];
+  const rows = [];
+  for (let i = 0; i < uniqueOpts.length; i += 2) {
+    rows.push(
+      uniqueOpts.slice(i, i + 2).map((lv) => {
+        const lbl = THINK_LABELS[lv] ? `${lv} (${THINK_LABELS[lv]})` : lv;
+        return {
+          text: lv === cur ? `● ${lbl}` : lbl,
+          callback_data: `amadeus:think:${lv}`,
+        };
+      })
+    );
+  }
+  const engineLine = isAgy ? "движок: AGY\n" : "";
+  return {
+    text: `${engineLine}уровень размышлений: ${cur}\nвыбери уровень:`,
+    buttons: rows,
+  };
+}
+
+export function buildModelPickerPayload(info) {
+  const isAgy = info?.engine === "agy";
+  const cur = String(info?.model || info?.defaultModel || "");
+  const models = Array.isArray(info?.models) ? info.models : [];
+  const btns = [];
+  for (const m of models.slice(0, 20)) {
+    const isActive = m.id === cur || m.shortId === cur;
+    const label = isAgy
+      ? String(m.name || m.shortId || m.id).replace(/^AGY\s*·\s*/i, "").trim()
+      : m.shortId || m.name || m.id;
+    const cbVal = Buffer.byteLength(`amadeus:model:${m.id}`, "utf8") <= 64 ? m.id : m.shortId;
+    if (Buffer.byteLength(`amadeus:model:${cbVal}`, "utf8") > 64) continue;
+    btns.push({
+      text: isActive ? `● ${label}` : label,
+      callback_data: `amadeus:model:${cbVal}`,
+    });
+  }
+  const rows = [];
+  for (let i = 0; i < btns.length; i += 2) {
+    rows.push(btns.slice(i, i + 2));
+  }
+  const curObj = models.find((m) => m.id === cur || m.shortId === cur);
+  const curLabel =
+    isAgy && curObj?.name
+      ? String(curObj.name).replace(/^AGY\s*·\s*/i, "").trim()
+      : cur.includes("/")
+        ? cur.split("/").pop()
+        : cur || "по умолчанию";
+  const engineLine = isAgy ? "движок: AGY\n" : "";
+  return {
+    text: rows.length
+      ? `${engineLine}текущая модель: ${curLabel}\nвыбери модель:`
+      : `${engineLine}текущая модель: ${curLabel}\nсписок моделей недоступен.`,
+    buttons: rows,
+  };
+}
+
+async function defaultTranscribeAudio(absPath) {
+  const sttBin = process.env.AMADEUS_STT_BIN || path.join(os.homedir(), ".local", "bin", "kurisu-stt");
+  try {
+    const { stdout } = await execFileAsync(sttBin, ["--json", absPath], {
+      timeout: 90_000,
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    const rawLine = String(stdout || "").trim().split(/\r?\n/).pop() || "";
+    try {
+      const parsed = JSON.parse(rawLine);
+      if (parsed?.rateLimited) {
+        return { ok: false, rateLimited: true, error: parsed.error || "голосовое api кончилось — напиши текстом" };
+      }
+      if (parsed?.ok === false) {
+        return { ok: false, error: parsed.error || "не удалось расшифровать голосовое" };
+      }
+      return { ok: true, text: String(parsed?.text || "").trim() };
+    } catch {
+      return { ok: true, text: String(stdout || "").trim() };
+    }
+  } catch (err) {
+    return { ok: false, error: err?.message || "ошибка расшифровки голоса" };
+  }
+}
+
+function sanitizeFileName(raw, fallback = "file") {
+  const base = path.basename(String(raw || fallback)).replace(/[^\w.\-а-яА-ЯёЁ ]+/g, "_").trim();
+  return base.slice(0, 96) || fallback;
+}
+
+export function createTelegramPoller({
+  db,
+  chatOrchestrator,
+  codexEngine,
+  agyEngine,
+  adminService,
+  projectsStore,
+  loginCodes,
+  accessRequests,
+  eventBus,
+  pilot,
+  userBase,
+  distRoot = "/opt/kurisu-connect/dist",
+  openclawConfig = {},
+  getBotToken,
+  resolveOwnerUsername,
+  fetchImpl = globalThis.fetch,
+  transcribeAudio = defaultTranscribeAudio,
+  pollTimeoutSec = 25,
+  retryDelayMs = 2000,
+}) {
+  let running = false;
+  let stopped = false;
+  let loopPromise = null;
+  let pollAbort = null;
+  let nextOffset = 0;
+  const inflightCallbacks = new Set();
+
+  function token() {
+    return typeof getBotToken === "function" ? String(getBotToken() || "").trim() : String(getBotToken || "").trim();
+  }
+
+  function isOwnerAllowed(owner) {
+    const allow = adminService.getAllowList();
+    return Array.isArray(allow) && allow.includes(String(owner));
+  }
+
+  async function tgPost(method, payload, signal = undefined) {
+    const tok = token();
+    if (!tok) return null;
+    try {
+      const res = await fetchImpl(`https://api.telegram.org/bot${tok}/${method}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        redirect: "error",
+        signal: signal || AbortSignal.timeout(15_000),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        return { ok: false, status: res.status, description: data?.description || `HTTP ${res.status}` };
+      }
+      return { ok: true, result: data.result };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  }
+
+  async function sendText(owner, threadId, text, { buttons, parseMode, replyToMessageId } = {}) {
+    const payload = {
+      chat_id: String(owner),
+      text: String(text || ""),
+      ...(Number(threadId) > 0 ? { message_thread_id: Number(threadId) } : {}),
+      ...(replyToMessageId ? { reply_parameters: { message_id: Number(replyToMessageId) } } : {}),
+      ...(parseMode ? { parse_mode: parseMode } : {}),
+      ...(Array.isArray(buttons) && buttons.length ? { reply_markup: { inline_keyboard: buttons } } : {}),
+    };
+    return tgPost("sendMessage", payload);
+  }
+
+  async function sendDocumentBytes(owner, threadId, file, { caption, parseMode, buttons, replyToMessageId } = {}) {
+    const tok = token();
+    if (!tok) throw new Error("Bot token missing");
+    const form = new FormData();
+    form.set("chat_id", String(owner));
+    if (Number(threadId) > 0) form.set("message_thread_id", String(threadId));
+    if (replyToMessageId) form.set("reply_parameters", JSON.stringify({ message_id: Number(replyToMessageId) }));
+    form.set("document", new Blob([file.bytes]), file.name);
+    if (caption) form.set("caption", caption);
+    if (parseMode) form.set("parse_mode", parseMode);
+    if (Array.isArray(buttons) && buttons.length) {
+      form.set("reply_markup", JSON.stringify({ inline_keyboard: buttons }));
+    }
+    const res = await fetchImpl(`https://api.telegram.org/bot${tok}/sendDocument`, {
+      method: "POST",
+      body: form,
+      redirect: "error",
+      signal: AbortSignal.timeout(90_000),
+    });
+    const parsed = await res.json().catch(() => ({}));
+    if (!res.ok || !parsed?.ok) throw new Error(parsed?.description || "Telegram sendDocument failed");
+    return parsed.result;
+  }
+
+  async function syncCommandsMenu() {
+    const commands = [
+      { command: "limits", description: "лимиты и квоты" },
+      { command: "think", description: "уровень размышлений" },
+      { command: "model", description: "выбрать модель" },
+      { command: "new", description: "новый диалог" },
+      { command: "stop", description: "остановить ответ" },
+      { command: "amadeus", description: "скачать приложение" },
+    ];
+    for (const body of [
+      { commands },
+      { commands, scope: { type: "all_private_chats" } },
+      { commands, scope: { type: "all_private_chats" }, language_code: "ru" },
+    ]) {
+      await tgPost("setMyCommands", body).catch(() => {});
+    }
+  }
+
+  async function createSessionForThread(owner, threadId, { title = "" } = {}) {
+    const agyAllowed = adminService.hasAgyAccess(owner);
+    const isAdmin = adminService.isAdmin(owner);
+    const defs = projectsStore.getUngroupedDefaults(owner) || {};
+    const engine = String(defs.engine || "").toLowerCase() === "agy" && agyAllowed ? "agy" : "codex";
+    const engineModels =
+      engine === "agy"
+        ? await agyEngine.listModels().catch(() => [])
+        : await codexEngine.listModels().catch(() => []);
+    const reqModel = String(defs.model || "").trim();
+    const matched = reqModel
+      ? engineModels.find((m) => m.id === reqModel || m.shortId === reqModel)
+      : null;
+    const model =
+      matched?.id ||
+      (engine === "agy"
+        ? engineModels[0]?.id || "agy/gemini-4-neon"
+        : engineModels.find((m) => m.isDefault)?.id ||
+          engineModels[0]?.id ||
+          openclawConfig?.agents?.defaults?.model?.primary ||
+          "openai/gpt-6.2-astra");
+    const thinkingLevel = VALID_THINKING.has(String(defs.thinkingLevel || ""))
+      ? String(defs.thinkingLevel)
+      : openclawConfig?.agents?.defaults?.thinkingDefault || "medium";
+    const rawWs = defs.workspace || { mode: "none" };
+    const safeWs =
+      isAdmin
+        ? rawWs
+        : rawWs.mode === "host"
+          ? { mode: "none" }
+          : rawWs.mode === "multi" && Array.isArray(rawWs.items)
+            ? { mode: "multi", items: rawWs.items.filter((i) => i.mode !== "host") }
+            : rawWs;
+
+    const cleanTitle =
+      String(title || "").trim().slice(0, 120) || (threadId === 0 ? "telegram" : "новый диалог");
+
+    const sess = db.createSession(owner, {
+      engine,
+      title: cleanTitle,
+      model,
+      thinkingLevel,
+      workspace: safeWs,
+      tgThreadId: threadId,
+      tgMirrorEnabled: true,
+    });
+    eventBus.broadcast(owner, "sessions", { action: "created", sessionKey: sess.key });
+    return sess;
+  }
+
+  async function ensureSessionForThread(owner, threadId, { topicTitle = "" } = {}) {
+    let sess = db.findSessionByTgThread(owner, threadId);
+    if (sess) {
+      if (!sess.tgMirrorEnabled) {
+        sess = db.patchSession(sess.key, owner, {
+          telegramMirrorEnabled: true,
+          touchUpdatedAt: false,
+        });
+      }
+      return sess;
+    }
+    return createSessionForThread(owner, threadId, { title: topicTitle });
+  }
+
+  async function getSessionInfo(owner, threadId) {
+    const linked = db.findSessionByTgThread(owner, threadId);
+    if (linked) {
+      const models =
+        linked.engine === "agy"
+          ? await agyEngine.listModels().catch(() => [])
+          : await codexEngine.listModels().catch(() => []);
+      const matched = models.find((m) => m.id === linked.model || m.shortId === linked.model);
+      return {
+        engine: linked.engine === "agy" ? "agy" : "openclaw",
+        sessionKey: linked.key,
+        model: linked.model,
+        defaultModel: models[0]?.id || linked.model,
+        thinkingLevel: linked.thinkingLevel,
+        thinkingOptions: matched?.thinkingOptions || ["low", "medium", "high", "xhigh"],
+        models,
+      };
+    }
+    const codexModels = await codexEngine.listModels().catch(() => []);
+    const defModel = openclawConfig?.agents?.defaults?.model?.primary || "openai/gpt-6.2-astra";
+    return {
+      engine: "openclaw",
+      sessionKey: "",
+      model: defModel,
+      defaultModel: defModel,
+      thinkingLevel: openclawConfig?.agents?.defaults?.thinkingDefault || "medium",
+      thinkingOptions: ["low", "medium", "high", "xhigh", "max", "ultra"],
+      models: codexModels,
+    };
+  }
+
+  async function buildLimitsReport(owner) {
+    const agyEnabled = adminService.hasAgyAccess(owner);
+    const [codexRes, agyRes] = await Promise.all([
+      codexEngine.getRateLimits({ force: false }).catch(() => ({ ok: false })),
+      agyEnabled ? agyEngine.getRateLimits({ force: false }).catch(() => ({ ok: false })) : Promise.resolve({ ok: false, items: [] }),
+    ]);
+    const v3Usage = db.getOwnerUsageStats(owner);
+    const lines = ["📊 лимиты"];
+    if (codexRes?.ok && Array.isArray(codexRes.providers) && codexRes.providers.length) {
+      for (const p of codexRes.providers) {
+        const plan = p.plan ? ` (${p.plan})` : "";
+        lines.push(`\n${p.displayName || "Codex"}${plan}:`);
+        for (const w of p.windows || []) {
+          const rst = formatResetShort(w.resetAt);
+          lines.push(
+            `• ${w.label || "квота"}: осталось ${w.remainingPercent ?? 100 - (w.usedPercent || 0)}%${rst ? ` (${rst})` : ""}`
+          );
+        }
+      }
+    } else {
+      lines.push(`\ncodex: ${codexRes?.error || "нет данных"}`);
+    }
+    if (agyEnabled) {
+      if (agyRes?.ok && Array.isArray(agyRes.items) && agyRes.items.length) {
+        lines.push("\nAGY:");
+        for (const item of agyRes.items.slice(0, 6)) {
+          const rst = formatResetShort(item.resetAt);
+          lines.push(`• ${item.label || item.group}: осталось ${item.remainingPercent}%${rst ? ` (${rst})` : ""}`);
+        }
+      } else if (agyRes?.error) {
+        lines.push(`\nAGY: ${agyRes.error}`);
+      }
+    }
+    lines.push(`\namadeus v3: ${formatTokensShort(v3Usage.totalTokens)} ток. · ${v3Usage.messagesCount} сообщ.`);
+    return lines.join("\n");
+  }
+
+  async function downloadTelegramFile(owner, fileId, { filename = "file", mime = "" } = {}) {
+    const tok = token();
+    if (!tok || !fileId) return null;
+    const info = await tgPost("getFile", { file_id: fileId });
+    const filePath = info?.ok ? info.result?.file_path : "";
+    const fileSize = Number(info?.result?.file_size || 0);
+    if (!filePath || fileSize > MAX_DOWNLOAD_BYTES) return null;
+
+    const dlRes = await fetchImpl(`https://api.telegram.org/file/bot${tok}/${filePath}`, {
+      redirect: "error",
+      signal: AbortSignal.timeout(45_000),
+    });
+    if (!dlRes.ok) return null;
+    const buf = Buffer.from(await dlRes.arrayBuffer());
+    if (buf.length > MAX_DOWNLOAD_BYTES) return null;
+
+    const extFromRemote = path.extname(filePath);
+    const safeName = sanitizeFileName(
+      filename || path.basename(filePath) || `tg_${Date.now()}${extFromRemote}`,
+      `tg_${Date.now()}${extFromRemote}`
+    );
+    const finalName = path.extname(safeName) ? safeName : `${safeName}${extFromRemote}`;
+    const dir = path.join(userBase, String(owner), "uploads", "telegram");
+    await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
+    const uniqueName = `${Date.now()}-${crypto.randomBytes(3).toString("hex")}-${finalName}`;
+    const absPath = path.join(dir, uniqueName);
+    await fsp.writeFile(absPath, buf, { mode: 0o600 });
+    return { absPath, name: finalName, mime };
+  }
+
+  async function handleAccessCallback(actorOwner, decision, reqId, callbackMsg) {
+    if (!adminService.isAdmin(actorOwner)) {
+      await sendText(actorOwner, 0, "Требуются права администратора.");
+      return;
+    }
+    const accReq = accessRequests.get(reqId);
+    if (!accReq || accReq.status !== "pending") return;
+
+    const actorLabel = resolveOwnerUsername ? await resolveOwnerUsername(actorOwner) : actorOwner;
+    const scopeLabel = accReq.scope === "admin" ? "Kurisu Admin" : "Amadeus";
+    const tok = token();
+
+    if (decision === "deny") {
+      accessRequests.markResolved(accReq.id, { status: "denied", resolvedBy: actorOwner });
+      if (tok && Array.isArray(accReq.adminMessages)) {
+        const finalText =
+          `❌ <b>Запрос доступа в ${escapeTgHtml(scopeLabel)} отклонён</b>\n` +
+          `Пользователь: <code>${escapeTgHtml(accReq.display)}</code>\n` +
+          `Решение: ${escapeTgHtml(actorLabel)}`;
+        for (const m of accReq.adminMessages) {
+          await telegramCall(
+            tok,
+            "editMessageText",
+            {
+              chat_id: m.chatId,
+              message_id: m.messageId,
+              text: finalText,
+              parse_mode: "HTML",
+              reply_markup: { inline_keyboard: [] },
+            },
+            fetchImpl
+          ).catch(() => {});
+        }
+      }
+      return;
+    }
+
+    let targetId = accReq.telegramId;
+    if (!targetId && accReq.username) {
+      targetId = db.findOwnerByTgUsername(accReq.username) || "";
+    }
+    if (!targetId) {
+      await sendText(
+        actorOwner,
+        callbackMsg?.message_thread_id || 0,
+        `ID для ${accReq.username || accReq.rawTarget} пока не найден — пользователь ещё не писал /start боту. Как только напишет, нажми «Одобрить» ещё раз.`
+      );
+      return;
+    }
+
+    await adminService.addOrUpdateUser(actorOwner, {
+      id: targetId,
+      username: accReq.username || "",
+      allowed: true,
+      ...(accReq.scope === "admin" ? { admin: true } : {}),
+    });
+    accessRequests.markResolved(accReq.id, { status: "approved", resolvedBy: actorOwner, telegramId: targetId });
+
+    if (tok && Array.isArray(accReq.adminMessages)) {
+      const finalText =
+        `✅ <b>Запрос доступа в ${escapeTgHtml(scopeLabel)} одобрен</b>\n` +
+        `Пользователь: <code>${escapeTgHtml(accReq.display)}</code> (ID <code>${escapeTgHtml(targetId)}</code>)\n` +
+        `Решение: ${escapeTgHtml(actorLabel)}`;
+      for (const m of accReq.adminMessages) {
+        await telegramCall(
+          tok,
+          "editMessageText",
+          {
+            chat_id: m.chatId,
+            message_id: m.messageId,
+            text: finalText,
+            parse_mode: "HTML",
+            reply_markup: { inline_keyboard: [] },
+          },
+          fetchImpl
+        ).catch(() => {});
+      }
+    }
+    if (tok) {
+      const userMsg =
+        accReq.scope === "admin"
+          ? "✅ Тебе одобрили права администратора Kurisu! Можешь запрашивать код входа."
+          : "✅ Тебе одобрили доступ в Amadeus! Можешь нажать «получить код» на экране входа.";
+      await telegramSend(tok, { chat_id: targetId, text: userMsg }, fetchImpl).catch(() => {});
+    }
+  }
+
+  async function handleInstallerCallback(owner, threadId, action, cbMsg) {
+    const msgId = cbMsg?.message_id;
+    if (action === "mac") {
+      await tgPost("editMessageText", {
+        chat_id: String(owner),
+        message_id: msgId,
+        text: "Выбери процессор Mac:",
+        reply_markup: { inline_keyboard: AMADEUS_MAC_ARCH_BUTTONS },
+      });
+      return;
+    }
+    if (action === "regen") {
+      const issued = loginCodes.issue(owner, threadId);
+      await tgPost("editMessageCaption", {
+        chat_id: String(owner),
+        message_id: msgId,
+        caption: `Код для входа: <code>${issued.code}</code>`,
+        parse_mode: "HTML",
+        reply_markup: { inline_keyboard: REGEN_BUTTONS },
+      });
+      return;
+    }
+    if (!["win", "intel", "arm64", "android", "ios"].includes(action)) return;
+
+    try {
+      if (action === "win") {
+        const inv = await pilot({ action: "invite", user: owner, topic: threadId }, 10_000);
+        if (!inv?.invite) throw new Error("Не удалось создать invite");
+        const trailer = Buffer.alloc(128);
+        trailer.write(`KURISU-CONNECT/1\n${inv.invite}\n`, "ascii");
+        const exeBytes = Buffer.concat([
+          await fsp.readFile(path.join(distRoot, "KurisuConnect.exe")),
+          trailer,
+        ]);
+        const boundUser = resolveOwnerUsername ? await resolveOwnerUsername(owner) : owner;
+        await sendDocumentBytes(owner, threadId, { name: "KurisuConnect.exe", bytes: exeBytes }, {
+          replyToMessageId: msgId,
+          caption: `Открой Amadeus и выбери рабочую папку.\nПерсональный файл: забинжен на пользователя ${boundUser}`,
+        });
+      } else if (action === "android") {
+        const bytes = await fsp.readFile(path.join(distRoot, "Amadeus-Android.apk"));
+        const issued = loginCodes.issue(owner, threadId);
+        await sendDocumentBytes(owner, threadId, { name: "Amadeus-Android.apk", bytes }, {
+          replyToMessageId: msgId,
+          caption: `Код для входа: <code>${issued.code}</code>`,
+          parseMode: "HTML",
+          buttons: REGEN_BUTTONS,
+        });
+      } else if (action === "ios") {
+        const issued = loginCodes.issue(owner, threadId);
+        let ipaBytes = null;
+        try {
+          ipaBytes = await fsp.readFile(path.join(distRoot, "Amadeus-iOS.ipa"));
+        } catch {}
+        if (ipaBytes) {
+          await sendDocumentBytes(owner, threadId, { name: "Amadeus-iOS.ipa", bytes: ipaBytes }, {
+            replyToMessageId: msgId,
+            caption:
+              `<b>Amadeus для iOS</b>\n\nКод для входа: <code>${issued.code}</code>\n\n` +
+              `<b>Safari PWA:</b> https://amadeus.master-ferrari.com/app/ → «Поделиться» → «На экран Домой».`,
+            parseMode: "HTML",
+            buttons: REGEN_BUTTONS,
+          });
+        } else {
+          await sendText(
+            owner,
+            threadId,
+            `Amadeus для iOS (Safari PWA):\nhttps://amadeus.master-ferrari.com/app/\n«Поделиться» → «На экран Домой».\n\nКод для входа: ${issued.code}`,
+            { buttons: REGEN_BUTTONS }
+          );
+        }
+      } else {
+        const arch = action === "intel" ? "x86_64" : "arm64";
+        const filename = `Amadeus-macOS-${arch}.dmg`;
+        const bytes = await fsp.readFile(path.join(distRoot, filename));
+        const issued = loginCodes.issue(owner, threadId);
+        await sendDocumentBytes(owner, threadId, { name: filename, bytes }, {
+          replyToMessageId: msgId,
+          caption: `Код для входа: <code>${issued.code}</code>`,
+          parseMode: "HTML",
+          buttons: REGEN_BUTTONS,
+        });
+      }
+      await tgPost("editMessageReplyMarkup", {
+        chat_id: String(owner),
+        message_id: msgId,
+        reply_markup: { inline_keyboard: [] },
+      }).catch(() => {});
+    } catch {
+      await sendText(owner, threadId, "Не удалось отправить файл Amadeus. Попробуй ещё раз.", {
+        buttons: AMADEUS_PLATFORM_BUTTONS,
+      });
+    }
+  }
+
+  async function handleCallbackQuery(cb) {
+    const cbId = cb?.id;
+    const from = cb?.from;
+    const msg = cb?.message;
+    const chat = msg?.chat;
+    const data = String(cb?.data || "");
+    if (cbId) {
+      await tgPost("answerCallbackQuery", { callback_query_id: cbId }).catch(() => {});
+    }
+    if (!from || from.is_bot || !chat || chat.type !== "private") return;
+    const owner = String(from.id || "");
+    if (!isValidOwner(owner) || owner !== String(chat.id)) return;
+    db.upsertTgUser(owner, { username: from.username || "", firstName: from.first_name || "" });
+    if (!isOwnerAllowed(owner)) return;
+    if (!data.startsWith("amadeus:")) return;
+
+    const payload = data.slice("amadeus:".length);
+    const threadId = Number.isInteger(msg?.message_thread_id) && msg.message_thread_id > 0 ? msg.message_thread_id : 0;
+
+    if (payload.startsWith("think:")) {
+      const lv = payload.slice("think:".length).trim().toLowerCase();
+      if (VALID_THINKING.has(lv)) {
+        const sess = await ensureSessionForThread(owner, threadId);
+        db.patchSession(sess.key, owner, { thinkingLevel: lv, touchUpdatedAt: false });
+        eventBus.broadcast(owner, "sessions", { action: "patched", sessionKey: sess.key });
+        const picker = buildThinkPickerPayload(await getSessionInfo(owner, threadId));
+        await tgPost("editMessageText", {
+          chat_id: String(owner),
+          message_id: msg.message_id,
+          text: picker.text,
+          reply_markup: { inline_keyboard: picker.buttons },
+        });
+      }
+      return;
+    }
+
+    if (payload.startsWith("model:")) {
+      const chosen = payload.slice("model:".length).trim();
+      if (chosen) {
+        const sess = await ensureSessionForThread(owner, threadId);
+        const info0 = await getSessionInfo(owner, threadId);
+        const matched = (info0.models || []).find((m) => m.id === chosen || m.shortId === chosen);
+        const targetModel = matched ? matched.id : chosen;
+        db.patchSession(sess.key, owner, { model: targetModel, touchUpdatedAt: false });
+        eventBus.broadcast(owner, "sessions", { action: "patched", sessionKey: sess.key });
+        const picker = buildModelPickerPayload(await getSessionInfo(owner, threadId));
+        await tgPost("editMessageText", {
+          chat_id: String(owner),
+          message_id: msg.message_id,
+          text: picker.text,
+          reply_markup: { inline_keyboard: picker.buttons },
+        });
+      }
+      return;
+    }
+
+    if (payload.startsWith("acc:")) {
+      const parts = payload.split(":");
+      const decision = parts[1];
+      const reqId = parts[2];
+      if ((decision === "approve" || decision === "deny") && reqId) {
+        const key = `acc:${reqId}`;
+        if (inflightCallbacks.has(key)) return;
+        inflightCallbacks.add(key);
+        try {
+          await handleAccessCallback(owner, decision, reqId, msg);
+        } finally {
+          inflightCallbacks.delete(key);
+        }
+      }
+      return;
+    }
+
+    const key = `inst:${owner}:${msg.message_id}:${payload}`;
+    if (inflightCallbacks.has(key)) return;
+    inflightCallbacks.add(key);
+    try {
+      await handleInstallerCallback(owner, threadId, payload, msg);
+    } finally {
+      inflightCallbacks.delete(key);
+    }
+  }
+
+  async function handleMessage(msg) {
+    if (!msg || !msg.from || msg.from.is_bot) return;
+    if (!msg.chat || msg.chat.type !== "private") return;
+    const owner = String(msg.from.id || "");
+    if (!isValidOwner(owner) || owner !== String(msg.chat.id)) return;
+
+    // Always remember username/first_name so admin access approval works even before allowlisting
+    db.upsertTgUser(owner, {
+      username: msg.from.username || "",
+      firstName: msg.from.first_name || "",
+    });
+
+    const threadId = Number.isInteger(msg.message_thread_id) && msg.message_thread_id > 0 ? msg.message_thread_id : 0;
+    const messageId = Number(msg.message_id || 0);
+    const rawText = String(msg.text || msg.caption || "").trim();
+
+    if (!isOwnerAllowed(owner)) {
+      if (/^\/start(?:@[a-z0-9_]+)?(?:\s|$)/i.test(rawText)) {
+        await sendText(
+          owner,
+          threadId,
+          "Привет! Твой аккаунт записан, но доступа к Amadeus пока нет — отправь запрос на экране входа или напиши администратору."
+        );
+      }
+      return;
+    }
+
+    // Ignore pure service messages (topic created/edited, pinned, etc.)
+    if (msg.forum_topic_edited?.name && threadId > 0) {
+      const linked = db.findSessionByTgThread(owner, threadId);
+      if (linked) {
+        db.patchSession(linked.key, owner, {
+          title: String(msg.forum_topic_edited.name).trim().slice(0, 120),
+          touchUpdatedAt: false,
+        });
+        eventBus.broadcast(owner, "sessions", { action: "patched", sessionKey: linked.key });
+      }
+      return;
+    }
+    if (msg.forum_topic_created || msg.forum_topic_closed || msg.forum_topic_reopened) {
+      return;
+    }
+
+    // Commands
+    if (rawText.startsWith("/")) {
+      if (/^\/start(?:@[a-z0-9_]+)?(?:\s|$)/i.test(rawText)) {
+        await sendText(owner, threadId, "Привет! Пиши сюда, в любой топик или открой Amadeus.");
+        return;
+      }
+      if (/^\/(?:limits|status)(?:@[a-z0-9_]+)?(?:\s|$)/i.test(rawText)) {
+        const report = await buildLimitsReport(owner);
+        await sendText(owner, threadId, report);
+        return;
+      }
+      if (/^\/amadeus(?:@[a-z0-9_]+)?(?:\s|$)/i.test(rawText)) {
+        await sendText(owner, threadId, "Выбери платформу для Amadeus:", {
+          buttons: AMADEUS_PLATFORM_BUTTONS,
+        });
+        return;
+      }
+      if (/^\/new(?:@[a-z0-9_]+)?(?:\s|$)/i.test(rawText)) {
+        const prev = db.findSessionByTgThread(owner, threadId);
+        if (prev) {
+          await chatOrchestrator.abortTurn(prev.key, owner).catch(() => {});
+          db.patchSession(prev.key, owner, {
+            tgThreadId: null,
+            telegramMirrorEnabled: false,
+            touchUpdatedAt: false,
+          });
+        }
+        await createSessionForThread(owner, threadId);
+        await sendText(owner, threadId, "новый диалог создан.");
+        return;
+      }
+      if (/^\/stop(?:@[a-z0-9_]+)?(?:\s|$)/i.test(rawText)) {
+        const linked = db.findSessionByTgThread(owner, threadId);
+        if (linked) await chatOrchestrator.abortTurn(linked.key, owner).catch(() => {});
+        await sendText(owner, threadId, "остановлено.");
+        return;
+      }
+      if (/^\/compact(?:@[a-z0-9_]+)?(?:\s|$)/i.test(rawText)) {
+        const linked = db.findSessionByTgThread(owner, threadId);
+        if (!linked) {
+          await sendText(owner, threadId, "нет активного диалога для сжатия.");
+          return;
+        }
+        try {
+          await chatOrchestrator.compactSession(linked.key, owner);
+          if (linked.engine === "codex") await sendText(owner, threadId, "контекст сжат.");
+        } catch (err) {
+          await sendText(owner, threadId, `⚠️ ${err?.message || "не удалось сжать контекст"}`);
+        }
+        return;
+      }
+      const thinkMatch = rawText.match(/^\/think(?:@[a-z0-9_]+)?(?:\s+(\S+))?$/i);
+      if (thinkMatch) {
+        const arg = String(thinkMatch[1] || "").trim().toLowerCase();
+        if (arg && VALID_THINKING.has(arg)) {
+          const sess = await ensureSessionForThread(owner, threadId);
+          db.patchSession(sess.key, owner, { thinkingLevel: arg, touchUpdatedAt: false });
+          eventBus.broadcast(owner, "sessions", { action: "patched", sessionKey: sess.key });
+        }
+        const picker = buildThinkPickerPayload(await getSessionInfo(owner, threadId));
+        await sendText(owner, threadId, picker.text, { buttons: picker.buttons });
+        return;
+      }
+      const modelMatch = rawText.match(/^\/models?(?:@[a-z0-9_]+)?(?:\s+(.+))?$/i);
+      if (modelMatch) {
+        const arg = String(modelMatch[1] || "").trim().toLowerCase();
+        const info0 = await getSessionInfo(owner, threadId);
+        if (arg && Array.isArray(info0.models)) {
+          const matched = info0.models.find(
+            (m) =>
+              m.id.toLowerCase() === arg ||
+              m.shortId.toLowerCase() === arg ||
+              m.shortId.toLowerCase().includes(arg) ||
+              String(m.name || "").toLowerCase().includes(arg)
+          );
+          if (matched) {
+            const sess = await ensureSessionForThread(owner, threadId);
+            db.patchSession(sess.key, owner, { model: matched.id, touchUpdatedAt: false });
+            eventBus.broadcast(owner, "sessions", { action: "patched", sessionKey: sess.key });
+          }
+        }
+        const picker = buildModelPickerPayload(await getSessionInfo(owner, threadId));
+        await sendText(owner, threadId, picker.text, { buttons: picker.buttons });
+        return;
+      }
+    }
+
+    // Deduplicate already-ingested message
+    if (messageId > 0 && db.hasTgMessageId(owner, threadId, messageId)) return;
+
+    // Collect media attachments & transcribe voice/audio
+    const attachments = [];
+    let voiceTranscript = "";
+
+    if (Array.isArray(msg.photo) && msg.photo.length > 0) {
+      const largest = msg.photo[msg.photo.length - 1];
+      const dl = await downloadTelegramFile(owner, largest.file_id, {
+        filename: `photo_${messageId || Date.now()}.jpg`,
+        mime: "image/jpeg",
+      });
+      if (dl) attachments.push(dl);
+    }
+    if (msg.document?.file_id) {
+      const dl = await downloadTelegramFile(owner, msg.document.file_id, {
+        filename: msg.document.file_name || `doc_${messageId || Date.now()}`,
+        mime: msg.document.mime_type || "",
+      });
+      if (dl) attachments.push(dl);
+    }
+    const voiceObj = msg.voice || msg.audio;
+    if (voiceObj?.file_id) {
+      const dl = await downloadTelegramFile(owner, voiceObj.file_id, {
+        filename: voiceObj.file_name || `voice_${messageId || Date.now()}.ogg`,
+        mime: voiceObj.mime_type || "audio/ogg",
+      });
+      if (dl) {
+        const stt = await transcribeAudio(dl.absPath);
+        if (stt?.ok && stt.text) {
+          voiceTranscript = stt.text;
+        } else if (stt?.error) {
+          await sendText(owner, threadId, `⚠️ ${stt.error}`);
+          if (!rawText && !attachments.length) return;
+        }
+      }
+    }
+
+    const combinedText = [rawText, voiceTranscript].filter(Boolean).join("\n\n").trim();
+    if (!combinedText && !attachments.length) return;
+
+    const replyBody = String(msg.reply_to_message?.text || msg.reply_to_message?.caption || "").trim();
+    const effectiveText = replyBody
+      ? `[В ответ на сообщение: ${replyBody.slice(0, 600)}]\n\n${combinedText}`
+      : combinedText;
+
+    const topicTitle = String(msg.reply_to_message?.forum_topic_created?.name || "").trim();
+    const session = await ensureSessionForThread(owner, threadId, { topicTitle });
+
+    try {
+      chatOrchestrator.startTurn({
+        sessionKey: session.key,
+        owner,
+        text: effectiveText,
+        attachments,
+        origin: { source: "telegram" },
+        inboundTgMessageId: messageId,
+      });
+    } catch (err) {
+      await sendText(owner, threadId, `⚠️ ${err?.message || "Не удалось запустить ход"}`);
+    }
+  }
+
+  async function processUpdate(update) {
+    if (!update || typeof update !== "object") return;
+    const uid = Number(update.update_id || 0);
+    if (uid > 0 && uid >= nextOffset) {
+      nextOffset = uid + 1;
+      try {
+        db.setTgKv("poller_offset", String(uid));
+      } catch {}
+    }
+    if (update.callback_query) {
+      await handleCallbackQuery(update.callback_query);
+    } else if (update.message) {
+      await handleMessage(update.message);
+    }
+  }
+
+  async function pollOnce() {
+    const tok = token();
+    if (!tok) {
+      await new Promise((r) => setTimeout(r, retryDelayMs));
+      return;
+    }
+    pollAbort = new AbortController();
+    const timeoutSig = AbortSignal.timeout((pollTimeoutSec + 10) * 1000);
+    const sig = AbortSignal.any([pollAbort.signal, timeoutSig]);
+    const res = await tgPost(
+      "getUpdates",
+      {
+        offset: nextOffset,
+        timeout: pollTimeoutSec,
+        allowed_updates: ["message", "callback_query"],
+      },
+      sig
+    );
+    pollAbort = null;
+    if (stopped) return;
+    if (!res?.ok) {
+      const waitMs = res?.status === 409 ? Math.max(retryDelayMs * 3, 5000) : retryDelayMs;
+      await new Promise((r) => setTimeout(r, waitMs));
+      return;
+    }
+    const updates = Array.isArray(res.result) ? res.result : [];
+    for (const u of updates) {
+      if (stopped) break;
+      await processUpdate(u).catch(() => {});
+    }
+  }
+
+  function start() {
+    if (running) return;
+    running = true;
+    stopped = false;
+    const saved = Number(db.getTgKv("poller_offset") || 0);
+    nextOffset = Number.isInteger(saved) && saved > 0 ? saved + 1 : 0;
+    syncCommandsMenu().catch(() => {});
+    loopPromise = (async () => {
+      while (!stopped) {
+        try {
+          await pollOnce();
+        } catch {
+          if (!stopped) await new Promise((r) => setTimeout(r, retryDelayMs));
+        }
+      }
+      running = false;
+    })();
+  }
+
+  async function stop() {
+    stopped = true;
+    try {
+      pollAbort?.abort();
+    } catch {}
+    if (loopPromise) {
+      await loopPromise.catch(() => {});
+      loopPromise = null;
+    }
+    running = false;
+  }
+
+  return {
+    start,
+    stop,
+    processUpdate,
+    syncCommandsMenu,
+    isRunning: () => running,
+  };
+}

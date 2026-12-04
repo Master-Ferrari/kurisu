@@ -33,7 +33,7 @@ import { createEventBus } from "./event-bus.mjs";
 import { runLegacyArchive } from "./legacy-archive.mjs";
 import { buildSandboxSpawn, resolveExecutionWorkspace } from "./sandbox.mjs";
 import { createChatApiServer } from "./server.mjs";
-import { createTurnFeedback } from "./telegram-feedback.mjs";
+import { createTurnFeedback, emojiForTool } from "./telegram-feedback.mjs";
 
 const INTERNAL_KEY = "k".repeat(48);
 const ADMIN_OWNER = "332387588";
@@ -1857,6 +1857,263 @@ test("multi-workspace checkboxes, multi-PC MCP routing, and binary-safe file tra
     const roPayload = JSON.parse(roRes[0].result.content[0].text);
     assert.equal(roPayload.ok, false);
     assert.equal(roPayload.readOnlyBlocked, true);
+  } finally {
+    shutdown();
+    await new Promise((r) => server.close(r));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Telegram status reactions classify tools, trigger stall timers, and work in DM root (threadId=0)", async (t) => {
+  assert.equal(emojiForTool("search_web"), "⚡");
+  assert.equal(emojiForTool("mcp_pc_exec"), "👨‍💻");
+  assert.equal(emojiForTool("transfer"), "🔥");
+  assert.equal(emojiForTool(""), "👨‍💻");
+
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"] });
+  const calls = [];
+  const feedback = createTurnFeedback({
+    owner: ADMIN_OWNER,
+    threadId: 0,
+    messageId: 42,
+    stallSoftMs: 2500,
+    stallHardMs: 5000,
+    call: async (method, body) => {
+      calls.push({ method, body });
+      return { ok: true };
+    },
+  });
+  const tick = async (ms) => {
+    await new Promise(setImmediate);
+    t.mock.timers.tick(ms);
+    await new Promise(setImmediate);
+  };
+  const emojis = () =>
+    calls.filter((c) => c.method === "setMessageReaction").map((c) => c.body.reaction[0].emoji);
+
+  // DM root must NOT send message_thread_id
+  const firstTyping = calls.find((c) => c.method === "sendChatAction");
+  assert.ok(firstTyping);
+  assert.equal("message_thread_id" in firstTyping.body, false);
+
+  feedback.tool("search_web");
+  await tick(1200);
+  feedback.tool("transfer");
+  await tick(1200);
+  assert.deepEqual(emojis(), ["👀", "⚡", "🔥"]);
+
+  // Silence triggers soft stall (🥱) then hard stall (😨)
+  await tick(2600);
+  assert.equal(emojis().at(-1), "🥱");
+  await tick(2600);
+  assert.equal(emojis().at(-1), "😨");
+
+  feedback.finish("complete");
+  await tick(1200);
+  assert.equal(emojis().at(-1), "👍");
+});
+
+test("Standalone Telegram poller handles DM, topics, commands, voice STT, status reactions, and access approval without OpenClaw", async () => {
+  const tmp = makeTempDir("amadeus-tg-poller-");
+  const userBase = path.join(tmp, "user-repos");
+  const tgCalls = [];
+  let nextMsgId = 500;
+
+  const mockFetch = async (url, opts = {}) => {
+    const u = String(url);
+    if (u.includes("/file/bot")) {
+      return new Response(Buffer.from("FAKE_AUDIO_BYTES"), { status: 200 });
+    }
+    const m = u.match(/\/bot[^/]+\/([A-Za-z0-9_]+)/);
+    const method = m ? m[1] : "";
+    const body = typeof opts.body === "string" ? JSON.parse(opts.body) : {};
+    tgCalls.push({ method, body });
+    if (method === "getFile") {
+      return Response.json({ ok: true, result: { file_path: "voice/sample.ogg", file_size: 16 } });
+    }
+    if (method === "sendMessage") {
+      return Response.json({ ok: true, result: { message_id: ++nextMsgId } });
+    }
+    return Response.json({ ok: true, result: true });
+  };
+
+  const seenPrompts = [];
+  const fakeCodex = {
+    name: "codex",
+    isAvailable: () => true,
+    listModels: async () => [
+      { id: "openai/gpt-6.2-astra", shortId: "gpt-6.2-astra", name: "GPT-6.2 Astra", provider: "openai", engine: "codex", reasoning: true, thinkingOptions: ["low", "medium", "high"], isDefault: true },
+      { id: "openai/gpt-5-mini", shortId: "gpt-5-mini", name: "GPT-5 Mini", provider: "openai", engine: "codex", reasoning: true, thinkingOptions: ["low", "medium"], isDefault: false },
+    ],
+    getRateLimits: async () => ({
+      ok: true,
+      providers: [{ displayName: "Codex", plan: "pro", windows: [{ label: "5ч", remainingPercent: 88, resetAt: 0 }] }],
+    }),
+    runTurn: async ({ text, onTool, onDelta }) => {
+      seenPrompts.push(text);
+      onTool?.("search_web");
+      onDelta?.(`ответ: ${text}`);
+      return {
+        status: "complete",
+        text: `ответ: ${text}`,
+        engineThreadId: "thr_tg_1",
+        engineTurnId: "trn_tg_1",
+        tools: ["search_web"],
+        execs: [],
+        diffs: [],
+        generatedPaths: [],
+      };
+    },
+    abortTurn: async () => true,
+    answerQuestion: async () => ({ ok: false }),
+    forkSession: async () => ({ engineThreadId: "" }),
+    rewindSession: async () => ({ ok: true }),
+    compactSession: async () => ({ ok: true }),
+    shutdownAll: () => {},
+  };
+  const fakeAgy = {
+    name: "agy",
+    isAvailable: () => false,
+    listModels: async () => [],
+    getRateLimits: async () => ({ ok: false, items: [] }),
+    runTurn: async () => ({ status: "complete", text: "", engineThreadId: "", engineTurnId: "", tools: [], execs: [], diffs: [], generatedPaths: [] }),
+    abortTurn: async () => false,
+    answerQuestion: async () => ({ ok: false }),
+    shutdownAll: () => {},
+  };
+
+  const cfg = makeOpenClawConfig();
+  const { server, db, telegramPoller, shutdown } = createChatApiServer({
+    openclawConfig: cfg,
+    openclawDir: tmp,
+    dbPath: path.join(tmp, "amadeus.db"),
+    projectsPath: path.join(tmp, "projects.json"),
+    accessRequestsPath: path.join(tmp, "access-requests.json"),
+    internalKey: INTERNAL_KEY,
+    vmOpts: { userBase },
+    pilot: async () => ({ devices: [], bindings: [] }),
+    codexEngine: fakeCodex,
+    agyEngine: fakeAgy,
+    fetchImpl: mockFetch,
+    enableTelegramPoller: false,
+    transcribeAudio: async () => ({ ok: true, text: "привет из голосового" }),
+  });
+
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+
+  try {
+    // 1. Non-allowed user sends /start -> recorded in amadeus.db tg_users -> admin approves via inline button!
+    const NEW_USER = "777000111";
+    await telegramPoller.processUpdate({
+      update_id: 1001,
+      message: {
+        message_id: 10,
+        from: { id: Number(NEW_USER), is_bot: false, username: "newbie_dev", first_name: "Newbie" },
+        chat: { id: Number(NEW_USER), type: "private" },
+        text: "/start",
+      },
+    });
+    assert.equal(db.findOwnerByTgUsername("@newbie_dev"), NEW_USER);
+    assert.equal(db.getTgKv("poller_offset"), "1001");
+
+    const accReqRes = await apiCall(port, "POST", "/app/auth/request-access", {
+      internalOnly: true,
+      body: { target: "@newbie_dev" },
+    });
+    assert.equal(accReqRes.status, 200);
+    assert.equal(accReqRes.data.hasTelegramId, true);
+
+    await telegramPoller.processUpdate({
+      update_id: 1002,
+      callback_query: {
+        id: "cb_acc_1",
+        from: { id: Number(ADMIN_OWNER), is_bot: false, username: "admin" },
+        message: { message_id: 501, chat: { id: Number(ADMIN_OWNER), type: "private" } },
+        data: `amadeus:acc:approve:${accReqRes.data.id}`,
+      },
+    });
+    assert.ok(cfg.channels.telegram.allowFrom.includes(NEW_USER));
+
+    // 2. Allowed user writes in DM root (no threadId) -> auto-creates DM session + status reactions + reply without thread_id
+    await telegramPoller.processUpdate({
+      update_id: 1003,
+      message: {
+        message_id: 21,
+        from: { id: Number(USER_OWNER), is_bot: false, username: "friend" },
+        chat: { id: Number(USER_OWNER), type: "private" },
+        text: "как дела в лс?",
+      },
+    });
+    await new Promise((r) => setTimeout(r, 150));
+
+    const dmSess = db.findSessionByTgThread(USER_OWNER, 0);
+    assert.ok(dmSess, "DM root session should be auto-created with tgThreadId=0");
+    assert.equal(dmSess.tgThreadId, 0);
+    assert.equal(dmSess.tgMirrorEnabled, true);
+    assert.ok(seenPrompts.some((p) => p.includes("как дела в лс?")));
+
+    const reactionsFor21 = tgCalls
+      .filter((c) => c.method === "setMessageReaction" && c.body.message_id === 21)
+      .map((c) => c.body.reaction[0].emoji);
+    assert.ok(reactionsFor21.includes("👀"), "Initial 👀 reaction must be sent");
+
+    const dmReply = tgCalls.find((c) => c.method === "sendMessage" && c.body.chat_id === USER_OWNER && String(c.body.text).includes("как дела в лс?"));
+    assert.ok(dmReply, "Reply should be delivered to DM root");
+    assert.equal("message_thread_id" in dmReply.body, false);
+
+    // 3. /new in DM root starts a fresh DM session
+    await telegramPoller.processUpdate({
+      update_id: 1004,
+      message: {
+        message_id: 22,
+        from: { id: Number(USER_OWNER), is_bot: false, username: "friend" },
+        chat: { id: Number(USER_OWNER), type: "private" },
+        text: "/new",
+      },
+    });
+    const dmSess2 = db.findSessionByTgThread(USER_OWNER, 0);
+    assert.ok(dmSess2 && dmSess2.key !== dmSess.key);
+
+    // 4. Voice message in a new topic (threadId=777) -> downloaded + transcribed + new topic session
+    await telegramPoller.processUpdate({
+      update_id: 1005,
+      message: {
+        message_id: 30,
+        message_thread_id: 777,
+        from: { id: Number(USER_OWNER), is_bot: false, username: "friend" },
+        chat: { id: Number(USER_OWNER), type: "private" },
+        voice: { file_id: "voice_file_1", mime_type: "audio/ogg" },
+      },
+    });
+    await new Promise((r) => setTimeout(r, 150));
+    const topicSess = db.findSessionByTgThread(USER_OWNER, 777);
+    assert.ok(topicSess);
+    assert.ok(seenPrompts.some((p) => p.includes("привет из голосового")));
+
+    // 5. /limits and /think callback work cleanly
+    await telegramPoller.processUpdate({
+      update_id: 1006,
+      message: {
+        message_id: 31,
+        message_thread_id: 777,
+        from: { id: Number(USER_OWNER), is_bot: false, username: "friend" },
+        chat: { id: Number(USER_OWNER), type: "private" },
+        text: "/limits",
+      },
+    });
+    assert.ok(tgCalls.some((c) => c.method === "sendMessage" && String(c.body.text).includes("осталось 88%")));
+
+    await telegramPoller.processUpdate({
+      update_id: 1007,
+      callback_query: {
+        id: "cb_think_1",
+        from: { id: Number(USER_OWNER), is_bot: false, username: "friend" },
+        message: { message_id: 505, message_thread_id: 777, chat: { id: Number(USER_OWNER), type: "private" } },
+        data: "amadeus:think:high",
+      },
+    });
+    assert.equal(db.getSession(topicSess.key, USER_OWNER).thinkingLevel, "high");
   } finally {
     shutdown();
     await new Promise((r) => server.close(r));

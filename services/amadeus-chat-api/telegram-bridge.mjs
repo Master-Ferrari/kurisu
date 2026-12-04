@@ -89,17 +89,22 @@ export function createTelegramBridge({
     return { ok: false, error: "exhausted retries" };
   }
 
+  function isTgLinked(sess) {
+    return Boolean(sess?.tgMirrorEnabled && sess.tgThreadId !== null && sess.tgThreadId !== undefined && Number(sess.tgThreadId) >= 0);
+  }
+
   function startTurnFeedback(session, messageId) {
     const { key, owner, tgThreadId } = session;
-    if (!session.tgMirrorEnabled || !tgThreadId) return null;
+    if (!isTgLinked(session)) return null;
+    const expectedTid = Number(tgThreadId);
     return createTurnFeedback({
       owner,
-      threadId: tgThreadId,
+      threadId: expectedTid,
       messageId,
       async call(method, payload, signal) {
         try {
           const linked = db.getSession(key, owner);
-          if (!linked?.tgMirrorEnabled || linked.tgThreadId !== tgThreadId) {
+          if (!isTgLinked(linked) || Number(linked.tgThreadId) !== expectedTid) {
             return { ok: false, status: 403 };
           }
           const deadline = AbortSignal.timeout(3000);
@@ -154,8 +159,9 @@ export function createTelegramBridge({
   }
 
   async function sendSingleEntryToTopic(session, message, { mediaEntries = [] } = {}) {
-    const tid = Number(session.tgThreadId || 0);
-    if (!tid || !message?.entryId) return 0;
+    if (session.tgThreadId === null || session.tgThreadId === undefined || !message?.entryId) return 0;
+    const tid = Number(session.tgThreadId);
+    if (!Number.isInteger(tid) || tid < 0) return 0;
 
     if (db.hasTgLinkForEntry(message.entryId, tid)) {
       return 0;
@@ -176,11 +182,11 @@ export function createTelegramBridge({
     for (const chunk of chunks) {
       const sent = await callBotWithRetry("sendMessage", {
         chat_id: session.owner,
-        message_thread_id: tid,
+        ...(tid > 0 ? { message_thread_id: tid } : {}),
         text: chunk,
       });
       if (!sent.ok) {
-        if (/message thread not found|TOPIC_DELETED|TOPIC_ID_INVALID/i.test(String(sent.description || ""))) {
+        if (tid > 0 && /message thread not found|TOPIC_DELETED|TOPIC_ID_INVALID/i.test(String(sent.description || ""))) {
           topicMissing = true;
         }
         break;
@@ -240,7 +246,7 @@ export function createTelegramBridge({
       // Keep an already-sent draft from arriving after the durable reply.
       if (draftSettled) await draftSettled;
       const sess = db.getSession(sessionKey, owner);
-      if (!sess || !sess.tgMirrorEnabled || !sess.tgThreadId) return 0;
+      if (!isTgLinked(sess)) return 0;
       return sendSingleEntryToTopic(sess, message, { mediaEntries });
     });
   }

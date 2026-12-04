@@ -36,6 +36,7 @@ import { DEFAULT_USER_BASE } from "./sandbox.mjs";
 import { createSelfChatStore } from "./self-chat.mjs";
 import { createStorageArtifactsService } from "./storage-artifacts.mjs";
 import { createTelegramBridge } from "./telegram-bridge.mjs";
+import { createTelegramPoller } from "./telegram-poller.mjs";
 import { readTelegramUsernameFromDb } from "./topic-titles.mjs";
 import { isValidOwner, resolveAgentForOwner } from "./user-scope.mjs";
 
@@ -86,6 +87,9 @@ export function createChatApiServer({
   mountsRoot = undefined,
   fetchImpl = globalThis.fetch,
   distRoot = "/opt/kurisu-connect/dist",
+  enableTelegramPoller = process.env.AMADEUS_TG_POLLER === "1",
+  transcribeAudio = undefined,
+  pollerOpts = {},
 }) {
   const expectedKeyDigest = digest(internalKey);
   const botToken = openclawConfig?.channels?.telegram?.accounts?.default?.botToken || "";
@@ -108,7 +112,8 @@ export function createChatApiServer({
 
   async function resolveOwnerUsername(owner) {
     if (usernameCache.has(owner)) return usernameCache.get(owner);
-    let handle = readTelegramUsernameFromDb(owner, { openclawDir });
+    const tgUser = db.getTgUser(owner);
+    let handle = tgUser?.username || tgUser?.firstName || readTelegramUsernameFromDb(owner, { openclawDir });
     if (!handle && botToken) {
       try {
         const res = await fetchImpl(
@@ -133,6 +138,7 @@ export function createChatApiServer({
     metaPath: adminMetaPath,
     tokensPath: adminTokensPath,
     resolveUsername: resolveOwnerUsername,
+    lookupUsernameOwner: (handle) => db.findOwnerByTgUsername(handle),
     getStorageUsage: (owner) => storageArtifactsRef?.getUsage(owner),
     gateway: null,
   });
@@ -214,6 +220,30 @@ export function createChatApiServer({
     userBase,
   });
   orchestratorRef = chatOrchestrator;
+
+  const telegramPoller = createTelegramPoller({
+    db,
+    chatOrchestrator,
+    codexEngine,
+    agyEngine,
+    adminService,
+    projectsStore,
+    loginCodes,
+    accessRequests,
+    eventBus,
+    pilot,
+    userBase,
+    distRoot,
+    openclawConfig,
+    getBotToken: () => openclawConfig?.channels?.telegram?.accounts?.default?.botToken || botToken,
+    resolveOwnerUsername,
+    fetchImpl,
+    ...(transcribeAudio ? { transcribeAudio } : {}),
+    ...pollerOpts,
+  });
+  if (enableTelegramPoller) {
+    telegramPoller.start();
+  }
 
   function authenticateInternalKeyOnly(req) {
     const key = String(req.headers["x-amadeus-internal-key"] || "");
@@ -340,6 +370,7 @@ export function createChatApiServer({
           botToken,
           fetchImpl,
           resolveOwnerUsername,
+          lookupUsernameOwner: (handle) => db.findOwnerByTgUsername(handle),
         })
       ) {
         return;
@@ -500,6 +531,7 @@ export function createChatApiServer({
   const shutdown = () => {
     if (didShutdown) return;
     didShutdown = true;
+    telegramPoller.stop?.();
     codexEngine.shutdownAll?.();
     agyEngine.shutdownAll?.();
     legacyReader.close();
@@ -507,7 +539,7 @@ export function createChatApiServer({
   };
   server.on("close", shutdown);
 
-  return { server, db, eventBus, chatOrchestrator, pcWorkspaceProxy, shutdown };
+  return { server, db, eventBus, chatOrchestrator, pcWorkspaceProxy, telegramPoller, shutdown };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

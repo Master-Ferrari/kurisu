@@ -217,7 +217,8 @@ export function createChatOrchestrator(opts) {
       status: "complete",
     });
 
-    if (inboundTgMessageId > 0 && session.tgThreadId) {
+    const hasTg = session.tgThreadId !== null && session.tgThreadId !== undefined && Number(session.tgThreadId) >= 0;
+    if (inboundTgMessageId > 0 && hasTg) {
       db.recordTgLink({
         entryId: userMsg.entryId,
         sessionKey: session.key,
@@ -226,7 +227,7 @@ export function createChatOrchestrator(opts) {
         tgMessageId: inboundTgMessageId,
         direction: "inbound",
       });
-    } else if (session.tgMirrorEnabled && session.tgThreadId) {
+    } else if (session.tgMirrorEnabled && hasTg) {
       telegramBridge
         .mirrorMessageAsync(session.key, ownerStr, userMsg, { mediaEntries: userMediaEntries })
         .catch(() => {});
@@ -339,7 +340,7 @@ export function createChatOrchestrator(opts) {
             });
           },
           onTool: (toolName) => {
-            feedback?.tool();
+            feedback?.tool(toolName);
             if (!liveRun.tools.includes(toolName)) {
               liveRun.tools.push(toolName);
             }
@@ -444,7 +445,7 @@ export function createChatOrchestrator(opts) {
         });
 
         const freshSession = db.getSession(session.key, ownerStr);
-        if (freshSession?.tgMirrorEnabled && freshSession.tgThreadId && savedAssistant) {
+        if (freshSession?.tgMirrorEnabled && freshSession.tgThreadId !== null && freshSession.tgThreadId !== undefined && savedAssistant) {
           await telegramBridge
             .mirrorMessageAsync(freshSession.key, ownerStr, savedAssistant, { mediaEntries, draftSettled })
             .catch(() => {});
@@ -667,7 +668,7 @@ export function createChatOrchestrator(opts) {
       action: "turn_completed",
       sessionKey: sess.key,
     });
-    if (sess.tgMirrorEnabled && sess.tgThreadId) {
+    if (sess.tgMirrorEnabled && sess.tgThreadId !== null && sess.tgThreadId !== undefined) {
       telegramBridge
         .mirrorMessageAsync(sess.key, owner, saved, { mediaEntries })
         .catch(() => {});

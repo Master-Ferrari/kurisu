@@ -17,6 +17,7 @@ export async function handleAuthAndInternalRoutes({
   botToken,
   fetchImpl,
   resolveOwnerUsername,
+  lookupUsernameOwner = null,
 }) {
   // Internal relay sync: live Telegram allowFrom list (protected by internal key only)
   if (req.method === "GET" && pathname === "/internal/allowed-users") {
@@ -234,7 +235,7 @@ export async function handleAuthAndInternalRoutes({
 
     let targetId = accReq.telegramId;
     if (!targetId && accReq.username) {
-      targetId = lookupTelegramIdByUsername(openclawDir, accReq.username) || "";
+      targetId = lookupUsernameOwner?.(accReq.username) || lookupTelegramIdByUsername(openclawDir, accReq.username) || "";
     }
     if (!targetId) {
       sendJson(res, 409, {

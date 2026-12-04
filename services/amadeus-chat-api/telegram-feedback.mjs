@@ -1,6 +1,21 @@
 import { randomInt } from "node:crypto";
 import { stripMediaDirectives } from "./media-store.mjs";
 
+const DEFAULT_STALL_SOFT_MS = 10_000;
+const DEFAULT_STALL_HARD_MS = 30_000;
+
+export function emojiForTool(toolName = "") {
+  const n = String(toolName || "").trim().toLowerCase();
+  if (!n) return "👨‍💻";
+  if (/(?:web|search_web|web_search|web_fetch|fetch|browser|url|http|curl)/i.test(n)) {
+    return "⚡";
+  }
+  if (/(?:exec|bash|shell|command|read|write|edit|patch|file|list|search|grep|find|code|diff|pc_|amadeus_(?:list|read|edit|write|search|exec))/i.test(n)) {
+    return "👨‍💻";
+  }
+  return "🔥";
+}
+
 // Send only the newest pending value, with one request in flight per method.
 function latestUpdate(send, interval) {
   let wanted;
@@ -50,8 +65,18 @@ function latestUpdate(send, interval) {
 }
 
 // A turn's Telegram presence is transient and independent of the message outbox.
-export function createTurnFeedback({ call, owner, threadId, messageId }) {
-  const topic = { chat_id: Number(owner), message_thread_id: threadId };
+export function createTurnFeedback({
+  call,
+  owner,
+  threadId = 0,
+  messageId = 0,
+  stallSoftMs = DEFAULT_STALL_SOFT_MS,
+  stallHardMs = DEFAULT_STALL_HARD_MS,
+}) {
+  const tid = Number(threadId || 0);
+  const topic = tid > 0
+    ? { chat_id: Number(owner), message_thread_id: tid }
+    : { chat_id: Number(owner) };
   const controller = new AbortController();
   const reactions = Number.isSafeInteger(messageId) && messageId > 0
     ? latestUpdate((emoji) => call("setMessageReaction", {
@@ -62,9 +87,37 @@ export function createTurnFeedback({ call, owner, threadId, messageId }) {
     : null;
   reactions?.set("👀");
   let reacted = false;
+  let stallSoftTimer = null;
+  let stallHardTimer = null;
+
+  function clearStallTimers() {
+    if (stallSoftTimer) { clearTimeout(stallSoftTimer); stallSoftTimer = null; }
+    if (stallHardTimer) { clearTimeout(stallHardTimer); stallHardTimer = null; }
+  }
+
+  function resetStallTimers() {
+    clearStallTimers();
+    if (!reactions || controller.signal.aborted) return;
+    if (stallSoftMs > 0) {
+      stallSoftTimer = setTimeout(() => {
+        stallSoftTimer = null;
+        if (!controller.signal.aborted) reactions.set("🥱");
+      }, stallSoftMs);
+      stallSoftTimer.unref();
+    }
+    if (stallHardMs > 0) {
+      stallHardTimer = setTimeout(() => {
+        stallHardTimer = null;
+        if (!controller.signal.aborted) reactions.set("😨");
+      }, stallHardMs);
+      stallHardTimer.unref();
+    }
+  }
+  resetStallTimers();
 
   function react(emoji) {
     reacted = true;
+    resetStallTimers();
     reactions?.set(emoji);
   }
 
@@ -113,7 +166,9 @@ export function createTurnFeedback({ call, owner, threadId, messageId }) {
   void sendTyping();
 
   return {
-    tool() { react("👨‍💻"); },
+    tool(toolName = "") {
+      react(emojiForTool(toolName));
+    },
     writing(text) {
       react("✍");
       if (text) {
@@ -125,6 +180,7 @@ export function createTurnFeedback({ call, owner, threadId, messageId }) {
     finish(status) {
       if (controller.signal.aborted) return;
       clearTimeout(thinkingTimer);
+      clearStallTimers();
       reactions?.set(status === "error" ? "😱" : status === "aborted" ? "😴" : "👍", true);
       clearInterval(typingTimer);
       controller.abort();
