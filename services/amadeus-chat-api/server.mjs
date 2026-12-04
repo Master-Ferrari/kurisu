@@ -389,6 +389,8 @@ export function createChatApiServer({
           codexEngine,
           agyEngine,
           adminService,
+          projectsStore,
+          telegramBridge,
           pcWorkspaceProxy,
           botToken,
           fetchImpl,

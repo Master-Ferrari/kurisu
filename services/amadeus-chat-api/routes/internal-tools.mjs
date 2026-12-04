@@ -1,3 +1,4 @@
+import { createDialog, listDialogModels } from "../create-dialog.mjs";
 import { isValidOwner } from "../user-scope.mjs";
 import { readJsonBody, sendJson, telegramSend } from "./helpers.mjs";
 
@@ -50,6 +51,8 @@ export async function handleInternalToolsRoutes({
   codexEngine,
   agyEngine,
   adminService,
+  projectsStore,
+  telegramBridge,
   pcWorkspaceProxy,
   botToken,
   fetchImpl,
@@ -328,11 +331,66 @@ export async function handleInternalToolsRoutes({
     }
     const body = (await readJsonBody(req, 256 * 1024)) || {};
     const action = String(body.action || "read").trim().toLowerCase();
-    const rawRef = String(body.ref || "").trim();
+    let rawRef = String(body.ref || "").trim();
     const callerKey = String(scope.sessionKey || "").trim();
 
-    // --- Action: SEND message from calling agent into another v3 dialog ---
-    if (action === "send") {
+    const callerSession = callerKey ? db.getSession(callerKey, scope.owner) : null;
+    let created = null;
+    if (["create_chat", "get_chat_info", "list_models"].includes(action) && !callerSession) {
+      sendJson(res, 403, { ok: false, error: "Вызывающий диалог не найден" });
+      return true;
+    }
+    if (action === "get_chat_info") {
+      const project = callerSession.projectId && projectsStore.getForOwner(callerSession.projectId, scope.owner);
+      const summary = buildChatStateSummary(callerSession);
+      sendJson(res, 200, { ok: true, chat: {
+        ref: summary.ref, title: summary.title, engine: callerSession.engine, model: summary.activeModel,
+        projectId: project?.id || null, projectName: project?.name || null,
+        thinkingLevel: summary.thinkingLevel, state: summary.state, workspaceMode: summary.workspaceMode,
+        readOnly: summary.readOnly, autoApprove: callerSession.autoApprove, pinned: callerSession.pinned,
+        mirrorTelegram: callerSession.tgMirrorEnabled,
+        contextUsed: callerSession.contextUsed, contextLimit: callerSession.contextLimit,
+      } });
+      return true;
+    }
+    if (action === "list_models") {
+      const engine = body.engine ?? callerSession.engine;
+      if (!["codex", "agy"].includes(engine) || (engine === "agy" && !adminService.hasAgyAccess(scope.owner))) {
+        sendJson(res, 200, { ok: false, error: "Движок недоступен" });
+        return true;
+      }
+      const query = String(body.query || "").trim().toLowerCase();
+      const offset = Number.isSafeInteger(body.offset) && body.offset > 0 ? body.offset : 0;
+      const models = await listDialogModels(engine, { agyEngine, codexEngine });
+      const matches = models.filter((m) => [m.id, m.shortId, m.name].some((s) => s?.toLowerCase().includes(query)));
+      const page = matches.slice(offset, offset + 10).map(({ id, name }) => ({ id, name }));
+      const next = offset + page.length;
+      sendJson(res, 200, { ok: true, engine, models: page, ...(next < matches.length ? { nextOffset: next } : {}) });
+      return true;
+    }
+    if (action === "create_chat") {
+      const { title, projectId, engine, model, message, waitForReply } = body;
+      if ((message !== undefined && (typeof message !== "string" || !message.trim())) || (waitForReply && !message)) {
+        sendJson(res, 200, { ok: false, error: "Для запуска хода требуется непустое сообщение" });
+        return true;
+      }
+      try {
+        ({ session: created } = await createDialog({
+          owner: scope.owner, body: { title, projectId, engine, model }, caller: callerSession,
+          db, projectsStore, adminService, agyEngine, codexEngine, telegramBridge, eventBus,
+        }));
+      } catch (err) {
+        sendJson(res, 200, { ok: false, error: err.message });
+        return true;
+      }
+      if (!message) {
+        sendJson(res, 200, { ok: true, chat: buildChatStateSummary(created), sent: false });
+        return true;
+      }
+      rawRef = created.chatRef;
+    }
+
+    if (action === "send" || created) {
       const cleanMessage = String(body.message || "").trim();
       if (!rawRef) {
         sendJson(res, 200, { ok: false, error: "Параметр ref обязателен (например amadeus://chat/<id>)." });
@@ -354,7 +412,7 @@ export async function handleInternalToolsRoutes({
         return true;
       }
 
-      const targetSession = db.resolveSessionByAgentRef(scope.owner, rawRef);
+      const targetSession = created || db.resolveSessionByAgentRef(scope.owner, rawRef);
       if (!targetSession) {
         sendJson(res, 200, {
           ok: false,
@@ -388,6 +446,7 @@ export async function handleInternalToolsRoutes({
       if (callerHopDepth >= MAX_AGENT_SEND_HOPS) {
         sendJson(res, 200, {
           ok: false,
+          ...(created ? { chat: buildChatStateSummary(created) } : {}),
           error: `Достигнут лимит вложенных пересылок между диалогами без участия пользователя (максимум ${MAX_AGENT_SEND_HOPS}).`,
         });
         return true;
@@ -403,7 +462,6 @@ export async function handleInternalToolsRoutes({
         return true;
       }
 
-      const callerSession = callerKey ? db.getSession(callerKey, scope.owner) : null;
       let started;
       try {
         started = chatOrchestrator.startTurn({

@@ -1,26 +1,12 @@
 import { isLegacySessionKey, LEGACY_CAPABILITIES } from "../legacy-reader.mjs";
 import { isSelfChatKeyForOwner, selfChatKeyForOwner } from "../self-chat.mjs";
 import { findOnlinePc } from "../pc-workspace-proxy.mjs";
-import { normalizeWorkspaceSpec, workspaceItems } from "../sandbox.mjs";
+import { createDialog, VALID_THINKING } from "../create-dialog.mjs";
+import { normalizeWorkspaceSpec } from "../sandbox.mjs";
 import { resolveVmPath } from "../vm-browser.mjs";
 import { readJsonBody, sendJson } from "./helpers.mjs";
 
-const VALID_THINKING = new Set([
-  "off",
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
-  "ultra",
-]);
 
-function normalizeEngineName(raw, agyAllowed) {
-  const s = String(raw || "").trim().toLowerCase();
-  if (s === "agy" && agyAllowed) return "agy";
-  return "codex";
-}
 
 export async function handleSessionRoutes({
   req,
@@ -42,7 +28,6 @@ export async function handleSessionRoutes({
   vmOpts,
   eventBus,
 }) {
-  const agyAllowed = adminService.hasAgyAccess(owner);
   const isAdmin = adminService.isAdmin(owner);
   const resolveFile = (absPath, opts) =>
     mediaStore.registerFile(owner, "main", absPath, opts);
@@ -189,108 +174,11 @@ export async function handleSessionRoutes({
   // POST /app/api/sessions (create a new dialog)
   if (req.method === "POST" && pathname === "/app/api/sessions") {
     const body = await readJsonBody(req);
-    const projectId = String(body.projectId || "").trim();
-    const project = projectId ? projectsStore.getForOwner(projectId, owner) : null;
-    const baseDefs = project
-      ? project.defaults
-      : projectsStore.getUngroupedDefaults(owner);
-
-    const requestedEngine = body.engine || baseDefs?.engine || "codex";
-    if (String(requestedEngine).toLowerCase() === "agy" && !agyAllowed) {
-      sendJson(res, 403, { error: "Нет доступа к движку AGY" });
-      return true;
-    }
-    const engine = normalizeEngineName(requestedEngine, agyAllowed);
-    const engineModels =
-      engine === "agy"
-        ? await agyEngine.listModels().catch(() => [])
-        : await codexEngine.listModels().catch(() => []);
-
-    const requestedModel = String(body.model || baseDefs?.model || "").trim();
-    const matchedModel = requestedModel
-      ? engineModels.find(
-          (m) => m.id === requestedModel || m.shortId === requestedModel
-        )
-      : null;
-
-    let defaultModel = "";
-    if (matchedModel) {
-      defaultModel = matchedModel.id;
-    } else if (
-      requestedModel &&
-      engineModels.length === 0 &&
-      (engine === "agy" ? requestedModel.startsWith("agy/") : !requestedModel.startsWith("agy/"))
-    ) {
-      defaultModel = requestedModel;
-    } else if (engine === "agy") {
-      defaultModel = engineModels[0]?.id || "agy/gemini-4-neon";
-    } else {
-      defaultModel =
-        engineModels.find((m) => m.isDefault)?.id ||
-        engineModels[0]?.id ||
-        "openai/gpt-6.2-astra";
-    }
-
-    const thinkingLevel = VALID_THINKING.has(String(body.thinkingLevel || baseDefs?.thinkingLevel || ""))
-      ? String(body.thinkingLevel || baseDefs?.thinkingLevel)
-      : "medium";
-
-    const resolvedWorkspace =
-      body.workspace && typeof body.workspace === "object"
-        ? await resolveRequestedWorkspace(body.workspace, { strictVm: false })
-        : isAdmin
-          ? normalizeWorkspaceSpec(baseDefs?.workspace)
-          : normalizeWorkspaceSpec({ mode: "multi", items: workspaceItems(baseDefs?.workspace).filter((i) => i.mode !== "host") });
-
-    const title = String(body.title || "новый диалог").trim().slice(0, 120) || "новый диалог";
-    let session = db.createSession(owner, {
-      engine,
-      title,
-      model: defaultModel,
-      thinkingLevel,
-      projectId: project ? project.id : "",
-      workspace: resolvedWorkspace,
-      autoApprove: Boolean(
-        body.autoApprove !== undefined ? body.autoApprove : baseDefs?.autoApprove
-      ),
-      readOnly: Boolean(
-        body.readOnly !== undefined ? body.readOnly : baseDefs?.readOnly
-      ),
+    const created = await createDialog({
+      owner, body, db, projectsStore, adminService, agyEngine, codexEngine,
+      telegramBridge, eventBus, resolveRequestedWorkspace,
     });
-
-    const initialDraft =
-      typeof body.initialDraft === "string" ? body.initialDraft.slice(0, 64 * 1024) : "";
-    if (initialDraft) {
-      db.setDraft(owner, session.key, initialDraft);
-    }
-
-    const wantTg =
-      body.mirrorTelegram !== undefined
-        ? Boolean(body.mirrorTelegram)
-        : baseDefs?.mirrorTelegram !== false;
-
-    let telegramCreated = false;
-    if (wantTg) {
-      const withTopic = await telegramBridge
-        .ensureTopicForSession(session.key, owner)
-        .catch(() => null);
-      if (withTopic?.tgThreadId) {
-        session = withTopic;
-        telegramCreated = true;
-      }
-    }
-
-    const enriched = await enrichSessionWithModels(session);
-    eventBus.broadcast(owner, "sessions", {
-      action: "created",
-      sessionKey: enriched.key,
-    });
-    sendJson(res, 200, {
-      ok: true,
-      session: enriched,
-      telegramCreated,
-      ...(initialDraft ? { draftText: initialDraft } : {}),
-    });
+    sendJson(res, 200, { ok: true, ...created, session: await enrichSessionWithModels(created.session) });
     return true;
   }
 

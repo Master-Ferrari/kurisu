@@ -661,7 +661,46 @@ function buildPcTools() {
   return base;
 }
 
-const INTER_CHAT_TOOLS = [CHAT_REF_TOOL, SEND_TO_CHAT_TOOL];
+const engineParameter = { type: "string", enum: ["codex", "agy"] };
+const INTER_CHAT_TOOLS = [
+  CHAT_REF_TOOL,
+  SEND_TO_CHAT_TOOL,
+  {
+    name: "create_chat",
+    description: "Create a separate Amadeus dialog with empty history. Returns chat.ref. Project, engine and model default to the caller's. Include all necessary context in the optional first message.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    inputSchema: {
+      type: "object", additionalProperties: false,
+      properties: {
+        title: { type: "string", maxLength: 120 },
+        projectId: { type: ["string", "null"], description: "Omit to inherit the project, or use null for no project." },
+        engine: engineParameter,
+        model: { type: "string", minLength: 1, description: "Model ID. Switching engines selects the new engine's default unless specified." },
+        message: { type: "string", minLength: 1, description: "First message. Omit to leave the chat empty." },
+        waitForReply: { type: "boolean", description: "With message, wait for the first reply. Defaults to background execution." },
+      },
+    },
+  },
+  {
+    name: "list_models",
+    description: "Look up available model IDs on demand. Returns up to ten matches and nextOffset when more are available.",
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object", additionalProperties: false,
+      properties: {
+        engine: { ...engineParameter, description: "Defaults to the calling dialog's engine." },
+        query: { type: "string", description: "Case-insensitive substring of a model name or ID." },
+        offset: { type: "integer", minimum: 0 },
+      },
+    },
+  },
+  {
+    name: "get_chat_info",
+    description: "Get the calling dialog's reference, title, project, engine, model, reasoning effort, workspace mode, settings, context usage and run state.",
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    inputSchema: { type: "object", additionalProperties: false, properties: {} },
+  },
+];
 
 const ACTIVE_TOOLS = ONLY_LEGACY
   ? [...INTER_CHAT_TOOLS, {
@@ -776,11 +815,13 @@ rl.on("line", (line) => {
           payload = valid ? { ok: true } : { ok: false, error: "Expected steps with a title and status." };
         } else if (name === "read_chat") {
           payload = await callLegacyChatBridge({ ...args, action: "read" }, 25_000);
-        } else if (name === "send_to_chat") {
+        } else if (name === "get_chat_info" || name === "list_models") {
+          payload = await callLegacyChatBridge({ ...args, action: name });
+        } else if (name === "send_to_chat" || name === "create_chat") {
           const wantsWait = Boolean(args.waitForReply ?? args.wait);
           payload = await callLegacyChatBridge(
-            { ...args, action: "send" },
-            wantsWait ? 95_000 : 25_000
+            { ...args, action: name === "create_chat" ? name : "send" },
+            (wantsWait ? 95_000 : 25_000) + (name === "create_chat" ? 30_000 : 0)
           );
         } else if (PC_API_URL && PC_TOKEN) {
           payload = await callPcBridge(name, args);

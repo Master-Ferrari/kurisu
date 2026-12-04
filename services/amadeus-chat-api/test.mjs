@@ -1080,11 +1080,15 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
   });
 
   const mcpSpecsBySession = new Map();
+  const optionalModels = Array.from({ length: 12 }, (_, i) => ({
+    id: `openai/example-${i}`, shortId: `example-${i}`, name: `Example ${i}`, engine: "codex",
+  }));
   const mockCodexEngine = {
     name: "codex",
     isAvailable: () => true,
     listModels: async () => [
       { id: "openai/gpt-6.2-astra", shortId: "gpt-6.2-astra", name: "GPT-6.2 Astra", provider: "openai", engine: "codex", thinkingOptions: ["medium"], isDefault: true },
+      ...optionalModels,
     ],
     getRateLimits: async () => ({ ok: true, updatedAt: Date.now(), providers: [] }),
     runTurn: async ({ session, text, workspaceEnv, onThreadReady }) => {
@@ -1124,6 +1128,7 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
     pilot: async () => ({ devices: [], bindings: [], requests: [] }),
     vmOpts: { userBase: path.join(tmp, "user-repos") },
     codexEngine: mockCodexEngine,
+    agyEngine: { name: "agy", isAvailable: () => true, listModels: async () => [{ id: "agy/example", name: "Example" }] },
     fetchImpl: async () => new Response(JSON.stringify({ ok: true, result: { message_id: 1, message_thread_id: 999 } }), { status: 200 }),
   });
 
@@ -1177,10 +1182,13 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
     assert.equal(legacyPatch.data.session.title, "Переименованный архив");
     assert.equal(legacyPatch.data.session.pinned, true);
 
+    const project = (await apiCall(port, "POST", "/app/api/projects", { owner: ADMIN_OWNER,
+      body: { name: "agent project", defaults: { model: "openai/example-2", mirrorTelegram: false } },
+    })).data.project;
     // 4. Create two v3 chats + test per-chat server drafts isolation, switching, and auto-clear on send
     const c1 = await apiCall(port, "POST", "/app/api/sessions", {
       owner: ADMIN_OWNER,
-      body: { title: "Чат А", engine: "codex", mirrorTelegram: false },
+      body: { title: "Чат А", engine: "codex", projectId: project.id, model: "example-3", mirrorTelegram: false },
     });
     const c2 = await apiCall(port, "POST", "/app/api/sessions", {
       owner: ADMIN_OWNER,
@@ -1308,7 +1316,7 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
     assert.equal(mcpResponses.length, 10);
     assert.match(mcpResponses[9].result.content[0].text, /Макисе Курису/);
     const listedTools = mcpResponses[0].result.tools.map((t) => t.name);
-    assert.deepEqual(listedTools, ["read_chat", "send_to_chat", "read_persona"]);
+    assert.deepEqual(listedTools, ["read_chat", "send_to_chat", "create_chat", "list_models", "get_chat_info", "read_persona"]);
     const readChatToolDef = mcpResponses[0].result.tools.find((t) => t.name === "read_chat");
     const sendChatToolDef = mcpResponses[0].result.tools.find((t) => t.name === "send_to_chat");
     assert.equal(readChatToolDef.annotations?.readOnlyHint, true);
@@ -1329,7 +1337,7 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
     const ownV3Res = JSON.parse(mcpResponses[1].result.content[0].text);
     assert.equal(ownV3Res.ok, true);
     assert.equal(ownV3Res.mode, "initial_full");
-    assert.equal(ownV3Res.chat.activeModel, "openai/gpt-6.2-astra");
+    assert.equal(ownV3Res.chat.activeModel, "openai/example-3");
     assert.equal(ownV3Res.chat.state, "idle");
     assert.equal(ownV3Res.messages.length, 2);
     assert.match(ownV3Res.messages[0].text, /Недописанная мысль в чате А/);
@@ -1368,6 +1376,54 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
     assert.equal(readBAfterWait.ok, true);
     assert.equal(readBAfterWait.mode, "incremental_new");
     assert.equal(readBAfterWait.newMessagesCount, 0, "Cursor already includes reply returned by waitForReply=true");
+
+    const tool = async (name, args = {}) => {
+      const [response] = await callMcp([{ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }]);
+      return JSON.parse(response.result.content[0].text);
+    };
+    const info = await tool("get_chat_info");
+    assert.equal(info.chat.ref, chatARef);
+    assert.equal(info.chat.projectId, project.id);
+    assert.equal(info.chat.model, "openai/example-3");
+    assert.equal(info.chat.engine, "codex");
+    const page = await tool("list_models", { query: "EXAMPLE" });
+    assert.equal(page.models.length, 10);
+    assert.equal(page.nextOffset, 10);
+    const tail = await tool("list_models", { query: "example", offset: page.nextOffset });
+    assert.deepEqual(tail.models.map((m) => m.id), ["openai/example-10", "openai/example-11"]);
+    assert.doesNotMatch(JSON.stringify(mcpResponses[0].result.tools), /openai\/example-/);
+
+    const empty = await tool("create_chat", { title: "empty" });
+    assert.equal(empty.sent, false);
+    assert.equal(empty.chat.activeModel, info.chat.model);
+    assert.notEqual(empty.chat.ref, chatARef);
+    const sessions = async () => (await apiCall(port, "GET", "/app/api/sessions", { owner: ADMIN_OWNER })).data.sessions;
+    const afterEmpty = await sessions();
+    const emptySession = afterEmpty.find((s) => s.chatRef === empty.chat.ref);
+    assert.equal(emptySession.projectId, project.id);
+    const emptyHistory = await apiCall(port, "GET", `/app/api/sessions/history?key=${encodeURIComponent(emptySession.key)}`, { owner: ADMIN_OWNER });
+    assert.equal(emptyHistory.data.messages.length, 0);
+
+    const foreign = (await apiCall(port, "POST", "/app/api/projects", { owner: USER_OWNER, body: { name: "private" } })).data.project;
+    for (const args of [{ model: "missing" }, { projectId: foreign.id }, { engine: "missing" }, { waitForReply: true }]) {
+      assert.equal((await tool("create_chat", args)).ok, false);
+    }
+    assert.equal((await tool("list_models", { engine: "agy" })).ok, false);
+    assert.equal((await tool("create_chat", { engine: "agy" })).ok, false);
+    assert.equal((await sessions()).length, afterEmpty.length);
+    fs.writeFileSync(path.join(tmp, "admin-users.json"), JSON.stringify({ [ADMIN_OWNER]: { agy: true } }));
+    const switched = await tool("create_chat", { engine: "agy" });
+    assert.equal(switched.chat.activeModel, "agy/example");
+    const child = await tool("create_chat", { projectId: null, model: "example-7", message: "child task", waitForReply: true });
+    assert.equal(child.chat.activeModel, "openai/example-7");
+    assert.ok(child.reply.text.includes(chatARef));
+    assert.match(child.reply.text, /child task$/);
+    const childSession = (await sessions()).find((s) => s.chatRef === child.chat.ref);
+    assert.equal(childSession.projectId, "");
+    const background = await tool("create_chat", { message: "background task" });
+    assert.equal(background.sent, true);
+    assert.equal(background.waited, false);
+    assert.match(background.chat.ref, /^amadeus:/);
 
     // Verify Chat B history stores origin={source:'agent', sessionTitle:'Чат А'} for UI `@kurisu · из: Чат А` header!
     const histB = await apiCall(port, "GET", `/app/api/sessions/history?key=${encodeURIComponent(keyB)}`, { owner: ADMIN_OWNER });

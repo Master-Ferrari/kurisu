@@ -1,0 +1,101 @@
+import { normalizeWorkspaceSpec, workspaceItems } from "./sandbox.mjs";
+
+export const VALID_THINKING = new Set([
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+  "ultra",
+]);
+
+export function listDialogModels(engine, { agyEngine, codexEngine }) {
+  return (engine === "agy" ? agyEngine : codexEngine).listModels();
+}
+
+async function resolveDialogModel(engine, model, caller, projectModel, engines) {
+  if (caller?.engine === engine && model === undefined && caller.model) return caller.model;
+  const requested = String(model || (caller ? "" : projectModel) || "").trim();
+  const models = await listDialogModels(engine, engines).catch(() => []);
+  const matched = models.find((m) => m.id === requested || m.shortId === requested);
+  if (matched) return matched.id;
+  if (caller && model !== undefined) {
+    throw new Error(models.length ? "Модель недоступна для выбранного движка. Проверь list_models." : "Не удалось проверить каталог моделей движка.");
+  }
+  if (requested && !models.length && requested.startsWith("agy/") === (engine === "agy")) return requested;
+  if (engine === "agy") return models[0]?.id || "agy/gemini-4-neon";
+  return models.find((m) => m.isDefault)?.id || models[0]?.id || "openai/gpt-6.2-astra";
+}
+
+export async function createDialog({
+  owner, body, caller = null, db, projectsStore, adminService, agyEngine, codexEngine,
+  telegramBridge, eventBus, resolveRequestedWorkspace,
+}) {
+  const projectId = String((body.projectId === undefined ? caller?.projectId : body.projectId) || "").trim();
+  const project = projectId ? projectsStore.getForOwner(projectId, owner) : null;
+  if (caller && projectId && !project) throw new Error("Проект не найден");
+  const baseDefs = project ? project.defaults : projectsStore.getUngroupedDefaults(owner);
+  const requested = String(body.engine || caller?.engine || baseDefs?.engine || "codex").trim().toLowerCase();
+  if (caller && !["codex", "agy"].includes(requested)) throw new Error("Неизвестный движок");
+  const engine = requested === "agy" ? "agy" : "codex";
+  if (engine === "agy" && !adminService.hasAgyAccess(owner)) {
+    throw Object.assign(new Error("Нет доступа к движку AGY"), { status: 403 });
+  }
+
+  const defaultModel = await resolveDialogModel(engine, body.model, caller, baseDefs?.model, { agyEngine, codexEngine });
+  const isAdmin = adminService.isAdmin(owner);
+
+  const thinkingLevel = VALID_THINKING.has(String(body.thinkingLevel || baseDefs?.thinkingLevel || ""))
+    ? String(body.thinkingLevel || baseDefs?.thinkingLevel)
+    : "medium";
+
+  const resolvedWorkspace =
+    body.workspace && typeof body.workspace === "object"
+      ? await resolveRequestedWorkspace(body.workspace, { strictVm: false })
+      : isAdmin
+        ? normalizeWorkspaceSpec(baseDefs?.workspace)
+        : normalizeWorkspaceSpec({ mode: "multi", items: workspaceItems(baseDefs?.workspace).filter((i) => i.mode !== "host") });
+
+  const title = String(body.title || "новый диалог").trim().slice(0, 120) || "новый диалог";
+  let session = db.createSession(owner, {
+    engine,
+    title,
+    model: defaultModel,
+    thinkingLevel,
+    projectId: project ? project.id : "",
+    workspace: resolvedWorkspace,
+    autoApprove: Boolean(
+      body.autoApprove !== undefined ? body.autoApprove : baseDefs?.autoApprove
+    ),
+    readOnly: Boolean(
+      body.readOnly !== undefined ? body.readOnly : baseDefs?.readOnly
+    ),
+  });
+
+  const initialDraft =
+    typeof body.initialDraft === "string" ? body.initialDraft.slice(0, 64 * 1024) : "";
+  if (initialDraft) {
+    db.setDraft(owner, session.key, initialDraft);
+  }
+
+  const wantTg =
+    body.mirrorTelegram !== undefined
+      ? Boolean(body.mirrorTelegram)
+      : baseDefs?.mirrorTelegram !== false;
+
+  let telegramCreated = false;
+  if (wantTg) {
+    const withTopic = await telegramBridge
+      .ensureTopicForSession(session.key, owner)
+      .catch(() => null);
+    if (withTopic?.tgThreadId) {
+      session = withTopic;
+      telegramCreated = true;
+    }
+  }
+
+  eventBus.broadcast(owner, "sessions", { action: "created", sessionKey: session.key });
+  return { session, telegramCreated, ...(initialDraft ? { draftText: initialDraft } : {}) };
+}
