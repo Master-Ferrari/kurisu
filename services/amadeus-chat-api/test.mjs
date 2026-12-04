@@ -706,6 +706,19 @@ test("5. Full HTTP + SSE + Bi-directional Telegram + Capability Gating integrati
     assert.equal(doneHist.data.messages[0].steps, undefined);
     assert.equal(doneHist.data.messages[1].text, "Привет! Ответ на: Проверка мгновенной записи");
 
+    const listUnread = async () => {
+      const list = await apiCall(port, "GET", "/app/api/sessions");
+      return list.data.sessions.find(session => session.key === codexKey).unread;
+    };
+    const readEntry = entryId => apiCall(port, "POST", "/app/api/sessions/read", {
+      body: { sessionKey: codexKey, entryId },
+    });
+    assert.equal(await listUnread(), true);
+    assert.equal((await readEntry(doneHist.data.messages[0].entryId)).data.cleared, false);
+    assert.equal(await listUnread(), true);
+    assert.equal((await readEntry(doneHist.data.messages[1].entryId)).data.cleared, true);
+    assert.equal(await listUnread(), false);
+
     // Verify outbound TG echo + assistant reply were sent & linked
     const sendMsgCalls = tgCalls.filter((c) => c.method === "sendMessage");
     const firstDraft = tgCalls.find(({ method }) => method === "sendMessageDraft");

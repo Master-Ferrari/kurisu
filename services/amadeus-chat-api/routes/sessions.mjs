@@ -457,10 +457,9 @@ export async function handleSessionRoutes({
   if (req.method === "POST" && pathname === "/app/api/sessions/read") {
     const body = await readJsonBody(req);
     const key = String(body.sessionKey || "").trim();
-    if (!isSelfChatKeyForOwner(key, owner)) {
-      db.patchSession(key, owner, { unread: false, touchUpdatedAt: false });
-    }
-    sendJson(res, 200, { ok: true });
+    const cleared = !isSelfChatKeyForOwner(key, owner) && db.markSessionRead(key, owner, body.entryId ?? null);
+    if (cleared) eventBus.broadcast(owner, "sessions", { action: "read", sessionKey: key });
+    sendJson(res, 200, { ok: true, cleared });
     return true;
   }
 

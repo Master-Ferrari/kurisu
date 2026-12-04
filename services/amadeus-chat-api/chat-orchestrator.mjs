@@ -418,8 +418,7 @@ export function createChatOrchestrator(opts) {
 
         const draftSettled = feedback?.finish(result.status);
 
-        // Mark unread if originated from Telegram or another dialog's agent
-        if (origin?.source === "telegram" || origin?.source === "agent") {
+        if (result.status === "complete" || origin?.source === "telegram" || origin?.source === "agent") {
           db.patchSession(session.key, ownerStr, { unread: true, touchUpdatedAt: false });
         }
 

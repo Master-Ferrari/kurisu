@@ -1590,7 +1590,7 @@ function buildSessionItems(innerW) {
       Boolean(s.pendingQuestion?.questions?.length) ||
       (isActive && Boolean(state.pendingQuestion?.questions?.length));
     const isWorking = Boolean(s.hasActiveRun) || (isActive && Boolean(state.streamingRunId));
-    const isUnread = !hasQuestion && !isWorking && !isActive && Boolean(s.unread);
+    const isUnread = !hasQuestion && !isWorking && Boolean(s.unread);
     const ws = s.workspace || { mode: 'none' };
     const wsTag = ws.mode === 'pc' ? 'пк' : ws.mode === 'vm' ? 'вм' : '';
     const engTag = s.source === 'agy' ? 'agy' : 'cdx';
@@ -3169,12 +3169,31 @@ function normalizeButtonColorsAndBounds(items) {
   return items;
 }
 
+// A session refresh replaces its object. A newly loaded history can also advance the entry ID.
+const readAttempts = new WeakMap();
+function markDisplayedChatRead() {
+  if (state.screen !== 'main' || state.rightView !== 'chat' || state.modal || state.loadingHistory ||
+      (state.sidebarCollapsed && state.narrowSidebarOpen) || document.hidden || !document.hasFocus()) return;
+  const session = activeSession();
+  const entryId = state.messages.at(-1)?.entryId;
+  if (!session?.unread || !entryId || readAttempts.get(session) === entryId) return;
+  readAttempts.set(session, entryId);
+  api('/app/api/sessions/read', { method: 'POST', body: JSON.stringify({ sessionKey: session.key, entryId }) })
+    .then(result => {
+      if (result.cleared && activeSession() === session) {
+        session.unread = false;
+        draw();
+      }
+    }).catch(() => {});
+}
+
 function draw() {
   syncBlinkTimer();
   const items = normalizeButtonColorsAndBounds(
     state.screen === 'splash' ? buildSplashItems() : buildMainItems()
   );
   frame.render(items);
+  markDisplayedChatRead();
 }
 
 // --- Actions ---
@@ -4015,10 +4034,6 @@ async function selectSession(key, opts = {}) {
   }
   if (s?.thinkingLevel) state.thinking = s.thinkingLevel;
   getNative()?.setAutoApprove(Boolean(s?.autoApprove));
-  if (s && s.unread) {
-    s.unread = false;
-    api('/app/api/sessions/read', { method: 'POST', body: JSON.stringify({ sessionKey: key }) }).catch(() => {});
-  }
   draw();
   if (state.screen === 'main') frame.scrollTo('scroll-messages', 0);
 
@@ -5756,9 +5771,6 @@ async function handleStreamEvent(eventName, rawData) {
           playSfx('error');
         }
         if (p.state === 'error' && p.errorMessage) showNotice('ошибка: ' + p.errorMessage);
-        if (state.activeKey) {
-          api('/app/api/sessions/read', { method: 'POST', body: JSON.stringify({ sessionKey: state.activeKey }) }).catch(() => {});
-        }
         await refreshActiveHistory(true);
         refreshSessions().catch(() => {});
         if (p.state === 'final' && getQueueForSession(p.sessionKey).length) {

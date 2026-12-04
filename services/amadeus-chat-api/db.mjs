@@ -475,6 +475,14 @@ export function createAmadeusDb({ dbPath }) {
     return getSession(existing.key, existing.owner);
   }
 
+  function markSessionRead(sessionKey, owner, entryId) {
+    return db.prepare(`
+      UPDATE sessions SET unread = 0 WHERE session_key = ? AND owner = ? AND unread = 1
+      AND (? IS NULL OR ? = (SELECT entry_id FROM messages
+        WHERE session_key = sessions.session_key AND status != 'streaming' ORDER BY seq DESC LIMIT 1))
+    `).run(sessionKey, owner, entryId, entryId).changes > 0;
+  }
+
   function deleteSession(sessionKey, owner) {
     db.prepare("DELETE FROM session_drafts WHERE owner = ? AND session_key = ?").run(
       String(owner),
@@ -1234,6 +1242,7 @@ export function createAmadeusDb({ dbPath }) {
     findSessionByTgThread,
     patchSession,
     deleteSession,
+    markSessionRead,
     clearProjectFromSessions,
     deleteSessionsByProject,
     appendMessage,
