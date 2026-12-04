@@ -150,6 +150,7 @@ const state = {
   sessions: [],
   projects: [],
   sidebarProjectOrder: [],
+  expandedSidebarGroups: new Set(),
   ungroupedDefaults: { workspace: { mode: 'none' }, model: '', thinkingLevel: '' },
   activeKey: null,
   messages: [],
@@ -1594,7 +1595,7 @@ function buildSessionItems(innerW) {
 
   const projectsList = orderedSidebarProjects();
   const sessionsByProject = new Map(projectsList.map(({ id }) => [id, []]));
-  const ungrouped = [];
+  const ungrouped = sessionsByProject.get('__ungrouped__');
   // The sessions API already orders pins first, then by most recent activity.
   for (const session of state.sessions) {
     (sessionsByProject.get(session.projectId) ?? ungrouped).push(session);
@@ -1718,6 +1719,7 @@ function buildSessionItems(innerW) {
   const canReorder = projectsList.length > 1;
   const hoverOnly = window.matchMedia('(hover: hover)').matches;
   for (const [index, proj] of projectsList.entries()) {
+    const isUngrouped = proj.id === '__ungrouped__';
     const pSessions = sessionsByProject.get(proj.id);
     const hoverGroup = `project-${proj.id}`;
     const isFolded = Boolean(state.collapsedProjects?.[proj.id]);
@@ -1775,7 +1777,7 @@ function buildSessionItems(innerW) {
         text: addTxt,
         color: PALETTE.dim,
         label: `новый диалог в проекте ${proj.name}`,
-        onActivate: () => openNewDialogModal({ projectId: proj.id }),
+        onActivate: () => openNewDialogModal({ projectId: isUngrouped ? '' : proj.id }),
       },
       {
         id: `pmenu-${proj.id}`,
@@ -1787,7 +1789,7 @@ function buildSessionItems(innerW) {
         color: PALETTE.dim,
         label: `меню проекта ${proj.name}`,
         onActivate: () => {
-          state.modal = { kind: 'project-menu', projectId: proj.id };
+          state.modal = isUngrouped ? { kind: 'ungrouped-menu' } : { kind: 'project-menu', projectId: proj.id };
           draw();
         },
       }
@@ -1813,78 +1815,18 @@ function buildSessionItems(innerW) {
       if (!pSessions.length) {
         items.push({ id: `pempty-${proj.id}`, type: 'text', x: 2, y: y++, width: Math.max(1, innerW - 3), text: 'нет диалогов', color: PALETTE.dim });
       } else {
-        for (const s of pSessions) renderSessionRow(s);
-      }
-    }
-    y++;
-  }
-
-  // Chats without a current project.
-  {
-    const ungroupedHeading = projectsList.length ? 'БЕЗ ПРОЕКТА' : 'ЧАТЫ';
-    const isUnFolded = Boolean(state.collapsedProjects?.['__ungrouped__']);
-    const foldBtnTxt = isUnFolded ? '[▸]' : '[▾]';
-    const menuW = 5;
-    const addTxt = '[+]';
-    const addW = textWidth(addTxt);
-    const menuX = Math.max(10, innerW - menuW - 1);
-    const addX = Math.max(7, menuX - addW - 1);
-    const titleX = 5;
-    const headW = Math.max(4, addX - titleX - 1);
-    const countSuffix = isUnFolded && ungrouped.length ? ` · ${ungrouped.length}` : '';
-    const headText = `${ungroupedHeading}${countSuffix}`;
-
-    items.push(
-      {
-        id: 'pfold-__ungrouped__',
-        type: 'button',
-        x: 1,
-        y,
-        text: foldBtnTxt,
-        color: PALETTE.muted,
-        label: isUnFolded ? `развернуть «${ungroupedHeading.toLowerCase()}»` : `свернуть «${ungroupedHeading.toLowerCase()}»`,
-        onActivate: () => toggleProjectCollapsed('__ungrouped__'),
-      },
-      {
-        id: 'grp-ungrouped-title',
-        type: 'text',
-        x: titleX,
-        y,
-        width: headW,
-        text: headText,
-        color: PALETTE.muted,
-      },
-      {
-        id: 'padd-__ungrouped__',
-        type: 'button',
-        x: addX,
-        y,
-        text: addTxt,
-        color: PALETTE.dim,
-        label: 'новый диалог без проекта',
-        onActivate: () => openNewDialogModal({ projectId: '' }),
-      },
-      {
-        id: 'pmenu-__ungrouped__',
-        type: 'button',
-        x: menuX,
-        y,
-        text: '[···]',
-        color: PALETTE.dim,
-        label: 'настроить стандартный чат',
-        onActivate: () => {
-          state.modal = { kind: 'ungrouped-menu' };
-          draw();
-        },
-      }
-    );
-    y++;
-
-    if (!isUnFolded) {
-      if (!ungrouped.length) {
-        items.push({ id: 'empty-ungrouped', type: 'text', x: 2, y: y++, width: Math.max(1, innerW - 3), text: 'нет диалогов', color: PALETTE.dim });
-      } else {
-        for (const s of ungrouped) renderSessionRow(s);
+        const limited = pSessions.length > 7 && !state.expandedSidebarGroups.has(proj.id);
+        for (const s of limited ? pSessions.slice(0, 6) : pSessions) renderSessionRow(s);
+        if (limited) {
+          items.push({
+            id: `pmore-${proj.id}`, type: 'button', x: 3, y: y++,
+            text: '[показать ещё]', color: PALETTE.dim,
+            onActivate: () => {
+              state.expandedSidebarGroups.add(proj.id);
+              draw();
+            },
+          });
+        }
       }
     }
     y++;
@@ -1941,6 +1883,7 @@ function copyCode(copyKey, content) {
 
 function applyMe(me) {
   if (me.owner !== state.me?.owner) {
+    state.expandedSidebarGroups.clear();
     try {
       const order = JSON.parse(loadPref(`amadeus.projectOrder.${me.owner}`, '[]'));
       state.sidebarProjectOrder = Array.isArray(order) ? order : [];
@@ -3517,7 +3460,8 @@ async function refreshSessions() {
 function orderedSidebarProjects() {
   const ranks = new Map(state.sidebarProjectOrder.map((id, index) => [id, index]));
   const last = state.sidebarProjectOrder.length;
-  return [...state.projects].sort((a, b) => (ranks.get(a.id) ?? last) - (ranks.get(b.id) ?? last));
+  const ungrouped = { id: '__ungrouped__', name: state.projects.length ? 'без проекта' : 'чаты' };
+  return [...state.projects, ungrouped].sort((a, b) => (ranks.get(a.id) ?? last) - (ranks.get(b.id) ?? last));
 }
 
 function moveSidebarProject(projectId, step) {
@@ -3534,8 +3478,10 @@ function moveSidebarProject(projectId, step) {
 function toggleProjectCollapsed(projectId) {
   if (!projectId) return;
   const next = !state.collapsedProjects[projectId];
-  if (next) state.collapsedProjects[projectId] = true;
-  else delete state.collapsedProjects[projectId];
+  if (next) {
+    state.expandedSidebarGroups.delete(projectId);
+    state.collapsedProjects[projectId] = true;
+  } else delete state.collapsedProjects[projectId];
   savePref('amadeus.collapsedProjects', JSON.stringify(state.collapsedProjects));
   draw();
 }

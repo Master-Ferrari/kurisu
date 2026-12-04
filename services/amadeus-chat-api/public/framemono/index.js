@@ -517,7 +517,7 @@ export class FrameMono {
       if (!this.menu) return;
       if (this.menu.contains(e.target)) return;
       if (e.target === this.menuTrigger) return;
-      if (e.target === this.selection) {
+      if (this.selection.contains(e.target)) {
         const { x, y } = cellAt(e);
         const hit = this.hitAt(x, y);
         if (hit && (hit.menuIndex !== undefined || hit.id === this.menuId)) return;
@@ -708,6 +708,8 @@ export class FrameMono {
 
   reconcileVirtualNodes(startRow, endRow) {
     const keepIds = new Set();
+    const selection = this.hasTextRegions ? window.getSelection() : null;
+    const range = selection?.rangeCount && !selection.isCollapsed ? selection.getRangeAt(0) : null;
     for (let k = 0; k < this.items.length; k++) {
       const item = this.items[k];
       const t = item.type;
@@ -715,7 +717,8 @@ export class FrameMono {
       const ih = item.height ?? 1;
       const inRange = item.y + ih > startRow && item.y < endRow;
       const pinned = item.id === this.focused || item.id === this.menuId || t === 'scroll' || t === 'overlay';
-      if (inRange || pinned) {
+      const region = !inRange && range && t === 'selectableText' && this.nodes.get(item.id)?.el;
+      if (inRange || pinned || (region && range.intersectsNode(region))) {
         keepIds.add(item.id);
         this.reconcile(item);
       }
@@ -756,6 +759,7 @@ export class FrameMono {
   }
 
   syncSelection() {
+    if (this.hasTextRegions) return;
     const rows = this.grid.cells;
     const rowCount = rows.length;
     let startRow = 0;
@@ -837,13 +841,7 @@ export class FrameMono {
           if (cell && glyph !== ' ' && !hasPtMonoGlyph(glyph)) {
             special = true;
             flush();
-            const box = document.createElement('span');
-            box.className = 'fm-fallback';
-            box.style.width = cell.width * this.cellWidth + 'px';
-            const ink = document.createElement('span');
-            ink.textContent = glyph;
-            box.append(ink);
-            fragment.append(box);
+            fragment.append(this.selectionGlyph(glyph, cell.width));
           } else {
             pending += glyph;
           }
@@ -868,6 +866,16 @@ export class FrameMono {
       const [f, fo] = locate(Math.min(focus, text.length));
       if (a && f) selection.setBaseAndExtent(a, ao, f, fo);
     }
+  }
+
+  selectionGlyph(glyph, width) {
+    const box = document.createElement('span');
+    box.className = 'fm-fallback';
+    box.style.width = width * this.cellWidth + 'px';
+    const ink = document.createElement('span');
+    ink.textContent = glyph;
+    box.append(ink);
+    return box;
   }
 
   getElement() {
@@ -1054,6 +1062,14 @@ export class FrameMono {
         throw new RangeError('invalid item width');
       }
     }
+    const hasRegions = items.some(item => item.type === 'selectableText');
+    if (hasRegions !== Boolean(this.hasTextRegions)) {
+      this.hasTextRegions = hasRegions;
+      this._selStartRow = -1;
+      this.selectionText.data = '';
+      this.selection.replaceChildren(...(hasRegions ? [] : [this.selectionText]));
+      Object.assign(this.selection.style, { top: '0px', bottom: '0px', height: '' });
+    }
     this.items = items.map((item) => ({ ...item }));
     if (this.menu) {
       const current = this.items.find((i) => i.id === this.menuId);
@@ -1090,7 +1106,56 @@ export class FrameMono {
     return this;
   }
 
+  reconcileTextRegion(item) {
+    let entry = this.nodes.get(item.id);
+    if (!entry) {
+      const el = document.createElement('div');
+      el.className = 'fm-text-region';
+      // Scrolling upwards can mount an earlier message after a later one.
+      const next = Array.from(this.selection.children).find(node => Number(node.dataset.row) > item.y);
+      this.selection.insertBefore(el, next ?? null);
+      entry = { el };
+      this.nodes.set(item.id, entry);
+    }
+    entry.item = item;
+    const el = entry.el;
+    el.dataset.row = String(item.y);
+    el.style.top = item.y * this.cellHeight + 'px';
+    let previousY = -1;
+    item.lines.forEach((line, i) => {
+      let row = el.children[i];
+      if (!row) {
+        row = document.createElement('div');
+        el.append(row);
+      }
+      row.style.marginLeft = line.x * this.cellWidth + 'px';
+      row.style.marginTop = (line.y - previousY - 1) * this.cellHeight + 'px';
+      row.style.height = this.cellHeight + 'px';
+      previousY = line.y;
+      if (row.textContent === line.text && entry.cellWidth === this.cellWidth) return;
+      const content = document.createDocumentFragment();
+      let plain = '';
+      for (const glyph of glyphs(line.text)) {
+        if (hasPtMonoGlyph(glyph)) {
+          plain += glyph;
+        } else {
+          if (plain) content.append(plain);
+          plain = '';
+          content.append(this.selectionGlyph(glyph, widthOf(glyph)));
+        }
+      }
+      if (plain) content.append(plain);
+      row.replaceChildren(content);
+    });
+    while (el.children.length > item.lines.length) el.lastElementChild.remove();
+    entry.cellWidth = this.cellWidth;
+  }
+
   reconcile(item) {
+    if (item.type === 'selectableText') {
+      this.reconcileTextRegion(item);
+      return;
+    }
     if (item.type === 'scroll') {
       this.reconcileScroll(item);
       return;
@@ -2062,7 +2127,7 @@ export class FrameMono {
     this.inputUnderlines = [];
 
     for (const item of this.items) {
-      if (item.type === 'overlay' || item.type === 'drag' || item.hitOnly) continue;
+      if (item.type === 'overlay' || item.type === 'drag' || item.type === 'selectableText' || item.hitOnly) continue;
       if (item.hoverOnly && !this.isItemHoverVisible(item)) continue;
       if (isVirtualized) {
         const ih =

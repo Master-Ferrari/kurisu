@@ -14,7 +14,9 @@
 .fm-select{position:absolute;inset:0;z-index:3;margin:0;padding:0;border:0;font-family:var(--fm-ff,inherit);font-size:var(--fm-fs,inherit);line-height:var(--fm-ch,inherit);font-weight:400;font-style:normal;letter-spacing:var(--fm-ls,0px);white-space:pre;overflow:hidden;color:transparent;user-select:text;cursor:default;font-kerning:none;font-variant-ligatures:none}
 .fm-fallback{display:inline-block;text-align:left;letter-spacing:0;vertical-align:top;overflow:visible}
 .fm-fallback>span{display:inline-block;position:relative;left:50%;transform:translateX(-50%);letter-spacing:0}
-.fm-select::selection{background:var(--fm-sel,#9f4b8688);color:transparent}
+.fm-text-region{position:absolute;left:0;right:0;display:flow-root;cursor:text}
+.fm-text-region>div{width:max-content;max-width:100%}
+.fm-select ::selection,.fm-select::selection{background:var(--fm-sel,#9f4b8688);color:transparent}
 .fm-node:focus{z-index:4}
 input.fm-node:focus,textarea.fm-node:focus{pointer-events:auto}
 .fm-node{position:absolute;box-sizing:border-box;margin:0;padding:0;border:0;border-radius:0;background:transparent;color:transparent;font-family:var(--fm-ff,inherit);font-size:var(--fm-fs,inherit);line-height:var(--fm-ch,inherit);font-weight:400;font-style:normal;letter-spacing:var(--fm-ls,0px);font-kerning:none;font-variant-ligatures:none;-webkit-text-size-adjust:100%;text-size-adjust:100%;white-space:pre;overflow:hidden;text-decoration:none;outline:0;opacity:0}

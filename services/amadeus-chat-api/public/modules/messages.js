@@ -790,6 +790,20 @@ export function buildMessageItems(ctx, innerW, viewH) {
       items.length = writeAt;
       y = end;
     }
+    const selectionLines = [];
+    for (let i = firstBodyItem; i < items.length; i++) {
+      const row = items[i];
+      if (row.type !== 'rich') continue;
+      const runs = row.runs;
+      const inset = runs[0]?.decoration ? textWidth(runs[0].text) : 0;
+      const text = (inset ? runs.slice(1) : runs).map(run => run.text).join('');
+      selectionLines.push({ x: row.x + inset, y: row.y - bodyStartY, text: fitText(text, row.width - inset) });
+    }
+    if (selectionLines.length) items.push({
+      id: `mselect-${bodyKey}`, type: 'selectableText', x: 0, y: bodyStartY,
+      height: y - bodyStartY, lines: selectionLines,
+    });
+
     const foldButton = canFold ? {
       id: `mfold-${idx}`, type: 'button', text: expanded ? '[свернуть]' : '[показать целиком]',
       onActivate: () => {

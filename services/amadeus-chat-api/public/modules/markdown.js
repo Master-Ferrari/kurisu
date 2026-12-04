@@ -647,7 +647,7 @@ export function renderMarkdownBlocksToItems(
       codeLines.forEach((cl, li) => {
         pushRail(`${idPrefix}-cl-${bIdx}-${li}`);
         const codeRuns = [
-          { text: '│ ', color: PALETTE.dim, bg: PALETTE.codeBg },
+          { text: '│ ', decoration: true, color: PALETTE.dim, bg: PALETTE.codeBg },
           ...highlightRunsForSearch([{ text: cl, color: PALETTE.codeInk, bg: PALETTE.codeBg }], searchHighlight, y),
         ];
         items.push({ id: `${idPrefix}-cc-${bIdx}-${li}`, type: 'rich', x: bodyX, y, width: codeW, bg: PALETTE.codeBg, runs: codeRuns });
@@ -781,7 +781,7 @@ export function renderMarkdownBlocksToItems(
             width: boxW,
             bg: PALETTE.codeBg,
             runs: [
-              { text: '│ ', color: PALETTE.dim, bg: PALETTE.codeBg },
+              { text: '│ ', decoration: true, color: PALETTE.dim, bg: PALETTE.codeBg },
               {
                 text: mmdRes.status === 'streaming' ? '◐ ожидание завершения диаграммы…' : '◐ рендер диаграммы mermaid…',
                 color: PALETTE.amber,
@@ -801,7 +801,7 @@ export function renderMarkdownBlocksToItems(
               width: boxW,
               bg: PALETTE.codeBg,
               runs: [
-                { text: '│ ', color: PALETTE.dim, bg: PALETTE.codeBg },
+                { text: '│ ', decoration: true, color: PALETTE.dim, bg: PALETTE.codeBg },
                 { text: fitText(`✕ mermaid: ${mmdRes.error || 'ошибка синтаксиса'}`, Math.max(8, boxW - 2), true), color: PALETTE.negative, bg: PALETTE.codeBg },
               ],
             });
@@ -819,7 +819,7 @@ export function renderMarkdownBlocksToItems(
               width: boxW,
               bg: PALETTE.codeBg,
               runs: [
-                { text: '│ ', color: PALETTE.dim, bg: PALETTE.codeBg },
+                { text: '│ ', decoration: true, color: PALETTE.dim, bg: PALETTE.codeBg },
                 ...highlightRunsForSearch([{ text: cl, color: PALETTE.codeInk, bg: PALETTE.codeBg }], searchHighlight, y),
               ],
             });
@@ -1035,7 +1035,7 @@ export function renderMarkdownBlocksToItems(
         width: bodyW,
         bg: PALETTE.codeBg,
         runs: [
-          { text: '┃ ', color: st.color, bold: true, bg: PALETTE.codeBg },
+          { text: '┃ ', decoration: true, color: st.color, bold: true, bg: PALETTE.codeBg },
           { text: st.label, color: st.color, bold: true, bg: PALETTE.codeBg },
         ],
       });
@@ -1046,7 +1046,7 @@ export function renderMarkdownBlocksToItems(
         tmpLinks.forEach(collectLink);
         const wrapped = wrapRichRuns(runs, aW);
         wrapped.forEach((rLine, li) => {
-          const finalRuns = [{ text: '┃ ', color: st.color, bg: PALETTE.codeBg }, ...highlightRunsForSearch(rLine, searchHighlight, y)];
+          const finalRuns = [{ text: '┃ ', decoration: true, color: st.color, bg: PALETTE.codeBg }, ...highlightRunsForSearch(rLine, searchHighlight, y)];
           pushRail(`${idPrefix}-al-r-${bIdx}-${ai}-${li}`);
           items.push({
             id: `${idPrefix}-al-${bIdx}-${ai}-${li}`,
@@ -1069,7 +1069,7 @@ export function renderMarkdownBlocksToItems(
         tmpLinks.forEach(collectLink);
         const wrapped = wrapRichRuns(runs, qW);
         wrapped.forEach((rLine, li) => {
-          const finalRuns = [{ text: '┃ ', color: PALETTE.dim }, ...highlightRunsForSearch(rLine, searchHighlight, y)];
+          const finalRuns = [{ text: '┃ ', decoration: true, color: PALETTE.dim }, ...highlightRunsForSearch(rLine, searchHighlight, y)];
           pushRail(`${idPrefix}-q-r-${bIdx}-${qi}-${li}`);
           items.push({
             id: `${idPrefix}-q-${bIdx}-${qi}-${li}`,
