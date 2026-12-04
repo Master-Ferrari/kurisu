@@ -46,7 +46,30 @@ export function resolveExecutionWorkspace({
   let cwd = ownerRoot;
   const extraBindDirs = [];
   let mcpPc = null;
+  let mcpAmadeus = null;
   let workspaceHint = "";
+
+  if (pcWorkspaceProxy && pcApiUrl) {
+    const legacyUrl = pcApiUrl.replace(/\/internal\/pc-tools$/, "/internal/legacy-chat");
+    const legacyToken = pcWorkspaceProxy.mintToken({
+      owner,
+      sessionKey: session.key,
+      purpose: "legacy-chat",
+    });
+    const legacyEnvMap = {
+      AMADEUS_ONLY_LEGACY: "1",
+      AMADEUS_LEGACY_API_URL: legacyUrl,
+      AMADEUS_LEGACY_TOKEN: legacyToken,
+      AMADEUS_OWNER: owner,
+    };
+    mcpAmadeus = {
+      name: "amadeus",
+      command: process.execPath,
+      args: [PC_MCP_SCRIPT],
+      envMap: legacyEnvMap,
+      envList: Object.entries(legacyEnvMap).map(([name, value]) => ({ name, value })),
+    };
+  }
 
   if (ws.mode === "vm" && typeof ws.absPath === "string" && ws.absPath) {
     const candidate = path.resolve(ws.absPath);
@@ -95,6 +118,7 @@ export function resolveExecutionWorkspace({
     cwd,
     extraBindDirs,
     mcpPc,
+    mcpAmadeus,
     workspaceHint,
   };
 }

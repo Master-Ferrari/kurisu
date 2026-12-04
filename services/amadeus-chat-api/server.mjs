@@ -18,6 +18,7 @@ import { createCodexEngine } from "./codex-engine.mjs";
 import { createAmadeusDb } from "./db.mjs";
 import { createEventBus } from "./event-bus.mjs";
 import { runLegacyArchive } from "./legacy-archive.mjs";
+import { createLegacyArchiveReader } from "./legacy-reader.mjs";
 import { createLoginCodeStore } from "./login-codes.mjs";
 import { createMediaStore } from "./media-store.mjs";
 import { createPcWorkspaceProxy } from "./pc-workspace-proxy.mjs";
@@ -64,6 +65,7 @@ export function createChatApiServer({
   openclawConfigPath = null,
   openclawDir = process.env.OPENCLAW_STATE_DIR || "/home/nv1c56f5f39540/.openclaw",
   dbPath = null,
+  legacyArchiveDbPath = null,
   adminMetaPath = null,
   adminTokensPath = null,
   loginCodesPath = null,
@@ -93,6 +95,10 @@ export function createChatApiServer({
   const effectiveDbPath =
     dbPath || path.join(os.tmpdir(), `amadeus-v3-${process.pid}-${Date.now()}.db`);
   const db = createAmadeusDb({ dbPath: effectiveDbPath });
+  const legacyReader = createLegacyArchiveReader({
+    archiveDbPath: legacyArchiveDbPath || path.join(path.dirname(effectiveDbPath), "amadeus-legacy-archive.db"),
+    userBase,
+  });
   const eventBus = createEventBus();
 
   const usernameCache = new Map();
@@ -341,6 +347,7 @@ export function createChatApiServer({
           authenticateInternalKeyOnly,
           openclawConfig,
           db,
+          legacyReader,
           chatOrchestrator,
           codexEngine,
           agyEngine,
@@ -426,6 +433,7 @@ export function createChatApiServer({
           urlObj,
           owner,
           db,
+          legacyReader,
           selfChat,
           chatOrchestrator,
           projectsStore,
@@ -444,6 +452,7 @@ export function createChatApiServer({
           urlObj,
           owner,
           db,
+          legacyReader,
           chatOrchestrator,
           telegramBridge,
           codexEngine,
@@ -485,6 +494,7 @@ export function createChatApiServer({
     didShutdown = true;
     codexEngine.shutdownAll?.();
     agyEngine.shutdownAll?.();
+    legacyReader.close();
     db.close();
   };
   server.on("close", shutdown);
@@ -511,6 +521,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     openclawConfig,
     openclawConfigPath: OPENCLAW_CONFIG_PATH,
     dbPath: path.join(dataDir, "amadeus.db"),
+    legacyArchiveDbPath: path.join(dataDir, "amadeus-legacy-archive.db"),
     adminMetaPath: path.join(dataDir, "admin-users.json"),
     adminTokensPath: path.join(dataDir, "admin-tokens.json"),
     loginCodesPath: path.join(dataDir, "login-codes.json"),

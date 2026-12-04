@@ -183,6 +183,25 @@ export function createAmadeusDb({ dbPath }) {
       ON tg_message_links(entry_id);
     CREATE INDEX IF NOT EXISTS idx_tg_links_session
       ON tg_message_links(session_key, id ASC);
+
+    CREATE TABLE IF NOT EXISTS session_drafts (
+      owner TEXT NOT NULL,
+      session_key TEXT NOT NULL,
+      draft_text TEXT NOT NULL DEFAULT '',
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (owner, session_key)
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS legacy_session_overrides (
+      owner TEXT NOT NULL,
+      legacy_key TEXT NOT NULL,
+      title TEXT,
+      project_id TEXT,
+      pinned INTEGER,
+      hidden INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (owner, legacy_key)
+    ) STRICT;
   `);
 
   // Recover any stale streaming messages from an abrupt process crash/restart
@@ -439,6 +458,10 @@ export function createAmadeusDb({ dbPath }) {
   }
 
   function deleteSession(sessionKey, owner) {
+    db.prepare("DELETE FROM session_drafts WHERE owner = ? AND session_key = ?").run(
+      String(owner),
+      String(sessionKey)
+    );
     const res = db
       .prepare("DELETE FROM sessions WHERE session_key = ? AND owner = ?")
       .run(String(sessionKey), String(owner));
@@ -446,9 +469,13 @@ export function createAmadeusDb({ dbPath }) {
   }
 
   function clearProjectFromSessions(owner, projectId) {
+    const now = Date.now();
     db.prepare(
       "UPDATE sessions SET project_id = '', updated_at = ? WHERE owner = ? AND project_id = ?"
-    ).run(Date.now(), String(owner), String(projectId));
+    ).run(now, String(owner), String(projectId));
+    db.prepare(
+      "UPDATE legacy_session_overrides SET project_id = '', updated_at = ? WHERE owner = ? AND project_id = ?"
+    ).run(now, String(owner), String(projectId));
   }
 
   function deleteSessionsByProject(owner, projectId) {
@@ -456,6 +483,12 @@ export function createAmadeusDb({ dbPath }) {
       .prepare("SELECT session_key FROM sessions WHERE owner = ? AND project_id = ?")
       .all(String(owner), String(projectId));
     if (!rows.length) return [];
+    for (const r of rows) {
+      db.prepare("DELETE FROM session_drafts WHERE owner = ? AND session_key = ?").run(
+        String(owner),
+        r.session_key
+      );
+    }
     db.prepare("DELETE FROM sessions WHERE owner = ? AND project_id = ?").run(
       String(owner),
       String(projectId)
@@ -889,6 +922,96 @@ export function createAmadeusDb({ dbPath }) {
     };
   }
 
+  function getDraft(owner, sessionKey) {
+    if (!owner || !sessionKey) return "";
+    const row = db
+      .prepare("SELECT draft_text FROM session_drafts WHERE owner = ? AND session_key = ?")
+      .get(String(owner), String(sessionKey));
+    return row?.draft_text ? String(row.draft_text) : "";
+  }
+
+  function getAllDraftsForOwner(owner) {
+    const ownerStr = String(owner || "");
+    if (!isValidOwner(ownerStr)) return {};
+    const rows = db
+      .prepare("SELECT session_key, draft_text FROM session_drafts WHERE owner = ?")
+      .all(ownerStr);
+    const out = {};
+    for (const r of rows) {
+      if (r.draft_text) out[r.session_key] = r.draft_text;
+    }
+    return out;
+  }
+
+  function setDraft(owner, sessionKey, draftText) {
+    const ownerStr = String(owner || "");
+    const keyStr = String(sessionKey || "").trim();
+    if (!isValidOwner(ownerStr) || !keyStr) return "";
+    const text = String(draftText ?? "").slice(0, 65_536);
+    if (!text) {
+      db.prepare("DELETE FROM session_drafts WHERE owner = ? AND session_key = ?").run(
+        ownerStr,
+        keyStr
+      );
+      return "";
+    }
+    db.prepare(`
+      INSERT INTO session_drafts (owner, session_key, draft_text, updated_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(owner, session_key) DO UPDATE SET
+        draft_text = excluded.draft_text,
+        updated_at = excluded.updated_at
+    `).run(ownerStr, keyStr, text, Date.now());
+    return text;
+  }
+
+  function getLegacyOverridesMap(owner) {
+    const ownerStr = String(owner || "");
+    const map = new Map();
+    if (!isValidOwner(ownerStr)) return map;
+    const rows = db
+      .prepare("SELECT * FROM legacy_session_overrides WHERE owner = ?")
+      .all(ownerStr);
+    for (const r of rows) {
+      map.set(r.legacy_key, {
+        title: r.title ?? undefined,
+        projectId: r.project_id ?? undefined,
+        pinned: r.pinned === null || r.pinned === undefined ? undefined : Boolean(r.pinned),
+        hidden: Boolean(r.hidden),
+      });
+    }
+    return map;
+  }
+
+  function upsertLegacyOverride(owner, legacyKey, patch = {}) {
+    const ownerStr = String(owner || "");
+    const keyStr = String(legacyKey || "").trim();
+    if (!isValidOwner(ownerStr) || !keyStr) return null;
+    const prev = db
+      .prepare("SELECT * FROM legacy_session_overrides WHERE owner = ? AND legacy_key = ?")
+      .get(ownerStr, keyStr);
+    const nextTitle =
+      typeof patch.title === "string" ? patch.title.trim().slice(0, 120) : prev?.title ?? null;
+    const nextProj =
+      typeof patch.projectId === "string" ? patch.projectId.trim().slice(0, 60) : prev?.project_id ?? null;
+    const nextPinned =
+      typeof patch.pinned === "boolean" ? (patch.pinned ? 1 : 0) : prev?.pinned ?? null;
+    const nextHidden =
+      typeof patch.hidden === "boolean" ? (patch.hidden ? 1 : 0) : prev?.hidden ?? 0;
+
+    db.prepare(`
+      INSERT INTO legacy_session_overrides (owner, legacy_key, title, project_id, pinned, hidden, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(owner, legacy_key) DO UPDATE SET
+        title = excluded.title,
+        project_id = excluded.project_id,
+        pinned = excluded.pinned,
+        hidden = excluded.hidden,
+        updated_at = excluded.updated_at
+    `).run(ownerStr, keyStr, nextTitle, nextProj, nextPinned, nextHidden, Date.now());
+    return getLegacyOverridesMap(ownerStr).get(keyStr) || null;
+  }
+
   function close() {
     try {
       db.close();
@@ -918,6 +1041,11 @@ export function createAmadeusDb({ dbPath }) {
     listUnsyncedMessagesForTg,
     searchDialogs,
     getOwnerUsageStats,
+    getDraft,
+    getAllDraftsForOwner,
+    setDraft,
+    getLegacyOverridesMap,
+    upsertLegacyOverride,
     close,
   };
 }

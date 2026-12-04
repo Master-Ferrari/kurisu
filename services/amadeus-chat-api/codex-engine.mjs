@@ -636,27 +636,34 @@ export function createCodexEngine({
     }
   }
 
-  function buildThreadConfig(mcpPc) {
-    if (!mcpPc) return null;
-    return {
-      mcp_servers: {
-        [mcpPc.name]: {
-          command: mcpPc.command,
-          args: mcpPc.args,
-          env: mcpPc.envMap,
-        },
-      },
-    };
+  function buildThreadConfig(workspaceEnv) {
+    const servers = {};
+    if (workspaceEnv?.mcpAmadeus) {
+      servers[workspaceEnv.mcpAmadeus.name] = {
+        command: workspaceEnv.mcpAmadeus.command,
+        args: workspaceEnv.mcpAmadeus.args,
+        env: workspaceEnv.mcpAmadeus.envMap,
+      };
+    }
+    if (workspaceEnv?.mcpPc) {
+      servers[workspaceEnv.mcpPc.name] = {
+        command: workspaceEnv.mcpPc.command,
+        args: workspaceEnv.mcpPc.args,
+        env: workspaceEnv.mcpPc.envMap,
+      };
+    }
+    if (!Object.keys(servers).length) return null;
+    return { mcp_servers: servers };
   }
 
   async function ensureThreadLoaded(client, session, workspaceEnv) {
     const model = stripModelPrefix(session.model);
     const sandboxMode = session.readOnly ? "read-only" : "workspace-write";
-    const config = buildThreadConfig(workspaceEnv.mcpPc);
+    const config = buildThreadConfig(workspaceEnv);
     const cwd = workspaceEnv.cwd;
 
     if (session.engineThreadId) {
-      const sig = `${session.engineThreadId}:${cwd}:${sandboxMode}:${Boolean(config)}`;
+      const sig = `${session.engineThreadId}:${cwd}:${sandboxMode}:${Boolean(workspaceEnv.mcpPc)}`;
       if (client.loadedThreads.has(sig)) {
         return session.engineThreadId;
       }
@@ -676,7 +683,7 @@ export function createCodexEngine({
           45_000
         );
         const tid = res?.thread?.id || session.engineThreadId;
-        client.loadedThreads.add(`${tid}:${cwd}:${sandboxMode}:${Boolean(config)}`);
+        client.loadedThreads.add(`${tid}:${cwd}:${sandboxMode}:${Boolean(workspaceEnv.mcpPc)}`);
         return tid;
       } catch {
         // Fall through to fresh thread/start if resume fails
@@ -697,7 +704,7 @@ export function createCodexEngine({
     );
     const tid = String(res?.thread?.id || "");
     if (!tid) throw new Error("Codex app-server did not return a threadId");
-    client.loadedThreads.add(`${tid}:${cwd}:${sandboxMode}:${Boolean(config)}`);
+    client.loadedThreads.add(`${tid}:${cwd}:${sandboxMode}:${Boolean(workspaceEnv.mcpPc)}`);
     return tid;
   }
 
@@ -989,7 +996,7 @@ export function createCodexEngine({
       return { engineThreadId: "" };
     }
     const client = await ensureClient(sourceSession.owner, workspaceEnv.extraBindDirs);
-    const config = buildThreadConfig(workspaceEnv.mcpPc);
+    const config = buildThreadConfig(workspaceEnv);
     const res = await rpcCall(
       client,
       "thread/fork",

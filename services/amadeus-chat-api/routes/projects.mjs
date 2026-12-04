@@ -1,3 +1,4 @@
+import { isLegacySessionKey } from "../legacy-reader.mjs";
 import { resolveVmPath } from "../vm-browser.mjs";
 import { readJsonBody, sendJson } from "./helpers.mjs";
 
@@ -8,6 +9,7 @@ export async function handleProjectRoutes({
   urlObj,
   owner,
   db,
+  legacyReader = null,
   selfChat,
   chatOrchestrator,
   projectsStore,
@@ -22,10 +24,16 @@ export async function handleProjectRoutes({
       return true;
     }
     const selfHistory = selfChat.getHistory(owner);
-    const { titleMatches, contentMatches } = db.searchDialogs(owner, q, {
-      selfChatHistory: selfHistory,
+    const v3Hits = db.searchDialogs(owner, q, { selfChatHistory: selfHistory });
+    const legHits = legacyReader
+      ? legacyReader.searchDialogs(owner, q, { overridesMap: db.getLegacyOverridesMap(owner) })
+      : { titleMatches: [], contentMatches: [] };
+    sendJson(res, 200, {
+      ok: true,
+      query: q,
+      titleMatches: [...v3Hits.titleMatches, ...legHits.titleMatches].slice(0, 30),
+      contentMatches: [...v3Hits.contentMatches, ...legHits.contentMatches].slice(0, 30),
     });
-    sendJson(res, 200, { ok: true, query: q, titleMatches, contentMatches });
     return true;
   }
 
@@ -96,8 +104,25 @@ export async function handleProjectRoutes({
       }
       const deletedKeys = db.deleteSessionsByProject(owner, id);
       deletedSessionsCount = deletedKeys.length;
+      if (legacyReader) {
+        const legInProj = legacyReader
+          .listSessionsForOwner(owner, { overridesMap: db.getLegacyOverridesMap(owner) })
+          .filter((s) => s.projectId === id);
+        for (const ls of legInProj) {
+          db.upsertLegacyOverride(owner, ls.key, { hidden: true });
+          deletedSessionsCount += 1;
+        }
+      }
     } else {
       db.clearProjectFromSessions(owner, id);
+      if (legacyReader) {
+        const legInProj = legacyReader
+          .listSessionsForOwner(owner, { overridesMap: db.getLegacyOverridesMap(owner) })
+          .filter((s) => s.projectId === id);
+        for (const ls of legInProj) {
+          db.upsertLegacyOverride(owner, ls.key, { projectId: "" });
+        }
+      }
     }
 
     projectsStore.remove(id, owner);
@@ -116,13 +141,19 @@ export async function handleProjectRoutes({
     const body = await readJsonBody(req);
     const key = String(body.sessionKey || "").trim();
     const projectId = String(body.projectId || "").trim();
+    if (projectId && !projectsStore.getForOwner(projectId, owner)) {
+      sendJson(res, 404, { error: "проект не найден" });
+      return true;
+    }
+    if (isLegacySessionKey(key)) {
+      db.upsertLegacyOverride(owner, key, { projectId });
+      eventBus.broadcast(owner, "sessions", { action: "moved", sessionKey: key, projectId });
+      sendJson(res, 200, { ok: true, sessionKey: key, projectId });
+      return true;
+    }
     const sess = db.getSession(key, owner);
     if (!sess) {
       sendJson(res, 404, { error: "Диалог не найден" });
-      return true;
-    }
-    if (projectId && !projectsStore.getForOwner(projectId, owner)) {
-      sendJson(res, 404, { error: "проект не найден" });
       return true;
     }
     db.patchSession(key, owner, { projectId, touchUpdatedAt: false });

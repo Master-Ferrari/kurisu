@@ -19,6 +19,9 @@ import readline from "node:readline";
 
 const PC_API_URL = String(process.env.AMADEUS_PC_API_URL || "").trim();
 const PC_TOKEN = String(process.env.AMADEUS_PC_TOKEN || "").trim();
+const LEGACY_API_URL = String(process.env.AMADEUS_LEGACY_API_URL || "").trim();
+const LEGACY_TOKEN = String(process.env.AMADEUS_LEGACY_TOKEN || "").trim();
+const ONLY_LEGACY = String(process.env.AMADEUS_ONLY_LEGACY || "") === "1";
 
 const OWNER = String(process.env.AMADEUS_OWNER || "").trim();
 const BINDING_ID = String(process.env.AMADEUS_BINDING_ID || "").trim();
@@ -41,16 +44,15 @@ const MAX_SEARCH_FILE_BYTES = 512 * 1024;
 const MAX_EXEC_CMD_BYTES = 4096;
 const MAX_EXEC_OUT_CHARS = 32 * 1024;
 
-function callPcBridge(tool, args = {}) {
+function callHttpJson(apiUrl, bearerToken, bodyObj, reqTimeout = 25_000) {
   return new Promise((resolve) => {
     let urlObj;
     try {
-      urlObj = new URL(PC_API_URL);
+      urlObj = new URL(apiUrl);
     } catch {
-      return resolve({ ok: false, error: "Invalid AMADEUS_PC_API_URL" });
+      return resolve({ ok: false, error: `Invalid API URL: ${apiUrl}` });
     }
-    const payload = JSON.stringify({ tool, args });
-    const reqTimeout = tool === "exec" || tool === "amadeus_exec" ? 135_000 : 25_000;
+    const payload = JSON.stringify(bodyObj);
     const req = http.request(
       {
         hostname: urlObj.hostname,
@@ -60,7 +62,7 @@ function callPcBridge(tool, args = {}) {
         headers: {
           "content-type": "application/json",
           "content-length": Buffer.byteLength(payload),
-          authorization: `Bearer ${PC_TOKEN}`,
+          authorization: `Bearer ${bearerToken}`,
         },
         timeout: reqTimeout,
       },
@@ -84,14 +86,26 @@ function callPcBridge(tool, args = {}) {
     );
     req.on("timeout", () => {
       req.destroy();
-      resolve({ ok: false, error: `PC bridge request timed out (${tool})` });
+      resolve({ ok: false, error: "Bridge request timed out" });
     });
     req.on("error", (err) => {
-      resolve({ ok: false, error: `PC bridge unavailable: ${err.message}` });
+      resolve({ ok: false, error: `Bridge unavailable: ${err.message}` });
     });
     req.write(payload);
     req.end();
   });
+}
+
+function callPcBridge(tool, args = {}) {
+  const reqTimeout = tool === "exec" || tool === "amadeus_exec" ? 135_000 : 25_000;
+  return callHttpJson(PC_API_URL, PC_TOKEN, { tool, args }, reqTimeout);
+}
+
+function callLegacyChatBridge(args = {}) {
+  if (!LEGACY_API_URL || !LEGACY_TOKEN) {
+    return Promise.resolve({ ok: false, error: "Legacy chat archive bridge is not configured" });
+  }
+  return callHttpJson(LEGACY_API_URL, LEGACY_TOKEN, args, 20_000);
 }
 
 function pilotCall(payload) {
@@ -513,6 +527,38 @@ const TOOLS = process.env.AMADEUS_CONTEXT_ONLY === "1" ? [{
   },
 ];
 
+const LEGACY_CHAT_TOOL = {
+  name: "read_legacy_chat",
+  description:
+    "Read an archived conversation from the previous version of Amadeus when the user references amadeus://legacy/<id> or leg_<id> (or omit ref to list the user's archived chats).",
+  inputSchema: {
+    type: "object",
+    properties: {
+      ref: {
+        type: "string",
+        description:
+          "Archived chat reference such as amadeus://legacy/leg_... or leg_... (omit to list archived chats)",
+      },
+      query: {
+        type: "string",
+        description: "Optional substring filter to search inside the archived chat",
+      },
+      offset: {
+        type: "integer",
+        description: "Optional 0-based message index offset for pagination",
+      },
+      limit: {
+        type: "integer",
+        description: "Max messages to return (1..120, default 60; returns most recent when offset is omitted)",
+      },
+    },
+  },
+};
+
+const ACTIVE_TOOLS = ONLY_LEGACY
+  ? [LEGACY_CHAT_TOOL]
+  : [...TOOLS, ...(LEGACY_API_URL && LEGACY_TOKEN ? [LEGACY_CHAT_TOOL] : [])];
+
 const TOOL_ALIASES = {
   amadeus_status: "status",
   amadeus_list: "list",
@@ -521,8 +567,10 @@ const TOOL_ALIASES = {
   amadeus_write: "write",
   amadeus_search: "search",
   amadeus_exec: "exec",
+  amadeus_legacy_chat: "read_legacy_chat",
+  amadeus_read_legacy_chat: "read_legacy_chat",
 };
-const VALID_TOOLS = new Set(TOOLS.map((t) => t.name));
+const VALID_TOOLS = new Set(ACTIVE_TOOLS.map((t) => t.name));
 
 function send(msg) {
   process.stdout.write(JSON.stringify(msg) + "\n");
@@ -559,7 +607,7 @@ rl.on("line", async (line) => {
         result: {
           protocolVersion: params?.protocolVersion || "2024-11-05",
           capabilities: { tools: {} },
-          serverInfo: { name: "pc", version: "2.1.0" },
+          serverInfo: { name: ONLY_LEGACY ? "amadeus" : "pc", version: "3.0.0" },
         },
       });
       return;
@@ -569,7 +617,7 @@ rl.on("line", async (line) => {
       return;
     }
     if (method === "tools/list") {
-      send({ jsonrpc: "2.0", id, result: { tools: TOOLS } });
+      send({ jsonrpc: "2.0", id, result: { tools: ACTIVE_TOOLS } });
       return;
     }
     if (method === "tools/call") {
@@ -581,7 +629,9 @@ rl.on("line", async (line) => {
         return;
       }
       let payload;
-      if (PC_API_URL && PC_TOKEN) {
+      if (name === "read_legacy_chat") {
+        payload = await callLegacyChatBridge(args);
+      } else if (PC_API_URL && PC_TOKEN) {
         payload = await callPcBridge(name, args);
       } else {
         if (name === "status") payload = await toolStatus();

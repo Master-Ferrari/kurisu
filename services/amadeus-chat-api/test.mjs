@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
 
 import { parseAgyModelsOutput, parseAgyUsageOutput } from "./agy-engine.mjs";
@@ -613,6 +615,329 @@ test("5. Full HTTP + SSE + Bi-directional Telegram + Capability Gating integrati
       owner: USER_OWNER,
     });
     assert.equal(crossRead.status, 404);
+  } finally {
+    shutdown();
+    await new Promise((r) => server.close(r));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat server drafts", async () => {
+  const tmp = makeTempDir("amadeus-legacy-drafts-");
+  const v2DataDir = path.join(tmp, "v2-data");
+  const ocDir = path.join(tmp, "openclaw");
+  fs.mkdirSync(v2DataDir, { recursive: true });
+  fs.mkdirSync(path.join(ocDir, "agents", "main", "agent"), { recursive: true });
+  fs.mkdirSync(path.join(ocDir, "state"), { recursive: true });
+
+  // Seed archived AGY session for ADMIN_OWNER + archived OpenClaw session for USER_OWNER
+  fs.writeFileSync(
+    path.join(v2DataDir, "agy-sessions.json"),
+    JSON.stringify({
+      sessions: {
+        "agy:332387588:old1": {
+          owner: ADMIN_OWNER,
+          title: "Архивный план рефакторинга",
+          model: "agy/gemini-4-carbon",
+          thinkingLevel: "high",
+          conversationId: "conv-legacy-1",
+          createdAt: 1701000000000,
+          updatedAt: 1701000009000,
+          messages: [
+            { entryId: "lm1", role: "user", text: "Какой порт у amadeus-chat-api?", timestamp: 1701000001000 },
+            { entryId: "lm2", role: "assistant", text: "Сервис слушает порт 24785.", tools: ["read_file"], timestamp: 1701000005000 },
+          ],
+        },
+      },
+    })
+  );
+
+  const ocAgentDb = new DatabaseSync(path.join(ocDir, "agents", "main", "agent", "openclaw-agent.sqlite"));
+  ocAgentDb.exec(`
+    CREATE TABLE session_nodes (
+      session_key TEXT PRIMARY KEY,
+      current_session_id TEXT NOT NULL,
+      entry_json TEXT NOT NULL,
+      updated_at INTEGER NOT NULL,
+      created_at INTEGER,
+      owner_actor_id TEXT,
+      project_id TEXT,
+      label TEXT,
+      display_name TEXT
+    );
+    CREATE TABLE session_windows (
+      session_id TEXT PRIMARY KEY,
+      session_key TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      model TEXT
+    );
+    CREATE TABLE transcript_events (
+      session_id TEXT NOT NULL,
+      seq INTEGER NOT NULL,
+      event_json TEXT,
+      event_zstd BLOB,
+      message_role TEXT,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (session_id, seq)
+    );
+  `);
+  const userOcKey = `agent:main:telegram:direct:${USER_OWNER}:thread:${USER_OWNER}:99`;
+  ocAgentDb
+    .prepare(
+      `INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at, created_at, owner_actor_id, label)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(userOcKey, "win_u99", JSON.stringify({ model: "gpt-6.2" }), 1701000020000, 1701000010000, USER_OWNER, "Секретный чат юзера");
+  ocAgentDb
+    .prepare(`INSERT INTO session_windows (session_id, session_key, created_at, updated_at, model) VALUES (?, ?, ?, ?, ?)`)
+    .run("win_u99", userOcKey, 1701000010000, 1701000020000, "gpt-6.2");
+  ocAgentDb
+    .prepare(`INSERT INTO transcript_events (session_id, seq, event_json, message_role, created_at) VALUES (?, ?, ?, ?, ?)`)
+    .run("win_u99", 1, JSON.stringify({ role: "user", content: [{ type: "text", text: "Привет из v2 OpenClaw" }] }), "user", 1701000011000);
+  ocAgentDb
+    .prepare(`INSERT INTO transcript_events (session_id, seq, event_json, message_role, created_at) VALUES (?, ?, ?, ?, ?)`)
+    .run(
+      "win_u99",
+      2,
+      JSON.stringify({
+        role: "assistant",
+        content: [{ type: "toolCall", id: "tc1", name: "exec", arguments: { command: "pwd" } }],
+      }),
+      "assistant",
+      1701000015000
+    );
+  ocAgentDb
+    .prepare(`INSERT INTO transcript_events (session_id, seq, event_json, message_role, created_at) VALUES (?, ?, ?, ?, ?)`)
+    .run(
+      "win_u99",
+      3,
+      JSON.stringify({
+        role: "toolResult",
+        toolCallId: "tc1",
+        toolName: "exec",
+        content: [{ type: "text", text: "/home/user" }],
+        details: { exitCode: 0 },
+      }),
+      "toolResult",
+      1701000016000
+    );
+  ocAgentDb
+    .prepare(`INSERT INTO transcript_events (session_id, seq, event_json, message_role, created_at) VALUES (?, ?, ?, ?, ?)`)
+    .run("win_u99", 4, JSON.stringify({ role: "assistant", content: [{ type: "text", text: "Текущая папка /home/user" }] }), "assistant", 1701000019000);
+  ocAgentDb.close();
+
+  const archiveDbPath = path.join(tmp, "amadeus-legacy-archive.db");
+  runLegacyArchive({
+    archiveDbPath,
+    dataDir: v2DataDir,
+    openclawDir: ocDir,
+    openclawConfig: makeOpenClawConfig(),
+  });
+
+  let capturedMcpSpec = null;
+  const mockCodexEngine = {
+    name: "codex",
+    isAvailable: () => true,
+    listModels: async () => [
+      { id: "openai/gpt-6.2-astra", shortId: "gpt-6.2-astra", name: "GPT-6.2 Astra", provider: "openai", engine: "codex", thinkingOptions: ["medium"], isDefault: true },
+    ],
+    getRateLimits: async () => ({ ok: true, updatedAt: Date.now(), providers: [] }),
+    runTurn: async ({ text, workspaceEnv, onThreadReady }) => {
+      onThreadReady?.({ engineThreadId: "thr_mcp_test", engineCwd: tmp });
+      capturedMcpSpec = workspaceEnv?.mcpAmadeus || null;
+      return {
+        status: "complete",
+        text: `Проверил: ${text}`,
+        engineThreadId: "thr_mcp_test",
+        engineTurnId: "turn_mcp_1",
+        tools: [],
+        execs: [],
+        diffs: [],
+        generatedPaths: [],
+      };
+    },
+    abortTurn: async () => true,
+    answerQuestion: async () => ({ ok: true }),
+    forkSession: async () => ({ engineThreadId: "thr_f" }),
+    rewindSession: async () => ({ ok: true, resetThread: false }),
+    compactSession: async () => ({ ok: true }),
+    shutdownAll: () => {},
+  };
+
+  const { server, shutdown } = createChatApiServer({
+    openclawConfig: makeOpenClawConfig(),
+    openclawDir: ocDir,
+    dbPath: path.join(tmp, "amadeus.db"),
+    legacyArchiveDbPath: archiveDbPath,
+    adminMetaPath: path.join(tmp, "admin-users.json"),
+    selfChatPath: path.join(tmp, "self-chat.json"),
+    projectsPath: path.join(tmp, "projects.json"),
+    artifactsPath: path.join(tmp, "artifacts.json"),
+    internalKey: INTERNAL_KEY,
+    pilot: async () => ({ devices: [], bindings: [], requests: [] }),
+    vmOpts: { userBase: path.join(tmp, "user-repos") },
+    codexEngine: mockCodexEngine,
+    fetchImpl: async () => new Response(JSON.stringify({ ok: true, result: { message_id: 1, message_thread_id: 999 } }), { status: 200 }),
+  });
+
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const port = server.address().port;
+
+  try {
+    // 1. Both owners see ONLY their own archived v2 sessions with legacy=true and copyable snippet
+    const adminSessionsRes = await apiCall(port, "GET", "/app/api/sessions", { owner: ADMIN_OWNER });
+    assert.equal(adminSessionsRes.status, 200);
+    const adminLegacy = adminSessionsRes.data.sessions.find((s) => s.legacy);
+    assert.ok(adminLegacy, "Admin should see archived AGY session");
+    assert.equal(adminLegacy.title, "Архивный план рефакторинга");
+    assert.match(adminLegacy.legacySnippet, /^прочитай архивный диалог amadeus:\/\/legacy\/leg_[a-f0-9]{10}$/);
+
+    const userSessionsRes = await apiCall(port, "GET", "/app/api/sessions", { owner: USER_OWNER });
+    const userLegacy = userSessionsRes.data.sessions.find((s) => s.legacy);
+    assert.ok(userLegacy, "User should see archived OpenClaw session");
+    assert.equal(userLegacy.title, "Секретный чат юзера");
+    assert.ok(!adminSessionsRes.data.sessions.some((s) => s.key === userLegacy.key));
+
+    // 2. History reconstructs both AGY and merged OpenClaw tool+text turns cleanly
+    const adminHist = await apiCall(port, "GET", `/app/api/sessions/history?key=${encodeURIComponent(adminLegacy.key)}`, { owner: ADMIN_OWNER });
+    assert.equal(adminHist.status, 200);
+    assert.equal(adminHist.data.legacy, true);
+    assert.equal(adminHist.data.messages.length, 2);
+    assert.equal(adminHist.data.messages[1].text, "Сервис слушает порт 24785.");
+
+    const userHist = await apiCall(port, "GET", `/app/api/sessions/history?key=${encodeURIComponent(userLegacy.key)}`, { owner: USER_OWNER });
+    assert.equal(userHist.status, 200);
+    assert.equal(userHist.data.messages.length, 2);
+    assert.equal(userHist.data.messages[1].text, "Текущая папка /home/user");
+    assert.equal(userHist.data.messages[1].execs.length, 1);
+    assert.equal(userHist.data.messages[1].execs[0].cmd, "pwd");
+
+    // 3. Legacy session rejects /send with 400, supports rename/pin override, and hides on /delete without mutating archive DB
+    const legacySend = await apiCall(port, "POST", "/app/api/sessions/send", {
+      owner: ADMIN_OWNER,
+      body: { sessionKey: adminLegacy.key, message: "Нельзя писать в архив" },
+    });
+    assert.equal(legacySend.status, 400);
+
+    const legacyPatch = await apiCall(port, "POST", "/app/api/sessions/patch", {
+      owner: ADMIN_OWNER,
+      body: { sessionKey: adminLegacy.key, title: "Переименованный архив", pinned: true },
+    });
+    assert.equal(legacyPatch.status, 200);
+    assert.equal(legacyPatch.data.session.title, "Переименованный архив");
+    assert.equal(legacyPatch.data.session.pinned, true);
+
+    // 4. Create two v3 chats + test per-chat server drafts isolation, switching, and auto-clear on send
+    const c1 = await apiCall(port, "POST", "/app/api/sessions", {
+      owner: ADMIN_OWNER,
+      body: { title: "Чат А", engine: "codex", mirrorTelegram: false },
+    });
+    const c2 = await apiCall(port, "POST", "/app/api/sessions", {
+      owner: ADMIN_OWNER,
+      body: { title: "Чат Б", engine: "codex", mirrorTelegram: false },
+    });
+    const keyA = c1.data.session.key;
+    const keyB = c2.data.session.key;
+    const selfKey = `self:${ADMIN_OWNER}`;
+
+    await apiCall(port, "POST", "/app/api/sessions/draft", {
+      owner: ADMIN_OWNER,
+      body: { sessionKey: keyA, draftText: "Недописанная мысль в чате А", clientId: "tab1" },
+    });
+    await apiCall(port, "POST", "/app/api/sessions/draft", {
+      owner: ADMIN_OWNER,
+      body: { sessionKey: keyB, draftText: "Другой черновик для Б", clientId: "tab1" },
+    });
+    await apiCall(port, "POST", "/app/api/sessions/draft", {
+      owner: ADMIN_OWNER,
+      body: { sessionKey: selfKey, draftText: "Черновик в самочате", clientId: "tab1" },
+    });
+
+    const listWithDrafts = await apiCall(port, "GET", "/app/api/sessions", { owner: ADMIN_OWNER });
+    assert.equal(listWithDrafts.data.drafts[keyA], "Недописанная мысль в чате А");
+    assert.equal(listWithDrafts.data.drafts[keyB], "Другой черновик для Б");
+    assert.equal(listWithDrafts.data.drafts[selfKey], "Черновик в самочате");
+
+    const userDraftsCheck = await apiCall(port, "GET", "/app/api/sessions", { owner: USER_OWNER });
+    assert.deepEqual(userDraftsCheck.data.drafts, {});
+
+    const histA = await apiCall(port, "GET", `/app/api/sessions/history?key=${encodeURIComponent(keyA)}`, { owner: ADMIN_OWNER });
+    assert.equal(histA.data.draftText, "Недописанная мысль в чате А");
+
+    // Sending in Chat A clears Chat A's draft on server while preserving Chat B and self-chat drafts!
+    await apiCall(port, "POST", "/app/api/sessions/send", {
+      owner: ADMIN_OWNER,
+      body: { sessionKey: keyA, message: "Недописанная мысль в чате А" },
+    });
+    await new Promise((r) => setTimeout(r, 100));
+
+    const afterSendDrafts = await apiCall(port, "GET", "/app/api/sessions", { owner: ADMIN_OWNER });
+    assert.equal(afterSendDrafts.data.drafts[keyA] || "", "");
+    assert.equal(afterSendDrafts.data.drafts[keyB], "Другой черновик для Б");
+    assert.equal(afterSendDrafts.data.drafts[selfKey], "Черновик в самочате");
+
+    // 5. End-to-end stdio MCP `amadeus-pc-mcp.mjs` test with real workspaceEnv.mcpAmadeus spec!
+    assert.ok(capturedMcpSpec?.envMap?.AMADEUS_LEGACY_TOKEN, "resolveExecutionWorkspace should inject mcpAmadeus with legacy-chat token");
+    const callMcp = (requests) =>
+      new Promise((resolve, reject) => {
+        const proc = spawn(capturedMcpSpec.command, capturedMcpSpec.args, {
+          env: {
+            ...process.env,
+            ...capturedMcpSpec.envMap,
+          },
+          stdio: ["pipe", "pipe", "pipe"],
+        });
+        const lines = [];
+        let outBuf = "";
+        proc.stdout.setEncoding("utf8");
+        proc.stdout.on("data", (chunk) => {
+          outBuf += chunk;
+          let nl;
+          while ((nl = outBuf.indexOf("\n")) !== -1) {
+            const line = outBuf.slice(0, nl).trim();
+            outBuf = outBuf.slice(nl + 1);
+            if (line) lines.push(JSON.parse(line));
+          }
+        });
+        proc.on("error", reject);
+        proc.on("close", () => resolve(lines));
+        for (const r of requests) {
+          proc.stdin.write(JSON.stringify(r) + "\n");
+        }
+        proc.stdin.end();
+      });
+
+    const mcpResponses = await callMcp([
+      { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} },
+      { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "read_legacy_chat", arguments: { ref: adminLegacy.legacySnippet } } },
+      { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "read_legacy_chat", arguments: { ref: userLegacy.legacyRef } } },
+    ]);
+    assert.equal(mcpResponses.length, 3);
+    const listedTools = mcpResponses[0].result.tools.map((t) => t.name);
+    assert.deepEqual(listedTools, ["read_legacy_chat"]);
+
+    const ownLegacyRes = JSON.parse(mcpResponses[1].result.content[0].text);
+    assert.equal(ownLegacyRes.ok, true);
+    assert.equal(ownLegacyRes.messages.length, 2);
+    assert.match(ownLegacyRes.messages[1].text, /24785/);
+
+    const crossLegacyRes = JSON.parse(mcpResponses[2].result.content[0].text);
+    assert.equal(crossLegacyRes.ok, false, "Agent must NOT be able to read another owner's legacy chat");
+
+    // 6. Deleting legacy session hides it in UI overrides without removing row from amadeus-legacy-archive.db
+    const delLegacy = await apiCall(port, "POST", "/app/api/sessions/delete", {
+      owner: ADMIN_OWNER,
+      body: { sessionKey: adminLegacy.key },
+    });
+    assert.equal(delLegacy.status, 200);
+    const afterDelList = await apiCall(port, "GET", "/app/api/sessions", { owner: ADMIN_OWNER });
+    assert.ok(!afterDelList.data.sessions.some((s) => s.key === adminLegacy.key));
+
+    const checkArchiveDb = new DatabaseSync(archiveDbPath, { open: true, readOnly: true });
+    const rawCount = checkArchiveDb.prepare(`SELECT COUNT(*) AS cnt FROM legacy_sessions WHERE owner = ?`).get(ADMIN_OWNER).cnt;
+    checkArchiveDb.close();
+    assert.equal(rawCount, 1, "Read-only archive DB must remain untouched");
   } finally {
     shutdown();
     await new Promise((r) => server.close(r));

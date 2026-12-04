@@ -1,3 +1,4 @@
+import { isLegacySessionKey, LEGACY_CAPABILITIES } from "../legacy-reader.mjs";
 import { isSelfChatKeyForOwner, selfChatKeyForOwner } from "../self-chat.mjs";
 import { resolveVmPath } from "../vm-browser.mjs";
 import { readJsonBody, sendJson } from "./helpers.mjs";
@@ -26,6 +27,7 @@ export async function handleSessionRoutes({
   urlObj,
   owner,
   db,
+  legacyReader = null,
   chatOrchestrator,
   telegramBridge,
   codexEngine,
@@ -90,9 +92,18 @@ export async function handleSessionRoutes({
   // GET /app/api/sessions
   if (req.method === "GET" && pathname === "/app/api/sessions") {
     const rawSessions = db.listSessionsForOwner(owner);
-    const sessions = await Promise.all(rawSessions.map(enrichSessionWithModels));
+    const v3Sessions = await Promise.all(rawSessions.map(enrichSessionWithModels));
+    const legacySessions = legacyReader
+      ? legacyReader.listSessionsForOwner(owner, {
+          overridesMap: db.getLegacyOverridesMap(owner),
+        })
+      : [];
+    const sessions = [...v3Sessions, ...legacySessions].sort(
+      (a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || Number(b.updatedAt || 0) - Number(a.updatedAt || 0)
+    );
     sendJson(res, 200, {
       sessions,
+      drafts: db.getAllDraftsForOwner(owner),
       projects: projectsStore.listForOwner(owner),
       ungroupedDefaults: projectsStore.getUngroupedDefaults(owner),
       seq: eventBus.currentSeq(owner),
@@ -174,8 +185,44 @@ export async function handleSessionRoutes({
       const messages = selfChat.getHistory(owner, { resolveFile });
       sendJson(res, 200, {
         messages,
+        draftText: db.getDraft(owner, key),
         pendingQuestion: null,
         workspace: { mode: "none" },
+        hasActiveRun: false,
+        activeRunId: null,
+        activeRunStartedAt: 0,
+        activeRunStatus: "",
+        activeRunText: "",
+        activeRunTools: [],
+        steps: [],
+        seq: eventBus.currentSeq(owner),
+      });
+      return true;
+    }
+
+    if (isLegacySessionKey(key)) {
+      if (!legacyReader) {
+        sendJson(res, 404, { error: "Архив недоступен" });
+        return true;
+      }
+      const legData = legacyReader.getSessionAndMessages(owner, key, {
+        limit,
+        resolveFile,
+        overridesMap: db.getLegacyOverridesMap(owner),
+      });
+      if (!legData) {
+        sendJson(res, 404, { error: "Архивный диалог не найден" });
+        return true;
+      }
+      sendJson(res, 200, {
+        messages: legData.messages,
+        legacy: true,
+        legacyRef: legData.session.legacyRef,
+        legacySnippet: legData.session.legacySnippet,
+        capabilities: LEGACY_CAPABILITIES,
+        draftText: "",
+        pendingQuestion: null,
+        workspace: legData.session.workspace,
         hasActiveRun: false,
         activeRunId: null,
         activeRunStartedAt: 0,
@@ -203,6 +250,7 @@ export async function handleSessionRoutes({
 
     sendJson(res, 200, {
       messages,
+      draftText: db.getDraft(owner, sess.key),
       capabilities: sess.capabilities,
       pendingQuestion: live?.pendingQuestion || null,
       workspace: sess.workspace,
@@ -218,10 +266,37 @@ export async function handleSessionRoutes({
     return true;
   }
 
+  // POST /app/api/sessions/draft (save per-chat composer draft on server)
+  if (req.method === "POST" && pathname === "/app/api/sessions/draft") {
+    const body = await readJsonBody(req);
+    const key = String(body.sessionKey || "").trim();
+    if (!key || isLegacySessionKey(key)) {
+      sendJson(res, 200, { ok: true, draftText: "" });
+      return true;
+    }
+    if (!isSelfChatKeyForOwner(key, owner) && !db.getSession(key, owner)) {
+      sendJson(res, 404, { error: "Диалог не найден" });
+      return true;
+    }
+    const saved = db.setDraft(owner, key, body.draftText ?? "");
+    eventBus.broadcast(owner, "draft", {
+      sessionKey: key,
+      draftText: saved,
+      clientId: String(body.clientId || ""),
+    });
+    sendJson(res, 200, { ok: true, draftText: saved });
+    return true;
+  }
+
   // POST /app/api/sessions/send
   if (req.method === "POST" && pathname === "/app/api/sessions/send") {
     const body = await readJsonBody(req);
     const key = String(body.sessionKey || "").trim();
+
+    if (isLegacySessionKey(key)) {
+      sendJson(res, 400, { error: "Это архивный диалог из старой версии Amadeus (только чтение)" });
+      return true;
+    }
 
     if (isSelfChatKeyForOwner(key, owner)) {
       const ownerRoot = `${vmOpts?.userBase || "/home/nv1c56f5f39540/.openclaw/user-repos"}/${owner}`;
@@ -239,6 +314,9 @@ export async function handleSessionRoutes({
         filePaths,
         resolveFile,
       });
+      if (body.clearDraft !== false) {
+        db.setDraft(owner, key, "");
+      }
       eventBus.broadcast(owner, "selfchat", {
         sessionKey: selfChatKeyForOwner(owner),
         action: "append",
@@ -256,6 +334,9 @@ export async function handleSessionRoutes({
       thinkingOverride: VALID_THINKING.has(String(body.thinking || "")) ? String(body.thinking) : "",
       origin: { source: "web" },
     });
+    if (body.clearDraft !== false) {
+      db.setDraft(owner, key, "");
+    }
 
     sendJson(res, 200, {
       ok: true,
@@ -290,6 +371,23 @@ export async function handleSessionRoutes({
   if (req.method === "POST" && pathname === "/app/api/sessions/patch") {
     const body = await readJsonBody(req);
     const key = String(body.sessionKey || "").trim();
+
+    if (isLegacySessionKey(key)) {
+      const legPatch = {};
+      if (typeof body.title === "string" && body.title.trim()) {
+        legPatch.title = body.title.trim().slice(0, 120);
+      }
+      if (typeof body.pinned === "boolean") legPatch.pinned = body.pinned;
+      db.upsertLegacyOverride(owner, key, legPatch);
+      eventBus.broadcast(owner, "sessions", { action: "patched", sessionKey: key });
+      const legData = legacyReader?.getSessionAndMessages(owner, key, {
+        limit: 1,
+        overridesMap: db.getLegacyOverridesMap(owner),
+      });
+      sendJson(res, 200, { ok: true, session: legData?.session || { key } });
+      return true;
+    }
+
     const prev = db.getSession(key, owner);
     if (!prev) {
       sendJson(res, 404, { error: "Диалог не найден" });
@@ -336,6 +434,12 @@ export async function handleSessionRoutes({
   if (req.method === "POST" && pathname === "/app/api/sessions/delete") {
     const body = await readJsonBody(req);
     const key = String(body.sessionKey || "").trim();
+    if (isLegacySessionKey(key)) {
+      db.upsertLegacyOverride(owner, key, { hidden: true });
+      eventBus.broadcast(owner, "sessions", { action: "deleted", sessionKey: key });
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
     await chatOrchestrator.abortTurn(key, owner).catch(() => {});
     const deleted = db.deleteSession(key, owner);
     if (!deleted) {
@@ -364,6 +468,9 @@ export async function handleSessionRoutes({
       entryId: String(body.entryId || ""),
       title: body.title || "",
     });
+    if (forked.editorText) {
+      db.setDraft(owner, forked.session.key, forked.editorText);
+    }
     sendJson(res, 200, {
       ok: true,
       session: await enrichSessionWithModels(forked.session),
@@ -379,6 +486,9 @@ export async function handleSessionRoutes({
     const rewound = await chatOrchestrator.rewindSession(key, owner, {
       entryId: String(body.entryId || ""),
     });
+    if (rewound.editorText !== undefined) {
+      db.setDraft(owner, key, rewound.editorText || "");
+    }
     sendJson(res, 200, { ok: true, editorText: rewound.editorText });
     return true;
   }

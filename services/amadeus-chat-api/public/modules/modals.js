@@ -14,8 +14,8 @@ import {
   quotaColor,
 } from './formatters.js';
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js';
-import { buildDiffsModal, buildExecsModal } from './diffs-modal.js?v=3.0.2';
-import { buildProjectsOrConvModal } from './projects-modals.js?v=3.0.2';
+import { buildDiffsModal, buildExecsModal } from './diffs-modal.js?v=3.0.3';
+import { buildProjectsOrConvModal } from './projects-modals.js?v=3.0.3';
 
 /**
  * Shared chat-settings form used BOTH in the `chat-settings` modal overlay ("настройки диалога")
@@ -104,6 +104,8 @@ export function buildChatSettingsCardItems(
   const compacting = Boolean(busyMap.compacting);
   const compactTxt = compacting ? '[сжатие…]' : '[сжать контекст]';
 
+  const isLegacy = Boolean(s.legacy || String(s.key || '').startsWith('legacy:'));
+
   const leftButtons = [
     {
       key: 'rename',
@@ -123,18 +125,22 @@ export function buildChatSettingsCardItems(
         togglePinSession(s);
       },
     },
-    {
-      key: 'ro',
-      text: roTxt,
-      color: s.readOnly ? PALETTE.positive : PALETTE.muted,
-      onActivate: () => toggleReadOnly?.(s),
-    },
-    {
-      key: 'auto',
-      text: autoTxt,
-      color: s.autoApprove ? PALETTE.positive : PALETTE.muted,
-      onActivate: () => toggleAutoApprove(s),
-    },
+    ...(!isLegacy
+      ? [
+          {
+            key: 'ro',
+            text: roTxt,
+            color: s.readOnly ? PALETTE.positive : PALETTE.muted,
+            onActivate: () => toggleReadOnly?.(s),
+          },
+          {
+            key: 'auto',
+            text: autoTxt,
+            color: s.autoApprove ? PALETTE.positive : PALETTE.muted,
+            onActivate: () => toggleAutoApprove(s),
+          },
+        ]
+      : []),
     {
       key: 'move',
       text: moveTxt,
@@ -156,57 +162,63 @@ export function buildChatSettingsCardItems(
     },
   ];
 
-  const rightButtons = [
-    {
-      key: 'model',
-      type: 'menu',
-      text: modelLbl,
-      width: modelMenuW,
-      label: 'выбор модели',
-      options: modelOptions,
-    },
-    {
-      key: 'think',
-      type: 'menu',
-      text: thinkLbl,
-      width: thinkW,
-      disabled: thinkOpts.length === 0,
-      label: 'уровень усердия',
-      options: thinkOpts.map((lvl) => ({
-        text: lvl === curThink ? `● ${lvl}` : `  ${lvl}`,
-        onActivate: () => {
-          if (s.key === state.activeKey) state.thinking = lvl;
-          patchActiveSession({ thinkingLevel: lvl }, s.key);
+  const rightButtons = isLegacy
+    ? []
+    : [
+        {
+          key: 'model',
+          type: 'menu',
+          text: modelLbl,
+          width: modelMenuW,
+          label: 'выбор модели',
+          options: modelOptions,
         },
-      })),
-    },
-    {
-      key: 'tg',
-      text: tgTxt,
-      disabled: syncingTg,
-      color: tgOn ? PALETTE.positive : syncingTg ? PALETTE.dim : PALETTE.muted,
-      onActivate: async () => {
-        if (tgOn) {
-          await patchActiveSession({ telegramMirrorEnabled: false }, s.key);
-          return;
-        }
-        busyMap.syncingTg = true;
-        draw();
-        try {
-          await syncActiveSessionToTelegram(s.key);
-        } finally {
-          busyMap.syncingTg = false;
-          draw();
-        }
-      },
-    },
-  ];
+        {
+          key: 'think',
+          type: 'menu',
+          text: thinkLbl,
+          width: thinkW,
+          disabled: thinkOpts.length === 0,
+          label: 'уровень усердия',
+          options: thinkOpts.map((lvl) => ({
+            text: lvl === curThink ? `● ${lvl}` : `  ${lvl}`,
+            onActivate: () => {
+              if (s.key === state.activeKey) state.thinking = lvl;
+              patchActiveSession({ thinkingLevel: lvl }, s.key);
+            },
+          })),
+        },
+        {
+          key: 'tg',
+          text: tgTxt,
+          disabled: syncingTg,
+          color: tgOn ? PALETTE.positive : syncingTg ? PALETTE.dim : PALETTE.muted,
+          onActivate: async () => {
+            if (tgOn) {
+              await patchActiveSession({ telegramMirrorEnabled: false }, s.key);
+              return;
+            }
+            busyMap.syncingTg = true;
+            draw();
+            try {
+              await syncActiveSessionToTelegram(s.key);
+            } finally {
+              busyMap.syncingTg = false;
+              draw();
+            }
+          },
+        },
+      ];
 
   const rowStep = 2;
   const leftRowsH = leftButtons.length * rowStep;
   const rightRowsH = rightButtons.length * rowStep;
-  const divRow = compact ? 2 + leftRowsH + 1 + rightRowsH : 2 + Math.max(leftRowsH, rightRowsH);
-  const h = compact ? divRow + 5 : divRow + 4;
+  const divRow = isLegacy
+    ? 2 + leftRowsH
+    : compact
+      ? 2 + leftRowsH + 1 + rightRowsH
+      : 2 + Math.max(leftRowsH, rightRowsH);
+  const h = isLegacy ? divRow + 1 : compact ? divRow + 5 : divRow + 4;
   const id = (suffix) => `${idPrefix}-${suffix}`;
 
   const items = [
@@ -221,7 +233,7 @@ export function buildChatSettingsCardItems(
       color: borderColor,
       ...(titleColor ? { titleColor } : {}),
       ...(bg ? { bg } : {}),
-      dividers: [divRow],
+      ...(isLegacy ? {} : { dividers: [divRow] }),
     },
   ];
 
@@ -272,41 +284,43 @@ export function buildChatSettingsCardItems(
     });
   });
 
-  const yCtx = offsetY + divRow + 1;
-  const yCompact = compact ? yCtx + 2 : yCtx;
-  const xCompact = compact ? col1X : Math.max(col1X + 20, offsetX + w - textWidth(compactTxt) - 3);
-  const ctxMaxW = compact ? Math.max(12, w - 6) : Math.max(12, w - textWidth(compactTxt) - 8);
+  if (!isLegacy) {
+    const yCtx = offsetY + divRow + 1;
+    const yCompact = compact ? yCtx + 2 : yCtx;
+    const xCompact = compact ? col1X : Math.max(col1X + 20, offsetX + w - textWidth(compactTxt) - 3);
+    const ctxMaxW = compact ? Math.max(12, w - 6) : Math.max(12, w - textWidth(compactTxt) - 8);
 
-  items.push(
-    {
-      id: id('ctx-lbl'),
-      type: 'text',
-      x: col1X,
-      y: yCtx,
-      width: ctxMaxW,
-      text: fitText(ctxText, ctxMaxW, true),
-      color: ctxPct >= 80 ? PALETTE.amber : PALETTE.muted,
-    },
-    {
-      id: id('compact'),
-      type: 'button',
-      x: xCompact,
-      y: yCompact,
-      text: compactTxt,
-      disabled: compacting,
-      color: compacting ? PALETTE.dim : PALETTE.positive,
-      onActivate: async () => {
-        busyMap.compacting = true;
-        draw();
-        try {
-          await compactActiveSession(s.key);
-        } finally {
-          busyMap.compacting = false;
-          draw();
-        }
+    items.push(
+      {
+        id: id('ctx-lbl'),
+        type: 'text',
+        x: col1X,
+        y: yCtx,
+        width: ctxMaxW,
+        text: fitText(ctxText, ctxMaxW, true),
+        color: ctxPct >= 80 ? PALETTE.amber : PALETTE.muted,
       },
-    }
-  );
+      {
+        id: id('compact'),
+        type: 'button',
+        x: xCompact,
+        y: yCompact,
+        text: compactTxt,
+        disabled: compacting,
+        color: compacting ? PALETTE.dim : PALETTE.positive,
+        onActivate: async () => {
+          busyMap.compacting = true;
+          draw();
+          try {
+            await compactActiveSession(s.key);
+          } finally {
+            busyMap.compacting = false;
+            draw();
+          }
+        },
+      }
+    );
+  }
 
   return { width: w, height: h, items };
 }

@@ -45,6 +45,7 @@ export async function handleInternalToolsRoutes({
   authenticateInternalKeyOnly,
   openclawConfig,
   db,
+  legacyReader = null,
   chatOrchestrator,
   codexEngine,
   agyEngine,
@@ -83,6 +84,23 @@ export async function handleInternalToolsRoutes({
     const tool = String(body.tool || "").trim();
     const args = body.args && typeof body.args === "object" ? body.args : {};
     const result = await pcWorkspaceProxy.executeTool(scope, tool, args);
+    sendJson(res, 200, result);
+    return true;
+  }
+
+  // POST /internal/legacy-chat (scoped bearer-token bridge for agent read_legacy_chat MCP tool)
+  if (req.method === "POST" && pathname === "/internal/legacy-chat") {
+    const scope = pcWorkspaceProxy?.verifyAuthHeader(req.headers.authorization);
+    if (!scope || (scope.purpose !== "legacy-chat" && scope.purpose !== "pc")) {
+      sendJson(res, 403, { ok: false, error: "Unauthorized legacy-chat token" });
+      return true;
+    }
+    if (!legacyReader) {
+      sendJson(res, 503, { ok: false, error: "Legacy chat archive is unavailable" });
+      return true;
+    }
+    const body = await readJsonBody(req, 128 * 1024);
+    const result = legacyReader.readForAgent(scope.owner, body || {});
     sendJson(res, 200, result);
     return true;
   }

@@ -677,19 +677,27 @@ export function createAgyEngine({
   }
 
   async function ensureSessionLoaded(client, session, workspaceEnv, recentMessages = []) {
-    const mcpServers = workspaceEnv.mcpPc
-      ? [
-          {
-            name: workspaceEnv.mcpPc.name,
-            command: workspaceEnv.mcpPc.command,
-            args: workspaceEnv.mcpPc.args,
-            env: workspaceEnv.mcpPc.envList,
-          },
-        ]
-      : [];
+    const mcpServers = [];
+    if (workspaceEnv.mcpAmadeus) {
+      mcpServers.push({
+        name: workspaceEnv.mcpAmadeus.name,
+        command: workspaceEnv.mcpAmadeus.command,
+        args: workspaceEnv.mcpAmadeus.args,
+        env: workspaceEnv.mcpAmadeus.envList,
+      });
+    }
+    if (workspaceEnv.mcpPc) {
+      mcpServers.push({
+        name: workspaceEnv.mcpPc.name,
+        command: workspaceEnv.mcpPc.command,
+        args: workspaceEnv.mcpPc.args,
+        env: workspaceEnv.mcpPc.envList,
+      });
+    }
     const envSig = JSON.stringify({
       cwd: workspaceEnv.cwd,
       hasPc: Boolean(workspaceEnv.mcpPc),
+      hasAmadeus: Boolean(workspaceEnv.mcpAmadeus),
     });
 
     if (session.engineThreadId) {

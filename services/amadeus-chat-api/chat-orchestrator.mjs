@@ -4,19 +4,19 @@ import path from "node:path";
 import { stripMediaDirectives } from "./media-store.mjs";
 import { resolveExecutionWorkspace } from "./sandbox.mjs";
 
-export function createChatOrchestrator({
-  db,
-  codexEngine,
-  agyEngine,
-  eventBus,
-  telegramBridge,
-  mediaStore,
-  storageArtifacts,
-  pcWorkspaceProxy,
-  adminService,
-  pcApiUrl,
-  userBase,
-}) {
+export function createChatOrchestrator(opts) {
+  const {
+    db,
+    codexEngine,
+    agyEngine,
+    eventBus,
+    telegramBridge,
+    mediaStore,
+    storageArtifacts,
+    pcWorkspaceProxy,
+    adminService,
+    userBase,
+  } = opts;
   /**
    * Live foreground turn state by sessionKey:
    * `{ runId, owner, assistantEntryId, startedAt, status, text, tools, steps, pendingQuestion }`
@@ -274,7 +274,7 @@ export function createChatOrchestrator({
         session,
         userBase,
         pcWorkspaceProxy,
-        pcApiUrl,
+        pcApiUrl: opts.pcApiUrl,
         isAdmin,
       });
 
@@ -514,7 +514,7 @@ export function createChatOrchestrator({
         session: source,
         userBase,
         pcWorkspaceProxy,
-        pcApiUrl,
+        pcApiUrl: opts.pcApiUrl,
         isAdmin: adminService.isAdmin(owner),
       });
       const forkedEngine = await codexEngine
@@ -563,7 +563,7 @@ export function createChatOrchestrator({
         session: sess,
         userBase,
         pcWorkspaceProxy,
-        pcApiUrl,
+        pcApiUrl: opts.pcApiUrl,
         isAdmin: adminService.isAdmin(owner),
       });
       const rev = await codexEngine
@@ -607,7 +607,7 @@ export function createChatOrchestrator({
       session: sess,
       userBase,
       pcWorkspaceProxy,
-      pcApiUrl,
+      pcApiUrl: opts.pcApiUrl,
       isAdmin: adminService.isAdmin(owner),
     });
     await codexEngine.compactSession({ session: sess, workspaceEnv });

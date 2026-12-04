@@ -1204,7 +1204,7 @@ export class FrameMono {
       el.classList.toggle('fm-native-text', !!item.nativeText);
       el.placeholder = item.nativeText ? item.placeholder ?? '' : '';
       if (document.activeElement !== el && el.value !== (item.value ?? '')) el.value = item.value ?? '';
-      else if (item.value === '' && el.value !== '' && item.forceClear) el.value = '';
+      else if (item.forceClear && el.value !== (item.value ?? '')) el.value = item.value ?? '';
       el.disabled = !!item.disabled;
       if (item.enterKeyHint) el.enterKeyHint = item.enterKeyHint;
       else if (item.enterNewline) el.enterKeyHint = 'enter';

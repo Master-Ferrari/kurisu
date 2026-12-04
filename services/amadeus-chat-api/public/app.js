@@ -31,10 +31,10 @@ import {
   getDeviceDisplayName,
   isDesktopOutdated,
 } from './modules/formatters.js';
-import { buildArtifactsPaneItems as buildArtifactsPaneItemsMod } from './modules/artifacts-pane.js?v=3.0.2';
-import { setMarkdownUiHandlers } from './modules/markdown.js?v=3.0.2';
-import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.2';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.2';
+import { buildArtifactsPaneItems as buildArtifactsPaneItemsMod } from './modules/artifacts-pane.js?v=3.0.3';
+import { setMarkdownUiHandlers } from './modules/markdown.js?v=3.0.3';
+import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.3';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.3';
 
 function loadPref(key, fallback) {
   try {
@@ -144,6 +144,14 @@ const state = {
   chatSettingsBusy: { syncingTg: false, compacting: false },
   composerText: '',
   composerClearFlag: false,
+  clientId:
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : 'cli_' + Math.random().toString(36).slice(2, 12),
+  draftsBySession: {},
+  draftDirtyBySession: {},
+  draftSaveTimers: {},
+  lastSavedDraftBySession: {},
   thinking: 'medium',
   mirrorTelegram: true,
   streamingText: '',
@@ -673,6 +681,111 @@ async function api(url, opts = {}) {
 
 function activeSession() {
   return state.sessions.find((s) => s.key === state.activeKey) || null;
+}
+
+function isLegacySessionKey(key) {
+  return Boolean(key && String(key).startsWith('legacy:'));
+}
+
+function isLegacyActive() {
+  if (isLegacySessionKey(state.activeKey)) return true;
+  return Boolean(activeSession()?.legacy);
+}
+
+function copyTextToClipboard(text) {
+  const val = String(text ?? '');
+  if (!val) return;
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(val).catch(() => {});
+    return;
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = val;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+  } catch {}
+}
+
+function persistDraftToServer(sessionKey, rawText, { keepalive = false } = {}) {
+  if (!sessionKey || isLegacySessionKey(sessionKey) || !state.authed) return;
+  if (state.draftSaveTimers[sessionKey]) {
+    clearTimeout(state.draftSaveTimers[sessionKey]);
+    delete state.draftSaveTimers[sessionKey];
+  }
+  const text = String(rawText ?? '');
+  state.draftsBySession[sessionKey] = text;
+  if ((state.lastSavedDraftBySession[sessionKey] ?? '') === text) {
+    delete state.draftDirtyBySession[sessionKey];
+    return;
+  }
+  state.lastSavedDraftBySession[sessionKey] = text;
+  fetch('/app/api/sessions/draft', {
+    method: 'POST',
+    credentials: 'include',
+    keepalive: Boolean(keepalive),
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sessionKey,
+      draftText: text,
+      clientId: state.clientId,
+    }),
+  })
+    .then((res) => {
+      if (!res.ok) throw new Error('draft_save_failed');
+      if ((state.draftsBySession[sessionKey] ?? '') === text) {
+        delete state.draftDirtyBySession[sessionKey];
+      }
+    })
+    .catch(() => {
+      delete state.lastSavedDraftBySession[sessionKey];
+    });
+}
+
+function scheduleDraftSave(sessionKey, rawText, delayMs = 350) {
+  if (!sessionKey || isLegacySessionKey(sessionKey)) return;
+  const text = String(rawText ?? '');
+  state.draftsBySession[sessionKey] = text;
+  state.draftDirtyBySession[sessionKey] = Date.now();
+  if (state.draftSaveTimers[sessionKey]) {
+    clearTimeout(state.draftSaveTimers[sessionKey]);
+    delete state.draftSaveTimers[sessionKey];
+  }
+  if (delayMs <= 0) {
+    persistDraftToServer(sessionKey, text);
+    return;
+  }
+  state.draftSaveTimers[sessionKey] = setTimeout(() => {
+    delete state.draftSaveTimers[sessionKey];
+    persistDraftToServer(sessionKey, state.draftsBySession[sessionKey] ?? text);
+  }, delayMs);
+}
+
+function flushActiveDraft({ keepalive = false } = {}) {
+  if (state.activeKey && !isLegacySessionKey(state.activeKey)) {
+    state.draftsBySession[state.activeKey] = state.composerText;
+    persistDraftToServer(state.activeKey, state.composerText, { keepalive });
+  }
+  for (const k of Object.keys(state.draftSaveTimers)) {
+    persistDraftToServer(k, state.draftsBySession[k] ?? '', { keepalive });
+  }
+}
+
+function applyComposerTextForActive(nextText, { syncServer = false, immediate = false } = {}) {
+  const val = isLegacyActive() ? '' : String(nextText ?? '');
+  state.composerText = val;
+  state.composerClearFlag = true;
+  if (state.activeKey && !isLegacyActive()) {
+    state.draftsBySession[state.activeKey] = val;
+    if (syncServer) {
+      if (immediate) persistDraftToServer(state.activeKey, val);
+      else scheduleDraftSave(state.activeKey, val);
+    }
+  }
 }
 
 function activeModelMeta() {
@@ -1752,6 +1865,8 @@ function buildMainItems() {
 
   // Dynamic expandable composer (4/5 -> up to 8 rows based on wrapped lines, then scrolls)
   // All composer action buttons are stacked strictly in a single left-aligned column!
+  const activeSessForLayout = activeSession();
+  const legacyComposerActive = Boolean(isLegacySessionKey(state.activeKey) || activeSessForLayout?.legacy);
   const isStreamingNow = Boolean(state.streamingRunId);
   const showComposerSelfBtn = !isSelfChatActive();
   const attachBtnText = '[прикрепить]';
@@ -1774,9 +1889,24 @@ function buildMainItems() {
   const minComposerRows = Math.max(4, topBtnCount + 1 + bottomBtnCount);
   const wrappedLines = state.composerText ? wrapWords(state.composerText, inputW).length : 1;
   const composerRows = Math.min(8, Math.max(minComposerRows, wrappedLines));
-  const hasAtts = state.pendingAttachments.length > 0;
+  const hasAtts = !legacyComposerActive && state.pendingAttachments.length > 0;
   const attachRows = hasAtts ? 2 : 0;
-  const composerBoxH = composerRows + attachRows + 2;
+
+  const legInnerW = Math.max(12, rightW - 4);
+  const legSnippetText = legacyComposerActive
+    ? activeSessForLayout?.legacySnippet ||
+      `прочитай архивный диалог ${activeSessForLayout?.legacyRef || 'amadeus://legacy/' + String(state.activeKey || '').replace(/^legacy:/, '')}`
+    : '';
+  const legIntroLines = legacyComposerActive
+    ? [
+        ...wrapWords('прошу прощения, это диалог из старой версии Amadeus', legInnerW),
+        ...wrapWords('ты можешь на него сослаться следующей фразой:', legInnerW),
+      ]
+    : [];
+  const legSnippetLines = legacyComposerActive ? wrapWords(legSnippetText, Math.max(8, legInnerW - 2)) : [];
+  const composerBoxH = legacyComposerActive
+    ? 2 + legIntroLines.length + (2 + legSnippetLines.length)
+    : composerRows + attachRows + 2;
   const composerBoxY = panelBottom - composerBoxH + 1;
   const chatBoxH = Math.max(8, composerBoxY - panelTop);
 
@@ -2062,46 +2192,70 @@ function buildMainItems() {
     const moreW = textWidth(moreTxt);
     const moreX = innerRightMax - moreW;
 
-    const maxEnvW = Math.max(10, Math.min(textWidth(envText), availHeaderW - moreW - 12));
-    const compactEnv = textWidth(envText) > maxEnvW ? `[${fitText(envText.slice(1, -1), maxEnvW - 2, true)}]` : envText;
-    const envW = textWidth(compactEnv);
-    const envX = Math.max(innerRightX + 8, moreX - 2 - envW);
-    const maxTitleW = Math.max(6, envX - 2 - innerRightX);
-
-    if (s.readOnly) {
-      const roTag = maxTitleW >= 22 ? ' · только чтение' : ' · ro';
-      const roTagW = textWidth(roTag);
-      const tPart = fitText(rawTitle, Math.max(4, maxTitleW - roTagW), true);
-      items.push({
-        id: 'chat-title',
-        type: 'rich',
-        x: innerRightX,
-        y: yRow1,
-        width: maxTitleW,
-        runs: [
-          { text: tPart, color: PALETTE.positive },
-          { text: roTag, color: PALETTE.amber },
-        ],
-      });
+    if (s.legacy || isLegacySessionKey(s.key)) {
+      const archLbl = 'архив';
+      const archW = textWidth(archLbl);
+      const archX = Math.max(innerRightX + 8, moreX - 2 - archW);
+      const maxTitleW = Math.max(6, archX - 2 - innerRightX);
+      items.push(
+        { id: 'chat-title', type: 'text', x: innerRightX, y: yRow1, width: maxTitleW, text: rawTitle, color: PALETTE.positive },
+        { id: 'lbl-legacy-arch', type: 'text', x: archX, y: yRow1, width: archW, text: archLbl, color: PALETTE.dim },
+        {
+          id: 'btn-chat-more',
+          type: 'button',
+          x: moreX,
+          y: yRow1,
+          text: moreTxt,
+          color: PALETTE.positive,
+          label: 'настройки диалога',
+          onActivate: () => {
+            state.modal = { kind: 'chat-settings' };
+            draw();
+          },
+        }
+      );
     } else {
-      items.push({ id: 'chat-title', type: 'text', x: innerRightX, y: yRow1, width: maxTitleW, text: rawTitle, color: PALETTE.positive });
-    }
-    items.push(
-      { id: 'btn-workspace', type: 'button', x: envX, y: yRow1, text: compactEnv, color: envColor, onActivate: () => openWorkspaceModal() },
-      {
-        id: 'btn-chat-more',
-        type: 'button',
-        x: moreX,
-        y: yRow1,
-        text: moreTxt,
-        color: PALETTE.positive,
-        label: 'настройки диалога',
-        onActivate: () => {
-          state.modal = { kind: 'chat-settings' };
-          draw();
-        },
+      const maxEnvW = Math.max(10, Math.min(textWidth(envText), availHeaderW - moreW - 12));
+      const compactEnv = textWidth(envText) > maxEnvW ? `[${fitText(envText.slice(1, -1), maxEnvW - 2, true)}]` : envText;
+      const envW = textWidth(compactEnv);
+      const envX = Math.max(innerRightX + 8, moreX - 2 - envW);
+      const maxTitleW = Math.max(6, envX - 2 - innerRightX);
+
+      if (s.readOnly) {
+        const roTag = maxTitleW >= 22 ? ' · только чтение' : ' · ro';
+        const roTagW = textWidth(roTag);
+        const tPart = fitText(rawTitle, Math.max(4, maxTitleW - roTagW), true);
+        items.push({
+          id: 'chat-title',
+          type: 'rich',
+          x: innerRightX,
+          y: yRow1,
+          width: maxTitleW,
+          runs: [
+            { text: tPart, color: PALETTE.positive },
+            { text: roTag, color: PALETTE.amber },
+          ],
+        });
+      } else {
+        items.push({ id: 'chat-title', type: 'text', x: innerRightX, y: yRow1, width: maxTitleW, text: rawTitle, color: PALETTE.positive });
       }
-    );
+      items.push(
+        { id: 'btn-workspace', type: 'button', x: envX, y: yRow1, text: compactEnv, color: envColor, onActivate: () => openWorkspaceModal() },
+        {
+          id: 'btn-chat-more',
+          type: 'button',
+          x: moreX,
+          y: yRow1,
+          text: moreTxt,
+          color: PALETTE.positive,
+          label: 'настройки диалога',
+          onActivate: () => {
+            state.modal = { kind: 'chat-settings' };
+            draw();
+          },
+        }
+      );
+    }
   } else {
     items.push({
       id: 'chat-title',
@@ -2218,6 +2372,91 @@ function buildMainItems() {
     ...(hasAtts ? { dividers: [2] } : {}),
   });
 
+  if (legacyComposerActive) {
+    let ly = composerBoxY + 1;
+    const lx = rightX + 2;
+    legIntroLines.forEach((line, li) => {
+      items.push({
+        id: `leg-intro-${li}`,
+        type: 'text',
+        x: lx,
+        y: ly++,
+        width: legInnerW,
+        text: line,
+        color: PALETTE.muted,
+      });
+    });
+
+    const copyKey = `legacy-ref:${state.activeKey || ''}`;
+    const isCopied = state.copiedCodeKey === copyKey;
+    const copyTxt = isCopied ? '[скопировано]' : '[копировать]';
+    const copyW = textWidth(copyTxt);
+    const snipBoxW = legInnerW;
+    const ruleW = Math.max(1, snipBoxW - 1 - copyW);
+    const doCopyLegacyRef = () => {
+      copyTextToClipboard(legSnippetText);
+      state.copiedCodeKey = copyKey;
+      showNotice('фраза со ссылкой скопирована');
+      draw();
+      setTimeout(() => {
+        if (state.copiedCodeKey === copyKey) {
+          state.copiedCodeKey = null;
+          draw();
+        }
+      }, 1800);
+    };
+
+    items.push(
+      {
+        id: 'leg-snip-top',
+        type: 'text',
+        x: lx,
+        y: ly,
+        width: Math.max(1, snipBoxW - copyW),
+        text: '╭' + '─'.repeat(ruleW),
+        color: PALETTE.dim,
+        bg: PALETTE.codeBg,
+      },
+      {
+        id: 'btn-copy-legacy-ref',
+        type: 'button',
+        x: lx + Math.max(1, snipBoxW - copyW),
+        y: ly,
+        text: copyTxt,
+        color: PALETTE.positive,
+        bg: PALETTE.codeBg,
+        label: 'скопировать ссылку на архивный диалог',
+        onActivate: doCopyLegacyRef,
+      }
+    );
+    ly++;
+
+    legSnippetLines.forEach((cl, li) => {
+      items.push({
+        id: `leg-snip-ln-${li}`,
+        type: 'rich',
+        x: lx,
+        y: ly++,
+        width: snipBoxW,
+        bg: PALETTE.codeBg,
+        runs: [
+          { text: '│ ', color: PALETTE.dim, bg: PALETTE.codeBg },
+          { text: cl, color: PALETTE.codeInk, bg: PALETTE.codeBg },
+        ],
+      });
+    });
+
+    items.push({
+      id: 'leg-snip-bot',
+      type: 'text',
+      x: lx,
+      y: ly,
+      width: snipBoxW,
+      text: '╰' + '─'.repeat(Math.max(1, snipBoxW - 1)),
+      color: PALETTE.dim,
+      bg: PALETTE.codeBg,
+    });
+  } else {
   if (hasAtts) {
     let ax = rightX + 2;
     const ay = composerBoxY + 1;
@@ -2274,6 +2513,9 @@ function buildMainItems() {
       const prevRows = Math.min(8, Math.max(minComposerRows, state.composerText ? wrapWords(state.composerText, inputW).length : 1));
       state.composerText = v;
       state.composerClearFlag = false;
+      if (state.activeKey && !isLegacyActive()) {
+        scheduleDraftSave(state.activeKey, v, 350);
+      }
       const hasAnyText = v.length > 0;
       const hasText = Boolean(v.trim());
       const nextRows = Math.min(8, Math.max(minComposerRows, v ? wrapWords(v, inputW).length : 1));
@@ -2471,6 +2713,7 @@ function buildMainItems() {
   bottomButtons.forEach((btn, bi) => {
     items.push({ ...btn, x: btnColX, y: bottomStartY + bi });
   });
+  }
   }
 
   // 5. Bottom Footer Status Bar:
@@ -2944,6 +3187,27 @@ async function refreshSessions() {
   if (Array.isArray(data.projects)) state.projects = data.projects;
   if (data.ungroupedDefaults && typeof data.ungroupedDefaults === 'object') {
     state.ungroupedDefaults = data.ungroupedDefaults;
+  }
+  if (data.drafts && typeof data.drafts === 'object') {
+    const serverDrafts = data.drafts;
+    const knownKeys = new Set([
+      ...Object.keys(state.draftsBySession),
+      ...Object.keys(serverDrafts),
+      ...state.sessions.map((s) => s.key),
+    ]);
+    const sk = selfChatKey();
+    if (sk) knownKeys.add(sk);
+    for (const k of knownKeys) {
+      if (!k || isLegacySessionKey(k)) continue;
+      if (state.draftDirtyBySession[k]) continue;
+      const txt = String(serverDrafts[k] || '');
+      state.draftsBySession[k] = txt;
+      state.lastSavedDraftBySession[k] = txt;
+      if (k === state.activeKey && !isLegacyActive() && state.composerText !== txt) {
+        state.composerText = txt;
+        state.composerClearFlag = true;
+      }
+    }
   }
   draw();
 }
@@ -3512,6 +3776,18 @@ function startStreamWatchdog() {
 }
 
 async function selectSession(key, opts = {}) {
+  const prevKey = state.activeKey;
+  if (prevKey && prevKey !== key) {
+    if (state.voiceRec?.status === 'recording') {
+      stopVoiceRecording(true);
+    }
+    if (!isLegacySessionKey(prevKey)) {
+      state.draftsBySession[prevKey] = state.composerText;
+      persistDraftToServer(prevKey, state.composerText);
+    }
+    state.pendingAttachments = [];
+  }
+
   stopStreamWatchdog();
   stopStreamRevealLoop();
   const reqEpoch = ++historyReqEpoch;
@@ -3535,6 +3811,14 @@ async function selectSession(key, opts = {}) {
   }
   state.highlightMsg = opts?.jumpTo || null;
   const s = activeSession();
+  const targetIsLegacy = Boolean(isLegacySessionKey(key) || s?.legacy);
+  if (prevKey !== key) {
+    state.composerText = targetIsLegacy ? '' : (state.draftsBySession[key] ?? '');
+    state.composerClearFlag = true;
+  } else if (targetIsLegacy && state.composerText !== '') {
+    state.composerText = '';
+    state.composerClearFlag = true;
+  }
   if (s?.thinkingLevel) state.thinking = s.thinkingLevel;
   getNative()?.setAutoApprove(Boolean(s?.autoApprove));
   if (s && s.unread) {
@@ -3560,6 +3844,24 @@ async function selectSession(key, opts = {}) {
       if (hist.capabilities) s.capabilities = hist.capabilities;
       if (hist.workspace) s.workspace = hist.workspace;
       if (hist.activeRunStartedAt) s.activeRunStartedAt = hist.activeRunStartedAt;
+      if (hist.legacy !== undefined) s.legacy = Boolean(hist.legacy);
+      if (hist.legacyRef) s.legacyRef = hist.legacyRef;
+      if (hist.legacySnippet) s.legacySnippet = hist.legacySnippet;
+    }
+    if (hist.legacy || isLegacySessionKey(key)) {
+      if (state.composerText !== '') {
+        state.composerText = '';
+        state.composerClearFlag = true;
+      }
+    } else if (typeof hist.draftText === 'string') {
+      state.lastSavedDraftBySession[key] = hist.draftText;
+      if (!state.draftDirtyBySession[key]) {
+        state.draftsBySession[key] = hist.draftText;
+        if (state.composerText !== hist.draftText) {
+          state.composerText = hist.draftText;
+          state.composerClearFlag = true;
+        }
+      }
     }
     if (hist.hasActiveRun) {
       syncActiveRunFromHistory(hist);
@@ -3646,9 +3948,13 @@ async function performFork(entryId, title) {
     });
     await refreshSessions();
     if (res.session?.key) {
+      if (typeof res.editorText === 'string') {
+        state.draftsBySession[res.session.key] = res.editorText;
+        state.lastSavedDraftBySession[res.session.key] = res.editorText;
+      }
       await selectSession(res.session.key);
       if (res.editorText) {
-        state.composerText = res.editorText;
+        applyComposerTextForActive(res.editorText, { syncServer: false });
         draw();
       }
       frame.focus('composer');
@@ -3667,9 +3973,15 @@ async function performTimeLeap(entryId) {
       method: 'POST',
       body: JSON.stringify({ sessionKey: state.activeKey, entryId }),
     });
-    await selectSession(state.activeKey);
+    const targetKey = state.activeKey;
+    if (typeof res.editorText === 'string' && targetKey) {
+      state.draftsBySession[targetKey] = res.editorText;
+      state.lastSavedDraftBySession[targetKey] = res.editorText;
+      delete state.draftDirtyBySession[targetKey];
+    }
+    await selectSession(targetKey);
     if (res.editorText) {
-      state.composerText = res.editorText;
+      applyComposerTextForActive(res.editorText, { syncServer: false });
       draw();
     }
     frame.focus('composer');
@@ -3735,11 +4047,11 @@ async function sendComposerToSelfChat() {
     showNotice('дождись окончания загрузки файлов…');
     return;
   }
+  const originKey = state.activeKey;
   const text = state.composerText.trim();
   const readyAtts = state.pendingAttachments.filter((a) => a.status === 'ready' && a.relPath);
   if (!text && !readyAtts.length) return;
-  state.composerText = '';
-  state.composerClearFlag = true;
+  applyComposerTextForActive('', { syncServer: true, immediate: true });
   state.pendingAttachments = [];
   playSfx('send');
   draw();
@@ -3751,13 +4063,16 @@ async function sendComposerToSelfChat() {
         sessionTitle: 'самочат',
         message: text,
         attachments: readyAtts.map((a) => ({ relPath: a.relPath, mime: a.mime })),
+        clearDraft: originKey === selfKey,
       }),
     });
     showNotice('отправлено в самочат');
     setTimeout(() => frame.focus('composer'), 0);
   } catch (err) {
     // Restore draft if sending failed
-    if (text && !state.composerText) state.composerText = text;
+    if (text && !state.composerText && state.activeKey === originKey) {
+      applyComposerTextForActive(text, { syncServer: true, immediate: true });
+    }
     if (readyAtts.length && !state.pendingAttachments.length) state.pendingAttachments = readyAtts;
     draw();
     showNotice('ошибка отправки в самочат: ' + err.message);
@@ -3969,7 +4284,7 @@ function cleanupVoiceRecStream() {
 
 async function startVoiceRecording() {
   const vr = state.voiceRec;
-  if (vr.status !== 'idle' || !state.activeKey) return;
+  if (vr.status !== 'idle' || !state.activeKey || isLegacyActive()) return;
   if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
     showNotice('запись голоса недоступна в этом браузере');
     return;
@@ -4040,8 +4355,7 @@ async function startVoiceRecording() {
         } else if (!res.ok || !data?.ok) {
           showNotice(data?.error || 'ошибка расшифровки голоса');
         } else if (data.text) {
-          state.composerText = data.text;
-          state.composerClearFlag = false;
+          applyComposerTextForActive(data.text, { syncServer: true, immediate: false });
           setTimeout(() => frame.focus('composer'), 0);
         } else {
           showNotice('речь не распознана');
@@ -4097,7 +4411,7 @@ function stopVoiceRecording(cancel = false) {
 
 async function openWorkspaceModal() {
   const s = activeSession();
-  if (!s) return;
+  if (!s || s.legacy || isLegacySessionKey(s.key)) return;
   const ws = s.workspace ? { ...s.workspace } : { mode: 'none' };
   const initialTab = ws.mode === 'vm' ? 'vm' : ws.mode === 'pc' ? 'pc:auto' : 'none';
   state.modal = {
@@ -4175,6 +4489,10 @@ let hiddenFileInput = null;
 let pendingFilePickTarget = 'chat';
 
 function openFilePicker(target = 'chat') {
+  if (target === 'chat' && isLegacyActive()) {
+    showNotice('это архивный диалог — прикрепление недоступно');
+    return;
+  }
   pendingFilePickTarget = target;
   if (!hiddenFileInput) {
     hiddenFileInput = document.createElement('input');
@@ -4263,6 +4581,10 @@ async function handleIncomingFiles(files, target = 'chat') {
   // Chat attachment mode
   if (!state.activeKey) {
     showNotice('сначала выбери диалог');
+    return;
+  }
+  if (isLegacyActive()) {
+    showNotice('это архивный диалог — прикрепление недоступно');
     return;
   }
   const s = activeSession();
@@ -4611,7 +4933,7 @@ function getQueueForSession(key) {
 }
 
 function enqueueComposerMessage() {
-  if (!state.activeKey || isSelfChatActive()) return;
+  if (!state.activeKey || isSelfChatActive() || isLegacyActive()) return;
   if (state.pendingAttachments.some((a) => a.status === 'uploading')) {
     showNotice('дождись окончания загрузки файлов…');
     return;
@@ -4632,8 +4954,7 @@ function enqueueComposerMessage() {
     files: readyAtts.map((a) => ({ name: a.name, kind: a.kind, mime: a.mime, size: a.size, url: a.url, downloadUrl: a.downloadUrl })),
     createdAt: Date.now(),
   });
-  state.composerText = '';
-  state.composerClearFlag = true;
+  applyComposerTextForActive('', { syncServer: true, immediate: true });
   state.pendingAttachments = [];
   playSfx('send');
   draw();
@@ -4642,7 +4963,7 @@ function enqueueComposerMessage() {
 }
 
 async function sendNowFromComposer() {
-  if (!state.activeKey || isSelfChatActive()) return;
+  if (!state.activeKey || isSelfChatActive() || isLegacyActive()) return;
   if (state.pendingAttachments.some((a) => a.status === 'uploading')) {
     showNotice('дождись окончания загрузки файлов…');
     return;
@@ -4660,8 +4981,7 @@ async function sendNowFromComposer() {
     }
     return;
   }
-  state.composerText = '';
-  state.composerClearFlag = true;
+  applyComposerTextForActive('', { syncServer: true, immediate: true });
   state.pendingAttachments = [];
   await abortRun({ skipHistoryRefresh: true });
   await sendMessage(text, {
@@ -4692,10 +5012,10 @@ function restoreQueuedItemToComposer(sessionKey, qId) {
   const [item] = list.splice(idx, 1);
   if (!list.length) delete state.queuedBySession[sessionKey];
   if (item.text) {
-    state.composerText = state.composerText.trim()
+    const nextText = state.composerText.trim()
       ? `${state.composerText.trim()}\n\n${item.text}`
       : item.text;
-    state.composerClearFlag = false;
+    applyComposerTextForActive(nextText, { syncServer: true, immediate: false });
   }
   if (Array.isArray(item.attachments) && item.attachments.length) {
     const existing = new Set(state.pendingAttachments.map((a) => a.relPath));
@@ -4748,6 +5068,7 @@ async function flushQueueForSession(sessionKey) {
           attachments: combinedAtts.map((a) => ({ relPath: a.relPath, mime: a.mime })),
           thinking: targetSess?.thinkingLevel || undefined,
           deliver,
+          clearDraft: false,
         }),
       });
       refreshSessions().catch(() => {});
@@ -4765,12 +5086,11 @@ async function flushQueueForSession(sessionKey) {
 }
 
 async function sendMessage(overrideText = null, opts = null) {
-  if (!state.activeKey || state.streamingRunId) return;
+  if (!state.activeKey || state.streamingRunId || isLegacyActive()) return;
   const isOverride = typeof overrideText === 'string';
   const text = (isOverride ? overrideText : state.composerText).trim();
   if (!isOverride && /^\/artifact\b/i.test(text)) {
-    state.composerText = '';
-    state.composerClearFlag = true;
+    applyComposerTextForActive('', { syncServer: true, immediate: true });
     let latestArt = null;
     for (let i = state.messages.length - 1; i >= 0; i--) {
       const arts = state.messages[i]?.artifacts;
@@ -4803,6 +5123,13 @@ async function sendMessage(overrideText = null, opts = null) {
 
   if (isSelfChatActive()) {
     if (!isOverride) {
+      if (state.draftSaveTimers[state.activeKey]) {
+        clearTimeout(state.draftSaveTimers[state.activeKey]);
+        delete state.draftSaveTimers[state.activeKey];
+      }
+      delete state.draftDirtyBySession[state.activeKey];
+      state.draftsBySession[state.activeKey] = '';
+      state.lastSavedDraftBySession[state.activeKey] = '';
       state.composerText = '';
       state.composerClearFlag = true;
       state.pendingAttachments = [];
@@ -4826,6 +5153,7 @@ async function sendMessage(overrideText = null, opts = null) {
           sessionTitle: 'самочат',
           message: text,
           attachments: readyAtts.map((a) => ({ relPath: a.relPath, mime: a.mime })),
+          ...(isOverride ? { clearDraft: false } : {}),
         }),
       });
       if (res?.message?.entryId) {
@@ -4858,6 +5186,13 @@ async function sendMessage(overrideText = null, opts = null) {
   const thinking = thinkOpts.length ? (thinkOpts.includes(state.thinking) ? state.thinking : thinkOpts[0]) : undefined;
 
   if (!isOverride) {
+    if (state.draftSaveTimers[state.activeKey]) {
+      clearTimeout(state.draftSaveTimers[state.activeKey]);
+      delete state.draftSaveTimers[state.activeKey];
+    }
+    delete state.draftDirtyBySession[state.activeKey];
+    state.draftsBySession[state.activeKey] = '';
+    state.lastSavedDraftBySession[state.activeKey] = '';
     state.composerText = '';
     state.composerClearFlag = true;
     state.pendingAttachments = [];
@@ -4896,6 +5231,7 @@ async function sendMessage(overrideText = null, opts = null) {
         attachments: readyAtts.map((a) => ({ relPath: a.relPath, mime: a.mime })),
         thinking,
         deliver,
+        ...(isOverride ? { clearDraft: false } : {}),
       }),
     });
     if (res?.entryId) optimisticUserMsg.entryId = res.entryId;
@@ -5004,6 +5340,30 @@ async function handleStreamEvent(eventName, rawData) {
         } else {
           draw();
         }
+      }
+      if (p.action === 'deleted' && p.sessionKey) {
+        delete state.draftsBySession[p.sessionKey];
+        delete state.lastSavedDraftBySession[p.sessionKey];
+        delete state.draftDirtyBySession[p.sessionKey];
+        if (state.draftSaveTimers[p.sessionKey]) {
+          clearTimeout(state.draftSaveTimers[p.sessionKey]);
+          delete state.draftSaveTimers[p.sessionKey];
+        }
+      }
+      return;
+    }
+    if (eventName === 'draft') {
+      const dk = String(p.sessionKey || '');
+      if (!dk || isLegacySessionKey(dk)) return;
+      if (p.clientId && p.clientId === state.clientId) return;
+      const txt = String(p.draftText || '');
+      state.draftsBySession[dk] = txt;
+      state.lastSavedDraftBySession[dk] = txt;
+      delete state.draftDirtyBySession[dk];
+      if (dk === state.activeKey && !isLegacyActive() && state.composerText !== txt) {
+        state.composerText = txt;
+        state.composerClearFlag = true;
+        draw();
       }
       return;
     }
@@ -5201,6 +5561,7 @@ function connectSSE() {
   es.addEventListener('question', (ev) => handleStreamEvent('question', ev.data));
   es.addEventListener('selfchat', (ev) => handleStreamEvent('selfchat', ev.data));
   es.addEventListener('sessions', (ev) => handleStreamEvent('sessions', ev.data));
+  es.addEventListener('draft', (ev) => handleStreamEvent('draft', ev.data));
 }
 
 function wireWindowEdgeGrips() {
@@ -5387,10 +5748,15 @@ window.addEventListener('focus', () => {
   silentAutoRefreshIfStale();
 }, { passive: true });
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) {
+  if (document.hidden) {
+    flushActiveDraft({ keepalive: true });
+  } else {
     scheduleReflowBurst();
     silentAutoRefreshIfStale();
   }
+});
+window.addEventListener('beforeunload', () => {
+  flushActiveDraft({ keepalive: true });
 });
 
 // Global two-finger pinch-to-zoom gesture on touch devices: gradually changes font size anywhere in the app
