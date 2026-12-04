@@ -3626,13 +3626,20 @@ window.addEventListener('keydown', (e) => {
 
 async function refreshSettingsContext(modal, verify = false) {
   const request = ++modal.contextRequest;
+  if (!Number.isFinite(modal.usage?.contextUsed)) {
+    modal.usage = null;
+    draw();
+  }
   const previous = modal.usage;
   clearTimeout(modal.contextTimer);
   try {
     const usage = await api(`/app/api/sessions/context?key=${encodeURIComponent(modal.sessionKey)}${verify ? '&verify=1' : ''}`);
     if (state.modal === modal && request === modal.contextRequest && modal.usage === previous) modal.usage = usage;
-  } catch {
-    if (state.modal === modal && request === modal.contextRequest && modal.usage === previous) modal.usage = null;
+  } catch (err) {
+    if (state.modal === modal && request === modal.contextRequest && modal.usage === previous) {
+      modal.usage = { statusText: err.status === 404 && err.data?.error === 'Unknown API route'
+        ? 'нужен перезапуск сервера' : 'ошибка загрузки' };
+    }
   } finally {
     if (state.modal === modal && request === modal.contextRequest) {
       draw();
