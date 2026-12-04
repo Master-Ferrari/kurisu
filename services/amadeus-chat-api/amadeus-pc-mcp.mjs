@@ -441,11 +441,13 @@ const TOOLS = [
   {
     name: "status",
     description: "Check live connection status of the user's PC workspace mounted via Amadeus.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: { type: "object", properties: {} },
   },
   {
     name: "list",
     description: "List files and directories inside the user's connected PC project folder.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: "object",
       properties: { path: { type: "string", description: "Relative path inside the PC project folder (default '.')" } },
@@ -454,6 +456,7 @@ const TOOLS = [
   {
     name: "read",
     description: "Read a text file inside the user's connected PC project folder.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: "object",
       required: ["path"],
@@ -467,6 +470,7 @@ const TOOLS = [
   {
     name: "edit",
     description: "Surgically replace an exact substring inside an existing text file in the user's PC project folder. Prefer this over write when editing existing files.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     inputSchema: {
       type: "object",
       required: ["path", "target", "replacement"],
@@ -481,6 +485,7 @@ const TOOLS = [
   {
     name: "write",
     description: "Create a new file or overwrite an entire text file inside the user's connected PC project folder.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: "object",
       required: ["path", "content"],
@@ -493,6 +498,7 @@ const TOOLS = [
   {
     name: "search",
     description: "Search filenames and text content inside the user's connected PC project folder.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: "object",
       required: ["query"],
@@ -505,6 +511,7 @@ const TOOLS = [
   {
     name: "exec",
     description: "Run a shell command directly on the user's connected PC inside their project folder (PowerShell on Windows, zsh on macOS). Always use this instead of run_command when executing commands on the user's PC.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     inputSchema: {
       type: "object",
       required: ["command"],
@@ -520,6 +527,7 @@ const CHAT_REF_TOOL = {
   name: "read_chat",
   description:
     "Read another Amadeus dialog belonging to this user (amadeus://chat/<id> or archived amadeus://legacy/leg_<id>), or omit ref to list dialogs. First call loads the full dialog; subsequent calls from this agent automatically load ONLY new messages added since the last call. If the text exceeds the single-call size budget, returns messageIndex so you can select specific messages via fromMessage/toMessage. Always returns the target dialog's active engine/model and live run state.",
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   inputSchema: {
     type: "object",
     properties: {
@@ -556,6 +564,7 @@ const SEND_TO_CHAT_TOOL = {
   name: "send_to_chat",
   description:
     "Send a message into another live Amadeus dialog (amadeus://chat/<id>) belonging to the same user. Set waitForReply=true if you want to wait for that dialog's agent to finish answering and receive its reply directly; leave waitForReply=false to trigger the turn in the background and check later via read_chat.",
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   inputSchema: {
     type: "object",
     required: ["ref", "message"],

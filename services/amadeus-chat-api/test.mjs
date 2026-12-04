@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
 
 import { parseAgyModelsOutput, parseAgyUsageOutput } from "./agy-engine.mjs";
+import { buildCodexThreadConfig } from "./codex-engine.mjs";
 import { createAmadeusDb } from "./db.mjs";
 import { createEventBus } from "./event-bus.mjs";
 import { runLegacyArchive } from "./legacy-archive.mjs";
@@ -960,6 +961,20 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
     assert.equal(mcpResponses.length, 9);
     const listedTools = mcpResponses[0].result.tools.map((t) => t.name);
     assert.deepEqual(listedTools, ["read_chat", "send_to_chat"]);
+    const readChatToolDef = mcpResponses[0].result.tools.find((t) => t.name === "read_chat");
+    const sendChatToolDef = mcpResponses[0].result.tools.find((t) => t.name === "send_to_chat");
+    assert.equal(readChatToolDef.annotations?.readOnlyHint, true);
+    assert.equal(readChatToolDef.annotations?.openWorldHint, false);
+    assert.equal(sendChatToolDef.annotations?.readOnlyHint, false);
+    assert.equal(sendChatToolDef.annotations?.openWorldHint, false);
+
+    // Verify Codex thread config marks internal Amadeus & PC MCP servers as approved under approvalPolicy='never'
+    const cdxCfg = buildCodexThreadConfig({
+      mcpAmadeus: specA,
+      mcpPc: { name: "pc", command: process.execPath, args: ["amadeus-pc-mcp.mjs"], envMap: { AMADEUS_PC_TOKEN: "tok" } },
+    });
+    assert.equal(cdxCfg.mcp_servers.amadeus.default_tools_approval_mode, "approve");
+    assert.equal(cdxCfg.mcp_servers.pc.default_tools_approval_mode, "approve");
 
     // 1st call -> full load + chat metadata (activeModel, state)
     const ownV3Res = JSON.parse(mcpResponses[1].result.content[0].text);

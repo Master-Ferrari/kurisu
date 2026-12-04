@@ -13,6 +13,28 @@ const RPC_INIT_TIMEOUT_MS = 25_000;
 const TURN_INACTIVITY_MS = 12 * 60 * 1000;
 const TURN_MAX_DURATION_MS = 2 * 60 * 60 * 1000;
 
+export function buildCodexThreadConfig(workspaceEnv) {
+  const servers = {};
+  if (workspaceEnv?.mcpAmadeus) {
+    servers[workspaceEnv.mcpAmadeus.name] = {
+      command: workspaceEnv.mcpAmadeus.command,
+      args: workspaceEnv.mcpAmadeus.args,
+      env: workspaceEnv.mcpAmadeus.envMap,
+      default_tools_approval_mode: "approve",
+    };
+  }
+  if (workspaceEnv?.mcpPc) {
+    servers[workspaceEnv.mcpPc.name] = {
+      command: workspaceEnv.mcpPc.command,
+      args: workspaceEnv.mcpPc.args,
+      env: workspaceEnv.mcpPc.envMap,
+      default_tools_approval_mode: "approve",
+    };
+  }
+  if (!Object.keys(servers).length) return null;
+  return { mcp_servers: servers };
+}
+
 function parseUnifiedDiffLines(diffText = "") {
   const rawLines = String(diffText || "").split(/\r?\n/);
   const lines = [];
@@ -638,23 +660,13 @@ export function createCodexEngine({
   }
 
   function buildThreadConfig(workspaceEnv) {
-    const servers = {};
-    if (workspaceEnv?.mcpAmadeus) {
-      servers[workspaceEnv.mcpAmadeus.name] = {
-        command: workspaceEnv.mcpAmadeus.command,
-        args: workspaceEnv.mcpAmadeus.args,
-        env: workspaceEnv.mcpAmadeus.envMap,
-      };
-    }
-    if (workspaceEnv?.mcpPc) {
-      servers[workspaceEnv.mcpPc.name] = {
-        command: workspaceEnv.mcpPc.command,
-        args: workspaceEnv.mcpPc.args,
-        env: workspaceEnv.mcpPc.envMap,
-      };
-    }
-    if (!Object.keys(servers).length) return null;
-    return { mcp_servers: servers };
+    return buildCodexThreadConfig(workspaceEnv);
+  }
+
+  function buildThreadLoadSig(tid, cwd, sandboxMode, workspaceEnv) {
+    const pcTok = workspaceEnv?.mcpPc?.envMap?.AMADEUS_PC_TOKEN || "";
+    const amTok = workspaceEnv?.mcpAmadeus?.envMap?.AMADEUS_LEGACY_TOKEN || "";
+    return `${tid}:${cwd}:${sandboxMode}:${pcTok}:${amTok}:mcp-approve-v1`;
   }
 
   async function ensureThreadLoaded(client, session, workspaceEnv) {
@@ -664,7 +676,7 @@ export function createCodexEngine({
     const cwd = workspaceEnv.cwd;
 
     if (session.engineThreadId) {
-      const sig = `${session.engineThreadId}:${cwd}:${sandboxMode}:${Boolean(workspaceEnv.mcpPc)}`;
+      const sig = buildThreadLoadSig(session.engineThreadId, cwd, sandboxMode, workspaceEnv);
       if (client.loadedThreads.has(sig)) {
         return session.engineThreadId;
       }
@@ -684,7 +696,7 @@ export function createCodexEngine({
           45_000
         );
         const tid = res?.thread?.id || session.engineThreadId;
-        client.loadedThreads.add(`${tid}:${cwd}:${sandboxMode}:${Boolean(workspaceEnv.mcpPc)}`);
+        client.loadedThreads.add(buildThreadLoadSig(tid, cwd, sandboxMode, workspaceEnv));
         return tid;
       } catch {
         // Fall through to fresh thread/start if resume fails
@@ -705,7 +717,7 @@ export function createCodexEngine({
     );
     const tid = String(res?.thread?.id || "");
     if (!tid) throw new Error("Codex app-server did not return a threadId");
-    client.loadedThreads.add(`${tid}:${cwd}:${sandboxMode}:${Boolean(workspaceEnv.mcpPc)}`);
+    client.loadedThreads.add(buildThreadLoadSig(tid, cwd, sandboxMode, workspaceEnv));
     return tid;
   }
 
