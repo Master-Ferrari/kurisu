@@ -5,6 +5,42 @@ import path from "node:path";
 const endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent";
 const error = (status, message) => Object.assign(new Error(message), { status });
 
+let lastQuotaNotice = null;
+
+export function getTtsQuotaNotice() {
+  return lastQuotaNotice;
+}
+
+async function recordQuotaNotice(response) {
+  const observedAt = Date.now();
+  const body = await response.json().catch(() => null);
+  if (lastQuotaNotice?.observedAt > observedAt) return;
+  const limits = [];
+  let retryAt = 0;
+  const header = response.headers.get("retry-after");
+  if (header) {
+    retryAt = /^\d+$/.test(header) ? observedAt + Number(header) * 1000 : Date.parse(header);
+  }
+  const details = body?.error?.details;
+  for (const detail of Array.isArray(details) ? details : []) {
+    if (detail?.["@type"] === "type.googleapis.com/google.rpc.RetryInfo") {
+      const delay = /^(\d+(?:\.\d+)?)s$/.exec(detail.retryDelay);
+      if (delay) retryAt = Math.max(retryAt || 0, observedAt + Math.ceil(Number(delay[1]) * 1000));
+    }
+    if (detail?.["@type"] !== "type.googleapis.com/google.rpc.QuotaFailure") continue;
+    for (const v of Array.isArray(detail.violations) ? detail.violations : []) {
+      const id = String(v?.quotaId || "");
+      const period = /perminute/i.test(id) ? "мин" : /perday/i.test(id) ? "сутки" : "";
+      const metric = id + " " + (v?.quotaMetric || "");
+      const unit = /token/i.test(metric) ? "токены" : /request/i.test(metric) ? "запросы" : "";
+      if (!unit || !period) continue;
+      const amount = /^\d{1,15}$/.test(v.quotaValue) ? Number(v.quotaValue) : null;
+      limits.push({ unit, period, amount });
+    }
+  }
+  lastQuotaNotice = { observedAt, limits, retryAt: Number.isFinite(retryAt) ? retryAt : 0 };
+}
+
 function pcmToWav(pcm, rate) {
   const header = Buffer.alloc(44);
   header.write("RIFF"); header.writeUInt32LE(36 + pcm.length, 4);
@@ -33,7 +69,10 @@ export async function synthesizeSpeech(text, signal) {
       } },
     }),
   });
-  if (response.status === 429) throw error(429, "исчерпан лимит озвучки google, попробуй позже");
+  if (response.status === 429) {
+    await recordQuotaNotice(response);
+    throw error(429, "исчерпан лимит озвучки google, попробуй позже");
+  }
   if (!response.ok) throw error(502, "сервис озвучки google недоступен");
   const data = await response.json();
   const clip = data.candidates?.[0]?.content?.parts?.find(p => p.inlineData?.data)?.inlineData;

@@ -2294,6 +2294,25 @@ export function buildModalOverlay(ctx) {
     }
     sy++;
 
+    pushRich('lm-h-tts', [{ text: 'GOOGLE TTS', color: PALETTE.positive }]);
+    if (d?.tts?.observedAt) {
+      pushText('lm-tts-seen', '  последний ответ 429', PALETTE.muted);
+      pushText('lm-tts-date', '  ' + formatDateTimeFull(d.tts.observedAt), PALETTE.dim);
+      d.tts.limits.forEach(({ unit, period, amount }, i) => {
+        const value = amount == null ? '' : ' · ' + amount;
+        pushText('lm-tts-' + i, '  ' + unit + ' / ' + period + value);
+      });
+      if (d.tts.retryAt > Date.now()) {
+        pushText('lm-tts-retry', '  повтор после ' + formatDateTimeFull(d.tts.retryAt), PALETTE.muted);
+      }
+    }
+    sItems.push({
+      id: 'lm-tts-studio', type: 'button', x: 2, y: sy++, text: '[квоты в ai studio]',
+      color: PALETTE.muted, label: 'открыть квоты проекта в google ai studio',
+      onActivate: () => window.open('https://aistudio.google.com/rate-limit', '_blank', 'noopener,noreferrer'),
+    });
+    sy++;
+
     // 4. Personal usage (last 7 days)
     pushRich('lm-h-me', [{ text: `ЛИЧНЫЙ РАСХОД · 7 ДНЕЙ · ${state.me?.username || state.me?.owner || ''}`, color: PALETTE.positive }]);
     if (srcState.personal === 'loading') {

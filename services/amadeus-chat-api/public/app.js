@@ -4466,6 +4466,7 @@ async function loadLimits(force = false) {
           if (state.limits.reqId !== reqId) return;
           if (!state.limits.data) state.limits.data = {};
           state.limits.data[src] = res?.[src] ?? null;
+          if (src === 'personal') state.limits.data.tts = res?.tts ?? null;
           state.limits.data.updatedAt = Math.max(
             Number(state.limits.data.updatedAt || 0),
             Number(res?.updatedAt || Date.now())

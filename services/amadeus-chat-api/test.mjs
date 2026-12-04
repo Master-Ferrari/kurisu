@@ -84,6 +84,41 @@ async function apiCall(port, method, urlPath, { owner = ADMIN_OWNER, body = unde
   return { status: res.status, data: json };
 }
 
+test("Google TTS reports only provider-observed quota details", async (t) => {
+  const { synthesizeSpeech, getTtsQuotaNotice } = await import("./tts.mjs?quota-test");
+  assert.equal(getTtsQuotaNotice(), null);
+  const previousKey = process.env.AMADEUS_GOOGLE_TTS_KEY;
+  process.env.AMADEUS_GOOGLE_TTS_KEY = "test-only";
+  t.after(() => {
+    if (previousKey === undefined) delete process.env.AMADEUS_GOOGLE_TTS_KEY;
+    else process.env.AMADEUS_GOOGLE_TTS_KEY = previousKey;
+  });
+  const details = [
+    { "@type": "type.googleapis.com/google.rpc.QuotaFailure", violations: [
+      { quotaId: "GenerateRequestsPerDayPerProjectPerModel-FreeTier", quotaValue: "10" },
+      { quotaId: "GenerateContentInputTokensPerModelPerMinute-FreeTier", quotaValue: "0" },
+      { quotaId: "GenerateRequestsPerMinutePerProjectPerModel-FreeTier" },
+    ] },
+    { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "3.5s" },
+  ];
+  const mock = t.mock.method(globalThis, "fetch", async () => Response.json({ error: { details } }, { status: 429 }));
+  const request = () => synthesizeSpeech("тест", new AbortController().signal);
+  await assert.rejects(request, { status: 429 });
+  const notice = getTtsQuotaNotice();
+  assert.deepEqual(notice.limits, [
+    { unit: "запросы", period: "сутки", amount: 10 },
+    { unit: "токены", period: "мин", amount: 0 },
+    { unit: "запросы", period: "мин", amount: null },
+  ]);
+  assert.equal(notice.retryAt - notice.observedAt, 3500);
+  mock.mock.mockImplementation(async () => new Response("", { status: 429, headers: { "Retry-After": "5" } }));
+  await assert.rejects(request, { status: 429 });
+  const bare = getTtsQuotaNotice();
+  assert.deepEqual(bare.limits, []);
+  assert.equal(bare.retryAt - bare.observedAt, 5000);
+  assert.equal(mock.mock.callCount(), 2);
+});
+
 test("PC workspace identity survives reordering, reconnects and duplicate hostnames", () => {
   const a = { mode: "pc", bindingId: "a", deviceId: "old-a", deviceLabel: "studio", name: "project" };
   const b = { ...a, bindingId: "b", deviceId: "b-now" };
@@ -689,6 +724,10 @@ test("5. Full HTTP + SSE + Bi-directional Telegram + Capability Gating integrati
   const port = server.address().port;
 
   try {
+    const limits = await apiCall(port, "GET", "/app/api/limits?source=personal");
+    assert.equal(limits.status, 200);
+    assert.equal(limits.data.tts, null);
+
     // A. Create Codex session (auto-creates Telegram topic 4242!)
     const created = await apiCall(port, "POST", "/app/api/sessions", {
       body: { title: "новый диалог", engine: "codex" },

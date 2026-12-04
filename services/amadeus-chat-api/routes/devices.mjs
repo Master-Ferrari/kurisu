@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { synthesizeSpeech } from "../tts.mjs";
+import { getTtsQuotaNotice, synthesizeSpeech } from "../tts.mjs";
 
 import { DESKTOP_LATEST_VERSION, readJsonBody, sendJson } from "./helpers.mjs";
 
@@ -383,7 +383,7 @@ export async function handleDeviceAndMetaRoutes({
       return true;
     }
     if (source === "personal") {
-      sendJson(res, 200, { source: "personal", updatedAt: Date.now(), personal: await fetchPersonal() });
+      sendJson(res, 200, { source: "personal", updatedAt: Date.now(), personal: await fetchPersonal(), tts: getTtsQuotaNotice() });
       return true;
     }
 
@@ -393,7 +393,7 @@ export async function handleDeviceAndMetaRoutes({
       fetchWhisper(),
       fetchPersonal(),
     ]);
-    sendJson(res, 200, { updatedAt: Date.now(), codex, agy, whisper, personal });
+    sendJson(res, 200, { updatedAt: Date.now(), codex, agy, whisper, personal, tts: getTtsQuotaNotice() });
     return true;
   }
 
