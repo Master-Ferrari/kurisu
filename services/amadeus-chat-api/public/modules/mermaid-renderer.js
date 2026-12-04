@@ -1,4 +1,4 @@
-import { PALETTE } from './constants.js';
+import { DEFAULT_FONT_SIZE, PALETTE } from './constants.js';
 
 const MERMAID_CDN_URLS = [
   'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs',
@@ -8,6 +8,13 @@ const MERMAID_CDN_URLS = [
 let mermaidLibPromise = null;
 let renderSeq = 0;
 let lastThemeSig = '';
+let activeFontSize = DEFAULT_FONT_SIZE;
+let activeFontFamily = '"IBM Plex Mono", "PT Mono", monospace';
+
+export function setMermaidFontMetrics(fontSize, fontFamily) {
+  if (Number.isFinite(fontSize) && fontSize > 0) activeFontSize = fontSize;
+  if (typeof fontFamily === 'string' && fontFamily.trim()) activeFontFamily = fontFamily;
+}
 
 /** @type {Map<string, { status: 'loading'|'ready'|'error', dataUrl?: string, width?: number, height?: number, error?: string }>} */
 const diagramCache = new Map();
@@ -24,6 +31,8 @@ function hashStr(str) {
 
 function currentThemeSig() {
   return [
+    activeFontSize,
+    activeFontFamily,
     PALETTE.scheme || 'dark',
     PALETTE.background || '',
     PALETTE.codeBg || '',
@@ -77,8 +86,8 @@ function configureMermaidForPalette(mermaid, themeSig) {
     themeVariables: {
       darkMode: !isLight,
       background: bg,
-      fontFamily: '"IBM Plex Mono", "PT Mono", monospace',
-      fontSize: '13px',
+      fontFamily: activeFontFamily,
+      fontSize: `${activeFontSize}px`,
       primaryColor: cardBg,
       primaryTextColor: fg,
       primaryBorderColor: accent,

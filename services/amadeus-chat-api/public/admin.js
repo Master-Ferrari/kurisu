@@ -1,8 +1,47 @@
 import { FrameMono, textWidth, fitText, wrapWords } from '/app/framemono/index.js';
+import {
+  CELL_H,
+  CELL_W,
+  DEFAULT_FONT_SIZE,
+  FONT_FAMILY_PREF_KEY,
+  FONT_SIZE,
+  FONT_SIZES,
+  FONT_SIZE_PREF_KEY,
+  MONO_FONTS,
+} from '/app/modules/constants.js';
 
-const CELL_W = 8;
-const CELL_H = 14;
-const FONT_SIZE = 12;
+function loadAdminPref(key, fallback) {
+  try {
+    const v = localStorage.getItem(key);
+    return v === null ? fallback : v;
+  } catch {
+    return fallback;
+  }
+}
+
+const activeFontSize = (() => {
+  const n = Number(loadAdminPref(FONT_SIZE_PREF_KEY, String(DEFAULT_FONT_SIZE)));
+  return FONT_SIZES.includes(n) ? n : DEFAULT_FONT_SIZE;
+})();
+
+const activeFontObj = (() => {
+  const saved = loadAdminPref(FONT_FAMILY_PREF_KEY, MONO_FONTS[0].id);
+  return MONO_FONTS.find((f) => f.id === saved) || MONO_FONTS[0];
+})();
+
+const activeFontFamily =
+  !activeFontObj || activeFontObj.id === 'pt-mono'
+    ? '"PT Mono", monospace'
+    : `"${activeFontObj.family}", "PT Mono", monospace`;
+
+const cellMetrics =
+  activeFontSize === FONT_SIZE
+    ? { cellWidth: CELL_W, cellHeight: CELL_H, fontSize: FONT_SIZE }
+    : {
+        cellWidth: Math.max(6, Math.round((CELL_W * activeFontSize) / FONT_SIZE)),
+        cellHeight: Math.max(10, Math.round((CELL_H * activeFontSize) / FONT_SIZE)),
+        fontSize: activeFontSize,
+      };
 
 const PALETTE = {
   background: '#130e20',
@@ -48,8 +87,8 @@ const state = {
 
 function computeGridSize() {
   return {
-    cols: Math.max(76, Math.floor(window.innerWidth / CELL_W)),
-    rows: Math.max(24, Math.floor(window.innerHeight / CELL_H)),
+    cols: Math.max(76, Math.floor(window.innerWidth / cellMetrics.cellWidth)),
+    rows: Math.max(24, Math.floor(window.innerHeight / cellMetrics.cellHeight)),
   };
 }
 
@@ -60,9 +99,10 @@ state.rows = initialSize.rows;
 const frame = new FrameMono({
   columns: state.cols,
   rows: state.rows,
-  cellWidth: CELL_W,
-  cellHeight: CELL_H,
-  fontSize: FONT_SIZE,
+  cellWidth: cellMetrics.cellWidth,
+  cellHeight: cellMetrics.cellHeight,
+  fontSize: cellMetrics.fontSize,
+  fontFamily: activeFontFamily,
   palette: {
     background: PALETTE.background,
     foreground: PALETTE.foreground,

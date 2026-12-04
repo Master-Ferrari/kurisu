@@ -11,6 +11,8 @@ body {
   overflow: hidden;
   overscroll-behavior: none;
   -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
   background: var(--app-bg, #130e20);
   color: var(--app-fg, #e9dce8);
 }

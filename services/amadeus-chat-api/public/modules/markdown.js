@@ -3,8 +3,11 @@ import { PALETTE } from './constants.js';
 import {
   getOrRenderMermaid,
   isMermaidCodeShown,
+  setMermaidFontMetrics,
   toggleMermaidCodeShown,
-} from './mermaid-renderer.js';
+} from './mermaid-renderer.js?v=3.0.5';
+
+export { setMermaidFontMetrics };
 
 let mdUiHandlers = { onRedraw: null, onPreviewImage: null };
 const carouselSlideIndex = new Map();

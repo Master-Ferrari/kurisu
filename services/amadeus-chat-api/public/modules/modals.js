@@ -13,9 +13,9 @@ import {
   quotaBar,
   quotaColor,
 } from './formatters.js';
-import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js';
-import { buildDiffsModal, buildExecsModal } from './diffs-modal.js?v=3.0.4';
-import { buildProjectsOrConvModal } from './projects-modals.js?v=3.0.4';
+import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.5';
+import { buildDiffsModal, buildExecsModal } from './diffs-modal.js?v=3.0.5';
+import { buildProjectsOrConvModal } from './projects-modals.js?v=3.0.5';
 
 /**
  * Shared chat-settings form used BOTH in the `chat-settings` modal overlay ("настройки диалога")

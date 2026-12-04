@@ -31,10 +31,10 @@ import {
   getDeviceDisplayName,
   isDesktopOutdated,
 } from './modules/formatters.js';
-import { buildArtifactsPaneItems as buildArtifactsPaneItemsMod } from './modules/artifacts-pane.js?v=3.0.4';
-import { setMarkdownUiHandlers } from './modules/markdown.js?v=3.0.4';
-import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.4';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.4';
+import { buildArtifactsPaneItems as buildArtifactsPaneItemsMod } from './modules/artifacts-pane.js?v=3.0.5';
+import { setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.5';
+import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.5';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.5';
 
 function loadPref(key, fallback) {
   try {
@@ -399,6 +399,7 @@ function commitFontSize(prev, clamped) {
 
   const applyMetricsAndDraw = () => {
     const metrics = getCellMetrics(state.fontSize);
+    setMermaidFontMetrics(metrics.fontSize, fontFamilyCss(activeFont()));
     const g = computeGridSize();
     state.cols = g.cols;
     state.rows = g.rows;
@@ -560,6 +561,7 @@ function applyFontFamily(fontId, { persist = true, repaint = true } = {}) {
   state.fontId = font.id;
   if (persist) savePref(FONT_FAMILY_PREF_KEY, font.id);
   const css = fontFamilyCss(font);
+  setMermaidFontMetrics(state.fontSize, css);
   if (frame) {
     frame.setFontFamily(css);
   }
@@ -879,6 +881,7 @@ state.rows = initialSize.rows;
 applyTheme(state.themeId, { persist: false, repaint: false });
 
 const initialMetrics = getCellMetrics();
+setMermaidFontMetrics(initialMetrics.fontSize, fontFamilyCss(activeFont()));
 frame = new FrameMono({
   columns: state.cols,
   rows: state.rows,

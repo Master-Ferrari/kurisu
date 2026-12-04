@@ -327,10 +327,6 @@ export class FrameMono {
     this.element.className = 'fm';
     this.element.setAttribute('role', 'group');
     this.element.setAttribute('aria-label', label);
-    this.element.style.font = `${fontSize}px/${cellHeight}px ${fontFamily}`;
-    this.element.style.setProperty('--fm-ch', cellHeight + 'px');
-    this.applyPaletteVars();
-
     this.canvas = document.createElement('canvas');
     this.canvas.setAttribute('aria-hidden', 'true');
     this.layer = document.createElement('div');
@@ -358,6 +354,8 @@ export class FrameMono {
     this.selection.append(this.selectionText);
     this.element.append(this.canvas, this.layer, this.selection);
     this.context = this.canvas.getContext('2d');
+    this.applyFontVars();
+    this.applyPaletteVars();
 
     const cellAt = (e) => {
       const r = this.element.getBoundingClientRect();
@@ -517,9 +515,17 @@ export class FrameMono {
     };
     this.element.addEventListener('keydown', this.onKey);
     this.fontReady = this.styleReady
-      .then(() => document.fonts?.load(`${this.fontSize}px "PT Mono"`))
+      .then(() =>
+        Promise.allSettled([
+          document.fonts?.load(`${this.fontSize}px "PT Mono"`),
+          document.fonts?.load(`${this.fontSize}px ${this.fontFamily}`),
+        ])
+      )
       .then(() => {
-        if (!this.disposed) this.paint();
+        if (!this.disposed) {
+          this.updateSelectionLetterSpacing();
+          this.paint();
+        }
       });
   }
 
@@ -860,10 +866,24 @@ export class FrameMono {
     return this;
   }
 
+  applyFontVars() {
+    this.element.style.font = `${this.fontSize}px/${this.cellHeight}px ${this.fontFamily}`;
+    this.element.style.fontSize = this.fontSize + 'px';
+    this.element.style.lineHeight = this.cellHeight + 'px';
+    this.element.style.fontFamily = this.fontFamily;
+    this.element.style.setProperty('--fm-fs', this.fontSize + 'px');
+    this.element.style.setProperty('--fm-ch', this.cellHeight + 'px');
+    this.element.style.setProperty('--fm-ff', this.fontFamily);
+    this.updateSelectionLetterSpacing();
+  }
+
   updateSelectionLetterSpacing() {
     if (!this.context) return;
     this.context.font = `${this.fontSize}px ${this.fontFamily}`;
-    this.selection.style.letterSpacing = this.cellWidth - this.context.measureText(' ').width + 'px';
+    const rawLs = this.cellWidth - this.context.measureText(' ').width;
+    const lsPx = Math.floor(rawLs * 100) / 100 + 'px';
+    this.selection.style.letterSpacing = lsPx;
+    this.element.style.setProperty('--fm-ls', lsPx);
   }
 
   resize(skipPaint = false) {
@@ -951,8 +971,7 @@ export class FrameMono {
   setFontFamily(fontFamily) {
     if (!fontFamily || fontFamily === this.fontFamily) return this;
     this.fontFamily = fontFamily;
-    this.element.style.font = `${this.fontSize}px/${this.cellHeight}px ${this.fontFamily}`;
-    this.updateSelectionLetterSpacing();
+    this.applyFontVars();
     for (const entry of this.nodes.values()) {
       if (entry.view) {
         entry.view.setFontFamily(fontFamily);
@@ -969,8 +988,7 @@ export class FrameMono {
     this.cellWidth = cellWidth;
     this.cellHeight = cellHeight;
     this.fontSize = fontSize;
-    this.element.style.font = `${fontSize}px/${cellHeight}px ${this.fontFamily}`;
-    this.element.style.setProperty('--fm-ch', cellHeight + 'px');
+    this.applyFontVars();
     for (const entry of this.nodes.values()) {
       if (entry.view) {
         entry.view.setMetrics({ cellWidth, cellHeight, fontSize }, skipPaint);
@@ -1129,7 +1147,7 @@ export class FrameMono {
         this.paint();
       });
       if (tag === 'textarea') {
-        if (item.nativeText && !CSS.supports('caret-shape', 'block')) this.installWideCaret(entry);
+        if (item.nativeText !== false && !CSS.supports('caret-shape', 'block')) this.installWideCaret(entry);
         el.addEventListener('scroll', () => {
           this.updateTextareaScrollbar(entry);
         });
@@ -1193,16 +1211,20 @@ export class FrameMono {
     el.inert = item.x + width <= 0 || item.y + height <= 0 || item.x >= this.columns || item.y >= this.rows;
 
     if (tag === 'input') {
+      const useNative = item.nativeText !== false;
+      el.classList.toggle('fm-native-text', useNative);
       el.type = item.inputType ?? 'text';
       el.placeholder = item.placeholder ?? '';
       el.autocomplete = item.autocomplete ?? 'off';
-      if (document.activeElement !== el) el.value = item.value ?? '';
+      if (document.activeElement !== el && el.value !== (item.value ?? '')) el.value = item.value ?? '';
+      else if (item.forceClear && el.value !== (item.value ?? '')) el.value = item.value ?? '';
       el.maxLength = item.maxLength ?? 512;
       el.disabled = !!item.disabled;
       if (item.inputMode) el.inputMode = item.inputMode;
     } else if (tag === 'textarea') {
-      el.classList.toggle('fm-native-text', !!item.nativeText);
-      el.placeholder = item.nativeText ? item.placeholder ?? '' : '';
+      const useNative = item.nativeText !== false;
+      el.classList.toggle('fm-native-text', useNative);
+      el.placeholder = useNative ? item.placeholder ?? '' : '';
       if (document.activeElement !== el && el.value !== (item.value ?? '')) el.value = item.value ?? '';
       else if (item.forceClear && el.value !== (item.value ?? '')) el.value = item.value ?? '';
       el.disabled = !!item.disabled;
@@ -2175,7 +2197,7 @@ export class FrameMono {
             this.drawScrollbar(entry);
           }
         }
-        if (isFocusedInput || item.nativeText) continue;
+        if (isFocusedInput || item.nativeText !== false) continue;
       }
 
       const rawVal =
@@ -2464,7 +2486,11 @@ export class FrameMono {
   }
 
   repaint() {
+    this.updateSelectionLetterSpacing();
     this.paintCanvas();
+    for (const entry of this.nodes.values()) {
+      entry.view?.repaint();
+    }
   }
 
   drawTo(context, x = 0, y = 0, width = this.columns * this.cellWidth, height = this.rows * this.cellHeight) {

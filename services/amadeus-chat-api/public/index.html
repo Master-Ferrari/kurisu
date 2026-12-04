@@ -29,7 +29,7 @@
       window.addEventListener("error", function (e) {
         var s = document.getElementById("surface");
         if (s && !s.children.length) {
-          s.innerHTML = '<pre style="color:#ff6b98;font:12px/1.5 monospace;padding:24px;white-space:pre-wrap">Amadeus UI error:\n' + String(e.message || e.error || e) + '</pre>';
+          s.innerHTML = '<pre style="color:#ff6b98;font:14px/1.5 \'IBM Plex Mono\',\'PT Mono\',monospace;padding:24px;white-space:pre-wrap">Amadeus UI error:\n' + String(e.message || e.error || e) + '</pre>';
         }
       });
     </script>
