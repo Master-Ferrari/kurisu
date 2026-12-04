@@ -9,7 +9,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
 
-import { parseAgyModelsOutput, parseAgyUsageOutput } from "./agy-engine.mjs";
+import { createAgyEngine, parseAgyModelsOutput, parseAgyUsageOutput } from "./agy-engine.mjs";
 import { buildCodexThreadConfig } from "./codex-engine.mjs";
 import { createAmadeusDb } from "./db.mjs";
 import { createPcApprovals } from "./pc-approvals.mjs";
@@ -522,6 +522,58 @@ test("4. AGY CLI parsers and bwrap sandbox builder work deterministically", () =
   assert.equal(spec.sandboxed, false);
   assert.equal(spec.command, process.execPath);
   fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test("AGY session/load history is not delivered as a new reply", {
+  skip: process.platform === "win32",
+  timeout: 15_000,
+}, async (t) => {
+  const tmp = makeTempDir("amadeus-agy-replay-");
+  const agyBin = path.join(tmp, "agy.cjs");
+  fs.writeFileSync(agyBin, `#!${process.execPath}
+if (process.argv[2] !== "acp") process.exit(0);
+const input = require("node:readline").createInterface({ input: process.stdin });
+const send = (msg) => console.log(JSON.stringify({ jsonrpc: "2.0", ...msg }));
+const sessionId = "test-thread";
+function chunk(text) {
+  return { method: "session/update", params: {
+    sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } },
+  } };
+}
+let resumed = false;
+input.on("line", (line) => {
+  const { id, method } = JSON.parse(line);
+  if (method === "session/load") {
+    resumed = true;
+    const batch = [chunk("old answer"), { id, result: {} }, chunk("scheduled reminder")];
+    console.log(batch.map((msg) => JSON.stringify({ jsonrpc: "2.0", ...msg })).join("\\n"));
+    return;
+  }
+  if (method === "session/prompt") send(chunk(resumed ? "current answer" : "old answer"));
+  send({ id, result: method === "session/new" ? { sessionId } : {} });
+});
+`, { mode: 0o700 });
+
+  const background = Promise.withResolvers();
+  const engine = createAgyEngine({ agyBin, userBase: tmp, onBackgroundTurn: background.resolve });
+  t.after(() => {
+    engine.shutdownAll();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  const session = { owner: USER_OWNER, key: "chat", model: "test-model" };
+  const workspaceEnv = { cwd: tmp, unsandboxed: true };
+  const first = await engine.runTurn({ session, workspaceEnv, text: "first question" });
+  assert.equal(first.text, "old answer");
+  const resumed = await engine.runTurn({
+    session: { ...session, engineThreadId: first.engineThreadId },
+    workspaceEnv: { ...workspaceEnv, cwd: os.tmpdir() },
+    text: "second question",
+  });
+  assert.equal(resumed.text, "current answer");
+  const reminder = await background.promise;
+  assert.equal(reminder.sessionKey, session.key);
+  assert.equal(reminder.text, "scheduled reminder");
 });
 
 test("Telegram turn feedback coalesces drafts, respects flood waits and stops with the turn", async (t) => {

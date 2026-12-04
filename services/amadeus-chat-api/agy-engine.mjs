@@ -158,8 +158,6 @@ export function createAgyEngine({
   const clients = new Map();
   /** @type {Map<string, object>} sessionKey -> active foreground turn */
   const activeTurns = new Map();
-  /** @type {Map<string, { owner: string, sessionKey: string }>} acpSessionId -> session mapping */
-  const acpSessionMap = new Map();
   /** @type {Map<string, object>} acpSessionId -> unsolicited background turn collector */
   const bgTurns = new Map();
   /** @type {Map<string, object>} sessionKey -> pending elicitation question */
@@ -252,7 +250,7 @@ export function createAgyEngine({
       boundDirs: spawnSpec.boundDirs,
       nextId: 1,
       pendingRpc: new Map(),
-      loadedSessions: new Map(), // acpSid -> envSignature
+      loadedSessions: new Map(), // acpSid -> { envSig, sessionKey }
       closed: false,
       stderrTail: "",
       idleTimer: null,
@@ -338,7 +336,7 @@ export function createAgyEngine({
     client.proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...obj }) + "\n");
   }
 
-  function rpcCall(client, method, params = {}, timeoutMs = 30_000, activityHook = null) {
+  function rpcCall(client, method, params = {}, timeoutMs = 30_000, { activityHook, onResult } = {}) {
     return new Promise((resolve, reject) => {
       if (client.closed) return reject(new Error("AGY ACP process is closed"));
       const id = client.nextId++;
@@ -371,6 +369,7 @@ export function createAgyEngine({
       client.pendingRpc.set(id, {
         resolve: (val) => {
           if (timer) clearTimeout(timer);
+          onResult?.(val);
           resolve(val);
         },
         reject: (err) => {
@@ -452,7 +451,8 @@ export function createAgyEngine({
     if (msg.method === "session/update" && msg.params) {
       const acpSid = String(msg.params.sessionId || "");
       const update = msg.params.update;
-      if (!acpSid || !update) return;
+      const loaded = client.loadedSessions.get(acpSid);
+      if (!loaded || !update || clients.get(client.clientKey) !== client) return;
 
       const fgTurn = findForegroundTurnByAcpId(client.owner, acpSid);
       if (fgTurn) {
@@ -462,13 +462,12 @@ export function createAgyEngine({
       }
 
       // Unsolicited background wakeup (e.g. `schedule` timer firing)
-      const mapped = acpSessionMap.get(acpSid);
-      if (mapped && typeof onBackgroundTurn === "function") {
+      if (typeof onBackgroundTurn === "function") {
         let bg = bgTurns.get(acpSid);
         if (!bg) {
           bg = {
-            owner: mapped.owner,
-            sessionKey: mapped.sessionKey,
+            owner: client.owner,
+            sessionKey: loaded.sessionKey,
             acpSessionId: acpSid,
             text: "",
             tools: [],
@@ -707,14 +706,18 @@ export function createAgyEngine({
       hasAmadeus: Boolean(workspaceEnv.mcpAmadeus),
     });
 
+    // Register on the RPC reply itself: a live update may follow in the same stdout read.
+    const registerSession = (sid) => {
+      if (sid) client.loadedSessions.set(sid, { envSig, sessionKey: session.key });
+    };
     if (session.engineThreadId) {
-      if (client.loadedSessions.get(session.engineThreadId) === envSig) {
-        acpSessionMap.set(session.engineThreadId, {
-          owner: String(session.owner),
-          sessionKey: session.key,
-        });
+      const loaded = client.loadedSessions.get(session.engineThreadId);
+      if (loaded?.envSig === envSig) {
+        loaded.sessionKey = session.key;
         return { acpSessionId: session.engineThreadId, rehydrated: false };
       }
+      // ACP replays history as session/update notifications before session/load completes.
+      client.loadedSessions.delete(session.engineThreadId);
       try {
         await rpcCall(
           client,
@@ -724,26 +727,24 @@ export function createAgyEngine({
             cwd: workspaceEnv.cwd,
             mcpServers,
           },
-          SESSION_LOAD_TIMEOUT_MS
+          SESSION_LOAD_TIMEOUT_MS,
+          { onResult: () => registerSession(session.engineThreadId) }
         );
-        client.loadedSessions.set(session.engineThreadId, envSig);
-        acpSessionMap.set(session.engineThreadId, {
-          owner: String(session.owner),
-          sessionKey: session.key,
-        });
         return { acpSessionId: session.engineThreadId, rehydrated: false };
       } catch {
         // Session file missing or incompatible — create a new ACP session below
       }
     }
 
+    const registerNewSession = { onResult: (result) => registerSession(String(result?.sessionId || "")) };
     let created;
     try {
       created = await rpcCall(
         client,
         "session/new",
         { cwd: workspaceEnv.cwd, mcpServers },
-        SESSION_LOAD_TIMEOUT_MS
+        SESSION_LOAD_TIMEOUT_MS,
+        registerNewSession
       );
     } catch (err) {
       if (mcpServers.length > 0 && !/timed out/i.test(String(err?.message))) {
@@ -751,7 +752,8 @@ export function createAgyEngine({
           client,
           "session/new",
           { cwd: workspaceEnv.cwd, mcpServers: [] },
-          SESSION_LOAD_TIMEOUT_MS
+          SESSION_LOAD_TIMEOUT_MS,
+          registerNewSession
         );
       } else {
         throw err;
@@ -760,8 +762,6 @@ export function createAgyEngine({
 
     const newSid = String(created?.sessionId || "");
     if (!newSid) throw new Error("AGY ACP session/new did not return sessionId");
-    client.loadedSessions.set(newSid, envSig);
-    acpSessionMap.set(newSid, { owner: String(session.owner), sessionKey: session.key });
     const hadPriorMessages = Array.isArray(recentMessages) && recentMessages.length > 0;
     return { acpSessionId: newSid, rehydrated: Boolean(session.engineThreadId && hadPriorMessages) };
   }
@@ -887,7 +887,7 @@ export function createAgyEngine({
           prompt: [{ type: "text", text: fullPrompt || "Продолжай." }],
         },
         TURN_INACTIVITY_MS,
-        activityHook
+        { activityHook }
       );
 
       const stopReason = String(promptRes?.stopReason || "");
