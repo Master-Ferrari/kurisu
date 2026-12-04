@@ -920,7 +920,7 @@ class FrameMono {
       const label = buttonText(item.text ?? '', false, true).slice(1, -1);
       if (item.id === this.menuId) {
         const corner = this.menuUp ? '╰' : '╭';
-        return item.compact ? corner + ' ' + label : corner + ' ' + label + '  ';
+        return ' '.repeat(this.actionOffset(item)) + corner + label;
       }
       return item.compact ? '(' + label + ')' : ' (' + label + ') ';
     }
@@ -928,7 +928,7 @@ class FrameMono {
   }
 
   actionOffset(item) {
-    return item.type === 'menu' && !item.compact && item.id !== this.menuId ? 1 : 0;
+    return item.type === 'menu' && !item.compact ? 1 : 0;
   }
 
   actionWidth(item) {
@@ -2196,7 +2196,7 @@ class FrameMono {
     const needsScroll = options.length > visibleRows;
     const totalW = Math.min(this.columns, desiredW + (needsScroll ? 1 : 0));
     const listW = Math.max(2, totalW - (needsScroll ? 1 : 0));
-    const x = Math.max(0, Math.min(item.x, this.columns - totalW));
+    const x = Math.max(0, Math.min(item.x + this.actionOffset(item), this.columns - totalW));
 
     Object.assign(menu.style, {
       left: x * this.cellWidth + 'px',
@@ -2600,7 +2600,7 @@ class FrameMono {
         });
         if (held && ['button', 'menu', 'link'].includes(item.type)) this.emboldenButton(item.x, item.y + i, line);
         if (item.type === 'menu' && item.id === this.menuId && i === 0) {
-          const corner = this.grid.cells[item.y]?.[item.x];
+          const corner = this.grid.cells[item.y]?.[item.x + this.actionOffset(item)];
           if (corner) {
             corner.color = p.foreground;
             corner.embolden = false;

@@ -556,11 +556,11 @@ export class FrameMono {
         const { openUp, openLeft, branchX } = this.menuInfo;
         if (openLeft) {
           const width = branchX - item.x;
-          const prefix = fitText((item.compact ? '' : '  ') + label, width - 1, item.ellipsis ?? true);
+          const prefix = fitText(' '.repeat(this.actionOffset(item) + 1) + label, width, item.ellipsis ?? true);
           return prefix + ' '.repeat(Math.max(0, width - textWidth(prefix))) + (openUp ? '╯' : '╮');
         }
         const corner = openUp ? '╰' : '╭';
-        return item.compact ? corner + ' ' + label : corner + ' ' + label + '  ';
+        return ' '.repeat(this.actionOffset(item)) + corner + label;
       }
       return item.compact ? '(' + label + ')' : ' (' + label + ') ';
     }
@@ -568,7 +568,7 @@ export class FrameMono {
   }
 
   actionOffset(item) {
-    return item.type === 'menu' && !item.compact && item.id !== this.menuId ? 1 : 0;
+    return item.type === 'menu' && !item.compact ? 1 : 0;
   }
 
   actionWidth(item) {
@@ -1854,10 +1854,11 @@ export class FrameMono {
     }
     const needsScroll = options.length > visibleRows;
     const wantedW = Math.min(this.columns, desiredW + Number(needsScroll));
-    const openLeft = item.x + wantedW > this.columns;
-    const triggerW = Math.min(textWidth(this.displayText(item)), item.width ?? this.columns,
+    const leftBracketX = item.x + this.actionOffset(item);
+    const openLeft = leftBracketX + wantedW > this.columns;
+    const triggerW = Math.min(textWidth(this.displayText(item).trimEnd()), item.width ?? this.columns,
       item.marqueeWidth ?? this.columns, this.columns - item.x);
-    const branchX = openLeft ? item.x + Math.max(1, triggerW) - 1 : item.x;
+    const branchX = openLeft ? item.x + Math.max(1, triggerW) - 1 : leftBracketX;
     const totalW = openLeft ? Math.min(wantedW, branchX + 1) : wantedW;
     const x = openLeft ? branchX + 1 - totalW : branchX;
     const listW = totalW - Number(needsScroll);
