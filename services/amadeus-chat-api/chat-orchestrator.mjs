@@ -289,6 +289,7 @@ export function createChatOrchestrator(opts) {
           ? `[Сообщение от @kurisu из соседнего диалога${origin.sessionTitle ? ` «${origin.sessionTitle}»` : ""}${origin.chatRef ? ` (${origin.chatRef})` : ""}]\n\n${cleanUserText}`
           : cleanUserText;
 
+      const feedback = telegramBridge.startTurnFeedback(session);
       try {
         const result = await engine.runTurn({
           session,
@@ -372,6 +373,7 @@ export function createChatOrchestrator(opts) {
           },
         });
 
+        feedback?.finish();
         const { cleanText, files, artifacts, mediaEntries } = collectAssistantMedia(
           ownerStr,
           session,
@@ -446,6 +448,7 @@ export function createChatOrchestrator(opts) {
 
         return savedAssistant;
       } catch (unexpectedErr) {
+        feedback?.finish();
         const errText = `⚠️ ${unexpectedErr?.message || "Внутренняя ошибка хода"}`;
         db.updateMessage(assistantPlaceholder.entryId, {
           text: errText,

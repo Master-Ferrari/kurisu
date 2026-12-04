@@ -593,6 +593,9 @@ test("5. Full HTTP + SSE + Bi-directional Telegram + Capability Gating integrati
     const activeCheck = await apiCall(port, "GET", "/internal/active-runs", { internalOnly: true });
     assert.equal(activeCheck.data.totalActive, 1);
 
+    assert.ok(tgCalls.some(({ method, body }) => method === "sendChatAction"
+      && body.chat_id === Number(ADMIN_OWNER) && body.message_thread_id === 4242 && body.action === "typing"));
+
     releaseTurn();
     codexTurnTrigger = null;
 

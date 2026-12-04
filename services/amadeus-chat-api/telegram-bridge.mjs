@@ -1,3 +1,4 @@
+import { createTurnFeedback } from "./telegram-feedback.mjs";
 import { shortenTopicTitle } from "./topic-titles.mjs";
 import { telegramCall, telegramSendFile } from "./routes/helpers.mjs";
 
@@ -49,7 +50,7 @@ export function createTelegramBridge({
     return next;
   }
 
-  async function callBotWithRetry(method, payload, maxAttempts = 3) {
+  async function callBotWithRetry(method, payload, maxAttempts = 3, signal) {
     const token = typeof getBotToken === "function" ? getBotToken() : getBotToken;
     if (!token) return { ok: false, error: "bot token missing" };
 
@@ -60,7 +61,7 @@ export function createTelegramBridge({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
           redirect: "error",
-          signal: AbortSignal.timeout(15_000),
+          signal: signal || AbortSignal.timeout(15_000),
         });
         const data = await res.json().catch(() => ({}));
         if (res.ok && data?.ok) {
@@ -74,6 +75,7 @@ export function createTelegramBridge({
         return {
           ok: false,
           status: res.status,
+          retryAfter,
           description: String(data?.description || `HTTP ${res.status}`),
         };
       } catch (err) {
@@ -85,6 +87,27 @@ export function createTelegramBridge({
       }
     }
     return { ok: false, error: "exhausted retries" };
+  }
+
+  function startTurnFeedback(session) {
+    const { key, owner, tgThreadId } = session;
+    if (!session.tgMirrorEnabled || !tgThreadId) return null;
+    return createTurnFeedback({
+      owner,
+      threadId: tgThreadId,
+      async call(method, payload, signal) {
+        try {
+          const linked = db.getSession(key, owner);
+          if (!linked?.tgMirrorEnabled || linked.tgThreadId !== tgThreadId) {
+            return { ok: false, status: 403 };
+          }
+          const deadline = AbortSignal.timeout(3000);
+          return await callBotWithRetry(method, payload, 1, signal ? AbortSignal.any([signal, deadline]) : deadline);
+        } catch {
+          return { ok: false };
+        }
+      },
+    });
   }
 
   async function ensureTopicForSession(sessionKey, owner) {
@@ -289,6 +312,7 @@ export function createTelegramBridge({
   }
 
   return {
+    startTurnFeedback,
     ensureTopicForSession,
     renameTopicIfLinked,
     mirrorMessageAsync,

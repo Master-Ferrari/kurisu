@@ -1,5 +1,5 @@
 import { isValidOwner } from "../user-scope.mjs";
-import { readJsonBody, sendJson, telegramCall, telegramSend } from "./helpers.mjs";
+import { readJsonBody, sendJson, telegramSend } from "./helpers.mjs";
 
 const VALID_THINKING = new Set([
   "off",
@@ -819,19 +819,6 @@ export async function handleInternalToolsRoutes({
       ? `[В ответ на сообщение: ${replyToBody.slice(0, 600)}]\n\n${rawText}`
       : rawText;
 
-    const sendTyping = () => {
-      if (!botToken) return;
-      telegramCall(
-        botToken,
-        "sendChatAction",
-        { chat_id: owner, message_thread_id: threadId, action: "typing" },
-        fetchImpl
-      ).catch(() => {});
-    };
-    sendTyping();
-    const typingTimer = setInterval(sendTyping, 4500);
-    typingTimer.unref?.();
-
     try {
       const started = chatOrchestrator.startTurn({
         sessionKey: linked.key,
@@ -841,7 +828,6 @@ export async function handleInternalToolsRoutes({
         origin: { source: "telegram" },
         inboundTgMessageId: messageId,
       });
-      started.completionPromise.finally(() => clearInterval(typingTimer));
       sendJson(res, 200, {
         ok: true,
         claimed: true,
@@ -851,7 +837,6 @@ export async function handleInternalToolsRoutes({
       });
       return true;
     } catch (err) {
-      clearInterval(typingTimer);
       await replyTg(`⚠️ ${err?.message || "Не удалось запустить ход"}`);
       sendJson(res, 200, {
         ok: true,
