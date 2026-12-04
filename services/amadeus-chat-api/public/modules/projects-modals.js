@@ -453,8 +453,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           y: 0,
           text: cancelText,
           disabled: Boolean(m.busy),
-          color: PALETTE.muted,
-          intent: 'danger',
+          color: PALETTE.positive,
           onActivate: () => {
             state.modal = null;
             draw();

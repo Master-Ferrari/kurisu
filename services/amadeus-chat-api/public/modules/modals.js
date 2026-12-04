@@ -1436,13 +1436,15 @@ export function buildModalOverlay(ctx) {
     const engine = m.engine === 'agy' && canAgy ? 'agy' : 'openclaw';
     const w = Math.min(state.cols - 4, 66);
 
+    const fieldWidth = w - 5;
+    const fitButton = text => `[${fitText(text.slice(1, -1), fieldWidth - 2, true)}]`;
     const curProjId = m.projectId || '';
     const projects = state.projects || [];
     const curProj = projects.find((p) => p.id === curProjId) || null;
-    const projLbl = curProj
+    const projLbl = fitButton(curProj
       ? `[проект:${fitText(curProj.name, 14, true)}]`
-      : '[проект:без проекта]';
-    const projMenuW = textWidth(projLbl) + 2;
+      : '[проект:без проекта]');
+    const projMenuW = textWidth(projLbl);
     const projOptions = [
       {
         text: (!curProj ? '● ' : '  ') + 'без проекта',
@@ -1461,7 +1463,7 @@ export function buildModalOverlay(ctx) {
     ];
 
     const ws = m.workspace || { mode: 'none' };
-    const wsShort = formatWorkspaceBadge(ws, state.me?.devices, fitText);
+    const wsShort = fitButton(formatWorkspaceBadge(ws, state.me?.devices, fitText));
     const wsBtnW = textWidth(wsShort);
 
     const eligibleModels = (state.models || []).filter((mm) =>
@@ -1475,8 +1477,8 @@ export function buildModalOverlay(ctx) {
     const curModelShort = curModelObj
       ? (curModelObj.id.includes('/') ? curModelObj.id.split('/').pop() : curModelObj.id)
       : 'по умолчанию';
-    const modelLbl = `[модель:${fitText(curModelShort, Math.max(10, Math.min(20, w - 18)), true)}]`;
-    const modelMenuW = textWidth(modelLbl) + 2;
+    const modelLbl = fitButton(`[модель:${fitText(curModelShort, Math.max(10, Math.min(20, w - 18)), true)}]`);
+    const modelMenuW = textWidth(modelLbl);
     const modelOptions = [
       {
         text: (!curModelObj ? '● ' : '  ') + 'по умолчанию',
@@ -1506,8 +1508,8 @@ export function buildModalOverlay(ctx) {
       ? curModelObj.thinkingOptions
       : ['low', 'medium', 'high', 'xhigh', 'max'];
     const curThink = m.thinkingLevel || '';
-    const thinkLbl = `[усердие:${curThink || 'по умолчанию'}]`;
-    const thinkMenuW = textWidth(thinkLbl) + 2;
+    const thinkLbl = fitButton(`[усердие:${curThink || 'по умолчанию'}]`);
+    const thinkMenuW = textWidth(thinkLbl);
     const thinkOptions = [
       {
         text: (!curThink ? '● ' : '  ') + 'по умолчанию',
@@ -1527,26 +1529,35 @@ export function buildModalOverlay(ctx) {
 
     const curMirrorTg = m.mirrorTelegram !== undefined ? Boolean(m.mirrorTelegram) : true;
     const curRo = Boolean(m.readOnly);
-    const tgBtnTxt = `[дублировать в тг: ${curMirrorTg ? 'вкл' : 'выкл'}]`;
-    const roBtnTxt = `[только чтение: ${curRo ? 'вкл' : 'выкл'}]`;
+    const tgBtnTxt = `[${fieldWidth < 23 ? 'тг' : 'дублировать в тг'}: ${curMirrorTg ? 'вкл' : 'выкл'}]`;
+    const roBtnTxt = `[${fieldWidth < 20 ? 'чтение' : 'только чтение'}: ${curRo ? 'вкл' : 'выкл'}]`;
 
-    let ry = canAgy ? 9 : 6;
-    const projWsInline = 3 + projMenuW + 2 + wsBtnW <= w - 3;
+    const cxBtnTxt = engine === 'openclaw' ? '[● codex]' : '[codex]';
+    const agyBtnTxt = engine === 'agy' ? '[● antigravity]' : '[antigravity]';
+    const codexX = 11 + textWidth(cxBtnTxt) <= w - 2 ? 11 : 3;
+    const codexY = codexX === 11 ? 6 : 7;
+    const agyInlineX = codexX + textWidth(cxBtnTxt) + 2;
+    const agyInline = agyInlineX + textWidth(agyBtnTxt) <= w - 2;
+    const agyY = agyInline ? codexY : codexY + 1;
+    let ry = canAgy ? agyY + 3 : 6;
+    const secondX = 3 + Math.max(projMenuW, modelMenuW, textWidth(tgBtnTxt)) + 2;
+    const projWsInline = secondX + wsBtnW <= w - 3;
     const projY = ry;
     const wsY = projWsInline ? ry : ry + 2;
     ry = wsY + 2;
 
-    const modelThinkInline = 3 + modelMenuW + 2 + thinkMenuW <= w - 3;
+    const modelThinkInline = secondX + thinkMenuW <= w - 3;
     const modelY = ry;
     const thinkY = modelThinkInline ? ry : ry + 2;
     ry = thinkY + 2;
 
-    const tgRoInline = 3 + textWidth(tgBtnTxt) + 2 + textWidth(roBtnTxt) <= w - 3;
+    const tgRoInline = secondX + textWidth(roBtnTxt) <= w - 3;
     const tgY = ry;
     const roY = tgRoInline ? ry : ry + 2;
-    const divY = roY + 2;
-    const btnY = divY + 1;
-    const h = divY + 3;
+    const h = roY + 3;
+    const createText = m.busy ? '[создание…]' : '[создать]';
+    const cancelText = '[отмена]';
+    const cancelX = w - textWidth(cancelText) - 2;
 
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.max(1, Math.floor((state.rows - h) / 2));
@@ -1579,11 +1590,9 @@ export function buildModalOverlay(ctx) {
         y: 0,
         width: w,
         height: h,
-        title: 'новый диалог',
+        title: fitText('новый диалог', cancelX - 5, true),
         color: PALETTE.positive,
-        dividers: [divY],
       },
-      modalCloseBtn('np-close', w),
       { id: 'np-lbl', type: 'text', x: 3, y: 2, width: w - 6, text: 'название диалога:', color: PALETTE.muted },
       {
         id: 'np-input',
@@ -1601,15 +1610,13 @@ export function buildModalOverlay(ctx) {
     ];
 
     if (canAgy) {
-      const cxBtnTxt = engine === 'openclaw' ? '[● codex]' : '[codex]';
-      const agyBtnTxt = engine === 'agy' ? '[● antigravity]' : '[antigravity]';
       modalItems.push(
         { id: 'np-eng-lbl', type: 'text', x: 3, y: 6, width: 9, text: 'движок:', color: PALETTE.muted },
         {
           id: 'np-eng-oc',
           type: 'button',
-          x: 12,
-          y: 6,
+          x: codexX,
+          y: codexY,
           text: cxBtnTxt,
           color: engine === 'openclaw' ? PALETTE.positive : PALETTE.muted,
           onActivate: () => {
@@ -1621,8 +1628,8 @@ export function buildModalOverlay(ctx) {
         {
           id: 'np-eng-agy',
           type: 'button',
-          x: 12 + textWidth(cxBtnTxt) + 2,
-          y: 6,
+          x: agyInline ? agyInlineX : 3,
+          y: agyY,
           text: agyBtnTxt,
           color: engine === 'agy' ? PALETTE.positive : PALETTE.muted,
           onActivate: () => {
@@ -1637,7 +1644,7 @@ export function buildModalOverlay(ctx) {
           id: 'np-agy-warn',
           type: 'text',
           x: 3,
-          y: 7,
+          y: agyY + 1,
           width: w - 6,
           text: 'agy не поддерживает откат сообщений',
           color: PALETTE.amber,
@@ -1649,6 +1656,7 @@ export function buildModalOverlay(ctx) {
       {
         id: 'np-proj',
         type: 'menu',
+        compact: true,
         x: 3,
         y: projY,
         width: projMenuW,
@@ -1660,7 +1668,7 @@ export function buildModalOverlay(ctx) {
       {
         id: 'np-ws',
         type: 'button',
-        x: projWsInline ? 3 + projMenuW + 2 : 3,
+        x: projWsInline ? secondX : 3,
         y: wsY,
         text: wsShort,
         color: ws.mode !== 'none' ? PALETTE.positive : PALETTE.muted,
@@ -1670,6 +1678,7 @@ export function buildModalOverlay(ctx) {
       {
         id: 'np-model',
         type: 'menu',
+        compact: true,
         x: 3,
         y: modelY,
         width: modelMenuW,
@@ -1681,7 +1690,8 @@ export function buildModalOverlay(ctx) {
       {
         id: 'np-think',
         type: 'menu',
-        x: modelThinkInline ? 3 + modelMenuW + 2 : 3,
+        compact: true,
+        x: modelThinkInline ? secondX : 3,
         y: thinkY,
         width: thinkMenuW,
         text: thinkLbl,
@@ -1704,7 +1714,7 @@ export function buildModalOverlay(ctx) {
       {
         id: 'np-ro',
         type: 'button',
-        x: tgRoInline ? 3 + textWidth(tgBtnTxt) + 2 : 3,
+        x: tgRoInline ? secondX : 3,
         y: roY,
         text: roBtnTxt,
         color: curRo ? PALETTE.positive : PALETTE.muted,
@@ -1716,9 +1726,9 @@ export function buildModalOverlay(ctx) {
       {
         id: 'np-ok',
         type: 'button',
-        x: 3,
-        y: btnY,
-        text: m.busy ? '[создание…]' : '[создать]',
+        x: w - textWidth(createText) - 2,
+        y: h - 1,
+        text: createText,
         disabled: Boolean(m.busy),
         color: PALETTE.positive,
         onActivate: submit,
@@ -1726,12 +1736,11 @@ export function buildModalOverlay(ctx) {
       {
         id: 'np-cancel',
         type: 'button',
-        x: 18,
-        y: btnY,
-        text: '[отмена]',
+        x: cancelX,
+        y: 0,
+        text: cancelText,
         disabled: Boolean(m.busy),
-        color: PALETTE.muted,
-        intent: 'danger',
+        color: PALETTE.positive,
         onActivate: () => {
           state.modal = null;
           draw();
