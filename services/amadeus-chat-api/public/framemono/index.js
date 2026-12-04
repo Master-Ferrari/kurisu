@@ -298,6 +298,54 @@ const defaults = {
   scheme: 'dark',
 };
 
+function enableRightClickPaste(el) {
+  let suppressMenu = false;
+  let nativeMenuNext = false;
+  el.addEventListener('pointerdown', async (event) => {
+    suppressMenu = false;
+    if (!event.isTrusted || event.pointerType !== 'mouse' || event.button !== 2 ||
+        el.disabled || el.readOnly || el.selectionStart === null) return;
+    if (nativeMenuNext) {
+      nativeMenuNext = false;
+      return;
+    }
+    const runtime = window.runtime;
+    if (!runtime?.ClipboardGetText && !navigator.clipboard?.readText) return;
+    suppressMenu = true;
+    event.preventDefault();
+    const { value, selectionStart: start, selectionEnd: end } = el;
+    el.focus({ preventScroll: true });
+    el.setSelectionRange(start, end, el.selectionDirection);
+    let text;
+    try {
+      text = runtime?.ClipboardGetText ? await runtime.ClipboardGetText() : await navigator.clipboard.readText();
+    } catch {
+      nativeMenuNext = true;
+      if (el === document.activeElement) {
+        el.setCustomValidity('нет доступа к буферу обмена. используйте обычную вставку или нажмите ПКМ ещё раз.');
+        el.reportValidity();
+        el.setCustomValidity('');
+      }
+      return;
+    }
+    if (!text || el !== document.activeElement || el.disabled || el.readOnly ||
+        el.value !== value || el.selectionStart !== start || el.selectionEnd !== end) return;
+    text = text.replace(/\r\n?/g, '\n');
+    if (el.tagName === 'INPUT') text = text.replace(/\n/g, '');
+    if (el.maxLength >= 0) text = text.slice(0, Math.max(0, el.maxLength - value.length + end - start));
+    if (!text) return;
+    // The browser's editing command preserves undo and sends the normal input event.
+    if (!document.execCommand('insertText', false, text)) {
+      el.setRangeText(text, start, end, 'end');
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste', data: text }));
+    }
+  });
+  el.addEventListener('contextmenu', (event) => {
+    if (suppressMenu && event.button === 2) event.preventDefault();
+    suppressMenu = false;
+  });
+}
+
 /** Fixed-cell canvas surface; all coordinates and widths are integer cells. */
 export class FrameMono {
   constructor({
@@ -1233,6 +1281,7 @@ export class FrameMono {
         }
         current.onActivate?.(e);
       });
+      if (tag === 'input' || tag === 'textarea') enableRightClickPaste(el);
       el.addEventListener('input', () => {
         entry.item.value = el.value;
         entry.item.onInput?.(el.value);
