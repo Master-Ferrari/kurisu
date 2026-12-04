@@ -237,6 +237,9 @@ export function buildSandboxSpawn({
     args.push("--ro-bind", PC_MCP_SCRIPT, PC_MCP_SCRIPT);
   }
 
+  const personaPath = path.join(__dirname, "persona", "kurisu.md");
+  if (!isAlreadyMounted(personaPath)) args.push("--ro-bind", personaPath, personaPath);
+
   args.push("--bind", ownerRoot, ownerRoot);
 
   const boundSet = new Set();
@@ -258,7 +261,7 @@ export function buildSandboxSpawn({
 }
 
 export function formatPromptText({ text = "", workspaceHint = "", attachmentPaths = [] } = {}) {
-  const sections = [];
+  const sections = ["[Здесь тебя зовут Курису. Говори о себе в женском роде. При флирте, вопросах о тебе или непринуждённой болтовне прочти свой образ через read_persona.]"];
   if (workspaceHint) sections.push(workspaceHint);
   if (Array.isArray(attachmentPaths) && attachmentPaths.length > 0) {
     const list = attachmentPaths

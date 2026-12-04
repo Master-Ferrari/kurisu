@@ -589,7 +589,12 @@ const SEND_TO_CHAT_TOOL = {
 const INTER_CHAT_TOOLS = [CHAT_REF_TOOL, SEND_TO_CHAT_TOOL];
 
 const ACTIVE_TOOLS = ONLY_LEGACY
-  ? INTER_CHAT_TOOLS
+  ? [...INTER_CHAT_TOOLS, {
+      name: "read_persona",
+      description: "Read Kurisu’s character and speech guide.",
+      annotations: { readOnlyHint: true, openWorldHint: false },
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    }]
   : [...TOOLS, ...(LEGACY_API_URL && LEGACY_TOKEN ? INTER_CHAT_TOOLS : [])];
 
 const TOOL_ALIASES = {
@@ -668,6 +673,11 @@ rl.on("line", (line) => {
           return;
         }
         let payload;
+        if (name === "read_persona") {
+          const guide = await fs.readFile(new URL("./persona/kurisu.md", import.meta.url), "utf8");
+          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: guide }] } });
+          return;
+        }
         if (name === "read_chat") {
           payload = await callLegacyChatBridge({ ...args, action: "read" }, 25_000);
         } else if (name === "send_to_chat") {

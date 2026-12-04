@@ -1129,10 +1129,12 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
       { jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "send_to_chat", arguments: { ref: chatARef, message: "Пишу сам себе", waitForReply: true } } },
       { jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "send_to_chat", arguments: { ref: chatBRef, message: "Привет из чата А!", waitForReply: true } } },
       { jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "read_chat", arguments: { ref: chatBRef } } },
+      { jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "read_persona", arguments: {} } },
     ]);
-    assert.equal(mcpResponses.length, 9);
+    assert.equal(mcpResponses.length, 10);
+    assert.match(mcpResponses[9].result.content[0].text, /Макисе Курису/);
     const listedTools = mcpResponses[0].result.tools.map((t) => t.name);
-    assert.deepEqual(listedTools, ["read_chat", "send_to_chat"]);
+    assert.deepEqual(listedTools, ["read_chat", "send_to_chat", "read_persona"]);
     const readChatToolDef = mcpResponses[0].result.tools.find((t) => t.name === "read_chat");
     const sendChatToolDef = mcpResponses[0].result.tools.find((t) => t.name === "send_to_chat");
     assert.equal(readChatToolDef.annotations?.readOnlyHint, true);
