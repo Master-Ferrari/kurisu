@@ -107,6 +107,11 @@ function measureRenderedItemsWidth(arr) {
   return maxW;
 }
 
+function playbackTime(seconds) {
+  const whole = Math.floor(seconds);
+  return Math.floor(whole / 60) + ':' + String(whole % 60).padStart(2, '0');
+}
+
 function addMessageFooter(items, idx, y, innerW, alignRight, color, menu, media, timestamp, toggle) {
   const edge = alignRight ? Math.max(4, innerW - 2) : 1;
   const available = alignRight ? edge : Math.max(1, innerW - 2);
@@ -1185,6 +1190,9 @@ export function buildMessageItems(ctx, innerW, viewH) {
       { id: `tts-pause-${idx}`, type: 'button', text: player.paused ? '[▶]' : '[Ⅱ]', label: player.paused ? 'продолжить' : 'пауза', onActivate: player.togglePause },
       { id: `tts-stop-${idx}`, type: 'button', text: '[■]', label: 'стоп', onActivate: player.stop },
       { id: `tts-back-${idx}`, type: 'button', text: '[-5]', label: 'назад на пять секунд', onActivate: player.rewind },
+      { id: `tts-status-${idx}`, type: 'text', text: player.processing
+        ? `${BRAILLE_SPINNER[state.animFrame % BRAILLE_SPINNER.length]} обработка`
+        : `${playbackTime(player.elapsed)}/${playbackTime(player.duration)}` },
     ] : [];
     y = addMessageFooter(items, idx, y, innerW, alignRight, railColor, menuOpts, media, tsLabel, foldButton);
     y += 2;

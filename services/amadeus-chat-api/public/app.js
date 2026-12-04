@@ -3123,7 +3123,7 @@ function buildMainItems() {
 
 let lastAnimTickAt = 0;
 function syncBlinkTimer() {
-  const anyWorking = Boolean(state.streamingRunId) || Boolean(state.loadingHistory) || Boolean(state.loadingSessions) || state.sessions.some((s) => s.hasActiveRun);
+  const anyWorking = speechPlayer.processing || Boolean(state.streamingRunId) || Boolean(state.loadingHistory) || Boolean(state.loadingSessions) || state.sessions.some((s) => s.hasActiveRun);
   if (anyWorking && !state.blinkTimer) {
     lastAnimTickAt = performance.now();
     const tick = (now) => {
