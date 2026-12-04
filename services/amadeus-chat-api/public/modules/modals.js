@@ -350,7 +350,7 @@ export function buildChatSettingsCardItems(
   return { width: w, height: h, items };
 }
 
-export function buildModalOverlay(ctx) {
+export function buildModalOverlay(ctx, m = ctx.state.modal) {
   const {
     state,
     frame,
@@ -400,7 +400,6 @@ export function buildModalOverlay(ctx) {
     editSelfChatMessage,
     copyCode,
   } = ctx;
-  const m = state.modal;
   if (!m) return null;
 
   const modalCloseBtn = (id, w, onClose = () => { state.modal = null; draw(); }) => ({
@@ -2168,6 +2167,34 @@ export function buildModalOverlay(ctx) {
           onActivate: submitAnswers,
         },
         { id: 'aq-hide', type: 'button', x: 24, y: h - 2, text: '[свернуть]', color: PALETTE.muted, onActivate: () => { state.modal = null; draw(); } },
+      ],
+    };
+  }
+
+  if (m.kind === 'pair-device') {
+    const w = Math.min(state.cols - 4, 72);
+    const stacked = w < 32;
+    const h = 10 + Number(stacked) + Number(Boolean(m.error));
+    const by = h - (stacked ? 3 : 2);
+    return {
+      id: 'modal-overlay', type: 'overlay', label: 'подключение среды',
+      x: Math.floor((state.cols - w) / 2), y: Math.floor((state.rows - h) / 2),
+      width: w, height: h, onDismiss: ctx.hidePairing,
+      items: [
+        { id: 'pair-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'подключение среды',
+          color: PALETTE.positive, dividers: [by - 2] },
+        modalCloseBtn('pair-hide', w, ctx.hidePairing),
+        { id: 'pair-question', type: 'rich', x: 3, y: 2, width: w - 6,
+          runs: [{ text: 'подключить этот пк?', color: PALETTE.positive, bold: true }] },
+        { id: 'pair-device', type: 'text', x: 3, y: 4, width: w - 6,
+          text: m.label || state.pcMount?.deviceLabel || 'пк', color: PALETTE.muted, marquee: true },
+        { id: 'pair-code', type: 'text', x: 3, y: 5, width: w - 6, text: 'код: ' + m.match, color: PALETTE.positive },
+        ...(m.error ? [{ id: 'pair-error', type: 'text', x: 3, y: 6, width: w - 6,
+          text: m.error, color: PALETTE.muted, marquee: true }] : []),
+        { id: 'pair-yes', type: 'button', x: 3, y: by, text: '[подтвердить]', disabled: Boolean(m.busy),
+          color: PALETTE.positive, onActivate: () => ctx.approvePendingDevice(m, true) },
+        { id: 'pair-no', type: 'button', x: stacked ? 3 : w - textWidth('[отклонить]') - 3, y: by + Number(stacked),
+          text: '[отклонить]', disabled: Boolean(m.busy), color: PALETTE.muted, onActivate: () => ctx.approvePendingDevice(m, false) },
       ],
     };
   }

@@ -47,7 +47,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.8';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.9';
 
 function loadPref(key, fallback) {
   try {
@@ -2012,6 +2012,8 @@ function getUiCtx() {
     loadVmDirs,
     bindWorkspace,
     respondToPcApproval,
+    approvePendingDevice,
+    hidePairing,
     updatePcStatus,
     refreshMe,
     openArtifactsView,
@@ -2044,7 +2046,7 @@ function buildArtifactsPaneItems(rightX, panelTop, rightW, panelH) {
 }
 
 function buildModalOverlay() {
-  const overlay = buildModalOverlayMod(getUiCtx());
+  const overlay = buildModalOverlayMod(getUiCtx(), visiblePairing() || state.modal);
   if (overlay && overlay.type === 'overlay') {
     overlay.scrimTopRows = 1;
     overlay.y = Math.max(1, Number(overlay.y || 1));
@@ -2949,7 +2951,7 @@ function buildMainItems() {
     (6 + textWidth(fsValStr)) + 1 +
     (6 + textWidth(thFullLbl)) + 1 +
     (6 + textWidth(ffFullLbl));
-  const minLeftReserve = state.pendingPairing ? 52 : 24;
+  const minLeftReserve = 24;
   const footerFitsFull = sxRight - fullFooterBtnsW > minLeftReserve;
 
   if (footerFitsFull) {
@@ -3076,11 +3078,12 @@ function buildMainItems() {
     }
   }
 
-  // Left: purely status (+ 1-click pairing confirm if a new PC is awaiting enrollment)
-  const availableW = Math.max(0, sxRight - 2);
-  const maxStatusW = state.pendingPairing && !state.notice && availableW >= 33 ? availableW - 26 : availableW;
+  const maxStatusW = Math.max(0, sxRight - 2);
   let statusDisplayW = 0;
-  if (state.notice) {
+  if (state.pendingPairing?.hidden) {
+    items.push({ id: 'st-pair-open', type: 'button', x: 1, y: statusY, text: '[подключение пк]',
+      color: PALETTE.positive, onActivate: () => { state.pendingPairing.hidden = false; draw(); } });
+  } else if (state.notice) {
     const msg = '✦ ' + state.notice;
     statusDisplayW = Math.min(maxStatusW, textWidth(msg));
     items.push({ id: 'st-status', type: 'text', x: 1, y: statusY, width: statusDisplayW, text: msg, color: PALETTE.amber });
@@ -3091,18 +3094,6 @@ function buildMainItems() {
       items.push({ id: 'st-link-' + statusDisplayW, type: 'text', x: 1 + statusDisplayW, y: statusY,
         width, text: token.text, color: token.online ? PALETTE.green : PALETTE.muted });
       statusDisplayW += width;
-    }
-  }
-
-  if (!state.notice && state.pendingPairing) {
-    const req = state.pendingPairing;
-    const appTxt = `[✓ подтвердить ${req.match}]`;
-    const px = 1 + statusDisplayW + 2;
-    if (px + textWidth(appTxt) + 5 < sxRight) {
-      items.push(
-        { id: 'st-pair-ok', type: 'button', x: px, y: statusY, text: appTxt, color: PALETTE.positive, onActivate: () => approvePendingDevice(req, true) },
-        { id: 'st-pair-no', type: 'button', x: px + textWidth(appTxt) + 1, y: statusY, text: '[X]', color: PALETTE.muted, intent: 'danger', onActivate: () => approvePendingDevice(req, false) }
-      );
     }
   }
 
@@ -3330,11 +3321,25 @@ const unlockAudioOnce = async () => {
 window.addEventListener('pointerdown', unlockAudioOnce, { passive: true });
 window.addEventListener('keydown', unlockAudioOnce, { passive: true });
 
+function visiblePairing() {
+  const req = state.pendingPairing;
+  return state.authed && state.screen === 'main' && req && !req.hidden ? req : null;
+}
+
+function hidePairing() {
+  const req = visiblePairing();
+  if (req && !req.busy) {
+    req.hidden = true;
+    draw();
+  }
+}
+
 function updatePcStatus(st) {
   state.pcMount = st || { connected: false };
-  if (state.pcMount.connected) {
+  if (state.pcMount.connected || state.pendingPairing?.match !== state.pcMount.match) {
     state.pendingPairing = null;
-  } else if (state.pcMount.match && !state.pendingPairing) {
+  }
+  if (!state.pcMount.connected && state.pcMount.match && !state.pendingPairing) {
     pollPendingPairing();
   }
   draw();
@@ -3343,12 +3348,16 @@ function updatePcStatus(st) {
 async function pollPendingPairing() {
   if (state.pairingPollInFlight) return;
   state.pairingPollInFlight = true;
+  const epoch = state.authEpoch;
   try {
     const data = await api('/app/api/devices/pending');
     const reqs = Array.isArray(data.requests) ? data.requests : [];
-    const matched = state.pcMount.match ? reqs.find((r) => r.match === state.pcMount.match) || reqs[0] : reqs[0];
-    if (matched) {
-      state.pendingPairing = matched;
+    if (epoch !== state.authEpoch || state.pcMount.connected || !state.pcMount.match) return;
+    const matched = reqs.find((r) => r.match === state.pcMount.match);
+    if (matched && matched.id !== state.pendingPairing?.id) {
+      state.pendingPairing = { ...matched, kind: 'pair-device' };
+      playSfx('question');
+      notifyUser('Amadeus · подключение пк', matched.label || 'нужно подтверждение');
       draw();
     }
   } catch {
@@ -3358,14 +3367,19 @@ async function pollPendingPairing() {
 }
 
 async function approvePendingDevice(req, approve) {
+  if (req !== state.pendingPairing || req.busy) return;
+  req.busy = true;
+  req.error = '';
+  draw();
   try {
     await api(approve ? '/app/api/devices/approve' : '/app/api/devices/deny', {
       method: 'POST',
       body: JSON.stringify({ id: req.id, topic: req.topic ?? 0 }),
     });
-    state.pendingPairing = null;
+    if (state.pendingPairing === req) state.pendingPairing = null;
     showNotice(approve ? `ПК «${req.label || 'PC'}» подтверждён!` : 'запрос подключения отклонён');
   } catch (err) {
+    if (state.pendingPairing !== req) return;
     if (String(err?.message || '').toLowerCase().includes('unavailable')) {
       state.pendingPairing = null;
       draw();
@@ -3373,7 +3387,9 @@ async function approvePendingDevice(req, approve) {
       showNotice('запрос устарел — проверяю актуальный…');
       return;
     }
-    showNotice('ошибка подтверждения: ' + err.message);
+    req.busy = false;
+    req.error = 'ошибка подтверждения: ' + err.message;
+    draw();
   }
 }
 
@@ -3587,6 +3603,7 @@ function jumpChatSearchMatch(delta) {
 }
 
 window.addEventListener('keydown', (e) => {
+  if (visiblePairing()) return;
   if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyF' || e.key.toLowerCase() === 'f')) {
     if (state.screen === 'main' && state.rightView === 'chat' && !state.modal) {
       e.preventDefault();
@@ -6034,6 +6051,11 @@ window.addEventListener('keydown', (e) => {
     enterWorkspace();
     return;
   }
+  if (e.key === 'Escape' && visiblePairing()) {
+    e.preventDefault();
+    hidePairing();
+    return;
+  }
   if (e.key === 'Escape' && state.modal) {
     e.preventDefault();
     if (state.modal.kind === 'approval') return void respondToPcApproval(state.modal, 'deny');
@@ -6293,6 +6315,10 @@ window.addEventListener('beforeunload', () => {
 
 // Android WebView hardware Back button integration
 window.__amadeusBack = () => {
+  if (visiblePairing()) {
+    hidePairing();
+    return true;
+  }
   if (state.voiceRec?.status === 'recording') {
     stopVoiceRecording(true);
     return true;
@@ -6352,6 +6378,7 @@ async function loadAuthenticatedData({ epoch = state.authEpoch, openWorkspaceIfP
   state.authed = true;
   state.authChecking = false;
   applyMe(meRes);
+  if (!state.pcMount?.connected && state.pcMount?.match && !state.pendingPairing) pollPendingPairing();
   lastMeCheck = Date.now();
   if (state.me.thinkingDefault) state.thinking = state.me.thinkingDefault;
   if (state.modal?.kind === 'login-code') {
