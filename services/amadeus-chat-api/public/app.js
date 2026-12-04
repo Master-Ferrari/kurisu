@@ -149,6 +149,7 @@ const state = {
   defaultModel: '',
   sessions: [],
   projects: [],
+  sidebarProjectOrder: [],
   ungroupedDefaults: { workspace: { mode: 'none' }, model: '', thinkingLevel: '' },
   activeKey: null,
   messages: [],
@@ -1591,10 +1592,13 @@ function buildSessionItems(innerW) {
   const showTags = innerW >= 24 + tagColW + 2;
   const rightColW = (showTags ? tagColW : 0) + (showTags && showDate ? 1 : 0) + (showDate ? dateColW : 0);
 
-  const projectsList = Array.isArray(state.projects) ? state.projects : [];
-  const validProjectIds = new Set(projectsList.map((p) => p.id));
-  const pinned = state.sessions.filter((s) => s.pinned);
-  const ungrouped = state.sessions.filter((s) => !s.pinned && (!s.projectId || !validProjectIds.has(s.projectId)));
+  const projectsList = orderedSidebarProjects();
+  const sessionsByProject = new Map(projectsList.map(({ id }) => [id, []]));
+  const ungrouped = [];
+  // The sessions API already orders pins first, then by most recent activity.
+  for (const session of state.sessions) {
+    (sessionsByProject.get(session.projectId) ?? ungrouped).push(session);
+  }
 
   const renderSessionRow = (s) => {
     const isActive = s.key === state.activeKey;
@@ -1688,14 +1692,6 @@ function buildSessionItems(innerW) {
     y++;
   };
 
-  // 1. Pinned group (★ ЗАКРЕП)
-  if (pinned.length) {
-    items.push({ id: 'grp-ЗАКРЕП', type: 'text', x: 1, y: y++, width: Math.max(1, innerW - 2), text: '★ ЗАКРЕП', color: PALETTE.muted });
-    for (const s of pinned) renderSessionRow(s);
-    y++;
-  }
-
-  // 2. Button (новый проект) right below pinned (same muted color as (новый диалог) and (поиск))
   items.push({
     id: 'btn-new-custom-project',
     type: 'button',
@@ -1719,9 +1715,11 @@ function buildSessionItems(innerW) {
   });
   y++;
 
-  // 3. Collapsible custom project groups
-  for (const proj of projectsList) {
-    const pSessions = state.sessions.filter((s) => !s.pinned && s.projectId === proj.id);
+  const canReorder = projectsList.length > 1;
+  const hoverOnly = window.matchMedia('(hover: hover)').matches;
+  for (const [index, proj] of projectsList.entries()) {
+    const pSessions = sessionsByProject.get(proj.id);
+    const hoverGroup = `project-${proj.id}`;
     const isFolded = Boolean(state.collapsedProjects?.[proj.id]);
     const foldBtnTxt = isFolded ? '[▸]' : '[▾]';
     const menuW = 5; // '[···]'
@@ -1730,7 +1728,11 @@ function buildSessionItems(innerW) {
     const menuX = Math.max(10, innerW - menuW - 1);
     const addX = Math.max(7, menuX - addW - 1);
     const titleX = 5;
-    const headW = Math.max(4, addX - titleX - 1);
+    const wrapActions = canReorder && addX - 8 - titleX < 5;
+    const actionsY = wrapActions ? y + 1 : y;
+    const upX = wrapActions ? 1 : addX - 8;
+    const titleEnd = wrapActions ? innerW : canReorder ? upX : addX;
+    const headW = Math.max(1, titleEnd - titleX - 1);
     const countSuffix = isFolded && pSessions.length ? ` · ${pSessions.length}` : '';
     const headText = `${String(proj.name || 'проект').toUpperCase()}${countSuffix}`;
 
@@ -1738,6 +1740,10 @@ function buildSessionItems(innerW) {
       {
         id: `pfold-${proj.id}`,
         type: 'button',
+        width: innerW - 1,
+        height: wrapActions ? 2 : 1,
+        fullHitWidth: true,
+        hoverGroup,
         x: 1,
         y,
         text: foldBtnTxt,
@@ -1757,8 +1763,9 @@ function buildSessionItems(innerW) {
       {
         id: `padd-${proj.id}`,
         type: 'button',
+        hoverGroup,
         x: addX,
-        y,
+        y: actionsY,
         text: addTxt,
         color: PALETTE.dim,
         label: `новый диалог в проекте ${proj.name}`,
@@ -1767,8 +1774,9 @@ function buildSessionItems(innerW) {
       {
         id: `pmenu-${proj.id}`,
         type: 'button',
+        hoverGroup,
         x: menuX,
-        y,
+        y: actionsY,
         text: '[···]',
         color: PALETTE.dim,
         label: `меню проекта ${proj.name}`,
@@ -1778,7 +1786,23 @@ function buildSessionItems(innerW) {
         },
       }
     );
-    y++;
+    for (const step of [-1, 1]) {
+      if (!projectsList[index + step]) continue;
+      const up = step < 0;
+      items.push({
+        id: `pmove-${proj.id}-${up ? 'up' : 'down'}`,
+        type: 'button',
+        x: up ? upX : upX + 4,
+        y: actionsY,
+        text: up ? '[↑]' : '[↓]',
+        color: PALETTE.muted,
+        hoverGroup,
+        hoverOnly,
+        label: `переместить проект ${proj.name} ${up ? 'вверх' : 'вниз'}`,
+        onActivate: () => moveSidebarProject(proj.id, step),
+      });
+    }
+    y = actionsY + 1;
 
     if (!isFolded) {
       if (!pSessions.length) {
@@ -1790,7 +1814,7 @@ function buildSessionItems(innerW) {
     y++;
   }
 
-  // 4. Ungrouped chats (behaves like a collapsible group with (+) and (···) -> standard chat settings)
+  // Chats without a current project.
   {
     const ungroupedHeading = projectsList.length ? 'БЕЗ ПРОЕКТА' : 'ЧАТЫ';
     const isUnFolded = Boolean(state.collapsedProjects?.['__ungrouped__']);
@@ -1911,6 +1935,14 @@ function copyCode(copyKey, content) {
 }
 
 function applyMe(me) {
+  if (me.owner !== state.me?.owner) {
+    try {
+      const order = JSON.parse(loadPref(`amadeus.projectOrder.${me.owner}`, '[]'));
+      state.sidebarProjectOrder = Array.isArray(order) ? order : [];
+    } catch {
+      state.sidebarProjectOrder = [];
+    }
+  }
   state.me = { ...me, devices: numberDevices(me.devices || [], me.pairedDevices || []) };
   state.clientConnected = true;
   if (!getNative()) state.pcMount = { ...me.folder };
@@ -3474,6 +3506,23 @@ async function refreshSessions() {
       }
     }
   }
+  draw();
+}
+
+function orderedSidebarProjects() {
+  const ranks = new Map(state.sidebarProjectOrder.map((id, index) => [id, index]));
+  const last = state.sidebarProjectOrder.length;
+  return [...state.projects].sort((a, b) => (ranks.get(a.id) ?? last) - (ranks.get(b.id) ?? last));
+}
+
+function moveSidebarProject(projectId, step) {
+  const ids = orderedSidebarProjects().map(p => p.id);
+  const index = ids.indexOf(projectId);
+  const neighbor = index + step;
+  if (index < 0 || !ids[neighbor]) return;
+  [ids[index], ids[neighbor]] = [ids[neighbor], ids[index]];
+  state.sidebarProjectOrder = ids;
+  savePref(`amadeus.projectOrder.${state.me.owner}`, JSON.stringify(ids));
   draw();
 }
 

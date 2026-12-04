@@ -810,7 +810,10 @@ test("5. Full HTTP + SSE + Bi-directional Telegram + Capability Gating integrati
     assert.equal((await readEntry(doneHist.data.messages[0].entryId)).data.cleared, false);
     assert.deepEqual(sessionIndicator(await listedChat()), { text: "●", color: PALETTE.green });
     assert.equal((await readEntry(doneHist.data.messages[1].entryId)).data.cleared, true);
-    assert.deepEqual(sessionIndicator(await listedChat()), { text: "○", color: PALETTE.green });
+    const read = await listedChat();
+    assert.deepEqual(sessionIndicator(read), { text: "○", color: PALETTE.dim });
+    assert.deepEqual(sessionIndicator({ ...read, pinned: true }), { text: "☆", color: PALETTE.dim });
+    assert.deepEqual(sessionIndicator({ ...read, pinned: true, unread: true }), { text: "★", color: PALETTE.green });
 
     // Verify outbound TG echo + assistant reply were sent & linked
     const sendMsgCalls = tgCalls.filter((c) => c.method === "sendMessage");
@@ -1089,7 +1092,8 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
     assert.ok(userLegacy, "User should see archived OpenClaw session");
     assert.equal(userLegacy.title, "Секретный чат юзера");
     assert.equal(adminLegacy.lastTurnStatus, null);
-    assert.deepEqual(sessionIndicator(userLegacy), { text: "○", color: PALETTE.green });
+    assert.equal(userLegacy.lastTurnStatus, "complete");
+    assert.deepEqual(sessionIndicator(userLegacy), { text: "○", color: PALETTE.dim });
     assert.ok(!adminSessionsRes.data.sessions.some((s) => s.key === userLegacy.key));
 
     // 2. History reconstructs both AGY and merged OpenClaw tool+text turns cleanly
