@@ -156,10 +156,10 @@ test("PC numbers follow pairings through reconnects and agree across UI surfaces
 test("footer distinguishes client and PC connections and fits whole tokens", () => {
   const devices = [{ number: 1, online: false }, { number: 2, online: true }];
   const line = (connected, devices, width) => connectionTokens(connected, devices, width).map(t => t.text).join(" ");
-  assert.equal(line(true, [], 7), "✓клиент");
-  assert.equal(line(true, devices, 17), "✓клиент ○пк1 ✓пк2");
+  assert.equal(line(true, [], 7), "●клиент");
+  assert.equal(line(true, devices, 17), "●клиент ○пк1 ●пк2");
   assert.equal(line(false, devices, 17), "○клиент ?пк1 ?пк2");
-  assert.equal(line(true, devices, 15), "✓клиент ○пк1 +1");
+  assert.equal(line(true, devices, 15), "●клиент ○пк1 +1");
   const many = Array.from({ length: 64 }, (_, i) => ({ number: i + 1, online: i % 2 === 0 }));
   for (let w = 0; w <= 128; w++) assert.ok(textWidth(line(true, many, w)) <= w);
 });

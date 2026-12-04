@@ -27,7 +27,7 @@ export function pcDisplayName(ref, devices = [], fallback = 'пк') {
 
 // All token glyphs occupy one grid cell. Leave room for the count of hidden PCs.
 export function connectionTokens(connected, devices, width) {
-  const token = (name, online) => ({ text: (online == null ? '?' : online ? '✓' : '○') + name, online });
+  const token = (name, online) => ({ text: (online == null ? '?' : online ? '●' : '○') + name, online });
   const client = token('клиент', connected);
   if (width < client.text.length) return [];
   const tokens = [client];
