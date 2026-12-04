@@ -1189,7 +1189,7 @@ export function buildModalOverlay(ctx) {
   }
 
   if (m.kind === 'update-desktop') {
-    const latest = state.me?.desktopLatestVersion || '2.1.0';
+    const latest = state.me?.desktopLatestVersion;
     const current = state.desktopVersion ? `v${state.desktopVersion}` : 'старая (< 2.1.0)';
     const curPlat = detectDesktopPlatform(state);
     const w = Math.min(state.cols - 4, 66);
