@@ -11,6 +11,18 @@ export function buttonText(text, held = false, bracket = false) {
 
 const ACTIVE_MENU_VIEWS = new Set();
 
+function menuBranch(menu, index) {
+  if (menu.openUp && index === 0) return menu.openLeft ? '╮' : '╭';
+  if (!menu.openUp && index === menu.options.length - 1) return menu.openLeft ? '╯' : '╰';
+  return menu.openLeft ? '┤' : '├';
+}
+
+function menuOptionLabel(menu, option, held = false) {
+  const text = fitText(buttonText(option.text, held, true), menu.listW - 2);
+  const x = menu.openLeft ? menu.branchX - 1 - textWidth(text) : menu.branchX + 2;
+  return { text, x };
+}
+
 const BOX_GLYPHS = new Set([
   '─', '━', '│', '┃', '┆',
   '┌', '┐', '└', '┘',
@@ -241,6 +253,12 @@ function boxGlyphSvg(g, cw, ch, gapLevel) {
     d = `M${cx},${y0} L${cx},${y1}`;
   } else if (g === '├') {
     d = `M${cx},${y0} L${cx},${y1} M${cx},${cy} L${x1},${cy}`;
+  } else if (g === '┤') {
+    d = `M${cx},${y0} L${cx},${y1} M${cx},${cy} L${x0},${cy}`;
+  } else if (g === '╮') {
+    d = `M${x0},${cy} L${cx - r},${cy} A${r},${r} 0 0 1 ${cx},${cy + r} L${cx},${y1}`;
+  } else if (g === '╯') {
+    d = `M${cx},${y0} L${cx},${cy - r} A${r},${r} 0 0 1 ${cx - r},${cy} L${x0},${cy}`;
   } else if (g === '╭') {
     d = `M${x1},${cy} L${cx + r},${cy} A${r},${r} 0 0 0 ${cx},${cy + r} L${cx},${y1}`;
   } else if (g === '╰') {
@@ -534,8 +552,14 @@ export class FrameMono {
     if (held && item.heldText !== undefined) return item.heldText;
     if (item.type === 'menu') {
       const label = buttonText(item.text ?? '', false, true).slice(1, -1);
-      if (item.id === this.menuId) {
-        const corner = this.menuUp ? '╰' : '╭';
+      if (item.id === this.menuId && this.menuInfo) {
+        const { openUp, openLeft, branchX } = this.menuInfo;
+        if (openLeft) {
+          const width = branchX - item.x;
+          const prefix = fitText((item.compact ? '' : '  ') + label, width - 1, item.ellipsis ?? true);
+          return prefix + ' '.repeat(Math.max(0, width - textWidth(prefix))) + (openUp ? '╯' : '╮');
+        }
+        const corner = openUp ? '╰' : '╭';
         return item.compact ? corner + ' ' + label : corner + ' ' + label + '  ';
       }
       return item.compact ? '(' + label + ')' : ' (' + label + ') ';
@@ -646,8 +670,8 @@ export class FrameMono {
         const index = y - m.y + (m.offset ?? 0);
         const option = m.options[index];
         if (!option) return null;
-        const width = textWidth(fitText(buttonText(option.text, false, true), m.width - 2).trimEnd());
-        return !option.disabled && x >= m.x + 2 && x < m.x + 2 + width ? { menuIndex: index } : null;
+        const label = menuOptionLabel(m, option);
+        return !option.disabled && x >= label.x && x < label.x + textWidth(label.text) ? { menuIndex: index } : null;
       }
     }
     for (let k = this.items.length - 1; k >= 0; k--) {
@@ -857,6 +881,7 @@ export class FrameMono {
 
   resizeGrid(columns, rows, skipPaint = false) {
     if (this.columns === columns && this.rows === rows) return this;
+    if (this.menu) this.closeMenu();
     this.columns = columns;
     this.rows = rows;
     this.grid = new Grid(columns, rows);
@@ -1032,11 +1057,14 @@ export class FrameMono {
     this.items = items.map((item) => ({ ...item }));
     if (this.menu) {
       const current = this.items.find((i) => i.id === this.menuId);
+      const previous = this.nodes.get(this.menuId)?.item;
       const signature = (options) => JSON.stringify((options ?? []).map((o) => [o.text, !!o.disabled]));
       if (
         !current ||
         current.disabled ||
         current.type !== 'menu' ||
+        current.x !== previous?.x || current.y !== previous?.y || current.width !== previous?.width ||
+        current.text !== previous?.text || current.compact !== previous?.compact ||
         signature(current.options) !== signature(this.menuInfo.options)
       ) {
         this.closeMenu();
@@ -1806,7 +1834,6 @@ export class FrameMono {
       }
     }
     const openUp = availBelow < wantRows && availAbove > availBelow;
-    this.menuUp = openUp;
     const visibleRows = openUp
       ? Math.max(1, Math.min(wantRows, availAbove))
       : Math.max(1, Math.min(wantRows, Math.max(1, availBelow)));
@@ -1826,9 +1853,15 @@ export class FrameMono {
       }
     }
     const needsScroll = options.length > visibleRows;
-    const totalW = Math.min(this.columns, desiredW + (needsScroll ? 1 : 0));
-    const listW = Math.max(2, totalW - (needsScroll ? 1 : 0));
-    const x = Math.max(0, Math.min(item.x, this.columns - totalW));
+    const wantedW = Math.min(this.columns, desiredW + Number(needsScroll));
+    const openLeft = item.x + wantedW > this.columns;
+    const triggerW = Math.min(textWidth(this.displayText(item)), item.width ?? this.columns,
+      item.marqueeWidth ?? this.columns, this.columns - item.x);
+    const branchX = openLeft ? item.x + Math.max(1, triggerW) - 1 : item.x;
+    const totalW = openLeft ? Math.min(wantedW, branchX + 1) : wantedW;
+    const x = openLeft ? branchX + 1 - totalW : branchX;
+    const listW = totalW - Number(needsScroll);
+    const info = { x, y, width: totalW, listW, branchX, options, visibleRows, offset: 0, openUp, openLeft };
 
     Object.assign(menu.style, {
       left: x * this.cellWidth + 'px',
@@ -1850,15 +1883,20 @@ export class FrameMono {
       prefEl.className = 'fm-menu-pref';
       prefEl.style.width = this.cellWidth + 'px';
       prefEl.style.height = this.cellHeight + 'px';
-      prefEl.style.marginRight = this.cellWidth + 'px';
-      const prefChar = openUp
-        ? (index === 0 ? '╭' : '├')
-        : (index === options.length - 1 ? '╰' : '├');
+      prefEl.style[openLeft ? 'marginLeft' : 'marginRight'] = this.cellWidth + 'px';
+      const prefChar = menuBranch(info, index);
       prefEl.append(boxGlyphSvg(prefChar, this.cellWidth, this.cellHeight, this.boxGap));
       const lblEl = document.createElement('span');
       lblEl.className = 'fm-menu-lbl';
-      lblEl.textContent = fitText(buttonText(option.text, false, true), listW - 2);
-      b.append(prefEl, lblEl);
+      lblEl.textContent = menuOptionLabel(info, option).text;
+      if (openLeft) {
+        lblEl.style.textAlign = 'right';
+        b.append(lblEl, prefEl);
+      } else {
+        b.append(prefEl, lblEl);
+      }
+      if (textWidth(buttonText(option.text, false, true)) > listW - 2) b.title = option.text;
+      b.setAttribute('aria-label', option.text);
       b.setAttribute('role', 'menuitem');
       b.disabled = !!option.disabled;
       b.addEventListener('keydown', (e) => {
@@ -1909,7 +1947,11 @@ export class FrameMono {
         listEl.scrollTop = Math.max(0, Math.min(max, snapped));
         paintMenuRail();
       };
-      listEl.addEventListener('scroll', paintMenuRail);
+      listEl.addEventListener('scroll', () => {
+        info.offset = Math.min(options.length - visibleRows, Math.round(listEl.scrollTop / this.cellHeight));
+        paintMenuRail();
+        this.paint();
+      });
       listEl.addEventListener('wheel', (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -1945,7 +1987,8 @@ export class FrameMono {
       rail.addEventListener('pointerup', release);
       rail.addEventListener('pointercancel', release);
       rail.addEventListener('lostpointercapture', release);
-      menu.append(rail);
+      if (openLeft) menu.prepend(rail);
+      else menu.append(rail);
       requestAnimationFrame(paintMenuRail);
     }
 
@@ -1965,7 +2008,7 @@ export class FrameMono {
     });
     this.element.append(menu);
     this.menu = menu;
-    this.menuInfo = { x, y, width: totalW, options, visibleRows, offset: 0, openUp };
+    this.menuInfo = info;
     ACTIVE_MENU_VIEWS.add(this);
     this.paint();
     trigger.setAttribute('aria-expanded', 'true');
@@ -1979,7 +2022,6 @@ export class FrameMono {
     if (restoreFocus) this.menuTrigger?.focus();
     this.menu = null;
     this.menuId = null;
-    this.menuUp = false;
     this.menuTrigger = null;
     this.menuInfo = null;
     this.menuHover = null;
@@ -2230,7 +2272,7 @@ export class FrameMono {
         });
         if (held && ['button', 'menu', 'link'].includes(item.type)) this.emboldenButton(item.x, item.y + i, line);
         if (item.type === 'menu' && item.id === this.menuId && i === 0) {
-          const corner = this.grid.cells[item.y]?.[item.x];
+          const corner = this.grid.cells[item.y]?.[this.menuInfo.branchX];
           if (corner) {
             corner.color = item.hoverColor ?? p.foreground;
             corner.embolden = false;
@@ -2240,7 +2282,7 @@ export class FrameMono {
     }
 
     if (this.menuInfo) {
-      const { x, y, width, options, visibleRows, offset = 0, openUp = false } = this.menuInfo;
+      const { x, y, width, branchX, options, visibleRows, offset } = this.menuInfo;
       const menuBg = p.surface || '#1b132e';
       options.slice(offset, offset + visibleRows).forEach((option, row) => {
         const i = row + offset;
@@ -2255,11 +2297,10 @@ export class FrameMono {
             : p.foreground;
         this.grid.fillBg(x, y + row, width, 1, menuBg);
         this.grid.write(x, y + row, ' '.repeat(width), { color: p.foreground, bg: menuBg });
-        const lead = openUp ? (i === 0 ? '╭ ' : '├ ') : (i === options.length - 1 ? '╰ ' : '├ ');
-        this.grid.write(x, y + row, lead, { color: p.foreground, bg: menuBg });
-        const label = fitText(buttonText(option.text, held, true), width - 2);
-        this.grid.write(x + 2, y + row, label, { color, alpha: option.disabled ? 0.4 : 1, bg: menuBg });
-        if (held) this.emboldenButton(x + 2, y + row, label);
+        this.grid.write(branchX, y + row, menuBranch(this.menuInfo, i), { color: p.foreground, bg: menuBg });
+        const label = menuOptionLabel(this.menuInfo, option, held);
+        this.grid.write(label.x, y + row, label.text, { color, alpha: option.disabled ? 0.4 : 1, bg: menuBg });
+        if (held) this.emboldenButton(label.x, y + row, label.text);
       });
       if (isVirtualized) {
         if (y < writtenStart) writtenStart = Math.max(0, y);
