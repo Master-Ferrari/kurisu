@@ -55,6 +55,8 @@ input.fm-wide-caret:focus,textarea.fm-wide-caret:focus{caret-color:transparent}
 .fm-scrollbar[hidden]{display:none}
 
 .fm-pane{position:absolute;z-index:4;overflow:hidden;pointer-events:auto}
+.fm-pane-inactive>.fm>canvas,.fm-pane-inactive>.fm>.fm-layer>.fm-native-text{opacity:.5}
+.fm-pane-inactive>.fm>.fm-layer>.fm-scroll{opacity:.7}
 .fm-pane>.fm-pane-action{pointer-events:auto;z-index:11}
 .fm-pane-activate{position:absolute;inset:0;z-index:10;width:100%;height:100%;margin:0;padding:0;border:0;background:transparent;cursor:pointer}
 .fm-pane-activate:focus-visible{outline:1px solid var(--fm-pos);outline-offset:-2px}

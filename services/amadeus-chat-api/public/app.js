@@ -2365,7 +2365,7 @@ function buildPaneWorkspace(rect) {
       if (title && titleW > 0) content.push({ id: 'pane-title', type: 'text', x: 2, y: 1, width: titleW, text: title, color: PALETTE.positive });
     }
     if (canClose) content.push({ id: 'pane-close', type: 'button', x: width - 4, y: Math.min(1, height - 1),
-      width: 3, fullHitWidth: true, text: ' ×', label: 'закрыть окно', color: PALETTE.muted, onActivate: () => closePane(id) });
+      width: 3, fullHitWidth: true, text: '[×]', label: 'закрыть окно', color: PALETTE.muted, onActivate: () => closePane(id) });
     items.push({ id: 'pane-' + id, type: 'pane', x, y, width, height, active, label: title || 'пустое окно', items: content,
       actionId: 'pane-close', inactive: !editingLayout && !active, locked: editingLayout, onActivate: () => activatePane(id) });
   }
@@ -2379,7 +2379,10 @@ function buildPaneWorkspace(rect) {
   for (const c of controls) {
     const vertical = c.axis === 'x';
     const length = vertical ? c.height : c.width;
-    const span = Math.max(1, Math.min(vertical ? 5 : 7, length - (length > 5 ? 4 : 2)));
+    const fullDivider = c.target === null || positions.length === 1;
+    const localPluses = vertical ? 3 : 5;
+    const pluses = fullDivider ? Math.round(localPluses * 1.5) : localPluses;
+    const span = Math.max(1, Math.min(pluses + 2, length - 2));
     const inset = Math.floor((length - span) / 2);
     const lines = span < 3 ? Array(span).fill('+') : ['︵', ...Array(span - 2).fill('+'), '︶'];
     items.push({ id: 'pane-add-' + [c.axis, c.side, c.target ?? 'all'].join('-'), type: 'button',

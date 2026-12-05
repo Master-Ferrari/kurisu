@@ -423,15 +423,6 @@ export class FrameMono {
     this.applyFontVars();
     this.applyPaletteVars();
 
-    const cellAt = (e) => {
-      const r = this.element.getBoundingClientRect();
-      const scale = r.width / (this.columns * this.cellWidth) || 1;
-      return {
-        x: Math.floor((e.clientX - r.left) / scale / this.cellWidth),
-        y: Math.floor((e.clientY - r.top) / scale / this.cellHeight),
-      };
-    };
-
     this.pressed = null;
     this.touchMarquee = null;
     this.touchMarqueeTimer = null;
@@ -448,7 +439,7 @@ export class FrameMono {
     };
     this.selection.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
-      const { x, y } = cellAt(e);
+      const { x, y } = this.cellAt(e);
       const hit = this.hitAt(x, y);
       if (hit && hit.type !== 'input' && hit.type !== 'textarea') {
         this.pressed = hit.menuIndex !== undefined ? { menuIndex: hit.menuIndex } : { id: hit.id };
@@ -504,7 +495,7 @@ export class FrameMono {
         }
         return;
       }
-      const { x, y } = cellAt(e);
+      const { x, y } = this.cellAt(e);
       const prevHoverGroup = this.hoveredGroup;
       let hit = this.hitAt(x, y);
       let nextHoverGroup = hit?.hoverGroup ?? null;
@@ -544,7 +535,7 @@ export class FrameMono {
         return;
       }
       if (!window.getSelection()?.isCollapsed) return;
-      const { x, y } = cellAt(e);
+      const { x, y } = this.cellAt(e);
       const hit = this.hitAt(x, y);
       if (!hit) return;
       if (hit.menuIndex !== undefined) {
@@ -566,7 +557,7 @@ export class FrameMono {
       if (this.menu.contains(e.target)) return;
       if (e.target === this.menuTrigger) return;
       if (this.selection.contains(e.target)) {
-        const { x, y } = cellAt(e);
+        const { x, y } = this.cellAt(e);
         const hit = this.hitAt(x, y);
         if (hit && (hit.menuIndex !== undefined || hit.id === this.menuId)) return;
       }
@@ -643,12 +634,21 @@ export class FrameMono {
     return textWidth(txt) > clipW;
   }
 
+  cellAt(event) {
+    const r = this.element.getBoundingClientRect();
+    const scale = r.width / (this.columns * this.cellWidth) || 1;
+    return {
+      x: Math.floor((event.clientX - r.left) / scale / this.cellWidth),
+      y: Math.floor((event.clientY - r.top) / scale / this.cellHeight),
+    };
+  }
+
   marqueeAt(x, y) {
     for (let k = this.items.length - 1; k >= 0; k--) {
       const i = this.items[k];
-      if (!this.isMarqueeItem(i)) continue;
+      if (y < i.y || y >= i.y + (i.height ?? 1)) continue;
       const hitW = i.width ?? i.marqueeWidth ?? 1;
-      if (x >= i.x && x < i.x + hitW && y >= i.y && y < i.y + (i.height ?? 1)) return i;
+      if (x >= i.x && x < i.x + hitW && this.isMarqueeItem(i)) return i;
     }
     return null;
   }
@@ -1520,6 +1520,33 @@ export class FrameMono {
       const activate = document.createElement('button');
       activate.className = 'fm-pane-activate';
       activate.type = 'button';
+      // The activation button owns the first click. Preview the content underneath it
+      // using the same marquee and wheel handling as an active surface.
+      const surfaceAt = event => {
+        const { x, y } = view.cellAt(event);
+        for (const node of view.nodes.values()) {
+          const item = node.item;
+          if (item.type === 'scroll' && x >= item.x && x < item.x + item.width &&
+              y >= item.y && y < item.y + item.height) return node.view;
+        }
+        return view;
+      };
+      const preview = (surface, event) => {
+        if (entry.preview && entry.preview !== surface) entry.preview.setMarqueeTarget(null);
+        entry.preview = surface;
+        if (surface) {
+          const { x, y } = surface.cellAt(event);
+          surface.setMarqueeTarget(surface.marqueeAt(x, y));
+        }
+      };
+      activate.addEventListener('pointermove', e => {
+        if (e.pointerType !== 'touch') preview(surfaceAt(e), e);
+      });
+      activate.addEventListener('pointerleave', () => preview(null));
+      activate.addEventListener('wheel', e => {
+        const surface = surfaceAt(e);
+        if (surface.scrollByWheel(e)) preview(surface, e);
+      }, { passive: false });
       activate.addEventListener('click', e => {
         e.preventDefault();
         e.stopPropagation();
@@ -1535,8 +1562,12 @@ export class FrameMono {
     Object.assign(el.style, {
       left: item.x * this.cellWidth + 'px', top: item.y * this.cellHeight + 'px',
       width: item.width * this.cellWidth + 'px', height: item.height * this.cellHeight + 'px',
-      opacity: item.inactive ? '0.3' : '1',
     });
+    el.classList.toggle('fm-pane-inactive', !!item.inactive);
+    if (!item.inactive && entry.preview) {
+      entry.preview.setMarqueeTarget(null);
+      entry.preview = null;
+    }
     activate.hidden = !item.inactive;
     activate.setAttribute('aria-label', 'активировать окно · ' + item.label);
     view.element.inert = !!(item.inactive || item.locked);
@@ -1600,6 +1631,17 @@ export class FrameMono {
     view.render(item.items ?? []);
   }
 
+  scrollByWheel(event) {
+    const host = this.scrollHost;
+    if (!host || host.scrollHeight <= host.clientHeight || event.ctrlKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    const unit = event.deltaMode === 1 ? this.cellHeight : event.deltaMode === 2 ? host.clientHeight : 1;
+    const delta = event.deltaY * unit;
+    host.scrollTop += Math.sign(delta) * Math.max(1, Math.round(Math.abs(delta) / this.cellHeight)) * this.cellHeight;
+    return true;
+  }
+
   reconcileScroll(item) {
     let entry = this.nodes.get(item.id);
     if (entry && !entry.view) {
@@ -1637,24 +1679,7 @@ export class FrameMono {
       this.nodes.set(item.id, entry);
       this.layer.append(el);
       this.createScrollbar(entry);
-      el.addEventListener(
-        'wheel',
-        (e) => {
-          if (e.ctrlKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
-          if (el.scrollHeight <= el.clientHeight) return;
-          e.preventDefault();
-          e.stopPropagation();
-          const delta =
-            e.deltaMode === 1
-              ? e.deltaY * this.cellHeight
-              : e.deltaMode === 2
-                ? e.deltaY * el.clientHeight
-                : e.deltaY;
-          el.scrollTop +=
-            Math.sign(delta) * Math.max(1, Math.round(Math.abs(delta) / this.cellHeight)) * this.cellHeight;
-        },
-        { passive: false }
-      );
+      el.addEventListener('wheel', e => view.scrollByWheel(e), { passive: false });
       let scrollRaf = 0;
       el.addEventListener(
         'scroll',
