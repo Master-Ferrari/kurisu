@@ -940,6 +940,95 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   }
 });
 
+test("waiting AGY messages survive restart outside history and can be reordered or withdrawn by their owner", async t => {
+  const tmp = makeTempDir("amadeus-waiting-messages-");
+  const userBase = path.join(tmp, "repos");
+  fs.mkdirSync(path.join(userBase, ADMIN_OWNER), { recursive: true });
+  fs.writeFileSync(path.join(userBase, ADMIN_OWNER, "note.txt"), "attachment");
+  const adminMetaPath = path.join(tmp, "admin-users.json");
+  fs.writeFileSync(adminMetaPath, JSON.stringify({ [ADMIN_OWNER]: { agy: true } }));
+  const tickets = [];
+  const ran = [];
+  let finish;
+  const engine = {
+    listModels: async () => [],
+    reserveTurn(controller, work) {
+      const result = Promise.withResolvers();
+      const cancel = () => result.reject(controller.signal.reason);
+      controller.signal.addEventListener("abort", cancel, { once: true });
+      tickets.push(() => {
+        controller.signal.removeEventListener("abort", cancel);
+        if (!controller.signal.aborted) result.resolve(work({ controller }));
+        return result.promise;
+      });
+      return result.promise;
+    },
+    async runTurn({ text }, reservation) {
+      assert.ok(reservation.controller);
+      ran.push(text);
+      if (finish) await finish.promise;
+      return { status: "complete", text: "ответ" };
+    },
+  };
+  async function openServer() {
+    const app = createChatApiServer({
+      dbPath: path.join(tmp, "db"), openclawDir: tmp, openclawConfig: makeOpenClawConfig(),
+      internalKey: INTERNAL_KEY, agyEngine: engine, vmOpts: { userBase }, adminMetaPath,
+      enableTelegramPoller: false,
+    });
+    await new Promise(ok => app.server.listen(0, "127.0.0.1", ok));
+    return app;
+  }
+  let app = await openServer();
+  t.after(async () => {
+    await new Promise(ok => app.server.close(ok));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+  const key = app.db.createSession(ADMIN_OWNER, { engine: "agy", title: "новый диалог" }).key;
+  const call = (method, endpoint, body, owner = ADMIN_OWNER) =>
+    apiCall(app.server.address().port, method, "/app/api/sessions/" + endpoint, { body, owner });
+  const send = async (message, attachments) => {
+    const response = await call("POST", "send", { sessionKey: key, message, attachments });
+    assert.equal(response.data.queued, true);
+    assert.equal(response.data.entryId, null);
+    return response.data.runId;
+  };
+  const history = async () => (await call("GET", "history?key=" + encodeURIComponent(key))).data;
+  const change = (id, action, owner) => call("POST", "queued", { sessionKey: key, id, action }, owner);
+  const first = await send("первое");
+  const second = await send("второе");
+  const file = await send("", [{ relPath: "note.txt", mime: "text/plain" }]);
+  let h = await history();
+  assert.equal(h.hasActiveRun, false);
+  assert.deepEqual(h.messages, []);
+  assert.equal(app.db.getSession(key, ADMIN_OWNER).title, "новый диалог");
+  assert.deepEqual(h.queued.map(m => m.id), [first, second, file]);
+  assert.equal(h.queued[2].attachments[0].relPath, "note.txt");
+  assert.equal((await change(file, "cancel", USER_OWNER)).status, 409);
+  assert.equal((await change(file, "cancel")).status, 200);
+  assert.equal((await change(second, "send")).status, 200);
+  assert.deepEqual((await history()).queued.map(m => m.id), [second, first]);
+
+  await new Promise(ok => app.server.close(ok));
+  tickets.length = 0;
+  app = await openServer();
+  assert.deepEqual((await history()).queued.map(m => m.id), [second, first]);
+  finish = Promise.withResolvers();
+  const running = tickets.shift()();
+  h = await history();
+  assert.equal(h.activeRunId, second);
+  assert.deepEqual(h.messages.map(m => m.text), ["второе"]);
+  assert.deepEqual(h.queued.map(m => m.id), [first]);
+  assert.equal((await change(second, "cancel")).status, 409);
+  finish.resolve();
+  await running;
+  await tickets.shift()();
+  h = await history();
+  assert.deepEqual(h.queued, []);
+  assert.deepEqual(ran, ["второе", "первое"]);
+  assert.deepEqual(h.messages.map(m => m.text), ["второе", "ответ", "первое", "ответ"]);
+});
+
 test("AGY serializes users, ACP and CLI processes until exit, and can cancel a queued turn", {
   skip: process.platform !== "linux", timeout: 20_000,
 }, async t => {
@@ -992,7 +1081,9 @@ else {
   const running = Promise.withResolvers();
   const first = turn("first", ADMIN_OWNER, status => { if (status === "думает…") running.resolve(); });
   await running.promise;
-  const second = turn("second", USER_OWNER);
+  const second = engine.reserveTurn(new AbortController(), reservation => engine.runTurn({
+    session: { key: "second", owner: USER_OWNER, model: "test-model" }, workspaceEnv, text: "second",
+  }, reservation));
   const cancelled = turn("cancelled", USER_OWNER);
   const limits = engine.getRateLimits({ force: true });
   // A separate Node process cannot see the service's in-memory FIFO.

@@ -103,6 +103,7 @@ export async function handleProjectRoutes({
         .listSessionsForOwner(owner)
         .filter((s) => s.projectId === id);
       for (const s of ownedInProj) {
+        chatOrchestrator.queuedTurns.discard(s.key, owner);
         await chatOrchestrator.abortTurn(s.key, owner).catch(() => {});
       }
       const deletedKeys = db.deleteSessionsByProject(owner, id);

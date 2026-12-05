@@ -731,11 +731,12 @@ export function createAgyEngine({
     return lines.join("\n\n");
   }
 
-  async function runTurn(options) {
+  async function runTurn(options, reservation) {
     const key = options.session.key;
-    const controller = new AbortController();
+    const controller = reservation?.controller || new AbortController();
     turnRequests.set(key, controller);
     try {
+      if (reservation) return await executeTurn(reservation.slot, options);
       options.onStatus?.("ожидание очереди agy…");
       return await queue.submit(slot => executeTurn(slot, options), controller.signal);
     } catch (err) {
@@ -1044,6 +1045,9 @@ export function createAgyEngine({
 
   return {
     name: "agy",
+    reserveTurn(controller, work) {
+      return queue.submit(slot => work({ slot, controller }), controller.signal);
+    },
     isAvailable,
     listModels,
     getRateLimits,

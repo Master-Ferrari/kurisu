@@ -163,6 +163,15 @@ export function createAmadeusDb({ dbPath }) {
     CREATE INDEX IF NOT EXISTS idx_tg_links_session
       ON tg_message_links(session_key, id ASC);
 
+    CREATE TABLE IF NOT EXISTS queued_turns (
+      position INTEGER PRIMARY KEY AUTOINCREMENT,
+      id TEXT NOT NULL UNIQUE,
+      session_key TEXT NOT NULL REFERENCES sessions(session_key) ON DELETE CASCADE,
+      payload TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      error TEXT NOT NULL DEFAULT ''
+    ) STRICT;
+
     CREATE TABLE IF NOT EXISTS session_drafts (
       owner TEXT NOT NULL,
       session_key TEXT NOT NULL,
@@ -837,9 +846,13 @@ export function createAmadeusDb({ dbPath }) {
     if (!tgMessageId || tid === null) return false;
     const row = db
       .prepare(
-        "SELECT 1 AS ok FROM tg_message_links WHERE owner = ? AND tg_thread_id = ? AND tg_message_id = ?"
+         `SELECT 1 AS ok FROM tg_message_links WHERE owner = ? AND tg_thread_id = ? AND tg_message_id = ?
+         UNION ALL
+         SELECT 1 FROM queued_turns q JOIN sessions s ON s.session_key = q.session_key
+         WHERE s.owner = ? AND s.tg_thread_id = ? AND json_extract(q.payload, '$.inboundTgMessageId') = ?
+         LIMIT 1`
       )
-      .get(String(owner), tid, Number(tgMessageId));
+      .get(String(owner), tid, Number(tgMessageId), String(owner), tid, Number(tgMessageId));
     return Boolean(row?.ok);
   }
 

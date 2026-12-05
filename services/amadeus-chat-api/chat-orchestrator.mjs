@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import path from "node:path";
 
+import { createQueuedTurns } from "./queued-turns.mjs";
 import { stripMediaDirectives } from "./media-store.mjs";
 import { hostFilePath, resolveExecutionWorkspace } from "./sandbox.mjs";
 
@@ -210,7 +211,48 @@ export function createChatOrchestrator(opts) {
     }
   }
 
-  function startTurn({
+  function describeQueued(request) {
+    const { resolvedFiles } = resolveSessionAttachments(request.owner, request.attachments);
+    const root = path.join(userBase, request.owner);
+    const files = resolvedFiles.map(({ absPath, ...file }) => {
+      const rel = path.relative(root, absPath);
+      return { ...file, id: file.token, relPath: rel.startsWith("..") || path.isAbsolute(rel) ? "" : rel.split(path.sep).join("/") };
+    });
+    return { text: request.text, files, attachments: files };
+  }
+
+  const queuedTurns = createQueuedTurns({
+    db, engine: agyEngine, start: beginTurn, describe: describeQueued,
+    notify: ({ owner, sessionKey }) => eventBus.broadcast(owner, "sessions", { action: "queue_changed", sessionKey }),
+  });
+
+  function startTurn(request) {
+    const owner = String(request.owner);
+    const session = db.getSession(request.sessionKey, owner);
+    if (session?.engine !== "agy" || !agyEngine.reserveTurn) return beginTurn(request);
+    if (!adminService.hasAgyAccess(owner)) {
+      throw Object.assign(new Error("Нет доступа к движку AGY"), { status: 403 });
+    }
+    if (request.compactFromMenu) {
+      if (queuedTurns.list(session.key, owner).length) {
+        throw Object.assign(new Error("в диалоге есть сообщения в очереди"), { status: 409 });
+      }
+      return beginTurn(request);
+    }
+    if (request.origin?.source !== "web" && activeRuns.has(session.key)) {
+      throw Object.assign(new Error("В этом диалоге уже выполняется ход"), { status: 409 });
+    }
+    const text = String(request.text || "").trim();
+    if (!text && !resolveSessionAttachments(owner, request.attachments).engineAttachments.length) {
+      throw Object.assign(new Error("Пустое сообщение"), { status: 400 });
+    }
+    if (text === "/compact" && !request.attachments?.length && request.origin?.source !== "agent" && !session.engineThreadId) {
+      throw Object.assign(new Error("пока нечего сжимать"), { status: 409 });
+    }
+    return queuedTurns.enqueue({ ...request, owner, text });
+  }
+
+  function beginTurn({
     sessionKey,
     owner,
     text = "",
@@ -222,7 +264,7 @@ export function createChatOrchestrator(opts) {
     compactFromMenu = false,
     agentHopDepth = 0,
     agentChain = null,
-  }) {
+  }, reservation, queuedId) {
     const ownerStr = String(owner);
     let session = db.getSession(sessionKey, ownerStr);
     if (!session) {
@@ -273,7 +315,7 @@ export function createChatOrchestrator(opts) {
       }
     }
 
-    // 1. Synchronously commit user message & streaming assistant placeholder BEFORE returning!
+    // A queued turn reaches this point only after it owns the process slot.
     const recentMessagesPrior =
       session.engine === "agy" ? db.listMessages(session.key, { limit: 24 }) : [];
 
@@ -288,6 +330,10 @@ export function createChatOrchestrator(opts) {
       origin,
       status: "complete",
     });
+
+    if (queuedId && userMsg && origin?.source === "agent" && origin.sessionKey) {
+      db.setAgentReadCursor(ownerStr, origin.sessionKey, session.chatRef, userMsg.seq);
+    }
 
     const hasTg = session.tgThreadId !== null && session.tgThreadId !== undefined && Number(session.tgThreadId) >= 0;
     if (userMsg && inboundTgMessageId > 0 && hasTg) {
@@ -305,7 +351,7 @@ export function createChatOrchestrator(opts) {
         .catch(() => {});
     }
 
-    const runId = `run_${crypto.randomBytes(8).toString("hex")}`;
+    const runId = queuedId || `run_${crypto.randomBytes(8).toString("hex")}`;
     const assistantPlaceholder = db.appendMessage({
       sessionKey: session.key,
       owner: ownerStr,
@@ -458,7 +504,7 @@ export function createChatOrchestrator(opts) {
               diffs,
             });
           },
-        });
+        }, reservation);
 
         const { cleanText, files, artifacts, mediaEntries } = compact
           ? { cleanText: "", files: [], artifacts: [], mediaEntries: [] }
@@ -573,12 +619,15 @@ export function createChatOrchestrator(opts) {
     };
   }
 
-  async function abortTurn(sessionKey, owner) {
+  async function abortTurn(sessionKey, owner, expectedId = "") {
     const sess = db.getSession(sessionKey, owner);
     if (!sess) return false;
     const run = activeRuns.get(sess.key);
-    if (!run) return false;
-    return getEngine(sess.engine).abortTurn(sess.key);
+    if (expectedId && expectedId !== "active" && expectedId !== run?.runId) return false;
+    if (run) return getEngine(sess.engine).abortTurn(sess.key);
+    if (expectedId) return false;
+    const [first] = queuedTurns.list(sess.key, owner);
+    return first ? queuedTurns.change(sess.key, owner, first.id, "cancel") : false;
   }
 
   async function answerQuestion(sessionKey, owner, payload) {
@@ -755,6 +804,7 @@ export function createChatOrchestrator(opts) {
 
   return {
     activeRuns,
+    queuedTurns,
     getActiveRun,
     hasAnyActiveRun,
     listActiveRuns,

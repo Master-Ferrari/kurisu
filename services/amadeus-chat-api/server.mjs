@@ -530,11 +530,13 @@ export function createChatApiServer({
   });
 
   serverRef = server;
+  server.once("listening", () => chatOrchestrator.queuedTurns.resume());
   let didShutdown = false;
   const shutdown = () => {
     if (didShutdown) return;
     didShutdown = true;
     telegramPoller.stop?.();
+    chatOrchestrator.queuedTurns.stop();
     codexEngine.shutdownAll?.();
     agyEngine.shutdownAll?.();
     legacyReader.close();

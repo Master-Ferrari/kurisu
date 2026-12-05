@@ -243,7 +243,8 @@ export function buildMessageItems(ctx, innerW, viewH) {
     return { items, contentRows: Math.max(viewH, boxY + boxH + 2) };
   }
 
-  if (!state.messages.length && !state.streamingRunId) {
+  const queuedList = [...state.queuedTurns, ...getQueueForSession(state.activeKey)];
+  if (!state.messages.length && !state.streamingRunId && !queuedList.length) {
     if (isSelfChatActive()) {
       const msg = 'записная книжка';
       const boxW = Math.max(24, Math.min(innerW - 4, textWidth(msg) + 10));
@@ -331,7 +332,6 @@ export function buildMessageItems(ctx, innerW, viewH) {
       streaming: true,
     });
   }
-  const queuedList = state.activeKey ? getQueueForSession(state.activeKey) : [];
   for (const qItem of queuedList) {
     list.push({
       role: 'user',
@@ -339,6 +339,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
       files: qItem.files || [],
       queued: true,
       queueId: qItem.id,
+      queueError: qItem.error,
       timestamp: qItem.createdAt,
     });
   }
@@ -1203,7 +1204,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
 
     // Finalize right-aligned user bubble: draw right vertical rail + header + mirrored footer
     const rawTs = m.timestamp ? formatShortTime(m.timestamp) : '';
-    const tsLabel = isQueued ? 'отправится позже' : rawTs ? (m.editedAt ? `${rawTs} · ред.` : rawTs) : m.editedAt ? 'ред.' : '';
+    const tsLabel = isQueued ? (m.queueError || 'отправится позже') : rawTs ? (m.editedAt ? `${rawTs} · ред.` : rawTs) : m.editedAt ? 'ред.' : '';
     if (alignRight) {
       for (let ry = bodyStartY; ry < y; ry++) {
         items.push({ id: `mrr-${idx}-${ry}`, type: 'text', x: rightRailX - 1, y: ry, width: 2, text: ' │', color: railColor });

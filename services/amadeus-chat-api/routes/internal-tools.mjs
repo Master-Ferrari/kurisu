@@ -115,7 +115,7 @@ export async function handleInternalToolsRoutes({
       ? liveRun.pendingQuestion
         ? "waiting_for_user_answer"
         : "running"
-      : "idle";
+      : chatOrchestrator.queuedTurns.list(sess.key, sess.owner).length ? "queued" : "idle";
     return {
       ref: sess.chatRef,
       title: sess.title,
@@ -508,7 +508,7 @@ export async function handleInternalToolsRoutes({
           waited: false,
           runId: started.runId,
           chat: buildChatStateSummary(freshTarget),
-          hint: queuedBehindCaller
+          hint: queuedBehindCaller || started.queued
             ? "Сообщение в очереди. Ход начнётся, когда завершится текущий. Проверить ответ можно через read_chat."
             : "Сообщение доставлено, ход запущен в фоне. Проверить ответ можно через read_chat.",
         });

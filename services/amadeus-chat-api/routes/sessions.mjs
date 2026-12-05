@@ -263,6 +263,7 @@ export async function handleSessionRoutes({
 
     sendJson(res, 200, {
       messages,
+      queued: chatOrchestrator.queuedTurns.list(sess.key, owner),
       draftText: db.getDraft(owner, sess.key),
       capabilities: sess.capabilities,
       pendingQuestion: live?.pendingQuestion || null,
@@ -311,17 +312,20 @@ export async function handleSessionRoutes({
       return true;
     }
 
+    const attachments = (Array.isArray(body.attachments) ? body.attachments : []).map(a => {
+      if (typeof a?.relPath === "string" && a.relPath) return { relPath: a.relPath, name: a.name, mime: a.mime };
+      if (a?.absPath && !isSelfChatKeyForOwner(key, owner)) return { absPath: a.absPath, name: a.name, mime: a.mime };
+      const file = mediaStore.getForOwner(a?.token, owner);
+      if (!file) throw Object.assign(new Error("вложение недоступно"), { status: 400 });
+      return { absPath: file.realPath, name: file.name, mime: file.mime };
+    });
     if (isSelfChatKeyForOwner(key, owner)) {
       const ownerRoot = `${vmOpts?.userBase || "/home/nv1c56f5f39540/.openclaw/user-repos"}/${owner}`;
-      const filePaths = Array.isArray(body.attachments)
-        ? body.attachments
-            .filter((a) => a && typeof a.relPath === "string" && a.relPath)
-            .map((a) => ({
-              absPath: `${ownerRoot}/${a.relPath.replace(/^\/+/, "")}`,
-              name: a.name || a.relPath.split("/").pop(),
-              mime: a.mime || "",
-            }))
-        : [];
+      const filePaths = attachments.map(a => ({
+        absPath: a.absPath || `${ownerRoot}/${a.relPath.replace(/^\/+/, "")}`,
+        name: a.name || a.relPath.split("/").pop(),
+        mime: a.mime || "",
+      }));
       const saved = selfChat.appendMessage(owner, {
         text: body.message || "",
         filePaths,
@@ -343,7 +347,7 @@ export async function handleSessionRoutes({
       sessionKey: key,
       owner,
       text: body.message || "",
-      attachments: Array.isArray(body.attachments) ? body.attachments : [],
+      attachments,
       thinkingOverride: VALID_THINKING.has(String(body.thinking || "")) ? String(body.thinking) : "",
       approvalClient: /^[a-f0-9]{32}$/.test(body.approvalClient || "") ? body.approvalClient : "",
       origin: { source: "web" },
@@ -352,12 +356,34 @@ export async function handleSessionRoutes({
       db.setDraft(owner, key, "");
     }
 
+    if (started.queued && body.interruptRunId) {
+      chatOrchestrator.queuedTurns.change(key, owner, started.runId, "send");
+      if (chatOrchestrator.getActiveRun(key)?.runId === body.interruptRunId) {
+        await chatOrchestrator.abortTurn(key, owner);
+      }
+    }
     sendJson(res, 200, {
       ok: true,
       runId: started.runId,
-      entryId: started.userMessage.entryId,
+      queued: Boolean(started.queued),
+      entryId: started.userMessage?.entryId || null,
       seq: eventBus.currentSeq(owner),
     });
+    return true;
+  }
+
+  // Change a waiting item by its exact id. Admission and cancellation cannot both win.
+  if (req.method === "POST" && pathname === "/app/api/sessions/queued") {
+    const { sessionKey, id, action, interruptRunId } = await readJsonBody(req);
+    if (!["cancel", "send"].includes(action)) {
+      sendJson(res, 400, { error: "неизвестное действие" });
+      return true;
+    }
+    const changed = chatOrchestrator.queuedTurns.change(sessionKey, owner, id, action);
+    if (changed && action === "send" && interruptRunId && chatOrchestrator.getActiveRun(sessionKey)?.runId === interruptRunId) {
+      await chatOrchestrator.abortTurn(sessionKey, owner);
+    }
+    sendJson(res, changed ? 200 : 409, changed ? { ok: true } : { error: "сообщения уже нет в очереди" });
     return true;
   }
 
@@ -365,7 +391,7 @@ export async function handleSessionRoutes({
   if (req.method === "POST" && pathname === "/app/api/sessions/abort") {
     const body = await readJsonBody(req);
     const key = String(body.sessionKey || "").trim();
-    const aborted = await chatOrchestrator.abortTurn(key, owner);
+    const aborted = await chatOrchestrator.abortTurn(key, owner, body.runId);
     sendJson(res, 200, { ok: true, aborted });
     return true;
   }
@@ -453,6 +479,7 @@ export async function handleSessionRoutes({
       sendJson(res, 200, { ok: true });
       return true;
     }
+    chatOrchestrator.queuedTurns.discard(key, owner);
     await chatOrchestrator.abortTurn(key, owner).catch(() => {});
     const deleted = db.deleteSession(key, owner);
     if (!deleted) {

@@ -132,6 +132,7 @@ const sharedState = {
   lastSavedDraftBySession: {},
   mirrorTelegram: true,
   queuedBySession: {},
+  restoredAttachments: {},
   globalSearch: { open: false, query: '', loading: false, timer: null, reqId: 0, titleMatches: [], contentMatches: [] },
   collapsedProjects: (() => {
     try {
@@ -284,6 +285,7 @@ function createPane(id) {
     lastStreamEventAt: 0,
     streamWatchdog: null,
     activeTools: [],
+    queuedTurns: [],
     sendingInFlight: 0,
   };
   const pane = new Proxy(local, {
@@ -3365,6 +3367,8 @@ async function logoutApp() {
   state.artifacts = [];
   state.pendingAttachments = [];
   state.queuedBySession = {};
+  state.restoredAttachments = {};
+  for (const pane of panes.values()) pane.queuedTurns = [];
   state.pendingPairing = null;
   state.streamingRunId = null;
   state.streamingStartedAt = 0;
@@ -4176,6 +4180,14 @@ function inferActiveRunStart(messages) {
 
 function syncActiveRunFromHistory(hist, pane = state) {
   if (!hist || !hist.hasActiveRun) return;
+  if (hist.activeRunId && pane.streamingRunId && pane.streamingRunId !== hist.activeRunId) {
+    stopStreamRevealLoop(pane);
+    pane.streamingRunId = null;
+    pane.streamingText = '';
+    pane.streamingSteps = [];
+    pane.streamingStatus = '';
+    pane.activeTools = [];
+  }
   if (!pane.streamingRunId) {
     pane.streamingRunId = hist.activeRunId || 'active';
     startStreamWatchdog(pane);
@@ -4224,6 +4236,7 @@ async function refreshActiveHistory(forceClearIfIdle = false, pane = state) {
     const wasLoading = pane.loadingHistory;
     pane.loadingHistory = false;
     pane.messages = hist.messages || [];
+    pane.queuedTurns = hist.queued || [];
     pane.pendingQuestion = hist.pendingQuestion || null;
     const s = activeSession(pane);
     if (s) {
@@ -4301,6 +4314,11 @@ async function selectSession(key, opts = {}) {
   const reqEpoch = ++pane.historyEpoch;
   pane.narrowSidebarOpen = false;
   pane.chatSearch = { open: false, query: '', activeIndex: 0, matchRows: [] };
+  pane.queuedTurns = [];
+  if (pane.restoredAttachments[key]) {
+    pane.pendingAttachments.push(...pane.restoredAttachments[key]);
+    delete pane.restoredAttachments[key];
+  }
   pane.navigation.visit('chat', key);
   pane.rightView = 'chat';
   pane.activeKey = key;
@@ -4348,6 +4366,7 @@ async function selectSession(key, opts = {}) {
     }
     pane.loadingHistory = false;
     pane.messages = hist.messages || [];
+    pane.queuedTurns = hist.queued || [];
     pane.pendingQuestion = hist.pendingQuestion || null;
     if (s) {
       s.pendingQuestion = hist.pendingQuestion || null;
@@ -4587,7 +4606,7 @@ async function sendComposerToSelfChat() {
   }
   const originKey = state.activeKey;
   const text = state.composerText.trim();
-  const readyAtts = state.pendingAttachments.filter((a) => a.status === 'ready' && a.relPath);
+  const readyAtts = state.pendingAttachments.filter((a) => a.status === 'ready' && (a.relPath || a.token));
   if (!text && !readyAtts.length) return;
   applyComposerTextForActive('', { syncServer: true, immediate: true });
   state.pendingAttachments = [];
@@ -4600,7 +4619,7 @@ async function sendComposerToSelfChat() {
         sessionKey: selfKey,
         sessionTitle: 'самочат',
         message: text,
-        attachments: readyAtts.map((a) => ({ relPath: a.relPath, mime: a.mime })),
+        attachments: readyAtts.map(attachmentRef),
         clearDraft: originKey === selfKey,
       }),
     });
@@ -5489,6 +5508,10 @@ function openAskQuestionModal(qPayload) {
   draw();
 }
 
+function attachmentRef(a) {
+  return { relPath: a.relPath, token: a.token, name: a.name, mime: a.mime };
+}
+
 function getQueueForSession(key) {
   if (!key) return [];
   const list = state.queuedBySession[key];
@@ -5502,7 +5525,7 @@ function enqueueComposerMessage() {
     return;
   }
   const text = state.composerText.trim();
-  const readyAtts = state.pendingAttachments.filter((a) => a.status === 'ready' && a.relPath);
+  const readyAtts = state.pendingAttachments.filter((a) => a.status === 'ready' && (a.relPath || a.token));
   if (!text && !readyAtts.length) {
     showNotice('введи текст или прикрепи файл');
     setTimeout(() => frame.focus('composer'), 0);
@@ -5532,9 +5555,10 @@ async function sendNowFromComposer() {
     return;
   }
   const text = state.composerText.trim();
-  const readyAtts = state.pendingAttachments.filter((a) => a.status === 'ready' && a.relPath);
+  const readyAtts = state.pendingAttachments.filter((a) => a.status === 'ready' && (a.relPath || a.token));
   const key = state.activeKey;
   if (!text && !readyAtts.length) {
+    if (state.queuedTurns.length) return changeWaitingTurn(key, state.queuedTurns[0].id, 'send');
     if (getQueueForSession(key).length > 0) {
       if (await abortRun() && state.activeKey === key) await flushQueueForSession(key);
     } else {
@@ -5543,6 +5567,7 @@ async function sendNowFromComposer() {
     }
     return;
   }
+  if (activeSession()?.engine === 'agy') return sendMessage(null, { sendNow: true });
   const submittedDraft = state.composerText;
   if (!await abortRun() || state.activeKey !== key || state.streamingRunId) return;
   if (state.composerText === submittedDraft) {
@@ -5556,42 +5581,75 @@ async function sendNowFromComposer() {
 }
 
 async function sendQueuedItemNow(sessionKey, qId) {
+  if (state.queuedTurns.some(item => item.id === qId)) {
+    return changeWaitingTurn(sessionKey, qId, 'send');
+  }
   if (state.activeKey !== sessionKey || !getQueueForSession(sessionKey).some(item => item.id === qId)) return;
-  if (!await abortRun() || state.activeKey !== sessionKey || state.streamingRunId) return;
+  const sendNow = activeSession()?.engine === 'agy';
+  if (!sendNow && (!await abortRun() || state.activeKey !== sessionKey || state.streamingRunId)) return;
   const list = getQueueForSession(sessionKey);
   const idx = list.findIndex((x) => x.id === qId);
   if (idx < 0) return;
   const [item] = list.splice(idx, 1);
   if (!list.length) delete state.queuedBySession[sessionKey];
   draw();
-  await sendMessage(item.text, { attachments: item.attachments, files: item.files });
+  await sendMessage(item.text, { attachments: item.attachments, files: item.files, sendNow });
+}
+
+async function changeWaitingTurn(sessionKey, id, action) {
+  const pane = state;
+  const item = pane.queuedTurns.find(item => item.id === id);
+  if (pane.activeKey !== sessionKey || !item) return;
+  try {
+    await api('/app/api/sessions/queued', {
+      method: 'POST', body: JSON.stringify({ sessionKey, id, action: action === 'restore' ? 'cancel' : action, interruptRunId: pane.streamingRunId }),
+    });
+    if (action === 'restore') returnToComposer(sessionKey, item, pane);
+    if (action === 'send') showNotice('отправится, когда освободится agy');
+  } catch (err) {
+    showNotice(err.message);
+  } finally {
+    if (pane.activeKey === sessionKey) await refreshActiveHistory(true, pane);
+  }
 }
 
 function restoreQueuedItemToComposer(sessionKey, qId) {
+  if (state.queuedTurns.some(item => item.id === qId)) {
+    return changeWaitingTurn(sessionKey, qId, 'restore');
+  }
   const list = getQueueForSession(sessionKey);
   const idx = list.findIndex((x) => x.id === qId);
   if (idx < 0) return;
   const [item] = list.splice(idx, 1);
   if (!list.length) delete state.queuedBySession[sessionKey];
+  returnToComposer(sessionKey, item, state);
+}
+
+function returnToComposer(key, item, originPane) {
+  const pane = originPane.activeKey === key ? originPane : [...panes.values()].find(p => p.activeKey === key);
   if (item.text) {
-    const nextText = state.composerText.trim()
-      ? `${state.composerText.trim()}\n\n${item.text}`
-      : item.text;
-    applyComposerTextForActive(nextText, { syncServer: true, immediate: false });
+    const draft = pane?.composerText ?? state.draftsBySession[key] ?? '';
+    const merged = draft.trim() ? draft + '\n\n' + item.text : item.text;
+    if (pane) {
+      pane.composerText = merged;
+      pane.composerClearFlag = true;
+    }
+    scheduleDraftSave(key, merged);
   }
-  if (Array.isArray(item.attachments) && item.attachments.length) {
-    const existing = new Set(state.pendingAttachments.map((a) => a.relPath));
-    for (const att of item.attachments) {
-      if (att.relPath && !existing.has(att.relPath)) {
-        state.pendingAttachments.push({ ...att, status: 'ready' });
-      }
+  const attachments = pane ? pane.pendingAttachments : (state.restoredAttachments[key] ||= []);
+  for (const att of item.attachments || []) {
+    if ((att.relPath || att.token) && !attachments.some(a => (att.relPath && a.relPath === att.relPath) || (att.token && a.token === att.token))) {
+      attachments.push({ ...att, status: 'ready' });
     }
   }
   draw();
-  setTimeout(() => frame.focus('composer'), 0);
+  if (pane === state) setTimeout(() => frame.focus('composer'), 0);
 }
 
 function removeQueuedItem(sessionKey, qId) {
+  if (state.queuedTurns.some(item => item.id === qId)) {
+    return changeWaitingTurn(sessionKey, qId, 'cancel');
+  }
   const list = getQueueForSession(sessionKey);
   const next = list.filter((x) => x.id !== qId);
   if (next.length) state.queuedBySession[sessionKey] = next;
@@ -5612,7 +5670,7 @@ async function flushQueueForSession(sessionKey) {
   const combinedFiles = batch.flatMap((x) => x.files || []);
   try {
     if (state.activeKey === sessionKey) {
-      await sendMessage(combinedText, { attachments: combinedAtts, files: combinedFiles });
+      await sendMessage(combinedText, { attachments: combinedAtts, files: combinedFiles, defer: activeSession()?.engine === 'agy' });
     } else {
       const targetSess = state.sessions.find((s) => s.key === sessionKey);
       const deliver = Boolean(
@@ -5627,7 +5685,7 @@ async function flushQueueForSession(sessionKey) {
           sessionKey,
           sessionTitle: targetSess?.title || '',
           message: combinedText,
-          attachments: combinedAtts.map((a) => ({ relPath: a.relPath, mime: a.mime })),
+          attachments: combinedAtts.map(attachmentRef),
           thinking: targetSess?.thinkingLevel || undefined,
           deliver,
           clearDraft: false,
@@ -5649,7 +5707,7 @@ async function flushQueueForSession(sessionKey) {
 
 async function sendMessage(overrideText = null, opts = null) {
   const pane = state;
-  if (pane.rightView !== 'chat' || !pane.activeKey || pane.streamingRunId || isLegacyActive()) return;
+  if (pane.rightView !== 'chat' || !pane.activeKey || (pane.streamingRunId && !opts?.defer && !opts?.sendNow) || isLegacyActive()) return;
   const isOverride = typeof overrideText === 'string';
   const text = (isOverride ? overrideText : pane.composerText).trim();
   if (!isOverride && /^\/artifact\b/i.test(text)) {
@@ -5675,10 +5733,10 @@ async function sendMessage(overrideText = null, opts = null) {
     return;
   }
   const readyAtts = Array.isArray(opts?.attachments)
-    ? opts.attachments.filter((a) => a && a.relPath)
+    ? opts.attachments.filter((a) => a && (a.relPath || a.token))
     : isOverride
       ? []
-      : pane.pendingAttachments.filter((a) => a.status === 'ready' && a.relPath);
+      : pane.pendingAttachments.filter((a) => a.status === 'ready' && (a.relPath || a.token));
   const displayFiles = Array.isArray(opts?.files)
     ? opts.files
     : readyAtts.map((a) => ({ name: a.name, kind: a.kind, mime: a.mime, size: a.size, url: a.url, downloadUrl: a.downloadUrl }));
@@ -5715,7 +5773,7 @@ async function sendMessage(overrideText = null, opts = null) {
           sessionKey: pane.activeKey,
           sessionTitle: 'самочат',
           message: text,
-          attachments: readyAtts.map((a) => ({ relPath: a.relPath, mime: a.mime })),
+          attachments: readyAtts.map(attachmentRef),
           ...(isOverride ? { clearDraft: false } : {}),
         }),
       });
@@ -5760,11 +5818,39 @@ async function sendMessage(overrideText = null, opts = null) {
     pane.composerClearFlag = true;
     pane.pendingAttachments = [];
   }
+  const sendKey = pane.activeKey;
+  const postMessage = () => api('/app/api/sessions/send', {
+    method: 'POST',
+    body: JSON.stringify({
+      sessionKey: sendKey, approvalClient, sessionTitle: s?.title || '', message: text,
+      attachments: readyAtts.map(attachmentRef),
+      thinking, deliver, ...(opts?.sendNow ? { interruptRunId: pane.streamingRunId } : {}),
+      ...(isOverride ? { clearDraft: false } : {}),
+    }),
+  });
+  if (s?.engine === 'agy') {
+    pane.historyEpoch++;
+    pane.sendingInFlight++;
+    playSfx('send');
+    draw();
+    try {
+      await postMessage();
+    } catch (err) {
+      returnToComposer(sendKey, { text, attachments: readyAtts }, pane);
+      showNotice('ошибка отправки: ' + err.message);
+    } finally {
+      pane.sendingInFlight--;
+      if (pane.activeKey === sendKey) {
+        await refreshActiveHistory(true, pane);
+        paneView(pane)?.scrollToBottom('scroll-messages');
+      }
+    }
+    return;
+  }
   pane.pendingQuestion = null;
   if (s) s.pendingQuestion = null;
   pane.historyEpoch++;
   pane.sendingInFlight++;
-  const sendKey = pane.activeKey;
   const optimisticUserMsg = {
     role: 'user',
     text,
@@ -5785,19 +5871,7 @@ async function sendMessage(overrideText = null, opts = null) {
   paneView(pane)?.scrollToBottom('scroll-messages');
 
   try {
-    const res = await api('/app/api/sessions/send', {
-      method: 'POST',
-      body: JSON.stringify({
-        sessionKey: sendKey,
-        approvalClient,
-        sessionTitle: s?.title || '',
-        message: text,
-        attachments: readyAtts.map((a) => ({ relPath: a.relPath, mime: a.mime })),
-        thinking,
-        deliver,
-        ...(isOverride ? { clearDraft: false } : {}),
-      }),
-    });
+    const res = await postMessage();
     if (res?.entryId) optimisticUserMsg.entryId = res.entryId;
     if (typeof res?.seq === 'number' && res.seq > pane.lastSseSeq) {
       pane.lastSseSeq = res.seq;
@@ -5987,6 +6061,10 @@ async function handleStreamEvent(eventName, rawData) {
     }
     if (eventName === 'pc-approval') return await syncPcApprovals();
     if (eventName === 'sessions') {
+      if (p.action === 'queue_changed') {
+        await Promise.all(matching.filter(pane => !pane.sendingInFlight).map(pane => refreshActiveHistory(true, pane)));
+        return;
+      }
       const modal = state.modal?.kind === 'chat-settings' && state.modal.sessionKey === p.sessionKey ? state.modal : null;
       if (modal && ['sent', 'patched', 'rewound', 'turn_completed'].includes(p.action)) {
         if (p.action !== 'turn_completed') modal.usage = null;
