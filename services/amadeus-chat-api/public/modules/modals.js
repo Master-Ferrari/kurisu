@@ -25,6 +25,7 @@ import {
   localizeWindowLabel,
   quotaBar,
   quotaColor,
+  sessionModelId,
 } from './formatters.js';
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.6';
 import { buildDiffsModal, buildExecsModal } from './diffs-modal.js?v=3.0.6';
@@ -79,8 +80,7 @@ export function buildChatSettingsCardItems(
   const eligibleModels = state.models.filter((mm) =>
     isAgySess ? mm.engine === 'agy' || mm.provider === 'agy' : mm.engine !== 'agy' && mm.provider !== 'agy'
   );
-  const curModelId =
-    s.model || (isAgySess ? eligibleModels[0]?.id || 'agy/gemini-4-neon' : state.defaultModel || 'gpt-6.2-astra');
+  const curModelId = sessionModelId(s, state);
   const curModelShort = curModelId.includes('/') ? curModelId.split('/').pop() : curModelId;
   const modelLbl = `[модель:${fitText(curModelShort, 15, true)}]`;
   const modelOptions = (eligibleModels.length ? eligibleModels : [{ id: curModelId, shortId: curModelShort }]).map(

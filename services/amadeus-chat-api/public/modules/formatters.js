@@ -12,6 +12,14 @@ export function sessionIndicator(session, { hasQuestion, isWorking, blinkOn } = 
   return { text: filled, color: session.lastTurnStatus === 'complete' ? PALETTE.green : PALETTE.dim };
 }
 
+export function sessionModelId(session, state) {
+  if (session.model) return session.model;
+  if (session.source === 'agy') {
+    return state.models.find(m => m.engine === 'agy' || m.provider === 'agy')?.id || 'agy/gemini-4-neon';
+  }
+  return state.defaultModel || 'gpt-6.2-astra';
+}
+
 export function formatBytes(bytes) {
   const n = Number(bytes || 0);
   if (n < 1024) return `${n} B`;

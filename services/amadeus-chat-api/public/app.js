@@ -34,6 +34,7 @@ import {
   getDeviceDisplayName,
   isDesktopOutdated,
   sessionIndicator,
+  sessionModelId,
 } from './modules/formatters.js';
 import { buildArtifactsPaneItems as buildArtifactsPaneItemsMod } from './modules/artifacts-pane.js?v=3.0.6';
 import { setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.6';
@@ -2808,6 +2809,16 @@ function buildMainItems() {
   const canSendComposer = Boolean(state.composerText.trim()) || hasReadyFiles;
   const vr = state.voiceRec;
   const textareaH = showVoiceBtn ? Math.max(1, composerRows - 1) : composerRows;
+  let composerHint = '';
+  if (chatSelected) {
+    composerHint = isSelfChatActive() ? 'написать' : 'ответить курису';
+    if (showComposerSelfBtn && activeSessForLayout) {
+      const model = sessionModelId(activeSessForLayout, state).split('/').pop().replace(/^agy:/i, '');
+      const workspace = formatWorkspaceSummary(activeSessForLayout.workspace, state.me?.devices, getDeviceDisplayName(state));
+      const hintWidth = inputW - 1;
+      composerHint += '\n' + fitText(model, hintWidth, true) + '\n' + fitText(workspace, hintWidth, true);
+    }
+  }
 
   items.push({
     id: 'composer',
@@ -2820,7 +2831,7 @@ function buildMainItems() {
     value: chatSelected ? state.composerText : '',
     forceClear: state.composerClearFlag,
     noUnderline: true,
-    placeholder: !chatSelected ? '' : isSelfChatActive() ? 'написать' : 'ответить курису',
+    placeholder: composerHint,
     label: 'поле ввода сообщения',
     enterNewline: isMobileClient(),
     enterKeyHint: isMobileClient() ? 'enter' : 'send',
