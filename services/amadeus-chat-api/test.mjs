@@ -268,10 +268,10 @@ test("sidebar reaches its minimum before hiding and restores after the second co
   const layout = new PaneLayout();
   const cell = 10;
   const sidebar = (pixels, preferred = 34) => layout.sidebarWidth(Math.floor(pixels / cell), pixels, cell, preferred);
-  assert.deepEqual([900, 630, 620, 619, 620, 630, 900].map(w => sidebar(w)), [34, 21, 20, 0, 20, 21, 34]);
+  assert.deepEqual([900, 640, 630, 629, 630, 640, 900].map(w => sidebar(w)), [34, 22, 21, 0, 21, 22, 34]);
   const second = layout.add({ axis: 'x', side: 1, target: 1 });
-  const widths = [1200, 1050, 1040, 1039, 840, 839, 420, 839, 840, 1039, 1040, 1050, 1200];
-  assert.deepEqual(widths.map(w => sidebar(w)), [34, 21, 20, 0, 0, 0, 0, 0, 0, 0, 20, 21, 34]);
+  const widths = [1200, 1060, 1050, 1049, 840, 839, 420, 839, 840, 1049, 1050, 1060, 1200];
+  assert.deepEqual(widths.map(w => sidebar(w)), [34, 22, 21, 0, 0, 0, 0, 0, 0, 0, 21, 22, 34]);
   for (const pixels of widths) {
     const cols = Math.floor(pixels / cell);
     layout.fitArea(cols - 1, 60, cell);
@@ -282,10 +282,11 @@ test("sidebar reaches its minimum before hiding and restores after the second co
   }
   layout.remove(second);
   assert.equal(sidebar(900, 42), 41);
-  assert.equal(sidebar(620, 42), 20);
+  assert.equal(sidebar(630, 42), 21);
   assert.equal(sidebar(1100, 42), 42);
-  assert.equal(layout.sidebarWidth(68, 619, 9, 34), 0);
-  assert.equal(layout.sidebarWidth(68, 620, 9, 34), 22);
+  assert.equal(layout.sidebarWidth(68, 620, 9, 34), 0);
+  assert.equal(layout.sidebarWidth(69, 621, 9, 34), 23);
+  assert.equal(layout.sidebarWidth(80, 1600, 20, 1), 15);
 });
 
 test("shrinking and expanding either axis restores the original grid, focus and divider ratios", () => {
