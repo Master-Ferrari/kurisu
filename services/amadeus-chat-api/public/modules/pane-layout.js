@@ -5,8 +5,9 @@ function clampSplit(offset, space, axis) {
 
 // Four logical cells. Repeated IDs form a single rectangular pane.
 export class PaneLayout {
-  constructor(maxPanes = 4) {
-    this.maxPanes = maxPanes;
+  constructor() {
+    this.columns = 2;
+    this.rows = 2;
     this.cells = [1, 1, 1, 1];
     this.active = 1;
     this.nextId = 2;
@@ -16,17 +17,23 @@ export class PaneLayout {
 
   get ids() { return [...new Set(this.cells)]; }
 
-  setMaxPanes(maxPanes) {
-    this.maxPanes = maxPanes;
+  get maxPanes() { return this.columns * this.rows; }
+
+  fitArea(width, height) {
+    const columns = width < 30 ? 1 : 2;
+    const rows = height < 20 ? 1 : 2;
+    if (columns === this.columns && rows === this.rows) return [];
+    this.columns = columns;
+    this.rows = rows;
     const ids = this.ids;
     // IDs increase in creation order. Retire the newest inactive panes first.
-    const excess = Math.max(0, ids.length - maxPanes);
+    const excess = Math.max(0, ids.length - this.maxPanes);
     const removed = ids.filter(id => id !== this.active).sort((a, b) => b - a).slice(0, excess);
     for (const id of removed) this.remove(id);
-    if (maxPanes === 2 && this.cells[0] !== this.cells[1]) {
-      const [left, right] = this.cells;
-      this.cells = [left, left, right, right];
-      this.lastAxis = 'y';
+    const [first, second] = this.ids;
+    if (second !== undefined && this.maxPanes === 2) {
+      this.cells = columns === 1 ? [first, first, second, second] : [first, second, first, second];
+      this.lastAxis = columns === 1 ? 'y' : 'x';
     }
     return removed;
   }
@@ -42,8 +49,8 @@ export class PaneLayout {
     const ids = this.ids;
     if (ids.length >= this.maxPanes) return [];
     const choices = [];
-    const axes = this.maxPanes === 2 ? ['y'] : ['x', 'y'];
-    for (const axis of axes) {
+    for (const axis of ['x', 'y']) {
+      if ((axis === 'x' ? this.columns : this.rows) === 1) continue;
       const full = ids.filter(id => {
         const b = this.bounds(id);
         return axis === 'x' ? b.endX - b.x === 2 : b.endY - b.y === 2;

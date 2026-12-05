@@ -145,43 +145,45 @@ test("pane layout preserves focus and shares both draggable dividers for every s
   explore([]);
 });
 
-test("fullscreen keeps the active pane and the oldest other pane, and rejects extra splits", () => {
-  const rect = { x: 0, y: 0, width: 80, height: 30 };
-  const split = (layout, axis, target) => layout.add({ axis, side: 1, target });
-  const startingSmall = new PaneLayout(2);
-  assert.deepEqual(startingSmall.geometry(rect, true).controls.map(c => [c.axis, c.side]), [['y', 0], ['y', 1]]);
-  assert.equal(split(startingSmall, 'x', 1), undefined);
-  const above = startingSmall.add({ axis: 'y', side: 0, target: 1 });
-  assert.deepEqual(startingSmall.cells, [above, above, 1, 1]);
-  assert.equal(split(startingSmall, 'y', null), undefined);
+test("axis limits follow the size of the entire pane area in cells", () => {
+  for (const [width, height, axes, capacity] of [
+    [29, 19, [], 1], [29, 20, ['y'], 2], [30, 19, ['x'], 2], [30, 20, ['x', 'y'], 4],
+  ]) {
+    const layout = new PaneLayout();
+    layout.fitArea(width, height);
+    const rect = { x: 8, y: 1, width, height };
+    assert.equal(layout.maxPanes, capacity);
+    assert.deepEqual(layout.geometry(rect, true).controls.map(c => c.axis), axes.flatMap(axis => [axis, axis]));
+    for (const axis of ['x', 'y'].filter(axis => !axes.includes(axis))) {
+      assert.equal(layout.add({ target: 1, axis, side: 0 }), undefined);
+    }
+    while (layout.ids.length < capacity) assert.ok(layout.add(layout.choices()[0]));
+    assert.deepEqual(layout.choices(), []);
+  }
+});
 
-  const pair = new PaneLayout();
-  const left = pair.add({ axis: 'x', side: 0, target: 1 });
-  assert.deepEqual(pair.setMaxPanes(2), []);
-  assert.deepEqual(pair.cells, [left, left, 1, 1]);
-  assert.equal(pair.active, 1);
-
-  for (const count of [3, 4]) {
-    for (let active = 1; active <= count; active++) {
+test("shrinking the pane area preserves focus and reorients the surviving pair", () => {
+  for (let active = 1; active <= 4; active++) {
+    for (const firstAxis of ['x', 'y']) {
       const layout = new PaneLayout();
-      split(layout, 'x', 1);
-      split(layout, 'y', null);
-      if (count === 4) split(layout, 'x', 3);
+      layout.add({ axis: 'x', side: 1, target: 1 });
+      layout.add({ axis: 'y', side: 1, target: null });
+      layout.add({ axis: 'x', side: 1, target: 3 });
       layout.active = active;
-      const removed = layout.setMaxPanes(2);
-      const kept = [...layout.ids];
-      assert.equal(removed.length, count - 2);
-      assert.deepEqual(kept.toSorted((a, b) => a - b), [active, active === 1 ? 2 : 1].toSorted((a, b) => a - b));
-      assert.equal(layout.active, active);
-      const { panes, dividers, controls } = layout.geometry(rect, true);
-      assert.deepEqual(controls, []);
-      assert.deepEqual(dividers.map(d => d.axis), ['y']);
-      assert.ok(panes.every(p => p.x === rect.x && p.width === rect.width));
-      assert.ok(panes[0].y + panes[0].height < panes[1].y);
-      assert.equal(split(layout, 'x', active), undefined);
-      assert.deepEqual(layout.setMaxPanes(4), []);
-      assert.deepEqual(layout.ids, kept);
-      assert.ok(layout.add(layout.choices()[0]) > count);
+      for (const axis of [firstAxis, firstAxis === 'x' ? 'y' : 'x']) {
+        const width = axis === 'x' ? 30 : 29;
+        const height = axis === 'y' ? 20 : 19;
+        layout.fitArea(width, height);
+        assert.deepEqual(layout.ids.toSorted(), [active, active === 1 ? 2 : 1].toSorted());
+        const { dividers } = layout.geometry({ x: 0, y: 0, width, height }, false);
+        assert.deepEqual(dividers.map(d => d.axis), [axis]);
+        assert.equal(layout.active, active);
+      }
+      layout.fitArea(29, 19);
+      assert.deepEqual(layout.ids, [active]);
+      layout.fitArea(30, 20);
+      assert.deepEqual(layout.ids, [active]);
+      assert.equal(layout.choices().length, 4);
     }
   }
 });

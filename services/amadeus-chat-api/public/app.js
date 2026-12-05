@@ -223,7 +223,7 @@ const sharedState = {
   es: null,
   splashLayout: { logoX: 1, logoY: 20 },
 };
-let layout = new PaneLayout(sharedState.sidebarCollapsed ? 2 : 4);
+let layout = new PaneLayout();
 let editingLayout = false;
 const panes = new Map();
 
@@ -680,9 +680,8 @@ function showFullscreenChatList() {
   draw();
 }
 
-function applySidebarMode(collapsed) {
-  state.sidebarCollapsed = collapsed;
-  const removed = layout.setMaxPanes(collapsed ? 2 : 4);
+function fitPaneLayout(width, height) {
+  const removed = layout.fitArea(width, height);
   for (const id of removed) {
     releasePane(panes.get(id));
     panes.delete(id);
@@ -697,7 +696,7 @@ function setSidebarCollapsed(collapsed) {
     draw();
     return;
   }
-  applySidebarMode(next);
+  state.sidebarCollapsed = next;
   savePref(SIDEBAR_COLLAPSED_KEY, next ? '1' : '0');
   syncMinWindowSize();
   draw();
@@ -2507,6 +2506,7 @@ function buildMainItems() {
     : composerRows + attachRows + 2;
   const composerBoxY = panelBottom - composerBoxH + 1;
   const chatBoxH = Math.max(2, composerBoxY - panelTop);
+  fitPaneLayout(rightW, chatBoxH);
 
   const items = [...buildTitlebarItems()];
 
@@ -3381,7 +3381,7 @@ async function logoutApp() {
   speechPlayer.stop();
   for (const pane of panes.values()) releasePane(pane);
   panes.clear();
-  layout = new PaneLayout(layout.maxPanes);
+  layout = new PaneLayout();
   editingLayout = false;
   state = createPane(layout.active);
   state.authEpoch++;
@@ -3446,7 +3446,7 @@ function enterWorkspace() {
   }
   state.screen = 'main';
   if (isMobileClient()) {
-    applySidebarMode(true);
+    state.sidebarCollapsed = true;
     state.narrowSidebarOpen = true;
   }
   if (!window.AmadeusAndroid && !getNative() && typeof Notification !== 'undefined' && Notification.permission === 'default') {
