@@ -30,6 +30,28 @@ body {
   overscroll-behavior: none;
 }
 
+/* The message lists have their own scroll containers. The header belongs to the pane drag. */
+.fm-pane, .fm-pane > .fm > .fm-select, .fm-pane-activate, .fm-pane-action { touch-action: none; }
+.pane-dragging, .pane-dragging * { cursor: grabbing !important; user-select: none; }
+.pane-drop-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 14;
+  pointer-events: none;
+}
+.pane-drop-zone {
+  position: absolute;
+  background: repeating-linear-gradient(135deg, transparent 0 9px, var(--fm-line) 9px 10px), var(--fm-bg);
+  box-shadow: inset 0 0 0 1px var(--fm-line);
+}
+.pane-drop-edge {
+  background: repeating-linear-gradient(135deg, transparent 0 5px, var(--fm-line) 5px 6px), var(--fm-surface);
+}
+.pane-drop-zone.is-over {
+  background: repeating-linear-gradient(135deg, transparent 0 7px, var(--fm-pos) 7px 9px), var(--fm-hover);
+  box-shadow: inset 0 0 0 2px var(--fm-pos);
+}
+
 .win-edge {
   position: fixed;
   z-index: 50;

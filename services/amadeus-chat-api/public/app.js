@@ -1,5 +1,6 @@
 import { MIN_WINDOW_WIDTH, PaneLayout } from './modules/pane-layout.js';
 import { PaneHistory } from './modules/pane-history.js';
+import { installPaneDrag } from './modules/pane-drag.js';
 import { FrameMono, textWidth, fitText, wrapWords } from '/app/framemono/index.js';
 import {
   AMADEUS_LOGO_UNCUT,
@@ -221,6 +222,7 @@ const sharedState = {
 };
 let layout = new PaneLayout();
 let editingLayout = false;
+let paneGeometry = null;
 const panes = new Map();
 
 // Existing application actions address the selected pane. Pane-bound requests and
@@ -1152,6 +1154,14 @@ frame = new FrameMono({
     }
   },
 }).mount(document.querySelector('#surface'));
+
+const paneDrag = installPaneDrag(frame, {
+  workspace: () => state.screen === 'main' && !state.modal && !visiblePairing() ? paneGeometry : null,
+  moves: id => layout.moves(id),
+  commit: (id, destination) => {
+    if (layout.movePane(id, destination)) draw();
+  },
+});
 
 // Custom 1:1 ASCII OS Window Titlebar on Row 0 (Windows vs macOS vs Web)
 function buildTitlebarItems() {
@@ -2306,7 +2316,8 @@ function buildPaneNavigation(pane, items) {
 }
 
 function buildPaneWorkspace(rect) {
-  const { panes: positions, controls, dividers, grid } = layout.geometry(rect, editingLayout);
+  paneGeometry = layout.geometry(rect, editingLayout);
+  const { panes: positions, controls, dividers, grid } = paneGeometry;
   const canClose = layout.ids.length > 1;
   const headerReserve = canClose ? 3 : 0;
   const items = [];
@@ -3296,6 +3307,7 @@ function markDisplayedChatRead() {
 }
 
 function draw() {
+  paneGeometry = null;
   syncBlinkTimer();
   const items = normalizeButtonColorsAndBounds(
     state.screen === 'splash' ? buildSplashItems() : buildMainItems()
@@ -3308,6 +3320,7 @@ function draw() {
       rows: [...view.nodes.values()].filter(n => n.item.type === 'scroll').map(n => [n.item.id, n.el.scrollTop / view.cellHeight]) };
   }
   frame.render(items);
+  paneDrag.afterRender();
   for (const pane of panes.values()) {
     const saved = pane.hiddenScroll;
     if (!saved || !visible.has('pane-' + pane.paneId)) continue;
@@ -6433,7 +6446,7 @@ window.addEventListener('beforeunload', () => {
         swActive = false;
         return;
       }
-      if (state.screen !== 'main' || state.modal || !state.sidebarCollapsed) {
+      if (state.screen !== 'main' || state.modal || !state.sidebarCollapsed || paneDrag.ownsTouch(e)) {
         swActive = false;
         return;
       }

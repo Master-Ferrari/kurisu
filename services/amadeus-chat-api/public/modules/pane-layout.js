@@ -12,6 +12,11 @@ function clampSplit(offset, space, minSize) {
   return Math.max(minimum, Math.min(space - minimum, Math.round(offset)));
 }
 
+function splitCells(cells, target, axis, side, id) {
+  return cells.map((old, i) =>
+    (target === null || target === old) && (axis === 'x' ? i % 2 : Math.floor(i / 2)) === side ? id : old);
+}
+
 // Four logical cells. Repeated IDs form a single rectangular pane.
 export class PaneLayout {
   constructor() {
@@ -82,13 +87,12 @@ export class PaneLayout {
   add({ target, axis, side }) {
     if (!this.choices().some(c => c.target === target && c.axis === axis && c.side === side)) return;
     const id = this.nextId++;
-    this.cells = this.cells.map((old, i) =>
-      (target === null || target === old) && (axis === 'x' ? i % 2 : Math.floor(i / 2)) === side ? id : old);
+    this.cells = splitCells(this.cells, target, axis, side, id);
     this.lastAxis = axis;
     return id;
   }
 
-  remove(id) {
+  cellsWithout(id) {
     if (this.ids.length === 1 || !this.ids.includes(id)) return;
     const old = this.cells;
     const b = this.bounds(id);
@@ -98,10 +102,63 @@ export class PaneLayout {
       const next = old.map((v, i) => v === id ? old[i ^ flip] : v);
       if (next.includes(id) || new Set(next).size !== this.ids.length - 1) continue;
       if (next.some(v => next.filter(n => v === n).length === 3)) continue;
-      this.cells = next;
-      if (this.active === id) this.active = next[old.indexOf(id)];
-      return;
+      return next;
     }
+  }
+
+  remove(id) {
+    const next = this.cellsWithout(id);
+    if (!next) return;
+    if (this.active === id) this.active = next[this.cells.indexOf(id)];
+    this.cells = next;
+  }
+
+  moves(source) {
+    const visible = [...new Set(this.visibleCells)];
+    if (!visible.includes(source) || this.ids.length < 2) return [];
+    const moves = [];
+    const seen = new Set([this.cells.join(',')]);
+    const offer = (cells, target, axis, side) => {
+      const key = cells.join(',');
+      if (seen.has(key)) return;
+      seen.add(key);
+      moves.push({ cells, target, axis, side });
+    };
+    for (const id of visible) {
+      if (id !== source) offer(this.cells.map(n => n === id ? source : n === source ? id : n), id);
+    }
+    if (this.ids.length === 4) return moves;
+    const remaining = this.cellsWithout(source);
+    const others = [...new Set(remaining)];
+    // An outer edge makes the moved pane span the row or column. Preserve the
+    // reading order of the remaining panes when they must turn through 90 degrees.
+    for (const axis of ['x', 'y']) {
+      const across = axis === 'x';
+      if ((across ? this.columns : this.rows) < 2 ||
+          (others.length === 2 && (across ? this.rows : this.columns) < 2)) continue;
+      for (const side of [0, 1]) {
+        const base = remaining.map((_, i) => others[(across ? i >> 1 : i % 2) % others.length]);
+        offer(splitCells(base, null, axis, side, source), null, axis, side);
+      }
+    }
+    // A local edge divides just its neighbouring pane.
+    if (others.length === 2 && this.columns === 2 && this.rows === 2) {
+      for (const id of others) {
+        const b = this.bounds(id, remaining);
+        const axis = b.endX - b.x === 2 ? 'x' : 'y';
+        for (const side of [0, 1]) offer(splitCells(remaining, id, axis, side, source), id, axis, side);
+      }
+    }
+    return moves;
+  }
+
+  movePane(source, destination) {
+    const move = this.moves(source).find(m => m.target === destination.target &&
+      m.axis === destination.axis && m.side === destination.side && m.cells.every((id, i) => id === destination.cells[i]));
+    if (!move) return false;
+    this.cells = move.cells;
+    if (move.axis) this.lastAxis = move.axis;
+    return true;
   }
 
   moveDivider(axis, coordinate, grid) {

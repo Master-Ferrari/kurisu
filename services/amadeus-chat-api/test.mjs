@@ -27,6 +27,7 @@ import {
   workspaceSidebarTag,
 } from "./public/modules/workspace.js";
 import { PaneLayout } from "./public/modules/pane-layout.js";
+import { paneDropZones } from "./public/modules/pane-drag.js";
 import { PaneHistory } from "./public/modules/pane-history.js";
 import { textWidth } from "./public/framemono/grid.js";
 import { sessionIndicator } from "./public/modules/formatters.js";
@@ -194,6 +195,65 @@ test("pane layout preserves focus and shares both draggable dividers for every s
     for (const choice of choices) explore([...path, choice]);
   }
   explore([]);
+});
+
+test("moving a pane offers only distinct reachable layouts with disjoint hit zones", () => {
+  const rect = { x: 5, y: 2, width: 130, height: 60 };
+  const visited = new Set();
+  function check(path) {
+    const layout = new PaneLayout();
+    for (const split of path) layout.add(split);
+    const original = [...layout.cells];
+    if (visited.has(original.join(','))) return;
+    visited.add(original.join(','));
+    for (const source of layout.ids) {
+      const moves = layout.moves(source);
+      const zones = paneDropZones(moves, layout.geometry(rect, false));
+      assert.equal(zones.length, moves.length);
+      const results = new Set([original.join(',')]);
+      for (const [i, zone] of zones.entries()) {
+        const { move } = zone;
+        assert.ok(zone.width > 0 && zone.height > 0);
+        assert.ok(zone.x >= rect.x && zone.y >= rect.y && zone.x + zone.width <= rect.x + rect.width &&
+          zone.y + zone.height <= rect.y + rect.height);
+        for (const b of zones.slice(0, i)) {
+          assert.ok(zone.x + zone.width <= b.x || b.x + b.width <= zone.x ||
+            zone.y + zone.height <= b.y || b.y + b.height <= zone.y);
+        }
+        assert.ok(!results.has(move.cells.join(',')));
+        results.add(move.cells.join(','));
+        const copy = new PaneLayout();
+        for (const split of path) copy.add(split);
+        copy.active = source;
+        assert.ok(copy.movePane(source, move));
+        assert.equal(copy.active, source);
+        assert.deepEqual(copy.ids.toSorted(), layout.ids.toSorted());
+        for (const id of copy.ids) {
+          const b = copy.bounds(id);
+          assert.equal((b.endX - b.x) * (b.endY - b.y), copy.cells.filter(n => n === id).length);
+        }
+      }
+      assert.deepEqual(layout.cells, original);
+      assert.equal(moves.filter(m => !m.axis).length, layout.ids.length - 1);
+      if (layout.ids.length === 4) assert.equal(moves.length, 3);
+    }
+    for (const choice of layout.choices()) check([...path, choice]);
+  }
+  check([]);
+});
+
+test("two columns can swap or form two rows only when those rows fit", () => {
+  const layout = new PaneLayout();
+  layout.add({ target: 1, axis: 'x', side: 1 });
+  assert.deepEqual(layout.moves(1).map(m => m.cells), [[2, 1, 2, 1], [1, 1, 2, 2], [2, 2, 1, 1]]);
+  const top = layout.moves(1)[1];
+  layout.fitArea(120, 40, 10);
+  assert.deepEqual(layout.moves(1).map(m => m.cells), [[2, 1, 2, 1]]);
+  assert.equal(layout.movePane(1, top), false);
+  layout.fitArea(40, 60, 10);
+  assert.deepEqual(layout.moves(1).map(m => m.cells), [[1, 1, 2, 2], [2, 2, 1, 1]]);
+  assert.ok(layout.movePane(1, top));
+  assert.deepEqual(layout.cells, [1, 1, 2, 2]);
 });
 
 test("sidebar reaches its minimum before hiding and restores after the second column", () => {
