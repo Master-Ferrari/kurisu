@@ -223,7 +223,7 @@ const sharedState = {
   es: null,
   splashLayout: { logoX: 1, logoY: 20 },
 };
-let layout = new PaneLayout();
+let layout = new PaneLayout(sharedState.sidebarCollapsed ? 2 : 4);
 let editingLayout = false;
 const panes = new Map();
 
@@ -675,6 +675,21 @@ function isNarrowWindow() {
   return state.cols < 82 || window.innerWidth < 680;
 }
 
+function showFullscreenChatList() {
+  state.narrowSidebarOpen = true;
+  draw();
+}
+
+function applySidebarMode(collapsed) {
+  state.sidebarCollapsed = collapsed;
+  const removed = layout.setMaxPanes(collapsed ? 2 : 4);
+  for (const id of removed) {
+    releasePane(panes.get(id));
+    panes.delete(id);
+  }
+  if (panes.size >= layout.maxPanes) editingLayout = false;
+}
+
 function setSidebarCollapsed(collapsed) {
   const next = Boolean(collapsed);
   state.narrowSidebarOpen = false;
@@ -682,7 +697,7 @@ function setSidebarCollapsed(collapsed) {
     draw();
     return;
   }
-  state.sidebarCollapsed = next;
+  applySidebarMode(next);
   savePref(SIDEBAR_COLLAPSED_KEY, next ? '1' : '0');
   syncMinWindowSize();
   draw();
@@ -1222,7 +1237,7 @@ function buildTitlebarItems() {
   if (isDesktop && !isSplash) items.push({ id: 'tb-panes-separator', type: 'text', x: isMac ? panesX - 2 : panesX + panesW + 1, y: 0,
     text: '·', color: PALETTE.muted, bg: PALETTE.titleBg });
   if (!isSplash) items.push({ id: 'tb-panes', type: 'button', x: panesX, y: 0,
-    text: panesText, label: panesLabel, disabled: !editingLayout && panes.size >= 4,
+    text: panesText, label: panesLabel, disabled: !editingLayout && panes.size >= layout.maxPanes,
     color: editingLayout ? PALETTE.positive : PALETTE.muted, bg: PALETTE.titleBg, onActivate: togglePaneEditor });
   return items;
 }
@@ -2195,9 +2210,15 @@ function buildChatPane(pane, rightW, chatBoxH, headerReserve) {
   const msgScrollW = Math.max(2, rightW - 1);
   const msgH = Math.max(1, panelTop + chatBoxH - 1 - msgTop);
   if (!pane.activeKey) {
-    const width = Math.max(1, rightW - 2);
-    items.push({ id: 'empty-pane', type: 'text', x: Math.max(1, Math.floor((rightW - Math.min(width, 10)) / 2)),
-      y: Math.min(chatBoxH - 2, Math.max(2, Math.floor(chatBoxH / 2))), width, text: 'выбери чат', color: PALETTE.muted });
+    const fullscreen = pane.sidebarCollapsed;
+    if (fullscreen || pane.paneId === layout.active) {
+      const text = fullscreen ? '[выбери чат]' : 'выбери чат';
+      const width = Math.max(1, Math.min(textWidth(text), rightW - 2));
+      items.push({ id: 'empty-pane', type: fullscreen ? 'button' : 'text', text, width,
+        x: Math.max(1, Math.floor((rightW - width) / 2)),
+        y: Math.max(0, Math.min(chatBoxH - 2, Math.floor(chatBoxH / 2))), color: PALETTE.muted,
+        onActivate: fullscreen ? showFullscreenChatList : undefined });
+    }
     return items;
   }
   const msgBuilt = buildMessageItemsMod(getUiCtx(pane), msgScrollW - 1, msgH);
@@ -2322,6 +2343,7 @@ function activatePane(id) {
 }
 
 function togglePaneEditor() {
+  if (!editingLayout && panes.size >= layout.maxPanes) return;
   frame.closeMenus();
   editingLayout = !editingLayout;
   state.narrowSidebarOpen = false;
@@ -2502,14 +2524,7 @@ function buildMainItems() {
       text: Array(panelH).fill('>').join('\n'),
       color: PALETTE.dim,
       label: 'развернуть панель диалогов',
-      onActivate: () => {
-        if (isNarrowWindow()) {
-          state.narrowSidebarOpen = true;
-          draw();
-        } else {
-          setSidebarCollapsed(false);
-        }
-      },
+      onActivate: () => isNarrowWindow() ? showFullscreenChatList() : setSidebarCollapsed(false),
     });
   } else {
     // 1. Left Rounded Panel (Sidebar — full-width when in narrow-window swap mode)
@@ -3366,7 +3381,7 @@ async function logoutApp() {
   speechPlayer.stop();
   for (const pane of panes.values()) releasePane(pane);
   panes.clear();
-  layout = new PaneLayout();
+  layout = new PaneLayout(layout.maxPanes);
   editingLayout = false;
   state = createPane(layout.active);
   state.authEpoch++;
@@ -3431,7 +3446,7 @@ function enterWorkspace() {
   }
   state.screen = 'main';
   if (isMobileClient()) {
-    state.sidebarCollapsed = true;
+    applySidebarMode(true);
     state.narrowSidebarOpen = true;
   }
   if (!window.AmadeusAndroid && !getNative() && typeof Notification !== 'undefined' && Notification.permission === 'default') {

@@ -145,6 +145,34 @@ test("pane layout preserves focus and shares both draggable dividers for every s
   explore([]);
 });
 
+test("fullscreen keeps the active pane and the oldest other pane, and rejects extra splits", () => {
+  const rect = { x: 0, y: 0, width: 80, height: 30 };
+  const split = (layout, axis, target) => layout.add({ axis, side: 1, target });
+  const startingSmall = new PaneLayout(2);
+  split(startingSmall, 'x', 1);
+  assert.equal(split(startingSmall, 'y', null), undefined);
+
+  for (const count of [3, 4]) {
+    for (let active = 1; active <= count; active++) {
+      const layout = new PaneLayout();
+      split(layout, 'x', 1);
+      split(layout, 'y', null);
+      if (count === 4) split(layout, 'x', 3);
+      layout.active = active;
+      const removed = layout.setMaxPanes(2);
+      const kept = [...layout.ids];
+      assert.equal(removed.length, count - 2);
+      assert.deepEqual(kept.toSorted((a, b) => a - b), [active, active === 1 ? 2 : 1].toSorted((a, b) => a - b));
+      assert.equal(layout.active, active);
+      assert.deepEqual(layout.geometry(rect, true).controls, []);
+      assert.equal(split(layout, 'x', active), undefined);
+      assert.deepEqual(layout.setMaxPanes(4), []);
+      assert.deepEqual(layout.ids, kept);
+      assert.ok(layout.add(layout.choices()[0]) > count);
+    }
+  }
+});
+
 test("Google TTS reports only provider-observed quota details", async (t) => {
   const { synthesizeSpeech, getTtsQuotaNotice } = await import("./tts.mjs?quota-test");
   assert.equal(getTtsQuotaNotice(), null);

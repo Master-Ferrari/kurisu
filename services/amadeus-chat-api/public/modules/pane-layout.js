@@ -5,7 +5,8 @@ function clampSplit(offset, space, axis) {
 
 // Four logical cells. Repeated IDs form a single rectangular pane.
 export class PaneLayout {
-  constructor() {
+  constructor(maxPanes = 4) {
+    this.maxPanes = maxPanes;
     this.cells = [1, 1, 1, 1];
     this.active = 1;
     this.nextId = 2;
@@ -14,6 +15,16 @@ export class PaneLayout {
   }
 
   get ids() { return [...new Set(this.cells)]; }
+
+  setMaxPanes(maxPanes) {
+    this.maxPanes = maxPanes;
+    const ids = this.ids;
+    if (ids.length <= maxPanes) return [];
+    // IDs increase in creation order. Retire the newest inactive panes first.
+    const removed = ids.filter(id => id !== this.active).sort((a, b) => b - a).slice(0, ids.length - maxPanes);
+    for (const id of removed) this.remove(id);
+    return removed;
+  }
 
   bounds(id) {
     const cells = [0, 1, 2, 3].filter(i => this.cells[i] === id);
@@ -24,6 +35,7 @@ export class PaneLayout {
 
   choices() {
     const ids = this.ids;
+    if (ids.length >= this.maxPanes) return [];
     const choices = [];
     for (const axis of ['x', 'y']) {
       const full = ids.filter(id => {
