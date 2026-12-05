@@ -2337,8 +2337,11 @@ function buildPaneWorkspace(rect) {
       const titleW = width - headerReserve - 4;
       if (title && titleW > 0) content.push({ id: 'pane-title', type: 'text', x: 2, y: 1, width: titleW, text: title, color: PALETTE.positive });
     }
-    if (canClose) content.push({ id: 'pane-close', type: 'button', x: width - 4, y: Math.min(1, height - 1),
-      width: 3, fullHitWidth: true, text: '[×]', label: 'закрыть окно', color: PALETTE.muted, onActivate: () => closePane(id) });
+    if (canClose) {
+      const color = content.find(item => item.id === 'btn-chat-more')?.color ?? PALETTE.muted;
+      content.push({ id: 'pane-close', type: 'button', x: width - 4, y: Math.min(1, height - 1),
+        width: 3, fullHitWidth: true, text: '[×]', label: 'закрыть окно', color, onActivate: () => closePane(id) });
+    }
     items.push({ id: 'pane-' + id, type: 'pane', x, y, width, height, active, label: title || 'пустое окно', items: content,
       actionId: 'pane-close', inactive: !editingLayout && !active, locked: editingLayout, onActivate: () => activatePane(id) });
   }
@@ -2433,8 +2436,7 @@ function buildMainItems() {
   const btnColX = rightX + rightW - rightBtnsW - 2;
   const inputW = Math.max(12, rightW - rightBtnsW - 6);
   const topBtnCount = 1 + (showComposerSelfBtn ? 1 : 0);
-  const bottomBtnCount = isStreamingNow ? 3 : 1;
-  const minComposerRows = Math.max(5, topBtnCount + bottomBtnCount + 2);
+  const minComposerRows = isStreamingNow ? topBtnCount + 3 : 5;
   const hasAtts = chatSelected && !legacyComposerActive && state.pendingAttachments.length > 0;
   const attachRows = hasAtts ? 2 : 0;
   const showVoiceBtn = chatSelected && !legacyComposerActive;
@@ -2951,7 +2953,7 @@ function buildMainItems() {
     }
   }
 
-  // The two queue actions follow the self-chat button. Send or stop stays on the bottom row.
+  // Keep attachment and self-chat at the top, and the send controls against the bottom.
   const topButtons = [
     {
       id: 'btn-attach',
@@ -3017,13 +3019,12 @@ function buildMainItems() {
       ];
   const btnTopY = composerBoxY + 1 + attachRows;
   const btnBottomY = composerBoxY + composerBoxH - 2;
-  const queueStartY = showComposerSelfBtn ? btnTopY + topButtons.length : btnBottomY - bottomButtons.length + 1;
+  const bottomStartY = btnBottomY - bottomButtons.length + 1;
   topButtons.forEach((btn, bi) => {
     items.push({ ...btn, x: btnColX, y: btnTopY + bi });
   });
   bottomButtons.forEach((btn, bi) => {
-    const y = bi === bottomButtons.length - 1 ? btnBottomY : queueStartY + bi;
-    items.push({ ...btn, x: btnColX, y });
+    items.push({ ...btn, x: btnColX, y: bottomStartY + bi });
   });
   }
   if (!chatSelected || editingLayout) {

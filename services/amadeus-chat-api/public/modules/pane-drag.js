@@ -82,20 +82,23 @@ export function installPaneDrag(frame, { workspace, moves, commit, redraw }) {
       const hot = index === g.hover;
       const edge = Boolean(zone.move.axis);
       const x = zone.x - grid.x, y = zone.y - grid.y;
-      if (!edge) {
-        const view = frame.nodes.get('pane-' + zone.move.target).view;
-        const box = view.items.find(item => item.type === 'box' && item.x === 0 && item.y === 0);
-        items.push({ ...box, id: 'vacant-' + zone.move.target, x, y, width: zone.width, height: zone.height,
-          title: '', dividers: [], bg: colors.background });
-      }
-      const inset = edge ? 0 : 1;
-      const width = zone.width - inset * 2;
-      if (width <= 0) return;
       const color = hot ? colors.positive : edge ? colors.muted : colors.line;
       const bg = zone.move.target === null ? colors.surface : colors.background;
-      const text = '░'.repeat(width);
-      for (let row = inset; row < zone.height - inset; row++) {
-        items.push({ id: `shade-${index}-${row}`, type: 'text', x: x + inset, y: y + row, width, text, color, bg });
+      const id = edge ? 'edge-' + index : 'vacant-' + zone.move.target;
+      const { width, height } = zone;
+      if (width === 1 || height === 1) {
+        const text = width === 1 ? '│' : '─'.repeat(width);
+        for (let row = 0; row < height; row++) {
+          items.push({ id: id + '-' + row, type: 'text', x, y: y + row, width, text, color, bg });
+        }
+        return;
+      }
+      const hasInterior = width > 2 && height > 2;
+      items.push({ id, type: 'box', x, y, width, height, color: hasInterior ? colors.line : color, bg });
+      if (!hasInterior) return;
+      const text = '░'.repeat(width - 2);
+      for (let row = 1; row < height - 1; row++) {
+        items.push({ id: `shade-${index}-${row}`, type: 'text', x: x + 1, y: y + row, width: width - 2, text, color, bg });
       }
     });
     g.preview.render(items);

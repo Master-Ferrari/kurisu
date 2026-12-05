@@ -1359,6 +1359,8 @@ export class FrameMono {
         this.paint();
       });
       if (tag === 'textarea') {
+        el.spellcheck = false;
+        el.setAttribute('autocorrect', 'off');
         if (item.nativeText !== false && !CSS.supports('caret-shape', 'block')) this.installWideCaret(entry);
         el.addEventListener('scroll', () => {
           this.updateTextareaScrollbar(entry);
