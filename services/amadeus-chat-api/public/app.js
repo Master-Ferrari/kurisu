@@ -1,4 +1,5 @@
 import { MIN_WINDOW_WIDTH, PaneLayout } from './modules/pane-layout.js';
+import { PaneHistory } from './modules/pane-history.js';
 import { FrameMono, textWidth, fitText, wrapWords } from '/app/framemono/index.js';
 import {
   AMADEUS_LOGO_UNCUT,
@@ -40,7 +41,6 @@ import { createSpeechPlayer } from './modules/speech.js';
 import {
   connectionTokens,
   findWorkspaceDevice,
-  formatWorkspaceBadge,
   formatWorkspaceSummary,
   numberDevices,
   pcDisplayName,
@@ -227,6 +227,7 @@ const panes = new Map();
 // renderers retain their own state, while account data and dialogs stay shared.
 function createPane(id) {
   const local = {
+    navigation: new PaneHistory(),
     paneId: id, historyEpoch: 0, historyPolling: false, selection: null, hiddenScroll: null, messageBodyExpansion: new Map(),
     rightView: 'chat', // 'chat' | 'artifacts' | 'storage'
     artifactsTab: 'media', // 'media' | 'files'
@@ -2020,6 +2021,7 @@ function getUiCtx(pane = state) {
     deleteCustomProject,
     moveSessionToProject,
     openProjectWorkspacePicker,
+    openWorkspaceModal,
     openConversationLink,
     deleteSession,
     performFork,
@@ -2066,7 +2068,7 @@ function getUiCtx(pane = state) {
   };
 }
 
-function buildChatPane(pane, rightW, chatBoxH, headerReserve) {
+function buildChatPane(pane, rightW, chatBoxH, headerReserve, headerInset) {
   const rightX = 0;
   const panelTop = 0;
   const s = activeSession(pane);
@@ -2074,18 +2076,7 @@ function buildChatPane(pane, rightW, chatBoxH, headerReserve) {
   const innerRightX = rightX + 2;
   const innerRightMax = rightX + rightW - 2;
   const headerEnd = innerRightMax - headerReserve;
-  const availHeaderW = headerEnd - innerRightX;
-
-  let envText = '[среда:без среды]';
-  let envColor = PALETTE.muted;
-
-  if (s) {
-    const ws = s.workspace || { mode: 'none' };
-    if (workspaceItems(ws).length > 0) {
-      envText = formatWorkspaceBadge(ws, pane.me?.devices, fitText, getDeviceDisplayName(state));
-      envColor = PALETTE.positive;
-    }
-  }
+  const titleX = innerRightX + headerInset;
 
   const csOpen = !editingLayout && Boolean(pane.chatSearch?.open);
   const dividerOffset = csOpen ? 4 : 2;
@@ -2101,92 +2092,31 @@ function buildChatPane(pane, rightW, chatBoxH, headerReserve) {
     dividers: csOpen ? [2, 4] : [2],
   });
 
-  if (!editingLayout && isSelfChatActive(pane)) {
-    const yRow1 = panelTop + 1;
-    const titleStr = 'самочат';
-    items.push({ id: 'chat-title', type: 'text', x: innerRightX, y: yRow1, width: Math.max(1, Math.min(textWidth(titleStr), availHeaderW)), text: titleStr, color: PALETTE.positive });
-  } else if (!editingLayout && s && rightW - headerReserve < 33) {
-    const more = '[···]';
-    const moreX = Math.max(1, rightW - headerReserve - textWidth(more) - 1);
-    items.push({ id: 'chat-title', type: 'text', x: 1, y: 1, width: Math.max(1, moreX - 2), text: s.title, color: PALETTE.positive },
-      { id: 'btn-chat-more', type: 'button', x: moreX, y: 1, text: more, color: PALETTE.muted, onActivate: () => openChatSettings(s) });
-  } else if (!editingLayout && s) {
-    const yRow1 = panelTop + 1;
-    const rawTitle = `${s.forkedFrom ? '⑂ ' : ''}${s.title}`;
-
-    // Always use clean 1-row compact header: Title [· чтение] | (среда:…) | (···) -> modal
-    const moreTxt = '[···]';
-    const moreW = textWidth(moreTxt);
-    const moreX = headerEnd - moreW;
-
-    if (s.legacy || isLegacySessionKey(s.key)) {
-      const archLbl = 'архив';
-      const archW = textWidth(archLbl);
-      const archX = Math.max(innerRightX + 8, moreX - 2 - archW);
-      const maxTitleW = Math.max(6, archX - 2 - innerRightX);
-      items.push(
-        { id: 'chat-title', type: 'text', x: innerRightX, y: yRow1, width: maxTitleW, text: rawTitle, color: PALETTE.positive },
-        { id: 'lbl-legacy-arch', type: 'text', x: archX, y: yRow1, width: archW, text: archLbl, color: PALETTE.dim },
-        {
-          id: 'btn-chat-more',
-          type: 'button',
-          x: moreX,
-          y: yRow1,
-          text: moreTxt,
-          color: PALETTE.positive,
-          label: 'настройки диалога',
-          onActivate: () => openChatSettings(s),
-        }
-      );
-    } else {
-      const maxEnvW = Math.max(10, Math.min(textWidth(envText), availHeaderW - moreW - 12));
-      const compactEnv = textWidth(envText) > maxEnvW ? `[${fitText(envText.slice(1, -1), maxEnvW - 2, true)}]` : envText;
-      const envW = textWidth(compactEnv);
-      const envX = Math.max(innerRightX + 8, moreX - 2 - envW);
-      const maxTitleW = Math.max(6, envX - 2 - innerRightX);
-
-      if (s.readOnly) {
-        const roTag = maxTitleW >= 22 ? ' · только чтение' : ' · ro';
-        const roTagW = textWidth(roTag);
-        const tPart = fitText(rawTitle, Math.max(4, maxTitleW - roTagW), true);
-        items.push({
-          id: 'chat-title',
-          type: 'rich',
-          x: innerRightX,
-          y: yRow1,
-          width: maxTitleW,
-          runs: [
-            { text: tPart, color: PALETTE.positive },
-            { text: roTag, color: PALETTE.amber },
-          ],
-        });
-      } else {
-        items.push({ id: 'chat-title', type: 'text', x: innerRightX, y: yRow1, width: maxTitleW, text: rawTitle, color: PALETTE.positive });
+  if (!editingLayout && pane.activeKey) {
+    const self = isSelfChatActive(pane);
+    const rawTitle = self ? 'самочат' : s ? `${s.forkedFrom ? '⑂ ' : ''}${s.title}` : 'загрузка диалога';
+    const title = { id: 'chat-title', type: 'text', x: titleX, y: panelTop + 1,
+      width: Math.max(1, headerEnd - titleX), text: rawTitle, color: self || s ? PALETTE.positive : PALETTE.muted };
+    if (s && !self) {
+      const more = '[···]';
+      const moreX = headerEnd - textWidth(more);
+      const compact = rightW - headerReserve - headerInset < 33;
+      title.width = Math.max(1, moreX - titleX - 1);
+      if (!compact && (s.legacy || isLegacySessionKey(s.key))) {
+        const archive = 'архив';
+        const archX = moreX - textWidth(archive) - 2;
+        title.width = archX - titleX - 2;
+        items.push({ id: 'lbl-legacy-arch', type: 'text', x: archX, y: title.y, text: archive, color: PALETTE.dim });
+      } else if (!compact && s.readOnly) {
+        const tag = title.width >= 22 ? ' · только чтение' : ' · ro';
+        title.type = 'rich';
+        title.runs = [{ text: fitText(rawTitle, title.width - textWidth(tag), true), color: PALETTE.positive },
+          { text: tag, color: PALETTE.amber }];
       }
-      items.push(
-        { id: 'btn-workspace', type: 'button', x: envX, y: yRow1, text: compactEnv, color: envColor, onActivate: () => openWorkspaceModal() },
-        {
-          id: 'btn-chat-more',
-          type: 'button',
-          x: moreX,
-          y: yRow1,
-          text: moreTxt,
-          color: PALETTE.positive,
-          label: 'настройки диалога',
-          onActivate: () => openChatSettings(s),
-        }
-      );
+      items.push({ id: 'btn-chat-more', type: 'button', x: moreX, y: title.y, text: more,
+        label: 'настройки диалога', color: compact ? PALETTE.muted : PALETTE.positive, onActivate: () => openChatSettings(s) });
     }
-  } else if (!editingLayout && pane.activeKey) {
-    items.push({
-      id: 'chat-title',
-      type: 'text',
-      x: innerRightX,
-      y: panelTop + 1,
-      width: Math.max(1, availHeaderW),
-      text: 'загрузка диалога',
-      color: PALETTE.muted,
-    });
+    items.push(title);
   }
 
   // Integrate scrollbar into right border of box-chat (x=rightX+1, width=rightW-1 -> rail on col rightX+rightW-1)
@@ -2352,6 +2282,29 @@ function releasePane(pane) {
   if (pane.voiceRec.status === 'recording') stopVoiceRecording(true, pane.voiceRec);
 }
 
+function navigatePane(pane, direction) {
+  if (pane !== state) return;
+  const entry = pane.navigation.move(direction);
+  if (!entry) return;
+  if (entry.view === 'chat') return selectSession(entry.key);
+  if (entry.view === 'storage') return openStorageView();
+  return openArtifactsView();
+}
+
+function buildPaneNavigation(pane, items) {
+  let inset = 0;
+  for (const [direction, text, label] of [['back', '[⭠]', 'назад'], ['forward', '[⭢]', 'вперёд']]) {
+    if (!pane.navigation[direction].length) continue;
+    const width = textWidth(text);
+    items.push({ id: 'pane-' + direction, type: 'button', x: 2 + inset, y: 1, width, text, label, color: PALETTE.muted,
+      onActivate: () => navigatePane(pane, direction) });
+    inset += width;
+  }
+  if (!inset) return 0;
+  items.push({ id: 'pane-nav-divider', type: 'text', x: 2 + inset, y: 1, text: '│', color: PALETTE.dim });
+  return inset + 2;
+}
+
 function buildPaneWorkspace(rect) {
   const { panes: positions, controls, dividers, grid } = layout.geometry(rect, editingLayout);
   const canClose = layout.ids.length > 1;
@@ -2363,8 +2316,11 @@ function buildPaneWorkspace(rect) {
     const chat = pane.rightView === 'chat';
     const title = chat ? (isSelfChatActive(pane) ? 'самочат' : activeSession(pane)?.title || '')
       : pane.rightView === 'storage' ? 'обзор сред' : 'артефакты';
-    let content = chat ? buildChatPane(pane, width, height, headerReserve)
-      : buildArtifactsPaneItemsMod(getUiCtx(pane), 0, 0, width, height, headerReserve);
+    const nav = [];
+    const headerInset = editingLayout ? 0 : buildPaneNavigation(pane, nav);
+    let content = chat ? buildChatPane(pane, width, height, headerReserve, headerInset)
+      : buildArtifactsPaneItemsMod(getUiCtx(pane), 0, 0, width, height, headerReserve, headerInset);
+    content.push(...nav);
     if (editingLayout) {
       content = content.filter(item => item.y !== 1);
       const titleW = width - headerReserve - 4;
@@ -3636,7 +3592,14 @@ async function refreshSessions() {
   const data = await api('/app/api/sessions');
   if (epoch !== state.authEpoch || request < appliedSessionsRequest) return;
   appliedSessionsRequest = request;
+  const previousSessions = state.sessions;
   state.sessions = data.sessions || [];
+  const sessionKeys = new Set(state.sessions.map(s => s.key));
+  for (const s of previousSessions) {
+    if (!sessionKeys.has(s.key)) {
+      for (const pane of panes.values()) pane.navigation.forgetChat(s.key);
+    }
+  }
   if (state.sessions.some(s => !s.legacy && !s.hasActiveRun && s.lastTurnStatus === undefined)) {
     fillMissingTurnStatuses(state.sessions, epoch);
   } else {
@@ -4148,6 +4111,7 @@ async function toggleReadOnly(session) {
 function clearDeletedChat(key) {
   let clearedActive = false;
   for (const pane of panes.values()) {
+    pane.navigation.forgetChat(key);
     if (pane.activeKey !== key) continue;
     releasePane(pane);
     pane.activeKey = null;
@@ -4325,6 +4289,7 @@ async function selectSession(key, opts = {}) {
   const reqEpoch = ++pane.historyEpoch;
   pane.narrowSidebarOpen = false;
   pane.chatSearch = { open: false, query: '', activeIndex: 0, matchRows: [] };
+  pane.navigation.visit('chat', key);
   pane.rightView = 'chat';
   pane.activeKey = key;
   const selected = activeSession(pane);
@@ -4984,8 +4949,7 @@ function stopVoiceRecording(cancel = false, vr = state.voiceRec) {
   draw();
 }
 
-async function openWorkspaceModal() {
-  const s = activeSession();
+async function openWorkspaceModal(s) {
   if (!s || s.legacy || isLegacySessionKey(s.key)) return;
   const ws = cloneWorkspaceDraft(s.workspace);
   const items = workspaceItems(ws);
@@ -4994,6 +4958,7 @@ async function openWorkspaceModal() {
   const initialTab = first?.mode === 'vm' ? 'vm' : first?.mode === 'host' ? 'host' : '';
   state.modal = {
     kind: 'workspace',
+    sessionKey: s.key,
     tab: initialTab,
     initialWs: cloneWorkspaceDraft(ws),
     draftWs: cloneWorkspaceDraft(ws),
@@ -5040,14 +5005,14 @@ async function loadVmDirs(rootId, relPath) {
   }
 }
 
-async function bindWorkspace(payload) {
-  if (!state.activeKey) return;
+async function bindWorkspace(payload, sessionKey) {
+  if (!sessionKey) return;
   try {
     const res = await api('/app/api/sessions/workspace', {
       method: 'POST',
-      body: JSON.stringify({ sessionKey: state.activeKey, ...payload }),
+      body: JSON.stringify({ sessionKey, ...payload }),
     });
-    const s = activeSession();
+    const s = state.sessions.find(session => session.key === sessionKey);
     if (s) s.workspace = res.workspace;
     state.modal = null;
     draw();
@@ -5356,6 +5321,7 @@ async function openArtifactsView(tab = null) {
     return;
   }
   state.narrowSidebarOpen = false;
+  state.navigation.visit('artifacts');
   state.rightView = 'artifacts';
   if (tab === 'media' || tab === 'files') {
     state.artifactsTab = tab;
@@ -5368,6 +5334,7 @@ async function openArtifactsView(tab = null) {
 
 async function openStorageView(relPath = null, highlightRel = '', root = null) {
   state.narrowSidebarOpen = false;
+  state.navigation.visit('storage');
   state.rightView = 'storage';
   const r = root !== null && root !== undefined ? root : (relPath !== null && relPath !== undefined ? 'cloud' : (state.storage.currentRoot || 'cloud'));
   const dir = relPath !== null && relPath !== undefined ? relPath : (state.storage.currentRel || '.');
@@ -6580,6 +6547,7 @@ window.__amadeusBack = () => {
     return true;
   }
   if (state.rightView === 'artifacts' || state.rightView === 'storage') {
+    state.navigation.visit('chat', state.activeKey);
     state.rightView = 'chat';
     if (state.sidebarCollapsed) state.narrowSidebarOpen = true;
     draw();

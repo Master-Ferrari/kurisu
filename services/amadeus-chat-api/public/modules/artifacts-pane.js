@@ -3,7 +3,7 @@ import { PALETTE } from './constants.js';
 import { pcDisplayName } from './workspace.js';
 import { formatBytes, formatShortTime } from './formatters.js';
 
-export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, headerReserve = 0) {
+export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, headerReserve = 0, headerInset = 0) {
   const {
     state,
     frame,
@@ -40,70 +40,41 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
   const innerX = rightX + 2;
   const innerMax = rightX + rightW - 2;
   const headerEnd = innerMax - headerReserve;
-  const titleTxt = isStorage ? 'обзор сред' : rightW >= 62 ? 'артефакты' : 'арт.';
-  items.push({ id: 'art-title', type: 'text', x: innerX, y: yHdr, width: Math.max(1, Math.min(textWidth(titleTxt), headerEnd - innerX - 4)), text: titleTxt, color: PALETTE.positive });
-
-  let tx = innerX + textWidth(titleTxt) + 2;
+  const titleX = innerX + headerInset;
+  const titleTxt = isStorage ? 'обзор сред' : headerEnd - titleX >= 58 ? 'артефакты' : 'арт.';
   const splitStorage = isStorage && rightW >= 46;
-  if (isStorage && !splitStorage) {
-    const mode = state.storage.narrowMode === 'tree' ? 'tree' : 'content';
-    const treeTabLbl = mode === 'tree' ? '[● дерево]' : '[дерево]';
-    const listTabLbl = mode === 'content' ? '[● файлы]' : '[файлы]';
-    if (tx + textWidth(treeTabLbl) + 1 + textWidth(listTabLbl) < headerEnd - 4) {
-      items.push(
-        {
-          id: 'st-narrow-tree',
-          type: 'button',
-          x: tx,
-          y: yHdr,
-          text: treeTabLbl,
-          color: mode === 'tree' ? PALETTE.positive : PALETTE.muted,
-          onActivate: () => {
-            state.storage.narrowMode = 'tree';
-            draw();
-          },
-        },
-        {
-          id: 'st-narrow-list',
-          type: 'button',
-          x: tx + textWidth(treeTabLbl) + 1,
-          y: yHdr,
-          text: listTabLbl,
-          color: mode === 'content' ? PALETTE.positive : PALETTE.muted,
-          onActivate: () => {
-            state.storage.narrowMode = 'content';
-            draw();
-          },
-        }
-      );
-      tx += textWidth(treeTabLbl) + 1 + textWidth(listTabLbl) + 1;
-    }
-  } else if (!isStorage) {
-    const tabsDef = [
-      { id: 'media', label: 'медиа' },
-      { id: 'files', label: 'упомянутые файлы' },
-    ];
-    for (const t of tabsDef) {
-      const active = tab === t.id;
-      const lbl = active ? `[● ${t.label}]` : `[${t.label}]`;
-      const w = textWidth(lbl);
-      if (tx + w < headerEnd - 4) {
-        items.push({
-          id: `art-tab-${t.id}`,
-          type: 'button',
-          x: tx,
-          y: yHdr,
-          text: lbl,
-          color: active ? PALETTE.positive : PALETTE.muted,
-          onActivate: () => openArtifactsView(t.id),
-        });
-        tx += w + 1;
-      }
+  const tabs = isStorage ? (splitStorage ? [] : [
+    { id: 'tree', label: 'дерево' }, { id: 'content', label: 'файлы' },
+  ]) : [{ id: 'media', label: 'медиа' }, { id: 'files', label: 'упомянутые файлы' }];
+  const selected = isStorage ? state.storage.narrowMode : tab;
+  const selectTab = id => {
+    if (!isStorage) return openArtifactsView(id);
+    state.storage.narrowMode = id;
+    draw();
+  };
+  const tabText = t => `[${t.id === selected ? '● ' : ''}${t.label}]`;
+  const refTxt = '[↻]';
+  const refX = Math.max(1, headerEnd - textWidth(refTxt));
+  const titleW = Math.max(1, Math.min(textWidth(titleTxt), refX - titleX - (tabs.length ? 5 : 1)));
+  items.push({ id: 'art-title', type: 'text', x: titleX, y: yHdr, width: titleW,
+    text: titleTxt, color: PALETTE.positive });
+
+  let tx = Math.min(titleX + titleW + 2, refX - 3);
+  if (tabs.length && tx + tabs.reduce((sum, t) => sum + textWidth(tabText(t)) + 1, 0) > refX) {
+    items.push({ id: 'pane-tabs', type: 'menu', compact: true, x: tx, y: yHdr, text: '[▾]',
+      label: 'вкладки', color: PALETTE.muted, options: tabs.map(t => ({
+        text: (t.id === selected ? '● ' : '') + t.label, onActivate: () => selectTab(t.id),
+      })) });
+    tx += 4;
+  } else {
+    for (const t of tabs) {
+      const text = tabText(t);
+      items.push({ id: 'pane-tab-' + t.id, type: 'button', x: tx, y: yHdr, text,
+        color: t.id === selected ? PALETTE.positive : PALETTE.muted, onActivate: () => selectTab(t.id) });
+      tx += textWidth(text) + 1;
     }
   }
 
-  const refTxt = '[↻]';
-  const refX = Math.max(1, headerEnd - textWidth(refTxt));
   items.push({
     id: 'art-refresh',
     type: 'button',

@@ -27,6 +27,7 @@ import {
   workspaceSidebarTag,
 } from "./public/modules/workspace.js";
 import { PaneLayout } from "./public/modules/pane-layout.js";
+import { PaneHistory } from "./public/modules/pane-history.js";
 import { textWidth } from "./public/framemono/grid.js";
 import { sessionIndicator } from "./public/modules/formatters.js";
 import { PALETTE } from "./public/modules/constants.js";
@@ -95,6 +96,56 @@ async function apiCall(port, method, urlPath, { owner = ADMIN_OWNER, body = unde
   const json = await res.json().catch(() => ({}));
   return { status: res.status, data: json };
 }
+
+test("pane navigation skips empty starts and duplicates, preserves forward visits and isolates windows", () => {
+  const history = new PaneHistory();
+  const other = new PaneHistory();
+  const chat = { view: 'chat', key: 'a' };
+  history.visit('chat');
+  history.visit('chat', 'a');
+  history.visit('chat', 'a');
+  assert.deepEqual(history.current, chat);
+  assert.equal(history.move('back'), null);
+  assert.equal(history.move('forward'), null);
+
+  history.visit('artifacts');
+  history.visit('storage');
+  assert.equal(history.move('back').view, 'artifacts');
+  history.visit('artifacts'); // The view opener runs for history navigation too.
+  assert.deepEqual(history.move('back'), chat);
+  assert.equal(history.move('back'), null);
+  assert.equal(history.move('forward').view, 'artifacts');
+  assert.equal(history.move('forward').view, 'storage');
+  assert.equal(history.move('forward'), null);
+  history.move('back');
+  history.visit('chat', 'b');
+  assert.equal(history.move('forward'), null);
+  assert.equal(history.move('back').view, 'artifacts');
+  assert.deepEqual(history.move('back'), chat);
+  other.visit('chat', 'b');
+  assert.equal(other.move('back'), null);
+  assert.equal(other.move('forward'), null);
+});
+
+test("deleted conversations leave neither stale destinations nor duplicate arrows", () => {
+  const history = new PaneHistory();
+  history.visit('chat', 'a');
+  history.visit('chat', 'deleted');
+  history.visit('chat', 'a');
+  history.move('back');
+  history.forgetChat('deleted');
+  assert.equal(history.move('back').key, 'a');
+  assert.equal(history.move('forward'), null);
+  history.visit('chat', 'deleted');
+  history.forgetChat('deleted');
+  history.visit('chat', 'a');
+  assert.equal(history.move('back'), null);
+  history.visit('storage');
+  history.visit('chat', 'a');
+  history.forgetChat('a');
+  assert.equal(history.move('back').view, 'storage');
+  assert.equal(history.move('back'), null);
+});
 
 test("pane layout preserves focus and shares both draggable dividers for every split order", () => {
   const rect = { x: 10, y: 2, width: 93, height: 53 };

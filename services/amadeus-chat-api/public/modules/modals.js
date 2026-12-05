@@ -9,6 +9,7 @@ import {
   sameWorkspace,
   toggleWorkspaceItem,
   upsertWorkspaceItem,
+  workspaceItems,
 } from './workspace.js';
 import { DESKTOP_LATEST_VERSION } from './desktop-release.js';
 import { DEFAULT_FONT_SIZE, MONO_FONTS, PALETTE, THEMES } from './constants.js';
@@ -63,6 +64,7 @@ export function buildChatSettingsCardItems(
     compactActiveSession,
     copySessionRefLink,
     openAskNeighborModal,
+    openWorkspaceModal,
   } = ctx;
 
   const s = session || activeSession();
@@ -191,6 +193,7 @@ export function buildChatSettingsCardItems(
     },
   ];
 
+  const workspaceBadge = formatWorkspaceBadge(s.workspace, state.me?.devices, fitText, getDeviceDisplayName(state));
   const rightButtons = isLegacy
     ? [...refButtons]
     : [
@@ -236,6 +239,12 @@ export function buildChatSettingsCardItems(
           },
         },
         ...refButtons,
+        {
+          key: 'workspace',
+          text: '[' + fitText(workspaceBadge.slice(1, -1), offsetX + w - col2X - 4, true) + ']',
+          color: workspaceItems(s.workspace).length ? PALETTE.positive : PALETTE.muted,
+          onActivate: () => openWorkspaceModal(s),
+        },
       ];
 
   const rowStep = 2;
@@ -2423,7 +2432,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
   }
 
   if (m.kind === 'workspace') {
-    const s = activeSession();
+    const s = state.sessions.find(session => session.key === m.sessionKey);
     const isProjPick = Boolean(m.forProjectModal);
     const cloneWs = (wsObj) =>
       wsObj?.mode === 'multi' && Array.isArray(wsObj.items)
@@ -2637,7 +2646,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         state.modal = m.forProjectModal;
         draw();
       } else {
-        await bindWorkspace(payload);
+        await bindWorkspace(payload, m.sessionKey);
       }
     };
 
