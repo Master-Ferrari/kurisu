@@ -97,7 +97,7 @@ async function apiCall(port, method, urlPath, { owner = ADMIN_OWNER, body = unde
 }
 
 test("pane layout preserves focus and shares both draggable dividers for every split order", () => {
-  const rect = { x: 10, y: 2, width: 83, height: 30 };
+  const rect = { x: 10, y: 2, width: 93, height: 53 };
   function explore(path) {
     const layout = new PaneLayout();
     for (const choice of path) layout.add(choice);
@@ -106,15 +106,15 @@ test("pane layout preserves focus and shares both draggable dividers for every s
     assert.ok(ids.includes(layout.active));
     const choices = layout.choices();
     assert.equal(choices.length, [4, 6, 2, 0][ids.length - 1]);
-    layout.moveDivider('x', rect.x + 29, rect);
-    layout.moveDivider('y', rect.y + 10, rect);
+    layout.moveDivider('x', rect.x + 35, rect);
+    layout.moveDivider('y', rect.y + 22, rect);
     const { panes, dividers } = layout.geometry(rect, false);
     const vertical = dividers.find(d => d.axis === 'x');
     const horizontal = dividers.find(d => d.axis === 'y');
     assert.equal(Boolean(vertical), layout.cells[0] !== layout.cells[1] || layout.cells[2] !== layout.cells[3]);
     assert.equal(Boolean(horizontal), layout.cells[0] !== layout.cells[2] || layout.cells[1] !== layout.cells[3]);
-    if (vertical) assert.equal(vertical.x, rect.x + 29);
-    if (horizontal) assert.equal(horizontal.y, rect.y + 10);
+    if (vertical) assert.equal(vertical.x, rect.x + 35);
+    if (horizontal) assert.equal(horizontal.y, rect.y + 22);
     for (const pane of panes) {
       if (vertical && pane.y < vertical.y + vertical.height && vertical.y < pane.y + pane.height) {
         assert.ok(pane.x + pane.width === vertical.x || pane.x === vertical.x + 1);
@@ -145,47 +145,78 @@ test("pane layout preserves focus and shares both draggable dividers for every s
   explore([]);
 });
 
-test("axis limits follow the size of the entire pane area in cells", () => {
-  for (const [width, height, axes, capacity] of [
-    [29, 19, [], 1], [29, 20, ['y'], 2], [30, 19, ['x'], 2], [30, 20, ['x', 'y'], 4],
-  ]) {
-    const layout = new PaneLayout();
-    layout.fitArea(width, height);
-    const rect = { x: 8, y: 1, width, height };
-    assert.equal(layout.maxPanes, capacity);
-    assert.deepEqual(layout.geometry(rect, true).controls.map(c => c.axis), axes.flatMap(axis => [axis, axis]));
-    for (const axis of ['x', 'y'].filter(axis => !axes.includes(axis))) {
-      assert.equal(layout.add({ target: 1, axis, side: 0 }), undefined);
+test("sidebar reaches its minimum before hiding and restores after the second column", () => {
+  const layout = new PaneLayout();
+  const cell = 10;
+  const sidebar = (pixels, preferred = 34) => layout.sidebarWidth(Math.floor(pixels / cell), pixels, cell, preferred);
+  assert.deepEqual([900, 630, 620, 619, 620, 630, 900].map(w => sidebar(w)), [34, 21, 20, 0, 20, 21, 34]);
+  const second = layout.add({ axis: 'x', side: 1, target: 1 });
+  const widths = [1200, 1050, 1040, 1039, 840, 839, 420, 839, 840, 1039, 1040, 1050, 1200];
+  assert.deepEqual(widths.map(w => sidebar(w)), [34, 21, 20, 0, 0, 0, 0, 0, 0, 0, 20, 21, 34]);
+  for (const pixels of widths) {
+    const cols = Math.floor(pixels / cell);
+    layout.fitArea(cols - 1, 60, cell);
+    const width = cols - 1 - sidebar(pixels);
+    const { panes } = layout.geometry({ x: 0, y: 0, width, height: 60 }, false);
+    assert.deepEqual(panes.map(p => p.id), pixels >= 840 ? [1, second] : [1]);
+    if (panes.length === 2) assert.ok(panes.every(p => p.width >= 41));
+  }
+  layout.remove(second);
+  assert.equal(sidebar(900, 42), 41);
+  assert.equal(sidebar(620, 42), 20);
+  assert.equal(sidebar(1100, 42), 42);
+  assert.equal(layout.sidebarWidth(68, 619, 9, 34), 0);
+  assert.equal(layout.sidebarWidth(68, 620, 9, 34), 22);
+});
+
+test("shrinking and expanding either axis restores the original grid, focus and divider ratios", () => {
+  const layout = new PaneLayout();
+  layout.add({ axis: 'x', side: 1, target: 1 });
+  layout.add({ axis: 'y', side: 1, target: null });
+  layout.add({ axis: 'x', side: 1, target: 3 });
+  const original = [...layout.cells];
+  const full = { x: 0, y: 0, width: 140, height: 70 };
+  layout.fitArea(140, 70, 10);
+  layout.moveDivider('x', 84, full);
+  layout.moveDivider('y', 28, full);
+  const geometry = layout.geometry(full, false);
+  for (const active of original) {
+    layout.active = active;
+    for (const [width, height] of [[83, 41], [82, 41], [82, 40], [83, 40], [82, 40], [82, 41], [83, 41]]) {
+      layout.fitArea(width, height, 10);
+      const { panes, dividers } = layout.geometry({ ...full, width, height }, false);
+      const visible = original.filter((id, i) =>
+        (width >= 83 || i % 2 === original.indexOf(active) % 2) &&
+        (height >= 41 || (i >> 1) === (original.indexOf(active) >> 1)));
+      assert.deepEqual(panes.map(p => p.id), visible);
+      assert.ok(visible.includes(layout.active));
+      assert.ok(panes.every(p => p.width >= 41 && p.height >= 20));
+      assert.equal(dividers.length, Number(width >= 83) + Number(height >= 41));
+      assert.deepEqual(layout.cells, original);
     }
-    while (layout.ids.length < capacity) assert.ok(layout.add(layout.choices()[0]));
-    assert.deepEqual(layout.choices(), []);
+    layout.fitArea(full.width, full.height, 10);
+    assert.deepEqual(layout.geometry(full, false), geometry);
   }
 });
 
-test("shrinking the pane area preserves focus and reorients the surviving pair", () => {
-  for (let active = 1; active <= 4; active++) {
-    for (const firstAxis of ['x', 'y']) {
-      const layout = new PaneLayout();
-      layout.add({ axis: 'x', side: 1, target: 1 });
-      layout.add({ axis: 'y', side: 1, target: null });
-      layout.add({ axis: 'x', side: 1, target: 3 });
-      layout.active = active;
-      for (const axis of [firstAxis, firstAxis === 'x' ? 'y' : 'x']) {
-        const width = axis === 'x' ? 30 : 29;
-        const height = axis === 'y' ? 20 : 19;
-        layout.fitArea(width, height);
-        assert.deepEqual(layout.ids.toSorted(), [active, active === 1 ? 2 : 1].toSorted());
-        const { dividers } = layout.geometry({ x: 0, y: 0, width, height }, false);
-        assert.deepEqual(dividers.map(d => d.axis), [axis]);
-        assert.equal(layout.active, active);
-      }
-      layout.fitArea(29, 19);
-      assert.deepEqual(layout.ids, [active]);
-      layout.fitArea(30, 20);
-      assert.deepEqual(layout.ids, [active]);
-      assert.equal(layout.choices().length, 4);
-    }
-  }
+test("editing a folded layout keeps hidden neighbours and focus on a spanning pane", () => {
+  const layout = new PaneLayout();
+  const right = layout.add({ axis: 'x', side: 1, target: 1 });
+  layout.active = right;
+  layout.fitArea(82, 50, 10);
+  const choices = layout.choices();
+  assert.deepEqual(choices, [0, 1].map(side => ({ axis: 'y', side, target: right })));
+  const lower = layout.add(choices[1]);
+  layout.fitArea(83, 40, 10);
+  layout.active = lower;
+  layout.fitArea(83, 40, 10);
+  assert.deepEqual([...new Set(layout.visibleCells)], [1, lower]);
+  layout.active = 1;
+  layout.fitArea(83, 40, 10);
+  assert.deepEqual([...new Set(layout.visibleCells)], [1, lower]);
+  layout.remove(lower);
+  layout.fitArea(83, 50, 10);
+  assert.deepEqual(layout.visibleCells, [1, right, 1, right]);
 });
 
 test("Google TTS reports only provider-observed quota details", async (t) => {

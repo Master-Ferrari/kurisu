@@ -1,4 +1,4 @@
-import { PaneLayout } from './modules/pane-layout.js';
+import { MIN_WINDOW_WIDTH, PaneLayout } from './modules/pane-layout.js';
 import { FrameMono, textWidth, fitText, wrapWords } from '/app/framemono/index.js';
 import {
   AMADEUS_LOGO_UNCUT,
@@ -91,12 +91,8 @@ const sharedState = {
   cols: 140,
   rows: 52,
   sidebarCols: Number(loadPref(SIDEBAR_PREF_KEY, '34')) || 34,
-  sidebarCollapsed: (() => {
-    const saved = loadPref(SIDEBAR_COLLAPSED_KEY, '');
-    if (saved === '1') return true;
-    if (saved === '0') return false;
-    return isMobileClient() || window.innerWidth < 700;
-  })(),
+  sidebarManuallyCollapsed: loadPref(SIDEBAR_COLLAPSED_KEY, isMobileClient() ? '1' : '0') === '1',
+  sidebarCollapsed: false,
   narrowSidebarOpen: false,
   screen: 'splash', // 'splash' | 'main'
   artifacts: [],
@@ -416,8 +412,7 @@ function syncMinWindowSize() {
     const wantH = Math.min(maxH, SPLASH_MIN_ROWS * m.cellHeight);
     return native.setMinWindowSize(wantW, wantH);
   } else {
-    const baseW = state.sidebarCollapsed ? 420 : 620;
-    return native.setMinWindowSize(Math.min(maxW, baseW), Math.min(maxH, 460));
+    return native.setMinWindowSize(MIN_WINDOW_WIDTH, Math.min(maxH, 460));
   }
 }
 
@@ -672,7 +667,7 @@ async function reloadApp() {
 }
 
 function isNarrowWindow() {
-  return state.cols < 82 || window.innerWidth < 680;
+  return !dockedSidebarWidth() || state.cols < 82 || window.innerWidth < 680;
 }
 
 function showFullscreenChatList() {
@@ -680,27 +675,21 @@ function showFullscreenChatList() {
   draw();
 }
 
-function fitPaneLayout(width, height) {
-  const removed = layout.fitArea(width, height);
-  for (const id of removed) {
-    releasePane(panes.get(id));
-    panes.delete(id);
-  }
-  if (panes.size >= layout.maxPanes) editingLayout = false;
+function dockedSidebarWidth(preferred = state.sidebarCols, cols = state.cols) {
+  const pixels = window.visualViewport?.width || window.innerWidth;
+  return layout.sidebarWidth(cols, pixels, getCellMetrics().cellWidth, preferred);
 }
 
 function setSidebarCollapsed(collapsed) {
   const next = Boolean(collapsed);
   state.narrowSidebarOpen = false;
-  if (state.sidebarCollapsed === next) {
+  if (state.sidebarManuallyCollapsed === next) {
     draw();
     return;
   }
-  state.sidebarCollapsed = next;
+  state.sidebarManuallyCollapsed = next;
   savePref(SIDEBAR_COLLAPSED_KEY, next ? '1' : '0');
-  syncMinWindowSize();
   draw();
-  if (getNative()) scheduleReflowBurst();
 }
 
 function updateResizeHandlesVisibility() {
@@ -1095,8 +1084,10 @@ function computeGridSize() {
 function reflowGridNow(forceDraw = false) {
   if (fontScaleInFlight && !forceDraw) return false;
   const next = computeGridSize();
+  const sidebarChanged = state.screen === 'main' && !state.sidebarManuallyCollapsed &&
+    (!dockedSidebarWidth(state.sidebarCols, next.cols)) !== state.sidebarCollapsed;
   if (
-    next.cols !== state.cols ||
+    sidebarChanged || next.cols !== state.cols ||
     next.rows !== state.rows ||
     (frame && (frame.columns !== next.cols || frame.rows !== next.rows))
   ) {
@@ -1125,12 +1116,6 @@ function scheduleReflowBurst() {
       }, delay)
     );
   }
-}
-
-function clampSidebar(val) {
-  const minW = Math.min(22, Math.max(14, Math.floor(state.cols * 0.35)));
-  const maxW = Math.max(minW, Math.min(62, Math.floor(state.cols * 0.46)));
-  return Math.max(minW, Math.min(maxW, Math.round(val)));
 }
 
 const initialSize = computeGridSize();
@@ -1236,7 +1221,7 @@ function buildTitlebarItems() {
   if (isDesktop && !isSplash) items.push({ id: 'tb-panes-separator', type: 'text', x: isMac ? panesX - 2 : panesX + panesW + 1, y: 0,
     text: '·', color: PALETTE.muted, bg: PALETTE.titleBg });
   if (!isSplash) items.push({ id: 'tb-panes', type: 'button', x: panesX, y: 0,
-    text: panesText, label: panesLabel, disabled: !editingLayout && panes.size >= layout.maxPanes,
+    text: panesText, label: panesLabel, disabled: !editingLayout && !layout.choices().length,
     color: editingLayout ? PALETTE.positive : PALETTE.muted, bg: PALETTE.titleBg, onActivate: togglePaneEditor });
   return items;
 }
@@ -2342,7 +2327,7 @@ function activatePane(id) {
 }
 
 function togglePaneEditor() {
-  if (!editingLayout && panes.size >= layout.maxPanes) return;
+  if (!editingLayout && !layout.choices().length) return;
   frame.closeMenus();
   editingLayout = !editingLayout;
   state.narrowSidebarOpen = false;
@@ -2369,7 +2354,7 @@ function releasePane(pane) {
 
 function buildPaneWorkspace(rect) {
   const { panes: positions, controls, dividers, grid } = layout.geometry(rect, editingLayout);
-  const canClose = positions.length > 1;
+  const canClose = layout.ids.length > 1;
   const headerReserve = canClose ? 3 : 0;
   const items = [];
   for (const { id, x, y, width, height } of positions) {
@@ -2448,9 +2433,12 @@ function buildMainItems() {
   const panelBottom = statusY - 1;
   const panelH = Math.max(10, panelBottom - panelTop + 1);
 
-  const collapsed = Boolean(state.sidebarCollapsed);
+  const dockedWidth = state.sidebarManuallyCollapsed ? 0 : dockedSidebarWidth();
+  const collapsed = dockedWidth === 0;
+  state.sidebarCollapsed = collapsed;
+  if (!collapsed) state.narrowSidebarOpen = false;
   const narrowSwap = collapsed && Boolean(state.narrowSidebarOpen);
-  const sidebarW = narrowSwap ? Math.max(20, cols - 1) : collapsed ? 0 : clampSidebar(state.sidebarCols);
+  const sidebarW = narrowSwap ? Math.max(20, cols - 1) : dockedWidth;
   const splitterX = sidebarW;
   const rightX = collapsed ? 1 : splitterX + 1;
   const rightW = Math.max(18, cols - rightX);
@@ -2506,7 +2494,9 @@ function buildMainItems() {
     : composerRows + attachRows + 2;
   const composerBoxY = panelBottom - composerBoxH + 1;
   const chatBoxH = Math.max(2, composerBoxY - panelTop);
-  fitPaneLayout(rightW, chatBoxH);
+  // A new column can use the space currently occupied by the docked sidebar.
+  layout.fitArea(cols - 1, chatBoxH, getCellMetrics().cellWidth);
+  if (editingLayout && !layout.choices().length) editingLayout = false;
 
   const items = [...buildTitlebarItems()];
 
@@ -2708,7 +2698,7 @@ function buildMainItems() {
             setSidebarCollapsed(true);
             return;
           }
-          const next = clampSidebar(colX);
+          const next = dockedSidebarWidth(colX);
           if (next !== state.sidebarCols) {
             state.sidebarCols = next;
             savePref(SIDEBAR_PREF_KEY, next);
@@ -3350,27 +3340,25 @@ function markDisplayedChatRead() {
 }
 
 function draw() {
-  const showPanes = state.screen === 'main' && !(state.sidebarCollapsed && state.narrowSidebarOpen);
-  if (!showPanes) {
-    for (const pane of panes.values()) {
-      const view = paneView(pane);
-      if (view) pane.hiddenScroll = { key: pane.activeKey, tab: pane.rightView,
-        rows: [...view.nodes.values()].filter(n => n.item.type === 'scroll').map(n => [n.item.id, n.el.scrollTop / view.cellHeight]) };
-    }
-  }
   syncBlinkTimer();
   const items = normalizeButtonColorsAndBounds(
     state.screen === 'splash' ? buildSplashItems() : buildMainItems()
   );
+  const visible = new Set(items.filter(item => item.type === 'pane').map(item => item.id));
+  for (const pane of panes.values()) {
+    if (visible.has('pane-' + pane.paneId)) continue;
+    const view = paneView(pane);
+    if (view) pane.hiddenScroll = { key: pane.activeKey, tab: pane.rightView,
+      rows: [...view.nodes.values()].filter(n => n.item.type === 'scroll').map(n => [n.item.id, n.el.scrollTop / view.cellHeight]) };
+  }
   frame.render(items);
-  if (showPanes) {
-    for (const pane of panes.values()) {
-      const saved = pane.hiddenScroll;
-      if (saved?.key === pane.activeKey && saved?.tab === pane.rightView) {
-        for (const [id, row] of saved.rows) paneView(pane)?.scrollTo(id, row);
-      }
-      pane.hiddenScroll = null;
+  for (const pane of panes.values()) {
+    const saved = pane.hiddenScroll;
+    if (!saved || !visible.has('pane-' + pane.paneId)) continue;
+    if (saved.key === pane.activeKey && saved.tab === pane.rightView) {
+      for (const [id, row] of saved.rows) paneView(pane)?.scrollTo(id, row);
     }
+    pane.hiddenScroll = null;
   }
   markDisplayedChatRead();
 }
@@ -3446,7 +3434,7 @@ function enterWorkspace() {
   }
   state.screen = 'main';
   if (isMobileClient()) {
-    state.sidebarCollapsed = true;
+    state.sidebarManuallyCollapsed = true;
     state.narrowSidebarOpen = true;
   }
   if (!window.AmadeusAndroid && !getNative() && typeof Notification !== 'undefined' && Notification.permission === 'default') {
