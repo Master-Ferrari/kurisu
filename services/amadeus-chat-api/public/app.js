@@ -33,6 +33,7 @@ import {
   formatShortTime,
   getDeviceDisplayName,
   isDesktopOutdated,
+  latestDesktopVersion,
   sessionIndicator,
   sessionModelId,
 } from './modules/formatters.js';
@@ -374,7 +375,7 @@ function notifyUser(title, body, { force = false } = {}) {
   }
   const native = getNative();
   if (native?.notifyIfInactive) {
-    native.notifyIfInactive(cleanTitle, cleanBody, Boolean(force || inactive)).catch?.(() => {});
+    native.notifyIfInactive(cleanTitle, cleanBody, Boolean(force || inactive))?.catch?.(() => {});
     return;
   }
   if (!inactive && !force) return;
@@ -1182,20 +1183,29 @@ function buildTitlebarItems() {
   const native = getNative();
   const isDesktop = Boolean(native);
   const isMac = isDesktop && state.platform === 'darwin';
-  const brand = 'Amadeus · v' + (state.desktopVersion || mobileAppVersion || webClientVersion);
+  const showUpdate = isDesktopOutdated(state, isDesktop);
+  const showBrand = !isSplash || showUpdate;
+  const updateLabel = '[обновить]';
+  const version = isDesktop ? state.desktopVersion : mobileAppVersion || webClientVersion;
+  const brand = version ? 'Amadeus · v' + version : 'Amadeus';
   const brandW = textWidth(brand);
   const panesLabel = editingLayout ? 'отмена' : 'добавить окно';
   const controlsWidth = isMac ? 20 : isDesktop ? 19 : 5;
-  const labelSpace = cols - brandW - controlsWidth;
+  const labelSpace = cols - brandW - controlsWidth - (showUpdate ? textWidth(updateLabel) + 1 : 0);
   const panesText = '[' + fitText(panesLabel, Math.max(1, labelSpace), true) + ']';
   const panesW = textWidth(panesText);
   let panesX = brandW + 2;
   if (isMac) panesX = 15;
   else if (isDesktop) panesX = cols - 15 - panesW;
   else if (isMobileClient()) panesX = cols - panesW - 1;
-  const brandX = isMac ? panesX + panesW + 2 : 1;
-  const brandSpace = isMac ? cols - brandX - 1 : panesX - brandX - 1;
-  const brandText = fitText(brand, brandSpace, true);
+  const brandX = isMac ? (isSplash ? 13 : panesX + panesW + 2) : 1;
+  const brandEnd = isMac ? cols : isSplash && isDesktop ? cols - 12 : panesX;
+  const brandSpace = brandEnd - brandX - 1;
+  let updateText = '';
+  if (showUpdate) updateText = brandSpace >= textWidth('Amadeus ') + textWidth(updateLabel) ? updateLabel : '[↑]';
+  const brandText = fitText(brand, brandSpace - (showUpdate ? textWidth(updateText) + 1 : 0), true);
+  const updateX = brandX + textWidth(brandText) + (brandText ? 1 : 0);
+  const titleEnd = showUpdate ? updateX + textWidth(updateText) + 1 : updateX;
   const items = [];
 
   items.push({
@@ -1222,12 +1232,12 @@ function buildTitlebarItems() {
       { id: 'win-min', type: 'button', x: 5, y: 0, text: '[_]', color: PALETTE.muted, bg: PALETTE.titleBg, label: 'свернуть окно', onActivate: () => native.minimize() },
       { id: 'win-max', type: 'button', x: 9, y: 0, text: state.maximized ? '[−]' : '[+]', color: PALETTE.muted, bg: PALETTE.titleBg, label: 'развернуть окно', onActivate: onToggleMax }
     );
-    const dragStart = isSplash ? 13 : brandX + textWidth(brandText) + 1;
+    const dragStart = showBrand ? titleEnd : 13;
     if (cols - dragStart > 2) {
       items.push({ id: 'win-drag', type: 'drag', x: dragStart, y: 0, width: cols - dragStart, height: 1, onDoubleClick: onToggleMax });
     }
   } else if (isDesktop) {
-    const dragStart = isSplash ? 0 : brandX + textWidth(brandText) + 1;
+    const dragStart = showBrand ? titleEnd : 0;
     const controlsStart = isSplash ? cols - 12 : panesX;
     if (controlsStart > dragStart) {
       items.push({ id: 'win-drag', type: 'drag', x: dragStart, y: 0, width: controlsStart - dragStart, height: 1, onDoubleClick: onToggleMax });
@@ -1239,7 +1249,10 @@ function buildTitlebarItems() {
     );
   }
 
-  if (!isSplash && brandText) items.push({ id: 'tb-brand', type: 'text', x: brandX, y: 0,
+  if (showUpdate) items.push({ id: 'tb-update', type: 'button', x: updateX, y: 0,
+    text: updateText, label: 'обновить Amadeus', color: PALETTE.positive, bg: PALETTE.titleBg,
+    onActivate: () => { state.modal = { kind: 'update-desktop' }; draw(); } });
+  if (showBrand && brandText) items.push({ id: 'tb-brand', type: 'text', x: brandX, y: 0,
     width: textWidth(brandText), text: brandText, color: PALETTE.positive, bg: PALETTE.titleBg });
   if (isDesktop && !isSplash) items.push({ id: 'tb-panes-separator', type: 'text', x: isMac ? panesX - 2 : panesX + panesW + 1, y: 0,
     text: '·', color: PALETTE.muted, bg: PALETTE.titleBg });
@@ -1950,6 +1963,19 @@ function copyCode(copyKey, content) {
   }, 1400);
 }
 
+let announcedDesktopVersion = loadPref('amadeus.announcedDesktopVersion', '');
+
+function announceDesktopUpdate() {
+  if (!isDesktopOutdated(state, Boolean(getNative()))) return;
+  const latest = latestDesktopVersion(state);
+  if (latest === announcedDesktopVersion) return;
+  announcedDesktopVersion = latest;
+  savePref('amadeus.announcedDesktopVersion', latest);
+  const message = `доступно обновление Amadeus · v${latest}`;
+  notifyUser('Amadeus', message, { force: true });
+  showNotice(message, 8000);
+}
+
 function applyMe(me) {
   if (me.owner !== state.me?.owner) {
     state.expandedSidebarGroups.clear();
@@ -1963,6 +1989,7 @@ function applyMe(me) {
   state.me = { ...me, devices: numberDevices(me.devices || [], me.pairedDevices || []) };
   state.clientConnected = true;
   if (!getNative()) state.pcMount = { ...me.folder };
+  announceDesktopUpdate();
 }
 
 let meRequest = 0;
@@ -1989,10 +2016,12 @@ async function refreshMe(force = false) {
   }
 }
 
-function checkVisibleConnection() {
-  if (!document.hidden && Date.now() - lastMeCheck >= 12_000) refreshMe();
+function checkConnection() {
+  if (document.hidden && !getNative()) return;
+  const interval = document.hidden ? 5 * 60_000 : 12_000;
+  if (Date.now() - lastMeCheck >= interval) refreshMe();
 }
-setInterval(checkVisibleConnection, 15_000);
+setInterval(checkConnection, 15_000);
 window.addEventListener('online', () => refreshMe());
 window.addEventListener('offline', () => {
   meRequest++;
@@ -3081,8 +3110,6 @@ function buildMainItems() {
   const midiTxt = state.midiWanted ? '[♪ миди:вкл]' : '[♪ миди:выкл]';
   const splashTxt = '[приветствие]';
   const reloadFooterTxt = '[↻ обновить]';
-  const showDesktopUpdate = isDesktopOutdated(state, Boolean(getNative()));
-  const updateBuildTxt = '[↑ обновить сборку]';
   const fsValStr = String(state.fontSize);
   const isMinFs = state.fontSize <= FONT_SIZES[0];
   const isMaxFs = state.fontSize >= FONT_SIZES[FONT_SIZES.length - 1];
@@ -3101,7 +3128,6 @@ function buildMainItems() {
   }
 
   const fullFooterBtnsW =
-    (showDesktopUpdate ? textWidth(updateBuildTxt) + 1 : 0) +
     textWidth(splashTxt) + 1 +
     textWidth(reloadFooterTxt) + 1 +
     textWidth(midiTxt) + 1 +
@@ -3114,24 +3140,6 @@ function buildMainItems() {
   const footerFitsFull = sxRight - fullFooterBtnsW > minLeftReserve;
 
   if (footerFitsFull) {
-    if (showDesktopUpdate) {
-      sxRight -= textWidth(updateBuildTxt);
-      items.push({
-        id: 'st-update-app',
-        type: 'button',
-        x: sxRight,
-        y: statusY,
-        text: updateBuildTxt,
-        color: PALETTE.positive,
-        label: 'доступна новая сборка приложения Amadeus',
-        onActivate: () => {
-          state.modal = { kind: 'update-desktop' };
-          draw();
-        },
-      });
-      sxRight -= 1;
-    }
-
     sxRight -= textWidth(splashTxt);
     items.push({
       id: 'st-splash',
@@ -3219,22 +3227,6 @@ function buildMainItems() {
         draw();
       },
     });
-    if (showDesktopUpdate && sxRight - 1 - textWidth(updateBuildTxt) > minLeftReserve) {
-      sxRight -= 1 + textWidth(updateBuildTxt);
-      items.push({
-        id: 'st-update-app',
-        type: 'button',
-        x: sxRight,
-        y: statusY,
-        text: updateBuildTxt,
-        color: PALETTE.positive,
-        label: 'доступна новая сборка приложения Amadeus',
-        onActivate: () => {
-          state.modal = { kind: 'update-desktop' };
-          draw();
-        },
-      });
-    }
   }
 
   const maxStatusW = Math.max(0, sxRight - 2);
@@ -6440,7 +6432,7 @@ if (typeof ResizeObserver !== 'undefined') {
 let lastAutoRefreshAt = Date.now();
 function silentAutoRefreshIfStale() {
   if (!state.authed || document.hidden) return;
-  checkVisibleConnection();
+  checkConnection();
   const now = Date.now();
   if (now - lastAutoRefreshAt < 45_000) return;
   lastAutoRefreshAt = now;

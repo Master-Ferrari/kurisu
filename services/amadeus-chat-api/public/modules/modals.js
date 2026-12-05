@@ -11,7 +11,6 @@ import {
   upsertWorkspaceItem,
   workspaceItems,
 } from './workspace.js';
-import { DESKTOP_LATEST_VERSION } from './desktop-release.js';
 import { DEFAULT_FONT_SIZE, MONO_FONTS, PALETTE, THEMES } from './constants.js';
 import {
   detectDesktopPlatform,
@@ -22,6 +21,7 @@ import {
   formatTokensShort,
   getDeviceDisplayName,
   isDesktopOutdated,
+  latestDesktopVersion,
   localizeWindowLabel,
   quotaBar,
   quotaColor,
@@ -1208,7 +1208,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
   }
 
   if (m.kind === 'update-desktop') {
-    const latest = DESKTOP_LATEST_VERSION;
+    const latest = latestDesktopVersion(state);
     const current = state.desktopVersion ? `v${state.desktopVersion}` : 'старая (< 2.1.0)';
     const curPlat = detectDesktopPlatform(state);
     const w = Math.min(state.cols - 4, 66);

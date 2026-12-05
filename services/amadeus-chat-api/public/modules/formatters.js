@@ -131,9 +131,14 @@ export function compareSemver(a, b) {
   return 0;
 }
 
+export function latestDesktopVersion(state) {
+  const reported = state.me?.desktopLatestVersion;
+  return compareSemver(reported, DESKTOP_LATEST_VERSION) > 0 ? reported : DESKTOP_LATEST_VERSION;
+}
+
 export function isDesktopOutdated(state, isNative) {
   if (!isNative) return false;
-  const latest = DESKTOP_LATEST_VERSION;
+  const latest = latestDesktopVersion(state);
   if (!state.me) return false;
   const current = String(state.desktopVersion || '').trim();
   if (!current) return true; // Legacy .exe/.dmg without GetAppVersion()
