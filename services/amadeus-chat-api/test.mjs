@@ -17,6 +17,7 @@ import { findOnlinePc } from "./pc-workspace-proxy.mjs";
 import {
   connectionTokens,
   findWorkspaceDevice,
+  formatComposerWorkspace,
   formatWorkspaceBadge,
   formatWorkspaceSummary,
   numberDevices,
@@ -2340,6 +2341,9 @@ test("multi-workspace checkboxes, multi-PC MCP routing, and binary-safe file tra
   assert.equal(sameWorkspace(ws, { mode: "multi", items: [host, pc2, pc1] }), true);
   assert.equal(formatWorkspaceSummary(ws, devices), "пк1·Pecarnya + пк2·DESKTOP-U98VK0F + vm Amadeus");
   assert.equal(formatWorkspaceBadge(ws, devices), "[среда:пк1 + пк2 + vm Amadeus]");
+  assert.equal(formatComposerWorkspace(ws, devices), "пк1·alpha + пк2·beta + vm Amadeus");
+  assert.equal(formatComposerWorkspace({ ...pc1, localPath: "C:\\work\\Kurisu\\" }, devices), "пк1·Kurisu");
+  assert.equal(formatComposerWorkspace({ ...pc1, name: pc1.deviceLabel }, devices), "пк1");
   assert.deepEqual(workspaceSidebarTag(ws), { text: "3с", hasHost: true });
 
   ws = upsertWorkspaceItem(ws, { ...pc1, localPath: "C:\\work\\alpha" }, devices);

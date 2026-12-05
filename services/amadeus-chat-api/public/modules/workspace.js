@@ -202,8 +202,13 @@ export function formatWorkspaceSummary(ws, devices = [], fallbackPc = 'пк') {
 export function formatComposerWorkspace(ws, devices = []) {
   return workspaceItems(ws).map(item => {
     if (item.mode !== 'pc') return formatWorkspaceSummary(item, devices);
-    const number = item.number || findWorkspaceDevice(item, devices)?.number;
-    return number ? 'пк' + number : 'пк';
+    const device = findWorkspaceDevice(item, devices);
+    const pc = 'пк' + (item.number || device?.number || '');
+    const path = String(item.localPath || '').trim();
+    const folderFromPath = path.split(/[\\/]/).filter(Boolean).pop() || path;
+    const savedName = [item.deviceLabel, device?.label, 'пк'].includes(item.name) ? '' : item.name;
+    const folder = folderFromPath || savedName || device?.folderName;
+    return folder ? pc + '·' + folder : pc;
   }).join(' + ') || 'без среды';
 }
 
