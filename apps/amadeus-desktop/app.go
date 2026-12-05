@@ -178,7 +178,7 @@ func (a *App) consumeSSEOnce(ctx context.Context) error {
 	return scanner.Err()
 }
 
-const appVersion = "2.1.1"
+const appVersion = "2.1.2"
 
 func (a *App) GetAppVersion() string {
 	return appVersion
@@ -275,8 +275,7 @@ func (a *App) EnsureAuth() error {
 
 func (a *App) PickFolder() (FolderStatus, error) {
 	dir, err := runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
-		Title:            "Выбери рабочую папку проекта для Amadeus",
-		DefaultDirectory: a.cfg.LastFolder,
+		Title: "Выбери рабочую папку проекта для Amadeus",
 	})
 	if err != nil {
 		return a.ws.Status(), err
