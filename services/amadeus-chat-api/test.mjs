@@ -149,8 +149,17 @@ test("fullscreen keeps the active pane and the oldest other pane, and rejects ex
   const rect = { x: 0, y: 0, width: 80, height: 30 };
   const split = (layout, axis, target) => layout.add({ axis, side: 1, target });
   const startingSmall = new PaneLayout(2);
-  split(startingSmall, 'x', 1);
+  assert.deepEqual(startingSmall.geometry(rect, true).controls.map(c => [c.axis, c.side]), [['y', 0], ['y', 1]]);
+  assert.equal(split(startingSmall, 'x', 1), undefined);
+  const above = startingSmall.add({ axis: 'y', side: 0, target: 1 });
+  assert.deepEqual(startingSmall.cells, [above, above, 1, 1]);
   assert.equal(split(startingSmall, 'y', null), undefined);
+
+  const pair = new PaneLayout();
+  const left = pair.add({ axis: 'x', side: 0, target: 1 });
+  assert.deepEqual(pair.setMaxPanes(2), []);
+  assert.deepEqual(pair.cells, [left, left, 1, 1]);
+  assert.equal(pair.active, 1);
 
   for (const count of [3, 4]) {
     for (let active = 1; active <= count; active++) {
@@ -164,7 +173,11 @@ test("fullscreen keeps the active pane and the oldest other pane, and rejects ex
       assert.equal(removed.length, count - 2);
       assert.deepEqual(kept.toSorted((a, b) => a - b), [active, active === 1 ? 2 : 1].toSorted((a, b) => a - b));
       assert.equal(layout.active, active);
-      assert.deepEqual(layout.geometry(rect, true).controls, []);
+      const { panes, dividers, controls } = layout.geometry(rect, true);
+      assert.deepEqual(controls, []);
+      assert.deepEqual(dividers.map(d => d.axis), ['y']);
+      assert.ok(panes.every(p => p.x === rect.x && p.width === rect.width));
+      assert.ok(panes[0].y + panes[0].height < panes[1].y);
       assert.equal(split(layout, 'x', active), undefined);
       assert.deepEqual(layout.setMaxPanes(4), []);
       assert.deepEqual(layout.ids, kept);

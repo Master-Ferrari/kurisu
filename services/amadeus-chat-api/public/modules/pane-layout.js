@@ -19,10 +19,15 @@ export class PaneLayout {
   setMaxPanes(maxPanes) {
     this.maxPanes = maxPanes;
     const ids = this.ids;
-    if (ids.length <= maxPanes) return [];
     // IDs increase in creation order. Retire the newest inactive panes first.
-    const removed = ids.filter(id => id !== this.active).sort((a, b) => b - a).slice(0, ids.length - maxPanes);
+    const excess = Math.max(0, ids.length - maxPanes);
+    const removed = ids.filter(id => id !== this.active).sort((a, b) => b - a).slice(0, excess);
     for (const id of removed) this.remove(id);
+    if (maxPanes === 2 && this.cells[0] !== this.cells[1]) {
+      const [left, right] = this.cells;
+      this.cells = [left, left, right, right];
+      this.lastAxis = 'y';
+    }
     return removed;
   }
 
@@ -37,7 +42,8 @@ export class PaneLayout {
     const ids = this.ids;
     if (ids.length >= this.maxPanes) return [];
     const choices = [];
-    for (const axis of ['x', 'y']) {
+    const axes = this.maxPanes === 2 ? ['y'] : ['x', 'y'];
+    for (const axis of axes) {
       const full = ids.filter(id => {
         const b = this.bounds(id);
         return axis === 'x' ? b.endX - b.x === 2 : b.endY - b.y === 2;
