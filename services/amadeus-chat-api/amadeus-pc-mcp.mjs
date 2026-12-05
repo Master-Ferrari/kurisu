@@ -695,6 +695,15 @@ const INTER_CHAT_TOOLS = [
     },
   },
   {
+    name: "send_installer",
+    description: "Use when someone asks for the Amadeus app, installer or download (including «дай амадеус»). Sends the official platform picker in the current Telegram chat. If asked for a link, set linkOnly and share the returned installerUrl.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    inputSchema: {
+      type: "object", additionalProperties: false,
+      properties: { linkOnly: { type: "boolean", description: "Return the official link without sending a Telegram message." } },
+    },
+  },
+  {
     name: "get_chat_info",
     description: "Get the calling dialog's reference, title, project, engine, model, reasoning effort, workspace mode, settings, context usage and run state.",
     annotations: { readOnlyHint: true, openWorldHint: false },
@@ -727,6 +736,7 @@ if (ONLY_LEGACY && process.env.AMADEUS_CODEX_STEPS === "1") {
 }
 
 const TOOL_ALIASES = {
+  amadeus_send_installer: "send_installer",
   amadeus_status: "status",
   amadeus_list: "list",
   amadeus_read: "read",
@@ -815,6 +825,8 @@ rl.on("line", (line) => {
           payload = valid ? { ok: true } : { ok: false, error: "Expected steps with a title and status." };
         } else if (name === "read_chat") {
           payload = await callLegacyChatBridge({ ...args, action: "read" }, 25_000);
+        } else if (name === "send_installer") {
+          payload = await callLegacyChatBridge({ action: name, linkOnly: args.linkOnly === true });
         } else if (name === "get_chat_info" || name === "list_models") {
           payload = await callLegacyChatBridge({ ...args, action: name });
         } else if (name === "send_to_chat" || name === "create_chat") {

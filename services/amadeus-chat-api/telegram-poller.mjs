@@ -226,6 +226,22 @@ export function createTelegramPoller({
     return tgPost("sendMessage", payload);
   }
 
+  function sendInstallerCard(owner, threadId) {
+    return sendText(owner, threadId, "Выбери платформу для Amadeus:", { buttons: AMADEUS_PLATFORM_BUTTONS });
+  }
+
+  async function sendInstaller(session, linkOnly) {
+    const installerUrl = "https://t.me/KurisuMakise17Bot?start=installer";
+    if (linkOnly || !session.tgMirrorEnabled || !isOwnerAllowed(session.owner)) {
+      return { ok: true, sent: false, installerUrl };
+    }
+    const card = await sendInstallerCard(session.owner, session.tgThreadId);
+    if (!card?.ok) {
+      return { ok: false, sent: false, installerUrl, error: "Не удалось подтвердить отправку карточки в Telegram. Передай пользователю ссылку." };
+    }
+    return { ok: true, sent: true, installerUrl };
+  }
+
   async function sendDocumentBytes(owner, threadId, file, { caption, parseMode, buttons, replyToMessageId } = {}) {
     const tok = token();
     if (!tok) throw new Error("Bot token missing");
@@ -556,7 +572,7 @@ export function createTelegramPoller({
           trailer,
         ]);
         const boundUser = resolveOwnerUsername ? await resolveOwnerUsername(owner) : owner;
-        await sendDocumentBytes(owner, threadId, { name: "KurisuConnect.exe", bytes: exeBytes }, {
+        await sendDocumentBytes(owner, threadId, { name: "Amadeus-Windows.exe", bytes: exeBytes }, {
           replyToMessageId: msgId,
           caption: `Открой Amadeus и выбери рабочую папку.\nПерсональный файл: забинжен на пользователя ${boundUser}`,
         });
@@ -752,6 +768,10 @@ export function createTelegramPoller({
 
     // Commands
     if (rawText.startsWith("/")) {
+      if (/^\/amadeus(?:@[a-z0-9_]+)?(?:\s|$)/i.test(rawText) || /^\/start(?:@[a-z0-9_]+)?\s+installer$/i.test(rawText)) {
+        await sendInstallerCard(owner, threadId);
+        return;
+      }
       if (/^\/start(?:@[a-z0-9_]+)?(?:\s|$)/i.test(rawText)) {
         await sendText(owner, threadId, "Привет! Пиши сюда, в любой топик или открой Amadeus.");
         return;
@@ -759,12 +779,6 @@ export function createTelegramPoller({
       if (/^\/(?:limits|status)(?:@[a-z0-9_]+)?(?:\s|$)/i.test(rawText)) {
         const report = await buildLimitsReport(owner);
         await sendText(owner, threadId, report);
-        return;
-      }
-      if (/^\/amadeus(?:@[a-z0-9_]+)?(?:\s|$)/i.test(rawText)) {
-        await sendText(owner, threadId, "Выбери платформу для Amadeus:", {
-          buttons: AMADEUS_PLATFORM_BUTTONS,
-        });
         return;
       }
       if (/^\/new(?:@[a-z0-9_]+)?(?:\s|$)/i.test(rawText)) {
@@ -985,6 +999,7 @@ export function createTelegramPoller({
     start,
     stop,
     processUpdate,
+    sendInstaller,
     syncCommandsMenu,
     isRunning: () => running,
   };
