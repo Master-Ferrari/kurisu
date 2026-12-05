@@ -5558,7 +5558,6 @@ async function sendNowFromComposer() {
   const readyAtts = state.pendingAttachments.filter((a) => a.status === 'ready' && (a.relPath || a.token));
   const key = state.activeKey;
   if (!text && !readyAtts.length) {
-    if (state.queuedTurns.length) return changeWaitingTurn(key, state.queuedTurns[0].id, 'send');
     if (getQueueForSession(key).length > 0) {
       if (await abortRun() && state.activeKey === key) await flushQueueForSession(key);
     } else {
@@ -5581,7 +5580,7 @@ async function sendNowFromComposer() {
 }
 
 async function sendQueuedItemNow(sessionKey, qId) {
-  if (state.queuedTurns.some(item => item.id === qId)) {
+  if (state.queuedTurns.some(item => item.id === qId && item.error)) {
     return changeWaitingTurn(sessionKey, qId, 'send');
   }
   if (state.activeKey !== sessionKey || !getQueueForSession(sessionKey).some(item => item.id === qId)) return;
@@ -5602,7 +5601,7 @@ async function changeWaitingTurn(sessionKey, id, action) {
   if (pane.activeKey !== sessionKey || !item) return;
   try {
     await api('/app/api/sessions/queued', {
-      method: 'POST', body: JSON.stringify({ sessionKey, id, action: action === 'restore' ? 'cancel' : action, interruptRunId: pane.streamingRunId }),
+      method: 'POST', body: JSON.stringify({ sessionKey, id, action: action === 'restore' ? 'cancel' : action }),
     });
     if (action === 'restore') returnToComposer(sessionKey, item, pane);
     if (action === 'send') showNotice('отправится, когда освободится agy');

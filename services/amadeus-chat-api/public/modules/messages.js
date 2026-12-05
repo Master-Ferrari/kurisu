@@ -243,8 +243,8 @@ export function buildMessageItems(ctx, innerW, viewH) {
     return { items, contentRows: Math.max(viewH, boxY + boxH + 2) };
   }
 
-  const queuedList = [...state.queuedTurns, ...getQueueForSession(state.activeKey)];
-  if (!state.messages.length && !state.streamingRunId && !queuedList.length) {
+  const deferredMessages = getQueueForSession(state.activeKey);
+  if (!state.messages.length && !state.streamingRunId && !state.queuedTurns.length && !deferredMessages.length) {
     if (isSelfChatActive()) {
       const msg = 'записная книжка';
       const boxW = Math.max(24, Math.min(innerW - 4, textWidth(msg) + 10));
@@ -332,7 +332,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
       streaming: true,
     });
   }
-  for (const qItem of queuedList) {
+  function addQueuedMessage(qItem, canSendNow) {
     list.push({
       role: 'user',
       text: qItem.text,
@@ -340,9 +340,12 @@ export function buildMessageItems(ctx, innerW, viewH) {
       queued: true,
       queueId: qItem.id,
       queueError: qItem.error,
+      canSendNow,
       timestamp: qItem.createdAt,
     });
   }
+  for (const item of state.queuedTurns) addQueuedMessage(item, false);
+  for (const item of deferredMessages) addQueuedMessage(item, true);
 
   const curWs = activeSession()?.workspace || { mode: 'none' };
   const contentW = Math.max(20, innerW - 3);
@@ -456,10 +459,15 @@ export function buildMessageItems(ctx, innerW, viewH) {
       const qKey = state.activeKey;
       const qId = m.queueId;
       menuOpts = [
-        { text: 'отправить сейчас', onActivate: () => sendQueuedItemNow(qKey, qId) },
         { text: 'вернуть в поле ввода', onActivate: () => restoreQueuedItemToComposer(qKey, qId) },
         { text: 'удалить', onActivate: () => removeQueuedItem(qKey, qId) },
       ];
+      if (m.canSendNow || m.queueError) {
+        menuOpts.unshift({
+          text: m.canSendNow ? 'отправить сейчас' : 'повторить',
+          onActivate: () => sendQueuedItemNow(qKey, qId),
+        });
+      }
     } else if (!m.streaming) {
       const opts = [];
       const rawCopyText = String(m.text || '');
