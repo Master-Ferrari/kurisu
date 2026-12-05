@@ -13,7 +13,6 @@ import {
   amadeusList,
   amadeusRead,
   amadeusSearch,
-  amadeusSendInstaller,
   amadeusStatus,
   amadeusWrite,
   defaultPilotCall,
@@ -592,22 +591,6 @@ export default {
         execute: wrap(() => amadeusStatus(ctx.sessionKey)),
       }),
       { name: "amadeus_status" }
-    );
-
-    api.registerTool(
-      (ctx) => ({
-        name: "amadeus_send_installer",
-        label: "Amadeus Send Installer Card",
-        description:
-          "Send an interactive Telegram card with Mac/Windows/Android buttons so the user can download their Amadeus client. Call this only when the user wants to download, install, or set up Amadeus.",
-        parameters: {
-          type: "object",
-          properties: {},
-          additionalProperties: false,
-        },
-        execute: wrap(() => amadeusSendInstaller(ctx.sessionKey, getBotToken())),
-      }),
-      { name: "amadeus_send_installer" }
     );
 
     api.registerTool(

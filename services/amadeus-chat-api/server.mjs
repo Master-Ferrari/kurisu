@@ -392,7 +392,6 @@ export function createChatApiServer({
           adminService,
           projectsStore,
           telegramBridge,
-          sendInstaller: telegramPoller.sendInstaller,
           pcWorkspaceProxy,
           botToken,
           fetchImpl,

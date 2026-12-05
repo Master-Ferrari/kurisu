@@ -53,7 +53,6 @@ export async function handleInternalToolsRoutes({
   adminService,
   projectsStore,
   telegramBridge,
-  sendInstaller,
   pcWorkspaceProxy,
   botToken,
   fetchImpl,
@@ -337,12 +336,8 @@ export async function handleInternalToolsRoutes({
 
     const callerSession = callerKey ? db.getSession(callerKey, scope.owner) : null;
     let created = null;
-    if (["create_chat", "get_chat_info", "list_models", "send_installer"].includes(action) && !callerSession) {
+    if (["create_chat", "get_chat_info", "list_models"].includes(action) && !callerSession) {
       sendJson(res, 403, { ok: false, error: "Вызывающий диалог не найден" });
-      return true;
-    }
-    if (action === "send_installer") {
-      sendJson(res, 200, await sendInstaller(callerSession, body.linkOnly === true));
       return true;
     }
     if (action === "get_chat_info") {

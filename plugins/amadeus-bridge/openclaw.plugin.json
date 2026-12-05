@@ -11,7 +11,6 @@
   "contracts": {
     "tools": [
       "amadeus_status",
-      "amadeus_send_installer",
       "amadeus_list",
       "amadeus_read",
       "amadeus_write",

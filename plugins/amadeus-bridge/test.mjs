@@ -10,11 +10,9 @@ import {
   amadeusList,
   amadeusRead,
   amadeusSearch,
-  amadeusSendInstaller,
   amadeusStatus,
   amadeusWrite,
   resolveOwnerFromSessionKey,
-  resolveTelegramTargetFromSessionKey,
   safeResolvePath,
 } from "./core.mjs";
 
@@ -29,33 +27,6 @@ test("resolveOwnerFromSessionKey parses telegram and amadeus direct keys only", 
   assert.equal(resolveOwnerFromSessionKey("agent:main:cron:abc"), null);
   assert.equal(resolveOwnerFromSessionKey(""), null);
   assert.equal(resolveOwnerFromSessionKey(null), null);
-});
-
-test("amadeusSendInstaller sends inline buttons to exact DM chat and topic", async () => {
-  assert.deepEqual(resolveTelegramTargetFromSessionKey(SESSION_KEY), {
-    owner: "332387588",
-    chatId: "332387588",
-    threadId: 999,
-  });
-  assert.equal(resolveTelegramTargetFromSessionKey("agent:main:telegram:group:-100123"), null);
-
-  let captured = null;
-  const mockFetch = async (url, init) => {
-    captured = { url, body: JSON.parse(init.body) };
-    return {
-      ok: true,
-      status: 200,
-      json: async () => ({ ok: true, result: { message_id: 42 } }),
-    };
-  };
-  const res = await amadeusSendInstaller(SESSION_KEY, "123:FAKE", { fetch: mockFetch });
-  assert.equal(res.ok, true);
-  assert.equal(res.messageId, 42);
-  assert.equal(captured.body.chat_id, "332387588");
-  assert.equal(captured.body.message_thread_id, 999);
-  assert.equal(captured.body.reply_markup.inline_keyboard[0][0].callback_data, "amadeus:mac");
-  assert.equal(captured.body.reply_markup.inline_keyboard[0][1].callback_data, "amadeus:win");
-  assert.equal(captured.body.reply_markup.inline_keyboard[1][0].callback_data, "amadeus:android");
 });
 
 test("safeResolvePath blocks traversal, absolute paths, and symlink escapes", async () => {

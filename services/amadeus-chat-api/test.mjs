@@ -1642,8 +1642,6 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
   });
 
   const mcpSpecsBySession = new Map();
-  const installerCards = [];
-  let rejectInstallerCard = false;
   const optionalModels = Array.from({ length: 12 }, (_, i) => ({
     id: `openai/example-${i}`, shortId: `example-${i}`, name: `Example ${i}`, engine: "codex",
   }));
@@ -1679,7 +1677,7 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
     shutdownAll: () => {},
   };
 
-  const { server, db, shutdown } = createChatApiServer({
+  const { server, shutdown } = createChatApiServer({
     openclawConfig: makeOpenClawConfig(),
     openclawDir: ocDir,
     dbPath: path.join(tmp, "amadeus.db"),
@@ -1693,16 +1691,7 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
     vmOpts: { userBase: path.join(tmp, "user-repos") },
     codexEngine: mockCodexEngine,
     agyEngine: { name: "agy", isAvailable: () => true, listModels: async () => [{ id: "agy/example", name: "Example" }] },
-    fetchImpl: async (url, opts) => {
-      if (String(url).endsWith("/sendMessage")) {
-        const body = JSON.parse(opts.body);
-        if (body.reply_markup?.inline_keyboard?.flat().some(b => b.callback_data === "amadeus:win")) {
-          installerCards.push(body);
-          if (rejectInstallerCard) return Response.json({ ok: false }, { status: 403 });
-        }
-      }
-      return Response.json({ ok: true, result: { message_id: 1, message_thread_id: 999 } });
-    },
+    fetchImpl: async () => new Response(JSON.stringify({ ok: true, result: { message_id: 1, message_thread_id: 999 } }), { status: 200 }),
   });
 
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
@@ -1889,7 +1878,7 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
     assert.equal(mcpResponses.length, 10);
     assert.match(mcpResponses[9].result.content[0].text, /Макисе Курису/);
     const listedTools = mcpResponses[0].result.tools.map((t) => t.name);
-    assert.deepEqual(listedTools, ["read_chat", "send_to_chat", "create_chat", "list_models", "send_installer", "get_chat_info", "read_persona"]);
+    assert.deepEqual(listedTools, ["read_chat", "send_to_chat", "create_chat", "list_models", "get_chat_info", "read_persona"]);
     const readChatToolDef = mcpResponses[0].result.tools.find((t) => t.name === "read_chat");
     const sendChatToolDef = mcpResponses[0].result.tools.find((t) => t.name === "send_to_chat");
     assert.equal(readChatToolDef.annotations?.readOnlyHint, true);
@@ -1954,27 +1943,6 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
       const [response] = await callMcp([{ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }]);
       return JSON.parse(response.result.content[0].text);
     };
-    const installerUrl = "https://t.me/KurisuMakise17Bot?start=installer";
-    assert.deepEqual(await tool("send_installer"), { ok: true, sent: false, installerUrl });
-    db.patchSession(keyA, ADMIN_OWNER, { tgThreadId: 34, telegramMirrorEnabled: true });
-    assert.deepEqual(await tool("send_installer", { linkOnly: true }), { ok: true, sent: false, installerUrl });
-    assert.equal(installerCards.length, 0);
-    const card = await tool("send_installer", { owner: USER_OWNER, threadId: 456 });
-    assert.deepEqual(card, { ok: true, sent: true, installerUrl });
-    assert.equal(installerCards.length, 1);
-    assert.equal(installerCards[0].chat_id, ADMIN_OWNER);
-    assert.equal(installerCards[0].message_thread_id, 34);
-    db.patchSession(keyA, ADMIN_OWNER, { tgThreadId: 0 });
-    assert.equal((await tool("send_installer")).sent, true);
-    assert.equal(installerCards.length, 2);
-    assert.equal(installerCards[1].message_thread_id, undefined);
-    rejectInstallerCard = true;
-    const failed = await tool("send_installer");
-    assert.equal(failed.ok, false);
-    assert.equal(failed.sent, false);
-    assert.equal(failed.installerUrl, installerUrl);
-    db.patchSession(keyA, ADMIN_OWNER, { tgThreadId: null, telegramMirrorEnabled: false });
-
     const info = await tool("get_chat_info");
     assert.equal(info.chat.ref, chatARef);
     assert.equal(info.chat.projectId, project.id);
@@ -2799,12 +2767,25 @@ test("Standalone Telegram poller handles DM, topics, commands, voice STT, status
     const from = { id: Number(USER_OWNER), is_bot: false };
     const chat = { id: from.id, type: "private" };
     const msg = { from, chat, message_id: 810, message_thread_id: 777 };
+    const startCalls = tgCalls.length;
+    const turnCount = seenPrompts.length;
+    for (let i = 0; i < 2; i++) {
+      await telegramPoller.processUpdate({ message: { from, chat, message_id: 811 + i, text: "/start" } });
+    }
+    const welcomes = tgCalls.slice(startCalls).filter(call => call.method === "sendMessage");
+    assert.equal(welcomes.length, 2);
+    assert.ok(welcomes.every(call => call.body.text.includes('href="https://t.me/KurisuMakise17Bot?start=installer"')));
+    const pins = tgCalls.slice(startCalls).filter(call => call.method === "pinChatMessage");
+    assert.equal(pins.length, 1);
+    assert.equal(pins[0].body.chat_id, USER_OWNER);
+    assert.equal(pins[0].body.disable_notification, true);
     for (const text of ["/amadeus", "/start installer"]) {
       await telegramPoller.processUpdate({ message: { ...msg, text } });
       const picker = tgCalls.at(-1).body;
       assert.equal(picker.message_thread_id, 777);
       assert.ok(picker.reply_markup.inline_keyboard.flat().some(b => b.callback_data === "amadeus:win"));
     }
+    assert.equal(seenPrompts.length, turnCount);
     fs.writeFileSync(path.join(tmp, "KurisuConnect.exe"), "fixture");
     await telegramPoller.processUpdate({ callback_query: { id: "cb_installer", from, message: msg, data: "amadeus:win" } });
     const documents = tgCalls.filter(call => call.method === "sendDocument");

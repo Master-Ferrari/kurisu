@@ -13,5 +13,5 @@
 - OpenClaw gateway: systemd user unit `openclaw-gateway.service` (пользователь `nv1c56f5f39540`, порт `127.0.0.1:18789`).
 - Профиль друзей (`main`): `/home/nv1c56f5f39540/.openclaw/workspace` (там же `repos/` друзей — не затирать).
 - Amadeus / Kurisu Connect: `/opt/kurisu-connect` (`kurisu-relay.service`, `kurisu-tunnel.service`, `amadeus-workspace.service`, плагин `amadeus-bridge`).
-- Работа с подключённой папкой на ПК через Amadeus: инструменты `amadeus_status`, `amadeus_send_installer`, `amadeus_list`, `amadeus_read`, `amadeus_write`, `amadeus_search`, `amadeus_exec`.
+- Работа с подключённой папкой на ПК через Amadeus: инструменты `amadeus_status`, `amadeus_list`, `amadeus_read`, `amadeus_write`, `amadeus_search`, `amadeus_exec`.
 - Python venv: `/home/nv1c56f5f39540/.openclaw/venv/bin/python`.

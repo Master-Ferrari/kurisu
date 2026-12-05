@@ -15,4 +15,3 @@
 - Голосовые сообщения: скилл `telegram-voice` (`scripts/telegram_voice.py` через `.venvs/telegram-voice/bin/python`).
 - Проекты пользователей на сервере лежат в `repos/`. Перед удалением или разрушительными командами всегда уточняй.
 - Работа с локальной папкой на ПК пользователя: используй инструменты `amadeus_status`, `amadeus_list`, `amadeus_read`, `amadeus_write`, `amadeus_search`, `amadeus_exec`.
-- Для отправки установщика Amadeus вызывай инструмент `amadeus_send_installer` (не пиши служебный JSON текстом и не прикладывай картинки).

@@ -12,7 +12,6 @@ const EXEC_DENY_TOOLS = ["exec", "bash", "process"];
 const AMADEUS_ALLOW_TOOLS = [
   "amadeus-bridge",
   "amadeus_status",
-  "amadeus_send_installer",
   "amadeus_list",
   "amadeus_read",
   "amadeus_write",

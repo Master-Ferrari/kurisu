@@ -230,16 +230,15 @@ export function createTelegramPoller({
     return sendText(owner, threadId, "Выбери платформу для Amadeus:", { buttons: AMADEUS_PLATFORM_BUTTONS });
   }
 
-  async function sendInstaller(session, linkOnly) {
-    const installerUrl = "https://t.me/KurisuMakise17Bot?start=installer";
-    if (linkOnly || !session.tgMirrorEnabled || !isOwnerAllowed(session.owner)) {
-      return { ok: true, sent: false, installerUrl };
-    }
-    const card = await sendInstallerCard(session.owner, session.tgThreadId);
-    if (!card?.ok) {
-      return { ok: false, sent: false, installerUrl, error: "Не удалось подтвердить отправку карточки в Telegram. Передай пользователю ссылку." };
-    }
-    return { ok: true, sent: true, installerUrl };
+  async function sendWelcome(owner, threadId) {
+    const welcome = await sendText(owner, threadId,
+      'Привет! Пиши сюда или в любой топик.\n\n<a href="https://t.me/KurisuMakise17Bot?start=installer">скачать Amadeus</a>',
+      { parseMode: "HTML" });
+    const messageId = welcome?.result?.message_id;
+    const pinKey = `installer_link_pin:${owner}`;
+    if (threadId || !messageId || db.getTgKv(pinKey)) return;
+    const pinned = await tgPost("pinChatMessage", { chat_id: owner, message_id: messageId, disable_notification: true });
+    if (pinned?.ok) db.setTgKv(pinKey, String(messageId));
   }
 
   async function sendDocumentBytes(owner, threadId, file, { caption, parseMode, buttons, replyToMessageId } = {}) {
@@ -773,7 +772,7 @@ export function createTelegramPoller({
         return;
       }
       if (/^\/start(?:@[a-z0-9_]+)?(?:\s|$)/i.test(rawText)) {
-        await sendText(owner, threadId, "Привет! Пиши сюда, в любой топик или открой Amadeus.");
+        await sendWelcome(owner, threadId);
         return;
       }
       if (/^\/(?:limits|status)(?:@[a-z0-9_]+)?(?:\s|$)/i.test(rawText)) {
@@ -999,7 +998,6 @@ export function createTelegramPoller({
     start,
     stop,
     processUpdate,
-    sendInstaller,
     syncCommandsMenu,
     isRunning: () => running,
   };
