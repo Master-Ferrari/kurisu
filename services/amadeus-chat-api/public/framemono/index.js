@@ -1428,14 +1428,14 @@ export class FrameMono {
       el.className = 'fm-splitter';
       el.dataset.fmId = item.id;
       el.setAttribute('role', 'separator');
-      el.setAttribute('aria-orientation', 'vertical');
       entry = { el, item, isSplitter: true, hover: false, dragging: false };
       this.nodes.set(item.id, entry);
       this.layer.append(el);
-      const colAt = (e) => {
+      const pointerCell = e => {
         const r = this.element.getBoundingClientRect();
-        const scale = r.width / (this.columns * this.cellWidth) || 1;
-        return Math.round((e.clientX - r.left) / scale / this.cellWidth);
+        return entry.item.axis === 'y'
+          ? (e.clientY - r.top) * this.rows / r.height
+          : (e.clientX - r.left) * this.columns / r.width;
       };
       el.addEventListener('pointerenter', () => {
         entry.hover = true;
@@ -1449,12 +1449,13 @@ export class FrameMono {
         if (e.button !== 0) return;
         e.preventDefault();
         entry.dragging = true;
+        entry.grabOffset = pointerCell(e) - entry.item[entry.item.axis || 'x'];
         if (e.isTrusted) el.setPointerCapture(e.pointerId);
         this.paint();
       });
       el.addEventListener('pointermove', (e) => {
         if (!entry.dragging) return;
-        entry.item.onDrag?.(colAt(e));
+        entry.item.onDrag?.(Math.round(pointerCell(e) - entry.grabOffset));
       });
       const stop = () => {
         if (!entry.dragging) return;
@@ -1466,12 +1467,14 @@ export class FrameMono {
       el.addEventListener('lostpointercapture', stop);
     }
     entry.item = item;
-    // Give a comfortable 10px hit area centered on the exact cell column
+    const horizontal = item.axis === 'y';
+    entry.el.setAttribute('aria-orientation', horizontal ? 'horizontal' : 'vertical');
     Object.assign(entry.el.style, {
-      left: Math.max(0, item.x * this.cellWidth - 1) + 'px',
+      left: Math.max(0, item.x * this.cellWidth - (horizontal ? 0 : 1)) + 'px',
       top: item.y * this.cellHeight + 'px',
-      width: Math.max(10, this.cellWidth + 2) + 'px',
-      height: (item.height ?? 1) * this.cellHeight + 'px',
+      width: (horizontal ? item.width * this.cellWidth : Math.max(10, this.cellWidth + 2)) + 'px',
+      height: (horizontal ? 1 : item.height ?? 1) * this.cellHeight + 'px',
+      cursor: horizontal ? 'row-resize' : 'col-resize',
     });
   }
 
@@ -1532,26 +1535,19 @@ export class FrameMono {
     Object.assign(el.style, {
       left: item.x * this.cellWidth + 'px', top: item.y * this.cellHeight + 'px',
       width: item.width * this.cellWidth + 'px', height: item.height * this.cellHeight + 'px',
-      opacity: item.inactive ? '0.6' : '1',
+      opacity: item.inactive ? '0.3' : '1',
     });
     activate.hidden = !item.inactive;
     activate.setAttribute('aria-label', 'активировать окно · ' + item.label);
-    view.element.inert = !!item.inactive;
+    view.element.inert = !!(item.inactive || item.locked);
     if (view.columns !== item.width || view.rows !== item.height) view.resizeGrid(item.width, item.height, true);
     view.render(item.items);
-    if (item.locked || entry.wasLocked) {
-      view.selection.inert = !!item.locked;
-      for (const node of view.nodes.values()) {
-        if (node.item.allowWhenLocked) {
-          node.el.classList.toggle('fm-pane-action', !!item.locked);
-          continue;
-        }
-        if (item.locked) node.el.inert = true;
-        else if (node.view || node.isSplitter) node.el.inert = false;
-        if (node.rail) node.rail.inert = !!item.locked;
-      }
+    // Keep the header action above the activation shield and outside the inert content.
+    const action = view.nodes.get(item.actionId)?.el;
+    if (action && action.parentNode !== el) {
+      action.classList.add('fm-pane-action');
+      el.append(action);
     }
-    entry.wasLocked = item.locked;
   }
 
   reconcileOverlay(item) {
@@ -2269,11 +2265,14 @@ export class FrameMono {
       if (item.type === 'splitter') {
         const entry = this.nodes.get(item.id);
         const hot = entry?.hover || entry?.dragging;
-        const h = item.height ?? this.rows - item.y;
-        const ch = hot ? '┃' : item.char || '┆';
-        const col = hot ? p.positive : item.color ?? p.line;
-        for (let i = 0; i < h; i++) {
-          this.grid.write(item.x, item.y + i, ch, { color: col });
+        const color = hot ? p.positive : item.color ?? p.line;
+        if (item.axis === 'y') {
+          const ch = hot ? '━' : item.char || '┄';
+          this.grid.write(item.x, item.y, ch.repeat(item.width), { color });
+        } else {
+          const ch = hot ? '┃' : item.char || '┆';
+          const height = item.height ?? this.rows - item.y;
+          for (let i = 0; i < height; i++) this.grid.write(item.x, item.y + i, ch, { color });
         }
         continue;
       }

@@ -96,7 +96,7 @@ async function apiCall(port, method, urlPath, { owner = ADMIN_OWNER, body = unde
   return { status: res.status, data: json };
 }
 
-test("pane layout keeps one active pane and one shared column divider for every split order", () => {
+test("pane layout preserves focus and shares both draggable dividers for every split order", () => {
   const rect = { x: 10, y: 2, width: 83, height: 30 };
   function explore(path) {
     const layout = new PaneLayout();
@@ -106,14 +106,26 @@ test("pane layout keeps one active pane and one shared column divider for every 
     assert.ok(ids.includes(layout.active));
     const choices = layout.choices();
     assert.equal(choices.length, [4, 6, 2, 0][ids.length - 1]);
-    if (ids.length === 4) {
-      layout.ratio = 0.35;
-      const { panes, divider } = layout.geometry(rect, false);
-      assert.equal(divider.height, rect.height);
-      for (const pane of panes) {
-        assert.equal(pane.height, rect.height / 2);
-        assert.ok(pane.x + pane.width === divider.x || pane.x === divider.x + 1);
+    layout.moveDivider('x', rect.x + 29, rect);
+    layout.moveDivider('y', rect.y + 10, rect);
+    const { panes, dividers } = layout.geometry(rect, false);
+    const vertical = dividers.find(d => d.axis === 'x');
+    const horizontal = dividers.find(d => d.axis === 'y');
+    assert.equal(Boolean(vertical), layout.cells[0] !== layout.cells[1] || layout.cells[2] !== layout.cells[3]);
+    assert.equal(Boolean(horizontal), layout.cells[0] !== layout.cells[2] || layout.cells[1] !== layout.cells[3]);
+    if (vertical) assert.equal(vertical.x, rect.x + 29);
+    if (horizontal) assert.equal(horizontal.y, rect.y + 10);
+    for (const pane of panes) {
+      if (vertical && pane.y < vertical.y + vertical.height && vertical.y < pane.y + pane.height) {
+        assert.ok(pane.x + pane.width === vertical.x || pane.x === vertical.x + 1);
       }
+      if (horizontal && pane.x < horizontal.x + horizontal.width && horizontal.x < pane.x + pane.width) {
+        assert.ok(pane.y + pane.height === horizontal.y || pane.y === horizontal.y + 1);
+      }
+    }
+    if (ids.length === 4) {
+      assert.equal(vertical.height, rect.height);
+      assert.equal(horizontal.width, rect.width);
     }
     for (const id of ids) {
       const copy = new PaneLayout();

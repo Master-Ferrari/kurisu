@@ -3,7 +3,7 @@ import { PALETTE } from './constants.js';
 import { pcDisplayName } from './workspace.js';
 import { formatBytes, formatShortTime } from './formatters.js';
 
-export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
+export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, headerReserve = 0) {
   const {
     state,
     frame,
@@ -39,8 +39,9 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
   const yHdr = panelTop + 1;
   const innerX = rightX + 2;
   const innerMax = rightX + rightW - 2;
+  const headerEnd = innerMax - headerReserve;
   const titleTxt = isStorage ? 'обзор сред' : rightW >= 62 ? 'артефакты' : 'арт.';
-  items.push({ id: 'art-title', type: 'text', x: innerX, y: yHdr, width: textWidth(titleTxt), text: titleTxt, color: PALETTE.positive });
+  items.push({ id: 'art-title', type: 'text', x: innerX, y: yHdr, width: Math.max(1, Math.min(textWidth(titleTxt), headerEnd - innerX - 4)), text: titleTxt, color: PALETTE.positive });
 
   let tx = innerX + textWidth(titleTxt) + 2;
   const splitStorage = isStorage && rightW >= 46;
@@ -48,7 +49,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
     const mode = state.storage.narrowMode === 'tree' ? 'tree' : 'content';
     const treeTabLbl = mode === 'tree' ? '[● дерево]' : '[дерево]';
     const listTabLbl = mode === 'content' ? '[● файлы]' : '[файлы]';
-    if (tx + textWidth(treeTabLbl) + 1 + textWidth(listTabLbl) < innerMax - 4) {
+    if (tx + textWidth(treeTabLbl) + 1 + textWidth(listTabLbl) < headerEnd - 4) {
       items.push(
         {
           id: 'st-narrow-tree',
@@ -86,7 +87,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
       const active = tab === t.id;
       const lbl = active ? `[● ${t.label}]` : `[${t.label}]`;
       const w = textWidth(lbl);
-      if (tx + w < innerMax - 4) {
+      if (tx + w < headerEnd - 4) {
         items.push({
           id: `art-tab-${t.id}`,
           type: 'button',
@@ -102,7 +103,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH) {
   }
 
   const refTxt = '[↻]';
-  const refX = innerMax - textWidth(refTxt);
+  const refX = Math.max(1, headerEnd - textWidth(refTxt));
   items.push({
     id: 'art-refresh',
     type: 'button',

@@ -1160,7 +1160,10 @@ function buildTitlebarItems() {
   const native = getNative();
   const isDesktop = Boolean(native);
   const isMac = isDesktop && state.platform === 'darwin';
-  const panesX = isMac ? 15 : isDesktop ? cols - 18 : 9;
+  const panesLabel = editingLayout ? 'отмена' : 'добавить окно';
+  const panesText = '[' + fitText(panesLabel, isDesktop ? cols - 17 : cols - 11, true) + ']';
+  const panesW = textWidth(panesText);
+  const panesX = isMac ? 15 : isDesktop ? cols - 15 - panesW : 9;
   const items = [];
 
   items.push({
@@ -1189,8 +1192,8 @@ function buildTitlebarItems() {
     );
     let dragStart = 13;
     if (!isSplash) {
-      const brandX = panesX + 5;
-      items.push({ id: 'tb-brand', type: 'text', x: brandX, y: 0, width: Math.min(7, cols - brandX), text: 'Amadeus', color: PALETTE.positive, bg: PALETTE.titleBg });
+      const brandX = panesX + panesW + 2;
+      if (brandX < cols) items.push({ id: 'tb-brand', type: 'text', x: brandX, y: 0, width: Math.min(7, cols - brandX), text: 'Amadeus', color: PALETTE.positive, bg: PALETTE.titleBg });
       dragStart = brandX + 8;
     }
     if (cols - dragStart > 2) {
@@ -1200,7 +1203,7 @@ function buildTitlebarItems() {
     let dragStart = 0;
     if (!isSplash) {
       const brandW = Math.min(7, panesX - 2);
-      items.push({ id: 'tb-brand', type: 'text', x: 1, y: 0, width: brandW, text: 'Amadeus', color: PALETTE.positive, bg: PALETTE.titleBg });
+      if (brandW > 0) items.push({ id: 'tb-brand', type: 'text', x: 1, y: 0, width: brandW, text: 'Amadeus', color: PALETTE.positive, bg: PALETTE.titleBg });
       dragStart = brandW + 2;
     }
     const controlsStart = isSplash ? cols - 12 : panesX;
@@ -1216,10 +1219,10 @@ function buildTitlebarItems() {
     items.push({ id: 'tb-brand', type: 'text', x: 1, y: 0, width: 7, text: 'Amadeus', color: PALETTE.positive, bg: PALETTE.titleBg });
   }
 
-  if (isDesktop && !isSplash) items.push({ id: 'tb-panes-separator', type: 'text', x: isMac ? panesX - 2 : panesX + 4, y: 0,
+  if (isDesktop && !isSplash) items.push({ id: 'tb-panes-separator', type: 'text', x: isMac ? panesX - 2 : panesX + panesW + 1, y: 0,
     text: '·', color: PALETTE.muted, bg: PALETTE.titleBg });
   if (!isSplash) items.push({ id: 'tb-panes', type: 'button', x: panesX, y: 0,
-    text: editingLayout ? '[✓]' : '[⊞]', label: editingLayout ? 'завершить настройку окон' : 'настроить окна',
+    text: panesText, label: panesLabel, disabled: !editingLayout && panes.size >= 4,
     color: editingLayout ? PALETTE.positive : PALETTE.muted, bg: PALETTE.titleBg, onActivate: togglePaneEditor });
   return items;
 }
@@ -2064,14 +2067,15 @@ function getUiCtx(pane = state) {
   };
 }
 
-function buildChatPane(pane, rightW, chatBoxH) {
+function buildChatPane(pane, rightW, chatBoxH, headerReserve) {
   const rightX = 0;
   const panelTop = 0;
   const s = activeSession(pane);
   const items = [];
   const innerRightX = rightX + 2;
   const innerRightMax = rightX + rightW - 2;
-  const availHeaderW = innerRightMax - innerRightX;
+  const headerEnd = innerRightMax - headerReserve;
+  const availHeaderW = headerEnd - innerRightX;
 
   let envText = '[среда:без среды]';
   let envColor = PALETTE.muted;
@@ -2101,11 +2105,12 @@ function buildChatPane(pane, rightW, chatBoxH) {
   if (!editingLayout && isSelfChatActive(pane)) {
     const yRow1 = panelTop + 1;
     const titleStr = 'самочат';
-    items.push({ id: 'chat-title', type: 'text', x: innerRightX, y: yRow1, width: textWidth(titleStr), text: titleStr, color: PALETTE.positive });
-  } else if (!editingLayout && s && rightW < 33) {
+    items.push({ id: 'chat-title', type: 'text', x: innerRightX, y: yRow1, width: Math.max(1, Math.min(textWidth(titleStr), availHeaderW)), text: titleStr, color: PALETTE.positive });
+  } else if (!editingLayout && s && rightW - headerReserve < 33) {
     const more = '[···]';
-    items.push({ id: 'chat-title', type: 'text', x: 1, y: 1, width: Math.max(1, rightW - textWidth(more) - 3), text: s.title, color: PALETTE.positive },
-      { id: 'btn-chat-more', type: 'button', x: Math.max(1, rightW - textWidth(more) - 1), y: 1, text: more, color: PALETTE.muted, onActivate: () => openChatSettings(s) });
+    const moreX = Math.max(1, rightW - headerReserve - textWidth(more) - 1);
+    items.push({ id: 'chat-title', type: 'text', x: 1, y: 1, width: Math.max(1, moreX - 2), text: s.title, color: PALETTE.positive },
+      { id: 'btn-chat-more', type: 'button', x: moreX, y: 1, text: more, color: PALETTE.muted, onActivate: () => openChatSettings(s) });
   } else if (!editingLayout && s) {
     const yRow1 = panelTop + 1;
     const rawTitle = `${s.forkedFrom ? '⑂ ' : ''}${s.title}`;
@@ -2113,7 +2118,7 @@ function buildChatPane(pane, rightW, chatBoxH) {
     // Always use clean 1-row compact header: Title [· чтение] | (среда:…) | (···) -> modal
     const moreTxt = '[···]';
     const moreW = textWidth(moreTxt);
-    const moreX = innerRightMax - moreW;
+    const moreX = headerEnd - moreW;
 
     if (s.legacy || isLegacySessionKey(s.key)) {
       const archLbl = 'архив';
@@ -2179,7 +2184,7 @@ function buildChatPane(pane, rightW, chatBoxH) {
       type: 'text',
       x: innerRightX,
       y: panelTop + 1,
-      width: Math.max(10, availHeaderW),
+      width: Math.max(1, availHeaderW),
       text: 'загрузка диалога',
       color: PALETTE.muted,
     });
@@ -2342,7 +2347,9 @@ function releasePane(pane) {
 }
 
 function buildPaneWorkspace(rect) {
-  const { panes: positions, controls, divider, grid } = layout.geometry(rect, editingLayout);
+  const { panes: positions, controls, dividers, grid } = layout.geometry(rect, editingLayout);
+  const canClose = positions.length > 1;
+  const headerReserve = canClose ? 3 : 0;
   const items = [];
   for (const { id, x, y, width, height } of positions) {
     const pane = panes.get(id);
@@ -2350,31 +2357,29 @@ function buildPaneWorkspace(rect) {
     const chat = pane.rightView === 'chat';
     const title = chat ? (isSelfChatActive(pane) ? 'самочат' : activeSession(pane)?.title || '')
       : pane.rightView === 'storage' ? 'обзор сред' : 'артефакты';
-    let content = chat ? buildChatPane(pane, width, height) : buildArtifactsPaneItemsMod(getUiCtx(pane), 0, 0, width, height);
+    let content = chat ? buildChatPane(pane, width, height, headerReserve)
+      : buildArtifactsPaneItemsMod(getUiCtx(pane), 0, 0, width, height, headerReserve);
     if (editingLayout) {
       content = content.filter(item => item.y !== 1);
-      const closeText = '[закрыть окно]';
-      const closeW = Math.min(width - 2, textWidth(closeText));
-      const closeX = width - closeW - 1;
-      const titleW = (positions.length > 1 ? closeX : width) - 3;
+      const titleW = width - headerReserve - 4;
       if (title && titleW > 0) content.push({ id: 'pane-title', type: 'text', x: 2, y: 1, width: titleW, text: title, color: PALETTE.positive });
-      if (positions.length > 1) content.push({ id: 'pane-close', type: 'button', x: closeX, y: 1, width: closeW,
-        text: closeText, label: 'закрыть окно', allowWhenLocked: true, color: PALETTE.muted, onActivate: () => closePane(id) });
     }
+    if (canClose) content.push({ id: 'pane-close', type: 'button', x: width - 4, y: Math.min(1, height - 1),
+      width: 3, fullHitWidth: true, text: ' ×', label: 'закрыть окно', color: PALETTE.muted, onActivate: () => closePane(id) });
     items.push({ id: 'pane-' + id, type: 'pane', x, y, width, height, active, label: title || 'пустое окно', items: content,
-      inactive: !editingLayout && !active, locked: editingLayout, onActivate: () => activatePane(id) });
+      actionId: 'pane-close', inactive: !editingLayout && !active, locked: editingLayout, onActivate: () => activatePane(id) });
   }
-  if (divider) items.push({ id: 'pane-divider', type: 'splitter', ...divider, color: PALETTE.dim,
-    onDrag: col => {
-      const min = Math.min(16, Math.max(2, Math.floor((grid.width - 1) / 3)));
-      const width = Math.max(2, grid.width - 1);
-      layout.ratio = Math.max(min, Math.min(width - min, col - grid.x)) / width;
-      draw();
-    } });
+  for (const divider of dividers) {
+    items.push({ id: 'pane-divider-' + divider.axis, type: 'splitter', ...divider, color: PALETTE.dim,
+      onDrag: coordinate => {
+        layout.moveDivider(divider.axis, coordinate, grid);
+        draw();
+      } });
+  }
   for (const c of controls) {
     const vertical = c.axis === 'x';
     const length = vertical ? c.height : c.width;
-    const span = Math.max(1, length - (length > 5 ? 4 : 2));
+    const span = Math.max(1, Math.min(vertical ? 5 : 7, length - (length > 5 ? 4 : 2)));
     const inset = Math.floor((length - span) / 2);
     const lines = span < 3 ? Array(span).fill('+') : ['︵', ...Array(span - 2).fill('+'), '︶'];
     items.push({ id: 'pane-add-' + [c.axis, c.side, c.target ?? 'all'].join('-'), type: 'button',
@@ -2384,7 +2389,9 @@ function buildPaneWorkspace(rect) {
       label: 'добавить окно ' + (vertical ? (c.side ? 'справа' : 'слева') : (c.side ? 'снизу' : 'сверху')) + (c.target === null ? ' для всей области' : ''),
       color: PALETTE.muted, onActivate: () => {
         const id = layout.add(c);
-        if (id) createPane(id);
+        if (!id) return;
+        createPane(id);
+        editingLayout = false;
         draw();
       } });
   }

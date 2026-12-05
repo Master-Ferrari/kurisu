@@ -1,10 +1,15 @@
+function clampSplit(offset, space, axis) {
+  const minimum = Math.min(axis === 'x' ? 16 : 5, Math.floor(space / 3)) || 1;
+  return Math.max(minimum, Math.min(space - minimum, Math.round(offset)));
+}
+
 // Four logical cells. Repeated IDs form a single rectangular pane.
 export class PaneLayout {
   constructor() {
     this.cells = [1, 1, 1, 1];
     this.active = 1;
     this.nextId = 2;
-    this.ratio = 0.5;
+    this.ratio = { x: 0.5, y: 0.5 };
     this.lastAxis = 'x';
   }
 
@@ -58,6 +63,11 @@ export class PaneLayout {
     }
   }
 
+  moveDivider(axis, coordinate, grid) {
+    const space = (axis === 'x' ? grid.width : grid.height) - 1;
+    if (space >= 2) this.ratio[axis] = clampSplit(coordinate - grid[axis], space, axis) / space;
+  }
+
   geometry(rect, editing) {
     const choices = editing ? this.choices() : [];
     const controls = [];
@@ -75,22 +85,32 @@ export class PaneLayout {
       return result;
     };
     const grid = inset(rect, choices.filter(c => c.target === null));
-    const width = grid.width - 1;
-    const min = Math.max(1, Math.min(16, Math.floor(width / 3)));
-    const mid = Math.max(min, Math.min(width - min, Math.round(width * this.ratio)));
-    const half = Math.floor(grid.height / 2);
-    const panes = this.ids.map(id => {
-      const b = this.bounds(id);
-      const x = b.x ? mid + 1 : 0;
-      const y = b.y ? half : 0;
-      const area = { x: grid.x + x, y: grid.y + y, width: (b.endX === 1 ? mid : grid.width) - x,
-        height: (b.endY === 1 ? half : grid.height) - y };
-      return { id, ...inset(area, choices.filter(c => c.target === id)) };
-    });
     const top = this.cells[0] !== this.cells[1];
     const bottom = this.cells[2] !== this.cells[3];
-    const divider = top || bottom ? { x: grid.x + mid, y: grid.y + (top ? 0 : half),
-      height: top && bottom ? grid.height : top ? half : grid.height - half } : null;
-    return { panes, controls, divider, grid };
+    const left = this.cells[0] !== this.cells[2];
+    const right = this.cells[1] !== this.cells[3];
+    const rowGap = (left || right) && grid.height > 2 ? 1 : 0;
+    const colSpace = grid.width - 1;
+    const rowSpace = grid.height - rowGap;
+    const col = clampSplit(colSpace * this.ratio.x, colSpace, 'x');
+    const row = clampSplit(rowSpace * this.ratio.y, rowSpace, 'y');
+    const panes = this.ids.map(id => {
+      const b = this.bounds(id);
+      const x = b.x ? col + 1 : 0;
+      const y = b.y ? row + rowGap : 0;
+      const area = { x: grid.x + x, y: grid.y + y, width: (b.endX === 1 ? col : grid.width) - x,
+        height: (b.endY === 1 ? row : grid.height) - y };
+      return { id, ...inset(area, choices.filter(c => c.target === id)) };
+    });
+    const dividers = [];
+    if (top || bottom) {
+      const start = top ? 0 : row + rowGap;
+      dividers.push({ axis: 'x', x: grid.x + col, y: grid.y + start, height: (bottom ? grid.height : row) - start });
+    }
+    if (rowGap) {
+      const start = left ? 0 : col + 1;
+      dividers.push({ axis: 'y', x: grid.x + start, y: grid.y + row, width: (right ? grid.width : col) - start });
+    }
+    return { panes, controls, dividers, grid };
   }
 }
