@@ -1,3 +1,5 @@
+import { FrameMono } from '../framemono/index.js';
+
 function contains(rect, p) {
   return p.x >= rect.x && p.y >= rect.y && p.x < rect.x + rect.width && p.y < rect.y + rect.height;
 }
@@ -51,11 +53,11 @@ export function installPaneDrag(frame, { workspace, moves, commit }) {
 
   function cancel() {
     if (!gesture) return;
-    const { pointer, layer } = gesture;
+    const { pointer, preview } = gesture;
     gesture = null;
-    if (layer) {
+    if (preview) {
       suppressClick = true;
-      layer.remove();
+      preview.dispose();
       root.classList.remove('pane-dragging');
       if (root.hasPointerCapture(pointer)) root.releasePointerCapture(pointer);
     }
@@ -66,24 +68,52 @@ export function installPaneDrag(frame, { workspace, moves, commit }) {
     return geometry ? paneDropZones(moves(source), geometry) : [];
   }
 
+  function paintPreview(g) {
+    const { grid, panes } = g.geometry;
+    const colors = frame.palette;
+    const items = [];
+    for (const pane of panes) {
+      if (pane.id !== g.source) {
+        const view = frame.nodes.get('pane-' + pane.id).view;
+        const box = view.items.find(item => item.type === 'box' && item.x === 0 && item.y === 0);
+        items.push({ ...box, id: 'vacant-' + pane.id, x: pane.x - grid.x, y: pane.y - grid.y,
+          title: '', dividers: [], bg: colors.background });
+      }
+      const interior = { x: pane.x + 1, y: pane.y + 1, width: pane.width - 2, height: pane.height - 2 };
+      g.zones.forEach((zone, index) => {
+        const area = intersect(zone, interior);
+        if (area.width <= 0 || area.height <= 0) return;
+        const hot = index === g.hover;
+        const color = hot ? colors.positive : zone.move.axis ? colors.muted : colors.line;
+        const bg = hot ? colors.hoverBg : zone.move.target === null ? colors.surface : colors.background;
+        const text = '░'.repeat(area.width);
+        for (let row = 0; row < area.height; row++) {
+          items.push({ id: `shade-${pane.id}-${index}-${row}`, type: 'text',
+            x: area.x - grid.x, y: area.y - grid.y + row, width: area.width, text, color, bg });
+        }
+      });
+    }
+    g.preview.render(items);
+  }
+
   function start(g) {
     g.zones = zonesFor(g.source);
     if (!g.zones.length) { cancel(); return; }
     g.signature = JSON.stringify([frame.cellWidth, frame.cellHeight, g.zones]);
     frame.closeMenus();
     frame.nodes.get('pane-' + g.source)?.view?.releaseHold();
-    const layer = document.createElement('div');
-    layer.className = 'pane-drop-layer';
-    layer.setAttribute('aria-hidden', 'true');
-    for (const zone of g.zones) {
-      const el = document.createElement('div');
-      el.className = zone.move.axis ? 'pane-drop-zone pane-drop-edge' : 'pane-drop-zone';
-      Object.assign(el.style, { left: zone.x * frame.cellWidth + 'px', top: zone.y * frame.cellHeight + 'px',
-        width: zone.width * frame.cellWidth + 'px', height: zone.height * frame.cellHeight + 'px' });
-      layer.append(el);
-    }
-    g.layer = layer;
-    frame.layer.append(layer);
+    g.geometry = workspace();
+    const { grid } = g.geometry;
+    const { cellWidth, cellHeight, fontSize, fontFamily, boxGap, palette } = frame;
+    const preview = new FrameMono({ columns: grid.width, rows: grid.height, cellWidth, cellHeight,
+      fontSize, fontFamily, boxGap, palette: { ...palette, background: 'transparent' } });
+    preview.element.classList.add('pane-drop-layer');
+    preview.element.inert = true;
+    preview.element.setAttribute('aria-hidden', 'true');
+    preview.element.style.left = grid.x * cellWidth + 'px';
+    preview.element.style.top = grid.y * cellHeight + 'px';
+    g.preview = preview.mount(frame.layer);
+    paintPreview(g);
     root.classList.add('pane-dragging');
     root.setPointerCapture(g.pointer);
   }
@@ -95,17 +125,16 @@ export function installPaneDrag(frame, { workspace, moves, commit }) {
       cancel();
       return;
     }
-    if (!g.layer) {
+    if (!g.preview) {
       if (Math.hypot(event.clientX - g.x, event.clientY - g.y) < (event.pointerType === 'mouse' ? 5 : 8)) return;
       start(g);
-      if (!g.layer) return;
+      if (!g.preview) return;
     }
     const cell = frame.cellAt(event);
     const index = g.zones.findIndex(z => contains(z, cell));
     if (index !== g.hover) {
-      g.layer.children[g.hover]?.classList.remove('is-over');
-      g.layer.children[index]?.classList.add('is-over');
       g.hover = index;
+      paintPreview(g);
     }
     event.preventDefault();
   }
@@ -123,7 +152,7 @@ export function installPaneDrag(frame, { workspace, moves, commit }) {
   window.addEventListener('pointermove', track, { capture: true, passive: false });
   window.addEventListener('pointerup', event => {
     if (!gesture || event.pointerId !== gesture.pointer) return;
-    if (gesture.layer) track(event);
+    if (gesture.preview) track(event);
     const { source, zones, hover } = gesture;
     cancel();
     if (zones?.[hover]) commit(source, zones[hover].move);
@@ -153,7 +182,7 @@ export function installPaneDrag(frame, { workspace, moves, commit }) {
       return Boolean(pane && moves(pane.id).length);
     },
     afterRender() {
-      if (gesture?.layer &&
+      if (gesture?.preview &&
           JSON.stringify([frame.cellWidth, frame.cellHeight, zonesFor(gesture.source)]) !== gesture.signature) cancel();
     },
   };

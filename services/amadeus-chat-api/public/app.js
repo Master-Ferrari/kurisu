@@ -2303,7 +2303,7 @@ function navigatePane(pane, direction) {
 
 function buildPaneNavigation(pane, items) {
   let inset = 0;
-  for (const [direction, text, label] of [['back', '[⭠]', 'назад'], ['forward', '[⭢]', 'вперёд']]) {
+  for (const [direction, text, label] of [['back', '[←]', 'назад'], ['forward', '[→]', 'вперёд']]) {
     if (!pane.navigation[direction].length) continue;
     const width = textWidth(text);
     items.push({ id: 'pane-' + direction, type: 'button', x: 2 + inset, y: 1, width, text, label, color: PALETTE.muted,

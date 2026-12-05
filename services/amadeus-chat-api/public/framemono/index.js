@@ -2534,7 +2534,8 @@ export class FrameMono {
     c.setTransform(this.dpr ?? 1, 0, 0, this.dpr ?? 1, 0, 0);
     c.globalAlpha = 1;
     c.fillStyle = p.background;
-    c.fillRect(0, 0, cols * cw, (endRow - startRow) * ch);
+    if (p.background === 'transparent') c.clearRect(0, 0, cols * cw, (endRow - startRow) * ch);
+    else c.fillRect(0, 0, cols * cw, (endRow - startRow) * ch);
     c.font = baseFont;
     c.textBaseline = 'middle';
     c.textAlign = 'left';
@@ -2644,21 +2645,6 @@ export class FrameMono {
         if (curFill !== color) {
           c.fillStyle = color;
           curFill = color;
-        }
-        // The triangle-headed navigation arrows are absent in some mobile fonts.
-        if (g === '⭠' || g === '⭢') {
-          const dir = g === '⭢' ? 1 : -1;
-          const cx = (x + 0.5) * cw;
-          const tip = cx + dir * cw * 0.47;
-          const base = cx - dir * cw * 0.07;
-          const half = Math.min(ch * 0.27, cw * 0.43);
-          c.fillRect(cx - cw * 0.45, midY - 0.7, cw * 0.9, 1.4);
-          c.beginPath();
-          c.moveTo(tip, midY);
-          c.lineTo(base, midY - half);
-          c.lineTo(base, midY + half);
-          c.fill();
-          continue;
         }
         const wantFont =
           cell.bold || cell.italic
