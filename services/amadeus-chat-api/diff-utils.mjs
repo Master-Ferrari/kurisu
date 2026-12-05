@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { workspaceItems } from "./sandbox.mjs";
+import { hostPath, workspaceItems } from "./sandbox.mjs";
 
 const DEFAULT_USER_BASE =
   process.env.AMADEUS_VM_USER_BASE || "/home/nv1c56f5f39540/.openclaw/user-repos";
@@ -728,7 +728,7 @@ function joinWinOrPosix(baseDir, relPath) {
  * Enrich diff records with display name, storage location, and PC explorer path
  * so the frontend can preview, jump to Хранилище, or open in Explorer.
  */
-export function enrichDiffEntries(entries, { owner = "", workspace = null, userBase = DEFAULT_USER_BASE } = {}) {
+export function enrichDiffEntries(entries, { owner = "", workspace = null, mounts, userBase = DEFAULT_USER_BASE } = {}) {
   if (!Array.isArray(entries) || !entries.length) return [];
   const ownerStr = String(owner || "");
   const storageRoot = ownerStr ? path.resolve(userBase, ownerStr).replace(/\\/g, "/") : "";
@@ -756,7 +756,7 @@ export function enrichDiffEntries(entries, { owner = "", workspace = null, userB
     let displayPath = rawPath;
 
     if (isPosixAbs) {
-      absVm = normPosix;
+      absVm = hostPath(mounts, normPosix);
       if (storageRoot && (absVm === storageRoot || absVm.startsWith(storageRoot + "/"))) {
         storageRel = absVm.slice(storageRoot.length + 1);
         const parts = storageRel ? storageRel.split("/") : [];

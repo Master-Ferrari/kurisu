@@ -5,7 +5,7 @@ import path from "node:path";
 import readline from "node:readline";
 
 import { buildCreatedFileDiff, computeUnifiedDiff, enrichDiffEntries, mergeDiffEntries } from "./diff-utils.mjs";
-import { buildSandboxSpawn, DEFAULT_BWRAP_BIN, DEFAULT_USER_BASE, formatPromptText } from "./sandbox.mjs";
+import { hostFilePath, buildSandboxSpawn, DEFAULT_BWRAP_BIN, DEFAULT_USER_BASE, formatPromptText } from "./sandbox.mjs";
 
 const DEFAULT_AGY_BIN =
   process.env.AMADEUS_AGY_BIN || "/home/nv1c56f5f39540/.local/bin/agy";
@@ -135,8 +135,10 @@ function extractQuestionsFromAcpElicitation(params) {
   return out;
 }
 
-function readSmallFileSafe(filePath) {
+function readSmallFileSafe(filePath, mounts) {
   try {
+    filePath = hostFilePath(mounts, filePath, true);
+    if (!filePath) return null;
     const st = fs.statSync(filePath);
     if (!st.isFile() || st.size > 128 * 1024) return null;
     return fs.readFileSync(filePath, "utf8");
@@ -434,6 +436,7 @@ export function createAgyEngine({
             onBackgroundTurn({
               owner: bg.owner,
               sessionKey: bg.sessionKey,
+              mounts: client.mounts,
               text: bg.text.trim(),
               tools: bg.tools,
               execs: bg.execs,
@@ -535,13 +538,13 @@ export function createAgyEngine({
         kind === "tool_call" &&
         !collector.preFileCache.has(filePath)
       ) {
-        collector.preFileCache.set(filePath, readSmallFileSafe(filePath));
+        collector.preFileCache.set(filePath, readSmallFileSafe(filePath, client.mounts));
       }
 
       const isDone = status === "completed" || status === "done";
       if (isDone && filePath && path.isAbsolute(filePath) && /write_file|edit_file/i.test(rawName)) {
         const before = collector.preFileCache.get(filePath) ?? null;
-        const after = readSmallFileSafe(filePath);
+        const after = readSmallFileSafe(filePath, client.mounts);
         collector.preFileCache.delete(filePath);
         if (after !== null && before !== after) {
           const computed =
@@ -555,7 +558,7 @@ export function createAgyEngine({
                   ...computed,
                 },
               ],
-              { owner: client.owner, workspace: collector.workspace, userBase }
+              { owner: client.owner, workspace: collector.workspace, mounts: client.mounts, userBase }
             );
             collector.diffs = mergeDiffEntries([...collector.diffs, ...enriched]);
             collector.maybeCheckpoint?.(true);
@@ -634,6 +637,7 @@ export function createAgyEngine({
   }
 
   async function ensureSessionLoaded(client, session, workspaceEnv, recentMessages = [], requireExisting = false, loadTimeout = SESSION_LOAD_TIMEOUT_MS) {
+    client.mounts = workspaceEnv.mounts;
     const mcpServers = [];
     if (workspaceEnv.mcpAmadeus) {
       mcpServers.push({

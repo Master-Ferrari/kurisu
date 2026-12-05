@@ -5,7 +5,7 @@ import path from "node:path";
 import readline from "node:readline";
 
 import { enrichDiffEntries, mergeDiffEntries } from "./diff-utils.mjs";
-import { buildSandboxSpawn, DEFAULT_BWRAP_BIN, DEFAULT_USER_BASE, formatPromptText } from "./sandbox.mjs";
+import { agentPath, buildSandboxSpawn, DEFAULT_BWRAP_BIN, DEFAULT_USER_BASE, formatPromptText } from "./sandbox.mjs";
 
 const DEFAULT_CODEX_BIN =
   process.env.AMADEUS_CODEX_BIN || "/home/nv1c56f5f39540/.local/bin/codex";
@@ -223,16 +223,13 @@ export function createCodexEngine({
 
   async function ensureClient(owner, extraBindDirs = [], { unsandboxed = false } = {}) {
     const ownerStr = String(owner);
-    const clientKey = unsandboxed ? `${ownerStr}:host` : ownerStr;
+    // The same guest path can name different external VM projects.
+    const clientKey = unsandboxed ? `${ownerStr}:host` : JSON.stringify([ownerStr, ...extraBindDirs]);
     const existing = clients.get(clientKey);
     if (existing && !existing.closed) {
-      const missingDir = !unsandboxed && extraBindDirs.some((d) => d && !existing.boundDirs.has(path.resolve(d)));
-      if (!missingDir || hasActiveTurnForClient(clientKey)) {
-        touchIdleTimer(clientKey);
-        await existing.readyPromise;
-        return existing;
-      }
-      shutdownClient(clientKey, "rebind");
+      touchIdleTimer(clientKey);
+      await existing.readyPromise;
+      return existing;
     }
 
     const spawnSpec = buildSandboxSpawn({
@@ -256,7 +253,6 @@ export function createCodexEngine({
       proc,
       clientKey,
       unsandboxed: Boolean(unsandboxed),
-      boundDirs: spawnSpec.boundDirs,
       nextId: 1,
       pendingRpc: new Map(),
       loadedThreads: new Map(), // threadId -> current load signature
@@ -629,6 +625,7 @@ export function createCodexEngine({
           const enriched = enrichDiffEntries(rawEntries, {
             owner: client.owner,
             workspace: turn.workspace,
+            mounts: turn.mounts,
             userBase,
           });
           turn.diffs = mergeDiffEntries([...turn.diffs, ...enriched]);
@@ -824,7 +821,7 @@ export function createCodexEngine({
       input.push({ type: "text", text: promptText, text_elements: [] });
     }
     for (const img of imageAttachments) {
-      input.push({ type: "localImage", path: img.absPath });
+      input.push({ type: "localImage", path: agentPath(workspaceEnv.mounts, img.absPath) });
     }
     if (!input.length) {
       input.push({ type: "text", text: "Продолжай.", text_elements: [] });
@@ -848,6 +845,7 @@ export function createCodexEngine({
         turnId: "",
         cwd: workspaceEnv.cwd,
         workspace: session.workspace,
+        mounts: workspaceEnv.mounts,
         readOnly: Boolean(session.readOnly),
         aborted: false,
         messageItems: new Map(),

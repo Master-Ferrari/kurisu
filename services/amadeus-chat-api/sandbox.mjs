@@ -25,7 +25,45 @@ export function ensureOwnerWorkspaceDir(owner, userBase = DEFAULT_USER_BASE) {
 
 function isSubpathOrSame(parentDir, targetPath) {
   const rel = path.relative(parentDir, targetPath);
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  return rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel);
+}
+
+function usesSandbox(owner, bwrapBin, enabled = process.env.AMADEUS_SANDBOX !== "0") {
+  return enabled && !EXEMPT_OWNERS.has(String(owner)) && process.platform === "linux" && fs.existsSync(bwrapBin);
+}
+
+function repoMounts(ownerRoot, extraDirs) {
+  const external = [...new Set(extraDirs.filter(d => d && path.isAbsolute(d))
+    .map(d => path.resolve(d)).filter(d => !isSubpathOrSame(ownerRoot, d)))];
+  return [
+    { host: ownerRoot, guest: external.length ? "/files" : "/repo" },
+    ...external.map((host, i) => ({ host, guest: i === 0 ? "/repo" : "/project-" + (i + 1) })),
+  ];
+}
+
+export function agentPath(mounts, file) {
+  if (!mounts?.length || !path.isAbsolute(file)) return file;
+  const mount = mounts.find(m => isSubpathOrSame(m.host, file));
+  return mount ? path.join(mount.guest, path.relative(mount.host, file)) : file;
+}
+
+export function hostPath(mounts, file) {
+  if (!mounts?.length || !path.isAbsolute(file)) return file;
+  const mount = mounts.find(m => isSubpathOrSame(m.guest, file));
+  return mount ? path.join(mount.host, path.relative(mount.guest, file)) : file;
+}
+
+// A file consumed by the server must still resolve inside its guest mount.
+export function hostFilePath(mounts, file, mountedOnly = false) {
+  if (!mounts?.length || !path.isAbsolute(file)) return file;
+  const mount = mounts.find(m => isSubpathOrSame(m.guest, file));
+  if (!mount) return mountedOnly ? null : file;
+  try {
+    const real = fs.realpathSync(hostPath(mounts, file));
+    return isSubpathOrSame(fs.realpathSync(mount.host), real) ? real : null;
+  } catch {
+    return null;
+  }
 }
 
 function normalizeLeafWorkspace(ws) {
@@ -105,6 +143,7 @@ export function resolveExecutionWorkspace({
   pcWorkspaceProxy = null,
   pcApiUrl = "",
   isAdmin = false,
+  bwrapBin = DEFAULT_BWRAP_BIN,
 }) {
   const owner = String(session.owner);
   const ownerRoot = ensureOwnerWorkspaceDir(owner, userBase);
@@ -155,10 +194,14 @@ export function resolveExecutionWorkspace({
         extraBindDirs.push(candidate);
       }
     }
-    hintParts.push(`[Amadeus VM workspace: ${cwd}${session.readOnly ? " (READ-ONLY)" : ""}]`);
   }
 
   const hostActive = Boolean(hostItem && isAdmin);
+  const mounts = !hostActive && usesSandbox(owner, bwrapBin) ? repoMounts(ownerRoot, extraBindDirs) : [];
+  const agentCwd = agentPath(mounts, cwd);
+  if (vmItem) {
+    hintParts.push(`[Amadeus VM workspace: ${agentCwd}${session.readOnly ? " (READ-ONLY)" : ""}]`);
+  }
   if (hostActive) {
     unsandboxed = true;
     hintParts.push(
@@ -264,7 +307,8 @@ export function resolveExecutionWorkspace({
 
   return {
     ownerRoot,
-    cwd,
+    mounts,
+    cwd: agentCwd,
     extraBindDirs,
     unsandboxed,
     mcpPc,
@@ -290,13 +334,7 @@ export function buildSandboxSpawn({
   const ownerStr = String(owner);
   const ownerRoot = ensureOwnerWorkspaceDir(ownerStr, userBase);
 
-  const canUseBwrap =
-    sandboxEnabled &&
-    !EXEMPT_OWNERS.has(ownerStr) &&
-    process.platform === "linux" &&
-    fs.existsSync(bwrapBin);
-
-  if (!canUseBwrap) {
+  if (!usesSandbox(ownerStr, bwrapBin, sandboxEnabled)) {
     return {
       command: binPath,
       args: binArgs,
@@ -390,22 +428,16 @@ export function buildSandboxSpawn({
   const personaPath = path.join(__dirname, "persona", "kurisu.md");
   if (!isAlreadyMounted(personaPath)) args.push("--ro-bind", personaPath, personaPath);
 
-  args.push("--bind", ownerRoot, ownerRoot);
-
-  const boundSet = new Set();
-  for (const extra of extraBindDirs) {
-    if (!extra || !path.isAbsolute(extra) || !fs.existsSync(extra)) continue;
-    const resolved = path.resolve(extra);
-    if (boundSet.has(resolved) || isSubpathOrSame(ownerRoot, resolved)) continue;
-    boundSet.add(resolved);
-    args.push("--bind", resolved, resolved);
+  for (const mount of repoMounts(ownerRoot, extraBindDirs)) {
+    args.push("--bind", mount.host, mount.guest);
   }
+  args.push("--chdir", "/repo", "--setenv", "PWD", "/repo");
 
   args.push("--unshare-pid", "--die-with-parent", "--", binPath, ...binArgs);
   return {
     command: bwrapBin,
     args,
-    boundDirs: boundSet,
+    boundDirs: new Set(extraBindDirs),
     sandboxed: true,
   };
 }
@@ -430,7 +462,7 @@ export function formatPromptText({
   if (sections.length) onPromptContext?.({ threadId, rules, workspaceHint, workspaceKey });
   if (Array.isArray(attachmentPaths) && attachmentPaths.length > 0) {
     const list = attachmentPaths
-      .map((a) => `- ${a.name || path.basename(a.absPath)}: ${a.absPath}${a.mime ? ` (${a.mime})` : ""}`)
+      .map((a) => `- ${a.name || path.basename(a.absPath)}: ${agentPath(workspaceEnv.mounts, a.absPath)}${a.mime ? ` (${a.mime})` : ""}`)
       .join("\n");
     sections.push(`[Attached files in workspace:\n${list}]`);
   }

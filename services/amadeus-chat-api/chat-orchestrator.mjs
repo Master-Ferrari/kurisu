@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import path from "node:path";
 
 import { stripMediaDirectives } from "./media-store.mjs";
-import { resolveExecutionWorkspace } from "./sandbox.mjs";
+import { hostFilePath, resolveExecutionWorkspace } from "./sandbox.mjs";
 
 export function createChatOrchestrator(opts) {
   const {
@@ -98,7 +98,7 @@ export function createChatOrchestrator(opts) {
     return { resolvedFiles, mediaEntries, engineAttachments };
   }
 
-  function collectAssistantMedia(owner, session, rawText, diffs = [], generatedPaths = []) {
+  function collectAssistantMedia(owner, session, rawText, diffs = [], generatedPaths = [], mounts) {
     const { cleanText, paths: mediaPaths = [] } = stripMediaDirectives(String(rawText || ""));
     const candidatePaths = new Set([...mediaPaths, ...(generatedPaths || [])]);
 
@@ -114,7 +114,7 @@ export function createChatOrchestrator(opts) {
     const mediaEntries = [];
 
     for (const p of candidatePaths) {
-      const reg = mediaStore.registerFile(owner, "main", p);
+      const reg = mediaStore.registerFile(owner, "main", hostFilePath(mounts, p));
       if (!reg) continue;
       const entry = mediaStore.getForOwner(reg.token, owner);
       if (/\.(?:md|markdown)$/i.test(reg.name)) {
@@ -462,7 +462,7 @@ export function createChatOrchestrator(opts) {
 
         const { cleanText, files, artifacts, mediaEntries } = compact
           ? { cleanText: "", files: [], artifacts: [], mediaEntries: [] }
-          : collectAssistantMedia(ownerStr, session, result.text, result.diffs, result.generatedPaths);
+          : collectAssistantMedia(ownerStr, session, result.text, result.diffs, result.generatedPaths, workspaceEnv.mounts);
 
         let finalText = cleanText.trim();
         if (compact) {
@@ -710,7 +710,7 @@ export function createChatOrchestrator(opts) {
     if (session?.engineThreadId === threadId && !activeRuns.has(sessionKey)) saveTokenUsage(session, usage);
   }
 
-  function handleBackgroundTurn({ owner, sessionKey, text, tools, execs, diffs }) {
+  function handleBackgroundTurn({ owner, sessionKey, text, tools, execs, diffs, mounts }) {
     const sess = db.getSession(sessionKey, owner);
     if (!sess) return;
     const { cleanText, files, artifacts, mediaEntries } = collectAssistantMedia(
@@ -718,7 +718,8 @@ export function createChatOrchestrator(opts) {
       sess,
       text,
       diffs,
-      []
+      [],
+      mounts
     );
     const saved = db.appendMessage({
       sessionKey: sess.key,

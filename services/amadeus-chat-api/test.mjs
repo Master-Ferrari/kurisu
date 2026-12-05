@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -34,7 +34,7 @@ import { sessionIndicator } from "./public/modules/formatters.js";
 import { PALETTE } from "./public/modules/constants.js";
 import { createEventBus } from "./event-bus.mjs";
 import { runLegacyArchive } from "./legacy-archive.mjs";
-import { buildSandboxSpawn, resolveExecutionWorkspace } from "./sandbox.mjs";
+import { agentPath, buildSandboxSpawn, formatPromptText, hostFilePath, resolveExecutionWorkspace } from "./sandbox.mjs";
 import { createChatApiServer } from "./server.mjs";
 import { createTurnFeedback, emojiForTool } from "./telegram-feedback.mjs";
 
@@ -766,6 +766,46 @@ test("4. AGY CLI parsers and bwrap sandbox builder work deterministically", () =
   assert.equal(spec.sandboxed, false);
   assert.equal(spec.command, process.execPath);
   fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test("sandbox maps a private workspace, projects and attachments in both directions", {
+  skip: process.platform !== "linux" || process.env.AMADEUS_SANDBOX === "0",
+}, t => {
+  const base = makeTempDir("amadeus-repo-");
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const owner = "987600001";
+  const root = path.join(base, owner);
+  const project = path.join(root, "project");
+  fs.mkdirSync(project, { recursive: true });
+  const file = path.join(project, "note.txt");
+  fs.writeFileSync(file, "inside");
+  const external = path.join(base, "external");
+  fs.mkdirSync(external);
+  fs.symlinkSync(external, path.join(project, "link"));
+  const session = { owner, workspace: { mode: "vm", absPath: project } };
+  // Exercise the path contract even on builders without bubblewrap.
+  const env = resolveExecutionWorkspace({ session, userBase: base, bwrapBin: process.execPath });
+  assert.equal(env.cwd, "/repo/project");
+  assert.ok(env.workspaceHint.includes("/repo/project"));
+  const prompt = formatPromptText({ session, workspaceEnv: env, text: "read", attachmentPaths: [{ name: "note.txt", absPath: file }] });
+  assert.ok(prompt.includes("/repo/project/note.txt"));
+  assert.ok(!prompt.includes(base) && !prompt.includes(owner));
+  assert.equal(hostFilePath(env.mounts, "/repo/project/note.txt"), file);
+  assert.equal(hostFilePath(env.mounts, "/repo/project/link"), null);
+  assert.equal(agentPath(env.mounts, root + "-other/note"), root + "-other/note");
+  const externalEnv = resolveExecutionWorkspace({ session: { owner, workspace: { mode: "vm", absPath: external } },
+    userBase: base, isAdmin: true, bwrapBin: process.execPath });
+  assert.equal(externalEnv.cwd, "/repo");
+  assert.equal(agentPath(externalEnv.mounts, file), "/files/project/note.txt");
+  const spec = buildSandboxSpawn({ owner, binPath: "/usr/bin/sh", binArgs: ["-c", 'pwd; cat /repo/project/note.txt; test ! -e "$1"', "sh", root],
+    userBase: base, bwrapBin: process.execPath, sandboxEnabled: true });
+  assert.ok(spec.sandboxed);
+  assert.ok(spec.args.some((arg, i, args) => arg === "--bind" && args[i + 1] === root && args[i + 2] === "/repo"));
+  if (fs.existsSync("/usr/bin/bwrap") && spawnSync("/usr/bin/bwrap", ["--ro-bind", "/", "/", "--", "/bin/true"]).status === 0) {
+    const run = spawnSync("/usr/bin/bwrap", spec.args, { encoding: "utf8" });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.stdout, "/repo\ninside");
+  }
 });
 
 test("engine prompts bootstrap once, follow workspace changes and recover across reloads", {
@@ -2087,7 +2127,7 @@ test("vm Amadeus (host) environment is admin-only and disables bwrap sandbox", a
       isAdmin: false,
     });
     assert.equal(userEnv.unsandboxed, false);
-    assert.equal(userEnv.cwd, path.join(userBase, USER_OWNER));
+    assert.equal(userEnv.cwd, userEnv.mounts.length ? "/repo" : path.join(userBase, USER_OWNER));
     assert.equal(userEnv.workspaceHint, "");
 
     const directSpawn = buildSandboxSpawn({
@@ -2174,7 +2214,7 @@ test("vm Amadeus (host) environment is admin-only and disables bwrap sandbox", a
     const userRun = capturedRuns.find((r) => r.sessionKey === userAttemptCreate.data.session.key);
     assert.ok(userRun);
     assert.equal(userRun.workspaceEnv.unsandboxed, false);
-    assert.equal(userRun.workspaceEnv.cwd, path.join(userBase, USER_OWNER));
+    assert.equal(userRun.workspaceEnv.cwd, userEnv.cwd);
   } finally {
     shutdown();
     await new Promise((r) => server.close(r));
