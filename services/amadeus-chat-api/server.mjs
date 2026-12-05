@@ -24,6 +24,7 @@ import { createMediaStore } from "./media-store.mjs";
 import { createPcApprovals } from "./pc-approvals.mjs";
 import { createPcWorkspaceProxy } from "./pc-workspace-proxy.mjs";
 import { createProjectsStore } from "./projects.mjs";
+import { createConsoleSessions } from "./routes/console.mjs";
 import { handleAdminRoutes } from "./routes/admin.mjs";
 import { handleAuthAndInternalRoutes } from "./routes/auth.mjs";
 import { createPilotSnapshotCache, handleDeviceAndMetaRoutes } from "./routes/devices.mjs";
@@ -109,6 +110,11 @@ export function createChatApiServer({
   const usernameCache = new Map();
   const codeCooldown = new Map();
   const pilotCache = createPilotSnapshotCache({ pilot, clock, ttlMs: pilotCacheTtlMs });
+  const consoles = createConsoleSessions({ mountsRoot, listDevices: async owner =>
+    {
+      const { d } = await pilotCache.get(owner, { force: true });
+      return d?.consoleDevices || d?.devices || [];
+    } });
 
   async function resolveOwnerUsername(owner) {
     if (usernameCache.has(owner)) return usernameCache.get(owner);
@@ -264,6 +270,11 @@ export function createChatApiServer({
 
   const NO_STORE = "no-store, no-cache, must-revalidate";
   const staticFiles = {
+    "/app/api/console/view": { file: "console/index.html", type: "text/html; charset=utf-8", cache: NO_STORE },
+    "/app/api/console/style.css": { file: "console/style.css", type: "text/css; charset=utf-8", cache: NO_STORE },
+    "/app/api/console/xterm.css": { file: "console/vendor/xterm.css", type: "text/css; charset=utf-8", cache: NO_STORE },
+    "/app/api/console/xterm.js": { file: "console/vendor/xterm.js", type: "application/javascript; charset=utf-8", cache: NO_STORE },
+    "/app/api/console/fit.js": { file: "console/vendor/addon-fit.js", type: "application/javascript; charset=utf-8", cache: NO_STORE },
     "/app": { file: "index.html", type: "text/html; charset=utf-8", cache: NO_STORE, html: true },
     "/app/": { file: "index.html", type: "text/html; charset=utf-8", cache: NO_STORE, html: true },
     "/app/styles.css": { file: "styles.css", type: "text/css; charset=utf-8", cache: NO_STORE },
@@ -422,6 +433,11 @@ export function createChatApiServer({
       }
 
       const owner = authenticateApi(req);
+      if (pathname.startsWith("/app/api/console/")) {
+        if (!adminService.getRights(owner).exec) return sendJson(res, 403, { error: "нет права на выполнение команд" });
+        await consoles.handle(req, res, owner, pathname.slice("/app/api/console/".length));
+        return;
+      }
       const agentId = resolveAgentForOwner(owner, openclawConfig);
 
       if (
@@ -535,6 +551,7 @@ export function createChatApiServer({
   const shutdown = () => {
     if (didShutdown) return;
     didShutdown = true;
+    consoles.shutdown();
     telegramPoller.stop?.();
     chatOrchestrator.queuedTurns.stop();
     codexEngine.shutdownAll?.();

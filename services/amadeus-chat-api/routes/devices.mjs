@@ -329,6 +329,7 @@ export async function handleDeviceAndMetaRoutes({
       agentId,
       role: adminService.isAdmin(owner) ? "admin" : "user",
       isAdmin: adminService.isAdmin(owner),
+      consoleEnabled: adminService.getRights(owner).exec,
       agyEnabled: adminService.hasAgyAccess(owner),
       agyInstalled: agyEngine.isAvailable(),
       desktopLatestVersion: DESKTOP_LATEST_VERSION,

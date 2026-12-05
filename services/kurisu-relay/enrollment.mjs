@@ -139,11 +139,13 @@ export function createEnrollment({ adminKey, dataDir, clock, allowedUsers, sessi
         label: binding.label || data.label,
         shares,
         fullWorkspace: data.mode === 'sshfs-powershell',
+        consoleOnly: data.mode === 'console-only',
         seen: clock(),
         hash: Buffer.from(hash('Bearer ' + token), 'hex'),
       });
       return { device: id, user: owner, token };
     }
+    if (!binding && data.knownOnly === true) reject(403, 'Device is not paired');
     if (!request) {
       const active = [...pending.values()].filter((r) => r.owner === owner);
       if (active.length >= 8) reject(429, 'Too many enrollment requests');

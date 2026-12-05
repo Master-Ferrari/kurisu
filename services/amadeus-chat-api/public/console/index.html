@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <link rel="stylesheet" href="/app/api/console/xterm.css">
+  <link rel="stylesheet" href="/app/api/console/style.css">
+  <title>консоль Amadeus</title>
+</head>
+<body>
+  <section id="picker" aria-label="выбор среды">
+    <p>выбери среду</p>
+    <div id="devices"></div>
+    <button id="local" hidden>(подключить этот пк)</button>
+    <button id="refresh">(обновить)</button>
+  </section>
+  <header><span id="status" role="status"></span><button id="disconnect" hidden>(отключиться)</button></header>
+  <div id="terminal" hidden></div>
+  <script defer src="/app/api/console/xterm.js"></script>
+  <script defer src="/app/api/console/fit.js"></script>
+  <script type="module" src="/app/modules/console-view.js"></script>
+</body>
+</html>

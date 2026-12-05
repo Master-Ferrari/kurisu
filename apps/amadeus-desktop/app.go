@@ -56,6 +56,17 @@ func NewApp() *App {
 			return app.requestUserApproval(root, command)
 		},
 	)
+	app.ws.onConsoleRequest = func(owner, directory string) bool {
+		const allow = "Yes"
+		const deny = "No"
+		answer, err := runtime.MessageDialog(app.ctx, runtime.MessageDialogOptions{
+			Type: runtime.QuestionDialog, Title: "Amadeus",
+			Message: "открыть интерактивную консоль для аккаунта " + owner + "?\n" +
+				"пользователь получит доступ с правами вашей учётной записи.\nначальная папка: " + directory,
+			Buttons: []string{allow, deny}, DefaultButton: deny, CancelButton: deny,
+		})
+		return err == nil && answer == allow
+	}
 	return app
 }
 
@@ -178,7 +189,7 @@ func (a *App) consumeSSEOnce(ctx context.Context) error {
 	return scanner.Err()
 }
 
-const appVersion = "2.1.2"
+const appVersion = "2.2.0"
 
 func (a *App) GetAppVersion() string {
 	return appVersion
@@ -246,6 +257,9 @@ func (a *App) LoginWithCode(code string) error {
 	a.cfg.DeviceKey = normalizeDeviceKey(a.cfg.DeviceKey, a.cfg.Invite)
 	_ = saveConfig(a.cfg)
 	a.startEventStream()
+	if a.ctx != nil && (a.cfg.LastFolder != "" || a.cfg.ConsolePresence) {
+		_ = a.ws.connect(a.ctx, a.cfg, "", true)
+	}
 	return nil
 }
 
@@ -270,6 +284,9 @@ func (a *App) EnsureAuth() error {
 		return errors.New("не удалось авторизоваться по инвайту Amadeus")
 	}
 	a.startEventStream()
+	if a.ctx != nil && (a.cfg.LastFolder != "" || a.cfg.ConsolePresence) {
+		_ = a.ws.connect(a.ctx, a.cfg, "", true)
+	}
 	return nil
 }
 
@@ -303,8 +320,20 @@ func (a *App) ConnectFolder(dir string) (FolderStatus, error) {
 	return a.ws.Status(), nil
 }
 
+func (a *App) EnableConsole() (FolderStatus, error) {
+	if err := a.ws.connect(a.ctx, a.cfg, "", false); err != nil {
+		return a.ws.Status(), err
+	}
+	a.cfg.ConsolePresence = true
+	_ = saveConfig(a.cfg)
+	return a.ws.Status(), nil
+}
+
 func (a *App) DisconnectFolder() FolderStatus {
 	a.ws.Disconnect()
+	if a.ctx != nil {
+		_ = a.ws.connect(a.ctx, a.cfg, "", true)
+	}
 	return a.ws.Status()
 }
 

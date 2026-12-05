@@ -311,6 +311,7 @@ function getNative() {
     logout: () => (goApp.Logout ? goApp.Logout() : Promise.resolve()),
     loginWithCode: goApp.LoginWithCode ? (code) => goApp.LoginWithCode(code) : null,
     pickFolder: () => goApp.PickFolder(),
+    stopConsole: () => goApp.StopConsole?.(),
     connectFolder: (p) => goApp.ConnectFolder(p),
     disconnectFolder: () => goApp.DisconnectFolder(),
     getFolderStatus: () => goApp.GetFolderStatus(),
@@ -2306,6 +2307,7 @@ function navigatePane(pane, direction) {
   const entry = pane.navigation.move(direction);
   if (!entry) return;
   if (entry.view === 'chat') return selectSession(entry.key);
+  if (entry.view === 'console') return openConsoleView();
   if (entry.view === 'storage') return openStorageView();
   return openArtifactsView();
 }
@@ -2336,11 +2338,15 @@ function buildPaneWorkspace(rect) {
     const active = layout.active === id;
     const chat = pane.rightView === 'chat';
     const title = chat ? (isSelfChatActive(pane) ? 'самочат' : activeSession(pane)?.title || '')
-      : pane.rightView === 'storage' ? 'обзор сред' : 'артефакты';
+      : pane.rightView === 'console' ? 'консоль' : pane.rightView === 'storage' ? 'обзор сред' : 'артефакты';
     const nav = [];
     const headerInset = editingLayout ? 0 : buildPaneNavigation(pane, nav);
     let content = chat ? buildChatPane(pane, width, height, headerReserve, headerInset)
-      : buildArtifactsPaneItemsMod(getUiCtx(pane), 0, 0, width, height, headerReserve, headerInset);
+      : pane.rightView === 'console' ? [
+        { id: 'console-box', type: 'box', x: 0, y: 0, width, height, dividers: [2], color: PALETTE.line },
+        { id: 'console-title', type: 'text', x: 2 + headerInset, y: 1, text: 'консоль', color: PALETTE.positive },
+        { id: 'console-screen', type: 'console', x: 1, y: 3, width: Math.max(1, width - 2), height: Math.max(1, height - 4) },
+      ] : buildArtifactsPaneItemsMod(getUiCtx(pane), 0, 0, width, height, headerReserve, headerInset);
     content.push(...nav);
     if (editingLayout) {
       content = content.filter(item => item.y !== 1);
@@ -2472,7 +2478,8 @@ function buildMainItems() {
     ? 2 + legIntroLines.length + (2 + legSnippetLines.length)
     : composerRows + attachRows + 2;
   const composerBoxY = panelBottom - composerBoxH + 1;
-  const chatBoxH = Math.max(2, composerBoxY - panelTop);
+  const consoleActive = state.rightView === 'console';
+  const chatBoxH = consoleActive ? panelH : Math.max(2, composerBoxY - panelTop);
   // A new column can use the space currently occupied by the docked sidebar.
   layout.fitArea(cols - 1, chatBoxH, getCellMetrics().cellWidth);
   if (editingLayout && !layout.choices().length) editingLayout = false;
@@ -2498,9 +2505,12 @@ function buildMainItems() {
   } else {
     // 1. Left Rounded Panel (Sidebar — full-width when in narrow-window swap mode)
     const gsOpen = Boolean(state.globalSearch?.open);
+    const consoleRows = state.me?.consoleEnabled || state.pcMount?.consoleActive ? 2 : 0;
+    const listBottom = panelH - 9 - consoleRows;
     const sbDividers = gsOpen
       ? [2, 4, panelH - 9, panelH - 7, panelH - 5, panelH - 3]
       : [2, panelH - 9, panelH - 7, panelH - 5, panelH - 3];
+    if (consoleRows) sbDividers.push(listBottom);
     items.push({
       id: 'box-sidebar',
       type: 'box',
@@ -2578,10 +2588,16 @@ function buildMainItems() {
     // Integrate scrollbar into right border of box-sidebar (x=1, width=sidebarW-1 -> rail on col sidebarW-1)
     const sessScrollW = Math.max(10, sidebarW - 1);
     const sessTopOffset = gsOpen ? 5 : 3;
-    const sessH = Math.max(3, panelH - 9 - sessTopOffset);
+    const sessH = Math.max(1, listBottom - sessTopOffset);
     const sessBuilt = buildSessionItems(sessScrollW - 1);
     const selfActive = isSelfChatActive();
     const limitsOpen = state.modal?.kind === 'limits';
+    if (consoleRows) items.push({
+      id: 'btn-console', type: 'button', x: 2, y: panelTop + listBottom + 1,
+      width: Math.max(10, sidebarW - 4), fullHitWidth: true, text: state.pcMount?.consoleActive ? '[закрыть доступ к консоли]' : '[открыть консоль]',
+      color: state.rightView === 'console' ? PALETTE.positive : PALETTE.muted,
+      onActivate: state.pcMount?.consoleActive ? () => getNative()?.stopConsole() : openConsoleView,
+    });
     items.push(
       {
         id: 'scroll-sessions',
@@ -2690,6 +2706,8 @@ function buildMainItems() {
 
   if (!narrowSwap) {
     items.push(...buildPaneWorkspace({ x: rightX, y: panelTop, width: rightW, height: chatBoxH }));
+  }
+  if (!narrowSwap && !consoleActive) {
     const composerStart = items.length;
 
   // 4. Rounded Composer Box (NO background fill, NO underline, 2x auto-expand, ASCII scrollbar)
@@ -5370,6 +5388,14 @@ async function loadStorageDir(relPath = '.', highlightRel = '', root = null, sto
   }
 }
 
+function openConsoleView() {
+  if (!state.me?.consoleEnabled) return;
+  state.narrowSidebarOpen = false;
+  state.navigation.visit('console');
+  state.rightView = 'console';
+  draw();
+}
+
 async function openArtifactsView(tab = null) {
   if (tab === 'storage') {
     await openStorageView();
@@ -6658,7 +6684,7 @@ window.__amadeusBack = () => {
     closeGlobalSearch();
     return true;
   }
-  if (state.rightView === 'artifacts' || state.rightView === 'storage') {
+  if (state.rightView === 'artifacts' || state.rightView === 'storage' || state.rightView === 'console') {
     state.navigation.visit('chat', state.activeKey);
     state.rightView = 'chat';
     if (state.sidebarCollapsed) state.narrowSidebarOpen = true;

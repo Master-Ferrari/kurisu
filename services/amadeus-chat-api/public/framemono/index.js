@@ -1294,7 +1294,7 @@ export class FrameMono {
       return;
     }
 
-    const tag = { button: 'button', menu: 'button', input: 'input', textarea: 'textarea', link: 'a', image: 'img', video: 'video' }[
+    const tag = { button: 'button', menu: 'button', input: 'input', textarea: 'textarea', link: 'a', image: 'img', video: 'video', console: 'iframe' }[
       item.type
     ] || 'span';
     let entry = this.nodes.get(item.id);
@@ -1454,6 +1454,12 @@ export class FrameMono {
       if (item.enterKeyHint) el.enterKeyHint = item.enterKeyHint;
       else if (item.enterNewline) el.enterKeyHint = 'enter';
       entry.syncCaret?.();
+    } else if (tag === 'iframe') {
+      if (!el.hasAttribute('src')) {
+        el.title = 'консоль Amadeus';
+        el.src = '/app/api/console/view';
+      }
+      Object.assign(el.style, { opacity: '1', pointerEvents: 'auto', zIndex: '4' });
     } else if (tag === 'img') {
       if (el.getAttribute('src') !== item.src) el.src = item.src;
       el.alt = item.label ?? '';

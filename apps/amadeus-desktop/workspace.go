@@ -31,21 +31,26 @@ type pairSession struct {
 }
 
 type FolderStatus struct {
-	Connected   bool   `json:"connected"`
-	Name        string `json:"name,omitempty"`
-	LocalPath   string `json:"localPath,omitempty"`
-	Status      string `json:"status,omitempty"`
-	Match       string `json:"match,omitempty"`
-	DeviceID    string `json:"deviceId,omitempty"`
-	DeviceLabel string `json:"deviceLabel,omitempty"`
+	ConsoleActive bool   `json:"consoleActive,omitempty"`
+	Connected     bool   `json:"connected"`
+	Name          string `json:"name,omitempty"`
+	LocalPath     string `json:"localPath,omitempty"`
+	Status        string `json:"status,omitempty"`
+	Match         string `json:"match,omitempty"`
+	DeviceID      string `json:"deviceId,omitempty"`
+	DeviceLabel   string `json:"deviceLabel,omitempty"`
 }
 
 type workspaceManager struct {
 	mu                sync.Mutex
+	transition        sync.Mutex
 	cancel            context.CancelFunc
 	status            FolderStatus
 	sessionApprove    bool
 	dialogAutoApprove bool
+	consoleSlot       chan struct{}
+	consoleCancel     context.CancelFunc
+	onConsoleRequest  func(owner, directory string) bool
 	onStatus          func(FolderStatus)
 	onApprove         func(root, command string) string // returns "once", "session", or "deny"
 }
@@ -57,7 +62,7 @@ func (m *workspaceManager) SetAutoApprove(enabled bool) {
 }
 
 func newWorkspaceManager(onStatus func(FolderStatus), onApprove func(root, command string) string) *workspaceManager {
-	return &workspaceManager{onStatus: onStatus, onApprove: onApprove}
+	return &workspaceManager{onStatus: onStatus, onApprove: onApprove, consoleSlot: make(chan struct{}, 1)}
 }
 
 func localDeviceLabel() string {
@@ -86,6 +91,7 @@ func (m *workspaceManager) setStatus(s FolderStatus) {
 		s.DeviceLabel = localDeviceLabel()
 	}
 	m.mu.Lock()
+	s.ConsoleActive = m.consoleCancel != nil
 	m.status = s
 	m.mu.Unlock()
 	if m.onStatus != nil {
@@ -94,6 +100,12 @@ func (m *workspaceManager) setStatus(s FolderStatus) {
 }
 
 func (m *workspaceManager) Disconnect() {
+	m.transition.Lock()
+	defer m.transition.Unlock()
+	m.disconnect()
+}
+
+func (m *workspaceManager) disconnect() {
 	m.mu.Lock()
 	cancel := m.cancel
 	m.cancel = nil
@@ -106,29 +118,45 @@ func (m *workspaceManager) Disconnect() {
 }
 
 func (m *workspaceManager) Connect(parentCtx context.Context, cfg localConfig, rootPath string) error {
+	return m.connect(parentCtx, cfg, rootPath, false)
+}
+
+// Empty-root tunnels expose only the explicitly approved interactive terminal.
+func (m *workspaceManager) connect(parentCtx context.Context, cfg localConfig, rootPath string, knownOnly bool) error {
+	m.transition.Lock()
+	defer m.transition.Unlock()
 	if err := validateInvite(cfg.Invite); err != nil {
 		return err
 	}
-	info, err := os.Stat(rootPath)
-	if err != nil || !info.IsDir() {
-		return errors.New("выбранный путь не является папкой")
+	folderName := ""
+	if rootPath != "" {
+		info, err := os.Stat(rootPath)
+		if err != nil || !info.IsDir() {
+			return errors.New("выбранный путь не является папкой")
+		}
+		folderName = filepath.Base(rootPath)
+	} else {
+		m.mu.Lock()
+		live := m.cancel != nil && (m.status.LocalPath != "" || knownOnly || m.status.DeviceID != "")
+		m.mu.Unlock()
+		if live {
+			return nil
+		}
 	}
-
-	m.Disconnect()
+	m.disconnect()
 	ctx, cancel := context.WithCancel(parentCtx)
 	m.mu.Lock()
 	m.cancel = cancel
 	m.sessionApprove = false
 	m.mu.Unlock()
 
-	folderName := filepath.Base(rootPath)
 	m.setStatus(FolderStatus{Connected: false, Name: folderName, LocalPath: rootPath, Status: "Подключение…"})
 
-	go m.runLoop(ctx, cfg, rootPath, folderName)
+	go m.runLoop(ctx, cfg, rootPath, folderName, knownOnly)
 	return nil
 }
 
-func (m *workspaceManager) runLoop(ctx context.Context, cfg localConfig, rootPath, folderName string) {
+func (m *workspaceManager) runLoop(ctx context.Context, cfg localConfig, rootPath, folderName string, knownOnly bool) {
 	httpClient := &http.Client{
 		Timeout: 12 * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -140,7 +168,7 @@ func (m *workspaceManager) runLoop(ctx context.Context, cfg localConfig, rootPat
 		if ctx.Err() != nil {
 			return
 		}
-		err := m.runOnce(ctx, httpClient, cfg, rootPath, folderName)
+		err := m.runOnce(ctx, httpClient, cfg, rootPath, folderName, knownOnly)
 		if ctx.Err() != nil {
 			return
 		}
@@ -190,7 +218,7 @@ func (m *workspaceManager) postRelay(ctx context.Context, client *http.Client, r
 	return nil
 }
 
-func (m *workspaceManager) runOnce(ctx context.Context, client *http.Client, cfg localConfig, rootPath, folderName string) error {
+func (m *workspaceManager) runOnce(ctx context.Context, client *http.Client, cfg localConfig, rootPath, folderName string, knownOnly bool) error {
 	hostname, _ := os.Hostname()
 	if hostname == "" {
 		hostname = "Amadeus-PC"
@@ -204,6 +232,12 @@ func (m *workspaceManager) runOnce(ctx context.Context, client *http.Client, cfg
 		"key":    normalizeDeviceKey(cfg.DeviceKey, cfg.Invite),
 		"label":  hostname,
 		"shares": []any{map[string]any{"id": "folder1", "name": folderName, "write": true}},
+	}
+
+	if rootPath == "" {
+		payload["mode"] = "console-only"
+		payload["shares"] = []any{}
+		payload["knownOnly"] = knownOnly
 	}
 
 	var sess pairSession
@@ -243,11 +277,14 @@ func (m *workspaceManager) runOnce(ctx context.Context, client *http.Client, cfg
 		return errors.New("invalid host key")
 	}
 
-	rootHandle, err := os.OpenRoot(rootPath)
-	if err != nil {
-		return err
+	var rootHandle *os.Root
+	if rootPath != "" {
+		rootHandle, err = os.OpenRoot(rootPath)
+		if err != nil {
+			return err
+		}
+		defer rootHandle.Close()
 	}
-	defer rootHandle.Close()
 
 	headers := http.Header{
 		"Authorization":    {"Bearer " + sess.Token},
@@ -273,15 +310,13 @@ func (m *workspaceManager) runOnce(ctx context.Context, client *http.Client, cfg
 	}
 	defer c.Close()
 
-	go func() {
-		<-ctx.Done()
-		c.Close()
-	}()
+	stopClose := context.AfterFunc(ctx, func() { c.Close() })
+	defer stopClose()
 
 	go func() {
 		for req := range reqs {
-			if req.Type == "amadeus-ready" {
-				m.setStatus(FolderStatus{Connected: true, DeviceID: sess.Device, Name: folderName, LocalPath: rootPath, Status: "Подключено"})
+			if req.Type == "amadeus-ready" && ctx.Err() == nil {
+				m.setStatus(FolderStatus{Connected: rootPath != "", DeviceID: sess.Device, Name: folderName, LocalPath: rootPath, Status: "Подключено"})
 			}
 			if req.WantReply {
 				_ = req.Reply(true, nil)
@@ -293,7 +328,22 @@ func (m *workspaceManager) runOnce(ctx context.Context, client *http.Client, cfg
 	busy := make(chan struct{}, 1)
 
 	for newCh := range chans {
+		if rootHandle == nil && newCh.ChannelType() != "amadeus-console" {
+			_ = newCh.Reject(ssh.Prohibited, "папка не подключена")
+			continue
+		}
 		switch newCh.ChannelType() {
+		case "amadeus-console":
+			select {
+			case m.consoleSlot <- struct{}{}:
+				go func(ch ssh.NewChannel) {
+					defer func() { <-m.consoleSlot }()
+					m.serveConsole(ctx, ch, ownerFromInvite(cfg.Invite), rootPath)
+				}(newCh)
+			default:
+				_ = newCh.Reject(ssh.ResourceShortage, "консоль уже открыта")
+			}
+
 		case "amadeus-sftp":
 			ch, chReqs, err := newCh.Accept()
 			if err != nil {

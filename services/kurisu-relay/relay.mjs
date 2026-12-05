@@ -226,7 +226,8 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     }
     if(route==='/devices'){
       const visible=[...devices.values()].filter(d=>d.owner===owner&&d.mounted&&d.tunnel&&!d.tunnel.destroyed);
-      return {devices:visible.map(d=>({id:d.id,binding:d.binding||'',label:d.label||'',mode:'sshfs-powershell',shares:d.shares}))};
+      const describe=d=>({id:d.id,binding:d.binding||'',label:d.label||'',mode:d.consoleOnly?'console-only':'sshfs-powershell',shares:d.shares});
+      return {devices:visible.filter(d=>d.fullWorkspace).map(describe),consoleDevices:visible.map(describe)};
     }
     fail(404,'Unknown endpoint');
   });
@@ -431,7 +432,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
           return;
         }
         if (urlPath.startsWith('/app/api/')) {
-          const owner = resolveAppOwner(req);
+          const owner = urlPath.startsWith('/app/api/console/') ? verifyAppCookie(req) : resolveAppOwner(req);
           if (!owner) fail(401, 'Authentication required');
           proxyToChatApi(req, res, owner);
           return;
@@ -483,12 +484,18 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
       const auth = req.headers.authorization || '';
       let result;
       if (req.url === '/device/pair') {
-        if (data.mode !== 'sshfs-powershell' || typeof data.invite !== 'string' || data.shares?.length !== 1)
-          fail(400, 'Open the current Amadeus client');
-        const {id, name, write} = data.shares[0];
+        if (typeof data.invite !== 'string' || !Array.isArray(data.shares)) fail(400, 'Invalid workspace');
+        let shares = [];
+        if (data.mode === 'console-only') {
+          if (data.shares.length) fail(400, 'Invalid console enrollment');
+        } else {
+          if (data.mode !== 'sshfs-powershell' || data.shares.length !== 1) fail(400, 'Open the current Amadeus client');
+          const {id, name, write} = data.shares[0];
         if (id !== 'folder1' || write !== true || typeof name !== 'string' || !name || name.length > 255 ||
            /[\\/\p{Cc}\p{Cf}]/u.test(name)) fail(400, 'Invalid workspace');
-        const session = enrollment.pair(data, [{id, name, write}]);
+          shares = [{id, name, write}];
+        }
+        const session = enrollment.pair(data, shares);
         if (session.device) {
           session.hostKey = readFileSync('/opt/kurisu-connect/workspace_host.pub', 'utf8').trim();
           await audit(session.user, {action: 'ssh-enrollment', device: session.device});
@@ -496,7 +503,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
         result = session;
       } else {
         const d = devices.get(data.device);
-        if (!d?.binding || !d.fullWorkspace || !timingSafeEqual(d.hash, digest(auth))) fail(403, 'Device disconnected');
+        if (!d?.binding || !(d.fullWorkspace || d.consoleOnly) || !timingSafeEqual(d.hash, digest(auth))) fail(403, 'Device disconnected');
         if (req.url === '/device/close') { sessions.remove(d); result = {ok: true}; }
         else if (req.url === '/device/workspace-heartbeat') {
           sessions.heartbeat(d);
@@ -519,7 +526,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
   publicApi.on('upgrade',(req,socket,head)=>{
     expire();
     const d=devices.get(req.headers['x-amadeus-device']);
-    if(req.url!=='/device/next'||req.method!=='GET'||!d?.binding||!d.fullWorkspace||d.tunnel||
+    if(req.url!=='/device/next'||req.method!=='GET'||!d?.binding||!(d.fullWorkspace||d.consoleOnly)||d.tunnel||
       req.headers['sec-websocket-version']!=='13'||typeof req.headers['sec-websocket-key']!=='string'||
       !timingSafeEqual(d.hash,digest(req.headers.authorization||''))||
       req.headers.upgrade?.toLowerCase()!=='websocket'){socket.destroy();return;}
@@ -528,7 +535,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     for(const name of ['sec-websocket-key','sec-websocket-version','authorization','x-amadeus-device'])
       headers[name]=req.headers[name];
     const proxy=http.request({hostname:'127.0.0.1',port:24784,path:'/device/next',
-      headers:{...headers,connection:'Upgrade',upgrade:'websocket'}});
+      headers:{...headers,'x-amadeus-workspace-mode':d.consoleOnly?'console-only':'project',connection:'Upgrade',upgrade:'websocket'}});
     let upstream;
     const end=()=>{if(d.tunnel===socket){delete d.tunnel;d.mounted=false;}upstream?.destroy();proxy.destroy();socket.destroy();};
     socket.on('error',end);socket.once('close',end);proxy.once('error',end);

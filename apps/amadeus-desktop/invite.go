@@ -19,9 +19,10 @@ var inviteRe = regexp.MustCompile(`^[1-9][0-9]{0,18}\.(?:0|[1-9][0-9]{0,15})\.[A
 var deviceKeyRe = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 type localConfig struct {
-	Invite     string `json:"invite"`
-	DeviceKey  string `json:"deviceKey"`
-	LastFolder string `json:"lastFolder,omitempty"`
+	Invite          string `json:"invite"`
+	DeviceKey       string `json:"deviceKey"`
+	ConsolePresence bool   `json:"consolePresence,omitempty"`
+	LastFolder      string `json:"lastFolder,omitempty"`
 }
 
 func ownerFromInvite(inv string) string {

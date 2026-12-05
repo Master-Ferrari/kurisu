@@ -20,6 +20,7 @@ export function deviceSessions(dataDir, clock, allowedUsers) {
       operator,
       pwd,
       fullWorkspace,
+      consoleOnly: d.consoleOnly === true,
       shares,
       seen,
       confirmed,
