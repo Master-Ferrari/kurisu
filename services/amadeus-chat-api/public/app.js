@@ -2434,7 +2434,7 @@ function buildMainItems() {
   const inputW = Math.max(12, rightW - rightBtnsW - 6);
   const topBtnCount = 1 + (showComposerSelfBtn ? 1 : 0);
   const bottomBtnCount = isStreamingNow ? 3 : 1;
-  const minComposerRows = Math.max(4, topBtnCount + 1 + bottomBtnCount);
+  const minComposerRows = Math.max(5, topBtnCount + bottomBtnCount + 2);
   const hasAtts = chatSelected && !legacyComposerActive && state.pendingAttachments.length > 0;
   const attachRows = hasAtts ? 2 : 0;
   const showVoiceBtn = chatSelected && !legacyComposerActive;
@@ -2951,10 +2951,7 @@ function buildMainItems() {
     }
   }
 
-  // Right-side composer controls — strictly stacked in a single left-aligned column (`btnColX`),
-  // with a blank separator row above the send/action group so (отправить) stands apart:
-  // Idle:      [прикрепить] / [в самочат] / (gap) / [отправить]
-  // Streaming: [прикрепить] / [в самочат] / (gap) / [отправить сейчас] / [отправить после] / [стоп]
+  // The two queue actions follow the self-chat button. Send or stop stays on the bottom row.
   const topButtons = [
     {
       id: 'btn-attach',
@@ -3020,12 +3017,13 @@ function buildMainItems() {
       ];
   const btnTopY = composerBoxY + 1 + attachRows;
   const btnBottomY = composerBoxY + composerBoxH - 2;
-  const bottomStartY = Math.max(btnTopY + topButtons.length + 1, btnBottomY - bottomButtons.length + 1);
+  const queueStartY = showComposerSelfBtn ? btnTopY + topButtons.length : btnBottomY - bottomButtons.length + 1;
   topButtons.forEach((btn, bi) => {
     items.push({ ...btn, x: btnColX, y: btnTopY + bi });
   });
   bottomButtons.forEach((btn, bi) => {
-    items.push({ ...btn, x: btnColX, y: bottomStartY + bi });
+    const y = bi === bottomButtons.length - 1 ? btnBottomY : queueStartY + bi;
+    items.push({ ...btn, x: btnColX, y });
   });
   }
   if (!chatSelected || editingLayout) {
