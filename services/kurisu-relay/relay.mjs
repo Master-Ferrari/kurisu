@@ -491,7 +491,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
         } else {
           if (data.mode !== 'sshfs-powershell' || data.shares.length !== 1) fail(400, 'Open the current Amadeus client');
           const {id, name, write} = data.shares[0];
-        if (id !== 'folder1' || write !== true || typeof name !== 'string' || !name || name.length > 255 ||
+          if (id !== 'folder1' || write !== true || typeof name !== 'string' || !name || name.length > 255 ||
            /[\\/\p{Cc}\p{Cf}]/u.test(name)) fail(400, 'Invalid workspace');
           shares = [{id, name, write}];
         }

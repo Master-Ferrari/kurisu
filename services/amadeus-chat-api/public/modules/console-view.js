@@ -125,13 +125,12 @@ async function loadDevices() {
     for (const d of devices) {
       const pc = 'пк' + d.number;
       const folder = d.folderName;
-      for (const target of folder ? ['project', 'home'] : ['home']) {
-        const label = pc + ' · ' + (target === 'project' ? folder : 'домашняя папка');
-        const btn = document.createElement('button');
-        btn.textContent = '(' + label + ')';
-        btn.onclick = () => connect(d.deviceId, target, label);
-        list.append(btn);
-      }
+      const target = folder ? 'project' : 'home';
+      const label = pc + ' · ' + (folder || 'домашняя папка');
+      const btn = document.createElement('button');
+      btn.textContent = '(' + label + ')';
+      btn.onclick = () => connect(d.deviceId, target, label);
+      list.append(btn);
     }
     status.textContent = devices.length ? '' : 'нет подключённых пк';
   } catch (err) { if (epoch === deviceRequest) status.textContent = err.message; }
