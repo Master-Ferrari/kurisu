@@ -83,7 +83,7 @@ export function installPaneDrag(frame, { workspace, moves, commit, redraw }) {
       const edge = Boolean(zone.move.axis);
       const x = zone.x - grid.x, y = zone.y - grid.y;
       const color = hot ? colors.positive : edge ? colors.muted : colors.line;
-      const bg = zone.move.target === null ? colors.surface : colors.background;
+      const bg = colors.background;
       const id = edge ? 'edge-' + index : 'vacant-' + zone.move.target;
       const { width, height } = zone;
       if (width === 1 || height === 1) {
