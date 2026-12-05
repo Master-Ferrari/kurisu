@@ -2508,14 +2508,17 @@ function buildMainItems() {
     // 1. Left Rounded Panel (Sidebar — full-width when in narrow-window swap mode)
     const gsOpen = Boolean(state.globalSearch?.open);
     const showConsole = state.me?.consoleEnabled || state.pcMount?.consoleActive;
-    const createRow = gsOpen ? 5 : 3;
-    const sessTopOffset = createRow + 2;
+    const searchRow = panelH > 10 ? 3 : 2;
+    const createRow = gsOpen ? searchRow + 2 : 3;
+    const projectRow = createRow + 2;
+    const sessTopOffset = projectRow + 2;
     const navCount = showConsole ? 4 : 3;
     const navSpacing = panelH - sessTopOffset >= 2 * navCount + 2 ? 2 : 1;
     const navStart = panelH - 2 - (navCount - 1) * navSpacing;
     const scrollNavigation = navStart - 1 <= sessTopOffset;
     const listBottom = scrollNavigation ? panelH - 1 : navStart - 1;
-    const sbDividers = gsOpen ? [2, 4] : [2];
+    const sbDividers = [createRow - 1, projectRow + 1];
+    if (gsOpen && searchRow > 2) sbDividers.unshift(2);
     if (!scrollNavigation) sbDividers.push(listBottom);
     items.push({
       id: 'box-sidebar',
@@ -2530,8 +2533,9 @@ function buildMainItems() {
 
     const limitsOpen = state.modal?.kind === 'limits';
     const limitsText = limitsOpen && sidebarW >= 17 ? '[● лимиты]' : '[лимиты]';
-    const searchBtnX = 2 + textWidth(limitsText) + 1;
-    const searchBtnTxt = searchBtnX + textWidth('[поиск]') < sidebarW ? '[поиск]' : '[⌕]';
+    const minSearchX = 2 + textWidth(limitsText) + 1;
+    const searchBtnTxt = minSearchX + textWidth('[поиск]') < sidebarW ? '[поиск]' : '[⌕]';
+    const searchBtnX = Math.max(minSearchX, sidebarW - 2 - textWidth(searchBtnTxt));
     const artActive = state.rightView === 'artifacts';
     const storageActive = state.rightView === 'storage';
     items.push(
@@ -2564,7 +2568,7 @@ function buildMainItems() {
         onActivate: () => openNewDialogModal({ projectId: '' }),
       },
       {
-        id: 'btn-new-custom-project', type: 'button', x: 2, y: panelTop + createRow + 1,
+        id: 'btn-new-custom-project', type: 'button', x: 2, y: panelTop + projectRow,
         text: '[новый проект]', color: PALETTE.muted,
         onActivate: () => {
           state.modal = { kind: 'project-create', name: '', workspace: { mode: 'none' },
@@ -2583,7 +2587,7 @@ function buildMainItems() {
           id: 'global-search-in',
           type: 'input',
           x: 2,
-          y: panelTop + 3,
+          y: panelTop + searchRow,
           width: Math.max(8, sidebarW - gsCloseW - 5),
           value: state.globalSearch.query || '',
           placeholder: 'поиск по диалогам…',
@@ -2596,7 +2600,7 @@ function buildMainItems() {
           id: 'global-search-close',
           type: 'button',
           x: Math.max(10, sidebarW - gsCloseW - 2),
-          y: panelTop + 3,
+          y: panelTop + searchRow,
           text: gsCloseTxt,
           color: PALETTE.muted,
           label: 'закрыть поиск',
