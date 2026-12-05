@@ -1443,6 +1443,11 @@ export class FrameMono {
       const useNative = item.nativeText !== false;
       el.classList.toggle('fm-native-text', useNative);
       el.placeholder = useNative ? item.placeholder ?? '' : '';
+      const firstBreak = el.placeholder.indexOf('\n');
+      if (firstBreak !== -1) {
+        const leadRows = wrapWords(el.placeholder.slice(0, firstBreak), textWidthCells).length;
+        el.style.setProperty('--fm-placeholder-lead-height', leadRows * this.cellHeight + 'px');
+      }
       if (document.activeElement !== el && el.value !== (item.value ?? '')) el.value = item.value ?? '';
       else if (item.forceClear && el.value !== (item.value ?? '')) el.value = item.value ?? '';
       el.disabled = !!item.disabled;
