@@ -177,7 +177,7 @@ export function buildChatSettingsCardItems(
     },
   ];
   if (isModal) {
-    leftButtons.unshift({ key: 'search', text: '[поиск]', onActivate: () => ctx.openChatSearch(s.key) });
+    leftButtons.unshift({ key: 'search', text: '[поиск в диалоге]', onActivate: () => ctx.openChatSearch(s.key) });
   }
 
   const isRefCopied = state.copiedCodeKey === `sess-ref:${s.key}`;
