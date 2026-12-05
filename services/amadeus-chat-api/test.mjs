@@ -2870,6 +2870,7 @@ test("Standalone Telegram poller handles DM, topics, commands, voice STT, status
     }
     const welcomes = tgCalls.slice(startCalls).filter(call => call.method === "sendMessage");
     assert.equal(welcomes.length, 2);
+    assert.ok(welcomes.every(call => call.body.text.includes("/amadeus")));
     assert.ok(welcomes.every(call => call.body.text.includes('href="https://t.me/KurisuMakise17Bot?start=installer"')));
     const pins = tgCalls.slice(startCalls).filter(call => call.method === "pinChatMessage");
     assert.equal(pins.length, 1);

@@ -232,7 +232,7 @@ export function createTelegramPoller({
 
   async function sendWelcome(owner, threadId) {
     const welcome = await sendText(owner, threadId,
-      'Привет! Пиши сюда или в любой топик.\n\n<a href="https://t.me/KurisuMakise17Bot?start=installer">скачать Amadeus</a>',
+      'Привет! Пиши сюда или в любой топик.\n\nОтправь /amadeus, чтобы выбрать платформу для установки.\n\n<a href="https://t.me/KurisuMakise17Bot?start=installer">скачать Amadeus</a>',
       { parseMode: "HTML" });
     const messageId = welcome?.result?.message_id;
     const pinKey = `installer_link_pin:${owner}`;
