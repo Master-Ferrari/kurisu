@@ -5,7 +5,13 @@ import { readJsonBody, sendJson } from './helpers.mjs';
 
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
-const endReasons = { denied: 'доступ к консоли отклонён', unsupported: 'обнови Amadeus на выбранном пк', unavailable: 'не удалось запустить терминал' };
+const endReasons = {
+  denied: 'доступ к консоли отклонён',
+  unsupported: 'запущенный клиент на выбранном пк не поддерживает эту версию консоли',
+  unavailable: 'не удалось запустить терминал',
+  busy: 'консоль на выбранном пк уже открыта',
+  disconnected: 'не удалось открыть канал консоли. проверь подключение пк',
+};
 
 export function createConsoleSessions({ mountsRoot = '/run/amadeus-workspaces', listDevices }) {
   const sessions = new Map();

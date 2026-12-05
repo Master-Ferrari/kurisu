@@ -38,6 +38,41 @@ func (c testConsoleTransport) OpenChannel(name string, target []byte) (ssh.Chann
 	return c.channel, c.requests, nil
 }
 
+type rejectingConsoleTransport struct {
+	ssh.Conn
+	err error
+}
+
+func (c rejectingConsoleTransport) OpenChannel(string, []byte) (ssh.Channel, <-chan *ssh.Request, error) {
+	return nil, nil, c.err
+}
+
+func TestConsoleChannelFailure(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{&ssh.OpenChannelError{Reason: ssh.UnknownChannelType}, "unsupported"},
+		{&ssh.OpenChannelError{Reason: ssh.ResourceShortage}, "busy"},
+		{&ssh.OpenChannelError{Reason: ssh.Prohibited}, "denied"},
+		{io.EOF, "disconnected"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			local, api := net.Pipe()
+			defer api.Close()
+			api.SetDeadline(time.Now().Add(2 * time.Second))
+			go serveConsole(context.Background(), rejectingConsoleTransport{err: tc.err}, local)
+			if _, err := io.WriteString(api, "h"+strings.Repeat("a", 64)); err != nil {
+				t.Fatal(err)
+			}
+			b, err := io.ReadAll(api)
+			if err != nil || string(b) != tc.want+"\n" {
+				t.Fatalf("got %q, %v", b, err)
+			}
+		})
+	}
+}
+
 func TestConsoleProxy(t *testing.T) {
 	local, api := net.Pipe()
 	ch, desktop := net.Pipe()

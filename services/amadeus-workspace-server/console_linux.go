@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"io"
 	"net"
 	"time"
@@ -36,7 +37,19 @@ func serveConsole(ctx context.Context, transport ssh.Conn, local net.Conn) {
 	}
 	ch, requests, err := transport.OpenChannel("amadeus-console-v2", []byte(target+":"+string(permit[:])))
 	if err != nil {
-		io.WriteString(local, "unsupported\n")
+		status := "disconnected"
+		var rejection *ssh.OpenChannelError
+		if errors.As(err, &rejection) {
+			switch rejection.Reason {
+			case ssh.UnknownChannelType:
+				status = "unsupported"
+			case ssh.ResourceShortage:
+				status = "busy"
+			case ssh.Prohibited:
+				status = "denied"
+			}
+		}
+		io.WriteString(local, status+"\n")
 		return
 	}
 	defer ch.Close()
