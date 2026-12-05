@@ -171,14 +171,23 @@ export class PaneLayout {
     const controls = [];
     const inset = (r, opts) => {
       const result = { ...r };
+      const spans = {};
+      for (const axis of ['x', 'y']) {
+        const count = opts.filter(c => c.axis === axis).length;
+        if (!count) continue;
+        const size = axis === 'x' ? 'width' : 'height';
+        spans[axis] = r[size] - count * 3 >= 3 ? 3 : r[size] - count >= 2 ? 1 : 0;
+      }
       for (const c of opts) {
-        const vertical = c.axis === 'x';
-        const pos = vertical ? 'x' : 'y';
-        const size = vertical ? 'width' : 'height';
-        if (r[size] < 4) continue;
-        controls.push({ ...c, ...r, [pos]: r[pos] + (c.side ? r[size] - 1 : 0), [size]: 1 });
-        result[pos] += c.side ? 0 : 1;
-        result[size]--;
+        const pos = c.axis;
+        const size = pos === 'x' ? 'width' : 'height';
+        const span = spans[pos];
+        if (!span) continue;
+        const strip = { ...result, [size]: span };
+        if (c.side) strip[pos] += result[size] - span;
+        else result[pos] += span;
+        result[size] -= span;
+        controls.push({ ...c, ...strip });
       }
       return result;
     };

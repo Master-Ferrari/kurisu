@@ -2370,19 +2370,11 @@ function buildPaneWorkspace(rect) {
   }
   for (const c of controls) {
     const vertical = c.axis === 'x';
-    const length = vertical ? c.height : c.width;
-    const fullDivider = c.target === null || positions.length === 1;
-    const localPluses = vertical ? 3 : 5;
-    const pluses = fullDivider ? Math.round(localPluses * 1.5) : localPluses;
-    const span = Math.max(1, Math.min(pluses + 2, length - 2));
-    const inset = Math.floor((length - span) / 2);
-    const lines = span < 3 ? Array(span).fill('+') : ['︵', ...Array(span - 2).fill('+'), '︶'];
     items.push({ id: 'pane-add-' + [c.axis, c.side, c.target ?? 'all'].join('-'), type: 'button',
-      x: c.x + (vertical ? 0 : inset), y: c.y + (vertical ? inset : 0),
-      width: vertical ? 1 : span, height: vertical ? span : 1, fullHitWidth: true, wrap: vertical,
-      text: vertical ? lines.join('\n') : span >= 3 ? '[' + '+'.repeat(span - 2) + ']' : '+',
+      x: c.x, y: c.y, width: c.width, height: c.height, fullHitWidth: true, framed: true, fill: '+',
+      text: '+', bg: PALETTE.background, borderColor: PALETTE.line, color: PALETTE.muted,
       label: 'добавить окно ' + (vertical ? (c.side ? 'справа' : 'слева') : (c.side ? 'снизу' : 'сверху')) + (c.target === null ? ' для всей области' : ''),
-      color: PALETTE.muted, onActivate: () => {
+      onActivate: () => {
         const id = layout.add(c);
         if (!id) return;
         createPane(id);

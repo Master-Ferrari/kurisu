@@ -2613,6 +2613,42 @@ export class FrameMono {
       const isPlaceholder = (item.type === 'input' || item.type === 'textarea') && !rawVal && !!item.placeholder;
       const value = isPlaceholder ? item.placeholder : rawVal;
       const held = !item.disabled && (this.pressed?.id === item.id || (item.type === 'menu' && this.menuId === item.id));
+      if (item.type === 'button' && item.framed) {
+        const alpha = (item.alpha ?? 1) * (item.disabled ? 0.42 : 1);
+        const hasInterior = width > 2 && height > 2;
+        if (width >= 2 && height >= 2) {
+          const bc = hasInterior ? item.borderColor ?? p.line : color;
+          const tl = item.sharp ? '┌' : '╭';
+          const tr = item.sharp ? '┐' : '╮';
+          const bl = item.sharp ? '└' : '╰';
+          const br = item.sharp ? '┘' : '╯';
+          this.grid.write(item.x, item.y, tl + '─'.repeat(width - 2) + tr, { color: bc, alpha });
+          for (let r = 1; r < height - 1; r++) {
+            this.grid.write(item.x, item.y + r, '│', { color: bc, alpha });
+            this.grid.write(item.x + width - 1, item.y + r, '│', { color: bc, alpha });
+          }
+          this.grid.write(item.x, item.y + height - 1, bl + '─'.repeat(width - 2) + br, { color: bc, alpha });
+          if (hasInterior) {
+            const innerW = width - 2;
+            const innerH = height - 2;
+            const fillLine = item.fill ? item.fill.repeat(innerW) : null;
+            const innerLines = fillLine
+              ? Array(innerH).fill(fillLine)
+              : wrapWords(String(item.text ?? ''), innerW).slice(0, innerH);
+            innerLines.forEach((line, i) => {
+              this.grid.write(item.x + 1, item.y + 1 + i, line, { color, alpha, bg: item.bg });
+              if (held) this.emboldenButton(item.x + 1, item.y + 1 + i, line);
+            });
+          }
+          continue;
+        }
+        const fillLine = (item.fill || '+').repeat(width);
+        for (let r = 0; r < height; r++) {
+          this.grid.write(item.x, item.y + r, fillLine, { color, alpha, bg: item.bg });
+          if (held) this.emboldenButton(item.x, item.y + r, fillLine);
+        }
+        continue;
+      }
       const text =
         item.inputType === 'password'
           ? '•'.repeat(glyphs(value).length)

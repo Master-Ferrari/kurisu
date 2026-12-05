@@ -341,6 +341,50 @@ test("editing a folded layout keeps hidden neighbours and focus on a spanning pa
   assert.deepEqual(layout.visibleCells, [1, right, 1, right]);
 });
 
+test("editing layout reserves disjoint 3-cell full-length add-pane strips", () => {
+  const rect = { x: 10, y: 2, width: 100, height: 54 };
+  const overlaps = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width &&
+    a.y < b.y + b.height && b.y < a.y + a.height;
+  const visited = new Set();
+  function check(path) {
+    const layout = new PaneLayout();
+    for (const choice of path) layout.add(choice);
+    const key = layout.cells.join(',');
+    if (visited.has(key)) return;
+    visited.add(key);
+    const { panes, controls, dividers } = layout.geometry(rect, true);
+    assert.equal(controls.length, layout.choices().length);
+    for (const [i, c] of controls.entries()) {
+      assert.ok(c.x >= rect.x && c.y >= rect.y && c.x + c.width <= rect.x + rect.width &&
+        c.y + c.height <= rect.y + rect.height);
+      assert.equal(c.axis === 'x' ? c.width : c.height, 3);
+      assert.ok(!controls.slice(0, i).some(other => overlaps(c, other)), 'add-pane strips must not overlap each other');
+      assert.ok(!panes.some(pane => overlaps(c, pane)), 'add-pane strips must not overlap panes');
+      for (const d of dividers) {
+        const dRect = d.axis === 'x' ? { x: d.x, y: d.y, width: 1, height: d.height } : { x: d.x, y: d.y, width: d.width, height: 1 };
+        assert.ok(!overlaps(c, dRect), 'add-pane strips must not overlap dividers');
+      }
+      if (c.target === null) {
+        assert.equal(c.axis === 'x' ? c.height : c.width, c.axis === 'x' ? rect.height : rect.width);
+      } else {
+        const pane = panes.find(p => p.id === c.target);
+        assert.ok(pane);
+        if (c.axis === 'y') assert.equal(c.width, pane.width);
+        else if (layout.ids.length > 1) assert.equal(c.height, pane.height);
+        else assert.equal(c.height, rect.height);
+      }
+    }
+    for (const choice of layout.choices()) check([...path, choice]);
+  }
+  check([]);
+
+  const tight = new PaneLayout();
+  const { panes, controls } = tight.geometry({ x: 0, y: 0, width: 8, height: 8 }, true);
+  assert.equal(controls.length, 4);
+  assert.ok(controls.every(c => (c.axis === 'x' ? c.width : c.height) === 1));
+  assert.deepEqual(panes[0], { id: 1, x: 1, y: 1, width: 6, height: 6 });
+});
+
 test("Google TTS reports only provider-observed quota details", async (t) => {
   const { synthesizeSpeech, getTtsQuotaNotice } = await import("./tts.mjs?quota-test");
   assert.equal(getTtsQuotaNotice(), null);
