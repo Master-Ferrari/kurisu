@@ -1158,9 +1158,8 @@ frame = new FrameMono({
 const paneDrag = installPaneDrag(frame, {
   workspace: () => state.screen === 'main' && !state.modal && !visiblePairing() ? paneGeometry : null,
   moves: id => layout.moves(id),
-  commit: (id, destination) => {
-    if (layout.movePane(id, destination)) draw();
-  },
+  commit: (id, destination) => layout.movePane(id, destination),
+  redraw: draw,
 });
 
 // Custom 1:1 ASCII OS Window Titlebar on Row 0 (Windows vs macOS vs Web)
@@ -2317,7 +2316,8 @@ function buildPaneNavigation(pane, items) {
 
 function buildPaneWorkspace(rect) {
   paneGeometry = layout.geometry(rect, editingLayout);
-  const { panes: positions, controls, dividers, grid } = paneGeometry;
+  const positions = paneDrag.panePositions(paneGeometry);
+  const { controls, dividers, grid } = paneGeometry;
   const canClose = layout.ids.length > 1;
   const headerReserve = canClose ? 3 : 0;
   const items = [];

@@ -10,10 +10,11 @@ function intersect(a, b) {
     height: Math.min(a.y + a.height, b.y + b.height) - y };
 }
 
-export function paneDropZones(moves, geometry) {
+export function paneDropGeometry(moves, geometry) {
   const zones = [];
-  // Outer strips get the workspace edges. Local strips sit inside them, leaving
-  // the centre of each other pane for a swap. Each visible pixel has one meaning.
+  const panes = [];
+  // Reserve workspace strips first, then local strips. The remaining rectangles
+  // position the live pane frames as well as the targets for swapping them.
   function reserveEdges(rect, edges) {
     const centre = { ...rect };
     for (const move of edges) {
@@ -33,13 +34,14 @@ export function paneDropZones(moves, geometry) {
     const area = intersect(inner, pane);
     if (area.width <= 0 || area.height <= 0) continue;
     const centre = reserveEdges(area, moves.filter(m => m.axis && m.target === pane.id));
+    panes.push({ id: pane.id, ...centre });
     const swap = moves.find(m => !m.axis && m.target === pane.id);
     if (swap) zones.push({ ...centre, move: swap });
   }
-  return zones;
+  return { grid: geometry.grid, panes, zones };
 }
 
-export function installPaneDrag(frame, { workspace, moves, commit }) {
+export function installPaneDrag(frame, { workspace, moves, commit, redraw }) {
   const root = frame.element;
   let gesture = null;
   let suppressClick = false;
@@ -51,8 +53,8 @@ export function installPaneDrag(frame, { workspace, moves, commit }) {
     return geometry.panes.find(p => contains(p, cell) && cell.y < p.y + 3);
   }
 
-  function cancel() {
-    if (!gesture) return;
+  function clearGesture() {
+    if (!gesture) return false;
     const { pointer, preview } = gesture;
     gesture = null;
     if (preview) {
@@ -61,49 +63,53 @@ export function installPaneDrag(frame, { workspace, moves, commit }) {
       root.classList.remove('pane-dragging');
       if (root.hasPointerCapture(pointer)) root.releasePointerCapture(pointer);
     }
+    return Boolean(preview);
   }
 
-  function zonesFor(source) {
-    const geometry = workspace();
-    return geometry ? paneDropZones(moves(source), geometry) : [];
+  function cancel() {
+    if (clearGesture()) redraw();
+  }
+
+  function signature(plan) {
+    return JSON.stringify([frame.cellWidth, frame.cellHeight, plan]);
   }
 
   function paintPreview(g) {
-    const { grid, panes } = g.geometry;
+    const { grid, zones } = g.plan;
     const colors = frame.palette;
     const items = [];
-    for (const pane of panes) {
-      if (pane.id !== g.source) {
-        const view = frame.nodes.get('pane-' + pane.id).view;
+    zones.forEach((zone, index) => {
+      const hot = index === g.hover;
+      const edge = Boolean(zone.move.axis);
+      const x = zone.x - grid.x, y = zone.y - grid.y;
+      if (!edge) {
+        const view = frame.nodes.get('pane-' + zone.move.target).view;
         const box = view.items.find(item => item.type === 'box' && item.x === 0 && item.y === 0);
-        items.push({ ...box, id: 'vacant-' + pane.id, x: pane.x - grid.x, y: pane.y - grid.y,
+        items.push({ ...box, id: 'vacant-' + zone.move.target, x, y, width: zone.width, height: zone.height,
           title: '', dividers: [], bg: colors.background });
       }
-      const interior = { x: pane.x + 1, y: pane.y + 1, width: pane.width - 2, height: pane.height - 2 };
-      g.zones.forEach((zone, index) => {
-        const area = intersect(zone, interior);
-        if (area.width <= 0 || area.height <= 0) return;
-        const hot = index === g.hover;
-        const color = hot ? colors.positive : zone.move.axis ? colors.muted : colors.line;
-        const bg = hot ? colors.hoverBg : zone.move.target === null ? colors.surface : colors.background;
-        const text = '░'.repeat(area.width);
-        for (let row = 0; row < area.height; row++) {
-          items.push({ id: `shade-${pane.id}-${index}-${row}`, type: 'text',
-            x: area.x - grid.x, y: area.y - grid.y + row, width: area.width, text, color, bg });
-        }
-      });
-    }
+      const inset = edge ? 0 : 1;
+      const width = zone.width - inset * 2;
+      if (width <= 0) return;
+      const color = hot ? colors.positive : edge ? colors.muted : colors.line;
+      const bg = hot ? colors.hoverBg : zone.move.target === null ? colors.surface : colors.background;
+      const text = '░'.repeat(width);
+      for (let row = inset; row < zone.height - inset; row++) {
+        items.push({ id: `shade-${index}-${row}`, type: 'text', x: x + inset, y: y + row, width, text, color, bg });
+      }
+    });
     g.preview.render(items);
   }
 
   function start(g) {
-    g.zones = zonesFor(g.source);
-    if (!g.zones.length) { cancel(); return; }
-    g.signature = JSON.stringify([frame.cellWidth, frame.cellHeight, g.zones]);
+    const geometry = workspace();
+    if (!geometry) { cancel(); return; }
+    g.plan = paneDropGeometry(moves(g.source), geometry);
+    if (!g.plan.zones.length) { cancel(); return; }
+    g.signature = signature(g.plan);
     frame.closeMenus();
     frame.nodes.get('pane-' + g.source)?.view?.releaseHold();
-    g.geometry = workspace();
-    const { grid } = g.geometry;
+    const { grid } = g.plan;
     const { cellWidth, cellHeight, fontSize, fontFamily, boxGap, palette } = frame;
     const preview = new FrameMono({ columns: grid.width, rows: grid.height, cellWidth, cellHeight,
       fontSize, fontFamily, boxGap, palette: { ...palette, background: 'transparent' } });
@@ -113,9 +119,10 @@ export function installPaneDrag(frame, { workspace, moves, commit }) {
     preview.element.style.left = grid.x * cellWidth + 'px';
     preview.element.style.top = grid.y * cellHeight + 'px';
     g.preview = preview.mount(frame.layer);
-    paintPreview(g);
     root.classList.add('pane-dragging');
     root.setPointerCapture(g.pointer);
+    redraw();
+    if (gesture === g) paintPreview(g);
   }
 
   function track(event) {
@@ -128,10 +135,10 @@ export function installPaneDrag(frame, { workspace, moves, commit }) {
     if (!g.preview) {
       if (Math.hypot(event.clientX - g.x, event.clientY - g.y) < (event.pointerType === 'mouse' ? 5 : 8)) return;
       start(g);
-      if (!g.preview) return;
+      if (gesture !== g || !g.preview) return;
     }
     const cell = frame.cellAt(event);
-    const index = g.zones.findIndex(z => contains(z, cell));
+    const index = g.plan.zones.findIndex(z => contains(z, cell));
     if (index !== g.hover) {
       g.hover = index;
       paintPreview(g);
@@ -153,9 +160,12 @@ export function installPaneDrag(frame, { workspace, moves, commit }) {
   window.addEventListener('pointerup', event => {
     if (!gesture || event.pointerId !== gesture.pointer) return;
     if (gesture.preview) track(event);
-    const { source, zones, hover } = gesture;
-    cancel();
-    if (zones?.[hover]) commit(source, zones[hover].move);
+    const { source, plan, hover } = gesture;
+    if (clearGesture()) {
+      const target = plan.zones[hover];
+      if (target) commit(source, target.move);
+      redraw();
+    }
   }, true);
   window.addEventListener('pointercancel', e => { if (e.pointerId === gesture?.pointer) cancel(); }, true);
   window.addEventListener('blur', cancel);
@@ -181,9 +191,17 @@ export function installPaneDrag(frame, { workspace, moves, commit }) {
       const pane = headerAt(event, event.touches[0]);
       return Boolean(pane && moves(pane.id).length);
     },
+    panePositions(geometry) {
+      if (gesture?.preview) {
+        if (workspace() && signature(paneDropGeometry(moves(gesture.source), geometry)) === gesture.signature) {
+          return gesture.plan.panes;
+        }
+        clearGesture();
+      }
+      return geometry.panes;
+    },
     afterRender() {
-      if (gesture?.preview &&
-          JSON.stringify([frame.cellWidth, frame.cellHeight, zonesFor(gesture.source)]) !== gesture.signature) cancel();
+      if (gesture?.preview && !workspace()) clearGesture();
     },
   };
 }

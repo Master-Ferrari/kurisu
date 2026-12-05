@@ -27,7 +27,7 @@ import {
   workspaceSidebarTag,
 } from "./public/modules/workspace.js";
 import { PaneLayout } from "./public/modules/pane-layout.js";
-import { paneDropZones } from "./public/modules/pane-drag.js";
+import { paneDropGeometry } from "./public/modules/pane-drag.js";
 import { PaneHistory } from "./public/modules/pane-history.js";
 import { textWidth } from "./public/framemono/grid.js";
 import { sessionIndicator } from "./public/modules/formatters.js";
@@ -208,7 +208,9 @@ test("moving a pane offers only distinct reachable layouts with disjoint hit zon
     visited.add(original.join(','));
     for (const source of layout.ids) {
       const moves = layout.moves(source);
-      const zones = paneDropZones(moves, layout.geometry(rect, false));
+      const originalGeometry = layout.geometry(rect, false);
+      const { panes, zones } = paneDropGeometry(moves, originalGeometry);
+      assert.deepEqual(panes.map(p => p.id), originalGeometry.panes.map(p => p.id));
       assert.equal(zones.length, moves.length);
       const results = new Set([original.join(',')]);
       for (const [i, zone] of zones.entries()) {
@@ -216,9 +218,15 @@ test("moving a pane offers only distinct reachable layouts with disjoint hit zon
         assert.ok(zone.width > 0 && zone.height > 0);
         assert.ok(zone.x >= rect.x && zone.y >= rect.y && zone.x + zone.width <= rect.x + rect.width &&
           zone.y + zone.height <= rect.y + rect.height);
-        for (const b of zones.slice(0, i)) {
-          assert.ok(zone.x + zone.width <= b.x || b.x + b.width <= zone.x ||
-            zone.y + zone.height <= b.y || b.y + b.height <= zone.y);
+        const overlaps = b => zone.x < b.x + b.width && b.x < zone.x + zone.width &&
+          zone.y < b.y + b.height && b.y < zone.y + zone.height;
+        assert.ok(!zones.slice(0, i).some(overlaps));
+        if (move.axis) {
+          assert.ok(!panes.some(overlaps), 'extra targets must be outside every frame, including the dragged one');
+        } else {
+          const { id, ...frame } = panes.find(p => p.id === move.target);
+          const { move: ignored, ...hit } = zone;
+          assert.deepEqual(hit, frame);
         }
         assert.ok(!results.has(move.cells.join(',')));
         results.add(move.cells.join(','));

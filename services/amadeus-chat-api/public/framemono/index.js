@@ -347,6 +347,27 @@ function enableRightClickPaste(el) {
 }
 
 /** Fixed-cell canvas surface; all coordinates and widths are integer cells. */
+// Each ░ cell contributes one slash period. Clip the whole run together so
+// neighbouring cells share a stroke even at fractional device pixel ratios.
+function drawShadeRun(c, x, y, columns, cw, ch, color) {
+  c.save();
+  c.beginPath();
+  c.rect(x, y, columns * cw, ch);
+  c.clip();
+  c.strokeStyle = color;
+  c.lineWidth = 1;
+  c.lineCap = 'butt';
+  c.beginPath();
+  const overhang = cw / ch;
+  for (let i = 0; i <= columns; i++) {
+    const top = x + (i + 0.5) * cw;
+    c.moveTo(top + overhang, y - 1);
+    c.lineTo(top - cw - overhang, y + ch + 1);
+  }
+  c.stroke();
+  c.restore();
+}
+
 export class FrameMono {
   constructor({
     columns = 76,
@@ -2662,7 +2683,18 @@ export class FrameMono {
           curAlign = wantAlign;
         }
 
-        if (!isNativeGlyph) {
+        if (g === '░') {
+          const first = x;
+          if (!cell.strike && !cell.underline) {
+            while (x + 1 < cols) {
+              const next = row[x + 1];
+              if (next?.glyph !== g || next.color !== cell.color || next.alpha !== cell.alpha ||
+                  next.strike || next.underline) break;
+              x++;
+            }
+          }
+          drawShadeRun(c, first * cw, py, x - first + 1, cw, ch, color);
+        } else if (!isNativeGlyph) {
           const cx = (x + cell.width * 0.5) * cw;
           c.fillText(g, cx, midY);
           if (cell.embolden || cell.bold) {
