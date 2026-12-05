@@ -32,6 +32,35 @@ const BOX_GLYPHS = new Set([
   '−', '□', '❐', '×',
 ]);
 
+const INPUT_GLYPHS = ['░', ...[...BOX_GLYPHS].filter(g => g >= '─' && g <= '╿')];
+const INPUT_GLYPH_RE = new RegExp('[' + INPUT_GLYPHS.join('') + ']', 'g');
+
+// Give grid symbols one native caret stop of the same width as a space, even
+// when the selected font lacks a corner and the browser would fall back.
+const inputSymbolFaces = new Map();
+function inputSymbolFace(spaceWidth, fontSize) {
+  // JetBrains Mono has all these glyphs and a 0.6em advance.
+  const percent = (100 * spaceWidth / (0.6 * fontSize)).toFixed(3);
+  let face = inputSymbolFaces.get(percent);
+  if (!face) {
+    const name = 'FrameMonoCells' + percent.replace('.', '_');
+    const source = new URL('./fonts/JetBrainsMono-Regular.woff2', import.meta.url);
+    const unicodeRange = INPUT_GLYPHS.map(g => 'U+' + g.codePointAt(0).toString(16)).join(',');
+    face = new FontFace(name, 'url("' + source.href + '")', { sizeAdjust: percent + '%', unicodeRange });
+    document.fonts.add(face);
+    inputSymbolFaces.set(percent, face);
+  }
+  return face;
+}
+
+function cellGaps(cw, ch, gapLevel) {
+  const lvl = Math.max(0, Math.min(4, Number(gapLevel) || 0));
+  const frac = lvl / 4;
+  const gx = lvl > 0 ? Math.min(cw * 0.24, Math.max(0.35 * lvl, cw * 0.16 * frac)) : 0;
+  const gy = lvl > 0 ? Math.min(ch * 0.24, Math.max(0.5 * lvl, ch * 0.16 * frac)) : 0;
+  return { gx, gy };
+}
+
 function drawBoxGlyph(c, g, px, py, cw, ch, color, alpha, gapLevel) {
   const isHeavy = g === '┃' || g === '━';
   const lw = isHeavy
@@ -40,10 +69,7 @@ function drawBoxGlyph(c, g, px, py, cw, ch, color, alpha, gapLevel) {
   const half = lw % 2 === 1 ? 0.5 : 0;
   const cx = px + Math.floor(cw / 2) + half;
   const cy = py + Math.floor(ch / 2) + half;
-  const lvl = Math.max(0, Math.min(4, Number(gapLevel) || 0));
-  const frac = lvl / 4;
-  const gx = lvl > 0 ? Math.min(cw * 0.24, Math.max(0.35 * lvl, cw * 0.16 * frac)) : 0;
-  const gy = lvl > 0 ? Math.min(ch * 0.24, Math.max(0.5 * lvl, ch * 0.16 * frac)) : 0;
+  const { gx, gy } = cellGaps(cw, ch, gapLevel);
   const x0 = px + gx;
   const x1 = px + cw - gx;
   const y0 = py + gy;
@@ -238,10 +264,7 @@ function boxGlyphSvg(g, cw, ch, gapLevel) {
   const half = lw % 2 === 1 ? 0.5 : 0;
   const cx = Math.floor(cw / 2) + half;
   const cy = Math.floor(ch / 2) + half;
-  const lvl = Math.max(0, Math.min(4, Number(gapLevel) || 0));
-  const frac = lvl / 4;
-  const gx = lvl > 0 ? Math.min(cw * 0.24, Math.max(0.35 * lvl, cw * 0.16 * frac)) : 0;
-  const gy = lvl > 0 ? Math.min(ch * 0.24, Math.max(0.5 * lvl, ch * 0.16 * frac)) : 0;
+  const { gx, gy } = cellGaps(cw, ch, gapLevel);
   const x0 = gx;
   const x1 = cw - gx;
   const y0 = gy;
@@ -346,13 +369,16 @@ function enableRightClickPaste(el) {
   });
 }
 
-/** Fixed-cell canvas surface; all coordinates and widths are integer cells. */
-// Each ░ cell contributes one slash period. Clip the whole run together so
-// neighbouring cells share a stroke even at fractional device pixel ratios.
-function drawShadeRun(c, x, y, columns, cw, ch, color) {
+// At zero gap a run shares one clip so slashes tile across cell boundaries.
+function drawShadeRun(c, x, y, columns, cw, ch, color, gapLevel) {
+  const { gx, gy } = cellGaps(cw, ch, gapLevel);
   c.save();
   c.beginPath();
-  c.rect(x, y, columns * cw, ch);
+  if (gx || gy) {
+    for (let i = 0; i < columns; i++) c.rect(x + i * cw + gx, y + gy, cw - 2 * gx, ch - 2 * gy);
+  } else {
+    c.rect(x, y, columns * cw, ch);
+  }
   c.clip();
   c.strokeStyle = color;
   c.lineWidth = 1;
@@ -368,6 +394,7 @@ function drawShadeRun(c, x, y, columns, cw, ch, color) {
   c.restore();
 }
 
+/** Fixed-cell canvas surface; all coordinates and widths are integer cells. */
 export class FrameMono {
   constructor({
     columns = 76,
@@ -796,6 +823,7 @@ export class FrameMono {
       if (!keepIds.has(id)) {
         entry.view?.dispose();
         entry.caretMirror?.remove();
+        entry.ink?.remove();
         entry.rail?.remove();
         entry.scrim?.remove();
         entry.el.remove();
@@ -982,10 +1010,14 @@ export class FrameMono {
   updateSelectionLetterSpacing() {
     if (!this.context) return;
     this.context.font = `${this.fontSize}px ${this.fontFamily}`;
-    const rawLs = this.cellWidth - this.context.measureText(' ').width;
+    this.spaceAdvance = this.context.measureText(' ').width;
+    const rawLs = this.cellWidth - this.spaceAdvance;
     const lsPx = Math.floor(rawLs * 100) / 100 + 'px';
     this.selection.style.letterSpacing = lsPx;
     this.element.style.setProperty('--fm-ls', lsPx);
+    for (const entry of this.nodes.values()) {
+      if (entry.ink) this.syncInputInk(entry);
+    }
   }
 
   resize(skipPaint = false) {
@@ -1062,6 +1094,7 @@ export class FrameMono {
     if (next === this.boxGap) return this;
     this.boxGap = next;
     for (const entry of this.nodes.values()) {
+      if (entry.ink) this.syncInputInk(entry);
       if (entry.view) {
         entry.view.setBoxGap(next);
       }
@@ -1163,6 +1196,7 @@ export class FrameMono {
         if (!ids.has(id)) {
           entry.view?.dispose();
           entry.caretMirror?.remove();
+          entry.ink?.remove();
           entry.rail?.remove();
           entry.scrim?.remove();
           entry.el.remove();
@@ -1221,6 +1255,8 @@ export class FrameMono {
   }
 
   reconcile(item) {
+    const previous = this.nodes.get(item.id);
+    if (previous?.ink && previous.item.type !== item.type) previous.ink.remove();
     if (item.type === 'pane') return this.reconcilePane(item);
     if (item.type === 'selectableText') {
       this.reconcileTextRegion(item);
@@ -1303,9 +1339,21 @@ export class FrameMono {
         }
         current.onActivate?.(e);
       });
-      if (tag === 'input' || tag === 'textarea') enableRightClickPaste(el);
+      if (tag === 'input' || tag === 'textarea') {
+        enableRightClickPaste(el);
+        el.addEventListener('scroll', () => {
+          if (entry.ink) entry.ink.firstChild.style.transform = `translate(${-el.scrollLeft}px, ${-el.scrollTop}px)`;
+        }, { passive: true });
+        for (const event of ['compositionstart', 'compositionend']) {
+          el.addEventListener(event, () => {
+            entry.composing = event === 'compositionstart';
+            this.syncInputInk(entry);
+          });
+        }
+      }
       el.addEventListener('input', () => {
         entry.item.value = el.value;
+        this.syncInputInk(entry);
         entry.item.onInput?.(el.value);
         if (tag === 'textarea') this.updateTextareaScrollbar(entry);
         this.paint();
@@ -1434,6 +1482,7 @@ export class FrameMono {
         el.setAttribute('aria-expanded', String(this.menuId === item.id));
       }
     }
+    if (tag === 'input' || tag === 'textarea') this.syncInputInk(entry);
   }
 
   reconcileSplitter(item) {
@@ -1760,6 +1809,93 @@ export class FrameMono {
     const travel = height - length;
     const start = max ? Math.round((entry.el.scrollTop / max) * travel) : 0;
     return { height, max, length, travel, start };
+  }
+
+  inputGlyphAtlas() {
+    const { cellWidth: cw, cellHeight: ch, boxGap, dpr } = this;
+    const key = [cw, ch, boxGap, dpr].join('/');
+    if (this.inputAtlas?.key === key) return this.inputAtlas;
+    const canvas = document.createElement('canvas');
+    const tileHeight = Math.max(1, Math.round(ch * dpr));
+    canvas.width = Math.max(1, Math.round(cw * dpr));
+    canvas.height = tileHeight * INPUT_GLYPHS.length;
+    const c = canvas.getContext('2d');
+    c.scale(canvas.width / cw, tileHeight / ch);
+    INPUT_GLYPHS.forEach((glyph, row) => {
+      if (glyph === '░') drawShadeRun(c, 0, row * ch, 1, cw, ch, '#fff', boxGap);
+      else drawBoxGlyph(c, glyph, 0, row * ch, cw, ch, '#fff', 1, boxGap);
+    });
+    this.inputAtlas = { key, mask: 'url("' + canvas.toDataURL() + '")' };
+    return this.inputAtlas;
+  }
+
+  // Keep the native control in charge of wrapping, editing, selection and IME.
+  // Only mirror its ink when the value contains a glyph drawn by the grid.
+  syncInputInk(entry) {
+    const { el } = entry;
+    const multiline = el.tagName === 'TEXTAREA';
+    const editableText = multiline || ['text', 'search', 'url', 'tel'].includes(el.type);
+    const value = editableText && !entry.composing && entry.item.nativeText !== false ? el.value : '';
+    if (!value || (entry.inkValue !== value && value.search(INPUT_GLYPH_RE) < 0)) {
+      if (entry.ink) {
+        entry.ink.remove();
+        entry.ink = null;
+        entry.inkValue = null;
+        el.classList.remove('fm-custom-ink');
+        entry.caretMirror?.classList.remove('fm-custom-ink');
+      }
+      return;
+    }
+    if (typeof FontFace !== 'undefined' && 'sizeAdjust' in FontFace.prototype) {
+      const face = inputSymbolFace(this.spaceAdvance, this.fontSize);
+      if (this.inputFace !== face) {
+        this.inputFace = face;
+        this.element.style.setProperty('--fm-symbol-font', face.family);
+        face.loaded.then(() => {
+          if (this.disposed || this.inputFace !== face) return;
+          for (const node of this.nodes.values()) if (node.ink) this.syncInputInk(node);
+        }, () => {});
+      }
+    }
+    if (!entry.ink) {
+      const ink = document.createElement('div');
+      ink.className = 'fm-input-ink' + (multiline ? ' fm-multiline-ink' : '');
+      ink.inert = true;
+      ink.setAttribute('aria-hidden', 'true');
+      ink.append(document.createElement('div'));
+      el.after(ink);
+      entry.ink = ink;
+      entry.inkValue = null;
+      el.classList.add('fm-custom-ink');
+      entry.caretMirror?.classList.add('fm-custom-ink');
+    }
+    const ink = entry.ink;
+    const lines = ink.firstChild;
+    const { left, top, width, height } = el.style;
+    Object.assign(ink.style, { left, top, width, height });
+    if (entry.inkValue !== value) {
+      const fragment = document.createDocumentFragment();
+      let start = 0;
+      for (const match of value.matchAll(INPUT_GLYPH_RE)) {
+        if (match.index > start) fragment.append(value.slice(start, match.index));
+        const cell = document.createElement('span');
+        cell.textContent = match[0];
+        cell.style.setProperty('--fm-glyph-row', -INPUT_GLYPHS.indexOf(match[0]));
+        fragment.append(cell);
+        start = match.index + 1;
+      }
+      fragment.append(value.slice(start));
+      lines.replaceChildren(fragment);
+      entry.inkValue = value;
+    }
+    const atlas = this.inputGlyphAtlas();
+    ink.style.setProperty('--fm-glyph-mask', atlas.mask);
+    ink.style.setProperty('--fm-glyph-width', this.cellWidth + 'px');
+    ink.style.setProperty('--fm-atlas-height', this.cellHeight * INPUT_GLYPHS.length + 'px');
+    // Inline glyph bounds depend on the font ascent. Anchor the mask to the grid row.
+    const offset = lines.querySelector('span').offsetTop;
+    ink.style.setProperty('--fm-glyph-top', (Math.round(offset / this.cellHeight) * this.cellHeight - offset) + 'px');
+    lines.style.transform = `translate(${-el.scrollLeft}px, ${-el.scrollTop}px)`;
   }
 
   // In older WebViews mirror native wrapping to draw only the insertion mark.
@@ -2693,7 +2829,7 @@ export class FrameMono {
               x++;
             }
           }
-          drawShadeRun(c, first * cw, py, x - first + 1, cw, ch, color);
+          drawShadeRun(c, first * cw, py, x - first + 1, cw, ch, color, this.boxGap);
         } else if (!isNativeGlyph) {
           const cx = (x + cell.width * 0.5) * cw;
           c.fillText(g, cx, midY);

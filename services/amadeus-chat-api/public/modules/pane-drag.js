@@ -92,7 +92,7 @@ export function installPaneDrag(frame, { workspace, moves, commit, redraw }) {
       const width = zone.width - inset * 2;
       if (width <= 0) return;
       const color = hot ? colors.positive : edge ? colors.muted : colors.line;
-      const bg = hot ? colors.hoverBg : zone.move.target === null ? colors.surface : colors.background;
+      const bg = zone.move.target === null ? colors.surface : colors.background;
       const text = '░'.repeat(width);
       for (let row = inset; row < zone.height - inset; row++) {
         items.push({ id: `shade-${index}-${row}`, type: 'text', x: x + inset, y: y + row, width, text, color, bg });
@@ -202,6 +202,7 @@ export function installPaneDrag(frame, { workspace, moves, commit, redraw }) {
     },
     afterRender() {
       if (gesture?.preview && !workspace()) clearGesture();
+      else gesture?.preview?.setBoxGap(frame.boxGap);
     },
   };
 }
