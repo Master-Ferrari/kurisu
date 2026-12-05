@@ -6,7 +6,22 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { createLoginCodeStore } from './login-codes.mjs';
 import { createConsoleSessions } from './routes/console.mjs';
+
+test('only a Telegram code redeemed by its initiating client can authorize a console', () => {
+  const store = createLoginCodeStore();
+  const owner = '123';
+  const challenge = 'a'.repeat(64);
+  const legacy = store.issue(owner);
+  assert.equal(store.redeem(legacy.code, challenge).owner, owner);
+  assert.equal(store.redeem(legacy.code, challenge).telegramLogin, undefined);
+  const tg = store.issue(owner, 0, {controllerChallenge:challenge});
+  assert.equal(store.redeem(tg.code, challenge).telegramLogin, true);
+  const other = store.issue(owner, 0, {controllerChallenge:challenge});
+  assert.equal(store.redeem(other.code, 'b'.repeat(64)).ok, true);
+  assert.equal(store.redeem(other.code, challenge).telegramLogin, undefined);
+});
 
 test('interactive console requires the owner, an available directory and approval before input', { skip: process.platform === 'win32', timeout: 15000 }, async t => {
   const device = '00000000-0000-0000-0000-000000000001';
@@ -39,11 +54,13 @@ test('interactive console requires the owner, an available directory and approva
   assert.equal((await call('open', { device, target: 'home' }, 'bob')).status, 404);
   assert.equal((await call('open', { device, target: 'project' })).status, 400);
   assert.equal((await call('devices', {})).devices[0].folderName, '');
+  assert.equal((await call('open', { device, target: 'home' })).status, 403);
+  const permit = 'a'.repeat(64);
   const peer = once(fake, 'connection');
-  const { id } = await call('open', { device, target: 'home' });
+  const { id } = await call('open', { device, target: 'home', permit });
   assert.match(id, /^[a-f0-9]{64}$/);
   const [socket] = await peer;
-  assert.equal((await once(socket, 'data'))[0].toString(), 'H');
+  assert.equal((await once(socket, 'data'))[0].toString(), 'h' + permit);
   assert.equal((await call('write', { id, data: 'eA==' })).status, 409);
   assert.equal((await call('open', { device, target: 'home' })).status, 409);
   for (const op of ['read', 'write', 'close']) assert.equal((await call(op, { id }, 'bob')).status, 404);
@@ -65,7 +82,7 @@ test('interactive console requires the owner, an available directory and approva
   assert.equal((await call('read', { id })).status, 404);
 
   const rejected = once(fake, 'connection');
-  const next = await call('open', { device, target: 'home' });
+  const next = await call('open', { device, target: 'home', permit });
   const [other] = await rejected;
   other.resume();
   other.end('denied\n');

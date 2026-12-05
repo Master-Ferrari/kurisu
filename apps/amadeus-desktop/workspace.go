@@ -50,7 +50,6 @@ type workspaceManager struct {
 	dialogAutoApprove bool
 	consoleSlot       chan struct{}
 	consoleCancel     context.CancelFunc
-	onConsoleRequest  func(owner, directory string) bool
 	onStatus          func(FolderStatus)
 	onApprove         func(root, command string) string // returns "once", "session", or "deny"
 }
@@ -328,17 +327,23 @@ func (m *workspaceManager) runOnce(ctx context.Context, client *http.Client, cfg
 	busy := make(chan struct{}, 1)
 
 	for newCh := range chans {
-		if rootHandle == nil && newCh.ChannelType() != "amadeus-console" {
+		if rootHandle == nil && newCh.ChannelType() != "amadeus-console-v2" {
 			_ = newCh.Reject(ssh.Prohibited, "папка не подключена")
 			continue
 		}
 		switch newCh.ChannelType() {
-		case "amadeus-console":
+		case "amadeus-console-v2":
 			select {
 			case m.consoleSlot <- struct{}{}:
 				go func(ch ssh.NewChannel) {
 					defer func() { <-m.consoleSlot }()
-					m.serveConsole(ctx, ch, ownerFromInvite(cfg.Invite), rootPath)
+					m.serveConsole(ctx, ch, rootPath, func(ctx context.Context, target, permit string) bool {
+						var result struct {
+							Ok bool `json:"ok"`
+						}
+						data := map[string]string{"device": sess.Device, "target": target, "permit": permit}
+						return m.postRelay(ctx, client, "/device/console-claim", data, sess.Token, &result) == nil && result.Ok
+					})
 				}(newCh)
 			default:
 				_ = newCh.Reject(ssh.ResourceShortage, "консоль уже открыта")

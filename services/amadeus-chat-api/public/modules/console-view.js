@@ -11,6 +11,9 @@ let current = null;
 let terminal;
 let resizeObserver;
 let deviceRequest = 0;
+let owner = '';
+const trust = document.querySelector('#trust');
+const code = document.querySelector('#code');
 const palette = (THEMES.find(t => t.id === localStorage.getItem(THEME_PREF_KEY)) || THEMES[0]).palette;
 for (const key of ['background', 'foreground', 'positive', 'muted']) {
   document.documentElement.style.setProperty('--' + key, palette[key]);
@@ -22,7 +25,7 @@ async function request(action, body) {
     body: JSON.stringify(body),
   });
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error || 'ошибка подключения');
+  if (!response.ok) throw Object.assign(new Error(result.error || 'ошибка подключения'), {status:response.status});
   return result;
 }
 
@@ -87,7 +90,7 @@ async function connect(device, target, label) {
   terminal?.dispose();
   terminal = null;
   container.hidden = true;
-  status.textContent = 'подтверди открытие консоли на выбранном пк';
+  status.textContent = 'подключение…';
   try {
     const result = await request('open', { device, target });
     session.id = result.id;
@@ -109,7 +112,7 @@ async function connect(device, target, label) {
         return;
       }
     }
-  } catch (err) { failure(session, err.message); }
+  } catch (err) { failure(session, err.message); if (err.status === 428) loadDevices(); }
 }
 
 async function loadDevices() {
@@ -117,9 +120,11 @@ async function loadDevices() {
   list.replaceChildren();
   status.textContent = 'загрузка…';
   try {
-    const [result, response] = await Promise.all([request('devices', {}), fetch('/app/api/me', { credentials: 'same-origin' })]);
+    const response = await fetch('/app/api/me', { credentials: 'same-origin' });
     if (!response.ok) throw new Error('не удалось загрузить устройства');
     const me = await response.json();
+    owner = me.owner;
+    const result = await request('devices', {});
     if (epoch !== deviceRequest) return;
     const devices = numberDevices(result.devices, me.pairedDevices || []);
     for (const d of devices) {
@@ -133,7 +138,14 @@ async function loadDevices() {
       list.append(btn);
     }
     status.textContent = devices.length ? '' : 'нет подключённых пк';
-  } catch (err) { if (epoch === deviceRequest) status.textContent = err.message; }
+  } catch (err) {
+    if (epoch !== deviceRequest) return;
+    if (err.status === 428) {
+      trust.hidden = false;
+      picker.hidden = true;
+      status.textContent = '';
+    } else status.textContent = err.message;
+  }
 }
 const local = document.querySelector('#local');
 const app = window.parent.go?.main?.App;
@@ -146,6 +158,33 @@ if (app?.EnableConsole) {
     } catch { status.textContent = 'не удалось подключить пк'; }
   };
 }
+const sendCode = document.querySelector('#request-code');
+const verify = document.querySelector('#verify');
+sendCode.onclick = async () => {
+  sendCode.disabled = true;
+  try {
+    const res = await fetch('/app/auth/request-code', { method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json'}, body:JSON.stringify({target:owner}) });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'не удалось отправить код');
+    document.querySelector('#code-entry').hidden = verify.hidden = false;
+    status.textContent = data.reused ? 'если прошлый код запрошен на другом устройстве, запроси новый через 10 секунд' : 'код отправлен в telegram';
+    code.focus();
+  } catch (err) { status.textContent = err.message; }
+  finally { sendCode.disabled = false; }
+};
+verify.onclick = async () => {
+  if (!code.value.trim()) { code.focus(); return; }
+  verify.disabled = true;
+  try {
+    await request('verify-code', {code:code.value.trim()});
+    code.value = '';
+    trust.hidden = true;
+    picker.hidden = false;
+    await loadDevices();
+  } catch (err) { status.textContent = err.message; }
+  finally { verify.disabled = false; }
+};
+code.onkeydown = e => { if (e.key === 'Enter' && !verify.disabled) verify.click(); };
 refresh.onclick = loadDevices;
 disconnect.onclick = () => { release(); status.textContent = 'соединение закрыто'; };
 window.addEventListener('pagehide', release);

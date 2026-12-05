@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	pty "github.com/aymanbagabas/go-pty"
@@ -46,9 +47,10 @@ func consoleDirectory(target string, project string) (string, error) {
 	return "", errors.New("неизвестная среда консоли")
 }
 
-func (m *workspaceManager) serveConsole(parent context.Context, request ssh.NewChannel, owner, project string) {
-	dir, err := consoleDirectory(string(request.ExtraData()), project)
-	if err != nil || owner == "" || m.onConsoleRequest == nil {
+func (m *workspaceManager) serveConsole(parent context.Context, request ssh.NewChannel, project string, claim func(context.Context, string, string) bool) {
+	target, permit, ok := strings.Cut(string(request.ExtraData()), ":")
+	dir, err := consoleDirectory(target, project)
+	if err != nil || !ok || len(permit) != 64 || claim == nil {
 		request.Reject(ssh.Prohibited, "консоль недоступна")
 		return
 	}
@@ -78,7 +80,7 @@ func (m *workspaceManager) serveConsole(parent context.Context, request ssh.NewC
 			}
 		}
 	}()
-	if !m.onConsoleRequest(owner, dir) || ctx.Err() != nil {
+	if !claim(ctx, target, permit) || ctx.Err() != nil {
 		io.WriteString(ch, "denied\n")
 		return
 	}

@@ -4,6 +4,7 @@ import { appendFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createRules } from './rules.mjs';
+import { consoleAccess } from './console-access.mjs';
 import { createEnrollment } from './enrollment.mjs';
 import { deviceSessions } from './device-sessions.mjs';
 import { readFileSync } from 'node:fs';
@@ -54,6 +55,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
   const sessions=deviceSessions(dataDir,clock,allowedUsers),{devices}=sessions;
   const enrollment=createEnrollment({adminKey,dataDir,clock,allowedUsers,sessions});
 
+  const consoleAuth = consoleAccess(adminKey, clock);
   const signInvite = (owner, topic) =>
     createHmac('sha256', adminKey).update(`kurisu-invite-v1/${owner}/${topic}`).digest('base64url');
   const signAppCookie = (owner, expSec) =>
@@ -373,6 +375,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
             'Cache-Control': 'no-store',
             'Set-Cookie': [
               'amadeus_app=; Path=/app; HttpOnly; Secure; SameSite=Strict; Max-Age=0',
+              'amadeus_controller=; Path=/app/api/console; HttpOnly; Secure; SameSite=Strict; Max-Age=0',
               'amadeus_admin=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0',
             ],
           }).end(JSON.stringify({ ok: true }));
@@ -380,8 +383,11 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
         }
         if (urlPath === '/app/auth/request-code' && req.method === 'POST') {
           const data = await body(req);
-          const r = await callChatApiJson('POST', '/app/auth/request-code', data);
-          res.writeHead(r.status, {'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(r.data));
+          const challenge = randomBytes(32).toString('hex');
+          const r = await callChatApiJson('POST', '/app/auth/request-code', {target:data.target, controllerChallenge:challenge});
+          const headers = {'Content-Type':'application/json','Cache-Control':'no-store'};
+          if (r.status === 200 && r.data?.ok && !r.data.reused) headers['Set-Cookie'] = consoleAuth.start(challenge);
+          res.writeHead(r.status, headers).end(JSON.stringify(r.data));
           return;
         }
         if (urlPath === '/app/auth/request-access' && req.method === 'POST') {
@@ -392,7 +398,9 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
         }
         if (urlPath === '/app/login-code' && req.method === 'POST') {
           const data = await body(req);
-          const r = await callChatApiJson('POST', '/internal/login-code/redeem', { code: data.code });
+          const challenge = consoleAuth.attempt(parseCookies(req.headers.cookie).amadeus_challenge);
+          const r = await callChatApiJson('POST', '/internal/login-code/redeem', { code: data.code, controllerChallenge:challenge });
+          if (r.data.telegramLogin) consoleAuth.finish(challenge);
           if (r.status !== 200 || !r.data?.ok || !r.data?.owner) {
             res.writeHead(r.status || 403, {
               'Content-Type': 'application/json',
@@ -412,7 +420,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
           res.writeHead(200, {
             'Content-Type': 'application/json',
             'Cache-Control': 'no-store',
-            'Set-Cookie': makeAppCookieHeader(owner),
+            'Set-Cookie': r.data.telegramLogin ? [makeAppCookieHeader(owner), consoleAuth.cookie(owner)] : makeAppCookieHeader(owner),
           }).end(JSON.stringify({ ok: true, owner, invite }));
           return;
         }
@@ -434,6 +442,33 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
         if (urlPath.startsWith('/app/api/')) {
           const owner = urlPath.startsWith('/app/api/console/') ? verifyAppCookie(req) : resolveAppOwner(req);
           if (!owner) fail(401, 'Authentication required');
+          if (urlPath.startsWith('/app/api/console/') && req.method === 'POST') {
+            if (req.headers['content-type']?.split(';')[0].trim() !== 'application/json') fail(415, 'требуется json');
+            if (urlPath === '/app/api/console/verify-code') {
+              const data = await body(req);
+              const challenge = consoleAuth.attempt(parseCookies(req.headers.cookie).amadeus_challenge);
+              if (!challenge) fail(403, 'запроси свежий код с этого устройства');
+              const r = await callChatApiJson('POST', '/internal/login-code/redeem', { code: data.code, controllerChallenge:challenge });
+              if (r.status !== 200 || !r.data?.telegramLogin || r.data.owner !== owner) fail(403, 'нужен код из telegram для этого аккаунта');
+              consoleAuth.finish(challenge);
+              res.writeHead(200, {'Set-Cookie':consoleAuth.cookie(owner),'Content-Type':'application/json','Cache-Control':'no-store'}).end('{"ok":true}');
+              return;
+            }
+            if (!consoleAuth.trusted(owner, parseCookies(req.headers.cookie).amadeus_controller)) fail(428, 'подтверди этот клиент через telegram');
+            if (urlPath === '/app/api/console/open') {
+              const { device, target } = await body(req);
+              const d = devices.get(device);
+              if (!d?.binding || d.owner !== owner || !d.tunnel || d.tunnel.destroyed || !d.mounted) fail(404, 'пк не подключён');
+              if (!['home','project'].includes(target) || (target === 'project' && !d.fullWorkspace)) fail(400, 'неверная среда');
+              const permit = consoleAuth.issue(owner, device, target);
+              let result;
+              try { result = await callChatApiJson('POST', urlPath, { device, target, permit }, owner); }
+              catch (err) { consoleAuth.discard(permit); throw err; }
+              if (result.status !== 200) consoleAuth.discard(permit);
+              res.writeHead(result.status, {'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(result.data));
+              return;
+            }
+          }
           proxyToChatApi(req, res, owner);
           return;
         }
@@ -505,7 +540,10 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
         const d = devices.get(data.device);
         if (!d?.binding || !(d.fullWorkspace || d.consoleOnly) || !timingSafeEqual(d.hash, digest(auth))) fail(403, 'Device disconnected');
         if (req.url === '/device/close') { sessions.remove(d); result = {ok: true}; }
-        else if (req.url === '/device/workspace-heartbeat') {
+        else if (req.url === '/device/console-claim') {
+          if (!d.mounted || !d.tunnel || d.tunnel.destroyed || !consoleAuth.consume(data.permit, d.owner, d.id, data.target)) fail(403, 'console grant rejected');
+          result = {ok:true};
+        } else if (req.url === '/device/workspace-heartbeat') {
           sessions.heartbeat(d);
           if (data.ready === true && d.tunnel && !d.tunnel.destroyed) {
             d.mounted = true;

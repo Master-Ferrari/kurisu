@@ -15,6 +15,12 @@
     <button id="local" hidden>(подключить этот пк)</button>
     <button id="refresh">(обновить)</button>
   </section>
+  <section id="trust" hidden aria-label="подтверждение устройства">
+    <p>подтверди этот клиент для доступа к консоли</p>
+    <button id="request-code">(получить код в telegram)</button>
+    <label id="code-entry" hidden>код из telegram <input id="code" autocomplete="one-time-code" maxlength="24"></label>
+    <button id="verify" hidden>(подтвердить)</button>
+  </section>
   <header><span id="status" role="status"></span><button id="disconnect" hidden>(отключиться)</button></header>
   <div id="terminal" hidden></div>
   <script defer src="/app/api/console/xterm.js"></script>

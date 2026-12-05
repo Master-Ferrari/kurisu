@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -25,8 +26,8 @@ type consoleTestRequest struct {
 	requests chan *ssh.Request
 }
 
-func (r consoleTestRequest) ChannelType() string                      { return "amadeus-console" }
-func (r consoleTestRequest) ExtraData() []byte                        { return []byte("project") }
+func (r consoleTestRequest) ChannelType() string                      { return "amadeus-console-v2" }
+func (r consoleTestRequest) ExtraData() []byte                        { return []byte("project:" + strings.Repeat("a", 64)) }
 func (r consoleTestRequest) Reject(ssh.RejectionReason, string) error { return r.channel.Close() }
 func (r consoleTestRequest) Accept() (ssh.Channel, <-chan *ssh.Request, error) {
 	return r.channel, r.requests, nil
@@ -44,15 +45,15 @@ func TestConsoleConsentAndDisconnect(t *testing.T) {
 		m.SetAutoApprove(true)
 		var called sync.WaitGroup
 		called.Add(1)
-		m.onConsoleRequest = func(owner, path string) bool {
+		claim := func(ctx context.Context, target, permit string) bool {
 			defer called.Done()
-			if owner != "test" || path != dir {
-				t.Errorf("unexpected confirmation: %s, %s", owner, path)
+			if target != "project" || permit != strings.Repeat("a", 64) {
+				t.Errorf("unexpected grant target %s", target)
 			}
 			return allow
 		}
 		done := make(chan struct{})
-		go func() { defer close(done); m.serveConsole(context.Background(), req, "test", dir) }()
+		go func() { defer close(done); m.serveConsole(context.Background(), req, dir, claim) }()
 		peer.SetDeadline(time.Now().Add(15 * time.Second))
 		line, err := bufio.NewReader(peer).ReadString('\n')
 		called.Wait()

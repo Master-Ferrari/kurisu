@@ -42,7 +42,7 @@ export async function handleAuthAndInternalRoutes({
   if (req.method === "POST" && pathname === "/internal/login-code/redeem") {
     authenticateInternalKeyOnly(req);
     const body = await readJsonBody(req);
-    const redeemed = loginCodes.redeem(body.code);
+    const redeemed = loginCodes.redeem(body.code, body.controllerChallenge);
     sendJson(res, 200, redeemed);
     return true;
   }
@@ -79,7 +79,7 @@ export async function handleAuthAndInternalRoutes({
       });
       return true;
     }
-    const issued = loginCodes.issue(info.id, 0);
+    const issued = loginCodes.issue(info.id, 0, { controllerChallenge: botToken && /^[a-f0-9]{64}$/.test(body.controllerChallenge || '') ? body.controllerChallenge : null });
     if (botToken) {
       const sent = await telegramSend(
         botToken,

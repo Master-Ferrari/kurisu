@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -54,8 +55,9 @@ func TestConsoleProxy(t *testing.T) {
 	}()
 	api.SetDeadline(time.Now().Add(4 * time.Second))
 	desktop.SetDeadline(time.Now().Add(4 * time.Second))
-	api.Write([]byte{'H'})
-	if name := <-opened; name != "amadeus-console/home" {
+	permit := strings.Repeat("a", 64)
+	api.Write([]byte("h" + permit))
+	if name := <-opened; name != "amadeus-console-v2/home:"+permit {
 		t.Fatal(name)
 	}
 	go io.WriteString(desktop, "ready\n")

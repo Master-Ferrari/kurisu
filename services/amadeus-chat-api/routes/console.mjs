@@ -5,7 +5,7 @@ import { readJsonBody, sendJson } from './helpers.mjs';
 
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
-const endReasons = { denied: 'доступ к консоли отклонён на пк', unsupported: 'обнови Amadeus на выбранном пк', unavailable: 'не удалось запустить терминал' };
+const endReasons = { denied: 'доступ к консоли отклонён', unsupported: 'обнови Amadeus на выбранном пк', unavailable: 'не удалось запустить терминал' };
 
 export function createConsoleSessions({ mountsRoot = '/run/amadeus-workspaces', listDevices }) {
   const sessions = new Map();
@@ -30,11 +30,12 @@ export function createConsoleSessions({ mountsRoot = '/run/amadeus-workspaces', 
     if (body.target === 'project' && !selected.shares?.length) fail(400, 'папка не подключена');
     for (const prior of sessions.values()) if (prior.device === device && prior.closed) close(prior);
     if ([...sessions.values()].some(s => s.device === device && !s.closed)) fail(409, 'консоль уже открыта');
+    if (typeof body.permit !== 'string' || !/^[a-f0-9]{64}$/.test(body.permit)) fail(403, 'требуется вход владельца через telegram');
     const socket = net.createConnection(path.join(mountsRoot, device, 'console.sock'));
     const s = { owner, device, socket, id: randomBytes(32).toString('hex'), chunks: [], size: 0, status: 'pending', greeting: Buffer.alloc(0) };
     sessions.set(s.id, s);
     touch(s);
-    socket.once('connect', () => socket.write(body.target === 'home' ? 'H' : 'P'));
+    socket.once('connect', () => socket.write((body.target === 'home' ? 'h' : 'p') + body.permit));
     socket.on('data', chunk => {
       if (s.status === 'pending') {
         const buf = Buffer.concat([s.greeting, chunk]);

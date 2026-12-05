@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/binary"
+	"encoding/hex"
 	"io"
 	"net"
 	"time"
@@ -18,15 +19,22 @@ func serveConsole(ctx context.Context, transport ssh.Conn, local net.Conn) {
 	local.SetReadDeadline(time.Now().Add(5 * time.Second))
 	input := bufio.NewReader(local)
 	selector, err := input.ReadByte()
-	if err != nil || (selector != 'P' && selector != 'H') {
+	if err != nil || (selector != 'p' && selector != 'h') {
 		return
 	}
 	target := "project"
-	if selector == 'H' {
+	if selector == 'h' {
 		target = "home"
 	}
 	local.SetDeadline(time.Now().Add(time.Hour))
-	ch, requests, err := transport.OpenChannel("amadeus-console", []byte(target))
+	var permit [64]byte
+	if _, err := io.ReadFull(input, permit[:]); err != nil {
+		return
+	}
+	if _, err := hex.DecodeString(string(permit[:])); err != nil {
+		return
+	}
+	ch, requests, err := transport.OpenChannel("amadeus-console-v2", []byte(target+":"+string(permit[:])))
 	if err != nil {
 		io.WriteString(local, "unsupported\n")
 		return

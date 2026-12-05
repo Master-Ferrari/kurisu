@@ -2,11 +2,12 @@
 :root{color-scheme:dark;font:14px/1.35 'PT Mono',monospace;background:var(--background,#130e20);color:var(--foreground,#eee2ee)}
 *{box-sizing:border-box}
 body{margin:0;height:100vh;display:flex;flex-direction:column}
-#picker{padding:.25em .5em;overflow:auto}
+#picker,#trust{padding:.25em .5em;overflow:auto}
 p{margin:.25em 0 .75em}
 button{font:inherit;color:var(--positive,#ffb4d1);background:transparent;border:0;text-align:left;cursor:pointer;padding:.25em .5em}
 button:focus-visible{outline:1px solid currentColor}
 #devices button{display:block}
+#trust input{font:inherit;color:inherit;background:transparent;border:1px solid var(--muted)}
 header{display:flex;align-items:center;gap:.4em;padding:0 .5em;color:var(--muted,#9b83ad)}
 #status{flex:1;overflow-wrap:anywhere}
 #terminal{flex:1;min-height:0;overflow:hidden}

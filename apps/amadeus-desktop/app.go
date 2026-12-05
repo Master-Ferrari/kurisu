@@ -56,17 +56,6 @@ func NewApp() *App {
 			return app.requestUserApproval(root, command)
 		},
 	)
-	app.ws.onConsoleRequest = func(owner, directory string) bool {
-		const allow = "Yes"
-		const deny = "No"
-		answer, err := runtime.MessageDialog(app.ctx, runtime.MessageDialogOptions{
-			Type: runtime.QuestionDialog, Title: "Amadeus",
-			Message: "открыть интерактивную консоль для аккаунта " + owner + "?\n" +
-				"пользователь получит доступ с правами вашей учётной записи.\nначальная папка: " + directory,
-			Buttons: []string{allow, deny}, DefaultButton: deny, CancelButton: deny,
-		})
-		return err == nil && answer == allow
-	}
 	return app
 }
 
@@ -189,7 +178,7 @@ func (a *App) consumeSSEOnce(ctx context.Context) error {
 	return scanner.Err()
 }
 
-const appVersion = "2.2.0"
+const appVersion = "2.2.1"
 
 func (a *App) GetAppVersion() string {
 	return appVersion
@@ -207,6 +196,7 @@ func (a *App) Logout() error {
 	}
 	a.sseMu.Unlock()
 	a.ws.Disconnect()
+	a.forgetController()
 	a.cfg.Invite = ""
 	_ = saveConfig(a.cfg)
 	if jar, err := cookiejar.New(nil); err == nil {
@@ -253,6 +243,7 @@ func (a *App) LoginWithCode(code string) error {
 	if err := validateInvite(parsed.Invite); err != nil {
 		return errors.New("Сервер вернул некорректный инвайт")
 	}
+	a.rememberController(parsed.Owner, res.Cookies())
 	a.cfg.Invite = parsed.Invite
 	a.cfg.DeviceKey = normalizeDeviceKey(a.cfg.DeviceKey, a.cfg.Invite)
 	_ = saveConfig(a.cfg)
@@ -603,6 +594,9 @@ func (a *App) ProxyHandler() http.Handler {
 		}
 		upReq.Header.Set("User-Agent", "Amadeus/2.0")
 
+		if strings.HasPrefix(targetPath, "/app/api/console/") {
+			a.restoreController(upReq.URL)
+		}
 		upRes, err := a.httpClient.Do(upReq)
 		if deadline != nil {
 			deadline.Stop()
@@ -616,6 +610,9 @@ func (a *App) ProxyHandler() http.Handler {
 			return
 		}
 		defer upRes.Body.Close()
+		if targetPath == "/app/api/console/verify-code" && upRes.StatusCode == http.StatusOK {
+			a.rememberController(ownerFromInvite(a.cfg.Invite), upRes.Cookies())
+		}
 
 		for k, vals := range upRes.Header {
 			kl := strings.ToLower(k)
