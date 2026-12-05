@@ -2531,10 +2531,7 @@ function buildMainItems() {
     const gsOpen = Boolean(state.globalSearch?.open);
     const consoleRows = state.me?.consoleEnabled || state.pcMount?.consoleActive ? 2 : 0;
     const listBottom = panelH - 9 - consoleRows;
-    const sbDividers = gsOpen
-      ? [2, 4, panelH - 9, panelH - 7, panelH - 5, panelH - 3]
-      : [2, panelH - 9, panelH - 7, panelH - 5, panelH - 3];
-    if (consoleRows) sbDividers.push(listBottom);
+    const sbDividers = gsOpen ? [2, 4, listBottom] : [2, listBottom];
     items.push({
       id: 'box-sidebar',
       type: 'box',
