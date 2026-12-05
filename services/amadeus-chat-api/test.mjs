@@ -2803,6 +2803,21 @@ test("Standalone Telegram poller handles DM, topics, commands, voice STT, status
     assert.equal(file.name, "Amadeus-Windows.exe");
     assert.equal(file.size, 7 + 128);
     assert.ok((await file.text()).startsWith("fixtureKURISU-CONNECT/1\ntest-invite\n"));
+
+    const iosCallback = { from, message: msg, data: "amadeus:ios" };
+    await telegramPoller.processUpdate({ callback_query: { ...iosCallback, id: "ios_web" } });
+    const web = tgCalls.findLast(call => call.method === "sendMessage").body;
+    assert.match(web.text, /https:\/\/amadeus\.master-ferrari\.com\/app\//);
+    assert.match(web.text, /логин Telegram/);
+    assert.equal(web.reply_markup, undefined);
+
+    fs.writeFileSync(path.join(tmp, "Amadeus-iOS.ipa"), "ipa fixture");
+    await telegramPoller.processUpdate({ callback_query: { ...iosCallback, id: "ios_file" } });
+    const ios = tgCalls.findLast(call => call.method === "sendDocument").body;
+    assert.equal(ios.get("document").name, "Amadeus-iOS.ipa");
+    assert.match(ios.get("caption"), /^Но, скорее всего, установить этот файл прямо из Telegram не выйдет/);
+    assert.ok(ios.get("caption").endsWith(web.text));
+    assert.equal(ios.has("reply_markup"), false);
   } finally {
     shutdown();
     await new Promise((r) => server.close(r));

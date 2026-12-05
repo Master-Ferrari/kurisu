@@ -585,7 +585,9 @@ export function createTelegramPoller({
           buttons: REGEN_BUTTONS,
         });
       } else if (action === "ios") {
-        const issued = loginCodes.issue(owner, threadId);
+        const safariInstructions =
+          "https://amadeus.master-ferrari.com/app/\n\nВ Safari нажми «Поделиться» → «На экран Домой» → «Добавить».\n\n" +
+          "Для входа введи свой логин Telegram. Бот пришлёт код в личные сообщения.";
         let ipaBytes = null;
         try {
           ipaBytes = await fsp.readFile(path.join(distRoot, "Amadeus-iOS.ipa"));
@@ -593,19 +595,10 @@ export function createTelegramPoller({
         if (ipaBytes) {
           await sendDocumentBytes(owner, threadId, { name: "Amadeus-iOS.ipa", bytes: ipaBytes }, {
             replyToMessageId: msgId,
-            caption:
-              `<b>Amadeus для iOS</b>\n\nКод для входа: <code>${issued.code}</code>\n\n` +
-              `<b>Safari PWA:</b> https://amadeus.master-ferrari.com/app/ → «Поделиться» → «На экран Домой».`,
-            parseMode: "HTML",
-            buttons: REGEN_BUTTONS,
+            caption: "Но, скорее всего, установить этот файл прямо из Telegram не выйдет. Так что перейди по ссылке в Safari.\n\n" + safariInstructions,
           });
         } else {
-          await sendText(
-            owner,
-            threadId,
-            `Amadeus для iOS (Safari PWA):\nhttps://amadeus.master-ferrari.com/app/\n«Поделиться» → «На экран Домой».\n\nКод для входа: ${issued.code}`,
-            { buttons: REGEN_BUTTONS }
-          );
+          await sendText(owner, threadId, safariInstructions, { replyToMessageId: msgId });
         }
       } else {
         const arch = action === "intel" ? "x86_64" : "arm64";

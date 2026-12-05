@@ -1178,30 +1178,22 @@ export default {
               buttons: REGEN_BUTTONS,
             });
           } else if (action === "ios") {
-            const code = await issueLoginCode(ctx.senderId, ctx.threadId ?? 0);
-            const iosCaption =
-              `<b>Amadeus для iOS</b>\n\n` +
-              `Код для входа: <code>${code}</code>\n\n` +
-              `<b>Вариант 1 (без переподписи, Safari PWA):</b>\n` +
-              `Открой https://amadeus.master-ferrari.com/app/ в Safari → «Поделиться» → «На экран Домой».\n\n` +
-              `<b>Вариант 2 (нативный .ipa):</b>\n` +
-              `Установи файл выше через AltStore / SideStore / Sideloadly / TrollStore.`;
+            const safariInstructions =
+              "https://amadeus.master-ferrari.com/app/\n\nВ Safari нажми «Поделиться» → «На экран Домой» → «Добавить».\n\n" +
+              "Для входа введи свой логин Telegram. Бот пришлёт код в личные сообщения.";
             let ipaFile = null;
             try {
               ipaFile = await readIosIpaFile();
             } catch {}
             if (ipaFile) {
               await sendDocument(token, ctx, ipaFile, {
-                caption: iosCaption,
-                parseMode: "HTML",
-                buttons: REGEN_BUTTONS,
+                caption: "Но, скорее всего, установить этот файл прямо из Telegram не выйдет. Так что перейди по ссылке в Safari.\n\n" + safariInstructions,
               });
             } else {
               await sendTelegramMessage(token, {
                 chatId: ctx.callback.chatId,
                 threadId: ctx.threadId,
-                text: `Amadeus для iOS (Safari PWA):\nhttps://amadeus.master-ferrari.com/app/\n«Поделиться» → «На экран Домой».\n\nКод для входа: ${code}`,
-                buttons: REGEN_BUTTONS,
+                text: safariInstructions,
               });
             }
           } else {
