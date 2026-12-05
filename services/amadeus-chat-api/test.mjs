@@ -894,6 +894,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       const usageSnapshot = await engine.readContextUsage({ session, workspaceEnv });
       assert.equal(usageSnapshot.contextUsed, 321);
       assert.equal(usageSnapshot.contextLimit, 16000);
+      assert.match(initial, /амадеус это моя утилита для облегчения доступа к моим пет репозиториям/);
       assert.match(initial, /read_persona/);
       assert.match(initial, /workspace A/);
       assert.equal(initial.includes("amadeus.update_steps"), kind === "codex");
@@ -1913,6 +1914,7 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
 
     const ownLegacyRes = JSON.parse(mcpResponses[3].result.content[0].text);
     assert.equal(ownLegacyRes.ok, true);
+    assert.ok(!Object.hasOwn(ownLegacyRes.chat, "engine"));
     assert.equal(ownLegacyRes.chat.state, "archived_readonly");
     assert.equal(ownLegacyRes.messages.length, 2);
     assert.match(ownLegacyRes.messages[1].text, /24785/);
@@ -1947,7 +1949,7 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
     assert.equal(info.chat.ref, chatARef);
     assert.equal(info.chat.projectId, project.id);
     assert.equal(info.chat.model, "openai/example-3");
-    assert.equal(info.chat.engine, "codex");
+    assert.ok(!Object.hasOwn(info.chat, "engine"));
     const page = await tool("list_models", { query: "EXAMPLE" });
     assert.equal(page.models.length, 10);
     assert.equal(page.nextOffset, 10);
@@ -1975,7 +1977,10 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
     assert.equal((await sessions()).length, afterEmpty.length);
     fs.writeFileSync(path.join(tmp, "admin-users.json"), JSON.stringify({ [ADMIN_OWNER]: { agy: true } }));
     const switched = await tool("create_chat", { engine: "agy" });
-    assert.equal(switched.chat.activeModel, "agy/example");
+    const other = await tool("read_chat", { ref: switched.chat.ref });
+    assert.equal(other.chat.activeModel, "example");
+    assert.ok(!Object.hasOwn(other.chat, "engine"));
+    assert.deepEqual(switched.chat, other.chat);
     const child = await tool("create_chat", { projectId: null, model: "example-7", message: "child task", waitForReply: true });
     assert.equal(child.chat.activeModel, "openai/example-7");
     assert.ok(child.reply.text.includes(chatARef));

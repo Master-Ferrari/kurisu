@@ -97,12 +97,14 @@ export async function handleInternalToolsRoutes({
 
   function buildChatStateSummary(sess, { isLegacy = false } = {}) {
     if (!sess) return null;
-    if (isLegacy || sess.legacy) {
+    const archived = isLegacy || sess.legacy;
+    const defaultModel = archived ? "archived" : (sess.engine === "agy" ? "gemini-4-neon" : "openai/gpt-6.2-astra");
+    const activeModel = (sess.model || defaultModel).replace(/^(?:agy|codex|openai-codex|antigravity)\//i, "");
+    if (archived) {
       return {
         ref: sess.legacyRef || sess.chatRef || "",
         title: sess.title || "архивный диалог",
-        engine: sess.source === "agy" || sess.engine === "agy" ? "antigravity" : "codex",
-        activeModel: sess.model || "archived",
+        activeModel,
         thinkingLevel: sess.thinkingLevel || "medium",
         readOnly: true,
         state: "archived_readonly",
@@ -117,16 +119,14 @@ export async function handleInternalToolsRoutes({
     return {
       ref: sess.chatRef,
       title: sess.title,
-      engine: sess.engine === "agy" ? "antigravity" : "codex",
-      activeModel:
-        sess.model || (sess.engine === "agy" ? "agy/gemini-4-neon" : "openai/gpt-6.2-astra"),
+      activeModel,
       thinkingLevel: sess.thinkingLevel || "medium",
       readOnly: Boolean(sess.readOnly),
       workspaceMode: sess.workspace?.mode || "none",
       state,
       ...(liveRun
         ? {
-            activeStatus: liveRun.status || "выполняется…",
+            activeStatus: (liveRun.status || "выполняется…").replace(/^(запуск среды|ожидание очереди) (?:agy|codex)…$/, "$1…"),
             elapsedSeconds: Math.max(0, Math.round((Date.now() - liveRun.startedAt) / 1000)),
             ...(liveRun.text
               ? { streamingPreview: String(liveRun.text).slice(-600) }
@@ -344,7 +344,7 @@ export async function handleInternalToolsRoutes({
       const project = callerSession.projectId && projectsStore.getForOwner(callerSession.projectId, scope.owner);
       const summary = buildChatStateSummary(callerSession);
       sendJson(res, 200, { ok: true, chat: {
-        ref: summary.ref, title: summary.title, engine: callerSession.engine, model: summary.activeModel,
+        ref: summary.ref, title: summary.title, model: summary.activeModel,
         projectId: project?.id || null, projectName: project?.name || null,
         thinkingLevel: summary.thinkingLevel, state: summary.state, workspaceMode: summary.workspaceMode,
         readOnly: summary.readOnly, autoApprove: callerSession.autoApprove, pinned: callerSession.pinned,
@@ -509,7 +509,7 @@ export async function handleInternalToolsRoutes({
           runId: started.runId,
           chat: buildChatStateSummary(freshTarget),
           hint: queuedBehindCaller
-            ? "Сообщение в очереди agy. Ход начнётся после освобождения движка. Проверить ответ можно через read_chat."
+            ? "Сообщение в очереди. Ход начнётся, когда завершится текущий. Проверить ответ можно через read_chat."
             : "Сообщение доставлено, ход запущен в фоне. Проверить ответ можно через read_chat.",
         });
         return true;

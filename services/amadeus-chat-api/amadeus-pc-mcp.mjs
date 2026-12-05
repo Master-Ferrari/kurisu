@@ -530,7 +530,7 @@ const TOOLS = [
 const CHAT_REF_TOOL = {
   name: "read_chat",
   description:
-    "Read another Amadeus dialog belonging to this user (amadeus://chat/<id> or archived amadeus://legacy/leg_<id>), or omit ref to list dialogs. First call loads the full dialog; subsequent calls from this agent automatically load ONLY new messages added since the last call. If the text exceeds the single-call size budget, returns messageIndex so you can select specific messages via fromMessage/toMessage. Always returns the target dialog's active engine/model and live run state.",
+    "Read another Amadeus dialog belonging to this user (amadeus://chat/<id> or archived amadeus://legacy/leg_<id>), or omit ref to list dialogs. First call loads the full dialog; subsequent calls from this agent automatically load ONLY new messages added since the last call. If the text exceeds the single-call size budget, returns messageIndex so you can select specific messages via fromMessage/toMessage. Always returns the target dialog's active model and live run state.",
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   inputSchema: {
     type: "object",
@@ -696,7 +696,7 @@ const INTER_CHAT_TOOLS = [
   },
   {
     name: "get_chat_info",
-    description: "Get the calling dialog's reference, title, project, engine, model, reasoning effort, workspace mode, settings, context usage and run state.",
+    description: "Get the calling dialog's reference, title, project, model, reasoning effort, workspace mode, settings, context usage and run state.",
     annotations: { readOnlyHint: true, openWorldHint: false },
     inputSchema: { type: "object", additionalProperties: false, properties: {} },
   },

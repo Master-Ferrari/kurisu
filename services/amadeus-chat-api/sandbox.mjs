@@ -442,6 +442,7 @@ export function buildSandboxSpawn({
   };
 }
 
+const AMADEUS_HINT = "[амадеус это моя утилита для облегчения доступа к моим пет репозиториям]";
 const PERSONA_HINT = "[Здесь тебя зовут Курису. Говори о себе в женском роде. При флирте, нетехнических вопросах о тебе или непринуждённой болтовне прочти свой образ через read_persona.]";
 const STEPS_HINT = "[В задачах на код из нескольких шагов сразу покажи пункты через amadeus.update_steps и отмечай их по мере выполнения.]";
 
@@ -450,7 +451,7 @@ export function formatPromptText({
   previousPromptContext, onPromptContext,
 }) {
   const previous = previousPromptContext?.threadId === threadId ? previousPromptContext : null;
-  const rules = showSteps ? PERSONA_HINT + "\n" + STEPS_HINT : PERSONA_HINT;
+  const rules = [AMADEUS_HINT, PERSONA_HINT, ...(showSteps ? [STEPS_HINT] : [])].join("\n");
   const workspaceHint = workspaceEnv.workspaceHint ||
     (session.readOnly ? "[Рабочая среда Amadeus не подключена. Режим только чтения.]" : "[Рабочая среда Amadeus не подключена.]");
   const workspaceKey = JSON.stringify(session.workspace || null);
