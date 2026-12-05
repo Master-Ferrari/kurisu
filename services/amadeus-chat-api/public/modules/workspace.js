@@ -199,6 +199,14 @@ export function formatWorkspaceSummary(ws, devices = [], fallbackPc = 'пк') {
   return items.map(it => fmtOne(it, true)).filter(Boolean).join(' + ') || 'без среды';
 }
 
+export function formatComposerWorkspace(ws, devices = []) {
+  return workspaceItems(ws).map(item => {
+    if (item.mode !== 'pc') return formatWorkspaceSummary(item, devices);
+    const number = item.number || findWorkspaceDevice(item, devices)?.number;
+    return number ? 'пк' + number : 'пк';
+  }).join(' + ') || 'без среды';
+}
+
 export function formatWorkspaceBadge(ws, devices = [], fitTextFn = (s) => s, fallbackPc = 'пк') {
   const items = workspaceItems(ws);
   if (!items.length) return '[среда:без среды]';

@@ -43,6 +43,7 @@ import { createSpeechPlayer } from './modules/speech.js';
 import {
   connectionTokens,
   findWorkspaceDevice,
+  formatComposerWorkspace,
   formatWorkspaceSummary,
   numberDevices,
   pcDisplayName,
@@ -1063,6 +1064,11 @@ function activeThinkingOptions(session = null) {
   const s = activeSession();
   if (Array.isArray(s?.thinkingOptions) && s.thinkingOptions.length) return s.thinkingOptions;
   return ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+}
+
+function effectiveThinking(level) {
+  const options = activeThinkingOptions();
+  return options.includes(level) ? level : options[0];
 }
 
 function computeGridSize() {
@@ -2814,9 +2820,12 @@ function buildMainItems() {
     composerHint = isSelfChatActive() ? 'написать' : 'ответить курису';
     if (showComposerSelfBtn && activeSessForLayout) {
       const model = sessionModelId(activeSessForLayout, state).split('/').pop().replace(/^agy:/i, '');
-      const workspace = formatWorkspaceSummary(activeSessForLayout.workspace, state.me?.devices, getDeviceDisplayName(state));
+      const effort = effectiveThinking(state.thinking);
+      const suffix = effort ? '·' + effort : '';
       const hintWidth = inputW - 1;
-      composerHint += '\n' + fitText(model, hintWidth, true) + '\n' + fitText(workspace, hintWidth, true);
+      const modelLine = fitText(model, hintWidth - textWidth(suffix), true) + suffix;
+      const workspace = formatComposerWorkspace(activeSessForLayout.workspace, state.me?.devices);
+      composerHint += '\n' + modelLine + '\n' + fitText(workspace, hintWidth, true);
     }
   }
 
@@ -5813,8 +5822,7 @@ async function sendMessage(overrideText = null, opts = null) {
         ? s.tgMirrorEnabled
         : s.source === 'telegram' && pane.mirrorTelegram)
   );
-  const thinkOpts = activeThinkingOptions();
-  const thinking = thinkOpts.length ? (thinkOpts.includes(pane.thinking) ? pane.thinking : thinkOpts[0]) : undefined;
+  const thinking = effectiveThinking(pane.thinking);
 
   if (!isOverride) {
     if (pane.draftSaveTimers[pane.activeKey]) {
