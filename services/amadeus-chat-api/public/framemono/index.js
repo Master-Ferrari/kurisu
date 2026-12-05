@@ -407,6 +407,8 @@ export class FrameMono {
     palette = {},
     label = 'text interface',
     onBeforeCells = null,
+    scrollHost = null,
+    viewportRows = rows,
   } = {}) {
     this.grid = new Grid(columns, rows);
     for (const value of [cellWidth, cellHeight, fontSize]) {
@@ -421,6 +423,8 @@ export class FrameMono {
       fontFamily,
       boxGap: Math.max(0, Math.min(4, Number.isFinite(Number(boxGap)) ? Math.round(Number(boxGap)) : 2)),
       onBeforeCells,
+      scrollHost,
+      viewportRows,
     });
     this.palette = { ...defaults, ...palette };
     this.items = [];
@@ -1744,9 +1748,9 @@ export class FrameMono {
         boxGap: this.boxGap,
         palette: this.palette,
         label: item.label ?? item.id,
+        scrollHost: el,
+        viewportRows: item.height,
       }).mount(el);
-      view.scrollHost = el;
-      view.viewportRows = item.height;
       entry = { el, view, item };
       this.nodes.set(item.id, entry);
       this.layer.append(el);
