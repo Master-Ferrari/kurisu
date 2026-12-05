@@ -2824,6 +2824,35 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       );
 
       if (isThisMachine && native) {
+        const selectFolder = async (path) => {
+          if (m.pickingFolder) return;
+          m.pickingFolder = true;
+          try {
+            const st = await (path ? native.connectFolder(path) : native.pickFolder());
+            if (!st?.localPath) return;
+            updatePcStatus(st);
+            const devLbl = String(st.deviceLabel || localDevLabel || dev?.label || '').trim();
+            const matched = findWorkspaceDevice({ mode: 'pc', bindingId: st.bindingId, deviceId: st.deviceId, deviceLabel: devLbl }, devicesList) || dev;
+            const pickedPc = {
+              mode: 'pc',
+              localPath: st.localPath,
+              name: st.name,
+              deviceLabel: devLbl || 'пк',
+              ...(matched?.bindingId ? { bindingId: matched.bindingId } : dev?.bindingId ? { bindingId: dev.bindingId } : {}),
+              ...(matched?.deviceId ? { deviceId: matched.deviceId } : dev?.deviceId ? { deviceId: dev.deviceId } : {}),
+            };
+            m.draftsByTab[tab] = { ...pickedPc };
+            m.draftWs = upsertWorkspaceItem(m.draftWs, pickedPc, devicesList);
+            delete m.folderPathInput;
+          } catch (err) {
+            const detail = typeof err === 'string' ? err.trim() : err?.message;
+            m.folderPathInput = path || '';
+            showNotice(detail ? 'ошибка выбора папки: ' + detail : 'не удалось выбрать папку');
+          } finally {
+            m.pickingFolder = false;
+            draw();
+          }
+        };
         items.push({
           id: 'wsp-pick',
           type: 'button',
@@ -2831,30 +2860,21 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
           y: bodyTop + 4,
           text: '[выбрать папку]',
           color: PALETTE.positive,
-          onActivate: async () => {
-            try {
-              const st = await native.pickFolder();
-              if (st) updatePcStatus(st);
-              if (st?.localPath) {
-                const devLbl = String(st.deviceLabel || localDevLabel || dev?.label || '').trim();
-                const matched = findWorkspaceDevice({ mode: 'pc', bindingId: st.bindingId, deviceId: st.deviceId, deviceLabel: devLbl }, devicesList) || dev;
-                const pickedPc = {
-                  mode: 'pc',
-                  localPath: st.localPath,
-                  name: st.name,
-                  deviceLabel: devLbl || 'пк',
-                  ...(matched?.bindingId ? { bindingId: matched.bindingId } : dev?.bindingId ? { bindingId: dev.bindingId } : {}),
-                  ...(matched?.deviceId ? { deviceId: matched.deviceId } : dev?.deviceId ? { deviceId: dev.deviceId } : {}),
-                };
-                m.draftsByTab[tab] = { ...pickedPc };
-                m.draftWs = upsertWorkspaceItem(m.draftWs, pickedPc, devicesList);
-                draw();
-              }
-            } catch (err) {
-              showNotice('ошибка выбора папки: ' + err.message);
-            }
-          },
+          onActivate: () => selectFolder(),
         });
+        if (m.folderPathInput !== undefined) {
+          const connect = () => {
+            const path = m.folderPathInput.trim();
+            if (path) return selectFolder(path);
+          };
+          items.push(
+            { id: 'wsp-path-input', type: 'input', x: rightX, y: bodyTop + 1, width: rightW,
+              value: m.folderPathInput, placeholder: 'полный путь к папке', label: 'полный путь к папке',
+              onInput: value => { m.folderPathInput = value; }, onSubmit: connect },
+            { id: 'wsp-connect-path', type: 'button', x: rightX, y: bodyTop + 5,
+              text: '[подключить путь]', color: PALETTE.muted, onActivate: connect }
+          );
+        }
       } else {
         items.push({
           id: 'wsp-webhint',
