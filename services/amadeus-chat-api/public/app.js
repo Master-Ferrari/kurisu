@@ -1775,28 +1775,6 @@ function buildSessionItems(innerW) {
     y++;
   };
 
-  items.push({
-    id: 'btn-new-custom-project',
-    type: 'button',
-    x: 1,
-    y: y++,
-    text: '[новый проект]',
-    color: PALETTE.muted,
-    onActivate: () => {
-      state.modal = {
-        kind: 'project-create',
-        name: '',
-        workspace: { mode: 'none' },
-        engine: 'openclaw',
-        model: '',
-        thinkingLevel: '',
-        busy: false,
-      };
-      draw();
-      setTimeout(() => frame.focus('pc-input'), 0);
-    },
-  });
-  y++;
 
   const canReorder = projectsList.length > 1;
   const hoverOnly = window.matchMedia('(hover: hover)').matches;
@@ -2529,9 +2507,16 @@ function buildMainItems() {
   } else {
     // 1. Left Rounded Panel (Sidebar — full-width when in narrow-window swap mode)
     const gsOpen = Boolean(state.globalSearch?.open);
-    const consoleRows = state.me?.consoleEnabled || state.pcMount?.consoleActive ? 2 : 0;
-    const listBottom = panelH - 9 - consoleRows;
-    const sbDividers = gsOpen ? [2, 4, listBottom] : [2, listBottom];
+    const showConsole = state.me?.consoleEnabled || state.pcMount?.consoleActive;
+    const createRow = gsOpen ? 5 : 3;
+    const sessTopOffset = createRow + 2;
+    const navCount = showConsole ? 4 : 3;
+    const navSpacing = panelH - sessTopOffset >= 2 * navCount + 2 ? 2 : 1;
+    const navStart = panelH - 2 - (navCount - 1) * navSpacing;
+    const scrollNavigation = navStart - 1 <= sessTopOffset;
+    const listBottom = scrollNavigation ? panelH - 1 : navStart - 1;
+    const sbDividers = gsOpen ? [2, 4] : [2];
+    if (!scrollNavigation) sbDividers.push(listBottom);
     items.push({
       id: 'box-sidebar',
       type: 'box',
@@ -2543,23 +2528,22 @@ function buildMainItems() {
       dividers: sbDividers,
     });
 
-    // Top row: [новый диалог] on left, [поиск] pinned to the right edge of the sidebar box
-    const newBtnTxt = '[новый диалог]';
-    const newBtnW = textWidth(newBtnTxt);
-    const searchBtnTxt = sidebarW >= 28 ? '[поиск]' : '[⌕]';
-    const searchBtnW = textWidth(searchBtnTxt);
-    const searchBtnX = Math.max(2 + newBtnW + 1, sidebarW - searchBtnW - 2);
+    const limitsOpen = state.modal?.kind === 'limits';
+    const limitsText = limitsOpen && sidebarW >= 17 ? '[● лимиты]' : '[лимиты]';
+    const searchBtnX = 2 + textWidth(limitsText) + 1;
+    const searchBtnTxt = searchBtnX + textWidth('[поиск]') < sidebarW ? '[поиск]' : '[⌕]';
     const artActive = state.rightView === 'artifacts';
     const storageActive = state.rightView === 'storage';
     items.push(
       {
-        id: 'btn-new-proj',
+        id: 'btn-limits',
         type: 'button',
         x: 2,
         y: panelTop + 1,
-        text: newBtnTxt,
-        color: PALETTE.muted,
-        onActivate: () => openNewDialogModal({ projectId: '' }),
+        text: limitsText,
+        color: limitsOpen ? PALETTE.positive : PALETTE.muted,
+        bg: limitsOpen ? PALETTE.activeBg : undefined,
+        onActivate: () => openLimitsModal(),
       },
       {
         id: 'btn-global-search',
@@ -2572,6 +2556,21 @@ function buildMainItems() {
         onActivate: () => {
           if (state.globalSearch.open) closeGlobalSearch();
           else openGlobalSearch();
+        },
+      },
+      {
+        id: 'btn-new-dialog', type: 'button', x: 2, y: panelTop + createRow,
+        text: '[новый диалог]', color: PALETTE.muted,
+        onActivate: () => openNewDialogModal({ projectId: '' }),
+      },
+      {
+        id: 'btn-new-custom-project', type: 'button', x: 2, y: panelTop + createRow + 1,
+        text: '[новый проект]', color: PALETTE.muted,
+        onActivate: () => {
+          state.modal = { kind: 'project-create', name: '', workspace: { mode: 'none' },
+            engine: 'openclaw', model: '', thinkingLevel: '', busy: false };
+          draw();
+          setTimeout(() => frame.focus('pc-input'), 0);
         },
       }
     );
@@ -2608,34 +2607,21 @@ function buildMainItems() {
 
     // Integrate scrollbar into right border of box-sidebar (x=1, width=sidebarW-1 -> rail on col sidebarW-1)
     const sessScrollW = Math.max(10, sidebarW - 1);
-    const sessTopOffset = gsOpen ? 5 : 3;
     const sessH = Math.max(1, listBottom - sessTopOffset);
     const sessBuilt = buildSessionItems(sessScrollW - 1);
     const selfActive = isSelfChatActive();
-    const limitsOpen = state.modal?.kind === 'limits';
-    if (consoleRows) items.push({
-      id: 'btn-console', type: 'button', x: 2, y: panelTop + listBottom + 1,
-      width: Math.max(10, sidebarW - 4), fullHitWidth: true, text: state.pcMount?.consoleActive ? '[закрыть доступ к консоли]' : '[открыть консоль]',
+    const navItems = [];
+    if (showConsole) navItems.push({
+      id: 'btn-console', type: 'button', x: 2,
+      width: Math.max(10, sidebarW - 4), fullHitWidth: true, text: state.pcMount?.consoleActive ? '[закрыть доступ к консоли]' : '[консоль]',
       color: state.rightView === 'console' ? PALETTE.positive : PALETTE.muted,
       onActivate: state.pcMount?.consoleActive ? () => getNative()?.stopConsole() : openConsoleView,
     });
-    items.push(
-      {
-        id: 'scroll-sessions',
-        type: 'scroll',
-        x: 1,
-        y: panelTop + sessTopOffset,
-        width: sessScrollW,
-        height: sessH,
-        label: 'список диалогов',
-        contentRows: sessBuilt.contentRows,
-        items: sessBuilt.items,
-      },
+    navItems.push(
       {
         id: 'btn-selfchat',
         type: 'button',
         x: 2,
-        y: panelTop + panelH - 8,
         width: Math.max(10, sidebarW - 4),
         fullHitWidth: true,
         text: selfActive ? '[● самочат]' : '[самочат]',
@@ -2644,22 +2630,9 @@ function buildMainItems() {
         onActivate: () => openSelfChat(),
       },
       {
-        id: 'btn-limits',
-        type: 'button',
-        x: 2,
-        y: panelTop + panelH - 6,
-        width: Math.max(10, sidebarW - 4),
-        fullHitWidth: true,
-        text: limitsOpen ? '[● лимиты]' : '[лимиты]',
-        color: limitsOpen ? PALETTE.positive : PALETTE.muted,
-        bg: limitsOpen ? PALETTE.activeBg : undefined,
-        onActivate: () => openLimitsModal(),
-      },
-      {
         id: 'btn-artifacts',
         type: 'button',
         x: 2,
-        y: panelTop + panelH - 4,
         width: Math.max(10, sidebarW - 4),
         fullHitWidth: true,
         text: artActive ? '[● артефакты]' : '[артефакты]',
@@ -2671,7 +2644,6 @@ function buildMainItems() {
         id: 'btn-storage',
         type: 'button',
         x: 2,
-        y: panelTop + panelH - 2,
         width: Math.max(10, sidebarW - 4),
         fullHitWidth: true,
         text: storageActive ? '[● обзор сред]' : '[обзор сред]',
@@ -2680,6 +2652,19 @@ function buildMainItems() {
         onActivate: () => openStorageView(),
       }
     );
+
+    for (const [i, button] of navItems.entries()) {
+      if (scrollNavigation) {
+        sessBuilt.items.push({ ...button, x: 1, y: sessBuilt.contentRows++ });
+      } else {
+        items.push({ ...button, y: panelTop + navStart + i * navSpacing });
+      }
+    }
+    items.push({
+      id: 'scroll-sessions', type: 'scroll', x: 1, y: panelTop + sessTopOffset,
+      width: sessScrollW, height: sessH, label: 'список диалогов',
+      contentRows: sessBuilt.contentRows, items: sessBuilt.items,
+    });
 
     if (narrowSwap) {
       // Right-edge '<' strip to return back to active dialog without resizing window
