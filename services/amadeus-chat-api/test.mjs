@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -831,7 +831,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
 
   for (const kind of ["codex", "agy"]) {
     const launch = () => kind === "codex" ? createCodexEngine({ codexBin: bin, userBase: tmp })
-      : createAgyEngine({ agyBin: bin, userBase: tmp });
+      : createAgyEngine({ agyBin: bin, userBase: tmp, lockPath: path.join(tmp, "agy.lock") });
     let engine = launch();
     const dbPath = path.join(tmp, kind + ".db");
     let db = createAmadeusDb({ dbPath });
@@ -899,6 +899,92 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   }
 });
 
+test("AGY serializes users, ACP and CLI processes until exit, and can cancel a queued turn", {
+  skip: process.platform !== "linux", timeout: 20_000,
+}, async t => {
+  const tmp = makeTempDir("amadeus-agy-queue-");
+  const agyBin = path.join(tmp, "fake-agy.cjs");
+  const log = path.join(tmp, "events");
+  const release = path.join(tmp, "release");
+  fs.writeFileSync(agyBin, `#!${process.execPath}
+const fs = require("node:fs");
+const log = ${JSON.stringify(log)};
+const release = ${JSON.stringify(release)};
+const record = value => fs.appendFileSync(log, value + "\\n");
+const guard = log + ".pid";
+if (fs.existsSync(guard)) {
+  try { process.kill(Number(fs.readFileSync(guard)), 0); record("OVERLAP"); } catch {}
+}
+fs.writeFileSync(guard, String(process.pid));
+const mode = process.argv[2];
+record(mode);
+if (mode === "models") console.log("test-model\\ttest");
+else if (mode === "-p") console.log("group\\tlabel\\t75%");
+else {
+  process.on("SIGTERM", () => setTimeout(() => process.exit(0), 80));
+  const send = msg => console.log(JSON.stringify(msg));
+  require("node:readline").createInterface({ input: process.stdin }).on("line", async line => {
+    const { method, id, params } = JSON.parse(line);
+    if (method === "session/prompt") {
+      const label = params.prompt[0].text.split("\\n").at(-1);
+      record("prompt " + label);
+      if (label === "first") while (!fs.existsSync(release)) await new Promise(ok => setTimeout(ok, 10));
+      if (label === "crash") return process.exit(1);
+    }
+    if (method === "session/load") send({ method: "session/update", params: {
+      sessionId: params.sessionId, update: { sessionUpdate: "usage_update", used: 4, size: 20 }
+    } });
+    send({ id, result: method === "session/new" ? { sessionId: "thread" } : { stopReason: "end_turn" } });
+  });
+}
+`, { mode: 0o700 });
+  const config = { agyBin, userBase: tmp, lockPath: path.join(tmp, "lock") };
+  const engine = createAgyEngine(config);
+  t.after(async () => {
+    await engine.shutdownAll();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+  const workspaceEnv = { cwd: tmp, unsandboxed: true };
+  const turn = (key, owner, onStatus) => engine.runTurn({
+    session: { key, owner, model: "test-model" }, workspaceEnv, text: key, onStatus,
+  });
+  const running = Promise.withResolvers();
+  const first = turn("first", ADMIN_OWNER, status => { if (status === "думает…") running.resolve(); });
+  await running.promise;
+  const second = turn("second", USER_OWNER);
+  const cancelled = turn("cancelled", USER_OWNER);
+  const limits = engine.getRateLimits({ force: true });
+  // A separate Node process cannot see the service's in-memory FIFO.
+  const probe = `
+    import { createAgyEngine } from ${JSON.stringify(new URL("./agy-engine.mjs", import.meta.url).href)};
+    const engine = createAgyEngine(${JSON.stringify(config)});
+    try { console.log(JSON.stringify(await engine.listModels())); }
+    finally { await engine.shutdownAll(); }
+  `;
+  const catalog = new Promise((resolve, reject) => {
+    execFile(process.execPath, ["--input-type=module", "-e", probe], { timeout: 15_000 }, (err, out) => {
+      if (err) reject(err);
+      else resolve(out);
+    });
+  });
+  const context = engine.readContextUsage({ session: { key: "context", owner: USER_OWNER, engineThreadId: "t" }, workspaceEnv });
+  assert.equal(await engine.abortTurn("cancelled"), true);
+  assert.equal((await cancelled).status, "aborted");
+  assert.equal((await engine.listModels())[0].id, "agy/test-model");
+  assert.equal(fs.readFileSync(log, "utf8").split("\n").filter(s => s === "acp").length, 1);
+  fs.writeFileSync(release, "");
+  assert.equal((await first).status, "complete");
+  assert.equal((await second).status, "complete");
+  assert.equal((await limits).ok, true);
+  assert.equal(JSON.parse(await catalog).length, 1);
+  assert.equal((await context).contextUsed, 4);
+  assert.equal((await turn("crash", USER_OWNER)).status, "error");
+  assert.equal((await turn("after", ADMIN_OWNER)).status, "complete");
+  const events = fs.readFileSync(log, "utf8").trim().split("\n");
+  assert.deepEqual(events.filter(s => s.startsWith("prompt ")), ["prompt first", "prompt second", "prompt crash", "prompt after"]);
+  assert.ok(!events.includes("OVERLAP"), events.join(", "));
+});
+
 test("AGY session/load history is not delivered as a new reply", {
   skip: process.platform === "win32",
   timeout: 15_000,
@@ -930,7 +1016,7 @@ input.on("line", (line) => {
 `, { mode: 0o700 });
 
   const background = Promise.withResolvers();
-  const engine = createAgyEngine({ agyBin, userBase: tmp, onBackgroundTurn: background.resolve });
+  const engine = createAgyEngine({ agyBin, userBase: tmp, lockPath: path.join(tmp, "agy.lock"), onBackgroundTurn: background.resolve });
   t.after(() => {
     engine.shutdownAll();
     fs.rmSync(tmp, { recursive: true, force: true });

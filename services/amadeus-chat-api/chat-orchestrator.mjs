@@ -359,9 +359,6 @@ export function createChatOrchestrator(opts) {
       let compactBefore = session.contextUsed;
       let compactUsage = null;
       try {
-        // ACP replays history on load. Keep that replay outside the new prompt.
-        const reading = session.engine === "agy" && contextReads.get(session.key);
-        if (reading) await reading.catch(() => {});
         const result = await engine.runTurn({
           session,
           text: promptTextForEngine,

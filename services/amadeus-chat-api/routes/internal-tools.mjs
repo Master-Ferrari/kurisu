@@ -496,7 +496,11 @@ export async function handleInternalToolsRoutes({
       }
 
       const waitForReply = Boolean(body.waitForReply ?? body.wait);
-      if (!waitForReply) {
+      // Waiting for another AGY turn while an ancestor holds the single slot
+      // would keep the queued turn from starting.
+      const queuedBehindCaller = targetSession.engine === "agy" &&
+        callerChain.some(key => chatOrchestrator.getActiveRun(key)?.engine === "agy");
+      if (!waitForReply || queuedBehindCaller) {
         const freshTarget = db.getSession(targetSession.key, scope.owner) || targetSession;
         sendJson(res, 200, {
           ok: true,
@@ -504,7 +508,9 @@ export async function handleInternalToolsRoutes({
           waited: false,
           runId: started.runId,
           chat: buildChatStateSummary(freshTarget),
-          hint: "Сообщение доставлено, ход запущен в фоне. Проверить ответ можно через read_chat.",
+          hint: queuedBehindCaller
+            ? "Сообщение в очереди agy. Ход начнётся после освобождения движка. Проверить ответ можно через read_chat."
+            : "Сообщение доставлено, ход запущен в фоне. Проверить ответ можно через read_chat.",
         });
         return true;
       }

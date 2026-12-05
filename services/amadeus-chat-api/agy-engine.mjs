@@ -1,18 +1,14 @@
-import { execFile, spawn } from "node:child_process";
+import { AgyProcessQueue, runAgyCommand } from "./agy-process-queue.mjs";
 import fs from "node:fs";
 import { readUsageOnLoad } from "./context-usage.mjs";
 import path from "node:path";
 import readline from "node:readline";
-import { promisify } from "node:util";
 
 import { buildCreatedFileDiff, computeUnifiedDiff, enrichDiffEntries, mergeDiffEntries } from "./diff-utils.mjs";
 import { buildSandboxSpawn, DEFAULT_BWRAP_BIN, DEFAULT_USER_BASE, formatPromptText } from "./sandbox.mjs";
 
-const execFileAsync = promisify(execFile);
-
 const DEFAULT_AGY_BIN =
   process.env.AMADEUS_AGY_BIN || "/home/nv1c56f5f39540/.local/bin/agy";
-const IDLE_SHUTDOWN_MS = 20 * 60 * 1000;
 const RPC_INIT_TIMEOUT_MS = 25_000;
 const SESSION_LOAD_TIMEOUT_MS = 60_000;
 const TURN_INACTIVITY_MS = 12 * 60 * 1000;
@@ -151,21 +147,21 @@ function readSmallFileSafe(filePath) {
 
 export function createAgyEngine({
   agyBin = DEFAULT_AGY_BIN,
+  lockPath,
   bwrapBin = DEFAULT_BWRAP_BIN,
   userBase = DEFAULT_USER_BASE,
   onBackgroundTurn = null,
   onBackgroundUsage = null,
 } = {}) {
-  /** @type {Map<string, object>} owner -> persistent agy acp client */
-  const clients = new Map();
+  const queue = new AgyProcessQueue(lockPath);
+  const turnRequests = new Map();
+  let activeClient = null;
   /** @type {Map<string, object>} sessionKey -> active foreground turn */
   const activeTurns = new Map();
-  /** @type {Map<string, object>} acpSessionId -> unsolicited background turn collector */
-  const bgTurns = new Map();
   /** @type {Map<string, object>} sessionKey -> pending elicitation question */
   const pendingQuestions = new Map();
 
-  let modelsCache = { at: 0, list: null, inFlight: null };
+  const modelsCache = { at: 0, list: null, inFlight: null };
   let limitsCache = { at: 0, data: null, inFlight: null };
 
   function isAvailable() {
@@ -178,55 +174,8 @@ export function createAgyEngine({
     }
   }
 
-  function hasActiveTurnForClient(clientKey) {
-    for (const t of activeTurns.values()) {
-      if (t.clientKey === clientKey) return true;
-    }
-    return false;
-  }
-
-  function shutdownClient(clientKey, reason = "shutdown") {
-    const client = clients.get(clientKey);
-    if (!client) return;
-    clients.delete(clientKey);
-    if (client.idleTimer) clearTimeout(client.idleTimer);
-    for (const [, p] of client.pendingRpc) {
-      clearTimeout(p.timer);
-      p.reject(new Error(`AGY ACP closed (${reason})`));
-    }
-    client.pendingRpc.clear();
-    try {
-      client.proc.kill("SIGTERM");
-    } catch {}
-  }
-
-  function touchIdleTimer(clientKey) {
-    const client = clients.get(clientKey);
-    if (!client) return;
-    if (client.idleTimer) clearTimeout(client.idleTimer);
-    client.idleTimer = setTimeout(() => {
-      if (!hasActiveTurnForClient(clientKey) && Date.now() >= client.keepAliveUntil) {
-        shutdownClient(clientKey, "idle");
-      } else {
-        touchIdleTimer(clientKey);
-      }
-    }, IDLE_SHUTDOWN_MS);
-    client.idleTimer.unref?.();
-  }
-
-  async function ensureClient(owner, extraBindDirs = [], { unsandboxed = false } = {}) {
+  async function startClient(slot, owner, extraBindDirs = [], { unsandboxed = false } = {}) {
     const ownerStr = String(owner);
-    const clientKey = unsandboxed ? `${ownerStr}:host` : ownerStr;
-    const existing = clients.get(clientKey);
-    if (existing && !existing.closed) {
-      const missingDir = !unsandboxed && extraBindDirs.some((d) => d && !existing.boundDirs.has(path.resolve(d)));
-      if (!missingDir || hasActiveTurnForClient(clientKey)) {
-        touchIdleTimer(clientKey);
-        await existing.readyPromise;
-        return existing;
-      }
-      shutdownClient(clientKey, "rebind");
-    }
 
     const spawnSpec = buildSandboxSpawn({
       owner: ownerStr,
@@ -239,26 +188,19 @@ export function createAgyEngine({
       ...(unsandboxed ? { sandboxEnabled: false } : {}),
     });
 
-    const proc = spawn(spawnSpec.command, spawnSpec.args, {
-      stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env, NO_COLOR: "1" },
-    });
+    const proc = slot.spawn(spawnSpec.command, spawnSpec.args);
 
     const client = {
       owner: ownerStr,
       proc,
-      clientKey,
-      unsandboxed: Boolean(unsandboxed),
-      boundDirs: spawnSpec.boundDirs,
+      slot,
+      bgTurns: new Map(),
       nextId: 1,
       pendingRpc: new Map(),
       usageReaders: new Map(),
-      loadedSessions: new Map(), // acpSid -> { envSig, sessionKey }
+      loadedSessions: new Map(),
       closed: false,
       stderrTail: "",
-      idleTimer: null,
-      keepAliveUntil: 0,
-      readyPromise: null,
     };
 
     proc.stderr.setEncoding("utf8").on("data", (chunk) => {
@@ -281,8 +223,7 @@ export function createAgyEngine({
 
     proc.once("close", (code, signal) => {
       client.closed = true;
-      if (clients.get(clientKey) === client) clients.delete(clientKey);
-      if (client.idleTimer) clearTimeout(client.idleTimer);
+      if (activeClient === client) activeClient = null;
       const authHint = /auth|login|credential|unauthenticated/i.test(client.stderrTail)
         ? " (требуется авторизация agy acp --login)"
         : "";
@@ -293,7 +234,7 @@ export function createAgyEngine({
       }
       client.pendingRpc.clear();
       for (const [sk, turn] of activeTurns.entries()) {
-        if (turn.clientKey === clientKey) {
+        if (turn.client === client) {
           turn.finishWithError(errMsg);
           activeTurns.delete(sk);
         }
@@ -302,7 +243,7 @@ export function createAgyEngine({
 
     proc.once("error", (err) => {
       client.closed = true;
-      if (clients.get(clientKey) === client) clients.delete(clientKey);
+      if (activeClient === client) activeClient = null;
       for (const [, p] of client.pendingRpc) {
         clearTimeout(p.timer);
         p.reject(err);
@@ -310,10 +251,8 @@ export function createAgyEngine({
       client.pendingRpc.clear();
     });
 
-    clients.set(clientKey, client);
-    touchIdleTimer(clientKey);
-
-    client.readyPromise = rpcCall(
+    activeClient = client;
+    await rpcCall(
       client,
       "initialize",
       {
@@ -323,13 +262,6 @@ export function createAgyEngine({
       },
       RPC_INIT_TIMEOUT_MS
     );
-
-    try {
-      await client.readyPromise;
-    } catch (err) {
-      shutdownClient(clientKey, "init-failed");
-      throw err;
-    }
 
     return client;
   }
@@ -400,7 +332,6 @@ export function createAgyEngine({
   }
 
   function handleIncomingMessage(client, msg) {
-    touchIdleTimer(client.clientKey);
 
     // 1. RPC response
     if (msg.id !== undefined && !msg.method) {
@@ -455,7 +386,7 @@ export function createAgyEngine({
       const acpSid = String(msg.params.sessionId || "");
       const update = msg.params.update;
       const loaded = client.loadedSessions.get(acpSid);
-      if (!loaded || !update || clients.get(client.clientKey) !== client) return;
+      if (!loaded || !update || activeClient !== client) return;
       if (update.sessionUpdate === "usage_update" && Number.isSafeInteger(update.used) && update.used >= 0) {
         loaded.usage = { contextUsed: update.used, contextLimit: update.size };
         const reader = client.usageReaders.get(acpSid);
@@ -478,6 +409,7 @@ export function createAgyEngine({
 
       // Unsolicited background wakeup (e.g. `schedule` timer firing)
       if (typeof onBackgroundTurn === "function") {
+        const { bgTurns } = client;
         let bg = bgTurns.get(acpSid);
         if (!bg) {
           bg = {
@@ -579,8 +511,8 @@ export function createAgyEngine({
       if (rawName === "schedule") {
         // Keep ACP process alive for scheduled timers (up to 2 hours)
         const durSec = Number(args.DurationSeconds || 3600);
-        client.keepAliveUntil = Math.max(
-          client.keepAliveUntil,
+        client.slot.keepAliveUntil = Math.max(
+          client.slot.keepAliveUntil,
           Date.now() + Math.min(durSec + 120, 7200) * 1000
         );
       }
@@ -676,10 +608,9 @@ export function createAgyEngine({
     }
   }
 
-  async function resolveVariantModelId(modelId, thinkingLevel) {
+  function resolveVariantModelId(modelId, thinkingLevel, models) {
     const cleanModel = String(modelId || "").trim().replace(/^agy\//i, "");
     const lv = String(thinkingLevel || "medium").trim().toLowerCase();
-    const models = await listModels().catch(() => []);
     const matched = models.find(
       (m) => m.id === modelId || m.id === `agy/${cleanModel}` || m.shortId === modelId
     );
@@ -694,16 +625,15 @@ export function createAgyEngine({
     return lv ? `${cleanModel}-${lv}` : cleanModel;
   }
 
-  async function readContextUsage({ session, workspaceEnv }) {
-    const client = await ensureClient(session.owner, workspaceEnv.extraBindDirs, { unsandboxed: Boolean(workspaceEnv.unsandboxed) });
-    const loaded = client.loadedSessions.get(session.engineThreadId);
-    if (loaded?.sessionKey === session.key && !loaded.loading && loaded.usage && session.contextMeasuredAt) {
-      return loaded.usage;
-    }
-    return readUsageOnLoad(client, session.engineThreadId, () => ensureSessionLoaded(client, session, workspaceEnv, [], true, true));
+  function readContextUsage({ session, workspaceEnv }) {
+    return queue.submit(async slot => {
+      const client = await startClient(slot, session.owner, workspaceEnv.extraBindDirs, { unsandboxed: Boolean(workspaceEnv.unsandboxed) });
+      await ensureSessionLoaded(client, session, workspaceEnv, [], true, 10_000);
+      return client.loadedSessions.get(session.engineThreadId)?.usage ?? null;
+    });
   }
 
-  async function ensureSessionLoaded(client, session, workspaceEnv, recentMessages = [], requireExisting = false, reloadUsage = false) {
+  async function ensureSessionLoaded(client, session, workspaceEnv, recentMessages = [], requireExisting = false, loadTimeout = SESSION_LOAD_TIMEOUT_MS) {
     const mcpServers = [];
     if (workspaceEnv.mcpAmadeus) {
       mcpServers.push({
@@ -721,30 +651,19 @@ export function createAgyEngine({
         env: workspaceEnv.mcpPc.envList,
       });
     }
-    const envSig = JSON.stringify({
-      cwd: workspaceEnv.cwd,
-      hasPc: Boolean(workspaceEnv.mcpPc),
-      pcTok: workspaceEnv.mcpPc?.envMap?.AMADEUS_PC_TOKEN || "",
-      pcMulti: workspaceEnv.mcpPc?.envMap?.AMADEUS_PC_MULTI || "",
-      pcTransfer: workspaceEnv.mcpPc?.envMap?.AMADEUS_PC_TRANSFER || "",
-      hasAmadeus: Boolean(workspaceEnv.mcpAmadeus),
-    });
+
 
     // Register on the RPC reply itself: a live update may follow in the same stdout read.
     const registerSession = (sid) => {
-      if (sid) client.loadedSessions.set(sid, { envSig, sessionKey: session.key });
+      if (sid) client.loadedSessions.set(sid, { sessionKey: session.key });
     };
     if (session.engineThreadId) {
-      const loaded = client.loadedSessions.get(session.engineThreadId);
-      if (!reloadUsage && loaded?.envSig === envSig && !loaded.loading) {
-        loaded.sessionKey = session.key;
-        return { acpSessionId: session.engineThreadId, rehydrated: false };
-      }
+
       // ACP replays history as session/update notifications before session/load completes.
-      const loading = { envSig, sessionKey: session.key, loading: true };
+      const loading = { sessionKey: session.key, loading: true };
       client.loadedSessions.set(session.engineThreadId, loading);
       try {
-        await rpcCall(
+        const load = () => rpcCall(
           client,
           "session/load",
           {
@@ -752,9 +671,11 @@ export function createAgyEngine({
             cwd: workspaceEnv.cwd,
             mcpServers,
           },
-          reloadUsage ? 10_000 : SESSION_LOAD_TIMEOUT_MS,
+          loadTimeout,
           { onResult: () => { loading.loading = false; } }
         );
+        if (requireExisting) await readUsageOnLoad(client, session.engineThreadId, load);
+        else await load();
         return { acpSessionId: session.engineThreadId, rehydrated: false };
       } catch (err) {
         client.loadedSessions.delete(session.engineThreadId);
@@ -806,7 +727,23 @@ export function createAgyEngine({
     return lines.join("\n\n");
   }
 
-  async function runTurn({
+  async function runTurn(options) {
+    const key = options.session.key;
+    const controller = new AbortController();
+    turnRequests.set(key, controller);
+    try {
+      options.onStatus?.("ожидание очереди agy…");
+      return await queue.submit(slot => executeTurn(slot, options), controller.signal);
+    } catch (err) {
+      if (!controller.signal.aborted) throw err;
+      return { status: "aborted", text: "", engineThreadId: options.session.engineThreadId || "",
+        tools: [], execs: [], diffs: [], generatedPaths: [] };
+    } finally {
+      if (turnRequests.get(key) === controller) turnRequests.delete(key);
+    }
+  }
+
+  async function executeTurn(slot, {
     session,
     text,
     attachments = [],
@@ -827,7 +764,9 @@ export function createAgyEngine({
   }) {
     const ownerStr = String(session.owner);
     onStatus?.("запуск среды agy…");
-    const client = await ensureClient(ownerStr, workspaceEnv.extraBindDirs, { unsandboxed: Boolean(workspaceEnv.unsandboxed) });
+    const models = await refreshModels(slot);
+    const variantId = resolveVariantModelId(session.model, session.thinkingLevel, models);
+    const client = await startClient(slot, ownerStr, workspaceEnv.extraBindDirs, { unsandboxed: Boolean(workspaceEnv.unsandboxed) });
     const { acpSessionId, rehydrated } = await ensureSessionLoaded(
       client,
       session,
@@ -837,7 +776,6 @@ export function createAgyEngine({
     );
     onThreadReady?.({ engineThreadId: acpSessionId, engineCwd: workspaceEnv.cwd });
 
-    const variantId = await resolveVariantModelId(session.model, session.thinkingLevel);
     if (variantId) {
       await rpcCall(
         client,
@@ -869,7 +807,7 @@ export function createAgyEngine({
     const collector = {
       owner: ownerStr,
       sessionKey: session.key,
-      clientKey: client.clientKey,
+      client,
       acpSessionId,
       cwd: workspaceEnv.cwd,
       workspace: session.workspace,
@@ -965,7 +903,7 @@ export function createAgyEngine({
         try {
           sendRaw(client, { method: "session/cancel", params: { sessionId: acpSessionId } });
         } catch {}
-        shutdownClient(client.clientKey, "prompt-timeout");
+        client.slot.keepAliveUntil = 0;
       }
       return {
         status: "error",
@@ -990,8 +928,14 @@ export function createAgyEngine({
 
   async function abortTurn(sessionKey) {
     const turn = activeTurns.get(String(sessionKey));
-    if (!turn) return false;
+    const request = turnRequests.get(String(sessionKey));
+    if (!request) return false;
+    if (!turn) {
+      request.abort();
+      return true;
+    }
     turn.aborted = true;
+    turn.client.slot.keepAliveUntil = 0;
     const pq = pendingQuestions.get(String(sessionKey));
     if (pq) {
       pendingQuestions.delete(String(sessionKey));
@@ -1000,10 +944,14 @@ export function createAgyEngine({
       } catch {}
       turn.onQuestion?.(null);
     }
-    const client = clients.get(turn.clientKey);
+    const { client } = turn;
     if (client && !client.closed && turn.acpSessionId) {
       try {
         sendRaw(client, { method: "session/cancel", params: { sessionId: turn.acpSessionId } });
+        const timer = setTimeout(() => {
+          if (activeTurns.get(turn.sessionKey) === turn) request.abort();
+        }, 2000);
+        timer.unref?.();
       } catch {}
     }
     return true;
@@ -1034,31 +982,24 @@ export function createAgyEngine({
     return { ok: true, mode: "rpc" };
   }
 
+  async function refreshModels(slot, force = false) {
+    if (!force && modelsCache.list && Date.now() - modelsCache.at < 600_000) return modelsCache.list;
+    try {
+      const parsed = parseAgyModelsOutput(await runAgyCommand(slot, agyBin, ["models"], 12_000));
+      if (parsed.length) {
+        modelsCache.list = parsed;
+        modelsCache.at = Date.now();
+      }
+    } catch {}
+    return modelsCache.list || [];
+  }
+
   async function listModels({ force = false } = {}) {
     if (!isAvailable()) return [];
-    const now = Date.now();
-    if (!force && modelsCache.list && now - modelsCache.at < 10 * 60 * 1000) {
-      return modelsCache.list;
-    }
-    if (modelsCache.inFlight) return modelsCache.inFlight;
-
-    modelsCache.inFlight = (async () => {
-      try {
-        const { stdout } = await execFileAsync(agyBin, ["models"], {
-          timeout: 12_000,
-          env: { ...process.env, NO_COLOR: "1" },
-        });
-        const parsed = parseAgyModelsOutput(stdout);
-        if (parsed.length > 0) {
-          modelsCache = { at: Date.now(), list: parsed, inFlight: null };
-          return parsed;
-        }
-      } catch {}
-      modelsCache.inFlight = null;
-      return modelsCache.list || [];
-    })();
-
-    return modelsCache.inFlight;
+    // An agent can ask for the catalog from its own prompt. It was fetched before ACP started.
+    if (!force && (activeClient || (modelsCache.list && Date.now() - modelsCache.at < 600_000))) return modelsCache.list || [];
+    return modelsCache.inFlight ??= queue.submit(slot => refreshModels(slot, force))
+      .finally(() => { modelsCache.inFlight = null; });
   }
 
   async function getRateLimits({ force = false } = {}) {
@@ -1073,10 +1014,7 @@ export function createAgyEngine({
 
     limitsCache.inFlight = (async () => {
       try {
-        const { stdout } = await execFileAsync(agyBin, ["-p", "/usage"], {
-          timeout: 15_000,
-          env: { ...process.env, NO_COLOR: "1" },
-        });
+        const stdout = await queue.submit(slot => runAgyCommand(slot, agyBin, ["-p", "/usage"], 15_000));
         const items = parseAgyUsageOutput(stdout);
         const res = { ok: true, updatedAt: Date.now(), items };
         limitsCache = { at: Date.now(), data: res, inFlight: null };
@@ -1097,9 +1035,7 @@ export function createAgyEngine({
   }
 
   function shutdownAll() {
-    for (const ownerStr of [...clients.keys()]) {
-      shutdownClient(ownerStr, "server-stop");
-    }
+    return queue.shutdown();
   }
 
   return {
