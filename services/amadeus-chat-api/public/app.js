@@ -1172,6 +1172,9 @@ const paneDrag = installPaneDrag(frame, {
   redraw: draw,
 });
 
+const webClientVersion = '3';
+const mobileAppVersion = /\bAmadeus(?:Android|IOS)\/([\w.+-]+)/i.exec(navigator.userAgent)?.[1];
+
 // Custom 1:1 ASCII OS Window Titlebar on Row 0 (Windows vs macOS vs Web)
 function buildTitlebarItems() {
   const cols = state.cols;
@@ -1179,10 +1182,20 @@ function buildTitlebarItems() {
   const native = getNative();
   const isDesktop = Boolean(native);
   const isMac = isDesktop && state.platform === 'darwin';
+  const brand = 'Amadeus · v' + (state.desktopVersion || mobileAppVersion || webClientVersion);
+  const brandW = textWidth(brand);
   const panesLabel = editingLayout ? 'отмена' : 'добавить окно';
-  const panesText = '[' + fitText(panesLabel, isDesktop ? cols - 17 : cols - 11, true) + ']';
+  const controlsWidth = isMac ? 20 : isDesktop ? 19 : 5;
+  const labelSpace = cols - brandW - controlsWidth;
+  const panesText = '[' + fitText(panesLabel, Math.max(1, labelSpace), true) + ']';
   const panesW = textWidth(panesText);
-  const panesX = isMac ? 15 : isDesktop ? cols - 15 - panesW : 9;
+  let panesX = brandW + 2;
+  if (isMac) panesX = 15;
+  else if (isDesktop) panesX = cols - 15 - panesW;
+  else if (isMobileClient()) panesX = cols - panesW - 1;
+  const brandX = isMac ? panesX + panesW + 2 : 1;
+  const brandSpace = isMac ? cols - brandX - 1 : panesX - brandX - 1;
+  const brandText = fitText(brand, brandSpace, true);
   const items = [];
 
   items.push({
@@ -1209,22 +1222,12 @@ function buildTitlebarItems() {
       { id: 'win-min', type: 'button', x: 5, y: 0, text: '[_]', color: PALETTE.muted, bg: PALETTE.titleBg, label: 'свернуть окно', onActivate: () => native.minimize() },
       { id: 'win-max', type: 'button', x: 9, y: 0, text: state.maximized ? '[−]' : '[+]', color: PALETTE.muted, bg: PALETTE.titleBg, label: 'развернуть окно', onActivate: onToggleMax }
     );
-    let dragStart = 13;
-    if (!isSplash) {
-      const brandX = panesX + panesW + 2;
-      if (brandX < cols) items.push({ id: 'tb-brand', type: 'text', x: brandX, y: 0, width: Math.min(7, cols - brandX), text: 'Amadeus', color: PALETTE.positive, bg: PALETTE.titleBg });
-      dragStart = brandX + 8;
-    }
+    const dragStart = isSplash ? 13 : brandX + textWidth(brandText) + 1;
     if (cols - dragStart > 2) {
       items.push({ id: 'win-drag', type: 'drag', x: dragStart, y: 0, width: cols - dragStart, height: 1, onDoubleClick: onToggleMax });
     }
   } else if (isDesktop) {
-    let dragStart = 0;
-    if (!isSplash) {
-      const brandW = Math.min(7, panesX - 2);
-      if (brandW > 0) items.push({ id: 'tb-brand', type: 'text', x: 1, y: 0, width: brandW, text: 'Amadeus', color: PALETTE.positive, bg: PALETTE.titleBg });
-      dragStart = brandW + 2;
-    }
+    const dragStart = isSplash ? 0 : brandX + textWidth(brandText) + 1;
     const controlsStart = isSplash ? cols - 12 : panesX;
     if (controlsStart > dragStart) {
       items.push({ id: 'win-drag', type: 'drag', x: dragStart, y: 0, width: controlsStart - dragStart, height: 1, onDoubleClick: onToggleMax });
@@ -1234,10 +1237,10 @@ function buildTitlebarItems() {
       { id: 'win-max', type: 'button', x: cols - 8, y: 0, text: state.maximized ? '[❐]' : '[□]', color: PALETTE.muted, bg: PALETTE.titleBg, label: 'развернуть окно', onActivate: onToggleMax },
       { id: 'win-close', type: 'button', x: cols - 4, y: 0, text: '[×]', color: PALETTE.muted, intent: 'danger', bg: PALETTE.titleBg, label: 'закрыть окно', onActivate: () => native.close() }
     );
-  } else if (!isSplash) {
-    items.push({ id: 'tb-brand', type: 'text', x: 1, y: 0, width: 7, text: 'Amadeus', color: PALETTE.positive, bg: PALETTE.titleBg });
   }
 
+  if (!isSplash && brandText) items.push({ id: 'tb-brand', type: 'text', x: brandX, y: 0,
+    width: textWidth(brandText), text: brandText, color: PALETTE.positive, bg: PALETTE.titleBg });
   if (isDesktop && !isSplash) items.push({ id: 'tb-panes-separator', type: 'text', x: isMac ? panesX - 2 : panesX + panesW + 1, y: 0,
     text: '·', color: PALETTE.muted, bg: PALETTE.titleBg });
   if (!isSplash) items.push({ id: 'tb-panes', type: 'button', x: panesX, y: 0,
