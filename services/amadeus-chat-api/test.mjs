@@ -2870,8 +2870,10 @@ test("Standalone Telegram poller handles DM, topics, commands, voice STT, status
     }
     const welcomes = tgCalls.slice(startCalls).filter(call => call.method === "sendMessage");
     assert.equal(welcomes.length, 2);
-    assert.ok(welcomes.every(call => call.body.text.includes("/amadeus")));
-    assert.ok(welcomes.every(call => call.body.text.includes('href="https://t.me/KurisuMakise17Bot?start=installer"')));
+    assert.ok(welcomes.every(call => call.body.parse_mode === "HTML"));
+    for (const { body } of welcomes) {
+      assert.equal(body.text, 'Можно общаться здесь, но лучше в Amadeus\nAmadeus <a href="https://t.me/KurisuMakise17Bot?start=installer">вот</a>');
+    }
     const pins = tgCalls.slice(startCalls).filter(call => call.method === "pinChatMessage");
     assert.equal(pins.length, 1);
     assert.equal(pins[0].body.chat_id, USER_OWNER);
