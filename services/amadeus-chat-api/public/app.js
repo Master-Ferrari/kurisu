@@ -2040,6 +2040,7 @@ function getUiCtx(pane = state) {
     moveSessionToProject,
     openProjectWorkspacePicker,
     openWorkspaceModal,
+    openChatSearch,
     openConversationLink,
     deleteSession,
     performFork,
@@ -3752,11 +3753,14 @@ function updateGlobalSearchQuery(val, immediate = false) {
   else state.globalSearch.timer = setTimeout(run, 180);
 }
 
-function openChatSearch() {
-  if (state.screen !== 'main' || state.rightView !== 'chat' || !state.activeKey) return;
+function openChatSearch(key = state.activeKey) {
+  if (state.screen !== 'main' || !key) return;
+  state.modal = null;
+  state.narrowSidebarOpen = false;
+  if (key !== state.activeKey || state.rightView !== 'chat') selectSession(key);
   state.chatSearch.open = true;
   draw();
-  setTimeout(() => frame.focus('chat-search-in'), 0);
+  frame.focus('chat-search-in');
 }
 
 function closeChatSearch() {
