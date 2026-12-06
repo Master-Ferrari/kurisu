@@ -460,12 +460,12 @@ function drawBoxGlyph(c, g, px, py, cw, ch, color, alpha, gapLevel) {
       c.lineTo(cx, y1);
       break;
     case '┆': {
-      const span = Math.max(3, y1 - y0);
+      const span = Math.max(3, ch);
       const seg = Math.max(1.5, span / 5);
       for (let i = 0; i < 3; i++) {
-        const sy = y0 + i * (span / 3) + (span / 3 - seg) * 0.5;
+        const sy = py + i * (span / 3) + (span / 3 - seg) * 0.5;
         c.moveTo(cx, sy);
-        c.lineTo(cx, Math.min(y1, sy + seg));
+        c.lineTo(cx, Math.min(py + ch, sy + seg));
       }
       break;
     }
