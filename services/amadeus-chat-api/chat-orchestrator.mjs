@@ -231,6 +231,7 @@ export function createChatOrchestrator(opts) {
           url: reg.url,
           downloadUrl: reg.downloadUrl,
         });
+        if (entry) mediaEntries.push(entry);
       } else {
         files.push({
           absPath: entry?.realPath || cand.path,

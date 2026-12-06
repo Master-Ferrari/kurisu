@@ -47,22 +47,50 @@ export async function telegramSendFile(botToken, { chatId, threadId, replyToMess
   if (!botToken || !entry?.realPath) return null;
   try {
     const buf = await fsp.readFile(entry.realPath);
-    const isPhoto = entry.kind === "image" && buf.length <= 9 * 1024 * 1024;
-    const method = isPhoto ? "sendPhoto" : "sendDocument";
-    const field = isPhoto ? "photo" : "document";
-    const form = new FormData();
-    form.set("chat_id", String(chatId));
-    if (threadId) form.set("message_thread_id", String(threadId));
-    if (replyToMessageId) form.set("reply_parameters", JSON.stringify({ message_id: replyToMessageId }));
-    form.set(field, new Blob([buf], { type: entry.mime || "application/octet-stream" }), entry.name || "file");
-    const res = await fetchImpl(`https://api.telegram.org/bot${botToken}/${method}`, {
-      method: "POST",
-      body: form,
-      redirect: "error",
-      signal: AbortSignal.timeout(30000),
-    });
-    const data = await res.json().catch(() => ({}));
-    return res.ok && data.ok ? data.result : null;
+    if (!buf.length || buf.length > 49 * 1024 * 1024) return null;
+    const name = entry.name || "file";
+    const lowerName = name.toLowerCase();
+    const lowerMime = String(entry.mime || "").toLowerCase();
+    const isGif = lowerName.endsWith(".gif") || lowerMime === "image/gif";
+    const isVideo =
+      entry.kind === "video" ||
+      /\.(?:mp4|mov|webm|mkv)$/i.test(lowerName) ||
+      lowerMime.startsWith("video/");
+    const isPhoto = !isGif && entry.kind === "image" && buf.length <= 9 * 1024 * 1024;
+
+    const sendWith = async (method, field, extraFields = {}) => {
+      const form = new FormData();
+      form.set("chat_id", String(chatId));
+      if (threadId) form.set("message_thread_id", String(threadId));
+      if (replyToMessageId) form.set("reply_parameters", JSON.stringify({ message_id: replyToMessageId }));
+      for (const [k, v] of Object.entries(extraFields)) form.set(k, String(v));
+      form.set(field, new Blob([buf], { type: entry.mime || "application/octet-stream" }), name);
+      const res = await fetchImpl(`https://api.telegram.org/bot${botToken}/${method}`, {
+        method: "POST",
+        body: form,
+        redirect: "error",
+        signal: AbortSignal.timeout(60000),
+      });
+      const data = await res.json().catch(() => ({}));
+      return res.ok && data.ok ? data.result : null;
+    };
+
+    if (isGif) {
+      const anim = await sendWith("sendAnimation", "animation");
+      if (anim) return anim;
+      return await sendWith("sendDocument", "document");
+    }
+    if (isVideo) {
+      const vid = await sendWith("sendVideo", "video", { supports_streaming: "true" });
+      if (vid) return vid;
+      return await sendWith("sendDocument", "document");
+    }
+    if (isPhoto) {
+      const pic = await sendWith("sendPhoto", "photo");
+      if (pic) return pic;
+      return await sendWith("sendDocument", "document");
+    }
+    return await sendWith("sendDocument", "document");
   } catch {
     return null;
   }

@@ -113,15 +113,19 @@ export function stripMediaDirectives(text) {
   return { cleanText: clean, paths };
 }
 
-const MARKDOWN_MEDIA_LINK_EXT_RE =
-  /\.(?:png|jpe?g|webp|gif|bmp|mp3|ogg|oga|opus|wav|m4a|flac|mp4|webm|mov|pdf)$/i;
+const MARKDOWN_DELIVERABLE_EXT_RE =
+  /\.(?:png|jpe?g|webp|gif|bmp|svg|mp3|ogg|oga|opus|wav|m4a|flac|mp4|webm|mov|mkv|pdf|md|markdown|txt|csv|tsv|html|htm|docx?|xlsx?|pptx?|odt|ods|rtf|epub|zip|tar|gz|tgz|7z|rar|ics|stl|obj|glb|gltf|fbx|blend|psd|ai|fig|apk|exe|dmg|deb|msi)$/i;
+const DOWNLOAD_LABEL_RE = /(?:скача|загруз|открыт|файл|архив|видео|ролик|картин|изображ|документ|download|open|file|video|image|archive|mp4|gif|png|pdf|zip)/i;
+const CODE_LINE_HASH_RE = /#L\d+(?:-L?\d+)?$/i;
 
 function normalizeLocalMdTarget(rawTarget) {
   let t = String(rawTarget || "").trim();
   if (!t) return "";
   if (t.startsWith("<") && t.endsWith(">")) t = t.slice(1, -1).trim();
-  if (/^file:\/\//i.test(t)) {
-    t = t.replace(/^file:\/\/(?:localhost)?/i, "");
+  if (/^(?:file|sandbox):\/\//i.test(t)) {
+    t = t.replace(/^(?:file|sandbox):\/\/(?:localhost)?/i, "");
+  } else if (/^sandbox:(?=\/|~\/)/i.test(t)) {
+    t = t.replace(/^sandbox:/i, "");
   }
   t = t.split(/[?#]/)[0];
   try {
@@ -133,7 +137,7 @@ function normalizeLocalMdTarget(rawTarget) {
 
 /**
  * Extracts local filesystem paths referenced via Markdown image embeds `![alt](/repo/a.png)`
- * or media file links `[label](/repo/a.png)` outside fenced/inline code blocks.
+ * or deliverable file links `[label](sandbox:/repo/a.mp4)` outside fenced/inline code blocks.
  */
 export function extractMarkdownMediaRefs(text) {
   if (typeof text !== "string" || !text) return [];
@@ -153,14 +157,18 @@ export function extractMarkdownMediaRefs(text) {
     mdRe.lastIndex = 0;
     while ((m = mdRe.exec(unmasked)) !== null) {
       const isImage = m[1] === "!";
+      const label = m[2];
       const rawTarget = m[3].trim();
+      if (!isImage && CODE_LINE_HASH_RE.test(rawTarget)) continue;
       const localPath = normalizeLocalMdTarget(rawTarget);
       if (!localPath) continue;
-      if (!isImage && !MARKDOWN_MEDIA_LINK_EXT_RE.test(localPath)) continue;
+      if (!isImage && !MARKDOWN_DELIVERABLE_EXT_RE.test(localPath) && !DOWNLOAD_LABEL_RE.test(label)) {
+        continue;
+      }
       refs.push({
         isImage,
         rawMatch: m[0],
-        label: m[2],
+        label,
         path: localPath,
       });
     }

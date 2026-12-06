@@ -7,7 +7,7 @@ const MAX_TG_TEXT_LEN = 3900;
 function cleanTelegramLocalLinks(rawText, hasMedia = false) {
   const text = String(rawText || "");
   if (!text) return "";
-  const localLinkRe = /\[([^\]]+)\]\(((?:file:\/\/)?(?:\/|~\/)[^)\n]+)\)/g;
+  const localLinkRe = /\[([^\]]+)\]\(((?:(?:file|sandbox):\/\/|sandbox:)?(?:\/|~\/)[^)\n]+)\)/g;
   const lines = text.split(/\r?\n/);
   let inFence = false;
   const out = [];
@@ -21,7 +21,7 @@ function cleanTelegramLocalLinks(rawText, hasMedia = false) {
       out.push(line);
       continue;
     }
-    if (hasMedia && /^[ \t]*\[([^\]]+)\]\(((?:file:\/\/)?(?:\/|~\/)[^)\n]+)\)[ \t]*$/.test(line)) {
+    if (hasMedia && /^[ \t]*\[([^\]]+)\]\(((?:(?:file|sandbox):\/\/|sandbox:)?(?:\/|~\/)[^)\n]+)\)[ \t]*$/.test(line)) {
       continue;
     }
     out.push(line.replace(localLinkRe, "$1"));
@@ -301,11 +301,29 @@ export function createTelegramBridge({
 
       for (const msg of unsynced) {
         const mediaEntries = [];
+        const seenTokens = new Set();
         if (mediaStore && Array.isArray(msg.files)) {
           for (const f of msg.files) {
-            if (f?.token) {
+            if (f?.token && !seenTokens.has(f.token)) {
               const e = mediaStore.getForOwner(f.token, owner);
-              if (e) mediaEntries.push(e);
+              if (e) {
+                seenTokens.add(f.token);
+                mediaEntries.push(e);
+              }
+            }
+          }
+        }
+        if (mediaStore && Array.isArray(msg.artifacts)) {
+          for (const a of msg.artifacts) {
+            if (a?.path) {
+              const reg = mediaStore.registerFile(owner, "main", a.path, { filename: a.name || "" });
+              if (reg?.token && !seenTokens.has(reg.token)) {
+                const e = mediaStore.getForOwner(reg.token, owner);
+                if (e) {
+                  seenTokens.add(reg.token);
+                  mediaEntries.push(e);
+                }
+              }
             }
           }
         }

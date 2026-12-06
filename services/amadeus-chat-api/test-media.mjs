@@ -23,8 +23,12 @@ test("extractMarkdownMediaRefs extracts local images and media links while ignor
   const sample = [
     "Готово!",
     "![Иллюстрация гейши](/repo/moonflower-geisha.png)",
+    "![Анимация](sandbox:/repo/uploads/telegram/858-typing.gif)",
+    "[Скачать MP4](sandbox:/repo/uploads/telegram/858-typing.mp4)",
     "[Открыть PNG](/repo/moonflower-geisha.png)",
-    "[Открыть код](/repo/app.js)",
+    "[План](/repo/plan.md)",
+    "[Строки кода](/repo/app.js#L10-L20)",
+    "[app.js](/repo/app.js)",
     "```md",
     "![Пример в коде](/repo/ignored.png)",
     "```",
@@ -36,13 +40,20 @@ test("extractMarkdownMediaRefs extracts local images and media links while ignor
     refs.map((r) => ({ isImage: r.isImage, path: r.path })),
     [
       { isImage: true, path: "/repo/moonflower-geisha.png" },
+      { isImage: true, path: "/repo/uploads/telegram/858-typing.gif" },
+      { isImage: false, path: "/repo/uploads/telegram/858-typing.mp4" },
       { isImage: false, path: "/repo/moonflower-geisha.png" },
+      { isImage: false, path: "/repo/plan.md" },
       { isImage: false, path: "/repo/report.pdf" },
     ]
   );
 
-  const stripped = stripResolvedMarkdownImages(sample, new Set(["/repo/moonflower-geisha.png"]));
+  const stripped = stripResolvedMarkdownImages(
+    sample,
+    new Set(["/repo/moonflower-geisha.png", "/repo/uploads/telegram/858-typing.gif"])
+  );
   assert.ok(!stripped.includes("![Иллюстрация гейши]"));
+  assert.ok(!stripped.includes("![Анимация](sandbox:"));
   assert.ok(stripped.includes("![Пример в коде](/repo/ignored.png)"));
 });
 
@@ -191,6 +202,46 @@ test("chatOrchestrator stages Codex generated_images, resolves /repo markdown li
     const msg2 = await started2.completionPromise;
     assert.equal(msg2.files?.length || 0, 0, "other thread generated_images must never be attached");
     assert.equal(tgCalls.filter((c) => c.method === "sendPhoto" || c.method === "sendDocument").length, 0);
+
+    // 3. sandbox:/ GIF + MP4 + Markdown artifact -> sendAnimation, sendVideo, and sendDocument to Telegram!
+    const tgDir = path.join(ownerRepo, "uploads", "telegram");
+    fs.mkdirSync(tgDir, { recursive: true });
+    fs.writeFileSync(path.join(tgDir, "858-typing.gif"), Buffer.from("GIF89a" + "0".repeat(32)));
+    fs.writeFileSync(path.join(tgDir, "858-typing.mp4"), Buffer.from("\x00\x00\x00\x18ftypmp42" + "1".repeat(32)));
+    fs.writeFileSync(path.join(ownerRepo, "plan.md"), "# План\n\nГотово.\n");
+
+    tgCalls.length = 0;
+    nextTurnResult = {
+      status: "complete",
+      text: [
+        "Ролик готов!",
+        "",
+        "![Анимация печатающегося текста](sandbox:/repo/uploads/telegram/858-typing.gif)",
+        "",
+        "[Скачать MP4](sandbox:/repo/uploads/telegram/858-typing.mp4)",
+        "[План](/repo/plan.md)",
+      ].join("\n"),
+      engineTurnId: "trn_3",
+      tools: [],
+      execs: [],
+      diffs: [],
+      generatedPaths: [],
+    };
+    const started3 = orchestrator.startTurn({
+      sessionKey: sess.key,
+      owner,
+      text: "сделай видео и план",
+      origin: { source: "telegram" },
+    });
+    const msg3 = await started3.completionPromise;
+    assert.equal(msg3.files.length, 2, "GIF and MP4 must be attached as files");
+    assert.equal(msg3.artifacts.length, 1, "plan.md must be attached as artifact");
+    assert.ok(!msg3.text.includes("sandbox:/repo/uploads/telegram/858-typing.gif"));
+    assert.equal(tgCalls.filter((c) => c.method === "sendAnimation").length, 1, "GIF must use sendAnimation");
+    assert.equal(tgCalls.filter((c) => c.method === "sendVideo").length, 1, "MP4 must use sendVideo");
+    assert.equal(tgCalls.filter((c) => c.method === "sendDocument").length, 1, "plan.md artifact must be sent as document");
+    const tgText3 = tgCalls.find((c) => c.method === "sendMessage")?.payload?.text || "";
+    assert.ok(!tgText3.includes("sandbox:/repo"), "Telegram text must not leak sandbox:/repo links");
   } finally {
     if (prevCodexHome === undefined) delete process.env.CODEX_HOME;
     else process.env.CODEX_HOME = prevCodexHome;

@@ -69,6 +69,8 @@ export function parseInlineMarkdown(raw, baseStyle = {}, linksOut = null) {
           let url = '';
           if (/^(?:https?:\/\/|file:\/\/\/|explorer:\/\/|conversation:\/\/)/i.test(rawUrl)) {
             url = rawUrl;
+          } else if (/^sandbox:(?:\/\/)?\/[^\s<>)"'`]+$/i.test(rawUrl)) {
+            url = `file://${rawUrl.replace(/^sandbox:(?:\/\/)?/i, '')}`;
           } else if (/^\/[^\s<>)"'`]+$/.test(rawUrl)) {
             url = `file://${rawUrl}`;
           } else if (/^[A-Za-z]:[\\/][^\n<>)"'`]+$/.test(rawUrl)) {
