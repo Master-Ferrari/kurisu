@@ -3,17 +3,29 @@ import { numberDevices } from './workspace.js';
 
 const picker = document.querySelector('#picker');
 const list = document.querySelector('#devices');
+const notice = document.querySelector('#notice');
 const refresh = document.querySelector('#refresh');
+const local = document.querySelector('#local');
+const sessionBar = document.querySelector('#session-bar');
 const status = document.querySelector('#status');
 const disconnect = document.querySelector('#disconnect');
 const container = document.querySelector('#terminal');
+
 let current = null;
 let terminal;
 let resizeObserver;
 let deviceRequest = 0;
-const palette = (THEMES.find(t => t.id === localStorage.getItem(THEME_PREF_KEY)) || THEMES[0]).palette;
-for (const key of ['background', 'foreground', 'positive', 'muted']) {
-  document.documentElement.style.setProperty('--' + key, palette[key]);
+
+const theme = THEMES.find(t => t.id === localStorage.getItem(THEME_PREF_KEY)) || THEMES[0];
+const palette = theme.palette;
+document.documentElement.style.colorScheme = theme.scheme || 'dark';
+for (const key of ['background', 'foreground', 'line', 'positive', 'muted', 'dim', 'green', 'cardBg', 'activeBg']) {
+  if (palette[key]) document.documentElement.style.setProperty('--' + key, palette[key]);
+}
+
+function setNotice(message) {
+  notice.textContent = message || '';
+  notice.hidden = !message;
 }
 
 async function request(action, body) {
@@ -36,14 +48,15 @@ function release() {
   resizeObserver?.disconnect();
   resizeObserver = null;
   if (terminal) terminal.options.disableStdin = true;
-  disconnect.hidden = true;
+  sessionBar.hidden = true;
+  container.hidden = true;
   picker.hidden = false;
 }
 
 function failure(session, message) {
   if (current !== session) return;
   release();
-  status.textContent = message;
+  setNotice(message);
 }
 
 function enqueue(session, action, payload) {
@@ -53,8 +66,12 @@ function enqueue(session, action, payload) {
 }
 
 function attach(session) {
-  terminal = new window.Terminal({ cursorBlink: true, scrollback: 2500, fontSize: 14,
-    fontFamily: '"PT Mono", monospace', theme: { background: palette.background, foreground: palette.foreground, cursor: palette.positive },
+  terminal = new window.Terminal({
+    cursorBlink: true,
+    scrollback: 2500,
+    fontSize: 14,
+    fontFamily: '"PT Mono", monospace',
+    theme: { background: palette.background, foreground: palette.foreground, cursor: palette.positive },
     linkHandler: { activate() {} },
   });
   const fit = new window.FitAddon.FitAddon();
@@ -82,12 +99,13 @@ async function connect(device, target, label) {
   const session = { writes: Promise.resolve(), id: '', status: 'pending' };
   current = session;
   deviceRequest++;
+  setNotice('');
   picker.hidden = true;
-  disconnect.hidden = false;
+  sessionBar.hidden = false;
   terminal?.dispose();
   terminal = null;
   container.hidden = true;
-  status.textContent = 'подключение…';
+  status.textContent = label + ' · подключение…';
   try {
     const result = await request('open', { device, target });
     session.id = result.id;
@@ -112,47 +130,168 @@ async function connect(device, target, label) {
   } catch (err) { failure(session, err.message); }
 }
 
-async function loadDevices() {
-  const epoch = ++deviceRequest;
-  list.replaceChildren();
-  status.textContent = 'загрузка…';
-  try {
-    const response = await fetch('/app/api/me', { credentials: 'same-origin' });
-    if (!response.ok) throw new Error('не удалось загрузить устройства');
-    const me = await response.json();
-    const result = await request('devices', {});
-    if (epoch !== deviceRequest) return;
-    const devices = numberDevices(result.devices, me.pairedDevices || []);
-    for (const d of devices) {
-      const pc = 'пк' + d.number;
-      const folder = d.folderName;
-      const target = folder ? 'project' : 'home';
-      const label = pc + ' · ' + (folder || 'домашняя папка');
-      const btn = document.createElement('button');
-      btn.textContent = '(' + label + ')';
-      btn.onclick = () => connect(d.deviceId, target, label);
-      list.append(btn);
-    }
-    status.textContent = devices.length ? '' : 'нет подключённых пк';
-  } catch (err) {
-    if (epoch !== deviceRequest) return;
-    status.textContent = err.message;
+function buildDevices(onlineDevices, pairedDevices) {
+  const onlineByBinding = new Map();
+  for (const d of onlineDevices || []) {
+    if (d?.bindingId) onlineByBinding.set(d.bindingId, d);
   }
+  const merged = [];
+  const seen = new Set();
+  for (const p of pairedDevices || []) {
+    if (!p?.id || seen.has(p.id)) continue;
+    seen.add(p.id);
+    const on = onlineByBinding.get(p.id);
+    merged.push({
+      bindingId: p.id,
+      deviceId: on?.deviceId || '',
+      label: (on?.label && on.label !== 'ПК' ? on.label : p.label) || 'пк',
+      folderName: on?.folderName || '',
+      online: Boolean(on),
+    });
+  }
+  for (const on of onlineDevices || []) {
+    if (!on?.bindingId || seen.has(on.bindingId)) continue;
+    seen.add(on.bindingId);
+    merged.push({
+      bindingId: on.bindingId,
+      deviceId: on.deviceId || '',
+      label: on.label || 'пк',
+      folderName: on.folderName || '',
+      online: true,
+    });
+  }
+  return numberDevices(merged, pairedDevices || []);
 }
 
-const local = document.querySelector('#local');
+function renderCard(device, localDeviceId) {
+  const card = document.createElement('article');
+  card.className = 'pc-card' + (device.online ? '' : ' offline');
+
+  const head = document.createElement('div');
+  head.className = 'pc-head';
+
+  const idWrap = document.createElement('div');
+  idWrap.className = 'pc-id';
+  const pcTag = 'пк' + device.number;
+
+  const numEl = document.createElement('span');
+  numEl.className = 'pc-num';
+  numEl.textContent = pcTag;
+  idWrap.append(numEl);
+
+  if (device.label && device.label.toLowerCase() !== pcTag) {
+    const nameEl = document.createElement('span');
+    nameEl.className = 'pc-name';
+    nameEl.textContent = '· ' + device.label;
+    idWrap.append(nameEl);
+  }
+
+  if (localDeviceId && device.deviceId && device.deviceId === localDeviceId) {
+    const localTag = document.createElement('span');
+    localTag.className = 'pc-local';
+    localTag.textContent = '· этот пк';
+    idWrap.append(localTag);
+  }
+
+  const stEl = document.createElement('span');
+  stEl.className = 'pc-status ' + (device.online ? 'online' : 'offline');
+  stEl.textContent = device.online ? '● онлайн' : '○ офлайн';
+
+  head.append(idWrap, stEl);
+  card.append(head);
+
+  if (!device.online) {
+    const offNote = document.createElement('div');
+    offNote.className = 'pc-offline-note';
+    offNote.textContent = 'пк не в сети';
+    card.append(offNote);
+    return card;
+  }
+
+  const envs = document.createElement('div');
+  envs.className = 'pc-envs';
+
+  const projKind = document.createElement('span');
+  projKind.className = 'env-kind';
+  projKind.textContent = 'среда';
+  envs.append(projKind);
+
+  if (device.folderName) {
+    const projBtn = document.createElement('button');
+    projBtn.className = 'btn-primary env-btn';
+    projBtn.textContent = '(' + device.folderName + ')';
+    projBtn.onclick = () => connect(device.deviceId, 'project', pcTag + ' · ' + device.folderName);
+    envs.append(projBtn);
+  } else {
+    const noneEl = document.createElement('span');
+    noneEl.className = 'env-none';
+    noneEl.textContent = 'папка не выбрана';
+    envs.append(noneEl);
+  }
+
+  const homeKind = document.createElement('span');
+  homeKind.className = 'env-kind';
+  homeKind.textContent = 'директория';
+  envs.append(homeKind);
+
+  const homeBtn = document.createElement('button');
+  homeBtn.className = 'btn-primary env-btn';
+  homeBtn.textContent = '(домашняя директория)';
+  homeBtn.onclick = () => connect(device.deviceId, 'home', pcTag + ' · домашняя директория');
+  envs.append(homeBtn);
+
+  card.append(envs);
+  return card;
+}
+
 const app = window.parent.go?.main?.App;
 if (app?.EnableConsole) {
-  app.GetFolderStatus().then(state => { local.hidden = !!state.deviceId; }).catch(() => {});
   local.onclick = async () => {
     try {
       await app.EnableConsole();
-      status.textContent = 'подтверди привязку пк, затем обнови список';
-    } catch { status.textContent = 'не удалось подключить пк'; }
+      setNotice('подтверди привязку пк, затем обнови список');
+    } catch {
+      setNotice('не удалось подключить пк');
+    }
   };
 }
 
+async function loadDevices() {
+  const epoch = ++deviceRequest;
+  list.replaceChildren();
+  setNotice('загрузка…');
+  try {
+    const localStatePromise = app?.GetFolderStatus ? app.GetFolderStatus().catch(() => null) : Promise.resolve(null);
+    const [meResponse, result, localState] = await Promise.all([
+      fetch('/app/api/me', { credentials: 'same-origin' }),
+      request('devices', {}),
+      localStatePromise,
+    ]);
+    if (!meResponse.ok) throw new Error('не удалось загрузить устройства');
+    const me = await meResponse.json();
+    if (epoch !== deviceRequest) return;
+    if (app?.EnableConsole) {
+      local.hidden = Boolean(localState?.deviceId);
+    }
+    const devices = buildDevices(result.devices, me.pairedDevices);
+    if (!devices.length) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-state';
+      empty.textContent = 'нет привязанных пк';
+      list.append(empty);
+    } else {
+      for (const d of devices) {
+        list.append(renderCard(d, localState?.deviceId || ''));
+      }
+    }
+    setNotice('');
+  } catch (err) {
+    if (epoch !== deviceRequest) return;
+    setNotice(err.message);
+  }
+}
+
 refresh.onclick = loadDevices;
-disconnect.onclick = () => { release(); status.textContent = 'соединение закрыто'; };
+disconnect.onclick = () => { release(); setNotice('соединение закрыто'); };
 window.addEventListener('pagehide', release);
 loadDevices();

@@ -10,12 +10,20 @@
 </head>
 <body>
   <section id="picker" aria-label="выбор среды">
-    <p>выбери среду</p>
+    <div class="picker-bar">
+      <span class="picker-title">выбери среду</span>
+      <div class="picker-actions">
+        <button id="local" class="btn-primary" hidden>(подключить этот пк)</button>
+        <button id="refresh" class="btn-secondary">(обновить)</button>
+      </div>
+    </div>
+    <div id="notice" role="status" hidden></div>
     <div id="devices"></div>
-    <button id="local" hidden>(подключить этот пк)</button>
-    <button id="refresh">(обновить)</button>
   </section>
-  <header><span id="status" role="status"></span><button id="disconnect" hidden>(отключиться)</button></header>
+  <header id="session-bar" hidden>
+    <span id="status" role="status"></span>
+    <button id="disconnect" class="btn-secondary">(отключиться)</button>
+  </header>
   <div id="terminal" hidden></div>
   <script defer src="/app/api/console/xterm.js"></script>
   <script defer src="/app/api/console/fit.js"></script>
