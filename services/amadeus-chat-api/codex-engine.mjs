@@ -598,6 +598,9 @@ export function createCodexEngine({
       } else if (item.type === "webSearch") {
         turn.recordTool("web_search");
         turn.onStatus?.("ищет в сети…");
+      } else if (item.type === "imageGeneration") {
+        turn.recordTool("image_gen");
+        turn.onStatus?.("генерирует изображение…");
       } else if (item.type === "collabAgentToolCall") {
         turn.recordTool(`subagent:${item.tool || "task"}`);
         turn.onStatus?.("работает субагент…");
@@ -686,8 +689,25 @@ export function createCodexEngine({
           }
         }
         turn.checkpoint?.();
-      } else if (item.type === "imageGeneration" && item.savedPath) {
-        turn.generatedPaths.push(String(item.savedPath));
+      } else if (item.type === "imageGeneration") {
+        if (item.savedPath) {
+          turn.generatedPaths.push(String(item.savedPath));
+        } else if (typeof item.result === "string" && item.result.length > 64) {
+          try {
+            const rawB64 = item.result.replace(/^data:image\/[a-z0-9+.-]+;base64,/i, "").trim();
+            const buf = Buffer.from(rawB64, "base64");
+            if (buf.length > 64) {
+              const ext =
+                buf[0] === 0xff && buf[1] === 0xd8 ? ".jpg" :
+                buf.subarray(0, 4).toString("ascii") === "RIFF" ? ".webp" : ".png";
+              const genDir = path.join(userBase, String(client.owner), "generated");
+              fs.mkdirSync(genDir, { recursive: true, mode: 0o700 });
+              const outFile = path.join(genDir, `codex-img-${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`);
+              fs.writeFileSync(outFile, buf, { mode: 0o600 });
+              turn.generatedPaths.push(outFile);
+            }
+          } catch {}
+        }
       }
       return;
     }

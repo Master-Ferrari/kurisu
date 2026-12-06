@@ -113,6 +113,95 @@ export function stripMediaDirectives(text) {
   return { cleanText: clean, paths };
 }
 
+const MARKDOWN_MEDIA_LINK_EXT_RE =
+  /\.(?:png|jpe?g|webp|gif|bmp|mp3|ogg|oga|opus|wav|m4a|flac|mp4|webm|mov|pdf)$/i;
+
+function normalizeLocalMdTarget(rawTarget) {
+  let t = String(rawTarget || "").trim();
+  if (!t) return "";
+  if (t.startsWith("<") && t.endsWith(">")) t = t.slice(1, -1).trim();
+  if (/^file:\/\//i.test(t)) {
+    t = t.replace(/^file:\/\/(?:localhost)?/i, "");
+  }
+  t = t.split(/[?#]/)[0];
+  try {
+    t = decodeURIComponent(t);
+  } catch {}
+  if (!t.startsWith("/") && !t.startsWith("~/")) return "";
+  return t;
+}
+
+/**
+ * Extracts local filesystem paths referenced via Markdown image embeds `![alt](/repo/a.png)`
+ * or media file links `[label](/repo/a.png)` outside fenced/inline code blocks.
+ */
+export function extractMarkdownMediaRefs(text) {
+  if (typeof text !== "string" || !text) return [];
+  const refs = [];
+  const lines = text.split(/\r?\n/);
+  let inFence = false;
+  const mdRe = /(!?)\[([^\]]*)\]\(([^)\n]+)\)/g;
+  for (const line of lines) {
+    if (/^[ \t]*```/.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    // Mask inline code spans so examples in backticks are never parsed as attachments
+    const unmasked = line.replace(/`[^`]*`/g, (m) => " ".repeat(m.length));
+    let m;
+    mdRe.lastIndex = 0;
+    while ((m = mdRe.exec(unmasked)) !== null) {
+      const isImage = m[1] === "!";
+      const rawTarget = m[3].trim();
+      const localPath = normalizeLocalMdTarget(rawTarget);
+      if (!localPath) continue;
+      if (!isImage && !MARKDOWN_MEDIA_LINK_EXT_RE.test(localPath)) continue;
+      refs.push({
+        isImage,
+        rawMatch: m[0],
+        label: m[2],
+        path: localPath,
+      });
+    }
+  }
+  return refs;
+}
+
+/**
+ * Removes raw Markdown image embeds `![alt](localPath)` whose files were resolved and attached.
+ */
+export function stripResolvedMarkdownImages(text, resolvedPathsSet) {
+  if (typeof text !== "string" || !text || !resolvedPathsSet?.size) return String(text || "");
+  const lines = text.split(/\r?\n/);
+  let inFence = false;
+  const imgRe = /!\[([^\]]*)\]\(([^)\n]+)\)/g;
+  const out = [];
+  for (const line of lines) {
+    if (/^[ \t]*```/.test(line)) {
+      inFence = !inFence;
+      out.push(line);
+      continue;
+    }
+    if (inFence) {
+      out.push(line);
+      continue;
+    }
+    let changed = false;
+    const nextLine = line.replace(imgRe, (full, _alt, rawTarget) => {
+      const localPath = normalizeLocalMdTarget(rawTarget);
+      if (localPath && resolvedPathsSet.has(localPath)) {
+        changed = true;
+        return "";
+      }
+      return full;
+    });
+    if (changed && !nextLine.trim()) continue;
+    out.push(changed ? nextLine.replace(/[ \t]{2,}/g, " ").trimEnd() : nextLine);
+  }
+  return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
 function extractPathsFromUnknown(val, out) {
   if (!val) return;
   if (typeof val === "string") {

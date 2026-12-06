@@ -1,0 +1,200 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+import { createChatOrchestrator } from "./chat-orchestrator.mjs";
+import { createAmadeusDb } from "./db.mjs";
+import { createEventBus } from "./event-bus.mjs";
+import {
+  createMediaStore,
+  extractMarkdownMediaRefs,
+  stripResolvedMarkdownImages,
+} from "./media-store.mjs";
+import { createTelegramBridge } from "./telegram-bridge.mjs";
+
+const PNG_1X1 = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=",
+  "base64"
+);
+
+test("extractMarkdownMediaRefs extracts local images and media links while ignoring code blocks and source files", () => {
+  const sample = [
+    "Готово!",
+    "![Иллюстрация гейши](/repo/moonflower-geisha.png)",
+    "[Открыть PNG](/repo/moonflower-geisha.png)",
+    "[Открыть код](/repo/app.js)",
+    "```md",
+    "![Пример в коде](/repo/ignored.png)",
+    "```",
+    "Инлайн `![x](/repo/inline.png)` и [pdf](file:///repo/report.pdf).",
+  ].join("\n");
+
+  const refs = extractMarkdownMediaRefs(sample);
+  assert.deepEqual(
+    refs.map((r) => ({ isImage: r.isImage, path: r.path })),
+    [
+      { isImage: true, path: "/repo/moonflower-geisha.png" },
+      { isImage: false, path: "/repo/moonflower-geisha.png" },
+      { isImage: false, path: "/repo/report.pdf" },
+    ]
+  );
+
+  const stripped = stripResolvedMarkdownImages(sample, new Set(["/repo/moonflower-geisha.png"]));
+  assert.ok(!stripped.includes("![Иллюстрация гейши]"));
+  assert.ok(stripped.includes("![Пример в коде](/repo/ignored.png)"));
+});
+
+test("chatOrchestrator stages Codex generated_images, resolves /repo markdown links, deduplicates, and sends photo to Telegram", async () => {
+  // Use /var/tmp when available so fakeCodexHome is NOT under /tmp (which mediaStore allows directly)
+  const testParent = fs.existsSync("/var/tmp") ? "/var/tmp" : os.tmpdir();
+  const tmp = fs.mkdtempSync(path.join(testParent, "amadeus-media-test-"));
+  const prevCodexHome = process.env.CODEX_HOME;
+  const fakeCodexHome = path.join(tmp, ".codex");
+  process.env.CODEX_HOME = fakeCodexHome;
+
+  const owner = "332387588";
+  const userBase = path.join(tmp, "user-repos");
+  const ownerRepo = path.join(userBase, owner);
+  fs.mkdirSync(ownerRepo, { recursive: true });
+
+  const ownThreadId = "01a24c84-812d-7b11-8c92-50b97e5a6c40";
+  const otherThreadId = "99999999-812d-7b11-8c92-50b97e5a6c40";
+  const codexImgDir = path.join(fakeCodexHome, "generated_images", ownThreadId);
+  const otherImgDir = path.join(fakeCodexHome, "generated_images", otherThreadId);
+  fs.mkdirSync(codexImgDir, { recursive: true });
+  fs.mkdirSync(otherImgDir, { recursive: true });
+
+  const generatedPng = path.join(codexImgDir, "geisha-gen.png");
+  const copiedRepoPng = path.join(ownerRepo, "moonflower-geisha.png");
+  const otherUserSecretPng = path.join(otherImgDir, "secret.png");
+  const sourceCodeFile = path.join(ownerRepo, "app.js");
+  fs.writeFileSync(generatedPng, PNG_1X1);
+  fs.writeFileSync(copiedRepoPng, PNG_1X1);
+  fs.writeFileSync(otherUserSecretPng, Buffer.concat([PNG_1X1, Buffer.from("other")]));
+  fs.writeFileSync(sourceCodeFile, "console.log('hi');\n");
+
+  const db = createAmadeusDb({ dbPath: path.join(tmp, "amadeus.db") });
+  const eventBus = createEventBus();
+  const mediaStore = createMediaStore({ openclawDir: path.join(tmp, ".openclaw"), userBase });
+  const tgCalls = [];
+  let nextTgMsgId = 100;
+  const fakeFetch = async (url, init) => {
+    const method = String(url).split("/").pop();
+    const isForm = init?.body instanceof FormData;
+    const payload = isForm ? { formFields: [...init.body.keys()] } : JSON.parse(String(init?.body || "{}"));
+    tgCalls.push({ method, payload });
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true, result: { message_id: nextTgMsgId++ } }),
+    };
+  };
+  const telegramBridge = createTelegramBridge({
+    db,
+    getBotToken: () => "123456:TESTTOKEN",
+    mediaStore,
+    fetchImpl: fakeFetch,
+  });
+
+  let nextTurnResult = null;
+  const fakeCodex = {
+    async runTurn({ onThreadReady }) {
+      onThreadReady?.({ engineThreadId: ownThreadId, engineCwd: "/repo" });
+      return nextTurnResult;
+    },
+    async abortTurn() { return true; },
+    async answerQuestion() { return { ok: true }; },
+    async listModels() { return []; },
+  };
+
+  const orchestrator = createChatOrchestrator({
+    db,
+    codexEngine: fakeCodex,
+    agyEngine: fakeCodex,
+    eventBus,
+    telegramBridge,
+    mediaStore,
+    storageArtifacts: { recordLocalArtifact: () => Promise.resolve() },
+    pcWorkspaceProxy: null,
+    adminService: { isAdmin: () => false, hasAgyAccess: () => false },
+    userBase,
+  });
+
+  try {
+    const sess = db.createSession(owner, {
+      engine: "codex",
+      title: "рисунок",
+      tgThreadId: 77,
+      tgMirrorEnabled: true,
+    });
+
+    // 1. Codex imageGeneration savedPath in $CODEX_HOME/generated_images + same file copied to /repo
+    //    Must stage once, deduplicate identical PNG, strip ![...](/repo/...), clean [Открыть PNG](/repo/...) in TG,
+    //    and send exactly ONE sendPhoto to Telegram!
+    nextTurnResult = {
+      status: "complete",
+      text: [
+        "Прикрепляю сохранённую иллюстрацию прямо сюда.",
+        "",
+        "![Иллюстрация гейши](/repo/moonflower-geisha.png)",
+        "",
+        "[Открыть PNG](/repo/moonflower-geisha.png)",
+        "Код тут: [app.js](/repo/app.js)",
+      ].join("\n"),
+      engineTurnId: "trn_1",
+      tools: ["image_gen"],
+      execs: [],
+      diffs: [],
+      generatedPaths: [generatedPng],
+    };
+
+    const started1 = orchestrator.startTurn({
+      sessionKey: sess.key,
+      owner,
+      text: "нарисуй гейшу",
+      origin: { source: "telegram" },
+    });
+    const msg1 = await started1.completionPromise;
+    assert.equal(msg1.files.length, 1, "identical generated + copied PNG must deduplicate to 1 file");
+    assert.equal(msg1.files[0].kind, "image");
+    assert.equal(fs.readdirSync(path.join(ownerRepo, "generated")).length, 1, "generated image must be staged inside owner's generated/ dir");
+    assert.ok(!msg1.text.includes("![Иллюстрация гейши]"), "markdown image embed must be stripped when attached");
+
+    const photoCalls1 = tgCalls.filter((c) => c.method === "sendPhoto");
+    assert.equal(photoCalls1.length, 1, "Telegram must receive 1 sendPhoto");
+    const msgCalls1 = tgCalls.filter((c) => c.method === "sendMessage");
+    assert.ok(msgCalls1.length >= 1);
+    const tgText1 = msgCalls1[msgCalls1.length - 1].payload.text;
+    assert.ok(!tgText1.includes("/repo/moonflower-geisha.png"), "Telegram text must not leak raw /repo path");
+    assert.ok(!tgText1.includes("/repo/app.js"), "Telegram text must clean raw local link syntax");
+    assert.ok(tgText1.includes("app.js"), "Inline link label should remain readable");
+
+    // 2. Security: crafting MEDIA: pointing to ANOTHER thread's generated_images must be rejected!
+    tgCalls.length = 0;
+    nextTurnResult = {
+      status: "complete",
+      text: `Попытка утечки\nMEDIA: ${otherUserSecretPng}`,
+      engineTurnId: "trn_2",
+      tools: [],
+      execs: [],
+      diffs: [],
+      generatedPaths: [],
+    };
+    const started2 = orchestrator.startTurn({
+      sessionKey: sess.key,
+      owner,
+      text: "покажи чужой файл",
+      origin: { source: "telegram" },
+    });
+    const msg2 = await started2.completionPromise;
+    assert.equal(msg2.files?.length || 0, 0, "other thread generated_images must never be attached");
+    assert.equal(tgCalls.filter((c) => c.method === "sendPhoto" || c.method === "sendDocument").length, 0);
+  } finally {
+    if (prevCodexHome === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = prevCodexHome;
+    db.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

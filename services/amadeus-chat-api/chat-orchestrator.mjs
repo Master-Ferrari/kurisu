@@ -1,8 +1,14 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 import { createQueuedTurns } from "./queued-turns.mjs";
-import { stripMediaDirectives } from "./media-store.mjs";
+import {
+  extractMarkdownMediaRefs,
+  stripMediaDirectives,
+  stripResolvedMarkdownImages,
+} from "./media-store.mjs";
 import { hostFilePath, resolveExecutionWorkspace } from "./sandbox.mjs";
 
 export function createChatOrchestrator(opts) {
@@ -99,35 +105,135 @@ export function createChatOrchestrator(opts) {
     return { resolvedFiles, mediaEntries, engineAttachments };
   }
 
+  function isSubpath(parentDir, childPath) {
+    if (!parentDir || !childPath) return false;
+    try {
+      const pReal = fs.realpathSync(parentDir);
+      const cReal = fs.realpathSync(childPath);
+      const rel = path.relative(pReal, cReal);
+      return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+    } catch {
+      return false;
+    }
+  }
+
+  function stageGeneratedMediaFile(owner, session, rawPath, mounts, { trustedEngineOutput = false } = {}) {
+    if (!rawPath || typeof rawPath !== "string") return null;
+    const expanded = rawPath.trim().startsWith("~/")
+      ? path.join(os.homedir(), rawPath.trim().slice(2))
+      : rawPath.trim();
+    const hostCandidate = hostFilePath(mounts, expanded);
+    if (!hostCandidate) return null;
+
+    // Fast path: already accepted inside owner's allowed roots
+    const direct = mediaStore.registerFile(owner, "main", hostCandidate);
+    if (direct) return direct;
+
+    // Copy engine-generated images (Codex ~/.codex/generated_images or AGY ~/.gemini/antigravity-cli/brain)
+    // into this owner's isolated generated/ directory so mediaStore & Telegram can serve them safely
+    // without ever exposing shared engine directories across users.
+    let realSrc;
+    let stat;
+    try {
+      realSrc = fs.realpathSync(hostCandidate);
+      stat = fs.statSync(realSrc);
+    } catch {
+      return null;
+    }
+    if (!stat.isFile() || stat.size <= 0 || stat.size > 50 * 1024 * 1024) return null;
+
+    const codexGenRoot = path.join(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), "generated_images");
+    const agyBrainRoot = path.join(os.homedir(), ".gemini", "antigravity-cli", "brain");
+    const threadId = String(session?.engineThreadId || "").trim();
+    const safeThreadId = /^[a-z0-9][a-z0-9._-]{3,120}$/i.test(threadId) ? threadId : "";
+
+    const allowedEngineSrc =
+      (trustedEngineOutput && (isSubpath(codexGenRoot, realSrc) || isSubpath(agyBrainRoot, realSrc))) ||
+      (safeThreadId &&
+        (isSubpath(path.join(codexGenRoot, safeThreadId), realSrc) ||
+          isSubpath(path.join(agyBrainRoot, safeThreadId), realSrc)));
+    if (!allowedEngineSrc) return null;
+
+    try {
+      const genDir = path.join(userBase, String(owner), "generated");
+      fs.mkdirSync(genDir, { recursive: true, mode: 0o700 });
+      const origBase = path.basename(realSrc).replace(/[^a-zA-Z0-9._-]/g, "_") || "image.png";
+      const hashPrefix = crypto.createHash("sha256").update(realSrc).digest("hex").slice(0, 10);
+      const destName = origBase.startsWith(`${hashPrefix}-`) ? origBase : `${hashPrefix}-${origBase}`;
+      const destPath = path.join(genDir, destName);
+      if (!fs.existsSync(destPath)) {
+        fs.copyFileSync(realSrc, destPath);
+        try {
+          fs.chmodSync(destPath, 0o600);
+        } catch {}
+      }
+      return mediaStore.registerFile(owner, "main", destPath, { filename: origBase });
+    } catch {
+      return null;
+    }
+  }
+
   function collectAssistantMedia(owner, session, rawText, diffs = [], generatedPaths = [], mounts) {
-    const { cleanText, paths: mediaPaths = [] } = stripMediaDirectives(String(rawText || ""));
-    const candidatePaths = new Set([...mediaPaths, ...(generatedPaths || [])]);
+    const stripped = stripMediaDirectives(String(rawText || ""));
+    let cleanText = stripped.cleanText;
+    const mdRefs = extractMarkdownMediaRefs(cleanText);
+
+    const candidates = [];
+    const seenRaw = new Set();
+    const pushCandidate = (p, opts = {}) => {
+      const s = String(p || "").trim();
+      if (!s) return;
+      const key = `${opts.trustedEngineOutput ? "1" : "0"}:${s}`;
+      if (seenRaw.has(key)) return;
+      seenRaw.add(key);
+      candidates.push({ path: s, ...opts });
+    };
+
+    for (const p of generatedPaths || []) pushCandidate(p, { trustedEngineOutput: true });
+    for (const p of stripped.paths || []) pushCandidate(p, { trustedEngineOutput: false });
+    for (const ref of mdRefs) pushCandidate(ref.path, { trustedEngineOutput: false, fromMarkdownImage: ref.isImage });
 
     // Also surface newly created markdown/image artifacts on VM disk
     for (const d of diffs) {
       if (d?.path && path.isAbsolute(d.path) && /\.(?:png|jpe?g|webp|gif|svg|pdf|md)$/i.test(d.path)) {
-        candidatePaths.add(d.path);
+        pushCandidate(d.path, { trustedEngineOutput: false });
       }
     }
 
     const files = [];
     const artifacts = [];
     const mediaEntries = [];
+    const seenTokens = new Set();
+    const seenContentHashes = new Set();
+    const resolvedMdImagePaths = new Set();
 
-    for (const p of candidatePaths) {
-      const reg = mediaStore.registerFile(owner, "main", hostFilePath(mounts, p));
+    for (const cand of candidates) {
+      const reg = stageGeneratedMediaFile(owner, session, cand.path, mounts, {
+        trustedEngineOutput: Boolean(cand.trustedEngineOutput),
+      });
       if (!reg) continue;
+      if (cand.fromMarkdownImage) resolvedMdImagePaths.add(cand.path);
+      if (seenTokens.has(reg.token)) continue;
+      seenTokens.add(reg.token);
+
       const entry = mediaStore.getForOwner(reg.token, owner);
+      if (entry?.realPath && entry.size > 0 && entry.size <= 15 * 1024 * 1024) {
+        try {
+          const contentHash = crypto.createHash("sha256").update(fs.readFileSync(entry.realPath)).digest("hex");
+          if (seenContentHashes.has(contentHash)) continue;
+          seenContentHashes.add(contentHash);
+        } catch {}
+      }
       if (/\.(?:md|markdown)$/i.test(reg.name)) {
         artifacts.push({
           name: reg.name,
-          path: entry?.realPath || p,
+          path: entry?.realPath || cand.path,
           url: reg.url,
           downloadUrl: reg.downloadUrl,
         });
       } else {
         files.push({
-          absPath: entry?.realPath || p,
+          absPath: entry?.realPath || cand.path,
           name: reg.name,
           mime: reg.mime,
           kind: reg.kind,
@@ -140,11 +246,15 @@ export function createChatOrchestrator(opts) {
       }
       storageArtifacts
         .recordLocalArtifact?.(owner, "main", {
-          absPath: entry?.realPath || p,
+          absPath: entry?.realPath || cand.path,
           sessionKey: session.key,
           sessionTitle: session.title,
         })
         ?.catch?.(() => {});
+    }
+
+    if (resolvedMdImagePaths.size > 0) {
+      cleanText = stripResolvedMarkdownImages(cleanText, resolvedMdImagePaths);
     }
 
     return { cleanText, files, artifacts, mediaEntries };

@@ -4,6 +4,31 @@ import { telegramCall, telegramSendFile } from "./routes/helpers.mjs";
 
 const MAX_TG_TEXT_LEN = 3900;
 
+function cleanTelegramLocalLinks(rawText, hasMedia = false) {
+  const text = String(rawText || "");
+  if (!text) return "";
+  const localLinkRe = /\[([^\]]+)\]\(((?:file:\/\/)?(?:\/|~\/)[^)\n]+)\)/g;
+  const lines = text.split(/\r?\n/);
+  let inFence = false;
+  const out = [];
+  for (const line of lines) {
+    if (/^[ \t]*```/.test(line)) {
+      inFence = !inFence;
+      out.push(line);
+      continue;
+    }
+    if (inFence) {
+      out.push(line);
+      continue;
+    }
+    if (hasMedia && /^[ \t]*\[([^\]]+)\]\(((?:file:\/\/)?(?:\/|~\/)[^)\n]+)\)[ \t]*$/.test(line)) {
+      continue;
+    }
+    out.push(line.replace(localLinkRe, "$1"));
+  }
+  return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
 export function splitTelegramText(rawText, maxLen = MAX_TG_TEXT_LEN) {
   const text = String(rawText || "").trim();
   if (!text) return [];
@@ -173,7 +198,11 @@ export function createTelegramBridge({
           ? `🤖 @kurisu${message.origin.sessionTitle ? ` (из «${message.origin.sessionTitle}»)` : ""}:\n`
           : "💻 Из Amadeus:\n"
         : "";
-    const fullText = message.text ? `${prefix}${message.text}` : prefix.trim();
+    const hasMedia = Array.isArray(mediaEntries) && mediaEntries.length > 0;
+    const displayText = message.role === "assistant"
+      ? cleanTelegramLocalLinks(message.text, hasMedia)
+      : String(message.text || "");
+    const fullText = displayText ? `${prefix}${displayText}` : prefix.trim();
     const chunks = splitTelegramText(fullText);
 
     let sentCount = 0;
