@@ -6,22 +6,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { createLoginCodeStore } from './login-codes.mjs';
 import { createConsoleSessions } from './routes/console.mjs';
-
-test('only a Telegram code redeemed by its initiating client can authorize a console', () => {
-  const store = createLoginCodeStore();
-  const owner = '123';
-  const challenge = 'a'.repeat(64);
-  const legacy = store.issue(owner);
-  assert.equal(store.redeem(legacy.code, challenge).owner, owner);
-  assert.equal(store.redeem(legacy.code, challenge).telegramLogin, undefined);
-  const tg = store.issue(owner, 0, {controllerChallenge:challenge});
-  assert.equal(store.redeem(tg.code, challenge).telegramLogin, true);
-  const other = store.issue(owner, 0, {controllerChallenge:challenge});
-  assert.equal(store.redeem(other.code, 'b'.repeat(64)).ok, true);
-  assert.equal(store.redeem(other.code, challenge).telegramLogin, undefined);
-});
 
 test('interactive console requires the owner, an available directory and approval before input', { skip: process.platform === 'win32', timeout: 15000 }, async t => {
   const device = '00000000-0000-0000-0000-000000000001';

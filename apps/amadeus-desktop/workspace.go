@@ -342,7 +342,7 @@ func (m *workspaceManager) runOnce(ctx context.Context, client *http.Client, cfg
 							Ok bool `json:"ok"`
 						}
 						data := map[string]string{"device": sess.Device, "target": target, "permit": permit}
-						return m.postRelay(ctx, client, "/device/console-claim", data, sess.Token, &result) == nil && result.Ok
+						return m.postRelay(ctx, client, "/app/device/console-claim", data, sess.Token, &result) == nil && result.Ok
 					})
 				}(newCh)
 			default:

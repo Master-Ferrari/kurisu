@@ -105,7 +105,7 @@ export function createLoginCodeStore({
     } catch {}
   }
 
-  function issue(owner, topic = 0, { issuedAt = null, controllerChallenge = null } = {}) {
+  function issue(owner, topic = 0, { issuedAt = null } = {}) {
     const ownerStr = String(owner || "").trim();
     if (!isValidOwner(ownerStr)) {
       throw Object.assign(new Error("Invalid Telegram user"), { status: 400 });
@@ -132,7 +132,6 @@ export function createLoginCodeStore({
 
     const rec = {
       codeKey,
-      controllerChallenge,
       owner: ownerStr,
       topic: topicNum,
       issuedAt: ts,
@@ -151,7 +150,7 @@ export function createLoginCodeStore({
     };
   }
 
-  function redeem(rawCode, challenge = null) {
+  function redeem(rawCode) {
     const key = normalizeLoginCode(rawCode);
     const embeddedTs = decodeLoginCodeTimestamp(key);
     const now = clock();
@@ -175,8 +174,6 @@ export function createLoginCodeStore({
     if (rec.redeemedAt && now - rec.redeemedAt > REUSE_GRACE_MS) {
       throw Object.assign(new Error("Код устарел"), { status: 410 });
     }
-    const telegramLogin = typeof challenge === 'string' && challenge.length === 64 && rec.controllerChallenge === challenge;
-    if (!telegramLogin && rec.controllerChallenge) { delete rec.controllerChallenge; persist(); }
     if (!rec.redeemedAt) {
       rec.redeemedAt = now;
       persist();
@@ -185,7 +182,6 @@ export function createLoginCodeStore({
       ok: true,
       owner: rec.owner,
       topic: rec.topic,
-      ...(telegramLogin ? { telegramLogin: true } : {}),
     };
   }
 
