@@ -1982,7 +1982,7 @@ function buildSessionItems(innerW) {
     const tagRuns = [];
     if (showTags) {
       if (wsTagWidth) {
-        tagRuns.push({ text: wsTag.padEnd(wsTagWidth) + ' ', color: wsInfo.hasHost ? PALETTE.amber : wsTag ? PALETTE.green : PALETTE.dim });
+        tagRuns.push({ text: wsTag.padEnd(wsTagWidth) + ' ', color: wsInfo.hasHost ? PALETTE.amber : PALETTE.dim });
       }
       tagRuns.push({ text: engTag, color: PALETTE.dim });
       if (hasAnyTg) {
