@@ -1,33 +1,73 @@
 import { randomUUID } from "node:crypto";
 
-export function createPcApprovals({ getRun, notify, timeoutMs = 75_000 }) {
+export function createPcApprovals({
+  getRun,
+  isAutoApproved = null,
+  notify,
+  timeoutMs = 75_000,
+  deliveryTimeoutMs = 20_000,
+}) {
   const executing = new Set();
   const pending = new Map();
 
   async function track(scope, device, command, execute) {
     const run = getRun(scope.sessionKey);
-    if (!run?.approvalClient || run.owner !== scope.owner) return execute();
+    if (!run || run.owner !== scope.owner) return execute();
     const entry = { owner: run.owner, run, device, command };
     executing.add(entry);
     try {
-      return await execute();
+      const result = await execute();
+      // Older desktops use the same error string for every unapproved command.
+      if (entry.failure && result?.error === "Пользователь отклонил выполнение команды.") {
+        return { ...result, error: entry.failure };
+      }
+      return result;
     } finally {
       executing.delete(entry);
-      entry.finish?.("deny");
+      entry.finish?.("deny", "unavailable");
     }
   }
 
-  // The native prompt supplies the actual command and device. Only relay a
+  // The native prompt supplies the actual command and device. Only match a
   // prompt that corresponds unambiguously to a PC tool call in a live turn.
-  async function route(owner, body, signal) {
+  function findEntry(owner, body) {
     const matches = [...executing].filter(e =>
       e.owner === owner && e.device.deviceId === body.deviceId &&
       e.command === body.command && getRun(e.run.sessionKey) === e.run
     );
-    if (matches.length !== 1) return { local: true };
-    const entry = matches[0];
-    if (entry.run.approvalClient === body.client) return { local: true };
-    if (entry.finish || signal.aborted) return { decision: "deny" };
+    return matches.length === 1 ? matches[0] : null;
+  }
+
+  function isEntryAutoApproved(entry) {
+    return Boolean(entry && typeof isAutoApproved === "function" && isAutoApproved(entry.run.sessionKey));
+  }
+
+  function destination(owner, body) {
+    const entry = findEntry(owner, body);
+    if (!entry || isEntryAutoApproved(entry)) return null;
+    if (!entry.run.approvalClient || entry.run.approvalClient === body.client) return null;
+    return entry;
+  }
+
+  function locate(owner, body) {
+    const entry = findEntry(owner, body);
+    if (isEntryAutoApproved(entry)) return { decision: "once", autoApproved: true };
+    if (entry && entry.run.approvalClient && entry.run.approvalClient !== body.client) {
+      return { local: false, sessionKey: entry.run.sessionKey };
+    }
+    return { local: true, ...(entry ? { sessionKey: entry.run.sessionKey } : {}) };
+  }
+
+  async function route(owner, body, signal) {
+    const matched = findEntry(owner, body);
+    if (isEntryAutoApproved(matched)) return { decision: "once", autoApproved: true };
+    const entry = destination(owner, body);
+    if (!entry) {
+      return body.remoteOnly
+        ? { decision: "deny", reason: "unavailable" }
+        : { local: true };
+    }
+    if (entry.finish || signal?.aborted) return { decision: "deny", reason: "unavailable" };
 
     const id = randomUUID();
     const prompt = {
@@ -36,20 +76,63 @@ export function createPcApprovals({ getRun, notify, timeoutMs = 75_000 }) {
       expiresAt: Date.now() + timeoutMs,
     };
     return new Promise(resolve => {
-      const deny = () => finish("deny");
-      const timer = setTimeout(deny, timeoutMs);
-      const finish = decision => {
+      let deliveryTimer;
+      const deny = () => finish("deny", "unavailable");
+      const timer = setTimeout(() => finish("deny", "expired"), timeoutMs);
+      const finish = (decision, reason) => {
         if (!pending.delete(id)) return;
         clearTimeout(timer);
-        signal.removeEventListener("abort", deny);
-        resolve({ decision });
+        clearTimeout(deliveryTimer);
+        signal?.removeEventListener("abort", deny);
+        if (reason) {
+          entry.failure = reason === "expired"
+            ? "Истекло время ожидания подтверждения команды."
+            : "Связь с окном подтверждения потеряна.";
+          resolve({ decision, reason });
+        } else if (decision === "local") {
+          resolve({ local: true, onceOnly: true });
+        } else {
+          resolve({ decision });
+        }
         notify(owner);
       };
       entry.finish = finish;
-      pending.set(id, { entry, prompt });
-      signal.addEventListener("abort", deny, { once: true });
+      const item = { entry, prompt, fetched: false };
+      pending.set(id, item);
+      if (entry.delivery) {
+        deliveryTimer = setTimeout(() => {
+          if (!item.fetched) finish("local");
+        }, deliveryTimeoutMs);
+      }
+      signal?.addEventListener("abort", deny, { once: true });
       notify(owner);
     });
+  }
+
+  // The desktop polls with its native prompt ID. A retry after a lost HTTP
+  // reply must see the same decision, including an explicit rejection.
+  function dispatch(owner, body) {
+    const matched = findEntry(owner, body);
+    if (isEntryAutoApproved(matched)) return { decision: "once", autoApproved: true };
+    const entry = destination(owner, body);
+    if (!entry || !/^[a-f0-9]{16}$/.test(body.requestId || "")) return { decision: "deny", reason: "unavailable" };
+    if (!entry.delivery && !entry.finish) {
+      const delivery = { id: body.requestId, client: body.client, reply: { pending: true } };
+      entry.delivery = delivery;
+      route(owner, { ...body, remoteOnly: true }).then(reply => { delivery.reply = reply; },
+        () => { delivery.reply = { decision: "deny", reason: "unavailable" }; });
+    }
+    const d = entry.delivery;
+    return d?.id === body.requestId && d.client === body.client ? d.reply : { decision: "deny", reason: "unavailable" };
+  }
+
+  function status(owner, body) {
+    for (const entry of executing) {
+      const d = entry.delivery;
+      if (d && entry.owner === owner && entry.device.deviceId === body.deviceId &&
+          d.client === body.client && d.id === body.requestId && getRun(entry.run.sessionKey) === entry.run) return d.reply;
+    }
+    return { decision: "deny", reason: "unavailable" };
   }
 
   function forClient(item, owner, client) {
@@ -58,7 +141,10 @@ export function createPcApprovals({ getRun, notify, timeoutMs = 75_000 }) {
   }
 
   function list(owner, client) {
-    return [...pending.values()].filter(item => forClient(item, owner, client)).map(item => item.prompt);
+    return [...pending.values()].filter(item => forClient(item, owner, client)).map(item => {
+      item.fetched = true;
+      return item.prompt;
+    });
   }
 
   function answer(owner, { client, id, decision }) {
@@ -68,5 +154,5 @@ export function createPcApprovals({ getRun, notify, timeoutMs = 75_000 }) {
     return true;
   }
 
-  return { track, route, list, answer };
+  return { track, locate, dispatch, status, route, list, answer };
 }

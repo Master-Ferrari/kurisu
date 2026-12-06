@@ -21,6 +21,11 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
+type pendingPcApproval struct {
+	decision chan string
+	done     chan struct{}
+}
+
 type App struct {
 	ctx        context.Context
 	cfg        localConfig
@@ -32,7 +37,7 @@ type App struct {
 	sseCancel context.CancelFunc
 
 	approvalMu sync.Mutex
-	approvals  map[string]chan string
+	approvals  map[string]*pendingPcApproval
 }
 
 func NewApp() *App {
@@ -44,7 +49,7 @@ func NewApp() *App {
 			Jar:     jar,
 			Timeout: 0, // allow long-lived SSE streams
 		},
-		approvals: make(map[string]chan string),
+		approvals: make(map[string]*pendingPcApproval),
 	}
 	app.ws = newWorkspaceManager(
 		func(st FolderStatus) {
@@ -52,8 +57,8 @@ func NewApp() *App {
 				runtime.EventsEmit(app.ctx, "amadeus:folder", st)
 			}
 		},
-		func(root, command string) string {
-			return app.requestUserApproval(root, command)
+		func(deviceId, root, command string) string {
+			return app.requestUserApproval(deviceId, root, command)
 		},
 	)
 	return app
@@ -178,7 +183,7 @@ func (a *App) consumeSSEOnce(ctx context.Context) error {
 	return scanner.Err()
 }
 
-const appVersion = "2.2.2"
+const appVersion = "2.2.3"
 
 func (a *App) GetAppVersion() string {
 	return appVersion
@@ -492,49 +497,55 @@ func (a *App) OpenInExplorer(rawTarget string) error {
 	return openPathInFileManager(candidate)
 }
 
-func (a *App) requestUserApproval(root, command string) string {
+func (a *App) requestUserApproval(deviceId, root, command string) string {
 	if a.ctx == nil {
-		return "deny"
+		return "unavailable"
 	}
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
 	id := hex.EncodeToString(b)
-	ch := make(chan string, 1)
+	prompt := &pendingPcApproval{decision: make(chan string), done: make(chan struct{})}
 
 	a.approvalMu.Lock()
-	a.approvals[id] = ch
+	a.approvals[id] = prompt
 	a.approvalMu.Unlock()
 	defer func() {
 		a.approvalMu.Lock()
 		delete(a.approvals, id)
+		close(prompt.done)
 		a.approvalMu.Unlock()
+		runtime.EventsEmit(a.ctx, "amadeus:approval-ended", id)
 	}()
 
 	runtime.EventsEmit(a.ctx, "amadeus:approval", map[string]string{
-		"id":      id,
-		"root":    root,
-		"command": command,
+		"id":       id,
+		"deviceId": deviceId,
+		"root":     root,
+		"command":  command,
 	})
 
 	select {
-	case dec := <-ch:
+	case dec := <-prompt.decision:
 		return dec
 	case <-time.After(90 * time.Second):
-		return "deny"
+		return "expired"
 	case <-a.ctx.Done():
-		return "deny"
+		return "unavailable"
 	}
 }
 
-func (a *App) RespondApproval(id, decision string) {
+func (a *App) RespondApproval(id, decision string) bool {
 	a.approvalMu.Lock()
-	ch := a.approvals[id]
+	prompt := a.approvals[id]
 	a.approvalMu.Unlock()
-	if ch != nil {
-		select {
-		case ch <- decision:
-		default:
-		}
+	if prompt == nil {
+		return false
+	}
+	select {
+	case prompt.decision <- decision:
+		return true
+	case <-prompt.done:
+		return false
 	}
 }
 

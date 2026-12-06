@@ -172,6 +172,7 @@ export function createChatApiServer({
   let orchestratorRef = null;
   const pcApprovals = createPcApprovals({
     getRun: key => orchestratorRef?.getActiveRun(key),
+    isAutoApproved: key => Boolean(key && db.getSession(key)?.autoApprove),
     notify: owner => eventBus.broadcast(owner, "pc-approval", {}),
   });
   const pcWorkspaceProxy = createPcWorkspaceProxy({

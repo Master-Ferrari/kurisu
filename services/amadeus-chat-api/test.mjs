@@ -1,4 +1,5 @@
 import "./test-console.mjs";
+import "./test-pc-approval.mjs";
 import assert from "node:assert/strict";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -514,7 +515,7 @@ test("a disconnected or unanswered approval expires closed", async () => {
     await router.track(run, { deviceId: "target" }, "pwd", async () => {
       const result = router.route("1", { deviceId: "target", client: "other", command: "pwd" }, controller.signal);
       if (abort) controller.abort();
-      assert.deepEqual(await result, { decision: "deny" });
+      assert.deepEqual(await result, { decision: "deny", reason: abort ? "unavailable" : "expired" });
       assert.deepEqual(router.list("1", "origin"), []);
     });
   }

@@ -1,4 +1,5 @@
 import { MIN_WINDOW_WIDTH, PaneLayout } from './modules/pane-layout.js';
+import { deliverPcApproval } from './modules/pc-approval.js';
 import { PaneHistory } from './modules/pane-history.js';
 import { installPaneDrag } from './modules/pane-drag.js';
 import { FrameMono, textWidth, fitText, wrapWords } from '/app/framemono/index.js';
@@ -749,8 +750,8 @@ function getApprovalClient() {
 }
 
 const approvalClient = getApprovalClient();
-const approvalApi = (action, body = {}) => api('/app/api/pc-approvals/' + action, {
-  method: 'POST', body: JSON.stringify({ ...body, client: approvalClient }),
+const approvalApi = (action, body = {}, signal) => api('/app/api/pc-approvals/' + action, {
+  method: 'POST', signal, body: JSON.stringify({ ...body, client: approvalClient }),
 });
 
 function showPcApproval(prompt, remote) {
@@ -779,36 +780,50 @@ async function syncPcApprovals() {
 async function handleNativeApproval(req) {
   const mount = state.pcMount;
   const device = findWorkspaceDevice({ mode: 'pc', ...mount }, state.me?.devices || []);
-  const deviceId = mount?.deviceId || device?.deviceId;
-  if (deviceId && state.authed) {
-    try {
-      const result = await approvalApi('route', { deviceId, root: req.root, command: req.command });
-      if (!result.local) {
-        await getNative()?.respondApproval(req.id, result.decision === 'once' ? 'once' : 'deny');
-        return;
+  const deviceId = req.deviceId || mount?.deviceId || device?.deviceId;
+  if (deviceId) {
+    const native = getNative();
+    const result = await deliverPcApproval(async (action, params) => {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), action === 'route' ? 80000 : 3500);
+      try {
+        const body = { deviceId, requestId: req.id, ...params };
+        if (action !== 'status') Object.assign(body, { root: req.root, command: req.command });
+        return await approvalApi(action, body, controller.signal);
+      } finally {
+        clearTimeout(timeout);
       }
-    } catch (err) {
-      // Older servers have no routing endpoint. A lost in-flight decision expires closed.
-      if (err.status !== 404) {
-        await getNative()?.respondApproval(req.id, 'deny');
-        return;
-      }
+    }, native?.ensureAuth);
+    if (!result.local) {
+      if (result.decision === 'unavailable') showNotice('не удалось доставить подтверждение команды');
+      if (result.decision === 'expired') showNotice('время подтверждения команды истекло');
+      await native?.respondApproval(req.id, result.decision);
+      return;
     }
+    if (result.sessionKey) req = { ...req, sessionKey: result.sessionKey };
+    if (result.onceOnly) req = { ...req, onceOnly: true };
   }
   showPcApproval({ ...req, deviceId, deviceLabel: mount?.deviceLabel }, false);
 }
 
 async function respondToPcApproval(m, decision) {
-  if (m.busy) return;
+  const allowSession = !m.onceOnly && Boolean(m.sessionKey || !m.remote);
+  if (m.busy || (decision === 'session' && !allowSession)) return;
   m.busy = true;
   try {
+    const targetSessionKey = m.sessionKey || activeSession()?.key;
     if (m.remote) {
-      await approvalApi('answer', { id: m.id, decision });
-    } else {
-      if (decision === 'session' && activeSession() && !activeSession().autoApprove) {
-        patchActiveSession({ autoApprove: true });
+      if (decision === 'session' && targetSessionKey) {
+        await patchSession(targetSessionKey, { autoApprove: true });
       }
-      await getNative()?.respondApproval(m.id, decision);
+      await approvalApi('answer', { id: m.id, decision: decision === 'session' ? 'once' : decision });
+    } else {
+      const nativeDecision = decision === 'session' && targetSessionKey ? 'once' : decision;
+      const accepted = await getNative()?.respondApproval(m.id, nativeDecision);
+      if (accepted !== false && decision === 'session' && targetSessionKey) {
+        const targetSess = state.sessions.find((s) => s.key === targetSessionKey);
+        if (!targetSess?.autoApprove) patchSession(targetSessionKey, { autoApprove: true });
+      }
     }
     if (state.modal === m) state.modal = null;
   } catch (err) {
@@ -2002,7 +2017,10 @@ function checkConnection() {
   const interval = document.hidden ? 5 * 60_000 : 12_000;
   if (Date.now() - lastMeCheck >= interval) refreshMe();
 }
-setInterval(checkConnection, 15_000);
+setInterval(() => {
+  checkConnection();
+  if (!document.hidden && state.authed) syncPcApprovals().catch(() => {});
+}, 15_000);
 window.addEventListener('online', () => refreshMe());
 window.addEventListener('offline', () => {
   meRequest++;
@@ -2278,7 +2296,6 @@ function activatePane(id) {
   if (state.activeKey && !isLegacyActive()) state.composerText = state.draftsBySession[state.activeKey] ?? state.composerText;
   state.composerClearFlag = true;
   const session = activeSession();
-  getNative()?.setAutoApprove(Boolean(session?.autoApprove));
   if (session && state.rightView === 'chat') syncDesktopFolderForSession(session);
   draw();
   const el = frame.getNode('composer')?.el;
@@ -4129,9 +4146,6 @@ async function togglePinSession(session) {
 async function toggleAutoApprove(session) {
   const next = !session.autoApprove;
   session.autoApprove = next;
-  if (session.key === state.activeKey) {
-    getNative()?.setAutoApprove(next);
-  }
   draw();
   await patchSession(session.key, { autoApprove: next });
 }
@@ -4371,7 +4385,6 @@ async function selectSession(key, opts = {}) {
     pane.composerClearFlag = true;
   }
   if (s?.thinkingLevel) pane.thinking = s.thinkingLevel;
-  getNative()?.setAutoApprove(Boolean(s?.autoApprove));
   draw();
   if (pane.screen === 'main') paneView(pane)?.scrollTo('scroll-messages', 0);
 
@@ -6768,9 +6781,17 @@ async function _initAsync() {
     }
     updateResizeHandlesVisibility();
     syncMinWindowSize();
+    native.setAutoApprove(false);
     native.getFolderStatus().then(updatePcStatus).catch(() => {});
     window.runtime?.EventsOn('amadeus:folder', (st) => updatePcStatus(st));
     window.runtime?.EventsOn('amadeus:approval', handleNativeApproval);
+    window.runtime?.EventsOn('amadeus:approval-ended', id => {
+      if (state.modal?.kind === 'approval' && !state.modal.remote && state.modal.id === id) {
+        state.modal = null;
+        draw();
+        syncPcApprovals().catch(() => {});
+      }
+    });
   } else {
     state.platform = 'web';
   }

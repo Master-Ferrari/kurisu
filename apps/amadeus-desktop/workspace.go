@@ -51,7 +51,7 @@ type workspaceManager struct {
 	consoleSlot       chan struct{}
 	consoleCancel     context.CancelFunc
 	onStatus          func(FolderStatus)
-	onApprove         func(root, command string) string // returns "once", "session", or "deny"
+	onApprove         func(deviceId, root, command string) string // returns "once", "session", or "deny"
 }
 
 func (m *workspaceManager) SetAutoApprove(enabled bool) {
@@ -60,7 +60,7 @@ func (m *workspaceManager) SetAutoApprove(enabled bool) {
 	m.mu.Unlock()
 }
 
-func newWorkspaceManager(onStatus func(FolderStatus), onApprove func(root, command string) string) *workspaceManager {
+func newWorkspaceManager(onStatus func(FolderStatus), onApprove func(deviceId, root, command string) string) *workspaceManager {
 	return &workspaceManager{onStatus: onStatus, onApprove: onApprove, consoleSlot: make(chan struct{}, 1)}
 }
 
@@ -389,8 +389,9 @@ func (m *workspaceManager) runOnce(ctx context.Context, client *http.Client, cfg
 				m.mu.Unlock()
 
 				allowed := autoOk
+				decision := "unavailable"
 				if !allowed && m.onApprove != nil {
-					decision := m.onApprove(rootPath, script)
+					decision = m.onApprove(sess.Device, rootPath, script)
 					if decision == "session" {
 						m.mu.Lock()
 						m.sessionApprove = true
@@ -402,7 +403,14 @@ func (m *workspaceManager) runOnce(ctx context.Context, client *http.Client, cfg
 				}
 				var result map[string]any
 				if !allowed {
-					result = map[string]any{"error": "Пользователь отклонил выполнение команды."}
+					message := "Не удалось доставить запрос подтверждения команды."
+					switch decision {
+					case "deny":
+						message = "Пользователь отклонил выполнение команды."
+					case "expired":
+						message = "Истекло время ожидания подтверждения команды."
+					}
+					result = map[string]any{"error": message}
 				} else {
 					result = runProjectCommand(ctx, rootPath, script)
 				}

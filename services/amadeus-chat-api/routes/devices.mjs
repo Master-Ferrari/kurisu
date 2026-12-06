@@ -281,7 +281,13 @@ export async function handleDeviceAndMetaRoutes({
 }) {
   if (req.method === "POST" && pathname.startsWith("/app/api/pc-approvals/")) {
     const body = await readJsonBody(req, 32 * 1024);
-    if (pathname === "/app/api/pc-approvals/route") {
+    if (pathname === "/app/api/pc-approvals/locate") {
+      sendJson(res, 200, pcApprovals.locate(owner, body));
+    } else if (pathname === "/app/api/pc-approvals/dispatch") {
+      sendJson(res, 200, pcApprovals.dispatch(owner, body));
+    } else if (pathname === "/app/api/pc-approvals/status") {
+      sendJson(res, 200, pcApprovals.status(owner, body));
+    } else if (pathname === "/app/api/pc-approvals/route") {
       const controller = new AbortController();
       res.once("close", () => controller.abort());
       const reply = await pcApprovals.route(owner, body, controller.signal);

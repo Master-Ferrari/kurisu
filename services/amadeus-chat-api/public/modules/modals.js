@@ -2232,10 +2232,11 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       items: cmdLines.map((text, i) => ({ id: `ap-cl-${i}`, type: 'text', x: 0, y: i, width: w - 12, text, color: PALETTE.codeInk })),
     });
     const by = h - 3;
+    const showSessBtn = !m.onceOnly && Boolean(m.sessionKey || !m.remote);
     items.push(
       { id: 'ap-once', type: 'button', x: 3, y: by, text: '[разрешить 1 раз]', color: PALETTE.positive, onActivate: () => reply('once') },
-      ...(m.remote ? [] : [{ id: 'ap-sess', type: 'button', x: 23, y: by, text: '[на всю сессию]', color: PALETTE.positive, onActivate: () => reply('session') }]),
-      { id: 'ap-deny', type: 'button', x: m.remote ? w - textWidth('[отклонить]') - 2 : 42, y: by, text: '[отклонить]', color: PALETTE.muted, intent: 'danger', onActivate: () => reply('deny') }
+      ...(showSessBtn ? [{ id: 'ap-sess', type: 'button', x: 23, y: by, text: '[на всю сессию]', color: PALETTE.positive, onActivate: () => reply('session') }] : []),
+      { id: 'ap-deny', type: 'button', x: showSessBtn ? 42 : w - textWidth('[отклонить]') - 2, y: by, text: '[отклонить]', color: PALETTE.muted, intent: 'danger', onActivate: () => reply('deny') }
     );
     return { id: 'modal-overlay', type: 'overlay', x, y, width: w, height: h, label: 'подтверждение команды', onDismiss: () => reply('deny'), items };
   }
