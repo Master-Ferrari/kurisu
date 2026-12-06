@@ -1955,7 +1955,9 @@ function announceDesktopUpdate() {
 }
 
 function applyMe(me) {
-  if (me.owner !== state.me?.owner) {
+  const ownerChanged = me.owner !== state.me?.owner;
+  const agyAccessChanged = Boolean(me.agyEnabled) !== Boolean(state.me?.agyEnabled);
+  if (ownerChanged) {
     state.expandedSidebarGroups.clear();
     try {
       const order = JSON.parse(loadPref(`amadeus.projectOrder.${me.owner}`, '[]'));
@@ -1967,6 +1969,11 @@ function applyMe(me) {
   state.me = { ...me, devices: numberDevices(me.devices || [], me.pairedDevices || []) };
   state.clientConnected = true;
   if (!getNative()) state.pcMount = { ...me.folder };
+  if (ownerChanged || agyAccessChanged) {
+    state.limits.reqId++;
+    state.limits.data = null;
+    if (state.modal?.kind === 'limits') void loadLimits();
+  }
   announceDesktopUpdate();
 }
 
@@ -4724,7 +4731,6 @@ async function deleteSelfChatMessage(entryId) {
 
 async function openLimitsModal() {
   state.modal = { kind: 'limits' };
-  draw();
   await loadLimits(false);
 }
 
@@ -4734,17 +4740,8 @@ async function loadLimits(force = false) {
   const agyEnabled = Boolean(state.me?.agyEnabled);
   const activeSources = ['codex', ...(agyEnabled ? ['agy'] : []), 'whisper', 'personal'];
 
-  if (!state.limits.data) {
-    state.limits.data = {
-      updatedAt: 0,
-      codex: null,
-      agy: { enabled: agyEnabled },
-      whisper: null,
-      personal: null,
-    };
-  } else {
-    state.limits.data.agy = { ...(state.limits.data.agy || {}), enabled: agyEnabled };
-  }
+  state.limits.data ??= {};
+  state.limits.data.agy = { enabled: agyEnabled };
   state.limits.sources = {
     codex: 'loading',
     agy: agyEnabled ? 'loading' : 'disabled',

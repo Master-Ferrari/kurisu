@@ -2282,7 +2282,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     };
 
     const srcState = lim.sources || {};
-    const agyEnabled = Boolean(d?.agy?.enabled ?? state.me?.agyEnabled);
+    const agyEnabled = Boolean(state.me?.agyEnabled) && d?.agy?.enabled !== false;
 
     // 1. Codex / OpenAI
     const codexProv = d?.codex?.providers?.[0];
