@@ -1943,9 +1943,11 @@ function buildSessionItems(innerW) {
 
   // Uniform sidebar responsiveness: tags (without []) live in their own vertically aligned column,
   // FIRST hide tags column for ALL rows, THEN hide date column for ALL rows.
-  const hasAnyWs = state.sessions.some((s) => workspaceItems(s.workspace).length > 0);
+  const wsTags = new Map(state.sessions.map(s => [s.key, workspaceSidebarTag(s.workspace, state.me?.devices)]));
+  let wsTagWidth = 0;
+  for (const tag of wsTags.values()) wsTagWidth = Math.max(wsTagWidth, tag.text.length);
   const hasAnyTg = state.sessions.some((s) => s.source === 'telegram');
-  const tagColW = (hasAnyWs ? 3 : 0) + 3 + (hasAnyTg ? 3 : 0); // e.g. "вм agy tg" = 9 cols
+  const tagColW = (wsTagWidth ? wsTagWidth + 1 : 0) + 3 + (hasAnyTg ? 3 : 0);
   const dateColW = 5; // "HH:MM" or "DD.MM"
   const showDate = innerW >= 24;
   const showTags = innerW >= 24 + tagColW + 2;
@@ -1967,8 +1969,7 @@ function buildSessionItems(innerW) {
       (isActive && Boolean(state.pendingQuestion?.questions?.length)) ||
       [...panes.values()].some((p) => p.activeKey === s.key && Boolean(p.pendingQuestion?.questions?.length));
     const isWorking = Boolean(s.hasActiveRun) || (isActive && Boolean(state.streamingRunId));
-    const ws = s.workspace || { mode: 'none' };
-    const wsInfo = workspaceSidebarTag(ws);
+    const wsInfo = wsTags.get(s.key);
     const wsTag = wsInfo.text;
     const engTag = s.source === 'agy' ? 'agy' : 'cdx';
     const tgTag = s.source === 'telegram' ? 'tg' : '';
@@ -1980,8 +1981,8 @@ function buildSessionItems(innerW) {
     // Fixed-width aligned tag column (no brackets) + aligned date column
     const tagRuns = [];
     if (showTags) {
-      if (hasAnyWs) {
-        tagRuns.push({ text: (wsTag || '  ') + ' ', color: wsInfo.hasHost ? PALETTE.amber : wsTag ? PALETTE.green : PALETTE.dim });
+      if (wsTagWidth) {
+        tagRuns.push({ text: wsTag.padEnd(wsTagWidth) + ' ', color: wsInfo.hasHost ? PALETTE.amber : wsTag ? PALETTE.green : PALETTE.dim });
       }
       tagRuns.push({ text: engTag, color: PALETTE.dim });
       if (hasAnyTg) {

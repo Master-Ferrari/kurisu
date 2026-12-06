@@ -235,18 +235,21 @@ export function formatWorkspaceBadge(ws, devices = [], fitTextFn = (s) => s, fal
   return `[среда:${fitTextFn(parts.join(' + '), 24, true)}]`;
 }
 
-export function workspaceSidebarTag(ws) {
+export function workspaceSidebarTag(ws, devices = []) {
   const items = workspaceItems(ws);
   if (!items.length) return { text: '', hasHost: false };
   if (items.length === 1) {
     const m = items[0].mode;
-    if (m === 'pc') return { text: 'пк', hasHost: false };
-    if (m === 'vm') return { text: 'вм', hasHost: false };
+    if (m === 'pc') {
+      const number = findWorkspaceDevice(items[0], devices)?.number || items[0].number;
+      return { text: 'пк' + (number || ''), hasHost: false };
+    }
+    if (m === 'vm') return { text: 'срв', hasHost: false };
     if (m === 'host') return { text: 'vm', hasHost: true };
     return { text: '', hasHost: false };
   }
   return {
-    text: `${Math.min(9, items.length)}с`,
+    text: `${items.length}ср`,
     hasHost: items.some(i => i.mode === 'host'),
   };
 }

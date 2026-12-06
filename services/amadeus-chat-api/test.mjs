@@ -2391,7 +2391,9 @@ test("multi-workspace checkboxes, multi-PC MCP routing, and binary-safe file tra
   assert.equal(formatComposerWorkspace(ws, devices), "пк1·alpha + пк2·beta + vm Amadeus");
   assert.equal(formatComposerWorkspace({ ...pc1, localPath: "C:\\work\\Kurisu\\" }, devices), "пк1·Kurisu");
   assert.equal(formatComposerWorkspace({ ...pc1, name: pc1.deviceLabel }, devices), "пк1");
-  assert.deepEqual(workspaceSidebarTag(ws), { text: "3с", hasHost: true });
+  assert.deepEqual(workspaceSidebarTag(pc2, devices), { text: "пк2", hasHost: false });
+  assert.deepEqual(workspaceSidebarTag({ mode: "vm" }), { text: "срв", hasHost: false });
+  assert.deepEqual(workspaceSidebarTag(ws), { text: "3ср", hasHost: true });
 
   ws = upsertWorkspaceItem(ws, { ...pc1, localPath: "C:\\work\\alpha" }, devices);
   assert.equal(ws.items.find((i) => i.bindingId === "b1").localPath, "C:\\work\\alpha");
