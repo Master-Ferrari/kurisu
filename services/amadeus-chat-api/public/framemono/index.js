@@ -253,11 +253,10 @@ function drawStatusGlyph(c, glyph, px, py, cw, ch, color) {
     c.arc(cx, cy, size * 0.33, 0, Math.PI * 2);
   } else {
     // The two side tips are 18 degrees above the horizontal.
-    const radiusX = (size - lineWidth) / (2 * Math.cos(Math.PI / 10));
-    const radiusY = Math.min((ch - lineWidth) / 2, size * 0.58);
+    const radius = Math.min((cw - lineWidth) / (2 * Math.cos(Math.PI / 10)), (ch - lineWidth) / 2);
     for (const [i, [x, y]] of starPoints.entries()) {
-      if (i === 0) c.moveTo(cx + radiusX * x, cy + radiusY * y);
-      else c.lineTo(cx + radiusX * x, cy + radiusY * y);
+      if (i === 0) c.moveTo(cx + radius * x, cy + radius * y);
+      else c.lineTo(cx + radius * x, cy + radius * y);
     }
     c.closePath();
   }
@@ -267,7 +266,8 @@ function drawStatusGlyph(c, glyph, px, py, cw, ch, color) {
     // Below the slash the outline continues into it, even on a transparent canvas.
     const mask = new Path2D();
     mask.rect(px, py, cw, ch);
-    const cut = 1.5 * lineWidth * Math.SQRT2;
+    const slashWidth = 1.3 * lineWidth;
+    const cut = (lineWidth + slashWidth / 2) * Math.SQRT2;
     mask.moveTo(cx - size, cy + size);
     mask.lineTo(cx + size, cy - size);
     mask.lineTo(cx + size, cy - size - cut);
@@ -279,6 +279,7 @@ function drawStatusGlyph(c, glyph, px, py, cw, ch, color) {
     c.restore();
 
     const reach = (size - lineWidth) / 2;
+    c.lineWidth = slashWidth;
     c.beginPath();
     c.moveTo(cx - reach, cy + reach);
     c.lineTo(cx + reach, cy - reach);
