@@ -22,6 +22,7 @@ export function deviceSessions(dataDir, clock, allowedUsers) {
       fullWorkspace,
       consoleOnly: d.consoleOnly === true,
       shares,
+      mcps: Array.isArray(d.mcps) ? d.mcps : [],
       seen,
       confirmed,
       hash: d.hash.toString('hex'),

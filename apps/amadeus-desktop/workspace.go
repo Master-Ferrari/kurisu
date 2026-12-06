@@ -46,12 +46,70 @@ type workspaceManager struct {
 	transition        sync.Mutex
 	cancel            context.CancelFunc
 	status            FolderStatus
+	activeDevice      string
+	activeToken       string
 	sessionApprove    bool
 	dialogAutoApprove bool
 	consoleSlot       chan struct{}
 	consoleCancel     context.CancelFunc
+	mcp               *mcpManager
 	onStatus          func(FolderStatus)
 	onApprove         func(deviceId, root, command string) string // returns "once", "session", or "deny"
+}
+
+func (m *workspaceManager) SetMcpManager(mgr *mcpManager) {
+	m.mu.Lock()
+	m.mcp = mgr
+	m.mu.Unlock()
+}
+
+func (m *workspaceManager) mcpSummaries() []McpSummary {
+	m.mu.Lock()
+	mgr := m.mcp
+	m.mu.Unlock()
+	if mgr == nil {
+		return []McpSummary{}
+	}
+	return mgr.EnabledSummaries()
+}
+
+func (m *workspaceManager) IsTunnelActive() bool {
+	m.mu.Lock()
+	active := m.cancel != nil
+	m.mu.Unlock()
+	return active
+}
+
+func (m *workspaceManager) SyncMcps(parentCtx context.Context) error {
+	m.mu.Lock()
+	devID := m.activeDevice
+	token := m.activeToken
+	mgr := m.mcp
+	m.mu.Unlock()
+	if devID == "" || token == "" {
+		return nil
+	}
+	var summaries []McpSummary
+	if mgr != nil {
+		summaries = mgr.EnabledSummaries()
+	} else {
+		summaries = []McpSummary{}
+	}
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parentCtx, 8*time.Second)
+	defer cancel()
+	client := &http.Client{
+		Timeout: 8 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	return m.postRelay(ctx, client, "/device/mcps", map[string]any{
+		"device": devID,
+		"mcps":   summaries,
+	}, token, nil)
 }
 
 func (m *workspaceManager) SetAutoApprove(enabled bool) {
@@ -231,6 +289,7 @@ func (m *workspaceManager) runOnce(ctx context.Context, client *http.Client, cfg
 		"key":    normalizeDeviceKey(cfg.DeviceKey, cfg.Invite),
 		"label":  hostname,
 		"shares": []any{map[string]any{"id": "folder1", "name": folderName, "write": true}},
+		"mcps":   m.mcpSummaries(),
 	}
 
 	if rootPath == "" {
@@ -265,7 +324,18 @@ func (m *workspaceManager) runOnce(ctx context.Context, client *http.Client, cfg
 		}
 	}
 
+	m.mu.Lock()
+	m.activeDevice = sess.Device
+	m.activeToken = sess.Token
+	m.mu.Unlock()
+
 	defer func() {
+		m.mu.Lock()
+		if m.activeDevice == sess.Device {
+			m.activeDevice = ""
+			m.activeToken = ""
+		}
+		m.mu.Unlock()
 		closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		_ = m.postRelay(closeCtx, client, "/device/close", map[string]any{"device": sess.Device}, sess.Token, nil)
@@ -327,11 +397,21 @@ func (m *workspaceManager) runOnce(ctx context.Context, client *http.Client, cfg
 	busy := make(chan struct{}, 1)
 
 	for newCh := range chans {
-		if rootHandle == nil && newCh.ChannelType() != "amadeus-console-v2" {
+		if rootHandle == nil && newCh.ChannelType() != "amadeus-console-v2" && newCh.ChannelType() != "amadeus-mcp" {
 			_ = newCh.Reject(ssh.Prohibited, "папка не подключена")
 			continue
 		}
 		switch newCh.ChannelType() {
+		case "amadeus-mcp":
+			m.mu.Lock()
+			mgr := m.mcp
+			m.mu.Unlock()
+			if mgr == nil {
+				_ = newCh.Reject(ssh.Prohibited, "MCP не инициализирован")
+				continue
+			}
+			go mgr.serveSSHChannel(ctx, newCh, rootPath)
+
 		case "amadeus-console-v2":
 			select {
 			case m.consoleSlot <- struct{}{}:

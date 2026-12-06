@@ -15,6 +15,8 @@ const BLOCKED_PC_SEGMENT_RE = /(?:^|\/)(\.ssh|\.gnupg|credentials)(?:\/|$)/i;
 const DEFAULT_MOUNTS_ROOT =
   process.env.AMADEUS_MOUNTS_ROOT || "/run/amadeus-workspaces";
 const UUID_RE = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+const MCP_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+const RESERVED_MCP_NAMES = new Set(["amadeus", "pc"]);
 const SKIP_DIRS = new Set([
   ".git",
   "node_modules",
@@ -149,6 +151,7 @@ export function createPcWorkspaceProxy({
     hostCwd = "",
     transferEnabled = false,
     readOnly = false,
+    mcpName = "",
   } = {}) {
     const ownerStr = String(owner || "").trim();
     if (!isValidOwner(ownerStr)) throw new Error("Invalid owner for PC token");
@@ -180,6 +183,7 @@ export function createPcWorkspaceProxy({
       deviceLabel: String(deviceLabel || normalizedPcs[0]?.deviceLabel || "").trim(),
       localPath: String(localPath || normalizedPcs[0]?.localPath || "").trim(),
       name: String(name || normalizedPcs[0]?.name || "").trim(),
+      mcpName: String(mcpName || "").trim().toLowerCase(),
       pcs: normalizedPcs,
       vmRoot: String(vmRoot || "").trim(),
       hostEnabled: Boolean(hostEnabled),
@@ -191,6 +195,9 @@ export function createPcWorkspaceProxy({
       scope.purpose,
       scope.owner,
       scope.sessionKey,
+      scope.bindingId,
+      scope.deviceId,
+      scope.mcpName,
       scope.pcs,
       scope.vmRoot,
       scope.hostEnabled,
@@ -229,19 +236,156 @@ export function createPcWorkspaceProxy({
     const now = Date.now();
     const cached = devicesCache.get(ownerStr);
     if (!forceRefresh && cached && now - cached.at < deviceCacheTtlMs) {
-      return { ok: true, devices: cached.devices };
+      return { ok: true, devices: cached.devices, consoleDevices: cached.consoleDevices };
     }
     if (typeof pilot !== "function") {
-      return { ok: false, error: "Amadeus relay unavailable", devices: [] };
+      return { ok: false, error: "Amadeus relay unavailable", devices: [], consoleDevices: [] };
     }
     try {
       const res = await withTimeout(pilot({ action: "devices", user: ownerStr }), 6000, "pilot devices");
       const list = Array.isArray(res?.devices) ? res.devices : [];
-      devicesCache.set(ownerStr, { at: Date.now(), devices: list });
-      return { ok: true, devices: list };
+      const consoleList = Array.isArray(res?.consoleDevices) ? res.consoleDevices : list;
+      devicesCache.set(ownerStr, { at: Date.now(), devices: list, consoleDevices: consoleList });
+      return { ok: true, devices: list, consoleDevices: consoleList };
     } catch (err) {
-      return { ok: false, error: `Amadeus relay unavailable: ${err?.message || err}`, devices: [] };
+      return { ok: false, error: `Amadeus relay unavailable: ${err?.message || err}`, devices: [], consoleDevices: [] };
     }
+  }
+
+  function sanitizeDeviceMcps(raw) {
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const item of raw) {
+      if (!item || typeof item !== "object") continue;
+      const name = String(item.name || "").trim().toLowerCase();
+      const transport = String(item.transport || "stdio").trim().toLowerCase();
+      if (!MCP_NAME_RE.test(name) || RESERVED_MCP_NAMES.has(name)) continue;
+      if (transport !== "stdio" && transport !== "http") continue;
+      if (seen.has(name)) continue;
+      seen.add(name);
+      out.push({ name, transport });
+      if (out.length >= 32) break;
+    }
+    return out;
+  }
+
+  async function resolveClientDeviceMcps(owner, clientDeviceId) {
+    const ownerStr = String(owner || "").trim();
+    const devKey = String(clientDeviceId || "").trim();
+    if (!isValidOwner(ownerStr) || !devKey || !UUID_RE.test(devKey)) return null;
+    const res = await listOwnerDevices(ownerStr, { forceRefresh: true });
+    if (!res.ok) return null;
+    const pool = res.consoleDevices?.length ? res.consoleDevices : res.devices;
+    const dev = pool.find((d) => d.id === devKey || (d.binding && d.binding === devKey));
+    if (!dev || !dev.id || !UUID_RE.test(dev.id)) return null;
+    const mcps = sanitizeDeviceMcps(dev.mcps);
+    if (!mcps.length) return null;
+    return {
+      bindingId: String(dev.binding || "").trim(),
+      deviceId: dev.id,
+      deviceLabel: String(dev.label || "ПК").trim(),
+      mcps,
+    };
+  }
+
+  function connectMcpUnixSocket(sockPath, mcpName, timeoutMs = 12_000) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(val);
+      };
+      const socket = net.createConnection(sockPath);
+      const timer = setTimeout(() => {
+        socket.destroy();
+        done({ ok: false, status: 504, error: `Local MCP "${mcpName}" timed out during startup.` });
+      }, timeoutMs);
+      timer.unref?.();
+
+      let greeting = Buffer.alloc(0);
+      const onError = (err) => {
+        socket.destroy();
+        done({ ok: false, status: 502, error: `MCP socket unavailable: ${err?.message || "error"}` });
+      };
+      const onClose = () => {
+        done({ ok: false, status: 502, error: `Local MCP "${mcpName}" closed before ready.` });
+      };
+      const onData = (chunk) => {
+        greeting = Buffer.concat([greeting, chunk]);
+        const nl = greeting.indexOf(10);
+        if (nl < 0) {
+          if (greeting.length > 512) {
+            socket.destroy();
+            done({ ok: false, status: 502, error: "Invalid MCP bridge handshake." });
+          }
+          return;
+        }
+        const statusLine = greeting.subarray(0, nl).toString("utf8").trim();
+        const extraHead = greeting.subarray(nl + 1);
+        socket.off("data", onData);
+        socket.off("error", onError);
+        socket.off("close", onClose);
+        if (statusLine !== "ok") {
+          socket.destroy();
+          const msg = statusLine.startsWith("err:") ? statusLine.slice(4).trim() : statusLine || "MCP rejected";
+          done({ ok: false, status: 502, error: msg });
+          return;
+        }
+        done({ ok: true, socket, extraHead });
+      };
+
+      socket.once("connect", () => {
+        socket.write(`${mcpName}\n`);
+      });
+      socket.on("data", onData);
+      socket.once("error", onError);
+      socket.once("close", onClose);
+    });
+  }
+
+  async function openUserMcpSocket(scope, { timeoutMs = 12_000 } = {}) {
+    if (!scope || scope.purpose !== "pc-mcp" || !isValidOwner(scope.owner)) {
+      return { ok: false, status: 403, error: "Unauthorized MCP scope." };
+    }
+    const mcpName = String(scope.mcpName || "").trim().toLowerCase();
+    if (!MCP_NAME_RE.test(mcpName) || RESERVED_MCP_NAMES.has(mcpName)) {
+      return { ok: false, status: 400, error: "Invalid MCP name." };
+    }
+    const findDev = async (forceRefresh) => {
+      const res = await listOwnerDevices(scope.owner, { forceRefresh });
+      if (!res.ok) return { error: res.error || "Relay unavailable" };
+      const pool = res.consoleDevices?.length ? res.consoleDevices : res.devices;
+      const dev =
+        (scope.bindingId && pool.find((d) => d.binding === scope.bindingId)) ||
+        (scope.deviceId && pool.find((d) => d.id === scope.deviceId)) ||
+        null;
+      return { dev };
+    };
+    let { dev, error } = await findDev(false);
+    if (!dev && !error) {
+      ({ dev, error } = await findDev(true));
+    }
+    if (error) return { ok: false, status: 503, error };
+    if (!dev || !dev.id || !UUID_RE.test(dev.id)) {
+      return { ok: false, status: 503, error: "Desktop PC is offline." };
+    }
+    const mcps = sanitizeDeviceMcps(dev.mcps);
+    if (!mcps.some((m) => m.name === mcpName)) {
+      return { ok: false, status: 403, error: `MCP "${mcpName}" is disabled or not configured on this PC.` };
+    }
+    const sockPath = path.join(mountsRoot, dev.id, "mcp.sock");
+    let conn = await connectMcpUnixSocket(sockPath, mcpName, timeoutMs);
+    if (!conn.ok && conn.status === 502) {
+      // Retry once with refreshed device list in case PC reconnected with a new deviceId
+      const retry = await findDev(true);
+      if (retry.dev && retry.dev.id && UUID_RE.test(retry.dev.id) && retry.dev.id !== dev.id) {
+        conn = await connectMcpUnixSocket(path.join(mountsRoot, retry.dev.id, "mcp.sock"), mcpName, timeoutMs);
+      }
+    }
+    return conn;
   }
 
   async function resolveLiveWorkspace(scope, { forceRefresh = false, timeoutMs = 4500 } = {}) {
@@ -1352,6 +1496,8 @@ export function createPcWorkspaceProxy({
     resolveOwnerPcFile,
     listOwnerPcDirectory,
     resolveLiveWorkspace,
+    resolveClientDeviceMcps,
+    openUserMcpSocket,
     executeTool,
     probeContext,
   };

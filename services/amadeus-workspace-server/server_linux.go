@@ -183,6 +183,20 @@ func serveReady(ctx context.Context, c *ssh.ServerConn, id, token, dir string, e
 			go serveConsole(ctx, c, local)
 		}
 	}()
+	mcpSocket, err := net.Listen("unix", filepath.Join(dir, "mcp.sock"))
+	if err != nil {
+		return err
+	}
+	defer mcpSocket.Close()
+	go func() {
+		for {
+			local, err := mcpSocket.Accept()
+			if err != nil {
+				return
+			}
+			go serveMcp(ctx, c, local)
+		}
+	}()
 	if err = heartbeat(id, token, true); err != nil {
 		return err
 	}

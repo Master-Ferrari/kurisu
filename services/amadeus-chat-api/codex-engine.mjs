@@ -37,6 +37,17 @@ export function buildCodexThreadConfig(workspaceEnv) {
       default_tools_approval_mode: "approve",
     };
   }
+  if (Array.isArray(workspaceEnv?.mcpUser)) {
+    for (const m of workspaceEnv.mcpUser) {
+      if (!m?.name || servers[m.name]) continue;
+      servers[m.name] = {
+        command: m.command,
+        args: m.args,
+        env: m.envMap,
+        default_tools_approval_mode: "approve",
+      };
+    }
+  }
   if (Object.keys(servers).length) {
     cfg.mcp_servers = servers;
   }
@@ -704,7 +715,10 @@ export function createCodexEngine({
   function buildThreadLoadSig(tid, cwd, sandboxMode, workspaceEnv) {
     const pcTok = workspaceEnv?.mcpPc?.envMap?.AMADEUS_PC_TOKEN || "";
     const amTok = workspaceEnv?.mcpAmadeus?.envMap?.AMADEUS_LEGACY_TOKEN || "";
-    return `${tid}:${cwd}:${sandboxMode}:${pcTok}:${amTok}:mcp-approve-v2`;
+    const userSig = Array.isArray(workspaceEnv?.mcpUser)
+      ? workspaceEnv.mcpUser.map((m) => `${m.name}=${m.envMap?.AMADEUS_USER_MCP_TOKEN || ""}`).join(",")
+      : "";
+    return `${tid}:${cwd}:${sandboxMode}:${pcTok}:${amTok}:${userSig}:mcp-approve-v2`;
   }
 
   async function readContextUsage({ session, workspaceEnv }) {

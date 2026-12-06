@@ -1,4 +1,5 @@
 import "./test-console.mjs";
+import "./test-mcp.mjs";
 import "./test-pc-approval.mjs";
 import "./test-pane-sheet.mjs";
 import assert from "node:assert/strict";

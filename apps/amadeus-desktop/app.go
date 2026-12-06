@@ -31,6 +31,7 @@ type App struct {
 	cfg        localConfig
 	httpClient *http.Client
 	ws         *workspaceManager
+	mcp        *mcpManager
 	winCtrl    winWindowCtrl
 
 	sseMu     sync.Mutex
@@ -49,6 +50,7 @@ func NewApp() *App {
 			Jar:     jar,
 			Timeout: 0, // allow long-lived SSE streams
 		},
+		mcp:       newMcpManager(""),
 		approvals: make(map[string]*pendingPcApproval),
 	}
 	app.ws = newWorkspaceManager(
@@ -61,6 +63,7 @@ func NewApp() *App {
 			return app.requestUserApproval(deviceId, root, command)
 		},
 	)
+	app.ws.SetMcpManager(app.mcp)
 	return app
 }
 
@@ -183,7 +186,7 @@ func (a *App) consumeSSEOnce(ctx context.Context) error {
 	return scanner.Err()
 }
 
-const appVersion = "2.2.3"
+const appVersion = "2.3.0"
 
 func (a *App) GetAppVersion() string {
 	return appVersion
@@ -251,7 +254,7 @@ func (a *App) LoginWithCode(code string) error {
 	a.cfg.DeviceKey = normalizeDeviceKey(a.cfg.DeviceKey, a.cfg.Invite)
 	_ = saveConfig(a.cfg)
 	a.startEventStream()
-	if a.ctx != nil && (a.cfg.LastFolder != "" || a.cfg.ConsolePresence) {
+	if a.ctx != nil && (a.cfg.LastFolder != "" || a.cfg.ConsolePresence || a.mcp.HasEnabled()) {
 		_ = a.ws.connect(a.ctx, a.cfg, "", true)
 	}
 	return nil
@@ -278,7 +281,7 @@ func (a *App) EnsureAuth() error {
 		return errors.New("не удалось авторизоваться по инвайту Amadeus")
 	}
 	a.startEventStream()
-	if a.ctx != nil && (a.cfg.LastFolder != "" || a.cfg.ConsolePresence) {
+	if a.ctx != nil && (a.cfg.LastFolder != "" || a.cfg.ConsolePresence || a.mcp.HasEnabled()) {
 		_ = a.ws.connect(a.ctx, a.cfg, "", true)
 	}
 	return nil
@@ -329,6 +332,79 @@ func (a *App) DisconnectFolder() FolderStatus {
 		_ = a.ws.connect(a.ctx, a.cfg, "", true)
 	}
 	return a.ws.Status()
+}
+
+func (a *App) afterMcpChange(list []McpServerConfig) {
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "amadeus:mcps", list)
+	}
+	if a.mcp.HasEnabled() && !a.ws.IsTunnelActive() && a.ctx != nil && validateInvite(a.cfg.Invite) == nil {
+		_ = a.ws.connect(a.ctx, a.cfg, "", false)
+		return
+	}
+	go func() {
+		_ = a.ws.SyncMcps(a.ctx)
+	}()
+}
+
+func (a *App) ListMcpServers() []McpServerConfig {
+	return a.mcp.List()
+}
+
+func (a *App) SaveMcpServer(cfg McpServerConfig, previousName string) ([]McpServerConfig, error) {
+	list, err := a.mcp.Save(cfg, previousName)
+	if err != nil {
+		return nil, err
+	}
+	a.afterMcpChange(list)
+	return list, nil
+}
+
+func (a *App) DeleteMcpServer(name string) ([]McpServerConfig, error) {
+	list, err := a.mcp.Delete(name)
+	if err != nil {
+		return nil, err
+	}
+	a.afterMcpChange(list)
+	return list, nil
+}
+
+func (a *App) ToggleMcpServer(name string, enabled bool) ([]McpServerConfig, error) {
+	list, err := a.mcp.Toggle(name, enabled)
+	if err != nil {
+		return nil, err
+	}
+	a.afterMcpChange(list)
+	return list, nil
+}
+
+func (a *App) ImportMcpJson(raw string) ([]McpServerConfig, error) {
+	list, err := a.mcp.ImportJSON(raw)
+	if err != nil {
+		return nil, err
+	}
+	a.afterMcpChange(list)
+	return list, nil
+}
+
+func (a *App) ExportMcpJson() (string, error) {
+	return a.mcp.ExportJSON()
+}
+
+func (a *App) TestMcpServer(cfg McpServerConfig) McpTestResult {
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return a.mcp.TestServer(ctx, cfg, a.ws.Status().LocalPath)
+}
+
+func (a *App) OpenMcpConfigFile() error {
+	p, err := a.mcp.EnsureConfigFile()
+	if err != nil {
+		return err
+	}
+	return openPathInFileManager(p)
 }
 
 func (a *App) GetFolderStatus() FolderStatus {
@@ -600,6 +676,9 @@ func (a *App) ProxyHandler() http.Handler {
 		}
 		if acc := r.Header.Get("Accept"); acc != "" {
 			upReq.Header.Set("Accept", acc)
+		}
+		if devID := a.ws.Status().DeviceID; devID != "" {
+			upReq.Header.Set("X-Amadeus-Client-Device", devID)
 		}
 		upReq.Header.Set("User-Agent", "Amadeus/2.0")
 

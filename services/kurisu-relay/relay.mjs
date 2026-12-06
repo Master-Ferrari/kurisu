@@ -15,6 +15,26 @@ const uid = value => {
   if (typeof value !== 'string' || !/^[1-9][0-9]{0,18}$/.test(value)) fail(400, 'Invalid Telegram user');
   return value;
 };
+const MCP_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+const RESERVED_MCP_NAMES = new Set(['amadeus', 'pc']);
+function sanitizeMcps(raw) {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) fail(400, 'Invalid MCP list');
+  if (raw.length > 32) fail(400, 'Too many MCP servers');
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') fail(400, 'Invalid MCP entry');
+    const name = String(item.name || '').trim().toLowerCase();
+    const transport = String(item.transport || 'stdio').trim().toLowerCase();
+    if (!MCP_NAME_RE.test(name) || RESERVED_MCP_NAMES.has(name)) fail(400, 'Invalid MCP name');
+    if (transport !== 'stdio' && transport !== 'http') fail(400, 'Invalid MCP transport');
+    if (seen.has(name)) continue;
+    seen.add(name);
+    out.push({ name, transport });
+  }
+  return out;
+}
 async function body(req) {
   const chunks = [];
   let size = 0;
@@ -238,7 +258,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     }
     if(route==='/devices'){
       const visible=[...devices.values()].filter(d=>d.owner===owner&&d.mounted&&d.tunnel&&!d.tunnel.destroyed);
-      const describe=d=>({id:d.id,binding:d.binding||'',label:d.label||'',mode:d.consoleOnly?'console-only':'sshfs-powershell',shares:d.shares});
+      const describe=d=>({id:d.id,binding:d.binding||'',label:d.label||'',mode:d.consoleOnly?'console-only':'sshfs-powershell',shares:d.shares,mcps:Array.isArray(d.mcps)?d.mcps:[]});
       return {devices:visible.filter(d=>d.fullWorkspace).map(describe),consoleDevices:visible.map(describe)};
     }
     fail(404,'Unknown endpoint');
@@ -530,7 +550,8 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
            /[\\/\p{Cc}\p{Cf}]/u.test(name)) fail(400, 'Invalid workspace');
           shares = [{id, name, write}];
         }
-        const session = enrollment.pair(data, shares);
+        const mcps = sanitizeMcps(data.mcps);
+        const session = enrollment.pair(data, shares, mcps);
         if (session.device) {
           session.hostKey = readFileSync('/opt/kurisu-connect/workspace_host.pub', 'utf8').trim();
           await audit(session.user, {action: 'ssh-enrollment', device: session.device});
@@ -542,6 +563,11 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
         if (req.url === '/device/close') { sessions.remove(d); result = {ok: true}; }
         else if (req.url === '/device/console-claim') {
           result = claimConsoleGrant(auth, data);
+        } else if (req.url === '/device/mcps') {
+          d.mcps = sanitizeMcps(data.mcps);
+          d.savedAt = 0;
+          sessions.heartbeat(d);
+          result = {ok: true, count: d.mcps.length};
         } else if (req.url === '/device/workspace-heartbeat') {
           sessions.heartbeat(d);
           if (data.ready === true && d.tunnel && !d.tunnel.destroyed) {

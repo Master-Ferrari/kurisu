@@ -9,6 +9,9 @@ export const DEFAULT_USER_BASE =
   process.env.AMADEUS_VM_USER_BASE || "/home/nv1c56f5f39540/.openclaw/user-repos";
 export const DEFAULT_BWRAP_BIN = process.env.AMADEUS_BWRAP_BIN || "/usr/bin/bwrap";
 export const PC_MCP_SCRIPT = path.join(__dirname, "amadeus-pc-mcp.mjs");
+export const USER_MCP_BRIDGE_SCRIPT = path.join(__dirname, "amadeus-mcp-bridge.mjs");
+const USER_MCP_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+const RESERVED_USER_MCP_NAMES = new Set(["amadeus", "pc"]);
 
 const EXEMPT_OWNERS = new Set(
   String(process.env.AMADEUS_SANDBOX_EXEMPT_OWNERS || "")
@@ -144,6 +147,7 @@ export function resolveExecutionWorkspace({
   pcApiUrl = "",
   isAdmin = false,
   bwrapBin = DEFAULT_BWRAP_BIN,
+  clientMcps = null,
 }) {
   const owner = String(session.owner);
   const ownerRoot = ensureOwnerWorkspaceDir(owner, userBase);
@@ -157,6 +161,7 @@ export function resolveExecutionWorkspace({
   let unsandboxed = false;
   let mcpPc = null;
   let mcpAmadeus = null;
+  const mcpUser = [];
   const hintParts = [];
 
   if (pcWorkspaceProxy && pcApiUrl) {
@@ -305,6 +310,48 @@ export function resolveExecutionWorkspace({
     }
   }
 
+  if (clientMcps?.mcps?.length && pcWorkspaceProxy && pcApiUrl) {
+    const userMcpUrl = pcApiUrl.replace(/\/internal\/pc-tools$/, "/internal/pc-mcp");
+    const seenMcp = new Set();
+    for (const item of clientMcps.mcps) {
+      const name = String(item?.name || "").trim().toLowerCase();
+      if (!USER_MCP_NAME_RE.test(name) || RESERVED_USER_MCP_NAMES.has(name) || seenMcp.has(name)) {
+        continue;
+      }
+      seenMcp.add(name);
+      const token = pcWorkspaceProxy.mintToken({
+        owner,
+        sessionKey: session.key,
+        purpose: "pc-mcp",
+        bindingId: clientMcps.bindingId || "",
+        deviceId: clientMcps.deviceId || "",
+        deviceLabel: clientMcps.deviceLabel || "",
+        mcpName: name,
+      });
+      const envMap = {
+        AMADEUS_USER_MCP_URL: userMcpUrl,
+        AMADEUS_USER_MCP_TOKEN: token,
+        AMADEUS_USER_MCP_NAME: name,
+      };
+      mcpUser.push({
+        name,
+        transport: item?.transport === "http" ? "http" : "stdio",
+        command: process.execPath,
+        args: [USER_MCP_BRIDGE_SCRIPT],
+        envMap,
+        envList: Object.entries(envMap).map(([k, v]) => ({ name: k, value: v })),
+      });
+    }
+    if (mcpUser.length > 0) {
+      const devLabel = String(clientMcps.deviceLabel || "ПК").trim();
+      hintParts.push(
+        `[Локальные MCP-серверы на этом ПК (${devLabel}): ${mcpUser.map((m) => m.name).join(", ")}${
+          session.readOnly ? " (READ-ONLY: избегай изменяющих вызовов)" : ""
+        }.]`
+      );
+    }
+  }
+
   return {
     ownerRoot,
     mounts,
@@ -313,6 +360,7 @@ export function resolveExecutionWorkspace({
     unsandboxed,
     mcpPc,
     mcpAmadeus,
+    mcpUser,
     workspaceHint: hintParts.join("\n"),
   };
 }
@@ -423,6 +471,9 @@ export function buildSandboxSpawn({
 
   if (fs.existsSync(PC_MCP_SCRIPT) && !isAlreadyMounted(PC_MCP_SCRIPT)) {
     args.push("--ro-bind", PC_MCP_SCRIPT, PC_MCP_SCRIPT);
+  }
+  if (fs.existsSync(USER_MCP_BRIDGE_SCRIPT) && !isAlreadyMounted(USER_MCP_BRIDGE_SCRIPT)) {
+    args.push("--ro-bind", USER_MCP_BRIDGE_SCRIPT, USER_MCP_BRIDGE_SCRIPT);
   }
 
   const personaPath = path.join(__dirname, "persona", "kurisu.md");

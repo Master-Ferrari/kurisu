@@ -343,6 +343,11 @@ export async function handleSessionRoutes({
       return true;
     }
 
+    const rawClientDev = String(req.headers["x-amadeus-client-device"] || body.clientDeviceId || "").trim().toLowerCase();
+    const clientDeviceId = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(rawClientDev)
+      ? rawClientDev
+      : "";
+
     const started = chatOrchestrator.startTurn({
       sessionKey: key,
       owner,
@@ -350,6 +355,7 @@ export async function handleSessionRoutes({
       attachments,
       thinkingOverride: VALID_THINKING.has(String(body.thinking || "")) ? String(body.thinking) : "",
       approvalClient: /^[a-f0-9]{32}$/.test(body.approvalClient || "") ? body.approvalClient : "",
+      clientDeviceId,
       origin: { source: "web" },
     });
     if (body.clearDraft !== false) {

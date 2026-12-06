@@ -30,6 +30,7 @@ import {
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.6';
 import { buildDiffsModal, buildExecsModal } from './diffs-modal.js?v=3.0.6';
 import { buildProjectsOrConvModal } from './projects-modals.js?v=3.0.8';
+import { buildMcpModal } from './mcp-modal.js?v=1';
 
 /**
  * Shared chat-settings form used BOTH in the `chat-settings` modal overlay ("настройки диалога")
@@ -1071,6 +1072,9 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
   const projOrConv = buildProjectsOrConvModal(ctx, m, modalCloseBtn);
   if (projOrConv) return projOrConv;
 
+  const mcpModal = buildMcpModal(ctx, m, modalCloseBtn);
+  if (mcpModal) return mcpModal;
+
   if (m.kind === 'footer-settings') {
     const curFont = activeFont();
     const curTheme = activeTheme();
@@ -1082,6 +1086,11 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const boxStyleTxt = `[зазор: ${state.boxGap}]`;
     const userTag = state.me ? state.me.username || state.me.owner : 'подключение…';
     const showDesktopUpdate = isDesktopOutdated(state, Boolean(getNative()));
+    const showMcpBtn = Boolean(getNative()?.listMcpServers);
+    const enabledMcps = Array.isArray(state.localMcps)
+      ? state.localMcps.filter((s) => s.enabled !== false).length
+      : 0;
+    const mcpFooterTxt = enabledMcps > 0 ? `[мсп:${enabledMcps}]` : '[мсп]';
 
     const twoCol = state.cols - 4 >= 48;
     const w = Math.max(24, Math.min(state.cols - 4, twoCol ? 62 : 42));
@@ -1099,9 +1108,17 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const midiRow = twoCol ? 4 : 14;
     const relRow = twoCol ? 7 : 16;
     const splRow = twoCol ? 10 : 18;
-    const updRow = twoCol ? 13 : 20;
-    const userRow = twoCol ? 13 : (showDesktopUpdate ? 22 : 20);
-    const contentRows = Math.max(splRow + 2, showDesktopUpdate ? updRow + 2 : 0, userRow + 2);
+    const mcpRow = twoCol ? 13 : 20;
+    const updRow = twoCol ? (showMcpBtn ? 16 : 13) : (showMcpBtn ? 22 : 20);
+    const userRow = twoCol
+      ? (showMcpBtn && showDesktopUpdate ? 16 : 13)
+      : (20 + (showMcpBtn ? 2 : 0) + (showDesktopUpdate ? 2 : 0));
+    const contentRows = Math.max(
+      splRow + 2,
+      showMcpBtn ? mcpRow + 2 : 0,
+      showDesktopUpdate ? updRow + 2 : 0,
+      userRow + 2
+    );
 
     const h = Math.max(7, Math.min(state.rows - 2, contentRows + 3));
     const scrollH = Math.max(4, h - 3);
@@ -1152,6 +1169,18 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         },
       },
     ];
+    if (showMcpBtn) {
+      contentItems.push({
+        id: 'fm-mcp',
+        type: 'button',
+        x: twoCol ? col2X : col1X,
+        y: mcpRow,
+        text: mcpFooterTxt,
+        color: enabledMcps > 0 ? PALETTE.positive : PALETTE.muted,
+        label: 'настроить локальные мсп-серверы на этом пк',
+        onActivate: () => ctx.openMcpModal?.(),
+      });
+    }
     if (showDesktopUpdate) {
       contentItems.push({
         id: 'fm-update-app',

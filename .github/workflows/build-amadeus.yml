@@ -6,9 +6,35 @@ on:
     branches: [main]
     paths:
       - "apps/amadeus-desktop/**"
+      - "services/amadeus-workspace-server/**"
       - ".github/workflows/build-amadeus.yml"
 
 jobs:
+  build-workspace-server:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/amadeus-workspace-server
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+          cache: false
+
+      - name: Test & Build amadeus-workspace-server (linux/amd64)
+        run: |
+          go test -v ./...
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o amadeus-workspace-server .
+
+      - name: Upload workspace-server artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: amadeus-workspace-server-linux-amd64
+          path: services/amadeus-workspace-server/amadeus-workspace-server
+          if-no-files-found: error
+
   build-windows:
     runs-on: windows-latest
     defaults:

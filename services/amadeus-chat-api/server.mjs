@@ -547,11 +547,77 @@ export function createChatApiServer({
   });
 
   serverRef = server;
+  const activeMcpSockets = new Set();
+  server.on("upgrade", async (req, socket, head) => {
+    const rejectUpgrade = (status, errorText) => {
+      try {
+        const body = JSON.stringify({ ok: false, error: errorText });
+        socket.end(
+          `HTTP/1.1 ${status} Error\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`
+        );
+      } catch {
+        socket.destroy();
+      }
+    };
+    try {
+      const urlObj = new URL(req.url || "/", "http://127.0.0.1");
+      if (
+        req.method !== "GET" ||
+        urlObj.pathname !== "/internal/pc-mcp" ||
+        String(req.headers.upgrade || "").toLowerCase() !== "amadeus-mcp"
+      ) {
+        return rejectUpgrade(404, "Unknown upgrade endpoint");
+      }
+      const scope = pcWorkspaceProxy.verifyAuthHeader(req.headers.authorization);
+      if (!scope || scope.purpose !== "pc-mcp") {
+        return rejectUpgrade(403, "Unauthorized MCP token");
+      }
+      const opened = await pcWorkspaceProxy.openUserMcpSocket(scope);
+      if (!opened.ok) {
+        return rejectUpgrade(opened.status || 502, opened.error || "MCP unavailable");
+      }
+      const upstream = opened.socket;
+      if (socket.destroyed) {
+        upstream.destroy();
+        return;
+      }
+      activeMcpSockets.add(socket);
+      activeMcpSockets.add(upstream);
+      const cleanup = () => {
+        activeMcpSockets.delete(socket);
+        activeMcpSockets.delete(upstream);
+        if (!socket.destroyed) socket.destroy();
+        if (!upstream.destroyed) upstream.destroy();
+      };
+      socket.setTimeout(0);
+      upstream.setTimeout(0);
+      socket.once("error", cleanup);
+      socket.once("close", cleanup);
+      upstream.once("error", cleanup);
+      upstream.once("close", cleanup);
+
+      socket.write("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: amadeus-mcp\r\n\r\n");
+      if (opened.extraHead && opened.extraHead.length) {
+        socket.write(opened.extraHead);
+      }
+      if (head && head.length) {
+        upstream.write(head);
+      }
+      socket.pipe(upstream);
+      upstream.pipe(socket);
+    } catch (err) {
+      rejectUpgrade(500, err?.message || "MCP bridge error");
+    }
+  });
   server.once("listening", () => chatOrchestrator.queuedTurns.resume());
   let didShutdown = false;
   const shutdown = () => {
     if (didShutdown) return;
     didShutdown = true;
+    for (const s of activeMcpSockets) {
+      try { s.destroy(); } catch {}
+    }
+    activeMcpSockets.clear();
     consoles.shutdown();
     telegramPoller.stop?.();
     chatOrchestrator.queuedTurns.stop();

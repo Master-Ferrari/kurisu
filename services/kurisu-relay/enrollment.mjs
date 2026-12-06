@@ -80,7 +80,7 @@ export function createEnrollment({ adminKey, dataDir, clock, allowedUsers, sessi
     for (const [id, old] of pending) if (old !== r && old.owner === owner && old.state === 'approved') pending.delete(id);
     return { ok: true, binding: binding.id };
   }
-  function pair(data, shares) {
+  function pair(data, shares, mcps = []) {
     expire();
     const match = /^([1-9][0-9]{0,18})\.(0|[1-9][0-9]{0,15})\.([\w-]{43})$/.exec(data.invite);
     if (!match) reject(403, 'Invalid invitation');
@@ -138,6 +138,7 @@ export function createEnrollment({ adminKey, dataDir, clock, allowedUsers, sessi
         binding: binding.id,
         label: binding.label || data.label,
         shares,
+        mcps: Array.isArray(mcps) ? mcps : [],
         fullWorkspace: data.mode === 'sshfs-powershell',
         consoleOnly: data.mode === 'console-only',
         seen: clock(),

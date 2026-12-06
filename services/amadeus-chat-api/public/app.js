@@ -54,7 +54,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.9';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.10';
 
 function loadPref(key, fallback) {
   try {
@@ -211,6 +211,7 @@ const sharedState = {
   notice: '',
   noticeTimer: null,
   pcMount: { connected: false, name: '', localPath: '', status: '', match: '', deviceLabel: '' },
+  localMcps: [],
   pendingPairing: null,
   pairingPollInFlight: false,
   modal: null,
@@ -335,8 +336,42 @@ function getNative() {
     isWindowFocused: () => (goApp.IsWindowFocused ? goApp.IsWindowFocused() : Promise.resolve(true)),
     notifyIfInactive: (title, body, force = false) => goApp.NotifyIfInactive?.(title, body, Boolean(force)),
     openInExplorer: (target) => goApp.OpenInExplorer?.(target),
+    listMcpServers: goApp.ListMcpServers ? () => goApp.ListMcpServers() : null,
+    saveMcpServer: goApp.SaveMcpServer ? (cfg, prev = '') => goApp.SaveMcpServer(cfg, prev) : null,
+    deleteMcpServer: goApp.DeleteMcpServer ? (name) => goApp.DeleteMcpServer(name) : null,
+    toggleMcpServer: goApp.ToggleMcpServer ? (name, enabled) => goApp.ToggleMcpServer(name, Boolean(enabled)) : null,
+    importMcpJson: goApp.ImportMcpJson ? (raw) => goApp.ImportMcpJson(raw) : null,
+    exportMcpJson: goApp.ExportMcpJson ? () => goApp.ExportMcpJson() : null,
+    testMcpServer: goApp.TestMcpServer ? (cfg) => goApp.TestMcpServer(cfg) : null,
+    openMcpConfigFile: goApp.OpenMcpConfigFile ? () => goApp.OpenMcpConfigFile() : null,
   };
 }
+
+let localMcpEventsBound = false;
+async function refreshLocalMcps() {
+  const native = getNative();
+  if (!native?.listMcpServers) return;
+  if (!localMcpEventsBound) {
+    localMcpEventsBound = true;
+    window.runtime?.EventsOn?.('amadeus:mcps', (list) => {
+      sharedState.localMcps = Array.isArray(list) ? list : [];
+      draw();
+    });
+  }
+  try {
+    const list = await native.listMcpServers();
+    sharedState.localMcps = Array.isArray(list) ? list : [];
+    draw();
+  } catch {}
+}
+
+function openMcpModal() {
+  if (!getNative()?.listMcpServers) return;
+  state.modal = { kind: 'mcp-manager', view: 'list', testResults: {} };
+  draw();
+  refreshLocalMcps();
+}
+setTimeout(() => { refreshLocalMcps(); }, 0);
 
 function playSfx(kind) {
   if (!state.sfxEnabled) return;
@@ -2394,6 +2429,8 @@ function getUiCtx(pane = state) {
     copySessionRefLink,
     openAskNeighborModal,
     openAskQuestionModal,
+    refreshLocalMcps,
+    openMcpModal,
   };
 }
 
@@ -3412,6 +3449,11 @@ function buildMainItems() {
   const midiTxt = state.midiWanted ? '[♪ миди:вкл]' : '[♪ миди:выкл]';
   const splashTxt = '[приветствие]';
   const reloadFooterTxt = '[↻ обновить]';
+  const hasDesktopMcp = Boolean(getNative()?.listMcpServers);
+  const enabledMcpCount = Array.isArray(state.localMcps)
+    ? state.localMcps.filter((s) => s.enabled !== false).length
+    : 0;
+  const mcpFooterTxt = enabledMcpCount > 0 ? `[мсп:${enabledMcpCount}]` : '[мсп]';
   const fsValStr = String(state.fontSize);
   const isMinFs = state.fontSize <= FONT_SIZES[0];
   const isMaxFs = state.fontSize >= FONT_SIZES[FONT_SIZES.length - 1];
@@ -3430,6 +3472,7 @@ function buildMainItems() {
   }
 
   const fullFooterBtnsW =
+    (hasDesktopMcp ? textWidth(mcpFooterTxt) + 1 : 0) +
     textWidth(splashTxt) + 1 +
     textWidth(reloadFooterTxt) + 1 +
     textWidth(midiTxt) + 1 +
@@ -3442,6 +3485,21 @@ function buildMainItems() {
   const footerFitsFull = sxRight - fullFooterBtnsW > minLeftReserve;
 
   if (footerFitsFull) {
+    if (hasDesktopMcp) {
+      sxRight -= textWidth(mcpFooterTxt);
+      items.push({
+        id: 'st-mcp',
+        type: 'button',
+        x: sxRight,
+        y: statusY,
+        text: mcpFooterTxt,
+        color: enabledMcpCount > 0 ? PALETTE.positive : PALETTE.muted,
+        label: 'локальные мсп-серверы на этом пк',
+        onActivate: () => openMcpModal(),
+      });
+      sxRight -= 1;
+    }
+
     sxRight -= textWidth(splashTxt);
     items.push({
       id: 'st-splash',

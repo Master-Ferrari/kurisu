@@ -658,6 +658,17 @@ export function createAgyEngine({
 
 
     // Register on the RPC reply itself: a live update may follow in the same stdout read.
+    if (Array.isArray(workspaceEnv.mcpUser)) {
+      for (const m of workspaceEnv.mcpUser) {
+        if (!m?.name || mcpServers.some((x) => x.name === m.name)) continue;
+        mcpServers.push({
+          name: m.name,
+          command: m.command,
+          args: m.args,
+          env: m.envList,
+        });
+      }
+    }
     const registerSession = (sid) => {
       if (sid) client.loadedSessions.set(sid, { sessionKey: session.key });
     };
