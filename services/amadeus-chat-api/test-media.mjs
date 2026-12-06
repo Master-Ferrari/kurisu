@@ -13,6 +13,7 @@ import {
   stripResolvedMarkdownImages,
 } from "./media-store.mjs";
 import { createTelegramBridge } from "./telegram-bridge.mjs";
+import { ensureOwnerWorkspaceDir, formatPromptText, resolveExecutionWorkspace } from "./sandbox.mjs";
 
 const PNG_1X1 = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=",
@@ -246,6 +247,57 @@ test("chatOrchestrator stages Codex generated_images, resolves /repo markdown li
     if (prevCodexHome === undefined) delete process.env.CODEX_HOME;
     else process.env.CODEX_HOME = prevCodexHome;
     db.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("resolveExecutionWorkspace emits noproject hint for personal root VM and PC footnote only when PC is not attached", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-ws-hint-"));
+  const owner = "332387588";
+  const ownerRoot = ensureOwnerWorkspaceDir(owner, tmp);
+  try {
+    const tgEnv = resolveExecutionWorkspace({
+      session: {
+        key: "v3:codex:tg1",
+        owner,
+        workspace: { mode: "vm", rootId: "personal", relPath: ".", absPath: ownerRoot, name: "сервер Amadeus" },
+        readOnly: false,
+      },
+      userBase: tmp,
+    });
+    assert.ok(fs.existsSync(path.join(ownerRoot, "noproject")), "noproject dir must be created");
+    assert.match(tgEnv.workspaceHint, /noproject/);
+    assert.match(tgEnv.workspaceHint, /В приложении Amadeus на пк я могу дать тебе доступ к моему пк\./);
+
+    const noneEnv = resolveExecutionWorkspace({
+      session: { key: "v3:codex:web1", owner, workspace: { mode: "none" }, readOnly: false },
+      userBase: tmp,
+    });
+    assert.equal(noneEnv.workspaceHint, "");
+
+    const fakeProxy = { mintToken: () => "tok" };
+    const pcEnv = resolveExecutionWorkspace({
+      session: {
+        key: "v3:codex:pc1",
+        owner,
+        workspace: { mode: "pc", deviceLabel: "MyPC", name: "Proj" },
+        readOnly: false,
+      },
+      userBase: tmp,
+      pcWorkspaceProxy: fakeProxy,
+      pcApiUrl: "http://127.0.0.1:24785/internal/pc-tools",
+    });
+    assert.doesNotMatch(pcEnv.workspaceHint, /могу дать тебе доступ к моему пк/);
+
+    const firstPrompt = formatPromptText({
+      text: "привет",
+      threadId: "thr_1",
+      session: { workspace: { mode: "none" }, readOnly: false },
+      workspaceEnv: noneEnv,
+      showSteps: true,
+    });
+    assert.match(firstPrompt, /В приложении Amadeus на пк я могу дать тебе доступ к моему пк\./);
+  } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

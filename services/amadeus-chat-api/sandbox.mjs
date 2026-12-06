@@ -228,7 +228,18 @@ export function resolveExecutionWorkspace({
   const mounts = !hostActive && usesSandbox(owner, bwrapBin) ? repoMounts(ownerRoot, extraBindDirs) : [];
   const agentCwd = agentPath(mounts, cwd);
   if (vmItem) {
-    hintParts.push(`[Amadeus VM workspace: ${agentCwd}${session.readOnly ? " (READ-ONLY)" : ""}]`);
+    const isPersonalRoot = cwd === ownerRoot && (!vmItem.relPath || vmItem.relPath === ".");
+    if (isPersonalRoot && !session.readOnly) {
+      try {
+        fs.mkdirSync(path.join(ownerRoot, "noproject"), { recursive: true, mode: 0o700 });
+      } catch {}
+    }
+    const noProjNote = isPersonalRoot
+      ? `. При необходимости работать вне конкретного проекта используй ${path.posix.join(agentCwd, "noproject")}.`
+      : "";
+    hintParts.push(
+      `[Amadeus VM workspace: ${agentCwd}${session.readOnly ? " (READ-ONLY)" : ""}${noProjNote}]`
+    );
   }
   if (hostActive) {
     unsandboxed = true;
@@ -442,6 +453,10 @@ export function resolveExecutionWorkspace({
     );
   }
 
+  if (pcItems.length === 0 && hintParts.length > 0) {
+    hintParts.push("[В приложении Amadeus на пк я могу дать тебе доступ к моему пк.]");
+  }
+
   return {
     ownerRoot,
     mounts,
@@ -595,7 +610,9 @@ export function formatPromptText({
   const previous = previousPromptContext?.threadId === threadId ? previousPromptContext : null;
   const rules = [AMADEUS_HINT, PERSONA_HINT, MEDIA_HINT, ...(showSteps ? [STEPS_HINT] : [])].join("\n");
   const workspaceHint = workspaceEnv.workspaceHint ||
-    (session.readOnly ? "[Рабочая среда Amadeus не подключена. Режим только чтения.]" : "[Рабочая среда Amadeus не подключена.]");
+    (session.readOnly
+      ? "[Рабочая среда Amadeus не подключена. Режим только чтения.]\n[В приложении Amadeus на пк я могу дать тебе доступ к моему пк.]"
+      : "[Рабочая среда Amadeus не подключена.]\n[В приложении Amadeus на пк я могу дать тебе доступ к моему пк.]");
   const workspaceKey = JSON.stringify(session.workspace || null);
   const sections = [];
   if (previous?.rules !== rules) sections.push(rules);

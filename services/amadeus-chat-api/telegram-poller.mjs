@@ -1,10 +1,12 @@
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
+import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
+import { ensureOwnerWorkspaceDir, workspaceItems } from "./sandbox.mjs";
 import { isValidOwner } from "./user-scope.mjs";
 import { escapeTgHtml, telegramCall, telegramSend } from "./routes/helpers.mjs";
 
@@ -308,7 +310,7 @@ export function createTelegramPoller({
       ? String(defs.thinkingLevel)
       : openclawConfig?.agents?.defaults?.thinkingDefault || "medium";
     const rawWs = defs.workspace || { mode: "none" };
-    const safeWs =
+    let safeWs =
       isAdmin
         ? rawWs
         : rawWs.mode === "host"
@@ -316,6 +318,20 @@ export function createTelegramPoller({
           : rawWs.mode === "multi" && Array.isArray(rawWs.items)
             ? { mode: "multi", items: rawWs.items.filter((i) => i.mode !== "host") }
             : rawWs;
+
+    if (workspaceItems(safeWs).length === 0) {
+      const ownerRoot = ensureOwnerWorkspaceDir(owner, userBase);
+      try {
+        fs.mkdirSync(path.join(ownerRoot, "noproject"), { recursive: true, mode: 0o700 });
+      } catch {}
+      safeWs = {
+        mode: "vm",
+        rootId: "personal",
+        relPath: ".",
+        absPath: ownerRoot,
+        name: "сервер Amadeus",
+      };
+    }
 
     const cleanTitle =
       String(title || "").trim().slice(0, 120) || (threadId === 0 ? "telegram" : "новый диалог");
@@ -330,6 +346,7 @@ export function createTelegramPoller({
       model,
       thinkingLevel,
       workspace: safeWs,
+      mcps: Array.isArray(defs.mcps) ? defs.mcps : [],
       tgThreadId: threadId,
       tgMirrorEnabled: true,
     });
