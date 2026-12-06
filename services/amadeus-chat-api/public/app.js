@@ -960,6 +960,14 @@ function removePcApprovalById(id, remote) {
   }
 }
 
+function hasSessionPcApproval(sessionKey) {
+  if (!sessionKey) return false;
+  return (
+    localPcApprovals.some((p) => p.sessionKey === sessionKey) ||
+    remotePcApprovals.some((p) => p.sessionKey === sessionKey)
+  );
+}
+
 function getPaneApproval(pane) {
   const all = [];
   const seen = new Set();
@@ -1954,8 +1962,10 @@ function buildSessionItems(innerW) {
   const renderSessionRow = (s) => {
     const isActive = s.key === state.activeKey;
     const hasQuestion =
+      hasSessionPcApproval(s.key) ||
       Boolean(s.pendingQuestion?.questions?.length) ||
-      (isActive && Boolean(state.pendingQuestion?.questions?.length));
+      (isActive && Boolean(state.pendingQuestion?.questions?.length)) ||
+      [...panes.values()].some((p) => p.activeKey === s.key && Boolean(p.pendingQuestion?.questions?.length));
     const isWorking = Boolean(s.hasActiveRun) || (isActive && Boolean(state.streamingRunId));
     const ws = s.workspace || { mode: 'none' };
     const wsInfo = workspaceSidebarTag(ws);
