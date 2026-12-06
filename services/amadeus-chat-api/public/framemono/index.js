@@ -1,5 +1,5 @@
 import { hasPtMonoGlyph } from './font-coverage.js';
-import { Grid, glyphs, widthOf, textWidth, fitText, wrapText, wrapWords } from './grid.js';
+import { Grid, glyphs, widthOf, textWidth, fitText, wrapText, wrapWords, STATUS_GLYPHS } from './grid.js';
 export { Grid, glyphs, widthOf, textWidth, fitText, wrapText, wrapWords };
 
 export function buttonText(text, held = false, bracket = false) {
@@ -32,8 +32,9 @@ const BOX_GLYPHS = new Set([
   '−', '□', '❐', '×',
 ]);
 
-const INPUT_GLYPHS = ['░', ...[...BOX_GLYPHS].filter(g => g >= '─' && g <= '╿')];
-const INPUT_GLYPH_RE = new RegExp('[' + INPUT_GLYPHS.join('') + ']', 'g');
+const INPUT_GLYPHS = ['░', ...STATUS_GLYPHS, ...[...BOX_GLYPHS].filter(g => g >= '─' && g <= '╿')];
+// Match the crossed star as one cell before its plain-star prefix.
+const INPUT_GLYPH_RE = new RegExp(INPUT_GLYPHS.slice().sort((a, b) => b.length - a.length).join('|'), 'gu');
 
 // Give grid symbols one native caret stop of the same width as a space, even
 // when the selected font lacks a corner and the browser would fall back.
@@ -228,6 +229,43 @@ function drawBoxGlyph(c, g, px, py, cw, ch, color, alpha, gapLevel) {
     }
   }
   c.stroke();
+}
+
+// Alternate tips and inner corners of an upright five-pointed star.
+const starPoints = Array.from({ length: 10 }, (_, i) => {
+  const angle = (i - 2.5) * Math.PI / 5;
+  const radius = i % 2 ? 0.44 : 1;
+  return [radius * Math.cos(angle), radius * Math.sin(angle)];
+});
+
+function drawStatusGlyph(c, glyph, px, py, cw, ch, color) {
+  const cx = px + cw / 2;
+  const cy = py + ch / 2;
+  const size = Math.min(cw, ch);
+  const dot = glyph === '○' || glyph === '●';
+  const r = size * (dot ? 0.33 : 0.43);
+  c.fillStyle = color;
+  c.strokeStyle = color;
+  c.lineWidth = Math.max(0.75, size * 0.085);
+  c.lineJoin = 'round';
+  c.beginPath();
+  if (dot) {
+    c.arc(cx, cy, r, 0, Math.PI * 2);
+  } else {
+    for (const [i, [x, y]] of starPoints.entries()) {
+      if (i === 0) c.moveTo(cx + r * x, cy + r * y);
+      else c.lineTo(cx + r * x, cy + r * y);
+    }
+    c.closePath();
+  }
+  if (glyph === '●' || glyph === '★') c.fill();
+  c.stroke();
+  if (glyph === '☆̸') {
+    c.beginPath();
+    c.moveTo(cx - r, cy + r);
+    c.lineTo(cx + r, cy - r);
+    c.stroke();
+  }
 }
 
 function drawBrailleGlyph(c, cp, px, py, cw, ch, color, alpha) {
@@ -549,7 +587,7 @@ export class FrameMono {
       }
       const { x, y } = this.cellAt(e);
       const prevHoverGroup = this.hoveredGroup;
-      let hit = this.hitAt(x, y);
+      let hit = this.hitAt(x, y, true);
       let nextHoverGroup = hit?.hoverGroup ?? null;
       if (nextHoverGroup && nextHoverGroup !== prevHoverGroup) {
         this.hoveredGroup = nextHoverGroup;
@@ -757,13 +795,13 @@ export class FrameMono {
     const grp = item.hoverGroup ?? item.id;
     return (
       this.hovered === item.id ||
-      this.focused === item.id ||
+      (this.focused === item.id && this.nodes.get(item.id)?.el.matches(':focus-visible')) ||
       this.menuId === item.id ||
       (this.hoveredGroup !== null && this.hoveredGroup === grp)
     );
   }
 
-  hitAt(x, y) {
+  hitAt(x, y, includeHoverOnly = false) {
     if (this.menuInfo) {
       const m = this.menuInfo;
       if (x >= m.x && x < m.x + m.width && y >= m.y && y < m.y + Math.min(m.visibleRows, m.options.length)) {
@@ -780,7 +818,7 @@ export class FrameMono {
       if (
         (t === 'button' || t === 'link' || t === 'menu' || t === 'input' || t === 'textarea') &&
         !i.disabled &&
-        (!i.hoverOnly || this.isItemHoverVisible(i)) &&
+        (includeHoverOnly || this.isItemHoverVisible(i)) &&
         y >= i.y &&
         y < i.y + (i.height ?? 1) &&
         x >= i.x + this.actionOffset(i) &&
@@ -1840,6 +1878,7 @@ export class FrameMono {
     c.scale(canvas.width / cw, tileHeight / ch);
     INPUT_GLYPHS.forEach((glyph, row) => {
       if (glyph === '░') drawShadeRun(c, 0, row * ch, 1, cw, ch, '#fff', boxGap);
+      else if (STATUS_GLYPHS.has(glyph)) drawStatusGlyph(c, glyph, 0, row * ch, cw, ch, '#fff');
       else drawBoxGlyph(c, glyph, 0, row * ch, cw, ch, '#fff', 1, boxGap);
     });
     this.inputAtlas = { key, mask: 'url("' + canvas.toDataURL() + '")' };
@@ -1899,7 +1938,7 @@ export class FrameMono {
         cell.textContent = match[0];
         cell.style.setProperty('--fm-glyph-row', -INPUT_GLYPHS.indexOf(match[0]));
         fragment.append(cell);
-        start = match.index + 1;
+        start = match.index + match[0].length;
       }
       fragment.append(value.slice(start));
       lines.replaceChildren(fragment);
@@ -2883,6 +2922,8 @@ export class FrameMono {
             }
           }
           drawShadeRun(c, first * cw, py, x - first + 1, cw, ch, color, this.boxGap);
+        } else if (STATUS_GLYPHS.has(g)) {
+          drawStatusGlyph(c, g, x * cw, py, cw, ch, color);
         } else if (!isNativeGlyph) {
           const cx = (x + cell.width * 0.5) * cw;
           c.fillText(g, cx, midY);

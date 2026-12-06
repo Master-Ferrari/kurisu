@@ -1742,23 +1742,19 @@ function buildSessionItems(innerW) {
       });
     }
     const rowMenuX = Math.max(btnX + 2, innerW - 6);
-    const pinText = s.pinned ? '[открепить]' : '[закрепить]';
-    const pinX = rowMenuX - 1 - textWidth(pinText);
-    if (pinX >= btnX + 4) {
-      items.push({
-        id: `spin-${s.key}`,
-        type: 'button',
-        x: pinX,
-        y,
-        text: pinText,
-        color: s.pinned ? PALETTE.positive : PALETTE.muted,
-        bg: isActive ? PALETTE.activeBg : PALETTE.background,
-        hoverGroup: s.key,
-        hoverOnly: true,
-        label: `${s.pinned ? 'открепить' : 'закрепить'} диалог ${s.title}`,
-        onActivate: () => togglePinSession(s),
-      });
-    }
+    items.push({
+      id: `spin-${s.key}`,
+      type: 'button',
+      x: dotCol - 1,
+      y,
+      text: s.pinned ? '[☆̸]' : '[☆]',
+      color: s.pinned ? PALETTE.positive : PALETTE.muted,
+      bg: isActive ? PALETTE.activeBg : PALETTE.background,
+      hoverGroup: s.key,
+      hoverOnly: true,
+      label: `${s.pinned ? 'открепить' : 'закрепить'} диалог ${s.title}`,
+      onActivate: () => togglePinSession(s),
+    });
     items.push({
       id: `smenu-${s.key}`,
       type: 'button',
