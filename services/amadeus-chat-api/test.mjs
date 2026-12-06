@@ -288,7 +288,7 @@ test("sidebar reaches its minimum before hiding and restores after the second co
   assert.equal(sidebar(1100, 42), 42);
   assert.equal(layout.sidebarWidth(68, 620, 9, 34), 0);
   assert.equal(layout.sidebarWidth(69, 621, 9, 34), 23);
-  assert.equal(layout.sidebarWidth(80, 1600, 20, 1), 15);
+  assert.equal(layout.sidebarWidth(80, 1600, 20, 1), 19);
 });
 
 test("shrinking and expanding either axis restores the original grid, focus and divider ratios", () => {

@@ -2510,14 +2510,12 @@ function buildMainItems() {
     const showConsole = state.me?.consoleEnabled || state.pcMount?.consoleActive;
     const searchRow = panelH > 10 ? 3 : 2;
     const createRow = gsOpen ? searchRow + 2 : 3;
-    const projectRow = createRow + 2;
-    const sessTopOffset = projectRow + 2;
+    const sessTopOffset = createRow + 2;
     const navCount = showConsole ? 4 : 3;
-    const navSpacing = panelH - sessTopOffset >= 2 * navCount + 2 ? 2 : 1;
-    const navStart = panelH - 2 - (navCount - 1) * navSpacing;
+    const navStart = panelH - 1 - navCount;
     const scrollNavigation = navStart - 1 <= sessTopOffset;
     const listBottom = scrollNavigation ? panelH - 1 : navStart - 1;
-    const sbDividers = [createRow - 1, projectRow + 1];
+    const sbDividers = [createRow - 1, createRow + 1];
     if (gsOpen && searchRow > 2) sbDividers.unshift(2);
     if (!scrollNavigation) sbDividers.push(listBottom);
     items.push({
@@ -2536,6 +2534,10 @@ function buildMainItems() {
     const minSearchX = 2 + textWidth(limitsText) + 1;
     const searchBtnTxt = minSearchX + textWidth('[поиск]') < sidebarW ? '[поиск]' : '[⌕]';
     const searchBtnX = Math.max(minSearchX, sidebarW - 2 - textWidth(searchBtnTxt));
+    const compactCreate = textWidth('[новый диалог] [новый проект]') > sidebarW - 2;
+    const dialogText = compactCreate ? '[диалог]' : '[новый диалог]';
+    const projectText = compactCreate ? '[проект]' : '[новый проект]';
+    const createInset = textWidth(dialogText) + 1 + textWidth(projectText) <= sidebarW - 4 ? 2 : 1;
     const artActive = state.rightView === 'artifacts';
     const storageActive = state.rightView === 'storage';
     items.push(
@@ -2563,13 +2565,13 @@ function buildMainItems() {
         },
       },
       {
-        id: 'btn-new-dialog', type: 'button', x: 2, y: panelTop + createRow,
-        text: '[новый диалог]', color: PALETTE.muted,
+        id: 'btn-new-dialog', type: 'button', x: createInset, y: panelTop + createRow,
+        text: dialogText, label: 'новый диалог', color: PALETTE.muted,
         onActivate: () => openNewDialogModal({ projectId: '' }),
       },
       {
-        id: 'btn-new-custom-project', type: 'button', x: 2, y: panelTop + projectRow,
-        text: '[новый проект]', color: PALETTE.muted,
+        id: 'btn-new-custom-project', type: 'button', x: sidebarW - createInset - textWidth(projectText), y: panelTop + createRow,
+        text: projectText, label: 'новый проект', color: PALETTE.muted,
         onActivate: () => {
           state.modal = { kind: 'project-create', name: '', workspace: { mode: 'none' },
             engine: 'openclaw', model: '', thinkingLevel: '', busy: false };
@@ -2661,7 +2663,7 @@ function buildMainItems() {
       if (scrollNavigation) {
         sessBuilt.items.push({ ...button, x: 1, y: sessBuilt.contentRows++ });
       } else {
-        items.push({ ...button, y: panelTop + navStart + i * navSpacing });
+        items.push({ ...button, y: panelTop + navStart + i });
       }
     }
     items.push({

@@ -37,7 +37,8 @@ export class PaneLayout {
     const minCols = minPaneCols(cellWidth);
     const split = this.cells[0] !== this.cells[1] || this.cells[2] !== this.cells[3];
     const extra = split ? minCols + 1 : 0;
-    const minSidebar = 1 + Math.max(14, Math.min(22, Math.floor((MIN_DOCKED_WIDTH - MIN_WINDOW_WIDTH) / cellWidth)));
+    // Two eight-cell creation buttons, a gap, and the panel borders need 19 columns.
+    const minSidebar = Math.max(19, 1 + Math.min(22, Math.floor((MIN_DOCKED_WIDTH - MIN_WINDOW_WIDTH) / cellWidth)));
     const spare = Math.min(cols - 1 - minCols - extra - minSidebar,
       Math.floor((viewportWidth - MIN_DOCKED_WIDTH) / cellWidth) - extra);
     if (spare < 0) return 0;
