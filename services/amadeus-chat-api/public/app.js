@@ -2886,6 +2886,8 @@ function buildMainItems() {
   // The composer grows with wrapped text until it reaches its available height.
   // All composer action buttons are stacked strictly in a single left-aligned column!
   const chatSelected = state.rightView === 'chat' && Boolean(state.activeKey);
+  const consoleSelected = state.rightView === 'console';
+  const consoleReady = consoleSelected && state.console.session?.status === 'ready';
   const activeSessForLayout = chatSelected ? activeSession() : null;
   const legacyComposerActive = chatSelected && Boolean(isLegacySessionKey(state.activeKey) || activeSessForLayout?.legacy);
   const isStreamingNow = chatSelected && Boolean(state.streamingRunId);
@@ -2893,16 +2895,20 @@ function buildMainItems() {
   const attachBtnText = '[прикрепить]';
   const sendBtnText = isStreamingNow ? '[стоп]' : '[отправить]';
   const selfBtnText = '[в самочат]';
+  const consoleBtnText = '[в консоль]';
   const sendNowBtnText = '[отправить сейчас]';
   const sendLaterBtnText = '[отправить после]';
   const attachBtnW = textWidth(attachBtnText);
   const sendBtnW = textWidth(sendBtnText);
   const selfBtnW = textWidth(selfBtnText);
+  const consoleBtnW = textWidth(consoleBtnText);
   const sendNowBtnW = textWidth(sendNowBtnText);
   const sendLaterBtnW = textWidth(sendLaterBtnText);
-  const rightBtnsW = isStreamingNow
-    ? Math.max(attachBtnW, sendBtnW, sendNowBtnW, sendLaterBtnW, showComposerSelfBtn ? selfBtnW : 0)
-    : Math.max(attachBtnW, sendBtnW, showComposerSelfBtn ? selfBtnW : 0);
+  const rightBtnsW = consoleSelected
+    ? Math.max(consoleBtnW, selfBtnW)
+    : isStreamingNow
+      ? Math.max(attachBtnW, sendBtnW, sendNowBtnW, sendLaterBtnW, showComposerSelfBtn ? selfBtnW : 0)
+      : Math.max(attachBtnW, sendBtnW, showComposerSelfBtn ? selfBtnW : 0);
   const btnColX = rightX + rightW - rightBtnsW - 2;
   const inputW = Math.max(12, rightW - rightBtnsW - 6);
   const topBtnCount = 1 + (showComposerSelfBtn ? 1 : 0);
@@ -2913,7 +2919,7 @@ function buildMainItems() {
   const voiceRows = showVoiceBtn ? 1 : 0;
   const maxComposerRows = Math.max(minComposerRows, Math.min(16 + voiceRows, panelH - 8 - attachRows - 2));
   const rowsForText = (text) => Math.min(maxComposerRows, Math.max(minComposerRows, (text ? wrapWords(text, inputW).length : 1) + voiceRows));
-  const composerRows = rowsForText(chatSelected ? state.composerText : '');
+  const composerRows = rowsForText(consoleSelected ? state.console.inputText : chatSelected ? state.composerText : '');
 
   const legInnerW = Math.max(12, rightW - 4);
   const legSnippetText = legacyComposerActive
@@ -3295,10 +3301,13 @@ function buildMainItems() {
 
   const hasReadyFiles = state.pendingAttachments.some((a) => a.status === 'ready');
   const canSendComposer = Boolean(state.composerText.trim()) || hasReadyFiles;
+  const hasConsoleText = Boolean(state.console.inputText.trim());
   const vr = state.voiceRec;
   const textareaH = showVoiceBtn ? Math.max(1, composerRows - 1) : composerRows;
   let composerHint = 'ввод недоступен';
-  if (chatSelected && !editingLayout) {
+  if (consoleSelected && !editingLayout) {
+    composerHint = 'заготовить команду';
+  } else if (chatSelected && !editingLayout) {
     composerHint = isSelfChatActive() ? 'написать' : 'ответить курису';
     if (showComposerSelfBtn && activeSessForLayout) {
       const model = sessionModelId(activeSessForLayout, state).split('/').pop().replace(/^agy:/i, '');
@@ -3319,15 +3328,27 @@ function buildMainItems() {
     y: composerBoxY + 1 + attachRows,
     width: inputW,
     height: textareaH,
-    value: chatSelected ? state.composerText : '',
-    forceClear: state.composerClearFlag,
+    value: consoleSelected ? state.console.inputText : chatSelected ? state.composerText : '',
+    forceClear: consoleSelected ? state.console.inputClearFlag : state.composerClearFlag,
     noUnderline: true,
     placeholder: composerHint,
-    label: 'поле ввода сообщения',
+    label: consoleSelected ? 'поле ввода команды для консоли' : 'поле ввода сообщения',
     enterNewline: isMobileClient(),
     enterKeyHint: isMobileClient() ? 'enter' : 'send',
-    disabled: !state.activeKey || vr.status !== 'idle',
+    disabled: consoleSelected ? false : (!state.activeKey || vr.status !== 'idle'),
     onInput: (v) => {
+      if (state.rightView === 'console') {
+        const hadAnyText = state.console.inputText.length > 0;
+        const hadText = Boolean(state.console.inputText.trim());
+        const prevRows = rowsForText(state.console.inputText);
+        state.console.inputText = v;
+        state.console.inputClearFlag = false;
+        const hasAnyText = v.length > 0;
+        const hasText = Boolean(v.trim());
+        const nextRows = rowsForText(v);
+        if (nextRows !== prevRows || hadText !== hasText || hadAnyText !== hasAnyText) draw();
+        return;
+      }
       const hadAnyText = state.composerText.length > 0;
       const hadText = Boolean(state.composerText.trim());
       const prevRows = rowsForText(state.composerText);
@@ -3342,6 +3363,12 @@ function buildMainItems() {
       if (nextRows !== prevRows || hadText !== hasText || hadAnyText !== hasAnyText) draw();
     },
     onSubmit: () => {
+      if (state.rightView === 'console') {
+        if (state.console.session?.status === 'ready' && state.console.inputText.trim()) {
+          sendComposerToConsole();
+        }
+        return;
+      }
       const ready = state.pendingAttachments.some((a) => a.status === 'ready');
       const uploading = state.pendingAttachments.some((a) => a.status === 'uploading');
       if (!state.composerText.trim() && !ready && !uploading) return;
@@ -3350,6 +3377,7 @@ function buildMainItems() {
     },
   });
   state.composerClearFlag = false;
+  state.console.inputClearFlag = false;
 
   if (showVoiceBtn) {
     const voiceY = composerBoxY + composerBoxH - 2;
@@ -3458,18 +3486,30 @@ function buildMainItems() {
   }
 
   // Keep attachment and self-chat at the top, and the send controls against the bottom.
-  const topButtons = [
-    {
-      id: 'btn-attach',
-      type: 'button',
-      text: attachBtnText,
-      color: PALETTE.positive,
-      disabled: !state.activeKey,
-      label: 'прикрепить файл (также работает CTRL+V и перетаскивание)',
-      onActivate: () => openFilePicker('chat'),
-    },
-  ];
-  if (showComposerSelfBtn) {
+  const topButtons = consoleSelected
+    ? [
+        {
+          id: 'btn-send-self',
+          type: 'button',
+          text: selfBtnText,
+          color: hasConsoleText ? PALETTE.positive : PALETTE.dim,
+          disabled: !hasConsoleText,
+          label: 'отправить текст в самочат',
+          onActivate: () => sendConsoleInputToSelfChat(),
+        },
+      ]
+    : [
+        {
+          id: 'btn-attach',
+          type: 'button',
+          text: attachBtnText,
+          color: PALETTE.positive,
+          disabled: !state.activeKey,
+          label: 'прикрепить файл (также работает CTRL+V и перетаскивание)',
+          onActivate: () => openFilePicker('chat'),
+        },
+      ];
+  if (!consoleSelected && showComposerSelfBtn) {
     topButtons.push({
       id: 'btn-send-self',
       type: 'button',
@@ -3480,7 +3520,20 @@ function buildMainItems() {
       onActivate: () => sendComposerToSelfChat(),
     });
   }
-  const bottomButtons = isStreamingNow
+  const bottomButtons = consoleSelected
+    ? [
+        {
+          id: 'btn-send-console',
+          type: 'button',
+          text: consoleBtnText,
+          color: consoleReady && hasConsoleText ? PALETTE.positive : PALETTE.dim,
+          intent: 'positive',
+          disabled: !consoleReady || !hasConsoleText,
+          label: 'отправить текст в консоль с enter на конце',
+          onActivate: () => sendComposerToConsole(),
+        },
+      ]
+    : isStreamingNow
     ? [
         {
           id: 'btn-send-now',
@@ -3531,7 +3584,7 @@ function buildMainItems() {
     items.push({ ...btn, x: btnColX, y: bottomStartY + bi });
   });
   }
-  if (!chatSelected || editingLayout) {
+  if ((!chatSelected && !consoleSelected) || editingLayout) {
     for (const item of items.slice(composerStart)) {
       if (['textarea', 'button', 'menu'].includes(item.type)) {
         item.disabled = true;
@@ -5908,6 +5961,61 @@ function disconnectConsole(pane) {
   pane.console.session = null;
   pane.console.notice = 'соединение закрыто';
   draw();
+}
+
+function sendComposerToConsole(pane = state) {
+  if (pane.console.session?.status !== 'ready') return;
+  const raw = pane.console.inputText;
+  if (!raw.trim()) return;
+  const win = consoleFrames.get(pane.paneId);
+  if (!win || win.closed) {
+    showNotice('терминал не подключён');
+    return;
+  }
+  const payload = raw.replace(/\r?\n/g, '\r') + '\r';
+  try {
+    win.postMessage({ type: 'amadeus-console-input', text: payload }, window.location.origin);
+  } catch {
+    showNotice('не удалось отправить команду в консоль');
+    return;
+  }
+  pane.console.inputText = '';
+  pane.console.inputClearFlag = true;
+  playSfx('send');
+  draw();
+  setTimeout(() => frame.focus('composer'), 0);
+}
+
+async function sendConsoleInputToSelfChat(pane = state) {
+  const selfKey = selfChatKey();
+  if (!selfKey) return;
+  const text = pane.console.inputText.trim();
+  if (!text) return;
+  pane.console.inputText = '';
+  pane.console.inputClearFlag = true;
+  playSfx('send');
+  draw();
+  try {
+    await api('/app/api/sessions/send', {
+      method: 'POST',
+      body: JSON.stringify({
+        sessionKey: selfKey,
+        sessionTitle: 'самочат',
+        message: text,
+        attachments: [],
+        clearDraft: false,
+      }),
+    });
+    showNotice('отправлено в самочат');
+    setTimeout(() => frame.focus('composer'), 0);
+  } catch (err) {
+    if (!pane.console.inputText) {
+      pane.console.inputText = text;
+      pane.console.inputClearFlag = true;
+    }
+    draw();
+    showNotice('ошибка отправки в самочат: ' + err.message);
+  }
 }
 
 async function enableLocalConsole(pane) {

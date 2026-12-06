@@ -9,6 +9,8 @@ export function createConsolePaneState() {
     notice: '',
     localDeviceId: '',
     requestEpoch: 0,
+    inputText: '',
+    inputClearFlag: false,
     session: null, // null | { device, target, label, status: 'pending' | 'ready' }
   };
 }
@@ -258,12 +260,11 @@ export function buildConsolePaneItems(ctx, pane, width, height, headerReserve = 
   } else {
     const cardX = 1;
     const cardW = Math.max(16, innerW - 2);
-    const stacked = cardW < 34;
 
     cs.devices.forEach((device, idx) => {
       const cardY = y;
       const pcTag = 'пк' + device.number;
-      const cardH = !device.online ? 5 : stacked ? 8 : 6;
+      const cardH = !device.online ? 5 : 6;
       const cardBg = PALETTE.cardBg;
 
       scrollItems.push({
@@ -329,100 +330,26 @@ export function buildConsolePaneItems(ctx, pane, width, height, headerReserve = 
         });
       }
 
+      const innerCardW = Math.max(4, cardW - 4);
       if (!device.online) {
         scrollItems.push({
           id: `con-off-${idx}`,
           type: 'text',
           x: cardX + 2,
           y: cardY + 3,
-          width: Math.max(1, cardW - 4),
-          text: fitText('пк не в сети', Math.max(1, cardW - 4), true),
+          width: innerCardW,
+          text: fitText('пк не в сети', innerCardW, true),
           color: PALETTE.dim,
           bg: cardBg,
         });
-      } else if (!stacked) {
-        const labelColW = 12;
-        const valX = cardX + 2 + labelColW;
-        const valMaxW = Math.max(4, cardX + cardW - 2 - valX);
-
-        scrollItems.push({
-          id: `con-k1-${idx}`,
-          type: 'text',
-          x: cardX + 2,
-          y: cardY + 3,
-          width: labelColW - 1,
-          text: 'среда',
-          color: PALETTE.muted,
-          bg: cardBg,
-        });
-
-        if (device.folderName) {
-          const btnTxt = `[${fitText(device.folderName, Math.max(2, valMaxW - 2), true)}]`;
-          scrollItems.push({
-            id: `con-proj-${idx}`,
-            type: 'button',
-            x: valX,
-            y: cardY + 3,
-            text: btnTxt,
-            color: PALETTE.positive,
-            bg: cardBg,
-            onActivate: () => connectConsole(pane, device.deviceId, 'project', pcTag + ' · ' + device.folderName),
-          });
-        } else {
-          scrollItems.push({
-            id: `con-noproj-${idx}`,
-            type: 'text',
-            x: valX,
-            y: cardY + 3,
-            width: valMaxW,
-            text: fitText('папка не выбрана', valMaxW, true),
-            color: PALETTE.dim,
-            bg: cardBg,
-          });
-        }
-
-        scrollItems.push({
-          id: `con-k2-${idx}`,
-          type: 'text',
-          x: cardX + 2,
-          y: cardY + 4,
-          width: labelColW - 1,
-          text: 'директория',
-          color: PALETTE.muted,
-          bg: cardBg,
-        });
-
-        const homeTxt = `[${fitText('домашняя директория', Math.max(2, valMaxW - 2), true)}]`;
-        scrollItems.push({
-          id: `con-home-${idx}`,
-          type: 'button',
-          x: valX,
-          y: cardY + 4,
-          text: homeTxt,
-          color: PALETTE.positive,
-          bg: cardBg,
-          onActivate: () => connectConsole(pane, device.deviceId, 'home', pcTag + ' · домашняя директория'),
-        });
       } else {
-        const innerCardW = Math.max(4, cardW - 4);
-        scrollItems.push({
-          id: `con-k1-${idx}`,
-          type: 'text',
-          x: cardX + 2,
-          y: cardY + 3,
-          width: innerCardW,
-          text: 'среда',
-          color: PALETTE.muted,
-          bg: cardBg,
-        });
-
         if (device.folderName) {
           const btnTxt = `[${fitText(device.folderName, Math.max(2, innerCardW - 2), true)}]`;
           scrollItems.push({
             id: `con-proj-${idx}`,
             type: 'button',
             x: cardX + 2,
-            y: cardY + 4,
+            y: cardY + 3,
             text: btnTxt,
             color: PALETTE.positive,
             bg: cardBg,
@@ -433,7 +360,7 @@ export function buildConsolePaneItems(ctx, pane, width, height, headerReserve = 
             id: `con-noproj-${idx}`,
             type: 'text',
             x: cardX + 2,
-            y: cardY + 4,
+            y: cardY + 3,
             width: innerCardW,
             text: fitText('папка не выбрана', innerCardW, true),
             color: PALETTE.dim,
@@ -441,23 +368,12 @@ export function buildConsolePaneItems(ctx, pane, width, height, headerReserve = 
           });
         }
 
-        scrollItems.push({
-          id: `con-k2-${idx}`,
-          type: 'text',
-          x: cardX + 2,
-          y: cardY + 5,
-          width: innerCardW,
-          text: 'директория',
-          color: PALETTE.muted,
-          bg: cardBg,
-        });
-
         const homeTxt = `[${fitText('домашняя директория', Math.max(2, innerCardW - 2), true)}]`;
         scrollItems.push({
           id: `con-home-${idx}`,
           type: 'button',
           x: cardX + 2,
-          y: cardY + 6,
+          y: cardY + 4,
           text: homeTxt,
           color: PALETTE.positive,
           bg: cardBg,

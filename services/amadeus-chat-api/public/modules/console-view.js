@@ -118,6 +118,13 @@ function enqueue(session, action, payload) {
   }).catch(err => failure(session, err.message));
 }
 
+function sendBytes(session, bytes) {
+  for (let i = 0; i < bytes.length; i += 16384) {
+    const data = btoa(String.fromCharCode(...bytes.subarray(i, i + 16384)));
+    enqueue(session, 'write', { data });
+  }
+}
+
 function attach(session) {
   terminal = new window.Terminal({
     cursorBlink: true,
@@ -131,14 +138,8 @@ function attach(session) {
   terminal.loadAddon(fitAddon);
   terminal.open(container);
   terminal.onResize(({ cols, rows }) => enqueue(session, 'resize', { cols: Math.min(500, cols), rows: Math.min(300, rows) }));
-  function send(bytes) {
-    for (let i = 0; i < bytes.length; i += 16384) {
-      const data = btoa(String.fromCharCode(...bytes.subarray(i, i + 16384)));
-      enqueue(session, 'write', { data });
-    }
-  }
-  terminal.onData(text => send(new TextEncoder().encode(text)));
-  terminal.onBinary(text => send(Uint8Array.from(text, c => c.charCodeAt(0))));
+  terminal.onData(text => sendBytes(session, new TextEncoder().encode(text)));
+  terminal.onBinary(text => sendBytes(session, Uint8Array.from(text, c => c.charCodeAt(0))));
   fitAddon.fit();
   enqueue(session, 'resize', { cols: Math.min(500, terminal.cols), rows: Math.min(300, terminal.rows) });
   resizeObserver = new ResizeObserver(() => { if (current === session) fitAddon?.fit(); });
@@ -186,6 +187,10 @@ window.addEventListener('message', (event) => {
     connect(msg.device, msg.target);
   } else if (msg.type === 'amadeus-console-disconnect') {
     release({ notify: false });
+  } else if (msg.type === 'amadeus-console-input') {
+    if (current && current.status === 'ready' && typeof msg.text === 'string' && msg.text.length) {
+      sendBytes(current, new TextEncoder().encode(msg.text));
+    }
   }
 });
 
