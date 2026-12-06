@@ -131,7 +131,13 @@ test("end-to-end amadeus-mcp-bridge upgrades through chat-api to unix mcp.sock a
             JSON.stringify({
               jsonrpc: "2.0",
               id: req.id,
-              result: { tools: [{ name: "get_scene", description: "read scene", inputSchema: { type: "object" } }] },
+              result: { tools: [
+                { name: "get_scene", description: "read scene", inputSchema: { type: "object" } },
+                { name: "set_mesh", inputSchema: { type: "object", properties: {
+                  points: { type: "array", items: { type: "array", minItems: 3, maxItems: 3 } },
+                  polygons: { type: "array", items: { type: "array" } },
+                } } },
+              ] },
             }) + "\n"
           );
         } else if (req.method === "tools/call") {
@@ -240,6 +246,15 @@ test("end-to-end amadeus-mcp-bridge upgrades through chat-api to unix mcp.sock a
     assert.equal(replies[0].result.serverInfo.name, "mock-blender");
     assert.equal(replies[1].result.tools[0].name, "get_scene");
     assert.equal(replies[2].result.content[0].text, "called:get_scene");
+    assert.equal(replies[1].result.tools[1].inputSchema.properties.points.items.items, undefined);
+
+    const [meshReply] = await runBridge(
+      { AMADEUS_USER_MCP_TOKEN: token, AMADEUS_USER_MCP_NAME: "cinema4d" },
+      [{ jsonrpc: "2.0", id: 4, method: "tools/list", params: {} }]
+    );
+    const { points, polygons } = meshReply.result.tools[1].inputSchema.properties;
+    assert.deepEqual(points.items, { type: "array", minItems: 3, maxItems: 3, items: { type: "number" } });
+    assert.deepEqual(polygons.items.items, { type: "integer" });
 
     // 2. Offline / bad-token fallback must answer initialize & tools/list cleanly without crashing
     const offlineReplies = await runBridge(

@@ -17,6 +17,30 @@ function writeJsonLine(obj) {
   process.stdout.write(JSON.stringify(obj) + "\n");
 }
 
+// Cinema 4D exposes set_mesh as nested arrays. Gemini validates their leaf
+// schemas even for turns that never call the tool.
+function cinema4dReply(line) {
+  if (!line.includes('"set_mesh"')) return line;
+  let reply;
+  try {
+    reply = JSON.parse(line);
+  } catch {
+    return line;
+  }
+  const tools = reply?.result?.tools;
+  if (!Array.isArray(tools)) return line;
+  const props = tools.find(tool => tool?.name === "set_mesh")?.inputSchema?.properties;
+  if (!props) return line;
+  let changed = false;
+  for (const [key, type] of [["points", "number"], ["polygons", "integer"]]) {
+    const row = props[key]?.items;
+    if (row?.type !== "array" || row.items !== undefined) continue;
+    row.items = { type };
+    changed = true;
+  }
+  return changed ? JSON.stringify(reply) : line;
+}
+
 function enterOfflineFallback(reason) {
   const errMsg = reason || `Local MCP "${MCP_NAME}" is currently unavailable on the desktop client.`;
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -155,8 +179,12 @@ if (!MCP_API_URL || !MCP_TOKEN) {
       settled = true;
       upgradedSocket = socket;
       socket.setTimeout(0);
-      if (head && head.length) {
-        process.stdout.write(head);
+      if (head.length) socket.unshift(head);
+      if (MCP_NAME === "cinema4d") {
+        const replies = readline.createInterface({ input: socket, crlfDelay: Infinity });
+        replies.on("line", line => process.stdout.write(cinema4dReply(line) + "\n"));
+      } else {
+        socket.pipe(process.stdout, { end: false });
       }
       for (const c of pendingChunks) {
         socket.write(c);
@@ -165,12 +193,11 @@ if (!MCP_API_URL || !MCP_TOKEN) {
       if (stdinEnded) {
         socket.end();
       }
-      socket.on("data", (chunk) => {
-        if (!process.stdout.destroyed) process.stdout.write(chunk);
+      socket.on("error", () => socket.destroy());
+      socket.on("close", () => {
+        process.stdin.destroy();
+        process.stdout.end();
       });
-      socket.on("end", () => process.exit(0));
-      socket.on("close", () => process.exit(0));
-      socket.on("error", () => process.exit(0));
       process.stdout.on("error", () => socket.destroy());
     });
 
