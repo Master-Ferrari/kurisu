@@ -243,29 +243,47 @@ function drawStatusGlyph(c, glyph, px, py, cw, ch, color) {
   const cy = py + ch / 2;
   const size = Math.min(cw, ch);
   const dot = glyph === '○' || glyph === '●';
-  const r = size * (dot ? 0.33 : 0.43);
+  const lineWidth = Math.max(0.75, size * 0.085);
   c.fillStyle = color;
   c.strokeStyle = color;
-  c.lineWidth = Math.max(0.75, size * 0.085);
+  c.lineWidth = lineWidth;
   c.lineJoin = 'round';
   c.beginPath();
   if (dot) {
-    c.arc(cx, cy, r, 0, Math.PI * 2);
+    c.arc(cx, cy, size * 0.33, 0, Math.PI * 2);
   } else {
+    // The two side tips are 18 degrees above the horizontal.
+    const radiusX = (size - lineWidth) / (2 * Math.cos(Math.PI / 10));
+    const radiusY = Math.min((ch - lineWidth) / 2, size * 0.58);
     for (const [i, [x, y]] of starPoints.entries()) {
-      if (i === 0) c.moveTo(cx + r * x, cy + r * y);
-      else c.lineTo(cx + r * x, cy + r * y);
+      if (i === 0) c.moveTo(cx + radiusX * x, cy + radiusY * y);
+      else c.lineTo(cx + radiusX * x, cy + radiusY * y);
     }
     c.closePath();
   }
   if (glyph === '●' || glyph === '★') c.fill();
-  c.stroke();
   if (glyph === '☆̸') {
-    c.beginPath();
-    c.moveTo(cx - r, cy + r);
-    c.lineTo(cx + r, cy - r);
+    // Clip the outline above the rising slash, leaving one stroke width of air.
+    // Below the slash the outline continues into it, even on a transparent canvas.
+    const mask = new Path2D();
+    mask.rect(px, py, cw, ch);
+    const cut = 1.5 * lineWidth * Math.SQRT2;
+    mask.moveTo(cx - size, cy + size);
+    mask.lineTo(cx + size, cy - size);
+    mask.lineTo(cx + size, cy - size - cut);
+    mask.lineTo(cx - size, cy + size - cut);
+    mask.closePath();
+    c.save();
+    c.clip(mask, 'evenodd');
     c.stroke();
+    c.restore();
+
+    const reach = (size - lineWidth) / 2;
+    c.beginPath();
+    c.moveTo(cx - reach, cy + reach);
+    c.lineTo(cx + reach, cy - reach);
   }
+  c.stroke();
 }
 
 function drawBrailleGlyph(c, cp, px, py, cw, ch, color, alpha) {
