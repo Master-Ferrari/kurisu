@@ -40,6 +40,11 @@ import {
   sessionModelId,
 } from './modules/formatters.js';
 import { buildArtifactsPaneItems as buildArtifactsPaneItemsMod } from './modules/artifacts-pane.js?v=3.0.6';
+import {
+  buildConsoleDevices,
+  buildConsolePaneItems,
+  createConsolePaneState,
+} from './modules/console-pane.js';
 import { setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.6';
 import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.8';
 import { createSpeechPlayer } from './modules/speech.js';
@@ -239,8 +244,9 @@ function createPane(id) {
   const local = {
     navigation: new PaneHistory(),
     paneId: id, historyEpoch: 0, historyPolling: false, selection: null, hiddenScroll: null, messageBodyExpansion: new Map(),
-    rightView: 'chat', // 'chat' | 'artifacts' | 'storage'
+    rightView: 'chat', // 'chat' | 'artifacts' | 'storage' | 'console'
     artifactsTab: 'media', // 'media' | 'files'
+    console: createConsolePaneState(),
     storage: {
       currentRoot: 'cloud',
       pcRoots: [],
@@ -562,6 +568,7 @@ function commitFontSize(prev, clamped) {
   const applyMetricsAndDraw = () => {
     const metrics = getCellMetrics(state.fontSize);
     setMermaidFontMetrics(metrics.fontSize, fontFamilyCss(activeFont()));
+    syncConsoleIframes();
     const g = computeGridSize();
     state.cols = g.cols;
     state.rows = g.rows;
@@ -675,6 +682,7 @@ function framePaletteFromCurrent() {
 }
 
 let frame = null;
+const consoleFrames = new Map();
 
 function applyTheme(themeId, { persist = true, repaint = true } = {}) {
   const theme = THEMES.find((t) => t.id === themeId) || THEMES[0];
@@ -700,6 +708,7 @@ function applyTheme(themeId, { persist = true, repaint = true } = {}) {
   if (frame) {
     frame.setPalette(framePaletteFromCurrent());
   }
+  syncConsoleIframes();
   if (repaint) draw();
 }
 
@@ -728,6 +737,7 @@ function applyFontFamily(fontId, { persist = true, repaint = true } = {}) {
   if (frame) {
     frame.setFontFamily(css);
   }
+  syncConsoleIframes();
   if (repaint) draw();
   if (document.fonts?.load) {
     document.fonts
@@ -2785,13 +2795,15 @@ function buildPaneWorkspace(rect) {
       content = buildChatPane(pane, width, height, headerReserve, headerInset);
     } else if (pane.rightView === 'console') {
       const sheet = resolvePaneSheet(pane, width, height, 4);
-      const screenH = Math.max(1, (sheet ? sheet.dividerY : height - 1) - 3);
-      content = [
-        { id: 'console-box', type: 'box', x: 0, y: 0, width, height, dividers: sheet ? [2, sheet.dividerY] : [2], color: PALETTE.line },
-        { id: 'console-title', type: 'text', x: 2 + headerInset, y: 1, text: 'консоль', color: PALETTE.positive },
-        { id: 'console-screen', type: 'console', x: 1, y: 3, width: Math.max(1, width - 2), height: screenH },
-        ...(sheet ? sheet.items : []),
-      ];
+      content = buildConsolePaneItems(
+        { loadConsoleDevices, connectConsole, disconnectConsole, enableLocalConsole },
+        pane,
+        width,
+        height,
+        headerReserve,
+        headerInset,
+        sheet,
+      );
     } else {
       const sheet = resolvePaneSheet(pane, width, height, pane.rightView === 'storage' ? 6 : 4);
       content = buildArtifactsPaneItemsMod(getUiCtx(pane), 0, 0, width, height, headerReserve, headerInset, sheet);
@@ -5808,12 +5820,152 @@ async function loadStorageDir(relPath = '.', highlightRel = '', root = null, sto
   }
 }
 
+function consoleAppearanceMessage() {
+  return {
+    type: 'amadeus-console-theme',
+    palette: {
+      background: PALETTE.background,
+      foreground: PALETTE.foreground,
+      line: PALETTE.line,
+      positive: PALETTE.positive,
+      muted: PALETTE.muted,
+      dim: PALETTE.dim,
+      selectionBg: PALETTE.selectionBg,
+      activeBg: PALETTE.activeBg,
+    },
+    scheme: PALETTE.scheme || 'dark',
+    fontSize: state.fontSize,
+    fontFamily: fontFamilyCss(activeFont()),
+  };
+}
+
+function syncConsoleIframes() {
+  const msg = consoleAppearanceMessage();
+  for (const [paneId, win] of consoleFrames.entries()) {
+    try {
+      if (!win || win.closed) {
+        consoleFrames.delete(paneId);
+        continue;
+      }
+      win.postMessage(msg, window.location.origin);
+    } catch {
+      consoleFrames.delete(paneId);
+    }
+  }
+}
+
+async function loadConsoleDevices(pane = state) {
+  const cs = pane.console;
+  const epoch = ++cs.requestEpoch;
+  cs.loading = true;
+  if (!cs.devices.length) cs.notice = '';
+  draw();
+  try {
+    const goApp = window.go?.main?.App;
+    const localStatePromise = goApp?.GetFolderStatus ? goApp.GetFolderStatus().catch(() => null) : Promise.resolve(null);
+    const [meRes, devRes, localState] = await Promise.all([
+      fetch('/app/api/me', { credentials: 'same-origin' }),
+      fetch('/app/api/console/devices', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      }),
+      localStatePromise,
+    ]);
+    const me = meRes.ok ? await meRes.json() : null;
+    const devData = await devRes.json().catch(() => ({}));
+    if (!meRes.ok) throw new Error('не удалось загрузить устройства');
+    if (!devRes.ok) throw new Error(devData.error || 'ошибка загрузки устройств');
+    if (epoch !== cs.requestEpoch) return;
+    cs.localDeviceId = localState?.deviceId || '';
+    cs.devices = buildConsoleDevices(devData.devices, me?.pairedDevices || []);
+    cs.notice = '';
+  } catch (err) {
+    if (epoch !== cs.requestEpoch) return;
+    cs.notice = err?.message || 'ошибка загрузки устройств';
+  } finally {
+    if (epoch === cs.requestEpoch) {
+      cs.loading = false;
+      draw();
+    }
+  }
+}
+
+function connectConsole(pane, device, target, label) {
+  if (!device) return;
+  pane.console.notice = '';
+  pane.console.session = { device, target, label, status: 'pending' };
+  draw();
+}
+
+function disconnectConsole(pane) {
+  const win = consoleFrames.get(pane.paneId);
+  if (win) {
+    try { win.postMessage({ type: 'amadeus-console-disconnect' }, window.location.origin); } catch {}
+    consoleFrames.delete(pane.paneId);
+  }
+  pane.console.session = null;
+  pane.console.notice = 'соединение закрыто';
+  draw();
+}
+
+async function enableLocalConsole(pane) {
+  const goApp = window.go?.main?.App;
+  if (!goApp?.EnableConsole) return;
+  try {
+    await goApp.EnableConsole();
+    pane.console.notice = 'подтверди привязку пк, затем обнови список';
+  } catch {
+    pane.console.notice = 'не удалось подключить пк';
+  }
+  draw();
+}
+
+window.addEventListener('message', (event) => {
+  if (event.origin !== window.location.origin) return;
+  const msg = event.data;
+  if (!msg || typeof msg !== 'object') return;
+  if (msg.type !== 'amadeus-console-ready' && msg.type !== 'amadeus-console-state') return;
+  const pane = panes.get(msg.paneId) || panes.get(Number(msg.paneId));
+  if (!pane) return;
+  if (msg.type === 'amadeus-console-ready') {
+    if (event.source) consoleFrames.set(pane.paneId, event.source);
+    try {
+      event.source?.postMessage(consoleAppearanceMessage(), window.location.origin);
+      const sess = pane.console.session;
+      if (sess) {
+        event.source?.postMessage(
+          { type: 'amadeus-console-connect', device: sess.device, target: sess.target, label: sess.label },
+          window.location.origin,
+        );
+      }
+    } catch {}
+    return;
+  }
+  if (msg.type === 'amadeus-console-state') {
+    if (!pane.console.session) return;
+    if (msg.status === 'ready') {
+      pane.console.session.status = 'ready';
+      draw();
+    } else if (msg.status === 'closed') {
+      consoleFrames.delete(pane.paneId);
+      pane.console.session = null;
+      pane.console.notice = msg.error || 'соединение закрыто';
+      draw();
+    }
+  }
+});
+
 function openConsoleView() {
   if (!state.me?.consoleEnabled) return;
   state.narrowSidebarOpen = false;
   state.navigation.visit('console');
   state.rightView = 'console';
   draw();
+  if (!state.console.session) {
+    loadConsoleDevices(state);
+  }
 }
 
 async function openArtifactsView(tab = null) {

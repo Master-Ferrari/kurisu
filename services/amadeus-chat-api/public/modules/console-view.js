@@ -1,31 +1,77 @@
-import { THEMES, THEME_PREF_KEY } from './constants.js';
-import { numberDevices } from './workspace.js';
+import {
+  THEMES,
+  THEME_PREF_KEY,
+  FONT_SIZE_PREF_KEY,
+  FONT_FAMILY_PREF_KEY,
+  MONO_FONTS,
+  DEFAULT_FONT_SIZE,
+} from './constants.js';
 
-const picker = document.querySelector('#picker');
-const list = document.querySelector('#devices');
-const notice = document.querySelector('#notice');
-const refresh = document.querySelector('#refresh');
-const local = document.querySelector('#local');
-const sessionBar = document.querySelector('#session-bar');
-const status = document.querySelector('#status');
-const disconnect = document.querySelector('#disconnect');
 const container = document.querySelector('#terminal');
+const paneId = new URLSearchParams(window.location.search).get('pane') || '';
 
 let current = null;
-let terminal;
-let resizeObserver;
-let deviceRequest = 0;
+let terminal = null;
+let fitAddon = null;
+let resizeObserver = null;
 
-const theme = THEMES.find(t => t.id === localStorage.getItem(THEME_PREF_KEY)) || THEMES[0];
-const palette = theme.palette;
-document.documentElement.style.colorScheme = theme.scheme || 'dark';
-for (const key of ['background', 'foreground', 'line', 'positive', 'muted', 'dim', 'green', 'cardBg', 'activeBg']) {
-  if (palette[key]) document.documentElement.style.setProperty('--' + key, palette[key]);
+function resolveInitialTheme() {
+  const saved = (() => { try { return localStorage.getItem(THEME_PREF_KEY); } catch { return null; } })();
+  const theme = THEMES.find(t => t.id === saved) || THEMES[0];
+  return { palette: { ...theme.palette }, scheme: theme.scheme || 'dark' };
 }
 
-function setNotice(message) {
-  notice.textContent = message || '';
-  notice.hidden = !message;
+function resolveInitialFontSize() {
+  const raw = (() => { try { return Number(localStorage.getItem(FONT_SIZE_PREF_KEY)); } catch { return NaN; } })();
+  return Number.isFinite(raw) && raw >= 8 && raw <= 40 ? raw : DEFAULT_FONT_SIZE;
+}
+
+function resolveInitialFontFamily() {
+  const saved = (() => { try { return localStorage.getItem(FONT_FAMILY_PREF_KEY); } catch { return null; } })();
+  const font = MONO_FONTS.find(f => f.id === saved) || MONO_FONTS[0];
+  if (!font || font.id === 'pt-mono') return '"PT Mono", monospace';
+  return `"${font.family}", "PT Mono", monospace`;
+}
+
+let activeTheme = resolveInitialTheme();
+let activeFontSize = resolveInitialFontSize();
+let activeFontFamily = resolveInitialFontFamily();
+
+function buildXtermTheme(p) {
+  return {
+    background: p.background,
+    foreground: p.foreground,
+    cursor: p.positive,
+    cursorAccent: p.background,
+    selectionBackground: p.selectionBg || p.activeBg,
+  };
+}
+
+function applyAppearance({ palette, scheme, fontSize, fontFamily } = {}) {
+  if (palette) activeTheme.palette = { ...activeTheme.palette, ...palette };
+  if (scheme) activeTheme.scheme = scheme;
+  if (Number.isFinite(fontSize) && fontSize >= 8 && fontSize <= 40) activeFontSize = fontSize;
+  if (typeof fontFamily === 'string' && fontFamily.trim()) activeFontFamily = fontFamily;
+
+  const p = activeTheme.palette;
+  document.documentElement.style.colorScheme = activeTheme.scheme || 'dark';
+  for (const key of ['background', 'foreground', 'line', 'positive', 'muted', 'dim', 'selectionBg', 'activeBg']) {
+    if (p[key]) document.documentElement.style.setProperty('--' + key, p[key]);
+  }
+  if (terminal) {
+    terminal.options.theme = buildXtermTheme(p);
+    terminal.options.fontSize = activeFontSize;
+    terminal.options.fontFamily = activeFontFamily;
+    fitAddon?.fit();
+  }
+}
+
+applyAppearance();
+
+function postToParent(payload) {
+  if (window.parent && window.parent !== window) {
+    window.parent.postMessage({ ...payload, paneId }, window.location.origin);
+  }
 }
 
 async function request(action, body) {
@@ -38,25 +84,32 @@ async function request(action, body) {
   return result;
 }
 
-function release() {
+function release({ notify = false, error = '' } = {}) {
   const session = current;
   current = null;
   if (session?.id) {
-    fetch('/app/api/console/close', { method: 'POST', credentials: 'same-origin', keepalive: true,
-      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: session.id }) }).catch(() => {});
+    fetch('/app/api/console/close', {
+      method: 'POST', credentials: 'same-origin', keepalive: true,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: session.id }),
+    }).catch(() => {});
   }
   resizeObserver?.disconnect();
   resizeObserver = null;
-  if (terminal) terminal.options.disableStdin = true;
-  sessionBar.hidden = true;
-  container.hidden = true;
-  picker.hidden = false;
+  if (terminal) {
+    terminal.options.disableStdin = true;
+    terminal.dispose();
+    terminal = null;
+    fitAddon = null;
+  }
+  if (notify) {
+    postToParent({ type: 'amadeus-console-state', status: 'closed', error });
+  }
 }
 
 function failure(session, message) {
   if (current !== session) return;
-  release();
-  setNotice(message);
+  release({ notify: true, error: message });
 }
 
 function enqueue(session, action, payload) {
@@ -69,14 +122,13 @@ function attach(session) {
   terminal = new window.Terminal({
     cursorBlink: true,
     scrollback: 2500,
-    fontSize: 14,
-    fontFamily: '"PT Mono", monospace',
-    theme: { background: palette.background, foreground: palette.foreground, cursor: palette.positive },
+    fontSize: activeFontSize,
+    fontFamily: activeFontFamily,
+    theme: buildXtermTheme(activeTheme.palette),
     linkHandler: { activate() {} },
   });
-  const fit = new window.FitAddon.FitAddon();
-  terminal.loadAddon(fit);
-  container.hidden = false;
+  fitAddon = new window.FitAddon.FitAddon();
+  terminal.loadAddon(fitAddon);
   terminal.open(container);
   terminal.onResize(({ cols, rows }) => enqueue(session, 'resize', { cols: Math.min(500, cols), rows: Math.min(300, rows) }));
   function send(bytes) {
@@ -87,25 +139,17 @@ function attach(session) {
   }
   terminal.onData(text => send(new TextEncoder().encode(text)));
   terminal.onBinary(text => send(Uint8Array.from(text, c => c.charCodeAt(0))));
-  fit.fit();
+  fitAddon.fit();
   enqueue(session, 'resize', { cols: Math.min(500, terminal.cols), rows: Math.min(300, terminal.rows) });
-  resizeObserver = new ResizeObserver(() => { if (current === session) fit.fit(); });
+  resizeObserver = new ResizeObserver(() => { if (current === session) fitAddon?.fit(); });
   resizeObserver.observe(container);
   terminal.focus();
 }
 
-async function connect(device, target, label) {
-  if (current) return;
+async function connect(device, target) {
+  if (current) release({ notify: false });
   const session = { writes: Promise.resolve(), id: '', status: 'pending' };
   current = session;
-  deviceRequest++;
-  setNotice('');
-  picker.hidden = true;
-  sessionBar.hidden = false;
-  terminal?.dispose();
-  terminal = null;
-  container.hidden = true;
-  status.textContent = label + ' · подключение…';
   try {
     const result = await request('open', { device, target });
     session.id = result.id;
@@ -114,8 +158,8 @@ async function connect(device, target, label) {
       const reply = await request('read', { id: session.id, status: session.status });
       if (current !== session) return;
       if (!terminal && (reply.status === 'ready' || reply.data)) {
-        status.textContent = label;
         attach(session);
+        postToParent({ type: 'amadeus-console-state', status: 'ready' });
       }
       session.status = reply.status;
       if (reply.data && terminal) {
@@ -127,171 +171,23 @@ async function connect(device, target, label) {
         return;
       }
     }
-  } catch (err) { failure(session, err.message); }
-}
-
-function buildDevices(onlineDevices, pairedDevices) {
-  const onlineByBinding = new Map();
-  for (const d of onlineDevices || []) {
-    if (d?.bindingId) onlineByBinding.set(d.bindingId, d);
-  }
-  const merged = [];
-  const seen = new Set();
-  for (const p of pairedDevices || []) {
-    if (!p?.id || seen.has(p.id)) continue;
-    seen.add(p.id);
-    const on = onlineByBinding.get(p.id);
-    merged.push({
-      bindingId: p.id,
-      deviceId: on?.deviceId || '',
-      label: (on?.label && on.label !== 'ПК' ? on.label : p.label) || 'пк',
-      folderName: on?.folderName || '',
-      online: Boolean(on),
-    });
-  }
-  for (const on of onlineDevices || []) {
-    if (!on?.bindingId || seen.has(on.bindingId)) continue;
-    seen.add(on.bindingId);
-    merged.push({
-      bindingId: on.bindingId,
-      deviceId: on.deviceId || '',
-      label: on.label || 'пк',
-      folderName: on.folderName || '',
-      online: true,
-    });
-  }
-  return numberDevices(merged, pairedDevices || []);
-}
-
-function renderCard(device, localDeviceId) {
-  const card = document.createElement('article');
-  card.className = 'pc-card' + (device.online ? '' : ' offline');
-
-  const head = document.createElement('div');
-  head.className = 'pc-head';
-
-  const idWrap = document.createElement('div');
-  idWrap.className = 'pc-id';
-  const pcTag = 'пк' + device.number;
-
-  const numEl = document.createElement('span');
-  numEl.className = 'pc-num';
-  numEl.textContent = pcTag;
-  idWrap.append(numEl);
-
-  if (device.label && device.label.toLowerCase() !== pcTag) {
-    const nameEl = document.createElement('span');
-    nameEl.className = 'pc-name';
-    nameEl.textContent = '· ' + device.label;
-    idWrap.append(nameEl);
-  }
-
-  if (localDeviceId && device.deviceId && device.deviceId === localDeviceId) {
-    const localTag = document.createElement('span');
-    localTag.className = 'pc-local';
-    localTag.textContent = '· этот пк';
-    idWrap.append(localTag);
-  }
-
-  const stEl = document.createElement('span');
-  stEl.className = 'pc-status ' + (device.online ? 'online' : 'offline');
-  stEl.textContent = device.online ? '● онлайн' : '○ офлайн';
-
-  head.append(idWrap, stEl);
-  card.append(head);
-
-  if (!device.online) {
-    const offNote = document.createElement('div');
-    offNote.className = 'pc-offline-note';
-    offNote.textContent = 'пк не в сети';
-    card.append(offNote);
-    return card;
-  }
-
-  const envs = document.createElement('div');
-  envs.className = 'pc-envs';
-
-  const projKind = document.createElement('span');
-  projKind.className = 'env-kind';
-  projKind.textContent = 'среда';
-  envs.append(projKind);
-
-  if (device.folderName) {
-    const projBtn = document.createElement('button');
-    projBtn.className = 'btn-primary env-btn';
-    projBtn.textContent = '(' + device.folderName + ')';
-    projBtn.onclick = () => connect(device.deviceId, 'project', pcTag + ' · ' + device.folderName);
-    envs.append(projBtn);
-  } else {
-    const noneEl = document.createElement('span');
-    noneEl.className = 'env-none';
-    noneEl.textContent = 'папка не выбрана';
-    envs.append(noneEl);
-  }
-
-  const homeKind = document.createElement('span');
-  homeKind.className = 'env-kind';
-  homeKind.textContent = 'директория';
-  envs.append(homeKind);
-
-  const homeBtn = document.createElement('button');
-  homeBtn.className = 'btn-primary env-btn';
-  homeBtn.textContent = '(домашняя директория)';
-  homeBtn.onclick = () => connect(device.deviceId, 'home', pcTag + ' · домашняя директория');
-  envs.append(homeBtn);
-
-  card.append(envs);
-  return card;
-}
-
-const app = window.parent.go?.main?.App;
-if (app?.EnableConsole) {
-  local.onclick = async () => {
-    try {
-      await app.EnableConsole();
-      setNotice('подтверди привязку пк, затем обнови список');
-    } catch {
-      setNotice('не удалось подключить пк');
-    }
-  };
-}
-
-async function loadDevices() {
-  const epoch = ++deviceRequest;
-  list.replaceChildren();
-  setNotice('загрузка…');
-  try {
-    const localStatePromise = app?.GetFolderStatus ? app.GetFolderStatus().catch(() => null) : Promise.resolve(null);
-    const [meResponse, result, localState] = await Promise.all([
-      fetch('/app/api/me', { credentials: 'same-origin' }),
-      request('devices', {}),
-      localStatePromise,
-    ]);
-    if (!meResponse.ok) throw new Error('не удалось загрузить устройства');
-    const me = await meResponse.json();
-    if (epoch !== deviceRequest) return;
-    if (app?.EnableConsole) {
-      local.hidden = Boolean(localState?.deviceId);
-    }
-    const devices = buildDevices(result.devices, me.pairedDevices);
-    if (!devices.length) {
-      const empty = document.createElement('div');
-      empty.className = 'empty-state';
-      empty.textContent = 'нет привязанных пк';
-      list.append(empty);
-    } else {
-      for (const d of devices) {
-        list.append(renderCard(d, localState?.deviceId || ''));
-      }
-    }
-    setNotice('');
   } catch (err) {
-    if (epoch !== deviceRequest) return;
-    setNotice(err.message);
+    failure(session, err.message);
   }
 }
 
-refresh.onclick = loadDevices;
-disconnect.onclick = () => { release(); setNotice('соединение закрыто'); };
-window.addEventListener('pagehide', release);
-loadDevices();
+window.addEventListener('message', (event) => {
+  if (event.origin !== window.location.origin || event.source !== window.parent) return;
+  const msg = event.data;
+  if (!msg || typeof msg !== 'object') return;
+  if (msg.type === 'amadeus-console-theme') {
+    applyAppearance(msg);
+  } else if (msg.type === 'amadeus-console-connect') {
+    connect(msg.device, msg.target);
+  } else if (msg.type === 'amadeus-console-disconnect') {
+    release({ notify: false });
+  }
+});
+
+window.addEventListener('pagehide', () => release({ notify: false }));
+postToParent({ type: 'amadeus-console-ready' });

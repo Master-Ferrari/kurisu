@@ -1512,11 +1512,18 @@ export class FrameMono {
       else if (item.enterNewline) el.enterKeyHint = 'enter';
       entry.syncCaret?.();
     } else if (tag === 'iframe') {
-      if (!el.hasAttribute('src')) {
-        el.title = 'консоль Amadeus';
-        el.src = '/app/api/console/view';
+      const nextSrc = item.src || '/app/api/console/view';
+      if (el.getAttribute('src') !== nextSrc) {
+        el.title = item.label || 'консоль Amadeus';
+        el.src = nextSrc;
       }
-      Object.assign(el.style, { opacity: '1', pointerEvents: 'auto', zIndex: '4' });
+      Object.assign(el.style, {
+        opacity: '1',
+        pointerEvents: 'auto',
+        zIndex: '4',
+        border: '0',
+        background: item.bg || this.palette.background,
+      });
     } else if (tag === 'img') {
       if (el.getAttribute('src') !== item.src) el.src = item.src;
       el.alt = item.label ?? '';
