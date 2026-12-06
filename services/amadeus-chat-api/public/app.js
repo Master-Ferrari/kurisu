@@ -2483,8 +2483,7 @@ function buildMainItems() {
     ? 2 + legIntroLines.length + (2 + legSnippetLines.length)
     : composerRows + attachRows + 2;
   const composerBoxY = panelBottom - composerBoxH + 1;
-  const consoleActive = state.rightView === 'console';
-  const chatBoxH = consoleActive ? panelH : Math.max(2, composerBoxY - panelTop);
+  const chatBoxH = Math.max(2, composerBoxY - panelTop);
   // A new column can use the space currently occupied by the docked sidebar.
   layout.fitArea(cols - 1, chatBoxH, getCellMetrics().cellWidth);
   if (editingLayout && !layout.choices().length) editingLayout = false;
@@ -2722,7 +2721,7 @@ function buildMainItems() {
   if (!narrowSwap) {
     items.push(...buildPaneWorkspace({ x: rightX, y: panelTop, width: rightW, height: chatBoxH }));
   }
-  if (!narrowSwap && !consoleActive) {
+  if (!narrowSwap) {
     const composerStart = items.length;
 
   // 4. Rounded Composer Box (NO background fill, NO underline, 2x auto-expand, ASCII scrollbar)
@@ -2849,8 +2848,8 @@ function buildMainItems() {
   const canSendComposer = Boolean(state.composerText.trim()) || hasReadyFiles;
   const vr = state.voiceRec;
   const textareaH = showVoiceBtn ? Math.max(1, composerRows - 1) : composerRows;
-  let composerHint = '';
-  if (chatSelected) {
+  let composerHint = 'ввод недоступен';
+  if (chatSelected && !editingLayout) {
     composerHint = isSelfChatActive() ? 'написать' : 'ответить курису';
     if (showComposerSelfBtn && activeSessForLayout) {
       const model = sessionModelId(activeSessForLayout, state).split('/').pop().replace(/^agy:/i, '');

@@ -29,7 +29,6 @@ body{margin:0;height:100vh;display:flex;flex-direction:column;background:var(--b
 .empty-state{padding:10px 0;color:var(--muted,#9b83ad)}
 
 button{font:inherit;background:transparent;border:0;text-align:left;cursor:pointer;padding:1px 4px;margin:0 -4px}
-button:hover{background:var(--activeBg,#271a40)}
 button:focus-visible{outline:1px solid currentColor}
 .btn-primary{color:var(--positive,#ffb4d1)}
 .btn-secondary{color:var(--muted,#9b83ad)}
