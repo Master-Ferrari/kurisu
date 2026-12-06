@@ -46,7 +46,7 @@ import {
   createConsolePaneState,
 } from './modules/console-pane.js';
 import { setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.6';
-import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.9';
+import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.10';
 import { createSpeechPlayer } from './modules/speech.js';
 import { cloneMcpList, formatMcpSummary } from './modules/mcp-modal.js?v=3';
 import {
@@ -60,7 +60,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.12';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.13';
 
 function loadPref(key, fallback) {
   try {
@@ -2467,6 +2467,7 @@ function getUiCtx(pane = state) {
     togglePinSession,
     toggleAutoApprove,
     toggleReadOnly,
+    setSessionPermissions,
     reloadApp,
     patchActiveSession,
     syncActiveSessionToTelegram,
@@ -4659,6 +4660,15 @@ async function toggleReadOnly(session) {
   session.readOnly = next;
   draw();
   await patchSession(session.key, { readOnly: next });
+}
+
+async function setSessionPermissions(session, { readOnly = false, autoApprove = false } = {}) {
+  const nextRo = Boolean(readOnly);
+  const nextAuto = nextRo ? false : Boolean(autoApprove);
+  session.readOnly = nextRo;
+  session.autoApprove = nextAuto;
+  draw();
+  await patchSession(session.key, { readOnly: nextRo, autoApprove: nextAuto });
 }
 
 function clearDeletedChat(key) {

@@ -32,6 +32,18 @@ import { buildDiffsModal, buildExecsModal } from './diffs-modal.js?v=3.0.6';
 import { buildProjectsOrConvModal } from './projects-modals.js?v=3.0.10';
 import { buildMcpModal, formatMcpBadge } from './mcp-modal.js?v=3';
 
+const PERMISSION_MODES = [
+  { id: 'readonly', label: 'только чтение', readOnly: true, autoApprove: false },
+  { id: 'ask', label: 'спрашивать', readOnly: false, autoApprove: false },
+  { id: 'allow', label: 'вседозволенность', readOnly: false, autoApprove: true },
+];
+
+function permissionModeOf(obj) {
+  if (obj?.readOnly) return PERMISSION_MODES[0];
+  if (obj?.autoApprove) return PERMISSION_MODES[2];
+  return PERMISSION_MODES[1];
+}
+
 /**
  * Shared chat-settings form used BOTH in the `chat-settings` modal overlay ("настройки диалога")
  * and embedded directly into the background of an empty dialog ("новый диалог").
@@ -62,6 +74,7 @@ export function buildChatSettingsCardItems(
     togglePinSession,
     toggleAutoApprove,
     toggleReadOnly,
+    setSessionPermissions,
     syncActiveSessionToTelegram,
     compactActiveSession,
     copySessionRefLink,
@@ -73,10 +86,11 @@ export function buildChatSettingsCardItems(
   const s = session || activeSession();
   if (!s) return null;
 
-  const w = Math.max(28, Math.min(maxWidth, 68));
+  const w = Math.max(28, Math.min(maxWidth, 72));
   const compact = w < 58;
   const col1X = offsetX + 3;
   const col2X = compact ? col1X : offsetX + Math.floor(w / 2) + 1;
+  const col1MaxW = compact ? Math.max(12, w - 6) : Math.max(12, col2X - col1X - 1);
 
   const isAgySess = s.source === 'agy';
   const eligibleModels = state.models.filter((mm) =>
@@ -105,8 +119,12 @@ export function buildChatSettingsCardItems(
   const busyMap = state.chatSettingsBusy || (state.chatSettingsBusy = { syncingTg: false, compacting: false });
   const syncingTg = Boolean(busyMap.syncingTg);
   const tgTxt = tgOn ? '[дублировать в тг:вкл]' : syncingTg ? '[перенос в тг…]' : '[продублировать в тг]';
-  const roTxt = s.readOnly ? '[только чтение:вкл]' : '[только чтение:выкл]';
-  const autoTxt = s.autoApprove ? '[автоапрув:вкл]' : '[автоапрув:выкл]';
+  const curPerm = permissionModeOf(s);
+  const permLbl = `[дозволенность:${fitText(curPerm.label, Math.max(6, col1MaxW - 16), true)}]`;
+  const permOptions = PERMISSION_MODES.map((pm) => ({
+    text: (pm.id === curPerm.id ? '● ' : '  ') + pm.label,
+    onActivate: () => setSessionPermissions?.(s, { readOnly: pm.readOnly, autoApprove: pm.autoApprove }),
+  }));
   const curProj = (state.projects || []).find((p) => p.id === s.projectId);
   const moveTxt = curProj ? `[проект:${fitText(curProj.name, 14, true)}]` : '[переместить в проект]';
 
@@ -145,16 +163,12 @@ export function buildChatSettingsCardItems(
     ...(!isLegacy
       ? [
           {
-            key: 'ro',
-            text: roTxt,
-            color: s.readOnly ? PALETTE.positive : PALETTE.muted,
-            onActivate: () => toggleReadOnly?.(s),
-          },
-          {
-            key: 'auto',
-            text: autoTxt,
-            color: s.autoApprove ? PALETTE.positive : PALETTE.muted,
-            onActivate: () => toggleAutoApprove(s),
+            key: 'perm',
+            type: 'menu',
+            text: permLbl,
+            color: curPerm.id === 'ask' ? PALETTE.muted : PALETTE.positive,
+            label: 'дозволенность',
+            options: permOptions,
           },
         ]
       : []),
@@ -306,10 +320,13 @@ export function buildChatSettingsCardItems(
       x: col1X,
       y: offsetY + 2 + i * rowStep,
       text: btn.text,
+      ...(btn.type === 'menu' ? { compact: true } : {}),
+      ...(btn.label ? { label: btn.label } : {}),
+      ...(btn.options ? { options: btn.options } : {}),
       ...(btn.color ? { color: btn.color } : {}),
       ...(btn.intent ? { intent: btn.intent } : {}),
       ...(btn.disabled !== undefined ? { disabled: btn.disabled } : {}),
-      onActivate: btn.onActivate,
+      ...(btn.onActivate ? { onActivate: btn.onActivate } : {}),
     });
   });
 
@@ -1578,9 +1595,18 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     ];
 
     const curMirrorTg = m.mirrorTelegram !== undefined ? Boolean(m.mirrorTelegram) : true;
-    const curRo = Boolean(m.readOnly);
+    const curPerm = permissionModeOf(m);
     const tgBtnTxt = `[${fieldWidth < 23 ? 'тг' : 'дублировать в тг'}: ${curMirrorTg ? 'вкл' : 'выкл'}]`;
-    const roBtnTxt = `[${fieldWidth < 20 ? 'чтение' : 'только чтение'}: ${curRo ? 'вкл' : 'выкл'}]`;
+    const permBtnTxt = fitButton(`[дозволенность:${curPerm.label}]`);
+    const permMenuW = textWidth(permBtnTxt);
+    const permOptions = PERMISSION_MODES.map((pm) => ({
+      text: (pm.id === curPerm.id ? '● ' : '  ') + pm.label,
+      onActivate: () => {
+        m.readOnly = pm.readOnly;
+        m.autoApprove = pm.autoApprove;
+        draw();
+      },
+    }));
 
     const cxBtnTxt = engine === 'openclaw' ? '[● codex]' : '[codex]';
     const agyBtnTxt = engine === 'agy' ? '[● antigravity]' : '[antigravity]';
@@ -1604,10 +1630,10 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const thinkY = modelThinkInline ? ry : ry + 2;
     ry = thinkY + 2;
 
-    const tgRoInline = secondX + textWidth(roBtnTxt) <= w - 3;
+    const tgPermInline = secondX + permMenuW <= w - 3;
     const tgY = ry;
-    const roY = tgRoInline ? ry : ry + 2;
-    const h = roY + 3;
+    const permY = tgPermInline ? ry : ry + 2;
+    const h = permY + 3;
     const createText = m.busy ? '[создание…]' : '[создать]';
     const cancelText = '[отмена]';
     const cancelX = w - textWidth(cancelText) - 2;
@@ -1627,8 +1653,8 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         workspace: m.workspace ? { ...m.workspace } : { mode: 'none' },
         mcps: Array.isArray(m.mcps) ? m.mcps.map((x) => ({ ...x })) : [],
         mirrorTelegram: curMirrorTg,
-        readOnly: curRo,
-        autoApprove: Boolean(m.autoApprove),
+        readOnly: curPerm.readOnly,
+        autoApprove: curPerm.autoApprove,
         initialDraft: m.initialDraft || '',
       };
       state.modal = null;
@@ -1776,16 +1802,16 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         },
       },
       {
-        id: 'np-ro',
-        type: 'button',
-        x: tgRoInline ? secondX : 3,
-        y: roY,
-        text: roBtnTxt,
-        color: curRo ? PALETTE.positive : PALETTE.muted,
-        onActivate: () => {
-          m.readOnly = !curRo;
-          draw();
-        },
+        id: 'np-perm',
+        type: 'menu',
+        compact: true,
+        x: tgPermInline ? secondX : 3,
+        y: permY,
+        width: permMenuW,
+        text: permBtnTxt,
+        color: curPerm.id === 'ask' ? PALETTE.muted : PALETTE.positive,
+        label: 'дозволенность',
+        options: permOptions,
       },
       {
         id: 'np-ok',
