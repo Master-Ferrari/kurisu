@@ -3,7 +3,7 @@ import { formatWorkspaceSummary, pcDisplayName, sameWorkspace } from './workspac
 import { PALETTE } from './constants.js';
 import { formatTokensShort } from './formatters.js';
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js';
-import { cloneMcpList, formatMcpSummary, sameMcpSelection } from './mcp-modal.js?v=2';
+import { cloneMcpList, formatMcpSummary, sameMcpSelection } from './mcp-modal.js?v=3';
 
 export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
   const {

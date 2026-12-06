@@ -46,9 +46,9 @@ import {
   createConsolePaneState,
 } from './modules/console-pane.js';
 import { setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.6';
-import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.8';
+import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.9';
 import { createSpeechPlayer } from './modules/speech.js';
-import { cloneMcpList, formatMcpSummary } from './modules/mcp-modal.js?v=2';
+import { cloneMcpList, formatMcpSummary } from './modules/mcp-modal.js?v=3';
 import {
   connectionTokens,
   findWorkspaceDevice,
@@ -60,7 +60,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.11';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.12';
 
 function loadPref(key, fallback) {
   try {

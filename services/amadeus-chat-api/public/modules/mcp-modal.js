@@ -743,20 +743,33 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
   };
 
   if (!native || !native.listMcpServers) {
+    const naW = Math.max(26, Math.min(state.cols - 4, 48));
+    const naLines = wrapWords('мсп настраивается в десктоп приложении', Math.max(14, naW - 6));
+    const naH = 6 + naLines.length;
+    const naX = Math.floor((state.cols - naW) / 2);
+    const naY = Math.max(1, Math.floor((state.rows - naH) / 2));
     return {
       id: 'modal-overlay',
       type: 'overlay',
-      x,
-      y,
-      width: Math.min(w, 56),
-      height: 9,
+      x: naX,
+      y: naY,
+      width: naW,
+      height: naH,
       label: 'подключение мсп',
       onDismiss: closeModal,
       items: [
-        { id: 'mcp-box', type: 'box', x: 0, y: 0, width: Math.min(w, 56), height: 9, title: 'подключение мсп', color: PALETTE.positive },
-        modalCloseBtn('mcp-close', Math.min(w, 56), closeModal),
-        { id: 'mcp-na', type: 'text', x: 3, y: 3, width: Math.min(w, 56) - 6, wrap: true, text: 'подключение мсп настраивается только в десктоп-версии Amadeus для пк.', color: PALETTE.muted },
-        { id: 'mcp-ok', type: 'button', x: 3, y: 6, text: m.returnToModal ? '[назад]' : '[закрыть]', color: PALETTE.positive, onActivate: closeModal },
+        { id: 'mcp-box', type: 'box', x: 0, y: 0, width: naW, height: naH, title: 'подключение мсп', color: PALETTE.positive },
+        modalCloseBtn('mcp-close', naW, closeModal),
+        ...naLines.map((line, idx) => ({
+          id: `mcp-na-${idx}`,
+          type: 'text',
+          x: 3,
+          y: 2 + idx,
+          width: naW - 6,
+          text: line,
+          color: PALETTE.muted,
+        })),
+        { id: 'mcp-ok', type: 'button', x: 3, y: 3 + naLines.length, text: m.returnToModal ? '[назад]' : '[закрыть]', color: PALETTE.positive, onActivate: closeModal },
       ],
     };
   }

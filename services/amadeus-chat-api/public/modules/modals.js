@@ -29,8 +29,8 @@ import {
 } from './formatters.js';
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.6';
 import { buildDiffsModal, buildExecsModal } from './diffs-modal.js?v=3.0.6';
-import { buildProjectsOrConvModal } from './projects-modals.js?v=3.0.9';
-import { buildMcpModal, formatMcpBadge } from './mcp-modal.js?v=2';
+import { buildProjectsOrConvModal } from './projects-modals.js?v=3.0.10';
+import { buildMcpModal, formatMcpBadge } from './mcp-modal.js?v=3';
 
 /**
  * Shared chat-settings form used BOTH in the `chat-settings` modal overlay ("настройки диалога")
