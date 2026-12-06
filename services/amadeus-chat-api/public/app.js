@@ -763,15 +763,23 @@ function questionFormKey(sessionKey, qPayload) {
   return `${sessionKey || ''}:${qPayload?.id || ''}`;
 }
 
+function questionSignature(qPayload) {
+  return JSON.stringify(
+    (qPayload?.questions || []).map((q) => [q.question || '', q.multiSelect ? 1 : 0, q.options || []])
+  );
+}
+
 function getQuestionForm(pane) {
   if (!pane || pane.rightView !== 'chat' || !pane.activeKey) return null;
   const qPayload = pane.pendingQuestion;
   if (!qPayload || !Array.isArray(qPayload.questions) || !qPayload.questions.length) return null;
   const key = questionFormKey(pane.activeKey, qPayload);
+  const signature = questionSignature(qPayload);
   let form = questionForms.get(key);
-  if (!form || form.questions !== qPayload.questions) {
+  if (!form || form.signature !== signature) {
     form = {
       key,
+      signature,
       sessionKey: pane.activeKey,
       id: qPayload.id || '',
       isElicitation: Boolean(qPayload.isElicitation),
@@ -6435,7 +6443,12 @@ async function handleStreamEvent(eventName, rawData) {
         draw();
         return;
       }
-      clearQuestionFormsForSession(p.sessionKey);
+      const incomingKey = questionFormKey(p.sessionKey, p.question);
+      const incomingSig = questionSignature(p.question);
+      const prevForm = questionForms.get(incomingKey);
+      if (!prevForm || prevForm.signature !== incomingSig) {
+        clearQuestionFormsForSession(p.sessionKey);
+      }
       if (targetSess) targetSess.pendingQuestion = p.question;
       playSfx('question');
       const qCount = p.question.questions.length;
