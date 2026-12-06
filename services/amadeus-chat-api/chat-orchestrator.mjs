@@ -259,6 +259,7 @@ export function createChatOrchestrator(opts) {
     attachments = [],
     thinkingOverride = "",
     approvalClient = "",
+    clientDeviceId = "",
     origin = { source: "web" },
     inboundTgMessageId = 0,
     compactFromMenu = false,
@@ -297,7 +298,7 @@ export function createChatOrchestrator(opts) {
       throw Object.assign(new Error("пока нечего сжимать"), { status: 409 });
     }
 
-    const workspaceEnv = resolveExecutionWorkspace({
+    let workspaceEnv = resolveExecutionWorkspace({
       session, userBase, pcWorkspaceProxy, pcApiUrl: opts.pcApiUrl, isAdmin: adminService.isAdmin(ownerStr),
     });
 
@@ -405,6 +406,21 @@ export function createChatOrchestrator(opts) {
       let compactBefore = session.contextUsed;
       let compactUsage = null;
       try {
+        if (clientDeviceId && pcWorkspaceProxy?.resolveClientDeviceMcps) {
+          const clientMcps = await pcWorkspaceProxy
+            .resolveClientDeviceMcps(ownerStr, clientDeviceId)
+            .catch(() => null);
+          if (clientMcps?.mcps?.length) {
+            workspaceEnv = resolveExecutionWorkspace({
+              session,
+              userBase,
+              pcWorkspaceProxy,
+              pcApiUrl: opts.pcApiUrl,
+              isAdmin: adminService.isAdmin(ownerStr),
+              clientMcps,
+            });
+          }
+        }
         const result = await engine.runTurn({
           session,
           text: promptTextForEngine,
@@ -538,6 +554,7 @@ export function createChatOrchestrator(opts) {
           });
         }
 
+        const finishedAt = Date.now();
         const savedAssistant = db.updateMessage(assistantPlaceholder.entryId, {
           text: finalText,
           engineTurnId: result.engineTurnId || "",
@@ -547,13 +564,16 @@ export function createChatOrchestrator(opts) {
           artifacts,
           files,
           status: result.status,
+          createdAt: finishedAt,
         });
 
         const draftSettled = feedback?.finish(result.status);
 
-        if (result.status === "complete" || origin?.source === "telegram" || origin?.source === "agent") {
-          db.patchSession(session.key, ownerStr, { unread: true, touchUpdatedAt: false });
-        }
+        db.patchSession(session.key, ownerStr, {
+          ...(result.status === "complete" || origin?.source === "telegram" || origin?.source === "agent"
+            ? { unread: true }
+            : {}),
+        });
 
         activeRuns.delete(session.key);
 
@@ -594,6 +614,7 @@ export function createChatOrchestrator(opts) {
         const failed = db.updateMessage(assistantPlaceholder.entryId, {
           text: errText,
           status: "error",
+          createdAt: Date.now(),
         });
         activeRuns.delete(session.key);
         eventBus.broadcast(ownerStr, "chat", {

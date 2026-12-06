@@ -658,6 +658,7 @@ export function createAmadeusDb({ dbPath }) {
     if (patch.artifacts !== undefined) push("artifacts_json", JSON.stringify(patch.artifacts || []));
     if (patch.files !== undefined) push("files_json", JSON.stringify(patch.files || []));
     if (patch.status !== undefined) push("status", String(patch.status));
+    if (Number.isFinite(patch.createdAt) && patch.createdAt > 0) push("created_at", Math.round(patch.createdAt));
     if (patch.editedAt !== undefined) push("edited_at", patch.editedAt ? Number(patch.editedAt) : null);
 
     if (!sets.length) return getMessage(entryId);
