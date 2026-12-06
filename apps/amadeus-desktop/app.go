@@ -37,6 +37,9 @@ type App struct {
 	sseMu     sync.Mutex
 	sseCancel context.CancelFunc
 
+	mcpWatchMu     sync.Mutex
+	mcpWatchCancel context.CancelFunc
+
 	approvalMu sync.Mutex
 	approvals  map[string]*pendingPcApproval
 }
@@ -69,6 +72,7 @@ func NewApp() *App {
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	a.startMcpWatcher()
 }
 
 func (a *App) domReady(ctx context.Context) {
@@ -76,6 +80,12 @@ func (a *App) domReady(ctx context.Context) {
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	a.mcpWatchMu.Lock()
+	if a.mcpWatchCancel != nil {
+		a.mcpWatchCancel()
+		a.mcpWatchCancel = nil
+	}
+	a.mcpWatchMu.Unlock()
 	a.sseMu.Lock()
 	if a.sseCancel != nil {
 		a.sseCancel()
@@ -84,6 +94,35 @@ func (a *App) shutdown(ctx context.Context) {
 	a.sseMu.Unlock()
 	a.winCtrl.cleanup()
 	a.ws.Disconnect()
+}
+
+func (a *App) startMcpWatcher() {
+	if a.ctx == nil || a.mcp == nil {
+		return
+	}
+	a.mcpWatchMu.Lock()
+	if a.mcpWatchCancel != nil {
+		a.mcpWatchMu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(a.ctx)
+	a.mcpWatchCancel = cancel
+	a.mcpWatchMu.Unlock()
+
+	go func() {
+		ticker := time.NewTicker(1500 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if changed, list := a.mcp.ReloadIfChanged(); changed {
+					a.afterMcpChange(list)
+				}
+			}
+		}
+	}()
 }
 
 // startEventStream opens a direct streaming SSE connection to /app/api/events
@@ -186,7 +225,7 @@ func (a *App) consumeSSEOnce(ctx context.Context) error {
 	return scanner.Err()
 }
 
-const appVersion = "2.3.1"
+const appVersion = "2.3.2"
 
 func (a *App) GetAppVersion() string {
 	return appVersion
@@ -348,7 +387,11 @@ func (a *App) afterMcpChange(list []McpServerConfig) {
 }
 
 func (a *App) ListMcpServers() []McpServerConfig {
-	return a.mcp.List()
+	changed, list := a.mcp.ReloadIfChanged()
+	if changed {
+		a.afterMcpChange(list)
+	}
+	return list
 }
 
 func (a *App) SaveMcpServer(cfg McpServerConfig, previousName string) ([]McpServerConfig, error) {

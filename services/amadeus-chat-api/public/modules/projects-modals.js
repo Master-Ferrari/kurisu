@@ -3,6 +3,7 @@ import { formatWorkspaceSummary, pcDisplayName, sameWorkspace } from './workspac
 import { PALETTE } from './constants.js';
 import { formatTokensShort } from './formatters.js';
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js';
+import { cloneMcpList, formatMcpSummary, sameMcpSelection } from './mcp-modal.js?v=2';
 
 export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
   const {
@@ -17,6 +18,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     deleteCustomProject,
     moveSessionToProject,
     openProjectWorkspacePicker,
+    openProjectMcpPicker,
     openConversationLink,
     copyCode,
   } = ctx;
@@ -65,6 +67,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
               isUngrouped: true,
               projectId: '',
               workspace: defs.workspace ? { ...defs.workspace } : { mode: 'none' },
+              mcps: cloneMcpList(defs.mcps),
               engine: defs.engine || (defs.model?.startsWith('agy/') ? 'agy' : 'openclaw'),
               model: defs.model || '',
               thinkingLevel: defs.thinkingLevel || '',
@@ -136,6 +139,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
               kind: 'project-defaults',
               projectId: proj.id,
               workspace: proj.defaults?.workspace ? { ...proj.defaults.workspace } : { mode: 'none' },
+              mcps: cloneMcpList(proj.defaults?.mcps),
               engine: proj.defaults?.engine || (proj.defaults?.model?.startsWith('agy/') ? 'agy' : 'openclaw'),
               model: proj.defaults?.model || '',
               thinkingLevel: proj.defaults?.thinkingLevel || '',
@@ -260,6 +264,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
       draw();
       await createCustomProject(name, {
         workspace: m.workspace || { mode: 'none' },
+        mcps: cloneMcpList(m.mcps),
         engine: curEngine,
         model: curModelObj ? m.model || '' : '',
         thinkingLevel: m.thinkingLevel || '',
@@ -269,17 +274,20 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
       draw();
     };
 
+    const mcps = cloneMcpList(m.mcps);
+    const mcpLabel = formatMcpSummary(mcps, state.me?.devices);
     const wsBtnTxt = '[выбрать среду]';
+    const mcpBtnTxt = '[выбрать мсп]';
     const wsClearTxt = '[сбросить]';
     const twoColMenus = 3 + modelMenuW + 2 + thinkMenuW <= w - 3;
     const ocBtnTxt = curEngine === 'openclaw' ? '[● codex]' : '[codex]';
     const agyBtnTxt = curEngine === 'agy' ? '[● antigravity]' : '[antigravity]';
     const codexX = 11 + textWidth(ocBtnTxt) <= w - 2 ? 11 : 3;
-    const codexY = codexX === 11 ? 11 : 12;
+    const codexY = codexX === 11 ? 14 : 15;
     const agyInlineX = codexX + textWidth(ocBtnTxt) + 2;
     const agyInline = agyInlineX + textWidth(agyBtnTxt) <= w - 2;
     const agyY = agyInline ? codexY : codexY + 1;
-    const modelY = canAgy ? agyY + 2 : 11;
+    const modelY = canAgy ? agyY + 2 : 14;
     const tgY = modelY + (twoColMenus ? 2 : 4);
     const totalH = tgY + 3;
     const y = Math.max(1, Math.floor((state.rows - totalH) / 2));
@@ -369,9 +377,43 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
               },
             ]
           : []),
+        {
+          id: 'pc-mcp-lbl',
+          type: 'text',
+          x: 3,
+          y: 11,
+          width: w - 6,
+          text: `мсп: ${fitText(mcpLabel, Math.max(10, w - 12), true)}`,
+          color: mcps.length ? PALETTE.green : PALETTE.foreground,
+        },
+        {
+          id: 'pc-mcp-pick',
+          type: 'button',
+          x: 3,
+          y: 12,
+          text: mcpBtnTxt,
+          color: PALETTE.positive,
+          onActivate: () => openProjectMcpPicker?.(m),
+        },
+        ...(mcps.length
+          ? [
+              {
+                id: 'pc-mcp-clr',
+                type: 'button',
+                x: 3 + textWidth(mcpBtnTxt) + 2,
+                y: 12,
+                text: wsClearTxt,
+                color: PALETTE.muted,
+                onActivate: () => {
+                  m.mcps = [];
+                  draw();
+                },
+              },
+            ]
+          : []),
         ...(canAgy
           ? [
-              { id: 'pc-eng-lbl', type: 'text', x: 3, y: 11, width: 8, text: 'движок:', color: PALETTE.muted },
+              { id: 'pc-eng-lbl', type: 'text', x: 3, y: 14, width: 8, text: 'движок:', color: PALETTE.muted },
               {
                 id: 'pc-eng-oc',
                 type: 'button',
@@ -562,18 +604,20 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     const ocBtnTxt = curEngine === 'openclaw' ? '[● codex]' : '[codex]';
     const agyBtnTxt = curEngine === 'agy' ? '[● antigravity]' : '[antigravity]';
     const codexX = 11 + textWidth(ocBtnTxt) <= w - 2 ? 11 : 3;
-    const codexY = codexX === 11 ? 7 : 8;
+    const codexY = codexX === 11 ? 10 : 11;
     const agyInlineX = codexX + textWidth(ocBtnTxt) + 2;
     const agyInline = agyInlineX + textWidth(agyBtnTxt) <= w - 2;
     const agyY = agyInline ? codexY : codexY + 1;
     const warningLines = curEngine === 'agy' ? wrapWords('agy не поддерживает откат сообщений', w - 6) : [];
-    const modelY = canAgy ? agyY + warningLines.length + 2 : 7;
+    const modelY = canAgy ? agyY + warningLines.length + 2 : 10;
     const h = modelY + 7;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.max(1, Math.floor((state.rows - h) / 2));
 
     const ws = m.workspace || { mode: 'none' };
     const wsLabel = formatWorkspaceSummary(ws, state.me?.devices);
+    const mcps = cloneMcpList(m.mcps);
+    const mcpLabel = formatMcpSummary(mcps, state.me?.devices);
 
     const curModelId = m.model || '';
     const allModels = (state.models || []).filter((mm) =>
@@ -590,6 +634,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     if (!m.initialDefaults) {
       m.initialDefaults = {
         workspace: ws ? { ...ws } : { mode: 'none' },
+        mcps: cloneMcpList(mcps),
         engine: curEngine,
         model: effectiveModel,
         thinkingLevel: m.thinkingLevel || '',
@@ -600,6 +645,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     const init = m.initialDefaults;
     const isChanged = !(
       sameWorkspace(init.workspace, ws) &&
+      sameMcpSelection(init.mcps, mcps, state.me?.devices) &&
       (init.engine || 'openclaw') === curEngine &&
       (init.model || '') === effectiveModel &&
       (init.thinkingLevel || '') === (m.thinkingLevel || '') &&
@@ -662,6 +708,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
       draw();
       const payload = {
         workspace: m.workspace || { mode: 'none' },
+        mcps: cloneMcpList(m.mcps),
         engine: curEngine,
         model: effectiveModel,
         thinkingLevel: m.thinkingLevel || '',
@@ -677,6 +724,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     };
 
     const wsBtnTxt = `[выбрать среду]`;
+    const mcpBtnTxt = `[выбрать мсп]`;
     const wsClearTxt = `[сбросить]`;
     const borderCol = PALETTE.positive;
     const cancelTxt = '[отмена]';
@@ -765,9 +813,44 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
               },
             ]
           : []),
+        {
+          id: 'pd-mcp-lbl',
+          type: 'text',
+          x: 3,
+          y: 7,
+          width: w - 6,
+          text: `мсп: ${mcpLabel}`,
+          marquee: true,
+          color: mcps.length ? PALETTE.green : PALETTE.foreground,
+        },
+        {
+          id: 'pd-mcp-pick',
+          type: 'button',
+          x: 3,
+          y: 8,
+          text: mcpBtnTxt,
+          color: PALETTE.positive,
+          onActivate: () => openProjectMcpPicker?.(m),
+        },
+        ...(mcps.length
+          ? [
+              {
+                id: 'pd-mcp-clear',
+                type: 'button',
+                x: 3 + textWidth(mcpBtnTxt) + 2,
+                y: 8,
+                text: wsClearTxt,
+                color: PALETTE.muted,
+                onActivate: () => {
+                  m.mcps = [];
+                  draw();
+                },
+              },
+            ]
+          : []),
         ...(canAgy
           ? [
-              { id: 'pd-eng-lbl', type: 'text', x: 3, y: 7, width: 8, text: 'движок:', color: PALETTE.muted },
+              { id: 'pd-eng-lbl', type: 'text', x: 3, y: 10, width: 8, text: 'движок:', color: PALETTE.muted },
               {
                 id: 'pd-eng-oc',
                 type: 'button',

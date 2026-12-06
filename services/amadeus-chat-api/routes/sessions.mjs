@@ -2,7 +2,7 @@ import { isLegacySessionKey, LEGACY_CAPABILITIES } from "../legacy-reader.mjs";
 import { isSelfChatKeyForOwner, selfChatKeyForOwner } from "../self-chat.mjs";
 import { findOnlinePc } from "../pc-workspace-proxy.mjs";
 import { createDialog, VALID_THINKING } from "../create-dialog.mjs";
-import { normalizeWorkspaceSpec } from "../sandbox.mjs";
+import { normalizeSessionMcps, normalizeWorkspaceSpec } from "../sandbox.mjs";
 import { resolveVmPath } from "../vm-browser.mjs";
 import { readJsonBody, sendJson } from "./helpers.mjs";
 
@@ -268,6 +268,7 @@ export async function handleSessionRoutes({
       capabilities: sess.capabilities,
       pendingQuestion: live?.pendingQuestion || null,
       workspace: sess.workspace,
+      mcps: sess.mcps || [],
       hasActiveRun: Boolean(live),
       activeRunId: live?.runId || null,
       activeRunStartedAt: live?.startedAt || 0,
@@ -455,6 +456,9 @@ export async function handleSessionRoutes({
     if (typeof body.telegramMirrorEnabled === "boolean") {
       patch.telegramMirrorEnabled = body.telegramMirrorEnabled;
     }
+    if (Array.isArray(body.mcps)) {
+      patch.mcps = normalizeSessionMcps(body.mcps);
+    }
 
     let updated = db.patchSession(key, owner, patch);
 
@@ -574,6 +578,30 @@ export async function handleSessionRoutes({
       workspace: updated.workspace,
     });
     sendJson(res, 200, { ok: true, workspace: updated.workspace });
+    return true;
+  }
+
+  // POST /app/api/sessions/mcps
+  if (req.method === "POST" && pathname === "/app/api/sessions/mcps") {
+    const body = await readJsonBody(req);
+    const key = String(body.sessionKey || "").trim();
+    const sess = db.getSession(key, owner);
+    if (!sess) {
+      sendJson(res, 404, { error: "Диалог не найден" });
+      return true;
+    }
+
+    const mcps = normalizeSessionMcps(body.mcps);
+    const updated = db.patchSession(key, owner, {
+      mcps,
+      touchUpdatedAt: false,
+    });
+    eventBus.broadcast(owner, "sessions", {
+      action: "mcps",
+      sessionKey: key,
+      mcps: updated.mcps,
+    });
+    sendJson(res, 200, { ok: true, mcps: updated.mcps });
     return true;
   }
 

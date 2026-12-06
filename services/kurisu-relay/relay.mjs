@@ -455,6 +455,20 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
           res.writeHead(200, {'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(result));
           return;
         }
+        if (urlPath === '/app/device/mcps' && req.method === 'POST') {
+          const data = await body(req);
+          const auth = req.headers.authorization || '';
+          const d = devices.get(data.device);
+          if (!d?.binding || !(d.fullWorkspace || d.consoleOnly) || !timingSafeEqual(d.hash, digest(auth))) {
+            fail(403, 'Device disconnected');
+          }
+          d.mcps = sanitizeMcps(data.mcps);
+          d.savedAt = 0;
+          sessions.heartbeat(d);
+          res.writeHead(200, {'Content-Type':'application/json','Cache-Control':'no-store'})
+            .end(JSON.stringify({ok: true, count: d.mcps.length}));
+          return;
+        }
         if (urlPath === '/app/auth' && req.method === 'POST') {
           const data = await body(req);
           const devId = data.device || req.headers['x-amadeus-device'];

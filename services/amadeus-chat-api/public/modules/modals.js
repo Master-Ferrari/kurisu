@@ -29,8 +29,8 @@ import {
 } from './formatters.js';
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.6';
 import { buildDiffsModal, buildExecsModal } from './diffs-modal.js?v=3.0.6';
-import { buildProjectsOrConvModal } from './projects-modals.js?v=3.0.8';
-import { buildMcpModal } from './mcp-modal.js?v=1';
+import { buildProjectsOrConvModal } from './projects-modals.js?v=3.0.9';
+import { buildMcpModal, formatMcpBadge } from './mcp-modal.js?v=2';
 
 /**
  * Shared chat-settings form used BOTH in the `chat-settings` modal overlay ("настройки диалога")
@@ -67,6 +67,7 @@ export function buildChatSettingsCardItems(
     copySessionRefLink,
     openAskNeighborModal,
     openWorkspaceModal,
+    openMcpPickerModal,
   } = ctx;
 
   const s = session || activeSession();
@@ -249,6 +250,12 @@ export function buildChatSettingsCardItems(
           color: workspaceItems(s.workspace).length ? PALETTE.positive : PALETTE.muted,
           onActivate: () => openWorkspaceModal(s),
         },
+        {
+          key: 'mcps',
+          text: formatMcpBadge(s.mcps, state.me?.devices, fitText, Math.max(10, offsetX + w - col2X - 2)),
+          color: Array.isArray(s.mcps) && s.mcps.length ? PALETTE.positive : PALETTE.muted,
+          onActivate: () => openMcpPickerModal?.(s),
+        },
       ];
 
   const rowStep = 2;
@@ -393,6 +400,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     compactActiveSession,
     createProject,
     openProjectWorkspacePicker,
+    openProjectMcpPicker,
     deleteSession,
     performFork,
     selectSession,
@@ -1087,10 +1095,8 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const userTag = state.me ? state.me.username || state.me.owner : 'подключение…';
     const showDesktopUpdate = isDesktopOutdated(state, Boolean(getNative()));
     const showMcpBtn = Boolean(getNative()?.listMcpServers);
-    const enabledMcps = Array.isArray(state.localMcps)
-      ? state.localMcps.filter((s) => s.enabled !== false).length
-      : 0;
-    const mcpFooterTxt = enabledMcps > 0 ? `[мсп:${enabledMcps}]` : '[мсп]';
+    const mcpCount = Array.isArray(state.localMcps) ? state.localMcps.length : 0;
+    const mcpFooterTxt = '[подключение мсп]';
 
     const twoCol = state.cols - 4 >= 48;
     const w = Math.max(24, Math.min(state.cols - 4, twoCol ? 62 : 42));
@@ -1176,8 +1182,8 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         x: twoCol ? col2X : col1X,
         y: mcpRow,
         text: mcpFooterTxt,
-        color: enabledMcps > 0 ? PALETTE.positive : PALETTE.muted,
-        label: 'настроить локальные мсп-серверы на этом пк',
+        color: mcpCount > 0 ? PALETTE.positive : PALETTE.muted,
+        label: 'подключение мсп на этом пк',
         onActivate: () => ctx.openMcpModal?.(),
       });
     }
@@ -1506,6 +1512,9 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const ws = m.workspace || { mode: 'none' };
     const wsShort = fitButton(formatWorkspaceBadge(ws, state.me?.devices, fitText));
     const wsBtnW = textWidth(wsShort);
+    const mcps = Array.isArray(m.mcps) ? m.mcps : [];
+    const mcpShort = fitButton(formatMcpBadge(mcps, state.me?.devices, fitText));
+    const mcpBtnW = textWidth(mcpShort);
 
     const eligibleModels = (state.models || []).filter((mm) =>
       engine === 'agy'
@@ -1581,11 +1590,14 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const agyInline = agyInlineX + textWidth(agyBtnTxt) <= w - 2;
     const agyY = agyInline ? codexY : codexY + 1;
     let ry = canAgy ? agyY + 3 : 6;
-    const secondX = 3 + Math.max(projMenuW, modelMenuW, textWidth(tgBtnTxt)) + 2;
-    const projWsInline = secondX + wsBtnW <= w - 3;
+    const secondX = 3 + Math.max(projMenuW, wsBtnW, modelMenuW, textWidth(tgBtnTxt)) + 2;
     const projY = ry;
-    const wsY = projWsInline ? ry : ry + 2;
-    ry = wsY + 2;
+    ry += 2;
+
+    const wsMcpInline = secondX + mcpBtnW <= w - 3;
+    const wsY = ry;
+    const mcpY = wsMcpInline ? ry : ry + 2;
+    ry = mcpY + 2;
 
     const modelThinkInline = secondX + thinkMenuW <= w - 3;
     const modelY = ry;
@@ -1613,6 +1625,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         model: curModelObj ? curModelObj.id : '',
         thinkingLevel: m.thinkingLevel || '',
         workspace: m.workspace ? { ...m.workspace } : { mode: 'none' },
+        mcps: Array.isArray(m.mcps) ? m.mcps.map((x) => ({ ...x })) : [],
         mirrorTelegram: curMirrorTg,
         readOnly: curRo,
         autoApprove: Boolean(m.autoApprove),
@@ -1709,12 +1722,22 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       {
         id: 'np-ws',
         type: 'button',
-        x: projWsInline ? secondX : 3,
+        x: 3,
         y: wsY,
         text: wsShort,
         color: ws.mode !== 'none' ? PALETTE.positive : PALETTE.muted,
         label: 'выбрать среду диалога',
         onActivate: () => openProjectWorkspacePicker?.(m),
+      },
+      {
+        id: 'np-mcp',
+        type: 'button',
+        x: wsMcpInline ? secondX : 3,
+        y: mcpY,
+        text: mcpShort,
+        color: mcps.length ? PALETTE.positive : PALETTE.muted,
+        label: 'выбрать мсп для диалога',
+        onActivate: () => openProjectMcpPicker?.(m),
       },
       {
         id: 'np-model',

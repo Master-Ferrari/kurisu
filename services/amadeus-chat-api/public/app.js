@@ -41,8 +41,9 @@ import {
 } from './modules/formatters.js';
 import { buildArtifactsPaneItems as buildArtifactsPaneItemsMod } from './modules/artifacts-pane.js?v=3.0.6';
 import { setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.6';
-import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.7';
+import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.8';
 import { createSpeechPlayer } from './modules/speech.js';
+import { cloneMcpList, formatMcpSummary } from './modules/mcp-modal.js?v=2';
 import {
   connectionTokens,
   findWorkspaceDevice,
@@ -54,7 +55,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.10';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.11';
 
 function loadPref(key, fallback) {
   try {
@@ -124,7 +125,7 @@ const sharedState = {
   projects: [],
   sidebarProjectOrder: [],
   expandedSidebarGroups: new Set(),
-  ungroupedDefaults: { workspace: { mode: 'none' }, model: '', thinkingLevel: '' },
+  ungroupedDefaults: { workspace: { mode: 'none' }, mcps: [], model: '', thinkingLevel: '' },
   loadingSessions: false,
   chatSettingsBusy: { syncingTg: false, compacting: false },
   clientId:
@@ -348,6 +349,7 @@ function getNative() {
 }
 
 let localMcpEventsBound = false;
+let localMcpPollTimer = null;
 async function refreshLocalMcps() {
   const native = getNative();
   if (!native?.listMcpServers) return;
@@ -355,21 +357,100 @@ async function refreshLocalMcps() {
     localMcpEventsBound = true;
     window.runtime?.EventsOn?.('amadeus:mcps', (list) => {
       sharedState.localMcps = Array.isArray(list) ? list : [];
+      if (state.modal?.kind === 'mcp-picker') refreshMe(true);
       draw();
+    });
+    window.addEventListener('focus', () => {
+      refreshLocalMcps();
+      if (state.modal?.kind === 'mcp-picker') refreshMe(true);
     });
   }
   try {
     const list = await native.listMcpServers();
-    sharedState.localMcps = Array.isArray(list) ? list : [];
-    draw();
+    const next = Array.isArray(list) ? list : [];
+    const changed = JSON.stringify(sharedState.localMcps || []) !== JSON.stringify(next);
+    sharedState.localMcps = next;
+    if (changed) draw();
   } catch {}
 }
 
-function openMcpModal() {
-  if (!getNative()?.listMcpServers) return;
-  state.modal = { kind: 'mcp-manager', view: 'list', testResults: {} };
+function ensureMcpModalPoller() {
+  if (localMcpPollTimer) return;
+  localMcpPollTimer = setInterval(() => {
+    const kind = state.modal?.kind;
+    if (kind !== 'mcp-manager' && kind !== 'mcp-picker') {
+      clearInterval(localMcpPollTimer);
+      localMcpPollTimer = null;
+      return;
+    }
+    refreshLocalMcps();
+    if (kind === 'mcp-picker') refreshMe(true);
+  }, 2000);
+}
+
+function openMcpModal(opts = {}) {
+  const returnToModal = opts?.returnToModal || null;
+  if (!getNative()?.listMcpServers && !returnToModal) return;
+  state.modal = {
+    kind: 'mcp-manager',
+    view: 'list',
+    testResults: {},
+    ...(returnToModal ? { returnToModal } : {}),
+  };
   draw();
   refreshLocalMcps();
+  ensureMcpModalPoller();
+}
+
+async function openMcpPickerModal(s) {
+  if (!s || s.legacy || isLegacySessionKey(s.key)) return;
+  const current = cloneMcpList(s.mcps);
+  state.modal = {
+    kind: 'mcp-picker',
+    sessionKey: s.key,
+    initialMcps: cloneMcpList(current),
+    draftMcps: cloneMcpList(current),
+  };
+  draw();
+  refreshMe(true);
+  refreshLocalMcps();
+  ensureMcpModalPoller();
+}
+
+async function openProjectMcpPicker(parentModal) {
+  const current = cloneMcpList(parentModal?.mcps);
+  state.modal = {
+    kind: 'mcp-picker',
+    forParentModal: parentModal,
+    initialMcps: cloneMcpList(current),
+    draftMcps: cloneMcpList(current),
+  };
+  draw();
+  refreshMe(true);
+  refreshLocalMcps();
+  ensureMcpModalPoller();
+}
+
+async function bindSessionMcps(mcps, sessionKey) {
+  if (!sessionKey) return;
+  try {
+    const res = await api('/app/api/sessions/mcps', {
+      method: 'POST',
+      body: JSON.stringify({ sessionKey, mcps: cloneMcpList(mcps) }),
+    });
+    const s = state.sessions.find((session) => session.key === sessionKey);
+    const saved = cloneMcpList(res?.mcps);
+    if (s) s.mcps = saved;
+    state.modal = null;
+    draw();
+    showNotice(
+      saved.length === 0
+        ? 'мсп отключены для этого чата'
+        : `мсп: ${formatMcpSummary(saved, state.me?.devices)}`
+    );
+  } catch (err) {
+    showNotice('ошибка сохранения мсп: ' + err.message);
+  }
 }
 setTimeout(() => { refreshLocalMcps(); }, 0);
 
@@ -1244,6 +1325,7 @@ function openNewDialogModal(opts = {}) {
       : baseDefs.workspace
         ? { ...baseDefs.workspace }
         : { mode: 'none' },
+    mcps: cloneMcpList(opts.mcps !== undefined ? opts.mcps : baseDefs.mcps),
     mirrorTelegram:
       opts.mirrorTelegram !== undefined
         ? Boolean(opts.mirrorTelegram)
@@ -1288,6 +1370,9 @@ function openAskNeighborModal(session) {
     model: s.model || '',
     thinkingLevel: s.thinkingLevel || '',
     workspace: s.workspace ? { ...s.workspace } : { mode: 'none' },
+    mcps: isLeg
+      ? cloneMcpList(proj?.defaults?.mcps ?? state.ungroupedDefaults?.mcps)
+      : cloneMcpList(s.mcps),
     mirrorTelegram: isLeg ? fallbackMirrorTg : Boolean(s.tgMirrorEnabled),
     readOnly: Boolean(!isLeg && s.readOnly),
     autoApprove: Boolean(!isLeg && s.autoApprove),
@@ -2385,6 +2470,9 @@ function getUiCtx(pane = state) {
     moveSessionToProject,
     openProjectWorkspacePicker,
     openWorkspaceModal,
+    openProjectMcpPicker,
+    openMcpPickerModal,
+    bindSessionMcps,
     openChatSearch,
     openConversationLink,
     deleteSession,
@@ -3450,10 +3538,8 @@ function buildMainItems() {
   const splashTxt = '[приветствие]';
   const reloadFooterTxt = '[↻ обновить]';
   const hasDesktopMcp = Boolean(getNative()?.listMcpServers);
-  const enabledMcpCount = Array.isArray(state.localMcps)
-    ? state.localMcps.filter((s) => s.enabled !== false).length
-    : 0;
-  const mcpFooterTxt = enabledMcpCount > 0 ? `[мсп:${enabledMcpCount}]` : '[мсп]';
+  const mcpCount = Array.isArray(state.localMcps) ? state.localMcps.length : 0;
+  const mcpFooterTxt = '[подключение мсп]';
   const fsValStr = String(state.fontSize);
   const isMinFs = state.fontSize <= FONT_SIZES[0];
   const isMaxFs = state.fontSize >= FONT_SIZES[FONT_SIZES.length - 1];
@@ -3493,8 +3579,8 @@ function buildMainItems() {
         x: sxRight,
         y: statusY,
         text: mcpFooterTxt,
-        color: enabledMcpCount > 0 ? PALETTE.positive : PALETTE.muted,
-        label: 'локальные мсп-серверы на этом пк',
+        color: mcpCount > 0 ? PALETTE.positive : PALETTE.muted,
+        label: 'подключение мсп на этом пк',
         onActivate: () => openMcpModal(),
       });
       sxRight -= 1;
@@ -4828,6 +4914,7 @@ async function createProject(title, engine = 'openclaw', projectId = '', extraOp
       ...(extraOpts.model ? { model: extraOpts.model } : {}),
       ...(extraOpts.thinkingLevel ? { thinkingLevel: extraOpts.thinkingLevel } : {}),
       ...(extraOpts.workspace ? { workspace: extraOpts.workspace } : {}),
+      ...(Array.isArray(extraOpts.mcps) ? { mcps: extraOpts.mcps } : {}),
       ...(extraOpts.mirrorTelegram !== undefined ? { mirrorTelegram: Boolean(extraOpts.mirrorTelegram) } : {}),
       ...(extraOpts.readOnly !== undefined ? { readOnly: Boolean(extraOpts.readOnly) } : {}),
       ...(extraOpts.autoApprove !== undefined ? { autoApprove: Boolean(extraOpts.autoApprove) } : {}),
@@ -6465,6 +6552,13 @@ async function handleStreamEvent(eventName, rawData) {
         const s = activeSession();
         if (s) {
           s.workspace = p.workspace;
+          draw();
+        }
+      }
+      if (p.action === 'mcps' && p.sessionKey && Array.isArray(p.mcps)) {
+        const s = state.sessions.find((x) => x.key === p.sessionKey);
+        if (s) {
+          s.mcps = cloneMcpList(p.mcps);
           draw();
         }
       } else if (p.action === 'deleted' && p.sessionKey) {

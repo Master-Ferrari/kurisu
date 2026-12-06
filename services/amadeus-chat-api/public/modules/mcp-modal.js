@@ -1,5 +1,98 @@
 import { fitText, textWidth, wrapWords } from '../framemono/grid.js';
 import { PALETTE } from './constants.js';
+import { findWorkspaceDevice, pcDisplayName } from './workspace.js';
+
+function normMcpPcLabel(ref) {
+  return String(ref?.deviceLabel || ref?.label || '').trim().toLowerCase();
+}
+
+function sameMcpPc(a, b, devices = []) {
+  if (!a || !b) return false;
+  const devA = devices.length ? findWorkspaceDevice({ ...a, mode: 'pc' }, devices) : null;
+  const devB = devices.length ? findWorkspaceDevice({ ...b, mode: 'pc' }, devices) : null;
+  if (devA && devB) return devA === devB;
+  if (a.bindingId && b.bindingId) return a.bindingId === b.bindingId;
+  if (a.deviceId && b.deviceId) return a.deviceId === b.deviceId;
+  if (a.bindingId || b.bindingId || a.deviceId || b.deviceId) {
+    if (devA && b.bindingId) return devA.bindingId === b.bindingId;
+    if (devB && a.bindingId) return devB.bindingId === a.bindingId;
+    return false;
+  }
+  const la = normMcpPcLabel(a);
+  return la !== '' && la === normMcpPcLabel(b);
+}
+
+export function cloneMcpList(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const name = String(item.name || '').trim().toLowerCase();
+    if (!name) continue;
+    const bindingId = String(item.bindingId || '').trim();
+    const deviceId = String(item.deviceId || '').trim();
+    const deviceLabel = String(item.deviceLabel || item.label || '').trim();
+    if (!bindingId && !deviceId && !deviceLabel) continue;
+    out.push({ bindingId, deviceId, deviceLabel, name });
+  }
+  return out;
+}
+
+export function hasMcpItem(list, pcRef, name, devices = []) {
+  const cleanName = String(name || '').trim().toLowerCase();
+  if (!cleanName || !Array.isArray(list)) return false;
+  return list.some((it) => it && it.name === cleanName && sameMcpPc(it, pcRef, devices));
+}
+
+export function toggleMcpItem(list, item, devices = []) {
+  const cleanName = String(item?.name || '').trim().toLowerCase();
+  const base = cloneMcpList(list);
+  if (!cleanName) return base;
+  const idx = base.findIndex((it) => it.name === cleanName && sameMcpPc(it, item, devices));
+  if (idx >= 0) {
+    base.splice(idx, 1);
+    return base;
+  }
+  base.push({
+    bindingId: String(item.bindingId || '').trim(),
+    deviceId: String(item.deviceId || '').trim(),
+    deviceLabel: String(item.deviceLabel || item.label || '').trim(),
+    name: cleanName,
+  });
+  return base;
+}
+
+export function sameMcpSelection(a, b, devices = []) {
+  const la = cloneMcpList(a);
+  const lb = cloneMcpList(b);
+  if (la.length !== lb.length) return false;
+  const used = new Set();
+  for (const ia of la) {
+    const idx = lb.findIndex((ib, j) => !used.has(j) && ib.name === ia.name && sameMcpPc(ia, ib, devices));
+    if (idx < 0) return false;
+    used.add(idx);
+  }
+  return true;
+}
+
+export function formatMcpSummary(list, devices = []) {
+  const items = cloneMcpList(list);
+  if (!items.length) return 'не выбрано';
+  return items
+    .map((it) => {
+      const dev = devices.length ? findWorkspaceDevice({ ...it, mode: 'pc' }, devices) : null;
+      const pcTag = dev?.number ? `пк${dev.number}` : (dev?.label || it.deviceLabel || 'пк');
+      return `${pcTag}·${it.name}`;
+    })
+    .join(', ');
+}
+
+export function formatMcpBadge(list, devices = [], fitTextFn = (s) => s, maxW = 24) {
+  const items = cloneMcpList(list);
+  if (!items.length) return '[мсп]';
+  const names = items.map((it) => it.name);
+  return `[мсп:${fitTextFn(names.join(', '), Math.max(4, maxW - 6), true)}]`;
+}
 
 // Splits a shell-style argument string into tokens while honoring single/double quotes and escapes.
 export function parseArgsString(raw = '') {
@@ -82,7 +175,7 @@ function buildConfigFromForm(form) {
   const cfg = {
     name: String(form.name || '').trim().toLowerCase(),
     transport,
-    enabled: form.enabled !== false,
+    enabled: true,
   };
   if (transport === 'http') {
     cfg.url = String(form.url || '').trim();
@@ -150,9 +243,485 @@ function formatTestSummary(res) {
   };
 }
 
+function buildMcpPickerModal(ctx, m) {
+  const {
+    state,
+    draw,
+    getNative,
+    refreshMe,
+    refreshLocalMcps,
+    bindSessionMcps,
+    openMcpModal,
+  } = ctx;
+
+  const isParentPick = Boolean(m.forParentModal);
+  const s = !isParentPick && m.sessionKey
+    ? (state.sessions || []).find((x) => x.key === m.sessionKey)
+    : null;
+  const liveMcps = isParentPick ? (m.forParentModal.mcps || []) : (s?.mcps || []);
+  if (!m.initialMcps) m.initialMcps = cloneMcpList(liveMcps);
+  if (!m.draftMcps) m.draftMcps = cloneMcpList(liveMcps);
+
+  const nativeApp = getNative?.();
+  const localDevLabel = String(state.pcMount?.deviceLabel || '').trim();
+  const unifiedDevices = Array.isArray(state.me?.devices) ? state.me.devices : [];
+  const baseDevicesList = unifiedDevices.length
+    ? unifiedDevices.map((d) => ({ ...d }))
+    : (state.me?.pairedDevices || []).map((p) => {
+        const on = (state.me?.activeDevices || []).find((a) => a.bindingId === p.id || a.label === p.label);
+        return {
+          bindingId: p.id,
+          deviceId: on?.id || '',
+          label: on?.label || p.label || 'ПК',
+          online: Boolean(on),
+          mcpOnline: Boolean(on),
+          folderName: on?.folderName || '',
+          mcps: Array.isArray(on?.mcps) ? on.mcps : [],
+        };
+      });
+  const localDevice = nativeApp && findWorkspaceDevice(
+    {
+      mode: 'pc',
+      bindingId: state.pcMount?.bindingId,
+      deviceId: state.pcMount?.deviceId,
+      deviceLabel: localDevLabel,
+    },
+    baseDevicesList
+  );
+  const devicesList =
+    nativeApp && !localDevice
+      ? [
+          {
+            bindingId: state.pcMount?.bindingId || '',
+            deviceId: state.pcMount?.deviceId || '',
+            label: localDevLabel || (state.platform === 'darwin' ? 'этот mac' : 'этот пк'),
+            online: Boolean(state.pcMount?.connected),
+            mcpOnline: Boolean(state.pcMount?.deviceId || state.pcMount?.connected),
+            folderName: state.pcMount?.name || '',
+            mcps: Array.isArray(state.localMcps)
+              ? state.localMcps.map((srv) => ({ name: srv.name, transport: srv.transport || 'stdio' }))
+              : [],
+            isLocalOnly: true,
+          },
+          ...baseDevicesList,
+        ]
+      : baseDevicesList;
+
+  const pcKeyFor = (dev) => 'pc:' + (dev?.bindingId || dev?.deviceId || dev?.label || 'local');
+  const isLocalDevice = (dev) => Boolean(nativeApp && (dev?.isLocalOnly || (dev && dev === localDevice)));
+  const pcRefFor = (dev) => ({
+    bindingId: dev?.bindingId || '',
+    deviceId: dev?.deviceId || '',
+    deviceLabel: dev?.label || localDevLabel || 'ПК',
+  });
+  const isPcMcpOnline = (dev) => {
+    if (!dev) return false;
+    if (dev.isLocalOnly) return Boolean(state.pcMount?.deviceId || state.pcMount?.connected);
+    return Boolean(state.clientConnected && (dev.mcpOnline || dev.online));
+  };
+
+  const countSelectedOnPc = (dev) => {
+    const ref = pcRefFor(dev);
+    return (m.draftMcps || []).filter((it) => sameMcpPc(it, ref, devicesList)).length;
+  };
+
+  if (!m.selectedPcKey || !devicesList.some((d) => pcKeyFor(d) === m.selectedPcKey)) {
+    const withSel = devicesList.find((d) => countSelectedOnPc(d) > 0);
+    const localFirst = localDevice || devicesList.find((d) => isPcMcpOnline(d));
+    const chosen = withSel || localFirst || devicesList[0] || null;
+    m.selectedPcKey = chosen ? pcKeyFor(chosen) : '';
+  }
+  const activeDev = devicesList.find((d) => pcKeyFor(d) === m.selectedPcKey) || devicesList[0] || null;
+
+  const isChanged = !sameMcpSelection(m.initialMcps, m.draftMcps, devicesList);
+
+  const w = Math.max(44, Math.min(state.cols - 4, 84));
+  const splitX = Math.max(22, Math.min(34, Math.floor(w * 0.4)));
+  const leftInnerW = Math.max(16, splitX - 3);
+  const rightX = splitX + 2;
+  const rightW = Math.max(16, w - rightX - 2);
+  const h = Math.max(12, Math.min(state.rows - 2, 16));
+  const footDivY = h - 3;
+  const bodyTop = 2;
+  const bodyH = Math.max(4, footDivY - bodyTop);
+  const x = Math.floor((state.cols - w) / 2);
+  const y = Math.max(1, Math.floor((state.rows - h) / 2));
+
+  const dismiss = () => {
+    if (m.busy) return;
+    state.modal = isParentPick ? m.forParentModal : null;
+    draw();
+  };
+
+  const commitApply = async () => {
+    if (m.busy || !isChanged) return;
+    const payload = cloneMcpList(m.draftMcps);
+    if (isParentPick) {
+      m.forParentModal.mcps = payload;
+      state.modal = m.forParentModal;
+      draw();
+    } else if (typeof bindSessionMcps === 'function') {
+      m.busy = true;
+      draw();
+      try {
+        await bindSessionMcps(payload, m.sessionKey);
+      } finally {
+        m.busy = false;
+        draw();
+      }
+    }
+  };
+
+  const borderCol = PALETTE.positive;
+  const cancelTxt = '[отмена]';
+  const cancelW = textWidth(cancelTxt);
+  const cancelX = Math.max(2, w - cancelW - 2);
+  const applyTxt = m.busy ? '[сохранение…]' : '[применить]';
+  const applyW = textWidth(applyTxt);
+  const applyX = Math.max(2, w - applyW - 2);
+
+  const editAvailFull = '[изменить доступные мсп]';
+  const editAvailShort = '[доступные мсп]';
+  const editAvailTxt = 3 + textWidth(editAvailFull) + 2 < applyX ? editAvailFull : editAvailShort;
+  const footLine = `выбрано: ${formatMcpSummary(m.draftMcps, devicesList)}`;
+
+  const leftItems = [];
+  if (!devicesList.length) {
+    leftItems.push({
+      id: 'mp-no-pc',
+      type: 'text',
+      x: 0,
+      y: 0,
+      width: leftInnerW,
+      wrap: true,
+      text: 'нет подключённых пк',
+      color: PALETTE.dim,
+    });
+  } else {
+    const leftNeedsScroll = devicesList.length > bodyH;
+    const leftBtnW = leftNeedsScroll ? Math.max(12, leftInnerW - 1) : leftInnerW;
+    devicesList.forEach((dev, idx) => {
+      const key = pcKeyFor(dev);
+      const active = key === m.selectedPcKey;
+      const online = isPcMcpOnline(dev);
+      const selCount = countSelectedOnPc(dev);
+      const dispName = pcDisplayName(dev);
+      const lblX = 2;
+      const btnW = Math.max(8, leftBtnW - lblX);
+      const maxLblW = Math.max(6, btnW - (active ? 4 : 2));
+      const lbl = fitText(dispName, maxLblW, true);
+      leftItems.push(
+        {
+          id: `mp-dot-${idx}`,
+          type: 'text',
+          x: 0,
+          y: idx,
+          width: 2,
+          text: online ? '●' : '○',
+          color: online ? PALETTE.green : PALETTE.dim,
+        },
+        {
+          id: `mp-pc-${idx}`,
+          type: 'button',
+          x: lblX,
+          y: idx,
+          width: btnW,
+          fullHitWidth: true,
+          label: dispName,
+          text: active ? `[▸ ${lbl}]` : `[${lbl}]`,
+          color: active || selCount > 0 ? PALETTE.positive : PALETTE.muted,
+          onActivate: () => {
+            m.selectedPcKey = key;
+            draw();
+          },
+        }
+      );
+    });
+  }
+
+  const items = [
+    {
+      id: 'mp-box',
+      type: 'box',
+      x: 0,
+      y: 0,
+      width: w,
+      height: h,
+      title: 'мсп',
+      color: borderCol,
+      dividers: [footDivY],
+    },
+    {
+      id: 'mp-col-div',
+      type: 'vline',
+      x: splitX,
+      y: 1,
+      height: Math.max(1, footDivY - 1),
+      color: borderCol,
+    },
+    {
+      id: 'mp-col-join',
+      type: 'text',
+      x: splitX,
+      y: footDivY,
+      width: 1,
+      text: '┴',
+      color: borderCol,
+    },
+    {
+      id: 'mp-ref',
+      type: 'button',
+      x: Math.max(2, cancelX - 4),
+      y: 0,
+      text: '[↻]',
+      color: PALETTE.muted,
+      bg: PALETTE.overlayBg,
+      label: 'обновить список пк и мсп',
+      onActivate: () => {
+        refreshMe?.(true);
+        refreshLocalMcps?.();
+      },
+    },
+    {
+      id: 'mp-cancel',
+      type: 'button',
+      x: cancelX,
+      y: 0,
+      text: cancelTxt,
+      disabled: Boolean(m.busy),
+      color: PALETTE.muted,
+      intent: 'danger',
+      bg: PALETTE.overlayBg,
+      label: 'отмена',
+      onActivate: dismiss,
+    },
+    {
+      id: 'mp-pc-scroll',
+      type: 'scroll',
+      x: 2,
+      y: bodyTop,
+      width: splitX - 2,
+      height: bodyH,
+      label: 'список пк',
+      contentRows: Math.max(bodyH, devicesList.length || 1),
+      items: leftItems,
+    },
+  ];
+
+  if (activeDev) {
+    const isThisMachine = isLocalDevice(activeDev);
+    const online = isPcMcpOnline(activeDev);
+    const statusDot = online
+      ? '● онлайн'
+      : activeDev.isLocalOnly
+        ? '○ не подключено'
+        : state.clientConnected
+          ? '○ офлайн'
+          : '? статус неизвестен';
+    const statusCol = online ? PALETTE.green : PALETTE.dim;
+
+    const mcpMap = new Map();
+    const remoteList = Array.isArray(activeDev.mcps) ? activeDev.mcps : [];
+    for (const srv of remoteList) {
+      if (!srv?.name) continue;
+      const nm = String(srv.name).trim().toLowerCase();
+      if (!nm) continue;
+      mcpMap.set(nm, { name: nm, transport: srv.transport === 'http' ? 'http' : 'stdio', unavailable: false });
+    }
+    if (isThisMachine && Array.isArray(state.localMcps)) {
+      for (const srv of state.localMcps) {
+        if (!srv?.name) continue;
+        const nm = String(srv.name).trim().toLowerCase();
+        if (!nm) continue;
+        mcpMap.set(nm, { name: nm, transport: srv.transport === 'http' ? 'http' : 'stdio', unavailable: false });
+      }
+    }
+    const activeRef = pcRefFor(activeDev);
+    for (const sel of m.draftMcps || []) {
+      if (!sameMcpPc(sel, activeRef, devicesList)) continue;
+      if (!mcpMap.has(sel.name)) {
+        mcpMap.set(sel.name, { name: sel.name, transport: '', unavailable: true });
+      }
+    }
+
+    const mcpEntries = [...mcpMap.values()].sort((a, b) => a.name.localeCompare(b.name));
+    const rightScrollY = bodyTop + 2;
+    const rightScrollH = Math.max(2, footDivY - rightScrollY);
+    const rightItems = [];
+
+    if (!mcpEntries.length) {
+      const emptyMsg = !online && !isThisMachine
+        ? 'пк офлайн — список мсп появится после подключения.'
+        : isThisMachine
+          ? 'на этом пк нет настроенных мсп. нажми «изменить доступные мсп» снизу.'
+          : 'на этом пк нет настроенных мсп.';
+      const wrapped = wrapWords(emptyMsg, Math.max(12, rightW));
+      wrapped.slice(0, rightScrollH).forEach((line, li) => {
+        rightItems.push({
+          id: `mp-empty-${li}`,
+          type: 'text',
+          x: 0,
+          y: li,
+          width: rightW,
+          text: line,
+          color: PALETTE.dim,
+        });
+      });
+    } else {
+      const needsScroll = mcpEntries.length > rightScrollH;
+      const rowW = needsScroll ? Math.max(12, rightW - 1) : rightW;
+      mcpEntries.forEach((srv, si) => {
+        const checked = hasMcpItem(m.draftMcps, activeRef, srv.name, devicesList);
+        const toggleThis = () => {
+          m.draftMcps = toggleMcpItem(
+            m.draftMcps,
+            { ...activeRef, name: srv.name },
+            devicesList
+          );
+          draw();
+        };
+        const suffix = srv.unavailable ? ' · недоступен' : srv.transport ? ` · ${srv.transport}` : '';
+        const nameMaxW = Math.max(6, rowW - 6 - textWidth(suffix));
+        const nameTxt = fitText(srv.name, nameMaxW, true);
+        const btnTxt = `[${nameTxt}]`;
+        const btnX = 4;
+        const btnW = textWidth(btnTxt);
+        rightItems.push(
+          {
+            id: `mp-chk-${si}`,
+            type: 'button',
+            x: 0,
+            y: si,
+            width: 3,
+            label: `${checked ? 'выключить' : 'включить'} ${srv.name}`,
+            text: checked ? '[✓]' : '[ ]',
+            color: checked ? PALETTE.positive : PALETTE.muted,
+            onActivate: toggleThis,
+          },
+          {
+            id: `mp-srv-${si}`,
+            type: 'button',
+            x: btnX,
+            y: si,
+            width: btnW,
+            label: srv.name,
+            text: btnTxt,
+            color: checked ? PALETTE.positive : srv.unavailable ? PALETTE.dim : PALETTE.muted,
+            onActivate: toggleThis,
+          }
+        );
+        if (suffix && btnX + btnW + 1 < rowW) {
+          rightItems.push({
+            id: `mp-tag-${si}`,
+            type: 'text',
+            x: btnX + btnW,
+            y: si,
+            width: Math.max(1, rowW - (btnX + btnW)),
+            text: fitText(suffix, Math.max(1, rowW - (btnX + btnW)), true),
+            color: PALETTE.dim,
+          });
+        }
+      });
+    }
+
+    items.push(
+      {
+        id: 'mp-dev-st',
+        type: 'rich',
+        x: rightX,
+        y: bodyTop,
+        width: rightW,
+        runs: [
+          { text: statusDot, color: statusCol },
+          ...(isThisMachine ? [{ text: ' · этот пк', color: PALETTE.positive }] : []),
+        ],
+      },
+      {
+        id: 'mp-srv-scroll',
+        type: 'scroll',
+        x: rightX,
+        y: rightScrollY,
+        width: Math.max(10, w - rightX - 1),
+        height: rightScrollH,
+        label: 'доступные мсп',
+        contentRows: Math.max(rightScrollH, mcpEntries.length || rightItems.length || 1),
+        items: rightItems,
+      }
+    );
+  } else {
+    items.push({
+      id: 'mp-no-pc-hint',
+      type: 'text',
+      x: rightX,
+      y: bodyTop,
+      width: rightW,
+      height: bodyH,
+      wrap: true,
+      text: 'подключи десктоп-клиент Amadeus на пк, чтобы выбирать локальные мсп для диалога.',
+      color: PALETTE.dim,
+    });
+  }
+
+  items.push(
+    {
+      id: 'mp-footer',
+      type: 'text',
+      x: 3,
+      y: h - 2,
+      width: w - 6,
+      text: footLine,
+      color: PALETTE.muted,
+      marquee: true,
+    },
+    {
+      id: 'mp-edit-avail',
+      type: 'button',
+      x: 3,
+      y: h - 1,
+      text: editAvailTxt,
+      disabled: Boolean(m.busy),
+      color: PALETTE.muted,
+      bg: PALETTE.overlayBg,
+      label: 'открыть подключение мсп на этом пк',
+      onActivate: () => {
+        openMcpModal?.({ returnToModal: m });
+      },
+    }
+  );
+
+  if (isChanged || m.busy) {
+    items.push({
+      id: 'mp-apply',
+      type: 'button',
+      x: applyX,
+      y: h - 1,
+      text: applyTxt,
+      disabled: Boolean(m.busy),
+      color: borderCol,
+      bg: PALETTE.overlayBg,
+      label: 'применить выбранные мсп',
+      onActivate: commitApply,
+    });
+  }
+
+  return {
+    id: 'modal-overlay',
+    type: 'overlay',
+    x,
+    y,
+    width: w,
+    height: h,
+    label: 'мсп',
+    onDismiss: dismiss,
+    items,
+  };
+}
+
 export function buildMcpModal(ctx, m, modalCloseBtn) {
-  if (!m || m.kind !== 'mcp-manager') return null;
-  const { state, frame, draw, showNotice, getNative, refreshLocalMcps } = ctx;
+  if (!m) return null;
+  if (m.kind === 'mcp-picker') return buildMcpPickerModal(ctx, m);
+  if (m.kind !== 'mcp-manager') return null;
+  const { state, frame, draw, showNotice, getNative, refreshLocalMcps, refreshMe } = ctx;
   const native = getNative?.();
 
   const w = Math.max(44, Math.min(state.cols - 4, 78));
@@ -163,7 +732,13 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
 
   const closeModal = () => {
     if (m.busy) return;
-    state.modal = null;
+    if (m.returnToModal) {
+      state.modal = m.returnToModal;
+      refreshMe?.(true);
+      refreshLocalMcps?.();
+    } else {
+      state.modal = null;
+    }
     draw();
   };
 
@@ -175,13 +750,13 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
       y,
       width: Math.min(w, 56),
       height: 9,
-      label: 'мсп',
+      label: 'подключение мсп',
       onDismiss: closeModal,
       items: [
-        { id: 'mcp-box', type: 'box', x: 0, y: 0, width: Math.min(w, 56), height: 9, title: 'локальные мсп', color: PALETTE.positive },
-        modalCloseBtn('mcp-close', Math.min(w, 56)),
-        { id: 'mcp-na', type: 'text', x: 3, y: 3, width: Math.min(w, 56) - 6, wrap: true, text: 'локальные мсп настраиваются только в десктоп-версии amadeus для пк.', color: PALETTE.muted },
-        { id: 'mcp-ok', type: 'button', x: 3, y: 6, text: '[закрыть]', color: PALETTE.positive, onActivate: closeModal },
+        { id: 'mcp-box', type: 'box', x: 0, y: 0, width: Math.min(w, 56), height: 9, title: 'подключение мсп', color: PALETTE.positive },
+        modalCloseBtn('mcp-close', Math.min(w, 56), closeModal),
+        { id: 'mcp-na', type: 'text', x: 3, y: 3, width: Math.min(w, 56) - 6, wrap: true, text: 'подключение мсп настраивается только в десктоп-версии Amadeus для пк.', color: PALETTE.muted },
+        { id: 'mcp-ok', type: 'button', x: 3, y: 6, text: m.returnToModal ? '[назад]' : '[закрыть]', color: PALETTE.positive, onActivate: closeModal },
       ],
     };
   }
@@ -265,7 +840,6 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
 
     const stdioTxt = !isHttp ? '[● stdio (команда)]' : '[○ stdio (команда)]';
     const httpTxt = isHttp ? '[● http / sse (url)]' : '[○ http / sse (url)]';
-    const enTxt = form.enabled !== false ? '[● включён]' : '[○ выключен]';
     formItems.push(
       { id: 'mcpf-tr-lbl', type: 'text', x: 1, y: cy, width: 14, text: 'тип:', color: PALETTE.dim },
       {
@@ -285,20 +859,6 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
         text: httpTxt,
         color: isHttp ? PALETTE.positive : PALETTE.muted,
         onActivate: () => { form.transport = 'http'; m.error = ''; draw(); },
-      }
-    );
-    cy += 2;
-
-    formItems.push(
-      { id: 'mcpf-en-lbl', type: 'text', x: 1, y: cy, width: 10, text: 'статус:', color: PALETTE.dim },
-      {
-        id: 'mcpf-en-btn',
-        type: 'button',
-        x: 9,
-        y: cy,
-        text: enTxt,
-        color: form.enabled !== false ? PALETTE.positive : PALETTE.muted,
-        onActivate: () => { form.enabled = form.enabled === false; draw(); },
       }
     );
     cy += 2;
@@ -470,7 +1030,7 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
           color: PALETTE.positive,
           dividers: [h - 3],
         },
-        modalCloseBtn('mcpf-close', w),
+        modalCloseBtn('mcpf-close', w, closeModal),
         {
           id: 'mcpf-scroll',
           type: 'scroll',
@@ -561,7 +1121,7 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
         color: PALETTE.positive,
         dividers: [h - 3],
       },
-      modalCloseBtn('mcpi-close', w),
+      modalCloseBtn('mcpi-close', w, closeModal),
       {
         id: 'mcpi-hint',
         type: 'text',
@@ -657,7 +1217,7 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
   }
 
   // ==================== VIEW 1: LIST ====================
-  const addTxt = '[+ добавить]';
+  const addTxt = '[добавить]';
   const pasteTxt = '[вставить json]';
   const fileTxt = '[mcp.json]';
   const hasListErr = Boolean(m.error);
@@ -670,10 +1230,10 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
     const emptyLines = [
       'пока не подключено ни одного мсп-сервера.',
       '',
-      'мсп работают локально на этом пк и автоматически',
-      'передаются курису в диалоги, запущенные с этого клиента.',
+      'мсп работают локально на этом пк и выбираются',
+      'отдельно для каждого диалога в меню «мсп».',
       '',
-      'нажми [+ добавить] для формы или [вставить json], чтобы',
+      'нажми «добавить» для формы или «вставить json», чтобы',
       'вставить готовый конфиг из инструкции нужной программы.',
     ];
     for (let i = 0; i < emptyLines.length; i++) {
@@ -691,8 +1251,6 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
     cy = emptyLines.length + 1;
   } else {
     for (const srv of servers) {
-      const on = srv.enabled !== false;
-      const dot = on ? '●' : '○';
       const kindTag = srv.transport === 'http' ? 'http' : 'stdio';
       const detail = srv.transport === 'http'
         ? (srv.url || '')
@@ -705,8 +1263,8 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
           x: 1,
           y: cy,
           width: 2,
-          text: dot,
-          color: on ? PALETTE.green : PALETTE.dim,
+          text: '•',
+          color: PALETTE.positive,
         },
         {
           id: `mcp-name-${srv.name}`,
@@ -715,7 +1273,7 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
           y: cy,
           width: Math.min(34, textWidth(srv.name) + 1),
           text: srv.name,
-          color: on ? PALETTE.foreground : PALETTE.muted,
+          color: PALETTE.foreground,
         },
         {
           id: `mcp-kind-${srv.name}`,
@@ -723,7 +1281,7 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
           x: 4 + Math.min(34, textWidth(srv.name) + 1),
           y: cy,
           width: textWidth(kindTag) + 2,
-          text: `(${kindTag})`,
+          text: `· ${kindTag}`,
           color: PALETTE.dim,
         }
       );
@@ -743,37 +1301,10 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
         cy += 1;
       }
 
-      const togTxt = on ? '[выкл]' : '[вкл]';
       const tstTxt = '[тест]';
       const edtTxt = '[ред.]';
       const delTxt = '[удалить]';
       let bx = 3;
-
-      listItems.push({
-        id: `mcp-tog-${srv.name}`,
-        type: 'button',
-        x: bx,
-        y: cy,
-        text: togTxt,
-        disabled: Boolean(m.busy),
-        color: on ? PALETTE.muted : PALETTE.positive,
-        onActivate: async () => {
-          if (m.busy) return;
-          m.busy = true;
-          m.error = '';
-          draw();
-          try {
-            const list = await native.toggleMcpServer(srv.name, !on);
-            applyServerList(list);
-          } catch (err) {
-            m.error = err?.message || String(err);
-          } finally {
-            m.busy = false;
-            draw();
-          }
-        },
-      });
-      bx += textWidth(togTxt) + 1;
 
       listItems.push({
         id: `mcp-tst-${srv.name}`,
@@ -856,11 +1387,15 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
     }
   }
 
-  const enabledCount = servers.filter((s) => s.enabled !== false).length;
   const pcOnline = Boolean(state.pcMount?.deviceId);
-  const subTxt = enabledCount > 0 && !pcOnline
+  const subTxt = servers.length > 0 && !pcOnline
     ? 'туннель пк подключается (подтверди пк, если просит код)…'
-    : `только для этого пк (${devLabel}) · активно: ${enabledCount}/${servers.length}`;
+    : `этот пк (${devLabel}) · доступно: ${servers.length} · включение — в меню «мсп» чата`;
+
+  const backToPickerTxt = '[← к выбору]';
+  const fileBtnX = 5 + textWidth(addTxt) + textWidth(pasteTxt);
+  const backBtnX = w - textWidth(backToPickerTxt) - 3;
+  const showBackBtn = Boolean(m.returnToModal) && backBtnX > fileBtnX + textWidth(fileTxt) + 1;
 
   const modalItems = [
     {
@@ -870,11 +1405,11 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
       y: 0,
       width: w,
       height: h,
-      title: fitText(`локальные мсп · ${devLabel}`, Math.max(10, w - 10), true),
+      title: 'подключение мсп',
       color: PALETTE.positive,
       dividers: [3, h - 3],
     },
-    modalCloseBtn('mcp-close', w),
+    modalCloseBtn('mcp-close', w, closeModal),
     {
       id: 'mcp-sub',
       type: 'text',
@@ -882,7 +1417,7 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
       y: 2,
       width: innerW,
       text: fitText(subTxt, innerW, true),
-      color: enabledCount > 0 && !pcOnline ? PALETTE.amber : PALETTE.muted,
+      color: servers.length > 0 && !pcOnline ? PALETTE.amber : PALETTE.muted,
     },
     {
       id: 'mcp-scroll',
@@ -931,7 +1466,7 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
     {
       id: 'mcp-file',
       type: 'button',
-      x: 5 + textWidth(addTxt) + textWidth(pasteTxt),
+      x: fileBtnX,
       y: h - 2,
       text: fileTxt,
       disabled: Boolean(m.busy),
@@ -942,7 +1477,7 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
           await native.openMcpConfigFile?.();
           showNotice('открыт mcp.json');
           if (typeof refreshLocalMcps === 'function') {
-            setTimeout(() => refreshLocalMcps(), 1500);
+            setTimeout(() => refreshLocalMcps(), 1200);
           }
         } catch (err) {
           m.error = err?.message || String(err);
@@ -951,6 +1486,19 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
       },
     },
   ];
+
+  if (showBackBtn) {
+    modalItems.push({
+      id: 'mcp-back-picker',
+      type: 'button',
+      x: backBtnX,
+      y: h - 2,
+      text: backToPickerTxt,
+      disabled: Boolean(m.busy),
+      color: PALETTE.muted,
+      onActivate: closeModal,
+    });
+  }
 
   if (m.error) {
     modalItems.push({
@@ -971,7 +1519,7 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
     y,
     width: w,
     height: h,
-    label: 'локальные мсп',
+    label: 'подключение мсп',
     onDismiss: closeModal,
     items: modalItems,
   };

@@ -13,6 +13,28 @@ export const USER_MCP_BRIDGE_SCRIPT = path.join(__dirname, "amadeus-mcp-bridge.m
 const USER_MCP_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const RESERVED_USER_MCP_NAMES = new Set(["amadeus", "pc"]);
 
+export function normalizeSessionMcps(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const name = String(item.name || "").trim().toLowerCase();
+    if (!USER_MCP_NAME_RE.test(name) || RESERVED_USER_MCP_NAMES.has(name)) continue;
+    const bindingId = String(item.bindingId || "").trim().slice(0, 80);
+    const deviceId = String(item.deviceId || "").trim().slice(0, 80);
+    const deviceLabel = String(item.deviceLabel || "").trim().slice(0, 80);
+    if (!bindingId && !deviceId && !deviceLabel) continue;
+    const pcKey = bindingId || deviceId || deviceLabel.toLowerCase();
+    const dedupKey = `${pcKey}:${name}`;
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+    out.push({ bindingId, deviceId, deviceLabel, name });
+    if (out.length >= 32) break;
+  }
+  return out;
+}
+
 const EXEMPT_OWNERS = new Set(
   String(process.env.AMADEUS_SANDBOX_EXEMPT_OWNERS || "")
     .split(",")
@@ -148,6 +170,7 @@ export function resolveExecutionWorkspace({
   isAdmin = false,
   bwrapBin = DEFAULT_BWRAP_BIN,
   clientMcps = null,
+  sessionMcps = null,
 }) {
   const owner = String(session.owner);
   const ownerRoot = ensureOwnerWorkspaceDir(owner, userBase);
@@ -310,46 +333,113 @@ export function resolveExecutionWorkspace({
     }
   }
 
-  if (clientMcps?.mcps?.length && pcWorkspaceProxy && pcApiUrl) {
-    const userMcpUrl = pcApiUrl.replace(/\/internal\/pc-tools$/, "/internal/pc-mcp");
-    const seenMcp = new Set();
+  const normalizedActiveMcps = [];
+  const normalizedOfflineMcps = [];
+  if (sessionMcps) {
+    const activeSrc = Array.isArray(sessionMcps)
+      ? sessionMcps
+      : Array.isArray(sessionMcps.active)
+        ? sessionMcps.active
+        : [];
+    const offlineSrc = Array.isArray(sessionMcps.offline) ? sessionMcps.offline : [];
+    for (const item of activeSrc) {
+      if (!item || typeof item !== "object") continue;
+      normalizedActiveMcps.push({
+        bindingId: String(item.bindingId || "").trim(),
+        deviceId: String(item.deviceId || "").trim(),
+        deviceLabel: String(item.deviceLabel || "ПК").trim(),
+        name: String(item.name || "").trim().toLowerCase(),
+        transport: item.transport === "http" ? "http" : "stdio",
+      });
+    }
+    for (const item of offlineSrc) {
+      if (!item || typeof item !== "object") continue;
+      const nm = String(item.name || "").trim().toLowerCase();
+      if (!USER_MCP_NAME_RE.test(nm) || RESERVED_USER_MCP_NAMES.has(nm)) continue;
+      normalizedOfflineMcps.push({
+        deviceLabel: String(item.deviceLabel || "ПК").trim(),
+        name: nm,
+      });
+    }
+  } else if (clientMcps?.mcps?.length) {
     for (const item of clientMcps.mcps) {
-      const name = String(item?.name || "").trim().toLowerCase();
-      if (!USER_MCP_NAME_RE.test(name) || RESERVED_USER_MCP_NAMES.has(name) || seenMcp.has(name)) {
+      normalizedActiveMcps.push({
+        bindingId: String(clientMcps.bindingId || "").trim(),
+        deviceId: String(clientMcps.deviceId || "").trim(),
+        deviceLabel: String(clientMcps.deviceLabel || "ПК").trim(),
+        name: String(item?.name || "").trim().toLowerCase(),
+        transport: item?.transport === "http" ? "http" : "stdio",
+      });
+    }
+  }
+
+  if (normalizedActiveMcps.length > 0 && pcWorkspaceProxy && pcApiUrl) {
+    const userMcpUrl = pcApiUrl.replace(/\/internal\/pc-tools$/, "/internal/pc-mcp");
+    const seenPairs = new Set();
+    const usedNames = new Set();
+    const byDevice = new Map();
+    for (const item of normalizedActiveMcps) {
+      const rawName = item.name;
+      if (!USER_MCP_NAME_RE.test(rawName) || RESERVED_USER_MCP_NAMES.has(rawName)) {
         continue;
       }
-      seenMcp.add(name);
+      const pairKey = `${item.bindingId || item.deviceId || item.deviceLabel}:${rawName}`;
+      if (seenPairs.has(pairKey)) continue;
+      seenPairs.add(pairKey);
+
+      let uniqueName = rawName;
+      if (usedNames.has(uniqueName)) {
+        let suffix = 2;
+        while (usedNames.has(`${rawName}_${suffix}`)) suffix += 1;
+        uniqueName = `${rawName}_${suffix}`;
+      }
+      usedNames.add(uniqueName);
+
       const token = pcWorkspaceProxy.mintToken({
         owner,
         sessionKey: session.key,
         purpose: "pc-mcp",
-        bindingId: clientMcps.bindingId || "",
-        deviceId: clientMcps.deviceId || "",
-        deviceLabel: clientMcps.deviceLabel || "",
-        mcpName: name,
+        bindingId: item.bindingId || "",
+        deviceId: item.deviceId || "",
+        deviceLabel: item.deviceLabel || "",
+        mcpName: rawName,
       });
       const envMap = {
         AMADEUS_USER_MCP_URL: userMcpUrl,
         AMADEUS_USER_MCP_TOKEN: token,
-        AMADEUS_USER_MCP_NAME: name,
+        AMADEUS_USER_MCP_NAME: uniqueName,
       };
       mcpUser.push({
-        name,
-        transport: item?.transport === "http" ? "http" : "stdio",
+        name: uniqueName,
+        rawName,
+        deviceLabel: item.deviceLabel || "ПК",
+        transport: item.transport === "http" ? "http" : "stdio",
         command: process.execPath,
         args: [USER_MCP_BRIDGE_SCRIPT],
         envMap,
         envList: Object.entries(envMap).map(([k, v]) => ({ name: k, value: v })),
       });
+      const devKey = item.deviceLabel || "ПК";
+      if (!byDevice.has(devKey)) byDevice.set(devKey, []);
+      byDevice.get(devKey).push(uniqueName);
     }
     if (mcpUser.length > 0) {
-      const devLabel = String(clientMcps.deviceLabel || "ПК").trim();
-      hintParts.push(
-        `[Локальные MCP-серверы на этом ПК (${devLabel}): ${mcpUser.map((m) => m.name).join(", ")}${
-          session.readOnly ? " (READ-ONLY: избегай изменяющих вызовов)" : ""
-        }.]`
-      );
+      const roNote = session.readOnly ? " (READ-ONLY: избегай изменяющих вызовов)" : "";
+      if (byDevice.size === 1) {
+        const [[devLabel, names]] = [...byDevice.entries()];
+        hintParts.push(`[Локальные MCP-серверы (${devLabel}): ${names.join(", ")}${roNote}.]`);
+      } else {
+        const groups = [...byDevice.entries()].map(([lbl, names]) => `${lbl}: ${names.join(", ")}`);
+        hintParts.push(`[Локальные MCP-серверы: ${groups.join("; ")}${roNote}.]`);
+      }
     }
+  }
+
+  if (normalizedOfflineMcps.length > 0) {
+    const desc = normalizedOfflineMcps.map((m) => `${m.deviceLabel}/${m.name}`).join(", ");
+    hintParts.push(
+      `[Выбранные MCP-серверы сейчас недоступны (ПК офлайн или сервер не найден): ${desc}.]`
+    );
   }
 
   return {

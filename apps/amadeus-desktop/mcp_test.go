@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -76,21 +77,14 @@ func TestMcpManagerPersistence(t *testing.T) {
 		t.Fatalf("Save failed: err=%v list=%+v", err, list)
 	}
 	if !mgr.HasEnabled() || len(mgr.EnabledSummaries()) != 1 {
-		t.Fatalf("expected 1 enabled summary")
+		t.Fatalf("expected 1 available summary")
 	}
 
-	if _, err := mgr.Toggle("blender", false); err != nil {
-		t.Fatalf("Toggle failed: %v", err)
-	}
-	if mgr.HasEnabled() {
-		t.Fatalf("expected HasEnabled=false after toggle off")
-	}
-
-	// Reload from disk and verify disabled state persisted
+	// Reload from disk and verify server persisted
 	reloaded := newMcpManager(p)
 	items := reloaded.List()
-	if len(items) != 1 || items[0].Enabled {
-		t.Fatalf("expected 1 disabled server after reload, got %+v", items)
+	if len(items) != 1 || items[0].Name != "blender" || !items[0].Enabled {
+		t.Fatalf("expected 1 available server after reload, got %+v", items)
 	}
 
 	if _, err := reloaded.Delete("blender"); err != nil {
@@ -98,6 +92,48 @@ func TestMcpManagerPersistence(t *testing.T) {
 	}
 	if len(reloaded.List()) != 0 {
 		t.Fatalf("expected empty list after delete")
+	}
+}
+
+func TestMcpManagerReloadsExternalFileEdits(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "mcp.json")
+	mgr := newMcpManager(p)
+
+	if changed, list := mgr.ReloadIfChanged(); changed || len(list) != 0 {
+		t.Fatalf("expected no change on missing file, got changed=%v len=%d", changed, len(list))
+	}
+
+	initial := `{"mcpServers":{"cinema4d":{"command":"python","args":["c4d.py"]}}}`
+	if err := os.WriteFile(p, []byte(initial), 0600); err != nil {
+		t.Fatalf("write initial failed: %v", err)
+	}
+	changed, list := mgr.ReloadIfChanged()
+	if !changed || len(list) != 1 || list[0].Name != "cinema4d" {
+		t.Fatalf("expected external add detected, got changed=%v list=%+v", changed, list)
+	}
+	if changed2, _ := mgr.ReloadIfChanged(); changed2 {
+		t.Fatalf("expected second reload with same content to report changed=false")
+	}
+
+	// Temporarily broken JSON must not wipe in-memory list
+	if err := os.WriteFile(p, []byte(`{"mcpServers": {`), 0600); err != nil {
+		t.Fatalf("write broken json failed: %v", err)
+	}
+	if changed3, list3 := mgr.ReloadIfChanged(); changed3 || len(list3) != 1 {
+		t.Fatalf("expected broken json to keep previous valid list, got changed=%v list=%+v", changed3, list3)
+	}
+
+	// Valid external edit adds second server
+	updated := `{"mcpServers":{"cinema4d":{"command":"python","args":["c4d.py"]},"blender":{"url":"http://127.0.0.1:9000/mcp"}}}`
+	if err := os.WriteFile(p, []byte(updated), 0600); err != nil {
+		t.Fatalf("write updated failed: %v", err)
+	}
+	changed4, list4 := mgr.ReloadIfChanged()
+	if !changed4 || len(list4) != 2 {
+		t.Fatalf("expected 2 servers after external edit, got changed=%v list=%+v", changed4, list4)
+	}
+	if len(mgr.EnabledSummaries()) != 2 {
+		t.Fatalf("expected 2 summaries after external edit")
 	}
 }
 

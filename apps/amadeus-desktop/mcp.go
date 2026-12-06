@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
@@ -80,9 +82,11 @@ type mcpConfigFile struct {
 }
 
 type mcpManager struct {
-	mu      sync.RWMutex
-	path    string
-	servers map[string]McpServerConfig
+	mu         sync.RWMutex
+	path       string
+	servers    map[string]McpServerConfig
+	lastExists bool
+	lastHash   [32]byte
 }
 
 func defaultMcpConfigPath() (string, error) {
@@ -110,24 +114,77 @@ func (m *mcpManager) ConfigPath() string {
 	return m.path
 }
 
+func (m *mcpManager) listLocked() []McpServerConfig {
+	out := make([]McpServerConfig, 0, len(m.servers))
+	for _, cfg := range m.servers {
+		out = append(out, cfg)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
 func (m *mcpManager) loadFromDisk() {
+	_, _ = m.ReloadIfChanged()
+}
+
+func (m *mcpManager) ReloadIfChanged() (bool, []McpServerConfig) {
 	if m.path == "" {
-		return
+		m.mu.RLock()
+		defer m.mu.RUnlock()
+		return false, m.listLocked()
 	}
 	data, err := os.ReadFile(m.path)
 	if err != nil {
-		return
+		if errors.Is(err, os.ErrNotExist) {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if !m.lastExists && len(m.servers) == 0 {
+				return false, m.listLocked()
+			}
+			m.lastExists = false
+			m.lastHash = [32]byte{}
+			m.servers = make(map[string]McpServerConfig)
+			return true, m.listLocked()
+		}
+		m.mu.RLock()
+		defer m.mu.RUnlock()
+		return false, m.listLocked()
 	}
-	parsed, err := parseMcpImportJSON(string(data))
-	if err != nil {
-		return
+
+	sum := sha256.Sum256(data)
+	m.mu.RLock()
+	unchanged := m.lastExists && m.lastHash == sum
+	if unchanged {
+		list := m.listLocked()
+		m.mu.RUnlock()
+		return false, list
 	}
+	m.mu.RUnlock()
+
+	parsed, perr := parseMcpImportJSON(string(data))
+	if perr != nil {
+		// File may be mid-edit or temporarily malformed; keep last valid snapshot until saved cleanly.
+		m.mu.RLock()
+		defer m.mu.RUnlock()
+		return false, m.listLocked()
+	}
+
+	next := make(map[string]McpServerConfig, len(parsed))
+	for _, cfg := range parsed {
+		cfg.Enabled = true
+		next[cfg.Name] = cfg
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.servers = make(map[string]McpServerConfig, len(parsed))
-	for _, cfg := range parsed {
-		m.servers[cfg.Name] = cfg
+	if m.lastExists && m.lastHash == sum {
+		return false, m.listLocked()
 	}
+	changed := !reflect.DeepEqual(m.servers, next)
+	m.servers = next
+	m.lastExists = true
+	m.lastHash = sum
+	return changed, m.listLocked()
 }
 
 func (m *mcpManager) saveLocked() error {
@@ -141,10 +198,8 @@ func (m *mcpManager) saveLocked() error {
 		McpServers: make(map[string]mcpFileEntry, len(m.servers)),
 	}
 	for _, cfg := range m.servers {
-		enabled := cfg.Enabled
 		entry := mcpFileEntry{
 			Transport: cfg.Transport,
-			Enabled:   &enabled,
 		}
 		if cfg.Transport == "http" {
 			entry.URL = cfg.URL
@@ -176,8 +231,12 @@ func (m *mcpManager) saveLocked() error {
 	}
 	if err := os.Rename(tmp, m.path); err != nil {
 		_ = os.Remove(tmp)
-		return os.WriteFile(m.path, data, 0600)
+		if werr := os.WriteFile(m.path, data, 0600); werr != nil {
+			return werr
+		}
 	}
+	m.lastExists = true
+	m.lastHash = sha256.Sum256(data)
 	return nil
 }
 
@@ -272,16 +331,10 @@ func entryToConfig(name string, e mcpFileEntry) (McpServerConfig, error) {
 	if rawURL == "" {
 		rawURL = strings.TrimSpace(e.ServerURL)
 	}
-	enabled := true
-	if e.Enabled != nil {
-		enabled = *e.Enabled
-	} else if e.Disabled != nil {
-		enabled = !*e.Disabled
-	}
 	return normalizeAndValidateMcpConfig(McpServerConfig{
 		Name:      name,
 		Transport: transport,
-		Enabled:   enabled,
+		Enabled:   true,
 		Command:   e.Command,
 		Args:      e.Args,
 		Env:       e.Env,
@@ -295,6 +348,9 @@ func parseMcpImportJSON(raw string) ([]McpServerConfig, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return nil, errors.New("пустой JSON")
+	}
+	if trimmed == "{}" {
+		return []McpServerConfig{}, nil
 	}
 
 	// 1. Standard {"mcpServers": {"name": {...}}}
@@ -349,51 +405,43 @@ func parseMcpImportJSON(raw string) ([]McpServerConfig, error) {
 }
 
 func (m *mcpManager) List() []McpServerConfig {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	out := make([]McpServerConfig, 0, len(m.servers))
-	for _, cfg := range m.servers {
-		out = append(out, cfg)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out
+	_, list := m.ReloadIfChanged()
+	return list
 }
 
 func (m *mcpManager) EnabledSummaries() []McpSummary {
+	_, _ = m.ReloadIfChanged()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	out := make([]McpSummary, 0, len(m.servers))
 	for _, cfg := range m.servers {
-		if cfg.Enabled {
-			out = append(out, McpSummary{Name: cfg.Name, Transport: cfg.Transport})
-		}
+		out = append(out, McpSummary{Name: cfg.Name, Transport: cfg.Transport})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }
 
 func (m *mcpManager) HasEnabled() bool {
+	_, _ = m.ReloadIfChanged()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	for _, cfg := range m.servers {
-		if cfg.Enabled {
-			return true
-		}
-	}
-	return false
+	return len(m.servers) > 0
 }
 
 func (m *mcpManager) GetEnabled(name string) (McpServerConfig, bool) {
+	_, _ = m.ReloadIfChanged()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	cfg, ok := m.servers[name]
-	if !ok || !cfg.Enabled {
+	if !ok {
 		return McpServerConfig{}, false
 	}
 	return cfg, true
 }
 
 func (m *mcpManager) Save(raw McpServerConfig, previousName string) ([]McpServerConfig, error) {
+	_, _ = m.ReloadIfChanged()
+	raw.Enabled = true
 	cfg, err := normalizeAndValidateMcpConfig(raw)
 	if err != nil {
 		return nil, err
@@ -418,6 +466,7 @@ func (m *mcpManager) Save(raw McpServerConfig, previousName string) ([]McpServer
 }
 
 func (m *mcpManager) Delete(name string) ([]McpServerConfig, error) {
+	_, _ = m.ReloadIfChanged()
 	clean := normalizeMcpName(name)
 	m.mu.Lock()
 	delete(m.servers, clean)
@@ -430,6 +479,7 @@ func (m *mcpManager) Delete(name string) ([]McpServerConfig, error) {
 }
 
 func (m *mcpManager) Toggle(name string, enabled bool) ([]McpServerConfig, error) {
+	_, _ = m.ReloadIfChanged()
 	clean := normalizeMcpName(name)
 	m.mu.Lock()
 	cfg, ok := m.servers[clean]
@@ -437,7 +487,7 @@ func (m *mcpManager) Toggle(name string, enabled bool) ([]McpServerConfig, error
 		m.mu.Unlock()
 		return nil, errors.New("MCP-сервер не найден")
 	}
-	cfg.Enabled = enabled
+	cfg.Enabled = true
 	m.servers[clean] = cfg
 	err := m.saveLocked()
 	m.mu.Unlock()
@@ -448,6 +498,7 @@ func (m *mcpManager) Toggle(name string, enabled bool) ([]McpServerConfig, error
 }
 
 func (m *mcpManager) ImportJSON(raw string) ([]McpServerConfig, error) {
+	_, _ = m.ReloadIfChanged()
 	parsed, err := parseMcpImportJSON(raw)
 	if err != nil {
 		return nil, err
@@ -470,6 +521,7 @@ func (m *mcpManager) ImportJSON(raw string) ([]McpServerConfig, error) {
 		}
 	}
 	for _, cfg := range parsed {
+		cfg.Enabled = true
 		m.servers[cfg.Name] = cfg
 	}
 	err = m.saveLocked()
@@ -481,16 +533,15 @@ func (m *mcpManager) ImportJSON(raw string) ([]McpServerConfig, error) {
 }
 
 func (m *mcpManager) ExportJSON() (string, error) {
+	_, _ = m.ReloadIfChanged()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	out := mcpConfigFile{
 		McpServers: make(map[string]mcpFileEntry, len(m.servers)),
 	}
 	for _, cfg := range m.servers {
-		enabled := cfg.Enabled
 		entry := mcpFileEntry{
 			Transport: cfg.Transport,
-			Enabled:   &enabled,
 		}
 		if cfg.Transport == "http" {
 			entry.URL = cfg.URL

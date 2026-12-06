@@ -9,12 +9,24 @@ import test from "node:test";
 
 import { buildCodexThreadConfig } from "./codex-engine.mjs";
 import {
+  cloneMcpList,
   formatArgsString,
   formatKeyValueLines,
+  formatMcpBadge,
+  formatMcpSummary,
+  hasMcpItem,
   parseArgsString,
   parseKeyValueLines,
+  sameMcpSelection,
+  toggleMcpItem,
 } from "./public/modules/mcp-modal.js";
-import { buildSandboxSpawn, resolveExecutionWorkspace, USER_MCP_BRIDGE_SCRIPT } from "./sandbox.mjs";
+import { buildUnifiedDevicesList } from "./routes/devices.mjs";
+import {
+  buildSandboxSpawn,
+  normalizeSessionMcps,
+  resolveExecutionWorkspace,
+  USER_MCP_BRIDGE_SCRIPT,
+} from "./sandbox.mjs";
 import { createChatApiServer } from "./server.mjs";
 
 const OWNER = "332387588";
@@ -272,6 +284,173 @@ test("end-to-end amadeus-mcp-bridge upgrades through chat-api to unix mcp.sock a
     api.shutdown();
     await new Promise((r) => api.server.close(r));
     await new Promise((r) => sockServer.close(r));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("per-session MCP UI helpers, multi-PC sandbox resolution, and device listing", () => {
+  const devices = [
+    { bindingId: BIND_UUID, deviceId: DEV_UUID, label: "Pecarnya", number: 1, mcpOnline: true },
+    { bindingId: "bbbbbbbb-cccc-dddd-eeee-ffffffffffff", deviceId: "", label: "Laptop", number: 2, mcpOnline: false },
+  ];
+  let list = [];
+  assert.equal(formatMcpSummary(list, devices), "не выбрано");
+  assert.equal(formatMcpBadge(list, devices), "[мсп]");
+
+  list = toggleMcpItem(list, { bindingId: BIND_UUID, deviceLabel: "Pecarnya", name: "cinema4d" }, devices);
+  assert.equal(hasMcpItem(list, { bindingId: BIND_UUID }, "cinema4d", devices), true);
+  assert.equal(formatMcpSummary(list, devices), "пк1·cinema4d");
+  assert.equal(formatMcpBadge(list, devices), "[мсп:cinema4d]");
+
+  const list2 = toggleMcpItem(list, { bindingId: devices[1].bindingId, deviceLabel: "Laptop", name: "blender" }, devices);
+  assert.equal(sameMcpSelection(list, list2, devices), false);
+  assert.equal(formatMcpSummary(list2, devices), "пк1·cinema4d, пк2·blender");
+
+  const reordered = [list2[1], list2[0]];
+  assert.equal(sameMcpSelection(list2, reordered, devices), true);
+  assert.equal(cloneMcpList(list2).length, 2);
+
+  // buildUnifiedDevicesList exposes console-only device MCPs and mcpOnline
+  const unified = buildUnifiedDevicesList(
+    {
+      devices: [],
+      consoleDevices: [
+        {
+          id: DEV_UUID,
+          binding: BIND_UUID,
+          label: "Pecarnya",
+          mode: "console-only",
+          shares: [],
+          mcps: [{ name: "cinema4d", transport: "stdio" }, { name: "pc", transport: "stdio" }],
+        },
+      ],
+    },
+    { bindings: [{ id: BIND_UUID, label: "Pecarnya" }] }
+  );
+  assert.equal(unified.devices.length, 1);
+  assert.equal(unified.devices[0].online, false);
+  assert.equal(unified.devices[0].mcpOnline, true);
+  assert.deepEqual(unified.devices[0].mcps, [{ name: "cinema4d", transport: "stdio" }]);
+
+  // Multi-PC resolveExecutionWorkspace disambiguates colliding names and notes offline MCPs
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-mcp-multi-"));
+  try {
+    const minted = [];
+    const fakeProxy = {
+      mintToken(opts) {
+        minted.push(opts);
+        return `tok_${opts.bindingId}_${opts.mcpName}`;
+      },
+    };
+    const env = resolveExecutionWorkspace({
+      session: { key: "v3:codex:multi", owner: OWNER, workspace: { mode: "none" }, readOnly: false },
+      userBase: tmp,
+      pcWorkspaceProxy: fakeProxy,
+      pcApiUrl: "http://127.0.0.1:24785/internal/pc-tools",
+      sessionMcps: {
+        active: [
+          { bindingId: BIND_UUID, deviceId: DEV_UUID, deviceLabel: "PC-A", name: "blender", transport: "stdio" },
+          { bindingId: "bbbbbbbb-cccc-dddd-eeee-ffffffffffff", deviceId: "22222222-3333-4444-5555-666666666666", deviceLabel: "PC-B", name: "blender", transport: "http" },
+        ],
+        offline: [
+          { bindingId: "cccccccc-dddd-eeee-ffff-111111111111", deviceLabel: "PC-C", name: "cinema4d" },
+        ],
+      },
+    });
+    assert.deepEqual(env.mcpUser.map((m) => m.name), ["blender", "blender_2"]);
+    assert.equal(minted.find((t) => t.bindingId === BIND_UUID)?.mcpName, "blender");
+    assert.equal(minted.find((t) => t.bindingId === "bbbbbbbb-cccc-dddd-eeee-ffffffffffff")?.mcpName, "blender");
+    assert.match(env.workspaceHint, /PC-A: blender; PC-B: blender_2/);
+    assert.match(env.workspaceHint, /PC-C\/cinema4d/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("per-session MCP persistence, defaults inheritance, and resolveSessionMcps", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-mcp-sess-"));
+  const internalKey = "k".repeat(48);
+  const api = createChatApiServer({
+    internalKey,
+    enableTelegramPoller: false,
+    dbPath: path.join(tmp, "amadeus.db"),
+    legacyArchiveDbPath: path.join(tmp, "legacy.db"),
+    adminMetaPath: path.join(tmp, "admin.json"),
+    adminTokensPath: path.join(tmp, "tokens.json"),
+    loginCodesPath: path.join(tmp, "codes.json"),
+    accessRequestsPath: path.join(tmp, "req.json"),
+    selfChatPath: path.join(tmp, "self.json"),
+    projectsPath: path.join(tmp, "proj.json"),
+    artifactsPath: path.join(tmp, "art.json"),
+    vmOpts: { userBase: path.join(tmp, "repos") },
+    pilot: async ({ action }) => {
+      if (action === "devices") {
+        return {
+          devices: [],
+          consoleDevices: [
+            {
+              id: DEV_UUID,
+              binding: BIND_UUID,
+              label: "Pecarnya",
+              mode: "console-only",
+              shares: [],
+              mcps: [{ name: "cinema4d", transport: "stdio" }],
+            },
+          ],
+        };
+      }
+      return { bindings: [{ id: BIND_UUID, label: "Pecarnya" }] };
+    },
+  });
+  await new Promise((r) => api.server.listen(0, "127.0.0.1", r));
+  const { port } = api.server.address();
+  const headers = {
+    "Content-Type": "application/json",
+    "x-amadeus-internal-key": internalKey,
+    "x-amadeus-owner": OWNER,
+  };
+
+  try {
+    const sel = [{ bindingId: BIND_UUID, deviceLabel: "Pecarnya", name: "cinema4d" }];
+    // 1. Save ungrouped default MCPs
+    const defRes = await fetch(`http://127.0.0.1:${port}/app/api/projects/ungrouped-defaults`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ defaults: { mcps: sel } }),
+    }).then((r) => r.json());
+    assert.equal(defRes.ok, true);
+    assert.deepEqual(defRes.ungroupedDefaults.mcps, normalizeSessionMcps(sel));
+
+    // 2. New session inherits default MCPs
+    const created = await fetch(`http://127.0.0.1:${port}/app/api/sessions`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ title: "тест мсп", mirrorTelegram: false }),
+    }).then((r) => r.json());
+    assert.equal(created.ok, true);
+    assert.deepEqual(created.session.mcps, normalizeSessionMcps(sel));
+
+    // 3. resolveSessionMcps resolves active + offline entries
+    const resolved = await api.pcWorkspaceProxy.resolveSessionMcps(OWNER, [
+      ...sel,
+      { bindingId: "99999999-9999-9999-9999-999999999999", deviceLabel: "OfflinePC", name: "blender" },
+    ]);
+    assert.equal(resolved.active.length, 1);
+    assert.equal(resolved.active[0].name, "cinema4d");
+    assert.equal(resolved.offline.length, 1);
+    assert.equal(resolved.offline[0].name, "blender");
+
+    // 4. Update session MCPs via /app/api/sessions/mcps
+    const cleared = await fetch(`http://127.0.0.1:${port}/app/api/sessions/mcps`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ sessionKey: created.session.key, mcps: [] }),
+    }).then((r) => r.json());
+    assert.equal(cleared.ok, true);
+    assert.deepEqual(cleared.mcps, []);
+  } finally {
+    api.shutdown();
+    await new Promise((r) => api.server.close(r));
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

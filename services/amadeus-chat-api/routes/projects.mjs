@@ -1,5 +1,5 @@
 import { isLegacySessionKey } from "../legacy-reader.mjs";
-import { normalizeWorkspaceSpec } from "../sandbox.mjs";
+import { normalizeSessionMcps, normalizeWorkspaceSpec } from "../sandbox.mjs";
 import { resolveVmPath } from "../vm-browser.mjs";
 import { readJsonBody, sendJson } from "./helpers.mjs";
 
@@ -181,6 +181,7 @@ async function normalizeIncomingDefaults(raw, owner, vmOpts, isAdmin = false) {
   if (typeof raw.model === "string") out.model = raw.model.trim().slice(0, 120);
   if (typeof raw.thinkingLevel === "string") out.thinkingLevel = raw.thinkingLevel.trim();
   if (typeof raw.mirrorTelegram === "boolean") out.mirrorTelegram = raw.mirrorTelegram;
+  if (Array.isArray(raw.mcps)) out.mcps = normalizeSessionMcps(raw.mcps);
   if (raw.workspace && typeof raw.workspace === "object") {
     if (raw.workspace.mode === "multi" && Array.isArray(raw.workspace.items)) {
       const resolvedItems = [];

@@ -1,4 +1,4 @@
-import { normalizeWorkspaceSpec, workspaceItems } from "./sandbox.mjs";
+import { normalizeSessionMcps, normalizeWorkspaceSpec, workspaceItems } from "./sandbox.mjs";
 
 export const VALID_THINKING = new Set([
   "off",
@@ -58,6 +58,10 @@ export async function createDialog({
         ? normalizeWorkspaceSpec(baseDefs?.workspace)
         : normalizeWorkspaceSpec({ mode: "multi", items: workspaceItems(baseDefs?.workspace).filter((i) => i.mode !== "host") });
 
+  const resolvedMcps = Array.isArray(body.mcps)
+    ? normalizeSessionMcps(body.mcps)
+    : normalizeSessionMcps(baseDefs?.mcps);
+
   const title = String(body.title || "новый диалог").trim().slice(0, 120) || "новый диалог";
   let session = db.createSession(owner, {
     engine,
@@ -66,6 +70,7 @@ export async function createDialog({
     thinkingLevel,
     projectId: project ? project.id : "",
     workspace: resolvedWorkspace,
+    mcps: resolvedMcps,
     autoApprove: Boolean(
       body.autoApprove !== undefined ? body.autoApprove : baseDefs?.autoApprove
     ),

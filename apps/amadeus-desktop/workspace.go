@@ -106,7 +106,7 @@ func (m *workspaceManager) SyncMcps(parentCtx context.Context) error {
 			return http.ErrUseLastResponse
 		},
 	}
-	return m.postRelay(ctx, client, "/device/mcps", map[string]any{
+	return m.postRelay(ctx, client, "/app/device/mcps", map[string]any{
 		"device": devID,
 		"mcps":   summaries,
 	}, token, nil)

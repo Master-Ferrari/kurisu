@@ -3,10 +3,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { normalizeWorkspaceSpec } from "./sandbox.mjs";
+import { normalizeSessionMcps, normalizeWorkspaceSpec } from "./sandbox.mjs";
 import { isValidOwner } from "./user-scope.mjs";
 
-export { normalizeWorkspaceSpec };
+export { normalizeSessionMcps, normalizeWorkspaceSpec };
 
 export const ENGINE_CAPABILITIES = Object.freeze({
   codex: Object.freeze({
@@ -75,6 +75,7 @@ export function createAmadeusDb({ dbPath }) {
       unread INTEGER NOT NULL DEFAULT 0,
       forked_from TEXT,
       workspace_json TEXT NOT NULL DEFAULT '{"mode":"none"}',
+      mcps_json TEXT NOT NULL DEFAULT '[]',
       engine_thread_id TEXT NOT NULL DEFAULT '',
       engine_cwd TEXT NOT NULL DEFAULT '',
       tg_thread_id INTEGER,
@@ -232,6 +233,10 @@ export function createAmadeusDb({ dbPath }) {
     db.exec("ALTER TABLE sessions ADD COLUMN context_invalidated_at INTEGER NOT NULL DEFAULT 0");
   }
 
+  if (!db.prepare("PRAGMA table_info(sessions)").all().some(column => column.name === "mcps_json")) {
+    db.exec("ALTER TABLE sessions ADD COLUMN mcps_json TEXT NOT NULL DEFAULT '[]'");
+  }
+
   function getPromptContext(sessionKey) {
     const row = db.prepare(`SELECT prompt_context_json, status FROM messages
       WHERE session_key = ? AND prompt_context_json IS NOT NULL ORDER BY seq DESC LIMIT 1`).get(sessionKey);
@@ -274,6 +279,7 @@ export function createAmadeusDb({ dbPath }) {
     if (!row) return null;
     const engine = row.engine === "agy" ? "agy" : "codex";
     const workspace = normalizeWorkspaceSpec(safeJsonParse(row.workspace_json, { mode: "none" }));
+    const mcps = normalizeSessionMcps(safeJsonParse(row.mcps_json, []));
     const tgTid = normalizeTgThreadId(row.tg_thread_id);
     const tgLinked = tgTid !== null;
     const shortId = String(row.session_key || "").split(":").pop() || "";
@@ -295,6 +301,7 @@ export function createAmadeusDb({ dbPath }) {
       lastTurnStatus: row.last_turn_status ?? null,
       forkedFrom: row.forked_from || null,
       workspace,
+      mcps,
       engineThreadId: row.engine_thread_id || "",
       engineCwd: row.engine_cwd || "",
       tgThreadId: tgTid,
@@ -365,6 +372,7 @@ export function createAmadeusDb({ dbPath }) {
       thinkingLevel = "medium",
       projectId = "",
       workspace = { mode: "none" },
+      mcps = [],
       forkedFrom = null,
       engineThreadId = "",
       engineCwd = "",
@@ -382,6 +390,7 @@ export function createAmadeusDb({ dbPath }) {
     const now = Date.now();
     const cleanTitle = String(title || "новый диалог").trim().slice(0, 120) || "новый диалог";
     const cleanWs = normalizeWorkspaceSpec(workspace);
+    const cleanMcps = normalizeSessionMcps(mcps);
     const validTgTid = normalizeTgThreadId(tgThreadId);
     if (validTgTid !== null) {
       db.prepare(
@@ -392,10 +401,10 @@ export function createAmadeusDb({ dbPath }) {
     db.prepare(`
       INSERT INTO sessions (
         session_key, owner, engine, title, model, thinking_level, project_id,
-        pinned, auto_approve, read_only, unread, forked_from, workspace_json,
+        pinned, auto_approve, read_only, unread, forked_from, workspace_json, mcps_json,
         engine_thread_id, engine_cwd, tg_thread_id, tg_mirror_enabled,
         created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       sessionKey,
       ownerStr,
@@ -408,6 +417,7 @@ export function createAmadeusDb({ dbPath }) {
       readOnly ? 1 : 0,
       forkedFrom ? String(forkedFrom) : null,
       JSON.stringify(cleanWs),
+      JSON.stringify(cleanMcps),
       String(engineThreadId || ""),
       String(engineCwd || ""),
       validTgTid,
@@ -483,6 +493,9 @@ export function createAmadeusDb({ dbPath }) {
     if (patch.unread !== undefined) push("unread", patch.unread ? 1 : 0);
     if (patch.workspace !== undefined) {
       push("workspace_json", JSON.stringify(normalizeWorkspaceSpec(patch.workspace)));
+    }
+    if (patch.mcps !== undefined) {
+      push("mcps_json", JSON.stringify(normalizeSessionMcps(patch.mcps)));
     }
     if (typeof patch.engineThreadId === "string") push("engine_thread_id", patch.engineThreadId);
     if (typeof patch.engineCwd === "string") push("engine_cwd", patch.engineCwd);

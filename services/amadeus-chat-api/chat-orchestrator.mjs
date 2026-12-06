@@ -406,18 +406,18 @@ export function createChatOrchestrator(opts) {
       let compactBefore = session.contextUsed;
       let compactUsage = null;
       try {
-        if (clientDeviceId && pcWorkspaceProxy?.resolveClientDeviceMcps) {
-          const clientMcps = await pcWorkspaceProxy
-            .resolveClientDeviceMcps(ownerStr, clientDeviceId)
+        if (Array.isArray(session.mcps) && session.mcps.length && pcWorkspaceProxy?.resolveSessionMcps) {
+          const sessionMcps = await pcWorkspaceProxy
+            .resolveSessionMcps(ownerStr, session.mcps)
             .catch(() => null);
-          if (clientMcps?.mcps?.length) {
+          if (sessionMcps && (sessionMcps.active?.length || sessionMcps.offline?.length)) {
             workspaceEnv = resolveExecutionWorkspace({
               session,
               userBase,
               pcWorkspaceProxy,
               pcApiUrl: opts.pcApiUrl,
               isAdmin: adminService.isAdmin(ownerStr),
-              clientMcps,
+              sessionMcps,
             });
           }
         }
@@ -681,6 +681,7 @@ export function createChatOrchestrator(opts) {
       thinkingLevel: source.thinkingLevel,
       projectId: source.projectId,
       workspace: source.workspace,
+      mcps: source.mcps,
       forkedFrom: source.key,
       autoApprove: source.autoApprove,
       readOnly: source.readOnly,

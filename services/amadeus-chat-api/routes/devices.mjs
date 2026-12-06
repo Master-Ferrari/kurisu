@@ -185,8 +185,25 @@ export function createPilotSnapshotCache({ pilot, clock, ttlMs = 3000 }) {
   };
 }
 
+function sanitizeRelayMcps(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const name = String(item.name || "").trim().toLowerCase();
+    const transport = item.transport === "http" ? "http" : "stdio";
+    if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(name) || name === "amadeus" || name === "pc" || seen.has(name)) continue;
+    seen.add(name);
+    out.push({ name, transport });
+    if (out.length >= 32) break;
+  }
+  return out;
+}
+
 export function buildUnifiedDevicesList(d, b) {
   const rawOnline = Array.isArray(d?.devices) ? d.devices : [];
+  const rawConsole = Array.isArray(d?.consoleDevices) ? d.consoleDevices : rawOnline;
   const rawPaired = Array.isArray(b?.bindings) ? b.bindings : [];
 
   const activeDevices = rawOnline.map((x) => ({
@@ -195,6 +212,7 @@ export function buildUnifiedDevicesList(d, b) {
     shortId: String(x.id || "").slice(0, 8),
     label: String(x.label || "").trim() || "ПК",
     folderName: x.shares?.[0]?.name || "",
+    mcps: sanitizeRelayMcps(x.mcps),
   }));
 
   const pairedDevices = rawPaired.map((x) => ({
@@ -204,6 +222,19 @@ export function buildUnifiedDevicesList(d, b) {
 
   const onlineByBinding = new Map();
   const matchedOnlineIds = new Set();
+  const consoleDevices = rawConsole.map((x) => ({
+    id: String(x.id || ""),
+    bindingId: String(x.binding || ""),
+    shortId: String(x.id || "").slice(0, 8),
+    label: String(x.label || "").trim() || "ПК",
+    folderName: x.shares?.[0]?.name || "",
+    mcps: sanitizeRelayMcps(x.mcps),
+  }));
+  const consoleByBinding = new Map();
+  const matchedConsoleIds = new Set();
+  for (const con of consoleDevices) {
+    if (con.bindingId) consoleByBinding.set(con.bindingId, con);
+  }
   for (const on of activeDevices) {
     if (on.bindingId) onlineByBinding.set(on.bindingId, on);
   }
@@ -218,18 +249,30 @@ export function buildUnifiedDevicesList(d, b) {
         ) || null;
     }
     if (on) matchedOnlineIds.add(on.id);
+    let con = consoleByBinding.get(p.id) || null;
+    if (!con) {
+      con =
+        consoleDevices.find(
+          (x) => !x.bindingId && !matchedConsoleIds.has(x.id) && x.label === p.label
+        ) || null;
+    }
+    if (con) matchedConsoleIds.add(con.id);
+    const live = on || con;
     devices.push({
       bindingId: p.id,
-      deviceId: on?.id || "",
-      shortId: on?.shortId || p.id.slice(0, 8),
-      label: (on?.label && on.label !== "ПК" ? on.label : p.label) || "ПК",
+      deviceId: live?.id || "",
+      shortId: live?.shortId || p.id.slice(0, 8),
+      label: (live?.label && live.label !== "ПК" ? live.label : p.label) || "ПК",
       online: Boolean(on),
+      mcpOnline: Boolean(live),
+      mcps: con?.mcps?.length ? con.mcps : on?.mcps || [],
       folderName: on?.folderName || "",
     });
   }
 
   for (const on of activeDevices) {
     if (matchedOnlineIds.has(on.id)) continue;
+    matchedConsoleIds.add(on.id);
     if (on.bindingId && devices.some((x) => x.bindingId === on.bindingId)) continue;
     devices.push({
       bindingId: on.bindingId || on.id,
@@ -237,7 +280,24 @@ export function buildUnifiedDevicesList(d, b) {
       shortId: on.shortId,
       label: on.label || "ПК",
       online: true,
+      mcpOnline: true,
+      mcps: on.mcps || [],
       folderName: on.folderName || "",
+    });
+  }
+
+  for (const con of consoleDevices) {
+    if (matchedConsoleIds.has(con.id)) continue;
+    if (con.bindingId && devices.some((x) => x.bindingId === con.bindingId)) continue;
+    devices.push({
+      bindingId: con.bindingId || con.id,
+      deviceId: con.id,
+      shortId: con.shortId,
+      label: con.label || "ПК",
+      online: false,
+      mcpOnline: true,
+      folderName: "",
+      mcps: con.mcps || [],
     });
   }
 

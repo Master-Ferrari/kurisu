@@ -6,7 +6,7 @@ import path from "node:path";
 import { pipeline } from "node:stream/promises";
 
 import { guessMediaKind, guessMime } from "./media-store.mjs";
-import { workspaceItems } from "./sandbox.mjs";
+import { normalizeSessionMcps, workspaceItems } from "./sandbox.mjs";
 import { isValidOwner } from "./user-scope.mjs";
 
 const BLOCKED_PC_BASENAME_RE = /^(openclaw\.json.*|\.env.*|id_rsa.*|id_ed25519.*|.*\.(key|pem|p12|pfx)|authorized_keys|shadow|passwd)$/i;
@@ -287,6 +287,57 @@ export function createPcWorkspaceProxy({
       deviceLabel: String(dev.label || "ПК").trim(),
       mcps,
     };
+  }
+
+  async function resolveSessionMcps(owner, selectedMcps) {
+    const ownerStr = String(owner || "").trim();
+    const wanted = normalizeSessionMcps(selectedMcps);
+    if (!isValidOwner(ownerStr) || !wanted.length) {
+      return { active: [], offline: [] };
+    }
+    const res = await listOwnerDevices(ownerStr, { forceRefresh: true });
+    const pool = res.ok
+      ? (res.consoleDevices?.length ? res.consoleDevices : res.devices)
+      : [];
+    const active = [];
+    const offline = [];
+    for (const item of wanted) {
+      const dev = findOnlinePc(pool, {
+        bindingId: item.bindingId,
+        deviceId: item.deviceId,
+        deviceLabel: item.deviceLabel,
+      });
+      if (!dev || !dev.id || !UUID_RE.test(dev.id)) {
+        offline.push({
+          bindingId: item.bindingId,
+          deviceId: item.deviceId,
+          deviceLabel: item.deviceLabel || "ПК",
+          name: item.name,
+          reason: "offline",
+        });
+        continue;
+      }
+      const devMcps = sanitizeDeviceMcps(dev.mcps);
+      const found = devMcps.find((m) => m.name === item.name);
+      if (!found) {
+        offline.push({
+          bindingId: String(dev.binding || item.bindingId || "").trim(),
+          deviceId: dev.id,
+          deviceLabel: String(dev.label || item.deviceLabel || "ПК").trim(),
+          name: item.name,
+          reason: "not_configured",
+        });
+        continue;
+      }
+      active.push({
+        bindingId: String(dev.binding || item.bindingId || "").trim(),
+        deviceId: dev.id,
+        deviceLabel: String(dev.label || item.deviceLabel || "ПК").trim(),
+        name: found.name,
+        transport: found.transport,
+      });
+    }
+    return { active, offline };
   }
 
   function connectMcpUnixSocket(sockPath, mcpName, timeoutMs = 12_000) {
@@ -1497,6 +1548,7 @@ export function createPcWorkspaceProxy({
     listOwnerPcDirectory,
     resolveLiveWorkspace,
     resolveClientDeviceMcps,
+    resolveSessionMcps,
     openUserMcpSocket,
     executeTool,
     probeContext,
