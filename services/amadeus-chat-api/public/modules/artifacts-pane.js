@@ -3,7 +3,7 @@ import { PALETTE } from './constants.js';
 import { pcDisplayName } from './workspace.js';
 import { formatBytes, formatShortTime } from './formatters.js';
 
-export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, headerReserve = 0, headerInset = 0) {
+export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, headerReserve = 0, headerInset = 0, sheet = null) {
   const {
     state,
     frame,
@@ -23,6 +23,8 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
   const isStorage = state.rightView === 'storage';
   const tab = state.artifactsTab === 'files' ? 'files' : 'media';
   const dividers = isStorage ? [2, 4] : [2];
+  if (sheet) dividers.push(sheet.dividerY);
+  const bodyPanelH = sheet ? sheet.dividerY + 1 : panelH;
 
   items.push({
     id: 'box-artifacts',
@@ -107,7 +109,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
 
   if (!isStorage && tab === 'media') {
     const scrollY = panelTop + 3;
-    const scrollH = Math.max(4, panelH - 4);
+    const scrollH = Math.max(4, bodyPanelH - 4);
     const mediaList = state.artifacts.filter((a) => a.kind === 'image' || a.kind === 'video');
     const scrollItems = [];
     let contentRows = scrollH;
@@ -239,7 +241,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
 
   if (!isStorage && tab === 'files') {
     const scrollY = panelTop + 3;
-    const scrollH = Math.max(4, panelH - 4);
+    const scrollH = Math.max(4, bodyPanelH - 4);
     const fileList = state.artifacts.filter((a) => a.kind !== 'image' && a.kind !== 'video');
     const scrollItems = [];
     let y = 1;
@@ -404,7 +406,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
   });
 
   const scrollY = panelTop + 5;
-  const scrollH = Math.max(4, panelH - 6);
+  const scrollH = Math.max(4, bodyPanelH - 6);
 
   // Build recursive tree items (both folders AND files!) across cloud + all connected PC environments
   const buildTreeItems = (treeInnerW) => {

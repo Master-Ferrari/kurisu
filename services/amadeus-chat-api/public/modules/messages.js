@@ -1243,22 +1243,6 @@ export function buildMessageItems(ctx, innerW, viewH) {
     y += 2;
   }
 
-  if (state.pendingQuestion && state.pendingQuestion.sessionKey === state.activeKey) {
-    const qCnt = state.pendingQuestion.questions?.length || 1;
-    const btnTxt = qCnt > 1 ? `[? ответить на вопросы агента: ${qCnt}]` : '[? ответить на вопрос агента]';
-    items.push({
-      id: 'btn-open-pending-q',
-      type: 'button',
-      x: 2,
-      y,
-      text: btnTxt,
-      color: PALETTE.positive,
-      bg: PALETTE.codeBg,
-      onActivate: () => openAskQuestionModal(state.pendingQuestion),
-    });
-    y += 2;
-  }
-
   state.messageRowMap = rowMap;
   if (state.chatSearch) {
     state.chatSearch.matchRows = searchHighlight ? searchHighlight.matchRows : [];

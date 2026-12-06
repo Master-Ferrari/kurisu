@@ -1,5 +1,6 @@
 import { MIN_WINDOW_WIDTH, PaneLayout } from './modules/pane-layout.js';
 import { deliverPcApproval } from './modules/pc-approval.js';
+import { buildPaneSheet } from './modules/pane-sheet.js';
 import { PaneHistory } from './modules/pane-history.js';
 import { installPaneDrag } from './modules/pane-drag.js';
 import { FrameMono, textWidth, fitText, wrapWords } from '/app/framemono/index.js';
@@ -754,9 +755,128 @@ const approvalApi = (action, body = {}, signal) => api('/app/api/pc-approvals/' 
   method: 'POST', signal, body: JSON.stringify({ ...body, client: approvalClient }),
 });
 
+const localPcApprovals = [];
+let remotePcApprovals = [];
+const questionForms = new Map();
+
+function questionFormKey(sessionKey, qPayload) {
+  return `${sessionKey || ''}:${qPayload?.id || ''}`;
+}
+
+function getQuestionForm(pane) {
+  if (!pane || pane.rightView !== 'chat' || !pane.activeKey) return null;
+  const qPayload = pane.pendingQuestion;
+  if (!qPayload || !Array.isArray(qPayload.questions) || !qPayload.questions.length) return null;
+  const key = questionFormKey(pane.activeKey, qPayload);
+  let form = questionForms.get(key);
+  if (!form || form.questions !== qPayload.questions) {
+    form = {
+      key,
+      sessionKey: pane.activeKey,
+      id: qPayload.id || '',
+      isElicitation: Boolean(qPayload.isElicitation),
+      questions: qPayload.questions,
+      answers: qPayload.questions.map((q) => (q.multiSelect ? [] : '')),
+      others: qPayload.questions.map(() => ''),
+      otherChecked: qPayload.questions.map(() => false),
+      busy: false,
+      collapsed: false,
+    };
+    questionForms.set(key, form);
+  }
+  return form;
+}
+
+function clearQuestionFormsForSession(sessionKey) {
+  if (!sessionKey) return;
+  const prefix = `${sessionKey}:`;
+  for (const k of questionForms.keys()) {
+    if (k.startsWith(prefix)) questionForms.delete(k);
+  }
+}
+
+async function submitQuestionForm(form, pane) {
+  if (!form || form.busy) return;
+  const targetKey = pane?.activeKey || form.sessionKey || state.activeKey;
+  if (!targetKey) return;
+  const structuredAnswers = [];
+  const fallbackLines = [];
+  let answeredCount = 0;
+
+  form.questions.forEach((q, qi) => {
+    const picked = form.answers[qi];
+    const otherOn = Boolean(form.otherChecked[qi]);
+    const custom = otherOn ? (form.others[qi] || '').trim() : '';
+    const optLabelFor = (val) => {
+      const idx = Array.isArray(q.optionValues) ? q.optionValues.indexOf(String(val)) : -1;
+      return idx >= 0 && q.options?.[idx] ? q.options[idx] : String(val);
+    };
+
+    if (q.multiSelect) {
+      const arr = Array.isArray(picked) ? [...picked] : [];
+      structuredAnswers.push({ selected: arr, otherChecked: otherOn, otherText: custom });
+      const displayArr = arr.map(optLabelFor);
+      if (custom) displayArr.push(custom);
+      if (displayArr.length) {
+        answeredCount++;
+        fallbackLines.push(form.questions.length > 1 ? `${qi + 1}. ${q.question}: ${displayArr.join(', ')}` : displayArr.join(', '));
+      }
+    } else {
+      const selStr = !otherOn && typeof picked === 'string' ? picked : '';
+      structuredAnswers.push({ selected: selStr, otherChecked: otherOn, otherText: custom });
+      const ansDisplay = custom || (selStr ? optLabelFor(selStr) : '');
+      if (ansDisplay) {
+        answeredCount++;
+        fallbackLines.push(form.questions.length > 1 ? `${qi + 1}. ${q.question}: ${ansDisplay}` : ansDisplay);
+      }
+    }
+  });
+
+  if (!answeredCount) {
+    showNotice('выбери хотя бы один вариант или введи свой ответ');
+    return;
+  }
+
+  form.busy = true;
+  draw();
+  try {
+    const res = await api('/app/api/sessions/answer', {
+      method: 'POST',
+      body: JSON.stringify({
+        sessionKey: targetKey,
+        questionId: form.id || '',
+        answers: structuredAnswers,
+        action: 'accept',
+      }),
+    });
+    clearQuestionFormsForSession(targetKey);
+    for (const p of panes.values()) {
+      if (p.activeKey === targetKey) p.pendingQuestion = null;
+    }
+    const targetSess = state.sessions.find((s) => s.key === targetKey);
+    if (targetSess) targetSess.pendingQuestion = null;
+    draw();
+    if (res?.mode === 'fallback' && fallbackLines.length) {
+      await sendMessage(fallbackLines.join('\n'), { pane: pane || state });
+    }
+  } catch (err) {
+    form.busy = false;
+    draw();
+    showNotice('ошибка отправки ответа: ' + err.message);
+  }
+}
+
 function showPcApproval(prompt, remote) {
+  if (!prompt?.id) return;
+  if (!remote) {
+    const existing = localPcApprovals.find((p) => p.id === prompt.id);
+    if (existing) {
+      Object.assign(existing, prompt, { remote: false });
+    } else {
+      localPcApprovals.push({ ...prompt, remote: false, collapsed: false, busy: false });
+    }
+  }
   state.screen = 'main';
-  state.modal = { ...prompt, kind: 'approval', remote };
   playSfx('approval');
   notifyUser('Amadeus · подтверждение команды', pcDisplayName(prompt, state.me?.devices, 'команда на пк'));
   draw();
@@ -768,13 +888,120 @@ async function syncPcApprovals() {
   const seq = ++approvalSync;
   const { prompts } = await approvalApi('pending');
   if (seq !== approvalSync || !state.authed) return;
-  const current = state.modal;
-  if (current?.kind === 'approval' && (!current.remote || prompts.some(p => p.id === current.id))) return;
-  if (prompts.length) showPcApproval(prompts[0], true);
-  else if (current?.kind === 'approval' && current.remote) {
-    state.modal = null;
-    draw();
+  const list = Array.isArray(prompts) ? prompts : [];
+  const prevById = new Map(remotePcApprovals.map((p) => [p.id, p]));
+  let newlyArrived = null;
+  const next = list.map((p) => {
+    const prev = prevById.get(p.id);
+    if (!prev && !newlyArrived) newlyArrived = p;
+    return {
+      ...p,
+      remote: true,
+      collapsed: prev ? Boolean(prev.collapsed) : false,
+      busy: prev ? Boolean(prev.busy) : false,
+    };
+  });
+  const changed =
+    next.length !== remotePcApprovals.length ||
+    next.some((p, i) => remotePcApprovals[i]?.id !== p.id);
+  remotePcApprovals = next;
+  if (newlyArrived) {
+    state.screen = 'main';
+    playSfx('approval');
+    notifyUser('Amadeus · подтверждение команды', pcDisplayName(newlyArrived, state.me?.devices, 'команда на пк'));
   }
+  if (changed || newlyArrived) draw();
+}
+
+function removePcApprovalById(id, remote) {
+  if (remote) {
+    remotePcApprovals = remotePcApprovals.filter((p) => p.id !== id);
+  } else {
+    const idx = localPcApprovals.findIndex((p) => p.id === id);
+    if (idx >= 0) localPcApprovals.splice(idx, 1);
+  }
+}
+
+function getPaneApproval(pane) {
+  const all = [];
+  const seen = new Set();
+  for (const p of [...localPcApprovals, ...remotePcApprovals]) {
+    if (!p?.id || seen.has(p.id)) continue;
+    seen.add(p.id);
+    all.push(p);
+  }
+  if (!all.length) return null;
+  if (pane.rightView === 'chat' && pane.activeKey) {
+    const exact = all.find((p) => p.sessionKey && p.sessionKey === pane.activeKey);
+    if (exact) return exact;
+  }
+  if (pane.paneId === layout.active) {
+    const openChatKeys = new Set(
+      [...panes.values()]
+        .filter((p) => p.rightView === 'chat' && p.activeKey)
+        .map((p) => p.activeKey)
+    );
+    const orphan = all.find((p) => !p.sessionKey || !openChatKeys.has(p.sessionKey));
+    if (orphan) return orphan;
+  }
+  return null;
+}
+
+function resolvePaneSheet(pane, width, height, minTopY) {
+  if (editingLayout) return null;
+  const approval = getPaneApproval(pane);
+  if (approval) {
+    const isDifferentPane = pane.rightView !== 'chat' || !approval.sessionKey || pane.activeKey !== approval.sessionKey;
+    const sessTitle = isDifferentPane && approval.sessionKey
+      ? state.sessions.find((s) => s.key === approval.sessionKey)?.title || ''
+      : '';
+    return buildPaneSheet({
+      kind: 'approval',
+      width,
+      height,
+      minTopY,
+      collapsed: Boolean(approval.collapsed),
+      PALETTE,
+      textWidth,
+      fitText,
+      wrapWords,
+      prompt: approval,
+      sessionTitle: sessTitle,
+      deviceDisplay: pcDisplayName(approval, state.me?.devices, ''),
+      onToggleCollapse: () => {
+        approval.collapsed = !approval.collapsed;
+        draw();
+      },
+      onDecision: (decision) => respondToPcApproval(approval, decision),
+    });
+  }
+  const qForm = getQuestionForm(pane);
+  if (qForm) {
+    return buildPaneSheet({
+      kind: 'question',
+      width,
+      height,
+      minTopY,
+      collapsed: Boolean(qForm.collapsed),
+      PALETTE,
+      textWidth,
+      fitText,
+      wrapWords,
+      form: qForm,
+      draw,
+      onToggleCollapse: () => {
+        qForm.collapsed = !qForm.collapsed;
+        draw();
+      },
+      onSubmit: () => submitQuestionForm(qForm, pane),
+      onFocusInput: (id) => setTimeout(() => {
+        const view = paneView(pane);
+        if (view?.focus) view.focus(id);
+        else frame.focus(id);
+      }, 0),
+    });
+  }
+  return null;
 }
 
 async function handleNativeApproval(req) {
@@ -810,6 +1037,7 @@ async function respondToPcApproval(m, decision) {
   const allowSession = !m.onceOnly && Boolean(m.sessionKey || !m.remote);
   if (m.busy || (decision === 'session' && !allowSession)) return;
   m.busy = true;
+  draw();
   try {
     const targetSessionKey = m.sessionKey || activeSession()?.key;
     if (m.remote) {
@@ -825,9 +1053,9 @@ async function respondToPcApproval(m, decision) {
         if (!targetSess?.autoApprove) patchSession(targetSessionKey, { autoApprove: true });
       }
     }
-    if (state.modal === m) state.modal = null;
+    removePcApprovalById(m.id, m.remote);
   } catch (err) {
-    if (err.status === 404 && state.modal === m) state.modal = null;
+    if (err.status === 404) removePcApprovalById(m.id, m.remote);
     showNotice('ошибка подтверждения: ' + err.message);
   } finally {
     m.busy = false;
@@ -2131,6 +2359,10 @@ function buildChatPane(pane, rightW, chatBoxH, headerReserve, headerInset) {
 
   const csOpen = !editingLayout && Boolean(pane.chatSearch?.open);
   const dividerOffset = csOpen ? 4 : 2;
+  const msgTop = panelTop + dividerOffset + 1;
+  const sheet = resolvePaneSheet(pane, rightW, chatBoxH, msgTop + 1);
+  const dividers = csOpen ? [2, 4] : [2];
+  if (sheet) dividers.push(sheet.dividerY);
 
   items.push({
     id: 'box-chat',
@@ -2140,7 +2372,7 @@ function buildChatPane(pane, rightW, chatBoxH, headerReserve, headerInset) {
     width: rightW,
     height: chatBoxH,
     color: PALETTE.line,
-    dividers: csOpen ? [2, 4] : [2],
+    dividers,
   });
 
   if (!editingLayout && pane.activeKey) {
@@ -2171,9 +2403,9 @@ function buildChatPane(pane, rightW, chatBoxH, headerReserve, headerInset) {
   }
 
   // Integrate scrollbar into right border of box-chat (x=rightX+1, width=rightW-1 -> rail on col rightX+rightW-1)
-  const msgTop = panelTop + dividerOffset + 1;
   const msgScrollW = Math.max(2, rightW - 1);
-  const msgH = Math.max(1, panelTop + chatBoxH - 1 - msgTop);
+  const msgBottomY = sheet ? sheet.dividerY : panelTop + chatBoxH - 1;
+  const msgH = Math.max(1, msgBottomY - msgTop);
   if (!pane.activeKey) {
     const fullscreen = pane.sidebarCollapsed;
     if (fullscreen || pane.paneId === layout.active) {
@@ -2181,9 +2413,10 @@ function buildChatPane(pane, rightW, chatBoxH, headerReserve, headerInset) {
       const width = Math.max(1, Math.min(textWidth(text), rightW - 2));
       items.push({ id: 'empty-pane', type: fullscreen ? 'button' : 'text', text, width,
         x: Math.max(1, Math.floor((rightW - width) / 2)),
-        y: Math.max(0, Math.min(chatBoxH - 2, Math.floor(chatBoxH / 2))), color: PALETTE.muted,
+        y: Math.max(msgTop, Math.min(msgBottomY - 1, Math.floor((msgTop + msgBottomY) / 2))), color: PALETTE.muted,
         onActivate: fullscreen ? showFullscreenChatList : undefined });
     }
+    if (sheet) items.push(...sheet.items);
     return items;
   }
   const msgBuilt = buildMessageItemsMod(getUiCtx(pane), msgScrollW - 1, msgH);
@@ -2198,6 +2431,7 @@ function buildChatPane(pane, rightW, chatBoxH, headerReserve, headerInset) {
     contentRows: msgBuilt.contentRows,
     items: msgBuilt.items,
   });
+  if (sheet) items.push(...sheet.items);
 
   // Render inline Ctrl+F search bar AFTER buildMessageItems so matchRows count is fresh!
   if (csOpen) {
@@ -2371,12 +2605,23 @@ function buildPaneWorkspace(rect) {
       : pane.rightView === 'console' ? 'консоль' : pane.rightView === 'storage' ? 'обзор сред' : 'артефакты';
     const nav = [];
     const headerInset = editingLayout ? 0 : buildPaneNavigation(pane, nav);
-    let content = chat ? buildChatPane(pane, width, height, headerReserve, headerInset)
-      : pane.rightView === 'console' ? [
-        { id: 'console-box', type: 'box', x: 0, y: 0, width, height, dividers: [2], color: PALETTE.line },
+    let content;
+    if (chat) {
+      content = buildChatPane(pane, width, height, headerReserve, headerInset);
+    } else if (pane.rightView === 'console') {
+      const sheet = resolvePaneSheet(pane, width, height, 4);
+      const screenH = Math.max(1, (sheet ? sheet.dividerY : height - 1) - 3);
+      content = [
+        { id: 'console-box', type: 'box', x: 0, y: 0, width, height, dividers: sheet ? [2, sheet.dividerY] : [2], color: PALETTE.line },
         { id: 'console-title', type: 'text', x: 2 + headerInset, y: 1, text: 'консоль', color: PALETTE.positive },
-        { id: 'console-screen', type: 'console', x: 1, y: 3, width: Math.max(1, width - 2), height: Math.max(1, height - 4) },
-      ] : buildArtifactsPaneItemsMod(getUiCtx(pane), 0, 0, width, height, headerReserve, headerInset);
+        { id: 'console-screen', type: 'console', x: 1, y: 3, width: Math.max(1, width - 2), height: screenH },
+        ...(sheet ? sheet.items : []),
+      ];
+    } else {
+      const sheet = resolvePaneSheet(pane, width, height, pane.rightView === 'storage' ? 6 : 4);
+      content = buildArtifactsPaneItemsMod(getUiCtx(pane), 0, 0, width, height, headerReserve, headerInset, sheet);
+      if (sheet) content.push(...sheet.items);
+    }
     content.push(...nav);
     if (editingLayout) {
       content = content.filter(item => item.y !== 1);
@@ -5522,19 +5767,11 @@ async function openMarkdownArtifactByPath(absPath, label = '') {
 
 function openAskQuestionModal(qPayload) {
   if (!qPayload || !Array.isArray(qPayload.questions) || !qPayload.questions.length) return;
-  const answers = qPayload.questions.map((q) => (q.multiSelect ? [] : ''));
-  const others = qPayload.questions.map(() => '');
-  const otherChecked = qPayload.questions.map(() => false);
-  state.modal = {
-    kind: 'ask-question',
-    id: qPayload.id || '',
-    isElicitation: Boolean(qPayload.isElicitation),
-    questions: qPayload.questions,
-    answers,
-    others,
-    otherChecked,
-    busy: false,
-  };
+  const targetKey = qPayload.sessionKey || state.activeKey;
+  if (!targetKey) return;
+  const key = questionFormKey(targetKey, qPayload);
+  const existing = questionForms.get(key);
+  if (existing) existing.collapsed = false;
   draw();
 }
 
@@ -5735,7 +5972,7 @@ async function flushQueueForSession(sessionKey) {
 }
 
 async function sendMessage(overrideText = null, opts = null) {
-  const pane = state;
+  const pane = opts?.pane || state;
   if (pane.rightView !== 'chat' || !pane.activeKey || (pane.streamingRunId && !opts?.defer && !opts?.sendNow) || isLegacyActive()) return;
   const isOverride = typeof overrideText === 'string';
   const text = (isOverride ? overrideText : pane.composerText).trim();
@@ -6161,14 +6398,13 @@ async function handleStreamEvent(eventName, rawData) {
       for (const pane of matching) pane.pendingQuestion = p.question?.questions?.length ? p.question : null;
       const targetSess = state.sessions.find((x) => x.key === p.sessionKey) || null;
       if (!p.question?.questions?.length) {
+        clearQuestionFormsForSession(p.sessionKey);
         if (targetSess) targetSess.pendingQuestion = null;
-        if (p.sessionKey === state.activeKey) {
-          state.pendingQuestion = null;
-          if (state.modal?.kind === 'ask-question') state.modal = null;
-        }
+        if (p.sessionKey === state.activeKey) state.pendingQuestion = null;
         draw();
         return;
       }
+      clearQuestionFormsForSession(p.sessionKey);
       if (targetSess) targetSess.pendingQuestion = p.question;
       playSfx('question');
       const qCount = p.question.questions.length;
@@ -6179,12 +6415,8 @@ async function handleStreamEvent(eventName, rawData) {
         firstQ || `нужен ответ (${qCount})`,
         { force: p.sessionKey !== state.activeKey }
       );
-      if (!editingLayout && state.rightView === 'chat' && p.sessionKey === state.activeKey) {
-        state.pendingQuestion = p.question;
-        openAskQuestionModal(p.question);
-      } else {
-        draw();
-      }
+      if (p.sessionKey === state.activeKey) state.pendingQuestion = p.question;
+      draw();
       return;
     }
     if (eventName === 'chat' && ['final', 'aborted', 'error'].includes(p.state)) {
@@ -6786,8 +7018,9 @@ async function _initAsync() {
     window.runtime?.EventsOn('amadeus:folder', (st) => updatePcStatus(st));
     window.runtime?.EventsOn('amadeus:approval', handleNativeApproval);
     window.runtime?.EventsOn('amadeus:approval-ended', id => {
-      if (state.modal?.kind === 'approval' && !state.modal.remote && state.modal.id === id) {
-        state.modal = null;
+      const before = localPcApprovals.length;
+      removePcApprovalById(id, false);
+      if (localPcApprovals.length !== before) {
         draw();
         syncPcApprovals().catch(() => {});
       }
