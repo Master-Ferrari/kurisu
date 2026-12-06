@@ -819,9 +819,10 @@ func bridgeHTTPMcpStream(ctx context.Context, cfg McpServerConfig, in io.Reader,
 			}
 		}
 
+		reqCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
+		defer cancel()
+
 		doPost := func(u string) (*http.Response, error) {
-			reqCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
-			defer cancel()
 			req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, u, bytes.NewReader(rawLine))
 			if err != nil {
 				return nil, err
@@ -882,12 +883,14 @@ func bridgeHTTPMcpStream(ctx context.Context, cfg McpServerConfig, in io.Reader,
 			scanner := bufio.NewScanner(resp.Body)
 			scanner.Buffer(make([]byte, 0, 64*1024), maxMcpLineBytes)
 			var dataLines []string
+			emitted := false
 			flush := func() {
 				if len(dataLines) == 0 {
 					return
 				}
 				writeLine([]byte(strings.Join(dataLines, "\n")))
 				dataLines = dataLines[:0]
+				emitted = true
 			}
 			for scanner.Scan() {
 				line := strings.TrimSuffix(scanner.Text(), "\r")
@@ -900,11 +903,18 @@ func bridgeHTTPMcpStream(ctx context.Context, cfg McpServerConfig, in io.Reader,
 				}
 			}
 			flush()
+			if !emitted && scanner.Err() != nil {
+				writeRPCError(envelope.ID, -32000, "ошибка чтения SSE MCP: "+scanner.Err().Error())
+			}
 			return
 		}
 
 		bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxMcpLineBytes))
-		if err != nil || len(bytes.TrimSpace(bodyBytes)) == 0 {
+		if err != nil {
+			writeRPCError(envelope.ID, -32000, "ошибка чтения ответа HTTP MCP: "+err.Error())
+			return
+		}
+		if len(bytes.TrimSpace(bodyBytes)) == 0 {
 			return
 		}
 		// Normalize to single-line JSON

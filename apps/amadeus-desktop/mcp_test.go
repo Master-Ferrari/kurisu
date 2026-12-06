@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestMcpValidationAndImport(t *testing.T) {
@@ -113,17 +114,16 @@ func TestMcpHttpStreamableAndSseProbe(t *testing.T) {
 		}
 		switch req.Method {
 		case "initialize":
-			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Type", "text/event-stream")
 			w.Header().Set("Mcp-Session-Id", "sess-42")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"jsonrpc": "2.0",
-				"id":      req.ID,
-				"result": map[string]any{
-					"protocolVersion": "2024-11-05",
-					"capabilities":    map[string]any{"tools": map[string]any{}},
-					"serverInfo":      map[string]any{"name": "mock-http-mcp", "version": "1.2.3"},
-				},
-			})
+			w.WriteHeader(http.StatusOK)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			// Simulate uvicorn/FastMCP flushing SSE headers before writing the body chunk
+			time.Sleep(40 * time.Millisecond)
+			payload := `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"mock-http-mcp","version":"1.2.3"}}}`
+			_, _ = fmt.Fprintf(w, "event: message\ndata: %s\n\n", payload)
 		case "notifications/initialized":
 			w.WriteHeader(http.StatusAccepted)
 		case "tools/list":
