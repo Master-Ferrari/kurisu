@@ -1212,7 +1212,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
 
     // Finalize right-aligned user bubble: draw right vertical rail + header + mirrored footer
     const rawTs = m.timestamp ? formatShortTime(m.timestamp) : '';
-    const tsLabel = isQueued ? (m.queueError || 'отправится позже') : rawTs ? (m.editedAt ? `${rawTs} · ред.` : rawTs) : m.editedAt ? 'ред.' : '';
+    const tsLabel = isQueued ? (m.queueError || 'отправится позже - агент занят') : rawTs ? (m.editedAt ? `${rawTs} · ред.` : rawTs) : m.editedAt ? 'ред.' : '';
     if (alignRight) {
       for (let ry = bodyStartY; ry < y; ry++) {
         items.push({ id: `mrr-${idx}-${ry}`, type: 'text', x: rightRailX - 1, y: ry, width: 2, text: ' │', color: railColor });
