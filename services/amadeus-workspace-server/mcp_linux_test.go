@@ -23,15 +23,26 @@ func newTestSSHLink(t *testing.T, onChannel func(ssh.NewChannel)) (ssh.Conn, fun
 	if err != nil {
 		t.Fatal(err)
 	}
-	c1, c2 := net.Pipe()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
 	srvCfg := &ssh.ServerConfig{NoClientAuth: true}
 	srvCfg.AddHostKey(signer)
 	cliCfg := &ssh.ClientConfig{HostKeyCallback: ssh.InsecureIgnoreHostKey()}
 
 	srvDone := make(chan *ssh.ServerConn, 1)
 	go func() {
+		c1, err := ln.Accept()
+		if err != nil {
+			srvDone <- nil
+			return
+		}
 		sc, chans, reqs, err := ssh.NewServerConn(c1, srvCfg)
 		if err != nil {
+			_ = c1.Close()
 			srvDone <- nil
 			return
 		}
@@ -44,6 +55,10 @@ func newTestSSHLink(t *testing.T, onChannel func(ssh.NewChannel)) (ssh.Conn, fun
 		srvDone <- sc
 	}()
 
+	c2, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
 	cc, chans, reqs, err := ssh.NewClientConn(c2, "test", cliCfg)
 	if err != nil {
 		t.Fatal(err)

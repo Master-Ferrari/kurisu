@@ -25,7 +25,7 @@ jobs:
 
       - name: Test & Build amadeus-workspace-server (linux/amd64)
         run: |
-          go test -v ./...
+          go test -timeout 30s -v ./...
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o amadeus-workspace-server .
 
       - name: Upload workspace-server artifact
