@@ -90,8 +90,9 @@ test('expanded approval sheet places divider, collapse button, command scroll, a
   assert.equal(fallbackSheet.items.some((i) => i.id === 'ap-auto'), false);
 });
 
-test('expanded question sheet renders options, other input, collapse button, and submit button inside pane bounds', () => {
+test('expanded question sheet renders options, other input, collapse button, submit, and decline buttons inside pane bounds', () => {
   let submitted = 0;
+  let declined = 0;
   const form = {
     id: 'q1',
     questions: [
@@ -112,19 +113,25 @@ test('expanded question sheet renders options, other input, collapse button, and
     form,
     onToggleCollapse: () => {},
     onSubmit: () => { submitted++; },
+    onDecline: () => { declined++; },
     draw: () => {},
   });
   assert.ok(sheet);
   const toggle = sheet.items.find((i) => i.id === 'sheet-toggle');
   const send = sheet.items.find((i) => i.id === 'aq-send');
+  const decline = sheet.items.find((i) => i.id === 'aq-decline');
   const scroll = sheet.items.find((i) => i.id === 'aq-scroll');
   assert.equal(toggle.text, '[свернуть]');
   assert.equal(send.text, '[отправить ответ]');
+  assert.equal(decline.text, '[не буду отвечать]');
   assert.equal(send.y, 24);
+  assert.equal(decline.y, 24);
   const opt0 = scroll.items.find((i) => i.id === 'aq-opt-0-0');
   assert.ok(opt0);
   opt0.onActivate();
   assert.equal(form.answers[0], 'красный');
   send.onActivate();
+  decline.onActivate();
   assert.equal(submitted, 1);
+  assert.equal(declined, 1);
 });

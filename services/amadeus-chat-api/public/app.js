@@ -866,6 +866,36 @@ async function submitQuestionForm(form, pane) {
   }
 }
 
+async function declineQuestionForm(form, pane) {
+  if (!form || form.busy) return;
+  const targetKey = pane?.activeKey || form.sessionKey || state.activeKey;
+  if (!targetKey) return;
+  form.busy = true;
+  draw();
+  try {
+    await api('/app/api/sessions/answer', {
+      method: 'POST',
+      body: JSON.stringify({
+        sessionKey: targetKey,
+        questionId: form.id || '',
+        answers: [],
+        action: 'cancel',
+      }),
+    });
+    clearQuestionFormsForSession(targetKey);
+    for (const p of panes.values()) {
+      if (p.activeKey === targetKey) p.pendingQuestion = null;
+    }
+    const targetSess = state.sessions.find((s) => s.key === targetKey);
+    if (targetSess) targetSess.pendingQuestion = null;
+    draw();
+  } catch (err) {
+    form.busy = false;
+    draw();
+    showNotice('ошибка отмены вопроса: ' + err.message);
+  }
+}
+
 function showPcApproval(prompt, remote) {
   if (!prompt?.id) return;
   if (!remote) {
@@ -994,6 +1024,7 @@ function resolvePaneSheet(pane, width, height, minTopY) {
         draw();
       },
       onSubmit: () => submitQuestionForm(qForm, pane),
+      onDecline: () => declineQuestionForm(qForm, pane),
       onFocusInput: (id) => setTimeout(() => {
         const view = paneView(pane);
         if (view?.focus) view.focus(id);

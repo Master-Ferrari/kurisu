@@ -265,7 +265,7 @@ export function buildPaneSheet(opts) {
   }
 
   if (kind === 'question') {
-    const { form, onSubmit, onFocusInput, draw } = opts;
+    const { form, onSubmit, onDecline, onFocusInput, draw } = opts;
     if (!form || !Array.isArray(form.questions) || !form.questions.length) return null;
 
     if (!Array.isArray(form.otherChecked)) {
@@ -386,11 +386,38 @@ export function buildPaneSheet(opts) {
       }
     });
 
+    const sendTxt = form.busy ? '[отправка…]' : '[отправить ответ]';
+    const declineTxt = '[не буду отвечать]';
+    const rawButtons = [
+      {
+        id: 'aq-send',
+        type: 'button',
+        text: sendTxt,
+        width: textWidth(sendTxt),
+        disabled: Boolean(form.busy),
+        color: PALETTE.positive,
+        onActivate: onSubmit,
+      },
+      ...(onDecline
+        ? [{
+            id: 'aq-decline',
+            type: 'button',
+            text: declineTxt,
+            width: textWidth(declineTxt),
+            disabled: Boolean(form.busy),
+            color: PALETTE.muted,
+            onActivate: onDecline,
+          }]
+        : []),
+    ];
+    const btnRows = layoutButtonRows(rawButtons, innerX, innerW);
+
     const contentRows = Math.max(1, sy > 0 ? sy - 1 : 1);
-    const wantGap = maxBodyH >= 5 ? 1 : 0;
-    const maxScrollH = Math.max(1, Math.min(Math.floor(height * 0.55), maxBodyH - 2 - wantGap));
+    const fixedRows = 1 + btnRows.length;
+    const wantGap = maxBodyH >= fixedRows + 2 ? 1 : 0;
+    const maxScrollH = Math.max(1, Math.min(Math.floor(height * 0.55), maxBodyH - fixedRows - wantGap));
     const scrollH = Math.max(1, Math.min(contentRows, maxScrollH));
-    const bodyHeight = Math.min(maxBodyH, 1 + scrollH + wantGap + 1);
+    const bodyHeight = Math.min(maxBodyH, 1 + scrollH + wantGap + btnRows.length);
     const dividerY = height - 1 - bodyHeight - 1;
     if (dividerY < minTopY) return null;
 
@@ -402,7 +429,6 @@ export function buildPaneSheet(opts) {
       runs.push({ text: fitText(` · ${form.questions.length}`, headerAvailW - baseW, true), color: PALETTE.muted });
     }
 
-    const sendTxt = form.busy ? '[отправка…]' : '[отправить ответ]';
     const items = [
       {
         id: 'sheet-title',
@@ -433,17 +459,14 @@ export function buildPaneSheet(opts) {
         contentRows: Math.max(scrollH, contentRows),
         items: scrollItems,
       },
-      {
-        id: 'aq-send',
-        type: 'button',
-        x: innerX,
-        y: height - 2,
-        text: sendTxt,
-        disabled: Boolean(form.busy),
-        color: PALETTE.positive,
-        onActivate: onSubmit,
-      },
     ];
+
+    const btnStartY = height - 1 - btnRows.length;
+    btnRows.forEach((row, ri) => {
+      for (const b of row) {
+        items.push({ ...b, y: btnStartY + ri });
+      }
+    });
 
     return {
       kind,
