@@ -301,3 +301,50 @@ test("resolveExecutionWorkspace emits noproject hint for personal root VM and PC
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("hydrateMessage re-registers persisted files and artifacts in fresh mediaStore after server restart", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-rehydrate-media-"));
+  const owner = "332387588";
+  const userBase = path.join(tmp, "user-repos");
+  const ownerDir = path.join(userBase, owner);
+  fs.mkdirSync(ownerDir, { recursive: true });
+  const imgPath = path.join(ownerDir, "pic.png");
+  const mdPath = path.join(ownerDir, "notes.md");
+  fs.writeFileSync(imgPath, PNG_1X1);
+  fs.writeFileSync(mdPath, "# Notes\n");
+
+  const dbPath = path.join(tmp, "amadeus.db");
+  const db1 = createAmadeusDb({ dbPath });
+  const ms1 = createMediaStore({ openclawDir: path.join(tmp, ".openclaw"), userBase });
+  try {
+    const sess = db1.createSession(owner, { engine: "codex", title: "rehydrate" });
+    const regImg = ms1.registerFile(owner, "main", imgPath);
+    const regMd = ms1.registerFile(owner, "main", mdPath);
+    db1.appendMessage({
+      sessionKey: sess.key,
+      owner,
+      role: "user",
+      text: "смотри картинку",
+      files: [{ absPath: imgPath, ...regImg }],
+      artifacts: [{ name: "notes.md", path: mdPath, url: regMd.url, downloadUrl: regMd.downloadUrl }],
+    });
+    db1.close();
+
+    // Simulate server restart: brand-new empty mediaStore registry & fresh DB handle
+    const db2 = createAmadeusDb({ dbPath });
+    const ms2 = createMediaStore({ openclawDir: path.join(tmp, ".openclaw"), userBase });
+    assert.equal(ms2.getForOwner(regImg.token, owner), null, "fresh mediaStore must start empty");
+
+    const msgs = db2.listMessages(sess.key, {
+      resolveFile: (absPath, opts) => ms2.registerFile(owner, "main", absPath, opts),
+    });
+    assert.equal(msgs.length, 1);
+    assert.equal(msgs[0].files.length, 1);
+    assert.equal(msgs[0].files[0].url, regImg.url);
+    assert.ok(ms2.getForOwner(msgs[0].files[0].token, owner), "file token must be re-registered in fresh mediaStore");
+    assert.ok(ms2.getForOwner(msgs[0].artifacts[0].token, owner), "artifact token must be re-registered in fresh mediaStore");
+    db2.close();
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

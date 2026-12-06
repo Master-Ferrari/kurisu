@@ -326,11 +326,15 @@ export function createAmadeusDb({ dbPath }) {
     if (Array.isArray(rawFiles)) {
       for (const f of rawFiles) {
         if (!f || typeof f !== "object") continue;
+        if (f.absPath && typeof resolveFile === "function") {
+          const resolved = resolveFile(f.absPath, { filename: f.name, mime: f.mime });
+          if (resolved) {
+            files.push({ ...f, ...resolved });
+            continue;
+          }
+        }
         if (f.url && f.name) {
           files.push(f);
-        } else if (f.absPath && typeof resolveFile === "function") {
-          const resolved = resolveFile(f.absPath, { filename: f.name, mime: f.mime });
-          if (resolved) files.push(resolved);
         }
       }
     }
@@ -338,7 +342,23 @@ export function createAmadeusDb({ dbPath }) {
     const tools = safeJsonParse(row.tools_json, []);
     const execs = safeJsonParse(row.execs_json, []);
     const diffs = safeJsonParse(row.diffs_json, []);
-    const artifacts = safeJsonParse(row.artifacts_json, []);
+    const rawArtifacts = safeJsonParse(row.artifacts_json, []);
+    const artifacts = Array.isArray(rawArtifacts)
+      ? rawArtifacts.map((a) => {
+          if (a && typeof a === "object" && a.path && typeof resolveFile === "function") {
+            const resolved = resolveFile(a.path, { filename: a.name });
+            if (resolved) {
+              return {
+                ...a,
+                token: resolved.token,
+                url: resolved.url,
+                downloadUrl: resolved.downloadUrl,
+              };
+            }
+          }
+          return a;
+        })
+      : [];
     const origin = safeJsonParse(row.origin_json, null);
 
     return {
