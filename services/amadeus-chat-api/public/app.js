@@ -2802,7 +2802,7 @@ function buildPaneNavigation(pane, items) {
   return inset + 2;
 }
 
-function buildPaneWorkspace(rect) {
+function buildPaneWorkspace(rect, consoleRects = null) {
   paneGeometry = layout.geometry(rect, editingLayout);
   const positions = paneDrag.panePositions(paneGeometry);
   const { controls, dividers, grid } = paneGeometry;
@@ -2822,6 +2822,13 @@ function buildPaneWorkspace(rect) {
       content = buildChatPane(pane, width, height, headerReserve, headerInset);
     } else if (pane.rightView === 'console') {
       const sheet = resolvePaneSheet(pane, width, height, 4);
+      if (consoleRects && pane.console.session) {
+        const bodyBottom = sheet ? sheet.dividerY : height - 1;
+        const bodyH = Math.max(1, bodyBottom - 3);
+        const screenRect = { x: x + 1, y: y + 3, width: Math.max(1, width - 2), height: bodyH };
+        consoleRects.set(id, screenRect);
+        pane.console.lastRect = screenRect;
+      }
       content = buildConsolePaneItems(
         { loadConsoleDevices, connectConsole, disconnectConsole, enableLocalConsole, cycleConsoleMouse },
         pane,
@@ -3200,8 +3207,31 @@ function buildMainItems() {
     }
   }
 
+  const visibleConsoleRects = new Map();
   if (!narrowSwap) {
-    items.push(...buildPaneWorkspace({ x: rightX, y: panelTop, width: rightW, height: chatBoxH }));
+    items.push(...buildPaneWorkspace({ x: rightX, y: panelTop, width: rightW, height: chatBoxH }, visibleConsoleRects));
+  }
+  for (const pane of panes.values()) {
+    if (!pane.console?.session) continue;
+    const visibleRect = !narrowSwap && pane.rightView === 'console' ? visibleConsoleRects.get(pane.paneId) : null;
+    const r = visibleRect || pane.console.lastRect || {
+      x: rightX + 1,
+      y: panelTop + 3,
+      width: Math.max(1, rightW - 2),
+      height: Math.max(1, chatBoxH - 4),
+    };
+    items.push({
+      id: 'console-screen-' + pane.paneId,
+      type: 'console',
+      x: r.x,
+      y: r.y,
+      width: r.width,
+      height: r.height,
+      src: '/app/api/console/view?pane=' + encodeURIComponent(pane.paneId),
+      bg: PALETTE.background,
+      hidden: !visibleRect,
+      inactive: editingLayout || layout.active !== pane.paneId,
+    });
   }
   if (!narrowSwap) {
     const composerStart = items.length;

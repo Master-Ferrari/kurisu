@@ -1518,9 +1518,10 @@ export class FrameMono {
         el.src = nextSrc;
       }
       Object.assign(el.style, {
-        opacity: '1',
-        pointerEvents: 'auto',
-        zIndex: '4',
+        visibility: item.hidden ? 'hidden' : 'visible',
+        opacity: item.hidden ? '0' : item.inactive ? '0.7' : '1',
+        pointerEvents: item.hidden || item.inactive ? 'none' : 'auto',
+        zIndex: item.hidden ? '-1' : '5',
         border: '0',
         background: item.bg || this.palette.background,
       });

@@ -148,17 +148,6 @@ export function buildConsolePaneItems(ctx, pane, width, height, headerReserve = 
       onActivate: () => disconnectConsole(pane),
     });
 
-    items.push({
-      id: 'console-screen',
-      type: 'console',
-      x: 1,
-      y: 3,
-      width: Math.max(1, width - 2),
-      height: bodyH,
-      src: '/app/api/console/view?pane=' + encodeURIComponent(pane.paneId),
-      bg: PALETTE.background,
-    });
-
     if (sheet) items.push(...sheet.items);
     return items;
   }
