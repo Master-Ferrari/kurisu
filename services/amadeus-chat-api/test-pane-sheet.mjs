@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildPaneSheet } from './public/modules/pane-sheet.js';
+import { PaneLayout } from './public/modules/pane-layout.js';
 
 const PALETTE = {
   positive: '#ffb4d1',
@@ -135,3 +136,41 @@ test('expanded question sheet renders options, other input, collapse button, sub
   assert.equal(submitted, 1);
   assert.equal(declined, 1);
 });
+
+test('PaneLayout.nextChoice opens new panes when space exists and returns null when full', () => {
+  // Desktop 2x2: opens right, then splits active pane vertically, then fills remaining slot, then null
+  const desk = new PaneLayout();
+  desk.fitArea(140, 50, 8);
+  const c1 = desk.nextChoice();
+  assert.deepEqual(c1, { axis: 'x', side: 1, target: 1 });
+  const p2 = desk.add(c1);
+  assert.equal(p2, 2);
+  desk.active = p2;
+
+  const c2 = desk.nextChoice();
+  assert.deepEqual(c2, { axis: 'y', side: 1, target: 2 });
+  const p3 = desk.add(c2);
+  assert.equal(p3, 3);
+  desk.active = p3;
+
+  const c3 = desk.nextChoice();
+  assert.deepEqual(c3, { axis: 'y', side: 1, target: 1 });
+  const p4 = desk.add(c3);
+  assert.equal(p4, 4);
+
+  assert.equal(desk.nextChoice(), null);
+
+  // Portrait phone (1 col x 2 rows): opens below, then null
+  const phone = new PaneLayout();
+  phone.fitArea(45, 50, 8);
+  const pc1 = phone.nextChoice();
+  assert.deepEqual(pc1, { axis: 'y', side: 1, target: 1 });
+  assert.equal(phone.add(pc1), 2);
+  assert.equal(phone.nextChoice(), null);
+
+  // Small screen (1 col x 1 row): immediately null
+  const tiny = new PaneLayout();
+  tiny.fitArea(45, 30, 8);
+  assert.equal(tiny.nextChoice(), null);
+});
+

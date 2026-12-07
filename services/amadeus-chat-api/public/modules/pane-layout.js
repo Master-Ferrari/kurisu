@@ -93,6 +93,18 @@ export class PaneLayout {
     return id;
   }
 
+  nextChoice() {
+    const choices = this.choices();
+    if (!choices.length) return null;
+    // Prefer side-by-side (x) over stacked (y), splitting the active pane first,
+    // and placing the new pane on side 1 (right / bottom).
+    const score = (c) =>
+      (c.axis === 'x' ? 8 : 0) +
+      (c.target === this.active ? 4 : c.target !== null ? 2 : 0) +
+      (c.side === 1 ? 1 : 0);
+    return choices.reduce((best, c) => (score(c) > score(best) ? c : best), choices[0]);
+  }
+
   cellsWithout(id) {
     if (this.ids.length === 1 || !this.ids.includes(id)) return;
     const old = this.cells;

@@ -2010,6 +2010,9 @@ function buildSessionItems(innerW) {
               closeGlobalSearch();
               selectSession(s.key);
             },
+            onSecondaryActivate: () => {
+              if (openInNewPane(() => selectSession(s.key))) closeGlobalSearch();
+            },
           },
           {
             id: `gs-tr-${ti}`,
@@ -2070,6 +2073,14 @@ function buildSessionItems(innerW) {
             color: PALETTE.muted,
             label: `открыть совпадение в ${hit.title}`,
             onActivate: activateHit,
+            onSecondaryActivate: () => {
+              if (openInNewPane(() => selectSession(hit.sessionKey, {
+                jumpTo: {
+                  timestamp: hit.timestamp || 0,
+                  text: gsQ,
+                },
+              }))) closeGlobalSearch();
+            },
           },
           {
             id: `gs-ct-${ci}`,
@@ -2177,6 +2188,7 @@ function buildSessionItems(innerW) {
       color: isActive ? PALETTE.positive : PALETTE.muted,
       bg: isActive ? PALETTE.activeBg : undefined,
       onActivate: () => selectSession(s.key),
+      onSecondaryActivate: () => openInNewPane(() => selectSession(s.key)),
     });
     if (rightColW && innerW - rightColW - 1 >= btnX + titleBudget) {
       items.push({
@@ -2755,6 +2767,20 @@ function togglePaneEditor() {
   draw();
 }
 
+function openInNewPane(openFn) {
+  const choice = layout.nextChoice();
+  const id = choice ? layout.add(choice) : null;
+  if (!id) {
+    showNotice('негде открыть новое окно');
+    return false;
+  }
+  createPane(id);
+  editingLayout = false;
+  activatePane(id);
+  openFn();
+  return true;
+}
+
 function closePane(id) {
   if (layout.ids.length === 1) return;
   const pane = panes.get(id);
@@ -3110,6 +3136,9 @@ function buildMainItems() {
       width: Math.max(10, sidebarW - 4), fullHitWidth: true, text: state.pcMount?.consoleActive ? '[закрыть доступ к консоли]' : '[консоль]',
       color: state.rightView === 'console' ? PALETTE.positive : PALETTE.muted,
       onActivate: state.pcMount?.consoleActive ? () => getNative()?.stopConsole() : openConsoleView,
+      ...(!state.pcMount?.consoleActive && state.me?.consoleEnabled
+        ? { onSecondaryActivate: () => openInNewPane(() => openConsoleView()) }
+        : {}),
     });
     navItems.push(
       {
@@ -3122,6 +3151,9 @@ function buildMainItems() {
         color: selfActive ? PALETTE.positive : PALETTE.muted,
         bg: selfActive ? PALETTE.activeBg : undefined,
         onActivate: () => openSelfChat(),
+        onSecondaryActivate: () => {
+          if (selfChatKey()) openInNewPane(() => openSelfChat());
+        },
       },
       {
         id: 'btn-artifacts',
@@ -3133,6 +3165,7 @@ function buildMainItems() {
         color: artActive ? PALETTE.positive : PALETTE.muted,
         bg: artActive ? PALETTE.activeBg : undefined,
         onActivate: () => openArtifactsView(),
+        onSecondaryActivate: () => openInNewPane(() => openArtifactsView()),
       },
       {
         id: 'btn-storage',
@@ -3144,6 +3177,7 @@ function buildMainItems() {
         color: storageActive ? PALETTE.positive : PALETTE.muted,
         bg: storageActive ? PALETTE.activeBg : undefined,
         onActivate: () => openStorageView(),
+        onSecondaryActivate: () => openInNewPane(() => openStorageView()),
       }
     );
 

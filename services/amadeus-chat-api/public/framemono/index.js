@@ -451,6 +451,31 @@ function drawShadeRun(c, x, y, columns, cw, ch, color, gapLevel) {
   c.restore();
 }
 
+let globalTouchSuppressInstalled = false;
+let suppressGlobalClickUntil = 0;
+let suppressGlobalContextUntil = 0;
+
+function ensureGlobalTouchSuppress() {
+  if (globalTouchSuppressInstalled || typeof window === 'undefined') return;
+  globalTouchSuppressInstalled = true;
+  window.addEventListener('pointerdown', () => {
+    suppressGlobalClickUntil = 0;
+  }, true);
+  window.addEventListener('click', (e) => {
+    if (Date.now() < suppressGlobalClickUntil && e.isTrusted) {
+      suppressGlobalClickUntil = 0;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }
+  }, true);
+  window.addEventListener('contextmenu', (e) => {
+    if (Date.now() < suppressGlobalContextUntil) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }
+  }, true);
+}
+
 /** Fixed-cell canvas surface; all coordinates and widths are integer cells. */
 export class FrameMono {
   constructor({
@@ -533,9 +558,22 @@ export class FrameMono {
     this.applyPaletteVars();
 
     this.pressed = null;
+    this.middlePressId = null;
+    this.touchHold = null;
+    this.touchHoldTimer = null;
     this.touchMarquee = null;
     this.touchMarqueeTimer = null;
     this._suppressNextClick = 0;
+    this._suppressNextContextMenu = 0;
+    ensureGlobalTouchSuppress();
+    this.cancelTouchHold = () => {
+      clearTimeout(this.touchHoldTimer);
+      this.touchHoldTimer = null;
+      this.touchHold = null;
+      this.selection.style.userSelect = '';
+      this.selection.style.webkitUserSelect = '';
+      this.selection.style.webkitTouchCallout = '';
+    };
     this.cancelTouchMarquee = () => {
       clearTimeout(this.touchMarqueeTimer);
       this.touchMarqueeTimer = null;
@@ -546,7 +584,34 @@ export class FrameMono {
       this.selection.style.userSelect = '';
       this.selection.style.webkitUserSelect = '';
     };
+    if (this.scrollHost) {
+      this.onHostScroll = () => {
+        if (this.touchHold) this.cancelTouchHold();
+        if (this.touchMarquee) this.cancelTouchMarquee();
+      };
+      this.scrollHost.addEventListener('scroll', this.onHostScroll, { passive: true });
+    }
+    this.selection.addEventListener('mousedown', (e) => {
+      if (e.button !== 1) return;
+      const { x, y } = this.cellAt(e);
+      const hit = this.hitAt(x, y);
+      if (hit && !hit.disabled && hit.onSecondaryActivate) {
+        e.preventDefault();
+      }
+    });
     this.selection.addEventListener('pointerdown', (e) => {
+      if (e.button === 1) {
+        const { x, y } = this.cellAt(e);
+        const hit = this.hitAt(x, y);
+        if (hit && !hit.disabled && hit.onSecondaryActivate) {
+          this.middlePressId = hit.id;
+          this.pressed = { id: hit.id };
+          this.paint();
+        } else {
+          this.middlePressId = null;
+        }
+        return;
+      }
       if (e.button !== 0) return;
       const { x, y } = this.cellAt(e);
       const hit = this.hitAt(x, y);
@@ -555,28 +620,94 @@ export class FrameMono {
         this.paint();
       }
       if (e.pointerType === 'touch' || e.pointerType === 'pen') {
+        this.cancelTouchHold();
         this.cancelTouchMarquee();
-        const mHit = this.marqueeAt(x, y);
-        if (mHit) {
+        if (hit && !hit.disabled && hit.onSecondaryActivate) {
           this.selection.style.userSelect = 'none';
           this.selection.style.webkitUserSelect = 'none';
-          const tm = { clientX: e.clientX, clientY: e.clientY, item: mHit, active: false };
-          this.touchMarquee = tm;
-          this.touchMarqueeTimer = setTimeout(() => {
-            if (this.disposed || this.touchMarquee !== tm) return;
-            tm.active = true;
-            this._suppressNextClick = Date.now() + 600;
+          this.selection.style.webkitTouchCallout = 'none';
+          const th = { id: hit.id, pointerId: e.pointerId, clientX: e.clientX, clientY: e.clientY, fired: false };
+          this.touchHold = th;
+          this.touchHoldTimer = setTimeout(() => {
+            if (this.disposed || this.touchHold !== th) return;
+            th.fired = true;
+            const until = Date.now() + 700;
+            this._suppressNextClick = until;
+            this._suppressNextContextMenu = until;
+            suppressGlobalClickUntil = until;
+            suppressGlobalContextUntil = until;
             try { window.getSelection()?.removeAllRanges(); } catch {}
-            if (this.pressed) this.pressed = null;
-            this.setMarqueeTarget(tm.item, true);
-          }, 260);
+            if (this.pressed) {
+              this.pressed = null;
+              this.paint();
+            }
+            const current = this.items.find((i) => i.id === th.id);
+            this.cancelTouchHold();
+            if (current && !current.disabled) current.onSecondaryActivate?.(e);
+          }, 420);
+        } else {
+          const mHit = this.marqueeAt(x, y);
+          if (mHit) {
+            this.selection.style.userSelect = 'none';
+            this.selection.style.webkitUserSelect = 'none';
+            const tm = { clientX: e.clientX, clientY: e.clientY, item: mHit, active: false };
+            this.touchMarquee = tm;
+            this.touchMarqueeTimer = setTimeout(() => {
+              if (this.disposed || this.touchMarquee !== tm) return;
+              tm.active = true;
+              this._suppressNextClick = Date.now() + 600;
+              try { window.getSelection()?.removeAllRanges(); } catch {}
+              if (this.pressed) this.pressed = null;
+              this.setMarqueeTarget(tm.item, true);
+            }, 260);
+          }
         }
       }
     });
+    this.selection.addEventListener('pointerup', (e) => {
+      if (e.button !== 1 || !this.middlePressId) return;
+      const pressId = this.middlePressId;
+      this.middlePressId = null;
+      const { x, y } = this.cellAt(e);
+      const hit = this.hitAt(x, y);
+      if (hit && !hit.disabled && hit.onSecondaryActivate && hit.id === pressId) {
+        e.preventDefault();
+        e.stopPropagation();
+        hit.onSecondaryActivate(e);
+      }
+    });
+    this.selection.addEventListener('auxclick', (e) => {
+      if (e.button !== 1) return;
+      const { x, y } = this.cellAt(e);
+      const hit = this.hitAt(x, y);
+      if (hit && !hit.disabled && hit.onSecondaryActivate) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    });
     this.selection.addEventListener('contextmenu', (e) => {
-      if (this.touchMarquee) e.preventDefault();
+      if (this.touchMarquee || this.touchHold || Date.now() < this._suppressNextContextMenu) {
+        e.preventDefault();
+        return;
+      }
+      const { x, y } = this.cellAt(e);
+      const hit = this.hitAt(x, y);
+      if (hit && !hit.disabled && hit.onSecondaryActivate) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.pointerType !== 'touch') hit.onSecondaryActivate(e);
+      }
     });
     this.releaseHold = () => {
+      this.middlePressId = null;
+      if (this.touchHold) {
+        if (this.touchHold.fired) {
+          const until = Date.now() + 700;
+          this._suppressNextClick = until;
+          this._suppressNextContextMenu = until;
+        }
+        this.cancelTouchHold();
+      }
       if (this.touchMarquee) {
         if (this.touchMarquee.active) this._suppressNextClick = Date.now() + 500;
         this.cancelTouchMarquee();
@@ -595,7 +726,11 @@ export class FrameMono {
     window.addEventListener('keyup', this.releaseKey);
 
     this.selection.addEventListener('pointermove', (e) => {
-      if (e.pointerType === 'touch') {
+      if (e.pointerType === 'touch' || e.pointerType === 'pen') {
+        if (this.touchHold && e.pointerId === this.touchHold.pointerId) {
+          const dist = Math.hypot(e.clientX - this.touchHold.clientX, e.clientY - this.touchHold.clientY);
+          if (dist > 10) this.cancelTouchHold();
+        }
         if (this.touchMarquee) {
           const dist = Math.hypot(e.clientX - this.touchMarquee.clientX, e.clientY - this.touchMarquee.clientY);
           if ((!this.touchMarquee.active && dist > 10) || (this.touchMarquee.active && dist > 32)) {
@@ -3063,10 +3198,15 @@ export class FrameMono {
     }
     clearInterval(this.marqueeTimer);
     this.marqueeTimer = null;
+    clearTimeout(this.touchHoldTimer);
+    this.touchHoldTimer = null;
     clearTimeout(this.touchMarqueeTimer);
     this.touchMarqueeTimer = null;
     clearTimeout(this._selSyncTimer);
     this._selSyncTimer = null;
+    if (this.scrollHost && this.onHostScroll) {
+      this.scrollHost.removeEventListener('scroll', this.onHostScroll);
+    }
     this.closeMenu();
     window.removeEventListener('pointerup', this.releaseHold);
     window.removeEventListener('pointercancel', this.releaseHold);
