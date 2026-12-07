@@ -60,7 +60,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.15';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.16';
 
 function loadPref(key, fallback) {
   try {
@@ -2444,6 +2444,15 @@ async function refreshMe(force = false) {
   }
 }
 
+async function unpairDevice(bindingId) {
+  const res = await api('/app/api/devices/unpair', {
+    method: 'POST',
+    body: JSON.stringify({ id: bindingId }),
+  });
+  await refreshMe(true);
+  return res;
+}
+
 function checkConnection() {
   if (document.hidden && !getNative()) return;
   const interval = document.hidden ? 5 * 60_000 : 12_000;
@@ -2534,6 +2543,7 @@ function getUiCtx(pane = state) {
     hidePairing,
     updatePcStatus,
     refreshMe,
+    unpairDevice,
     openArtifactsView,
     openStorageView,
     loadArtifacts,

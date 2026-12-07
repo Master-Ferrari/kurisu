@@ -482,3 +482,89 @@ test("chunked storage uploads support binary and base64 fallback and reject inco
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("POST /app/api/devices/unpair removes paired binding and invalidates /app/api/me cache", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-unpair-test-"));
+  const userBase = path.join(tmp, "user-repos");
+  const owner = "187882872";
+  const internalKey = "k".repeat(48);
+  let bindings = [
+    { id: "bind-old-1", label: "MacBook-Air-Admin.local" },
+    { id: "bind-new-2", label: "MacBook-Air-Admin.local" },
+  ];
+  const unpairCalls = [];
+  const { server, shutdown } = createChatApiServer({
+    openclawConfig: {
+      agents: { defaults: { model: { primary: "openai/gpt-6.2-astra" }, thinkingDefault: "medium" } },
+      bindings: [{ type: "route", agentId: "main", match: { channel: "telegram", accountId: "default" } }],
+      commands: { allowFrom: { telegram: [owner] } },
+      channels: { telegram: { allowFrom: [owner], accounts: { default: { botToken: "123:TEST", allowFrom: [owner] } } } },
+    },
+    openclawDir: tmp,
+    dbPath: path.join(tmp, "amadeus.db"),
+    projectsPath: path.join(tmp, "projects.json"),
+    accessRequestsPath: path.join(tmp, "access-requests.json"),
+    internalKey,
+    vmOpts: { userBase },
+    pilot: async (req) => {
+      if (req.action === "bindings") return { bindings: [...bindings] };
+      if (req.action === "devices") return { devices: [], consoleDevices: [] };
+      if (req.action === "unpair") {
+        unpairCalls.push(req);
+        const before = bindings.length;
+        bindings = bindings.filter((b) => b.id !== req.id);
+        return bindings.length < before ? { ok: true } : { error: "unavailable" };
+      }
+      return { devices: [], bindings: [] };
+    },
+    distRoot: tmp,
+    enableTelegramPoller: false,
+  });
+
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+  const headers = {
+    "x-amadeus-internal-key": internalKey,
+    "x-amadeus-owner": owner,
+    "content-type": "application/json",
+  };
+
+  try {
+    // Prime /app/api/me cache with 2 duplicate bindings
+    const me1 = await (await fetch(`http://127.0.0.1:${port}/app/api/me`, { headers })).json();
+    assert.equal(me1.pairedDevices.length, 2);
+
+    // Invalid empty id -> 400
+    const badRes = await fetch(`http://127.0.0.1:${port}/app/api/devices/unpair`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ id: "   " }),
+    });
+    assert.equal(badRes.status, 400);
+
+    // Unknown id -> 404
+    const missRes = await fetch(`http://127.0.0.1:${port}/app/api/devices/unpair`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ id: "nonexistent" }),
+    });
+    assert.equal(missRes.status, 404);
+
+    // Valid unpair -> 200 and /app/api/me immediately sees only 1 binding (cache invalidated)
+    const okRes = await fetch(`http://127.0.0.1:${port}/app/api/devices/unpair`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ id: "bind-old-1" }),
+    });
+    assert.equal(okRes.status, 200);
+    assert.equal((await okRes.json()).ok, true);
+    assert.deepEqual(unpairCalls.at(-1), { action: "unpair", user: owner, id: "bind-old-1" });
+
+    const me2 = await (await fetch(`http://127.0.0.1:${port}/app/api/me`, { headers })).json();
+    assert.deepEqual(me2.pairedDevices, [{ id: "bind-new-2", label: "MacBook-Air-Admin.local" }]);
+  } finally {
+    shutdown();
+    await new Promise((r) => server.close(r));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

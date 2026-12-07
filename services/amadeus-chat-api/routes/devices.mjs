@@ -514,6 +514,24 @@ export async function handleDeviceAndMetaRoutes({
     return true;
   }
 
+  // POST /app/api/devices/unpair
+  if (req.method === "POST" && pathname === "/app/api/devices/unpair") {
+    const body = await readJsonBody(req);
+    const id = String(body.id || "").trim();
+    if (!id || id.length > 128) {
+      sendJson(res, 400, { error: "Некорректный идентификатор устройства" });
+      return true;
+    }
+    const r = await pilot({ action: "unpair", user: owner, id });
+    pilotCache.invalidate(owner);
+    if (r?.error) {
+      sendJson(res, r.error === "unavailable" ? 404 : 400, { error: r.error });
+      return true;
+    }
+    sendJson(res, 200, { ok: true });
+    return true;
+  }
+
   // GET /app/api/models
   if (req.method === "GET" && pathname === "/app/api/models") {
     const codexModels = await codexEngine.listModels();

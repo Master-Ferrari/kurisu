@@ -429,6 +429,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     respondToPcApproval,
     updatePcStatus,
     refreshMe,
+    unpairDevice,
     openExplorerLink,
     openMarkdownArtifactModal,
     openCloudLocationInStorage,
@@ -2729,6 +2730,91 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
           text: 'сменить локальную папку можно в десктоп-версии Amadeus на этом устройстве.',
           color: PALETTE.dim,
         });
+      }
+
+      const isPaired = Boolean(
+        linked &&
+          dev?.bindingId &&
+          (state.me?.pairedDevices || []).some((p) => p.id === dev.bindingId)
+      );
+      if (isPaired && typeof unpairDevice === 'function') {
+        const unpairY = Math.min(footDivY - 1, Math.max(bodyTop + 6, footDivY - 2));
+        const confirming = m.confirmUnpairId === dev.bindingId;
+        const busy = m.unpairingId === dev.bindingId;
+        if (busy) {
+          items.push({
+            id: 'wsp-unpair-busy',
+            type: 'button',
+            x: rightX,
+            y: unpairY,
+            text: '[отвязываю…]',
+            color: PALETTE.muted,
+            disabled: true,
+          });
+        } else if (confirming) {
+          const confirmTxt = '[точно отвязать]';
+          const cancelUnpairTxt = '[отмена]';
+          const inlineCancel = rightW >= textWidth(confirmTxt) + 1 + textWidth(cancelUnpairTxt);
+          items.push(
+            {
+              id: 'wsp-unpair-yes',
+              type: 'button',
+              x: rightX,
+              y: unpairY,
+              text: confirmTxt,
+              color: PALETTE.positive,
+              intent: 'danger',
+              disabled: Boolean(m.unpairingId),
+              onActivate: async () => {
+                if (m.unpairingId) return;
+                const bid = dev.bindingId;
+                m.unpairingId = bid;
+                draw();
+                try {
+                  await unpairDevice(bid);
+                  if (findWorkspaceItem(m.draftWs, pcRefForDevice(dev), devicesList)) {
+                    m.draftWs = toggleWorkspaceItem(m.draftWs, pcRefForDevice(dev), devicesList);
+                  }
+                  delete m.draftsByTab[tab];
+                  m.confirmUnpairId = '';
+                  showNotice('пк отвязан');
+                } catch (err) {
+                  showNotice('ошибка отвязки пк: ' + (err?.message || 'не удалось отвязать'));
+                } finally {
+                  m.unpairingId = '';
+                  draw();
+                }
+              },
+            },
+            {
+              id: 'wsp-unpair-no',
+              type: 'button',
+              x: inlineCancel ? rightX + textWidth(confirmTxt) + 1 : rightX,
+              y: inlineCancel ? unpairY : Math.min(footDivY - 1, unpairY + 1),
+              text: cancelUnpairTxt,
+              color: PALETTE.muted,
+              onActivate: () => {
+                m.confirmUnpairId = '';
+                draw();
+              },
+            }
+          );
+        } else {
+          items.push({
+            id: 'wsp-unpair',
+            type: 'button',
+            x: rightX,
+            y: unpairY,
+            text: '[отвязать пк]',
+            color: PALETTE.muted,
+            intent: 'danger',
+            disabled: Boolean(m.unpairingId),
+            onActivate: () => {
+              m.confirmUnpairId = dev.bindingId;
+              draw();
+            },
+          });
+        }
       }
     } else if (isVmTab) {
       const vb = state.vmBrowse;
