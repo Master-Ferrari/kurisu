@@ -14,6 +14,7 @@ import {
 } from "./media-store.mjs";
 import { createTelegramBridge } from "./telegram-bridge.mjs";
 import { ensureOwnerWorkspaceDir, formatPromptText, resolveExecutionWorkspace } from "./sandbox.mjs";
+import { createChatApiServer } from "./server.mjs";
 
 const PNG_1X1 = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=",
@@ -345,6 +346,139 @@ test("hydrateMessage re-registers persisted files and artifacts in fresh mediaSt
     assert.ok(ms2.getForOwner(msgs[0].artifacts[0].token, owner), "artifact token must be re-registered in fresh mediaStore");
     db2.close();
   } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("chunked storage uploads support binary and base64 fallback and reject incomplete 0-byte finishes", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-upload-test-"));
+  const userBase = path.join(tmp, "user-repos");
+  const owner = "187882872";
+  const internalKey = "k".repeat(48);
+  const { server, shutdown } = createChatApiServer({
+    openclawConfig: {
+      agents: { defaults: { model: { primary: "openai/gpt-6.2-astra" }, thinkingDefault: "medium" } },
+      bindings: [{ type: "route", agentId: "main", match: { channel: "telegram", accountId: "default" } }],
+      commands: { allowFrom: { telegram: [owner] } },
+      channels: { telegram: { allowFrom: [owner], accounts: { default: { botToken: "123:TEST", allowFrom: [owner] } } } },
+    },
+    openclawDir: tmp,
+    dbPath: path.join(tmp, "amadeus.db"),
+    projectsPath: path.join(tmp, "projects.json"),
+    accessRequestsPath: path.join(tmp, "access-requests.json"),
+    internalKey,
+    vmOpts: { userBase },
+    pilot: async () => ({ devices: [], bindings: [] }),
+    distRoot: tmp,
+    enableTelegramPoller: false,
+  });
+
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+  const baseHeaders = {
+    "x-amadeus-internal-key": internalKey,
+    "x-amadeus-owner": owner,
+  };
+  const jsonPost = async (urlPath, body) => {
+    const res = await fetch(`http://127.0.0.1:${port}${urlPath}`, {
+      method: "POST",
+      headers: { ...baseHeaders, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, data: await res.json().catch(() => ({})) };
+  };
+
+  try {
+    const payload = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4, 5, 6, 7, 8]);
+
+    // 1. Raw binary chunk upload
+    const initBin = await jsonPost("/app/api/storage/upload/init", {
+      filename: "photo_binary.png",
+      totalSize: payload.length,
+      mime: "image/png",
+    });
+    assert.equal(initBin.status, 200);
+    assert.equal(initBin.data.supportsBase64, true);
+
+    const chunkBin = await fetch(
+      `http://127.0.0.1:${port}/app/api/storage/upload/chunk?uploadId=${encodeURIComponent(initBin.data.uploadId)}`,
+      {
+        method: "POST",
+        headers: { ...baseHeaders, "content-type": "application/octet-stream" },
+        body: payload,
+      }
+    );
+    assert.equal(chunkBin.status, 200);
+    assert.equal((await chunkBin.json()).receivedBytes, payload.length);
+
+    const finBin = await jsonPost("/app/api/storage/upload/finish", {
+      uploadId: initBin.data.uploadId,
+      recordArtifact: true,
+    });
+    assert.equal(finBin.status, 200);
+    assert.equal(finBin.data.file.size, payload.length);
+    assert.deepEqual(fs.readFileSync(finBin.data.file.absPath), payload);
+
+    // 2. Empty binary body (simulating macOS WKURLSchemeHandler dropping Blob) -> fallback to base64 JSON chunks
+    const initB64 = await jsonPost("/app/api/storage/upload/init", {
+      filename: "photo_fallback.png",
+      totalSize: payload.length,
+      mime: "image/png",
+    });
+    assert.equal(initB64.status, 200);
+
+    const emptyChunk = await fetch(
+      `http://127.0.0.1:${port}/app/api/storage/upload/chunk?uploadId=${encodeURIComponent(initB64.data.uploadId)}`,
+      {
+        method: "POST",
+        headers: { ...baseHeaders, "content-type": "application/octet-stream" },
+        body: Buffer.alloc(0),
+      }
+    );
+    assert.equal(emptyChunk.status, 200);
+    assert.equal((await emptyChunk.json()).receivedBytes, 0);
+
+    const part1 = payload.subarray(0, 6);
+    const part2 = payload.subarray(6);
+    for (const [part, expectedBytes] of [[part1, part1.length], [part2, payload.length]]) {
+      const res = await fetch(
+        `http://127.0.0.1:${port}/app/api/storage/upload/chunk?uploadId=${encodeURIComponent(initB64.data.uploadId)}&encoding=base64`,
+        {
+          method: "POST",
+          headers: { ...baseHeaders, "content-type": "application/json" },
+          body: JSON.stringify({ dataBase64: part.toString("base64") }),
+        }
+      );
+      assert.equal(res.status, 200);
+      assert.equal((await res.json()).receivedBytes, expectedBytes);
+    }
+
+    const finB64 = await jsonPost("/app/api/storage/upload/finish", {
+      uploadId: initB64.data.uploadId,
+      recordArtifact: true,
+    });
+    assert.equal(finB64.status, 200);
+    assert.equal(finB64.data.file.size, payload.length);
+    assert.deepEqual(fs.readFileSync(finB64.data.file.absPath), payload);
+
+    // 3. Incomplete upload (0 bytes received for non-empty file) must fail on finish and clean up .part
+    const initInc = await jsonPost("/app/api/storage/upload/init", {
+      filename: "photo_broken.png",
+      totalSize: payload.length,
+      mime: "image/png",
+    });
+    assert.equal(initInc.status, 200);
+    const finInc = await jsonPost("/app/api/storage/upload/finish", {
+      uploadId: initInc.data.uploadId,
+      recordArtifact: true,
+    });
+    assert.equal(finInc.status, 400);
+    assert.match(finInc.data.error, /не полностью/);
+    const uploadingDir = path.join(userBase, owner, ".uploading");
+    assert.equal(fs.existsSync(path.join(uploadingDir, `${initInc.data.uploadId}.part`)), false);
+  } finally {
+    shutdown();
+    await new Promise((r) => server.close(r));
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

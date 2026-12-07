@@ -5502,13 +5502,23 @@ async function startVoiceRecording() {
       vr.status = 'transcribing';
       draw();
       try {
-        const res = await fetch('/app/api/stt', {
+        const audioBuf = await blob.arrayBuffer();
+        let res = await fetch('/app/api/stt', {
           method: 'POST',
           credentials: 'same-origin',
           headers: { 'Content-Type': mime },
-          body: blob,
+          body: audioBuf,
         });
-        const data = await res.json().catch(() => ({}));
+        let data = await res.json().catch(() => ({}));
+        if (res.status === 400 && data?.emptyBody && audioBuf.byteLength >= 32) {
+          res = await fetch('/app/api/stt?encoding=base64', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ mime, dataBase64: arrayBufferToBase64(audioBuf) }),
+          });
+          data = await res.json().catch(() => ({}));
+        }
         if (res.status === 429 || data?.rateLimited) {
           showNotice(data?.error || 'голосовое api кончилось — напиши текстом');
         } else if (!res.ok || !data?.ok) {
@@ -5679,8 +5689,26 @@ function openFilePicker(target = 'chat') {
   hiddenFileInput.click();
 }
 
+const BASE64_UPLOAD_CHUNK_BYTES = 3 * 1024 * 1024;
+
+function arrayBufferToBase64(buf) {
+  const bytes = new Uint8Array(buf);
+  const parts = [];
+  const step = 0x4000;
+  for (let i = 0; i < bytes.length; i += step) {
+    parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + step)));
+  }
+  return btoa(parts.join(''));
+}
+
 async function uploadFileChunked(file, { targetDir = '', sessionKey = '', sessionTitle = '', recordArtifact = true, onProgress = null } = {}) {
   const filename = file.name || `clipboard-${Date.now()}.${(file.type || 'image/png').split('/')[1] || 'bin'}`;
+  const isMediaFile =
+    /^(?:image|video|audio)\//i.test(file.type || '') ||
+    /\.(?:png|jpe?g|gif|webp|avif|bmp|heic|heif|svg|mp4|mov|webm|mkv|mp3|wav|ogg|m4a)$/i.test(filename);
+  if (file.size === 0 && isMediaFile) {
+    throw new Error('файл пустой или нет доступа к файлу — проверь права доступа к папкам');
+  }
   const initRes = await api('/app/api/storage/upload/init', {
     method: 'POST',
     body: JSON.stringify({
@@ -5692,23 +5720,78 @@ async function uploadFileChunked(file, { targetDir = '', sessionKey = '', sessio
   });
   const uploadId = initRes.uploadId;
   const chunkSize = initRes.chunkSize || 8 * 1024 * 1024;
+  const supportsBase64 = Boolean(initRes.supportsBase64);
+  let useBase64 = false;
   let offset = 0;
-  if (file.size === 0) {
-    onProgress?.(100);
-  } else {
-    while (offset < file.size) {
-      const slice = file.slice(offset, Math.min(file.size, offset + chunkSize));
-      const res = await fetch(`/app/api/storage/upload/chunk?uploadId=${encodeURIComponent(uploadId)}`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/octet-stream' },
-        body: slice,
-      });
+
+  const postBase64Slices = async (buf, baseOffset) => {
+    let subOffset = 0;
+    while (subOffset < buf.byteLength) {
+      const subEnd = Math.min(buf.byteLength, subOffset + BASE64_UPLOAD_CHUNK_BYTES);
+      const subBuf = buf.slice(subOffset, subEnd);
+      const res = await fetch(
+        `/app/api/storage/upload/chunk?uploadId=${encodeURIComponent(uploadId)}&encoding=base64`,
+        {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ dataBase64: arrayBufferToBase64(subBuf) }),
+        }
+      );
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(data.error || `HTTP ${res.status}`);
       }
-      offset += slice.size;
+      const expected = baseOffset + subEnd;
+      if (Number(data.receivedBytes ?? 0) < expected) {
+        throw new Error('сервер не получил данные файла');
+      }
+      subOffset = subEnd;
+      onProgress?.(Math.min(99, Math.round(((baseOffset + subOffset) / file.size) * 100)));
+    }
+  };
+
+  if (file.size === 0) {
+    onProgress?.(100);
+  } else {
+    while (offset < file.size) {
+      const stepSize = useBase64 ? Math.min(chunkSize, BASE64_UPLOAD_CHUNK_BYTES) : chunkSize;
+      const slice = file.slice(offset, Math.min(file.size, offset + stepSize));
+      // macOS WKWebView (Wails WKURLSchemeHandler) drops Blob fetch bodies; send ArrayBuffer, with base64 JSON fallback.
+      let buf;
+      try {
+        buf = await slice.arrayBuffer();
+      } catch (err) {
+        throw new Error('нет доступа к файлу — проверь права доступа к папкам');
+      }
+      if (buf.byteLength === 0) {
+        throw new Error('не удалось прочитать файл: 0 байт — проверь права доступа к папкам');
+      }
+      if (useBase64) {
+        await postBase64Slices(buf, offset);
+      } else {
+        const res = await fetch(`/app/api/storage/upload/chunk?uploadId=${encodeURIComponent(uploadId)}`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: buf,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.error || `HTTP ${res.status}`);
+        }
+        const expected = offset + buf.byteLength;
+        const received = Number(data.receivedBytes ?? 0);
+        if (received < expected) {
+          if (supportsBase64 && received === offset) {
+            useBase64 = true;
+            await postBase64Slices(buf, offset);
+          } else {
+            throw new Error('сервер не получил данные файла');
+          }
+        }
+      }
+      offset += buf.byteLength;
       onProgress?.(Math.min(99, Math.round((offset / file.size) * 100)));
     }
   }
@@ -5716,6 +5799,9 @@ async function uploadFileChunked(file, { targetDir = '', sessionKey = '', sessio
     method: 'POST',
     body: JSON.stringify({ uploadId, sessionKey, sessionTitle, recordArtifact }),
   });
+  if (file.size > 0 && (!fin?.file || Number(fin.file.size) !== file.size)) {
+    throw new Error('файл загружен не полностью');
+  }
   onProgress?.(100);
   if (fin.usage) state.artifactsUsage = fin.usage;
   return fin;

@@ -538,9 +538,22 @@ export async function handleDeviceAndMetaRoutes({
 
   // POST /app/api/stt
   if (req.method === "POST" && pathname === "/app/api/stt") {
+    const encoding = String(urlObj.searchParams.get("encoding") || "").toLowerCase();
     let buf;
+    let audioMime = req.headers["content-type"];
     try {
-      buf = await readRawBody(req, MAX_STT_BYTES);
+      if (encoding === "base64") {
+        const raw = await readRawBody(req, Math.ceil(MAX_STT_BYTES * 1.4) + 1024);
+        const parsed = raw.length ? JSON.parse(raw.toString("utf8")) : {};
+        const b64 = String(parsed?.dataBase64 || "").replace(/\s+/g, "");
+        if (parsed?.mime) audioMime = String(parsed.mime);
+        buf = b64 ? Buffer.from(b64, "base64") : Buffer.alloc(0);
+        if (buf.length > MAX_STT_BYTES) {
+          throw Object.assign(new Error("Аудиофайл слишком большой (макс. 20 МБ)"), { status: 413 });
+        }
+      } else {
+        buf = await readRawBody(req, MAX_STT_BYTES);
+      }
     } catch (err) {
       sendJson(res, err?.status || 400, {
         ok: false,
@@ -549,12 +562,12 @@ export async function handleDeviceAndMetaRoutes({
       return true;
     }
     if (!buf || buf.length < 32) {
-      sendJson(res, 400, { ok: false, error: "пустая голосовая запись" });
+      sendJson(res, 400, { ok: false, emptyBody: true, error: "пустая голосовая запись" });
       return true;
     }
     const sttBin =
       process.env.AMADEUS_STT_BIN || path.join(os.homedir(), ".local", "bin", "kurisu-stt");
-    const ext = extFromAudioMime(req.headers["content-type"]);
+    const ext = extFromAudioMime(audioMime);
     const tmpFile = path.join(
       os.tmpdir(),
       `amadeus-stt-${crypto.randomBytes(6).toString("hex")}${ext}`

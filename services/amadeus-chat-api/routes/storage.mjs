@@ -253,7 +253,30 @@ export async function handleStorageAndMediaRoutes({
 
   if (req.method === "POST" && pathname === "/app/api/storage/upload/chunk") {
     const uploadId = urlObj.searchParams.get("uploadId") || "";
-    const buf = await readRawBody(req, 10 * 1024 * 1024);
+    const encoding = String(urlObj.searchParams.get("encoding") || "").toLowerCase();
+    const maxBody = encoding === "base64" ? 12 * 1024 * 1024 : 10 * 1024 * 1024;
+    let buf = await readRawBody(req, maxBody);
+    if (encoding === "base64") {
+      const ct = String(req.headers["content-type"] || "").toLowerCase();
+      let b64 = "";
+      if (ct.includes("application/json")) {
+        let parsed;
+        try {
+          parsed = buf.length ? JSON.parse(buf.toString("utf8")) : {};
+        } catch {
+          sendJson(res, 400, { error: "Некорректный JSON-чанк" });
+          return true;
+        }
+        b64 = String(parsed?.dataBase64 || "").replace(/\s+/g, "");
+      } else {
+        b64 = buf.toString("ascii").replace(/\s+/g, "");
+      }
+      if (b64 && !/^[A-Za-z0-9+/]*={0,2}$/.test(b64)) {
+        sendJson(res, 400, { error: "Некорректный base64-чанк" });
+        return true;
+      }
+      buf = b64 ? Buffer.from(b64, "base64") : Buffer.alloc(0);
+    }
     const data = await storageArtifacts.appendUploadChunk(owner, uploadId, buf);
     sendJson(res, 200, data);
     return true;

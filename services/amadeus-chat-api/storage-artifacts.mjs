@@ -267,6 +267,7 @@ export function createStorageArtifactsService({
     return {
       uploadId,
       chunkSize: UPLOAD_CHUNK_BYTES,
+      supportsBase64: true,
       fileName: cleanName,
       targetDir: resolvedDir.relPath,
       usage,
@@ -306,6 +307,14 @@ export function createStorageArtifactsService({
       throw Object.assign(new Error("Сессия загрузки не найдена"), { status: 404 });
     }
     activeUploads.delete(up.id);
+
+    if (up.totalSize > 0 && up.receivedBytes !== up.totalSize) {
+      await fsp.unlink(up.partPath).catch(() => {});
+      throw Object.assign(
+        new Error(`файл загружен не полностью: ${up.receivedBytes} из ${up.totalSize} байт`),
+        { status: 400 }
+      );
+    }
 
     const rootReal = await ensureOwnerRoot(up.owner);
     const resolvedDir = await resolveOwnerPath(up.owner, up.targetDirRel, { mustExist: false });
