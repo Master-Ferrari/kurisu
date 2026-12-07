@@ -2467,7 +2467,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const leftInnerW = Math.max(18, splitX - 3);
     const rightX = splitX + 2;
     const rightW = Math.max(18, w - rightX - 2);
-    const h = Math.max(11, Math.min(state.rows - 2, 16));
+    const h = Math.max(11, Math.min(state.rows - 2, 22));
     const footDivY = h - 3;
     const bodyTop = 2;
     const bodyH = Math.max(4, footDivY - bodyTop);
@@ -2703,7 +2703,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
           (state.me?.pairedDevices || []).some((p) => p.id === dev.bindingId)
       );
       const hasUnpair = Boolean(isPaired && typeof unpairDevice === 'function');
-      const unpairY = Math.min(footDivY - 1, Math.max(bodyTop + 6, footDivY - 2));
+      const unpairY = Math.min(footDivY - 1, Math.max(bodyTop + 6, footDivY - 1));
 
       if (isThisMachine && native) {
         const selectFolder = async (path) => {
@@ -2780,7 +2780,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
 
       if (mountedShares.length > 1 && m.folderPathInput === undefined) {
         const listTop = isThisMachine && native ? bodyTop + 6 : bodyTop + 4;
-        const listBottom = hasUnpair ? unpairY : footDivY;
+        const listBottom = hasUnpair ? unpairY - 1 : footDivY;
         const listH = Math.max(0, listBottom - listTop - 1);
         if (listH >= 1) {
           items.push({

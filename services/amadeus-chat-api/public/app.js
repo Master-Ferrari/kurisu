@@ -60,7 +60,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.17';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.18';
 
 function loadPref(key, fallback) {
   try {
