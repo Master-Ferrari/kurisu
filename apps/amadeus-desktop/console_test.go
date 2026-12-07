@@ -106,7 +106,9 @@ func TestLocalConsoleLifecycle(t *testing.T) {
 	gotMarker := make(chan struct{}, 1)
 	closedCh := make(chan string, 1)
 
-	mgr := newLocalConsoleManager(
+	var mgr *localConsoleManager
+	var dsrOnce sync.Once
+	mgr = newLocalConsoleManager(
 		func(id, dataBase64 string) {
 			if id != "sess-1" {
 				return
@@ -114,6 +116,11 @@ func TestLocalConsoleLifecycle(t *testing.T) {
 			raw, err := base64.StdEncoding.DecodeString(dataBase64)
 			if err != nil {
 				return
+			}
+			if strings.Contains(string(raw), "\x1b[6n") {
+				dsrOnce.Do(func() {
+					_ = mgr.Write("sess-1", base64.StdEncoding.EncodeToString([]byte("\x1b[1;1R")))
+				})
 			}
 			mu.Lock()
 			output.Write(raw)

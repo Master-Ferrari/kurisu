@@ -309,6 +309,7 @@ func startModernConPty(ctx context.Context, dll *conptyDLL, dir string, cols, ro
 
 	var si windows.StartupInfoEx
 	si.StartupInfo.Cb = uint32(unsafe.Sizeof(si))
+	si.StartupInfo.Flags = windows.STARTF_USESTDHANDLES
 	si.ProcThreadAttributeList = attrList.List()
 
 	var pi windows.ProcessInformation
