@@ -60,7 +60,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.13';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.14';
 
 function loadPref(key, fallback) {
   try {
@@ -4436,9 +4436,9 @@ function setStreamingTargetText(fullText, pane = state) {
   }
 }
 
-async function createCustomProject(name, defaults = null) {
+async function createCustomProject(name, defaults = null, introWords = '') {
   try {
-    const payload = defaults ? { name, defaults } : { name };
+    const payload = { name, defaults, introWords };
     const res = await api('/app/api/projects', { method: 'POST', body: JSON.stringify(payload) });
     if (Array.isArray(res.projects)) state.projects = res.projects;
     else await refreshSessions();
@@ -4464,11 +4464,11 @@ async function renameCustomProject(projectId, name) {
   }
 }
 
-async function saveProjectDefaults(projectId, defaults) {
+async function saveProjectDefaults(projectId, defaults, introWords) {
   try {
     const res = await api('/app/api/projects/patch', {
       method: 'POST',
-      body: JSON.stringify({ id: projectId, defaults }),
+      body: JSON.stringify({ id: projectId, defaults, introWords }),
     });
     if (Array.isArray(res.projects)) state.projects = res.projects;
     else await refreshSessions();
@@ -4991,6 +4991,7 @@ async function createProject(title, engine = 'openclaw', projectId = '', extraOp
       ...(extraOpts.workspace ? { workspace: extraOpts.workspace } : {}),
       ...(Array.isArray(extraOpts.mcps) ? { mcps: extraOpts.mcps } : {}),
       ...(extraOpts.mirrorTelegram !== undefined ? { mirrorTelegram: Boolean(extraOpts.mirrorTelegram) } : {}),
+      readIntroWords: extraOpts.readIntroWords !== false,
       ...(extraOpts.readOnly !== undefined ? { readOnly: Boolean(extraOpts.readOnly) } : {}),
       ...(extraOpts.autoApprove !== undefined ? { autoApprove: Boolean(extraOpts.autoApprove) } : {}),
       ...(extraOpts.initialDraft ? { initialDraft: extraOpts.initialDraft } : {}),

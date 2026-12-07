@@ -71,6 +71,7 @@ export async function createDialog({
     projectId: project ? project.id : "",
     workspace: resolvedWorkspace,
     mcps: resolvedMcps,
+    readIntroWords: body.readIntroWords !== false,
     autoApprove: Boolean(
       body.autoApprove !== undefined ? body.autoApprove : baseDefs?.autoApprove
     ),

@@ -63,7 +63,7 @@ export async function handleProjectRoutes({
   if (req.method === "POST" && pathname === "/app/api/projects") {
     const body = await readJsonBody(req);
     const defaults = await normalizeIncomingDefaults(body.defaults, owner, vmOpts, isAdmin);
-    const project = projectsStore.create(owner, { name: body.name || "", defaults });
+    const project = projectsStore.create(owner, { name: body.name || "", defaults, introWords: body.introWords });
     eventBus.broadcast(owner, "sessions", { action: "projects_changed", projectId: project.id });
     sendJson(res, 200, { ok: true, project, projects: projectsStore.listForOwner(owner) });
     return true;
@@ -78,6 +78,7 @@ export async function handleProjectRoutes({
         ? await normalizeIncomingDefaults(body.defaults, owner, vmOpts, isAdmin)
         : undefined;
     const project = projectsStore.patch(id, owner, {
+      introWords: body.introWords,
       ...(typeof body.name === "string" ? { name: body.name } : {}),
       ...(defaults !== undefined ? { defaults } : {}),
     });

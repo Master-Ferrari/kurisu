@@ -38,6 +38,7 @@ export function createProjectsStore({ filePath = null } = {}) {
             owner: String(p.owner),
             name: String(p.name || "проект").trim().slice(0, 60) || "проект",
             defaults: normalizeDefaults(p.defaults),
+            introWords: String(p.introWords || ""),
             createdAt: Number(p.createdAt || Date.now()),
             updatedAt: Number(p.updatedAt || p.createdAt || Date.now()),
           });
@@ -102,6 +103,7 @@ export function createProjectsStore({ filePath = null } = {}) {
       id: p.id,
       owner: p.owner,
       name: p.name,
+      introWords: p.introWords,
       defaults: {
         workspace: normalizeWorkspaceSpec(p.defaults?.workspace),
         mcps: normalizeSessionMcps(p.defaults?.mcps),
@@ -144,7 +146,7 @@ export function createProjectsStore({ filePath = null } = {}) {
     return partial ? format(partial) : null;
   }
 
-  function create(owner, { name = "", defaults = {} } = {}) {
+  function create(owner, { name = "", defaults = {}, introWords = "" } = {}) {
     const ownerStr = String(owner || "");
     if (!isValidOwner(ownerStr)) throw Object.assign(new Error("Invalid owner"), { status: 400 });
     const cleanName = String(name || "").trim().slice(0, 60);
@@ -155,6 +157,7 @@ export function createProjectsStore({ filePath = null } = {}) {
       id,
       owner: ownerStr,
       name: cleanName,
+      introWords: typeof introWords === "string" ? introWords.trim() : "",
       defaults: normalizeDefaults(defaults),
       createdAt: now,
       updatedAt: now,
@@ -164,7 +167,7 @@ export function createProjectsStore({ filePath = null } = {}) {
     return format(rec);
   }
 
-  function patch(id, owner, { name, defaults } = {}) {
+  function patch(id, owner, { name, defaults, introWords } = {}) {
     const rec = projects.get(String(id || ""));
     if (!rec || rec.owner !== String(owner || "")) {
       throw Object.assign(new Error("проект не найден"), { status: 404 });
@@ -174,6 +177,7 @@ export function createProjectsStore({ filePath = null } = {}) {
       if (!cleanName) throw Object.assign(new Error("название проекта не может быть пустым"), { status: 400 });
       rec.name = cleanName;
     }
+    if (typeof introWords === "string") rec.introWords = introWords.trim();
     if (defaults && typeof defaults === "object") {
       const merged = {
         workspace: defaults.workspace !== undefined ? defaults.workspace : rec.defaults.workspace,

@@ -532,9 +532,13 @@ export function createChatOrchestrator(opts) {
             });
           }
         }
+        let introWords = "";
+        if (!compact && session.readIntroWords && session.projectId && db.beginProjectVisit(session.key, session.projectId)) {
+          introWords = opts.projectsStore.getForOwner(session.projectId, ownerStr)?.introWords || "";
+        }
         const result = await engine.runTurn({
           session,
-          text: promptTextForEngine,
+          text: introWords ? `${introWords}\n\n${promptTextForEngine}` : promptTextForEngine,
           compact,
           attachments: engineAttachments,
           recentMessages: recentMessagesPrior,

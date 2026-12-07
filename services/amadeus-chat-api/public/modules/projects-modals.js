@@ -5,6 +5,20 @@ import { formatTokensShort } from './formatters.js';
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js';
 import { cloneMcpList, formatMcpSummary, sameMcpSelection } from './mcp-modal.js?v=3';
 
+function introFields(modal, y, width, draw) {
+  return [
+    { id: 'intro-label', type: 'text', x: 3, y, width, text: 'вступительные слова', color: PALETTE.muted },
+    {
+      id: 'intro-input', type: 'textarea', x: 3, y: y + 1, width, height: 3,
+      label: 'вступительные слова', value: modal.introWords || '',
+      onInput: value => {
+        modal.introWords = value;
+        draw();
+      },
+    },
+  ];
+}
+
 export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
   const {
     state,
@@ -138,6 +152,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
             state.modal = {
               kind: 'project-defaults',
               projectId: proj.id,
+              introWords: proj.introWords || '',
               workspace: proj.defaults?.workspace ? { ...proj.defaults.workspace } : { mode: 'none' },
               mcps: cloneMcpList(proj.defaults?.mcps),
               engine: proj.defaults?.engine || (proj.defaults?.model?.startsWith('agy/') ? 'agy' : 'openclaw'),
@@ -269,7 +284,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
         model: curModelObj ? m.model || '' : '',
         thinkingLevel: m.thinkingLevel || '',
         mirrorTelegram: curMirrorTg,
-      });
+      }, m.introWords || '');
       state.modal = null;
       draw();
     };
@@ -289,7 +304,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     const agyY = agyInline ? codexY : codexY + 1;
     const modelY = canAgy ? agyY + 2 : 14;
     const tgY = modelY + (twoColMenus ? 2 : 4);
-    const totalH = tgY + 3;
+    const totalH = tgY + 7;
     const y = Math.max(1, Math.floor((state.rows - totalH) / 2));
     const createText = m.busy ? '[создание…]' : '[создать]';
     const cancelText = '[отменить]';
@@ -466,6 +481,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           label: `усердие: ${curThink || defaultThink}`,
           options: thinkOptions,
         },
+        ...introFields(m, tgY + 2, w - 6, draw),
         {
           id: 'pc-tg',
           type: 'button',
@@ -610,7 +626,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     const agyY = agyInline ? codexY : codexY + 1;
     const warningLines = curEngine === 'agy' ? wrapWords('agy не поддерживает откат сообщений', w - 6) : [];
     const modelY = canAgy ? agyY + warningLines.length + 2 : 10;
-    const h = modelY + 7;
+    const h = modelY + (isUngrouped ? 7 : 11);
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.max(1, Math.floor((state.rows - h) / 2));
 
@@ -644,6 +660,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
 
     const init = m.initialDefaults;
     const isChanged = !(
+      (isUngrouped || (m.introWords || '') === (proj.introWords || '')) &&
       sameWorkspace(init.workspace, ws) &&
       sameMcpSelection(init.mcps, mcps, state.me?.devices) &&
       (init.engine || 'openclaw') === curEngine &&
@@ -717,7 +734,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
       if (isUngrouped) {
         await saveUngroupedDefaults(payload);
       } else {
-        await saveProjectDefaults(proj.id, payload);
+        await saveProjectDefaults(proj.id, payload, m.introWords || '');
       }
       state.modal = null;
       draw();
@@ -914,6 +931,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
             draw();
           },
         },
+        ...(!isUngrouped ? introFields(m, modelY + 6, w - 6, draw) : []),
         ...(isChanged || m.busy
           ? [
               {

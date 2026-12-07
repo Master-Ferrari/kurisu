@@ -173,6 +173,12 @@ export function createAmadeusDb({ dbPath }) {
       error TEXT NOT NULL DEFAULT ''
     ) STRICT;
 
+    CREATE TABLE IF NOT EXISTS session_project_visits (
+      session_key TEXT NOT NULL REFERENCES sessions(session_key) ON DELETE CASCADE,
+      project_id TEXT NOT NULL,
+      PRIMARY KEY (session_key, project_id)
+    ) STRICT;
+
     CREATE TABLE IF NOT EXISTS session_drafts (
       owner TEXT NOT NULL,
       session_key TEXT NOT NULL,
@@ -237,6 +243,20 @@ export function createAmadeusDb({ dbPath }) {
     db.exec("ALTER TABLE sessions ADD COLUMN mcps_json TEXT NOT NULL DEFAULT '[]'");
   }
 
+  if (!db.prepare("PRAGMA table_info(sessions)").all().some(column => column.name === "read_intro_words")) {
+    db.exec(`BEGIN;
+      ALTER TABLE sessions ADD COLUMN read_intro_words INTEGER NOT NULL DEFAULT 1;
+      INSERT OR IGNORE INTO session_project_visits
+        SELECT session_key, project_id FROM sessions s WHERE project_id != ''
+          AND EXISTS (SELECT 1 FROM messages m WHERE m.session_key = s.session_key AND m.role = 'user');
+      COMMIT;`);
+  }
+
+  function beginProjectVisit(sessionKey, projectId) {
+    return db.prepare("INSERT OR IGNORE INTO session_project_visits (session_key, project_id) VALUES (?, ?)")
+      .run(sessionKey, projectId).changes > 0;
+  }
+
   function getPromptContext(sessionKey) {
     const row = db.prepare(`SELECT prompt_context_json, status FROM messages
       WHERE session_key = ? AND prompt_context_json IS NOT NULL ORDER BY seq DESC LIMIT 1`).get(sessionKey);
@@ -297,6 +317,7 @@ export function createAmadeusDb({ dbPath }) {
       pinned: Boolean(row.pinned),
       autoApprove: Boolean(row.auto_approve),
       readOnly: Boolean(row.read_only),
+      readIntroWords: Boolean(row.read_intro_words),
       unread: Boolean(row.unread),
       lastTurnStatus: row.last_turn_status ?? null,
       forkedFrom: row.forked_from || null,
@@ -400,6 +421,7 @@ export function createAmadeusDb({ dbPath }) {
       tgMirrorEnabled = false,
       autoApprove = false,
       readOnly = false,
+      readIntroWords = true,
     } = {}
   ) {
     const ownerStr = String(owner || "");
@@ -421,10 +443,10 @@ export function createAmadeusDb({ dbPath }) {
     db.prepare(`
       INSERT INTO sessions (
         session_key, owner, engine, title, model, thinking_level, project_id,
-        pinned, auto_approve, read_only, unread, forked_from, workspace_json, mcps_json,
+        pinned, auto_approve, read_only, read_intro_words, unread, forked_from, workspace_json, mcps_json,
         engine_thread_id, engine_cwd, tg_thread_id, tg_mirror_enabled,
         created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       sessionKey,
       ownerStr,
@@ -435,6 +457,7 @@ export function createAmadeusDb({ dbPath }) {
       String(projectId || "").trim().slice(0, 60),
       autoApprove ? 1 : 0,
       readOnly ? 1 : 0,
+      readIntroWords ? 1 : 0,
       forkedFrom ? String(forkedFrom) : null,
       JSON.stringify(cleanWs),
       JSON.stringify(cleanMcps),
@@ -1390,6 +1413,7 @@ export function createAmadeusDb({ dbPath }) {
 
   return {
     rawDb: db,
+    beginProjectVisit,
     getPromptContext,
     clearPromptContext,
     createSession,

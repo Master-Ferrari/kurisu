@@ -1658,6 +1658,38 @@ test("5. Full HTTP + SSE + Bi-directional Telegram + Capability Gating integrati
     await new Promise((r) => setTimeout(r, 80));
     assert.ok(tgCalls.some((c) => c.method === "deleteMessage"));
 
+    // Introductions follow the dialog across moves, but only reach the engine once per group.
+    const post = async (route, body) => {
+      const response = await apiCall(port, "POST", "/app/api/" + route, { body });
+      assert.equal(response.status, 200);
+      return response.data;
+    };
+    const firstGroup = (await post("projects", { name: "one", introWords: "first intro" })).project.id;
+    const secondGroup = (await post("projects", { name: "two" })).project.id;
+    await post("projects/patch", { id: secondGroup, introWords: "second intro" });
+    const newDialog = async options => (await post("sessions", {
+      projectId: firstGroup, mirrorTelegram: false, ...options,
+    })).session.key;
+    const checkPrompt = async (sessionKey, intro = "") => {
+      await post("sessions/send", { sessionKey, message: "question" });
+      const hist = await apiCall(port, "GET", `/app/api/sessions/history?key=${encodeURIComponent(sessionKey)}`);
+      assert.equal(hist.data.messages.at(-2).text, "question");
+      assert.equal(hist.data.messages.at(-1).text, "Привет! Ответ на: " + intro + "question");
+    };
+    const visiting = await newDialog({});
+    await checkPrompt(visiting, "first intro\n\n");
+    await checkPrompt(visiting);
+    await post("sessions/move", { sessionKey: visiting, projectId: secondGroup });
+    await checkPrompt(visiting, "second intro\n\n");
+    await post("sessions/move", { sessionKey: visiting, projectId: firstGroup });
+    await checkPrompt(visiting);
+    await checkPrompt(await newDialog({ readIntroWords: false }));
+    await post("projects/patch", { id: firstGroup, introWords: "  " });
+    const emptyGroupVisitor = await newDialog({});
+    await checkPrompt(emptyGroupVisitor);
+    await post("projects/patch", { id: firstGroup, introWords: "added later" });
+    await checkPrompt(emptyGroupVisitor);
+
     // F. Cross-owner isolation check
     const crossRead = await apiCall(port, "GET", `/app/api/sessions/history?key=${encodeURIComponent(agyKey)}`, {
       owner: USER_OWNER,

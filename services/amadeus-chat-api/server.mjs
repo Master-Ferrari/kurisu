@@ -214,6 +214,7 @@ export function createChatApiServer({
 
   const chatOrchestrator = createChatOrchestrator({
     db,
+    projectsStore,
     codexEngine,
     agyEngine,
     eventBus,

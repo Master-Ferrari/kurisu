@@ -29,7 +29,7 @@ import {
 } from './formatters.js';
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.6';
 import { buildDiffsModal, buildExecsModal } from './diffs-modal.js?v=3.0.6';
-import { buildProjectsOrConvModal } from './projects-modals.js?v=3.0.10';
+import { buildProjectsOrConvModal } from './projects-modals.js?v=3.0.11';
 import { buildMcpModal, formatMcpBadge } from './mcp-modal.js?v=3';
 
 const PERMISSION_MODES = [
@@ -1633,7 +1633,9 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const tgPermInline = secondX + permMenuW <= w - 3;
     const tgY = ry;
     const permY = tgPermInline ? ry : ry + 2;
-    const h = permY + 3;
+    const readIntroWords = m.readIntroWords !== false;
+    const introY = permY + 2;
+    const h = introY + 3;
     const createText = m.busy ? '[создание…]' : '[создать]';
     const cancelText = '[отмена]';
     const cancelX = w - textWidth(cancelText) - 2;
@@ -1653,6 +1655,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         workspace: m.workspace ? { ...m.workspace } : { mode: 'none' },
         mcps: Array.isArray(m.mcps) ? m.mcps.map((x) => ({ ...x })) : [],
         mirrorTelegram: curMirrorTg,
+        readIntroWords,
         readOnly: curPerm.readOnly,
         autoApprove: curPerm.autoApprove,
         initialDraft: m.initialDraft || '',
@@ -1798,6 +1801,19 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         color: curMirrorTg ? PALETTE.positive : PALETTE.muted,
         onActivate: () => {
           m.mirrorTelegram = !curMirrorTg;
+          draw();
+        },
+      },
+      {
+        id: 'np-intro',
+        type: 'button',
+        x: 3,
+        y: introY,
+        text: fitButton(`[читать вступительное слово: ${readIntroWords ? 'вкл' : 'выкл'}]`),
+        label: `читать вступительное слово: ${readIntroWords ? 'вкл' : 'выкл'}`,
+        color: readIntroWords ? PALETTE.positive : PALETTE.muted,
+        onActivate: () => {
+          m.readIntroWords = !readIntroWords;
           draw();
         },
       },
