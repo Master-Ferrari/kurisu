@@ -27,7 +27,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     showNotice,
     createCustomProject,
     renameCustomProject,
-    saveProjectDefaults,
+    saveProjectSettings,
     saveUngroupedDefaults,
     deleteCustomProject,
     moveSessionToProject,
@@ -99,9 +99,20 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
   if (m.kind === 'project-menu') {
     const proj = (state.projects || []).find((p) => p.id === m.projectId);
     if (!proj) return null;
+    m.introWords ??= proj.introWords || '';
+    const saveIntro = async () => {
+      if (m.busy) return;
+      const text = m.introWords;
+      m.busy = true;
+      draw();
+      const saved = await saveProjectSettings(proj.id, { introWords: text });
+      if (saved && m.introWords === text) m.introWords = text.trim();
+      m.busy = false;
+      draw();
+    };
     const allInProjCount = (state.sessions || []).filter((s) => s.projectId === proj.id).length;
     const w = Math.min(state.cols - 4, 48);
-    const h = 13;
+    const h = 19;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.max(1, Math.floor((state.rows - h) / 2));
     return {
@@ -152,7 +163,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
             state.modal = {
               kind: 'project-defaults',
               projectId: proj.id,
-              introWords: proj.introWords || '',
               workspace: proj.defaults?.workspace ? { ...proj.defaults.workspace } : { mode: 'none' },
               mcps: cloneMcpList(proj.defaults?.mcps),
               engine: proj.defaults?.engine || (proj.defaults?.model?.startsWith('agy/') ? 'agy' : 'openclaw'),
@@ -164,11 +174,22 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
             draw();
           },
         },
+        ...introFields(m, 6, w - 6, draw),
+        {
+          id: 'pm-save-intro',
+          type: 'button',
+          x: 3,
+          y: 10,
+          text: '[сохранить]',
+          disabled: m.busy || m.introWords === (proj.introWords || ''),
+          color: m.introWords === (proj.introWords || '') ? PALETTE.muted : PALETTE.positive,
+          onActivate: saveIntro,
+        },
         {
           id: 'pm-dis',
           type: 'button',
           x: 3,
-          y: 7,
+          y: 13,
           text: '[расформировать]',
           color: PALETTE.muted,
           onActivate: async () => {
@@ -181,7 +202,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           id: 'pm-del',
           type: 'button',
           x: 3,
-          y: 9,
+          y: 15,
           text: '[удалить вместе с чатами]',
           color: PALETTE.muted,
           intent: 'danger',
@@ -626,7 +647,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     const agyY = agyInline ? codexY : codexY + 1;
     const warningLines = curEngine === 'agy' ? wrapWords('agy не поддерживает откат сообщений', w - 6) : [];
     const modelY = canAgy ? agyY + warningLines.length + 2 : 10;
-    const h = modelY + (isUngrouped ? 7 : 11);
+    const h = modelY + 7;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.max(1, Math.floor((state.rows - h) / 2));
 
@@ -660,7 +681,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
 
     const init = m.initialDefaults;
     const isChanged = !(
-      (isUngrouped || (m.introWords || '') === (proj.introWords || '')) &&
       sameWorkspace(init.workspace, ws) &&
       sameMcpSelection(init.mcps, mcps, state.me?.devices) &&
       (init.engine || 'openclaw') === curEngine &&
@@ -734,7 +754,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
       if (isUngrouped) {
         await saveUngroupedDefaults(payload);
       } else {
-        await saveProjectDefaults(proj.id, payload, m.introWords || '');
+        await saveProjectSettings(proj.id, { defaults: payload });
       }
       state.modal = null;
       draw();
@@ -931,7 +951,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
             draw();
           },
         },
-        ...(!isUngrouped ? introFields(m, modelY + 6, w - 6, draw) : []),
         ...(isChanged || m.busy
           ? [
               {

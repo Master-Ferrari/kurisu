@@ -60,7 +60,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.14';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.15';
 
 function loadPref(key, fallback) {
   try {
@@ -2475,7 +2475,7 @@ function getUiCtx(pane = state) {
     createProject,
     createCustomProject,
     renameCustomProject,
-    saveProjectDefaults,
+    saveProjectSettings,
     saveUngroupedDefaults,
     deleteCustomProject,
     moveSessionToProject,
@@ -4464,18 +4464,20 @@ async function renameCustomProject(projectId, name) {
   }
 }
 
-async function saveProjectDefaults(projectId, defaults, introWords) {
+async function saveProjectSettings(projectId, patch) {
   try {
     const res = await api('/app/api/projects/patch', {
       method: 'POST',
-      body: JSON.stringify({ id: projectId, defaults, introWords }),
+      body: JSON.stringify({ id: projectId, ...patch }),
     });
     if (Array.isArray(res.projects)) state.projects = res.projects;
     else await refreshSessions();
     draw();
-    showNotice('настройки стандартного чата сохранены');
+    showNotice(patch.defaults ? 'настройки стандартного чата сохранены' : 'вступительные слова сохранены');
+    return true;
   } catch (err) {
     showNotice('ошибка сохранения настроек: ' + err.message);
+    return false;
   }
 }
 

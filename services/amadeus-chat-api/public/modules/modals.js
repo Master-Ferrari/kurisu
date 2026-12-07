@@ -29,7 +29,7 @@ import {
 } from './formatters.js';
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.6';
 import { buildDiffsModal, buildExecsModal } from './diffs-modal.js?v=3.0.6';
-import { buildProjectsOrConvModal } from './projects-modals.js?v=3.0.11';
+import { buildProjectsOrConvModal } from './projects-modals.js?v=3.0.12';
 import { buildMcpModal, formatMcpBadge } from './mcp-modal.js?v=3';
 
 const PERMISSION_MODES = [
