@@ -51,6 +51,28 @@ jobs:
       - name: Install Wails CLI
         run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.10.1
 
+      - name: Fetch Microsoft ConPTY (conpty.dll + OpenConsole.exe)
+        shell: pwsh
+        run: |
+          $ver = "1.25.261109001"
+          $zip = "$env:TEMP/conpty-$ver.zip"
+          $url = "https://api.nuget.org/v3-flatcontainer/microsoft.windows.console.conpty/$ver/microsoft.windows.console.conpty.$ver.nupkg"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
+          try {
+            New-Item -ItemType Directory -Force -Path conpty_embed | Out-Null
+            $dll = $archive.GetEntry("runtimes/win-x64/native/conpty.dll")
+            $exe = $archive.GetEntry("build/native/runtimes/x64/OpenConsole.exe")
+            if (-not $dll -or -not $exe) { throw "Missing ConPTY binaries in NuGet package" }
+            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($dll, (Join-Path (Get-Location) "conpty_embed/conpty.dll"), $true)
+            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($exe, (Join-Path (Get-Location) "conpty_embed/OpenConsole.exe"), $true)
+          } finally {
+            $archive.Dispose()
+            Remove-Item $zip -Force -ErrorAction SilentlyContinue
+          }
+          Get-Item conpty_embed/conpty.dll, conpty_embed/OpenConsole.exe
+
       - name: Tidy & Run Go tests
         run: |
           go mod tidy

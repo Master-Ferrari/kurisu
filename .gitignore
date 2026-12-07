@@ -31,6 +31,8 @@ build/
 !apps/amadeus-desktop/build/windows/
 !apps/amadeus-desktop/build/windows/icon.ico
 apps/amadeus-desktop/build/bin/
+apps/amadeus-desktop/conpty_embed/*.dll
+apps/amadeus-desktop/conpty_embed/*.exe
 .gradle/
 *.apk
 node_modules/

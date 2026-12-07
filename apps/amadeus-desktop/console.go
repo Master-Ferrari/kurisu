@@ -12,9 +12,14 @@ import (
 	"sync"
 	"time"
 
-	pty "github.com/aymanbagabas/go-pty"
 	"golang.org/x/crypto/ssh"
 )
+
+type consolePty interface {
+	io.ReadWriteCloser
+	Resize(width, height int) error
+	Wait() error
+}
 
 func consoleShell() string {
 	if runtime.GOOS == "windows" {
@@ -24,7 +29,7 @@ func consoleShell() string {
 }
 
 type localConsoleSession struct {
-	terminal pty.Pty
+	terminal consolePty
 	cancel   context.CancelFunc
 	writeMu  sync.Mutex
 }
@@ -67,20 +72,10 @@ func (m *localConsoleManager) Start(parent context.Context, id, target, project 
 	if parent == nil {
 		parent = context.Background()
 	}
-	terminal, err := pty.New()
-	if err != nil {
-		return errors.New("не удалось запустить терминал")
-	}
-	if cols >= 2 && cols <= 500 && rows >= 1 && rows <= 300 {
-		_ = terminal.Resize(cols, rows)
-	}
 	ctx, cancel := context.WithCancel(parent)
-	cmd := terminal.CommandContext(ctx, consoleShell())
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
-	if err := cmd.Start(); err != nil {
+	terminal, err := startConsolePty(ctx, dir, cols, rows)
+	if err != nil {
 		cancel()
-		_ = terminal.Close()
 		return errors.New("не удалось запустить терминал")
 	}
 
@@ -114,7 +109,7 @@ func (m *localConsoleManager) Start(parent context.Context, id, target, project 
 	}()
 
 	go func() {
-		_ = cmd.Wait()
+		_ = terminal.Wait()
 		select {
 		case <-outputDone:
 		case <-ctx.Done():
@@ -288,19 +283,12 @@ func (m *workspaceManager) serveConsole(parent context.Context, request ssh.NewC
 		return
 	}
 
-	terminal, err := pty.New()
+	terminal, err := startConsolePty(ctx, dir, 80, 24)
 	if err != nil {
 		io.WriteString(ch, "unavailable\n")
 		return
 	}
 	defer terminal.Close()
-	cmd := terminal.CommandContext(ctx, consoleShell())
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
-	if err := cmd.Start(); err != nil {
-		io.WriteString(ch, "unavailable\n")
-		return
-	}
 	m.setConsoleCancel(cancel)
 	defer m.setConsoleCancel(nil)
 	io.WriteString(ch, "ready\n")
@@ -325,7 +313,7 @@ func (m *workspaceManager) serveConsole(parent context.Context, request ssh.NewC
 			}
 		}
 	}()
-	cmd.Wait()
+	_ = terminal.Wait()
 	select {
 	case <-outputDone:
 	case <-ctx.Done():
