@@ -11,6 +11,8 @@ export function createConsolePaneState() {
     requestEpoch: 0,
     inputText: '',
     inputClearFlag: false,
+    mouseMode: 'auto', // 'auto' | 'on' | 'off'
+    mouseActive: false,
     session: null, // null | { device, target, label, status: 'pending' | 'ready' }
   };
 }
@@ -49,7 +51,7 @@ export function buildConsoleDevices(onlineDevices, pairedDevices) {
 }
 
 export function buildConsolePaneItems(ctx, pane, width, height, headerReserve = 0, headerInset = 0, sheet = null) {
-  const { loadConsoleDevices, connectConsole, disconnectConsole, enableLocalConsole } = ctx;
+  const { loadConsoleDevices, connectConsole, disconnectConsole, enableLocalConsole, cycleConsoleMouse } = ctx;
   const cs = pane.console;
   const session = cs.session;
   const dividers = [2];
@@ -76,12 +78,40 @@ export function buildConsolePaneItems(ctx, pane, width, height, headerReserve = 
   if (session) {
     const discLong = '[отключиться]';
     const discShort = '[откл.]';
-    const discTxt = headerEnd - innerX >= textWidth(discLong) + 12 ? discLong : discShort;
+    const discTxt = headerEnd - innerX >= textWidth(discLong) + 24 ? discLong : discShort;
     const discW = textWidth(discTxt);
     const discX = Math.max(innerX + 1, headerEnd - discW);
 
+    const mode = cs.mouseMode || 'auto';
+    const mouseLong = mode === 'on' ? '[мышь: вкл]' : mode === 'off' ? '[мышь: выкл]' : '[мышь: авто]';
+    const mouseShort = mode === 'on' ? '[м:вкл]' : mode === 'off' ? '[м:выкл]' : '[м:авто]';
+    const mouseColor = mode === 'on' || (mode === 'auto' && cs.mouseActive) ? PALETTE.positive : PALETTE.muted;
+    let rightEdge = discX;
+    let mouseTxt = '';
+    if (cycleConsoleMouse) {
+      if (discX - (innerX + textWidth('консоль') + 2) >= textWidth(mouseLong) + 1) {
+        mouseTxt = mouseLong;
+      } else if (discX - (innerX + textWidth('консоль') + 2) >= textWidth(mouseShort) + 1) {
+        mouseTxt = mouseShort;
+      }
+      if (mouseTxt) {
+        const mouseW = textWidth(mouseTxt);
+        rightEdge = discX - mouseW - 1;
+        items.push({
+          id: 'console-mouse-mode',
+          type: 'button',
+          x: rightEdge,
+          y: yHdr,
+          text: mouseTxt,
+          label: 'режим мыши в консоли',
+          color: mouseColor,
+          onActivate: () => cycleConsoleMouse(pane),
+        });
+      }
+    }
+
     const titleTxt = 'консоль';
-    const titleW = Math.min(textWidth(titleTxt), Math.max(1, discX - innerX - 1));
+    const titleW = Math.min(textWidth(titleTxt), Math.max(1, rightEdge - innerX - 1));
     items.push({
       id: 'console-title',
       type: 'text',
@@ -93,7 +123,7 @@ export function buildConsolePaneItems(ctx, pane, width, height, headerReserve = 
     });
 
     const subX = innerX + titleW;
-    const subAvail = discX - subX - 1;
+    const subAvail = rightEdge - subX - 1;
     if (subAvail > 3) {
       const subRaw = ` · ${session.label}${session.status === 'pending' ? ' · подключение…' : ''}`;
       items.push({

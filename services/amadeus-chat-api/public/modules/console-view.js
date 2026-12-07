@@ -14,6 +14,10 @@ let current = null;
 let terminal = null;
 let fitAddon = null;
 let resizeObserver = null;
+let mouseMode = 'auto'; // 'auto' | 'on' | 'off'
+let lastReportedMouseActive = null;
+let mouseDragButton = -1;
+let lastMouseCell = '';
 
 function resolveInitialTheme() {
   const saved = (() => { try { return localStorage.getItem(THEME_PREF_KEY); } catch { return null; } })();
@@ -84,9 +88,153 @@ async function request(action, body) {
   return result;
 }
 
+function isNativeMouseActive() {
+  return Boolean(terminal?.modes?.mouseTrackingMode && terminal.modes.mouseTrackingMode !== 'none');
+}
+
+function isFallbackMouseActive() {
+  if (!terminal || !current || current.status !== 'ready') return false;
+  if (isNativeMouseActive()) return false;
+  if (mouseMode === 'on') return true;
+  if (mouseMode === 'auto' && terminal.buffer?.active?.type === 'alternate') return true;
+  return false;
+}
+
+function isAnyMouseActive() {
+  if (mouseMode === 'off') return false;
+  return isNativeMouseActive() || isFallbackMouseActive();
+}
+
+function notifyMouseState(force = false) {
+  const active = isAnyMouseActive();
+  if (!force && active === lastReportedMouseActive) return;
+  lastReportedMouseActive = active;
+  postToParent({ type: 'amadeus-console-mouse', active });
+}
+
+function getTerminalMouseCell(event) {
+  if (!terminal?.element) return null;
+  const screen = terminal.element.querySelector('.xterm-screen') || terminal.element;
+  const rect = screen.getBoundingClientRect();
+  if (!rect.width || !rect.height || !terminal.cols || !terminal.rows) return null;
+  const col = Math.max(1, Math.min(terminal.cols, Math.floor(((event.clientX - rect.left) / rect.width) * terminal.cols) + 1));
+  const row = Math.max(1, Math.min(terminal.rows, Math.floor(((event.clientY - rect.top) / rect.height) * terminal.rows) + 1));
+  return { col, row };
+}
+
+function mouseModifiers(event) {
+  let mod = 0;
+  if (event.altKey || event.metaKey) mod += 8;
+  if (event.ctrlKey) mod += 16;
+  return mod;
+}
+
+function emitSgrMouse(code, col, row, release = false) {
+  if (!current || current.status !== 'ready') return;
+  const seq = `\x1b[<${code};${col};${row}${release ? 'm' : 'M'}`;
+  sendBytes(current, new TextEncoder().encode(seq));
+}
+
+function sgrButtonFromEvent(button) {
+  if (button === 0) return 0;
+  if (button === 1) return 1;
+  if (button === 2) return 2;
+  return -1;
+}
+
+function sgrButtonFromMask(buttons) {
+  if (buttons & 1) return 0;
+  if (buttons & 4) return 1;
+  if (buttons & 2) return 2;
+  return -1;
+}
+
+container.addEventListener('mousedown', (event) => {
+  terminal?.focus();
+  if (event.shiftKey || mouseMode === 'off') return;
+  if (isNativeMouseActive()) {
+    if (event.button === 1) event.preventDefault();
+    return;
+  }
+  if (!isFallbackMouseActive()) return;
+  const btn = sgrButtonFromEvent(event.button);
+  if (btn < 0) return;
+  const cell = getTerminalMouseCell(event);
+  if (!cell) return;
+  event.preventDefault();
+  mouseDragButton = btn;
+  lastMouseCell = `${cell.col}:${cell.row}`;
+  emitSgrMouse(btn + mouseModifiers(event), cell.col, cell.row, false);
+});
+
+window.addEventListener('mousemove', (event) => {
+  if (mouseDragButton < 0) return;
+  if (event.shiftKey || !isFallbackMouseActive()) {
+    mouseDragButton = -1;
+    return;
+  }
+  const btn = sgrButtonFromMask(event.buttons);
+  if (btn < 0) {
+    mouseDragButton = -1;
+    return;
+  }
+  const cell = getTerminalMouseCell(event);
+  if (!cell) return;
+  const key = `${cell.col}:${cell.row}`;
+  if (key === lastMouseCell) return;
+  lastMouseCell = key;
+  emitSgrMouse(btn + 32 + mouseModifiers(event), cell.col, cell.row, false);
+});
+
+window.addEventListener('mouseup', (event) => {
+  if (mouseDragButton < 0) return;
+  const btn = sgrButtonFromEvent(event.button);
+  const activeBtn = btn >= 0 ? btn : mouseDragButton;
+  mouseDragButton = -1;
+  lastMouseCell = '';
+  if (event.shiftKey || !isFallbackMouseActive()) return;
+  const cell = getTerminalMouseCell(event);
+  if (!cell) return;
+  emitSgrMouse(activeBtn + mouseModifiers(event), cell.col, cell.row, true);
+});
+
+container.addEventListener('wheel', (event) => {
+  if (event.shiftKey || mouseMode === 'off') return;
+  if (isNativeMouseActive()) return;
+  if (!isFallbackMouseActive()) return;
+  const cell = getTerminalMouseCell(event);
+  if (!cell) return;
+  let code = -1;
+  if (Math.abs(event.deltaY) >= Math.abs(event.deltaX)) {
+    if (event.deltaY < 0) code = 64;
+    else if (event.deltaY > 0) code = 65;
+  } else {
+    if (event.deltaX < 0) code = 66;
+    else if (event.deltaX > 0) code = 67;
+  }
+  if (code < 0) return;
+  event.preventDefault();
+  emitSgrMouse(code + mouseModifiers(event), cell.col, cell.row, false);
+}, { passive: false });
+
+container.addEventListener('contextmenu', (event) => {
+  if (!event.shiftKey && isAnyMouseActive()) {
+    event.preventDefault();
+  }
+});
+
+container.addEventListener('auxclick', (event) => {
+  if (event.button === 1 && !event.shiftKey && isAnyMouseActive()) {
+    event.preventDefault();
+  }
+});
+
 function release({ notify = false, error = '' } = {}) {
   const session = current;
   current = null;
+  mouseDragButton = -1;
+  lastMouseCell = '';
+  lastReportedMouseActive = null;
   if (session?.local) {
     if (session.id && !session.closedLocally) {
       postToParent({ type: 'amadeus-console-local-close', sessionId: session.id });
@@ -164,6 +312,7 @@ function attach(session) {
   terminal.onResize(({ cols, rows }) => sendResize(session, cols, rows));
   terminal.onData(text => sendBytes(session, new TextEncoder().encode(text)));
   terminal.onBinary(text => sendBytes(session, Uint8Array.from(text, c => c.charCodeAt(0))));
+  terminal.buffer?.onBufferChange?.(() => notifyMouseState());
   fitAddon.fit();
   if (!session.local) {
     sendResize(session, terminal.cols, terminal.rows);
@@ -171,6 +320,7 @@ function attach(session) {
   resizeObserver = new ResizeObserver(() => { if (current === session) fitAddon?.fit(); });
   resizeObserver.observe(container);
   terminal.focus();
+  notifyMouseState(true);
 }
 
 function connectLocal(sessionId) {
@@ -208,6 +358,7 @@ async function connect(device, target) {
       if (reply.data && terminal) {
         const bytes = Uint8Array.from(atob(reply.data), c => c.charCodeAt(0));
         await new Promise(resolve => terminal.write(bytes, resolve));
+        notifyMouseState();
       }
       if (reply.status === 'closed') {
         failure(session, reply.error || 'соединение закрыто');
@@ -231,6 +382,13 @@ window.addEventListener('message', (event) => {
     } else {
       connect(msg.device, msg.target);
     }
+  } else if (msg.type === 'amadeus-console-mouse-mode') {
+    if (msg.mode === 'auto' || msg.mode === 'on' || msg.mode === 'off') {
+      mouseMode = msg.mode;
+      mouseDragButton = -1;
+      lastMouseCell = '';
+      notifyMouseState(true);
+    }
   } else if (msg.type === 'amadeus-console-local-ready') {
     if (current && current.local && current.id === msg.sessionId) {
       current.status = 'ready';
@@ -242,11 +400,12 @@ window.addEventListener('message', (event) => {
         const data = current.pendingWrites.shift();
         postToParent({ type: 'amadeus-console-local-write', sessionId: current.id, data });
       }
+      notifyMouseState(true);
     }
   } else if (msg.type === 'amadeus-console-local-data') {
     if (current && current.local && current.id === msg.sessionId && terminal && typeof msg.data === 'string' && msg.data.length) {
       const bytes = Uint8Array.from(atob(msg.data), c => c.charCodeAt(0));
-      terminal.write(bytes);
+      terminal.write(bytes, () => notifyMouseState());
     }
   } else if (msg.type === 'amadeus-console-local-closed') {
     if (current && current.local && current.id === msg.sessionId) {
