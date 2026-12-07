@@ -170,6 +170,7 @@ container.addEventListener('mousedown', (event) => {
 
 container.addEventListener('mousemove', (event) => {
   if (mouseDragButton >= 0) return;
+  if (!current?.local) return;
   if (event.shiftKey || !isFallbackMouseActive() || event.buttons !== 0) return;
   const cell = getTerminalMouseCell(event);
   if (!cell) return;
