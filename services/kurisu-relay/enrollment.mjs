@@ -80,7 +80,7 @@ export function createEnrollment({ adminKey, dataDir, clock, allowedUsers, sessi
     for (const [id, old] of pending) if (old !== r && old.owner === owner && old.state === 'approved') pending.delete(id);
     return { ok: true, binding: binding.id };
   }
-  function pair(data, shares, mcps = []) {
+  function pair(data, shares, mcps = [], multiShare = false) {
     expire();
     const match = /^([1-9][0-9]{0,18})\.(0|[1-9][0-9]{0,15})\.([\w-]{43})$/.exec(data.invite);
     if (!match) reject(403, 'Invalid invitation');
@@ -141,10 +141,11 @@ export function createEnrollment({ adminKey, dataDir, clock, allowedUsers, sessi
         mcps: Array.isArray(mcps) ? mcps : [],
         fullWorkspace: data.mode === 'sshfs-powershell',
         consoleOnly: data.mode === 'console-only',
+        multiShare: Boolean(multiShare),
         seen: clock(),
         hash: Buffer.from(hash('Bearer ' + token), 'hex'),
       });
-      return { device: id, user: owner, token };
+      return { device: id, binding: binding.id, user: owner, token };
     }
     if (!binding && data.knownOnly === true) reject(403, 'Device is not paired');
     if (!request) {

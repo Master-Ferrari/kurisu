@@ -212,6 +212,8 @@ export function buildUnifiedDevicesList(d, b) {
     shortId: String(x.id || "").slice(0, 8),
     label: String(x.label || "").trim() || "ПК",
     folderName: x.shares?.[0]?.name || "",
+    multiShare: x.multiShare === true,
+    shares: Array.isArray(x.shares) ? x.shares : [],
     mcps: sanitizeRelayMcps(x.mcps),
   }));
 
@@ -228,6 +230,8 @@ export function buildUnifiedDevicesList(d, b) {
     shortId: String(x.id || "").slice(0, 8),
     label: String(x.label || "").trim() || "ПК",
     folderName: x.shares?.[0]?.name || "",
+    multiShare: x.multiShare === true,
+    shares: Array.isArray(x.shares) ? x.shares : [],
     mcps: sanitizeRelayMcps(x.mcps),
   }));
   const consoleByBinding = new Map();
@@ -267,6 +271,8 @@ export function buildUnifiedDevicesList(d, b) {
       mcpOnline: Boolean(live),
       mcps: con?.mcps?.length ? con.mcps : on?.mcps || [],
       folderName: on?.folderName || "",
+      multiShare: Boolean(on?.multiShare),
+      shares: Array.isArray(on?.shares) ? on.shares : [],
     });
   }
 
@@ -283,6 +289,8 @@ export function buildUnifiedDevicesList(d, b) {
       mcpOnline: true,
       mcps: on.mcps || [],
       folderName: on.folderName || "",
+      multiShare: Boolean(on.multiShare),
+      shares: Array.isArray(on.shares) ? on.shares : [],
     });
   }
 

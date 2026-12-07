@@ -15,6 +15,8 @@ import {
 import { createTelegramBridge } from "./telegram-bridge.mjs";
 import { ensureOwnerWorkspaceDir, formatPromptText, resolveExecutionWorkspace } from "./sandbox.mjs";
 import { createChatApiServer } from "./server.mjs";
+import { createPcWorkspaceProxy } from "./pc-workspace-proxy.mjs";
+import net from "node:net";
 
 const PNG_1X1 = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=",
@@ -565,6 +567,125 @@ test("POST /app/api/devices/unpair removes paired binding and invalidates /app/a
   } finally {
     shutdown();
     await new Promise((r) => server.close(r));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("pcWorkspaceProxy isolates simultaneous multi-share folders on one PC and routes exec per share", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-multishare-test-"));
+  const owner = "187882872";
+  const devId = "11111111-2222-3333-4444-555555555555";
+  const bindId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+  const devDir = path.join(tmp, devId);
+  const shareA = path.join(devDir, "project", "s_111111111111");
+  const shareB = path.join(devDir, "project", "s_222222222222");
+  fs.mkdirSync(shareA, { recursive: true });
+  fs.mkdirSync(shareB, { recursive: true });
+  fs.writeFileSync(path.join(shareA, "id.txt"), "alpha-folder\n");
+  fs.writeFileSync(path.join(shareB, "id.txt"), "beta-folder\n");
+
+  const execPayloads = [];
+  const sockPath = path.join(devDir, "powershell.sock");
+  const sockServer = net.createServer((conn) => {
+    let raw = "";
+    conn.setEncoding("utf8");
+    conn.on("data", (chunk) => {
+      raw += chunk;
+      const nl = raw.indexOf("\n");
+      if (nl !== -1) {
+        const msg = JSON.parse(raw.slice(0, nl));
+        execPayloads.push(msg);
+        conn.end(JSON.stringify({ exitCode: 0, stdout: `ran:${msg.share || "legacy"}:${msg.command}`, stderr: "" }) + "\n");
+      }
+    });
+  });
+  await new Promise((r) => sockServer.listen(sockPath, r));
+
+  try {
+    const proxy = createPcWorkspaceProxy({
+      mountsRoot: tmp,
+      pilot: async () => ({
+        devices: [
+          {
+            id: devId,
+            binding: bindId,
+            label: "MacBook-Air-Admin.local",
+            multiShare: true,
+            shares: [
+              { id: "s_111111111111", name: "alpha", localPath: "/Users/dev/alpha", write: true },
+              { id: "s_222222222222", name: "beta", localPath: "/Users/dev/beta", write: true },
+            ],
+          },
+        ],
+      }),
+    });
+
+    const tokA = proxy.mintToken({
+      owner,
+      sessionKey: "chat-a",
+      bindingId: bindId,
+      deviceLabel: "MacBook-Air-Admin.local",
+      localPath: "/Users/dev/alpha",
+      shareId: "s_111111111111",
+      name: "alpha",
+    });
+    const tokB = proxy.mintToken({
+      owner,
+      sessionKey: "chat-b",
+      bindingId: bindId,
+      deviceLabel: "MacBook-Air-Admin.local",
+      localPath: "/Users/dev/beta",
+      name: "beta",
+    });
+    const tokMissing = proxy.mintToken({
+      owner,
+      sessionKey: "chat-c",
+      bindingId: bindId,
+      deviceLabel: "MacBook-Air-Admin.local",
+      localPath: "/Users/dev/unmounted",
+      name: "unmounted",
+    });
+
+    const scopeA = proxy.verifyAuthHeader(`Bearer ${tokA}`);
+    const scopeB = proxy.verifyAuthHeader(`Bearer ${tokB}`);
+    const scopeMissing = proxy.verifyAuthHeader(`Bearer ${tokMissing}`);
+
+    // Both chats read their own isolated folder simultaneously on the SAME PC
+    const readA = await proxy.executeTool(scopeA, "read", { path: "id.txt" });
+    const readB = await proxy.executeTool(scopeB, "read", { path: "id.txt" });
+    assert.equal(readA.ok, true);
+    assert.equal(readA.content.trim(), "alpha-folder");
+    assert.equal(readB.ok, true);
+    assert.equal(readB.content.trim(), "beta-folder");
+
+    // Exec sends the exact share ID for each chat
+    const execA = await proxy.executeTool(scopeA, "exec", { command: "pwd" });
+    const execB = await proxy.executeTool(scopeB, "exec", { command: "ls" });
+    assert.equal(execA.ok, true);
+    assert.equal(execA.stdout, "ran:s_111111111111:pwd");
+    assert.equal(execB.ok, true);
+    assert.equal(execB.stdout, "ran:s_222222222222:ls");
+    assert.deepEqual(execPayloads, [
+      { command: "pwd", share: "s_111111111111" },
+      { command: "ls", share: "s_222222222222" },
+    ]);
+
+    // Unmounted folder must fail explicitly rather than leaking another folder
+    const readMiss = await proxy.executeTool(scopeMissing, "read", { path: "id.txt" });
+    assert.equal(readMiss.ok, false);
+    assert.match(readMiss.error, /не подключена/);
+
+    // Connected workspace list exposes both shares separately
+    const wsList = await proxy.listConnectedWorkspaces(owner, { forceRefresh: true });
+    assert.deepEqual(
+      wsList.map((w) => ({ shareId: w.shareId, folderName: w.folderName })),
+      [
+        { shareId: "s_111111111111", folderName: "alpha" },
+        { shareId: "s_222222222222", folderName: "beta" },
+      ]
+    );
+  } finally {
+    await new Promise((r) => sockServer.close(r));
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

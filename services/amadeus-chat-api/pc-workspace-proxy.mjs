@@ -15,7 +15,13 @@ const BLOCKED_PC_SEGMENT_RE = /(?:^|\/)(\.ssh|\.gnupg|credentials)(?:\/|$)/i;
 const DEFAULT_MOUNTS_ROOT =
   process.env.AMADEUS_MOUNTS_ROOT || "/run/amadeus-workspaces";
 const UUID_RE = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+const SHARE_ID_RE = /^(?:folder1|s_[a-f0-9]{8,24})$/;
 const MCP_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+
+function normPcLocalPath(p) {
+  const s = String(p || "").trim().replace(/[\\/]+$/, "").replace(/\\/g, "/");
+  return /^[a-zA-Z]:/.test(s) ? s.toLowerCase() : s;
+}
 const RESERVED_MCP_NAMES = new Set(["amadeus", "pc"]);
 const SKIP_DIRS = new Set([
   ".git",
@@ -144,6 +150,7 @@ export function createPcWorkspaceProxy({
     deviceId = "",
     deviceLabel = "",
     localPath = "",
+    shareId = "",
     name = "",
     pcs = null,
     vmRoot = "",
@@ -162,6 +169,7 @@ export function createPcWorkspaceProxy({
           deviceId: String(p.deviceId || "").trim(),
           deviceLabel: String(p.deviceLabel || "").trim(),
           localPath: String(p.localPath || "").trim(),
+          shareId: String(p.shareId || "").trim(),
           name: String(p.name || "").trim(),
         }))
       : purpose === "pc"
@@ -171,6 +179,7 @@ export function createPcWorkspaceProxy({
             deviceId: String(deviceId || "").trim(),
             deviceLabel: String(deviceLabel || "").trim(),
             localPath: String(localPath || "").trim(),
+            shareId: String(shareId || "").trim(),
             name: String(name || "").trim(),
           }]
         : [];
@@ -182,6 +191,7 @@ export function createPcWorkspaceProxy({
       deviceId: String(deviceId || normalizedPcs[0]?.deviceId || "").trim(),
       deviceLabel: String(deviceLabel || normalizedPcs[0]?.deviceLabel || "").trim(),
       localPath: String(localPath || normalizedPcs[0]?.localPath || "").trim(),
+      shareId: String(shareId || normalizedPcs[0]?.shareId || "").trim(),
       name: String(name || normalizedPcs[0]?.name || "").trim(),
       mcpName: String(mcpName || "").trim().toLowerCase(),
       pcs: normalizedPcs,
@@ -197,6 +207,8 @@ export function createPcWorkspaceProxy({
       scope.sessionKey,
       scope.bindingId,
       scope.deviceId,
+      scope.shareId,
+      scope.localPath,
       scope.mcpName,
       scope.pcs,
       scope.vmRoot,
@@ -472,8 +484,52 @@ export function createPcWorkspaceProxy({
       return { ok: false, connected: false, error: "Invalid device ID from relay.", onlineNames };
     }
     const devDir = path.join(mountsRoot, dev.id);
-    const projectDir = path.join(devDir, "project");
     const sockPath = path.join(devDir, "powershell.sock");
+    let projectDir = path.join(devDir, "project");
+    let shareId = "";
+    let matchedShare = Array.isArray(dev.shares) ? dev.shares[0] || null : null;
+
+    if (dev.multiShare === true) {
+      const validShares = (Array.isArray(dev.shares) ? dev.shares : []).filter(
+        (s) => s && typeof s.id === "string" && SHARE_ID_RE.test(s.id)
+      );
+      if (!validShares.length) {
+        return {
+          ok: false,
+          connected: false,
+          wantedLabel: dev.label || scope.deviceLabel || "ПК",
+          onlineNames,
+          error: `На ПК ${dev.label || ""} не открыта ни одна папка. Выбери папку в настройках среды чата.`,
+        };
+      }
+      const wantShareId = String(scope.shareId || "").trim();
+      const wantLocal = normPcLocalPath(scope.localPath);
+      matchedShare =
+        (wantShareId && validShares.find((s) => s.id === wantShareId)) ||
+        (wantLocal && validShares.find((s) => normPcLocalPath(s.localPath) === wantLocal)) ||
+        null;
+      if (!matchedShare && (wantShareId || wantLocal)) {
+        if (!forceRefresh) {
+          invalidateOwnerCache(scope.owner);
+          return resolveLiveWorkspace(scope, { forceRefresh: true, timeoutMs });
+        }
+        return {
+          ok: false,
+          connected: false,
+          wantedLabel: dev.label || scope.deviceLabel || "ПК",
+          onlineNames,
+          error: `Папка "${scope.name || scope.localPath || wantShareId}" сейчас не подключена на ПК (${dev.label || "ПК"}). Открой чат на этом ПК или выбери папку в настройках среды.`,
+        };
+      }
+      if (!matchedShare) {
+        const wantName = String(scope.name || "").trim().toLowerCase();
+        const byName = wantName ? validShares.filter((s) => String(s.name || "").trim().toLowerCase() === wantName) : [];
+        matchedShare = byName.length === 1 ? byName[0] : validShares[0];
+      }
+      shareId = matchedShare.id;
+      projectDir = path.join(devDir, "project", shareId);
+    }
+
     try {
       const rootReal = await withTimeout(
         (async () => {
@@ -489,8 +545,9 @@ export function createPcWorkspaceProxy({
         connected: true,
         deviceId: dev.id,
         deviceLabel: dev.label || scope.deviceLabel || "ПК",
-        folderName: dev.shares?.[0]?.name || scope.name || "project",
-        localPath: scope.localPath || "",
+        folderName: matchedShare?.name || scope.name || "project",
+        localPath: matchedShare?.localPath || scope.localPath || "",
+        shareId,
         rootReal,
         sockPath,
         onlineNames,
@@ -535,6 +592,7 @@ export function createPcWorkspaceProxy({
       deviceId: String(scope?.deviceId || "").trim(),
       deviceLabel: String(scope?.deviceLabel || "").trim(),
       localPath: String(scope?.localPath || "").trim(),
+      shareId: String(scope?.shareId || "").trim(),
       name: String(scope?.name || "").trim(),
     }];
   }
@@ -1147,7 +1205,7 @@ export function createPcWorkspaceProxy({
       return { ok: false, error: `Command exceeds ${MAX_EXEC_CMD_BYTES} bytes.` };
     }
     const timeoutMs = Math.min(Math.max(Number(args.timeoutMs ?? 120_000) || 120_000, 1000), 132_000);
-    const runExecOnce = (sockPath) =>
+    const runExecOnce = (sockPath, shareId = "") =>
       new Promise((resolve) => {
         const conn = net.createConnection(sockPath);
         let raw = "";
@@ -1162,7 +1220,7 @@ export function createPcWorkspaceProxy({
           typeof s === "string" && s.length > MAX_EXEC_OUT_CHARS ? s.slice(0, MAX_EXEC_OUT_CHARS) + "\n...[truncated]" : s;
         conn.setTimeout(timeoutMs, () => finish({ ok: false, error: "Command timed out waiting for PC response." }));
         conn.on("error", (err) => finish({ ok: false, _sockErr: true, error: `Amadeus shell channel unavailable: ${err.message}` }));
-        conn.on("connect", () => conn.write(JSON.stringify({ command }) + "\n"));
+        conn.on("connect", () => conn.write(JSON.stringify(shareId ? { command, share: shareId } : { command }) + "\n"));
         conn.setEncoding("utf8");
         conn.on("data", (chunk) => {
           raw += chunk;
@@ -1190,8 +1248,8 @@ export function createPcWorkspaceProxy({
     const ws = await resolveLiveWorkspace(scope, { timeoutMs: 4500 });
     if (!ws.ok) return { ok: false, error: ws.error };
     const execute = device => pcApprovals
-      ? pcApprovals.track(scope, device, command, () => runExecOnce(device.sockPath))
-      : runExecOnce(device.sockPath);
+      ? pcApprovals.track(scope, device, command, () => runExecOnce(device.sockPath, device.shareId || ""))
+      : runExecOnce(device.sockPath, device.shareId || "");
     const first = await execute(ws);
     if (first._sockErr) {
       const ws2 = await resolveLiveWorkspace(scope, { forceRefresh: true, timeoutMs: 4500 });
@@ -1311,6 +1369,33 @@ export function createPcWorkspaceProxy({
     const out = [];
     for (const dev of devRes.devices) {
       if (!dev?.id || !UUID_RE.test(dev.id)) continue;
+      if (dev.multiShare === true && Array.isArray(dev.shares) && dev.shares.length) {
+        for (const share of dev.shares) {
+          if (!share?.id || !SHARE_ID_RE.test(share.id)) continue;
+          const projectDir = path.join(mountsRoot, dev.id, "project", share.id);
+          try {
+            const rootReal = await withTimeout(
+              (async () => {
+                const st = await fsp.stat(projectDir);
+                if (!st.isDirectory()) throw new Error("not a dir");
+                return await fsp.realpath(projectDir);
+              })(),
+              timeoutMs,
+              "PC mount check"
+            );
+            out.push({
+              deviceId: dev.id,
+              bindingId: String(dev.binding || ""),
+              shareId: share.id,
+              label: String(dev.label || dev.id.slice(0, 8)),
+              folderName: String(share.name || "project"),
+              localPath: String(share.localPath || ""),
+              rootReal,
+            });
+          } catch {}
+        }
+        continue;
+      }
       const projectDir = path.join(mountsRoot, dev.id, "project");
       try {
         const rootReal = await withTimeout(
@@ -1325,8 +1410,10 @@ export function createPcWorkspaceProxy({
         out.push({
           deviceId: dev.id,
           bindingId: String(dev.binding || ""),
+          shareId: "",
           label: String(dev.label || dev.id.slice(0, 8)),
           folderName: String(dev.shares?.[0]?.name || "project"),
+          localPath: String(dev.shares?.[0]?.localPath || ""),
           rootReal,
         });
       } catch {}
@@ -1390,7 +1477,7 @@ export function createPcWorkspaceProxy({
     return cands;
   }
 
-  async function resolveOwnerPcFile(owner, rawPath, { sessionWorkspace = null, deviceId = "", forceRefresh = false } = {}) {
+  async function resolveOwnerPcFile(owner, rawPath, { sessionWorkspace = null, deviceId = "", shareId = "", forceRefresh = false } = {}) {
     const ownerStr = String(owner || "").trim();
     if (!isValidOwner(ownerStr) || !rawPath || typeof rawPath !== "string") return null;
     let workspaces = await listConnectedWorkspaces(ownerStr, { forceRefresh });
@@ -1400,12 +1487,15 @@ export function createPcWorkspaceProxy({
     if (!workspaces.length) return null;
 
     const sessionPcs = workspaceItems(sessionWorkspace).filter((i) => i.mode === "pc");
-    // Order workspaces: exact deviceId first, then session binding/label, then remaining online devices
+    // Order workspaces: exact deviceId/shareId first, then session binding/path/label, then remaining online devices
     const ordered = [...workspaces].sort((a, b) => {
       const score = (w) => {
         let s = 0;
         if (deviceId && w.deviceId === deviceId) s += 100;
+        if (shareId && w.shareId === shareId) s += 90;
         for (const sp of sessionPcs) {
+          if (sp.shareId && w.shareId && sp.shareId === w.shareId) s += 80;
+          if (sp.localPath && w.localPath && normPcLocalPath(sp.localPath) === normPcLocalPath(w.localPath)) s += 60;
           if (sp.bindingId && w.bindingId === sp.bindingId) s += 50;
           if (sp.deviceLabel && w.label.toLowerCase() === String(sp.deviceLabel).toLowerCase()) s += 30;
           if (sp.deviceId && w.deviceId === sp.deviceId) s += 20;
@@ -1415,7 +1505,9 @@ export function createPcWorkspaceProxy({
       return score(b) - score(a);
     });
 
-    const filtered = deviceId ? ordered.filter((w) => w.deviceId === deviceId) : ordered;
+    const filtered = ordered.filter(
+      (w) => (!deviceId || w.deviceId === deviceId) && (!shareId || w.shareId === shareId)
+    );
     for (const ws of filtered) {
       const relCandidates = extractRelativePcCandidates(rawPath, ws, sessionWorkspace);
       for (const rel of relCandidates) {
@@ -1453,16 +1545,17 @@ export function createPcWorkspaceProxy({
     return null;
   }
 
-  async function listOwnerPcDirectory(owner, deviceId, relPath = ".", { forceRefresh = false } = {}) {
+  async function listOwnerPcDirectory(owner, deviceId, relPath = ".", { shareId = "", forceRefresh = false } = {}) {
     const ownerStr = String(owner || "").trim();
     if (!isValidOwner(ownerStr)) {
       throw Object.assign(new Error("Invalid owner"), { status: 400 });
     }
+    const matchWs = (list) => list.find((w) => w.deviceId === deviceId && (!shareId || w.shareId === shareId));
     let workspaces = await listConnectedWorkspaces(ownerStr, { forceRefresh });
-    let ws = workspaces.find((w) => w.deviceId === deviceId);
+    let ws = matchWs(workspaces);
     if (!ws && !forceRefresh) {
       workspaces = await listConnectedWorkspaces(ownerStr, { forceRefresh: true });
-      ws = workspaces.find((w) => w.deviceId === deviceId);
+      ws = matchWs(workspaces);
     }
     if (!ws) {
       throw Object.assign(new Error("Устройство ПК не подключено или недоступно"), { status: 404 });
@@ -1497,7 +1590,7 @@ export function createPcWorkspaceProxy({
         const st = await withTimeout(fsp.stat(full), 2500, "PC file stat").catch(() => null);
         const mime = guessMime(d.name);
         const kind = guessMediaKind(d.name, mime);
-        const q = `deviceId=${encodeURIComponent(ws.deviceId)}&path=${encodeURIComponent(childRel)}`;
+        const q = `deviceId=${encodeURIComponent(ws.deviceId)}${ws.shareId ? `&shareId=${encodeURIComponent(ws.shareId)}` : ""}&path=${encodeURIComponent(childRel)}`;
         files.push({
           type: "file",
           source: "pc",
@@ -1527,9 +1620,10 @@ export function createPcWorkspaceProxy({
           ? "."
           : path.dirname(resolvedRel).replace(/\\/g, "/");
     return {
-      root: `pc:${ws.deviceId}`,
+      root: ws.shareId ? `pc:${ws.deviceId}:${ws.shareId}` : `pc:${ws.deviceId}`,
       source: "pc",
       deviceId: ws.deviceId,
+      shareId: ws.shareId || "",
       deviceLabel: ws.label,
       folderName: ws.folderName,
       currentRel: resolvedRel,

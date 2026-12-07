@@ -315,10 +315,22 @@ func (a *App) LoginWithCode(code string) error {
 	a.cfg.DeviceKey = normalizeDeviceKey(a.cfg.DeviceKey, a.cfg.Invite)
 	_ = saveConfig(a.cfg)
 	a.startEventStream()
-	if a.ctx != nil && (a.cfg.LastFolder != "" || a.cfg.ConsolePresence || a.mcp.HasEnabled()) {
+	a.autoConnectStartup()
+	return nil
+}
+
+func (a *App) autoConnectStartup() {
+	if a.ctx == nil {
+		return
+	}
+	saved := mergeSavedFolders(a.cfg.Folders, a.cfg.LastFolder, maxMountedShares)
+	if len(saved) > 0 {
+		_ = a.ws.ConnectFolders(a.ctx, a.cfg, saved, true)
+		return
+	}
+	if a.cfg.ConsolePresence || a.mcp.HasEnabled() {
 		_ = a.ws.connect(a.ctx, a.cfg, "", true)
 	}
-	return nil
 }
 
 func (a *App) EnsureAuth() error {
@@ -342,9 +354,7 @@ func (a *App) EnsureAuth() error {
 		return errors.New("не удалось авторизоваться по инвайту Amadeus")
 	}
 	a.startEventStream()
-	if a.ctx != nil && (a.cfg.LastFolder != "" || a.cfg.ConsolePresence || a.mcp.HasEnabled()) {
-		_ = a.ws.connect(a.ctx, a.cfg, "", true)
-	}
+	a.autoConnectStartup()
 	return nil
 }
 
@@ -359,6 +369,7 @@ func (a *App) PickFolder() (FolderStatus, error) {
 		return a.ws.Status(), nil
 	}
 	a.cfg.LastFolder = dir
+	a.cfg.Folders = mergeSavedFolders(a.cfg.Folders, dir, maxMountedShares)
 	_ = saveConfig(a.cfg)
 	if err := a.ws.Connect(a.ctx, a.cfg, dir); err != nil {
 		return a.ws.Status(), err
@@ -371,6 +382,7 @@ func (a *App) ConnectFolder(dir string) (FolderStatus, error) {
 		return a.ws.Status(), nil
 	}
 	a.cfg.LastFolder = dir
+	a.cfg.Folders = mergeSavedFolders(a.cfg.Folders, dir, maxMountedShares)
 	_ = saveConfig(a.cfg)
 	if err := a.ws.Connect(a.ctx, a.cfg, dir); err != nil {
 		return a.ws.Status(), err

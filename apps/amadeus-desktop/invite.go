@@ -19,10 +19,51 @@ var inviteRe = regexp.MustCompile(`^[1-9][0-9]{0,18}\.(?:0|[1-9][0-9]{0,15})\.[A
 var deviceKeyRe = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 type localConfig struct {
-	Invite          string `json:"invite"`
-	DeviceKey       string `json:"deviceKey"`
-	ConsolePresence bool   `json:"consolePresence,omitempty"`
-	LastFolder      string `json:"lastFolder,omitempty"`
+	Invite          string   `json:"invite"`
+	DeviceKey       string   `json:"deviceKey"`
+	ConsolePresence bool     `json:"consolePresence,omitempty"`
+	LastFolder      string   `json:"lastFolder,omitempty"`
+	Folders         []string `json:"folders,omitempty"`
+}
+
+func normFolderKey(p string) string {
+	clean := filepath.Clean(strings.TrimSpace(p))
+	clean = strings.TrimRight(clean, `/\`)
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(clean)
+	}
+	return clean
+}
+
+func mergeSavedFolders(existing []string, dir string, limit int) []string {
+	if limit <= 0 {
+		limit = 16
+	}
+	seen := make(map[string]struct{})
+	out := make([]string, 0, len(existing)+1)
+	add := func(raw string) {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			return
+		}
+		k := normFolderKey(p)
+		if k == "" {
+			return
+		}
+		if _, dup := seen[k]; dup {
+			return
+		}
+		seen[k] = struct{}{}
+		out = append(out, filepath.Clean(p))
+	}
+	add(dir)
+	for _, f := range existing {
+		if len(out) >= limit {
+			break
+		}
+		add(f)
+	}
+	return out
 }
 
 func ownerFromInvite(inv string) string {

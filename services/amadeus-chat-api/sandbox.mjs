@@ -114,6 +114,7 @@ function normalizeLeafWorkspace(ws) {
       ...(ws.deviceShortId ? { deviceShortId: String(ws.deviceShortId).slice(0, 24) } : {}),
       ...(ws.deviceLabel ? { deviceLabel: String(ws.deviceLabel).slice(0, 80) } : {}),
       ...(ws.localPath ? { localPath: String(ws.localPath).slice(0, 300) } : {}),
+      ...(ws.shareId ? { shareId: String(ws.shareId).slice(0, 40) } : {}),
     };
   }
   return null;
@@ -255,6 +256,7 @@ export function resolveExecutionWorkspace({
       deviceId: pc.deviceId || "",
       deviceLabel: pc.deviceLabel || "",
       localPath: pc.localPath || "",
+      shareId: pc.shareId || "",
       name: pc.name || "",
     }));
 
@@ -284,6 +286,7 @@ export function resolveExecutionWorkspace({
       deviceId: pcs[0].deviceId,
       deviceLabel: pcs[0].deviceLabel,
       localPath: pcs[0].localPath,
+      shareId: pcs[0].shareId,
       name: pcs[0].name,
       pcs,
       vmRoot,

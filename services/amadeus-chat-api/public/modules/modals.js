@@ -2666,6 +2666,45 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         }
       );
 
+      const normPcP = (p) => {
+        const s = String(p || '').trim().replace(/[\\/]+$/, '').replace(/\\/g, '/');
+        return /^[a-zA-Z]:/.test(s) ? s.toLowerCase() : s;
+      };
+      const mountedShares = (() => {
+        if (isThisMachine && Array.isArray(state.pcMount?.folders) && state.pcMount.folders.length) {
+          return state.pcMount.folders;
+        }
+        return Array.isArray(dev?.shares) ? dev.shares : [];
+      })();
+      const applyShareChoice = (sh) => {
+        if (!sh) return;
+        const devLbl = String(dev?.label || localDevLabel || 'пк').trim();
+        const pickedPc = {
+          mode: 'pc',
+          ...(sh.localPath ? { localPath: sh.localPath } : {}),
+          ...(sh.id ? { shareId: sh.id } : {}),
+          name: sh.name || devLbl || 'пк',
+          deviceLabel: devLbl || 'пк',
+          ...(dev?.bindingId ? { bindingId: dev.bindingId } : {}),
+          ...(dev?.deviceId ? { deviceId: dev.deviceId } : {}),
+        };
+        m.draftsByTab[tab] = { ...pickedPc };
+        if (findWorkspaceItem(m.draftWs, pcRefForDevice(dev), devicesList)) {
+          m.draftWs = upsertWorkspaceItem(m.draftWs, pickedPc, devicesList);
+        } else {
+          m.draftWs = toggleWorkspaceItem(m.draftWs, pickedPc, devicesList);
+        }
+        draw();
+      };
+
+      const isPaired = Boolean(
+        linked &&
+          dev?.bindingId &&
+          (state.me?.pairedDevices || []).some((p) => p.id === dev.bindingId)
+      );
+      const hasUnpair = Boolean(isPaired && typeof unpairDevice === 'function');
+      const unpairY = Math.min(footDivY - 1, Math.max(bodyTop + 6, footDivY - 2));
+
       if (isThisMachine && native) {
         const selectFolder = async (path) => {
           if (m.pickingFolder) return;
@@ -2676,16 +2715,23 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
             updatePcStatus(st);
             const devLbl = String(st.deviceLabel || localDevLabel || dev?.label || '').trim();
             const matched = findWorkspaceDevice({ mode: 'pc', bindingId: st.bindingId, deviceId: st.deviceId, deviceLabel: devLbl }, devicesList) || dev;
+            const stFolders = Array.isArray(st.folders) ? st.folders : [];
+            const matchedShare = stFolders.find((f) => normPcP(f.localPath) === normPcP(st.localPath)) || null;
             const pickedPc = {
               mode: 'pc',
               localPath: st.localPath,
+              ...(matchedShare?.id ? { shareId: matchedShare.id } : {}),
               name: st.name,
               deviceLabel: devLbl || 'пк',
-              ...(matched?.bindingId ? { bindingId: matched.bindingId } : dev?.bindingId ? { bindingId: dev.bindingId } : {}),
-              ...(matched?.deviceId ? { deviceId: matched.deviceId } : dev?.deviceId ? { deviceId: dev.deviceId } : {}),
+              ...(st.bindingId ? { bindingId: st.bindingId } : matched?.bindingId ? { bindingId: matched.bindingId } : dev?.bindingId ? { bindingId: dev.bindingId } : {}),
+              ...(st.deviceId ? { deviceId: st.deviceId } : matched?.deviceId ? { deviceId: matched.deviceId } : dev?.deviceId ? { deviceId: dev.deviceId } : {}),
             };
             m.draftsByTab[tab] = { ...pickedPc };
-            m.draftWs = upsertWorkspaceItem(m.draftWs, pickedPc, devicesList);
+            if (findWorkspaceItem(m.draftWs, pcRefForDevice(dev), devicesList)) {
+              m.draftWs = upsertWorkspaceItem(m.draftWs, pickedPc, devicesList);
+            } else {
+              m.draftWs = toggleWorkspaceItem(m.draftWs, pickedPc, devicesList);
+            }
             delete m.folderPathInput;
           } catch (err) {
             const detail = typeof err === 'string' ? err.trim() : err?.message;
@@ -2718,7 +2764,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
               text: '[подключить путь]', color: PALETTE.muted, onActivate: connect }
           );
         }
-      } else {
+      } else if (mountedShares.length <= 1) {
         items.push({
           id: 'wsp-webhint',
           type: 'text',
@@ -2732,13 +2778,54 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         });
       }
 
-      const isPaired = Boolean(
-        linked &&
-          dev?.bindingId &&
-          (state.me?.pairedDevices || []).some((p) => p.id === dev.bindingId)
-      );
-      if (isPaired && typeof unpairDevice === 'function') {
-        const unpairY = Math.min(footDivY - 1, Math.max(bodyTop + 6, footDivY - 2));
+      if (mountedShares.length > 1 && m.folderPathInput === undefined) {
+        const listTop = isThisMachine && native ? bodyTop + 6 : bodyTop + 4;
+        const listBottom = hasUnpair ? unpairY : footDivY;
+        const listH = Math.max(0, listBottom - listTop - 1);
+        if (listH >= 1) {
+          items.push({
+            id: 'wsp-shares-lbl',
+            type: 'text',
+            x: rightX,
+            y: listTop,
+            width: rightW,
+            text: 'открытые папки на пк:',
+            color: PALETTE.dim,
+          });
+          const curShareId = String(pcDraft?.shareId || '').trim();
+          const curLocalNorm = normPcP(pcDraft?.localPath);
+          const shareItems = mountedShares.map((sh, idx) => {
+            const selected =
+              (curShareId && sh.id && curShareId === sh.id) ||
+              (curLocalNorm && sh.localPath && curLocalNorm === normPcP(sh.localPath));
+            const lbl = fitText(sh.name || sh.localPath || sh.id, Math.max(8, rightW - 5), true);
+            return {
+              id: `wsp-sh-${idx}`,
+              type: 'button',
+              x: 0,
+              y: idx,
+              width: Math.max(8, rightW - 1),
+              fullHitWidth: true,
+              text: selected ? `[▸ ${lbl}]` : `[${lbl}]`,
+              color: selected ? PALETTE.positive : PALETTE.muted,
+              onActivate: () => applyShareChoice(sh),
+            };
+          });
+          items.push({
+            id: 'wsp-shares-scroll',
+            type: 'scroll',
+            x: rightX,
+            y: listTop + 1,
+            width: rightW,
+            height: listH,
+            label: 'открытые папки на пк',
+            contentRows: Math.max(listH, shareItems.length),
+            items: shareItems,
+          });
+        }
+      }
+
+      if (hasUnpair) {
         const confirming = m.confirmUnpairId === dev.bindingId;
         const busy = m.unpairingId === dev.bindingId;
         if (busy) {

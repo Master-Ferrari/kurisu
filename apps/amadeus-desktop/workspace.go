@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,25 +23,43 @@ import (
 
 const relayOrigin = "https://amadeus.master-ferrari.com"
 const relayWSURL = "wss://amadeus.master-ferrari.com/device/next"
+const maxMountedShares = 16
 
 type pairSession struct {
 	Request string `json:"request"`
 	Match   string `json:"match"`
 	Device  string `json:"device"`
+	Binding string `json:"binding"`
 	Token   string `json:"token"`
 	User    string `json:"user"`
 	HostKey string `json:"hostKey"`
 }
 
+type MountedFolder struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	LocalPath string `json:"localPath"`
+}
+
 type FolderStatus struct {
-	ConsoleActive bool   `json:"consoleActive,omitempty"`
-	Connected     bool   `json:"connected"`
-	Name          string `json:"name,omitempty"`
-	LocalPath     string `json:"localPath,omitempty"`
-	Status        string `json:"status,omitempty"`
-	Match         string `json:"match,omitempty"`
-	DeviceID      string `json:"deviceId,omitempty"`
-	DeviceLabel   string `json:"deviceLabel,omitempty"`
+	ConsoleActive bool            `json:"consoleActive,omitempty"`
+	Connected     bool            `json:"connected"`
+	MultiShare    bool            `json:"multiShare,omitempty"`
+	Name          string          `json:"name,omitempty"`
+	LocalPath     string          `json:"localPath,omitempty"`
+	Status        string          `json:"status,omitempty"`
+	Match         string          `json:"match,omitempty"`
+	DeviceID      string          `json:"deviceId,omitempty"`
+	BindingID     string          `json:"bindingId,omitempty"`
+	DeviceLabel   string          `json:"deviceLabel,omitempty"`
+	Folders       []MountedFolder `json:"folders,omitempty"`
+}
+
+type openShare struct {
+	ID        string
+	Name      string
+	LocalPath string
+	root      *os.Root
 }
 
 type workspaceManager struct {
@@ -47,7 +68,13 @@ type workspaceManager struct {
 	cancel            context.CancelFunc
 	status            FolderStatus
 	activeDevice      string
+	activeBinding     string
 	activeToken       string
+	multiShare        bool
+	shares            map[string]*openShare
+	shareOrder        []string
+	primaryShare      string
+	shareBusy         map[string]chan struct{}
 	sessionApprove    bool
 	dialogAutoApprove bool
 	consoleSlot       chan struct{}
@@ -55,6 +82,22 @@ type workspaceManager struct {
 	mcp               *mcpManager
 	onStatus          func(FolderStatus)
 	onApprove         func(deviceId, root, command string) string // returns "once", "session", or "deny"
+}
+
+func newWorkspaceManager(onStatus func(FolderStatus), onApprove func(deviceId, root, command string) string) *workspaceManager {
+	return &workspaceManager{
+		shares:      make(map[string]*openShare),
+		shareBusy:   make(map[string]chan struct{}),
+		onStatus:    onStatus,
+		onApprove:   onApprove,
+		consoleSlot: make(chan struct{}, 1),
+	}
+}
+
+func shareIDForPath(localPath string) string {
+	norm := filepath.ToSlash(normFolderKey(localPath))
+	sum := sha256.Sum256([]byte(norm))
+	return "s_" + hex.EncodeToString(sum[:6])
 }
 
 func (m *workspaceManager) SetMcpManager(mgr *mcpManager) {
@@ -78,6 +121,220 @@ func (m *workspaceManager) IsTunnelActive() bool {
 	active := m.cancel != nil
 	m.mu.Unlock()
 	return active
+}
+
+func (m *workspaceManager) ensureShareLocked(dir string) (*openShare, bool, error) {
+	clean := filepath.Clean(strings.TrimSpace(dir))
+	if clean == "" || clean == "." {
+		return nil, false, errors.New("выбранный путь не является папкой")
+	}
+	info, err := os.Stat(clean)
+	if err != nil || !info.IsDir() {
+		return nil, false, errors.New("выбранный путь не является папкой")
+	}
+	id := shareIDForPath(clean)
+	if existing, ok := m.shares[id]; ok {
+		m.primaryShare = id
+		return existing, false, nil
+	}
+	for len(m.shares) >= maxMountedShares && len(m.shareOrder) > 0 {
+		evictIdx := 0
+		if m.shareOrder[0] == m.primaryShare && len(m.shareOrder) > 1 {
+			evictIdx = 1
+		}
+		evictID := m.shareOrder[evictIdx]
+		if old := m.shares[evictID]; old != nil && old.root != nil {
+			_ = old.root.Close()
+		}
+		delete(m.shares, evictID)
+		delete(m.shareBusy, evictID)
+		m.shareOrder = append(m.shareOrder[:evictIdx], m.shareOrder[evictIdx+1:]...)
+	}
+	root, err := os.OpenRoot(clean)
+	if err != nil {
+		return nil, false, err
+	}
+	name := filepath.Base(clean)
+	if name == "" || name == "." || name == string(filepath.Separator) {
+		name = "project"
+	}
+	sh := &openShare{
+		ID:        id,
+		Name:      name,
+		LocalPath: clean,
+		root:      root,
+	}
+	m.shares[id] = sh
+	m.shareOrder = append(m.shareOrder, id)
+	m.primaryShare = id
+	return sh, true, nil
+}
+
+func (m *workspaceManager) closeAllSharesLocked() {
+	for _, sh := range m.shares {
+		if sh != nil && sh.root != nil {
+			_ = sh.root.Close()
+		}
+	}
+	m.shares = make(map[string]*openShare)
+	m.shareOrder = nil
+	m.primaryShare = ""
+	m.shareBusy = make(map[string]chan struct{})
+}
+
+func (m *workspaceManager) getShareRoot(shareID string) *os.Root {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if sh := m.shares[shareID]; sh != nil {
+		return sh.root
+	}
+	return nil
+}
+
+func (m *workspaceManager) getSharePath(shareID string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if shareID == "" {
+		if sh := m.primaryShareLocked(); sh != nil {
+			return sh.LocalPath
+		}
+		return ""
+	}
+	if sh := m.shares[shareID]; sh != nil {
+		return sh.LocalPath
+	}
+	return ""
+}
+
+func (m *workspaceManager) primaryShareLocked() *openShare {
+	if m.primaryShare != "" {
+		if sh := m.shares[m.primaryShare]; sh != nil {
+			return sh
+		}
+	}
+	for i := len(m.shareOrder) - 1; i >= 0; i-- {
+		if sh := m.shares[m.shareOrder[i]]; sh != nil {
+			return sh
+		}
+	}
+	return nil
+}
+
+func (m *workspaceManager) primaryRootPath() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if sh := m.primaryShareLocked(); sh != nil {
+		return sh.LocalPath
+	}
+	return ""
+}
+
+func (m *workspaceManager) primaryShareID() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if sh := m.primaryShareLocked(); sh != nil {
+		return sh.ID
+	}
+	return ""
+}
+
+func (m *workspaceManager) listShareIDs() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]string, 0, len(m.shareOrder))
+	for _, id := range m.shareOrder {
+		if m.shares[id] != nil {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func (m *workspaceManager) mountedFoldersLocked() []MountedFolder {
+	out := make([]MountedFolder, 0, len(m.shareOrder))
+	for _, id := range m.shareOrder {
+		if sh := m.shares[id]; sh != nil {
+			out = append(out, MountedFolder{
+				ID:        sh.ID,
+				Name:      sh.Name,
+				LocalPath: sh.LocalPath,
+			})
+		}
+	}
+	return out
+}
+
+func (m *workspaceManager) sharePayloadLocked() []map[string]any {
+	out := make([]map[string]any, 0, len(m.shareOrder))
+	for _, id := range m.shareOrder {
+		if sh := m.shares[id]; sh != nil {
+			out = append(out, map[string]any{
+				"id":        sh.ID,
+				"name":      sh.Name,
+				"localPath": sh.LocalPath,
+				"write":     true,
+			})
+		}
+	}
+	return out
+}
+
+func (m *workspaceManager) sharePayload() []map[string]any {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.sharePayloadLocked()
+}
+
+func (m *workspaceManager) hasShares() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.shares) > 0
+}
+
+func (m *workspaceManager) acquireShareBusy(shareID string) (chan struct{}, bool) {
+	if shareID == "" {
+		shareID = "_default"
+	}
+	m.mu.Lock()
+	ch := m.shareBusy[shareID]
+	if ch == nil {
+		ch = make(chan struct{}, 1)
+		m.shareBusy[shareID] = ch
+	}
+	m.mu.Unlock()
+	select {
+	case ch <- struct{}{}:
+		return ch, true
+	default:
+		return nil, false
+	}
+}
+
+func (m *workspaceManager) SyncShares(parentCtx context.Context) error {
+	m.mu.Lock()
+	devID := m.activeDevice
+	token := m.activeToken
+	multi := m.multiShare
+	shares := m.sharePayloadLocked()
+	m.mu.Unlock()
+	if devID == "" || token == "" || !multi || len(shares) == 0 {
+		return nil
+	}
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parentCtx, 8*time.Second)
+	defer cancel()
+	client := &http.Client{
+		Timeout: 8 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	return m.postRelay(ctx, client, "/app/device/shares", map[string]any{
+		"device": devID,
+		"shares": shares,
+	}, token, nil)
 }
 
 func (m *workspaceManager) SyncMcps(parentCtx context.Context) error {
@@ -118,10 +375,6 @@ func (m *workspaceManager) SetAutoApprove(enabled bool) {
 	m.mu.Unlock()
 }
 
-func newWorkspaceManager(onStatus func(FolderStatus), onApprove func(deviceId, root, command string) string) *workspaceManager {
-	return &workspaceManager{onStatus: onStatus, onApprove: onApprove, consoleSlot: make(chan struct{}, 1)}
-}
-
 func localDeviceLabel() string {
 	h, _ := os.Hostname()
 	if h == "" {
@@ -159,61 +412,159 @@ func (m *workspaceManager) setStatus(s FolderStatus) {
 func (m *workspaceManager) Disconnect() {
 	m.transition.Lock()
 	defer m.transition.Unlock()
-	m.disconnect()
+	m.disconnect(true)
 }
 
-func (m *workspaceManager) disconnect() {
+func (m *workspaceManager) disconnect(closeShares bool) {
 	m.mu.Lock()
 	cancel := m.cancel
 	m.cancel = nil
+	m.multiShare = false
 	m.sessionApprove = false
+	if closeShares {
+		m.closeAllSharesLocked()
+	}
 	m.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
-	m.setStatus(FolderStatus{Connected: false})
+	if closeShares {
+		m.setStatus(FolderStatus{Connected: false})
+	}
 }
 
 func (m *workspaceManager) Connect(parentCtx context.Context, cfg localConfig, rootPath string) error {
 	return m.connect(parentCtx, cfg, rootPath, false)
 }
 
-// Empty-root tunnels expose only the explicitly approved interactive terminal.
-func (m *workspaceManager) connect(parentCtx context.Context, cfg localConfig, rootPath string, knownOnly bool) error {
+func (m *workspaceManager) ConnectFolders(parentCtx context.Context, cfg localConfig, dirs []string, knownOnly bool) error {
 	m.transition.Lock()
 	defer m.transition.Unlock()
 	if err := validateInvite(cfg.Invite); err != nil {
 		return err
 	}
-	folderName := ""
-	if rootPath != "" {
-		info, err := os.Stat(rootPath)
-		if err != nil || !info.IsDir() {
-			return errors.New("выбранный путь не является папкой")
+	openedAny := false
+	m.mu.Lock()
+	for i := len(dirs) - 1; i >= 0; i-- {
+		d := strings.TrimSpace(dirs[i])
+		if d == "" {
+			continue
 		}
-		folderName = filepath.Base(rootPath)
-	} else {
-		m.mu.Lock()
-		live := m.cancel != nil && (m.status.LocalPath != "" || knownOnly || m.status.DeviceID != "")
-		m.mu.Unlock()
-		if live {
-			return nil
+		if _, _, err := m.ensureShareLocked(d); err == nil {
+			openedAny = true
 		}
 	}
-	m.disconnect()
+	liveMulti := m.cancel != nil && m.multiShare
+	activeDev := m.activeDevice
+	activeBind := m.activeBinding
+	folders := m.mountedFoldersLocked()
+	primary := m.primaryShareLocked()
+	m.mu.Unlock()
+
+	if !openedAny && len(folders) == 0 {
+		return m.connectUnlocked(parentCtx, cfg, "", knownOnly)
+	}
+	if liveMulti {
+		pName, pPath := "", ""
+		if primary != nil {
+			pName, pPath = primary.Name, primary.LocalPath
+		}
+		m.setStatus(FolderStatus{
+			Connected:   activeDev != "",
+			MultiShare:  true,
+			Name:        pName,
+			LocalPath:   pPath,
+			DeviceID:    activeDev,
+			BindingID:   activeBind,
+			Folders:     folders,
+			Status:      "Подключено",
+		})
+		_ = m.SyncShares(parentCtx)
+		return nil
+	}
+	return m.startTunnelLocked(parentCtx, cfg, true, knownOnly)
+}
+
+// Empty-root tunnels expose only the explicitly approved interactive terminal.
+func (m *workspaceManager) connect(parentCtx context.Context, cfg localConfig, rootPath string, knownOnly bool) error {
+	m.transition.Lock()
+	defer m.transition.Unlock()
+	return m.connectUnlocked(parentCtx, cfg, rootPath, knownOnly)
+}
+
+func (m *workspaceManager) connectUnlocked(parentCtx context.Context, cfg localConfig, rootPath string, knownOnly bool) error {
+	if err := validateInvite(cfg.Invite); err != nil {
+		return err
+	}
+	trimmed := strings.TrimSpace(rootPath)
+	if trimmed != "" {
+		m.mu.Lock()
+		sh, _, err := m.ensureShareLocked(trimmed)
+		if err != nil {
+			m.mu.Unlock()
+			return err
+		}
+		liveMulti := m.cancel != nil && m.multiShare
+		activeDev := m.activeDevice
+		activeBind := m.activeBinding
+		folders := m.mountedFoldersLocked()
+		m.mu.Unlock()
+
+		if liveMulti {
+			m.setStatus(FolderStatus{
+				Connected:  activeDev != "",
+				MultiShare: true,
+				Name:       sh.Name,
+				LocalPath:  sh.LocalPath,
+				DeviceID:   activeDev,
+				BindingID:  activeBind,
+				Folders:    folders,
+				Status:     "Подключено",
+			})
+			_ = m.SyncShares(parentCtx)
+			return nil
+		}
+		return m.startTunnelLocked(parentCtx, cfg, true, knownOnly)
+	}
+
+	m.mu.Lock()
+	live := m.cancel != nil && (len(m.shares) > 0 || m.status.LocalPath != "" || knownOnly || m.status.DeviceID != "")
+	m.mu.Unlock()
+	if live {
+		return nil
+	}
+	return m.startTunnelLocked(parentCtx, cfg, false, knownOnly)
+}
+
+func (m *workspaceManager) startTunnelLocked(parentCtx context.Context, cfg localConfig, wantShares bool, knownOnly bool) error {
+	m.disconnect(!wantShares)
 	ctx, cancel := context.WithCancel(parentCtx)
 	m.mu.Lock()
 	m.cancel = cancel
+	m.multiShare = wantShares
 	m.sessionApprove = false
+	folders := m.mountedFoldersLocked()
+	primary := m.primaryShareLocked()
 	m.mu.Unlock()
 
-	m.setStatus(FolderStatus{Connected: false, Name: folderName, LocalPath: rootPath, Status: "Подключение…"})
+	pName, pPath := "", ""
+	if primary != nil {
+		pName, pPath = primary.Name, primary.LocalPath
+	}
+	m.setStatus(FolderStatus{
+		Connected:  false,
+		MultiShare: wantShares,
+		Name:       pName,
+		LocalPath:  pPath,
+		Folders:    folders,
+		Status:     "Подключение…",
+	})
 
-	go m.runLoop(ctx, cfg, rootPath, folderName, knownOnly)
+	go m.runLoop(ctx, cfg, wantShares, knownOnly)
 	return nil
 }
 
-func (m *workspaceManager) runLoop(ctx context.Context, cfg localConfig, rootPath, folderName string, knownOnly bool) {
+func (m *workspaceManager) runLoop(ctx context.Context, cfg localConfig, wantShares bool, knownOnly bool) {
 	httpClient := &http.Client{
 		Timeout: 12 * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -225,7 +576,7 @@ func (m *workspaceManager) runLoop(ctx context.Context, cfg localConfig, rootPat
 		if ctx.Err() != nil {
 			return
 		}
-		err := m.runOnce(ctx, httpClient, cfg, rootPath, folderName, knownOnly)
+		err := m.runOnce(ctx, httpClient, cfg, wantShares, knownOnly)
 		if ctx.Err() != nil {
 			return
 		}
@@ -233,7 +584,22 @@ func (m *workspaceManager) runLoop(ctx context.Context, cfg localConfig, rootPat
 		if err != nil {
 			statusMsg = fmt.Sprintf("Переподключение (%v)…", err)
 		}
-		m.setStatus(FolderStatus{Connected: false, Name: folderName, LocalPath: rootPath, Status: statusMsg})
+		m.mu.Lock()
+		folders := m.mountedFoldersLocked()
+		primary := m.primaryShareLocked()
+		m.mu.Unlock()
+		pName, pPath := "", ""
+		if primary != nil {
+			pName, pPath = primary.Name, primary.LocalPath
+		}
+		m.setStatus(FolderStatus{
+			Connected:  false,
+			MultiShare: wantShares,
+			Name:       pName,
+			LocalPath:  pPath,
+			Folders:    folders,
+			Status:     statusMsg,
+		})
 		select {
 		case <-ctx.Done():
 			return
@@ -275,7 +641,7 @@ func (m *workspaceManager) postRelay(ctx context.Context, client *http.Client, r
 	return nil
 }
 
-func (m *workspaceManager) runOnce(ctx context.Context, client *http.Client, cfg localConfig, rootPath, folderName string, knownOnly bool) error {
+func (m *workspaceManager) runOnce(ctx context.Context, client *http.Client, cfg localConfig, wantShares bool, knownOnly bool) error {
 	hostname, _ := os.Hostname()
 	if hostname == "" {
 		hostname = "Amadeus-PC"
@@ -283,19 +649,25 @@ func (m *workspaceManager) runOnce(ctx context.Context, client *http.Client, cfg
 	if len(hostname) > 96 {
 		hostname = hostname[:96]
 	}
-	payload := map[string]any{
-		"mode":   "sshfs-powershell",
-		"invite": cfg.Invite,
-		"key":    normalizeDeviceKey(cfg.DeviceKey, cfg.Invite),
-		"label":  hostname,
-		"shares": []any{map[string]any{"id": "folder1", "name": folderName, "write": true}},
-		"mcps":   m.mcpSummaries(),
-	}
 
-	if rootPath == "" {
+	sharesPayload := m.sharePayload()
+	useMulti := wantShares && len(sharesPayload) > 0
+	payload := map[string]any{
+		"mode":       "sshfs-powershell",
+		"multiShare": true,
+		"invite":     cfg.Invite,
+		"key":        normalizeDeviceKey(cfg.DeviceKey, cfg.Invite),
+		"label":      hostname,
+		"shares":     sharesPayload,
+		"mcps":       m.mcpSummaries(),
+	}
+	if knownOnly {
+		payload["knownOnly"] = true
+	}
+	if !useMulti {
 		payload["mode"] = "console-only"
+		payload["multiShare"] = false
 		payload["shares"] = []any{}
-		payload["knownOnly"] = knownOnly
 	}
 
 	var sess pairSession
@@ -309,12 +681,22 @@ func (m *workspaceManager) runOnce(ctx context.Context, client *http.Client, cfg
 		if sess.Request == "" {
 			return errors.New("некорректный ответ pairing")
 		}
+		m.mu.Lock()
+		folders := m.mountedFoldersLocked()
+		primary := m.primaryShareLocked()
+		m.mu.Unlock()
+		pName, pPath := "", ""
+		if primary != nil {
+			pName, pPath = primary.Name, primary.LocalPath
+		}
 		m.setStatus(FolderStatus{
-			Connected: false,
-			Name:      folderName,
-			LocalPath: rootPath,
-			Status:    "Подтверди ПК (код: " + sess.Match + ")",
-			Match:     sess.Match,
+			Connected:  false,
+			MultiShare: useMulti,
+			Name:       pName,
+			LocalPath:  pPath,
+			Folders:    folders,
+			Status:     "Подтверди ПК (код: " + sess.Match + ")",
+			Match:      sess.Match,
 		})
 		payload["request"] = sess.Request
 		select {
@@ -326,6 +708,7 @@ func (m *workspaceManager) runOnce(ctx context.Context, client *http.Client, cfg
 
 	m.mu.Lock()
 	m.activeDevice = sess.Device
+	m.activeBinding = sess.Binding
 	m.activeToken = sess.Token
 	m.mu.Unlock()
 
@@ -333,6 +716,7 @@ func (m *workspaceManager) runOnce(ctx context.Context, client *http.Client, cfg
 		m.mu.Lock()
 		if m.activeDevice == sess.Device {
 			m.activeDevice = ""
+			m.activeBinding = ""
 			m.activeToken = ""
 		}
 		m.mu.Unlock()
@@ -344,15 +728,6 @@ func (m *workspaceManager) runOnce(ctx context.Context, client *http.Client, cfg
 	hostPub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(sess.HostKey))
 	if err != nil {
 		return errors.New("invalid host key")
-	}
-
-	var rootHandle *os.Root
-	if rootPath != "" {
-		rootHandle, err = os.OpenRoot(rootPath)
-		if err != nil {
-			return err
-		}
-		defer rootHandle.Close()
 	}
 
 	headers := http.Header{
@@ -385,7 +760,27 @@ func (m *workspaceManager) runOnce(ctx context.Context, client *http.Client, cfg
 	go func() {
 		for req := range reqs {
 			if req.Type == "amadeus-ready" && ctx.Err() == nil {
-				m.setStatus(FolderStatus{Connected: rootPath != "", DeviceID: sess.Device, Name: folderName, LocalPath: rootPath, Status: "Подключено"})
+				m.mu.Lock()
+				folders := m.mountedFoldersLocked()
+				primary := m.primaryShareLocked()
+				m.mu.Unlock()
+				pName, pPath := "", ""
+				if primary != nil {
+					pName, pPath = primary.Name, primary.LocalPath
+				}
+				m.setStatus(FolderStatus{
+					Connected:  useMulti && len(folders) > 0,
+					MultiShare: useMulti,
+					DeviceID:   sess.Device,
+					BindingID:  sess.Binding,
+					Name:       pName,
+					LocalPath:  pPath,
+					Folders:    folders,
+					Status:     "Подключено",
+				})
+				if useMulti {
+					go func() { _ = m.SyncShares(ctx) }()
+				}
 			}
 			if req.WantReply {
 				_ = req.Reply(true, nil)
@@ -393,11 +788,77 @@ func (m *workspaceManager) runOnce(ctx context.Context, client *http.Client, cfg
 		}
 	}()
 
-	fsHandler := projectFS{root: rootHandle}
-	busy := make(chan struct{}, 1)
+	fsHandler := multiProjectFS{
+		resolve: m.getShareRoot,
+		list:    m.listShareIDs,
+	}
+
+	execForShare := func(newCh ssh.NewChannel, shareID, script string) {
+		ch, chReqs, err := newCh.Accept()
+		if err != nil {
+			return
+		}
+		go ssh.DiscardRequests(chReqs)
+
+		targetDir := m.getSharePath(shareID)
+		if targetDir == "" {
+			go func() {
+				defer ch.Close()
+				_ = json.NewEncoder(ch).Encode(map[string]string{"error": "Папка не подключена на ПК."})
+			}()
+			return
+		}
+		lockKey := shareID
+		if lockKey == "" {
+			lockKey = m.primaryShareID()
+		}
+		busyCh, ok := m.acquireShareBusy(lockKey)
+		if !ok {
+			go func() {
+				defer ch.Close()
+				_ = json.NewEncoder(ch).Encode(map[string]string{"error": "Другая команда в этой папке ещё выполняется. Дождитесь её завершения."})
+			}()
+			return
+		}
+		go func() {
+			defer ch.Close()
+			defer func() { <-busyCh }()
+			m.mu.Lock()
+			autoOk := m.sessionApprove || m.dialogAutoApprove
+			m.mu.Unlock()
+
+			allowed := autoOk
+			decision := "unavailable"
+			if !allowed && m.onApprove != nil {
+				decision = m.onApprove(sess.Device, targetDir, script)
+				if decision == "session" {
+					m.mu.Lock()
+					m.sessionApprove = true
+					m.mu.Unlock()
+					allowed = true
+				} else if decision == "once" {
+					allowed = true
+				}
+			}
+			var result map[string]any
+			if !allowed {
+				message := "Не удалось доставить запрос подтверждения команды."
+				switch decision {
+				case "deny":
+					message = "Пользователь отклонил выполнение команды."
+				case "expired":
+					message = "Истекло время ожидания подтверждения команды."
+				}
+				result = map[string]any{"error": message}
+			} else {
+				result = runProjectCommand(ctx, targetDir, script)
+			}
+			_ = json.NewEncoder(ch).Encode(result)
+		}()
+	}
 
 	for newCh := range chans {
-		if rootHandle == nil && newCh.ChannelType() != "amadeus-console-v2" && newCh.ChannelType() != "amadeus-mcp" {
+		if !useMulti && newCh.ChannelType() != "amadeus-console-v2" && newCh.ChannelType() != "amadeus-mcp" {
 			_ = newCh.Reject(ssh.Prohibited, "папка не подключена")
 			continue
 		}
@@ -410,14 +871,14 @@ func (m *workspaceManager) runOnce(ctx context.Context, client *http.Client, cfg
 				_ = newCh.Reject(ssh.Prohibited, "MCP не инициализирован")
 				continue
 			}
-			go mgr.serveSSHChannel(ctx, newCh, rootPath)
+			go mgr.serveSSHChannel(ctx, newCh, m.primaryRootPath())
 
 		case "amadeus-console-v2":
 			select {
 			case m.consoleSlot <- struct{}{}:
 				go func(ch ssh.NewChannel) {
 					defer func() { <-m.consoleSlot }()
-					m.serveConsole(ctx, ch, rootPath, func(ctx context.Context, target, permit string) bool {
+					m.serveConsole(ctx, ch, m.primaryRootPath(), func(ctx context.Context, target, permit string) bool {
 						var result struct {
 							Ok bool `json:"ok"`
 						}
@@ -447,56 +908,18 @@ func (m *workspaceManager) runOnce(ctx context.Context, client *http.Client, cfg
 			}()
 
 		case "amadeus-powershell":
-			ch, chReqs, err := newCh.Accept()
-			if err != nil {
-				continue
-			}
-			go ssh.DiscardRequests(chReqs)
-			select {
-			case busy <- struct{}{}:
-			default:
-				go func() {
-					defer ch.Close()
-					_ = json.NewEncoder(ch).Encode(map[string]string{"error": "Другая команда ещё выполняется. Дождитесь её завершения."})
-				}()
-				continue
-			}
-			script := string(newCh.ExtraData())
-			go func() {
-				defer ch.Close()
-				m.mu.Lock()
-				autoOk := m.sessionApprove || m.dialogAutoApprove
-				m.mu.Unlock()
+			execForShare(newCh, "", string(newCh.ExtraData()))
 
-				allowed := autoOk
-				decision := "unavailable"
-				if !allowed && m.onApprove != nil {
-					decision = m.onApprove(sess.Device, rootPath, script)
-					if decision == "session" {
-						m.mu.Lock()
-						m.sessionApprove = true
-						m.mu.Unlock()
-						allowed = true
-					} else if decision == "once" {
-						allowed = true
-					}
-				}
-				var result map[string]any
-				if !allowed {
-					message := "Не удалось доставить запрос подтверждения команды."
-					switch decision {
-					case "deny":
-						message = "Пользователь отклонил выполнение команды."
-					case "expired":
-						message = "Истекло время ожидания подтверждения команды."
-					}
-					result = map[string]any{"error": message}
-				} else {
-					result = runProjectCommand(ctx, rootPath, script)
-				}
-				<-busy
-				_ = json.NewEncoder(ch).Encode(result)
-			}()
+		case "amadeus-powershell-v2":
+			var req struct {
+				Share   string `json:"share"`
+				Command string `json:"command"`
+			}
+			if err := json.Unmarshal(newCh.ExtraData(), &req); err != nil || strings.TrimSpace(req.Command) == "" {
+				_ = newCh.Reject(ssh.Prohibited, "некорректная команда")
+				continue
+			}
+			execForShare(newCh, strings.TrimSpace(req.Share), req.Command)
 
 		default:
 			_ = newCh.Reject(ssh.UnknownChannelType, "unsupported")

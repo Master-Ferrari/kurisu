@@ -166,3 +166,153 @@ func (p projectFS) Filecmd(r *sftp.Request) error {
 }
 
 func (p projectFS) PosixRename(r *sftp.Request) error { return p.Filecmd(r) }
+
+type virtualDirInfo struct {
+	name    string
+	modTime time.Time
+}
+
+func (v virtualDirInfo) Name() string       { return v.name }
+func (v virtualDirInfo) Size() int64        { return 0 }
+func (v virtualDirInfo) Mode() os.FileMode  { return os.ModeDir | 0700 }
+func (v virtualDirInfo) ModTime() time.Time { return v.modTime }
+func (v virtualDirInfo) IsDir() bool        { return true }
+func (v virtualDirInfo) Sys() any           { return nil }
+
+// multiProjectFS exposes multiple os.Root-confined folders under /<shareID>/...
+// over a single SFTP channel so multiple chats on one PC stay mounted simultaneously.
+type multiProjectFS struct {
+	resolve func(shareID string) *os.Root
+	list    func() []string
+}
+
+func splitSharePath(raw string) (shareID, rel string, isRoot bool, err error) {
+	trimmed := strings.TrimPrefix(raw, "/")
+	if trimmed == "" || trimmed == "." {
+		return "", ".", true, nil
+	}
+	if strings.ContainsAny(trimmed, "\\:") {
+		return "", "", false, os.ErrPermission
+	}
+	idx := strings.IndexByte(trimmed, '/')
+	if idx < 0 {
+		shareID = trimmed
+		rel = "/"
+	} else {
+		shareID = trimmed[:idx]
+		rel = "/" + strings.TrimPrefix(trimmed[idx+1:], "/")
+	}
+	if shareID == "" || shareID == "." || shareID == ".." {
+		return "", "", false, os.ErrPermission
+	}
+	return shareID, rel, false, nil
+}
+
+func rewriteSFTPRequest(r *sftp.Request, newPath, newTarget string) *sftp.Request {
+	cp := *r
+	cp.Filepath = newPath
+	if newTarget != "" {
+		cp.Target = newTarget
+	}
+	return &cp
+}
+
+func (m multiProjectFS) Fileread(r *sftp.Request) (io.ReaderAt, error) {
+	shareID, rel, isRoot, err := splitSharePath(r.Filepath)
+	if err != nil {
+		return nil, err
+	}
+	if isRoot {
+		return nil, os.ErrPermission
+	}
+	root := m.resolve(shareID)
+	if root == nil {
+		return nil, os.ErrNotExist
+	}
+	return projectFS{root: root}.Fileread(rewriteSFTPRequest(r, rel, ""))
+}
+
+func (m multiProjectFS) Filewrite(r *sftp.Request) (io.WriterAt, error) {
+	shareID, rel, isRoot, err := splitSharePath(r.Filepath)
+	if err != nil {
+		return nil, err
+	}
+	if isRoot {
+		return nil, os.ErrPermission
+	}
+	root := m.resolve(shareID)
+	if root == nil {
+		return nil, os.ErrNotExist
+	}
+	return projectFS{root: root}.Filewrite(rewriteSFTPRequest(r, rel, ""))
+}
+
+func (m multiProjectFS) OpenFile(r *sftp.Request) (sftp.WriterAtReaderAt, error) {
+	shareID, rel, isRoot, err := splitSharePath(r.Filepath)
+	if err != nil {
+		return nil, err
+	}
+	if isRoot {
+		return nil, os.ErrPermission
+	}
+	root := m.resolve(shareID)
+	if root == nil {
+		return nil, os.ErrNotExist
+	}
+	return projectFS{root: root}.OpenFile(rewriteSFTPRequest(r, rel, ""))
+}
+
+func (m multiProjectFS) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
+	shareID, rel, isRoot, err := splitSharePath(r.Filepath)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	if isRoot {
+		switch r.Method {
+		case "Stat", "Lstat":
+			return dirEntries{virtualDirInfo{name: ".", modTime: now}}, nil
+		case "List":
+			ids := m.list()
+			entries := make(dirEntries, 0, len(ids))
+			for _, id := range ids {
+				entries = append(entries, virtualDirInfo{name: id, modTime: now})
+			}
+			return entries, nil
+		}
+		return nil, sftp.ErrSSHFxOpUnsupported
+	}
+	root := m.resolve(shareID)
+	if root == nil {
+		return nil, os.ErrNotExist
+	}
+	return projectFS{root: root}.Filelist(rewriteSFTPRequest(r, rel, ""))
+}
+
+func (m multiProjectFS) Filecmd(r *sftp.Request) error {
+	shareID, rel, isRoot, err := splitSharePath(r.Filepath)
+	if err != nil {
+		return err
+	}
+	if isRoot {
+		return os.ErrPermission
+	}
+	root := m.resolve(shareID)
+	if root == nil {
+		return os.ErrNotExist
+	}
+	targetRel := ""
+	if r.Method == "Rename" || r.Method == "PosixRename" {
+		tShare, tRel, tRoot, err := splitSharePath(r.Target)
+		if err != nil {
+			return err
+		}
+		if tRoot || tShare != shareID {
+			return os.ErrPermission
+		}
+		targetRel = tRel
+	}
+	return projectFS{root: root}.Filecmd(rewriteSFTPRequest(r, rel, targetRel))
+}
+
+func (m multiProjectFS) PosixRename(r *sftp.Request) error { return m.Filecmd(r) }

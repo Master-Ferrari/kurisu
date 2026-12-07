@@ -35,6 +35,35 @@ function sanitizeMcps(raw) {
   }
   return out;
 }
+const SHARE_ID_RE = /^(?:folder1|s_[a-f0-9]{8,24})$/;
+const MAX_SHARES_PER_DEVICE = 16;
+function sanitizeShares(raw, multiShare, { allowEmpty = false } = {}) {
+  if (!Array.isArray(raw)) fail(400, 'Invalid workspace');
+  if (!multiShare) {
+    if (raw.length !== 1) fail(400, 'Open the current Amadeus client');
+    const { id, name, write } = raw[0] || {};
+    if (id !== 'folder1' || write !== true || typeof name !== 'string' || !name || name.length > 255 ||
+      /[\\/\p{Cc}\p{Cf}]/u.test(name)) fail(400, 'Invalid workspace');
+    return [{ id, name, write: true }];
+  }
+  if (!allowEmpty && raw.length === 0) fail(400, 'Invalid workspace');
+  if (raw.length > MAX_SHARES_PER_DEVICE) fail(400, 'Too many shared folders');
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') fail(400, 'Invalid workspace');
+    const id = String(item.id || '').trim();
+    const name = String(item.name || '').trim();
+    const localPath = typeof item.localPath === 'string' ? item.localPath.trim() : '';
+    if (!SHARE_ID_RE.test(id) || item.write !== true || !name || name.length > 255 ||
+      /[\\/\p{Cc}\p{Cf}]/u.test(name)) fail(400, 'Invalid workspace');
+    if (localPath && (localPath.length > 400 || /[\p{Cc}\p{Cf}]/u.test(localPath))) fail(400, 'Invalid workspace path');
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id, name, ...(localPath ? { localPath } : {}), write: true });
+  }
+  return out;
+}
 async function body(req) {
   const chunks = [];
   let size = 0;
@@ -258,7 +287,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     }
     if(route==='/devices'){
       const visible=[...devices.values()].filter(d=>d.owner===owner&&d.mounted&&d.tunnel&&!d.tunnel.destroyed);
-      const describe=d=>({id:d.id,binding:d.binding||'',label:d.label||'',mode:d.consoleOnly?'console-only':'sshfs-powershell',shares:d.shares,mcps:Array.isArray(d.mcps)?d.mcps:[]});
+      const describe=d=>({id:d.id,binding:d.binding||'',label:d.label||'',mode:d.consoleOnly?'console-only':'sshfs-powershell',multiShare:d.multiShare===true,shares:d.shares,mcps:Array.isArray(d.mcps)?d.mcps:[]});
       return {devices:visible.filter(d=>d.fullWorkspace).map(describe),consoleDevices:visible.map(describe)};
     }
     fail(404,'Unknown endpoint');
@@ -469,6 +498,21 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
             .end(JSON.stringify({ok: true, count: d.mcps.length}));
           return;
         }
+        if (urlPath === '/app/device/shares' && req.method === 'POST') {
+          const data = await body(req);
+          const auth = req.headers.authorization || '';
+          const d = devices.get(data.device);
+          if (!d?.binding || !d.fullWorkspace || !timingSafeEqual(d.hash, digest(auth))) {
+            fail(403, 'Device disconnected');
+          }
+          d.shares = sanitizeShares(data.shares, true);
+          d.multiShare = true;
+          d.savedAt = 0;
+          sessions.heartbeat(d);
+          res.writeHead(200, {'Content-Type':'application/json','Cache-Control':'no-store'})
+            .end(JSON.stringify({ok: true, count: d.shares.length, shares: d.shares}));
+          return;
+        }
         if (urlPath === '/app/auth' && req.method === 'POST') {
           const data = await body(req);
           const devId = data.device || req.headers['x-amadeus-device'];
@@ -554,18 +598,16 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
       let result;
       if (req.url === '/device/pair') {
         if (typeof data.invite !== 'string' || !Array.isArray(data.shares)) fail(400, 'Invalid workspace');
+        const multiShare = data.multiShare === true;
         let shares = [];
         if (data.mode === 'console-only') {
           if (data.shares.length) fail(400, 'Invalid console enrollment');
         } else {
-          if (data.mode !== 'sshfs-powershell' || data.shares.length !== 1) fail(400, 'Open the current Amadeus client');
-          const {id, name, write} = data.shares[0];
-          if (id !== 'folder1' || write !== true || typeof name !== 'string' || !name || name.length > 255 ||
-           /[\\/\p{Cc}\p{Cf}]/u.test(name)) fail(400, 'Invalid workspace');
-          shares = [{id, name, write}];
+          if (data.mode !== 'sshfs-powershell') fail(400, 'Open the current Amadeus client');
+          shares = sanitizeShares(data.shares, multiShare);
         }
         const mcps = sanitizeMcps(data.mcps);
-        const session = enrollment.pair(data, shares, mcps);
+        const session = enrollment.pair(data, shares, mcps, multiShare);
         if (session.device) {
           session.hostKey = readFileSync('/opt/kurisu-connect/workspace_host.pub', 'utf8').trim();
           await audit(session.user, {action: 'ssh-enrollment', device: session.device});
@@ -582,6 +624,13 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
           d.savedAt = 0;
           sessions.heartbeat(d);
           result = {ok: true, count: d.mcps.length};
+        } else if (req.url === '/device/shares') {
+          if (!d.fullWorkspace) fail(403, 'Device disconnected');
+          d.shares = sanitizeShares(data.shares, true);
+          d.multiShare = true;
+          d.savedAt = 0;
+          sessions.heartbeat(d);
+          result = {ok: true, count: d.shares.length, shares: d.shares};
         } else if (req.url === '/device/workspace-heartbeat') {
           sessions.heartbeat(d);
           if (data.ready === true && d.tunnel && !d.tunnel.destroyed) {

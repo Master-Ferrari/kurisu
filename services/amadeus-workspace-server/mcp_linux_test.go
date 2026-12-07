@@ -144,3 +144,51 @@ func TestServeMcpValidationAndBridge(t *testing.T) {
 		t.Fatalf("unexpected bridged reply: %q (err=%v)", reply, err)
 	}
 }
+
+func TestServeCommandLegacyAndMultiShare(t *testing.T) {
+	srvConn, cleanup := newTestSSHLink(t, func(newCh ssh.NewChannel) {
+		ch, reqs, err := newCh.Accept()
+		if err != nil {
+			return
+		}
+		go ssh.DiscardRequests(reqs)
+		go func() {
+			defer ch.Close()
+			_, _ = io.WriteString(ch, newCh.ChannelType()+"|"+string(newCh.ExtraData())+"\n")
+		}()
+	})
+	defer cleanup()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// 1. Legacy command without share uses amadeus-powershell
+	a, b := net.Pipe()
+	go serveCommand(ctx, srvConn, a)
+	_, _ = io.WriteString(b, "{\"command\":\"echo hi\"}\n")
+	out, err := bufio.NewReader(b).ReadString('\n')
+	_ = b.Close()
+	if err != nil || strings.TrimSpace(out) != "amadeus-powershell|echo hi" {
+		t.Fatalf("unexpected legacy reply: %q (err=%v)", out, err)
+	}
+
+	// 2. Multi-share command uses amadeus-powershell-v2 with JSON payload
+	a, b = net.Pipe()
+	go serveCommand(ctx, srvConn, a)
+	_, _ = io.WriteString(b, "{\"command\":\"pwd\",\"share\":\"s_a1b2c3d4e5f6\"}\n")
+	out, err = bufio.NewReader(b).ReadString('\n')
+	_ = b.Close()
+	if err != nil || strings.TrimSpace(out) != `amadeus-powershell-v2|{"share":"s_a1b2c3d4e5f6","command":"pwd"}` {
+		t.Fatalf("unexpected multi-share reply: %q (err=%v)", out, err)
+	}
+
+	// 3. Invalid share ID closes connection without opening a channel
+	a, b = net.Pipe()
+	go serveCommand(ctx, srvConn, a)
+	_, _ = io.WriteString(b, "{\"command\":\"pwd\",\"share\":\"../escape\"}\n")
+	out, _ = bufio.NewReader(b).ReadString('\n')
+	_ = b.Close()
+	if out != "" {
+		t.Fatalf("expected empty response on invalid share ID, got %q", out)
+	}
+}

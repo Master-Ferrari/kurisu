@@ -156,6 +156,9 @@ const sameLeafWorkspace = (a, b) => {
     } else if (a.bindingId || b.bindingId || a.deviceId || b.deviceId || deviceLabel(a) !== deviceLabel(b)) {
       return false;
     }
+    const sA = String(a.shareId || '').trim();
+    const sB = String(b.shareId || '').trim();
+    if (sA && sB && sA !== sB) return false;
     const pA = normLocalPath(a.localPath);
     const pB = normLocalPath(b.localPath);
     if (pA && pB) return pA === pB;

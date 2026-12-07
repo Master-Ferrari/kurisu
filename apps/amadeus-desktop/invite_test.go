@@ -1,10 +1,13 @@
 package main
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/pkg/sftp"
 )
 
 const sampleInvite = "332387588.0.abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ"
@@ -95,5 +98,86 @@ func TestDeviceKeyFormatAndMigration(t *testing.T) {
 	valid := strings.Repeat("b", 64)
 	if got := normalizeDeviceKey(valid, ""); got != valid {
 		t.Fatalf("expected valid key to be preserved, got %q", got)
+	}
+}
+
+func TestMultiProjectFSAndShareID(t *testing.T) {
+	base := t.TempDir()
+	projA := filepath.Join(base, "alpha")
+	projB := filepath.Join(base, "beta")
+	if err := os.MkdirAll(projA, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(projB, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projA, "info.txt"), []byte("from-alpha"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projB, "info.txt"), []byte("from-beta"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	wm := newWorkspaceManager(nil, nil)
+	defer wm.Disconnect()
+	wm.mu.Lock()
+	shA, addedA, errA := wm.ensureShareLocked(projA)
+	shB, addedB, errB := wm.ensureShareLocked(projB)
+	wm.mu.Unlock()
+	if errA != nil || errB != nil || !addedA || !addedB {
+		t.Fatalf("failed to open shares: errA=%v errB=%v", errA, errB)
+	}
+	if shA.ID == shB.ID || !strings.HasPrefix(shA.ID, "s_") || len(shA.ID) != 14 {
+		t.Fatalf("unexpected share IDs: %q vs %q", shA.ID, shB.ID)
+	}
+
+	mfs := multiProjectFS{resolve: wm.getShareRoot, list: wm.listShareIDs}
+
+	// Root listing returns both share IDs
+	lister, err := mfs.Filelist(&sftp.Request{Method: "List", Filepath: "/"})
+	if err != nil {
+		t.Fatalf("root list failed: %v", err)
+	}
+	buf := make([]os.FileInfo, 10)
+	n, err := lister.ListAt(buf, 0)
+	if err != nil && err != io.EOF {
+		t.Fatalf("root ListAt failed: %v", err)
+	}
+	if n != 2 || buf[0].Name() != shA.ID || buf[1].Name() != shB.ID {
+		t.Fatalf("expected [%s %s], got n=%d", shA.ID, shB.ID, n)
+	}
+
+	// Reading info.txt from each share returns its own isolated content
+	readShareFile := func(shareID, rel string) string {
+		ra, err := mfs.Fileread(&sftp.Request{Method: "Get", Filepath: "/" + shareID + "/" + rel})
+		if err != nil {
+			t.Fatalf("Fileread %s/%s failed: %v", shareID, rel, err)
+		}
+		if c, ok := ra.(io.Closer); ok {
+			defer c.Close()
+		}
+		b := make([]byte, 32)
+		k, _ := ra.ReadAt(b, 0)
+		return string(b[:k])
+	}
+	if got := readShareFile(shA.ID, "info.txt"); got != "from-alpha" {
+		t.Fatalf("expected from-alpha, got %q", got)
+	}
+	if got := readShareFile(shB.ID, "info.txt"); got != "from-beta" {
+		t.Fatalf("expected from-beta, got %q", got)
+	}
+
+	// Cross-share rename must be rejected
+	if err := mfs.Filecmd(&sftp.Request{
+		Method:   "Rename",
+		Filepath: "/" + shA.ID + "/info.txt",
+		Target:   "/" + shB.ID + "/stolen.txt",
+	}); err == nil {
+		t.Fatal("expected cross-share rename to be rejected")
+	}
+
+	// Traversal out of a share must be rejected
+	if _, err := mfs.Fileread(&sftp.Request{Method: "Get", Filepath: "/" + shA.ID + "/../beta/info.txt"}); err == nil {
+		t.Fatal("expected path traversal out of share to be rejected")
 	}
 }

@@ -24,6 +24,7 @@ import (
 const mounts = "/run/amadeus-workspaces"
 
 var deviceID = regexp.MustCompile("^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$")
+var shareIDRe = regexp.MustCompile("^(?:folder1|s_[a-f0-9]{8,24})$")
 var relayHTTP = &http.Client{Timeout: 4 * time.Second}
 
 func heartbeat(id, token string, ready bool) error {
@@ -60,11 +61,26 @@ func mounted(dir string) bool {
 func serveCommand(ctx context.Context, transport ssh.Conn, local net.Conn) {
 	defer local.Close()
 	local.SetDeadline(time.Now().Add(135 * time.Second))
-	var msg struct{ Command string }
+	var msg struct {
+		Command string `json:"command"`
+		Share   string `json:"share"`
+	}
 	if json.NewDecoder(io.LimitReader(local, 32769)).Decode(&msg) != nil || len(msg.Command) == 0 || len(msg.Command) > 8192 {
 		return
 	}
-	remote, requests, err := transport.OpenChannel("amadeus-powershell", []byte(msg.Command))
+	chanType := "amadeus-powershell"
+	extra := []byte(msg.Command)
+	if msg.Share != "" {
+		if !shareIDRe.MatchString(msg.Share) {
+			return
+		}
+		chanType = "amadeus-powershell-v2"
+		extra, _ = json.Marshal(struct {
+			Share   string `json:"share"`
+			Command string `json:"command"`
+		}{Share: msg.Share, Command: msg.Command})
+	}
+	remote, requests, err := transport.OpenChannel(chanType, extra)
 	if err != nil {
 		return
 	}

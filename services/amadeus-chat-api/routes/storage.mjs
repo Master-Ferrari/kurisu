@@ -113,6 +113,7 @@ export async function handleStorageAndMediaRoutes({
       const pcFile = await pcProxy.resolveOwnerPcFile(owner, rawPath, {
         sessionWorkspace: sessWs,
         deviceId,
+      shareId: urlObj.searchParams.get("shareId") || "",
       });
       if (pcFile) {
         if (pcFile.size > 512 * 1024) {
@@ -159,6 +160,7 @@ export async function handleStorageAndMediaRoutes({
     const pcFile = await pcProxy.resolveOwnerPcFile(owner, rawPath, {
       sessionWorkspace: sessWs,
       deviceId,
+      shareId: urlObj.searchParams.get("shareId") || "",
     });
     if (!pcFile) {
       sendJson(res, 404, { error: "Файл на ПК не найден или устройство офлайн" });
@@ -199,12 +201,12 @@ export async function handleStorageAndMediaRoutes({
     const rootParam = String(urlObj.searchParams.get("root") || "").trim();
     const relPath = urlObj.searchParams.get("path") || ".";
     if (rootParam.startsWith("pc:")) {
-      const devId = rootParam.slice(3).trim();
+      const [devId, shareId = ""] = rootParam.slice(3).trim().split(":");
       if (!pcProxy?.listOwnerPcDirectory) {
         sendJson(res, 503, { error: "Подключение ПК недоступно" });
         return true;
       }
-      const data = await pcProxy.listOwnerPcDirectory(owner, devId, relPath);
+      const data = await pcProxy.listOwnerPcDirectory(owner, devId, relPath, { shareId });
       sendJson(res, 200, data);
       return true;
     }
@@ -217,7 +219,8 @@ export async function handleStorageAndMediaRoutes({
       root: "cloud",
       source: "cloud",
       pcRoots: pcWsList.map((w) => ({
-        id: `pc:${w.deviceId}`,
+        id: w.shareId ? `pc:${w.deviceId}:${w.shareId}` : `pc:${w.deviceId}`,
+        shareId: w.shareId || "",
         deviceId: w.deviceId,
         bindingId: w.bindingId,
         label: w.label,

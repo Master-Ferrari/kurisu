@@ -21,6 +21,7 @@ export function deviceSessions(dataDir, clock, allowedUsers) {
       pwd,
       fullWorkspace,
       consoleOnly: d.consoleOnly === true,
+      multiShare: d.multiShare === true,
       shares,
       mcps: Array.isArray(d.mcps) ? d.mcps : [],
       seen,

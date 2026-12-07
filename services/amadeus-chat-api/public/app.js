@@ -60,7 +60,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.16';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.17';
 
 function loadPref(key, fallback) {
   try {
@@ -4147,8 +4147,15 @@ async function approvePendingDevice(req, approve) {
   }
 }
 
+function normPcPathClient(p) {
+  const s = String(p || '').trim().replace(/[\\/]+$/, '').replace(/\\/g, '/');
+  return /^[a-zA-Z]:/.test(s) ? s.toLowerCase() : s;
+}
+
 async function syncDesktopFolderForSession(session) {
-  if (!session || state.streamingRunId) return;
+  if (!session) return;
+  const isMultiShare = Boolean(state.pcMount?.multiShare);
+  if (!isMultiShare && state.streamingRunId) return;
   const native = getNative();
   if (!native?.connectFolder) return;
   const pcItems = workspaceItems(session.workspace).filter((i) => i.mode === 'pc' && i.localPath);
@@ -4158,13 +4165,31 @@ async function syncDesktopFolderForSession(session) {
   let matchedPc = null;
   if (devices.length) {
     const local = findWorkspaceDevice({ mode: 'pc', ...state.pcMount }, devices);
-    if (!local) return;
-    matchedPc = pcItems.find((item) => findWorkspaceDevice(item, devices) === local) || null;
+    if (local) {
+      matchedPc = pcItems.find((item) => findWorkspaceDevice(item, devices) === local) || null;
+    }
+    if (!matchedPc && localDev) {
+      matchedPc =
+        pcItems.find(
+          (item) =>
+            String(item.deviceLabel || '').trim().toLowerCase() === localDev &&
+            !findWorkspaceDevice(item, devices)
+        ) || null;
+    }
   } else if (localDev) {
     matchedPc = pcItems.find((item) => String(item.deviceLabel || '').trim().toLowerCase() === localDev) || null;
   }
   if (!matchedPc) return;
-  if (!state.pcMount.connected || state.pcMount.localPath !== matchedPc.localPath) {
+  const targetNorm = normPcPathClient(matchedPc.localPath);
+  if (isMultiShare && Array.isArray(state.pcMount?.folders)) {
+    if (state.pcMount.folders.some((f) => normPcPathClient(f.localPath) === targetNorm)) return;
+    try {
+      const st = await native.connectFolder(matchedPc.localPath);
+      if (st) updatePcStatus(st);
+    } catch {}
+    return;
+  }
+  if (!state.pcMount.connected || normPcPathClient(state.pcMount.localPath) !== targetNorm) {
     try {
       const st = await native.connectFolder(matchedPc.localPath);
       if (st) updatePcStatus(st);
