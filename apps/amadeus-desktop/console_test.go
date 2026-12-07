@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"io"
 	"net"
 	"os"
@@ -94,3 +95,77 @@ func TestConsoleDirectory(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalConsoleLifecycle(t *testing.T) {
+	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
+		t.Skip("native desktop platforms")
+	}
+	dir := t.TempDir()
+	var mu sync.Mutex
+	var output strings.Builder
+	gotMarker := make(chan struct{}, 1)
+	closedCh := make(chan string, 1)
+
+	mgr := newLocalConsoleManager(
+		func(id, dataBase64 string) {
+			if id != "sess-1" {
+				return
+			}
+			raw, err := base64.StdEncoding.DecodeString(dataBase64)
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			output.Write(raw)
+			found := strings.Contains(output.String(), "AMADEUS_LOCAL_OK")
+			mu.Unlock()
+			if found {
+				select {
+				case gotMarker <- struct{}{}:
+				default:
+				}
+			}
+		},
+		func(id, errMsg string) {
+			select {
+			case closedCh <- id:
+			default:
+			}
+		},
+	)
+	defer mgr.CloseAll()
+
+	if err := mgr.Start(context.Background(), "sess-1", "project", dir, 80, 24); err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	if err := mgr.Resize("sess-1", 100, 30); err != nil {
+		t.Fatalf("Resize failed: %v", err)
+	}
+	cmd := "echo AMADEUS_LOCAL_OK\r"
+	if err := mgr.Write("sess-1", base64.StdEncoding.EncodeToString([]byte(cmd))); err != nil {
+		t.Fatalf("Write failed: %v", err)
+	}
+	select {
+	case <-gotMarker:
+	case <-time.After(15 * time.Second):
+		mu.Lock()
+		got := output.String()
+		mu.Unlock()
+		t.Fatalf("timed out waiting for local console output; got %q", got)
+	}
+	if err := mgr.Write("sess-1", base64.StdEncoding.EncodeToString([]byte("exit\r"))); err != nil {
+		t.Fatalf("Write exit failed: %v", err)
+	}
+	select {
+	case id := <-closedCh:
+		if id != "sess-1" {
+			t.Fatalf("unexpected closed id %q", id)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("timed out waiting for local console close event")
+	}
+	if err := mgr.Write("sess-1", base64.StdEncoding.EncodeToString([]byte("x"))); err == nil {
+		t.Fatal("expected error writing to closed local console")
+	}
+}
+

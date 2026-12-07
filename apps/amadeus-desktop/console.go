@@ -2,17 +2,220 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	pty "github.com/aymanbagabas/go-pty"
 	"golang.org/x/crypto/ssh"
 )
+
+func consoleShell() string {
+	if runtime.GOOS == "windows" {
+		return filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+	}
+	return "/bin/zsh"
+}
+
+type localConsoleSession struct {
+	terminal pty.Pty
+	cancel   context.CancelFunc
+	writeMu  sync.Mutex
+}
+
+type localConsoleManager struct {
+	mu       sync.Mutex
+	sessions map[string]*localConsoleSession
+	onData   func(id string, dataBase64 string)
+	onClosed func(id string, errMsg string)
+}
+
+func newLocalConsoleManager(onData func(id, dataBase64 string), onClosed func(id, errMsg string)) *localConsoleManager {
+	return &localConsoleManager{
+		sessions: make(map[string]*localConsoleSession),
+		onData:   onData,
+		onClosed: onClosed,
+	}
+}
+
+func (m *localConsoleManager) remove(id string, expected *localConsoleSession) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur, ok := m.sessions[id]
+	if !ok || (expected != nil && cur != expected) {
+		return false
+	}
+	delete(m.sessions, id)
+	return true
+}
+
+func (m *localConsoleManager) Start(parent context.Context, id, target, project string, cols, rows int) error {
+	id = strings.TrimSpace(id)
+	if id == "" || len(id) > 128 {
+		return errors.New("некорректный идентификатор консоли")
+	}
+	dir, err := consoleDirectory(target, project)
+	if err != nil {
+		return err
+	}
+	if parent == nil {
+		parent = context.Background()
+	}
+	terminal, err := pty.New()
+	if err != nil {
+		return errors.New("не удалось запустить терминал")
+	}
+	if cols >= 2 && cols <= 500 && rows >= 1 && rows <= 300 {
+		_ = terminal.Resize(cols, rows)
+	}
+	ctx, cancel := context.WithCancel(parent)
+	cmd := terminal.CommandContext(ctx, consoleShell())
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
+	if err := cmd.Start(); err != nil {
+		cancel()
+		_ = terminal.Close()
+		return errors.New("не удалось запустить терминал")
+	}
+
+	sess := &localConsoleSession{
+		terminal: terminal,
+		cancel:   cancel,
+	}
+
+	m.mu.Lock()
+	prev := m.sessions[id]
+	m.sessions[id] = sess
+	m.mu.Unlock()
+	if prev != nil {
+		prev.cancel()
+		_ = prev.terminal.Close()
+	}
+
+	outputDone := make(chan struct{})
+	go func() {
+		defer close(outputDone)
+		buf := make([]byte, 16384)
+		for {
+			n, rerr := terminal.Read(buf)
+			if n > 0 && m.onData != nil {
+				m.onData(id, base64.StdEncoding.EncodeToString(buf[:n]))
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+
+	go func() {
+		_ = cmd.Wait()
+		select {
+		case <-outputDone:
+		case <-ctx.Done():
+		case <-time.After(200 * time.Millisecond):
+		}
+		cancel()
+		_ = terminal.Close()
+		if m.remove(id, sess) && m.onClosed != nil {
+			m.onClosed(id, "")
+		}
+	}()
+
+	return nil
+}
+
+func (m *localConsoleManager) Write(id, dataBase64 string) error {
+	m.mu.Lock()
+	sess := m.sessions[id]
+	m.mu.Unlock()
+	if sess == nil {
+		return errors.New("сессия консоли закрыта")
+	}
+	raw, err := base64.StdEncoding.DecodeString(dataBase64)
+	if err != nil || len(raw) == 0 || len(raw) > 65536 {
+		return errors.New("некорректный ввод")
+	}
+	sess.writeMu.Lock()
+	defer sess.writeMu.Unlock()
+	_, err = sess.terminal.Write(raw)
+	return err
+}
+
+func (m *localConsoleManager) Resize(id string, cols, rows int) error {
+	if cols < 2 || cols > 500 || rows < 1 || rows > 300 {
+		return errors.New("некорректный размер терминала")
+	}
+	m.mu.Lock()
+	sess := m.sessions[id]
+	m.mu.Unlock()
+	if sess == nil {
+		return errors.New("сессия консоли закрыта")
+	}
+	return sess.terminal.Resize(cols, rows)
+}
+
+func (m *localConsoleManager) Close(id string) {
+	m.mu.Lock()
+	sess := m.sessions[id]
+	delete(m.sessions, id)
+	m.mu.Unlock()
+	if sess != nil {
+		sess.cancel()
+		_ = sess.terminal.Close()
+	}
+}
+
+func (m *localConsoleManager) CloseAll() {
+	m.mu.Lock()
+	all := make([]*localConsoleSession, 0, len(m.sessions))
+	for _, sess := range m.sessions {
+		all = append(all, sess)
+	}
+	m.sessions = make(map[string]*localConsoleSession)
+	m.mu.Unlock()
+	for _, sess := range all {
+		sess.cancel()
+		_ = sess.terminal.Close()
+	}
+}
+
+func (a *App) StartLocalConsole(id, target string, cols, rows int) error {
+	if a.localConsole == nil {
+		return errors.New("локальная консоль недоступна")
+	}
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	project := strings.TrimSpace(a.ws.Status().LocalPath)
+	return a.localConsole.Start(ctx, id, target, project, cols, rows)
+}
+
+func (a *App) WriteLocalConsole(id, dataBase64 string) error {
+	if a.localConsole == nil {
+		return errors.New("локальная консоль недоступна")
+	}
+	return a.localConsole.Write(id, dataBase64)
+}
+
+func (a *App) ResizeLocalConsole(id string, cols, rows int) error {
+	if a.localConsole == nil {
+		return errors.New("локальная консоль недоступна")
+	}
+	return a.localConsole.Resize(id, cols, rows)
+}
+
+func (a *App) CloseLocalConsole(id string) {
+	if a.localConsole != nil {
+		a.localConsole.Close(id)
+	}
+}
 
 func (a *App) StopConsole() {
 	a.ws.mu.Lock()
@@ -91,11 +294,7 @@ func (m *workspaceManager) serveConsole(parent context.Context, request ssh.NewC
 		return
 	}
 	defer terminal.Close()
-	shell := "/bin/zsh"
-	if runtime.GOOS == "windows" {
-		shell = filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
-	}
-	cmd := terminal.CommandContext(ctx, shell)
+	cmd := terminal.CommandContext(ctx, consoleShell())
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
 	if err := cmd.Start(); err != nil {

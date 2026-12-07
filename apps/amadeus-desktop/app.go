@@ -27,12 +27,13 @@ type pendingPcApproval struct {
 }
 
 type App struct {
-	ctx        context.Context
-	cfg        localConfig
-	httpClient *http.Client
-	ws         *workspaceManager
-	mcp        *mcpManager
-	winCtrl    winWindowCtrl
+	ctx          context.Context
+	cfg          localConfig
+	httpClient   *http.Client
+	ws           *workspaceManager
+	localConsole *localConsoleManager
+	mcp          *mcpManager
+	winCtrl      winWindowCtrl
 
 	sseMu     sync.Mutex
 	sseCancel context.CancelFunc
@@ -66,6 +67,24 @@ func NewApp() *App {
 			return app.requestUserApproval(deviceId, root, command)
 		},
 	)
+	app.localConsole = newLocalConsoleManager(
+		func(id, data string) {
+			if app.ctx != nil {
+				runtime.EventsEmit(app.ctx, "amadeus:local-console-data", map[string]string{
+					"id":   id,
+					"data": data,
+				})
+			}
+		},
+		func(id, errMsg string) {
+			if app.ctx != nil {
+				runtime.EventsEmit(app.ctx, "amadeus:local-console-closed", map[string]string{
+					"id":    id,
+					"error": errMsg,
+				})
+			}
+		},
+	)
 	app.ws.SetMcpManager(app.mcp)
 	return app
 }
@@ -92,6 +111,9 @@ func (a *App) shutdown(ctx context.Context) {
 		a.sseCancel = nil
 	}
 	a.sseMu.Unlock()
+	if a.localConsole != nil {
+		a.localConsole.CloseAll()
+	}
 	a.winCtrl.cleanup()
 	a.ws.Disconnect()
 }

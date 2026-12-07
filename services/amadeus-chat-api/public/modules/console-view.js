@@ -87,7 +87,11 @@ async function request(action, body) {
 function release({ notify = false, error = '' } = {}) {
   const session = current;
   current = null;
-  if (session?.id) {
+  if (session?.local) {
+    if (session.id && !session.closedLocally) {
+      postToParent({ type: 'amadeus-console-local-close', sessionId: session.id });
+    }
+  } else if (session?.id) {
     fetch('/app/api/console/close', {
       method: 'POST', credentials: 'same-origin', keepalive: true,
       headers: { 'Content-Type': 'application/json' },
@@ -118,10 +122,30 @@ function enqueue(session, action, payload) {
   }).catch(err => failure(session, err.message));
 }
 
+function sendResize(session, cols, rows) {
+  const c = Math.max(2, Math.min(500, cols));
+  const r = Math.max(1, Math.min(300, rows));
+  if (session.local) {
+    if (session.status === 'ready') {
+      postToParent({ type: 'amadeus-console-local-resize', sessionId: session.id, cols: c, rows: r });
+    }
+  } else {
+    enqueue(session, 'resize', { cols: c, rows: r });
+  }
+}
+
 function sendBytes(session, bytes) {
   for (let i = 0; i < bytes.length; i += 16384) {
     const data = btoa(String.fromCharCode(...bytes.subarray(i, i + 16384)));
-    enqueue(session, 'write', { data });
+    if (session.local) {
+      if (session.status === 'ready') {
+        postToParent({ type: 'amadeus-console-local-write', sessionId: session.id, data });
+      } else {
+        session.pendingWrites.push(data);
+      }
+    } else {
+      enqueue(session, 'write', { data });
+    }
   }
 }
 
@@ -137,19 +161,37 @@ function attach(session) {
   fitAddon = new window.FitAddon.FitAddon();
   terminal.loadAddon(fitAddon);
   terminal.open(container);
-  terminal.onResize(({ cols, rows }) => enqueue(session, 'resize', { cols: Math.min(500, cols), rows: Math.min(300, rows) }));
+  terminal.onResize(({ cols, rows }) => sendResize(session, cols, rows));
   terminal.onData(text => sendBytes(session, new TextEncoder().encode(text)));
   terminal.onBinary(text => sendBytes(session, Uint8Array.from(text, c => c.charCodeAt(0))));
   fitAddon.fit();
-  enqueue(session, 'resize', { cols: Math.min(500, terminal.cols), rows: Math.min(300, terminal.rows) });
+  if (!session.local) {
+    sendResize(session, terminal.cols, terminal.rows);
+  }
   resizeObserver = new ResizeObserver(() => { if (current === session) fitAddon?.fit(); });
   resizeObserver.observe(container);
   terminal.focus();
 }
 
+function connectLocal(sessionId) {
+  if (current) release({ notify: false });
+  const session = {
+    local: true,
+    id: sessionId,
+    status: 'pending',
+    closedLocally: false,
+    pendingWrites: [],
+  };
+  current = session;
+  attach(session);
+  const cols = Math.max(2, Math.min(500, terminal?.cols || 80));
+  const rows = Math.max(1, Math.min(300, terminal?.rows || 24));
+  postToParent({ type: 'amadeus-console-local-open', sessionId, cols, rows });
+}
+
 async function connect(device, target) {
   if (current) release({ notify: false });
-  const session = { writes: Promise.resolve(), id: '', status: 'pending' };
+  const session = { local: false, writes: Promise.resolve(), id: '', status: 'pending' };
   current = session;
   try {
     const result = await request('open', { device, target });
@@ -184,8 +226,35 @@ window.addEventListener('message', (event) => {
   if (msg.type === 'amadeus-console-theme') {
     applyAppearance(msg);
   } else if (msg.type === 'amadeus-console-connect') {
-    connect(msg.device, msg.target);
+    if (msg.mode === 'local' && msg.sessionId) {
+      connectLocal(msg.sessionId);
+    } else {
+      connect(msg.device, msg.target);
+    }
+  } else if (msg.type === 'amadeus-console-local-ready') {
+    if (current && current.local && current.id === msg.sessionId) {
+      current.status = 'ready';
+      if (terminal) {
+        sendResize(current, terminal.cols, terminal.rows);
+        terminal.focus();
+      }
+      while (current.pendingWrites.length) {
+        const data = current.pendingWrites.shift();
+        postToParent({ type: 'amadeus-console-local-write', sessionId: current.id, data });
+      }
+    }
+  } else if (msg.type === 'amadeus-console-local-data') {
+    if (current && current.local && current.id === msg.sessionId && terminal && typeof msg.data === 'string' && msg.data.length) {
+      const bytes = Uint8Array.from(atob(msg.data), c => c.charCodeAt(0));
+      terminal.write(bytes);
+    }
+  } else if (msg.type === 'amadeus-console-local-closed') {
+    if (current && current.local && current.id === msg.sessionId) {
+      current.closedLocally = true;
+      release({ notify: false });
+    }
   } else if (msg.type === 'amadeus-console-disconnect') {
+    if (current?.local) current.closedLocally = true;
     release({ notify: false });
   } else if (msg.type === 'amadeus-console-input') {
     if (current && current.status === 'ready' && typeof msg.text === 'string' && msg.text.length) {

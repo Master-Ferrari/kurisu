@@ -323,6 +323,10 @@ function getNative() {
     loginWithCode: goApp.LoginWithCode ? (code) => goApp.LoginWithCode(code) : null,
     pickFolder: () => goApp.PickFolder(),
     stopConsole: () => goApp.StopConsole?.(),
+    startLocalConsole: goApp.StartLocalConsole ? (id, target, cols, rows) => goApp.StartLocalConsole(id, target, cols, rows) : null,
+    writeLocalConsole: goApp.WriteLocalConsole ? (id, data) => goApp.WriteLocalConsole(id, data) : null,
+    resizeLocalConsole: goApp.ResizeLocalConsole ? (id, cols, rows) => goApp.ResizeLocalConsole(id, cols, rows) : null,
+    closeLocalConsole: goApp.CloseLocalConsole ? (id) => goApp.CloseLocalConsole(id) : null,
     connectFolder: (p) => goApp.ConnectFolder(p),
     disconnectFolder: () => goApp.DisconnectFolder(),
     getFolderStatus: () => goApp.GetFolderStatus(),
@@ -683,6 +687,23 @@ function framePaletteFromCurrent() {
 
 let frame = null;
 const consoleFrames = new Map();
+const localConsoleSessions = new Map();
+
+function closeLocalConsoleSession(sessionId) {
+  if (!sessionId) return;
+  localConsoleSessions.delete(sessionId);
+  try {
+    getNative()?.closeLocalConsole?.(sessionId);
+  } catch {}
+}
+
+function closeAllLocalConsoles() {
+  for (const sessionId of [...localConsoleSessions.keys()]) {
+    closeLocalConsoleSession(sessionId);
+  }
+}
+
+window.addEventListener('beforeunload', closeAllLocalConsoles);
 
 function applyTheme(themeId, { persist = true, repaint = true } = {}) {
   const theme = THEMES.find((t) => t.id === themeId) || THEMES[0];
@@ -769,6 +790,9 @@ async function reloadApp() {
   reloadingApp = true;
   state.modal = null;
   showNotice('обновление Amadeus…', 6000);
+  try {
+    closeAllLocalConsoles();
+  } catch {}
   try {
     window.AmadeusMIDI?.stop?.();
   } catch {}
@@ -2750,6 +2774,8 @@ function releasePane(pane) {
   cancelAnimationFrame(pane.streamRevealRaf);
   clearTimeout(pane.highlightTimer);
   if (pane.voiceRec.status === 'recording') stopVoiceRecording(true, pane.voiceRec);
+  if (pane.console?.session?.localId) closeLocalConsoleSession(pane.console.session.localId);
+  consoleFrames.delete(pane.paneId);
 }
 
 function navigatePane(pane, direction) {
@@ -5958,14 +5984,39 @@ async function loadConsoleDevices(pane = state) {
   }
 }
 
+function isLocalConsoleDevice(pane, device) {
+  const native = getNative();
+  if (!native?.startLocalConsole || !window.runtime?.EventsOn) return false;
+  const localId = pane?.console?.localDeviceId || state.pcMount?.deviceId || '';
+  return Boolean(localId && device && device === localId);
+}
+
+function makeLocalConsoleId(paneId) {
+  if (window.crypto?.randomUUID) return `${paneId}-${window.crypto.randomUUID()}`;
+  return `${paneId}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 function connectConsole(pane, device, target, label) {
   if (!device) return;
+  if (pane.console.session?.localId) {
+    closeLocalConsoleSession(pane.console.session.localId);
+  }
   pane.console.notice = '';
-  pane.console.session = { device, target, label, status: 'pending' };
+  pane.console.session = {
+    device,
+    target,
+    label,
+    status: 'pending',
+    local: isLocalConsoleDevice(pane, device),
+    localId: '',
+  };
   draw();
 }
 
 function disconnectConsole(pane) {
+  if (pane.console.session?.localId) {
+    closeLocalConsoleSession(pane.console.session.localId);
+  }
   const win = consoleFrames.get(pane.paneId);
   if (win) {
     try { win.postMessage({ type: 'amadeus-console-disconnect' }, window.location.origin); } catch {}
@@ -6047,21 +6098,102 @@ window.addEventListener('message', (event) => {
   if (event.origin !== window.location.origin) return;
   const msg = event.data;
   if (!msg || typeof msg !== 'object') return;
-  if (msg.type !== 'amadeus-console-ready' && msg.type !== 'amadeus-console-state') return;
+  const consoleMsgTypes = [
+    'amadeus-console-ready',
+    'amadeus-console-state',
+    'amadeus-console-local-open',
+    'amadeus-console-local-write',
+    'amadeus-console-local-resize',
+    'amadeus-console-local-close',
+  ];
+  if (!consoleMsgTypes.includes(msg.type)) return;
   const pane = panes.get(msg.paneId) || panes.get(Number(msg.paneId));
-  if (!pane) return;
+  if (!pane) {
+    if (msg.type === 'amadeus-console-local-close' && msg.sessionId) {
+      closeLocalConsoleSession(msg.sessionId);
+    }
+    return;
+  }
   if (msg.type === 'amadeus-console-ready') {
     if (event.source) consoleFrames.set(pane.paneId, event.source);
     try {
       event.source?.postMessage(consoleAppearanceMessage(), window.location.origin);
       const sess = pane.console.session;
       if (sess) {
-        event.source?.postMessage(
-          { type: 'amadeus-console-connect', device: sess.device, target: sess.target, label: sess.label },
-          window.location.origin,
-        );
+        if (sess.local) {
+          if (sess.localId) closeLocalConsoleSession(sess.localId);
+          const sessionId = makeLocalConsoleId(pane.paneId);
+          sess.localId = sessionId;
+          localConsoleSessions.set(sessionId, pane);
+          event.source?.postMessage(
+            { type: 'amadeus-console-connect', mode: 'local', sessionId },
+            window.location.origin,
+          );
+        } else {
+          event.source?.postMessage(
+            { type: 'amadeus-console-connect', mode: 'remote', device: sess.device, target: sess.target, label: sess.label },
+            window.location.origin,
+          );
+        }
       }
     } catch {}
+    return;
+  }
+  if (msg.type === 'amadeus-console-local-open') {
+    const sess = pane.console.session;
+    if (!sess || !sess.local || !msg.sessionId || sess.localId !== msg.sessionId) return;
+    const native = getNative();
+    if (!native?.startLocalConsole) return;
+    const cols = Number.isInteger(msg.cols) ? msg.cols : 80;
+    const rows = Number.isInteger(msg.rows) ? msg.rows : 24;
+    native.startLocalConsole(msg.sessionId, sess.target, cols, rows).then(() => {
+      if (pane.console.session?.localId !== msg.sessionId) {
+        closeLocalConsoleSession(msg.sessionId);
+        return;
+      }
+      pane.console.session.status = 'ready';
+      const win = consoleFrames.get(pane.paneId);
+      if (win && !win.closed) {
+        try {
+          win.postMessage({ type: 'amadeus-console-local-ready', sessionId: msg.sessionId }, window.location.origin);
+        } catch {}
+      }
+      draw();
+    }).catch((err) => {
+      localConsoleSessions.delete(msg.sessionId);
+      if (pane.console.session?.localId !== msg.sessionId) return;
+      const message = err?.message || String(err || 'не удалось запустить терминал');
+      const win = consoleFrames.get(pane.paneId);
+      if (win && !win.closed) {
+        try {
+          win.postMessage({ type: 'amadeus-console-local-closed', sessionId: msg.sessionId, error: message }, window.location.origin);
+        } catch {}
+      }
+      consoleFrames.delete(pane.paneId);
+      pane.console.session = null;
+      pane.console.notice = message;
+      draw();
+    });
+    return;
+  }
+  if (msg.type === 'amadeus-console-local-write') {
+    if (!msg.sessionId || typeof msg.data !== 'string') return;
+    if (pane.console.session?.localId !== msg.sessionId) return;
+    getNative()?.writeLocalConsole?.(msg.sessionId, msg.data)?.catch?.(() => {});
+    return;
+  }
+  if (msg.type === 'amadeus-console-local-resize') {
+    if (!msg.sessionId) return;
+    if (pane.console.session?.localId !== msg.sessionId) return;
+    const cols = Number(msg.cols);
+    const rows = Number(msg.rows);
+    if (Number.isInteger(cols) && Number.isInteger(rows)) {
+      getNative()?.resizeLocalConsole?.(msg.sessionId, cols, rows)?.catch?.(() => {});
+    }
+    return;
+  }
+  if (msg.type === 'amadeus-console-local-close') {
+    if (msg.sessionId) closeLocalConsoleSession(msg.sessionId);
     return;
   }
   if (msg.type === 'amadeus-console-state') {
@@ -7504,6 +7636,38 @@ async function _initAsync() {
         draw();
         syncPcApprovals().catch(() => {});
       }
+    });
+    window.runtime?.EventsOn('amadeus:local-console-data', (ev) => {
+      if (!ev?.id || !ev.data) return;
+      const pane = localConsoleSessions.get(ev.id);
+      if (!pane || pane.console.session?.localId !== ev.id) return;
+      const win = consoleFrames.get(pane.paneId);
+      if (!win || win.closed) return;
+      try {
+        win.postMessage(
+          { type: 'amadeus-console-local-data', sessionId: ev.id, data: ev.data },
+          window.location.origin,
+        );
+      } catch {}
+    });
+    window.runtime?.EventsOn('amadeus:local-console-closed', (ev) => {
+      if (!ev?.id) return;
+      const pane = localConsoleSessions.get(ev.id);
+      localConsoleSessions.delete(ev.id);
+      if (!pane || pane.console.session?.localId !== ev.id) return;
+      const win = consoleFrames.get(pane.paneId);
+      if (win && !win.closed) {
+        try {
+          win.postMessage(
+            { type: 'amadeus-console-local-closed', sessionId: ev.id, error: ev.error || '' },
+            window.location.origin,
+          );
+        } catch {}
+      }
+      consoleFrames.delete(pane.paneId);
+      pane.console.session = null;
+      pane.console.notice = ev.error || 'соединение закрыто';
+      draw();
     });
   } else {
     state.platform = 'web';
