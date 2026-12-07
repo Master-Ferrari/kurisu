@@ -155,9 +155,10 @@ export function createAgyEngine({
   onBackgroundTurn = null,
   onBackgroundUsage = null,
 } = {}) {
-  const queue = new AgyProcessQueue(lockPath);
+  const queue = new AgyProcessQueue(lockPath, 2);
+  const usageQueue = new AgyProcessQueue(queue.lockPath + ".usage");
   const turnRequests = new Map();
-  let activeClient = null;
+  const activeClients = new Set();
   /** @type {Map<string, object>} sessionKey -> active foreground turn */
   const activeTurns = new Map();
   /** @type {Map<string, object>} sessionKey -> pending elicitation question */
@@ -225,7 +226,7 @@ export function createAgyEngine({
 
     proc.once("close", (code, signal) => {
       client.closed = true;
-      if (activeClient === client) activeClient = null;
+      activeClients.delete(client);
       const authHint = /auth|login|credential|unauthenticated/i.test(client.stderrTail)
         ? " (требуется авторизация agy acp --login)"
         : "";
@@ -245,7 +246,7 @@ export function createAgyEngine({
 
     proc.once("error", (err) => {
       client.closed = true;
-      if (activeClient === client) activeClient = null;
+      activeClients.delete(client);
       for (const [, p] of client.pendingRpc) {
         clearTimeout(p.timer);
         p.reject(err);
@@ -253,7 +254,7 @@ export function createAgyEngine({
       client.pendingRpc.clear();
     });
 
-    activeClient = client;
+    activeClients.add(client);
     await rpcCall(
       client,
       "initialize",
@@ -326,9 +327,9 @@ export function createAgyEngine({
     });
   }
 
-  function findForegroundTurnByAcpId(ownerStr, acpSid) {
+  function findForegroundTurnByAcpId(client, acpSid) {
     for (const t of activeTurns.values()) {
-      if (t.owner === ownerStr && t.acpSessionId === acpSid) return t;
+      if (t.client === client && t.acpSessionId === acpSid) return t;
     }
     return null;
   }
@@ -354,7 +355,7 @@ export function createAgyEngine({
     if (msg.id !== undefined && msg.method) {
       if (msg.method === "elicitation/create") {
         const params = msg.params || {};
-        const turn = findForegroundTurnByAcpId(client.owner, params.sessionId);
+        const turn = findForegroundTurnByAcpId(client, params.sessionId);
         const questions = extractQuestionsFromAcpElicitation(params);
         if (turn && questions.length > 0) {
           turn.pauseWatchdog();
@@ -388,13 +389,13 @@ export function createAgyEngine({
       const acpSid = String(msg.params.sessionId || "");
       const update = msg.params.update;
       const loaded = client.loadedSessions.get(acpSid);
-      if (!loaded || !update || activeClient !== client) return;
+      if (!loaded || !update || !activeClients.has(client)) return;
       if (update.sessionUpdate === "usage_update" && Number.isSafeInteger(update.used) && update.used >= 0) {
         loaded.usage = { contextUsed: update.used, contextLimit: update.size };
         const reader = client.usageReaders.get(acpSid);
         if (reader) reader(loaded.usage);
         else if (!loaded.loading) {
-          const turn = findForegroundTurnByAcpId(client.owner, acpSid);
+          const turn = findForegroundTurnByAcpId(client, acpSid);
           if (turn) turn.onTokenUsage?.(loaded.usage);
           else onBackgroundUsage?.(client.owner, loaded.sessionKey, acpSid, loaded.usage);
         }
@@ -402,7 +403,7 @@ export function createAgyEngine({
       }
       if (loaded.loading) return;
 
-      const fgTurn = findForegroundTurnByAcpId(client.owner, acpSid);
+      const fgTurn = findForegroundTurnByAcpId(client, acpSid);
       if (fgTurn) {
         fgTurn.touchWatchdog();
         applyUpdateToCollector(client, fgTurn, update);
@@ -633,7 +634,7 @@ export function createAgyEngine({
       const client = await startClient(slot, session.owner, workspaceEnv.extraBindDirs, { unsandboxed: Boolean(workspaceEnv.unsandboxed) });
       await ensureSessionLoaded(client, session, workspaceEnv, [], true, 10_000);
       return client.loadedSessions.get(session.engineThreadId)?.usage ?? null;
-    });
+    }, undefined, session.key);
   }
 
   async function ensureSessionLoaded(client, session, workspaceEnv, recentMessages = [], requireExisting = false, loadTimeout = SESSION_LOAD_TIMEOUT_MS) {
@@ -749,7 +750,7 @@ export function createAgyEngine({
     try {
       if (reservation) return await executeTurn(reservation.slot, options);
       options.onStatus?.("ожидание очереди agy…");
-      return await queue.submit(slot => executeTurn(slot, options), controller.signal);
+      return await queue.submit(slot => executeTurn(slot, options), controller.signal, key);
     } catch (err) {
       if (!controller.signal.aborted) throw err;
       return { status: "aborted", text: "", engineThreadId: options.session.engineThreadId || "",
@@ -1013,7 +1014,7 @@ export function createAgyEngine({
   async function listModels({ force = false } = {}) {
     if (!isAvailable()) return [];
     // An agent can ask for the catalog from its own prompt. It was fetched before ACP started.
-    if (!force && (activeClient || (modelsCache.list && Date.now() - modelsCache.at < 600_000))) return modelsCache.list || [];
+    if (!force && (activeClients.size || (modelsCache.list && Date.now() - modelsCache.at < 600_000))) return modelsCache.list || [];
     return modelsCache.inFlight ??= queue.submit(slot => refreshModels(slot, force))
       .finally(() => { modelsCache.inFlight = null; });
   }
@@ -1030,7 +1031,7 @@ export function createAgyEngine({
 
     limitsCache.inFlight = (async () => {
       try {
-        const stdout = await queue.submit(slot => runAgyCommand(slot, agyBin, ["-p", "/usage"], 15_000));
+        const stdout = await usageQueue.submit(slot => runAgyCommand(slot, agyBin, ["-p", "/usage"], 15_000));
         const items = parseAgyUsageOutput(stdout);
         const res = { ok: true, updatedAt: Date.now(), items };
         limitsCache = { at: Date.now(), data: res, inFlight: null };
@@ -1051,13 +1052,13 @@ export function createAgyEngine({
   }
 
   function shutdownAll() {
-    return queue.shutdown();
+    return Promise.all([queue.shutdown(), usageQueue.shutdown()]);
   }
 
   return {
     name: "agy",
-    reserveTurn(controller, work) {
-      return queue.submit(slot => work({ slot, controller }), controller.signal);
+    reserveTurn(controller, work, sessionKey) {
+      return queue.submit(slot => work({ slot, controller }), controller.signal, sessionKey);
     },
     isAvailable,
     listModels,

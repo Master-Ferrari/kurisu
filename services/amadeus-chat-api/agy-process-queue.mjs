@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { mkdir, open } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -9,36 +10,76 @@ function waitForClose(child) {
   return new Promise(resolve => child.once("close", (code, signal) => resolve({ code, signal, failure })));
 }
 
-// One FIFO for the service. flock on a shared open file description also
-// protects two service instances. The command inherits the lock on fd 3.
-export class AgyProcessQueue {
-  constructor(lockPath = path.join(os.homedir(), ".local/state/amadeus-chat-api/agy.lock")) {
-    this.lockPath = lockPath;
-    this.tail = Promise.resolve();
-    this.stopped = new AbortController();
-  }
-
-  submit(work, cancel) {
-    const signal = cancel ? AbortSignal.any([cancel, this.stopped.signal]) : this.stopped.signal;
-    const result = Promise.withResolvers();
-    let started = false;
-    const cancelWaiting = () => { if (!started) result.reject(signal.reason); };
-    signal.addEventListener("abort", cancelWaiting, { once: true });
-    if (signal.aborted) cancelWaiting();
-    const run = async () => {
-      let file, proc, closed;
-      const kill = () => proc?.kill("SIGKILL");
+// Each simultaneous process holds a separate flock, inherited by the command on fd 3.
+async function acquireSlot(paths, signal) {
+  await mkdir(path.dirname(paths[0]), { recursive: true, mode: 0o700 });
+  for (;;) {
+    for (const lockPath of paths) {
+      signal.throwIfAborted();
+      const file = await open(lockPath, "a", 0o600);
       try {
-        signal.throwIfAborted();
-        await mkdir(path.dirname(this.lockPath), { recursive: true, mode: 0o700 });
-        file = await open(this.lockPath, "a", 0o600);
-        signal.throwIfAborted();
-        const waiter = spawn("/usr/bin/flock", ["-x", "3"], {
+        const waiter = spawn("/usr/bin/flock", ["-x", "-n", "-E", "75", "3"], {
           stdio: ["ignore", "ignore", "ignore", file.fd], signal, killSignal: "SIGKILL",
         });
         const locked = await waitForClose(waiter);
         signal.throwIfAborted();
-        if (locked.failure || locked.code !== 0) throw locked.failure || new Error("Не удалось захватить блокировку agy");
+        if (locked.code === 0) return file;
+        if (locked.failure || locked.code !== 75) throw locked.failure || new Error("Не удалось захватить блокировку agy");
+      } catch (err) {
+        await file.close();
+        throw err;
+      }
+      await file.close();
+    }
+    // Another service instance (or a child surviving a restart) owns the remaining slots.
+    await delay(200, undefined, { signal });
+  }
+}
+
+export class AgyProcessQueue {
+  constructor(lockPath = path.join(os.homedir(), ".local/state/amadeus-chat-api/agy.lock"), capacity = 1) {
+    this.lockPath = lockPath;
+    this.paths = Array.from({ length: capacity }, (_, i) => i ? lockPath + "." + (i + 1) : lockPath);
+    this.pending = [];
+    this.active = new Set();
+    this.keys = new Set();
+    this.stopped = new AbortController();
+  }
+
+  dispatch() {
+    while (this.active.size < this.paths.length) {
+      const i = this.pending.findIndex(job => !job.key || !this.keys.has(job.key));
+      if (i < 0) return;
+      const [job] = this.pending.splice(i, 1);
+      if (job.key) this.keys.add(job.key);
+      const done = job.run().finally(() => {
+        this.active.delete(done);
+        if (job.key) this.keys.delete(job.key);
+        this.dispatch();
+      });
+      this.active.add(done);
+    }
+  }
+
+  submit(work, cancel, key) {
+    const signal = cancel ? AbortSignal.any([cancel, this.stopped.signal]) : this.stopped.signal;
+    const result = Promise.withResolvers();
+    let started = false;
+    if (signal.aborted) return Promise.reject(signal.reason);
+    const job = { key, run: null };
+    const cancelWaiting = () => {
+      const index = this.pending.indexOf(job);
+      if (index >= 0) this.pending.splice(index, 1);
+      if (!started) result.reject(signal.reason);
+    };
+    signal.addEventListener("abort", cancelWaiting, { once: true });
+    job.run = async () => {
+      let file, proc, closed;
+      const kill = () => proc?.kill("SIGKILL");
+      try {
+        signal.throwIfAborted();
+        file = await acquireSlot(this.paths, signal);
+        signal.throwIfAborted();
         started = true;
         signal.addEventListener("abort", kill, { once: true });
         const slot = {
@@ -78,11 +119,15 @@ export class AgyProcessQueue {
         await file?.close();
       }
     };
-    this.tail = this.tail.then(run, run);
+    this.pending.push(job);
+    this.dispatch();
     return result.promise;
   }
 
-  shutdown() { this.stopped.abort(); return this.tail; }
+  shutdown() {
+    this.stopped.abort();
+    return Promise.all(this.active);
+  }
 }
 
 export async function runAgyCommand(slot, bin, args, timeout) {

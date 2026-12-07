@@ -1079,7 +1079,7 @@ test("waiting AGY messages survive restart outside history and can be reordered 
   assert.deepEqual(h.messages.map(m => m.text), ["второе", "ответ", "первое", "ответ"]);
 });
 
-test("AGY serializes users, ACP and CLI processes until exit, and can cancel a queued turn", {
+test("AGY runs two distinct dialogs, serializes each dialog and reads limits while both slots are busy", {
   skip: process.platform !== "linux", timeout: 20_000,
 }, async t => {
   const tmp = makeTempDir("amadeus-agy-queue-");
@@ -1091,12 +1091,16 @@ const fs = require("node:fs");
 const log = ${JSON.stringify(log)};
 const release = ${JSON.stringify(release)};
 const record = value => fs.appendFileSync(log, value + "\\n");
-const guard = log + ".pid";
-if (fs.existsSync(guard)) {
-  try { process.kill(Number(fs.readFileSync(guard)), 0); record("OVERLAP"); } catch {}
-}
-fs.writeFileSync(guard, String(process.pid));
 const mode = process.argv[2];
+if (mode !== "-p") {
+  const guards = [log + ".1", log + ".2"];
+  const guard = guards.find(file => {
+    try { fs.writeFileSync(file, "", { flag: "wx" }); return true; }
+    catch (err) { if (err.code !== "EEXIST") throw err; }
+  });
+  if (guard) process.on("exit", () => fs.unlinkSync(guard));
+  else record("OVERLAP");
+}
 record(mode);
 if (mode === "models") console.log("test-model\\ttest");
 else if (mode === "-p") console.log("group\\tlabel\\t75%");
@@ -1108,7 +1112,11 @@ else {
     if (method === "session/prompt") {
       const label = params.prompt[0].text.split("\\n").at(-1);
       record("prompt " + label);
-      if (label === "first") while (!fs.existsSync(release)) await new Promise(ok => setTimeout(ok, 10));
+      if (label === "first" || label === "second") {
+        while (!fs.existsSync(release + label)) await new Promise(ok => setTimeout(ok, 10));
+      }
+      send({ method: "session/update", params: { sessionId: params.sessionId,
+        update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: label } } } });
       if (label === "crash") return process.exit(1);
     }
     if (method === "session/load") send({ method: "session/update", params: {
@@ -1131,11 +1139,15 @@ else {
   const running = Promise.withResolvers();
   const first = turn("first", ADMIN_OWNER, status => { if (status === "думает…") running.resolve(); });
   await running.promise;
-  const second = engine.reserveTurn(new AbortController(), reservation => engine.runTurn({
-    session: { key: "second", owner: USER_OWNER, model: "test-model" }, workspaceEnv, text: "second",
-  }, reservation));
+  const reserved = (key, text, onStatus) => engine.reserveTurn(new AbortController(), reservation =>
+    engine.runTurn({ session: { key, owner: ADMIN_OWNER, model: "test-model" }, workspaceEnv, text, onStatus }, reservation), key);
+  const followup = reserved("first", "followup");
+  const secondReady = Promise.withResolvers();
+  const second = reserved("second", "second", status => { if (status === "думает…") secondReady.resolve(); });
+  await secondReady.promise;
+  const third = turn("third", USER_OWNER);
   const cancelled = turn("cancelled", USER_OWNER);
-  const limits = engine.getRateLimits({ force: true });
+  const limits = Promise.all([engine.getRateLimits({ force: true }), engine.getRateLimits({ force: true })]);
   // A separate Node process cannot see the service's in-memory FIFO.
   const probe = `
     import { createAgyEngine } from ${JSON.stringify(new URL("./agy-engine.mjs", import.meta.url).href)};
@@ -1153,17 +1165,24 @@ else {
   assert.equal(await engine.abortTurn("cancelled"), true);
   assert.equal((await cancelled).status, "aborted");
   assert.equal((await engine.listModels())[0].id, "agy/test-model");
-  assert.equal(fs.readFileSync(log, "utf8").split("\n").filter(s => s === "acp").length, 1);
-  fs.writeFileSync(release, "");
-  assert.equal((await first).status, "complete");
-  assert.equal((await second).status, "complete");
-  assert.equal((await limits).ok, true);
+  for (const result of await limits) assert.equal(result.items[0].remainingPercent, 75);
+  const busyEvents = fs.readFileSync(log, "utf8").trim().split("\n");
+  assert.equal(busyEvents.filter(s => s === "acp").length, 2);
+  assert.equal(busyEvents.filter(s => s === "-p").length, 1);
+  assert.ok(!busyEvents.includes("prompt third"));
+  fs.writeFileSync(release + "second", "");
+  assert.equal((await second).text, "second");
+  assert.equal((await third).text, "third");
+  assert.ok(!fs.readFileSync(log, "utf8").includes("prompt followup"));
+  fs.writeFileSync(release + "first", "");
+  assert.equal((await first).text, "first");
+  assert.equal((await followup).text, "followup");
   assert.equal(JSON.parse(await catalog).length, 1);
   assert.equal((await context).contextUsed, 4);
   assert.equal((await turn("crash", USER_OWNER)).status, "error");
   assert.equal((await turn("after", ADMIN_OWNER)).status, "complete");
   const events = fs.readFileSync(log, "utf8").trim().split("\n");
-  assert.deepEqual(events.filter(s => s.startsWith("prompt ")), ["prompt first", "prompt second", "prompt crash", "prompt after"]);
+  assert.deepEqual(events.filter(s => s.startsWith("prompt ")), ["prompt first", "prompt second", "prompt third", "prompt followup", "prompt crash", "prompt after"]);
   assert.ok(!events.includes("OVERLAP"), events.join(", "));
 });
 

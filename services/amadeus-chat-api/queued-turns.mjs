@@ -58,7 +58,7 @@ export function createQueuedTurns({ db, engine, start, describe, notify }) {
       const done = started?.completionPromise || null;
       r.completion.resolve(done);
       return done;
-    }).catch(err => {
+    }, record.request.sessionKey).catch(err => {
       const r = ticket.record;
       if (stopped || waiting.get(r.item.id) !== r || r.ticket !== ticket) return;
       r.ticket = null;
