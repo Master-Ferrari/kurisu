@@ -2830,7 +2830,7 @@ function buildPaneWorkspace(rect, consoleRects = null) {
         pane.console.lastRect = screenRect;
       }
       content = buildConsolePaneItems(
-        { loadConsoleDevices, connectConsole, disconnectConsole, enableLocalConsole, cycleConsoleMouse },
+        { loadConsoleDevices, connectConsole, disconnectConsole, enableLocalConsole },
         pane,
         width,
         height,
@@ -6053,22 +6053,7 @@ function disconnectConsole(pane) {
     consoleFrames.delete(pane.paneId);
   }
   pane.console.session = null;
-  pane.console.mouseActive = false;
   pane.console.notice = 'соединение закрыто';
-  draw();
-}
-
-function cycleConsoleMouse(pane = state) {
-  const order = ['auto', 'on', 'off'];
-  const idx = order.indexOf(pane.console.mouseMode || 'auto');
-  const next = order[(idx + 1) % order.length];
-  pane.console.mouseMode = next;
-  const win = consoleFrames.get(pane.paneId);
-  if (win && !win.closed) {
-    try {
-      win.postMessage({ type: 'amadeus-console-mouse-mode', mode: next }, window.location.origin);
-    } catch {}
-  }
   draw();
 }
 
@@ -6146,7 +6131,6 @@ window.addEventListener('message', (event) => {
   const consoleMsgTypes = [
     'amadeus-console-ready',
     'amadeus-console-state',
-    'amadeus-console-mouse',
     'amadeus-console-local-open',
     'amadeus-console-local-write',
     'amadeus-console-local-resize',
@@ -6164,10 +6148,6 @@ window.addEventListener('message', (event) => {
     if (event.source) consoleFrames.set(pane.paneId, event.source);
     try {
       event.source?.postMessage(consoleAppearanceMessage(), window.location.origin);
-      event.source?.postMessage(
-        { type: 'amadeus-console-mouse-mode', mode: pane.console.mouseMode || 'auto' },
-        window.location.origin,
-      );
       const sess = pane.console.session;
       if (sess) {
         if (sess.local) {
@@ -6244,14 +6224,6 @@ window.addEventListener('message', (event) => {
   }
   if (msg.type === 'amadeus-console-local-close') {
     if (msg.sessionId) closeLocalConsoleSession(msg.sessionId);
-    return;
-  }
-  if (msg.type === 'amadeus-console-mouse') {
-    const active = Boolean(msg.active);
-    if (pane.console.mouseActive !== active) {
-      pane.console.mouseActive = active;
-      draw();
-    }
     return;
   }
   if (msg.type === 'amadeus-console-state') {

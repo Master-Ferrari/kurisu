@@ -14,8 +14,6 @@ let current = null;
 let terminal = null;
 let fitAddon = null;
 let resizeObserver = null;
-let mouseMode = 'auto'; // 'auto' | 'on' | 'off'
-let lastReportedMouseActive = null;
 let mouseDragButton = -1;
 let lastMouseCell = '';
 
@@ -95,21 +93,11 @@ function isNativeMouseActive() {
 function isFallbackMouseActive() {
   if (!terminal || !current || current.status !== 'ready') return false;
   if (isNativeMouseActive()) return false;
-  if (mouseMode === 'on') return true;
-  if (mouseMode === 'auto' && terminal.buffer?.active?.type === 'alternate') return true;
-  return false;
+  return terminal.buffer?.active?.type === 'alternate';
 }
 
 function isAnyMouseActive() {
-  if (mouseMode === 'off') return false;
   return isNativeMouseActive() || isFallbackMouseActive();
-}
-
-function notifyMouseState(force = false) {
-  const active = isAnyMouseActive();
-  if (!force && active === lastReportedMouseActive) return;
-  lastReportedMouseActive = active;
-  postToParent({ type: 'amadeus-console-mouse', active });
 }
 
 function getTerminalMouseCell(event) {
@@ -151,7 +139,7 @@ function sgrButtonFromMask(buttons) {
 
 container.addEventListener('mousedown', (event) => {
   terminal?.focus();
-  if (event.shiftKey || mouseMode === 'off') return;
+  if (event.shiftKey) return;
   if (isNativeMouseActive()) {
     if (event.button === 1) event.preventDefault();
     return;
@@ -214,7 +202,7 @@ window.addEventListener('mouseup', (event) => {
 }, true);
 
 container.addEventListener('wheel', (event) => {
-  if (event.shiftKey || mouseMode === 'off') return;
+  if (event.shiftKey) return;
   if (isNativeMouseActive()) return;
   if (!isFallbackMouseActive()) return;
   const cell = getTerminalMouseCell(event);
@@ -252,7 +240,6 @@ function release({ notify = false, error = '' } = {}) {
   current = null;
   mouseDragButton = -1;
   lastMouseCell = '';
-  lastReportedMouseActive = null;
   if (session?.local) {
     if (session.id && !session.closedLocally) {
       postToParent({ type: 'amadeus-console-local-close', sessionId: session.id });
@@ -330,7 +317,6 @@ function attach(session) {
   terminal.onResize(({ cols, rows }) => sendResize(session, cols, rows));
   terminal.onData(text => sendBytes(session, new TextEncoder().encode(text)));
   terminal.onBinary(text => sendBytes(session, Uint8Array.from(text, c => c.charCodeAt(0))));
-  terminal.buffer?.onBufferChange?.(() => notifyMouseState());
   fitAddon.fit();
   if (!session.local) {
     sendResize(session, terminal.cols, terminal.rows);
@@ -338,7 +324,6 @@ function attach(session) {
   resizeObserver = new ResizeObserver(() => { if (current === session) fitAddon?.fit(); });
   resizeObserver.observe(container);
   terminal.focus();
-  notifyMouseState(true);
 }
 
 function connectLocal(sessionId) {
@@ -376,7 +361,6 @@ async function connect(device, target) {
       if (reply.data && terminal) {
         const bytes = Uint8Array.from(atob(reply.data), c => c.charCodeAt(0));
         await new Promise(resolve => terminal.write(bytes, resolve));
-        notifyMouseState();
       }
       if (reply.status === 'closed') {
         failure(session, reply.error || 'соединение закрыто');
@@ -400,13 +384,6 @@ window.addEventListener('message', (event) => {
     } else {
       connect(msg.device, msg.target);
     }
-  } else if (msg.type === 'amadeus-console-mouse-mode') {
-    if (msg.mode === 'auto' || msg.mode === 'on' || msg.mode === 'off') {
-      mouseMode = msg.mode;
-      mouseDragButton = -1;
-      lastMouseCell = '';
-      notifyMouseState(true);
-    }
   } else if (msg.type === 'amadeus-console-local-ready') {
     if (current && current.local && current.id === msg.sessionId) {
       current.status = 'ready';
@@ -418,12 +395,11 @@ window.addEventListener('message', (event) => {
         const data = current.pendingWrites.shift();
         postToParent({ type: 'amadeus-console-local-write', sessionId: current.id, data });
       }
-      notifyMouseState(true);
     }
   } else if (msg.type === 'amadeus-console-local-data') {
     if (current && current.local && current.id === msg.sessionId && terminal && typeof msg.data === 'string' && msg.data.length) {
       const bytes = Uint8Array.from(atob(msg.data), c => c.charCodeAt(0));
-      terminal.write(bytes, () => notifyMouseState());
+      terminal.write(bytes);
     }
   } else if (msg.type === 'amadeus-console-local-closed') {
     if (current && current.local && current.id === msg.sessionId) {
