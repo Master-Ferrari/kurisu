@@ -162,10 +162,22 @@ container.addEventListener('mousedown', (event) => {
   const cell = getTerminalMouseCell(event);
   if (!cell) return;
   event.preventDefault();
+  event.stopPropagation();
   mouseDragButton = btn;
   lastMouseCell = `${cell.col}:${cell.row}`;
   emitSgrMouse(btn + mouseModifiers(event), cell.col, cell.row, false);
-});
+}, true);
+
+container.addEventListener('mousemove', (event) => {
+  if (mouseDragButton >= 0) return;
+  if (event.shiftKey || !isFallbackMouseActive() || event.buttons !== 0) return;
+  const cell = getTerminalMouseCell(event);
+  if (!cell) return;
+  const key = `h:${cell.col}:${cell.row}`;
+  if (key === lastMouseCell) return;
+  lastMouseCell = key;
+  emitSgrMouse(35 + mouseModifiers(event), cell.col, cell.row, false);
+}, true);
 
 window.addEventListener('mousemove', (event) => {
   if (mouseDragButton < 0) return;
@@ -180,11 +192,11 @@ window.addEventListener('mousemove', (event) => {
   }
   const cell = getTerminalMouseCell(event);
   if (!cell) return;
-  const key = `${cell.col}:${cell.row}`;
+  const key = `d:${cell.col}:${cell.row}`;
   if (key === lastMouseCell) return;
   lastMouseCell = key;
   emitSgrMouse(btn + 32 + mouseModifiers(event), cell.col, cell.row, false);
-});
+}, true);
 
 window.addEventListener('mouseup', (event) => {
   if (mouseDragButton < 0) return;
@@ -195,8 +207,10 @@ window.addEventListener('mouseup', (event) => {
   if (event.shiftKey || !isFallbackMouseActive()) return;
   const cell = getTerminalMouseCell(event);
   if (!cell) return;
+  event.preventDefault();
+  event.stopPropagation();
   emitSgrMouse(activeBtn + mouseModifiers(event), cell.col, cell.row, true);
-});
+}, true);
 
 container.addEventListener('wheel', (event) => {
   if (event.shiftKey || mouseMode === 'off') return;
@@ -214,20 +228,23 @@ container.addEventListener('wheel', (event) => {
   }
   if (code < 0) return;
   event.preventDefault();
+  event.stopPropagation();
   emitSgrMouse(code + mouseModifiers(event), cell.col, cell.row, false);
-}, { passive: false });
+}, { capture: true, passive: false });
 
 container.addEventListener('contextmenu', (event) => {
   if (!event.shiftKey && isAnyMouseActive()) {
     event.preventDefault();
+    event.stopPropagation();
   }
-});
+}, true);
 
 container.addEventListener('auxclick', (event) => {
   if (event.button === 1 && !event.shiftKey && isAnyMouseActive()) {
     event.preventDefault();
+    event.stopPropagation();
   }
-});
+}, true);
 
 function release({ notify = false, error = '' } = {}) {
   const session = current;
