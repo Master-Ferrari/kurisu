@@ -2339,24 +2339,11 @@ function buildSessionItems(innerW) {
 }
 
 async function openExplorerLink(link) {
-  let targetPath = String(link?.path || '')
+  const targetPath = String(link?.path || '')
     .replace(/^file:\/\/\/(?=[A-Za-z]:)/i, '')
     .replace(/^file:\/\//i, '')
     .replace(/^\/+(?=[A-Za-z]:[\\/])/, '')
     .trim();
-  const mountName = String(state.pcMount?.name || '').trim();
-  const mountLocal = String(state.pcMount?.localPath || '').replace(/\\/g, '/').replace(/\/+$/, '');
-  const normTarget = targetPath.replace(/\\/g, '/');
-  if (mountName && /^[A-Za-z]:\//.test(normTarget)) {
-    const matchesBoundRoot = mountLocal && normTarget.toLowerCase().startsWith(mountLocal.toLowerCase() + '/');
-    if (!matchesBoundRoot) {
-      const needle = `/${mountName.toLowerCase()}/`;
-      const idx = normTarget.toLowerCase().lastIndexOf(needle);
-      if (idx >= 0) {
-        targetPath = normTarget.slice(idx + needle.length);
-      }
-    }
-  }
   const native = getNative();
   if (native?.openInExplorer) {
     try {

@@ -27,8 +27,8 @@ func runExplorerRaw(cmdLine string) error {
 
 func openPathInFileManager(absPath string) error {
 	clean := filepath.Clean(absPath)
-	// Never allow embedded double-quotes into CmdLine
-	clean = strings.ReplaceAll(clean, `"`, "")
+	// Never allow embedded double-quotes or control chars into CmdLine
+	clean = strings.NewReplacer(`"`, "", "\r", "", "\n", "", "\x00", "").Replace(clean)
 	info, err := os.Stat(clean)
 	if err != nil {
 		// If file doesn't exist yet, fall back to opening its parent directory if it exists
