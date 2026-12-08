@@ -22,7 +22,7 @@ textarea.fm-node:focus{opacity:1;color:var(--fm-ink);background:var(--fm-bg);car
 textarea.fm-native-text{opacity:1;z-index:4;pointer-events:auto;color:var(--fm-ink);background:var(--fm-bg);caret-color:var(--fm-pos);caret-shape:block;-webkit-text-fill-color:currentColor}
 input.fm-node::placeholder,textarea.fm-native-text::placeholder{opacity:1;color:var(--fm-placeholder);-webkit-text-fill-color:currentColor}
 textarea.fm-wide-caret:focus{caret-color:transparent}
-.fm-caret-mirror{position:absolute;z-index:5;pointer-events:none;user-select:none;overflow:hidden;color:transparent;font:inherit;line-height:inherit;white-space:pre-wrap;word-break:break-word}
+.fm-caret-mirror{position:absolute;z-index:5;pointer-events:none;overflow:hidden;color:transparent;font:inherit;line-height:inherit;white-space:pre-wrap;word-break:break-word}
 .fm-caret-mirror>span::before{content:"";position:absolute;width:3px;height:var(--fm-ch);background:var(--fm-pos);animation:fm-caret-blink 1s step-end infinite}
 @keyframes fm-caret-blink{50%{opacity:0}}
 @media(prefers-reduced-motion:reduce){.fm-caret-mirror>span::before{animation:none}}
@@ -36,12 +36,12 @@ textarea.fm-wide-caret:focus{caret-color:transparent}
 .fm-menu-lbl{display:inline-block;flex:1 1 auto;min-width:0;overflow:hidden;white-space:pre;line-height:inherit}
 .fm-menu button:hover,.fm-menu button:focus{color:var(--fm-pos);outline:0;background:var(--fm-hover,#271a40)}
 .fm-menu button:disabled{opacity:0.4;cursor:default}
-.fm-menu-rail{flex:none;background:var(--fm-surface,#1b132e);user-select:none;touch-action:none;cursor:pointer;white-space:pre;line-height:inherit;text-align:center}
+.fm-menu-rail{flex:none;background:var(--fm-surface,#1b132e);touch-action:none;cursor:pointer;white-space:pre;line-height:inherit;text-align:center}
 .fm-menu-rail span{display:block;height:var(--fm-ch,14px);line-height:var(--fm-ch,14px)}
 
 .fm-scroll{position:absolute;z-index:4;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;pointer-events:auto;scrollbar-width:none;outline:0;-webkit-overflow-scrolling:touch;touch-action:pan-y}
 .fm-scroll::-webkit-scrollbar{display:none}
-.fm-scrollbar{position:absolute;z-index:5;pointer-events:auto;touch-action:none;user-select:none;cursor:pointer;outline:0;background:transparent}
+.fm-scrollbar{position:absolute;z-index:5;pointer-events:auto;touch-action:none;cursor:pointer;outline:0;background:transparent}
 .fm-scrollbar[hidden]{display:none}
 
 .fm-overlay-scrim{position:absolute;inset:0;z-index:20;background:var(--fm-scrim,rgba(12,8,22,0.72));pointer-events:auto}
