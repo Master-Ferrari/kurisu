@@ -242,8 +242,8 @@ func TestLocalConsoleCloseKillsProcessTree(t *testing.T) {
 		t.Fatalf("Start sess-keep failed: %v", err)
 	}
 
-	spawnCmd := "sleep 60 & echo \"CHILD_PID=$!\"\r"
-	keepCmd := "echo \"SIBLING\"\"_OK\"\r"
+	spawnCmd := "sleep 60 & printf 'CHILD_PID=%s\\n' $!\r"
+	keepCmd := "printf '%s%s\\n' SIBLING _OK\r"
 	if runtime.GOOS == "windows" {
 		spawnCmd = "$p = Start-Process powershell.exe -ArgumentList '-NoProfile','-Command','Start-Sleep -Seconds 60' -NoNewWindow -PassThru; Write-Output ('CHILD_PID=' + $p.Id)\r"
 		keepCmd = "Write-Output ('SIBLING' + '_OK')\r"

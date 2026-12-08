@@ -6,12 +6,74 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
+	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	pty "github.com/aymanbagabas/go-pty"
 )
+
+func killUnixProcessTree(rootPID int) {
+	if rootPID <= 0 {
+		return
+	}
+	selfPID := os.Getpid()
+	selfPGID, _ := syscall.Getpgid(selfPID)
+
+	pids := map[int]struct{}{rootPID: {}}
+	pgids := map[int]struct{}{}
+	if pgid, err := syscall.Getpgid(rootPID); err == nil && pgid > 0 && pgid != selfPGID {
+		pgids[pgid] = struct{}{}
+	}
+
+	if out, err := exec.Command("ps", "-axo", "pid=,ppid=,pgid=").Output(); err == nil {
+		children := map[int][]int{}
+		pgidByPID := map[int]int{}
+		for _, line := range strings.Split(string(out), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) < 3 {
+				continue
+			}
+			pid, err1 := strconv.Atoi(fields[0])
+			ppid, err2 := strconv.Atoi(fields[1])
+			pgid, err3 := strconv.Atoi(fields[2])
+			if err1 != nil || err2 != nil || err3 != nil || pid <= 0 {
+				continue
+			}
+			children[ppid] = append(children[ppid], pid)
+			pgidByPID[pid] = pgid
+		}
+		queue := []int{rootPID}
+		for len(queue) > 0 {
+			cur := queue[0]
+			queue = queue[1:]
+			for _, ch := range children[cur] {
+				if ch == selfPID {
+					continue
+				}
+				if _, seen := pids[ch]; !seen {
+					pids[ch] = struct{}{}
+					queue = append(queue, ch)
+				}
+				if pg := pgidByPID[ch]; pg > 0 && pg != selfPGID {
+					pgids[pg] = struct{}{}
+				}
+			}
+		}
+	}
+
+	for pgid := range pgids {
+		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+	}
+	for pid := range pids {
+		if pid != selfPID {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	}
+}
 
 func waitProcessExited(pid int, timeout time.Duration) bool {
 	if pid <= 0 {
@@ -59,12 +121,7 @@ func (p *unixConsolePty) Wait() error {
 func (p *unixConsolePty) Close() error {
 	p.closeOnce.Do(func() {
 		if p.cmd != nil && p.cmd.Process != nil {
-			pid := p.cmd.Process.Pid
-			if pid > 0 {
-				if pgid, err := syscall.Getpgid(pid); err == nil && pgid == pid {
-					_ = syscall.Kill(-pgid, syscall.SIGKILL)
-				}
-			}
+			killUnixProcessTree(p.cmd.Process.Pid)
 			_ = p.cmd.Process.Kill()
 		}
 		_ = p.terminal.Close()
