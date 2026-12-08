@@ -11,6 +11,7 @@ export function createConsolePaneState() {
     requestEpoch: 0,
     inputText: '',
     inputClearFlag: false,
+    favoritesOpen: false,
     session: null, // null | { device, target, label, status: 'pending' | 'ready' }
   };
 }

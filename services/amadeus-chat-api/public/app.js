@@ -47,6 +47,13 @@ import {
   buildConsolePaneItems,
   createConsolePaneState,
 } from './modules/console-pane.js';
+import {
+  addConsoleFavorite,
+  buildConsoleFavoritesItems,
+  moveConsoleFavorite,
+  normalizeConsoleFavorites,
+  removeConsoleFavorite,
+} from './modules/console-favorites.js';
 import { setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.6';
 import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.10';
 import { createSpeechPlayer } from './modules/speech.js';
@@ -131,6 +138,7 @@ const sharedState = {
   sessions: [],
   projects: [],
   sidebarProjectOrder: [],
+  consoleFavorites: [],
   expandedSidebarGroups: new Set(),
   ungroupedDefaults: { workspace: { mode: 'none' }, mcps: [], model: '', thinkingLevel: '' },
   loadingSessions: false,
@@ -2413,6 +2421,12 @@ function applyMe(me) {
     } catch {
       state.sidebarProjectOrder = [];
     }
+    try {
+      const favs = JSON.parse(loadPref(`amadeus.consoleFavorites.${me.owner}`, '[]'));
+      state.consoleFavorites = normalizeConsoleFavorites(favs);
+    } catch {
+      state.consoleFavorites = [];
+    }
   }
   state.me = { ...me, devices: numberDevices(me.devices || [], me.pairedDevices || []) };
   state.clientConnected = true;
@@ -3102,6 +3116,7 @@ function buildMainItems() {
   const chatSelected = state.rightView === 'chat' && Boolean(state.activeKey);
   const consoleSelected = state.rightView === 'console';
   const consoleReady = consoleSelected && state.console.session?.status === 'ready';
+  const consoleFavsOpen = consoleSelected && !editingLayout && Boolean(state.console.favoritesOpen);
   const activeSessForLayout = chatSelected ? activeSession() : null;
   const legacyComposerActive = chatSelected && Boolean(isLegacySessionKey(state.activeKey) || activeSessForLayout?.legacy);
   const isStreamingNow = chatSelected && Boolean(state.streamingRunId);
@@ -3110,16 +3125,20 @@ function buildMainItems() {
   const sendBtnText = isStreamingNow ? '[стоп]' : '[отправить]';
   const selfBtnText = '[в самочат]';
   const consoleBtnText = '[в консоль]';
+  const favAddBtnText = '[в избранное]';
+  const favListBtnText = consoleFavsOpen ? '[● избранное]' : '[избранное]';
   const sendNowBtnText = '[отправить сейчас]';
   const sendLaterBtnText = '[отправить после]';
   const attachBtnW = textWidth(attachBtnText);
   const sendBtnW = textWidth(sendBtnText);
   const selfBtnW = textWidth(selfBtnText);
   const consoleBtnW = textWidth(consoleBtnText);
+  const favAddBtnW = textWidth(favAddBtnText);
+  const favListBtnW = textWidth(favListBtnText);
   const sendNowBtnW = textWidth(sendNowBtnText);
   const sendLaterBtnW = textWidth(sendLaterBtnText);
   const rightBtnsW = consoleSelected
-    ? Math.max(consoleBtnW, selfBtnW)
+    ? Math.max(consoleBtnW, selfBtnW, favAddBtnW, favListBtnW)
     : isStreamingNow
       ? Math.max(attachBtnW, sendBtnW, sendNowBtnW, sendLaterBtnW, showComposerSelfBtn ? selfBtnW : 0)
       : Math.max(attachBtnW, sendBtnW, showComposerSelfBtn ? selfBtnW : 0);
@@ -3133,7 +3152,9 @@ function buildMainItems() {
   const voiceRows = showVoiceBtn ? 1 : 0;
   const maxComposerRows = Math.max(minComposerRows, Math.min(16 + voiceRows, panelH - 8 - attachRows - 2));
   const rowsForText = (text) => Math.min(maxComposerRows, Math.max(minComposerRows, (text ? wrapWords(text, inputW).length : 1) + voiceRows));
-  const composerRows = rowsForText(consoleSelected ? state.console.inputText : chatSelected ? state.composerText : '');
+  const composerRows = consoleFavsOpen
+    ? Math.min(maxComposerRows, Math.max(minComposerRows, Math.min(8, state.consoleFavorites.length || 1)))
+    : rowsForText(consoleSelected ? state.console.inputText : chatSelected ? state.composerText : '');
 
   const legInnerW = Math.max(12, rightW - 4);
   const legSnippetText = legacyComposerActive
@@ -3565,6 +3586,37 @@ function buildMainItems() {
     }
   }
 
+  if (consoleFavsOpen) {
+    const hoverOnly = window.matchMedia('(hover: hover)').matches;
+    const favScrollW = Math.max(10, inputW + 1);
+    const favBuilt = buildConsoleFavoritesItems({
+      favorites: state.consoleFavorites,
+      width: favScrollW - 1,
+      activeCommand: state.console.inputText,
+      hoverOnly,
+      PALETTE,
+      onSelect: (cmd) => {
+        state.console.inputText = cmd;
+        state.console.inputClearFlag = true;
+        state.console.favoritesOpen = false;
+        draw();
+        setTimeout(() => frame.focus('composer'), 0);
+      },
+      onMove: (index, step) => moveSavedConsoleFavorite(index, step),
+      onRemove: (index) => removeSavedConsoleFavorite(index),
+    });
+    items.push({
+      id: 'scroll-console-favs',
+      type: 'scroll',
+      x: rightX + 2,
+      y: composerBoxY + 1,
+      width: favScrollW,
+      height: composerRows,
+      label: 'избранные команды',
+      contentRows: favBuilt.contentRows,
+      items: favBuilt.items,
+    });
+  } else {
   items.push({
     id: 'composer',
     type: 'textarea',
@@ -3623,6 +3675,7 @@ function buildMainItems() {
   });
   state.composerClearFlag = false;
   state.console.inputClearFlag = false;
+  }
 
   if (showVoiceBtn) {
     const voiceY = composerBoxY + composerBoxH - 2;
@@ -3741,6 +3794,24 @@ function buildMainItems() {
           disabled: !hasConsoleText,
           label: 'отправить текст в самочат',
           onActivate: () => sendConsoleInputToSelfChat(),
+        },
+        {
+          id: 'btn-console-fav-add',
+          type: 'button',
+          text: favAddBtnText,
+          color: hasConsoleText ? PALETTE.positive : PALETTE.dim,
+          disabled: !hasConsoleText,
+          label: 'сохранить команду в избранное',
+          onActivate: () => addCurrentConsoleCommandToFavorites(),
+        },
+        {
+          id: 'btn-console-fav-list',
+          type: 'button',
+          text: favListBtnText,
+          color: consoleFavsOpen ? PALETTE.positive : PALETTE.muted,
+          bg: consoleFavsOpen ? PALETTE.activeBg : undefined,
+          label: consoleFavsOpen ? 'вернуться к полю ввода' : 'открыть избранные команды',
+          onActivate: () => toggleConsoleFavorites(),
         },
       ]
     : [
@@ -4224,6 +4295,7 @@ async function logoutApp() {
   paneLayoutRestoredOwner = null;
   pendingSavedPaneViews = null;
   hasSavedPaneLayout = false;
+  state.consoleFavorites = [];
   for (const pane of panes.values()) releasePane(pane);
   panes.clear();
   layout = new PaneLayout();
@@ -4566,6 +4638,47 @@ async function refreshSessions() {
     }
   }
   draw();
+}
+
+function saveConsoleFavorites() {
+  if (!state.me?.owner) return;
+  savePref(`amadeus.consoleFavorites.${state.me.owner}`, JSON.stringify(state.consoleFavorites));
+}
+
+function addCurrentConsoleCommandToFavorites() {
+  const res = addConsoleFavorite(state.consoleFavorites, state.console.inputText);
+  if (!res.added) {
+    if (res.reason === 'duplicate') showNotice('команда уже в избранном');
+    else if (res.reason === 'limit') showNotice('достигнут лимит избранных команд');
+    return;
+  }
+  state.consoleFavorites = res.list;
+  saveConsoleFavorites();
+  showNotice('команда сохранена в избранное');
+  draw();
+}
+
+function moveSavedConsoleFavorite(index, step) {
+  const res = moveConsoleFavorite(state.consoleFavorites, index, step);
+  if (!res.moved) return;
+  state.consoleFavorites = res.list;
+  saveConsoleFavorites();
+  draw();
+}
+
+function removeSavedConsoleFavorite(index) {
+  const res = removeConsoleFavorite(state.consoleFavorites, index);
+  if (!res.removed) return;
+  state.consoleFavorites = res.list;
+  saveConsoleFavorites();
+  draw();
+}
+
+function toggleConsoleFavorites() {
+  const next = !state.console.favoritesOpen;
+  state.console.favoritesOpen = next;
+  draw();
+  if (!next) setTimeout(() => frame.focus('composer'), 0);
 }
 
 function orderedSidebarProjects() {

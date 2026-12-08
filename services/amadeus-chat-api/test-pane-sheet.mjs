@@ -7,6 +7,12 @@ import {
   createHeaderContextTracker,
   formatHeaderContext,
 } from './public/modules/formatters.js';
+import {
+  addConsoleFavorite,
+  buildConsoleFavoritesItems,
+  moveConsoleFavorite,
+  removeConsoleFavorite,
+} from './public/modules/console-favorites.js';
 
 const PALETTE = {
   positive: '#ffb4d1',
@@ -271,6 +277,70 @@ test('PaneLayout serialize/restore preserves multi-pane arrangement, ratios, act
   assert.equal(invalid.restore(null), false);
   assert.deepEqual(invalid.cells, [1, 1, 1, 1]);
 });
+
+test('console favorites add, deduplicate, reorder with arrows, remove, and render list items', () => {
+  let list = [];
+  assert.equal(addConsoleFavorite(list, '   ').added, false);
+
+  const a1 = addConsoleFavorite(list, '  git status -sb  ');
+  assert.equal(a1.added, true);
+  list = a1.list;
+  assert.equal(addConsoleFavorite(list, 'git status -sb').reason, 'duplicate');
+
+  list = addConsoleFavorite(list, 'npm test\nnpm run build').list;
+  list = addConsoleFavorite(list, 'ls -la').list;
+  assert.deepEqual(list, ['git status -sb', 'npm test\nnpm run build', 'ls -la']);
+
+  // Move middle item up, then clamp at boundaries
+  const m1 = moveConsoleFavorite(list, 1, -1);
+  assert.equal(m1.moved, true);
+  list = m1.list;
+  assert.deepEqual(list, ['npm test\nnpm run build', 'git status -sb', 'ls -la']);
+  assert.equal(moveConsoleFavorite(list, 0, -1).moved, false);
+  assert.equal(moveConsoleFavorite(list, 2, 1).moved, false);
+
+  // Render list items and verify arrow visibility & callbacks
+  const picked = [];
+  const moved = [];
+  const removed = [];
+  const built = buildConsoleFavoritesItems({
+    favorites: list,
+    width: 40,
+    activeCommand: 'git status -sb',
+    hoverOnly: false,
+    PALETTE: { ...PALETTE, dim: '#6e5882', background: '#130e20', activeBg: '#271a40' },
+    onSelect: (cmd) => picked.push(cmd),
+    onMove: (i, step) => moved.push([i, step]),
+    onRemove: (i) => removed.push(i),
+  });
+  assert.equal(built.contentRows, 3);
+  assert.equal(built.items.find((i) => i.id === 'cfav-0')?.text, '› npm test ↵ npm run build');
+  assert.equal(built.items.some((i) => i.id === 'cfav-move-0-up'), false);
+  assert.equal(built.items.some((i) => i.id === 'cfav-move-0-down'), true);
+  assert.equal(built.items.some((i) => i.id === 'cfav-move-1-up'), true);
+  assert.equal(built.items.some((i) => i.id === 'cfav-move-1-down'), true);
+  assert.equal(built.items.some((i) => i.id === 'cfav-move-2-up'), true);
+  assert.equal(built.items.some((i) => i.id === 'cfav-move-2-down'), false);
+
+  built.items.find((i) => i.id === 'cfav-0').onActivate();
+  built.items.find((i) => i.id === 'cfav-move-1-up').onActivate();
+  built.items.find((i) => i.id === 'cfav-del-2').onActivate();
+  assert.deepEqual(picked, ['npm test\nnpm run build']);
+  assert.deepEqual(moved, [[1, -1]]);
+  assert.deepEqual(removed, [2]);
+
+  const rem = removeConsoleFavorite(list, 2);
+  assert.equal(rem.removed, true);
+  assert.deepEqual(rem.list, ['npm test\nnpm run build', 'git status -sb']);
+
+  const empty = buildConsoleFavoritesItems({
+    favorites: [],
+    width: 30,
+    PALETTE: { ...PALETTE, dim: '#6e5882' },
+  });
+  assert.equal(empty.items[0].text, 'нет сохранённых команд');
+});
+
 
 
 
