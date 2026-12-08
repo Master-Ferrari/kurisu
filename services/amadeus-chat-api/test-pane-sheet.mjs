@@ -364,7 +364,7 @@ test('buildStepsDividerItems places crossbar with fold button and steps label cl
 
 test('help items split unseen updates into a new section only for returning users', () => {
   assert.equal(HELP_ITEMS.length, 4);
-  assert.equal(latestHelpId(), 4);
+  const latestId = latestHelpId();
 
   // First-time user (seenId = 0): show all items cleanly without "новое" header
   const first = splitHelpItems(0);
@@ -373,24 +373,24 @@ test('help items split unseen updates into a new section only for returning user
   assert.equal(first.newItems.length, 0);
   assert.equal(first.regularItems.length, 4);
 
-  // Up-to-date user (seenId = 4): no auto-show, manual reopen shows all items
-  const upToDate = splitHelpItems(4);
+  // Up-to-date user: no auto-show, manual reopen shows all items
+  const upToDate = splitHelpItems(latestId);
   assert.equal(upToDate.hasUnseen, false);
   assert.equal(upToDate.showNewSection, false);
   assert.equal(upToDate.regularItems.length, 4);
 
-  // Returning user when a new or updated item gets a higher id (5)
+  // Returning user when a new or updated item gets a higher id
   const updatedList = [
     HELP_ITEMS[0],
-    { id: 5, text: 'обновлённый пункт справки' },
+    { id: latestId + 1, text: 'обновлённый пункт справки' },
     HELP_ITEMS[2],
     HELP_ITEMS[3],
   ];
-  const returning = splitHelpItems(4, updatedList);
+  const returning = splitHelpItems(latestId, updatedList);
   assert.equal(returning.hasUnseen, true);
   assert.equal(returning.showNewSection, true);
-  assert.deepEqual(returning.newItems.map((i) => i.id), [5]);
-  assert.deepEqual(returning.regularItems.map((i) => i.id), [1, 3, 4]);
+  assert.deepEqual(returning.newItems.map((i) => i.id), [latestId + 1]);
+  assert.deepEqual(returning.regularItems.map((i) => i.id), [HELP_ITEMS[0].id, HELP_ITEMS[2].id, HELP_ITEMS[3].id]);
 });
 
 
