@@ -807,7 +807,7 @@ function buildModalOverlay() {
     };
     const lu = u.limitsUsage || null;
     const w = Math.min(state.cols - 4, 78);
-    const h = Math.min(state.rows - 4, lim.enabled ? 28 : 26);
+    const h = Math.min(state.rows - 4, lim.enabled ? 30 : 28);
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
     const usage = u.usage || {};
@@ -879,66 +879,95 @@ function buildModalOverlay() {
       );
     };
 
+    const hasCodex = u.codex !== false;
     const limItems = [
+      {
+        id: 'ud-codex',
+        type: 'button',
+        x: 3,
+        y: 10,
+        text: hasCodex ? '[● codex: вкл]' : '[○ codex: выкл]',
+        disabled: !u.allowed,
+        color: hasCodex ? PALETTE.positive : PALETTE.muted,
+        onActivate: () =>
+          upsertUser(
+            { id: u.id, codex: !hasCodex },
+            !hasCodex ? `${u.username || u.id}: доступ к codex включён` : `${u.username || u.id}: доступ к codex отключён`
+          ),
+      },
+      {
+        id: 'ud-agy',
+        type: 'button',
+        x: 21,
+        y: 10,
+        text: u.agy ? '[● antigravity: вкл]' : '[○ antigravity: выкл]',
+        disabled: !u.allowed,
+        color: u.agy ? PALETTE.positive : PALETTE.muted,
+        onActivate: () =>
+          upsertUser(
+            { id: u.id, agy: !u.agy },
+            !u.agy ? `${u.username || u.id}: доступ к antigravity включён` : `${u.username || u.id}: доступ к antigravity отключён`
+          ),
+      },
       {
         id: 'ud-lim-en',
         type: 'button',
         x: 3,
-        y: 10,
+        y: 12,
         text: lim.enabled ? '[● ограничить пользователя]' : '[○ ограничить пользователя]',
         disabled: !u.allowed,
         color: lim.enabled ? PALETTE.positive : PALETTE.muted,
         onActivate: toggleLimited,
       },
     ];
-    let sessHeaderY = 12;
-    let dividers = [9, 11];
+    let sessHeaderY = 14;
+    let dividers = [9, 11, 13];
     if (lim.enabled) {
       limItems.push(
         {
           id: 'ud-lim-exp',
           type: 'button',
           x: 32,
-          y: 10,
+          y: 12,
           text: lim.allowExpensive ? '[● дорогие модели]' : '[○ дорогие модели]',
           disabled: !u.allowed,
           color: lim.allowExpensive ? PALETTE.positive : PALETTE.muted,
           onActivate: toggleExpensive,
         },
-        { id: 'ud-lim-cxl', type: 'text', x: 3, y: 11, width: 11, text: 'codex нед:', color: PALETTE.muted },
+        { id: 'ud-lim-cxl', type: 'text', x: 3, y: 13, width: 11, text: 'codex нед:', color: PALETTE.muted },
         {
           id: 'ud-lim-cx',
           type: 'input',
           x: 14,
-          y: 11,
+          y: 13,
           width: 8,
           value: m.limCodex !== undefined ? m.limCodex : String(lim.codexMax),
           label: 'недельный максимум codex',
           onInput: (v) => { m.limCodex = v; },
           onSubmit: saveLimits,
         },
-        { id: 'ud-lim-agl', type: 'text', x: 24, y: 11, width: 9, text: 'agy нед:', color: PALETTE.muted },
+        { id: 'ud-lim-agl', type: 'text', x: 24, y: 13, width: 9, text: 'agy нед:', color: PALETTE.muted },
         {
           id: 'ud-lim-ag',
           type: 'input',
           x: 33,
-          y: 11,
+          y: 13,
           width: 8,
           value: m.limAgy !== undefined ? m.limAgy : String(lim.agyMax),
           label: 'недельный максимум agy',
           onInput: (v) => { m.limAgy = v; },
           onSubmit: saveLimits,
         },
-        { id: 'ud-lim-save', type: 'button', x: 43, y: 11, text: '[сохранить лимит]', color: PALETTE.positive, onActivate: saveLimits }
+        { id: 'ud-lim-save', type: 'button', x: 43, y: 13, text: '[сохранить лимит]', color: PALETTE.positive, onActivate: saveLimits }
       );
       if (lu) {
         const statTxt = `расход: 5ч ${lu.fiveHour?.usedPercent ?? 0}% · нед ${lu.weekly?.usedPercent ?? 0}% · codex ${lu.weekly?.codexUsed ?? 0}/${lu.weekly?.codexMax ?? lim.codexMax} · agy ${lu.weekly?.agyUsed ?? 0}/${lu.weekly?.agyMax ?? lim.agyMax}`;
-        limItems.push({ id: 'ud-lim-stat', type: 'text', x: 3, y: 12, width: w - 6, text: statTxt, color: PALETTE.dim, marquee: true });
-        dividers = [9, 13];
-        sessHeaderY = 14;
+        limItems.push({ id: 'ud-lim-stat', type: 'text', x: 3, y: 14, width: w - 6, text: statTxt, color: PALETTE.dim, marquee: true });
+        dividers = [9, 11, 15];
+        sessHeaderY = 16;
       } else {
-        dividers = [9, 12];
-        sessHeaderY = 13;
+        dividers = [9, 11, 14];
+        sessHeaderY = 15;
       }
     }
 
@@ -996,20 +1025,6 @@ function buildModalOverlay() {
           onSubmit: saveQuota,
         },
         { id: 'ud-qsave', type: 'button', x: 35, y: 8, text: '[задать квоту]', color: PALETTE.positive, onActivate: saveQuota },
-        {
-          id: 'ud-agy',
-          type: 'button',
-          x: 50,
-          y: 8,
-          text: u.agy ? '[● antigravity: вкл]' : '[○ antigravity: выкл]',
-          disabled: !u.allowed,
-          color: u.agy ? PALETTE.positive : PALETTE.muted,
-          onActivate: () =>
-            upsertUser(
-              { id: u.id, agy: !u.agy },
-              !u.agy ? `${u.username || u.id}: доступ к antigravity включён` : `${u.username || u.id}: доступ к antigravity отключён`
-            ),
-        },
         ...limItems,
         { id: 'ud-sh', type: 'text', x: 3, y: sessHeaderY, width: w - 6, text: 'ПОСЛЕДНИЕ ДИАЛОГИ И ЮЗАДЖ:', color: PALETTE.muted },
         { id: 'ud-scroll', type: 'scroll', x: 2, y: sessHeaderY + 1, width: w - 4, height: Math.max(3, h - sessHeaderY - 3), label: 'диалоги пользователя', items: sessItems },
@@ -1143,7 +1158,8 @@ function buildMainItems() {
   const colMsgW = 10;
   const colMsgX = colTokX - colMsgW - 1;
   const colAgyX = colMsgX - 17;
-  const colExecX = colAgyX - 10;
+  const colCodexX = colAgyX - 11;
+  const colExecX = colCodexX - 10;
   const colAdmX = colExecX - 11;
   const colAllowX = colAdmX - 9;
   const colUserW = Math.max(14, colAllowX - 2);
@@ -1154,6 +1170,7 @@ function buildMainItems() {
     { id: 'th-allow', type: 'text', x: colAllowX + 1, y: hdrY, width: 8, text: 'ДОСТУП', color: PALETTE.muted },
     { id: 'th-adm', type: 'text', x: colAdmX + 1, y: hdrY, width: 10, text: 'АДМИН', color: PALETTE.muted },
     { id: 'th-exec', type: 'text', x: colExecX + 1, y: hdrY, width: 9, text: 'EXEC ВМ', color: PALETTE.muted },
+    { id: 'th-codex', type: 'text', x: colCodexX + 1, y: hdrY, width: 10, text: 'CODEX', color: PALETTE.muted },
     { id: 'th-agy', type: 'text', x: colAgyX + 1, y: hdrY, width: 14, text: 'ANTIGRAVITY', color: PALETTE.muted },
     { id: 'th-msg', type: 'text', x: colMsgX + 1, y: hdrY, width: colMsgW, text: 'ЧАТ/СООБЩ', color: PALETTE.muted },
     { id: 'th-tok', type: 'text', x: colTokX + 1, y: hdrY, width: colTokW, text: 'ТОКЕНЫ', color: PALETTE.muted },
@@ -1234,6 +1251,23 @@ function buildMainItems() {
               { id: u.id, allowed: true, admin: u.admin, exec: !u.exec },
               !u.exec ? `${u.username || u.id}: выдано право exec на сервере` : `${u.username || u.id}: право exec отключено`
             ),
+        },
+        {
+          id: `u-codex-${u.id}`,
+          type: 'button',
+          x: colCodexX,
+          y: ry,
+          text: u.codex !== false ? '[● codex]' : '[○ нет]',
+          disabled: !u.allowed,
+          color: u.codex !== false ? PALETTE.positive : PALETTE.muted,
+          label: 'доступ к движку codex',
+          onActivate: () => {
+            const next = u.codex === false;
+            return upsertUser(
+              { id: u.id, codex: next },
+              next ? `${u.username || u.id}: доступ к codex включён` : `${u.username || u.id}: доступ к codex отключён`
+            );
+          },
         },
         {
           id: `u-agy-${u.id}`,

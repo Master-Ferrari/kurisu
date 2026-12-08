@@ -272,8 +272,16 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
 
   // 1a. Create a custom project group WITH default chat settings (среда, движок, модель, усердие, дублировать в тг)
   if (m.kind === 'project-create') {
+    const canCodex = state.me?.codexEnabled !== false;
     const canAgy = Boolean(state.me?.agyEnabled);
-    const curEngine = m.engine === 'agy' && canAgy ? 'agy' : 'openclaw';
+    const canSwitchEngine = canCodex && canAgy;
+    const curEngine = canSwitchEngine
+      ? m.engine === 'agy'
+        ? 'agy'
+        : 'openclaw'
+      : canAgy
+        ? 'agy'
+        : 'openclaw';
     const curMirrorTg = m.mirrorTelegram !== undefined ? Boolean(m.mirrorTelegram) : true;
     const w = Math.min(state.cols - 4, 68);
     const x = Math.floor((state.cols - w) / 2);
@@ -373,7 +381,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     const agyInlineX = codexX + textWidth(ocBtnTxt) + 2;
     const agyInline = agyInlineX + textWidth(agyBtnTxt) <= w - 2;
     const agyY = agyInline ? codexY : codexY + 1;
-    const modelY = canAgy ? agyY + 2 : 14;
+    const modelY = canSwitchEngine ? agyY + 2 : 14;
     const tgY = modelY + (twoColMenus ? 2 : 4);
     const introY = tgY + 2;
     const introH = Math.max(3, Math.min(6, state.rows - 4 - (introY + 3)));
@@ -499,7 +507,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
               },
             ]
           : []),
-        ...(canAgy
+        ...(canSwitchEngine
           ? [
               { id: 'pc-eng-lbl', type: 'text', x: 3, y: 14, width: 8, text: 'движок:', color: PALETTE.muted },
               {
@@ -686,8 +694,16 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     const isUngrouped = Boolean(m.isUngrouped);
     const proj = isUngrouped ? null : (state.projects || []).find((p) => p.id === m.projectId);
     if (!isUngrouped && !proj) return null;
+    const canCodex = state.me?.codexEnabled !== false;
     const canAgy = Boolean(state.me?.agyEnabled);
-    const curEngine = m.engine === 'agy' && canAgy ? 'agy' : 'openclaw';
+    const canSwitchEngine = canCodex && canAgy;
+    const curEngine = canSwitchEngine
+      ? m.engine === 'agy'
+        ? 'agy'
+        : 'openclaw'
+      : canAgy
+        ? 'agy'
+        : 'openclaw';
     const curMirrorTg = m.mirrorTelegram !== undefined ? Boolean(m.mirrorTelegram) : true;
     const w = Math.min(state.cols - 4, 68);
     const ocBtnTxt = curEngine === 'openclaw' ? '[● codex]' : '[codex]';
@@ -698,7 +714,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     const agyInline = agyInlineX + textWidth(agyBtnTxt) <= w - 2;
     const agyY = agyInline ? codexY : codexY + 1;
     const warningLines = curEngine === 'agy' ? wrapWords('agy не поддерживает откат сообщений', w - 6) : [];
-    const modelY = canAgy ? agyY + warningLines.length + 2 : 10;
+    const modelY = canSwitchEngine ? agyY + warningLines.length + 2 : 10;
     const h = modelY + 7;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.max(1, Math.floor((state.rows - h) / 2));
@@ -937,7 +953,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
               },
             ]
           : []),
-        ...(canAgy
+        ...(canSwitchEngine
           ? [
               { id: 'pd-eng-lbl', type: 'text', x: 3, y: 10, width: 8, text: 'движок:', color: PALETTE.muted },
               {

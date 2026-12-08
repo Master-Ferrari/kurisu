@@ -399,6 +399,7 @@ export async function handleDeviceAndMetaRoutes({
       snap.b
     );
     const limCfg = userLimits ? userLimits.getConfig(owner) : null;
+    const codexEnabled = adminService.hasCodexAccess ? adminService.hasCodexAccess(owner) : true;
     sendJson(res, 200, {
       owner,
       username,
@@ -406,6 +407,7 @@ export async function handleDeviceAndMetaRoutes({
       role: adminService.isAdmin(owner) ? "admin" : "user",
       isAdmin: adminService.isAdmin(owner),
       consoleEnabled: adminService.getRights(owner).exec,
+      codexEnabled,
       agyEnabled: adminService.hasAgyAccess(owner),
       agyInstalled: agyEngine.isAvailable(),
       limitsRestricted: Boolean(limCfg?.enabled),
@@ -434,10 +436,17 @@ export async function handleDeviceAndMetaRoutes({
   if (req.method === "GET" && pathname === "/app/api/limits") {
     const refresh = urlObj.searchParams.get("refresh") === "1";
     const source = String(urlObj.searchParams.get("source") || "").trim().toLowerCase();
+    const codexEnabled = adminService.hasCodexAccess ? adminService.hasCodexAccess(owner) : true;
     const agyEnabled = adminService.hasAgyAccess(owner);
     const restricted = Boolean(userLimits?.isRestricted(owner));
 
-    const fetchCodex = () => codexEngine.getRateLimits({ force: refresh });
+    const fetchCodex = async () => {
+      if (!codexEnabled) {
+        return { enabled: false, ok: false, updatedAt: Date.now(), providers: [] };
+      }
+      const r = await codexEngine.getRateLimits({ force: refresh });
+      return { enabled: true, ...r };
+    };
 
     const fetchAgy = async () => {
       if (!agyEnabled) {
@@ -570,23 +579,27 @@ export async function handleDeviceAndMetaRoutes({
 
   // GET /app/api/models
   if (req.method === "GET" && pathname === "/app/api/models") {
-    const rawCodexModels = await codexEngine.listModels();
+    const codexEnabled = adminService.hasCodexAccess ? adminService.hasCodexAccess(owner) : true;
+    const rawCodexModels = codexEnabled ? await codexEngine.listModels() : [];
     const codexModels = userLimits ? userLimits.filterModels(owner, "codex", rawCodexModels) : rawCodexModels;
     let allModels = [...codexModels];
     let agyAuthenticated = false;
+    let agyModels = [];
     if (adminService.hasAgyAccess(owner)) {
       const rawAgyModels = await agyEngine.listModels();
       agyAuthenticated = rawAgyModels.length > 0;
-      const agyModels = userLimits ? userLimits.filterModels(owner, "agy", rawAgyModels) : rawAgyModels;
+      agyModels = userLimits ? userLimits.filterModels(owner, "agy", rawAgyModels) : rawAgyModels;
       allModels = [...allModels, ...agyModels];
     }
-    const defaultModel =
-      codexModels.find((m) => m.isDefault)?.id ||
-      codexModels[0]?.id ||
-      openclawConfig?.agents?.defaults?.model?.primary ||
-      "openai/gpt-6.2-astra";
+    const defaultModel = codexEnabled
+      ? codexModels.find((m) => m.isDefault)?.id ||
+        codexModels[0]?.id ||
+        openclawConfig?.agents?.defaults?.model?.primary ||
+        "openai/gpt-6.2-astra"
+      : agyModels[0]?.id || "agy/gemini-4-neon";
     sendJson(res, 200, {
       defaultModel,
+      codexEnabled,
       agyAuthenticated,
       models: allModels,
     });

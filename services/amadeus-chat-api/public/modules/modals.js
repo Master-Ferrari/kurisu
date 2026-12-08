@@ -1631,8 +1631,16 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
   }
 
   if (m.kind === 'new-project') {
+    const canCodex = state.me?.codexEnabled !== false;
     const canAgy = Boolean(state.me?.agyEnabled);
-    const engine = m.engine === 'agy' && canAgy ? 'agy' : 'openclaw';
+    const canSwitchEngine = canCodex && canAgy;
+    const engine = canSwitchEngine
+      ? m.engine === 'agy'
+        ? 'agy'
+        : 'openclaw'
+      : canAgy
+        ? 'agy'
+        : 'openclaw';
     const w = Math.min(state.cols - 4, 66);
 
     const fieldWidth = w - 5;
@@ -1750,7 +1758,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const agyInlineX = codexX + textWidth(cxBtnTxt) + 2;
     const agyInline = agyInlineX + textWidth(agyBtnTxt) <= w - 2;
     const agyY = agyInline ? codexY : codexY + 1;
-    let ry = canAgy ? agyY + 3 : 6;
+    let ry = canSwitchEngine ? agyY + 3 : 6;
     const secondX = 3 + Math.max(projMenuW, wsBtnW, modelMenuW, textWidth(tgBtnTxt)) + 2;
     const projY = ry;
     ry += 2;
@@ -1782,7 +1790,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       if (m.busy) return;
       m.busy = true;
       const title = (m.title || '').trim();
-      const chosenEngine = canAgy ? engine : 'openclaw';
+      const chosenEngine = engine;
       const projId = m.projectId || '';
       const extraOpts = {
         model: curModelObj ? curModelObj.id : '',
@@ -1827,7 +1835,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       },
     ];
 
-    if (canAgy) {
+    if (canSwitchEngine) {
       modalItems.push(
         { id: 'np-eng-lbl', type: 'text', x: 3, y: 6, width: 9, text: 'движок:', color: PALETTE.muted },
         {
@@ -2257,6 +2265,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
 
     const srcState = lim.sources || {};
     const restricted = Boolean(state.me?.limitsRestricted || d?.restricted || d?.personal?.personalLimits?.enabled);
+    const codexEnabled = state.me?.codexEnabled !== false && d?.codex?.enabled !== false;
     const agyEnabled = Boolean(state.me?.agyEnabled) && d?.agy?.enabled !== false;
 
     if (restricted) {
@@ -2277,6 +2286,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       sy++;
     } else {
     // 1. Codex / OpenAI
+    if (codexEnabled) {
     const codexProv = d?.codex?.providers?.[0];
     const planSuffix = codexProv?.plan ? ` · ${String(codexProv.plan).toUpperCase()}` : '';
     pushRich('lm-h-codex', [{ text: `CODEX${planSuffix}`, color: PALETTE.positive }]);
@@ -2290,6 +2300,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       pushText('lm-cx-err', '  ' + (d?.codex?.error || 'нет данных о лимитах codex'), PALETTE.dim);
     }
     sy++;
+    }
 
     // 2. Antigravity
     if (agyEnabled) {

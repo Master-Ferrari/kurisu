@@ -369,6 +369,57 @@ test("user-limits integration: admin toggle, personal-only limits tab, expensive
     assert.equal(adminLims.data.restricted, undefined);
     assert.equal(adminLims.data.codex.ok, true);
     assert.equal(DEFAULT_USER_LIMITS.codexMax, 250);
+
+    // 7. Admin disables Codex access while keeping AGY enabled (and removes usage limits to isolate engine gating)
+    const disCodex = await apiCall(port, "POST", "/admin/api/users/upsert", {
+      owner: ADMIN_OWNER,
+      body: { id: USER_OWNER, codex: false, agy: true, limits: { enabled: false } },
+    });
+    assert.equal(disCodex.status, 200);
+    const uCodexOff = disCodex.data.users.find((u) => u.id === USER_OWNER);
+    assert.equal(uCodexOff.codex, false);
+    assert.equal(uCodexOff.agy, true);
+
+    const meOff = await apiCall(port, "GET", "/app/api/me", { owner: USER_OWNER });
+    assert.equal(meOff.status, 200);
+    assert.equal(meOff.data.codexEnabled, false);
+    assert.equal(meOff.data.agyEnabled, true);
+
+    const modsOff = await apiCall(port, "GET", "/app/api/models", { owner: USER_OWNER });
+    assert.equal(modsOff.status, 200);
+    assert.equal(modsOff.data.codexEnabled, false);
+    assert.equal(modsOff.data.models.some((m) => m.engine === "codex"), false);
+    assert.equal(modsOff.data.models.some((m) => m.engine === "agy"), true);
+
+    // Explicit codex dialog creation rejected with 403
+    const badCodexCreate = await apiCall(port, "POST", "/app/api/sessions", {
+      owner: USER_OWNER,
+      body: { engine: "codex", mirrorTelegram: false },
+    });
+    assert.equal(badCodexCreate.status, 403);
+
+    // Existing codex dialog cannot run turns once codex is disabled
+    const badCodexSend = await apiCall(port, "POST", "/app/api/sessions/send", {
+      owner: USER_OWNER,
+      body: { sessionKey: sk, message: "blocked codex" },
+    });
+    assert.equal(badCodexSend.status, 403);
+
+    // Default dialog creation without engine falls back cleanly to AGY
+    const autoAgy = await apiCall(port, "POST", "/app/api/sessions", {
+      owner: USER_OWNER,
+      body: { mirrorTelegram: false },
+    });
+    assert.equal(autoAgy.status, 200);
+    assert.equal(autoAgy.data.session.engine, "agy");
+
+    // Re-enabling codex restores access
+    const enCodex = await apiCall(port, "POST", "/admin/api/users/upsert", {
+      owner: ADMIN_OWNER,
+      body: { id: USER_OWNER, codex: true },
+    });
+    assert.equal(enCodex.status, 200);
+    assert.equal(enCodex.data.users.find((u) => u.id === USER_OWNER).codex, true);
   } finally {
     await new Promise((r) => inst.server.close(r));
     fs.rmSync(dir, { recursive: true, force: true });

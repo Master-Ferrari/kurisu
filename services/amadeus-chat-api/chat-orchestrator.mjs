@@ -283,6 +283,9 @@ export function createChatOrchestrator(opts) {
     if (session.engine === "agy" && !adminService.hasAgyAccess(owner)) {
       throw Object.assign(new Error("нет доступа к движку"), { status: 403 });
     }
+    if (session.engine === "codex" && adminService.hasCodexAccess && !adminService.hasCodexAccess(owner)) {
+      throw Object.assign(new Error("нет доступа к движку"), { status: 403 });
+    }
     const snapshot = (s) => {
       const run = activeRuns.get(sessionKey);
       if (!s || (run && !run.hasUsage)) return { contextUsed: null, contextLimit: 0, pending: Boolean(run) };
@@ -393,6 +396,9 @@ export function createChatOrchestrator(opts) {
     }
     if (session.engine === "agy" && !adminService.hasAgyAccess(ownerStr)) {
       throw Object.assign(new Error("Нет доступа к движку AGY"), { status: 403 });
+    }
+    if (session.engine === "codex" && adminService.hasCodexAccess && !adminService.hasCodexAccess(ownerStr)) {
+      throw Object.assign(new Error("нет доступа к движку codex"), { status: 403 });
     }
     if (activeRuns.has(session.key)) {
       throw Object.assign(new Error("В этом диалоге уже выполняется ход"), { status: 409 });

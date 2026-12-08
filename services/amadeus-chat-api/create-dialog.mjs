@@ -51,11 +51,26 @@ export async function createDialog({
   const project = projectId ? projectsStore.getForOwner(projectId, owner) : null;
   if (caller && projectId && !project) throw new Error("Проект не найден");
   const baseDefs = project ? project.defaults : projectsStore.getUngroupedDefaults(owner);
-  const requested = String(body.engine || caller?.engine || baseDefs?.engine || "codex").trim().toLowerCase();
-  if (caller && !["codex", "agy"].includes(requested)) throw new Error("Неизвестный движок");
+  const codexAllowed = adminService.hasCodexAccess ? adminService.hasCodexAccess(owner) : true;
+  const agyAllowed = adminService.hasAgyAccess(owner);
+  const explicitEngineRaw = body.engine !== undefined && body.engine !== null ? String(body.engine).trim().toLowerCase() : "";
+  if (caller && explicitEngineRaw && !["codex", "agy", "openclaw"].includes(explicitEngineRaw)) {
+    throw new Error("Неизвестный движок");
+  }
+  let requested = String(body.engine || caller?.engine || baseDefs?.engine || "").trim().toLowerCase();
+  if (requested === "openclaw") requested = "codex";
+  if (!requested) {
+    requested = codexAllowed ? "codex" : agyAllowed ? "agy" : "codex";
+  } else if (!explicitEngineRaw && !caller?.engine) {
+    if (requested === "codex" && !codexAllowed && agyAllowed) requested = "agy";
+    else if (requested === "agy" && !agyAllowed && codexAllowed) requested = "codex";
+  }
   const engine = requested === "agy" ? "agy" : "codex";
-  if (engine === "agy" && !adminService.hasAgyAccess(owner)) {
+  if (engine === "agy" && !agyAllowed) {
     throw Object.assign(new Error("Нет доступа к движку AGY"), { status: 403 });
+  }
+  if (engine === "codex" && !codexAllowed) {
+    throw Object.assign(new Error("нет доступа к движку codex"), { status: 403 });
   }
 
   const defaultModel = await resolveDialogModel(engine, body.model, caller, baseDefs?.model, { agyEngine, codexEngine }, { owner, userLimits });

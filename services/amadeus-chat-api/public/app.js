@@ -1380,7 +1380,16 @@ function openNewDialogModal(opts = {}) {
     opts.engine ||
     baseDefs.engine ||
     (rawModel.startsWith('agy/') ? 'agy' : 'openclaw');
-  const engine = rawEngine === 'agy' && state.me?.agyEnabled ? 'agy' : 'openclaw';
+  const canCodex = state.me?.codexEnabled !== false;
+  const canAgy = Boolean(state.me?.agyEnabled);
+  const engine =
+    canCodex && canAgy
+      ? rawEngine === 'agy'
+        ? 'agy'
+        : 'openclaw'
+      : canAgy
+        ? 'agy'
+        : 'openclaw';
 
   const matchedModel = rawModel
     ? (state.models || []).find((mm) => {
@@ -2449,6 +2458,8 @@ function announceDesktopUpdate() {
 function applyMe(me) {
   const ownerChanged = me.owner !== state.me?.owner;
   const agyAccessChanged = Boolean(me.agyEnabled) !== Boolean(state.me?.agyEnabled);
+  const codexAccessChanged = (me.codexEnabled !== false) !== (state.me?.codexEnabled !== false);
+  const limitsChanged = Boolean(me.limitsRestricted) !== Boolean(state.me?.limitsRestricted);
   if (ownerChanged) {
     state.expandedSidebarGroups.clear();
     try {
@@ -2467,7 +2478,7 @@ function applyMe(me) {
   state.me = { ...me, devices: numberDevices(me.devices || [], me.pairedDevices || []) };
   state.clientConnected = true;
   if (!getNative()) state.pcMount = { ...me.folder };
-  if (ownerChanged || agyAccessChanged) {
+  if (ownerChanged || agyAccessChanged || codexAccessChanged || limitsChanged) {
     state.limits.reqId++;
     state.limits.data = null;
     if (state.modal?.kind === 'limits') void loadLimits();
@@ -5817,20 +5828,22 @@ async function loadLimits(force = false) {
   const reqId = (state.limits.reqId || 0) + 1;
   state.limits.reqId = reqId;
   const restricted = Boolean(state.me?.limitsRestricted);
+  const codexEnabled = state.me?.codexEnabled !== false;
   const agyEnabled = Boolean(state.me?.agyEnabled);
   const activeSources = restricted
     ? ['personal']
-    : ['codex', ...(agyEnabled ? ['agy'] : []), 'whisper', 'personal'];
+    : [...(codexEnabled ? ['codex'] : []), ...(agyEnabled ? ['agy'] : []), 'whisper', 'personal'];
 
   state.limits.data = restricted ? { restricted: true } : (state.limits.data || {});
   if (!restricted) {
     state.limits.data.restricted = false;
+    state.limits.data.codex = { enabled: codexEnabled };
     state.limits.data.agy = { enabled: agyEnabled };
   }
   state.limits.sources = restricted
     ? { codex: 'disabled', agy: 'disabled', whisper: 'disabled', personal: 'loading' }
     : {
-        codex: 'loading',
+        codex: codexEnabled ? 'loading' : 'disabled',
         agy: agyEnabled ? 'loading' : 'disabled',
         whisper: 'loading',
         personal: 'loading',

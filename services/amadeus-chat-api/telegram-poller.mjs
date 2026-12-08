@@ -287,10 +287,15 @@ export function createTelegramPoller({
   }
 
   async function createSessionForThread(owner, threadId, { title = "" } = {}) {
+    const codexAllowed = adminService.hasCodexAccess ? adminService.hasCodexAccess(owner) : true;
     const agyAllowed = adminService.hasAgyAccess(owner);
+    if (!codexAllowed && !agyAllowed) {
+      throw Object.assign(new Error("нет доступа ни к одному движку"), { status: 403 });
+    }
     const isAdmin = adminService.isAdmin(owner);
     const defs = projectsStore.getUngroupedDefaults(owner) || {};
-    const engine = String(defs.engine || "").toLowerCase() === "agy" && agyAllowed ? "agy" : "codex";
+    const prefAgy = String(defs.engine || "").toLowerCase() === "agy";
+    const engine = (!codexAllowed || prefAgy) && agyAllowed ? "agy" : "codex";
     const rawEngineModels =
       engine === "agy"
         ? await agyEngine.listModels().catch(() => [])
@@ -394,7 +399,26 @@ export function createTelegramPoller({
         models,
       };
     }
-    const rawCodexModels = await codexEngine.listModels().catch(() => []);
+    const codexAllowed = adminService.hasCodexAccess ? adminService.hasCodexAccess(owner) : true;
+    const agyAllowed = adminService.hasAgyAccess(owner);
+    if (!codexAllowed && agyAllowed) {
+      const rawAgyModels = await agyEngine.listModels().catch(() => []);
+      const agyModels = userLimits ? userLimits.filterModels(owner, "agy", rawAgyModels) : rawAgyModels;
+      const defModel = agyModels[0]?.id || "agy/gemini-4-neon";
+      const thinkingOptions = userLimits
+        ? userLimits.filterThinkingOptions(owner, "agy", ["low", "medium", "high", "xhigh", "max"])
+        : ["low", "medium", "high", "xhigh", "max"];
+      return {
+        engine: "agy",
+        sessionKey: "",
+        model: defModel,
+        defaultModel: defModel,
+        thinkingLevel: openclawConfig?.agents?.defaults?.thinkingDefault || "medium",
+        thinkingOptions,
+        models: agyModels,
+      };
+    }
+    const rawCodexModels = codexAllowed ? await codexEngine.listModels().catch(() => []) : [];
     const codexModels = userLimits ? userLimits.filterModels(owner, "codex", rawCodexModels) : rawCodexModels;
     const defModel = openclawConfig?.agents?.defaults?.model?.primary || "openai/gpt-6.2-astra";
     const thinkingOptions = userLimits
@@ -416,25 +440,28 @@ export function createTelegramPoller({
     if (userLimits?.isRestricted(owner)) {
       return userLimits.formatTelegramLimitsReport(owner, v3Usage);
     }
+    const codexEnabled = adminService.hasCodexAccess ? adminService.hasCodexAccess(owner) : true;
     const agyEnabled = adminService.hasAgyAccess(owner);
     const [codexRes, agyRes] = await Promise.all([
-      codexEngine.getRateLimits({ force: false }).catch(() => ({ ok: false })),
+      codexEnabled ? codexEngine.getRateLimits({ force: false }).catch(() => ({ ok: false })) : Promise.resolve({ ok: false, disabled: true }),
       agyEnabled ? agyEngine.getRateLimits({ force: false }).catch(() => ({ ok: false })) : Promise.resolve({ ok: false, items: [] }),
     ]);
     const lines = ["📊 лимиты"];
-    if (codexRes?.ok && Array.isArray(codexRes.providers) && codexRes.providers.length) {
-      for (const p of codexRes.providers) {
-        const plan = p.plan ? ` (${p.plan})` : "";
-        lines.push(`\n${p.displayName || "Codex"}${plan}:`);
-        for (const w of p.windows || []) {
-          const rst = formatResetShort(w.resetAt);
-          lines.push(
-            `• ${w.label || "квота"}: осталось ${w.remainingPercent ?? 100 - (w.usedPercent || 0)}%${rst ? ` (${rst})` : ""}`
-          );
+    if (codexEnabled) {
+      if (codexRes?.ok && Array.isArray(codexRes.providers) && codexRes.providers.length) {
+        for (const p of codexRes.providers) {
+          const plan = p.plan ? ` (${p.plan})` : "";
+          lines.push(`\n${p.displayName || "Codex"}${plan}:`);
+          for (const w of p.windows || []) {
+            const rst = formatResetShort(w.resetAt);
+            lines.push(
+              `• ${w.label || "квота"}: осталось ${w.remainingPercent ?? 100 - (w.usedPercent || 0)}%${rst ? ` (${rst})` : ""}`
+            );
+          }
         }
+      } else {
+        lines.push(`\ncodex: ${codexRes?.error || "нет данных"}`);
       }
-    } else {
-      lines.push(`\ncodex: ${codexRes?.error || "нет данных"}`);
     }
     if (agyEnabled) {
       if (agyRes?.ok && Array.isArray(agyRes.items) && agyRes.items.length) {

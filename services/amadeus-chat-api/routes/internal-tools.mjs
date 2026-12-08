@@ -355,8 +355,14 @@ export async function handleInternalToolsRoutes({
       return true;
     }
     if (action === "list_models") {
+      const codexAllowed = adminService.hasCodexAccess ? adminService.hasCodexAccess(scope.owner) : true;
+      const agyAllowed = adminService.hasAgyAccess(scope.owner);
       const engine = body.engine ?? callerSession.engine;
-      if (!["codex", "agy"].includes(engine) || (engine === "agy" && !adminService.hasAgyAccess(scope.owner))) {
+      if (
+        !["codex", "agy"].includes(engine) ||
+        (engine === "agy" && !agyAllowed) ||
+        (engine === "codex" && !codexAllowed)
+      ) {
         sendJson(res, 200, { ok: false, error: "Движок недоступен" });
         return true;
       }
@@ -687,26 +693,29 @@ export async function handleInternalToolsRoutes({
       sendJson(res, 200, { ok: true, text: userLimits.formatTelegramLimitsReport(owner, v3Usage) });
       return true;
     }
+    const codexEnabled = adminService.hasCodexAccess ? adminService.hasCodexAccess(owner) : true;
     const agyEnabled = adminService.hasAgyAccess(owner);
     const [codexRes, agyRes] = await Promise.all([
-      codexEngine.getRateLimits({ force: false }),
+      codexEnabled ? codexEngine.getRateLimits({ force: false }) : Promise.resolve({ ok: false, disabled: true }),
       agyEnabled ? agyEngine.getRateLimits({ force: false }) : Promise.resolve({ ok: false, items: [] }),
     ]);
 
     const lines = ["📊 лимиты"];
-    if (codexRes?.ok && Array.isArray(codexRes.providers) && codexRes.providers.length) {
-      for (const p of codexRes.providers) {
-        const plan = p.plan ? ` (${p.plan})` : "";
-        lines.push(`\n${p.displayName || "Codex"}${plan}:`);
-        for (const w of p.windows || []) {
-          const rst = formatResetShort(w.resetAt);
-          lines.push(
-            `• ${w.label || "квота"}: осталось ${w.remainingPercent ?? 100 - (w.usedPercent || 0)}%${rst ? ` (${rst})` : ""}`
-          );
+    if (codexEnabled) {
+      if (codexRes?.ok && Array.isArray(codexRes.providers) && codexRes.providers.length) {
+        for (const p of codexRes.providers) {
+          const plan = p.plan ? ` (${p.plan})` : "";
+          lines.push(`\n${p.displayName || "Codex"}${plan}:`);
+          for (const w of p.windows || []) {
+            const rst = formatResetShort(w.resetAt);
+            lines.push(
+              `• ${w.label || "квота"}: осталось ${w.remainingPercent ?? 100 - (w.usedPercent || 0)}%${rst ? ` (${rst})` : ""}`
+            );
+          }
         }
+      } else {
+        lines.push(`\ncodex: ${codexRes?.error || "нет данных"}`);
       }
-    } else {
-      lines.push(`\ncodex: ${codexRes?.error || "нет данных"}`);
     }
 
     if (agyEnabled) {

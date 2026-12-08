@@ -289,6 +289,11 @@ export function createAdminService({
     return Boolean(meta[String(owner)]?.agy);
   }
 
+  function hasCodexAccess(owner) {
+    const meta = loadMeta();
+    return meta[String(owner)]?.codex !== false;
+  }
+
   function getUserLimits(owner) {
     const meta = loadMeta();
     return normalizeUserLimits(meta[String(owner)]?.limits);
@@ -530,6 +535,7 @@ export function createAdminService({
         allowed,
         admin: rights.admin,
         exec: rights.exec,
+        codex: meta[id]?.codex !== false,
         agy: Boolean(meta[id]?.agy),
         limits,
         limitsUsage,
@@ -551,6 +557,7 @@ export function createAdminService({
       totalAllowed: users.filter((u) => u.allowed).length,
       totalAdmins: users.filter((u) => u.allowed && u.admin).length,
       totalExec: users.filter((u) => u.allowed && u.exec).length,
+      totalCodex: users.filter((u) => u.allowed && u.codex).length,
       totalAgy: users.filter((u) => u.allowed && u.agy).length,
       totalLimited: users.filter((u) => u.allowed && u.limits?.enabled).length,
       totalTokens: users.reduce((s, u) => s + (u.usage.totalTokens || 0), 0),
@@ -612,6 +619,14 @@ export function createAdminService({
         nextQuotaBytes = Math.round(mb * 1024 * 1024);
       }
     }
+    const wasAllowed = allow.includes(id);
+    const curCodex = meta[id]?.codex !== undefined ? Boolean(meta[id].codex) : true;
+    const nextCodex =
+      payload?.codex !== undefined
+        ? Boolean(payload.codex)
+        : !wasAllowed && nextAllowed
+          ? true
+          : curCodex;
     const nextAgy = payload?.agy !== undefined ? Boolean(payload.agy) : Boolean(meta[id]?.agy);
     let nextLimits = meta[id]?.limits ? normalizeUserLimits(meta[id].limits) : null;
     if (payload?.limits && typeof payload.limits === "object") {
@@ -623,6 +638,7 @@ export function createAdminService({
     meta[id] = {
       ...(meta[id] || {}),
       note,
+      codex: nextAllowed ? nextCodex : curCodex,
       agy: nextAllowed ? nextAgy : false,
       ...(username ? { username } : {}),
       ...(nextQuotaBytes ? { quotaBytes: nextQuotaBytes } : {}),
@@ -921,6 +937,7 @@ export function createAdminService({
 
   return {
     isAdmin: (owner) => isAdminOwner(owner, openclawConfig),
+    hasCodexAccess,
     hasAgyAccess,
     getAdminOwners,
     getAllowList,
