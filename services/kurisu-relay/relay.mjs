@@ -393,6 +393,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
             '/admin/admin.js',
             '/admin/styles.css',
             '/app/styles.css',
+            '/app/modules/constants.js',
             '/app/framemono/index.js',
             '/app/framemono/grid.js',
             '/app/framemono/font-coverage.js',
