@@ -161,8 +161,8 @@ func (m *localConsoleManager) Close(id string) {
 	delete(m.sessions, id)
 	m.mu.Unlock()
 	if sess != nil {
-		sess.cancel()
 		_ = sess.terminal.Close()
+		sess.cancel()
 	}
 }
 
@@ -175,8 +175,8 @@ func (m *localConsoleManager) CloseAll() {
 	m.sessions = make(map[string]*localConsoleSession)
 	m.mu.Unlock()
 	for _, sess := range all {
-		sess.cancel()
 		_ = sess.terminal.Close()
+		sess.cancel()
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,12 +17,33 @@ import (
 	pty "github.com/aymanbagabas/go-pty"
 )
 
-func killUnixProcessTree(rootPID int) {
+func normalizeTTYMatches(ttyPath string) map[string]struct{} {
+	res := map[string]struct{}{}
+	ttyPath = strings.TrimSpace(ttyPath)
+	if ttyPath == "" {
+		return res
+	}
+	noDev := strings.TrimPrefix(ttyPath, "/dev/")
+	if noDev != "" && noDev != "?" && noDev != "??" {
+		res[noDev] = struct{}{}
+	}
+	base := filepath.Base(ttyPath)
+	if base != "" && base != "." && base != "/" && base != "?" && base != "??" {
+		res[base] = struct{}{}
+		if short := strings.TrimPrefix(base, "tty"); short != "" && short != base {
+			res[short] = struct{}{}
+		}
+	}
+	return res
+}
+
+func killUnixProcessTree(rootPID int, ttyPath string) {
 	if rootPID <= 0 {
 		return
 	}
 	selfPID := os.Getpid()
 	selfPGID, _ := syscall.Getpgid(selfPID)
+	ttyMatches := normalizeTTYMatches(ttyPath)
 
 	pids := map[int]struct{}{rootPID: {}}
 	pgids := map[int]struct{}{}
@@ -29,24 +51,48 @@ func killUnixProcessTree(rootPID int) {
 		pgids[pgid] = struct{}{}
 	}
 
-	if out, err := exec.Command("ps", "-axo", "pid=,ppid=,pgid=").Output(); err == nil {
+	if out, err := exec.Command("ps", "-axo", "pid=,ppid=,pgid=,tty=").Output(); err == nil {
 		children := map[int][]int{}
 		pgidByPID := map[int]int{}
+		ttyByPID := map[int]string{}
 		for _, line := range strings.Split(string(out), "\n") {
 			fields := strings.Fields(line)
-			if len(fields) < 3 {
+			if len(fields) < 4 {
 				continue
 			}
 			pid, err1 := strconv.Atoi(fields[0])
 			ppid, err2 := strconv.Atoi(fields[1])
 			pgid, err3 := strconv.Atoi(fields[2])
+			tty := fields[3]
 			if err1 != nil || err2 != nil || err3 != nil || pid <= 0 {
 				continue
 			}
 			children[ppid] = append(children[ppid], pid)
 			pgidByPID[pid] = pgid
+			ttyByPID[pid] = tty
+		}
+		// Never match processes on our own controlling terminal.
+		if selfTTY := ttyByPID[selfPID]; selfTTY != "" {
+			delete(ttyMatches, selfTTY)
+		}
+		if rootTTY := ttyByPID[rootPID]; rootTTY != "" && rootTTY != "?" && rootTTY != "??" && rootTTY != ttyByPID[selfPID] {
+			ttyMatches[rootTTY] = struct{}{}
 		}
 		queue := []int{rootPID}
+		for pid, tty := range ttyByPID {
+			if pid == selfPID {
+				continue
+			}
+			if _, ok := ttyMatches[tty]; ok {
+				if _, seen := pids[pid]; !seen {
+					pids[pid] = struct{}{}
+					queue = append(queue, pid)
+				}
+				if pg := pgidByPID[pid]; pg > 0 && pg != selfPGID {
+					pgids[pg] = struct{}{}
+				}
+			}
+		}
 		for len(queue) > 0 {
 			cur := queue[0]
 			queue = queue[1:]
@@ -95,6 +141,7 @@ func waitProcessExited(pid int, timeout time.Duration) bool {
 type unixConsolePty struct {
 	terminal  pty.Pty
 	cmd       *pty.Cmd
+	ttyName   string
 	done      chan struct{}
 	doneOnce  sync.Once
 	closeOnce sync.Once
@@ -121,7 +168,7 @@ func (p *unixConsolePty) Wait() error {
 func (p *unixConsolePty) Close() error {
 	p.closeOnce.Do(func() {
 		if p.cmd != nil && p.cmd.Process != nil {
-			killUnixProcessTree(p.cmd.Process.Pid)
+			killUnixProcessTree(p.cmd.Process.Pid, p.ttyName)
 			_ = p.cmd.Process.Kill()
 		}
 		_ = p.terminal.Close()
@@ -137,7 +184,13 @@ func startConsolePty(ctx context.Context, dir string, cols, rows int) (consolePt
 	if cols >= 2 && cols <= 500 && rows >= 1 && rows <= 300 {
 		_ = terminal.Resize(cols, rows)
 	}
-	cmd := terminal.CommandContext(ctx, consoleShell())
+	ttyName := ""
+	if named, ok := any(terminal).(interface{ Name() string }); ok {
+		ttyName = named.Name()
+	}
+	// Use Command (not CommandContext) so ctx cancellation always tears down
+	// the entire descendant process tree via p.Close() before the shell exits.
+	cmd := terminal.Command(consoleShell())
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "TERM=xterm-256color", "COLORTERM=truecolor")
 	if err := cmd.Start(); err != nil {
@@ -147,6 +200,7 @@ func startConsolePty(ctx context.Context, dir string, cols, rows int) (consolePt
 	p := &unixConsolePty{
 		terminal: terminal,
 		cmd:      cmd,
+		ttyName:  ttyName,
 		done:     make(chan struct{}),
 	}
 	go func() {

@@ -491,7 +491,7 @@ func startConsolePty(ctx context.Context, dir string, cols, rows int) (consolePt
 	if cols >= 2 && cols <= 500 && rows >= 1 && rows <= 300 {
 		_ = terminal.Resize(cols, rows)
 	}
-	cmd := terminal.CommandContext(ctx, consoleShell())
+	cmd := terminal.Command(consoleShell())
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "TERM=xterm-256color", "COLORTERM=truecolor")
 	if err := cmd.Start(); err != nil {
