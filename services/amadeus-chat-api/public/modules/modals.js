@@ -1341,8 +1341,8 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     }
 
     const contentRows = Math.max(1, ry - 1);
-    const h = Math.max(9, Math.min(state.rows - 2, contentRows + 6));
-    const scrollH = Math.max(3, h - 5);
+    const h = Math.max(7, Math.min(state.rows - 2, contentRows + 4));
+    const scrollH = Math.max(3, h - 3);
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.max(1, Math.floor((state.rows - h) / 2));
     const closeHelp = () => ctx.closeHelpModal?.();
@@ -1384,7 +1384,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
           id: 'help-ok',
           type: 'button',
           x: Math.max(2, w - textWidth(okTxt) - 2),
-          y: h - 2,
+          y: h - 1,
           text: okTxt,
           color: PALETTE.positive,
           label: 'закрыть справку',
