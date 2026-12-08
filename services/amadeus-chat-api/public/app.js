@@ -2587,6 +2587,7 @@ function getUiCtx(pane = state) {
     stepTheme,
     toggleBoxStyle,
     toggleSfx,
+    toggleMidi,
     togglePinSession,
     toggleAutoApprove,
     toggleReadOnly,
@@ -3997,14 +3998,22 @@ function buildMainItems() {
 
   // 5. Bottom Footer Status Bar:
   //    Left: ONLY status (connection status / notice / pairing approval)
-  //    Right: [♪ миди:…] always inline, all other footer controls always collapsed into [···] -> modal, plus username when space permits
+  //    Right: [звуки:…] and [миди:…] spill out of [♪] when space permits ([миди:…] folds in last),
+  //           [♪] and [···] are always visible, plus username when space permits
   const userTag = state.me ? state.me.username || state.me.owner : 'подключение…';
-  const midiTxt = state.midiWanted ? '[♪ миди:вкл]' : '[♪ миди:выкл]';
+  const sfxTxt = state.sfxEnabled ? '[звуки:вкл]' : '[звуки:выкл]';
+  const midiTxt = state.midiWanted ? '[миди:вкл]' : '[миди:выкл]';
+  const audioMoreTxt = '[♪]';
   const moreTxt = '[···]';
 
+  const minLeftReserve = 20;
+  const fixedBtnsW = textWidth(audioMoreTxt) + 1 + textWidth(moreTxt);
+  const maxMidiW = 1 + textWidth('[миди:выкл]');
+  const maxSfxW = 1 + textWidth('[звуки:выкл]');
+  const userReserveW = textWidth(userTag) + 2;
+
   let sxRight = cols - 1;
-  const footerBtnsW = textWidth(midiTxt) + 1 + textWidth(moreTxt);
-  const showUserInline = cols >= 54 && sxRight - textWidth(userTag) - 2 - footerBtnsW >= 14;
+  const showUserInline = cols >= 54 && sxRight - userReserveW - fixedBtnsW - maxMidiW - maxSfxW >= minLeftReserve;
   if (showUserInline) {
     sxRight -= textWidth(userTag);
     items.push({ id: 'st-user', type: 'text', x: sxRight, y: statusY, width: Math.max(1, textWidth(userTag)), text: userTag, color: PALETTE.muted });
@@ -4026,16 +4035,49 @@ function buildMainItems() {
     },
   });
 
-  sxRight -= 1 + textWidth(midiTxt);
+  sxRight -= 1 + textWidth(audioMoreTxt);
   items.push({
-    id: 'st-midi',
+    id: 'st-audio-more',
     type: 'button',
     x: sxRight,
     y: statusY,
-    text: midiTxt,
-    color: state.midiWanted ? PALETTE.positive : PALETTE.muted,
-    onActivate: () => toggleMidi(),
+    text: audioMoreTxt,
+    color: (state.midiWanted || state.sfxEnabled) ? PALETTE.positive : PALETTE.muted,
+    label: 'звук и музыка',
+    onActivate: () => {
+      state.modal = { kind: 'footer-audio' };
+      draw();
+    },
   });
+
+  const audioAnchorRight = sxRight;
+  const showMidiInline = audioAnchorRight - maxMidiW >= minLeftReserve;
+  if (showMidiInline) {
+    sxRight -= 1 + textWidth(midiTxt);
+    items.push({
+      id: 'st-midi',
+      type: 'button',
+      x: sxRight,
+      y: statusY,
+      text: midiTxt,
+      color: state.midiWanted ? PALETTE.positive : PALETTE.muted,
+      onActivate: () => toggleMidi(),
+    });
+
+    const showSfxInline = audioAnchorRight - maxMidiW - maxSfxW >= minLeftReserve;
+    if (showSfxInline) {
+      sxRight -= 1 + textWidth(sfxTxt);
+      items.push({
+        id: 'st-sfx',
+        type: 'button',
+        x: sxRight,
+        y: statusY,
+        text: sfxTxt,
+        color: state.sfxEnabled ? PALETTE.positive : PALETTE.muted,
+        onActivate: () => toggleSfx(),
+      });
+    }
+  }
 
   const maxStatusW = Math.max(0, sxRight - 2);
   let statusDisplayW = 0;

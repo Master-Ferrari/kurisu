@@ -409,6 +409,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     stepTheme,
     toggleBoxStyle,
     toggleSfx,
+    toggleMidi,
     togglePinSession,
     toggleAutoApprove,
     reloadApp,
@@ -1101,13 +1102,56 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
   const mcpModal = buildMcpModal(ctx, m, modalCloseBtn);
   if (mcpModal) return mcpModal;
 
+  if (m.kind === 'footer-audio') {
+    const sfxTxt = state.sfxEnabled ? '[звуки:вкл]' : '[звуки:выкл]';
+    const midiTxt = state.midiWanted ? '[миди:вкл]' : '[миди:выкл]';
+    const w = Math.max(24, Math.min(state.cols - 4, 34));
+    const contentRows = 6;
+    const h = Math.max(7, Math.min(state.rows - 2, contentRows + 3));
+    const scrollH = Math.max(4, h - 3);
+    const x = Math.floor((state.cols - w) / 2);
+    const y = Math.max(1, Math.floor((state.rows - h) / 2));
+
+    const contentItems = [
+      { id: 'fa-sfx-lbl', type: 'text', x: 1, y: 0, width: Math.max(6, w - 6), text: 'звуки', color: PALETTE.dim },
+      { id: 'fa-sfx', type: 'button', x: 1, y: 1, text: sfxTxt, color: state.sfxEnabled ? PALETTE.positive : PALETTE.muted, onActivate: () => toggleSfx() },
+      { id: 'fa-midi-lbl', type: 'text', x: 1, y: 3, width: Math.max(6, w - 6), text: 'музыка', color: PALETTE.dim },
+      { id: 'fa-midi', type: 'button', x: 1, y: 4, text: midiTxt, color: state.midiWanted ? PALETTE.positive : PALETTE.muted, onActivate: () => toggleMidi() },
+    ];
+
+    return {
+      id: 'modal-overlay',
+      type: 'overlay',
+      x,
+      y,
+      width: w,
+      height: h,
+      label: 'звук и музыка',
+      onDismiss: () => { state.modal = null; draw(); },
+      items: [
+        { id: 'fa-box', type: 'box', x: 0, y: 0, width: w, height: h, title: fitText('звук и музыка', Math.max(8, w - 10), true), color: PALETTE.positive },
+        modalCloseBtn('fa-close', w),
+        {
+          id: 'fa-scroll',
+          type: 'scroll',
+          x: 2,
+          y: 2,
+          width: w - 2,
+          height: scrollH,
+          label: 'звук и музыка',
+          contentRows: Math.max(scrollH, contentRows),
+          items: contentItems,
+        },
+      ],
+    };
+  }
+
   if (m.kind === 'footer-settings') {
     const curFont = activeFont();
     const curTheme = activeTheme();
     const fsValStr = String(state.fontSize);
     const isMinFs = state.fontSize <= FONT_SIZES[0];
     const isMaxFs = state.fontSize >= FONT_SIZES[FONT_SIZES.length - 1];
-    const sfxTxt = state.sfxEnabled ? '[звуки:вкл]' : '[звуки:выкл]';
     const boxStyleTxt = `[зазор: ${state.boxGap}]`;
     const userTag = state.me ? state.me.username || state.me.owner : 'подключение…';
     const showDesktopUpdate = isDesktopOutdated(state, Boolean(getNative()));
@@ -1127,15 +1171,14 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const ffRow = 4;
     const thRow = 7;
     const bsRow = 10;
-    const sfxRow = twoCol ? 1 : 12;
-    const relRow = twoCol ? 4 : 14;
-    const splRow = twoCol ? 7 : 16;
-    const helpRow = twoCol ? 10 : 18;
-    const mcpRow = twoCol ? 13 : 20;
-    const updRow = twoCol ? (showMcpBtn ? 16 : 13) : (showMcpBtn ? 22 : 20);
+    const relRow = twoCol ? 1 : 12;
+    const splRow = twoCol ? 4 : 14;
+    const helpRow = twoCol ? 7 : 16;
+    const mcpRow = twoCol ? 10 : 18;
+    const updRow = twoCol ? (showMcpBtn ? 13 : 10) : (showMcpBtn ? 20 : 18);
     const userRow = twoCol
       ? 13
-      : (20 + (showMcpBtn ? 2 : 0) + (showDesktopUpdate ? 2 : 0));
+      : (18 + (showMcpBtn ? 2 : 0) + (showDesktopUpdate ? 2 : 0));
     const contentRows = Math.max(
       helpRow + 2,
       showMcpBtn ? mcpRow + 2 : 0,
@@ -1167,8 +1210,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       // Box border drawing mode
       { id: 'fm-bs-lbl', type: 'text', x: col1X, y: bsRow - 1, width: 14, text: 'рамки', color: PALETTE.dim },
       { id: 'fm-bs-btn', type: 'button', x: col1X, y: bsRow, text: boxStyleTxt, color: state.boxGap > 0 ? PALETTE.positive : PALETTE.muted, onActivate: () => toggleBoxStyle() },
-      // Audio & navigation actions
-      { id: 'fm-sfx', type: 'button', x: col2X, y: sfxRow, text: sfxTxt, color: state.sfxEnabled ? PALETTE.positive : PALETTE.muted, onActivate: () => toggleSfx() },
+      // Navigation actions
       { id: 'fm-reload', type: 'button', x: col2X, y: relRow, text: '[↻ обновить]', color: PALETTE.muted, label: 'обновить интерфейс Amadeus', onActivate: () => { state.modal = null; reloadApp(); } },
       {
         id: 'fm-splash',
