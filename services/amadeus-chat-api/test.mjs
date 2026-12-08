@@ -1079,7 +1079,7 @@ test("waiting AGY messages survive restart outside history and can be reordered 
   assert.deepEqual(h.messages.map(m => m.text), ["второе", "ответ", "первое", "ответ"]);
 });
 
-test("AGY runs two distinct dialogs, serializes each dialog and reads limits while both slots are busy", {
+test("AGY runs three distinct dialogs, serializes each dialog and reads limits while all slots are busy", {
   skip: process.platform !== "linux", timeout: 20_000,
 }, async t => {
   const tmp = makeTempDir("amadeus-agy-queue-");
@@ -1093,7 +1093,7 @@ const release = ${JSON.stringify(release)};
 const record = value => fs.appendFileSync(log, value + "\\n");
 const mode = process.argv[2];
 if (mode !== "-p") {
-  const guards = [log + ".1", log + ".2"];
+  const guards = [log + ".1", log + ".2", log + ".3"];
   const guard = guards.find(file => {
     try { fs.writeFileSync(file, "", { flag: "wx" }); return true; }
     catch (err) { if (err.code !== "EEXIST") throw err; }
@@ -1112,7 +1112,7 @@ else {
     if (method === "session/prompt") {
       const label = params.prompt[0].text.split("\\n").at(-1);
       record("prompt " + label);
-      if (label === "first" || label === "second") {
+      if (label === "first" || label === "second" || label === "third") {
         while (!fs.existsSync(release + label)) await new Promise(ok => setTimeout(ok, 10));
       }
       send({ method: "session/update", params: { sessionId: params.sessionId,
@@ -1145,7 +1145,10 @@ else {
   const secondReady = Promise.withResolvers();
   const second = reserved("second", "second", status => { if (status === "думает…") secondReady.resolve(); });
   await secondReady.promise;
-  const third = turn("third", USER_OWNER);
+  const thirdReady = Promise.withResolvers();
+  const third = reserved("third", "third", status => { if (status === "думает…") thirdReady.resolve(); });
+  await thirdReady.promise;
+  const fourth = turn("fourth", USER_OWNER);
   const cancelled = turn("cancelled", USER_OWNER);
   const limits = Promise.all([engine.getRateLimits({ force: true }), engine.getRateLimits({ force: true })]);
   // A separate Node process cannot see the service's in-memory FIFO.
@@ -1167,13 +1170,15 @@ else {
   assert.equal((await engine.listModels())[0].id, "agy/test-model");
   for (const result of await limits) assert.equal(result.items[0].remainingPercent, 75);
   const busyEvents = fs.readFileSync(log, "utf8").trim().split("\n");
-  assert.equal(busyEvents.filter(s => s === "acp").length, 2);
+  assert.equal(busyEvents.filter(s => s === "acp").length, 3);
   assert.equal(busyEvents.filter(s => s === "-p").length, 1);
-  assert.ok(!busyEvents.includes("prompt third"));
+  assert.ok(!busyEvents.includes("prompt fourth"));
   fs.writeFileSync(release + "second", "");
   assert.equal((await second).text, "second");
-  assert.equal((await third).text, "third");
+  assert.equal((await fourth).text, "fourth");
   assert.ok(!fs.readFileSync(log, "utf8").includes("prompt followup"));
+  fs.writeFileSync(release + "third", "");
+  assert.equal((await third).text, "third");
   fs.writeFileSync(release + "first", "");
   assert.equal((await first).text, "first");
   assert.equal((await followup).text, "followup");
@@ -1182,7 +1187,7 @@ else {
   assert.equal((await turn("crash", USER_OWNER)).status, "error");
   assert.equal((await turn("after", ADMIN_OWNER)).status, "complete");
   const events = fs.readFileSync(log, "utf8").trim().split("\n");
-  assert.deepEqual(events.filter(s => s.startsWith("prompt ")), ["prompt first", "prompt second", "prompt third", "prompt followup", "prompt crash", "prompt after"]);
+  assert.deepEqual(events.filter(s => s.startsWith("prompt ")), ["prompt first", "prompt second", "prompt third", "prompt fourth", "prompt followup", "prompt crash", "prompt after"]);
   assert.ok(!events.includes("OVERLAP"), events.join(", "));
 });
 

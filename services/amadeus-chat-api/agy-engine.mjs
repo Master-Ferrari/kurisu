@@ -155,7 +155,7 @@ export function createAgyEngine({
   onBackgroundTurn = null,
   onBackgroundUsage = null,
 } = {}) {
-  const queue = new AgyProcessQueue(lockPath, 2);
+  const queue = new AgyProcessQueue(lockPath, 3);
   const usageQueue = new AgyProcessQueue(queue.lockPath + ".usage");
   const turnRequests = new Map();
   const activeClients = new Set();
