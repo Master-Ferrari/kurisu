@@ -219,6 +219,12 @@ export function createAmadeusDb({ dbPath }) {
       value TEXT NOT NULL DEFAULT '',
       updated_at INTEGER NOT NULL
     ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS user_prefs (
+      owner TEXT PRIMARY KEY,
+      help_seen_id INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL
+    ) STRICT;
   `);
 
   if (!db.prepare("PRAGMA table_info(messages)").all().some(column => column.name === "steps_json")) {
@@ -255,6 +261,28 @@ export function createAmadeusDb({ dbPath }) {
   function beginProjectVisit(sessionKey, projectId) {
     return db.prepare("INSERT OR IGNORE INTO session_project_visits (session_key, project_id) VALUES (?, ?)")
       .run(sessionKey, projectId).changes > 0;
+  }
+
+  function getHelpSeenId(owner) {
+    const ownerStr = String(owner || "");
+    if (!ownerStr) return 0;
+    const row = db.prepare("SELECT help_seen_id FROM user_prefs WHERE owner = ?").get(ownerStr);
+    return Number(row?.help_seen_id || 0);
+  }
+
+  function markHelpSeen(owner, seenId) {
+    const ownerStr = String(owner || "");
+    const next = Math.max(0, Math.floor(Number(seenId) || 0));
+    if (!ownerStr) return 0;
+    const now = Date.now();
+    db.prepare(`
+      INSERT INTO user_prefs (owner, help_seen_id, updated_at)
+      VALUES (?, ?, ?)
+      ON CONFLICT(owner) DO UPDATE SET
+        help_seen_id = MAX(user_prefs.help_seen_id, excluded.help_seen_id),
+        updated_at = excluded.updated_at
+    `).run(ownerStr, next, now);
+    return getHelpSeenId(ownerStr);
   }
 
   function getPromptContext(sessionKey) {
@@ -1414,6 +1442,8 @@ export function createAmadeusDb({ dbPath }) {
   return {
     rawDb: db,
     beginProjectVisit,
+    getHelpSeenId,
+    markHelpSeen,
     getPromptContext,
     clearPromptContext,
     createSession,

@@ -69,7 +69,8 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.18';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.19';
+import { latestHelpId, splitHelpItems } from './modules/help.js';
 
 function loadPref(key, fallback) {
   try {
@@ -406,6 +407,41 @@ function ensureMcpModalPoller() {
     refreshLocalMcps();
     if (kind === 'mcp-picker') refreshMe(true);
   }, 2000);
+}
+
+let helpAutoShownKey = '';
+
+function openHelpModal({ seenId = Number(state.me?.helpSeenId || 0) } = {}) {
+  state.modal = { kind: 'help', seenId };
+  draw();
+}
+
+function closeHelpModal() {
+  const latestId = latestHelpId();
+  const prevSeen = Number(state.me?.helpSeenId || 0);
+  if (state.modal?.kind === 'help') {
+    state.modal = null;
+  }
+  if (state.me?.owner && latestId > prevSeen) {
+    state.me.helpSeenId = latestId;
+    api('/app/api/help/seen', {
+      method: 'POST',
+      body: JSON.stringify({ seenId: latestId }),
+    }).catch(() => {});
+  }
+  draw();
+}
+
+function maybeOpenHelpModal() {
+  if (state.screen !== 'main' || !state.authed || !state.me?.owner) return;
+  if (typeof state.me.helpSeenId !== 'number') return;
+  if (state.modal || visiblePairing()) return;
+  const info = splitHelpItems(state.me.helpSeenId);
+  if (!info.hasUnseen) return;
+  const showKey = `${state.me.owner}:${info.latestId}`;
+  if (helpAutoShownKey === showKey) return;
+  helpAutoShownKey = showKey;
+  openHelpModal({ seenId: state.me.helpSeenId });
 }
 
 function openMcpModal(opts = {}) {
@@ -2437,6 +2473,7 @@ function applyMe(me) {
     if (state.modal?.kind === 'limits') void loadLimits();
   }
   announceDesktopUpdate();
+  if (state.screen === 'main') maybeOpenHelpModal();
 }
 
 let meRequest = 0;
@@ -2583,6 +2620,8 @@ function getUiCtx(pane = state) {
     openAskQuestionModal,
     refreshLocalMcps,
     openMcpModal,
+    openHelpModal,
+    closeHelpModal,
   };
 }
 
@@ -3917,6 +3956,7 @@ function buildMainItems() {
   const sfxTxt = state.sfxEnabled ? '[звуки:вкл]' : '[звуки:выкл]';
   const midiTxt = state.midiWanted ? '[♪ миди:вкл]' : '[♪ миди:выкл]';
   const splashTxt = '[приветствие]';
+  const helpFooterTxt = '[справка]';
   const reloadFooterTxt = '[↻ обновить]';
   const hasDesktopMcp = Boolean(getNative()?.listMcpServers);
   const mcpCount = Array.isArray(state.localMcps) ? state.localMcps.length : 0;
@@ -3940,6 +3980,7 @@ function buildMainItems() {
 
   const fullFooterBtnsW =
     (hasDesktopMcp ? textWidth(mcpFooterTxt) + 1 : 0) +
+    textWidth(helpFooterTxt) + 1 +
     textWidth(splashTxt) + 1 +
     textWidth(reloadFooterTxt) + 1 +
     textWidth(midiTxt) + 1 +
@@ -3966,6 +4007,19 @@ function buildMainItems() {
       });
       sxRight -= 1;
     }
+
+    sxRight -= textWidth(helpFooterTxt);
+    items.push({
+      id: 'st-help',
+      type: 'button',
+      x: sxRight,
+      y: statusY,
+      text: helpFooterTxt,
+      color: PALETTE.muted,
+      label: 'открыть справку',
+      onActivate: () => openHelpModal(),
+    });
+    sxRight -= 1;
 
     sxRight -= textWidth(splashTxt);
     items.push({
@@ -4295,6 +4349,7 @@ async function logoutApp() {
   paneLayoutRestoredOwner = null;
   pendingSavedPaneViews = null;
   hasSavedPaneLayout = false;
+  helpAutoShownKey = '';
   state.consoleFavorites = [];
   for (const pane of panes.values()) releasePane(pane);
   panes.clear();
@@ -4381,7 +4436,8 @@ function enterWorkspace() {
     frame.resizeGrid(state.cols, state.rows);
   }
   draw();
-  if (state.activeKey) {
+  maybeOpenHelpModal();
+  if (state.activeKey && !state.modal) {
     frame.scrollToBottom('scroll-messages');
     setTimeout(() => frame.focus('composer'), 0);
   }
@@ -7810,6 +7866,7 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && state.modal) {
     e.preventDefault();
     if (state.modal.kind === 'approval') return void respondToPcApproval(state.modal, 'deny');
+    if (state.modal.kind === 'help') return void closeHelpModal();
     state.modal = null;
     draw();
   }
@@ -8080,6 +8137,10 @@ window.__amadeusBack = () => {
   if (state.modal) {
     if (state.modal.kind === 'approval') {
       respondToPcApproval(state.modal, 'deny');
+      return true;
+    }
+    if (state.modal.kind === 'help') {
+      closeHelpModal();
       return true;
     }
     state.modal = state.modal.forProjectModal || null;

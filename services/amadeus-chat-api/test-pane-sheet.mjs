@@ -14,6 +14,7 @@ import {
   moveConsoleFavorite,
   removeConsoleFavorite,
 } from './public/modules/console-favorites.js';
+import { HELP_ITEMS, latestHelpId, splitHelpItems } from './public/modules/help.js';
 
 const PALETTE = {
   positive: '#ffb4d1',
@@ -360,6 +361,38 @@ test('buildStepsDividerItems places crossbar with fold button and steps label cl
   assert.equal(narrow.items.some((i) => i.id === 'mfold-0'), true);
   assert.equal(narrow.items.map((i) => i.text).join(''), '├─[показать целиком]────');
 });
+
+test('help items split unseen updates into a new section only for returning users', () => {
+  assert.equal(HELP_ITEMS.length, 4);
+  assert.equal(latestHelpId(), 4);
+
+  // First-time user (seenId = 0): show all items cleanly without "новое" header
+  const first = splitHelpItems(0);
+  assert.equal(first.hasUnseen, true);
+  assert.equal(first.showNewSection, false);
+  assert.equal(first.newItems.length, 0);
+  assert.equal(first.regularItems.length, 4);
+
+  // Up-to-date user (seenId = 4): no auto-show, manual reopen shows all items
+  const upToDate = splitHelpItems(4);
+  assert.equal(upToDate.hasUnseen, false);
+  assert.equal(upToDate.showNewSection, false);
+  assert.equal(upToDate.regularItems.length, 4);
+
+  // Returning user when a new or updated item gets a higher id (5)
+  const updatedList = [
+    HELP_ITEMS[0],
+    { id: 5, text: 'обновлённый пункт справки' },
+    HELP_ITEMS[2],
+    HELP_ITEMS[3],
+  ];
+  const returning = splitHelpItems(4, updatedList);
+  assert.equal(returning.hasUnseen, true);
+  assert.equal(returning.showNewSection, true);
+  assert.deepEqual(returning.newItems.map((i) => i.id), [5]);
+  assert.deepEqual(returning.regularItems.map((i) => i.id), [1, 3, 4]);
+});
+
 
 
 

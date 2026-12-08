@@ -31,6 +31,7 @@ import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v
 import { buildDiffsModal, buildExecsModal } from './diffs-modal.js?v=3.0.6';
 import { buildProjectsOrConvModal } from './projects-modals.js?v=3.0.12';
 import { buildMcpModal, formatMcpBadge } from './mcp-modal.js?v=3';
+import { splitHelpItems } from './help.js';
 
 const PERMISSION_MODES = [
   { id: 'readonly', label: 'только чтение', readOnly: true, autoApprove: false },
@@ -1132,13 +1133,14 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const midiRow = twoCol ? 4 : 14;
     const relRow = twoCol ? 7 : 16;
     const splRow = twoCol ? 10 : 18;
-    const mcpRow = twoCol ? 13 : 20;
-    const updRow = twoCol ? (showMcpBtn ? 16 : 13) : (showMcpBtn ? 22 : 20);
+    const helpRow = twoCol ? 13 : 20;
+    const mcpRow = twoCol ? 16 : 22;
+    const updRow = twoCol ? (showMcpBtn ? 19 : 16) : (showMcpBtn ? 24 : 22);
     const userRow = twoCol
-      ? (showMcpBtn && showDesktopUpdate ? 16 : 13)
-      : (20 + (showMcpBtn ? 2 : 0) + (showDesktopUpdate ? 2 : 0));
+      ? 13
+      : (22 + (showMcpBtn ? 2 : 0) + (showDesktopUpdate ? 2 : 0));
     const contentRows = Math.max(
-      splRow + 2,
+      helpRow + 2,
       showMcpBtn ? mcpRow + 2 : 0,
       showDesktopUpdate ? updRow + 2 : 0,
       userRow + 2
@@ -1191,6 +1193,16 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
           }
           draw();
         },
+      },
+      {
+        id: 'fm-help',
+        type: 'button',
+        x: twoCol ? col2X : col1X,
+        y: helpRow,
+        text: '[справка]',
+        color: PALETTE.muted,
+        label: 'открыть справку',
+        onActivate: () => ctx.openHelpModal?.(),
       },
     ];
     if (showMcpBtn) {
@@ -1257,6 +1269,128 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       label: 'настройки интерфейса',
       onDismiss: () => { state.modal = null; draw(); },
       items: modalItems,
+    };
+  }
+
+  if (m.kind === 'help') {
+    const { showNewSection, newItems, regularItems } = splitHelpItems(m.seenId);
+    const w = Math.max(28, Math.min(state.cols - 4, 68));
+    const scrollW = w - 2;
+    const contentW = Math.max(12, scrollW - 3);
+    const textW = Math.max(8, contentW - 2);
+    const scrollItems = [];
+    let ry = 0;
+
+    const pushItems = (list, bulletColor, prefixId) => {
+      list.forEach((item, idx) => {
+        const lines = wrapWords(item.text, textW);
+        lines.forEach((line, li) => {
+          scrollItems.push({
+            id: `${prefixId}-${idx}-${li}`,
+            type: 'rich',
+            x: 1,
+            y: ry++,
+            width: contentW,
+            runs: [
+              { text: li === 0 ? '• ' : '  ', color: bulletColor },
+              { text: line, color: PALETTE.foreground },
+            ],
+          });
+        });
+        ry++;
+      });
+    };
+
+    if (showNewSection) {
+      scrollItems.push({
+        id: 'help-hdr-new',
+        type: 'text',
+        x: 1,
+        y: ry++,
+        width: contentW,
+        text: 'НОВОЕ',
+        color: PALETTE.positive,
+      });
+      ry++;
+      pushItems(newItems, PALETTE.positive, 'help-new');
+      if (regularItems.length) {
+        scrollItems.push({
+          id: 'help-div',
+          type: 'text',
+          x: 1,
+          y: ry++,
+          width: contentW,
+          text: '─'.repeat(contentW),
+          color: PALETTE.line,
+        });
+        ry++;
+        scrollItems.push({
+          id: 'help-hdr-rest',
+          type: 'text',
+          x: 1,
+          y: ry++,
+          width: contentW,
+          text: 'ОСТАЛЬНОЕ',
+          color: PALETTE.muted,
+        });
+        ry++;
+        pushItems(regularItems, PALETTE.muted, 'help-old');
+      }
+    } else {
+      pushItems(regularItems, PALETTE.positive, 'help-it');
+    }
+
+    const contentRows = Math.max(1, ry - 1);
+    const h = Math.max(9, Math.min(state.rows - 2, contentRows + 6));
+    const scrollH = Math.max(3, h - 5);
+    const x = Math.floor((state.cols - w) / 2);
+    const y = Math.max(1, Math.floor((state.rows - h) / 2));
+    const closeHelp = () => ctx.closeHelpModal?.();
+    const okTxt = '[понятно]';
+
+    return {
+      id: 'modal-overlay',
+      type: 'overlay',
+      x,
+      y,
+      width: w,
+      height: h,
+      label: 'справка',
+      onDismiss: closeHelp,
+      items: [
+        {
+          id: 'help-box',
+          type: 'box',
+          x: 0,
+          y: 0,
+          width: w,
+          height: h,
+          title: 'справка',
+          color: PALETTE.positive,
+        },
+        modalCloseBtn('help-close', w, closeHelp),
+        {
+          id: 'help-scroll',
+          type: 'scroll',
+          x: 2,
+          y: 2,
+          width: scrollW,
+          height: scrollH,
+          label: 'справка',
+          contentRows: Math.max(scrollH, contentRows),
+          items: scrollItems,
+        },
+        {
+          id: 'help-ok',
+          type: 'button',
+          x: Math.max(2, w - textWidth(okTxt) - 2),
+          y: h - 2,
+          text: okTxt,
+          color: PALETTE.positive,
+          label: 'закрыть справку',
+          onActivate: closeHelp,
+        },
+      ],
     };
   }
 

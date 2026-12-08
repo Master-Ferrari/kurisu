@@ -407,12 +407,22 @@ export async function handleDeviceAndMetaRoutes({
       agyEnabled: adminService.hasAgyAccess(owner),
       agyInstalled: agyEngine.isAvailable(),
       desktopLatestVersion: DESKTOP_LATEST_VERSION,
+      helpSeenId: db.getHelpSeenId(owner),
       folder,
       activeDevices,
       pairedDevices,
       devices,
       thinkingDefault: openclawConfig?.agents?.defaults?.thinkingDefault || "medium",
     });
+    return true;
+  }
+
+  // POST /app/api/help/seen
+  if (req.method === "POST" && pathname === "/app/api/help/seen") {
+    const body = await readJsonBody(req);
+    const seenId = Math.max(0, Math.floor(Number(body?.seenId) || 0));
+    const saved = db.markHelpSeen(owner, seenId);
+    sendJson(res, 200, { ok: true, helpSeenId: saved });
     return true;
   }
 

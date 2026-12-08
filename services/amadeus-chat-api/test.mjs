@@ -1719,6 +1719,22 @@ test("5. Full HTTP + SSE + Bi-directional Telegram + Capability Gating integrati
       owner: USER_OWNER,
     });
     assert.equal(crossRead.status, 404);
+
+    // G. Per-owner help seen tracking in DB (/app/api/me + POST /app/api/help/seen)
+    const meBefore = await apiCall(port, "GET", "/app/api/me");
+    assert.equal(meBefore.status, 200);
+    assert.equal(meBefore.data.helpSeenId, 0);
+    const mark4 = await apiCall(port, "POST", "/app/api/help/seen", { body: { seenId: 4 } });
+    assert.equal(mark4.status, 200);
+    assert.equal(mark4.data.helpSeenId, 4);
+    const markOlder = await apiCall(port, "POST", "/app/api/help/seen", { body: { seenId: 2 } });
+    assert.equal(markOlder.status, 200);
+    assert.equal(markOlder.data.helpSeenId, 4);
+    const meAfter = await apiCall(port, "GET", "/app/api/me");
+    assert.equal(meAfter.data.helpSeenId, 4);
+    const otherMe = await apiCall(port, "GET", "/app/api/me", { owner: USER_OWNER });
+    assert.equal(otherMe.status, 200);
+    assert.equal(otherMe.data.helpSeenId, 0);
   } finally {
     shutdown();
     await new Promise((r) => server.close(r));
