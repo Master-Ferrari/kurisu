@@ -239,4 +239,38 @@ test('createHeaderContextTracker holds previous value during work, updates every
   assert.equal(tracker.nextDueAt(['s1'], base + 500_000), null);
 });
 
+test('PaneLayout serialize/restore preserves multi-pane arrangement, ratios, active pane, and rejects invalid shapes', () => {
+  const original = new PaneLayout();
+  original.fitArea(140, 50, 8);
+  const p2 = original.add({ axis: 'x', side: 1, target: 1 });
+  const p3 = original.add({ axis: 'y', side: 1, target: p2 });
+  original.active = p3;
+  original.focusCell = 3;
+  original.ratio = { x: 0.38, y: 0.62 };
+
+  const snap = original.serialize();
+  const restored = new PaneLayout();
+  assert.equal(restored.restore(snap), true);
+  assert.deepEqual(restored.cells, [1, 2, 1, 3]);
+  assert.equal(restored.active, 3);
+  assert.equal(restored.focusCell, 3);
+  assert.deepEqual(restored.ratio, { x: 0.38, y: 0.62 });
+  assert.equal(restored.nextId, 4);
+
+  // Can still add a 4th pane cleanly after restore
+  restored.fitArea(140, 50, 8);
+  const p4 = restored.add(restored.nextChoice());
+  assert.equal(p4, 4);
+
+  // Rejects L-shaped, diagonal, wrong length, or malformed snapshots
+  const invalid = new PaneLayout();
+  assert.equal(invalid.restore({ cells: [1, 1, 1, 2] }), false);
+  assert.equal(invalid.restore({ cells: [1, 2, 2, 1] }), false);
+  assert.equal(invalid.restore({ cells: [1, 2, 3] }), false);
+  assert.equal(invalid.restore({ cells: [0, 1, 1, 1] }), false);
+  assert.equal(invalid.restore(null), false);
+  assert.deepEqual(invalid.cells, [1, 1, 1, 1]);
+});
+
+
 

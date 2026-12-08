@@ -1615,7 +1615,11 @@ frame = new FrameMono({
 const paneDrag = installPaneDrag(frame, {
   workspace: () => state.screen === 'main' && !state.modal && !visiblePairing() ? paneGeometry : null,
   moves: id => layout.moves(id),
-  commit: (id, destination) => layout.movePane(id, destination),
+  commit: (id, destination) => {
+    const moved = layout.movePane(id, destination);
+    if (moved) savePaneLayout();
+    return moved;
+  },
   redraw: draw,
 });
 
@@ -2768,6 +2772,126 @@ function rememberSelection() {
   }
 }
 
+let paneLayoutRestoredOwner = null;
+let restoringPaneLayout = false;
+let pendingSavedPaneViews = null;
+let hasSavedPaneLayout = false;
+let paneLayoutSaveTimer = null;
+
+function paneLayoutPrefKey(owner = state.me?.owner) {
+  return owner ? `amadeus.paneLayout.${owner}` : '';
+}
+
+function serializePaneViews() {
+  const out = {};
+  for (const id of layout.ids) {
+    const pane = panes.get(id);
+    if (!pane) continue;
+    const spec = { rightView: pane.rightView || 'chat' };
+    if (spec.rightView === 'chat') {
+      if (pane.activeKey) spec.activeKey = pane.activeKey;
+    } else if (spec.rightView === 'artifacts') {
+      spec.artifactsTab = pane.artifactsTab === 'files' ? 'files' : 'media';
+    } else if (spec.rightView === 'storage') {
+      spec.storageRoot = pane.storage?.currentRoot || 'cloud';
+      spec.storageRel = pane.storage?.currentRel || '.';
+    }
+    out[String(id)] = spec;
+  }
+  return out;
+}
+
+function savePaneLayout({ debounce = false } = {}) {
+  if (restoringPaneLayout || !state.me?.owner) return;
+  const write = () => {
+    paneLayoutSaveTimer = null;
+    if (restoringPaneLayout || !state.me?.owner) return;
+    const key = paneLayoutPrefKey(state.me.owner);
+    if (!key) return;
+    savePref(key, JSON.stringify({
+      layout: layout.serialize(),
+      panes: serializePaneViews(),
+    }));
+  };
+  clearTimeout(paneLayoutSaveTimer);
+  if (debounce) {
+    paneLayoutSaveTimer = setTimeout(write, 120);
+  } else {
+    write();
+  }
+}
+
+function restoreSavedPaneLayout(owner) {
+  pendingSavedPaneViews = null;
+  hasSavedPaneLayout = false;
+  if (!owner) return false;
+  let saved = null;
+  try {
+    saved = JSON.parse(loadPref(paneLayoutPrefKey(owner), 'null'));
+  } catch {
+    return false;
+  }
+  if (!saved || typeof saved !== 'object') return false;
+  const nextLayout = new PaneLayout();
+  if (!nextLayout.restore(saved.layout)) return false;
+  for (const pane of panes.values()) releasePane(pane);
+  panes.clear();
+  layout = nextLayout;
+  editingLayout = false;
+  for (const id of layout.ids) createPane(id);
+  state = panes.get(layout.active) || panes.get(layout.ids[0]);
+  hasSavedPaneLayout = true;
+  pendingSavedPaneViews = saved.panes && typeof saved.panes === 'object' ? saved.panes : {};
+  return true;
+}
+
+async function restorePendingPaneViews(epoch) {
+  if (!hasSavedPaneLayout) return false;
+  const savedPanes = pendingSavedPaneViews;
+  pendingSavedPaneViews = null;
+  if (!savedPanes || typeof savedPanes !== 'object') return true;
+  const targetActiveId = layout.active;
+  const keepNarrow = isMobileClient() && state.narrowSidebarOpen;
+  const tasks = [];
+  restoringPaneLayout = true;
+  try {
+    for (const id of layout.ids) {
+      const spec = savedPanes[String(id)];
+      if (!spec || typeof spec !== 'object') continue;
+      const pane = panes.get(id);
+      if (!pane) continue;
+      layout.active = id;
+      state = pane;
+      if (spec.rightView === 'storage') {
+        tasks.push(openStorageView(spec.storageRel || '.', '', spec.storageRoot || 'cloud'));
+      } else if (spec.rightView === 'artifacts') {
+        tasks.push(openArtifactsView(spec.artifactsTab || 'media'));
+      } else if (spec.rightView === 'console') {
+        if (state.me?.consoleEnabled) openConsoleView();
+      } else if (spec.rightView === 'chat' && spec.activeKey) {
+        if (spec.activeKey === selfChatKey() || state.sessions.some((s) => s.key === spec.activeKey)) {
+          tasks.push(selectSession(spec.activeKey));
+        }
+      }
+    }
+  } finally {
+    layout.active = panes.has(targetActiveId) ? targetActiveId : layout.ids[0];
+    state = panes.get(layout.active);
+    if (keepNarrow) state.narrowSidebarOpen = true;
+    restoringPaneLayout = false;
+  }
+  draw();
+  if (tasks.length) await Promise.allSettled(tasks);
+  if (epoch !== state.authEpoch || !state.authed) return true;
+  if (panes.size === 1 && !state.activeKey && state.rightView === 'chat' && state.sessions.length && !isMobileClient()) {
+    await selectSession(state.sessions[0].key);
+  } else if (state.activeKey && state.rightView === 'chat') {
+    syncDesktopFolderForSession(activeSession());
+  }
+  savePaneLayout();
+  return true;
+}
+
 function activatePane(id) {
   if (id === state.paneId || !panes.has(id)) return;
   rememberSelection();
@@ -2778,6 +2902,7 @@ function activatePane(id) {
   state.composerClearFlag = true;
   const session = activeSession();
   if (session && state.rightView === 'chat') syncDesktopFolderForSession(session);
+  savePaneLayout();
   draw();
   const el = frame.getNode('composer')?.el;
   if (el && state.selection) {
@@ -2806,6 +2931,7 @@ function openInNewPane(openFn) {
   editingLayout = false;
   activatePane(id);
   openFn();
+  savePaneLayout();
   return true;
 }
 
@@ -2816,6 +2942,7 @@ function closePane(id) {
   if (layout.active !== state.paneId) activatePane(layout.active);
   releasePane(pane);
   panes.delete(id);
+  savePaneLayout();
   draw();
 }
 
@@ -2912,6 +3039,7 @@ function buildPaneWorkspace(rect, consoleRects = null) {
     items.push({ id: 'pane-divider-' + divider.axis, type: 'splitter', ...divider, color: PALETTE.dim,
       onDrag: coordinate => {
         layout.moveDivider(divider.axis, coordinate, grid);
+        savePaneLayout({ debounce: true });
         draw();
       } });
   }
@@ -2926,6 +3054,7 @@ function buildPaneWorkspace(rect, consoleRects = null) {
         if (!id) return;
         createPane(id);
         editingLayout = false;
+        savePaneLayout();
         draw();
       } });
   }
@@ -4090,6 +4219,11 @@ async function logoutApp() {
   headerContext.clear();
   clearTimeout(headerContextTimer);
   headerContextTimer = null;
+  clearTimeout(paneLayoutSaveTimer);
+  paneLayoutSaveTimer = null;
+  paneLayoutRestoredOwner = null;
+  pendingSavedPaneViews = null;
+  hasSavedPaneLayout = false;
   for (const pane of panes.values()) releasePane(pane);
   panes.clear();
   layout = new PaneLayout();
@@ -4938,6 +5072,7 @@ function clearDeletedChat(key) {
     pane.streamingStatus = '';
     clearedActive ||= pane === state && pane.rightView === 'chat';
   }
+  savePaneLayout();
   return clearedActive;
 }
 
@@ -5118,6 +5253,7 @@ async function selectSession(key, opts = {}) {
   pane.navigation.visit('chat', key);
   pane.rightView = 'chat';
   pane.activeKey = key;
+  savePaneLayout();
   const selected = activeSession(pane);
   if (selected) syncSessionHeaderContext(selected);
   if (selected?.engineThreadId && !selected.legacy && !selected.hasActiveRun && !selected.contextMeasuredAt) {
@@ -6523,6 +6659,7 @@ function openConsoleView() {
   state.narrowSidebarOpen = false;
   state.navigation.visit('console');
   state.rightView = 'console';
+  savePaneLayout();
   draw();
   if (!state.console.session) {
     loadConsoleDevices(state);
@@ -6542,6 +6679,7 @@ async function openArtifactsView(tab = null) {
   } else if (state.artifactsTab !== 'files') {
     state.artifactsTab = 'media';
   }
+  savePaneLayout();
   draw();
   await loadArtifacts();
 }
@@ -6552,6 +6690,9 @@ async function openStorageView(relPath = null, highlightRel = '', root = null) {
   state.rightView = 'storage';
   const r = root !== null && root !== undefined ? root : (relPath !== null && relPath !== undefined ? 'cloud' : (state.storage.currentRoot || 'cloud'));
   const dir = relPath !== null && relPath !== undefined ? relPath : (state.storage.currentRel || '.');
+  state.storage.currentRoot = r;
+  state.storage.currentRel = dir;
+  savePaneLayout();
   draw();
   await loadStorageDir(dir, highlightRel, r);
 }
@@ -7628,6 +7769,7 @@ document.addEventListener('visibilitychange', () => {
 });
 window.addEventListener('beforeunload', () => {
   flushActiveDraft({ keepalive: true });
+  savePaneLayout();
 });
 
 // Global two-finger pinch-to-zoom gesture on touch devices: gradually changes font size anywhere in the app
@@ -7875,6 +8017,10 @@ async function loadAuthenticatedData({ epoch = state.authEpoch, openWorkspaceIfP
   state.authed = true;
   state.authChecking = false;
   applyMe(meRes);
+  if (paneLayoutRestoredOwner !== state.me.owner) {
+    paneLayoutRestoredOwner = state.me.owner;
+    restoreSavedPaneLayout(state.me.owner);
+  }
   if (!state.pcMount?.connected && state.pcMount?.match && !state.pendingPairing) pollPendingPairing();
   lastMeCheck = Date.now();
   if (state.me.thinkingDefault) state.thinking = state.me.thinkingDefault;
@@ -7905,7 +8051,9 @@ async function loadAuthenticatedData({ epoch = state.authEpoch, openWorkspaceIfP
   try {
     await refreshSessions();
     if (epoch !== state.authEpoch || !state.authed) return true;
-    if (state.sessions.length && !state.activeKey && !isMobileClient()) {
+    const restored = await restorePendingPaneViews(epoch);
+    if (epoch !== state.authEpoch || !state.authed) return true;
+    if (!restored && state.sessions.length && !state.activeKey && !isMobileClient()) {
       await selectSession(state.sessions[0].key);
     }
   } catch {} finally {

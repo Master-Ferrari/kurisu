@@ -33,6 +33,45 @@ export class PaneLayout {
 
   get ids() { return [...new Set(this.cells)]; }
 
+  serialize() {
+    return {
+      cells: [...this.cells],
+      active: this.active,
+      focusCell: this.focusCell,
+      ratio: {
+        x: Math.round(this.ratio.x * 10000) / 10000,
+        y: Math.round(this.ratio.y * 10000) / 10000,
+      },
+      lastAxis: this.lastAxis,
+    };
+  }
+
+  restore(raw) {
+    if (!raw || typeof raw !== 'object' || !Array.isArray(raw.cells) || raw.cells.length !== 4) return false;
+    const cells = raw.cells.map(Number);
+    if (cells.some(id => !Number.isInteger(id) || id < 1)) return false;
+    const ids = [...new Set(cells)];
+    for (const id of ids) {
+      const count = cells.filter(n => n === id).length;
+      const b = this.bounds(id, cells);
+      if ((b.endX - b.x) * (b.endY - b.y) !== count) return false;
+    }
+    const clampRatio = (v) => (Number.isFinite(v) ? Math.max(0.1, Math.min(0.9, v)) : 0.5);
+    this.cells = cells;
+    this.active = ids.includes(Number(raw.active)) ? Number(raw.active) : cells[0];
+    const fc = Number(raw.focusCell);
+    this.focusCell = Number.isInteger(fc) && fc >= 0 && fc < 4 && cells[fc] === this.active
+      ? fc
+      : cells.indexOf(this.active);
+    this.ratio = {
+      x: clampRatio(Number(raw.ratio?.x)),
+      y: clampRatio(Number(raw.ratio?.y)),
+    };
+    this.lastAxis = raw.lastAxis === 'y' ? 'y' : 'x';
+    this.nextId = Math.max(...ids) + 1;
+    return true;
+  }
+
   sidebarWidth(cols, viewportWidth, cellWidth, preferred) {
     const minCols = minPaneCols(cellWidth);
     const split = this.cells[0] !== this.cells[1] || this.cells[2] !== this.cells[3];
