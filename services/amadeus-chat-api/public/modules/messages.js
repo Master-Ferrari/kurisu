@@ -112,37 +112,6 @@ function playbackTime(seconds) {
   return Math.floor(whole / 60) + ':' + String(whole % 60).padStart(2, '0');
 }
 
-const DECORATIVE_TEXT_RE = /^[╭╮╰╯│├┤┬┴┼─━═\s]+$/;
-
-function pushSelectableRegion(items, id, startIdx, startY, endY) {
-  const lines = [];
-  for (let i = startIdx; i < items.length; i++) {
-    const row = items[i];
-    if (!row || row.hitOnly) continue;
-    if (row.type === 'rich' && Array.isArray(row.runs)) {
-      const runs = row.runs;
-      const inset = runs[0]?.decoration ? textWidth(runs[0].text) : 0;
-      const text = (inset ? runs.slice(1) : runs).map((run) => run.text).join('');
-      if (text.trim()) {
-        lines.push({ x: row.x + inset, y: row.y - startY, text: fitText(text, (row.width || textWidth(text)) - inset) });
-      }
-    } else if (row.type === 'text' && typeof row.text === 'string') {
-      if (!row.text.trim() || DECORATIVE_TEXT_RE.test(row.text)) continue;
-      lines.push({ x: row.x, y: row.y - startY, text: fitText(row.text, row.width || textWidth(row.text)) });
-    }
-  }
-  if (lines.length) {
-    items.push({
-      id,
-      type: 'selectableText',
-      x: 0,
-      y: startY,
-      height: Math.max(1, endY - startY),
-      lines,
-    });
-  }
-}
-
 function addMessageFooter(items, idx, y, innerW, alignRight, color, menu, media, timestamp, toggle) {
   const edge = alignRight ? Math.max(4, innerW - 2) : 1;
   const available = alignRight ? edge : Math.max(1, innerW - 2);
@@ -461,14 +430,11 @@ export function buildMessageItems(ctx, innerW, viewH) {
         (hl.timestamp && m.timestamp && Number(hl.timestamp) === Number(m.timestamp) && String(m.text || '').trim() === String(hl.text || '').trim()));
     rowMap.push({ idx, entryId: m.entryId || '', timestamp: Number(m.timestamp || 0), text: String(m.text || '').trim(), y });
     if (m.kind === 'compaction' && m.role === 'system') {
-      const cStartIdx = items.length;
-      const cStartY = y;
       const lines = wrapWords(m.text || m.liveStatus, contentW);
       for (const [i, line] of lines.entries()) {
         items.push({ id: `compact-${idx}-${i}`, type: 'text', x: 1, y: y++, width: contentW,
           text: line, color: PALETTE.muted });
       }
-      pushSelectableRegion(items, `mselect-compact-${idx}`, cStartIdx, cStartY, y);
       y++;
       continue;
     }
@@ -608,8 +574,6 @@ export function buildMessageItems(ctx, innerW, viewH) {
       const toolsSummary = formatToolsSummary(m.tools);
       const metaW = Math.max(12, innerW - 4);
       if (toolsSummary) {
-        const tStartIdx = items.length;
-        const tStartY = y;
         const toolLines = wrapWords(toolsSummary, metaW);
         for (let ti = 0; ti < toolLines.length; ti++) {
           items.push({
@@ -625,7 +589,6 @@ export function buildMessageItems(ctx, innerW, viewH) {
           });
           y++;
         }
-        pushSelectableRegion(items, `mselect-tools-${idx}`, tStartIdx, tStartY, y);
       }
       const execList = Array.isArray(m.execs) ? m.execs.filter((e) => e && e.cmd) : [];
       if (execList.length) {
@@ -857,7 +820,6 @@ export function buildMessageItems(ctx, innerW, viewH) {
       items.length = writeAt;
       y = end;
     }
-    pushSelectableRegion(items, `mselect-${bodyKey}`, firstBodyItem, bodyStartY, y);
 
     const foldButton = canFold ? {
       id: `mfold-${idx}`, type: 'button', text: expanded ? '[свернуть]' : '[показать целиком]',
@@ -878,8 +840,6 @@ export function buildMessageItems(ctx, innerW, viewH) {
         : elapsed;
       const spinGlyph = m.liveSpin || '◐';
       const statusLines = wrapWords(rawBody, Math.max(10, bodyW - 2));
-      const stStartIdx = items.length;
-      const stStartY = y;
       statusLines.forEach((line, li) => {
         const prefix = li === 0 ? `${spinGlyph} ` : '  ';
         items.push(
@@ -888,7 +848,6 @@ export function buildMessageItems(ctx, innerW, viewH) {
         );
         y++;
       });
-      pushSelectableRegion(items, `mselect-status-${bodyKey}`, stStartIdx, stStartY, y);
     };
 
     // Separate checklist steps with a crossbar off the side rail (├─); fold toggle moves into this crossbar when steps exist.
@@ -898,21 +857,11 @@ export function buildMessageItems(ctx, innerW, viewH) {
         y,
         innerW,
         color: railColor,
-        labelColor: PALETTE.muted,
         toggle: foldButton,
         measure: textWidth,
       });
       items.push(...divider.items);
       y = divider.nextY;
-      const stepsStartIdx = items.length;
-      const stepsStartY = y;
-      if (!divider.placedLabel) {
-        items.push(
-          { id: `mst-hr-${idx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
-          { id: `mst-h-${idx}`, type: 'text', x: 3, y, width: bodyW, text: 'шаги:', color: PALETTE.muted }
-        );
-        y++;
-      }
       const stepTextW = Math.max(8, bodyW - 4);
       m.steps.forEach((st, si) => {
         const icon =
@@ -956,7 +905,6 @@ export function buildMessageItems(ctx, innerW, viewH) {
           y++;
         });
       });
-      pushSelectableRegion(items, `mselect-steps-${bodyKey}`, stepsStartIdx, stepsStartY, y);
       renderLiveStatus();
     } else {
       renderLiveStatus();

@@ -343,21 +343,17 @@ test('console favorites add, deduplicate, reorder with arrows, remove, and rende
   assert.equal(empty.items[0].text, 'нет сохранённых команд');
 });
 
-test('buildStepsDividerItems places crossbar with fold button and steps label cleanly across widths', () => {
+test('buildStepsDividerItems places crossbar with optional fold button cleanly across widths', () => {
   const toggle = { id: 'mfold-0', type: 'button', text: '[показать целиком]' };
-  const wide = buildStepsDividerItems({ idx: 0, y: 20, innerW: 70, color: '#6e5882', labelColor: '#9b83ad', toggle });
+  const wide = buildStepsDividerItems({ idx: 0, y: 20, innerW: 70, color: '#6e5882', toggle });
   assert.equal(wide.nextY, 21);
-  assert.equal(wide.placedLabel, true);
-  assert.equal(wide.items.map((i) => i.text).join(''), '├─[показать целиком]─ шаги ──────');
+  assert.equal(wide.items.map((i) => i.text).join(''), '├─[показать целиком]────────');
 
-  const noFold = buildStepsDividerItems({ idx: 1, y: 10, innerW: 70, color: '#6e5882', labelColor: '#9b83ad' });
-  assert.equal(noFold.placedLabel, true);
+  const noFold = buildStepsDividerItems({ idx: 1, y: 10, innerW: 70, color: '#6e5882' });
   assert.equal(noFold.items[0].text, '├─');
-  assert.equal(noFold.items[1].text, ' шаги ');
-  assert.equal(noFold.items.map((i) => i.text).join('').length, 28);
+  assert.equal(noFold.items.map((i) => i.text).join(''), '├' + '─'.repeat(27));
 
-  const narrow = buildStepsDividerItems({ idx: 2, y: 20, innerW: 26, color: '#6e5882', labelColor: '#9b83ad', toggle });
-  assert.equal(narrow.placedLabel, false);
+  const narrow = buildStepsDividerItems({ idx: 2, y: 20, innerW: 26, color: '#6e5882', toggle });
   assert.equal(narrow.items.some((i) => i.id === 'mfold-0'), true);
   assert.equal(narrow.items.map((i) => i.text).join(''), '├─[показать целиком]────');
 });

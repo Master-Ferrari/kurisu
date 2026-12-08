@@ -293,7 +293,7 @@ export function createHeaderContextTracker({ intervalMs = HEADER_CONTEXT_INTERVA
   return { sync, get, nextDueAt, prune, clear };
 }
 
-export function buildStepsDividerItems({ idx, y, innerW, color, labelColor, toggle = null, measure = null }) {
+export function buildStepsDividerItems({ idx, y, innerW, color, toggle = null, measure = null }) {
   const widthOf = typeof measure === 'function' ? measure : (s) => [...String(s ?? '')].length;
   const edge = 1;
   const available = Math.max(1, innerW - 2);
@@ -305,22 +305,12 @@ export function buildStepsDividerItems({ idx, y, innerW, color, labelColor, togg
     x += width;
   };
   place({ id: `mst-dl-${idx}`, type: 'text', text: '├─' });
-  let placedLabel = false;
-  const labelPart = ' шаги ';
   if (toggle) {
     place(toggle);
-    if (x - edge + 1 + widthOf(labelPart) <= available) {
-      place({ id: `mst-dd-${idx}`, type: 'text', text: '─' });
-      place({ id: `mst-dt-${idx}`, type: 'text', text: labelPart }, labelColor);
-      placedLabel = true;
-    }
-  } else if (x - edge + widthOf(labelPart) <= available) {
-    place({ id: `mst-dt-${idx}`, type: 'text', text: labelPart }, labelColor);
-    placedLabel = true;
   }
   const used = x - edge;
   const target = Math.min(available, Math.max(used + 6, 28));
   const fill = Math.max(0, target - used);
   if (fill > 0) place({ id: `mst-df-${idx}`, type: 'text', text: '─'.repeat(fill) });
-  return { items, nextY: y + 1, placedLabel };
+  return { items, nextY: y + 1 };
 }
