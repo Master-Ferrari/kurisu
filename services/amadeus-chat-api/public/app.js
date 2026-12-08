@@ -30,8 +30,10 @@ import {
   TYPING_DOTS,
 } from './modules/constants.js';
 import {
+  createHeaderContextTracker,
   formatBytes,
   formatElapsedCompact,
+  formatHeaderContext,
   formatShortTime,
   getDeviceDisplayName,
   isDesktopOutdated,
@@ -2609,11 +2611,37 @@ function buildChatPane(pane, rightW, chatBoxH, headerReserve, headerInset) {
         const archX = moreX - textWidth(archive) - 2;
         title.width = archX - titleX - 2;
         items.push({ id: 'lbl-legacy-arch', type: 'text', x: archX, y: title.y, text: archive, color: PALETTE.dim });
-      } else if (!compact && s.readOnly) {
-        const tag = title.width >= 22 ? ' · только чтение' : ' · ro';
-        title.type = 'rich';
-        title.runs = [{ text: fitText(rawTitle, title.width - textWidth(tag), true), color: PALETTE.positive },
-          { text: tag, color: PALETTE.amber }];
+      } else {
+        if (!compact) {
+          syncSessionHeaderContext(s);
+          const ctxInfo = formatHeaderContext(headerContext.get(s.key), {
+            availWidth: moreX - titleX,
+            titleWidth: textWidth(rawTitle),
+            readOnly: Boolean(s.readOnly),
+            measure: textWidth,
+          });
+          if (ctxInfo) {
+            const ctxX = moreX - ctxInfo.width - 2;
+            title.width = Math.max(1, ctxX - titleX - 2);
+            items.push({
+              id: 'lbl-chat-context',
+              type: 'text',
+              x: ctxX,
+              y: title.y,
+              width: ctxInfo.width,
+              text: ctxInfo.text,
+              color: ctxInfo.pct >= 80 ? PALETTE.amber : PALETTE.muted,
+            });
+          }
+        }
+        if (!compact && s.readOnly) {
+          const tag = title.width >= 22 ? ' · только чтение' : ' · ro';
+          if (title.width > textWidth(tag) + 2) {
+            title.type = 'rich';
+            title.runs = [{ text: fitText(rawTitle, title.width - textWidth(tag), true), color: PALETTE.positive },
+              { text: tag, color: PALETTE.amber }];
+          }
+        }
       }
       items.push({ id: 'btn-chat-more', type: 'button', x: moreX, y: title.y, text: more,
         label: 'настройки диалога', color: compact ? PALETTE.muted : PALETTE.positive, onActivate: () => openChatSettings(s) });
@@ -3932,9 +3960,106 @@ function markDisplayedChatRead() {
     }).catch(() => {});
 }
 
+const headerContext = createHeaderContextTracker();
+const headerContextWarming = new Set();
+let headerContextTimer = null;
+
+function isSessionWorking(sessionKey) {
+  if (!sessionKey) return false;
+  const s = state.sessions.find((x) => x.key === sessionKey);
+  if (s?.hasActiveRun) return true;
+  for (const pane of panes.values()) {
+    if (pane.activeKey === sessionKey && pane.streamingRunId) return true;
+  }
+  return false;
+}
+
+function sessionRunStartedAt(session) {
+  if (!session?.key) return 0;
+  for (const pane of panes.values()) {
+    if (pane.activeKey === session.key && pane.streamingRunId && pane.streamingStartedAt) {
+      return pane.streamingStartedAt;
+    }
+  }
+  return Number(session.activeRunStartedAt || 0);
+}
+
+function isSessionOpenInAnyPane(sessionKey) {
+  if (!sessionKey) return false;
+  for (const pane of panes.values()) {
+    if (pane.rightView === 'chat' && pane.activeKey === sessionKey) return true;
+  }
+  return false;
+}
+
+function syncSessionHeaderContext(session, { force = false, now = Date.now() } = {}) {
+  if (!session || session.legacy || isLegacySessionKey(session.key) || session.key === selfChatKey()) return false;
+  return headerContext.sync(session, {
+    working: isSessionWorking(session.key),
+    force,
+    startedAt: sessionRunStartedAt(session),
+    now,
+  });
+}
+
+async function warmSessionContext(sessionKey, { force = false } = {}) {
+  if (!sessionKey || isLegacySessionKey(sessionKey) || sessionKey === selfChatKey()) return;
+  if (headerContextWarming.has(sessionKey)) return;
+  headerContextWarming.add(sessionKey);
+  try {
+    const usage = await api(`/app/api/sessions/context?key=${encodeURIComponent(sessionKey)}`);
+    const s = state.sessions.find((x) => x.key === sessionKey);
+    if (!s || !usage) return;
+    if (Number.isFinite(usage.contextUsed)) {
+      s.contextUsed = usage.contextUsed;
+      s.contextLimit = Number(usage.contextLimit || s.contextLimit || 0);
+      if (!s.contextMeasuredAt) s.contextMeasuredAt = Date.now();
+      if (syncSessionHeaderContext(s, { force }) && isSessionOpenInAnyPane(sessionKey)) draw();
+    }
+  } catch {
+  } finally {
+    headerContextWarming.delete(sessionKey);
+  }
+}
+
+function syncHeaderContextTimer() {
+  clearTimeout(headerContextTimer);
+  headerContextTimer = null;
+  if (state.screen !== 'main') return;
+  const now = Date.now();
+  const workingKeys = new Set();
+  for (const pane of panes.values()) {
+    if (pane.rightView !== 'chat' || !pane.activeKey) continue;
+    const s = activeSession(pane);
+    if (!s || s.legacy || isLegacySessionKey(s.key) || s.key === selfChatKey()) continue;
+    const working = isSessionWorking(s.key);
+    headerContext.sync(s, { working, startedAt: sessionRunStartedAt(s), now });
+    if (working) workingKeys.add(s.key);
+  }
+  if (!workingKeys.size) return;
+  const dueAt = headerContext.nextDueAt(workingKeys, now);
+  if (!dueAt) return;
+  headerContextTimer = setTimeout(() => {
+    headerContextTimer = null;
+    const tickNow = Date.now();
+    let changed = false;
+    for (const key of workingKeys) {
+      const s = state.sessions.find((x) => x.key === key);
+      if (!s) continue;
+      if (syncSessionHeaderContext(s, { now: tickNow })) changed = true;
+      if (isSessionWorking(key) && !Number.isFinite(s.contextUsed)) {
+        warmSessionContext(key, { force: true });
+      }
+    }
+    if (changed) draw();
+    else syncHeaderContextTimer();
+  }, Math.max(1000, dueAt - now + 25));
+}
+
 function draw() {
   paneGeometry = null;
   syncBlinkTimer();
+  syncHeaderContextTimer();
   const items = normalizeButtonColorsAndBounds(
     state.screen === 'splash' ? buildSplashItems() : buildMainItems()
   );
@@ -3962,6 +4087,9 @@ function draw() {
 
 async function logoutApp() {
   speechPlayer.stop();
+  headerContext.clear();
+  clearTimeout(headerContextTimer);
+  headerContextTimer = null;
   for (const pane of panes.values()) releasePane(pane);
   panes.clear();
   layout = new PaneLayout();
@@ -4261,6 +4389,13 @@ async function refreshSessions() {
   const previousSessions = state.sessions;
   state.sessions = data.sessions || [];
   const sessionKeys = new Set(state.sessions.map(s => s.key));
+  headerContext.prune(sessionKeys);
+  for (const s of state.sessions) {
+    syncSessionHeaderContext(s);
+    if (isSessionOpenInAnyPane(s.key) && s.engineThreadId && !s.legacy && !s.hasActiveRun && !s.contextMeasuredAt) {
+      warmSessionContext(s.key);
+    }
+  }
   for (const s of previousSessions) {
     if (!sessionKeys.has(s.key)) {
       for (const pane of panes.values()) pane.navigation.forgetChat(s.key);
@@ -4984,9 +5119,10 @@ async function selectSession(key, opts = {}) {
   pane.rightView = 'chat';
   pane.activeKey = key;
   const selected = activeSession(pane);
+  if (selected) syncSessionHeaderContext(selected);
   if (selected?.engineThreadId && !selected.legacy && !selected.hasActiveRun && !selected.contextMeasuredAt) {
     // Warm an older thread's counter before the settings window is opened.
-    api(`/app/api/sessions/context?key=${encodeURIComponent(key)}`).catch(() => {});
+    warmSessionContext(key);
   }
   pane.messages = [];
   pane.messageRowMap = [];
@@ -7113,9 +7249,32 @@ async function handleStreamEvent(eventName, rawData) {
         const session = state.sessions.find(s => s.key === p.sessionKey);
         if (session) {
           Object.assign(session, { contextUsed: p.contextUsed, contextLimit: p.contextLimit, contextMeasuredAt: p.contextMeasuredAt });
-          if (state.activeKey === p.sessionKey || state.modal?.sessionKey === p.sessionKey) draw();
+          const headerChanged = syncSessionHeaderContext(session);
+          if ((headerChanged && isSessionOpenInAnyPane(p.sessionKey)) || state.modal?.sessionKey === p.sessionKey) draw();
         }
         return;
+      }
+      if (p.action === 'sent') {
+        const session = state.sessions.find(s => s.key === p.sessionKey);
+        if (session) {
+          session.hasActiveRun = true;
+          if (!session.activeRunStartedAt) session.activeRunStartedAt = Date.now();
+          syncSessionHeaderContext(session);
+          syncHeaderContextTimer();
+        }
+      }
+      if (p.action === 'turn_completed') {
+        const session = state.sessions.find(s => s.key === p.sessionKey);
+        if (session) {
+          session.hasActiveRun = false;
+          if (syncSessionHeaderContext(session, { force: true }) && isSessionOpenInAnyPane(p.sessionKey)) draw();
+          if (isSessionOpenInAnyPane(p.sessionKey) && session.engineThreadId && !session.contextMeasuredAt) {
+            warmSessionContext(p.sessionKey, { force: true });
+          }
+        }
+      }
+      if (p.action === 'rewound' && isSessionOpenInAnyPane(p.sessionKey)) {
+        warmSessionContext(p.sessionKey, { force: true });
       }
       for (const pane of matching) {
         if (p.action === 'compacted' || (p.action === 'sent' && !pane.sendingInFlight)) refreshActiveHistory(false, pane);
@@ -7216,6 +7375,11 @@ async function handleStreamEvent(eventName, rawData) {
         if (p.errorMessage) showNotice('ошибка: ' + p.errorMessage);
       }
       await Promise.all(relevant.map(pane => refreshActiveHistory(true, pane)));
+      const doneSession = state.sessions.find(s => s.key === p.sessionKey);
+      if (doneSession) {
+        doneSession.hasActiveRun = false;
+        if (syncSessionHeaderContext(doneSession, { force: true }) && isSessionOpenInAnyPane(p.sessionKey)) draw();
+      }
       scheduleSessionsSync();
       if (p.state === 'final' && !stoppingSessions.has(p.sessionKey) && getQueueForSession(p.sessionKey).length) {
         await flushQueueForSession(p.sessionKey);

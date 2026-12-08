@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildPaneSheet } from './public/modules/pane-sheet.js';
 import { PaneLayout } from './public/modules/pane-layout.js';
+import {
+  HEADER_CONTEXT_INTERVAL_MS,
+  createHeaderContextTracker,
+  formatHeaderContext,
+} from './public/modules/formatters.js';
 
 const PALETTE = {
   positive: '#ffb4d1',
@@ -173,4 +178,65 @@ test('PaneLayout.nextChoice opens new panes when space exists and returns null w
   tiny.fitArea(45, 30, 8);
   assert.equal(tiny.nextChoice(), null);
 });
+
+test('formatHeaderContext adapts to available header width and hides when space is tight', () => {
+  const usage = { contextUsed: 42300, contextLimit: 200000 };
+
+  const wide = formatHeaderContext(usage, { availWidth: 60, titleWidth: 20 });
+  assert.equal(wide?.text, 'контекст: 42.3K/200.0K · 21%');
+  assert.equal(wide?.pct, 21);
+
+  const medium = formatHeaderContext(usage, { availWidth: 38, titleWidth: 20 });
+  assert.equal(medium?.text, '42.3K/200.0K · 21%');
+
+  const compact = formatHeaderContext(usage, { availWidth: 28, titleWidth: 20 });
+  assert.equal(compact?.text, '42.3K · 21%');
+
+  // Not enough space left for title -> hide completely
+  assert.equal(formatHeaderContext(usage, { availWidth: 24, titleWidth: 20 }), null);
+
+  // Without limit (e.g. empty dialog)
+  const noLim = formatHeaderContext({ contextUsed: 0, contextLimit: 0 }, { availWidth: 40, titleWidth: 12 });
+  assert.equal(noLim?.text, 'контекст: 0 ток.');
+
+  // Unknown usage -> null
+  assert.equal(formatHeaderContext({ contextUsed: null, contextLimit: 0 }, { availWidth: 80, titleWidth: 10 }), null);
+});
+
+test('createHeaderContextTracker holds previous value during work, updates every 3 min, and flushes on turn end', () => {
+  const tracker = createHeaderContextTracker();
+  const base = 1_000_000;
+  const sess = { key: 's1', engineThreadId: 't1', contextUsed: 10_000, contextLimit: 200_000 };
+
+  // Initial idle sync
+  assert.equal(tracker.sync(sess, { working: false, now: base }), true);
+  assert.deepEqual(tracker.get('s1'), { contextUsed: 10_000, contextLimit: 200_000 });
+
+  // Turn starts -> backend clears contextUsed to null, header keeps previous 10K
+  sess.contextUsed = null;
+  assert.equal(tracker.sync(sess, { working: true, startedAt: base + 1000, now: base + 1000 }), false);
+  assert.deepEqual(tracker.get('s1'), { contextUsed: 10_000, contextLimit: 200_000 });
+  assert.equal(tracker.nextDueAt(['s1'], base + 1000), base + 1000 + HEADER_CONTEXT_INTERVAL_MS);
+
+  // Live updates before 3 minutes do NOT change displayed header context
+  sess.contextUsed = 35_000;
+  assert.equal(tracker.sync(sess, { working: true, now: base + 1000 + 60_000 }), false);
+  assert.deepEqual(tracker.get('s1'), { contextUsed: 10_000, contextLimit: 200_000 });
+
+  // At 3 minutes of work, header refreshes to latest live value
+  sess.contextUsed = 52_000;
+  assert.equal(tracker.sync(sess, { working: true, now: base + 1000 + HEADER_CONTEXT_INTERVAL_MS }), true);
+  assert.deepEqual(tracker.get('s1'), { contextUsed: 52_000, contextLimit: 200_000 });
+
+  // Next update within the second 3-min window is throttled again
+  sess.contextUsed = 64_000;
+  assert.equal(tracker.sync(sess, { working: true, now: base + 1000 + HEADER_CONTEXT_INTERVAL_MS + 30_000 }), false);
+  assert.deepEqual(tracker.get('s1'), { contextUsed: 52_000, contextLimit: 200_000 });
+
+  // Turn finishes -> immediately flushes final context
+  assert.equal(tracker.sync(sess, { working: false, force: true, now: base + 1000 + HEADER_CONTEXT_INTERVAL_MS + 40_000 }), true);
+  assert.deepEqual(tracker.get('s1'), { contextUsed: 64_000, contextLimit: 200_000 });
+  assert.equal(tracker.nextDueAt(['s1'], base + 500_000), null);
+});
+
 

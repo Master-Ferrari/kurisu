@@ -167,3 +167,128 @@ export function getDeviceDisplayName(state) {
   if (fromPaired) return fromPaired;
   return state.platform === 'darwin' ? 'mac' : 'ПК';
 }
+
+export const HEADER_CONTEXT_INTERVAL_MS = 3 * 60 * 1000;
+
+export function formatHeaderContext(usage, { availWidth = 0, titleWidth = 0, readOnly = false, measure = null } = {}) {
+  if (!usage || !Number.isFinite(usage.contextUsed) || usage.contextUsed < 0) return null;
+  const used = usage.contextUsed;
+  const lim = Number(usage.contextLimit || 0);
+  const pct = lim > 0 ? Math.min(100, Math.round((used / lim) * 100)) : 0;
+  const usedStr = formatTokensShort(used);
+  const limStr = lim > 0 ? formatTokensShort(lim) : '';
+  const widthOf = typeof measure === 'function' ? measure : (str) => [...String(str ?? '')].length;
+  const roExtra = readOnly ? 6 : 0;
+  const baseTitle = Math.max(1, Number(titleWidth || 0));
+  const candidates = lim > 0
+    ? [
+        { text: `контекст: ${usedStr}/${limStr} · ${pct}%`, minTitle: Math.min(baseTitle, 16) + roExtra },
+        { text: `${usedStr}/${limStr} · ${pct}%`, minTitle: Math.min(baseTitle, 14) + roExtra },
+        { text: `${usedStr} · ${pct}%`, minTitle: Math.min(baseTitle, 12) + roExtra },
+      ]
+    : [
+        { text: `контекст: ${usedStr} ток.`, minTitle: Math.min(baseTitle, 16) + roExtra },
+        { text: `${usedStr} ток.`, minTitle: Math.min(baseTitle, 12) + roExtra },
+      ];
+  for (const cand of candidates) {
+    const width = widthOf(cand.text);
+    // Keep 2 spaces between title and context + 2 spaces before (···).
+    if (availWidth - width - 4 >= cand.minTitle) {
+      return { text: cand.text, width, pct };
+    }
+  }
+  return null;
+}
+
+export function createHeaderContextTracker({ intervalMs = HEADER_CONTEXT_INTERVAL_MS } = {}) {
+  const entries = new Map();
+
+  function alignedSyncAt(startedAt, now) {
+    const start = Number(startedAt || 0);
+    if (!start || start >= now) return now;
+    const elapsed = now - start;
+    return now - (elapsed % intervalMs);
+  }
+
+  function sync(session, { working = false, force = false, startedAt = 0, now = Date.now() } = {}) {
+    if (!session?.key) return false;
+    const liveUsed = !session.engineThreadId && !working
+      ? 0
+      : Number.isFinite(session.contextUsed) && session.contextUsed >= 0
+        ? session.contextUsed
+        : null;
+    const liveLimit = Number(session.contextLimit || 0);
+    const runStart = Number(startedAt || session.activeRunStartedAt || 0);
+    const prev = entries.get(session.key);
+
+    if (!prev) {
+      entries.set(session.key, {
+        contextUsed: liveUsed,
+        contextLimit: liveLimit,
+        lastRunSyncAt: working ? alignedSyncAt(runStart, now) : 0,
+        wasWorking: working,
+      });
+      return liveUsed !== null;
+    }
+
+    if (!prev.wasWorking && working) {
+      prev.wasWorking = true;
+      prev.lastRunSyncAt = alignedSyncAt(runStart, now);
+      if (force && liveUsed !== null && (prev.contextUsed !== liveUsed || prev.contextLimit !== liveLimit)) {
+        prev.contextUsed = liveUsed;
+        prev.contextLimit = liveLimit;
+        return true;
+      }
+      return false;
+    }
+
+    if (working && !force) {
+      if (now - prev.lastRunSyncAt < intervalMs) return false;
+      prev.lastRunSyncAt = now;
+      if (liveUsed !== null && (prev.contextUsed !== liveUsed || prev.contextLimit !== liveLimit)) {
+        prev.contextUsed = liveUsed;
+        prev.contextLimit = liveLimit;
+        return true;
+      }
+      return false;
+    }
+
+    prev.wasWorking = working;
+    prev.lastRunSyncAt = working ? now : 0;
+    if (liveUsed !== null && (prev.contextUsed !== liveUsed || prev.contextLimit !== liveLimit)) {
+      prev.contextUsed = liveUsed;
+      prev.contextLimit = liveLimit;
+      return true;
+    }
+    return false;
+  }
+
+  function get(sessionKey) {
+    const entry = entries.get(sessionKey);
+    if (!entry || !Number.isFinite(entry.contextUsed)) return null;
+    return { contextUsed: entry.contextUsed, contextLimit: entry.contextLimit };
+  }
+
+  function nextDueAt(workingKeys, now = Date.now()) {
+    let earliest = Infinity;
+    for (const key of workingKeys) {
+      const entry = entries.get(key);
+      if (!entry || !entry.wasWorking) continue;
+      const due = (entry.lastRunSyncAt || now) + intervalMs;
+      if (due < earliest) earliest = due;
+    }
+    return Number.isFinite(earliest) ? earliest : null;
+  }
+
+  function prune(validKeys) {
+    for (const key of entries.keys()) {
+      if (!validKeys.has(key)) entries.delete(key);
+    }
+  }
+
+  function clear() {
+    entries.clear();
+  }
+
+  return { sync, get, nextDueAt, prune, clear };
+}
