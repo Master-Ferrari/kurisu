@@ -7,7 +7,9 @@ import (
 	"io"
 	"net"
 	"os"
+	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -173,6 +175,109 @@ func TestLocalConsoleLifecycle(t *testing.T) {
 	}
 	if err := mgr.Write("sess-1", base64.StdEncoding.EncodeToString([]byte("x"))); err == nil {
 		t.Fatal("expected error writing to closed local console")
+	}
+}
+
+func TestLocalConsoleCloseKillsProcessTree(t *testing.T) {
+	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
+		t.Skip("native desktop platforms")
+	}
+	dir := t.TempDir()
+	pidRe := regexp.MustCompile(`CHILD_PID=([0-9]+)`)
+
+	var mu sync.Mutex
+	var killOut, keepOut strings.Builder
+	dsrSent := map[string]bool{}
+	childPIDCh := make(chan int, 1)
+	keepOKCh := make(chan struct{}, 1)
+
+	var mgr *localConsoleManager
+	mgr = newLocalConsoleManager(
+		func(id, dataBase64 string) {
+			raw, err := base64.StdEncoding.DecodeString(dataBase64)
+			if err != nil {
+				return
+			}
+			chunk := string(raw)
+			if strings.Contains(chunk, "\x1b[6n") {
+				mu.Lock()
+				already := dsrSent[id]
+				dsrSent[id] = true
+				mu.Unlock()
+				if !already {
+					_ = mgr.Write(id, base64.StdEncoding.EncodeToString([]byte("\x1b[1;1R")))
+				}
+			}
+			mu.Lock()
+			switch id {
+			case "sess-kill":
+				killOut.Write(raw)
+				if m := pidRe.FindStringSubmatch(killOut.String()); len(m) == 2 {
+					if pid, perr := strconv.Atoi(m[1]); perr == nil && pid > 0 {
+						select {
+						case childPIDCh <- pid:
+						default:
+						}
+					}
+				}
+			case "sess-keep":
+				keepOut.Write(raw)
+				if strings.Contains(keepOut.String(), "SIBLING_OK") {
+					select {
+					case keepOKCh <- struct{}{}:
+					default:
+					}
+				}
+			}
+			mu.Unlock()
+		},
+		nil,
+	)
+	defer mgr.CloseAll()
+
+	if err := mgr.Start(context.Background(), "sess-kill", "project", dir, 120, 30); err != nil {
+		t.Fatalf("Start sess-kill failed: %v", err)
+	}
+	if err := mgr.Start(context.Background(), "sess-keep", "project", dir, 120, 30); err != nil {
+		t.Fatalf("Start sess-keep failed: %v", err)
+	}
+
+	spawnCmd := "sleep 60 & echo \"CHILD_PID=$!\"\r"
+	keepCmd := "echo \"SIBLING\"\"_OK\"\r"
+	if runtime.GOOS == "windows" {
+		spawnCmd = "$p = Start-Process powershell.exe -ArgumentList '-NoProfile','-Command','Start-Sleep -Seconds 60' -NoNewWindow -PassThru; Write-Output ('CHILD_PID=' + $p.Id)\r"
+		keepCmd = "Write-Output ('SIBLING' + '_OK')\r"
+	}
+
+	if err := mgr.Write("sess-kill", base64.StdEncoding.EncodeToString([]byte(spawnCmd))); err != nil {
+		t.Fatalf("Write spawnCmd failed: %v", err)
+	}
+
+	var childPID int
+	select {
+	case childPID = <-childPIDCh:
+	case <-time.After(15 * time.Second):
+		mu.Lock()
+		got := killOut.String()
+		mu.Unlock()
+		t.Fatalf("timed out waiting for child PID; got %q", got)
+	}
+
+	mgr.Close("sess-kill")
+	if !waitProcessExited(childPID, 5*time.Second) {
+		t.Fatalf("child process %d survived console Close()", childPID)
+	}
+
+	if err := mgr.Write("sess-keep", base64.StdEncoding.EncodeToString([]byte(keepCmd))); err != nil {
+		t.Fatalf("Write keepCmd failed: %v", err)
+	}
+	select {
+	case <-keepOKCh:
+	case <-time.After(15 * time.Second):
+		mu.Lock()
+		got := keepOut.String()
+		mu.Unlock()
+		t.Fatalf("sibling console did not respond after closing sess-kill; got %q", got)
 	}
 }
 

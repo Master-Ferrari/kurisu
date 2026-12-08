@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 	"unsafe"
 
 	pty "github.com/aymanbagabas/go-pty"
@@ -145,11 +146,64 @@ func createEnvBlock(env []string) *uint16 {
 	return &buf[0]
 }
 
+func createKillOnCloseJob(proc windows.Handle) windows.Handle {
+	job, err := windows.CreateJobObject(nil, nil)
+	if err != nil || job == 0 {
+		return 0
+	}
+	var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	if _, err := windows.SetInformationJobObject(
+		job,
+		windows.JobObjectExtendedLimitInformation,
+		uintptr(unsafe.Pointer(&info)),
+		uint32(unsafe.Sizeof(info)),
+	); err != nil {
+		_ = windows.CloseHandle(job)
+		return 0
+	}
+	if err := windows.AssignProcessToJobObject(job, proc); err != nil {
+		_ = windows.CloseHandle(job)
+		return 0
+	}
+	return job
+}
+
+func createKillOnCloseJobForPID(pid int) windows.Handle {
+	if pid <= 0 {
+		return 0
+	}
+	proc, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(pid))
+	if err != nil || proc == 0 {
+		return 0
+	}
+	defer windows.CloseHandle(proc)
+	return createKillOnCloseJob(proc)
+}
+
+func waitProcessExited(pid int, timeout time.Duration) bool {
+	if pid <= 0 {
+		return true
+	}
+	h, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(pid))
+	if err != nil || h == 0 {
+		return true
+	}
+	defer windows.CloseHandle(h)
+	ms := uint32(timeout.Milliseconds())
+	if ms == 0 {
+		ms = 1
+	}
+	st, err := windows.WaitForSingleObject(h, ms)
+	return err == nil && st == windows.WAIT_OBJECT_0
+}
+
 type modernConPty struct {
 	dll        *conptyDLL
 	mu         sync.Mutex
 	hPC        uintptr
 	process    windows.Handle
+	job        windows.Handle
 	inFile     *os.File
 	outFile    *os.File
 	done       chan struct{}
@@ -193,27 +247,22 @@ func (p *modernConPty) Resize(width, height int) error {
 }
 
 func (p *modernConPty) Wait() error {
-	p.mu.Lock()
-	proc := p.process
-	p.mu.Unlock()
-	if proc != 0 {
-		_, _ = windows.WaitForSingleObject(proc, windows.INFINITE)
-	}
-	p.doneOnce.Do(func() { close(p.done) })
-	p.closeConPTY()
+	<-p.done
 	return nil
 }
 
 func (p *modernConPty) Close() error {
 	p.closeOnce.Do(func() {
-		p.doneOnce.Do(func() { close(p.done) })
 		p.mu.Lock()
 		proc := p.process
+		job := p.job
 		p.process = 0
+		p.job = 0
 		p.mu.Unlock()
-		if proc != 0 {
+		if job != 0 {
+			_ = windows.TerminateJobObject(job, 0)
+		} else if proc != 0 {
 			_ = windows.TerminateProcess(proc, 0)
-			_ = windows.CloseHandle(proc)
 		}
 		p.closeConPTY()
 		if p.inFile != nil {
@@ -221,6 +270,17 @@ func (p *modernConPty) Close() error {
 		}
 		if p.outFile != nil {
 			_ = p.outFile.Close()
+		}
+		select {
+		case <-p.done:
+		case <-time.After(2 * time.Second):
+		}
+		p.doneOnce.Do(func() { close(p.done) })
+		if job != 0 {
+			_ = windows.CloseHandle(job)
+		}
+		if proc != 0 {
+			_ = windows.CloseHandle(proc)
 		}
 	})
 	return nil
@@ -313,7 +373,7 @@ func startModernConPty(ctx context.Context, dll *conptyDLL, dir string, cols, ro
 	si.ProcThreadAttributeList = attrList.List()
 
 	var pi windows.ProcessInformation
-	flags := uint32(windows.EXTENDED_STARTUPINFO_PRESENT | windows.CREATE_UNICODE_ENVIRONMENT)
+	flags := uint32(windows.EXTENDED_STARTUPINFO_PRESENT | windows.CREATE_UNICODE_ENVIRONMENT | windows.CREATE_SUSPENDED)
 	err = windows.CreateProcess(
 		appPtr,
 		cmdLinePtr,
@@ -332,16 +392,37 @@ func startModernConPty(ctx context.Context, dll *conptyDLL, dir string, cols, ro
 		_ = windows.CloseHandle(outR)
 		return nil, err
 	}
+	job := createKillOnCloseJob(pi.Process)
+	if _, rerr := windows.ResumeThread(pi.Thread); rerr != nil {
+		if job != 0 {
+			_ = windows.TerminateJobObject(job, 0)
+			_ = windows.CloseHandle(job)
+		} else {
+			_ = windows.TerminateProcess(pi.Process, 0)
+		}
+		_ = windows.CloseHandle(pi.Process)
+		_ = windows.CloseHandle(pi.Thread)
+		_, _, _ = dll.closePseudoConsole.Call(hPC)
+		_ = windows.CloseHandle(inW)
+		_ = windows.CloseHandle(outR)
+		return nil, rerr
+	}
 	_ = windows.CloseHandle(pi.Thread)
 
 	p := &modernConPty{
 		dll:     dll,
 		hPC:     hPC,
 		process: pi.Process,
+		job:     job,
 		inFile:  os.NewFile(uintptr(inW), "conpty-in"),
 		outFile: os.NewFile(uintptr(outR), "conpty-out"),
 		done:    make(chan struct{}),
 	}
+	go func() {
+		_, _ = windows.WaitForSingleObject(pi.Process, windows.INFINITE)
+		p.doneOnce.Do(func() { close(p.done) })
+		p.closeConPTY()
+	}()
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -353,8 +434,13 @@ func startModernConPty(ctx context.Context, dll *conptyDLL, dir string, cols, ro
 }
 
 type fallbackWindowsPty struct {
-	terminal pty.Pty
-	cmd      *pty.Cmd
+	terminal  pty.Pty
+	cmd       *pty.Cmd
+	mu        sync.Mutex
+	job       windows.Handle
+	done      chan struct{}
+	doneOnce  sync.Once
+	closeOnce sync.Once
 }
 
 func (p *fallbackWindowsPty) Read(b []byte) (int, error) {
@@ -370,11 +456,26 @@ func (p *fallbackWindowsPty) Resize(width, height int) error {
 }
 
 func (p *fallbackWindowsPty) Wait() error {
-	return p.cmd.Wait()
+	err := p.cmd.Wait()
+	p.doneOnce.Do(func() { close(p.done) })
+	return err
 }
 
 func (p *fallbackWindowsPty) Close() error {
-	return p.terminal.Close()
+	p.closeOnce.Do(func() {
+		p.mu.Lock()
+		job := p.job
+		p.job = 0
+		p.mu.Unlock()
+		if job != 0 {
+			_ = windows.TerminateJobObject(job, 0)
+			_ = windows.CloseHandle(job)
+		} else if p.cmd != nil && p.cmd.Process != nil {
+			_ = p.cmd.Process.Kill()
+		}
+		_ = p.terminal.Close()
+	})
+	return nil
 }
 
 func startConsolePty(ctx context.Context, dir string, cols, rows int) (consolePty, error) {
@@ -397,5 +498,22 @@ func startConsolePty(ctx context.Context, dir string, cols, rows int) (consolePt
 		_ = terminal.Close()
 		return nil, errors.New("не удалось запустить терминал")
 	}
-	return &fallbackWindowsPty{terminal: terminal, cmd: cmd}, nil
+	var job windows.Handle
+	if cmd.Process != nil {
+		job = createKillOnCloseJobForPID(cmd.Process.Pid)
+	}
+	fp := &fallbackWindowsPty{
+		terminal: terminal,
+		cmd:      cmd,
+		job:      job,
+		done:     make(chan struct{}),
+	}
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = fp.Close()
+		case <-fp.done:
+		}
+	}()
+	return fp, nil
 }

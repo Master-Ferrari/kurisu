@@ -6,13 +6,36 @@ import (
 	"context"
 	"errors"
 	"os"
+	"sync"
+	"syscall"
+	"time"
 
 	pty "github.com/aymanbagabas/go-pty"
 )
 
+func waitProcessExited(pid int, timeout time.Duration) bool {
+	if pid <= 0 {
+		return true
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		err := syscall.Kill(pid, 0)
+		if errors.Is(err, syscall.ESRCH) {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
 type unixConsolePty struct {
-	terminal pty.Pty
-	cmd      *pty.Cmd
+	terminal  pty.Pty
+	cmd       *pty.Cmd
+	done      chan struct{}
+	doneOnce  sync.Once
+	closeOnce sync.Once
 }
 
 func (p *unixConsolePty) Read(b []byte) (int, error) {
@@ -28,11 +51,25 @@ func (p *unixConsolePty) Resize(width, height int) error {
 }
 
 func (p *unixConsolePty) Wait() error {
-	return p.cmd.Wait()
+	err := p.cmd.Wait()
+	p.doneOnce.Do(func() { close(p.done) })
+	return err
 }
 
 func (p *unixConsolePty) Close() error {
-	return p.terminal.Close()
+	p.closeOnce.Do(func() {
+		if p.cmd != nil && p.cmd.Process != nil {
+			pid := p.cmd.Process.Pid
+			if pid > 0 {
+				if pgid, err := syscall.Getpgid(pid); err == nil && pgid == pid {
+					_ = syscall.Kill(-pgid, syscall.SIGKILL)
+				}
+			}
+			_ = p.cmd.Process.Kill()
+		}
+		_ = p.terminal.Close()
+	})
+	return nil
 }
 
 func startConsolePty(ctx context.Context, dir string, cols, rows int) (consolePty, error) {
@@ -50,5 +87,17 @@ func startConsolePty(ctx context.Context, dir string, cols, rows int) (consolePt
 		_ = terminal.Close()
 		return nil, errors.New("не удалось запустить терминал")
 	}
-	return &unixConsolePty{terminal: terminal, cmd: cmd}, nil
+	p := &unixConsolePty{
+		terminal: terminal,
+		cmd:      cmd,
+		done:     make(chan struct{}),
+	}
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = p.Close()
+		case <-p.done:
+		}
+	}()
+	return p, nil
 }

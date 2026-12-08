@@ -244,7 +244,8 @@ function release({ notify = false, error = '' } = {}) {
     if (session.id && !session.closedLocally) {
       postToParent({ type: 'amadeus-console-local-close', sessionId: session.id });
     }
-  } else if (session?.id) {
+  } else if (session?.id && !session.closedRemotely) {
+    session.closedRemotely = true;
     fetch('/app/api/console/close', {
       method: 'POST', credentials: 'same-origin', keepalive: true,
       headers: { 'Content-Type': 'application/json' },
@@ -344,12 +345,13 @@ function connectLocal(sessionId) {
 
 async function connect(device, target) {
   if (current) release({ notify: false });
-  const session = { local: false, writes: Promise.resolve(), id: '', status: 'pending' };
+  const session = { local: false, writes: Promise.resolve(), id: '', status: 'pending', closedRemotely: false };
   current = session;
   try {
     const result = await request('open', { device, target });
     session.id = result.id;
     if (current !== session) { await request('close', { id: result.id }); return; }
+    postToParent({ type: 'amadeus-console-remote-id', sessionId: result.id });
     while (current === session) {
       const reply = await request('read', { id: session.id, status: session.status });
       if (current !== session) return;
@@ -408,6 +410,7 @@ window.addEventListener('message', (event) => {
     }
   } else if (msg.type === 'amadeus-console-disconnect') {
     if (current?.local) current.closedLocally = true;
+    if (current && !current.local && msg.alreadyClosed) current.closedRemotely = true;
     release({ notify: false });
   } else if (msg.type === 'amadeus-console-input') {
     if (current && current.status === 'ready' && typeof msg.text === 'string' && msg.text.length) {
