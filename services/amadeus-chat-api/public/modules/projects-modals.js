@@ -5,16 +5,32 @@ import { formatTokensShort } from './formatters.js';
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js';
 import { cloneMcpList, formatMcpSummary, sameMcpSelection } from './mcp-modal.js?v=3';
 
-function introFields(modal, y, width, draw) {
+function introFields(modal, y, width, draw, opts = {}) {
+  const {
+    height = 3,
+    labelWidth = width,
+    gap = 1,
+    onSubmit,
+  } = opts;
   return [
-    { id: 'intro-label', type: 'text', x: 3, y, width, text: 'вступительные слова', color: PALETTE.muted },
+    { id: 'intro-label', type: 'text', x: 3, y, width: labelWidth, text: 'вступительные слова', color: PALETTE.muted },
     {
-      id: 'intro-input', type: 'textarea', x: 3, y: y + 1, width, height: 3,
-      label: 'вступительные слова', value: modal.introWords || '',
-      onInput: value => {
+      id: 'intro-input',
+      type: 'textarea',
+      x: 3,
+      y: y + gap,
+      width,
+      height,
+      noUnderline: true,
+      enterNewline: true,
+      placeholder: 'добавить вступительные слова…',
+      label: 'вступительные слова',
+      value: modal.introWords || '',
+      onInput: (value) => {
         modal.introWords = value;
         draw();
       },
+      ...(onSubmit ? { onSubmit } : {}),
     },
   ];
 }
@@ -100,8 +116,9 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     const proj = (state.projects || []).find((p) => p.id === m.projectId);
     if (!proj) return null;
     m.introWords ??= proj.introWords || '';
+    const isIntroDirty = m.introWords !== (proj.introWords || '');
     const saveIntro = async () => {
-      if (m.busy) return;
+      if (m.busy || m.introWords === (proj.introWords || '')) return;
       const text = m.introWords;
       m.busy = true;
       draw();
@@ -111,10 +128,37 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
       draw();
     };
     const allInProjCount = (state.sessions || []).filter((s) => s.projectId === proj.id).length;
-    const w = Math.min(state.cols - 4, 48);
-    const h = 19;
+    const w = Math.min(state.cols - 4, 68);
+    const innerW = Math.max(12, w - 6);
+
+    const renTxt = '[переименовать]';
+    const defTxt = '[настроить стандартный чат]';
+    const saveTxt = '[сохранить]';
+    const disTxt = '[расформировать]';
+    const delTxt = '[удалить вместе с чатами]';
+
+    const topInline = textWidth(renTxt) + 2 + textWidth(defTxt) <= innerW;
+    const saveInline = textWidth('вступительные слова') + 2 + textWidth(saveTxt) <= innerW;
+    const botInline = textWidth(disTxt) + 2 + textWidth(delTxt) <= innerW;
+
+    const topRows = topInline ? 1 : 3;
+    const div1 = topRows + 3;
+    const introHeaderY = div1 + 2;
+    const introGap = saveInline ? 2 : 1;
+    const introInputY = introHeaderY + introGap;
+    const botRows = botInline ? 1 : 3;
+    const fixedH = introInputY + (saveInline ? 1 : 3) + botRows + 4;
+    const introH = Math.max(4, Math.min(10, state.rows - 4 - fixedH));
+    const div2 = introInputY + introH + (saveInline ? 1 : 3);
+    const botY = div2 + 2;
+    const h = div2 + botRows + 4;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.max(1, Math.floor((state.rows - h) / 2));
+
+    const saveX = saveInline ? w - 3 - textWidth(saveTxt) : 3;
+    const saveY = saveInline ? introHeaderY : introInputY + introH + 1;
+    const introLabelW = saveInline ? Math.max(8, saveX - 5) : innerW;
+
     return {
       id: 'modal-overlay',
       type: 'overlay',
@@ -137,6 +181,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           height: h,
           title: fitText(`проект · ${proj.name}`, w - 10, true),
           color: PALETTE.positive,
+          dividers: [div1, div2],
         },
         modalCloseBtn('pm-close', w),
         {
@@ -144,7 +189,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           type: 'button',
           x: 3,
           y: 2,
-          text: '[переименовать]',
+          text: renTxt,
           color: PALETTE.positive,
           onActivate: () => {
             state.modal = { kind: 'project-rename', projectId: proj.id, name: proj.name || '' };
@@ -155,9 +200,9 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
         {
           id: 'pm-def',
           type: 'button',
-          x: 3,
-          y: 4,
-          text: '[настроить стандартный чат]',
+          x: topInline ? 3 + textWidth(renTxt) + 2 : 3,
+          y: topInline ? 2 : 4,
+          text: defTxt,
           color: PALETTE.positive,
           onActivate: () => {
             state.modal = {
@@ -174,23 +219,28 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
             draw();
           },
         },
-        ...introFields(m, 6, w - 6, draw),
+        ...introFields(m, introHeaderY, innerW, draw, {
+          height: introH,
+          labelWidth: introLabelW,
+          gap: introGap,
+          onSubmit: saveIntro,
+        }),
         {
           id: 'pm-save-intro',
           type: 'button',
-          x: 3,
-          y: 10,
-          text: '[сохранить]',
-          disabled: m.busy || m.introWords === (proj.introWords || ''),
-          color: m.introWords === (proj.introWords || '') ? PALETTE.muted : PALETTE.positive,
+          x: saveX,
+          y: saveY,
+          text: saveTxt,
+          disabled: m.busy || !isIntroDirty,
+          color: isIntroDirty ? PALETTE.positive : PALETTE.muted,
           onActivate: saveIntro,
         },
         {
           id: 'pm-dis',
           type: 'button',
           x: 3,
-          y: 13,
-          text: '[расформировать]',
+          y: botY,
+          text: disTxt,
           color: PALETTE.muted,
           onActivate: async () => {
             state.modal = null;
@@ -201,9 +251,9 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
         {
           id: 'pm-del',
           type: 'button',
-          x: 3,
-          y: 15,
-          text: '[удалить вместе с чатами]',
+          x: botInline ? 3 + textWidth(disTxt) + 2 : 3,
+          y: botInline ? botY : botY + 2,
+          text: delTxt,
           color: PALETTE.muted,
           intent: 'danger',
           onActivate: () => {
@@ -325,7 +375,9 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     const agyY = agyInline ? codexY : codexY + 1;
     const modelY = canAgy ? agyY + 2 : 14;
     const tgY = modelY + (twoColMenus ? 2 : 4);
-    const totalH = tgY + 7;
+    const introY = tgY + 2;
+    const introH = Math.max(3, Math.min(6, state.rows - 4 - (introY + 3)));
+    const totalH = introY + introH + 3;
     const y = Math.max(1, Math.floor((state.rows - totalH) / 2));
     const createText = m.busy ? '[создание…]' : '[создать]';
     const cancelText = '[отменить]';
@@ -502,7 +554,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           label: `усердие: ${curThink || defaultThink}`,
           options: thinkOptions,
         },
-        ...introFields(m, tgY + 2, w - 6, draw),
+        ...introFields(m, introY, w - 6, draw, { height: introH }),
         {
           id: 'pc-tg',
           type: 'button',
