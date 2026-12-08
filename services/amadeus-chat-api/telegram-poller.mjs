@@ -164,6 +164,7 @@ export function createTelegramPoller({
   codexEngine,
   agyEngine,
   adminService,
+  userLimits = null,
   projectsStore,
   loginCodes,
   accessRequests,
@@ -290,10 +291,11 @@ export function createTelegramPoller({
     const isAdmin = adminService.isAdmin(owner);
     const defs = projectsStore.getUngroupedDefaults(owner) || {};
     const engine = String(defs.engine || "").toLowerCase() === "agy" && agyAllowed ? "agy" : "codex";
-    const engineModels =
+    const rawEngineModels =
       engine === "agy"
         ? await agyEngine.listModels().catch(() => [])
         : await codexEngine.listModels().catch(() => []);
+    const engineModels = userLimits ? userLimits.filterModels(owner, engine, rawEngineModels) : rawEngineModels;
     const reqModel = String(defs.model || "").trim();
     const matched = reqModel
       ? engineModels.find((m) => m.id === reqModel || m.shortId === reqModel)
@@ -306,9 +308,10 @@ export function createTelegramPoller({
           engineModels[0]?.id ||
           openclawConfig?.agents?.defaults?.model?.primary ||
           "openai/gpt-6.2-astra");
-    const thinkingLevel = VALID_THINKING.has(String(defs.thinkingLevel || ""))
+    const rawThinking = VALID_THINKING.has(String(defs.thinkingLevel || ""))
       ? String(defs.thinkingLevel)
       : openclawConfig?.agents?.defaults?.thinkingDefault || "medium";
+    const thinkingLevel = userLimits ? userLimits.clampThinking(owner, engine, rawThinking) : rawThinking;
     const rawWs = defs.workspace || { mode: "none" };
     let safeWs =
       isAdmin
@@ -371,41 +374,53 @@ export function createTelegramPoller({
   async function getSessionInfo(owner, threadId) {
     const linked = db.findSessionByTgThread(owner, threadId);
     if (linked) {
-      const models =
+      const rawModels =
         linked.engine === "agy"
           ? await agyEngine.listModels().catch(() => [])
           : await codexEngine.listModels().catch(() => []);
+      const models = userLimits ? userLimits.filterModels(owner, linked.engine, rawModels) : rawModels;
       const matched = models.find((m) => m.id === linked.model || m.shortId === linked.model);
+      const rawThinkOpts = matched?.thinkingOptions || ["low", "medium", "high", "xhigh"];
+      const thinkingOptions = userLimits
+        ? userLimits.filterThinkingOptions(owner, linked.engine, rawThinkOpts)
+        : rawThinkOpts;
       return {
         engine: linked.engine === "agy" ? "agy" : "openclaw",
         sessionKey: linked.key,
         model: linked.model,
         defaultModel: models[0]?.id || linked.model,
         thinkingLevel: linked.thinkingLevel,
-        thinkingOptions: matched?.thinkingOptions || ["low", "medium", "high", "xhigh"],
+        thinkingOptions,
         models,
       };
     }
-    const codexModels = await codexEngine.listModels().catch(() => []);
+    const rawCodexModels = await codexEngine.listModels().catch(() => []);
+    const codexModels = userLimits ? userLimits.filterModels(owner, "codex", rawCodexModels) : rawCodexModels;
     const defModel = openclawConfig?.agents?.defaults?.model?.primary || "openai/gpt-6.2-astra";
+    const thinkingOptions = userLimits
+      ? userLimits.filterThinkingOptions(owner, "codex", ["low", "medium", "high", "xhigh", "max", "ultra"])
+      : ["low", "medium", "high", "xhigh", "max", "ultra"];
     return {
       engine: "openclaw",
       sessionKey: "",
       model: defModel,
       defaultModel: defModel,
       thinkingLevel: openclawConfig?.agents?.defaults?.thinkingDefault || "medium",
-      thinkingOptions: ["low", "medium", "high", "xhigh", "max", "ultra"],
+      thinkingOptions,
       models: codexModels,
     };
   }
 
   async function buildLimitsReport(owner) {
+    const v3Usage = db.getOwnerUsageStats(owner);
+    if (userLimits?.isRestricted(owner)) {
+      return userLimits.formatTelegramLimitsReport(owner, v3Usage);
+    }
     const agyEnabled = adminService.hasAgyAccess(owner);
     const [codexRes, agyRes] = await Promise.all([
       codexEngine.getRateLimits({ force: false }).catch(() => ({ ok: false })),
       agyEnabled ? agyEngine.getRateLimits({ force: false }).catch(() => ({ ok: false })) : Promise.resolve({ ok: false, items: [] }),
     ]);
-    const v3Usage = db.getOwnerUsageStats(owner);
     const lines = ["📊 лимиты"];
     if (codexRes?.ok && Array.isArray(codexRes.providers) && codexRes.providers.length) {
       for (const p of codexRes.providers) {
@@ -664,6 +679,12 @@ export function createTelegramPoller({
       const lv = payload.slice("think:".length).trim().toLowerCase();
       if (VALID_THINKING.has(lv)) {
         const sess = await ensureSessionForThread(owner, threadId);
+        try {
+          userLimits?.assertModelAndThinking(owner, { engine: sess.engine, thinkingLevel: lv });
+        } catch (err) {
+          await sendText(owner, threadId, `⚠️ ${err?.message || "уровень недоступен"}`);
+          return;
+        }
         db.patchSession(sess.key, owner, { thinkingLevel: lv, touchUpdatedAt: false });
         eventBus.broadcast(owner, "sessions", { action: "patched", sessionKey: sess.key });
         const picker = buildThinkPickerPayload(await getSessionInfo(owner, threadId));
@@ -684,6 +705,12 @@ export function createTelegramPoller({
         const info0 = await getSessionInfo(owner, threadId);
         const matched = (info0.models || []).find((m) => m.id === chosen || m.shortId === chosen);
         const targetModel = matched ? matched.id : chosen;
+        try {
+          userLimits?.assertModelAndThinking(owner, { engine: sess.engine, model: targetModel, modelMeta: matched || null });
+        } catch (err) {
+          await sendText(owner, threadId, `⚠️ ${err?.message || "модель недоступна"}`);
+          return;
+        }
         db.patchSession(sess.key, owner, { model: targetModel, touchUpdatedAt: false });
         eventBus.broadcast(owner, "sessions", { action: "patched", sessionKey: sess.key });
         const picker = buildModelPickerPayload(await getSessionInfo(owner, threadId));
@@ -829,6 +856,12 @@ export function createTelegramPoller({
         const arg = String(thinkMatch[1] || "").trim().toLowerCase();
         if (arg && VALID_THINKING.has(arg)) {
           const sess = await ensureSessionForThread(owner, threadId);
+          try {
+            userLimits?.assertModelAndThinking(owner, { engine: sess.engine, thinkingLevel: arg });
+          } catch (err) {
+            await sendText(owner, threadId, `⚠️ ${err?.message || "уровень недоступен"}`);
+            return;
+          }
           db.patchSession(sess.key, owner, { thinkingLevel: arg, touchUpdatedAt: false });
           eventBus.broadcast(owner, "sessions", { action: "patched", sessionKey: sess.key });
         }
@@ -850,6 +883,12 @@ export function createTelegramPoller({
           );
           if (matched) {
             const sess = await ensureSessionForThread(owner, threadId);
+            try {
+              userLimits?.assertModelAndThinking(owner, { engine: sess.engine, model: matched.id, modelMeta: matched });
+            } catch (err) {
+              await sendText(owner, threadId, `⚠️ ${err?.message || "модель недоступна"}`);
+              return;
+            }
             db.patchSession(sess.key, owner, { model: matched.id, touchUpdatedAt: false });
             eventBus.broadcast(owner, "sessions", { action: "patched", sessionKey: sess.key });
           }

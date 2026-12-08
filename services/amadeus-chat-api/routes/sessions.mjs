@@ -21,6 +21,7 @@ export async function handleSessionRoutes({
   codexEngine,
   agyEngine,
   adminService,
+  userLimits = null,
   selfChat,
   projectsStore,
   mediaStore,
@@ -113,14 +114,18 @@ export async function handleSessionRoutes({
       (m) => m.id === sess.model || m.shortId === sess.model
     );
     const live = chatOrchestrator.getActiveRun(sess.key);
+    const rawThinkingOptions = matched?.thinkingOptions || [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+    ];
+    const thinkingOptions = userLimits
+      ? userLimits.filterThinkingOptions(owner, sess.engine, rawThinkingOptions)
+      : rawThinkingOptions;
     return {
       ...sess,
-      thinkingOptions: matched?.thinkingOptions || [
-        "low",
-        "medium",
-        "high",
-        "xhigh",
-      ],
+      thinkingOptions,
       hasActiveRun: Boolean(live),
       activeRunId: live?.runId || null,
       activeRunStartedAt: live?.startedAt || 0,
@@ -175,7 +180,7 @@ export async function handleSessionRoutes({
   if (req.method === "POST" && pathname === "/app/api/sessions") {
     const body = await readJsonBody(req);
     const created = await createDialog({
-      owner, body, db, projectsStore, adminService, agyEngine, codexEngine,
+      owner, body, db, projectsStore, adminService, userLimits, agyEngine, codexEngine,
       telegramBridge, eventBus, resolveRequestedWorkspace,
     });
     sendJson(res, 200, { ok: true, ...created, session: await enrichSessionWithModels(created.session) });
@@ -448,10 +453,23 @@ export async function handleSessionRoutes({
     if (typeof body.autoApprove === "boolean") patch.autoApprove = body.autoApprove;
     if (typeof body.readOnly === "boolean") patch.readOnly = body.readOnly;
     if (typeof body.model === "string" && body.model.trim()) {
-      patch.model = body.model.trim();
+      const nextModel = body.model.trim();
+      if (userLimits) {
+        const engModels =
+          prev.engine === "agy"
+            ? await agyEngine.listModels().catch(() => [])
+            : await codexEngine.listModels().catch(() => []);
+        const meta = engModels.find((m) => m.id === nextModel || m.shortId === nextModel) || null;
+        userLimits.assertModelAndThinking(owner, { engine: prev.engine, model: nextModel, modelMeta: meta });
+      }
+      patch.model = nextModel;
     }
     if (typeof body.thinkingLevel === "string" && VALID_THINKING.has(body.thinkingLevel.trim())) {
-      patch.thinkingLevel = body.thinkingLevel.trim();
+      const nextThink = body.thinkingLevel.trim();
+      if (userLimits) {
+        userLimits.assertModelAndThinking(owner, { engine: prev.engine, thinkingLevel: nextThink });
+      }
+      patch.thinkingLevel = nextThink;
     }
     if (typeof body.telegramMirrorEnabled === "boolean") {
       patch.telegramMirrorEnabled = body.telegramMirrorEnabled;

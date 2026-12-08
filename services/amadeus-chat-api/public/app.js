@@ -5816,17 +5816,25 @@ async function openLimitsModal() {
 async function loadLimits(force = false) {
   const reqId = (state.limits.reqId || 0) + 1;
   state.limits.reqId = reqId;
+  const restricted = Boolean(state.me?.limitsRestricted);
   const agyEnabled = Boolean(state.me?.agyEnabled);
-  const activeSources = ['codex', ...(agyEnabled ? ['agy'] : []), 'whisper', 'personal'];
+  const activeSources = restricted
+    ? ['personal']
+    : ['codex', ...(agyEnabled ? ['agy'] : []), 'whisper', 'personal'];
 
-  state.limits.data ??= {};
-  state.limits.data.agy = { enabled: agyEnabled };
-  state.limits.sources = {
-    codex: 'loading',
-    agy: agyEnabled ? 'loading' : 'disabled',
-    whisper: 'loading',
-    personal: 'loading',
-  };
+  state.limits.data = restricted ? { restricted: true } : (state.limits.data || {});
+  if (!restricted) {
+    state.limits.data.restricted = false;
+    state.limits.data.agy = { enabled: agyEnabled };
+  }
+  state.limits.sources = restricted
+    ? { codex: 'disabled', agy: 'disabled', whisper: 'disabled', personal: 'loading' }
+    : {
+        codex: 'loading',
+        agy: agyEnabled ? 'loading' : 'disabled',
+        whisper: 'loading',
+        personal: 'loading',
+      };
   state.limits.loading = true;
   state.limits.error = '';
   draw();
@@ -5837,8 +5845,9 @@ async function loadLimits(force = false) {
         .then((res) => {
           if (state.limits.reqId !== reqId) return;
           if (!state.limits.data) state.limits.data = {};
+          if (res?.restricted) state.limits.data.restricted = true;
           state.limits.data[src] = res?.[src] ?? null;
-          if (src === 'personal') state.limits.data.tts = res?.tts ?? null;
+          if (src === 'personal' && !res?.restricted) state.limits.data.tts = res?.tts ?? null;
           state.limits.data.updatedAt = Math.max(
             Number(state.limits.data.updatedAt || 0),
             Number(res?.updatedAt || Date.now())

@@ -15,22 +15,36 @@ export function listDialogModels(engine, { agyEngine, codexEngine }) {
   return (engine === "agy" ? agyEngine : codexEngine).listModels();
 }
 
-async function resolveDialogModel(engine, model, caller, projectModel, engines) {
-  if (caller?.engine === engine && model === undefined && caller.model) return caller.model;
+async function resolveDialogModel(engine, model, caller, projectModel, engines, { owner = "", userLimits = null } = {}) {
+  const rawModels = await listDialogModels(engine, engines).catch(() => []);
+  const models = userLimits ? userLimits.filterModels(owner, engine, rawModels) : rawModels;
+  if (caller?.engine === engine && model === undefined && caller.model) {
+    if (userLimits) {
+      const callerMeta = rawModels.find((m) => m.id === caller.model || m.shortId === caller.model) || null;
+      userLimits.assertModelAndThinking(owner, { engine, model: caller.model, modelMeta: callerMeta });
+    }
+    return caller.model;
+  }
   const requested = String(model || (caller ? "" : projectModel) || "").trim();
-  const models = await listDialogModels(engine, engines).catch(() => []);
+  const matchedRaw = rawModels.find((m) => m.id === requested || m.shortId === requested);
+  if (model !== undefined && requested && userLimits) {
+    userLimits.assertModelAndThinking(owner, { engine, model: matchedRaw?.id || requested, modelMeta: matchedRaw || null });
+  }
   const matched = models.find((m) => m.id === requested || m.shortId === requested);
   if (matched) return matched.id;
   if (caller && model !== undefined) {
     throw new Error(models.length ? "Модель недоступна для выбранного движка. Проверь list_models." : "Не удалось проверить каталог моделей движка.");
   }
-  if (requested && !models.length && requested.startsWith("agy/") === (engine === "agy")) return requested;
+  if (requested && !models.length && requested.startsWith("agy/") === (engine === "agy")) {
+    if (userLimits) userLimits.assertModelAndThinking(owner, { engine, model: requested });
+    return requested;
+  }
   if (engine === "agy") return models[0]?.id || "agy/gemini-4-neon";
   return models.find((m) => m.isDefault)?.id || models[0]?.id || "openai/gpt-6.2-astra";
 }
 
 export async function createDialog({
-  owner, body, caller = null, db, projectsStore, adminService, agyEngine, codexEngine,
+  owner, body, caller = null, db, projectsStore, adminService, userLimits = null, agyEngine, codexEngine,
   telegramBridge, eventBus, resolveRequestedWorkspace,
 }) {
   const projectId = String((body.projectId === undefined ? caller?.projectId : body.projectId) || "").trim();
@@ -44,12 +58,19 @@ export async function createDialog({
     throw Object.assign(new Error("Нет доступа к движку AGY"), { status: 403 });
   }
 
-  const defaultModel = await resolveDialogModel(engine, body.model, caller, baseDefs?.model, { agyEngine, codexEngine });
+  const defaultModel = await resolveDialogModel(engine, body.model, caller, baseDefs?.model, { agyEngine, codexEngine }, { owner, userLimits });
   const isAdmin = adminService.isAdmin(owner);
 
-  const thinkingLevel = VALID_THINKING.has(String(body.thinkingLevel || baseDefs?.thinkingLevel || ""))
+  const explicitThinking = typeof body.thinkingLevel === "string" && VALID_THINKING.has(body.thinkingLevel.trim())
+    ? body.thinkingLevel.trim()
+    : "";
+  if (explicitThinking && userLimits) {
+    userLimits.assertModelAndThinking(owner, { engine, thinkingLevel: explicitThinking });
+  }
+  const rawThinking = VALID_THINKING.has(String(body.thinkingLevel || baseDefs?.thinkingLevel || ""))
     ? String(body.thinkingLevel || baseDefs?.thinkingLevel)
     : "medium";
+  const thinkingLevel = userLimits ? userLimits.clampThinking(owner, engine, rawThinking) : rawThinking;
 
   const resolvedWorkspace =
     body.workspace && typeof body.workspace === "object"

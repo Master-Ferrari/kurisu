@@ -22,6 +22,7 @@ export function createChatOrchestrator(opts) {
     storageArtifacts,
     pcWorkspaceProxy,
     adminService,
+    userLimits = null,
     userBase,
   } = opts;
   /**
@@ -357,8 +358,16 @@ export function createChatOrchestrator(opts) {
     if (!text && !resolveSessionAttachments(owner, request.attachments).engineAttachments.length) {
       throw Object.assign(new Error("Пустое сообщение"), { status: 400 });
     }
-    if (text === "/compact" && !request.attachments?.length && request.origin?.source !== "agent" && !session.engineThreadId) {
+    const isCompactCmd = text === "/compact" && !request.attachments?.length && request.origin?.source !== "agent";
+    if (isCompactCmd && !session.engineThreadId) {
       throw Object.assign(new Error("пока нечего сжимать"), { status: 409 });
+    }
+    if (!isCompactCmd && userLimits) {
+      userLimits.checkTurnAllowed(owner, {
+        engine: session.engine,
+        model: session.model,
+        thinkingLevel: request.thinkingOverride || session.thinkingLevel,
+      });
     }
     return queuedTurns.enqueue({ ...request, owner, text });
   }
@@ -389,13 +398,6 @@ export function createChatOrchestrator(opts) {
       throw Object.assign(new Error("В этом диалоге уже выполняется ход"), { status: 409 });
     }
 
-    if (thinkingOverride && thinkingOverride !== session.thinkingLevel) {
-      session = db.patchSession(session.key, ownerStr, {
-        thinkingLevel: thinkingOverride,
-        touchUpdatedAt: false,
-      });
-    }
-
     const { resolvedFiles, mediaEntries: userMediaEntries, engineAttachments } =
       resolveSessionAttachments(ownerStr, attachments);
 
@@ -407,6 +409,22 @@ export function createChatOrchestrator(opts) {
     const compact = compactFromMenu || (origin?.source !== "agent" && cleanUserText === "/compact" && !engineAttachments.length);
     if (compact && !session.engineThreadId) {
       throw Object.assign(new Error("пока нечего сжимать"), { status: 409 });
+    }
+
+    const effectiveThinking = thinkingOverride || session.thinkingLevel;
+    if (!compact && userLimits) {
+      userLimits.checkTurnAllowed(ownerStr, {
+        engine: session.engine,
+        model: session.model,
+        thinkingLevel: effectiveThinking,
+      });
+    }
+
+    if (thinkingOverride && thinkingOverride !== session.thinkingLevel) {
+      session = db.patchSession(session.key, ownerStr, {
+        thinkingLevel: thinkingOverride,
+        touchUpdatedAt: false,
+      });
     }
 
     let workspaceEnv = resolveExecutionWorkspace({
@@ -475,6 +493,7 @@ export function createChatOrchestrator(opts) {
       status: "streaming",
     });
 
+    const initialContextUsed = Number(session.contextUsed || 0);
     const liveRun = {
       runId,
       approvalClient,
@@ -488,11 +507,27 @@ export function createChatOrchestrator(opts) {
       tools: [],
       steps: [],
       pendingQuestion: null,
+      peakContextUsed: initialContextUsed,
+      runInputTokens: 0,
+      runOutputTokens: 0,
+      execCount: 0,
       agentHopDepth: Math.max(0, Number(agentHopDepth) || 0),
       agentChain: Array.isArray(agentChain) ? [...agentChain] : [session.key],
     };
     activeRuns.set(session.key, liveRun);
-    if (!compact) saveTokenUsage(session, { contextUsed: null });
+    if (!compact) {
+      saveTokenUsage(session, { contextUsed: null });
+      userLimits?.recordTurnStart({
+        runId,
+        owner: ownerStr,
+        sessionKey: session.key,
+        engine: session.engine,
+        model: session.model,
+        thinkingLevel: session.thinkingLevel,
+        source: origin?.source || "web",
+        contextUsed: initialContextUsed,
+      });
+    }
 
     eventBus.broadcast(ownerStr, "sessions", {
       action: "sent",
@@ -613,7 +648,24 @@ export function createChatOrchestrator(opts) {
             if (compact) compactUsage = usage;
             else {
               liveRun.hasUsage = true;
+              if (Number(usage?.contextUsed) > liveRun.peakContextUsed) {
+                liveRun.peakContextUsed = Number(usage.contextUsed);
+              }
+              if (Number(usage?.inputTokens) > 0) liveRun.runInputTokens += Number(usage.inputTokens);
+              if (Number(usage?.outputTokens) > 0) liveRun.runOutputTokens += Number(usage.outputTokens);
               saveTokenUsage(session, usage);
+              userLimits?.updateTurnUsage({
+                runId,
+                engine: session.engine,
+                model: session.model,
+                thinkingLevel: session.thinkingLevel,
+                contextUsed: liveRun.peakContextUsed,
+                inputTokens: liveRun.runInputTokens,
+                outputTokens: liveRun.runOutputTokens,
+                toolCalls: liveRun.tools.length,
+                execCalls: liveRun.execCount,
+                outputChars: liveRun.text.length,
+              });
             }
           },
           onCompaction: ({ before, after }) => {
@@ -628,6 +680,7 @@ export function createChatOrchestrator(opts) {
           },
           onCheckpoint: ({ text: cpText, tools, execs, diffs }) => {
             if (compact) return;
+            if (Array.isArray(execs)) liveRun.execCount = execs.length;
             db.updateMessage(assistantPlaceholder.entryId, {
               text: cpText,
               tools,
@@ -660,12 +713,36 @@ export function createChatOrchestrator(opts) {
         }
 
         // ACP reports context occupancy separately from these per-message estimates.
+        let estIn = 0;
+        let estOut = 0;
         if (session.engine === "agy" && !compact) {
-          const estIn = Math.ceil(cleanUserText.length / 4);
-          const estOut = Math.ceil(finalText.length / 4);
+          estIn = Math.ceil(cleanUserText.length / 4);
+          estOut = Math.ceil(finalText.length / 4);
           db.patchSession(session.key, ownerStr, {
             addInputTokens: estIn,
             addOutputTokens: estOut,
+          });
+        }
+
+        if (!compact && userLimits) {
+          const finalIn = liveRun.runInputTokens > 0 ? liveRun.runInputTokens : estIn;
+          const finalOut = liveRun.runOutputTokens > 0 ? liveRun.runOutputTokens : estOut;
+          const hadOutput = Boolean(
+            cleanText.trim() || files.length || result.diffs?.length || result.execs?.length
+          );
+          userLimits.finishTurn({
+            runId,
+            engine: session.engine,
+            model: session.model,
+            thinkingLevel: session.thinkingLevel,
+            status: result.status,
+            contextUsed: liveRun.peakContextUsed,
+            inputTokens: finalIn,
+            outputTokens: finalOut,
+            toolCalls: (result.tools || liveRun.tools || []).length,
+            execCalls: (result.execs || []).length,
+            outputChars: cleanText.trim().length,
+            hadOutput,
           });
         }
 
@@ -725,6 +802,22 @@ export function createChatOrchestrator(opts) {
         return savedAssistant;
       } catch (unexpectedErr) {
         feedback?.finish("error");
+        if (!compact && userLimits) {
+          userLimits.finishTurn({
+            runId,
+            engine: session.engine,
+            model: session.model,
+            thinkingLevel: session.thinkingLevel,
+            status: "error",
+            contextUsed: liveRun.peakContextUsed,
+            inputTokens: liveRun.runInputTokens,
+            outputTokens: liveRun.runOutputTokens,
+            toolCalls: liveRun.tools.length,
+            execCalls: liveRun.execCount,
+            outputChars: liveRun.text.length,
+            hadOutput: Boolean(liveRun.text.trim()),
+          });
+        }
         const errText = `${compact ? "не удалось сжать контекст:" : "⚠️"} ${unexpectedErr?.message || "внутренняя ошибка хода"}`;
         const failed = db.updateMessage(assistantPlaceholder.entryId, {
           text: errText,
@@ -921,6 +1014,31 @@ export function createChatOrchestrator(opts) {
       files,
       status: "complete",
     });
+    if (userLimits) {
+      const bgRunId = `bg_${saved.entryId}`;
+      userLimits.recordTurnStart({
+        runId: bgRunId,
+        owner,
+        sessionKey: sess.key,
+        engine: sess.engine,
+        model: sess.model,
+        thinkingLevel: sess.thinkingLevel,
+        source: "background",
+        contextUsed: sess.contextUsed || 0,
+      });
+      userLimits.finishTurn({
+        runId: bgRunId,
+        engine: sess.engine,
+        model: sess.model,
+        thinkingLevel: sess.thinkingLevel,
+        status: "complete",
+        contextUsed: sess.contextUsed || 0,
+        toolCalls: Array.isArray(tools) ? tools.length : 0,
+        execCalls: Array.isArray(execs) ? execs.length : 0,
+        outputChars: cleanText.length,
+        hadOutput: true,
+      });
+    }
     db.patchSession(sess.key, owner, { unread: true });
     eventBus.broadcast(owner, "chat", {
       sessionKey: sess.key,

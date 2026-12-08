@@ -225,6 +225,28 @@ export function createAmadeusDb({ dbPath }) {
       help_seen_id INTEGER NOT NULL DEFAULT 0,
       updated_at INTEGER NOT NULL
     ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS usage_ledger (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      owner TEXT NOT NULL,
+      session_key TEXT NOT NULL DEFAULT '',
+      run_id TEXT NOT NULL UNIQUE,
+      engine TEXT NOT NULL CHECK (engine IN ('codex', 'agy')),
+      model TEXT NOT NULL DEFAULT '',
+      thinking_level TEXT NOT NULL DEFAULT '',
+      source TEXT NOT NULL DEFAULT 'web',
+      status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'complete', 'aborted', 'error')),
+      context_used INTEGER NOT NULL DEFAULT 0,
+      input_tokens INTEGER NOT NULL DEFAULT 0,
+      output_tokens INTEGER NOT NULL DEFAULT 0,
+      tool_calls INTEGER NOT NULL DEFAULT 0,
+      units REAL NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      finished_at INTEGER NOT NULL DEFAULT 0
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS idx_usage_ledger_owner_time
+      ON usage_ledger(owner, created_at DESC);
   `);
 
   if (!db.prepare("PRAGMA table_info(messages)").all().some(column => column.name === "steps_json")) {
@@ -1433,6 +1455,125 @@ export function createAmadeusDb({ dbPath }) {
     return out;
   }
 
+  function insertUsageLedger({
+    owner,
+    sessionKey = "",
+    runId,
+    engine = "codex",
+    model = "",
+    thinkingLevel = "",
+    source = "web",
+    status = "running",
+    contextUsed = 0,
+    inputTokens = 0,
+    outputTokens = 0,
+    toolCalls = 0,
+    units = 0,
+    createdAt = Date.now(),
+    finishedAt = 0,
+  }) {
+    if (!owner || !runId) return;
+    db.prepare(
+      `INSERT INTO usage_ledger (
+         owner, session_key, run_id, engine, model, thinking_level, source, status,
+         context_used, input_tokens, output_tokens, tool_calls, units, created_at, finished_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(run_id) DO UPDATE SET
+         status = excluded.status,
+         context_used = excluded.context_used,
+         input_tokens = excluded.input_tokens,
+         output_tokens = excluded.output_tokens,
+         tool_calls = excluded.tool_calls,
+         units = excluded.units,
+         finished_at = excluded.finished_at`
+    ).run(
+      String(owner),
+      String(sessionKey || ""),
+      String(runId),
+      engine === "agy" ? "agy" : "codex",
+      String(model || ""),
+      String(thinkingLevel || ""),
+      String(source || "web"),
+      ["running", "complete", "aborted", "error"].includes(status) ? status : "running",
+      Math.max(0, Math.floor(Number(contextUsed) || 0)),
+      Math.max(0, Math.floor(Number(inputTokens) || 0)),
+      Math.max(0, Math.floor(Number(outputTokens) || 0)),
+      Math.max(0, Math.floor(Number(toolCalls) || 0)),
+      Number.isFinite(Number(units)) ? Number(units) : 0,
+      Math.floor(Number(createdAt) || Date.now()),
+      Math.max(0, Math.floor(Number(finishedAt) || 0))
+    );
+  }
+
+  function updateUsageLedger(runId, patch = {}) {
+    if (!runId) return;
+    const sets = [];
+    const params = [];
+    if (patch.status && ["running", "complete", "aborted", "error"].includes(patch.status)) {
+      sets.push("status = ?");
+      params.push(patch.status);
+    }
+    if (patch.contextUsed !== undefined) {
+      sets.push("context_used = ?");
+      params.push(Math.max(0, Math.floor(Number(patch.contextUsed) || 0)));
+    }
+    if (patch.inputTokens !== undefined) {
+      sets.push("input_tokens = ?");
+      params.push(Math.max(0, Math.floor(Number(patch.inputTokens) || 0)));
+    }
+    if (patch.outputTokens !== undefined) {
+      sets.push("output_tokens = ?");
+      params.push(Math.max(0, Math.floor(Number(patch.outputTokens) || 0)));
+    }
+    if (patch.toolCalls !== undefined) {
+      sets.push("tool_calls = ?");
+      params.push(Math.max(0, Math.floor(Number(patch.toolCalls) || 0)));
+    }
+    if (patch.units !== undefined && Number.isFinite(Number(patch.units))) {
+      sets.push("units = ?");
+      params.push(Number(patch.units));
+    }
+    if (patch.finishedAt !== undefined) {
+      sets.push("finished_at = ?");
+      params.push(Math.max(0, Math.floor(Number(patch.finishedAt) || 0)));
+    }
+    if (!sets.length) return;
+    params.push(String(runId));
+    db.prepare(`UPDATE usage_ledger SET ${sets.join(", ")} WHERE run_id = ?`).run(...params);
+  }
+
+  function listUsageLedgerSince(owner, sinceMs) {
+    const ownerStr = String(owner || "");
+    if (!ownerStr) return [];
+    const rows = db
+      .prepare(
+        `SELECT id, owner, session_key, run_id, engine, model, thinking_level, source, status,
+                context_used, input_tokens, output_tokens, tool_calls, units, created_at, finished_at
+         FROM usage_ledger
+         WHERE owner = ? AND created_at >= ?
+         ORDER BY created_at ASC`
+      )
+      .all(ownerStr, Math.floor(Number(sinceMs) || 0));
+    return rows.map((r) => ({
+      id: Number(r.id),
+      owner: r.owner,
+      sessionKey: r.session_key,
+      runId: r.run_id,
+      engine: r.engine,
+      model: r.model,
+      thinkingLevel: r.thinking_level,
+      source: r.source,
+      status: r.status,
+      contextUsed: Number(r.context_used || 0),
+      inputTokens: Number(r.input_tokens || 0),
+      outputTokens: Number(r.output_tokens || 0),
+      toolCalls: Number(r.tool_calls || 0),
+      units: Number(r.units || 0),
+      createdAt: Number(r.created_at || 0),
+      finishedAt: Number(r.finished_at || 0),
+    }));
+  }
+
   function close() {
     try {
       db.close();
@@ -1483,6 +1624,9 @@ export function createAmadeusDb({ dbPath }) {
     resolveSessionByAgentRef,
     getAgentMessagesForSession,
     readChatForAgent,
+    insertUsageLedger,
+    updateUsageLedger,
+    listUsageLedgerSince,
     close,
   };
 }

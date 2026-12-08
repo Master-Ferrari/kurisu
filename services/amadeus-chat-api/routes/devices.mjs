@@ -341,6 +341,7 @@ export async function handleDeviceAndMetaRoutes({
   codexEngine,
   agyEngine,
   adminService,
+  userLimits = null,
   storageArtifacts,
   pilot,
   pilotCache,
@@ -397,6 +398,7 @@ export async function handleDeviceAndMetaRoutes({
       snap.d,
       snap.b
     );
+    const limCfg = userLimits ? userLimits.getConfig(owner) : null;
     sendJson(res, 200, {
       owner,
       username,
@@ -406,6 +408,8 @@ export async function handleDeviceAndMetaRoutes({
       consoleEnabled: adminService.getRights(owner).exec,
       agyEnabled: adminService.hasAgyAccess(owner),
       agyInstalled: agyEngine.isAvailable(),
+      limitsRestricted: Boolean(limCfg?.enabled),
+      allowExpensiveModels: !limCfg?.enabled || Boolean(limCfg?.allowExpensive),
       desktopLatestVersion: DESKTOP_LATEST_VERSION,
       helpSeenId: db.getHelpSeenId(owner),
       folder,
@@ -431,6 +435,7 @@ export async function handleDeviceAndMetaRoutes({
     const refresh = urlObj.searchParams.get("refresh") === "1";
     const source = String(urlObj.searchParams.get("source") || "").trim().toLowerCase();
     const agyEnabled = adminService.hasAgyAccess(owner);
+    const restricted = Boolean(userLimits?.isRestricted(owner));
 
     const fetchCodex = () => codexEngine.getRateLimits({ force: refresh });
 
@@ -449,12 +454,25 @@ export async function handleDeviceAndMetaRoutes({
         .then(() => storageArtifacts.getUsage(owner))
         .catch(() => ({ usedBytes: 0, quotaBytes: 2 * 1024 * 1024 * 1024 }));
       const v3Stats = db.getOwnerUsageStats(owner);
+      const personalLimits = restricted ? userLimits.getSnapshot(owner) : null;
       return {
         ...v3Stats,
         storageUsedBytes: Number(storageUsage?.usedBytes || 0),
         storageQuotaBytes: Number(storageUsage?.quotaBytes || 2 * 1024 * 1024 * 1024),
+        ...(personalLimits ? { personalLimits } : {}),
       };
     };
+
+    if (restricted) {
+      const personal = await fetchPersonal();
+      sendJson(res, 200, {
+        restricted: true,
+        ...(source ? { source } : {}),
+        updatedAt: Date.now(),
+        personal,
+      });
+      return true;
+    }
 
     if (source === "codex") {
       sendJson(res, 200, { source: "codex", updatedAt: Date.now(), codex: await fetchCodex() });
@@ -552,16 +570,19 @@ export async function handleDeviceAndMetaRoutes({
 
   // GET /app/api/models
   if (req.method === "GET" && pathname === "/app/api/models") {
-    const codexModels = await codexEngine.listModels();
+    const rawCodexModels = await codexEngine.listModels();
+    const codexModels = userLimits ? userLimits.filterModels(owner, "codex", rawCodexModels) : rawCodexModels;
     let allModels = [...codexModels];
     let agyAuthenticated = false;
     if (adminService.hasAgyAccess(owner)) {
-      const agyModels = await agyEngine.listModels();
-      agyAuthenticated = agyModels.length > 0;
+      const rawAgyModels = await agyEngine.listModels();
+      agyAuthenticated = rawAgyModels.length > 0;
+      const agyModels = userLimits ? userLimits.filterModels(owner, "agy", rawAgyModels) : rawAgyModels;
       allModels = [...allModels, ...agyModels];
     }
     const defaultModel =
       codexModels.find((m) => m.isDefault)?.id ||
+      codexModels[0]?.id ||
       openclawConfig?.agents?.defaults?.model?.primary ||
       "openai/gpt-6.2-astra";
     sendJson(res, 200, {

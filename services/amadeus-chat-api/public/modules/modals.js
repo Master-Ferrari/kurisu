@@ -2256,8 +2256,26 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     };
 
     const srcState = lim.sources || {};
+    const restricted = Boolean(state.me?.limitsRestricted || d?.restricted || d?.personal?.personalLimits?.enabled);
     const agyEnabled = Boolean(state.me?.agyEnabled) && d?.agy?.enabled !== false;
 
+    if (restricted) {
+      pushRich('lm-h-pl', [{ text: 'ЛИЧНЫЙ ЛИМИТ', color: PALETTE.positive }]);
+      if (srcState.personal === 'loading') {
+        pushText('lm-pl-load', '  загрузка личных лимитов…', PALETTE.muted);
+      } else if (d?.personal?.personalLimits?.windows?.length) {
+        const pl = d.personal.personalLimits;
+        pl.windows.forEach((win, wi) => {
+          pushQuotaRow(`lm-pl-${wi}`, win.label, win.remainingPercent, win.resetAt);
+        });
+        if (!pl.allowExpensive) {
+          pushText('lm-pl-exp', '  дорогие модели и сверхвысокий effort: выкл', PALETTE.dim);
+        }
+      } else {
+        pushText('lm-pl-err', '  не удалось загрузить личный лимит', PALETTE.dim);
+      }
+      sy++;
+    } else {
     // 1. Codex / OpenAI
     const codexProv = d?.codex?.providers?.[0];
     const planSuffix = codexProv?.plan ? ` · ${String(codexProv.plan).toUpperCase()}` : '';
@@ -2336,6 +2354,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       onActivate: () => window.open('https://aistudio.google.com/rate-limit', '_blank', 'noopener,noreferrer'),
     });
     sy++;
+    }
 
     // 4. Personal usage (last 7 days)
     pushRich('lm-h-me', [{ text: `ЛИЧНЫЙ РАСХОД · 7 ДНЕЙ · ${state.me?.username || state.me?.owner || ''}`, color: PALETTE.positive }]);

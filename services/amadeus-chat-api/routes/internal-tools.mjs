@@ -51,6 +51,7 @@ export async function handleInternalToolsRoutes({
   codexEngine,
   agyEngine,
   adminService,
+  userLimits = null,
   projectsStore,
   telegramBridge,
   pcWorkspaceProxy,
@@ -361,7 +362,8 @@ export async function handleInternalToolsRoutes({
       }
       const query = String(body.query || "").trim().toLowerCase();
       const offset = Number.isSafeInteger(body.offset) && body.offset > 0 ? body.offset : 0;
-      const models = await listDialogModels(engine, { agyEngine, codexEngine });
+      const rawModels = await listDialogModels(engine, { agyEngine, codexEngine });
+      const models = userLimits ? userLimits.filterModels(scope.owner, engine, rawModels) : rawModels;
       const matches = models.filter((m) => [m.id, m.shortId, m.name].some((s) => s?.toLowerCase().includes(query)));
       const page = matches.slice(offset, offset + 10).map(({ id, name }) => ({ id, name }));
       const next = offset + page.length;
@@ -377,7 +379,7 @@ export async function handleInternalToolsRoutes({
       try {
         ({ session: created } = await createDialog({
           owner: scope.owner, body: { title, projectId, engine, model }, caller: callerSession,
-          db, projectsStore, adminService, agyEngine, codexEngine, telegramBridge, eventBus,
+          db, projectsStore, adminService, userLimits, agyEngine, codexEngine, telegramBridge, eventBus,
         }));
       } catch (err) {
         sendJson(res, 200, { ok: false, error: err.message });
@@ -680,12 +682,16 @@ export async function handleInternalToolsRoutes({
       sendJson(res, 400, { ok: false, error: "Invalid owner" });
       return true;
     }
+    const v3Usage = db.getOwnerUsageStats(owner);
+    if (userLimits?.isRestricted(owner)) {
+      sendJson(res, 200, { ok: true, text: userLimits.formatTelegramLimitsReport(owner, v3Usage) });
+      return true;
+    }
     const agyEnabled = adminService.hasAgyAccess(owner);
     const [codexRes, agyRes] = await Promise.all([
       codexEngine.getRateLimits({ force: false }),
       agyEnabled ? agyEngine.getRateLimits({ force: false }) : Promise.resolve({ ok: false, items: [] }),
     ]);
-    const v3Usage = db.getOwnerUsageStats(owner);
 
     const lines = ["📊 лимиты"];
     if (codexRes?.ok && Array.isArray(codexRes.providers) && codexRes.providers.length) {
@@ -737,11 +743,16 @@ export async function handleInternalToolsRoutes({
     const linked = tid > 0 ? db.findSessionByTgThread(owner, tid) : null;
 
     if (linked && linked.tgMirrorEnabled) {
-      const models =
+      const rawModels =
         linked.engine === "agy"
           ? await agyEngine.listModels()
           : await codexEngine.listModels();
+      const models = userLimits ? userLimits.filterModels(owner, linked.engine, rawModels) : rawModels;
       const matched = models.find((m) => m.id === linked.model || m.shortId === linked.model);
+      const rawThinkOpts = matched?.thinkingOptions || ["low", "medium", "high", "xhigh"];
+      const thinkingOptions = userLimits
+        ? userLimits.filterThinkingOptions(owner, linked.engine, rawThinkOpts)
+        : rawThinkOpts;
       sendJson(res, 200, {
         ok: true,
         engine: linked.engine === "agy" ? "agy" : "openclaw",
@@ -749,15 +760,19 @@ export async function handleInternalToolsRoutes({
         model: linked.model,
         defaultModel: models[0]?.id || linked.model,
         thinkingLevel: linked.thinkingLevel,
-        thinkingOptions: matched?.thinkingOptions || ["low", "medium", "high", "xhigh"],
+        thinkingOptions,
         models,
       });
       return true;
     }
 
     // Fallback metadata for unlinked native Kurisu chats
-    const codexModels = await codexEngine.listModels();
+    const rawCodexModels = await codexEngine.listModels();
+    const codexModels = userLimits ? userLimits.filterModels(owner, "codex", rawCodexModels) : rawCodexModels;
     const defModel = openclawConfig?.agents?.defaults?.model?.primary || "openai/gpt-6.2-astra";
+    const fallbackThinkOpts = userLimits
+      ? userLimits.filterThinkingOptions(owner, "codex", ["low", "medium", "high", "xhigh", "max", "ultra"])
+      : ["low", "medium", "high", "xhigh", "max", "ultra"];
     sendJson(res, 200, {
       ok: true,
       engine: "openclaw",
@@ -765,7 +780,7 @@ export async function handleInternalToolsRoutes({
       model: defModel,
       defaultModel: defModel,
       thinkingLevel: openclawConfig?.agents?.defaults?.thinkingDefault || "medium",
-      thinkingOptions: ["low", "medium", "high", "xhigh", "max", "ultra"],
+      thinkingOptions: fallbackThinkOpts,
       models: codexModels,
     });
     return true;
@@ -789,10 +804,18 @@ export async function handleInternalToolsRoutes({
 
     const patch = { touchUpdatedAt: false };
     if (typeof body.thinkingLevel === "string" && VALID_THINKING.has(body.thinkingLevel.trim())) {
-      patch.thinkingLevel = body.thinkingLevel.trim();
+      const nextThink = body.thinkingLevel.trim();
+      if (userLimits) {
+        userLimits.assertModelAndThinking(owner, { engine: linked.engine, thinkingLevel: nextThink });
+      }
+      patch.thinkingLevel = nextThink;
     }
     if (typeof body.model === "string" && body.model.trim()) {
-      patch.model = body.model.trim().slice(0, 120);
+      const nextModel = body.model.trim().slice(0, 120);
+      if (userLimits) {
+        userLimits.assertModelAndThinking(owner, { engine: linked.engine, model: nextModel });
+      }
+      patch.model = nextModel;
     }
     const updated = db.patchSession(linked.key, owner, patch);
     eventBus.broadcast(owner, "sessions", { action: "patched", sessionKey: linked.key });

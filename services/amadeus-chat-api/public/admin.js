@@ -799,8 +799,15 @@ function buildModalOverlay() {
 
   if (m.kind === 'user-detail' && m.user) {
     const u = state.users.find((x) => x.id === m.user.id) || m.user;
+    const lim = {
+      enabled: Boolean(u.limits?.enabled),
+      codexMax: u.limits?.codexMax ?? 250,
+      agyMax: u.limits?.agyMax ?? 250,
+      allowExpensive: Boolean(u.limits?.allowExpensive),
+    };
+    const lu = u.limitsUsage || null;
     const w = Math.min(state.cols - 4, 78);
-    const h = Math.min(state.rows - 4, 24);
+    const h = Math.min(state.rows - 4, lim.enabled ? 28 : 26);
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
     const usage = u.usage || {};
@@ -841,6 +848,99 @@ function buildModalOverlay() {
       }
       await upsertUser({ id: u.id, quotaMb: Math.round(mb) }, `квота хранилища: ${Math.round(mb)} МБ`);
     };
+    const toggleLimited = async () => {
+      const nextEnabled = !lim.enabled;
+      delete m.limCodex;
+      delete m.limAgy;
+      await upsertUser(
+        { id: u.id, limits: { ...lim, enabled: nextEnabled } },
+        nextEnabled ? `${u.username || u.id}: лимиты включены` : `${u.username || u.id}: лимиты сняты`
+      );
+    };
+    const toggleExpensive = async () => {
+      const nextExp = !lim.allowExpensive;
+      await upsertUser(
+        { id: u.id, limits: { ...lim, allowExpensive: nextExp } },
+        nextExp ? `${u.username || u.id}: дорогие модели разрешены` : `${u.username || u.id}: дорогие модели запрещены`
+      );
+    };
+    const saveLimits = async () => {
+      const cx = Number(m.limCodex !== undefined ? m.limCodex : lim.codexMax);
+      const ag = Number(m.limAgy !== undefined ? m.limAgy : lim.agyMax);
+      if (!Number.isFinite(cx) || cx < 0 || cx > 1000000 || !Number.isFinite(ag) || ag < 0 || ag > 1000000) {
+        showNotice('максимум должен быть числом от 0 до 1000000');
+        return;
+      }
+      delete m.limCodex;
+      delete m.limAgy;
+      await upsertUser(
+        { id: u.id, limits: { ...lim, enabled: true, codexMax: Math.round(cx), agyMax: Math.round(ag) } },
+        `лимиты обновлены: codex ${Math.round(cx)} · agy ${Math.round(ag)}`
+      );
+    };
+
+    const limItems = [
+      {
+        id: 'ud-lim-en',
+        type: 'button',
+        x: 3,
+        y: 10,
+        text: lim.enabled ? '[● ограничить пользователя]' : '[○ ограничить пользователя]',
+        disabled: !u.allowed,
+        color: lim.enabled ? PALETTE.positive : PALETTE.muted,
+        onActivate: toggleLimited,
+      },
+    ];
+    let sessHeaderY = 12;
+    let dividers = [9, 11];
+    if (lim.enabled) {
+      limItems.push(
+        {
+          id: 'ud-lim-exp',
+          type: 'button',
+          x: 32,
+          y: 10,
+          text: lim.allowExpensive ? '[● дорогие модели]' : '[○ дорогие модели]',
+          disabled: !u.allowed,
+          color: lim.allowExpensive ? PALETTE.positive : PALETTE.muted,
+          onActivate: toggleExpensive,
+        },
+        { id: 'ud-lim-cxl', type: 'text', x: 3, y: 11, width: 11, text: 'codex нед:', color: PALETTE.muted },
+        {
+          id: 'ud-lim-cx',
+          type: 'input',
+          x: 14,
+          y: 11,
+          width: 8,
+          value: m.limCodex !== undefined ? m.limCodex : String(lim.codexMax),
+          label: 'недельный максимум codex',
+          onInput: (v) => { m.limCodex = v; },
+          onSubmit: saveLimits,
+        },
+        { id: 'ud-lim-agl', type: 'text', x: 24, y: 11, width: 9, text: 'agy нед:', color: PALETTE.muted },
+        {
+          id: 'ud-lim-ag',
+          type: 'input',
+          x: 33,
+          y: 11,
+          width: 8,
+          value: m.limAgy !== undefined ? m.limAgy : String(lim.agyMax),
+          label: 'недельный максимум agy',
+          onInput: (v) => { m.limAgy = v; },
+          onSubmit: saveLimits,
+        },
+        { id: 'ud-lim-save', type: 'button', x: 43, y: 11, text: '[сохранить лимит]', color: PALETTE.positive, onActivate: saveLimits }
+      );
+      if (lu) {
+        const statTxt = `расход: 5ч ${lu.fiveHour?.usedPercent ?? 0}% · нед ${lu.weekly?.usedPercent ?? 0}% · codex ${lu.weekly?.codexUsed ?? 0}/${lu.weekly?.codexMax ?? lim.codexMax} · agy ${lu.weekly?.agyUsed ?? 0}/${lu.weekly?.agyMax ?? lim.agyMax}`;
+        limItems.push({ id: 'ud-lim-stat', type: 'text', x: 3, y: 12, width: w - 6, text: statTxt, color: PALETTE.dim, marquee: true });
+        dividers = [9, 13];
+        sessHeaderY = 14;
+      } else {
+        dividers = [9, 12];
+        sessHeaderY = 13;
+      }
+    }
 
     return {
       id: 'modal-overlay',
@@ -853,7 +953,7 @@ function buildModalOverlay() {
       label: 'профиль пользователя',
       onDismiss: () => { state.modal = null; draw(); },
       items: [
-        { id: 'ud-box', type: 'box', x: 0, y: 0, width: w, height: h, title: `пользователь ${u.username || u.id}`, color: PALETTE.positive, dividers: [9] },
+        { id: 'ud-box', type: 'box', x: 0, y: 0, width: w, height: h, title: `пользователь ${u.username || u.id}`, color: PALETTE.positive, dividers },
         modalCloseBtn('ud-close', w),
         { id: 'ud-id', type: 'text', x: 3, y: 2, width: w - 6, text: `ID: ${u.id}   ник: ${u.username || '—'}   агент: ${u.agentId}`, color: PALETTE.foreground },
         {
@@ -862,7 +962,7 @@ function buildModalOverlay() {
           x: 3,
           y: 3,
           width: w - 6,
-          text: `токены: ${formatTokens(usage.totalTokens)} (вх ${formatTokens(usage.inputTokens)} / исх ${formatTokens(usage.outputTokens)}) · чатов: ${usage.sessionsCount || 0} · сообщ.: ${usage.messagesCount || 0}`,
+          text: `токены: ${formatTokens(usage.totalTokens)} · вх ${formatTokens(usage.inputTokens)} / исх ${formatTokens(usage.outputTokens)} · чатов: ${usage.sessionsCount || 0} · сообщ.: ${usage.messagesCount || 0}`,
           color: PALETTE.green,
           marquee: true,
         },
@@ -883,7 +983,7 @@ function buildModalOverlay() {
           onSubmit: saveNote,
         },
         { id: 'ud-nsave', type: 'button', x: w - 14, y: 6, text: '[сохранить]', color: PALETTE.positive, onActivate: saveNote },
-        { id: 'ud-ql', type: 'text', x: 3, y: 8, width: 17, text: 'квота диска (МБ):', color: PALETTE.muted },
+        { id: 'ud-ql', type: 'text', x: 3, y: 8, width: 17, text: 'квота диска МБ:', color: PALETTE.muted },
         {
           id: 'ud-quota',
           type: 'input',
@@ -910,8 +1010,9 @@ function buildModalOverlay() {
               !u.agy ? `${u.username || u.id}: доступ к antigravity включён` : `${u.username || u.id}: доступ к antigravity отключён`
             ),
         },
-        { id: 'ud-sh', type: 'text', x: 3, y: 10, width: w - 6, text: 'ПОСЛЕДНИЕ ДИАЛОГИ И ЮЗАДЖ:', color: PALETTE.muted },
-        { id: 'ud-scroll', type: 'scroll', x: 2, y: 11, width: w - 4, height: Math.max(3, h - 13), label: 'диалоги пользователя', items: sessItems },
+        ...limItems,
+        { id: 'ud-sh', type: 'text', x: 3, y: sessHeaderY, width: w - 6, text: 'ПОСЛЕДНИЕ ДИАЛОГИ И ЮЗАДЖ:', color: PALETTE.muted },
+        { id: 'ud-scroll', type: 'scroll', x: 2, y: sessHeaderY + 1, width: w - 4, height: Math.max(3, h - sessHeaderY - 3), label: 'диалоги пользователя', items: sessItems },
       ],
     };
   }
@@ -942,7 +1043,7 @@ function buildMainItems() {
 
   // Summary & Toolbar Box (rows 1..5)
   const sm = state.summary;
-  const summaryLine = `дозволенных: ${sm.totalAllowed}  │  админов: ${sm.totalAdmins}  │  exec на сервере: ${sm.totalExec}  │  чатов: ${sm.totalSessions}  │  токенов: ${formatTokens(sm.totalTokens)}`;
+  const summaryLine = `дозволенных: ${sm.totalAllowed}  │  админов: ${sm.totalAdmins}  │  exec на сервере: ${sm.totalExec}  │  лимит: ${sm.totalLimited || 0}  │  чатов: ${sm.totalSessions}  │  токенов: ${formatTokens(sm.totalTokens)}`;
   items.push(
     { id: 'box-top', type: 'box', x: 0, y: 1, width: cols, height: 5, title: 'сводка и управление', color: PALETTE.line, dividers: [3] },
     { id: 'sum-txt', type: 'text', x: 2, y: 2, width: cols - 4, text: summaryLine, color: PALETTE.foreground, marquee: true }
@@ -1070,7 +1171,9 @@ function buildMainItems() {
       const ry = idx * 2;
       const isMe = state.me?.owner === u.id;
       const namePart = u.username ? `${u.username} (${u.id})` : u.id;
-      const label = u.note && !namePart.includes(u.note) ? `${namePart} · ${u.note}` : namePart;
+      const limTag = u.limits?.enabled ? ` · лим ${u.limitsUsage?.weekly?.usedPercent ?? 0}%` : '';
+      const baseLabel = u.note && !namePart.includes(u.note) ? `${namePart} · ${u.note}` : namePart;
+      const label = `${baseLabel}${limTag}`;
 
       rowItems.push(
         {

@@ -4,6 +4,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { isValidOwner } from "./user-scope.mjs";
+import { normalizeUserLimits } from "./user-limits.mjs";
 
 const DEFAULT_OPENCLAW_DIR =
   process.env.OPENCLAW_STATE_DIR || "/home/nv1c56f5f39540/.openclaw";
@@ -277,6 +278,7 @@ export function createAdminService({
   resolveUsername = async (id) => id,
   lookupUsernameOwner = null,
   getStorageUsage = null,
+  getLimitsSnapshot = null,
   gateway = null,
 }) {
   const DEFAULT_QUOTA_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
@@ -285,6 +287,11 @@ export function createAdminService({
   function hasAgyAccess(owner) {
     const meta = loadMeta();
     return Boolean(meta[String(owner)]?.agy);
+  }
+
+  function getUserLimits(owner) {
+    const meta = loadMeta();
+    return normalizeUserLimits(meta[String(owner)]?.limits);
   }
 
   function getStorageQuotaBytes(owner) {
@@ -509,6 +516,13 @@ export function createAdminService({
           storage = await getStorageUsage(id);
         } catch {}
       }
+      const limits = normalizeUserLimits(meta[id]?.limits);
+      let limitsUsage = null;
+      if (typeof getLimitsSnapshot === "function") {
+        try {
+          limitsUsage = getLimitsSnapshot(id);
+        } catch {}
+      }
       users.push({
         id,
         username: username || "",
@@ -517,6 +531,8 @@ export function createAdminService({
         admin: rights.admin,
         exec: rights.exec,
         agy: Boolean(meta[id]?.agy),
+        limits,
+        limitsUsage,
         agentId: rights.agentId,
         usage,
         storage,
@@ -536,6 +552,7 @@ export function createAdminService({
       totalAdmins: users.filter((u) => u.allowed && u.admin).length,
       totalExec: users.filter((u) => u.allowed && u.exec).length,
       totalAgy: users.filter((u) => u.allowed && u.agy).length,
+      totalLimited: users.filter((u) => u.allowed && u.limits?.enabled).length,
       totalTokens: users.reduce((s, u) => s + (u.usage.totalTokens || 0), 0),
       totalMessages: users.reduce((s, u) => s + (u.usage.messagesCount || 0), 0),
       totalSessions: users.reduce((s, u) => s + (u.usage.sessionsCount || 0), 0),
@@ -596,12 +613,20 @@ export function createAdminService({
       }
     }
     const nextAgy = payload?.agy !== undefined ? Boolean(payload.agy) : Boolean(meta[id]?.agy);
+    let nextLimits = meta[id]?.limits ? normalizeUserLimits(meta[id].limits) : null;
+    if (payload?.limits && typeof payload.limits === "object") {
+      nextLimits = normalizeUserLimits({
+        ...(nextLimits || {}),
+        ...payload.limits,
+      });
+    }
     meta[id] = {
       ...(meta[id] || {}),
       note,
       agy: nextAllowed ? nextAgy : false,
       ...(username ? { username } : {}),
       ...(nextQuotaBytes ? { quotaBytes: nextQuotaBytes } : {}),
+      ...(nextLimits ? { limits: nextLimits } : {}),
       updatedAt: Date.now(),
     };
     saveMeta(meta);
@@ -901,6 +926,7 @@ export function createAdminService({
     getAllowList,
     getRights: (owner) => getOwnerRights(owner, openclawConfig),
     getStorageQuotaBytes,
+    getUserLimits,
     getOwnerUsage,
     resolveTargetIdentity,
     listUsers,

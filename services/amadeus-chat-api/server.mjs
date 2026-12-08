@@ -39,6 +39,7 @@ import { createStorageArtifactsService } from "./storage-artifacts.mjs";
 import { createTelegramBridge } from "./telegram-bridge.mjs";
 import { createTelegramPoller } from "./telegram-poller.mjs";
 import { readTelegramUsernameFromDb } from "./topic-titles.mjs";
+import { createUserLimitsService } from "./user-limits.mjs";
 import { isValidOwner, resolveAgentForOwner } from "./user-scope.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -137,6 +138,7 @@ export function createChatApiServer({
   }
 
   let storageArtifactsRef = null;
+  let userLimitsRef = null;
   const adminService = createAdminService({
     openclawConfig,
     openclawConfigPath,
@@ -146,8 +148,16 @@ export function createChatApiServer({
     resolveUsername: resolveOwnerUsername,
     lookupUsernameOwner: (handle) => db.findOwnerByTgUsername(handle),
     getStorageUsage: (owner) => storageArtifactsRef?.getUsage(owner),
+    getLimitsSnapshot: (owner) => userLimitsRef?.getSnapshot(owner),
     gateway: null,
   });
+
+  const userLimits = createUserLimitsService({
+    db,
+    adminService,
+    clock,
+  });
+  userLimitsRef = userLimits;
 
   const storageArtifacts = createStorageArtifactsService({
     userBase,
@@ -223,6 +233,7 @@ export function createChatApiServer({
     storageArtifacts,
     pcWorkspaceProxy,
     adminService,
+    userLimits,
     get pcApiUrl() {
       return getLocalPcApiUrl();
     },
@@ -236,6 +247,7 @@ export function createChatApiServer({
     codexEngine,
     agyEngine,
     adminService,
+    userLimits,
     projectsStore,
     loginCodes,
     accessRequests,
@@ -403,6 +415,7 @@ export function createChatApiServer({
           codexEngine,
           agyEngine,
           adminService,
+          userLimits,
           projectsStore,
           telegramBridge,
           pcWorkspaceProxy,
@@ -455,6 +468,7 @@ export function createChatApiServer({
           codexEngine,
           agyEngine,
           adminService,
+          userLimits,
           storageArtifacts,
           pilot,
           pilotCache,
@@ -518,6 +532,7 @@ export function createChatApiServer({
           codexEngine,
           agyEngine,
           adminService,
+          userLimits,
           selfChat,
           projectsStore,
           mediaStore,
@@ -629,7 +644,7 @@ export function createChatApiServer({
   };
   server.on("close", shutdown);
 
-  return { server, db, eventBus, chatOrchestrator, pcWorkspaceProxy, telegramPoller, shutdown };
+  return { server, db, eventBus, chatOrchestrator, userLimits, pcWorkspaceProxy, telegramPoller, shutdown };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
