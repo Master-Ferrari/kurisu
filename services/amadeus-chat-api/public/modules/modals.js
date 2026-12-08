@@ -409,7 +409,6 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     stepTheme,
     toggleBoxStyle,
     toggleSfx,
-    toggleMidi,
     togglePinSession,
     toggleAutoApprove,
     reloadApp,
@@ -1109,7 +1108,6 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const isMinFs = state.fontSize <= FONT_SIZES[0];
     const isMaxFs = state.fontSize >= FONT_SIZES[FONT_SIZES.length - 1];
     const sfxTxt = state.sfxEnabled ? '[звуки:вкл]' : '[звуки:выкл]';
-    const midiTxt = state.midiWanted ? '[♪ миди:вкл]' : '[♪ миди:выкл]';
     const boxStyleTxt = `[зазор: ${state.boxGap}]`;
     const userTag = state.me ? state.me.username || state.me.owner : 'подключение…';
     const showDesktopUpdate = isDesktopOutdated(state, Boolean(getNative()));
@@ -1130,15 +1128,14 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const thRow = 7;
     const bsRow = 10;
     const sfxRow = twoCol ? 1 : 12;
-    const midiRow = twoCol ? 4 : 14;
-    const relRow = twoCol ? 7 : 16;
-    const splRow = twoCol ? 10 : 18;
-    const helpRow = twoCol ? 13 : 20;
-    const mcpRow = twoCol ? 16 : 22;
-    const updRow = twoCol ? (showMcpBtn ? 19 : 16) : (showMcpBtn ? 24 : 22);
+    const relRow = twoCol ? 4 : 14;
+    const splRow = twoCol ? 7 : 16;
+    const helpRow = twoCol ? 10 : 18;
+    const mcpRow = twoCol ? 13 : 20;
+    const updRow = twoCol ? (showMcpBtn ? 16 : 13) : (showMcpBtn ? 22 : 20);
     const userRow = twoCol
       ? 13
-      : (22 + (showMcpBtn ? 2 : 0) + (showDesktopUpdate ? 2 : 0));
+      : (20 + (showMcpBtn ? 2 : 0) + (showDesktopUpdate ? 2 : 0));
     const contentRows = Math.max(
       helpRow + 2,
       showMcpBtn ? mcpRow + 2 : 0,
@@ -1172,7 +1169,6 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       { id: 'fm-bs-btn', type: 'button', x: col1X, y: bsRow, text: boxStyleTxt, color: state.boxGap > 0 ? PALETTE.positive : PALETTE.muted, onActivate: () => toggleBoxStyle() },
       // Audio & navigation actions
       { id: 'fm-sfx', type: 'button', x: col2X, y: sfxRow, text: sfxTxt, color: state.sfxEnabled ? PALETTE.positive : PALETTE.muted, onActivate: () => toggleSfx() },
-      { id: 'fm-midi', type: 'button', x: col2X, y: midiRow, text: midiTxt, color: state.midiWanted ? PALETTE.positive : PALETTE.muted, onActivate: () => toggleMidi() },
       { id: 'fm-reload', type: 'button', x: col2X, y: relRow, text: '[↻ обновить]', color: PALETTE.muted, label: 'обновить интерфейс Amadeus', onActivate: () => { state.modal = null; reloadApp(); } },
       {
         id: 'fm-splash',

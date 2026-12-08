@@ -734,6 +734,7 @@ function framePaletteFromCurrent() {
 let frame = null;
 const consoleFrames = new Map();
 const localConsoleSessions = new Map();
+const remoteConsoleSessions = new Map();
 
 function closeLocalConsoleSession(sessionId) {
   if (!sessionId) return;
@@ -743,13 +744,36 @@ function closeLocalConsoleSession(sessionId) {
   } catch {}
 }
 
+function closeRemoteConsoleSession(sessionId) {
+  if (!sessionId) return;
+  remoteConsoleSessions.delete(sessionId);
+  try {
+    fetch('/app/api/console/close', {
+      method: 'POST',
+      credentials: 'same-origin',
+      keepalive: true,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: sessionId }),
+    }).catch(() => {});
+  } catch {}
+}
+
 function closeAllLocalConsoles() {
   for (const sessionId of [...localConsoleSessions.keys()]) {
     closeLocalConsoleSession(sessionId);
   }
 }
 
-window.addEventListener('beforeunload', closeAllLocalConsoles);
+function closeAllRemoteConsoles() {
+  for (const sessionId of [...remoteConsoleSessions.keys()]) {
+    closeRemoteConsoleSession(sessionId);
+  }
+}
+
+window.addEventListener('beforeunload', () => {
+  closeAllLocalConsoles();
+  closeAllRemoteConsoles();
+});
 
 function applyTheme(themeId, { persist = true, repaint = true } = {}) {
   const theme = THEMES.find((t) => t.id === themeId) || THEMES[0];
@@ -2563,7 +2587,6 @@ function getUiCtx(pane = state) {
     stepTheme,
     toggleBoxStyle,
     toggleSfx,
-    toggleMidi,
     togglePinSession,
     toggleAutoApprove,
     toggleReadOnly,
@@ -3016,7 +3039,19 @@ function releasePane(pane) {
   cancelAnimationFrame(pane.streamRevealRaf);
   clearTimeout(pane.highlightTimer);
   if (pane.voiceRec.status === 'recording') stopVoiceRecording(true, pane.voiceRec);
-  if (pane.console?.session?.localId) closeLocalConsoleSession(pane.console.session.localId);
+  const consoleSess = pane.console?.session;
+  const remoteId = consoleSess?.remoteId || '';
+  if (consoleSess?.localId) closeLocalConsoleSession(consoleSess.localId);
+  if (remoteId) closeRemoteConsoleSession(remoteId);
+  const consoleWin = consoleFrames.get(pane.paneId);
+  if (consoleWin) {
+    try {
+      consoleWin.postMessage(
+        { type: 'amadeus-console-disconnect', alreadyClosed: Boolean(remoteId) },
+        window.location.origin,
+      );
+    } catch {}
+  }
   consoleFrames.delete(pane.paneId);
 }
 
@@ -3962,164 +3997,45 @@ function buildMainItems() {
 
   // 5. Bottom Footer Status Bar:
   //    Left: ONLY status (connection status / notice / pairing approval)
-  //    Right: ALL footer buttons inline when space permits, otherwise collapsed into [···] -> modal (just like dialog header)
+  //    Right: [♪ миди:…] always inline, all other footer controls always collapsed into [···] -> modal, plus username when space permits
   const userTag = state.me ? state.me.username || state.me.owner : 'подключение…';
-  const sfxTxt = state.sfxEnabled ? '[звуки:вкл]' : '[звуки:выкл]';
   const midiTxt = state.midiWanted ? '[♪ миди:вкл]' : '[♪ миди:выкл]';
-  const splashTxt = '[приветствие]';
-  const helpFooterTxt = '[справка]';
-  const reloadFooterTxt = '[↻ обновить]';
-  const hasDesktopMcp = Boolean(getNative()?.listMcpServers);
-  const mcpCount = Array.isArray(state.localMcps) ? state.localMcps.length : 0;
-  const mcpFooterTxt = '[подключение мсп]';
-  const fsValStr = String(state.fontSize);
-  const isMinFs = state.fontSize <= FONT_SIZES[0];
-  const isMaxFs = state.fontSize >= FONT_SIZES[FONT_SIZES.length - 1];
-  const curTheme = activeTheme();
-  const thFullLbl = curTheme.label;
-  const curFont = activeFont();
-  const ffFullLbl = curFont.label;
-  const boxStyleTxt = `[зазор: ${state.boxGap}]`;
+  const moreTxt = '[···]';
 
   let sxRight = cols - 1;
-  const showUserInline = cols >= 54;
+  const footerBtnsW = textWidth(midiTxt) + 1 + textWidth(moreTxt);
+  const showUserInline = cols >= 54 && sxRight - textWidth(userTag) - 2 - footerBtnsW >= 14;
   if (showUserInline) {
     sxRight -= textWidth(userTag);
     items.push({ id: 'st-user', type: 'text', x: sxRight, y: statusY, width: Math.max(1, textWidth(userTag)), text: userTag, color: PALETTE.muted });
     sxRight -= 2;
   }
 
-  const fullFooterBtnsW =
-    (hasDesktopMcp ? textWidth(mcpFooterTxt) + 1 : 0) +
-    textWidth(helpFooterTxt) + 1 +
-    textWidth(splashTxt) + 1 +
-    textWidth(reloadFooterTxt) + 1 +
-    textWidth(midiTxt) + 1 +
-    textWidth(sfxTxt) + 1 +
-    textWidth(boxStyleTxt) + 1 +
-    (6 + textWidth(fsValStr)) + 1 +
-    (6 + textWidth(thFullLbl)) + 1 +
-    (6 + textWidth(ffFullLbl));
-  const minLeftReserve = 24;
-  const footerFitsFull = sxRight - fullFooterBtnsW > minLeftReserve;
+  sxRight -= textWidth(moreTxt);
+  items.push({
+    id: 'st-footer-more',
+    type: 'button',
+    x: sxRight,
+    y: statusY,
+    text: moreTxt,
+    color: PALETTE.positive,
+    label: 'настройки интерфейса',
+    onActivate: () => {
+      state.modal = { kind: 'footer-settings' };
+      draw();
+    },
+  });
 
-  if (footerFitsFull) {
-    if (hasDesktopMcp) {
-      sxRight -= textWidth(mcpFooterTxt);
-      items.push({
-        id: 'st-mcp',
-        type: 'button',
-        x: sxRight,
-        y: statusY,
-        text: mcpFooterTxt,
-        color: mcpCount > 0 ? PALETTE.positive : PALETTE.muted,
-        label: 'подключение мсп на этом пк',
-        onActivate: () => openMcpModal(),
-      });
-      sxRight -= 1;
-    }
-
-    sxRight -= textWidth(helpFooterTxt);
-    items.push({
-      id: 'st-help',
-      type: 'button',
-      x: sxRight,
-      y: statusY,
-      text: helpFooterTxt,
-      color: PALETTE.muted,
-      label: 'открыть справку',
-      onActivate: () => openHelpModal(),
-    });
-    sxRight -= 1;
-
-    sxRight -= textWidth(splashTxt);
-    items.push({
-      id: 'st-splash',
-      type: 'button',
-      x: sxRight,
-      y: statusY,
-      text: splashTxt,
-      color: PALETTE.muted,
-      onActivate: () => {
-        state.screen = 'splash';
-        syncMinWindowSize();
-        const next = computeGridSize();
-        if (next.cols !== state.cols || next.rows !== state.rows) {
-          state.cols = next.cols;
-          state.rows = next.rows;
-          frame.resizeGrid(state.cols, state.rows);
-        }
-        draw();
-      },
-    });
-
-    sxRight -= 1 + textWidth(reloadFooterTxt);
-    items.push({
-      id: 'st-reload',
-      type: 'button',
-      x: sxRight,
-      y: statusY,
-      text: reloadFooterTxt,
-      color: PALETTE.muted,
-      label: 'обновить интерфейс Amadeus',
-      onActivate: () => reloadApp(),
-    });
-
-    sxRight -= 1 + textWidth(midiTxt);
-    items.push({ id: 'st-midi', type: 'button', x: sxRight, y: statusY, text: midiTxt, color: state.midiWanted ? PALETTE.positive : PALETTE.muted, onActivate: () => toggleMidi() });
-
-    sxRight -= 1 + textWidth(sfxTxt);
-    items.push({ id: 'st-sfx', type: 'button', x: sxRight, y: statusY, text: sfxTxt, color: state.sfxEnabled ? PALETTE.positive : PALETTE.muted, onActivate: () => toggleSfx() });
-
-    sxRight -= 1 + textWidth(boxStyleTxt);
-    items.push({
-      id: 'st-box-style',
-      type: 'button',
-      x: sxRight,
-      y: statusY,
-      text: boxStyleTxt,
-      color: state.boxGap > 0 ? PALETTE.positive : PALETTE.muted,
-      label: 'величина зазора между символами рамок (0–4)',
-      onActivate: () => toggleBoxStyle(),
-    });
-
-    sxRight -= 1 + 3; // [+]
-    items.push({ id: 'st-fs-plus', type: 'button', x: sxRight, y: statusY, text: '[+]', disabled: isMaxFs, color: PALETTE.muted, label: 'увеличить кегль', onActivate: () => stepFontSize(1) });
-    sxRight -= textWidth(fsValStr);
-    items.push({ id: 'st-fs-val', type: 'text', x: sxRight, y: statusY, width: Math.max(1, textWidth(fsValStr)), text: fsValStr, color: state.fontSize !== DEFAULT_FONT_SIZE ? PALETTE.positive : PALETTE.muted });
-    sxRight -= 3; // [-]
-    items.push({ id: 'st-fs-minus', type: 'button', x: sxRight, y: statusY, text: '[-]', disabled: isMinFs, color: PALETTE.muted, label: 'уменьшить кегль', onActivate: () => stepFontSize(-1) });
-
-    sxRight -= 1 + 3; // [>]
-    items.push({ id: 'st-th-next', type: 'button', x: sxRight, y: statusY, text: '[>]', color: PALETTE.muted, label: 'следующая цветовая схема', onActivate: () => stepTheme(1) });
-    sxRight -= textWidth(thFullLbl);
-    items.push({ id: 'st-th-val', type: 'text', x: sxRight, y: statusY, width: Math.max(1, textWidth(thFullLbl)), text: thFullLbl, color: state.themeId !== THEMES[0].id ? PALETTE.positive : PALETTE.muted });
-    sxRight -= 3; // [<]
-    items.push({ id: 'st-th-prev', type: 'button', x: sxRight, y: statusY, text: '[<]', color: PALETTE.muted, label: 'предыдущая цветовая схема', onActivate: () => stepTheme(-1) });
-
-    sxRight -= 1 + 3; // [>]
-    items.push({ id: 'st-ff-next', type: 'button', x: sxRight, y: statusY, text: '[>]', color: PALETTE.muted, label: 'следующий шрифт', onActivate: () => stepFontFamily(1) });
-    sxRight -= textWidth(ffFullLbl);
-    items.push({ id: 'st-ff-val', type: 'text', x: sxRight, y: statusY, width: Math.max(1, textWidth(ffFullLbl)), text: ffFullLbl, color: state.fontId !== MONO_FONTS[0].id ? PALETTE.positive : PALETTE.muted });
-    sxRight -= 3; // [<]
-    items.push({ id: 'st-ff-prev', type: 'button', x: sxRight, y: statusY, text: '[<]', color: PALETTE.muted, label: 'предыдущий шрифт', onActivate: () => stepFontFamily(-1) });
-  } else {
-    const moreTxt = '[···]';
-    sxRight -= textWidth(moreTxt);
-    items.push({
-      id: 'st-footer-more',
-      type: 'button',
-      x: sxRight,
-      y: statusY,
-      text: moreTxt,
-      color: PALETTE.positive,
-      label: 'настройки интерфейса',
-      onActivate: () => {
-        state.modal = { kind: 'footer-settings' };
-        draw();
-      },
-    });
-  }
+  sxRight -= 1 + textWidth(midiTxt);
+  items.push({
+    id: 'st-midi',
+    type: 'button',
+    x: sxRight,
+    y: statusY,
+    text: midiTxt,
+    color: state.midiWanted ? PALETTE.positive : PALETTE.muted,
+    onActivate: () => toggleMidi(),
+  });
 
   const maxStatusW = Math.max(0, sxRight - 2);
   let statusDisplayW = 0;
@@ -6636,6 +6552,9 @@ function connectConsole(pane, device, target, label) {
   if (pane.console.session?.localId) {
     closeLocalConsoleSession(pane.console.session.localId);
   }
+  if (pane.console.session?.remoteId) {
+    closeRemoteConsoleSession(pane.console.session.remoteId);
+  }
   pane.console.notice = '';
   pane.console.session = {
     device,
@@ -6644,17 +6563,28 @@ function connectConsole(pane, device, target, label) {
     status: 'pending',
     local: isLocalConsoleDevice(pane, device),
     localId: '',
+    remoteId: '',
   };
   draw();
 }
 
 function disconnectConsole(pane) {
-  if (pane.console.session?.localId) {
-    closeLocalConsoleSession(pane.console.session.localId);
+  const sess = pane.console.session;
+  const remoteId = sess?.remoteId || '';
+  if (sess?.localId) {
+    closeLocalConsoleSession(sess.localId);
+  }
+  if (remoteId) {
+    closeRemoteConsoleSession(remoteId);
   }
   const win = consoleFrames.get(pane.paneId);
   if (win) {
-    try { win.postMessage({ type: 'amadeus-console-disconnect' }, window.location.origin); } catch {}
+    try {
+      win.postMessage(
+        { type: 'amadeus-console-disconnect', alreadyClosed: Boolean(remoteId) },
+        window.location.origin,
+      );
+    } catch {}
     consoleFrames.delete(pane.paneId);
   }
   pane.console.session = null;
@@ -6736,6 +6666,7 @@ window.addEventListener('message', (event) => {
   const consoleMsgTypes = [
     'amadeus-console-ready',
     'amadeus-console-state',
+    'amadeus-console-remote-id',
     'amadeus-console-local-open',
     'amadeus-console-local-write',
     'amadeus-console-local-resize',
@@ -6746,6 +6677,8 @@ window.addEventListener('message', (event) => {
   if (!pane) {
     if (msg.type === 'amadeus-console-local-close' && msg.sessionId) {
       closeLocalConsoleSession(msg.sessionId);
+    } else if (msg.type === 'amadeus-console-remote-id' && msg.sessionId) {
+      closeRemoteConsoleSession(msg.sessionId);
     }
     return;
   }
@@ -6831,12 +6764,29 @@ window.addEventListener('message', (event) => {
     if (msg.sessionId) closeLocalConsoleSession(msg.sessionId);
     return;
   }
+  if (msg.type === 'amadeus-console-remote-id') {
+    if (!msg.sessionId) return;
+    const sess = pane.console.session;
+    if (!sess || sess.local) {
+      closeRemoteConsoleSession(msg.sessionId);
+      return;
+    }
+    if (sess.remoteId && sess.remoteId !== msg.sessionId) {
+      closeRemoteConsoleSession(sess.remoteId);
+    }
+    sess.remoteId = msg.sessionId;
+    remoteConsoleSessions.set(msg.sessionId, pane);
+    return;
+  }
   if (msg.type === 'amadeus-console-state') {
     if (!pane.console.session) return;
     if (msg.status === 'ready') {
       pane.console.session.status = 'ready';
       draw();
     } else if (msg.status === 'closed') {
+      if (pane.console.session.remoteId) {
+        remoteConsoleSessions.delete(pane.console.session.remoteId);
+      }
       consoleFrames.delete(pane.paneId);
       pane.console.session = null;
       pane.console.notice = msg.error || 'соединение закрыто';
