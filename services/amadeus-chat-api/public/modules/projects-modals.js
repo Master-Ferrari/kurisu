@@ -5,6 +5,18 @@ import { formatTokensShort } from './formatters.js';
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.8';
 import { cloneMcpList, formatMcpSummary, sameMcpSelection } from './mcp-modal.js?v=3.0.1';
 
+export const PERMISSION_MODES = [
+  { id: 'readonly', label: 'только чтение', readOnly: true, autoApprove: false },
+  { id: 'ask', label: 'спрашивать', readOnly: false, autoApprove: false },
+  { id: 'allow', label: 'вседозволенность', readOnly: false, autoApprove: true },
+];
+
+export function permissionModeOf(obj) {
+  if (obj?.readOnly) return PERMISSION_MODES[0];
+  if (obj?.autoApprove) return PERMISSION_MODES[2];
+  return PERMISSION_MODES[1];
+}
+
 function introFields(modal, y, width, draw, opts = {}) {
   const {
     height = 3,
@@ -101,6 +113,8 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
               model: defs.model || '',
               thinkingLevel: defs.thinkingLevel || '',
               mirrorTelegram: defs.mirrorTelegram !== undefined ? Boolean(defs.mirrorTelegram) : true,
+              readOnly: Boolean(defs.readOnly),
+              autoApprove: Boolean(!defs.readOnly && defs.autoApprove),
               busy: false,
             };
             draw();
@@ -211,6 +225,8 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
               model: proj.defaults?.model || '',
               thinkingLevel: proj.defaults?.thinkingLevel || '',
               mirrorTelegram: proj.defaults?.mirrorTelegram !== undefined ? Boolean(proj.defaults.mirrorTelegram) : true,
+              readOnly: Boolean(proj.defaults?.readOnly),
+              autoApprove: Boolean(!proj.defaults?.readOnly && proj.defaults?.autoApprove),
               busy: false,
             };
             draw();
@@ -340,6 +356,18 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
       })),
     ];
 
+    const curPerm = permissionModeOf(m);
+    const permLbl = `[дозволенность:${fitText(curPerm.label, Math.max(8, w - 22), true)}]`;
+    const permMenuW = textWidth(permLbl);
+    const permOptions = PERMISSION_MODES.map((pm) => ({
+      text: (pm.id === curPerm.id ? '● ' : '  ') + pm.label,
+      onActivate: () => {
+        m.readOnly = pm.readOnly;
+        m.autoApprove = pm.autoApprove;
+        draw();
+      },
+    }));
+
     const submit = async () => {
       if (m.busy) return;
       const name = String(m.name || '').trim();
@@ -357,6 +385,8 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
         model: curModelObj ? m.model || '' : '',
         thinkingLevel: m.thinkingLevel || '',
         mirrorTelegram: curMirrorTg,
+        readOnly: curPerm.readOnly,
+        autoApprove: curPerm.autoApprove,
       }, m.introWords || '');
       state.modal = null;
       draw();
@@ -367,7 +397,9 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     const wsBtnTxt = '[выбрать среду]';
     const mcpBtnTxt = '[выбрать мсп]';
     const wsClearTxt = '[сбросить]';
+    const tgBtnTxt = `[дублировать в тг: ${curMirrorTg ? 'вкл' : 'выкл'}]`;
     const twoColMenus = 3 + modelMenuW + 2 + thinkMenuW <= w - 3;
+    const twoColTgPerm = 3 + textWidth(tgBtnTxt) + 2 + permMenuW <= w - 3;
     const ocBtnTxt = curEngine === 'openclaw' ? '[● codex]' : '[codex]';
     const agyBtnTxt = curEngine === 'agy' ? '[● antigravity]' : '[antigravity]';
     const codexX = 11 + textWidth(ocBtnTxt) <= w - 2 ? 11 : 3;
@@ -377,7 +409,8 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     const agyY = agyInline ? codexY : codexY + 1;
     const modelY = canSwitchEngine ? agyY + 2 : 14;
     const tgY = modelY + (twoColMenus ? 2 : 4);
-    const introY = tgY + 2;
+    const permY = twoColTgPerm ? tgY : tgY + 2;
+    const introY = permY + 2;
     const introH = Math.max(3, Math.min(6, state.rows - 4 - (introY + 3)));
     const totalH = introY + introH + 3;
     const y = Math.max(1, Math.floor((state.rows - totalH) / 2));
@@ -554,11 +587,22 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           type: 'button',
           x: 3,
           y: tgY,
-          text: `[дублировать в тг: ${curMirrorTg ? 'вкл' : 'выкл'}]`,
+          text: tgBtnTxt,
           onActivate: () => {
             m.mirrorTelegram = !curMirrorTg;
             draw();
           },
+        },
+        {
+          id: 'pc-perm',
+          type: 'menu',
+          compact: true,
+          x: twoColTgPerm ? 3 + textWidth(tgBtnTxt) + 2 : 3,
+          y: permY,
+          width: permMenuW,
+          text: permLbl,
+          label: `дозволенность: ${curPerm.label}`,
+          options: permOptions,
         },
         {
           id: 'pc-ok',
@@ -687,6 +731,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
         ? 'agy'
         : 'openclaw';
     const curMirrorTg = m.mirrorTelegram !== undefined ? Boolean(m.mirrorTelegram) : true;
+    const curPerm = permissionModeOf(m);
     const w = Math.min(state.cols - 4, 68);
     const ocBtnTxt = curEngine === 'openclaw' ? '[● codex]' : '[codex]';
     const agyBtnTxt = curEngine === 'agy' ? '[● antigravity]' : '[antigravity]';
@@ -697,7 +742,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     const agyY = agyInline ? codexY : codexY + 1;
     const warningLines = curEngine === 'agy' ? wrapWords('agy не поддерживает откат сообщений', w - 6) : [];
     const modelY = canSwitchEngine ? agyY + warningLines.length + 2 : 10;
-    const h = modelY + 7;
+    const h = modelY + 9;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.max(1, Math.floor((state.rows - h) / 2));
 
@@ -726,17 +771,21 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
         model: effectiveModel,
         thinkingLevel: m.thinkingLevel || '',
         mirrorTelegram: curMirrorTg,
+        readOnly: curPerm.readOnly,
+        autoApprove: curPerm.autoApprove,
       };
     }
 
     const init = m.initialDefaults;
+    const initPerm = permissionModeOf(init);
     const isChanged = !(
       sameWorkspace(init.workspace, ws) &&
       sameMcpSelection(init.mcps, mcps, state.me?.devices) &&
       (init.engine || 'openclaw') === curEngine &&
       (init.model || '') === effectiveModel &&
       (init.thinkingLevel || '') === (m.thinkingLevel || '') &&
-      Boolean(init.mirrorTelegram !== undefined ? init.mirrorTelegram : true) === curMirrorTg
+      Boolean(init.mirrorTelegram !== undefined ? init.mirrorTelegram : true) === curMirrorTg &&
+      initPerm.id === curPerm.id
     );
 
     const modelLbl = `[модель:${fitText(curModelShort, 22, true)}]`;
@@ -783,6 +832,16 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
       })),
     ];
 
+    const permLbl = `[дозволенность:${fitText(curPerm.label, Math.max(8, w - 22), true)}]`;
+    const permOptions = PERMISSION_MODES.map((pm) => ({
+      text: (pm.id === curPerm.id ? '● ' : '  ') + pm.label,
+      onActivate: () => {
+        m.readOnly = pm.readOnly;
+        m.autoApprove = pm.autoApprove;
+        draw();
+      },
+    }));
+
     const dismissPd = () => {
       if (m.busy) return;
       state.modal = null;
@@ -800,6 +859,8 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
         model: effectiveModel,
         thinkingLevel: m.thinkingLevel || '',
         mirrorTelegram: curMirrorTg,
+        readOnly: curPerm.readOnly,
+        autoApprove: curPerm.autoApprove,
       };
       if (isUngrouped) {
         await saveUngroupedDefaults(payload);
@@ -983,10 +1044,20 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           options: thinkOptions,
         },
         {
+          id: 'pd-perm',
+          type: 'menu',
+          compact: true,
+          x: 3,
+          y: modelY + 4,
+          text: permLbl,
+          label: 'дозволенность по умолчанию',
+          options: permOptions,
+        },
+        {
           id: 'pd-tg',
           type: 'button',
           x: 3,
-          y: modelY + 4,
+          y: modelY + 6,
           text: `[дублировать в тг: ${curMirrorTg ? 'вкл' : 'выкл'}]`,
           onActivate: () => {
             m.mirrorTelegram = !curMirrorTg;

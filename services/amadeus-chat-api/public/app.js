@@ -58,7 +58,7 @@ import {
   removeConsoleFavorite,
 } from './modules/console-favorites.js';
 import { setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.8';
-import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.17';
+import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.18';
 import { createSpeechPlayer } from './modules/speech.js';
 import { createAudioHistogram, createDatamoshRadio } from './modules/radio.js?v=1.0.4';
 import { cloneMcpList, formatMcpSummary } from './modules/mcp-modal.js?v=3.0.1';
@@ -73,7 +73,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.29';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.30';
 import { latestHelpId, splitHelpItems } from './modules/help.js';
 
 function loadPref(key, fallback) {
@@ -146,7 +146,7 @@ const sharedState = {
   sidebarProjectOrder: [],
   consoleFavorites: [],
   expandedSidebarGroups: new Set(),
-  ungroupedDefaults: { workspace: { mode: 'none' }, mcps: [], model: '', thinkingLevel: '' },
+  ungroupedDefaults: { workspace: { mode: 'none' }, mcps: [], model: '', thinkingLevel: '', readOnly: false, autoApprove: false },
   loadingSessions: false,
   chatSettingsBusy: { syncingTg: false, compacting: false },
   clientId:

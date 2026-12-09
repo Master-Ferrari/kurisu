@@ -18,7 +18,33 @@ function normalizeDefaults(raw = {}) {
   const workspace = normalizeWorkspaceSpec(src.workspace);
   const mcps = normalizeSessionMcps(src.mcps);
   const mirrorTelegram = src.mirrorTelegram !== undefined ? Boolean(src.mirrorTelegram) : true;
-  return { workspace, mcps, engine, model, thinkingLevel, mirrorTelegram };
+  const readOnly = Boolean(src.readOnly);
+  const autoApprove = readOnly ? false : Boolean(src.autoApprove);
+  return { workspace, mcps, engine, model, thinkingLevel, mirrorTelegram, readOnly, autoApprove };
+}
+
+function mergeDefaults(prev, defaults = {}) {
+  const readOnly =
+    defaults.readOnly !== undefined
+      ? Boolean(defaults.readOnly)
+      : defaults.autoApprove === true
+        ? false
+        : Boolean(prev.readOnly);
+  const autoApprove = readOnly
+    ? false
+    : defaults.autoApprove !== undefined
+      ? Boolean(defaults.autoApprove)
+      : Boolean(prev.autoApprove);
+  return normalizeDefaults({
+    workspace: defaults.workspace !== undefined ? defaults.workspace : prev.workspace,
+    mcps: defaults.mcps !== undefined ? defaults.mcps : prev.mcps,
+    engine: defaults.engine !== undefined ? defaults.engine : prev.engine,
+    model: defaults.model !== undefined ? defaults.model : prev.model,
+    thinkingLevel: defaults.thinkingLevel !== undefined ? defaults.thinkingLevel : prev.thinkingLevel,
+    mirrorTelegram: defaults.mirrorTelegram !== undefined ? Boolean(defaults.mirrorTelegram) : prev.mirrorTelegram,
+    readOnly,
+    autoApprove,
+  });
 }
 
 export function createProjectsStore({ filePath = null } = {}) {
@@ -118,6 +144,7 @@ export function createProjectsStore({ filePath = null } = {}) {
   function getUngroupedDefaults(owner) {
     const ownerStr = String(owner || "");
     const defs = ungroupedDefaults.get(ownerStr) || normalizeDefaults({});
+    const readOnly = Boolean(defs.readOnly);
     return {
       workspace: normalizeWorkspaceSpec(defs.workspace),
       mcps: normalizeSessionMcps(defs.mcps),
@@ -125,6 +152,8 @@ export function createProjectsStore({ filePath = null } = {}) {
       model: defs.model || "",
       thinkingLevel: defs.thinkingLevel || "",
       mirrorTelegram: defs.mirrorTelegram !== undefined ? Boolean(defs.mirrorTelegram) : true,
+      readOnly,
+      autoApprove: readOnly ? false : Boolean(defs.autoApprove),
     };
   }
 
@@ -132,21 +161,14 @@ export function createProjectsStore({ filePath = null } = {}) {
     const ownerStr = String(owner || "");
     if (!isValidOwner(ownerStr)) throw Object.assign(new Error("Invalid owner"), { status: 400 });
     const prev = ungroupedDefaults.get(ownerStr) || normalizeDefaults({});
-    const merged = {
-      workspace: defaults.workspace !== undefined ? defaults.workspace : prev.workspace,
-      mcps: defaults.mcps !== undefined ? defaults.mcps : prev.mcps,
-      engine: defaults.engine !== undefined ? defaults.engine : prev.engine,
-      model: defaults.model !== undefined ? defaults.model : prev.model,
-      thinkingLevel: defaults.thinkingLevel !== undefined ? defaults.thinkingLevel : prev.thinkingLevel,
-      mirrorTelegram: defaults.mirrorTelegram !== undefined ? Boolean(defaults.mirrorTelegram) : prev.mirrorTelegram,
-    };
-    const next = normalizeDefaults(merged);
+    const next = mergeDefaults(prev, defaults);
     ungroupedDefaults.set(ownerStr, next);
     persist();
     return getUngroupedDefaults(ownerStr);
   }
 
   function format(p) {
+    const readOnly = Boolean(p.defaults?.readOnly);
     return {
       id: p.id,
       owner: p.owner,
@@ -159,6 +181,8 @@ export function createProjectsStore({ filePath = null } = {}) {
         model: p.defaults?.model || "",
         thinkingLevel: p.defaults?.thinkingLevel || "",
         mirrorTelegram: p.defaults?.mirrorTelegram !== undefined ? Boolean(p.defaults.mirrorTelegram) : true,
+        readOnly,
+        autoApprove: readOnly ? false : Boolean(p.defaults?.autoApprove),
       },
       createdAt: p.createdAt,
       updatedAt: p.updatedAt,
@@ -227,15 +251,7 @@ export function createProjectsStore({ filePath = null } = {}) {
     }
     if (typeof introWords === "string") rec.introWords = introWords.trim();
     if (defaults && typeof defaults === "object") {
-      const merged = {
-        workspace: defaults.workspace !== undefined ? defaults.workspace : rec.defaults.workspace,
-        mcps: defaults.mcps !== undefined ? defaults.mcps : rec.defaults.mcps,
-        engine: defaults.engine !== undefined ? defaults.engine : rec.defaults.engine,
-        model: defaults.model !== undefined ? defaults.model : rec.defaults.model,
-        thinkingLevel: defaults.thinkingLevel !== undefined ? defaults.thinkingLevel : rec.defaults.thinkingLevel,
-        mirrorTelegram: defaults.mirrorTelegram !== undefined ? Boolean(defaults.mirrorTelegram) : rec.defaults.mirrorTelegram,
-      };
-      rec.defaults = normalizeDefaults(merged);
+      rec.defaults = mergeDefaults(rec.defaults, defaults);
     }
     rec.updatedAt = Date.now();
     persist();

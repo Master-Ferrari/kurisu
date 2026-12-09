@@ -206,6 +206,9 @@ async function normalizeIncomingDefaults(raw, owner, vmOpts, isAdmin = false) {
   if (typeof raw.model === "string") out.model = raw.model.trim().slice(0, 120);
   if (typeof raw.thinkingLevel === "string") out.thinkingLevel = raw.thinkingLevel.trim();
   if (typeof raw.mirrorTelegram === "boolean") out.mirrorTelegram = raw.mirrorTelegram;
+  if (typeof raw.readOnly === "boolean") out.readOnly = raw.readOnly;
+  if (typeof raw.autoApprove === "boolean") out.autoApprove = raw.autoApprove;
+  if (out.readOnly === true) out.autoApprove = false;
   if (Array.isArray(raw.mcps)) out.mcps = normalizeSessionMcps(raw.mcps);
   if (raw.workspace && typeof raw.workspace === "object") {
     if (raw.workspace.mode === "multi" && Array.isArray(raw.workspace.items)) {

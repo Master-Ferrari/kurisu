@@ -2,7 +2,7 @@ import { buildMessageSelectionRegion, fitText, textWidth, wrapWords } from '/app
 import { BRAILLE_SPINNER, PALETTE, TYPING_DOTS } from './constants.js';
 import { buildStepsDividerItems, formatBytes, formatElapsed, formatShortTime, formatTokensShort } from './formatters.js';
 import { extractExplorerLinks, parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.8';
-import { buildChatSettingsCardItems } from './modals.js?v=3.0.29';
+import { buildChatSettingsCardItems } from './modals.js?v=3.0.30';
 
 const messageLayoutCache = new WeakMap();
 const MAX_VARIANTS_PER_MSG = 3;

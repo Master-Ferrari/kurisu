@@ -98,6 +98,19 @@ export async function createDialog({
     ? normalizeSessionMcps(body.mcps)
     : normalizeSessionMcps(baseDefs?.mcps);
 
+  const resolvedReadOnly =
+    body.readOnly !== undefined
+      ? Boolean(body.readOnly)
+      : body.autoApprove === true
+        ? false
+        : Boolean(baseDefs?.readOnly);
+  const resolvedAutoApprove =
+    body.autoApprove !== undefined
+      ? Boolean(body.autoApprove)
+      : body.readOnly === true
+        ? false
+        : Boolean(baseDefs?.autoApprove);
+
   const title = String(body.title || "новый диалог").trim().slice(0, 120) || "новый диалог";
   let session = db.createSession(owner, {
     engine,
@@ -108,12 +121,8 @@ export async function createDialog({
     workspace: resolvedWorkspace,
     mcps: resolvedMcps,
     readIntroWords: body.readIntroWords !== false,
-    autoApprove: Boolean(
-      body.autoApprove !== undefined ? body.autoApprove : baseDefs?.autoApprove
-    ),
-    readOnly: Boolean(
-      body.readOnly !== undefined ? body.readOnly : baseDefs?.readOnly
-    ),
+    autoApprove: resolvedAutoApprove,
+    readOnly: resolvedReadOnly,
   });
 
   const initialDraft =

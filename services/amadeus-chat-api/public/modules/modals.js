@@ -30,21 +30,9 @@ import {
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.8';
 import { buildDiffsModal, buildExecsModal } from './diffs-modal.js?v=3.0.7';
 import { buildSubagentsModal } from './subagents-modal.js?v=1.0.1';
-import { buildProjectsOrConvModal } from './projects-modals.js?v=3.0.15';
+import { buildProjectsOrConvModal, PERMISSION_MODES, permissionModeOf } from './projects-modals.js?v=3.0.16';
 import { buildMcpModal, formatMcpBadge } from './mcp-modal.js?v=3.0.1';
 import { splitHelpItems } from './help.js';
-
-const PERMISSION_MODES = [
-  { id: 'readonly', label: 'только чтение', readOnly: true, autoApprove: false },
-  { id: 'ask', label: 'спрашивать', readOnly: false, autoApprove: false },
-  { id: 'allow', label: 'вседозволенность', readOnly: false, autoApprove: true },
-];
-
-function permissionModeOf(obj) {
-  if (obj?.readOnly) return PERMISSION_MODES[0];
-  if (obj?.autoApprove) return PERMISSION_MODES[2];
-  return PERMISSION_MODES[1];
-}
 
 /**
  * Shared chat-settings form used BOTH in the `chat-settings` modal overlay ("настройки диалога")

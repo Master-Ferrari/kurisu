@@ -3208,3 +3208,139 @@ test("project group order persists per owner, prunes deleted projects, and syncs
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("Group and ungrouped default chat settings persist permission mode (readOnly/autoApprove) and inherit into new sessions", async () => {
+  const { createProjectsStore } = await import("./projects.mjs");
+  const tmp = makeTempDir("amadeus-group-perms-");
+  try {
+    // 1. Store-level persistence and mutual-exclusion normalization
+    const filePath = path.join(tmp, "projects-store.json");
+    const store1 = createProjectsStore({ filePath });
+    const pAsk = store1.create(ADMIN_OWNER, { name: "ask-proj" });
+    assert.equal(pAsk.defaults.readOnly, false);
+    assert.equal(pAsk.defaults.autoApprove, false);
+
+    const pAllow = store1.create(ADMIN_OWNER, {
+      name: "allow-proj",
+      defaults: { readOnly: false, autoApprove: true },
+    });
+    assert.equal(pAllow.defaults.readOnly, false);
+    assert.equal(pAllow.defaults.autoApprove, true);
+
+    const pConflict = store1.create(ADMIN_OWNER, {
+      name: "ro-proj",
+      defaults: { readOnly: true, autoApprove: true },
+    });
+    assert.equal(pConflict.defaults.readOnly, true);
+    assert.equal(pConflict.defaults.autoApprove, false);
+
+    // Partial patch switching from readOnly -> autoApprove clears readOnly
+    const patchedAllow = store1.patch(pConflict.id, ADMIN_OWNER, { defaults: { autoApprove: true } });
+    assert.equal(patchedAllow.defaults.readOnly, false);
+    assert.equal(patchedAllow.defaults.autoApprove, true);
+
+    // Patch back to readOnly clears autoApprove
+    const patchedRo = store1.patch(pConflict.id, ADMIN_OWNER, { defaults: { readOnly: true } });
+    assert.equal(patchedRo.defaults.readOnly, true);
+    assert.equal(patchedRo.defaults.autoApprove, false);
+
+    const ugSaved = store1.setUngroupedDefaults(ADMIN_OWNER, { readOnly: false, autoApprove: true });
+    assert.equal(ugSaved.readOnly, false);
+    assert.equal(ugSaved.autoApprove, true);
+
+    // Reload from disk and verify persistence
+    const store2 = createProjectsStore({ filePath });
+    assert.equal(store2.getForOwner(pAllow.id, ADMIN_OWNER).defaults.autoApprove, true);
+    assert.equal(store2.getForOwner(pConflict.id, ADMIN_OWNER).defaults.readOnly, true);
+    assert.equal(store2.getForOwner(pConflict.id, ADMIN_OWNER).defaults.autoApprove, false);
+    assert.equal(store2.getUngroupedDefaults(ADMIN_OWNER).autoApprove, true);
+    assert.equal(store2.getUngroupedDefaults(ADMIN_OWNER).readOnly, false);
+
+    // 2. Full HTTP API + createDialog inheritance
+    const apiTmp = path.join(tmp, "api");
+    fs.mkdirSync(apiTmp, { recursive: true });
+    const { server, shutdown } = createChatApiServer({
+      openclawConfig: makeOpenClawConfig(),
+      openclawDir: path.join(apiTmp, "openclaw"),
+      dbPath: path.join(apiTmp, "amadeus.db"),
+      adminMetaPath: path.join(apiTmp, "admin-users.json"),
+      selfChatPath: path.join(apiTmp, "self-chat.json"),
+      projectsPath: path.join(apiTmp, "projects.json"),
+      artifactsPath: path.join(apiTmp, "artifacts.json"),
+      internalKey: INTERNAL_KEY,
+      pilot: async () => ({ devices: [], bindings: [], requests: [] }),
+      vmOpts: { userBase: path.join(apiTmp, "user-repos") },
+      codexEngine: { name: "codex", isAvailable: () => true, listModels: async () => [] },
+      agyEngine: { name: "agy", isAvailable: () => true, listModels: async () => [] },
+    });
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    const port = server.address().port;
+
+    try {
+      const createdProj = await apiCall(port, "POST", "/app/api/projects", {
+        owner: ADMIN_OWNER,
+        body: { name: "auto-group", defaults: { autoApprove: true, readOnly: false, mirrorTelegram: false } },
+      });
+      assert.equal(createdProj.status, 200);
+      assert.equal(createdProj.data.project.defaults.autoApprove, true);
+      assert.equal(createdProj.data.project.defaults.readOnly, false);
+
+      const projId = createdProj.data.project.id;
+      const sInheritedAllow = await apiCall(port, "POST", "/app/api/sessions", {
+        owner: ADMIN_OWNER,
+        body: { title: "from-allow-group", projectId: projId, mirrorTelegram: false },
+      });
+      assert.equal(sInheritedAllow.status, 200);
+      assert.equal(sInheritedAllow.data.session.autoApprove, true);
+      assert.equal(sInheritedAllow.data.session.readOnly, false);
+
+      // Patch group defaults to readOnly (even with autoApprove: true in request, readOnly wins)
+      const patchedProj = await apiCall(port, "POST", "/app/api/projects/patch", {
+        owner: ADMIN_OWNER,
+        body: { id: projId, defaults: { readOnly: true, autoApprove: true } },
+      });
+      assert.equal(patchedProj.status, 200);
+      assert.equal(patchedProj.data.project.defaults.readOnly, true);
+      assert.equal(patchedProj.data.project.defaults.autoApprove, false);
+
+      const sInheritedRo = await apiCall(port, "POST", "/app/api/sessions", {
+        owner: ADMIN_OWNER,
+        body: { title: "from-ro-group", projectId: projId, mirrorTelegram: false },
+      });
+      assert.equal(sInheritedRo.status, 200);
+      assert.equal(sInheritedRo.data.session.readOnly, true);
+      assert.equal(sInheritedRo.data.session.autoApprove, false);
+
+      // Explicit override to autoApprove on readOnly group clears readOnly
+      const sOverrideAllow = await apiCall(port, "POST", "/app/api/sessions", {
+        owner: ADMIN_OWNER,
+        body: { title: "override-allow", projectId: projId, autoApprove: true, mirrorTelegram: false },
+      });
+      assert.equal(sOverrideAllow.status, 200);
+      assert.equal(sOverrideAllow.data.session.readOnly, false);
+      assert.equal(sOverrideAllow.data.session.autoApprove, true);
+
+      // Ungrouped defaults -> readOnly
+      const ugRes = await apiCall(port, "POST", "/app/api/projects/ungrouped-defaults", {
+        owner: ADMIN_OWNER,
+        body: { defaults: { readOnly: true, autoApprove: false } },
+      });
+      assert.equal(ugRes.status, 200);
+      assert.equal(ugRes.data.ungroupedDefaults.readOnly, true);
+      assert.equal(ugRes.data.ungroupedDefaults.autoApprove, false);
+
+      const sUngroupedRo = await apiCall(port, "POST", "/app/api/sessions", {
+        owner: ADMIN_OWNER,
+        body: { title: "ungrouped-ro", mirrorTelegram: false },
+      });
+      assert.equal(sUngroupedRo.status, 200);
+      assert.equal(sUngroupedRo.data.session.readOnly, true);
+      assert.equal(sUngroupedRo.data.session.autoApprove, false);
+    } finally {
+      shutdown();
+      await new Promise((r) => server.close(r));
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
