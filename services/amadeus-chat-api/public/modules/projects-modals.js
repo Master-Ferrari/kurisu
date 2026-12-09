@@ -2,7 +2,7 @@ import { fitText, textWidth, wrapWords } from '/app/framemono/index.js';
 import { formatWorkspaceSummary, pcDisplayName, sameWorkspace } from './workspace.js';
 import { PALETTE } from './constants.js';
 import { formatTokensShort } from './formatters.js';
-import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js';
+import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.8';
 import { cloneMcpList, formatMcpSummary, sameMcpSelection } from './mcp-modal.js?v=3.0.1';
 
 function introFields(modal, y, width, draw, opts = {}) {

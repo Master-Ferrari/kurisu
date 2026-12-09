@@ -123,6 +123,38 @@ export function parseInlineMarkdown(raw, baseStyle = {}, linksOut = null) {
         continue;
       }
     }
+    // Underline: __text__ (word boundary only, preserves snake_case and ___ rules)
+    if (
+      s.startsWith('__', i) &&
+      (i === 0 || /[\s([{"'«]/.test(s[i - 1])) &&
+      s[i + 2] &&
+      s[i + 2] !== ' ' &&
+      s[i + 2] !== '_'
+    ) {
+      let searchFrom = i + 2;
+      let end = -1;
+      while (searchFrom < s.length) {
+        const cand = s.indexOf('__', searchFrom);
+        if (cand < 0) break;
+        if (
+          cand > i + 2 &&
+          s[cand - 1] !== ' ' &&
+          s[cand - 1] !== '_' &&
+          s[cand - 1] !== '\\' &&
+          (!s[cand + 2] || /[\s.,;:!?)\]}"'»]/.test(s[cand + 2]))
+        ) {
+          end = cand;
+          break;
+        }
+        searchFrom = cand + 2;
+      }
+      if (end > i + 2) {
+        flush();
+        runs.push(...parseInlineMarkdown(s.slice(i + 2, end), { ...baseStyle, underline: true }, linksOut));
+        i = end + 2;
+        continue;
+      }
+    }
     // Strikethrough: ~~text~~
     if (s.startsWith('~~', i)) {
       const end = s.indexOf('~~', i + 2);
@@ -242,6 +274,8 @@ export function stripInlineMdPlain(s) {
     .replace(/~~([^~]+)~~/g, '$1')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/(^|[\s([{"'«])\*([^*\s][^*]*?)\*/g, '$1$2')
+    .replace(/(^|[\s([{"'«])__([^_\s](?:(?:(?!__).)*?[^_\s])?)__(?=$|[\s.,;:!?)\]}"'»])/g, '$1$2')
+    .replace(/(^|[\s([{"'«])_([^_\s](?:[^_]*?[^_\s])?)_(?=$|[\s.,;:!?)\]}"'»])/g, '$1$2')
     .trim();
 }
 
