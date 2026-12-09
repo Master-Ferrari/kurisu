@@ -12,6 +12,7 @@ import {
   mapCollabAgentStatus,
 } from "./codex-engine.mjs";
 import { createAmadeusDb } from "./db.mjs";
+import { buildSubagentsModal } from "./public/modules/subagents-modal.js";
 import { createChatApiServer } from "./server.mjs";
 
 function makeTempDir(prefix = "amadeus-subagents-test-") {
@@ -502,5 +503,113 @@ describe("End-to-end HTTP API & SSE subagents lifecycle", () => {
       await new Promise((r) => srv.server.close(r));
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("Framemono subagents modal UI", () => {
+  it("builds valid framemono overlay for list, active filter, and detail views", () => {
+    let draws = 0;
+    const notices = [];
+    const sessionKey = "v3:codex:332387588:demo";
+    const modal = { kind: "subagents", sessionKey, sessionTitle: "мувмент в полёте", loading: false, error: "" };
+    const state = {
+      cols: 120,
+      rows: 40,
+      modal,
+      subagentsBySession: {
+        [sessionKey]: {
+          active: 1,
+          total: 2,
+          loaded: true,
+          items: [
+            {
+              id: "sub_run",
+              externalId: "01a25910-run",
+              engine: "agy",
+              role: "Locomotion Worker",
+              typeName: "godot-worker",
+              model: "gemini-4-neon · high",
+              status: "running",
+              statusExact: false,
+              taskPreview: "Implement air inertia and shift sprint",
+              lastMessage: "",
+              startedAt: Date.now() - 45_000,
+              updatedAt: Date.now(),
+              endedAt: 0,
+            },
+            {
+              id: "sub_done",
+              externalId: "01a25910-done",
+              engine: "codex",
+              role: "sock",
+              typeName: "",
+              model: "gpt-6.2-astra · high",
+              status: "done",
+              statusExact: true,
+              taskPreview: "Check movement tests",
+              lastMessage: "All 42 tests passed",
+              startedAt: Date.now() - 120_000,
+              updatedAt: Date.now() - 60_000,
+              endedAt: Date.now() - 60_000,
+            },
+          ],
+        },
+      },
+    };
+    const ctx = {
+      state,
+      draw: () => { draws++; },
+      showNotice: (msg) => notices.push(msg),
+    };
+    const closeBtn = (id, w) => ({ id, type: "button", x: w - 5, y: 0, text: "[X]", onActivate: () => { state.modal = null; } });
+
+    // 1. List view overlay contract
+    const listOverlay = buildSubagentsModal(ctx, modal, closeBtn);
+    assert.ok(listOverlay);
+    assert.equal(listOverlay.type, "overlay");
+    assert.equal(listOverlay.id, "modal-overlay");
+    assert.equal(typeof listOverlay.onDismiss, "function");
+
+    const scroll = listOverlay.items.find((it) => it.id === "sub-scroll");
+    assert.ok(scroll && scroll.type === "scroll");
+    assert.ok(scroll.items.some((it) => it.id === "sub-btn-0" && it.type === "button"));
+    assert.ok(scroll.items.some((it) => it.id === "sub-btn-1" && it.type === "button"));
+    assert.ok(scroll.items.some((it) => it.id === "sub-agy-note-0"));
+
+    // No stray parentheses in static text items
+    for (const it of [...listOverlay.items, ...scroll.items]) {
+      if (it.type === "text") {
+        assert.ok(!String(it.text).includes("(") && !String(it.text).includes(")"), `unexpected parens in: ${it.text}`);
+      }
+    }
+
+    // 2. Toggle active-only filter
+    const filterBtn = listOverlay.items.find((it) => it.id === "sub-filter-active");
+    assert.ok(filterBtn);
+    filterBtn.onActivate();
+    assert.equal(modal.onlyActive, true);
+    const filteredOverlay = buildSubagentsModal(ctx, modal, closeBtn);
+    const filteredScroll = filteredOverlay.items.find((it) => it.id === "sub-scroll");
+    assert.equal(filteredScroll.items.filter((it) => it.id.startsWith("sub-btn-")).length, 1);
+
+    // 3. Click row -> detail view
+    filteredScroll.items.find((it) => it.id === "sub-btn-0").onActivate();
+    assert.equal(modal.selectedId, "sub_run");
+    const detailOverlay = buildSubagentsModal(ctx, modal, closeBtn);
+    assert.equal(detailOverlay.type, "overlay");
+    assert.equal(detailOverlay.id, "modal-overlay");
+    const backBtn = detailOverlay.items.find((it) => it.id === "sub-det-back");
+    assert.ok(backBtn && backBtn.text === "[← к списку]");
+    const cpIdBtn = detailOverlay.items.find((it) => it.id === "sub-det-cp-id");
+    assert.ok(cpIdBtn);
+    cpIdBtn.onActivate();
+    assert.equal(notices.at(-1), "id субагента скопирован");
+
+    // 4. Back to list & dismiss
+    backBtn.onActivate();
+    assert.equal(modal.selectedId, null);
+    detailOverlay.onDismiss();
+    assert.equal(state.modal, null);
+    assert.ok(draws >= 4);
   });
 });
