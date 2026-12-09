@@ -2,7 +2,7 @@ import { fitText, textWidth, wrapWords } from '/app/framemono/index.js';
 import { BRAILLE_SPINNER, PALETTE, TYPING_DOTS } from './constants.js';
 import { buildStepsDividerItems, formatBytes, formatElapsed, formatShortTime, formatTokensShort } from './formatters.js';
 import { extractExplorerLinks, parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.7';
-import { buildChatSettingsCardItems } from './modals.js?v=3.0.23';
+import { buildChatSettingsCardItems } from './modals.js?v=3.0.24';
 
 const messageLayoutCache = new WeakMap();
 const MAX_VARIANTS_PER_MSG = 3;
