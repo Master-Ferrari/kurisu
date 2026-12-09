@@ -46,6 +46,7 @@ export const CELL_H = 14;
 export const FONT_SIZE = 12; // Base reference size for 8x14 cell geometry
 export const DEFAULT_FONT_SIZE = 14;
 export const MIDI_PREF_KEY = 'amadeus.midiEnabled';
+export const MUSIC_SOURCE_PREF_KEY = 'amadeus.musicSource';
 export const SFX_PREF_KEY = 'amadeus.sfxEnabled';
 export const FONT_SIZE_PREF_KEY = 'amadeus.fontSize';
 export const FONT_FAMILY_PREF_KEY = 'amadeus.fontFamily';

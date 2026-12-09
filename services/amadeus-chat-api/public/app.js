@@ -3,7 +3,7 @@ import { deliverPcApproval } from './modules/pc-approval.js';
 import { buildPaneSheet } from './modules/pane-sheet.js';
 import { PaneHistory } from './modules/pane-history.js';
 import { installPaneDrag } from './modules/pane-drag.js';
-import { FrameMono, textWidth, fitText, wrapWords } from '/app/framemono/index.js';
+import { FrameMono, textWidth, fitText, wrapWords, withButtonSurface } from '/app/framemono/index.js';
 import {
   AMADEUS_LOGO_UNCUT,
   BOX_STYLE_PREF_KEY,
@@ -19,6 +19,7 @@ import {
   LOGO_CORE_WIDTH,
   MIDI_PREF_KEY,
   MONO_FONTS,
+  MUSIC_SOURCE_PREF_KEY,
   PALETTE,
   SFX_PREF_KEY,
   SIDEBAR_COLLAPSED_KEY,
@@ -57,6 +58,7 @@ import {
 import { setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.6';
 import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.12';
 import { createSpeechPlayer } from './modules/speech.js';
+import { createDatamoshRadio } from './modules/radio.js';
 import { cloneMcpList, formatMcpSummary } from './modules/mcp-modal.js?v=3';
 import {
   connectionTokens,
@@ -69,7 +71,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.21';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.22';
 import { latestHelpId, splitHelpItems } from './modules/help.js';
 
 function loadPref(key, fallback) {
@@ -170,6 +172,8 @@ const sharedState = {
   copiedCodeKey: null,
   midiWanted: loadPref(MIDI_PREF_KEY, '1') !== '0',
   midiPlaying: false,
+  musicSource: loadPref(MUSIC_SOURCE_PREF_KEY, 'midi') === 'datamosh' ? 'datamosh' : 'midi',
+  radioTrack: '',
   sfxEnabled: loadPref(SFX_PREF_KEY, '0') === '1',
   fontSize: (() => {
     const mobileSmall = isAndroidClient() || (isIosClient() && Math.min(window.innerWidth || 999, window.innerHeight || 999) < 700);
@@ -718,9 +722,11 @@ function framePaletteFromCurrent() {
     background: PALETTE.background,
     foreground: PALETTE.foreground,
     muted: PALETTE.muted,
+    dim: PALETTE.dim,
     line: PALETTE.line,
     positive: PALETTE.positive,
     negative: PALETTE.negative,
+    green: PALETTE.green,
     surface: PALETTE.codeBg,
     overlayBg: PALETTE.overlayBg,
     hoverBg: PALETTE.activeBg,
@@ -864,7 +870,7 @@ async function reloadApp() {
     closeAllLocalConsoles();
   } catch {}
   try {
-    window.AmadeusMIDI?.stop?.();
+    stopAllMusic();
   } catch {}
   try {
     if (state.es) {
@@ -1755,9 +1761,9 @@ function buildTitlebarItems() {
 
   if (isMac) {
     items.push(
-      { id: 'win-close', type: 'button', x: 1, y: 0, text: '[X]', color: PALETTE.muted, intent: 'danger', bg: PALETTE.titleBg, label: 'закрыть окно', onActivate: () => native.close() },
-      { id: 'win-min', type: 'button', x: 5, y: 0, text: '[_]', color: PALETTE.muted, bg: PALETTE.titleBg, label: 'свернуть окно', onActivate: () => native.minimize() },
-      { id: 'win-max', type: 'button', x: 9, y: 0, text: state.maximized ? '[−]' : '[+]', color: PALETTE.muted, bg: PALETTE.titleBg, label: 'развернуть окно', onActivate: onToggleMax }
+      { id: 'win-close', type: 'button', x: 1, y: 0, text: '[X]', intent: 'danger', bg: PALETTE.titleBg, label: 'закрыть окно', onActivate: () => native.close() },
+      { id: 'win-min', type: 'button', x: 5, y: 0, text: '[_]', bg: PALETTE.titleBg, label: 'свернуть окно', onActivate: () => native.minimize() },
+      { id: 'win-max', type: 'button', x: 9, y: 0, text: state.maximized ? '[−]' : '[+]', bg: PALETTE.titleBg, label: 'развернуть окно', onActivate: onToggleMax }
     );
     const dragStart = showBrand ? titleEnd : 13;
     if (cols - dragStart > 2) {
@@ -1770,14 +1776,14 @@ function buildTitlebarItems() {
       items.push({ id: 'win-drag', type: 'drag', x: dragStart, y: 0, width: controlsStart - dragStart, height: 1, onDoubleClick: onToggleMax });
     }
     items.push(
-      { id: 'win-min', type: 'button', x: cols - 12, y: 0, text: '[−]', color: PALETTE.muted, bg: PALETTE.titleBg, label: 'свернуть окно', onActivate: () => native.minimize() },
-      { id: 'win-max', type: 'button', x: cols - 8, y: 0, text: state.maximized ? '[❐]' : '[□]', color: PALETTE.muted, bg: PALETTE.titleBg, label: 'развернуть окно', onActivate: onToggleMax },
-      { id: 'win-close', type: 'button', x: cols - 4, y: 0, text: '[×]', color: PALETTE.muted, intent: 'danger', bg: PALETTE.titleBg, label: 'закрыть окно', onActivate: () => native.close() }
+      { id: 'win-min', type: 'button', x: cols - 12, y: 0, text: '[−]', bg: PALETTE.titleBg, label: 'свернуть окно', onActivate: () => native.minimize() },
+      { id: 'win-max', type: 'button', x: cols - 8, y: 0, text: state.maximized ? '[❐]' : '[□]', bg: PALETTE.titleBg, label: 'развернуть окно', onActivate: onToggleMax },
+      { id: 'win-close', type: 'button', x: cols - 4, y: 0, text: '[×]', intent: 'danger', bg: PALETTE.titleBg, label: 'закрыть окно', onActivate: () => native.close() }
     );
   }
 
   if (showUpdate) items.push({ id: 'tb-update', type: 'button', x: updateX, y: 0,
-    text: updateText, label: 'обновить Amadeus', color: PALETTE.positive, bg: PALETTE.titleBg,
+    text: updateText, label: 'обновить Amadeus', bg: PALETTE.titleBg,
     onActivate: () => { state.modal = { kind: 'update-desktop' }; draw(); } });
   if (showBrand && brandText) items.push({ id: 'tb-brand', type: 'text', x: brandX, y: 0,
     width: textWidth(brandText), text: brandText, color: PALETTE.positive, bg: PALETTE.titleBg });
@@ -1785,8 +1791,8 @@ function buildTitlebarItems() {
     text: '·', color: PALETTE.muted, bg: PALETTE.titleBg });
   if (!isSplash) items.push({ id: 'tb-panes', type: 'button', x: panesX, y: 0,
     text: panesText, label: panesLabel, disabled: !editingLayout && !layout.choices().length,
-    color: editingLayout ? PALETTE.positive : PALETTE.muted, bg: PALETTE.titleBg, onActivate: togglePaneEditor });
-  return items;
+    bg: PALETTE.titleBg, onActivate: togglePaneEditor });
+  return withButtonSurface('header', items);
 }
 
 // --- Screen 1: Demoscene Splash Screen ---
@@ -1798,9 +1804,9 @@ function buildSplashItems() {
   const enterTxt = state.authChecking && state.pendingEnter ? '[вход…]' : '[войти]';
   const midiTxt = state.midiWanted
     ? state.midiPlaying
-      ? '[♪ миди:вкл]'
-      : '[♪ миди:вкл…]'
-    : '[♪ миди:выкл]';
+      ? '[♪ музыка:вкл]'
+      : '[♪ музыка:вкл…]'
+    : '[♪ музыка:выкл]';
   const logoutTxt = '[разлогиниться]';
   const builtNick = state.me?.username || state.me?.owner || '';
 
@@ -1855,7 +1861,6 @@ function buildSplashItems() {
           y: btnStartY,
           text: enterTxt,
           disabled: Boolean(state.authChecking && state.pendingEnter),
-          color: PALETTE.positive,
           bg: PALETTE.background,
           onActivate: () => enterWorkspace(),
         },
@@ -1865,7 +1870,6 @@ function buildSplashItems() {
           x: midiX,
           y: btnStartY,
           text: midiTxt,
-          color: state.midiWanted ? PALETTE.positive : PALETTE.muted,
           bg: PALETTE.background,
           onActivate: () => toggleMidi(),
         }
@@ -1877,7 +1881,6 @@ function buildSplashItems() {
           x: centerX(logoutTxt),
           y: btnStartY + 2,
           text: logoutTxt,
-          color: PALETTE.muted,
           intent: 'danger',
           bg: PALETTE.background,
           onActivate: () => logoutApp(),
@@ -1892,7 +1895,6 @@ function buildSplashItems() {
           y: btnStartY,
           text: enterTxt,
           disabled: Boolean(state.authChecking && state.pendingEnter),
-          color: PALETTE.positive,
           bg: PALETTE.background,
           onActivate: () => enterWorkspace(),
         },
@@ -1902,7 +1904,6 @@ function buildSplashItems() {
           x: centerX(midiTxt),
           y: btnStartY + 2,
           text: midiTxt,
-          color: state.midiWanted ? PALETTE.positive : PALETTE.muted,
           bg: PALETTE.background,
           onActivate: () => toggleMidi(),
         }
@@ -1914,7 +1915,6 @@ function buildSplashItems() {
           x: centerX(logoutTxt),
           y: btnStartY + 4,
           text: logoutTxt,
-          color: PALETTE.muted,
           intent: 'danger',
           bg: PALETTE.background,
           onActivate: () => logoutApp(),
@@ -1989,7 +1989,6 @@ function buildSplashItems() {
       y: btnY,
       text: enterTxt,
       disabled: Boolean(state.authChecking && state.pendingEnter),
-      color: PALETTE.positive,
       bg: PALETTE.background,
       onActivate: () => enterWorkspace(),
     },
@@ -1999,7 +1998,6 @@ function buildSplashItems() {
       x: midiX,
       y: btnY,
       text: midiTxt,
-      color: state.midiWanted ? PALETTE.positive : PALETTE.muted,
       bg: PALETTE.background,
       onActivate: () => toggleMidi(),
     }
@@ -2012,7 +2010,6 @@ function buildSplashItems() {
       x: logoutX,
       y: btnY,
       text: logoutTxt,
-      color: PALETTE.muted,
       intent: 'danger',
       bg: PALETTE.background,
       onActivate: () => logoutApp(),
@@ -2290,7 +2287,6 @@ function buildSessionItems(innerW) {
       x: dotCol - 1,
       y,
       text: s.pinned ? '[☆̸]' : '[☆]',
-      color: s.pinned ? PALETTE.positive : PALETTE.muted,
       bg: isActive ? PALETTE.activeBg : PALETTE.background,
       hoverGroup: s.key,
       hoverOnly: true,
@@ -2303,7 +2299,6 @@ function buildSessionItems(innerW) {
       x: rowMenuX,
       y,
       text: '[···]',
-      color: PALETTE.dim,
       bg: isActive ? PALETTE.activeBg : PALETTE.background,
       hoverGroup: s.key,
       hoverOnly: true,
@@ -2353,7 +2348,6 @@ function buildSessionItems(innerW) {
         x: 1,
         y,
         text: foldBtnTxt,
-        color: PALETTE.muted,
         label: isFolded ? `развернуть проект ${proj.name}` : `свернуть проект ${proj.name}`,
         onActivate: () => toggleProjectCollapsed(proj.id),
       },
@@ -2373,7 +2367,6 @@ function buildSessionItems(innerW) {
         x: addX,
         y: actionsY,
         text: addTxt,
-        color: PALETTE.dim,
         label: `новый диалог в проекте ${proj.name}`,
         onActivate: () => openNewDialogModal({ projectId: isUngrouped ? '' : proj.id }),
       },
@@ -2384,7 +2377,6 @@ function buildSessionItems(innerW) {
         x: menuX,
         y: actionsY,
         text: '[···]',
-        color: PALETTE.dim,
         label: `меню проекта ${proj.name}`,
         onActivate: () => {
           state.modal = isUngrouped ? { kind: 'ungrouped-menu' } : { kind: 'project-menu', projectId: proj.id };
@@ -2588,6 +2580,7 @@ function getUiCtx(pane = state) {
     toggleBoxStyle,
     toggleSfx,
     toggleMidi,
+    toggleMusicSource,
     togglePinSession,
     toggleAutoApprove,
     toggleReadOnly,
@@ -3998,22 +3991,23 @@ function buildMainItems() {
 
   // 5. Bottom Footer Status Bar:
   //    Left: ONLY status (connection status / notice / pairing approval)
-  //    Right: [звуки:…] and [миди:…] spill out of [♪] when space permits ([миди:…] folds in last),
+  //    Right: [звуки:…] and [музыка:…] spill out of [♪] when space permits ([музыка:…] folds in last),
+  //           datamosh track info shows to the left of audio controls when space permits,
   //           [♪] and [···] are always visible, plus username when space permits
   const userTag = state.me ? state.me.username || state.me.owner : 'подключение…';
   const sfxTxt = state.sfxEnabled ? '[звуки:вкл]' : '[звуки:выкл]';
-  const midiTxt = state.midiWanted ? '[миди:вкл]' : '[миди:выкл]';
+  const musicTxt = state.midiWanted ? '[музыка:вкл]' : '[музыка:выкл]';
   const audioMoreTxt = '[♪]';
   const moreTxt = '[···]';
 
   const minLeftReserve = 20;
   const fixedBtnsW = textWidth(audioMoreTxt) + 1 + textWidth(moreTxt);
-  const maxMidiW = 1 + textWidth('[миди:выкл]');
+  const maxMusicW = 1 + textWidth('[музыка:выкл]');
   const maxSfxW = 1 + textWidth('[звуки:выкл]');
   const userReserveW = textWidth(userTag) + 2;
 
   let sxRight = cols - 1;
-  const showUserInline = cols >= 54 && sxRight - userReserveW - fixedBtnsW - maxMidiW - maxSfxW >= minLeftReserve;
+  const showUserInline = cols >= 54 && sxRight - userReserveW - fixedBtnsW - maxMusicW - maxSfxW >= minLeftReserve;
   if (showUserInline) {
     sxRight -= textWidth(userTag);
     items.push({ id: 'st-user', type: 'text', x: sxRight, y: statusY, width: Math.max(1, textWidth(userTag)), text: userTag, color: PALETTE.muted });
@@ -4051,20 +4045,21 @@ function buildMainItems() {
   });
 
   const audioAnchorRight = sxRight;
-  const showMidiInline = audioAnchorRight - maxMidiW >= minLeftReserve;
-  if (showMidiInline) {
-    sxRight -= 1 + textWidth(midiTxt);
+  const showMusicInline = audioAnchorRight - maxMusicW >= minLeftReserve;
+  let showSfxInline = false;
+  if (showMusicInline) {
+    sxRight -= 1 + textWidth(musicTxt);
     items.push({
       id: 'st-midi',
       type: 'button',
       x: sxRight,
       y: statusY,
-      text: midiTxt,
+      text: musicTxt,
       color: state.midiWanted ? PALETTE.positive : PALETTE.muted,
       onActivate: () => toggleMidi(),
     });
 
-    const showSfxInline = audioAnchorRight - maxMidiW - maxSfxW >= minLeftReserve;
+    showSfxInline = audioAnchorRight - maxMusicW - maxSfxW >= minLeftReserve;
     if (showSfxInline) {
       sxRight -= 1 + textWidth(sfxTxt);
       items.push({
@@ -4082,7 +4077,9 @@ function buildMainItems() {
   const maxStatusW = Math.max(0, sxRight - 2);
   let statusDisplayW = 0;
   if (state.pendingPairing?.hidden) {
-    items.push({ id: 'st-pair-open', type: 'button', x: 1, y: statusY, text: '[подключение пк]',
+    const pairTxt = '[подключение пк]';
+    statusDisplayW = textWidth(pairTxt);
+    items.push({ id: 'st-pair-open', type: 'button', x: 1, y: statusY, text: pairTxt,
       color: PALETTE.positive, onActivate: () => { state.pendingPairing.hidden = false; draw(); } });
   } else if (state.notice) {
     const msg = '✦ ' + state.notice;
@@ -4095,6 +4092,25 @@ function buildMainItems() {
       items.push({ id: 'st-link-' + statusDisplayW, type: 'text', x: 1 + statusDisplayW, y: statusY,
         width, text: token.text, color: token.online ? PALETTE.green : PALETTE.muted });
       statusDisplayW += width;
+    }
+  }
+
+  if (state.musicSource === 'datamosh' && state.midiWanted && state.radioTrack && showSfxInline) {
+    const trackStartMin = 1 + (statusDisplayW ? statusDisplayW + 2 : 0);
+    const trackEndMax = sxRight - 2;
+    const availTrackW = trackEndMax - trackStartMin;
+    if (availTrackW >= 12) {
+      const trackW = Math.min(availTrackW, textWidth(state.radioTrack));
+      items.push({
+        id: 'st-radio-track',
+        type: 'text',
+        x: trackEndMax - trackW,
+        y: statusY,
+        width: trackW,
+        text: state.radioTrack,
+        marquee: true,
+        color: PALETTE.muted,
+      });
     }
   }
 
@@ -4412,36 +4428,116 @@ function enterWorkspace() {
   }
 }
 
-async function startMidiIfWanted() {
-  if (!state.midiWanted || !window.AmadeusMIDI) return;
+const datamoshRadio = createDatamoshRadio({
+  onStateChange: ({ playing }) => {
+    if (state.musicSource !== 'datamosh') return;
+    const next = Boolean(playing);
+    if (state.midiPlaying !== next) {
+      state.midiPlaying = next;
+      draw();
+    }
+  },
+  onTrackChange: (track) => {
+    if (state.radioTrack !== track) {
+      state.radioTrack = track;
+      draw();
+    }
+  },
+});
+
+function stopAllMusic() {
+  try {
+    window.AmadeusMIDI?.stop?.();
+  } catch {}
+  try {
+    datamoshRadio.stop();
+  } catch {}
+  state.midiPlaying = false;
+  state.radioTrack = '';
+}
+
+function isActiveMusicPlaying() {
+  return state.musicSource === 'datamosh'
+    ? datamoshRadio.isPlaying()
+    : Boolean(window.AmadeusMIDI?.isPlaying?.());
+}
+
+async function startMidiIfWanted({ userInitiated = false } = {}) {
+  if (!state.midiWanted) return false;
+  if (state.musicSource === 'datamosh') {
+    if (datamoshRadio.isPlaying() || datamoshRadio.isLoading()) return true;
+    try {
+      const running = await datamoshRadio.start();
+      state.midiPlaying = Boolean(running);
+      draw();
+      return Boolean(running);
+    } catch (err) {
+      state.midiPlaying = false;
+      draw();
+      if (userInitiated && err?.name !== 'NotAllowedError') {
+        showNotice('радио: ' + (err?.message || 'не удалось подключиться'));
+      }
+      return false;
+    }
+  }
+  if (!window.AmadeusMIDI) return false;
   try {
     const running = await window.AmadeusMIDI.start();
     state.midiPlaying = Boolean(running);
     draw();
-  } catch {}
+    return Boolean(running);
+  } catch (err) {
+    if (userInitiated) {
+      showNotice('музыка: ' + (err?.message || 'ошибка'));
+    }
+    return false;
+  }
 }
 
 async function toggleMidi() {
-  if (!window.AmadeusMIDI) return;
   try {
-    if (state.midiWanted && window.AmadeusMIDI.isPlaying()) {
-      window.AmadeusMIDI.stop();
+    const shouldTurnOff =
+      state.midiWanted &&
+      (isActiveMusicPlaying() ||
+        (state.musicSource === 'datamosh' && datamoshRadio.isLoading()) ||
+        state.screen === 'main');
+    if (shouldTurnOff) {
+      stopAllMusic();
       state.midiWanted = false;
-      state.midiPlaying = false;
     } else {
       state.midiWanted = true;
-      const running = await window.AmadeusMIDI.start();
-      state.midiPlaying = Boolean(running);
+      savePref(MIDI_PREF_KEY, '1');
+      draw();
+      await startMidiIfWanted({ userInitiated: true });
     }
     savePref(MIDI_PREF_KEY, state.midiWanted ? '1' : '0');
     draw();
   } catch (err) {
-    showNotice('MIDI: ' + err.message);
+    showNotice('музыка: ' + err.message);
+  }
+}
+
+async function toggleMusicSource() {
+  const next = state.musicSource === 'datamosh' ? 'midi' : 'datamosh';
+  if (next === state.musicSource) return;
+  stopAllMusic();
+  state.musicSource = next;
+  savePref(MUSIC_SOURCE_PREF_KEY, next);
+  draw();
+  if (state.midiWanted) {
+    await startMidiIfWanted({ userInitiated: true });
   }
 }
 
 const unlockAudioOnce = async () => {
-  if (!state.midiWanted || !window.AmadeusMIDI) return;
+  if (!state.midiWanted) return;
+  if (state.musicSource === 'datamosh') {
+    if (!datamoshRadio.isActive() && !datamoshRadio.isPlaying() && !datamoshRadio.isLoading()) {
+      await startMidiIfWanted();
+    }
+    return;
+  }
+  if (!window.AmadeusMIDI) return;
   if (!window.AmadeusMIDI.isPlaying()) {
     await startMidiIfWanted();
   } else if (!window.AmadeusMIDI.isAudioRunning()) {
