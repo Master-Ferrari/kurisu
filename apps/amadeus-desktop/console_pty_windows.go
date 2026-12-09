@@ -9,12 +9,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 	"unsafe"
 
 	pty "github.com/aymanbagabas/go-pty"
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 )
 
 const conptyBundleVersion = "1.25.261109001"
@@ -125,6 +128,158 @@ func coordToUintptr(cols, rows int) uintptr {
 		rows = 300
 	}
 	return uintptr(uint32(uint16(cols)) | (uint32(uint16(rows)) << 16))
+}
+
+func normalizePathDedupKey(entry string) string {
+	s := strings.TrimSpace(entry)
+	if len(s) > 3 {
+		s = strings.TrimRight(s, `\/`)
+	}
+	return strings.ToLower(s)
+}
+
+func mergeWindowsPath(sources ...string) string {
+	seen := make(map[string]struct{})
+	var out []string
+	for _, src := range sources {
+		if src == "" {
+			continue
+		}
+		for _, part := range strings.Split(src, ";") {
+			clean := strings.TrimSpace(part)
+			if clean == "" {
+				continue
+			}
+			key := normalizePathDedupKey(clean)
+			if key == "" {
+				continue
+			}
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+			out = append(out, clean)
+		}
+	}
+	return strings.Join(out, ";")
+}
+
+func readRegistryEnv(root registry.Key, subkey string) (map[string]string, string) {
+	k, err := registry.OpenKey(root, subkey, registry.QUERY_VALUE)
+	if err != nil {
+		return nil, ""
+	}
+	defer k.Close()
+
+	names, err := k.ReadValueNames(-1)
+	if err != nil {
+		return nil, ""
+	}
+	vals := make(map[string]string, len(names))
+	var pathVal string
+	for _, name := range names {
+		raw, valType, err := k.GetStringValue(name)
+		if err != nil {
+			continue
+		}
+		val := raw
+		if valType == registry.EXPAND_SZ || strings.Contains(raw, "%") {
+			if expanded, err := registry.ExpandString(raw); err == nil {
+				val = expanded
+			}
+		}
+		if strings.EqualFold(name, "PATH") {
+			pathVal = val
+			continue
+		}
+		vals[name] = val
+	}
+	return vals, pathVal
+}
+
+func normalizeWindowsEnv(base []string, sysVals, userVals map[string]string, sysPath, userPath string, extra ...string) []string {
+	type envKV struct {
+		key string
+		val string
+	}
+	merged := make(map[string]envKV, len(base)+len(extra))
+	var procPath string
+	pathKeyName := "Path"
+
+	put := func(k, v string) {
+		if k == "" {
+			return
+		}
+		upper := strings.ToUpper(k)
+		if prev, ok := merged[upper]; ok {
+			merged[upper] = envKV{key: prev.key, val: v}
+			return
+		}
+		merged[upper] = envKV{key: k, val: v}
+	}
+
+	for _, entry := range base {
+		idx := strings.IndexByte(entry, '=')
+		if idx <= 0 {
+			continue
+		}
+		k, v := entry[:idx], entry[idx+1:]
+		if strings.EqualFold(k, "PATH") {
+			pathKeyName = k
+			procPath = v
+			continue
+		}
+		put(k, v)
+	}
+
+	for k, v := range sysVals {
+		upper := strings.ToUpper(k)
+		if (upper == "TEMP" || upper == "TMP") && merged[upper].key != "" {
+			continue
+		}
+		put(k, v)
+	}
+	for k, v := range userVals {
+		put(k, v)
+	}
+
+	if combinedPath := mergeWindowsPath(sysPath, userPath, procPath); combinedPath != "" {
+		merged["PATH"] = envKV{key: pathKeyName, val: combinedPath}
+	}
+
+	for _, entry := range extra {
+		idx := strings.IndexByte(entry, '=')
+		if idx <= 0 {
+			continue
+		}
+		put(entry[:idx], entry[idx+1:])
+	}
+
+	keys := make([]string, 0, len(merged))
+	for upper := range merged {
+		keys = append(keys, upper)
+	}
+	sort.Strings(keys)
+
+	out := make([]string, 0, len(keys))
+	for _, upper := range keys {
+		kv := merged[upper]
+		out = append(out, kv.key+"="+kv.val)
+	}
+	return out
+}
+
+// freshWindowsEnviron builds a sorted Unicode environment that merges current
+// process variables with up-to-date Machine and User registry environments and
+// deduplicates PATH (also working around Windows Explorer dropping HKCU PATH
+// when Machine+User PATH exceeds 4095 characters).
+func freshWindowsEnviron(extra ...string) []string {
+	sysVals, sysPath := readRegistryEnv(
+		registry.LOCAL_MACHINE,
+		`SYSTEM\CurrentControlSet\Control\Session Manager\Environment`,
+	)
+	userVals, userPath := readRegistryEnv(registry.CURRENT_USER, `Environment`)
+	return normalizeWindowsEnv(os.Environ(), sysVals, userVals, sysPath, userPath, extra...)
 }
 
 func createEnvBlock(env []string) *uint16 {
@@ -364,7 +519,7 @@ func startModernConPty(ctx context.Context, dll *conptyDLL, dir string, cols, ro
 		}
 	}
 
-	env := append(os.Environ(), "TERM=xterm-256color", "COLORTERM=truecolor")
+	env := freshWindowsEnviron("TERM=xterm-256color", "COLORTERM=truecolor")
 	envBlock := createEnvBlock(env)
 
 	var si windows.StartupInfoEx
@@ -493,7 +648,7 @@ func startConsolePty(ctx context.Context, dir string, cols, rows int) (consolePt
 	}
 	cmd := terminal.Command(consoleShell())
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "TERM=xterm-256color", "COLORTERM=truecolor")
+	cmd.Env = freshWindowsEnviron("TERM=xterm-256color", "COLORTERM=truecolor")
 	if err := cmd.Start(); err != nil {
 		_ = terminal.Close()
 		return nil, errors.New("не удалось запустить терминал")

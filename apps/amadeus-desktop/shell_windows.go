@@ -62,6 +62,7 @@ func runProjectCommand(ctx context.Context, root, script string) map[string]any 
 	defer cancel()
 
 	cmd := exec.CommandContext(runCtx, "powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encodePowerShell(script))
+	cmd.Env = freshWindowsEnviron()
 	// A background child can inherit the output pipes after the shell exits.
 	cmd.WaitDelay = 2 * time.Second
 	cmd.Dir = root
