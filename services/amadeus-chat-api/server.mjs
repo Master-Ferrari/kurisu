@@ -301,9 +301,6 @@ export function createChatApiServer({
     "/app/app.js": { file: "app.js", type: "application/javascript; charset=utf-8", cache: NO_STORE },
     "/app/kas1.js": { file: "kas1.js", type: "application/javascript; charset=utf-8", cache: NO_STORE },
     "/app/midi.js": { file: "midi.js", type: "application/javascript; charset=utf-8", cache: NO_STORE },
-    "/app/framemono/index.js": { file: "framemono/index.js", type: "application/javascript; charset=utf-8", cache: NO_STORE },
-    "/app/framemono/grid.js": { file: "framemono/grid.js", type: "application/javascript; charset=utf-8", cache: NO_STORE },
-    "/app/framemono/font-coverage.js": { file: "framemono/font-coverage.js", type: "application/javascript; charset=utf-8", cache: NO_STORE },
     "/app/framemono/style.css": { file: "framemono/style.css", type: "text/css; charset=utf-8", cache: NO_STORE },
     "/app/framemono/fonts/PTMono-Regular.ttf": { file: "framemono/fonts/PTMono-Regular.ttf", type: "font/ttf", cache: "public, max-age=86400" },
     "/app/assets/kurisu.kasc": { file: "assets/kurisu.kasc", type: "application/octet-stream", cache: "public, max-age=86400" },
@@ -342,6 +339,23 @@ export function createChatApiServer({
           res.end(content);
         } catch {
           sendJson(res, 404, { error: "Font not found" });
+        }
+        return;
+      }
+
+      if (req.method === "GET" && /^\/app\/framemono\/[A-Za-z0-9._-]+\.js$/.test(pathname)) {
+        const fmFile = pathname.slice("/app/framemono/".length);
+        const full = path.join(PUBLIC_DIR, "framemono", fmFile);
+        try {
+          const content = await fsp.readFile(full);
+          res.writeHead(200, {
+            "Content-Type": "application/javascript; charset=utf-8",
+            "Cache-Control": NO_STORE,
+            "X-Content-Type-Options": "nosniff",
+          });
+          res.end(content);
+        } catch {
+          sendJson(res, 404, { error: "FrameMono module not found" });
         }
         return;
       }

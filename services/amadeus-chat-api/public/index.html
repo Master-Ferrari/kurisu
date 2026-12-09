@@ -26,15 +26,28 @@
     <div class="win-edge" data-edge="sw"></div>
     <div class="win-edge" data-edge="se"></div>
     <script>
-      window.addEventListener("error", function (e) {
-        var s = document.getElementById("surface");
-        if (s && !s.children.length) {
-          s.innerHTML = '<pre style="color:#ff6b98;font:14px/1.5 \'IBM Plex Mono\',\'PT Mono\',monospace;padding:24px;white-space:pre-wrap">Amadeus UI error:\n' + String(e.message || e.error || e) + '</pre>';
+      (function () {
+        function showBootError(msg) {
+          var s = document.getElementById("surface");
+          if (s && !s.children.length) {
+            var pre = document.createElement("pre");
+            pre.style.cssText = "color:#ff6b98;font:14px/1.5 'IBM Plex Mono','PT Mono',monospace;padding:24px;white-space:pre-wrap";
+            pre.textContent = "amadeus ui error:\n" + String(msg || "unknown error");
+            s.appendChild(pre);
+          }
         }
-      });
+        window.__amadeusShowBootError = showBootError;
+        window.addEventListener("error", function (e) {
+          showBootError((e && (e.message || e.error)) || e);
+        });
+        window.addEventListener("unhandledrejection", function (e) {
+          var r = e && e.reason;
+          showBootError((r && (r.stack || r.message)) || r || "unhandled rejection");
+        });
+      })();
     </script>
     <script src="/app/kas1.js"></script>
     <script src="/app/midi.js?v=1.2"></script>
-    <script type="module" src="/app/app.js"></script>
+    <script type="module" src="/app/app.js" onerror="window.__amadeusShowBootError && window.__amadeusShowBootError('failed to load /app/app.js or one of its modules')"></script>
   </body>
 </html>

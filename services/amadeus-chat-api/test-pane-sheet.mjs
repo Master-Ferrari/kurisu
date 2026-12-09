@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
+import { createChatApiServer } from './server.mjs';
 import { buildPaneSheet } from './public/modules/pane-sheet.js';
 import { PaneLayout } from './public/modules/pane-layout.js';
 import {
@@ -540,6 +544,75 @@ test('smart message selection excludes ASCII message borders first while keeping
   assert.equal(isPointInSelectionDragZone(userRegion, 22, 11), false); // dragged onto header
   assert.equal(isPointInSelectionDragZone(userRegion, 22, 14), false); // dragged onto footer
 });
+
+test('server serves entire frontend ES module graph including framemono modules', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'amadeus-static-graph-'));
+  const fakeEngine = { isAvailable: () => false, shutdownAll: () => {} };
+  const inst = createChatApiServer({
+    openclawConfig: {},
+    openclawDir: dir,
+    dbPath: path.join(dir, 'amadeus.db'),
+    adminMetaPath: path.join(dir, 'admin-users.json'),
+    adminTokensPath: path.join(dir, 'admin-tokens.json'),
+    loginCodesPath: path.join(dir, 'login-codes.json'),
+    accessRequestsPath: path.join(dir, 'access-requests.json'),
+    selfChatPath: path.join(dir, 'self-chat.json'),
+    projectsPath: path.join(dir, 'projects.json'),
+    artifactsPath: path.join(dir, 'artifacts.json'),
+    internalKey: 'k'.repeat(48),
+    codexEngine: fakeEngine,
+    agyEngine: fakeEngine,
+    enableTelegramPoller: false,
+    pilot: async () => ({ devices: [], bindings: [] }),
+  });
+  await new Promise((r) => inst.server.listen(0, '127.0.0.1', r));
+  const port = inst.server.address().port;
+
+  try {
+    const htmlRes = await fetch(`http://127.0.0.1:${port}/app/`);
+    assert.equal(htmlRes.status, 200);
+    const html = await htmlRes.text();
+    assert.match(html, /src="\/app\/app\.js\?v=[^"]+"/);
+
+    const visited = new Set();
+    const queue = ['/app/app.js', '/admin/admin.js'];
+    const importRe = /(?:import|export)\s+[\s\S]*?\s+from\s+['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)/g;
+
+    while (queue.length) {
+      const urlPath = queue.shift();
+      const clean = urlPath.split('?')[0];
+      if (visited.has(clean)) continue;
+      visited.add(clean);
+
+      const res = await fetch(`http://127.0.0.1:${port}${urlPath}`);
+      assert.equal(res.status, 200, `expected 200 for ${urlPath}, got ${res.status}`);
+      const ct = res.headers.get('content-type') || '';
+      assert.match(ct, /javascript/, `expected JS content-type for ${urlPath}, got ${ct}`);
+      const body = await res.text();
+      for (const m of body.matchAll(importRe)) {
+        const spec = m[1] || m[2];
+        if (!spec) continue;
+        const resolved = spec.startsWith('/')
+          ? spec
+          : path.posix.normalize(path.posix.join(path.posix.dirname(clean), spec));
+        queue.push(resolved);
+      }
+    }
+
+    assert.ok(visited.has('/app/framemono/index.js'));
+    assert.ok(visited.has('/app/framemono/selection.js'));
+    assert.ok(visited.has('/app/framemono/grid.js'));
+    assert.ok(visited.has('/app/framemono/font-coverage.js'));
+
+    const missingRes = await fetch(`http://127.0.0.1:${port}/app/framemono/does-not-exist.js`);
+    assert.equal(missingRes.status, 404);
+  } finally {
+    await new Promise((r) => inst.server.close(r));
+    inst.shutdown();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 
 
 
