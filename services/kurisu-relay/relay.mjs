@@ -387,19 +387,19 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
         }
         if (
           req.method === 'GET' &&
-          [
-            '/admin',
-            '/admin/',
-            '/admin/admin.js',
-            '/admin/styles.css',
-            '/app/styles.css',
-            '/app/modules/constants.js',
-            '/app/framemono/index.js',
-            '/app/framemono/grid.js',
-            '/app/framemono/font-coverage.js',
-            '/app/framemono/style.css',
-            '/app/framemono/fonts/PTMono-Regular.ttf',
-          ].includes(mappedPath)
+          (
+            /^\/app\/framemono\/[A-Za-z0-9._-]+\.js$/.test(mappedPath) ||
+            /^\/app\/framemono\/fonts\/[A-Za-z0-9._-]+\.(?:ttf|woff2)$/.test(mappedPath) ||
+            [
+              '/admin',
+              '/admin/',
+              '/admin/admin.js',
+              '/admin/styles.css',
+              '/app/styles.css',
+              '/app/modules/constants.js',
+              '/app/framemono/style.css',
+            ].includes(mappedPath)
+          )
         ) {
           proxyToChatApi(req, res, null, mappedPath + queryStr);
           return;
@@ -554,6 +554,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
         if (
           req.method === 'GET' &&
           (
+            /^\/app\/framemono\/[A-Za-z0-9._-]+\.js$/.test(urlPath) ||
             /^\/app\/framemono\/fonts\/[A-Za-z0-9._-]+\.(?:ttf|woff2)$/.test(urlPath) ||
             /^\/app\/modules\/[A-Za-z0-9._-]+\.js$/.test(urlPath) ||
             [
@@ -565,9 +566,6 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
               '/app/app.js',
               '/app/kas1.js',
               '/app/midi.js',
-              '/app/framemono/index.js',
-              '/app/framemono/grid.js',
-              '/app/framemono/font-coverage.js',
               '/app/framemono/style.css',
               '/app/assets/kurisu.kasc',
               '/app/assets/hacking-to-the-gate.mid',
