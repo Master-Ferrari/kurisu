@@ -73,7 +73,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.24';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.25';
 import { latestHelpId, splitHelpItems } from './modules/help.js';
 
 function loadPref(key, fallback) {
@@ -159,6 +159,7 @@ const sharedState = {
   lastSavedDraftBySession: {},
   mirrorTelegram: true,
   queuedBySession: {},
+  subagentsBySession: {},
   restoredAttachments: {},
   globalSearch: { open: false, query: '', loading: false, timer: null, reqId: 0, titleMatches: [], contentMatches: [] },
   collapsedProjects: (() => {
@@ -2697,6 +2698,85 @@ function getUiCtx(pane = state) {
   };
 }
 
+function getSessionSubagents(key) {
+  if (!key) return { active: 0, total: 0, items: [], loaded: false };
+  const entry = state.subagentsBySession?.[key];
+  if (entry) return entry;
+  const sess = state.sessions.find((x) => x.key === key);
+  if (sess?.subagents) {
+    return {
+      active: Number(sess.subagents.active || 0),
+      total: Number(sess.subagents.total || 0),
+      items: [],
+      loaded: false,
+    };
+  }
+  return { active: 0, total: 0, items: [], loaded: false };
+}
+
+function applySessionSubagents(key, data) {
+  if (!key || !data || typeof data !== 'object') return;
+  const prev = state.subagentsBySession[key] || { active: 0, total: 0, items: [], loaded: false };
+  const hasItems = Array.isArray(data.items);
+  const items = hasItems ? data.items : prev.items;
+  const total = Number.isFinite(Number(data.total))
+    ? Number(data.total)
+    : hasItems
+      ? items.length
+      : prev.total;
+  const active = Number.isFinite(Number(data.active))
+    ? Number(data.active)
+    : hasItems
+      ? items.filter((x) => x.status === 'running').length
+      : prev.active;
+  state.subagentsBySession[key] = {
+    active,
+    total,
+    items,
+    loaded: hasItems ? true : prev.loaded,
+  };
+  const sess = state.sessions.find((x) => x.key === key);
+  if (sess) {
+    sess.subagents = { active, total };
+  }
+}
+
+async function openSubagentsModal(sess) {
+  if (!sess?.key) return;
+  const cached = getSessionSubagents(sess.key);
+  const modal = {
+    kind: 'subagents',
+    sessionKey: sess.key,
+    sessionTitle: sess.title || '',
+    engine: sess.source === 'agy' ? 'agy' : 'codex',
+    loading: !cached.loaded,
+    error: '',
+  };
+  state.modal = modal;
+  draw();
+  try {
+    const res = await api(`/app/api/sessions/subagents?key=${encodeURIComponent(sess.key)}`);
+    if (res && typeof res === 'object') {
+      applySessionSubagents(sess.key, {
+        active: res.active,
+        total: res.total,
+        items: Array.isArray(res.items) ? res.items : [],
+      });
+    }
+    if (state.modal === modal) {
+      modal.loading = false;
+      modal.error = '';
+      draw();
+    }
+  } catch (err) {
+    if (state.modal === modal) {
+      modal.loading = false;
+      modal.error = cached.items?.length ? '' : (err?.message || 'не удалось загрузить список');
+      draw();
+    }
+  }
+}
+
 function buildChatPane(pane, rightW, chatBoxH, headerReserve, headerInset) {
   const rightX = 0;
   const panelTop = 0;
@@ -2707,11 +2787,24 @@ function buildChatPane(pane, rightW, chatBoxH, headerReserve, headerInset) {
   const headerEnd = innerRightMax - headerReserve;
   const titleX = innerRightX + headerInset;
 
+  const selfChat = isSelfChatActive(pane);
+  const subSummary = !editingLayout && pane.activeKey && !selfChat ? getSessionSubagents(pane.activeKey) : null;
+  const subBarOpen = Boolean(subSummary && subSummary.total > 0);
   const csOpen = !editingLayout && Boolean(pane.chatSearch?.open);
-  const dividerOffset = csOpen ? 4 : 2;
-  const msgTop = panelTop + dividerOffset + 1;
+  const dividers = [2];
+  let nextBarY = panelTop + 3;
+  const subBarY = subBarOpen ? nextBarY : -1;
+  if (subBarOpen) {
+    dividers.push(nextBarY + 1);
+    nextBarY += 2;
+  }
+  const csBarY = csOpen ? nextBarY : -1;
+  if (csOpen) {
+    dividers.push(nextBarY + 1);
+    nextBarY += 2;
+  }
+  const msgTop = nextBarY;
   const sheet = resolvePaneSheet(pane, rightW, chatBoxH, msgTop + 1);
-  const dividers = csOpen ? [2, 4] : [2];
   if (sheet) dividers.push(sheet.dividerY);
 
   items.push({
@@ -2809,9 +2902,65 @@ function buildChatPane(pane, rightW, chatBoxH, headerReserve, headerInset) {
   });
   if (sheet) items.push(...sheet.items);
 
+  if (subBarOpen && subBarY >= 0) {
+    const activeCnt = Number(subSummary.active || 0);
+    const totalCnt = Number(subSummary.total || 0);
+    const listTxt = '[список]';
+    const listW = textWidth(listTxt);
+    const availW = Math.max(1, innerRightMax - innerRightX);
+    const fullStr = `активно субагентов: ${activeCnt} всего: ${totalCnt}`;
+    const medStr = `субагентов: ${activeCnt}/${totalCnt}`;
+    const shortStr = `суб: ${activeCnt}/${totalCnt}`;
+    let runs;
+    let labelW;
+    if (textWidth(fullStr) + 1 + listW <= availW) {
+      runs = [
+        { text: 'активно субагентов: ', color: PALETTE.muted },
+        { text: String(activeCnt), color: activeCnt > 0 ? PALETTE.positive : PALETTE.muted },
+        { text: ` всего: ${totalCnt}`, color: PALETTE.muted },
+      ];
+      labelW = textWidth(fullStr);
+    } else if (textWidth(medStr) + 1 + listW <= availW) {
+      runs = [
+        { text: 'субагентов: ', color: PALETTE.muted },
+        { text: String(activeCnt), color: activeCnt > 0 ? PALETTE.positive : PALETTE.muted },
+        { text: `/${totalCnt}`, color: PALETTE.muted },
+      ];
+      labelW = textWidth(medStr);
+    } else {
+      runs = [
+        { text: 'суб: ', color: PALETTE.muted },
+        { text: String(activeCnt), color: activeCnt > 0 ? PALETTE.positive : PALETTE.muted },
+        { text: `/${totalCnt}`, color: PALETTE.muted },
+      ];
+      labelW = Math.min(textWidth(shortStr), Math.max(1, availW - listW - 1));
+    }
+    const listX = Math.min(innerRightMax - listW, innerRightX + labelW + 1);
+    items.push(
+      {
+        id: 'lbl-subagents-bar',
+        type: 'rich',
+        x: innerRightX,
+        y: subBarY,
+        width: Math.max(1, listX - innerRightX - 1),
+        runs,
+      },
+      {
+        id: 'btn-subagents-list',
+        type: 'button',
+        x: Math.max(innerRightX, listX),
+        y: subBarY,
+        text: listTxt,
+        buttonSurface: 'header',
+        label: 'список субагентов диалога',
+        onActivate: () => openSubagentsModal(s || { key: pane.activeKey, title: '', source: '' }),
+      }
+    );
+  }
+
   // Render inline Ctrl+F search bar AFTER buildMessageItems so matchRows count is fresh!
   if (csOpen) {
-    const syBar = panelTop + 3;
+    const syBar = csBarY;
     const totalM = pane.chatSearch.matchRows?.length || 0;
     const curM = totalM > 0 ? Math.min(totalM, (pane.chatSearch.activeIndex || 0) + 1) : 0;
     const cntStr = `${curM}/${totalM}`;
@@ -4386,6 +4535,7 @@ async function logoutApp() {
   state.artifacts = [];
   state.pendingAttachments = [];
   state.queuedBySession = {};
+  state.subagentsBySession = {};
   state.restoredAttachments = {};
   for (const pane of panes.values()) pane.queuedTurns = [];
   state.pendingPairing = null;
@@ -4765,6 +4915,7 @@ async function refreshSessions() {
   const sessionKeys = new Set(state.sessions.map(s => s.key));
   headerContext.prune(sessionKeys);
   for (const s of state.sessions) {
+    if (s.subagents) applySessionSubagents(s.key, s.subagents);
     syncSessionHeaderContext(s);
     if (isSessionOpenInAnyPane(s.key) && s.engineThreadId && !s.legacy && !s.hasActiveRun && !s.contextMeasuredAt) {
       warmSessionContext(s.key);
@@ -4772,6 +4923,7 @@ async function refreshSessions() {
   }
   for (const s of previousSessions) {
     if (!sessionKeys.has(s.key)) {
+      delete state.subagentsBySession[s.key];
       for (const pane of panes.values()) pane.navigation.forgetChat(s.key);
     }
   }
@@ -5450,6 +5602,7 @@ async function refreshActiveHistory(forceClearIfIdle = false, pane = state) {
     pane.messages = hist.messages || [];
     pane.queuedTurns = hist.queued || [];
     pane.pendingQuestion = hist.pendingQuestion || null;
+    if (hist.subagents) applySessionSubagents(key, hist.subagents);
     const s = activeSession(pane);
     if (s) {
       s.pendingQuestion = hist.pendingQuestion || null;
@@ -5581,6 +5734,7 @@ async function selectSession(key, opts = {}) {
     pane.messages = hist.messages || [];
     pane.queuedTurns = hist.queued || [];
     pane.pendingQuestion = hist.pendingQuestion || null;
+    if (hist.subagents) applySessionSubagents(key, hist.subagents);
     if (s) {
       s.pendingQuestion = hist.pendingQuestion || null;
       if (hist.capabilities) s.capabilities = hist.capabilities;
@@ -7799,6 +7953,24 @@ async function handleStreamEvent(eventName, rawData) {
       return;
     }
 
+    if (eventName === 'subagents') {
+      if (p.sessionKey) {
+        applySessionSubagents(p.sessionKey, {
+          active: p.active,
+          total: p.total,
+          items: Array.isArray(p.items) ? p.items : undefined,
+        });
+        if (state.modal?.kind === 'subagents' && state.modal.sessionKey === p.sessionKey) {
+          state.modal.loading = false;
+          state.modal.error = '';
+          draw();
+        } else if (isSessionOpenInAnyPane(p.sessionKey)) {
+          draw();
+        }
+      }
+      return;
+    }
+
     if (eventName === 'question') {
       for (const pane of matching) pane.pendingQuestion = p.question?.questions?.length ? p.question : null;
       const targetSess = state.sessions.find((x) => x.key === p.sessionKey) || null;
@@ -7891,6 +8063,7 @@ function connectSSE() {
   es.addEventListener('status', (ev) => handleStreamEvent('status', ev.data));
   es.addEventListener('chat', (ev) => handleStreamEvent('chat', ev.data));
   es.addEventListener('steps', (ev) => handleStreamEvent('steps', ev.data));
+  es.addEventListener('subagents', (ev) => handleStreamEvent('subagents', ev.data));
   es.addEventListener('question', (ev) => handleStreamEvent('question', ev.data));
   es.addEventListener('selfchat', (ev) => handleStreamEvent('selfchat', ev.data));
   es.addEventListener('sessions', (ev) => handleStreamEvent('sessions', ev.data));

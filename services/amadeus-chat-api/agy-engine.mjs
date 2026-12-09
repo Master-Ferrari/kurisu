@@ -147,6 +147,97 @@ function readSmallFileSafe(filePath, mounts) {
   }
 }
 
+function formatAgySubagentModel(rawModel, parentModel = "", parentThinking = "") {
+  const m = String(rawModel || "").trim();
+  if (!m || m.toLowerCase() === "inherit") {
+    const cleanParent = String(parentModel || "").trim().replace(/^agy\//i, "");
+    const lv = String(parentThinking || "").trim().toLowerCase();
+    if (!cleanParent) return "";
+    return lv ? `${cleanParent} · ${lv}` : cleanParent;
+  }
+  return m;
+}
+
+function extractAgyConversationIdFromOutput(outStr) {
+  if (!outStr || typeof outStr !== "string") return "";
+  const m = outStr.match(/"conversationId"\s*:\s*"([a-f0-9-]{8,})"/i);
+  return m ? m[1] : "";
+}
+
+export function extractAgySubagentEventsFromUpdate(
+  update,
+  { model = "", thinkingLevel = "", seenCalls = null, outStr = "" } = {}
+) {
+  if (!update || typeof update !== "object") return [];
+  const kind = update.sessionUpdate;
+  if (kind !== "tool_call" && kind !== "tool_call_update") return [];
+  const rawName = String(update.name || update.title || "").trim();
+  const args = update.args || update.rawInput || {};
+  const callId = String(update.toolCallId || "").trim();
+  const events = [];
+
+  if (rawName === "invoke_subagent") {
+    const id = callId || `agy_sub_${Date.now()}_${seenCalls ? seenCalls.size : 0}`;
+    const externalId = extractAgyConversationIdFromOutput(outStr);
+    const seenKey = `invoke:${id}`;
+    const alreadySeen = seenCalls ? seenCalls.has(seenKey) : false;
+    if (!alreadySeen || externalId) {
+      if (seenCalls) seenCalls.add(seenKey);
+      const role = String(args.Role || args.role || "").trim();
+      const typeName = String(args.TypeName || args.typeName || "").trim();
+      events.push({
+        action: "upsert",
+        subagent: {
+          id,
+          externalId,
+          engine: "agy",
+          role: role || typeName || "subagent",
+          typeName,
+          model: formatAgySubagentModel(args.Model || args.model, model, thinkingLevel),
+          status: "running",
+          statusExact: false,
+          taskPreview: String(args.Prompt || args.prompt || "").trim(),
+        },
+      });
+    }
+    return events;
+  }
+
+  if (rawName === "manage_subagents") {
+    const action = String(args.Action || args.action || "").trim().toLowerCase();
+    const seenKey = `manage:${callId || action}:${JSON.stringify(args.ConversationIds || [])}`;
+    if (seenCalls && seenCalls.has(seenKey)) return [];
+    if (action === "kill_all") {
+      if (seenCalls) seenCalls.add(seenKey);
+      events.push({ action: "settle_all", engine: "agy", status: "stopped" });
+    } else if (action === "kill") {
+      const rawIds = args.ConversationIds || args.conversationIds;
+      const ids = Array.isArray(rawIds) ? rawIds.map((x) => String(x || "").trim()).filter(Boolean) : [];
+      if (ids.length) {
+        if (seenCalls) seenCalls.add(seenKey);
+        events.push({ action: "kill_ids", engine: "agy", ids });
+      }
+    }
+    return events;
+  }
+
+  if (rawName === "send_message") {
+    const recipient = String(args.Recipient || args.recipient || "").trim();
+    const seenKey = `msg:${callId || recipient}`;
+    if (!recipient || (seenCalls && seenCalls.has(seenKey))) return [];
+    if (seenCalls) seenCalls.add(seenKey);
+    events.push({
+      action: "send_message",
+      engine: "agy",
+      recipient,
+      message: String(args.Message || args.message || "").trim(),
+    });
+    return events;
+  }
+
+  return events;
+}
+
 export function createAgyEngine({
   agyBin = DEFAULT_AGY_BIN,
   lockPath,
@@ -578,6 +669,18 @@ export function createAgyEngine({
               ? outRaw.text
               : "";
 
+      if (collector.onSubagentEvent) {
+        const subEvents = extractAgySubagentEventsFromUpdate(update, {
+          model: collector.model,
+          thinkingLevel: collector.thinkingLevel,
+          seenCalls: collector.seenSubagentCalls,
+          outStr,
+        });
+        for (const evt of subEvents) {
+          collector.onSubagentEvent(evt);
+        }
+      }
+
       if (isDone && outStr) {
         if (/run_command|bash|exec/i.test(rawName)) {
           const cmd = String(args.CommandLine || args.command || rawName);
@@ -772,6 +875,7 @@ export function createAgyEngine({
     onDelta,
     onStatus,
     onSteps,
+    onSubagentEvent,
     onTool,
     onQuestion,
     onTokenUsage,
@@ -828,6 +932,9 @@ export function createAgyEngine({
       acpSessionId,
       cwd: workspaceEnv.cwd,
       workspace: session.workspace,
+      model: session.model || "",
+      thinkingLevel: session.thinkingLevel || "",
+      seenSubagentCalls: new Set(),
       aborted: false,
       text: "",
       tools: [],
@@ -838,6 +945,7 @@ export function createAgyEngine({
       onDelta,
       onStatus,
       onSteps,
+    onSubagentEvent,
       onTool,
       onQuestion,
       onTokenUsage,

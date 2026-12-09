@@ -105,7 +105,7 @@ export async function handleSessionRoutes({
     return { mode: "none" };
   }
 
-  async function enrichSessionWithModels(sess) {
+  async function enrichSessionWithModels(sess, subagentSummaries = null) {
     const models =
       sess.engine === "agy"
         ? await agyEngine.listModels().catch(() => [])
@@ -123,9 +123,13 @@ export async function handleSessionRoutes({
     const thinkingOptions = userLimits
       ? userLimits.filterThinkingOptions(owner, sess.engine, rawThinkingOptions)
       : rawThinkingOptions;
+    const subagents = subagentSummaries
+      ? subagentSummaries.get(sess.key) || { active: 0, total: 0 }
+      : db.getSessionSubagentSummary(sess.key);
     return {
       ...sess,
       thinkingOptions,
+      subagents,
       hasActiveRun: Boolean(live),
       activeRunId: live?.runId || null,
       activeRunStartedAt: live?.startedAt || 0,
@@ -157,7 +161,10 @@ export async function handleSessionRoutes({
   // GET /app/api/sessions
   if (req.method === "GET" && pathname === "/app/api/sessions") {
     const rawSessions = db.listSessionsForOwner(owner);
-    const v3Sessions = await Promise.all(rawSessions.map(enrichSessionWithModels));
+    const subagentSummaries = db.getSubagentSummariesForOwner(owner);
+    const v3Sessions = await Promise.all(
+      rawSessions.map((sess) => enrichSessionWithModels(sess, subagentSummaries))
+    );
     const legacySessions = legacyReader
       ? legacyReader.listSessionsForOwner(owner, {
           overridesMap: db.getLegacyOverridesMap(owner),
@@ -191,6 +198,30 @@ export async function handleSessionRoutes({
     const key = String(urlObj.searchParams.get("key") || "").trim();
     const usage = await chatOrchestrator.getContextUsage(key, owner, urlObj.searchParams.get("verify") === "1");
     sendJson(res, 200, usage);
+    return true;
+  }
+
+  // GET /app/api/sessions/subagents?key=...
+  if (req.method === "GET" && pathname === "/app/api/sessions/subagents") {
+    const key = String(urlObj.searchParams.get("key") || "").trim();
+    if (!key || isSelfChatKeyForOwner(key, owner) || isLegacySessionKey(key)) {
+      sendJson(res, 200, { ok: true, sessionKey: key, active: 0, total: 0, items: [] });
+      return true;
+    }
+    const sess = db.getSession(key, owner);
+    if (!sess) {
+      sendJson(res, 404, { error: "Диалог не найден" });
+      return true;
+    }
+    const items = db.listSessionSubagents(sess.key);
+    const active = items.filter((x) => x.status === "running").length;
+    sendJson(res, 200, {
+      ok: true,
+      sessionKey: sess.key,
+      active,
+      total: items.length,
+      items,
+    });
     return true;
   }
 
@@ -265,6 +296,12 @@ export async function handleSessionRoutes({
       resolveFile,
     });
     const live = chatOrchestrator.getActiveRun(sess.key);
+    const subagentItems = db.listSessionSubagents(sess.key);
+    const subagents = {
+      active: subagentItems.filter((x) => x.status === "running").length,
+      total: subagentItems.length,
+      items: subagentItems,
+    };
 
     sendJson(res, 200, {
       messages,
@@ -281,6 +318,7 @@ export async function handleSessionRoutes({
       activeRunText: live?.text || "",
       activeRunTools: live?.tools || [],
       steps: live?.steps || [],
+      subagents,
       seq: eventBus.currentSeq(owner),
     });
     return true;

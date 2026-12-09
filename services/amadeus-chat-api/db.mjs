@@ -247,6 +247,28 @@ export function createAmadeusDb({ dbPath }) {
 
     CREATE INDEX IF NOT EXISTS idx_usage_ledger_owner_time
       ON usage_ledger(owner, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS session_subagents (
+      session_key TEXT NOT NULL REFERENCES sessions(session_key) ON DELETE CASCADE,
+      id TEXT NOT NULL,
+      external_id TEXT NOT NULL DEFAULT '',
+      parent_id TEXT NOT NULL DEFAULT '',
+      engine TEXT NOT NULL CHECK (engine IN ('codex', 'agy')),
+      role TEXT NOT NULL DEFAULT '',
+      type_name TEXT NOT NULL DEFAULT '',
+      model TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'done', 'errored', 'stopped')),
+      status_exact INTEGER NOT NULL DEFAULT 1,
+      task_preview TEXT NOT NULL DEFAULT '',
+      last_message TEXT NOT NULL DEFAULT '',
+      started_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      ended_at INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (session_key, id)
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS idx_session_subagents_session_status
+      ON session_subagents(session_key, status, started_at DESC);
   `);
 
   if (!db.prepare("PRAGMA table_info(messages)").all().some(column => column.name === "steps_json")) {
@@ -323,11 +345,14 @@ export function createAmadeusDb({ dbPath }) {
     const stale = db
       .prepare("SELECT seq, text FROM messages WHERE status = 'streaming'")
       .all();
+    const now = Date.now();
+    db.prepare(
+      "UPDATE session_subagents SET status = 'stopped', updated_at = ?, ended_at = CASE WHEN ended_at > 0 THEN ended_at ELSE ? END WHERE status = 'running'"
+    ).run(now, now);
     if (!stale.length) return 0;
     const upd = db.prepare(
       "UPDATE messages SET status = 'aborted', text = ?, edited_at = ? WHERE seq = ?"
     );
-    const now = Date.now();
     for (const row of stale) {
       const base = String(row.text || "").trim();
       const nextText = base
@@ -1574,6 +1599,266 @@ export function createAmadeusDb({ dbPath }) {
     }));
   }
 
+  const VALID_SUBAGENT_STATUSES = new Set(["running", "done", "errored", "stopped"]);
+
+  function rowToSubagent(r) {
+    if (!r) return null;
+    return {
+      id: String(r.id),
+      externalId: String(r.external_id || ""),
+      parentId: String(r.parent_id || ""),
+      engine: String(r.engine || "codex"),
+      role: String(r.role || ""),
+      typeName: String(r.type_name || ""),
+      model: String(r.model || ""),
+      status: VALID_SUBAGENT_STATUSES.has(r.status) ? r.status : "stopped",
+      statusExact: Boolean(r.status_exact),
+      taskPreview: String(r.task_preview || ""),
+      lastMessage: String(r.last_message || ""),
+      startedAt: Number(r.started_at || 0),
+      updatedAt: Number(r.updated_at || 0),
+      endedAt: Number(r.ended_at || 0),
+    };
+  }
+
+  function cleanOneLine(val, maxLen = 160) {
+    return String(val || "").replace(/\s+/g, " ").trim().slice(0, maxLen);
+  }
+
+  function upsertSessionSubagent(sessionKey, patch = {}) {
+    const sk = String(sessionKey || "").trim();
+    if (!sk) return null;
+    const rawId = String(patch.id || patch.externalId || "").trim().slice(0, 160);
+    const rawExt = String(patch.externalId || "").trim().slice(0, 160);
+    if (!rawId) return null;
+
+    let existing = db
+      .prepare("SELECT * FROM session_subagents WHERE session_key = ? AND id = ?")
+      .get(sk, rawId);
+    if (!existing && rawExt) {
+      existing = db
+        .prepare("SELECT * FROM session_subagents WHERE session_key = ? AND external_id = ?")
+        .get(sk, rawExt);
+    }
+
+    const now = Number.isFinite(Number(patch.now)) ? Math.floor(Number(patch.now)) : Date.now();
+    const id = existing ? existing.id : rawId;
+    const engine = patch.engine === "agy" ? "agy" : existing?.engine || (patch.engine === "codex" ? "codex" : "codex");
+    const externalId = rawExt || existing?.external_id || "";
+    const parentId = String(patch.parentId || "").trim().slice(0, 160) || existing?.parent_id || "";
+    const role = cleanOneLine(patch.role, 80) || existing?.role || "";
+    const typeName = cleanOneLine(patch.typeName, 64) || existing?.type_name || "";
+    const model = cleanOneLine(patch.model, 80) || existing?.model || "";
+    const status = VALID_SUBAGENT_STATUSES.has(patch.status)
+      ? patch.status
+      : existing?.status || "running";
+    const statusExact =
+      patch.statusExact !== undefined
+        ? (patch.statusExact ? 1 : 0)
+        : existing
+          ? Number(existing.status_exact)
+          : engine === "codex"
+            ? 1
+            : 0;
+    const taskPreview = cleanOneLine(patch.taskPreview, 180) || existing?.task_preview || "";
+    const lastMessage =
+      patch.lastMessage !== undefined && patch.lastMessage !== null
+        ? cleanOneLine(patch.lastMessage, 200)
+        : existing?.last_message || "";
+    const startedAt = existing
+      ? Number(existing.started_at || now)
+      : Number.isFinite(Number(patch.startedAt)) && Number(patch.startedAt) > 0
+        ? Math.floor(Number(patch.startedAt))
+        : now;
+    const updatedAt = Math.max(now, Number(existing?.updated_at || 0));
+    const endedAt =
+      status === "running"
+        ? 0
+        : Number(patch.endedAt) > 0
+          ? Math.floor(Number(patch.endedAt))
+          : Number(existing?.ended_at || 0) || now;
+
+    if (existing) {
+      db.prepare(
+        `UPDATE session_subagents
+         SET external_id = ?, parent_id = ?, engine = ?, role = ?, type_name = ?, model = ?,
+             status = ?, status_exact = ?, task_preview = ?, last_message = ?,
+             updated_at = ?, ended_at = ?
+         WHERE session_key = ? AND id = ?`
+      ).run(
+        externalId,
+        parentId,
+        engine,
+        role,
+        typeName,
+        model,
+        status,
+        statusExact,
+        taskPreview,
+        lastMessage,
+        updatedAt,
+        endedAt,
+        sk,
+        id
+      );
+    } else {
+      const sessExists = db.prepare("SELECT 1 FROM sessions WHERE session_key = ?").get(sk);
+      if (!sessExists) return null;
+      db.prepare(
+        `INSERT INTO session_subagents
+         (session_key, id, external_id, parent_id, engine, role, type_name, model,
+          status, status_exact, task_preview, last_message, started_at, updated_at, ended_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        sk,
+        id,
+        externalId,
+        parentId,
+        engine,
+        role,
+        typeName,
+        model,
+        status,
+        statusExact,
+        taskPreview,
+        lastMessage,
+        startedAt,
+        updatedAt,
+        endedAt
+      );
+    }
+
+    return rowToSubagent(
+      db.prepare("SELECT * FROM session_subagents WHERE session_key = ? AND id = ?").get(sk, id)
+    );
+  }
+
+  function listSessionSubagents(sessionKey) {
+    const sk = String(sessionKey || "").trim();
+    if (!sk) return [];
+    const rows = db
+      .prepare(
+        `SELECT * FROM session_subagents
+         WHERE session_key = ?
+         ORDER BY CASE WHEN status = 'running' THEN 0 ELSE 1 END ASC,
+                  started_at DESC,
+                  updated_at DESC`
+      )
+      .all(sk);
+    return rows.map(rowToSubagent);
+  }
+
+  function getSessionSubagentSummary(sessionKey) {
+    const sk = String(sessionKey || "").trim();
+    if (!sk) return { active: 0, total: 0 };
+    const row = db
+      .prepare(
+        `SELECT COUNT(*) AS total,
+                SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END) AS active
+         FROM session_subagents
+         WHERE session_key = ?`
+      )
+      .get(sk);
+    return {
+      active: Number(row?.active || 0),
+      total: Number(row?.total || 0),
+    };
+  }
+
+  function getSubagentSummariesForOwner(owner) {
+    const ownerStr = String(owner || "");
+    const map = new Map();
+    if (!ownerStr) return map;
+    const rows = db
+      .prepare(
+        `SELECT ss.session_key,
+                COUNT(*) AS total,
+                SUM(CASE WHEN ss.status = 'running' THEN 1 ELSE 0 END) AS active
+         FROM session_subagents ss
+         JOIN sessions s ON s.session_key = ss.session_key
+         WHERE s.owner = ?
+         GROUP BY ss.session_key`
+      )
+      .all(ownerStr);
+    for (const r of rows) {
+      map.set(String(r.session_key), {
+        active: Number(r.active || 0),
+        total: Number(r.total || 0),
+      });
+    }
+    return map;
+  }
+
+  function settleRunningSubagents(sessionKey, finalStatus = "done", { engine = null, now = Date.now() } = {}) {
+    const sk = String(sessionKey || "").trim();
+    if (!sk) return 0;
+    const targetStatus = VALID_SUBAGENT_STATUSES.has(finalStatus) && finalStatus !== "running"
+      ? finalStatus
+      : "stopped";
+    const ts = Math.floor(Number(now) || Date.now());
+    if (engine === "codex" || engine === "agy") {
+      return db
+        .prepare(
+          `UPDATE session_subagents
+           SET status = ?, updated_at = ?, ended_at = CASE WHEN ended_at > 0 THEN ended_at ELSE ? END
+           WHERE session_key = ? AND engine = ? AND status = 'running'`
+        )
+        .run(targetStatus, ts, ts, sk, engine).changes;
+    }
+    return db
+      .prepare(
+        `UPDATE session_subagents
+         SET status = ?, updated_at = ?, ended_at = CASE WHEN ended_at > 0 THEN ended_at ELSE ? END
+         WHERE session_key = ? AND status = 'running'`
+      )
+      .run(targetStatus, ts, ts, sk).changes;
+  }
+
+  function reconcileStaleRunningSubagents(activeSessionKeys = [], now = Date.now()) {
+    const ts = Math.floor(Number(now) || Date.now());
+    const activeSet = new Set((Array.isArray(activeSessionKeys) ? activeSessionKeys : []).map(String));
+    const rows = db
+      .prepare("SELECT DISTINCT session_key FROM session_subagents WHERE status = 'running'")
+      .all();
+    let changed = 0;
+    for (const r of rows) {
+      const sk = String(r.session_key || "");
+      if (!sk || activeSet.has(sk)) continue;
+      changed += settleRunningSubagents(sk, "stopped", { now: ts });
+    }
+    return changed;
+  }
+
+  function findSessionByEngineThreadId(owner, engineThreadId, engine = null) {
+    const ownerStr = String(owner || "");
+    const tid = String(engineThreadId || "").trim();
+    if (!ownerStr || !tid) return null;
+    const row = engine
+      ? db
+          .prepare("SELECT * FROM sessions WHERE owner = ? AND engine = ? AND engine_thread_id = ? LIMIT 1")
+          .get(ownerStr, engine, tid)
+      : db
+          .prepare("SELECT * FROM sessions WHERE owner = ? AND engine_thread_id = ? LIMIT 1")
+          .get(ownerStr, tid);
+    return row ? hydrateSession(row) : null;
+  }
+
+  function findSessionKeyBySubagentExternalId(owner, externalId) {
+    const ownerStr = String(owner || "");
+    const ext = String(externalId || "").trim();
+    if (!ownerStr || !ext) return null;
+    const row = db
+      .prepare(
+        `SELECT ss.session_key
+         FROM session_subagents ss
+         JOIN sessions s ON s.session_key = ss.session_key
+         WHERE s.owner = ? AND (ss.external_id = ? OR ss.id = ?)
+         LIMIT 1`
+      )
+      .get(ownerStr, ext, ext);
+    return row ? String(row.session_key) : null;
+  }
+
   function close() {
     try {
       db.close();
@@ -1627,6 +1912,14 @@ export function createAmadeusDb({ dbPath }) {
     insertUsageLedger,
     updateUsageLedger,
     listUsageLedgerSince,
+    upsertSessionSubagent,
+    listSessionSubagents,
+    getSessionSubagentSummary,
+    getSubagentSummariesForOwner,
+    settleRunningSubagents,
+    reconcileStaleRunningSubagents,
+    findSessionByEngineThreadId,
+    findSessionKeyBySubagentExternalId,
     close,
   };
 }

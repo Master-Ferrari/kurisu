@@ -206,6 +206,7 @@ export function createChatApiServer({
     customCodexEngine ||
     createCodexEngine({
       userBase,
+      onSubagentEvent: (evt) => orchestratorRef?.handleEngineSubagentEvent?.(evt),
     });
   const agyEngine =
     customAgyEngine ||

@@ -171,10 +171,145 @@ function extractQuestionsFromMcpElicitation(params) {
   return out;
 }
 
+export function mapCollabAgentStatus(rawStatus) {
+  const s = String(rawStatus || "").trim();
+  if (s === "pendingInit" || s === "running") return "running";
+  if (s === "completed") return "done";
+  if (s === "errored") return "errored";
+  if (s === "interrupted" || s === "shutdown" || s === "notFound") return "stopped";
+  return "";
+}
+
+export function mapCodexThreadStatus(statusObj) {
+  const t = typeof statusObj === "string" ? statusObj : String(statusObj?.type || "");
+  if (t === "active") return "running";
+  if (t === "idle") return "done";
+  if (t === "systemError") return "errored";
+  if (t === "notLoaded") return "stopped";
+  return "";
+}
+
+function formatCodexModelEffort(model, effort) {
+  const m = String(model || "").trim();
+  const e = String(effort || "").trim();
+  if (m && e) return `${m} · ${e}`;
+  return m || "";
+}
+
+export function extractCodexSubagentFromThread(thread) {
+  if (!thread || typeof thread !== "object") return null;
+  const id = String(thread.id || "").trim();
+  const subSrc = thread.source?.subAgent || thread.source?.subagent || null;
+  const spawnInfo = subSrc && typeof subSrc === "object" ? subSrc.thread_spawn || null : null;
+  const parentId = String(thread.parentThreadId || spawnInfo?.parent_thread_id || "").trim();
+  if (!id || !parentId) return null;
+  const nickname = String(thread.agentNickname || spawnInfo?.agent_nickname || "").trim();
+  const roleName = String(thread.agentRole || spawnInfo?.agent_role || "").trim();
+  const role = nickname || roleName || String(thread.name || "").trim();
+  const typeName = roleName || (typeof subSrc === "string" ? subSrc : "");
+  const createdSec = Number(thread.createdAt || 0);
+  const startedAt = createdSec > 0 ? (createdSec > 1e12 ? createdSec : createdSec * 1000) : Date.now();
+  return {
+    id,
+    externalId: id,
+    parentId,
+    engine: "codex",
+    role,
+    typeName,
+    model: formatCodexModelEffort(thread.model, thread.reasoningEffort),
+    status: mapCodexThreadStatus(thread.status) || "running",
+    statusExact: true,
+    taskPreview: String(thread.preview || thread.name || "").trim(),
+    startedAt,
+  };
+}
+
+export function extractCodexSubagentEventsFromItem(item, parentThreadId = "") {
+  if (!item || typeof item !== "object") return [];
+  const events = [];
+  if (item.type === "collabAgentToolCall") {
+    const sender = String(item.senderThreadId || parentThreadId || "").trim();
+    const states = item.agentsStates && typeof item.agentsStates === "object" ? item.agentsStates : {};
+    const ids = new Set([
+      ...(Array.isArray(item.receiverThreadIds) ? item.receiverThreadIds : []),
+      ...Object.keys(states),
+    ]);
+    const tool = String(item.tool || "");
+    const callStatus = String(item.status || "");
+    const model = formatCodexModelEffort(item.model, item.reasoningEffort);
+    for (const rawTid of ids) {
+      const tid = String(rawTid || "").trim();
+      if (!tid) continue;
+      const stObj = states[tid];
+      let status = mapCollabAgentStatus(stObj?.status);
+      if (!status) {
+        if ((tool === "closeAgent" || tool === "interruptAgent") && callStatus === "completed") {
+          status = "stopped";
+        } else if (
+          tool === "spawnAgent" ||
+          tool === "sendInput" ||
+          tool === "resumeAgent" ||
+          tool === "sendMessage" ||
+          tool === "followupTask"
+        ) {
+          status = callStatus === "failed" ? "errored" : callStatus === "interrupted" ? "stopped" : "running";
+        }
+      }
+      events.push({
+        action: "upsert",
+        subagent: {
+          id: tid,
+          externalId: tid,
+          parentId: sender,
+          engine: "codex",
+          model,
+          ...(status ? { status } : {}),
+          statusExact: true,
+          ...(item.prompt ? { taskPreview: String(item.prompt) } : {}),
+          ...(stObj && typeof stObj.message === "string" && stObj.message.trim()
+            ? { lastMessage: stObj.message }
+            : {}),
+        },
+      });
+    }
+    return events;
+  }
+  if (item.type === "subAgentActivity") {
+    const tid = String(item.agentThreadId || "").trim();
+    if (!tid) return [];
+    const kind = String(item.kind || "");
+    const status =
+      kind === "started" || kind === "interacted"
+        ? "running"
+        : kind === "completed"
+          ? "done"
+          : kind === "interrupted"
+            ? "stopped"
+            : "";
+    const rawPath = String(item.agentPath || "").trim();
+    const role = rawPath ? rawPath.split("/").filter(Boolean).pop() || "" : "";
+    events.push({
+      action: "upsert",
+      subagent: {
+        id: tid,
+        externalId: tid,
+        parentId: String(parentThreadId || "").trim(),
+        engine: "codex",
+        role,
+        model: formatCodexModelEffort(item.model, item.reasoningEffort),
+        ...(status ? { status } : {}),
+        statusExact: true,
+      },
+    });
+  }
+  return events;
+}
+
 export function createCodexEngine({
   codexBin = DEFAULT_CODEX_BIN,
   bwrapBin = DEFAULT_BWRAP_BIN,
   userBase = DEFAULT_USER_BASE,
+  onSubagentEvent: onGlobalSubagentEvent = null,
 } = {}) {
   /** @type {Map<string, object>} owner -> persistent codex app-server client */
   const clients = new Map();
@@ -182,6 +317,38 @@ export function createCodexEngine({
   const activeTurns = new Map();
   /** @type {Map<string, object>} sessionKey -> pending server->client question */
   const pendingQuestions = new Map();
+  /** @type {Map<string, string>} childThreadId -> parentThreadId */
+  const childToParentThread = new Map();
+
+  function resolveRootParentThread(threadId) {
+    let cur = String(threadId || "").trim();
+    const seen = new Set();
+    let parent = "";
+    for (let depth = 0; depth < 8 && cur && !seen.has(cur); depth++) {
+      seen.add(cur);
+      const next = childToParentThread.get(cur);
+      if (!next) break;
+      parent = next;
+      cur = next;
+    }
+    return parent;
+  }
+
+  function emitCodexSubagent(owner, parentThreadId, threadId, evt) {
+    const rootParent = resolveRootParentThread(threadId) || resolveRootParentThread(parentThreadId) || parentThreadId;
+    const activeParent = rootParent ? findActiveTurnByThread(owner, rootParent) : null;
+    if (activeParent) {
+      activeParent.touchWatchdog();
+      activeParent.onSubagentEvent?.(evt);
+      return;
+    }
+    onGlobalSubagentEvent?.({
+      owner,
+      parentThreadId: rootParent,
+      threadId,
+      ...evt,
+    });
+  }
 
   let modelsCache = { at: 0, list: null, inFlight: null };
   let limitsCache = { at: 0, data: null, inFlight: null };
@@ -496,6 +663,43 @@ export function createCodexEngine({
   }
 
   function handleServerNotification(client, method, params) {
+    if (method === "thread/started" && params.thread) {
+      const sub = extractCodexSubagentFromThread(params.thread);
+      if (sub) {
+        childToParentThread.set(sub.id, sub.parentId);
+        emitCodexSubagent(client.owner, sub.parentId, sub.id, { action: "upsert", subagent: sub });
+      }
+      return;
+    }
+
+    if (method === "thread/status/changed" && params.threadId) {
+      const tid = String(params.threadId || "").trim();
+      const status = mapCodexThreadStatus(params.status);
+      if (tid && status) {
+        const rootParent = resolveRootParentThread(tid);
+        if (rootParent || onGlobalSubagentEvent) {
+          emitCodexSubagent(client.owner, rootParent, tid, {
+            action: "upsert",
+            subagent: { id: tid, externalId: tid, engine: "codex", status, statusExact: true },
+          });
+        }
+      }
+      return;
+    }
+
+    if (method === "thread/closed" && params.threadId) {
+      const tid = String(params.threadId || "").trim();
+      if (tid) {
+        const rootParent = resolveRootParentThread(tid);
+        if (rootParent || onGlobalSubagentEvent) {
+          emitCodexSubagent(client.owner, rootParent, tid, {
+            action: "upsert",
+            subagent: { id: tid, externalId: tid, engine: "codex", status: "stopped", statusExact: true },
+          });
+        }
+      }
+      return;
+    }
     if (method === "account/rateLimits/updated" && params.rateLimits) {
       limitsCache = {
         at: Date.now(),
@@ -604,12 +808,34 @@ export function createCodexEngine({
       } else if (item.type === "collabAgentToolCall") {
         turn.recordTool(`subagent:${item.tool || "task"}`);
         turn.onStatus?.("работает субагент…");
+        for (const evt of extractCodexSubagentEventsFromItem(item, turn.threadId)) {
+          if (evt.subagent?.id && evt.subagent?.parentId) {
+            childToParentThread.set(evt.subagent.id, evt.subagent.parentId);
+          }
+          turn.onSubagentEvent?.(evt);
+        }
+      } else if (item.type === "subAgentActivity") {
+        for (const evt of extractCodexSubagentEventsFromItem(item, turn.threadId)) {
+          if (evt.subagent?.id && evt.subagent?.parentId) {
+            childToParentThread.set(evt.subagent.id, evt.subagent.parentId);
+          }
+          turn.onSubagentEvent?.(evt);
+        }
       }
       return;
     }
 
     if (method === "item/completed" && params.item) {
       const item = params.item;
+      if (item.type === "collabAgentToolCall" || item.type === "subAgentActivity") {
+        for (const evt of extractCodexSubagentEventsFromItem(item, turn.threadId)) {
+          if (evt.subagent?.id && evt.subagent?.parentId) {
+            childToParentThread.set(evt.subagent.id, evt.subagent.parentId);
+          }
+          turn.onSubagentEvent?.(evt);
+        }
+        return;
+      }
       if (item.type === "agentMessage" && typeof item.text === "string" && item.text) {
         turn.messageItems.set(String(item.id || "default"), item.text);
         turn.rebuildText();
@@ -816,6 +1042,7 @@ export function createCodexEngine({
     onDelta,
     onStatus,
     onSteps,
+    onSubagentEvent,
     onTool,
     onQuestion,
     onTokenUsage,
@@ -893,6 +1120,7 @@ export function createCodexEngine({
         onDelta,
         onStatus,
         onSteps,
+    onSubagentEvent,
         onTool,
         onQuestion,
         onTokenUsage,

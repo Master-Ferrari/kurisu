@@ -54,6 +54,94 @@ export function createChatOrchestrator(opts) {
     }));
   }
 
+  function broadcastSubagents(ownerStr, sessionKey) {
+    const items = db.listSessionSubagents(sessionKey);
+    const active = items.filter((x) => x.status === "running").length;
+    eventBus.broadcast(String(ownerStr), "subagents", {
+      sessionKey,
+      active,
+      total: items.length,
+      items,
+    });
+    return { active, total: items.length, items };
+  }
+
+  function handleSubagentEvent(sessionKey, ownerStr, evt) {
+    if (!sessionKey || !evt || typeof evt !== "object") return;
+    let changed = false;
+    if (evt.action === "upsert" && evt.subagent) {
+      const saved = db.upsertSessionSubagent(sessionKey, evt.subagent);
+      if (saved) changed = true;
+    } else if (evt.action === "settle_all") {
+      changed =
+        db.settleRunningSubagents(sessionKey, evt.status || "stopped", {
+          engine: evt.engine || null,
+        }) > 0;
+    } else if (evt.action === "kill_ids" && Array.isArray(evt.ids)) {
+      const existing = db.listSessionSubagents(sessionKey);
+      for (const rawId of evt.ids) {
+        const needle = String(rawId || "").trim();
+        if (!needle) continue;
+        const match = existing.find((x) => x.externalId === needle || x.id === needle);
+        if (match) {
+          db.upsertSessionSubagent(sessionKey, {
+            id: match.id,
+            externalId: match.externalId || needle,
+            engine: evt.engine || match.engine,
+            status: "stopped",
+          });
+          changed = true;
+        }
+      }
+    } else if (evt.action === "send_message" && evt.recipient) {
+      const rec = String(evt.recipient).trim();
+      const existing = db.listSessionSubagents(sessionKey);
+      let match = existing.find((x) => x.externalId === rec || x.id === rec);
+      if (!match) {
+        const unbound = existing.filter((x) => x.engine === (evt.engine || "agy") && !x.externalId);
+        if (unbound.length === 1) match = unbound[0];
+      }
+      if (match) {
+        db.upsertSessionSubagent(sessionKey, {
+          id: match.id,
+          externalId: rec,
+          engine: evt.engine || match.engine,
+          status: "running",
+        });
+        changed = true;
+      } else {
+        const saved = db.upsertSessionSubagent(sessionKey, {
+          id: rec,
+          externalId: rec,
+          engine: evt.engine || "agy",
+          role: "subagent",
+          status: "running",
+          statusExact: false,
+          taskPreview: String(evt.message || ""),
+        });
+        if (saved) changed = true;
+      }
+    }
+    if (changed) {
+      broadcastSubagents(ownerStr, sessionKey);
+    }
+  }
+
+  function handleEngineSubagentEvent(evt) {
+    if (!evt || !evt.owner) return;
+    const ownerStr = String(evt.owner);
+    let sessionKey = "";
+    if (evt.parentThreadId) {
+      const sess = db.findSessionByEngineThreadId(ownerStr, evt.parentThreadId, "codex");
+      if (sess) sessionKey = sess.key;
+    }
+    if (!sessionKey && evt.threadId) {
+      sessionKey = db.findSessionKeyBySubagentExternalId(ownerStr, evt.threadId) || "";
+    }
+    if (!sessionKey) return;
+    handleSubagentEvent(sessionKey, ownerStr, evt);
+  }
+
   function resolveSessionAttachments(owner, rawAttachments = []) {
     const resolvedFiles = [];
     const mediaEntries = [];
@@ -629,6 +717,9 @@ export function createChatOrchestrator(opts) {
               steps,
             });
           },
+          onSubagentEvent: (evt) => {
+            handleSubagentEvent(session.key, ownerStr, evt);
+          },
           onTool: (toolName) => {
             feedback?.tool(toolName);
             if (!liveRun.tools.includes(toolName)) {
@@ -773,6 +864,17 @@ export function createChatOrchestrator(opts) {
             : {}),
         });
 
+        if (session.engine === "agy") {
+          const finalSubStatus = result.status === "complete" ? "done" : "stopped";
+          if (db.settleRunningSubagents(session.key, finalSubStatus, { engine: "agy" }) > 0) {
+            broadcastSubagents(ownerStr, session.key);
+          }
+        } else if (result.status !== "complete") {
+          if (db.settleRunningSubagents(session.key, "stopped", { engine: "codex" }) > 0) {
+            broadcastSubagents(ownerStr, session.key);
+          }
+        }
+
         activeRuns.delete(session.key);
 
         const sseState =
@@ -830,6 +932,9 @@ export function createChatOrchestrator(opts) {
           status: "error",
           createdAt: Date.now(),
         });
+        if (db.settleRunningSubagents(session.key, "stopped") > 0) {
+          broadcastSubagents(ownerStr, session.key);
+        }
         activeRuns.delete(session.key);
         eventBus.broadcast(ownerStr, "chat", {
           sessionKey: session.key,
@@ -1077,6 +1182,7 @@ export function createChatOrchestrator(opts) {
     compactSession,
     handleBackgroundTurn,
     handleBackgroundUsage,
+    handleEngineSubagentEvent,
     getContextUsage,
   };
 }
