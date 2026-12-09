@@ -402,6 +402,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     toggleSfx,
     toggleMidi,
     toggleMusicSource,
+    sendTrackToSelfChat,
     togglePinSession,
     toggleAutoApprove,
     reloadApp,
@@ -1096,24 +1097,21 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const showTrack = isDatamosh && state.midiWanted && Boolean(state.radioTrack);
     const w = Math.max(26, Math.min(state.cols - 4, 38));
     const innerTextW = Math.max(8, w - 6);
-    const contentRows = showTrack ? 12 : 9;
+    const contentRows = showTrack ? 9 : 6;
     const h = Math.max(7, Math.min(state.rows - 2, contentRows + 3));
     const scrollH = Math.max(4, h - 3);
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.max(1, Math.floor((state.rows - h) / 2));
 
     const contentItems = [
-      { id: 'fa-sfx-lbl', type: 'text', x: 1, y: 0, width: innerTextW, text: 'звуки', color: PALETTE.dim },
-      { id: 'fa-sfx', type: 'button', x: 1, y: 1, text: sfxTxt, onActivate: () => toggleSfx() },
-      { id: 'fa-music-lbl', type: 'text', x: 1, y: 3, width: innerTextW, text: 'музыка', color: PALETTE.dim },
-      { id: 'fa-music', type: 'button', x: 1, y: 4, text: musicTxt, onActivate: () => toggleMidi() },
-      { id: 'fa-src-lbl', type: 'text', x: 1, y: 6, width: innerTextW, text: 'источник', color: PALETTE.dim },
-      { id: 'fa-src', type: 'button', x: 1, y: 7, text: sourceTxt, onActivate: () => toggleMusicSource() },
+      { id: 'fa-sfx', type: 'button', x: 1, y: 0, text: sfxTxt, onActivate: () => toggleSfx() },
+      { id: 'fa-music', type: 'button', x: 1, y: 2, text: musicTxt, onActivate: () => toggleMidi() },
+      { id: 'fa-src', type: 'button', x: 1, y: 4, text: sourceTxt, onActivate: () => toggleMusicSource() },
     ];
     if (showTrack) {
       contentItems.push(
-        { id: 'fa-track-lbl', type: 'text', x: 1, y: 9, width: innerTextW, text: 'сейчас играет', color: PALETTE.dim },
-        { id: 'fa-track', type: 'text', x: 1, y: 10, width: innerTextW, text: state.radioTrack, marquee: true, color: PALETTE.muted }
+        { id: 'fa-track-lbl', type: 'text', x: 1, y: 6, width: innerTextW, text: 'сейчас играет', color: PALETTE.dim },
+        { id: 'fa-track', type: 'button', x: 1, y: 7, width: innerTextW, text: state.radioTrack, marquee: true, label: 'отправить трек в самочат', onActivate: () => sendTrackToSelfChat?.() }
       );
     }
 
@@ -2426,10 +2424,9 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
           x: Math.max(2, w - 9),
           y: 0,
           text: '[↻]',
-          disabled: Boolean(lim.loading),
           bg: PALETTE.overlayBg,
           label: 'обновить лимиты',
-          onActivate: () => loadLimits(true),
+          onActivate: () => { if (!lim.loading) loadLimits(true); },
         },
         modalCloseBtn('lm-close', w),
         {

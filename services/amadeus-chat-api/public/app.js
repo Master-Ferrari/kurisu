@@ -73,7 +73,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.23';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.24';
 import { latestHelpId, splitHelpItems } from './modules/help.js';
 
 function loadPref(key, fallback) {
@@ -2624,6 +2624,7 @@ function getUiCtx(pane = state) {
     toggleSfx,
     toggleMidi,
     toggleMusicSource,
+    sendTrackToSelfChat,
     togglePinSession,
     toggleAutoApprove,
     toggleReadOnly,
@@ -4125,26 +4126,26 @@ function buildMainItems() {
       statusDisplayW += width;
     }
   }
-  items.push(...withButtonSurface('footer', footerItems));
-
   if (state.musicSource === 'datamosh' && state.midiWanted && state.radioTrack && showSfxInline) {
     const trackStartMin = 1 + (statusDisplayW ? statusDisplayW + 2 : 0);
     const trackEndMax = sxRight - 2;
     const availTrackW = trackEndMax - trackStartMin;
     if (availTrackW >= 12) {
       const trackW = Math.min(availTrackW, textWidth(state.radioTrack));
-      items.push({
+      footerItems.push({
         id: 'st-radio-track',
-        type: 'text',
+        type: 'button',
         x: trackEndMax - trackW,
         y: statusY,
         width: trackW,
         text: state.radioTrack,
         marquee: true,
-        color: PALETTE.muted,
+        label: 'отправить трек в самочат',
+        onActivate: () => sendTrackToSelfChat(),
       });
     }
   }
+  items.push(...withButtonSurface('footer', footerItems));
 
   if (state.dragOver) {
     const dw = Math.min(cols - 6, 48);
@@ -4558,6 +4559,33 @@ async function toggleMusicSource() {
   draw();
   if (state.midiWanted) {
     await startMidiIfWanted({ userInitiated: true });
+  }
+}
+
+let sendingTrackToSelfChat = false;
+async function sendTrackToSelfChat(track = state.radioTrack) {
+  if (sendingTrackToSelfChat) return;
+  const selfKey = selfChatKey();
+  const text = String(track || '').trim();
+  if (!selfKey || !text) return;
+  sendingTrackToSelfChat = true;
+  playSfx('send');
+  try {
+    await api('/app/api/sessions/send', {
+      method: 'POST',
+      body: JSON.stringify({
+        sessionKey: selfKey,
+        sessionTitle: 'самочат',
+        message: text,
+        attachments: [],
+        clearDraft: false,
+      }),
+    });
+    showNotice('отправлено в самочат');
+  } catch (err) {
+    showNotice('ошибка отправки в самочат: ' + err.message);
+  } finally {
+    sendingTrackToSelfChat = false;
   }
 }
 
