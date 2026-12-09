@@ -3,6 +3,8 @@
   // for "Hacking to the Gate.mid" (all 16 channels including drums, ADSR sustain,
   // CC7/CC11 expression, CC64 sustain pedal, and pitch bend).
   let audioCtx = null;
+  let analyser = null;
+  let freqData = null;
   let liveGain = null;
   let bufferGain = null;
   let bufferSource = null;
@@ -606,10 +608,21 @@
     if (audioCtx) return;
     const AC = window.AudioContext || window.webkitAudioContext;
     audioCtx = new AC();
-    liveGain = buildMasterChain(audioCtx, audioCtx.destination);
+    analyser = audioCtx.createAnalyser();
+    analyser.fftSize = 128;
+    analyser.smoothingTimeConstant = 0.65;
+    analyser.connect(audioCtx.destination);
+    freqData = new Uint8Array(analyser.frequencyBinCount);
+    liveGain = buildMasterChain(audioCtx, analyser);
     bufferGain = audioCtx.createGain();
     bufferGain.gain.value = 1.0;
-    bufferGain.connect(audioCtx.destination);
+    bufferGain.connect(analyser);
+  }
+
+  function getFrequencyData() {
+    if (!playing || !analyser || !freqData || !audioCtx || audioCtx.state !== "running") return null;
+    analyser.getByteFrequencyData(freqData);
+    return freqData;
   }
 
   async function start() {
@@ -813,6 +826,7 @@
     playSfx,
     isPlaying: () => playing,
     isAudioRunning: () => Boolean(playing && audioCtx && audioCtx.state === "running"),
+    getFrequencyData,
     parseMidi,
   };
   if (typeof window !== "undefined") window.AmadeusMIDI = api;

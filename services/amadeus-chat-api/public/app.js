@@ -60,7 +60,7 @@ import {
 import { setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.7';
 import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.14';
 import { createSpeechPlayer } from './modules/speech.js';
-import { createDatamoshRadio } from './modules/radio.js?v=1.0.2';
+import { createAudioHistogram, createDatamoshRadio } from './modules/radio.js?v=1.0.3';
 import { cloneMcpList, formatMcpSummary } from './modules/mcp-modal.js?v=3.0.1';
 import {
   connectionTokens,
@@ -179,6 +179,7 @@ const sharedState = {
   musicSource: loadPref(MUSIC_SOURCE_PREF_KEY, 'midi') === 'datamosh' ? 'datamosh' : 'midi',
   radioTrack: '',
   radioMeta: { artist: '', title: '', album: '', art: '', text: '' },
+  audioEq: '',
   sfxEnabled: loadPref(SFX_PREF_KEY, '1') !== '0',
   fontSize: (() => {
     const mobileSmall = isAndroidClient() || (isIosClient() && Math.min(window.innerWidth || 999, window.innerHeight || 999) < 700);
@@ -4232,6 +4233,7 @@ function buildMainItems() {
 
   const audioAnchorRight = sxRight;
   const showMusicInline = audioAnchorRight - maxMusicW >= minLeftReserve;
+  let showEqInline = false;
   if (showMusicInline) {
     sxRight -= 1 + textWidth(musicTxt);
     footerItems.push({
@@ -4242,6 +4244,19 @@ function buildMainItems() {
       text: musicTxt,
       onActivate: () => toggleMidi(),
     });
+    if (state.midiWanted && state.midiPlaying && sxRight - 3 >= minLeftReserve) {
+      showEqInline = true;
+      sxRight -= 3;
+      footerItems.push({
+        id: 'st-audio-eq',
+        type: 'text',
+        x: sxRight,
+        y: statusY,
+        width: 2,
+        text: state.audioEq || sampleAudioEq(),
+        color: PALETTE.amber,
+      });
+    }
   }
 
   const maxStatusW = Math.max(0, sxRight - 2);
@@ -4266,7 +4281,7 @@ function buildMainItems() {
   }
   if (state.musicSource === 'datamosh' && state.midiWanted && state.radioTrack && showMusicInline) {
     const trackStartMin = 1 + (statusDisplayW ? statusDisplayW + 2 : 0);
-    const trackEndMax = sxRight - 2;
+    const trackEndMax = sxRight - (showEqInline ? 1 : 2);
     const availTrackW = trackEndMax - trackStartMin;
     if (availTrackW >= 12) {
       const trackW = Math.min(availTrackW, textWidth(state.radioTrack));
@@ -4307,7 +4322,9 @@ function buildMainItems() {
 let lastAnimTickAt = 0;
 function syncBlinkTimer() {
   const anyWorking = speechPlayer.processing || Boolean(state.streamingRunId) || Boolean(state.loadingHistory) || Boolean(state.loadingSessions) || state.sessions.some((s) => s.hasActiveRun);
-  if (anyWorking && !state.blinkTimer) {
+  const eqActive = state.screen === 'main' && state.midiWanted && state.midiPlaying;
+  const needsAnim = anyWorking || eqActive;
+  if (needsAnim && !state.blinkTimer) {
     lastAnimTickAt = performance.now();
     const tick = (now) => {
       if (!state.blinkTimer) return;
@@ -4315,16 +4332,29 @@ function syncBlinkTimer() {
       if (state.screen !== 'main' || document.hidden) return;
       if (now - lastAnimTickAt < 110) return;
       lastAnimTickAt = now;
-      state.animFrame = (state.animFrame + 1) % 120;
-      state.blinkOn = Math.floor(state.animFrame / 3) % 2 === 0;
-      draw();
+      const workingNow = speechPlayer.processing || Boolean(state.streamingRunId) || Boolean(state.loadingHistory) || Boolean(state.loadingSessions) || state.sessions.some((s) => s.hasActiveRun);
+      let shouldDraw = false;
+      if (workingNow) {
+        state.animFrame = (state.animFrame + 1) % 120;
+        state.blinkOn = Math.floor(state.animFrame / 3) % 2 === 0;
+        shouldDraw = true;
+      }
+      if (state.midiWanted && state.midiPlaying) {
+        const nextEq = sampleAudioEq(Date.now());
+        if (nextEq !== state.audioEq) {
+          state.audioEq = nextEq;
+          shouldDraw = true;
+        }
+      }
+      if (shouldDraw) draw();
     };
     state.blinkTimer = requestAnimationFrame(tick);
-  } else if (!anyWorking && state.blinkTimer) {
+  } else if (!needsAnim && state.blinkTimer) {
     cancelAnimationFrame(state.blinkTimer);
     state.blinkTimer = null;
     state.blinkOn = true;
     state.animFrame = 0;
+    state.audioEq = '';
   }
 }
 
@@ -4600,6 +4630,8 @@ function enterWorkspace() {
   }
 }
 
+const audioHistogram = createAudioHistogram();
+
 const datamoshRadio = createDatamoshRadio({
   onStateChange: ({ playing }) => {
     if (state.musicSource !== 'datamosh') return;
@@ -4629,6 +4661,15 @@ const datamoshRadio = createDatamoshRadio({
   },
 });
 
+function sampleAudioEq(now = Date.now()) {
+  if (!state.midiWanted || !state.midiPlaying) return '';
+  const freq =
+    state.musicSource === 'datamosh'
+      ? datamoshRadio.getFrequencyData?.()
+      : window.AmadeusMIDI?.getFrequencyData?.();
+  return audioHistogram.sample(freq, now);
+}
+
 function stopAllMusic() {
   try {
     window.AmadeusMIDI?.stop?.();
@@ -4636,7 +4677,9 @@ function stopAllMusic() {
   try {
     datamoshRadio.stop();
   } catch {}
+  audioHistogram.reset();
   state.midiPlaying = false;
+  state.audioEq = '';
   state.radioTrack = '';
   state.radioMeta = { artist: '', title: '', album: '', art: '', text: '' };
 }
@@ -4762,6 +4805,8 @@ const unlockAudioOnce = async () => {
   if (state.musicSource === 'datamosh') {
     if (!datamoshRadio.isActive() && !datamoshRadio.isPlaying() && !datamoshRadio.isLoading()) {
       await startMidiIfWanted();
+    } else if (datamoshRadio.isPlaying()) {
+      datamoshRadio.ensureVisualizer?.();
     }
     return;
   }
