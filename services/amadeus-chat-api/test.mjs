@@ -38,7 +38,7 @@ import { PaneLayout } from "./public/modules/pane-layout.js";
 import { paneDropGeometry } from "./public/modules/pane-drag.js";
 import { PaneHistory } from "./public/modules/pane-history.js";
 import { textWidth } from "./public/framemono/grid.js";
-import { sessionIndicator } from "./public/modules/formatters.js";
+import { formatHeaderContext, headerContextColor, sessionIndicator } from "./public/modules/formatters.js";
 import { PALETTE } from "./public/modules/constants.js";
 import { createEventBus } from "./event-bus.mjs";
 import { runLegacyArchive } from "./legacy-archive.mjs";
@@ -389,6 +389,22 @@ test("editing layout reserves disjoint 3-cell full-length add-pane strips", () =
   assert.equal(controls.length, 4);
   assert.ok(controls.every(c => (c.axis === 'x' ? c.width : c.height) === 1));
   assert.deepEqual(panes[0], { id: 1, x: 1, y: 1, width: 6, height: 6 });
+});
+
+test("header context turns amber above 180k tokens and red above 320k tokens", () => {
+  assert.equal(headerContextColor(0), PALETTE.muted);
+  assert.equal(headerContextColor(180_000), PALETTE.muted);
+  assert.equal(headerContextColor(180_001), PALETTE.amber);
+  assert.equal(headerContextColor(320_000), PALETTE.amber);
+  assert.equal(headerContextColor(320_001), PALETTE.negative);
+
+  const opts = { availWidth: 80, titleWidth: 16, measure: textWidth };
+  assert.equal(formatHeaderContext({ contextUsed: 160_000, contextLimit: 200_000 }, opts)?.color, PALETTE.muted);
+  assert.equal(formatHeaderContext({ contextUsed: 180_000, contextLimit: 1_000_000 }, opts)?.color, PALETTE.muted);
+  assert.equal(formatHeaderContext({ contextUsed: 180_001, contextLimit: 1_000_000 }, opts)?.color, PALETTE.amber);
+  assert.equal(formatHeaderContext({ contextUsed: 320_000, contextLimit: 1_000_000 }, opts)?.color, PALETTE.amber);
+  assert.equal(formatHeaderContext({ contextUsed: 320_001, contextLimit: 1_000_000 }, opts)?.color, PALETTE.negative);
+  assert.equal(formatHeaderContext({ contextUsed: 350_000, contextLimit: 0 }, opts)?.color, PALETTE.negative);
 });
 
 test("Google TTS reports only provider-observed quota details", async (t) => {

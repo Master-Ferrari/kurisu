@@ -177,6 +177,16 @@ export function getDeviceDisplayName(state) {
 }
 
 export const HEADER_CONTEXT_INTERVAL_MS = 3 * 60 * 1000;
+export const HEADER_CONTEXT_WARN_TOKENS = 180_000;
+export const HEADER_CONTEXT_DANGER_TOKENS = 320_000;
+
+export function headerContextColor(used) {
+  const n = Number(used || 0);
+  if (!Number.isFinite(n)) return PALETTE.muted;
+  if (n > HEADER_CONTEXT_DANGER_TOKENS) return PALETTE.negative;
+  if (n > HEADER_CONTEXT_WARN_TOKENS) return PALETTE.amber;
+  return PALETTE.muted;
+}
 
 export function formatHeaderContext(usage, { availWidth = 0, titleWidth = 0, readOnly = false, measure = null } = {}) {
   if (!usage || !Number.isFinite(usage.contextUsed) || usage.contextUsed < 0) return null;
@@ -202,7 +212,7 @@ export function formatHeaderContext(usage, { availWidth = 0, titleWidth = 0, rea
     const width = widthOf(cand.text);
     // Keep 2 spaces between title and context + 2 spaces before (···).
     if (availWidth - width - 4 >= cand.minTitle) {
-      return { text: cand.text, width, pct };
+      return { text: cand.text, width, pct, used, color: headerContextColor(used) };
     }
   }
   return null;

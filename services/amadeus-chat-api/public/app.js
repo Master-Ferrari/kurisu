@@ -57,10 +57,10 @@ import {
   normalizeConsoleFavorites,
   removeConsoleFavorite,
 } from './modules/console-favorites.js';
-import { setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.7';
-import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.15';
+import { setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.8';
+import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.16';
 import { createSpeechPlayer } from './modules/speech.js';
-import { createAudioHistogram, createDatamoshRadio } from './modules/radio.js?v=1.0.3';
+import { createAudioHistogram, createDatamoshRadio } from './modules/radio.js?v=1.0.4';
 import { cloneMcpList, formatMcpSummary } from './modules/mcp-modal.js?v=3.0.1';
 import {
   connectionTokens,
@@ -73,7 +73,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.28';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.29';
 import { latestHelpId, splitHelpItems } from './modules/help.js';
 
 function loadPref(key, fallback) {
@@ -2855,7 +2855,7 @@ function buildChatPane(pane, rightW, chatBoxH, headerReserve, headerInset) {
               y: title.y,
               width: ctxInfo.width,
               text: ctxInfo.text,
-              color: ctxInfo.pct >= 80 ? PALETTE.amber : PALETTE.muted,
+              color: ctxInfo.color,
             });
           }
         }
@@ -4331,7 +4331,8 @@ function syncBlinkTimer() {
       if (!state.blinkTimer) return;
       state.blinkTimer = requestAnimationFrame(tick);
       if (state.screen !== 'main' || document.hidden) return;
-      if (now - lastAnimTickAt < 110) return;
+      const tickMs = state.midiWanted && state.midiPlaying ? 85 : 110;
+      if (now - lastAnimTickAt < tickMs) return;
       lastAnimTickAt = now;
       const workingNow = speechPlayer.processing || Boolean(state.streamingRunId) || Boolean(state.loadingHistory) || Boolean(state.loadingSessions) || state.sessions.some((s) => s.hasActiveRun);
       let shouldDraw = false;
