@@ -1,8 +1,37 @@
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
+import fs from "node:fs";
 import fsp from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-export { DESKTOP_LATEST_VERSION } from "../public/modules/desktop-release.js";
+import { DESKTOP_LATEST_VERSION as INITIAL_DESKTOP_LATEST_VERSION } from "../public/modules/desktop-release.js";
+
+export const DESKTOP_LATEST_VERSION = INITIAL_DESKTOP_LATEST_VERSION;
+
+const DESKTOP_RELEASE_PATH = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "../public/modules/desktop-release.js"
+);
+let cachedDesktopRelease = { mtimeMs: -1, version: INITIAL_DESKTOP_LATEST_VERSION };
+
+export function getDesktopLatestVersion(releasePath = DESKTOP_RELEASE_PATH) {
+  try {
+    const st = fs.statSync(releasePath);
+    if (releasePath === DESKTOP_RELEASE_PATH && st.mtimeMs === cachedDesktopRelease.mtimeMs) {
+      return cachedDesktopRelease.version;
+    }
+    const text = fs.readFileSync(releasePath, "utf8");
+    const m = text.match(/DESKTOP_LATEST_VERSION\s*=\s*["']([^"']+)["']/);
+    const ver = m ? m[1].trim() : INITIAL_DESKTOP_LATEST_VERSION;
+    if (releasePath === DESKTOP_RELEASE_PATH) {
+      cachedDesktopRelease = { mtimeMs: st.mtimeMs, version: ver };
+    }
+    return ver;
+  } catch {
+    return INITIAL_DESKTOP_LATEST_VERSION;
+  }
+}
 
 export function digest(str) {
   return crypto.createHash("sha256").update(str).digest();

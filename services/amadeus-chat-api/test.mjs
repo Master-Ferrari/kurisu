@@ -3046,3 +3046,33 @@ test("Standalone Telegram poller handles DM, topics, commands, voice STT, status
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("live desktop release version updates without reload or server restart", async () => {
+  const { parseDesktopReleaseVersion, latestDesktopVersion, isDesktopOutdated } = await import(
+    "./public/modules/formatters.js"
+  );
+  const { getDesktopLatestVersion } = await import("./routes/helpers.mjs");
+
+  assert.equal(parseDesktopReleaseVersion('export const DESKTOP_LATEST_VERSION = "9.8.7";\n'), "9.8.7");
+  assert.equal(parseDesktopReleaseVersion("garbage"), "");
+
+  const fakeState = {
+    desktopVersion: "2.3.5",
+    desktopLatestVersion: "9.8.7",
+    me: { desktopLatestVersion: "2.3.5" },
+  };
+  assert.equal(latestDesktopVersion(fakeState), "9.8.7");
+  assert.equal(isDesktopOutdated(fakeState, true), true);
+  assert.equal(isDesktopOutdated({ ...fakeState, desktopVersion: "9.8.7" }, true), false);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-rel-"));
+  try {
+    const file = path.join(tmp, "desktop-release.js");
+    fs.writeFileSync(file, 'export const DESKTOP_LATEST_VERSION = "2.3.6";\n');
+    assert.equal(getDesktopLatestVersion(file), "2.3.6");
+    fs.writeFileSync(file, 'export const DESKTOP_LATEST_VERSION = "2.4.0";\n');
+    assert.equal(getDesktopLatestVersion(file), "2.4.0");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

@@ -6,7 +6,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { getTtsQuotaNotice, synthesizeSpeech } from "../tts.mjs";
 
-import { DESKTOP_LATEST_VERSION, readJsonBody, sendJson } from "./helpers.mjs";
+import { getDesktopLatestVersion, readJsonBody, sendJson } from "./helpers.mjs";
 
 const execFileAsync = promisify(execFile);
 const MAX_STT_BYTES = 20 * 1024 * 1024;
@@ -412,7 +412,7 @@ export async function handleDeviceAndMetaRoutes({
       agyInstalled: agyEngine.isAvailable(),
       limitsRestricted: Boolean(limCfg?.enabled),
       allowExpensiveModels: !limCfg?.enabled || Boolean(limCfg?.allowExpensive),
-      desktopLatestVersion: DESKTOP_LATEST_VERSION,
+      desktopLatestVersion: getDesktopLatestVersion(),
       helpSeenId: db.getHelpSeenId(owner),
       folder,
       activeDevices,

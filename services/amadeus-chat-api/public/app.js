@@ -31,6 +31,7 @@ import {
   TYPING_DOTS,
 } from './modules/constants.js';
 import {
+  compareSemver,
   createHeaderContextTracker,
   formatBytes,
   formatElapsedCompact,
@@ -39,10 +40,11 @@ import {
   getDeviceDisplayName,
   isDesktopOutdated,
   latestDesktopVersion,
+  parseDesktopReleaseVersion,
   sessionIndicator,
   sessionModelId,
 } from './modules/formatters.js';
-import { buildArtifactsPaneItems as buildArtifactsPaneItemsMod } from './modules/artifacts-pane.js?v=3.0.6';
+import { buildArtifactsPaneItems as buildArtifactsPaneItemsMod } from './modules/artifacts-pane.js?v=3.0.7';
 import {
   buildConsoleDevices,
   buildConsolePaneItems,
@@ -55,11 +57,11 @@ import {
   normalizeConsoleFavorites,
   removeConsoleFavorite,
 } from './modules/console-favorites.js';
-import { setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.6';
-import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.12';
+import { setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.7';
+import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.13';
 import { createSpeechPlayer } from './modules/speech.js';
 import { createDatamoshRadio } from './modules/radio.js';
-import { cloneMcpList, formatMcpSummary } from './modules/mcp-modal.js?v=3';
+import { cloneMcpList, formatMcpSummary } from './modules/mcp-modal.js?v=3.0.1';
 import {
   connectionTokens,
   findWorkspaceDevice,
@@ -71,7 +73,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.22';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.23';
 import { latestHelpId, splitHelpItems } from './modules/help.js';
 
 function loadPref(key, fallback) {
@@ -128,6 +130,7 @@ const sharedState = {
   dragOver: false,
   platform: 'web',
   desktopVersion: '',
+  desktopLatestVersion: '',
   maximized: false,
   authed: false,
   authChecking: true,
@@ -2392,7 +2395,6 @@ function buildSessionItems(innerW) {
         x: arrowsX + slot * 3,
         y: arrowsY,
         text: up ? '[↑]' : '[↓]',
-        color: PALETTE.muted,
         hoverGroup,
         hoverOnly,
         label: `переместить проект ${proj.name} ${up ? 'вверх' : 'вниз'}`,
@@ -2410,7 +2412,7 @@ function buildSessionItems(innerW) {
         if (limited) {
           items.push({
             id: `pmore-${proj.id}`, type: 'button', x: 3, y: y++,
-            text: '[показать ещё]', color: PALETTE.dim,
+            text: '[показать ещё]',
             onActivate: () => {
               state.expandedSidebarGroups.add(proj.id);
               draw();
@@ -2536,16 +2538,57 @@ async function unpairDevice(bindingId) {
   return res;
 }
 
+let lastDesktopReleaseCheck = 0;
+let desktopReleaseCheckInFlight = false;
+async function checkDesktopRelease(force = false) {
+  if (!getNative() || !state.authed) return;
+  if (desktopReleaseCheckInFlight) return;
+  const now = Date.now();
+  const interval = document.hidden ? 5 * 60_000 : 30_000;
+  if (!force && now - lastDesktopReleaseCheck < interval) return;
+  desktopReleaseCheckInFlight = true;
+  lastDesktopReleaseCheck = now;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 6000);
+  try {
+    const res = await fetch('/app/modules/desktop-release.js?t=' + now, {
+      credentials: 'same-origin',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    if (!res.ok) return;
+    const ver = parseDesktopReleaseVersion(await res.text());
+    if (!ver) return;
+    const prev = latestDesktopVersion(state);
+    if (compareSemver(ver, state.desktopLatestVersion || '') > 0) {
+      state.desktopLatestVersion = ver;
+      if (compareSemver(latestDesktopVersion(state), prev) > 0) {
+        announceDesktopUpdate();
+        draw();
+      }
+    }
+  } catch {
+    // ignore transient network errors
+  } finally {
+    clearTimeout(timeout);
+    desktopReleaseCheckInFlight = false;
+  }
+}
+
 function checkConnection() {
   if (document.hidden && !getNative()) return;
   const interval = document.hidden ? 5 * 60_000 : 12_000;
   if (Date.now() - lastMeCheck >= interval) refreshMe();
+  void checkDesktopRelease();
 }
 setInterval(() => {
   checkConnection();
   if (!document.hidden && state.authed) syncPcApprovals().catch(() => {});
 }, 15_000);
-window.addEventListener('online', () => refreshMe());
+window.addEventListener('online', () => {
+  refreshMe();
+  void checkDesktopRelease(true);
+});
 window.addEventListener('offline', () => {
   meRequest++;
   lastMeCheck = 0;
@@ -2729,7 +2772,7 @@ function buildChatPane(pane, rightW, chatBoxH, headerReserve, headerInset) {
         }
       }
       items.push({ id: 'btn-chat-more', type: 'button', x: moreX, y: title.y, text: more,
-        label: 'настройки диалога', color: compact ? PALETTE.muted : PALETTE.positive, onActivate: () => openChatSettings(s) });
+        label: 'настройки диалога', buttonSurface: 'header', onActivate: () => openChatSettings(s) });
     }
     items.push(title);
   }
@@ -2812,7 +2855,7 @@ function buildChatPane(pane, rightW, chatBoxH, headerReserve, headerInset) {
         y: syBar,
         text: prevTxt,
         disabled: totalM === 0,
-        color: totalM > 0 ? PALETTE.muted : PALETTE.dim,
+        buttonSurface: 'header',
         label: 'предыдущее совпадение',
         onActivate: () => jumpChatSearchMatch(-1),
       },
@@ -2823,7 +2866,7 @@ function buildChatPane(pane, rightW, chatBoxH, headerReserve, headerInset) {
         y: syBar,
         text: nextTxt,
         disabled: totalM === 0,
-        color: totalM > 0 ? PALETTE.muted : PALETTE.dim,
+        buttonSurface: 'header',
         label: 'следующее совпадение',
         onActivate: () => jumpChatSearchMatch(1),
       },
@@ -2833,7 +2876,8 @@ function buildChatPane(pane, rightW, chatBoxH, headerReserve, headerInset) {
         x: closeX,
         y: syBar,
         text: closeTxt,
-        color: PALETTE.muted,
+        buttonSurface: 'header',
+        intent: 'danger',
         label: 'закрыть поиск',
         onActivate: () => closeChatSearch(),
       }
@@ -3064,7 +3108,7 @@ function buildPaneNavigation(pane, items) {
   for (const [direction, text, label] of [['back', '[←]', 'назад'], ['forward', '[→]', 'вперёд']]) {
     if (!pane.navigation[direction].length) continue;
     const width = textWidth(text);
-    items.push({ id: 'pane-' + direction, type: 'button', x: 2 + inset, y: 1, width, text, label, color: PALETTE.muted,
+    items.push({ id: 'pane-' + direction, type: 'button', x: 2 + inset, y: 1, width, text, label, buttonSurface: 'header',
       onActivate: () => navigatePane(pane, direction) });
     inset += width;
   }
@@ -3121,9 +3165,8 @@ function buildPaneWorkspace(rect, consoleRects = null) {
       if (title && titleW > 0) content.push({ id: 'pane-title', type: 'text', x: 2, y: 1, width: titleW, text: title, color: PALETTE.positive });
     }
     if (canClose) {
-      const color = content.find(item => item.id === 'btn-chat-more')?.color ?? PALETTE.muted;
       content.push({ id: 'pane-close', type: 'button', x: width - 4, y: Math.min(1, height - 1),
-        width: 3, fullHitWidth: true, text: '[×]', label: 'закрыть окно', color, onActivate: () => closePane(id) });
+        width: 3, fullHitWidth: true, text: '[×]', label: 'закрыть окно', buttonSurface: 'header', intent: 'danger', onActivate: () => closePane(id) });
     }
     items.push({ id: 'pane-' + id, type: 'pane', x, y, width, height, active, label: title || 'пустое окно', items: content,
       actionId: 'pane-close', inactive: !editingLayout && !active, locked: editingLayout, onActivate: () => activatePane(id) });
@@ -3311,14 +3354,13 @@ function buildMainItems() {
     const createInset = textWidth(dialogText) + 1 + textWidth(projectText) <= sidebarW - 4 ? 2 : 1;
     const artActive = state.rightView === 'artifacts';
     const storageActive = state.rightView === 'storage';
-    items.push(
+    items.push(...withButtonSurface('sidebar', [
       {
         id: 'btn-limits',
         type: 'button',
         x: 2,
         y: panelTop + 1,
         text: limitsText,
-        color: limitsOpen ? PALETTE.positive : PALETTE.muted,
         bg: limitsOpen ? PALETTE.activeBg : undefined,
         onActivate: () => openLimitsModal(),
       },
@@ -3328,7 +3370,6 @@ function buildMainItems() {
         x: searchBtnX,
         y: panelTop + 1,
         text: searchBtnTxt,
-        color: gsOpen ? PALETTE.positive : PALETTE.muted,
         label: 'поиск по всем диалогам',
         onActivate: () => {
           if (state.globalSearch.open) closeGlobalSearch();
@@ -3337,20 +3378,20 @@ function buildMainItems() {
       },
       {
         id: 'btn-new-dialog', type: 'button', x: createInset, y: panelTop + createRow,
-        text: dialogText, label: 'новый диалог', color: PALETTE.muted,
+        text: dialogText, label: 'новый диалог',
         onActivate: () => openNewDialogModal({ projectId: '' }),
       },
       {
         id: 'btn-new-custom-project', type: 'button', x: sidebarW - createInset - textWidth(projectText), y: panelTop + createRow,
-        text: projectText, label: 'новый проект', color: PALETTE.muted,
+        text: projectText, label: 'новый проект',
         onActivate: () => {
           state.modal = { kind: 'project-create', name: '', workspace: { mode: 'none' },
             engine: 'openclaw', model: '', thinkingLevel: '', busy: false };
           draw();
           setTimeout(() => frame.focus('pc-input'), 0);
         },
-      }
-    );
+      },
+    ]));
 
     if (gsOpen) {
       const gsCloseTxt = '[×]';
@@ -3375,7 +3416,8 @@ function buildMainItems() {
           x: Math.max(10, sidebarW - gsCloseW - 2),
           y: panelTop + searchRow,
           text: gsCloseTxt,
-          color: PALETTE.muted,
+          buttonSurface: 'sidebar',
+          intent: 'danger',
           label: 'закрыть поиск',
           onActivate: () => closeGlobalSearch(),
         }
@@ -3391,7 +3433,7 @@ function buildMainItems() {
     if (showConsole) navItems.push({
       id: 'btn-console', type: 'button', x: 2,
       width: Math.max(10, sidebarW - 4), fullHitWidth: true, text: state.pcMount?.consoleActive ? '[закрыть доступ к консоли]' : '[консоль]',
-      color: state.rightView === 'console' ? PALETTE.positive : PALETTE.muted,
+      buttonSurface: 'sidebar',
       onActivate: state.pcMount?.consoleActive ? () => getNative()?.stopConsole() : openConsoleView,
       ...(!state.pcMount?.consoleActive && state.me?.consoleEnabled
         ? { onSecondaryActivate: () => openInNewPane(() => openConsoleView()) }
@@ -3405,7 +3447,7 @@ function buildMainItems() {
         width: Math.max(10, sidebarW - 4),
         fullHitWidth: true,
         text: selfActive ? '[● самочат]' : '[самочат]',
-        color: selfActive ? PALETTE.positive : PALETTE.muted,
+        buttonSurface: 'sidebar',
         bg: selfActive ? PALETTE.activeBg : undefined,
         onActivate: () => openSelfChat(),
         onSecondaryActivate: () => {
@@ -3419,7 +3461,7 @@ function buildMainItems() {
         width: Math.max(10, sidebarW - 4),
         fullHitWidth: true,
         text: artActive ? '[● артефакты]' : '[артефакты]',
-        color: artActive ? PALETTE.positive : PALETTE.muted,
+        buttonSurface: 'sidebar',
         bg: artActive ? PALETTE.activeBg : undefined,
         onActivate: () => openArtifactsView(),
         onSecondaryActivate: () => openInNewPane(() => openArtifactsView()),
@@ -3431,7 +3473,7 @@ function buildMainItems() {
         width: Math.max(10, sidebarW - 4),
         fullHitWidth: true,
         text: storageActive ? '[● обзор сред]' : '[обзор сред]',
-        color: storageActive ? PALETTE.positive : PALETTE.muted,
+        buttonSurface: 'sidebar',
         bg: storageActive ? PALETTE.activeBg : undefined,
         onActivate: () => openStorageView(),
         onSecondaryActivate: () => openInNewPane(() => openStorageView()),
@@ -3448,6 +3490,7 @@ function buildMainItems() {
     items.push({
       id: 'scroll-sessions', type: 'scroll', x: 1, y: panelTop + sessTopOffset,
       width: sessScrollW, height: sessH, label: 'список диалогов',
+      buttonSurface: 'sidebar',
       contentRows: sessBuilt.contentRows, items: sessBuilt.items,
     });
 
@@ -3586,7 +3629,7 @@ function buildMainItems() {
         x: lx + Math.max(1, snipBoxW - copyW),
         y: ly,
         text: copyTxt,
-        color: PALETTE.positive,
+        color: PALETTE.dim,
         label: 'скопировать ссылку на архивный диалог',
         onActivate: doCopyLegacyRef,
       }
@@ -3633,7 +3676,8 @@ function buildMainItems() {
         x: ax,
         y: ay,
         text: lbl,
-        color: att.status === 'error' ? PALETTE.muted : att.status === 'uploading' ? PALETTE.muted : PALETTE.positive,
+        buttonSurface: 'composer',
+        intent: 'danger',
         label: `убрать файл ${att.name}`,
         onActivate: () => {
           state.pendingAttachments = state.pendingAttachments.filter((x) => x.id !== att.id);
@@ -3768,7 +3812,7 @@ function buildMainItems() {
         x: rightX + 2,
         y: voiceY,
         text: stopTxt,
-        color: PALETTE.positive,
+        buttonSurface: 'composer',
         label: 'остановить запись и расшифровать',
         onActivate: () => stopVoiceRecording(false),
       });
@@ -3780,7 +3824,7 @@ function buildMainItems() {
           x: cancelX,
           y: voiceY,
           text: '[отмена]',
-          color: PALETTE.muted,
+          buttonSurface: 'composer',
           intent: 'danger',
           label: 'отменить запись голоса',
           onActivate: () => stopVoiceRecording(true),
@@ -3793,7 +3837,7 @@ function buildMainItems() {
         x: rightX + 2,
         y: voiceY,
         text: '[расшифровка…]',
-        color: PALETTE.muted,
+        buttonSurface: 'composer',
         disabled: true,
         label: 'расшифровка голосового сообщения',
       });
@@ -3805,7 +3849,7 @@ function buildMainItems() {
         x: rightX + 2,
         y: voiceY,
         text: voiceTxt,
-        color: PALETTE.positive,
+        buttonSurface: 'composer',
         label: 'записать голосовое сообщение',
         onActivate: () => startVoiceRecording(),
       });
@@ -3854,7 +3898,7 @@ function buildMainItems() {
           compact: true,
           text: micTxt,
           width: textWidth(micTxt),
-          color: PALETTE.muted,
+          buttonSurface: 'composer',
           label: 'выбрать микрофон',
           options: micOptions,
         });
@@ -3869,7 +3913,6 @@ function buildMainItems() {
           id: 'btn-send-self',
           type: 'button',
           text: selfBtnText,
-          color: hasConsoleText ? PALETTE.positive : PALETTE.dim,
           disabled: !hasConsoleText,
           label: 'отправить текст в самочат',
           onActivate: () => sendConsoleInputToSelfChat(),
@@ -3878,7 +3921,6 @@ function buildMainItems() {
           id: 'btn-console-fav-add',
           type: 'button',
           text: favAddBtnText,
-          color: hasConsoleText ? PALETTE.positive : PALETTE.dim,
           disabled: !hasConsoleText,
           label: 'сохранить команду в избранное',
           onActivate: () => addCurrentConsoleCommandToFavorites(),
@@ -3887,7 +3929,6 @@ function buildMainItems() {
           id: 'btn-console-fav-list',
           type: 'button',
           text: favListBtnText,
-          color: consoleFavsOpen ? PALETTE.positive : PALETTE.muted,
           bg: consoleFavsOpen ? PALETTE.activeBg : undefined,
           label: consoleFavsOpen ? 'вернуться к полю ввода' : 'открыть избранные команды',
           onActivate: () => toggleConsoleFavorites(),
@@ -3898,7 +3939,6 @@ function buildMainItems() {
           id: 'btn-attach',
           type: 'button',
           text: attachBtnText,
-          color: PALETTE.positive,
           disabled: !state.activeKey,
           label: 'прикрепить файл (также работает CTRL+V и перетаскивание)',
           onActivate: () => openFilePicker('chat'),
@@ -3909,7 +3949,6 @@ function buildMainItems() {
       id: 'btn-send-self',
       type: 'button',
       text: selfBtnText,
-      color: canSendComposer ? PALETTE.positive : PALETTE.dim,
       disabled: !state.activeKey || !canSendComposer,
       label: 'отправить текст и вложения в самочат',
       onActivate: () => sendComposerToSelfChat(),
@@ -3921,7 +3960,6 @@ function buildMainItems() {
           id: 'btn-send-console',
           type: 'button',
           text: consoleBtnText,
-          color: consoleReady && hasConsoleText ? PALETTE.positive : PALETTE.dim,
           intent: 'positive',
           disabled: !consoleReady || !hasConsoleText,
           label: 'отправить текст в консоль с enter на конце',
@@ -3934,7 +3972,6 @@ function buildMainItems() {
           id: 'btn-send-now',
           type: 'button',
           text: sendNowBtnText,
-          color: canSendComposer ? PALETTE.positive : PALETTE.dim,
           disabled: !state.activeKey || !canSendComposer,
           label: 'остановить текущий ответ и отправить сразу',
           onActivate: () => sendNowFromComposer(),
@@ -3943,7 +3980,6 @@ function buildMainItems() {
           id: 'btn-send-later',
           type: 'button',
           text: sendLaterBtnText,
-          color: canSendComposer ? PALETTE.positive : PALETTE.dim,
           disabled: !state.activeKey || !canSendComposer,
           label: 'поставить сообщение в очередь после текущего ответа',
           onActivate: () => enqueueComposerMessage(),
@@ -3952,7 +3988,6 @@ function buildMainItems() {
           id: 'btn-send',
           type: 'button',
           text: sendBtnText,
-          color: PALETTE.positive,
           intent: 'danger',
           disabled: !state.activeKey,
           onActivate: () => abortRun(),
@@ -3963,7 +3998,6 @@ function buildMainItems() {
           id: 'btn-send',
           type: 'button',
           text: sendBtnText,
-          color: canSendComposer ? PALETTE.positive : PALETTE.dim,
           intent: 'positive',
           disabled: !state.activeKey || !canSendComposer,
           onActivate: () => sendMessage(),
@@ -3973,10 +4007,10 @@ function buildMainItems() {
   const btnBottomY = composerBoxY + composerBoxH - 2;
   const bottomStartY = btnBottomY - bottomButtons.length + 1;
   topButtons.forEach((btn, bi) => {
-    items.push({ ...btn, x: btnColX, y: btnTopY + bi });
+    items.push({ ...btn, buttonSurface: 'composer', x: btnColX, y: btnTopY + bi });
   });
   bottomButtons.forEach((btn, bi) => {
-    items.push({ ...btn, x: btnColX, y: bottomStartY + bi });
+    items.push({ ...btn, buttonSurface: 'composer', x: btnColX, y: bottomStartY + bi });
   });
   }
   if ((!chatSelected && !consoleSelected) || editingLayout) {
@@ -4014,14 +4048,14 @@ function buildMainItems() {
     sxRight -= 2;
   }
 
+  const footerItems = [];
   sxRight -= textWidth(moreTxt);
-  items.push({
+  footerItems.push({
     id: 'st-footer-more',
     type: 'button',
     x: sxRight,
     y: statusY,
     text: moreTxt,
-    color: PALETTE.positive,
     label: 'настройки интерфейса',
     onActivate: () => {
       state.modal = { kind: 'footer-settings' };
@@ -4030,13 +4064,12 @@ function buildMainItems() {
   });
 
   sxRight -= 1 + textWidth(audioMoreTxt);
-  items.push({
+  footerItems.push({
     id: 'st-audio-more',
     type: 'button',
     x: sxRight,
     y: statusY,
     text: audioMoreTxt,
-    color: (state.midiWanted || state.sfxEnabled) ? PALETTE.positive : PALETTE.muted,
     label: 'звук и музыка',
     onActivate: () => {
       state.modal = { kind: 'footer-audio' };
@@ -4049,26 +4082,24 @@ function buildMainItems() {
   let showSfxInline = false;
   if (showMusicInline) {
     sxRight -= 1 + textWidth(musicTxt);
-    items.push({
+    footerItems.push({
       id: 'st-midi',
       type: 'button',
       x: sxRight,
       y: statusY,
       text: musicTxt,
-      color: state.midiWanted ? PALETTE.positive : PALETTE.muted,
       onActivate: () => toggleMidi(),
     });
 
     showSfxInline = audioAnchorRight - maxMusicW - maxSfxW >= minLeftReserve;
     if (showSfxInline) {
       sxRight -= 1 + textWidth(sfxTxt);
-      items.push({
+      footerItems.push({
         id: 'st-sfx',
         type: 'button',
         x: sxRight,
         y: statusY,
         text: sfxTxt,
-        color: state.sfxEnabled ? PALETTE.positive : PALETTE.muted,
         onActivate: () => toggleSfx(),
       });
     }
@@ -4079,21 +4110,22 @@ function buildMainItems() {
   if (state.pendingPairing?.hidden) {
     const pairTxt = '[подключение пк]';
     statusDisplayW = textWidth(pairTxt);
-    items.push({ id: 'st-pair-open', type: 'button', x: 1, y: statusY, text: pairTxt,
-      color: PALETTE.positive, onActivate: () => { state.pendingPairing.hidden = false; draw(); } });
+    footerItems.push({ id: 'st-pair-open', type: 'button', x: 1, y: statusY, text: pairTxt,
+      onActivate: () => { state.pendingPairing.hidden = false; draw(); } });
   } else if (state.notice) {
     const msg = '✦ ' + state.notice;
     statusDisplayW = Math.min(maxStatusW, textWidth(msg));
-    items.push({ id: 'st-status', type: 'text', x: 1, y: statusY, width: statusDisplayW, text: msg, color: PALETTE.amber });
+    footerItems.push({ id: 'st-status', type: 'text', x: 1, y: statusY, width: statusDisplayW, text: msg, color: PALETTE.amber });
   } else {
     for (const token of connectionTokens(state.clientConnected, state.me?.devices || [], maxStatusW)) {
       const width = textWidth(token.text);
       if (statusDisplayW) statusDisplayW++;
-      items.push({ id: 'st-link-' + statusDisplayW, type: 'text', x: 1 + statusDisplayW, y: statusY,
+      footerItems.push({ id: 'st-link-' + statusDisplayW, type: 'text', x: 1 + statusDisplayW, y: statusY,
         width, text: token.text, color: token.online ? PALETTE.green : PALETTE.muted });
       statusDisplayW += width;
     }
   }
+  items.push(...withButtonSurface('footer', footerItems));
 
   if (state.musicSource === 'datamosh' && state.midiWanted && state.radioTrack && showSfxInline) {
     const trackStartMin = 1 + (statusDisplayW ? statusDisplayW + 2 : 0);
@@ -8038,6 +8070,7 @@ window.addEventListener('pointerup', () => setTimeout(() => { reflowGridNow(fals
 window.addEventListener('focus', () => {
   scheduleReflowBurst();
   silentAutoRefreshIfStale();
+  void checkDesktopRelease();
 }, { passive: true });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
@@ -8045,6 +8078,7 @@ document.addEventListener('visibilitychange', () => {
   } else {
     scheduleReflowBurst();
     silentAutoRefreshIfStale();
+    void checkDesktopRelease();
   }
 });
 window.addEventListener('beforeunload', () => {

@@ -131,9 +131,17 @@ export function compareSemver(a, b) {
   return 0;
 }
 
+export function parseDesktopReleaseVersion(source) {
+  const m = String(source || '').match(/DESKTOP_LATEST_VERSION\s*=\s*["']([^"']+)["']/);
+  return m ? m[1].trim() : '';
+}
+
 export function latestDesktopVersion(state) {
-  const reported = state.me?.desktopLatestVersion;
-  return compareSemver(reported, DESKTOP_LATEST_VERSION) > 0 ? reported : DESKTOP_LATEST_VERSION;
+  let best = DESKTOP_LATEST_VERSION;
+  for (const candidate of [state.me?.desktopLatestVersion, state.desktopLatestVersion]) {
+    if (candidate && compareSemver(candidate, best) > 0) best = candidate;
+  }
+  return best;
 }
 
 export function isDesktopOutdated(state, isNative) {
