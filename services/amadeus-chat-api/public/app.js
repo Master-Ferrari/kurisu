@@ -4189,10 +4189,11 @@ function buildMainItems() {
   const minLeftReserve = 20;
   const fixedBtnsW = textWidth(audioMoreTxt) + 1 + textWidth(moreTxt);
   const maxMusicW = 1 + textWidth('[музыка:выкл]');
+  const eqReserveW = state.midiWanted && state.midiPlaying ? 3 : 0;
   const userReserveW = textWidth(userTag) + 2;
 
   let sxRight = cols - 1;
-  const showUserInline = cols >= 54 && sxRight - userReserveW - fixedBtnsW - maxMusicW >= minLeftReserve;
+  const showUserInline = cols >= 54 && sxRight - userReserveW - fixedBtnsW - maxMusicW - eqReserveW >= minLeftReserve;
   if (showUserInline) {
     sxRight -= textWidth(userTag);
     items.push({ id: 'st-user', type: 'text', x: sxRight, y: statusY, width: Math.max(1, textWidth(userTag)), text: userTag, color: PALETTE.muted });
@@ -4232,8 +4233,7 @@ function buildMainItems() {
   });
 
   const audioAnchorRight = sxRight;
-  const showMusicInline = audioAnchorRight - maxMusicW >= minLeftReserve;
-  let showEqInline = false;
+  const showMusicInline = audioAnchorRight - maxMusicW - eqReserveW >= minLeftReserve;
   if (showMusicInline) {
     sxRight -= 1 + textWidth(musicTxt);
     footerItems.push({
@@ -4244,19 +4244,19 @@ function buildMainItems() {
       text: musicTxt,
       onActivate: () => toggleMidi(),
     });
-    if (state.midiWanted && state.midiPlaying && sxRight - 3 >= minLeftReserve) {
-      showEqInline = true;
-      sxRight -= 3;
-      footerItems.push({
-        id: 'st-audio-eq',
-        type: 'text',
-        x: sxRight,
-        y: statusY,
-        width: 2,
-        text: state.audioEq || sampleAudioEq(),
-        color: PALETTE.amber,
-      });
-    }
+  }
+  const showEqInline = Boolean(state.midiWanted && state.midiPlaying);
+  if (showEqInline) {
+    sxRight -= 3;
+    footerItems.push({
+      id: 'st-audio-eq',
+      type: 'text',
+      x: sxRight,
+      y: statusY,
+      width: 2,
+      text: state.audioEq || sampleAudioEq(),
+      color: PALETTE.amber,
+    });
   }
 
   const maxStatusW = Math.max(0, sxRight - 2);
