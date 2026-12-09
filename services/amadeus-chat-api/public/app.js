@@ -2914,52 +2914,48 @@ function buildChatPane(pane, rightW, chatBoxH, headerReserve, headerInset) {
     const availW = Math.max(1, innerRightMax - innerRightX);
     const fullStr = `активно субагентов: ${activeCnt} всего: ${totalCnt}`;
     const medStr = `субагентов: ${activeCnt}/${totalCnt}`;
-    const shortStr = `суб: ${activeCnt}/${totalCnt}`;
     let runs;
-    let labelW;
     if (textWidth(fullStr) + 1 + listW <= availW) {
       runs = [
         { text: 'активно субагентов: ', color: PALETTE.muted },
         { text: String(activeCnt), color: activeCnt > 0 ? PALETTE.positive : PALETTE.muted },
         { text: ` всего: ${totalCnt}`, color: PALETTE.muted },
       ];
-      labelW = textWidth(fullStr);
     } else if (textWidth(medStr) + 1 + listW <= availW) {
       runs = [
         { text: 'субагентов: ', color: PALETTE.muted },
         { text: String(activeCnt), color: activeCnt > 0 ? PALETTE.positive : PALETTE.muted },
         { text: `/${totalCnt}`, color: PALETTE.muted },
       ];
-      labelW = textWidth(medStr);
     } else {
       runs = [
         { text: 'суб: ', color: PALETTE.muted },
         { text: String(activeCnt), color: activeCnt > 0 ? PALETTE.positive : PALETTE.muted },
         { text: `/${totalCnt}`, color: PALETTE.muted },
       ];
-      labelW = Math.min(textWidth(shortStr), Math.max(1, availW - listW - 1));
     }
-    const listX = Math.min(innerRightMax - listW, innerRightX + labelW + 1);
-    items.push(
-      {
+    const listX = Math.max(innerRightX, innerRightMax - listW);
+    const lblW = listX - innerRightX - 1;
+    if (lblW > 0) {
+      items.push({
         id: 'lbl-subagents-bar',
         type: 'rich',
         x: innerRightX,
         y: subBarY,
-        width: Math.max(1, listX - innerRightX - 1),
+        width: lblW,
         runs,
-      },
-      {
-        id: 'btn-subagents-list',
-        type: 'button',
-        x: Math.max(innerRightX, listX),
-        y: subBarY,
-        text: listTxt,
-        buttonSurface: 'header',
-        label: 'список субагентов диалога',
-        onActivate: () => openSubagentsModal(s || { key: pane.activeKey, title: '', source: '' }),
-      }
-    );
+      });
+    }
+    items.push({
+      id: 'btn-subagents-list',
+      type: 'button',
+      x: listX,
+      y: subBarY,
+      text: listTxt,
+      buttonSurface: 'header',
+      label: 'список субагентов диалога',
+      onActivate: () => openSubagentsModal(s || { key: pane.activeKey, title: '', source: '' }),
+    });
   }
 
   // Render inline Ctrl+F search bar AFTER buildMessageItems so matchRows count is fresh!
