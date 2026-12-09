@@ -101,7 +101,6 @@ export function buildDiffsModal(ctx, m, modalCloseBtn) {
       x: tx,
       y: 1,
       text: backTxt,
-      color: PALETTE.muted,
       onActivate: () => {
         m.selectedIdx = -1;
         m.viewMode = 'diff';
@@ -121,7 +120,6 @@ export function buildDiffsModal(ctx, m, modalCloseBtn) {
           x: tx,
           y: 1,
           text: diffTabTxt,
-          color: viewMode === 'diff' ? PALETTE.positive : PALETTE.muted,
           onActivate: () => {
             m.viewMode = 'diff';
             draw();
@@ -133,7 +131,6 @@ export function buildDiffsModal(ctx, m, modalCloseBtn) {
           x: tx + textWidth(diffTabTxt) + 1,
           y: 1,
           text: fileTabTxt,
-          color: viewMode === 'file' ? PALETTE.positive : PALETTE.muted,
           onActivate: () => {
             m.viewMode = 'file';
             draw();
@@ -155,7 +152,6 @@ export function buildDiffsModal(ctx, m, modalCloseBtn) {
           x: locX,
           y: 1,
           text: locTxt,
-          color: PALETTE.positive,
           onActivate: () => jumpToLocation(d),
         });
       }
@@ -359,7 +355,6 @@ export function buildDiffsModal(ctx, m, modalCloseBtn) {
           width: nameW,
           fullHitWidth: true,
           text: icon + (d.displayPath || d.name || d.path),
-          color: PALETTE.foreground,
           onActivate: () => {
             m.selectedIdx = idx;
             m.viewMode = 'diff';
@@ -381,7 +376,6 @@ export function buildDiffsModal(ctx, m, modalCloseBtn) {
           x: prevX,
           y: ry,
           text: prevBtnTxt,
-          color: PALETTE.positive,
           onActivate: () => {
             m.selectedIdx = idx;
             m.viewMode = 'diff';
@@ -397,7 +391,6 @@ export function buildDiffsModal(ctx, m, modalCloseBtn) {
           x: locX,
           y: ry,
           text: locBtnTxt,
-          color: PALETTE.muted,
           onActivate: () => jumpToLocation(d),
         });
       }
@@ -415,7 +408,6 @@ export function buildDiffsModal(ctx, m, modalCloseBtn) {
           width: nameW,
           fullHitWidth: true,
           text: icon + (d.displayPath || d.name || d.path),
-          color: PALETTE.foreground,
           onActivate: () => {
             m.selectedIdx = idx;
             m.viewMode = 'diff';
@@ -437,7 +429,6 @@ export function buildDiffsModal(ctx, m, modalCloseBtn) {
           x: 3,
           y: ry + 1,
           text: prevBtnTxt,
-          color: PALETTE.positive,
           onActivate: () => {
             m.selectedIdx = idx;
             m.viewMode = 'diff';
@@ -453,7 +444,6 @@ export function buildDiffsModal(ctx, m, modalCloseBtn) {
           x: 3 + prevBtnW + 1,
           y: ry + 1,
           text: locBtnTxt,
-          color: PALETTE.muted,
           onActivate: () => jumpToLocation(d),
         });
       }
@@ -541,7 +531,6 @@ export function buildExecsModal(ctx, m, modalCloseBtn) {
         x: tx,
         y: 1,
         text: backTxt,
-        color: PALETTE.muted,
         onActivate: () => {
           m.selectedIdx = -1;
           draw();
@@ -556,7 +545,6 @@ export function buildExecsModal(ctx, m, modalCloseBtn) {
       x: tx,
       y: 1,
       text: copyCmdTxt,
-      color: PALETTE.positive,
       onActivate: () => copyText(ex.cmd, 'команда скопирована'),
     });
     tx += textWidth(copyCmdTxt) + 1;
@@ -569,7 +557,6 @@ export function buildExecsModal(ctx, m, modalCloseBtn) {
           x: tx,
           y: 1,
           text: copyOutTxt,
-          color: PALETTE.muted,
           onActivate: () => copyText(fullOut, 'вывод скопирован'),
         });
       }
@@ -713,7 +700,6 @@ export function buildExecsModal(ctx, m, modalCloseBtn) {
         marquee: true,
         marqueeWidth: Math.max(10, listInnerW - textWidth(prefix) - 3),
         text: cmdDisp,
-        color: PALETTE.positive,
         onActivate: () => {
           m.selectedIdx = idx;
           draw();

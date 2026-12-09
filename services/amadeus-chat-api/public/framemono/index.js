@@ -363,12 +363,49 @@ function boxGlyphSvg(g, cw, ch, gapLevel) {
   return svg;
 }
 
+export const BUTTON_SURFACES = {
+  modal: 'foreground',
+  content: 'foreground',
+  composer: 'foreground',
+  sheet: 'foreground',
+  footer: 'muted',
+  header: 'muted',
+  sidebar: 'muted',
+  dim: 'dim',
+};
+
+export function resolveButtonSurfaceColor(surface, palette) {
+  if (!surface || !palette) return undefined;
+  const key = BUTTON_SURFACES[surface] ?? surface;
+  if (palette[key]) return palette[key];
+  return typeof surface === 'string' && (surface.startsWith('#') || surface.startsWith('rgb')) ? surface : undefined;
+}
+
+export function intentHoverColor(intent, palette) {
+  if (intent === 'danger') return palette.negative;
+  if (intent === 'success') return palette.green ?? palette.positive;
+  return palette.positive;
+}
+
+export function withButtonSurface(surface, items) {
+  for (const item of items) {
+    if (!item) continue;
+    if (['button', 'link', 'menu', 'scroll', 'pane', 'overlay'].includes(item.type)) {
+      if (!item.buttonSurface) item.buttonSurface = surface;
+    }
+  }
+  return items;
+}
+
 const defaults = {
   background: '#130e20',
   foreground: '#e9dce8',
+  muted: '#9b83ad',
+  dim: '#6e5882',
   line: '#412c56',
   positive: '#ffb4d1',
   negative: '#ff7096',
+  green: '#8ee0a8',
   surface: '#1b132e',
   overlayBg: '#19122b',
   hoverBg: '#271a40',
@@ -491,6 +528,8 @@ export class FrameMono {
     onBeforeCells = null,
     scrollHost = null,
     viewportRows = rows,
+    buttonSurface = null,
+    buttonColor = null,
   } = {}) {
     this.grid = new Grid(columns, rows);
     for (const value of [cellWidth, cellHeight, fontSize]) {
@@ -507,6 +546,8 @@ export class FrameMono {
       onBeforeCells,
       scrollHost,
       viewportRows,
+      buttonSurface,
+      buttonColor,
     });
     this.palette = { ...defaults, ...palette };
     this.items = [];
@@ -1803,6 +1844,8 @@ export class FrameMono {
         columns: item.width, rows: item.height, cellWidth: this.cellWidth, cellHeight: this.cellHeight,
         fontSize: this.fontSize, fontFamily: this.fontFamily, boxGap: this.boxGap, palette: this.palette,
         label: item.label,
+        buttonSurface: item.buttonSurface ?? this.buttonSurface,
+        buttonColor: item.buttonColor ?? this.buttonColor,
       }).mount(el);
       const activate = document.createElement('button');
       activate.className = 'fm-pane-activate';
@@ -1858,6 +1901,8 @@ export class FrameMono {
     activate.hidden = !item.inactive;
     activate.setAttribute('aria-label', 'активировать окно · ' + item.label);
     view.element.inert = !!(item.inactive || item.locked);
+    view.buttonSurface = item.buttonSurface ?? this.buttonSurface;
+    view.buttonColor = item.buttonColor ?? this.buttonColor;
     if (view.columns !== item.width || view.rows !== item.height) view.resizeGrid(item.width, item.height, true);
     view.render(item.items);
     // Keep the header action above the activation shield and outside the inert content.
@@ -1897,6 +1942,8 @@ export class FrameMono {
         boxGap: this.boxGap,
         palette: { ...this.palette, background: item.background || this.palette.overlayBg || '#19122b' },
         label: item.label ?? item.id,
+        buttonSurface: item.buttonSurface ?? 'modal',
+        buttonColor: item.buttonColor ?? null,
       }).mount(el);
       entry = { el, view, scrim, item, isOverlay: true };
       this.nodes.set(item.id, entry);
@@ -1912,6 +1959,8 @@ export class FrameMono {
       width: cols * this.cellWidth + 'px',
       height: rows * this.cellHeight + 'px',
     });
+    view.buttonSurface = item.buttonSurface ?? 'modal';
+    view.buttonColor = item.buttonColor ?? null;
     if (view.columns !== cols || view.rows !== rows) {
       view.resizeGrid(cols, rows);
     }
@@ -1961,6 +2010,8 @@ export class FrameMono {
         label: item.label ?? item.id,
         scrollHost: el,
         viewportRows: item.height,
+        buttonSurface: item.buttonSurface ?? this.buttonSurface,
+        buttonColor: item.buttonColor ?? this.buttonColor,
       }).mount(el);
       entry = { el, view, item };
       this.nodes.set(item.id, entry);
@@ -2005,6 +2056,8 @@ export class FrameMono {
       height: item.height * this.cellHeight + 'px',
     });
     el.setAttribute('aria-label', item.label ?? item.id);
+    view.buttonSurface = item.buttonSurface ?? this.buttonSurface;
+    view.buttonColor = item.buttonColor ?? this.buttonColor;
     if (view.columns !== columns || view.rows !== rows || prevVp !== item.height) {
       if (view.columns !== columns || view.rows !== rows) {
         view.grid = new Grid(columns, rows);
@@ -2624,6 +2677,29 @@ export class FrameMono {
     let writtenEnd = rangeEnd;
     this.inputUnderlines = [];
 
+    const boxes = [];
+    for (const item of this.items) {
+      if (item.type === 'box') {
+        boxes.push({
+          x: item.x,
+          y: item.y,
+          w: Math.max(2, item.width ?? 10),
+          h: Math.max(2, item.height ?? 3),
+          color: item.color ?? p.line,
+        });
+      }
+    }
+    const borderColorAt = (item) => {
+      if (item.height !== undefined && item.height > 1) return undefined;
+      for (let i = boxes.length - 1; i >= 0; i--) {
+        const b = boxes[i];
+        if ((item.y === b.y || item.y === b.y + b.h - 1) && item.x >= b.x && item.x < b.x + b.w) {
+          return b.color;
+        }
+      }
+      return undefined;
+    };
+
     for (const item of this.items) {
       if (item.type === 'overlay' || item.type === 'pane' || item.type === 'drag' || item.type === 'selectableText' || item.hitOnly) continue;
       if (item.hoverOnly && !this.isItemHoverVisible(item)) continue;
@@ -2780,12 +2856,22 @@ export class FrameMono {
       const height = item.height ?? 1;
       if (item.bg) this.grid.fillBg(item.x, item.y, width, height, item.bg);
 
-      const active = item.id === this.hovered || (item.type === 'menu' && item.id === this.menuId);
+      const held = !item.disabled && (this.pressed?.id === item.id || (item.type === 'menu' && this.menuId === item.id));
+      const active = item.id === this.hovered || held;
+      const isInteractiveButton = ['button', 'link', 'menu'].includes(item.type);
+      const nativeColor = isInteractiveButton
+        ? item.color ??
+          resolveButtonSurfaceColor(item.buttonSurface, p) ??
+          borderColorAt(item) ??
+          resolveButtonSurfaceColor(this.buttonSurface, p) ??
+          resolveButtonSurfaceColor(this.buttonColor, p) ??
+          p.foreground
+        : item.color ?? p.foreground;
       const color = item.disabled
-        ? item.color ?? p.foreground
+        ? nativeColor
         : active && ['button', 'link', 'menu', 'input', 'textarea'].includes(item.type)
-          ? item.hoverColor ?? (item.intent === 'danger' ? p.negative : p.positive)
-          : item.color ?? p.foreground;
+          ? item.hoverColor ?? intentHoverColor(item.intent, p)
+          : nativeColor;
 
       const isFocusedInput =
         (item.type === 'input' || item.type === 'textarea') &&
@@ -2813,7 +2899,6 @@ export class FrameMono {
           : item.text ?? '';
       const isPlaceholder = (item.type === 'input' || item.type === 'textarea') && !rawVal && !!item.placeholder;
       const value = isPlaceholder ? item.placeholder : rawVal;
-      const held = !item.disabled && (this.pressed?.id === item.id || (item.type === 'menu' && this.menuId === item.id));
       if (item.type === 'button' && item.framed) {
         const alpha = (item.alpha ?? 1) * (item.disabled ? 0.42 : 1);
         const hasInterior = width > 2 && height > 2;
@@ -2889,14 +2974,12 @@ export class FrameMono {
       const menuBg = p.surface || '#1b132e';
       options.slice(offset, offset + visibleRows).forEach((option, row) => {
         const i = row + offset;
-        const active = this.menuHover === i;
         const held = !option.disabled && this.pressed?.menuIndex === i;
+        const active = this.menuHover === i || held;
         const color = option.disabled
           ? p.foreground
           : active
-            ? option.intent === 'danger'
-              ? p.negative
-              : p.positive
+            ? intentHoverColor(option.intent, p)
             : p.foreground;
         this.grid.fillBg(x, y + row, width, 1, menuBg);
         this.grid.write(x, y + row, ' '.repeat(width), { color: p.foreground, bg: menuBg });

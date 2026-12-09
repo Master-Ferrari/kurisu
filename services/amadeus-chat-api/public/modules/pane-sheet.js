@@ -125,7 +125,7 @@ export function buildPaneSheet(opts) {
           x: expandX,
           y: rowY,
           text: expandTxt,
-          color: PALETTE.muted,
+          buttonSurface: 'header',
           label: 'развернуть ' + label,
           onActivate: onToggleCollapse,
         },
@@ -155,7 +155,7 @@ export function buildPaneSheet(opts) {
         type: 'button',
         text: approveTxt,
         width: textWidth(approveTxt),
-        color: PALETTE.positive,
+        buttonSurface: 'sheet',
         disabled: Boolean(prompt.busy),
         onActivate: () => onDecision('once'),
       },
@@ -165,7 +165,7 @@ export function buildPaneSheet(opts) {
             type: 'button',
             text: autoTxt,
             width: textWidth(autoTxt),
-            color: PALETTE.positive,
+            buttonSurface: 'sheet',
             disabled: Boolean(prompt.busy),
             onActivate: () => onDecision('session'),
           }]
@@ -175,7 +175,7 @@ export function buildPaneSheet(opts) {
         type: 'button',
         text: denyTxt,
         width: textWidth(denyTxt),
-        color: PALETTE.muted,
+        buttonSurface: 'sheet',
         intent: 'danger',
         disabled: Boolean(prompt.busy),
         onActivate: () => onDecision('deny'),
@@ -220,7 +220,7 @@ export function buildPaneSheet(opts) {
         x: collapseX,
         y: hdrY,
         text: collapseTxt,
-        color: PALETTE.muted,
+        buttonSurface: 'header',
         label: 'свернуть разрешение',
         onActivate: onToggleCollapse,
       },
@@ -312,7 +312,7 @@ export function buildPaneSheet(opts) {
           width: Math.max(6, contentW - 2),
           fullHitWidth: true,
           text: `${prefix}${optLabel}`,
-          color: isPicked ? PALETTE.positive : PALETTE.foreground,
+          buttonSurface: 'sheet',
           onActivate: () => {
             if (q.multiSelect) {
               const cur = Array.isArray(form.answers[qi]) ? [...form.answers[qi]] : [];
@@ -346,7 +346,7 @@ export function buildPaneSheet(opts) {
             y: sy,
             width: otherBulletW,
             text: otherBulletTxt,
-            color: otherPicked ? PALETTE.positive : PALETTE.muted,
+            buttonSurface: 'sheet',
             label: `выбрать свой вариант для вопроса ${qi + 1}`,
             onActivate: () => {
               const next = !form.otherChecked[qi];
@@ -395,7 +395,7 @@ export function buildPaneSheet(opts) {
         text: sendTxt,
         width: textWidth(sendTxt),
         disabled: Boolean(form.busy),
-        color: PALETTE.positive,
+        buttonSurface: 'sheet',
         onActivate: onSubmit,
       },
       ...(onDecline
@@ -405,7 +405,8 @@ export function buildPaneSheet(opts) {
             text: declineTxt,
             width: textWidth(declineTxt),
             disabled: Boolean(form.busy),
-            color: PALETTE.muted,
+            buttonSurface: 'sheet',
+            intent: 'danger',
             onActivate: onDecline,
           }]
         : []),
@@ -444,7 +445,7 @@ export function buildPaneSheet(opts) {
         x: collapseX,
         y: hdrY,
         text: collapseTxt,
-        color: PALETTE.muted,
+        buttonSurface: 'header',
         label: 'свернуть вопрос',
         onActivate: onToggleCollapse,
       },

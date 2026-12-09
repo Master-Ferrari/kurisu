@@ -106,9 +106,12 @@ const frame = new FrameMono({
   palette: {
     background: PALETTE.background,
     foreground: PALETTE.foreground,
+    muted: PALETTE.muted,
+    dim: PALETTE.dim,
     line: PALETTE.line,
     positive: PALETTE.positive,
     negative: PALETTE.negative,
+    green: PALETTE.green,
   },
   label: 'Kurisu admin',
 }).mount(document.querySelector('#surface'));
@@ -395,7 +398,6 @@ function modalCloseBtn(id, w) {
     x: Math.max(2, w - 5),
     y: 0,
     text: '[X]',
-    color: PALETTE.muted,
     intent: 'danger',
     bg: '#19122b',
     label: 'закрыть',
@@ -479,7 +481,6 @@ function buildLoginItems() {
         y: y + 6,
         text: state.loginBusy ? '[проверка…]' : '[войти]',
         disabled: state.loginBusy,
-        color: PALETTE.positive,
         onActivate: () => loginByToken(),
       },
       {
@@ -488,7 +489,6 @@ function buildLoginItems() {
         x: x + w - textWidth(backTxt) - 3,
         y: y + 6,
         text: backTxt,
-        color: PALETTE.muted,
         onActivate: () => {
           state.loginMode = 'tg';
           state.loginStep = 'target';
@@ -532,7 +532,6 @@ function buildLoginItems() {
         y: y + 6,
         text: state.loginBusy ? '[отправка…]' : '[получить код]',
         disabled: state.loginBusy,
-        color: PALETTE.positive,
         onActivate: () => requestAdminCode(),
       },
       {
@@ -541,7 +540,6 @@ function buildLoginItems() {
         x: x + w - textWidth(tokTxt) - 3,
         y: y + 6,
         text: tokTxt,
-        color: PALETTE.muted,
         onActivate: () => {
           state.loginMode = 'token';
           state.loginError = '';
@@ -589,7 +587,6 @@ function buildLoginItems() {
         y: y + 6,
         text: state.loginBusy ? '[проверка…]' : '[войти]',
         disabled: state.loginBusy,
-        color: PALETTE.positive,
         onActivate: () => verifyAdminCode(),
       }
     );
@@ -616,7 +613,6 @@ function buildLoginItems() {
       y: curY,
       text: state.loginBusy ? '[отправка…]' : '[попросить доступ у админов]',
       disabled: state.loginBusy,
-      color: PALETTE.positive,
       onActivate: () => requestAdminAccess(),
     });
     curY += 2;
@@ -665,13 +661,12 @@ function buildModalOverlay() {
           x: 3,
           y: 7,
           text: '[копировать]',
-          color: PALETTE.positive,
           onActivate: () => {
             navigator.clipboard?.writeText(m.token).catch(() => {});
             showNotice('токен скопирован');
           },
         },
-        { id: 'it-done', type: 'button', x: 18, y: 7, text: '[готово]', color: PALETTE.muted, onActivate: () => { state.modal = null; draw(); } },
+        { id: 'it-done', type: 'button', x: 18, y: 7, text: '[готово]', onActivate: () => { state.modal = null; draw(); } },
       ],
     };
   }
@@ -740,7 +735,6 @@ function buildModalOverlay() {
           x: 3,
           y: 9,
           text: m.admin ? '[● права админа: вкл]' : '[○ права админа: выкл]',
-          color: m.admin ? PALETTE.positive : PALETTE.muted,
           onActivate: () => { m.admin = !m.admin; draw(); },
         },
         {
@@ -749,10 +743,9 @@ function buildModalOverlay() {
           x: 28,
           y: 9,
           text: m.exec ? '[● exec на сервере: вкл]' : '[○ exec на сервере: выкл]',
-          color: m.exec ? PALETTE.green : PALETTE.muted,
           onActivate: () => { m.exec = !m.exec; draw(); },
         },
-        { id: 'au-ok', type: 'button', x: 3, y: 12, text: '[добавить]', color: PALETTE.green, onActivate: submit },
+        { id: 'au-ok', type: 'button', x: 3, y: 12, text: '[добавить]', intent: 'success', onActivate: submit },
         { id: 'au-cancel', type: 'button', x: 16, y: 12, text: '[отмена]', intent: 'danger', onActivate: () => { state.modal = null; draw(); } },
       ],
     };
@@ -888,7 +881,6 @@ function buildModalOverlay() {
         y: 10,
         text: hasCodex ? '[● codex: вкл]' : '[○ codex: выкл]',
         disabled: !u.allowed,
-        color: hasCodex ? PALETTE.positive : PALETTE.muted,
         onActivate: () =>
           upsertUser(
             { id: u.id, codex: !hasCodex },
@@ -902,7 +894,6 @@ function buildModalOverlay() {
         y: 10,
         text: u.agy ? '[● antigravity: вкл]' : '[○ antigravity: выкл]',
         disabled: !u.allowed,
-        color: u.agy ? PALETTE.positive : PALETTE.muted,
         onActivate: () =>
           upsertUser(
             { id: u.id, agy: !u.agy },
@@ -916,7 +907,6 @@ function buildModalOverlay() {
         y: 12,
         text: lim.enabled ? '[● ограничить пользователя]' : '[○ ограничить пользователя]',
         disabled: !u.allowed,
-        color: lim.enabled ? PALETTE.positive : PALETTE.muted,
         onActivate: toggleLimited,
       },
     ];
@@ -931,7 +921,6 @@ function buildModalOverlay() {
           y: 12,
           text: lim.allowExpensive ? '[● дорогие модели]' : '[○ дорогие модели]',
           disabled: !u.allowed,
-          color: lim.allowExpensive ? PALETTE.positive : PALETTE.muted,
           onActivate: toggleExpensive,
         },
         { id: 'ud-lim-cxl', type: 'text', x: 3, y: 13, width: 11, text: 'codex нед:', color: PALETTE.muted },
@@ -958,7 +947,7 @@ function buildModalOverlay() {
           onInput: (v) => { m.limAgy = v; },
           onSubmit: saveLimits,
         },
-        { id: 'ud-lim-save', type: 'button', x: 43, y: 13, text: '[сохранить лимит]', color: PALETTE.positive, onActivate: saveLimits }
+        { id: 'ud-lim-save', type: 'button', x: 43, y: 13, text: '[сохранить лимит]', onActivate: saveLimits }
       );
       if (lu) {
         const statTxt = `расход: 5ч ${lu.fiveHour?.usedPercent ?? 0}% · нед ${lu.weekly?.usedPercent ?? 0}% · codex ${lu.weekly?.codexUsed ?? 0}/${lu.weekly?.codexMax ?? lim.codexMax} · agy ${lu.weekly?.agyUsed ?? 0}/${lu.weekly?.agyMax ?? lim.agyMax}`;
@@ -997,7 +986,7 @@ function buildModalOverlay() {
         },
         { id: 'ud-act', type: 'text', x: 3, y: 4, width: w - 6, text: `активность: ${formatDateTime(usage.lastActiveAt)} · диск: ${fmtBytes(stInfo.usedBytes)} / ${fmtBytes(stInfo.quotaBytes)}`, color: PALETTE.amber, marquee: true },
         ...(u.admin
-          ? [{ id: 'ud-tokbtn', type: 'button', x: w - 24, y: 4, text: '[выдать новый токен]', color: PALETTE.positive, onActivate: () => issueTokenForAdmin(u.id) }]
+          ? [{ id: 'ud-tokbtn', type: 'button', x: w - 24, y: 4, text: '[выдать новый токен]', onActivate: () => issueTokenForAdmin(u.id) }]
           : []),
         { id: 'ud-nl', type: 'text', x: 3, y: 6, width: 9, text: 'заметка:', color: PALETTE.muted },
         {
@@ -1011,7 +1000,7 @@ function buildModalOverlay() {
           onInput: (v) => { m.note = v; },
           onSubmit: saveNote,
         },
-        { id: 'ud-nsave', type: 'button', x: w - 14, y: 6, text: '[сохранить]', color: PALETTE.positive, onActivate: saveNote },
+        { id: 'ud-nsave', type: 'button', x: w - 14, y: 6, text: '[сохранить]', onActivate: saveNote },
         { id: 'ud-ql', type: 'text', x: 3, y: 8, width: 17, text: 'квота диска МБ:', color: PALETTE.muted },
         {
           id: 'ud-quota',
@@ -1024,7 +1013,7 @@ function buildModalOverlay() {
           onInput: (v) => { m.quotaMb = v; },
           onSubmit: saveQuota,
         },
-        { id: 'ud-qsave', type: 'button', x: 35, y: 8, text: '[задать квоту]', color: PALETTE.positive, onActivate: saveQuota },
+        { id: 'ud-qsave', type: 'button', x: 35, y: 8, text: '[задать квоту]', onActivate: saveQuota },
         ...limItems,
         { id: 'ud-sh', type: 'text', x: 3, y: sessHeaderY, width: w - 6, text: 'ПОСЛЕДНИЕ ДИАЛОГИ И ЮЗАДЖ:', color: PALETTE.muted },
         { id: 'ud-scroll', type: 'scroll', x: 2, y: sessHeaderY + 1, width: w - 4, height: Math.max(3, h - sessHeaderY - 3), label: 'диалоги пользователя', items: sessItems },
@@ -1050,9 +1039,9 @@ function buildMainItems() {
   const appTxt = '[в Amadeus]';
   let rx = cols - 1;
   rx -= textWidth(outTxt);
-  items.push({ id: 'tb-out', type: 'button', x: rx, y: 0, text: outTxt, intent: 'danger', bg: PALETTE.titleBg, onActivate: () => logout() });
+  items.push({ id: 'tb-out', type: 'button', x: rx, y: 0, text: outTxt, buttonSurface: 'header', intent: 'danger', bg: PALETTE.titleBg, onActivate: () => logout() });
   rx -= 1 + textWidth(appTxt);
-  items.push({ id: 'tb-app', type: 'button', x: rx, y: 0, text: appTxt, color: PALETTE.muted, bg: PALETTE.titleBg, onActivate: () => { window.location.href = 'https://amadeus.master-ferrari.com/app/'; } });
+  items.push({ id: 'tb-app', type: 'button', x: rx, y: 0, text: appTxt, buttonSurface: 'header', bg: PALETTE.titleBg, onActivate: () => { window.location.href = 'https://amadeus.master-ferrari.com/app/'; } });
   rx -= 2 + textWidth(meStr);
   items.push({ id: 'tb-me', type: 'text', x: rx, y: 0, width: textWidth(meStr), text: meStr, color: PALETTE.green, bg: PALETTE.titleBg });
 
@@ -1073,7 +1062,7 @@ function buildMainItems() {
     x: tx,
     y: 4,
     text: addBtn,
-    color: PALETTE.green,
+    intent: 'success',
     onActivate: () => {
       state.modal = { kind: 'add-user', id: '', note: '', admin: false, exec: false };
       draw();
@@ -1089,7 +1078,6 @@ function buildMainItems() {
     x: tx,
     y: 4,
     text: refBtn,
-    color: PALETTE.muted,
     onActivate: () => loadUsers().then(() => showNotice('данные обновлены')),
   });
   tx += textWidth(refBtn) + 3;
@@ -1109,7 +1097,6 @@ function buildMainItems() {
         x: tx,
         y: 4,
         text: txt,
-        color: state.filterBy === fk ? PALETTE.positive : PALETTE.muted,
         onActivate: () => { state.filterBy = fk; draw(); },
       });
       tx += textWidth(txt) + 1;
@@ -1125,7 +1112,6 @@ function buildMainItems() {
     x: Math.max(tx + 1, cols - textWidth(sortTxt) - 2),
     y: 4,
     text: sortTxt,
-    color: PALETTE.amber,
     onActivate: () => {
       const nextIdx = (sortOrder.indexOf(state.sortBy) + 1) % sortOrder.length;
       state.sortBy = sortOrder[nextIdx];
@@ -1214,7 +1200,6 @@ function buildMainItems() {
           y: ry,
           text: u.allowed ? '[● да]' : '[○ нет]',
           disabled: isMe,
-          color: u.allowed ? PALETTE.green : PALETTE.dim,
           label: 'доступ к боту',
           onActivate: () =>
             upsertUser(
@@ -1229,7 +1214,6 @@ function buildMainItems() {
           y: ry,
           text: u.admin ? '[● админ]' : '[○ юзер]',
           disabled: isMe || !u.allowed,
-          color: u.admin ? PALETTE.positive : PALETTE.muted,
           label: 'права администратора',
           onActivate: () =>
             upsertUser(
@@ -1244,7 +1228,6 @@ function buildMainItems() {
           y: ry,
           text: u.exec ? '[● exec]' : '[○ нет]',
           disabled: !u.allowed,
-          color: u.exec ? PALETTE.amber : PALETTE.muted,
           label: 'право исполнения на сервере',
           onActivate: () =>
             upsertUser(
@@ -1259,7 +1242,6 @@ function buildMainItems() {
           y: ry,
           text: u.codex !== false ? '[● codex]' : '[○ нет]',
           disabled: !u.allowed,
-          color: u.codex !== false ? PALETTE.positive : PALETTE.muted,
           label: 'доступ к движку codex',
           onActivate: () => {
             const next = u.codex === false;
@@ -1276,7 +1258,6 @@ function buildMainItems() {
           y: ry,
           text: u.agy ? '[● antigravity]' : '[○ нет]',
           disabled: !u.allowed,
-          color: u.agy ? PALETTE.positive : PALETTE.muted,
           label: 'доступ к движку antigravity',
           onActivate: () =>
             upsertUser(
@@ -1319,7 +1300,6 @@ function buildMainItems() {
           text: '[X]',
           disabled: isMe,
           intent: 'danger',
-          color: PALETTE.dim,
           label: 'удалить пользователя',
           onActivate: () => {
             state.modal = { kind: 'confirm-remove', user: u };

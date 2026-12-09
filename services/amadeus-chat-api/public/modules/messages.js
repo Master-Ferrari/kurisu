@@ -1,8 +1,8 @@
 import { fitText, textWidth, wrapWords } from '/app/framemono/index.js';
 import { BRAILLE_SPINNER, PALETTE, TYPING_DOTS } from './constants.js';
 import { buildStepsDividerItems, formatBytes, formatElapsed, formatShortTime, formatTokensShort } from './formatters.js';
-import { extractExplorerLinks, parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.6';
-import { buildChatSettingsCardItems } from './modals.js?v=3.0.13';
+import { extractExplorerLinks, parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.7';
+import { buildChatSettingsCardItems } from './modals.js?v=3.0.23';
 
 const messageLayoutCache = new WeakMap();
 const MAX_VARIANTS_PER_MSG = 3;
@@ -935,7 +935,6 @@ export function buildMessageItems(ctx, innerW, viewH) {
             x: 3,
             y,
             text: `[📄 ${lbl}${szPart}]`,
-            color: PALETTE.positive,
             bg: PALETTE.codeBg,
             label: `открыть артефакт ${art.name || lbl}`,
             onActivate: () => openMarkdownArtifactModal(art),
@@ -979,7 +978,6 @@ export function buildMessageItems(ctx, innerW, viewH) {
             x: 3,
             y,
             text: btnTxt,
-            color: PALETTE.positive,
             bg: PALETTE.codeBg,
             onActivate: () => {
               if (isConv) {
@@ -1073,7 +1071,6 @@ export function buildMessageItems(ctx, innerW, viewH) {
               x: rowStartX,
               y,
               text: prevTxt,
-              color: PALETTE.positive,
               bg: PALETTE.codeBg,
               label: `открыть изображение ${f.name}`,
               onActivate: () => {
@@ -1087,7 +1084,6 @@ export function buildMessageItems(ctx, innerW, viewH) {
               x: rowStartX + prevW + 1,
               y,
               text: dlTxt,
-              color: PALETTE.muted,
               bg: PALETTE.codeBg,
               label: `скачать ${f.name}`,
               onActivate: () => downloadMediaFile(f),
@@ -1112,7 +1108,6 @@ export function buildMessageItems(ctx, innerW, viewH) {
             x: alignRight ? Math.max(1, rightRailX - 1 - fileW) : 3,
             y,
             text: fileTxt,
-            color: PALETTE.positive,
             bg: PALETTE.codeBg,
             label: `скачать файл ${f.name}`,
             onActivate: () => downloadMediaFile(f),
@@ -1135,7 +1130,6 @@ export function buildMessageItems(ctx, innerW, viewH) {
             x: 3,
             y,
             text: btnTxt,
-            color: PALETTE.positive,
             bg: PALETTE.codeBg,
             label: `открыть в проводнике ${lnk.path}`,
             onActivate: () => openExplorerLink(lnk),
@@ -1160,7 +1154,6 @@ export function buildMessageItems(ctx, innerW, viewH) {
           x: bx,
           y,
           text: diffBtnTxt,
-          color: PALETTE.positive,
           bg: PALETTE.codeBg,
           label: `показать изменённые файлы (${m.diffs.length})`,
           onActivate: () => {
@@ -1190,7 +1183,6 @@ export function buildMessageItems(ctx, innerW, viewH) {
           x: bx,
           y,
           text: execBtnTxt,
-          color: PALETTE.positive,
           bg: PALETTE.codeBg,
           label: `показать выполненные команды (${msgExecs.length})`,
           onActivate: () => {

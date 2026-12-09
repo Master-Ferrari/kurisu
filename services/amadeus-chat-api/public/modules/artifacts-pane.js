@@ -64,7 +64,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
   let tx = Math.min(titleX + titleW + 2, refX - 3);
   if (tabs.length && tx + tabs.reduce((sum, t) => sum + textWidth(tabText(t)) + 1, 0) > refX) {
     items.push({ id: 'pane-tabs', type: 'menu', compact: true, x: tx, y: yHdr, text: '[▾]',
-      label: 'вкладки', color: PALETTE.muted, options: tabs.map(t => ({
+      label: 'вкладки', buttonSurface: 'header', options: tabs.map(t => ({
         text: (t.id === selected ? '● ' : '') + t.label, onActivate: () => selectTab(t.id),
       })) });
     tx += 4;
@@ -72,7 +72,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
     for (const t of tabs) {
       const text = tabText(t);
       items.push({ id: 'pane-tab-' + t.id, type: 'button', x: tx, y: yHdr, text,
-        color: t.id === selected ? PALETTE.positive : PALETTE.muted, onActivate: () => selectTab(t.id) });
+        buttonSurface: 'header', onActivate: () => selectTab(t.id) });
       tx += textWidth(text) + 1;
     }
   }
@@ -83,7 +83,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
     x: refX,
     y: yHdr,
     text: refTxt,
-    color: PALETTE.muted,
+    buttonSurface: 'header',
     label: 'обновить',
     onActivate: () => (isStorage ? loadStorageDir(state.storage.currentRel || '.', '', state.storage.currentRoot || 'cloud') : loadArtifacts()),
   });
@@ -184,7 +184,6 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
             y: by + Math.floor(previewH / 2) + 1,
             width: tileW - 2,
             text: fitText('[📂 файл на пк]', tileW - 2, true),
-            color: PALETTE.muted,
             onActivate: () => {
               state.modal = { kind: 'artifact-detail', artifact: art };
               draw();
@@ -201,7 +200,6 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
             width: capW,
             fullHitWidth: true,
             text: capTxt,
-            color: PALETTE.positive,
             bg: PALETTE.cardBg,
             onActivate: () => {
               state.modal = { kind: 'artifact-detail', artifact: art };
@@ -278,7 +276,6 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
             width: nameW,
             fullHitWidth: true,
             text: `[${fitText(icon + (art.name || 'файл'), nameW - 2, true)}]`,
-            color: PALETTE.positive,
             onActivate: () => {
               state.modal = { kind: 'artifact-detail', artifact: art };
               draw();
@@ -360,7 +357,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
       x: rx,
       y: yBar,
       text: ulBtn,
-      color: PALETTE.positive,
+      buttonSurface: 'header',
       label: 'загрузить файл в эту папку',
       onActivate: () => openFilePicker('storage'),
     });
@@ -371,7 +368,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
       x: rx,
       y: yBar,
       text: mkBtn,
-      color: PALETTE.muted,
+      buttonSurface: 'header',
       onActivate: () => {
         state.modal = { kind: 'storage-mkdir', name: '' };
         draw();
@@ -387,7 +384,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
       x: rx,
       y: yBar,
       text: upBtn,
-      color: PALETTE.muted,
+      buttonSurface: 'header',
       onActivate: () => loadStorageDir(st.parentRel || '.', '', curRoot),
     });
   }
@@ -437,7 +434,6 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
           x: foldX,
           y: ty,
           text: foldTxt,
-          color: isSelected ? PALETTE.positive : PALETTE.muted,
           bg,
           label: isOpen ? `свернуть ${label}` : `развернуть ${label}`,
           onActivate: () => toggleStorageTreeNode(relPath, rootId),
@@ -586,7 +582,6 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
           width: nameW,
           fullHitWidth: true,
           text: `[▸ ${d.name}/]`,
-          color: PALETTE.positive,
           onActivate: () => loadStorageDir(d.relPath, '', curRoot),
         });
         if (showMeta) {
@@ -607,7 +602,6 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
             x: paneInnerW - delW - 1,
             y,
             text: '[X]',
-            color: PALETTE.muted,
             intent: 'danger',
             label: `удалить папку ${d.name}`,
             onActivate: () => {
@@ -696,7 +690,6 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
           x: paneInnerW - dlW - (rightActW ? rightActW + 1 : 0) - 1,
           y,
           text: '[↓]',
-          color: PALETTE.muted,
           label: `скачать ${f.name}`,
           bg,
           onActivate: () => downloadMediaFile(f),
@@ -708,7 +701,6 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
             x: paneInnerW - rightActW - 1,
             y,
             text: '[X]',
-            color: PALETTE.muted,
             intent: 'danger',
             label: `удалить ${f.name}`,
             bg,
@@ -724,7 +716,6 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
             x: paneInnerW - rightActW - 1,
             y,
             text: '[📂]',
-            color: PALETTE.muted,
             label: `открыть в проводнике ${f.name}`,
             bg,
             onActivate: () => openExplorerLink?.({ path: f.localPath || f.relPath, label: f.name }),

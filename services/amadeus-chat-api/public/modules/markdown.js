@@ -636,7 +636,7 @@ export function renderMarkdownBlocksToItems(
           x: bodyX + Math.max(1, codeW - copyW),
           y,
           text: copyTxt,
-          color: copiedCodeKey === copyKey ? PALETTE.positive : PALETTE.dim,
+          color: PALETTE.dim,
           bg: PALETTE.codeBg,
           onActivate: () => {
             if (onCopyCode) onCopyCode(copyKey, b.content);
@@ -690,7 +690,7 @@ export function renderMarkdownBlocksToItems(
         x: bx,
         y,
         text: toggleTxt,
-        color: PALETTE.muted,
+        color: PALETTE.dim,
         bg: PALETTE.codeBg,
         onActivate: () => {
           toggleMermaidCodeShown(mmdKey);
@@ -705,7 +705,7 @@ export function renderMarkdownBlocksToItems(
           x: bx,
           y,
           text: zoomTxt,
-          color: PALETTE.positive,
+          color: PALETTE.dim,
           bg: PALETTE.codeBg,
           onActivate: () => {
             triggerPreview?.({
@@ -724,7 +724,7 @@ export function renderMarkdownBlocksToItems(
         x: bx,
         y,
         text: copyTxt,
-        color: copiedCodeKey === mmdKey ? PALETTE.positive : PALETTE.dim,
+        color: PALETTE.dim,
         bg: PALETTE.codeBg,
         onActivate: () => {
           if (onCopyCode) onCopyCode(mmdKey, b.content);
@@ -877,7 +877,7 @@ export function renderMarkdownBlocksToItems(
             x: navX,
             y,
             text: prevTxt,
-            color: PALETTE.positive,
+            color: PALETTE.dim,
             bg: PALETTE.codeBg,
             label: 'предыдущий слайд',
             onActivate: () => {
@@ -891,7 +891,7 @@ export function renderMarkdownBlocksToItems(
             x: navX + textWidth(prevTxt) + 1,
             y,
             text: nextTxt,
-            color: PALETTE.positive,
+            color: PALETTE.dim,
             bg: PALETTE.codeBg,
             label: 'следующий слайд',
             onActivate: () => {

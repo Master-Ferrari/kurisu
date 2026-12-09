@@ -3,7 +3,7 @@ import { formatWorkspaceSummary, pcDisplayName, sameWorkspace } from './workspac
 import { PALETTE } from './constants.js';
 import { formatTokensShort } from './formatters.js';
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js';
-import { cloneMcpList, formatMcpSummary, sameMcpSelection } from './mcp-modal.js?v=3';
+import { cloneMcpList, formatMcpSummary, sameMcpSelection } from './mcp-modal.js?v=3.0.1';
 
 function introFields(modal, y, width, draw, opts = {}) {
   const {
@@ -90,7 +90,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           x: 3,
           y: 3,
           text: '[настроить стандартный чат]',
-          color: PALETTE.positive,
           onActivate: () => {
             state.modal = {
               kind: 'project-defaults',
@@ -190,7 +189,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           x: 3,
           y: 2,
           text: renTxt,
-          color: PALETTE.positive,
           onActivate: () => {
             state.modal = { kind: 'project-rename', projectId: proj.id, name: proj.name || '' };
             draw();
@@ -203,7 +201,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           x: topInline ? 3 + textWidth(renTxt) + 2 : 3,
           y: topInline ? 2 : 4,
           text: defTxt,
-          color: PALETTE.positive,
           onActivate: () => {
             state.modal = {
               kind: 'project-defaults',
@@ -232,7 +229,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           y: saveY,
           text: saveTxt,
           disabled: m.busy || !isIntroDirty,
-          color: isIntroDirty ? PALETTE.positive : PALETTE.muted,
           onActivate: saveIntro,
         },
         {
@@ -241,7 +237,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           x: 3,
           y: botY,
           text: disTxt,
-          color: PALETTE.muted,
           onActivate: async () => {
             state.modal = null;
             draw();
@@ -254,7 +249,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           x: botInline ? 3 + textWidth(disTxt) + 2 : 3,
           y: botInline ? botY : botY + 2,
           text: delTxt,
-          color: PALETTE.muted,
           intent: 'danger',
           onActivate: () => {
             state.modal = {
@@ -454,7 +448,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           x: 3,
           y: 9,
           text: wsBtnTxt,
-          color: PALETTE.positive,
           onActivate: () => openProjectWorkspacePicker(m),
         },
         ...(ws.mode !== 'none'
@@ -465,7 +458,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
                 x: 3 + textWidth(wsBtnTxt) + 2,
                 y: 9,
                 text: wsClearTxt,
-                color: PALETTE.muted,
                 onActivate: () => {
                   m.workspace = { mode: 'none' };
                   draw();
@@ -488,7 +480,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           x: 3,
           y: 12,
           text: mcpBtnTxt,
-          color: PALETTE.positive,
           onActivate: () => openProjectMcpPicker?.(m),
         },
         ...(mcps.length
@@ -499,7 +490,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
                 x: 3 + textWidth(mcpBtnTxt) + 2,
                 y: 12,
                 text: wsClearTxt,
-                color: PALETTE.muted,
                 onActivate: () => {
                   m.mcps = [];
                   draw();
@@ -516,7 +506,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
                 x: codexX,
                 y: codexY,
                 text: ocBtnTxt,
-                color: curEngine === 'openclaw' ? PALETTE.positive : PALETTE.muted,
                 onActivate: () => {
                   m.engine = 'openclaw';
                   if (String(m.model || '').startsWith('agy/')) m.model = '';
@@ -529,7 +518,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
                 x: agyInline ? agyInlineX : 3,
                 y: agyY,
                 text: agyBtnTxt,
-                color: curEngine === 'agy' ? PALETTE.positive : PALETTE.muted,
                 onActivate: () => {
                   m.engine = 'agy';
                   if (m.model && !String(m.model).startsWith('agy/')) m.model = '';
@@ -546,7 +534,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           y: modelY,
           width: modelMenuW,
           text: modelLbl,
-          color: curModelObj ? PALETTE.positive : PALETTE.muted,
           label: `модель: ${modelName}`,
           options: modelOptions,
         },
@@ -558,7 +545,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           y: twoColMenus ? modelY : modelY + 2,
           width: thinkMenuW,
           text: thinkLbl,
-          color: curThink ? PALETTE.positive : PALETTE.muted,
           label: `усердие: ${curThink || defaultThink}`,
           options: thinkOptions,
         },
@@ -569,7 +555,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           x: 3,
           y: tgY,
           text: `[дублировать в тг: ${curMirrorTg ? 'вкл' : 'выкл'}]`,
-          color: curMirrorTg ? PALETTE.positive : PALETTE.muted,
           onActivate: () => {
             m.mirrorTelegram = !curMirrorTg;
             draw();
@@ -582,7 +567,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           y: totalH - 1,
           text: createText,
           disabled: Boolean(m.busy),
-          color: PALETTE.positive,
           onActivate: submit,
         },
         {
@@ -592,7 +576,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           y: 0,
           text: cancelText,
           disabled: Boolean(m.busy),
-          color: PALETTE.positive,
+          intent: 'danger',
           onActivate: () => {
             state.modal = null;
             draw();
@@ -669,7 +653,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           x: 3,
           y: 7,
           text: isRename ? '[сохранить]' : '[создать]',
-          color: PALETTE.positive,
           onActivate: submit,
         },
         {
@@ -678,7 +661,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           x: 18,
           y: 7,
           text: '[отмена]',
-          color: PALETTE.muted,
           intent: 'danger',
           onActivate: () => {
             state.modal = null;
@@ -866,7 +848,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           y: 0,
           text: cancelTxt,
           disabled: Boolean(m.busy),
-          color: PALETTE.muted,
           intent: 'danger',
           bg: PALETTE.overlayBg,
           label: 'отмена',
@@ -899,7 +880,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           x: 3,
           y: 5,
           text: wsBtnTxt,
-          color: PALETTE.positive,
           onActivate: () => openProjectWorkspacePicker(m),
         },
         ...(ws.mode !== 'none'
@@ -910,7 +890,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
                 x: 3 + textWidth(wsBtnTxt) + 2,
                 y: 5,
                 text: wsClearTxt,
-                color: PALETTE.muted,
                 onActivate: () => {
                   m.workspace = { mode: 'none' };
                   draw();
@@ -934,7 +913,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           x: 3,
           y: 8,
           text: mcpBtnTxt,
-          color: PALETTE.positive,
           onActivate: () => openProjectMcpPicker?.(m),
         },
         ...(mcps.length
@@ -945,7 +923,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
                 x: 3 + textWidth(mcpBtnTxt) + 2,
                 y: 8,
                 text: wsClearTxt,
-                color: PALETTE.muted,
                 onActivate: () => {
                   m.mcps = [];
                   draw();
@@ -962,7 +939,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
                 x: codexX,
                 y: codexY,
                 text: ocBtnTxt,
-                color: curEngine === 'openclaw' ? PALETTE.positive : PALETTE.muted,
                 onActivate: () => {
                   m.engine = 'openclaw';
                   if (String(m.model || '').startsWith('agy/')) m.model = '';
@@ -975,7 +951,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
                 x: agyInline ? agyInlineX : 3,
                 y: agyY,
                 text: agyBtnTxt,
-                color: curEngine === 'agy' ? PALETTE.positive : PALETTE.muted,
                 onActivate: () => {
                   m.engine = 'agy';
                   if (m.model && !String(m.model).startsWith('agy/')) m.model = '';
@@ -1013,7 +988,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           x: 3,
           y: modelY + 4,
           text: `[дублировать в тг: ${curMirrorTg ? 'вкл' : 'выкл'}]`,
-          color: curMirrorTg ? PALETTE.positive : PALETTE.muted,
           onActivate: () => {
             m.mirrorTelegram = !curMirrorTg;
             draw();
@@ -1028,7 +1002,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
                 y: h - 1,
                 text: applyTxt,
                 disabled: Boolean(m.busy),
-                color: borderCol,
                 bg: PALETTE.overlayBg,
                 label: 'применить настройки стандартного чата',
                 onActivate: save,
@@ -1085,7 +1058,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           x: 3,
           y: 7,
           text: '[удалить всё]',
-          color: PALETTE.positive,
           intent: 'danger',
           onActivate: async () => {
             const pid = m.projectId;
@@ -1100,7 +1072,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           x: 20,
           y: 7,
           text: '[отмена]',
-          color: PALETTE.muted,
           onActivate: () => {
             state.modal = null;
             draw();
@@ -1137,7 +1108,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
       width: w - 8,
       fullHitWidth: true,
       text: (!curPid ? '● ' : '  ') + 'без проекта',
-      color: !curPid ? PALETTE.positive : PALETTE.muted,
       bg: !curPid ? PALETTE.activeBg : undefined,
       onActivate: () => pick(''),
     });
@@ -1152,7 +1122,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
         width: w - 8,
         fullHitWidth: true,
         text: fitText((active ? '● ' : '  ') + p.name, w - 10, true),
-        color: active ? PALETTE.positive : PALETTE.foreground,
         bg: active ? PALETTE.activeBg : undefined,
         onActivate: () => pick(p.id),
       });
@@ -1202,7 +1171,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           x: 3,
           y: h - 2,
           text: '[+ новый проект]',
-          color: PALETTE.positive,
           onActivate: () => {
             state.modal = { kind: 'project-create', name: '' };
             draw();
@@ -1296,7 +1264,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           x: Math.max(2, w - 9),
           y: 0,
           text: '[↻]',
-          color: PALETTE.muted,
           bg: PALETTE.overlayBg,
           label: 'обновить разговор',
           onActivate: () => openConversationLink(m.convId, m.label),

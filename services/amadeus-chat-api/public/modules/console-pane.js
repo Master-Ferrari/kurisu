@@ -115,7 +115,8 @@ export function buildConsolePaneItems(ctx, pane, width, height, headerReserve = 
       y: yHdr,
       text: discTxt,
       label: 'отключиться',
-      color: PALETTE.muted,
+      buttonSurface: 'header',
+      intent: 'danger',
       onActivate: () => disconnectConsole(pane),
     });
 
@@ -144,7 +145,7 @@ export function buildConsolePaneItems(ctx, pane, width, height, headerReserve = 
       x: rightEdge,
       y: yHdr,
       text: localTxt,
-      color: PALETTE.positive,
+      buttonSurface: 'header',
       onActivate: () => enableLocalConsole(pane),
     });
   }
@@ -183,7 +184,7 @@ export function buildConsolePaneItems(ctx, pane, width, height, headerReserve = 
     y: yHdr,
     text: refTxt,
     label: 'обновить',
-    color: PALETTE.muted,
+    buttonSurface: 'header',
     onActivate: () => loadConsoleDevices(pane),
   });
 
@@ -202,7 +203,6 @@ export function buildConsolePaneItems(ctx, pane, width, height, headerReserve = 
       x: 2,
       y,
       text: btnTxt,
-      color: PALETTE.positive,
       onActivate: () => enableLocalConsole(pane),
     });
     y += 2;
@@ -344,7 +344,6 @@ export function buildConsolePaneItems(ctx, pane, width, height, headerReserve = 
             x: cardX + 2,
             y: cardY + 3,
             text: btnTxt,
-            color: PALETTE.positive,
             bg: cardBg,
             onActivate: () => connectConsole(pane, device.deviceId, 'project', pcTitle),
           });
@@ -368,7 +367,6 @@ export function buildConsolePaneItems(ctx, pane, width, height, headerReserve = 
           x: cardX + 2,
           y: cardY + 4,
           text: homeTxt,
-          color: PALETTE.positive,
           bg: cardBg,
           onActivate: () => connectConsole(pane, device.deviceId, 'home', pcTitle),
         });

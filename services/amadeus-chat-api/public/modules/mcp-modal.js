@@ -429,7 +429,6 @@ function buildMcpPickerModal(ctx, m) {
           fullHitWidth: true,
           label: dispName,
           text: active ? `[▸ ${lbl}]` : `[${lbl}]`,
-          color: active || selCount > 0 ? PALETTE.positive : PALETTE.muted,
           onActivate: () => {
             m.selectedPcKey = key;
             draw();
@@ -474,7 +473,6 @@ function buildMcpPickerModal(ctx, m) {
       x: Math.max(2, cancelX - 4),
       y: 0,
       text: '[↻]',
-      color: PALETTE.muted,
       bg: PALETTE.overlayBg,
       label: 'обновить список пк и мсп',
       onActivate: () => {
@@ -489,7 +487,6 @@ function buildMcpPickerModal(ctx, m) {
       y: 0,
       text: cancelTxt,
       disabled: Boolean(m.busy),
-      color: PALETTE.muted,
       intent: 'danger',
       bg: PALETTE.overlayBg,
       label: 'отмена',
@@ -595,7 +592,6 @@ function buildMcpPickerModal(ctx, m) {
             width: 3,
             label: `${checked ? 'выключить' : 'включить'} ${srv.name}`,
             text: checked ? '[✓]' : '[ ]',
-            color: checked ? PALETTE.positive : PALETTE.muted,
             onActivate: toggleThis,
           },
           {
@@ -606,7 +602,6 @@ function buildMcpPickerModal(ctx, m) {
             width: btnW,
             label: srv.name,
             text: btnTxt,
-            color: checked ? PALETTE.positive : srv.unavailable ? PALETTE.dim : PALETTE.muted,
             onActivate: toggleThis,
           }
         );
@@ -680,7 +675,6 @@ function buildMcpPickerModal(ctx, m) {
       y: h - 1,
       text: editAvailTxt,
       disabled: Boolean(m.busy),
-      color: PALETTE.muted,
       bg: PALETTE.overlayBg,
       label: 'открыть подключение мсп на этом пк',
       onActivate: () => {
@@ -697,7 +691,6 @@ function buildMcpPickerModal(ctx, m) {
       y: h - 1,
       text: applyTxt,
       disabled: Boolean(m.busy),
-      color: borderCol,
       bg: PALETTE.overlayBg,
       label: 'применить выбранные мсп',
       onActivate: commitApply,
@@ -769,7 +762,7 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
           text: line,
           color: PALETTE.muted,
         })),
-        { id: 'mcp-ok', type: 'button', x: 3, y: 3 + naLines.length, text: m.returnToModal ? '[назад]' : '[закрыть]', color: PALETTE.positive, onActivate: closeModal },
+        { id: 'mcp-ok', type: 'button', x: 3, y: 3 + naLines.length, text: m.returnToModal ? '[назад]' : '[закрыть]', onActivate: closeModal },
       ],
     };
   }
@@ -861,7 +854,6 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
         x: 6,
         y: cy,
         text: stdioTxt,
-        color: !isHttp ? PALETTE.positive : PALETTE.muted,
         onActivate: () => { form.transport = 'stdio'; m.error = ''; draw(); },
       },
       {
@@ -870,7 +862,6 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
         x: 7 + textWidth(stdioTxt),
         y: cy,
         text: httpTxt,
-        color: isHttp ? PALETTE.positive : PALETTE.muted,
         onActivate: () => { form.transport = 'http'; m.error = ''; draw(); },
       }
     );
@@ -1062,7 +1053,6 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
           y: h - 2,
           text: saveTxt,
           disabled: Boolean(m.busy),
-          color: PALETTE.positive,
           onActivate: submitForm,
         },
         {
@@ -1072,7 +1062,6 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
           y: h - 2,
           text: testTxt,
           disabled: Boolean(m.busy),
-          color: PALETTE.muted,
           onActivate: () => runTest(buildConfigFromForm(form), '__form__'),
         },
         {
@@ -1082,7 +1071,6 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
           y: h - 2,
           text: backTxt,
           disabled: Boolean(m.busy),
-          color: PALETTE.muted,
           onActivate: () => {
             m.view = 'list';
             m.form = null;
@@ -1177,7 +1165,6 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
         y: h - 2,
         text: impTxt,
         disabled: Boolean(m.busy),
-        color: PALETTE.positive,
         onActivate: submitImport,
       },
       {
@@ -1187,7 +1174,6 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
         y: h - 2,
         text: loadCurTxt,
         disabled: Boolean(m.busy),
-        color: PALETTE.muted,
         onActivate: async () => {
           try {
             m.jsonText = await native.exportMcpJson();
@@ -1207,7 +1193,6 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
         y: h - 2,
         text: backTxt,
         disabled: Boolean(m.busy),
-        color: PALETTE.muted,
         onActivate: () => {
           m.view = 'list';
           m.error = '';
@@ -1326,7 +1311,6 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
         y: cy,
         text: tstTxt,
         disabled: Boolean(m.busy),
-        color: PALETTE.muted,
         onActivate: () => runTest(srv, srv.name),
       });
       bx += textWidth(tstTxt) + 1;
@@ -1338,7 +1322,6 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
         y: cy,
         text: edtTxt,
         disabled: Boolean(m.busy),
-        color: PALETTE.muted,
         onActivate: () => {
           m.view = 'form';
           m.form = makeFormFromServer(srv);
@@ -1357,7 +1340,6 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
         y: cy,
         text: delTxt,
         disabled: Boolean(m.busy),
-        color: PALETTE.muted,
         intent: 'danger',
         onActivate: async () => {
           if (m.busy) return;
@@ -1450,7 +1432,6 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
       y: h - 2,
       text: addTxt,
       disabled: Boolean(m.busy),
-      color: PALETTE.positive,
       onActivate: () => {
         m.view = 'form';
         m.form = makeEmptyForm();
@@ -1467,7 +1448,6 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
       y: h - 2,
       text: pasteTxt,
       disabled: Boolean(m.busy),
-      color: PALETTE.muted,
       onActivate: () => {
         m.view = 'import';
         m.jsonText = '';
@@ -1483,7 +1463,6 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
       y: h - 2,
       text: fileTxt,
       disabled: Boolean(m.busy),
-      color: PALETTE.muted,
       label: 'открыть файл mcp.json на пк',
       onActivate: async () => {
         try {
@@ -1508,7 +1487,6 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
       y: h - 2,
       text: backToPickerTxt,
       disabled: Boolean(m.busy),
-      color: PALETTE.muted,
       onActivate: closeModal,
     });
   }
