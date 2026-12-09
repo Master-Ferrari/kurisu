@@ -2,11 +2,11 @@ export const WINDOW_5H_MS = 5 * 60 * 60 * 1000;
 export const WINDOW_7D_MS = 7 * 24 * 60 * 60 * 1000;
 export const FIVE_HOUR_RATIO = 0.2;
 
-// Calibrated to a ~$20/mo subscription (~250 standard turns/week, ~50 per 5h rolling window)
+// Default weekly limits calibrated to ~half of an active dev week (~1900 units/week, ~380 per 5h window)
 export const DEFAULT_USER_LIMITS = Object.freeze({
   enabled: false,
-  codexMax: 250,
-  agyMax: 250,
+  codexMax: 1900,
+  agyMax: 1900,
   allowExpensive: false,
 });
 
@@ -184,8 +184,9 @@ export function workCostMultiplier({
   const estOutTok = outTok > 0 ? outTok : Math.ceil(Math.max(0, Number(outputChars) || 0) / 4);
 
   if (engine === "codex" && (inTok > 0 || outTok > 0)) {
-    const tokenLoad = (inTok * 0.25 + estOutTok * 1.25) / 20_000;
-    const toolLoad = tools * 0.15;
+    // Codex input_tokens includes cached prompt re-reads across tool steps; discount heavily for prompt cache
+    const tokenLoad = (inTok * 0.02 + estOutTok * 1.0) / 20_000;
+    const toolLoad = tools * 0.2;
     return round2(1 + Math.max(tokenLoad, toolLoad));
   }
   const toolLoad = tools * 0.2 + (estOutTok / 4_000) * 0.5;

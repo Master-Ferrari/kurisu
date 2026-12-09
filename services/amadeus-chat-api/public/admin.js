@@ -794,8 +794,8 @@ function buildModalOverlay() {
     const u = state.users.find((x) => x.id === m.user.id) || m.user;
     const lim = {
       enabled: Boolean(u.limits?.enabled),
-      codexMax: u.limits?.codexMax ?? 250,
-      agyMax: u.limits?.agyMax ?? 250,
+      codexMax: u.limits?.codexMax ?? 1900,
+      agyMax: u.limits?.agyMax ?? 1900,
       allowExpensive: Boolean(u.limits?.allowExpensive),
     };
     const lu = u.limitsUsage || null;

@@ -368,7 +368,7 @@ test("user-limits integration: admin toggle, personal-only limits tab, expensive
     assert.equal(adminLims.status, 200);
     assert.equal(adminLims.data.restricted, undefined);
     assert.equal(adminLims.data.codex.ok, true);
-    assert.equal(DEFAULT_USER_LIMITS.codexMax, 250);
+    assert.equal(DEFAULT_USER_LIMITS.codexMax, 1900);
 
     // 7. Admin disables Codex access while keeping AGY enabled (and removes usage limits to isolate engine gating)
     const disCodex = await apiCall(port, "POST", "/admin/api/users/upsert", {
