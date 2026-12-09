@@ -177,7 +177,7 @@ const sharedState = {
   midiPlaying: false,
   musicSource: loadPref(MUSIC_SOURCE_PREF_KEY, 'midi') === 'datamosh' ? 'datamosh' : 'midi',
   radioTrack: '',
-  sfxEnabled: loadPref(SFX_PREF_KEY, '0') === '1',
+  sfxEnabled: loadPref(SFX_PREF_KEY, '1') !== '0',
   fontSize: (() => {
     const mobileSmall = isAndroidClient() || (isIosClient() && Math.min(window.innerWidth || 999, window.innerHeight || 999) < 700);
     const defFs = mobileSmall ? 12 : DEFAULT_FONT_SIZE;
