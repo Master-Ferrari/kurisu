@@ -1116,7 +1116,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     if (showTrack) {
       contentItems.push(
         { id: 'fa-track-lbl', type: 'text', x: 1, y: 6, width: innerTextW, text: 'сейчас играет', color: PALETTE.dim },
-        { id: 'fa-track', type: 'button', x: 1, y: 7, width: innerTextW, text: state.radioTrack, marquee: true, label: 'открыть карточку трека', onActivate: () => openRadioTrackModal?.() }
+        { id: 'fa-track', type: 'button', x: 1, y: 7, width: innerTextW, text: `[${state.radioTrack}]`, marquee: true, label: 'открыть карточку трека', onActivate: () => openRadioTrackModal?.() }
       );
     }
 

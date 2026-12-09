@@ -58,7 +58,7 @@ import {
   removeConsoleFavorite,
 } from './modules/console-favorites.js';
 import { setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.7';
-import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.14';
+import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.15';
 import { createSpeechPlayer } from './modules/speech.js';
 import { createAudioHistogram, createDatamoshRadio } from './modules/radio.js?v=1.0.3';
 import { cloneMcpList, formatMcpSummary } from './modules/mcp-modal.js?v=3.0.1';
@@ -73,7 +73,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.27';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.28';
 import { latestHelpId, splitHelpItems } from './modules/help.js';
 
 function loadPref(key, fallback) {
@@ -4284,14 +4284,15 @@ function buildMainItems() {
     const trackEndMax = sxRight - (showEqInline ? 1 : 2);
     const availTrackW = trackEndMax - trackStartMin;
     if (availTrackW >= 12) {
-      const trackW = Math.min(availTrackW, textWidth(state.radioTrack));
+      const trackBtnTxt = `[${state.radioTrack}]`;
+      const trackW = Math.min(availTrackW, textWidth(trackBtnTxt));
       footerItems.push({
         id: 'st-radio-track',
         type: 'button',
         x: trackEndMax - trackW,
         y: statusY,
         width: trackW,
-        text: state.radioTrack,
+        text: trackBtnTxt,
         marquee: true,
         label: 'открыть карточку трека',
         onActivate: () => openRadioTrackModal(),
