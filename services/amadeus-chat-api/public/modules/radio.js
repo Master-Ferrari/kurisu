@@ -5,11 +5,12 @@ export const DATAMOSH_RADIO_VOLUME = 0.6;
 // 6-dot Braille column bitmasks (dots 1..6 only -> always 3-row geometry, never sets 0x40/0x80)
 const LEFT_BAR_BITS = [0x00, 0x04, 0x06, 0x07];
 const RIGHT_BAR_BITS = [0x00, 0x20, 0x30, 0x38];
+// Frequency bands for fftSize=256 (128 bins @ ~172-187 Hz/bin): sub/kick, bass/snare, synth/vocals, highs
 const SPECTRUM_BANDS = [
-  { start: 0, end: 2, gain: 0.88 },
-  { start: 3, end: 6, gain: 1.0 },
-  { start: 7, end: 14, gain: 1.18 },
-  { start: 15, end: 30, gain: 1.38 },
+  { start: 1, end: 2 },
+  { start: 3, end: 7 },
+  { start: 8, end: 23 },
+  { start: 24, end: 68 },
 ];
 
 export function formatBrailleHistogram(bars) {
@@ -24,43 +25,54 @@ export function formatBrailleHistogram(bars) {
 }
 
 export function createAudioHistogram() {
-  let peakRef = 110;
+  const bandAvg = [0, 0, 0, 0];
+  const bandPeak = [40, 40, 40, 40];
+  const bandFloor = [0, 0, 0, 0];
+  let initialized = false;
   let lastSignalAt = 0;
   let startedAt = 0;
 
   function sample(freqData, now = Date.now()) {
     if (!startedAt) startedAt = now;
     let rawBars = null;
-    if (freqData && freqData.length >= 16) {
+    if (freqData && freqData.length >= 32) {
       const vals = [0, 0, 0, 0];
       let frameMax = 0;
       for (let bi = 0; bi < SPECTRUM_BANDS.length; bi++) {
         const band = SPECTRUM_BANDS[bi];
         const hi = Math.min(freqData.length - 1, band.end);
         let sum = 0;
-        let maxV = 0;
         let count = 0;
         for (let k = band.start; k <= hi; k++) {
-          const v = freqData[k];
-          sum += v;
-          if (v > maxV) maxV = v;
+          sum += freqData[k];
           count++;
         }
-        const blended = count ? (sum / count) * 0.65 + maxV * 0.35 : 0;
-        const scaled = blended * band.gain;
-        vals[bi] = scaled;
-        if (scaled > frameMax) frameMax = scaled;
+        const v = count ? sum / count : 0;
+        vals[bi] = v;
+        if (v > frameMax) frameMax = v;
       }
       if (frameMax > 4) {
         lastSignalAt = now;
-        peakRef = Math.max(48, peakRef * 0.985, frameMax);
-        rawBars = vals.map((v) => {
-          const norm = v / peakRef;
-          if (norm < 0.12) return 0;
-          if (norm < 0.42) return 1;
-          if (norm < 0.72) return 2;
+        rawBars = vals.map((v, i) => {
+          if (!initialized) {
+            bandAvg[i] = v;
+            bandPeak[i] = Math.max(40, v * 1.15);
+            bandFloor[i] = v * 0.65;
+          } else {
+            bandAvg[i] = bandAvg[i] * 0.92 + v * 0.08;
+            bandPeak[i] = Math.max(bandPeak[i] * 0.965, v);
+            bandFloor[i] = Math.min(bandFloor[i] + 0.75, v);
+          }
+          const lo = Math.min(bandFloor[i], bandAvg[i] * 0.76);
+          const hi = Math.max(lo + 28, bandPeak[i] * 0.98, bandAvg[i] * 1.24);
+          const linear = Math.max(0, Math.min(1, (v - lo) / (hi - lo)));
+          const shaped = Math.pow(linear, 1.3);
+          if (shaped < 0.14) return 0;
+          if (shaped < 0.45) return 1;
+          if (shaped < 0.76) return 2;
           return 3;
         });
+        initialized = true;
       }
     }
 
@@ -74,18 +86,23 @@ export function createAudioHistogram() {
     if (now - startedAt < 400) {
       return formatBrailleHistogram([1, 1, 1, 1]);
     }
-    const t = now * 0.0048;
+    const t = now * 0.0055;
     const wave = [
-      Math.round(1 + (Math.sin(t * 1.15) * 0.5 + 0.5) * 2),
-      Math.round(1 + (Math.sin(t * 1.63 + 1.2) * 0.5 + 0.5) * 2),
-      Math.round(1 + (Math.sin(t * 1.41 + 2.5) * 0.5 + 0.5) * 2),
-      Math.round(1 + (Math.sin(t * 1.92 + 3.7) * 0.5 + 0.5) * 2),
+      Math.floor(Math.pow(0.5 + 0.5 * Math.sin(t * 1.25), 1.45) * 3.99),
+      Math.floor(Math.pow(0.5 + 0.5 * Math.sin(t * 1.83 + 1.4), 1.45) * 3.99),
+      Math.floor(Math.pow(0.5 + 0.5 * Math.sin(t * 1.47 + 2.9), 1.45) * 3.99),
+      Math.floor(Math.pow(0.5 + 0.5 * Math.sin(t * 2.17 + 4.2), 1.45) * 3.99),
     ];
     return formatBrailleHistogram(wave);
   }
 
   function reset() {
-    peakRef = 110;
+    for (let i = 0; i < 4; i++) {
+      bandAvg[i] = 0;
+      bandPeak[i] = 40;
+      bandFloor[i] = 0;
+    }
+    initialized = false;
     lastSignalAt = 0;
     startedAt = 0;
   }
@@ -160,8 +177,10 @@ export function createDatamoshRadio({ onStateChange = null, onTrackChange = null
       if (el !== audio || !audioCors || analyser) return;
       mediaSource = audioCtx.createMediaElementSource(el);
       analyser = audioCtx.createAnalyser();
-      analyser.fftSize = 128;
-      analyser.smoothingTimeConstant = 0.65;
+      analyser.fftSize = 256;
+      analyser.minDecibels = -75;
+      analyser.maxDecibels = -10;
+      analyser.smoothingTimeConstant = 0.35;
       mediaSource.connect(analyser);
       analyser.connect(audioCtx.destination);
       freqData = new Uint8Array(analyser.frequencyBinCount);

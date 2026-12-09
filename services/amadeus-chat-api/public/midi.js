@@ -609,8 +609,10 @@
     const AC = window.AudioContext || window.webkitAudioContext;
     audioCtx = new AC();
     analyser = audioCtx.createAnalyser();
-    analyser.fftSize = 128;
-    analyser.smoothingTimeConstant = 0.65;
+    analyser.fftSize = 256;
+    analyser.minDecibels = -75;
+    analyser.maxDecibels = -10;
+    analyser.smoothingTimeConstant = 0.35;
     analyser.connect(audioCtx.destination);
     freqData = new Uint8Array(analyser.frequencyBinCount);
     liveGain = buildMasterChain(audioCtx, analyser);
