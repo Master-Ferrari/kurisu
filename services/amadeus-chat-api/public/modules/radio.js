@@ -10,15 +10,18 @@ export function extractDatamoshNowPlaying(payload) {
   const np = payload?.now_playing;
   const song = np?.song;
   if (!song || typeof song !== 'object') {
-    return { artist: '', title: '', text: '', remainingSec: null };
+    return { artist: '', title: '', album: '', art: '', text: '', remainingSec: null };
   }
   const artist = cleanMeta(song.artist);
   const title = cleanMeta(song.title);
+  const album = cleanMeta(song.album);
+  const artRaw = cleanMeta(song.art);
+  const art = /^https?:\/\//i.test(artRaw) ? artRaw : '';
   const fallback = cleanMeta(song.text);
   const text = artist && title ? `${artist} - ${title}` : title || artist || fallback;
   const rem = Number(np?.remaining);
   const remainingSec = Number.isFinite(rem) && rem >= 0 ? rem : null;
-  return { artist, title, text, remainingSec };
+  return { artist, title, album, art, text, remainingSec };
 }
 
 export function createDatamoshRadio({ onStateChange = null, onTrackChange = null } = {}) {
@@ -29,7 +32,7 @@ export function createDatamoshRadio({ onStateChange = null, onTrackChange = null
   let sessionId = 0;
   let pollTimer = null;
   let pollAbort = null;
-  let trackInfo = { artist: '', title: '', text: '', remainingSec: null };
+  let trackInfo = { artist: '', title: '', album: '', art: '', text: '', remainingSec: null };
 
   function emitState() {
     onStateChange?.({ active, playing, loading });
@@ -42,7 +45,8 @@ export function createDatamoshRadio({ onStateChange = null, onTrackChange = null
       navigator.mediaSession.metadata = new MediaMetadata({
         title: trackInfo.title || trackInfo.text,
         artist: trackInfo.artist || 'DATAMOSH RADIO',
-        album: 'DATAMOSH RADIO',
+        album: trackInfo.album || 'DATAMOSH RADIO',
+        ...(trackInfo.art ? { artwork: [{ src: trackInfo.art }] } : {}),
       });
     } catch {}
   }
@@ -182,7 +186,7 @@ export function createDatamoshRadio({ onStateChange = null, onTrackChange = null
         active = false;
         loading = false;
         playing = false;
-        trackInfo = { artist: '', title: '', text: '', remainingSec: null };
+        trackInfo = { artist: '', title: '', album: '', art: '', text: '', remainingSec: null };
         clearPoll();
         emitState();
       }
@@ -195,7 +199,7 @@ export function createDatamoshRadio({ onStateChange = null, onTrackChange = null
     active = false;
     loading = false;
     playing = false;
-    trackInfo = { artist: '', title: '', text: '', remainingSec: null };
+    trackInfo = { artist: '', title: '', album: '', art: '', text: '', remainingSec: null };
     clearPoll();
     if (audio) {
       try {

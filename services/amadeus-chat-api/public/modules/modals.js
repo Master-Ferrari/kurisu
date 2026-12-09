@@ -403,6 +403,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     toggleSfx,
     toggleMidi,
     toggleMusicSource,
+    openRadioTrackModal,
     sendTrackToSelfChat,
     togglePinSession,
     toggleAutoApprove,
@@ -1115,7 +1116,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     if (showTrack) {
       contentItems.push(
         { id: 'fa-track-lbl', type: 'text', x: 1, y: 6, width: innerTextW, text: 'сейчас играет', color: PALETTE.dim },
-        { id: 'fa-track', type: 'button', x: 1, y: 7, width: innerTextW, text: state.radioTrack, marquee: true, label: 'отправить трек в самочат', onActivate: () => sendTrackToSelfChat?.() }
+        { id: 'fa-track', type: 'button', x: 1, y: 7, width: innerTextW, text: state.radioTrack, marquee: true, label: 'открыть карточку трека', onActivate: () => openRadioTrackModal?.() }
       );
     }
 
@@ -1143,6 +1144,103 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
           items: contentItems,
         },
       ],
+    };
+  }
+
+  if (m.kind === 'radio-track') {
+    const info = m.track && m.track.text ? m.track : state.radioMeta || {};
+    const trackText = String(info.text || state.radioTrack || '').trim();
+    if (!trackText) return null;
+    const artist = String(info.artist || '').trim();
+    const title = String(info.title || '').trim();
+    const album = String(info.album || '').trim();
+    const art = String(info.art || '').trim();
+    const hasArt = Boolean(art);
+
+    const lines = [];
+    if (artist && title) {
+      lines.push({ id: 'rt-title', text: title, color: PALETTE.foreground });
+      lines.push({ id: 'rt-artist', text: artist, color: PALETTE.muted });
+      if (album && album.toLowerCase() !== title.toLowerCase()) {
+        lines.push({ id: 'rt-album', text: album, color: PALETTE.dim });
+      }
+    } else {
+      lines.push({ id: 'rt-title', text: trackText, color: PALETTE.foreground });
+      if (album && album.toLowerCase() !== trackText.toLowerCase()) {
+        lines.push({ id: 'rt-album', text: album, color: PALETTE.dim });
+      }
+    }
+
+    const w = Math.max(28, Math.min(state.cols - 4, 46));
+    const innerW = Math.max(10, w - 6);
+    const maxArtH = hasArt ? Math.min(14, Math.floor((w - 6) / 2), Math.max(4, state.rows - 4 - lines.length - 4)) : 0;
+    const artH = hasArt && maxArtH >= 4 ? maxArtH : 0;
+    const artW = artH ? Math.min(w - 4, artH * 2) : 0;
+    const artX = Math.floor((w - artW) / 2);
+    const artY = 2;
+    const infoY = artH ? artY + artH + 1 : 2;
+    const h = Math.max(7, Math.min(state.rows - 2, infoY + lines.length + 2));
+    const x = Math.floor((state.cols - w) / 2);
+    const y = Math.max(1, Math.floor((state.rows - h) / 2));
+    const selfBtnTxt = '[в самочат]';
+
+    const modalItems = [
+      { id: 'rt-box', type: 'box', x: 0, y: 0, width: w, height: h, title: fitText('сейчас играет', Math.max(8, w - 10), true), color: PALETTE.positive },
+      modalCloseBtn('rt-close', w),
+    ];
+    if (artH) {
+      modalItems.push({
+        id: 'rt-art',
+        type: 'image',
+        x: artX,
+        y: artY,
+        width: artW,
+        height: artH,
+        src: art,
+        label: trackText,
+        fit: 'contain',
+        bg: PALETTE.overlayBg,
+      });
+    }
+    lines.forEach((line, idx) => {
+      const ly = infoY + idx;
+      if (ly < h - 1) {
+        modalItems.push({
+          id: line.id,
+          type: 'text',
+          x: 3,
+          y: ly,
+          width: innerW,
+          text: line.text,
+          marquee: true,
+          color: line.color,
+        });
+      }
+    });
+    modalItems.push({
+      id: 'rt-selfchat',
+      type: 'button',
+      x: Math.max(2, w - textWidth(selfBtnTxt) - 2),
+      y: h - 1,
+      text: selfBtnTxt,
+      label: 'отправить трек в самочат',
+      onActivate: () => {
+        state.modal = null;
+        draw();
+        sendTrackToSelfChat?.(trackText);
+      },
+    });
+
+    return {
+      id: 'modal-overlay',
+      type: 'overlay',
+      x,
+      y,
+      width: w,
+      height: h,
+      label: trackText,
+      onDismiss: () => { state.modal = null; draw(); },
+      items: modalItems,
     };
   }
 

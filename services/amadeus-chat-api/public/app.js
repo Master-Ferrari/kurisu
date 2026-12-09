@@ -58,9 +58,9 @@ import {
   removeConsoleFavorite,
 } from './modules/console-favorites.js';
 import { setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.7';
-import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.13';
+import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.14';
 import { createSpeechPlayer } from './modules/speech.js';
-import { createDatamoshRadio } from './modules/radio.js?v=1.0.1';
+import { createDatamoshRadio } from './modules/radio.js?v=1.0.2';
 import { cloneMcpList, formatMcpSummary } from './modules/mcp-modal.js?v=3.0.1';
 import {
   connectionTokens,
@@ -73,7 +73,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.26';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.27';
 import { latestHelpId, splitHelpItems } from './modules/help.js';
 
 function loadPref(key, fallback) {
@@ -178,6 +178,7 @@ const sharedState = {
   midiPlaying: false,
   musicSource: loadPref(MUSIC_SOURCE_PREF_KEY, 'midi') === 'datamosh' ? 'datamosh' : 'midi',
   radioTrack: '',
+  radioMeta: { artist: '', title: '', album: '', art: '', text: '' },
   sfxEnabled: loadPref(SFX_PREF_KEY, '1') !== '0',
   fontSize: (() => {
     const mobileSmall = isAndroidClient() || (isIosClient() && Math.min(window.innerWidth || 999, window.innerHeight || 999) < 700);
@@ -2625,6 +2626,7 @@ function getUiCtx(pane = state) {
     toggleSfx,
     toggleMidi,
     toggleMusicSource,
+    openRadioTrackModal,
     sendTrackToSelfChat,
     togglePinSession,
     toggleAutoApprove,
@@ -4276,8 +4278,8 @@ function buildMainItems() {
         width: trackW,
         text: state.radioTrack,
         marquee: true,
-        label: 'отправить трек в самочат',
-        onActivate: () => sendTrackToSelfChat(),
+        label: 'открыть карточку трека',
+        onActivate: () => openRadioTrackModal(),
       });
     }
   }
@@ -4607,11 +4609,23 @@ const datamoshRadio = createDatamoshRadio({
       draw();
     }
   },
-  onTrackChange: (track) => {
-    if (state.radioTrack !== track) {
-      state.radioTrack = track;
-      draw();
-    }
+  onTrackChange: (track, meta) => {
+    const nextMeta = {
+      artist: String(meta?.artist || ''),
+      title: String(meta?.title || ''),
+      album: String(meta?.album || ''),
+      art: String(meta?.art || ''),
+      text: String(track || ''),
+    };
+    const changed =
+      state.radioTrack !== nextMeta.text ||
+      state.radioMeta?.art !== nextMeta.art ||
+      state.radioMeta?.artist !== nextMeta.artist ||
+      state.radioMeta?.title !== nextMeta.title ||
+      state.radioMeta?.album !== nextMeta.album;
+    state.radioMeta = nextMeta;
+    state.radioTrack = nextMeta.text;
+    if (changed) draw();
   },
 });
 
@@ -4624,6 +4638,7 @@ function stopAllMusic() {
   } catch {}
   state.midiPlaying = false;
   state.radioTrack = '';
+  state.radioMeta = { artist: '', title: '', album: '', art: '', text: '' };
 }
 
 function isActiveMusicPlaying() {
@@ -4697,6 +4712,22 @@ async function toggleMusicSource() {
   if (state.midiWanted) {
     await startMidiIfWanted({ userInitiated: true });
   }
+}
+
+function openRadioTrackModal() {
+  const text = String(state.radioTrack || state.radioMeta?.text || '').trim();
+  if (!text) return;
+  state.modal = {
+    kind: 'radio-track',
+    track: {
+      artist: String(state.radioMeta?.artist || ''),
+      title: String(state.radioMeta?.title || ''),
+      album: String(state.radioMeta?.album || ''),
+      art: String(state.radioMeta?.art || ''),
+      text,
+    },
+  };
+  draw();
 }
 
 let sendingTrackToSelfChat = false;
