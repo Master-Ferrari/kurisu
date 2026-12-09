@@ -121,7 +121,6 @@ export function createDatamoshRadio({ onStateChange = null, onTrackChange = null
     let nextMs = 10000;
     try {
       const res = await fetch(DATAMOSH_NOWPLAYING_URL, {
-        cache: 'no-store',
         signal: ctrl?.signal,
       });
       if (!active || sid !== sessionId) return;
@@ -132,11 +131,9 @@ export function createDatamoshRadio({ onStateChange = null, onTrackChange = null
         if (parsed.remainingSec !== null) {
           nextMs = Math.max(5000, Math.min(15000, (parsed.remainingSec + 2) * 1000));
         }
-        if (parsed.text !== trackInfo.text || parsed.artist !== trackInfo.artist || parsed.title !== trackInfo.title) {
-          trackInfo = parsed;
-          updateMediaSession();
-          onTrackChange?.(parsed.text, parsed);
-        }
+        trackInfo = parsed;
+        updateMediaSession();
+        onTrackChange?.(parsed.text, parsed);
       }
     } catch {
       nextMs = 12000;
@@ -185,6 +182,7 @@ export function createDatamoshRadio({ onStateChange = null, onTrackChange = null
         active = false;
         loading = false;
         playing = false;
+        trackInfo = { artist: '', title: '', text: '', remainingSec: null };
         clearPoll();
         emitState();
       }
@@ -197,6 +195,7 @@ export function createDatamoshRadio({ onStateChange = null, onTrackChange = null
     active = false;
     loading = false;
     playing = false;
+    trackInfo = { artist: '', title: '', text: '', remainingSec: null };
     clearPoll();
     if (audio) {
       try {
@@ -211,6 +210,9 @@ export function createDatamoshRadio({ onStateChange = null, onTrackChange = null
   return {
     start,
     stop,
+    refreshTrack: () => {
+      if (active) void fetchNowPlaying(sessionId);
+    },
     isActive: () => active,
     isPlaying: () => playing,
     isLoading: () => loading,

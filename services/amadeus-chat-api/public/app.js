@@ -60,7 +60,7 @@ import {
 import { setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.7';
 import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.13';
 import { createSpeechPlayer } from './modules/speech.js';
-import { createDatamoshRadio } from './modules/radio.js';
+import { createDatamoshRadio } from './modules/radio.js?v=1.0.1';
 import { cloneMcpList, formatMcpSummary } from './modules/mcp-modal.js?v=3.0.1';
 import {
   connectionTokens,
@@ -4026,11 +4026,10 @@ function buildMainItems() {
 
   // 5. Bottom Footer Status Bar:
   //    Left: ONLY status (connection status / notice / pairing approval)
-  //    Right: [звуки:…] and [музыка:…] spill out of [♪] when space permits ([музыка:…] folds in last),
-  //           datamosh track info shows to the left of audio controls when space permits,
+  //    Right: [музыка:…] spills out of [♪] when space permits ([звуки:…] stays inside [♪]),
+  //           datamosh track info shows to the left of [музыка:…] when space permits,
   //           [♪] and [···] are always visible, plus username when space permits
   const userTag = state.me ? state.me.username || state.me.owner : 'подключение…';
-  const sfxTxt = state.sfxEnabled ? '[звуки:вкл]' : '[звуки:выкл]';
   const musicTxt = state.midiWanted ? '[музыка:вкл]' : '[музыка:выкл]';
   const audioMoreTxt = '[♪]';
   const moreTxt = '[···]';
@@ -4038,11 +4037,10 @@ function buildMainItems() {
   const minLeftReserve = 20;
   const fixedBtnsW = textWidth(audioMoreTxt) + 1 + textWidth(moreTxt);
   const maxMusicW = 1 + textWidth('[музыка:выкл]');
-  const maxSfxW = 1 + textWidth('[звуки:выкл]');
   const userReserveW = textWidth(userTag) + 2;
 
   let sxRight = cols - 1;
-  const showUserInline = cols >= 54 && sxRight - userReserveW - fixedBtnsW - maxMusicW - maxSfxW >= minLeftReserve;
+  const showUserInline = cols >= 54 && sxRight - userReserveW - fixedBtnsW - maxMusicW >= minLeftReserve;
   if (showUserInline) {
     sxRight -= textWidth(userTag);
     items.push({ id: 'st-user', type: 'text', x: sxRight, y: statusY, width: Math.max(1, textWidth(userTag)), text: userTag, color: PALETTE.muted });
@@ -4074,13 +4072,15 @@ function buildMainItems() {
     label: 'звук и музыка',
     onActivate: () => {
       state.modal = { kind: 'footer-audio' };
+      if (state.musicSource === 'datamosh' && state.midiWanted && !state.radioTrack) {
+        datamoshRadio.refreshTrack?.();
+      }
       draw();
     },
   });
 
   const audioAnchorRight = sxRight;
   const showMusicInline = audioAnchorRight - maxMusicW >= minLeftReserve;
-  let showSfxInline = false;
   if (showMusicInline) {
     sxRight -= 1 + textWidth(musicTxt);
     footerItems.push({
@@ -4091,19 +4091,6 @@ function buildMainItems() {
       text: musicTxt,
       onActivate: () => toggleMidi(),
     });
-
-    showSfxInline = audioAnchorRight - maxMusicW - maxSfxW >= minLeftReserve;
-    if (showSfxInline) {
-      sxRight -= 1 + textWidth(sfxTxt);
-      footerItems.push({
-        id: 'st-sfx',
-        type: 'button',
-        x: sxRight,
-        y: statusY,
-        text: sfxTxt,
-        onActivate: () => toggleSfx(),
-      });
-    }
   }
 
   const maxStatusW = Math.max(0, sxRight - 2);
@@ -4126,7 +4113,7 @@ function buildMainItems() {
       statusDisplayW += width;
     }
   }
-  if (state.musicSource === 'datamosh' && state.midiWanted && state.radioTrack && showSfxInline) {
+  if (state.musicSource === 'datamosh' && state.midiWanted && state.radioTrack && showMusicInline) {
     const trackStartMin = 1 + (statusDisplayW ? statusDisplayW + 2 : 0);
     const trackEndMax = sxRight - 2;
     const availTrackW = trackEndMax - trackStartMin;
