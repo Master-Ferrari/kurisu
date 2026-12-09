@@ -16,6 +16,9 @@
 .fm-fallback>span{display:inline-block;position:relative;left:50%;transform:translateX(-50%);letter-spacing:0}
 .fm-text-region{position:absolute;left:0;right:0;display:flow-root;cursor:text}
 .fm-text-region>div{width:max-content;max-width:100%}
+.fm-select.fm-text-only .fm-sel-border,.fm-select.fm-text-only .fm-sel-border *,.fm-select.fm-text-only .fm-sel-pad{user-select:none;-webkit-user-select:none}
+.fm-select.fm-text-only .fm-sel-pad{pointer-events:none}
+.fm-select.fm-text-only .fm-sel-border::selection,.fm-select.fm-text-only .fm-sel-border ::selection,.fm-select.fm-text-only .fm-sel-pad::selection{background:transparent}
 .fm-select ::selection,.fm-select::selection{background:var(--fm-sel,#9f4b8688);color:transparent}
 .fm-node:focus{z-index:4}
 input.fm-node:focus,textarea.fm-node:focus{pointer-events:auto}

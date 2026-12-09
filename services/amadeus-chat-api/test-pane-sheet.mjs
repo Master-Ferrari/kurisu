@@ -15,6 +15,14 @@ import {
   removeConsoleFavorite,
 } from './public/modules/console-favorites.js';
 import { HELP_ITEMS, latestHelpId, splitHelpItems } from './public/modules/help.js';
+import { Grid, textWidth } from './public/framemono/grid.js';
+import {
+  buildMessageSelectionRegion,
+  buildSelectionRowPlans,
+  classifyRowSegments,
+  findSelectionStartRegion,
+  isPointInSelectionDragZone,
+} from './public/framemono/selection.js';
 
 const PALETTE = {
   positive: '#ffb4d1',
@@ -388,6 +396,151 @@ test('help items split unseen updates into a new section only for returning user
   assert.deepEqual(returning.newItems.map((i) => i.id), [latestId + 1]);
   assert.deepEqual(returning.regularItems.map((i) => i.id), [HELP_ITEMS[0].id, HELP_ITEMS[2].id, HELP_ITEMS[3].id]);
 });
+
+test('smart message selection excludes ASCII message borders first while keeping them selectable on border start or drag-out', () => {
+  const items = [
+    // Assistant message (left-aligned)
+    { id: 'mh-0', type: 'text', x: 1, y: 0, width: 30, text: '╭─ @kurisu ───────────────────' },
+    { id: 'm0-t-0-0', type: 'text', x: 1, y: 1, width: 2, text: '│ ' },
+    { id: 'm0-b-0-0', type: 'rich', x: 3, y: 1, width: 40, runs: [{ text: 'Первая строка' }] },
+    { id: 'm0-bl-1', type: 'text', x: 1, y: 2, width: 2, text: '│ ' },
+    { id: 'm0-cr-2-top', type: 'text', x: 1, y: 3, width: 2, text: '│ ' },
+    { id: 'm0-ch-2', type: 'text', x: 3, y: 3, width: 20, text: '╭─ js ──────────────' },
+    { id: 'm0-cp-2', type: 'button', x: 23, y: 3, text: '[копировать]' },
+    { id: 'm0-cl-2-0', type: 'text', x: 1, y: 4, width: 2, text: '│ ' },
+    { id: 'm0-cc-2-0', type: 'rich', x: 3, y: 4, width: 30, runs: [{ text: '│ ', decoration: true }, { text: '  return 42;' }] },
+    { id: 'm0-cb-r-2', type: 'text', x: 1, y: 5, width: 2, text: '│ ' },
+    { id: 'm0-cb-2', type: 'text', x: 3, y: 5, width: 30, text: '╰─────────────────────────────' },
+    { id: 'mst-dl-0', type: 'text', x: 1, y: 6, width: 2, text: '├─' },
+    { id: 'mfold-0', type: 'button', x: 3, y: 6, text: '[свернуть]' },
+    { id: 'mst-r-0-0-0', type: 'text', x: 1, y: 7, width: 2, text: '│ ' },
+    { id: 'mst-0-0-0', type: 'rich', x: 3, y: 7, width: 30, runs: [{ text: '  ✓ ' }, { text: 'готово' }] },
+  ];
+  const assistantRegion = buildMessageSelectionRegion({
+    id: 'msel-0',
+    items,
+    firstBodyItem: 1,
+    endBodyItem: items.length,
+    headerY: 0,
+    bodyStartY: 1,
+    footerY: 8,
+    footerEndY: 9,
+    alignRight: false,
+    railX: 1,
+    measure: textWidth,
+  });
+
+  // Prose, indented code (without inner '│ '), and step text are captured; blank row, code frame, and crossbar are excluded.
+  assert.deepEqual(assistantRegion.rows, [
+    { y: 1, startX: 3, endX: 16 },
+    { y: 4, startX: 5, endX: 17 },
+    { y: 7, startX: 3, endX: 13 },
+  ]);
+
+  // Right-aligned user message
+  const userItems = [
+    { id: 'm1-b-0-0', type: 'rich', x: 20, y: 12, width: 17, runs: [{ text: 'Привет, это первая' }] },
+    { id: 'm1-b-1-0', type: 'rich', x: 20, y: 13, width: 17, runs: [{ text: 'строка' }] },
+    { id: 'mrr-1-12', type: 'text', x: 38, y: 12, width: 2, text: ' │' },
+    { id: 'mrr-1-13', type: 'text', x: 38, y: 13, width: 2, text: ' │' },
+  ];
+  const userRegion = buildMessageSelectionRegion({
+    id: 'msel-1',
+    items: userItems,
+    firstBodyItem: 0,
+    endBodyItem: userItems.length,
+    headerY: 11,
+    bodyStartY: 12,
+    footerY: 14,
+    footerEndY: 15,
+    alignRight: true,
+    railX: 39,
+    measure: textWidth,
+  });
+  assert.deepEqual(userRegion.rows, [
+    { y: 12, startX: 20, endX: 37 },
+    { y: 13, startX: 20, endX: 26 },
+  ]);
+
+  // Paint onto a Grid and verify row segmentation (text vs border vs pad)
+  const grid = new Grid(44, 16);
+  grid.write(1, 0, '╭─ @kurisu ───────────────────');
+  grid.write(1, 1, '│ ');
+  grid.write(3, 1, 'Первая строка');
+  grid.write(1, 2, '│ ');
+  grid.write(1, 3, '│ ');
+  grid.write(3, 3, '╭─ js ─────────(копировать)');
+  grid.write(1, 4, '│ ');
+  grid.write(3, 4, '│   return 42;');
+  grid.write(1, 8, '╰─(···)─12:00──────');
+  grid.write(24, 11, '──────── user ─╮');
+  grid.write(20, 12, 'Привет, это перва');
+  grid.write(38, 12, ' │');
+  grid.write(20, 13, 'строка');
+  grid.write(38, 13, ' │');
+  grid.write(23, 14, '──12:01─(···)──╯');
+
+  const regions = [assistantRegion, userRegion];
+  const plans = buildSelectionRowPlans(regions, 0, 16);
+  const segText = (y) =>
+    classifyRowSegments(grid.cells[y], plans.get(y)).map((s) => [s.kind, s.cells.map((c) => c.glyph).join('')]);
+
+  assert.deepEqual(segText(0), [['pad', ' '], ['border', '╭─ @kurisu ───────────────────']]);
+  assert.deepEqual(segText(1), [['pad', ' '], ['border', '│ '], ['text', 'Первая строка']]);
+  assert.deepEqual(segText(2), [['pad', ' '], ['border', '│']]);
+  assert.deepEqual(segText(4), [['pad', ' '], ['border', '│ │ '], ['text', '  return 42;']]);
+  assert.deepEqual(segText(8), [['pad', ' '], ['border', '╰─(···)─12:00──────']]);
+  assert.deepEqual(segText(12), [
+    ['pad', ' '.repeat(20)],
+    ['text', 'Привет, это перва'],
+    ['pad', ' '],
+    ['border', ' │'],
+  ]);
+  assert.deepEqual(segText(13), [
+    ['pad', ' '.repeat(20)],
+    ['text', 'строка'],
+    ['pad', ' '.repeat(12)],
+    ['border', ' │'],
+  ]);
+  assert.deepEqual(segText(14), [['pad', ' '.repeat(23)], ['border', '──12:01─(···)──╯']]);
+
+  const hasGlyphAt = (x, y) => {
+    const c = grid.cells[y]?.[x];
+    return Boolean(c && (c.continuation || (c.glyph ?? ' ') !== ' '));
+  };
+
+  // Start region detection: inside prose/code/blank body => text-only; on rails/headers/footers/code-frame => border mode
+  assert.equal(findSelectionStartRegion(regions, 5, 1, hasGlyphAt), assistantRegion);
+  assert.equal(findSelectionStartRegion(regions, 2, 1, hasGlyphAt), assistantRegion);
+  assert.equal(findSelectionStartRegion(regions, 1, 1, hasGlyphAt), null); // left rail '│'
+  assert.equal(findSelectionStartRegion(regions, 5, 0, hasGlyphAt), null); // header '╭─'
+  assert.equal(findSelectionStartRegion(regions, 5, 8, hasGlyphAt), null); // footer '╰─'
+  assert.equal(findSelectionStartRegion(regions, 5, 3, hasGlyphAt), null); // code block top frame '╭─ js'
+  assert.equal(findSelectionStartRegion(regions, 3, 4, hasGlyphAt), null); // code inner rail '│'
+  assert.equal(findSelectionStartRegion(regions, 5, 4, hasGlyphAt), assistantRegion); // code text
+  assert.equal(findSelectionStartRegion(regions, 5, 2, hasGlyphAt), assistantRegion); // blank body line empty area
+
+  assert.equal(findSelectionStartRegion(regions, 22, 12, hasGlyphAt), userRegion);
+  assert.equal(findSelectionStartRegion(regions, 38, 12, hasGlyphAt), userRegion); // space before right rail
+  assert.equal(findSelectionStartRegion(regions, 39, 12, hasGlyphAt), null); // right rail '│'
+  assert.equal(findSelectionStartRegion(regions, 30, 11, hasGlyphAt), null); // user header
+  assert.equal(findSelectionStartRegion(regions, 30, 14, hasGlyphAt), null); // user footer
+
+  // Drag zone transitions: stays text-only inside message body, switches to border-inclusive on rail/header/footer/other msg
+  assert.equal(isPointInSelectionDragZone(assistantRegion, 10, 4), true);
+  assert.equal(isPointInSelectionDragZone(assistantRegion, 2, 1), true);
+  assert.equal(isPointInSelectionDragZone(assistantRegion, 1, 1), false); // dragged onto left rail
+  assert.equal(isPointInSelectionDragZone(assistantRegion, 10, 0), false); // dragged onto header
+  assert.equal(isPointInSelectionDragZone(assistantRegion, 10, 8), false); // dragged onto footer
+  assert.equal(isPointInSelectionDragZone(assistantRegion, 22, 12), false); // dragged into next message
+
+  assert.equal(isPointInSelectionDragZone(userRegion, 22, 13), true);
+  assert.equal(isPointInSelectionDragZone(userRegion, 5, 13), true); // empty left space of right-aligned msg
+  assert.equal(isPointInSelectionDragZone(userRegion, 39, 12), false); // dragged onto right rail
+  assert.equal(isPointInSelectionDragZone(userRegion, 22, 11), false); // dragged onto header
+  assert.equal(isPointInSelectionDragZone(userRegion, 22, 14), false); // dragged onto footer
+});
+
 
 
 

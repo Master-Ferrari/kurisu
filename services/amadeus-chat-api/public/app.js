@@ -58,7 +58,7 @@ import {
   removeConsoleFavorite,
 } from './modules/console-favorites.js';
 import { setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.8';
-import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.16';
+import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.17';
 import { createSpeechPlayer } from './modules/speech.js';
 import { createAudioHistogram, createDatamoshRadio } from './modules/radio.js?v=1.0.4';
 import { cloneMcpList, formatMcpSummary } from './modules/mcp-modal.js?v=3.0.1';

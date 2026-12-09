@@ -1,6 +1,13 @@
 import { hasPtMonoGlyph } from './font-coverage.js';
 import { Grid, glyphs, widthOf, textWidth, fitText, wrapText, wrapWords, STATUS_GLYPHS } from './grid.js';
-export { Grid, glyphs, widthOf, textWidth, fitText, wrapText, wrapWords };
+import {
+  buildMessageSelectionRegion,
+  buildSelectionRowPlans,
+  classifyRowSegments,
+  findSelectionStartRegion,
+  isPointInSelectionDragZone,
+} from './selection.js';
+export { Grid, glyphs, widthOf, textWidth, fitText, wrapText, wrapWords, buildMessageSelectionRegion };
 
 export function buttonText(text, held = false, bracket = false) {
   text = String(text);
@@ -563,6 +570,11 @@ export class FrameMono {
     this._laidOutEnd = 0;
     this._selStartRow = 0;
     this._selEndRow = 0;
+    this._selSig = '';
+    this.selectionRegions = [];
+    this._selDrag = null;
+    this._selAnchorRegion = null;
+    this._selSyncDeferred = false;
 
     this.element = document.createElement('div');
     this.element.className = 'fm';
@@ -660,6 +672,26 @@ export class FrameMono {
         this.pressed = hit.menuIndex !== undefined ? { menuIndex: hit.menuIndex } : { id: hit.id };
         this.paint();
       }
+      if (e.pointerType !== 'touch' && this.selectionRegions.length && !this.hasTextRegions) {
+        if (this._selSyncTimer) {
+          clearTimeout(this._selSyncTimer);
+          this._selSyncTimer = null;
+          this.syncSelection();
+        }
+        if (e.shiftKey && this._selAnchorRegion && this.hasActiveSelection()) {
+          this._selDrag = { region: this._selAnchorRegion };
+          this.setSelectionTextOnly(isPointInSelectionDragZone(this._selAnchorRegion, x, y));
+        } else {
+          const region = this.selectionRegionForStart(x, y);
+          this._selAnchorRegion = region;
+          this._selDrag = { region };
+          this.setSelectionTextOnly(Boolean(region));
+        }
+      } else if (e.pointerType !== 'touch') {
+        this._selDrag = null;
+        this._selAnchorRegion = null;
+        this.setSelectionTextOnly(false);
+      }
       if (e.pointerType === 'touch' || e.pointerType === 'pen') {
         this.cancelTouchHold();
         this.cancelTouchMarquee();
@@ -741,6 +773,13 @@ export class FrameMono {
     });
     this.releaseHold = () => {
       this.middlePressId = null;
+      if (this._selDrag) {
+        this._selDrag = null;
+        if (this._selSyncDeferred) {
+          this._selSyncDeferred = false;
+          this.scheduleSyncSelection();
+        }
+      }
       if (this.touchHold) {
         if (this.touchHold.fired) {
           const until = Date.now() + 700;
@@ -761,6 +800,54 @@ export class FrameMono {
     window.addEventListener('pointerup', this.releaseHold);
     window.addEventListener('pointercancel', this.releaseHold);
     window.addEventListener('blur', this.releaseHold);
+    this.onWindowPointerMove = (e) => {
+      if (!this._selDrag || e.pointerType === 'touch') return;
+      if ((e.buttons & 1) === 0) {
+        this._selDrag = null;
+        if (this._selSyncDeferred) {
+          this._selSyncDeferred = false;
+          this.scheduleSyncSelection();
+        }
+        return;
+      }
+      const { region } = this._selDrag;
+      if (!region) {
+        this.setSelectionTextOnly(false);
+        return;
+      }
+      const { x, y } = this.cellAt(e);
+      this.setSelectionTextOnly(isPointInSelectionDragZone(region, x, y));
+    };
+    window.addEventListener('pointermove', this.onWindowPointerMove);
+    this.onWindowKeyDown = (e) => {
+      if (!this.selectionRegions.length) return;
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'a' || e.key === 'A')) {
+        const tag = document.activeElement?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+        this.setSelectionTextOnly(false);
+        this._selAnchorRegion = null;
+      }
+    };
+    window.addEventListener('keydown', this.onWindowKeyDown);
+    this.onSelectionChange = () => {
+      if (!this._selDrag && this._selAnchorRegion && !this.hasActiveSelection()) {
+        this._selAnchorRegion = null;
+      }
+    };
+    document.addEventListener('selectionchange', this.onSelectionChange);
+    this.onSelectionCopy = (e) => {
+      if (!this.selection.classList.contains('fm-text-only')) return;
+      const sel = window.getSelection();
+      if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return;
+      const range = sel.getRangeAt(0);
+      if (!this.selection.contains(range.commonAncestorContainer)) return;
+      const cleaned = this.extractCleanSelectionText(range);
+      if (cleaned !== null && e.clipboardData) {
+        e.clipboardData.setData('text/plain', cleaned);
+        e.preventDefault();
+      }
+    };
+    this.selection.addEventListener('copy', this.onSelectionCopy);
     this.releaseKey = (e) => {
       if (e.key === ' ' || e.key === 'Enter') this.releaseHold();
     };
@@ -793,7 +880,9 @@ export class FrameMono {
         ? hit.type === 'input' || hit.type === 'textarea'
           ? 'text'
           : 'pointer'
-        : 'default';
+        : this.selectionRegions.length && this.selectionRegionForStart(x, y)
+          ? 'text'
+          : 'default';
       const nextHover = hit?.id ?? null;
       const nextMenuHover = hit?.menuIndex ?? null;
       const mHit = this.marqueeAt(x, y);
@@ -1046,7 +1135,7 @@ export class FrameMono {
     for (let k = 0; k < this.items.length; k++) {
       const item = this.items[k];
       const t = item.type;
-      if (t === 'art' || t === 'box' || t === 'vline' || t === 'line' || t === 'text' || t === 'rich') continue;
+      if (t === 'art' || t === 'box' || t === 'vline' || t === 'line' || t === 'text' || t === 'rich' || t === 'selectionRegion') continue;
       const ih = item.height ?? 1;
       const inRange = item.y + ih > startRow && item.y < endRow;
       const pinned = item.id === this.focused || item.id === this.menuId || t === 'scroll' || t === 'overlay';
@@ -1092,6 +1181,47 @@ export class FrameMono {
     }, 350);
   }
 
+  setSelectionTextOnly(enabled) {
+    this.selection.classList.toggle('fm-text-only', Boolean(enabled));
+  }
+
+  hasActiveSelection() {
+    const sel = typeof window !== 'undefined' ? window.getSelection() : null;
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return false;
+    return this.selection.contains(sel.anchorNode) && this.selection.contains(sel.focusNode);
+  }
+
+  selectionRegionForStart(x, y) {
+    return findSelectionStartRegion(this.selectionRegions, x, y, (cx, cy) => {
+      const cell = this.grid.cells[cy]?.[cx];
+      return Boolean(cell && (cell.continuation || (cell.glyph ?? ' ') !== ' '));
+    });
+  }
+
+  extractCleanSelectionText(range) {
+    if (!range || range.collapsed) return '';
+    const isIgnored = (node) => Boolean(node.parentElement?.closest('.fm-sel-border, .fm-sel-pad'));
+    if (range.startContainer === range.endContainer && range.startContainer.nodeType === Node.TEXT_NODE) {
+      return isIgnored(range.startContainer) ? '' : range.startContainer.data.slice(range.startOffset, range.endOffset);
+    }
+    const root =
+      range.commonAncestorContainer.nodeType === Node.TEXT_NODE
+        ? range.commonAncestorContainer.parentNode
+        : range.commonAncestorContainer;
+    if (!root) return null;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let out = '';
+    let node;
+    while ((node = walker.nextNode())) {
+      if (!range.intersectsNode(node)) continue;
+      if (isIgnored(node)) continue;
+      const start = node === range.startContainer ? range.startOffset : 0;
+      const end = node === range.endContainer ? range.endOffset : node.data.length;
+      if (end > start) out += node.data.slice(start, end);
+    }
+    return out;
+  }
+
   syncSelection() {
     if (this.hasTextRegions) return;
     const rows = this.grid.cells;
@@ -1104,24 +1234,55 @@ export class FrameMono {
       endRow = Math.max(startRow, Math.min(rowCount, bounds.endRow));
     }
     const span = endRow - startRow;
+    const hasSmartRegions = this.selectionRegions.length > 0;
+    const rowPlans = hasSmartRegions ? buildSelectionRowPlans(this.selectionRegions, startRow, endRow) : null;
+    const rowSegments = hasSmartRegions ? new Array(span) : null;
     const lines = new Array(span);
     for (let y = startRow; y < endRow; y++) {
       const row = rows[y];
-      let s = '';
-      if (row) {
-        for (let x = 0; x < row.length; x++) {
-          const c = row[x];
-          if (!c) s += ' ';
-          else if (!c.continuation) s += c.glyph ?? ' ';
+      if (hasSmartRegions) {
+        const segs = classifyRowSegments(row, rowPlans.get(y));
+        rowSegments[y - startRow] = segs;
+        let s = '';
+        for (let si = 0; si < segs.length; si++) {
+          const cells = segs[si].cells;
+          for (let ci = 0; ci < cells.length; ci++) s += cells[ci].glyph;
         }
+        lines[y - startRow] = s;
+      } else {
+        let s = '';
+        if (row) {
+          for (let x = 0; x < row.length; x++) {
+            const c = row[x];
+            if (!c) s += ' ';
+            else if (!c.continuation) s += c.glyph ?? ' ';
+          }
+        }
+        lines[y - startRow] = s;
       }
-      lines[y - startRow] = s;
     }
     const text = lines.join('\n');
+    let selSig = '';
+    if (hasSmartRegions) {
+      const parts = [];
+      for (let i = 0; i < this.selectionRegions.length; i++) {
+        const r = this.selectionRegions[i];
+        if ((r.footerEndY ?? r.footerY ?? r.y + 1) <= startRow || (r.headerY ?? r.y) >= endRow) continue;
+        parts.push(
+          `${r.id}:${r.headerY}:${r.y}:${r.footerY}:${r.footerEndY}:${r.alignRight ? 1 : 0}:${r.railX}:${(r.rows || []).map((l) => `${l.y},${l.startX},${l.endX}`).join(';')}`
+        );
+      }
+      selSig = parts.join('|');
+    }
     const sameWindow = this._selStartRow === startRow && this._selEndRow === endRow;
-    if (sameWindow && this.selectionText.data === text) return;
+    if (sameWindow && this.selectionText.data === text && this._selSig === selSig) return;
+    if (this._selDrag && sameWindow) {
+      this._selSyncDeferred = true;
+      return;
+    }
     this._selStartRow = startRow;
     this._selEndRow = endRow;
+    this._selSig = selSig;
     if (this.scrollHost && (startRow > 0 || endRow < rowCount)) {
       this.selection.style.top = startRow * this.cellHeight + 'px';
       this.selection.style.bottom = 'auto';
@@ -1165,25 +1326,75 @@ export class FrameMono {
         pending = '';
       }
     };
-    for (let y = startRow; y < endRow; y++) {
-      const row = rows[y];
-      if (row) {
-        for (let x = 0; x < row.length; x++) {
-          const cell = row[x];
-          if (cell?.continuation) continue;
-          const glyph = cell?.glyph ?? ' ';
-          if (cell && glyph !== ' ' && !hasPtMonoGlyph(glyph)) {
+    if (hasSmartRegions) {
+      const appendCells = (target, cells) => {
+        let plain = '';
+        const flushPlain = () => {
+          if (plain) {
+            target.append(document.createTextNode(plain));
+            plain = '';
+          }
+        };
+        for (let ci = 0; ci < cells.length; ci++) {
+          const c = cells[ci];
+          if (c.hasCell && c.glyph !== ' ' && !hasPtMonoGlyph(c.glyph)) {
             special = true;
-            flush();
-            fragment.append(this.selectionGlyph(glyph, cell.width));
+            flushPlain();
+            target.append(this.selectionGlyph(c.glyph, c.width));
           } else {
-            pending += glyph;
+            plain += c.glyph;
           }
         }
+        flushPlain();
+      };
+      for (let y = startRow; y < endRow; y++) {
+        const segs = rowSegments[y - startRow];
+        for (let si = 0; si < segs.length; si++) {
+          const seg = segs[si];
+          if (seg.kind === 'border' || seg.kind === 'pad') {
+            special = true;
+            flush();
+            const spanEl = document.createElement('span');
+            spanEl.className = seg.kind === 'border' ? 'fm-sel-border' : 'fm-sel-pad';
+            appendCells(spanEl, seg.cells);
+            fragment.append(spanEl);
+          } else {
+            for (let ci = 0; ci < seg.cells.length; ci++) {
+              const c = seg.cells[ci];
+              if (c.hasCell && c.glyph !== ' ' && !hasPtMonoGlyph(c.glyph)) {
+                special = true;
+                flush();
+                fragment.append(this.selectionGlyph(c.glyph, c.width));
+              } else {
+                pending += c.glyph;
+              }
+            }
+          }
+        }
+        if (y < endRow - 1) pending += '\n';
       }
-      if (y < endRow - 1) pending += '\n';
+      flush();
+    } else {
+      for (let y = startRow; y < endRow; y++) {
+        const row = rows[y];
+        if (row) {
+          for (let x = 0; x < row.length; x++) {
+            const cell = row[x];
+            if (cell?.continuation) continue;
+            const glyph = cell?.glyph ?? ' ';
+            if (cell && glyph !== ' ' && !hasPtMonoGlyph(glyph)) {
+              special = true;
+              flush();
+              fragment.append(this.selectionGlyph(glyph, cell.width));
+            } else {
+              pending += glyph;
+            }
+          }
+        }
+        if (y < endRow - 1) pending += '\n';
+      }
+      flush();
     }
-    flush();
     this.selection.replaceChildren(special ? fragment : this.selectionText);
     if (inside) {
       const locate = (off) => {
@@ -1410,6 +1621,16 @@ export class FrameMono {
       Object.assign(this.selection.style, { top: '0px', bottom: '0px', height: '' });
     }
     this.items = items.map((item) => ({ ...item }));
+    this.selectionRegions = this.items.filter((item) => item.type === 'selectionRegion');
+    if (this._selAnchorRegion) {
+      this._selAnchorRegion = this.selectionRegions.find((r) => r.id === this._selAnchorRegion.id) ?? null;
+    }
+    if (this._selDrag?.region) {
+      this._selDrag.region = this.selectionRegions.find((r) => r.id === this._selDrag.region.id) ?? null;
+    }
+    if (!this.selectionRegions.length) {
+      this.setSelectionTextOnly(false);
+    }
     if (this.menu) {
       const current = this.items.find((i) => i.id === this.menuId);
       const previous = this.nodes.get(this.menuId)?.item;
@@ -1521,7 +1742,8 @@ export class FrameMono {
       item.type === 'vline' ||
       item.type === 'line' ||
       item.type === 'text' ||
-      item.type === 'rich'
+      item.type === 'rich' ||
+      item.type === 'selectionRegion'
     ) {
       // Pure canvas-grid primitives don't need individual DOM nodes
       return;
@@ -2701,7 +2923,7 @@ export class FrameMono {
     };
 
     for (const item of this.items) {
-      if (item.type === 'overlay' || item.type === 'pane' || item.type === 'drag' || item.type === 'selectableText' || item.hitOnly) continue;
+      if (item.type === 'overlay' || item.type === 'pane' || item.type === 'drag' || item.type === 'selectableText' || item.type === 'selectionRegion' || item.hitOnly) continue;
       if (item.hoverOnly && !this.isItemHoverVisible(item)) continue;
       if (isVirtualized) {
         const ih =
@@ -3294,6 +3516,10 @@ export class FrameMono {
     window.removeEventListener('pointerup', this.releaseHold);
     window.removeEventListener('pointercancel', this.releaseHold);
     window.removeEventListener('blur', this.releaseHold);
+    window.removeEventListener('pointermove', this.onWindowPointerMove);
+    window.removeEventListener('keydown', this.onWindowKeyDown);
+    document.removeEventListener('selectionchange', this.onSelectionChange);
+    this.selection.removeEventListener('copy', this.onSelectionCopy);
     window.removeEventListener('keyup', this.releaseKey);
     window.removeEventListener('resize', this.onWindowResize);
     document.removeEventListener('pointerdown', this.onOutside, true);

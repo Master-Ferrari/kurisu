@@ -1,4 +1,4 @@
-import { fitText, textWidth, wrapWords } from '/app/framemono/index.js';
+import { buildMessageSelectionRegion, fitText, textWidth, wrapWords } from '/app/framemono/index.js';
 import { BRAILLE_SPINNER, PALETTE, TYPING_DOTS } from './constants.js';
 import { buildStepsDividerItems, formatBytes, formatElapsed, formatShortTime, formatTokensShort } from './formatters.js';
 import { extractExplorerLinks, parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.8';
@@ -1217,6 +1217,8 @@ export function buildMessageItems(ctx, innerW, viewH) {
       mhItem.text = topText;
 
     }
+    const endBodyItem = items.length;
+    const footerStartY = y;
     const player = ctx.speechPlayer;
     const media = player?.key === speechKey ? [
       { id: `tts-pause-${idx}`, type: 'button', text: player.paused ? '[▸]' : '[Ⅱ]', label: player.paused ? 'продолжить' : 'пауза', onActivate: player.togglePause },
@@ -1228,6 +1230,21 @@ export function buildMessageItems(ctx, innerW, viewH) {
         : `${playbackTime(player.elapsed)}/${player.duration == null ? '…' : playbackTime(player.duration)}` },
     ] : [];
     y = addMessageFooter(items, idx, y, innerW, alignRight, railColor, menuOpts, media, tsLabel, hasSteps ? null : foldButton);
+    items.push(
+      buildMessageSelectionRegion({
+        id: `msel-${idx}`,
+        items,
+        firstBodyItem,
+        endBodyItem,
+        headerY: bodyStartY - 1,
+        bodyStartY,
+        footerY: footerStartY,
+        footerEndY: y + 1,
+        alignRight,
+        railX: alignRight ? rightRailX : 1,
+        measure: textWidth,
+      })
+    );
     y += 2;
   }
 
