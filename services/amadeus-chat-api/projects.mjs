@@ -26,6 +26,28 @@ export function createProjectsStore({ filePath = null } = {}) {
   const projects = new Map();
   /** @type {Map<string, object>} owner -> normalized defaults for ungrouped chats */
   const ungroupedDefaults = new Map();
+  /** @type {Map<string, string[]>} owner -> ordered group ids (project ids and "__ungrouped__") */
+  const projectOrders = new Map();
+
+  function normalizeOrder(rawOrder, owner) {
+    if (!Array.isArray(rawOrder)) return [];
+    const ownerStr = String(owner || "");
+    if (!isValidOwner(ownerStr)) return [];
+    const validProjectIds = new Set();
+    for (const p of projects.values()) {
+      if (p.owner === ownerStr) validProjectIds.add(p.id);
+    }
+    const seen = new Set();
+    const out = [];
+    for (const item of rawOrder) {
+      const id = typeof item === "string" ? item.trim() : "";
+      if (!id || seen.has(id)) continue;
+      if (id !== "__ungrouped__" && !validProjectIds.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+    }
+    return out;
+  }
 
   if (filePath && fs.existsSync(filePath)) {
     try {
@@ -50,6 +72,14 @@ export function createProjectsStore({ filePath = null } = {}) {
           ungroupedDefaults.set(String(ow), normalizeDefaults(defs));
         }
       }
+      if (parsed && parsed.projectOrders && typeof parsed.projectOrders === "object") {
+        for (const [ow, rawOrder] of Object.entries(parsed.projectOrders)) {
+          const ownerStr = String(ow);
+          if (!isValidOwner(ownerStr)) continue;
+          const normalized = normalizeOrder(rawOrder, ownerStr);
+          if (normalized.length) projectOrders.set(ownerStr, normalized);
+        }
+      }
     } catch {}
   }
 
@@ -61,10 +91,28 @@ export function createProjectsStore({ filePath = null } = {}) {
       const payload = {
         projects: [...projects.values()],
         ungroupedDefaults: Object.fromEntries(ungroupedDefaults.entries()),
+        projectOrders: Object.fromEntries(projectOrders.entries()),
       };
       fs.writeFileSync(tmp, JSON.stringify(payload, null, 2) + "\n", { mode: 0o600 });
       fs.renameSync(tmp, filePath);
     } catch {}
+  }
+
+  function getProjectOrder(owner) {
+    const ownerStr = String(owner || "");
+    if (!isValidOwner(ownerStr)) return [];
+    return normalizeOrder(projectOrders.get(ownerStr) || [], ownerStr);
+  }
+
+  function setProjectOrder(owner, order = []) {
+    const ownerStr = String(owner || "");
+    if (!isValidOwner(ownerStr)) throw Object.assign(new Error("Invalid owner"), { status: 400 });
+    if (!Array.isArray(order)) throw Object.assign(new Error("Invalid order"), { status: 400 });
+    const normalized = normalizeOrder(order, ownerStr);
+    if (normalized.length) projectOrders.set(ownerStr, normalized);
+    else projectOrders.delete(ownerStr);
+    persist();
+    return [...normalized];
   }
 
   function getUngroupedDefaults(owner) {
@@ -198,6 +246,12 @@ export function createProjectsStore({ filePath = null } = {}) {
     const rec = projects.get(String(id || ""));
     if (!rec || rec.owner !== String(owner || "")) return null;
     projects.delete(rec.id);
+    const existingOrder = projectOrders.get(rec.owner);
+    if (existingOrder) {
+      const filtered = existingOrder.filter((item) => item !== rec.id);
+      if (filtered.length) projectOrders.set(rec.owner, filtered);
+      else projectOrders.delete(rec.owner);
+    }
     persist();
     return format(rec);
   }
@@ -211,5 +265,7 @@ export function createProjectsStore({ filePath = null } = {}) {
     remove,
     getUngroupedDefaults,
     setUngroupedDefaults,
+    getProjectOrder,
+    setProjectOrder,
   };
 }

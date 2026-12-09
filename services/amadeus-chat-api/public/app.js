@@ -2482,6 +2482,7 @@ function applyMe(me) {
   const codexAccessChanged = (me.codexEnabled !== false) !== (state.me?.codexEnabled !== false);
   const limitsChanged = Boolean(me.limitsRestricted) !== Boolean(state.me?.limitsRestricted);
   if (ownerChanged) {
+    resetProjectOrderSyncState();
     state.expandedSidebarGroups.clear();
     try {
       const order = JSON.parse(loadPref(`amadeus.projectOrder.${me.owner}`, '[]'));
@@ -4538,6 +4539,8 @@ async function logoutApp() {
   pendingSavedPaneViews = null;
   hasSavedPaneLayout = false;
   helpAutoShownKey = '';
+  resetProjectOrderSyncState();
+  state.sidebarProjectOrder = [];
   state.consoleFavorites = [];
   for (const pane of panes.values()) releasePane(pane);
   panes.clear();
@@ -4983,6 +4986,7 @@ let appliedSessionsRequest = 0;
 async function refreshSessions() {
   const epoch = state.authEpoch;
   const request = ++sessionsRequest;
+  const orderVersionAtRequest = projectOrderSaveVersion;
   const draftsAtRequest = { ...state.draftsBySession };
   const pendingDrafts = new Set(Object.keys(state.draftDirtyBySession));
   const data = await api('/app/api/sessions');
@@ -5011,6 +5015,17 @@ async function refreshSessions() {
     legacyTurnLookups.clear();
   }
   if (Array.isArray(data.projects)) state.projects = data.projects;
+  if (
+    Array.isArray(data.projectOrder) &&
+    !hasPendingProjectOrderSave() &&
+    projectOrderSaveVersion === orderVersionAtRequest
+  ) {
+    if (data.projectOrder.length > 0) {
+      applyServerProjectOrder(data.projectOrder);
+    } else {
+      maybeMigrateLocalProjectOrder();
+    }
+  }
   if (data.ungroupedDefaults && typeof data.ungroupedDefaults === 'object') {
     state.ungroupedDefaults = data.ungroupedDefaults;
   }
@@ -5079,6 +5094,104 @@ function toggleConsoleFavorites() {
   if (!next) setTimeout(() => frame.focus('composer'), 0);
 }
 
+let projectOrderSaveTimer = null;
+let projectOrderSaveInFlight = false;
+let projectOrderRunToken = 0;
+let projectOrderSaveVersion = 0;
+let projectOrderSyncedVersion = 0;
+let projectOrderMigratedOwner = '';
+
+function resetProjectOrderSyncState() {
+  if (projectOrderSaveTimer) {
+    clearTimeout(projectOrderSaveTimer);
+    projectOrderSaveTimer = null;
+  }
+  projectOrderRunToken++;
+  projectOrderSaveInFlight = false;
+  projectOrderSaveVersion = 0;
+  projectOrderSyncedVersion = 0;
+  projectOrderMigratedOwner = '';
+}
+
+function hasPendingProjectOrderSave() {
+  return Boolean(projectOrderSaveTimer) || projectOrderSaveInFlight || projectOrderSyncedVersion < projectOrderSaveVersion;
+}
+
+function persistLocalProjectOrder(ids) {
+  if (!state.me?.owner) return;
+  savePref(`amadeus.projectOrder.${state.me.owner}`, JSON.stringify(ids));
+}
+
+function applyServerProjectOrder(order) {
+  if (!Array.isArray(order)) return;
+  const next = order.filter((id) => typeof id === 'string' && id);
+  state.sidebarProjectOrder = next;
+  persistLocalProjectOrder(next);
+}
+
+function queueSidebarProjectOrderSave(delayMs = 150) {
+  if (!state.authed || !state.me?.owner) return;
+  projectOrderSaveVersion++;
+  if (projectOrderSaveTimer) clearTimeout(projectOrderSaveTimer);
+  projectOrderSaveTimer = setTimeout(() => {
+    projectOrderSaveTimer = null;
+    void flushSidebarProjectOrder();
+  }, delayMs);
+}
+
+async function flushSidebarProjectOrder() {
+  if (projectOrderSaveInFlight) return;
+  const runToken = ++projectOrderRunToken;
+  projectOrderSaveInFlight = true;
+  try {
+    while (projectOrderSyncedVersion < projectOrderSaveVersion) {
+      const epoch = state.authEpoch;
+      const owner = state.me?.owner;
+      if (!state.authed || !owner || projectOrderRunToken !== runToken) break;
+      const targetVersion = projectOrderSaveVersion;
+      const order = [...state.sidebarProjectOrder];
+      const res = await api('/app/api/projects/order', {
+        method: 'POST',
+        body: JSON.stringify({ order, clientId: state.clientId }),
+      });
+      if (epoch !== state.authEpoch || state.me?.owner !== owner || projectOrderRunToken !== runToken) break;
+      projectOrderSyncedVersion = Math.max(projectOrderSyncedVersion, targetVersion);
+      if (projectOrderSaveVersion === targetVersion && Array.isArray(res?.projectOrder)) {
+        applyServerProjectOrder(res.projectOrder);
+      }
+    }
+  } catch {
+    if (projectOrderRunToken === runToken) {
+      projectOrderSyncedVersion = projectOrderSaveVersion;
+    }
+  } finally {
+    if (projectOrderRunToken === runToken) {
+      projectOrderSaveInFlight = false;
+    }
+  }
+}
+
+function maybeMigrateLocalProjectOrder() {
+  const owner = state.me?.owner;
+  if (!owner || projectOrderMigratedOwner === owner) return;
+  projectOrderMigratedOwner = owner;
+  if (!state.projects.length || !state.sidebarProjectOrder.length) return;
+  const validIds = new Set(['__ungrouped__', ...state.projects.map((p) => p.id)]);
+  const seen = new Set();
+  const validLocal = [];
+  for (const id of state.sidebarProjectOrder) {
+    if (typeof id === 'string' && validIds.has(id) && !seen.has(id)) {
+      seen.add(id);
+      validLocal.push(id);
+    }
+  }
+  if (validLocal.length < 2) return;
+  const ids = orderedSidebarProjects().map((p) => p.id);
+  state.sidebarProjectOrder = ids;
+  persistLocalProjectOrder(ids);
+  queueSidebarProjectOrderSave(0);
+}
+
 function orderedSidebarProjects() {
   const ranks = new Map(state.sidebarProjectOrder.map((id, index) => [id, index]));
   const last = state.sidebarProjectOrder.length;
@@ -5093,7 +5206,9 @@ function moveSidebarProject(projectId, step) {
   if (index < 0 || !ids[neighbor]) return;
   [ids[index], ids[neighbor]] = [ids[neighbor], ids[index]];
   state.sidebarProjectOrder = ids;
-  savePref(`amadeus.projectOrder.${state.me.owner}`, JSON.stringify(ids));
+  if (state.me?.owner) projectOrderMigratedOwner = state.me.owner;
+  persistLocalProjectOrder(ids);
+  queueSidebarProjectOrderSave();
   draw();
 }
 
@@ -5394,6 +5509,9 @@ async function deleteCustomProject(projectId, mode = 'dissolve') {
       body: JSON.stringify({ id: projectId, mode }),
     });
     if (Array.isArray(res.projects)) state.projects = res.projects;
+    if (Array.isArray(res.projectOrder) && !hasPendingProjectOrderSave()) {
+      applyServerProjectOrder(res.projectOrder);
+    }
     await refreshSessions();
     if (state.activeKey && !isSelfChatActive() && !state.sessions.some((s) => s.key === state.activeKey)) {
       state.activeKey = null;
@@ -7933,6 +8051,14 @@ async function handleStreamEvent(eventName, rawData) {
     }
     if (eventName === 'pc-approval') return await syncPcApprovals();
     if (eventName === 'sessions') {
+      if (p.action === 'project_order_changed') {
+        if (p.clientId && p.clientId === state.clientId) return;
+        if (!hasPendingProjectOrderSave() && Array.isArray(p.projectOrder)) {
+          applyServerProjectOrder(p.projectOrder);
+          draw();
+        }
+        return;
+      }
       if (p.action === 'queue_changed') {
         await Promise.all(matching.filter(pane => !pane.sendingInFlight).map(pane => refreshActiveHistory(true, pane)));
         return;

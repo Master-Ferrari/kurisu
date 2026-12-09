@@ -178,6 +178,7 @@ export async function handleSessionRoutes({
       drafts: db.getAllDraftsForOwner(owner),
       projects: projectsStore.listForOwner(owner),
       ungroupedDefaults: projectsStore.getUngroupedDefaults(owner),
+      projectOrder: projectsStore.getProjectOrder(owner),
       seq: eventBus.currentSeq(owner),
     });
     return true;

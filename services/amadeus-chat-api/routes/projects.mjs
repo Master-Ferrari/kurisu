@@ -45,7 +45,30 @@ export async function handleProjectRoutes({
     sendJson(res, 200, {
       projects: projectsStore.listForOwner(owner),
       ungroupedDefaults: projectsStore.getUngroupedDefaults(owner),
+      projectOrder: projectsStore.getProjectOrder(owner),
     });
+    return true;
+  }
+
+  // POST /app/api/projects/order
+  if (req.method === "POST" && pathname === "/app/api/projects/order") {
+    const body = await readJsonBody(req);
+    const rawOrder = Array.isArray(body.order)
+      ? body.order
+      : Array.isArray(body.projectOrder)
+        ? body.projectOrder
+        : null;
+    if (!rawOrder) {
+      sendJson(res, 400, { error: "order must be an array" });
+      return true;
+    }
+    const projectOrder = projectsStore.setProjectOrder(owner, rawOrder);
+    eventBus.broadcast(owner, "sessions", {
+      action: "project_order_changed",
+      projectOrder,
+      clientId: String(body.clientId || ""),
+    });
+    sendJson(res, 200, { ok: true, projectOrder });
     return true;
   }
 
@@ -137,6 +160,7 @@ export async function handleProjectRoutes({
       mode,
       deletedSessionsCount,
       projects: projectsStore.listForOwner(owner),
+      projectOrder: projectsStore.getProjectOrder(owner),
     });
     return true;
   }

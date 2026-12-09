@@ -3093,3 +3093,118 @@ test("live desktop release version updates without reload or server restart", as
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("project group order persists per owner, prunes deleted projects, and syncs via API and SSE", async () => {
+  const { createProjectsStore } = await import("./projects.mjs");
+  const tmp = makeTempDir("amadeus-proj-order-");
+  const projectsPath = path.join(tmp, "projects.json");
+  try {
+    // 1. Direct store persistence, normalization, isolation, and delete pruning
+    const store1 = createProjectsStore({ filePath: projectsPath });
+    const a1 = store1.create(ADMIN_OWNER, { name: "Альфа" });
+    const a2 = store1.create(ADMIN_OWNER, { name: "Бета" });
+    const u1 = store1.create(USER_OWNER, { name: "Чужой" });
+
+    assert.deepEqual(store1.getProjectOrder(ADMIN_OWNER), []);
+    assert.deepEqual(
+      store1.setProjectOrder(ADMIN_OWNER, ["__ungrouped__", a2.id, u1.id, "missing", a2.id, a1.id]),
+      ["__ungrouped__", a2.id, a1.id]
+    );
+    assert.deepEqual(store1.getProjectOrder(USER_OWNER), []);
+    assert.throws(() => store1.setProjectOrder(ADMIN_OWNER, "not-an-array"), { status: 400 });
+
+    const store2 = createProjectsStore({ filePath: projectsPath });
+    assert.deepEqual(store2.getProjectOrder(ADMIN_OWNER), ["__ungrouped__", a2.id, a1.id]);
+    assert.deepEqual(store2.getProjectOrder(USER_OWNER), []);
+
+    store2.remove(a2.id, ADMIN_OWNER);
+    assert.deepEqual(store2.getProjectOrder(ADMIN_OWNER), ["__ungrouped__", a1.id]);
+
+    const store3 = createProjectsStore({ filePath: projectsPath });
+    assert.deepEqual(store3.getProjectOrder(ADMIN_OWNER), ["__ungrouped__", a1.id]);
+
+    // 2. Full HTTP API + SSE broadcast test
+    const apiTmp = path.join(tmp, "api");
+    fs.mkdirSync(apiTmp, { recursive: true });
+    const { server, eventBus, shutdown } = createChatApiServer({
+      openclawConfig: makeOpenClawConfig(),
+      openclawDir: path.join(apiTmp, "openclaw"),
+      dbPath: path.join(apiTmp, "amadeus.db"),
+      adminMetaPath: path.join(apiTmp, "admin-users.json"),
+      selfChatPath: path.join(apiTmp, "self-chat.json"),
+      projectsPath: path.join(apiTmp, "projects.json"),
+      artifactsPath: path.join(apiTmp, "artifacts.json"),
+      internalKey: INTERNAL_KEY,
+      pilot: async () => ({ devices: [], bindings: [], requests: [] }),
+      vmOpts: { userBase: path.join(apiTmp, "user-repos") },
+      codexEngine: { name: "codex", isAvailable: () => true, listModels: async () => [] },
+      agyEngine: { name: "agy", isAvailable: () => true, listModels: async () => [] },
+    });
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    const port = server.address().port;
+
+    const sseFrames = [];
+    const fakeReq = { headers: {}, on: () => {} };
+    const fakeRes = {
+      writeHead: () => {},
+      write: (chunk) => sseFrames.push(String(chunk)),
+      on: () => {},
+    };
+    const detach = eventBus.attachClient(ADMIN_OWNER, fakeReq, fakeRes);
+
+    try {
+      const p1 = (await apiCall(port, "POST", "/app/api/projects", { owner: ADMIN_OWNER, body: { name: "Первый" } })).data.project;
+      const p2 = (await apiCall(port, "POST", "/app/api/projects", { owner: ADMIN_OWNER, body: { name: "Второй" } })).data.project;
+      const up = (await apiCall(port, "POST", "/app/api/projects", { owner: USER_OWNER, body: { name: "Юзерский" } })).data.project;
+
+      const initSessions = await apiCall(port, "GET", "/app/api/sessions", { owner: ADMIN_OWNER });
+      assert.equal(initSessions.status, 200);
+      assert.deepEqual(initSessions.data.projectOrder, []);
+
+      const badRes = await apiCall(port, "POST", "/app/api/projects/order", {
+        owner: ADMIN_OWNER,
+        body: { order: "bad" },
+      });
+      assert.equal(badRes.status, 400);
+
+      sseFrames.length = 0;
+      const saveRes = await apiCall(port, "POST", "/app/api/projects/order", {
+        owner: ADMIN_OWNER,
+        body: { order: [p2.id, "__ungrouped__", up.id, p1.id, p2.id], clientId: "dev-a" },
+      });
+      assert.equal(saveRes.status, 200);
+      assert.deepEqual(saveRes.data.projectOrder, [p2.id, "__ungrouped__", p1.id]);
+
+      const orderEventFrame = sseFrames.find((f) => f.includes("project_order_changed"));
+      assert.ok(orderEventFrame, "Should broadcast project_order_changed over SSE");
+      assert.match(orderEventFrame, /event: sessions/);
+      const dataLine = orderEventFrame.split("\n").find((line) => line.startsWith("data: "));
+      const payload = JSON.parse(dataLine.slice(6));
+      assert.equal(payload.action, "project_order_changed");
+      assert.equal(payload.clientId, "dev-a");
+      assert.deepEqual(payload.projectOrder, [p2.id, "__ungrouped__", p1.id]);
+
+      const afterSessions = await apiCall(port, "GET", "/app/api/sessions", { owner: ADMIN_OWNER });
+      assert.deepEqual(afterSessions.data.projectOrder, [p2.id, "__ungrouped__", p1.id]);
+
+      const afterProjects = await apiCall(port, "GET", "/app/api/projects", { owner: ADMIN_OWNER });
+      assert.deepEqual(afterProjects.data.projectOrder, [p2.id, "__ungrouped__", p1.id]);
+
+      const otherUserSessions = await apiCall(port, "GET", "/app/api/sessions", { owner: USER_OWNER });
+      assert.deepEqual(otherUserSessions.data.projectOrder, []);
+
+      const delRes = await apiCall(port, "POST", "/app/api/projects/delete", {
+        owner: ADMIN_OWNER,
+        body: { id: p2.id, mode: "dissolve" },
+      });
+      assert.equal(delRes.status, 200);
+      assert.deepEqual(delRes.data.projectOrder, ["__ungrouped__", p1.id]);
+    } finally {
+      detach();
+      shutdown();
+      await new Promise((r) => server.close(r));
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
