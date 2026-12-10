@@ -371,7 +371,7 @@ test('buildStepsDividerItems places crossbar with optional fold button cleanly a
 });
 
 test('help items split unseen updates into a new section only for returning users', () => {
-  assert.equal(HELP_ITEMS.length, 5);
+  assert.equal(HELP_ITEMS.length, 4);
   const latestId = latestHelpId();
 
   // First-time user (seenId = 0): show all items cleanly without "новое" header
@@ -379,13 +379,13 @@ test('help items split unseen updates into a new section only for returning user
   assert.equal(first.hasUnseen, true);
   assert.equal(first.showNewSection, false);
   assert.equal(first.newItems.length, 0);
-  assert.equal(first.regularItems.length, 5);
+  assert.equal(first.regularItems.length, 4);
 
   // Up-to-date user: no auto-show, manual reopen shows all items
   const upToDate = splitHelpItems(latestId);
   assert.equal(upToDate.hasUnseen, false);
   assert.equal(upToDate.showNewSection, false);
-  assert.equal(upToDate.regularItems.length, 5);
+  assert.equal(upToDate.regularItems.length, 4);
 
   // Returning user when a new or updated item gets a higher id
   const updatedList = [

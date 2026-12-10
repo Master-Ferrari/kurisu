@@ -3,10 +3,6 @@
 // so returning users automatically see the modal again with a "новое" section.
 export const HELP_ITEMS = Object.freeze([
   Object.freeze({
-    id: 8,
-    text: 'во вкладке "плагины" есть общая площадка клиентских модулей от друзей, мастерская и готовый промт для вайбкодинга своих',
-  }),
-  Object.freeze({
     id: 5,
     text: 'в мобильном приложении можно зумить и свайпать',
   }),

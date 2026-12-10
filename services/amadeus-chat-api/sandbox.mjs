@@ -592,8 +592,10 @@ export function buildSandboxSpawn({
     args.push("--ro-bind", USER_MCP_BRIDGE_SCRIPT, USER_MCP_BRIDGE_SCRIPT);
   }
 
-  const personaPath = path.join(__dirname, "persona", "kurisu.md");
-  if (!isAlreadyMounted(personaPath)) args.push("--ro-bind", personaPath, personaPath);
+  const personaDir = path.join(__dirname, "persona");
+  if (fs.existsSync(personaDir) && !isAlreadyMounted(personaDir)) {
+    args.push("--ro-bind", personaDir, personaDir);
+  }
 
   for (const mount of repoMounts(ownerRoot, extraBindDirs)) {
     args.push("--bind", mount.host, mount.guest);

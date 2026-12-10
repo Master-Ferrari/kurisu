@@ -1,4 +1,10 @@
 import { createDialog, listDialogModels } from "../create-dialog.mjs";
+import {
+  MAX_PLUGIN_CODE_BYTES,
+  PLUGIN_ID_RE,
+  sha256Hex,
+  validatePluginName,
+} from "../plugins-registry.mjs";
 import { isValidOwner } from "../user-scope.mjs";
 import { readJsonBody, sendJson, telegramSend } from "./helpers.mjs";
 
@@ -53,6 +59,8 @@ export async function handleInternalToolsRoutes({
   adminService,
   userLimits = null,
   projectsStore,
+  pluginsRegistry = null,
+  resolveOwnerUsername = null,
   telegramBridge,
   pcWorkspaceProxy,
   botToken,
@@ -330,12 +338,172 @@ export async function handleInternalToolsRoutes({
       sendJson(res, 403, { ok: false, error: "Unauthorized chat-reference token" });
       return true;
     }
-    const body = (await readJsonBody(req, 256 * 1024)) || {};
+    const body = (await readJsonBody(req, 1024 * 1024)) || {};
     const action = String(body.action || "read").trim().toLowerCase();
     let rawRef = String(body.ref || "").trim();
     const callerKey = String(scope.sessionKey || "").trim();
 
     const callerSession = callerKey ? db.getSession(callerKey, scope.owner) : null;
+    const callerRun = callerKey ? chatOrchestrator.getActiveRun(callerKey) : null;
+    const targetClientId = String(callerRun?.clientId || "");
+
+    if (["list_plugins", "apply_plugin", "publish_plugin", "remove_plugin"].includes(action)) {
+      if (!pluginsRegistry) {
+        sendJson(res, 200, { ok: false, error: "Реестр плагинов недоступен" });
+        return true;
+      }
+      if (action === "list_plugins") {
+        const reqId = typeof body.id === "string" ? body.id.trim().toLowerCase() : "";
+        if (reqId) {
+          const found = pluginsRegistry.get(reqId);
+          if (!found) {
+            sendJson(res, 200, { ok: false, error: `Плагин «${reqId}» не найден в каталоге` });
+            return true;
+          }
+          sendJson(res, 200, { ok: true, plugin: found });
+          return true;
+        }
+        sendJson(res, 200, { ok: true, plugins: pluginsRegistry.list() });
+        return true;
+      }
+      if (callerSession?.readOnly) {
+        sendJson(res, 200, { ok: false, error: "Диалог находится в режиме только чтения" });
+        return true;
+      }
+      const isAdmin = Boolean(adminService?.isAdmin?.(scope.owner));
+      const authorName = (await resolveOwnerUsername?.(scope.owner)) || scope.owner;
+
+      if (action === "apply_plugin") {
+        const cleanId = String(body.id || "").trim().toLowerCase();
+        if (!PLUGIN_ID_RE.test(cleanId)) {
+          sendJson(res, 200, { ok: false, error: "id плагина должен состоять из 2..40 символов a-z, 0-9, - или _" });
+          return true;
+        }
+        const enabled = body.enabled !== false;
+        const hasCode = typeof body.code === "string" && body.code.trim().length > 0;
+        if (hasCode) {
+          const normalizedCode = body.code.replace(/\r\n/g, "\n");
+          if (Buffer.byteLength(normalizedCode, "utf8") > MAX_PLUGIN_CODE_BYTES) {
+            sendJson(res, 200, { ok: false, error: "размер js-файла плагина превышает 512 КБ" });
+            return true;
+          }
+          const rawTitle = body.name !== undefined && String(body.name).trim() ? String(body.name) : cleanId;
+          const nameCheck = validatePluginName(rawTitle);
+          if (!nameCheck.ok) {
+            sendJson(res, 200, { ok: false, error: nameCheck.error });
+            return true;
+          }
+          const bundle = {
+            id: cleanId,
+            name: nameCheck.name,
+            authorName,
+            sha256: sha256Hex(normalizedCode),
+            updatedAt: Date.now(),
+            code: normalizedCode,
+            enabled,
+          };
+          eventBus.broadcast(scope.owner, "plugins", {
+            action: "apply",
+            targetClientId,
+            plugin: bundle,
+          });
+          sendJson(res, 200, {
+            ok: true,
+            applied: true,
+            targetedClient: Boolean(targetClientId),
+            plugin: { id: cleanId, name: nameCheck.name, authorName, enabled },
+          });
+          return true;
+        }
+
+        const fromCatalog = pluginsRegistry.get(cleanId);
+        if (!fromCatalog) {
+          sendJson(res, 200, {
+            ok: false,
+            error: `Плагин «${cleanId}» не найден в каталоге (передай code для установки нового модуля)`,
+          });
+          return true;
+        }
+        eventBus.broadcast(scope.owner, "plugins", {
+          action: "apply",
+          targetClientId,
+          plugin: { ...fromCatalog, enabled },
+        });
+        sendJson(res, 200, {
+          ok: true,
+          applied: true,
+          fromCatalog: true,
+          targetedClient: Boolean(targetClientId),
+          plugin: {
+            id: fromCatalog.id,
+            name: fromCatalog.name,
+            authorName: fromCatalog.authorName,
+            updatedAt: fromCatalog.updatedAt,
+            enabled,
+          },
+        });
+        return true;
+      }
+
+      if (action === "publish_plugin") {
+        try {
+          const published = pluginsRegistry.publish({
+            id: body.id,
+            name: body.name,
+            code: body.code,
+            owner: scope.owner,
+            authorName,
+            isAdmin,
+          });
+          eventBus.broadcastAll?.("plugins", { action: "catalog_changed" });
+          const shouldApply = body.apply !== false;
+          if (shouldApply) {
+            const normalizedCode = String(body.code).replace(/\r\n/g, "\n");
+            eventBus.broadcast(scope.owner, "plugins", {
+              action: "apply",
+              targetClientId,
+              plugin: { ...published.plugin, code: normalizedCode, enabled: true },
+            });
+          }
+          sendJson(res, 200, {
+            ok: true,
+            isUpdate: published.isUpdate,
+            applied: shouldApply,
+            plugin: published.plugin,
+          });
+        } catch (err) {
+          sendJson(res, 200, { ok: false, error: err?.message || "Не удалось опубликовать плагин" });
+        }
+        return true;
+      }
+
+      if (action === "remove_plugin") {
+        const cleanId = String(body.id || "").trim().toLowerCase();
+        if (!cleanId) {
+          sendJson(res, 200, { ok: false, error: "Укажи id плагина" });
+          return true;
+        }
+        const removeScope = ["local", "catalog", "both"].includes(body.scope) ? body.scope : "local";
+        try {
+          if (removeScope === "catalog" || removeScope === "both") {
+            pluginsRegistry.remove(cleanId, { owner: scope.owner, isAdmin });
+            eventBus.broadcastAll?.("plugins", { action: "catalog_changed" });
+          }
+          if (removeScope === "local" || removeScope === "both") {
+            eventBus.broadcast(scope.owner, "plugins", {
+              action: "remove_local",
+              targetClientId,
+              id: cleanId,
+            });
+          }
+          sendJson(res, 200, { ok: true, id: cleanId, scope: removeScope });
+        } catch (err) {
+          sendJson(res, 200, { ok: false, error: err?.message || "Не удалось убрать плагин" });
+        }
+        return true;
+      }
+    }
+
     let created = null;
     if (["create_chat", "get_chat_info", "list_models"].includes(action) && !callerSession) {
       sendJson(res, 403, { ok: false, error: "Вызывающий диалог не найден" });

@@ -17,7 +17,6 @@ import {
   formatBytes,
   formatDateTimeFull,
   formatResetInfo,
-  formatSelfUpdateStatus,
   formatShortTime,
   formatTokensShort,
   getDeviceDisplayName,
@@ -27,13 +26,12 @@ import {
   quotaBar,
   quotaColor,
   sessionModelId,
-} from './formatters.js?v=3.0.1';
+} from './formatters.js';
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.8';
 import { buildDiffsModal, buildExecsModal } from './diffs-modal.js?v=3.0.7';
 import { buildSubagentsModal } from './subagents-modal.js?v=1.0.1';
 import { buildProjectsOrConvModal, PERMISSION_MODES, permissionModeOf } from './projects-modals.js?v=3.0.16';
 import { buildMcpModal, formatMcpBadge } from './mcp-modal.js?v=3.0.1';
-import { buildPluginModalOverlay } from './plugins-pane.js?v=1.0.0';
 import { splitHelpItems } from './help.js';
 
 /**
@@ -73,7 +71,6 @@ export function buildChatSettingsCardItems(
     openAskNeighborModal,
     openWorkspaceModal,
     openMcpPickerModal,
-    pluginRuntime,
   } = ctx;
 
   const s = session || activeSession();
@@ -254,41 +251,6 @@ export function buildChatSettingsCardItems(
           text: formatMcpBadge(s.mcps, state.me?.devices, fitText, Math.max(10, offsetX + w - col2X - 2)),
           onActivate: () => openMcpPickerModal?.(s),
         },
-        ...(() => {
-          const chatActs = !isLegacy && pluginRuntime ? pluginRuntime.getEnabledChatActions() : [];
-          if (!chatActs.length) return [];
-          if (chatActs.length === 1) {
-            const act = chatActs[0];
-            return [
-              {
-                key: 'plg-act',
-                text: act.label,
-                label: `действие плагина ${act.pluginName}`,
-                onActivate: () => {
-                  if (isModal) state.modal = null;
-                  act.trigger();
-                  draw();
-                },
-              },
-            ];
-          }
-          return [
-            {
-              key: 'plg-acts',
-              type: 'menu',
-              text: '[плагины чата ▾]',
-              label: 'действия включённых плагинов',
-              options: chatActs.map((act) => ({
-                text: `${act.label.slice(1, -1)} · ${act.pluginName}`,
-                onActivate: () => {
-                  if (isModal) state.modal = null;
-                  act.trigger();
-                  draw();
-                },
-              })),
-            },
-          ];
-        })(),
       ];
 
   const rowStep = 2;
@@ -1555,13 +1517,10 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const latest = latestDesktopVersion(state);
     const current = state.desktopVersion ? `v${state.desktopVersion}` : 'старая (< 2.1.0)';
     const curPlat = detectDesktopPlatform(state);
-    const native = getNative?.();
-    const canSelfUpdate =
-      Boolean(native?.selfUpdate) &&
-      (state.platform === 'windows' || state.platform === 'darwin');
-    const upd = state.selfUpdate || { busy: false, stage: '', downloaded: 0, total: 0, percent: 0, message: '', error: '' };
-    const w = Math.max(36, Math.min(state.cols - 4, 66));
-    const innerW = Math.max(16, w - 6);
+    const w = Math.min(state.cols - 4, 66);
+    const h = 14;
+    const x = Math.floor((state.cols - w) / 2);
+    const y = Math.floor((state.rows - h) / 2);
     const dlPlatform = (plat, filename) => {
       downloadMediaFile({
         name: filename,
@@ -1569,150 +1528,6 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       });
       showNotice(`загрузка ${filename} начата…`);
     };
-    const runSelfUpdate = async () => {
-      if (!native?.selfUpdate || state.selfUpdate?.busy) return;
-      state.selfUpdate = {
-        busy: true,
-        stage: 'downloading',
-        downloaded: 0,
-        total: 0,
-        percent: 0,
-        message: 'подготовка загрузки…',
-        error: '',
-      };
-      draw();
-      try {
-        await native.selfUpdate();
-      } catch (err) {
-        const errMsg = typeof err === 'string' ? err : err?.message || 'не удалось обновить Amadeus';
-        state.selfUpdate = {
-          busy: false,
-          stage: 'error',
-          downloaded: 0,
-          total: 0,
-          percent: 0,
-          message: errMsg,
-          error: errMsg,
-        };
-        draw();
-      }
-    };
-
-    const items = [];
-    const dividers = [];
-    let ry = 2;
-
-    items.push({
-      id: 'upd-ver',
-      type: 'rich',
-      x: 3,
-      y: ry,
-      width: innerW,
-      runs: [
-        { text: 'текущая: ', color: PALETTE.muted },
-        { text: current, color: PALETTE.amber },
-        { text: '  →  новая: ', color: PALETTE.muted },
-        { text: `v${latest}`, color: PALETTE.green, bold: true },
-      ],
-    });
-    ry += 2;
-
-    if (canSelfUpdate) {
-      const autoText = upd.busy ? '[обновление…]' : '[↑ обновить и перезапустить]';
-      items.push({
-        id: 'upd-auto',
-        type: 'button',
-        x: 3,
-        y: ry,
-        text: fitText(autoText, innerW, true),
-        disabled: Boolean(upd.busy),
-        label: 'скачать обновление, заменить приложение и перезапустить Amadeus',
-        onActivate: runSelfUpdate,
-      });
-      ry += 2;
-
-      if (upd.error) {
-        const errLines = wrapWords(String(upd.error), innerW).slice(0, 3);
-        errLines.forEach((line, idx) => {
-          items.push({
-            id: `upd-err-${idx}`,
-            type: 'text',
-            x: 3,
-            y: ry++,
-            width: innerW,
-            text: line,
-            color: PALETTE.negative,
-          });
-        });
-        ry += 1;
-      } else if (upd.busy || upd.stage === 'restarting') {
-        const barW = Math.max(8, Math.min(18, innerW - 28));
-        items.push({
-          id: 'upd-progress',
-          type: 'text',
-          x: 3,
-          y: ry,
-          width: innerW,
-          text: fitText(formatSelfUpdateStatus(upd, barW), innerW, true),
-          color: PALETTE.positive,
-        });
-        ry += 2;
-      }
-
-      dividers.push(ry);
-      ry += 1;
-      items.push({
-        id: 'upd-manual-lbl',
-        type: 'text',
-        x: 3,
-        y: ry,
-        width: innerW,
-        text: 'ручная загрузка:',
-        color: PALETTE.dim,
-      });
-      ry += 2;
-    }
-
-    const manualColor = (plat) => {
-      if (canSelfUpdate) return PALETTE.muted;
-      return curPlat === plat ? PALETTE.positive : PALETTE.muted;
-    };
-    const manualButtons = [
-      { id: 'upd-win', plat: 'windows', file: 'Amadeus-Windows.exe', text: '[↓ скачать для windows (.exe)]' },
-      { id: 'upd-mac-arm', plat: 'darwin-arm64', file: 'Amadeus-macOS-arm64.dmg', text: '[↓ скачать для macos apple silicon (.dmg)]' },
-      { id: 'upd-mac-x64', plat: 'darwin-x64', file: 'Amadeus-macOS-x86_64.dmg', text: '[↓ скачать для macos intel (.dmg)]' },
-      { id: 'upd-android', plat: 'android', file: 'Amadeus-Android.apk', text: '[↓ скачать для android (.apk)]' },
-    ];
-    for (const btn of manualButtons) {
-      items.push({
-        id: btn.id,
-        type: 'button',
-        x: 3,
-        y: ry,
-        text: fitText(btn.text, innerW, true),
-        color: manualColor(btn.plat),
-        disabled: Boolean(upd.busy),
-        onActivate: () => dlPlatform(btn.plat, btn.file),
-      });
-      ry += 2;
-    }
-
-    if (!canSelfUpdate && Boolean(native)) {
-      items.push({
-        id: 'upd-hint',
-        type: 'text',
-        x: 3,
-        y: ry,
-        width: innerW,
-        text: fitText(`после установки v${latest} обновления станут автоматическими`, innerW, true),
-        color: PALETTE.dim,
-      });
-      ry += 2;
-    }
-
-    const h = ry + 1;
-    const x = Math.floor((state.cols - w) / 2);
-    const y = Math.max(1, Math.floor((state.rows - h) / 2));
     return {
       id: 'modal-overlay',
       type: 'overlay',
@@ -1720,26 +1535,56 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       y,
       width: w,
       height: h,
-      label: 'обновление сборки Amadeus',
-      onDismiss: () => {
-        if (state.selfUpdate?.busy) return;
-        state.modal = null;
-        draw();
-      },
+      label: 'обновление сборки amadeus',
+      onDismiss: () => { state.modal = null; draw(); },
       items: [
-        {
-          id: 'upd-box',
-          type: 'box',
-          x: 0,
-          y: 0,
-          width: w,
-          height: h,
-          title: fitText('обновление приложения Amadeus', Math.max(10, w - 8), true),
-          color: PALETTE.positive,
-          ...(dividers.length ? { dividers } : {}),
-        },
+        { id: 'upd-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'обновление приложения amadeus', color: PALETTE.positive },
         modalCloseBtn('upd-close', w),
-        ...items,
+        {
+          id: 'upd-ver',
+          type: 'rich',
+          x: 3,
+          y: 2,
+          width: w - 6,
+          runs: [
+            { text: 'текущая: ', color: PALETTE.muted },
+            { text: current, color: PALETTE.amber },
+            { text: '  →  новая: ', color: PALETTE.muted },
+            { text: `v${latest}`, color: PALETTE.green, bold: true },
+          ],
+        },
+        {
+          id: 'upd-win',
+          type: 'button',
+          x: 3,
+          y: 4,
+          text: '[↓ скачать для windows (.exe)]',
+          onActivate: () => dlPlatform('windows', 'Amadeus-Windows.exe'),
+        },
+        {
+          id: 'upd-mac-arm',
+          type: 'button',
+          x: 3,
+          y: 6,
+          text: '[↓ скачать для macos apple silicon (.dmg)]',
+          onActivate: () => dlPlatform('darwin-arm64', 'Amadeus-macOS-arm64.dmg'),
+        },
+        {
+          id: 'upd-mac-x64',
+          type: 'button',
+          x: 3,
+          y: 8,
+          text: '[↓ скачать для macos intel (.dmg)]',
+          onActivate: () => dlPlatform('darwin-x64', 'Amadeus-macOS-x86_64.dmg'),
+        },
+        {
+          id: 'upd-android',
+          type: 'button',
+          x: 3,
+          y: 10,
+          text: '[↓ скачать для android (.apk)]',
+          onActivate: () => dlPlatform('android', 'Amadeus-Android.apk'),
+        },
       ],
     };
   }
@@ -3441,10 +3286,6 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     }
 
     return { id: 'modal-overlay', type: 'overlay', x, y, width: w, height: h, label: 'настройка среды', onDismiss: dismissWs, items };
-  }
-
-  if (m.kind === 'plugin-source' || m.kind === 'plugin-custom') {
-    return buildPluginModalOverlay(ctx, m);
   }
 
   return null;

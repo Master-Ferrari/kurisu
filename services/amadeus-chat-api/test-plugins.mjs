@@ -1,30 +1,24 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
-import { PALETTE } from "./public/modules/constants.js";
-import {
-  PLUGIN_STARTER_TEMPLATES,
-  buildVibeCoderPrompt,
-  checkAmadeusUiCase,
-  comparePluginSemver,
-  parseExportedManifest,
-  sanitizePluginFrameItems,
-  validatePluginSource,
-} from "./public/modules/plugin-rules.js";
-import { rewritePluginImports, createPluginRuntime } from "./public/modules/plugin-runtime.js";
-import { buildPluginsHubPaneItems, buildRunningPluginPaneItems, buildPluginModalOverlay } from "./public/modules/plugins-pane.js";
-import { createPluginsRegistry } from "./plugins-registry.mjs";
+import { createPluginsRegistry, validatePluginName } from "./plugins-registry.mjs";
+import { createPluginRuntime } from "./public/modules/plugin-runtime.js";
+import { buildPluginsPaneItems } from "./public/modules/plugins-pane.js";
+import { resolveExecutionWorkspace } from "./sandbox.mjs";
 import { createChatApiServer } from "./server.mjs";
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const INTERNAL_KEY = "p".repeat(48);
 const ADMIN_OWNER = "332387588";
 const FRIEND_A = "187882872";
 const FRIEND_B = "294817263";
 
-function makeTempDir(prefix = "amadeus-plugins-test-") {
+function makeTempDir(prefix = "amadeus-plugins-v2-") {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
@@ -59,10 +53,10 @@ function makeOpenClawConfig() {
   };
 }
 
-async function apiCall(port, method, urlPath, { owner = FRIEND_A, body = undefined, internalOnly = false } = {}) {
+async function apiCall(port, method, urlPath, { owner = FRIEND_A, body = undefined } = {}) {
   const headers = {
     "x-amadeus-internal-key": INTERNAL_KEY,
-    ...(internalOnly ? {} : owner ? { "x-amadeus-owner": owner } : {}),
+    "x-amadeus-owner": owner,
     ...(body !== undefined ? { "content-type": "application/json" } : {}),
   };
   const res = await fetch(`http://127.0.0.1:${port}${urlPath}`, {
@@ -74,165 +68,147 @@ async function apiCall(port, method, urlPath, { owner = FRIEND_A, body = undefin
   return { status: res.status, data: json };
 }
 
-test("plugin typography case validator enforces Amadeus lowercase/CAPS rules and Kurisu/Amadeus exceptions", () => {
-  assert.equal(checkAmadeusUiCase("таймер фокуса для Amadeus и Kurisu").ok, true);
-  assert.equal(checkAmadeusUiCase("СИНТЕЗАТОР BPM FFT").ok, true);
-  assert.equal(checkAmadeusUiCase("Таймер фокуса").ok, false);
-  assert.equal(checkAmadeusUiCase("привет @Kurisu").ok, false);
-  assert.equal(checkAmadeusUiCase("привет @kurisu").ok, false);
-  assert.equal(comparePluginSemver("1.2.0", "1.1.9"), 1);
-  assert.equal(comparePluginSemver("1.0.0", "1.0.0"), 0);
-  assert.equal(comparePluginSemver("0.9.9", "1.0.0"), -1);
+function callAmadeusMcp(mcpSpec, requests) {
+  return new Promise((resolve, reject) => {
+    const proc = spawn(mcpSpec.command, mcpSpec.args, {
+      env: { ...process.env, ...mcpSpec.envMap },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let out = "";
+    let err = "";
+    proc.stdout.setEncoding("utf8").on("data", (c) => (out += c));
+    proc.stderr.setEncoding("utf8").on("data", (c) => (err += c));
+    proc.once("error", reject);
+    proc.once("close", (code) => {
+      if (code !== 0) return reject(new Error(`MCP exit ${code}: ${err}`));
+      const lines = out
+        .split("\n")
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .map((l) => JSON.parse(l));
+      resolve(lines);
+    });
+    for (const r of requests) proc.stdin.write(JSON.stringify(r) + "\n");
+    proc.stdin.end();
+  });
+}
+
+test("plugins registry starts empty with zero default plugins and validates only plugin name style", () => {
+  const reg = createPluginsRegistry();
+  assert.deepEqual(reg.list(), []);
+
+  assert.equal(validatePluginName("снег на фоне").ok, true);
+  assert.equal(validatePluginName("HUD FPS").ok, true);
+  assert.equal(validatePluginName("тема Kurisu для Amadeus").ok, true);
+  assert.equal(validatePluginName("Мой Плагин").ok, false);
+  assert.equal(validatePluginName("плагин (кнопка)").ok, false);
 });
 
-test("starter templates and builtin showcase plugins all pass strict static design & security validation", () => {
-  for (const [key, code] of Object.entries(PLUGIN_STARTER_TEMPLATES)) {
-    const res = validatePluginSource(code);
-    assert.equal(res.ok, true, `starter template ${key} failed: ${res.errors.join("; ")}`);
-    assert.equal(res.warnings.length, 0, `starter template ${key} had warnings: ${res.warnings.join("; ")}`);
-  }
-
-  const reg = createPluginsRegistry({ seedExamples: true });
-  const listed = reg.list({ viewerOwner: FRIEND_A });
-  assert.ok(listed.plugins.length >= 2);
-  for (const item of listed.plugins) {
-    const bundle = reg.getBundle(item.id, { viewerOwner: FRIEND_A });
-    const check = validatePluginSource(bundle.code);
-    assert.equal(check.ok, true, `builtin plugin ${item.id} failed validation: ${check.errors.join("; ")}`);
-  }
-
-  const prompt = buildVibeCoderPrompt();
-  assert.ok(prompt.includes("export const manifest"));
-  assert.ok(prompt.includes("sdk.palette"));
-});
-
-test("plugin static validator catches bad casing, unbracketed buttons, hex colors, /internal/ and engine tokens", () => {
-  const badCase = `
-    export const manifest = {
-      id: 'bad-case',
-      name: 'Мой Плагин',
-      version: '1.0.0',
-      description: 'описание со скобками (ошибка)',
-    };
-    export default function () { return { renderPane() { return { items: [] }; } }; }
-  `;
-  const r1 = validatePluginSource(badCase);
-  assert.equal(r1.ok, false);
-  assert.ok(r1.errors.some((e) => e.includes("manifest.name")));
-  assert.ok(r1.errors.some((e) => e.includes("скобки")));
-
-  const badHexAndBtn = `
-    export const manifest = {
-      id: 'bad-hex',
-      name: 'тест цветов',
-      version: '1.0.0',
-      description: 'проверка запрета прямых hex цветов и кнопок без скобок',
-    };
-    export default function () {
-      return {
-        renderPane() {
-          return {
-            items: [
-              { id: 't', type: 'text', x: 0, y: 0, text: 'привет', color: '#ff00aa' },
-              { id: 'b', type: 'button', x: 0, y: 1, text: 'нажми меня' },
-            ],
-          };
-        },
-      };
-    }
-  `;
-  const r2 = validatePluginSource(badHexAndBtn);
-  assert.equal(r2.ok, false);
-  assert.ok(r2.errors.some((e) => e.includes("hex-цвета")));
-  assert.ok(r2.errors.some((e) => e.includes("квадратных скобках")));
-
-  const badSecurity = `
-    export const manifest = {
-      id: 'bad-sec',
-      name: 'хак тест',
-      version: '1.0.0',
-      description: 'попытка лезть во внутренние ручки',
-    };
-    export default function () {
-      fetch('/internal/active-runs');
-      const c = document.cookie;
-      const t = 'agy_token';
-      return { renderPane() { return { items: [] }; } };
-    }
-  `;
-  const r3 = validatePluginSource(badSecurity);
-  assert.equal(r3.ok, false);
-  assert.ok(r3.errors.some((e) => e.includes("/internal/")));
-  assert.ok(r3.errors.some((e) => e.includes("document.cookie")));
-  assert.ok(r3.errors.some((e) => e.includes("agy и codex")));
-});
-
-test("runtime sanitizer namespaces & deduplicates IDs, clamps bounds, enforces 2-role button colors, and rewrites root imports", () => {
-  let caughtErr = null;
-  const wrapCallback = (fn) => (...args) => {
-    try {
-      return fn(...args);
-    } catch (err) {
-      caughtErr = err;
-      return null;
-    }
+test("unrestricted JS plugin runtime hot-reloads, cleans up hooks, targets sender clientId, and renders minimal list UI", async () => {
+  const store = new Map();
+  const prevStorage = globalThis.localStorage;
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
   };
 
-  const sanitized = sanitizePluginFrameItems(
-    [
-      { id: "dup", type: "button", x: 2, y: 1, text: "пуск", color: "#123456", intent: "weird", onActivate: () => { throw new Error("boom"); } },
-      { id: "dup", type: "text", x: 5, y: 2, width: 999, text: "строка", color: "#abcdef" },
-      { id: "out", type: "text", x: 100, y: 2, width: 10, text: "за пределами" },
-      { id: "console-try", type: "console", x: 0, y: 0, width: 10, height: 5 },
-      { id: "frame", type: "pluginFrame", x: 0, y: 3, width: 20, height: 10, html: "<div>привет</div>" },
-    ],
-    {
-      pluginId: "demo",
-      paneKey: "2",
-      offsetX: 1,
-      offsetY: 3,
-      maxW: 30,
-      maxH: 10,
-      PALETTE,
-      wrapCallback,
+  try {
+    let cleanupCount = 0;
+    globalThis.__pluginTestCleanup = () => { cleanupCount++; };
+
+    const makeRuntime = () =>
+      createPluginRuntime({
+        api: async () => ({ plugins: [{ id: "cat-only", name: "чужой мод", authorName: "@friend", updatedAt: 1700000000000 }] }),
+        draw: () => {},
+        showNotice: () => {},
+        getHostContext: () => ({ PALETTE: { positive: "#ffb4d1" } }),
+      });
+
+    const rtDesktop = makeRuntime();
+    const rtPhone = makeRuntime();
+
+    // Unrestricted JS module (hex colors, globals, onDraw, cleanup — anything JS can do)
+    const arbitraryJs = `
+      const customHex = '#ff00aa';
+      export default function (amadeus) {
+        amadeus.storage.set('color', customHex);
+        amadeus.onDraw((items) => {
+          items.push({ id: 'snow-badge', type: 'text', x: 1, y: 0, width: 6, text: 'снег' });
+        });
+        return () => { globalThis.__pluginTestCleanup(); };
+      }
+    `;
+
+    // Targeted SSE apply: only desktop ('cli_desk') applies, phone ('cli_phone') ignores
+    await rtDesktop.handleSseEvent(
+      {
+        action: "apply",
+        targetClientId: "cli_desk",
+        plugin: { id: "snow-fx", name: "снег на фоне", authorName: "@me", updatedAt: 1700000500000, code: arbitraryJs },
+      },
+      "cli_desk"
+    );
+    await rtPhone.handleSseEvent(
+      {
+        action: "apply",
+        targetClientId: "cli_desk",
+        plugin: { id: "snow-fx", name: "снег на фоне", authorName: "@me", updatedAt: 1700000500000, code: arbitraryJs },
+      },
+      "cli_phone"
+    );
+
+    assert.equal(rtDesktop.getUnifiedList().some((p) => p.id === "snow-fx" && p.installed), true);
+    assert.equal(rtPhone.getUnifiedList().some((p) => p.id === "snow-fx" && p.installed), false);
+
+    // Draw hook runs
+    const frameItems = [];
+    rtDesktop.runDrawHooks(frameItems, { screen: "main", cols: 80, rows: 24 });
+    assert.equal(frameItems.length, 1);
+    assert.equal(frameItems[0].id, "snow-badge");
+
+    // Hot re-apply tears down previous instance cleanly (no duplicate hooks!)
+    await rtDesktop.handleSseEvent(
+      {
+        action: "apply",
+        targetClientId: "", // empty targetClientId (e.g. Telegram fallback) applies too
+        plugin: { id: "snow-fx", name: "снег на фоне", authorName: "@me", updatedAt: 1700000600000, code: arbitraryJs },
+      },
+      "cli_desk"
+    );
+    assert.equal(cleanupCount, 1);
+    const frameItems2 = [];
+    rtDesktop.runDrawHooks(frameItems2, { screen: "main", cols: 80, rows: 24 });
+    assert.equal(frameItems2.length, 1);
+
+    // Disable stops hook and calls cleanup
+    await rtDesktop.setEnabled("snow-fx", false);
+    assert.equal(cleanupCount, 2);
+    const frameItems3 = [];
+    rtDesktop.runDrawHooks(frameItems3, { screen: "main", cols: 80, rows: 24 });
+    assert.equal(frameItems3.length, 0);
+
+    // Minimal unified UI list shows only name, author, update date, and minimal buttons
+    await rtDesktop.refreshCatalog();
+    for (const width of [30, 100]) {
+      const uiItems = buildPluginsPaneItems({ pluginRuntime: rtDesktop }, { paneId: 1 }, width, 24, 0, 0, null);
+      const scroll = uiItems.find((i) => i.id === "scroll-plugins");
+      assert.ok(scroll);
+      assert.ok(scroll.items.some((i) => i.id === "plg-tgl-snow-fx"));
+      assert.ok(scroll.items.some((i) => i.id === "plg-rm-snow-fx"));
+      assert.ok(scroll.items.some((i) => i.id === "plg-inst-cat-only"));
+      assert.equal(scroll.items.some((i) => String(i.text || "").includes("открыть")), false);
     }
-  );
-
-  // 'out' (x >= maxW) and 'console-try' (disallowed type) must be dropped
-  assert.equal(sanitized.length, 3);
-  assert.equal(sanitized[0].id, "plg:2:demo:dup");
-  assert.equal(sanitized[1].id, "plg:2:demo:dup-1");
-  assert.notEqual(sanitized[0].id, sanitized[1].id);
-
-  // Button bracketed & invalid hex color replaced with PALETTE.muted & invalid intent stripped
-  assert.equal(sanitized[0].text, "[пуск]");
-  assert.equal(sanitized[0].color, PALETTE.muted);
-  assert.equal(sanitized[0].intent, undefined);
-
-  // Callback wrapped in error boundary
-  sanitized[0].onActivate();
-  assert.equal(caughtErr?.message, "boom");
-
-  // Clamped width & height
-  assert.equal(sanitized[1].x, 6);
-  assert.equal(sanitized[1].width, 25); // maxW(30) - localX(5)
-  assert.equal(sanitized[2].height, 7); // maxH(10) - localY(3)
-  assert.ok(sanitized[2].srcdoc.includes("--amadeus-positive"));
-
-  // Root-relative /app/ import rewrite for Blob ES modules
-  const rewritten = rewritePluginImports("import { textWidth } from '/app/framemono/grid.js';", "https://amadeus.example");
-  assert.equal(rewritten, "import { textWidth } from 'https://amadeus.example/app/framemono/grid.js';");
-
-  // Object.freeze manifest parsing works
-  const frozenParsed = parseExportedManifest("export const manifest = Object.freeze({ id: 'ok-id', name: 'тест' });");
-  assert.equal(frozenParsed.ok, true);
-  assert.equal(frozenParsed.manifest.id, "ok-id");
+  } finally {
+    delete globalThis.__pluginTestCleanup;
+    globalThis.localStorage = prevStorage;
+  }
 });
 
-test("plugins marketplace HTTP endpoints enforce auth, author ownership, semver updates, unique downloads, and admin rights", async (t) => {
+test("internal amadeus MCP plugin commands: read_plugin_guide, apply_plugin, publish_plugin, list_plugins, remove_plugin", async (t) => {
   const tmpDir = makeTempDir();
   const pluginsDir = path.join(tmpDir, "plugins");
-  const { server, shutdown } = createChatApiServer({
+  const { server, db, eventBus, pcWorkspaceProxy, shutdown } = createChatApiServer({
     openclawConfig: makeOpenClawConfig(),
     dbPath: path.join(tmpDir, "amadeus.db"),
     pluginsDir,
@@ -248,215 +224,120 @@ test("plugins marketplace HTTP endpoints enforce auth, author ownership, semver 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  // 1. Unauthenticated caller rejected
-  const unauth = await apiCall(port, "GET", "/app/api/plugins", { internalOnly: true });
-  assert.equal(unauth.status, 401);
+  // Catalog starts empty
+  const initRes = await apiCall(port, "GET", "/app/api/plugins", { owner: FRIEND_A });
+  assert.equal(initRes.status, 200);
+  assert.deepEqual(initRes.data.plugins, []);
 
-  // 2. Authenticated friend sees seeded catalog
-  const initialList = await apiCall(port, "GET", "/app/api/plugins", { owner: FRIEND_A });
-  assert.equal(initialList.status, 200);
-  assert.ok(initialList.data.plugins.some((p) => p.id === "focus-timer"));
-  assert.ok(initialList.data.plugins.some((p) => p.id === "wave-lab"));
+  // Create calling dialog for Friend A and Friend B to obtain scoped amadeus MCP env
+  const sessA = db.createSession(FRIEND_A, { engine: "agy", title: "тест плагина" });
+  const sessB = db.createSession(FRIEND_B, { engine: "codex", title: "чат друга" });
+  const pcApiUrl = `http://127.0.0.1:${port}/internal/pc-tools`;
+  const mcpA = resolveExecutionWorkspace({
+    session: sessA,
+    userBase: path.join(tmpDir, "repos"),
+    pcWorkspaceProxy,
+    pcApiUrl,
+  }).mcpAmadeus;
+  const mcpB = resolveExecutionWorkspace({
+    session: sessB,
+    userBase: path.join(tmpDir, "repos"),
+    pcWorkspaceProxy,
+    pcApiUrl,
+  }).mcpAmadeus;
 
-  // 3. Friend A publishes a new valid vibe-coded plugin
-  const makeCode = (version, desc = "карманный генератор идей для друзей") => `
-export const manifest = {
-  id: 'idea-dice',
-  name: 'кубик идей',
-  version: '${version}',
-  description: '${desc}',
-  tags: ['игры', 'вайбкод'],
-  renderMode: 'framemono',
-  surfaces: { pane: true },
-};
-export default function (sdk) {
-  return {
-    renderPane(ctx) {
-      return {
-        items: [
-          { id: 'btn', type: 'button', x: 1, y: 1, text: '[бросить кубик]', intent: 'positive', onActivate: () => sdk.redraw() },
-        ],
-      };
+  // Capture SSE plugin events emitted for Friend A
+  const eventsA = [];
+  const mockRes = {
+    writeHead() {},
+    write(chunk) {
+      const m = String(chunk).match(/event: plugins\ndata: ([^\n]+)/);
+      if (m) eventsA.push(JSON.parse(m[1]));
     },
+    on() {},
   };
-}
-`;
+  const detachA = eventBus.attachClient(FRIEND_A, { headers: {}, on() {} }, mockRes);
+  t.after(detachA);
 
-  const pub1 = await apiCall(port, "POST", "/app/api/plugins/publish", {
-    owner: FRIEND_A,
-    body: { code: makeCode("1.0.0") },
-  });
-  assert.equal(pub1.status, 200);
-  assert.equal(pub1.data.ok, true);
-  assert.equal(pub1.data.isUpdate, false);
-  assert.equal(pub1.data.plugin.id, "idea-dice");
-  assert.equal(pub1.data.plugin.downloads, 1);
+  const rawCodeV1 = "export default function (amadeus) { window.__v = 1; }";
+  const rawCodeV2 = "export default function (amadeus) { window.__v = 2; }";
 
-  // 4. Friend B installs Friend A's plugin -> unique download counter increments to 2 (and stays 2 on repeat download)
-  const dl1 = await apiCall(port, "GET", "/app/api/plugins/bundle?id=idea-dice&install=1", { owner: FRIEND_B });
-  assert.equal(dl1.status, 200);
-  assert.equal(dl1.data.plugin.downloads, 2);
-  assert.ok(dl1.data.plugin.code.includes("idea-dice"));
-
-  const dlRepeat = await apiCall(port, "GET", "/app/api/plugins/bundle?id=idea-dice&install=1", { owner: FRIEND_B });
-  assert.equal(dlRepeat.data.plugin.downloads, 2);
-
-  // 5. Friend B cannot overwrite or delete Friend A's plugin
-  const hijack = await apiCall(port, "POST", "/app/api/plugins/publish", {
-    owner: FRIEND_B,
-    body: { code: makeCode("1.1.0") },
-  });
-  assert.equal(hijack.status, 400);
-  assert.ok(hijack.data.error.includes("уже опубликован"));
-
-  const forbiddenDel = await apiCall(port, "POST", "/app/api/plugins/delete", {
-    owner: FRIEND_B,
-    body: { id: "idea-dice" },
-  });
-  assert.equal(forbiddenDel.status, 403);
-
-  // 6. Friend A must bump semver to update their own plugin
-  const sameVer = await apiCall(port, "POST", "/app/api/plugins/publish", {
-    owner: FRIEND_A,
-    body: { code: makeCode("1.0.0", "обновление без повышения версии") },
-  });
-  assert.equal(sameVer.status, 400);
-
-  const validUpdate = await apiCall(port, "POST", "/app/api/plugins/publish", {
-    owner: FRIEND_A,
-    body: { code: makeCode("1.1.0", "добавлены новые грани кубика") },
-  });
-  assert.equal(validUpdate.status, 200);
-  assert.equal(validUpdate.data.isUpdate, true);
-  assert.equal(validUpdate.data.plugin.version, "1.1.0");
-  assert.equal(validUpdate.data.plugin.downloads, 2);
-
-  // 7. Admin can delete any plugin (including builtin showcase), and deleted builtin stays deleted across disk reloads
-  const adminDelBuiltin = await apiCall(port, "POST", "/app/api/plugins/delete", {
-    owner: ADMIN_OWNER,
-    body: { id: "wave-lab" },
-  });
-  assert.equal(adminDelBuiltin.status, 200);
-
-  const reloadedRegistry = createPluginsRegistry({ pluginsDir, seedExamples: true });
-  const reloadedIds = reloadedRegistry.list({ viewerOwner: FRIEND_A }).plugins.map((p) => p.id);
-  assert.ok(reloadedIds.includes("idea-dice"));
-  assert.ok(!reloadedIds.includes("wave-lab"));
-});
-
-test("client plugin runtime executes real ES module, isolates Error Boundary, and builds valid FrameMono hub/pane items", async () => {
-  // Mock minimal localStorage for device-local plugin store
-  const store = new Map();
-  const prevStorage = globalThis.localStorage;
-  globalThis.localStorage = {
-    getItem: (k) => (store.has(k) ? store.get(k) : null),
-    setItem: (k, v) => store.set(k, String(v)),
-    removeItem: (k) => store.delete(k),
-  };
-  try {
-    let openedPaneId = "";
-    const runtime = createPluginRuntime({
-      api: async () => ({ plugins: [] }),
-      draw: () => {},
-      showNotice: () => {},
-      openPluginPane: (id) => { openedPaneId = id; },
-    });
-
-    const okDraft = await runtime.installLocalDraft(PLUGIN_STARTER_TEMPLATES.framemono, { openAfter: true });
-    assert.equal(okDraft, true);
-    assert.equal(openedPaneId, "my-grid-tool");
-    assert.equal(runtime.listInstalled().length, 1);
-
-    const paneCtx = {
-      pluginRuntime: runtime,
-      state: { cols: 100, rows: 40, copiedCodeKey: null, modal: null },
-      draw: () => {},
-      showNotice: () => {},
-      openPluginsView: () => {},
-      openPluginPane: () => {},
-      openInNewPane: () => {},
-      openPluginSourceModal: () => {},
-      pickPluginJsFile: () => {},
-      downloadPluginJsFile: () => {},
-      startPluginVibeCodingChat: () => {},
-      copyCode: () => {},
-    };
-
-    // Running plugin pane renders valid integer-coordinate items with unique IDs
-    const runItems = buildRunningPluginPaneItems(
-      paneCtx,
-      { paneId: 1, activePluginId: "my-grid-tool" },
-      60,
-      24,
-      0,
-      0,
-      null,
-      true
-    );
-    const runIds = new Set();
-    for (const it of runItems) {
-      assert.ok(it.id && !runIds.has(it.id), `duplicate id in running plugin pane: ${it.id}`);
-      runIds.add(it.id);
-      assert.equal(Number.isInteger(it.x), true);
-      assert.equal(Number.isInteger(it.y), true);
-    }
-
-    // All 4 hub tabs render cleanly on both narrow (30 cols) and wide (110 cols) panes
-    for (const tab of ["catalog", "installed", "studio", "rules"]) {
-      runtime.state.tab = tab;
-      for (const width of [30, 110]) {
-        const hubItems = buildPluginsHubPaneItems(paneCtx, { paneId: 1 }, width, 28, 3, 0, null);
-        const ids = new Set();
-        for (const it of hubItems) {
-          assert.ok(it.id && !ids.has(it.id), `duplicate id in hub tab ${tab} (w=${width}): ${it.id}`);
-          ids.add(it.id);
-          assert.equal(Number.isInteger(it.x), true);
-          assert.equal(Number.isInteger(it.y), true);
-        }
-      }
-    }
-
-    // Source modal builds valid overlay
-    const srcModal = buildPluginModalOverlay(paneCtx, {
-      kind: "plugin-source",
-      id: "my-grid-tool",
-      name: "моя утилита",
-      version: "1.0.0",
-      code: PLUGIN_STARTER_TEMPLATES.framemono,
-    });
-    assert.equal(srcModal?.type, "overlay");
-
-    // Broken plugin triggers Error Boundary instead of throwing during render
-    const brokenCode = `
-export const manifest = {
-  id: 'crash-test',
-  name: 'краш тест',
-  version: '1.0.0',
-  description: 'проверка защитного контура ошибки рендера',
-};
-export default function () {
-  return {
-    renderPane() {
-      throw new Error('случайный баг вайбкода');
+  const responsesA = await callAmadeusMcp(mcpA, [
+    { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "read_plugin_guide", arguments: {} } },
+    {
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: "apply_plugin", arguments: { id: "matrix-rain", name: "дождь матрицы", code: rawCodeV1 } },
     },
-  };
-}
-`;
-    await runtime.installLocalDraft(brokenCode, { openAfter: false });
-    const brokenItems = buildRunningPluginPaneItems(
-      paneCtx,
-      { paneId: 1, activePluginId: "crash-test" },
-      60,
-      22,
-      0,
-      0,
-      null,
-      true
-    );
-    assert.ok(brokenItems.some((i) => i.id === "plg-run-reload"));
-    assert.ok(brokenItems.some((i) => typeof i.text === "string" && i.text.includes("случайный баг вайбкода")));
-  } finally {
-    globalThis.localStorage = prevStorage;
-  }
-});
+    {
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: { name: "publish_plugin", arguments: { id: "matrix-rain", name: "дождь матрицы", code: rawCodeV1 } },
+    },
+    {
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: { name: "publish_plugin", arguments: { id: "matrix-rain", name: "дождь матрицы", code: rawCodeV2 } },
+    },
+    {
+      jsonrpc: "2.0",
+      id: 5,
+      method: "tools/call",
+      params: { name: "list_plugins", arguments: { id: "matrix-rain" } },
+    },
+  ]);
 
+  assert.match(responsesA[0].result.content[0].text, /apply_plugin/);
+  const applyRes = JSON.parse(responsesA[1].result.content[0].text);
+  assert.equal(applyRes.ok, true);
+  assert.equal(applyRes.applied, true);
+
+  const pub1 = JSON.parse(responsesA[2].result.content[0].text);
+  assert.equal(pub1.ok, true);
+  assert.equal(pub1.isUpdate, false);
+
+  const pub2 = JSON.parse(responsesA[3].result.content[0].text);
+  assert.equal(pub2.ok, true);
+  assert.equal(pub2.isUpdate, true);
+
+  const inspected = JSON.parse(responsesA[4].result.content[0].text);
+  assert.equal(inspected.ok, true);
+  assert.equal(inspected.plugin.code, rawCodeV2);
+
+  assert.ok(eventsA.some((e) => e.action === "apply" && e.plugin?.id === "matrix-rain"));
+  assert.ok(eventsA.some((e) => e.action === "catalog_changed"));
+
+  // Friend B can install from catalog by id via apply_plugin, but CANNOT overwrite or delete Friend A's catalog plugin
+  const responsesB = await callAmadeusMcp(mcpB, [
+    { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "apply_plugin", arguments: { id: "matrix-rain" } } },
+    {
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: "publish_plugin", arguments: { id: "matrix-rain", name: "чужой захват", code: "export default () => {}" } },
+    },
+    {
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: { name: "remove_plugin", arguments: { id: "matrix-rain", scope: "catalog" } },
+    },
+  ]);
+
+  assert.equal(JSON.parse(responsesB[0].result.content[0].text).ok, true);
+  assert.equal(JSON.parse(responsesB[1].result.content[0].text).ok, false);
+  assert.equal(JSON.parse(responsesB[2].result.content[0].text).ok, false);
+
+  // Author Friend A removes their plugin from both device & shared catalog
+  const rmRes = await callAmadeusMcp(mcpA, [
+    { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "remove_plugin", arguments: { id: "matrix-rain", scope: "both" } } },
+  ]);
+  assert.equal(JSON.parse(rmRes[0].result.content[0].text).ok, true);
+  assert.ok(eventsA.some((e) => e.action === "remove_local" && e.id === "matrix-rain"));
+
+  const afterDel = await apiCall(port, "GET", "/app/api/plugins", { owner: FRIEND_A });
+  assert.deepEqual(afterDel.data.plugins, []);
+});

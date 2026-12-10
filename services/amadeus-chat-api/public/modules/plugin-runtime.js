@@ -1,21 +1,14 @@
-import { fitText, textWidth, wrapWords } from '../framemono/grid.js';
-import { PALETTE } from './constants.js';
-import {
-  MAX_PLUGIN_STORAGE_BYTES,
-  PLUGIN_STARTER_TEMPLATES,
-  comparePluginSemver,
-  sanitizePluginFrameItems,
-  utf8ByteLength,
-  validatePluginSource,
-} from './plugin-rules.js';
+// Device-local unrestricted JS plugin loader & catalog client for Amadeus.
+// Each device stores its own installed JS modules in IndexedDB (with localStorage fallback)
+// and runs them directly via native ES module dynamic import().
 
-const INDEX_STORAGE_KEY = 'amadeus.devicePluginsIndex.v1';
-const CODE_FALLBACK_PREFIX = 'amadeus.devicePluginCode.v1.';
-const KV_STORAGE_PREFIX = 'amadeus.pluginData.v1.';
-const IDB_NAME = 'amadeus_device_plugins_v1';
-const IDB_STORE = 'bundles';
+const INDEX_STORAGE_KEY = 'amadeus.devicePlugins.v2';
+const CODE_FALLBACK_PREFIX = 'amadeus.devicePluginCode.v2.';
+const KV_STORAGE_PREFIX = 'amadeus.pluginKv.v2.';
+const IDB_NAME = 'amadeus_device_plugins_v2';
+const IDB_STORE = 'modules';
 
-function openBundlesDb() {
+function openModulesDb() {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
   return new Promise((resolve) => {
     try {
@@ -34,8 +27,8 @@ function openBundlesDb() {
   });
 }
 
-async function idbPutCode(id, code) {
-  const db = await openBundlesDb();
+async function saveLocalCode(id, code) {
+  const db = await openModulesDb();
   if (db) {
     const ok = await new Promise((resolve) => {
       try {
@@ -61,8 +54,8 @@ async function idbPutCode(id, code) {
   }
 }
 
-async function idbGetCode(id) {
-  const db = await openBundlesDb();
+async function readLocalCode(id) {
+  const db = await openModulesDb();
   if (db) {
     const found = await new Promise((resolve) => {
       try {
@@ -84,9 +77,9 @@ async function idbGetCode(id) {
   }
 }
 
-async function idbDeleteCode(id) {
+async function deleteLocalCode(id) {
   try { localStorage.removeItem(CODE_FALLBACK_PREFIX + id); } catch {}
-  const db = await openBundlesDb();
+  const db = await openModulesDb();
   if (!db) return;
   await new Promise((resolve) => {
     try {
@@ -101,18 +94,20 @@ async function idbDeleteCode(id) {
   db.close?.();
 }
 
-function readIndexFromStorage() {
+function readIndex() {
   try {
     const raw = localStorage.getItem(INDEX_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((x) => x && typeof x.id === 'string' && x.manifest) : [];
+    return Array.isArray(parsed)
+      ? parsed.filter((x) => x && typeof x.id === 'string' && typeof x.name === 'string')
+      : [];
   } catch {
     return [];
   }
 }
 
-function writeIndexToStorage(list) {
+function writeIndex(list) {
   try {
     localStorage.setItem(INDEX_STORAGE_KEY, JSON.stringify(list));
   } catch {}
@@ -133,19 +128,17 @@ function encodeBase64Utf8(str) {
   return btoa(bin);
 }
 
-async function importEsModuleSource(code, id, version) {
-  const rewritten =
-    rewritePluginImports(code) + `\n//# sourceURL=amadeus-plugin://${id}@${version || '0.0.0'}.mjs\n`;
+async function dynamicImportSource(code, id, nonce) {
+  const source =
+    rewritePluginImports(code) + `\n//# sourceURL=amadeus-plugin://${id}.${nonce}.mjs\n`;
   if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
-    const blob = new Blob([rewritten], { type: 'text/javascript' });
+    const blob = new Blob([source], { type: 'text/javascript' });
     const url = URL.createObjectURL(blob);
     try {
       return await import(/* @vite-ignore */ url);
     } catch (blobErr) {
-      // Fallback to data URL in case a WebView blocks blob: module imports
       try {
-        const dataUrl = `data:text/javascript;base64,${encodeBase64Utf8(rewritten)}`;
-        return await import(/* @vite-ignore */ dataUrl);
+        return await import(/* @vite-ignore */ `data:text/javascript;base64,${encodeBase64Utf8(source)}`);
       } catch {
         throw blobErr;
       }
@@ -153,811 +146,370 @@ async function importEsModuleSource(code, id, version) {
       URL.revokeObjectURL(url);
     }
   }
-  const dataUrl = `data:text/javascript;base64,${encodeBase64Utf8(rewritten)}`;
-  return import(/* @vite-ignore */ dataUrl);
+  return import(/* @vite-ignore */ `data:text/javascript;base64,${encodeBase64Utf8(source)}`);
 }
 
-function createPluginKvStorage(pluginId) {
-  const storageKey = KV_STORAGE_PREFIX + pluginId;
-  let cache = null;
-
-  function loadMap() {
-    if (cache) return cache;
+function createPluginStorage(pluginId) {
+  const key = KV_STORAGE_PREFIX + pluginId;
+  const readMap = () => {
     try {
-      const raw = localStorage.getItem(storageKey);
-      const parsed = raw ? JSON.parse(raw) : {};
-      cache = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+      const parsed = JSON.parse(localStorage.getItem(key) || '{}');
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
     } catch {
-      cache = {};
+      return {};
     }
-    return cache;
-  }
-
-  function flushMap(next) {
-    const serialized = JSON.stringify(next);
-    if (utf8ByteLength(serialized) > MAX_PLUGIN_STORAGE_BYTES) {
-      throw new Error('превышен лимит локального хранилища плагина 512 КБ');
-    }
-    cache = next;
-    try {
-      localStorage.setItem(storageKey, serialized);
-    } catch {
-      throw new Error('не удалось сохранить данные в локальное хранилище устройства');
-    }
-  }
-
+  };
+  const writeMap = (next) => {
+    localStorage.setItem(key, JSON.stringify(next));
+  };
   return {
-    get(key, fallback = null) {
-      const map = loadMap();
-      const k = String(key ?? '');
-      return Object.hasOwn(map, k) ? map[k] : fallback;
+    get(k, fallback = null) {
+      const m = readMap();
+      return Object.hasOwn(m, String(k)) ? m[String(k)] : fallback;
     },
-    set(key, value) {
-      const map = { ...loadMap(), [String(key ?? '')]: value };
-      flushMap(map);
-      return value;
+    set(k, v) {
+      const m = readMap();
+      m[String(k)] = v;
+      writeMap(m);
+      return v;
     },
-    remove(key) {
-      const map = { ...loadMap() };
-      delete map[String(key ?? '')];
-      flushMap(map);
+    remove(k) {
+      const m = readMap();
+      delete m[String(k)];
+      writeMap(m);
     },
     clear() {
-      cache = {};
-      try { localStorage.removeItem(storageKey); } catch {}
-    },
-    keys() {
-      return Object.keys(loadMap());
-    },
-    usedBytes() {
-      try {
-        return utf8ByteLength(localStorage.getItem(storageKey) || '');
-      } catch {
-        return 0;
-      }
+      try { localStorage.removeItem(key); } catch {}
     },
   };
 }
 
 export function createPluginRuntime(host) {
-  // host provides: { api, draw, showNotice, getState, getActiveTheme, getActiveFont,
-  //                  openPluginPane, openPluginModal, closePluginModal,
-  //                  getActiveChatSnapshot, insertIntoComposer, sendToSelfChat, copyText, isSfxEnabled }
-  /** @type {Map<string, object>} id -> installed metadata */
+  /** @type {Map<string, { id: string, name: string, authorName: string, sha256: string, updatedAt: number, enabled: boolean }>} */
   const installed = new Map();
-  /** @type {Map<string, object>} id -> live runtime instance record */
-  const live = new Map();
+  /** @type {Map<string, { cleanups: Set<Function>, drawHooks: Set<Function> }>} */
+  const active = new Map();
+  let importNonce = 1;
 
   const state = {
-    tab: 'catalog', // 'catalog' | 'installed' | 'studio' | 'rules'
-    searchQuery: '',
     catalog: [],
     catalogLoading: false,
-    catalogError: '',
     installingId: '',
-    publishing: false,
-    validating: false,
-    studioCode: PLUGIN_STARTER_TEMPLATES.framemono,
-    studioValidation: null,
-    studioNotice: '',
   };
 
-  let audioCtx = null;
-  let redrawRaf = null;
-
-  function scheduleRedraw() {
-    if (redrawRaf !== null) return;
-    if (typeof requestAnimationFrame === 'function') {
-      redrawRaf = requestAnimationFrame(() => {
-        redrawRaf = null;
-        host.draw();
-      });
-    } else {
-      host.draw();
-    }
+  function persistIndex() {
+    writeIndex([...installed.values()]);
   }
 
-  function playBeep({ freq = 660, durationMs = 110, type = 'sine' } = {}) {
-    if (!host.isSfxEnabled?.()) return;
-    try {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) return;
-      if (!audioCtx) audioCtx = new Ctx();
-      if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
-      const osc = audioCtx.createOscillator();
-      const gain = audioCtx.createGain();
-      osc.type = ['sine', 'triangle', 'square', 'sawtooth'].includes(type) ? type : 'sine';
-      osc.frequency.value = Math.max(120, Math.min(2400, Number(freq) || 660));
-      const now = audioCtx.currentTime;
-      const dur = Math.max(0.03, Math.min(0.8, (Number(durationMs) || 110) / 1000));
-      gain.gain.setValueAtTime(0.055, now);
-      gain.gain.exponentialRampToValueAtTime(0.0008, now + dur);
-      osc.connect(gain);
-      gain.connect(audioCtx.destination);
-      osc.start(now);
-      osc.stop(now + dur);
-    } catch {}
-  }
-
-  function persistInstalledIndex() {
-    const arr = [...installed.values()].map((item) => ({
-      id: item.id,
-      manifest: item.manifest,
-      version: item.version,
-      authorName: item.authorName || 'локально',
-      sha256: item.sha256 || '',
-      sizeBytes: item.sizeBytes || 0,
-      installedAt: item.installedAt || Date.now(),
-      updatedAt: item.updatedAt || Date.now(),
-      enabled: item.enabled !== false,
-      pinSidebar: Boolean(item.pinSidebar),
-      isLocalDraft: Boolean(item.isLocalDraft),
-    }));
-    writeIndexToStorage(arr);
-  }
-
-  function disposeLivePlugin(id) {
-    const rec = live.get(id);
+  function teardownPlugin(id) {
+    const rec = active.get(id);
     if (!rec) return;
-    live.delete(id);
-    for (const timerId of rec.intervals) clearInterval(timerId);
-    for (const timerId of rec.timeouts) clearTimeout(timerId);
-    rec.intervals.clear();
-    rec.timeouts.clear();
-    for (const fn of rec.disposers) {
-      try { fn(); } catch {}
-    }
-    rec.disposers.clear();
-    try {
-      rec.instance?.unmount?.();
-    } catch {}
-  }
-
-  function recordRuntimeError(id, err) {
-    const msg = String(err?.message || err || 'неизвестная ошибка');
-    const rec = live.get(id);
-    if (rec) rec.error = msg;
-    else {
-      live.set(id, {
-        id,
-        status: 'error',
-        error: msg,
-        instance: null,
-        intervals: new Set(),
-        timeouts: new Set(),
-        disposers: new Set(),
-        kv: createPluginKvStorage(id),
-        localState: {},
-      });
-    }
-    scheduleRedraw();
-  }
-
-  function makeErrorBoundary(id, fn) {
-    return (...args) => {
+    active.delete(id);
+    rec.drawHooks.clear();
+    for (const fn of [...rec.cleanups].reverse()) {
       try {
-        const out = fn(...args);
-        if (out && typeof out.then === 'function') {
-          return out.catch((err) => recordRuntimeError(id, err));
-        }
-        return out;
+        fn();
       } catch (err) {
-        recordRuntimeError(id, err);
-        return undefined;
+        console.error(`[amadeus plugin:${id}] cleanup error:`, err);
       }
-    };
+    }
+    rec.cleanups.clear();
   }
 
-  async function activatePlugin(id) {
-    const meta = installed.get(id);
-    if (!meta || meta.enabled === false) {
-      disposeLivePlugin(id);
-      return false;
-    }
-    disposeLivePlugin(id);
-
-    const kv = createPluginKvStorage(id);
-    const rec = {
-      id,
-      status: 'loading',
-      error: '',
-      instance: null,
-      intervals: new Set(),
-      timeouts: new Set(),
-      disposers: new Set(),
-      kv,
-      localState: {},
-    };
-    live.set(id, rec);
-
-    const code = await idbGetCode(id);
-    if (typeof code !== 'string' || !code.trim()) {
-      rec.status = 'error';
-      rec.error = 'код модуля не найден в локальном хранилище устройства';
-      scheduleRedraw();
-      return false;
-    }
-
-    const sdk = Object.freeze({
-      id,
-      manifest: meta.manifest,
-      palette: PALETTE,
-      getTheme: () => host.getActiveTheme?.() || null,
-      ui: Object.freeze({
-        textWidth,
-        fitText,
-        wrapWords,
-      }),
-      storage: kv,
-      get state() {
-        return rec.localState;
+  function buildPluginHandle(meta, rec) {
+    const baseHost = host.getHostContext();
+    const storage = createPluginStorage(meta.id);
+    return {
+      ...baseHost,
+      id: meta.id,
+      name: meta.name,
+      storage,
+      onCleanup(fn) {
+        if (typeof fn === 'function') rec.cleanups.add(fn);
+        return () => rec.cleanups.delete(fn);
       },
-      setState(patch) {
-        if (patch && typeof patch === 'object') {
-          rec.localState = { ...rec.localState, ...patch };
-          scheduleRedraw();
-        }
-        return rec.localState;
+      onDraw(fn) {
+        if (typeof fn !== 'function') return () => {};
+        rec.drawHooks.add(fn);
+        return () => rec.drawHooks.delete(fn);
       },
-      redraw: () => scheduleRedraw(),
-      notify: (text) => host.showNotice?.(String(text ?? '').slice(0, 140)),
-      beep: (opts) => playBeep(opts),
-      openPane: ({ newPane = false } = {}) => host.openPluginPane?.(id, { newPane }),
-      openModal: (data = {}) => host.openPluginModal?.(id, data),
-      closeModal: () => host.closePluginModal?.(id),
+      addStyle(cssText) {
+        if (typeof document === 'undefined') return null;
+        const el = document.createElement('style');
+        el.dataset.amadeusPlugin = meta.id;
+        el.textContent = String(cssText ?? '');
+        document.head.appendChild(el);
+        rec.cleanups.add(() => el.remove());
+        return el;
+      },
+      mountDom(el, parent = typeof document !== 'undefined' ? document.body : null) {
+        if (!el || !parent) return el;
+        parent.appendChild(el);
+        rec.cleanups.add(() => el.remove());
+        return el;
+      },
       setInterval(fn, ms) {
-        if (typeof fn !== 'function') return null;
-        const safe = makeErrorBoundary(id, fn);
-        const t = setInterval(safe, Math.max(16, Number(ms) || 1000));
-        rec.intervals.add(t);
+        const t = setInterval(fn, ms);
+        rec.cleanups.add(() => clearInterval(t));
         return t;
-      },
-      clearInterval(t) {
-        rec.intervals.delete(t);
-        clearInterval(t);
       },
       setTimeout(fn, ms) {
-        if (typeof fn !== 'function') return null;
-        const safe = makeErrorBoundary(id, () => {
-          rec.timeouts.delete(t);
-          fn();
-        });
-        const t = setTimeout(safe, Math.max(0, Number(ms) || 0));
-        rec.timeouts.add(t);
+        const t = setTimeout(fn, ms);
+        rec.cleanups.add(() => clearTimeout(t));
         return t;
       },
-      clearTimeout(t) {
-        rec.timeouts.delete(t);
-        clearTimeout(t);
+      addEventListener(target, type, listener, options) {
+        if (!target?.addEventListener) return () => {};
+        target.addEventListener(type, listener, options);
+        const off = () => target.removeEventListener(type, listener, options);
+        rec.cleanups.add(off);
+        return off;
       },
-      onDispose(fn) {
-        if (typeof fn === 'function') rec.disposers.add(fn);
-      },
-      chat: Object.freeze({
-        getActiveSession: () => host.getActiveChatSnapshot?.()?.session || null,
-        getMessages: () => host.getActiveChatSnapshot?.()?.messages || [],
-        insertIntoComposer: (text, opts) => host.insertIntoComposer?.(String(text ?? ''), opts),
-        sendToSelfChat: (text) => host.sendToSelfChat?.(String(text ?? '')),
-        copyText: (text) => host.copyText?.(String(text ?? '')),
-      }),
-    });
+    };
+  }
+
+  async function runPlugin(id) {
+    const meta = installed.get(id);
+    teardownPlugin(id);
+    if (!meta || !meta.enabled) {
+      host.draw();
+      return false;
+    }
+    const code = await readLocalCode(id);
+    if (typeof code !== 'string' || !code.trim()) return false;
+
+    const rec = { cleanups: new Set(), drawHooks: new Set() };
+    active.set(id, rec);
+    const handle = buildPluginHandle(meta, rec);
+    if (typeof window !== 'undefined') {
+      window.Amadeus = host.getHostContext();
+    }
 
     try {
-      const mod = await importEsModuleSource(code, id, meta.version);
-      if (live.get(id) !== rec) return false;
-      const entry = mod?.default;
-      const instance = typeof entry === 'function' ? await entry(sdk) : entry;
-      if (!instance || typeof instance !== 'object') {
-        throw new Error('export default должен возвращать объект с методами плагина');
+      const mod = await dynamicImportSource(code, id, importNonce++);
+      if (active.get(id) !== rec) return false;
+      const entry = typeof mod?.default === 'function' ? mod.default : typeof mod?.mount === 'function' ? mod.mount : null;
+      if (entry) {
+        const result = await entry(handle);
+        if (typeof result === 'function') {
+          rec.cleanups.add(result);
+        } else if (result && typeof result === 'object') {
+          if (typeof result.unmount === 'function') rec.cleanups.add(() => result.unmount());
+          else if (typeof result.dispose === 'function') rec.cleanups.add(() => result.dispose());
+          else if (typeof result.cleanup === 'function') rec.cleanups.add(() => result.cleanup());
+        }
       }
-      rec.instance = instance;
-      rec.status = 'ready';
-      rec.error = '';
-      if (typeof instance.mount === 'function') {
-        await instance.mount(sdk);
-      }
-      scheduleRedraw();
+      host.draw();
       return true;
     } catch (err) {
-      rec.status = 'error';
-      rec.error = String(err?.message || err || 'ошибка загрузки модуля');
-      scheduleRedraw();
+      console.error(`[amadeus plugin:${id}] load error:`, err);
+      host.showNotice?.(`ошибка плагина ${meta.name}: ${err?.message || err}`);
+      host.draw();
       return false;
+    }
+  }
+
+  function runDrawHooks(items, screenInfo) {
+    for (const [id, rec] of active) {
+      for (const hook of rec.drawHooks) {
+        try {
+          hook(items, screenInfo);
+        } catch (err) {
+          console.error(`[amadeus plugin:${id}] draw hook error:`, err);
+        }
+      }
     }
   }
 
   function bootFromLocalDevice() {
+    if (typeof window !== 'undefined') {
+      window.Amadeus = host.getHostContext();
+    }
     installed.clear();
-    for (const item of readIndexFromStorage()) {
+    for (const item of readIndex()) {
       installed.set(item.id, {
-        ...item,
+        id: item.id,
+        name: item.name,
+        authorName: item.authorName || '',
+        sha256: item.sha256 || '',
+        updatedAt: Number(item.updatedAt || 0),
         enabled: item.enabled !== false,
-        pinSidebar: Boolean(item.pinSidebar ?? item.manifest?.surfaces?.sidebar),
       });
     }
     for (const item of installed.values()) {
-      if (item.enabled) {
-        void activatePlugin(item.id);
-      }
+      if (item.enabled) void runPlugin(item.id);
     }
   }
 
   async function refreshCatalog({ silent = false } = {}) {
     if (!silent) {
       state.catalogLoading = true;
-      state.catalogError = '';
-      scheduleRedraw();
+      host.draw();
     }
     try {
       const res = await host.api('/app/api/plugins');
       state.catalog = Array.isArray(res?.plugins) ? res.plugins : [];
-      state.catalogError = '';
-    } catch (err) {
-      state.catalogError = err?.message || 'не удалось загрузить каталог плагинов';
+    } catch {
+      // ignore transient errors
     } finally {
       state.catalogLoading = false;
-      scheduleRedraw();
+      host.draw();
     }
   }
 
+  async function applyBundleLocally(bundle, { enabled = true, notify = true } = {}) {
+    if (!bundle?.id || typeof bundle.code !== 'string') return false;
+    const saved = await saveLocalCode(bundle.id, bundle.code);
+    if (!saved) {
+      host.showNotice?.('не удалось сохранить плагин на устройстве');
+      return false;
+    }
+    const nextMeta = {
+      id: bundle.id,
+      name: String(bundle.name || bundle.id),
+      authorName: String(bundle.authorName || ''),
+      sha256: String(bundle.sha256 || ''),
+      updatedAt: Number(bundle.updatedAt || Date.now()),
+      enabled: enabled !== false,
+    };
+    installed.set(bundle.id, nextMeta);
+    persistIndex();
+    const ok = nextMeta.enabled ? await runPlugin(bundle.id) : (teardownPlugin(bundle.id), host.draw(), true);
+    if (notify && ok) {
+      host.showNotice?.(
+        nextMeta.enabled ? `плагин «${nextMeta.name}» применён` : `плагин «${nextMeta.name}» выключен`
+      );
+    }
+    return ok;
+  }
+
   async function installFromCatalog(pluginId) {
-    const id = String(pluginId || '').trim();
+    const id = String(pluginId || '').trim().toLowerCase();
     if (!id || state.installingId) return false;
     state.installingId = id;
-    scheduleRedraw();
+    host.draw();
     try {
-      const res = await host.api(`/app/api/plugins/bundle?id=${encodeURIComponent(id)}&install=1`);
-      const bundle = res?.plugin;
-      if (!bundle?.code || !bundle?.manifest) {
-        throw new Error('сервер вернул неполный пакет плагина');
-      }
-      const check = validatePluginSource(bundle.code);
-      if (!check.ok || !check.manifest) {
-        throw new Error(check.errors[0] || 'модуль не прошёл локальную проверку');
-      }
-      const saved = await idbPutCode(bundle.id, bundle.code);
-      if (!saved) throw new Error('не удалось сохранить модуль на устройстве');
-
-      const prev = installed.get(bundle.id);
-      installed.set(bundle.id, {
-        id: bundle.id,
-        manifest: check.manifest,
-        version: bundle.version || check.manifest.version,
-        authorName: bundle.authorName || 'друг',
-        sha256: bundle.sha256 || '',
-        sizeBytes: bundle.sizeBytes || check.sizeBytes,
-        installedAt: prev?.installedAt || Date.now(),
-        updatedAt: Date.now(),
-        enabled: true,
-        pinSidebar: prev ? Boolean(prev.pinSidebar) : Boolean(check.manifest.surfaces?.sidebar),
-        isLocalDraft: false,
-      });
-      persistInstalledIndex();
-      await activatePlugin(bundle.id);
-      // Update download count in catalog view
-      void refreshCatalog({ silent: true });
-      host.showNotice?.(
-        prev
-          ? `плагин «${check.manifest.name}» обновлён до v${check.manifest.version}`
-          : `плагин «${check.manifest.name}» установлен на устройство`
-      );
+      const res = await host.api(`/app/api/plugins/bundle?id=${encodeURIComponent(id)}`);
+      if (!res?.plugin?.code) throw new Error('модуль не найден');
+      const prev = installed.get(id);
+      await applyBundleLocally(res.plugin, { enabled: prev ? prev.enabled : true, notify: false });
+      host.showNotice?.(prev ? `плагин «${res.plugin.name}» обновлён` : `плагин «${res.plugin.name}» установлен`);
       return true;
     } catch (err) {
       host.showNotice?.('ошибка установки: ' + (err?.message || err));
       return false;
     } finally {
       state.installingId = '';
-      scheduleRedraw();
+      host.draw();
     }
   }
 
-  async function installLocalDraft(code, { openAfter = true } = {}) {
-    const check = validatePluginSource(code);
-    state.studioValidation = check;
-    if (!check.ok || !check.manifest) {
-      scheduleRedraw();
-      host.showNotice?.(check.errors[0] || 'исправь ошибки правил перед запуском');
-      return false;
-    }
-    const id = check.manifest.id;
-    const saved = await idbPutCode(id, code);
-    if (!saved) {
-      host.showNotice?.('не удалось сохранить черновик на устройстве');
-      return false;
-    }
-    const prev = installed.get(id);
-    installed.set(id, {
-      id,
-      manifest: check.manifest,
-      version: check.manifest.version,
-      authorName: 'локальный черновик',
-      sha256: '',
-      sizeBytes: check.sizeBytes,
-      installedAt: prev?.installedAt || Date.now(),
-      updatedAt: Date.now(),
-      enabled: true,
-      pinSidebar: prev ? Boolean(prev.pinSidebar) : Boolean(check.manifest.surfaces?.sidebar),
-      isLocalDraft: true,
-    });
-    persistInstalledIndex();
-    const ok = await activatePlugin(id);
-    if (ok && openAfter && check.manifest.surfaces?.pane !== false) {
-      host.openPluginPane?.(id, { newPane: false });
-    }
-    host.showNotice?.(`черновик «${check.manifest.name}» запущен локально`);
-    scheduleRedraw();
-    return ok;
-  }
-
-  async function validateInStudio(code = state.studioCode) {
-    const localCheck = validatePluginSource(code);
-    state.studioValidation = localCheck;
-    scheduleRedraw();
-    if (!localCheck.ok) return localCheck;
-    state.validating = true;
-    scheduleRedraw();
-    try {
-      const res = await host.api('/app/api/plugins/validate', {
-        method: 'POST',
-        body: JSON.stringify({ code }),
-      });
-      if (res?.validation) state.studioValidation = res.validation;
-    } catch {
-      // keep localCheck if offline
-    } finally {
-      state.validating = false;
-      scheduleRedraw();
-    }
-    return state.studioValidation;
-  }
-
-  async function publishFromStudio(code = state.studioCode) {
-    if (state.publishing) return false;
-    const localCheck = validatePluginSource(code);
-    state.studioValidation = localCheck;
-    if (!localCheck.ok) {
-      scheduleRedraw();
-      host.showNotice?.(localCheck.errors[0] || 'код не прошёл проверку правил');
-      return false;
-    }
-    state.publishing = true;
-    scheduleRedraw();
-    try {
-      const res = await host.api('/app/api/plugins/publish', {
-        method: 'POST',
-        body: JSON.stringify({ code }),
-      });
-      const published = res?.plugin;
-      if (published?.id) {
-        await idbPutCode(published.id, code);
-        const prev = installed.get(published.id);
-        installed.set(published.id, {
-          id: published.id,
-          manifest: published.manifest,
-          version: published.version,
-          authorName: published.authorName,
-          sha256: published.sha256 || '',
-          sizeBytes: published.sizeBytes || localCheck.sizeBytes,
-          installedAt: prev?.installedAt || Date.now(),
-          updatedAt: Date.now(),
-          enabled: true,
-          pinSidebar: prev ? Boolean(prev.pinSidebar) : Boolean(published.manifest?.surfaces?.sidebar),
-          isLocalDraft: false,
-        });
-        persistInstalledIndex();
-        await activatePlugin(published.id);
-      }
-      await refreshCatalog({ silent: true });
-      state.tab = 'catalog';
-      host.showNotice?.(
-        res?.isUpdate
-          ? `обновление «${published?.name}» v${published?.version} выложено на площадку`
-          : `плагин «${published?.name}» опубликован на площадке друзей`
-      );
-      return true;
-    } catch (err) {
-      host.showNotice?.('ошибка публикации: ' + (err?.message || err));
-      void validateInStudio(code);
-      return false;
-    } finally {
-      state.publishing = false;
-      scheduleRedraw();
-    }
-  }
-
-  async function deleteFromCatalog(pluginId) {
-    const id = String(pluginId || '').trim();
-    if (!id) return false;
-    try {
-      await host.api('/app/api/plugins/delete', {
-        method: 'POST',
-        body: JSON.stringify({ id }),
-      });
-      state.catalog = state.catalog.filter((p) => p.id !== id);
-      host.showNotice?.(`плагин «${id}» удалён с общей площадки`);
-      scheduleRedraw();
-      return true;
-    } catch (err) {
-      host.showNotice?.('ошибка удаления: ' + (err?.message || err));
-      return false;
-    }
-  }
-
-  async function setPluginEnabled(pluginId, enabled) {
+  async function setEnabled(pluginId, enabled) {
     const item = installed.get(pluginId);
-    if (!item) return;
+    if (!item) return false;
     item.enabled = Boolean(enabled);
-    persistInstalledIndex();
-    if (item.enabled) await activatePlugin(pluginId);
-    else disposeLivePlugin(pluginId);
-    scheduleRedraw();
-  }
-
-  function togglePinSidebar(pluginId) {
-    const item = installed.get(pluginId);
-    if (!item) return;
-    item.pinSidebar = !item.pinSidebar;
-    persistInstalledIndex();
-    scheduleRedraw();
-  }
-
-  function clearPluginData(pluginId) {
-    createPluginKvStorage(pluginId).clear();
-    const rec = live.get(pluginId);
-    if (rec) rec.kv.clear();
-    if (installed.get(pluginId)?.enabled) {
-      void activatePlugin(pluginId);
+    persistIndex();
+    if (item.enabled) await runPlugin(pluginId);
+    else {
+      teardownPlugin(pluginId);
+      host.draw();
     }
-    host.showNotice?.('локальные данные плагина очищены');
-    scheduleRedraw();
+    return true;
   }
 
-  async function uninstallFromDevice(pluginId) {
+  async function removeLocal(pluginId, { notify = true } = {}) {
     const item = installed.get(pluginId);
-    if (!item) return;
-    disposeLivePlugin(pluginId);
+    if (!item) return false;
+    teardownPlugin(pluginId);
     installed.delete(pluginId);
-    persistInstalledIndex();
-    await idbDeleteCode(pluginId);
-    host.onPluginUninstalled?.(pluginId);
-    host.showNotice?.(`плагин «${item.manifest?.name || pluginId}» удалён с этого устройства`);
-    scheduleRedraw();
+    persistIndex();
+    await deleteLocalCode(pluginId);
+    host.draw();
+    if (notify) host.showNotice?.(`плагин «${item.name}» убран с устройства`);
+    return true;
   }
 
-  async function getPluginSource(pluginId) {
-    const localCode = await idbGetCode(pluginId);
-    if (typeof localCode === 'string' && localCode) {
-      const localMeta = installed.get(pluginId);
-      return {
-        id: pluginId,
-        name: localMeta?.manifest?.name || pluginId,
-        version: localMeta?.version || '1.0.0',
-        authorName: localMeta?.authorName || '',
-        code: localCode,
-      };
+  async function handleSseEvent(payload, myClientId) {
+    if (!payload || typeof payload !== 'object') return;
+    if (payload.action === 'catalog_changed') {
+      await refreshCatalog({ silent: true });
+      return;
     }
-    const res = await host.api(`/app/api/plugins/bundle?id=${encodeURIComponent(pluginId)}&install=0`);
-    return res?.plugin || null;
-  }
-
-  function listInstalled() {
-    return [...installed.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-  }
-
-  function getInstalled(id) {
-    return installed.get(id) || null;
-  }
-
-  function getLive(id) {
-    return live.get(id) || null;
-  }
-
-  function hasUpdateInCatalog(id) {
-    const inst = installed.get(id);
-    if (!inst || inst.isLocalDraft) return null;
-    const cat = state.catalog.find((c) => c.id === id);
-    if (!cat) return null;
-    return comparePluginSemver(cat.version, inst.version) > 0 ? cat : null;
-  }
-
-  function countUpdatesAvailable() {
-    let n = 0;
-    for (const inst of installed.values()) {
-      if (hasUpdateInCatalog(inst.id)) n++;
+    if (payload.targetClientId && myClientId && payload.targetClientId !== myClientId) {
+      return;
     }
-    return n;
-  }
-
-  function getSidebarPinnedPlugins() {
-    return listInstalled().filter((p) => p.enabled && p.pinSidebar && p.manifest?.surfaces?.pane !== false);
-  }
-
-  function getEnabledChatActions() {
-    const out = [];
-    for (const p of listInstalled()) {
-      if (!p.enabled) continue;
-      const action = p.manifest?.surfaces?.chatAction;
-      const rec = live.get(p.id);
-      if (action?.label && typeof rec?.instance?.onChatAction === 'function') {
-        out.push({
-          pluginId: p.id,
-          pluginName: p.manifest.name,
-          label: action.label,
-          trigger: () => {
-            const snap = host.getActiveChatSnapshot?.() || { session: null, messages: [] };
-            makeErrorBoundary(p.id, rec.instance.onChatAction.bind(rec.instance))(snap);
-          },
-        });
-      }
-    }
-    return out;
-  }
-
-  function renderPluginPaneBody(pluginId, { paneId, active, offsetX, offsetY, width, height }) {
-    const meta = installed.get(pluginId);
-    const rec = live.get(pluginId);
-    if (!meta) {
-      return {
-        title: pluginId || 'плагин',
-        headerActions: [],
-        error: 'плагин не установлен на этом устройстве',
-        items: [],
-      };
-    }
-    if (!meta.enabled) {
-      return {
-        title: meta.manifest.name,
-        headerActions: [],
-        disabled: true,
-        items: [],
-      };
-    }
-    if (!rec || rec.status === 'loading') {
-      return {
-        title: meta.manifest.name,
-        headerActions: [],
-        loading: true,
-        items: [],
-      };
-    }
-    if (rec.error || rec.status === 'error') {
-      return {
-        title: meta.manifest.name,
-        headerActions: [],
-        error: rec.error || 'ошибка выполнения плагина',
-        items: [],
-      };
-    }
-    if (typeof rec.instance?.renderPane !== 'function') {
-      return {
-        title: meta.manifest.name,
-        headerActions: [],
-        error: 'плагин не реализует renderPane(ctx)',
-        items: [],
-      };
-    }
-
-    const wrapCallback = (fn) => makeErrorBoundary(pluginId, fn);
-    try {
-      const built = rec.instance.renderPane({
-        width,
-        height,
-        paneId,
-        active,
-        PALETTE,
-        theme: host.getActiveTheme?.() || null,
+    if (payload.action === 'apply' && payload.plugin) {
+      await applyBundleLocally(payload.plugin, {
+        enabled: payload.plugin.enabled !== false,
+        notify: true,
       });
-      const rawItems = Array.isArray(built) ? built : built?.items || [];
-      const fontFamily = host.getActiveFont?.()?.family || 'IBM Plex Mono';
-      const items = sanitizePluginFrameItems(rawItems, {
-        pluginId,
-        paneKey: String(paneId),
-        offsetX,
-        offsetY,
-        maxW: width,
-        maxH: height,
-        PALETTE,
-        fontFamily,
-        wrapCallback,
-      });
-      const headerActions = Array.isArray(built?.headerActions)
-        ? built.headerActions
-            .filter((a) => a && typeof a.text === 'string')
-            .slice(0, 3)
-            .map((a, idx) => {
-              const inner = a.text.trim().replace(/^[([]+|[)\]]+$/g, '').trim() || 'действие';
-              return {
-                id: `plg-hdr-${paneId}-${pluginId}-${a.id || idx}`,
-                text: `[${inner}]`,
-                onActivate: typeof a.onActivate === 'function' ? wrapCallback(a.onActivate) : undefined,
-              };
-            })
-        : [];
-      return {
-        title: meta.manifest.name,
-        headerActions,
-        items,
-      };
-    } catch (err) {
-      recordRuntimeError(pluginId, err);
-      return {
-        title: meta.manifest.name,
-        headerActions: [],
-        error: String(err?.message || err),
-        items: [],
-      };
+      return;
+    }
+    if (payload.action === 'remove_local' && payload.id) {
+      await removeLocal(String(payload.id), { notify: true });
     }
   }
 
-  function renderPluginModalBody(pluginId, modalData, { offsetX, offsetY, width, height, close }) {
-    const meta = installed.get(pluginId);
-    const rec = live.get(pluginId);
-    if (!meta || !rec?.instance || typeof rec.instance.renderModal !== 'function') {
-      return {
-        title: meta?.manifest?.name || 'плагин',
-        error: 'модальное окно плагина недоступно',
-        items: [],
-      };
+  /**
+   * Unified list for the [плагины] screen:
+   * installed plugins first (sorted by updatedAt desc), then uninstalled catalog plugins (sorted by updatedAt desc).
+   */
+  function getUnifiedList() {
+    const catalogById = new Map();
+    for (const c of state.catalog) {
+      if (c?.id) catalogById.set(c.id, c);
     }
-    const wrapCallback = (fn) => makeErrorBoundary(pluginId, fn);
-    try {
-      const built = rec.instance.renderModal({
-        width,
-        height,
-        data: modalData,
-        PALETTE,
-        close,
+
+    const rows = [];
+    const seen = new Set();
+
+    const localSorted = [...installed.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    for (const loc of localSorted) {
+      seen.add(loc.id);
+      const cat = catalogById.get(loc.id) || null;
+      const hasUpdate = Boolean(
+        cat &&
+          ((cat.sha256 && loc.sha256 && cat.sha256 !== loc.sha256 && Number(cat.updatedAt || 0) > Number(loc.updatedAt || 0)) ||
+            (!loc.sha256 && Number(cat.updatedAt || 0) > Number(loc.updatedAt || 0)))
+      );
+      rows.push({
+        id: loc.id,
+        name: cat?.name || loc.name,
+        authorName: cat?.authorName || loc.authorName || 'локально',
+        updatedAt: hasUpdate ? cat.updatedAt : loc.updatedAt || cat?.updatedAt || 0,
+        installed: true,
+        enabled: loc.enabled !== false,
+        hasUpdate,
       });
-      const rawItems = Array.isArray(built) ? built : built?.items || [];
-      const fontFamily = host.getActiveFont?.()?.family || 'IBM Plex Mono';
-      const items = sanitizePluginFrameItems(rawItems, {
-        pluginId,
-        paneKey: 'modal',
-        offsetX,
-        offsetY,
-        maxW: width,
-        maxH: height,
-        PALETTE,
-        fontFamily,
-        wrapCallback,
-      });
-      return {
-        title: typeof built?.title === 'string' && built.title ? built.title : meta.manifest.name,
-        items,
-      };
-    } catch (err) {
-      recordRuntimeError(pluginId, err);
-      return {
-        title: meta.manifest.name,
-        error: String(err?.message || err),
-        items: [],
-      };
     }
+
+    const catSorted = [...state.catalog].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    for (const cat of catSorted) {
+      if (!cat?.id || seen.has(cat.id)) continue;
+      rows.push({
+        id: cat.id,
+        name: cat.name,
+        authorName: cat.authorName || '',
+        updatedAt: Number(cat.updatedAt || 0),
+        installed: false,
+        enabled: false,
+        hasUpdate: false,
+      });
+    }
+
+    return rows;
   }
 
   return {
     state,
     bootFromLocalDevice,
     refreshCatalog,
+    applyBundleLocally,
     installFromCatalog,
-    installLocalDraft,
-    validateInStudio,
-    publishFromStudio,
-    deleteFromCatalog,
-    setPluginEnabled,
-    togglePinSidebar,
-    clearPluginData,
-    uninstallFromDevice,
-    activatePlugin,
-    getPluginSource,
-    listInstalled,
-    getInstalled,
-    getLive,
-    hasUpdateInCatalog,
-    countUpdatesAvailable,
-    getSidebarPinnedPlugins,
-    getEnabledChatActions,
-    renderPluginPaneBody,
-    renderPluginModalBody,
+    setEnabled,
+    removeLocal,
+    handleSseEvent,
+    runDrawHooks,
+    getUnifiedList,
   };
 }

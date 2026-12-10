@@ -702,14 +702,94 @@ const INTER_CHAT_TOOLS = [
   },
 ];
 
+const PLUGIN_TOOLS = [
+  {
+    name: "read_plugin_guide",
+    description:
+      "Read Amadeus client plugin architecture, window.Amadeus hooks, UI style rules, and publication rules. Always read this before creating, testing, or publishing a client plugin.",
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "list_plugins",
+    description:
+      "List plugins published in the shared Amadeus catalog (id, name, author, updatedAt), or pass id to also read a published plugin's JS source code.",
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        id: { type: "string", description: "Optional plugin id to fetch its JS source code." },
+      },
+    },
+  },
+  {
+    name: "apply_plugin",
+    description:
+      "Install and immediately apply a JS client plugin on the user's current Amadeus client device (pass code + id + name to live-test new/modified JS code, or pass only id to install from the shared catalog).",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      required: ["id"],
+      additionalProperties: false,
+      properties: {
+        id: { type: "string", description: "Plugin slug id (2..40 chars: a-z, 0-9, -, _)." },
+        name: { type: "string", description: "Display name (lowercase or ALL CAPS, no parentheses)." },
+        code: { type: "string", description: "Full ES module JS code. Omit to install an existing plugin by id from the catalog." },
+        enabled: { type: "boolean", description: "Whether the plugin is active after applying (default true)." },
+      },
+    },
+  },
+  {
+    name: "publish_plugin",
+    description:
+      "Publish a new JS client plugin or update your existing plugin in the shared Amadeus catalog for friends.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      required: ["id", "name", "code"],
+      additionalProperties: false,
+      properties: {
+        id: { type: "string", description: "Plugin slug id (2..40 chars: a-z, 0-9, -, _)." },
+        name: { type: "string", description: "Display name (lowercase or ALL CAPS, no parentheses)." },
+        code: { type: "string", description: "Full ES module JS code." },
+        apply: { type: "boolean", description: "Also apply the published version on the user's current client device (default true)." },
+      },
+    },
+  },
+  {
+    name: "remove_plugin",
+    description:
+      "Remove a plugin locally from the user's current client device, unpublish it from the shared catalog (author/admin only), or both.",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      required: ["id"],
+      additionalProperties: false,
+      properties: {
+        id: { type: "string", description: "Plugin slug id." },
+        scope: {
+          type: "string",
+          enum: ["local", "catalog", "both"],
+          description: "Where to remove from: 'local' (default, user's current device), 'catalog' (shared catalog), or 'both'.",
+        },
+      },
+    },
+  },
+];
+
 const ACTIVE_TOOLS = ONLY_LEGACY
-  ? [...INTER_CHAT_TOOLS, {
-      name: "read_persona",
-      description: "Read Kurisu’s character and speech guide.",
-      annotations: { readOnlyHint: true, openWorldHint: false },
-      inputSchema: { type: "object", properties: {}, additionalProperties: false },
-    }]
-  : [...buildPcTools(), ...(LEGACY_API_URL && LEGACY_TOKEN ? INTER_CHAT_TOOLS : [])];
+  ? [
+      ...INTER_CHAT_TOOLS,
+      {
+        name: "read_persona",
+        description: "Read Kurisu’s character and speech guide.",
+        annotations: { readOnlyHint: true, openWorldHint: false },
+        inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      },
+      ...PLUGIN_TOOLS,
+    ]
+  : [...buildPcTools(), ...(LEGACY_API_URL && LEGACY_TOKEN ? [...INTER_CHAT_TOOLS, ...PLUGIN_TOOLS] : [])];
 
 if (ONLY_LEGACY && process.env.AMADEUS_CODEX_STEPS === "1") {
   ACTIVE_TOOLS.push({
@@ -808,6 +888,11 @@ rl.on("line", (line) => {
           send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: guide }] } });
           return;
         }
+        if (name === "read_plugin_guide") {
+          const guide = await fs.readFile(new URL("./persona/plugins.md", import.meta.url), "utf8");
+          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: guide }] } });
+          return;
+        }
         if (name === "update_steps") {
           const valid = Array.isArray(args.steps) && args.steps.length > 0 && args.steps.every(
             step => typeof step?.title === "string" && step.title.trim() && ["pending", "in_progress", "done"].includes(step.status)
@@ -815,7 +900,14 @@ rl.on("line", (line) => {
           payload = valid ? { ok: true } : { ok: false, error: "Expected steps with a title and status." };
         } else if (name === "read_chat") {
           payload = await callLegacyChatBridge({ ...args, action: "read" }, 25_000);
-        } else if (name === "get_chat_info" || name === "list_models") {
+        } else if (
+          name === "get_chat_info" ||
+          name === "list_models" ||
+          name === "list_plugins" ||
+          name === "apply_plugin" ||
+          name === "publish_plugin" ||
+          name === "remove_plugin"
+        ) {
           payload = await callLegacyChatBridge({ ...args, action: name });
         } else if (name === "send_to_chat" || name === "create_chat") {
           const wantsWait = Boolean(args.waitForReply ?? args.wait);

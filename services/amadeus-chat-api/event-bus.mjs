@@ -47,6 +47,15 @@ export function createEventBus({ ringSize = 500, pingIntervalMs = 20_000 } = {})
     return seq;
   }
 
+  function broadcastAll(event, payload) {
+    let count = 0;
+    for (const owner of subscribers.keys()) {
+      broadcast(owner, event, payload);
+      count++;
+    }
+    return count;
+  }
+
   function attachClient(owner, req, res, { afterSeq = 0 } = {}) {
     const key = String(owner || "");
     res.writeHead(200, {
@@ -126,6 +135,7 @@ export function createEventBus({ ringSize = 500, pingIntervalMs = 20_000 } = {})
 
   return {
     broadcast,
+    broadcastAll,
     attachClient,
     currentSeq,
   };

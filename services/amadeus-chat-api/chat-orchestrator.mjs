@@ -471,6 +471,7 @@ export function createChatOrchestrator(opts) {
     attachments = [],
     thinkingOverride = "",
     approvalClient = "",
+    clientId = "",
     clientDeviceId = "",
     origin = { source: "web" },
     inboundTgMessageId = 0,
@@ -592,6 +593,7 @@ export function createChatOrchestrator(opts) {
     const liveRun = {
       runId,
       approvalClient,
+      clientId,
       owner: ownerStr,
       sessionKey: session.key,
       engine: session.engine,

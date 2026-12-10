@@ -79,7 +79,6 @@ export function createChatApiServer({
   selfChatPath = null,
   projectsPath = null,
   pluginsDir = null,
-  seedBuiltinPlugins = true,
   artifactsPath = null,
   loginCodeTtlMs = undefined,
   pilotCacheTtlMs = 3000,
@@ -185,7 +184,6 @@ export function createChatApiServer({
   const pluginsRegistry = createPluginsRegistry({
     pluginsDir,
     clock,
-    seedExamples: seedBuiltinPlugins,
   });
 
   let orchestratorRef = null;
@@ -441,6 +439,8 @@ export function createChatApiServer({
           adminService,
           userLimits,
           projectsStore,
+          pluginsRegistry,
+          resolveOwnerUsername,
           telegramBridge,
           pcWorkspaceProxy,
           botToken,

@@ -406,6 +406,8 @@ export async function handleSessionRoutes({
       ? rawClientDev
       : "";
 
+    const clientId = typeof body.clientId === "string" ? body.clientId.trim().slice(0, 64) : "";
+
     const started = chatOrchestrator.startTurn({
       sessionKey: key,
       owner,
@@ -413,6 +415,7 @@ export async function handleSessionRoutes({
       attachments,
       thinkingOverride: VALID_THINKING.has(String(body.thinking || "")) ? String(body.thinking) : "",
       approvalClient: /^[a-f0-9]{32}$/.test(body.approvalClient || "") ? body.approvalClient : "",
+      clientId,
       clientDeviceId,
       origin: { source: "web" },
     });
