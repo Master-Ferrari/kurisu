@@ -9,12 +9,7 @@ import {
   stripMediaDirectives,
   stripResolvedMarkdownImages,
 } from "./media-store.mjs";
-import {
-  filterAllowedWorkspace,
-  hostFilePath,
-  resolveExecutionWorkspace,
-  textRequestsPluginTools,
-} from "./sandbox.mjs";
+import { filterAllowedWorkspace, hostFilePath, resolveExecutionWorkspace } from "./sandbox.mjs";
 
 export function createChatOrchestrator(opts) {
   const {
@@ -528,14 +523,6 @@ export function createChatOrchestrator(opts) {
       });
     }
 
-    if (!compact && !session.pluginToolsEnabled && textRequestsPluginTools(cleanUserText)) {
-      session =
-        db.patchSession(session.key, ownerStr, {
-          pluginToolsEnabled: true,
-          touchUpdatedAt: false,
-        }) || session;
-    }
-
     let workspaceEnv = resolveExecutionWorkspace({
       session, userBase, pcWorkspaceProxy, pcApiUrl: opts.pcApiUrl, isAdmin: adminService.isAdmin(ownerStr), allowVm: hasVmAccess(ownerStr),
     });
@@ -662,13 +649,11 @@ export function createChatOrchestrator(opts) {
       let compactBefore = session.contextUsed;
       let compactUsage = null;
       try {
-        let resolvedSessionMcps = null;
         if (Array.isArray(session.mcps) && session.mcps.length && pcWorkspaceProxy?.resolveSessionMcps) {
           const sessionMcps = await pcWorkspaceProxy
             .resolveSessionMcps(ownerStr, session.mcps)
             .catch(() => null);
           if (sessionMcps && (sessionMcps.active?.length || sessionMcps.offline?.length)) {
-            resolvedSessionMcps = sessionMcps;
             workspaceEnv = resolveExecutionWorkspace({
               session,
               userBase,
@@ -683,22 +668,6 @@ export function createChatOrchestrator(opts) {
         let introWords = "";
         if (!compact && session.readIntroWords && session.projectId && db.beginProjectVisit(session.key, session.projectId)) {
           introWords = opts.projectsStore.getForOwner(session.projectId, ownerStr)?.introWords || "";
-          if (introWords && !session.pluginToolsEnabled && textRequestsPluginTools(introWords)) {
-            session =
-              db.patchSession(session.key, ownerStr, {
-                pluginToolsEnabled: true,
-                touchUpdatedAt: false,
-              }) || session;
-            workspaceEnv = resolveExecutionWorkspace({
-              session,
-              userBase,
-              pcWorkspaceProxy,
-              pcApiUrl: opts.pcApiUrl,
-              isAdmin: adminService.isAdmin(ownerStr),
-              allowVm: hasVmAccess(ownerStr),
-              sessionMcps: resolvedSessionMcps,
-            });
-          }
         }
         const result = await engine.runTurn({
           session,

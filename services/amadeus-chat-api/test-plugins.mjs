@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { createPluginsRegistry, validatePluginName } from "./plugins-registry.mjs";
 import { createPluginRuntime } from "./public/modules/plugin-runtime.js";
 import { buildPluginsPaneItems, PLUGIN_AGENT_PROMPT } from "./public/modules/plugins-pane.js";
-import { resolveExecutionWorkspace, textRequestsPluginTools } from "./sandbox.mjs";
+import { BUILTIN_AMADEUS_BINDING_ID, resolveExecutionWorkspace } from "./sandbox.mjs";
 import { createChatApiServer } from "./server.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -220,9 +220,9 @@ test("unrestricted JS plugin runtime hot-reloads, cleans up hooks, targets sende
     }
     assert.equal(copiedPrompts.length, 2);
     assert.equal(copiedPrompts[0], PLUGIN_AGENT_PROMPT);
-    assert.equal(textRequestsPluginTools(PLUGIN_AGENT_PROMPT), true);
-    assert.equal(textRequestsPluginTools("почини webpack plugin в этом проекте"), false);
-    assert.equal(textRequestsPluginTools("привет Amadeus, расскажи про плагины"), false);
+    assert.match(PLUGIN_AGENT_PROMPT, /read_plugin_guide/);
+    assert.match(PLUGIN_AGENT_PROMPT, /apply_plugin/);
+    assert.match(PLUGIN_AGENT_PROMPT, /publish_plugin/);
 
     // Copied feedback state switches button label to [скопировано]
     const copiedUi = buildPluginsPaneItems(
@@ -265,20 +265,20 @@ test("internal amadeus MCP plugin commands: read_plugin_guide, apply_plugin, pub
   assert.equal(initRes.status, 200);
   assert.deepEqual(initRes.data.plugins, []);
 
-  // Create calling dialog for Friend A and Friend B to obtain scoped amadeus MCP env
+  // Create calling dialog for Friend A and Friend B
   const sessA = db.createSession(FRIEND_A, { engine: "agy", title: "тест плагина" });
   const sessB = db.createSession(FRIEND_B, { engine: "codex", title: "чат друга" });
   const pcApiUrl = `http://127.0.0.1:${port}/internal/pc-tools`;
 
-  // By default, plugin MCP tools are hidden from agents until explicitly activated by prompt
-  const mcpDefault = resolveExecutionWorkspace({
+  // By default, plugins MCP is NOT attached and amadeus MCP does NOT expose any plugin tools
+  const defaultEnv = resolveExecutionWorkspace({
     session: sessA,
     userBase: path.join(tmpDir, "repos"),
     pcWorkspaceProxy,
     pcApiUrl,
-  }).mcpAmadeus;
-  assert.equal(mcpDefault.envMap.AMADEUS_PLUGIN_TOOLS, undefined);
-  const defaultMcpRes = await callAmadeusMcp(mcpDefault, [
+  });
+  assert.equal(defaultEnv.mcpUser.some((m) => m.name === "plugins"), false);
+  const defaultMcpRes = await callAmadeusMcp(defaultEnv.mcpAmadeus, [
     { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} },
     { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "read_plugin_guide", arguments: {} } },
     { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "list_plugins", arguments: {} } },
@@ -292,22 +292,47 @@ test("internal amadeus MCP plugin commands: read_plugin_guide, apply_plugin, pub
   assert.equal(defaultMcpRes[1].error?.code, -32601);
   assert.equal(defaultMcpRes[2].error?.code, -32601);
 
-  // Activate plugin tools on Friend A & Friend B sessions (as chatOrchestrator does when prompt is pasted)
-  const sessAEnabled = db.patchSession(sessA.key, FRIEND_A, { pluginToolsEnabled: true });
-  const sessBEnabled = db.patchSession(sessB.key, FRIEND_B, { pluginToolsEnabled: true });
-  const mcpA = resolveExecutionWorkspace({
+  // Connect built-in Amadeus "plugins" MCP via the standard per-session MCP list
+  const builtinPluginsSel = [{ bindingId: BUILTIN_AMADEUS_BINDING_ID, name: "plugins" }];
+  const bindA = await apiCall(port, "POST", "/app/api/sessions/mcps", {
+    owner: FRIEND_A,
+    body: { sessionKey: sessA.key, mcps: builtinPluginsSel },
+  });
+  assert.equal(bindA.status, 200);
+  assert.equal(bindA.data.mcps.length, 1);
+  assert.equal(bindA.data.mcps[0].name, "plugins");
+  assert.equal(bindA.data.mcps[0].builtin, true);
+
+  const sessAEnabled = db.getSession(sessA.key, FRIEND_A);
+  const sessBEnabled = db.patchSession(sessB.key, FRIEND_B, { mcps: builtinPluginsSel });
+  const envA = resolveExecutionWorkspace({
     session: sessAEnabled,
     userBase: path.join(tmpDir, "repos"),
     pcWorkspaceProxy,
     pcApiUrl,
-  }).mcpAmadeus;
-  const mcpB = resolveExecutionWorkspace({
+  });
+  const envB = resolveExecutionWorkspace({
     session: sessBEnabled,
     userBase: path.join(tmpDir, "repos"),
     pcWorkspaceProxy,
     pcApiUrl,
-  }).mcpAmadeus;
-  assert.equal(mcpA.envMap.AMADEUS_PLUGIN_TOOLS, "1");
+  });
+  const mcpA = envA.mcpUser.find((m) => m.name === "plugins");
+  const mcpB = envB.mcpUser.find((m) => m.name === "plugins");
+  assert.ok(mcpA && mcpB);
+  assert.equal(mcpA.envMap.AMADEUS_ONLY_PLUGINS, "1");
+  assert.match(envA.workspaceHint, /Встроенные MCP-серверы Amadeus: plugins/);
+
+  // Built-in plugins MCP initializes as "plugins" and exposes only the 5 plugin tools
+  const initPluginsRes = await callAmadeusMcp(mcpA, [
+    { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } },
+    { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+  ]);
+  assert.equal(initPluginsRes[0].result.serverInfo.name, "plugins");
+  assert.deepEqual(
+    initPluginsRes[1].result.tools.map((tool) => tool.name),
+    ["read_plugin_guide", "list_plugins", "apply_plugin", "publish_plugin", "remove_plugin"]
+  );
 
   // Capture SSE plugin events emitted for Friend A
   const eventsA = [];
@@ -405,18 +430,18 @@ test("internal amadeus MCP plugin commands: read_plugin_guide, apply_plugin, pub
   assert.deepEqual(afterDel.data.plugins, []);
 });
 
-test("chatOrchestrator hides plugin MCP tools by default and unlocks them for the dialog once plugin prompt is sent", async (t) => {
+test("plugins MCP is controlled strictly by session.mcps (no regex magic on prompt text)", async (t) => {
   const tmpDir = makeTempDir("amadeus-plugins-gate-");
-  const seenEnvs = [];
+  const seenPluginMcps = [];
   const mockEngine = {
     listModels: async () => [{ id: "openai/gpt-6.2-astra", name: "GPT-6.2" }],
     runTurn: async ({ workspaceEnv }) => {
-      seenEnvs.push(workspaceEnv.mcpAmadeus?.envMap?.AMADEUS_PLUGIN_TOOLS || null);
+      seenPluginMcps.push(workspaceEnv.mcpUser.some((m) => m.name === "plugins" && m.builtin));
       return { status: "complete", text: "ок", engineThreadId: "thr_1", tools: [], execs: [], diffs: [] };
     },
     abortTurn: async () => {},
   };
-  const { server, db, chatOrchestrator, shutdown } = createChatApiServer({
+  const { server, db, chatOrchestrator, pcWorkspaceProxy, shutdown } = createChatApiServer({
     openclawConfig: makeOpenClawConfig(),
     dbPath: path.join(tmpDir, "amadeus.db"),
     pluginsDir: path.join(tmpDir, "plugins"),
@@ -434,34 +459,37 @@ test("chatOrchestrator hides plugin MCP tools by default and unlocks them for th
   });
 
   const sess = db.createSession(FRIEND_A, { engine: "codex", title: "обычный чат" });
-  assert.equal(sess.pluginToolsEnabled, false);
 
-  // 1. Ordinary message (even mentioning the word "плагин") does NOT expose plugin MCP tools
+  // 1. Even pasting PLUGIN_AGENT_PROMPT does NOT implicitly enable plugins MCP when not selected in session.mcps
   const turn1 = chatOrchestrator.startTurn({
     sessionKey: sess.key,
     owner: FRIEND_A,
-    text: "подскажи хороший плагин для neovim",
+    text: `${PLUGIN_AGENT_PROMPT}\n\nсделай плагин часов`,
   });
   await turn1.completionPromise;
-  assert.equal(seenEnvs[0], null);
-  assert.equal(db.getSession(sess.key, FRIEND_A).pluginToolsEnabled, false);
+  assert.equal(seenPluginMcps[0], false);
 
-  // 2. Message containing copied PLUGIN_AGENT_PROMPT immediately unlocks AMADEUS_PLUGIN_TOOLS=1
+  // 2. Selecting built-in Amadeus "plugins" MCP in session.mcps attaches it cleanly (and never reports it offline)
+  const builtinSel = [{ bindingId: BUILTIN_AMADEUS_BINDING_ID, name: "plugins" }];
+  const resolved = await pcWorkspaceProxy.resolveSessionMcps(FRIEND_A, builtinSel);
+  assert.deepEqual(resolved, { active: [], offline: [] });
+
+  db.patchSession(sess.key, FRIEND_A, { mcps: builtinSel });
   const turn2 = chatOrchestrator.startTurn({
     sessionKey: sess.key,
     owner: FRIEND_A,
-    text: `${PLUGIN_AGENT_PROMPT}\n\nсделай плагин часов в углу`,
+    text: "сделай плагин часов в углу",
   });
   await turn2.completionPromise;
-  assert.equal(seenEnvs[1], "1");
-  assert.equal(db.getSession(sess.key, FRIEND_A).pluginToolsEnabled, true);
+  assert.equal(seenPluginMcps[1], true);
 
-  // 3. Follow-up message in the same dialog keeps plugin tools unlocked without re-pasting prompt
+  // 3. Removing it from session.mcps disables it again
+  db.patchSession(sess.key, FRIEND_A, { mcps: [] });
   const turn3 = chatOrchestrator.startTurn({
     sessionKey: sess.key,
     owner: FRIEND_A,
-    text: "сделай цвет поярче и опубликуй",
+    text: "обычный вопрос",
   });
   await turn3.completionPromise;
-  assert.equal(seenEnvs[2], "1");
+  assert.equal(seenPluginMcps[2], false);
 });

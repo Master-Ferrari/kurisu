@@ -293,10 +293,6 @@ export function createAmadeusDb({ dbPath }) {
     db.exec("ALTER TABLE sessions ADD COLUMN mcps_json TEXT NOT NULL DEFAULT '[]'");
   }
 
-  if (!db.prepare("PRAGMA table_info(sessions)").all().some(column => column.name === "plugin_tools_enabled")) {
-    db.exec("ALTER TABLE sessions ADD COLUMN plugin_tools_enabled INTEGER NOT NULL DEFAULT 0");
-  }
-
   if (!db.prepare("PRAGMA table_info(sessions)").all().some(column => column.name === "read_intro_words")) {
     db.exec(`BEGIN;
       ALTER TABLE sessions ADD COLUMN read_intro_words INTEGER NOT NULL DEFAULT 1;
@@ -397,7 +393,6 @@ export function createAmadeusDb({ dbPath }) {
       autoApprove: Boolean(row.auto_approve),
       readOnly: Boolean(row.read_only),
       readIntroWords: Boolean(row.read_intro_words),
-      pluginToolsEnabled: Boolean(row.plugin_tools_enabled),
       unread: Boolean(row.unread),
       lastTurnStatus: row.last_turn_status ?? null,
       forkedFrom: row.forked_from || null,
@@ -613,7 +608,6 @@ export function createAmadeusDb({ dbPath }) {
     if (patch.pinned !== undefined) push("pinned", patch.pinned ? 1 : 0);
     if (patch.autoApprove !== undefined) push("auto_approve", patch.autoApprove ? 1 : 0);
     if (patch.readOnly !== undefined) push("read_only", patch.readOnly ? 1 : 0);
-    if (patch.pluginToolsEnabled !== undefined) push("plugin_tools_enabled", patch.pluginToolsEnabled ? 1 : 0);
     if (patch.unread !== undefined) push("unread", patch.unread ? 1 : 0);
     if (patch.workspace !== undefined) {
       push("workspace_json", JSON.stringify(normalizeWorkspaceSpec(patch.workspace)));

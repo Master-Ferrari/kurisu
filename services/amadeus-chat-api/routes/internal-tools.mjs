@@ -348,8 +348,8 @@ export async function handleInternalToolsRoutes({
     const targetClientId = String(callerRun?.clientId || "");
 
     if (["list_plugins", "apply_plugin", "publish_plugin", "remove_plugin"].includes(action)) {
-      if (!scope.pluginToolsEnabled && !callerSession?.pluginToolsEnabled) {
-        sendJson(res, 200, { ok: false, error: "Инструменты плагинов не активированы в этом диалоге" });
+      if (!scope.pluginToolsEnabled) {
+        sendJson(res, 200, { ok: false, error: "MCP плагинов не подключён в этом диалоге" });
         return true;
       }
       if (!pluginsRegistry) {

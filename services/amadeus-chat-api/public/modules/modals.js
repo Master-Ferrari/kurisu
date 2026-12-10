@@ -30,8 +30,8 @@ import {
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.8';
 import { buildDiffsModal, buildExecsModal } from './diffs-modal.js?v=3.0.7';
 import { buildSubagentsModal } from './subagents-modal.js?v=1.0.1';
-import { buildProjectsOrConvModal, PERMISSION_MODES, permissionModeOf } from './projects-modals.js?v=3.0.16';
-import { buildMcpModal, formatMcpBadge } from './mcp-modal.js?v=3.0.1';
+import { buildProjectsOrConvModal, PERMISSION_MODES, permissionModeOf } from './projects-modals.js?v=3.0.17';
+import { buildMcpModal, formatMcpBadge } from './mcp-modal.js?v=3.0.2';
 import { splitHelpItems } from './help.js';
 
 /**

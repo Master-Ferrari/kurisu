@@ -2,11 +2,32 @@ import { fitText, textWidth, wrapWords } from '../framemono/grid.js';
 import { PALETTE } from './constants.js';
 import { findWorkspaceDevice, pcDisplayName } from './workspace.js';
 
+export const BUILTIN_AMADEUS_BINDING_ID = 'amadeus';
+export const BUILTIN_AMADEUS_MCPS = [{ name: 'plugins', transport: 'встроенный' }];
+
+export function isBuiltinMcpRef(ref) {
+  if (!ref || typeof ref !== 'object') return false;
+  return Boolean(
+    ref.builtin === true ||
+      ref.isBuiltin === true ||
+      String(ref.bindingId || '').trim().toLowerCase() === BUILTIN_AMADEUS_BINDING_ID
+  );
+}
+
+export function isBuiltinMcp(item) {
+  if (!isBuiltinMcpRef(item)) return false;
+  const name = String(item.name || '').trim().toLowerCase();
+  return BUILTIN_AMADEUS_MCPS.some((b) => b.name === name);
+}
+
 function normMcpPcLabel(ref) {
   return String(ref?.deviceLabel || ref?.label || '').trim().toLowerCase();
 }
 
 function sameMcpPc(a, b, devices = []) {
+  if (isBuiltinMcpRef(a) || isBuiltinMcpRef(b)) {
+    return isBuiltinMcpRef(a) && isBuiltinMcpRef(b);
+  }
   if (!a || !b) return false;
   const devA = devices.length ? findWorkspaceDevice({ ...a, mode: 'pc' }, devices) : null;
   const devB = devices.length ? findWorkspaceDevice({ ...b, mode: 'pc' }, devices) : null;
@@ -29,6 +50,16 @@ export function cloneMcpList(list) {
     if (!item || typeof item !== 'object') continue;
     const name = String(item.name || '').trim().toLowerCase();
     if (!name) continue;
+    if (isBuiltinMcp(item)) {
+      out.push({
+        bindingId: BUILTIN_AMADEUS_BINDING_ID,
+        deviceId: '',
+        deviceLabel: 'Amadeus',
+        name,
+        builtin: true,
+      });
+      continue;
+    }
     const bindingId = String(item.bindingId || '').trim();
     const deviceId = String(item.deviceId || '').trim();
     const deviceLabel = String(item.deviceLabel || item.label || '').trim();
@@ -51,6 +82,16 @@ export function toggleMcpItem(list, item, devices = []) {
   const idx = base.findIndex((it) => it.name === cleanName && sameMcpPc(it, item, devices));
   if (idx >= 0) {
     base.splice(idx, 1);
+    return base;
+  }
+  if (isBuiltinMcp({ ...item, name: cleanName })) {
+    base.push({
+      bindingId: BUILTIN_AMADEUS_BINDING_ID,
+      deviceId: '',
+      deviceLabel: 'Amadeus',
+      name: cleanName,
+      builtin: true,
+    });
     return base;
   }
   base.push({
@@ -80,6 +121,7 @@ export function formatMcpSummary(list, devices = []) {
   if (!items.length) return 'не выбрано';
   return items
     .map((it) => {
+      if (isBuiltinMcp(it)) return `Amadeus·${it.name}`;
       const dev = devices.length ? findWorkspaceDevice({ ...it, mode: 'pc' }, devices) : null;
       const pcTag = dev?.number ? `пк${dev.number}` : (dev?.label || it.deviceLabel || 'пк');
       return `${pcTag}·${it.name}`;
@@ -288,7 +330,7 @@ function buildMcpPickerModal(ctx, m) {
     },
     baseDevicesList
   );
-  const devicesList =
+  const pcDevicesList =
     nativeApp && !localDevice
       ? [
           {
@@ -306,34 +348,50 @@ function buildMcpPickerModal(ctx, m) {
           ...baseDevicesList,
         ]
       : baseDevicesList;
+  const amadeusSource = {
+    bindingId: BUILTIN_AMADEUS_BINDING_ID,
+    deviceId: '',
+    label: 'Amadeus',
+    online: true,
+    mcpOnline: true,
+    isBuiltin: true,
+    mcps: BUILTIN_AMADEUS_MCPS.map((srv) => ({ name: srv.name, transport: srv.transport })),
+  };
+  const devicesList = [amadeusSource, ...pcDevicesList];
 
-  const pcKeyFor = (dev) => 'pc:' + (dev?.bindingId || dev?.deviceId || dev?.label || 'local');
-  const isLocalDevice = (dev) => Boolean(nativeApp && (dev?.isLocalOnly || (dev && dev === localDevice)));
-  const pcRefFor = (dev) => ({
-    bindingId: dev?.bindingId || '',
-    deviceId: dev?.deviceId || '',
-    deviceLabel: dev?.label || localDevLabel || 'ПК',
-  });
+  const pcKeyFor = (dev) =>
+    dev?.isBuiltin ? 'builtin:amadeus' : 'pc:' + (dev?.bindingId || dev?.deviceId || dev?.label || 'local');
+  const isLocalDevice = (dev) =>
+    Boolean(!dev?.isBuiltin && nativeApp && (dev?.isLocalOnly || (dev && dev === localDevice)));
+  const pcRefFor = (dev) =>
+    dev?.isBuiltin
+      ? { bindingId: BUILTIN_AMADEUS_BINDING_ID, deviceId: '', deviceLabel: 'Amadeus', builtin: true }
+      : {
+          bindingId: dev?.bindingId || '',
+          deviceId: dev?.deviceId || '',
+          deviceLabel: dev?.label || localDevLabel || 'ПК',
+        };
   const isPcMcpOnline = (dev) => {
     if (!dev) return false;
+    if (dev.isBuiltin) return true;
     if (dev.isLocalOnly) return Boolean(state.pcMount?.deviceId || state.pcMount?.connected);
     return Boolean(state.clientConnected && (dev.mcpOnline || dev.online));
   };
 
   const countSelectedOnPc = (dev) => {
     const ref = pcRefFor(dev);
-    return (m.draftMcps || []).filter((it) => sameMcpPc(it, ref, devicesList)).length;
+    return (m.draftMcps || []).filter((it) => sameMcpPc(it, ref, pcDevicesList)).length;
   };
 
   if (!m.selectedPcKey || !devicesList.some((d) => pcKeyFor(d) === m.selectedPcKey)) {
     const withSel = devicesList.find((d) => countSelectedOnPc(d) > 0);
-    const localFirst = localDevice || devicesList.find((d) => isPcMcpOnline(d));
-    const chosen = withSel || localFirst || devicesList[0] || null;
+    const localFirst = localDevice || pcDevicesList.find((d) => isPcMcpOnline(d));
+    const chosen = withSel || localFirst || amadeusSource;
     m.selectedPcKey = chosen ? pcKeyFor(chosen) : '';
   }
   const activeDev = devicesList.find((d) => pcKeyFor(d) === m.selectedPcKey) || devicesList[0] || null;
 
-  const isChanged = !sameMcpSelection(m.initialMcps, m.draftMcps, devicesList);
+  const isChanged = !sameMcpSelection(m.initialMcps, m.draftMcps, pcDevicesList);
 
   const w = Math.max(44, Math.min(state.cols - 4, 84));
   const splitX = Math.max(22, Math.min(34, Math.floor(w * 0.4)));
@@ -383,7 +441,7 @@ function buildMcpPickerModal(ctx, m) {
   const editAvailFull = '[изменить доступные мсп]';
   const editAvailShort = '[доступные мсп]';
   const editAvailTxt = 3 + textWidth(editAvailFull) + 2 < applyX ? editAvailFull : editAvailShort;
-  const footLine = `выбрано: ${formatMcpSummary(m.draftMcps, devicesList)}`;
+  const footLine = `выбрано: ${formatMcpSummary(m.draftMcps, pcDevicesList)}`;
 
   const leftItems = [];
   if (!devicesList.length) {
@@ -405,7 +463,7 @@ function buildMcpPickerModal(ctx, m) {
       const active = key === m.selectedPcKey;
       const online = isPcMcpOnline(dev);
       const selCount = countSelectedOnPc(dev);
-      const dispName = pcDisplayName(dev);
+      const dispName = dev.isBuiltin ? 'Amadeus' : pcDisplayName(dev);
       const lblX = 2;
       const btnW = Math.max(8, leftBtnW - lblX);
       const maxLblW = Math.max(6, btnW - (active ? 4 : 2));
@@ -523,7 +581,12 @@ function buildMcpPickerModal(ctx, m) {
       if (!srv?.name) continue;
       const nm = String(srv.name).trim().toLowerCase();
       if (!nm) continue;
-      mcpMap.set(nm, { name: nm, transport: srv.transport === 'http' ? 'http' : 'stdio', unavailable: false });
+      const tr = activeDev.isBuiltin
+        ? String(srv.transport || 'встроенный')
+        : srv.transport === 'http'
+          ? 'http'
+          : 'stdio';
+      mcpMap.set(nm, { name: nm, transport: tr, unavailable: false });
     }
     if (isThisMachine && Array.isArray(state.localMcps)) {
       for (const srv of state.localMcps) {
@@ -535,7 +598,7 @@ function buildMcpPickerModal(ctx, m) {
     }
     const activeRef = pcRefFor(activeDev);
     for (const sel of m.draftMcps || []) {
-      if (!sameMcpPc(sel, activeRef, devicesList)) continue;
+      if (!sameMcpPc(sel, activeRef, pcDevicesList)) continue;
       if (!mcpMap.has(sel.name)) {
         mcpMap.set(sel.name, { name: sel.name, transport: '', unavailable: true });
       }
@@ -568,12 +631,12 @@ function buildMcpPickerModal(ctx, m) {
       const needsScroll = mcpEntries.length > rightScrollH;
       const rowW = needsScroll ? Math.max(12, rightW - 1) : rightW;
       mcpEntries.forEach((srv, si) => {
-        const checked = hasMcpItem(m.draftMcps, activeRef, srv.name, devicesList);
+        const checked = hasMcpItem(m.draftMcps, activeRef, srv.name, pcDevicesList);
         const toggleThis = () => {
           m.draftMcps = toggleMcpItem(
             m.draftMcps,
             { ...activeRef, name: srv.name },
-            devicesList
+            pcDevicesList
           );
           draw();
         };
@@ -626,10 +689,15 @@ function buildMcpPickerModal(ctx, m) {
         x: rightX,
         y: bodyTop,
         width: rightW,
-        runs: [
-          { text: statusDot, color: statusCol },
-          ...(isThisMachine ? [{ text: ' · этот пк', color: PALETTE.positive }] : []),
-        ],
+        runs: activeDev.isBuiltin
+          ? [
+              { text: '● онлайн', color: PALETTE.green },
+              { text: ' · встроенные мсп Amadeus', color: PALETTE.positive },
+            ]
+          : [
+              { text: statusDot, color: statusCol },
+              ...(isThisMachine ? [{ text: ' · этот пк', color: PALETTE.positive }] : []),
+            ],
       },
       {
         id: 'mp-srv-scroll',

@@ -10,13 +10,19 @@ export const DEFAULT_USER_BASE =
 export const DEFAULT_BWRAP_BIN = process.env.AMADEUS_BWRAP_BIN || "/usr/bin/bwrap";
 export const PC_MCP_SCRIPT = path.join(__dirname, "amadeus-pc-mcp.mjs");
 export const USER_MCP_BRIDGE_SCRIPT = path.join(__dirname, "amadeus-mcp-bridge.mjs");
+export const BUILTIN_AMADEUS_BINDING_ID = "amadeus";
+export const BUILTIN_AMADEUS_MCPS = new Set(["plugins"]);
 const USER_MCP_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const RESERVED_USER_MCP_NAMES = new Set(["amadeus", "pc"]);
-const PLUGIN_PROMPT_TRIGGER_RE =
-  /\b(?:read_plugin_guide|list_plugins|apply_plugin|publish_plugin|remove_plugin)\b/i;
 
-export function textRequestsPluginTools(text) {
-  return Boolean(text && PLUGIN_PROMPT_TRIGGER_RE.test(String(text)));
+export function isBuiltinAmadeusMcp(item) {
+  if (!item || typeof item !== "object") return false;
+  const name = String(item.name || "").trim().toLowerCase();
+  if (!BUILTIN_AMADEUS_MCPS.has(name)) return false;
+  return Boolean(
+    item.builtin === true ||
+      String(item.bindingId || "").trim().toLowerCase() === BUILTIN_AMADEUS_BINDING_ID
+  );
 }
 
 export function normalizeSessionMcps(raw) {
@@ -27,6 +33,20 @@ export function normalizeSessionMcps(raw) {
     if (!item || typeof item !== "object") continue;
     const name = String(item.name || "").trim().toLowerCase();
     if (!USER_MCP_NAME_RE.test(name) || RESERVED_USER_MCP_NAMES.has(name)) continue;
+    if (isBuiltinAmadeusMcp(item)) {
+      const dedupKey = `builtin:${name}`;
+      if (seen.has(dedupKey)) continue;
+      seen.add(dedupKey);
+      out.push({
+        bindingId: BUILTIN_AMADEUS_BINDING_ID,
+        deviceId: "",
+        deviceLabel: "Amadeus",
+        name,
+        builtin: true,
+      });
+      if (out.length >= 32) break;
+      continue;
+    }
     const bindingId = String(item.bindingId || "").trim().slice(0, 80);
     const deviceId = String(item.deviceId || "").trim().slice(0, 80);
     const deviceLabel = String(item.deviceLabel || "").trim().slice(0, 80);
@@ -202,21 +222,18 @@ export function resolveExecutionWorkspace({
   const mcpUser = [];
   const hintParts = [];
 
-  const pluginToolsEnabled = Boolean(session?.pluginToolsEnabled);
   if (pcWorkspaceProxy && pcApiUrl) {
     const legacyUrl = pcApiUrl.replace(/\/internal\/pc-tools$/, "/internal/legacy-chat");
     const legacyToken = pcWorkspaceProxy.mintToken({
       owner,
       sessionKey: session.key,
       purpose: "legacy-chat",
-      ...(pluginToolsEnabled ? { pluginToolsEnabled: true } : {}),
     });
     const legacyEnvMap = {
       AMADEUS_ONLY_LEGACY: "1",
       AMADEUS_LEGACY_API_URL: legacyUrl,
       AMADEUS_LEGACY_TOKEN: legacyToken,
       AMADEUS_OWNER: owner,
-      ...(pluginToolsEnabled ? { AMADEUS_PLUGIN_TOOLS: "1" } : {}),
     };
     mcpAmadeus = {
       name: "amadeus",
@@ -404,10 +421,50 @@ export function resolveExecutionWorkspace({
     }
   }
 
+  const usedNames = new Set();
+  const builtinSelected = normalizeSessionMcps(session?.mcps).filter(isBuiltinAmadeusMcp);
+  if (builtinSelected.length > 0 && pcWorkspaceProxy && pcApiUrl) {
+    const legacyUrl = pcApiUrl.replace(/\/internal\/pc-tools$/, "/internal/legacy-chat");
+    const attachedBuiltins = [];
+    for (const item of builtinSelected) {
+      if (item.name !== "plugins" || usedNames.has("plugins")) continue;
+      usedNames.add("plugins");
+      const pluginToken = pcWorkspaceProxy.mintToken({
+        owner,
+        sessionKey: session.key,
+        purpose: "legacy-chat",
+        pluginToolsEnabled: true,
+      });
+      const envMap = {
+        AMADEUS_ONLY_PLUGINS: "1",
+        AMADEUS_LEGACY_API_URL: legacyUrl,
+        AMADEUS_LEGACY_TOKEN: pluginToken,
+        AMADEUS_OWNER: owner,
+      };
+      mcpUser.push({
+        name: "plugins",
+        rawName: "plugins",
+        deviceLabel: "Amadeus",
+        transport: "builtin",
+        builtin: true,
+        command: process.execPath,
+        args: [PC_MCP_SCRIPT],
+        envMap,
+        envList: Object.entries(envMap).map(([k, v]) => ({ name: k, value: v })),
+      });
+      attachedBuiltins.push("plugins");
+    }
+    if (attachedBuiltins.length > 0) {
+      const roNote = session.readOnly ? " (READ-ONLY: избегай изменяющих вызовов)" : "";
+      hintParts.push(
+        `[Встроенные MCP-серверы Amadeus: ${attachedBuiltins.join(", ")}${roNote}.]`
+      );
+    }
+  }
+
   if (normalizedActiveMcps.length > 0 && pcWorkspaceProxy && pcApiUrl) {
     const userMcpUrl = pcApiUrl.replace(/\/internal\/pc-tools$/, "/internal/pc-mcp");
     const seenPairs = new Set();
-    const usedNames = new Set();
     const byDevice = new Map();
     for (const item of normalizedActiveMcps) {
       const rawName = item.name;
@@ -454,7 +511,7 @@ export function resolveExecutionWorkspace({
       if (!byDevice.has(devKey)) byDevice.set(devKey, []);
       byDevice.get(devKey).push(uniqueName);
     }
-    if (mcpUser.length > 0) {
+    if (byDevice.size > 0) {
       const roNote = session.readOnly ? " (READ-ONLY: избегай изменяющих вызовов)" : "";
       if (byDevice.size === 1) {
         const [[devLabel, names]] = [...byDevice.entries()];

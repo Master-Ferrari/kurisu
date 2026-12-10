@@ -9,6 +9,8 @@ import test from "node:test";
 
 import { buildCodexThreadConfig } from "./codex-engine.mjs";
 import {
+  buildMcpModal,
+  BUILTIN_AMADEUS_BINDING_ID,
   cloneMcpList,
   formatArgsString,
   formatKeyValueLines,
@@ -451,6 +453,63 @@ test("per-session MCP persistence, defaults inheritance, and resolveSessionMcps"
   } finally {
     api.shutdown();
     await new Promise((r) => api.server.close(r));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("built-in Amadeus plugins MCP works in MCP picker modal (even without PCs) and wires Codex config", () => {
+  const builtinRef = { bindingId: BUILTIN_AMADEUS_BINDING_ID, builtin: true, name: "plugins" };
+  let sel = toggleMcpItem([], builtinRef, []);
+  assert.equal(sel.length, 1);
+  assert.equal(hasMcpItem(sel, { bindingId: BUILTIN_AMADEUS_BINDING_ID, builtin: true }, "plugins", []), true);
+  assert.equal(formatMcpSummary(sel, []), "Amadeus·plugins");
+  assert.equal(formatMcpBadge(sel, []), "[мсп:plugins]");
+  assert.equal(sameMcpSelection(sel, cloneMcpList(sel), []), true);
+
+  // Picker modal renders Amadeus source and toggleable plugins item even with 0 PCs
+  const modalState = { kind: "mcp-picker", sessionKey: "s1", initialMcps: [], draftMcps: [] };
+  const overlay = buildMcpModal(
+    {
+      state: { cols: 90, rows: 30, sessions: [{ key: "s1", mcps: [] }], me: { devices: [] }, clientConnected: true },
+      draw: () => {},
+      getNative: () => null,
+    },
+    modalState
+  );
+  assert.ok(overlay);
+  const pcScroll = overlay.items.find((i) => i.id === "mp-pc-scroll");
+  const srvScroll = overlay.items.find((i) => i.id === "mp-srv-scroll");
+  assert.ok(pcScroll && srvScroll);
+  assert.equal(pcScroll.items.some((i) => i.label === "Amadeus"), true);
+  const chk = srvScroll.items.find((i) => i.id === "mp-chk-0");
+  assert.equal(chk?.text, "[ ]");
+  chk.onActivate();
+  assert.equal(modalState.draftMcps.length, 1);
+  assert.equal(modalState.draftMcps[0].name, "plugins");
+  assert.equal(modalState.draftMcps[0].builtin, true);
+
+  // resolveExecutionWorkspace attaches plugins MCP + disambiguates colliding PC MCP name
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-mcp-builtin-"));
+  try {
+    const fakeProxy = { mintToken: (opts) => `tok_${opts.purpose}_${opts.pluginToolsEnabled ? "plg" : opts.mcpName || "base"}` };
+    const env = resolveExecutionWorkspace({
+      session: { key: "v3:codex:builtin", owner: OWNER, workspace: { mode: "none" }, mcps: sel, readOnly: false },
+      userBase: tmp,
+      pcWorkspaceProxy: fakeProxy,
+      pcApiUrl: "http://127.0.0.1:24785/internal/pc-tools",
+      sessionMcps: {
+        active: [{ bindingId: BIND_UUID, deviceId: DEV_UUID, deviceLabel: "PC-A", name: "plugins", transport: "stdio" }],
+        offline: [],
+      },
+    });
+    assert.deepEqual(env.mcpUser.map((m) => m.name), ["plugins", "plugins_2"]);
+    assert.equal(env.mcpUser[0].builtin, true);
+    assert.equal(env.mcpUser[0].envMap.AMADEUS_ONLY_PLUGINS, "1");
+    const codexCfg = buildCodexThreadConfig(env);
+    assert.ok(codexCfg.mcp_servers.plugins);
+    assert.equal(codexCfg.mcp_servers.plugins.env.AMADEUS_ONLY_PLUGINS, "1");
+    assert.equal(codexCfg.mcp_servers.plugins.default_tools_approval_mode, "approve");
+  } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

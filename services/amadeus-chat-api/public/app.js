@@ -61,7 +61,7 @@ import { setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown
 import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.18';
 import { createSpeechPlayer } from './modules/speech.js';
 import { createAudioHistogram, createDatamoshRadio } from './modules/radio.js?v=1.0.4';
-import { cloneMcpList, formatMcpSummary } from './modules/mcp-modal.js?v=3.0.1';
+import { cloneMcpList, formatMcpSummary } from './modules/mcp-modal.js?v=3.0.2';
 import {
   connectionTokens,
   findWorkspaceDevice,
@@ -74,9 +74,9 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.32';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.33';
 import { createPluginRuntime } from './modules/plugin-runtime.js?v=2.0.0';
-import { buildPluginsPaneItems } from './modules/plugins-pane.js?v=2.1.0';
+import { buildPluginsPaneItems } from './modules/plugins-pane.js?v=2.1.1';
 import { latestHelpId, splitHelpItems } from './modules/help.js';
 
 function loadPref(key, fallback) {

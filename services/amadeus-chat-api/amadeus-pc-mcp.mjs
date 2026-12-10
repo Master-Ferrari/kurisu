@@ -22,7 +22,7 @@ const PC_TOKEN = String(process.env.AMADEUS_PC_TOKEN || "").trim();
 const LEGACY_API_URL = String(process.env.AMADEUS_LEGACY_API_URL || "").trim();
 const LEGACY_TOKEN = String(process.env.AMADEUS_LEGACY_TOKEN || "").trim();
 const ONLY_LEGACY = String(process.env.AMADEUS_ONLY_LEGACY || "") === "1";
-const PLUGIN_TOOLS_ENABLED = String(process.env.AMADEUS_PLUGIN_TOOLS || "") === "1";
+const ONLY_PLUGINS = String(process.env.AMADEUS_ONLY_PLUGINS || "") === "1";
 const PC_MULTI = String(process.env.AMADEUS_PC_MULTI || "") === "1";
 const PC_TARGETS_HINT = String(process.env.AMADEUS_PC_TARGETS || "").trim();
 const PC_TRANSFER = String(process.env.AMADEUS_PC_TRANSFER || "") === "1";
@@ -779,23 +779,19 @@ const PLUGIN_TOOLS = [
   },
 ];
 
-const ACTIVE_TOOLS = ONLY_LEGACY
-  ? [
-      ...INTER_CHAT_TOOLS,
-      {
-        name: "read_persona",
-        description: "Read Kurisu’s character and speech guide.",
-        annotations: { readOnlyHint: true, openWorldHint: false },
-        inputSchema: { type: "object", properties: {}, additionalProperties: false },
-      },
-      ...(PLUGIN_TOOLS_ENABLED ? PLUGIN_TOOLS : []),
-    ]
-  : [
-      ...buildPcTools(),
-      ...(LEGACY_API_URL && LEGACY_TOKEN
-        ? [...INTER_CHAT_TOOLS, ...(PLUGIN_TOOLS_ENABLED ? PLUGIN_TOOLS : [])]
-        : []),
-    ];
+const ACTIVE_TOOLS = ONLY_PLUGINS
+  ? [...PLUGIN_TOOLS]
+  : ONLY_LEGACY
+    ? [
+        ...INTER_CHAT_TOOLS,
+        {
+          name: "read_persona",
+          description: "Read Kurisu’s character and speech guide.",
+          annotations: { readOnlyHint: true, openWorldHint: false },
+          inputSchema: { type: "object", properties: {}, additionalProperties: false },
+        },
+      ]
+    : [...buildPcTools(), ...(LEGACY_API_URL && LEGACY_TOKEN ? INTER_CHAT_TOOLS : [])];
 
 if (ONLY_LEGACY && process.env.AMADEUS_CODEX_STEPS === "1") {
   ACTIVE_TOOLS.push({
@@ -867,7 +863,7 @@ rl.on("line", (line) => {
           result: {
             protocolVersion: params?.protocolVersion || "2024-11-05",
             capabilities: { tools: {} },
-            serverInfo: { name: ONLY_LEGACY ? "amadeus" : "pc", version: "3.0.0" },
+            serverInfo: { name: ONLY_PLUGINS ? "plugins" : ONLY_LEGACY ? "amadeus" : "pc", version: "3.0.0" },
           },
         });
         return;

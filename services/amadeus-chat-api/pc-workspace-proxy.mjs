@@ -6,7 +6,7 @@ import path from "node:path";
 import { pipeline } from "node:stream/promises";
 
 import { guessMediaKind, guessMime } from "./media-store.mjs";
-import { normalizeSessionMcps, workspaceItems } from "./sandbox.mjs";
+import { isBuiltinAmadeusMcp, normalizeSessionMcps, workspaceItems } from "./sandbox.mjs";
 import { isValidOwner } from "./user-scope.mjs";
 
 const BLOCKED_PC_BASENAME_RE = /^(openclaw\.json.*|\.env.*|id_rsa.*|id_ed25519.*|.*\.(key|pem|p12|pfx)|authorized_keys|shadow|passwd)$/i;
@@ -158,6 +158,7 @@ export function createPcWorkspaceProxy({
     hostCwd = "",
     transferEnabled = false,
     readOnly = false,
+    pluginToolsEnabled = false,
     mcpName = "",
   } = {}) {
     const ownerStr = String(owner || "").trim();
@@ -200,6 +201,7 @@ export function createPcWorkspaceProxy({
       hostCwd: String(hostCwd || "").trim(),
       transferEnabled: Boolean(transferEnabled),
       readOnly: Boolean(readOnly),
+      pluginToolsEnabled: Boolean(pluginToolsEnabled),
     };
     const scopeKey = JSON.stringify([
       scope.purpose,
@@ -216,6 +218,7 @@ export function createPcWorkspaceProxy({
       scope.hostCwd,
       scope.transferEnabled,
       scope.readOnly,
+      scope.pluginToolsEnabled,
     ]);
     const existingRaw = scopeToToken.get(scopeKey);
     if (existingRaw && tokenScopes.has(hashToken(existingRaw))) {
@@ -303,7 +306,7 @@ export function createPcWorkspaceProxy({
 
   async function resolveSessionMcps(owner, selectedMcps) {
     const ownerStr = String(owner || "").trim();
-    const wanted = normalizeSessionMcps(selectedMcps);
+    const wanted = normalizeSessionMcps(selectedMcps).filter((item) => !isBuiltinAmadeusMcp(item));
     if (!isValidOwner(ownerStr) || !wanted.length) {
       return { active: [], offline: [] };
     }

@@ -3,7 +3,7 @@ import { formatWorkspaceSummary, pcDisplayName, sameWorkspace } from './workspac
 import { PALETTE } from './constants.js';
 import { formatTokensShort } from './formatters.js';
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.8';
-import { cloneMcpList, formatMcpSummary, sameMcpSelection } from './mcp-modal.js?v=3.0.1';
+import { cloneMcpList, formatMcpSummary, sameMcpSelection } from './mcp-modal.js?v=3.0.2';
 
 export const PERMISSION_MODES = [
   { id: 'readonly', label: 'только чтение', readOnly: true, autoApprove: false },
