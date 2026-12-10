@@ -41,6 +41,9 @@ type App struct {
 
 	approvalMu sync.Mutex
 	approvals  map[string]*pendingPcApproval
+
+	updateMu sync.Mutex
+	updating bool
 }
 
 func NewApp() *App {
@@ -245,7 +248,7 @@ func (a *App) consumeSSEOnce(ctx context.Context) error {
 	return scanner.Err()
 }
 
-const appVersion = "2.3.6"
+const appVersion = "2.3.7"
 
 func (a *App) GetAppVersion() string {
 	return appVersion

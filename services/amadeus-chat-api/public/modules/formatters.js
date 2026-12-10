@@ -156,10 +156,34 @@ export function isDesktopOutdated(state, isNative) {
 export function detectDesktopPlatform(state) {
   const p = String(state.platform || '').toLowerCase();
   if (p.includes('darwin') || p.includes('mac')) {
-    const ua = String(navigator.userAgent || '').toLowerCase();
+    const ua = String(typeof navigator !== 'undefined' ? navigator.userAgent || '' : '').toLowerCase();
     return ua.includes('intel') ? 'darwin-x64' : 'darwin-arm64';
   }
   return 'windows';
+}
+
+export function formatSelfUpdateStatus(upd, barWidth = 18) {
+  if (!upd || typeof upd !== 'object') return '';
+  const stage = String(upd.stage || '').trim();
+  const msg = String(upd.message || '').trim();
+  if (stage === 'error') return msg || 'ошибка обновления';
+  if (stage === 'restarting') return `${quotaBar(100, barWidth)} 100% · ${msg || 'перезапуск Amadeus…'}`;
+  if (stage === 'installing') return `${quotaBar(100, barWidth)} 100% · ${msg || 'установка обновления…'}`;
+  if (stage === 'verifying') return `${quotaBar(100, barWidth)} 100% · ${msg || 'проверка файла…'}`;
+  const total = Number(upd.total || 0);
+  const downloaded = Number(upd.downloaded || 0);
+  if (total > 0) {
+    const rawPct = Number.isFinite(Number(upd.percent)) && Number(upd.percent) > 0
+      ? Math.round(Number(upd.percent))
+      : Math.round((downloaded / total) * 100);
+    const pct = Math.max(0, Math.min(100, rawPct));
+    const fmtMb = (b) => `${(Math.max(0, b) / (1024 * 1024)).toFixed(1)} мб`;
+    return `${quotaBar(pct, barWidth)} ${pct}% · ${fmtMb(downloaded)} / ${fmtMb(total)}`;
+  }
+  if (downloaded > 0) {
+    return `скачивание · ${(downloaded / (1024 * 1024)).toFixed(1)} мб…`;
+  }
+  return msg || 'подготовка загрузки…';
 }
 
 export function getDeviceDisplayName(state) {

@@ -3278,13 +3278,26 @@ test("Standalone Telegram poller handles DM, topics, commands, voice STT, status
 });
 
 test("live desktop release version updates without reload or server restart", async () => {
-  const { parseDesktopReleaseVersion, latestDesktopVersion, isDesktopOutdated } = await import(
+  const { parseDesktopReleaseVersion, latestDesktopVersion, isDesktopOutdated, formatSelfUpdateStatus } = await import(
     "./public/modules/formatters.js"
   );
   const { getDesktopLatestVersion } = await import("./routes/helpers.mjs");
 
   assert.equal(parseDesktopReleaseVersion('export const DESKTOP_LATEST_VERSION = "9.8.7";\n'), "9.8.7");
   assert.equal(parseDesktopReleaseVersion("garbage"), "");
+
+  assert.match(
+    formatSelfUpdateStatus({ stage: "downloading", downloaded: 5 * 1024 * 1024, total: 10 * 1024 * 1024, percent: 50 }, 10),
+    /^█████░░░░░ 50% · 5\.0 мб \/ 10\.0 мб$/
+  );
+  assert.match(
+    formatSelfUpdateStatus({ stage: "restarting", message: "перезапуск Amadeus…" }, 8),
+    /^████████ 100% · перезапуск Amadeus…$/
+  );
+  assert.equal(
+    formatSelfUpdateStatus({ stage: "error", message: "нет прав записи" }, 8),
+    "нет прав записи"
+  );
 
   const fakeState = {
     desktopVersion: "2.3.5",

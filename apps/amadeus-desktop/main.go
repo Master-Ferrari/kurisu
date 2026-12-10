@@ -18,6 +18,11 @@ import (
 var assets embed.FS
 
 func main() {
+	if maybeRunApplyUpdate(os.Args[1:]) {
+		return
+	}
+	cleanupStaleUpdateFiles()
+
 	// Allow immediate WebAudio MIDI playback on Windows WebView2 without requiring a prior gesture
 	if runtime.GOOS == "windows" {
 		cur := os.Getenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")
