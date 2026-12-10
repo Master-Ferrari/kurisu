@@ -68,12 +68,13 @@ import {
   formatComposerWorkspace,
   formatWorkspaceSummary,
   numberDevices,
+  packWorkspace,
   pcDisplayName,
   upsertWorkspaceItem,
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.30';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.31';
 import { latestHelpId, splitHelpItems } from './modules/help.js';
 
 function loadPref(key, fallback) {
@@ -5547,16 +5548,21 @@ function cloneWorkspaceDraft(ws) {
 }
 
 async function openProjectWorkspacePicker(projectDefaultsModal) {
+  const vmEnabled = Boolean(state.me?.vmEnabled ?? state.me?.consoleEnabled);
+  const isAdmin = Boolean(state.me?.isAdmin || state.me?.role === 'admin');
   const ws = cloneWorkspaceDraft(projectDefaultsModal?.workspace);
-  const items = workspaceItems(ws);
-  const vmItem = items.find((i) => i.mode === 'vm') || null;
-  const first = items[0] || null;
-  const initialTab = first?.mode === 'vm' ? 'vm' : first?.mode === 'host' ? 'host' : '';
+  const allowedItems = workspaceItems(ws).filter(
+    (i) => (isAdmin || i.mode !== 'host') && (vmEnabled || i.mode !== 'vm')
+  );
+  const draftWs = packWorkspace(allowedItems, state.me?.devices || []);
+  const vmItem = vmEnabled ? allowedItems.find((i) => i.mode === 'vm') || null : null;
+  const first = allowedItems[0] || null;
+  const initialTab = first?.mode === 'vm' && vmEnabled ? 'vm' : first?.mode === 'host' && isAdmin ? 'host' : '';
   state.modal = {
     kind: 'workspace',
     tab: initialTab,
     initialWs: cloneWorkspaceDraft(ws),
-    draftWs: cloneWorkspaceDraft(ws),
+    draftWs: cloneWorkspaceDraft(draftWs),
     forProjectModal: projectDefaultsModal,
   };
   draw();
@@ -6554,17 +6560,22 @@ function stopVoiceRecording(cancel = false, vr = state.voiceRec) {
 
 async function openWorkspaceModal(s) {
   if (!s || s.legacy || isLegacySessionKey(s.key)) return;
+  const vmEnabled = Boolean(state.me?.vmEnabled ?? state.me?.consoleEnabled);
+  const isAdmin = Boolean(state.me?.isAdmin || state.me?.role === 'admin');
   const ws = cloneWorkspaceDraft(s.workspace);
-  const items = workspaceItems(ws);
-  const vmItem = items.find((i) => i.mode === 'vm') || null;
-  const first = items[0] || null;
-  const initialTab = first?.mode === 'vm' ? 'vm' : first?.mode === 'host' ? 'host' : '';
+  const allowedItems = workspaceItems(ws).filter(
+    (i) => (isAdmin || i.mode !== 'host') && (vmEnabled || i.mode !== 'vm')
+  );
+  const draftWs = packWorkspace(allowedItems, state.me?.devices || []);
+  const vmItem = vmEnabled ? allowedItems.find((i) => i.mode === 'vm') || null : null;
+  const first = allowedItems[0] || null;
+  const initialTab = first?.mode === 'vm' && vmEnabled ? 'vm' : first?.mode === 'host' && isAdmin ? 'host' : '';
   state.modal = {
     kind: 'workspace',
     sessionKey: s.key,
     tab: initialTab,
     initialWs: cloneWorkspaceDraft(ws),
-    draftWs: cloneWorkspaceDraft(ws),
+    draftWs: cloneWorkspaceDraft(draftWs),
   };
   draw();
   refreshMe(true);
@@ -6574,6 +6585,7 @@ async function openWorkspaceModal(s) {
 }
 
 async function loadVmDirs(rootId, relPath) {
+  if (state.me && !(state.me.vmEnabled ?? state.me.consoleEnabled)) return;
   state.vmBrowse.loading = true;
   state.vmBrowse.error = '';
   draw();

@@ -1,4 +1,4 @@
-import { normalizeSessionMcps, normalizeWorkspaceSpec, workspaceItems } from "./sandbox.mjs";
+import { filterAllowedWorkspace, normalizeSessionMcps } from "./sandbox.mjs";
 
 export const VALID_THINKING = new Set([
   "off",
@@ -75,6 +75,7 @@ export async function createDialog({
 
   const defaultModel = await resolveDialogModel(engine, body.model, caller, baseDefs?.model, { agyEngine, codexEngine }, { owner, userLimits });
   const isAdmin = adminService.isAdmin(owner);
+  const allowVm = Boolean(adminService?.getRights?.(owner)?.exec);
 
   const explicitThinking = typeof body.thinkingLevel === "string" && VALID_THINKING.has(body.thinkingLevel.trim())
     ? body.thinkingLevel.trim()
@@ -90,9 +91,7 @@ export async function createDialog({
   const resolvedWorkspace =
     body.workspace && typeof body.workspace === "object"
       ? await resolveRequestedWorkspace(body.workspace, { strictVm: false })
-      : isAdmin
-        ? normalizeWorkspaceSpec(baseDefs?.workspace)
-        : normalizeWorkspaceSpec({ mode: "multi", items: workspaceItems(baseDefs?.workspace).filter((i) => i.mode !== "host") });
+      : filterAllowedWorkspace(baseDefs?.workspace, { isAdmin, allowVm });
 
   const resolvedMcps = Array.isArray(body.mcps)
     ? normalizeSessionMcps(body.mcps)

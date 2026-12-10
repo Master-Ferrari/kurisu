@@ -502,6 +502,7 @@ export function createChatApiServer({
           urlObj,
           owner,
           agentId,
+          adminService,
           vmOpts,
           db,
           storageArtifacts,

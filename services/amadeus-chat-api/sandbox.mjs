@@ -159,6 +159,13 @@ export function normalizeWorkspaceSpec(ws) {
   return normalizeLeafWorkspace(ws) || { mode: "none" };
 }
 
+export function filterAllowedWorkspace(ws, { isAdmin = false, allowVm = true } = {}) {
+  const items = workspaceItems(ws).filter(
+    (i) => (isAdmin || i.mode !== "host") && (allowVm || i.mode !== "vm")
+  );
+  return normalizeWorkspaceSpec({ mode: "multi", items });
+}
+
 /**
  * Resolves the safe working directory on the VM and optional PC MCP bridge configuration
  * for a session (`workspace.mode`: `'none'` | `'vm'` | `'pc'` | `'host'` | `'multi'`).
@@ -169,6 +176,7 @@ export function resolveExecutionWorkspace({
   pcWorkspaceProxy = null,
   pcApiUrl = "",
   isAdmin = false,
+  allowVm = true,
   bwrapBin = DEFAULT_BWRAP_BIN,
   clientMcps = null,
   sessionMcps = null,
@@ -177,7 +185,7 @@ export function resolveExecutionWorkspace({
   const ownerRoot = ensureOwnerWorkspaceDir(owner, userBase);
   const items = workspaceItems(session.workspace);
   const hostItem = items.find((i) => i.mode === "host") || null;
-  const vmItem = items.find((i) => i.mode === "vm") || null;
+  const vmItem = allowVm ? items.find((i) => i.mode === "vm") || null : null;
   const pcItems = items.filter((i) => i.mode === "pc");
 
   let cwd = ownerRoot;

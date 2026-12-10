@@ -9,7 +9,7 @@ import {
   stripMediaDirectives,
   stripResolvedMarkdownImages,
 } from "./media-store.mjs";
-import { hostFilePath, resolveExecutionWorkspace } from "./sandbox.mjs";
+import { filterAllowedWorkspace, hostFilePath, resolveExecutionWorkspace } from "./sandbox.mjs";
 
 export function createChatOrchestrator(opts) {
   const {
@@ -31,6 +31,7 @@ export function createChatOrchestrator(opts) {
    */
   const activeRuns = new Map();
   const contextReads = new Map();
+  const hasVmAccess = (o) => Boolean(adminService?.getRights?.(o)?.exec);
 
   function getEngine(engineName) {
     return engineName === "agy" ? agyEngine : codexEngine;
@@ -386,7 +387,7 @@ export function createChatOrchestrator(opts) {
     if (contextReads.has(sessionKey)) return contextReads.get(sessionKey);
     const read = (async () => {
       const workspaceEnv = resolveExecutionWorkspace({
-        session, userBase, pcWorkspaceProxy, pcApiUrl: opts.pcApiUrl, isAdmin: adminService.isAdmin(owner),
+        session, userBase, pcWorkspaceProxy, pcApiUrl: opts.pcApiUrl, isAdmin: adminService.isAdmin(owner), allowVm: hasVmAccess(owner),
       });
       const usage = await getEngine(session.engine).readContextUsage({ session, workspaceEnv }).catch(() => null);
       const current = db.getSession(sessionKey, owner);
@@ -522,7 +523,7 @@ export function createChatOrchestrator(opts) {
     }
 
     let workspaceEnv = resolveExecutionWorkspace({
-      session, userBase, pcWorkspaceProxy, pcApiUrl: opts.pcApiUrl, isAdmin: adminService.isAdmin(ownerStr),
+      session, userBase, pcWorkspaceProxy, pcApiUrl: opts.pcApiUrl, isAdmin: adminService.isAdmin(ownerStr), allowVm: hasVmAccess(ownerStr),
     });
 
     // Auto-title brand new untitled dialogs from the first user prompt
@@ -657,6 +658,7 @@ export function createChatOrchestrator(opts) {
               pcWorkspaceProxy,
               pcApiUrl: opts.pcApiUrl,
               isAdmin: adminService.isAdmin(ownerStr),
+              allowVm: hasVmAccess(ownerStr),
               sessionMcps,
             });
           }
@@ -999,7 +1001,10 @@ export function createChatOrchestrator(opts) {
       model: source.model,
       thinkingLevel: source.thinkingLevel,
       projectId: source.projectId,
-      workspace: source.workspace,
+      workspace: filterAllowedWorkspace(source.workspace, {
+        isAdmin: adminService.isAdmin(owner),
+        allowVm: hasVmAccess(owner),
+      }),
       mcps: source.mcps,
       forkedFrom: source.key,
       autoApprove: source.autoApprove,
@@ -1019,6 +1024,7 @@ export function createChatOrchestrator(opts) {
         pcWorkspaceProxy,
         pcApiUrl: opts.pcApiUrl,
         isAdmin: adminService.isAdmin(owner),
+        allowVm: hasVmAccess(owner),
       });
       const forkedEngine = await codexEngine
         .forkSession({
@@ -1068,6 +1074,7 @@ export function createChatOrchestrator(opts) {
         pcWorkspaceProxy,
         pcApiUrl: opts.pcApiUrl,
         isAdmin: adminService.isAdmin(owner),
+        allowVm: hasVmAccess(owner),
       });
       const rev = await codexEngine
         .rewindSession({

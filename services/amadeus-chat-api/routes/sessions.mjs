@@ -2,7 +2,7 @@ import { isLegacySessionKey, LEGACY_CAPABILITIES } from "../legacy-reader.mjs";
 import { isSelfChatKeyForOwner, selfChatKeyForOwner } from "../self-chat.mjs";
 import { findOnlinePc } from "../pc-workspace-proxy.mjs";
 import { createDialog, VALID_THINKING } from "../create-dialog.mjs";
-import { normalizeSessionMcps, normalizeWorkspaceSpec } from "../sandbox.mjs";
+import { filterAllowedWorkspace, normalizeSessionMcps, normalizeWorkspaceSpec } from "../sandbox.mjs";
 import { resolveVmPath } from "../vm-browser.mjs";
 import { readJsonBody, sendJson } from "./helpers.mjs";
 
@@ -30,6 +30,12 @@ export async function handleSessionRoutes({
   eventBus,
 }) {
   const isAdmin = adminService.isAdmin(owner);
+  const allowVm = Boolean(adminService?.getRights?.(owner)?.exec);
+  const sanitizeWs = (ws) => filterAllowedWorkspace(ws, { isAdmin, allowVm });
+  const sanitizeProject = (p) =>
+    p && p.defaults ? { ...p, defaults: { ...p.defaults, workspace: sanitizeWs(p.defaults.workspace) } } : p;
+  const sanitizeDefaults = (d) =>
+    d && typeof d === "object" ? { ...d, workspace: sanitizeWs(d.workspace) } : d;
   const resolveFile = (absPath, opts) =>
     mediaStore.registerFile(owner, "main", absPath, opts);
 
@@ -54,6 +60,12 @@ export async function handleSessionRoutes({
       return { mode: "host", name: "vm Amadeus" };
     }
     if (rawWs.mode === "vm") {
+      if (!allowVm) {
+        if (strictVm) {
+          throw Object.assign(new Error("среда сервер Amadeus доступна только пользователям с правом exec вм"), { status: 403 });
+        }
+        return { mode: "none" };
+      }
       try {
         const resolved = await resolveVmPath(
           owner,
@@ -128,6 +140,7 @@ export async function handleSessionRoutes({
       : db.getSessionSubagentSummary(sess.key);
     return {
       ...sess,
+      workspace: sanitizeWs(sess.workspace),
       thinkingOptions,
       subagents,
       hasActiveRun: Boolean(live),
@@ -176,8 +189,8 @@ export async function handleSessionRoutes({
     sendJson(res, 200, {
       sessions,
       drafts: db.getAllDraftsForOwner(owner),
-      projects: projectsStore.listForOwner(owner),
-      ungroupedDefaults: projectsStore.getUngroupedDefaults(owner),
+      projects: projectsStore.listForOwner(owner).map(sanitizeProject),
+      ungroupedDefaults: sanitizeDefaults(projectsStore.getUngroupedDefaults(owner)),
       projectOrder: projectsStore.getProjectOrder(owner),
       seq: eventBus.currentSeq(owner),
     });
@@ -310,7 +323,7 @@ export async function handleSessionRoutes({
       draftText: db.getDraft(owner, sess.key),
       capabilities: sess.capabilities,
       pendingQuestion: live?.pendingQuestion || null,
-      workspace: sess.workspace,
+      workspace: sanitizeWs(sess.workspace),
       mcps: sess.mcps || [],
       hasActiveRun: Boolean(live),
       activeRunId: live?.runId || null,

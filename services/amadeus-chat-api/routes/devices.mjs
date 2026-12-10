@@ -400,13 +400,15 @@ export async function handleDeviceAndMetaRoutes({
     );
     const limCfg = userLimits ? userLimits.getConfig(owner) : null;
     const codexEnabled = adminService.hasCodexAccess ? adminService.hasCodexAccess(owner) : true;
+    const execEnabled = Boolean(adminService.getRights(owner).exec);
     sendJson(res, 200, {
       owner,
       username,
       agentId,
       role: adminService.isAdmin(owner) ? "admin" : "user",
       isAdmin: adminService.isAdmin(owner),
-      consoleEnabled: adminService.getRights(owner).exec,
+      consoleEnabled: execEnabled,
+      vmEnabled: execEnabled,
       codexEnabled,
       agyEnabled: adminService.hasAgyAccess(owner),
       agyInstalled: agyEngine.isAvailable(),

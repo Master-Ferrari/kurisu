@@ -19,6 +19,7 @@ export async function handleStorageAndMediaRoutes({
   urlObj,
   owner,
   agentId,
+  adminService = null,
   vmOpts,
   db,
   storageArtifacts,
@@ -58,6 +59,10 @@ export async function handleStorageAndMediaRoutes({
 
   // GET /app/api/vm/dirs?root=...&path=...
   if (req.method === "GET" && pathname === "/app/api/vm/dirs") {
+    if (adminService && !adminService.getRights(owner).exec) {
+      sendJson(res, 403, { error: "среда сервер Amadeus доступна только пользователям с правом exec вм" });
+      return true;
+    }
     const rootId = urlObj.searchParams.get("root") || "";
     const relPath = urlObj.searchParams.get("path") || ".";
     const data = await listVmDirectories(owner, rootId, relPath, vmOpts);
@@ -67,6 +72,10 @@ export async function handleStorageAndMediaRoutes({
 
   // POST /app/api/vm/mkdir
   if (req.method === "POST" && pathname === "/app/api/vm/mkdir") {
+    if (adminService && !adminService.getRights(owner).exec) {
+      sendJson(res, 403, { error: "среда сервер Amadeus доступна только пользователям с правом exec вм" });
+      return true;
+    }
     const body = await readJsonBody(req);
     const created = await createVmDirectory(owner, body.rootId || "", body.parentRel || ".", body.name, vmOpts);
     sendJson(res, 200, { ok: true, created });

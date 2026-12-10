@@ -2624,7 +2624,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
           };
     };
 
-    // Build left-column environment list: PC(s), сервер Amadeus, [vm Amadeus for admins].
+    // Build left-column environment list: PC(s), [сервер Amadeus for exec], [vm Amadeus for admins].
     // No "без среды" row — unchecking all checkboxes displays "без среды" in the footer.
     const tabDefs = [];
     if (devicesList.length) {
@@ -2672,29 +2672,32 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         },
       });
     }
-    const vmChecked = Boolean(findWorkspaceItem(m.draftWs, 'vm', devicesList));
-    tabDefs.push({
-      id: 'vm',
-      label: 'сервер Amadeus',
-      checked: vmChecked,
-      onToggle: () => {
-        const vmDraft = buildVmDraft();
-        m.draftsByTab.vm = { ...vmDraft };
-        m.draftWs = toggleWorkspaceItem(m.draftWs, vmDraft, devicesList);
-        const nowChecked = Boolean(findWorkspaceItem(m.draftWs, 'vm', devicesList));
-        if (nowChecked && !vmDraft.absPath && !state.vmBrowse.loading) {
+    const vmEnabled = Boolean(state.me?.vmEnabled ?? state.me?.consoleEnabled);
+    if (vmEnabled) {
+      const vmChecked = Boolean(findWorkspaceItem(m.draftWs, 'vm', devicesList));
+      tabDefs.push({
+        id: 'vm',
+        label: 'сервер Amadeus',
+        checked: vmChecked,
+        onToggle: () => {
+          const vmDraft = buildVmDraft();
+          m.draftsByTab.vm = { ...vmDraft };
+          m.draftWs = toggleWorkspaceItem(m.draftWs, vmDraft, devicesList);
+          const nowChecked = Boolean(findWorkspaceItem(m.draftWs, 'vm', devicesList));
+          if (nowChecked && !vmDraft.absPath && !state.vmBrowse.loading) {
+            loadVmDirs(vmDraft.rootId || 'personal', vmDraft.relPath || '.');
+          }
+          draw();
+        },
+        onSelect: () => {
+          m.tab = 'vm';
+          const vmDraft = buildVmDraft();
+          m.draftsByTab.vm = { ...vmDraft };
           loadVmDirs(vmDraft.rootId || 'personal', vmDraft.relPath || '.');
-        }
-        draw();
-      },
-      onSelect: () => {
-        m.tab = 'vm';
-        const vmDraft = buildVmDraft();
-        m.draftsByTab.vm = { ...vmDraft };
-        loadVmDirs(vmDraft.rootId || 'personal', vmDraft.relPath || '.');
-        draw();
-      },
-    });
+          draw();
+        },
+      });
+    }
 
     const isAdmin = Boolean(state.me?.isAdmin || state.me?.role === 'admin');
     if (isAdmin) {
@@ -2717,7 +2720,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     }
 
     if (!m.tab || !tabDefs.some((t) => t.id === m.tab)) {
-      m.tab = (tabDefs.find((t) => t.checked) || tabDefs[0])?.id || 'vm';
+      m.tab = (tabDefs.find((t) => t.checked) || tabDefs[0])?.id || '';
     }
     const tab = m.tab;
     const activeTabDef = tabDefs.find((t) => t.id === tab) || tabDefs[0] || null;

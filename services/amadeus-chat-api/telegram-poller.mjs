@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { ensureOwnerWorkspaceDir, workspaceItems } from "./sandbox.mjs";
+import { ensureOwnerWorkspaceDir, filterAllowedWorkspace, workspaceItems } from "./sandbox.mjs";
 import { isValidOwner } from "./user-scope.mjs";
 import { escapeTgHtml, telegramCall, telegramSend } from "./routes/helpers.mjs";
 
@@ -293,6 +293,7 @@ export function createTelegramPoller({
       throw Object.assign(new Error("нет доступа ни к одному движку"), { status: 403 });
     }
     const isAdmin = adminService.isAdmin(owner);
+    const allowVm = Boolean(adminService?.getRights?.(owner)?.exec);
     const defs = projectsStore.getUngroupedDefaults(owner) || {};
     const prefAgy = String(defs.engine || "").toLowerCase() === "agy";
     const engine = (!codexAllowed || prefAgy) && agyAllowed ? "agy" : "codex";
@@ -318,16 +319,9 @@ export function createTelegramPoller({
       : openclawConfig?.agents?.defaults?.thinkingDefault || "medium";
     const thinkingLevel = userLimits ? userLimits.clampThinking(owner, engine, rawThinking) : rawThinking;
     const rawWs = defs.workspace || { mode: "none" };
-    let safeWs =
-      isAdmin
-        ? rawWs
-        : rawWs.mode === "host"
-          ? { mode: "none" }
-          : rawWs.mode === "multi" && Array.isArray(rawWs.items)
-            ? { mode: "multi", items: rawWs.items.filter((i) => i.mode !== "host") }
-            : rawWs;
+    let safeWs = filterAllowedWorkspace(rawWs, { isAdmin, allowVm });
 
-    if (workspaceItems(safeWs).length === 0) {
+    if (allowVm && workspaceItems(safeWs).length === 0) {
       const ownerRoot = ensureOwnerWorkspaceDir(owner, userBase);
       try {
         fs.mkdirSync(path.join(ownerRoot, "noproject"), { recursive: true, mode: 0o700 });

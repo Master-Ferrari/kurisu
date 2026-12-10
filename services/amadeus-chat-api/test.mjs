@@ -2458,6 +2458,218 @@ test("vm Amadeus (host) environment is admin-only and disables bwrap sandbox", a
   }
 });
 
+test("сервер Amadeus (vm) environment requires EXEC ВМ right without deleting user files", async () => {
+  const EXEC_OWNER = "1905779604";
+  const tmp = makeTempDir("amadeus-vm-exec-");
+  const userBase = path.join(tmp, "user-repos");
+  const capturedRuns = [];
+
+  const ocCfg = makeOpenClawConfig();
+  ocCfg.channels.telegram.allowFrom.push(EXEC_OWNER);
+  ocCfg.channels.telegram.accounts.default.allowFrom.push(EXEC_OWNER);
+  ocCfg.commands.allowFrom.telegram.push(EXEC_OWNER);
+  ocCfg.bindings.unshift({
+    type: "route",
+    agentId: "exec",
+    match: { channel: "telegram", accountId: "default", peer: { kind: "direct", id: EXEC_OWNER } },
+  });
+
+  const userDir = path.join(userBase, USER_OWNER);
+  const keepFile = path.join(userDir, "keep-me.txt");
+  fs.mkdirSync(path.join(userDir, "sub"), { recursive: true });
+  fs.writeFileSync(keepFile, "precious-data", "utf8");
+
+  const fakeCodex = {
+    name: "codex",
+    isAvailable: () => true,
+    listModels: async () => [
+      { id: "openai/gpt-6.2-astra", shortId: "gpt-6.2-astra", name: "GPT-6.2 Astra", provider: "openai", engine: "codex", reasoning: true, thinkingOptions: ["medium"], isDefault: true },
+    ],
+    getRateLimits: async () => ({ ok: true, providers: [] }),
+    runTurn: async ({ session, workspaceEnv }) => {
+      capturedRuns.push({ sessionKey: session.key, owner: session.owner, workspaceEnv });
+      return { status: "complete", text: "ok", engineThreadId: "thr_vm", engineTurnId: "trn_vm", tools: [], execs: [], diffs: [], generatedPaths: [] };
+    },
+    abortTurn: async () => false,
+    answerQuestion: async () => ({ ok: false }),
+    forkSession: async () => ({ engineThreadId: "" }),
+    rewindSession: async () => ({ ok: true }),
+    compactSession: async () => ({ ok: true }),
+    shutdownAll: () => {},
+  };
+
+  const fakeAgy = {
+    name: "agy",
+    isAvailable: () => false,
+    listModels: async () => [],
+    getRateLimits: async () => ({ ok: false, items: [] }),
+    runTurn: async () => ({ status: "complete", text: "", engineThreadId: "", engineTurnId: "", tools: [], execs: [], diffs: [], generatedPaths: [] }),
+    abortTurn: async () => false,
+    answerQuestion: async () => ({ ok: false }),
+    shutdownAll: () => {},
+  };
+
+  const { server, db, telegramPoller, shutdown } = createChatApiServer({
+    openclawConfig: ocCfg,
+    openclawDir: tmp,
+    dbPath: path.join(tmp, "amadeus.db"),
+    projectsPath: path.join(tmp, "projects.json"),
+    internalKey: INTERNAL_KEY,
+    vmOpts: { userBase },
+    pilot: async () => ({ devices: [], bindings: [] }),
+    codexEngine: fakeCodex,
+    agyEngine: fakeAgy,
+    enableTelegramPoller: false,
+    fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ ok: true, result: { message_id: 1 } }) }),
+  });
+
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+
+  try {
+    // 1. resolveExecutionWorkspace respects allowVm flag
+    const deniedEnv = resolveExecutionWorkspace({
+      session: { owner: USER_OWNER, key: "v3:codex:u:1", workspace: { mode: "vm", rootId: "personal", relPath: "sub", absPath: path.join(userDir, "sub") } },
+      userBase,
+      isAdmin: false,
+      allowVm: false,
+    });
+    assert.equal(deniedEnv.workspaceHint, "");
+    assert.equal(deniedEnv.cwd, deniedEnv.mounts.length ? "/repo" : userDir);
+
+    const allowedEnv = resolveExecutionWorkspace({
+      session: { owner: USER_OWNER, key: "v3:codex:u:1", workspace: { mode: "vm", rootId: "personal", relPath: "sub", absPath: path.join(userDir, "sub") } },
+      userBase,
+      isAdmin: false,
+      allowVm: true,
+    });
+    assert.match(allowedEnv.workspaceHint, /Amadeus VM workspace/);
+
+    // 2. /app/api/me exposes vmEnabled === exec right
+    const meUser = await apiCall(port, "GET", "/app/api/me", { owner: USER_OWNER });
+    assert.equal(meUser.status, 200);
+    assert.equal(meUser.data.vmEnabled, false);
+    assert.equal(meUser.data.consoleEnabled, false);
+
+    const meExec = await apiCall(port, "GET", "/app/api/me", { owner: EXEC_OWNER });
+    assert.equal(meExec.status, 200);
+    assert.equal(meExec.data.vmEnabled, true);
+    assert.equal(meExec.data.isAdmin, false);
+
+    // 3. Non-exec user cannot activate or browse/mkdir сервер Amadeus
+    const userCreateVm = await apiCall(port, "POST", "/app/api/sessions", {
+      owner: USER_OWNER,
+      body: { title: "Try vm", workspace: { mode: "vm", rootId: "personal", relPath: "." }, mirrorTelegram: false },
+    });
+    assert.equal(userCreateVm.status, 200);
+    assert.deepEqual(userCreateVm.data.session.workspace, { mode: "none" });
+
+    const userBindVm = await apiCall(port, "POST", "/app/api/sessions/workspace", {
+      owner: USER_OWNER,
+      body: { sessionKey: userCreateVm.data.session.key, mode: "vm", rootId: "personal", relPath: "." },
+    });
+    assert.equal(userBindVm.status, 403);
+
+    const userProjVm = await apiCall(port, "POST", "/app/api/projects", {
+      owner: USER_OWNER,
+      body: { name: "vm-proj", defaults: { workspace: { mode: "vm", rootId: "personal", relPath: "." } } },
+    });
+    assert.equal(userProjVm.status, 403);
+
+    const userVmDirs = await apiCall(port, "GET", "/app/api/vm/dirs?root=personal&path=.", { owner: USER_OWNER });
+    assert.equal(userVmDirs.status, 403);
+
+    const userVmMkdir = await apiCall(port, "POST", "/app/api/vm/mkdir", {
+      owner: USER_OWNER,
+      body: { rootId: "personal", parentRel: ".", name: "nope" },
+    });
+    assert.equal(userVmMkdir.status, 403);
+
+    // 4. Pre-existing saved vm session for a user without exec is hidden on read and does NOT activate VM on turn
+    const preExisting = db.createSession(USER_OWNER, {
+      engine: "codex",
+      title: "Old VM chat",
+      model: "openai/gpt-6.2-astra",
+      thinkingLevel: "medium",
+      workspace: { mode: "vm", rootId: "personal", relPath: "sub", absPath: path.join(userDir, "sub"), name: "sub" },
+    });
+
+    const listed = await apiCall(port, "GET", "/app/api/sessions", { owner: USER_OWNER });
+    assert.equal(listed.status, 200);
+    const listedOld = listed.data.sessions.find((s) => s.key === preExisting.key);
+    assert.ok(listedOld);
+    assert.deepEqual(listedOld.workspace, { mode: "none" });
+
+    const histOld = await apiCall(port, "GET", `/app/api/sessions/history?key=${encodeURIComponent(preExisting.key)}`, { owner: USER_OWNER });
+    assert.equal(histOld.status, 200);
+    assert.deepEqual(histOld.data.workspace, { mode: "none" });
+
+    await apiCall(port, "POST", "/app/api/sessions/send", {
+      owner: USER_OWNER,
+      body: { sessionKey: preExisting.key, message: "hello without exec" },
+    });
+    await new Promise((r) => setTimeout(r, 100));
+    const oldRun = capturedRuns.find((r) => r.sessionKey === preExisting.key);
+    assert.ok(oldRun);
+    assert.equal(oldRun.workspaceEnv.workspaceHint, "");
+
+    // Existing user files remain untouched
+    assert.equal(fs.readFileSync(keepFile, "utf8"), "precious-data");
+
+    // 5. Exec user CAN activate, bind, project-default, and browse/mkdir сервер Amadeus (but still not vm Amadeus/host)
+    const execDirs = await apiCall(port, "GET", "/app/api/vm/dirs?root=personal&path=.", { owner: EXEC_OWNER });
+    assert.equal(execDirs.status, 200);
+
+    const execMkdir = await apiCall(port, "POST", "/app/api/vm/mkdir", {
+      owner: EXEC_OWNER,
+      body: { rootId: "personal", parentRel: ".", name: "work" },
+    });
+    assert.equal(execMkdir.status, 200);
+
+    const execSess = await apiCall(port, "POST", "/app/api/sessions", {
+      owner: EXEC_OWNER,
+      body: { title: "Exec vm", workspace: { mode: "vm", rootId: "personal", relPath: "work" }, mirrorTelegram: false },
+    });
+    assert.equal(execSess.status, 200);
+    assert.equal(execSess.data.session.workspace.mode, "vm");
+
+    const execProj = await apiCall(port, "POST", "/app/api/projects", {
+      owner: EXEC_OWNER,
+      body: { name: "exec-vm", defaults: { workspace: { mode: "vm", rootId: "personal", relPath: "work" } } },
+    });
+    assert.equal(execProj.status, 200);
+    assert.equal(execProj.data.project.defaults.workspace.mode, "vm");
+
+    const execHost = await apiCall(port, "POST", "/app/api/sessions/workspace", {
+      owner: EXEC_OWNER,
+      body: { sessionKey: execSess.data.session.key, mode: "host" },
+    });
+    assert.equal(execHost.status, 403);
+
+    // 6. Telegram poller does not auto-attach сервер Amadeus for non-exec users
+    await telegramPoller.processUpdate({
+      update_id: 9001,
+      message: {
+        message_id: 501,
+        from: { id: Number(USER_OWNER), username: "noexecuser" },
+        chat: { id: Number(USER_OWNER), type: "private" },
+        text: "привет из телеги",
+      },
+    });
+    const tgSess = db.findSessionByTgThread(USER_OWNER, 0);
+    assert.ok(tgSess);
+    assert.deepEqual(tgSess.workspace, { mode: "none" });
+    await new Promise((r) => setTimeout(r, 120));
+    const tgRun = capturedRuns.find((r) => r.sessionKey === tgSess.key);
+    assert.ok(tgRun);
+    assert.equal(tgRun.workspaceEnv.workspaceHint, "");
+  } finally {
+    shutdown();
+    await new Promise((r) => server.close(r));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test("multi-workspace checkboxes, multi-PC MCP routing, and binary-safe file transfer work end-to-end", async () => {
   // 1. Frontend multi-workspace helpers
   const devices = [
