@@ -2,6 +2,15 @@ import { fitText, textWidth } from '../framemono/grid.js';
 import { PALETTE } from './constants.js';
 import { formatDateTimeFull } from './formatters.js';
 
+export const PLUGIN_AGENT_PROMPT = [
+  'для создания и доработки клиентских плагинов Amadeus используй внутренние MCP-инструменты сервера `amadeus`:',
+  '- `read_plugin_guide` — сначала прочитай гайд по архитектуре, `window.Amadeus`, правилам UI и публикации;',
+  '- `list_plugins` — список опубликованных плагинов (с `id` вернёт исходный JS-код);',
+  '- `apply_plugin` — сразу применить JS-плагин на моём устройстве для живой проверки;',
+  '- `publish_plugin` — опубликовать или обновить плагин на общей площадке (только по моей просьбе);',
+  '- `remove_plugin` — убрать плагин локально или с площадки.',
+].join('\n');
+
 export function buildPluginsPaneItems(
   ctx,
   pane,
@@ -37,29 +46,62 @@ export function buildPluginsPaneItems(
   const headerEnd = Math.max(titleX + 4, width - 2 - headerReserve);
   const refTxt = '[↻]';
   const refX = Math.max(titleX + 2, headerEnd - textWidth(refTxt));
-  const titleW = Math.max(1, refX - titleX - 1);
 
-  items.push(
-    {
-      id: 'plg-title',
-      type: 'text',
-      x: titleX,
-      y: yHdr,
-      width: titleW,
-      text: fitText('плагины', titleW, true),
-      color: PALETTE.positive,
-    },
-    {
-      id: 'plg-refresh',
+  const isPromptCopied = ctx.state?.copiedCodeKey === 'plugin-prompt';
+  const fullCopyTxt = isPromptCopied ? '[скопировано]' : '[копировать промпт]';
+  const shortCopyTxt = isPromptCopied ? '[✓]' : '[промпт]';
+  const copyTxt =
+    refX - 1 - textWidth(fullCopyTxt) >= titleX + 4
+      ? fullCopyTxt
+      : refX - 1 - textWidth(shortCopyTxt) >= titleX + 4
+        ? shortCopyTxt
+        : null;
+  const rightEdge = copyTxt ? refX - 1 - textWidth(copyTxt) : refX;
+  const titleW = Math.max(1, rightEdge - titleX - 1);
+
+  items.push({
+    id: 'plg-title',
+    type: 'text',
+    x: titleX,
+    y: yHdr,
+    width: titleW,
+    text: fitText('плагины', titleW, true),
+    color: PALETTE.positive,
+  });
+
+  if (copyTxt) {
+    items.push({
+      id: 'plg-copy-prompt',
       type: 'button',
-      x: refX,
+      x: rightEdge,
       y: yHdr,
-      text: refTxt,
+      text: copyTxt,
       buttonSurface: 'header',
-      label: 'обновить список плагинов',
-      onActivate: () => void pluginRuntime.refreshCatalog(),
-    }
-  );
+      label: 'копировать промпт для агента',
+      onActivate: () => {
+        if (typeof ctx.copyPluginPrompt === 'function') {
+          ctx.copyPluginPrompt(PLUGIN_AGENT_PROMPT);
+        } else if (typeof ctx.copyTextToClipboard === 'function') {
+          ctx.copyTextToClipboard(PLUGIN_AGENT_PROMPT);
+          ctx.showNotice?.('промпт для плагинов скопирован');
+        } else if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          navigator.clipboard.writeText(PLUGIN_AGENT_PROMPT).catch(() => {});
+          ctx.showNotice?.('промпт для плагинов скопирован');
+        }
+      },
+    });
+  }
+
+  items.push({
+    id: 'plg-refresh',
+    type: 'button',
+    x: refX,
+    y: yHdr,
+    text: refTxt,
+    buttonSurface: 'header',
+    label: 'обновить список плагинов',
+    onActivate: () => void pluginRuntime.refreshCatalog(),
+  });
 
   const scrollX = 1;
   const scrollY = 3;

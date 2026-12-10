@@ -964,7 +964,7 @@ export function createCodexEngine({
     const userSig = Array.isArray(workspaceEnv?.mcpUser)
       ? workspaceEnv.mcpUser.map((m) => `${m.name}=${m.envMap?.AMADEUS_USER_MCP_TOKEN || ""}`).join(",")
       : "";
-    return `${tid}:${cwd}:${sandboxMode}:${pcTok}:${amTok}:${userSig}:mcp-approve-v2`;
+    return `${tid}:${cwd}:${sandboxMode}:${pcTok}:${amTok}:${workspaceEnv?.mcpAmadeus?.envMap?.AMADEUS_PLUGIN_TOOLS || ""}:${userSig}:mcp-approve-v2`;
   }
 
   async function readContextUsage({ session, workspaceEnv }) {

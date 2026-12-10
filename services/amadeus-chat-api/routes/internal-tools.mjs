@@ -348,6 +348,10 @@ export async function handleInternalToolsRoutes({
     const targetClientId = String(callerRun?.clientId || "");
 
     if (["list_plugins", "apply_plugin", "publish_plugin", "remove_plugin"].includes(action)) {
+      if (!scope.pluginToolsEnabled && !callerSession?.pluginToolsEnabled) {
+        sendJson(res, 200, { ok: false, error: "Инструменты плагинов не активированы в этом диалоге" });
+        return true;
+      }
       if (!pluginsRegistry) {
         sendJson(res, 200, { ok: false, error: "Реестр плагинов недоступен" });
         return true;

@@ -2118,11 +2118,6 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
       "list_models",
       "get_chat_info",
       "read_persona",
-      "read_plugin_guide",
-      "list_plugins",
-      "apply_plugin",
-      "publish_plugin",
-      "remove_plugin",
     ]);
     const readChatToolDef = mcpResponses[0].result.tools.find((t) => t.name === "read_chat");
     const sendChatToolDef = mcpResponses[0].result.tools.find((t) => t.name === "send_to_chat");

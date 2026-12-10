@@ -76,7 +76,7 @@ import {
 } from './modules/workspace.js';
 import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.32';
 import { createPluginRuntime } from './modules/plugin-runtime.js?v=2.0.0';
-import { buildPluginsPaneItems } from './modules/plugins-pane.js?v=2.0.0';
+import { buildPluginsPaneItems } from './modules/plugins-pane.js?v=2.1.0';
 import { latestHelpId, splitHelpItems } from './modules/help.js';
 
 function loadPref(key, fallback) {
@@ -1408,6 +1408,22 @@ function copySessionRefLink(session) {
   }, 1600);
 }
 
+function copyPluginPrompt(text) {
+  const val = String(text || '');
+  if (!val) return;
+  copyTextToClipboard(val);
+  const copyKey = 'plugin-prompt';
+  state.copiedCodeKey = copyKey;
+  showNotice('промпт для плагинов скопирован');
+  draw();
+  setTimeout(() => {
+    if (state.copiedCodeKey === copyKey) {
+      state.copiedCodeKey = null;
+      draw();
+    }
+  }, 1600);
+}
+
 function openNewDialogModal(opts = {}) {
   const projectId = opts.projectId !== undefined ? String(opts.projectId || '') : '';
   const proj = projectId ? (state.projects || []).find((p) => p.id === projectId) : null;
@@ -2698,6 +2714,8 @@ function getUiCtx(pane = state) {
     deleteStorageItem,
     copyCode,
     copySessionRefLink,
+    copyPluginPrompt,
+    copyTextToClipboard,
     openAskNeighborModal,
     openAskQuestionModal,
     refreshLocalMcps,

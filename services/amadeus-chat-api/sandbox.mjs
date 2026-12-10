@@ -12,6 +12,12 @@ export const PC_MCP_SCRIPT = path.join(__dirname, "amadeus-pc-mcp.mjs");
 export const USER_MCP_BRIDGE_SCRIPT = path.join(__dirname, "amadeus-mcp-bridge.mjs");
 const USER_MCP_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const RESERVED_USER_MCP_NAMES = new Set(["amadeus", "pc"]);
+const PLUGIN_PROMPT_TRIGGER_RE =
+  /\b(?:read_plugin_guide|list_plugins|apply_plugin|publish_plugin|remove_plugin)\b/i;
+
+export function textRequestsPluginTools(text) {
+  return Boolean(text && PLUGIN_PROMPT_TRIGGER_RE.test(String(text)));
+}
 
 export function normalizeSessionMcps(raw) {
   if (!Array.isArray(raw)) return [];
@@ -196,18 +202,21 @@ export function resolveExecutionWorkspace({
   const mcpUser = [];
   const hintParts = [];
 
+  const pluginToolsEnabled = Boolean(session?.pluginToolsEnabled);
   if (pcWorkspaceProxy && pcApiUrl) {
     const legacyUrl = pcApiUrl.replace(/\/internal\/pc-tools$/, "/internal/legacy-chat");
     const legacyToken = pcWorkspaceProxy.mintToken({
       owner,
       sessionKey: session.key,
       purpose: "legacy-chat",
+      ...(pluginToolsEnabled ? { pluginToolsEnabled: true } : {}),
     });
     const legacyEnvMap = {
       AMADEUS_ONLY_LEGACY: "1",
       AMADEUS_LEGACY_API_URL: legacyUrl,
       AMADEUS_LEGACY_TOKEN: legacyToken,
       AMADEUS_OWNER: owner,
+      ...(pluginToolsEnabled ? { AMADEUS_PLUGIN_TOOLS: "1" } : {}),
     };
     mcpAmadeus = {
       name: "amadeus",

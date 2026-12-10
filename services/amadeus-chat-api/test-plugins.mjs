@@ -8,8 +8,8 @@ import { fileURLToPath } from "node:url";
 
 import { createPluginsRegistry, validatePluginName } from "./plugins-registry.mjs";
 import { createPluginRuntime } from "./public/modules/plugin-runtime.js";
-import { buildPluginsPaneItems } from "./public/modules/plugins-pane.js";
-import { resolveExecutionWorkspace } from "./sandbox.mjs";
+import { buildPluginsPaneItems, PLUGIN_AGENT_PROMPT } from "./public/modules/plugins-pane.js";
+import { resolveExecutionWorkspace, textRequestsPluginTools } from "./sandbox.mjs";
 import { createChatApiServer } from "./server.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -190,8 +190,27 @@ test("unrestricted JS plugin runtime hot-reloads, cleans up hooks, targets sende
 
     // Minimal unified UI list shows only name, author, update date, and minimal buttons
     await rtDesktop.refreshCatalog();
+    const copiedPrompts = [];
     for (const width of [30, 100]) {
-      const uiItems = buildPluginsPaneItems({ pluginRuntime: rtDesktop }, { paneId: 1 }, width, 24, 0, 0, null);
+      const uiItems = buildPluginsPaneItems(
+        { pluginRuntime: rtDesktop, copyPluginPrompt: (t) => copiedPrompts.push(t), state: {} },
+        { paneId: 1 },
+        width,
+        24,
+        0,
+        0,
+        null
+      );
+      const refBtn = uiItems.find((i) => i.id === "plg-refresh");
+      const copyBtn = uiItems.find((i) => i.id === "plg-copy-prompt");
+      const titleItem = uiItems.find((i) => i.id === "plg-title");
+      assert.ok(refBtn && copyBtn && titleItem);
+      assert.equal(copyBtn.y, refBtn.y);
+      assert.ok(copyBtn.x < refBtn.x, `copy prompt button must sit left of refresh at width=${width}`);
+      assert.ok(copyBtn.x > titleItem.x + titleItem.width - 1, `copy prompt button must not overlap title at width=${width}`);
+      assert.equal(copyBtn.text, width >= 40 ? "[копировать промпт]" : "[промпт]");
+      copyBtn.onActivate();
+
       const scroll = uiItems.find((i) => i.id === "scroll-plugins");
       assert.ok(scroll);
       assert.ok(scroll.items.some((i) => i.id === "plg-tgl-snow-fx"));
@@ -199,6 +218,23 @@ test("unrestricted JS plugin runtime hot-reloads, cleans up hooks, targets sende
       assert.ok(scroll.items.some((i) => i.id === "plg-inst-cat-only"));
       assert.equal(scroll.items.some((i) => String(i.text || "").includes("открыть")), false);
     }
+    assert.equal(copiedPrompts.length, 2);
+    assert.equal(copiedPrompts[0], PLUGIN_AGENT_PROMPT);
+    assert.equal(textRequestsPluginTools(PLUGIN_AGENT_PROMPT), true);
+    assert.equal(textRequestsPluginTools("почини webpack plugin в этом проекте"), false);
+    assert.equal(textRequestsPluginTools("привет Amadeus, расскажи про плагины"), false);
+
+    // Copied feedback state switches button label to [скопировано]
+    const copiedUi = buildPluginsPaneItems(
+      { pluginRuntime: rtDesktop, state: { copiedCodeKey: "plugin-prompt" } },
+      { paneId: 1 },
+      100,
+      24,
+      0,
+      0,
+      null
+    );
+    assert.equal(copiedUi.find((i) => i.id === "plg-copy-prompt")?.text, "[скопировано]");
   } finally {
     delete globalThis.__pluginTestCleanup;
     globalThis.localStorage = prevStorage;
@@ -233,18 +269,45 @@ test("internal amadeus MCP plugin commands: read_plugin_guide, apply_plugin, pub
   const sessA = db.createSession(FRIEND_A, { engine: "agy", title: "тест плагина" });
   const sessB = db.createSession(FRIEND_B, { engine: "codex", title: "чат друга" });
   const pcApiUrl = `http://127.0.0.1:${port}/internal/pc-tools`;
-  const mcpA = resolveExecutionWorkspace({
+
+  // By default, plugin MCP tools are hidden from agents until explicitly activated by prompt
+  const mcpDefault = resolveExecutionWorkspace({
     session: sessA,
     userBase: path.join(tmpDir, "repos"),
     pcWorkspaceProxy,
     pcApiUrl,
   }).mcpAmadeus;
-  const mcpB = resolveExecutionWorkspace({
-    session: sessB,
+  assert.equal(mcpDefault.envMap.AMADEUS_PLUGIN_TOOLS, undefined);
+  const defaultMcpRes = await callAmadeusMcp(mcpDefault, [
+    { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} },
+    { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "read_plugin_guide", arguments: {} } },
+    { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "list_plugins", arguments: {} } },
+  ]);
+  const defaultToolNames = defaultMcpRes[0].result.tools.map((tool) => tool.name);
+  assert.equal(defaultToolNames.includes("read_plugin_guide"), false);
+  assert.equal(defaultToolNames.includes("list_plugins"), false);
+  assert.equal(defaultToolNames.includes("apply_plugin"), false);
+  assert.equal(defaultToolNames.includes("publish_plugin"), false);
+  assert.equal(defaultToolNames.includes("remove_plugin"), false);
+  assert.equal(defaultMcpRes[1].error?.code, -32601);
+  assert.equal(defaultMcpRes[2].error?.code, -32601);
+
+  // Activate plugin tools on Friend A & Friend B sessions (as chatOrchestrator does when prompt is pasted)
+  const sessAEnabled = db.patchSession(sessA.key, FRIEND_A, { pluginToolsEnabled: true });
+  const sessBEnabled = db.patchSession(sessB.key, FRIEND_B, { pluginToolsEnabled: true });
+  const mcpA = resolveExecutionWorkspace({
+    session: sessAEnabled,
     userBase: path.join(tmpDir, "repos"),
     pcWorkspaceProxy,
     pcApiUrl,
   }).mcpAmadeus;
+  const mcpB = resolveExecutionWorkspace({
+    session: sessBEnabled,
+    userBase: path.join(tmpDir, "repos"),
+    pcWorkspaceProxy,
+    pcApiUrl,
+  }).mcpAmadeus;
+  assert.equal(mcpA.envMap.AMADEUS_PLUGIN_TOOLS, "1");
 
   // Capture SSE plugin events emitted for Friend A
   const eventsA = [];
@@ -340,4 +403,65 @@ test("internal amadeus MCP plugin commands: read_plugin_guide, apply_plugin, pub
 
   const afterDel = await apiCall(port, "GET", "/app/api/plugins", { owner: FRIEND_A });
   assert.deepEqual(afterDel.data.plugins, []);
+});
+
+test("chatOrchestrator hides plugin MCP tools by default and unlocks them for the dialog once plugin prompt is sent", async (t) => {
+  const tmpDir = makeTempDir("amadeus-plugins-gate-");
+  const seenEnvs = [];
+  const mockEngine = {
+    listModels: async () => [{ id: "openai/gpt-6.2-astra", name: "GPT-6.2" }],
+    runTurn: async ({ workspaceEnv }) => {
+      seenEnvs.push(workspaceEnv.mcpAmadeus?.envMap?.AMADEUS_PLUGIN_TOOLS || null);
+      return { status: "complete", text: "ок", engineThreadId: "thr_1", tools: [], execs: [], diffs: [] };
+    },
+    abortTurn: async () => {},
+  };
+  const { server, db, chatOrchestrator, shutdown } = createChatApiServer({
+    openclawConfig: makeOpenClawConfig(),
+    dbPath: path.join(tmpDir, "amadeus.db"),
+    pluginsDir: path.join(tmpDir, "plugins"),
+    internalKey: INTERNAL_KEY,
+    codexEngine: mockEngine,
+    agyEngine: mockEngine,
+    pilot: async () => ({ ok: true, devices: [] }),
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    shutdown();
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const sess = db.createSession(FRIEND_A, { engine: "codex", title: "обычный чат" });
+  assert.equal(sess.pluginToolsEnabled, false);
+
+  // 1. Ordinary message (even mentioning the word "плагин") does NOT expose plugin MCP tools
+  const turn1 = chatOrchestrator.startTurn({
+    sessionKey: sess.key,
+    owner: FRIEND_A,
+    text: "подскажи хороший плагин для neovim",
+  });
+  await turn1.completionPromise;
+  assert.equal(seenEnvs[0], null);
+  assert.equal(db.getSession(sess.key, FRIEND_A).pluginToolsEnabled, false);
+
+  // 2. Message containing copied PLUGIN_AGENT_PROMPT immediately unlocks AMADEUS_PLUGIN_TOOLS=1
+  const turn2 = chatOrchestrator.startTurn({
+    sessionKey: sess.key,
+    owner: FRIEND_A,
+    text: `${PLUGIN_AGENT_PROMPT}\n\nсделай плагин часов в углу`,
+  });
+  await turn2.completionPromise;
+  assert.equal(seenEnvs[1], "1");
+  assert.equal(db.getSession(sess.key, FRIEND_A).pluginToolsEnabled, true);
+
+  // 3. Follow-up message in the same dialog keeps plugin tools unlocked without re-pasting prompt
+  const turn3 = chatOrchestrator.startTurn({
+    sessionKey: sess.key,
+    owner: FRIEND_A,
+    text: "сделай цвет поярче и опубликуй",
+  });
+  await turn3.completionPromise;
+  assert.equal(seenEnvs[2], "1");
 });
