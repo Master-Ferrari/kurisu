@@ -76,7 +76,7 @@ import {
 } from './modules/workspace.js';
 import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.33';
 import { createPluginRuntime } from './modules/plugin-runtime.js?v=2.0.0';
-import { buildPluginsPaneItems } from './modules/plugins-pane.js?v=2.1.1';
+import { buildPluginsPaneItems } from './modules/plugins-pane.js?v=2.1.2';
 import { latestHelpId, splitHelpItems } from './modules/help.js';
 
 function loadPref(key, fallback) {

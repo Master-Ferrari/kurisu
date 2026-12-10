@@ -5,6 +5,7 @@ import { formatDateTimeFull } from './formatters.js';
 export const PLUGIN_AGENT_PROMPT = [
   'для создания и доработки клиентских плагинов Amadeus используй встроенный MCP-сервер `plugins`:',
   '- `read_plugin_guide` — сначала прочитай гайд по архитектуре, `window.Amadeus`, правилам UI и публикации;',
+  '- `list_client_files` / `read_client_file` / `search_client_code` — чтение и поиск по исходникам клиента (`public/`);',
   '- `list_plugins` — список опубликованных плагинов (с `id` вернёт исходный JS-код);',
   '- `apply_plugin` — сразу применить JS-плагин на моём устройстве для живой проверки;',
   '- `publish_plugin` — опубликовать или обновить плагин на общей площадке (только по моей просьбе);',

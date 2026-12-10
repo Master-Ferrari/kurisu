@@ -323,16 +323,75 @@ test("internal amadeus MCP plugin commands: read_plugin_guide, apply_plugin, pub
   assert.equal(mcpA.envMap.AMADEUS_ONLY_PLUGINS, "1");
   assert.match(envA.workspaceHint, /Встроенные MCP-серверы Amadeus: plugins/);
 
-  // Built-in plugins MCP initializes as "plugins" and exposes only the 5 plugin tools
+  // Built-in plugins MCP initializes as "plugins" and exposes plugin + read-only client source tools
   const initPluginsRes = await callAmadeusMcp(mcpA, [
     { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } },
     { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+    { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "list_client_files", arguments: {} } },
+    {
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: { name: "read_client_file", arguments: { path: "app.js", startLine: 1, endLine: 25 } },
+    },
+    {
+      jsonrpc: "2.0",
+      id: 5,
+      method: "tools/call",
+      params: { name: "search_client_code", arguments: { query: "buildPluginsPaneItems", path: "modules" } },
+    },
+    {
+      jsonrpc: "2.0",
+      id: 6,
+      method: "tools/call",
+      params: { name: "read_client_file", arguments: { path: "../server.mjs" } },
+    },
+    {
+      jsonrpc: "2.0",
+      id: 7,
+      method: "tools/call",
+      params: { name: "read_client_file", arguments: { path: "admin.js" } },
+    },
   ]);
   assert.equal(initPluginsRes[0].result.serverInfo.name, "plugins");
   assert.deepEqual(
     initPluginsRes[1].result.tools.map((tool) => tool.name),
-    ["read_plugin_guide", "list_plugins", "apply_plugin", "publish_plugin", "remove_plugin"]
+    [
+      "read_plugin_guide",
+      "list_plugins",
+      "apply_plugin",
+      "publish_plugin",
+      "remove_plugin",
+      "list_client_files",
+      "read_client_file",
+      "search_client_code",
+    ]
   );
+
+  const listedClient = JSON.parse(initPluginsRes[2].result.content[0].text);
+  assert.equal(listedClient.ok, true);
+  assert.ok(listedClient.files.some((f) => f.path === "app.js" && f.lines > 1000));
+  assert.ok(listedClient.files.some((f) => f.path === "modules/plugin-runtime.js"));
+  assert.ok(listedClient.files.some((f) => f.path === "framemono/grid.js"));
+  assert.equal(listedClient.files.some((f) => f.path === "admin.js" || f.path === "admin.html"), false);
+  assert.equal(listedClient.files.some((f) => f.path.includes("vendor/") || f.path.startsWith("assets/")), false);
+
+  const readClient = JSON.parse(initPluginsRes[3].result.content[0].text);
+  assert.equal(readClient.ok, true);
+  assert.equal(readClient.path, "app.js");
+  assert.equal(readClient.startLine, 1);
+  assert.equal(readClient.endLine, 25);
+  assert.equal(readClient.truncated, true);
+  assert.ok(readClient.content.length > 0);
+
+  const searchClient = JSON.parse(initPluginsRes[4].result.content[0].text);
+  assert.equal(searchClient.ok, true);
+  assert.ok(searchClient.matches.some((m) => m.path === "modules/plugins-pane.js"));
+
+  const escapeAttempt = JSON.parse(initPluginsRes[5].result.content[0].text);
+  assert.equal(escapeAttempt.ok, false);
+  const adminAttempt = JSON.parse(initPluginsRes[6].result.content[0].text);
+  assert.equal(adminAttempt.ok, false);
 
   // Capture SSE plugin events emitted for Friend A
   const eventsA = [];

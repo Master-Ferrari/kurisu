@@ -777,6 +777,71 @@ const PLUGIN_TOOLS = [
       },
     },
   },
+  {
+    name: "list_client_files",
+    description:
+      "List Amadeus client source files inside public/ (app.js, modules/*, framemono/*, styles.css, index.html) to inspect UI structure, state, and hooks when building plugins.",
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        path: {
+          type: "string",
+          description: "Optional relative subdirectory inside public/ (e.g. 'modules' or 'framemono').",
+        },
+      },
+    },
+  },
+  {
+    name: "read_client_file",
+    description:
+      "Read a line range from an Amadeus client source file inside public/ (read-only, up to 400 lines per call) to inspect UI IDs, FrameMono primitives, styles, or window.Amadeus internals.",
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      required: ["path"],
+      additionalProperties: false,
+      properties: {
+        path: {
+          type: "string",
+          description: "Relative path inside public/ (e.g. 'app.js', 'modules/plugin-runtime.js', 'framemono/grid.js').",
+        },
+        startLine: {
+          type: "integer",
+          minimum: 1,
+          description: "1-based start line (default 1).",
+        },
+        endLine: {
+          type: "integer",
+          minimum: 1,
+          description: "1-based inclusive end line (capped at 400 lines per call).",
+        },
+      },
+    },
+  },
+  {
+    name: "search_client_code",
+    description:
+      "Case-insensitive substring search across Amadeus client source files (public/) to locate UI item IDs, handlers, styles, or state fields.",
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      required: ["query"],
+      additionalProperties: false,
+      properties: {
+        query: {
+          type: "string",
+          minLength: 1,
+          description: "Case-insensitive substring to search for.",
+        },
+        path: {
+          type: "string",
+          description: "Optional relative file or subdirectory inside public/ to narrow search.",
+        },
+      },
+    },
+  },
 ];
 
 const ACTIVE_TOOLS = ONLY_PLUGINS
@@ -908,7 +973,10 @@ rl.on("line", (line) => {
           name === "list_plugins" ||
           name === "apply_plugin" ||
           name === "publish_plugin" ||
-          name === "remove_plugin"
+          name === "remove_plugin" ||
+          name === "list_client_files" ||
+          name === "read_client_file" ||
+          name === "search_client_code"
         ) {
           payload = await callLegacyChatBridge({ ...args, action: name });
         } else if (name === "send_to_chat" || name === "create_chat") {

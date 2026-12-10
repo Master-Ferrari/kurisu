@@ -1,3 +1,7 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
 import { createDialog, listDialogModels } from "../create-dialog.mjs";
 import {
   MAX_PLUGIN_CODE_BYTES,
@@ -7,6 +11,227 @@ import {
 } from "../plugins-registry.mjs";
 import { isValidOwner } from "../user-scope.mjs";
 import { readJsonBody, sendJson, telegramSend } from "./helpers.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const CLIENT_PUBLIC_DIR = path.resolve(__dirname, "..", "public");
+const CLIENT_ALLOWED_EXTS = new Set([".js", ".mjs", ".css", ".html", ".json", ".md", ".svg"]);
+const CLIENT_SKIP_DIRS = new Set(["vendor", "assets", "node_modules", ".git"]);
+const CLIENT_SKIP_FILES = new Set(["admin.html", "admin.js"]);
+const MAX_CLIENT_FILE_BYTES = 2 * 1024 * 1024;
+const MAX_CLIENT_READ_LINES = 400;
+const MAX_CLIENT_READ_CHARS = 48_000;
+const MAX_CLIENT_LIST_FILES = 200;
+const MAX_CLIENT_SEARCH_MATCHES = 60;
+
+function getClientPublicRealRoot() {
+  try {
+    return fs.realpathSync(CLIENT_PUBLIC_DIR);
+  } catch {
+    return CLIENT_PUBLIC_DIR;
+  }
+}
+
+function isInsideClientRoot(rootReal, targetReal) {
+  const rel = path.relative(rootReal, targetReal);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+function isClientRelHidden(relPosix) {
+  if (!relPosix || relPosix === ".") return false;
+  const parts = relPosix.split("/").filter(Boolean);
+  for (let i = 0; i < parts.length; i++) {
+    if (CLIENT_SKIP_DIRS.has(parts[i])) return true;
+    if (i === parts.length - 1 && CLIENT_SKIP_FILES.has(parts[i])) return true;
+  }
+  return false;
+}
+
+function resolveClientPublicPath(relPath = ".") {
+  if (typeof relPath !== "string") {
+    return { ok: false, error: "Параметр path должен быть строкой" };
+  }
+  const normalized = relPath.trim() === "" ? "." : relPath.trim().replace(/\\/g, "/");
+  if (normalized.includes("\0")) return { ok: false, error: "Некорректный путь" };
+  if (path.isAbsolute(normalized) || /^[A-Za-z]:/.test(normalized)) {
+    return { ok: false, error: "Используй относительный путь внутри public/ (например app.js или modules/constants.js)" };
+  }
+  const rootReal = getClientPublicRealRoot();
+  const candidate = path.resolve(rootReal, normalized);
+  if (!isInsideClientRoot(rootReal, candidate)) {
+    return { ok: false, error: "Доступ разрешён только к исходникам клиента в public/" };
+  }
+  let targetReal;
+  try {
+    targetReal = fs.realpathSync(candidate);
+  } catch {
+    return { ok: false, error: `Файл или папка «${normalized}» не найдены в public/` };
+  }
+  if (!isInsideClientRoot(rootReal, targetReal)) {
+    return { ok: false, error: "Доступ разрешён только к исходникам клиента в public/" };
+  }
+  const relPosix = path.relative(rootReal, targetReal).replace(/\\/g, "/") || ".";
+  if (isClientRelHidden(relPosix)) {
+    return { ok: false, error: `Путь «${relPosix}» недоступен` };
+  }
+  return { ok: true, rootReal, targetReal, relPosix };
+}
+
+function listClientSourceFiles(relPath = ".") {
+  const resolved = resolveClientPublicPath(relPath);
+  if (!resolved.ok) return resolved;
+  let st;
+  try {
+    st = fs.statSync(resolved.targetReal);
+  } catch {
+    return { ok: false, error: "Путь недоступен" };
+  }
+  const files = [];
+  let truncated = false;
+  const pushFile = (fullPath, relPosix, statObj) => {
+    if (files.length >= MAX_CLIENT_LIST_FILES) {
+      truncated = true;
+      return;
+    }
+    const ext = path.extname(relPosix).toLowerCase();
+    if (!CLIENT_ALLOWED_EXTS.has(ext)) return;
+    if (isClientRelHidden(relPosix)) return;
+    if (statObj.size > MAX_CLIENT_FILE_BYTES) return;
+    let lines = 0;
+    try {
+      lines = fs.readFileSync(fullPath, "utf8").split(/\r?\n/).length;
+    } catch {
+      return;
+    }
+    files.push({ path: relPosix, bytes: statObj.size, lines });
+  };
+  if (st.isFile()) {
+    pushFile(resolved.targetReal, resolved.relPosix, st);
+  } else if (st.isDirectory()) {
+    const walk = (dir) => {
+      if (files.length >= MAX_CLIENT_LIST_FILES) {
+        truncated = true;
+        return;
+      }
+      let entries;
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      entries.sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of entries) {
+        if (files.length >= MAX_CLIENT_LIST_FILES) {
+          truncated = true;
+          return;
+        }
+        const full = path.join(dir, entry.name);
+        const rel = path.relative(resolved.rootReal, full).replace(/\\/g, "/");
+        if (isClientRelHidden(rel)) continue;
+        if (entry.isDirectory()) {
+          walk(full);
+        } else if (entry.isFile()) {
+          try {
+            const fst = fs.statSync(full);
+            pushFile(full, rel, fst);
+          } catch {}
+        }
+      }
+    };
+    walk(resolved.targetReal);
+  }
+  return { ok: true, root: resolved.relPosix, files, truncated };
+}
+
+function readClientSourceFile(relPath, startLineRaw = 1, endLineRaw = null) {
+  if (typeof relPath !== "string" || !relPath.trim()) {
+    return { ok: false, error: "Укажи относительный путь path (например app.js)" };
+  }
+  const resolved = resolveClientPublicPath(relPath);
+  if (!resolved.ok) return resolved;
+  let st;
+  try {
+    st = fs.statSync(resolved.targetReal);
+  } catch {
+    return { ok: false, error: "Файл недоступен" };
+  }
+  if (!st.isFile()) {
+    return { ok: false, error: `«${resolved.relPosix}» — это папка; используй list_client_files` };
+  }
+  const ext = path.extname(resolved.relPosix).toLowerCase();
+  if (!CLIENT_ALLOWED_EXTS.has(ext)) {
+    return { ok: false, error: `Чтение файлов типа «${ext || "bin"}» не поддерживается` };
+  }
+  if (st.size > MAX_CLIENT_FILE_BYTES) {
+    return { ok: false, error: "Файл превышает допустимый размер для чтения" };
+  }
+  const allLines = fs.readFileSync(resolved.targetReal, "utf8").split(/\r?\n/);
+  const totalLines = allLines.length;
+  const startLine = Math.max(1, Math.min(totalLines, Math.floor(Number(startLineRaw) || 1)));
+  const requestedEnd =
+    endLineRaw !== undefined && endLineRaw !== null && Number.isFinite(Number(endLineRaw))
+      ? Math.floor(Number(endLineRaw))
+      : startLine + MAX_CLIENT_READ_LINES - 1;
+  const maxEnd = Math.min(totalLines, startLine + MAX_CLIENT_READ_LINES - 1);
+  let endLine = Math.max(startLine, Math.min(maxEnd, requestedEnd));
+
+  const outLines = [];
+  let charCount = 0;
+  let clippedByChars = false;
+  for (let i = startLine; i <= endLine; i++) {
+    const line = allLines[i - 1];
+    if (outLines.length > 0 && charCount + line.length + 1 > MAX_CLIENT_READ_CHARS) {
+      endLine = i - 1;
+      clippedByChars = true;
+      break;
+    }
+    outLines.push(line);
+    charCount += line.length + 1;
+  }
+
+  return {
+    ok: true,
+    path: resolved.relPosix,
+    startLine,
+    endLine,
+    totalLines,
+    truncated: endLine < totalLines || clippedByChars,
+    content: outLines.join("\n"),
+  };
+}
+
+function searchClientSourceCode(queryRaw, relPath = ".") {
+  const query = typeof queryRaw === "string" ? queryRaw.trim() : "";
+  if (!query) return { ok: false, error: "Укажи непустой параметр query" };
+  const listed = listClientSourceFiles(typeof relPath === "string" && relPath.trim() ? relPath : ".");
+  if (!listed.ok) return listed;
+  const rootReal = getClientPublicRealRoot();
+  const qLower = query.toLowerCase();
+  const matches = [];
+  let truncated = false;
+  for (const f of listed.files) {
+    if (matches.length >= MAX_CLIENT_SEARCH_MATCHES) {
+      truncated = true;
+      break;
+    }
+    const full = path.join(rootReal, f.path);
+    let lines;
+    try {
+      lines = fs.readFileSync(full, "utf8").split(/\r?\n/);
+    } catch {
+      continue;
+    }
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].toLowerCase().includes(qLower)) {
+        matches.push({ path: f.path, line: i + 1, text: lines[i].slice(0, 220) });
+        if (matches.length >= MAX_CLIENT_SEARCH_MATCHES) {
+          truncated = true;
+          break;
+        }
+      }
+    }
+  }
+  return { ok: true, query, matches, truncated };
+}
 
 const VALID_THINKING = new Set([
   "off",
@@ -347,9 +572,31 @@ export async function handleInternalToolsRoutes({
     const callerRun = callerKey ? chatOrchestrator.getActiveRun(callerKey) : null;
     const targetClientId = String(callerRun?.clientId || "");
 
-    if (["list_plugins", "apply_plugin", "publish_plugin", "remove_plugin"].includes(action)) {
+    if (
+      [
+        "list_plugins",
+        "apply_plugin",
+        "publish_plugin",
+        "remove_plugin",
+        "list_client_files",
+        "read_client_file",
+        "search_client_code",
+      ].includes(action)
+    ) {
       if (!scope.pluginToolsEnabled) {
         sendJson(res, 200, { ok: false, error: "MCP плагинов не подключён в этом диалоге" });
+        return true;
+      }
+      if (action === "list_client_files") {
+        sendJson(res, 200, listClientSourceFiles(typeof body.path === "string" ? body.path : "."));
+        return true;
+      }
+      if (action === "read_client_file") {
+        sendJson(res, 200, readClientSourceFile(body.path, body.startLine, body.endLine));
+        return true;
+      }
+      if (action === "search_client_code") {
+        sendJson(res, 200, searchClientSourceCode(body.query, typeof body.path === "string" ? body.path : "."));
         return true;
       }
       if (!pluginsRegistry) {
