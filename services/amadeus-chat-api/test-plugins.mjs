@@ -552,3 +552,53 @@ test("plugins MCP is controlled strictly by session.mcps (no regex magic on prom
   await turn3.completionPromise;
   assert.equal(seenPluginMcps[2], false);
 });
+
+test("plugin runtime keeps live host getters across pane switches and fires onPluginDeactivated only on disable/remove", async () => {
+  const store = new Map();
+  const prevStorage = globalThis.localStorage;
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+  };
+
+  try {
+    let activePane = { paneId: 1, rightView: "chat" };
+    const deactivated = [];
+    let capturedHandle = null;
+    globalThis.__capturePluginHandle = (h) => {
+      capturedHandle = h;
+    };
+
+    const rt = createPluginRuntime({
+      api: async () => ({ plugins: [] }),
+      draw: () => {},
+      showNotice: () => {},
+      onPluginDeactivated: (id) => deactivated.push(id),
+      getHostContext: () => ({ state: activePane, PALETTE: { positive: "#ffb4d1" } }),
+    });
+
+    const code = "export default function (amadeus) { globalThis.__capturePluginHandle(amadeus); }";
+    await rt.applyBundleLocally({ id: "browser", name: "браузер", code, updatedAt: 1 });
+    assert.equal(capturedHandle.state.paneId, 1);
+
+    // Switching active pane updates amadeus.state live without stale snapshot
+    activePane = { paneId: 2, rightView: "plugin:browser" };
+    assert.equal(capturedHandle.state.paneId, 2);
+    assert.equal(capturedHandle.state.rightView, "plugin:browser");
+
+    // Hot re-apply does NOT fire onPluginDeactivated (keeps open plugin pane alive)
+    await rt.applyBundleLocally({ id: "browser", name: "браузер", code, updatedAt: 2 });
+    assert.deepEqual(deactivated, []);
+
+    // Explicit disable and remove fire onPluginDeactivated
+    await rt.setEnabled("browser", false);
+    assert.deepEqual(deactivated, ["browser"]);
+    await rt.removeLocal("browser");
+    assert.deepEqual(deactivated, ["browser", "browser"]);
+  } finally {
+    delete globalThis.__capturePluginHandle;
+    globalThis.localStorage = prevStorage;
+  }
+});
+

@@ -1749,7 +1749,7 @@ export class FrameMono {
       return;
     }
 
-    const tag = { button: 'button', menu: 'button', input: 'input', textarea: 'textarea', link: 'a', image: 'img', video: 'video', console: 'iframe' }[
+    const tag = { button: 'button', menu: 'button', input: 'input', textarea: 'textarea', link: 'a', image: 'img', video: 'video', console: 'iframe', iframe: 'iframe' }[
       item.type
     ] || 'span';
     let entry = this.nodes.get(item.id);
@@ -1910,11 +1910,18 @@ export class FrameMono {
       else if (item.enterNewline) el.enterKeyHint = 'enter';
       entry.syncCaret?.();
     } else if (tag === 'iframe') {
-      const nextSrc = item.src || '/app/api/console/view';
-      if (el.getAttribute('src') !== nextSrc) {
-        el.title = item.label || 'консоль Amadeus';
-        el.src = nextSrc;
+      if (item.sandbox !== undefined) {
+        if (item.sandbox === null || item.sandbox === false) { if (el.hasAttribute('sandbox')) el.removeAttribute('sandbox'); }
+        else if (el.getAttribute('sandbox') !== String(item.sandbox)) el.setAttribute('sandbox', String(item.sandbox));
       }
+      if (item.referrerPolicy !== undefined && el.referrerPolicy !== item.referrerPolicy) el.referrerPolicy = item.referrerPolicy;
+      if (item.allow !== undefined && el.getAttribute('allow') !== String(item.allow)) el.setAttribute('allow', String(item.allow));
+      const nextSrc = item.src ?? (item.type === 'console' ? '/app/api/console/view' : 'about:blank');
+      const nextTitle = item.label || (item.type === 'console' ? 'консоль Amadeus' : 'iframe');
+      if (el.title !== nextTitle) el.title = nextTitle;
+      const forceReload = item.reloadKey !== undefined && entry.reloadKey !== undefined && entry.reloadKey !== item.reloadKey;
+      entry.reloadKey = item.reloadKey;
+      if (el.getAttribute('src') !== nextSrc || forceReload) el.src = nextSrc;
       Object.assign(el.style, {
         visibility: item.hidden ? 'hidden' : 'visible',
         opacity: item.hidden ? '0' : item.inactive ? '0.7' : '1',

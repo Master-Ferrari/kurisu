@@ -1,84 +1,342 @@
-# Клиентские плагины Amadeus — гайд по дизайну, архитектуре и публикации
+# Клиентские плагины Amadeus — гайд по архитектуре, FrameMono, мультиоконности и публикации
 
-Клиентский плагин в Amadeus — это обычный ES-модуль (`.js`), который скачивается и исполняется прямо в клиенте (`import()`) локально на конкретном устройстве. Никаких искусственных ограничений на то, что делает JS-файл, нет: он может менять и дополнять интерфейс, добавлять кнопки и окна, рисовать Canvas/WebGL поверх или под сеткой, работать со звуком, хоткеями, стилями и DOM.
+Клиентский плагин в Amadeus — это самодостаточный ES-модуль (`.js`), который сохраняется локально на устройстве пользователя и исполняется прямо в клиенте через динамический `import()`. Плагин может импортировать любые штатные клиентские модули Amadeus по путям `/app/...` (например `import { textWidth, fitText, wrapWords } from '/app/framemono/grid.js'`) и модифицировать кадр интерфейса, добавлять новые виды окон, кнопки, оверлеи, хоткеи, звук, `iframe` и `canvas`.
 
-Железное ограничение одно: **категорически запрещено обращаться к внутренним токенам или внутренним API движков `agy` и `codex`**.
-
----
-
-## 1. Команды встроенного MCP-сервера `plugins`
-
-- `read_plugin_guide` — прочитать этот гайд (вызывай перед разработкой или публикацией плагина).
-- `list_client_files` — посмотреть список исходников клиента в `public/` (`app.js`, `modules/*`, `framemono/*`, `styles.css`, `index.html`) в режиме только чтения.
-- `read_client_file` — прочитать диапазон строк любого файла клиента (`{ path, startLine?, endLine? }`), чтобы точно знать ID элементов FrameMono, структуру `state`, CSS и внутренние хуки.
-- `search_client_code` — поиск подстроки по исходникам клиента (`{ query, path? }`).
-- `list_plugins` — посмотреть список опубликованных плагинов на общей площадке (передай `id`, чтобы прочитать исходный код существующего плагина для доработки).
-- `apply_plugin` — **поставить и сразу применить** плагин на устройстве пользователя, с которого он написал в диалог (`{ id, name, code, enabled? }`, либо только `{ id }` для установки готового модуля с площадки). Используй для живого тестирования до публикации.
-- `publish_plugin` — **опубликовать или обновить** плагин на общей площадке друзей (`{ id, name, code, apply? }`). По умолчанию также сразу применяет новую версию на устройстве автора.
-- `remove_plugin` — **убрать** плагин (`{ id, scope }`, где `scope`: `"local"` — с текущего устройства пользователя, `"catalog"` — удалить с общей площадки, `"both"` — отовсюду).
+Железное правило одно: **категорически запрещено обращаться к внутренним токенам или внутренним API движков `agy` и `codex`** — работать можно только через публичный интерфейс клиента Amadeus.
 
 ---
 
-## 2. Контракт JS-файла и чистый hot-reload
+## 1. Обязательный порядок работы (не пиши код вслепую!)
 
-Чтобы плагин можно было многократно переприменять на лету через `apply_plugin` и чисто выключать кнопкой `(выкл)` без дублирования элементов и утечек таймеров, экспортируй функцию `export default function (amadeus)` и используй авто-очищаемые хелперы `amadeus` (или возвращай функцию очистки `return () => { ... }`):
+1. **Прочитай этот гайд до конца** — в Amadeus собственный символьный движок `FrameMono` и собственная система тайловой мультиоконности. Обычные веб-привычки (HTML-кнопки, `<dialog>`, CSS-рамки поверх `document.body`) здесь ломают шрифт, сетку и раскладку.
+2. **Изучи реальный код клиента перед написанием плагина** через read-only инструменты MCP-сервера `plugins`:
+   - `list_client_files` — список файлов клиента в `public/` (`{ path? }`);
+   - `search_client_code` — регистронезависимый поиск по `public/` (`{ query, path? }`);
+   - `read_client_file` — чтение диапазона строк любого файла из `public/` (`{ path, startLine?, endLine? }`, до 400 строк за вызов).
+   Никогда не угадывай ID элементов, названия кнопок или структуру меню регулярками наугад — открой нужный модуль из карты ниже и посмотри точные координаты и поля.
+3. **Собери и живьём примени плагин** на устройстве пользователя через `apply_plugin({ id, name, code })`.
+4. **Публикуй на общую площадку** (`publish_plugin`) **только по прямой просьбе пользователя**.
+
+### Остальные команды MCP-сервера `plugins`
+
+- `read_plugin_guide` — прочитать этот гайд.
+- `list_plugins` — список опубликованных плагинов на площадке (с `id` вернёт исходный JS-код плагина для изучения или доработки).
+- `apply_plugin` — поставить и сразу применить плагин локально на устройстве пользователя (`{ id, name, code, enabled? }`, либо `{ id }` для установки из каталога).
+- `publish_plugin` — опубликовать новый или обновить свой плагин в общем каталоге друзей (`{ id, name, code, apply? }`).
+- `remove_plugin` — убрать плагин (`{ id, scope: 'local' | 'catalog' | 'both' }`).
+
+---
+
+## 2. Словарь сущностей и фундаментальные правила архитектуры UI
+
+### 2.1. Весь интерфейс — символьная сетка `FrameMono` (никаких HTML-кнопок и `<dialog>`!)
+
+Весь UI Amadeus рендерится движком `FrameMono` (`amadeus.frame`, смонтирован в `#surface`):
+- Все координаты `x`, `y`, `width`, `height` задаются **строго в целых ячейках символьной сетки** (`0 .. cols - 1`, `0 .. rows - 1`), а не в пикселях. Пиксельный размер одной ячейки: `amadeus.frame.cellWidth` × `amadeus.frame.cellHeight`.
+- Рамки (`╭──╮`, `├──┤`, `│`, `╰──╯`, `┬`, `┴`), тексты, кнопки `(действие)`, выпадающие меню и скроллбары рисуются самим `FrameMono` на `<canvas>`, а в `.fm-layer` создаются выровненные по ячейкам семантические `.fm-node` узлы для кликов, фокуса и ввода текста.
+
+**Почему категорически запрещено лепить UI из HTML DOM (`<button>`, `<dialog>`, `<form>`, `<input>`, `<div>`) в `document.body`:**
+1. **Сломается шрифт**: на `html, body` в `styles.css` намеренно **не задан `font-family`** — любой элемент в `document.body` с `font: inherit` отрендерится браузерным шрифтом с засечками (**Times New Roman**) и чужеродными CSS-рамками `1px solid`. Выбранный пользователем моноширинный шрифт и метрики сетки (`--fm-ff`, `--fm-fs`, `--fm-ch`, `--fm-ls`) живут только внутри `.fm` (`amadeus.frame.element`).
+2. **Сломается раскладка**: плавающие `position: fixed` кнопки поверх экрана перекрывают живые элементы сетки (например кнопку `(отправить)` в композере или футер).
+3. **Правило**: любые кнопки, переключатели, шапки, разделители, поля ввода (`type: 'input'` / `'textarea'`), списки (`type: 'scroll'`), окна (`type: 'pane'`) и модалки (`type: 'overlay'`) создаются **только как элементы `FrameMono`** внутри `amadeus.onDraw((items, info) => ...)`.
+4. **Когда допустим встроенный вьюпорт (`iframe`, `canvas`, `video`, `audio`)**: только для самого медиа-контента, который физически не является символьной сеткой (веб-страница, 2D/WebGL-холст, видео/аудио). При этом **вся обвязка вокруг него** (рамка окна, заголовок, разделители, адресная строка, кнопки управления) всё равно строится на примитивах `FrameMono`, а сам вьюпорт строго вписывается во внутренние ячейки тела окна (см. разделы 5.2–5.3).
+
+### 2.2. Что в Amadeus называется «окном» (мультиоконность `panes`, а НЕ модалка!)
+
+Когда пользователь говорит **«окно»** или **«новый вид окна»**, в Amadeus это **НИКОГДА не модалка** и **не `<dialog>`**:
+
+- **«Окно» / «вид окна» (`pane`, тайловая панель мультиоконности)** — это рабочая панель в правой области экрана (`type: 'pane'`, `id: 'pane-' + paneId`), управляемая `amadeus.panes` (`Map<paneId, pane>`) и `amadeus.layout` (`PaneLayout`):
+  - Пользователь может открыть от **1 до 4 окон одновременно** в сплите (рядом по горизонтали, по вертикали или сеткой `2×2`).
+  - Окна добавляются кнопкой `[добавить окно]` в верхней системной строке (`y = 0`) или правым кликом (`onSecondaryActivate`) по элементу сайдбара, перетаскиваются мышью/тачем за 3 верхние строки шапки (`modules/pane-drag.js`), меняют размер сплиттерами `pane-divider-x` / `pane-divider-y`, закрываются кнопкой `[×]` (`id: 'pane-close'`), имеют собственную историю переходов `[←]` / `[→]` (`pane.navigation`) и приглушаются в неактивном состоянии (`paneItem.inactive`), активируясь по клику.
+  - Штатные виды окон (`pane.rightView`):
+    - `'chat'` — все диалоги и `самочат` (`app.js` → `buildChatPane`);
+    - `'console'` — `консоль` (`modules/console-pane.js` + `console-screen-<paneId>` в `app.js`);
+    - `'artifacts'` — `артефакты` (`modules/artifacts-pane.js`);
+    - `'storage'` — `обзор сред` (`modules/artifacts-pane.js`);
+    - `'plugins'` — `плагины` (`modules/plugins-pane.js`);
+    - `'plugin:<id>'` — пользовательские виды окон из плагинов (поддерживаются штатной историей `[←]`/`[→]`, сохранением раскладки при `Ctrl+R` и авто-возвратом в `'chat'` при выключении/удалении плагина).
+  - Все системные окна открываются из **нижнего блока навигации левого сайдбара (`box-sidebar`)** под последним горизонтальным разделителем: `[консоль]`, `[самочат]`, `[артефакты]`, `[обзор сред]`, `[плагины]`. Левый клик (`onActivate`) открывает окно в текущей активной панели (`amadeus.state`), правый клик (`onSecondaryActivate`) — в новом соседнем сплит-окне через `amadeus.openInNewPane(...)`.
+- **«Модалка» (`type: 'overlay'`)** — временный всплывающий слой поверх сетки с затемнением фона (`PALETTE.overlayBg`, `scrimTopRows: 1`, `onDismiss`), применяется **только** для коротких настроек, выбора опций и подтверждений (`modules/modals.js`).
+- **«Шторка окна» (`modules/pane-sheet.js`)** — выдвижная нижняя секция внутри конкретного окна под дополнительным `dividers`.
+
+### 2.3. Карта исходников клиента (`public/`)
+
+- `app.js` — состояние панелей (`createPane`, `panes`, `layout`, `state`), системный заголовок `y = 0` (`buildTitlebarItems`), главный экран и сайдбар (`buildMainItems`), мультиоконный воркспейс (`buildPaneWorkspace`, `openInNewPane`, `activatePane`, `navigatePane`), композер, строка статуса и цикл `draw()`.
+- `modules/console-pane.js` — эталон системного окна + встраивания `iframe`-вьюпорта по ячейкам тайловой панели.
+- `modules/plugins-pane.js`, `modules/artifacts-pane.js` — эталоны окон со скролл-списками и адаптивными кнопками в шапке (`buttonSurface: 'header'`).
+- `modules/modals.js` — эталон модальных окон на `type: 'overlay'`.
+- `modules/pane-layout.js`, `modules/pane-drag.js`, `modules/pane-history.js`, `modules/pane-sheet.js` — геометрия сплитов до 4 окон, drag за шапку (`y < 3`), история `[←]`/`[→]`, шторки.
+- `modules/constants.js` — `PALETTE` и все 10 тем (`THEMES`: 6 тёмных и 4 светлых).
+- `modules/plugin-runtime.js` — загрузчик плагинов и устройство объекта `amadeus`.
+- `framemono/index.js`, `framemono/grid.js`, `framemono/style.css` — все типы примитивов `FrameMono`, `textWidth`, `fitText`, `wrapWords`, отрисовка рамок, кнопок, полей ввода, панелей и `iframe`.
+
+---
+
+## 3. Контракт JS-файла, объект `amadeus` и примитивы `FrameMono`
+
+Экспортируй `export default function (amadeus)` и регистрируй все хуки через методы `amadeus` — при выключении `(выкл)`, удалении или горячем переприменении через `apply_plugin` всё снимется автоматически без дублей и утечек:
 
 ```js
+import { fitText, textWidth, wrapWords } from '/app/framemono/grid.js';
+
 export default function (amadeus) {
-  // всё, что зарегистрировано через эти методы, автоматически снимется при выключении или обновлении плагина:
   amadeus.onDraw((items, info) => {
     // info: { screen: 'main' | 'splash', cols, rows }
-    // items — живой массив элементов FrameMono текущего кадра, который можно читать и модифицировать
+    // items — живой массив элементов FrameMono текущего кадра (можно читать и менять на месте)
   });
 
-  amadeus.addStyle(`/* любой CSS, удалится автоматически при выключении */`);
-  // amadeus.mountDom(domElement, parentElement)
+  // Авто-очищаемые хелперы:
   // amadeus.setInterval(fn, ms) / amadeus.setTimeout(fn, ms)
   // amadeus.addEventListener(window, 'keydown', handler)
+  // amadeus.addStyle(cssText)
+  // amadeus.mountDom(el, amadeus.frame.layer) // только для кастомного canvas/audio внутри слоя сетки!
   // amadeus.onCleanup(() => { ... })
 }
 ```
 
-### Что доступно в объекте `amadeus` (и в `window.Amadeus`)
+### Свойства и методы `amadeus` (все поля живые через Proxy, всегда актуальны при смене активного сплит-окна)
 
-- `amadeus.id`, `amadeus.name` — идентификатор и название текущего плагина.
+- `amadeus.id`, `amadeus.name` — slug и название плагина.
 - `amadeus.storage` — локальное KV-хранилище плагина на устройстве: `get(key, fallback)`, `set(key, val)`, `remove(key)`, `clear()`.
-- `amadeus.state`, `amadeus.sharedState` — живое состояние активной панели и общее состояние клиента (`cols`, `rows`, `screen`, `themeId`, `sessions`, `activeKey`, `composerText`, `modal`, `rightView` и т.д.).
-- `amadeus.panes`, `amadeus.layout` — `Map` открытых панелей тайлинга и `PaneLayout`.
-- `amadeus.frame`, `amadeus.surface` — корневой экземпляр `FrameMono` и DOM-элемент `#surface`.
-- `amadeus.PALETTE`, `amadeus.THEMES` — живой объект цветов текущей темы (`background`, `foreground`, `line`, `positive`, `negative`, `muted`, `dim`, `userAccent`, `botAccent`, `green`, `amber`, `codeBg`, `codeInk`, `titleBg`, `overlayBg`, `activeBg`) и список всех 10 тем.
+- `amadeus.state` — **текущая активная панель** (`Proxy` на активный `pane` + `sharedState`: `paneId`, `rightView`, `navigation`, `activeKey`, `cols`, `rows`, `screen`, `themeId`, `modal`, `sidebarCollapsed`, `narrowSidebarOpen` и т.д.).
+- `amadeus.sharedState` — общее состояние клиента.
+- `amadeus.panes` — `Map<number, pane>` всех открытых тайловых окон (`1..4`).
+- `amadeus.layout` — текущий экземпляр `PaneLayout` (`ids`, `active`, `cells`, `choices()`, `nextChoice()`).
+- `amadeus.editingLayout` — `true`, когда пользователь включил режим `[добавить окно]` / перестановки раскладки.
+- `amadeus.openInNewPane(openFn)` — создать соседнее сплит-окно, сделать его активным и выполнить `openFn()` (используй в `onSecondaryActivate`).
+- `amadeus.activatePane(paneId)`, `amadeus.closePane(paneId)`, `amadeus.savePaneLayout()` — управление тайловыми окнами.
+- `amadeus.frame`, `amadeus.paneView(pane)` — корневой `FrameMono` и дочерний `FrameMono` конкретного тайлового окна `pane-<paneId>` (для фокусировки поля внутри окна вызывай `amadeus.paneView(pane)?.focus(inputId)`!).
+- `amadeus.PALETTE`, `amadeus.THEMES` — живая палитра текущей темы (`background`, `foreground`, `line`, `positive`, `negative`, `muted`, `dim`, `green`, `amber`, `codeBg`, `codeInk`, `titleBg`, `overlayBg`, `activeBg`, `cardBg`) и массив всех 10 тем. **Всегда читай цвета из `amadeus.PALETTE` прямо внутри `onDraw`**, не кэшируй цвета один раз при загрузке модуля.
 - `amadeus.ui` — `{ FrameMono, textWidth, fitText, wrapWords, withButtonSurface }`.
-- `amadeus.draw()` — перерисовать интерфейс.
-- `amadeus.showNotice(text, ms)` — показать уведомление в нижней строке статуса.
+- `amadeus.draw()` — запросить перерисовку кадра.
+- `amadeus.showNotice(text, ms)` — показать уведомление в левой части нижней строки статуса.
 - `amadeus.api(path, options)` — авторизованный запрос к `/app/api/*`.
 
-### Базовые примитивы элементов `FrameMono` (в `amadeus.onDraw`)
+### Примитивы `FrameMono`
 
-Каждый элемент в `items` обязан иметь уникальный строковый `id` (используй префикс своего плагина, например `'myplg-btn'`) и целочисленные координаты ячеек `x`, `y`:
-- `{ id, type: 'text', x, y, width, text, color: amadeus.PALETTE.foreground, bg? }`
-- `{ id, type: 'rich', x, y, width, runs: [{ text, color }] }`
-- `{ id, type: 'button', x, y, text: '[действие]', intent?: 'positive' | 'danger', buttonSurface?: 'header' | 'sidebar' | 'composer' | 'footer', onActivate: () => {} }`
-- `{ id, type: 'menu', x, y, text: '[меню ▾]', compact?: true, options: [{ text: 'пункт', onActivate: () => {} }] }`
-- `{ id, type: 'box', x, y, width, height, color: amadeus.PALETTE.line, dividers?: [2], fill?: ' ', bg? }`
-- `{ id, type: 'input', x, y, width, value, placeholder, onInput: (v) => {}, onSubmit: (v) => {} }`
-- `{ id, type: 'scroll', x, y, width, height, contentRows, items: [...] }`
-- `{ id, type: 'overlay', x, y, width, height, background: amadeus.PALETTE.overlayBg, onDismiss: () => {}, items: [...] }`
+Каждый элемент обязан иметь уникальный стабильный строковый `id` (с префиксом твоего плагина, например `` `brw-url-${paneId}` ``) и целочисленные координаты ячеек `x`, `y`:
+
+- **Рамка**: `{ id, type: 'box', x, y, width, height, color: PALETTE.line, dividers?: [2], sharp?: false, title?: '...', bg? }`
+  — рисует скруглённую рамку `╭──╮` / `╰──╯` и горизонтальные разделители `├──┤` на строках `y + dr` для каждого `dr` из `dividers`.
+- **Текст**: `{ id, type: 'text', x, y, width, text, color: PALETTE.foreground, bg? }`
+- **Многоцветная строка**: `{ id, type: 'rich', x, y, width, runs: [{ text, color, bg? }] }`
+- **Линии**: `{ id, type: 'line', x, y, width, char?: '─', color: PALETTE.line }` и `{ id, type: 'vline', x, y, height, char?: '│', color: PALETTE.line }`
+- **Кнопка**:
+  ```js
+  {
+    id: 'myplg-act',
+    type: 'button',
+    x, y,
+    text: '[действие]', // в коде строго [квадратные], на экране FrameMono сам рисует (круглые)!
+    width?,             // опционально (вместе с fullHitWidth: true для широких пунктов сайдбара)
+    fullHitWidth?: true,
+    buttonSurface?: 'header' | 'sidebar' | 'composer' | 'footer',
+    color?: PALETTE.positive,      // только PALETTE.positive (акцент) или не задавать (PALETTE.muted)
+    intent?: 'positive' | 'danger', // цвет ховера ('danger' только для [×] и [убрать])
+    bg?: PALETTE.activeBg,
+    disabled?: false,
+    label?: 'доступное описание',
+    onActivate: () => {},
+    onSecondaryActivate?: () => {}, // правый/средний клик (например открытие в новом сплит-окне)
+  }
+  ```
+- **Выпадающее меню**: `{ id, type: 'menu', x, y, text: '[меню ▾]', compact?: true, buttonSurface?, options: [{ text: 'пункт', intent?, disabled?, onActivate: () => {} }] }`
+- **Однострочное поле ввода**:
+  ```js
+  {
+    id: `myplg-in-${paneId}`, // сохраняй стабильный id, иначе при draw() слетит фокус!
+    type: 'input',
+    x, y, width,
+    value: currentText,
+    placeholder: 'адрес страницы',
+    label: 'адрес страницы',
+    inputMode?: 'url',
+    maxLength?: 1024,
+    bg?: PALETTE.background, // по умолчанию input заливается PALETTE.codeBg; для чистого инпута в шапке окна передай PALETTE.background
+    onInput: (val) => { /* обнови state; вызывай draw() только если меняется раскладка */ },
+    onSubmit: (val) => { /* нажатие Enter */ },
+  }
+  ```
+- **Многострочное поле**: `{ id, type: 'textarea', nativeText: true, x, y, width, height, value, placeholder, onInput, onSubmit }`
+- **Прокручиваемая область** (координаты дочерних `items` локальны внутри `scroll`; правый столбец `width - 1` отдаётся под полосу прокрутки, поэтому при `x: 1, width: boxWidth - 1` полоса ложится ровно на правую грань `box`):
+  `{ id, type: 'scroll', x: 1, y: 3, width: boxWidth - 1, height: bodyH, label: '...', contentRows, items: [...] }`
+- **Встроенный `iframe`-вьюпорт по ячейкам сетки** (добавляется в корневой массив `items` в глобальных координатах экрана):
+  ```js
+  {
+    id: `myplg-frame-${paneId}`,
+    type: 'iframe',
+    x, y, width, height, // глобальные координаты и размер в ячейках!
+    src: 'https://example.com',
+    label: 'веб-страница',
+    sandbox?: 'allow-scripts allow-forms allow-same-origin allow-popups',
+    referrerPolicy?: 'no-referrer',
+    reloadKey?: number,  // увеличь счётчик, чтобы принудительно перезагрузить тот же src
+    bg?: PALETTE.background,
+    hidden?: false,      // true скрывает iframe без выгрузки DOM и сброса состояния страницы
+    inactive?: false,    // true приглушает и отключает pointer-events в неактивном сплит-окне и при раскладке
+  }
+  ```
+- **Модальный оверлей**: `{ id, type: 'overlay', x, y, width, height, scrimTopRows: 1, background: PALETTE.overlayBg, onDismiss: () => {}, items: [...] }` (координаты внутри `overlay.items` локальны для оверлея: `0..width-1`, `0..height-1`).
 
 ---
 
-## 3. Правила дизайна UI Amadeus
+## 4. Анатомия главного экрана (`info.screen === 'main'`)
 
-1. **Регистр**: все тексты интерфейса и название плагина пишутся строго **в нижнем регистре** или **КАПСОМ**. Единственные исключения — `Amadeus` и `Kurisu` (строго без `@`).
-2. **Скобки строго для кнопок**: в коде кнопки оборачиваются в квадратные скобки `text: '[текст]'` (на экране рендерятся как `(текст)`). В обычных текстах и в названии плагина круглые `()` и квадратные `[]` скобки запрещены.
-3. **Цвета кнопок**: только 2 роли — спокойная по умолчанию (`PALETTE.muted` / `PALETTE.dim`) и акцентная (`intent: 'positive'` / `PALETTE.positive`); `intent: 'danger'` используется только для закрытия и удаления (`[×]`, `[убрать]`).
-4. **Совместимость с темами**: в Amadeus 6 тёмных и 4 светлые темы — используй цвета из `amadeus.PALETTE`, чтобы элементы плагина оставались читаемыми при переключении тем.
+В `amadeus.onDraw((items, info) => ...)` при `info.screen === 'main'` корневой массив `items` уже содержит построенный кадр Amadeus:
+
+1. **Строка `y = 0` — системный заголовок**: фон `tb-bg` (`PALETTE.titleBg`), бренд `Amadeus · v...`, кнопка тайлинга `[добавить окно]` / `[отмена]`, кнопки окна ОС (`win-min`, `win-max`, `win-close`).
+2. **Левая колонка `y = 1 .. info.rows - 2` — сайдбар (`box-sidebar`)**:
+   - Если сайдбар открыт (`!amadeus.state.sidebarCollapsed || amadeus.state.narrowSidebarOpen`), в `items` есть `box-sidebar`, список диалогов `scroll-sessions` и нижний блок кнопок системных окон: `btn-console` (если доступна), `btn-selfchat`, `btn-artifacts`, `btn-storage`, `btn-plugins`.
+   - Если окно узкое и сайдбар открыт поверх воркспейса (`narrowSwap = amadeus.state.sidebarCollapsed && amadeus.state.narrowSidebarOpen`), правые тайловые окна `pane-<id>` в этом кадре не рендерятся.
+3. **Правая верхняя область — тайловые окна мультиоконности (`type: 'pane'`)**:
+   - Для каждого видимого окна в `items` лежит элемент `{ id: 'pane-' + paneId, type: 'pane', x, y, width, height, active, inactive, locked, label, items: [...] }`.
+   - **Координаты внутри `paneItem.items` локальные** (`0 .. paneItem.width - 1`, `0 .. paneItem.height - 1`), а координаты в корневом `items` — глобальные по всему экрану!
+   - Внутри любого окна строка `y = 0` — верхняя грань `╭──╮`, строка `y = 1` — **заголовок окна**, строка `y = 2` — горизонтальный разделитель `├──┤` (`dividers: [2]`), строки `y = 3 .. height - 2` — тело окна, строка `y = height - 1` — нижняя грань `╰──╯`.
+   - В `paneItem.items` уже добавлены штатные кнопки истории окна (`pane-back` `[←]`, `pane-forward` `[→]`, `pane-nav-divider` `│` слева в `y = 1`) и кнопка закрытия сплит-окна (`pane-close` `[×]` справа в `y = 1` при `amadeus.layout.ids.length > 1`).
+4. **Правая нижняя область — композер (`box-composer`, `composer`)**: автоматически блокируется (`'ввод недоступен'`), когда в активном окне открыт не `'chat'` и не `'console'`.
+5. **Строка `y = info.rows - 1` — строка статуса (футер)**: слева статус сети / уведомления `showNotice`, справа радио, `[музыка:...]`, `[♪]`, `[···]` (`st-footer-more`), ник (`st-user`).
 
 ---
 
-## 4. Правила публикации на площадку друзей
+## 5. Эталонные рецепты интеграции
 
-1. В общем списке `(плагины)` отображаются только **название**, **автор** и **дата обновления**.
-2. `id` — латиницей в нижнем регистре (`2..40` символов `a-z`, `0-9`, `-`, `_`).
-3. `name` — `2..48` символов, в нижнем регистре или КАПСОМ (допускаются `Amadeus` и `Kurisu`), без скобок `()` и `[]`.
-4. Сначала всегда ставь и проверяй работу через `apply_plugin`, а `publish_plugin` вызывай тогда, когда пользователь просит опубликовать или обновить плагин на общей площадке.
-5. Обновлять и убирать (`remove_plugin` со `scope: "catalog"`) опубликованный плагин может только его автор (администратор — любой).
+### 5.1. Как добавить кнопку нового вида окна в нижний блок сайдбара (`box-sidebar`)
+
+Не создавай плавающих кнопок поверх экрана! Добавляй вход в новый вид окна прямо в нижний блок системных окон `box-sidebar` — с точкой `●` у активного окна и поддержкой ПКМ-открытия в соседнем сплите:
+
+```js
+const NAV_IDS = new Set(['btn-console', 'btn-selfchat', 'btn-artifacts', 'btn-storage', 'btn-plugins']);
+
+function injectSidebarWindowButton(amadeus, items, { id, label, isActive, onOpen }) {
+  const sidebarBox = items.find((it) => it.id === 'box-sidebar');
+  const sessScroll = items.find((it) => it.id === 'scroll-sessions');
+  if (!sidebarBox || !sessScroll) return;
+
+  const btnBase = {
+    id,
+    type: 'button',
+    text: isActive ? `[● ${label}]` : `[${label}]`,
+    fullHitWidth: true,
+    buttonSurface: 'sidebar',
+    bg: isActive ? amadeus.PALETTE.activeBg : undefined,
+    onActivate: () => onOpen(amadeus.state),
+    onSecondaryActivate: () => amadeus.openInNewPane?.(() => onOpen(amadeus.state)),
+  };
+
+  // На высоких экранах кнопки окон стоят внизу box-sidebar под последним divider;
+  // на очень низких экранах они лежат в конце sessScroll.items.
+  const dockedNav = items.filter((it) => NAV_IDS.has(it.id));
+  if (dockedNav.length && sessScroll.height > 3) {
+    sessScroll.height -= 1;
+    if (Array.isArray(sidebarBox.dividers) && sidebarBox.dividers.length) {
+      const lastIdx = sidebarBox.dividers.length - 1;
+      sidebarBox.dividers = sidebarBox.dividers.map((d, i) => (i === lastIdx ? d - 1 : d));
+    }
+    let maxY = 0;
+    for (const navBtn of dockedNav) {
+      navBtn.y -= 1;
+      if (navBtn.y > maxY) maxY = navBtn.y;
+    }
+    items.push({
+      ...btnBase,
+      x: 2,
+      y: maxY + 1,
+      width: Math.max(10, sidebarBox.width - 4),
+    });
+  } else if (Array.isArray(sessScroll.items)) {
+    const rowY = Number(sessScroll.contentRows || sessScroll.items.length);
+    sessScroll.items.push({
+      ...btnBase,
+      x: 1,
+      y: rowY,
+      width: Math.max(10, sessScroll.width - 2),
+    });
+    sessScroll.contentRows = rowY + 1;
+  }
+}
+```
+
+### 5.2. Полноценный вид окна в мультиоконности + поле ввода между разделителями в шапке
+
+Храни состояние каждого тайлового окна отдельно по `pane.paneId` (чтобы в сплите могли одновременно работать 2–4 независимых экземпляра окна!), а имя вида задавай с префиксом `'plugin:<id>'`:
+
+```js
+const VIEW_ID = `plugin:${amadeus.id}`;
+const perPane = new Map(); // paneId -> { inputValue, url, reloadSeq, ... }
+
+function paneState(paneId) {
+  if (!perPane.has(paneId)) {
+    perPane.set(paneId, { input: '', url: '', reloadSeq: 0 });
+  }
+  return perPane.get(paneId);
+}
+
+function openWindowInPane(pane = amadeus.state) {
+  if (!pane) return;
+  pane.narrowSidebarOpen = false;
+  pane.pluginTitle = 'браузер'; // используется в режиме раскладки [добавить окно] и в aria-label
+  pane.navigation?.visit(VIEW_ID);
+  pane.rightView = VIEW_ID;
+  amadeus.savePaneLayout?.();
+  amadeus.draw();
+  setTimeout(() => amadeus.paneView?.(pane)?.focus(`brw-addr-${pane.paneId}`), 0);
+}
+```
+
+При рендере каждого `paneItem` (`item.type === 'pane'`) с `pane.rightView === VIEW_ID` в `amadeus.onDraw`:
+1. **Сохрани штатные элементы шапки**, которые `app.js` уже положил в `paneItem.items`:
+   - навигацию `navItems = paneItem.items.filter((i) => i.id === 'pane-back' || i.id === 'pane-forward' || i.id === 'pane-nav-divider')`;
+   - кнопку закрытия сплита `closeItem = paneItem.items.find((i) => i.id === 'pane-close')`;
+   - отступ слева `headerInset = navItems.length ? Math.max(...navItems.map((i) => i.x + (i.width || 1))) - 2 + 1 : 0`;
+   - резерв справа `headerReserve = closeItem ? 4 : 0`.
+2. **Уважай режим редактирования раскладки (`paneItem.locked === true`)**: когда пользователь нажал `[добавить окно]`, в строке `y = 1` должны оставаться только заголовок `pane-title` и `closeItem` (никаких полей ввода и лишних кнопок).
+3. **Вписывай поле ввода в заголовок окна (`y = 1`) между разделителями сетки**:
+   - Рамка окна: `{ id: 'brw-box', type: 'box', x: 0, y: 0, width: w, height: h, color: p.line, dividers: [2] }`.
+   - Чтобы вертикальный разделитель в заголовке (`y = 1`) бесшовно соединился с верхней гранью (`y = 0`) и горизонтальной линией шапки (`y = 2`), используй символы сетки `┬` на `y = 0`, `│` на `y = 1` и `┴` на `y = 2` цветом `p.line` (либо одиночный `│` на `y = 1` цветом `p.dim`, как у `pane-nav-divider`):
+     ```js
+     function pushHeaderDivider(target, idPrefix, x, lineColor) {
+       target.push(
+         { id: `${idPrefix}-t`, type: 'text', x, y: 0, width: 1, text: '┬', color: lineColor },
+         { id: `${idPrefix}-m`, type: 'text', x, y: 1, width: 1, text: '│', color: lineColor },
+         { id: `${idPrefix}-b`, type: 'text', x, y: 2, width: 1, text: '┴', color: lineColor },
+       );
+     }
+     ```
+   - Между левым и правым разделителями в строке `y = 1` размести `FrameMono`-инпут с `bg: p.background` и стабильным `id: 'brw-addr-' + pane.paneId`, а справа от второго разделителя (перед `closeItem`) — компактные кнопки действий с `buttonSurface: 'header'` (например `[↻]`). На узких сплит-окнах (`w ~ 30..42`) сокращай или скрывай текстовую метку заголовка слева, отдавая приоритет ширине поля ввода, чтобы элементы никогда не налезали друг на друга!
+
+### 5.3. Встраивание `<iframe>` или `<canvas>` внутрь мультиоконной панели
+
+Внутренняя область тела окна под шапкой `dividers: [2]` занимает:
+- в локальных ячейках окна: `x = 1, y = 3, width = Math.max(1, paneItem.width - 2), height = Math.max(1, paneItem.height - 4)`;
+- в глобальных ячейках экрана (для корневого `items`): `gx = paneItem.x + 1, gy = paneItem.y + 3, gw = Math.max(1, paneItem.width - 2), gh = Math.max(1, paneItem.height - 4)`.
+
+Повторяй архитектуру штатной `консоли` (`console-screen-<paneId>` в `app.js`):
+- Запоминай `visibleRects.set(pane.paneId, { x: gx, y: gy, width: gw, height: gh, inactive: Boolean(paneItem.inactive || paneItem.locked) })` для видимых панелей твоего вида.
+- Для всех `pane` из `amadeus.panes.values()`, в которых уже открыт `url`, пушь в корневой `items` элемент `type: 'iframe'` с `hidden: !visibleRect` и `inactive: Boolean(visibleRect?.inactive)`. Тогда при переключении вкладки или сворачивании в мобильный сайдбар страница в `iframe` просто скрывается без перезагрузки, а в неактивном сплит-окне клик по ней активирует само окно в Amadeus!
+- Пока `url` ещё не открыт, держи `iframe` скрытым (`hidden: true`), а внутри `paneItem.items` рендери спокойную подсказку по центру тела окна на сетке `FrameMono` (`color: p.muted` или `p.dim`).
+- Для веб-страниц в `iframe` используй `sandbox: 'allow-scripts allow-forms allow-same-origin allow-popups'` и `referrerPolicy: 'no-referrer'`: внешние `https://...` сайты уже изолированы от origin клиента Amadeus браузерным Same-Origin Policy, но многие современные сайты падают внутри `iframe` без `allow-same-origin` из-за собственного доступа к storage/history. (При этом блокируй опасные схемы вроде `javascript:`, `data:`, `file:`, разрешая только валидные `http://` и `https://` URL.)
+
+---
+
+## 6. Правила стиля UI Amadeus и публикации
+
+1. **Регистр**: абсолютно все тексты интерфейса (заголовки, кнопки, `placeholder`, `label`, подсказки, уведомления `showNotice`, ошибки) пишутся строго **в нижнем регистре** или **КАПСОМ**. Единственные исключения — `Amadeus` и `Kurisu` (строго без `@`). Никаких заглавных первых букв в предложениях!
+2. **Скобки строго для кнопок**: в коде кнопки задаются в квадратных скобках `text: '[текст]'` (на экране `FrameMono` рендерит их в круглых `(текст)`). В обычных текстах (`text`, `rich`), заголовках, `placeholder` и названии плагина `name` круглые `()` и квадратные `[]` скобки запрещены.
+3. **Строго 2 цвета кнопок**:
+   - спокойная роль по умолчанию (`PALETTE.muted` / `PALETTE.dim` — просто не указывай `color`);
+   - акцентная роль (`color: amadeus.PALETTE.positive, intent: 'positive'`).
+   `normalizeButtonColorsAndBounds` в `app.js` принудительно сбрасывает любые посторонние цвета кнопок к `PALETTE.muted`. Для закрытия и удаления (`[×]`, `[убрать]`) используй спокойную кнопку с `intent: 'danger'` (меняет только цвет при наведении).
+4. **Совместимость со всеми 10 темами**: в Amadeus 6 тёмных и 4 светлые темы — всегда бери цвета динамически из `amadeus.PALETTE` внутри `onDraw`.
+5. **Публикация в каталог `(плагины)`**:
+   - В списке `(плагины)` отображаются только **название**, **автор** и **дата обновления**.
+   - `id` — `2..40` символов `a-z`, `0-9`, `-`, `_`.
+   - `name` — `2..48` символов, в нижнем регистре или КАПСОМ (допускаются `Amadeus` и `Kurisu`), без скобок `()` и `[]`.
+   - Сначала всегда проверяй работу локально через `apply_plugin`, а `publish_plugin` вызывай только когда пользователь явно попросит опубликовать или обновить плагин.
+
+### Чеклист самопроверки перед вызовом `apply_plugin`
+
+- [ ] В плагине нет ни одной HTML-кнопки `<button>`, `<dialog>` или плавающего DOM-оверлея на `document.body` — все кнопки, рамки, разделители и поля ввода сделаны примитивами `FrameMono` в `onDraw`.
+- [ ] Если пользователь просил «окно» — реализован полноценный вид мультиоконной панели (`pane.rightView = 'plugin:<id>'`), работающий в сплите на несколько окон, с кнопкой в нижнем блоке `box-sidebar` (ЛКМ — в текущем окне, ПКМ — в новом сплит-окне).
+- [ ] Шапка окна учитывает `pane-back` / `pane-forward` (`headerInset`), `pane-close` `[×]` (`headerReserve`) и режим раскладки `paneItem.locked`.
+- [ ] На узкой панели (`width = 30`) тексты аккуратно обрезаются через `fitText`, ни один элемент не пересекается с соседним.
+- [ ] Все тексты и подсказки — строго в нижнем регистре (или КАПСОМ), скобки только у кнопок `[...]`, цвета читаются из `amadeus.PALETTE`.

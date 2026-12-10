@@ -216,11 +216,32 @@ export function createPluginRuntime(host) {
     rec.cleanups.clear();
   }
 
+  const liveHostProxy = new Proxy(
+    {},
+    {
+      get(_, prop) {
+        const ctx = host.getHostContext();
+        return ctx ? ctx[prop] : undefined;
+      },
+      has(_, prop) {
+        const ctx = host.getHostContext();
+        return Boolean(ctx && prop in ctx);
+      },
+      ownKeys() {
+        const ctx = host.getHostContext();
+        return ctx ? Reflect.ownKeys(ctx) : [];
+      },
+      getOwnPropertyDescriptor(_, prop) {
+        const ctx = host.getHostContext();
+        if (!ctx || !(prop in ctx)) return undefined;
+        return { configurable: true, enumerable: true, value: ctx[prop] };
+      },
+    }
+  );
+
   function buildPluginHandle(meta, rec) {
-    const baseHost = host.getHostContext();
     const storage = createPluginStorage(meta.id);
-    return {
-      ...baseHost,
+    const own = {
       id: meta.id,
       name: meta.name,
       storage,
@@ -266,6 +287,29 @@ export function createPluginRuntime(host) {
         return off;
       },
     };
+    return new Proxy(own, {
+      get(target, prop, receiver) {
+        if (Reflect.has(target, prop)) return Reflect.get(target, prop, receiver);
+        const ctx = host.getHostContext();
+        return ctx ? ctx[prop] : undefined;
+      },
+      has(target, prop) {
+        if (Reflect.has(target, prop)) return true;
+        const ctx = host.getHostContext();
+        return Boolean(ctx && prop in ctx);
+      },
+      ownKeys(target) {
+        const ctx = host.getHostContext();
+        const keys = new Set([...Reflect.ownKeys(target), ...(ctx ? Reflect.ownKeys(ctx) : [])]);
+        return [...keys];
+      },
+      getOwnPropertyDescriptor(target, prop) {
+        if (Reflect.has(target, prop)) return Object.getOwnPropertyDescriptor(target, prop);
+        const ctx = host.getHostContext();
+        if (!ctx || !(prop in ctx)) return undefined;
+        return { configurable: true, enumerable: true, value: ctx[prop] };
+      },
+    });
   }
 
   async function runPlugin(id) {
@@ -282,7 +326,7 @@ export function createPluginRuntime(host) {
     active.set(id, rec);
     const handle = buildPluginHandle(meta, rec);
     if (typeof window !== 'undefined') {
-      window.Amadeus = host.getHostContext();
+      window.Amadeus = liveHostProxy;
     }
 
     try {
@@ -323,7 +367,7 @@ export function createPluginRuntime(host) {
 
   function bootFromLocalDevice() {
     if (typeof window !== 'undefined') {
-      window.Amadeus = host.getHostContext();
+      window.Amadeus = liveHostProxy;
     }
     installed.clear();
     for (const item of readIndex()) {
@@ -412,6 +456,7 @@ export function createPluginRuntime(host) {
     if (item.enabled) await runPlugin(pluginId);
     else {
       teardownPlugin(pluginId);
+      host.onPluginDeactivated?.(pluginId);
       host.draw();
     }
     return true;
@@ -424,6 +469,7 @@ export function createPluginRuntime(host) {
     installed.delete(pluginId);
     persistIndex();
     await deleteLocalCode(pluginId);
+    host.onPluginDeactivated?.(pluginId);
     host.draw();
     if (notify) host.showNotice?.(`плагин «${item.name}» убран с устройства`);
     return true;

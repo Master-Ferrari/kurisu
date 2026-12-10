@@ -113,6 +113,210 @@ function callLegacyChatBridge(args = {}, reqTimeout = 25_000) {
   return callHttpJson(LEGACY_API_URL, LEGACY_TOKEN, args, reqTimeout);
 }
 
+const STATIC_CLIENT_SOURCE_FILES = [
+  "app.js",
+  "console/index.html",
+  "console/style.css",
+  "framemono-guide.html",
+  "framemono/font-coverage.js",
+  "framemono/grid.js",
+  "framemono/index.js",
+  "framemono/selection.js",
+  "framemono/style.css",
+  "index.html",
+  "kas1.js",
+  "manifest.json",
+  "midi.js",
+  "modules/artifacts-pane.js",
+  "modules/console-favorites.js",
+  "modules/console-pane.js",
+  "modules/console-view.js",
+  "modules/constants.js",
+  "modules/desktop-release.js",
+  "modules/diffs-modal.js",
+  "modules/formatters.js",
+  "modules/help.js",
+  "modules/markdown.js",
+  "modules/mcp-modal.js",
+  "modules/mermaid-renderer.js",
+  "modules/messages.js",
+  "modules/modals.js",
+  "modules/pane-drag.js",
+  "modules/pane-history.js",
+  "modules/pane-layout.js",
+  "modules/pane-sheet.js",
+  "modules/pc-approval.js",
+  "modules/plugin-runtime.js",
+  "modules/plugins-pane.js",
+  "modules/projects-modals.js",
+  "modules/radio.js",
+  "modules/speech.js",
+  "modules/subagents-modal.js",
+  "modules/workspace.js",
+  "styles.css",
+  "sw.js",
+];
+
+function normalizeClientRel(relPath = ".") {
+  if (typeof relPath !== "string") return { ok: false, error: "Параметр path должен быть строкой" };
+  const cleaned = relPath.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  if (!cleaned || cleaned === ".") return { ok: true, rel: "." };
+  if (cleaned.includes("\0") || /^[A-Za-z]:/.test(cleaned) || cleaned.split("/").some((p) => p === "..")) {
+    return { ok: false, error: "Доступ разрешён только к исходникам клиента в public/" };
+  }
+  if (
+    cleaned === "admin.js" ||
+    cleaned === "admin.html" ||
+    cleaned.startsWith("assets/") ||
+    cleaned.includes("vendor/")
+  ) {
+    return { ok: false, error: `Путь «${cleaned}» недоступен` };
+  }
+  return { ok: true, rel: cleaned };
+}
+
+function fetchLocalClientAssetText(relFile) {
+  return new Promise((resolve) => {
+    if (!LEGACY_API_URL) return resolve(null);
+    let base;
+    try {
+      base = new URL(LEGACY_API_URL);
+    } catch {
+      return resolve(null);
+    }
+    const routePath =
+      relFile === "index.html"
+        ? "/app/"
+        : relFile === "console/index.html"
+          ? "/app/api/console/view"
+          : relFile === "console/style.css"
+            ? "/app/api/console/style.css"
+            : `/app/${relFile}`;
+    const req = http.request(
+      {
+        hostname: base.hostname,
+        port: Number(base.port || 80),
+        path: routePath,
+        method: "GET",
+        timeout: 12_000,
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          if (res.statusCode !== 200) return resolve(null);
+          resolve(Buffer.concat(chunks).toString("utf8"));
+        });
+      }
+    );
+    req.on("timeout", () => {
+      req.destroy();
+      resolve(null);
+    });
+    req.on("error", () => resolve(null));
+    req.end();
+  });
+}
+
+async function fallbackListClientFiles(relPath = ".") {
+  const norm = normalizeClientRel(relPath);
+  if (!norm.ok) return norm;
+  const matched =
+    norm.rel === "."
+      ? STATIC_CLIENT_SOURCE_FILES
+      : STATIC_CLIENT_SOURCE_FILES.filter((f) => f === norm.rel || f.startsWith(norm.rel + "/"));
+  if (!matched.length) {
+    return { ok: false, error: `Файл или папка «${norm.rel}» не найдены в public/` };
+  }
+  const files = [];
+  for (const f of matched) {
+    const text = await fetchLocalClientAssetText(f);
+    if (typeof text !== "string") continue;
+    files.push({
+      path: f,
+      bytes: Buffer.byteLength(text, "utf8"),
+      lines: text.split(/\r?\n/).length,
+    });
+  }
+  return { ok: true, root: norm.rel, files, truncated: false };
+}
+
+async function fallbackReadClientFile(relPath, startLineRaw = 1, endLineRaw = null) {
+  if (typeof relPath !== "string" || !relPath.trim()) {
+    return { ok: false, error: "Укажи относительный путь path (например app.js)" };
+  }
+  const norm = normalizeClientRel(relPath);
+  if (!norm.ok) return norm;
+  if (norm.rel === "." || !STATIC_CLIENT_SOURCE_FILES.includes(norm.rel)) {
+    return { ok: false, error: `Файл «${norm.rel}» не найден в public/` };
+  }
+  const text = await fetchLocalClientAssetText(norm.rel);
+  if (typeof text !== "string") return { ok: false, error: `Файл «${norm.rel}» недоступен` };
+  const allLines = text.split(/\r?\n/);
+  const totalLines = allLines.length;
+  const startLine = Math.max(1, Math.min(totalLines, Math.floor(Number(startLineRaw) || 1)));
+  const requestedEnd =
+    endLineRaw !== undefined && endLineRaw !== null && Number.isFinite(Number(endLineRaw))
+      ? Math.floor(Number(endLineRaw))
+      : startLine + 399;
+  let endLine = Math.max(startLine, Math.min(totalLines, startLine + 399, requestedEnd));
+  const outLines = [];
+  let charCount = 0;
+  let clipped = false;
+  for (let i = startLine; i <= endLine; i++) {
+    const line = allLines[i - 1];
+    if (outLines.length > 0 && charCount + line.length + 1 > 48_000) {
+      endLine = i - 1;
+      clipped = true;
+      break;
+    }
+    outLines.push(line);
+    charCount += line.length + 1;
+  }
+  return {
+    ok: true,
+    path: norm.rel,
+    startLine,
+    endLine,
+    totalLines,
+    truncated: endLine < totalLines || clipped,
+    content: outLines.join("\n"),
+  };
+}
+
+async function fallbackSearchClientCode(queryRaw, relPath = ".") {
+  const query = typeof queryRaw === "string" ? queryRaw.trim() : "";
+  if (!query) return { ok: false, error: "Укажи непустой параметр query" };
+  const norm = normalizeClientRel(typeof relPath === "string" && relPath.trim() ? relPath : ".");
+  if (!norm.ok) return norm;
+  const matchedFiles =
+    norm.rel === "."
+      ? STATIC_CLIENT_SOURCE_FILES
+      : STATIC_CLIENT_SOURCE_FILES.filter((f) => f === norm.rel || f.startsWith(norm.rel + "/"));
+  const qLower = query.toLowerCase();
+  const matches = [];
+  let truncated = false;
+  for (const f of matchedFiles) {
+    if (matches.length >= 60) {
+      truncated = true;
+      break;
+    }
+    const text = await fetchLocalClientAssetText(f);
+    if (typeof text !== "string") continue;
+    const lines = text.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].toLowerCase().includes(qLower)) {
+        matches.push({ path: f, line: i + 1, text: lines[i].slice(0, 220) });
+        if (matches.length >= 60) {
+          truncated = true;
+          break;
+        }
+      }
+    }
+  }
+  return { ok: true, query, matches, truncated };
+}
+
 function pilotCall(payload) {
   return new Promise((resolve, reject) => {
     const child = spawn("sudo", ["-n", PILOT_BIN], {
@@ -968,15 +1172,25 @@ rl.on("line", (line) => {
         } else if (name === "read_chat") {
           payload = await callLegacyChatBridge({ ...args, action: "read" }, 25_000);
         } else if (
+          name === "list_client_files" ||
+          name === "read_client_file" ||
+          name === "search_client_code"
+        ) {
+          payload = await callLegacyChatBridge({ ...args, action: name });
+          if (name === "list_client_files" && !Array.isArray(payload?.files) && payload?.ok !== false) {
+            payload = await fallbackListClientFiles(typeof args.path === "string" ? args.path : ".");
+          } else if (name === "read_client_file" && typeof payload?.content !== "string" && payload?.ok !== false) {
+            payload = await fallbackReadClientFile(args.path, args.startLine, args.endLine);
+          } else if (name === "search_client_code" && !Array.isArray(payload?.matches) && payload?.ok !== false) {
+            payload = await fallbackSearchClientCode(args.query, typeof args.path === "string" ? args.path : ".");
+          }
+        } else if (
           name === "get_chat_info" ||
           name === "list_models" ||
           name === "list_plugins" ||
           name === "apply_plugin" ||
           name === "publish_plugin" ||
-          name === "remove_plugin" ||
-          name === "list_client_files" ||
-          name === "read_client_file" ||
-          name === "search_client_code"
+          name === "remove_plugin"
         ) {
           payload = await callLegacyChatBridge({ ...args, action: name });
         } else if (name === "send_to_chat" || name === "create_chat") {

@@ -75,7 +75,7 @@ import {
   workspaceSidebarTag,
 } from './modules/workspace.js';
 import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.33';
-import { createPluginRuntime } from './modules/plugin-runtime.js?v=2.0.0';
+import { createPluginRuntime } from './modules/plugin-runtime.js?v=2.1.0';
 import { buildPluginsPaneItems } from './modules/plugins-pane.js?v=2.1.2';
 import { latestHelpId, splitHelpItems } from './modules/help.js';
 
@@ -3174,6 +3174,9 @@ async function restorePendingPaneViews(epoch) {
         if (spec.activeKey === selfChatKey() || state.sessions.some((s) => s.key === spec.activeKey)) {
           tasks.push(selectSession(spec.activeKey));
         }
+      } else if (spec.rightView && spec.rightView !== 'chat') {
+        pane.navigation.visit(spec.rightView);
+        pane.rightView = spec.rightView;
       }
     }
   } finally {
@@ -3278,7 +3281,11 @@ function navigatePane(pane, direction) {
   if (entry.view === 'console') return openConsoleView();
   if (entry.view === 'storage') return openStorageView();
   if (entry.view === 'plugins') return openPluginsView();
-  return openArtifactsView();
+  if (entry.view === 'artifacts') return openArtifactsView();
+  state.narrowSidebarOpen = false;
+  state.rightView = entry.view;
+  savePaneLayout();
+  draw();
 }
 
 function buildPaneNavigation(pane, items) {
@@ -3306,11 +3313,13 @@ function buildPaneWorkspace(rect, consoleRects = null) {
     const pane = panes.get(id);
     const active = layout.active === id;
     const chat = pane.rightView === 'chat';
+    const builtinView = ['chat', 'console', 'storage', 'plugins', 'artifacts'].includes(pane.rightView);
     const title = chat ? (isSelfChatActive(pane) ? 'самочат' : activeSession(pane)?.title || '')
       : pane.rightView === 'console' ? 'консоль'
       : pane.rightView === 'storage' ? 'обзор сред'
       : pane.rightView === 'plugins' ? 'плагины'
-      : 'артефакты';
+      : pane.rightView === 'artifacts' ? 'артефакты'
+      : (pane.pluginTitle || String(pane.rightView || '').replace(/^plugin:/, ''));
     const nav = [];
     const headerInset = editingLayout ? 0 : buildPaneNavigation(pane, nav);
     let content;
@@ -3337,6 +3346,13 @@ function buildPaneWorkspace(rect, consoleRects = null) {
     } else if (pane.rightView === 'plugins') {
       const sheet = resolvePaneSheet(pane, width, height, 4);
       content = buildPluginsPaneItems(getUiCtx(pane), pane, width, height, headerReserve, headerInset, sheet);
+    } else if (!builtinView) {
+      const titleX = 2 + headerInset;
+      const titleW = Math.max(1, width - 2 - headerReserve - titleX);
+      content = [
+        { id: 'box-plugin-pane', type: 'box', x: 0, y: 0, width, height, color: PALETTE.line, dividers: [2] },
+        ...(title ? [{ id: 'plugin-pane-title', type: 'text', x: titleX, y: 1, width: titleW, text: fitText(title, titleW, true), color: PALETTE.positive }] : []),
+      ];
     } else {
       const sheet = resolvePaneSheet(pane, width, height, pane.rightView === 'storage' ? 6 : 4);
       content = buildArtifactsPaneItemsMod(getUiCtx(pane), 0, 0, width, height, headerReserve, headerInset, sheet);
@@ -7430,16 +7446,32 @@ const pluginRuntime = createPluginRuntime({
   api,
   draw: () => draw(),
   showNotice: (msg, ms) => showNotice(msg, ms),
+  onPluginDeactivated: (pluginId) => {
+    for (const pane of panes.values()) {
+      const rv = String(pane.rightView || '');
+      if (rv === pluginId || rv === 'plugin:' + pluginId || rv.startsWith('plugin:' + pluginId + ':')) {
+        pane.rightView = 'chat';
+      }
+    }
+    savePaneLayout();
+  },
   getHostContext: () => ({
     state,
     sharedState,
     panes,
     layout,
+    editingLayout,
     frame,
     surface: typeof document !== 'undefined' ? document.getElementById('surface') : null,
     PALETTE,
     THEMES,
     ui: { FrameMono, textWidth, fitText, wrapWords, withButtonSurface },
+    paneView: (p = state) => paneView(p),
+    openInNewPane: (openFn) => openInNewPane(openFn),
+    activatePane: (id) => activatePane(id),
+    closePane: (id) => closePane(id),
+    createPane: (id) => createPane(id),
+    savePaneLayout: (opts) => savePaneLayout(opts),
     draw: () => draw(),
     showNotice: (msg, ms) => showNotice(msg, ms),
     api,
