@@ -23,6 +23,7 @@ import { createLoginCodeStore } from "./login-codes.mjs";
 import { createMediaStore } from "./media-store.mjs";
 import { createPcApprovals } from "./pc-approvals.mjs";
 import { createPcWorkspaceProxy } from "./pc-workspace-proxy.mjs";
+import { createPluginsRegistry } from "./plugins-registry.mjs";
 import { createProjectsStore } from "./projects.mjs";
 import { createConsoleSessions } from "./routes/console.mjs";
 import { handleAdminRoutes } from "./routes/admin.mjs";
@@ -30,6 +31,7 @@ import { handleAuthAndInternalRoutes } from "./routes/auth.mjs";
 import { createPilotSnapshotCache, handleDeviceAndMetaRoutes } from "./routes/devices.mjs";
 import { digest, pilotCall, sendJson } from "./routes/helpers.mjs";
 import { handleInternalToolsRoutes } from "./routes/internal-tools.mjs";
+import { handlePluginRoutes } from "./routes/plugins.mjs";
 import { handleProjectRoutes } from "./routes/projects.mjs";
 import { handleSessionRoutes } from "./routes/sessions.mjs";
 import { handleStorageAndMediaRoutes } from "./routes/storage.mjs";
@@ -76,6 +78,8 @@ export function createChatApiServer({
   accessRequestsPath = null,
   selfChatPath = null,
   projectsPath = null,
+  pluginsDir = null,
+  seedBuiltinPlugins = true,
   artifactsPath = null,
   loginCodeTtlMs = undefined,
   pilotCacheTtlMs = 3000,
@@ -178,6 +182,11 @@ export function createChatApiServer({
   });
   const selfChat = createSelfChatStore({ filePath: selfChatPath });
   const projectsStore = createProjectsStore({ filePath: projectsPath });
+  const pluginsRegistry = createPluginsRegistry({
+    pluginsDir,
+    clock,
+    seedExamples: seedBuiltinPlugins,
+  });
 
   let orchestratorRef = null;
   const pcApprovals = createPcApprovals({
@@ -515,6 +524,21 @@ export function createChatApiServer({
       }
 
       if (
+        await handlePluginRoutes({
+          req,
+          res,
+          pathname,
+          urlObj,
+          owner,
+          adminService,
+          pluginsRegistry,
+          resolveOwnerUsername,
+        })
+      ) {
+        return;
+      }
+
+      if (
         await handleProjectRoutes({
           req,
           res,
@@ -660,7 +684,7 @@ export function createChatApiServer({
   };
   server.on("close", shutdown);
 
-  return { server, db, eventBus, chatOrchestrator, userLimits, pcWorkspaceProxy, telegramPoller, shutdown };
+  return { server, db, eventBus, chatOrchestrator, userLimits, pluginsRegistry, pcWorkspaceProxy, telegramPoller, shutdown };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -689,6 +713,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     accessRequestsPath: path.join(dataDir, "access-requests.json"),
     selfChatPath: path.join(dataDir, "self-chat.json"),
     projectsPath: path.join(dataDir, "projects.json"),
+    pluginsDir: path.join(dataDir, "plugins"),
     artifactsPath: path.join(dataDir, "artifacts.json"),
     internalKey,
   });

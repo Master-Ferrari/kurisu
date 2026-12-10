@@ -1531,6 +1531,12 @@ export class FrameMono {
         } else {
           entry.view.setPalette(this.palette);
         }
+      } else if (entry.item?.type === 'pluginFrame') {
+        try {
+          entry.el?.contentWindow?.postMessage({ __amadeusHost: true, type: 'theme', palette: this.palette }, '*');
+        } catch {}
+      } else if (entry.item?.type === 'pluginCanvas' && entry.paintCanvas) {
+        entry.paintCanvas();
       }
     }
     this.paint();
@@ -1652,6 +1658,7 @@ export class FrameMono {
     } else {
       for (const [id, entry] of this.nodes) {
         if (!ids.has(id)) {
+          entry.cleanup?.();
           entry.view?.dispose();
           entry.caretMirror?.remove();
           entry.ink?.remove();
@@ -1749,11 +1756,21 @@ export class FrameMono {
       return;
     }
 
-    const tag = { button: 'button', menu: 'button', input: 'input', textarea: 'textarea', link: 'a', image: 'img', video: 'video', console: 'iframe' }[
-      item.type
-    ] || 'span';
+    const tag = {
+      button: 'button',
+      menu: 'button',
+      input: 'input',
+      textarea: 'textarea',
+      link: 'a',
+      image: 'img',
+      video: 'video',
+      console: 'iframe',
+      pluginFrame: 'iframe',
+      pluginCanvas: 'canvas',
+    }[item.type] || 'span';
     let entry = this.nodes.get(item.id);
     if (entry && entry.el.tagName.toLowerCase() !== tag) {
+      entry.cleanup?.();
       entry.view?.dispose();
       entry.caretMirror?.remove();
       entry.rail?.remove();
@@ -1909,6 +1926,109 @@ export class FrameMono {
       if (item.enterKeyHint) el.enterKeyHint = item.enterKeyHint;
       else if (item.enterNewline) el.enterKeyHint = 'enter';
       entry.syncCaret?.();
+    } else if (tag === 'iframe' && item.type === 'pluginFrame') {
+      if (el.getAttribute('sandbox') !== 'allow-scripts') {
+        el.setAttribute('sandbox', 'allow-scripts');
+      }
+      el.title = item.label || 'плагин Amadeus';
+      if (!entry.msgBound) {
+        const onMsg = (ev) => {
+          if (ev.source !== el.contentWindow) return;
+          const d = ev.data;
+          if (d && d.__amadeusPluginFrame) {
+            try {
+              entry.item?.onMessage?.(d.payload);
+            } catch {}
+          }
+        };
+        window.addEventListener('message', onMsg);
+        entry.msgBound = true;
+        entry.cleanup = () => {
+          window.removeEventListener('message', onMsg);
+        };
+      }
+      const nextSrcdoc = String(item.srcdoc || '');
+      if (entry.lastSrcdoc !== nextSrcdoc) {
+        entry.lastSrcdoc = nextSrcdoc;
+        el.srcdoc = nextSrcdoc;
+      }
+      Object.assign(el.style, {
+        visibility: item.hidden ? 'hidden' : 'visible',
+        opacity: item.hidden ? '0' : item.inactive ? '0.75' : '1',
+        pointerEvents: item.hidden || item.inactive ? 'none' : 'auto',
+        zIndex: item.hidden ? '-1' : '4',
+        border: '0',
+        background: item.bg || this.palette.background,
+      });
+    } else if (tag === 'canvas' && item.type === 'pluginCanvas') {
+      const pxW = Math.max(1, Math.round(textWidthCells * this.cellWidth));
+      const pxH = Math.max(1, Math.round(height * this.cellHeight));
+      const dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+      const bufW = Math.max(1, Math.round(pxW * dpr));
+      const bufH = Math.max(1, Math.round(pxH * dpr));
+      if (el.width !== bufW || el.height !== bufH) {
+        el.width = bufW;
+        el.height = bufH;
+      }
+      Object.assign(el.style, {
+        visibility: item.hidden ? 'hidden' : 'visible',
+        opacity: item.hidden ? '0' : item.inactive ? '0.8' : '1',
+        pointerEvents: item.hidden || item.inactive ? 'none' : 'auto',
+        zIndex: item.hidden ? '-1' : '4',
+        background: item.bg || this.palette.background,
+        touchAction: 'none',
+      });
+      if (!entry.pointerBound) {
+        entry.pointerPressed = false;
+        const emitPtr = (type, e) => {
+          const fn = entry.item?.onPointer;
+          if (typeof fn !== 'function') return;
+          const rect = el.getBoundingClientRect();
+          const rx = Math.max(0, Math.min(rect.width || 1, e.clientX - rect.left));
+          const ry = Math.max(0, Math.min(rect.height || 1, e.clientY - rect.top));
+          try {
+            fn({
+              type,
+              x: rx,
+              y: ry,
+              normX: rect.width > 0 ? rx / rect.width : 0,
+              normY: rect.height > 0 ? ry / rect.height : 0,
+              pressed: entry.pointerPressed,
+              button: e.button ?? 0,
+            });
+          } catch {}
+        };
+        el.addEventListener('pointerdown', (e) => {
+          entry.pointerPressed = true;
+          try { if (e.isTrusted) el.setPointerCapture(e.pointerId); } catch {}
+          emitPtr('down', e);
+        });
+        el.addEventListener('pointermove', (e) => emitPtr('move', e));
+        const endPtr = (e) => {
+          if (!entry.pointerPressed) return;
+          entry.pointerPressed = false;
+          emitPtr('up', e);
+        };
+        el.addEventListener('pointerup', endPtr);
+        el.addEventListener('pointercancel', endPtr);
+        el.addEventListener('lostpointercapture', endPtr);
+        entry.pointerBound = true;
+      }
+      entry.paintCanvas = () => {
+        try {
+          entry.item?.onPaint?.(el, {
+            widthPx: pxW,
+            heightPx: pxH,
+            dpr,
+            cols: textWidthCells,
+            rows: height,
+            cellWidth: this.cellWidth,
+            cellHeight: this.cellHeight,
+            palette: this.palette,
+          });
+        } catch {}
+      };
+      if (!item.hidden) entry.paintCanvas();
     } else if (tag === 'iframe') {
       const nextSrc = item.src || '/app/api/console/view';
       if (el.getAttribute('src') !== nextSrc) {
@@ -3498,6 +3618,7 @@ export class FrameMono {
 
   dispose() {
     for (const entry of this.nodes.values()) {
+      entry.cleanup?.();
       entry.view?.dispose();
       entry.scrim?.remove();
     }

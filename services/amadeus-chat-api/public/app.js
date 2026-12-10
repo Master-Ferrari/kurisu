@@ -74,7 +74,9 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.32';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.33';
+import { createPluginRuntime } from './modules/plugin-runtime.js?v=1.0.0';
+import { buildPluginsHubPaneItems, buildRunningPluginPaneItems } from './modules/plugins-pane.js?v=1.0.0';
 import { latestHelpId, splitHelpItems } from './modules/help.js';
 
 function loadPref(key, fallback) {
@@ -266,7 +268,8 @@ function createPane(id) {
   const local = {
     navigation: new PaneHistory(),
     paneId: id, historyEpoch: 0, historyPolling: false, selection: null, hiddenScroll: null, messageBodyExpansion: new Map(),
-    rightView: 'chat', // 'chat' | 'artifacts' | 'storage' | 'console'
+    rightView: 'chat', // 'chat' | 'artifacts' | 'storage' | 'console' | 'plugins' | 'plugin'
+    activePluginId: '',
     artifactsTab: 'media', // 'media' | 'files'
     console: createConsolePaneState(),
     storage: {
@@ -2702,6 +2705,14 @@ function getUiCtx(pane = state) {
     openMcpModal,
     openHelpModal,
     closeHelpModal,
+    pluginRuntime,
+    openPluginsView,
+    openPluginPane,
+    openInNewPane,
+    openPluginSourceModal,
+    pickPluginJsFile,
+    downloadPluginJsFile,
+    startPluginVibeCodingChat,
   };
 }
 
@@ -3073,6 +3084,8 @@ function serializePaneViews() {
     } else if (spec.rightView === 'storage') {
       spec.storageRoot = pane.storage?.currentRoot || 'cloud';
       spec.storageRel = pane.storage?.currentRel || '.';
+    } else if (spec.rightView === 'plugin' && pane.activePluginId) {
+      spec.activePluginId = pane.activePluginId;
     }
     out[String(id)] = spec;
   }
@@ -3146,6 +3159,14 @@ async function restorePendingPaneViews(epoch) {
         tasks.push(openArtifactsView(spec.artifactsTab || 'media'));
       } else if (spec.rightView === 'console') {
         if (state.me?.consoleEnabled) openConsoleView();
+      } else if (spec.rightView === 'plugins') {
+        tasks.push(openPluginsView());
+      } else if (spec.rightView === 'plugin' && spec.activePluginId) {
+        if (pluginRuntime.getInstalled(spec.activePluginId)) {
+          openPluginPane(spec.activePluginId, { newPane: false });
+        } else {
+          tasks.push(openPluginsView());
+        }
       } else if (spec.rightView === 'chat' && spec.activeKey) {
         if (spec.activeKey === selfChatKey() || state.sessions.some((s) => s.key === spec.activeKey)) {
           tasks.push(selectSession(spec.activeKey));
@@ -3253,6 +3274,8 @@ function navigatePane(pane, direction) {
   if (entry.view === 'chat') return selectSession(entry.key);
   if (entry.view === 'console') return openConsoleView();
   if (entry.view === 'storage') return openStorageView();
+  if (entry.view === 'plugins') return openPluginsView();
+  if (entry.view === 'plugin' && entry.key) return openPluginPane(entry.key, { newPane: false, skipHistory: true });
   return openArtifactsView();
 }
 
@@ -3282,7 +3305,11 @@ function buildPaneWorkspace(rect, consoleRects = null) {
     const active = layout.active === id;
     const chat = pane.rightView === 'chat';
     const title = chat ? (isSelfChatActive(pane) ? 'самочат' : activeSession(pane)?.title || '')
-      : pane.rightView === 'console' ? 'консоль' : pane.rightView === 'storage' ? 'обзор сред' : 'артефакты';
+      : pane.rightView === 'console' ? 'консоль'
+      : pane.rightView === 'storage' ? 'обзор сред'
+      : pane.rightView === 'plugins' ? 'плагины'
+      : pane.rightView === 'plugin' ? (pluginRuntime.getInstalled(pane.activePluginId)?.manifest?.name || pane.activePluginId || 'плагин')
+      : 'артефакты';
     const nav = [];
     const headerInset = editingLayout ? 0 : buildPaneNavigation(pane, nav);
     let content;
@@ -3306,6 +3333,12 @@ function buildPaneWorkspace(rect, consoleRects = null) {
         headerInset,
         sheet,
       );
+    } else if (pane.rightView === 'plugins') {
+      const sheet = resolvePaneSheet(pane, width, height, 5);
+      content = buildPluginsHubPaneItems(getUiCtx(pane), pane, width, height, headerReserve, headerInset, sheet);
+    } else if (pane.rightView === 'plugin') {
+      const sheet = resolvePaneSheet(pane, width, height, 5);
+      content = buildRunningPluginPaneItems(getUiCtx(pane), pane, width, height, headerReserve, headerInset, sheet, active);
     } else {
       const sheet = resolvePaneSheet(pane, width, height, pane.rightView === 'storage' ? 6 : 4);
       content = buildArtifactsPaneItemsMod(getUiCtx(pane), 0, 0, width, height, headerReserve, headerInset, sheet);
@@ -3475,10 +3508,11 @@ function buildMainItems() {
     // 1. Left Rounded Panel (Sidebar — full-width when in narrow-window swap mode)
     const gsOpen = Boolean(state.globalSearch?.open);
     const showConsole = state.me?.consoleEnabled || state.pcMount?.consoleActive;
+    const pinnedSidebarPlugins = pluginRuntime.getSidebarPinnedPlugins();
     const searchRow = panelH > 10 ? 3 : 2;
     const createRow = gsOpen ? searchRow + 2 : 3;
     const sessTopOffset = createRow + 2;
-    const navCount = showConsole ? 4 : 3;
+    const navCount = (showConsole ? 1 : 0) + 4 + pinnedSidebarPlugins.length;
     const navStart = panelH - 1 - navCount;
     const scrollNavigation = navStart - 1 <= sessTopOffset;
     const listBottom = scrollNavigation ? panelH - 1 : navStart - 1;
@@ -3630,7 +3664,41 @@ function buildMainItems() {
         bg: storageActive ? PALETTE.activeBg : undefined,
         onActivate: () => openStorageView(),
         onSecondaryActivate: () => openInNewPane(() => openStorageView()),
-      }
+      },
+      (() => {
+        const pluginsHubActive = state.rightView === 'plugins';
+        const updCnt = pluginRuntime.countUpdatesAvailable();
+        const baseLbl = updCnt > 0 && sidebarW >= 20 ? `плагины ↑${updCnt}` : 'плагины';
+        return {
+          id: 'btn-plugins',
+          type: 'button',
+          x: 2,
+          width: Math.max(10, sidebarW - 4),
+          fullHitWidth: true,
+          text: pluginsHubActive ? `[● ${baseLbl}]` : `[${baseLbl}]`,
+          buttonSurface: 'sidebar',
+          bg: pluginsHubActive ? PALETTE.activeBg : undefined,
+          onActivate: () => openPluginsView(),
+          onSecondaryActivate: () => openInNewPane(() => openPluginsView()),
+        };
+      })(),
+      ...pinnedSidebarPlugins.map((plg) => {
+        const plgActive = state.rightView === 'plugin' && state.activePluginId === plg.id;
+        const maxLblW = Math.max(6, sidebarW - 9);
+        const cleanName = fitText(plg.manifest.name, maxLblW, true);
+        return {
+          id: `btn-pin-plg-${plg.id}`,
+          type: 'button',
+          x: 2,
+          width: Math.max(10, sidebarW - 4),
+          fullHitWidth: true,
+          text: plgActive ? `[● ${cleanName}]` : `[▸ ${cleanName}]`,
+          buttonSurface: 'sidebar',
+          bg: plgActive ? PALETTE.activeBg : undefined,
+          onActivate: () => openPluginPane(plg.id, { newPane: false }),
+          onSecondaryActivate: () => openInNewPane(() => openPluginPane(plg.id, { newPane: false })),
+        };
+      })
     );
 
     for (const [i, button] of navItems.entries()) {
@@ -4308,7 +4376,9 @@ function buildMainItems() {
     const dy = Math.floor((rows - dh) / 2);
     const dMsg = state.rightView === 'storage'
       ? 'отпусти файлы чтобы загрузить в обзор сред'
-      : 'отпусти файлы чтобы прикрепить к диалогу';
+      : state.rightView === 'plugins'
+        ? 'отпусти .js модуль чтобы открыть в мастерской'
+        : 'отпусти файлы чтобы прикрепить к диалогу';
     items.push(
       { id: 'drop-box', type: 'box', x: dx, y: dy, width: dw, height: dh, color: PALETTE.positive, bg: PALETTE.overlayBg },
       { id: 'drop-txt', type: 'text', x: dx + Math.max(2, Math.floor((dw - textWidth(dMsg)) / 2)), y: dy + 2, width: dw - 4, text: fitText(dMsg, dw - 4, true), color: PALETTE.positive, bg: PALETTE.overlayBg }
@@ -7383,6 +7453,220 @@ async function openStorageView(relPath = null, highlightRel = '', root = null) {
   await loadStorageDir(dir, highlightRel, r);
 }
 
+const pluginRuntime = createPluginRuntime({
+  api,
+  draw: () => draw(),
+  showNotice: (msg) => showNotice(msg),
+  getActiveTheme: () => activeTheme(),
+  getActiveFont: () => activeFont(),
+  isSfxEnabled: () => Boolean(state.sfxEnabled),
+  openPluginPane: (pluginId, { newPane = false } = {}) => {
+    if (newPane) openInNewPane(() => openPluginPane(pluginId, { newPane: false }));
+    else openPluginPane(pluginId, { newPane: false });
+  },
+  openPluginModal: (pluginId, data = {}) => {
+    state.modal = { kind: 'plugin-custom', pluginId, data };
+    draw();
+  },
+  closePluginModal: (pluginId) => {
+    if (state.modal?.kind === 'plugin-custom' && (!pluginId || state.modal.pluginId === pluginId)) {
+      state.modal = null;
+      draw();
+    }
+  },
+  onPluginUninstalled: (pluginId) => {
+    for (const p of panes.values()) {
+      if (p.rightView === 'plugin' && p.activePluginId === pluginId) {
+        p.rightView = 'plugins';
+        p.activePluginId = '';
+      }
+    }
+    if (state.modal?.kind === 'plugin-custom' && state.modal.pluginId === pluginId) {
+      state.modal = null;
+    }
+    savePaneLayout();
+  },
+  getActiveChatSnapshot: () => {
+    let chatPane = state.rightView === 'chat' && state.activeKey ? state : null;
+    if (!chatPane) {
+      for (const p of panes.values()) {
+        if (p.rightView === 'chat' && p.activeKey) {
+          chatPane = p;
+          break;
+        }
+      }
+    }
+    if (!chatPane || !chatPane.activeKey) return { session: null, messages: [] };
+    const sess = activeSession(chatPane);
+    return {
+      session: sess
+        ? {
+            key: sess.key,
+            title: sess.title || '',
+            engine: sess.source || '',
+            model: sessionModelId(sess, chatPane),
+            projectId: sess.projectId || '',
+          }
+        : { key: chatPane.activeKey, title: 'самочат', engine: 'self', model: '', projectId: '' },
+      messages: (chatPane.messages || []).slice(-40).map((m) => ({
+        id: m.id || '',
+        role: m.role || 'assistant',
+        text: String(m.text || ''),
+        createdAt: m.createdAt || 0,
+      })),
+    };
+  },
+  insertIntoComposer: (text, { append = true } = {}) => {
+    let targetPane = state.rightView === 'chat' && state.activeKey ? state : null;
+    if (!targetPane) {
+      for (const p of panes.values()) {
+        if (p.rightView === 'chat' && p.activeKey) {
+          targetPane = p;
+          break;
+        }
+      }
+    }
+    if (!targetPane) {
+      showNotice('открой диалог чтобы вставить текст в поле ввода');
+      return false;
+    }
+    const clean = String(text || '');
+    targetPane.composerText = append && targetPane.composerText
+      ? `${targetPane.composerText.replace(/\s+$/, '')}\n${clean}`
+      : clean;
+    targetPane.composerClearFlag = true;
+    if (targetPane.activeKey && !isLegacySessionKey(targetPane.activeKey)) {
+      scheduleDraftSave(targetPane.activeKey, targetPane.composerText, 250);
+    }
+    draw();
+    return true;
+  },
+  sendToSelfChat: async (text) => {
+    const selfKey = selfChatKey();
+    const clean = String(text || '').trim();
+    if (!selfKey || !clean) return false;
+    try {
+      await api('/app/api/sessions/send', {
+        method: 'POST',
+        body: JSON.stringify({
+          sessionKey: selfKey,
+          sessionTitle: 'самочат',
+          message: clean,
+          attachments: [],
+          clearDraft: false,
+        }),
+      });
+      showNotice('сохранено в самочат');
+      return true;
+    } catch (err) {
+      showNotice('ошибка отправки в самочат: ' + err.message);
+      return false;
+    }
+  },
+  copyText: (text) => {
+    copyCode('plugin-sdk-copy', String(text || ''));
+    showNotice('скопировано в буфер обмена');
+  },
+});
+
+async function openPluginsView(tab = null) {
+  state.narrowSidebarOpen = false;
+  if (tab && ['catalog', 'installed', 'studio', 'rules'].includes(tab)) {
+    pluginRuntime.state.tab = tab;
+  }
+  state.navigation.visit('plugins');
+  state.rightView = 'plugins';
+  savePaneLayout();
+  draw();
+  if (pluginRuntime.state.tab === 'catalog') {
+    await pluginRuntime.refreshCatalog({ silent: pluginRuntime.state.catalog.length > 0 });
+  }
+}
+
+function openPluginPane(pluginId, { newPane = false, skipHistory = false } = {}) {
+  const id = String(pluginId || '').trim();
+  if (!id) return;
+  if (newPane) {
+    openInNewPane(() => openPluginPane(id, { newPane: false }));
+    return;
+  }
+  state.narrowSidebarOpen = false;
+  if (!skipHistory) state.navigation.visit('plugin', id);
+  state.rightView = 'plugin';
+  state.activePluginId = id;
+  const inst = pluginRuntime.getInstalled(id);
+  if (inst && inst.enabled && !pluginRuntime.getLive(id)) {
+    void pluginRuntime.activatePlugin(id);
+  }
+  savePaneLayout();
+  draw();
+}
+
+async function openPluginSourceModal(pluginId) {
+  try {
+    const src = await pluginRuntime.getPluginSource(pluginId);
+    if (!src?.code) {
+      showNotice('исходный код плагина недоступен');
+      return;
+    }
+    state.modal = {
+      kind: 'plugin-source',
+      id: src.id || pluginId,
+      name: src.name || pluginId,
+      version: src.version || '1.0.0',
+      code: src.code,
+    };
+    draw();
+  } catch (err) {
+    showNotice('ошибка загрузки исходника: ' + err.message);
+  }
+}
+
+function pickPluginJsFile() {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = '.js,.mjs,text/javascript,application/javascript';
+  input.onchange = async () => {
+    const file = input.files?.[0];
+    if (!file) return;
+    if (file.size > 256 * 1024) {
+      showNotice('файл превышает лимит 256 КБ');
+      return;
+    }
+    try {
+      const code = await file.text();
+      pluginRuntime.state.studioCode = code;
+      pluginRuntime.state.tab = 'studio';
+      await pluginRuntime.validateInStudio(code);
+      showNotice(`файл «${file.name}» загружен в мастерскую`);
+    } catch (err) {
+      showNotice('не удалось прочитать файл: ' + err.message);
+    }
+  };
+  input.click();
+}
+
+function downloadPluginJsFile(filename, code) {
+  try {
+    const blob = new Blob([String(code || '')], { type: 'text/javascript;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename || 'plugin.mjs';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  } catch {}
+}
+
+function startPluginVibeCodingChat(promptText) {
+  openNewDialogModal({
+    title: 'новый плагин',
+    initialDraft: promptText,
+  });
+}
+
 async function openCloudLocationInStorage(art) {
   state.modal = null;
   await openStorageView(art.dirRel || '.', art.relPath || '', 'cloud');
@@ -8373,6 +8657,27 @@ window.addEventListener('drop', (e) => {
   const files = Array.from(e.dataTransfer?.files || []);
   if (!files.length) return;
   e.preventDefault();
+  if (state.rightView === 'plugins') {
+    const jsFile = files.find((f) => /\.(?:m?js)$/i.test(f.name || ''));
+    if (!jsFile) {
+      showNotice('для мастерской плагинов нужен файл .js или .mjs');
+      return;
+    }
+    if (jsFile.size > 256 * 1024) {
+      showNotice('файл плагина превышает лимит 256 КБ');
+      return;
+    }
+    jsFile
+      .text()
+      .then((code) => {
+        pluginRuntime.state.studioCode = code;
+        pluginRuntime.state.tab = 'studio';
+        void pluginRuntime.validateInStudio(code);
+        showNotice(`файл «${jsFile.name}» открыт в мастерской`);
+      })
+      .catch((err) => showNotice('ошибка чтения файла: ' + err.message));
+    return;
+  }
   const target = state.rightView === 'storage' ? 'storage' : 'chat';
   handleIncomingFiles(files, target);
 });
@@ -8706,7 +9011,13 @@ window.__amadeusBack = () => {
     closeGlobalSearch();
     return true;
   }
-  if (state.rightView === 'artifacts' || state.rightView === 'storage' || state.rightView === 'console') {
+  if (
+    state.rightView === 'artifacts' ||
+    state.rightView === 'storage' ||
+    state.rightView === 'console' ||
+    state.rightView === 'plugins' ||
+    state.rightView === 'plugin'
+  ) {
     state.navigation.visit('chat', state.activeKey);
     state.rightView = 'chat';
     if (state.sidebarCollapsed) state.narrowSidebarOpen = true;
@@ -8757,6 +9068,7 @@ async function loadAuthenticatedData({ epoch = state.authEpoch, openWorkspaceIfP
 
   connectSSE();
   syncPcApprovals().catch(() => {});
+  pluginRuntime.refreshCatalog({ silent: true }).catch(() => {});
   api('/app/api/models')
     .then((modelsRes) => {
       if (epoch !== state.authEpoch || !state.authed) return;
@@ -8810,6 +9122,7 @@ function init() {
 }
 
 async function _initAsync() {
+  pluginRuntime.bootFromLocalDevice();
   await frame.fontReady;
   if (state.fontId !== 'pt-mono') {
     applyFontFamily(state.fontId, { persist: false, repaint: false });

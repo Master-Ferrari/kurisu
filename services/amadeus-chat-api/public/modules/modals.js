@@ -32,6 +32,7 @@ import { buildDiffsModal, buildExecsModal } from './diffs-modal.js?v=3.0.7';
 import { buildSubagentsModal } from './subagents-modal.js?v=1.0.1';
 import { buildProjectsOrConvModal, PERMISSION_MODES, permissionModeOf } from './projects-modals.js?v=3.0.16';
 import { buildMcpModal, formatMcpBadge } from './mcp-modal.js?v=3.0.1';
+import { buildPluginModalOverlay } from './plugins-pane.js?v=1.0.0';
 import { splitHelpItems } from './help.js';
 
 /**
@@ -71,6 +72,7 @@ export function buildChatSettingsCardItems(
     openAskNeighborModal,
     openWorkspaceModal,
     openMcpPickerModal,
+    pluginRuntime,
   } = ctx;
 
   const s = session || activeSession();
@@ -251,6 +253,41 @@ export function buildChatSettingsCardItems(
           text: formatMcpBadge(s.mcps, state.me?.devices, fitText, Math.max(10, offsetX + w - col2X - 2)),
           onActivate: () => openMcpPickerModal?.(s),
         },
+        ...(() => {
+          const chatActs = !isLegacy && pluginRuntime ? pluginRuntime.getEnabledChatActions() : [];
+          if (!chatActs.length) return [];
+          if (chatActs.length === 1) {
+            const act = chatActs[0];
+            return [
+              {
+                key: 'plg-act',
+                text: act.label,
+                label: `действие плагина ${act.pluginName}`,
+                onActivate: () => {
+                  if (isModal) state.modal = null;
+                  act.trigger();
+                  draw();
+                },
+              },
+            ];
+          }
+          return [
+            {
+              key: 'plg-acts',
+              type: 'menu',
+              text: '[плагины чата ▾]',
+              label: 'действия включённых плагинов',
+              options: chatActs.map((act) => ({
+                text: `${act.label.slice(1, -1)} · ${act.pluginName}`,
+                onActivate: () => {
+                  if (isModal) state.modal = null;
+                  act.trigger();
+                  draw();
+                },
+              })),
+            },
+          ];
+        })(),
       ];
 
   const rowStep = 2;
@@ -3286,6 +3323,10 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     }
 
     return { id: 'modal-overlay', type: 'overlay', x, y, width: w, height: h, label: 'настройка среды', onDismiss: dismissWs, items };
+  }
+
+  if (m.kind === 'plugin-source' || m.kind === 'plugin-custom') {
+    return buildPluginModalOverlay(ctx, m);
   }
 
   return null;
