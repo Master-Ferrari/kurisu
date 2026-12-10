@@ -413,7 +413,7 @@ export async function handleDeviceAndMetaRoutes({
       agyEnabled: adminService.hasAgyAccess(owner),
       agyInstalled: agyEngine.isAvailable(),
       limitsRestricted: Boolean(limCfg?.enabled),
-      allowExpensiveModels: !limCfg?.enabled || Boolean(limCfg?.allowExpensive),
+      allowExpensiveModels: !limCfg?.restrictModels,
       desktopLatestVersion: getDesktopLatestVersion(),
       helpSeenId: db.getHelpSeenId(owner),
       folder,

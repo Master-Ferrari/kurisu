@@ -74,7 +74,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.31';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.32';
 import { latestHelpId, splitHelpItems } from './modules/help.js';
 
 function loadPref(key, fallback) {
@@ -2481,7 +2481,9 @@ function applyMe(me) {
   const ownerChanged = me.owner !== state.me?.owner;
   const agyAccessChanged = Boolean(me.agyEnabled) !== Boolean(state.me?.agyEnabled);
   const codexAccessChanged = (me.codexEnabled !== false) !== (state.me?.codexEnabled !== false);
-  const limitsChanged = Boolean(me.limitsRestricted) !== Boolean(state.me?.limitsRestricted);
+  const limitsChanged =
+    Boolean(me.limitsRestricted) !== Boolean(state.me?.limitsRestricted) ||
+    Boolean(me.allowExpensiveModels) !== Boolean(state.me?.allowExpensiveModels);
   if (ownerChanged) {
     resetProjectOrderSyncState();
     state.expandedSidebarGroups.clear();

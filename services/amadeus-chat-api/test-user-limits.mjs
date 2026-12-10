@@ -420,6 +420,66 @@ test("user-limits integration: admin toggle, personal-only limits tab, expensive
     });
     assert.equal(enCodex.status, 200);
     assert.equal(enCodex.data.users.find((u) => u.id === USER_OWNER).codex, true);
+
+    // 8. Independent checkboxes: restrictModels=true WITHOUT quota limits (enabled=false)
+    const modOnly = await apiCall(port, "POST", "/admin/api/users/upsert", {
+      owner: ADMIN_OWNER,
+      body: { id: USER_OWNER, limits: { enabled: false, restrictModels: true } },
+    });
+    assert.equal(modOnly.status, 200);
+    const uModOnly = modOnly.data.users.find((u) => u.id === USER_OWNER);
+    assert.equal(uModOnly.limits.enabled, false);
+    assert.equal(uModOnly.limits.restrictModels, true);
+    assert.equal(uModOnly.limits.allowExpensive, false);
+
+    const meModOnly = await apiCall(port, "GET", "/app/api/me", { owner: USER_OWNER });
+    assert.equal(meModOnly.data.limitsRestricted, false);
+    assert.equal(meModOnly.data.allowExpensiveModels, false);
+
+    // Global limits remain visible (no quota cap), yet carbon/ultra are hidden & rejected with 403
+    const limsModOnly = await apiCall(port, "GET", "/app/api/limits", { owner: USER_OWNER });
+    assert.equal(limsModOnly.status, 200);
+    assert.equal(limsModOnly.data.restricted, undefined);
+    assert.equal(limsModOnly.data.codex.ok, true);
+
+    const modsModOnly = await apiCall(port, "GET", "/app/api/models", { owner: USER_OWNER });
+    assert.equal(modsModOnly.data.models.some((m) => m.id.includes("carbon")), false);
+    const badCarbonModOnly = await apiCall(port, "POST", "/app/api/sessions", {
+      owner: USER_OWNER,
+      body: { engine: "agy", model: "agy/gemini-4-carbon", mirrorTelegram: false },
+    });
+    assert.equal(badCarbonModOnly.status, 403);
+
+    // Sending turns is NOT blocked with 429 even though 5h usage already exceeded 1 unit earlier!
+    const okTurnModOnly = await apiCall(port, "POST", "/app/api/sessions/send", {
+      owner: USER_OWNER,
+      body: { sessionKey: sk, message: "allowed without quota cap" },
+    });
+    assert.equal(okTurnModOnly.status, 200);
+    await new Promise((r) => setTimeout(r, 50));
+
+    // 9. Independent checkboxes: quota limits enabled=true WITHOUT model restriction (restrictModels=false)
+    const quotaOnly = await apiCall(port, "POST", "/admin/api/users/upsert", {
+      owner: ADMIN_OWNER,
+      body: { id: USER_OWNER, limits: { enabled: true, restrictModels: false, codexMax: 500, agyMax: 500 } },
+    });
+    assert.equal(quotaOnly.status, 200);
+    const uQuotaOnly = quotaOnly.data.users.find((u) => u.id === USER_OWNER);
+    assert.equal(uQuotaOnly.limits.enabled, true);
+    assert.equal(uQuotaOnly.limits.restrictModels, false);
+    assert.equal(uQuotaOnly.limits.allowExpensive, true);
+
+    const meQuotaOnly = await apiCall(port, "GET", "/app/api/me", { owner: USER_OWNER });
+    assert.equal(meQuotaOnly.data.limitsRestricted, true);
+    assert.equal(meQuotaOnly.data.allowExpensiveModels, true);
+
+    const modsQuotaOnly = await apiCall(port, "GET", "/app/api/models", { owner: USER_OWNER });
+    assert.equal(modsQuotaOnly.data.models.some((m) => m.id === "agy/gemini-4-carbon"), true);
+    const okCarbonQuotaOnly = await apiCall(port, "POST", "/app/api/sessions", {
+      owner: USER_OWNER,
+      body: { engine: "agy", model: "agy/gemini-4-carbon", thinkingLevel: "max", mirrorTelegram: false },
+    });
+    assert.equal(okCarbonQuotaOnly.status, 200);
   } finally {
     await new Promise((r) => inst.server.close(r));
     fs.rmSync(dir, { recursive: true, force: true });

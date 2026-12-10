@@ -7,7 +7,8 @@ export const DEFAULT_USER_LIMITS = Object.freeze({
   enabled: false,
   codexMax: 1900,
   agyMax: 1900,
-  allowExpensive: false,
+  restrictModels: false,
+  allowExpensive: true,
 });
 
 const THINKING_ORDER = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
@@ -38,12 +39,26 @@ export function normalizeUserLimits(raw) {
   if (!raw || typeof raw !== "object") {
     return { ...DEFAULT_USER_LIMITS };
   }
+  const enabled = Boolean(raw.enabled);
+  const restrictModels =
+    raw.restrictModels !== undefined
+      ? Boolean(raw.restrictModels)
+      : raw.allowExpensive !== undefined
+        ? Boolean(enabled && !raw.allowExpensive)
+        : false;
   return {
-    enabled: Boolean(raw.enabled),
+    enabled,
     codexMax: raw.codexMax !== undefined ? clampMax(raw.codexMax, DEFAULT_USER_LIMITS.codexMax) : DEFAULT_USER_LIMITS.codexMax,
     agyMax: raw.agyMax !== undefined ? clampMax(raw.agyMax, DEFAULT_USER_LIMITS.agyMax) : DEFAULT_USER_LIMITS.agyMax,
-    allowExpensive: Boolean(raw.allowExpensive),
+    restrictModels,
+    allowExpensive: !restrictModels,
   };
+}
+
+export function isModelsRestricted(limits) {
+  if (!limits || typeof limits !== "object") return false;
+  if (limits.restrictModels !== undefined) return Boolean(limits.restrictModels);
+  return Boolean(limits.enabled && !limits.allowExpensive);
 }
 
 export function fiveHourMaxFromWeekly(weeklyMax) {
@@ -97,21 +112,21 @@ export function isExpensiveThinking(engine, thinkingLevel) {
 
 export function clampThinkingForLimits(limits, engine, thinkingLevel) {
   const lv = String(thinkingLevel || "").trim().toLowerCase();
-  if (!limits?.enabled || limits.allowExpensive) return lv || "medium";
+  if (!isModelsRestricted(limits)) return lv || "medium";
   if (isExpensiveThinking(engine, lv)) return maxAllowedThinking(engine);
   return lv || "medium";
 }
 
 export function filterThinkingOptionsForLimits(limits, engine, options) {
   const list = Array.isArray(options) ? options : [];
-  if (!limits?.enabled || limits.allowExpensive) return [...list];
+  if (!isModelsRestricted(limits)) return [...list];
   const filtered = list.filter((lv) => !isExpensiveThinking(engine, lv));
   return filtered.length ? filtered : ["low", "medium", maxAllowedThinking(engine)];
 }
 
 export function filterModelsForLimits(limits, engine, models) {
   const list = Array.isArray(models) ? models : [];
-  if (!limits?.enabled || limits.allowExpensive) return list;
+  if (!isModelsRestricted(limits)) return list;
   return list
     .filter((m) => !isExpensiveModel(m?.engine || engine, m?.id || m?.shortId || "", m))
     .map((m) => {
@@ -124,7 +139,7 @@ export function filterModelsForLimits(limits, engine, models) {
 }
 
 export function assertModelAndThinkingAllowed(limits, { engine, model, modelMeta = null, thinkingLevel = "" }) {
-  if (!limits?.enabled || limits.allowExpensive) return;
+  if (!isModelsRestricted(limits)) return;
   const eng = engine === "agy" ? "agy" : "codex";
   if (model && isExpensiveModel(eng, model, modelMeta)) {
     throw Object.assign(
@@ -331,6 +346,7 @@ export function createUserLimitsService({ db, adminService, clock = Date.now }) 
 
     return {
       enabled: cfg.enabled,
+      restrictModels: cfg.restrictModels,
       allowExpensive: cfg.allowExpensive,
       codexMax: cfg.codexMax,
       agyMax: cfg.agyMax,
@@ -381,9 +397,8 @@ export function createUserLimitsService({ db, adminService, clock = Date.now }) 
 
   function checkTurnAllowed(owner, { engine, model, modelMeta = null, thinkingLevel = "" }) {
     const cfg = getConfig(owner);
-    if (!cfg.enabled) return { ok: true };
-
     assertModelAndThinkingAllowed(cfg, { engine, model, modelMeta, thinkingLevel });
+    if (!cfg.enabled) return { ok: true };
 
     const eng = engine === "agy" ? "agy" : "codex";
     if (eng === "codex" && cfg.codexMax <= 0) {

@@ -559,7 +559,7 @@ export function createAdminService({
       totalExec: users.filter((u) => u.allowed && u.exec).length,
       totalCodex: users.filter((u) => u.allowed && u.codex).length,
       totalAgy: users.filter((u) => u.allowed && u.agy).length,
-      totalLimited: users.filter((u) => u.allowed && u.limits?.enabled).length,
+      totalLimited: users.filter((u) => u.allowed && (u.limits?.enabled || u.limits?.restrictModels)).length,
       totalTokens: users.reduce((s, u) => s + (u.usage.totalTokens || 0), 0),
       totalMessages: users.reduce((s, u) => s + (u.usage.messagesCount || 0), 0),
       totalSessions: users.reduce((s, u) => s + (u.usage.sessionsCount || 0), 0),
@@ -630,10 +630,18 @@ export function createAdminService({
     const nextAgy = payload?.agy !== undefined ? Boolean(payload.agy) : Boolean(meta[id]?.agy);
     let nextLimits = meta[id]?.limits ? normalizeUserLimits(meta[id].limits) : null;
     if (payload?.limits && typeof payload.limits === "object") {
-      nextLimits = normalizeUserLimits({
+      const merged = {
         ...(nextLimits || {}),
         ...payload.limits,
-      });
+      };
+      if (payload.limits.restrictModels !== undefined) {
+        merged.restrictModels = Boolean(payload.limits.restrictModels);
+        merged.allowExpensive = !merged.restrictModels;
+      } else if (payload.limits.allowExpensive !== undefined) {
+        merged.allowExpensive = Boolean(payload.limits.allowExpensive);
+        merged.restrictModels = !merged.allowExpensive;
+      }
+      nextLimits = normalizeUserLimits(merged);
     }
     meta[id] = {
       ...(meta[id] || {}),

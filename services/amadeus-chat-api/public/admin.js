@@ -796,7 +796,10 @@ function buildModalOverlay() {
       enabled: Boolean(u.limits?.enabled),
       codexMax: u.limits?.codexMax ?? 1900,
       agyMax: u.limits?.agyMax ?? 1900,
-      allowExpensive: Boolean(u.limits?.allowExpensive),
+      restrictModels:
+        u.limits?.restrictModels !== undefined
+          ? Boolean(u.limits.restrictModels)
+          : Boolean(u.limits?.enabled && !u.limits?.allowExpensive),
     };
     const lu = u.limitsUsage || null;
     const w = Math.min(state.cols - 4, 78);
@@ -846,15 +849,15 @@ function buildModalOverlay() {
       delete m.limCodex;
       delete m.limAgy;
       await upsertUser(
-        { id: u.id, limits: { ...lim, enabled: nextEnabled } },
-        nextEnabled ? `${u.username || u.id}: лимиты включены` : `${u.username || u.id}: лимиты сняты`
+        { id: u.id, limits: { ...lim, enabled: nextEnabled, allowExpensive: !lim.restrictModels } },
+        nextEnabled ? `${u.username || u.id}: лимит по квотам включён` : `${u.username || u.id}: лимит по квотам снят`
       );
     };
-    const toggleExpensive = async () => {
-      const nextExp = !lim.allowExpensive;
+    const toggleRestrictModels = async () => {
+      const nextRestrict = !lim.restrictModels;
       await upsertUser(
-        { id: u.id, limits: { ...lim, allowExpensive: nextExp } },
-        nextExp ? `${u.username || u.id}: дорогие модели разрешены` : `${u.username || u.id}: дорогие модели запрещены`
+        { id: u.id, limits: { ...lim, restrictModels: nextRestrict, allowExpensive: !nextRestrict } },
+        nextRestrict ? `${u.username || u.id}: дорогие модели и effort ограничены` : `${u.username || u.id}: ограничение моделей снято`
       );
     };
     const saveLimits = async () => {
@@ -867,7 +870,16 @@ function buildModalOverlay() {
       delete m.limCodex;
       delete m.limAgy;
       await upsertUser(
-        { id: u.id, limits: { ...lim, enabled: true, codexMax: Math.round(cx), agyMax: Math.round(ag) } },
+        {
+          id: u.id,
+          limits: {
+            ...lim,
+            enabled: true,
+            codexMax: Math.round(cx),
+            agyMax: Math.round(ag),
+            allowExpensive: !lim.restrictModels,
+          },
+        },
         `лимиты обновлены: codex ${Math.round(cx)} · agy ${Math.round(ag)}`
       );
     };
@@ -905,24 +917,24 @@ function buildModalOverlay() {
         type: 'button',
         x: 3,
         y: 12,
-        text: lim.enabled ? '[● ограничить пользователя]' : '[○ ограничить пользователя]',
+        text: lim.enabled ? '[● лимит по квотам]' : '[○ лимит по квотам]',
         disabled: !u.allowed,
         onActivate: toggleLimited,
+      },
+      {
+        id: 'ud-lim-mod',
+        type: 'button',
+        x: 24,
+        y: 12,
+        text: lim.restrictModels ? '[● ограничить модели]' : '[○ ограничить модели]',
+        disabled: !u.allowed,
+        onActivate: toggleRestrictModels,
       },
     ];
     let sessHeaderY = 14;
     let dividers = [9, 11, 13];
     if (lim.enabled) {
       limItems.push(
-        {
-          id: 'ud-lim-exp',
-          type: 'button',
-          x: 32,
-          y: 12,
-          text: lim.allowExpensive ? '[● дорогие модели]' : '[○ дорогие модели]',
-          disabled: !u.allowed,
-          onActivate: toggleExpensive,
-        },
         { id: 'ud-lim-cxl', type: 'text', x: 3, y: 13, width: 11, text: 'codex нед:', color: PALETTE.muted },
         {
           id: 'ud-lim-cx',
@@ -1174,7 +1186,11 @@ function buildMainItems() {
       const ry = idx * 2;
       const isMe = state.me?.owner === u.id;
       const namePart = u.username ? `${u.username} (${u.id})` : u.id;
-      const limTag = u.limits?.enabled ? ` · лим ${u.limitsUsage?.weekly?.usedPercent ?? 0}%` : '';
+      const limTag = u.limits?.enabled
+        ? ` · лим ${u.limitsUsage?.weekly?.usedPercent ?? 0}%`
+        : u.limits?.restrictModels
+          ? ' · без дорогих'
+          : '';
       const baseLabel = u.note && !namePart.includes(u.note) ? `${namePart} · ${u.note}` : namePart;
       const label = `${baseLabel}${limTag}`;
 

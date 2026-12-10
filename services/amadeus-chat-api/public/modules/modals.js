@@ -2462,6 +2462,10 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       label: 'открыть квоты проекта в google ai studio',
       onActivate: () => window.open('https://aistudio.google.com/rate-limit', '_blank', 'noopener,noreferrer'),
     });
+    if (state.me?.allowExpensiveModels === false) {
+      sy++;
+      pushText('lm-mod-rest', '  дорогие модели и сверхвысокий effort: выкл', PALETTE.dim);
+    }
     sy++;
     }
 
