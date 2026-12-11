@@ -2907,6 +2907,9 @@ export class FrameMono {
     let writtenEnd = rangeEnd;
     this.inputUnderlines = [];
 
+    // Wrapped inline buttons share their pointer state across visual rows.
+    const hoveredButtonGroup = this.nodes.get(this.hovered)?.item.buttonGroup;
+    const pressedButtonGroup = this.nodes.get(this.pressed?.id)?.item.buttonGroup;
     const boxes = [];
     for (const item of this.items) {
       if (item.type === 'box') {
@@ -3087,8 +3090,12 @@ export class FrameMono {
       const height = item.height ?? 1;
       if (item.bg) this.grid.fillBg(item.x, item.y, width, height, item.bg);
 
-      const held = !item.disabled && (this.pressed?.id === item.id || (item.type === 'menu' && this.menuId === item.id));
-      const active = item.id === this.hovered || held;
+      const held = !item.disabled && (
+        this.pressed?.id === item.id ||
+        (item.buttonGroup && item.buttonGroup === pressedButtonGroup) ||
+        (item.type === 'menu' && this.menuId === item.id)
+      );
+      const active = item.id === this.hovered || held || (item.buttonGroup && item.buttonGroup === hoveredButtonGroup);
       const isInteractiveButton = ['button', 'link', 'menu'].includes(item.type);
       const nativeColor = isInteractiveButton
         ? item.color ??

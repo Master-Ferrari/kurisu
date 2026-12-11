@@ -45,7 +45,10 @@ export function parseInlineMarkdown(raw, baseStyle = {}, linksOut = null) {
     flush();
     const chatLabel = chatRefLabel(url);
     const text = chatLabel ?? label;
-    runs.push({ ...style, text, color: PALETTE.positive, underline: chatLabel === null, href: url, linkLabel: text });
+    const linkStyle = chatLabel === null
+      ? { color: PALETTE.positive, underline: true }
+      : { color: PALETTE.muted, underline: false, buttonGroup: Symbol() };
+    runs.push({ ...style, ...linkStyle, text, href: url, linkLabel: text });
     if (Array.isArray(linksOut)) linksOut.push({ label: text, url });
   };
   let i = 0;
@@ -218,6 +221,7 @@ export function wrapRichRuns(runs, maxWidth) {
       prev.color === style.color &&
       prev.bg === style.bg &&
       prev.href === style.href &&
+      prev.buttonGroup === style.buttonGroup &&
       Boolean(prev.bold) === Boolean(style.bold) &&
       Boolean(prev.italic) === Boolean(style.italic) &&
       Boolean(prev.strike) === Boolean(style.strike) &&
@@ -641,7 +645,9 @@ export function renderMarkdownBlocksToItems(
         items.push({
           id: `${idPrefix}-ilnk-${linkHitSeq++}`,
           type: 'button',
-          hitOnly: true,
+          ...(run.buttonGroup
+            ? { buttonGroup: run.buttonGroup, color: run.color, bg: run.bg }
+            : { hitOnly: true }),
           x: col,
           y: rowY,
           width: Math.max(1, hitW),
