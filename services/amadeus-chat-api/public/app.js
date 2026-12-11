@@ -1410,6 +1410,25 @@ function getSessionRefUri(session) {
   return `amadeus://chat/${shortId}`;
 }
 
+async function openChatRef(uri) {
+  const ref = uri.toLowerCase();
+  const findSession = () => state.sessions.find(s => getSessionRefUri(s).toLowerCase() === ref);
+  try {
+    let session = findSession();
+    if (!session) {
+      await refreshSessions();
+      session = findSession();
+    }
+    if (!session) {
+      showNotice('диалог не найден');
+      return;
+    }
+    if (state.activeKey !== session.key || state.rightView !== 'chat') await selectSession(session.key);
+  } catch (err) {
+    showNotice('не удалось открыть диалог: ' + err.message);
+  }
+}
+
 function copySessionRefLink(session) {
   const s = session || activeSession();
   const ref = getSessionRefUri(s);
@@ -2692,6 +2711,7 @@ function getUiCtx(pane = state) {
     bindSessionMcps,
     openChatSearch,
     openConversationLink,
+    openChatRef,
     deleteSession,
     performFork,
     performTimeLeap,

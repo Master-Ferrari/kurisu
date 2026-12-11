@@ -165,6 +165,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     performTimeLeap,
     openExplorerLink,
     openConversationLink,
+    openChatRef,
     openArtifactsView,
     openStorageView,
     loadStorageDir,
@@ -366,7 +367,9 @@ export function buildMessageItems(ctx, innerW, viewH) {
     const url = String(rawUrl || '').trim();
     if (!url) return;
     const ownerId = state.me?.owner || '';
-    if (/^conversation:\/\//i.test(url)) {
+    if (/^amadeus:\/\/chat\//i.test(url)) {
+      openChatRef(url);
+    } else if (/^conversation:\/\//i.test(url)) {
       const convId = url.replace(/^conversation:\/\//i, '').replace(/[/?#].*$/, '').trim();
       openConversationLink?.(convId, label || 'разговор');
     } else if (/^https?:\/\//i.test(url)) {

@@ -18,7 +18,8 @@ export function setMarkdownUiHandlers({ onRedraw = null, onPreviewImage = null }
 
 const PARSE_BLOCKS_CACHE = new Map();
 const PARSE_BLOCKS_CACHE_MAX = 500;
-const PLAIN_INLINE_MD_RE = /[\\*_`~[]|https?:\/\/|conversation:\/\//i;
+const PLAIN_INLINE_MD_RE = /[\\*_`~[]|https?:\/\/|conversation:\/\/|amadeus:\/\/chat\//i;
+const CHAT_REF_RE = /^amadeus:\/\/chat\/[a-z0-9_-]+$/i;
 
 export function parseInlineMarkdown(raw, baseStyle = {}, linksOut = null) {
   const s = String(raw || '');
@@ -34,6 +35,11 @@ export function parseInlineMarkdown(raw, baseStyle = {}, linksOut = null) {
       buf = '';
     }
   };
+  const pushLink = (url, label, style = baseStyle) => {
+    flush();
+    runs.push({ ...style, text: label, color: PALETTE.positive, underline: true, href: url, linkLabel: label });
+    if (Array.isArray(linksOut)) linksOut.push({ label, url });
+  };
   let i = 0;
   while (i < s.length) {
     // Escaped markdown char \* \_ \` \~ \[
@@ -46,14 +52,14 @@ export function parseInlineMarkdown(raw, baseStyle = {}, linksOut = null) {
     if (s[i] === '`') {
       const end = s.indexOf('`', i + 1);
       if (end > i + 1) {
-        flush();
-        runs.push({
-          ...baseStyle,
-          text: s.slice(i + 1, end),
-          color: PALETTE.codeInk,
-          bg: PALETTE.codeBg,
-          italic: false,
-        });
+        const code = s.slice(i + 1, end);
+        const style = { ...baseStyle, color: PALETTE.codeInk, bg: PALETTE.codeBg, italic: false };
+        if (CHAT_REF_RE.test(code)) {
+          pushLink(code, code, style);
+        } else {
+          flush();
+          runs.push({ ...style, text: code });
+        }
         i = end + 1;
         continue;
       }
@@ -67,7 +73,7 @@ export function parseInlineMarkdown(raw, baseStyle = {}, linksOut = null) {
           const label = s.slice(i + 1, closeBr);
           const rawUrl = s.slice(closeBr + 2, closePar).trim();
           let url = '';
-          if (/^(?:https?:\/\/|file:\/\/\/|explorer:\/\/|conversation:\/\/)/i.test(rawUrl)) {
+          if (CHAT_REF_RE.test(rawUrl) || /^(?:https?:\/\/|file:\/\/\/|explorer:\/\/|conversation:\/\/)/i.test(rawUrl)) {
             url = rawUrl;
           } else if (/^sandbox:(?:\/\/)?\/[^\s<>)"'`]+$/i.test(rawUrl)) {
             url = `file://${rawUrl.replace(/^sandbox:(?:\/\/)?/i, '')}`;
@@ -77,28 +83,21 @@ export function parseInlineMarkdown(raw, baseStyle = {}, linksOut = null) {
             url = `explorer://${rawUrl}`;
           }
           if (url) {
-            flush();
-            runs.push({ ...baseStyle, text: label, color: PALETTE.positive, underline: true, href: url, linkLabel: label });
-            if (Array.isArray(linksOut)) linksOut.push({ label, url });
+            pushLink(url, label);
             i = closePar + 1;
             continue;
           }
         }
       }
     }
-    // Bare web / conversation URL: https://... or http://... or conversation://...
-    if (
-      (s[i] === 'h' && (s.startsWith('https://', i) || s.startsWith('http://', i))) ||
-      (s[i] === 'c' && s.startsWith('conversation://', i))
-    ) {
+    // Bare links in message text.
+    if (/[hca]/i.test(s[i])) {
       const rest = s.slice(i);
-      const mUrl = rest.match(/^(?:https?:\/\/|conversation:\/\/)[^\s<>)\]"'`]+/i);
+      const mUrl = rest.match(/^(?:amadeus:\/\/chat\/[a-z0-9_-]+|(?:https?:\/\/|conversation:\/\/)[^\s<>)\]"'`]+)/i);
       if (mUrl && mUrl[0].length > 10) {
         let url = mUrl[0];
         while (url.length > 10 && /[.,;:!?]$/.test(url)) url = url.slice(0, -1);
-        flush();
-        runs.push({ ...baseStyle, text: url, color: PALETTE.positive, underline: true, href: url, linkLabel: url });
-        if (Array.isArray(linksOut)) linksOut.push({ label: url, url });
+        pushLink(url, url);
         i += url.length;
         continue;
       }
@@ -268,7 +267,7 @@ export function wrapRichRuns(runs, maxWidth) {
 
 export function stripInlineMdPlain(s) {
   return String(s || '')
-    .replace(/\[([^\]]+)\]\((?:https?:\/\/|file:\/\/\/|explorer:\/\/|conversation:\/\/|\/|[A-Za-z]:[\\/])[^)]+\)/gi, '$1')
+    .replace(/\[([^\]]+)\]\((?:https?:\/\/|file:\/\/\/|explorer:\/\/|conversation:\/\/|amadeus:\/\/chat\/|\/|[A-Za-z]:[\\/])[^)]+\)/gi, '$1')
     .replace(/\*\*\*([^*]+)\*\*\*/g, '$1')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/~~([^~]+)~~/g, '$1')
