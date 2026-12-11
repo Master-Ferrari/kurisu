@@ -356,3 +356,18 @@ export function buildStepsDividerItems({ idx, y, innerW, color, toggle = null, m
   if (fill > 0) place({ id: `mst-df-${idx}`, type: 'text', text: '─'.repeat(fill) });
   return { items, nextY: y + 1 };
 }
+
+export function formatNotificationTitle({ sessionKey = '', sessions = [], projects = [], fallback = '' } = {}) {
+  const key = String(sessionKey || '').trim();
+  const sess = key && Array.isArray(sessions) ? sessions.find((s) => s?.key === key) : null;
+  const projectId = String(sess?.projectId || '').trim();
+  const proj = projectId && projectId !== '__ungrouped__' && Array.isArray(projects)
+    ? projects.find((p) => p?.id === projectId)
+    : null;
+  const projectName = String(proj?.name || '').replace(/\s+/g, ' ').trim();
+  if (projectName) return `Amadeus · ${projectName}`;
+  const dialogTitle = String(sess?.title || '').replace(/\s+/g, ' ').trim();
+  if (dialogTitle) return `Amadeus · ${dialogTitle}`;
+  const fb = String(fallback || '').replace(/\s+/g, ' ').trim();
+  return fb ? `Amadeus · ${fb}` : 'Amadeus';
+}

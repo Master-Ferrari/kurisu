@@ -39,7 +39,12 @@ import { PaneLayout } from "./public/modules/pane-layout.js";
 import { paneDropGeometry } from "./public/modules/pane-drag.js";
 import { PaneHistory } from "./public/modules/pane-history.js";
 import { textWidth } from "./public/framemono/grid.js";
-import { formatHeaderContext, headerContextColor, sessionIndicator } from "./public/modules/formatters.js";
+import {
+  formatHeaderContext,
+  formatNotificationTitle,
+  headerContextColor,
+  sessionIndicator,
+} from "./public/modules/formatters.js";
 import { PALETTE } from "./public/modules/constants.js";
 import { createEventBus } from "./event-bus.mjs";
 import { runLegacyArchive } from "./legacy-archive.mjs";
@@ -3576,4 +3581,52 @@ test("Group and ungrouped default chat settings persist permission mode (readOnl
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("formatNotificationTitle uses project name when assigned, otherwise dialog title", () => {
+  const projects = [
+    { id: "proj-1", name: "  Kurisu  " },
+    { id: "proj-empty", name: "   " },
+  ];
+  const sessions = [
+    { key: "s-proj", projectId: "proj-1", title: "уведомления" },
+    { key: "s-no-proj", projectId: "", title: "рецепт   блинов" },
+    { key: "s-ungrouped", projectId: "__ungrouped__", title: "разговор" },
+    { key: "s-missing-proj", projectId: "proj-deleted", title: "старый чат" },
+    { key: "s-empty-proj", projectId: "proj-empty", title: "запасной заголовок" },
+    { key: "s-untitled", projectId: "", title: "   " },
+  ];
+
+  assert.equal(
+    formatNotificationTitle({ sessionKey: "s-proj", sessions, projects, fallback: "курису ответила" }),
+    "Amadeus · Kurisu"
+  );
+  assert.equal(
+    formatNotificationTitle({ sessionKey: "s-no-proj", sessions, projects, fallback: "курису ответила" }),
+    "Amadeus · рецепт блинов"
+  );
+  assert.equal(
+    formatNotificationTitle({ sessionKey: "s-ungrouped", sessions, projects, fallback: "курису ответила" }),
+    "Amadeus · разговор"
+  );
+  assert.equal(
+    formatNotificationTitle({ sessionKey: "s-missing-proj", sessions, projects, fallback: "курису ответила" }),
+    "Amadeus · старый чат"
+  );
+  assert.equal(
+    formatNotificationTitle({ sessionKey: "s-empty-proj", sessions, projects, fallback: "курису ответила" }),
+    "Amadeus · запасной заголовок"
+  );
+  assert.equal(
+    formatNotificationTitle({ sessionKey: "s-untitled", sessions, projects, fallback: "курису ответила" }),
+    "Amadeus · курису ответила"
+  );
+  assert.equal(
+    formatNotificationTitle({ sessionKey: "unknown", sessions, projects, fallback: "вопрос от курису" }),
+    "Amadeus · вопрос от курису"
+  );
+  assert.equal(
+    formatNotificationTitle({ sessionKey: "unknown", sessions, projects }),
+    "Amadeus"
+  );
 });

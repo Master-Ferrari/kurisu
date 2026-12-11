@@ -36,6 +36,7 @@ import {
   formatBytes,
   formatElapsedCompact,
   formatHeaderContext,
+  formatNotificationTitle,
   formatShortTime,
   getDeviceDisplayName,
   isDesktopOutdated,
@@ -571,6 +572,24 @@ function notifyUser(title, body, { force = false } = {}) {
       new Notification(cleanTitle, { body: cleanBody });
     } catch {}
   }
+}
+
+function sessionNotificationTitle(sessionKey, fallback = '') {
+  return formatNotificationTitle({
+    sessionKey,
+    sessions: state.sessions,
+    projects: state.projects,
+    fallback,
+  });
+}
+
+function notifyPcApproval(prompt) {
+  const title = sessionNotificationTitle(prompt?.sessionKey, 'подтверждение команды');
+  const deviceName = pcDisplayName(prompt, state.me?.devices, '');
+  const body = title === 'Amadeus · подтверждение команды'
+    ? (deviceName || 'команда на пк')
+    : (deviceName ? `подтверждение команды · ${deviceName}` : 'подтверждение команды');
+  notifyUser(title, body);
 }
 
 function downloadMediaFile(file) {
@@ -1151,7 +1170,7 @@ function showPcApproval(prompt, remote) {
   }
   state.screen = 'main';
   playSfx('approval');
-  notifyUser('Amadeus · подтверждение команды', pcDisplayName(prompt, state.me?.devices, 'команда на пк'));
+  notifyPcApproval(prompt);
   draw();
 }
 
@@ -1181,7 +1200,7 @@ async function syncPcApprovals() {
   if (newlyArrived) {
     state.screen = 'main';
     playSfx('approval');
-    notifyUser('Amadeus · подтверждение команды', pcDisplayName(newlyArrived, state.me?.devices, 'команда на пк'));
+    notifyPcApproval(newlyArrived);
   }
   if (changed || newlyArrived) draw();
 }
@@ -8314,10 +8333,9 @@ async function handleStreamEvent(eventName, rawData) {
       playSfx('question');
       const qCount = p.question.questions.length;
       const firstQ = String(p.question.questions[0]?.question || '').replace(/\s+/g, ' ').trim().slice(0, 140);
-      const chatSuffix = targetSess?.title ? ` · ${targetSess.title}` : '';
       notifyUser(
-        `Amadeus · вопрос от курису${chatSuffix}`,
-        firstQ || `нужен ответ (${qCount})`,
+        sessionNotificationTitle(p.sessionKey, 'вопрос от курису'),
+        firstQ ? `вопрос: ${firstQ}` : `нужен ответ (${qCount})`,
         { force: p.sessionKey !== state.activeKey }
       );
       if (p.sessionKey === state.activeKey) state.pendingQuestion = p.question;
@@ -8331,7 +8349,10 @@ async function handleStreamEvent(eventName, rawData) {
       if (p.state === 'final') {
         playSfx('reply');
         const preview = extractText(p.message).replace(/\s+/g, ' ').trim().slice(0, 140) || 'ответ готов';
-        notifyUser(p.kind === 'compaction' ? 'Amadeus · сжатие контекста' : 'Amadeus · курису ответила', preview);
+        notifyUser(
+          sessionNotificationTitle(p.sessionKey, p.kind === 'compaction' ? 'сжатие контекста' : 'курису ответила'),
+          preview
+        );
       } else if (matching.includes(state)) {
         playSfx('error');
         if (p.errorMessage) showNotice('ошибка: ' + p.errorMessage);
