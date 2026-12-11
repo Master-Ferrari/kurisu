@@ -1,7 +1,7 @@
 import { buildMessageSelectionRegion, fitText, textWidth, wrapWords } from '/app/framemono/index.js';
 import { BRAILLE_SPINNER, PALETTE, TYPING_DOTS } from './constants.js';
 import { buildStepsDividerItems, formatBytes, formatElapsed, formatShortTime, formatTokensShort } from './formatters.js';
-import { extractExplorerLinks, parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.8';
+import { chatRefLabel, extractExplorerLinks, parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.8';
 import { buildChatSettingsCardItems } from './modals.js?v=3.0.30';
 
 const messageLayoutCache = new WeakMap();
@@ -714,7 +714,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
         const alignTag = alignRight ? 'R' : 'L';
         const cacheKey = `${alignTag}|${idx}|${bodyW}|${baseTextColor}|${railColor}|${PALETTE.codeBg}|${PALETTE.codeInk}|${PALETTE.positive}|${PALETTE.dim}|${PALETTE.muted}|${copiedThis}|${displayRawText.length}:${displayRawText}`;
         let cached = variants.get(cacheKey);
-        if (!cached) {
+        if (!cached || cached.chatLinks.some(link => chatRefLabel(link.url) !== link.label)) {
           const cachedLinks = [];
           const seenCached = new Set();
           const rendered = renderMarkdownBlocksToItems(blocks, {
@@ -737,7 +737,8 @@ export function buildMessageItems(ctx, innerW, viewH) {
             messageFiles: m.files || null,
           });
           const measuredW = alignRight ? measureRenderedItemsWidth(rendered.items) : 0;
-          cached = { items: rendered.items, height: rendered.endY, links: cachedLinks, measuredW };
+          const chatLinks = cachedLinks.filter(link => /^amadeus:\/\/chat\//i.test(link.url));
+          cached = { items: rendered.items, height: rendered.endY, links: cachedLinks, chatLinks, measuredW };
           if (variants.size >= MAX_VARIANTS_PER_MSG) {
             const oldestKey = variants.keys().next().value;
             variants.delete(oldestKey);

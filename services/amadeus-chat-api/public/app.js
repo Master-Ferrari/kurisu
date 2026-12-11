@@ -1410,14 +1410,17 @@ function getSessionRefUri(session) {
   return `amadeus://chat/${shortId}`;
 }
 
-async function openChatRef(uri) {
+function findChatRefSession(uri) {
   const ref = uri.toLowerCase();
-  const findSession = () => state.sessions.find(s => getSessionRefUri(s).toLowerCase() === ref);
+  return state.sessions.find(s => getSessionRefUri(s).toLowerCase() === ref);
+}
+
+async function openChatRef(uri) {
   try {
-    let session = findSession();
+    let session = findChatRefSession(uri);
     if (!session) {
       await refreshSessions();
-      session = findSession();
+      session = findChatRefSession(uri);
     }
     if (!session) {
       showNotice('диалог не найден');
@@ -8956,6 +8959,7 @@ function finishUnauthenticatedCheck(epoch) {
 
 function init() {
   setMarkdownUiHandlers({
+    getChatTitle: uri => findChatRefSession(uri)?.title,
     onRedraw: () => draw(),
     onPreviewImage: (file) => {
       if (!file?.url) return;

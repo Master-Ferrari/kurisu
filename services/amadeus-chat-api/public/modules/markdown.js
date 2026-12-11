@@ -12,14 +12,20 @@ export { setMermaidFontMetrics };
 let mdUiHandlers = { onRedraw: null, onPreviewImage: null };
 const carouselSlideIndex = new Map();
 
-export function setMarkdownUiHandlers({ onRedraw = null, onPreviewImage = null } = {}) {
-  mdUiHandlers = { onRedraw, onPreviewImage };
+export function setMarkdownUiHandlers({ onRedraw = null, onPreviewImage = null, getChatTitle = null } = {}) {
+  mdUiHandlers = { onRedraw, onPreviewImage, getChatTitle };
 }
 
 const PARSE_BLOCKS_CACHE = new Map();
 const PARSE_BLOCKS_CACHE_MAX = 500;
 const PLAIN_INLINE_MD_RE = /[\\*_`~[]|https?:\/\/|conversation:\/\/|amadeus:\/\/chat\//i;
 const CHAT_REF_RE = /^amadeus:\/\/chat\/[a-z0-9_-]+$/i;
+
+export function chatRefLabel(url) {
+  if (!CHAT_REF_RE.test(url)) return null;
+  const title = mdUiHandlers.getChatTitle?.(url)?.trim() || 'диалог';
+  return `(${title})`;
+}
 
 export function parseInlineMarkdown(raw, baseStyle = {}, linksOut = null) {
   const s = String(raw || '');
@@ -37,8 +43,10 @@ export function parseInlineMarkdown(raw, baseStyle = {}, linksOut = null) {
   };
   const pushLink = (url, label, style = baseStyle) => {
     flush();
-    runs.push({ ...style, text: label, color: PALETTE.positive, underline: true, href: url, linkLabel: label });
-    if (Array.isArray(linksOut)) linksOut.push({ label, url });
+    const chatLabel = chatRefLabel(url);
+    const text = chatLabel ?? label;
+    runs.push({ ...style, text, color: PALETTE.positive, underline: chatLabel === null, href: url, linkLabel: text });
+    if (Array.isArray(linksOut)) linksOut.push({ label: text, url });
   };
   let i = 0;
   while (i < s.length) {
