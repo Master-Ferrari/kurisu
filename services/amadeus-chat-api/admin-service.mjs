@@ -393,7 +393,7 @@ export function createAdminService({
     if (!openclawConfig.agents) openclawConfig.agents = {};
     if (!openclawConfig.agents.entries) openclawConfig.agents.entries = {};
     const entries = openclawConfig.agents.entries;
-    const baseModel = openclawConfig?.agents?.defaults?.model?.primary || "openai/gpt-6.2-astra";
+    const baseModel = openclawConfig?.agents?.defaults?.model?.primary || "openai/gpt-6.3-astra";
     const baseWs = openclawConfig?.agents?.defaults?.workspace || path.join(openclawDir, "workspace");
     const adminWs = entries.admin?.workspace || path.join(openclawDir, "workspace-admin");
 

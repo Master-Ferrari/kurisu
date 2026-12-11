@@ -19,7 +19,9 @@ import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
 
 import { createAgyEngine, parseAgyModelsOutput, parseAgyUsageOutput } from "./agy-engine.mjs";
-import { buildCodexThreadConfig, createCodexEngine } from "./codex-engine.mjs";
+import { buildCodexThreadConfig, createCodexEngine, normalizeEffort } from "./codex-engine.mjs";
+import { VALID_THINKING } from "./create-dialog.mjs";
+import { buildThinkPickerPayload } from "./telegram-poller.mjs";
 import { createAmadeusDb } from "./db.mjs";
 import { createPcApprovals } from "./pc-approvals.mjs";
 import { findOnlinePc } from "./pc-workspace-proxy.mjs";
@@ -56,6 +58,29 @@ import { createTurnFeedback, emojiForTool } from "./telegram-feedback.mjs";
 const INTERNAL_KEY = "k".repeat(48);
 const ADMIN_OWNER = "332387588";
 const USER_OWNER = "187882872";
+
+test("codex gpt-6.3-astra defaults and persistent reasoning effort", async () => {
+  assert.equal(normalizeEffort("persistent"), "persistent");
+  assert.equal(normalizeEffort("ultra"), "ultra");
+  assert.equal(normalizeEffort("unknown"), "medium");
+  assert.equal(VALID_THINKING.has("persistent"), true);
+
+  const engine = createCodexEngine({ codexBin: "/nonexistent/codex-bin-for-test" });
+  const fallback = await engine.listModels();
+  assert.equal(fallback.length, 1);
+  assert.equal(fallback[0].id, "openai/gpt-6.3-astra");
+  assert.equal(fallback[0].isDefault, true);
+  assert.ok(fallback[0].thinkingOptions.includes("persistent"));
+  assert.ok(fallback[0].inputModalities.includes("audio"));
+
+  const picker = buildThinkPickerPayload({
+    engine: "openclaw",
+    thinkingLevel: "persistent",
+    thinkingOptions: ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
+  });
+  const flatBtns = picker.buttons.flat();
+  assert.ok(flatBtns.some((b) => b.callback_data === "amadeus:think:persistent" && b.text.includes("●")));
+});
 
 function makeTempDir(prefix = "amadeus-v3-test-") {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));

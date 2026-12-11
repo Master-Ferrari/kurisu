@@ -597,7 +597,7 @@ export async function handleDeviceAndMetaRoutes({
       ? codexModels.find((m) => m.isDefault)?.id ||
         codexModels[0]?.id ||
         openclawConfig?.agents?.defaults?.model?.primary ||
-        "openai/gpt-6.2-astra"
+        "openai/gpt-6.3-astra"
       : agyModels[0]?.id || "agy/gemini-4-neon";
     sendJson(res, 200, {
       defaultModel,

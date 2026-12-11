@@ -1827,9 +1827,10 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       })),
     ];
 
-    const thinkChoices = curModelObj?.thinkingOptions?.length
-      ? curModelObj.thinkingOptions
-      : ['low', 'medium', 'high', 'xhigh', 'max'];
+    const defaultModel = engine === 'agy' ? eligibleModels[0] : eligibleModels.find((mm) => mm.isDefault) || eligibleModels[0];
+    const thinkChoices = (curModelObj || defaultModel)?.thinkingOptions?.length
+      ? (curModelObj || defaultModel).thinkingOptions
+      : ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
     const curThink = m.thinkingLevel || '';
     const thinkLbl = fitButton(`[усердие:${curThink || 'по умолчанию'}]`);
     const thinkMenuW = textWidth(thinkLbl);

@@ -9,6 +9,7 @@ export const VALID_THINKING = new Set([
   "xhigh",
   "max",
   "ultra",
+  "persistent",
 ]);
 
 export function listDialogModels(engine, { agyEngine, codexEngine }) {
@@ -40,7 +41,7 @@ async function resolveDialogModel(engine, model, caller, projectModel, engines, 
     return requested;
   }
   if (engine === "agy") return models[0]?.id || "agy/gemini-4-neon";
-  return models.find((m) => m.isDefault)?.id || models[0]?.id || "openai/gpt-6.2-astra";
+  return models.find((m) => m.isDefault)?.id || models[0]?.id || "openai/gpt-6.3-astra";
 }
 
 export async function createDialog({

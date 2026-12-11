@@ -242,6 +242,7 @@ const VALID_THINKING = new Set([
   "xhigh",
   "max",
   "ultra",
+  "persistent",
 ]);
 
 function formatTokensShort(n) {
@@ -354,7 +355,7 @@ export async function handleInternalToolsRoutes({
   function buildChatStateSummary(sess, { isLegacy = false } = {}) {
     if (!sess) return null;
     const archived = isLegacy || sess.legacy;
-    const defaultModel = archived ? "archived" : (sess.engine === "agy" ? "gemini-4-neon" : "openai/gpt-6.2-astra");
+    const defaultModel = archived ? "archived" : (sess.engine === "agy" ? "gemini-4-neon" : "openai/gpt-6.3-astra");
     const activeModel = (sess.model || defaultModel).replace(/^(?:agy|codex|openai-codex|antigravity)\//i, "");
     if (archived) {
       return {
@@ -1409,10 +1410,10 @@ export async function handleInternalToolsRoutes({
     // Fallback metadata for unlinked native Kurisu chats
     const rawCodexModels = await codexEngine.listModels();
     const codexModels = userLimits ? userLimits.filterModels(owner, "codex", rawCodexModels) : rawCodexModels;
-    const defModel = openclawConfig?.agents?.defaults?.model?.primary || "openai/gpt-6.2-astra";
+    const defModel = openclawConfig?.agents?.defaults?.model?.primary || "openai/gpt-6.3-astra";
     const fallbackThinkOpts = userLimits
-      ? userLimits.filterThinkingOptions(owner, "codex", ["low", "medium", "high", "xhigh", "max", "ultra"])
-      : ["low", "medium", "high", "xhigh", "max", "ultra"];
+      ? userLimits.filterThinkingOptions(owner, "codex", ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"])
+      : ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
     sendJson(res, 200, {
       ok: true,
       engine: "openclaw",

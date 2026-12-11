@@ -13,7 +13,7 @@ import { escapeTgHtml, telegramCall, telegramSend } from "./routes/helpers.mjs";
 const execFileAsync = promisify(execFile);
 
 const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024;
-const VALID_THINKING = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
+const VALID_THINKING = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]);
 
 const THINK_LABELS = {
   off: "выкл",
@@ -24,6 +24,7 @@ const THINK_LABELS = {
   xhigh: "макс",
   max: "макс",
   ultra: "ультра",
+  persistent: "долгий",
 };
 
 const REGEN_BUTTONS = [[{ text: "Перегенерировать код", callback_data: "amadeus:regen" }]];
@@ -313,7 +314,7 @@ export function createTelegramPoller({
         : engineModels.find((m) => m.isDefault)?.id ||
           engineModels[0]?.id ||
           openclawConfig?.agents?.defaults?.model?.primary ||
-          "openai/gpt-6.2-astra");
+          "openai/gpt-6.3-astra");
     const rawThinking = VALID_THINKING.has(String(defs.thinkingLevel || ""))
       ? String(defs.thinkingLevel)
       : openclawConfig?.agents?.defaults?.thinkingDefault || "medium";
@@ -414,10 +415,10 @@ export function createTelegramPoller({
     }
     const rawCodexModels = codexAllowed ? await codexEngine.listModels().catch(() => []) : [];
     const codexModels = userLimits ? userLimits.filterModels(owner, "codex", rawCodexModels) : rawCodexModels;
-    const defModel = openclawConfig?.agents?.defaults?.model?.primary || "openai/gpt-6.2-astra";
+    const defModel = openclawConfig?.agents?.defaults?.model?.primary || "openai/gpt-6.3-astra";
     const thinkingOptions = userLimits
-      ? userLimits.filterThinkingOptions(owner, "codex", ["low", "medium", "high", "xhigh", "max", "ultra"])
-      : ["low", "medium", "high", "xhigh", "max", "ultra"];
+      ? userLimits.filterThinkingOptions(owner, "codex", ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"])
+      : ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
     return {
       engine: "openclaw",
       sessionKey: "",

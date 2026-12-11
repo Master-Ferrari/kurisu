@@ -13,6 +13,7 @@ const IDLE_SHUTDOWN_MS = 20 * 60 * 1000;
 const RPC_INIT_TIMEOUT_MS = 25_000;
 const TURN_INACTIVITY_MS = 12 * 60 * 1000;
 const TURN_MAX_DURATION_MS = 2 * 60 * 60 * 1000;
+const TURN_PERSISTENT_MAX_DURATION_MS = 24 * 60 * 60 * 1000;
 
 export function buildCodexThreadConfig(workspaceEnv) {
   const cfg = {
@@ -88,7 +89,7 @@ function parseUnifiedDiffLines(diffText = "") {
 
 function stripModelPrefix(modelId) {
   const raw = String(modelId || "").trim();
-  if (!raw || raw.startsWith("agy/")) return "gpt-6.2-astra";
+  if (!raw || raw.startsWith("agy/")) return "gpt-6.3-astra";
   return raw.replace(/^openai\//i, "");
 }
 
@@ -100,9 +101,9 @@ function formatWindowLabel(mins) {
   return `${m}м`;
 }
 
-function normalizeEffort(thinkingLevel) {
+export function normalizeEffort(thinkingLevel) {
   const lv = String(thinkingLevel || "medium").trim().toLowerCase();
-  if (["minimal", "low", "medium", "high", "xhigh", "max", "ultra"].includes(lv)) {
+  if (["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"].includes(lv)) {
     return lv;
   }
   return "medium";
@@ -1226,8 +1227,8 @@ export function createCodexEngine({
       activeTurns.set(session.key, turnState);
       turnState.touchWatchdog();
       maxTimer = setTimeout(() => {
-        turnState.finishWithError("Превышена максимальная длительность хода (2ч)");
-      }, TURN_MAX_DURATION_MS);
+        turnState.finishWithError(effort === "persistent" ? "Превышена максимальная длительность хода (24ч)" : "Превышена максимальная длительность хода (2ч)");
+      }, effort === "persistent" ? TURN_PERSISTENT_MAX_DURATION_MS : TURN_MAX_DURATION_MS);
       maxTimer.unref?.();
 
       onStatus?.("думает…");
@@ -1459,13 +1460,15 @@ export function createCodexEngine({
   async function listModels({ force = false } = {}) {
     const FALLBACK_MODELS = [
       {
-        id: "openai/gpt-6.2-astra",
-        shortId: "gpt-6.2-astra",
-        name: "GPT-6.2 Astra",
+        id: "openai/gpt-6.3-astra",
+        shortId: "gpt-6.3-astra",
+        name: "GPT-6.3-Astra",
         provider: "openai",
         engine: "codex",
         reasoning: true,
-        thinkingOptions: ["low", "medium", "high", "xhigh", "max", "ultra"],
+        thinkingOptions: ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
+        inputModalities: ["text", "image", "audio"],
+        isDefault: true,
       },
     ];
     if (!isAvailable()) return FALLBACK_MODELS;
@@ -1483,6 +1486,7 @@ export function createCodexEngine({
           ? await rpcCall(anyClient, "model/list", {}, 10_000)
           : await probeSystemRpc("model/list", {});
         const data = Array.isArray(res?.data) ? res.data : [];
+        const hasServerDefault = data.some((m) => m && m.id && !m.hidden && m.isDefault);
         const mapped = data
           .filter((m) => m && m.id && !m.hidden)
           .map((m) => {
@@ -1497,7 +1501,8 @@ export function createCodexEngine({
               engine: "codex",
               reasoning: efforts.length > 0,
               thinkingOptions: efforts.length ? efforts : ["low", "medium", "high"],
-              isDefault: Boolean(m.isDefault || m.id === "gpt-6.2-astra"),
+              inputModalities: Array.isArray(m.inputModalities) ? m.inputModalities.map(String) : ["text", "image"],
+              isDefault: Boolean(m.isDefault || (!hasServerDefault && m.id === "gpt-6.3-astra")),
             };
           });
         if (mapped.length > 0) {

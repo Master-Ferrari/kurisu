@@ -17,7 +17,7 @@ export function sessionModelId(session, state) {
   if (session.source === 'agy') {
     return state.models.find(m => m.engine === 'agy' || m.provider === 'agy')?.id || 'agy/gemini-4-neon';
   }
-  return state.defaultModel || 'gpt-6.2-astra';
+  return state.defaultModel || 'gpt-6.3-astra';
 }
 
 export function formatBytes(bytes) {

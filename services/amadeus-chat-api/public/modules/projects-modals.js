@@ -305,7 +305,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     );
     const curModelObj = allModels.find(mm => mm.id === curModelId);
     const defaultModel = curEngine === 'agy' ? allModels[0] : allModels.find(mm => mm.isDefault) || allModels[0];
-    const defaultModelId = defaultModel?.id || (curEngine === 'agy' ? 'agy/gemini-4-neon' : 'openai/gpt-6.2-astra');
+    const defaultModelId = defaultModel?.id || (curEngine === 'agy' ? 'agy/gemini-4-neon' : 'openai/gpt-6.3-astra');
     const defaultModelName = defaultModelId.split('/').pop();
     const modelName = curModelObj ? curModelObj.id.split('/').pop() : defaultModelName;
     const modelLbl = `[модель:${fitText(modelName, Math.min(22, w - 13), true)}]`;
@@ -334,7 +334,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     const thinkChoices =
       modelThinking?.length
         ? modelThinking
-        : ['low', 'medium', 'high', 'xhigh', 'max'];
+        : ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
     const curThink = m.thinkingLevel || '';
     const defaultThink = 'medium';
     const thinkLbl = `[усердие:${curThink || defaultThink}]`;
@@ -809,10 +809,11 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
       })),
     ];
 
+    const defaultModel = curEngine === 'agy' ? allModels[0] : allModels.find((mm) => mm.isDefault) || allModels[0];
     const thinkChoices =
-      curModelObj?.thinkingOptions?.length
-        ? curModelObj.thinkingOptions
-        : ['low', 'medium', 'high', 'xhigh', 'max'];
+      (curModelObj || defaultModel)?.thinkingOptions?.length
+        ? (curModelObj || defaultModel).thinkingOptions
+        : ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
     const curThink = m.thinkingLevel || '';
     const thinkLbl = `[усердие:${curThink || 'по умолчанию'}]`;
     const thinkOptions = [

@@ -1654,13 +1654,13 @@ function activeThinkingOptions(session = null) {
     const m = state.models.find((x) => x.id === mid || x.shortId === mid || (mid.includes('/') && x.shortId === mid.split('/').pop()));
     if (m) return m.thinkingOptions || [];
     if (Array.isArray(session.thinkingOptions) && session.thinkingOptions.length) return session.thinkingOptions;
-    return ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+    return ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
   }
   const m = activeModelMeta();
   if (m) return m.thinkingOptions || [];
   const s = activeSession();
   if (Array.isArray(s?.thinkingOptions) && s.thinkingOptions.length) return s.thinkingOptions;
-  return ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+  return ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
 }
 
 function effectiveThinking(level) {

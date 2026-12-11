@@ -5,7 +5,7 @@ import path from "node:path";
 import { normalizeSessionMcps, normalizeWorkspaceSpec } from "./sandbox.mjs";
 import { isValidOwner } from "./user-scope.mjs";
 
-const VALID_THINKING = new Set(["", "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
+const VALID_THINKING = new Set(["", "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]);
 const VALID_ENGINE = new Set(["", "openclaw", "codex", "agy"]);
 
 function normalizeDefaults(raw = {}) {

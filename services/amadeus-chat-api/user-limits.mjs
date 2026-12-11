@@ -11,7 +11,7 @@ export const DEFAULT_USER_LIMITS = Object.freeze({
   allowExpensive: true,
 });
 
-const THINKING_ORDER = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+const THINKING_ORDER = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
 
 const THINKING_COST_MULTIPLIERS = Object.freeze({
   off: 0.75,
@@ -22,6 +22,7 @@ const THINKING_COST_MULTIPLIERS = Object.freeze({
   xhigh: 2.0,
   max: 3.0,
   ultra: 4.0,
+  persistent: 6.0,
 });
 
 function round2(n) {

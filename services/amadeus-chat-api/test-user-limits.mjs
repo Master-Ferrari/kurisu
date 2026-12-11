@@ -83,7 +83,7 @@ function makeFakeEngines() {
       provider: "openai",
       engine: "codex",
       reasoning: true,
-      thinkingOptions: ["low", "medium", "high", "xhigh", "max", "ultra"],
+      thinkingOptions: ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
       isDefault: true,
     },
     {
@@ -168,10 +168,12 @@ test("user-limits: expensive classification & honest cost weighting", () => {
   assert.equal(isExpensiveModel("agy", "agy/gemini-pro-orchestrator"), true);
   assert.equal(isExpensiveModel("agy", "agy/gemini-4-neon"), false);
   assert.equal(isExpensiveModel("codex", "openai/gpt-6.1-sol"), false);
+  assert.equal(isExpensiveModel("codex", "openai/gpt-6.3-astra"), false);
 
   assert.equal(isExpensiveThinking("codex", "xhigh"), false);
   assert.equal(isExpensiveThinking("codex", "max"), true);
   assert.equal(isExpensiveThinking("codex", "ultra"), true);
+  assert.equal(isExpensiveThinking("codex", "persistent"), true);
   assert.equal(isExpensiveThinking("agy", "high"), false);
   assert.equal(isExpensiveThinking("agy", "xhigh"), true);
   assert.equal(isExpensiveThinking("agy", "max"), true);
@@ -179,12 +181,14 @@ test("user-limits: expensive classification & honest cost weighting", () => {
   const lightCost = computeFinalTurnUnits({ engine: "codex", model: "openai/gpt-6-luna", thinkingLevel: "low", contextUsed: 10_000, inputTokens: 5_000, outputTokens: 300 });
   const stdCost = computeFinalTurnUnits({ engine: "codex", model: "openai/gpt-6.1-sol", thinkingLevel: "medium", contextUsed: 20_000, inputTokens: 10_000, outputTokens: 500 });
   const heavyEffortCost = computeFinalTurnUnits({ engine: "codex", model: "openai/gpt-6.1-sol", thinkingLevel: "xhigh", contextUsed: 20_000, inputTokens: 10_000, outputTokens: 500 });
+  const persistentEffortCost = computeFinalTurnUnits({ engine: "codex", model: "openai/gpt-6.3-astra", thinkingLevel: "persistent", contextUsed: 20_000, inputTokens: 10_000, outputTokens: 500 });
   const hugeCtxCost = computeFinalTurnUnits({ engine: "codex", model: "openai/gpt-6.1-sol", thinkingLevel: "medium", contextUsed: 256_000, inputTokens: 10_000, outputTokens: 500 });
   const carbonCost = computeFinalTurnUnits({ engine: "agy", model: "agy/gemini-4-carbon", thinkingLevel: "high", contextUsed: 120_000, toolCalls: 4, outputChars: 2000 });
   const neonCost = computeFinalTurnUnits({ engine: "agy", model: "agy/gemini-4-neon", thinkingLevel: "high", contextUsed: 120_000, toolCalls: 4, outputChars: 2000 });
 
   assert.ok(lightCost < stdCost, `expected light (${lightCost}) < std (${stdCost})`);
   assert.ok(heavyEffortCost > stdCost, `expected xhigh (${heavyEffortCost}) > medium (${stdCost})`);
+  assert.ok(persistentEffortCost > heavyEffortCost, `expected persistent (${persistentEffortCost}) > xhigh (${heavyEffortCost})`);
   assert.ok(hugeCtxCost > stdCost, `expected 256k ctx (${hugeCtxCost}) > 20k ctx (${stdCost})`);
   assert.ok(carbonCost > neonCost * 2, `expected carbon (${carbonCost}) > 2x neon (${neonCost})`);
 });
@@ -340,12 +344,18 @@ test("user-limits integration: admin toggle, personal-only limits tab, expensive
     assert.equal(turn1.status, 200);
     await new Promise((r) => setTimeout(r, 50));
 
-    // Patching to ultra is rejected
+    // Patching to ultra or persistent is rejected
     const badPatch = await apiCall(port, "POST", "/app/api/sessions/patch", {
       owner: USER_OWNER,
       body: { sessionKey: sk, thinkingLevel: "ultra" },
     });
     assert.equal(badPatch.status, 403);
+
+    const badPersistentPatch = await apiCall(port, "POST", "/app/api/sessions/patch", {
+      owner: USER_OWNER,
+      body: { sessionKey: sk, thinkingLevel: "persistent" },
+    });
+    assert.equal(badPersistentPatch.status, 403);
 
     // Second turn blocked with 429 (5h cap reached)
     const turn2 = await apiCall(port, "POST", "/app/api/sessions/send", {
