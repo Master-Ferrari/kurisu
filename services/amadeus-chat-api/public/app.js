@@ -5887,6 +5887,10 @@ async function refreshActiveHistory(forceClearIfIdle = false, pane = state) {
     }
     return hist;
   } catch (err) {
+    if (pane.activeKey === key && reqEpoch === pane.historyEpoch && pane.loadingHistory) {
+      pane.loadingHistory = false;
+      draw();
+    }
     if (forceClearIfIdle) showNotice('ошибка истории: ' + err.message);
     return null;
   } finally {

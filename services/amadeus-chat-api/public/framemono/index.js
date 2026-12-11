@@ -2215,11 +2215,12 @@ export class FrameMono {
       entry = null;
     }
     const children = item.items ?? [];
-    const rows = Math.max(
-      item.height,
-      item.contentRows ?? 0,
-      ...children.map((i) => i.y + (i.height ?? 1) + (i.type === 'menu' ? i.options?.length ?? 0 : 0))
-    );
+    let rows = Math.max(item.height, item.contentRows ?? 0);
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i];
+      const bottom = child.y + (child.height ?? 1) + (child.type === 'menu' ? child.options?.length ?? 0 : 0);
+      if (bottom > rows) rows = bottom;
+    }
     const columns = item.width - 1;
     if (!entry) {
       const el = document.createElement('div');
@@ -3038,8 +3039,9 @@ export class FrameMono {
                     if (!dx && !dy) continue;
                     const ny = item.y + i + dy;
                     const nx = col + dx;
-                    if (ny >= 0 && ny < this.rows && nx >= 0 && nx < this.columns && !this.grid.cells[ny][nx]) {
-                      this.grid.cells[ny][nx] = { glyph: ' ', width: 1, bg: item.inkHalo };
+                    if (ny >= 0 && ny < this.rows && nx >= 0 && nx < this.columns) {
+                      const haloRow = this.grid.ensureRow(ny);
+                      if (!haloRow[nx]) haloRow[nx] = { glyph: ' ', width: 1, bg: item.inkHalo };
                     }
                   }
                 }
@@ -3490,7 +3492,7 @@ export class FrameMono {
 
   snapshot() {
     const grid = new Grid(this.columns, this.rows);
-    grid.cells = this.grid.cells.map((row) => row.map((cell) => (cell ? { ...cell } : null)));
+    grid.cells = this.grid.cells.map((row) => (row ? row.map((cell) => (cell ? { ...cell } : null)) : null));
     for (const { item, el, view } of this.nodes.values()) {
       if (view && item.type === 'scroll') {
         const lines = view.snapshot().split('\n');

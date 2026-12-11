@@ -19,7 +19,7 @@ import {
   removeConsoleFavorite,
 } from './public/modules/console-favorites.js';
 import { HELP_ITEMS, latestHelpId, splitHelpItems } from './public/modules/help.js';
-import { Grid, textWidth } from './public/framemono/grid.js';
+import { Grid, MAX_GRID_COLUMNS, MAX_GRID_ROWS, textWidth } from './public/framemono/grid.js';
 import {
   buildMessageSelectionRegion,
   buildSelectionRowPlans,
@@ -613,10 +613,27 @@ test('server serves entire frontend ES module graph including framemono modules'
   }
 });
 
+test('Grid supports tall virtualized dialogs (>4000 rows) with lazy sparse row allocation', () => {
+  const grid = new Grid(160, 12000);
+  assert.equal(grid.cells.length, 12000);
+  assert.equal(grid.cells[0], null);
+  assert.equal(grid.cells[5000], null);
 
+  grid.write(2, 5000, 'привет мир');
+  grid.fillBg(0, 5001, 4, 1, '#123456');
+  assert.ok(Array.isArray(grid.cells[5000]));
+  assert.equal(grid.cells[5000][2].glyph, 'п');
+  assert.equal(grid.cells[5001][0].bg, '#123456');
+  assert.equal(grid.cells[4999], null);
 
+  grid.erase(2, 5000);
+  assert.equal(grid.cells[5000][2], null);
 
+  grid.clearRange(5000, 5002);
+  assert.equal(grid.cells[5000], null);
+  assert.equal(grid.cells[5001], null);
 
-
-
-
+  assert.throws(() => new Grid(0, 10), RangeError);
+  assert.throws(() => new Grid(MAX_GRID_COLUMNS + 1, 10), RangeError);
+  assert.throws(() => new Grid(10, MAX_GRID_ROWS + 1), RangeError);
+});

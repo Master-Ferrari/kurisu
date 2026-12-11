@@ -191,19 +191,38 @@ export function wrapWords(text, width) {
   return lines;
 }
 
+export const MAX_GRID_COLUMNS = 4000;
+export const MAX_GRID_ROWS = 250000;
+
 export class Grid {
   constructor(columns, rows) {
-    if (![columns, rows].every((n) => Number.isInteger(n) && n > 0 && n <= 4000)) {
-      throw new RangeError('grid dimensions must be integers in 1..4000');
+    if (
+      !Number.isInteger(columns) || columns <= 0 || columns > MAX_GRID_COLUMNS ||
+      !Number.isInteger(rows) || rows <= 0 || rows > MAX_GRID_ROWS
+    ) {
+      throw new RangeError(`grid dimensions must be integers in 1..${MAX_GRID_COLUMNS} x 1..${MAX_GRID_ROWS}`);
     }
     this.columns = columns;
     this.rows = rows;
-    this.cells = Array.from({ length: this.rows }, () => new Array(this.columns).fill(null));
+    this.cells = new Array(this.rows).fill(null);
+  }
+
+  ensureRow(y) {
+    let row = this.cells[y];
+    if (!row) {
+      row = new Array(this.columns).fill(null);
+      this.cells[y] = row;
+    }
+    return row;
   }
 
   clear() {
-    for (let r = 0; r < this.rows; r++) {
-      this.cells[r].fill(null);
+    if (this.rows > 512) {
+      this.cells.fill(null);
+    } else {
+      for (let r = 0; r < this.rows; r++) {
+        if (this.cells[r]) this.cells[r].fill(null);
+      }
     }
     return this;
   }
@@ -211,8 +230,14 @@ export class Grid {
   clearRange(y0, y1) {
     const start = Math.max(0, y0);
     const end = Math.min(this.rows, y1);
-    for (let r = start; r < end; r++) {
-      this.cells[r].fill(null);
+    if (this.rows > 512) {
+      for (let r = start; r < end; r++) {
+        this.cells[r] = null;
+      }
+    } else {
+      for (let r = start; r < end; r++) {
+        if (this.cells[r]) this.cells[r].fill(null);
+      }
     }
     return this;
   }
@@ -231,8 +256,9 @@ export class Grid {
       y0 = Math.max(0, y);
     const x1 = Math.min(this.columns, x + width),
       y1 = Math.min(this.rows, y + height);
+    if (x0 >= x1 || y0 >= y1) return this;
     for (let r = y0; r < y1; r++) {
-      const row = this.cells[r];
+      const row = this.ensureRow(r);
       for (let c = x0; c < x1; c++) {
         const cur = row[c];
         if (cur) cur.bg = bg;
@@ -248,8 +274,9 @@ export class Grid {
     if (!s.length) return this;
     if (isSimpleSingleCell(s)) {
       if (y < 0 || y >= this.rows) return this;
-      const row = this.cells[y];
       const cols = this.columns;
+      if (x >= cols || x + s.length <= 0) return this;
+      const row = this.ensureRow(y);
       const hasBg = style.bg !== undefined;
       for (let i = 0; i < s.length; i++, x++) {
         if (x < 0) continue;
@@ -275,12 +302,13 @@ export class Grid {
       const w = widthOf(g);
       if (!w) continue;
       if (y >= 0 && y < this.rows && x >= 0 && x + w <= this.columns) {
-        const prevBg = this.cells[y][x]?.bg;
+        const row = this.ensureRow(y);
+        const prevBg = row[x]?.bg;
         this.erase(x, y);
         if (w === 2) this.erase(x + 1, y);
         const nextBg = style.bg !== undefined ? style.bg : prevBg;
-        this.cells[y][x] = { glyph: g, width: w, ...style, ...(nextBg ? { bg: nextBg } : { bg: undefined }) };
-        if (w === 2) this.cells[y][x + 1] = { continuation: true };
+        row[x] = { glyph: g, width: w, ...style, ...(nextBg ? { bg: nextBg } : { bg: undefined }) };
+        if (w === 2) row[x + 1] = { continuation: true };
       }
       x += w;
     }
@@ -291,9 +319,11 @@ export class Grid {
     return this.cells
       .map((row) =>
         row
-          .map((c) => (c?.continuation ? '' : c?.glyph ?? ' '))
-          .join('')
-          .trimEnd()
+          ? row
+              .map((c) => (c?.continuation ? '' : c?.glyph ?? ' '))
+              .join('')
+              .trimEnd()
+          : ''
       )
       .join('\n');
   }
