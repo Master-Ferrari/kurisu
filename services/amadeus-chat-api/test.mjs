@@ -6,6 +6,7 @@ import "./test-pane-sheet.mjs";
 import "./test-user-limits.mjs";
 import "./test-subagents.mjs";
 import "./test-plugins.mjs";
+import "./test-wait-for-chat.mjs";
 import assert from "node:assert/strict";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -2119,6 +2120,7 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
     assert.deepEqual(listedTools, [
       "read_chat",
       "send_to_chat",
+      "wait_for_chat",
       "create_chat",
       "list_models",
       "get_chat_info",
@@ -2126,10 +2128,13 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
     ]);
     const readChatToolDef = mcpResponses[0].result.tools.find((t) => t.name === "read_chat");
     const sendChatToolDef = mcpResponses[0].result.tools.find((t) => t.name === "send_to_chat");
+    const waitChatToolDef = mcpResponses[0].result.tools.find((t) => t.name === "wait_for_chat");
     assert.equal(readChatToolDef.annotations?.readOnlyHint, true);
     assert.equal(readChatToolDef.annotations?.openWorldHint, false);
     assert.equal(sendChatToolDef.annotations?.readOnlyHint, false);
     assert.equal(sendChatToolDef.annotations?.openWorldHint, false);
+    assert.equal(waitChatToolDef.annotations?.readOnlyHint, true);
+    assert.equal(waitChatToolDef.annotations?.openWorldHint, false);
 
     // Verify Codex thread config marks internal Amadeus & PC MCP servers as approved under approvalPolicy='never'
     const cdxCfg = buildCodexThreadConfig({
@@ -2138,6 +2143,7 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
     });
     assert.equal(cdxCfg.features?.default_mode_request_user_input, true);
     assert.equal(cdxCfg.mcp_servers.amadeus.default_tools_approval_mode, "approve");
+    assert.equal(cdxCfg.mcp_servers.amadeus.tool_timeout_sec, 7200);
     assert.equal(cdxCfg.mcp_servers.pc.default_tools_approval_mode, "approve");
 
     // 1st call -> full load + chat metadata (activeModel, state)

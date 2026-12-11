@@ -1474,6 +1474,7 @@ export function createAmadeusDb({ dbPath }) {
             }
           : {}),
         ...(diffs.length ? { changedFiles: diffs.map((d) => d.path).filter(Boolean) } : {}),
+        ...(r.status && r.status !== "complete" ? { status: r.status } : {}),
         timestamp: Number(r.created_at || 0),
       });
     }

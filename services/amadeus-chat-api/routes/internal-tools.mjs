@@ -327,7 +327,29 @@ export async function handleInternalToolsRoutes({
 
   const DEFAULT_INLINE_CHAR_BUDGET = 28_000;
   const MAX_AGENT_SEND_HOPS = 2;
-  const DEFAULT_SEND_WAIT_MS = 85_000;
+  const MAX_WAIT_FOR_CHAT_MS = 2 * 60 * 60 * 1000;
+
+  function formatWaitReply(result, { maxChars = DEFAULT_INLINE_CHAR_BUDGET, chatRef = "" } = {}) {
+    if (!result) return null;
+    const rawText = String(result.text || "");
+    const truncated = rawText.length > maxChars;
+    const text = truncated
+      ? `${rawText.slice(0, maxChars)}\n…[ответ обрезан до ${maxChars} из ${rawText.length} симв.; полную версию можно прочесть через read_chat(${chatRef || "ref"})]`
+      : rawText;
+    const changedFiles = Array.isArray(result.changedFiles)
+      ? result.changedFiles.filter(Boolean)
+      : Array.isArray(result.diffs)
+        ? result.diffs.map((d) => d.path).filter(Boolean)
+        : [];
+    return {
+      role: "assistant",
+      text,
+      status: result.status || "complete",
+      ...(result.tools?.length ? { tools: result.tools } : {}),
+      ...(changedFiles.length ? { changedFiles } : {}),
+      ...(truncated ? { truncated: true } : {}),
+    };
+  }
 
   function buildChatStateSummary(sess, { isLegacy = false } = {}) {
     if (!sess) return null;
@@ -923,11 +945,7 @@ export async function handleInternalToolsRoutes({
       }
 
       const waitForReply = Boolean(body.waitForReply ?? body.wait);
-      // Waiting for another AGY turn while an ancestor holds the single slot
-      // would keep the queued turn from starting.
-      const queuedBehindCaller = targetSession.engine === "agy" &&
-        callerChain.some(key => chatOrchestrator.getActiveRun(key)?.engine === "agy");
-      if (!waitForReply || queuedBehindCaller) {
+      if (!waitForReply) {
         const freshTarget = db.getSession(targetSession.key, scope.owner) || targetSession;
         sendJson(res, 200, {
           ok: true,
@@ -935,47 +953,88 @@ export async function handleInternalToolsRoutes({
           waited: false,
           runId: started.runId,
           chat: buildChatStateSummary(freshTarget),
-          hint: queuedBehindCaller || started.queued
-            ? "Сообщение в очереди. Ход начнётся, когда завершится текущий. Проверить ответ можно через read_chat."
-            : "Сообщение доставлено, ход запущен в фоне. Проверить ответ можно через read_chat.",
+          hint: started.queued
+            ? "Сообщение в очереди. Ход начнётся, когда освободится слот. Дождаться полного ответа можно через wait_for_chat или проверить через read_chat."
+            : "Сообщение доставлено, ход запущен в фоне. Дождаться полного ответа можно через wait_for_chat или проверить через read_chat.",
         });
         return true;
       }
 
-      const waitTimeoutMs = Math.max(
-        200,
-        Math.min(
-          DEFAULT_SEND_WAIT_MS,
-          Number(body._testWaitTimeoutMs || DEFAULT_SEND_WAIT_MS) || DEFAULT_SEND_WAIT_MS
-        )
-      );
-      const TIMED_OUT = Symbol("timed_out");
-      let timer = null;
-      const raceRes = await Promise.race([
-        started.completionPromise,
-        new Promise((resolve) => {
-          timer = setTimeout(() => resolve(TIMED_OUT), waitTimeoutMs);
-          timer.unref?.();
-        }),
-      ]).finally(() => {
-        if (timer) clearTimeout(timer);
-      });
+      req.setTimeout(0);
+      res.setTimeout(0);
+      const waitTimeoutMs =
+        body._testWaitTimeoutMs !== undefined
+          ? Math.max(50, Math.min(MAX_WAIT_FOR_CHAT_MS, Number(body._testWaitTimeoutMs) || MAX_WAIT_FOR_CHAT_MS))
+          : MAX_WAIT_FOR_CHAT_MS;
+      const waitAc = new AbortController();
+      const onClientClose = () => {
+        if (!res.writableEnded) waitAc.abort();
+      };
+      req.once("close", onClientClose);
+      let waitRes;
+      try {
+        waitRes = await chatOrchestrator.waitForSession({
+          targetSessionKey: targetSession.key,
+          owner: scope.owner,
+          callerKey,
+          initialPromise: started.completionPromise,
+          signal: waitAc.signal,
+          timeoutMs: waitTimeoutMs,
+        });
+      } finally {
+        req.off("close", onClientClose);
+      }
 
       const freshTarget = db.getSession(targetSession.key, scope.owner) || targetSession;
-      if (raceRes === TIMED_OUT) {
+      if (waitRes.deadlockRisk) {
+        sendJson(res, 200, {
+          ok: true,
+          sent: true,
+          waited: false,
+          runId: started.runId,
+          chat: buildChatStateSummary(freshTarget),
+          hint: "Все параллельные слоты AGY заняты ожидающими диалогами — сообщение поставлено в очередь в фоне, чтобы избежать взаимоблокировки. Проверить ответ можно через wait_for_chat или read_chat.",
+        });
+        return true;
+      }
+      if (waitRes.aborted) {
+        if (!res.writableEnded) {
+          sendJson(res, 200, {
+            ok: false,
+            sent: true,
+            waited: true,
+            completed: false,
+            aborted: true,
+            chat: buildChatStateSummary(freshTarget),
+            error: waitRes.error || "Ожидание прервано.",
+          });
+        }
+        return true;
+      }
+      if (!waitRes.ok) {
+        sendJson(res, 200, {
+          ok: false,
+          sent: true,
+          waited: false,
+          chat: buildChatStateSummary(freshTarget),
+          error: waitRes.error || "Не удалось дождаться ответа.",
+        });
+        return true;
+      }
+      if (waitRes.timedOut) {
         sendJson(res, 200, {
           ok: true,
           sent: true,
           waited: true,
           completed: false,
           chat: buildChatStateSummary(freshTarget),
-          hint: "Целевой диалог принял сообщение и продолжает выполнять ход. Проверь готовый ответ позже через read_chat.",
+          hint: "Целевой диалог принял сообщение и продолжает выполнять ход. Дождаться завершения можно через wait_for_chat или проверить статус через read_chat.",
         });
         return true;
       }
 
-      if (callerKey && raceRes?.seq) {
-        db.setAgentReadCursor(scope.owner, callerKey, freshTarget.chatRef, raceRes.seq);
+      if (callerKey && waitRes.result?.seq) {
+        db.setAgentReadCursor(scope.owner, callerKey, freshTarget.chatRef, waitRes.result.seq);
       }
 
       sendJson(res, 200, {
@@ -984,17 +1043,170 @@ export async function handleInternalToolsRoutes({
         waited: true,
         completed: true,
         chat: buildChatStateSummary(freshTarget),
-        reply: raceRes
-          ? {
-              role: "assistant",
-              text: raceRes.text || "",
-              status: raceRes.status || "complete",
-              ...(raceRes.tools?.length ? { tools: raceRes.tools } : {}),
-              ...(raceRes.diffs?.length
-                ? { changedFiles: raceRes.diffs.map((d) => d.path).filter(Boolean) }
-                : {}),
+        reply: formatWaitReply(waitRes.result, { chatRef: freshTarget.chatRef }),
+      });
+      return true;
+    }
+
+    if (action === "wait") {
+      if (!rawRef) {
+        sendJson(res, 200, { ok: false, error: "Параметр ref обязателен (например amadeus://chat/<id>)." });
+        return true;
+      }
+      if (
+        /amadeus:\/\/legacy\//i.test(rawRef) ||
+        /^legacy:/i.test(rawRef) ||
+        /\bleg_[a-f0-9]{10}\b/i.test(rawRef)
+      ) {
+        sendJson(res, 200, {
+          ok: false,
+          error: "Это архивный диалог v2 (только чтение) — ждать ответ в нём нельзя.",
+        });
+        return true;
+      }
+      const targetSession = db.resolveSessionByAgentRef(scope.owner, rawRef);
+      if (!targetSession) {
+        sendJson(res, 200, {
+          ok: false,
+          error: `Целевой диалог "${rawRef}" не найден или принадлежит другому пользователю.`,
+        });
+        return true;
+      }
+      if (callerKey && targetSession.key === callerKey) {
+        sendJson(res, 200, {
+          ok: false,
+          error: "Нельзя ждать собственный диалог.",
+        });
+        return true;
+      }
+
+      req.setTimeout(0);
+      res.setTimeout(0);
+      const waitTimeoutMs =
+        body._testWaitTimeoutMs !== undefined
+          ? Math.max(50, Math.min(MAX_WAIT_FOR_CHAT_MS, Number(body._testWaitTimeoutMs) || MAX_WAIT_FOR_CHAT_MS))
+          : MAX_WAIT_FOR_CHAT_MS;
+      const waitAc = new AbortController();
+      const onClientClose = () => {
+        if (!res.writableEnded) waitAc.abort();
+      };
+      req.once("close", onClientClose);
+      let waitRes;
+      try {
+        waitRes = await chatOrchestrator.waitForSession({
+          targetSessionKey: targetSession.key,
+          owner: scope.owner,
+          callerKey,
+          signal: waitAc.signal,
+          timeoutMs: waitTimeoutMs,
+        });
+      } finally {
+        req.off("close", onClientClose);
+      }
+
+      const freshTarget = db.getSession(targetSession.key, scope.owner);
+      if (!freshTarget) {
+        if (!res.writableEnded) {
+          sendJson(res, 200, {
+            ok: false,
+            error: "Целевой диалог был удалён во время ожидания.",
+          });
+        }
+        return true;
+      }
+      if (!waitRes.ok) {
+        if (!res.writableEnded) {
+          sendJson(res, 200, {
+            ok: false,
+            ...(waitRes.deadlockRisk ? { busy: true, deadlockRisk: true } : {}),
+            ...(waitRes.aborted ? { aborted: true } : {}),
+            chat: buildChatStateSummary(freshTarget),
+            error: waitRes.error || "Не удалось дождаться завершения диалога.",
+          });
+        }
+        return true;
+      }
+      if (waitRes.timedOut) {
+        sendJson(res, 200, {
+          ok: true,
+          waited: true,
+          completed: false,
+          chat: buildChatStateSummary(freshTarget),
+          hint: "Целевой диалог всё ещё выполняется. Можно вызвать wait_for_chat снова или проверить статус через read_chat.",
+        });
+        return true;
+      }
+
+      if (waitRes.waited) {
+        let replyObj = waitRes.result;
+        if (callerKey) {
+          if (replyObj?.seq) {
+            db.setAgentReadCursor(scope.owner, callerKey, freshTarget.chatRef, replyObj.seq);
+          } else {
+            const msgs = db.getAgentMessagesForSession(freshTarget.key);
+            if (msgs.length > 0) {
+              db.setAgentReadCursor(scope.owner, callerKey, freshTarget.chatRef, msgs[msgs.length - 1].cursorVal);
+              if (!replyObj) {
+                replyObj = [...msgs].reverse().find((m) => m.role === "assistant") || null;
+              }
             }
-          : null,
+          }
+        }
+        sendJson(res, 200, {
+          ok: true,
+          waited: true,
+          completed: true,
+          chat: buildChatStateSummary(freshTarget),
+          reply: formatWaitReply(replyObj, { chatRef: freshTarget.chatRef }),
+        });
+        return true;
+      }
+
+      // Already idle when wait_for_chat was called: return failed queued error or unread/latest assistant reply immediately
+      const failedQueued = chatOrchestrator.queuedTurns
+        .list(freshTarget.key, scope.owner)
+        .find((q) => q.error);
+      if (failedQueued) {
+        sendJson(res, 200, {
+          ok: true,
+          waited: false,
+          completed: true,
+          chat: buildChatStateSummary(freshTarget),
+          reply: {
+            role: "assistant",
+            text: `⚠️ ${failedQueued.error}`,
+            status: "error",
+          },
+        });
+        return true;
+      }
+
+      const allMessages = db.getAgentMessagesForSession(freshTarget.key);
+      const prevCursor = callerKey
+        ? db.getAgentReadCursor(scope.owner, callerKey, freshTarget.chatRef)
+        : 0;
+      const unread = allMessages.filter((m) => m.cursorVal > prevCursor);
+      if (callerKey && allMessages.length > 0) {
+        const lastCur = allMessages[allMessages.length - 1].cursorVal;
+        if (lastCur > prevCursor) {
+          db.setAgentReadCursor(scope.owner, callerKey, freshTarget.chatRef, lastCur);
+        }
+      }
+      const unreadAssistant = [...unread].reverse().find((m) => m.role === "assistant") || null;
+      const fallbackAssistant = unreadAssistant
+        ? null
+        : [...allMessages].reverse().find((m) => m.role === "assistant") || null;
+      const latestReply = unreadAssistant || fallbackAssistant;
+      sendJson(res, 200, {
+        ok: true,
+        waited: false,
+        completed: true,
+        ...(fallbackAssistant ? { alreadyRead: true } : {}),
+        chat: buildChatStateSummary(freshTarget),
+        reply: formatWaitReply(latestReply, { chatRef: freshTarget.chatRef }),
+        ...(!latestReply
+          ? { hint: "Диалог сейчас не выполняется и в нём пока нет ответов ассистента." }
+          : {}),
       });
       return true;
     }

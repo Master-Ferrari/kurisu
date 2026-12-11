@@ -923,6 +923,7 @@ export function createAgyEngine({
       : basePrompt;
 
     const activityHook = { touch: null, pause: null, resume: null };
+    let watchdogHoldCount = 0;
     let lastCheckpointAt = 0;
 
     const collector = {
@@ -953,10 +954,12 @@ export function createAgyEngine({
         activityHook.touch?.();
       },
       pauseWatchdog() {
+        watchdogHoldCount++;
         activityHook.pause?.();
       },
       resumeWatchdog() {
-        activityHook.resume?.();
+        watchdogHoldCount = Math.max(0, watchdogHoldCount - 1);
+        if (watchdogHoldCount === 0) activityHook.resume?.();
       },
       maybeCheckpoint(force = false) {
         const now = Date.now();
@@ -1165,6 +1168,13 @@ export function createAgyEngine({
 
   return {
     name: "agy",
+    maxConcurrency: queue.paths.length,
+    pauseWatchdog(sessionKey) {
+      activeTurns.get(String(sessionKey))?.pauseWatchdog?.();
+    },
+    resumeWatchdog(sessionKey) {
+      activeTurns.get(String(sessionKey))?.resumeWatchdog?.();
+    },
     reserveTurn(controller, work, sessionKey) {
       return queue.submit(slot => work({ slot, controller }), controller.signal, sessionKey);
     },

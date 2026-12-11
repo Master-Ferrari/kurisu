@@ -31,6 +31,8 @@ export function createChatOrchestrator(opts) {
    */
   const activeRuns = new Map();
   const contextReads = new Map();
+  const waitEdges = new Map();
+  const callerWaitAborts = new Map();
   const hasVmAccess = (o) => Boolean(adminService?.getRights?.(o)?.exec);
 
   function getEngine(engineName) {
@@ -950,9 +952,11 @@ export function createChatOrchestrator(opts) {
         if (compact && session.tgMirrorEnabled && failed) {
           await telegramBridge.mirrorMessageAsync(session.key, ownerStr, failed).catch(() => {});
         }
-        return null;
+        return failed || { status: "error", text: errText };
       }
     })();
+
+    liveRun.completionPromise = completionPromise;
 
     return {
       runId,
@@ -963,11 +967,244 @@ export function createChatOrchestrator(opts) {
     };
   }
 
+  function hasWaitCycle(fromKey, targetKey) {
+    if (!fromKey || !targetKey) return false;
+    if (fromKey === targetKey) return true;
+    const visited = new Set();
+    const stack = [targetKey];
+    while (stack.length) {
+      const cur = stack.pop();
+      if (cur === fromKey) return true;
+      if (visited.has(cur)) continue;
+      visited.add(cur);
+      const nextMap = waitEdges.get(cur);
+      if (nextMap) {
+        for (const nextKey of nextMap.keys()) {
+          if (!visited.has(nextKey)) stack.push(nextKey);
+        }
+      }
+    }
+    return false;
+  }
+
+  function getAgyConcurrencyLimit() {
+    if (!agyEngine?.reserveTurn) return Infinity;
+    const cap = Number(agyEngine.maxConcurrency);
+    return Number.isFinite(cap) && cap > 0 ? Math.floor(cap) : 1;
+  }
+
+  function wouldDeadlockAgySlots(callerKey, targetSession) {
+    if (targetSession?.engine !== "agy") return false;
+    if (activeRuns.has(targetSession.key)) return false;
+    const cap = getAgyConcurrencyLimit();
+    if (!Number.isFinite(cap)) return false;
+    const blockedAgy = new Set();
+    for (const [waiterKey, targets] of waitEdges.entries()) {
+      if (targets.size > 0 && activeRuns.get(waiterKey)?.engine === "agy") {
+        blockedAgy.add(waiterKey);
+      }
+    }
+    if (callerKey && activeRuns.get(callerKey)?.engine === "agy") {
+      blockedAgy.add(callerKey);
+    }
+    return blockedAgy.size >= cap;
+  }
+
+  function addWaitEdge(callerKey, targetKey) {
+    if (!callerKey || !targetKey) return;
+    let map = waitEdges.get(callerKey);
+    if (!map) {
+      map = new Map();
+      waitEdges.set(callerKey, map);
+    }
+    map.set(targetKey, (map.get(targetKey) || 0) + 1);
+  }
+
+  function removeWaitEdge(callerKey, targetKey) {
+    if (!callerKey || !targetKey) return;
+    const map = waitEdges.get(callerKey);
+    if (!map) return;
+    const next = (map.get(targetKey) || 0) - 1;
+    if (next <= 0) map.delete(targetKey);
+    else map.set(targetKey, next);
+    if (map.size === 0) waitEdges.delete(callerKey);
+  }
+
+  async function waitForSession({
+    targetSessionKey,
+    owner,
+    callerKey = "",
+    initialPromise = null,
+    signal = null,
+    timeoutMs = 2 * 60 * 60 * 1000,
+  }) {
+    const ownerStr = String(owner);
+    const targetKey = String(targetSessionKey || "");
+    const cleanCaller = String(callerKey || "");
+    const targetSession = db.getSession(targetKey, ownerStr);
+    if (!targetSession) {
+      return { ok: false, error: "Целевой диалог не найден." };
+    }
+    if (cleanCaller && cleanCaller === targetKey) {
+      return { ok: false, error: "Нельзя ждать собственный диалог." };
+    }
+    if (cleanCaller && hasWaitCycle(cleanCaller, targetKey)) {
+      return {
+        ok: false,
+        error: "Ожидание заблокировано: обнаружен цикл взаимного ожидания между диалогами.",
+      };
+    }
+
+    const hasPendingWork = Boolean(
+      initialPromise ||
+      activeRuns.get(targetKey)?.completionPromise ||
+      queuedTurns.getPending(targetKey, ownerStr).length
+    );
+    if (!hasPendingWork) {
+      return { ok: true, waited: false, completed: true, result: null };
+    }
+
+    if (wouldDeadlockAgySlots(cleanCaller, targetSession)) {
+      return {
+        ok: false,
+        deadlockRisk: true,
+        error:
+          "Все параллельные слоты AGY заняты ожидающими диалогами — синхронное ожидание приведёт к взаимоблокировке.",
+      };
+    }
+
+    const waitAbort = new AbortController();
+    const combinedSignal = signal ? AbortSignal.any([signal, waitAbort.signal]) : waitAbort.signal;
+    if (cleanCaller) {
+      let set = callerWaitAborts.get(cleanCaller);
+      if (!set) {
+        set = new Set();
+        callerWaitAborts.set(cleanCaller, set);
+      }
+      set.add(waitAbort);
+      addWaitEdge(cleanCaller, targetKey);
+    }
+
+    const callerRun = cleanCaller ? activeRuns.get(cleanCaller) : null;
+    const callerEngine = callerRun ? getEngine(callerRun.engine) : null;
+    const prevCallerStatus = callerRun?.status || "";
+    if (callerRun) {
+      callerEngine?.pauseWatchdog?.(cleanCaller);
+      const waitStatus = `ожидает ответ: «${targetSession.title || "диалог"}»…`;
+      callerRun.status = waitStatus;
+      eventBus.broadcast(callerRun.owner, "status", {
+        sessionKey: cleanCaller,
+        runId: callerRun.runId,
+        text: waitStatus,
+      });
+    }
+
+    const TIMED_OUT = Symbol("timed_out");
+    const ABORTED = Symbol("aborted");
+    let timer = null;
+    const effectiveTimeoutMs = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0
+      ? Number(timeoutMs)
+      : 0;
+    const timeoutPromise = effectiveTimeoutMs
+      ? new Promise((resolve) => {
+          timer = setTimeout(() => resolve(TIMED_OUT), effectiveTimeoutMs);
+          timer.unref?.();
+        })
+      : null;
+
+    let onAbort = null;
+    const abortPromise = new Promise((resolve) => {
+      if (combinedSignal.aborted) {
+        resolve(ABORTED);
+        return;
+      }
+      onAbort = () => resolve(ABORTED);
+      combinedSignal.addEventListener("abort", onAbort, { once: true });
+    });
+
+    const raceWithControls = (promise) => {
+      const racers = [promise, abortPromise];
+      if (timeoutPromise) racers.push(timeoutPromise);
+      return Promise.race(racers);
+    };
+
+    try {
+      let lastResult = null;
+      if (initialPromise) {
+        const res = await raceWithControls(initialPromise);
+        if (res === TIMED_OUT) return { ok: true, waited: true, completed: false, timedOut: true };
+        if (res === ABORTED) return { ok: false, aborted: true, error: "Ожидание прервано." };
+        lastResult = res;
+      } else {
+        let prevPromise = null;
+        for (;;) {
+          const active = activeRuns.get(targetKey);
+          const nextPromise =
+            active?.completionPromise ||
+            queuedTurns.getPending(targetKey, ownerStr)[0]?.completionPromise ||
+            null;
+          if (!nextPromise || nextPromise === prevPromise) break;
+          if (!active) {
+            const freshSess = db.getSession(targetKey, ownerStr);
+            if (wouldDeadlockAgySlots(cleanCaller, freshSess)) {
+              return {
+                ok: false,
+                deadlockRisk: true,
+                error:
+                  "Все параллельные слоты AGY заняты ожидающими диалогами — синхронное ожидание приведёт к взаимоблокировке.",
+              };
+            }
+          }
+          prevPromise = nextPromise;
+          const res = await raceWithControls(nextPromise);
+          if (res === TIMED_OUT) return { ok: true, waited: true, completed: false, timedOut: true };
+          if (res === ABORTED) return { ok: false, aborted: true, error: "Ожидание прервано." };
+          lastResult = res;
+          if (lastResult?.status === "error" || lastResult?.status === "aborted") {
+            break;
+          }
+        }
+      }
+      return { ok: true, waited: true, completed: true, result: lastResult };
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (onAbort) combinedSignal.removeEventListener("abort", onAbort);
+      if (cleanCaller) {
+        removeWaitEdge(cleanCaller, targetKey);
+        const set = callerWaitAborts.get(cleanCaller);
+        if (set) {
+          set.delete(waitAbort);
+          if (set.size === 0) callerWaitAborts.delete(cleanCaller);
+        }
+      }
+      if (callerRun) {
+        callerEngine?.resumeWatchdog?.(cleanCaller);
+        if (activeRuns.get(cleanCaller) === callerRun) {
+          const restored = prevCallerStatus && !prevCallerStatus.startsWith("ожидает ответ:")
+            ? prevCallerStatus
+            : "думает…";
+          callerRun.status = restored;
+          eventBus.broadcast(callerRun.owner, "status", {
+            sessionKey: cleanCaller,
+            runId: callerRun.runId,
+            text: restored,
+          });
+        }
+      }
+    }
+  }
+
   async function abortTurn(sessionKey, owner, expectedId = "") {
     const sess = db.getSession(sessionKey, owner);
     if (!sess) return false;
     const run = activeRuns.get(sess.key);
     if (expectedId && expectedId !== "active" && expectedId !== run?.runId) return false;
+    const waitSet = callerWaitAborts.get(sess.key);
+    if (waitSet) {
+      for (const ac of [...waitSet]) {
+        try { ac.abort(); } catch {}
+      }
+    }
     if (run) return getEngine(sess.engine).abortTurn(sess.key);
     if (expectedId) return false;
     const [first] = queuedTurns.list(sess.key, owner);
@@ -1184,6 +1421,7 @@ export function createChatOrchestrator(opts) {
     hasAnyActiveRun,
     listActiveRuns,
     startTurn,
+    waitForSession,
     abortTurn,
     answerQuestion,
     forkSession,

@@ -26,6 +26,7 @@ export function buildCodexThreadConfig(workspaceEnv) {
       command: workspaceEnv.mcpAmadeus.command,
       args: workspaceEnv.mcpAmadeus.args,
       env: { ...workspaceEnv.mcpAmadeus.envMap, AMADEUS_CODEX_STEPS: "1" },
+      tool_timeout_sec: 7200,
       default_tools_approval_mode: "approve",
     };
   }
@@ -1096,6 +1097,7 @@ export function createCodexEngine({
       let inactivityTimer = null;
       let maxTimer = null;
       let watchdogPaused = false;
+      let watchdogHoldCount = 0;
       let lastCheckpointAt = 0;
 
       const turnState = {
@@ -1167,10 +1169,13 @@ export function createCodexEngine({
           inactivityTimer.unref?.();
         },
         pauseWatchdog() {
+          watchdogHoldCount++;
           watchdogPaused = true;
           if (inactivityTimer) clearTimeout(inactivityTimer);
         },
         resumeWatchdog() {
+          watchdogHoldCount = Math.max(0, watchdogHoldCount - 1);
+          if (watchdogHoldCount > 0) return;
           watchdogPaused = false;
           this.touchWatchdog();
         },
@@ -1549,6 +1554,12 @@ export function createCodexEngine({
 
   return {
     name: "codex",
+    pauseWatchdog(sessionKey) {
+      activeTurns.get(String(sessionKey))?.pauseWatchdog?.();
+    },
+    resumeWatchdog(sessionKey) {
+      activeTurns.get(String(sessionKey))?.resumeWatchdog?.();
+    },
     isAvailable,
     listModels,
     getRateLimits,

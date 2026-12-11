@@ -49,15 +49,26 @@ const MAX_SEARCH_FILE_BYTES = 512 * 1024;
 const MAX_EXEC_CMD_BYTES = 4096;
 const MAX_EXEC_OUT_CHARS = 32 * 1024;
 
-function callHttpJson(apiUrl, bearerToken, bodyObj, reqTimeout = 25_000) {
+function callHttpJson(apiUrl, bearerToken, bodyObj, reqTimeout = 25_000, { signal = null } = {}) {
   return new Promise((resolve) => {
+    if (signal?.aborted) {
+      return resolve({ ok: false, aborted: true, error: "Request cancelled" });
+    }
     let urlObj;
     try {
       urlObj = new URL(apiUrl);
     } catch {
       return resolve({ ok: false, error: `Invalid API URL: ${apiUrl}` });
     }
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+      resolve(val);
+    };
     const payload = JSON.stringify(bodyObj);
+    const hasTimeout = Number.isFinite(Number(reqTimeout)) && Number(reqTimeout) > 0;
     const req = http.request(
       {
         hostname: urlObj.hostname,
@@ -69,7 +80,7 @@ function callHttpJson(apiUrl, bearerToken, bodyObj, reqTimeout = 25_000) {
           "content-length": Buffer.byteLength(payload),
           authorization: `Bearer ${bearerToken}`,
         },
-        timeout: reqTimeout,
+        ...(hasTimeout ? { timeout: Number(reqTimeout) } : {}),
       },
       (res) => {
         const chunks = [];
@@ -79,22 +90,28 @@ function callHttpJson(apiUrl, bearerToken, bodyObj, reqTimeout = 25_000) {
           try {
             const parsed = JSON.parse(text || "{}");
             if (res.statusCode && res.statusCode >= 400 && parsed.ok === undefined) {
-              resolve({ ok: false, error: parsed.error || `HTTP ${res.statusCode}` });
+              finish({ ok: false, error: parsed.error || `HTTP ${res.statusCode}` });
             } else {
-              resolve(parsed);
+              finish(parsed);
             }
           } catch {
-            resolve({ ok: false, error: `Invalid bridge response (HTTP ${res.statusCode || 0})` });
+            finish({ ok: false, error: `Invalid bridge response (HTTP ${res.statusCode || 0})` });
           }
         });
       }
     );
+    if (!hasTimeout) req.setTimeout(0);
+    const onAbort = () => {
+      req.destroy();
+      finish({ ok: false, aborted: true, error: "Request cancelled" });
+    };
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
     req.on("timeout", () => {
       req.destroy();
-      resolve({ ok: false, error: "Bridge request timed out" });
+      finish({ ok: false, error: "Bridge request timed out" });
     });
     req.on("error", (err) => {
-      resolve({ ok: false, error: `Bridge unavailable: ${err.message}` });
+      finish({ ok: false, error: `Bridge unavailable: ${err.message}` });
     });
     req.write(payload);
     req.end();
@@ -106,11 +123,11 @@ function callPcBridge(tool, args = {}) {
   return callHttpJson(PC_API_URL, PC_TOKEN, { tool, args }, reqTimeout);
 }
 
-function callLegacyChatBridge(args = {}, reqTimeout = 25_000) {
+function callLegacyChatBridge(args = {}, reqTimeout = 25_000, opts = {}) {
   if (!LEGACY_API_URL || !LEGACY_TOKEN) {
     return Promise.resolve({ ok: false, error: "Amadeus chat bridge is not configured" });
   }
-  return callHttpJson(LEGACY_API_URL, LEGACY_TOKEN, args, reqTimeout);
+  return callHttpJson(LEGACY_API_URL, LEGACY_TOKEN, args, reqTimeout, opts);
 }
 
 const STATIC_CLIENT_SOURCE_FILES = [
@@ -772,7 +789,7 @@ const CHAT_REF_TOOL = {
 const SEND_TO_CHAT_TOOL = {
   name: "send_to_chat",
   description:
-    "Send a message into another live Amadeus dialog (amadeus://chat/<id>) belonging to the same user. Set waitForReply=true if you want to wait for that dialog's agent to finish answering and receive its reply directly; leave waitForReply=false to trigger the turn in the background and check later via read_chat.",
+    "Send a message into another live Amadeus dialog (amadeus://chat/<id>) belonging to the same user. Set waitForReply=true to passively wait until that dialog finishes answering (or errors/aborts) and receive its reply directly; leave waitForReply=false to run in the background and wait later via wait_for_chat or check via read_chat.",
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   inputSchema: {
     type: "object",
@@ -789,7 +806,25 @@ const SEND_TO_CHAT_TOOL = {
       waitForReply: {
         type: "boolean",
         description:
-          "If true, wait for the target dialog's agent to reply and return its response. If false (default), start asynchronously and return immediately.",
+          "If true, passively wait until the target dialog's agent finishes answering (or errors/aborts) and return its reply. If false (default), start asynchronously and return immediately.",
+      },
+    },
+  },
+};
+
+const WAIT_FOR_CHAT_TOOL = {
+  name: "wait_for_chat",
+  description:
+    "Passively wait (blocking, no polling or timers) until another live Amadeus dialog (amadeus://chat/<id>) finishes its running or queued turn (or errors/aborts), then return its final reply and advance your read cursor. If the dialog is already idle, returns immediately with its latest unread reply.",
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  inputSchema: {
+    type: "object",
+    required: ["ref"],
+    additionalProperties: false,
+    properties: {
+      ref: {
+        type: "string",
+        description: "Target live dialog reference URI (amadeus://chat/<id>)",
       },
     },
   },
@@ -870,6 +905,7 @@ const engineParameter = { type: "string", enum: ["codex", "agy"] };
 const INTER_CHAT_TOOLS = [
   CHAT_REF_TOOL,
   SEND_TO_CHAT_TOOL,
+  WAIT_FOR_CHAT_TOOL,
   {
     name: "create_chat",
     description: "Create a separate Amadeus dialog with empty history. Returns chat.ref. Project, engine and model default to the caller's. Include all necessary context in the optional first message.",
@@ -882,7 +918,7 @@ const INTER_CHAT_TOOLS = [
         engine: engineParameter,
         model: { type: "string", minLength: 1, description: "Model ID. Switching engines selects the new engine's default unless specified." },
         message: { type: "string", minLength: 1, description: "First message. Omit to leave the chat empty." },
-        waitForReply: { type: "boolean", description: "With message, wait for the first reply. Defaults to background execution." },
+        waitForReply: { type: "boolean", description: "With message, passively wait until the first reply completes (or errors/aborts). Defaults to background execution." },
       },
     },
   },
@@ -1092,11 +1128,57 @@ const TOOL_ALIASES = {
   amadeus_read_legacy_chat: "read_chat",
   amadeus_send_to_chat: "send_to_chat",
   send_chat: "send_to_chat",
+  amadeus_wait_for_chat: "wait_for_chat",
+  wait_chat: "wait_for_chat",
 };
 const VALID_TOOLS = new Set(ACTIVE_TOOLS.map((t) => t.name));
 
 function send(msg) {
   process.stdout.write(JSON.stringify(msg) + "\n");
+}
+
+const activeRequests = new Map();
+const cancelledRequests = new Set();
+
+function abortAllRequests() {
+  for (const ac of activeRequests.values()) {
+    try { ac.abort(); } catch {}
+  }
+  activeRequests.clear();
+}
+process.on("SIGTERM", () => {
+  abortAllRequests();
+  process.exit(0);
+});
+process.on("SIGINT", () => {
+  abortAllRequests();
+  process.exit(0);
+});
+
+async function withWaitProgress(progressToken, fn) {
+  if (progressToken === undefined || progressToken === null) {
+    return fn();
+  }
+  let step = 0;
+  const interval = setInterval(() => {
+    try {
+      send({
+        jsonrpc: "2.0",
+        method: "notifications/progress",
+        params: {
+          progressToken,
+          progress: ++step,
+          message: "waiting for dialog completion",
+        },
+      });
+    } catch {}
+  }, 20_000);
+  interval.unref?.();
+  try {
+    return await fn();
+  } finally {
+    clearInterval(interval);
+  }
 }
 
 let inFlight = 0;
@@ -1121,9 +1203,27 @@ rl.on("line", (line) => {
     return;
   }
   const { id, method, params } = req;
+  if (method === "notifications/cancelled") {
+    const reqId = params?.requestId;
+    if (reqId !== undefined && reqId !== null) {
+      const key = String(reqId);
+      const ac = activeRequests.get(key);
+      if (ac) ac.abort();
+      else cancelledRequests.add(key);
+    }
+    return;
+  }
   if (id === undefined || id === null) return; // Notification
+  if (method === "ping") {
+    send({ jsonrpc: "2.0", id, result: {} });
+    return;
+  }
   inFlight++;
+  const reqKey = String(id);
   lineQueue = lineQueue.then(async () => {
+    if (cancelledRequests.delete(reqKey)) return;
+    const reqAc = new AbortController();
+    activeRequests.set(reqKey, reqAc);
     try {
       if (method === "initialize") {
         send({
@@ -1137,10 +1237,6 @@ rl.on("line", (line) => {
         });
         return;
       }
-      if (method === "ping") {
-        send({ jsonrpc: "2.0", id, result: {} });
-        return;
-      }
       if (method === "tools/list") {
         send({ jsonrpc: "2.0", id, result: { tools: ACTIVE_TOOLS } });
         return;
@@ -1149,6 +1245,7 @@ rl.on("line", (line) => {
         const rawName = String(params?.name || "");
         const name = TOOL_ALIASES[rawName] || rawName;
         const args = params?.arguments && typeof params.arguments === "object" ? params.arguments : {};
+        const progressToken = params?._meta?.progressToken;
         if (!VALID_TOOLS.has(name)) {
           send({ jsonrpc: "2.0", id, error: { code: -32601, message: `Unknown tool: ${rawName}` } });
           return;
@@ -1170,7 +1267,7 @@ rl.on("line", (line) => {
           );
           payload = valid ? { ok: true } : { ok: false, error: "Expected steps with a title and status." };
         } else if (name === "read_chat") {
-          payload = await callLegacyChatBridge({ ...args, action: "read" }, 25_000);
+          payload = await callLegacyChatBridge({ ...args, action: "read" }, 25_000, { signal: reqAc.signal });
         } else if (
           name === "list_client_files" ||
           name === "read_client_file" ||
@@ -1193,12 +1290,19 @@ rl.on("line", (line) => {
           name === "remove_plugin"
         ) {
           payload = await callLegacyChatBridge({ ...args, action: name });
+        } else if (name === "wait_for_chat") {
+          payload = await withWaitProgress(progressToken, () =>
+            callLegacyChatBridge({ ...args, action: "wait" }, 0, { signal: reqAc.signal })
+          );
         } else if (name === "send_to_chat" || name === "create_chat") {
           const wantsWait = Boolean(args.waitForReply ?? args.wait);
-          payload = await callLegacyChatBridge(
-            { ...args, action: name === "create_chat" ? name : "send" },
-            (wantsWait ? 95_000 : 25_000) + (name === "create_chat" ? 30_000 : 0)
-          );
+          const runCall = () =>
+            callLegacyChatBridge(
+              { ...args, action: name === "create_chat" ? name : "send" },
+              wantsWait ? 0 : name === "create_chat" ? 55_000 : 25_000,
+              { signal: reqAc.signal }
+            );
+          payload = wantsWait ? await withWaitProgress(progressToken, runCall) : await runCall();
         } else if (PC_API_URL && PC_TOKEN) {
           payload = await callPcBridge(name, args);
         } else {
@@ -1210,6 +1314,7 @@ rl.on("line", (line) => {
           else if (name === "search") payload = await toolSearch(args);
           else if (name === "exec") payload = await toolExec(args);
         }
+        if (reqAc.signal.aborted) return;
         send({
           jsonrpc: "2.0",
           id,
@@ -1222,8 +1327,10 @@ rl.on("line", (line) => {
       }
       send({ jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${method}` } });
     } catch (err) {
+      if (reqAc.signal.aborted) return;
       send({ jsonrpc: "2.0", id, error: { code: -32000, message: err instanceof Error ? err.message : String(err) } });
     } finally {
+      activeRequests.delete(reqKey);
       inFlight--;
       maybeExit();
     }

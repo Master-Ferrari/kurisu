@@ -31,6 +31,12 @@ export function createQueuedTurns({ db, engine, start, describe, notify }) {
     return records(key, owner).map(r => ({ ...r.item, error: r.error }));
   }
 
+  function getPending(key, owner) {
+    return records(key, owner)
+      .filter(r => !r.error)
+      .map(r => ({ id: r.item.id, completionPromise: r.completion.promise }));
+  }
+
   function register(row, request) {
     const record = {
       request, position: Number(row.position), error: row.error || "",
@@ -64,7 +70,7 @@ export function createQueuedTurns({ db, engine, start, describe, notify }) {
       r.ticket = null;
       r.error = err.message || "не удалось запустить ход";
       sql.prepare("UPDATE queued_turns SET error = ? WHERE id = ?").run(r.error, r.item.id);
-      r.completion.resolve(null);
+      r.completion.resolve({ status: "error", text: `⚠️ ${r.error}`, errorMessage: r.error, queuedError: true });
       notify(r.request);
     });
   }
@@ -88,7 +94,7 @@ export function createQueuedTurns({ db, engine, start, describe, notify }) {
       if (!remove.run(id).changes) return false;
       waiting.delete(id);
       r.ticket?.controller.abort();
-      r.completion.resolve(null);
+      r.completion.resolve({ status: "aborted", text: "_(отменено в очереди)_", cancelledInQueue: true });
     } else if (action === "send") {
       if (r.error) {
         const row = sql.prepare("UPDATE queued_turns SET error = '', position = (SELECT MAX(position)+1 FROM queued_turns) WHERE id = ? RETURNING position").get(id);
@@ -126,5 +132,5 @@ export function createQueuedTurns({ db, engine, start, describe, notify }) {
     for (const r of records(key, owner)) change(key, owner, r.item.id, "cancel");
   }
 
-  return { enqueue, list, change, discard, resume, stop() { stopped = true; } };
+  return { enqueue, list, getPending, change, discard, resume, stop() { stopped = true; } };
 }
