@@ -25,6 +25,7 @@ type pendingPcApproval struct {
 }
 
 type App struct {
+	plugins      pluginSessions
 	ctx          context.Context
 	cfg          localConfig
 	httpClient   *http.Client
@@ -100,6 +101,7 @@ func (a *App) domReady(ctx context.Context) {
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	a.plugins.shutdown()
 	a.mcpWatchMu.Lock()
 	if a.mcpWatchCancel != nil {
 		a.mcpWatchCancel()
@@ -248,7 +250,7 @@ func (a *App) consumeSSEOnce(ctx context.Context) error {
 	return scanner.Err()
 }
 
-const appVersion = "2.3.7"
+const appVersion = "2.4.0"
 
 func (a *App) GetAppVersion() string {
 	return appVersion
