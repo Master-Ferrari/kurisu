@@ -51,12 +51,13 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val APP_URL = "https://amadeus.master-ferrari.com/app/"
         private const val APP_HOST = "amadeus.master-ferrari.com"
-        private const val APP_VERSION = "2.1.2"
+        private const val APP_VERSION = "2.2.0"
         private const val DEFAULT_BG = "#130E20"
         private const val NOTIF_CHANNEL_ID = "amadeus_alerts"
     }
 
     private lateinit var rootLayout: FrameLayout
+    private val pluginViews by lazy { PluginViews(this, rootLayout) }
     private lateinit var webView: WebView
     private lateinit var offlineOverlay: LinearLayout
     private val showVpnHint = Runnable { offlineOverlay.visibility = View.VISIBLE }
@@ -250,10 +251,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         wv.addJavascriptInterface(AndroidBridge(), "AmadeusAndroid")
+        pluginViews.install(wv)
 
         wv.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                 super.onPageStarted(view, url, favicon)
+                pluginViews.clear()
                 lastMainFrameFailed = false
             }
 
@@ -499,6 +502,7 @@ class MainActivity : AppCompatActivity() {
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
         webView.removeCallbacks(showVpnHint)
+        pluginViews.clear()
         webView.destroy()
         super.onDestroy()
     }

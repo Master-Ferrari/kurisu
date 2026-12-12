@@ -45,6 +45,7 @@ struct AmadeusWebView: UIViewRepresentable {
         config.defaultWebpagePreferences.allowsContentJavaScript = true
         config.websiteDataStore = .default()
         config.userContentController.add(context.coordinator, name: "amadeusIos")
+        config.userContentController.addScriptMessageHandler(context.coordinator.pluginViews, contentWorld: .page, name: "amadeusViews")
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
@@ -56,7 +57,7 @@ struct AmadeusWebView: UIViewRepresentable {
         webView.scrollView.bounces = false
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.allowsBackForwardNavigationGestures = false
-        webView.customUserAgent = (webView.value(forKey: "userAgent") as? String ?? "") + " AmadeusIOS/2.1.2"
+        webView.customUserAgent = (webView.value(forKey: "userAgent") as? String ?? "") + " AmadeusIOS/2.2.0"
 
         state.webView = webView
         webView.load(URLRequest(url: APP_URL))
@@ -67,6 +68,7 @@ struct AmadeusWebView: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate {
         let state: AmadeusWebState
+        let pluginViews = PluginViews()
         private var downloadDestination: URL?
         private var hintTimer: Timer?
         private var loadingNavigation: WKNavigation?
@@ -171,6 +173,7 @@ struct AmadeusWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            pluginViews.clear()
             loadingNavigation = navigation
             state.showVpnHint = false
             hintTimer?.invalidate()
