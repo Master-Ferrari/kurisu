@@ -3,6 +3,18 @@
 // so returning users automatically see the modal again with a "новое" section.
 export const HELP_ITEMS = Object.freeze([
   Object.freeze({
+    id: 9,
+    text: 'в .exe и .dmg амадеус вшиты токены под ваш акк. имейте ввиду',
+  }),
+  Object.freeze({
+    id: 10,
+    text: 'Ы',
+  }),
+  Object.freeze({
+    id: 11,
+    text: 'вы можете делать свои моды и плагины. это короче нужно зайти в списке диалогов в (плагины), скопировать промпт себе в чат и (*!*) подключить в этом чате мсп "plugins"',
+  }),
+  Object.freeze({
     id: 5,
     text: 'в мобильном приложении можно зумить и свайпать',
   }),
