@@ -122,6 +122,58 @@ test("plugin descriptions persist on disk, can be cleared, and reject invalid up
   assert.equal(reload.get(plugin.id).description, "");
 });
 
+function checkPluginCards(items, width, count) {
+  const boxes = items.filter(i => i.type === 'box');
+  assert.equal(boxes.length, count);
+  const images = items.filter(i => i.type === 'image');
+  assert.equal(images.length, count);
+  assert.equal(new Set(images.map(i => i.src)).size, count);
+  for (const image of images) assert.match(image.src, /^data:image\/svg\+xml/);
+  let bottom = 0;
+  for (const box of boxes) {
+    assert.ok(box.y >= bottom && box.x >= 1 && box.x + box.width <= width - 3, box.id);
+    bottom = box.y + box.height;
+  }
+  const occupied = new Set();
+  for (const item of items) {
+    if (item.type === 'box' || item.id === 'plg-local-header') continue;
+    const box = boxes.find(b => b.y < item.y && item.y < b.y + b.height - 1);
+    assert.ok(box, item.id);
+    const end = item.x + (item.width ?? textWidth(item.text));
+    assert.ok(item.x > box.x && end <= box.x + box.width - 1, item.id);
+    for (let y = item.y; y < item.y + (item.height ?? 1); y++) {
+      assert.ok(y < box.y + box.height - 1 && !box.dividers.includes(y - box.y), item.id);
+      for (let x = item.x; x < end; x++) {
+        const cell = y * width + x;
+        assert.ok(!occupied.has(cell), item.id + ' overlaps at width ' + width);
+        occupied.add(cell);
+      }
+    }
+  }
+}
+
+test("plugin cards have stable covers and reflow across split panes and confirmations", () => {
+  const rows = ['browser', 'localhost', 'personal-mascot', 'provider-limits-footer', 'local-demo'].map((id, i) => ({
+    id, name: 'пример плагина', description: 'пример '.repeat(50), enabled: true, saved: true,
+    hasUpdate: true, canUnpublish: i < 4, localOnly: i === 4,
+    issue: i === 1 ? { setup: true, message: 'нужно завершить установку' } : null,
+  }));
+  const ctx = { draw() {}, pluginRuntime: { state: {}, getUnifiedList: () => rows } };
+  let covers;
+  for (const w of [22, 26, 30, 38, 42, 49, 50, 68, 81, 82, 110, 137]) {
+    const pane = {};
+    const render = () => buildPluginsPaneItems(ctx, pane, w, 24).find(i => i.id === 'scroll-plugins').items;
+    const items = render();
+    checkPluginCards(items, w, rows.length);
+    const current = items.filter(i => i.type === 'image').map(i => i.src);
+    if (covers) assert.deepEqual(current, covers);
+    covers = current;
+    items.find(i => i.id === 'plg-unpub-browser').onActivate();
+    checkPluginCards(render(), w, rows.length);
+    assert.ok(render().some(i => i.id === 'plg-confirm-browser'));
+  }
+});
+
 test("plugin descriptions expand per pane without installing or overlapping actions", () => {
   const rows = [
     { id: "demo", name: "тест", installed: true, enabled: true, hasUpdate: true },
@@ -135,23 +187,19 @@ test("plugin descriptions expand per pane without installing or overlapping acti
     assert.equal(button("other").text, "[описание]");
     button("other").onActivate();
     assert.equal(button("other").text, "[свернуть]");
-    assert.ok(render().some(i => i.text === "цвета чата"));
-    assert.ok(!render({}).some(i => i.text === "цвета чата"));
-    const edges = new Map();
-    for (const item of render()) {
-      assert.ok(item.x >= (edges.get(item.y) || 1), item.id);
-      const end = item.x + (item.width ?? textWidth(item.text));
-      assert.ok(end <= w - 3, item.id);
-      edges.set(item.y, end);
-    }
+    const fullText = items => items.filter(i => i.id.startsWith('plg-description-')).map(i => i.text).join('');
+    assert.equal(fullText(render()), rows[1].description.replace('\n', ''));
+    assert.equal(fullText(render({})), '');
+    assert.ok(render({}).some(i => i.text?.startsWith('цвета чата')));
+    checkPluginCards(render(), w, rows.length);
     button("other").onActivate();
-    assert.ok(!render().some(i => i.text === "цвета чата"));
+    assert.equal(fullText(render()), '');
     button("demo").onActivate();
     assert.ok(render().some(i => i.text?.startsWith("описание пока")));
   }
 });
 
-test("unrestricted JS plugin runtime hot-reloads, cleans up hooks, targets sender clientId, and renders minimal list UI", async () => {
+test("unrestricted JS plugin runtime hot-reloads, cleans up hooks, targets sender clientId, and renders plugin cards", async () => {
   const store = new Map();
   const prevStorage = globalThis.localStorage;
   globalThis.localStorage = {

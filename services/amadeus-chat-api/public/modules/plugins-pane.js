@@ -1,5 +1,6 @@
 import { fitText, textWidth, wrapWords } from '../framemono/grid.js';
 import { PALETTE } from './constants.js';
+import { pluginThumbnail } from './plugin-thumbnails.js';
 import { formatDateTimeFull } from './formatters.js';
 
 export const PLUGIN_AGENT_PROMPT = [
@@ -12,6 +13,120 @@ export const PLUGIN_AGENT_PROMPT = [
   '- `publish_plugin` — опубликовать или обновить плагин на общей площадке (только по моей просьбе);',
   '- `remove_plugin` — убрать плагин локально или с площадки.',
 ].join('\n');
+
+// FrameMono coordinates are character cells. The thumbnail is about twice as
+// wide as it is tall in pixels, with a compact crop for split panes.
+function pluginCard(items, row, buttons, top, width, expanded, prompt) {
+  const { id } = row;
+  const left = 3;
+  const available = width - 4;
+  const wide = available >= 74;
+  const compact = available < 42;
+  const imageW = wide ? 18 : compact ? (available < 24 ? 6 : 9) : 14;
+  const imageH = wide ? 4 : compact ? 2 : 3;
+  const infoX = left + imageW + (compact ? 1 : 2);
+  const actionW = wide ? 26 : available;
+  const side = wide && !prompt;
+  const infoW = left + available - infoX - (side ? actionW + 3 : 0);
+  const first = top + 1;
+  const box = {
+    id: `plg-card-${id}`, type: 'box', x: 1, y: top, width,
+    color: PALETTE.line, bg: PALETTE.cardBg, dividers: [],
+  };
+  items.push(box, {
+    id: `plg-thumb-${id}`, type: 'image', x: left, y: first,
+    width: imageW, height: imageH, src: pluginThumbnail(id), fit: 'cover', label: row.name,
+  });
+
+  const text = (key, x, y, w, value, color) => items.push({
+    id: `plg-${key}-${id}`, type: 'text', x, y, width: w, text: fitText(value, w, true), color,
+  });
+  const state = row.issue ? 'не готов' : row.starting ? 'запуск' : row.hasUpdate ? 'есть обновление'
+    : row.enabled ? 'включён' : row.saved || row.installed ? 'выключен' : '';
+  const status = state ? '  · ' + state : '';
+  const room = infoW - textWidth(row.name);
+  const suffix = !compact && room >= textWidth(status) ? status : '';
+  items.push({
+    id: `plg-lbl-${id}`, type: 'rich', x: infoX, y: first, width: infoW,
+    runs: [
+      { text: fitText(row.name, infoW, true), color: PALETTE.positive },
+      { text: suffix, color: PALETTE.muted },
+    ],
+  });
+  const author = row.authorName || '—';
+  const date = formatDateTimeFull(row.updatedAt);
+  const meta = author + ' · ' + date;
+  const description = row.description || 'описание пока не добавлено';
+  let y = first + imageH;
+  if (compact) {
+    text('author', infoX, first + 1, infoW, author, PALETTE.muted);
+    const stamp = date + (textWidth(date + status) <= available ? status : '');
+    text('date', left, y++, available, stamp, PALETTE.muted);
+  }
+
+  const lines = (key, value, color) => {
+    wrapWords(value, available).forEach((line, i) => text(key + '-' + i, left, y++, available, line, color));
+  };
+  const preview = description.replace(/\s+/g, ' ').trim();
+  if (!compact) {
+    if (prompt || (expanded && side)) {
+      const parts = wrapWords(prompt || description, infoW);
+      const key = prompt ? 'prompt-' : 'description-';
+      parts.forEach((line, i) => text(key + i, infoX, first + 1 + i, infoW, line, PALETTE.foreground));
+      y = Math.max(y, first + parts.length + 2);
+    } else if (!expanded) {
+      const parts = wrapWords(preview, infoW);
+      if (wide) text('summary', infoX, first + 1, infoW, parts.shift(), PALETTE.foreground);
+      text('preview', infoX, y - 2, infoW, parts.join(' '), PALETTE.foreground);
+    } else {
+      text('author', infoX, first + 1, infoW, author, PALETTE.muted);
+    }
+    text('meta', infoX, y - 1, infoW, expanded && !side && !prompt ? date : meta, PALETTE.muted);
+  } else if (prompt) {
+    lines('prompt', prompt, PALETTE.foreground);
+  } else if (!expanded) {
+    text('preview', left, y++, available, preview, PALETTE.foreground);
+  }
+
+  // Stack the controls below the summary on small screens and during confirmation.
+  if (!side) box.dividers.push(y++ - top);
+  const actionX = side ? left + available - actionW : left;
+  let by = side ? first : y;
+  let group = [], used = 0;
+  function flush() {
+    let x = actionX + (side ? actionW - used : 0);
+    for (const b of group) {
+      items.push({ ...b, type: 'button', x, y: by,
+        color: !b.disabled && b.intent === 'positive' ? PALETTE.positive : PALETTE.muted,
+        hoverColor: PALETTE.positive });
+      x += textWidth(b.text) + 1;
+    }
+    by++;
+    group = [];
+    used = 0;
+  }
+  for (const b of buttons) {
+    const bw = textWidth(b.text);
+    if (used && used + 1 + bw > actionW) flush();
+    used += (used ? 1 : 0) + bw;
+    group.push(b);
+  }
+  flush();
+  y = Math.max(y, by);
+  if (side) items.push({
+    id: `plg-separator-${id}`, type: 'vline', x: actionX - 2, y: first,
+    width: 1, height: y - first, color: PALETTE.line,
+  });
+  if (!prompt && row.issue) {
+    lines('issue', (row.issue.setup ? 'не готов · ' : 'ошибка запуска · ') + row.issue.message, PALETTE.muted);
+  }
+  if (expanded && !side && !prompt) {
+    box.dividers.push(y++ - top);
+    lines('description', description, PALETTE.foreground);
+  }
+  box.height = y - top + 1;
+  return y + 1;
+}
 
 export function buildPluginsPaneItems(
   ctx,
@@ -149,6 +264,7 @@ export function buildPluginsPaneItems(
         pane.pluginAction = { action, id: row.id, version: row.version, sha256: row.sha256 };
         ctx.draw();
       };
+      const buttonWidth = innerW - 4;
       const busy = pState.changingId === row.id;
       const isInstalling = pState.installingId === row.id;
       const expanded = pane.pluginDescriptionId === row.id;
@@ -183,7 +299,7 @@ export function buildPluginsPaneItems(
         btns.push({
           id: `plg-tgl-${row.id}`,
           text: row.starting ? '[запуск…]' : row.issue?.setup
-            ? (innerW >= 21 ? '[завершить установку]' : '[настроить]')
+            ? (buttonWidth >= 21 ? '[завершить установку]' : '[настроить]')
             : row.issue ? '[повторить]' : row.enabled ? '[выкл]' : '[вкл]',
           disabled: row.starting,
           intent: !row.enabled ? 'positive' : undefined,
@@ -191,7 +307,7 @@ export function buildPluginsPaneItems(
         });
         btns.push({
           id: `plg-rm-${row.id}`,
-          text: innerW >= textWidth('[удалить с устройства]') ? '[удалить с устройства]' : '[с устройства]',
+          text: buttonWidth >= textWidth('[удалить с устройства]') ? '[удалить с устройства]' : '[с устройства]',
           label: 'удалить с устройства',
           intent: 'danger',
           disabled: busy,
@@ -207,7 +323,7 @@ export function buildPluginsPaneItems(
       } else if (row.canUnpublish) {
         btns.push({
           id: `plg-unpub-${row.id}`,
-          text: innerW >= textWidth('[удалить из общего списка]') ? '[удалить из общего списка]' : '[из общего списка]',
+          text: buttonWidth >= textWidth('[удалить из общего списка]') ? '[удалить из общего списка]' : buttonWidth >= 18 ? '[из общего списка]' : '[из каталога]',
           label: 'удалить из общего списка', intent: 'danger',
           disabled: Boolean(pState.changingId), onActivate: () => ask('unpublish'),
         });
@@ -236,88 +352,10 @@ export function buildPluginsPaneItems(
         });
       }
 
-      const btnsW = btns.reduce((sum, b, idx) => sum + textWidth(b.text) + (idx > 0 ? 1 : 0), 0);
-      const dateStr = formatDateTimeFull(row.updatedAt);
-      const authorStr = row.authorName || '—';
-      const metaTail = ` · ${authorStr} · ${dateStr}`;
-      const nameColor = saved ? (row.enabled ? PALETTE.positive : PALETTE.muted) : PALETTE.foreground;
-
-      const singleLineAvailW = innerW - btnsW - 2;
-      if (!confirming && singleLineAvailW >= 22) {
-        const nameFitted = fitText(row.name, Math.max(6, singleLineAvailW - Math.min(textWidth(metaTail), 22)), true);
-        const tailAvail = Math.max(1, singleLineAvailW - textWidth(nameFitted));
-        scrollItems.push({
-          id: `plg-lbl-${row.id}`,
-          type: 'rich',
-          x: 1,
-          y: cy,
-          width: singleLineAvailW,
-          runs: [
-            { text: nameFitted, color: nameColor },
-            { text: fitText(metaTail, tailAvail, true), color: PALETTE.muted },
-          ],
-        });
-        let bx = 1 + innerW - btnsW;
-        for (const b of btns) {
-          scrollItems.push({ ...b, type: 'button', x: bx, y: cy });
-          bx += textWidth(b.text) + 1;
-        }
-        cy++;
-      } else {
-        const nameFitted = fitText(row.name, Math.max(6, innerW - Math.min(textWidth(metaTail), 16)), true);
-        const tailAvail = Math.max(1, innerW - textWidth(nameFitted));
-        scrollItems.push({
-          id: `plg-lbl-${row.id}`,
-          type: 'rich',
-          x: 1,
-          y: cy++,
-          width: innerW,
-          runs: [
-            { text: nameFitted, color: nameColor },
-            { text: fitText(metaTail, tailAvail, true), color: PALETTE.muted },
-          ],
-        });
-        if (confirming) {
-          const prompt = action === 'publish' ? 'опубликовать код для всех пользователей Amadeus?'
-            : action === 'unpublish' ? 'удалить из общего списка? установленные копии останутся на устройствах.'
-            : row.localOnly ? 'удалить локальный плагин? его кода нет в общем списке.' : 'удалить только с этого устройства?';
-          wrapWords(prompt, innerW).forEach((text, i) => scrollItems.push({
-            id: `plg-prompt-${row.id}-${i}`, type: 'text', x: 1, y: cy++, width: innerW, text, color: PALETTE.muted,
-          }));
-        }
-        let bx = 1;
-        for (const b of btns) {
-          const bw = textWidth(b.text);
-          if (bx > 1 && bx + bw > 1 + innerW) {
-            cy++;
-            bx = 1;
-          }
-          scrollItems.push({ ...b, type: 'button', x: bx, y: cy });
-          bx += bw + 1;
-        }
-        cy++;
-      }
-
-      if (row.issue && !confirming) {
-        const status = row.issue.setup ? 'не готов · ' : 'ошибка запуска · ';
-        wrapWords(status + row.issue.message, innerW - 2).forEach((text, i) => scrollItems.push({
-          id: `plg-issue-${row.id}-${i}`, type: 'text', x: 3, y: cy++,
-          width: innerW - 2, text, color: PALETTE.muted,
-        }));
-      }
-
-      if (expanded) {
-        const lines = wrapWords(row.description || 'описание пока не добавлено', innerW - 2);
-        lines.forEach((text, i) => scrollItems.push({
-          id: `plg-description-${row.id}-${i}`,
-          type: 'text',
-          x: 3,
-          y: cy++,
-          width: innerW - 2,
-          text,
-          color: PALETTE.muted,
-        }));
-      }
+      const prompt = !confirming ? '' : action === 'publish' ? 'опубликовать код для всех пользователей Amadeus?'
+        : action === 'unpublish' ? 'удалить из общего списка? установленные копии останутся на устройствах.'
+        : row.localOnly ? 'удалить локальный плагин? его кода нет в общем списке.' : 'удалить только с этого устройства?';
+      cy = pluginCard(scrollItems, row, btns, cy, innerW, expanded, prompt);
     }
   }
 
