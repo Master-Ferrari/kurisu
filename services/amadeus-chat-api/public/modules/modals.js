@@ -1422,14 +1422,14 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       });
     };
 
-    if (showNewSection && regularItems.length) {
+    if (showNewSection) {
       scrollItems.push({
         id: 'help-hdr-new',
         type: 'text',
         x: 1,
         y: ry++,
         width: contentW,
-        text: 'новенькое',
+        text: 'НОВОЕ',
         color: PALETTE.positive,
       });
       ry++;
