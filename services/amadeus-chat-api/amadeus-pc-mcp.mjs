@@ -954,7 +954,7 @@ const PLUGIN_TOOLS = [
   {
     name: "list_plugins",
     description:
-      "List plugins published in the shared Amadeus catalog (id, name, author, updatedAt), or pass id to also read a published plugin's JS source code.",
+      "List plugins published in the shared Amadeus catalog (id, name, description, author, updatedAt), or pass id to also read a published plugin's JS source code.",
     annotations: { readOnlyHint: true, openWorldHint: false },
     inputSchema: {
       type: "object",
@@ -976,6 +976,7 @@ const PLUGIN_TOOLS = [
       properties: {
         id: { type: "string", description: "Plugin slug id (2..40 chars: a-z, 0-9, -, _)." },
         name: { type: "string", description: "Display name (lowercase or ALL CAPS, no parentheses)." },
+        description: { type: "string", maxLength: 2000, description: "Plain text for the plugin browser. Explain what the plugin does and how to use it. Lowercase or ALL CAPS, no brackets. Omit on updates to keep the description." },
         code: { type: "string", description: "Full ES module JS code. Omit to install an existing plugin by id from the catalog." },
         enabled: { type: "boolean", description: "Whether the plugin is active after applying (default true)." },
       },
@@ -993,6 +994,7 @@ const PLUGIN_TOOLS = [
       properties: {
         id: { type: "string", description: "Plugin slug id (2..40 chars: a-z, 0-9, -, _)." },
         name: { type: "string", description: "Display name (lowercase or ALL CAPS, no parentheses)." },
+        description: { type: "string", maxLength: 2000, description: "Plain text for the plugin browser. Explain what the plugin does and how to use it. Lowercase or ALL CAPS, no brackets. Omit on updates to keep the description." },
         code: { type: "string", description: "Full ES module JS code." },
         apply: { type: "boolean", description: "Also apply the published version on the user's current client device (default true)." },
       },

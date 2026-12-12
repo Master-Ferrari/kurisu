@@ -189,7 +189,7 @@ function createPluginStorage(pluginId) {
 }
 
 export function createPluginRuntime(host) {
-  /** @type {Map<string, { id: string, name: string, authorName: string, sha256: string, updatedAt: number, enabled: boolean }>} */
+  /** @type {Map<string, { id: string, name: string, description: string, authorName: string, sha256: string, updatedAt: number, enabled: boolean }>} */
   const installed = new Map();
   /** @type {Map<string, { cleanups: Set<Function>, drawHooks: Set<Function> }>} */
   const active = new Map();
@@ -392,6 +392,7 @@ export function createPluginRuntime(host) {
       installed.set(item.id, {
         id: item.id,
         name: item.name,
+        description: item.description || '',
         authorName: item.authorName || '',
         sha256: item.sha256 || '',
         updatedAt: Number(item.updatedAt || 0),
@@ -429,6 +430,7 @@ export function createPluginRuntime(host) {
     const nextMeta = {
       id: bundle.id,
       name: String(bundle.name || bundle.id),
+      description: bundle.description ?? installed.get(bundle.id)?.description ?? '',
       authorName: String(bundle.authorName || ''),
       sha256: String(bundle.sha256 || ''),
       updatedAt: Number(bundle.updatedAt || Date.now()),
@@ -539,9 +541,11 @@ export function createPluginRuntime(host) {
           ((cat.sha256 && loc.sha256 && cat.sha256 !== loc.sha256 && Number(cat.updatedAt || 0) > Number(loc.updatedAt || 0)) ||
             (!loc.sha256 && Number(cat.updatedAt || 0) > Number(loc.updatedAt || 0)))
       );
+      const useCatalog = cat && (hasUpdate || cat.sha256 === loc.sha256);
       rows.push({
         id: loc.id,
         name: cat?.name || loc.name,
+        description: useCatalog ? cat.description ?? loc.description : loc.description || cat?.description,
         authorName: cat?.authorName || loc.authorName || 'локально',
         updatedAt: hasUpdate ? cat.updatedAt : loc.updatedAt || cat?.updatedAt || 0,
         installed: true,
@@ -556,6 +560,7 @@ export function createPluginRuntime(host) {
       rows.push({
         id: cat.id,
         name: cat.name,
+        description: cat.description,
         authorName: cat.authorName || '',
         updatedAt: Number(cat.updatedAt || 0),
         installed: false,

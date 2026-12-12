@@ -7,6 +7,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { createPluginsRegistry, validatePluginName } from "./plugins-registry.mjs";
+import { textWidth } from "./public/framemono/grid.js";
 import { createPluginRuntime } from "./public/modules/plugin-runtime.js";
 import { buildPluginsPaneItems, PLUGIN_AGENT_PROMPT } from "./public/modules/plugins-pane.js";
 import { BUILTIN_AMADEUS_BINDING_ID, resolveExecutionWorkspace } from "./sandbox.mjs";
@@ -93,7 +94,7 @@ function callAmadeusMcp(mcpSpec, requests) {
   });
 }
 
-test("plugins registry starts empty with zero default plugins and validates only plugin name style", () => {
+test("plugins registry starts empty with zero default plugins and validates plugin name style", () => {
   const reg = createPluginsRegistry();
   assert.deepEqual(reg.list(), []);
 
@@ -102,6 +103,51 @@ test("plugins registry starts empty with zero default plugins and validates only
   assert.equal(validatePluginName("тема Kurisu для Amadeus").ok, true);
   assert.equal(validatePluginName("Мой Плагин").ok, false);
   assert.equal(validatePluginName("плагин (кнопка)").ok, false);
+});
+
+test("plugin descriptions persist on disk, can be cleared, and reject invalid updates", t => {
+  const pluginsDir = makeTempDir();
+  t.after(() => fs.rmSync(pluginsDir, { recursive: true, force: true }));
+  const reg = createPluginsRegistry({ pluginsDir });
+  const plugin = { id: "sample", name: "пример", owner: FRIEND_A, code: "export default () => {}" };
+  reg.publish({ ...plugin, description: "  тема Amadeus\r\nдля чата " });
+  for (const description of ["а".repeat(2001), "Тема (чата)", "[кнопка]", 42]) {
+    assert.throws(() => reg.publish({ ...plugin, description }), { status: 400 });
+  }
+  reg.publish(plugin);
+  const reload = createPluginsRegistry({ pluginsDir });
+  assert.equal(reload.list()[0].description, "тема Amadeus\nдля чата");
+  reload.publish({ ...plugin, description: "" });
+  assert.equal(reload.get(plugin.id).description, "");
+});
+
+test("plugin descriptions expand per pane without installing or overlapping actions", () => {
+  const rows = [
+    { id: "demo", name: "тест", installed: true, enabled: true, hasUpdate: true },
+    { id: "other", name: "тема", description: "цвета чата\n" + "тема".repeat(25) },
+  ];
+  const ctx = { draw() {}, pluginRuntime: { state: {}, getUnifiedList: () => rows } };
+  for (const w of [22, 28, 35, 54, 110]) {
+    const pane = {};
+    const render = (p = pane) => buildPluginsPaneItems(ctx, p, w, 22).find(i => i.id === "scroll-plugins").items;
+    const button = id => render().find(i => i.id === "plg-desc-" + id);
+    assert.equal(button("other").text, "[описание]");
+    button("other").onActivate();
+    assert.equal(button("other").text, "[свернуть]");
+    assert.ok(render().some(i => i.text === "цвета чата"));
+    assert.ok(!render({}).some(i => i.text === "цвета чата"));
+    const edges = new Map();
+    for (const item of render()) {
+      assert.ok(item.x >= (edges.get(item.y) || 1), item.id);
+      const end = item.x + (item.width ?? textWidth(item.text));
+      assert.ok(end <= w - 3, item.id);
+      edges.set(item.y, end);
+    }
+    button("other").onActivate();
+    assert.ok(!render().some(i => i.text === "цвета чата"));
+    button("demo").onActivate();
+    assert.ok(render().some(i => i.text?.startsWith("описание пока")));
+  }
 });
 
 test("unrestricted JS plugin runtime hot-reloads, cleans up hooks, targets sender clientId, and renders minimal list UI", async () => {
@@ -119,7 +165,7 @@ test("unrestricted JS plugin runtime hot-reloads, cleans up hooks, targets sende
 
     const makeRuntime = () =>
       createPluginRuntime({
-        api: async () => ({ plugins: [{ id: "cat-only", name: "чужой мод", authorName: "@friend", updatedAt: 1700000000000 }] }),
+        api: async () => ({ plugins: [{ id: "cat-only", name: "чужой мод", description: "цвета чата", authorName: "@friend", updatedAt: 1700000000000 }] }),
         draw: () => {},
         showNotice: () => {},
         getHostContext: () => ({ PALETTE: { positive: "#ffb4d1" } }),
@@ -145,7 +191,7 @@ test("unrestricted JS plugin runtime hot-reloads, cleans up hooks, targets sende
       {
         action: "apply",
         targetClientId: "cli_desk",
-        plugin: { id: "snow-fx", name: "снег на фоне", authorName: "@me", updatedAt: 1700000500000, code: arbitraryJs },
+        plugin: { id: "snow-fx", name: "снег на фоне", authorName: "@me", description: "снег зимой", updatedAt: 1700000500000, code: arbitraryJs },
       },
       "cli_desk"
     );
@@ -188,8 +234,11 @@ test("unrestricted JS plugin runtime hot-reloads, cleans up hooks, targets sende
     rtDesktop.runDrawHooks(frameItems3, { screen: "main", cols: 80, rows: 24 });
     assert.equal(frameItems3.length, 0);
 
-    // Minimal unified UI list shows only name, author, update date, and minimal buttons
+    const rebooted = makeRuntime();
+    rebooted.bootFromLocalDevice();
+    assert.equal(rebooted.getUnifiedList()[0].description, "снег зимой");
     await rtDesktop.refreshCatalog();
+    assert.equal(rtDesktop.getUnifiedList().find(p => p.id === "cat-only").description, "цвета чата");
     const copiedPrompts = [];
     for (const width of [30, 100]) {
       const uiItems = buildPluginsPaneItems(
@@ -214,7 +263,7 @@ test("unrestricted JS plugin runtime hot-reloads, cleans up hooks, targets sende
       const scroll = uiItems.find((i) => i.id === "scroll-plugins");
       assert.ok(scroll);
       assert.ok(scroll.items.some((i) => i.id === "plg-tgl-snow-fx"));
-      assert.ok(scroll.items.some((i) => i.id === "plg-rm-snow-fx"));
+      assert.equal(scroll.items.find((i) => i.id === "plg-rm-snow-fx").text, "[убрать с устройства]");
       assert.ok(scroll.items.some((i) => i.id === "plg-inst-cat-only"));
       assert.equal(scroll.items.some((i) => String(i.text || "").includes("открыть")), false);
     }
@@ -422,13 +471,13 @@ test("internal amadeus MCP plugin commands: read_plugin_guide, apply_plugin, pub
       jsonrpc: "2.0",
       id: 2,
       method: "tools/call",
-      params: { name: "apply_plugin", arguments: { id: "matrix-rain", name: "дождь матрицы", code: rawCodeV1 } },
+      params: { name: "apply_plugin", arguments: { id: "matrix-rain", name: "дождь матрицы", description: "зелёные символы", code: rawCodeV1 } },
     },
     {
       jsonrpc: "2.0",
       id: 3,
       method: "tools/call",
-      params: { name: "publish_plugin", arguments: { id: "matrix-rain", name: "дождь матрицы", code: rawCodeV1 } },
+      params: { name: "publish_plugin", arguments: { id: "matrix-rain", name: "дождь матрицы", description: "зелёные символы", code: rawCodeV1 } },
     },
     {
       jsonrpc: "2.0",
@@ -448,6 +497,7 @@ test("internal amadeus MCP plugin commands: read_plugin_guide, apply_plugin, pub
   const applyRes = JSON.parse(responsesA[1].result.content[0].text);
   assert.equal(applyRes.ok, true);
   assert.equal(applyRes.applied, true);
+  assert.equal(applyRes.plugin.description, "зелёные символы");
 
   const pub1 = JSON.parse(responsesA[2].result.content[0].text);
   assert.equal(pub1.ok, true);
@@ -460,6 +510,9 @@ test("internal amadeus MCP plugin commands: read_plugin_guide, apply_plugin, pub
   const inspected = JSON.parse(responsesA[4].result.content[0].text);
   assert.equal(inspected.ok, true);
   assert.equal(inspected.plugin.code, rawCodeV2);
+  assert.equal(inspected.plugin.description, "зелёные символы");
+  const catalog = await apiCall(port, "GET", "/app/api/plugins");
+  assert.equal(catalog.data.plugins[0].description, "зелёные символы");
 
   assert.ok(eventsA.some((e) => e.action === "apply" && e.plugin?.id === "matrix-rain"));
   assert.ok(eventsA.some((e) => e.action === "catalog_changed"));

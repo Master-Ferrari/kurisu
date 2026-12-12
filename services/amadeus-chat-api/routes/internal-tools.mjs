@@ -8,6 +8,7 @@ import {
   PLUGIN_ID_RE,
   sha256Hex,
   validatePluginName,
+  validatePluginDescription,
 } from "../plugins-registry.mjs";
 import { isValidOwner } from "../user-scope.mjs";
 import { readJsonBody, sendJson, telegramSend } from "./helpers.mjs";
@@ -681,7 +682,13 @@ export async function handleInternalToolsRoutes({
             sendJson(res, 200, { ok: false, error: nameCheck.error });
             return true;
           }
+          const checked = validatePluginDescription(body.description);
+          if (!checked.ok) {
+            sendJson(res, 200, { ok: false, error: checked.error });
+            return true;
+          }
           const bundle = {
+            ...(body.description !== undefined && { description: checked.description }),
             id: cleanId,
             name: nameCheck.name,
             authorName,
@@ -699,7 +706,7 @@ export async function handleInternalToolsRoutes({
             ok: true,
             applied: true,
             targetedClient: Boolean(targetClientId),
-            plugin: { id: cleanId, name: nameCheck.name, authorName, enabled },
+            plugin: { id: cleanId, name: nameCheck.name, description: bundle.description, authorName, enabled },
           });
           return true;
         }
@@ -725,6 +732,7 @@ export async function handleInternalToolsRoutes({
           plugin: {
             id: fromCatalog.id,
             name: fromCatalog.name,
+            description: fromCatalog.description,
             authorName: fromCatalog.authorName,
             updatedAt: fromCatalog.updatedAt,
             enabled,
@@ -738,6 +746,7 @@ export async function handleInternalToolsRoutes({
           const published = pluginsRegistry.publish({
             id: body.id,
             name: body.name,
+            description: body.description,
             code: body.code,
             owner: scope.owner,
             authorName,

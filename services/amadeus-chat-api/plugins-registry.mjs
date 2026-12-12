@@ -13,8 +13,30 @@ export function validatePluginName(rawName) {
   if (name.length < 2 || name.length > 48) {
     return { ok: false, error: "название плагина должно быть от 2 до 48 символов" };
   }
+  return validatePluginText(name, "название") || { ok: true, name };
+}
+
+export function validatePluginDescription(raw = "") {
+  if (typeof raw !== "string" || raw.length > 2000) {
+    return { ok: false, error: "описание плагина должно быть текстом до 2000 символов" };
+  }
+  const description = raw.replace(/\r\n?/g, "\n").trim();
+  return validatePluginText(description, "описание") || { ok: true, description };
+}
+
+function storedDescription(item) {
+  // Only backfill the original browser release, never a different plugin reusing its id.
+  const text = item.description ?? item.manifest?.description;
+  if (text === undefined && item.id === "browser" &&
+      item.sha256 === "e930e0491fb46f687e45fd96b17a334dbbd655bb5b654d37279264dfeb5ff015") {
+    return "открывает сайты в панели Amadeus и сохраняет закладки на устройстве. введите адрес в верхней строке. сайты, которые запрещают встраивание, могут не открыться.";
+  }
+  return validatePluginDescription(text).description || "";
+}
+
+function validatePluginText(name, field) {
   if (/[()[\]]/.test(name)) {
-    return { ok: false, error: "в названии плагина нельзя использовать скобки () и [] — они только для кнопок" };
+    return { ok: false, error: `поле «${field}» не должно содержать скобки` };
   }
   if (/@kurisu\b/i.test(name)) {
     return { ok: false, error: "имя Kurisu пишется без символа @" };
@@ -25,11 +47,11 @@ export function validatePluginName(rawName) {
     if (w !== w.toLowerCase() && w !== w.toUpperCase()) {
       return {
         ok: false,
-        error: `слово «${w}» нарушает стиль Amadeus — название должно быть в нижнем регистре или КАПСОМ (исключения только Amadeus и Kurisu)`,
+        error: `слово «${w}» нарушает стиль Amadeus — поле «${field}» должно быть в нижнем регистре или КАПСОМ (исключения только Amadeus и Kurisu)`,
       };
     }
   }
-  return { ok: true, name };
+  return null;
 }
 
 export function sha256Hex(text) {
@@ -59,6 +81,7 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
       plugins: [...records.values()].map((rec) => ({
         id: rec.id,
         name: rec.name,
+        description: rec.description,
         authorOwner: rec.authorOwner,
         authorName: rec.authorName,
         sha256: rec.sha256,
@@ -112,6 +135,7 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
         records.set(item.id, {
           id: item.id,
           name,
+          description: storedDescription(item),
           authorOwner: String(item.authorOwner || ""),
           authorName: String(item.authorName || item.authorOwner || ""),
           sha256: String(item.sha256 || ""),
@@ -128,6 +152,7 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
     return {
       id: rec.id,
       name: rec.name,
+      description: rec.description,
       authorOwner: rec.authorOwner,
       authorName: rec.authorName,
       sha256: rec.sha256,
@@ -150,7 +175,7 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
     return { ...serializeMeta(rec), code };
   }
 
-  function publish({ id, name, code, owner, authorName, isAdmin = false }) {
+  function publish({ id, name, description, code, owner, authorName, isAdmin = false }) {
     if (!isValidOwner(String(owner || ""))) {
       throw Object.assign(new Error("некорректный автор"), { status: 401 });
     }
@@ -186,6 +211,8 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
       }
     }
 
+    const checked = validatePluginDescription(description === undefined ? existing?.description : description);
+    if (!checked.ok) throw Object.assign(new Error(checked.error), { status: 400 });
     const now = clock();
     const hash = sha256Hex(normalizedCode);
     const cleanAuthor = String(authorName || owner).trim() || String(owner);
@@ -193,6 +220,7 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
       ? {
           ...existing,
           name: nameCheck.name,
+          description: checked.description,
           authorOwner: existing.authorOwner || String(owner),
           authorName: existing.authorName || cleanAuthor,
           sha256: hash,
@@ -201,6 +229,7 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
       : {
           id: cleanId,
           name: nameCheck.name,
+          description: checked.description,
           authorOwner: String(owner),
           authorName: cleanAuthor,
           sha256: hash,

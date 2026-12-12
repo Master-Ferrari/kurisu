@@ -1,4 +1,4 @@
-import { fitText, textWidth } from '../framemono/grid.js';
+import { fitText, textWidth, wrapWords } from '../framemono/grid.js';
 import { PALETTE } from './constants.js';
 import { formatDateTimeFull } from './formatters.js';
 
@@ -136,7 +136,15 @@ export function buildPluginsPaneItems(
   } else {
     for (const row of rows) {
       const isInstalling = pState.installingId === row.id;
-      const btns = [];
+      const expanded = pane.pluginDescriptionId === row.id;
+      const btns = [{
+        id: `plg-desc-${row.id}`,
+        text: expanded ? '[свернуть]' : '[описание]',
+        onActivate: () => {
+          pane.pluginDescriptionId = expanded ? '' : row.id;
+          ctx.draw();
+        },
+      }];
 
       if (!row.installed) {
         btns.push({
@@ -164,7 +172,8 @@ export function buildPluginsPaneItems(
         });
         btns.push({
           id: `plg-rm-${row.id}`,
-          text: '[убрать]',
+          text: innerW >= textWidth('[убрать с устройства]') ? '[убрать с устройства]' : '[убрать]',
+          label: 'убрать с устройства',
           intent: 'danger',
           onActivate: () => void pluginRuntime.removeLocal(row.id),
         });
@@ -222,6 +231,19 @@ export function buildPluginsPaneItems(
           bx += bw + 1;
         }
         cy++;
+      }
+
+      if (expanded) {
+        const lines = wrapWords(row.description || 'описание пока не добавлено', innerW - 2);
+        lines.forEach((text, i) => scrollItems.push({
+          id: `plg-description-${row.id}-${i}`,
+          type: 'text',
+          x: 3,
+          y: cy++,
+          width: innerW - 2,
+          text,
+          color: PALETTE.muted,
+        }));
       }
     }
   }

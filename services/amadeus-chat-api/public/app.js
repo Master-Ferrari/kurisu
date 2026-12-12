@@ -76,9 +76,9 @@ import {
   workspaceSidebarTag,
 } from './modules/workspace.js';
 import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.35';
-import { createPluginRuntime } from './modules/plugin-runtime.js?v=2.5.0-mcp1';
+import { createPluginRuntime } from './modules/plugin-runtime.js?v=2.5.0-desc1';
 import { coverPluginViews } from './modules/plugin-webview.js';
-import { buildPluginsPaneItems } from './modules/plugins-pane.js?v=2.1.2';
+import { buildPluginsPaneItems } from './modules/plugins-pane.js?v=2.5.0-desc1';
 import { latestHelpId, splitHelpItems } from './modules/help.js';
 
 function loadPref(key, fallback) {
