@@ -637,5 +637,17 @@ export function createPluginRuntime(host) {
     handleSseEvent,
     runDrawHooks,
     getUnifiedList,
+    // Only local registrations have a plugin we can disable or remove here.
+    getLocalMcpPlugins() {
+      const groups = [];
+      for (const [id, rec] of active) {
+        const servers = rec.listMcps?.() || [];
+        const plugin = installed.get(id);
+        if (plugin?.enabled && servers.length) {
+          groups.push({ id, name: plugin.name, sha256: plugin.sha256, servers });
+        }
+      }
+      return groups;
+    },
   };
 }

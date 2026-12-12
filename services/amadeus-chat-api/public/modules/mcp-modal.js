@@ -1315,37 +1315,21 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
   const pasteTxt = '[вставить json]';
   const fileTxt = '[mcp.json]';
   const hasListErr = Boolean(m.error);
-  const scrollH = Math.max(4, h - 7 - (hasListErr ? 1 : 0));
+  const scrollH = Math.max(4, h - 4 - (hasListErr ? 1 : 0));
   const contentW = Math.max(20, w - 6);
   const listItems = [];
   let cy = 0;
 
   if (!servers.length) {
-    const emptyLines = [
-      'пока не подключено ни одного мсп-сервера.',
-      '',
-      'мсп работают локально на этом пк и выбираются',
-      'отдельно для каждого диалога в меню «мсп».',
-      '',
-      'нажми «добавить» для формы или «вставить json», чтобы',
-      'вставить готовый конфиг из инструкции нужной программы.',
-    ];
-    for (let i = 0; i < emptyLines.length; i++) {
-      if (!emptyLines[i]) continue;
-      listItems.push({
-        id: `mcp-empty-${i}`,
-        type: 'text',
-        x: 1,
-        y: cy + i,
-        width: contentW - 2,
-        text: fitText(emptyLines[i], contentW - 2, true),
-        color: i === 0 ? PALETTE.foreground : PALETTE.muted,
-      });
-    }
-    cy = emptyLines.length + 1;
+    listItems.push({
+      id: 'mcp-empty', type: 'text', x: 3, y: cy++, width: contentW - 4,
+      text: 'на этом пк нет локальных мсп', color: PALETTE.muted,
+    });
+    cy++;
   } else {
     for (const srv of servers) {
       const kindTag = srv.transport === 'http' ? 'http' : 'stdio';
+      const displayName = fitText(srv.name, contentW - 6 - textWidth(kindTag), true);
       const detail = srv.transport === 'http'
         ? (srv.url || '')
         : [srv.command, ...(srv.args || [])].filter(Boolean).join(' ');
@@ -1365,14 +1349,14 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
           type: 'text',
           x: 3,
           y: cy,
-          width: Math.min(34, textWidth(srv.name) + 1),
-          text: srv.name,
+          width: textWidth(displayName),
+          text: displayName,
           color: PALETTE.foreground,
         },
         {
           id: `mcp-kind-${srv.name}`,
           type: 'text',
-          x: 4 + Math.min(34, textWidth(srv.name) + 1),
+          x: 4 + textWidth(displayName),
           y: cy,
           width: textWidth(kindTag) + 2,
           text: `· ${kindTag}`,
@@ -1488,10 +1472,108 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
     }
   }
 
+  const section = (id, text) => listItems.push({
+    id, type: 'text', x: 1, y: cy++, width: contentW - 1, text, color: PALETTE.positive,
+  });
+  const line = (id, text, indent = 3) => listItems.push({
+    id, type: 'text', x: indent, y: cy++, width: contentW - indent,
+    text: fitText(text, contentW - indent, true), color: indent === 1 ? PALETTE.foreground : PALETTE.muted,
+  });
+  const actions = buttons => {
+    let bx = 3;
+    for (const button of buttons) {
+      const width = textWidth(button.text);
+      if (bx > 3 && bx + width > contentW) { cy++; bx = 3; }
+      listItems.push({ type: 'button', x: bx, y: cy, disabled: Boolean(m.busy), ...button });
+      bx += width + 1;
+    }
+    cy += 2;
+  };
+  const runAction = async action => {
+    if (m.busy) return;
+    m.busy = true;
+    m.error = '';
+    draw();
+    try {
+      await action();
+    } catch (err) {
+      m.error = err?.message || String(err);
+    } finally {
+      m.busy = false;
+      draw();
+    }
+  };
+
+  section('mcp-builtin-heading', 'встроенные мсп');
+  const picker = m.returnToModal?.kind === 'mcp-picker' ? m.returnToModal : null;
+  const session = picker ? null : ctx.activeSession?.();
+  const canToggle = Boolean(picker || (session?.key && !session.legacy && !session.key.startsWith('legacy:')));
+  const selected = picker ? picker.draftMcps : session?.mcps;
+  const scope = picker?.forParentModal ? 'для проекта' : canToggle ? 'для этого чата' : 'открой чат для выбора';
+  for (const srv of BUILTIN_AMADEUS_MCPS) {
+    const item = { name: srv.name, bindingId: BUILTIN_AMADEUS_BINDING_ID, builtin: true };
+    const enabled = hasMcpItem(selected, item, srv.name);
+    line('mcp-builtin-' + srv.name, '• ' + srv.name + ' · ' + scope, 1);
+    line('mcp-builtin-desc-' + srv.name, mcpDescription(item));
+    actions([{
+      id: 'mcp-builtin-toggle-' + srv.name, text: enabled ? '[выключить]' : '[включить]',
+      disabled: m.busy || !canToggle,
+      onActivate: () => runAction(async () => {
+        if (!canToggle) return;
+        const mcps = toggleMcpItem(selected, item);
+        if (mcps.length > 32) throw new Error('уже выбрано 32 мсп');
+        if (picker) {
+          picker.draftMcps = mcps;
+          return;
+        }
+        const saved = await ctx.api('/app/api/sessions/mcps', {
+          method: 'POST', body: JSON.stringify({ sessionKey: session.key, mcps }),
+        });
+        const current = state.sessions?.find(s => s.key === session.key) || session;
+        current.mcps = cloneMcpList(saved.mcps);
+      }),
+    }]);
+  }
+
+  section('mcp-plugins-heading', 'мсп плагинов');
+  const plugins = ctx.pluginRuntime?.getLocalMcpPlugins?.() || [];
+  if (!plugins.length) line('mcp-plugins-empty', 'нет активных мсп плагинов');
+  for (const plugin of plugins) {
+    const { id, name, sha256 } = plugin;
+    const confirming = m.removePlugin?.id === id && m.removePlugin.sha256 === sha256;
+    for (const srv of plugin.servers) {
+      const title = srv.name === name ? srv.name : srv.name + ' · ' + name;
+      line(`mcp-plugin-${id}-${srv.name}`, '• ' + title, 1);
+      const description = shortDescription(srv.description);
+      if (description) line(`mcp-plugin-desc-${id}-${srv.name}`, description);
+    }
+    if (confirming) {
+      line('mcp-remove-question', 'удалить плагин с этого устройства?');
+      actions([{
+        id: 'mcp-plugin-cancel', text: '[отмена]',
+        onActivate: () => { m.removePlugin = null; draw(); },
+      }, {
+        id: 'mcp-plugin-confirm', text: '[удалить]',
+        onActivate: () => runAction(async () => {
+          m.removePlugin = null;
+          await ctx.pluginRuntime.removeLocal(id);
+        }),
+      }]);
+    } else {
+      actions([{
+        id: 'mcp-plugin-disable-' + id, text: '[выключить плагин]',
+        onActivate: () => runAction(() => ctx.pluginRuntime.setEnabled(id, false)),
+      }, {
+        id: 'mcp-plugin-remove-' + id, text: '[удалить плагин]',
+        onActivate: () => { m.removePlugin = { id, sha256 }; draw(); },
+      }]);
+    }
+  }
+
   const pcOnline = Boolean(state.pcMount?.deviceId);
   const subTxt = servers.length > 0 && !pcOnline
-    ? 'туннель пк подключается (подтверди пк, если просит код)…'
-    : `этот пк (${devLabel}) · доступно: ${servers.length} · включение — в меню «мсп» чата`;
+    ? 'подключение к пк…'
+    : `локальных мсп: ${servers.length} · ${devLabel}`;
 
   const backToPickerTxt = '[← к выбору]';
   const fileBtnX = 5 + textWidth(addTxt) + textWidth(pasteTxt);
@@ -1508,23 +1590,23 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
       height: h,
       title: 'подключение мсп',
       color: PALETTE.positive,
-      dividers: [3, h - 3],
+      dividers: [2],
     },
-    modalCloseBtn('mcp-close', w, closeModal),
+    { ...modalCloseBtn('mcp-close', w, closeModal), x: w - 6, y: 0, disabled: Boolean(m.busy) },
     {
       id: 'mcp-sub',
       type: 'text',
       x: 3,
-      y: 2,
+      y: 1,
       width: innerW,
       text: fitText(subTxt, innerW, true),
-      color: servers.length > 0 && !pcOnline ? PALETTE.amber : PALETTE.muted,
+      color: servers.length > 0 && !pcOnline ? PALETTE.positive : PALETTE.muted,
     },
     {
       id: 'mcp-scroll',
       type: 'scroll',
       x: 2,
-      y: 4,
+      y: 3,
       width: w - 2,
       height: scrollH,
       label: 'список мсп',
@@ -1535,7 +1617,8 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
       id: 'mcp-add',
       type: 'button',
       x: 3,
-      y: h - 2,
+      y: h - 1,
+      bg: PALETTE.overlayBg,
       text: addTxt,
       disabled: Boolean(m.busy),
       onActivate: () => {
@@ -1551,7 +1634,8 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
       id: 'mcp-paste',
       type: 'button',
       x: 4 + textWidth(addTxt),
-      y: h - 2,
+      y: h - 1,
+      bg: PALETTE.overlayBg,
       text: pasteTxt,
       disabled: Boolean(m.busy),
       onActivate: () => {
@@ -1566,7 +1650,8 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
       id: 'mcp-file',
       type: 'button',
       x: fileBtnX,
-      y: h - 2,
+      y: h - 1,
+      bg: PALETTE.overlayBg,
       text: fileTxt,
       disabled: Boolean(m.busy),
       label: 'открыть файл mcp.json на пк',
@@ -1590,7 +1675,8 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
       id: 'mcp-back-picker',
       type: 'button',
       x: backBtnX,
-      y: h - 2,
+      y: h - 1,
+      bg: PALETTE.overlayBg,
       text: backToPickerTxt,
       disabled: Boolean(m.busy),
       onActivate: closeModal,
@@ -1602,10 +1688,10 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
       id: 'mcp-err',
       type: 'text',
       x: 3,
-      y: h - 4,
+      y: h - 2,
       width: innerW,
       text: fitText(m.error, innerW, true),
-      color: PALETTE.amber,
+      color: PALETTE.positive,
     });
   }
 

@@ -16,6 +16,7 @@ export function createPluginMcp(id, host, rec) {
     for (const entry of registrations.values()) entry.close();
   });
   rec.wakeMcp = name => registrations.get(name)?.wake();
+  rec.listMcps = () => [...registrations.values()].filter(entry => entry.ready).map(entry => entry.server);
 
   async function register({ name = id, description, tools } = {}) {
     if (!clientId || !owner || stopped || String(host.getOwner()) !== owner) throw new Error('нет активной сессии');
@@ -41,6 +42,7 @@ export function createPluginMcp(id, host, rec) {
       clearInterval(timer);
       controller.abort();
       registrations.delete(name);
+      if (!stopped) host.draw?.();
       if (key) return remove(key);
     }
     async function publish() {
@@ -76,11 +78,14 @@ export function createPluginMcp(id, host, rec) {
         if (again) { again = false; void wake(); }
       }
     }
-    registrations.set(name, { close, wake });
+    const entry = { close, wake, ready: false, server: { name, description } };
+    registrations.set(name, entry);
     try {
       await publish();
       if (active()) {
+        entry.ready = true;
         timer = setInterval(wake, 15000);
+        host.draw?.();
         void wake();
       }
       return close;

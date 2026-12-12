@@ -122,11 +122,75 @@ test('install JS plugin, select MCP, call it over stdio and revoke on disable', 
   api.db.patchSession(session.key, owner, { mcps: [] });
   assert.ok((await rpc('tools/list')).error);
   api.db.patchSession(session.key, owner, { mcps: m.draftMcps });
-  await rt.setEnabled('notes', false);
+  const manager = { kind: 'mcp-manager' };
+  const managerItems = () => buildMcpModal({
+    state: { cols: 48, rows: 22, me: {} }, draw() {}, pluginRuntime: rt,
+    getNative: () => ({ listMcpServers() {} }),
+  }, manager, () => ({})).items.find(i => i.id === 'mcp-scroll').items;
+  const action = id => managerItems().find(i => i.id === 'mcp-plugin-' + id);
+  assert.ok(action('notes-notebook'));
+  assert.equal(action('desc-notes-notebook').text, 'чтение и запись заметок');
+  const disable = action('disable-notes');
+  const remove = action('remove-notes');
+  assert.ok(remove.y > disable.y || remove.x > disable.x + disable.text.length);
+  assert.ok(remove.x + remove.text.length <= 38);
+  await action('disable-notes').onActivate();
+  assert.equal(rt.getLocalMcpPlugins().length, 0);
   for (let i = 0; i < 50 && (await list()).length; i++) await new Promise(r => setTimeout(r, 10));
   assert.deepEqual(await list(), []);
   assert.ok((await rpc('tools/list')).error);
   await rt.setEnabled('notes', true);
   assert.deepEqual(await list(), pluginMcps);
-  await rt.removeLocal('notes');
+  action('remove-notes').onActivate();
+  action('cancel').onActivate();
+  assert.ok(action('notes-notebook'));
+  action('remove-notes').onActivate();
+  await action('confirm').onActivate();
+  assert.equal(rt.getUnifiedList().some(row => row.id === 'notes' && row.installed), false);
+});
+
+test('MCP manager uses the frame and keeps chat and picker selections separate', async () => {
+  const session = { key: 'chat', mcps: [{ bindingId: 'plugin:notes', name: 'notebook' }] };
+  const state = { cols: 88, rows: 35, me: {}, sessions: [session] };
+  const manager = { kind: 'mcp-manager' };
+  let writes = 0;
+  const ctx = {
+    state, draw() {}, activeSession: () => session, getNative: () => ({ listMcpServers() {} }),
+    api: async (path, { body }) => {
+      writes++;
+      assert.equal(path, '/app/api/sessions/mcps');
+      const data = JSON.parse(body);
+      assert.equal(data.sessionKey, session.key);
+      return { mcps: data.mcps };
+    },
+  };
+  const render = () => buildMcpModal(ctx, manager, id => ({ id, type: 'button', text: '[X]' }));
+  const toggle = () => render().items.find(i => i.id === 'mcp-scroll').items.find(i => i.id === 'mcp-builtin-toggle-plugins');
+  for (const cols of [48, 88]) {
+    state.cols = cols;
+    const { items, width, height } = render();
+    assert.equal(items.find(i => i.id === 'mcp-sub').y, 1);
+    assert.equal(items.find(i => i.id === 'mcp-close').x, width - 6);
+    const footer = items.filter(i => i.y === height - 1);
+    assert.equal(footer.length, 3);
+    let end = 0;
+    for (const button of footer) {
+      assert.ok(button.x > end);
+      end = button.x + button.text.length;
+      assert.ok(end < width);
+    }
+    assert.equal(items.find(i => i.id === 'mcp-scroll').height, height - 4);
+  }
+  await toggle().onActivate();
+  assert.equal(toggle().text, '[выключить]');
+  assert.deepEqual(session.mcps.map(i => i.name), ['notebook', 'plugins']);
+  manager.returnToModal = { kind: 'mcp-picker', draftMcps: session.mcps, forParentModal: {} };
+  await toggle().onActivate();
+  assert.equal(toggle().text, '[включить]');
+  assert.equal(writes, 1);
+  assert.equal(session.mcps.length, 2);
+  assert.equal(manager.returnToModal.draftMcps.length, 1);
+  delete manager.returnToModal;
+  await toggle().onActivate();
+  assert.deepEqual(session.mcps.map(i => i.name), ['notebook']);
 });
