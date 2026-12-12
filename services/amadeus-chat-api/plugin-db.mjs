@@ -39,12 +39,21 @@ async function inspect(file) {
   }
 }
 
-// Serialize the size check and commit across all databases of this account.
+// Select the namespace from the authenticated route, never from the SQL request.
+// The shared pool has its own quota and queue, separate from every numeric owner.
 export async function pluginDb(root, owner, request, limit = 512 * MiB, totalLimit = 2048 * MiB) {
+  return runDatabase(root, owner, request, owner, limit, totalLimit);
+}
+
+export async function sharedPluginDb(root, owner, request) {
+  return runDatabase(root, owner, request, 'shared', 512 * MiB, 2048 * MiB);
+}
+
+async function runDatabase(root, owner, request, namespace, limit, totalLimit) {
   if (!root || !isValidOwner(owner) || request?.owner !== owner) fail('сменился аккаунт', 403);
   const { id, action, sql, params } = request;
   if (typeof id !== 'string' || !PLUGIN_ID_RE.test(id)) fail('неверное имя плагина');
-  const dir = path.join(root, owner);
+  const dir = path.join(root, namespace);
   const file = path.join(dir, id + '.sqlite');
   if (action === 'revision') return inspect(file);
   if (action !== 'usage' && (action !== 'query' || typeof sql !== 'string' || !sql.trim() ||

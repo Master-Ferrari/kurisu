@@ -72,7 +72,7 @@ function bootstrap() {
         const mount = mod.default || mod.mount;
         await mount({
           id: data.id, name: data.name,
-          db: { local: database('local'), cloud: database('cloud') },
+          db: { local: database('local'), cloud: database('cloud'), shared: database('shared') },
           showNotice: msg => rpc('notice', String(msg)),
           mcp: { register },
           files: {
@@ -195,7 +195,7 @@ export function runIsolated(code, handle, cleanups) {
       case 'call': return connection.call(first, second);
       case 'close': await connection?.close(); connection = null; return;
     }
-    if (first !== 'local' && first !== 'cloud') throw new Error('неизвестная база');
+    if (first !== 'local' && first !== 'cloud' && first !== 'shared') throw new Error('неизвестная база');
     const db = handle.db[first];
     switch (op) {
       case 'query': return db.query(second, third);

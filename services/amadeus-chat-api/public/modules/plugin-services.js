@@ -11,7 +11,7 @@ function database(send, check, cleanups, notice) {
     if (!usage) return;
     for (const [name, bytes, limit] of [
       ['база', usage.bytes, usage.limit],
-      ['все облачные базы', usage.totalBytes, usage.totalLimit],
+      ['все базы этого типа', usage.totalBytes, usage.totalLimit],
     ]) {
       if (!limit) continue;
       const ratio = bytes / limit;
@@ -38,6 +38,7 @@ function database(send, check, cleanups, notice) {
     try {
       check();
       const { revision } = await send({ action: 'revision' });
+      check();
       if (previous === undefined) previous = null;
       observe(revision);
     } catch { /* retry on reconnect */ }
@@ -92,12 +93,12 @@ export function pluginServices(id, host, cleanups, managed = null) {
     }
   }
   const local = createLocalDb([owner, id], cleanups, check);
-  async function cloud(request) {
-    const response = await host.api('/app/api/plugins/db', {
+  const remote = url => async request => {
+    const response = await host.api(url, {
       method: 'POST', signal: controller.signal, body: JSON.stringify({ owner, id, ...request }),
     });
     return request.action === 'usage' ? response.usage : response;
-  }
+  };
   const make = (send, label) => database(send, check, cleanups,
     msg => host.showNotice?.(id + ' · ' + label + ' · ' + msg, 10000));
   const bridge = globalThis.window?.go?.main?.App;
@@ -134,7 +135,11 @@ export function pluginServices(id, host, cleanups, managed = null) {
   return {
     ...pluginAccount(id, owner, host, check, controller.signal),
     webview: createWebviewApi(id, cleanups, check),
-    db: Object.freeze({ local: make(local, 'устройство'), cloud: make(cloud, 'облако') }),
+    db: Object.freeze({
+      local: make(local, 'устройство'),
+      cloud: make(remote('/app/api/plugins/db'), 'облако'),
+      shared: make(remote('/app/api/plugins/db/shared'), 'общая база'),
+    }),
     native,
   };
 }

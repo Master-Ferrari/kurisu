@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { pluginDb } from "../plugin-db.mjs";
+import { pluginDb, sharedPluginDb } from "../plugin-db.mjs";
 import { readJsonBody, sendJson } from "./helpers.mjs";
 
 export async function handlePluginRoutes({
@@ -54,14 +54,16 @@ export async function handlePluginRoutes({
     return true;
   }
 
-  if (req.method === "POST" && pathname === "/app/api/plugins/db") {
+  const sharedDb = pathname === "/app/api/plugins/db/shared";
+  if (req.method === "POST" && (sharedDb || pathname === "/app/api/plugins/db")) {
     if (!/^application\/json\b/i.test(req.headers["content-type"] || "")) {
       sendJson(res, 415, { error: "ожидается JSON" });
       return true;
     }
     try {
       const request = await readJsonBody(req, 2 * 1024 * 1024);
-      sendJson(res, 200, await pluginDb(dbRoot, owner, request));
+      const run = sharedDb ? sharedPluginDb : pluginDb;
+      sendJson(res, 200, await run(dbRoot, owner, request));
     } catch (err) {
       sendJson(res, err.status || 500, { error: err.status ? err.message : "ошибка базы плагина", usage: err.usage });
     }

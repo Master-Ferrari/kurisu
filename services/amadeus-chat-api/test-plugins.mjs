@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { createPluginsRegistry, validatePluginName } from "./plugins-registry.mjs";
 import { textWidth } from "./public/framemono/grid.js";
+import { pluginServices } from "./public/modules/plugin-services.js";
 import { createPluginRuntime } from "./public/modules/plugin-runtime.js";
 import { buildPluginsPaneItems, PLUGIN_AGENT_PROMPT } from "./public/modules/plugins-pane.js";
 import { BUILTIN_AMADEUS_BINDING_ID, resolveExecutionWorkspace } from "./sandbox.mjs";
@@ -293,6 +294,56 @@ test("unrestricted JS plugin runtime hot-reloads, cleans up hooks, targets sende
     delete globalThis.__pluginTestCleanup;
     globalThis.localStorage = prevStorage;
   }
+});
+
+test("shared plugin SQL spans accounts but keeps private databases and other plugin ids separate", async t => {
+  const tmpDir = makeTempDir();
+  const { server, shutdown } = createChatApiServer({
+    openclawConfig: makeOpenClawConfig(),
+    dbPath: path.join(tmpDir, "amadeus.db"),
+    pluginsDir: path.join(tmpDir, "plugins"),
+    internalKey: INTERNAL_KEY,
+    pilot: async () => ({ ok: true, devices: [] }),
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const cleanups = new Set();
+  t.after(async () => {
+    for (const fn of cleanups) fn();
+    shutdown();
+    await new Promise(resolve => server.close(resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  function client(owner, id = 'board') {
+    return pluginServices(id, {
+      getOwner: () => owner,
+      async api(url, opts) {
+        const { status, data } = await apiCall(port, 'POST', url, { owner, body: JSON.parse(opts.body) });
+        if (status !== 200) throw Object.assign(new Error(data.error), { status });
+        return data;
+      },
+    }, cleanups).db;
+  }
+  const a = client(FRIEND_A), b = client(FRIEND_B);
+  const select = 'select body from posts order by body';
+  await a.shared.query('create table posts(body text)');
+  const before = await b.shared.usage();
+  await Promise.all([a.shared, b.shared].map((db, i) => db.query('insert into posts values (?)', ['post' + i])));
+  const after = await b.shared.usage();
+  assert.notEqual(before.revision, after.revision);
+  assert.equal(after.bytes, after.totalBytes);
+  assert.deepEqual(await b.shared.query(select), [{ body: 'post0' }, { body: 'post1' }]);
+  assert.deepEqual(await a.shared.query(select), await b.shared.query(select));
+  assert.equal((await a.cloud.usage()).totalBytes, 0);
+  await assert.rejects(a.cloud.query(select), /no such table/);
+  await assert.rejects(b.cloud.query(select), /no such table/);
+  await assert.rejects(client(FRIEND_A, 'other').shared.query(select), /no such table/);
+  await assert.rejects(a.shared.query("attach ':memory:' as extra"), { status: 400 });
+  const post = body => apiCall(port, 'POST', '/app/api/plugins/db/shared', { owner: FRIEND_B, body });
+  assert.equal((await post({ id: 'board', action: 'revision', owner: FRIEND_B })).data.revision, after.revision);
+  assert.equal((await post({ id: 'board', action: 'usage', owner: FRIEND_A })).status, 403);
+  assert.equal((await post({ id: '../board', action: 'usage', owner: FRIEND_B })).status, 400);
 });
 
 test("internal amadeus MCP plugin commands: read_plugin_guide, apply_plugin, publish_plugin, list_plugins, remove_plugin", async (t) => {

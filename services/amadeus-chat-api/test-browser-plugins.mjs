@@ -37,7 +37,13 @@ console.log(await page.evaluate(async()=>{
  let server;
  const mcp={register:async config=>{server=config;return ()=>{server=null}}};
  host.requestPluginAccess=async(id,scope)=>id==='isolated' && ['limits','dialogs.read','files.read'].includes(scope);
- host.api=async path=>{
+ host.api=async (path,opts)=>{
+   if(path==='/app/api/plugins/db/shared'){
+     const req=JSON.parse(opts.body);
+     if(req.id!=='isolated'||req.owner!=='42')throw Error('shared database identity');
+     if(req.action==='revision')return {revision:'2'};
+     return {rows:[{value:req.params?.[0]}],usage:{bytes:128,limit:2048,revision:'1'}};
+   }
    if(path==='/app/api/limits?source=personal')return {personal:{storageQuotaBytes:123}};
    if(path==='/app/api/sessions')return {sessions:[{key:'v3:agy:42:example',title:'demo'}]};
    if(path==='/app/api/storage/list?root=cloud&path=.')return {currentRel:'.',dirs:[],files:[{name:'a',token:'private'}]};
@@ -50,6 +56,12 @@ console.log(await page.evaluate(async()=>{
    try { indexedDB.open('test'); } catch { denied=true; }
    if (!denied) throw Error('storage exposed');
    await a.db.local.query('create table demo(id integer)');
+   if((await a.db.shared.query('select ? as value',[7]))[0].value!==7)throw Error('shared query');
+   if((await a.db.shared.usage()).bytes!==128)throw Error('shared usage');
+   await new Promise((resolve,reject)=>{
+     const timeout=setTimeout(()=>reject(Error('shared revision')),3000);
+     const off=a.db.shared.onChange(()=>{clearTimeout(timeout);off();resolve()});
+   });
    if(a.api || (await a.limits.get('personal')).personal.storageQuotaBytes!==123)throw Error('limits');
    if((await a.dialogs.list())[0].title!=='demo')throw Error('dialogs');
    if('token' in (await a.files.list()).files[0])throw Error('media token');
