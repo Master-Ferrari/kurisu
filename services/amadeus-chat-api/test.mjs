@@ -51,6 +51,7 @@ import {
   formatNotificationTitle,
   headerContextColor,
   sessionIndicator,
+  sidebarSessionPage,
   sortSidebarSessions,
 } from "./public/modules/formatters.js";
 import { PALETTE } from "./public/modules/constants.js";
@@ -142,6 +143,21 @@ async function apiCall(port, method, urlPath, { owner = ADMIN_OWNER, body = unde
   const json = await res.json().catch(() => ({}));
   return { status: res.status, data: json };
 }
+
+test("sidebar shows six more chats once, then ten per click until the last page", () => {
+  assert.deepEqual(sidebarSessionPage(6), { visible: 6, nextLimit: null });
+  assert.deepEqual(sidebarSessionPage(7), { visible: 6, nextLimit: 12 });
+  assert.deepEqual(sidebarSessionPage(12, 12), { visible: 12, nextLimit: null });
+  let limit;
+  const counts = [];
+  do {
+    const page = sidebarSessionPage(35, limit);
+    counts.push(page.visible);
+    limit = page.nextLimit;
+  } while (limit !== null && counts.length < 6);
+  assert.deepEqual(counts, [6, 12, 22, 32, 35]);
+  assert.equal(limit, null);
+});
 
 test("sidebar prioritizes running chats before truncation and preserves pins and recency", () => {
   const sessions = Array.from({ length: 9 }, (_, key) => ({ key, pinned: key < 2 }));

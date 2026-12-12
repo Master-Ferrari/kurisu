@@ -7,6 +7,13 @@ export function sortSidebarSessions(sessions, isWorking) {
   return sessions.sort((a, b) => rank(a) - rank(b));
 }
 
+export function sidebarSessionPage(total, limit = 6) {
+  return {
+    visible: Math.min(total, limit),
+    nextLimit: total > limit ? limit + (limit === 6 ? 6 : 10) : null,
+  };
+}
+
 export function sessionIndicator(session, { hasQuestion, isWorking, blinkOn } = {}) {
   if (hasQuestion) return { text: '?', color: PALETTE.amber, bold: true };
   const filled = session.pinned ? '★' : '●';

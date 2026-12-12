@@ -43,6 +43,7 @@ import {
   latestDesktopVersion,
   parseDesktopReleaseVersion,
   sessionIndicator,
+  sidebarSessionPage,
   sortSidebarSessions,
   sessionModelId,
 } from './modules/formatters.js';
@@ -153,7 +154,7 @@ const sharedState = {
   projects: [],
   sidebarProjectOrder: [],
   consoleFavorites: [],
-  expandedSidebarGroups: new Set(),
+  sidebarSessionLimits: new Map(),
   ungroupedDefaults: { workspace: { mode: 'none' }, mcps: [], model: '', thinkingLevel: '', readOnly: false, autoApprove: false },
   loadingSessions: false,
   chatSettingsBusy: { syncingTg: false, compacting: false },
@@ -2498,14 +2499,14 @@ function buildSessionItems(innerW) {
         items.push({ id: `pempty-${proj.id}`, type: 'text', x: 2, y: y++, width: Math.max(1, innerW - 3), text: 'нет диалогов', color: PALETTE.dim });
       } else {
         sortSidebarSessions(pSessions, isSessionWorking);
-        const limited = pSessions.length > 7 && !state.expandedSidebarGroups.has(proj.id);
-        for (const s of limited ? pSessions.slice(0, 6) : pSessions) renderSessionRow(s);
-        if (limited) {
+        const { visible, nextLimit } = sidebarSessionPage(pSessions.length, state.sidebarSessionLimits.get(proj.id));
+        for (let i = 0; i < visible; i++) renderSessionRow(pSessions[i]);
+        if (nextLimit !== null) {
           items.push({
             id: `pmore-${proj.id}`, type: 'button', x: 3, y: y++,
             text: '[показать ещё]',
             onActivate: () => {
-              state.expandedSidebarGroups.add(proj.id);
+              state.sidebarSessionLimits.set(proj.id, nextLimit);
               draw();
             },
           });
@@ -2573,7 +2574,7 @@ function applyMe(me) {
     Boolean(me.allowExpensiveModels) !== Boolean(state.me?.allowExpensiveModels);
   if (ownerChanged) {
     resetProjectOrderSyncState();
-    state.expandedSidebarGroups.clear();
+    state.sidebarSessionLimits.clear();
     try {
       const order = JSON.parse(loadPref(`amadeus.projectOrder.${me.owner}`, '[]'));
       state.sidebarProjectOrder = Array.isArray(order) ? order : [];
@@ -5348,7 +5349,7 @@ function toggleProjectCollapsed(projectId) {
   if (!projectId) return;
   const next = !state.collapsedProjects[projectId];
   if (next) {
-    state.expandedSidebarGroups.delete(projectId);
+    state.sidebarSessionLimits.delete(projectId);
     state.collapsedProjects[projectId] = true;
   } else delete state.collapsedProjects[projectId];
   savePref('amadeus.collapsedProjects', JSON.stringify(state.collapsedProjects));
