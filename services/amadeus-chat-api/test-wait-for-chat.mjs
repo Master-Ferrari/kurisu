@@ -283,7 +283,28 @@ test("wait_for_chat passively waits for completion, errors, aborts, idle chats, 
       assert.equal(bg.waited, false);
       while (!turnGates.has("g1")) await new Promise((r) => setTimeout(r, 10));
 
-      const waitPromise = mcp.tool("wait_for_chat", { ref: bg.chat.ref });
+      // Ping bypasses the tool queue and can overtake the HTTP request.
+      // Keep the fake turn alive until the orchestrator has attached its waiter.
+      async function startWait(ref) {
+        const started = Promise.withResolvers();
+        const original = chatOrchestrator.waitForSession;
+        chatOrchestrator.waitForSession = function (...args) {
+          const pending = original.apply(this, args);
+          started.resolve();
+          return pending;
+        };
+        const timeout = setTimeout(() => started.reject(new Error("wait_for_chat did not start")), 5000);
+        try {
+          const pending = mcp.tool("wait_for_chat", { ref });
+          pending.catch(started.reject);
+          await started.promise;
+          return { pending };
+        } finally {
+          clearTimeout(timeout);
+          chatOrchestrator.waitForSession = original;
+        }
+      }
+      const { pending: waitPromise } = await startWait(bg.chat.ref);
       // Ping must answer immediately while wait_for_chat is blocked!
       const pingRes = await mcp.request("ping", {});
       assert.deepEqual(pingRes.result, {});
@@ -342,7 +363,7 @@ test("wait_for_chat passively waits for completion, errors, aborts, idle chats, 
       // 6. Abort handling
       const bgAbort = await mcp.tool("create_chat", { message: "WAIT_GATE:g_abort" });
       while (!turnGates.has("g_abort")) await new Promise((r) => setTimeout(r, 10));
-      const abortWaitP = mcp.tool("wait_for_chat", { ref: bgAbort.chat.ref });
+      const { pending: abortWaitP } = await startWait(bgAbort.chat.ref);
       const bgAbortSess = (await apiCall(port, "GET", "/app/api/sessions", { owner: ADMIN_OWNER })).data.sessions
         .find((s) => s.chatRef === bgAbort.chat.ref);
       await chatOrchestrator.abortTurn(bgAbortSess.key, ADMIN_OWNER);
