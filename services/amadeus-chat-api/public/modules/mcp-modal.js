@@ -892,8 +892,8 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
     const submitForm = async () => {
       if (m.busy) return;
       const description = shortDescription(form.description);
-      if (!description) {
-        m.error = 'введи описание от 1 до 6 слов';
+      if (form.description?.trim() && !description) {
+        m.error = 'от 1 до 6 слов или оставь поле пустым';
         draw();
         return;
       }
@@ -941,11 +941,11 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
 
     formItems.push(
       { id: 'mcpf-desc-lbl', type: 'text', x: 1, y: cy, width: contentW,
-        text: 'описание · обязательно · 1–6 слов', color: PALETTE.dim },
+        text: 'описание для агента · 1–6 слов', color: PALETTE.dim },
       {
         id: 'mcpf-desc', type: 'input', x: 1, y: cy + 1, width: contentW - 2,
         value: form.description || '', maxLength: 120,
-        label: 'описание мсп от 1 до 6 слов', placeholder: 'редактирование трёхмерных сцен',
+        label: 'описание для агента, необязательно, от 1 до 6 слов', placeholder: 'редактирование трёхмерных сцен',
         onInput: (v) => { form.description = v; if (m.error) { m.error = ''; draw(); } },
         onSubmit: submitForm,
       }

@@ -42,6 +42,7 @@ test('desktop MCP form validates, queues until paired and pre-fills the descript
     const data = JSON.parse(body);
     assert.equal(data.source, deviceId);
     assert.equal(data.command, undefined);
+    if (data.remove) return { mcpDescriptions: {} };
     return { mcpDescriptions: { [deviceId + '/docs']: data.description } };
   };
   let focused;
@@ -52,7 +53,8 @@ test('desktop MCP form validates, queues until paired and pre-fills the descript
   const field = id => render().items.flatMap(i => i.items || [i]).find(i => i.id === id);
   field('mcpf-name').onInput('docs');
   field('mcpf-cmd').onInput('private-command');
-  for (const bad of ['', '1 2 3 4 5 6 7']) {
+  assert.equal(field('mcpf-desc-lbl').text, 'описание для агента · 1–6 слов');
+  for (const bad of ['...', '1 2 3 4 5 6 7']) {
     field('mcpf-desc').onInput(bad);
     await field('mcpf-save').onActivate();
     assert.match(modal.error, /1.*6/);
@@ -70,6 +72,18 @@ test('desktop MCP form validates, queues until paired and pre-fills the descript
   await delay(5);
   assert.equal(focused, 'mcpf-name');
   assert.equal(field('mcpf-desc').value, description);
+  field('mcpf-desc').onInput('   ');
+  await field('mcpf-save').onActivate();
+  assert.equal(saves, 2);
+  assert.deepEqual(state.me.mcpDescriptions, {});
+
+  modal.view = 'form';
+  field('mcpf-name').onInput('empty');
+  field('mcpf-cmd').onInput('private-command');
+  await field('mcpf-save').onActivate();
+  assert.equal(saves, 3);
+  assert.equal(modal.view, 'list');
+  assert.deepEqual(state.me.mcpDescriptions, {});
 });
 
 test('request_mcp via stdio, approval sheet and next workspace, even with PC auto-approval', { timeout: 15000 }, async t => {
