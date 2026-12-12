@@ -605,6 +605,10 @@ function sessionNotificationTitle(sessionKey, fallback = '') {
 }
 
 function notifyPcApproval(prompt) {
+  if (prompt?.kind === 'mcp') {
+    notifyUser(sessionNotificationTitle(prompt.sessionKey, 'доступ к мсп'), 'подключить ' + prompt.name + '?');
+    return;
+  }
   const title = sessionNotificationTitle(prompt?.sessionKey, 'подтверждение команды');
   const deviceName = pcDisplayName(prompt, state.me?.devices, '');
   const body = title === 'Amadeus · подтверждение команды'
@@ -1288,7 +1292,7 @@ function resolvePaneSheet(pane, width, height, minTopY) {
       wrapWords,
       prompt: approval,
       sessionTitle: sessTitle,
-      deviceDisplay: pcDisplayName(approval, state.me?.devices, ''),
+      deviceDisplay: approval.kind === 'mcp' ? '' : pcDisplayName(approval, state.me?.devices, ''),
       onToggleCollapse: () => {
         approval.collapsed = !approval.collapsed;
         draw();

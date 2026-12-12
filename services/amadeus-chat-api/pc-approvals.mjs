@@ -75,6 +75,29 @@ export function createPcApprovals({
       command: entry.command, root: String(body.root || "").slice(0, 1024),
       expiresAt: Date.now() + timeoutMs,
     };
+    return waitForDecision(entry, prompt, signal);
+  }
+
+  // MCP selection always requires an explicit decision, even in auto-approved chats.
+  function requestMcp(run, name, command, signal) {
+    const client = run.mcpApprovalClient || run.approvalClient;
+    if (!client || getRun(run.sessionKey) !== run || signal?.aborted) {
+      return { decision: "deny", reason: "unavailable" };
+    }
+    for (const item of pending.values()) {
+      if (item.prompt.kind === "mcp" && item.entry.run === run) {
+        return { decision: "deny", reason: "already_pending" };
+      }
+    }
+    return waitForDecision({ owner: run.owner, run, client }, {
+      id: randomUUID(), kind: "mcp", name, command, sessionKey: run.sessionKey,
+      onceOnly: true, expiresAt: Date.now() + timeoutMs,
+    }, signal);
+  }
+
+  function waitForDecision(entry, prompt, signal) {
+    const { owner } = entry;
+    const { id } = prompt;
     return new Promise(resolve => {
       let deliveryTimer;
       const deny = () => finish("deny", "unavailable");
@@ -136,7 +159,7 @@ export function createPcApprovals({
   }
 
   function forClient(item, owner, client) {
-    return item && item.entry.owner === owner && item.entry.run.approvalClient === client &&
+    return item && item.entry.owner === owner && (item.entry.client || item.entry.run.approvalClient) === client &&
       getRun(item.entry.run.sessionKey) === item.entry.run && item.prompt.expiresAt > Date.now();
   }
 
@@ -154,5 +177,5 @@ export function createPcApprovals({
     return true;
   }
 
-  return { track, locate, dispatch, status, route, list, answer };
+  return { track, locate, dispatch, status, route, requestMcp, list, answer };
 }

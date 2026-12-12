@@ -98,7 +98,7 @@ export function buildPaneSheet(opts) {
     const dividerY = height - 3;
     if (dividerY < minTopY) return null;
     const rowY = dividerY + 1;
-    const label = kind === 'approval' ? 'разрешение' : 'вопрос';
+    const label = kind === 'approval' ? (opts.prompt?.kind === 'mcp' ? 'доступ к мсп' : 'разрешение') : 'вопрос';
     const expandTxt = '[развернуть]';
     const expandW = textWidth(expandTxt);
     const expandX = Math.max(innerX + 2, rightEdge - expandW);
@@ -144,8 +144,9 @@ export function buildPaneSheet(opts) {
     const { prompt, sessionTitle = '', deviceDisplay = '', onDecision } = opts;
     if (!prompt) return null;
 
-    const showAutoBtn = !prompt.onceOnly && Boolean(prompt.sessionKey || !prompt.remote);
-    const approveTxt = showAutoBtn ? '[разрешить 1 раз]' : '[разрешить]';
+    const isMcp = prompt.kind === 'mcp';
+    const showAutoBtn = !isMcp && !prompt.onceOnly && Boolean(prompt.sessionKey || !prompt.remote);
+    const approveTxt = isMcp ? '[подключить]' : showAutoBtn ? '[разрешить 1 раз]' : '[разрешить]';
     const autoTxt = '[включить автоапрув]';
     const denyTxt = '[отклонить]';
 
@@ -197,7 +198,7 @@ export function buildPaneSheet(opts) {
 
     const hdrY = dividerY + 1;
     const metaParts = [sessionTitle, deviceDisplay, prompt.root || ''].filter(Boolean);
-    const baseTitle = 'разрешение';
+    const baseTitle = isMcp ? 'доступ к мсп' : 'разрешение';
     const baseW = textWidth(baseTitle);
     const runs = [{ text: fitText(baseTitle, headerAvailW, true), color: PALETTE.positive, bold: true }];
     if (metaParts.length && headerAvailW > baseW + 4) {

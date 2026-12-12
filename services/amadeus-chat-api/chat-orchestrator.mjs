@@ -473,6 +473,7 @@ export function createChatOrchestrator(opts) {
     attachments = [],
     thinkingOverride = "",
     approvalClient = "",
+    mcpApprovalClient = approvalClient,
     clientId = "",
     clientDeviceId = "",
     origin = { source: "web" },
@@ -595,6 +596,7 @@ export function createChatOrchestrator(opts) {
     const liveRun = {
       runId,
       approvalClient,
+      mcpApprovalClient,
       clientId,
       owner: ownerStr,
       sessionKey: session.key,

@@ -181,7 +181,7 @@ export function createPluginMcps({ db, eventBus, getClientId, clock = Date.now }
     if (head?.length) socket.unshift(head);
     socket.resume();
   }
-  return { api, resolve, serve, shutdown() {
+  return { api, list, resolve, serve, shutdown() {
     clearInterval(interval);
     for (const p of providers.values()) remove(p);
   } };

@@ -272,6 +272,7 @@ function extractThreadId(body = {}) {
 }
 
 export async function handleInternalToolsRoutes({
+  mcpAccess,
   req,
   res,
   pathname,
@@ -594,6 +595,19 @@ export async function handleInternalToolsRoutes({
     const callerSession = callerKey ? db.getSession(callerKey, scope.owner) : null;
     const callerRun = callerKey ? chatOrchestrator.getActiveRun(callerKey) : null;
     const targetClientId = String(callerRun?.clientId || "");
+
+    if (action === "list_mcps" || action === "request_mcp") {
+      const controller = new AbortController();
+      const cancel = () => controller.abort();
+      res.once("close", cancel);
+      try {
+        const reply = await mcpAccess(scope, { ...body, action }, controller.signal);
+        if (!res.destroyed) sendJson(res, 200, reply);
+      } finally {
+        res.off("close", cancel);
+      }
+      return true;
+    }
 
     if (
       [
@@ -924,6 +938,7 @@ export async function handleInternalToolsRoutes({
             sessionTitle: callerSession?.title || "",
             chatRef: callerSession?.chatRef || "",
           },
+          mcpApprovalClient: callerRun?.owner === scope.owner ? callerRun.mcpApprovalClient : "",
           agentHopDepth: callerHopDepth + 1,
           agentChain: [...callerChain, targetSession.key],
         });

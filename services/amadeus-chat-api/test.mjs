@@ -9,6 +9,7 @@ import "./test-plugins.mjs";
 import "./test-plugin-db.mjs";
 import "./test-plugin-webview.mjs";
 import "./test-plugin-mcp.mjs";
+import "./test-mcp-access.mjs";
 import "./test-wait-for-chat.mjs";
 import assert from "node:assert/strict";
 import { execFile, spawn, spawnSync } from "node:child_process";
@@ -2156,6 +2157,8 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
       "create_chat",
       "list_models",
       "get_chat_info",
+      "list_mcps",
+      "request_mcp",
       "read_persona",
     ]);
     const readChatToolDef = mcpResponses[0].result.tools.find((t) => t.name === "read_chat");

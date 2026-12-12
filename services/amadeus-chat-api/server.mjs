@@ -21,6 +21,7 @@ import { runLegacyArchive } from "./legacy-archive.mjs";
 import { createLegacyArchiveReader } from "./legacy-reader.mjs";
 import { createLoginCodeStore } from "./login-codes.mjs";
 import { createMediaStore } from "./media-store.mjs";
+import { createMcpAccess } from "./mcp-access.mjs";
 import { createPcApprovals } from "./pc-approvals.mjs";
 import { createPcWorkspaceProxy } from "./pc-workspace-proxy.mjs";
 import { createPluginMcps } from "./plugin-mcp.mjs";
@@ -206,6 +207,11 @@ export function createChatApiServer({
       if (!sessionKey) return false;
       return Boolean(db.getSession(sessionKey)?.readOnly);
     },
+  });
+
+  const mcpAccess = createMcpAccess({
+    db, pcWorkspaceProxy, pluginMcps, pcApprovals, eventBus,
+    getRun: key => orchestratorRef?.getActiveRun(key),
   });
 
   const telegramBridge = createTelegramBridge({
@@ -432,6 +438,7 @@ export function createChatApiServer({
 
       if (
         await handleInternalToolsRoutes({
+          mcpAccess,
           req,
           res,
           pathname,

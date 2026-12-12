@@ -1090,6 +1090,25 @@ const ACTIVE_TOOLS = ONLY_PLUGINS
     ? [
         ...INTER_CHAT_TOOLS,
         {
+          name: "list_mcps",
+          description: "List available MCP servers for this user, their sources and whether they are selected in this chat.",
+          annotations: { readOnlyHint: true, openWorldHint: false },
+          inputSchema: { type: "object", properties: {}, additionalProperties: false },
+        },
+        {
+          name: "request_mcp",
+          description: "Ask the user to connect an available MCP server by name to this chat until removed. Tools load on the next turn. Use list_mcps to find names and sources. Respect denials.",
+          annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+          inputSchema: {
+            type: "object", required: ["name"], additionalProperties: false,
+            properties: {
+              name: { type: "string", description: "MCP server name" },
+              source: { type: "string", description: "Exact source from list_mcps if the name is ambiguous" },
+              reason: { type: "string", maxLength: 180, description: "Brief explanation for the user, in their language" },
+            },
+          },
+        },
+        {
           name: "read_persona",
           description: "Read Kurisu’s character and speech guide.",
           annotations: { readOnlyHint: true, openWorldHint: false },
@@ -1155,7 +1174,7 @@ process.on("SIGINT", () => {
   process.exit(0);
 });
 
-async function withWaitProgress(progressToken, fn) {
+async function withWaitProgress(progressToken, fn, message = "waiting for dialog completion") {
   if (progressToken === undefined || progressToken === null) {
     return fn();
   }
@@ -1168,7 +1187,7 @@ async function withWaitProgress(progressToken, fn) {
         params: {
           progressToken,
           progress: ++step,
-          message: "waiting for dialog completion",
+          message,
         },
       });
     } catch {}
@@ -1266,6 +1285,11 @@ rl.on("line", (line) => {
             step => typeof step?.title === "string" && step.title.trim() && ["pending", "in_progress", "done"].includes(step.status)
           );
           payload = valid ? { ok: true } : { ok: false, error: "Expected steps with a title and status." };
+        } else if (ONLY_LEGACY && (name === "list_mcps" || name === "request_mcp")) {
+          const request = () => callLegacyChatBridge({ ...args, action: name }, 0, { signal: reqAc.signal });
+          payload = name === "request_mcp"
+            ? await withWaitProgress(progressToken, request, "waiting for MCP approval")
+            : await request();
         } else if (name === "read_chat") {
           payload = await callLegacyChatBridge({ ...args, action: "read" }, 25_000, { signal: reqAc.signal });
         } else if (

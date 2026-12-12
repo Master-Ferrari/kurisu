@@ -286,6 +286,18 @@ export function createPcWorkspaceProxy({
     return out;
   }
 
+  async function listAvailableMcps(owner) {
+    if (!isValidOwner(owner)) return [];
+    const res = await listOwnerDevices(owner, { forceRefresh: true });
+    const pool = res.consoleDevices?.length ? res.consoleDevices : res.devices;
+    return pool.filter(dev => dev?.id && UUID_RE.test(dev.id)).flatMap(dev =>
+      sanitizeDeviceMcps(dev.mcps).map(({ name }) => ({
+        name, deviceId: dev.id, deviceLabel: String(dev.label || "ПК").trim(),
+        bindingId: UUID_RE.test(dev.binding || "") ? dev.binding : "",
+      }))
+    );
+  }
+
   async function resolveClientDeviceMcps(owner, clientDeviceId) {
     const ownerStr = String(owner || "").trim();
     const devKey = String(clientDeviceId || "").trim();
@@ -1653,6 +1665,7 @@ export function createPcWorkspaceProxy({
     listOwnerPcDirectory,
     resolveLiveWorkspace,
     resolveClientDeviceMcps,
+    listAvailableMcps,
     resolveSessionMcps,
     openUserMcpSocket,
     executeTool,
