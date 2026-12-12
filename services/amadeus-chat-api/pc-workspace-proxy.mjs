@@ -129,6 +129,7 @@ export function createPcWorkspaceProxy({
   mountsRoot = DEFAULT_MOUNTS_ROOT,
   deviceCacheTtlMs = 2500,
   pcApprovals = null,
+  pluginMcps = null,
   isSessionReadOnly = null,
 } = {}) {
   /** @type {Map<string, object>} sha256(token) -> scope */
@@ -304,19 +305,26 @@ export function createPcWorkspaceProxy({
     };
   }
 
-  async function resolveSessionMcps(owner, selectedMcps) {
+  async function resolveSessionMcps(owner, selectedMcps, sessionKey = "") {
     const ownerStr = String(owner || "").trim();
     const wanted = normalizeSessionMcps(selectedMcps).filter((item) => !isBuiltinAmadeusMcp(item));
     if (!isValidOwner(ownerStr) || !wanted.length) {
       return { active: [], offline: [] };
     }
-    const res = await listOwnerDevices(ownerStr, { forceRefresh: true });
+    const res = wanted.some(item => !item.bindingId.startsWith("plugin:"))
+      ? await listOwnerDevices(ownerStr, { forceRefresh: true }) : { ok: false };
     const pool = res.ok
       ? (res.consoleDevices?.length ? res.consoleDevices : res.devices)
       : [];
     const active = [];
     const offline = [];
     for (const item of wanted) {
+      if (item.bindingId.startsWith("plugin:")) {
+        const entry = pluginMcps?.resolve(ownerStr, item, sessionKey);
+        if (entry) active.push(entry);
+        else offline.push({ ...item, reason: "offline" });
+        continue;
+      }
       const dev = findOnlinePc(pool, {
         bindingId: item.bindingId,
         deviceId: item.deviceId,

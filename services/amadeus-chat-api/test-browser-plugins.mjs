@@ -34,7 +34,9 @@ console.log(await page.evaluate(async()=>{
    WebviewCreate:async(id,mode,url)=>{commands.push(mode);return 'private'},
    WebviewCommand:async(key,op)=>{if(key!=='private')throw Error('wrong handle');commands.push(op)}
  }}};
- const handle={id:'isolated', name:'example', ...pluginServices('isolated',host,cleanups)};
+ let server;
+ const mcp={register:async config=>{server=config;return ()=>{server=null}}};
+ const handle={id:'isolated', name:'example', mcp, ...pluginServices('isolated',host,cleanups)};
  await runIsolated(`export default async function(a) {
    if (typeof document!=='undefined' || self.origin!=='null') throw Error('not isolated');
    let denied=false;
@@ -46,7 +48,9 @@ console.log(await page.evaluate(async()=>{
    await view.setBounds(5,5,200,150);
    await view.back();
    await view.destroy();
+   await a.mcp.register({name:'test',tools:[{name:'twice',handler:({n})=>n*2}]});
  }`,handle,cleanups);
+ if(server.name!=='test'||await server.tools[0].handler({n:21})!==42)throw Error('isolated MCP call');
  if(commands.join()!=='embedded,bounds,show,back,destroy')throw Error(commands.join());
  if (!(await handle.db.local.usage()).bytes) throw Error('worker RPC');
  for(const f of cleanups)f();

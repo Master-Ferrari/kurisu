@@ -8,6 +8,7 @@ import "./test-subagents.mjs";
 import "./test-plugins.mjs";
 import "./test-plugin-db.mjs";
 import "./test-plugin-webview.mjs";
+import "./test-plugin-mcp.mjs";
 import "./test-wait-for-chat.mjs";
 import assert from "node:assert/strict";
 import { execFile, spawn, spawnSync } from "node:child_process";

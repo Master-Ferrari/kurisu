@@ -3,6 +3,7 @@
 // and runs them directly via native ES module dynamic import().
 
 import { runIsolated } from './plugin-isolated.js';
+import { createPluginMcp } from './plugin-mcp.js';
 import { pluginServices } from './plugin-services.js';
 
 const INDEX_STORAGE_KEY = 'amadeus.devicePlugins.v2';
@@ -249,6 +250,7 @@ export function createPluginRuntime(host) {
       name: meta.name,
       storage,
       ...pluginServices(meta.id, host, rec.cleanups),
+      mcp: createPluginMcp(meta.id, host, rec),
       onCleanup(fn) {
         if (typeof fn === 'function') rec.cleanups.add(fn);
         return () => rec.cleanups.delete(fn);
@@ -499,6 +501,9 @@ export function createPluginRuntime(host) {
     }
     if (payload.targetClientId && myClientId && payload.targetClientId !== myClientId) {
       return;
+    }
+    if (payload.action === 'mcp-wake') {
+      return active.get(payload.id)?.wakeMcp?.(payload.name);
     }
     if (payload.action === 'apply' && payload.plugin) {
       await applyBundleLocally(payload.plugin, {

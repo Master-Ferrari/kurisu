@@ -3,6 +3,29 @@ function bootstrap() {
   let next = 0;
   const pending = new Map();
   const listeners = new Map();
+  const servers = new Map();
+  async function register({ name, tools }) {
+    const handlers = new Map();
+    const descriptions = tools.map(({ handler, ...tool }) => {
+      if (typeof handler !== 'function') throw new Error('нужен обработчик инструмента');
+      handlers.set(tool.name, handler);
+      return tool;
+    });
+    const key = ++next;
+    const controller = new AbortController();
+    servers.set(key, { handlers, controller });
+    try {
+      await rpc('mcp-register', key, name, descriptions);
+    } catch (err) {
+      servers.delete(key);
+      throw err;
+    }
+    return async () => {
+      controller.abort();
+      servers.delete(key);
+      await rpc('mcp-remove', key);
+    };
+  }
   function rpc(op, ...args) {
     return new Promise((resolve, reject) => {
       const n = ++next;
@@ -26,7 +49,16 @@ function bootstrap() {
     };
   }
   self.onmessage = async ({ data }) => {
-    if (data.change) {
+    if (data.toolCall) {
+      const { server, name, args, toolCall } = data;
+      try {
+        const { handlers, controller } = servers.get(server);
+        const result = await handlers.get(name)(args, { signal: controller.signal });
+        postMessage({ toolReply: toolCall, result });
+      } catch (err) {
+        postMessage({ toolReply: toolCall, error: String(err) });
+      }
+    } else if (data.change) {
       for (const fn of listeners.get(data.change)) fn();
     } else if (data.n) {
       const request = pending.get(data.n);
@@ -42,6 +74,7 @@ function bootstrap() {
           id: data.id, name: data.name,
           db: { local: database('local'), cloud: database('cloud') },
           showNotice: msg => rpc('notice', String(msg)),
+          mcp: { register },
           webview: {
             available: data.views,
             async create(options) {
@@ -82,11 +115,43 @@ export function runIsolated(code, handle, cleanups) {
   const worker = new Worker(source('(' + bootstrap.toString() + ')()'), { type: 'module' });
   const subscriptions = new Map();
   const views = new Map();
+  const servers = new Map();
+  const calls = new Map();
+  let nextCall = 0;
+  function toolCall(server, name, args) {
+    return new Promise((resolve, reject) => {
+      const id = ++nextCall;
+      const timer = setTimeout(() => finish({ error: 'плагин не ответил' }), 60000);
+      function finish({ result, error }) {
+        clearTimeout(timer);
+        calls.delete(id);
+        if (error) reject(new Error(error));
+        else resolve(result);
+      }
+      calls.set(id, finish);
+      worker.postMessage({ toolCall: id, server, name, args });
+    });
+  }
   let nextView = 0;
   let connection;
   async function invoke(op, args) {
     const [first, second, third] = args;
     switch (op) {
+      case 'mcp-register': {
+        if (!Number.isSafeInteger(first) || servers.has(first)) throw new Error('неверная регистрация');
+        const close = await handle.mcp.register({
+          name: second, tools: third.map(tool => ({
+            ...tool, handler: args => toolCall(first, tool.name, args),
+          })),
+        });
+        servers.set(first, close);
+        return;
+      }
+      case 'mcp-remove': {
+        const close = servers.get(first);
+        servers.delete(first);
+        return close?.();
+      }
       case 'view-create': {
         const view = await handle.webview.create(first);
         const key = ++nextView;
@@ -126,11 +191,13 @@ export function runIsolated(code, handle, cleanups) {
   }
   return new Promise((resolve, reject) => {
     cleanups.add(() => {
+      for (const finish of calls.values()) finish({ error: 'плагин отключён' });
       worker.terminate();
       reject(new Error('плагин отключён'));
     });
     worker.onerror = event => reject(new Error(event.message || 'ошибка запуска изолированного плагина'));
     worker.onmessage = async ({ data }) => {
+      if (data?.toolReply) return calls.get(data.toolReply)?.(data);
       if (data?.ready) return resolve();
       if (data?.failed) return reject(new Error(data.failed));
       if (!Number.isSafeInteger(data?.n) || !Array.isArray(data.args)) return;

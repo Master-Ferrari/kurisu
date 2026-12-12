@@ -653,7 +653,7 @@ export function createChatOrchestrator(opts) {
       try {
         if (Array.isArray(session.mcps) && session.mcps.length && pcWorkspaceProxy?.resolveSessionMcps) {
           const sessionMcps = await pcWorkspaceProxy
-            .resolveSessionMcps(ownerStr, session.mcps)
+            .resolveSessionMcps(ownerStr, session.mcps, session.key)
             .catch(() => null);
           if (sessionMcps && (sessionMcps.active?.length || sessionMcps.offline?.length)) {
             workspaceEnv = resolveExecutionWorkspace({

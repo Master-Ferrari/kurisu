@@ -29,6 +29,7 @@ function sameMcpPc(a, b, devices = []) {
     return isBuiltinMcpRef(a) && isBuiltinMcpRef(b);
   }
   if (!a || !b) return false;
+  if (a.bindingId?.startsWith('plugin:') || b.bindingId?.startsWith('plugin:')) return a.bindingId === b.bindingId;
   const devA = devices.length ? findWorkspaceDevice({ ...a, mode: 'pc' }, devices) : null;
   const devB = devices.length ? findWorkspaceDevice({ ...b, mode: 'pc' }, devices) : null;
   if (devA && devB) return devA === devB;
@@ -121,6 +122,7 @@ export function formatMcpSummary(list, devices = []) {
   if (!items.length) return 'не выбрано';
   return items
     .map((it) => {
+      if (it.bindingId.startsWith('plugin:')) return it.bindingId.slice(7) + '·' + it.name;
       if (isBuiltinMcp(it)) return `Amadeus·${it.name}`;
       const dev = devices.length ? findWorkspaceDevice({ ...it, mode: 'pc' }, devices) : null;
       const pcTag = dev?.number ? `пк${dev.number}` : (dev?.label || it.deviceLabel || 'пк');
@@ -357,7 +359,17 @@ function buildMcpPickerModal(ctx, m) {
     isBuiltin: true,
     mcps: BUILTIN_AMADEUS_MCPS.map((srv) => ({ name: srv.name, transport: srv.transport })),
   };
-  const devicesList = [amadeusSource, ...pcDevicesList];
+  // Keep selected but offline plugin servers visible so they can be deselected.
+  const pluginSources = new Map();
+  for (const item of [...(m.pluginMcps || []), ...(m.draftMcps || [])]) {
+    const key = item.bindingId;
+    if (!key?.startsWith('plugin:') || pluginSources.has(key)) continue;
+    const mcps = (m.pluginMcps || []).filter(entry => entry.bindingId === key);
+    pluginSources.set(key, {
+      bindingId: key, label: key.slice(7), isPlugin: true, online: mcps.length > 0, mcps,
+    });
+  }
+  const devicesList = [amadeusSource, ...pluginSources.values(), ...pcDevicesList];
 
   const pcKeyFor = (dev) =>
     dev?.isBuiltin ? 'builtin:amadeus' : 'pc:' + (dev?.bindingId || dev?.deviceId || dev?.label || 'local');
@@ -374,6 +386,7 @@ function buildMcpPickerModal(ctx, m) {
   const isPcMcpOnline = (dev) => {
     if (!dev) return false;
     if (dev.isBuiltin) return true;
+    if (dev.isPlugin) return dev.online;
     if (dev.isLocalOnly) return Boolean(state.pcMount?.deviceId || state.pcMount?.connected);
     return Boolean(state.clientConnected && (dev.mcpOnline || dev.online));
   };
@@ -463,7 +476,7 @@ function buildMcpPickerModal(ctx, m) {
       const active = key === m.selectedPcKey;
       const online = isPcMcpOnline(dev);
       const selCount = countSelectedOnPc(dev);
-      const dispName = dev.isBuiltin ? 'Amadeus' : pcDisplayName(dev);
+      const dispName = dev.isBuiltin ? 'Amadeus' : dev.isPlugin ? 'плагин · ' + dev.label : pcDisplayName(dev);
       const lblX = 2;
       const btnW = Math.max(8, leftBtnW - lblX);
       const maxLblW = Math.max(6, btnW - (active ? 4 : 2));
@@ -581,7 +594,7 @@ function buildMcpPickerModal(ctx, m) {
       if (!srv?.name) continue;
       const nm = String(srv.name).trim().toLowerCase();
       if (!nm) continue;
-      const tr = activeDev.isBuiltin
+      const tr = activeDev.isPlugin ? 'плагин' : activeDev.isBuiltin
         ? String(srv.transport || 'встроенный')
         : srv.transport === 'http'
           ? 'http'

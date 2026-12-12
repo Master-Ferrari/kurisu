@@ -23,6 +23,7 @@ import { createLoginCodeStore } from "./login-codes.mjs";
 import { createMediaStore } from "./media-store.mjs";
 import { createPcApprovals } from "./pc-approvals.mjs";
 import { createPcWorkspaceProxy } from "./pc-workspace-proxy.mjs";
+import { createPluginMcps } from "./plugin-mcp.mjs";
 import { createPluginsRegistry } from "./plugins-registry.mjs";
 import { createProjectsStore } from "./projects.mjs";
 import { createConsoleSessions } from "./routes/console.mjs";
@@ -192,7 +193,12 @@ export function createChatApiServer({
     isAutoApproved: key => Boolean(key && db.getSession(key)?.autoApprove),
     notify: owner => eventBus.broadcast(owner, "pc-approval", {}),
   });
+  const pluginMcps = createPluginMcps({
+    db, eventBus, clock,
+    getClientId: key => orchestratorRef?.getActiveRun(key)?.clientId,
+  });
   const pcWorkspaceProxy = createPcWorkspaceProxy({
+    pluginMcps,
     pcApprovals,
     pilot,
     ...(mountsRoot ? { mountsRoot } : {}),
@@ -525,6 +531,7 @@ export function createChatApiServer({
 
       if (
         await handlePluginRoutes({
+          pluginMcps,
           dbRoot: pluginsDir && path.join(pluginsDir, "databases"),
           req,
           res,
@@ -629,6 +636,12 @@ export function createChatApiServer({
       if (!scope || scope.purpose !== "pc-mcp") {
         return rejectUpgrade(403, "Unauthorized MCP token");
       }
+      if (scope.bindingId?.startsWith("plugin:")) {
+        activeMcpSockets.add(socket);
+        socket.once("close", () => activeMcpSockets.delete(socket));
+        pluginMcps.serve(scope, socket, head);
+        return;
+      }
       const opened = await pcWorkspaceProxy.openUserMcpSocket(scope);
       if (!opened.ok) {
         return rejectUpgrade(opened.status || 502, opened.error || "MCP unavailable");
@@ -675,6 +688,7 @@ export function createChatApiServer({
       try { s.destroy(); } catch {}
     }
     activeMcpSockets.clear();
+    pluginMcps.shutdown();
     consoles.shutdown();
     telegramPoller.stop?.();
     chatOrchestrator.queuedTurns.stop();

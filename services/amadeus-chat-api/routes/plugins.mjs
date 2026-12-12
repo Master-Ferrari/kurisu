@@ -7,10 +7,25 @@ export async function handlePluginRoutes({
   pathname,
   urlObj,
   pluginsRegistry,
+  pluginMcps,
   owner,
   dbRoot,
 }) {
   if (!pathname.startsWith("/app/api/plugins")) return false;
+
+  if (req.method === "POST" && pathname === "/app/api/plugins/mcp") {
+    if (!/^application\/json\b/i.test(req.headers["content-type"] || "")) {
+      sendJson(res, 415, { error: "ожидается JSON" });
+      return true;
+    }
+    try {
+      const request = await readJsonBody(req, 2 * 1024 * 1024);
+      sendJson(res, 200, pluginMcps.api(owner, request));
+    } catch (err) {
+      sendJson(res, err.status || 500, { error: err.status ? err.message : "ошибка мсп плагина" });
+    }
+    return true;
+  }
 
   if (req.method === "POST" && pathname === "/app/api/plugins/db") {
     if (!/^application\/json\b/i.test(req.headers["content-type"] || "")) {

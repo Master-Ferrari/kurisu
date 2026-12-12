@@ -76,7 +76,7 @@ import {
   workspaceSidebarTag,
 } from './modules/workspace.js';
 import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.35';
-import { createPluginRuntime } from './modules/plugin-runtime.js?v=2.5.0';
+import { createPluginRuntime } from './modules/plugin-runtime.js?v=2.5.0-mcp1';
 import { coverPluginViews } from './modules/plugin-webview.js';
 import { buildPluginsPaneItems } from './modules/plugins-pane.js?v=2.1.2';
 import { latestHelpId, splitHelpItems } from './modules/help.js';
@@ -388,7 +388,25 @@ function getNative() {
 
 let localMcpEventsBound = false;
 let localMcpPollTimer = null;
+async function refreshPluginMcps(modal) {
+  const owner = String(state.me?.owner || '');
+  if (!owner || modal.loadingPluginMcps) return;
+  modal.loadingPluginMcps = true;
+  try {
+    const { servers } = await api('/app/api/plugins/mcp', {
+      method: 'POST', body: JSON.stringify({ action: 'list', owner }),
+    });
+    if (state.modal === modal && Array.isArray(servers) && String(state.me?.owner) === owner &&
+        JSON.stringify(servers) !== JSON.stringify(modal.pluginMcps || [])) {
+      modal.pluginMcps = servers;
+      draw();
+    }
+  } catch { /* keep local MCP selection available during a network interruption */ }
+  finally { modal.loadingPluginMcps = false; }
+}
+
 async function refreshLocalMcps() {
+  if (state.modal?.kind === 'mcp-picker') void refreshPluginMcps(state.modal);
   const native = getNative();
   if (!native?.listMcpServers) return;
   if (!localMcpEventsBound) {
@@ -7496,6 +7514,7 @@ async function openStorageView(relPath = null, highlightRel = '', root = null) {
 
 const pluginRuntime = createPluginRuntime({
   getOwner: () => state.me?.owner,
+  getClientId: () => state.clientId,
   api,
   draw: () => draw(),
   showNotice: (msg, ms) => showNotice(msg, ms),
