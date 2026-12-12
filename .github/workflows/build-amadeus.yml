@@ -10,6 +10,36 @@ on:
       - ".github/workflows/build-amadeus.yml"
 
 jobs:
+  build-native-helpers:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: plugins/localhost
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Test localhost and package native helpers for desktop
+        run: |
+          go build -trimpath -o localhost .
+          node --test test.mjs
+          mkdir -p dist
+          for target in windows-amd64 darwin-amd64 darwin-arm64; do
+            CGO_ENABLED=0 GOOS=${target%-*} GOARCH=${target#*-} go build -trimpath -ldflags="-s -w" -o "dist/localhost-v1-$target.bin" .
+          done
+          cd dist
+          sha256sum *.bin > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: amadeus-native-helpers
+          path: plugins/localhost/dist/
+          if-no-files-found: error
+
   build-workspace-server:
     runs-on: ubuntu-latest
     defaults:
