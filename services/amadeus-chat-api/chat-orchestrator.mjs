@@ -33,6 +33,7 @@ export function createChatOrchestrator(opts) {
   const contextReads = new Map();
   const waitEdges = new Map();
   const callerWaitAborts = new Map();
+  const waitStatuses = new WeakMap();
   const hasVmAccess = (o) => Boolean(adminService?.getRights?.(o)?.exec);
 
   function getEngine(engineName) {
@@ -1106,16 +1107,30 @@ export function createChatOrchestrator(opts) {
 
     const callerRun = cleanCaller ? activeRuns.get(cleanCaller) : null;
     const callerEngine = callerRun ? getEngine(callerRun.engine) : null;
-    const prevCallerStatus = callerRun?.status || "";
-    if (callerRun) {
-      callerEngine?.pauseWatchdog?.(cleanCaller);
-      const waitStatus = `ожидает ответ: «${targetSession.title || "диалог"}»…`;
-      callerRun.status = waitStatus;
+    function updateWaitStatus(state) {
+      if (activeRuns.get(cleanCaller) !== callerRun) return;
+      const count = state.titles.size;
+      const text = count > 1
+        ? `ожидает ответы из чатов — ${count}…`
+        : count === 1
+          ? `ожидает ответ: «${state.titles.values().next().value}»…`
+          : state.previous;
+      callerRun.status = text;
       eventBus.broadcast(callerRun.owner, "status", {
         sessionKey: cleanCaller,
         runId: callerRun.runId,
-        text: waitStatus,
+        text,
       });
+    }
+    if (callerRun) {
+      callerEngine?.pauseWatchdog?.(cleanCaller);
+      let state = waitStatuses.get(callerRun);
+      if (!state) {
+        state = { previous: callerRun.status || "думает…", titles: new Map() };
+        waitStatuses.set(callerRun, state);
+      }
+      state.titles.set(waitAbort, targetSession.title || "диалог");
+      updateWaitStatus(state);
     }
 
     const TIMED_OUT = Symbol("timed_out");
@@ -1198,17 +1213,10 @@ export function createChatOrchestrator(opts) {
       }
       if (callerRun) {
         callerEngine?.resumeWatchdog?.(cleanCaller);
-        if (activeRuns.get(cleanCaller) === callerRun) {
-          const restored = prevCallerStatus && !prevCallerStatus.startsWith("ожидает ответ:")
-            ? prevCallerStatus
-            : "думает…";
-          callerRun.status = restored;
-          eventBus.broadcast(callerRun.owner, "status", {
-            sessionKey: cleanCaller,
-            runId: callerRun.runId,
-            text: restored,
-          });
-        }
+        const state = waitStatuses.get(callerRun);
+        state.titles.delete(waitAbort);
+        if (!state.titles.size) waitStatuses.delete(callerRun);
+        updateWaitStatus(state);
       }
     }
   }

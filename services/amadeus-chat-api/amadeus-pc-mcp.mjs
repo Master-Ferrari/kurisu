@@ -815,16 +815,23 @@ const SEND_TO_CHAT_TOOL = {
 const WAIT_FOR_CHAT_TOOL = {
   name: "wait_for_chat",
   description:
-    "Passively wait (blocking, no polling or timers) until another live Amadeus dialog (amadeus://chat/<id>) finishes its running or queued turn (or errors/aborts), then return its final reply and advance your read cursor. If the dialog is already idle, returns immediately with its latest unread reply.",
+    "Passively wait for running or queued turns to finish, fail or abort. Provide either ref for one live Amadeus dialog or refs to wait for all concurrently. Idle dialogs return immediately. Advances each read cursor. For refs, results contains replies or errors in input order.",
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   inputSchema: {
     type: "object",
-    required: ["ref"],
     additionalProperties: false,
     properties: {
       ref: {
         type: "string",
         description: "Target live dialog reference URI (amadeus://chat/<id>)",
+      },
+      refs: {
+        type: "array",
+        items: { type: "string", minLength: 1 },
+        minItems: 1,
+        maxItems: 16,
+        uniqueItems: true,
+        description: "Live dialog URIs (amadeus://chat/<id>) to await together. Omit ref.",
       },
     },
   },
@@ -908,7 +915,7 @@ const INTER_CHAT_TOOLS = [
   WAIT_FOR_CHAT_TOOL,
   {
     name: "create_chat",
-    description: "Create a separate Amadeus dialog with empty history. Returns chat.ref. Project, engine and model default to the caller's. Include all necessary context in the optional first message.",
+    description: "Preferred way to launch subagents: create a separate Amadeus dialog with empty history for each task. Returns chat.ref. Use wait_for_chat with refs to await multiple dialogs together. Project, engine and model default to the caller's. Include all necessary context in the optional first message.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     inputSchema: {
       type: "object", additionalProperties: false,

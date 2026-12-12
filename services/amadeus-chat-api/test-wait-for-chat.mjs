@@ -285,17 +285,18 @@ test("wait_for_chat passively waits for completion, errors, aborts, idle chats, 
 
       // Ping bypasses the tool queue and can overtake the HTTP request.
       // Keep the fake turn alive until the orchestrator has attached its waiter.
-      async function startWait(ref) {
+      async function startWait(args) {
+        let remaining = args.refs?.length ?? 1;
         const started = Promise.withResolvers();
         const original = chatOrchestrator.waitForSession;
         chatOrchestrator.waitForSession = function (...args) {
           const pending = original.apply(this, args);
-          started.resolve();
+          if (--remaining === 0) started.resolve();
           return pending;
         };
         const timeout = setTimeout(() => started.reject(new Error("wait_for_chat did not start")), 5000);
         try {
-          const pending = mcp.tool("wait_for_chat", { ref });
+          const pending = mcp.tool("wait_for_chat", args);
           pending.catch(started.reject);
           await started.promise;
           return { pending };
@@ -304,7 +305,7 @@ test("wait_for_chat passively waits for completion, errors, aborts, idle chats, 
           chatOrchestrator.waitForSession = original;
         }
       }
-      const { pending: waitPromise } = await startWait(bg.chat.ref);
+      const { pending: waitPromise } = await startWait({ ref: bg.chat.ref });
       // Ping must answer immediately while wait_for_chat is blocked!
       const pingRes = await mcp.request("ping", {});
       assert.deepEqual(pingRes.result, {});
@@ -341,6 +342,31 @@ test("wait_for_chat passively waits for completion, errors, aborts, idle chats, 
       assert.equal(idleAgain.alreadyRead, true);
       assert.match(idleAgain.reply.text, /быстрый вопрос/);
 
+      // Both waiters must be attached before either gated turn is released.
+      const first = await mcp.tool("create_chat", { message: "WAIT_GATE:first" });
+      const second = await mcp.tool("create_chat", { message: "WAIT_GATE:second" });
+      const refs = [first.chat.ref, second.chat.ref];
+      for (const invalid of [{}, { refs: [] }, { refs: [" "] }, { refs: [refs[0], refs[0]] }, { ref: refs[0], refs }]) {
+        assert.equal((await mcp.tool("wait_for_chat", invalid)).ok, false);
+      }
+      const { pending: group } = await startWait({ refs });
+      turnGates.get("second").resolve("abort");
+      turnGates.get("first").resolve("done");
+      const batch = await group;
+      assert.equal(batch.ok, true);
+      assert.equal(batch.completed, true);
+      assert.deepEqual(batch.results.map((item) => item.ref), refs);
+      assert.deepEqual(batch.results.map((item) => item.reply.status), ["complete", "aborted"]);
+      for (const ref of refs) {
+        assert.equal((await mcp.tool("read_chat", { ref })).newMessagesCount, 0);
+      }
+      const mixed = await mcp.tool("wait_for_chat", { refs: [sForeign.chatRef, refs[0]] });
+      assert.equal(mixed.ok, false);
+      assert.equal(mixed.results[0].ok, false);
+      assert.equal(mixed.results[0].chat, undefined);
+      assert.equal(mixed.results[1].alreadyRead, true);
+      assert.match(mixed.results[1].reply.text, /:first$/);
+
       // 5. Error handling (clean engine error AND unexpected exception!)
       const errWait = await mcp.tool("create_chat", { message: "RETURN_ERROR", waitForReply: true });
       assert.equal(errWait.ok, true);
@@ -363,7 +389,7 @@ test("wait_for_chat passively waits for completion, errors, aborts, idle chats, 
       // 6. Abort handling
       const bgAbort = await mcp.tool("create_chat", { message: "WAIT_GATE:g_abort" });
       while (!turnGates.has("g_abort")) await new Promise((r) => setTimeout(r, 10));
-      const { pending: abortWaitP } = await startWait(bgAbort.chat.ref);
+      const { pending: abortWaitP } = await startWait({ ref: bgAbort.chat.ref });
       const bgAbortSess = (await apiCall(port, "GET", "/app/api/sessions", { owner: ADMIN_OWNER })).data.sessions
         .find((s) => s.chatRef === bgAbort.chat.ref);
       await chatOrchestrator.abortTurn(bgAbortSess.key, ADMIN_OWNER);
@@ -375,21 +401,36 @@ test("wait_for_chat passively waits for completion, errors, aborts, idle chats, 
 
       // 7. MCP notifications/cancelled cancels in-flight wait cleanly without blocking next tool call
       const bgCancel = await mcp.tool("create_chat", { message: "WAIT_GATE:g_cancel" });
-      while (!turnGates.has("g_cancel")) await new Promise((r) => setTimeout(r, 10));
+      const other = await mcp.tool("create_chat", { message: "WAIT_GATE:g_other" });
+      const caller = chatOrchestrator.startTurn({
+        sessionKey: sA.key, owner: ADMIN_OWNER, text: "WAIT_GATE:caller", origin: { source: "web" },
+      });
+      async function until(predicate) {
+        const deadline = Date.now() + 5000;
+        while (!predicate()) {
+          assert.ok(Date.now() < deadline, "timed out waiting for chat state");
+          await new Promise((r) => setTimeout(r, 10));
+        }
+      }
+      await until(() => turnGates.has("caller") && turnGates.has("g_other") && turnGates.has("g_cancel"));
+      const run = chatOrchestrator.getActiveRun(sA.key);
+      const previous = run.status || "думает…";
       mcp.sendRaw({
         jsonrpc: "2.0",
         id: 999,
         method: "tools/call",
-        params: { name: "wait_for_chat", arguments: { ref: bgCancel.chat.ref } },
+        params: { name: "wait_for_chat", arguments: { refs: [bgCancel.chat.ref, other.chat.ref] } },
       });
-      await new Promise((r) => setTimeout(r, 40));
+      await until(() => run.status.includes("ответы из чатов"));
       mcp.sendRaw({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 999 } });
-      await new Promise((r) => setTimeout(r, 40));
-      // Subsequent tool call works immediately even though g_cancel is still running!
-      const infoAfterCancel = await mcp.tool("get_chat_info", {});
-      assert.equal(infoAfterCancel.ok, true);
-      assert.equal(infoAfterCancel.chat.ref, sA.chatRef);
+      await until(() => run.status === previous);
+      assert.equal((await mcp.tool("get_chat_info", {})).ok, true);
       turnGates.get("g_cancel").resolve("done");
+      turnGates.get("g_other").resolve("done");
+      turnGates.get("caller").resolve("done");
+      await caller.completionPromise;
+      const afterCancel = await mcp.tool("wait_for_chat", { refs: [bgCancel.chat.ref, other.chat.ref] });
+      assert.ok(afterCancel.results.every((item) => !item.alreadyRead && item.reply.status === "complete"));
     } finally {
       await mcp.close();
     }

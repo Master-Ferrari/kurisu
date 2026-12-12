@@ -1085,34 +1085,19 @@ export async function handleInternalToolsRoutes({
     }
 
     if (action === "wait") {
-      if (!rawRef) {
-        sendJson(res, 200, { ok: false, error: "Параметр ref обязателен (например amadeus://chat/<id>)." });
-        return true;
-      }
+      const batch = body.refs !== undefined;
+      const inputs = batch ? body.refs : [body.ref];
       if (
-        /amadeus:\/\/legacy\//i.test(rawRef) ||
-        /^legacy:/i.test(rawRef) ||
-        /\bleg_[a-f0-9]{10}\b/i.test(rawRef)
+        (batch && body.ref !== undefined) ||
+        !Array.isArray(inputs) || !inputs.length || inputs.length > 16 ||
+        inputs.some((ref) => typeof ref !== "string" || !ref.trim())
       ) {
-        sendJson(res, 200, {
-          ok: false,
-          error: "Это архивный диалог v2 (только чтение) — ждать ответ в нём нельзя.",
-        });
+        sendJson(res, 200, { ok: false, error: "укажи одну ссылку ref или список refs от 1 до 16 ссылок" });
         return true;
       }
-      const targetSession = db.resolveSessionByAgentRef(scope.owner, rawRef);
-      if (!targetSession) {
-        sendJson(res, 200, {
-          ok: false,
-          error: `Целевой диалог "${rawRef}" не найден или принадлежит другому пользователю.`,
-        });
-        return true;
-      }
-      if (callerKey && targetSession.key === callerKey) {
-        sendJson(res, 200, {
-          ok: false,
-          error: "Нельзя ждать собственный диалог.",
-        });
+      const refs = inputs.map((ref) => ref.trim());
+      if (new Set(refs).size !== refs.length) {
+        sendJson(res, 200, { ok: false, error: "ссылки в refs должны быть уникальными" });
         return true;
       }
 
@@ -1126,125 +1111,153 @@ export async function handleInternalToolsRoutes({
       const onClientClose = () => {
         if (!res.writableEnded) waitAc.abort();
       };
-      req.once("close", onClientClose);
-      let waitRes;
+      const maxChars = Math.floor(DEFAULT_INLINE_CHAR_BUDGET / refs.length);
+      res.once("close", onClientClose);
       try {
-        waitRes = await chatOrchestrator.waitForSession({
+        const results = await Promise.all(refs.map(waitOne));
+        if (!res.destroyed && !res.writableEnded) {
+          sendJson(res, 200, batch ? {
+            ok: results.every((result) => result.ok),
+            completed: results.every((result) => result.completed),
+            results: results.map((result, i) => ({ ref: refs[i], ...result })),
+          } : results[0]);
+        }
+      } finally {
+        res.off("close", onClientClose);
+        waitAc.abort();
+      }
+      return true;
+
+      async function waitOne(ref) {
+        if (
+          /amadeus:\/\/legacy\//i.test(ref) ||
+          /^legacy:/i.test(ref) ||
+          /\bleg_[a-f0-9]{10}\b/i.test(ref)
+        ) {
+          return {
+            ok: false,
+            error: "Это архивный диалог v2 (только чтение) — ждать ответ в нём нельзя.",
+          };
+        }
+        const targetSession = db.resolveSessionByAgentRef(scope.owner, ref);
+        if (!targetSession) {
+          return {
+            ok: false,
+            error: `Целевой диалог "${ref}" не найден или принадлежит другому пользователю.`,
+          };
+        }
+        if (callerKey && targetSession.key === callerKey) {
+          return {
+            ok: false,
+            error: "Нельзя ждать собственный диалог.",
+          };
+        }
+
+        const waitRes = await chatOrchestrator.waitForSession({
           targetSessionKey: targetSession.key,
           owner: scope.owner,
           callerKey,
           signal: waitAc.signal,
           timeoutMs: waitTimeoutMs,
         });
-      } finally {
-        req.off("close", onClientClose);
-      }
+        if (waitAc.signal.aborted) return { ok: false, aborted: true };
 
-      const freshTarget = db.getSession(targetSession.key, scope.owner);
-      if (!freshTarget) {
-        if (!res.writableEnded) {
-          sendJson(res, 200, {
+        const freshTarget = db.getSession(targetSession.key, scope.owner);
+        if (!freshTarget) {
+          return {
             ok: false,
             error: "Целевой диалог был удалён во время ожидания.",
-          });
+          };
         }
-        return true;
-      }
-      if (!waitRes.ok) {
-        if (!res.writableEnded) {
-          sendJson(res, 200, {
+        if (!waitRes.ok) {
+          return {
             ok: false,
             ...(waitRes.deadlockRisk ? { busy: true, deadlockRisk: true } : {}),
             ...(waitRes.aborted ? { aborted: true } : {}),
             chat: buildChatStateSummary(freshTarget),
             error: waitRes.error || "Не удалось дождаться завершения диалога.",
-          });
+          };
         }
-        return true;
-      }
-      if (waitRes.timedOut) {
-        sendJson(res, 200, {
-          ok: true,
-          waited: true,
-          completed: false,
-          chat: buildChatStateSummary(freshTarget),
-          hint: "Целевой диалог всё ещё выполняется. Можно вызвать wait_for_chat снова или проверить статус через read_chat.",
-        });
-        return true;
-      }
+        if (waitRes.timedOut) {
+          return {
+            ok: true,
+            waited: true,
+            completed: false,
+            chat: buildChatStateSummary(freshTarget),
+            hint: "Целевой диалог всё ещё выполняется. Можно вызвать wait_for_chat снова или проверить статус через read_chat.",
+          };
+        }
 
-      if (waitRes.waited) {
-        let replyObj = waitRes.result;
-        if (callerKey) {
-          if (replyObj?.seq) {
-            db.setAgentReadCursor(scope.owner, callerKey, freshTarget.chatRef, replyObj.seq);
-          } else {
-            const msgs = db.getAgentMessagesForSession(freshTarget.key);
-            if (msgs.length > 0) {
-              db.setAgentReadCursor(scope.owner, callerKey, freshTarget.chatRef, msgs[msgs.length - 1].cursorVal);
-              if (!replyObj) {
-                replyObj = [...msgs].reverse().find((m) => m.role === "assistant") || null;
+        if (waitRes.waited) {
+          let replyObj = waitRes.result;
+          if (callerKey) {
+            if (replyObj?.seq) {
+              db.setAgentReadCursor(scope.owner, callerKey, freshTarget.chatRef, replyObj.seq);
+            } else {
+              const msgs = db.getAgentMessagesForSession(freshTarget.key);
+              if (msgs.length > 0) {
+                db.setAgentReadCursor(scope.owner, callerKey, freshTarget.chatRef, msgs[msgs.length - 1].cursorVal);
+                if (!replyObj) {
+                  replyObj = [...msgs].reverse().find((m) => m.role === "assistant") || null;
+                }
               }
             }
           }
+          return {
+            ok: true,
+            waited: true,
+            completed: true,
+            chat: buildChatStateSummary(freshTarget),
+            reply: formatWaitReply(replyObj, { maxChars, chatRef: freshTarget.chatRef }),
+          };
         }
-        sendJson(res, 200, {
-          ok: true,
-          waited: true,
-          completed: true,
-          chat: buildChatStateSummary(freshTarget),
-          reply: formatWaitReply(replyObj, { chatRef: freshTarget.chatRef }),
-        });
-        return true;
-      }
 
-      // Already idle when wait_for_chat was called: return failed queued error or unread/latest assistant reply immediately
-      const failedQueued = chatOrchestrator.queuedTurns
-        .list(freshTarget.key, scope.owner)
-        .find((q) => q.error);
-      if (failedQueued) {
-        sendJson(res, 200, {
+        // Already idle when wait_for_chat was called: return failed queued error or unread/latest assistant reply immediately
+        const failedQueued = chatOrchestrator.queuedTurns
+          .list(freshTarget.key, scope.owner)
+          .find((q) => q.error);
+        if (failedQueued) {
+          return {
+            ok: true,
+            waited: false,
+            completed: true,
+            chat: buildChatStateSummary(freshTarget),
+            reply: {
+              role: "assistant",
+              text: `⚠️ ${failedQueued.error}`,
+              status: "error",
+            },
+          };
+        }
+
+        const allMessages = db.getAgentMessagesForSession(freshTarget.key);
+        const prevCursor = callerKey
+          ? db.getAgentReadCursor(scope.owner, callerKey, freshTarget.chatRef)
+          : 0;
+        const unread = allMessages.filter((m) => m.cursorVal > prevCursor);
+        if (callerKey && allMessages.length > 0) {
+          const lastCur = allMessages[allMessages.length - 1].cursorVal;
+          if (lastCur > prevCursor) {
+            db.setAgentReadCursor(scope.owner, callerKey, freshTarget.chatRef, lastCur);
+          }
+        }
+        const unreadAssistant = [...unread].reverse().find((m) => m.role === "assistant") || null;
+        const fallbackAssistant = unreadAssistant
+          ? null
+          : [...allMessages].reverse().find((m) => m.role === "assistant") || null;
+        const latestReply = unreadAssistant || fallbackAssistant;
+        return {
           ok: true,
           waited: false,
           completed: true,
+          ...(fallbackAssistant ? { alreadyRead: true } : {}),
           chat: buildChatStateSummary(freshTarget),
-          reply: {
-            role: "assistant",
-            text: `⚠️ ${failedQueued.error}`,
-            status: "error",
-          },
-        });
-        return true;
+          reply: formatWaitReply(latestReply, { maxChars, chatRef: freshTarget.chatRef }),
+          ...(!latestReply
+            ? { hint: "Диалог сейчас не выполняется и в нём пока нет ответов ассистента." }
+            : {}),
+        };
       }
-
-      const allMessages = db.getAgentMessagesForSession(freshTarget.key);
-      const prevCursor = callerKey
-        ? db.getAgentReadCursor(scope.owner, callerKey, freshTarget.chatRef)
-        : 0;
-      const unread = allMessages.filter((m) => m.cursorVal > prevCursor);
-      if (callerKey && allMessages.length > 0) {
-        const lastCur = allMessages[allMessages.length - 1].cursorVal;
-        if (lastCur > prevCursor) {
-          db.setAgentReadCursor(scope.owner, callerKey, freshTarget.chatRef, lastCur);
-        }
-      }
-      const unreadAssistant = [...unread].reverse().find((m) => m.role === "assistant") || null;
-      const fallbackAssistant = unreadAssistant
-        ? null
-        : [...allMessages].reverse().find((m) => m.role === "assistant") || null;
-      const latestReply = unreadAssistant || fallbackAssistant;
-      sendJson(res, 200, {
-        ok: true,
-        waited: false,
-        completed: true,
-        ...(fallbackAssistant ? { alreadyRead: true } : {}),
-        chat: buildChatStateSummary(freshTarget),
-        reply: formatWaitReply(latestReply, { chatRef: freshTarget.chatRef }),
-        ...(!latestReply
-          ? { hint: "Диалог сейчас не выполняется и в нём пока нет ответов ассистента." }
-          : {}),
-      });
-      return true;
     }
 
     // --- Action: READ dialog (stateful per-caller cursor + budget-aware messageIndex + live chat status) ---
