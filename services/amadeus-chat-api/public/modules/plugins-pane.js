@@ -7,7 +7,8 @@ export const PLUGIN_AGENT_PROMPT = [
   '- `read_plugin_guide` — сначала прочитай гайд по архитектуре, `window.Amadeus`, правилам UI и публикации;',
   '- `list_client_files` / `read_client_file` / `search_client_code` — чтение и поиск по исходникам клиента (`public/`);',
   '- `list_plugins` — список опубликованных плагинов (с `id` вернёт исходный JS-код);',
-  '- `apply_plugin` — сразу применить JS-плагин на моём устройстве для живой проверки;',
+  '- `install_local_plugin` — установить код только на моё устройство для отладки без публикации;',
+  '- `apply_plugin` — применить JS-плагин или установить его из каталога по id;',
   '- `publish_plugin` — опубликовать или обновить плагин на общей площадке (только по моей просьбе);',
   '- `remove_plugin` — убрать плагин локально или с площадки.',
 ].join('\n');
@@ -134,7 +135,21 @@ export function buildPluginsPaneItems(
       color: PALETTE.dim,
     });
   } else {
+    let localHeader = false;
     for (const row of rows) {
+      if (row.localOnly && !localHeader) {
+        localHeader = true;
+        if (cy) cy++;
+        scrollItems.push({
+          id: 'plg-local-header', type: 'text', x: 1, y: cy++, width: innerW,
+          text: fitText('локальные плагины', innerW, true), color: PALETTE.positive,
+        });
+      }
+      const ask = action => {
+        pane.pluginAction = { action, id: row.id, version: row.version, sha256: row.sha256 };
+        ctx.draw();
+      };
+      const busy = pState.changingId === row.id;
       const isInstalling = pState.installingId === row.id;
       const expanded = pane.pluginDescriptionId === row.id;
       const btns = [{
@@ -172,10 +187,48 @@ export function buildPluginsPaneItems(
         });
         btns.push({
           id: `plg-rm-${row.id}`,
-          text: innerW >= textWidth('[убрать с устройства]') ? '[убрать с устройства]' : '[убрать]',
-          label: 'убрать с устройства',
+          text: innerW >= textWidth('[удалить с устройства]') ? '[удалить с устройства]' : '[с устройства]',
+          label: 'удалить с устройства',
           intent: 'danger',
-          onActivate: () => void pluginRuntime.removeLocal(row.id),
+          disabled: busy,
+          onActivate: () => ask('remove'),
+        });
+      }
+
+      if (row.localOnly) {
+        btns.push({
+          id: `plg-pub-${row.id}`, text: '[опубликовать]', intent: 'positive',
+          disabled: Boolean(pState.changingId), onActivate: () => ask('publish'),
+        });
+      } else if (row.canUnpublish) {
+        btns.push({
+          id: `plg-unpub-${row.id}`,
+          text: innerW >= textWidth('[удалить из общего списка]') ? '[удалить из общего списка]' : '[из общего списка]',
+          label: 'удалить из общего списка', intent: 'danger',
+          disabled: Boolean(pState.changingId), onActivate: () => ask('unpublish'),
+        });
+      }
+
+      const pending = pane.pluginAction;
+      const action = pending?.id === row.id && pending.version === row.version && pending.sha256 === row.sha256
+        ? pending.action : '';
+      const confirming = (action === 'remove' && row.installed) || (action === 'unpublish' && row.canUnpublish) ||
+        (action === 'publish' && row.localOnly);
+      if (confirming) {
+        const close = () => { pane.pluginAction = null; ctx.draw(); };
+        btns.length = 0;
+        btns.push({
+          id: `plg-cancel-${row.id}`, text: '[отмена]', onActivate: close,
+        }, {
+          id: `plg-confirm-${row.id}`, text: action === 'publish' ? '[опубликовать]' : '[удалить]',
+          intent: action === 'publish' ? 'positive' : 'danger',
+          disabled: Boolean(pState.changingId),
+          onActivate: () => {
+            close();
+            if (action === 'publish') void pluginRuntime.publishLocal(row);
+            else if (action === 'unpublish') void pluginRuntime.unpublish(row);
+            else void pluginRuntime.removeLocal(row.id);
+          },
         });
       }
 
@@ -186,7 +239,7 @@ export function buildPluginsPaneItems(
       const nameColor = row.installed ? (row.enabled ? PALETTE.positive : PALETTE.muted) : PALETTE.foreground;
 
       const singleLineAvailW = innerW - btnsW - 2;
-      if (singleLineAvailW >= 22) {
+      if (!confirming && singleLineAvailW >= 22) {
         const nameFitted = fitText(row.name, Math.max(6, singleLineAvailW - Math.min(textWidth(metaTail), 22)), true);
         const tailAvail = Math.max(1, singleLineAvailW - textWidth(nameFitted));
         scrollItems.push({
@@ -220,6 +273,14 @@ export function buildPluginsPaneItems(
             { text: fitText(metaTail, tailAvail, true), color: PALETTE.muted },
           ],
         });
+        if (confirming) {
+          const prompt = action === 'publish' ? 'опубликовать код для всех пользователей Amadeus?'
+            : action === 'unpublish' ? 'удалить из общего списка? установленные копии останутся на устройствах.'
+            : row.localOnly ? 'удалить локальный плагин? его кода нет в общем списке.' : 'удалить только с этого устройства?';
+          wrapWords(prompt, innerW).forEach((text, i) => scrollItems.push({
+            id: `plg-prompt-${row.id}-${i}`, type: 'text', x: 1, y: cy++, width: innerW, text, color: PALETTE.muted,
+          }));
+        }
         let bx = 1;
         for (const b of btns) {
           const bw = textWidth(b.text);

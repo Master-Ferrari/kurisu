@@ -538,6 +538,7 @@ export function createChatApiServer({
 
       if (
         await handlePluginRoutes({
+          eventBus,
           pluginMcps,
           dbRoot: pluginsDir && path.join(pluginsDir, "databases"),
           req,

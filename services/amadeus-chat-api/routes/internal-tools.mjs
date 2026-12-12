@@ -614,6 +614,7 @@ export async function handleInternalToolsRoutes({
       [
         "list_plugins",
         "apply_plugin",
+        "install_local_plugin",
         "publish_plugin",
         "remove_plugin",
         "list_client_files",
@@ -662,7 +663,12 @@ export async function handleInternalToolsRoutes({
       const isAdmin = Boolean(adminService?.isAdmin?.(scope.owner));
       const authorName = (await resolveOwnerUsername?.(scope.owner)) || scope.owner;
 
-      if (action === "apply_plugin") {
+      if (action === "apply_plugin" || action === "install_local_plugin") {
+        if (action === "install_local_plugin" && (!targetClientId || callerRun?.owner !== scope.owner ||
+            chatOrchestrator.getActiveRun(callerKey) !== callerRun)) {
+          sendJson(res, 200, { ok: false, error: "для локальной установки запусти запрос с нужного устройства Amadeus" });
+          return true;
+        }
         const cleanId = String(body.id || "").trim().toLowerCase();
         if (!PLUGIN_ID_RE.test(cleanId)) {
           sendJson(res, 200, { ok: false, error: "id плагина должен состоять из 2..40 символов a-z, 0-9, - или _" });
@@ -670,6 +676,10 @@ export async function handleInternalToolsRoutes({
         }
         const enabled = body.enabled !== false;
         const hasCode = typeof body.code === "string" && body.code.trim().length > 0;
+        if (!hasCode && action === "install_local_plugin") {
+          sendJson(res, 200, { ok: false, error: "для локальной установки нужен код плагина" });
+          return true;
+        }
         if (hasCode) {
           const normalizedCode = body.code.replace(/\r\n/g, "\n");
           if (Buffer.byteLength(normalizedCode, "utf8") > MAX_PLUGIN_CODE_BYTES) {
@@ -948,6 +958,7 @@ export async function handleInternalToolsRoutes({
             chatRef: callerSession?.chatRef || "",
           },
           mcpApprovalClient: callerRun?.owner === scope.owner ? callerRun.mcpApprovalClient : "",
+          clientId: callerRun?.owner === scope.owner ? callerRun.clientId : "",
           agentHopDepth: callerHopDepth + 1,
           agentChain: [...callerChain, targetSession.key],
         });

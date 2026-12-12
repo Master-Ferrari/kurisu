@@ -198,6 +198,8 @@ export function createPluginRuntime(host) {
   const state = {
     catalog: [],
     catalogLoading: false,
+    catalogReady: false,
+    changingId: '',
     installingId: '',
   };
 
@@ -384,6 +386,8 @@ export function createPluginRuntime(host) {
 
   function bootFromLocalDevice() {
     stopAll();
+    state.catalog = [];
+    state.catalogReady = false;
     if (typeof window !== 'undefined') {
       window.Amadeus = liveHostProxy;
     }
@@ -404,18 +408,23 @@ export function createPluginRuntime(host) {
     }
   }
 
+  let refreshSeq = 0;
   async function refreshCatalog({ silent = false } = {}) {
+    const seq = ++refreshSeq;
+    const owner = host.getOwner?.();
     if (!silent) {
       state.catalogLoading = true;
       host.draw();
     }
     try {
       const res = await host.api('/app/api/plugins');
-      state.catalog = Array.isArray(res?.plugins) ? res.plugins : [];
+      if (seq !== refreshSeq || owner !== host.getOwner?.() || !Array.isArray(res?.plugins)) return;
+      state.catalog = res.plugins;
+      state.catalogReady = true;
     } catch {
       // ignore transient errors
     } finally {
-      state.catalogLoading = false;
+      if (seq === refreshSeq) state.catalogLoading = false;
       host.draw();
     }
   }
@@ -495,13 +504,47 @@ export function createPluginRuntime(host) {
     return true;
   }
 
+  async function changePublication(row, publish) {
+    if (state.changingId || !state.catalogReady) return false;
+    const owner = host.getOwner();
+    const id = row.id;
+    state.changingId = id;
+    host.draw();
+    try {
+      const request = { owner, id };
+      if (publish) {
+        const meta = installed.get(id);
+        if (!meta || !row.localOnly || meta.sha256 !== row.sha256) throw new Error('локальный плагин изменился');
+        const code = await readLocalCode(id);
+        if (installed.get(id) !== meta || !code || owner !== host.getOwner()) {
+          throw new Error('локальная версия недоступна');
+        }
+        Object.assign(request, { name: meta.name, description: meta.description, code, sha256: meta.sha256 });
+      } else {
+        if (!row.canUnpublish) return false;
+        request.version = row.version;
+      }
+      await host.api('/app/api/plugins/' + (publish ? 'publish' : 'unpublish'), {
+        method: 'POST', body: JSON.stringify(request),
+      });
+      host.showNotice?.(publish ? 'плагин опубликован' : 'плагин удалён из общего списка');
+      return true;
+    } catch (err) {
+      host.showNotice?.(err?.message || 'не удалось изменить общий список');
+      return false;
+    } finally {
+      state.changingId = '';
+      await refreshCatalog({ silent: true });
+    }
+  }
+
   async function handleSseEvent(payload, myClientId) {
     if (!payload || typeof payload !== 'object') return;
     if (payload.action === 'catalog_changed') {
       await refreshCatalog({ silent: true });
       return;
     }
-    if (payload.targetClientId && myClientId && payload.targetClientId !== myClientId) {
+    if (payload.targetClientId && payload.targetClientId !== myClientId) {
       return;
     }
     if (payload.action === 'mcp-wake') {
@@ -521,7 +564,7 @@ export function createPluginRuntime(host) {
 
   /**
    * Unified list for the [плагины] screen:
-   * installed plugins first (sorted by updatedAt desc), then uninstalled catalog plugins (sorted by updatedAt desc).
+   * Catalog entries first, followed by device-only plugins once the catalog is known.
    */
   function getUnifiedList() {
     const catalogById = new Map();
@@ -530,6 +573,7 @@ export function createPluginRuntime(host) {
     }
 
     const rows = [];
+    const local = [];
     const seen = new Set();
 
     const localSorted = [...installed.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
@@ -542,8 +586,13 @@ export function createPluginRuntime(host) {
             (!loc.sha256 && Number(cat.updatedAt || 0) > Number(loc.updatedAt || 0)))
       );
       const useCatalog = cat && (hasUpdate || cat.sha256 === loc.sha256);
-      rows.push({
+      const localOnly = !cat && state.catalogReady;
+      (localOnly ? local : rows).push({
         id: loc.id,
+        localOnly,
+        sha256: loc.sha256,
+        version: cat?.version,
+        canUnpublish: Boolean(cat?.canUnpublish),
         name: cat?.name || loc.name,
         description: useCatalog ? cat.description ?? loc.description : loc.description || cat?.description,
         authorName: cat?.authorName || loc.authorName || 'локально',
@@ -559,6 +608,8 @@ export function createPluginRuntime(host) {
       if (!cat?.id || seen.has(cat.id)) continue;
       rows.push({
         id: cat.id,
+        version: cat.version,
+        canUnpublish: Boolean(cat.canUnpublish),
         name: cat.name,
         description: cat.description,
         authorName: cat.authorName || '',
@@ -569,7 +620,7 @@ export function createPluginRuntime(host) {
       });
     }
 
-    return rows;
+    return rows.concat(local);
   }
 
   return {
@@ -581,6 +632,8 @@ export function createPluginRuntime(host) {
     installFromCatalog,
     setEnabled,
     removeLocal,
+    publishLocal: row => changePublication(row, true),
+    unpublish: row => changePublication(row, false),
     handleSseEvent,
     runDrawHooks,
     getUnifiedList,

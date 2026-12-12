@@ -175,7 +175,7 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
     return { ...serializeMeta(rec), code };
   }
 
-  function publish({ id, name, description, code, owner, authorName, isAdmin = false }) {
+  function publish({ id, name, description, code, owner, authorName, isAdmin = false, createOnly = false, expectedSha256 }) {
     if (!isValidOwner(String(owner || ""))) {
       throw Object.assign(new Error("некорректный автор"), { status: 401 });
     }
@@ -187,6 +187,9 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
       );
     }
     const existing = records.get(cleanId);
+    if (existing && createOnly) {
+      throw Object.assign(new Error("этот id уже занят в общем списке"), { status: 409 });
+    }
     const effectiveNameInput = name !== undefined && String(name).trim() ? name : existing?.name || "";
     const nameCheck = validatePluginName(effectiveNameInput);
     if (!nameCheck.ok) {
@@ -215,6 +218,9 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
     if (!checked.ok) throw Object.assign(new Error(checked.error), { status: 400 });
     const now = clock();
     const hash = sha256Hex(normalizedCode);
+    if (expectedSha256 && expectedSha256 !== hash) {
+      throw Object.assign(new Error("локальный код изменился, перезагрузи страницу"), { status: 409 });
+    }
     const cleanAuthor = String(authorName || owner).trim() || String(owner);
     const nextRec = existing
       ? {
@@ -247,7 +253,7 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
     };
   }
 
-  function remove(id, { owner, isAdmin = false }) {
+  function remove(id, { owner, isAdmin = false, expectedVersion }) {
     const cleanId = String(id || "").trim().toLowerCase();
     const rec = records.get(cleanId);
     if (!rec) {
@@ -259,6 +265,9 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
         new Error("убрать плагин из общего каталога может только его автор или админ"),
         { status: 403 }
       );
+    }
+    if (expectedVersion !== undefined && expectedVersion !== rec.updatedAt + ":" + rec.sha256) {
+      throw Object.assign(new Error("публикация изменилась, проверь список ещё раз"), { status: 409 });
     }
     records.delete(cleanId);
     deleteCode(cleanId);

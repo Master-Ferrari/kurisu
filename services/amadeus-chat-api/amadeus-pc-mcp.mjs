@@ -943,6 +943,13 @@ const INTER_CHAT_TOOLS = [
   },
 ];
 
+const LOCAL_PLUGIN_FIELDS = {
+  id: { type: "string", description: "Plugin slug id (2..40 chars: a-z, 0-9, -, _)." },
+  name: { type: "string", description: "Display name (lowercase or ALL CAPS, no parentheses)." },
+  description: { type: "string", maxLength: 2000, description: "Plain text for the plugin browser. Lowercase or ALL CAPS, no brackets. Omit on updates to keep the description." },
+  enabled: { type: "boolean", description: "Whether the plugin is active after applying (default true)." },
+};
+
 const PLUGIN_TOOLS = [
   {
     name: "read_plugin_guide",
@@ -974,12 +981,18 @@ const PLUGIN_TOOLS = [
       required: ["id"],
       additionalProperties: false,
       properties: {
-        id: { type: "string", description: "Plugin slug id (2..40 chars: a-z, 0-9, -, _)." },
-        name: { type: "string", description: "Display name (lowercase or ALL CAPS, no parentheses)." },
-        description: { type: "string", maxLength: 2000, description: "Plain text for the plugin browser. Explain what the plugin does and how to use it. Lowercase or ALL CAPS, no brackets. Omit on updates to keep the description." },
+        ...LOCAL_PLUGIN_FIELDS,
         code: { type: "string", description: "Full ES module JS code. Omit to install an existing plugin by id from the catalog." },
-        enabled: { type: "boolean", description: "Whether the plugin is active after applying (default true)." },
       },
+    },
+  },
+  {
+    name: "install_local_plugin",
+    description: "Install or replace a JS plugin on the initiating Amadeus device for local testing. Never publishes it. Use a fresh id for a separate local draft. Requires an active client.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object", required: ["id", "code"], additionalProperties: false,
+      properties: { ...LOCAL_PLUGIN_FIELDS, code: { type: "string", description: "Full ES module JS code." } },
     },
   },
   {
@@ -1312,6 +1325,7 @@ rl.on("line", (line) => {
           name === "list_models" ||
           name === "list_plugins" ||
           name === "apply_plugin" ||
+          name === "install_local_plugin" ||
           name === "publish_plugin" ||
           name === "remove_plugin"
         ) {

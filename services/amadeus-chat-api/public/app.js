@@ -76,9 +76,9 @@ import {
   workspaceSidebarTag,
 } from './modules/workspace.js';
 import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.35';
-import { createPluginRuntime } from './modules/plugin-runtime.js?v=2.5.0-desc1';
+import { createPluginRuntime } from './modules/plugin-runtime.js?v=2.5.0-local2';
 import { coverPluginViews } from './modules/plugin-webview.js';
-import { buildPluginsPaneItems } from './modules/plugins-pane.js?v=2.5.0-desc1';
+import { buildPluginsPaneItems } from './modules/plugins-pane.js?v=2.5.0-local2';
 import { latestHelpId, splitHelpItems } from './modules/help.js';
 
 function loadPref(key, fallback) {
@@ -270,6 +270,7 @@ const panes = new Map();
 function createPane(id) {
   const local = {
     navigation: new PaneHistory(),
+    pluginAction: null, pluginDescriptionId: '',
     paneId: id, historyEpoch: 0, historyPolling: false, selection: null, hiddenScroll: null, messageBodyExpansion: new Map(),
     rightView: 'chat', // 'chat' | 'artifacts' | 'storage' | 'console'
     artifactsTab: 'media', // 'media' | 'files'
@@ -7559,6 +7560,7 @@ window.addEventListener('pagehide', event => {
 });
 
 async function openPluginsView() {
+  state.pluginAction = null;
   state.narrowSidebarOpen = false;
   state.navigation.visit('plugins');
   state.rightView = 'plugins';

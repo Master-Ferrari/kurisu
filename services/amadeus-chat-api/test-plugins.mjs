@@ -263,8 +263,13 @@ test("unrestricted JS plugin runtime hot-reloads, cleans up hooks, targets sende
       const scroll = uiItems.find((i) => i.id === "scroll-plugins");
       assert.ok(scroll);
       assert.ok(scroll.items.some((i) => i.id === "plg-tgl-snow-fx"));
-      assert.equal(scroll.items.find((i) => i.id === "plg-rm-snow-fx").text, "[убрать с устройства]");
+      assert.equal(scroll.items.find((i) => i.id === "plg-rm-snow-fx").text, "[удалить с устройства]");
       assert.ok(scroll.items.some((i) => i.id === "plg-inst-cat-only"));
+      const header = scroll.items.find(i => i.id === 'plg-local-header');
+      assert.equal(header.text, 'локальные плагины');
+      assert.ok(header.y > scroll.items.find(i => i.id === 'plg-inst-cat-only').y);
+      assert.ok(header.y < scroll.items.find(i => i.id === 'plg-pub-snow-fx').y);
+      assert.ok(!scroll.items.some(i => i.id === 'plg-unpub-cat-only'));
       assert.equal(scroll.items.some((i) => String(i.text || "").includes("открыть")), false);
     }
     assert.equal(copiedPrompts.length, 2);
@@ -293,7 +298,7 @@ test("unrestricted JS plugin runtime hot-reloads, cleans up hooks, targets sende
 test("internal amadeus MCP plugin commands: read_plugin_guide, apply_plugin, publish_plugin, list_plugins, remove_plugin", async (t) => {
   const tmpDir = makeTempDir();
   const pluginsDir = path.join(tmpDir, "plugins");
-  const { server, db, eventBus, pcWorkspaceProxy, shutdown } = createChatApiServer({
+  const { server, db, eventBus, pcWorkspaceProxy, chatOrchestrator, shutdown } = createChatApiServer({
     openclawConfig: makeOpenClawConfig(),
     dbPath: path.join(tmpDir, "amadeus.db"),
     pluginsDir,
@@ -343,6 +348,7 @@ test("internal amadeus MCP plugin commands: read_plugin_guide, apply_plugin, pub
   assert.equal(defaultToolNames.includes("read_plugin_guide"), false);
   assert.equal(defaultToolNames.includes("list_plugins"), false);
   assert.equal(defaultToolNames.includes("apply_plugin"), false);
+  assert.equal(defaultToolNames.includes("install_local_plugin"), false);
   assert.equal(defaultToolNames.includes("publish_plugin"), false);
   assert.equal(defaultToolNames.includes("remove_plugin"), false);
   assert.equal(defaultMcpRes[1].error?.code, -32601);
@@ -416,6 +422,7 @@ test("internal amadeus MCP plugin commands: read_plugin_guide, apply_plugin, pub
       "read_plugin_guide",
       "list_plugins",
       "apply_plugin",
+      "install_local_plugin",
       "publish_plugin",
       "remove_plugin",
       "list_client_files",
@@ -464,6 +471,29 @@ test("internal amadeus MCP plugin commands: read_plugin_guide, apply_plugin, pub
 
   const rawCodeV1 = "export default function (amadeus) { window.__v = 1; }";
   const rawCodeV2 = "export default function (amadeus) { window.__v = 2; }";
+
+  const install = async args => {
+    const [reply] = await callAmadeusMcp(mcpA, [
+      { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "install_local_plugin", arguments: args } },
+    ]);
+    return JSON.parse(reply.result.content[0].text);
+  };
+  const getRun = chatOrchestrator.getActiveRun;
+  const run = { owner: FRIEND_A, clientId: "preview" };
+  const args = { id: "preview", name: "тест", code: rawCodeV1, enabled: false };
+  assert.equal((await install(args)).ok, false, "no broadcast without device");
+  chatOrchestrator.getActiveRun = key => key === sessA.key ? run : null;
+  try {
+    assert.equal((await install({ id: "preview" })).ok, false);
+    assert.equal((await install(args)).ok, true);
+    assert.equal(eventsA.length, 1);
+    assert.equal(eventsA[0].targetClientId, "preview");
+    assert.equal(eventsA[0].plugin.enabled, false);
+    assert.equal(eventsA[0].plugin.code, rawCodeV1);
+    assert.deepEqual((await apiCall(port, "GET", "/app/api/plugins")).data.plugins, []);
+  } finally {
+    chatOrchestrator.getActiveRun = getRun;
+  }
 
   const responsesA = await callAmadeusMcp(mcpA, [
     { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "read_plugin_guide", arguments: {} } },
@@ -547,6 +577,93 @@ test("internal amadeus MCP plugin commands: read_plugin_guide, apply_plugin, pub
 
   const afterDel = await apiCall(port, "GET", "/app/api/plugins", { owner: FRIEND_A });
   assert.deepEqual(afterDel.data.plugins, []);
+});
+
+test("device drafts publish with confirmation, survive unpublishing and stay independent of catalog removal", async t => {
+  const dir = makeTempDir();
+  const api = createChatApiServer({
+    openclawConfig: makeOpenClawConfig(), openclawDir: dir, dbPath: path.join(dir, "test.db"),
+    internalKey: INTERNAL_KEY, enableTelegramPoller: false,
+  });
+  await new Promise(resolve => api.server.listen(0, "127.0.0.1", resolve));
+  const port = api.server.address().port;
+  const saved = globalThis.localStorage;
+  const files = new Map();
+  globalThis.localStorage = {
+    getItem: key => files.get(key) ?? null, setItem: (key, v) => files.set(key, v), removeItem: key => files.delete(key),
+  };
+  t.after(async () => {
+    if (saved === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = saved;
+    api.shutdown();
+    await new Promise(resolve => api.server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const runtime = createPluginRuntime({
+    draw() {}, getOwner: () => FRIEND_A,
+    async api(url, opts = {}) {
+      const { data, status } = await apiCall(port, opts.method || "GET", url, {
+        body: opts.body && JSON.parse(opts.body),
+      });
+      if (status !== 200) throw new Error(data.error);
+      return data;
+    },
+  });
+  const pane = {};
+  const render = (width = 50) => buildPluginsPaneItems({ pluginRuntime: runtime, draw() {} }, pane, width, 30)
+    .find(i => i.id === "scroll-plugins").items;
+  const button = key => render().find(i => i.id === "plg-" + key + "-draft");
+  const meta = { id: "draft", name: "отладка", description: "тестирование", code: "export default () => {}" };
+  const mismatch = await apiCall(port, "POST", "/app/api/plugins/publish", {
+    body: { ...meta, owner: FRIEND_A, sha256: "old" },
+  });
+  assert.equal(mismatch.status, 409);
+  await runtime.applyBundleLocally(meta, { enabled: false });
+  assert.ok(!button("pub"), "no publishing on unknown catalog state");
+  await runtime.refreshCatalog();
+  button("pub").onActivate();
+  button("cancel").onActivate();
+  assert.ok(button("pub"));
+  const publish = runtime.publishLocal;
+  let task;
+  runtime.publishLocal = row => task = publish(row);
+  button("pub").onActivate();
+  button("confirm").onActivate();
+  assert.equal(await task, true);
+  assert.ok(!render().some(i => i.id === "plg-local-header"));
+  assert.equal(button("unpub").text, "[удалить из общего списка]");
+  assert.equal(button("tgl").text, "[вкл]");
+  assert.equal(button("rm").text, "[удалить с устройства]");
+  for (const width of [22, 26, 30, 50, 110]) {
+    for (const b of render(width).filter(i => i.type === "button")) assert.ok(b.x + textWidth(b.text) <= width - 3);
+  }
+  const list = async owner => (await apiCall(port, "GET", "/app/api/plugins", { owner })).data.plugins;
+  const [entry] = await list(FRIEND_B);
+  assert.equal(entry.canUnpublish, false);
+  assert.equal(entry.description, meta.description);
+  assert.equal((await list(ADMIN_OWNER))[0].canUnpublish, true);
+  const post = (op, owner, body) => apiCall(port, "POST", "/app/api/plugins/" + op, { owner, body: { owner, ...body } });
+  const deletion = { id: meta.id, version: entry.version };
+  assert.equal((await post("unpublish", FRIEND_B, deletion)).status, 403);
+  assert.equal((await post("unpublish", FRIEND_A, { ...deletion, version: "old" })).status, 409);
+  assert.equal((await post("publish", FRIEND_A, { ...meta, code: "changed" })).status, 409);
+  assert.equal((await apiCall(port, "GET", "/app/api/plugins/bundle?id=draft")).data.plugin.code, meta.code);
+
+  const unpublish = runtime.unpublish;
+  runtime.unpublish = row => task = unpublish(row);
+  button("unpub").onActivate();
+  assert.equal((await list(FRIEND_A)).length, 1);
+  button("confirm").onActivate();
+  assert.equal(await task, true);
+  assert.deepEqual(await list(FRIEND_A), []);
+  assert.ok(button("pub") && button("rm"), "unpublished copy stays installed");
+  assert.equal(await publish(runtime.getUnifiedList()[0]), true);
+  await runtime.removeLocal(meta.id);
+  assert.ok(button("inst") && button("unpub") && !button("rm"));
+  assert.equal((await list(FRIEND_A)).length, 1);
+  assert.equal((await post("unpublish", ADMIN_OWNER, deletion)).status, 409);
+  const [latest] = await list(ADMIN_OWNER);
+  assert.equal((await post("unpublish", ADMIN_OWNER, { ...deletion, version: latest.version })).status, 200);
 });
 
 test("plugins MCP is controlled strictly by session.mcps (no regex magic on prompt text)", async (t) => {

@@ -7,6 +7,9 @@ export async function handlePluginRoutes({
   pathname,
   urlObj,
   pluginsRegistry,
+  adminService,
+  resolveOwnerUsername,
+  eventBus,
   pluginMcps,
   owner,
   dbRoot,
@@ -41,9 +44,43 @@ export async function handlePluginRoutes({
     return true;
   }
 
-  // GET /app/api/plugins — shared catalog (name, author, updatedAt)
+  if (req.method === "POST" && ["/app/api/plugins/publish", "/app/api/plugins/unpublish"].includes(pathname)) {
+    if (!/^application\/json\b/i.test(req.headers["content-type"] || "")) {
+      sendJson(res, 415, { error: "ожидается JSON" });
+      return true;
+    }
+    const body = await readJsonBody(req, 4 * 1024 * 1024);
+    if (body?.owner !== owner) {
+      sendJson(res, 403, { error: "сменился аккаунт" });
+      return true;
+    }
+    const id = String(body.id || "").trim().toLowerCase();
+    let result;
+    if (pathname === "/app/api/plugins/publish") {
+      const authorName = await resolveOwnerUsername(owner);
+      result = pluginsRegistry.publish({
+        id, name: body.name, description: body.description, code: body.code, owner, authorName,
+        createOnly: true, expectedSha256: body.sha256,
+      });
+    } else {
+      result = pluginsRegistry.remove(id, {
+        owner, isAdmin: adminService.isAdmin(owner), expectedVersion: body.version ?? null,
+      });
+    }
+    eventBus.broadcastAll("plugins", { action: "catalog_changed" });
+    sendJson(res, 200, { ok: true, ...result });
+    return true;
+  }
+
+  // GET /app/api/plugins — shared catalog
   if (req.method === "GET" && pathname === "/app/api/plugins") {
-    sendJson(res, 200, { ok: true, plugins: pluginsRegistry.list() });
+    const isAdmin = adminService.isAdmin(owner);
+    const plugins = pluginsRegistry.list().map(plugin => ({
+      ...plugin,
+      canUnpublish: plugin.authorOwner === owner || isAdmin,
+      version: plugin.updatedAt + ":" + plugin.sha256,
+    }));
+    sendJson(res, 200, { ok: true, plugins });
     return true;
   }
 
