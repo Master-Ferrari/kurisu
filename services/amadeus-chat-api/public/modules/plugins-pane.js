@@ -161,7 +161,8 @@ export function buildPluginsPaneItems(
         },
       }];
 
-      if (!row.installed) {
+      const saved = row.saved || row.installed;
+      if (!saved) {
         btns.push({
           id: `plg-inst-${row.id}`,
           text: isInstalling ? '[установка…]' : '[установить]',
@@ -181,7 +182,10 @@ export function buildPluginsPaneItems(
         }
         btns.push({
           id: `plg-tgl-${row.id}`,
-          text: row.enabled ? '[выкл]' : '[вкл]',
+          text: row.starting ? '[запуск…]' : row.issue?.setup
+            ? (innerW >= 21 ? '[завершить установку]' : '[настроить]')
+            : row.issue ? '[повторить]' : row.enabled ? '[выкл]' : '[вкл]',
+          disabled: row.starting,
           intent: !row.enabled ? 'positive' : undefined,
           onActivate: () => void pluginRuntime.setEnabled(row.id, !row.enabled),
         });
@@ -212,7 +216,7 @@ export function buildPluginsPaneItems(
       const pending = pane.pluginAction;
       const action = pending?.id === row.id && pending.version === row.version && pending.sha256 === row.sha256
         ? pending.action : '';
-      const confirming = (action === 'remove' && row.installed) || (action === 'unpublish' && row.canUnpublish) ||
+      const confirming = (action === 'remove' && saved) || (action === 'unpublish' && row.canUnpublish) ||
         (action === 'publish' && row.localOnly);
       if (confirming) {
         const close = () => { pane.pluginAction = null; ctx.draw(); };
@@ -236,7 +240,7 @@ export function buildPluginsPaneItems(
       const dateStr = formatDateTimeFull(row.updatedAt);
       const authorStr = row.authorName || '—';
       const metaTail = ` · ${authorStr} · ${dateStr}`;
-      const nameColor = row.installed ? (row.enabled ? PALETTE.positive : PALETTE.muted) : PALETTE.foreground;
+      const nameColor = saved ? (row.enabled ? PALETTE.positive : PALETTE.muted) : PALETTE.foreground;
 
       const singleLineAvailW = innerW - btnsW - 2;
       if (!confirming && singleLineAvailW >= 22) {
@@ -292,6 +296,14 @@ export function buildPluginsPaneItems(
           bx += bw + 1;
         }
         cy++;
+      }
+
+      if (row.issue && !confirming) {
+        const status = row.issue.setup ? 'не готов · ' : 'ошибка запуска · ';
+        wrapWords(status + row.issue.message, innerW - 2).forEach((text, i) => scrollItems.push({
+          id: `plg-issue-${row.id}-${i}`, type: 'text', x: 3, y: cy++,
+          width: innerW - 2, text, color: PALETTE.muted,
+        }));
       }
 
       if (expanded) {

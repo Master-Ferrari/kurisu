@@ -79,9 +79,9 @@ import {
   workspaceSidebarTag,
 } from './modules/workspace.js';
 import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.37';
-import { createPluginRuntime } from './modules/plugin-runtime.js?v=2.5.0-local2';
+import { createPluginRuntime } from './modules/plugin-runtime.js?v=2.6.0-native1';
 import { coverPluginViews } from './modules/plugin-webview.js';
-import { buildPluginsPaneItems } from './modules/plugins-pane.js?v=2.5.0-local2';
+import { buildPluginsPaneItems } from './modules/plugins-pane.js?v=2.6.0-native1';
 import { latestHelpId, splitHelpItems } from './modules/help.js';
 
 function loadPref(key, fallback) {
@@ -398,7 +398,7 @@ async function refreshPluginMcps(modal) {
   modal.loadingPluginMcps = true;
   try {
     const { servers } = await api('/app/api/plugins/mcp', {
-      method: 'POST', body: JSON.stringify({ action: 'list', owner }),
+      method: 'POST', body: JSON.stringify({ action: 'list', owner, clientId: state.clientId }),
     });
     if (state.modal === modal && Array.isArray(servers) && String(state.me?.owner) === owner &&
         JSON.stringify(servers) !== JSON.stringify(modal.pluginMcps || [])) {

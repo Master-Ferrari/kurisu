@@ -42,9 +42,11 @@ export function createPluginMcps({ db, eventBus, getClientId, clock = Date.now }
     sweep();
     return [...providers.values()].filter(p => p.owner === owner);
   }
-  function list(owner) {
+  function list(owner, clientId) {
     const entries = new Map();
-    for (const { bindingId, name, description } of forOwner(owner)) {
+    for (const p of forOwner(owner)) {
+      if (p.localOnly && p.clientId !== clientId) continue;
+      const { bindingId, name, description } = p;
       entries.set(bindingId + '/' + name, { bindingId, name, ...(description && { description }) });
     }
     return [...entries.values()];
@@ -52,13 +54,14 @@ export function createPluginMcps({ db, eventBus, getClientId, clock = Date.now }
   function api(owner, req) {
     if (!owner || req?.owner !== owner) fail('сменился аккаунт', 403);
     const { action, key } = req;
-    if (action === 'list') return { servers: list(owner) };
+    if (action === 'list') return { servers: list(owner, req.clientId) };
     sweep();
     if (action === 'register') {
       const { id, name, clientId } = req;
       if (typeof id !== 'string' || !PLUGIN_ID_RE.test(id) || typeof name !== 'string' ||
           !NAME.test(name) || ['pc', 'amadeus', 'plugins'].includes(name) ||
           typeof clientId !== 'string' || !/^[\w-]{1,80}$/.test(clientId)) fail('неверное имя мсп или плагина');
+      if (id === 'localhost' && req.localOnly !== true) fail('обнови Amadeus и заверши установку localhost');
       const tools = describe(req.tools);
       const description = shortDescription(req.description);
       if (req.description != null && !description) fail('описание мсп — от 1 до 6 слов');
@@ -68,7 +71,8 @@ export function createPluginMcps({ db, eventBus, getClientId, clock = Date.now }
       if (previous) remove(previous);
       else if (all.length >= 128) fail('слишком много активных мсп');
       const lease = randomUUID();
-      providers.set(lease, { key: lease, owner, bindingId, name, description, clientId, tools, seen: clock(), calls: new Map() });
+      providers.set(lease, { key: lease, owner, bindingId, name, description, clientId, tools,
+        localOnly: req.localOnly === true || id === 'localhost', seen: clock(), calls: new Map() });
       return { key: lease };
     }
     const p = providers.get(key);
@@ -107,7 +111,8 @@ export function createPluginMcps({ db, eventBus, getClientId, clock = Date.now }
   }
   function resolve(owner, item, sessionKey) {
     const all = forOwner(owner).filter(p => p.bindingId === item.bindingId && p.name === item.name);
-    const p = all.find(entry => entry.clientId === getClientId(sessionKey)) || all.at(-1);
+    const clientId = getClientId(sessionKey);
+    const p = all.find(entry => entry.clientId === clientId) || all.filter(entry => !entry.localOnly).at(-1);
     return p && { ...item, deviceId: p.clientId, deviceLabel: item.bindingId.slice(7), transport: 'plugin' };
   }
 

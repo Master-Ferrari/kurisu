@@ -3,8 +3,8 @@
 // and runs them directly via native ES module dynamic import().
 
 import { runIsolated } from './plugin-isolated.js';
-import { createPluginMcp } from './plugin-mcp.js';
-import { pluginServices } from './plugin-services.js';
+import { createPluginMcp } from './plugin-mcp.js?v=2.6.0-native1';
+import { pluginServices } from './plugin-services.js?v=2.6.0-native1';
 
 const INDEX_STORAGE_KEY = 'amadeus.devicePlugins.v2';
 const CODE_FALLBACK_PREFIX = 'amadeus.devicePluginCode.v2.';
@@ -194,6 +194,7 @@ export function createPluginRuntime(host) {
   /** @type {Map<string, { cleanups: Set<Function>, drawHooks: Set<Function> }>} */
   const active = new Map();
   let importNonce = 1;
+  const issues = new Map();
 
   const state = {
     catalog: [],
@@ -251,7 +252,7 @@ export function createPluginRuntime(host) {
       id: meta.id,
       name: meta.name,
       storage,
-      ...pluginServices(meta.id, host, rec.cleanups),
+      ...pluginServices(meta.id, host, rec.cleanups, rec.managed),
       mcp: createPluginMcp(meta.id, host, rec),
       onCleanup(fn) {
         if (typeof fn === 'function') rec.cleanups.add(fn);
@@ -320,50 +321,104 @@ export function createPluginRuntime(host) {
     });
   }
 
-  async function runPlugin(id) {
+  function failActivation(id, rec, message, setup = false) {
+    if (active.get(id) !== rec) return false;
+    teardownPlugin(id);
+    issues.set(id, { message, setup });
+    host.draw();
+    return false;
+  }
+
+  async function prepareNative(id, rec, interactive) {
+    const bridge = globalThis.window?.go?.main?.App;
+    if (!bridge?.PluginStartManaged) {
+      return failActivation(id, rec, bridge?.PluginConnect
+        ? 'для установки программы обнови Amadeus до 2.6.0'
+        : 'требуется Amadeus для компьютера', true);
+    }
+    const token = await bridge.PluginStartManaged(id, 1, interactive);
+    if (!token) return failActivation(id, rec, 'установка не завершена · нужна программа ' + id, true);
+    let closed = false;
+    let timer;
+    const close = async () => {
+      if (closed) return;
+      closed = true;
+      clearInterval(timer);
+      await bridge.PluginClose(token);
+    };
+    if (active.get(id) !== rec) {
+      await close();
+      return false;
+    }
+    rec.cleanups.add(() => void close().catch(console.error));
+    rec.managed = Object.freeze({
+      version: 1,
+      async call(method, params = {}) {
+        if (closed) throw new Error('программа отключена');
+        return JSON.parse(await bridge.PluginCall(token, method, JSON.stringify(params)));
+      },
+      async close() {
+        await close();
+        failActivation(id, rec, 'программа отключена', true);
+      },
+    });
+    // Check the protocol before even the original, lazy localhost worker can register its MCP.
+    if (id === 'localhost' && !Array.isArray(await rec.managed.call('list_pages', { key: '0'.repeat(32) }))) {
+      throw new Error('программа localhost не ответила');
+    }
+    if (active.get(id) !== rec) return false;
+    timer = setInterval(async () => {
+      if (!await bridge.PluginRunning(token).catch(() => false)) {
+        failActivation(id, rec, 'программа остановлена', true);
+      }
+    }, 5000);
+    return true;
+  }
+
+  async function runPlugin(id, interactive = false) {
     const meta = installed.get(id);
     teardownPlugin(id);
     if (!meta || !meta.enabled) {
       host.draw();
       return false;
     }
-    const code = await readLocalCode(id);
-    if (installed.get(id) !== meta || !meta.enabled || typeof code !== 'string' || !code.trim()) return false;
-    teardownPlugin(id);
-
-    const rec = { cleanups: new Set(), drawHooks: new Set() };
+    const rec = { cleanups: new Set(), drawHooks: new Set(), ready: false };
     active.set(id, rec);
-    const handle = buildPluginHandle(meta, rec);
-    if (typeof window !== 'undefined') {
-      window.Amadeus = liveHostProxy;
-    }
-
+    issues.delete(id);
+    host.draw();
     try {
+      const code = await readLocalCode(id);
+      if (active.get(id) !== rec) return false;
+      if (typeof code !== 'string' || !code.trim()) throw new Error('код плагина не найден');
+      // Existing localhost installs predate the native dependency directive.
+      rec.requiresNative = id === 'localhost' || /^\/\/ *@amadeus +native\s*$/m.test(code.split('\n', 3).join('\n'));
+      if (rec.requiresNative && !await prepareNative(id, rec, interactive)) return false;
+      if (active.get(id) !== rec) return false;
+      const handle = buildPluginHandle(meta, rec);
+      if (typeof window !== 'undefined') window.Amadeus = liveHostProxy;
       if (/^\s*\/\/ *@amadeus +isolated\s*$/m.test(code.split('\n', 1)[0])) {
         await runIsolated(code, handle, rec.cleanups);
-        return active.get(id) === rec;
-      }
-      const mod = await dynamicImportSource(code, id, importNonce++);
-      if (active.get(id) !== rec) return false;
-      const entry = typeof mod?.default === 'function' ? mod.default : typeof mod?.mount === 'function' ? mod.mount : null;
-      if (entry) {
-        const result = await entry(handle);
-        if (typeof result === 'function') {
-          rec.cleanups.add(result);
-        } else if (result && typeof result === 'object') {
+      } else {
+        const mod = await dynamicImportSource(code, id, importNonce++);
+        if (active.get(id) !== rec) return false;
+        const entry = typeof mod?.default === 'function' ? mod.default : mod?.mount;
+        const result = typeof entry === 'function' ? await entry(handle) : null;
+        if (typeof result === 'function') rec.cleanups.add(result);
+        else if (result && typeof result === 'object') {
           if (typeof result.unmount === 'function') rec.cleanups.add(() => result.unmount());
           else if (typeof result.dispose === 'function') rec.cleanups.add(() => result.dispose());
           else if (typeof result.cleanup === 'function') rec.cleanups.add(() => result.cleanup());
         }
       }
+      if (active.get(id) !== rec) return false;
+      rec.ready = true;
       host.draw();
       return true;
     } catch (err) {
-      if (active.get(id) === rec) teardownPlugin(id);
-      console.error(`[amadeus plugin:${id}] load error:`, err);
-      host.showNotice?.(`ошибка плагина ${meta.name}: ${err?.message || err}`);
-      host.draw();
-      return false;
+      if (active.get(id) !== rec) return false;
+      const message = String(err?.message || err).slice(0, 200);
+      host.showNotice?.(`ошибка плагина ${meta.name}: ${message}`);
+      return failActivation(id, rec, message, rec.requiresNative);
     }
   }
 
@@ -381,6 +436,7 @@ export function createPluginRuntime(host) {
 
   function stopAll() {
     installed.clear();
+    issues.clear();
     for (const id of [...active.keys()]) teardownPlugin(id);
   }
 
@@ -429,7 +485,7 @@ export function createPluginRuntime(host) {
     }
   }
 
-  async function applyBundleLocally(bundle, { enabled = true, notify = true } = {}) {
+  async function applyBundleLocally(bundle, { enabled = true, notify = true, interactive = false } = {}) {
     if (!bundle?.id || typeof bundle.code !== 'string') return false;
     const saved = await saveLocalCode(bundle.id, bundle.code);
     if (!saved) {
@@ -445,9 +501,11 @@ export function createPluginRuntime(host) {
       updatedAt: Number(bundle.updatedAt || Date.now()),
       enabled: enabled !== false,
     };
+    issues.delete(bundle.id);
     installed.set(bundle.id, nextMeta);
     persistIndex();
-    const ok = nextMeta.enabled ? await runPlugin(bundle.id) : (teardownPlugin(bundle.id), host.draw(), true);
+    const ok = nextMeta.enabled ? await runPlugin(bundle.id, interactive) : (teardownPlugin(bundle.id), host.draw(), true);
+    if (notify && issues.get(bundle.id)?.setup) host.showNotice?.('заверши установку в разделе плагины');
     if (notify && ok) {
       host.showNotice?.(
         nextMeta.enabled ? `плагин «${nextMeta.name}» применён` : `плагин «${nextMeta.name}» выключен`
@@ -465,7 +523,7 @@ export function createPluginRuntime(host) {
       const res = await host.api(`/app/api/plugins/bundle?id=${encodeURIComponent(id)}`);
       if (!res?.plugin?.code) throw new Error('модуль не найден');
       const prev = installed.get(id);
-      await applyBundleLocally(res.plugin, { enabled: prev ? prev.enabled : true, notify: false });
+      if (!await applyBundleLocally(res.plugin, { enabled: prev ? prev.enabled : true, notify: false, interactive: true })) return false;
       host.showNotice?.(prev ? `плагин «${res.plugin.name}» обновлён` : `плагин «${res.plugin.name}» установлен`);
       return true;
     } catch (err) {
@@ -482,8 +540,9 @@ export function createPluginRuntime(host) {
     if (!item) return false;
     item.enabled = Boolean(enabled);
     persistIndex();
-    if (item.enabled) await runPlugin(pluginId);
+    if (item.enabled) return runPlugin(pluginId, true);
     else {
+      issues.delete(pluginId);
       teardownPlugin(pluginId);
       host.onPluginDeactivated?.(pluginId);
       host.draw();
@@ -495,9 +554,11 @@ export function createPluginRuntime(host) {
     const item = installed.get(pluginId);
     if (!item) return false;
     teardownPlugin(pluginId);
+    issues.delete(pluginId);
     installed.delete(pluginId);
     persistIndex();
     await deleteLocalCode(pluginId);
+    await globalThis.window?.go?.main?.App?.PluginForgetManaged?.(pluginId).catch(() => host.showNotice?.('не удалось удалить программу'));
     host.onPluginDeactivated?.(pluginId);
     host.draw();
     if (notify) host.showNotice?.(`плагин «${item.name}» убран с устройства`);
@@ -597,8 +658,11 @@ export function createPluginRuntime(host) {
         description: useCatalog ? cat.description ?? loc.description : loc.description || cat?.description,
         authorName: cat?.authorName || loc.authorName || 'локально',
         updatedAt: hasUpdate ? cat.updatedAt : loc.updatedAt || cat?.updatedAt || 0,
-        installed: true,
-        enabled: loc.enabled !== false,
+        saved: true,
+        installed: !issues.has(loc.id) && (!loc.enabled || Boolean(active.get(loc.id)?.ready)),
+        enabled: Boolean(active.get(loc.id)?.ready),
+        starting: Boolean(active.has(loc.id) && !active.get(loc.id).ready),
+        issue: issues.get(loc.id),
         hasUpdate,
       });
     }
@@ -643,7 +707,7 @@ export function createPluginRuntime(host) {
       for (const [id, rec] of active) {
         const servers = rec.listMcps?.() || [];
         const plugin = installed.get(id);
-        if (plugin?.enabled && servers.length) {
+        if (plugin?.enabled && rec.ready && servers.length) {
           groups.push({ id, name: plugin.name, sha256: plugin.sha256, servers });
         }
       }

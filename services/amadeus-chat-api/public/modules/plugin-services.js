@@ -80,7 +80,7 @@ function database(send, check, cleanups, notice) {
   });
 }
 
-export function pluginServices(id, host, cleanups) {
+export function pluginServices(id, host, cleanups, managed = null) {
   const owner = String(host.getOwner?.() || '');
   const controller = new AbortController();
   cleanups.add(() => controller.abort());
@@ -101,10 +101,11 @@ export function pluginServices(id, host, cleanups) {
     msg => host.showNotice?.(id + ' · ' + label + ' · ' + msg, 10000));
   const bridge = globalThis.window?.go?.main?.App;
   const native = Object.freeze({
-    available: Boolean(bridge?.PluginConnect),
+    available: Boolean(managed || bridge?.PluginConnect),
     async connect(name = id) {
       check();
       if (name !== id) throw new Error('неверный идентификатор плагина');
+      if (managed) return managed;
       if (!bridge?.PluginConnect) throw new Error('нужен Amadeus для компьютера версии 2.4.0 или новее');
       const token = await bridge.PluginConnect(id, 1);
       let closed = false;

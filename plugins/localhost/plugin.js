@@ -1,12 +1,15 @@
 // @amadeus isolated
+// @amadeus native
 export default async function (amadeus) {
   if (!amadeus.native.available) {
     await amadeus.showNotice('для локальных страниц нужен Amadeus на компьютере')
     return
   }
 
-  // Prompt only on first creation. Concurrent calls share a single picker.
-  let connection
+  const connection = await amadeus.native.connect()
+  if (!Array.isArray(await connection.call('list_pages', { key: '0'.repeat(32) }))) {
+    throw new Error('программа localhost не ответила')
+  }
   const key = { type: 'string', pattern: '^[a-f0-9]{32}$', description: 'ключ группы из create_page' }
   const id = { ...key, description: 'идентификатор страницы' }
   const html = { type: 'string', minLength: 1, description: 'полный текст index.html' }
@@ -38,18 +41,14 @@ export default async function (amadeus) {
               Object.keys(f).some(k => !Object.hasOwn(files.items.properties, k) || typeof f[k] !== 'string') ||
               ('text' in f) === ('base64' in f)))) throw new Error('проверьте ресурсы страницы')
 
-        if (!connection) {
-          if (name === 'list_pages') return []
-          if (name !== 'create_page') throw new Error('нет запущенных страниц')
-          connection = amadeus.native.connect().catch(err => { connection = undefined; throw err })
-        }
-        return (await connection).call(name, args)
+        return connection.call(name, args)
       },
     }
   }
 
   await amadeus.mcp.register({
     name: 'localhost',
+    description: 'локальные веб-страницы на этом компьютере',
     tools: [
       tool('create_page', 'создать локальную страницу на компьютере пользователя. вернёт url, id и ключ. сохраните ключ для управления, передайте его для новой страницы той же группы. до 1 миб с учётом экранирования json',
         { html, files, key }, ['html']),

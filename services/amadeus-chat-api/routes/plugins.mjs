@@ -1,3 +1,6 @@
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { createHash } from "node:crypto";
 import { pluginDb } from "../plugin-db.mjs";
 import { readJsonBody, sendJson } from "./helpers.mjs";
 
@@ -13,8 +16,29 @@ export async function handlePluginRoutes({
   pluginMcps,
   owner,
   dbRoot,
+  distRoot = "/opt/kurisu-connect/dist",
 }) {
   if (!pathname.startsWith("/app/api/plugins")) return false;
+
+  // This directory is populated by the operator, never by the JS publishing API.
+  const helper = /^\/app\/api\/plugins\/native\/([a-z0-9][a-z0-9_-]{1,39}-v1-(?:windows-amd64|darwin-amd64|darwin-arm64)\.bin)$/.exec(pathname);
+  if (helper && (req.method === "HEAD" || req.method === "GET")) {
+    try {
+      const bytes = await readFile(path.join(distRoot, "native", helper[1]));
+      res.writeHead(200, {
+        "Content-Type": "application/octet-stream",
+        "Content-Length": bytes.length,
+        "X-Content-Type-Options": "nosniff",
+        "X-Amadeus-SHA256": createHash("sha256").update(bytes).digest("hex"),
+        "Cache-Control": "private, no-store",
+      });
+      res.end(req.method === "HEAD" ? undefined : bytes);
+    } catch (err) {
+      if (err.code !== "ENOENT") throw err;
+      sendJson(res, 404, { error: "нет сборки программы" });
+    }
+    return true;
+  }
 
   if (req.method === "POST" && pathname === "/app/api/plugins/mcp") {
     if (!/^application\/json\b/i.test(req.headers["content-type"] || "")) {

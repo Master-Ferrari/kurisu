@@ -27,7 +27,7 @@ test('registered handlers over real native IPC and loopback HTTP', { timeout: 15
   let seq = 0
   let connections = 0
   // Use the real Amadeus registration and JSON-RPC handlers with in-memory transport.
-  const rec = { cleanups: new Set() }
+  const rec = { cleanups: new Set(), managed: true }
   const scope = { owner: 'test', deviceId: 'pc', bindingId: 'plugin:localhost', mcpName: 'localhost' }
   const broker = createPluginMcps({
     db: { getSession: () => ({ mcps: [{ bindingId: scope.bindingId, name: scope.mcpName }] }) },
@@ -57,6 +57,7 @@ test('registered handlers over real native IPC and loopback HTTP', { timeout: 15
     } },
   })
 
+  assert.equal(connections, 1, 'helper connected before MCP registration')
   const socket = Object.assign(new EventEmitter(), {
     setTimeout() {}, resume() {}, destroy() { this.emit('close') },
     write(line) { if (line.startsWith('{')) this.emit('reply', JSON.parse(line)) },

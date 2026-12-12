@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { handlePluginRoutes } from './routes/plugins.mjs';
+import { buildPluginsPaneItems } from './public/modules/plugins-pane.js';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -13,6 +16,72 @@ import { buildMcpModal } from './public/modules/mcp-modal.js';
 
 const owner = '123456789';
 const clientId = 'test-client';
+
+test('native route only serves operator packages with verified content length and digest', async t => {
+  const distRoot = mkdtempSync(path.join(tmpdir(), 'amadeus-dist-'));
+  t.after(() => rmSync(distRoot, { recursive: true, force: true }));
+  const file = 'localhost-v1-windows-amd64.bin';
+  mkdirSync(path.join(distRoot, 'native'));
+  writeFileSync(path.join(distRoot, 'native', file), 'test');
+  for (const method of ['HEAD', 'GET']) {
+    const res = { writeHead(status, headers) { this.status = status; this.headers = headers; }, end(data) { this.data = data; } };
+    assert.ok(await handlePluginRoutes({ req: { method }, pathname: '/app/api/plugins/native/' + file, distRoot, res }));
+    assert.equal(res.headers['X-Amadeus-SHA256'], createHash('sha256').update('test').digest('hex'));
+    assert.equal(res.headers['Content-Length'], 4);
+    assert.equal(res.data?.toString(), method === 'HEAD' ? undefined : 'test');
+  }
+  assert.equal(await handlePluginRoutes({ req: { method: 'GET' }, pathname: '/app/api/plugins/native/../' + file, distRoot }), false);
+});
+
+test('native setup gates old localhost copies and never opens a file picker from an MCP call', async t => {
+  const previous = { localStorage: globalThis.localStorage, window: globalThis.window };
+  const store = new Map();
+  globalThis.localStorage = { getItem: k => store.get(k), setItem: (k,v) => store.set(k,v), removeItem: k => store.delete(k) };
+  let allowed = false, picker = 0, calls = 0, closes = 0, forgotten = 0;
+  const bridge = {
+    PluginConnect: () => { picker++; },
+    PluginStartManaged: async (id, v, interactive) => interactive && allowed ? 'session' : '',
+    PluginCall: async (token, method) => { assert.equal(token, 'session'); assert.equal(method, 'list_pages'); calls++; return '[]'; },
+    PluginRunning: async () => true,
+    PluginClose: async () => { closes++; },
+    PluginForgetManaged: async () => { forgotten++; },
+  };
+  globalThis.window = { location: { origin: 'https://example.org' }, go: { main: { App: bridge } } };
+  const broker = createPluginMcps({ getClientId: key => key });
+  const rt = createPluginRuntime({ draw() {}, getHostContext: () => ({}), getOwner: () => owner, getClientId: () => clientId,
+    api: async (_, opts) => broker.api(owner, JSON.parse(opts.body)) });
+  t.after(() => { rt.stopAll(); broker.shutdown(); Object.assign(globalThis, previous); });
+  const row = () => rt.getUnifiedList()[0];
+  const render = () => buildPluginsPaneItems({ pluginRuntime: rt }, {}, 68, 24).find(i => i.id === 'scroll-plugins').items;
+  const bundle = { id: 'localhost', name: 'localhost', code: `export default async a => {
+    await a.mcp.register({ name: 'localhost', tools: [{ name: 'open', description: 'test', handler: async () => {
+      return (await a.native.connect()).call('list_pages');
+    } }] });
+  }` };
+  assert.equal(await rt.applyBundleLocally(bundle), false);
+  assert.equal(row().enabled, false);
+  assert.equal(row().installed, false);
+  assert.equal(render().find(i => i.id === 'plg-tgl-localhost').text, '[завершить установку]');
+  assert.equal(await rt.setEnabled('localhost', true), false);
+  assert.deepEqual(broker.list(owner, clientId), []);
+  assert.equal(picker, 0);
+  allowed = true;
+  assert.equal(await rt.setEnabled('localhost', true), true);
+  assert.equal(calls, 1);
+  assert.equal(row().enabled, true);
+  assert.equal(row().installed, true);
+  assert.equal(render().find(i => i.id === 'plg-tgl-localhost').text, '[выкл]');
+  const [entry] = broker.list(owner, clientId);
+  assert.equal(entry.name, 'localhost');
+  assert.equal(broker.resolve(owner, entry, clientId).deviceId, clientId);
+  assert.equal(broker.resolve(owner, entry, 'another-client'), undefined);
+  assert.deepEqual(broker.list(owner, 'another-client'), []);
+  await rt.removeLocal('localhost');
+  assert.equal(forgotten, 1);
+  assert.equal(closes, 1);
+  assert.deepEqual(broker.list(owner, clientId), []);
+  assert.equal(picker, 0);
+});
 
 test('plugin MCP registrations are account scoped, expire and cannot replace builtins', () => {
   let now = 0;

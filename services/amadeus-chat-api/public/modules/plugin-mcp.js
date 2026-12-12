@@ -46,7 +46,7 @@ export function createPluginMcp(id, host, rec) {
       if (key) return remove(key);
     }
     async function publish() {
-      const response = await request('register', { id, clientId, name, description, tools: descriptions });
+      const response = await request('register', { id, clientId, name, description, tools: descriptions, localOnly: Boolean(rec.managed) });
       if (!active()) return remove(response.key);
       key = response.key;
     }

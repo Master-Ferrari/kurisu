@@ -721,7 +721,10 @@ export async function handleInternalToolsRoutes({
           });
           sendJson(res, 200, {
             ok: true,
-            applied: true,
+            ...(action === "install_local_plugin" ? {
+              dispatched: true, readiness: "unconfirmed",
+              hint: "Код отправлен на устройство. Проверь готовность в панели плагинов. Для нативной программы может потребоваться завершить установку.",
+            } : { applied: true }),
             targetedClient: Boolean(targetClientId),
             plugin: { id: cleanId, name: nameCheck.name, description: bundle.description, authorName, enabled },
           });

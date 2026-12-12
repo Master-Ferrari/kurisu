@@ -18,12 +18,12 @@ function describe(item) {
 }
 
 export function createMcpAccess({ db, pcWorkspaceProxy, pluginMcps, pcApprovals, eventBus, getRun }) {
-  async function catalog(owner, forceRefresh = true) {
+  async function catalog(owner, clientId, forceRefresh = true) {
     const devices = await pcWorkspaceProxy.listAvailableMcps(owner, { forceRefresh });
     // The 32-server limit applies to the selection, not the whole catalog.
     const all = [
       ...Array.from(BUILTIN_AMADEUS_MCPS, name => ({ name, builtin: true })),
-      ...pluginMcps.list(owner).map(item => ({ ...item, deviceLabel: item.bindingId.slice(7) })),
+      ...pluginMcps.list(owner, clientId).map(item => ({ ...item, deviceLabel: item.bindingId.slice(7) })),
       ...devices,
     ];
     const saved = db.getMcpDescriptions?.(owner);
@@ -45,7 +45,7 @@ export function createMcpAccess({ db, pcWorkspaceProxy, pluginMcps, pcApprovals,
       return failure("Нет активного диалога Amadeus");
     }
     const current = () => !signal?.aborted && getRun(sessionKey) === run && db.getSession(sessionKey, owner);
-    const servers = await catalog(owner, !(body.action === "list_mcps" && body.snapshot));
+    const servers = await catalog(owner, run.clientId, !(body.action === "list_mcps" && body.snapshot));
     const session = current();
     if (!session) return failure("Диалог недоступен");
     const selected = normalizeSessionMcps(session.mcps);
@@ -79,7 +79,7 @@ export function createMcpAccess({ db, pcWorkspaceProxy, pluginMcps, pcApprovals,
     }
 
     // Re-resolve the approved source and merge with the latest selection after both waits.
-    const fresh = (await catalog(owner)).find(m => matches(m, item));
+    const fresh = (await catalog(owner, run.clientId)).find(m => matches(m, item));
     const latest = current();
     if (!latest || latest.readOnly) return failure("Диалог недоступен для изменения");
     if (!fresh) return failure("Выбранный источник MCP больше недоступен");
