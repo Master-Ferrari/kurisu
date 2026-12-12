@@ -45,8 +45,12 @@ function transport(win) {
   if (desktop?.WebviewCreate && desktop?.WebviewCommand) {
     return async (id, mode, url) => {
       const token = await desktop.WebviewCreate(id, mode, url);
-      return (op, value = '', x = 0, y = 0, width = 0, height = 0) =>
+      const send = (op, value = '', x = 0, y = 0, width = 0, height = 0) =>
         desktop.WebviewCommand(token, op, value, x, y, width, height);
+      if (mode === 'embedded' && desktop.WebviewSetInteractive) {
+        send.setInteractive = enabled => desktop.WebviewSetInteractive(token, enabled);
+      }
+      return send;
     };
   }
   const ios = win?.webkit?.messageHandlers?.amadeusViews;
@@ -130,6 +134,12 @@ export function createWebviewApi(id, cleanups, check) {
       }
       return Object.freeze({
         mode, setBounds, destroy,
+        ...(send.setInteractive && {
+          setInteractive: enabled => enqueue(() => {
+            if (typeof enabled !== 'boolean') throw new Error('нужен логический флаг ввода');
+            return send.setInteractive(enabled);
+          }),
+        }),
         navigate: url => enqueue(() => send('navigate', address(url))),
         back: () => enqueue(() => send('back')),
         forward: () => enqueue(() => send('forward')),

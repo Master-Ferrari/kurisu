@@ -78,6 +78,27 @@ func TestWindowsViewIntegration(t *testing.T) {
 	command(child, "bounds", "")
 	command(child, "show", "")
 	wait("/paint/child")
+	if err := a.WebviewSetInteractive(window, false); err == nil {
+		t.Fatal("standalone window must not become passive")
+	}
+	var panel uintptr
+	viewHosts.Range(func(key, value any) bool {
+		if value.(*winView).parent != 0 {
+			panel = key.(uintptr)
+			return false
+		}
+		return true
+	})
+	for _, enabled := range []bool{false, true, false, true} {
+		if err := a.WebviewSetInteractive(child, enabled); err != nil {
+			t.Fatal(err)
+		}
+		visible, _, _ := procIsWindowVisible.Call(panel)
+		input, _, _ := user32DLL.NewProc("IsWindowEnabled").Call(panel)
+		if visible == 0 || (input != 0) != enabled {
+			t.Fatalf("interactive=%t: visible=%d input=%d", enabled, visible, input)
+		}
+	}
 	command(child, "hide", "")
 	wait("/hidden/child")
 	command(child, "show", "")

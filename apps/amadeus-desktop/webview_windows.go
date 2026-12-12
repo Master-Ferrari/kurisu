@@ -42,6 +42,7 @@ var (
 	viewDefault        = user32DLL.NewProc("DefWindowProcW")
 	viewClient         = user32DLL.NewProc("GetClientRect")
 	viewShow           = user32DLL.NewProc("ShowWindow")
+	viewEnable         = user32DLL.NewProc("EnableWindow")
 )
 
 type viewRequest struct {
@@ -266,6 +267,18 @@ func (v *winView) run(cmd viewCommand) error {
 			return err
 		}
 		return v.resize()
+	case "passive", "interactive":
+		if v.parent == 0 {
+			return errors.New("управление вводом доступно только для встроенной области")
+		}
+		// Disabled child windows are skipped during hit testing. This lets the
+		// underlying FrameMono activation button receive the entire click.
+		var enabled uintptr
+		if cmd.op == "interactive" {
+			enabled = 1
+		}
+		viewEnable.Call(v.hwnd, enabled) // Returns the previous state, not success.
+		return nil
 	case "hide":
 		return v.setVisible(false)
 	case "show":

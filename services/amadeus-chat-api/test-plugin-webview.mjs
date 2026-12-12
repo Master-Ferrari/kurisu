@@ -38,6 +38,7 @@ test('embedded views are owned, positioned, hidden for modals and cleaned up onc
   }
   await assert.rejects(api.create({ url, mode: 'fake' }));
   const view = await api.create({ url });
+  assert.equal(view.setInteractive, undefined);
   await assert.rejects(view.setBounds(-4, 0, 100, 50));
   await assert.rejects(view.navigate('file:///etc'));
   assert.deepEqual(commands, []);
@@ -70,6 +71,28 @@ test('a view that finishes opening after plugin deactivation closes immediately'
   gate.resolve('late');
   await assert.rejects(opening, /inactive/);
   assert.deepEqual(commands, [['late', 'destroy']]);
+});
+
+test('passive embedded views stay visible and input changes are serialized', async t => {
+  const ops = [];
+  const { api } = setup(t, { go: { main: { App: {
+    WebviewCreate: async () => 'private',
+    WebviewCommand: async (_, op) => ops.push(op),
+    WebviewSetInteractive: async (key, enabled) => {
+      assert.equal(key, 'private');
+      ops.push(enabled);
+    },
+  } } } });
+  const view = await api.create({ url });
+  await Promise.all([view.setInteractive(false), view.setBounds(0, 0, 100, 60)]);
+  await view.setInteractive(true);
+  await assert.rejects(view.setInteractive('false'));
+  await view.destroy();
+  await assert.rejects(view.setInteractive(false));
+  assert.deepEqual(ops, [false, 'bounds', 'show', true, 'destroy']);
+  const standalone = await api.create({ url, mode: 'window' });
+  assert.equal(standalone.setInteractive, undefined);
+  await standalone.destroy();
 });
 
 test('plain web reports no native views', async t => {

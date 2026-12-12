@@ -5,9 +5,19 @@
 
 extern void amadeusViewClosed(char *key);
 
+@interface AmaPage : WKWebView
+@property(nonatomic, assign) BOOL passive;
+@end
+
+@implementation AmaPage
+- (NSView *)hitTest:(NSPoint)point {
+    return self.passive ? nil : [super hitTest:point];
+}
+@end
+
 @interface AmaPluginView : NSObject <WKNavigationDelegate, NSWindowDelegate>
 @property(nonatomic, copy) NSString *key;
-@property(nonatomic, retain) WKWebView *page;
+@property(nonatomic, retain) AmaPage *page;
 @property(nonatomic, retain) NSWindow *window;
 @end
 
@@ -68,7 +78,7 @@ static int runView(NSString *key, NSString *op, NSString *value, NSString *name,
         WKWebViewConfiguration *config = [[[WKWebViewConfiguration alloc] init] autorelease];
         config.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
         config.preferences.javaScriptCanOpenWindowsAutomatically = NO;
-        view.page = [[[WKWebView alloc] initWithFrame:NSZeroRect configuration:config] autorelease];
+        view.page = [[[AmaPage alloc] initWithFrame:NSZeroRect configuration:config] autorelease];
         view.page.navigationDelegate = view;
         view.page.allowsBackForwardNavigationGestures = YES;
         views[key] = view;
@@ -104,6 +114,14 @@ static int runView(NSString *key, NSString *op, NSString *value, NSString *name,
         if (view.page.canGoForward) [view.page goForward];
     } else if ([op isEqual:@"reload"]) {
         [view.page reload];
+    } else if ([op isEqual:@"passive"] || [op isEqual:@"interactive"]) {
+        if (view.window) return 2;
+        view.page.passive = [op isEqual:@"passive"];
+        NSResponder *focus = view.page.window.firstResponder;
+        if (view.page.passive && [focus isKindOfClass:[NSView class]] &&
+            [(NSView *)focus isDescendantOf:view.page]) {
+            [view.page.window makeFirstResponder:nil];
+        }
     } else if ([op isEqual:@"hide"]) {
         if (view.window) [view.window orderOut:nil]; else view.page.hidden = YES;
     } else if ([op isEqual:@"show"]) {

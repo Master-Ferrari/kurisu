@@ -86,16 +86,29 @@ func (a *App) WebviewCommand(key, op, address string, x, y, width, height int) e
 	default:
 		return errors.New("неизвестная команда окна")
 	}
+	return dispatchViewCommand(key, viewCommand{op, address, x, y, width, height})
+}
+
+// Inactive embedded views stay visible, but the host pane owns the first click.
+func (a *App) WebviewSetInteractive(key string, enabled bool) error {
+	op := "passive"
+	if enabled {
+		op = "interactive"
+	}
+	return dispatchViewCommand(key, viewCommand{op: op})
+}
+
+func dispatchViewCommand(key string, cmd viewCommand) error {
 	pluginViews.Lock()
 	driver := pluginViews.live[key]
 	pluginViews.Unlock()
 	if driver == nil {
-		if op == "destroy" {
+		if cmd.op == "destroy" {
 			return nil
 		}
 		return errViewClosed
 	}
-	return driver(viewCommand{op, address, x, y, width, height})
+	return driver(cmd)
 }
 
 func closePluginViews() {
