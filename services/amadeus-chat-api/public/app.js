@@ -76,7 +76,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.36';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.37';
 import { createPluginRuntime } from './modules/plugin-runtime.js?v=2.5.0-local2';
 import { coverPluginViews } from './modules/plugin-webview.js';
 import { buildPluginsPaneItems } from './modules/plugins-pane.js?v=2.5.0-local2';

@@ -54,15 +54,18 @@ export function splitHelpItems(seenId = 0, items = HELP_ITEMS) {
   const seen = Math.max(0, Math.floor(Number(seenId) || 0));
   const latestId = latestHelpId(list);
   const hasUnseen = latestId > seen;
-  const showNewSection = seen > 0 && hasUnseen;
-  if (showNewSection) {
-    return {
-      latestId,
-      hasUnseen,
-      showNewSection: true,
-      newItems: list.filter((item) => Number(item?.id || 0) > seen),
-      regularItems: list.filter((item) => Number(item?.id || 0) <= seen),
-    };
+  if (seen > 0 && hasUnseen) {
+    const newItems = list.filter((item) => Number(item?.id || 0) > seen);
+    const regularItems = list.filter((item) => Number(item?.id || 0) <= seen);
+    if (newItems.length > 0 && regularItems.length > 0) {
+      return {
+        latestId,
+        hasUnseen,
+        showNewSection: true,
+        newItems,
+        regularItems,
+      };
+    }
   }
   return {
     latestId,

@@ -388,6 +388,13 @@ test('help items split unseen updates into a new section only for returning user
   assert.equal(upToDate.showNewSection, false);
   assert.equal(upToDate.regularItems.length, HELP_ITEMS.length);
 
+  // Returning user when ALL entries are newer than seenId: no "новенькое" header
+  const allNew = splitHelpItems(3);
+  assert.equal(allNew.hasUnseen, true);
+  assert.equal(allNew.showNewSection, false);
+  assert.equal(allNew.newItems.length, 0);
+  assert.equal(allNew.regularItems.length, HELP_ITEMS.length);
+
   // Returning user when a new or updated item gets a higher id
   const updatedList = [
     HELP_ITEMS[0],
