@@ -66,6 +66,34 @@ const INTERNAL_KEY = "k".repeat(48);
 const ADMIN_OWNER = "332387588";
 const USER_OWNER = "187882872";
 
+test("model menus mark the resolved selection and preserve explicit choices", async () => {
+  const { modelPicker, preferredModelId } = await import("./public/modules/model-selection.js");
+  const { sessionModelId } = await import("./public/modules/formatters.js");
+  const models = [
+    { id: "openai/other", isDefault: true, thinkingOptions: ["high"] },
+    { id: "agy/other" },
+    { id: "openai/gpt-6.3-astra", thinkingOptions: ["low", "medium"] },
+    { id: "agy/gemini-4-neon", thinkingOptions: ["low", "medium"] },
+  ];
+  for (const [engine, index] of [["codex", 2], ["agy", 3]]) {
+    const form = {};
+    const picker = () => modelPicker(models, engine, form, () => {});
+    const menu = picker();
+    assert.equal(menu.effectiveModel, models[index].id);
+    assert.equal(sessionModelId({ source: engine }, { models }), menu.effectiveModel);
+    assert.equal(menu.curThink, "medium");
+    assert.deepEqual(menu.modelOptions.map(m => m.text), ["  other", "● " + menu.modelName]);
+    assert.deepEqual(menu.thinkOptions.map(m => m.text), ["  low", "● medium"]);
+    menu.thinkOptions[0].onActivate();
+    assert.equal(picker().curThink, "low");
+    picker().modelOptions[0].onActivate();
+    assert.equal(picker().effectiveModel, models[index - 2].id);
+    if (engine === "codex") assert.equal(picker().curThink, "high");
+    assert.equal(preferredModelId(engine, [models[index - 2]]), models[index - 2].id);
+    assert.equal(preferredModelId(engine, []), models[index].id);
+  }
+});
+
 test("codex gpt-6.3-astra defaults and persistent reasoning effort", async () => {
   assert.equal(normalizeEffort("persistent"), "persistent");
   assert.equal(normalizeEffort("ultra"), "ultra");

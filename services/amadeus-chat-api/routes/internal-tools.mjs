@@ -1,3 +1,4 @@
+import { preferredModelId } from "../public/modules/model-selection.js";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -278,7 +279,6 @@ export async function handleInternalToolsRoutes({
   res,
   pathname,
   authenticateInternalKeyOnly,
-  openclawConfig,
   db,
   legacyReader = null,
   chatOrchestrator,
@@ -1447,7 +1447,9 @@ export async function handleInternalToolsRoutes({
           ? await agyEngine.listModels()
           : await codexEngine.listModels();
       const models = userLimits ? userLimits.filterModels(owner, linked.engine, rawModels) : rawModels;
-      const matched = models.find((m) => m.id === linked.model || m.shortId === linked.model);
+      const defaultModel = preferredModelId(linked.engine, models);
+      const current = linked.model || defaultModel;
+      const matched = models.find((m) => m.id === current || m.shortId === current);
       const rawThinkOpts = matched?.thinkingOptions || ["low", "medium", "high", "xhigh"];
       const thinkingOptions = userLimits
         ? userLimits.filterThinkingOptions(owner, linked.engine, rawThinkOpts)
@@ -1457,7 +1459,7 @@ export async function handleInternalToolsRoutes({
         engine: linked.engine === "agy" ? "agy" : "openclaw",
         sessionKey: linked.key,
         model: linked.model,
-        defaultModel: models[0]?.id || linked.model,
+        defaultModel,
         thinkingLevel: linked.thinkingLevel,
         thinkingOptions,
         models,
@@ -1468,7 +1470,7 @@ export async function handleInternalToolsRoutes({
     // Fallback metadata for unlinked native Kurisu chats
     const rawCodexModels = await codexEngine.listModels();
     const codexModels = userLimits ? userLimits.filterModels(owner, "codex", rawCodexModels) : rawCodexModels;
-    const defModel = openclawConfig?.agents?.defaults?.model?.primary || "openai/gpt-6.3-astra";
+    const defModel = preferredModelId("codex", codexModels);
     const fallbackThinkOpts = userLimits
       ? userLimits.filterThinkingOptions(owner, "codex", ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"])
       : ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
@@ -1478,7 +1480,7 @@ export async function handleInternalToolsRoutes({
       sessionKey: String(body.sessionKey || ""),
       model: defModel,
       defaultModel: defModel,
-      thinkingLevel: openclawConfig?.agents?.defaults?.thinkingDefault || "medium",
+      thinkingLevel: "medium",
       thinkingOptions: fallbackThinkOpts,
       models: codexModels,
     });

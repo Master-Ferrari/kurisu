@@ -1,3 +1,4 @@
+import { modelsForEngine, preferredModelId } from './model-selection.js';
 import { PALETTE } from './constants.js';
 import { DESKTOP_LATEST_VERSION } from './desktop-release.js';
 
@@ -27,10 +28,8 @@ export function sessionIndicator(session, { hasQuestion, isWorking, blinkOn } = 
 
 export function sessionModelId(session, state) {
   if (session.model) return session.model;
-  if (session.source === 'agy') {
-    return state.models.find(m => m.engine === 'agy' || m.provider === 'agy')?.id || 'agy/gemini-4-neon';
-  }
-  return state.defaultModel || 'gpt-6.3-astra';
+  const engine = session.source === 'agy' || session.engine === 'agy' ? 'agy' : 'codex';
+  return preferredModelId(engine, modelsForEngine(state.models, engine));
 }
 
 export function formatBytes(bytes) {

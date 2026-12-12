@@ -1,3 +1,4 @@
+import { selectedEffort } from './modules/model-selection.js';
 import { MIN_WINDOW_WIDTH, PaneLayout } from './modules/pane-layout.js';
 import { deliverPcApproval } from './modules/pc-approval.js';
 import { buildPaneSheet } from './modules/pane-sheet.js';
@@ -150,7 +151,6 @@ const sharedState = {
   nativeSseWired: false,
   me: null,
   models: [],
-  defaultModel: '',
   sessions: [],
   projects: [],
   sidebarProjectOrder: [],
@@ -1517,20 +1517,12 @@ function openNewDialogModal(opts = {}) {
         ? 'agy'
         : 'openclaw';
 
-  const matchedModel = rawModel
-    ? (state.models || []).find((mm) => {
-        const isAgyMod = mm.engine === 'agy' || String(mm.id || '').startsWith('agy/');
-        if ((engine === 'agy') !== isAgyMod) return false;
-        return mm.id === rawModel || mm.shortId === rawModel;
-      })
-    : null;
-
   state.modal = {
     kind: 'new-project',
     title: typeof opts.title === 'string' ? opts.title : '',
     projectId: proj ? proj.id : '',
     engine,
-    model: matchedModel ? matchedModel.id : '',
+    model: rawModel,
     thinkingLevel:
       opts.thinkingLevel !== undefined
         ? String(opts.thinkingLevel || '')
@@ -1672,30 +1664,16 @@ function applyComposerTextForActive(nextText, { syncServer = false, immediate = 
   }
 }
 
-function activeModelMeta() {
-  const s = activeSession();
-  const id = s?.model || state.defaultModel || '';
-  return state.models.find((m) => m.id === id || m.shortId === id) || null;
-}
-
-function activeThinkingOptions(session = null) {
-  if (session) {
-    const mid = session.model || '';
-    const m = state.models.find((x) => x.id === mid || x.shortId === mid || (mid.includes('/') && x.shortId === mid.split('/').pop()));
-    if (m) return m.thinkingOptions || [];
-    if (Array.isArray(session.thinkingOptions) && session.thinkingOptions.length) return session.thinkingOptions;
-    return ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
-  }
-  const m = activeModelMeta();
-  if (m) return m.thinkingOptions || [];
-  const s = activeSession();
-  if (Array.isArray(s?.thinkingOptions) && s.thinkingOptions.length) return s.thinkingOptions;
+function activeThinkingOptions(session = activeSession()) {
+  const mid = session ? sessionModelId(session, state) : '';
+  const model = state.models.find(m => m.id === mid || m.shortId === mid || (mid.includes('/') && m.shortId === mid.split('/').pop()));
+  if (model) return model.thinkingOptions || [];
+  if (session?.thinkingOptions?.length) return session.thinkingOptions;
   return ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
 }
 
-function effectiveThinking(level) {
-  const options = activeThinkingOptions();
-  return options.includes(level) ? level : options[0];
+function effectiveThinking(level, session = activeSession()) {
+  return selectedEffort(activeThinkingOptions(session), level);
 }
 
 function computeGridSize() {
@@ -3855,7 +3833,13 @@ function buildMainItems() {
   if (!narrowSwap) {
     const composerStart = items.length;
 
-  // 4. Rounded Composer Box (NO background fill, NO underline, 2x auto-expand, ASCII scrollbar)
+  // Keep the selection visible while typing or attaching files.
+  let composerTitle = '';
+  if (activeSessForLayout && showComposerSelfBtn && !editingLayout && !legacyComposerActive) {
+    const model = sessionModelId(activeSessForLayout, state).split('/').pop().replace(/^agy:/i, '');
+    const effort = effectiveThinking(state.thinking, activeSessForLayout);
+    composerTitle = model + ' · ' + effort;
+  }
   items.push({
     id: 'box-composer',
     type: 'box',
@@ -3863,6 +3847,8 @@ function buildMainItems() {
     y: composerBoxY,
     width: rightW,
     height: composerBoxH,
+    title: composerTitle,
+    titleColor: PALETTE.muted,
     color: PALETTE.line,
     ...(hasAtts ? { dividers: [2] } : {}),
   });
@@ -3987,13 +3973,9 @@ function buildMainItems() {
   } else if (chatSelected && !editingLayout) {
     composerHint = isSelfChatActive() ? 'написать' : 'ответить курису';
     if (showComposerSelfBtn && activeSessForLayout) {
-      const model = sessionModelId(activeSessForLayout, state).split('/').pop().replace(/^agy:/i, '');
-      const effort = effectiveThinking(state.thinking);
-      const suffix = effort ? '·' + effort : '';
       const hintWidth = inputW - 1;
-      const modelLine = fitText(model, hintWidth - textWidth(suffix), true) + suffix;
       const workspace = formatComposerWorkspace(activeSessForLayout.workspace, state.me?.devices);
-      composerHint += '\n' + modelLine + '\n' + fitText(workspace, hintWidth, true);
+      composerHint += '\n' + fitText(workspace, hintWidth, true);
     }
   }
 
@@ -5130,6 +5112,10 @@ async function refreshSessions() {
   appliedSessionsRequest = request;
   const previousSessions = state.sessions;
   state.sessions = data.sessions || [];
+  for (const pane of panes.values()) {
+    const session = activeSession(pane);
+    if (session) pane.thinking = session.thinkingLevel || 'medium';
+  }
   const sessionKeys = new Set(state.sessions.map(s => s.key));
   headerContext.prune(sessionKeys);
   for (const s of state.sessions) {
@@ -6059,7 +6045,7 @@ async function selectSession(key, opts = {}) {
     pane.composerText = '';
     pane.composerClearFlag = true;
   }
-  if (s?.thinkingLevel) pane.thinking = s.thinkingLevel;
+  pane.thinking = s?.thinkingLevel || 'medium';
   draw();
   if (pane.screen === 'main') paneView(pane)?.scrollTo('scroll-messages', 0);
 
@@ -7999,7 +7985,7 @@ async function sendMessage(overrideText = null, opts = null) {
         ? s.tgMirrorEnabled
         : s.source === 'telegram' && pane.mirrorTelegram)
   );
-  const thinking = effectiveThinking(pane.thinking);
+  const thinking = effectiveThinking(pane.thinking, s);
 
   if (!isOverride) {
     if (pane.draftSaveTimers[pane.activeKey]) {
@@ -8968,7 +8954,6 @@ async function loadAuthenticatedData({ epoch = state.authEpoch, openWorkspaceIfP
     .then((modelsRes) => {
       if (epoch !== state.authEpoch || !state.authed) return;
       state.models = modelsRes.models || [];
-      state.defaultModel = modelsRes.defaultModel || '';
       draw();
     })
     .catch(() => {});

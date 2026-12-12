@@ -1,4 +1,5 @@
 import { fitText, textWidth, wrapWords } from '/app/framemono/index.js';
+import { modelPicker, selectedEffort, modelsForEngine } from './model-selection.js';
 import {
   findWorkspaceDevice,
   findWorkspaceItem,
@@ -83,10 +84,8 @@ export function buildChatSettingsCardItems(
   const col2X = compact ? col1X : offsetX + Math.floor(w / 2) + 1;
   const col1MaxW = compact ? Math.max(12, w - 6) : Math.max(12, col2X - col1X - 1);
 
-  const isAgySess = s.source === 'agy';
-  const eligibleModels = state.models.filter((mm) =>
-    isAgySess ? mm.engine === 'agy' || mm.provider === 'agy' : mm.engine !== 'agy' && mm.provider !== 'agy'
-  );
+  const isAgySess = s.source === 'agy' || s.engine === 'agy';
+  const eligibleModels = modelsForEngine(state.models, isAgySess ? 'agy' : 'codex');
   const curModelId = sessionModelId(s, state);
   const curModelShort = curModelId.includes('/') ? curModelId.split('/').pop() : curModelId;
   const modelLbl = `[модель:${fitText(curModelShort, 15, true)}]`;
@@ -101,8 +100,8 @@ export function buildChatSettingsCardItems(
   );
 
   const thinkOpts = activeThinkingOptions(s);
-  const rawThink = s.key === state.activeKey ? state.thinking : s.thinkingLevel || state.thinking;
-  const curThink = thinkOpts.includes(rawThink) ? rawThink : thinkOpts[0] || '—';
+  const rawThink = s.key === state.activeKey ? state.thinking : s.thinkingLevel || 'medium';
+  const curThink = selectedEffort(thinkOpts, rawThink);
   const thinkLbl = thinkOpts.length ? `[усердие:${curThink}]` : '[усердие:—]';
 
   const tgLinked = Boolean(s.tgLinked !== undefined ? s.tgLinked : s.source === 'telegram');
@@ -1899,67 +1898,12 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const mcpShort = fitButton(formatMcpBadge(mcps, state.me?.devices, fitText));
     const mcpBtnW = textWidth(mcpShort);
 
-    const eligibleModels = (state.models || []).filter((mm) =>
-      engine === 'agy'
-        ? mm.engine === 'agy' || String(mm.id || '').startsWith('agy/')
-        : mm.engine !== 'agy' && !String(mm.id || '').startsWith('agy/')
-    );
-    const curModelId = m.model || '';
-    const curModelObj =
-      eligibleModels.find((mm) => mm.id === curModelId || mm.shortId === curModelId) || null;
-    const curModelShort = curModelObj
-      ? (curModelObj.id.includes('/') ? curModelObj.id.split('/').pop() : curModelObj.id)
-      : 'по умолчанию';
-    const modelLbl = fitButton(`[модель:${fitText(curModelShort, Math.max(10, Math.min(20, w - 18)), true)}]`);
+    const { effectiveModel, modelName, curThink, modelOptions, thinkOptions } =
+      modelPicker(state.models, engine, m, draw);
+    const modelLbl = fitButton(`[модель:${modelName}]`);
     const modelMenuW = textWidth(modelLbl);
-    const modelOptions = [
-      {
-        text: (!curModelObj ? '● ' : '  ') + 'по умолчанию',
-        onActivate: () => {
-          m.model = '';
-          draw();
-        },
-      },
-      ...eligibleModels.map((mm) => ({
-        text: (curModelObj?.id === mm.id ? '● ' : '  ') + String(mm.shortId || mm.id).replace(/^agy:/i, ''),
-        onActivate: () => {
-          m.model = mm.id;
-          if (
-            m.thinkingLevel &&
-            Array.isArray(mm.thinkingOptions) &&
-            mm.thinkingOptions.length &&
-            !mm.thinkingOptions.includes(m.thinkingLevel)
-          ) {
-            m.thinkingLevel = '';
-          }
-          draw();
-        },
-      })),
-    ];
-
-    const defaultModel = engine === 'agy' ? eligibleModels[0] : eligibleModels.find((mm) => mm.isDefault) || eligibleModels[0];
-    const thinkChoices = (curModelObj || defaultModel)?.thinkingOptions?.length
-      ? (curModelObj || defaultModel).thinkingOptions
-      : ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
-    const curThink = m.thinkingLevel || '';
-    const thinkLbl = fitButton(`[усердие:${curThink || 'по умолчанию'}]`);
+    const thinkLbl = fitButton(`[усердие:${curThink}]`);
     const thinkMenuW = textWidth(thinkLbl);
-    const thinkOptions = [
-      {
-        text: (!curThink ? '● ' : '  ') + 'по умолчанию',
-        onActivate: () => {
-          m.thinkingLevel = '';
-          draw();
-        },
-      },
-      ...thinkChoices.map((lvl) => ({
-        text: (lvl === curThink ? '● ' : '  ') + lvl,
-        onActivate: () => {
-          m.thinkingLevel = lvl;
-          draw();
-        },
-      })),
-    ];
 
     const curMirrorTg = m.mirrorTelegram !== undefined ? Boolean(m.mirrorTelegram) : true;
     const curPerm = permissionModeOf(m);
@@ -2017,8 +1961,8 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       const chosenEngine = engine;
       const projId = m.projectId || '';
       const extraOpts = {
-        model: curModelObj ? curModelObj.id : '',
-        thinkingLevel: m.thinkingLevel || '',
+        model: effectiveModel,
+        thinkingLevel: curThink,
         workspace: m.workspace ? { ...m.workspace } : { mode: 'none' },
         mcps: Array.isArray(m.mcps) ? m.mcps.map((x) => ({ ...x })) : [],
         mirrorTelegram: curMirrorTg,

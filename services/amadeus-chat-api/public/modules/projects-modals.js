@@ -1,4 +1,5 @@
 import { fitText, textWidth, wrapWords } from '/app/framemono/index.js';
+import { modelPicker } from './model-selection.js';
 import { formatWorkspaceSummary, pcDisplayName, sameWorkspace } from './workspace.js';
 import { PALETTE } from './constants.js';
 import { formatTokensShort } from './formatters.js';
@@ -299,62 +300,12 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     const ws = m.workspace || { mode: 'none' };
     const wsLabel = formatWorkspaceSummary(ws, state.me?.devices);
 
-    const curModelId = m.model || '';
-    const allModels = (state.models || []).filter((mm) =>
-      curEngine === 'agy' ? mm.engine === 'agy' || String(mm.id || '').startsWith('agy/') : mm.engine !== 'agy' && !String(mm.id || '').startsWith('agy/')
-    );
-    const curModelObj = allModels.find(mm => mm.id === curModelId);
-    const defaultModel = curEngine === 'agy' ? allModels[0] : allModels.find(mm => mm.isDefault) || allModels[0];
-    const defaultModelId = defaultModel?.id || (curEngine === 'agy' ? 'agy/gemini-4-neon' : 'openai/gpt-6.3-astra');
-    const defaultModelName = defaultModelId.split('/').pop();
-    const modelName = curModelObj ? curModelObj.id.split('/').pop() : defaultModelName;
+    const { effectiveModel, modelName, curThink, modelOptions, thinkOptions } =
+      modelPicker(state.models, curEngine, m, draw);
     const modelLbl = `[модель:${fitText(modelName, Math.min(22, w - 13), true)}]`;
+    const thinkLbl = `[усердие:${curThink}]`;
     const modelMenuW = textWidth(modelLbl);
-    const modelOptions = [
-      {
-        text: (!curModelObj ? '● ' : '  ') + 'авто · ' + defaultModelName,
-        onActivate: () => {
-          m.model = '';
-          draw();
-        },
-      },
-      ...allModels.map((mm) => ({
-        text: (mm.id === curModelId ? '● ' : '  ') + String(mm.shortId || mm.id).replace(/^agy:/i, ''),
-        onActivate: () => {
-          m.model = mm.id;
-          if (m.thinkingLevel && Array.isArray(mm.thinkingOptions) && mm.thinkingOptions.length && !mm.thinkingOptions.includes(m.thinkingLevel)) {
-            m.thinkingLevel = '';
-          }
-          draw();
-        },
-      })),
-    ];
-
-    const modelThinking = (curModelObj || defaultModel)?.thinkingOptions;
-    const thinkChoices =
-      modelThinking?.length
-        ? modelThinking
-        : ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
-    const curThink = m.thinkingLevel || '';
-    const defaultThink = 'medium';
-    const thinkLbl = `[усердие:${curThink || defaultThink}]`;
     const thinkMenuW = textWidth(thinkLbl);
-    const thinkOptions = [
-      {
-        text: (!curThink ? '● ' : '  ') + 'авто · ' + defaultThink,
-        onActivate: () => {
-          m.thinkingLevel = '';
-          draw();
-        },
-      },
-      ...thinkChoices.map((lvl) => ({
-        text: (lvl === curThink ? '● ' : '  ') + lvl,
-        onActivate: () => {
-          m.thinkingLevel = lvl;
-          draw();
-        },
-      })),
-    ];
 
     const curPerm = permissionModeOf(m);
     const permLbl = `[дозволенность:${fitText(curPerm.label, Math.max(8, w - 22), true)}]`;
@@ -382,8 +333,8 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
         workspace: m.workspace || { mode: 'none' },
         mcps: cloneMcpList(m.mcps),
         engine: curEngine,
-        model: curModelObj ? m.model || '' : '',
-        thinkingLevel: m.thinkingLevel || '',
+        model: effectiveModel,
+        thinkingLevel: curThink,
         mirrorTelegram: curMirrorTg,
         readOnly: curPerm.readOnly,
         autoApprove: curPerm.autoApprove,
@@ -463,7 +414,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           x: 3,
           y: 6,
           width: w - 6,
-          text: 'настройки новых чатов по умолчанию:',
+          text: 'настройки новых чатов',
           color: PALETTE.dim,
         },
         {
@@ -578,7 +529,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           y: twoColMenus ? modelY : modelY + 2,
           width: thinkMenuW,
           text: thinkLbl,
-          label: `усердие: ${curThink || defaultThink}`,
+          label: `усердие: ${curThink}`,
           options: thinkOptions,
         },
         ...introFields(m, introY, w - 6, draw, { height: introH }),
@@ -751,17 +702,10 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     const mcps = cloneMcpList(m.mcps);
     const mcpLabel = formatMcpSummary(mcps, state.me?.devices);
 
-    const curModelId = m.model || '';
-    const allModels = (state.models || []).filter((mm) =>
-      curEngine === 'agy' ? mm.engine === 'agy' || String(mm.id || '').startsWith('agy/') : mm.engine !== 'agy' && !String(mm.id || '').startsWith('agy/')
-    );
-    const curModelObj = allModels.find((mm) => mm.id === curModelId) || null;
-    const effectiveModel = curModelObj ? curModelId : '';
-    const curModelShort = curModelObj
-      ? curModelId.includes('/')
-        ? curModelId.split('/').pop()
-        : curModelId
-      : 'по умолчанию';
+    const { effectiveModel, modelName, curThink, modelOptions, thinkOptions } =
+      modelPicker(state.models, curEngine, m, draw);
+    const modelLbl = `[модель:${fitText(modelName, Math.min(22, w - 13), true)}]`;
+    const thinkLbl = `[усердие:${curThink}]`;
 
     if (!m.initialDefaults) {
       m.initialDefaults = {
@@ -769,7 +713,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
         mcps: cloneMcpList(mcps),
         engine: curEngine,
         model: effectiveModel,
-        thinkingLevel: m.thinkingLevel || '',
+        thinkingLevel: curThink,
         mirrorTelegram: curMirrorTg,
         readOnly: curPerm.readOnly,
         autoApprove: curPerm.autoApprove,
@@ -783,55 +727,10 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
       sameMcpSelection(init.mcps, mcps, state.me?.devices) &&
       (init.engine || 'openclaw') === curEngine &&
       (init.model || '') === effectiveModel &&
-      (init.thinkingLevel || '') === (m.thinkingLevel || '') &&
+      init.thinkingLevel === curThink &&
       Boolean(init.mirrorTelegram !== undefined ? init.mirrorTelegram : true) === curMirrorTg &&
       initPerm.id === curPerm.id
     );
-
-    const modelLbl = `[модель:${fitText(curModelShort, 22, true)}]`;
-    const modelOptions = [
-      {
-        text: (!curModelId ? '● ' : '  ') + 'по умолчанию',
-        onActivate: () => {
-          m.model = '';
-          draw();
-        },
-      },
-      ...allModels.map((mm) => ({
-        text: (mm.id === curModelId ? '● ' : '  ') + String(mm.shortId || mm.id).replace(/^agy:/i, ''),
-        onActivate: () => {
-          m.model = mm.id;
-          if (m.thinkingLevel && Array.isArray(mm.thinkingOptions) && mm.thinkingOptions.length && !mm.thinkingOptions.includes(m.thinkingLevel)) {
-            m.thinkingLevel = '';
-          }
-          draw();
-        },
-      })),
-    ];
-
-    const defaultModel = curEngine === 'agy' ? allModels[0] : allModels.find((mm) => mm.isDefault) || allModels[0];
-    const thinkChoices =
-      (curModelObj || defaultModel)?.thinkingOptions?.length
-        ? (curModelObj || defaultModel).thinkingOptions
-        : ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
-    const curThink = m.thinkingLevel || '';
-    const thinkLbl = `[усердие:${curThink || 'по умолчанию'}]`;
-    const thinkOptions = [
-      {
-        text: (!curThink ? '● ' : '  ') + 'по умолчанию',
-        onActivate: () => {
-          m.thinkingLevel = '';
-          draw();
-        },
-      },
-      ...thinkChoices.map((lvl) => ({
-        text: (lvl === curThink ? '● ' : '  ') + lvl,
-        onActivate: () => {
-          m.thinkingLevel = lvl;
-          draw();
-        },
-      })),
-    ];
 
     const permLbl = `[дозволенность:${fitText(curPerm.label, Math.max(8, w - 22), true)}]`;
     const permOptions = PERMISSION_MODES.map((pm) => ({
@@ -858,7 +757,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
         mcps: cloneMcpList(m.mcps),
         engine: curEngine,
         model: effectiveModel,
-        thinkingLevel: m.thinkingLevel || '',
+        thinkingLevel: curThink,
         mirrorTelegram: curMirrorTg,
         readOnly: curPerm.readOnly,
         autoApprove: curPerm.autoApprove,
@@ -1031,7 +930,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           x: 3,
           y: modelY,
           text: modelLbl,
-          label: 'модель по умолчанию',
+          label: `модель: ${modelName}`,
           options: modelOptions,
         },
         {
@@ -1041,7 +940,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           x: 3,
           y: modelY + 2,
           text: thinkLbl,
-          label: 'усердие по умолчанию',
+          label: `усердие: ${curThink}`,
           options: thinkOptions,
         },
         {
@@ -1051,7 +950,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           x: 3,
           y: modelY + 4,
           text: permLbl,
-          label: 'дозволенность по умолчанию',
+          label: 'дозволенность новых чатов',
           options: permOptions,
         },
         {

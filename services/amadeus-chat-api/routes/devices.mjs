@@ -1,3 +1,4 @@
+import { preferredModelId } from "../public/modules/model-selection.js";
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -338,7 +339,6 @@ export async function handleDeviceAndMetaRoutes({
   urlObj,
   owner,
   agentId,
-  openclawConfig,
   db,
   codexEngine,
   agyEngine,
@@ -444,7 +444,7 @@ export async function handleDeviceAndMetaRoutes({
       activeDevices,
       pairedDevices,
       devices,
-      thinkingDefault: openclawConfig?.agents?.defaults?.thinkingDefault || "medium",
+      thinkingDefault: "medium",
     });
     return true;
   }
@@ -618,11 +618,8 @@ export async function handleDeviceAndMetaRoutes({
       allModels = [...allModels, ...agyModels];
     }
     const defaultModel = codexEnabled
-      ? codexModels.find((m) => m.isDefault)?.id ||
-        codexModels[0]?.id ||
-        openclawConfig?.agents?.defaults?.model?.primary ||
-        "openai/gpt-6.3-astra"
-      : agyModels[0]?.id || "agy/gemini-4-neon";
+      ? preferredModelId("codex", codexModels)
+      : preferredModelId("agy", agyModels);
     sendJson(res, 200, {
       defaultModel,
       codexEnabled,

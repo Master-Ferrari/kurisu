@@ -1,3 +1,4 @@
+import { preferredModelId } from "./public/modules/model-selection.js";
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -65,7 +66,7 @@ function formatResetShort(resetAt) {
 
 export function buildThinkPickerPayload(info) {
   const isAgy = info?.engine === "agy";
-  const cur = String(info?.thinkingLevel || (isAgy ? "high" : "medium"));
+  const cur = String(info?.thinkingLevel || "medium");
   const opts =
     Array.isArray(info?.thinkingOptions) && info.thinkingOptions.length
       ? info.thinkingOptions
@@ -94,8 +95,8 @@ export function buildThinkPickerPayload(info) {
 
 export function buildModelPickerPayload(info) {
   const isAgy = info?.engine === "agy";
-  const cur = String(info?.model || info?.defaultModel || "");
   const models = Array.isArray(info?.models) ? info.models : [];
+  const cur = String(info?.model || info?.defaultModel || preferredModelId(info?.engine, models));
   const btns = [];
   for (const m of models.slice(0, 20)) {
     const isActive = m.id === cur || m.shortId === cur;
@@ -119,7 +120,7 @@ export function buildModelPickerPayload(info) {
       ? String(curObj.name).replace(/^AGY\s*·\s*/i, "").trim()
       : cur.includes("/")
         ? cur.split("/").pop()
-        : cur || "по умолчанию";
+        : cur;
   const engineLine = isAgy ? "движок: AGY\n" : "";
   return {
     text: rows.length
@@ -173,7 +174,6 @@ export function createTelegramPoller({
   pilot,
   userBase,
   distRoot = "/opt/kurisu-connect/dist",
-  openclawConfig = {},
   getBotToken,
   resolveOwnerUsername,
   fetchImpl = globalThis.fetch,
@@ -307,17 +307,10 @@ export function createTelegramPoller({
     const matched = reqModel
       ? engineModels.find((m) => m.id === reqModel || m.shortId === reqModel)
       : null;
-    const model =
-      matched?.id ||
-      (engine === "agy"
-        ? engineModels[0]?.id || "agy/gemini-4-neon"
-        : engineModels.find((m) => m.isDefault)?.id ||
-          engineModels[0]?.id ||
-          openclawConfig?.agents?.defaults?.model?.primary ||
-          "openai/gpt-6.3-astra");
+    const model = matched?.id || preferredModelId(engine, engineModels);
     const rawThinking = VALID_THINKING.has(String(defs.thinkingLevel || ""))
       ? String(defs.thinkingLevel)
-      : openclawConfig?.agents?.defaults?.thinkingDefault || "medium";
+      : "medium";
     const thinkingLevel = userLimits ? userLimits.clampThinking(owner, engine, rawThinking) : rawThinking;
     const rawWs = defs.workspace || { mode: "none" };
     let safeWs = filterAllowedWorkspace(rawWs, { isAdmin, allowVm });
@@ -379,7 +372,9 @@ export function createTelegramPoller({
           ? await agyEngine.listModels().catch(() => [])
           : await codexEngine.listModels().catch(() => []);
       const models = userLimits ? userLimits.filterModels(owner, linked.engine, rawModels) : rawModels;
-      const matched = models.find((m) => m.id === linked.model || m.shortId === linked.model);
+      const defaultModel = preferredModelId(linked.engine, models);
+      const current = linked.model || defaultModel;
+      const matched = models.find((m) => m.id === current || m.shortId === current);
       const rawThinkOpts = matched?.thinkingOptions || ["low", "medium", "high", "xhigh"];
       const thinkingOptions = userLimits
         ? userLimits.filterThinkingOptions(owner, linked.engine, rawThinkOpts)
@@ -388,7 +383,7 @@ export function createTelegramPoller({
         engine: linked.engine === "agy" ? "agy" : "openclaw",
         sessionKey: linked.key,
         model: linked.model,
-        defaultModel: models[0]?.id || linked.model,
+        defaultModel,
         thinkingLevel: linked.thinkingLevel,
         thinkingOptions,
         models,
@@ -399,7 +394,7 @@ export function createTelegramPoller({
     if (!codexAllowed && agyAllowed) {
       const rawAgyModels = await agyEngine.listModels().catch(() => []);
       const agyModels = userLimits ? userLimits.filterModels(owner, "agy", rawAgyModels) : rawAgyModels;
-      const defModel = agyModels[0]?.id || "agy/gemini-4-neon";
+      const defModel = preferredModelId("agy", agyModels);
       const thinkingOptions = userLimits
         ? userLimits.filterThinkingOptions(owner, "agy", ["low", "medium", "high", "xhigh", "max"])
         : ["low", "medium", "high", "xhigh", "max"];
@@ -408,14 +403,14 @@ export function createTelegramPoller({
         sessionKey: "",
         model: defModel,
         defaultModel: defModel,
-        thinkingLevel: openclawConfig?.agents?.defaults?.thinkingDefault || "medium",
+        thinkingLevel: "medium",
         thinkingOptions,
         models: agyModels,
       };
     }
     const rawCodexModels = codexAllowed ? await codexEngine.listModels().catch(() => []) : [];
     const codexModels = userLimits ? userLimits.filterModels(owner, "codex", rawCodexModels) : rawCodexModels;
-    const defModel = openclawConfig?.agents?.defaults?.model?.primary || "openai/gpt-6.3-astra";
+    const defModel = preferredModelId("codex", codexModels);
     const thinkingOptions = userLimits
       ? userLimits.filterThinkingOptions(owner, "codex", ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"])
       : ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
@@ -424,7 +419,7 @@ export function createTelegramPoller({
       sessionKey: "",
       model: defModel,
       defaultModel: defModel,
-      thinkingLevel: openclawConfig?.agents?.defaults?.thinkingDefault || "medium",
+      thinkingLevel: "medium",
       thinkingOptions,
       models: codexModels,
     };

@@ -1,3 +1,4 @@
+import { preferredModelId } from "./public/modules/model-selection.js";
 import { filterAllowedWorkspace, normalizeSessionMcps } from "./sandbox.mjs";
 
 export const VALID_THINKING = new Set([
@@ -40,8 +41,7 @@ async function resolveDialogModel(engine, model, caller, projectModel, engines, 
     if (userLimits) userLimits.assertModelAndThinking(owner, { engine, model: requested });
     return requested;
   }
-  if (engine === "agy") return models[0]?.id || "agy/gemini-4-neon";
-  return models.find((m) => m.isDefault)?.id || models[0]?.id || "openai/gpt-6.3-astra";
+  return preferredModelId(engine, models);
 }
 
 export async function createDialog({
