@@ -4,7 +4,7 @@ function bootstrap() {
   const pending = new Map();
   const listeners = new Map();
   const servers = new Map();
-  async function register({ name, tools }) {
+  async function register({ name, description, tools }) {
     const handlers = new Map();
     const descriptions = tools.map(({ handler, ...tool }) => {
       if (typeof handler !== 'function') throw new Error('нужен обработчик инструмента');
@@ -15,7 +15,7 @@ function bootstrap() {
     const controller = new AbortController();
     servers.set(key, { handlers, controller });
     try {
-      await rpc('mcp-register', key, name, descriptions);
+      await rpc('mcp-register', key, name, descriptions, description);
     } catch (err) {
       servers.delete(key);
       throw err;
@@ -140,7 +140,7 @@ export function runIsolated(code, handle, cleanups) {
       case 'mcp-register': {
         if (!Number.isSafeInteger(first) || servers.has(first)) throw new Error('неверная регистрация');
         const close = await handle.mcp.register({
-          name: second, tools: third.map(tool => ({
+          name: second, description: args[3], tools: third.map(tool => ({
             ...tool, handler: args => toolCall(first, tool.name, args),
           })),
         });

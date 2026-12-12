@@ -75,7 +75,7 @@ test('install JS plugin, select MCP, call it over stdio and revoke on disable', 
   };
   const bundle = { id: 'notes', name: 'notes', code: `
     export default async function(a) {
-      await a.mcp.register({ name:'notebook', tools: [
+      await a.mcp.register({ name:'notebook', description:'чтение и запись заметок', tools: [
         { name:'echo', description:'echo', readOnly:true, handler:({ text }) => 'hello ' + text },
         { name:'write', handler:() => 'done' },
       ] })
@@ -85,7 +85,7 @@ test('install JS plugin, select MCP, call it over stdio and revoke on disable', 
   assert.equal(await rt.applyBundleLocally(bundle), true);
   assert.equal(await rt.applyBundleLocally(bundle), true);
   const pluginMcps = await list();
-  assert.deepEqual(pluginMcps, [{ bindingId: 'plugin:notes', name: 'notebook' }]);
+  assert.deepEqual(pluginMcps, [{ bindingId: 'plugin:notes', name: 'notebook', description: 'чтение и запись заметок' }]);
   const m = { kind: 'mcp-picker', forParentModal: {}, pluginMcps };
   const render = () => buildMcpModal({ state: { cols: 88, rows: 35, me: { devices: [] } },
     getNative: () => null, draw() {} }, m);
@@ -109,7 +109,9 @@ test('install JS plugin, select MCP, call it over stdio and revoke on disable', 
     assert.equal(response.id, id);
     return response;
   }
-  assert.equal((await rpc('initialize')).result.serverInfo.name, 'notebook');
+  const info = (await rpc('initialize')).result.serverInfo;
+  assert.equal(info.name, 'notebook');
+  assert.equal(info.description, 'чтение и запись заметок');
   const tools = (await rpc('tools/list')).result.tools;
   if (!tools.length) assert.fail(JSON.stringify(await rpc('tools/call', { name: 'echo' })));
   assert.deepEqual(tools.map(t => t.name), ['echo', 'write']);

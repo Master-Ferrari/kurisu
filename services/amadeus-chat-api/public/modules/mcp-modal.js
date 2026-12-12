@@ -1,4 +1,6 @@
 import { fitText, textWidth, wrapWords } from '../framemono/grid.js';
+import { mcpDescription, shortDescription } from './mcp-descriptions.js';
+import { localDescription, queueDescription } from './mcp-description-sync.js';
 import { PALETTE } from './constants.js';
 import { findWorkspaceDevice, pcDisplayName } from './workspace.js';
 
@@ -240,6 +242,7 @@ function buildConfigFromForm(form) {
 function makeEmptyForm() {
   return {
     previousName: '',
+    description: '',
     name: '',
     transport: 'stdio',
     enabled: true,
@@ -252,9 +255,10 @@ function makeEmptyForm() {
   };
 }
 
-function makeFormFromServer(srv) {
+function makeFormFromServer(srv, description) {
   return {
     previousName: srv.name || '',
+    description,
     name: srv.name || '',
     transport: srv.transport === 'http' ? 'http' : 'stdio',
     enabled: srv.enabled !== false,
@@ -599,7 +603,7 @@ function buildMcpPickerModal(ctx, m) {
         : srv.transport === 'http'
           ? 'http'
           : 'stdio';
-      mcpMap.set(nm, { name: nm, transport: tr, unavailable: false });
+      mcpMap.set(nm, { name: nm, description: srv.description, transport: tr, unavailable: false });
     }
     if (isThisMachine && Array.isArray(state.localMcps)) {
       for (const srv of state.localMcps) {
@@ -653,8 +657,10 @@ function buildMcpPickerModal(ctx, m) {
           );
           draw();
         };
-        const suffix = srv.unavailable ? ' · недоступен' : srv.transport ? ` · ${srv.transport}` : '';
-        const nameMaxW = Math.max(6, rowW - 6 - textWidth(suffix));
+        const description = mcpDescription({ ...activeRef, ...srv }, state.me?.mcpDescriptions);
+        const suffix = srv.unavailable ? ' · недоступен' :
+          ' · ' + (description === srv.name ? srv.transport : description);
+        const nameMaxW = Math.max(6, rowW - 6);
         const nameTxt = fitText(srv.name, nameMaxW, true);
         const btnTxt = `[${nameTxt}]`;
         const btnX = 4;
@@ -676,7 +682,7 @@ function buildMcpPickerModal(ctx, m) {
             x: btnX,
             y: si,
             width: btnW,
-            label: srv.name,
+            label: srv.name + suffix,
             text: btnTxt,
             onActivate: toggleThis,
           }
@@ -880,22 +886,30 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
     const form = m.form || (m.form = makeEmptyForm());
     const isEdit = Boolean(form.previousName);
     const isHttp = form.transport === 'http';
-    const scrollH = Math.max(6, h - 6);
+    const scrollH = Math.max(6, h - 6 - (m.error ? 1 : 0));
     const contentW = Math.max(20, w - 6);
 
     const submitForm = async () => {
       if (m.busy) return;
+      const description = shortDescription(form.description);
+      if (!description) {
+        m.error = 'введи описание от 1 до 6 слов';
+        draw();
+        return;
+      }
+      const owner = state.me.owner;
       const cfg = buildConfigFromForm(form);
       m.busy = true;
       m.error = '';
       draw();
       try {
         const list = await native.saveMcpServer(cfg, form.previousName || '');
+        const synced = await queueDescription(state, ctx.api, owner, cfg.name, description, form.previousName);
         applyServerList(list);
         m.view = 'list';
         m.form = null;
         m.error = '';
-        showNotice(`мсп "${cfg.name}" сохранён`);
+        showNotice(synced ? `мсп "${cfg.name}" сохранён` : 'мсп сохранён · описание ждёт синхронизации');
       } catch (err) {
         m.error = typeof err === 'string' ? err : err?.message || 'ошибка сохранения';
       } finally {
@@ -920,6 +934,19 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
         label: 'имя мсп-сервера',
         maxLength: 32,
         onInput: (v) => { form.name = v; if (m.error) { m.error = ''; draw(); } },
+        onSubmit: submitForm,
+      }
+    );
+    cy += 3;
+
+    formItems.push(
+      { id: 'mcpf-desc-lbl', type: 'text', x: 1, y: cy, width: contentW,
+        text: 'описание · обязательно · 1–6 слов', color: PALETTE.dim },
+      {
+        id: 'mcpf-desc', type: 'input', x: 1, y: cy + 1, width: contentW - 2,
+        value: form.description || '', maxLength: 120,
+        label: 'описание мсп от 1 до 6 слов', placeholder: 'редактирование трёхмерных сцен',
+        onInput: (v) => { form.description = v; if (m.error) { m.error = ''; draw(); } },
         onSubmit: submitForm,
       }
     );
@@ -1075,22 +1102,6 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
       cy += Math.min(3, lines.length) + 1;
     }
 
-    if (m.error) {
-      const errLines = wrapWords(m.error, Math.max(12, contentW - 2));
-      for (let i = 0; i < Math.min(2, errLines.length); i++) {
-        formItems.push({
-          id: `mcpf-err-${i}`,
-          type: 'text',
-          x: 1,
-          y: cy + i,
-          width: contentW - 2,
-          text: errLines[i],
-          color: PALETTE.amber,
-        });
-      }
-      cy += Math.min(2, errLines.length) + 1;
-    }
-
     const saveTxt = m.busy ? '[сохранение…]' : '[сохранить]';
     const testTxt = '[проверить]';
     const backTxt = '[назад]';
@@ -1116,6 +1127,10 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
           dividers: [h - 3],
         },
         modalCloseBtn('mcpf-close', w, closeModal),
+        ...(m.error ? [{
+          id: 'mcpf-error', type: 'text', x: 3, y: h - 4, width: innerW,
+          text: fitText(m.error, innerW, true), color: PALETTE.positive,
+        }] : []),
         {
           id: 'mcpf-scroll',
           type: 'scroll',
@@ -1365,6 +1380,14 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
         }
       );
 
+      const description = localDescription(state, srv.name);
+      if (description) {
+        listItems.push({
+          id: `mcp-description-${srv.name}`, type: 'text', x: 3, y: cy + 1,
+          width: contentW - 4, text: fitText(description, contentW - 4, true), color: PALETTE.muted,
+        });
+        cy++;
+      }
       if (detail) {
         listItems.push({
           id: `mcp-det-${srv.name}`,
@@ -1405,7 +1428,7 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
         disabled: Boolean(m.busy),
         onActivate: () => {
           m.view = 'form';
-          m.form = makeFormFromServer(srv);
+          m.form = makeFormFromServer(srv, localDescription(state, srv.name));
           m.error = '';
           delete testResults.__form__;
           draw();
@@ -1428,7 +1451,9 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
           m.error = '';
           draw();
           try {
+            const owner = state.me.owner;
             const list = await native.deleteMcpServer(srv.name);
+            await queueDescription(state, ctx.api, owner, srv.name, '');
             delete testResults[srv.name];
             applyServerList(list);
             showNotice(`мсп "${srv.name}" удалён`);

@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { shortDescription } from "../public/modules/mcp-descriptions.js";
 import { getTtsQuotaNotice, synthesizeSpeech } from "../tts.mjs";
 
 import { getDesktopLatestVersion, readJsonBody, sendJson } from "./helpers.mjs";
@@ -195,7 +196,8 @@ function sanitizeRelayMcps(raw) {
     const transport = item.transport === "http" ? "http" : "stdio";
     if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(name) || name === "amadeus" || name === "pc" || seen.has(name)) continue;
     seen.add(name);
-    out.push({ name, transport });
+    const description = shortDescription(item.description);
+    out.push({ name, transport, ...(description && { description }) });
     if (out.length >= 32) break;
   }
   return out;
@@ -387,6 +389,27 @@ export async function handleDeviceAndMetaRoutes({
     return true;
   }
 
+  if (req.method === "POST" && pathname === "/app/api/mcp-description") {
+    if (!/^application\/json\b/i.test(req.headers["content-type"] || "")) {
+      sendJson(res, 415, { error: "ожидается JSON" });
+      return true;
+    }
+    const body = await readJsonBody(req, 4096);
+    const { source, name, previousName = "", remove } = body || {};
+    const description = shortDescription(body?.description);
+    const validName = value => typeof value === "string" && /^[a-z0-9][a-z0-9_-]{0,31}$/.test(value);
+    if (body?.owner !== owner || typeof source !== "string" ||
+        !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(source) ||
+        !validName(name) || (previousName !== "" && !validName(previousName)) ||
+        (remove !== true && !description)) {
+      sendJson(res, 400, { error: "проверь пк, имя и описание мсп от 1 до 6 слов" });
+      return true;
+    }
+    db.saveMcpDescription(owner, source, name, remove === true ? "" : description, previousName);
+    sendJson(res, 200, { mcpDescriptions: db.getMcpDescriptions(owner) });
+    return true;
+  }
+
   // GET /app/api/me
   if (req.method === "GET" && pathname === "/app/api/me") {
     const force = urlObj.searchParams.get("refresh") === "1";
@@ -416,6 +439,7 @@ export async function handleDeviceAndMetaRoutes({
       allowExpensiveModels: !limCfg?.restrictModels,
       desktopLatestVersion: getDesktopLatestVersion(),
       helpSeenId: db.getHelpSeenId(owner),
+      mcpDescriptions: db.getMcpDescriptions(owner),
       folder,
       activeDevices,
       pairedDevices,

@@ -252,6 +252,7 @@ export function createChatApiServer({
     mediaStore,
     storageArtifacts,
     pcWorkspaceProxy,
+    mcpAccess,
     adminService,
     userLimits,
     get pcApiUrl() {

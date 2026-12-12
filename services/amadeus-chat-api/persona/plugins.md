@@ -15,6 +15,7 @@
 export default async function (amadeus) {
   await amadeus.mcp.register({
     name: 'bookmarks',
+    description: 'поиск закладок', // краткое описание мсп для агента, 1–6 слов
     tools: [{
       name: 'find_bookmarks',
       description: 'поиск закладок по части адреса',

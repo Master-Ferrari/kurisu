@@ -8,6 +8,7 @@ import { pipeline } from "node:stream/promises";
 import { guessMediaKind, guessMime } from "./media-store.mjs";
 import { isBuiltinAmadeusMcp, normalizeSessionMcps, workspaceItems } from "./sandbox.mjs";
 import { isValidOwner } from "./user-scope.mjs";
+import { shortDescription } from "./public/modules/mcp-descriptions.js";
 
 const BLOCKED_PC_BASENAME_RE = /^(openclaw\.json.*|\.env.*|id_rsa.*|id_ed25519.*|.*\.(key|pem|p12|pfx)|authorized_keys|shadow|passwd)$/i;
 const BLOCKED_PC_SEGMENT_RE = /(?:^|\/)(\.ssh|\.gnupg|credentials)(?:\/|$)/i;
@@ -280,19 +281,20 @@ export function createPcWorkspaceProxy({
       if (transport !== "stdio" && transport !== "http") continue;
       if (seen.has(name)) continue;
       seen.add(name);
-      out.push({ name, transport });
+      const description = shortDescription(item.description);
+      out.push({ name, transport, ...(description && { description }) });
       if (out.length >= 32) break;
     }
     return out;
   }
 
-  async function listAvailableMcps(owner) {
+  async function listAvailableMcps(owner, { forceRefresh = true } = {}) {
     if (!isValidOwner(owner)) return [];
-    const res = await listOwnerDevices(owner, { forceRefresh: true });
+    const res = await listOwnerDevices(owner, { forceRefresh });
     const pool = res.consoleDevices?.length ? res.consoleDevices : res.devices;
     return pool.filter(dev => dev?.id && UUID_RE.test(dev.id)).flatMap(dev =>
-      sanitizeDeviceMcps(dev.mcps).map(({ name }) => ({
-        name, deviceId: dev.id, deviceLabel: String(dev.label || "ПК").trim(),
+      sanitizeDeviceMcps(dev.mcps).map(({ name, description }) => ({
+        name, description, deviceId: dev.id, deviceLabel: String(dev.label || "ПК").trim(),
         bindingId: UUID_RE.test(dev.binding || "") ? dev.binding : "",
       }))
     );

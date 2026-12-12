@@ -220,6 +220,14 @@ export function createAmadeusDb({ dbPath }) {
       updated_at INTEGER NOT NULL
     ) STRICT;
 
+    CREATE TABLE IF NOT EXISTS mcp_descriptions (
+      owner TEXT NOT NULL,
+      source TEXT NOT NULL,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL,
+      PRIMARY KEY(owner, source, name)
+    );
+
     CREATE TABLE IF NOT EXISTS user_prefs (
       owner TEXT PRIMARY KEY,
       help_seen_id INTEGER NOT NULL DEFAULT 0,
@@ -305,6 +313,32 @@ export function createAmadeusDb({ dbPath }) {
   function beginProjectVisit(sessionKey, projectId) {
     return db.prepare("INSERT OR IGNORE INTO session_project_visits (session_key, project_id) VALUES (?, ?)")
       .run(sessionKey, projectId).changes > 0;
+  }
+
+  function getMcpDescriptions(owner) {
+    const rows = db.prepare("SELECT source, name, description FROM mcp_descriptions WHERE owner = ?").all(owner);
+    return Object.fromEntries(rows.map(r => [r.source + "/" + r.name, r.description]));
+  }
+
+  function saveMcpDescription(owner, source, name, description, previousName) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      if (previousName && previousName !== name) {
+        db.prepare("DELETE FROM mcp_descriptions WHERE owner = ? AND source = ? AND name = ?")
+          .run(owner, source, previousName);
+      }
+      if (description) {
+        db.prepare("INSERT OR REPLACE INTO mcp_descriptions VALUES (?, ?, ?, ?)")
+          .run(owner, source, name, description);
+      } else {
+        db.prepare("DELETE FROM mcp_descriptions WHERE owner = ? AND source = ? AND name = ?")
+          .run(owner, source, name);
+      }
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   function getHelpSeenId(owner) {
@@ -1869,6 +1903,8 @@ export function createAmadeusDb({ dbPath }) {
   return {
     rawDb: db,
     beginProjectVisit,
+    getMcpDescriptions,
+    saveMcpDescription,
     getHelpSeenId,
     markHelpSeen,
     getPromptContext,

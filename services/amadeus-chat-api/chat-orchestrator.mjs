@@ -669,6 +669,23 @@ export function createChatOrchestrator(opts) {
             });
           }
         }
+        // Engines may cache tools/list across turns. Keep the compact catalog in sync.
+        if (!compact && workspaceEnv.mcpAmadeus && opts.mcpAccess) {
+          const lookup = opts.mcpAccess(
+            { purpose: "legacy-chat", owner: ownerStr, sessionKey: session.key },
+            { action: "list_mcps", snapshot: true }
+          ).catch(() => null);
+          // Never hold up a chat turn for the relay's full connection timeout.
+          let timer;
+          const catalog = await Promise.race([
+            lookup, new Promise(resolve => { timer = setTimeout(resolve, 900); }),
+          ]);
+          clearTimeout(timer);
+          if (catalog?.ok) {
+            workspaceEnv.mcpCatalog = catalog.servers.map(({ name, description, label, connected }) =>
+              [name, description, label, connected]);
+          }
+        }
         let introWords = "";
         if (!compact && session.readIntroWords && session.projectId && db.beginProjectVisit(session.key, session.projectId)) {
           introWords = opts.projectsStore.getForOwner(session.projectId, ownerStr)?.introWords || "";

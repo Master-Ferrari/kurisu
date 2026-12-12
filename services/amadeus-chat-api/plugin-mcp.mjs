@@ -2,6 +2,8 @@ import { StringDecoder } from 'node:string_decoder';
 import { randomUUID } from 'node:crypto';
 import { PLUGIN_ID_RE } from './plugins-registry.mjs';
 
+import { shortDescription } from './public/modules/mcp-descriptions.js';
+
 const NAME = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const TOOL = /^[A-Za-z0-9_.-]{1,64}$/;
 const TTL = 60_000;
@@ -42,7 +44,9 @@ export function createPluginMcps({ db, eventBus, getClientId, clock = Date.now }
   }
   function list(owner) {
     const entries = new Map();
-    for (const { bindingId, name } of forOwner(owner)) entries.set(bindingId + '/' + name, { bindingId, name });
+    for (const { bindingId, name, description } of forOwner(owner)) {
+      entries.set(bindingId + '/' + name, { bindingId, name, ...(description && { description }) });
+    }
     return [...entries.values()];
   }
   function api(owner, req) {
@@ -56,13 +60,15 @@ export function createPluginMcps({ db, eventBus, getClientId, clock = Date.now }
           !NAME.test(name) || ['pc', 'amadeus', 'plugins'].includes(name) ||
           typeof clientId !== 'string' || !/^[\w-]{1,80}$/.test(clientId)) fail('неверное имя мсп или плагина');
       const tools = describe(req.tools);
+      const description = shortDescription(req.description);
+      if (req.description != null && !description) fail('описание мсп — от 1 до 6 слов');
       const bindingId = 'plugin:' + id;
       const all = forOwner(owner);
       const previous = all.find(p => p.bindingId === bindingId && p.clientId === clientId && p.name === name);
       if (previous) remove(previous);
       else if (all.length >= 128) fail('слишком много активных мсп');
       const lease = randomUUID();
-      providers.set(lease, { key: lease, owner, bindingId, name, clientId, tools, seen: clock(), calls: new Map() });
+      providers.set(lease, { key: lease, owner, bindingId, name, description, clientId, tools, seen: clock(), calls: new Map() });
       return { key: lease };
     }
     const p = providers.get(key);
@@ -123,7 +129,7 @@ export function createPluginMcps({ db, eventBus, getClientId, clock = Date.now }
       const { p, session } = current;
       if (method === 'initialize') return result({
         protocolVersion: params?.protocolVersion || '2024-11-05',
-        capabilities: { tools: {} }, serverInfo: { name: p.name, version: '1.0.0' },
+        capabilities: { tools: {} }, serverInfo: { name: p.name, version: '1.0.0', description: p.description || p.name },
       });
       if (method === 'ping') return result({});
       const tools = p.tools.filter(t => !session.readOnly || t.annotations.readOnlyHint);

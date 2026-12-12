@@ -1,5 +1,7 @@
 import { BUILTIN_AMADEUS_MCPS, normalizeSessionMcps } from "./sandbox.mjs";
 
+import { mcpDescription } from "./public/modules/mcp-descriptions.js";
+
 const sourceOf = item => item.bindingId || item.deviceId;
 const matches = (a, b) => a.name === b.name && sourceOf(a) === sourceOf(b);
 const failure = error => ({ ok: false, error });
@@ -12,22 +14,25 @@ function describe(item) {
   const source = sourceOf(item);
   const label = item.builtin ? "Amadeus" : source.startsWith("plugin:")
     ? "плагин " + source.slice(7) : "пк " + display(item.deviceLabel);
-  return { name: item.name, source, label };
+  return { name: item.name, description: item.description, source, label };
 }
 
 export function createMcpAccess({ db, pcWorkspaceProxy, pluginMcps, pcApprovals, eventBus, getRun }) {
-  async function catalog(owner) {
-    const devices = await pcWorkspaceProxy.listAvailableMcps(owner);
+  async function catalog(owner, forceRefresh = true) {
+    const devices = await pcWorkspaceProxy.listAvailableMcps(owner, { forceRefresh });
     // The 32-server limit applies to the selection, not the whole catalog.
     const all = [
       ...Array.from(BUILTIN_AMADEUS_MCPS, name => ({ name, builtin: true })),
       ...pluginMcps.list(owner).map(item => ({ ...item, deviceLabel: item.bindingId.slice(7) })),
       ...devices,
     ];
+    const saved = db.getMcpDescriptions?.(owner);
     const unique = new Map();
     for (const raw of all) {
       const [item] = normalizeSessionMcps([raw]);
-      if (item) unique.set(sourceOf(item) + "/" + item.name, item);
+      if (item) unique.set(sourceOf(item) + "/" + item.name, {
+        ...item, description: mcpDescription({ ...item, description: raw.description }, saved),
+      });
     }
     return [...unique.values()];
   }
@@ -40,7 +45,7 @@ export function createMcpAccess({ db, pcWorkspaceProxy, pluginMcps, pcApprovals,
       return failure("Нет активного диалога Amadeus");
     }
     const current = () => !signal?.aborted && getRun(sessionKey) === run && db.getSession(sessionKey, owner);
-    const servers = await catalog(owner);
+    const servers = await catalog(owner, !(body.action === "list_mcps" && body.snapshot));
     const session = current();
     if (!session) return failure("Диалог недоступен");
     const selected = normalizeSessionMcps(session.mcps);

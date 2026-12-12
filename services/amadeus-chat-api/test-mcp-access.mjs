@@ -7,7 +7,9 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createChatApiServer } from './server.mjs';
-import { resolveExecutionWorkspace } from './sandbox.mjs';
+import { buildMcpModal } from './public/modules/mcp-modal.js';
+import { syncDescriptions } from './public/modules/mcp-description-sync.js';
+import { formatPromptText, resolveExecutionWorkspace } from './sandbox.mjs';
 import { createMcpAccess } from './mcp-access.mjs';
 import { createPcApprovals } from './pc-approvals.mjs';
 import { buildPaneSheet } from './public/modules/pane-sheet.js';
@@ -15,6 +17,60 @@ import { buildPaneSheet } from './public/modules/pane-sheet.js';
 const owner = '123456789';
 const client = 'a'.repeat(32);
 const deviceId = '12345678-1234-4321-8123-123456789abc';
+
+test('catalog appears on first prompt and after changes only', () => {
+  const workspaceEnv = { mcpCatalog: [['docs', 'поиск по документам', 'пк', false]] };
+  const args = { threadId: 'one', session: {}, workspaceEnv, text: 'ask',
+    onPromptContext: ctx => { args.previousPromptContext = ctx; } };
+  assert.match(formatPromptText(args), /request_mcp.*поиск по документам/);
+  assert.equal(formatPromptText(args), 'ask');
+  workspaceEnv.mcpCatalog[0][3] = true;
+  assert.match(formatPromptText(args), /request_mcp.*true/);
+});
+
+test('desktop MCP form validates, queues until paired and pre-fills the description', async t => {
+  const storage = new Map();
+  const old = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: k => storage.get(k), setItem: (k,v) => storage.set(k,v), removeItem: k => storage.delete(k),
+  } });
+  t.after(() => old ? Object.defineProperty(globalThis, 'localStorage', old) : delete globalThis.localStorage);
+  const state = { cols: 78, rows: 26, me: { owner, mcpDescriptions: {} }, pcMount: {} };
+  const modal = { kind: 'mcp-manager', view: 'form' };
+  let saves = 0;
+  const api = async (_, { body }) => {
+    const data = JSON.parse(body);
+    assert.equal(data.source, deviceId);
+    assert.equal(data.command, undefined);
+    return { mcpDescriptions: { [deviceId + '/docs']: data.description } };
+  };
+  let focused;
+  const ctx = { state, api, frame: { focus(id) { focused = id; } }, draw() {}, showNotice() {}, getNative: () => ({
+    listMcpServers() {}, async saveMcpServer(cfg) { saves++; return [cfg]; },
+  }) };
+  const render = () => buildMcpModal(ctx, modal, () => ({}));
+  const field = id => render().items.flatMap(i => i.items || [i]).find(i => i.id === id);
+  field('mcpf-name').onInput('docs');
+  field('mcpf-cmd').onInput('private-command');
+  for (const bad of ['', '1 2 3 4 5 6 7']) {
+    field('mcpf-desc').onInput(bad);
+    await field('mcpf-save').onActivate();
+    assert.match(modal.error, /1.*6/);
+  }
+  assert.equal(saves, 0);
+  const description = 'поиск по документам на этом пк';
+  field('mcpf-desc').onInput(description);
+  await field('mcpf-save').onActivate();
+  assert.equal(saves, 1);
+  assert.equal(storage.size, 1);
+  state.pcMount.bindingId = deviceId;
+  assert.equal(await syncDescriptions(state, api), true);
+  assert.equal(storage.size, 0);
+  field('mcp-edt-docs').onActivate();
+  await delay(5);
+  assert.equal(focused, 'mcpf-name');
+  assert.equal(field('mcpf-desc').value, description);
+});
 
 test('request_mcp via stdio, approval sheet and next workspace, even with PC auto-approval', { timeout: 15000 }, async t => {
   const dir = mkdtempSync(path.join(tmpdir(), 'amadeus-request-'));
@@ -67,7 +123,28 @@ test('request_mcp via stdio, approval sheet and next workspace, even with PC aut
     }
     assert.fail('missing approval');
   }
+  const save = data => fetch(base + '/app/api/mcp-description', {
+    method: 'POST',
+    headers: { 'x-amadeus-internal-key': internalKey, 'x-amadeus-owner': owner, 'content-type': 'application/json' },
+    body: JSON.stringify({ owner, source: deviceId, name: 'docs', ...data }),
+  });
+  for (const description of ['', '   ', '...', 'a b c d e f g', 'x'.repeat(121)]) {
+    assert.equal((await save({ description })).status, 400);
+  }
+  assert.equal((await save({ owner: '999', description: 'other' })).status, 400);
+  assert.equal((await save({ name: 'old', description: 'docs' })).status, 200);
+  const saved = await save({ previousName: 'old', description: '  поиск   по документам ' });
+  assert.deepEqual((await saved.json()).mcpDescriptions, { [deviceId + '/docs']: 'поиск по документам' });
+  assert.deepEqual(api.db.getMcpDescriptions('999'), {});
+  proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'tools/list' }) + '\n');
+  const tools = JSON.parse((await lines.next()).value).result.tools;
+  const hint = tools.find(t => t.name === 'request_mcp').description;
+  assert.match(hint, /plugins.*docs.*поиск по документам/);
+  assert.doesNotMatch(hint, /private-command/);
   const catalog = await call('list_mcps');
+  assert.equal(catalog.servers[1].description, 'поиск по документам');
+  assert.equal((await save({ remove: true })).status, 200);
+  assert.deepEqual(api.db.getMcpDescriptions(owner), {});
   assert.deepEqual(catalog.servers.map(s => s.name), ['plugins', 'docs']);
   assert.doesNotMatch(JSON.stringify(catalog), /private-command/);
   assert.equal((await call('request_mcp', { name: 'missing' })).ok, false);

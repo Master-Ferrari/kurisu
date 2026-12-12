@@ -17,7 +17,7 @@ export function createPluginMcp(id, host, rec) {
   });
   rec.wakeMcp = name => registrations.get(name)?.wake();
 
-  async function register({ name = id, tools } = {}) {
+  async function register({ name = id, description, tools } = {}) {
     if (!clientId || !owner || stopped || String(host.getOwner()) !== owner) throw new Error('нет активной сессии');
     if (typeof name !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,31}$/.test(name) ||
         ['pc', 'amadeus', 'plugins'].includes(name) || registrations.has(name)) throw new Error('имя мсп занято или недопустимо');
@@ -44,7 +44,7 @@ export function createPluginMcp(id, host, rec) {
       if (key) return remove(key);
     }
     async function publish() {
-      const response = await request('register', { id, clientId, name, tools: descriptions });
+      const response = await request('register', { id, clientId, name, description, tools: descriptions });
       if (!active()) return remove(response.key);
       key = response.key;
     }

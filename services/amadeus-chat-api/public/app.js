@@ -62,6 +62,7 @@ import { setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown
 import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.18';
 import { createSpeechPlayer } from './modules/speech.js';
 import { createAudioHistogram, createDatamoshRadio } from './modules/radio.js?v=1.0.4';
+import { syncDescriptions } from './modules/mcp-description-sync.js';
 import { cloneMcpList, formatMcpSummary } from './modules/mcp-modal.js?v=3.0.2';
 import {
   connectionTokens,
@@ -2586,6 +2587,7 @@ function applyMe(me) {
     }
   }
   state.me = { ...me, devices: numberDevices(me.devices || [], me.pairedDevices || []) };
+  if (getNative()) void syncDescriptions(state, api);
   if (ownerChanged) pluginRuntime.bootFromLocalDevice();
   state.clientConnected = true;
   if (!getNative()) state.pcMount = { ...me.folder };
@@ -4973,6 +4975,7 @@ function hidePairing() {
 
 function updatePcStatus(st) {
   state.pcMount = st || { connected: false };
+  if (getNative()) void syncDescriptions(state, api);
   if (state.pcMount.connected || state.pendingPairing?.match !== state.pcMount.match) {
     state.pendingPairing = null;
   }
