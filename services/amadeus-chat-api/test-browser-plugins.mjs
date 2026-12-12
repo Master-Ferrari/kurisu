@@ -29,6 +29,11 @@ console.log(await page.evaluate(async()=>{
  for(const f of c)f();
  const { runIsolated }=await import('/plugin-isolated.js');
  const cleanups=new Set();
+ const commands=[];
+ window.go={main:{App:{
+   WebviewCreate:async(id,mode,url)=>{commands.push(mode);return 'private'},
+   WebviewCommand:async(key,op)=>{if(key!=='private')throw Error('wrong handle');commands.push(op)}
+ }}};
  const handle={id:'isolated', name:'example', ...pluginServices('isolated',host,cleanups)};
  await runIsolated(`export default async function(a) {
    if (typeof document!=='undefined' || self.origin!=='null') throw Error('not isolated');
@@ -36,7 +41,13 @@ console.log(await page.evaluate(async()=>{
    try { indexedDB.open('test'); } catch { denied=true; }
    if (!denied) throw Error('storage exposed');
    await a.db.local.query('create table demo(id integer)');
+   const view=await a.webview.create({url:'https://example.org',mode:'embedded'});
+   if ('token' in view) throw Error('exposed handle');
+   await view.setBounds(5,5,200,150);
+   await view.back();
+   await view.destroy();
  }`,handle,cleanups);
+ if(commands.join()!=='embedded,bounds,show,back,destroy')throw Error(commands.join());
  if (!(await handle.db.local.usage()).bytes) throw Error('worker RPC');
  for(const f of cleanups)f();
  return info;

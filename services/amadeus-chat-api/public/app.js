@@ -76,7 +76,8 @@ import {
   workspaceSidebarTag,
 } from './modules/workspace.js';
 import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.35';
-import { createPluginRuntime } from './modules/plugin-runtime.js?v=2.4.0';
+import { createPluginRuntime } from './modules/plugin-runtime.js?v=2.5.0';
+import { coverPluginViews } from './modules/plugin-webview.js';
 import { buildPluginsPaneItems } from './modules/plugins-pane.js?v=2.1.2';
 import { latestHelpId, splitHelpItems } from './modules/help.js';
 
@@ -4607,6 +4608,7 @@ function draw() {
   syncBlinkTimer();
   syncHeaderContextTimer();
   const rawItems = state.screen === 'splash' ? buildSplashItems() : buildMainItems();
+  coverPluginViews(Boolean(state.modal || visiblePairing() || state.screen !== 'main'));
   pluginRuntime.runDrawHooks(rawItems, { screen: state.screen, cols: state.cols, rows: state.rows });
   const items = normalizeButtonColorsAndBounds(rawItems);
   const visible = new Set(items.filter(item => item.type === 'pane').map(item => item.id));

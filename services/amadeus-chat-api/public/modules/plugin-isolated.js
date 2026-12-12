@@ -42,6 +42,21 @@ function bootstrap() {
           id: data.id, name: data.name,
           db: { local: database('local'), cloud: database('cloud') },
           showNotice: msg => rpc('notice', String(msg)),
+          webview: {
+            available: data.views,
+            async create(options) {
+              const { key, mode } = await rpc('view-create', options);
+              const call = (op, ...args) => rpc('view', key, op, args);
+              return Object.freeze({
+                mode,
+                navigate: url => call('navigate', url),
+                setBounds: (x, y, width, height) => call('setBounds', x, y, width, height),
+                back: () => call('back'), forward: () => call('forward'),
+                reload: () => call('reload'), show: () => call('show'),
+                hide: () => call('hide'), destroy: () => call('destroy'),
+              });
+            },
+          },
           native: {
             available: data.available,
             async connect(id = data.id) {
@@ -66,10 +81,25 @@ export function runIsolated(code, handle, cleanups) {
   const source = text => 'data:text/javascript;charset=utf-8,' + encodeURIComponent(text);
   const worker = new Worker(source('(' + bootstrap.toString() + ')()'), { type: 'module' });
   const subscriptions = new Map();
+  const views = new Map();
+  let nextView = 0;
   let connection;
   async function invoke(op, args) {
     const [first, second, third] = args;
     switch (op) {
+      case 'view-create': {
+        const view = await handle.webview.create(first);
+        const key = ++nextView;
+        views.set(key, view);
+        return { key, mode: view.mode };
+      }
+      case 'view': {
+        const view = views.get(first);
+        if (!view || !['navigate', 'setBounds', 'back', 'forward', 'reload', 'show', 'hide', 'destroy'].includes(second)
+            || !Array.isArray(third)) throw new Error('неверная команда окна');
+        if (second === 'destroy') views.delete(first);
+        return view[second](...third);
+      }
       case 'notice': handle.showNotice?.(String(first).slice(0, 500)); return;
       case 'connect':
         if (connection) throw new Error('программа уже подключена');
@@ -111,6 +141,6 @@ export function runIsolated(code, handle, cleanups) {
         worker.postMessage({ n: data.n, error: String(err) });
       }
     };
-    worker.postMessage({ id: handle.id, name: handle.name, available: handle.native.available, url: source(code) });
+    worker.postMessage({ id: handle.id, name: handle.name, available: handle.native.available, views: handle.webview.available, url: source(code) });
   });
 }
