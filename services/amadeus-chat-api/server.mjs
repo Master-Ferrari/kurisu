@@ -30,7 +30,8 @@ import { createProjectsStore } from "./projects.mjs";
 import { createConsoleSessions } from "./routes/console.mjs";
 import { handleAdminRoutes } from "./routes/admin.mjs";
 import { handleAuthAndInternalRoutes } from "./routes/auth.mjs";
-import { createPilotSnapshotCache, handleDeviceAndMetaRoutes } from "./routes/devices.mjs";
+import { numberDevices } from "./public/modules/workspace.js";
+import { buildUnifiedDevicesList, createPilotSnapshotCache, handleDeviceAndMetaRoutes } from "./routes/devices.mjs";
 import { digest, pilotCall, sendJson } from "./routes/helpers.mjs";
 import { handleInternalToolsRoutes } from "./routes/internal-tools.mjs";
 import { handlePluginRoutes } from "./routes/plugins.mjs";
@@ -203,6 +204,7 @@ export function createChatApiServer({
     pcApprovals,
     pilot,
     ...(mountsRoot ? { mountsRoot } : {}),
+    getSessionWorkspace: (key, owner) => db.getSession(key, owner)?.workspace,
     isSessionReadOnly: (sessionKey) => {
       if (!sessionKey) return false;
       return Boolean(db.getSession(sessionKey)?.readOnly);
@@ -253,6 +255,12 @@ export function createChatApiServer({
     storageArtifacts,
     pcWorkspaceProxy,
     mcpAccess,
+    async getNumberedDevices(owner) {
+      const { d, b } = await pilotCache.get(owner);
+      if (!Array.isArray(b?.bindings)) return [];
+      const { devices, pairedDevices } = buildUnifiedDevicesList(d, b);
+      return numberDevices(devices, pairedDevices);
+    },
     adminService,
     userLimits,
     get pcApiUrl() {

@@ -132,6 +132,7 @@ export function createPcWorkspaceProxy({
   pcApprovals = null,
   pluginMcps = null,
   isSessionReadOnly = null,
+  getSessionWorkspace = null,
 } = {}) {
   /** @type {Map<string, object>} sha256(token) -> scope */
   const tokenScopes = new Map();
@@ -148,6 +149,7 @@ export function createPcWorkspaceProxy({
     owner,
     sessionKey = "",
     purpose = "pc",
+    workspaceKey = "",
     bindingId = "",
     deviceId = "",
     deviceLabel = "",
@@ -189,6 +191,7 @@ export function createPcWorkspaceProxy({
     const scope = {
       owner: ownerStr,
       purpose,
+      workspaceKey,
       sessionKey: String(sessionKey || "").trim(),
       bindingId: String(bindingId || normalizedPcs[0]?.bindingId || "").trim(),
       deviceId: String(deviceId || normalizedPcs[0]?.deviceId || "").trim(),
@@ -207,6 +210,7 @@ export function createPcWorkspaceProxy({
     };
     const scopeKey = JSON.stringify([
       scope.purpose,
+      scope.workspaceKey,
       scope.owner,
       scope.sessionKey,
       scope.bindingId,
@@ -592,17 +596,24 @@ export function createPcWorkspaceProxy({
     }
   }
 
+  function staleWorkspace(scope) {
+    if (!getSessionWorkspace || !scope.sessionKey) return null;
+    const current = getSessionWorkspace(scope.sessionKey, scope.owner);
+    if (current && JSON.stringify(current) === scope.workspaceKey) return null;
+    return { ok: false, staleWorkspace: true, error: "PC workspace changed. Reconnect before using PC tools." };
+  }
+
   async function withResolvedWorkspace(scope, fn, { timeoutMs = 15_000 } = {}) {
     const ws = await resolveLiveWorkspace(scope, { timeoutMs: Math.min(timeoutMs, 5000) });
     if (!ws.ok) return { ok: false, connected: false, error: ws.error };
     try {
-      return await withTimeout(fn(ws), timeoutMs, "PC workspace tool");
+      return staleWorkspace(scope) ?? await withTimeout(fn(ws), timeoutMs, "PC workspace tool");
     } catch (err) {
       // If the mount dropped mid-call, refresh devices once and retry read-only/idempotent resolution error
       if (err?.code === "ENOTCONN" || err?.code === "ESTALE" || err?.code === "EIO" || err?.code === "ENOENT") {
         const ws2 = await resolveLiveWorkspace(scope, { forceRefresh: true, timeoutMs: 4500 });
         if (ws2.ok && ws2.deviceId !== ws.deviceId) {
-          return await withTimeout(fn(ws2), timeoutMs, "PC workspace tool retry");
+          return staleWorkspace(scope) ?? await withTimeout(fn(ws2), timeoutMs, "PC workspace tool retry");
         }
       }
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -641,13 +652,10 @@ export function createPcWorkspaceProxy({
     }
 
     const numMatch = low.match(/^(?:pc|пк)?(\d+)$/i);
-    if (numMatch) {
-      const idx = Number(numMatch[1]) - 1;
-      if (idx >= 0 && idx < pcs.length) return { ok: true, target: pcs[idx] };
-    }
-
-    const byAlias = pcs.find((p) => p.alias.toLowerCase() === low);
+    const alias = numMatch ? `pc${Number(numMatch[1])}` : low;
+    const byAlias = pcs.find((p) => p.alias.toLowerCase() === alias);
     if (byAlias) return { ok: true, target: byAlias };
+    if (numMatch) return { ok: false, error: `Unknown PC number. Available PCs: ${listSummary}.` };
 
     const byId = pcs.find((p) => (p.bindingId && p.bindingId === raw) || (p.deviceId && p.deviceId === raw));
     if (byId) return { ok: true, target: byId };
@@ -797,6 +805,8 @@ export function createPcWorkspaceProxy({
     ]);
     if (!srcEp.ok) return { ok: false, error: `Source 'from': ${srcEp.error}` };
     if (!dstEp.ok) return { ok: false, error: `Destination 'to': ${dstEp.error}` };
+    const stale = staleWorkspace(scope);
+    if (stale) return stale;
     if (srcEp.id === dstEp.id && srcEp.rootReal === dstEp.rootReal) {
       return { ok: false, error: "Source and destination environments must be different." };
     }
@@ -985,7 +995,7 @@ export function createPcWorkspaceProxy({
     return {
       ok: true,
       connected: true,
-      ...(pcs.length >= 2 ? { pc: sel.target.alias } : {}),
+      pc: sel.target.alias,
       deviceLabel: ws.deviceLabel,
       folderName: ws.folderName,
       ...(ws.localPath ? { localPath: ws.localPath } : {}),
@@ -1245,7 +1255,11 @@ export function createPcWorkspaceProxy({
           typeof s === "string" && s.length > MAX_EXEC_OUT_CHARS ? s.slice(0, MAX_EXEC_OUT_CHARS) + "\n...[truncated]" : s;
         conn.setTimeout(timeoutMs, () => finish({ ok: false, error: "Command timed out waiting for PC response." }));
         conn.on("error", (err) => finish({ ok: false, _sockErr: true, error: `Amadeus shell channel unavailable: ${err.message}` }));
-        conn.on("connect", () => conn.write(JSON.stringify(shareId ? { command, share: shareId } : { command }) + "\n"));
+        conn.on("connect", () => {
+          const stale = staleWorkspace(scope);
+          if (stale) return finish(stale);
+          conn.write(JSON.stringify(shareId ? { command, share: shareId } : { command }) + "\n");
+        });
         conn.setEncoding("utf8");
         conn.on("data", (chunk) => {
           raw += chunk;
@@ -1290,6 +1304,8 @@ export function createPcWorkspaceProxy({
 
   async function executeTool(scope, toolName, args = {}) {
     const clean = String(toolName || "").replace(/^mcp_(?:amadeus-pc|pc)_/i, "").replace(/^amadeus_/i, "");
+    const stale = staleWorkspace(scope);
+    if (stale) return stale;
     const readOnlyActive =
       Boolean(scope?.readOnly) ||
       Boolean(scope?.sessionKey && typeof isSessionReadOnly === "function" && isSessionReadOnly(scope.sessionKey));

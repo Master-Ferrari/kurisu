@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import { readRolloutUsage } from "./context-usage.mjs";
@@ -397,14 +398,31 @@ export function createCodexEngine({
       } else {
         touchIdleTimer(clientKey);
       }
-    }, IDLE_SHUTDOWN_MS);
+    }, client.dialog ? 5 * 60 * 1000 : IDLE_SHUTDOWN_MS);
     client.idleTimer.unref?.();
   }
 
-  async function ensureClient(owner, extraBindDirs = [], { unsandboxed = false } = {}) {
-    const ownerStr = String(owner);
+  let nextClientId = 0;
+  async function ensureClient(session, workspaceEnv, forTurn = false) {
+    const ownerStr = String(session.owner);
+    const { extraBindDirs = [], unsandboxed = false } = workspaceEnv;
     // The same guest path can name different external VM projects.
-    const clientKey = unsandboxed ? `${ownerStr}:host` : JSON.stringify([ownerStr, ...extraBindDirs]);
+    const mountKey = JSON.stringify([ownerStr, unsandboxed, ...extraBindDirs]);
+    const dialog = JSON.stringify([ownerStr, session.key]);
+    // A loaded thread can retain its MCP transports across resume. Only rotate
+    // this dialog's process, never the process handling another active chat.
+    const configKey = forTurn ? createHash("sha256").update(JSON.stringify([
+      mountKey, workspaceEnv.cwd, session.readOnly, buildThreadConfig(workspaceEnv),
+    ])).digest("hex") : "";
+    const current = [...clients.values()].find(c => c.dialog === dialog && !c.closed);
+    if (current && forTurn && current.configKey !== configKey) {
+      if (hasActiveTurnForClient(current.clientKey)) throw new Error("Dialog is already running");
+      shutdownClient(current.clientKey, "workspace-changed");
+    }
+    // A unique key keeps late events from the retiring process away from its successor.
+    const clientKey = forTurn
+      ? (current?.configKey === configKey ? current.clientKey : `turn-${++nextClientId}`)
+      : (current?.mountKey === mountKey ? current.clientKey : mountKey);
     const existing = clients.get(clientKey);
     if (existing && !existing.closed) {
       touchIdleTimer(clientKey);
@@ -432,10 +450,13 @@ export function createCodexEngine({
       owner: ownerStr,
       proc,
       clientKey,
+      dialog: forTurn ? dialog : null,
+      mountKey,
+      configKey,
       unsandboxed: Boolean(unsandboxed),
       nextId: 1,
       pendingRpc: new Map(),
-      loadedThreads: new Map(), // threadId -> current load signature
+      loadedThreads: new Set(),
       closed: false,
       stderrTail: "",
       idleTimer: null,
@@ -960,17 +981,8 @@ export function createCodexEngine({
     return buildCodexThreadConfig(workspaceEnv);
   }
 
-  function buildThreadLoadSig(tid, cwd, sandboxMode, workspaceEnv) {
-    const pcTok = workspaceEnv?.mcpPc?.envMap?.AMADEUS_PC_TOKEN || "";
-    const amTok = workspaceEnv?.mcpAmadeus?.envMap?.AMADEUS_LEGACY_TOKEN || "";
-    const userSig = Array.isArray(workspaceEnv?.mcpUser)
-      ? workspaceEnv.mcpUser.map((m) => `${m.name}=${m.envMap?.AMADEUS_USER_MCP_TOKEN || m.envMap?.AMADEUS_LEGACY_TOKEN || ""}`).join(",")
-      : "";
-    return `${tid}:${cwd}:${sandboxMode}:${pcTok}:${amTok}:${userSig}:mcp-approve-v2`;
-  }
-
   async function readContextUsage({ session, workspaceEnv }) {
-    const client = await ensureClient(session.owner, workspaceEnv.extraBindDirs, { unsandboxed: Boolean(workspaceEnv.unsandboxed) });
+    const client = await ensureClient(session, workspaceEnv);
     const threadId = session.engineThreadId;
     const { thread } = await rpcCall(client, "thread/read", { threadId, includeTurns: false }, 10_000);
     if (thread?.id !== threadId || !thread.path) return null;
@@ -987,8 +999,7 @@ export function createCodexEngine({
     const cwd = workspaceEnv.cwd;
 
     if (session.engineThreadId) {
-      const sig = buildThreadLoadSig(session.engineThreadId, cwd, sandboxMode, workspaceEnv);
-      if (client.loadedThreads.get(session.engineThreadId) === sig) {
+      if (client.loadedThreads.has(session.engineThreadId)) {
         return session.engineThreadId;
       }
       try {
@@ -1007,7 +1018,7 @@ export function createCodexEngine({
           45_000
         );
         const tid = res?.thread?.id || session.engineThreadId;
-        client.loadedThreads.set(tid, buildThreadLoadSig(tid, cwd, sandboxMode, workspaceEnv));
+        client.loadedThreads.add(tid);
         return tid;
       } catch (err) {
         if (requireExisting) throw err;
@@ -1029,7 +1040,7 @@ export function createCodexEngine({
     );
     const tid = String(res?.thread?.id || "");
     if (!tid) throw new Error("Codex app-server did not return a threadId");
-    client.loadedThreads.set(tid, buildThreadLoadSig(tid, cwd, sandboxMode, workspaceEnv));
+    client.loadedThreads.add(tid);
     return tid;
   }
 
@@ -1054,7 +1065,7 @@ export function createCodexEngine({
   }) {
     const ownerStr = String(session.owner);
     onStatus?.("запуск среды codex…");
-    const client = await ensureClient(ownerStr, workspaceEnv.extraBindDirs, { unsandboxed: Boolean(workspaceEnv.unsandboxed) });
+    const client = await ensureClient(session, workspaceEnv, true);
     const threadId = await ensureThreadLoaded(client, session, workspaceEnv, compact);
     onThreadReady?.({ engineThreadId: threadId, engineCwd: workspaceEnv.cwd });
 
@@ -1343,7 +1354,7 @@ export function createCodexEngine({
     if (!sourceSession.engineThreadId) {
       return { engineThreadId: "" };
     }
-    const client = await ensureClient(sourceSession.owner, workspaceEnv.extraBindDirs, { unsandboxed: Boolean(workspaceEnv.unsandboxed) });
+    const client = await ensureClient(sourceSession, workspaceEnv);
     const config = buildThreadConfig(workspaceEnv);
     const res = await rpcCall(
       client,
@@ -1369,7 +1380,7 @@ export function createCodexEngine({
       // Rewound before the very first turn — reset engine thread cleanly
       return { ok: true, resetThread: true };
     }
-    const client = await ensureClient(session.owner, workspaceEnv.extraBindDirs, { unsandboxed: Boolean(workspaceEnv.unsandboxed) });
+    const client = await ensureClient(session, workspaceEnv);
     await rpcCall(
       client,
       "thread/revert",

@@ -9,7 +9,7 @@ import {
   stripMediaDirectives,
   stripResolvedMarkdownImages,
 } from "./media-store.mjs";
-import { filterAllowedWorkspace, hostFilePath, resolveExecutionWorkspace } from "./sandbox.mjs";
+import { filterAllowedWorkspace, hostFilePath, resolveExecutionWorkspace, workspaceItems } from "./sandbox.mjs";
 
 export function createChatOrchestrator(opts) {
   const {
@@ -654,21 +654,19 @@ export function createChatOrchestrator(opts) {
       let compactBefore = session.contextUsed;
       let compactUsage = null;
       try {
-        if (Array.isArray(session.mcps) && session.mcps.length && pcWorkspaceProxy?.resolveSessionMcps) {
-          const sessionMcps = await pcWorkspaceProxy
-            .resolveSessionMcps(ownerStr, session.mcps, session.key)
-            .catch(() => null);
-          if (sessionMcps && (sessionMcps.active?.length || sessionMcps.offline?.length)) {
-            workspaceEnv = resolveExecutionWorkspace({
-              session,
-              userBase,
-              pcWorkspaceProxy,
-              pcApiUrl: opts.pcApiUrl,
-              isAdmin: adminService.isAdmin(ownerStr),
-              allowVm: hasVmAccess(ownerStr),
-              sessionMcps,
-            });
-          }
+        const hasPc = workspaceItems(session.workspace).some(item => item.mode === "pc");
+        const [numberedDevices, sessionMcps] = await Promise.all([
+          hasPc && opts.getNumberedDevices ? opts.getNumberedDevices(ownerStr).catch(() => []) : null,
+          session.mcps?.length && pcWorkspaceProxy?.resolveSessionMcps
+            ? pcWorkspaceProxy.resolveSessionMcps(ownerStr, session.mcps, session.key).catch(() => null)
+            : null,
+        ]);
+        if (numberedDevices || sessionMcps?.active?.length || sessionMcps?.offline?.length) {
+          workspaceEnv = resolveExecutionWorkspace({
+            session, userBase, pcWorkspaceProxy, pcApiUrl: opts.pcApiUrl,
+            isAdmin: adminService.isAdmin(ownerStr), allowVm: hasVmAccess(ownerStr),
+            sessionMcps, numberedDevices,
+          });
         }
         // Engines may cache tools/list across turns. Keep the compact catalog in sync.
         if (!compact && workspaceEnv.mcpAmadeus && opts.mcpAccess) {

@@ -207,6 +207,7 @@ export function resolveExecutionWorkspace({
   bwrapBin = DEFAULT_BWRAP_BIN,
   clientMcps = null,
   sessionMcps = null,
+  numberedDevices = null,
 }) {
   const owner = String(session.owner);
   const ownerRoot = ensureOwnerWorkspaceDir(owner, userBase);
@@ -286,8 +287,14 @@ export function resolveExecutionWorkspace({
   }
 
   if (pcItems.length > 0 && pcWorkspaceProxy && pcApiUrl) {
+    // Never guess a PC number from the selection order if the relay is unavailable.
+    const aliasFor = (pc, idx) => {
+      const device = numberedDevices?.find(d => pc.bindingId
+        ? d.bindingId === pc.bindingId : pc.deviceId && d.deviceId === pc.deviceId);
+      return device ? `pc${device.number}` : `target${idx + 1}`;
+    };
     const pcs = pcItems.map((pc, idx) => ({
-      alias: `pc${idx + 1}`,
+      alias: aliasFor(pc, idx),
       bindingId: pc.bindingId || "",
       deviceId: pc.deviceId || "",
       deviceLabel: pc.deviceLabel || "",
@@ -318,6 +325,7 @@ export function resolveExecutionWorkspace({
       owner,
       sessionKey: session.key,
       purpose: "pc",
+      workspaceKey: JSON.stringify(normalizeWorkspaceSpec(session.workspace)),
       bindingId: pcs[0].bindingId,
       deviceId: pcs[0].deviceId,
       deviceLabel: pcs[0].deviceLabel,
@@ -363,7 +371,7 @@ export function resolveExecutionWorkspace({
     if (pcs.length === 1) {
       const label = [pcs[0].deviceLabel, pcs[0].name || pcs[0].localPath].filter(Boolean).join(" · ") || "PC";
       hintParts.push(
-        `[Amadeus PC workspace connected via MCP server "pc": ${label}` +
+        `[Amadeus PC workspace connected via MCP server "pc": ${pcs[0].alias} = ${label}` +
           `${session.readOnly ? " (READ-ONLY mode: write/edit/exec disabled)" : ""}. ` +
           `Use pc tools (status, list, read, edit, write, search, exec${transferEnabled ? ", transfer" : ""}) to inspect and work with files on the user's computer.]`
       );

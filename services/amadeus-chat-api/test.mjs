@@ -955,6 +955,11 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   if (id == null) return;
   const sid = params?.threadId || params?.sessionId;
   if (sid === "lost") return send({ id, error: { code: -1, message: "missing session" } });
+  if (method === "thread/start" || method === "thread/resume") {
+    const servers = params.config?.mcp_servers || {};
+    require("node:fs").writeFileSync(require("node:path").join(__dirname, "loaded.json"),
+      JSON.stringify({ pid: process.pid, pc: servers.pc?.env?.TARGET, tools: Object.keys(servers) }));
+  }
   if (method === "thread/start" || method === "session/new") {
     const tid = require("node:crypto").randomUUID();
     return send({ id, result: { thread: { id: tid }, sessionId: tid } });
@@ -1036,6 +1041,34 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       db.close();
       db = createAmadeusDb({ dbPath });
       assert.equal(await prompt(), "да");
+      if (kind === "codex") {
+        const thread = session.engineThreadId;
+        const loaded = () => JSON.parse(fs.readFileSync(path.join(tmp, "loaded.json"), "utf8"));
+        const original = loaded();
+        workspaceEnv.mcpPc = { name: "pc", command: bin, args: [], envMap: { TARGET: "desktop" } };
+        await prompt();
+        const first = loaded();
+        assert.notEqual(first.pid, original.pid);
+        assert.equal(first.pc, "desktop");
+        await prompt();
+        assert.equal(loaded().pid, first.pid);
+        workspaceEnv.mcpPc.envMap.TARGET = "pecarnya";
+        await prompt();
+        const second = loaded();
+        assert.notEqual(second.pid, first.pid);
+        assert.equal(second.pc, "pecarnya");
+        workspaceEnv.mcpUser = [{ name: "localhost", command: bin, args: [], envMap: {} }];
+        await prompt();
+        const plugin = loaded();
+        assert.notEqual(plugin.pid, second.pid);
+        assert.ok(plugin.tools.includes("localhost"));
+        delete workspaceEnv.mcpPc;
+        delete workspaceEnv.mcpUser;
+        await prompt();
+        assert.deepEqual(loaded().tools, ["amadeus"]);
+        assert.notEqual(loaded().pid, plugin.pid);
+        assert.equal(session.engineThreadId, thread);
+      }
       workspaceEnv.workspaceHint = "workspace B";
       assert.equal(await prompt(), "workspace B\n\nда");
       workspaceEnv.workspaceHint = "";
@@ -2921,7 +2954,7 @@ test("multi-workspace checkboxes, multi-PC MCP routing, and binary-safe file tra
       body: {
         sessionKey: adminSess.data.session.key,
         mode: "multi",
-        items: [pc1, pc2, { mode: "vm", rootId: "personal", relPath: "shared" }, host],
+        items: [pc2, pc1, { mode: "vm", rootId: "personal", relPath: "shared" }, host],
       },
     });
     assert.equal(bindRes.status, 200);
@@ -2960,6 +2993,8 @@ test("multi-workspace checkboxes, multi-PC MCP routing, and binary-safe file tra
     assert.equal(statusPayload.ok, true);
     assert.equal(statusPayload.multi, true);
     assert.equal(statusPayload.pcs.length, 2);
+    assert.match(capturedHint, /pc2 = DESKTOP-U98VK0F.*pc1 = Pecarnya/);
+    assert.deepEqual(statusPayload.pcs.map(p => p.pc), ["pc2", "pc1"]);
     assert.equal(statusPayload.pcs[0].connected, true);
     assert.equal(statusPayload.pcs[1].connected, true);
 
@@ -3010,6 +3045,29 @@ test("multi-workspace checkboxes, multi-PC MCP routing, and binary-safe file tra
     const roPayload = JSON.parse(roRes[0].result.content[0].text);
     assert.equal(roPayload.ok, false);
     assert.equal(roPayload.readOnlyBlocked, true);
+
+    const sessionKey = adminSess.data.session.key;
+    const previous = capturedMcpSpec;
+    const change = await apiCall(port, "POST", "/app/api/sessions/workspace", {
+      owner: ADMIN_OWNER, body: { sessionKey, ...pc2 },
+    });
+    assert.equal(change.status, 200);
+    const stale = await callPcMcp(previous, ["status", "read", "exec", "transfer"].map((name, i) => ({
+      jsonrpc: "2.0", id: 20 + i, method: "tools/call", params: { name, arguments: { pc: "pc1" } },
+    })));
+    assert.equal(stale.length, 4);
+    for (const reply of stale) assert.equal(JSON.parse(reply.result.content[0].text).staleWorkspace, true);
+    await apiCall(port, "POST", "/app/api/sessions/send", {
+      owner: ADMIN_OWNER, body: { sessionKey, message: "check pc2" },
+    });
+    await new Promise(r => setTimeout(r, 120));
+    assert.match(capturedHint, /pc2 = DESKTOP-U98VK0F/);
+    const single = await callPcMcp(capturedMcpSpec, [
+      { jsonrpc: "2.0", id: 30, method: "tools/call", params: { name: "status", arguments: {} } },
+      { jsonrpc: "2.0", id: 31, method: "tools/call", params: { name: "read", arguments: { pc: "pc1", path: "hello.txt" } } },
+    ]);
+    assert.equal(JSON.parse(single[0].result.content[0].text).pc, "pc2");
+    assert.equal(JSON.parse(single[1].result.content[0].text).ok, false);
   } finally {
     shutdown();
     await new Promise((r) => server.close(r));
