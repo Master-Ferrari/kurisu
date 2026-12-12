@@ -101,6 +101,7 @@ func (a *App) domReady(ctx context.Context) {
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	closePluginViews()
 	a.plugins.shutdown()
 	a.mcpWatchMu.Lock()
 	if a.mcpWatchCancel != nil {
@@ -250,7 +251,7 @@ func (a *App) consumeSSEOnce(ctx context.Context) error {
 	return scanner.Err()
 }
 
-const appVersion = "2.4.0"
+const appVersion = "2.5.0"
 
 func (a *App) GetAppVersion() string {
 	return appVersion
