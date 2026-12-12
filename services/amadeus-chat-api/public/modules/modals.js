@@ -1919,7 +1919,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       };
       state.modal = null;
       draw();
-      await createProject(title || 'новый диалог', chosenEngine, projId, extraOpts);
+      await createProject(title, chosenEngine, projId, extraOpts);
     };
 
     const modalItems = [
@@ -1941,7 +1941,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         y: 4,
         width: w - 6,
         value: m.title || '',
-        placeholder: 'название диалога...',
+        placeholder: 'авто',
         label: 'название диалога',
         maxLength: 72,
         onInput: (v) => { m.title = v; },

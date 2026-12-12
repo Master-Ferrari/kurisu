@@ -1529,11 +1529,12 @@ test("5. Full HTTP + SSE + Bi-directional Telegram + Capability Gating integrati
 
     // A. Create Codex session (auto-creates Telegram topic 4242!)
     const created = await apiCall(port, "POST", "/app/api/sessions", {
-      body: { title: "новый диалог", engine: "codex" },
+      body: { title: "", engine: "codex" },
     });
     assert.equal(created.status, 200);
     assert.equal(created.data.telegramCreated, true);
     const codexKey = created.data.session.key;
+    assert.equal(created.data.session.title, "новый диалог");
     assert.equal(created.data.session.tgThreadId, 4242);
     assert.equal(created.data.session.capabilities.rewind, true);
     const listedChat = async () => {
@@ -1570,6 +1571,7 @@ test("5. Full HTTP + SSE + Bi-directional Telegram + Capability Gating integrati
     assert.deepEqual(sessionIndicator(working, { isWorking: working.hasActiveRun, blinkOn: true }),
       { text: "●", color: PALETTE.amber });
     assert.equal(midHist.data.messages.length, 1);
+    assert.equal((await listedChat()).title, "Проверка мгновенной записи");
     assert.equal(midHist.data.messages[0].text, "Проверка мгновенной записи");
 
     const activeCheck = await apiCall(port, "GET", "/internal/active-runs", { internalOnly: true });
@@ -1703,7 +1705,9 @@ test("5. Full HTTP + SSE + Bi-directional Telegram + Capability Gating integrati
     const agyHistory = await apiCall(port, "GET", `/app/api/sessions/history?key=${encodeURIComponent(agyKey)}`);
     assert.match(agyHistory.data.messages.at(-1).text, /до: 420 ток. → после: нет замера/);
     const sessionsAfter = await apiCall(port, "GET", "/app/api/sessions");
-    assert.equal(sessionsAfter.data.sessions.find(s => s.key === agyKey).contextUsed, null);
+    const agySession = sessionsAfter.data.sessions.find(s => s.key === agyKey);
+    assert.equal(agySession.title, "AGY тест");
+    assert.equal(agySession.contextUsed, null);
 
     const agyRewindAttempt = await apiCall(port, "POST", "/app/api/sessions/rewind", {
       body: { sessionKey: agyKey, entryId: agySend.data.entryId },
