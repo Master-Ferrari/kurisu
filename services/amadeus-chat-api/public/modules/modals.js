@@ -1244,7 +1244,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const showDesktopUpdate = isDesktopOutdated(state, Boolean(getNative()));
     const showMcpBtn = Boolean(getNative()?.listMcpServers);
     const mcpCount = Array.isArray(state.localMcps) ? state.localMcps.length : 0;
-    const mcpFooterTxt = '[подключение мсп]';
+    const mcpFooterTxt = '[подключенные мсп]';
 
     const twoCol = state.cols - 4 >= 48;
     const w = Math.max(24, Math.min(state.cols - 4, twoCol ? 62 : 42));
@@ -1335,7 +1335,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         x: twoCol ? col2X : col1X,
         y: mcpRow,
         text: mcpFooterTxt,
-        label: 'подключение мсп на этом пк',
+        label: 'подключенные мсп на этом пк',
         onActivate: () => ctx.openMcpModal?.(),
       });
     }

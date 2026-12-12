@@ -179,7 +179,17 @@ test('MCP manager uses the frame and keeps chat and picker selections separate',
       end = button.x + button.text.length;
       assert.ok(end < width);
     }
-    assert.equal(items.find(i => i.id === 'mcp-scroll').height, height - 4);
+    assert.equal(items.find(i => i.id === 'mcp-box').title, 'подключенные мсп');
+    const scroll = items.find(i => i.id === 'mcp-scroll');
+    assert.equal(scroll.y, 2);
+    assert.equal(scroll.height, height - 3);
+    const headings = scroll.items.filter(i => i.id.endsWith('-heading'));
+    assert.deepEqual(headings.map(i => i.text.replace(/─/g, '')),
+      ['самые обычные мсп', 'локальные мсп', 'мсп плагинов']);
+    for (const heading of headings) {
+      assert.match(heading.text, /^─[^─]+─+$/);
+      assert.equal(heading.text.length, width - 4);
+    }
   }
   await toggle().onActivate();
   assert.equal(toggle().text, '[выключить]');
