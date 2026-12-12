@@ -51,6 +51,7 @@ import {
   formatNotificationTitle,
   headerContextColor,
   sessionIndicator,
+  sortSidebarSessions,
 } from "./public/modules/formatters.js";
 import { PALETTE } from "./public/modules/constants.js";
 import { createEventBus } from "./event-bus.mjs";
@@ -141,6 +142,17 @@ async function apiCall(port, method, urlPath, { owner = ADMIN_OWNER, body = unde
   const json = await res.json().catch(() => ({}));
   return { status: res.status, data: json };
 }
+
+test("sidebar prioritizes running chats before truncation and preserves pins and recency", () => {
+  const sessions = Array.from({ length: 9 }, (_, key) => ({ key, pinned: key < 2 }));
+  const active = new Set([1, 3, 8]);
+  const order = () => sortSidebarSessions([...sessions], s => active.has(s.key)).map(s => s.key);
+  assert.deepEqual(order(), [1, 0, 3, 8, 2, 4, 5, 6, 7]);
+  active.delete(3);
+  assert.deepEqual(order().slice(0, 6), [1, 0, 8, 2, 3, 4]);
+  active.clear();
+  assert.deepEqual(order(), sessions.map(s => s.key));
+});
 
 test("pane navigation skips empty starts and duplicates, preserves forward visits and isolates windows", () => {
   const history = new PaneHistory();

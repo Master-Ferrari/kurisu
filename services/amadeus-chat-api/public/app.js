@@ -43,6 +43,7 @@ import {
   latestDesktopVersion,
   parseDesktopReleaseVersion,
   sessionIndicator,
+  sortSidebarSessions,
   sessionModelId,
 } from './modules/formatters.js';
 import { buildArtifactsPaneItems as buildArtifactsPaneItemsMod } from './modules/artifacts-pane.js?v=3.0.7';
@@ -2294,7 +2295,6 @@ function buildSessionItems(innerW) {
   const projectsList = orderedSidebarProjects();
   const sessionsByProject = new Map(projectsList.map(({ id }) => [id, []]));
   const ungrouped = sessionsByProject.get('__ungrouped__');
-  // The sessions API already orders pins first, then by most recent activity.
   for (const session of state.sessions) {
     (sessionsByProject.get(session.projectId) ?? ungrouped).push(session);
   }
@@ -2306,13 +2306,13 @@ function buildSessionItems(innerW) {
       Boolean(s.pendingQuestion?.questions?.length) ||
       (isActive && Boolean(state.pendingQuestion?.questions?.length)) ||
       [...panes.values()].some((p) => p.activeKey === s.key && Boolean(p.pendingQuestion?.questions?.length));
-    const isWorking = Boolean(s.hasActiveRun) || (isActive && Boolean(state.streamingRunId));
+    const isWorking = isSessionWorking(s);
     const wsInfo = wsTags.get(s.key);
     const wsTag = wsInfo.text;
     const engTag = s.source === 'agy' ? 'agy' : 'cdx';
     const tgTag = s.source === 'telegram' ? 'tg' : '';
     const runStart = isWorking
-      ? Number((isActive && state.streamingStartedAt) || s.activeRunStartedAt || s.updatedAt || 0)
+      ? Number(sessionRunStartedAt(s) || s.updatedAt || 0)
       : 0;
     const timeTag = isWorking && runStart ? formatElapsedCompact(runStart, 0) : formatShortTime(s.updatedAt);
 
@@ -2497,6 +2497,7 @@ function buildSessionItems(innerW) {
       if (!pSessions.length) {
         items.push({ id: `pempty-${proj.id}`, type: 'text', x: 2, y: y++, width: Math.max(1, innerW - 3), text: 'нет диалогов', color: PALETTE.dim });
       } else {
+        sortSidebarSessions(pSessions, isSessionWorking);
         const limited = pSessions.length > 7 && !state.expandedSidebarGroups.has(proj.id);
         for (const s of limited ? pSessions.slice(0, 6) : pSessions) renderSessionRow(s);
         if (limited) {
@@ -4536,12 +4537,11 @@ const headerContext = createHeaderContextTracker();
 const headerContextWarming = new Set();
 let headerContextTimer = null;
 
-function isSessionWorking(sessionKey) {
-  if (!sessionKey) return false;
-  const s = state.sessions.find((x) => x.key === sessionKey);
-  if (s?.hasActiveRun) return true;
+function isSessionWorking(session) {
+  if (!session?.key) return false;
+  if (session.hasActiveRun) return true;
   for (const pane of panes.values()) {
-    if (pane.activeKey === sessionKey && pane.streamingRunId) return true;
+    if (pane.activeKey === session.key && pane.streamingRunId) return true;
   }
   return false;
 }
@@ -4567,7 +4567,7 @@ function isSessionOpenInAnyPane(sessionKey) {
 function syncSessionHeaderContext(session, { force = false, now = Date.now() } = {}) {
   if (!session || session.legacy || isLegacySessionKey(session.key) || session.key === selfChatKey()) return false;
   return headerContext.sync(session, {
-    working: isSessionWorking(session.key),
+    working: isSessionWorking(session),
     force,
     startedAt: sessionRunStartedAt(session),
     now,
@@ -4604,7 +4604,7 @@ function syncHeaderContextTimer() {
     if (pane.rightView !== 'chat' || !pane.activeKey) continue;
     const s = activeSession(pane);
     if (!s || s.legacy || isLegacySessionKey(s.key) || s.key === selfChatKey()) continue;
-    const working = isSessionWorking(s.key);
+    const working = isSessionWorking(s);
     headerContext.sync(s, { working, startedAt: sessionRunStartedAt(s), now });
     if (working) workingKeys.add(s.key);
   }
@@ -4619,7 +4619,7 @@ function syncHeaderContextTimer() {
       const s = state.sessions.find((x) => x.key === key);
       if (!s) continue;
       if (syncSessionHeaderContext(s, { now: tickNow })) changed = true;
-      if (isSessionWorking(key) && !Number.isFinite(s.contextUsed)) {
+      if (isSessionWorking(s) && !Number.isFinite(s.contextUsed)) {
         warmSessionContext(key, { force: true });
       }
     }
@@ -8285,14 +8285,15 @@ async function handleStreamEvent(eventName, rawData) {
           session.hasActiveRun = true;
           if (!session.activeRunStartedAt) session.activeRunStartedAt = Date.now();
           syncSessionHeaderContext(session);
-          syncHeaderContextTimer();
+          draw();
         }
       }
       if (p.action === 'turn_completed') {
         const session = state.sessions.find(s => s.key === p.sessionKey);
         if (session) {
           session.hasActiveRun = false;
-          if (syncSessionHeaderContext(session, { force: true }) && isSessionOpenInAnyPane(p.sessionKey)) draw();
+          syncSessionHeaderContext(session, { force: true });
+          draw();
           if (isSessionOpenInAnyPane(p.sessionKey) && session.engineThreadId && !session.contextMeasuredAt) {
             warmSessionContext(p.sessionKey, { force: true });
           }
@@ -8423,7 +8424,8 @@ async function handleStreamEvent(eventName, rawData) {
       const doneSession = state.sessions.find(s => s.key === p.sessionKey);
       if (doneSession) {
         doneSession.hasActiveRun = false;
-        if (syncSessionHeaderContext(doneSession, { force: true }) && isSessionOpenInAnyPane(p.sessionKey)) draw();
+        syncSessionHeaderContext(doneSession, { force: true });
+        draw();
       }
       scheduleSessionsSync();
       if (p.state === 'final' && !stoppingSessions.has(p.sessionKey) && getQueueForSession(p.sessionKey).length) {

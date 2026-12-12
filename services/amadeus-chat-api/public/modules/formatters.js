@@ -1,6 +1,12 @@
 import { PALETTE } from './constants.js';
 import { DESKTOP_LATEST_VERSION } from './desktop-release.js';
 
+// Stable sort keeps the API's recency order within each group.
+export function sortSidebarSessions(sessions, isWorking) {
+  const rank = s => (s.pinned ? 0 : 2) + (isWorking(s) ? 0 : 1);
+  return sessions.sort((a, b) => rank(a) - rank(b));
+}
+
 export function sessionIndicator(session, { hasQuestion, isWorking, blinkOn } = {}) {
   if (hasQuestion) return { text: '?', color: PALETTE.amber, bold: true };
   const filled = session.pinned ? '★' : '●';
