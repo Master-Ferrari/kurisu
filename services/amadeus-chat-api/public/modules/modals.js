@@ -1445,16 +1445,6 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
           color: PALETTE.line,
         });
         ry++;
-        scrollItems.push({
-          id: 'help-hdr-rest',
-          type: 'text',
-          x: 1,
-          y: ry++,
-          width: contentW,
-          text: 'ОСТАЛЬНОЕ',
-          color: PALETTE.muted,
-        });
-        ry++;
         pushItems(regularItems, PALETTE.muted, 'help-old');
       }
     } else {
