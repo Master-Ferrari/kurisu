@@ -185,7 +185,7 @@ test('MCP manager uses the frame and keeps chat and picker selections separate',
     assert.equal(scroll.height, height - 3);
     const headings = scroll.items.filter(i => i.id.endsWith('-heading'));
     assert.deepEqual(headings.map(i => i.text.replace(/─/g, '')),
-      ['самые обычные мсп', 'локальные мсп', 'мсп плагинов']);
+      ['встроенные мсп', 'локальные мсп', 'мсп плагинов']);
     for (const heading of headings) {
       assert.match(heading.text, /^─[^─]+─+$/);
       assert.equal(heading.text.length, width - 4);

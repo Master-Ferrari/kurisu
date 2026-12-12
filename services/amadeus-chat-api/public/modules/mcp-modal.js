@@ -1357,7 +1357,7 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
     }
   };
 
-  section('mcp-builtin-heading', 'самые обычные мсп');
+  section('mcp-builtin-heading', 'встроенные мсп');
   const picker = m.returnToModal?.kind === 'mcp-picker' ? m.returnToModal : null;
   const session = picker ? null : ctx.activeSession?.();
   const canToggle = Boolean(picker || (session?.key && !session.legacy && !session.key.startsWith('legacy:')));
