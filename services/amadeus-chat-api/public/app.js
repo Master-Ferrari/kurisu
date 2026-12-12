@@ -75,7 +75,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.33';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.35';
 import { createPluginRuntime } from './modules/plugin-runtime.js?v=2.4.0';
 import { buildPluginsPaneItems } from './modules/plugins-pane.js?v=2.1.2';
 import { latestHelpId, splitHelpItems } from './modules/help.js';
@@ -135,6 +135,7 @@ const sharedState = {
   platform: 'web',
   desktopVersion: '',
   desktopLatestVersion: '',
+  selfUpdate: { busy: false },
   maximized: false,
   authed: false,
   authChecking: true,
@@ -359,6 +360,7 @@ function getNative() {
     respondApproval: (id, dec) => goApp.RespondApproval(id, dec),
     getPlatform: () => (goApp.GetPlatform ? goApp.GetPlatform() : Promise.resolve('windows')),
     getAppVersion: () => (goApp.GetAppVersion ? goApp.GetAppVersion() : Promise.resolve('')),
+    selfUpdate: typeof goApp.SelfUpdate === 'function' ? () => goApp.SelfUpdate() : null,
     minimize: () => goApp.WindowMinimize?.(),
     toggleMaximize: () => (goApp.WindowToggleMaximize ? goApp.WindowToggleMaximize() : Promise.resolve(false)),
     isMaximized: () => (goApp.WindowIsMaximized ? goApp.WindowIsMaximized() : Promise.resolve(false)),
@@ -9000,6 +9002,20 @@ async function _initAsync() {
     native.setAutoApprove(false);
     native.getFolderStatus().then(updatePcStatus).catch(() => {});
     window.runtime?.EventsOn('amadeus:folder', (st) => updatePcStatus(st));
+    window.runtime?.EventsOn('amadeus:self-update', (ev) => {
+      if (!ev || typeof ev !== 'object') return;
+      const stage = String(ev.stage || '');
+      sharedState.selfUpdate = {
+        busy: stage !== 'error' && stage !== '',
+        stage,
+        downloaded: Number(ev.downloaded || 0),
+        total: Number(ev.total || 0),
+        percent: Number(ev.percent || 0),
+        message: String(ev.message || ''),
+        error: stage === 'error' ? String(ev.message || 'не удалось обновить Amadeus') : '',
+      };
+      draw();
+    });
     window.runtime?.EventsOn('amadeus:approval', handleNativeApproval);
     window.runtime?.EventsOn('amadeus:approval-ended', id => {
       const before = localPcApprovals.length;

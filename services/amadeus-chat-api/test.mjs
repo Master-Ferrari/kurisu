@@ -3325,6 +3325,45 @@ test("Standalone Telegram poller handles DM, topics, commands, voice STT, status
   }
 });
 
+test("desktop update modal starts once, shows progress and offers retry or manual download", async (t) => {
+  const { registerHooks } = await import("node:module");
+  const hook = registerHooks({
+    resolve(spec, ctx, next) {
+      const url = spec.startsWith("/app/") ? new URL("./public/" + spec.slice(5), import.meta.url).href : spec;
+      return next(url, ctx);
+    },
+  });
+  t.after(() => hook.deregister());
+  const { buildModalOverlay } = await import("./public/modules/modals.js");
+  for (const platform of ["windows", "darwin"]) {
+    const state = { cols: 80, rows: 30, platform, desktopVersion: "2.3.7", modal: { kind: "update-desktop" } };
+    const gate = Promise.withResolvers();
+    let calls = 0;
+    const native = { selfUpdate() { calls++; return gate.promise; } };
+    const ctx = { state, getNative: () => native, draw() {} };
+    const item = id => buildModalOverlay(ctx).items.find(entry => entry.id === id);
+    const start = item("upd-auto").onActivate;
+    const pending = start();
+    await start();
+    assert.equal(calls, 1);
+    assert.ok(item("upd-auto").disabled);
+    assert.ok(item("upd-win").disabled);
+    Object.assign(state.selfUpdate, { downloaded: 50, total: 100 });
+    assert.match(item("upd-progress").text, /50%/);
+    gate.reject("нет доступа");
+    await pending;
+    assert.equal(item("upd-err-0").text, "нет доступа");
+    assert.ok(!item("upd-auto").disabled);
+    assert.ok(!item("upd-win").disabled);
+    ctx.getNative = () => ({});
+    assert.equal(item("upd-auto"), undefined);
+    assert.ok(item("upd-mac-arm"));
+    ctx.getNative = () => null;
+    assert.equal(item("upd-auto"), undefined);
+    assert.ok(item("upd-win"));
+  }
+});
+
 test("live desktop release version updates without reload or server restart", async () => {
   const { parseDesktopReleaseVersion, latestDesktopVersion, isDesktopOutdated, formatSelfUpdateStatus } = await import(
     "./public/modules/formatters.js"
