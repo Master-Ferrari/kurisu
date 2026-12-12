@@ -1298,7 +1298,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       { id: 'fm-bs-lbl', type: 'text', x: col1X, y: bsRow - 1, width: 14, text: 'рамки', color: PALETTE.dim },
       { id: 'fm-bs-btn', type: 'button', x: col1X, y: bsRow, text: boxStyleTxt, onActivate: () => toggleBoxStyle() },
       // Navigation actions
-      { id: 'fm-reload', type: 'button', x: col2X, y: relRow, text: '[↻ обновить]', label: 'обновить интерфейс Amadeus', onActivate: () => { state.modal = null; reloadApp(); } },
+      { id: 'fm-reload', type: 'button', x: col2X, y: relRow, text: '[перезапуск UI]', label: 'перезапуск UI', onActivate: () => { state.modal = null; reloadApp(); } },
       {
         id: 'fm-splash',
         type: 'button',
@@ -1422,14 +1422,14 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       });
     };
 
-    if (showNewSection) {
+    if (showNewSection && regularItems.length) {
       scrollItems.push({
         id: 'help-hdr-new',
         type: 'text',
         x: 1,
         y: ry++,
         width: contentW,
-        text: 'НОВОЕ',
+        text: 'новенькое',
         color: PALETTE.positive,
       });
       ry++;
