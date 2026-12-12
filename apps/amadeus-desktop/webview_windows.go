@@ -11,6 +11,7 @@ import (
 
 	"github.com/wailsapp/go-webview2/pkg/combridge"
 	"github.com/wailsapp/go-webview2/webviewloader"
+	wails "github.com/wailsapp/wails/v2/pkg/runtime"
 	"golang.org/x/sys/windows"
 )
 
@@ -55,6 +56,7 @@ type winView struct {
 	ready            chan error
 	done, cancel     chan struct{}
 	controller, core *viewCOM
+	onFailure        func(int32)
 }
 
 func viewWndProc(hwnd, msg, wp, lp uintptr) uintptr {
@@ -82,6 +84,11 @@ func viewWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 
 func (a *App) openPluginView(key, id, mode, address string) (viewDriver, error) {
 	v := &winView{address: address, ready: make(chan error, 1), done: make(chan struct{}), cancel: make(chan struct{}), commands: make(chan viewRequest, 32)}
+	if a.ctx != nil {
+		v.onFailure = func(status int32) {
+			wails.EventsEmit(a.ctx, "amadeus:webview-error", id, status)
+		}
+	}
 	// Cache the Wails HWND before another top-level window can be discovered.
 	a.winCtrl.mu.Lock()
 	main := a.winCtrl.findHWND()
@@ -260,9 +267,28 @@ func (v *winView) run(cmd viewCommand) error {
 		}
 		return v.resize()
 	case "hide":
-		viewShow.Call(v.hwnd, 0)
+		return v.setVisible(false)
 	case "show":
-		viewShow.Call(v.hwnd, 8)
+		return v.setVisible(true)
+	}
+	return nil
+}
+
+// WebView2 has a visibility flag independent of its host HWND. Both hosts
+// start hidden, so showing the HWND alone can leave the renderer suspended.
+func (v *winView) setVisible(visible bool) error {
+	if !visible {
+		viewShow.Call(v.hwnd, 0)       // SW_HIDE
+		return v.controller.call(4, 0) // put_IsVisible(FALSE)
+	}
+	show := uintptr(8) // SW_SHOWNA for an embedded pane
+	if v.parent == 0 {
+		show = 5 // SW_SHOW
+	}
+	viewShow.Call(v.hwnd, show)
+	if err := v.controller.call(4, 1); err != nil { // put_IsVisible(TRUE)
+		viewShow.Call(v.hwnd, 0)
+		return err
 	}
 	return nil
 }
@@ -283,6 +309,7 @@ func (obj *viewCOM) call(slot int, args ...uintptr) error {
 
 type viewCreated interface{ created(uintptr, *viewCOM) }
 type viewStarting interface{ starting(*viewCOM) }
+type viewCompleted interface{ completed(*viewCOM) }
 type viewPopup interface{ popup(*viewCOM) }
 type viewPermission interface{ permission(*viewCOM) }
 
@@ -293,6 +320,10 @@ func init() {
 	})
 	combridge.RegisterVTable[combridge.IUnknown, viewStarting]("{9adbe429-f36d-432b-9ddc-f8881fbd76e3}", func(this, _ uintptr, args *viewCOM) uintptr {
 		combridge.Resolve[viewStarting](this).starting(args)
+		return 0
+	})
+	combridge.RegisterVTable[combridge.IUnknown, viewCompleted]("{d33a35bf-1c49-4f98-93ab-006e0533fe1c}", func(this, _ uintptr, args *viewCOM) uintptr {
+		combridge.Resolve[viewCompleted](this).completed(args)
 		return 0
 	})
 	combridge.RegisterVTable[combridge.IUnknown, viewPopup]("{d4c185fe-c81c-4989-97af-2d3fa7ab5651}", func(this, _ uintptr, args *viewCOM) uintptr {
@@ -361,6 +392,9 @@ func (v *winView) configure() error {
 	if err := subscribeView[viewStarting](v.core, 7, v); err != nil {
 		return err
 	}
+	if err := subscribeView[viewCompleted](v.core, 15, v); err != nil {
+		return err
+	}
 	if err := subscribeView[viewPopup](v.core, 44, v); err != nil {
 		return err
 	}
@@ -373,10 +407,7 @@ func (v *winView) configure() error {
 	if err := v.navigate(v.address); err != nil {
 		return err
 	}
-	if v.parent == 0 {
-		viewShow.Call(v.hwnd, 5)
-	}
-	return nil
+	return v.setVisible(v.parent == 0)
 }
 
 func (v *winView) navigate(address string) error {
@@ -397,5 +428,22 @@ func (v *winView) starting(args *viewCOM) {
 		args.call(8, 1) // Cancel
 	}
 }
+
+// Navigate returns before the network request finishes. Report errors without
+// disclosing the page URL, view handle or document to the host UI.
+func (v *winView) completed(args *viewCOM) {
+	if v.closing || v.onFailure == nil {
+		return
+	}
+	var success, status int32
+	if args.call(3, uintptr(unsafe.Pointer(&success))) == nil && success != 0 {
+		return
+	}
+	args.call(4, uintptr(unsafe.Pointer(&status)))
+	if status != 14 { // OPERATION_CANCELED includes superseded navigations.
+		v.onFailure(status)
+	}
+}
+
 func (v *winView) popup(args *viewCOM)      { args.call(6, 1) } // Handled
 func (v *winView) permission(args *viewCOM) { args.call(7, 2) } // Deny

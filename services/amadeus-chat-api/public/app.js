@@ -9034,6 +9034,15 @@ async function _initAsync() {
     native.setAutoApprove(false);
     native.getFolderStatus().then(updatePcStatus).catch(() => {});
     window.runtime?.EventsOn('amadeus:folder', (st) => updatePcStatus(st));
+    window.runtime?.EventsOn('amadeus:webview-error', (plugin, code) => {
+      const reason = ({
+        6: 'сервер недоступен', 7: 'истекло время ожидания', 8: 'неверный ответ сервера',
+        9: 'соединение прервано', 10: 'сервер сбросил соединение', 11: 'нет сети',
+        12: 'не удалось подключиться к серверу', 13: 'не удалось найти адрес сайта',
+        15: 'ошибка перенаправления', 17: 'нужна авторизация', 18: 'нужна авторизация на прокси',
+      })[code] || (code >= 1 && code <= 5 ? 'ошибка сертификата' : 'страница не загрузилась');
+      showNotice(`webview · ${plugin} · ${reason} (код ${code})`, 8000);
+    });
     window.runtime?.EventsOn('amadeus:self-update', (ev) => {
       if (!ev || typeof ev !== 'object') return;
       const stage = String(ev.stage || '');

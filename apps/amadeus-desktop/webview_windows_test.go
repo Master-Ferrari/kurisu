@@ -24,7 +24,17 @@ func TestWindowsViewIntegration(t *testing.T) {
 		w.Header().Set("Content-Type", "text/html")
 		fmt.Fprint(w, `<html><body>Amadeus<script>
    if (window.go || window.runtime) fetch('/unexpected-bridge')
-   else fetch('/ready'+location.pathname)
+   else {
+     fetch('/ready'+location.pathname)
+     function report() {
+       if (document.hidden) fetch('/hidden'+location.pathname)
+       else requestAnimationFrame(() => requestAnimationFrame(() => {
+         if (!document.hidden) fetch('/paint'+location.pathname)
+       }))
+     }
+     document.addEventListener('visibilitychange', report)
+     report()
+   }
   </script></body></html>`)
 	}))
 	defer server.Close()
@@ -59,7 +69,7 @@ func TestWindowsViewIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer command(window, "destroy", "")
-	wait("/ready/window")
+	wait("/paint/window")
 	child, err := a.WebviewCreate("demo", "embedded", server.URL+"/child")
 	if err != nil {
 		t.Fatal(err)
@@ -67,7 +77,11 @@ func TestWindowsViewIntegration(t *testing.T) {
 	defer command(child, "destroy", "")
 	command(child, "bounds", "")
 	command(child, "show", "")
-	wait("/ready/child")
+	wait("/paint/child")
+	command(child, "hide", "")
+	wait("/hidden/child")
+	command(child, "show", "")
+	wait("/paint/child")
 	command(child, "navigate", server.URL+"/second")
 	wait("/ready/second")
 	command(child, "back", "")
@@ -75,4 +89,61 @@ func TestWindowsViewIntegration(t *testing.T) {
 	command(child, "reload", "")
 	command(child, "hide", "")
 	command(child, "destroy", "")
+}
+
+func TestWindowsViewIntegrationConnectionError(t *testing.T) {
+	if os.Getenv("AMADEUS_WEBVIEW_TEST") != "1" {
+		t.Skip("requires interactive Windows WebView2 runtime")
+	}
+	loaded := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/ready" {
+			loaded <- struct{}{}
+		}
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprint(w, "<script>window.onload = () => fetch('/ready')</script>")
+	}))
+	defer server.Close()
+	failures := make(chan int32, 1)
+	v := &winView{
+		address: server.URL, ready: make(chan error, 1), done: make(chan struct{}),
+		cancel: make(chan struct{}), commands: make(chan viewRequest, 32),
+		onFailure: func(code int32) {
+			select {
+			case failures <- code:
+			default:
+			}
+		},
+	}
+	go v.loop("test-navigation-error", "demo")
+	select {
+	case err := <-v.ready:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(30 * time.Second):
+		close(v.cancel)
+		t.Fatal("WebView2 startup timed out")
+	}
+	defer v.send(viewCommand{op: "destroy"})
+	select {
+	case code := <-failures:
+		t.Fatalf("unexpected error loading healthy page: %d", code)
+	case <-loaded:
+	case <-time.After(12 * time.Second):
+		t.Fatal("no response from healthy page")
+	}
+	server.Close()
+	if err := v.send(viewCommand{op: "navigate", url: server.URL + "/closed"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case code := <-failures:
+		// WebView2 may report UNKNOWN or CANNOT_CONNECT for a refused connection.
+		if code != 0 && code != 12 {
+			t.Fatalf("unexpected navigation error %d", code)
+		}
+	case <-time.After(12 * time.Second):
+		t.Fatal("no error for closed local port")
+	}
 }
