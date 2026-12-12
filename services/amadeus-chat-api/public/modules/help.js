@@ -15,7 +15,7 @@ export const HELP_ITEMS = Object.freeze([
     text: 'в .exe и .dmg амадеус вшиты токены под ваш акк. имейте ввиду',
   }),
   Object.freeze({
-    id: 10,
+    id: 14,
     text: 'Ы',
   }),
   Object.freeze({
