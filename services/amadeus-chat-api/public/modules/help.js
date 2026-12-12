@@ -3,6 +3,10 @@
 // so returning users automatically see the modal again with a "новое" section.
 export const HELP_ITEMS = Object.freeze([
   Object.freeze({
+    id: 12,
+    text: 'чаты могут знать о других чатах, ждать завершения друг друга, читать только сообщения и даже запускать новые чаты',
+  }),
+  Object.freeze({
     id: 9,
     text: 'в .exe и .dmg амадеус вшиты токены под ваш акк. имейте ввиду',
   }),
