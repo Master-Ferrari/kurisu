@@ -79,7 +79,8 @@ import {
   workspaceSidebarTag,
 } from './modules/workspace.js';
 import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.37';
-import { createPluginRuntime } from './modules/plugin-runtime.js?v=2.6.0-native1';
+import { createPluginRuntime } from './modules/plugin-runtime.js?v=account1';
+import { pluginAccessOverlay, requestPluginAccess } from './modules/plugin-access.js';
 import { coverPluginViews } from './modules/plugin-webview.js';
 import { buildPluginsPaneItems } from './modules/plugins-pane.js?v=2.6.0-native1';
 import { latestHelpId, splitHelpItems } from './modules/help.js';
@@ -3470,7 +3471,10 @@ function buildPaneWorkspace(rect, consoleRects = null) {
 }
 
 function buildModalOverlay() {
-  const overlay = buildModalOverlayMod(getUiCtx(), visiblePairing() || state.modal);
+  const modal = visiblePairing() || state.modal;
+  const overlay = modal?.kind === 'plugin-access'
+    ? pluginAccessOverlay(state, modal)
+    : buildModalOverlayMod(getUiCtx(), modal);
   if (overlay && overlay.type === 'overlay') {
     overlay.scrimTopRows = 1;
     overlay.y = Math.max(1, Number(overlay.y || 1));
@@ -6818,7 +6822,7 @@ function arrayBufferToBase64(buf) {
   return btoa(parts.join(''));
 }
 
-async function uploadFileChunked(file, { targetDir = '', sessionKey = '', sessionTitle = '', recordArtifact = true, onProgress = null } = {}) {
+async function uploadFileChunked(file, { targetDir = '', sessionKey = '', sessionTitle = '', recordArtifact = true, onProgress = null, signal } = {}) {
   const filename = file.name || `clipboard-${Date.now()}.${(file.type || 'image/png').split('/')[1] || 'bin'}`;
   const isMediaFile =
     /^(?:image|video|audio)\//i.test(file.type || '') ||
@@ -6827,7 +6831,7 @@ async function uploadFileChunked(file, { targetDir = '', sessionKey = '', sessio
     throw new Error('файл пустой или нет доступа к файлу — проверь права доступа к папкам');
   }
   const initRes = await api('/app/api/storage/upload/init', {
-    method: 'POST',
+    method: 'POST', signal,
     body: JSON.stringify({
       filename,
       totalSize: file.size,
@@ -6849,7 +6853,7 @@ async function uploadFileChunked(file, { targetDir = '', sessionKey = '', sessio
       const res = await fetch(
         `/app/api/storage/upload/chunk?uploadId=${encodeURIComponent(uploadId)}&encoding=base64`,
         {
-          method: 'POST',
+          method: 'POST', signal,
           credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ dataBase64: arrayBufferToBase64(subBuf) }),
@@ -6888,7 +6892,7 @@ async function uploadFileChunked(file, { targetDir = '', sessionKey = '', sessio
         await postBase64Slices(buf, offset);
       } else {
         const res = await fetch(`/app/api/storage/upload/chunk?uploadId=${encodeURIComponent(uploadId)}`, {
-          method: 'POST',
+          method: 'POST', signal,
           credentials: 'include',
           headers: { 'Content-Type': 'application/octet-stream' },
           body: buf,
@@ -6913,7 +6917,7 @@ async function uploadFileChunked(file, { targetDir = '', sessionKey = '', sessio
     }
   }
   const fin = await api('/app/api/storage/upload/finish', {
-    method: 'POST',
+    method: 'POST', signal,
     body: JSON.stringify({ uploadId, sessionKey, sessionTitle, recordArtifact }),
   });
   if (file.size > 0 && (!fin?.file || Number(fin.file.size) !== file.size)) {
@@ -7521,6 +7525,8 @@ async function openStorageView(relPath = null, highlightRel = '', root = null) {
 }
 
 const pluginRuntime = createPluginRuntime({
+  uploadFileChunked,
+  requestPluginAccess: (...args) => requestPluginAccess(sharedState, draw, ...args),
   getOwner: () => state.me?.owner,
   getClientId: () => state.clientId,
   api,

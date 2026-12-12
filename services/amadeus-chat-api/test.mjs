@@ -7,6 +7,7 @@ import "./test-user-limits.mjs";
 import "./test-subagents.mjs";
 import "./test-plugins.mjs";
 import "./test-plugin-db.mjs";
+import "./test-plugin-account.mjs";
 import "./test-plugin-webview.mjs";
 import "./test-plugin-mcp.mjs";
 import "./test-mcp-access.mjs";

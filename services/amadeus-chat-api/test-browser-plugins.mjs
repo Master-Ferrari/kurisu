@@ -36,6 +36,13 @@ console.log(await page.evaluate(async()=>{
  }}};
  let server;
  const mcp={register:async config=>{server=config;return ()=>{server=null}}};
+ host.requestPluginAccess=async(id,scope)=>id==='isolated' && ['limits','dialogs.read','files.read'].includes(scope);
+ host.api=async path=>{
+   if(path==='/app/api/limits?source=personal')return {personal:{storageQuotaBytes:123}};
+   if(path==='/app/api/sessions')return {sessions:[{key:'v3:agy:42:example',title:'demo'}]};
+   if(path==='/app/api/storage/list?root=cloud&path=.')return {currentRel:'.',dirs:[],files:[{name:'a',token:'private'}]};
+   throw Error('unexpected request');
+ };
  const handle={id:'isolated', name:'example', mcp, ...pluginServices('isolated',host,cleanups)};
  await runIsolated(`export default async function(a) {
    if (typeof document!=='undefined' || self.origin!=='null') throw Error('not isolated');
@@ -43,6 +50,12 @@ console.log(await page.evaluate(async()=>{
    try { indexedDB.open('test'); } catch { denied=true; }
    if (!denied) throw Error('storage exposed');
    await a.db.local.query('create table demo(id integer)');
+   if(a.api || (await a.limits.get('personal')).personal.storageQuotaBytes!==123)throw Error('limits');
+   if((await a.dialogs.list())[0].title!=='demo')throw Error('dialogs');
+   if('token' in (await a.files.list()).files[0])throw Error('media token');
+   let blocked=false;
+   try { await a.files.mkdir('denied'); } catch(e) { blocked=e.message.includes('доступ плагина запрещён'); }
+   if(!blocked)throw Error('missing denial');
    const view=await a.webview.create({url:'https://example.org',mode:'embedded'});
    if ('token' in view) throw Error('exposed handle');
    await view.setBounds(5,5,200,150);

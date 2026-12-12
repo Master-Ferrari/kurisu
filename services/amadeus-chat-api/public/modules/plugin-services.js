@@ -1,3 +1,4 @@
+import { pluginAccount } from './plugin-account.js';
 import { createWebviewApi } from './plugin-webview.js';
 import { createLocalDb } from './plugin-local.js';
 
@@ -130,5 +131,10 @@ export function pluginServices(id, host, cleanups, managed = null) {
       });
     },
   });
-  return { webview: createWebviewApi(id, cleanups, check), db: Object.freeze({ local: make(local, 'устройство'), cloud: make(cloud, 'облако') }), native };
+  return {
+    ...pluginAccount(id, owner, host, check, controller.signal),
+    webview: createWebviewApi(id, cleanups, check),
+    db: Object.freeze({ local: make(local, 'устройство'), cloud: make(cloud, 'облако') }),
+    native,
+  };
 }

@@ -75,6 +75,19 @@ function bootstrap() {
           db: { local: database('local'), cloud: database('cloud') },
           showNotice: msg => rpc('notice', String(msg)),
           mcp: { register },
+          files: {
+            list: path => rpc('files.list', path),
+            read: path => rpc('files.read', path),
+            mkdir: path => rpc('files.mkdir', path),
+            upload: (path, data) => rpc('files.upload', path, data),
+          },
+          dialogs: {
+            list: () => rpc('dialogs.list'),
+            history: (key, limit) => rpc('dialogs.history', key, limit),
+            create: options => rpc('dialogs.create', options),
+            send: (key, text) => rpc('dialogs.send', key, text),
+          },
+          limits: { get: source => rpc('limits.get', source) },
           webview: {
             available: data.views,
             async create(options) {
@@ -137,6 +150,15 @@ export function runIsolated(code, handle, cleanups) {
   async function invoke(op, args) {
     const [first, second, third] = args;
     switch (op) {
+      case 'files.list': return handle.files.list(first);
+      case 'files.read': return handle.files.read(first);
+      case 'files.mkdir': return handle.files.mkdir(first);
+      case 'files.upload': return handle.files.upload(first, second);
+      case 'dialogs.list': return handle.dialogs.list();
+      case 'dialogs.history': return handle.dialogs.history(first, second);
+      case 'dialogs.create': return handle.dialogs.create(first);
+      case 'dialogs.send': return handle.dialogs.send(first, second);
+      case 'limits.get': return handle.limits.get(first);
       case 'mcp-register': {
         if (!Number.isSafeInteger(first) || servers.has(first)) throw new Error('неверная регистрация');
         const close = await handle.mcp.register({

@@ -2,9 +2,9 @@
 // Each device stores its own installed JS modules in IndexedDB (with localStorage fallback)
 // and runs them directly via native ES module dynamic import().
 
-import { runIsolated } from './plugin-isolated.js';
+import { runIsolated } from './plugin-isolated.js?v=account1';
 import { createPluginMcp } from './plugin-mcp.js?v=2.6.0-native1';
-import { pluginServices } from './plugin-services.js?v=2.6.0-native1';
+import { pluginServices } from './plugin-services.js?v=account1';
 
 const INDEX_STORAGE_KEY = 'amadeus.devicePlugins.v2';
 const CODE_FALLBACK_PREFIX = 'amadeus.devicePluginCode.v2.';
