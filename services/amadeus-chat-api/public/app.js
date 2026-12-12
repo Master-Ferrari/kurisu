@@ -3362,15 +3362,14 @@ function navigatePane(pane, direction) {
 }
 
 function buildPaneNavigation(pane, items) {
+  if (!pane.navigation.back.length && !pane.navigation.forward.length) return 0;
   let inset = 0;
   for (const [direction, text, label] of [['back', '[←]', 'назад'], ['forward', '[→]', 'вперёд']]) {
-    if (!pane.navigation[direction].length) continue;
     const width = textWidth(text);
     items.push({ id: 'pane-' + direction, type: 'button', x: 2 + inset, y: 1, width, text, label, buttonSurface: 'header',
-      onActivate: () => navigatePane(pane, direction) });
+      disabled: !pane.navigation[direction].length, onActivate: () => navigatePane(pane, direction) });
     inset += width;
   }
-  if (!inset) return 0;
   items.push({ id: 'pane-nav-divider', type: 'text', x: 2 + inset, y: 1, text: '│', color: PALETTE.dim });
   return inset + 2;
 }
