@@ -265,6 +265,13 @@ test("internal amadeus MCP plugin commands: read_plugin_guide, apply_plugin, pub
   assert.equal(initRes.status, 200);
   assert.deepEqual(initRes.data.plugins, []);
 
+  const dbRequest = { owner: FRIEND_A, id: 'notes', action: 'query', sql: 'select ? as entry', params: ['ok'] };
+  const query = await apiCall(port, 'POST', '/app/api/plugins/db', { body: dbRequest });
+  assert.equal(query.status, 200);
+  assert.deepEqual(query.data.rows, [{ entry: 'ok' }]);
+  const denied = await apiCall(port, 'POST', '/app/api/plugins/db', { owner: FRIEND_B, body: dbRequest });
+  assert.equal(denied.status, 403);
+
   // Create calling dialog for Friend A and Friend B
   const sessA = db.createSession(FRIEND_A, { engine: "agy", title: "тест плагина" });
   const sessB = db.createSession(FRIEND_B, { engine: "codex", title: "чат друга" });

@@ -1,4 +1,5 @@
-import { sendJson } from "./helpers.mjs";
+import { pluginDb } from "../plugin-db.mjs";
+import { readJsonBody, sendJson } from "./helpers.mjs";
 
 export async function handlePluginRoutes({
   req,
@@ -6,8 +7,24 @@ export async function handlePluginRoutes({
   pathname,
   urlObj,
   pluginsRegistry,
+  owner,
+  dbRoot,
 }) {
   if (!pathname.startsWith("/app/api/plugins")) return false;
+
+  if (req.method === "POST" && pathname === "/app/api/plugins/db") {
+    if (!/^application\/json\b/i.test(req.headers["content-type"] || "")) {
+      sendJson(res, 415, { error: "ожидается JSON" });
+      return true;
+    }
+    try {
+      const request = await readJsonBody(req, 2 * 1024 * 1024);
+      sendJson(res, 200, await pluginDb(dbRoot, owner, request));
+    } catch (err) {
+      sendJson(res, err.status || 500, { error: err.status ? err.message : "ошибка базы плагина", usage: err.usage });
+    }
+    return true;
+  }
 
   // GET /app/api/plugins — shared catalog (name, author, updatedAt)
   if (req.method === "GET" && pathname === "/app/api/plugins") {

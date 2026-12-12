@@ -76,7 +76,7 @@ import {
   workspaceSidebarTag,
 } from './modules/workspace.js';
 import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.33';
-import { createPluginRuntime } from './modules/plugin-runtime.js?v=2.1.0';
+import { createPluginRuntime } from './modules/plugin-runtime.js?v=2.4.0';
 import { buildPluginsPaneItems } from './modules/plugins-pane.js?v=2.1.2';
 import { latestHelpId, splitHelpItems } from './modules/help.js';
 
@@ -2560,6 +2560,7 @@ function applyMe(me) {
     }
   }
   state.me = { ...me, devices: numberDevices(me.devices || [], me.pairedDevices || []) };
+  if (ownerChanged) pluginRuntime.bootFromLocalDevice();
   state.clientConnected = true;
   if (!getNative()) state.pcMount = { ...me.folder };
   if (ownerChanged || agyAccessChanged || codexAccessChanged || limitsChanged) {
@@ -4663,6 +4664,7 @@ async function logoutApp() {
     }
   } catch {}
   state.authed = false;
+  pluginRuntime.stopAll();
   state.me = null;
   legacyTurnLookups.clear();
   state.clientConnected = false;
@@ -7489,6 +7491,7 @@ async function openStorageView(relPath = null, highlightRel = '', root = null) {
 }
 
 const pluginRuntime = createPluginRuntime({
+  getOwner: () => state.me?.owner,
   api,
   draw: () => draw(),
   showNotice: (msg, ms) => showNotice(msg, ms),
@@ -7522,6 +7525,10 @@ const pluginRuntime = createPluginRuntime({
     showNotice: (msg, ms) => showNotice(msg, ms),
     api,
   }),
+});
+
+window.addEventListener('pagehide', event => {
+  if (!event.persisted) pluginRuntime.stopAll();
 });
 
 async function openPluginsView() {
@@ -8971,7 +8978,6 @@ function init() {
 }
 
 async function _initAsync() {
-  pluginRuntime.bootFromLocalDevice();
   await frame.fontReady;
   if (state.fontId !== 'pt-mono') {
     applyFontFamily(state.fontId, { persist: false, repaint: false });

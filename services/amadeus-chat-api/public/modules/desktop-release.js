@@ -1,1 +1,1 @@
-export const DESKTOP_LATEST_VERSION = "2.3.7";
+export const DESKTOP_LATEST_VERSION = "2.4.0";

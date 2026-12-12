@@ -2,6 +2,9 @@
 // Each device stores its own installed JS modules in IndexedDB (with localStorage fallback)
 // and runs them directly via native ES module dynamic import().
 
+import { runIsolated } from './plugin-isolated.js';
+import { pluginServices } from './plugin-services.js';
+
 const INDEX_STORAGE_KEY = 'amadeus.devicePlugins.v2';
 const CODE_FALLBACK_PREFIX = 'amadeus.devicePluginCode.v2.';
 const KV_STORAGE_PREFIX = 'amadeus.pluginKv.v2.';
@@ -245,6 +248,7 @@ export function createPluginRuntime(host) {
       id: meta.id,
       name: meta.name,
       storage,
+      ...pluginServices(meta.id, host, rec.cleanups),
       onCleanup(fn) {
         if (typeof fn === 'function') rec.cleanups.add(fn);
         return () => rec.cleanups.delete(fn);
@@ -320,7 +324,8 @@ export function createPluginRuntime(host) {
       return false;
     }
     const code = await readLocalCode(id);
-    if (typeof code !== 'string' || !code.trim()) return false;
+    if (installed.get(id) !== meta || !meta.enabled || typeof code !== 'string' || !code.trim()) return false;
+    teardownPlugin(id);
 
     const rec = { cleanups: new Set(), drawHooks: new Set() };
     active.set(id, rec);
@@ -330,6 +335,10 @@ export function createPluginRuntime(host) {
     }
 
     try {
+      if (/^\s*\/\/ *@amadeus +isolated\s*$/m.test(code.split('\n', 1)[0])) {
+        await runIsolated(code, handle, rec.cleanups);
+        return active.get(id) === rec;
+      }
       const mod = await dynamicImportSource(code, id, importNonce++);
       if (active.get(id) !== rec) return false;
       const entry = typeof mod?.default === 'function' ? mod.default : typeof mod?.mount === 'function' ? mod.mount : null;
@@ -346,6 +355,7 @@ export function createPluginRuntime(host) {
       host.draw();
       return true;
     } catch (err) {
+      if (active.get(id) === rec) teardownPlugin(id);
       console.error(`[amadeus plugin:${id}] load error:`, err);
       host.showNotice?.(`ошибка плагина ${meta.name}: ${err?.message || err}`);
       host.draw();
@@ -365,7 +375,13 @@ export function createPluginRuntime(host) {
     }
   }
 
+  function stopAll() {
+    installed.clear();
+    for (const id of [...active.keys()]) teardownPlugin(id);
+  }
+
   function bootFromLocalDevice() {
+    stopAll();
     if (typeof window !== 'undefined') {
       window.Amadeus = liveHostProxy;
     }
@@ -549,6 +565,7 @@ export function createPluginRuntime(host) {
   return {
     state,
     bootFromLocalDevice,
+    stopAll,
     refreshCatalog,
     applyBundleLocally,
     installFromCatalog,
