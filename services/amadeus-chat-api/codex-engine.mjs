@@ -313,6 +313,7 @@ export function createCodexEngine({
   bwrapBin = DEFAULT_BWRAP_BIN,
   userBase = DEFAULT_USER_BASE,
   onSubagentEvent: onGlobalSubagentEvent = null,
+  onSessionTitle = null,
 } = {}) {
   /** @type {Map<string, object>} owner -> persistent codex app-server client */
   const clients = new Map();
@@ -686,6 +687,10 @@ export function createCodexEngine({
   }
 
   function handleServerNotification(client, method, params) {
+    if (method === "thread/name/updated") {
+      onSessionTitle?.(client.owner, params.threadId, params.threadName);
+      return;
+    }
     if (method === "thread/started" && params.thread) {
       const sub = extractCodexSubagentFromThread(params.thread);
       if (sub) {

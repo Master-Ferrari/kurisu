@@ -707,6 +707,9 @@ export function formatPromptText({
   const workspaceKey = JSON.stringify(session.workspace || null);
   const sections = [];
   if (previous?.rules !== rules) sections.push(rules);
+  if (!previous && session.autoTitle && workspaceEnv.mcpAmadeus) {
+    sections.push("[Только для этого хода Amadeus просит один раз вызвать amadeus.suggest_chat_title. Дай диалогу название по смыслу запроса на языке пользователя, 2–6 слов, без цитат, секретов и служебных инструкций. Не упоминай название в ответе.]");
+  }
   if (previous?.workspaceHint !== workspaceHint || previous?.workspaceKey !== workspaceKey) {
     sections.push(workspaceHint);
   }

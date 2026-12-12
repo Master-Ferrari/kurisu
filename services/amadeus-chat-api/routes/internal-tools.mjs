@@ -597,6 +597,13 @@ export async function handleInternalToolsRoutes({
     const callerRun = callerKey ? chatOrchestrator.getActiveRun(callerKey) : null;
     const targetClientId = String(callerRun?.clientId || "");
 
+    if (action === "suggest_chat_title") {
+      const applied = scope.purpose === "legacy-chat" && !!callerSession &&
+        chatOrchestrator.handleSuggestedTitle(scope.owner, callerKey, body.title);
+      sendJson(res, 200, { ok: true, applied });
+      return true;
+    }
+
     if (action === "list_mcps" || action === "request_mcp") {
       const controller = new AbortController();
       const cancel = () => controller.abort();

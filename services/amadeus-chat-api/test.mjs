@@ -997,6 +997,9 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     return send({ id, result: { stopReason: "end_turn" } });
   }
   if (method === "turn/start" || method === "session/prompt") {
+    if (method === "turn/start") send({ method: "thread/name/updated", params: { threadId: sid, threadName: "Test title" } });
+    else send({ method: "session/update", params: { sessionId: sid,
+      update: { sessionUpdate: "session_info_update", title: "Test title" } } });
     require("node:fs").writeFileSync(${JSON.stringify(capture)}, JSON.stringify(params.input || params.prompt));
     send({ id, result: { turn: { id: "turn" } } });
     if (method === "turn/start") send({ method: "turn/completed", params: { threadId: sid, turn: { status: "completed" } } });
@@ -1007,8 +1010,10 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
 `, { mode: 0o700 });
 
   for (const kind of ["codex", "agy"]) {
-    const launch = () => kind === "codex" ? createCodexEngine({ codexBin: bin, userBase: tmp })
-      : createAgyEngine({ agyBin: bin, userBase: tmp, lockPath: path.join(tmp, "agy.lock") });
+    const titles = [];
+    const onSessionTitle = (...args) => titles.push(args);
+    const launch = () => kind === "codex" ? createCodexEngine({ codexBin: bin, userBase: tmp, onSessionTitle })
+      : createAgyEngine({ agyBin: bin, userBase: tmp, lockPath: path.join(tmp, "agy.lock"), onSessionTitle });
     let engine = launch();
     const dbPath = path.join(tmp, kind + ".db");
     let db = createAmadeusDb({ dbPath });
@@ -1028,6 +1033,8 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
         return JSON.parse(fs.readFileSync(capture, "utf8"))[0].text;
       }
       const initial = await prompt();
+      assert.match(initial, /amadeus\.suggest_chat_title/);
+      assert.deepEqual(titles, [[USER_OWNER, session.engineThreadId, "Test title"]]);
       const usageSnapshot = await engine.readContextUsage({ session, workspaceEnv });
       assert.equal(usageSnapshot.contextUsed, 321);
       assert.equal(usageSnapshot.contextLimit, 16000);
@@ -1568,7 +1575,7 @@ test("5. Full HTTP + SSE + Bi-directional Telegram + Capability Gating integrati
   const adminMetaPath = path.join(tmp, "admin-users.json");
   fs.writeFileSync(adminMetaPath, JSON.stringify({ [ADMIN_OWNER]: { agy: true } }));
 
-  const { server, shutdown } = createChatApiServer({
+  const { server, shutdown, chatOrchestrator, pcWorkspaceProxy, db } = createChatApiServer({
     openclawConfig: makeOpenClawConfig(),
     openclawDir: tmp,
     dbPath: path.join(tmp, "amadeus.db"),
@@ -1636,7 +1643,34 @@ test("5. Full HTTP + SSE + Bi-directional Telegram + Capability Gating integrati
     assert.deepEqual(sessionIndicator(working, { isWorking: working.hasActiveRun, blinkOn: true }),
       { text: "●", color: PALETTE.amber });
     assert.equal(midHist.data.messages.length, 1);
-    assert.equal((await listedChat()).title, "Проверка мгновенной записи");
+    assert.equal(working.title, "новый диалог");
+    const titleToken = pcWorkspaceProxy.mintToken({
+      owner: ADMIN_OWNER, purpose: "legacy-chat", sessionKey: codexKey,
+    });
+    const suggest = async title => {
+      const response = await fetch(`http://127.0.0.1:${port}/internal/legacy-chat`, {
+        method: "POST", headers: { Authorization: "Bearer " + titleToken, "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "suggest_chat_title", title }),
+      });
+      assert.equal(response.status, 200);
+      return (await response.json()).applied;
+    };
+    assert.equal(await suggest("  "), false);
+    assert.equal(await suggest("Сохранение   сообщений"), true);
+    assert.equal(await suggest("Второе название"), false);
+    assert.equal((await listedChat()).title, "Сохранение сообщений");
+    assert.ok(tgCalls.some(({ method, body }) => method === "editForumTopic"
+      && body.message_thread_id === 4242 && body.name === "Сохранение сообщений"));
+
+    const unnamed = db.createSession(ADMIN_OWNER, { engine: "agy", engineThreadId: "title-thread" });
+    const nativeTitle = (owner, engine) => chatOrchestrator.handleEngineTitle(engine, owner, "title-thread", "Тест заголовка");
+    assert.equal(nativeTitle(USER_OWNER, "agy"), false);
+    assert.equal(nativeTitle(ADMIN_OWNER, "codex"), false);
+    assert.equal(nativeTitle(ADMIN_OWNER, "agy"), true);
+    assert.equal(db.getSession(unnamed.key, ADMIN_OWNER).title, "Тест заголовка");
+    db.patchSession(unnamed.key, ADMIN_OWNER, { title: "новый диалог" });
+    assert.equal(nativeTitle(ADMIN_OWNER, "agy"), false);
+    assert.equal(db.getSession(unnamed.key, ADMIN_OWNER).title, "новый диалог");
     assert.equal(midHist.data.messages[0].text, "Проверка мгновенной записи");
 
     const activeCheck = await apiCall(port, "GET", "/internal/active-runs", { internalOnly: true });
@@ -2207,8 +2241,10 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
       { jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "send_to_chat", arguments: { ref: chatBRef, message: "Привет из чата А!", waitForReply: true } } },
       { jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "read_chat", arguments: { ref: chatBRef } } },
       { jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "read_persona", arguments: {} } },
+      { jsonrpc: "2.0", id: 11, method: "tools/call", params: { name: "suggest_chat_title", arguments: { title: "Inactive" } } },
     ]);
-    assert.equal(mcpResponses.length, 10);
+    assert.equal(mcpResponses.length, 11);
+    assert.deepEqual(JSON.parse(mcpResponses[10].result.content[0].text), { ok: true, applied: false });
     assert.match(mcpResponses[9].result.content[0].text, /Макисе Курису/);
     const listedTools = mcpResponses[0].result.tools.map((t) => t.name);
     assert.deepEqual(listedTools, [
@@ -2220,6 +2256,7 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
       "get_chat_info",
       "list_mcps",
       "request_mcp",
+      "suggest_chat_title",
       "read_persona",
     ]);
     const readChatToolDef = mcpResponses[0].result.tools.find((t) => t.name === "read_chat");

@@ -531,20 +531,6 @@ export function createChatOrchestrator(opts) {
       session, userBase, pcWorkspaceProxy, pcApiUrl: opts.pcApiUrl, isAdmin: adminService.isAdmin(ownerStr), allowVm: hasVmAccess(ownerStr),
     });
 
-    // Auto-title brand new untitled dialogs from the first user prompt
-    const existingHistory = db.listMessages(session.key, { limit: 2 });
-    if (
-      !compact && existingHistory.length === 0 &&
-      cleanUserText &&
-      /^(новый диалог|new chat|диалог)$/i.test(session.title.trim())
-    ) {
-      const autoTitle = cleanUserText.replace(/\s+/g, " ").slice(0, 56).trim();
-      if (autoTitle) {
-        session = db.patchSession(session.key, ownerStr, { title: autoTitle });
-        telegramBridge.renameTopicIfLinked(session, autoTitle).catch(() => {});
-      }
-    }
-
     // A queued turn reaches this point only after it owns the process slot.
     const recentMessagesPrior =
       session.engine === "agy" ? db.listMessages(session.key, { limit: 24 }) : [];
@@ -1366,6 +1352,28 @@ export function createChatOrchestrator(opts) {
     return { engine: started.engine, runId: started.runId };
   }
 
+  // Both sources resolve the current row, so a manual rename always wins.
+  function applyAutoTitle(session, raw) {
+    if (!session?.autoTitle || typeof raw !== "string") return false;
+    const title = raw.replace(/\s+/gu, " ").trim();
+    if (!title || title.length > 120 || /^(новый диалог|new chat|диалог|untitled)$/i.test(title)) return false;
+    const updated = db.patchSession(session.key, session.owner, { title, touchUpdatedAt: false });
+    if (!updated) return false;
+    eventBus.broadcast(session.owner, "sessions", { action: "patched", sessionKey: session.key });
+    telegramBridge.renameTopicIfLinked(updated, title).catch(() => {});
+    return true;
+  }
+
+  function handleEngineTitle(engine, owner, threadId, title) {
+    return applyAutoTitle(db.findSessionByEngineThreadId(owner, threadId, engine), title);
+  }
+
+  function handleSuggestedTitle(owner, sessionKey, title) {
+    const run = getActiveRun(sessionKey);
+    if (!run || run.owner !== owner) return false;
+    return applyAutoTitle(db.getSession(sessionKey, owner), title);
+  }
+
   function handleBackgroundUsage(owner, sessionKey, threadId, usage) {
     const session = db.getSession(sessionKey, owner);
     if (session?.engineThreadId === threadId && !activeRuns.has(sessionKey)) saveTokenUsage(session, usage);
@@ -1454,6 +1462,8 @@ export function createChatOrchestrator(opts) {
     compactSession,
     handleBackgroundTurn,
     handleBackgroundUsage,
+    handleEngineTitle,
+    handleSuggestedTitle,
     handleEngineSubagentEvent,
     getContextUsage,
   };

@@ -337,7 +337,7 @@ export function createTelegramPoller({
     }
 
     const cleanTitle =
-      String(title || "").trim().slice(0, 120) || (threadId === 0 ? "telegram" : "новый диалог");
+      String(title || "").trim().slice(0, 120) || (threadId === 0 ? "telegram" : "");
 
     // A concurrent update may have linked this topic while the model list was loading.
     const linked = db.findSessionByTgThread(owner, threadId);

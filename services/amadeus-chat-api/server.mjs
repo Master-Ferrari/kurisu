@@ -227,12 +227,14 @@ export function createChatApiServer({
     customCodexEngine ||
     createCodexEngine({
       userBase,
+      onSessionTitle: (...args) => orchestratorRef?.handleEngineTitle("codex", ...args),
       onSubagentEvent: (evt) => orchestratorRef?.handleEngineSubagentEvent?.(evt),
     });
   const agyEngine =
     customAgyEngine ||
     createAgyEngine({
       userBase,
+      onSessionTitle: (...args) => orchestratorRef?.handleEngineTitle("agy", ...args),
       onBackgroundTurn: (bg) => orchestratorRef?.handleBackgroundTurn(bg),
       onBackgroundUsage: (...args) => orchestratorRef?.handleBackgroundUsage(...args),
     });

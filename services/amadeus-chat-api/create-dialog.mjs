@@ -111,10 +111,9 @@ export async function createDialog({
         ? false
         : Boolean(baseDefs?.autoApprove);
 
-  const title = String(body.title || "новый диалог").trim().slice(0, 120) || "новый диалог";
   let session = db.createSession(owner, {
     engine,
-    title,
+    title: body.title,
     model: defaultModel,
     thinkingLevel,
     projectId: project ? project.id : "",

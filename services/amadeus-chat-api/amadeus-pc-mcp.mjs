@@ -1131,6 +1131,15 @@ const ACTIVE_TOOLS = ONLY_PLUGINS
           },
         },
         {
+          name: "suggest_chat_title",
+          annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+          description: "Suggest a short title for this untitled chat only when requested by Amadeus. Never renames an already titled chat.",
+          inputSchema: {
+            type: "object", required: ["title"], additionalProperties: false,
+            properties: { title: { type: "string", minLength: 1, maxLength: 120 } },
+          },
+        },
+        {
           name: "read_persona",
           description: "Read Kurisu’s character and speech guide.",
           annotations: { readOnlyHint: true, openWorldHint: false },
@@ -1315,7 +1324,9 @@ rl.on("line", (line) => {
           send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: guide }] } });
           return;
         }
-        if (name === "update_steps") {
+        if (name === "suggest_chat_title") {
+          payload = await callLegacyChatBridge({ action: name, title: args.title }, 5000, { signal: reqAc.signal });
+        } else if (name === "update_steps") {
           const valid = Array.isArray(args.steps) && args.steps.length > 0 && args.steps.every(
             step => typeof step?.title === "string" && step.title.trim() && ["pending", "in_progress", "done"].includes(step.status)
           );

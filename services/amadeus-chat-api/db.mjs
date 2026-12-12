@@ -419,7 +419,9 @@ export function createAmadeusDb({ dbPath }) {
       engine,
       // Keep UI `source` backwards-compatible (`'agy'` vs `'openclaw'` for cdx badge)
       source: engine === "agy" ? "agy" : "openclaw",
-      title: row.title,
+      // Empty storage distinguishes auto naming from a literal "новый диалог".
+      title: row.title || "новый диалог",
+      autoTitle: !row.title,
       model: row.model || "",
       thinkingLevel: row.thinking_level || "medium",
       projectId: row.project_id || "",
@@ -517,7 +519,7 @@ export function createAmadeusDb({ dbPath }) {
     owner,
     {
       engine = "codex",
-      title = "новый диалог",
+      title = "",
       model = "",
       thinkingLevel = "medium",
       projectId = "",
@@ -539,7 +541,7 @@ export function createAmadeusDb({ dbPath }) {
     const id = crypto.randomBytes(8).toString("hex");
     const sessionKey = `v3:${normEngine}:${ownerStr}:${id}`;
     const now = Date.now();
-    const cleanTitle = String(title || "новый диалог").trim().slice(0, 120) || "новый диалог";
+    const cleanTitle = String(title || "").trim().slice(0, 120);
     const cleanWs = normalizeWorkspaceSpec(workspace);
     const cleanMcps = normalizeSessionMcps(mcps);
     const validTgTid = normalizeTgThreadId(tgThreadId);

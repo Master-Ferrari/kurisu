@@ -245,6 +245,7 @@ export function createAgyEngine({
   userBase = DEFAULT_USER_BASE,
   onBackgroundTurn = null,
   onBackgroundUsage = null,
+  onSessionTitle = null,
 } = {}) {
   const queue = new AgyProcessQueue(lockPath, 3);
   const usageQueue = new AgyProcessQueue(queue.lockPath + ".usage");
@@ -490,6 +491,10 @@ export function createAgyEngine({
           if (turn) turn.onTokenUsage?.(loaded.usage);
           else onBackgroundUsage?.(client.owner, loaded.sessionKey, acpSid, loaded.usage);
         }
+        return;
+      }
+      if (update.sessionUpdate === "session_info_update") {
+        if (!loaded.loading) onSessionTitle?.(client.owner, acpSid, update.title);
         return;
       }
       if (loaded.loading) return;
