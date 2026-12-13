@@ -324,6 +324,7 @@ test("unrestricted JS plugin runtime hot-reloads, cleans up hooks, targets sende
     assert.equal(copiedPrompts.length, 2);
     assert.equal(copiedPrompts[0], PLUGIN_AGENT_PROMPT);
     assert.match(PLUGIN_AGENT_PROMPT, /read_plugin_guide/);
+    assert.match(PLUGIN_AGENT_PROMPT, /веб-справку.*FrameMono/i);
     assert.match(PLUGIN_AGENT_PROMPT, /apply_plugin/);
     assert.match(PLUGIN_AGENT_PROMPT, /publish_plugin/);
 
@@ -483,6 +484,8 @@ test("internal amadeus MCP plugin commands: read_plugin_guide, apply_plugin, pub
   assert.ok(mcpA && mcpB);
   assert.equal(mcpA.envMap.AMADEUS_ONLY_PLUGINS, "1");
   assert.match(envA.workspaceHint, /Встроенные MCP-серверы Amadeus: plugins/);
+  assert.match(envA.workspaceHint, /read_plugin_guide/);
+  assert.match(envA.workspaceHint, /FrameMono/);
 
   // Built-in plugins MCP initializes as "plugins" and exposes plugin + read-only client source tools
   const initPluginsRes = await callAmadeusMcp(mcpA, [
@@ -622,7 +625,18 @@ test("internal amadeus MCP plugin commands: read_plugin_guide, apply_plugin, pub
     },
   ]);
 
-  assert.match(responsesA[0].result.content[0].text, /apply_plugin/);
+  const guideText = responsesA[0].result.content[0].text;
+  assert.match(guideText, /public\/framemono-guide\.html/);
+  assert.match(guideText, /## 01 · окна — одно окно · одна задача/);
+  assert.match(guideText, /## 08 · палитра — один фон · четыре тона/);
+  assert.match(guideText, /## 09 · кнопки — цвет задаёт окружение/);
+  assert.match(guideText, /## 16 · брайль — движение в одной или двух ячейках/);
+  assert.match(guideText, /\*\*В Amadeus:\*\*/);
+  assert.match(guideText, /apply_plugin/);
+  assert.match(guideText, /amadeus\.mcp\.register/);
+  assert.match(guideText, /amadeus\.webview/);
+  assert.equal(guideText.includes("PALETTE.positive"), false);
+  assert.equal(guideText.includes("normalizeButtonColorsAndBounds"), false);
   const applyRes = JSON.parse(responsesA[1].result.content[0].text);
   assert.equal(applyRes.ok, true);
   assert.equal(applyRes.applied, true);

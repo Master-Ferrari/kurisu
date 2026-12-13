@@ -6,7 +6,7 @@ import { actionButton } from './ui-actions.js';
 
 export const PLUGIN_AGENT_PROMPT = [
   'для создания и доработки клиентских плагинов Amadeus используй встроенный MCP-сервер `plugins`:',
-  '- `read_plugin_guide` — сначала прочитай гайд по архитектуре, `window.Amadeus`, правилам UI и публикации;',
+  '- `read_plugin_guide` — сначала изучи веб-справку (вики) интерфейса FrameMono и Amadeus, API `window.Amadeus` и правила публикации и по возможности следуй её принципам;',
   '- `list_client_files` / `read_client_file` / `search_client_code` — чтение и поиск по исходникам клиента (`public/`);',
   '- `list_plugins` — список опубликованных плагинов (с `id` вернёт исходный JS-код);',
   '- `install_local_plugin` — установить код только на моё устройство для отладки без публикации;',

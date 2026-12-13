@@ -16,6 +16,7 @@ import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import readline from "node:readline";
+import vm from "node:vm";
 
 const PC_API_URL = String(process.env.AMADEUS_PC_API_URL || "").trim();
 const PC_TOKEN = String(process.env.AMADEUS_PC_TOKEN || "").trim();
@@ -145,6 +146,7 @@ const STATIC_CLIENT_SOURCE_FILES = [
   "manifest.json",
   "midi.js",
   "modules/artifacts-pane.js",
+  "modules/composer-header.js",
   "modules/console-favorites.js",
   "modules/console-pane.js",
   "modules/console-view.js",
@@ -163,12 +165,20 @@ const STATIC_CLIENT_SOURCE_FILES = [
   "modules/pane-layout.js",
   "modules/pane-sheet.js",
   "modules/pc-approval.js",
+  "modules/plugin-access.js",
+  "modules/plugin-local.js",
+  "modules/plugin-mcp.js",
   "modules/plugin-runtime.js",
+  "modules/plugin-services.js",
+  "modules/plugin-webview.js",
   "modules/plugins-pane.js",
   "modules/projects-modals.js",
   "modules/radio.js",
+  "modules/sidebar-navigation.js",
   "modules/speech.js",
   "modules/subagents-modal.js",
+  "modules/ui-actions.js",
+  "modules/web-artifacts.js",
   "modules/workspace.js",
   "styles.css",
   "sw.js",
@@ -233,6 +243,117 @@ function fetchLocalClientAssetText(relFile) {
     req.on("error", () => resolve(null));
     req.end();
   });
+}
+
+function extractFramemonoGuideChapters(html) {
+  if (typeof html !== "string" || !html) return null;
+  const match = /\bconst\s+chapters\s*=\s*\[/.exec(html);
+  if (!match) return null;
+  const start = match.index + match[0].length - 1;
+  let depth = 0;
+  let quote = "";
+  let inLineComment = false;
+  let inBlockComment = false;
+  let end = -1;
+  for (let i = start; i < html.length; i++) {
+    const ch = html[i];
+    const next = html[i + 1];
+    if (inLineComment) {
+      if (ch === "\n") inLineComment = false;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === "*" && next === "/") {
+        inBlockComment = false;
+        i++;
+      }
+      continue;
+    }
+    if (quote) {
+      if (ch === "\\") {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      inLineComment = true;
+      i++;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      inBlockComment = true;
+      i++;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "[") {
+      depth++;
+    } else if (ch === "]") {
+      depth--;
+      if (depth === 0) {
+        end = i + 1;
+        break;
+      }
+    }
+  }
+  if (end <= start) return null;
+  const literal = html.slice(start, end);
+  try {
+    const parsed = vm.runInNewContext(`(${literal})`, Object.create(null), { timeout: 250 });
+    return Array.isArray(parsed) && parsed.length > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function formatFramemonoGuideMarkdown(chapters) {
+  const sections = [
+    "# Веб-справка (вики) интерфейса FrameMono и Amadeus",
+    "",
+    "Источник истины: `public/framemono-guide.html` (`/app/framemono-guide.html`).",
+    "**Обязательно изучи все разделы этой вики перед созданием или доработкой плагина и по возможности следуй её принципам.**",
+    "Полные интерактивные примеры и верстку демонстраций можно дополнительно посмотреть через `read_client_file({ path: \"framemono-guide.html\" })`.",
+  ];
+  chapters.forEach((ch, idx) => {
+    const num = String(idx + 1).padStart(2, "0");
+    const name = String(ch?.name || ch?.id || num).trim();
+    const title = String(ch?.title || "").trim();
+    sections.push("", `## ${num} · ${name}${title ? ` — ${title}` : ""}`);
+    if (ch?.lead) sections.push("", String(ch.lead).trim());
+    if (ch?.rule) sections.push("", `**Правило:** ${String(ch.rule).trim()}`);
+    if (ch?.detail) sections.push("", `**Детали:** ${String(ch.detail).trim()}`);
+    if (ch?.actual) sections.push("", `**В Amadeus:** ${String(ch.actual).trim()}`);
+    if (ch?.source) sections.push("", `**Исходники:** \`${String(ch.source).trim()}\``);
+    if (ch?.code) {
+      sections.push("", "```js", String(ch.code).trim(), "```");
+    }
+  });
+  return sections.join("\n");
+}
+
+async function loadFramemonoGuideHtml() {
+  try {
+    const localHtml = await fs.readFile(new URL("./public/framemono-guide.html", import.meta.url), "utf8");
+    if (localHtml) return localHtml;
+  } catch {}
+  return await fetchLocalClientAssetText("framemono-guide.html");
+}
+
+async function buildPluginGuideText() {
+  const [guideHtml, apiGuide] = await Promise.all([
+    loadFramemonoGuideHtml(),
+    fs.readFile(new URL("./persona/plugins.md", import.meta.url), "utf8").catch(() => ""),
+  ]);
+  const chapters = extractFramemonoGuideChapters(guideHtml);
+  const wikiSection = chapters
+    ? formatFramemonoGuideMarkdown(chapters)
+    : "# Веб-справка (вики) интерфейса FrameMono и Amadeus\n\nПрочитай `public/framemono-guide.html` через `read_client_file` перед созданием плагина и следуй её принципам.";
+  return [wikiSection, apiGuide.trim()].filter(Boolean).join("\n\n---\n\n");
 }
 
 async function fallbackListClientFiles(relPath = ".") {
@@ -952,8 +1073,8 @@ const INTER_CHAT_TOOLS = [
 
 const LOCAL_PLUGIN_FIELDS = {
   id: { type: "string", description: "Plugin slug id (2..40 chars: a-z, 0-9, -, _)." },
-  name: { type: "string", description: "Display name (lowercase or ALL CAPS, no parentheses)." },
-  description: { type: "string", maxLength: 2000, description: "Plain text for the plugin browser. Lowercase or ALL CAPS, no brackets. Omit on updates to keep the description." },
+  name: { type: "string", description: "Display name (lowercase; proper nouns Amadeus and Kurisu allowed, no parentheses or brackets)." },
+  description: { type: "string", maxLength: 2000, description: "Plain text for the plugin browser. Lowercase (Amadeus and Kurisu allowed), no brackets. Omit on updates to keep the description." },
   enabled: { type: "boolean", description: "Whether the plugin is active after applying (default true)." },
 };
 
@@ -961,7 +1082,7 @@ const PLUGIN_TOOLS = [
   {
     name: "read_plugin_guide",
     description:
-      "Read Amadeus client plugin architecture, window.Amadeus hooks, UI style rules, and publication rules. Always read this before creating, testing, or publishing a client plugin.",
+      "Read the official FrameMono & Amadeus UI web wiki (public/framemono-guide.html) together with the Amadeus client plugin API, window.Amadeus hooks, and publication rules. Always study this wiki before creating, testing, or publishing a client plugin and follow its principles wherever possible.",
     annotations: { readOnlyHint: true, openWorldHint: false },
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
@@ -1013,8 +1134,8 @@ const PLUGIN_TOOLS = [
       additionalProperties: false,
       properties: {
         id: { type: "string", description: "Plugin slug id (2..40 chars: a-z, 0-9, -, _)." },
-        name: { type: "string", description: "Display name (lowercase or ALL CAPS, no parentheses)." },
-        description: { type: "string", maxLength: 2000, description: "Plain text for the plugin browser. Explain what the plugin does and how to use it. Lowercase or ALL CAPS, no brackets. Omit on updates to keep the description." },
+        name: { type: "string", description: "Display name (lowercase; proper nouns Amadeus and Kurisu allowed, no parentheses or brackets)." },
+        description: { type: "string", maxLength: 2000, description: "Plain text for the plugin browser. Explain what the plugin does and how to use it. Lowercase (Amadeus and Kurisu allowed), no brackets. Omit on updates to keep the description." },
         code: { type: "string", description: "Full ES module JS code." },
         apply: { type: "boolean", description: "Also apply the published version on the user's current client device (default true)." },
       },
@@ -1337,7 +1458,7 @@ rl.on("line", (line) => {
           return;
         }
         if (name === "read_plugin_guide") {
-          const guide = await fs.readFile(new URL("./persona/plugins.md", import.meta.url), "utf8");
+          const guide = await buildPluginGuideText();
           send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: guide }] } });
           return;
         }

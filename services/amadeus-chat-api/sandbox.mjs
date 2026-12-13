@@ -472,8 +472,11 @@ export function resolveExecutionWorkspace({
     }
     if (attachedBuiltins.length > 0) {
       const roNote = session.readOnly ? " (READ-ONLY: избегай изменяющих вызовов)" : "";
+      const wikiHint = attachedBuiltins.includes("plugins")
+        ? " Перед созданием или доработкой плагинов вызови read_plugin_guide, изучи веб-справку (вики) интерфейса FrameMono и Amadeus и по возможности следуй её принципам."
+        : "";
       hintParts.push(
-        `[Встроенные MCP-серверы Amadeus: ${attachedBuiltins.join(", ")}${roNote}.]`
+        `[Встроенные MCP-серверы Amadeus: ${attachedBuiltins.join(", ")}${roNote}.${wikiHint}]`
       );
     }
   }
@@ -678,6 +681,10 @@ export function buildSandboxSpawn({
   const personaDir = path.join(__dirname, "persona");
   if (fs.existsSync(personaDir) && !isAlreadyMounted(personaDir)) {
     args.push("--ro-bind", personaDir, personaDir);
+  }
+  const framemonoGuideFile = path.join(__dirname, "public", "framemono-guide.html");
+  if (fs.existsSync(framemonoGuideFile) && !isAlreadyMounted(framemonoGuideFile)) {
+    args.push("--ro-bind", framemonoGuideFile, framemonoGuideFile);
   }
 
   for (const mount of repoMounts(ownerRoot, extraBindDirs)) {
