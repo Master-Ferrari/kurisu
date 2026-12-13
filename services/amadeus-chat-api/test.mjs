@@ -95,6 +95,55 @@ test("model menus mark the resolved selection and preserve explicit choices", as
   }
 });
 
+test("composer menus open up, fit narrow frames and target the original session", async () => {
+  const { paneComposer, composerMenus } = await import("./public/modules/composer-header.js");
+  const models = [
+    { id: "openai/gpt-6.3-astra", thinkingOptions: ["low", "persistent"] },
+    { id: "openai/other", thinkingOptions: ["high"] },
+    { id: "agy/gemini-4-neon", thinkingOptions: ["low", "high"] },
+  ];
+  const pane = { rightView: "chat", activeKey: "first", models, thinking: "persistent" };
+  const session = { key: "first", model: models[0].id };
+  const header = paneComposer(pane, session, false, false, false, models[0].thinkingOptions);
+  const calls = [];
+  const menus = width => composerMenus(header, session, models, { width, x: 4, y: 9 }, (...args) => calls.push(args));
+  for (const width of [18, 26, 42, 80]) {
+    const [model, dot, effort] = menus(width);
+    assert.ok(model.openUp && effort.openUp);
+    assert.equal(model.x + model.width, dot.x);
+    assert.equal(dot.x + 1, effort.x);
+    assert.ok(effort.x + effort.width <= 4 + width - 2);
+  }
+  const [model, , effort] = menus(80);
+  assert.deepEqual(model.options.map(o => o.text), ["● gpt-6.3-astra", "  other"]);
+  assert.deepEqual(effort.options.map(o => o.text), ["  low", "● persistent"]);
+  pane.activeKey = "second";
+  model.options[1].onActivate();
+  effort.options[0].onActivate();
+  assert.deepEqual(calls, [[{ model: "openai/other", thinkingLevel: "high" }, "first"], [{ thinkingLevel: "low" }, "first"]]);
+  const agy = { engine: "agy", key: "second", model: models[2].id };
+  const next = paneComposer(pane, agy, false, false, false, models[2].thinkingOptions);
+  assert.deepEqual(composerMenus(next, agy, models, { width: 80, x: 0 })[0].options.map(o => o.text), ["● gemini-4-neon"]);
+});
+
+test("static headers and plugin hints follow the active pane", async () => {
+  const { paneComposer, applyPluginComposer } = await import("./public/modules/composer-header.js");
+  const pane = { rightView: "chat", activeKey: "self" };
+  assert.equal(paneComposer(pane, {}, true).title, "самочат");
+  assert.equal(paneComposer(pane, {}, false, true).title, "архив");
+  assert.equal(paneComposer({ rightView: "console" }).title, "консоль");
+  const browser = paneComposer({ rightView: "plugin:browser", pluginTitle: "браузер" });
+  assert.equal(browser.title, "браузер");
+  const box = { id: "box-composer", width: 32 };
+  const input = { id: "composer", disabled: true };
+  const items = [box, input, { type: "pane", active: false, composer: { ...browser, title: "другое" } },
+    { type: "pane", active: true, composer: { ...browser, title: "(браузер)", placeholder: "адрес вверху" } }];
+  applyPluginComposer(items);
+  assert.equal(box.title, "браузер");
+  assert.equal(input.placeholder, "адрес вверху");
+  assert.equal(input.disabled, true);
+});
+
 test("codex gpt-6.3-astra defaults and persistent reasoning effort", async () => {
   assert.equal(normalizeEffort("persistent"), "persistent");
   assert.equal(normalizeEffort("ultra"), "ultra");

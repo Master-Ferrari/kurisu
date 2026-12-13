@@ -2680,7 +2680,7 @@ export class FrameMono {
         availAbove = visAbove;
       }
     }
-    const openUp = availBelow < wantRows && availAbove > availBelow;
+    const openUp = item.openUp ? availAbove > 0 : availBelow < wantRows && availAbove > availBelow;
     const visibleRows = openUp
       ? Math.max(1, Math.min(wantRows, availAbove))
       : Math.max(1, Math.min(wantRows, Math.max(1, availBelow)));

@@ -293,7 +293,7 @@ export default function (amadeus) {
     onSecondaryActivate?: () => {}, // правый/средний клик (например открытие в новом сплит-окне)
   }
   ```
-- **Выпадающее меню**: `{ id, type: 'menu', x, y, text: '[меню ▾]', compact?: true, buttonSurface?, options: [{ text: 'пункт', intent?, disabled?, onActivate: () => {} }] }`
+- **Выпадающее меню**: `{ id, type: 'menu', x, y, text: '[меню ▾]', compact?: true, openUp?: true, buttonSurface?, options: [{ text: 'пункт', intent?, disabled?, onActivate: () => {} }] }`
 - **Однострочное поле ввода**:
   ```js
   {
@@ -409,7 +409,27 @@ function injectSidebarWindowButton(amadeus, items, { id, label, isActive, onOpen
 }
 ```
 
-### 5.2. Полноценный вид окна в мультиоконности + поле ввода между разделителями в шапке
+### 5.2. Поле ввода активного окна
+
+У каждого видимого окна есть `paneItem.composer`. Во время `amadeus.onDraw` он описывает заголовок `title`, подсказку `placeholder` и тип `kind`. Внизу экрана одна общая рамка `box-composer`. Она показывает данные активного окна даже при нескольких открытых сплитах.
+
+- `llm` — модель и усердие. Amadeus сам рисует два меню вверх на верхней грани рамки. Не перекрывай их. Для собственных меню FrameMono можно указать `openUp: true`.
+- `static` — простая подпись, например «самочат» или «консоль».
+- `plugin` — простая подпись из `pane.pluginTitle` или идентификатора вида. Для каждого своего окна можно менять текст при каждой отрисовке. Пиши в нижнем регистре без скобок, хост сам обрежет длинное название. Поле остаётся заблокированным, смена подсказки не подключает отправку.
+
+Пример для браузера внутри `onDraw` при обходе окон. Проверь принадлежность окна до изменения данных. Не меняй общую рамку напрямую и не вызывай `draw()` из этого обработчика.
+
+```js
+for (const pane of amadeus.panes.values()) {
+  if (pane.rightView !== VIEW_ID) continue;
+  const item = items.find(i => i.id === 'pane-' + pane.paneId);
+  if (item?.composer?.kind !== 'plugin') continue;
+  item.composer.title = 'браузер';
+  item.composer.placeholder = 'введи адрес в шапке окна';
+}
+```
+
+### 5.2.1. Полноценный вид окна в мультиоконности + поле ввода между разделителями в шапке
 
 Храни состояние каждого тайлового окна отдельно по `pane.paneId` (чтобы в сплите могли одновременно работать 2–4 независимых экземпляра окна!), а имя вида задавай с префиксом `'plugin:<id>'`:
 
@@ -427,7 +447,7 @@ function paneState(paneId) {
 function openWindowInPane(pane = amadeus.state) {
   if (!pane) return;
   pane.narrowSidebarOpen = false;
-  pane.pluginTitle = 'браузер'; // используется в режиме раскладки [добавить окно] и в aria-label
+  pane.pluginTitle = 'браузер'; // подпись поля ввода, название окна и aria-label
   pane.navigation?.visit(VIEW_ID);
   pane.rightView = VIEW_ID;
   amadeus.savePaneLayout?.();

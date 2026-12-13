@@ -1,3 +1,4 @@
+import { applyPluginComposer, composerMenus, paneComposer, viewTitle } from './modules/composer-header.js';
 import { selectedEffort } from './modules/model-selection.js';
 import { MIN_WINDOW_WIDTH, PaneLayout } from './modules/pane-layout.js';
 import { deliverPcApproval } from './modules/pc-approval.js';
@@ -278,7 +279,7 @@ const panes = new Map();
 function createPane(id) {
   const local = {
     navigation: new PaneHistory(),
-    pluginAction: null, pluginDescriptionId: '',
+    pluginAction: null, pluginDescriptionId: '', pluginTitle: '',
     paneId: id, historyEpoch: 0, historyPolling: false, selection: null, hiddenScroll: null, messageBodyExpansion: new Map(),
     rightView: 'chat', // 'chat' | 'artifacts' | 'storage' | 'console'
     artifactsTab: 'media', // 'media' | 'files'
@@ -3405,6 +3406,12 @@ function buildPaneNavigation(pane, items) {
   return inset + 2;
 }
 
+function describeComposer(pane) {
+  const session = activeSession(pane);
+  return paneComposer(pane, session, isSelfChatActive(pane), isLegacySessionKey(pane.activeKey) || session?.legacy,
+    editingLayout, session && pane.rightView === 'chat' ? activeThinkingOptions(session) : []);
+}
+
 function buildPaneWorkspace(rect, consoleRects = null) {
   paneGeometry = layout.geometry(rect, editingLayout);
   const positions = paneDrag.panePositions(paneGeometry);
@@ -3418,11 +3425,7 @@ function buildPaneWorkspace(rect, consoleRects = null) {
     const chat = pane.rightView === 'chat';
     const builtinView = ['chat', 'console', 'storage', 'plugins', 'artifacts'].includes(pane.rightView);
     const title = chat ? (isSelfChatActive(pane) ? 'самочат' : activeSession(pane)?.title || '')
-      : pane.rightView === 'console' ? 'консоль'
-      : pane.rightView === 'storage' ? 'обзор сред'
-      : pane.rightView === 'plugins' ? 'плагины'
-      : pane.rightView === 'artifacts' ? 'артефакты'
-      : (pane.pluginTitle || String(pane.rightView || '').replace(/^plugin:/, ''));
+      : viewTitle(pane);
     const nav = [];
     const headerInset = editingLayout ? 0 : buildPaneNavigation(pane, nav);
     let content;
@@ -3471,7 +3474,7 @@ function buildPaneWorkspace(rect, consoleRects = null) {
       content.push({ id: 'pane-close', type: 'button', x: width - 4, y: Math.min(1, height - 1),
         width: 3, fullHitWidth: true, text: '[×]', label: 'закрыть окно', buttonSurface: 'header', intent: 'danger', onActivate: () => closePane(id) });
     }
-    items.push({ id: 'pane-' + id, type: 'pane', x, y, width, height, active, label: title || 'пустое окно', items: content,
+    items.push({ id: 'pane-' + id, type: 'pane', x, y, width, height, active, label: title || 'пустое окно', items: content, composer: describeComposer(pane),
       actionId: 'pane-close', inactive: !editingLayout && !active, locked: editingLayout, onActivate: () => activatePane(id) });
   }
   for (const divider of dividers) {
@@ -3905,25 +3908,23 @@ function buildMainItems() {
   if (!narrowSwap) {
     const composerStart = items.length;
 
-  // Keep the selection visible while typing or attaching files.
-  let composerTitle = '';
-  if (activeSessForLayout && showComposerSelfBtn && !editingLayout && !legacyComposerActive) {
-    const model = sessionModelId(activeSessForLayout, state).split('/').pop().replace(/^agy:/i, '');
-    const effort = effectiveThinking(state.thinking, activeSessForLayout);
-    composerTitle = model + ' · ' + effort;
-  }
-  items.push({
+  const header = items.find(item => item.type === 'pane' && item.active)?.composer ?? describeComposer(state);
+  const box = {
     id: 'box-composer',
     type: 'box',
     x: rightX,
     y: composerBoxY,
     width: rightW,
     height: composerBoxH,
-    title: composerTitle,
+    title: header.kind === 'llm' ? '' : fitText(header.title, rightW - 5, true),
     titleColor: PALETTE.muted,
     color: PALETTE.line,
     ...(hasAtts ? { dividers: [2] } : {}),
-  });
+  };
+  items.push(box);
+  if (header.kind === 'llm') {
+    items.push(...composerMenus(header, activeSessForLayout, state.models, box, patchActiveSession));
+  }
 
   if (legacyComposerActive) {
     let ly = composerBoxY + 1;
@@ -4039,16 +4040,10 @@ function buildMainItems() {
   const hasConsoleText = Boolean(state.console.inputText.trim());
   const vr = state.voiceRec;
   const textareaH = showVoiceBtn ? Math.max(1, composerRows - 1) : composerRows;
-  let composerHint = 'ввод недоступен';
-  if (consoleSelected && !editingLayout) {
-    composerHint = 'заготовить команду';
-  } else if (chatSelected && !editingLayout) {
-    composerHint = isSelfChatActive() ? 'написать' : 'ответить курису';
-    if (showComposerSelfBtn && activeSessForLayout) {
-      const hintWidth = inputW - 1;
-      const workspace = formatComposerWorkspace(activeSessForLayout.workspace, state.me?.devices);
-      composerHint += '\n' + fitText(workspace, hintWidth, true);
-    }
+  let composerHint = header.placeholder;
+  if (header.kind === 'llm') {
+    const workspace = formatComposerWorkspace(activeSessForLayout.workspace, state.me?.devices);
+    composerHint += '\n' + fitText(workspace, inputW - 1, true);
   }
 
   if (consoleFavsOpen) {
@@ -4693,6 +4688,7 @@ function draw() {
   const rawItems = state.screen === 'splash' ? buildSplashItems() : buildMainItems();
   coverPluginViews(Boolean(state.modal || visiblePairing() || state.screen !== 'main'));
   pluginRuntime.runDrawHooks(rawItems, { screen: state.screen, cols: state.cols, rows: state.rows });
+  applyPluginComposer(rawItems);
   const items = normalizeButtonColorsAndBounds(rawItems);
   const visible = new Set(items.filter(item => item.type === 'pane').map(item => item.id));
   for (const pane of panes.values()) {
