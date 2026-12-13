@@ -1798,17 +1798,19 @@ const branchDrag = installBranchDrag(frame, {
   mobile: isMobileClient(),
   sessions: () => state.sessions,
   redraw: draw,
-  async commit(sessionKey, parentKey) {
-    try {
-      await api('/app/api/sessions/branch', {
-        method: 'POST', body: JSON.stringify({ sessionKey, parentKey }),
-      });
-      await refreshSessions();
-    } catch (err) {
-      showNotice('ошибка перемещения: ' + err.message);
-    }
-  },
+  commit: setSessionParent,
 });
+
+async function setSessionParent(sessionKey, parentKey) {
+  try {
+    await api('/app/api/sessions/branch', {
+      method: 'POST', body: JSON.stringify({ sessionKey, parentKey }),
+    });
+    await refreshSessions();
+  } catch (err) {
+    showNotice('ошибка перемещения: ' + err.message);
+  }
+}
 
 const paneDrag = installPaneDrag(frame, {
   workspace: () => state.screen === 'main' && !state.modal && !visiblePairing() ? paneGeometry : null,
@@ -2406,6 +2408,13 @@ function buildSessionItems(innerW) {
       y++;
       return;
     }
+    if (connector) items.push({
+      id: `detach-${s.key}`, type: 'button', x: 0, y,
+      text: '[←]', label: `отделить подчат ${s.title}`,
+      bg: isActive ? PALETTE.activeBg : PALETTE.background,
+      hoverGroup: s.key, hoverOnly: true,
+      onActivate: () => setSessionParent(s.key, ''),
+    });
     const rowMenuX = Math.max(btnX + 2, innerW - 6);
     items.push({
       id: `spin-${s.key}`,
