@@ -3657,7 +3657,7 @@ function buildMainItems() {
     const searchRow = panelH > 10 ? 3 : 2;
     const createRow = gsOpen ? searchRow + 2 : 3;
     const sessTopOffset = createRow + 2;
-    const showWebArtifacts = state.me?.webArtifactsEnabled;
+    const showWebArtifacts = false; // Hidden from the sidebar during beta.
     const navCount = 4 + (showConsole ? 1 : 0) + (showWebArtifacts ? 1 : 0);
     const navStart = panelH - 1 - navCount;
     const scrollNavigation = navStart - 1 <= sessTopOffset;
