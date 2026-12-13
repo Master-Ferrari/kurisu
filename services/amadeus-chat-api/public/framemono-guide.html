@@ -14,6 +14,7 @@
 import { FrameMono, textWidth, wrapWords } from './framemono/index.js';
 import { PALETTE, THEMES, BRAILLE_SPINNER } from './modules/constants.js';
 import { formatBrailleHistogram } from './modules/radio.js';
+import { connectionTokens } from './modules/workspace.js';
 import { actionButton } from './modules/ui-actions.js';
 
 // Разделы описывают правила проекта. Привязки к исходникам вынесены отдельно.
@@ -32,7 +33,31 @@ const chapters = [
 // содержимое начинается в x = 1, y = 1`
   },
   {
-    id: 'header', name: 'шапка и рамка', title: 'что поставить над содержимым',
+    id: 'footer', name: 'шапка и футер', title: 'две строки на всё приложение',
+    lead: 'над окнами и под ними можно оставить по одной строке для всего приложения. шапка и футер занимают строго по одной строке каждый, даже на узком экране. у отдельного окна может быть своя шапка внутри рамки.',
+    hint: 'в учебном приложении нажмите «отключить», затем сразу смените тему. проследите, что вернётся в футер через 3,6 секунды. подключение условное.',
+    rule: 'в шапке укажите название проекта и версию. при необходимости добавьте управление приложением. в футере разместите статусы и кнопки системных настроек, например звука и темы. сначала отведите место под кнопки. длинный текст сократите до оставшейся ширины.',
+    detail: 'уведомление на время занимает место обычного статуса. новое событие заменяет предыдущее и запускает отсчёт заново. затем покажите текущее состояние. кнопки остаются на месте, окна не сдвигаются.',
+    source: 'app.js · showNotice, statusY, st-status  /  modules/workspace.js · connectionTokens',
+    actual: 'слева ● означает связь, ○ — отключение, ? — неизвестное состояние. справа доступны звук и настройки. showNotice выводит сообщение с ✦ на 3,6 секунды по умолчанию. если диалог подключения пк свёрнут, кнопка возврата к нему приоритетнее уведомления.',
+    code: `const top = 0
+const bottom = rows - 1
+// окнам остаются строки от 1 до rows - 2
+let notice = '', timer
+function showNotice(message, ms = 3600) {
+  clearTimeout(timer)
+  notice = message
+  timer = setTimeout(() => {
+    notice = ''
+    draw()
+  }, ms)
+  draw()
+}
+// каждый раз внутри draw
+const status = notice ? '✦ ' + notice : connectionStatus()`
+  },
+  {
+    id: 'header', name: 'шапка окна', title: 'что поставить над содержимым',
     lead: 'часто окну достаточно простой рамки без названия. если назначение видно по содержимому, оставьте верхнюю линию свободной. большому окну с адресом, навигацией или несколькими командами обычно нужна шапка.',
     hint: 'перелистните учебные страницы стрелками. в нижнем окне раскройте выбор модели и усилия.',
     rule: 'шапка занимает строку внутри окна. слева — текущий адрес или название, справа — действия. отделите шапку от содержимого горизонталью. при сжатии сначала сократите адрес, оставив кнопки на своих местах.',
@@ -230,6 +255,7 @@ const eqFrame = () => formatBrailleHistogram(levels[state.tick % levels.length])
 const host = document.querySelector('main');
 const motion = matchMedia('(prefers-reduced-motion: reduce)');
 const state = {
+  connected:true, notice:'', noticeTimer:null,
   browser:true, page:1, preview:false, reloads:0, engine:'gpt-6.3-astra', effort:'high', sample:'',
   awake:false, count:1, pinned:false,
   files: false, modal: false, deleted: false, short: false, few: false,
@@ -249,7 +275,19 @@ const number = n => String(n).padStart(2,'0');
 function go(index) {
   if (chapter !== index) location.hash = chapters[index].id;
 }
+function showNotice(message, ms = 3600) {
+  clearTimeout(state.noticeTimer);
+  state.notice = message;
+  state.noticeTimer = setTimeout(() => {
+    state.notice = '';
+    draw();
+  }, ms);
+  draw();
+}
 function route() {
+  clearTimeout(state.noticeTimer);
+  state.notice = '';
+  state.connected = true;
   chapter = Math.max(0,chapters.findIndex(c => c.id === location.hash.slice(1)));
   state.code = state.modal = false;
   state.awake = false;
@@ -291,6 +329,32 @@ function demo(id,x,y,w) {
         lines.forEach((line,i)=>add(text(fx+2,y+i+1,line)));
       }
       return 7;
+    }
+    case 'footer': {
+      const bottom = y+5;
+      const control = state.connected ? 'отключить' : 'подключить';
+      const settings = w >= 40 ? 'сменить тему' : 'тема';
+      const right = x+w-textWidth(settings)-2;
+      const room = right-x-1;
+      const devices = [{number:1,online:true},{number:2,online:true}];
+      const status = connectionTokens(state.connected,devices,room).map(t=>t.text).join(' ');
+      const message = state.notice ? '✦ '+state.notice : status;
+      const ink = state.notice ? p.amber : state.connected ? p.green : p.muted;
+      add(text(x,y,'Маяк · v1.0',p.muted),
+          button('connection',x+w-textWidth(control)-2,y,control,()=>{
+            state.connected = !state.connected;
+            showNotice(state.connected ? 'связь установлена' : 'связь прервана');
+          },{color:p.muted}),
+          box('devices',x,y+1,w,4,''),
+          text(x+2,y+2,state.connected ? 'устройства · 2' : 'устройства · 0'),
+          actionButton('refresh',{id:'sync',x:x+2,y:y+3,room:w-4,
+            onActivate:()=>showNotice(state.connected ? 'список обновлён' : 'подключите пк')}),
+          text(x,bottom,message,ink,{id:'notice',width:room,ellipsis:true}),
+          button('settings',right,bottom,settings,()=>{
+            state.light = !state.light;
+            showNotice(state.light ? 'светлая тема' : 'тёмная тема');
+          },{color:p.muted,label:'сменить тему'}));
+      return 6;
     }
     case 'header': {
       const pages = ['окна','шапка','активация'];
