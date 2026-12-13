@@ -21,16 +21,49 @@ const chapters = [
   {
     id: 'windows', name: 'окна', title: 'одно окно · одна задача',
     lead: 'почти весь интерфейс живёт в окнах. каждое окно — остров со своей задачей. набор видимых островов определяет, что можно делать одновременно.',
-    hint: 'откройте файлы и вернитесь в диалог.',
+    hint: 'откройте файлы и вернитесь в диалог. обратите внимание на рамки без названий.',
     rule: 'диалог остаётся на экране, пока вы пишете. список файлов нужен время от времени. выделите ему окно, если файл нужно сверять с перепиской. для счётчика рядом с заголовком достаточно нескольких ячеек.',
     detail: 'убирайте пустые строки между связанными действиями. оставляйте запас там, где вырастут черновик, длинное имя или список. в рамку обычного окна переносите действие, только если это экономит строку.',
     source: 'app.js · scroll-sessions, scroll-messages, composer',
     actual: 'список диалогов помогает выбрать беседу, история даёт контекст, поле ввода позволяет ответить. в примере файлы занимают место рядом с перепиской на широком экране и сменяют её на узком.',
     code: `// w и h включают обе границы
 { id: 'chat', type: 'box', x: 0, y: 0,
-  width: w, height: h, title: 'диалог',
-  color: p.muted, titleColor: p.muted }
+  width: w, height: h, color: p.muted }
 // содержимое начинается в x = 1, y = 1`
+  },
+  {
+    id: 'header', name: 'шапка и рамка', title: 'что поставить над содержимым',
+    lead: 'часто окну достаточно простой рамки без названия. если назначение видно по содержимому, оставьте верхнюю линию свободной. большому окну с адресом, навигацией или несколькими командами обычно нужна шапка.',
+    hint: 'перелистните учебные страницы стрелками. в нижнем окне раскройте выбор модели и усилия.',
+    rule: 'шапка занимает строку внутри окна. слева — текущий адрес или название, справа — действия. отделите шапку от содержимого горизонталью. при сжатии сначала сократите адрес, оставив кнопки на своих местах.',
+    detail: 'если строку нужно сэкономить, впишите действия в саму рамку. между соседними кнопками ставьте · с одним пробелом с каждой стороны. точка принадлежит линии и не нажимается. в шапке этого разделителя нет.',
+    source: 'app.js · box-plugin-pane  /  modules/composer-header.js · composerMenus',
+    actual: 'у панелей плагинов Amadeus верхняя грань остаётся целой, а шапку отделяет dividers: [2]. в окне ввода модель и усилие занимают верхнюю грань. каждое меню уже включает два наружных пробела, поэтому между ними нужна ровно одна ячейка.',
+    code: `// шапка в строке 1, содержимое с 3
+{ id: 'window', type: 'box', x: 0, y: 0,
+  width: w, height: h, dividers: [2] }
+
+// два меню в рамке другого окна
+const first = menu('model', x + 2, model)
+const dotX = first.x + first.width
+const dot = { id: 'dot', type: 'text',
+  x: dotX, y, text: '·', color: border }
+const second = menu('effort', dotX + 1, effort)`
+  },
+  {
+    id: 'activation', name: 'активация', title: 'первый клик будит окно',
+    lead: 'когда несколько окон видны одновременно, иногда важно явно выбрать рабочее. только в этом режиме первый клик внутри неактивного окна делает его активным. даже если под указателем оказалась кнопка, её действие не выполняется.',
+    hint: 'нажмите «добавить» дважды. затем усыпите окно и попробуйте «закрепить» в шапке или «очистить» на рамке.',
+    rule: 'первый клик возвращает яркость, второй добавляет строку. клик по пустому месту внутри тоже будит окно. не передавайте тот же клик кнопке после активации.',
+    detail: 'команды шапки и рамки доступны сразу. они выполняют своё действие без пробуждения. если выбирать рабочее окно не требуется, оставьте все окна активными.',
+    source: 'app.js · activatePane, pane-close  /  framemono/index.js · reconcilePane',
+    actual: 'в Amadeus первый клик принимает слой активации. через actionId над ним вынесено закрытие панели. в этом примере неактивна только область содержимого, поэтому вся шапка и рамка остаются доступны.',
+    code: `// шапка и рамка остаются в родительской сетке
+{ id: 'body', type: 'pane', label: 'список',
+  x: x + 1, y: y + 3, width: w - 2, height: h - 4,
+  inactive: !active, items: body,
+  onActivate: () => { active = true; draw() } }
+// действие «добавить» живёт только в body`
   },
   {
     id: 'modal', name: 'модалки', title: 'одно решение за раз',
@@ -47,7 +80,7 @@ const close = () => {
   draw()
 }
 // внутри overlay с onDismiss: close
-{ id: 'cancel', type: 'button', x: 2,
+{ id: 'cancel', type: 'button', x: w - 22,
   y: h - 1, text: '[отмена]', onActivate: close }`
   },
   {
@@ -197,6 +230,8 @@ const eqFrame = () => formatBrailleHistogram(levels[state.tick % levels.length])
 const host = document.querySelector('main');
 const motion = matchMedia('(prefers-reduced-motion: reduce)');
 const state = {
+  browser:true, page:1, preview:false, reloads:0, engine:'gpt-6.3-astra', effort:'high', sample:'',
+  awake:false, count:1, pinned:false,
   files: false, modal: false, deleted: false, short: false, few: false,
   draft: '', sharp: false, model: 'быстрая', spinning: false, tick: 0,
   compact:false, open:true, more:false, search:false, query:'',
@@ -217,6 +252,7 @@ function go(index) {
 function route() {
   chapter = Math.max(0,chapters.findIndex(c => c.id === location.hash.slice(1)));
   state.code = state.modal = false;
+  state.awake = false;
   state.spinning = chapters[chapter].id === 'braille';
   document.title = 'FrameMono · ' + chapters[chapter].name;
   draw();
@@ -242,7 +278,7 @@ function demo(id,x,y,w) {
       const compact = state.files && !side;
       const lines = ['framemono','├─ grid.js','├─ index.js','╰─ style.css'];
       const toggle = state.files ? (side ? 'скрыть файлы' : 'к диалогу') : 'файлы';
-      add(box('chat',x,y,left,7,compact?'файлы':'диалог'),
+      add(box('chat',x,y,left,7,''),
           button('files',x+left-toggle.length-4,y,toggle,flip('files')));
       if (!compact) {
         add(text(x+2,y+1,'вы · где рисуется рамка?',p.foreground,{width:left-3}),
@@ -251,10 +287,67 @@ function demo(id,x,y,w) {
       }
       if (state.files) {
         const fx = side ? x+left+1 : x;
-        if (side) add(box('tree',fx,y,21,7,'файлы'));
+        if (side) add(box('tree',fx,y,21,7,''));
         lines.forEach((line,i)=>add(text(fx+2,y+i+1,line)));
       }
       return 7;
+    }
+    case 'header': {
+      const pages = ['окна','шапка','активация'];
+      if (state.browser) {
+        const snapshot = 'снимки';
+        const controls = w - 2 - (3 * 4 + textWidth(snapshot) + 2);
+        const edge = x + controls - 1;
+        const address = 'http://127.0.0.1:4178/guide/' + ['windows','header','activation'][state.page];
+        const step = delta => () => {
+          state.page = (state.page + delta + pages.length) % pages.length;
+          state.preview = false;
+          state.reloads = 0;
+          draw();
+        };
+        const header = { color:p.muted };
+        add(box('browser',x,y,w,6,'',{dividers:[2]}),
+            text(x+1,y+1,address,p.foreground,{width:controls-2,ellipsis:true}),
+            text(edge,y,'┬',p.muted),text(edge,y+1,'│',p.muted),text(edge,y+2,'┴',p.muted),
+            {...actionButton('refresh',{id:'refresh',x:edge+1,y:y+1,room:3,
+              onActivate:()=>{state.reloads++;draw();}}),...header},
+            button('prev-page',edge+4,y+1,'←',step(-1),{...header,label:'назад'}),
+            button('next-page',edge+7,y+1,'→',step(1),{...header,label:'вперёд'}),
+            button('snapshots',edge+10,y+1,snapshot,flip('preview'),header),
+            {...actionButton('close',{id:'close-browser',x:x+w-5,y:y+1,room:3,onActivate:flip('browser')}),...header},
+            text(x+2,y+3,state.preview?'снимки · нет файлов':number(state.page+1)+' · '+pages[state.page]),
+            text(x+2,y+4,'обновлений · '+state.reloads,p.muted));
+      } else add(button('reopen-browser',x,y,'открыть браузер',flip('browser')));
+      const row = y + (state.browser ? 7 : 2);
+      const menu = (key,col,label,options) => ({
+        id:key,type:'menu',x:col,y:row,text:'['+state[key]+']',label,openUp:true,
+        width:textWidth(state[key])+4,color:p.muted,
+        options:options.map(value=>({text:value,onActivate:()=>{state[key]=value;draw();}}))
+      });
+      const first = menu('engine',x+2,'выбор модели',['gpt-6.3-astra','astra']);
+      const dotX = first.x + first.width;
+      add(box('prompt',x,row,w,3,''),first,text(dotX,row,'·',p.muted),
+          menu('effort',dotX+1,'уровень усилия',['low','high']),
+          { id:'sample-draft',type:'input',x:x+2,y:row+1,width:w-4,
+            label:'сообщение',placeholder:'написать',nativeText:true,
+            value:state.sample,onInput:v=>{state.sample=v;} });
+      return row-y+3;
+    }
+    case 'activation': {
+      const pin = state.pinned?'открепить':'закрепить';
+      const body = [
+        text(1,0,'строк · '+state.count),
+        button('append',1,2,'добавить',()=>{state.count++;draw();})
+      ];
+      add(box('list-window',x,y,w,7,'',{dividers:[2]}),
+          text(x+2,y+1,state.pinned?'список · ★':'список'),
+          button('pin',x+w-2-textWidth(pin)-2,y+1,pin,flip('pinned'),{color:p.muted}),
+          {id:'body',type:'pane',x:x+1,y:y+3,width:w-2,height:3,label:'список',
+           items:body,inactive:!state.awake,active:state.awake,onActivate:()=>{state.awake=true;draw();}},
+          button('clear',x+2,y+6,'очистить',()=>{state.count=0;draw();}),
+          text(x,y+7,state.awake?'окно активно':'окно неактивно',p.muted));
+      if(state.awake) add(button('sleep',x+w-9,y+7,'усыпить',flip('awake')));
+      return 8;
     }
     case 'modal':
       add(box('history',x,y,w,5,'диалоги'),
@@ -381,7 +474,8 @@ function overlay(id) {
   ];
   if(isList) content.push(list('modal-rows',0,0,w,h,state.few?3:12));
   else content.push(text(2,2,'удалить «сетка и размеры»?'),
-    button('cancel',2,h-1,'отмена',close),
+    button('cancel',w-22,h-1,'отмена',close),
+    text(w-14,h-1,' · ',p.muted),
     button('ok',w-11,h-1,'удалить',()=>{state.deleted=true;close();},{intent:'danger'}));
   return {id:'dialog',type:'overlay',x,y,width:w,height:h,label:title,background:p.background,
     onDismiss:close,items:content};
