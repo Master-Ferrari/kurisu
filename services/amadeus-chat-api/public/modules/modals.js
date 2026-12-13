@@ -1972,6 +1972,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         readIntroWords,
         readOnly: curPerm.readOnly,
         autoApprove: curPerm.autoApprove,
+        parentKey: m.parentKey,
         initialDraft: m.initialDraft || '',
       };
       state.modal = null;

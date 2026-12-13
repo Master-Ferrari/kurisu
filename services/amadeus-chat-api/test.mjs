@@ -44,6 +44,7 @@ import {
   workspaceSidebarTag,
 } from "./public/modules/workspace.js";
 import { PaneLayout } from "./public/modules/pane-layout.js";
+import { groupBranches } from "./public/modules/session-branches.js";
 import { paneDropGeometry } from "./public/modules/pane-drag.js";
 import { PaneHistory } from "./public/modules/pane-history.js";
 import { textWidth } from "./public/framemono/grid.js";
@@ -157,6 +158,23 @@ function makeOpenClawConfig() {
     },
   };
 }
+
+test("a branch follows its highest priority chat and survives parent deletion", () => {
+  const db = createAmadeusDb({ dbPath: ":memory:" });
+  const root = db.createSession(ADMIN_OWNER);
+  const child = db.createSession(ADMIN_OWNER);
+  const other = db.createSession(ADMIN_OWNER);
+  db.setSessionParent(ADMIN_OWNER, child.key, root.key);
+  const ordered = [{ ...child, parentKey: root.key }, other, root];
+  const groups = [...groupBranches(ordered).values()];
+  assert.deepEqual(groups.map(g => g.root.key), [root.key, other.key]);
+  assert.deepEqual(groups[0].children, [ordered[0]]);
+  db.deleteSession(root.key, ADMIN_OWNER);
+  assert.equal(db.sessionParents(ADMIN_OWNER).size, 0);
+  assert.ok(db.getSession(child.key, ADMIN_OWNER));
+  assert.equal(groupBranches(ordered.slice(0, 2)).size, 2);
+  db.close();
+});
 
 async function apiCall(port, method, urlPath, { owner = ADMIN_OWNER, body = undefined, internalOnly = false } = {}) {
   const headers = {
@@ -2227,6 +2245,7 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
       owner: ADMIN_OWNER,
       body: {
         title: "Чат А - вопрос",
+        parentKey: keyA,
         engine: "codex",
         model: "openai/gpt-6.2-astra",
         thinkingLevel: "medium",
@@ -2405,6 +2424,21 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
     const afterEmpty = await sessions();
     const emptySession = afterEmpty.find((s) => s.chatRef === empty.chat.ref);
     assert.equal(emptySession.projectId, project.id);
+    const neighborKey = neighborCreated.data.session.key;
+    assert.equal(emptySession.parentKey, keyA);
+    assert.equal(afterEmpty.find(s => s.key === neighborKey).parentKey, keyA);
+    const move = (sessionKey, parentKey) => apiCall(port, "POST", "/app/api/sessions/branch", {
+      owner: ADMIN_OWNER, body: { sessionKey, parentKey },
+    });
+    assert.equal((await move(keyA, emptySession.key)).status, 409);
+    assert.equal((await move(keyA, keyB)).status, 409);
+    assert.equal((await move(keyB, keyB)).status, 409);
+    assert.equal((await move(keyB, userV3.data.session.key)).status, 404);
+    assert.equal((await move(userV3.data.session.key, keyB)).status, 404);
+    assert.equal((await move(keyB, neighborKey)).status, 200);
+    assert.equal((await sessions()).find(s => s.key === keyB).parentKey, keyA);
+    assert.equal((await move(keyB, "")).status, 200);
+    assert.equal((await sessions()).find(s => s.key === keyB).parentKey, "");
     const emptyHistory = await apiCall(port, "GET", `/app/api/sessions/history?key=${encodeURIComponent(emptySession.key)}`, { owner: ADMIN_OWNER });
     assert.equal(emptyHistory.data.messages.length, 0);
 

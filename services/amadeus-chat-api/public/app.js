@@ -3,6 +3,7 @@ import { MIN_WINDOW_WIDTH, PaneLayout } from './modules/pane-layout.js';
 import { deliverPcApproval } from './modules/pc-approval.js';
 import { buildPaneSheet } from './modules/pane-sheet.js';
 import { PaneHistory } from './modules/pane-history.js';
+import { groupBranches, installBranchDrag } from './modules/session-branches.js';
 import { installPaneDrag } from './modules/pane-drag.js';
 import { FrameMono, textWidth, fitText, wrapWords, withButtonSurface } from '/app/framemono/index.js';
 import {
@@ -1566,6 +1567,7 @@ function openNewDialogModal(opts = {}) {
     autoApprove: Boolean(
       opts.autoApprove !== undefined ? opts.autoApprove : baseDefs.autoApprove
     ),
+    parentKey: opts.parentKey || '',
     initialDraft: typeof opts.initialDraft === 'string' ? opts.initialDraft : '',
     busy: false,
   };
@@ -1604,6 +1606,7 @@ function openAskNeighborModal(session) {
     mirrorTelegram: isLeg ? fallbackMirrorTg : Boolean(s.tgMirrorEnabled),
     readOnly: Boolean(!isLeg && s.readOnly),
     autoApprove: Boolean(!isLeg && s.autoApprove),
+    parentKey: s.key,
     initialDraft: ref ? `Прочти этот диалог: ${ref}\n` : '',
   });
 }
@@ -1789,6 +1792,24 @@ frame = new FrameMono({
     }
   },
 }).mount(document.querySelector('#surface'));
+
+const branchDrag = installBranchDrag(frame, {
+  mobile: isMobileClient(),
+  sessions: () => state.sessions,
+  palette: () => PALETTE,
+  notice: showNotice,
+  async commit(sessionKey, parentKey) {
+    try {
+      await api('/app/api/sessions/branch', {
+        method: 'POST', body: JSON.stringify({ sessionKey, parentKey }),
+      });
+      await refreshSessions();
+      showNotice(parentKey ? 'диалог добавлен в ветку' : 'диалог отделён');
+    } catch (err) {
+      showNotice('ошибка перемещения: ' + err.message);
+    }
+  },
+});
 
 const paneDrag = installPaneDrag(frame, {
   workspace: () => state.screen === 'main' && !state.modal && !visiblePairing() ? paneGeometry : null,
@@ -2296,11 +2317,12 @@ function buildSessionItems(innerW) {
   const projectsList = orderedSidebarProjects();
   const sessionsByProject = new Map(projectsList.map(({ id }) => [id, []]));
   const ungrouped = sessionsByProject.get('__ungrouped__');
-  for (const session of state.sessions) {
-    (sessionsByProject.get(session.projectId) ?? ungrouped).push(session);
+  const branches = groupBranches(sortSidebarSessions([...state.sessions], isSessionWorking));
+  for (const branch of branches.values()) {
+    (sessionsByProject.get(branch.root.projectId) ?? ungrouped).push(branch);
   }
 
-  const renderSessionRow = (s) => {
+  const renderSessionRow = (s, connector = '') => {
     const isActive = s.key === state.activeKey;
     const hasQuestion =
       hasSessionPcApproval(s.key) ||
@@ -2335,7 +2357,10 @@ function buildSessionItems(innerW) {
 
     const indicator = sessionIndicator(s, { hasQuestion, isWorking, blinkOn: state.blinkOn });
 
-    const dotCol = 1;
+    if (connector) items.push({
+      id: `branch-${s.key}`, type: 'text', x: 1, y, text: connector, color: PALETTE.dim,
+    });
+    const dotCol = connector ? 4 : 1;
     const btnX = dotCol + 2;
     const forkIcon = s.forkedFrom ? '⑂ ' : '';
     const titleBudget = Math.max(4, innerW - btnX - 1 - (rightColW ? rightColW + 1 : 0));
@@ -2428,7 +2453,8 @@ function buildSessionItems(innerW) {
     const arrowsX = hoverOnly ? titleEnd - arrowsW : Math.max(1, inlineArrowsX);
     const arrowsY = hoverOnly ? y : actionsY + Number(inlineArrowsX < 1);
     const headW = Math.max(1, titleEnd - titleX);
-    const countSuffix = isFolded && pSessions.length ? ` · ${pSessions.length}` : '';
+    const count = isFolded ? pSessions.reduce((n, b) => n + 1 + b.children.length, 0) : 0;
+    const countSuffix = count ? ` · ${count}` : '';
     const headText = `${String(proj.name || 'проект').toUpperCase()}${countSuffix}`;
 
     items.push(
@@ -2498,9 +2524,11 @@ function buildSessionItems(innerW) {
       if (!pSessions.length) {
         items.push({ id: `pempty-${proj.id}`, type: 'text', x: 2, y: y++, width: Math.max(1, innerW - 3), text: 'нет диалогов', color: PALETTE.dim });
       } else {
-        sortSidebarSessions(pSessions, isSessionWorking);
         const { visible, nextLimit } = sidebarSessionPage(pSessions.length, state.sidebarSessionLimits.get(proj.id));
-        for (let i = 0; i < visible; i++) renderSessionRow(pSessions[i]);
+        for (const { root, children } of pSessions.slice(0, visible)) {
+          renderSessionRow(root);
+          children.forEach((child, i) => renderSessionRow(child, i === children.length - 1 ? '╰─' : '├─'));
+        }
         if (nextLimit !== null) {
           items.push({
             id: `pmore-${proj.id}`, type: 'button', x: 3, y: y++,
@@ -3628,7 +3656,9 @@ function buildMainItems() {
 
     const limitsOpen = state.modal?.kind === 'limits';
     const limitsText = limitsOpen && sidebarW >= 17 ? '[● лимиты]' : '[лимиты]';
-    const minSearchX = 2 + textWidth(limitsText) + 1;
+    const branchText = isMobileClient() ? '[⑂]' : '';
+    const afterLimits = 2 + textWidth(limitsText) + 1;
+    const minSearchX = afterLimits + (branchText ? textWidth(branchText) + 1 : 0);
     const searchBtnTxt = minSearchX + textWidth('[поиск]') < sidebarW ? '[поиск]' : '[⌕]';
     const searchBtnX = Math.max(minSearchX, sidebarW - 2 - textWidth(searchBtnTxt));
     const compactCreate = textWidth('[новый диалог] [новый проект]') > sidebarW - 2;
@@ -3647,6 +3677,19 @@ function buildMainItems() {
         bg: limitsOpen ? PALETTE.activeBg : undefined,
         onActivate: () => openLimitsModal(),
       },
+      ...(branchText ? [{
+        id: 'btn-branch-mode', type: 'button', text: branchText,
+        x: Math.floor((afterLimits + searchBtnX - textWidth(branchText)) / 2),
+        y: panelTop + 1,
+        label: branchDrag.enabled ? 'выключить перетягивание' : 'включить перетягивание',
+        color: branchDrag.enabled ? PALETTE.positive : PALETTE.muted,
+        bg: branchDrag.enabled ? PALETTE.activeBg : undefined,
+        onActivate: () => {
+          branchDrag.toggle();
+          showNotice(branchDrag.enabled ? 'перетащите на диалог или влево для отделения' : 'прокрутка включена');
+          draw();
+        },
+      }] : []),
       {
         id: 'btn-global-search',
         type: 'button',
@@ -6171,6 +6214,7 @@ async function createProject(title, engine = 'openclaw', projectId = '', extraOp
       readIntroWords: extraOpts.readIntroWords !== false,
       ...(extraOpts.readOnly !== undefined ? { readOnly: Boolean(extraOpts.readOnly) } : {}),
       ...(extraOpts.autoApprove !== undefined ? { autoApprove: Boolean(extraOpts.autoApprove) } : {}),
+      ...(extraOpts.parentKey ? { parentKey: extraOpts.parentKey } : {}),
       ...(extraOpts.initialDraft ? { initialDraft: extraOpts.initialDraft } : {}),
     };
     const res = await api('/app/api/sessions', {

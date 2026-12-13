@@ -34,6 +34,7 @@ body {
 
 /* The message lists have their own scroll containers. The header belongs to the pane drag. */
 .fm-pane, .fm-pane > .fm > .fm-select, .fm-pane-activate, .fm-pane-action { touch-action: none; }
+.branch-mode [data-fm-id="scroll-sessions"] .fm-select { touch-action: none; }
 .pane-dragging, .pane-dragging * { cursor: grabbing !important; }
 .fm.pane-drop-layer {
   position: absolute;

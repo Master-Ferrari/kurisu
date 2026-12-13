@@ -515,6 +515,46 @@ export function createAmadeusDb({ dbPath }) {
     };
   }
 
+  // Keep sidebar links independent of chat history, including legacy dialogs.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS session_branches (
+      owner TEXT NOT NULL,
+      child TEXT NOT NULL,
+      parent TEXT NOT NULL CHECK (parent <> child),
+      PRIMARY KEY (owner, child)
+    );
+    CREATE INDEX IF NOT EXISTS idx_branch_parent ON session_branches(owner, parent);
+    CREATE TRIGGER IF NOT EXISTS clear_session_branches AFTER DELETE ON sessions
+    BEGIN
+      DELETE FROM session_branches WHERE owner = OLD.owner AND (child = OLD.session_key OR parent = OLD.session_key);
+    END;
+  `);
+
+  function sessionParents(owner) {
+    return new Map(db.prepare("SELECT child, parent FROM session_branches WHERE owner = ?")
+      .all(String(owner)).map(row => [row.child, row.parent]));
+  }
+
+  function setSessionParent(owner, key, target, legacyKeys = new Set()) {
+    owner = String(owner);
+    const exists = k => legacyKeys.has(k) || db.prepare("SELECT 1 FROM sessions WHERE owner = ? AND session_key = ?").get(owner, k);
+    if (!exists(key) || (target && !exists(target))) {
+      throw Object.assign(new Error("диалог не найден"), { status: 404 });
+    }
+    if (!target) {
+      db.prepare("DELETE FROM session_branches WHERE owner = ? AND child = ?").run(owner, key);
+      return;
+    }
+    // Dropping onto a child or asking from it creates a sibling.
+    const parent = db.prepare("SELECT parent FROM session_branches WHERE owner = ? AND child = ?").get(owner, target)?.parent || target;
+    if (key === target || key === parent ||
+        db.prepare("SELECT 1 FROM session_branches WHERE owner = ? AND parent = ?").get(owner, key)) {
+      throw Object.assign(new Error("доступен только один уровень подчатов"), { status: 409 });
+    }
+    db.prepare(`INSERT INTO session_branches(owner, child, parent) VALUES (?, ?, ?)
+      ON CONFLICT(owner, child) DO UPDATE SET parent = excluded.parent`).run(owner, key, parent);
+  }
+
   function createSession(
     owner,
     {
@@ -1325,6 +1365,9 @@ export function createAmadeusDb({ dbPath }) {
         hidden = excluded.hidden,
         updated_at = excluded.updated_at
     `).run(ownerStr, keyStr, nextTitle, nextProj, nextPinned, nextHidden, Date.now());
+    if (nextHidden) {
+      db.prepare("DELETE FROM session_branches WHERE owner = ? AND (child = ? OR parent = ?)").run(ownerStr, keyStr, keyStr);
+    }
     return getLegacyOverridesMap(ownerStr).get(keyStr) || null;
   }
 
@@ -1912,6 +1955,8 @@ export function createAmadeusDb({ dbPath }) {
     getPromptContext,
     clearPromptContext,
     createSession,
+    sessionParents,
+    setSessionParent,
     getSession,
     listSessionsForOwner,
     findSessionByTgThread,

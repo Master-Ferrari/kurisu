@@ -46,7 +46,7 @@ async function resolveDialogModel(engine, model, caller, projectModel, engines, 
 
 export async function createDialog({
   owner, body, caller = null, db, projectsStore, adminService, userLimits = null, agyEngine, codexEngine,
-  telegramBridge, eventBus, resolveRequestedWorkspace,
+  telegramBridge, eventBus, resolveRequestedWorkspace, legacyBranchKeys,
 }) {
   const projectId = String((body.projectId === undefined ? caller?.projectId : body.projectId) || "").trim();
   const project = projectId ? projectsStore.getForOwner(projectId, owner) : null;
@@ -111,6 +111,11 @@ export async function createDialog({
         ? false
         : Boolean(baseDefs?.autoApprove);
 
+  const parentKey = caller?.key || String(body.parentKey || "").trim();
+  const legacyKeys = parentKey && legacyBranchKeys?.(parentKey);
+  if (parentKey && !legacyKeys?.has(parentKey) && !db.getSession(parentKey, owner)) {
+    throw Object.assign(new Error("родительский диалог не найден"), { status: 404 });
+  }
   let session = db.createSession(owner, {
     engine,
     title: body.title,
@@ -123,6 +128,8 @@ export async function createDialog({
     autoApprove: resolvedAutoApprove,
     readOnly: resolvedReadOnly,
   });
+
+  if (parentKey) db.setSessionParent(owner, session.key, parentKey, legacyKeys || undefined);
 
   const initialDraft =
     typeof body.initialDraft === "string" ? body.initialDraft.slice(0, 64 * 1024) : "";

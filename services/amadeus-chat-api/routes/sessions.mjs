@@ -171,6 +171,27 @@ export async function handleSessionRoutes({
     return true;
   }
 
+  function legacyBranchKeys(...keys) {
+    if (!legacyReader || !keys.some(isLegacySessionKey)) return new Set();
+    return new Set(legacyReader.listSessionsForOwner(owner, {
+      overridesMap: db.getLegacyOverridesMap(owner),
+    }).map(s => s.key));
+  }
+
+  if (req.method === "POST" && pathname === "/app/api/sessions/branch") {
+    const body = await readJsonBody(req);
+    const key = String(body.sessionKey || "").trim();
+    if (typeof body.parentKey !== "string") {
+      sendJson(res, 400, { error: "не указан родительский диалог" });
+      return true;
+    }
+    const target = body.parentKey.trim();
+    db.setSessionParent(owner, key, target, legacyBranchKeys(key, target));
+    eventBus.broadcast(owner, "sessions", { action: "patched", sessionKey: key });
+    sendJson(res, 200, { ok: true });
+    return true;
+  }
+
   // GET /app/api/sessions
   if (req.method === "GET" && pathname === "/app/api/sessions") {
     const rawSessions = db.listSessionsForOwner(owner);
@@ -183,11 +204,12 @@ export async function handleSessionRoutes({
           overridesMap: db.getLegacyOverridesMap(owner),
         })
       : [];
+    const parents = db.sessionParents(owner);
     const sessions = [...v3Sessions, ...legacySessions].sort(
       (a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || Number(b.updatedAt || 0) - Number(a.updatedAt || 0)
     );
     sendJson(res, 200, {
-      sessions,
+      sessions: sessions.map(s => ({ ...s, parentKey: parents.get(s.key) || "" })),
       drafts: db.getAllDraftsForOwner(owner),
       projects: projectsStore.listForOwner(owner).map(sanitizeProject),
       ungroupedDefaults: sanitizeDefaults(projectsStore.getUngroupedDefaults(owner)),
@@ -202,7 +224,7 @@ export async function handleSessionRoutes({
     const body = await readJsonBody(req);
     const created = await createDialog({
       owner, body, db, projectsStore, adminService, userLimits, agyEngine, codexEngine,
-      telegramBridge, eventBus, resolveRequestedWorkspace,
+      telegramBridge, eventBus, resolveRequestedWorkspace, legacyBranchKeys,
     });
     sendJson(res, 200, { ok: true, ...created, session: await enrichSessionWithModels(created.session) });
     return true;
