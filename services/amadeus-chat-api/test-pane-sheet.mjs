@@ -645,3 +645,321 @@ test('Grid supports tall virtualized dialogs (>4000 rows) with lazy sparse row a
   assert.throws(() => new Grid(MAX_GRID_COLUMNS + 1, 10), RangeError);
   assert.throws(() => new Grid(10, MAX_GRID_ROWS + 1), RangeError);
 });
+
+test('FrameMono reliably clicks buttons, blocks text selection on action clicks, defers selection DOM rebuild mid-click, and preserves inactive panes', async () => {
+  const saved = {
+    window: globalThis.window,
+    document: globalThis.document,
+    CSS: globalThis.CSS,
+  };
+
+  class MockNode {
+    constructor(tagName) {
+      this.tagName = String(tagName || 'DIV').toUpperCase();
+      this.nodeType = this.tagName === '#TEXT' ? 3 : 1;
+      this.parentNode = null;
+      this.childNodes = [];
+      this.style = {
+        setProperty() {},
+      };
+      this.dataset = {};
+      this.attributes = new Map();
+      this.listeners = new Map();
+      this.className = '';
+      this._classes = new Set();
+      this.classList = {
+        add: (...cls) => cls.forEach((c) => this._classes.add(c)),
+        remove: (...cls) => cls.forEach((c) => this._classes.delete(c)),
+        toggle: (c, force) => {
+          const on = force === undefined ? !this._classes.has(c) : Boolean(force);
+          if (on) this._classes.add(c);
+          else this._classes.delete(c);
+        },
+        contains: (c) => this._classes.has(c),
+      };
+      this.disabled = false;
+      this.hidden = false;
+      this.inert = false;
+      this.focusCalls = [];
+      this.replaceChildrenCalls = 0;
+    }
+    get children() {
+      return this.childNodes.filter((n) => n.nodeType === 1);
+    }
+    get firstChild() {
+      return this.childNodes[0] ?? null;
+    }
+    append(...nodes) {
+      for (const n of nodes) {
+        if (!n) continue;
+        const node = typeof n === 'string' ? document.createTextNode(n) : n;
+        if (node.parentNode) node.remove();
+        node.parentNode = this;
+        this.childNodes.push(node);
+      }
+    }
+    replaceChildren(...nodes) {
+      this.replaceChildrenCalls++;
+      for (const c of this.childNodes) c.parentNode = null;
+      this.childNodes = [];
+      this.append(...nodes);
+    }
+    remove() {
+      if (!this.parentNode) return;
+      const i = this.parentNode.childNodes.indexOf(this);
+      if (i >= 0) this.parentNode.childNodes.splice(i, 1);
+      this.parentNode = null;
+    }
+    contains(other) {
+      let cur = other;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    }
+    setAttribute(k, v) {
+      this.attributes.set(k, String(v));
+    }
+    getAttribute(k) {
+      return this.attributes.get(k) ?? null;
+    }
+    addEventListener(type, fn) {
+      let list = this.listeners.get(type);
+      if (!list) {
+        list = [];
+        this.listeners.set(type, list);
+      }
+      list.push(fn);
+    }
+    removeEventListener(type, fn) {
+      const list = this.listeners.get(type);
+      if (!list) return;
+      const i = list.indexOf(fn);
+      if (i >= 0) list.splice(i, 1);
+    }
+    dispatch(type, init = {}) {
+      const event = {
+        type,
+        target: init.target ?? this,
+        button: init.button ?? 0,
+        buttons: init.buttons ?? 0,
+        detail: init.detail ?? 1,
+        shiftKey: Boolean(init.shiftKey),
+        pointerType: init.pointerType ?? 'mouse',
+        pointerId: init.pointerId ?? 1,
+        clientX: init.clientX ?? 0,
+        clientY: init.clientY ?? 0,
+        defaultPrevented: false,
+        stopped: false,
+        preventDefault() { this.defaultPrevented = true; },
+        stopPropagation() { this.stopped = true; },
+        stopImmediatePropagation() { this.stopped = true; },
+      };
+      let cur = this;
+      while (cur) {
+        if (cur.inert) break;
+        const list = [...(cur.listeners.get(type) ?? [])];
+        for (const fn of list) fn(event);
+        if (event.stopped) break;
+        cur = cur.parentNode;
+      }
+      return event;
+    }
+    getBoundingClientRect() {
+      return { left: 0, top: 0, width: parseFloat(this.style.width) || 320, height: parseFloat(this.style.height) || 140 };
+    }
+    getContext() {
+      return {
+        font: '',
+        globalAlpha: 1,
+        fillStyle: '',
+        strokeStyle: '',
+        lineWidth: 1,
+        lineCap: 'butt',
+        lineJoin: 'miter',
+        textBaseline: 'middle',
+        textAlign: 'left',
+        setTransform() {},
+        fillRect() {},
+        clearRect() {},
+        fillText() {},
+        strokeText() {},
+        beginPath() {},
+        moveTo() {},
+        lineTo() {},
+        arc() {},
+        arcTo() {},
+        rect() {},
+        closePath() {},
+        stroke() {},
+        fill() {},
+        save() {},
+        restore() {},
+        clip() {},
+        measureText: () => ({ width: 8 }),
+      };
+    }
+    focus(opts) {
+      this.focusCalls.push(opts ?? null);
+      document.activeElement = this;
+    }
+    click() {
+      this.dispatch('click', { target: this });
+    }
+    matches() {
+      return false;
+    }
+  }
+
+  const winListeners = new Map();
+  let selectionState = { isCollapsed: true, rangeCount: 0, anchorNode: null, focusNode: null };
+  const mockDoc = new MockNode('#DOCUMENT');
+  mockDoc.head = new MockNode('head');
+  mockDoc.activeElement = null;
+  mockDoc.querySelector = () => ({});
+  mockDoc.createElement = (tag) => new MockNode(tag);
+  mockDoc.createTextNode = (data) => {
+    const t = new MockNode('#text');
+    t.data = String(data);
+    return t;
+  };
+  mockDoc.createDocumentFragment = () => {
+    const f = new MockNode('#fragment');
+    f.nodeType = 11;
+    return f;
+  };
+  const mockWin = {
+    devicePixelRatio: 1,
+    getSelection: () => selectionState,
+    addEventListener(type, fn) {
+      let list = winListeners.get(type);
+      if (!list) { list = []; winListeners.set(type, list); }
+      list.push(fn);
+    },
+    removeEventListener(type, fn) {
+      const list = winListeners.get(type);
+      if (!list) return;
+      const i = list.indexOf(fn);
+      if (i >= 0) list.splice(i, 1);
+    },
+    dispatch(type, init = {}) {
+      const event = { type, ...init, preventDefault() {}, stopImmediatePropagation() {} };
+      for (const fn of [...(winListeners.get(type) ?? [])]) fn(event);
+    },
+  };
+
+  globalThis.window = mockWin;
+  globalThis.document = mockDoc;
+  globalThis.CSS = { supports: () => true };
+
+  let view = null;
+  try {
+    const { FrameMono } = await import('./public/framemono/index.js');
+    view = new FrameMono({ columns: 40, rows: 10, cellWidth: 8, cellHeight: 14, fontSize: 12 });
+    let foldClicks = 0;
+    let otherClicks = 0;
+    let paneActivated = 0;
+    let innerBtnClicks = 0;
+
+    view.render([
+      { id: 'txt-0', type: 'text', x: 1, y: 1, text: 'обычный текст' },
+      { id: 'mfold-0', type: 'button', x: 2, y: 2, text: '[показать целиком]', onActivate: () => { foldClicks++; } },
+      { id: 'other-0', type: 'button', x: 2, y: 3, text: '[другая]', onActivate: () => { otherClicks++; } },
+      { id: 'menu-0', type: 'menu', compact: true, x: 2, y: 4, text: '[···]', options: [{ text: 'копировать', onActivate() {} }] },
+      {
+        id: 'pane-2',
+        type: 'pane',
+        x: 20,
+        y: 5,
+        width: 18,
+        height: 4,
+        inactive: true,
+        label: 'второе окно',
+        onActivate: () => { paneActivated++; },
+        items: [
+          { id: 'inner-btn', type: 'button', x: 1, y: 1, text: '[внутри]', onActivate: () => { innerBtnClicks++; } },
+        ],
+      },
+    ]);
+
+    const pt = (col, row) => ({ clientX: col * 8 + 4, clientY: row * 14 + 7 });
+    const clickAt = (target, col, row, { detail = 1, shiftKey = false } = {}) => {
+      const p = pt(col, row);
+      target.dispatch('pointerdown', { ...p, button: 0, detail, shiftKey });
+      const md = target.dispatch('mousedown', { ...p, button: 0, detail, shiftKey });
+      target.dispatch('pointerup', { ...p, button: 0, detail, shiftKey });
+      mockWin.dispatch('pointerup', { ...p, button: 0, detail, shiftKey });
+      target.dispatch('click', { ...p, button: 0, detail, shiftKey });
+      return md;
+    };
+
+    // 1. Single, double, and triple clicks on buttons and menus prevent text selection and activate reliably.
+    for (const detail of [1, 2, 3]) {
+      const md = clickAt(view.selection, 5, 2, { detail });
+      assert.equal(md.defaultPrevented, true, `button mousedown detail=${detail} must prevent text selection`);
+    }
+    assert.equal(foldClicks, 3);
+    assert.deepEqual(view.nodes.get('mfold-0').el.focusCalls.at(-1), { preventScroll: true });
+
+    const menuMd = view.selection.dispatch('mousedown', { ...pt(3, 4), button: 0, detail: 2 });
+    assert.equal(menuMd.defaultPrevented, true, 'menu double-click must prevent text selection');
+
+    // Plain text and Shift+click still allow native text selection.
+    const textMd = view.selection.dispatch('mousedown', { ...pt(3, 1), button: 0, detail: 1 });
+    assert.equal(textMd.defaultPrevented, false);
+    const shiftMd = view.selection.dispatch('mousedown', { ...pt(5, 2), button: 0, detail: 1, shiftKey: true });
+    assert.equal(shiftMd.defaultPrevented, false);
+
+    // 2. Pre-existing non-collapsed selection must NOT trap rapid button clicks.
+    selectionState = { isCollapsed: false, rangeCount: 1, anchorNode: view.selection, focusNode: view.selection };
+    clickAt(view.selection, 5, 2, { detail: 1 });
+    clickAt(view.selection, 5, 2, { detail: 2 });
+    assert.equal(foldClicks, 5);
+
+    // Dragging from plain text onto a button with non-collapsed selection must NOT activate the button.
+    view.selection.dispatch('pointerdown', { ...pt(3, 1), button: 0 });
+    mockWin.dispatch('pointerup', { ...pt(5, 2), button: 0 });
+    view.selection.dispatch('click', { ...pt(5, 2), button: 0 });
+    assert.equal(foldClicks, 5);
+
+    // Pressing Button A and releasing on Button B must NOT activate Button B.
+    view.selection.dispatch('pointerdown', { ...pt(5, 2), button: 0 });
+    mockWin.dispatch('pointerup', { ...pt(5, 3), button: 0 });
+    view.selection.dispatch('click', { ...pt(5, 3), button: 0 });
+    assert.equal(otherClicks, 0);
+
+    // 3. Clicking directly on view.element (before debounced selection window catches up after scroll) works immediately.
+    selectionState = { isCollapsed: true, rangeCount: 0, anchorNode: null, focusNode: null };
+    view.element.dispatch('pointermove', { ...pt(5, 2) });
+    assert.equal(view.element.style.cursor, 'pointer');
+    clickAt(view.element, 5, 2, { detail: 1 });
+    assert.equal(foldClicks, 6);
+
+    // 4. syncSelection is deferred while pointer is held down so mousedown target is never detached mid-click.
+    view.syncSelection();
+    const beforeReplaces = view.selection.replaceChildrenCalls;
+    view.element.dispatch('pointerdown', { ...pt(5, 2), button: 0 });
+    view.grid.write(1, 1, 'изменилось!');
+    view.syncSelection();
+    assert.equal(view.selection.replaceChildrenCalls, beforeReplaces);
+    assert.equal(view._selSyncDeferred, true);
+    mockWin.dispatch('pointerup', { ...pt(5, 2), button: 0 });
+    assert.equal(view._selSyncDeferred, false);
+
+    // 5. Inactive pane keeps its FrameMono inert and routes first click to pane activation, not inner buttons.
+    const paneEntry = view.nodes.get('pane-2');
+    assert.equal(paneEntry.activate.hidden, false);
+    assert.equal(paneEntry.view.element.inert, true);
+    paneEntry.activate.dispatch('click', { target: paneEntry.activate });
+    assert.equal(paneActivated, 1);
+    assert.equal(innerBtnClicks, 0);
+
+    await Promise.allSettled([view.fontReady, paneEntry.view.fontReady]);
+  } finally {
+    view?.dispose();
+    globalThis.window = saved.window;
+    globalThis.document = saved.document;
+    globalThis.CSS = saved.CSS;
+  }
+});

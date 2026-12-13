@@ -572,6 +572,8 @@ export class FrameMono {
     this._selEndRow = 0;
     this._selSig = '';
     this.selectionRegions = [];
+    this._pointerDown = false;
+    this._clickAction = null;
     this._selDrag = null;
     this._selAnchorRegion = null;
     this._selSyncDeferred = false;
@@ -644,11 +646,12 @@ export class FrameMono {
       };
       this.scrollHost.addEventListener('scroll', this.onHostScroll, { passive: true });
     }
-    this.selection.addEventListener('mousedown', (e) => {
-      // Keep repeated button clicks from selecting a word or line before click fires.
-      if (e.button === 0 && e.detail > 1 && !e.shiftKey) {
+    this.element.addEventListener('mousedown', (e) => {
+      if (!this.isSurfaceTarget(e.target)) return;
+      // Keep single, double, and triple clicks on actions from selecting text.
+      if (e.button === 0 && !e.shiftKey) {
         const { x, y } = this.cellAt(e);
-        if (this.hitAt(x, y)?.type === 'button') e.preventDefault();
+        if (this.isActionHit(this.hitAt(x, y))) e.preventDefault();
         return;
       }
       if (e.button !== 1) return;
@@ -658,11 +661,14 @@ export class FrameMono {
         e.preventDefault();
       }
     });
-    this.selection.addEventListener('pointerdown', (e) => {
+    this.element.addEventListener('pointerdown', (e) => {
+      if (!this.isSurfaceTarget(e.target)) return;
+      this._clickAction = null;
       if (e.button === 1) {
         const { x, y } = this.cellAt(e);
         const hit = this.hitAt(x, y);
         if (hit && !hit.disabled && hit.onSecondaryActivate) {
+          this._pointerDown = true;
           this.middlePressId = hit.id;
           this.pressed = { id: hit.id };
           this.paint();
@@ -674,17 +680,27 @@ export class FrameMono {
       if (e.button !== 0) return;
       const { x, y } = this.cellAt(e);
       const hit = this.hitAt(x, y);
-      if (hit && hit.type !== 'input' && hit.type !== 'textarea') {
+      const isAction = !e.shiftKey && this.isActionHit(hit);
+      if (isAction) {
+        this._pointerDown = true;
+        this._clickAction = hit.menuIndex !== undefined
+          ? { menuIndex: hit.menuIndex }
+          : { id: hit.id, buttonGroup: hit.buttonGroup ?? null };
         this.pressed = hit.menuIndex !== undefined ? { menuIndex: hit.menuIndex } : { id: hit.id };
         this.paint();
       }
-      if (e.pointerType !== 'touch' && this.selectionRegions.length && !this.hasTextRegions) {
+      if (!isAction && e.pointerType !== 'touch' && !this.hasTextRegions) {
         if (this._selSyncTimer) {
           clearTimeout(this._selSyncTimer);
           this._selSyncTimer = null;
           this.syncSelection();
         }
-        if (e.shiftKey && this._selAnchorRegion && this.hasActiveSelection()) {
+        this._pointerDown = true;
+        if (!this.selectionRegions.length) {
+          this._selDrag = null;
+          this._selAnchorRegion = null;
+          this.setSelectionTextOnly(false);
+        } else if (e.shiftKey && this._selAnchorRegion && this.hasActiveSelection()) {
           this._selDrag = { region: this._selAnchorRegion };
           this.setSelectionTextOnly(isPointInSelectionDragZone(this._selAnchorRegion, x, y));
         } else {
@@ -693,7 +709,8 @@ export class FrameMono {
           this._selDrag = { region };
           this.setSelectionTextOnly(Boolean(region));
         }
-      } else if (e.pointerType !== 'touch') {
+      } else if (!isAction) {
+        this._pointerDown = true;
         this._selDrag = null;
         this._selAnchorRegion = null;
         this.setSelectionTextOnly(false);
@@ -743,7 +760,8 @@ export class FrameMono {
         }
       }
     });
-    this.selection.addEventListener('pointerup', (e) => {
+    this.element.addEventListener('pointerup', (e) => {
+      if (!this.isSurfaceTarget(e.target)) return;
       if (e.button !== 1 || !this.middlePressId) return;
       const pressId = this.middlePressId;
       this.middlePressId = null;
@@ -755,7 +773,8 @@ export class FrameMono {
         hit.onSecondaryActivate(e);
       }
     });
-    this.selection.addEventListener('auxclick', (e) => {
+    this.element.addEventListener('auxclick', (e) => {
+      if (!this.isSurfaceTarget(e.target)) return;
       if (e.button !== 1) return;
       const { x, y } = this.cellAt(e);
       const hit = this.hitAt(x, y);
@@ -764,7 +783,8 @@ export class FrameMono {
         e.stopPropagation();
       }
     });
-    this.selection.addEventListener('contextmenu', (e) => {
+    this.element.addEventListener('contextmenu', (e) => {
+      if (!this.isSurfaceTarget(e.target)) return;
       if (this.touchMarquee || this.touchHold || Date.now() < this._suppressNextContextMenu) {
         e.preventDefault();
         return;
@@ -777,9 +797,11 @@ export class FrameMono {
         if (e.pointerType !== 'touch') hit.onSecondaryActivate(e);
       }
     });
-    this.releaseHold = () => {
+    this.releaseHold = (e) => {
+      this._pointerDown = false;
+      if (e?.type !== 'pointerup') this._clickAction = null;
       this.middlePressId = null;
-      if (this._selDrag) {
+      if (this._selDrag || this._selSyncDeferred) {
         this._selDrag = null;
         if (this._selSyncDeferred) {
           this._selSyncDeferred = false;
@@ -809,6 +831,7 @@ export class FrameMono {
     this.onWindowPointerMove = (e) => {
       if (!this._selDrag || e.pointerType === 'touch') return;
       if ((e.buttons & 1) === 0) {
+        this._pointerDown = false;
         this._selDrag = null;
         if (this._selSyncDeferred) {
           this._selSyncDeferred = false;
@@ -859,7 +882,11 @@ export class FrameMono {
     };
     window.addEventListener('keyup', this.releaseKey);
 
-    this.selection.addEventListener('pointermove', (e) => {
+    this.element.addEventListener('pointermove', (e) => {
+      if (!this.isSurfaceTarget(e.target)) {
+        this.clearHover();
+        return;
+      }
       if (e.pointerType === 'touch' || e.pointerType === 'pen') {
         if (this.touchHold && e.pointerId === this.touchHold.pointerId) {
           const dist = Math.hypot(e.clientX - this.touchHold.clientX, e.clientY - this.touchHold.clientY);
@@ -882,7 +909,7 @@ export class FrameMono {
         hit = this.hitAt(x, y);
         nextHoverGroup = hit?.hoverGroup ?? nextHoverGroup;
       }
-      this.selection.style.cursor = hit
+      this.element.style.cursor = this.selection.style.cursor = hit
         ? hit.type === 'input' || hit.type === 'textarea'
           ? 'text'
           : 'pointer'
@@ -900,31 +927,32 @@ export class FrameMono {
         this.paint();
       }
     });
-    this.selection.addEventListener('pointerleave', () => {
-      if (!this.touchMarquee?.active) this.setMarqueeTarget(null);
-      if (this.hovered !== null || this.menuHover !== null || this.hoveredGroup !== null) {
-        this.hovered = null;
-        this.hoveredGroup = null;
-        this.menuHover = null;
-        this.paint();
-      }
-    });
-    this.selection.addEventListener('click', (e) => {
+    this.element.addEventListener('pointerleave', () => this.clearHover());
+    this.element.addEventListener('click', (e) => {
+      if (!this.isSurfaceTarget(e.target)) return;
+      const action = this._clickAction;
+      this._clickAction = null;
       if (this._suppressNextClick && Date.now() < this._suppressNextClick) {
         this._suppressNextClick = 0;
         return;
       }
-      if (!window.getSelection()?.isCollapsed) return;
+      if (!action && !window.getSelection()?.isCollapsed) return;
       const { x, y } = this.cellAt(e);
       const hit = this.hitAt(x, y);
       if (!hit) return;
+      if (action) {
+        const same = hit.menuIndex !== undefined
+          ? hit.menuIndex === action.menuIndex
+          : hit.id === action.id || (Boolean(action.buttonGroup) && hit.buttonGroup === action.buttonGroup);
+        if (!same) return;
+      }
       if (hit.menuIndex !== undefined) {
         this.menu?.children[hit.menuIndex]?.click();
         return;
       }
       const el = this.nodes.get(hit.id)?.el;
       if (!el || el.disabled) return;
-      el.focus();
+      el.focus({ preventScroll: true });
       if (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA') el.click();
     });
 
@@ -936,7 +964,7 @@ export class FrameMono {
       if (!this.menu) return;
       if (this.menu.contains(e.target)) return;
       if (e.target === this.menuTrigger) return;
-      if (this.selection.contains(e.target)) {
+      if (this.isSurfaceTarget(e.target)) {
         const { x, y } = this.cellAt(e);
         const hit = this.hitAt(x, y);
         if (hit && (hit.menuIndex !== undefined || hit.id === this.menuId)) return;
@@ -1089,6 +1117,26 @@ export class FrameMono {
       this.menuId === item.id ||
       (this.hoveredGroup !== null && this.hoveredGroup === grp)
     );
+  }
+
+  isActionHit(hit) {
+    return Boolean(hit && (hit.menuIndex !== undefined || hit.type === 'button' || hit.type === 'link' || hit.type === 'menu'));
+  }
+
+  isSurfaceTarget(target) {
+    return target === this.element || Boolean(target && this.selection.contains(target));
+  }
+
+  clearHover() {
+    if (!this.touchMarquee?.active) this.setMarqueeTarget(null);
+    this.element.style.cursor = 'default';
+    this.selection.style.cursor = 'default';
+    if (this.hovered !== null || this.menuHover !== null || this.hoveredGroup !== null) {
+      this.hovered = null;
+      this.hoveredGroup = null;
+      this.menuHover = null;
+      this.paint();
+    }
   }
 
   hitAt(x, y, includeHoverOnly = false) {
@@ -1282,7 +1330,7 @@ export class FrameMono {
     }
     const sameWindow = this._selStartRow === startRow && this._selEndRow === endRow;
     if (sameWindow && this.selectionText.data === text && this._selSig === selSig) return;
-    if (this._selDrag && sameWindow) {
+    if (this._pointerDown) {
       this._selSyncDeferred = true;
       return;
     }
