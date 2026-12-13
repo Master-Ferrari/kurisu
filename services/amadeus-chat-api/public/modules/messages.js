@@ -1,3 +1,4 @@
+import { openWebLink } from './web-links.js';
 import { buildMessageSelectionRegion, fitText, textWidth, wrapWords } from '/app/framemono/index.js';
 import { BRAILLE_SPINNER, PALETTE, TYPING_DOTS } from './constants.js';
 import { buildStepsDividerItems, formatBytes, formatElapsed, formatShortTime, formatTokensShort } from './formatters.js';
@@ -373,7 +374,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
       const convId = url.replace(/^conversation:\/\//i, '').replace(/[/?#].*$/, '').trim();
       openConversationLink?.(convId, label || 'разговор');
     } else if (/^https?:\/\//i.test(url)) {
-      window.open(url, '_blank', 'noopener,noreferrer');
+      openWebLink(url);
     } else if (/^explorer:\/\//i.test(url)) {
       let target = url.replace(/^explorer:\/\//i, '');
       try { target = decodeURIComponent(target); } catch {}
@@ -987,7 +988,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
               if (isConv) {
                 openConversationLink?.(convId, lnk.label || 'разговор');
               } else if (isWeb) {
-                window.open(lnk.url, '_blank', 'noopener,noreferrer');
+                openWebLink(lnk.url);
               } else if (inPersonalStorage && !isMdFile) {
                 const rel = cleanFilePath.slice(cleanFilePath.indexOf(storageMarker) + storageMarker.length).replace(/^\/+/, '');
                 const parts = rel ? rel.split('/') : [];

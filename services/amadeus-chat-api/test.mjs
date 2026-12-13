@@ -21,6 +21,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { openWebLink } from "./public/modules/web-links.js";
 import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
 
@@ -4046,4 +4047,28 @@ test("formatNotificationTitle uses project name when assigned, otherwise dialog 
     formatNotificationTitle({ sessionKey: "unknown", sessions, projects }),
     "Amadeus"
   );
+});
+
+test("web links use the desktop browser bridge or a separate browser tab", (t) => {
+  const original = globalThis.window;
+  t.after(() => {
+    if (original === undefined) delete globalThis.window;
+    else globalThis.window = original;
+  });
+  const desktop = [], tabs = [];
+  globalThis.window = {
+    runtime: { BrowserOpenURL: url => desktop.push(url) },
+    open: (...args) => tabs.push(args),
+  };
+  const url = "https://example.org/some%20page?q=1&x=2#section";
+  openWebLink(url);
+  openWebLink("http://localhost:3000/");
+  for (const other of ["file:///tmp/test", "amadeus://chat/1", "https://"]) {
+    openWebLink(other);
+  }
+  assert.deepEqual(desktop, [url, "http://localhost:3000/"]);
+  assert.deepEqual(tabs, []);
+  delete window.runtime;
+  openWebLink(url);
+  assert.deepEqual(tabs, [[url, "_blank", "noopener,noreferrer"]]);
 });

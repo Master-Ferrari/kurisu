@@ -1,3 +1,4 @@
+import { openWebLink } from './web-links.js';
 import { fitText, textWidth, wrapWords } from '/app/framemono/index.js';
 import { modelPicker, selectedEffort, modelsForEngine } from './model-selection.js';
 import {
@@ -2519,7 +2520,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     sItems.push({
       id: 'lm-tts-studio', type: 'button', x: 2, y: sy++, text: '[квоты в ai studio]',
       label: 'открыть квоты проекта в google ai studio',
-      onActivate: () => window.open('https://aistudio.google.com/rate-limit', '_blank', 'noopener,noreferrer'),
+      onActivate: () => openWebLink('https://aistudio.google.com/rate-limit'),
     });
     if (state.me?.allowExpensiveModels === false) {
       sy++;

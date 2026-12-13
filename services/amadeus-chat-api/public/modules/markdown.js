@@ -1,3 +1,4 @@
+import { openWebLink } from './web-links.js';
 import { fitText, textWidth, wrapWords } from '/app/framemono/index.js';
 import { PALETTE } from './constants.js';
 import {
@@ -629,7 +630,7 @@ export function renderMarkdownBlocksToItems(
     if (onOpenLink) {
       onOpenLink(url, label);
     } else if (/^https?:\/\//i.test(url)) {
-      window.open(url, '_blank', 'noopener,noreferrer');
+      openWebLink(url);
     }
   };
   const emitInlineLinkHits = (rowY, startX, runs, maxW) => {

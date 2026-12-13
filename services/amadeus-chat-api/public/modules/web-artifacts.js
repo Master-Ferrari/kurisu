@@ -1,3 +1,4 @@
+import { openWebLink } from './web-links.js';
 import { textWidth, fitText, wrapWords } from '../framemono/grid.js';
 import { PALETTE } from './constants.js';
 
@@ -75,7 +76,7 @@ export function createWebPane({ api, draw, copyTextToClipboard, showNotice, getO
       x += textWidth(text) + 1;
     }
     function link(url) {
-      button('открыть', () => window.open(url, '_blank', 'noopener,noreferrer'), true);
+      button('открыть', () => openWebLink(url), true);
       button('копировать', async () => showNotice(await copyTextToClipboard(url) ? 'ссылка скопирована' : 'не удалось скопировать'));
     }
     if (busy) line('загрузка…');
