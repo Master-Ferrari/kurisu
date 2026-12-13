@@ -56,12 +56,12 @@ export function pluginAccessOverlay(state, modal) {
     x: Math.floor((state.cols - width) / 2), y: Math.floor((state.rows - height) / 2),
     onDismiss: () => finish(false),
     items: [
-      { id: 'access-box', type: 'box', x: 0, y: 0, width, height, title: 'доступ плагина', color: PALETTE.foreground },
+      { id: 'access-box', type: 'box', x: 0, y: 0, width, height, title: 'доступ плагина', color: PALETTE.muted },
       { id: 'access-detail', type: 'scroll', x: 1, y: 2, width: width - 2, height: height - 5,
         label: 'запрос', contentRows: lines.length,
         items: lines.map((text, y) => ({ id: 'access-line-' + y, type: 'text', x: 1, y, width: width - 6, text, color: PALETTE.foreground })) },
-      { id: 'access-no', type: 'button', x: 2, y: height - 2, text: '[отмена]', color: PALETTE.muted, onActivate: () => finish(false) },
-      { id: 'access-yes', type: 'button', x: 13, y: height - 2, text: detail ? '[отправить]' : '[разрешить]', color: PALETTE.positive, onActivate: () => finish(true) },
+      { id: 'access-no', type: 'button', x: 2, y: height - 2, text: '[отмена]', onActivate: () => finish(false) },
+      { id: 'access-yes', type: 'button', x: 13, y: height - 2, text: detail ? '[отправить]' : '[разрешить]', intent: 'success', onActivate: () => finish(true) },
     ],
   };
 }

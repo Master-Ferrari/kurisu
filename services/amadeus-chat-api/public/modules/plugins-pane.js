@@ -31,7 +31,7 @@ function pluginCard(items, row, buttons, top, width, expanded, prompt) {
   const first = top + 1;
   const box = {
     id: `plg-card-${id}`, type: 'box', x: 1, y: top, width,
-    color: PALETTE.line, bg: PALETTE.cardBg, dividers: [],
+    color: PALETTE.line, dividers: [],
   };
   items.push(box, {
     id: `plg-thumb-${id}`, type: 'image', x: left, y: first,
@@ -49,7 +49,7 @@ function pluginCard(items, row, buttons, top, width, expanded, prompt) {
   items.push({
     id: `plg-lbl-${id}`, type: 'rich', x: infoX, y: first, width: infoW,
     runs: [
-      { text: fitText(row.name, infoW, true), color: PALETTE.positive },
+      { text: fitText(row.name, infoW, true), color: PALETTE.foreground },
       { text: suffix, color: PALETTE.muted },
     ],
   });
@@ -96,9 +96,7 @@ function pluginCard(items, row, buttons, top, width, expanded, prompt) {
   function flush() {
     let x = actionX + (side ? actionW - used : 0);
     for (const b of group) {
-      items.push({ ...b, type: 'button', x, y: by,
-        color: !b.disabled && b.intent === 'positive' ? PALETTE.positive : PALETTE.muted,
-        hoverColor: PALETTE.positive });
+      items.push({ ...b, type: 'button', x, y: by });
       x += textWidth(b.text) + 1;
     }
     by++;
@@ -183,7 +181,7 @@ export function buildPluginsPaneItems(
     y: yHdr,
     width: titleW,
     text: fitText('плагины', titleW, true),
-    color: PALETTE.positive,
+    color: PALETTE.foreground,
   });
 
   if (copyTxt) {
@@ -257,7 +255,7 @@ export function buildPluginsPaneItems(
         if (cy) cy++;
         scrollItems.push({
           id: 'plg-local-header', type: 'text', x: 1, y: cy++, width: innerW,
-          text: fitText('локальные плагины', innerW, true), color: PALETTE.positive,
+          text: fitText('локальные плагины', innerW, true), color: PALETTE.muted,
         });
       }
       const ask = action => {
@@ -282,7 +280,7 @@ export function buildPluginsPaneItems(
         btns.push({
           id: `plg-inst-${row.id}`,
           text: isInstalling ? '[установка…]' : '[установить]',
-          intent: 'positive',
+          intent: 'success',
           disabled: isInstalling,
           onActivate: () => void pluginRuntime.installFromCatalog(row.id),
         });
@@ -291,7 +289,7 @@ export function buildPluginsPaneItems(
           btns.push({
             id: `plg-upd-${row.id}`,
             text: isInstalling ? '[обновление…]' : '[обновить]',
-            intent: 'positive',
+            intent: 'success',
             disabled: isInstalling,
             onActivate: () => void pluginRuntime.installFromCatalog(row.id),
           });
@@ -302,7 +300,7 @@ export function buildPluginsPaneItems(
             ? (buttonWidth >= 21 ? '[завершить установку]' : '[настроить]')
             : row.issue ? '[повторить]' : row.enabled ? '[выкл]' : '[вкл]',
           disabled: row.starting,
-          intent: !row.enabled ? 'positive' : undefined,
+          intent: !row.enabled ? 'success' : undefined,
           onActivate: () => void pluginRuntime.setEnabled(row.id, !row.enabled),
         });
         btns.push({
@@ -317,7 +315,7 @@ export function buildPluginsPaneItems(
 
       if (row.localOnly) {
         btns.push({
-          id: `plg-pub-${row.id}`, text: '[опубликовать]', intent: 'positive',
+          id: `plg-pub-${row.id}`, text: '[опубликовать]', intent: 'success',
           disabled: Boolean(pState.changingId), onActivate: () => ask('publish'),
         });
       } else if (row.canUnpublish) {
@@ -341,7 +339,7 @@ export function buildPluginsPaneItems(
           id: `plg-cancel-${row.id}`, text: '[отмена]', onActivate: close,
         }, {
           id: `plg-confirm-${row.id}`, text: action === 'publish' ? '[опубликовать]' : '[удалить]',
-          intent: action === 'publish' ? 'positive' : 'danger',
+          intent: action === 'publish' ? 'success' : 'danger',
           disabled: Boolean(pState.changingId),
           onActivate: () => {
             close();

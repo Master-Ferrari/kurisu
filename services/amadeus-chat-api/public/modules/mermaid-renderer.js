@@ -35,9 +35,8 @@ function currentThemeSig() {
     activeFontFamily,
     PALETTE.scheme || 'dark',
     PALETTE.background || '',
-    PALETTE.codeBg || '',
     PALETTE.foreground || '',
-    PALETTE.positive || '',
+    PALETTE.light || '',
     PALETTE.line || '',
     PALETTE.amber || '',
     PALETTE.green || '',
@@ -68,12 +67,12 @@ function configureMermaidForPalette(mermaid, themeSig) {
   if (lastThemeSig === themeSig) return;
   lastThemeSig = themeSig;
   const isLight = PALETTE.scheme === 'light';
-  const bg = PALETTE.codeBg || PALETTE.background || (isLight ? '#f4f0fa' : '#1b142d');
+  const bg = PALETTE.background || (isLight ? '#f4f0fa' : '#1b142d');
   const fg = PALETTE.foreground || (isLight ? '#1f172e' : '#e6dff2');
-  const accent = PALETTE.positive || '#ff6b98';
+  const accent = PALETTE.light || '#ff6b98';
   const line = PALETTE.line || (isLight ? '#8e7fa6' : '#6c5a8a');
   const muted = PALETTE.muted || (isLight ? '#5f5275' : '#b2a5be');
-  const cardBg = PALETTE.cardBg || bg;
+  const cardBg = bg;
 
   mermaid.initialize({
     startOnLoad: false,
@@ -161,7 +160,7 @@ function prepareSvgDataUrl(rawSvg) {
   if (!/\bheight=/.test(svg.slice(0, 300))) {
     svg = svg.replace('<svg', `<svg height="${Math.ceil(dims.height)}"`);
   }
-  const bg = PALETTE.codeBg || PALETTE.background || '#1b142d';
+  const bg = PALETTE.background || '#1b142d';
   svg = svg.replace(/(<svg[^>]*>)/i, `$1<rect width="100%" height="100%" fill="${bg}"/>`);
   return {
     dataUrl: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`,

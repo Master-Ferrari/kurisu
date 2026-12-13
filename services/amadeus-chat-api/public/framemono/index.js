@@ -390,8 +390,8 @@ export function resolveButtonSurfaceColor(surface, palette) {
 
 export function intentHoverColor(intent, palette) {
   if (intent === 'danger') return palette.negative;
-  if (intent === 'success') return palette.green ?? palette.positive;
-  return palette.positive;
+  if (intent === 'success') return palette.green ?? palette.light ?? palette.positive;
+  return palette.amber ?? palette.light ?? palette.positive;
 }
 
 export function withButtonSurface(surface, items) {
@@ -410,12 +410,12 @@ const defaults = {
   muted: '#9b83ad',
   dim: '#6e5882',
   line: '#412c56',
-  positive: '#ffb4d1',
+  light: '#ffb4d1',
   negative: '#ff7096',
-  green: '#8ee0a8',
-  surface: '#1b132e',
-  overlayBg: '#19122b',
-  hoverBg: '#271a40',
+  green: '#8ee0a8', amber: '#ffd18c',
+  surface: undefined,
+  overlayBg: undefined,
+  hoverBg: undefined,
   placeholder: '#866e98',
   selectionBg: '#9f4b8688',
   scrim: 'rgba(12,8,22,0.72)',
@@ -1560,9 +1560,9 @@ export class FrameMono {
       placeholder: p.placeholder,
       bg: p.background,
       line: p.line,
-      pos: p.positive,
-      surface: p.surface || '#1b132e',
-      hover: p.hoverBg || '#271a40',
+      light: p.light ?? p.positive, pos: p.light ?? p.positive, amber: p.amber ?? p.light ?? p.positive, dim: p.dim,
+      surface: p.surface || p.background,
+      hover: p.hoverBg || p.background,
       sel: p.selectionBg || '#9f4b8688',
       scrim: p.scrim || 'rgba(12,8,22,0.72)',
     })) {
@@ -2224,7 +2224,7 @@ export class FrameMono {
         fontSize: this.fontSize,
         fontFamily: this.fontFamily,
         boxGap: this.boxGap,
-        palette: { ...this.palette, background: item.background || this.palette.overlayBg || '#19122b' },
+        palette: { ...this.palette, background: item.background || this.palette.overlayBg || this.palette.background },
         label: item.label ?? item.id,
         buttonSurface: item.buttonSurface ?? 'modal',
         buttonColor: item.buttonColor ?? null,
@@ -2491,7 +2491,7 @@ export class FrameMono {
     const { max, start, length } = this.scrollbarMetrics(entry);
     if (!max) return;
     const x = item.x + item.width - 1;
-    const thumbColor = entry.railHover || entry.drag ? this.palette.positive : this.palette.foreground;
+    const thumbColor = entry.railHover || entry.drag ? (this.palette.amber ?? this.palette.light ?? this.palette.positive) : this.palette.foreground;
     for (let row = 0; row < item.height; row++) {
       const y = item.y + row;
       const thumb = row >= start && row < start + length;
@@ -2833,7 +2833,7 @@ export class FrameMono {
           const thumb = r >= start && r < start + length;
           sp.style.width = this.cellWidth + 'px';
           sp.style.height = this.cellHeight + 'px';
-          sp.style.color = thumb ? (railHover || drag ? this.palette.positive : this.palette.foreground) : this.palette.line;
+          sp.style.color = thumb ? (railHover || drag ? (this.palette.amber ?? this.palette.light ?? this.palette.positive) : this.palette.foreground) : this.palette.line;
           sp.append(boxGlyphSvg(thumb ? '┃' : '│', this.cellWidth, this.cellHeight, this.boxGap));
           nodes.push(sp);
         }
@@ -3029,7 +3029,7 @@ export class FrameMono {
       if (item.type === 'splitter') {
         const entry = this.nodes.get(item.id);
         const hot = entry?.hover || entry?.dragging;
-        const color = hot ? p.positive : item.color ?? p.line;
+        const color = hot ? (p.amber ?? p.light ?? p.positive) : item.color ?? p.line;
         if (item.axis === 'y') {
           const ch = hot ? '━' : item.char || '┄';
           this.grid.write(item.x, item.y, ch.repeat(item.width), { color });
@@ -3055,7 +3055,7 @@ export class FrameMono {
           color: bc,
         });
         if (titleStr) {
-          this.grid.write(item.x + 2, item.y, titleStr, { color: item.titleColor ?? p.positive });
+          this.grid.write(item.x + 2, item.y, titleStr, { color: item.titleColor ?? item.color ?? p.muted });
         }
         for (let r = 1; r < h - 1; r++) {
           this.grid.write(item.x, item.y + r, '│', { color: bc });
@@ -3161,7 +3161,7 @@ export class FrameMono {
           p.foreground
         : item.color ?? p.foreground;
       const color = item.disabled
-        ? nativeColor
+        ? (isInteractiveButton ? p.dim : nativeColor)
         : active && ['button', 'link', 'menu', 'input', 'textarea'].includes(item.type)
           ? item.hoverColor ?? intentHoverColor(item.intent, p)
           : nativeColor;
@@ -3174,7 +3174,7 @@ export class FrameMono {
         if (item.underline === true) {
           this.inputUnderlines.push({ x: item.x, y: item.y + height - 1, width, active: isFocusedInput });
         }
-        if (item.type === 'input' && !item.bg && p.surface) {
+        if (item.type === 'input' && !item.bg && p.surface && p.surface !== p.background) {
           this.grid.fillBg(item.x, item.y, width, height, p.surface);
         }
         if (item.type === 'textarea') {
@@ -3193,7 +3193,7 @@ export class FrameMono {
       const isPlaceholder = (item.type === 'input' || item.type === 'textarea') && !rawVal && !!item.placeholder;
       const value = isPlaceholder ? item.placeholder : rawVal;
       if (item.type === 'button' && item.framed) {
-        const alpha = (item.alpha ?? 1) * (item.disabled ? 0.42 : 1);
+        const alpha = (item.alpha ?? 1) * (item.disabled ? 0.65 : 1);
         const hasInterior = width > 2 && height > 2;
         if (width >= 2 && height >= 2) {
           const bc = hasInterior ? item.borderColor ?? p.line : color;
@@ -3248,8 +3248,8 @@ export class FrameMono {
       lines.forEach((line, i) => {
         this.grid.write(item.x, item.y + i, line, {
           color: isPlaceholder ? item.placeholderColor ?? p.placeholder ?? '#866e98' : color,
-          alpha: (item.alpha ?? 1) * (item.disabled ? 0.42 : 1),
-          bg: item.bg ?? (item.type === 'input' ? p.surface : undefined),
+          alpha: (item.alpha ?? 1) * (item.disabled ? (isInteractiveButton ? 0.65 : 0.42) : 1),
+          bg: item.bg ?? (item.type === 'input' && p.surface && p.surface !== p.background ? p.surface : undefined),
         });
         if (held && ['button', 'menu', 'link'].includes(item.type)) this.emboldenButton(item.x, item.y + i, line);
         if (item.type === 'menu' && item.id === this.menuId && i === 0) {
@@ -3264,13 +3264,13 @@ export class FrameMono {
 
     if (this.menuInfo) {
       const { x, y, width, branchX, options, visibleRows, offset } = this.menuInfo;
-      const menuBg = p.surface || '#1b132e';
+      const menuBg = p.surface || p.background;
       options.slice(offset, offset + visibleRows).forEach((option, row) => {
         const i = row + offset;
         const held = !option.disabled && this.pressed?.menuIndex === i;
         const active = this.menuHover === i || held;
         const color = option.disabled
-          ? p.foreground
+          ? p.dim
           : active
             ? intentHoverColor(option.intent, p)
             : p.foreground;
@@ -3278,7 +3278,7 @@ export class FrameMono {
         this.grid.write(x, y + row, ' '.repeat(width), { color: p.foreground, bg: menuBg });
         this.grid.write(branchX, y + row, menuBranch(this.menuInfo, i), { color: p.foreground, bg: menuBg });
         const label = menuOptionLabel(this.menuInfo, option, held);
-        this.grid.write(label.x, y + row, label.text, { color, alpha: option.disabled ? 0.4 : 1, bg: menuBg });
+        this.grid.write(label.x, y + row, label.text, { color, alpha: option.disabled ? 0.65 : 1, bg: menuBg });
         if (held) this.emboldenButton(label.x, y + row, label.text);
       });
       if (isVirtualized) {
@@ -3505,7 +3505,7 @@ export class FrameMono {
       if (curAlpha !== 1) c.globalAlpha = 1;
       for (const u of this.inputUnderlines) {
         if (u.y < startRow || u.y >= endRow) continue;
-        c.fillStyle = u.active ? p.positive : p.line;
+        c.fillStyle = u.active ? (p.light ?? p.positive) : p.line;
         c.fillRect(u.x * cw, (u.y - startRow + 1) * ch - 1, u.width * cw, 1);
       }
     }

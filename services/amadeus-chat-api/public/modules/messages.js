@@ -125,7 +125,7 @@ function addMessageFooter(items, idx, y, innerW, alignRight, color, menu, media,
   let x = edge;
   const place = (part) => {
     const width = textWidth(part.text);
-    items.push({ ...part, color, hoverColor: color, width, x: alignRight ? x - width + 1 : x, y });
+    items.push({ ...part, color: part.color ?? color, width, x: alignRight ? x - width + 1 : x, y });
     x += alignRight ? -width : width;
   };
   place({ id: `mfl-${idx}`, type: 'text', text: alignRight ? '─╯' : '╰─' });
@@ -197,17 +197,18 @@ export function buildMessageItems(ctx, innerW, viewH) {
         height: boxH,
         title: 'Amadeus',
         color: PALETTE.line,
-        titleColor: PALETTE.positive,
-        bg: PALETTE.cardBg,
+        titleColor: PALETTE.muted,
       },
       {
         id: 'loading-text',
-        type: 'text',
+        type: 'rich',
         x: boxX + Math.max(2, Math.floor((boxW - textWidth(msg)) / 2)),
         y: boxY + 2,
         width: Math.max(10, boxW - 4),
-        text: msg,
-        color: PALETTE.positive,
+        runs: [
+          { text: `${spin} `, color: PALETTE.amber },
+          { text: `загрузка диалога${dots}`, color: PALETTE.foreground },
+        ],
       }
     );
     return { items, contentRows: Math.max(viewH, boxY + boxH + 2) };
@@ -229,8 +230,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
         height: boxH,
         title: 'Amadeus',
         color: PALETTE.line,
-        titleColor: PALETTE.positive,
-        bg: PALETTE.cardBg,
+        titleColor: PALETTE.muted,
       },
       {
         id: 'whint-0',
@@ -263,8 +263,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
           height: boxH,
           title: 'самочат',
           color: PALETTE.line,
-          titleColor: PALETTE.positive,
-          bg: PALETTE.cardBg,
+          titleColor: PALETTE.muted,
         },
         {
           id: 'whint-0',
@@ -291,8 +290,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
       showClose: false,
       isModal: false,
       borderColor: PALETTE.line,
-      titleColor: PALETTE.positive,
-      bg: PALETTE.cardBg,
+      titleColor: PALETTE.muted,
     });
     if (probe) {
       const boxX = Math.max(1, Math.floor((innerW - probe.width) / 2));
@@ -307,8 +305,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
         showClose: false,
         isModal: false,
         borderColor: PALETTE.line,
-        titleColor: PALETTE.positive,
-        bg: PALETTE.cardBg,
+        titleColor: PALETTE.muted,
       });
       if (placed) {
         items.push(...placed.items);
@@ -713,7 +710,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
         }
         const copiedThis = state.copiedCodeKey && state.copiedCodeKey.startsWith(`m${idx}-`) ? state.copiedCodeKey : '';
         const alignTag = alignRight ? 'R' : 'L';
-        const cacheKey = `${alignTag}|${idx}|${bodyW}|${baseTextColor}|${railColor}|${PALETTE.codeBg}|${PALETTE.codeInk}|${PALETTE.positive}|${PALETTE.dim}|${PALETTE.muted}|${copiedThis}|${displayRawText.length}:${displayRawText}`;
+        const cacheKey = `${alignTag}|${idx}|${bodyW}|${baseTextColor}|${railColor}|${PALETTE.background}|${PALETTE.codeInk}|${PALETTE.light}|${PALETTE.dim}|${PALETTE.muted}|${copiedThis}|${displayRawText.length}:${displayRawText}`;
         let cached = variants.get(cacheKey);
         if (!cached || cached.chatLinks.some(link => chatRefLabel(link.url) !== link.label)) {
           const cachedLinks = [];
@@ -940,7 +937,6 @@ export function buildMessageItems(ctx, innerW, viewH) {
             x: 3,
             y,
             text: `[📄 ${lbl}${szPart}]`,
-            bg: PALETTE.codeBg,
             label: `открыть файл ${art.name || lbl}`,
             onActivate: () => openMarkdownArtifactModal(art),
           }
@@ -983,7 +979,6 @@ export function buildMessageItems(ctx, innerW, viewH) {
             x: 3,
             y,
             text: btnTxt,
-            bg: PALETTE.codeBg,
             onActivate: () => {
               if (isConv) {
                 openConversationLink?.(convId, lnk.label || 'разговор');
@@ -1050,8 +1045,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
               src: f.url,
               fit: 'contain',
               label: f.name || 'image.png',
-              bg: PALETTE.codeBg,
-              onActivate: () => {
+                onActivate: () => {
                 state.modal = { kind: 'media-preview', file: f };
                 draw();
               },
@@ -1076,8 +1070,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
               x: rowStartX,
               y,
               text: prevTxt,
-              bg: PALETTE.codeBg,
-              label: `открыть изображение ${f.name}`,
+                label: `открыть изображение ${f.name}`,
               onActivate: () => {
                 state.modal = { kind: 'media-preview', file: f };
                 draw();
@@ -1089,8 +1082,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
               x: rowStartX + prevW + 1,
               y,
               text: dlTxt,
-              bg: PALETTE.codeBg,
-              label: `скачать ${f.name}`,
+                label: `скачать ${f.name}`,
               onActivate: () => downloadMediaFile(f),
             }
           );
@@ -1113,7 +1105,6 @@ export function buildMessageItems(ctx, innerW, viewH) {
             x: alignRight ? Math.max(1, rightRailX - 1 - fileW) : 3,
             y,
             text: fileTxt,
-            bg: PALETTE.codeBg,
             label: `скачать файл ${f.name}`,
             onActivate: () => downloadMediaFile(f),
           });
@@ -1135,7 +1126,6 @@ export function buildMessageItems(ctx, innerW, viewH) {
             x: 3,
             y,
             text: btnTxt,
-            bg: PALETTE.codeBg,
             label: `открыть в проводнике ${lnk.path}`,
             onActivate: () => openExplorerLink(lnk),
           }
@@ -1159,7 +1149,6 @@ export function buildMessageItems(ctx, innerW, viewH) {
           x: bx,
           y,
           text: diffBtnTxt,
-          bg: PALETTE.codeBg,
           label: `показать изменённые файлы (${m.diffs.length})`,
           onActivate: () => {
             state.modal = {
@@ -1188,7 +1177,6 @@ export function buildMessageItems(ctx, innerW, viewH) {
           x: bx,
           y,
           text: execBtnTxt,
-          bg: PALETTE.codeBg,
           label: `показать выполненные команды (${msgExecs.length})`,
           onActivate: () => {
             state.modal = {
@@ -1230,7 +1218,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
       { id: `tts-stop-${idx}`, type: 'button', text: '[■]', label: 'стоп', onActivate: player.stop },
       { id: `tts-back-${idx}`, type: 'button', text: '[-5]', label: 'назад на пять секунд', disabled: player.processing, onActivate: () => player.seekBy(-5) },
       { id: `tts-forward-${idx}`, type: 'button', text: '[+5]', label: 'вперёд на пять секунд', disabled: player.processing, onActivate: () => player.seekBy(5) },
-      { id: `tts-status-${idx}`, type: 'text', text: player.processing
+      { id: `tts-status-${idx}`, type: 'text', color: PALETTE.amber, text: player.processing
         ? `${BRAILLE_SPINNER[state.animFrame % BRAILLE_SPINNER.length]} обработка`
         : `${playbackTime(player.elapsed)}/${player.duration == null ? '…' : playbackTime(player.duration)}` },
     ] : [];

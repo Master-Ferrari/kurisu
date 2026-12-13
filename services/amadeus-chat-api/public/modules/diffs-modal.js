@@ -88,7 +88,7 @@ export function buildDiffsModal(ctx, m, modalCloseBtn) {
     const canFullFile = Boolean(d.vmAbsPath && d.status !== 'deleted');
     const titleStr = fitText(d.name || d.displayPath || 'изменение', Math.max(12, w - 12), true);
     const items = [
-      { id: 'df-box', type: 'box', x: 0, y: 0, width: w, height: h, title: titleStr, color: PALETTE.positive, dividers: [2, 4] },
+      { id: 'df-box', type: 'box', x: 0, y: 0, width: w, height: h, title: titleStr, color: PALETTE.muted, dividers: [2, 4] },
       modalCloseBtn('df-close', w),
     ];
 
@@ -243,7 +243,6 @@ export function buildDiffsModal(ctx, m, modalCloseBtn) {
             width: lineW,
             text: prefix + String(ln.text ?? ''),
             color: col,
-            ...(kind === 'hunk' ? { bg: PALETTE.codeBg } : {}),
           });
         });
         if (d.truncated) {
@@ -309,7 +308,7 @@ export function buildDiffsModal(ctx, m, modalCloseBtn) {
       width: w,
       height: h,
       title: `изменения: ${diffs.length}`,
-      color: PALETTE.positive,
+      color: PALETTE.muted,
       dividers: [2],
     },
     modalCloseBtn('dfl-close', w),
@@ -518,7 +517,7 @@ export function buildExecsModal(ctx, m, modalCloseBtn) {
     const tgt = ex.target === 'pc' ? 'pc' : 'vm';
     const fullOut = [ex.stdout, ex.stderr, ex.output].filter((s) => typeof s === 'string' && s.trim()).join('\n');
     const items = [
-      { id: 'ex-box', type: 'box', x: 0, y: 0, width: w, height: h, title: `команда ${selIdx + 1}/${execs.length}`, color: PALETTE.positive, dividers: [2, 4] },
+      { id: 'ex-box', type: 'box', x: 0, y: 0, width: w, height: h, title: `команда ${selIdx + 1}/${execs.length}`, color: PALETTE.muted, dividers: [2, 4] },
       modalCloseBtn('ex-close', w),
     ];
 
@@ -599,8 +598,7 @@ export function buildExecsModal(ctx, m, modalCloseBtn) {
           ellipsis: false,
           marquee: false,
           text: wl,
-          color: PALETTE.positive,
-          bg: PALETTE.codeBg,
+          color: PALETTE.codeInk,
         });
       });
     });
@@ -670,7 +668,7 @@ export function buildExecsModal(ctx, m, modalCloseBtn) {
 
   // --- LIST VIEW ---
   const items = [
-    { id: 'exl-box', type: 'box', x: 0, y: 0, width: w, height: h, title: `команды: ${execs.length}`, color: PALETTE.positive, dividers: [2] },
+    { id: 'exl-box', type: 'box', x: 0, y: 0, width: w, height: h, title: `команды: ${execs.length}`, color: PALETTE.muted, dividers: [2] },
     modalCloseBtn('exl-close', w),
     { id: 'exl-hint', type: 'text', x: 2, y: 1, width: innerW, text: 'выбери команду, чтобы посмотреть полный вывод', color: PALETTE.muted },
   ];

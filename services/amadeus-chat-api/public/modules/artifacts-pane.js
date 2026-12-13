@@ -59,7 +59,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
   const refX = Math.max(1, headerEnd - textWidth(refTxt));
   const titleW = Math.max(1, Math.min(textWidth(titleTxt), refX - titleX - (tabs.length ? 5 : 1)));
   items.push({ id: 'art-title', type: 'text', x: titleX, y: yHdr, width: titleW,
-    text: titleTxt, color: PALETTE.positive });
+    text: titleTxt, color: PALETTE.foreground });
 
   let tx = Math.min(titleX + titleW + 2, refX - 3);
   if (tabs.length && tx + tabs.reduce((sum, t) => sum + textWidth(tabText(t)) + 1, 0) > refX) {
@@ -153,7 +153,6 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
           width: tileW,
           height: tileH,
           color: PALETTE.line,
-          bg: PALETTE.cardBg,
         });
 
         const previewH = Math.max(3, tileH - 4);
@@ -200,8 +199,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
             width: capW,
             fullHitWidth: true,
             text: capTxt,
-            bg: PALETTE.cardBg,
-            onActivate: () => {
+              onActivate: () => {
               state.modal = { kind: 'artifact-detail', artifact: art };
               draw();
             },
@@ -214,8 +212,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
             width: capW,
             text: fitText(`${tag}${art.size ? ' · ' + formatBytes(art.size) : ''}`, capW, true),
             color: PALETTE.dim,
-            bg: PALETTE.cardBg,
-          }
+            }
         );
       });
 
@@ -420,7 +417,6 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
       const nKey = nodeKeyOf(rootId, relPath);
       const isSelected = curRoot === rootId && curRel === relPath;
       const isOpen = Boolean(expanded[nKey]);
-      const bg = isSelected ? PALETTE.activeBg : undefined;
       const indent = Math.min(depth * 2, Math.max(0, treeInnerW - 10));
       const foldX = 1 + indent;
       const foldTxt = isOpen ? '[▾]' : '[▸]';
@@ -434,7 +430,6 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
           x: foldX,
           y: ty,
           text: foldTxt,
-          bg,
           label: isOpen ? `свернуть ${label}` : `развернуть ${label}`,
           onActivate: () => toggleStorageTreeNode(relPath, rootId),
         },
@@ -446,8 +441,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
           width: nameW,
           fullHitWidth: true,
           text: isRoot ? rootLabel : `${label}/`,
-          color: isSelected ? PALETTE.positive : PALETTE.foreground,
-          bg,
+          color: isSelected ? PALETTE.foreground : PALETTE.muted,
           onActivate: () => {
             st.expandedDirs[nKey] = true;
             if (!splitStorage) st.narrowMode = 'content';
@@ -480,7 +474,6 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
           const isPc = rootId.startsWith('pc:');
           dirFiles.forEach((f, fi) => {
             const fHl = Boolean(curRoot === rootId && st.highlightRel && st.highlightRel === f.relPath);
-            const fBg = fHl ? PALETTE.activeBg : undefined;
             const icon = f.kind === 'image' ? '🖼 ' : f.kind === 'video' ? '▶ ' : f.kind === 'audio' ? '♪ ' : '📄 ';
             tItems.push({
               id: `st-tfile-${nKey}-${fi}`,
@@ -490,8 +483,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
               width: fileW,
               fullHitWidth: true,
               text: icon + f.name,
-              color: fHl ? PALETTE.positive : PALETTE.muted,
-              bg: fBg,
+              color: fHl ? PALETTE.foreground : PALETTE.muted,
               onActivate: () => {
                 if (curRoot !== rootId || st.currentRel !== relPath) {
                   loadStorageDir(relPath, f.relPath, rootId);
@@ -617,7 +609,6 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
 
       st.files.forEach((f, idx) => {
         const hl = st.highlightRel && st.highlightRel === f.relPath;
-        const bg = hl ? PALETTE.activeBg : undefined;
         const dlW = 3;
         const canExp = isPcRoot && Boolean(getNative?.()?.openInExplorer);
         const rightActW = isPcRoot ? (canExp ? 4 : 0) : 3;
@@ -634,8 +625,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
           width: nameW,
           fullHitWidth: true,
           text: icon + f.name,
-          color: hl ? PALETTE.positive : PALETTE.foreground,
-          bg,
+          color: hl ? PALETTE.foreground : PALETTE.muted,
           onActivate: () => {
             const art = !isPcRoot
               ? state.artifacts.find((a) => a.source === 'cloud' && a.relPath === f.relPath) || {

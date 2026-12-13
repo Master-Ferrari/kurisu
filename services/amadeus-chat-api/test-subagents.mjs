@@ -12,7 +12,7 @@ import {
   mapCollabAgentStatus,
 } from "./codex-engine.mjs";
 import { createAmadeusDb } from "./db.mjs";
-import { buildSubagentsModal } from "./public/modules/subagents-modal.js";
+import { buildSubagentsModal, formatSubagentsBarRuns } from "./public/modules/subagents-modal.js";
 import { createChatApiServer } from "./server.mjs";
 
 function makeTempDir(prefix = "amadeus-subagents-test-") {
@@ -611,5 +611,67 @@ describe("Framemono subagents modal UI", () => {
     detailOverlay.onDismiss();
     assert.equal(state.modal, null);
     assert.ok(draws >= 4);
+  });
+
+  it("formats native subagents bar with engine label and active/inactive counters", () => {
+    const joinRuns = (runs) => runs.map((r) => r.text).join("");
+
+    const agyFull = formatSubagentsBarRuns({
+      engine: "agy",
+      active: 0,
+      total: 1,
+      availWidth: 90,
+      listWidth: 8,
+    });
+    assert.equal(joinRuns(agyFull), "нативные субагенты antigravity | активны:0 · неактивны:1");
+
+    const codexFull = formatSubagentsBarRuns({
+      engine: "codex",
+      active: 2,
+      total: 5,
+      availWidth: 90,
+      listWidth: 8,
+    });
+    assert.equal(joinRuns(codexFull), "нативные субагенты codex | активны:2 · неактивны:3");
+    assert.notEqual(
+      codexFull.find((r) => r.text === "2")?.color,
+      agyFull.find((r) => r.text === "0")?.color
+    );
+
+    const med = formatSubagentsBarRuns({
+      engine: "agy",
+      active: 1,
+      total: 3,
+      availWidth: 58,
+      listWidth: 8,
+    });
+    assert.equal(joinRuns(med), "субагенты antigravity | активны:1 · неактивны:2");
+
+    const compact = formatSubagentsBarRuns({
+      engine: "agy",
+      active: 1,
+      total: 3,
+      availWidth: 46,
+      listWidth: 8,
+    });
+    assert.equal(joinRuns(compact), "субагенты | активны:1 · неактивны:2");
+
+    const narrow = formatSubagentsBarRuns({
+      engine: "agy",
+      active: 1,
+      total: 3,
+      availWidth: 34,
+      listWidth: 8,
+    });
+    assert.equal(joinRuns(narrow), "суб | акт:1 · неакт:2");
+
+    const tiny = formatSubagentsBarRuns({
+      engine: "agy",
+      active: 1,
+      total: 3,
+      availWidth: 20,
+      listWidth: 8,
+    });
+    assert.equal(joinRuns(tiny), "суб 1·2");
   });
 });

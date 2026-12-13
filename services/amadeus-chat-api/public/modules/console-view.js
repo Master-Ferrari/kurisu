@@ -43,9 +43,9 @@ function buildXtermTheme(p) {
   return {
     background: p.background,
     foreground: p.foreground,
-    cursor: p.positive,
+    cursor: p.light ?? p.positive,
     cursorAccent: p.background,
-    selectionBackground: p.selectionBg || p.activeBg,
+    selectionBackground: p.selectionBg || p.background,
   };
 }
 
@@ -57,9 +57,10 @@ function applyAppearance({ palette, scheme, fontSize, fontFamily } = {}) {
 
   const p = activeTheme.palette;
   document.documentElement.style.colorScheme = activeTheme.scheme || 'dark';
-  for (const key of ['background', 'foreground', 'line', 'positive', 'muted', 'dim', 'selectionBg', 'activeBg']) {
+  for (const key of ['background', 'foreground', 'line', 'light', 'muted', 'dim', 'selectionBg']) {
     if (p[key]) document.documentElement.style.setProperty('--' + key, p[key]);
   }
+  if (p.light ?? p.positive) document.documentElement.style.setProperty('--positive', p.light ?? p.positive);
   if (terminal) {
     terminal.options.theme = buildXtermTheme(p);
     terminal.options.fontSize = activeFontSize;

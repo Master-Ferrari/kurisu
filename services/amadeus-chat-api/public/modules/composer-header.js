@@ -51,12 +51,12 @@ export function composerMenus(header, session, models, box, patch) {
   const effortText = fitText(levels.length ? effort : '—', Math.max(2, room - 3), true);
   const modelText = fitText(shortName(model), room - textWidth(effortText), true);
   const menu = (id, x, value, label, options) => ({
-    id: 'composer-' + id + '-' + key, type: 'menu', buttonSurface: 'composer', openUp: true,
+    id: 'composer-' + id + '-' + key, type: 'menu', openUp: true,
     x, y: box.y, width: textWidth(value) + 4, text: '[' + value + ']', label, options, disabled: !options.length,
   });
   const first = menu('model', box.x + 2, modelText, 'выбор модели', modelOptions);
   const dot = { id: 'composer-dot', type: 'text', x: first.x + first.width, y: box.y,
-    width: 1, text: '·', color: box.titleColor };
+    width: 1, text: '·', color: box.color };
   return [first, dot, menu('effort', dot.x + 1, effortText, 'уровень усердия', effortOptions)];
 }
 

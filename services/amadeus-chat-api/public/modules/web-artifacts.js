@@ -68,30 +68,30 @@ export function createWebPane({ api, draw, copyTextToClipboard, showNotice, getO
         body.push({ id: 'web-line-' + y, type: 'text', x: 0, y: y++, width: w, text, color });
       }
     }
-    function button(label, onActivate, active = false) {
+    function button(label, onActivate, intent) {
       const text = '[' + label + ']';
       if (x && x + textWidth(text) > w) { x = 0; y++; }
       body.push({ id: 'web-action-' + y + '-' + x, type: 'button', text, x, y,
-        color: active ? PALETTE.positive : PALETTE.muted, onActivate: () => !busy && onActivate() });
+        ...(intent ? { intent } : {}), onActivate: () => !busy && onActivate() });
       x += textWidth(text) + 1;
     }
     function link(url) {
-      button('открыть', () => openWebLink(url), true);
+      button('открыть', () => openWebLink(url));
       button('копировать', async () => showNotice(await copyTextToClipboard(url) ? 'ссылка скопирована' : 'не удалось скопировать'));
     }
-    if (busy) line('загрузка…');
-    if (error) line(error);
+    if (busy) line('загрузка…', PALETTE.amber);
+    if (error) line(error, PALETTE.negative);
     if (owner === getOwner()) {
-      line('новый черновик', PALETTE.positive);
+      line('новый черновик', PALETTE.foreground);
       body.push({ id: 'web-slug', type: 'input', x: 0, y: y++, width: w, value: slug,
         label: 'адрес страницы', placeholder: 'адрес без / · a-z, 0-9 и дефис', maxLength: 48,
         onInput: v => { slug = v; } });
-      button('выбрать файлы', () => slug ? choose({ slug }) : showNotice('введите адрес страницы'), true);
+      button('выбрать файлы', () => slug ? choose({ slug }) : showNotice('введите адрес страницы'), 'success');
       line('один html или index.html и ресурсы из одной папки. до 950 кб с учётом кодирования.');
       if (!pages.length && !busy) line('можно попросить агента создать веб-артефакт и обновить список.');
       for (const p of pages) {
         y++;
-        line('/' + p.slug, PALETTE.positive);
+        line('/' + p.slug, PALETTE.foreground);
         line(!p.published ? 'черновик' : p.changed ? 'опубликовано · есть изменения' : 'опубликовано');
         const ask = (operation, message) => { confirm = { page: p, operation, message }; draw(); };
         if (confirm?.page === p) {
@@ -99,16 +99,16 @@ export function createWebPane({ api, draw, copyTextToClipboard, showNotice, getO
           button('подтвердить', () => {
             if (confirm.operation === 'replace') { confirm = null; draw(); choose(p); }
             else run(confirm.operation, p);
-          }, true);
+          }, confirm.operation === 'delete' ? 'danger' : 'success');
           button('отмена', () => { confirm = null; draw(); });
         } else {
           if (p.published) { link(p.url); button('снять', () => ask('unpublish', 'снять страницу с публикации?')); }
           if (p.changed) {
             button('предпросмотр', () => run('preview', p));
-            button('опубликовать', () => ask('publish', 'страница и все файлы станут доступны всем по адресу ' + p.url + '. продолжить?'), true);
+            button('опубликовать', () => ask('publish', 'страница и все файлы станут доступны всем по адресу ' + p.url + '. продолжить?'), 'success');
           }
           button('заменить', () => ask('replace', 'заменить весь черновик новыми файлами?'));
-          button('удалить', () => ask('delete', 'удалить страницу вместе с черновиком без восстановления?'));
+          button('удалить', () => ask('delete', 'удалить страницу вместе с черновиком без восстановления?'), 'danger');
           if (preview && preview.revision === p.revision && preview.until > Date.now()) {
             line('предпросмотр · ссылка действует 5 минут, не передавайте её другим');
             link(preview.url);
@@ -123,7 +123,7 @@ export function createWebPane({ api, draw, copyTextToClipboard, showNotice, getO
       { id: 'web-box', type: 'box', x: 0, y: 0, width, height, color: PALETTE.line,
         dividers: sheet ? [2, sheet.dividerY] : [2] },
       { id: 'web-title', type: 'text', x: 2 + inset, y: 1, width: titleWidth,
-        text: fitText('веб-артефакты', titleWidth, true), color: PALETTE.positive },
+        text: fitText('веб-артефакты', titleWidth, true), color: PALETTE.foreground },
       { id: 'web-refresh', type: 'button', x: width - reserve - 5, y: 1, text: '[↻]',
         label: 'обновить', color: PALETTE.muted, onActivate: () => run() },
       { id: 'web-list', type: 'scroll', x: 2, y: 3, width: w + 2, height: h,

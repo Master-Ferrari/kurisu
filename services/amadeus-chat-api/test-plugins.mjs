@@ -217,7 +217,7 @@ test("unrestricted JS plugin runtime hot-reloads, cleans up hooks, targets sende
         api: async () => ({ plugins: [{ id: "cat-only", name: "чужой мод", description: "цвета чата", authorName: "@friend", updatedAt: 1700000000000 }] }),
         draw: () => {},
         showNotice: () => {},
-        getHostContext: () => ({ PALETTE: { positive: "#ffb4d1" } }),
+        getHostContext: () => ({ PALETTE: { light: "#ffb4d1" } }),
       });
 
     const rtDesktop = makeRuntime();
@@ -851,7 +851,7 @@ test("plugin runtime keeps live host getters across pane switches and fires onPl
       draw: () => {},
       showNotice: () => {},
       onPluginDeactivated: (id) => deactivated.push(id),
-      getHostContext: () => ({ state: activePane, PALETTE: { positive: "#ffb4d1" } }),
+      getHostContext: () => ({ state: activePane, PALETTE: { light: "#ffb4d1" } }),
     });
 
     const code = "export default function (amadeus) { globalThis.__capturePluginHandle(amadeus); }";

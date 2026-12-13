@@ -29,7 +29,7 @@ import {
 } from './public/framemono/selection.js';
 
 const PALETTE = {
-  positive: '#ffb4d1',
+  light: '#ffb4d1',
   muted: '#9b83ad',
   foreground: '#eee2ee',
   codeBg: '#1b132e',

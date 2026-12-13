@@ -117,7 +117,7 @@ export function buildPaneSheet(opts) {
           y: rowY,
           width: labelW,
           text: fitText(label, labelW, true),
-          color: PALETTE.positive,
+          color: PALETTE.foreground,
         },
         {
           id: 'sheet-toggle',
@@ -157,6 +157,7 @@ export function buildPaneSheet(opts) {
         text: approveTxt,
         width: textWidth(approveTxt),
         buttonSurface: 'sheet',
+        intent: 'success',
         disabled: Boolean(prompt.busy),
         onActivate: () => onDecision('once'),
       },
@@ -200,7 +201,7 @@ export function buildPaneSheet(opts) {
     const metaParts = [sessionTitle, deviceDisplay, prompt.root || ''].filter(Boolean);
     const baseTitle = isMcp ? 'доступ к мсп' : 'разрешение';
     const baseW = textWidth(baseTitle);
-    const runs = [{ text: fitText(baseTitle, headerAvailW, true), color: PALETTE.positive, bold: true }];
+    const runs = [{ text: fitText(baseTitle, headerAvailW, true), color: PALETTE.foreground, bold: true }];
     if (metaParts.length && headerAvailW > baseW + 4) {
       const meta = ' · ' + metaParts.join(' · ');
       runs.push({ text: fitText(meta, headerAvailW - baseW, true), color: PALETTE.muted });
@@ -232,7 +233,6 @@ export function buildPaneSheet(opts) {
         y: hdrY + 1,
         width: cmdScrollW,
         height: cmdH,
-        bg: PALETTE.codeBg,
         contentRows: Math.max(cmdH, cmdLines.length),
         label: 'команда',
         items: cmdLines.map((text, i) => ({
@@ -243,7 +243,6 @@ export function buildPaneSheet(opts) {
           width: cmdLineW,
           text,
           color: PALETTE.codeInk,
-          bg: PALETTE.codeBg,
         })),
       },
     ];
@@ -291,7 +290,7 @@ export function buildPaneSheet(opts) {
           x: 0,
           y: sy++,
           width: Math.max(6, contentW - 1),
-          runs: [{ text: ql, color: PALETTE.positive, bold: true }],
+          runs: [{ text: ql, color: PALETTE.foreground, bold: true }],
         });
       });
 
@@ -397,6 +396,7 @@ export function buildPaneSheet(opts) {
         width: textWidth(sendTxt),
         disabled: Boolean(form.busy),
         buttonSurface: 'sheet',
+        intent: 'success',
         onActivate: onSubmit,
       },
       ...(onDecline
@@ -426,7 +426,7 @@ export function buildPaneSheet(opts) {
     const hdrY = dividerY + 1;
     const baseTitle = 'вопрос';
     const baseW = textWidth(baseTitle);
-    const runs = [{ text: fitText(baseTitle, headerAvailW, true), color: PALETTE.positive, bold: true }];
+    const runs = [{ text: fitText(baseTitle, headerAvailW, true), color: PALETTE.foreground, bold: true }];
     if (form.questions.length > 1 && headerAvailW > baseW + 4) {
       runs.push({ text: fitText(` · ${form.questions.length}`, headerAvailW - baseW, true), color: PALETTE.muted });
     }

@@ -1,5 +1,6 @@
 import { createWebPane } from './modules/web-artifacts.js';
 import { applyPluginComposer, composerMenus, paneComposer, viewTitle } from './modules/composer-header.js';
+import { moveComposerLines } from './modules/composer-lines.js';
 import { selectedEffort } from './modules/model-selection.js';
 import { layoutSidebarNavigation } from './modules/sidebar-navigation.js';
 import { MIN_WINDOW_WIDTH, PaneLayout } from './modules/pane-layout.js';
@@ -83,7 +84,8 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.38';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.39';
+import { formatSubagentsBarRuns } from './modules/subagents-modal.js?v=1.0.2';
 import { createClientLogs } from './modules/client-logs.js';
 import { createPluginRuntime } from './modules/plugin-runtime.js?v=account1';
 import { pluginAccessOverlay, requestPluginAccess } from './modules/plugin-access.js';
@@ -793,12 +795,13 @@ function framePaletteFromCurrent() {
     muted: PALETTE.muted,
     dim: PALETTE.dim,
     line: PALETTE.line,
-    positive: PALETTE.positive,
+    light: PALETTE.light,
     negative: PALETTE.negative,
     green: PALETTE.green,
-    surface: PALETTE.codeBg,
-    overlayBg: PALETTE.overlayBg,
-    hoverBg: PALETTE.activeBg,
+    amber: PALETTE.amber,
+    surface: PALETTE.background,
+    overlayBg: PALETTE.background,
+    hoverBg: PALETTE.background,
     placeholder: PALETTE.placeholder,
     selectionBg: PALETTE.selectionBg,
     scrim: PALETTE.scrim,
@@ -857,7 +860,7 @@ function applyTheme(themeId, { persist = true, repaint = true } = {}) {
   if (persist) savePref(THEME_PREF_KEY, theme.id);
   document.documentElement.style.setProperty('--app-bg', PALETTE.background);
   document.documentElement.style.setProperty('--app-fg', PALETTE.foreground);
-  const barBg = PALETTE.titleBg || PALETTE.background;
+  const barBg = PALETTE.background;
   const themeMeta = document.querySelector('meta[name="theme-color"]');
   if (themeMeta) themeMeta.setAttribute('content', barBg);
   try {
@@ -1871,7 +1874,7 @@ function buildTitlebarItems() {
     y: 0,
     width: cols,
     text: ' '.repeat(cols),
-    bg: PALETTE.titleBg,
+    bg: PALETTE.background,
   });
 
   const onToggleMax = async () => {
@@ -1884,9 +1887,9 @@ function buildTitlebarItems() {
 
   if (isMac) {
     items.push(
-      { id: 'win-close', type: 'button', x: 1, y: 0, text: '[X]', intent: 'danger', bg: PALETTE.titleBg, label: 'закрыть окно', onActivate: () => native.close() },
-      { id: 'win-min', type: 'button', x: 5, y: 0, text: '[_]', bg: PALETTE.titleBg, label: 'свернуть окно', onActivate: () => native.minimize() },
-      { id: 'win-max', type: 'button', x: 9, y: 0, text: state.maximized ? '[−]' : '[+]', bg: PALETTE.titleBg, label: 'развернуть окно', onActivate: onToggleMax }
+      { id: 'win-close', type: 'button', x: 1, y: 0, text: '[X]', intent: 'danger', bg: PALETTE.background, label: 'закрыть окно', onActivate: () => native.close() },
+      { id: 'win-min', type: 'button', x: 5, y: 0, text: '[_]', bg: PALETTE.background, label: 'свернуть окно', onActivate: () => native.minimize() },
+      { id: 'win-max', type: 'button', x: 9, y: 0, text: state.maximized ? '[−]' : '[+]', bg: PALETTE.background, label: 'развернуть окно', onActivate: onToggleMax }
     );
     const dragStart = showBrand ? titleEnd : 13;
     if (cols - dragStart > 2) {
@@ -1899,22 +1902,22 @@ function buildTitlebarItems() {
       items.push({ id: 'win-drag', type: 'drag', x: dragStart, y: 0, width: controlsStart - dragStart, height: 1, onDoubleClick: onToggleMax });
     }
     items.push(
-      { id: 'win-min', type: 'button', x: cols - 12, y: 0, text: '[−]', bg: PALETTE.titleBg, label: 'свернуть окно', onActivate: () => native.minimize() },
-      { id: 'win-max', type: 'button', x: cols - 8, y: 0, text: state.maximized ? '[❐]' : '[□]', bg: PALETTE.titleBg, label: 'развернуть окно', onActivate: onToggleMax },
-      { id: 'win-close', type: 'button', x: cols - 4, y: 0, text: '[×]', intent: 'danger', bg: PALETTE.titleBg, label: 'закрыть окно', onActivate: () => native.close() }
+      { id: 'win-min', type: 'button', x: cols - 12, y: 0, text: '[−]', bg: PALETTE.background, label: 'свернуть окно', onActivate: () => native.minimize() },
+      { id: 'win-max', type: 'button', x: cols - 8, y: 0, text: state.maximized ? '[❐]' : '[□]', bg: PALETTE.background, label: 'развернуть окно', onActivate: onToggleMax },
+      { id: 'win-close', type: 'button', x: cols - 4, y: 0, text: '[×]', intent: 'danger', bg: PALETTE.background, label: 'закрыть окно', onActivate: () => native.close() }
     );
   }
 
   if (showUpdate) items.push({ id: 'tb-update', type: 'button', x: updateX, y: 0,
-    text: updateText, label: 'обновить Amadeus', bg: PALETTE.titleBg,
+    text: updateText, label: 'обновить Amadeus', bg: PALETTE.background,
     onActivate: () => { state.modal = { kind: 'update-desktop' }; draw(); } });
   if (showBrand && brandText) items.push({ id: 'tb-brand', type: 'text', x: brandX, y: 0,
-    width: textWidth(brandText), text: brandText, color: PALETTE.positive, bg: PALETTE.titleBg });
+    width: textWidth(brandText), text: brandText, color: PALETTE.muted, bg: PALETTE.background });
   if (isDesktop && !isSplash) items.push({ id: 'tb-panes-separator', type: 'text', x: isMac ? panesX - 2 : panesX + panesW + 1, y: 0,
-    text: '·', color: PALETTE.muted, bg: PALETTE.titleBg });
+    text: '·', color: PALETTE.muted, bg: PALETTE.background });
   if (!isSplash) items.push({ id: 'tb-panes', type: 'button', x: panesX, y: 0,
     text: panesText, label: panesLabel, disabled: !editingLayout && !layout.choices().length,
-    bg: PALETTE.titleBg, onActivate: togglePaneEditor });
+    bg: PALETTE.background, onActivate: togglePaneEditor });
   return withButtonSurface('header', items);
 }
 
@@ -1956,7 +1959,7 @@ function buildSplashItems() {
       y: titleY,
       width: textWidth(titleStr),
       text: titleStr,
-      color: PALETTE.positive,
+      color: PALETTE.light,
       bg: PALETTE.background,
     });
     if (showSub) {
@@ -2081,7 +2084,7 @@ function buildSplashItems() {
       // Align directly under "           SHADER by @Acerola_t" while keeping "|@@/" at col 46
       text = '           ' + builtLabel.padEnd(35, ' ') + '|@@/';
     }
-    return { text, color: theme.logo[row.band] || PALETTE.positive };
+    return { text, color: theme.logo[row.band] || PALETTE.light };
   });
 
   // Opaque ONLY on exact non-space character cells (no empty halo gap so video shows right up to every glyph!)
@@ -2169,7 +2172,7 @@ function buildHighlightedRuns(text, needleLower, baseColor, bg) {
   let idx = low.indexOf(needleLower, pos);
   while (idx >= 0) {
     if (idx > pos) runs.push({ text: s.slice(pos, idx), color: baseColor, ...(bg ? { bg } : {}) });
-    runs.push({ text: s.slice(idx, idx + nLen), color: PALETTE.background, bg: PALETTE.positive, bold: true });
+    runs.push({ text: s.slice(idx, idx + nLen), color: PALETTE.background, bg: PALETTE.light, bold: true });
     pos = idx + nLen;
     idx = low.indexOf(needleLower, pos);
   }
@@ -2292,7 +2295,7 @@ function buildSessionItems(innerW) {
             y,
             width: Math.max(4, innerW - 3),
             text: titleLine,
-            color: PALETTE.positive,
+            color: PALETTE.foreground,
           },
           {
             id: `gs-cs-${ci}`,
@@ -2364,7 +2367,7 @@ function buildSessionItems(innerW) {
 
     const isBranchTarget = branchDrag.targetKey === s.key;
     const indicator = isBranchTarget
-      ? { text: '→', color: PALETTE.positive }
+      ? { text: '→', color: PALETTE.amber }
       : sessionIndicator(s, { hasQuestion, isWorking, blinkOn: state.blinkOn });
 
     if (connector) items.push({
@@ -2381,7 +2384,7 @@ function buildSessionItems(innerW) {
       x: dotCol,
       y,
       width: 2,
-      runs: [{ ...indicator, text: indicator.text + ' ', bg: isActive ? PALETTE.activeBg : undefined }],
+      runs: [{ ...indicator, text: indicator.text + ' ' }],
     });
     items.push({
       id: `sess-${s.key}`,
@@ -2394,8 +2397,7 @@ function buildSessionItems(innerW) {
       marqueeWidth: titleBudget,
       hoverGroup: s.key,
       text: fullLabel,
-      color: isActive ? PALETTE.positive : PALETTE.muted,
-      bg: isActive ? PALETTE.activeBg : undefined,
+      color: isActive ? PALETTE.foreground : PALETTE.muted,
       onActivate: () => selectSession(s.key),
       onSecondaryActivate: () => openInNewPane(() => selectSession(s.key)),
     });
@@ -2406,7 +2408,7 @@ function buildSessionItems(innerW) {
         x: innerW - rightColW - 1,
         y,
         width: rightColW,
-        runs: tagRuns.map((r) => ({ ...r, bg: isActive ? PALETTE.activeBg : undefined })),
+        runs: tagRuns,
       });
     }
     // Hover actions would paint over the target arrow and title.
@@ -2417,7 +2419,7 @@ function buildSessionItems(innerW) {
     if (connector) items.push({
       id: `detach-${s.key}`, type: 'button', x: 0, y,
       text: '[←]', label: `отделить подчат ${s.title}`,
-      bg: isActive ? PALETTE.activeBg : PALETTE.background,
+      bg: PALETTE.background,
       hoverGroup: s.key, hoverOnly: true,
       onActivate: () => setSessionParent(s.key, ''),
     });
@@ -2428,7 +2430,7 @@ function buildSessionItems(innerW) {
       x: dotCol - 1,
       y,
       text: s.pinned ? '[☆̸]' : '[☆]',
-      bg: isActive ? PALETTE.activeBg : PALETTE.background,
+      bg: PALETTE.background,
       hoverGroup: s.key,
       hoverOnly: true,
       label: `${s.pinned ? 'открепить' : 'закрепить'} диалог ${s.title}`,
@@ -2440,7 +2442,7 @@ function buildSessionItems(innerW) {
       x: rowMenuX,
       y,
       text: '[···]',
-      bg: isActive ? PALETTE.activeBg : PALETTE.background,
+      bg: PALETTE.background,
       hoverGroup: s.key,
       hoverOnly: true,
       label: `настройки диалога ${s.title}`,
@@ -2975,7 +2977,7 @@ function buildChatPane(pane, rightW, chatBoxH, headerReserve, headerInset) {
     const self = isSelfChatActive(pane);
     const rawTitle = self ? 'самочат' : s ? `${s.forkedFrom ? '⑂ ' : ''}${s.title}` : 'загрузка диалога';
     const title = { id: 'chat-title', type: 'text', x: titleX, y: panelTop + 1,
-      width: Math.max(1, headerEnd - titleX), text: rawTitle, color: self || s ? PALETTE.positive : PALETTE.muted };
+      width: Math.max(1, headerEnd - titleX), text: rawTitle, color: self || s ? PALETTE.foreground : PALETTE.muted };
     if (s && !self) {
       const more = '[···]';
       const moreX = headerEnd - textWidth(more);
@@ -3013,7 +3015,7 @@ function buildChatPane(pane, rightW, chatBoxH, headerReserve, headerInset) {
           const tag = title.width >= 22 ? ' · только чтение' : ' · ro';
           if (title.width > textWidth(tag) + 2) {
             title.type = 'rich';
-            title.runs = [{ text: fitText(rawTitle, title.width - textWidth(tag), true), color: PALETTE.positive },
+            title.runs = [{ text: fitText(rawTitle, title.width - textWidth(tag), true), color: PALETTE.foreground },
               { text: tag, color: PALETTE.amber }];
           }
         }
@@ -3061,28 +3063,16 @@ function buildChatPane(pane, rightW, chatBoxH, headerReserve, headerInset) {
     const listTxt = '[список]';
     const listW = textWidth(listTxt);
     const availW = Math.max(1, innerRightMax - innerRightX);
-    const fullStr = `активно субагентов: ${activeCnt} всего: ${totalCnt}`;
-    const medStr = `субагентов: ${activeCnt}/${totalCnt}`;
-    let runs;
-    if (textWidth(fullStr) + 1 + listW <= availW) {
-      runs = [
-        { text: 'активно субагентов: ', color: PALETTE.muted },
-        { text: String(activeCnt), color: activeCnt > 0 ? PALETTE.positive : PALETTE.muted },
-        { text: ` всего: ${totalCnt}`, color: PALETTE.muted },
-      ];
-    } else if (textWidth(medStr) + 1 + listW <= availW) {
-      runs = [
-        { text: 'субагентов: ', color: PALETTE.muted },
-        { text: String(activeCnt), color: activeCnt > 0 ? PALETTE.positive : PALETTE.muted },
-        { text: `/${totalCnt}`, color: PALETTE.muted },
-      ];
-    } else {
-      runs = [
-        { text: 'суб: ', color: PALETTE.muted },
-        { text: String(activeCnt), color: activeCnt > 0 ? PALETTE.positive : PALETTE.muted },
-        { text: `/${totalCnt}`, color: PALETTE.muted },
-      ];
-    }
+    const subEngine = s
+      ? (s.source === 'agy' || s.engine === 'agy' ? 'agy' : 'codex')
+      : (subSummary.items?.[0]?.engine === 'agy' || String(pane.activeKey || '').startsWith('v3:agy:') ? 'agy' : 'codex');
+    const runs = formatSubagentsBarRuns({
+      engine: subEngine,
+      active: activeCnt,
+      total: totalCnt,
+      availWidth: availW,
+      listWidth: listW,
+    });
     const listX = Math.max(innerRightX, innerRightMax - listW);
     const lblW = listX - innerRightX - 1;
     if (lblW > 0) {
@@ -3146,7 +3136,7 @@ function buildChatPane(pane, rightW, chatBoxH, headerReserve, headerInset) {
         },
         onSubmit: () => jumpChatSearchMatch(1),
       },
-      { id: 'csbar-cnt', type: 'text', x: cntX, y: syBar, width: cntW, text: cntStr, color: totalM > 0 ? PALETTE.positive : PALETTE.dim },
+      { id: 'csbar-cnt', type: 'text', x: cntX, y: syBar, width: cntW, text: cntStr, color: totalM > 0 ? PALETTE.foreground : PALETTE.dim },
       {
         id: 'csbar-prev',
         type: 'button',
@@ -3485,7 +3475,7 @@ function buildPaneWorkspace(rect, consoleRects = null) {
       const titleW = Math.max(1, width - 2 - headerReserve - titleX);
       content = [
         { id: 'box-plugin-pane', type: 'box', x: 0, y: 0, width, height, color: PALETTE.line, dividers: [2] },
-        ...(title ? [{ id: 'plugin-pane-title', type: 'text', x: titleX, y: 1, width: titleW, text: fitText(title, titleW, true), color: PALETTE.positive }] : []),
+        ...(title ? [{ id: 'plugin-pane-title', type: 'text', x: titleX, y: 1, width: titleW, text: fitText(title, titleW, true), color: PALETTE.foreground }] : []),
       ];
     } else {
       const sheet = resolvePaneSheet(pane, width, height, pane.rightView === 'storage' ? 6 : 4);
@@ -3496,7 +3486,7 @@ function buildPaneWorkspace(rect, consoleRects = null) {
     if (editingLayout) {
       content = content.filter(item => item.y !== 1);
       const titleW = width - headerReserve - 4;
-      if (title && titleW > 0) content.push({ id: 'pane-title', type: 'text', x: 2, y: 1, width: titleW, text: title, color: PALETTE.positive });
+      if (title && titleW > 0) content.push({ id: 'pane-title', type: 'text', x: 2, y: 1, width: titleW, text: title, color: PALETTE.foreground });
     }
     if (canClose) {
       content.push({ id: 'pane-close', type: 'button', x: width - 4, y: Math.min(1, height - 1),
@@ -3706,7 +3696,7 @@ function buildMainItems() {
         x: 2,
         y: panelTop + 1,
         text: limitsText,
-        bg: limitsOpen ? PALETTE.activeBg : undefined,
+        color: limitsOpen ? PALETTE.foreground : undefined,
         onActivate: () => openLimitsModal(),
       },
       ...(branchText ? [{
@@ -3714,8 +3704,7 @@ function buildMainItems() {
         x: Math.floor((afterLimits + searchBtnX - textWidth(branchText)) / 2),
         y: panelTop + 1,
         label: branchDrag.enabled ? 'выключить перетягивание' : 'включить перетягивание',
-        color: branchDrag.enabled ? PALETTE.positive : PALETTE.muted,
-        bg: branchDrag.enabled ? PALETTE.activeBg : undefined,
+        color: branchDrag.enabled ? PALETTE.amber : PALETTE.muted,
         onActivate: () => {
           branchDrag.toggle();
           draw();
@@ -3735,12 +3724,12 @@ function buildMainItems() {
       },
       {
         id: 'btn-new-dialog', type: 'button', x: createInset, y: panelTop + createRow,
-        text: dialogText, label: 'новый диалог',
+        text: dialogText, label: 'новый диалог', intent: 'success',
         onActivate: () => openNewDialogModal({ projectId: '' }),
       },
       {
         id: 'btn-new-custom-project', type: 'button', x: sidebarW - createInset - textWidth(projectText), y: panelTop + createRow,
-        text: projectText, label: 'новый проект',
+        text: projectText, label: 'новый проект', intent: 'success',
         onActivate: () => {
           state.modal = { kind: 'project-create', name: '', workspace: { mode: 'none' },
             engine: 'openclaw', model: '', thinkingLevel: '', busy: false };
@@ -3805,7 +3794,7 @@ function buildMainItems() {
         fullHitWidth: true,
         text: selfActive ? '[● самочат]' : '[самочат]',
         buttonSurface: 'sidebar',
-        bg: selfActive ? PALETTE.activeBg : undefined,
+        color: selfActive ? PALETTE.foreground : undefined,
         onActivate: () => openSelfChat(),
         onSecondaryActivate: () => {
           if (selfChatKey()) openInNewPane(() => openSelfChat());
@@ -3819,7 +3808,7 @@ function buildMainItems() {
         fullHitWidth: true,
         text: artActive ? '[● галерея]' : '[галерея]',
         buttonSurface: 'sidebar',
-        bg: artActive ? PALETTE.activeBg : undefined,
+        color: artActive ? PALETTE.foreground : undefined,
         onActivate: () => openArtifactsView(),
         onSecondaryActivate: () => openInNewPane(() => openArtifactsView()),
       },
@@ -3828,7 +3817,7 @@ function buildMainItems() {
         width: Math.max(10, sidebarW - 4), fullHitWidth: true,
         text: state.rightView === 'web-artifacts' ? '[• веб-артефакты]' : '[веб-артефакты]',
         buttonSurface: 'sidebar',
-        bg: state.rightView === 'web-artifacts' ? PALETTE.activeBg : undefined,
+        color: state.rightView === 'web-artifacts' ? PALETTE.foreground : undefined,
         onActivate: () => openWebArtifacts(),
         onSecondaryActivate: () => openInNewPane(() => openWebArtifacts()),
       }] : []),
@@ -3840,7 +3829,7 @@ function buildMainItems() {
         fullHitWidth: true,
         text: storageActive ? '[● обзор сред]' : '[обзор сред]',
         buttonSurface: 'sidebar',
-        bg: storageActive ? PALETTE.activeBg : undefined,
+        color: storageActive ? PALETTE.foreground : undefined,
         onActivate: () => openStorageView(),
         onSecondaryActivate: () => openInNewPane(() => openStorageView()),
       },
@@ -3852,7 +3841,7 @@ function buildMainItems() {
         fullHitWidth: true,
         text: state.rightView === 'plugins' ? '[● плагины]' : '[плагины]',
         buttonSurface: 'sidebar',
-        bg: state.rightView === 'plugins' ? PALETTE.activeBg : undefined,
+        color: state.rightView === 'plugins' ? PALETTE.foreground : undefined,
         onActivate: () => openPluginsView(),
         onSecondaryActivate: () => openInNewPane(() => openPluginsView()),
       }
@@ -4304,7 +4293,6 @@ function buildMainItems() {
           id: 'btn-console-fav-list',
           type: 'button',
           text: favListBtnText,
-          bg: consoleFavsOpen ? PALETTE.activeBg : undefined,
           label: consoleFavsOpen ? 'вернуться к полю ввода' : 'открыть избранные команды',
           onActivate: () => toggleConsoleFavorites(),
         },
@@ -4335,7 +4323,7 @@ function buildMainItems() {
           id: 'btn-send-console',
           type: 'button',
           text: consoleBtnText,
-          intent: 'positive',
+          intent: 'success',
           disabled: !consoleReady || !hasConsoleText,
           label: 'отправить текст в консоль с enter на конце',
           onActivate: () => sendComposerToConsole(),
@@ -4373,7 +4361,7 @@ function buildMainItems() {
           id: 'btn-send',
           type: 'button',
           text: sendBtnText,
-          intent: 'positive',
+          intent: 'success',
           disabled: !state.activeKey || !canSendComposer,
           onActivate: () => sendMessage(),
         },
@@ -4532,8 +4520,8 @@ function buildMainItems() {
       ? 'отпусти файлы чтобы загрузить в обзор сред'
       : 'отпусти файлы чтобы прикрепить к диалогу';
     items.push(
-      { id: 'drop-box', type: 'box', x: dx, y: dy, width: dw, height: dh, color: PALETTE.positive, bg: PALETTE.overlayBg },
-      { id: 'drop-txt', type: 'text', x: dx + Math.max(2, Math.floor((dw - textWidth(dMsg)) / 2)), y: dy + 2, width: dw - 4, text: fitText(dMsg, dw - 4, true), color: PALETTE.positive, bg: PALETTE.overlayBg }
+      { id: 'drop-box', type: 'box', x: dx, y: dy, width: dw, height: dh, color: PALETTE.muted, bg: PALETTE.background },
+      { id: 'drop-txt', type: 'text', x: dx + Math.max(2, Math.floor((dw - textWidth(dMsg)) / 2)), y: dy + 2, width: dw - 4, text: fitText(dMsg, dw - 4, true), color: PALETTE.foreground, bg: PALETTE.background }
     );
   }
 
@@ -4591,12 +4579,6 @@ function normalizeButtonColorsAndBounds(items) {
     }
     if (item.height !== undefined) {
       item.height = Math.max(1, Math.round(item.height));
-    }
-    if (item.type === 'button' || item.type === 'menu') {
-      // Strictly unify all buttons to EITHER pinkish (PALETTE.positive) OR muted (PALETTE.muted / PALETTE.dim)
-      if (item.color !== PALETTE.positive && item.color !== PALETTE.muted && item.color !== PALETTE.dim) {
-        item.color = PALETTE.muted;
-      }
     }
     if (Array.isArray(item.items)) {
       normalizeButtonColorsAndBounds(item.items);
@@ -5540,6 +5522,16 @@ window.addEventListener('keydown', (e) => {
   if (visiblePairing()) return;
   if (editingLayout && !state.modal) {
     if (e.key === 'Escape') { e.preventDefault(); togglePaneEditor(); }
+    return;
+  }
+  if (
+    e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.isComposing && !e.defaultPrevented &&
+    (e.key === 'ArrowUp' || e.key === 'ArrowDown') &&
+    state.rightView === 'chat' && !state.modal && e.target === frame.getNode('composer')?.el &&
+    !e.target.disabled && !e.target.readOnly
+  ) {
+    e.preventDefault();
+    moveComposerLines(e.target, e.key === 'ArrowUp');
     return;
   }
   if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyF' || e.key.toLowerCase() === 'f')) {
@@ -7250,11 +7242,10 @@ function consoleAppearanceMessage() {
       background: PALETTE.background,
       foreground: PALETTE.foreground,
       line: PALETTE.line,
-      positive: PALETTE.positive,
+      light: PALETTE.light,
       muted: PALETTE.muted,
       dim: PALETTE.dim,
       selectionBg: PALETTE.selectionBg,
-      activeBg: PALETTE.activeBg,
     },
     scheme: PALETTE.scheme || 'dark',
     fontSize: state.fontSize,

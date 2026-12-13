@@ -47,15 +47,12 @@ const PALETTE = {
   background: '#130e20',
   foreground: '#eee2ee',
   line: '#452e5c',
-  positive: '#ffb4d1',
+  light: '#ffb4d1',
   negative: '#ff6b98',
   muted: '#9b83ad',
   dim: '#6e5882',
   green: '#8ee0a8',
   amber: '#ffd18c',
-  titleBg: '#100b1b',
-  activeBg: '#24183b',
-  codeBg: '#1b132e',
 };
 
 const state = {
@@ -109,9 +106,13 @@ const frame = new FrameMono({
     muted: PALETTE.muted,
     dim: PALETTE.dim,
     line: PALETTE.line,
-    positive: PALETTE.positive,
+    light: PALETTE.light,
     negative: PALETTE.negative,
     green: PALETTE.green,
+    amber: PALETTE.amber,
+    surface: PALETTE.background,
+    overlayBg: PALETTE.background,
+    hoverBg: PALETTE.background,
   },
   label: 'Kurisu admin',
 }).mount(document.querySelector('#surface'));
@@ -417,9 +418,9 @@ function buildCheckingItems() {
   const y = Math.max(2, Math.floor((rows - h) / 2));
   const msg = 'проверка сессии…';
   return [
-    { id: 'tb-bg', type: 'text', x: 0, y: 0, width: cols, text: ' '.repeat(cols), bg: PALETTE.titleBg },
-    { id: 'tb-title', type: 'text', x: 2, y: 0, width: 34, text: 'KURISU ADMIN · панель управления', color: PALETTE.positive, bg: PALETTE.titleBg },
-    { id: 'chk-box', type: 'box', x, y, width: w, height: h, title: 'kurisu admin', color: PALETTE.line, titleColor: PALETTE.positive, bg: '#171126' },
+    { id: 'tb-bg', type: 'text', x: 0, y: 0, width: cols, text: ' '.repeat(cols), bg: PALETTE.background },
+    { id: 'tb-title', type: 'text', x: 2, y: 0, width: 34, text: 'KURISU ADMIN · панель управления', color: PALETTE.muted, bg: PALETTE.background },
+    { id: 'chk-box', type: 'box', x, y, width: w, height: h, title: 'kurisu admin', color: PALETTE.line, titleColor: PALETTE.muted },
     { id: 'chk-txt', type: 'text', x: x + Math.max(2, Math.floor((w - textWidth(msg)) / 2)), y: y + 2, width: w - 4, text: msg, color: PALETTE.muted },
   ];
 }
@@ -428,8 +429,8 @@ function buildLoginItems() {
   const cols = state.cols;
   const rows = state.rows;
   const items = [
-    { id: 'tb-bg', type: 'text', x: 0, y: 0, width: cols, text: ' '.repeat(cols), bg: PALETTE.titleBg },
-    { id: 'tb-title', type: 'text', x: 2, y: 0, width: 32, text: 'KURISU ADMIN · вход', color: PALETTE.positive, bg: PALETTE.titleBg },
+    { id: 'tb-bg', type: 'text', x: 0, y: 0, width: cols, text: ' '.repeat(cols), bg: PALETTE.background },
+    { id: 'tb-title', type: 'text', x: 2, y: 0, width: 32, text: 'KURISU ADMIN · вход', color: PALETTE.muted, bg: PALETTE.background },
   ];
 
   const w = Math.min(cols - 4, 62);
@@ -454,7 +455,7 @@ function buildLoginItems() {
       ? 'вход'
       : 'код из telegram';
 
-  items.push({ id: 'lg-box', type: 'box', x, y, width: w, height: h, title, color: PALETTE.positive, bg: '#171126' });
+  items.push({ id: 'lg-box', type: 'box', x, y, width: w, height: h, title, color: PALETTE.muted });
 
   if (isToken) {
     const backTxt = '[вход через telegram]';
@@ -651,10 +652,10 @@ function buildModalOverlay() {
       label: 'новый токен администратора',
       onDismiss: () => { state.modal = null; draw(); },
       items: [
-        { id: 'it-box', type: 'box', x: 0, y: 0, width: w, height: h, title: `токен для ${m.owner}`, color: PALETTE.positive },
+        { id: 'it-box', type: 'box', x: 0, y: 0, width: w, height: h, title: `токен для ${m.owner}`, color: PALETTE.muted },
         modalCloseBtn('it-close', w),
         { id: 'it-hint', type: 'text', x: 3, y: 2, width: w - 6, text: 'сохрани этот токен — повторно он не отобразится:', color: PALETTE.muted },
-        { id: 'it-tok', type: 'text', x: 3, y: 4, width: w - 6, text: m.token, color: PALETTE.positive, bg: PALETTE.codeBg },
+        { id: 'it-tok', type: 'text', x: 3, y: 4, width: w - 6, text: m.token, color: PALETTE.foreground },
         {
           id: 'it-copy',
           type: 'button',
@@ -701,7 +702,7 @@ function buildModalOverlay() {
       label: 'добавить контакт ТГ',
       onDismiss: () => { state.modal = null; draw(); },
       items: [
-        { id: 'au-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'добавить контакт ТГ', color: PALETTE.positive },
+        { id: 'au-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'добавить контакт ТГ', color: PALETTE.muted },
         modalCloseBtn('au-close', w),
         { id: 'au-l1', type: 'text', x: 3, y: 2, width: w - 6, text: 'telegram ID (или @username, если уже писал боту):', color: PALETTE.muted },
         {
@@ -983,7 +984,7 @@ function buildModalOverlay() {
       label: 'профиль пользователя',
       onDismiss: () => { state.modal = null; draw(); },
       items: [
-        { id: 'ud-box', type: 'box', x: 0, y: 0, width: w, height: h, title: `пользователь ${u.username || u.id}`, color: PALETTE.positive, dividers },
+        { id: 'ud-box', type: 'box', x: 0, y: 0, width: w, height: h, title: `пользователь ${u.username || u.id}`, color: PALETTE.muted, dividers },
         modalCloseBtn('ud-close', w),
         { id: 'ud-id', type: 'text', x: 3, y: 2, width: w - 6, text: `ID: ${u.id}   ник: ${u.username || '—'}   агент: ${u.agentId}`, color: PALETTE.foreground },
         {
@@ -1043,19 +1044,19 @@ function buildMainItems() {
 
   // Top Title Bar
   items.push(
-    { id: 'tb-bg', type: 'text', x: 0, y: 0, width: cols, text: ' '.repeat(cols), bg: PALETTE.titleBg },
-    { id: 'tb-brand', type: 'text', x: 2, y: 0, width: 34, text: 'KURISU ADMIN · панель управления', color: PALETTE.positive, bg: PALETTE.titleBg }
+    { id: 'tb-bg', type: 'text', x: 0, y: 0, width: cols, text: ' '.repeat(cols), bg: PALETTE.background },
+    { id: 'tb-brand', type: 'text', x: 2, y: 0, width: 34, text: 'KURISU ADMIN · панель управления', color: PALETTE.muted, bg: PALETTE.background }
   );
   const meStr = state.me?.username || state.me?.owner || 'admin';
   const outTxt = '[выйти]';
   const appTxt = '[в Amadeus]';
   let rx = cols - 1;
   rx -= textWidth(outTxt);
-  items.push({ id: 'tb-out', type: 'button', x: rx, y: 0, text: outTxt, buttonSurface: 'header', intent: 'danger', bg: PALETTE.titleBg, onActivate: () => logout() });
+  items.push({ id: 'tb-out', type: 'button', x: rx, y: 0, text: outTxt, buttonSurface: 'header', intent: 'danger', bg: PALETTE.background, onActivate: () => logout() });
   rx -= 1 + textWidth(appTxt);
-  items.push({ id: 'tb-app', type: 'button', x: rx, y: 0, text: appTxt, buttonSurface: 'header', bg: PALETTE.titleBg, onActivate: () => { window.location.href = 'https://amadeus.master-ferrari.com/app/'; } });
+  items.push({ id: 'tb-app', type: 'button', x: rx, y: 0, text: appTxt, buttonSurface: 'header', bg: PALETTE.background, onActivate: () => { window.location.href = 'https://amadeus.master-ferrari.com/app/'; } });
   rx -= 2 + textWidth(meStr);
-  items.push({ id: 'tb-me', type: 'text', x: rx, y: 0, width: textWidth(meStr), text: meStr, color: PALETTE.green, bg: PALETTE.titleBg });
+  items.push({ id: 'tb-me', type: 'text', x: rx, y: 0, width: textWidth(meStr), text: meStr, color: PALETTE.green, bg: PALETTE.background });
 
   // Summary & Toolbar Box (rows 1..5)
   const sm = state.summary;
@@ -1202,7 +1203,7 @@ function buildMainItems() {
           y: ry,
           width: colUserW,
           text: fitText((isMe ? '★ ' : '  ') + label, colUserW, true),
-          color: u.allowed ? (u.admin ? PALETTE.positive : PALETTE.foreground) : PALETTE.dim,
+          color: u.allowed ? (u.admin ? PALETTE.light : PALETTE.foreground) : PALETTE.dim,
           label: `детали ${namePart}`,
           onActivate: () => {
             state.modal = { kind: 'user-detail', user: u, note: u.note || '' };

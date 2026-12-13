@@ -90,7 +90,7 @@ export function buildConsolePaneItems(ctx, pane, width, height, headerReserve = 
       y: yHdr,
       width: titleW,
       text: titleTxt,
-      color: PALETTE.positive,
+      color: PALETTE.foreground,
     });
 
     const subX = innerX + titleW;
@@ -159,7 +159,7 @@ export function buildConsolePaneItems(ctx, pane, width, height, headerReserve = 
     y: yHdr,
     width: titleW,
     text: titleTxt,
-    color: PALETTE.positive,
+    color: PALETTE.foreground,
   });
 
   const hintTxt = ' · выбери среду';
@@ -255,7 +255,7 @@ export function buildConsolePaneItems(ctx, pane, width, height, headerReserve = 
       const cardY = y;
       const pcTag = 'пк' + device.number;
       const cardH = !device.online ? 5 : 6;
-      const cardBg = PALETTE.cardBg;
+      const cardBg = undefined;
 
       scrollItems.push({
         id: `con-card-${idx}`,

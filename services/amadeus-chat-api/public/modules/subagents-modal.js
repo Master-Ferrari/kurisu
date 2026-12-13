@@ -3,7 +3,7 @@ import { PALETTE } from './constants.js';
 import { formatDateTimeFull, formatElapsedCompact, formatShortTime } from './formatters.js';
 
 function formatSubagentStatus(status) {
-  if (status === 'running') return { icon: '●', label: 'работает', color: PALETTE.positive };
+  if (status === 'running') return { icon: '●', label: 'работает', color: PALETTE.amber };
   if (status === 'done') return { icon: '✓', label: 'готов', color: PALETTE.muted };
   if (status === 'errored') return { icon: '×', label: 'ошибка', color: PALETTE.negative };
   return { icon: '○', label: 'остановлен', color: PALETTE.dim };
@@ -28,6 +28,68 @@ function formatSubagentTime(item) {
 
 function subagentDisplayName(sub) {
   return String(sub?.role || sub?.typeName || sub?.externalId || sub?.id || 'субагент').trim();
+}
+
+export function formatSubagentsBarRuns({
+  engine = 'codex',
+  active = 0,
+  total = 0,
+  availWidth = 80,
+  listWidth = 0,
+} = {}) {
+  const activeCnt = Math.max(0, Number(active || 0));
+  const totalCnt = Math.max(activeCnt, Number(total || 0));
+  const inactiveCnt = Math.max(0, totalCnt - activeCnt);
+  const engineName = engine === 'agy' ? 'antigravity' : 'codex';
+  const activeColor = activeCnt > 0 ? PALETTE.amber : PALETTE.muted;
+  const budget = Math.max(1, Number(availWidth || 0) - Number(listWidth || 0) - 1);
+
+  const variants = [
+    [
+      { text: `нативные субагенты ${engineName}`, color: PALETTE.muted },
+      { text: ' | ', color: PALETTE.dim },
+      { text: 'активны:', color: PALETTE.muted },
+      { text: String(activeCnt), color: activeColor },
+      { text: ' · ', color: PALETTE.dim },
+      { text: `неактивны:${inactiveCnt}`, color: PALETTE.muted },
+    ],
+    [
+      { text: `субагенты ${engineName}`, color: PALETTE.muted },
+      { text: ' | ', color: PALETTE.dim },
+      { text: 'активны:', color: PALETTE.muted },
+      { text: String(activeCnt), color: activeColor },
+      { text: ' · ', color: PALETTE.dim },
+      { text: `неактивны:${inactiveCnt}`, color: PALETTE.muted },
+    ],
+    [
+      { text: 'субагенты', color: PALETTE.muted },
+      { text: ' | ', color: PALETTE.dim },
+      { text: 'активны:', color: PALETTE.muted },
+      { text: String(activeCnt), color: activeColor },
+      { text: ' · ', color: PALETTE.dim },
+      { text: `неактивны:${inactiveCnt}`, color: PALETTE.muted },
+    ],
+    [
+      { text: 'суб', color: PALETTE.muted },
+      { text: ' | ', color: PALETTE.dim },
+      { text: 'акт:', color: PALETTE.muted },
+      { text: String(activeCnt), color: activeColor },
+      { text: ' · ', color: PALETTE.dim },
+      { text: `неакт:${inactiveCnt}`, color: PALETTE.muted },
+    ],
+    [
+      { text: 'суб ', color: PALETTE.muted },
+      { text: String(activeCnt), color: activeColor },
+      { text: '·', color: PALETTE.dim },
+      { text: String(inactiveCnt), color: PALETTE.muted },
+    ],
+  ];
+
+  for (const runs of variants) {
+    const width = runs.reduce((acc, r) => acc + textWidth(r.text), 0);
+    if (width <= budget) return runs;
+  }
+  return variants[variants.length - 1];
 }
 
 export function buildSubagentsModal(ctx, m, modalCloseBtn) {
@@ -85,7 +147,7 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
         width: w,
         height: h,
         title: titleStr,
-        color: PALETTE.positive,
+        color: PALETTE.muted,
         dividers: [2, 4],
       },
       modalCloseBtn('sub-det-close', w),
@@ -150,7 +212,7 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
     if (timeStr) {
       metaRuns.push({
         text: ` · ${timeStr}`,
-        color: selected.status === 'running' ? PALETTE.positive : PALETTE.dim,
+        color: selected.status === 'running' ? PALETTE.amber : PALETTE.dim,
       });
     }
     items.push({
@@ -188,7 +250,7 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
       });
     };
 
-    pushKv('имя', name, selected.status === 'running' ? PALETTE.positive : PALETTE.foreground);
+    pushKv('имя', name, selected.status === 'running' ? PALETTE.amber : PALETTE.foreground);
     if (showType) pushKv('тип', typeRaw, PALETTE.muted);
     if (modelRaw) pushKv('модель', modelRaw, PALETTE.muted);
     if (idStr) pushKv('id', idStr, PALETTE.dim);
@@ -299,7 +361,7 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
       width: w,
       height: h,
       title: totalCount > 0 ? `субагенты: ${totalCount}` : 'субагенты',
-      color: PALETTE.positive,
+      color: PALETTE.muted,
       dividers: [2],
     },
     modalCloseBtn('sub-close', w),
@@ -312,7 +374,7 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
 
   const summaryRuns = [
     { text: 'активно: ', color: PALETTE.muted },
-    { text: String(activeCount), color: activeCount > 0 ? PALETTE.positive : PALETTE.muted },
+    { text: String(activeCount), color: activeCount > 0 ? PALETTE.amber : PALETTE.muted },
     { text: ` · всего: ${totalCount}`, color: PALETTE.muted },
   ];
   const sumW = summaryRuns.reduce((acc, r) => acc + textWidth(r.text), 0);
@@ -401,7 +463,7 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
       const rightRuns = timeStr
         ? [
             { text: st.label, color: st.color },
-            { text: ` · ${timeStr}`, color: sub.status === 'running' ? PALETTE.positive : PALETTE.dim },
+            { text: ` · ${timeStr}`, color: sub.status === 'running' ? PALETTE.amber : PALETTE.dim },
           ]
         : [{ text: st.label, color: st.color }];
 
@@ -422,7 +484,7 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
           marquee: true,
           marqueeWidth: titleBudget + 2,
           text: btnText,
-          color: sub.status === 'running' ? PALETTE.positive : PALETTE.muted,
+          color: sub.status === 'running' ? PALETTE.amber : PALETTE.muted,
           label: `субагент ${name}, ${st.label}`,
           onActivate: () => {
             m.selectedId = sub.id;

@@ -47,7 +47,7 @@ export function parseInlineMarkdown(raw, baseStyle = {}, linksOut = null) {
     const chatLabel = chatRefLabel(url);
     const text = chatLabel ?? label;
     const linkStyle = chatLabel === null
-      ? { color: PALETTE.positive, underline: true }
+      ? { color: PALETTE.light, underline: true }
       : { color: PALETTE.muted, underline: false, buttonGroup: Symbol() };
     runs.push({ ...style, ...linkStyle, text, href: url, linkLabel: text });
     if (Array.isArray(linksOut)) linksOut.push({ label: text, url });
@@ -65,7 +65,7 @@ export function parseInlineMarkdown(raw, baseStyle = {}, linksOut = null) {
       const end = s.indexOf('`', i + 1);
       if (end > i + 1) {
         const code = s.slice(i + 1, end);
-        const style = { ...baseStyle, color: PALETTE.codeInk, bg: PALETTE.codeBg, italic: false };
+        const style = { ...baseStyle, color: PALETTE.codeInk, italic: false };
         if (CHAT_REF_RE.test(code)) {
           pushLink(code, code, style);
         } else {
@@ -391,7 +391,7 @@ export function parseMessageBlocks(raw) {
           kind: 'list',
           indent: Math.min(8, Math.floor(ulM[1].length / 2) * 2),
           bullet: '• ',
-          bulletColor: 'positive',
+          bulletColor: 'light',
           text: ulM[2],
         });
         i++;
@@ -403,7 +403,7 @@ export function parseMessageBlocks(raw) {
           kind: 'list',
           indent: Math.min(8, Math.floor(olM[1].length / 2) * 2),
           bullet: olM[2] + ' ',
-          bulletColor: 'positive',
+          bulletColor: 'light',
           text: olM[3],
         });
         i++;
@@ -542,10 +542,10 @@ export function extractExplorerLinks(rawText, ws, pcMount = null) {
 export function alertStyleFor(alertType) {
   const t = String(alertType || 'NOTE').toUpperCase();
   if (t === 'TIP') return { label: '✦ СОВЕТ', color: PALETTE.green };
-  if (t === 'IMPORTANT') return { label: '◈ ВАЖНО', color: PALETTE.positive };
+  if (t === 'IMPORTANT') return { label: '◈ ВАЖНО', color: PALETTE.light };
   if (t === 'WARNING') return { label: '▲ ВНИМАНИЕ', color: PALETTE.amber };
   if (t === 'CAUTION') return { label: '✕ ОСТОРОЖНО', color: PALETTE.negative };
-  return { label: 'ℹ ЗАМЕТКА', color: PALETTE.positive };
+  return { label: 'ℹ ЗАМЕТКА', color: PALETTE.light };
 }
 
 export function highlightRunsForSearch(runs, searchHighlight, rowY) {
@@ -572,7 +572,7 @@ export function highlightRunsForSearch(runs, searchHighlight, rowY) {
         ...run,
         text: txt.slice(idx, idx + nLen),
         color: PALETTE.background,
-        bg: isFocused ? PALETTE.positive : PALETTE.amber,
+        bg: isFocused ? PALETTE.light : PALETTE.amber,
         bold: isFocused || Boolean(run.bold),
       });
       pos = idx + nLen;
@@ -677,7 +677,7 @@ export function renderMarkdownBlocksToItems(
 
       pushRail(`${idPrefix}-cr-${bIdx}-top`);
       items.push(
-        { id: `${idPrefix}-ch-${bIdx}`, type: 'text', x: bodyX, y, width: Math.max(1, codeW - copyW), text: codeHead + '─'.repeat(codeRule), color: PALETTE.dim, bg: PALETTE.codeBg },
+        { id: `${idPrefix}-ch-${bIdx}`, type: 'text', x: bodyX, y, width: Math.max(1, codeW - copyW), text: codeHead + '─'.repeat(codeRule), color: PALETTE.dim },
         {
           id: `${idPrefix}-cp-${bIdx}`,
           type: 'button',
@@ -685,7 +685,6 @@ export function renderMarkdownBlocksToItems(
           y,
           text: copyTxt,
           color: PALETTE.dim,
-          bg: PALETTE.codeBg,
           onActivate: () => {
             if (onCopyCode) onCopyCode(copyKey, b.content);
             else navigator.clipboard?.writeText(b.content).catch(() => {});
@@ -697,15 +696,15 @@ export function renderMarkdownBlocksToItems(
       codeLines.forEach((cl, li) => {
         pushRail(`${idPrefix}-cl-${bIdx}-${li}`);
         const codeRuns = [
-          { text: '│ ', decoration: true, color: PALETTE.dim, bg: PALETTE.codeBg },
-          ...highlightRunsForSearch([{ text: cl, color: PALETTE.codeInk, bg: PALETTE.codeBg }], searchHighlight, y),
+          { text: '│ ', decoration: true, color: PALETTE.dim },
+          ...highlightRunsForSearch([{ text: cl, color: PALETTE.codeInk }], searchHighlight, y),
         ];
-        items.push({ id: `${idPrefix}-cc-${bIdx}-${li}`, type: 'rich', x: bodyX, y, width: codeW, bg: PALETTE.codeBg, runs: codeRuns });
+        items.push({ id: `${idPrefix}-cc-${bIdx}-${li}`, type: 'rich', x: bodyX, y, width: codeW, runs: codeRuns });
         y++;
       });
 
       pushRail(`${idPrefix}-cb-r-${bIdx}`);
-      items.push({ id: `${idPrefix}-cb-${bIdx}`, type: 'text', x: bodyX, y, width: codeW, text: '╰' + '─'.repeat(Math.max(1, codeW - 1)), color: PALETTE.dim, bg: PALETTE.codeBg });
+      items.push({ id: `${idPrefix}-cb-${bIdx}`, type: 'text', x: bodyX, y, width: codeW, text: '╰' + '─'.repeat(Math.max(1, codeW - 1)), color: PALETTE.dim });
       y++;
     } else if (b.kind === 'mermaid') {
       const boxW = Math.max(20, bodyW - 1);
@@ -729,7 +728,6 @@ export function renderMarkdownBlocksToItems(
         width: Math.max(1, boxW - btnsTotalW),
         text: headLbl + '─'.repeat(ruleW),
         color: PALETTE.dim,
-        bg: PALETTE.codeBg,
       });
       let bx = bodyX + Math.max(1, boxW - btnsTotalW);
       items.push({
@@ -739,7 +737,6 @@ export function renderMarkdownBlocksToItems(
         y,
         text: toggleTxt,
         color: PALETTE.dim,
-        bg: PALETTE.codeBg,
         onActivate: () => {
           toggleMermaidCodeShown(mmdKey);
           triggerRedraw?.();
@@ -754,7 +751,6 @@ export function renderMarkdownBlocksToItems(
           y,
           text: zoomTxt,
           color: PALETTE.dim,
-          bg: PALETTE.codeBg,
           onActivate: () => {
             triggerPreview?.({
               name: 'diagram.svg',
@@ -773,7 +769,6 @@ export function renderMarkdownBlocksToItems(
         y,
         text: copyTxt,
         color: PALETTE.dim,
-        bg: PALETTE.codeBg,
         onActivate: () => {
           if (onCopyCode) onCopyCode(mmdKey, b.content);
           else navigator.clipboard?.writeText(b.content).catch(() => {});
@@ -796,7 +791,6 @@ export function renderMarkdownBlocksToItems(
             width: 2,
             text: '│ ',
             color: PALETTE.dim,
-            bg: PALETTE.codeBg,
           });
         }
         items.push({
@@ -809,7 +803,6 @@ export function renderMarkdownBlocksToItems(
           src: mmdRes.dataUrl,
           fit: 'contain',
           label: 'mermaid диаграмма',
-          bg: PALETTE.codeBg,
           onActivate: () => {
             triggerPreview?.({
               name: 'diagram.svg',
@@ -829,13 +822,11 @@ export function renderMarkdownBlocksToItems(
             x: bodyX,
             y,
             width: boxW,
-            bg: PALETTE.codeBg,
             runs: [
-              { text: '│ ', decoration: true, color: PALETTE.dim, bg: PALETTE.codeBg },
+              { text: '│ ', decoration: true, color: PALETTE.dim },
               {
                 text: mmdRes.status === 'streaming' ? '◐ ожидание завершения диаграммы…' : '◐ рендер диаграммы mermaid…',
                 color: PALETTE.amber,
-                bg: PALETTE.codeBg,
               },
             ],
           });
@@ -849,10 +840,9 @@ export function renderMarkdownBlocksToItems(
               x: bodyX,
               y,
               width: boxW,
-              bg: PALETTE.codeBg,
               runs: [
-                { text: '│ ', decoration: true, color: PALETTE.dim, bg: PALETTE.codeBg },
-                { text: fitText(`✕ mermaid: ${mmdRes.error || 'ошибка синтаксиса'}`, Math.max(8, boxW - 2), true), color: PALETTE.negative, bg: PALETTE.codeBg },
+                { text: '│ ', decoration: true, color: PALETTE.dim },
+                { text: fitText(`✕ mermaid: ${mmdRes.error || 'ошибка синтаксиса'}`, Math.max(8, boxW - 2), true), color: PALETTE.negative },
               ],
             });
             y++;
@@ -867,10 +857,9 @@ export function renderMarkdownBlocksToItems(
               x: bodyX,
               y,
               width: boxW,
-              bg: PALETTE.codeBg,
               runs: [
-                { text: '│ ', decoration: true, color: PALETTE.dim, bg: PALETTE.codeBg },
-                ...highlightRunsForSearch([{ text: cl, color: PALETTE.codeInk, bg: PALETTE.codeBg }], searchHighlight, y),
+                { text: '│ ', decoration: true, color: PALETTE.dim },
+                ...highlightRunsForSearch([{ text: cl, color: PALETTE.codeInk }], searchHighlight, y),
               ],
             });
             y++;
@@ -887,7 +876,6 @@ export function renderMarkdownBlocksToItems(
         width: boxW,
         text: '╰' + '─'.repeat(Math.max(1, boxW - 1)),
         color: PALETTE.dim,
-        bg: PALETTE.codeBg,
       });
       y++;
     } else if (b.kind === 'carousel') {
@@ -914,7 +902,6 @@ export function renderMarkdownBlocksToItems(
         width: Math.max(1, boxW - navW),
         text: headText + '─'.repeat(ruleW),
         color: PALETTE.dim,
-        bg: PALETTE.codeBg,
       });
       if (total > 1) {
         const navX = bodyX + Math.max(1, boxW - navW);
@@ -926,7 +913,6 @@ export function renderMarkdownBlocksToItems(
             y,
             text: prevTxt,
             color: PALETTE.dim,
-            bg: PALETTE.codeBg,
             label: 'предыдущий слайд',
             onActivate: () => {
               carouselSlideIndex.set(carKey, (curIdx - 1 + total) % total);
@@ -940,7 +926,6 @@ export function renderMarkdownBlocksToItems(
             y,
             text: nextTxt,
             color: PALETTE.dim,
-            bg: PALETTE.codeBg,
             label: 'следующий слайд',
             onActivate: () => {
               carouselSlideIndex.set(carKey, (curIdx + 1) % total);
@@ -984,7 +969,6 @@ export function renderMarkdownBlocksToItems(
           width: 2,
           text: '│ ',
           color: PALETTE.dim,
-          bg: PALETTE.codeBg,
         });
       }
       items.push(...slideRendered.items);
@@ -999,7 +983,6 @@ export function renderMarkdownBlocksToItems(
         width: boxW,
         text: '╰' + '─'.repeat(Math.max(1, boxW - 1)),
         color: PALETTE.dim,
-        bg: PALETTE.codeBg,
       });
       y++;
     } else if (b.kind === 'image') {
@@ -1020,7 +1003,6 @@ export function renderMarkdownBlocksToItems(
           src: resolvedUrl,
           fit: 'contain',
           label: b.alt || 'изображение',
-          bg: PALETTE.codeBg,
           onActivate: () => {
             triggerPreview?.({
               name: b.alt || 'image.png',
@@ -1063,7 +1045,7 @@ export function renderMarkdownBlocksToItems(
       y++;
     } else if (b.kind === 'heading') {
       const tmpLinks = [];
-      const runs = parseInlineMarkdown(b.text, { color: PALETTE.positive, bold: true }, tmpLinks);
+      const runs = parseInlineMarkdown(b.text, { color: PALETTE.light, bold: true }, tmpLinks);
       tmpLinks.forEach(collectLink);
       const wrapped = wrapRichRuns(runs, bodyW);
       wrapped.forEach((rLine, li) => {
@@ -1083,20 +1065,19 @@ export function renderMarkdownBlocksToItems(
         x: bodyX,
         y,
         width: bodyW,
-        bg: PALETTE.codeBg,
         runs: [
-          { text: '┃ ', decoration: true, color: st.color, bold: true, bg: PALETTE.codeBg },
-          { text: st.label, color: st.color, bold: true, bg: PALETTE.codeBg },
+          { text: '┃ ', decoration: true, color: st.color, bold: true },
+          { text: st.label, color: st.color, bold: true },
         ],
       });
       y++;
       b.lines.forEach((al, ai) => {
         const tmpLinks = [];
-        const runs = parseInlineMarkdown(al, { color: baseTextColor, bg: PALETTE.codeBg }, tmpLinks);
+        const runs = parseInlineMarkdown(al, { color: baseTextColor }, tmpLinks);
         tmpLinks.forEach(collectLink);
         const wrapped = wrapRichRuns(runs, aW);
         wrapped.forEach((rLine, li) => {
-          const finalRuns = [{ text: '┃ ', decoration: true, color: st.color, bg: PALETTE.codeBg }, ...highlightRunsForSearch(rLine, searchHighlight, y)];
+          const finalRuns = [{ text: '┃ ', decoration: true, color: st.color }, ...highlightRunsForSearch(rLine, searchHighlight, y)];
           pushRail(`${idPrefix}-al-r-${bIdx}-${ai}-${li}`);
           items.push({
             id: `${idPrefix}-al-${bIdx}-${ai}-${li}`,
@@ -1104,7 +1085,6 @@ export function renderMarkdownBlocksToItems(
             x: bodyX,
             y,
             width: bodyW,
-            bg: PALETTE.codeBg,
             runs: finalRuns,
           });
           emitInlineLinkHits(y, bodyX, finalRuns, bodyW);
@@ -1135,7 +1115,7 @@ export function renderMarkdownBlocksToItems(
       });
     } else if (b.kind === 'list') {
       const pad = ' '.repeat(b.indent || 0);
-      const bCol = b.bulletColor === 'green' ? PALETTE.green : b.bulletColor === 'muted' ? PALETTE.muted : PALETTE.positive;
+      const bCol = b.bulletColor === 'green' ? PALETTE.green : b.bulletColor === 'muted' ? PALETTE.muted : PALETTE.light;
       const prefixW = (b.indent || 0) + textWidth(b.bullet);
       const itemW = Math.max(8, bodyW - prefixW);
       const tmpLinks = [];
@@ -1147,7 +1127,7 @@ export function renderMarkdownBlocksToItems(
           li === 0
             ? [
                 ...(pad ? [{ text: pad, color: baseTextColor }] : []),
-                { text: b.bullet, color: bCol, bold: b.bulletColor === 'positive' },
+                { text: b.bullet, color: bCol, bold: b.bulletColor === 'light' },
               ]
             : [{ text: ' '.repeat(prefixW), color: baseTextColor }];
         const finalRuns = [...leadRuns, ...highlightRunsForSearch(rLine, searchHighlight, y)];
@@ -1179,7 +1159,7 @@ export function renderMarkdownBlocksToItems(
       const midBorder = '├' + widths.map((w) => '─'.repeat(w + 2)).join('┼') + '┤';
       const botBorder = '└' + widths.map((w) => '─'.repeat(w + 2)).join('┴') + '┘';
       const tableW = Math.min(bodyW, textWidth(topBorder));
-      const tableBg = PALETTE.codeBg;
+      const tableBg = undefined;
       const tableBorderColor = PALETTE.dim;
 
       const runsWidth = (runs) => runs.reduce((acc, r) => acc + textWidth(r?.text || ''), 0);
@@ -1210,7 +1190,7 @@ export function renderMarkdownBlocksToItems(
         }
       };
 
-      const hdrStyle = { color: PALETTE.positive, bold: true, bg: tableBg };
+      const hdrStyle = { color: PALETTE.light, bold: true, bg: tableBg };
       const cellStyle = { color: baseTextColor, bg: tableBg };
       const wrappedHeader = wrapTableCells(rawHeaders, hdrStyle);
       const wrappedRows = rawRows.map((row) => wrapTableCells(row, cellStyle));

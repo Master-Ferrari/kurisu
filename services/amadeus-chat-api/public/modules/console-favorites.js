@@ -80,7 +80,7 @@ export function buildConsoleFavoritesItems({
     const arrowsX = Math.max(1, delX - arrowsW);
     const cmdW = hoverOnly ? Math.max(4, innerW) : Math.max(4, arrowsX - 1);
     const isCurrent = Boolean(activeTrimmed) && activeTrimmed === cmd;
-    const rowBg = isCurrent ? PALETTE.activeBg : PALETTE.background;
+    const rowBg = PALETTE.background;
 
     items.push({
       id: `cfav-${index}`,
@@ -94,8 +94,7 @@ export function buildConsoleFavoritesItems({
       hoverGroup,
       text: `› ${formatConsoleFavoritePreview(cmd)}`,
       label: `вставить команду ${cmd}`,
-      color: isCurrent ? PALETTE.positive : PALETTE.muted,
-      bg: isCurrent ? PALETTE.activeBg : undefined,
+      color: isCurrent ? PALETTE.foreground : PALETTE.muted,
       onActivate: () => onSelect?.(cmd),
     });
 

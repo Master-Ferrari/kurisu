@@ -94,7 +94,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           width: w,
           height: h,
           title: 'без проекта',
-          color: PALETTE.positive,
+          color: PALETTE.muted,
         },
         modalCloseBtn('um-close', w),
         {
@@ -194,7 +194,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           width: w,
           height: h,
           title: fitText(`проект · ${proj.name}`, w - 10, true),
-          color: PALETTE.positive,
+          color: PALETTE.muted,
           dividers: [div1, div2],
         },
         modalCloseBtn('pm-close', w),
@@ -391,7 +391,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           width: w,
           height: totalH,
           title: fitText('новый проект', cancelX - 5, true),
-          color: PALETTE.positive,
+          color: PALETTE.muted,
         },
         { id: 'pc-lbl', type: 'text', x: 3, y: 2, width: w - 6, text: 'название проекта:', color: PALETTE.muted },
         {
@@ -624,7 +624,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           width: w,
           height: h,
           title: isRename ? 'переименовать проект' : 'новый проект',
-          color: PALETTE.positive,
+          color: PALETTE.muted,
         },
         modalCloseBtn('pc-close', w),
         { id: 'pc-lbl', type: 'text', x: 3, y: 2, width: w - 6, text: 'название проекта:', color: PALETTE.muted },
@@ -774,7 +774,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     const wsBtnTxt = `[выбрать среду]`;
     const mcpBtnTxt = `[выбрать мсп]`;
     const wsClearTxt = `[сбросить]`;
-    const borderCol = PALETTE.positive;
+    const borderCol = PALETTE.muted;
     const cancelTxt = '[отмена]';
     const cancelW = textWidth(cancelTxt);
     const cancelX = Math.max(2, w - cancelW - 2);
@@ -810,7 +810,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           text: cancelTxt,
           disabled: Boolean(m.busy),
           intent: 'danger',
-          bg: PALETTE.overlayBg,
+          bg: PALETTE.background,
           label: 'отмена',
           onActivate: dismissPd,
         },
@@ -972,8 +972,9 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
                 x: applyX,
                 y: h - 1,
                 text: applyTxt,
+                intent: 'success',
                 disabled: Boolean(m.busy),
-                bg: PALETTE.overlayBg,
+                bg: PALETTE.background,
                 label: 'применить настройки стандартного чата',
                 onActivate: save,
               },
@@ -1079,7 +1080,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
       width: w - 8,
       fullHitWidth: true,
       text: (!curPid ? '● ' : '  ') + 'без проекта',
-      bg: !curPid ? PALETTE.activeBg : undefined,
+      color: !curPid ? PALETTE.foreground : PALETTE.muted,
       onActivate: () => pick(''),
     });
 
@@ -1093,7 +1094,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
         width: w - 8,
         fullHitWidth: true,
         text: fitText((active ? '● ' : '  ') + p.name, w - 10, true),
-        bg: active ? PALETTE.activeBg : undefined,
+        color: active ? PALETTE.foreground : PALETTE.muted,
         onActivate: () => pick(p.id),
       });
     });
@@ -1123,7 +1124,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
         draw();
       },
       items: [
-        { id: 'mtp-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'переместить в проект', color: PALETTE.positive },
+        { id: 'mtp-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'переместить в проект', color: PALETTE.muted },
         modalCloseBtn('mtp-close', w),
         {
           id: 'mtp-scroll',
@@ -1226,7 +1227,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           width: w,
           height: h,
           title: fitText(`разговор · ${m.title || m.label || ''}`, w - 14, true),
-          color: PALETTE.positive,
+          color: PALETTE.muted,
           dividers: [3],
         },
         {
@@ -1235,7 +1236,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           x: Math.max(2, w - 9),
           y: 0,
           text: '[↻]',
-          bg: PALETTE.overlayBg,
+          bg: PALETTE.background,
           label: 'обновить разговор',
           onActivate: () => openConversationLink(m.convId, m.label),
         },
