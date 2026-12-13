@@ -43,8 +43,8 @@ func (w *winWindowCtrl) toggleMaximize(ctx context.Context) bool {
 func (w *winWindowCtrl) isMaximized(ctx context.Context) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if ctx != nil && runtime.WindowIsMaximised(ctx) {
-		w.maximized = true
+	if ctx != nil {
+		w.maximized = runtime.WindowIsMaximised(ctx)
 	}
 	return w.maximized
 }
