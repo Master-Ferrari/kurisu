@@ -8661,18 +8661,34 @@ function silentAutoRefreshIfStale() {
 }
 
 window.addEventListener('pointerup', () => setTimeout(() => { reflowGridNow(false); syncWindowMaximized(); }, 80), { passive: true });
-window.addEventListener('focus', () => {
+
+function focusComposerOnActivation() {
+  if (isMobileClient() || document.hidden || !document.hasFocus() ||
+      state.screen !== 'main' || state.modal || visiblePairing() || editingLayout ||
+      (state.sidebarCollapsed && state.narrowSidebarOpen) || document.querySelector('[role="menu"]')) return;
+
+  const composer = frame.getNode('composer')?.el;
+  const active = document.activeElement;
+  if (!composer || composer.disabled || composer.readOnly || active === composer ||
+      active?.matches('input, textarea, select, iframe') || active?.isContentEditable ||
+      window.getSelection()?.isCollapsed === false) return;
+  composer.focus({ preventScroll: true });
+}
+
+function onWindowActivated() {
   scheduleReflowBurst();
   silentAutoRefreshIfStale();
   void checkDesktopRelease();
-}, { passive: true });
+  // Let the activating click finish moving focus before restoring the caret.
+  requestAnimationFrame(focusComposerOnActivation);
+}
+
+window.addEventListener('focus', onWindowActivated, { passive: true });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     flushActiveDraft({ keepalive: true });
   } else {
-    scheduleReflowBurst();
-    silentAutoRefreshIfStale();
-    void checkDesktopRelease();
+    onWindowActivated();
   }
 });
 window.addEventListener('beforeunload', () => {
