@@ -18,6 +18,10 @@ import (
 var assets embed.FS
 
 func main() {
+	if runDesktopHost != nil && len(os.Args) == 2 && os.Args[1] == "--workspace-host" {
+		_ = runDesktopHost()
+		return
+	}
 	if maybeRunApplyUpdate(os.Args[1:]) {
 		return
 	}
@@ -34,8 +38,11 @@ func main() {
 		}
 	}
 
-	app := NewApp()
-	err := wails.Run(&options.App{
+	app, err := NewApp()
+	if err != nil {
+		log.Fatal(err)
+	}
+	err = wails.Run(&options.App{
 		Title:            "Amadeus",
 		Width:            1280,
 		Height:           840,

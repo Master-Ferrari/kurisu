@@ -21,6 +21,11 @@ const (
 )
 
 func (a *App) performPlatformSelfUpdate(ctx context.Context, plat string) error {
+	if a.desktop != nil {
+		if _, err := a.desktop.request(DesktopRequest{Op: "update"}); err != nil {
+			return err
+		}
+	}
 	exePath, err := resolveCurrentExecutable()
 	if err != nil {
 		return errors.New("не удалось определить путь к текущему .exe")

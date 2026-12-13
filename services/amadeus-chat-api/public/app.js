@@ -556,9 +556,13 @@ async function bindSessionMcps(mcps, sessionKey) {
 }
 setTimeout(() => { refreshLocalMcps(); }, 0);
 
-function playSfx(kind) {
+async function playSfx(kind) {
   if (!state.sfxEnabled) return;
   try {
+    const app = window.go?.main?.App;
+    if (app?.ShouldPlayEventSound && ['question', 'reply', 'error', 'approval'].includes(kind)) {
+      if (!await app.ShouldPlayEventSound()) return;
+    }
     window.AmadeusMIDI?.playSfx?.(kind);
   } catch {}
 }
@@ -3197,8 +3201,10 @@ let pendingSavedPaneViews = null;
 let hasSavedPaneLayout = false;
 let paneLayoutSaveTimer = null;
 
+let desktopWindowSlot = 0;
 function paneLayoutPrefKey(owner = state.me?.owner) {
-  return owner ? `amadeus.paneLayout.${owner}` : '';
+  const suffix = desktopWindowSlot ? `.window.${desktopWindowSlot}` : '';
+  return owner ? `amadeus.paneLayout.${owner}${suffix}` : '';
 }
 
 function serializePaneViews() {
@@ -9143,6 +9149,7 @@ async function _initAsync() {
       state.desktopVersion = String((await native.getAppVersion()) || '').trim();
       state.maximized = Boolean(await native.isMaximized());
       desktopHasAuth = Boolean(await native.hasAuth());
+      desktopWindowSlot = Number(await window.go?.main?.App?.GetWindowSlot?.()) || 0;
     } catch {
       state.platform = 'windows';
     }

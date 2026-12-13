@@ -213,6 +213,10 @@ func (a *App) CloseLocalConsole(id string) {
 }
 
 func (a *App) StopConsole() {
+	if a.desktop != nil {
+		_, _ = a.desktop.request(DesktopRequest{Op: "stop"})
+		return
+	}
 	a.ws.mu.Lock()
 	cancel := a.ws.consoleCancel
 	a.ws.mu.Unlock()

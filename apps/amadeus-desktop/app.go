@@ -25,6 +25,8 @@ type pendingPcApproval struct {
 }
 
 type App struct {
+	desktop      *desktopLink
+	headless     bool
 	plugins      pluginSessions
 	ctx          context.Context
 	cfg          localConfig
@@ -47,11 +49,23 @@ type App struct {
 	updating bool
 }
 
-func NewApp() *App {
+func NewApp() (*App, error) {
 	jar, _ := cookiejar.New(nil)
-	cfg, _ := loadOrCreateConfig()
+	var cfg localConfig
+	var link *desktopLink
+	if dialDesktop != nil {
+		link = &desktopLink{}
+		hello, err := link.open()
+		if err != nil {
+			return nil, err
+		}
+		cfg = hello.Config
+	} else {
+		cfg, _ = loadOrCreateConfig()
+	}
 	app := &App{
-		cfg: cfg,
+		desktop: link,
+		cfg:     cfg,
 		httpClient: &http.Client{
 			Jar:     jar,
 			Timeout: 0, // allow long-lived SSE streams
@@ -88,12 +102,15 @@ func NewApp() *App {
 		},
 	)
 	app.ws.SetMcpManager(app.mcp)
-	return app
+	return app, nil
 }
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 	a.startMcpWatcher()
+	if a.desktop != nil {
+		go a.watchDesktop(ctx)
+	}
 }
 
 func (a *App) domReady(ctx context.Context) {
@@ -101,6 +118,9 @@ func (a *App) domReady(ctx context.Context) {
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	if a.desktop != nil {
+		a.desktop.close()
+	}
 	closePluginViews()
 	a.plugins.shutdown()
 	a.mcpWatchMu.Lock()
@@ -251,7 +271,7 @@ func (a *App) consumeSSEOnce(ctx context.Context) error {
 	return scanner.Err()
 }
 
-const appVersion = "2.6.2"
+const appVersion = "2.6.3"
 
 func (a *App) GetAppVersion() string {
 	return appVersion
@@ -269,8 +289,15 @@ func (a *App) Logout() error {
 	}
 	a.sseMu.Unlock()
 	a.ws.Disconnect()
+	if a.desktop != nil {
+		if _, err := a.desktop.request(DesktopRequest{Op: "logout"}); err != nil {
+			return err
+		}
+	}
 	a.cfg.Invite = ""
-	_ = saveConfig(a.cfg)
+	if a.desktop == nil {
+		_ = saveConfig(a.cfg)
+	}
 	if jar, err := cookiejar.New(nil); err == nil {
 		a.httpClient.Jar = jar
 	}
@@ -315,10 +342,22 @@ func (a *App) LoginWithCode(code string) error {
 	if err := validateInvite(parsed.Invite); err != nil {
 		return errors.New("Сервер вернул некорректный инвайт")
 	}
+	if a.desktop != nil {
+		if _, err := a.desktop.request(DesktopRequest{Op: "login", Value: parsed.Invite}); err != nil {
+			return err
+		}
+	} else {
+		a.cfg.DeviceKey = normalizeDeviceKey(a.cfg.DeviceKey, parsed.Invite)
+	}
 	a.cfg.Invite = parsed.Invite
-	a.cfg.DeviceKey = normalizeDeviceKey(a.cfg.DeviceKey, a.cfg.Invite)
-	_ = saveConfig(a.cfg)
+	if a.desktop == nil {
+		_ = saveConfig(a.cfg)
+	}
 	a.startEventStream()
+	if a.desktop != nil {
+		_, err := a.desktop.request(DesktopRequest{Op: "start"})
+		return err
+	}
 	a.autoConnectStartup()
 	return nil
 }
@@ -358,6 +397,10 @@ func (a *App) EnsureAuth() error {
 		return errors.New("не удалось авторизоваться по инвайту Amadeus")
 	}
 	a.startEventStream()
+	if a.desktop != nil {
+		_, err := a.desktop.request(DesktopRequest{Op: "start"})
+		return err
+	}
 	a.autoConnectStartup()
 	return nil
 }
@@ -372,18 +415,16 @@ func (a *App) PickFolder() (FolderStatus, error) {
 	if dir == "" {
 		return a.ws.Status(), nil
 	}
-	a.cfg.LastFolder = dir
-	a.cfg.Folders = mergeSavedFolders(a.cfg.Folders, dir, maxMountedShares)
-	_ = saveConfig(a.cfg)
-	if err := a.ws.Connect(a.ctx, a.cfg, dir); err != nil {
-		return a.ws.Status(), err
-	}
-	return a.ws.Status(), nil
+	return a.ConnectFolder(dir)
 }
 
 func (a *App) ConnectFolder(dir string) (FolderStatus, error) {
 	if strings.TrimSpace(dir) == "" {
 		return a.ws.Status(), nil
+	}
+	if a.desktop != nil {
+		r, err := a.desktop.request(DesktopRequest{Op: "connect", Value: dir})
+		return r.Status, err
 	}
 	a.cfg.LastFolder = dir
 	a.cfg.Folders = mergeSavedFolders(a.cfg.Folders, dir, maxMountedShares)
@@ -395,6 +436,10 @@ func (a *App) ConnectFolder(dir string) (FolderStatus, error) {
 }
 
 func (a *App) EnableConsole() (FolderStatus, error) {
+	if a.desktop != nil {
+		r, err := a.desktop.request(DesktopRequest{Op: "console"})
+		return r.Status, err
+	}
 	if err := a.ws.connect(a.ctx, a.cfg, "", false); err != nil {
 		return a.ws.Status(), err
 	}
@@ -404,6 +449,10 @@ func (a *App) EnableConsole() (FolderStatus, error) {
 }
 
 func (a *App) DisconnectFolder() FolderStatus {
+	if a.desktop != nil {
+		r, _ := a.desktop.request(DesktopRequest{Op: "disconnect"})
+		return r.Status
+	}
 	a.ws.Disconnect()
 	if a.ctx != nil {
 		_ = a.ws.connect(a.ctx, a.cfg, "", true)
@@ -412,8 +461,11 @@ func (a *App) DisconnectFolder() FolderStatus {
 }
 
 func (a *App) afterMcpChange(list []McpServerConfig) {
-	if a.ctx != nil {
+	if a.ctx != nil && !a.headless {
 		runtime.EventsEmit(a.ctx, "amadeus:mcps", list)
+	}
+	if a.desktop != nil {
+		return
 	}
 	if a.mcp.HasEnabled() && !a.ws.IsTunnelActive() && a.ctx != nil && validateInvite(a.cfg.Invite) == nil {
 		_ = a.ws.connect(a.ctx, a.cfg, "", false)
@@ -433,6 +485,9 @@ func (a *App) ListMcpServers() []McpServerConfig {
 }
 
 func (a *App) SaveMcpServer(cfg McpServerConfig, previousName string) ([]McpServerConfig, error) {
+	if a.desktop != nil {
+		return a.sharedMcpChange(DesktopRequest{Op: "mcp-save", Server: cfg, Value: previousName})
+	}
 	list, err := a.mcp.Save(cfg, previousName)
 	if err != nil {
 		return nil, err
@@ -442,6 +497,9 @@ func (a *App) SaveMcpServer(cfg McpServerConfig, previousName string) ([]McpServ
 }
 
 func (a *App) DeleteMcpServer(name string) ([]McpServerConfig, error) {
+	if a.desktop != nil {
+		return a.sharedMcpChange(DesktopRequest{Op: "mcp-delete", Value: name})
+	}
 	list, err := a.mcp.Delete(name)
 	if err != nil {
 		return nil, err
@@ -451,6 +509,9 @@ func (a *App) DeleteMcpServer(name string) ([]McpServerConfig, error) {
 }
 
 func (a *App) ToggleMcpServer(name string, enabled bool) ([]McpServerConfig, error) {
+	if a.desktop != nil {
+		return a.sharedMcpChange(DesktopRequest{Op: "mcp-toggle", Value: name, Enabled: enabled})
+	}
 	list, err := a.mcp.Toggle(name, enabled)
 	if err != nil {
 		return nil, err
@@ -460,6 +521,9 @@ func (a *App) ToggleMcpServer(name string, enabled bool) ([]McpServerConfig, err
 }
 
 func (a *App) ImportMcpJson(raw string) ([]McpServerConfig, error) {
+	if a.desktop != nil {
+		return a.sharedMcpChange(DesktopRequest{Op: "mcp-import", Value: raw})
+	}
 	list, err := a.mcp.ImportJSON(raw)
 	if err != nil {
 		return nil, err
@@ -493,6 +557,10 @@ func (a *App) GetFolderStatus() FolderStatus {
 }
 
 func (a *App) SetAutoApprove(enabled bool) {
+	if a.desktop != nil {
+		_, _ = a.desktop.request(DesktopRequest{Op: "auto", Enabled: enabled})
+		return
+	}
 	a.ws.SetAutoApprove(enabled)
 }
 
@@ -590,6 +658,9 @@ func (a *App) IsWindowFocused() bool {
 }
 
 func (a *App) NotifyIfInactive(title, body string, force bool) bool {
+	if !a.acceptDesktopNotification() {
+		return false
+	}
 	return a.winCtrl.showNotification(title, body, force)
 }
 
@@ -653,6 +724,10 @@ func (a *App) requestUserApproval(deviceId, root, command string) string {
 }
 
 func (a *App) RespondApproval(id, decision string) bool {
+	if a.desktop != nil {
+		r, err := a.desktop.request(DesktopRequest{Op: "answer", ID: id, Value: decision})
+		return err == nil && r.OK
+	}
 	a.approvalMu.Lock()
 	prompt := a.approvals[id]
 	a.approvalMu.Unlock()
