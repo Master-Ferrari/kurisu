@@ -4,6 +4,7 @@ import { EventEmitter, once } from 'node:events'
 import { request } from 'node:http'
 import { createInterface } from 'node:readline'
 import test from 'node:test'
+import { runInNewContext } from 'node:vm'
 import { createPluginMcps } from '../../services/amadeus-chat-api/plugin-mcp.mjs'
 import { createPluginMcp } from '../../services/amadeus-chat-api/public/modules/plugin-mcp.js'
 import mount from './plugin.js'
@@ -18,6 +19,25 @@ function get(url, path = '/', options = {}) {
       }))
     }).on('error', reject).end()
   })
+}
+
+// Exercise the actual browser script against the running loopback helper.
+async function openPage(url, html) {
+  const source = (await get(url)).body.toString()
+  assert.equal(source.slice(0, html.length), html)
+  const [, revision, code] = source.slice(html.length).match(/^<script data-amadeus-live="([a-f0-9]{32})">([\s\S]+)<\/script>$/)
+  const page = { source, revision, reloads: 0 }
+  const document = {
+    currentScript: { dataset: { amadeusLive: revision }, remove() {} },
+    addEventListener(name, fn) { page[name] = fn },
+  }
+  runInNewContext(code, {
+    document, window: document, location: { reload() { page.reloads++ } },
+    setInterval(fn) { page.tick = fn },
+    fetch: (path, options) => fetch(new URL(path, url), options),
+  })
+  page.document = document
+  return page
 }
 
 test('registered handlers over real native IPC and loopback HTTP', { timeout: 15000 }, async t => {
@@ -89,7 +109,10 @@ test('registered handlers over real native IPC and loopback HTTP', { timeout: 15
   ]
   const { key, id, url } = await tools.create_page({ html, files })
   assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/$/)
-  assert.equal((await get(url)).body.toString(), html)
+  const page = await openPage(url, html)
+  assert.ok(!page.source.includes(key))
+  await page.pageshow()
+  assert.equal(page.reloads, 0)
   assert.match((await get(url, '/css/a.css?v=2')).headers['content-type'], /^text\/css/)
   assert.equal((await get(url, '/a.js')).body.toString(), files[1].text)
   assert.deepEqual((await get(url, '/a.png')).body, Buffer.from([0, 255]))
@@ -107,14 +130,49 @@ test('registered handlers over real native IPC and loopback HTTP', { timeout: 15
   for (const path of ['../a.js', 'a\\b.js', '/a.js', 'index.html', 'a%2fb.js']) {
     await assert.rejects(tools.update_page({ key, id, html: 'bad', files: [{ path, text: '' }] }))
   }
-  assert.equal((await get(url)).body.toString(), html)
+  assert.equal((await get(url)).body.toString(), page.source)
+  await page.tick()
+  assert.equal(page.reloads, 0)
+  const updated = files.map(f => f.path === 'a.js' ? { ...f, text: 'alert(2)' } : f)
+  await tools.update_page({ key, id, html, files: updated })
+  await Promise.all([page.tick(), page.tick()])
+  assert.equal(page.reloads, 1)
+  const second = await openPage(url, html)
+  assert.notEqual(second.revision, page.revision)
+  assert.equal((await get(url, '/a.js')).body.toString(), 'alert(2)')
+  await tools.update_page({ key, id, html: second.source, files: updated })
+  await second.tick()
+  assert.equal(second.reloads, 1, 'republishing the same content also reloads')
+  const third = await openPage(url, html)
+  await third.tick()
+  assert.equal(third.reloads, 0)
+  const full = Array.from({ length: 128 }, (_, i) => ({ path: i + '.css', text: '' }))
+  await tools.update_page({ key, id, html, files: full })
+  await third.tick()
+  assert.equal(third.reloads, 1)
+  const fallback = await openPage(url, html)
+  await fallback.tick()
+  assert.equal(fallback.reloads, 0)
+  await tools.update_page({ key, id, html, files: [{ path: '.amadeus-live.txt', text: 'user' }] })
+  assert.equal((await get(url, '/.amadeus-live.txt')).body.toString(), 'user')
+  await fallback.tick()
+  assert.equal(fallback.reloads, 1)
+  const hidden = await openPage(url, html)
+  hidden.document.hidden = true
   await tools.update_page({ key, id, html: 'new' })
-  assert.equal((await get(url)).body.toString(), 'new')
+  await hidden.tick()
+  assert.equal(hidden.reloads, 0)
+  hidden.document.hidden = false
+  await hidden.visibilitychange()
+  assert.equal(hidden.reloads, 1)
+  const last = await openPage(url, 'new')
   assert.equal((await get(url, '/a.js')).status, 404)
   await tools.create_page({ key, html })
   assert.equal((await tools.list_pages({ key })).length, 2)
   assert.equal(connections, 1)
   await tools.stop_page({ key, id })
+  await last.tick()
+  assert.equal(last.reloads, 0, 'no reload on a connection error')
   await assert.rejects(get(url), { code: 'ECONNREFUSED' })
   const exited = once(proc, 'exit')
   proc.stdin.end()
