@@ -1,4 +1,5 @@
 import { createWebPane } from './modules/web-artifacts.js';
+import { actionButton } from './modules/ui-actions.js';
 import { applyPluginComposer, composerMenus, paneComposer, viewTitle } from './modules/composer-header.js';
 import { moveComposerLines } from './modules/composer-lines.js';
 import { selectedEffort } from './modules/model-selection.js';
@@ -302,8 +303,7 @@ function createPane(id) {
       treeFiles: {},
       expandedDirs: { '.': true },
       treeLoading: {},
-      treeCols: Number(loadPref('amadeus.storageTreeCols', '26')) || 26,
-      narrowMode: 'content',
+      treeErrors: {},
     },
     pendingAttachments: [],
     voiceRec: {
@@ -1887,7 +1887,7 @@ function buildTitlebarItems() {
 
   if (isMac) {
     items.push(
-      { id: 'win-close', type: 'button', x: 1, y: 0, text: '[X]', intent: 'danger', bg: PALETTE.background, label: 'закрыть окно', onActivate: () => native.close() },
+      { id: 'win-close', type: 'button', x: 1, y: 0, text: '[×]', intent: 'danger', bg: PALETTE.background, label: 'закрыть окно', onActivate: () => native.close() },
       { id: 'win-min', type: 'button', x: 5, y: 0, text: '[_]', bg: PALETTE.background, label: 'свернуть окно', onActivate: () => native.minimize() },
       { id: 'win-max', type: 'button', x: 9, y: 0, text: state.maximized ? '[−]' : '[+]', bg: PALETTE.background, label: 'развернуть окно', onActivate: onToggleMax }
     );
@@ -2073,7 +2073,7 @@ function buildSplashItems() {
 
   // Hide "call from kurisu" text cleanly if it would clip against the right edge of the window
   const hideCallBanner = logoX + CALL_FROM_KURISU_END > cols;
-  const builtLabel = builtNick ? fitText(`BUILT for ${builtNick}`, 34, true) : '';
+  const builtLabel = builtNick ? fitText(`built for ${builtNick}`, 34, true) : '';
   const theme = activeTheme();
   const logoLines = AMADEUS_LOGO_UNCUT.map((row, idx) => {
     let text = row.text;
@@ -2195,7 +2195,7 @@ function buildSessionItems(innerW) {
     );
     const contentHits = Array.isArray(gs.contentMatches) ? gs.contentMatches : [];
 
-    items.push({ id: 'gs-h-titles', type: 'text', x: 1, y: y++, width: Math.max(1, innerW - 2), text: 'ПО НАЗВАНИЯМ', color: PALETTE.muted });
+    items.push({ id: 'gs-h-titles', type: 'text', x: 1, y: y++, width: Math.max(1, innerW - 2), text: 'по названиям', color: PALETTE.muted });
     if (!localTitleMatches.length) {
       items.push({ id: 'gs-no-t', type: 'text', x: 2, y: y++, width: Math.max(1, innerW - 3), text: 'нет совпадений', color: PALETTE.dim });
     } else {
@@ -2240,7 +2240,7 @@ function buildSessionItems(innerW) {
       x: 1,
       y: y++,
       width: Math.max(1, innerW - 2),
-      text: gs.loading ? 'ПО СОДЕРЖИМОМУ…' : 'ПО СОДЕРЖИМОМУ',
+      text: gs.loading ? 'по содержимому…' : 'по содержимому',
       color: PALETTE.muted,
     });
     if (!contentHits.length) {
@@ -2366,9 +2366,13 @@ function buildSessionItems(innerW) {
     }
 
     const isBranchTarget = branchDrag.targetKey === s.key;
-    const indicator = isBranchTarget
+    const rawIndicator = isBranchTarget
       ? { text: '→', color: PALETTE.amber }
       : sessionIndicator(s, { hasQuestion, isWorking, blinkOn: state.blinkOn });
+    const indicator =
+      isActive && !isBranchTarget && (rawIndicator.color === PALETTE.dim || rawIndicator.color === PALETTE.muted)
+        ? { ...rawIndicator, color: PALETTE.foreground }
+        : rawIndicator;
 
     if (connector) items.push({
       id: `branch-${s.key}`, type: 'text', x: 1, y, text: connector, color: PALETTE.dim,
@@ -2398,6 +2402,7 @@ function buildSessionItems(innerW) {
       hoverGroup: s.key,
       text: fullLabel,
       color: isActive ? PALETTE.foreground : PALETTE.muted,
+      bold: isActive,
       onActivate: () => selectSession(s.key),
       onSecondaryActivate: () => openInNewPane(() => selectSession(s.key)),
     });
@@ -2479,7 +2484,7 @@ function buildSessionItems(innerW) {
     const headW = Math.max(1, titleEnd - titleX);
     const count = isFolded ? pSessions.reduce((n, b) => n + 1 + b.children.length, 0) : 0;
     const countSuffix = count ? ` · ${count}` : '';
-    const headText = `${String(proj.name || 'проект').toUpperCase()}${countSuffix}`;
+    const headText = `${String(proj.name || 'проект')}${countSuffix}`;
 
     items.push(
       {
@@ -2828,7 +2833,6 @@ function getUiCtx(pane = state) {
     loadArtifacts,
     loadStorageDir,
     toggleStorageTreeNode,
-    setStorageTreeCols,
     openFilePicker,
     openExplorerLink,
     openMarkdownArtifactByPath,
@@ -3418,7 +3422,12 @@ function buildPaneNavigation(pane, items) {
       disabled: !pane.navigation[direction].length, onActivate: () => navigatePane(pane, direction) });
     inset += width;
   }
-  items.push({ id: 'pane-nav-divider', type: 'text', x: 2 + inset, y: 1, text: '│', color: PALETTE.dim });
+  const divX = 2 + inset;
+  items.push(
+    { id: 'pane-nav-div-top', type: 'text', x: divX, y: 0, text: '┬', color: PALETTE.line },
+    { id: 'pane-nav-divider', type: 'text', x: divX, y: 1, text: '│', color: PALETTE.line },
+    { id: 'pane-nav-div-bot', type: 'text', x: divX, y: 2, text: '┴', color: PALETTE.line },
+  );
   return inset + 2;
 }
 
@@ -3490,7 +3499,7 @@ function buildPaneWorkspace(rect, consoleRects = null) {
     }
     if (canClose) {
       content.push({ id: 'pane-close', type: 'button', x: width - 4, y: Math.min(1, height - 1),
-        width: 3, fullHitWidth: true, text: '[×]', label: 'закрыть окно', buttonSurface: 'header', intent: 'danger', onActivate: () => closePane(id) });
+        width: 3, fullHitWidth: true, text: '[×]', label: 'закрыть окно', buttonSurface: 'header', onActivate: () => closePane(id) });
     }
     items.push({ id: 'pane-' + id, type: 'pane', x, y, width, height, active, label: title || 'пустое окно', items: content, composer: describeComposer(pane),
       actionId: 'pane-close', inactive: !editingLayout && !active, locked: editingLayout, onActivate: () => activatePane(id) });
@@ -3532,8 +3541,15 @@ function buildModalOverlay() {
     ? pluginAccessOverlay(state, modal)
     : buildModalOverlayMod(getUiCtx(), modal);
   if (overlay && overlay.type === 'overlay') {
-    overlay.scrimTopRows = 1;
-    overlay.y = Math.max(1, Number(overlay.y || 1));
+    const isDesktop = Boolean(getNative());
+    overlay.scrimTopRows = isDesktop ? 1 : 0;
+    if (isDesktop) {
+      overlay.y = Math.max(1, Number(overlay.y || 1));
+      overlay.keepInteractiveIds = ['win-min', 'win-max', 'win-close', 'win-drag'];
+    } else {
+      overlay.y = Math.max(0, Number(overlay.y || 0));
+      delete overlay.keepInteractiveIds;
+    }
     if (Array.isArray(overlay.items) && overlay.width > 4) {
       for (const it of overlay.items) {
         if (it && it.type === 'scroll' && typeof it.x === 'number' && typeof it.width === 'number') {
@@ -3681,8 +3697,19 @@ function buildMainItems() {
     const branchText = ''; // Temporarily hidden on mobile.
     const afterLimits = 2 + textWidth(limitsText) + 1;
     const minSearchX = afterLimits + (branchText ? textWidth(branchText) + 1 : 0);
-    const searchBtnTxt = minSearchX + textWidth('[поиск]') < sidebarW ? '[поиск]' : '[⌕]';
-    const searchBtnX = Math.max(minSearchX, sidebarW - 2 - textWidth(searchBtnTxt));
+    const searchBtn = actionButton('search', {
+      id: 'btn-global-search',
+      x: 0,
+      y: panelTop + 1,
+      room: Math.max(3, sidebarW - 2 - minSearchX),
+      onActivate: () => {
+        if (state.globalSearch.open) closeGlobalSearch();
+        else openGlobalSearch();
+      },
+    });
+    const searchBtnX = Math.max(minSearchX, sidebarW - 2 - textWidth(searchBtn.text));
+    searchBtn.x = searchBtnX;
+    searchBtn.label = 'поиск по всем диалогам';
     const compactCreate = textWidth('[новый диалог] [новый проект]') > sidebarW - 2;
     const dialogText = compactCreate ? '[диалог]' : '[новый диалог]';
     const projectText = compactCreate ? '[проект]' : '[новый проект]';
@@ -3710,18 +3737,7 @@ function buildMainItems() {
           draw();
         },
       }] : []),
-      {
-        id: 'btn-global-search',
-        type: 'button',
-        x: searchBtnX,
-        y: panelTop + 1,
-        text: searchBtnTxt,
-        label: 'поиск по всем диалогам',
-        onActivate: () => {
-          if (state.globalSearch.open) closeGlobalSearch();
-          else openGlobalSearch();
-        },
-      },
+      searchBtn,
       {
         id: 'btn-new-dialog', type: 'button', x: createInset, y: panelTop + createRow,
         text: dialogText, label: 'новый диалог', intent: 'success',
@@ -3775,10 +3791,19 @@ function buildMainItems() {
     const sessH = Math.max(1, listBottom - sessTopOffset);
     const sessBuilt = buildSessionItems(sessScrollW - 1);
     const selfActive = isSelfChatActive();
+    const consoleActive = state.rightView === 'console' && !state.pcMount?.consoleActive;
+    const webArtActive = state.rightView === 'web-artifacts';
+    const pluginsActive = state.rightView === 'plugins';
+    const navBtnStyle = (label, active) => active
+      ? { text: ' ' + label, color: PALETTE.foreground, bold: true, hoverColor: PALETTE.foreground }
+      : { text: `[${label}]` };
     const navItems = [];
     if (showConsole) navItems.push({
       id: 'btn-console', type: 'button', x: 2,
-      width: Math.max(10, sidebarW - 4), fullHitWidth: true, text: state.pcMount?.consoleActive ? '[закрыть доступ к консоли]' : '[консоль]',
+      width: Math.max(10, sidebarW - 4), fullHitWidth: true,
+      ...(state.pcMount?.consoleActive
+        ? { text: '[закрыть доступ к консоли]' }
+        : navBtnStyle('консоль', consoleActive)),
       buttonSurface: 'sidebar',
       onActivate: state.pcMount?.consoleActive ? () => getNative()?.stopConsole() : openConsoleView,
       ...(!state.pcMount?.consoleActive && state.me?.consoleEnabled
@@ -3792,9 +3817,8 @@ function buildMainItems() {
         x: 2,
         width: Math.max(10, sidebarW - 4),
         fullHitWidth: true,
-        text: selfActive ? '[● самочат]' : '[самочат]',
+        ...navBtnStyle('самочат', selfActive),
         buttonSurface: 'sidebar',
-        color: selfActive ? PALETTE.foreground : undefined,
         onActivate: () => openSelfChat(),
         onSecondaryActivate: () => {
           if (selfChatKey()) openInNewPane(() => openSelfChat());
@@ -3806,18 +3830,16 @@ function buildMainItems() {
         x: 2,
         width: Math.max(10, sidebarW - 4),
         fullHitWidth: true,
-        text: artActive ? '[● галерея]' : '[галерея]',
+        ...navBtnStyle('галерея', artActive),
         buttonSurface: 'sidebar',
-        color: artActive ? PALETTE.foreground : undefined,
         onActivate: () => openArtifactsView(),
         onSecondaryActivate: () => openInNewPane(() => openArtifactsView()),
       },
       ...(showWebArtifacts ? [{
         id: 'btn-web-artifacts', type: 'button', x: 2,
         width: Math.max(10, sidebarW - 4), fullHitWidth: true,
-        text: state.rightView === 'web-artifacts' ? '[• веб-артефакты]' : '[веб-артефакты]',
+        ...navBtnStyle('веб-артефакты', webArtActive),
         buttonSurface: 'sidebar',
-        color: state.rightView === 'web-artifacts' ? PALETTE.foreground : undefined,
         onActivate: () => openWebArtifacts(),
         onSecondaryActivate: () => openInNewPane(() => openWebArtifacts()),
       }] : []),
@@ -3827,9 +3849,8 @@ function buildMainItems() {
         x: 2,
         width: Math.max(10, sidebarW - 4),
         fullHitWidth: true,
-        text: storageActive ? '[● обзор сред]' : '[обзор сред]',
+        ...navBtnStyle('обзор сред', storageActive),
         buttonSurface: 'sidebar',
-        color: storageActive ? PALETTE.foreground : undefined,
         onActivate: () => openStorageView(),
         onSecondaryActivate: () => openInNewPane(() => openStorageView()),
       },
@@ -3839,9 +3860,8 @@ function buildMainItems() {
         x: 2,
         width: Math.max(10, sidebarW - 4),
         fullHitWidth: true,
-        text: state.rightView === 'plugins' ? '[● плагины]' : '[плагины]',
+        ...navBtnStyle('плагины', pluginsActive),
         buttonSurface: 'sidebar',
-        color: state.rightView === 'plugins' ? PALETTE.foreground : undefined,
         onActivate: () => openPluginsView(),
         onSecondaryActivate: () => openInNewPane(() => openPluginsView()),
       }
@@ -4039,7 +4059,7 @@ function buildMainItems() {
     const ay = composerBoxY + 1;
     const maxAx = rightX + rightW - 2;
     state.pendingAttachments.forEach((att, idx) => {
-      const icon = att.status === 'uploading' ? '↑ ' : att.status === 'error' ? '! ' : att.kind === 'image' ? '🖼 ' : '📎 ';
+      const icon = att.status === 'uploading' ? '↑ ' : att.status === 'error' ? '! ' : att.kind === 'image' ? '⊞ ' : '+ ';
       const suffix = att.status === 'uploading' ? ` ${att.progress || 0}%` : att.status === 'error' ? ' ×' : ` ${formatBytes(att.size)} ×`;
       const lbl = `[${icon}${fitText(att.name || 'файл', 16, true)}${suffix}]`;
       const lw = textWidth(lbl);
@@ -4511,22 +4531,49 @@ function buildMainItems() {
   }
   items.push(...withButtonSurface('footer', footerItems));
 
-  if (state.dragOver) {
+  const overlay = buildModalOverlay();
+  if (overlay) {
+    items.push(overlay);
+  } else if (state.dragOver) {
+    const isDesktop = Boolean(getNative());
     const dw = Math.min(cols - 6, 48);
     const dh = 5;
     const dx = Math.floor((cols - dw) / 2);
-    const dy = Math.floor((rows - dh) / 2);
+    const dy = Math.max(isDesktop ? 1 : 0, Math.floor((rows - dh) / 2));
     const dMsg = state.rightView === 'storage'
       ? 'отпусти файлы чтобы загрузить в обзор сред'
       : 'отпусти файлы чтобы прикрепить к диалогу';
-    items.push(
-      { id: 'drop-box', type: 'box', x: dx, y: dy, width: dw, height: dh, color: PALETTE.muted, bg: PALETTE.background },
-      { id: 'drop-txt', type: 'text', x: dx + Math.max(2, Math.floor((dw - textWidth(dMsg)) / 2)), y: dy + 2, width: dw - 4, text: fitText(dMsg, dw - 4, true), color: PALETTE.foreground, bg: PALETTE.background }
-    );
+    const dInnerW = Math.max(4, dw - 6);
+    items.push({
+      id: 'drop-overlay',
+      type: 'overlay',
+      x: dx,
+      y: dy,
+      width: dw,
+      height: dh,
+      scrimTopRows: isDesktop ? 1 : 0,
+      ...(isDesktop ? { keepInteractiveIds: ['win-min', 'win-max', 'win-close', 'win-drag'] } : {}),
+      label: dMsg,
+      onDismiss: () => {
+        dragDepth = 0;
+        state.dragOver = false;
+        draw();
+      },
+      items: [
+        { id: 'drop-box', type: 'box', x: 0, y: 0, width: dw, height: dh, color: PALETTE.muted, bg: PALETTE.background },
+        {
+          id: 'drop-txt',
+          type: 'text',
+          x: Math.max(3, Math.floor((dw - textWidth(dMsg)) / 2)),
+          y: 2,
+          width: dInnerW,
+          text: fitText(dMsg, dInnerW, true),
+          color: PALETTE.foreground,
+          bg: PALETTE.background,
+        },
+      ],
+    });
   }
-
-  const overlay = buildModalOverlay();
-  if (overlay) items.push(overlay);
   return items;
 }
 
@@ -5840,8 +5887,8 @@ async function patchSession(key, patch) {
     await refreshSessions();
     if (patch.title) showNotice(`переименовано: ${patch.title}`);
     else if (patch.pinned !== undefined) showNotice(patch.pinned ? 'диалог закреплён' : 'диалог откреплён');
-    else if (patch.autoApprove !== undefined) showNotice(patch.autoApprove ? 'автоапрув команд для диалога: ВКЛ' : 'автоапрув команд для диалога: ВЫКЛ');
-    else if (patch.readOnly !== undefined) showNotice(patch.readOnly ? 'режим только чтение: ВКЛ' : 'режим только чтение: ВЫКЛ');
+    else if (patch.autoApprove !== undefined) showNotice(patch.autoApprove ? 'автоапрув команд для диалога: вкл' : 'автоапрув команд для диалога: выкл');
+    else if (patch.readOnly !== undefined) showNotice(patch.readOnly ? 'режим только чтение: вкл' : 'режим только чтение: выкл');
     else if (patch.model) showNotice(`модель: ${patch.model.split('/').pop()}`);
     else if (patch.thinkingLevel) showNotice(`усердие: ${patch.thinkingLevel}`);
     else if (typeof patch.telegramMirrorEnabled === 'boolean') {
@@ -6263,10 +6310,10 @@ async function createProject(title, engine = 'openclaw', projectId = '', extraOp
     showNotice(
       res.session?.source === 'agy'
         ? res.telegramCreated
-          ? 'диалог antigravity создан и добавлен в telegram'
+          ? 'диалог antigravity создан и добавлен в Telegram'
           : 'диалог antigravity создан'
         : res.telegramCreated
-          ? 'диалог codex создан и добавлен в telegram'
+          ? 'диалог codex создан и добавлен в Telegram'
           : 'диалог codex создан · только в Amadeus'
     );
     frame.focus('composer');
@@ -7118,15 +7165,6 @@ async function loadArtifacts() {
   }
 }
 
-function setStorageTreeCols(cols) {
-  const next = Math.max(14, Math.min(60, Math.round(Number(cols) || 26)));
-  if (next !== state.storage.treeCols) {
-    state.storage.treeCols = next;
-    savePref('amadeus.storageTreeCols', String(next));
-    draw();
-  }
-}
-
 function storageNodeKey(root, relPath = '.') {
   const r = root || 'cloud';
   const rel = relPath || '.';
@@ -7141,6 +7179,7 @@ async function loadStorageTreeChildren(relPath = '.', { force = false, root = 'c
     return storage.treeChildren[nodeKey];
   }
   if (storage.treeLoading[nodeKey]) return storage.treeChildren[nodeKey] || [];
+  delete storage.treeErrors[nodeKey];
   storage.treeLoading[nodeKey] = true;
   draw();
   try {
@@ -7159,7 +7198,8 @@ async function loadStorageTreeChildren(relPath = '.', { force = false, root = 'c
     }
     if (data.usage) state.artifactsUsage = data.usage;
     return dirs;
-  } catch {
+  } catch (err) {
+    storage.treeErrors[nodeKey] = err.message || 'ошибка чтения папки';
     return storage.treeChildren[nodeKey] || [];
   } finally {
     delete storage.treeLoading[nodeKey];
@@ -7203,6 +7243,7 @@ async function loadStorageDir(relPath = '.', highlightRel = '', root = null, sto
     storage.parentRel = data.parentRel ?? null;
     storage.dirs = Array.isArray(data.dirs) ? data.dirs : [];
     storage.files = Array.isArray(data.files) ? data.files : [];
+    delete storage.treeErrors[curNodeKey];
     storage.treeChildren[curNodeKey] = storage.dirs;
     storage.treeFiles[curNodeKey] = storage.files;
     if (r === 'cloud' && Array.isArray(data.pcRoots)) {
@@ -7710,16 +7751,19 @@ async function deleteStorageItem(relPath, label) {
           delete state.storage.treeChildren[k];
           delete state.storage.treeFiles[k];
           delete state.storage.expandedDirs[k];
+          delete state.storage.treeErrors[k];
         }
       }
     }
     const cur = state.storage.currentRel || '.';
-    const nextDir =
-      cleanDel && (cur === cleanDel || cur.startsWith(cleanDel + '/'))
-        ? (cleanDel.includes('/') ? cleanDel.slice(0, cleanDel.lastIndexOf('/')) : '.')
-        : cur;
+    const parent = cleanDel.includes('/') ? cleanDel.slice(0, cleanDel.lastIndexOf('/')) : '.';
     showNotice(`удалено: ${label}`);
-    await loadStorageDir(nextDir);
+    if (state.storage.currentRoot === 'cloud' && (cur === parent || cur === cleanDel || cur.startsWith(cleanDel + '/'))) {
+      await loadStorageDir(parent, '', 'cloud');
+    } else {
+      // A different branch can be open beside the current selection.
+      await loadStorageTreeChildren(parent, { root: 'cloud', force: true });
+    }
   } catch (err) {
     showNotice('ошибка удаления: ' + err.message);
   }
@@ -8498,7 +8542,7 @@ async function handleStreamEvent(eventName, rawData) {
       const qCount = p.question.questions.length;
       const firstQ = String(p.question.questions[0]?.question || '').replace(/\s+/g, ' ').trim().slice(0, 140);
       notifyUser(
-        sessionNotificationTitle(p.sessionKey, 'вопрос от курису'),
+        sessionNotificationTitle(p.sessionKey, 'вопрос от Kurisu'),
         firstQ ? `вопрос: ${firstQ}` : `нужен ответ (${qCount})`,
         { force: p.sessionKey !== state.activeKey }
       );
@@ -8514,7 +8558,7 @@ async function handleStreamEvent(eventName, rawData) {
         playSfx('reply');
         const preview = extractText(p.message).replace(/\s+/g, ' ').trim().slice(0, 140) || 'ответ готов';
         notifyUser(
-          sessionNotificationTitle(p.sessionKey, p.kind === 'compaction' ? 'сжатие контекста' : 'курису ответила'),
+          sessionNotificationTitle(p.sessionKey, p.kind === 'compaction' ? 'сжатие контекста' : 'Kurisu ответила'),
           preview
         );
       } else if (matching.includes(state)) {

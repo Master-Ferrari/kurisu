@@ -162,6 +162,63 @@ test('expanded question sheet renders options, other input, collapse button, sub
   assert.equal(declined, 1);
 });
 
+test('multi-select question sheet uses round (✓)/( ) checkboxes with no literal square brackets', () => {
+  const form = {
+    id: 'q-multi',
+    questions: [
+      { question: 'что выбрать?', options: ['альфа', 'бета'], multiSelect: true, allowOther: true },
+    ],
+    answers: [['альфа']],
+    others: [''],
+    otherChecked: [false],
+    busy: false,
+  };
+  const render = () =>
+    buildPaneSheet({
+      kind: 'question',
+      width: 60,
+      height: 26,
+      minTopY: 4,
+      collapsed: false,
+      PALETTE,
+      form,
+      onToggleCollapse: () => {},
+      onSubmit: () => {},
+      onDecline: () => {},
+      draw: () => {},
+    });
+
+  const first = render();
+  const scroll1 = first.items.find((i) => i.id === 'aq-scroll');
+  const opt0 = scroll1.items.find((i) => i.id === 'aq-opt-0-0');
+  const opt1 = scroll1.items.find((i) => i.id === 'aq-opt-0-1');
+  const obtn = scroll1.items.find((i) => i.id === 'aq-obtn-0');
+  assert.equal(opt0.text, '(✓) альфа');
+  assert.equal(opt1.text, '( ) бета');
+  assert.equal(obtn.text, '( ) другое:');
+  for (const item of [opt0, opt1, obtn]) {
+    assert.doesNotMatch(item.text, /\[|\]/, `checkbox ${item.id} must not use literal square brackets`);
+  }
+
+  opt0.onActivate();
+  opt1.onActivate();
+  obtn.onActivate();
+  assert.deepEqual(form.answers[0], ['бета']);
+  assert.equal(form.otherChecked[0], true);
+
+  const second = render();
+  const scroll2 = second.items.find((i) => i.id === 'aq-scroll');
+  const opt0After = scroll2.items.find((i) => i.id === 'aq-opt-0-0');
+  const opt1After = scroll2.items.find((i) => i.id === 'aq-opt-0-1');
+  const obtnAfter = scroll2.items.find((i) => i.id === 'aq-obtn-0');
+  assert.equal(opt0After.text, '( ) альфа');
+  assert.equal(opt1After.text, '(✓) бета');
+  assert.equal(obtnAfter.text, '(✓) другое:');
+  for (const item of [opt0After, opt1After, obtnAfter]) {
+    assert.doesNotMatch(item.text, /\[|\]/, `checkbox ${item.id} must not use literal square brackets`);
+  }
+});
+
 test('PaneLayout.nextChoice opens new panes when space exists and returns null when full', () => {
   // Desktop 2x2: opens right, then splits active pane vertically, then fills remaining slot, then null
   const desk = new PaneLayout();

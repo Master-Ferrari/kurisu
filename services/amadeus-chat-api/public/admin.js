@@ -114,7 +114,7 @@ const frame = new FrameMono({
     overlayBg: PALETTE.background,
     hoverBg: PALETTE.background,
   },
-  label: 'Kurisu admin',
+  label: 'Kurisu Admin',
 }).mount(document.querySelector('#surface'));
 
 function showNotice(msg, ms = 3800) {
@@ -180,7 +180,7 @@ async function loadUsers() {
   } catch (err) {
     if (err.status === 401 || err.status === 403) {
       state.authed = false;
-      if (err.status === 403) state.loginError = 'У этой учётной записи нет прав администратора';
+      if (err.status === 403) state.loginError = 'у этой учётной записи нет прав администратора';
     } else {
       showNotice('ошибка загрузки: ' + err.message);
     }
@@ -193,7 +193,7 @@ async function loadUsers() {
 async function requestAdminCode() {
   const target = state.loginTarget.trim();
   if (!target) {
-    state.loginError = 'введи логин telegram';
+    state.loginError = 'введи логин Telegram';
     state.loginCanRequestAccess = false;
     state.loginInfo = '';
     draw();
@@ -246,7 +246,7 @@ async function requestAdminAccess() {
     } else {
       state.loginAccessSent = true;
       state.loginCanRequestAccess = false;
-      state.loginInfo = res.message || 'запрос отправлен админам в telegram.';
+      state.loginInfo = res.message || 'запрос отправлен админам в Telegram.';
     }
     draw();
   } catch (err) {
@@ -260,7 +260,7 @@ async function verifyAdminCode() {
   const target = state.loginTarget.trim();
   const code = state.loginCode.trim();
   if (!code) {
-    state.loginError = 'введи код из telegram';
+    state.loginError = 'введи код из Telegram';
     draw();
     setTimeout(() => frame.focus('lg-code'), 0);
     return;
@@ -398,15 +398,45 @@ function modalCloseBtn(id, w) {
     type: 'button',
     x: Math.max(2, w - 5),
     y: 0,
-    text: '[X]',
-    intent: 'danger',
-    bg: '#19122b',
+    text: '[×]',
+    bg: PALETTE.background,
     label: 'закрыть',
     onActivate: () => {
       state.modal = null;
       draw();
     },
   };
+}
+
+function modalFooterPair(w, h, cancel, ok, dotId = 'm-act-dot') {
+  const okW = textWidth(ok.text);
+  const cancelW = textWidth(cancel.text);
+  let okX = Math.max(2, w - okW - 2);
+  let dotX = okX - 3;
+  let cancelX = dotX - cancelW;
+  let dotText = ' · ';
+  let dotW = 3;
+  if (cancelX < 2) {
+    cancelX = 2;
+    if (cancelX + cancelW + 3 + okW <= w - 1) {
+      dotX = cancelX + cancelW;
+      okX = dotX + 3;
+    } else if (cancelX + cancelW + 1 + okW <= w - 1) {
+      dotText = '·';
+      dotW = 1;
+      dotX = cancelX + cancelW;
+      okX = dotX + 1;
+    } else {
+      dotText = '';
+      okX = Math.max(cancelX + cancelW + 1, w - okW - 1);
+    }
+  }
+  const items = [{ ...cancel, type: 'button', x: cancelX, y: h - 1, bg: PALETTE.background }];
+  if (dotText) {
+    items.push({ id: dotId, type: 'text', x: dotX, y: h - 1, width: dotW, text: dotText, color: PALETTE.muted, bg: PALETTE.background });
+  }
+  items.push({ ...ok, type: 'button', x: okX, y: h - 1, bg: PALETTE.background });
+  return items;
 }
 
 function buildCheckingItems() {
@@ -419,8 +449,8 @@ function buildCheckingItems() {
   const msg = 'проверка сессии…';
   return [
     { id: 'tb-bg', type: 'text', x: 0, y: 0, width: cols, text: ' '.repeat(cols), bg: PALETTE.background },
-    { id: 'tb-title', type: 'text', x: 2, y: 0, width: 34, text: 'KURISU ADMIN · панель управления', color: PALETTE.muted, bg: PALETTE.background },
-    { id: 'chk-box', type: 'box', x, y, width: w, height: h, title: 'kurisu admin', color: PALETTE.line, titleColor: PALETTE.muted },
+    { id: 'tb-title', type: 'text', x: 2, y: 0, width: 34, text: 'Kurisu Admin · панель управления', color: PALETTE.muted, bg: PALETTE.background },
+    { id: 'chk-box', type: 'box', x, y, width: w, height: h, title: 'Kurisu Admin', color: PALETTE.line, titleColor: PALETTE.muted },
     { id: 'chk-txt', type: 'text', x: x + Math.max(2, Math.floor((w - textWidth(msg)) / 2)), y: y + 2, width: w - 4, text: msg, color: PALETTE.muted },
   ];
 }
@@ -430,7 +460,7 @@ function buildLoginItems() {
   const rows = state.rows;
   const items = [
     { id: 'tb-bg', type: 'text', x: 0, y: 0, width: cols, text: ' '.repeat(cols), bg: PALETTE.background },
-    { id: 'tb-title', type: 'text', x: 2, y: 0, width: 32, text: 'KURISU ADMIN · вход', color: PALETTE.muted, bg: PALETTE.background },
+    { id: 'tb-title', type: 'text', x: 2, y: 0, width: 32, text: 'Kurisu Admin · вход', color: PALETTE.muted, bg: PALETTE.background },
   ];
 
   const w = Math.min(cols - 4, 62);
@@ -453,12 +483,12 @@ function buildLoginItems() {
     ? 'вход по токену'
     : step === 'target'
       ? 'вход'
-      : 'код из telegram';
+      : 'код из Telegram';
 
   items.push({ id: 'lg-box', type: 'box', x, y, width: w, height: h, title, color: PALETTE.muted });
 
   if (isToken) {
-    const backTxt = '[вход через telegram]';
+    const backTxt = '[вход через Telegram]';
     items.push(
       { id: 'lg-lbl', type: 'text', x: x + 3, y: y + 2, width: innerW, text: 'персональный токен администратора:', color: PALETTE.muted },
       {
@@ -503,7 +533,7 @@ function buildLoginItems() {
   } else if (step === 'target') {
     const tokTxt = '[по токену]';
     items.push(
-      { id: 'lg-lbl', type: 'text', x: x + 3, y: y + 2, width: innerW, text: 'логин telegram:', color: PALETTE.muted },
+      { id: 'lg-lbl', type: 'text', x: x + 3, y: y + 2, width: innerW, text: 'логин Telegram:', color: PALETTE.muted },
       {
         id: 'lg-target',
         type: 'input',
@@ -512,7 +542,7 @@ function buildLoginItems() {
         width: innerW,
         value: state.loginTarget,
         placeholder: '@username',
-        label: 'логин telegram',
+        label: 'логин Telegram',
         maxLength: 80,
         onInput: (v) => {
           state.loginTarget = v;
@@ -570,7 +600,7 @@ function buildLoginItems() {
         width: innerW,
         value: state.loginCode,
         placeholder: '123456',
-        label: 'код из telegram',
+        label: 'код из Telegram',
         maxLength: 16,
         onInput: (v) => {
           state.loginCode = v;
@@ -638,7 +668,7 @@ function buildModalOverlay() {
 
   if (m.kind === 'issued-token' && m.token) {
     const w = Math.min(state.cols - 4, 64);
-    const h = 10;
+    const h = 7;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
     return {
@@ -656,32 +686,34 @@ function buildModalOverlay() {
         modalCloseBtn('it-close', w),
         { id: 'it-hint', type: 'text', x: 3, y: 2, width: w - 6, text: 'сохрани этот токен — повторно он не отобразится:', color: PALETTE.muted },
         { id: 'it-tok', type: 'text', x: 3, y: 4, width: w - 6, text: m.token, color: PALETTE.foreground },
-        {
-          id: 'it-copy',
-          type: 'button',
-          x: 3,
-          y: 7,
-          text: '[копировать]',
-          onActivate: () => {
-            navigator.clipboard?.writeText(m.token).catch(() => {});
-            showNotice('токен скопирован');
+        ...modalFooterPair(
+          w,
+          h,
+          {
+            id: 'it-copy',
+            text: '[копировать]',
+            onActivate: () => {
+              navigator.clipboard?.writeText(m.token).catch(() => {});
+              showNotice('токен скопирован');
+            },
           },
-        },
-        { id: 'it-done', type: 'button', x: 18, y: 7, text: '[готово]', onActivate: () => { state.modal = null; draw(); } },
+          { id: 'it-done', text: '[готово]', intent: 'success', onActivate: () => { state.modal = null; draw(); } },
+          'it-act-dot'
+        ),
       ],
     };
   }
 
   if (m.kind === 'add-user') {
     const w = Math.min(state.cols - 4, 64);
-    const h = 15;
+    const h = 12;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
     const submit = async () => {
       const id = (m.id || '').trim();
       const note = (m.note || '').trim();
       if (!id) {
-        showNotice('введи telegram ID или @username');
+        showNotice('введи Telegram ID или @username');
         return;
       }
       state.modal = null;
@@ -704,7 +736,7 @@ function buildModalOverlay() {
       items: [
         { id: 'au-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'добавить контакт ТГ', color: PALETTE.muted },
         modalCloseBtn('au-close', w),
-        { id: 'au-l1', type: 'text', x: 3, y: 2, width: w - 6, text: 'telegram ID (или @username, если уже писал боту):', color: PALETTE.muted },
+        { id: 'au-l1', type: 'text', x: 3, y: 2, width: w - 6, text: 'Telegram ID (или @username, если уже писал боту):', color: PALETTE.muted },
         {
           id: 'au-id',
           type: 'input',
@@ -713,7 +745,7 @@ function buildModalOverlay() {
           width: w - 6,
           value: m.id || '',
           placeholder: '123456789 или @username',
-          label: 'telegram id',
+          label: 'Telegram ID',
           onInput: (v) => { m.id = v; },
           onSubmit: submit,
         },
@@ -746,8 +778,13 @@ function buildModalOverlay() {
           text: m.exec ? '[● exec на сервере: вкл]' : '[○ exec на сервере: выкл]',
           onActivate: () => { m.exec = !m.exec; draw(); },
         },
-        { id: 'au-ok', type: 'button', x: 3, y: 12, text: '[добавить]', intent: 'success', onActivate: submit },
-        { id: 'au-cancel', type: 'button', x: 16, y: 12, text: '[отмена]', intent: 'danger', onActivate: () => { state.modal = null; draw(); } },
+        ...modalFooterPair(
+          w,
+          h,
+          { id: 'au-cancel', text: '[отмена]', onActivate: () => { state.modal = null; draw(); } },
+          { id: 'au-ok', text: '[добавить]', intent: 'success', onActivate: submit },
+          'au-act-dot'
+        ),
       ],
     };
   }
@@ -755,7 +792,7 @@ function buildModalOverlay() {
   if (m.kind === 'confirm-remove' && m.user) {
     const u = m.user;
     const w = Math.min(state.cols - 4, 60);
-    const h = 9;
+    const h = 7;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
     return {
@@ -769,24 +806,26 @@ function buildModalOverlay() {
       label: 'удалить пользователя',
       onDismiss: () => { state.modal = null; draw(); },
       items: [
-        { id: 'cr-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'удалить из дозволенных', color: PALETTE.negative },
+        { id: 'cr-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'удалить из дозволенных', color: PALETTE.muted },
         modalCloseBtn('cr-close', w),
         { id: 'cr-t', type: 'text', x: 3, y: 3, width: w - 6, text: `убрать ${u.username || u.id} (${u.id}) из allowlist?`, color: PALETTE.foreground, marquee: true },
-        {
-          id: 'cr-ok',
-          type: 'button',
-          x: 3,
-          y: 6,
-          text: '[удалить доступ]',
-          intent: 'danger',
-          onActivate: async () => {
-            const id = u.id;
-            state.modal = null;
-            draw();
-            await removeUser(id);
+        ...modalFooterPair(
+          w,
+          h,
+          { id: 'cr-no', text: '[отмена]', onActivate: () => { state.modal = null; draw(); } },
+          {
+            id: 'cr-ok',
+            text: '[удалить доступ]',
+            intent: 'danger',
+            onActivate: async () => {
+              const id = u.id;
+              state.modal = null;
+              draw();
+              await removeUser(id);
+            },
           },
-        },
-        { id: 'cr-no', type: 'button', x: 22, y: 6, text: '[отмена]', onActivate: () => { state.modal = null; draw(); } },
+          'cr-act-dot'
+        ),
       ],
     };
   }
@@ -1028,7 +1067,7 @@ function buildModalOverlay() {
         },
         { id: 'ud-qsave', type: 'button', x: 35, y: 8, text: '[задать квоту]', onActivate: saveQuota },
         ...limItems,
-        { id: 'ud-sh', type: 'text', x: 3, y: sessHeaderY, width: w - 6, text: 'ПОСЛЕДНИЕ ДИАЛОГИ И ЮЗАДЖ:', color: PALETTE.muted },
+        { id: 'ud-sh', type: 'text', x: 3, y: sessHeaderY, width: w - 6, text: 'последние диалоги и юзадж:', color: PALETTE.muted },
         { id: 'ud-scroll', type: 'scroll', x: 2, y: sessHeaderY + 1, width: w - 4, height: Math.max(3, h - sessHeaderY - 3), label: 'диалоги пользователя', items: sessItems },
       ],
     };
@@ -1045,7 +1084,7 @@ function buildMainItems() {
   // Top Title Bar
   items.push(
     { id: 'tb-bg', type: 'text', x: 0, y: 0, width: cols, text: ' '.repeat(cols), bg: PALETTE.background },
-    { id: 'tb-brand', type: 'text', x: 2, y: 0, width: 34, text: 'KURISU ADMIN · панель управления', color: PALETTE.muted, bg: PALETTE.background }
+    { id: 'tb-brand', type: 'text', x: 2, y: 0, width: 34, text: 'Kurisu Admin · панель управления', color: PALETTE.muted, bg: PALETTE.background }
   );
   const meStr = state.me?.username || state.me?.owner || 'admin';
   const outTxt = '[выйти]';
@@ -1165,15 +1204,15 @@ function buildMainItems() {
 
   const hdrY = tableTop + 1;
   items.push(
-    { id: 'th-user', type: 'text', x: 2, y: hdrY, width: colUserW, text: 'КОНТАКТ / TELEGRAM ID', color: PALETTE.muted },
-    { id: 'th-allow', type: 'text', x: colAllowX + 1, y: hdrY, width: 8, text: 'ДОСТУП', color: PALETTE.muted },
-    { id: 'th-adm', type: 'text', x: colAdmX + 1, y: hdrY, width: 10, text: 'АДМИН', color: PALETTE.muted },
-    { id: 'th-exec', type: 'text', x: colExecX + 1, y: hdrY, width: 9, text: 'EXEC ВМ', color: PALETTE.muted },
-    { id: 'th-codex', type: 'text', x: colCodexX + 1, y: hdrY, width: 10, text: 'CODEX', color: PALETTE.muted },
-    { id: 'th-agy', type: 'text', x: colAgyX + 1, y: hdrY, width: 14, text: 'ANTIGRAVITY', color: PALETTE.muted },
-    { id: 'th-msg', type: 'text', x: colMsgX + 1, y: hdrY, width: colMsgW, text: 'ЧАТ/СООБЩ', color: PALETTE.muted },
-    { id: 'th-tok', type: 'text', x: colTokX + 1, y: hdrY, width: colTokW, text: 'ТОКЕНЫ', color: PALETTE.muted },
-    { id: 'th-act', type: 'text', x: colActX + 1, y: hdrY, width: colActW, text: 'АКТИВНОСТЬ', color: PALETTE.muted }
+    { id: 'th-user', type: 'text', x: 2, y: hdrY, width: colUserW, text: 'контакт / Telegram ID', color: PALETTE.muted },
+    { id: 'th-allow', type: 'text', x: colAllowX + 1, y: hdrY, width: 8, text: 'доступ', color: PALETTE.muted },
+    { id: 'th-adm', type: 'text', x: colAdmX + 1, y: hdrY, width: 10, text: 'админ', color: PALETTE.muted },
+    { id: 'th-exec', type: 'text', x: colExecX + 1, y: hdrY, width: 9, text: 'exec вм', color: PALETTE.muted },
+    { id: 'th-codex', type: 'text', x: colCodexX + 1, y: hdrY, width: 10, text: 'Codex', color: PALETTE.muted },
+    { id: 'th-agy', type: 'text', x: colAgyX + 1, y: hdrY, width: 14, text: 'Antigravity', color: PALETTE.muted },
+    { id: 'th-msg', type: 'text', x: colMsgX + 1, y: hdrY, width: colMsgW, text: 'чат/сообщ', color: PALETTE.muted },
+    { id: 'th-tok', type: 'text', x: colTokX + 1, y: hdrY, width: colTokW, text: 'токены', color: PALETTE.muted },
+    { id: 'th-act', type: 'text', x: colActX + 1, y: hdrY, width: colActW, text: 'активность', color: PALETTE.muted }
   );
 
   const visibleUsers = getFilteredSortedUsers();
@@ -1314,7 +1353,7 @@ function buildMainItems() {
           type: 'button',
           x: colDelX,
           y: ry,
-          text: '[X]',
+          text: '[×]',
           disabled: isMe,
           intent: 'danger',
           label: 'удалить пользователя',

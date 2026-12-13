@@ -19,7 +19,7 @@ export function buildDiffsModal(ctx, m, modalCloseBtn) {
   const h = Math.max(14, Math.min(state.rows - 4, 34));
   const x = Math.floor((state.cols - w) / 2);
   const y = Math.floor((state.rows - h) / 2);
-  const innerW = w - 4;
+  const innerW = w - 6;
 
   const jumpToLocation = (d) => {
     if (!d) return;
@@ -93,7 +93,7 @@ export function buildDiffsModal(ctx, m, modalCloseBtn) {
     ];
 
     // Row 1: back button + diff/file switcher + location jump
-    let tx = 2;
+    let tx = 3;
     const backTxt = '[← к списку]';
     items.push({
       id: 'df-back',
@@ -144,8 +144,8 @@ export function buildDiffsModal(ctx, m, modalCloseBtn) {
     const locTxt = d.storageRel ? '[в обзор сред]' : d.explorerPath ? '[найти в проводнике]' : '';
     if (locTxt) {
       const locW = textWidth(locTxt);
-      const locX = Math.max(tx, w - 2 - locW);
-      if (locX + locW <= w - 2) {
+      const locX = Math.max(tx, w - 3 - locW);
+      if (locX + locW <= w - 3) {
         items.push({
           id: 'df-loc',
           type: 'button',
@@ -165,7 +165,7 @@ export function buildDiffsModal(ctx, m, modalCloseBtn) {
       {
         id: 'df-path',
         type: 'text',
-        x: 2,
+        x: 3,
         y: 3,
         width: pathW,
         text: d.displayPath || d.path || d.name || '',
@@ -174,7 +174,7 @@ export function buildDiffsModal(ctx, m, modalCloseBtn) {
       {
         id: 'df-stat',
         type: 'rich',
-        x: Math.max(2 + pathW + 1, w - 2 - statW),
+        x: Math.max(3 + pathW + 1, w - 3 - statW),
         y: 3,
         width: statW,
         runs: statRuns,
@@ -184,20 +184,20 @@ export function buildDiffsModal(ctx, m, modalCloseBtn) {
     const scrollY = 5;
     const scrollH = Math.max(4, h - 6);
     const scrollW = w - 2;
-    const lineW = Math.max(12, scrollW - 3);
+    const lineW = Math.max(12, scrollW - 4);
     const scrollItems = [];
     let sy = 0;
 
     if (viewMode === 'file' && canFullFile) {
       const fp = m.filePreview;
       if (!fp || fp.loading) {
-        scrollItems.push({ id: 'dff-load', type: 'text', x: 1, y: 0, width: lineW, text: 'загрузка файла…', color: PALETTE.muted });
+        scrollItems.push({ id: 'dff-load', type: 'text', x: 2, y: 0, width: lineW, text: 'загрузка файла…', color: PALETTE.muted });
         sy = 2;
       } else if (fp.error) {
-        scrollItems.push({ id: 'dff-err', type: 'text', x: 1, y: 0, width: lineW, text: fp.error, color: PALETTE.negative });
+        scrollItems.push({ id: 'dff-err', type: 'text', x: 2, y: 0, width: lineW, text: fp.error, color: PALETTE.negative });
         sy = 2;
       } else if (!fp.lines.length) {
-        scrollItems.push({ id: 'dff-empty', type: 'text', x: 1, y: 0, width: lineW, text: 'файл пуст', color: PALETTE.dim });
+        scrollItems.push({ id: 'dff-empty', type: 'text', x: 2, y: 0, width: lineW, text: 'файл пуст', color: PALETTE.dim });
         sy = 2;
       } else {
         const numW = String(fp.lines.length).length;
@@ -206,7 +206,7 @@ export function buildDiffsModal(ctx, m, modalCloseBtn) {
           scrollItems.push({
             id: `dff-l-${li}`,
             type: 'text',
-            x: 1,
+            x: 2,
             y: sy++,
             width: lineW,
             text: prefix + ln,
@@ -214,14 +214,14 @@ export function buildDiffsModal(ctx, m, modalCloseBtn) {
           });
         });
         if (fp.truncated) {
-          scrollItems.push({ id: 'dff-trunc', type: 'text', x: 1, y: sy++, width: lineW, text: '… показаны первые 800 строк', color: PALETTE.dim });
+          scrollItems.push({ id: 'dff-trunc', type: 'text', x: 2, y: sy++, width: lineW, text: '… показаны первые 800 строк', color: PALETTE.dim });
         }
       }
     } else {
       const dLines = Array.isArray(d.lines) ? d.lines : [];
       if (!dLines.length) {
         const emptyTxt = d.status === 'deleted' ? 'файл был удалён.' : 'нет построчного диффа для этого файла.';
-        scrollItems.push({ id: 'dfd-empty', type: 'text', x: 1, y: 0, width: lineW, text: emptyTxt, color: PALETTE.dim });
+        scrollItems.push({ id: 'dfd-empty', type: 'text', x: 2, y: 0, width: lineW, text: emptyTxt, color: PALETTE.dim });
         sy = 2;
       } else {
         dLines.forEach((ln, li) => {
@@ -238,7 +238,7 @@ export function buildDiffsModal(ctx, m, modalCloseBtn) {
           scrollItems.push({
             id: `dfd-l-${li}`,
             type: 'text',
-            x: 1,
+            x: 2,
             y: sy++,
             width: lineW,
             text: prefix + String(ln.text ?? ''),
@@ -246,7 +246,7 @@ export function buildDiffsModal(ctx, m, modalCloseBtn) {
           });
         });
         if (d.truncated) {
-          scrollItems.push({ id: 'dfd-trunc', type: 'text', x: 1, y: sy++, width: lineW, text: '… показана часть изменений', color: PALETTE.dim });
+          scrollItems.push({ id: 'dfd-trunc', type: 'text', x: 2, y: sy++, width: lineW, text: '… показана часть изменений', color: PALETTE.dim });
         }
       }
     }
@@ -315,7 +315,7 @@ export function buildDiffsModal(ctx, m, modalCloseBtn) {
     {
       id: 'dfl-summary',
       type: 'rich',
-      x: 2,
+      x: 3,
       y: 1,
       width: innerW,
       runs: summaryRuns,
@@ -325,7 +325,7 @@ export function buildDiffsModal(ctx, m, modalCloseBtn) {
   const scrollY = 3;
   const scrollH = Math.max(4, h - 4);
   const scrollW = w - 2;
-  const listInnerW = Math.max(16, scrollW - 2);
+  const listInnerW = Math.max(16, scrollW - 3);
   const scrollItems = [];
   let ry = 0;
 
@@ -340,8 +340,8 @@ export function buildDiffsModal(ctx, m, modalCloseBtn) {
     const wideSingleRow = listInnerW >= 62;
 
     if (wideSingleRow) {
-      const locX = locBtnW ? listInnerW - locBtnW - 1 : listInnerW - 1;
-      const prevX = locBtnW ? locX - 1 - prevBtnW : listInnerW - prevBtnW - 1;
+      const locX = locBtnW ? listInnerW - locBtnW : listInnerW;
+      const prevX = locBtnW ? locX - 1 - prevBtnW : listInnerW - prevBtnW;
       const statX = Math.max(12, prevX - 2 - statW);
       const nameW = Math.max(8, statX - 3);
       const icon = d.status === 'deleted' ? '✕ ' : d.status === 'created' ? '+ ' : '✎ ';
@@ -349,7 +349,7 @@ export function buildDiffsModal(ctx, m, modalCloseBtn) {
         {
           id: `dfl-name-${idx}`,
           type: 'button',
-          x: 1,
+          x: 2,
           y: ry,
           width: nameW,
           fullHitWidth: true,
@@ -402,7 +402,7 @@ export function buildDiffsModal(ctx, m, modalCloseBtn) {
         {
           id: `dfl-name-${idx}`,
           type: 'button',
-          x: 1,
+          x: 2,
           y: ry,
           width: nameW,
           fullHitWidth: true,
@@ -417,7 +417,7 @@ export function buildDiffsModal(ctx, m, modalCloseBtn) {
         {
           id: `dfl-stat-${idx}`,
           type: 'rich',
-          x: Math.max(1 + nameW + 1, listInnerW - statW - 1),
+          x: Math.max(2 + nameW + 1, listInnerW - statW),
           y: ry,
           width: statW,
           runs: statRuns,
@@ -425,7 +425,7 @@ export function buildDiffsModal(ctx, m, modalCloseBtn) {
         {
           id: `dfl-prev-${idx}`,
           type: 'button',
-          x: 3,
+          x: 4,
           y: ry + 1,
           text: prevBtnTxt,
           onActivate: () => {
@@ -436,11 +436,11 @@ export function buildDiffsModal(ctx, m, modalCloseBtn) {
           },
         }
       );
-      if (locBtnTxt && 3 + prevBtnW + 1 + locBtnW <= listInnerW) {
+      if (locBtnTxt && 4 + prevBtnW + 1 + locBtnW <= listInnerW) {
         scrollItems.push({
           id: `dfl-loc-${idx}`,
           type: 'button',
-          x: 3 + prevBtnW + 1,
+          x: 4 + prevBtnW + 1,
           y: ry + 1,
           text: locBtnTxt,
           onActivate: () => jumpToLocation(d),
@@ -488,7 +488,7 @@ export function buildExecsModal(ctx, m, modalCloseBtn) {
   const h = Math.max(14, Math.min(state.rows - 4, 34));
   const x = Math.floor((state.cols - w) / 2);
   const y = Math.floor((state.rows - h) / 2);
-  const innerW = w - 4;
+  const innerW = w - 6;
 
   const copyText = (txt, notice) => {
     const val = String(txt || '');
@@ -521,7 +521,7 @@ export function buildExecsModal(ctx, m, modalCloseBtn) {
       modalCloseBtn('ex-close', w),
     ];
 
-    let tx = 2;
+    let tx = 3;
     if (execs.length > 1) {
       const backTxt = '[← к списку]';
       items.push({
@@ -549,7 +549,7 @@ export function buildExecsModal(ctx, m, modalCloseBtn) {
     tx += textWidth(copyCmdTxt) + 1;
     if (fullOut) {
       const copyOutTxt = '[копировать вывод]';
-      if (tx + textWidth(copyOutTxt) <= w - 2) {
+      if (tx + textWidth(copyOutTxt) <= w - 3) {
         items.push({
           id: 'ex-cp-out',
           type: 'button',
@@ -566,7 +566,7 @@ export function buildExecsModal(ctx, m, modalCloseBtn) {
     items.push({
       id: 'ex-meta',
       type: 'rich',
-      x: 2,
+      x: 3,
       y: 3,
       width: innerW,
       runs: [
@@ -579,7 +579,7 @@ export function buildExecsModal(ctx, m, modalCloseBtn) {
     const scrollY = 5;
     const scrollH = Math.max(4, h - scrollY - 1);
     const scrollW = w - 2;
-    const viewW = Math.max(12, scrollW - 3);
+    const viewW = Math.max(12, scrollW - 4);
     const scrollItems = [];
     let ry = 0;
 
@@ -592,7 +592,7 @@ export function buildExecsModal(ctx, m, modalCloseBtn) {
         scrollItems.push({
           id: `ex-cmd-${ci}-${wi}`,
           type: 'text',
-          x: 1,
+          x: 2,
           y: ry++,
           width: viewW,
           ellipsis: false,
@@ -608,7 +608,7 @@ export function buildExecsModal(ctx, m, modalCloseBtn) {
       const clean = String(rawText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trimEnd();
       if (!clean) return false;
       if (label) {
-        scrollItems.push({ id: `${prefixId}-h`, type: 'text', x: 1, y: ry++, width: viewW, text: label, color: PALETTE.dim });
+        scrollItems.push({ id: `${prefixId}-h`, type: 'text', x: 2, y: ry++, width: viewW, text: label, color: PALETTE.dim });
       }
       const lines = clean.split('\n').slice(0, 400);
       lines.forEach((ln, li) => {
@@ -617,7 +617,7 @@ export function buildExecsModal(ctx, m, modalCloseBtn) {
           scrollItems.push({
             id: `${prefixId}-${li}-${wi}`,
             type: 'text',
-            x: 1,
+            x: 2,
             y: ry++,
             width: viewW,
             ellipsis: false,
@@ -635,7 +635,7 @@ export function buildExecsModal(ctx, m, modalCloseBtn) {
     const hadStderr = appendOutputSection(ex.stdout ? 'stderr:' : '', ex.stderr, PALETTE.negative, 'ex-err');
     const hadRaw = !hadStdout && !hadStderr ? appendOutputSection('', ex.output, PALETTE.foreground, 'ex-raw') : false;
     if (!hadStdout && !hadStderr && !hadRaw) {
-      scrollItems.push({ id: 'ex-empty', type: 'text', x: 1, y: ry++, width: viewW, text: '(нет вывода)', color: PALETTE.dim });
+      scrollItems.push({ id: 'ex-empty', type: 'text', x: 2, y: ry++, width: viewW, text: '(нет вывода)', color: PALETTE.dim });
     }
 
     items.push({
@@ -670,13 +670,13 @@ export function buildExecsModal(ctx, m, modalCloseBtn) {
   const items = [
     { id: 'exl-box', type: 'box', x: 0, y: 0, width: w, height: h, title: `команды: ${execs.length}`, color: PALETTE.muted, dividers: [2] },
     modalCloseBtn('exl-close', w),
-    { id: 'exl-hint', type: 'text', x: 2, y: 1, width: innerW, text: 'выбери команду, чтобы посмотреть полный вывод', color: PALETTE.muted },
+    { id: 'exl-hint', type: 'text', x: 3, y: 1, width: innerW, text: 'выбери команду, чтобы посмотреть полный вывод', color: PALETTE.muted },
   ];
 
   const scrollY = 3;
   const scrollH = Math.max(4, h - scrollY - 1);
   const scrollW = w - 2;
-  const listInnerW = Math.max(12, scrollW - 3);
+  const listInnerW = Math.max(12, scrollW - 4);
   const scrollItems = [];
   let ry = 0;
 
@@ -691,7 +691,7 @@ export function buildExecsModal(ctx, m, modalCloseBtn) {
       {
         id: `exl-btn-${idx}`,
         type: 'button',
-        x: 1,
+        x: 2,
         y: ry,
         width: listInnerW,
         fullHitWidth: true,
@@ -706,7 +706,7 @@ export function buildExecsModal(ctx, m, modalCloseBtn) {
       {
         id: `exl-st-${idx}`,
         type: 'rich',
-        x: Math.max(2, listInnerW - textWidth(prefix)),
+        x: Math.max(3, listInnerW - textWidth(prefix) + 1),
         y: ry,
         width: textWidth(prefix) + 1,
         runs: [
@@ -720,7 +720,7 @@ export function buildExecsModal(ctx, m, modalCloseBtn) {
       scrollItems.push({
         id: `exl-out-${idx}`,
         type: 'text',
-        x: 3,
+        x: 4,
         y: ry + 1,
         width: Math.max(8, listInnerW - 3),
         text: fitText(outPreview, Math.max(8, listInnerW - 3), true),

@@ -207,7 +207,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val retryBtn = Button(this).apply {
-            text = "[повторить]"
+            text = "(повторить)"
             isAllCaps = false
             setTextColor(Color.parseColor("#FF6B98"))
             setBackgroundColor(Color.TRANSPARENT)

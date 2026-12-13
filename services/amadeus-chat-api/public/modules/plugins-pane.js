@@ -2,6 +2,7 @@ import { fitText, textWidth, wrapWords } from '../framemono/grid.js';
 import { PALETTE } from './constants.js';
 import { pluginThumbnail } from './plugin-thumbnails.js';
 import { formatDateTimeFull } from './formatters.js';
+import { actionButton } from './ui-actions.js';
 
 export const PLUGIN_AGENT_PROMPT = [
   'для создания и доработки клиентских плагинов Amadeus используй встроенный MCP-сервер `plugins`:',
@@ -159,12 +160,29 @@ export function buildPluginsPaneItems(
   const yHdr = 1;
   const titleX = 2 + headerInset;
   const headerEnd = Math.max(titleX + 4, width - 2 - headerReserve);
-  const refTxt = '[↻]';
-  const refX = Math.max(titleX + 2, headerEnd - textWidth(refTxt));
 
   const isPromptCopied = ctx.state?.copiedCodeKey === 'plugin-prompt';
   const fullCopyTxt = isPromptCopied ? '[скопировано]' : '[копировать промпт]';
   const shortCopyTxt = isPromptCopied ? '[✓]' : '[промпт]';
+  const titleReserve = Math.max(8, textWidth('плагины') + 2);
+  const availSpan = headerEnd - titleX - titleReserve;
+  const copyReserve = headerEnd - (titleX + 4) >= textWidth(fullCopyTxt) + 4
+    ? textWidth(fullCopyTxt) + 1
+    : headerEnd - (titleX + 4) >= textWidth(shortCopyTxt) + 4
+      ? textWidth(shortCopyTxt) + 1
+      : 0;
+  const refBtn = actionButton('refresh', {
+    id: 'plg-refresh',
+    x: 0,
+    y: yHdr,
+    room: Math.max(3, availSpan - copyReserve),
+    onActivate: () => void pluginRuntime.refreshCatalog(),
+  });
+  const refX = Math.max(titleX + 2, headerEnd - textWidth(refBtn.text));
+  refBtn.x = refX;
+  refBtn.buttonSurface = 'header';
+  refBtn.label = 'обновить список плагинов';
+
   const copyTxt =
     refX - 1 - textWidth(fullCopyTxt) >= titleX + 4
       ? fullCopyTxt
@@ -207,16 +225,7 @@ export function buildPluginsPaneItems(
     });
   }
 
-  items.push({
-    id: 'plg-refresh',
-    type: 'button',
-    x: refX,
-    y: yHdr,
-    text: refTxt,
-    buttonSurface: 'header',
-    label: 'обновить список плагинов',
-    onActivate: () => void pluginRuntime.refreshCatalog(),
-  });
+  items.push(refBtn);
 
   const scrollX = 1;
   const scrollY = 3;

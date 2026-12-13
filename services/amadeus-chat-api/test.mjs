@@ -4,6 +4,7 @@ import "./test-mcp.mjs";
 import "./test-media.mjs";
 import "./test-pc-approval.mjs";
 import "./test-pane-sheet.mjs";
+import "./test-storage-pane.mjs";
 import "./test-user-limits.mjs";
 import "./test-subagents.mjs";
 import "./test-plugins.mjs";
@@ -291,6 +292,40 @@ test("short sidebar separates navigation appended to the dialog list", () => {
   assert.equal(items[2].contentRows, 9);
 });
 
+test("sidebar navigation normalizes active plugin buttons to H3 style without dots or bg", () => {
+  const palette = { background: "#130e20", foreground: "#eee2ee", light: "#ffb4d1", activeBg: "#271a40" };
+  const box = { id: "box-sidebar", x: 0, y: 1, width: 34, height: 24, dividers: [2, 4, 18] };
+  const sessions = { id: "scroll-sessions", x: 1, y: 6, width: 33, height: 12,
+    sessionRows: 5, contentRows: 5, items: [] };
+  const buttons = [
+    { id: "btn-console", type: "button", x: 2, y: 19, text: " консоль", color: palette.foreground, bold: true, hoverColor: palette.foreground, buttonSurface: "sidebar" },
+    { id: "btn-plugin-dot-bg", type: "button", x: 2, y: 20, text: "[● браузер]", bg: palette.activeBg, buttonSurface: "sidebar" },
+    { id: "btn-plugin-bullet", type: "button", x: 2, y: 21, text: "(• отладка)", buttonSurface: "sidebar" },
+    { id: "btn-plugin-bg-only", type: "button", x: 2, y: 22, text: "[инструмент]", bg: palette.activeBg, buttonSurface: "sidebar" },
+    { id: "btn-plugin-inactive", type: "button", x: 2, y: 23, text: "[браузер]", buttonSurface: "sidebar" },
+  ];
+  const items = [box, ...buttons, sessions];
+  layoutSidebarNavigation(items, palette);
+  const nav = items.find(item => item.id === "scroll-sidebar-nav");
+  assert.equal(nav.items.length, 5);
+  assert.equal(nav.items[0].text, " консоль");
+  assert.equal(nav.items[0].color, palette.foreground);
+  assert.equal(nav.items[0].bold, true);
+  assert.equal(nav.items[0].hoverColor, palette.foreground);
+  assert.equal(nav.items[0].bg, undefined);
+  for (const [idx, expected] of [[1, " браузер"], [2, " отладка"], [3, " инструмент"]]) {
+    assert.equal(nav.items[idx].text, expected);
+    assert.equal(nav.items[idx].bg, undefined);
+    assert.equal(nav.items[idx].color, palette.foreground);
+    assert.equal(nav.items[idx].bold, true);
+    assert.equal(nav.items[idx].hoverColor, palette.foreground);
+  }
+  assert.equal(nav.items[4].text, "[браузер]");
+  assert.equal(nav.items[4].bg, undefined);
+  assert.equal(nav.items[4].bold, undefined);
+  assert.equal(nav.items[4].color, undefined);
+});
+
 test("sidebar shows six more chats once, then ten per click until the last page", () => {
   assert.deepEqual(sidebarSessionPage(6), { visible: 6, nextLimit: null });
   assert.deepEqual(sidebarSessionPage(7), { visible: 6, nextLimit: 12 });
@@ -423,8 +458,10 @@ test("pane layout preserves focus and shares both draggable dividers for every s
       }
     }
     if (ids.length === 4) {
-      assert.equal(vertical.height, rect.height);
-      assert.equal(horizontal.width, rect.width);
+      assert.equal(vertical.y, rect.y + 1);
+      assert.equal(vertical.height, rect.height - 2);
+      assert.equal(horizontal.x, rect.x + 1);
+      assert.equal(horizontal.width, rect.width - 2);
     }
     for (const id of ids) {
       const copy = new PaneLayout();

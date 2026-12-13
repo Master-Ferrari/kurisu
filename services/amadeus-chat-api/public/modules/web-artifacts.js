@@ -1,6 +1,7 @@
 import { openWebLink } from './web-links.js';
 import { textWidth, fitText, wrapWords } from '../framemono/grid.js';
 import { PALETTE } from './constants.js';
+import { actionButton } from './ui-actions.js';
 
 async function upload(files) {
   if (!files.length || files.length > 64 || files.reduce((n, f) => n + f.size, 0) > 950000) {
@@ -118,14 +119,24 @@ export function createWebPane({ api, draw, copyTextToClipboard, showNotice, getO
       }
     }
     const h = Math.max(1, (sheet?.dividerY ?? height - 1) - 3);
-    const titleWidth = Math.max(1, width - reserve - inset - 8);
+    const titleX = 2 + inset;
+    const headerEnd = Math.max(titleX + 4, width - 2 - reserve);
+    const refBtn = actionButton('refresh', {
+      id: 'web-refresh',
+      x: 0,
+      y: 1,
+      room: Math.max(3, headerEnd - titleX - Math.max(10, textWidth('веб-артефакты') + 2)),
+      onActivate: () => run(),
+    });
+    refBtn.x = Math.max(titleX + 2, headerEnd - textWidth(refBtn.text));
+    refBtn.buttonSurface = 'header';
+    const titleWidth = Math.max(1, refBtn.x - titleX - 1);
     return [
       { id: 'web-box', type: 'box', x: 0, y: 0, width, height, color: PALETTE.line,
         dividers: sheet ? [2, sheet.dividerY] : [2] },
-      { id: 'web-title', type: 'text', x: 2 + inset, y: 1, width: titleWidth,
+      { id: 'web-title', type: 'text', x: titleX, y: 1, width: titleWidth,
         text: fitText('веб-артефакты', titleWidth, true), color: PALETTE.foreground },
-      { id: 'web-refresh', type: 'button', x: width - reserve - 5, y: 1, text: '[↻]',
-        label: 'обновить', color: PALETTE.muted, onActivate: () => run() },
+      refBtn,
       { id: 'web-list', type: 'scroll', x: 2, y: 3, width: w + 2, height: h,
         contentRows: Math.max(h, y + 1), items: body, label: 'веб-артефакты' },
       ...(sheet?.items || []),

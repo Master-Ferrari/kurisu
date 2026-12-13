@@ -73,7 +73,7 @@ export const THEMES = [
   // 1. Dark #1 — AcerolaFX / Amadeus Original
   {
     id: 'amadeus',
-    label: 'амадеус',
+    label: 'Amadeus',
     scheme: 'dark',
     acerola: true,
     logo: ['#fbdee9', '#ffb4d1', '#f682b3'],

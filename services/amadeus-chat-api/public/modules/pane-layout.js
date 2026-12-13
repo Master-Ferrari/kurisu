@@ -273,11 +273,15 @@ export class PaneLayout {
     const dividers = [];
     if (top || bottom) {
       const start = top ? 0 : row + rowGap;
-      dividers.push({ axis: 'x', x: grid.x + col, y: grid.y + start, height: (bottom ? grid.height : row) - start });
+      const span = (bottom ? grid.height : row) - start;
+      const insetY = span > 2 ? 1 : 0;
+      dividers.push({ axis: 'x', x: grid.x + col, y: grid.y + start + insetY, height: span - 2 * insetY });
     }
     if (rowGap) {
       const start = left ? 0 : col + 1;
-      dividers.push({ axis: 'y', x: grid.x + start, y: grid.y + row, width: (right ? grid.width : col) - start });
+      const span = (right ? grid.width : col) - start;
+      const insetX = span > 2 ? 1 : 0;
+      dividers.push({ axis: 'y', x: grid.x + start + insetX, y: grid.y + row, width: span - 2 * insetX });
     }
     return { panes, controls, dividers, grid };
   }

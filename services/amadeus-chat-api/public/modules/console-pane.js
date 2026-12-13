@@ -1,6 +1,7 @@
 import { fitText, textWidth, wrapWords } from '/app/framemono/index.js';
 import { PALETTE } from './constants.js';
 import { numberDevices } from './workspace.js';
+import { actionButton } from './ui-actions.js';
 
 export function createConsolePaneState() {
   return {
@@ -128,15 +129,28 @@ export function buildConsolePaneItems(ctx, pane, width, height, headerReserve = 
   const goApp = window.go?.main?.App;
   const canEnableLocal = Boolean(goApp?.EnableConsole) && !cs.localDeviceId;
 
-  const refTxt = '[↻]';
-  const refW = textWidth(refTxt);
-  const refX = Math.max(innerX + 1, headerEnd - refW);
-
-  let rightEdge = refX;
+  const titleTxt = 'консоль';
   const localTxt = '[подключить этот пк]';
   const localW = textWidth(localTxt);
+  const availBtns = headerEnd - innerX - Math.max(8, textWidth(titleTxt) + 2);
+  const refRoom = canEnableLocal && availBtns >= localW + 4
+    ? Math.max(3, availBtns - localW - 1)
+    : Math.max(3, availBtns);
+  const refBtn = actionButton('refresh', {
+    id: 'console-refresh',
+    x: 0,
+    y: yHdr,
+    room: refRoom,
+    onActivate: () => loadConsoleDevices(pane),
+  });
+  const refW = textWidth(refBtn.text);
+  const refX = Math.max(innerX + 1, headerEnd - refW);
+  refBtn.x = refX;
+  refBtn.buttonSurface = 'header';
+
+  let rightEdge = refX;
   let localInHeader = false;
-  if (canEnableLocal && refX - (innerX + textWidth('консоль') + 2) >= localW + 1) {
+  if (canEnableLocal && refX - (innerX + textWidth(titleTxt) + 2) >= localW + 1) {
     rightEdge = refX - localW - 1;
     localInHeader = true;
     items.push({
@@ -150,7 +164,6 @@ export function buildConsolePaneItems(ctx, pane, width, height, headerReserve = 
     });
   }
 
-  const titleTxt = 'консоль';
   const titleW = Math.min(textWidth(titleTxt), Math.max(1, rightEdge - innerX - 1));
   items.push({
     id: 'console-title',
@@ -177,16 +190,7 @@ export function buildConsolePaneItems(ctx, pane, width, height, headerReserve = 
     });
   }
 
-  items.push({
-    id: 'console-refresh',
-    type: 'button',
-    x: refX,
-    y: yHdr,
-    text: refTxt,
-    label: 'обновить',
-    buttonSurface: 'header',
-    onActivate: () => loadConsoleDevices(pane),
-  });
+  items.push(refBtn);
 
   const scrollX = 1;
   const scrollY = 3;

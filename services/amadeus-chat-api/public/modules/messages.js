@@ -936,7 +936,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
             type: 'button',
             x: 3,
             y,
-            text: `[📄 ${lbl}${szPart}]`,
+            text: `[≡ ${lbl}${szPart}]`,
             label: `открыть файл ${art.name || lbl}`,
             onActivate: () => openMarkdownArtifactModal(art),
           }
@@ -967,10 +967,10 @@ export function buildMessageItems(ctx, innerW, viewH) {
           : isWeb
             ? `[↗ ${btnLabel}]`
             : isMdFile
-              ? `[📄 ${btnLabel}]`
+              ? `[≡ ${btnLabel}]`
               : inPersonalStorage
-                ? `[📁 ${btnLabel}]`
-                : `[📄 ${btnLabel}]`;
+                ? `[▸ ${btnLabel}]`
+                : `[≡ ${btnLabel}]`;
         items.push(
           { id: `mlk-r-${idx}-${li}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
           {
@@ -1057,7 +1057,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
           const dlW = textWidth(dlTxt);
           const availRowW = alignRight ? bodyW : contentW;
           const nameBudget = Math.max(10, availRowW - dlW - 9);
-          const prevTxt = `[🖼 ${fitText(f.name || 'image.png', nameBudget, true)}]`;
+          const prevTxt = `[⊞ ${fitText(f.name || 'image.png', nameBudget, true)}]`;
           const prevW = textWidth(prevTxt);
           const szW = sz ? textWidth(sz) : 0;
           const totalRowW = prevW + 1 + dlW + (szW && prevW + 1 + dlW + 1 + szW <= availRowW ? 1 + szW : 0);
@@ -1093,7 +1093,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
           }
         } else {
           if (!alignRight) items.push({ id: `mfr-${idx}-${fIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
-          const icon = f.kind === 'audio' ? '♪' : f.kind === 'video' ? '▶' : '📄';
+          const icon = f.kind === 'audio' ? '♪' : f.kind === 'video' ? '▶' : '≡';
           const availRowW = alignRight ? bodyW : contentW;
           const nameBudget = Math.max(10, availRowW - textWidth(szPart) - 10);
           const fileTxt = `[${icon} ${fitText(f.name || 'file', nameBudget, true)}${szPart} ↓]`;
@@ -1117,7 +1117,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     if (explorerLinks.length) {
       explorerLinks.forEach((lnk, lIdx) => {
         const nameBudget = Math.max(10, contentW - 8);
-        const btnTxt = `[📂 ${fitText(lnk.label, nameBudget, true)}]`;
+        const btnTxt = `[▸ ${fitText(lnk.label, nameBudget, true)}]`;
         items.push(
           { id: `mer-${idx}-${lIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
           {
@@ -1214,7 +1214,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     const footerStartY = y;
     const player = ctx.speechPlayer;
     const media = player?.key === speechKey ? [
-      { id: `tts-pause-${idx}`, type: 'button', text: player.paused ? '[▸]' : '[Ⅱ]', label: player.paused ? 'продолжить' : 'пауза', onActivate: player.togglePause },
+      { id: `tts-pause-${idx}`, type: 'button', text: player.paused ? '[▸]' : '[‖]', label: player.paused ? 'продолжить' : 'пауза', onActivate: player.togglePause },
       { id: `tts-stop-${idx}`, type: 'button', text: '[■]', label: 'стоп', onActivate: player.stop },
       { id: `tts-back-${idx}`, type: 'button', text: '[-5]', label: 'назад на пять секунд', disabled: player.processing, onActivate: () => player.seekBy(-5) },
       { id: `tts-forward-${idx}`, type: 'button', text: '[+5]', label: 'вперёд на пять секунд', disabled: player.processing, onActivate: () => player.seekBy(5) },

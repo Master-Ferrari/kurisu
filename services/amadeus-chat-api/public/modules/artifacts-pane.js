@@ -1,7 +1,8 @@
-import { fitText, textWidth } from '/app/framemono/index.js';
+import { fitText, textWidth } from '../framemono/index.js';
 import { PALETTE } from './constants.js';
 import { pcDisplayName } from './workspace.js';
 import { formatBytes, formatShortTime } from './formatters.js';
+import { actionButton } from './ui-actions.js';
 
 export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, headerReserve = 0, headerInset = 0, sheet = null) {
   const {
@@ -13,7 +14,6 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
     loadArtifacts,
     loadStorageDir,
     toggleStorageTreeNode,
-    setStorageTreeCols,
     openFilePicker,
     openExplorerLink,
     getNative,
@@ -44,25 +44,34 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
   const headerEnd = innerMax - headerReserve;
   const titleX = innerX + headerInset;
   const titleTxt = isStorage ? 'обзор сред' : headerEnd - titleX >= 15 ? 'галерея' : 'гал.';
-  const splitStorage = isStorage && rightW >= 46;
-  const tabs = isStorage ? (splitStorage ? [] : [
-    { id: 'tree', label: 'дерево' }, { id: 'content', label: 'файлы' },
-  ]) : [{ id: 'media', label: 'медиа' }, { id: 'files', label: 'упомянутые файлы' }];
-  const selected = isStorage ? state.storage.narrowMode : tab;
-  const selectTab = id => {
-    if (!isStorage) return openArtifactsView(id);
-    state.storage.narrowMode = id;
-    draw();
-  };
+  const tabs = isStorage ? [] : [{ id: 'media', label: 'медиа' }, { id: 'files', label: 'упомянутые файлы' }];
+  const selected = tab;
+  const selectTab = openArtifactsView;
   const tabText = t => `[${t.id === selected ? '● ' : ''}${t.label}]`;
-  const refTxt = '[↻]';
-  const refX = Math.max(1, headerEnd - textWidth(refTxt));
+  const fullTabsW = tabs.reduce((sum, t) => sum + textWidth(tabText(t)) + 1, 0);
+  const titleReserve = Math.max(8, textWidth(titleTxt)) + (tabs.length ? 2 : 1);
+  const hdrSpan = headerEnd - titleX;
+  const refRoom = tabs.length
+    ? (hdrSpan - titleReserve - fullTabsW >= 3
+        ? Math.max(3, hdrSpan - titleReserve - fullTabsW)
+        : Math.max(3, hdrSpan - titleReserve - 4))
+    : Math.max(3, hdrSpan - titleReserve);
+  const refBtn = actionButton('refresh', {
+    id: 'art-refresh',
+    x: 0,
+    y: yHdr,
+    room: refRoom,
+    onActivate: () => (isStorage ? loadStorageDir(state.storage.currentRel || '.', '', state.storage.currentRoot || 'cloud') : loadArtifacts()),
+  });
+  const refX = Math.max(1, headerEnd - textWidth(refBtn.text));
+  refBtn.x = refX;
+  refBtn.buttonSurface = 'header';
   const titleW = Math.max(1, Math.min(textWidth(titleTxt), refX - titleX - (tabs.length ? 5 : 1)));
   items.push({ id: 'art-title', type: 'text', x: titleX, y: yHdr, width: titleW,
     text: titleTxt, color: PALETTE.foreground });
 
   let tx = Math.min(titleX + titleW + 2, refX - 3);
-  if (tabs.length && tx + tabs.reduce((sum, t) => sum + textWidth(tabText(t)) + 1, 0) > refX) {
+  if (tabs.length && tx + fullTabsW > refX) {
     items.push({ id: 'pane-tabs', type: 'menu', compact: true, x: tx, y: yHdr, text: '[▾]',
       label: 'вкладки', buttonSurface: 'header', options: tabs.map(t => ({
         text: (t.id === selected ? '● ' : '') + t.label, onActivate: () => selectTab(t.id),
@@ -77,16 +86,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
     }
   }
 
-  items.push({
-    id: 'art-refresh',
-    type: 'button',
-    x: refX,
-    y: yHdr,
-    text: refTxt,
-    buttonSurface: 'header',
-    label: 'обновить',
-    onActivate: () => (isStorage ? loadStorageDir(state.storage.currentRel || '.', '', state.storage.currentRoot || 'cloud') : loadArtifacts()),
-  });
+  items.push(refBtn);
 
   const u = state.artifactsUsage || { usedBytes: 0, quotaBytes: 2 * 1024 * 1024 * 1024 };
   const quotaTxt = `${formatBytes(u.usedBytes)} / ${formatBytes(u.quotaBytes)}`;
@@ -182,7 +182,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
             x: bx + 1,
             y: by + Math.floor(previewH / 2) + 1,
             width: tileW - 2,
-            text: fitText('[📂 файл на пк]', tileW - 2, true),
+            text: fitText('[⌘ файл на пк]', tileW - 2, true),
             onActivate: () => {
               state.modal = { kind: 'artifact-detail', artifact: art };
               draw();
@@ -262,7 +262,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
         const rightMeta = [tag, sz, dt].filter(Boolean).join(' ');
         const metaW = textWidth(rightMeta);
         const nameW = Math.max(12, innerW - metaW - 5);
-        const icon = art.kind === 'audio' ? '♪ ' : '📄 ';
+        const icon = art.kind === 'audio' ? '♪ ' : '≡ ';
 
         scrollItems.push(
           {
@@ -320,7 +320,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
     return items;
   }
 
-  // Environment Browser ('обзор сред') — vertical splitscreen: folder tree on left | selected folder contents on right
+  // One tree owns the full width, including file metadata and actions.
   const st = state.storage;
   const curRoot = st.currentRoot || 'cloud';
   const isPcRoot = curRoot.startsWith('pc:');
@@ -341,9 +341,10 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
   const nodeKeyOf = (r, rel) => (r === 'cloud' ? rel || '.' : `${r}::${rel || '.'}`);
 
   const yBar = panelTop + 3;
-  const upBtn = st.parentRel !== null ? '[↑ вверх]' : '';
-  const mkBtn = '[+ папка]';
-  const ulBtn = '[↑ загрузить]';
+  const compact = rightW < 47;
+  const upBtn = st.parentRel !== null ? (compact ? '[↑]' : '[↑ вверх]') : '';
+  const mkBtn = compact ? '[+]' : '[+ папка]';
+  const ulBtn = compact ? '[⇧]' : '[↑ загрузить]';
   let rx = innerMax;
 
   if (!isPcRoot) {
@@ -365,6 +366,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
       x: rx,
       y: yBar,
       text: mkBtn,
+      label: 'создать папку',
       buttonSurface: 'header',
       onActivate: () => {
         state.modal = { kind: 'storage-mkdir', name: '' };
@@ -381,19 +383,20 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
       x: rx,
       y: yBar,
       text: upBtn,
+      label: 'вверх на одну папку',
       buttonSurface: 'header',
       onActivate: () => loadStorageDir(st.parentRel || '.', '', curRoot),
     });
   }
   const pathStr = isPcRoot
-    ? `💻 ${pcDisplayName(activePcMeta, state.me?.devices)}/${activePcMeta?.folderName || ''}${st.currentRel === '.' ? '' : '/' + st.currentRel}`
-    : `📂 /${st.currentRel === '.' ? '' : st.currentRel}`;
+    ? `⌘ ${pcDisplayName(activePcMeta, state.me?.devices)}/${activePcMeta?.folderName || ''}${st.currentRel === '.' ? '' : '/' + st.currentRel}`
+    : `▸ /${st.currentRel === '.' ? '' : st.currentRel}`;
   items.push({
     id: 'st-exp-path',
     type: 'text',
     x: innerX,
     y: yBar,
-    width: Math.max(8, rx - innerX - 2),
+    width: Math.max(1, rx - innerX - 2),
     text: pathStr,
     color: PALETTE.foreground,
     marquee: true,
@@ -402,393 +405,174 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
   const scrollY = panelTop + 5;
   const scrollH = Math.max(4, bodyPanelH - 6);
 
-  // Build recursive tree items (both folders AND files!) across cloud + all connected PC environments
-  const buildTreeItems = (treeInnerW) => {
-    const tItems = [];
-    let ty = 1;
-    const expanded = st.expandedDirs || { '.': true };
-    const childrenMap = st.treeChildren || {};
-    const filesMap = st.treeFiles || {};
-    const loadingMap = st.treeLoading || {};
-    const curRel = st.currentRel || '.';
+  const tree = [];
+  let ty = 1;
+  const note = (id, x, text, color = PALETTE.dim) => {
+    tree.push({ id, type: 'text', x, y: ty++, width: innerW - x, text, color });
+  };
+  if (st.error) note('se-err', 1, st.error, PALETTE.negative);
+  else if (st.loading) note('se-load', 1, 'чтение обзора сред…', PALETTE.muted);
 
-    const visit = (rootId, rootLabel, relPath, label, depth) => {
-      const isRoot = relPath === '.';
-      const nKey = nodeKeyOf(rootId, relPath);
-      const isSelected = curRoot === rootId && curRel === relPath;
-      const isOpen = Boolean(expanded[nKey]);
-      const indent = Math.min(depth * 2, Math.max(0, treeInnerW - 10));
-      const foldX = 1 + indent;
-      const foldTxt = isOpen ? '[▾]' : '[▸]';
-      const nameX = foldX + 4;
-      const nameW = Math.max(4, treeInnerW - nameX);
-
-      tItems.push(
-        {
-          id: `st-tfold-${nKey}`,
-          type: 'button',
-          x: foldX,
-          y: ty,
-          text: foldTxt,
-          label: isOpen ? `свернуть ${label}` : `развернуть ${label}`,
-          onActivate: () => toggleStorageTreeNode(relPath, rootId),
-        },
-        {
-          id: `st-tname-${nKey}`,
-          type: 'button',
-          x: nameX,
-          y: ty,
-          width: nameW,
-          fullHitWidth: true,
-          text: isRoot ? rootLabel : `${label}/`,
-          color: isSelected ? PALETTE.foreground : PALETTE.muted,
-          onActivate: () => {
-            st.expandedDirs[nKey] = true;
-            if (!splitStorage) st.narrowMode = 'content';
-            loadStorageDir(relPath, '', rootId);
-          },
-        }
-      );
-      ty++;
-
-      if (isOpen) {
-        if (loadingMap[nKey]) {
-          tItems.push({
-            id: `st-tload-${nKey}`,
-            type: 'text',
-            x: Math.min(treeInnerW - 5, foldX + 2),
-            y: ty++,
-            width: Math.max(4, treeInnerW - foldX - 2),
-            text: 'загрузка…',
-            color: PALETTE.dim,
-          });
-        } else {
-          const kids = Array.isArray(childrenMap[nKey]) ? childrenMap[nKey] : [];
-          for (const d of kids) {
-            visit(rootId, rootLabel, d.relPath, d.name, depth + 1);
-          }
-          const dirFiles = Array.isArray(filesMap[nKey]) ? filesMap[nKey] : [];
-          const fileIndent = Math.min((depth + 1) * 2, Math.max(0, treeInnerW - 8));
-          const fileX = 1 + fileIndent;
-          const fileW = Math.max(4, treeInnerW - fileX);
-          const isPc = rootId.startsWith('pc:');
-          dirFiles.forEach((f, fi) => {
-            const fHl = Boolean(curRoot === rootId && st.highlightRel && st.highlightRel === f.relPath);
-            const icon = f.kind === 'image' ? '🖼 ' : f.kind === 'video' ? '▶ ' : f.kind === 'audio' ? '♪ ' : '📄 ';
-            tItems.push({
-              id: `st-tfile-${nKey}-${fi}`,
-              type: 'button',
-              x: fileX,
-              y: ty++,
-              width: fileW,
-              fullHitWidth: true,
-              text: icon + f.name,
-              color: fHl ? PALETTE.foreground : PALETTE.muted,
-              onActivate: () => {
-                if (curRoot !== rootId || st.currentRel !== relPath) {
-                  loadStorageDir(relPath, f.relPath, rootId);
-                } else {
-                  st.highlightRel = f.relPath;
-                }
-                if (!splitStorage) st.narrowMode = 'content';
-                const art = !isPc
-                  ? state.artifacts.find((a) => a.source === 'cloud' && a.relPath === f.relPath) || {
-                      id: f.token || f.relPath,
-                      source: 'cloud',
-                      inStorage: true,
-                      name: f.name,
-                      kind: f.kind,
-                      mime: f.mime,
-                      size: f.size,
-                      relPath: f.relPath,
-                      dirRel: f.dirRel,
-                      url: f.url,
-                      downloadUrl: f.downloadUrl,
-                      createdAt: f.mtime,
-                    }
-                  : {
-                      id: `${rootId}:${f.relPath}`,
-                      source: 'pc',
-                      deviceId: f.deviceId,
-                      deviceLabel: f.deviceLabel,
-                      folderName: f.folderName,
-                      name: f.name,
-                      kind: f.kind,
-                      mime: f.mime,
-                      size: f.size,
-                      relPath: f.relPath,
-                      localPath: f.localPath || f.relPath,
-                      url: f.url,
-                      downloadUrl: f.downloadUrl,
-                      createdAt: f.mtime,
-                    };
-                state.modal = { kind: 'artifact-detail', artifact: art };
-                draw();
-              },
-            });
-          });
-        }
-      }
+  // Reserve space from the right before sizing the name, even at deep indentation.
+  function rowEnd(id, root, entry, isDir, start) {
+    let end = innerW;
+    const action = (suffix, text, label, onActivate, intent) => {
+      const width = textWidth(text);
+      end -= width;
+      tree.push({ id: id + suffix, type: 'button', x: end, y: ty, width, text, label, onActivate, intent });
+      end--;
     };
-
-    visit('cloud', '/ сервер Amadeus', '.', '/', 0);
-    for (const pcr of pcRoots) {
-      ty++;
-      const pcTitle = `💻 ${pcDisplayName(pcr, state.me?.devices)}${pcr.folderName ? ' · ' + pcr.folderName : ''}`;
-      visit(pcr.id, pcTitle, '.', pcr.folderName || pcr.label, 0);
+    if (root === 'cloud') {
+      const label = entry.name + (isDir ? '/' : '');
+      action('-del', '[×]', 'удалить ' + label, () => {
+        state.modal = { kind: 'confirm-delete-storage', relPath: entry.relPath, label, isDir };
+        draw();
+      }, 'danger');
+    } else if (!isDir && getNative?.()?.openInExplorer) {
+      action('-explorer', '[▸]', 'открыть в проводнике ' + entry.name, () =>
+        openExplorerLink?.({ path: entry.localPath || entry.relPath, label: entry.name }));
     }
-    return { items: tItems, contentRows: Math.max(scrollH, ty + 1) };
-  };
-
-  // Build selected folder contents items
-  const buildContentItems = (paneInnerW) => {
-    const cItems = [];
-    let y = 1;
-
-    if (st.loading && !st.dirs.length && !st.files.length) {
-      cItems.push({ id: 'se-load', type: 'text', x: 2, y: 1, width: Math.max(8, paneInnerW - 4), text: 'чтение обзора сред…', color: PALETTE.muted });
-    } else if (st.error) {
-      cItems.push({ id: 'se-err', type: 'text', x: 2, y: 1, width: Math.max(8, paneInnerW - 4), text: st.error, color: PALETTE.negative });
-    } else if (!st.dirs.length && !st.files.length) {
-      cItems.push({
-        id: 'se-empty',
-        type: 'text',
-        x: 2,
-        y: 1,
-        width: Math.max(8, paneInnerW - 4),
-        text: 'пусто',
-        color: PALETTE.dim,
-      });
-    } else {
-      st.dirs.forEach((d, idx) => {
-        const delW = isPcRoot ? 0 : 3;
-        const szTxt = isPcRoot ? '' : (paneInnerW >= 34 ? `${formatBytes(d.size)} · ${d.fileCount} ф.` : formatBytes(d.size));
-        const szW = textWidth(szTxt);
-        const showMeta = !isPcRoot && paneInnerW >= 26;
-        const nameW = Math.max(8, paneInnerW - (showMeta ? szW + 2 : 0) - (delW ? delW + 1 : 0) - 3);
-        cItems.push({
-          id: `sed-${idx}`,
-          type: 'button',
-          x: 2,
-          y,
-          width: nameW,
-          fullHitWidth: true,
-          text: `[▸ ${d.name}/]`,
-          onActivate: () => loadStorageDir(d.relPath, '', curRoot),
-        });
-        if (showMeta) {
-          cItems.push({
-            id: `sedsz-${idx}`,
-            type: 'text',
-            x: paneInnerW - szW - delW - 3,
-            y,
-            width: szW,
-            text: szTxt,
-            color: PALETTE.muted,
-          });
-        }
-        if (!isPcRoot) {
-          cItems.push({
-            id: `sedel-${idx}`,
-            type: 'button',
-            x: paneInnerW - delW - 1,
-            y,
-            text: '[X]',
-            intent: 'danger',
-            label: `удалить папку ${d.name}`,
-            onActivate: () => {
-              state.modal = { kind: 'confirm-delete-storage', relPath: d.relPath, label: d.name + '/', isDir: true };
-              draw();
-            },
-          });
-        }
-        y++;
-      });
-
-      if (st.dirs.length && st.files.length) y++;
-
-      st.files.forEach((f, idx) => {
-        const hl = st.highlightRel && st.highlightRel === f.relPath;
-        const dlW = 3;
-        const canExp = isPcRoot && Boolean(getNative?.()?.openInExplorer);
-        const rightActW = isPcRoot ? (canExp ? 4 : 0) : 3;
-        const szTxt = f.size ? formatBytes(f.size) : '';
-        const szW = textWidth(szTxt);
-        const showSz = Boolean(szTxt) && paneInnerW >= 30;
-        const nameW = Math.max(8, paneInnerW - (showSz ? szW + 2 : 0) - dlW - (rightActW ? rightActW + 1 : 0) - 4);
-        const icon = f.kind === 'image' ? '🖼 ' : f.kind === 'video' ? '▶ ' : f.kind === 'audio' ? '♪ ' : '📄 ';
-        cItems.push({
-          id: `sef-${idx}`,
-          type: 'button',
-          x: 2,
-          y,
-          width: nameW,
-          fullHitWidth: true,
-          text: icon + f.name,
-          color: hl ? PALETTE.foreground : PALETTE.muted,
-          onActivate: () => {
-            const art = !isPcRoot
-              ? state.artifacts.find((a) => a.source === 'cloud' && a.relPath === f.relPath) || {
-                  id: f.token || f.relPath,
-                  source: 'cloud',
-                  inStorage: true,
-                  name: f.name,
-                  kind: f.kind,
-                  mime: f.mime,
-                  size: f.size,
-                  relPath: f.relPath,
-                  dirRel: f.dirRel,
-                  url: f.url,
-                  downloadUrl: f.downloadUrl,
-                  createdAt: f.mtime,
-                }
-              : {
-                  id: `${curRoot}:${f.relPath}`,
-                  source: 'pc',
-                  deviceId: f.deviceId,
-                  deviceLabel: f.deviceLabel,
-                  folderName: f.folderName,
-                  name: f.name,
-                  kind: f.kind,
-                  mime: f.mime,
-                  size: f.size,
-                  relPath: f.relPath,
-                  localPath: f.localPath || f.relPath,
-                  url: f.url,
-                  downloadUrl: f.downloadUrl,
-                  createdAt: f.mtime,
-                };
-            state.modal = { kind: 'artifact-detail', artifact: art };
-            draw();
-          },
-        });
-        if (showSz) {
-          cItems.push({
-            id: `sefsz-${idx}`,
-            type: 'text',
-            x: paneInnerW - szW - dlW - (rightActW ? rightActW + 1 : 0) - 3,
-            y,
-            width: szW,
-            text: szTxt,
-            color: PALETTE.muted,
-            bg,
-          });
-        }
-        cItems.push({
-          id: `sefdl-${idx}`,
-          type: 'button',
-          x: paneInnerW - dlW - (rightActW ? rightActW + 1 : 0) - 1,
-          y,
-          text: '[↓]',
-          label: `скачать ${f.name}`,
-          bg,
-          onActivate: () => downloadMediaFile(f),
-        });
-        if (!isPcRoot) {
-          cItems.push({
-            id: `sefdel-${idx}`,
-            type: 'button',
-            x: paneInnerW - rightActW - 1,
-            y,
-            text: '[X]',
-            intent: 'danger',
-            label: `удалить ${f.name}`,
-            bg,
-            onActivate: () => {
-              state.modal = { kind: 'confirm-delete-storage', relPath: f.relPath, label: f.name, isDir: false };
-              draw();
-            },
-          });
-        } else if (canExp) {
-          cItems.push({
-            id: `sefexp-${idx}`,
-            type: 'button',
-            x: paneInnerW - rightActW - 1,
-            y,
-            text: '[📂]',
-            label: `открыть в проводнике ${f.name}`,
-            bg,
-            onActivate: () => openExplorerLink?.({ path: f.localPath || f.relPath, label: f.name }),
-          });
-        }
-        y++;
-      });
+    if (!isDir) action('-download', '[↓]', 'скачать ' + entry.name, () => downloadMediaFile(entry));
+    if (entry.size != null && (!isDir || root === 'cloud')) {
+      const count = isDir && entry.fileCount != null && end - start >= 34 ? ' · ' + entry.fileCount + ' ф.' : '';
+      const text = formatBytes(entry.size) + count;
+      const width = textWidth(text);
+      if (end - start >= width + 13) {
+        end -= width;
+        tree.push({ id: id + '-size', type: 'text', x: end, y: ty, width, text, color: PALETTE.muted });
+        end -= 2;
+      }
     }
-    return { items: cItems, contentRows: Math.max(scrollH, y + 1) };
-  };
+    return end;
+  }
 
-  if (splitStorage) {
-    const minTreeW = 16;
-    const maxTreeW = Math.max(minTreeW, Math.floor((rightW - 3) * 0.48));
-    const treeW = Math.max(minTreeW, Math.min(maxTreeW, Number(st.treeCols || 26)));
-    const splitX = rightX + 1 + treeW;
-    const contentX = splitX + 1;
-    const contentScrollW = Math.max(18, rightX + rightW - contentX);
-    const treeBuilt = buildTreeItems(Math.max(10, treeW - 1));
-    const contentBuilt = buildContentItems(Math.max(14, contentScrollW - 1));
+  const expanded = st.expandedDirs || { '.': true };
+  const childrenMap = st.treeChildren || {};
+  const filesMap = st.treeFiles || {};
+  const loadingMap = st.treeLoading || {};
+  const curRel = st.currentRel || '.';
 
-    items.push(
+  const visit = (rootId, rootLabel, relPath, label, depth, dir) => {
+    const isRoot = relPath === '.';
+    const nKey = nodeKeyOf(rootId, relPath);
+    const isSelected = curRoot === rootId && curRel === relPath;
+    const isOpen = Boolean(expanded[nKey]);
+    const foldX = 1 + Math.min(depth * 2, Math.max(0, innerW - 16));
+    const foldTxt = isOpen ? '[▾]' : '[▸]';
+    const nameX = foldX + 4;
+    const end = isRoot ? innerW : rowEnd('st-dir-' + nKey, rootId, dir, true, nameX);
+    const nameW = end - nameX;
+
+    tree.push(
       {
-        id: 'scroll-storage-tree',
-        type: 'scroll',
-        x: rightX + 1,
-        y: scrollY,
-        width: treeW,
-        height: scrollH,
-        label: 'дерево папок',
-        contentRows: treeBuilt.contentRows,
-        items: treeBuilt.items,
+        id: `st-tfold-${nKey}`,
+        type: 'button',
+        x: foldX,
+        y: ty,
+        text: foldTxt,
+        label: isOpen ? `свернуть ${label}` : `развернуть ${label}`,
+        onActivate: () => toggleStorageTreeNode(relPath, rootId),
       },
       {
-        id: 'storage-tree-splitter',
-        type: 'splitter',
-        x: splitX,
-        y: scrollY,
-        height: scrollH,
-        color: PALETTE.line,
-        onDrag: (colX) => {
-          const nextW = colX - (rightX + 1);
-          setStorageTreeCols(Math.max(minTreeW, Math.min(maxTreeW, nextW)));
+        id: `st-tname-${nKey}`,
+        type: 'button',
+        x: nameX,
+        y: ty,
+        width: nameW,
+        fullHitWidth: true,
+        text: isRoot ? rootLabel : `${label}/`,
+        color: isSelected ? PALETTE.foreground : PALETTE.muted,
+        onActivate: () => {
+          if (isSelected) return toggleStorageTreeNode(relPath, rootId);
+          loadStorageDir(relPath, '', rootId);
         },
-      },
-      {
-        id: 'scroll-artifacts',
-        type: 'scroll',
-        x: contentX,
-        y: scrollY,
-        width: contentScrollW,
-        height: scrollH,
-        label: 'содержимое папки',
-        contentRows: contentBuilt.contentRows,
-        items: contentBuilt.items,
       }
     );
-  } else if (st.narrowMode === 'tree') {
-    const treeBuilt = buildTreeItems(Math.max(12, innerW));
-    items.push({
-      id: 'scroll-storage-tree',
-      type: 'scroll',
-      x: scrollX,
-      y: scrollY,
-      width: scrollW,
-      height: scrollH,
-      label: 'дерево папок',
-      contentRows: treeBuilt.contentRows,
-      items: treeBuilt.items,
-    });
-  } else {
-    const contentBuilt = buildContentItems(Math.max(14, innerW));
-    items.push({
-      id: 'scroll-artifacts',
-      type: 'scroll',
-      x: scrollX,
-      y: scrollY,
-      width: scrollW,
-      height: scrollH,
-      label: 'содержимое папки',
-      contentRows: contentBuilt.contentRows,
-      items: contentBuilt.items,
-    });
+    ty++;
+
+    if (isOpen) {
+      if (loadingMap[nKey]) {
+        note('st-tload-' + nKey, foldX + 2, 'загрузка…');
+      } else if (st.treeErrors?.[nKey]) {
+        note('st-terr-' + nKey, foldX + 2, st.treeErrors[nKey], PALETTE.negative);
+      } else {
+        const kids = Array.isArray(childrenMap[nKey]) ? childrenMap[nKey] : [];
+        const dirFiles = Array.isArray(filesMap[nKey]) ? filesMap[nKey] : [];
+        if (!kids.length && !dirFiles.length && !st.loading && !st.error) {
+          note('st-empty-' + nKey, foldX + 2, 'пусто');
+        }
+        for (const d of kids) visit(rootId, rootLabel, d.relPath, d.name, depth + 1, d);
+        const fileX = 1 + Math.min((depth + 1) * 2, Math.max(0, innerW - 16));
+        const isPc = rootId.startsWith('pc:');
+        dirFiles.forEach((f, fi) => {
+          const fileW = rowEnd(`st-file-${nKey}-${fi}`, rootId, f, false, fileX) - fileX;
+          const fHl = Boolean(curRoot === rootId && st.highlightRel && st.highlightRel === f.relPath);
+          const icon = f.kind === 'image' ? '⊞ ' : f.kind === 'video' ? '▶ ' : f.kind === 'audio' ? '♪ ' : '≡ ';
+          tree.push({
+            id: `st-tfile-${nKey}-${fi}`,
+            type: 'button',
+            x: fileX,
+            y: ty++,
+            width: fileW,
+            fullHitWidth: true,
+            text: icon + f.name,
+            color: fHl ? PALETTE.foreground : PALETTE.muted,
+            onActivate: () => {
+              if (curRoot !== rootId || st.currentRel !== relPath) {
+                loadStorageDir(relPath, f.relPath, rootId);
+              } else {
+                st.highlightRel = f.relPath;
+              }
+              const art = !isPc
+                ? state.artifacts.find((a) => a.source === 'cloud' && a.relPath === f.relPath) || {
+                    id: f.token || f.relPath,
+                    source: 'cloud',
+                    inStorage: true,
+                    name: f.name,
+                    kind: f.kind,
+                    mime: f.mime,
+                    size: f.size,
+                    relPath: f.relPath,
+                    dirRel: f.dirRel,
+                    url: f.url,
+                    downloadUrl: f.downloadUrl,
+                    createdAt: f.mtime,
+                  }
+                : {
+                    id: `${rootId}:${f.relPath}`,
+                    source: 'pc',
+                    deviceId: f.deviceId,
+                    deviceLabel: f.deviceLabel,
+                    folderName: f.folderName,
+                    name: f.name,
+                    kind: f.kind,
+                    mime: f.mime,
+                    size: f.size,
+                    relPath: f.relPath,
+                    localPath: f.localPath || f.relPath,
+                    url: f.url,
+                    downloadUrl: f.downloadUrl,
+                    createdAt: f.mtime,
+                  };
+              state.modal = { kind: 'artifact-detail', artifact: art };
+              draw();
+            },
+          });
+        });
+      }
+    }
+  };
+
+  visit('cloud', '/ сервер Amadeus', '.', '/', 0);
+  for (const pcr of pcRoots) {
+    ty++;
+    const pcTitle = `⌘ ${pcDisplayName(pcr, state.me?.devices)}${pcr.folderName ? ' · ' + pcr.folderName : ''}`;
+    visit(pcr.id, pcTitle, '.', pcr.folderName || pcr.label, 0);
   }
+  items.push({
+    id: 'scroll-artifacts', type: 'scroll', x: scrollX, y: scrollY,
+    width: scrollW, height: scrollH, label: 'папки и файлы',
+    contentRows: Math.max(scrollH, ty + 1), items: tree,
+  });
   return items;
 }

@@ -303,7 +303,7 @@ export function buildPaneSheet(opts) {
         const isPicked = q.multiSelect
           ? Array.isArray(sel) && (sel.includes(optVal) || sel.includes(optLabel))
           : !otherPicked && (sel === optVal || sel === optLabel);
-        const prefix = q.multiSelect ? (isPicked ? '[✓] ' : '[ ] ') : isPicked ? '(●) ' : '( ) ';
+        const prefix = q.multiSelect ? (isPicked ? '(✓) ' : '( ) ') : isPicked ? '(●) ' : '( ) ';
         scrollItems.push({
           id: `aq-opt-${qi}-${oi}`,
           type: 'button',
@@ -332,8 +332,8 @@ export function buildPaneSheet(opts) {
       if (q.allowOther !== false) {
         const otherBulletTxt = q.multiSelect
           ? otherPicked
-            ? '[✓] другое:'
-            : '[ ] другое:'
+            ? '(✓) другое:'
+            : '( ) другое:'
           : otherPicked
             ? '(●) другое:'
             : '( ) другое:';

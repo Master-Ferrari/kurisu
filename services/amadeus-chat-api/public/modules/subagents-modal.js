@@ -109,7 +109,7 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
   const h = Math.max(14, Math.min(state.rows - 4, 32));
   const x = Math.floor((state.cols - w) / 2);
   const y = Math.floor((state.rows - h) / 2);
-  const innerW = w - 4;
+  const innerW = w - 6;
 
   const dismiss = () => {
     state.modal = null;
@@ -154,7 +154,7 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
     ];
 
     // Row 1: actions
-    let tx = 2;
+    let tx = 3;
     const backTxt = '[← к списку]';
     items.push({
       id: 'sub-det-back',
@@ -172,7 +172,7 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
 
     if (idStr) {
       const cpIdTxt = '[копировать id]';
-      if (tx + textWidth(cpIdTxt) <= w - 2) {
+      if (tx + textWidth(cpIdTxt) <= w - 3) {
         items.push({
           id: 'sub-det-cp-id',
           type: 'button',
@@ -189,7 +189,7 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
     const bodyToCopy = String(selected.lastMessage || selected.taskPreview || '').trim();
     if (bodyToCopy) {
       const cpTxt = selected.lastMessage ? '[копировать ответ]' : '[копировать задачу]';
-      if (tx + textWidth(cpTxt) <= w - 2) {
+      if (tx + textWidth(cpTxt) <= w - 3) {
         items.push({
           id: 'sub-det-cp-body',
           type: 'button',
@@ -218,7 +218,7 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
     items.push({
       id: 'sub-det-meta',
       type: 'rich',
-      x: 2,
+      x: 3,
       y: 3,
       width: innerW,
       runs: metaRuns,
@@ -228,7 +228,7 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
     const scrollY = 5;
     const scrollH = Math.max(4, h - scrollY - 1);
     const scrollW = w - 2;
-    const viewW = Math.max(12, scrollW - 3);
+    const viewW = Math.max(12, scrollW - 4);
     const scrollItems = [];
     let ry = 0;
 
@@ -240,7 +240,7 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
       scrollItems.push({
         id: `sub-kv-${ry}`,
         type: 'rich',
-        x: 1,
+        x: 2,
         y: ry++,
         width: viewW,
         runs: [
@@ -267,7 +267,7 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
       scrollItems.push({
         id: `${prefix}-hdr`,
         type: 'text',
-        x: 1,
+        x: 2,
         y: ry++,
         width: viewW,
         text: heading,
@@ -279,7 +279,7 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
           scrollItems.push({
             id: `${prefix}-${li}-${wi}`,
             type: 'text',
-            x: 1,
+            x: 2,
             y: ry++,
             width: viewW,
             ellipsis: false,
@@ -299,7 +299,7 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
       scrollItems.push({
         id: 'sub-no-detail',
         type: 'text',
-        x: 1,
+        x: 2,
         y: ry++,
         width: viewW,
         text: 'подробности задачи не переданы движком',
@@ -313,7 +313,7 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
         scrollItems.push({
           id: `sub-det-note-${ni}`,
           type: 'text',
-          x: 1,
+          x: 2,
           y: ry++,
           width: viewW,
           text: ln,
@@ -385,7 +385,7 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
   items.push({
     id: 'sub-summary',
     type: 'rich',
-    x: 2,
+    x: 3,
     y: 1,
     width: sumBudget,
     runs: summaryRuns,
@@ -395,7 +395,7 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
     items.push({
       id: 'sub-filter-active',
       type: 'button',
-      x: w - 2 - filterW,
+      x: w - 3 - filterW,
       y: 1,
       text: filterTxt,
       label: onlyActive ? 'показать всех субагентов' : 'показать только активных субагентов',
@@ -410,7 +410,7 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
   const scrollY = 3;
   const scrollH = Math.max(4, h - scrollY - 1);
   const scrollW = w - 2;
-  const listInnerW = Math.max(12, scrollW - 3);
+  const listInnerW = Math.max(12, scrollW - 4);
   const scrollItems = [];
   let ry = 0;
 
@@ -418,7 +418,7 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
     scrollItems.push({
       id: 'sub-loading',
       type: 'text',
-      x: 1,
+      x: 2,
       y: ry++,
       width: listInnerW,
       text: 'загрузка…',
@@ -428,7 +428,7 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
     scrollItems.push({
       id: 'sub-err',
       type: 'text',
-      x: 1,
+      x: 2,
       y: ry++,
       width: listInnerW,
       text: fitText(String(m.error).toLowerCase(), listInnerW, true),
@@ -438,7 +438,7 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
     scrollItems.push({
       id: 'sub-empty',
       type: 'text',
-      x: 1,
+      x: 2,
       y: ry++,
       width: listInnerW,
       text: onlyActive ? 'сейчас нет активных субагентов' : 'в этом диалоге ещё не запускались субагенты',
@@ -477,7 +477,7 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
         {
           id: `sub-btn-${idx}`,
           type: 'button',
-          x: 1,
+          x: 2,
           y: ry,
           width: listInnerW,
           fullHitWidth: true,
@@ -494,7 +494,7 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
         {
           id: `sub-st-${idx}`,
           type: 'rich',
-          x: Math.max(2, listInnerW - rightW + 1),
+          x: Math.max(3, listInnerW - rightW + 2),
           y: ry,
           width: rightW + 1,
           runs: rightRuns,
@@ -506,7 +506,7 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
         scrollItems.push({
           id: `sub-det-${idx}`,
           type: 'text',
-          x: 3,
+          x: 4,
           y: ry + 1,
           width: Math.max(8, listInnerW - 3),
           text: fitText(detailRaw, Math.max(8, listInnerW - 3), true),
@@ -524,7 +524,7 @@ export function buildSubagentsModal(ctx, m, modalCloseBtn) {
         scrollItems.push({
           id: `sub-agy-note-${ni}`,
           type: 'text',
-          x: 1,
+          x: 2,
           y: ry++,
           width: listInnerW,
           text: ln,

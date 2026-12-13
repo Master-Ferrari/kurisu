@@ -3,6 +3,7 @@ import { mcpDescription, shortDescription } from './mcp-descriptions.js';
 import { localDescription, queueDescription } from './mcp-description-sync.js';
 import { PALETTE } from './constants.js';
 import { findWorkspaceDevice, pcDisplayName } from './workspace.js';
+import { actionButton } from './ui-actions.js';
 
 export const BUILTIN_AMADEUS_BINDING_ID = 'amadeus';
 export const BUILTIN_AMADEUS_MCPS = [{ name: 'plugins', transport: 'встроенный' }];
@@ -291,7 +292,51 @@ function formatTestSummary(res) {
   };
 }
 
-function buildMcpPickerModal(ctx, m) {
+function makeDefaultCloseBtn(id, w, onClose) {
+  return {
+    id,
+    type: 'button',
+    x: Math.max(2, w - 5),
+    y: 0,
+    text: '[×]',
+    bg: PALETTE.background,
+    label: 'закрыть',
+    onActivate: onClose,
+  };
+}
+
+function modalFooterPair(w, h, cancel, ok, dotId = 'm-act-dot') {
+  const okW = textWidth(ok.text);
+  const cancelW = textWidth(cancel.text);
+  let okX = Math.max(2, w - okW - 2);
+  let dotX = okX - 3;
+  let cancelX = dotX - cancelW;
+  let dotText = ' · ';
+  let dotW = 3;
+  if (cancelX < 2) {
+    cancelX = 2;
+    if (cancelX + cancelW + 3 + okW <= w - 1) {
+      dotX = cancelX + cancelW;
+      okX = dotX + 3;
+    } else if (cancelX + cancelW + 1 + okW <= w - 1) {
+      dotText = '·';
+      dotW = 1;
+      dotX = cancelX + cancelW;
+      okX = dotX + 1;
+    } else {
+      dotText = '';
+      okX = Math.max(cancelX + cancelW + 1, w - okW - 1);
+    }
+  }
+  const items = [{ ...cancel, type: 'button', x: cancelX, y: h - 1, bg: PALETTE.background }];
+  if (dotText) {
+    items.push({ id: dotId, type: 'text', x: dotX, y: h - 1, width: dotW, text: dotText, color: PALETTE.muted, bg: PALETTE.background });
+  }
+  items.push({ ...ok, type: 'button', x: okX, y: h - 1, bg: PALETTE.background });
+  return { items, cancelX, okX };
+}
+
+function buildMcpPickerModal(ctx, m, modalCloseBtn) {
   const {
     state,
     draw,
@@ -448,16 +493,32 @@ function buildMcpPickerModal(ctx, m) {
   };
 
   const borderCol = PALETTE.muted;
-  const cancelTxt = '[отмена]';
-  const cancelW = textWidth(cancelTxt);
-  const cancelX = Math.max(2, w - cancelW - 2);
+  const closeBtnFn = typeof modalCloseBtn === 'function' ? modalCloseBtn : makeDefaultCloseBtn;
   const applyTxt = m.busy ? '[сохранение…]' : '[применить]';
-  const applyW = textWidth(applyTxt);
-  const applyX = Math.max(2, w - applyW - 2);
+  const footerPair = modalFooterPair(
+    w,
+    h,
+    { id: 'mp-cancel', text: '[отмена]', disabled: Boolean(m.busy), label: 'отмена', onActivate: dismiss },
+    {
+      id: 'mp-apply',
+      text: applyTxt,
+      intent: 'success',
+      disabled: Boolean(m.busy) || !isChanged,
+      label: 'применить выбранные мсп',
+      onActivate: commitApply,
+    },
+    'mp-act-dot'
+  );
 
   const editAvailFull = '[изменить доступные мсп]';
   const editAvailShort = '[доступные мсп]';
-  const editAvailTxt = 3 + textWidth(editAvailFull) + 2 < applyX ? editAvailFull : editAvailShort;
+  const editAvailMin = '[настроить]';
+  const editAvailTxt =
+    2 + textWidth(editAvailFull) + 2 <= footerPair.cancelX
+      ? editAvailFull
+      : 2 + textWidth(editAvailShort) + 2 <= footerPair.cancelX
+        ? editAvailShort
+        : editAvailMin;
   const footLine = `выбрано: ${formatMcpSummary(m.draftMcps, pcDevicesList)}`;
 
   const leftItems = [];
@@ -513,6 +574,21 @@ function buildMcpPickerModal(ctx, m) {
     });
   }
 
+  const mpRefRight = Math.max(5, w - 8);
+  const mpRefBtn = actionButton('refresh', {
+    id: 'mp-ref',
+    x: 0,
+    y: 0,
+    room: Math.max(3, mpRefRight - 12),
+    onActivate: () => {
+      refreshMe?.(true);
+      refreshLocalMcps?.();
+    },
+  });
+  mpRefBtn.x = Math.max(2, mpRefRight - textWidth(mpRefBtn.text));
+  mpRefBtn.bg = PALETTE.background;
+  mpRefBtn.label = 'обновить список пк и мсп';
+
   const items = [
     {
       id: 'mp-box',
@@ -542,30 +618,20 @@ function buildMcpPickerModal(ctx, m) {
       text: '┴',
       color: borderCol,
     },
+    mpRefBtn,
     {
-      id: 'mp-ref',
-      type: 'button',
-      x: Math.max(2, cancelX - 4),
+      id: 'mp-hdr-dot',
+      type: 'text',
+      x: Math.max(5, w - 8),
       y: 0,
-      text: '[↻]',
+      width: 3,
+      text: ' · ',
+      color: PALETTE.muted,
       bg: PALETTE.background,
-      label: 'обновить список пк и мсп',
-      onActivate: () => {
-        refreshMe?.(true);
-        refreshLocalMcps?.();
-      },
     },
     {
-      id: 'mp-cancel',
-      type: 'button',
-      x: cancelX,
-      y: 0,
-      text: cancelTxt,
+      ...closeBtnFn('mp-close', w, dismiss),
       disabled: Boolean(m.busy),
-      intent: 'danger',
-      bg: PALETTE.background,
-      label: 'отмена',
-      onActivate: dismiss,
     },
     {
       id: 'mp-pc-scroll',
@@ -755,35 +821,25 @@ function buildMcpPickerModal(ctx, m) {
       color: PALETTE.muted,
       marquee: true,
     },
-    {
-      id: 'mp-edit-avail',
-      type: 'button',
-      x: 3,
-      y: h - 1,
-      text: editAvailTxt,
-      disabled: Boolean(m.busy),
-      bg: PALETTE.background,
-      label: 'открыть подключенные мсп на этом пк',
-      onActivate: () => {
-        openMcpModal?.({ returnToModal: m });
-      },
-    }
+    ...(2 + textWidth(editAvailTxt) + 1 <= footerPair.cancelX
+      ? [
+          {
+            id: 'mp-edit-avail',
+            type: 'button',
+            x: 2,
+            y: h - 1,
+            text: editAvailTxt,
+            disabled: Boolean(m.busy),
+            bg: PALETTE.background,
+            label: 'открыть подключенные мсп на этом пк',
+            onActivate: () => {
+              openMcpModal?.({ returnToModal: m });
+            },
+          },
+        ]
+      : []),
+    ...footerPair.items
   );
-
-  if (isChanged || m.busy) {
-    items.push({
-      id: 'mp-apply',
-      type: 'button',
-      x: applyX,
-      y: h - 1,
-      text: applyTxt,
-      intent: 'success',
-      disabled: Boolean(m.busy),
-      bg: PALETTE.background,
-      label: 'применить выбранные мсп',
-      onActivate: commitApply,
-    });
-  }
 
   return {
     id: 'modal-overlay',
@@ -800,7 +856,8 @@ function buildMcpPickerModal(ctx, m) {
 
 export function buildMcpModal(ctx, m, modalCloseBtn) {
   if (!m) return null;
-  if (m.kind === 'mcp-picker') return buildMcpPickerModal(ctx, m);
+  const closeBtnFn = typeof modalCloseBtn === 'function' ? modalCloseBtn : makeDefaultCloseBtn;
+  if (m.kind === 'mcp-picker') return buildMcpPickerModal(ctx, m, closeBtnFn);
   if (m.kind !== 'mcp-manager') return null;
   const { state, frame, draw, showNotice, getNative, refreshLocalMcps, refreshMe } = ctx;
   const native = getNative?.();
@@ -840,7 +897,7 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
       onDismiss: closeModal,
       items: [
         { id: 'mcp-box', type: 'box', x: 0, y: 0, width: naW, height: naH, title: 'подключенные мсп', color: PALETTE.muted },
-        modalCloseBtn('mcp-close', naW, closeModal),
+        closeBtnFn('mcp-close', naW, closeModal),
         ...naLines.map((line, idx) => ({
           id: `mcp-na-${idx}`,
           type: 'text',
@@ -887,7 +944,7 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
     const form = m.form || (m.form = makeEmptyForm());
     const isEdit = Boolean(form.previousName);
     const isHttp = form.transport === 'http';
-    const scrollH = Math.max(6, h - 6 - (m.error ? 1 : 0));
+    const scrollH = Math.max(6, h - 4 - (m.error ? 1 : 0));
     const contentW = Math.max(20, w - 6);
 
     const submitForm = async () => {
@@ -1105,7 +1162,31 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
 
     const saveTxt = m.busy ? '[сохранение…]' : '[сохранить]';
     const testTxt = '[проверить]';
-    const backTxt = '[назад]';
+    const formPair = modalFooterPair(
+      w,
+      h,
+      {
+        id: 'mcpf-back',
+        text: '[отмена]',
+        label: 'назад',
+        disabled: Boolean(m.busy),
+        onActivate: () => {
+          m.view = 'list';
+          m.form = null;
+          m.error = '';
+          delete testResults.__form__;
+          draw();
+        },
+      },
+      {
+        id: 'mcpf-save',
+        text: saveTxt,
+        intent: 'success',
+        disabled: Boolean(m.busy),
+        onActivate: submitForm,
+      },
+      'mcpf-act-dot'
+    );
     return {
       id: 'modal-overlay',
       type: 'overlay',
@@ -1125,11 +1206,10 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
           height: h,
           title: fitText(isEdit ? `мсп · ${form.previousName}` : 'новый мсп', Math.max(10, w - 10), true),
           color: PALETTE.muted,
-          dividers: [h - 3],
         },
-        modalCloseBtn('mcpf-close', w, closeModal),
+        closeBtnFn('mcpf-close', w, closeModal),
         ...(m.error ? [{
-          id: 'mcpf-error', type: 'text', x: 3, y: h - 4, width: innerW,
+          id: 'mcpf-error', type: 'text', x: 3, y: h - 2, width: innerW,
           text: fitText(m.error, innerW, true), color: PALETTE.negative,
         }] : []),
         {
@@ -1143,46 +1223,28 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
           contentRows: Math.max(scrollH, cy + 1),
           items: formItems,
         },
-        {
-          id: 'mcpf-save',
-          type: 'button',
-          x: 3,
-          y: h - 2,
-          text: saveTxt,
-          disabled: Boolean(m.busy),
-          onActivate: submitForm,
-        },
-        {
-          id: 'mcpf-test',
-          type: 'button',
-          x: 4 + textWidth(saveTxt),
-          y: h - 2,
-          text: testTxt,
-          disabled: Boolean(m.busy),
-          onActivate: () => runTest(buildConfigFromForm(form), '__form__'),
-        },
-        {
-          id: 'mcpf-back',
-          type: 'button',
-          x: 5 + textWidth(saveTxt) + textWidth(testTxt),
-          y: h - 2,
-          text: backTxt,
-          disabled: Boolean(m.busy),
-          onActivate: () => {
-            m.view = 'list';
-            m.form = null;
-            m.error = '';
-            delete testResults.__form__;
-            draw();
-          },
-        },
+        ...(2 + textWidth(testTxt) + 1 <= formPair.cancelX
+          ? [
+              {
+                id: 'mcpf-test',
+                type: 'button',
+                x: 2,
+                y: h - 1,
+                text: testTxt,
+                bg: PALETTE.background,
+                disabled: Boolean(m.busy),
+                onActivate: () => runTest(buildConfigFromForm(form), '__form__'),
+              },
+            ]
+          : []),
+        ...formPair.items,
       ],
     };
   }
 
   // ==================== VIEW 3: JSON IMPORT ====================
   if (view === 'import') {
-    const taH = Math.max(6, h - 9);
+    const taH = Math.max(6, h - 6 - (m.error ? 1 : 0));
     const submitImport = async () => {
       if (m.busy) return;
       m.busy = true;
@@ -1205,7 +1267,29 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
 
     const impTxt = m.busy ? '[импорт…]' : '[импортировать]';
     const loadCurTxt = '[текущий конфиг]';
-    const backTxt = '[назад]';
+    const impPair = modalFooterPair(
+      w,
+      h,
+      {
+        id: 'mcpi-back',
+        text: '[отмена]',
+        label: 'назад',
+        disabled: Boolean(m.busy),
+        onActivate: () => {
+          m.view = 'list';
+          m.error = '';
+          draw();
+        },
+      },
+      {
+        id: 'mcpi-go',
+        text: impTxt,
+        intent: 'success',
+        disabled: Boolean(m.busy),
+        onActivate: submitImport,
+      },
+      'mcpi-act-dot'
+    );
 
     const items = [
       {
@@ -1217,9 +1301,8 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
         height: h,
         title: fitText('вставить json конфиг мсп', Math.max(10, w - 10), true),
         color: PALETTE.muted,
-        dividers: [h - 3],
       },
-      modalCloseBtn('mcpi-close', w, closeModal),
+      closeBtnFn('mcpi-close', w, closeModal),
       {
         id: 'mcpi-hint',
         type: 'text',
@@ -1248,28 +1331,20 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
         id: 'mcpi-err',
         type: 'text',
         x: 3,
-        y: h - 4,
+        y: h - 2,
         width: innerW,
         text: fitText(m.error, innerW, true),
         color: PALETTE.amber,
       });
     }
-    items.push(
-      {
-        id: 'mcpi-go',
-        type: 'button',
-        x: 3,
-        y: h - 2,
-        text: impTxt,
-        disabled: Boolean(m.busy),
-        onActivate: submitImport,
-      },
-      {
+    if (2 + textWidth(loadCurTxt) + 1 <= impPair.cancelX) {
+      items.push({
         id: 'mcpi-cur',
         type: 'button',
-        x: 4 + textWidth(impTxt),
-        y: h - 2,
+        x: 2,
+        y: h - 1,
         text: loadCurTxt,
+        bg: PALETTE.background,
         disabled: Boolean(m.busy),
         onActivate: async () => {
           try {
@@ -1282,21 +1357,9 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
             draw();
           }
         },
-      },
-      {
-        id: 'mcpi-back',
-        type: 'button',
-        x: 5 + textWidth(impTxt) + textWidth(loadCurTxt),
-        y: h - 2,
-        text: backTxt,
-        disabled: Boolean(m.busy),
-        onActivate: () => {
-          m.view = 'list';
-          m.error = '';
-          draw();
-        },
-      }
-    );
+      });
+    }
+    items.push(...impPair.items);
 
     return {
       id: 'modal-overlay',
@@ -1560,7 +1623,7 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
         id: 'mcp-plugin-cancel', text: '[отмена]',
         onActivate: () => { m.removePlugin = null; draw(); },
       }, {
-        id: 'mcp-plugin-confirm', text: '[удалить]',
+        id: 'mcp-plugin-confirm', text: '[удалить]', intent: 'danger',
         onActivate: () => runAction(async () => {
           m.removePlugin = null;
           await ctx.pluginRuntime.removeLocal(id);
@@ -1571,7 +1634,7 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
         id: 'mcp-plugin-disable-' + id, text: '[выключить плагин]',
         onActivate: () => runAction(() => ctx.pluginRuntime.setEnabled(id, false)),
       }, {
-        id: 'mcp-plugin-remove-' + id, text: '[удалить плагин]',
+        id: 'mcp-plugin-remove-' + id, text: '[удалить плагин]', intent: 'danger',
         onActivate: () => { m.removePlugin = { id, sha256 }; draw(); },
       }]);
     }
@@ -1583,9 +1646,13 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
     : `локальных мсп: ${servers.length} · ${devLabel}`;
 
   const backToPickerTxt = '[← к выбору]';
-  const fileBtnX = 5 + textWidth(addTxt) + textWidth(pasteTxt);
-  const backBtnX = w - textWidth(backToPickerTxt) - 3;
-  const showBackBtn = Boolean(m.returnToModal) && backBtnX > fileBtnX + textWidth(fileTxt) + 1;
+  const addX = 2;
+  const dot1X = addX + textWidth(addTxt);
+  const pasteX = dot1X + 3;
+  const dot2X = pasteX + textWidth(pasteTxt);
+  const fileBtnX = dot2X + 3;
+  const backBtnX = w - textWidth(backToPickerTxt) - 2;
+  const showBackBtn = Boolean(m.returnToModal) && backBtnX > fileBtnX + textWidth(fileTxt) + 2;
 
   const modalItems = [
     {
@@ -1598,7 +1665,7 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
       title: 'подключенные мсп',
       color: PALETTE.muted,
     },
-    { ...modalCloseBtn('mcp-close', w, closeModal), x: w - 6, y: 0, disabled: Boolean(m.busy) },
+    { ...closeBtnFn('mcp-close', w, closeModal), x: Math.max(2, w - 5), y: 0, disabled: Boolean(m.busy) },
     {
       id: 'mcp-sub',
       type: 'text',
@@ -1622,7 +1689,7 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
     {
       id: 'mcp-add',
       type: 'button',
-      x: 3,
+      x: addX,
       y: h - 1,
       bg: PALETTE.background,
       text: addTxt,
@@ -1637,9 +1704,19 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
       },
     },
     {
+      id: 'mcp-dot-1',
+      type: 'text',
+      x: dot1X,
+      y: h - 1,
+      width: 3,
+      text: ' · ',
+      color: PALETTE.muted,
+      bg: PALETTE.background,
+    },
+    {
       id: 'mcp-paste',
       type: 'button',
-      x: 4 + textWidth(addTxt),
+      x: pasteX,
       y: h - 1,
       bg: PALETTE.background,
       text: pasteTxt,
@@ -1651,6 +1728,16 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
         draw();
         setTimeout(() => frame.focus('mcpi-ta'), 0);
       },
+    },
+    {
+      id: 'mcp-dot-2',
+      type: 'text',
+      x: dot2X,
+      y: h - 1,
+      width: 3,
+      text: ' · ',
+      color: PALETTE.muted,
+      bg: PALETTE.background,
     },
     {
       id: 'mcp-file',

@@ -31,12 +31,12 @@ function menuOptionLabel(menu, option, held = false) {
 }
 
 const BOX_GLYPHS = new Set([
-  '─', '━', '│', '┃', '┆',
+  '─', '━', '│', '┃', '┆', '┄',
   '┌', '┐', '└', '┘',
   '╭', '╮', '╯', '╰',
   '├', '┤', '┬', '┴', '┼',
   '═', '║',
-  '−', '□', '❐', '×',
+  '−', '□', '❐', '×', '↻', '⌕', '‖', '▸', '▾', '■',
 ]);
 
 const INPUT_GLYPHS = ['░', ...STATUS_GLYPHS, ...[...BOX_GLYPHS].filter(g => g >= '─' && g <= '╿')];
@@ -84,12 +84,16 @@ function drawBoxGlyph(c, g, px, py, cw, ch, color, alpha, gapLevel) {
   const y1 = py + ch - gy;
   const r = Math.max(1, Math.min(x1 - cx, cx - x0, y1 - cy, cy - y0));
 
+  const prevFill = c.fillStyle;
+  const prevCap = c.lineCap;
+  const prevJoin = c.lineJoin;
   c.globalAlpha = alpha;
   c.strokeStyle = color;
   c.lineWidth = lw;
   c.lineCap = 'butt';
   c.lineJoin = 'miter';
   c.beginPath();
+  let filled = false;
 
   switch (g) {
     case '─':
@@ -102,6 +106,15 @@ function drawBoxGlyph(c, g, px, py, cw, ch, color, alpha, gapLevel) {
       c.moveTo(cx, y0);
       c.lineTo(cx, y1);
       break;
+    case '┄': {
+      const segment = cw * 0.3;
+      for (let i = 0; i < 2; i++) {
+        const mid = px + cw * (0.25 + i * 0.5);
+        c.moveTo(mid - segment / 2, cy);
+        c.lineTo(mid + segment / 2, cy);
+      }
+      break;
+    }
     case '┆': {
       const span = Math.max(3, ch);
       const seg = Math.max(1.5, span / 5);
@@ -234,8 +247,75 @@ function drawBoxGlyph(c, g, px, py, cw, ch, color, alpha, gapLevel) {
       c.lineTo(cx - d, cy + d);
       break;
     }
+    case '↻': {
+      const d = Math.max(2.6, Math.min(cw * 0.36, ch * 0.24));
+      const startAngle = Math.PI * 0.2;
+      const endAngle = Math.PI * 1.75;
+      const ax = cx + d * Math.cos(endAngle);
+      const ay = cy + d * Math.sin(endAngle);
+      const ah = Math.max(2.4, d * 0.65);
+      c.lineCap = 'round';
+      c.lineJoin = 'round';
+      c.arc(cx, cy, d, startAngle, endAngle, false);
+      c.moveTo(ax - ah, ay);
+      c.lineTo(ax, ay);
+      c.lineTo(ax, ay - ah);
+      break;
+    }
+    case '⌕': {
+      const d = Math.max(2.5, Math.min(cw * 0.36, ch * 0.24));
+      const lr = Math.max(1.8, d * 0.72);
+      const lx = cx - d * 0.26;
+      const ly = cy - d * 0.26;
+      c.lineCap = 'round';
+      c.arc(lx, ly, lr, 0, Math.PI * 2);
+      c.moveTo(lx + lr * Math.SQRT1_2, ly + lr * Math.SQRT1_2);
+      c.lineTo(cx + d * 0.95, cy + d * 0.95);
+      break;
+    }
+    case '‖': {
+      const d = Math.max(2.5, Math.min(cw * 0.34, ch * 0.24));
+      const sep = Math.max(1.5, Math.round(cw * 0.19));
+      c.moveTo(cx - sep, cy - d * 0.95);
+      c.lineTo(cx - sep, cy + d * 0.95);
+      c.moveTo(cx + sep, cy - d * 0.95);
+      c.lineTo(cx + sep, cy + d * 0.95);
+      break;
+    }
+    case '▸': {
+      const d = Math.max(2.5, Math.min(cw * 0.34, ch * 0.22));
+      c.fillStyle = color;
+      c.moveTo(cx - d * 0.72, cy - d * 0.95);
+      c.lineTo(cx + d * 0.88, cy);
+      c.lineTo(cx - d * 0.72, cy + d * 0.95);
+      c.closePath();
+      c.fill();
+      filled = true;
+      break;
+    }
+    case '▾': {
+      const d = Math.max(2.5, Math.min(cw * 0.34, ch * 0.22));
+      c.fillStyle = color;
+      c.moveTo(cx - d * 0.95, cy - d * 0.65);
+      c.lineTo(cx + d * 0.95, cy - d * 0.65);
+      c.lineTo(cx, cy + d * 0.85);
+      c.closePath();
+      c.fill();
+      filled = true;
+      break;
+    }
+    case '■': {
+      const side = Math.max(4, Math.min(cw - 3, Math.round(ch * 0.34)));
+      c.fillStyle = color;
+      c.fillRect(Math.round(cx - side / 2), Math.round(cy - side / 2), side, side);
+      filled = true;
+      break;
+    }
   }
-  c.stroke();
+  if (!filled) c.stroke();
+  c.fillStyle = prevFill;
+  c.lineCap = prevCap;
+  c.lineJoin = prevJoin;
 }
 
 // Alternate tips and inner corners of an upright five-pointed star.
@@ -566,6 +646,9 @@ export class FrameMono {
     this.disposed = false;
     this.inputUnderlines = [];
     this.overlayScrim = null;
+    this._overlayActive = false;
+    this._prevFocusBeforeOverlay = null;
+    this._overlayInertNodes = new Set();
     this._laidOutStart = 0;
     this._laidOutEnd = 0;
     this._selStartRow = 0;
@@ -1038,7 +1121,7 @@ export class FrameMono {
     const clipW = item.marqueeWidth ?? item.width;
     if (!clipW || clipW < 2) return false;
     const txt = this.marqueeText(item);
-    if (!txt || /^[\s─━═│┃┆╭╮╰╯┌┐└┘├┤┬┴┼]+$/.test(txt)) return false;
+    if (!txt || /^[\s─━═│┃┆┄╭╮╰╯┌┐└┘├┤┬┴┼]+$/.test(txt)) return false;
     return textWidth(txt) > clipW;
   }
 
@@ -1156,6 +1239,7 @@ export class FrameMono {
       if (
         (t === 'button' || t === 'link' || t === 'menu' || t === 'input' || t === 'textarea') &&
         !i.disabled &&
+        !this.nodes.get(i.id)?.el?.inert &&
         (includeHoverOnly || this.isItemHoverVisible(i)) &&
         y >= i.y &&
         y < i.y + (i.height ?? 1) &&
@@ -1704,6 +1788,19 @@ export class FrameMono {
       const { startRow, endRow } = this.visibleRowBounds(24);
       this.reconcileVirtualNodes(startRow, endRow);
     } else {
+      const hasOverlayNext = this.items.some((it) => it.type === 'overlay');
+      if (hasOverlayNext && !this._overlayActive) {
+        const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+        this._prevFocusBeforeOverlay =
+          activeEl && activeEl !== document.body && !activeEl.closest?.('.fm-overlay-box')
+            ? activeEl
+            : null;
+      } else if (!hasOverlayNext && this._overlayActive) {
+        for (const node of this._overlayInertNodes) {
+          if (node.isConnected) node.inert = false;
+        }
+        this._overlayInertNodes.clear();
+      }
       for (const [id, entry] of this.nodes) {
         if (!ids.has(id)) {
           entry.view?.dispose();
@@ -1716,6 +1813,7 @@ export class FrameMono {
         }
       }
       for (const item of this.items) this.reconcile(item);
+      this.syncOverlayState();
     }
     this.paint();
     return this;
@@ -1842,6 +1940,13 @@ export class FrameMono {
         if (this.hoveredGroup && this.hoveredGroup === entry.item.hoverGroup) this.hoveredGroup = null;
         if (this.marqueeId === item.id) this.setMarqueeTarget(null);
         this.paint();
+      });
+      el.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 || entry.item.disabled) return;
+        if (['button', 'link', 'menu'].includes(entry.item.type)) {
+          this.pressed = { id: item.id };
+          this.paint();
+        }
       });
       el.addEventListener('click', (e) => {
         const current = entry.item;
@@ -1978,7 +2083,7 @@ export class FrameMono {
       if (el.getAttribute('src') !== nextSrc || forceReload) el.src = nextSrc;
       Object.assign(el.style, {
         visibility: item.hidden ? 'hidden' : 'visible',
-        opacity: item.hidden ? '0' : item.inactive ? '0.7' : '1',
+        opacity: item.hidden ? '0' : item.inactive ? '0.5' : '1',
         pointerEvents: item.hidden || item.inactive ? 'none' : 'auto',
         zIndex: item.hidden ? '-1' : '5',
         border: '0',
@@ -2189,11 +2294,38 @@ export class FrameMono {
     view.buttonColor = item.buttonColor ?? this.buttonColor;
     if (view.columns !== item.width || view.rows !== item.height) view.resizeGrid(item.width, item.height, true);
     view.render(item.items);
-    // Keep the header action above the activation shield and outside the inert content.
-    const action = view.nodes.get(item.actionId)?.el;
-    if (action && action.parentNode !== el) {
-      action.classList.add('fm-pane-action');
-      el.append(action);
+    if (item.locked && view.menu) view.closeMenu();
+    // Keep header and border actions above the activation shield and outside inert content.
+    const promoted = new Set();
+    const promoteById = (id) => {
+      if (!id) return;
+      const actionEl = view.nodes.get(id)?.el;
+      if (actionEl) promoted.add(actionEl);
+    };
+    promoteById(item.actionId);
+    if (!item.locked) {
+      if (Array.isArray(item.actionIds)) {
+        for (const id of item.actionIds) promoteById(id);
+      }
+      const bottomY = item.height - 1;
+      for (const node of view.nodes.values()) {
+        const child = node?.item;
+        if (!child || !node.el) continue;
+        if (!['button', 'link', 'menu'].includes(child.type)) continue;
+        const y = child.y ?? 0;
+        if (y <= 1 || y === bottomY) promoted.add(node.el);
+      }
+    }
+    for (const child of Array.from(el.children)) {
+      if (!child.classList.contains('fm-pane-action') || promoted.has(child)) continue;
+      child.classList.remove('fm-pane-action');
+      view.layer.append(child);
+    }
+    for (const action of promoted) {
+      if (action.parentNode !== el) {
+        action.classList.add('fm-pane-action');
+        el.append(action);
+      }
     }
   }
 
@@ -2235,7 +2367,7 @@ export class FrameMono {
     }
     entry.item = item;
     const { el, view, scrim } = entry;
-    const scrimTopRows = Number(item.scrimTopRows ?? 0);
+    const scrimTopRows = Math.max(0, Number(item.scrimTopRows ?? 0) || 0);
     scrim.style.top = scrimTopRows > 0 ? scrimTopRows * this.cellHeight + 'px' : '0';
     Object.assign(el.style, {
       left: item.x * this.cellWidth + 'px',
@@ -2249,6 +2381,67 @@ export class FrameMono {
       view.resizeGrid(cols, rows);
     }
     view.render(item.items ?? []);
+  }
+
+  syncOverlayState() {
+    if (this.scrollHost) return;
+    let activeOverlay = null;
+    for (const entry of this.nodes.values()) {
+      if (entry.isOverlay) {
+        activeOverlay = entry;
+        break;
+      }
+    }
+    if (activeOverlay) {
+      this._overlayActive = true;
+      const keepIds = new Set(
+        Array.isArray(activeOverlay.item?.keepInteractiveIds)
+          ? activeOverlay.item.keepInteractiveIds
+          : []
+      );
+      for (const node of this.element.querySelectorAll('.fm-node, .fm-scroll, .fm-pane-activate')) {
+        if (node.closest('.fm-overlay-box')) continue;
+        const id = node.dataset?.fmId;
+        if (id && keepIds.has(id)) {
+          if (this._overlayInertNodes.has(node)) {
+            node.inert = false;
+            this._overlayInertNodes.delete(node);
+          }
+          continue;
+        }
+        if (!node.inert) {
+          node.inert = true;
+          this._overlayInertNodes.add(node);
+        }
+      }
+      if (this.hovered && this.nodes.get(this.hovered)?.el?.inert) {
+        this.hovered = null;
+        this.hoveredGroup = null;
+      }
+      if (typeof document !== 'undefined' && !document.activeElement?.closest?.('.fm-overlay-box')) {
+        const focusTarget =
+          activeOverlay.el.querySelector(
+            'input.fm-node:not([disabled]):not([inert]), textarea.fm-node:not([disabled]):not([inert])'
+          ) ||
+          activeOverlay.el.querySelector(
+            'button.fm-node:not([disabled]):not([inert]), a.fm-node:not([inert])'
+          );
+        if (focusTarget && typeof focusTarget.focus === 'function') {
+          focusTarget.focus({ preventScroll: true });
+        }
+      }
+    } else if (this._overlayActive) {
+      this._overlayActive = false;
+      for (const node of this._overlayInertNodes) {
+        if (node.isConnected) node.inert = false;
+      }
+      this._overlayInertNodes.clear();
+      const prev = this._prevFocusBeforeOverlay;
+      this._prevFocusBeforeOverlay = null;
+      if (prev && prev.isConnected && typeof prev.focus === 'function') {
+        prev.focus({ preventScroll: true });
+      }
+    }
   }
 
   scrollByWheel(event) {
@@ -2895,6 +3088,12 @@ export class FrameMono {
     }
 
     menu.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        this.closeMenu(true);
+        return;
+      }
       if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
       e.preventDefault();
       const buttons = [...listEl.querySelectorAll('button:not(:disabled)')];
@@ -2908,7 +3107,10 @@ export class FrameMono {
             : (i + (e.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
       buttons[next].focus();
     });
-    this.element.append(menu);
+    const menuHost = trigger?.classList?.contains('fm-pane-action') && trigger.parentElement
+      ? trigger.parentElement
+      : this.element;
+    menuHost.append(menu);
     this.menu = menu;
     this.menuInfo = info;
     ACTIVE_MENU_VIEWS.add(this);
@@ -3250,6 +3452,7 @@ export class FrameMono {
           color: isPlaceholder ? item.placeholderColor ?? p.placeholder ?? '#866e98' : color,
           alpha: (item.alpha ?? 1) * (item.disabled ? (isInteractiveButton ? 0.65 : 0.42) : 1),
           bg: item.bg ?? (item.type === 'input' && p.surface && p.surface !== p.background ? p.surface : undefined),
+          bold: Boolean(item.bold),
         });
         if (held && ['button', 'menu', 'link'].includes(item.type)) this.emboldenButton(item.x, item.y + i, line);
         if (item.type === 'menu' && item.id === this.menuId && i === 0) {
@@ -3467,7 +3670,7 @@ export class FrameMono {
           c.fillText(g, cx, midY);
           if (cell.embolden || cell.bold) {
             c.strokeStyle = color;
-            c.lineWidth = cell.embolden ? 0.6 : 0.35;
+            c.lineWidth = cell.embolden ? 0.6 : 0.55;
             c.lineJoin = 'round';
             c.strokeText(g, cx, midY);
           }
@@ -3476,7 +3679,7 @@ export class FrameMono {
           c.fillText(g, x * cw, midY, cellPxW);
           if (cell.embolden || cell.bold) {
             c.strokeStyle = color;
-            c.lineWidth = cell.embolden ? 0.6 : 0.35;
+            c.lineWidth = cell.embolden ? 0.6 : 0.55;
             c.lineJoin = 'round';
             c.strokeText(g, x * cw, midY, cellPxW);
           }
@@ -3597,6 +3800,9 @@ export class FrameMono {
     this.element.removeEventListener('keydown', this.onKey);
     this.element.remove();
     this.nodes.clear();
+    this._overlayInertNodes.clear();
+    this._prevFocusBeforeOverlay = null;
+    this._overlayActive = false;
     this.disposed = true;
   }
 }

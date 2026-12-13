@@ -233,19 +233,22 @@ test('MCP manager uses the frame and keeps chat and picker selections separate',
       return { mcps: data.mcps };
     },
   };
-  const render = () => buildMcpModal(ctx, manager, id => ({ id, type: 'button', text: '[X]' }));
+  const render = () => buildMcpModal(ctx, manager, (id, w) => ({ id, type: 'button', x: Math.max(2, w - 5), y: 0, text: '[×]' }));
   const toggle = () => render().items.find(i => i.id === 'mcp-scroll').items.find(i => i.id === 'mcp-builtin-toggle-plugins');
   for (const cols of [48, 88]) {
     state.cols = cols;
     const { items, width, height } = render();
     assert.equal(items.find(i => i.id === 'mcp-sub').y, 1);
-    assert.equal(items.find(i => i.id === 'mcp-close').x, width - 6);
+    assert.equal(items.find(i => i.id === 'mcp-close').x, width - 5);
     const footer = items.filter(i => i.y === height - 1);
-    assert.equal(footer.length, 3);
+    const footerButtons = footer.filter(i => i.type === 'button');
+    const footerDots = footer.filter(i => i.type === 'text' && i.text === ' · ');
+    assert.equal(footerButtons.length, 3);
+    assert.equal(footerDots.length, 2);
     let end = 0;
-    for (const button of footer) {
-      assert.ok(button.x > end);
-      end = button.x + button.text.length;
+    for (const part of footer) {
+      assert.ok(part.x >= end);
+      end = part.x + part.text.length;
       assert.ok(end < width);
     }
     assert.equal(items.find(i => i.id === 'mcp-box').title, 'подключенные мсп');

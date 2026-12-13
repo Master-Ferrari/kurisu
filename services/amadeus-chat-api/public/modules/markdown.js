@@ -541,11 +541,11 @@ export function extractExplorerLinks(rawText, ws, pcMount = null) {
 
 export function alertStyleFor(alertType) {
   const t = String(alertType || 'NOTE').toUpperCase();
-  if (t === 'TIP') return { label: '✦ СОВЕТ', color: PALETTE.green };
-  if (t === 'IMPORTANT') return { label: '◈ ВАЖНО', color: PALETTE.light };
-  if (t === 'WARNING') return { label: '▲ ВНИМАНИЕ', color: PALETTE.amber };
-  if (t === 'CAUTION') return { label: '✕ ОСТОРОЖНО', color: PALETTE.negative };
-  return { label: 'ℹ ЗАМЕТКА', color: PALETTE.light };
+  if (t === 'TIP') return { label: '✦ совет', color: PALETTE.green };
+  if (t === 'IMPORTANT') return { label: '◈ важно', color: PALETTE.light };
+  if (t === 'WARNING') return { label: '▲ внимание', color: PALETTE.amber };
+  if (t === 'CAUTION') return { label: '✕ осторожно', color: PALETTE.negative };
+  return { label: 'ℹ заметка', color: PALETTE.light };
 }
 
 export function highlightRunsForSearch(runs, searchHighlight, rowY) {
@@ -1034,7 +1034,7 @@ export function renderMarkdownBlocksToItems(
           x: bodyX,
           y,
           width: bodyW,
-          text: fitText(`🖼 ${b.alt || b.src || 'изображение'}`, bodyW, true),
+          text: fitText(`⊞ ${b.alt || b.src || 'изображение'}`, bodyW, true),
           color: PALETTE.muted,
         });
         y++;
@@ -1057,19 +1057,33 @@ export function renderMarkdownBlocksToItems(
       });
     } else if (b.kind === 'alert') {
       const st = alertStyleFor(b.alertType);
-      const aW = Math.max(8, bodyW - 2);
+      const alertW = Math.min(bodyW, Math.max(10, bodyW - 1));
+      const aW = Math.max(8, alertW - 2);
+      const labelText = fitText(st.label, Math.max(1, alertW - 5), true);
+      const headW = 3 + textWidth(labelText);
+      const ruleW = Math.max(0, alertW - headW);
       pushRail(`${idPrefix}-al-rh-${bIdx}`);
       items.push({
         id: `${idPrefix}-al-h-${bIdx}`,
         type: 'rich',
         x: bodyX,
         y,
-        width: bodyW,
+        width: headW,
         runs: [
-          { text: '┃ ', decoration: true, color: st.color, bold: true },
-          { text: st.label, color: st.color, bold: true },
+          { text: '╭─ ', decoration: true, color: st.color },
+          { text: labelText, color: st.color, bold: true },
         ],
       });
+      if (ruleW > 0) {
+        items.push({
+          id: `${idPrefix}-al-hr-${bIdx}`,
+          type: 'rich',
+          x: bodyX + headW,
+          y,
+          width: ruleW,
+          runs: [{ text: ruleW > 1 ? ' ' + '─'.repeat(ruleW - 1) : '─', decoration: true, color: st.color }],
+        });
+      }
       y++;
       b.lines.forEach((al, ai) => {
         const tmpLinks = [];
@@ -1077,7 +1091,7 @@ export function renderMarkdownBlocksToItems(
         tmpLinks.forEach(collectLink);
         const wrapped = wrapRichRuns(runs, aW);
         wrapped.forEach((rLine, li) => {
-          const finalRuns = [{ text: '┃ ', decoration: true, color: st.color }, ...highlightRunsForSearch(rLine, searchHighlight, y)];
+          const finalRuns = [{ text: '│ ', decoration: true, color: st.color }, ...highlightRunsForSearch(rLine, searchHighlight, y)];
           pushRail(`${idPrefix}-al-r-${bIdx}-${ai}-${li}`);
           items.push({
             id: `${idPrefix}-al-${bIdx}-${ai}-${li}`,
@@ -1091,6 +1105,16 @@ export function renderMarkdownBlocksToItems(
           y++;
         });
       });
+      pushRail(`${idPrefix}-al-rb-${bIdx}`);
+      items.push({
+        id: `${idPrefix}-al-b-${bIdx}`,
+        type: 'rich',
+        x: bodyX,
+        y,
+        width: alertW,
+        runs: [{ text: '╰' + '─'.repeat(Math.max(1, alertW - 1)), decoration: true, color: st.color }],
+      });
+      y++;
     } else if (b.kind === 'quote') {
       const qW = Math.max(8, bodyW - 2);
       b.lines.forEach((ql, qi) => {
@@ -1099,7 +1123,7 @@ export function renderMarkdownBlocksToItems(
         tmpLinks.forEach(collectLink);
         const wrapped = wrapRichRuns(runs, qW);
         wrapped.forEach((rLine, li) => {
-          const finalRuns = [{ text: '┃ ', decoration: true, color: PALETTE.dim }, ...highlightRunsForSearch(rLine, searchHighlight, y)];
+          const finalRuns = [{ text: '│ ', decoration: true, color: PALETTE.dim }, ...highlightRunsForSearch(rLine, searchHighlight, y)];
           pushRail(`${idPrefix}-q-r-${bIdx}-${qi}-${li}`);
           items.push({
             id: `${idPrefix}-q-${bIdx}-${qi}-${li}`,
@@ -1155,9 +1179,9 @@ export function renderMarkdownBlocksToItems(
         widths[maxI]--;
         sumW--;
       }
-      const topBorder = '┌' + widths.map((w) => '─'.repeat(w + 2)).join('┬') + '┐';
+      const topBorder = '╭' + widths.map((w) => '─'.repeat(w + 2)).join('┬') + '╮';
       const midBorder = '├' + widths.map((w) => '─'.repeat(w + 2)).join('┼') + '┤';
-      const botBorder = '└' + widths.map((w) => '─'.repeat(w + 2)).join('┴') + '┘';
+      const botBorder = '╰' + widths.map((w) => '─'.repeat(w + 2)).join('┴') + '╯';
       const tableW = Math.min(bodyW, textWidth(topBorder));
       const tableBg = undefined;
       const tableBorderColor = PALETTE.dim;

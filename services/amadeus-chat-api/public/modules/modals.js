@@ -1,5 +1,6 @@
 import { openWebLink } from './web-links.js';
 import { fitText, textWidth, wrapWords } from '/app/framemono/index.js';
+import { actionButton } from './ui-actions.js';
 import { modelPicker, selectedEffort, modelsForEngine } from './model-selection.js';
 import {
   findWorkspaceDevice,
@@ -283,10 +284,9 @@ export function buildChatSettingsCardItems(
     items.push({
       id: id('close'),
       type: 'button',
-      x: offsetX + w - 4,
+      x: offsetX + w - 5,
       y: offsetY,
-      text: '[X]',
-      intent: 'danger',
+      text: '[×]',
       bg: PALETTE.background,
       label: 'закрыть окно',
       onActivate: () => {
@@ -432,12 +432,42 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     type: 'button',
     x: Math.max(2, w - 5),
     y: 0,
-    text: '[X]',
-    intent: 'danger',
+    text: '[×]',
     bg: PALETTE.background,
     label: 'закрыть',
     onActivate: onClose,
   });
+
+  const modalFooterPair = (w, h, cancel, ok, dotId = 'm-act-dot') => {
+    const okW = textWidth(ok.text);
+    const cancelW = textWidth(cancel.text);
+    let okX = Math.max(2, w - okW - 2);
+    let dotX = okX - 3;
+    let cancelX = dotX - cancelW;
+    let dotText = ' · ';
+    let dotW = 3;
+    if (cancelX < 2) {
+      cancelX = 2;
+      if (cancelX + cancelW + 3 + okW <= w - 1) {
+        dotX = cancelX + cancelW;
+        okX = dotX + 3;
+      } else if (cancelX + cancelW + 1 + okW <= w - 1) {
+        dotText = '·';
+        dotW = 1;
+        dotX = cancelX + cancelW;
+        okX = dotX + 1;
+      } else {
+        dotText = '';
+        okX = Math.max(cancelX + cancelW + 1, w - okW - 1);
+      }
+    }
+    const res = [{ ...cancel, type: 'button', x: cancelX, y: h - 1, bg: PALETTE.background }];
+    if (dotText) {
+      res.push({ id: dotId, type: 'text', x: dotX, y: h - 1, width: dotW, text: dotText, color: PALETTE.muted, bg: PALETTE.background });
+    }
+    res.push({ ...ok, type: 'button', x: okX, y: h - 1, bg: PALETTE.background });
+    return res;
+  };
 
   const diffsOverlay = buildDiffsModal(ctx, m, modalCloseBtn);
   if (diffsOverlay) return diffsOverlay;
@@ -468,7 +498,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       if (m.busy) return;
       const target = (m.target || '').trim();
       if (!target) {
-        m.error = 'введи логин telegram';
+        m.error = 'введи логин Telegram';
         m.canRequestAccess = false;
         m.info = '';
         draw();
@@ -521,7 +551,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         } else {
           m.accessSent = true;
           m.canRequestAccess = false;
-          m.info = res.message || 'запрос отправлен админам в telegram.';
+          m.info = res.message || 'запрос отправлен админам в Telegram.';
         }
         draw();
       } catch (err) {
@@ -535,7 +565,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       if (m.busy) return;
       const code = (m.code || '').trim();
       if (!code) {
-        m.error = 'вставь код из telegram';
+        m.error = 'вставь код из Telegram';
         draw();
         setTimeout(() => frame.focus('lc-input'), 0);
         return;
@@ -574,7 +604,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         y: 0,
         width: w,
         height: h,
-        title: step === 'target' ? 'вход' : 'код из telegram',
+        title: step === 'target' ? 'вход' : 'код из Telegram',
         color: PALETTE.muted,
       },
       modalCloseBtn('lc-close', w),
@@ -582,7 +612,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
 
     if (step === 'target') {
       items.push(
-        { id: 'lc-lbl', type: 'text', x: 3, y: 2, width: innerW, text: 'логин telegram:', color: PALETTE.muted },
+        { id: 'lc-lbl', type: 'text', x: 3, y: 2, width: innerW, text: 'логин Telegram:', color: PALETTE.muted },
         {
           id: 'lc-target',
           type: 'input',
@@ -591,7 +621,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
           width: innerW,
           value: m.target || '',
           placeholder: '@username',
-          label: 'логин telegram',
+          label: 'логин Telegram',
           maxLength: 80,
           onInput: (v) => {
             m.target = v;
@@ -696,7 +726,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       y,
       width: w,
       height: h,
-      label: step === 'target' ? 'вход в amadeus' : 'код из telegram',
+      label: step === 'target' ? 'вход в Amadeus' : 'код из Telegram',
       onDismiss: () => {
         if (m.busy) return;
         state.modal = null;
@@ -772,16 +802,16 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const items = [
       { id: 'ad-box', type: 'box', x: 0, y: 0, width: w, height: h, title: fitText(a.name || 'файл', w - 10, true), color: PALETTE.muted },
       modalCloseBtn('ad-close', w),
-      { id: 'ad-meta', type: 'text', x: 2, y: 2, width: w - 4, text: metaLine, color: PALETTE.muted, marquee: true },
+      { id: 'ad-meta', type: 'text', x: 3, y: 2, width: w - 6, text: metaLine, color: PALETTE.muted, marquee: false },
     ];
 
     if (isMedia) {
       items.push({
         id: 'ad-media',
         type: a.kind === 'video' ? 'video' : 'image',
-        x: 2,
+        x: 3,
         y: 4,
-        width: w - 4,
+        width: w - 6,
         height: h - 7,
         src: previewUrl,
         fit: 'contain',
@@ -795,18 +825,18 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       const scrollY = 4;
       const scrollH = Math.max(6, h - 7);
       const scrollW = w - 2;
-      const lineW = Math.max(12, scrollW - 3);
+      const lineW = Math.max(12, scrollW - 4);
       const sItems = [];
       let ry = 0;
       if (tp?.loading) {
-        sItems.push({ id: 'ad-tp-ld', type: 'text', x: 1, y: ry++, width: lineW, text: 'загрузка файла…', color: PALETTE.muted });
+        sItems.push({ id: 'ad-tp-ld', type: 'text', x: 2, y: ry++, width: lineW, text: 'загрузка файла…', color: PALETTE.muted });
       } else if (tp?.error) {
-        sItems.push({ id: 'ad-tp-err', type: 'text', x: 1, y: ry++, width: lineW, text: `ошибка: ${tp.error}`, color: PALETTE.negative });
+        sItems.push({ id: 'ad-tp-err', type: 'text', x: 2, y: ry++, width: lineW, text: `ошибка: ${tp.error}`, color: PALETTE.negative });
       } else {
         const cleanText = String(tp?.text || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
         const rawLines = cleanText ? cleanText.split('\n') : [];
         if (!rawLines.length) {
-          sItems.push({ id: 'ad-tp-empty', type: 'text', x: 1, y: ry++, width: lineW, text: '(пустой файл)', color: PALETTE.dim });
+          sItems.push({ id: 'ad-tp-empty', type: 'text', x: 2, y: ry++, width: lineW, text: '(пустой файл)', color: PALETTE.dim });
         } else {
           const capped = rawLines.slice(0, 500);
           capped.forEach((ln, li) => {
@@ -815,7 +845,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
               sItems.push({
                 id: `ad-tp-${li}-${wi}`,
                 type: 'text',
-                x: 1,
+                x: 2,
                 y: ry++,
                 width: lineW,
                 ellipsis: false,
@@ -826,7 +856,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
             });
           });
           if (rawLines.length > 500) {
-            sItems.push({ id: 'ad-tp-more', type: 'text', x: 1, y: ry++, width: lineW, text: `… ещё строк: ${rawLines.length - 500} (скачай файл целиком)`, color: PALETTE.dim });
+            sItems.push({ id: 'ad-tp-more', type: 'text', x: 2, y: ry++, width: lineW, text: `… ещё строк: ${rawLines.length - 500} (скачай файл целиком)`, color: PALETTE.dim });
           }
         }
       }
@@ -844,16 +874,16 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     } else {
       const locStr = isCloud ? (a.relPath ? '/' + a.relPath : a.name) : (a.localPath || a.name);
       items.push(
-        { id: 'ad-path-l', type: 'text', x: 2, y: 4, width: w - 4, text: `расположение: ${locStr}`, color: PALETTE.foreground, marquee: true },
-        { id: 'ad-type-l', type: 'text', x: 2, y: 6, width: w - 4, text: `тип: ${a.mime || a.kind || 'файл'}${a.createdAt ? ' · ' + formatShortTime(a.createdAt) : ''}`, color: PALETTE.dim, marquee: true }
+        { id: 'ad-path-l', type: 'text', x: 3, y: 4, width: w - 6, text: `расположение: ${locStr}`, color: PALETTE.foreground, marquee: true },
+        { id: 'ad-type-l', type: 'text', x: 3, y: 6, width: w - 6, text: `тип: ${a.mime || a.kind || 'файл'}${a.createdAt ? ' · ' + formatShortTime(a.createdAt) : ''}`, color: PALETTE.dim, marquee: false }
       );
     }
 
     const by = h - 2;
-    let bx = 2;
+    let bx = 3;
     const addActionBtn = (id, text, onActivate, intent) => {
       const bw = textWidth(text);
-      if (bx + bw > w - 2) return;
+      if (bx + bw > w - 3) return;
       items.push({ id, type: 'button', x: bx, y: by, text, ...(intent ? { intent } : {}), onActivate });
       bx += bw + 2;
     };
@@ -912,7 +942,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
   if (m.kind === 'confirm-delete-artifact' && m.artifact) {
     const a = m.artifact;
     const w = Math.min(state.cols - 4, 58);
-    const h = 9;
+    const h = 7;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
     return {
@@ -925,18 +955,17 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       label: 'удалить файл',
       onDismiss: () => { state.modal = null; draw(); },
       items: [
-        { id: 'cda-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'удалить из хранилища', color: PALETTE.negative },
+        { id: 'cda-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'удалить из хранилища', color: PALETTE.muted },
         modalCloseBtn('cda-close', w),
         { id: 'cda-txt', type: 'text', x: 3, y: 3, width: w - 6, text: `удалить «${fitText(a.name || '', w - 18, true)}»?`, color: PALETTE.foreground },
-        { id: 'cda-ok', type: 'button', x: 3, y: 6, text: '[удалить]', intent: 'danger', onActivate: () => deleteArtifactById(a) },
-        { id: 'cda-no', type: 'button', x: 16, y: 6, text: '[отмена]', onActivate: () => { state.modal = null; draw(); } },
+        ...modalFooterPair(w, h, { id: 'cda-no', text: '[отмена]', onActivate: () => { state.modal = null; draw(); } }, { id: 'cda-ok', text: '[удалить]', intent: 'danger', onActivate: () => deleteArtifactById(a) }, 'cda-act-dot'),
       ],
     };
   }
 
   if (m.kind === 'confirm-delete-storage') {
     const w = Math.min(state.cols - 4, 60);
-    const h = 9;
+    const h = 7;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
     return {
@@ -949,18 +978,17 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       label: 'удалить из хранилища',
       onDismiss: () => { state.modal = null; draw(); },
       items: [
-        { id: 'cds-box', type: 'box', x: 0, y: 0, width: w, height: h, title: m.isDir ? 'удалить папку' : 'удалить файл', color: PALETTE.negative },
+        { id: 'cds-box', type: 'box', x: 0, y: 0, width: w, height: h, title: m.isDir ? 'удалить папку' : 'удалить файл', color: PALETTE.muted },
         modalCloseBtn('cds-close', w),
         { id: 'cds-txt', type: 'text', x: 3, y: 3, width: w - 6, text: `удалить «${fitText(m.label || '', w - 18, true)}» навсегда?`, color: PALETTE.foreground },
-        { id: 'cds-ok', type: 'button', x: 3, y: 6, text: '[удалить]', intent: 'danger', onActivate: () => deleteStorageItem(m.relPath, m.label) },
-        { id: 'cds-no', type: 'button', x: 16, y: 6, text: '[отмена]', onActivate: () => { state.modal = null; draw(); } },
+        ...modalFooterPair(w, h, { id: 'cds-no', text: '[отмена]', onActivate: () => { state.modal = null; draw(); } }, { id: 'cds-ok', text: '[удалить]', intent: 'danger', onActivate: () => deleteStorageItem(m.relPath, m.label) }, 'cds-act-dot'),
       ],
     };
   }
 
   if (m.kind === 'storage-mkdir') {
     const w = Math.min(state.cols - 4, 54);
-    const h = 10;
+    const h = 7;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
     const submit = async () => {
@@ -993,8 +1021,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         modalCloseBtn('smk-close', w),
         { id: 'smk-l', type: 'text', x: 3, y: 2, width: w - 6, text: 'имя папки:', color: PALETTE.muted },
         { id: 'smk-in', type: 'input', x: 3, y: 4, width: w - 6, value: m.name || '', placeholder: 'название папки...', label: 'имя папки', maxLength: 72, onInput: (v) => { m.name = v; }, onSubmit: submit },
-        { id: 'smk-ok', type: 'button', x: 3, y: 7, text: '[создать]', onActivate: submit },
-        { id: 'smk-no', type: 'button', x: 16, y: 7, text: '[отмена]', onActivate: () => { state.modal = null; draw(); } },
+        ...modalFooterPair(w, h, { id: 'smk-no', text: '[отмена]', onActivate: () => { state.modal = null; draw(); } }, { id: 'smk-ok', text: '[создать]', intent: 'success', onActivate: submit }, 'smk-act-dot'),
       ],
     };
   }
@@ -1032,7 +1059,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         {
           id: 'mp-dl',
           type: 'button',
-          x: 2,
+          x: 3,
           y: h - 2,
           text: '[↓ скачать файл]',
           onActivate: () => downloadMediaFile(f),
@@ -1212,6 +1239,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       x: Math.max(2, w - textWidth(selfBtnTxt) - 2),
       y: h - 1,
       text: selfBtnTxt,
+      bg: PALETTE.background,
       label: 'отправить трек в самочат',
       onActivate: () => {
         state.modal = null;
@@ -1281,12 +1309,12 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       // Font family stepper
       { id: 'fm-ff-lbl', type: 'text', x: col1X, y: ffRow - 1, width: 14, text: 'шрифт', color: PALETTE.dim },
       { id: 'fm-ff-prev', type: 'button', x: col1X, y: ffRow, text: '[<]', label: 'предыдущий шрифт', onActivate: () => stepFontFamily(-1) },
-      { id: 'fm-ff-val', type: 'text', x: col1X + 4, y: ffRow, width: Math.max(1, textWidth(fontLbl)), text: curFont.label, marquee: true, color: state.fontId !== MONO_FONTS[0].id ? PALETTE.light : PALETTE.foreground },
+      { id: 'fm-ff-val', type: 'text', x: col1X + 4, y: ffRow, width: Math.max(1, textWidth(fontLbl)), text: curFont.label, marquee: false, color: state.fontId !== MONO_FONTS[0].id ? PALETTE.light : PALETTE.foreground },
       { id: 'fm-ff-next', type: 'button', x: col1X + 5 + textWidth(fontLbl), y: ffRow, text: '[>]', label: 'следующий шрифт', onActivate: () => stepFontFamily(1) },
       // Theme stepper
       { id: 'fm-th-lbl', type: 'text', x: col1X, y: thRow - 1, width: 14, text: 'тема', color: PALETTE.dim },
       { id: 'fm-th-prev', type: 'button', x: col1X, y: thRow, text: '[<]', label: 'предыдущая цветовая схема', onActivate: () => stepTheme(-1) },
-      { id: 'fm-th-val', type: 'text', x: col1X + 4, y: thRow, width: Math.max(1, textWidth(themeLbl)), text: curTheme.label, marquee: true, color: state.themeId !== THEMES[0].id ? PALETTE.light : PALETTE.foreground },
+      { id: 'fm-th-val', type: 'text', x: col1X + 4, y: thRow, width: Math.max(1, textWidth(themeLbl)), text: curTheme.label, marquee: false, color: state.themeId !== THEMES[0].id ? PALETTE.light : PALETTE.foreground },
       { id: 'fm-th-next', type: 'button', x: col1X + 5 + textWidth(themeLbl), y: thRow, text: '[>]', label: 'следующая цветовая схема', onActivate: () => stepTheme(1) },
       // Box border drawing mode
       { id: 'fm-bs-lbl', type: 'text', x: col1X, y: bsRow - 1, width: 14, text: 'рамки', color: PALETTE.dim },
@@ -1364,7 +1392,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       y: userRow,
       width: userW,
       text: userTag,
-      marquee: true,
+      marquee: false,
       color: PALETTE.muted,
     });
 
@@ -1500,6 +1528,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
           x: Math.max(2, w - textWidth(okTxt) - 2),
           y: h - 1,
           text: okTxt,
+          bg: PALETTE.background,
           label: 'закрыть справку',
           onActivate: closeHelp,
         },
@@ -1705,7 +1734,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
   if (m.kind === 'edit-selfchat') {
     const w = Math.max(42, Math.min(state.cols - 4, 74));
     const taH = Math.max(5, Math.min(12, state.rows - 10));
-    const h = taH + 7;
+    const h = taH + 4;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
     const submit = async () => {
@@ -1733,7 +1762,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         draw();
       },
       items: [
-        { id: 'esc-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'редактировать сообщение', color: PALETTE.muted, dividers: [h - 4] },
+        { id: 'esc-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'редактировать сообщение', color: PALETTE.muted },
         modalCloseBtn('esc-close', w),
         {
           id: 'esc-input',
@@ -1751,34 +1780,14 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
           },
           onSubmit: submit,
         },
-        {
-          id: 'esc-ok',
-          type: 'button',
-          x: 3,
-          y: h - 2,
-          text: m.busy ? '[сохранение…]' : '[сохранить]',
-          disabled: Boolean(m.busy),
-          onActivate: submit,
-        },
-        {
-          id: 'esc-cancel',
-          type: 'button',
-          x: 19,
-          y: h - 2,
-          text: '[отмена]',
-          disabled: Boolean(m.busy),
-          onActivate: () => {
-            state.modal = null;
-            draw();
-          },
-        },
+        ...modalFooterPair(w, h, { id: 'esc-cancel', text: '[отмена]', disabled: Boolean(m.busy), onActivate: () => { state.modal = null; draw(); } }, { id: 'esc-ok', text: m.busy ? '[сохранение…]' : '[сохранить]', intent: 'success', disabled: Boolean(m.busy), onActivate: submit }, 'esc-act-dot'),
       ],
     };
   }
 
   if (m.kind === 'confirm-delete') {
     const w = Math.min(state.cols - 4, 58);
-    const h = 9;
+    const h = 7;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
     return {
@@ -1791,31 +1800,17 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       label: 'удалить диалог',
       onDismiss: () => { state.modal = null; draw(); },
       items: [
-        { id: 'cd-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'удалить диалог', color: PALETTE.negative },
+        { id: 'cd-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'удалить диалог', color: PALETTE.muted },
         modalCloseBtn('cd-close', w),
         { id: 'cd-txt', type: 'text', x: 3, y: 3, width: w - 6, text: `удалить «${fitText(m.title || '', w - 18, true)}»?`, color: PALETTE.foreground },
-        {
-          id: 'cd-ok',
-          type: 'button',
-          x: 3,
-          y: 6,
-          text: '[удалить]',
-          intent: 'danger',
-          onActivate: async () => {
-            const key = m.sessionKey;
-            state.modal = null;
-            draw();
-            await deleteSession(key);
-          },
-        },
-        { id: 'cd-cancel', type: 'button', x: 16, y: 6, text: '[отмена]', onActivate: () => { state.modal = null; draw(); } },
+        ...modalFooterPair(w, h, { id: 'cd-cancel', text: '[отмена]', onActivate: () => { state.modal = null; draw(); } }, { id: 'cd-ok', text: '[удалить]', intent: 'danger', onActivate: async () => { const key = m.sessionKey; state.modal = null; draw(); await deleteSession(key); } }, 'cd-act-dot'),
       ],
     };
   }
 
   if (m.kind === 'rename') {
     const w = Math.min(state.cols - 4, 58);
-    const h = 10;
+    const h = 7;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
     const submit = async () => {
@@ -1850,8 +1845,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
           onInput: (v) => { m.title = v; },
           onSubmit: submit,
         },
-        { id: 'np-ok', type: 'button', x: 3, y: 7, text: '[сохранить]', onActivate: submit },
-        { id: 'np-cancel', type: 'button', x: 18, y: 7, text: '[отмена]', intent: 'danger', onActivate: () => { state.modal = null; draw(); } },
+        ...modalFooterPair(w, h, { id: 'np-cancel', text: '[отмена]', onActivate: () => { state.modal = null; draw(); } }, { id: 'np-ok', text: '[сохранить]', intent: 'success', onActivate: submit }, 'np-act-dot'),
       ],
     };
   }
@@ -1952,8 +1946,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const introY = permY + 2;
     const h = introY + 3;
     const createText = m.busy ? '[создание…]' : '[создать]';
-    const cancelText = '[отмена]';
-    const cancelX = w - textWidth(cancelText) - 2;
+    const dismissNewProj = () => { if (m.busy) return; state.modal = null; draw(); };
 
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.max(1, Math.floor((state.rows - h) / 2));
@@ -1989,9 +1982,10 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         y: 0,
         width: w,
         height: h,
-        title: fitText('новый диалог', cancelX - 5, true),
+        title: fitText('новый диалог', Math.max(8, w - 10), true),
         color: PALETTE.muted,
       },
+      { ...modalCloseBtn('np-close', w, dismissNewProj), disabled: Boolean(m.busy) },
       { id: 'np-lbl', type: 'text', x: 3, y: 2, width: w - 6, text: 'название диалога:', color: PALETTE.muted },
       {
         id: 'np-input',
@@ -2135,28 +2129,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         label: 'дозволенность',
         options: permOptions,
       },
-      {
-        id: 'np-ok',
-        type: 'button',
-        x: w - textWidth(createText) - 2,
-        y: h - 1,
-        text: createText,
-        disabled: Boolean(m.busy),
-        onActivate: submit,
-      },
-      {
-        id: 'np-cancel',
-        type: 'button',
-        x: cancelX,
-        y: 0,
-        text: cancelText,
-        disabled: Boolean(m.busy),
-        intent: 'danger',
-        onActivate: () => {
-          state.modal = null;
-          draw();
-        },
-      }
+      ...modalFooterPair(w, h, { id: 'np-cancel', text: '[отмена]', disabled: Boolean(m.busy), onActivate: dismissNewProj }, { id: 'np-ok', text: createText, intent: 'success', disabled: Boolean(m.busy), onActivate: submit }, 'np-act-dot'),
     );
 
     return {
@@ -2178,7 +2151,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
 
   if (m.kind === 'fork') {
     const w = Math.min(state.cols - 4, 64);
-    const h = 12;
+    const h = 9;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
     const submit = async () => {
@@ -2203,8 +2176,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         { id: 'fk-prev', type: 'text', x: 3, y: 2, width: w - 6, text: `точка: «${fitText(m.excerpt || '', w - 16, true)}»`, color: PALETTE.muted },
         { id: 'fk-lbl', type: 'text', x: 3, y: 4, width: w - 6, text: 'название новой мировой линии:', color: PALETTE.foreground },
         { id: 'fk-input', type: 'input', x: 3, y: 6, width: w - 6, value: m.title || '', label: 'название ветки', maxLength: 72, onInput: (v) => { m.title = v; }, onSubmit: submit },
-        { id: 'fk-ok', type: 'button', x: 3, y: 9, text: '[создать ветку]', onActivate: submit },
-        { id: 'fk-cancel', type: 'button', x: 22, y: 9, text: '[отмена]', intent: 'danger', onActivate: () => { state.modal = null; draw(); } },
+        ...modalFooterPair(w, h, { id: 'fk-cancel', text: '[отмена]', onActivate: () => { state.modal = null; draw(); } }, { id: 'fk-ok', text: '[создать ветку]', intent: 'success', onActivate: submit }, 'fk-act-dot'),
       ],
     };
   }
@@ -2302,7 +2274,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       bx += textWidth(cpTxt) + 2;
     }
     if (m.localPath && getNative()?.openInExplorer) {
-      const expTxt = '[📂 в проводнике]';
+      const expTxt = '[▸ в проводнике]';
       modalItems.push({
         id: 'amd-exp',
         type: 'button',
@@ -2325,17 +2297,6 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       });
       bx += textWidth(dlTxt) + 2;
     }
-    modalItems.push({
-      id: 'amd-done',
-      type: 'button',
-      x: bx,
-      y: by,
-      text: '[закрыть]',
-      onActivate: () => {
-        state.modal = null;
-        draw();
-      },
-    });
     return {
       id: 'modal-overlay',
       type: 'overlay',
@@ -2354,28 +2315,22 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
 
   if (m.kind === 'pair-device') {
     const w = Math.min(state.cols - 4, 72);
-    const stacked = w < 32;
-    const h = 10 + Number(stacked) + Number(Boolean(m.error));
-    const by = h - (stacked ? 3 : 2);
+    const errW = Math.max(8, w - 6); const errLines = m.error ? wrapWords(String(m.error), errW) : []; const errH = errLines.length ? Math.min(errLines.length, Math.max(1, state.rows - 10)) : 0; const h = 8 + errH;
     return {
       id: 'modal-overlay', type: 'overlay', label: 'подключение среды',
       x: Math.floor((state.cols - w) / 2), y: Math.floor((state.rows - h) / 2),
       width: w, height: h, onDismiss: ctx.hidePairing,
       items: [
-        { id: 'pair-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'подключение среды',
-          color: PALETTE.muted, dividers: [by - 2] },
+        { id: 'pair-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'подключение среды', color: PALETTE.muted },
         modalCloseBtn('pair-hide', w, ctx.hidePairing),
         { id: 'pair-question', type: 'rich', x: 3, y: 2, width: w - 6,
           runs: [{ text: 'подключить этот пк?', color: PALETTE.foreground, bold: true }] },
         { id: 'pair-device', type: 'text', x: 3, y: 4, width: w - 6,
-          text: m.label || state.pcMount?.deviceLabel || 'пк', color: PALETTE.muted, marquee: true },
+          text: m.label || state.pcMount?.deviceLabel || 'пк', color: PALETTE.muted, marquee: false },
         { id: 'pair-code', type: 'text', x: 3, y: 5, width: w - 6, text: 'код: ' + m.match, color: PALETTE.light },
-        ...(m.error ? [{ id: 'pair-error', type: 'text', x: 3, y: 6, width: w - 6,
-          text: m.error, color: PALETTE.negative, marquee: true }] : []),
-        { id: 'pair-yes', type: 'button', x: 3, y: by, text: '[подтвердить]', intent: 'success', disabled: Boolean(m.busy),
-          onActivate: () => ctx.approvePendingDevice(m, true) },
-        { id: 'pair-no', type: 'button', x: stacked ? 3 : w - textWidth('[отклонить]') - 3, y: by + Number(stacked),
-          text: '[отклонить]', disabled: Boolean(m.busy), intent: 'danger', onActivate: () => ctx.approvePendingDevice(m, false) },
+        ...(errH ? [{ id: 'pair-error', type: 'text', x: 3, y: 6, width: errW, height: errH,
+          text: m.error, color: PALETTE.negative, wrap: true }] : []),
+        ...modalFooterPair(w, h, { id: 'pair-no', text: '[отклонить]', disabled: Boolean(m.busy), onActivate: () => ctx.approvePendingDevice(m, false) }, { id: 'pair-yes', text: '[подтвердить]', intent: 'success', disabled: Boolean(m.busy), onActivate: () => ctx.approvePendingDevice(m, true) }, 'pair-act-dot'),
       ],
     };
   }
@@ -2427,7 +2382,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const agyEnabled = Boolean(state.me?.agyEnabled) && d?.agy?.enabled !== false;
 
     if (restricted) {
-      pushRich('lm-h-pl', [{ text: 'ЛИЧНЫЙ ЛИМИТ', color: PALETTE.foreground }]);
+      pushRich('lm-h-pl', [{ text: 'личный лимит', color: PALETTE.foreground }]);
       if (srcState.personal === 'loading') {
         pushText('lm-pl-load', '  загрузка личных лимитов…', PALETTE.muted);
       } else if (d?.personal?.personalLimits?.windows?.length) {
@@ -2446,8 +2401,8 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     // 1. Codex / OpenAI
     if (codexEnabled) {
     const codexProv = d?.codex?.providers?.[0];
-    const planSuffix = codexProv?.plan ? ` · ${String(codexProv.plan).toUpperCase()}` : '';
-    pushRich('lm-h-codex', [{ text: `CODEX${planSuffix}`, color: PALETTE.foreground }]);
+    const planSuffix = codexProv?.plan ? ` · ${String(codexProv.plan)}` : '';
+    pushRich('lm-h-codex', [{ text: `Codex${planSuffix}`, color: PALETTE.foreground }]);
     if (srcState.codex === 'loading') {
       pushText('lm-cx-load', '  подключение к codex…', PALETTE.muted);
     } else if (d?.codex?.ok && codexProv?.windows?.length) {
@@ -2462,7 +2417,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
 
     // 2. Antigravity
     if (agyEnabled) {
-      pushRich('lm-h-agy', [{ text: 'ANTIGRAVITY', color: PALETTE.foreground }]);
+      pushRich('lm-h-agy', [{ text: 'Antigravity', color: PALETTE.foreground }]);
       if (srcState.agy === 'loading') {
         pushText('lm-ag-load', '  подключение к antigravity…', PALETTE.muted);
       } else if (d?.agy?.ok && d.agy.items?.length) {
@@ -2487,8 +2442,8 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
 
     // 3. Groq Whisper STT
     const wh = d?.whisper;
-    const whModelTag = wh?.model ? ` · ${String(wh.model).toUpperCase()}` : ' · WHISPER-LARGE-V3';
-    pushRich('lm-h-whisper', [{ text: `GROQ WHISPER${whModelTag}`, color: PALETTE.foreground }]);
+    const whModelTag = wh?.model ? ` · ${String(wh.model)}` : ' · whisper-large-v3';
+    pushRich('lm-h-whisper', [{ text: `Groq Whisper${whModelTag}`, color: PALETTE.foreground }]);
     if (srcState.whisper === 'loading') {
       pushText('lm-wh-load', '  подключение к groq whisper…', PALETTE.muted);
     } else if (wh?.ok && wh.windows?.length) {
@@ -2505,7 +2460,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     }
     sy++;
 
-    pushRich('lm-h-tts', [{ text: 'GOOGLE TTS', color: PALETTE.foreground }]);
+    pushRich('lm-h-tts', [{ text: 'Google TTS', color: PALETTE.foreground }]);
     if (d?.tts?.observedAt) {
       pushText('lm-tts-seen', '  последний ответ 429', PALETTE.muted);
       pushText('lm-tts-date', '  ' + formatDateTimeFull(d.tts.observedAt), PALETTE.dim);
@@ -2530,7 +2485,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     }
 
     // 4. Personal usage (last 7 days)
-    pushRich('lm-h-me', [{ text: `ЛИЧНЫЙ РАСХОД · 7 ДНЕЙ · ${state.me?.username || state.me?.owner || ''}`, color: PALETTE.foreground }]);
+    pushRich('lm-h-me', [{ text: `личный расход · 7 дней · ${state.me?.username || state.me?.owner || ''}`, color: PALETTE.foreground }]);
     if (srcState.personal === 'loading') {
       pushText('lm-me-load', '  подключение к статистике…', PALETTE.muted);
     } else if (d?.personal) {
@@ -2561,6 +2516,18 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       pushText('lm-upd', `обновлено: ${formatDateTimeFull(d.updatedAt)}`, PALETTE.dim);
     }
 
+    const lmRefRight = Math.max(5, w - 8);
+    const lmRefBtn = actionButton('refresh', {
+      id: 'lm-ref',
+      x: 0,
+      y: 0,
+      room: Math.max(3, lmRefRight - 21),
+      onActivate: () => { if (!lim.loading) loadLimits(true); },
+    });
+    lmRefBtn.x = Math.max(2, lmRefRight - textWidth(lmRefBtn.text));
+    lmRefBtn.bg = PALETTE.background;
+    lmRefBtn.label = 'обновить лимиты';
+
     return {
       id: 'modal-overlay',
       type: 'overlay',
@@ -2571,17 +2538,9 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       label: 'лимиты и расход',
       onDismiss: () => { state.modal = null; draw(); },
       items: [
-        { id: 'lm-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'лимиты и расход', color: PALETTE.muted },
-        {
-          id: 'lm-ref',
-          type: 'button',
-          x: Math.max(2, w - 9),
-          y: 0,
-          text: '[↻]',
-          bg: PALETTE.background,
-          label: 'обновить лимиты',
-          onActivate: () => { if (!lim.loading) loadLimits(true); },
-        },
+        { id: 'lm-box', type: 'box', x: 0, y: 0, width: w, height: h, title: fitText('лимиты и расход', Math.max(8, lmRefBtn.x - 5), true), color: PALETTE.muted },
+        lmRefBtn,
+        { id: 'lm-hdr-dot', type: 'text', x: Math.max(5, w - 8), y: 0, width: 3, text: ' · ', color: PALETTE.muted, bg: PALETTE.background },
         modalCloseBtn('lm-close', w),
         {
           id: 'lm-scroll',
@@ -2820,12 +2779,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       }
     };
 
-    const cancelTxt = '[отмена]';
-    const cancelW = textWidth(cancelTxt);
-    const cancelX = Math.max(2, w - cancelW - 2);
     const applyTxt = '[применить]';
-    const applyW = textWidth(applyTxt);
-    const applyX = Math.max(2, w - applyW - 2);
     const borderCol = PALETTE.muted;
 
     const leftNeedsScroll = tabDefs.length > bodyH;
@@ -2862,6 +2816,18 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       );
     });
 
+    const wsRefRight = Math.max(5, w - 8);
+    const wsRefBtn = actionButton('refresh', {
+      id: 'ws-ref',
+      x: 0,
+      y: 0,
+      room: Math.max(3, wsRefRight - 31),
+      onActivate: () => refreshMe(true),
+    });
+    wsRefBtn.x = Math.max(2, wsRefRight - textWidth(wsRefBtn.text));
+    wsRefBtn.bg = PALETTE.background;
+    wsRefBtn.label = 'обновить список устройств';
+
     const items = [
       {
         id: 'ws-box',
@@ -2870,7 +2836,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         y: 0,
         width: w,
         height: h,
-        title: fitText('среда работы и исполнения', Math.max(10, cancelX - 8), true),
+        title: fitText('среда работы и исполнения', Math.max(10, wsRefBtn.x - 5), true),
         color: borderCol,
         dividers: [footDivY],
       },
@@ -2891,27 +2857,9 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         text: '┴',
         color: borderCol,
       },
-      {
-        id: 'ws-ref',
-        type: 'button',
-        x: Math.max(2, cancelX - 4),
-        y: 0,
-        text: '[↻]',
-        bg: PALETTE.background,
-        label: 'обновить список устройств',
-        onActivate: () => refreshMe(true),
-      },
-      {
-        id: 'ws-cancel',
-        type: 'button',
-        x: cancelX,
-        y: 0,
-        text: cancelTxt,
-        intent: 'danger',
-        bg: PALETTE.background,
-        label: 'отмена',
-        onActivate: dismissWs,
-      },
+      wsRefBtn,
+      { id: 'ws-hdr-dot', type: 'text', x: Math.max(5, w - 8), y: 0, width: 3, text: ' · ', color: PALETTE.muted, bg: PALETTE.background },
+      modalCloseBtn('ws-close', w, dismissWs),
       {
         id: 'ws-tabs-scroll',
         type: 'scroll',
@@ -3332,18 +3280,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       color: PALETTE.muted,
       marquee: true,
     });
-    if (isChanged) {
-      items.push({
-        id: 'ws-apply',
-        type: 'button',
-        x: applyX,
-        y: h - 1,
-        text: applyTxt, intent: 'success',
-        bg: PALETTE.background,
-        label: 'применить выбранную среду',
-        onActivate: commitApply,
-      });
-    }
+    items.push(...modalFooterPair(w, h, { id: 'ws-cancel', text: '[отмена]', label: 'отмена', onActivate: dismissWs }, { id: 'ws-apply', text: applyTxt, intent: 'success', disabled: !isChanged, label: 'применить выбранную среду', onActivate: commitApply }, 'ws-act-dot'));
 
     return { id: 'modal-overlay', type: 'overlay', x, y, width: w, height: h, label: 'настройка среды', onDismiss: dismissWs, items };
   }

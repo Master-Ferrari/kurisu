@@ -21,12 +21,12 @@ export function paneComposer(pane, session, self, legacy, editing, levels) {
   }
   if (self || legacy || !session || editing) {
     return { kind: 'static', title: self ? 'самочат' : legacy ? 'архив' : 'чат',
-      placeholder: editing || !pane.activeKey ? 'ввод недоступен' : self ? 'написать' : 'ответить курису' };
+      placeholder: editing || !pane.activeKey ? 'ввод недоступен' : self ? 'написать' : 'ответить Kurisu' };
   }
   const model = sessionModelId(session, pane);
   const effort = selectedEffort(levels, pane.thinking);
   return { kind: 'llm', title: shortName(model) + ' · ' + (levels.length ? effort : '—'),
-    placeholder: 'ответить курису', model, effort, levels };
+    placeholder: 'ответить Kurisu', model, effort, levels };
 }
 
 export function composerMenus(header, session, models, box, patch) {

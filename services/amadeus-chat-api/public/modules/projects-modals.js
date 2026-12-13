@@ -1,5 +1,6 @@
 import { fitText, textWidth, wrapWords } from '/app/framemono/index.js';
 import { modelPicker } from './model-selection.js';
+import { actionButton } from './ui-actions.js';
 import { formatWorkspaceSummary, pcDisplayName, sameWorkspace } from './workspace.js';
 import { PALETTE } from './constants.js';
 import { formatTokensShort } from './formatters.js';
@@ -46,6 +47,37 @@ function introFields(modal, y, width, draw, opts = {}) {
       ...(onSubmit ? { onSubmit } : {}),
     },
   ];
+}
+
+function modalFooterPair(w, h, cancel, ok, dotId = 'm-act-dot') {
+  const okW = textWidth(ok.text);
+  const cancelW = textWidth(cancel.text);
+  let okX = Math.max(2, w - okW - 2);
+  let dotX = okX - 3;
+  let cancelX = dotX - cancelW;
+  let dotText = ' · ';
+  let dotW = 3;
+  if (cancelX < 2) {
+    cancelX = 2;
+    if (cancelX + cancelW + 3 + okW <= w - 1) {
+      dotX = cancelX + cancelW;
+      okX = dotX + 3;
+    } else if (cancelX + cancelW + 1 + okW <= w - 1) {
+      dotText = '·';
+      dotW = 1;
+      dotX = cancelX + cancelW;
+      okX = dotX + 1;
+    } else {
+      dotText = '';
+      okX = Math.max(cancelX + cancelW + 1, w - okW - 1);
+    }
+  }
+  const res = [{ ...cancel, type: 'button', x: cancelX, y: h - 1, bg: PALETTE.background }];
+  if (dotText) {
+    res.push({ id: dotId, type: 'text', x: dotX, y: h - 1, width: dotW, text: dotText, color: PALETTE.muted, bg: PALETTE.background });
+  }
+  res.push({ ...ok, type: 'button', x: okX, y: h - 1, bg: PALETTE.background });
+  return res;
 }
 
 export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
@@ -366,8 +398,11 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     const totalH = introY + introH + 3;
     const y = Math.max(1, Math.floor((state.rows - totalH) / 2));
     const createText = m.busy ? '[создание…]' : '[создать]';
-    const cancelText = '[отменить]';
-    const cancelX = w - textWidth(cancelText) - 2;
+    const dismissCreate = () => {
+      if (m.busy) return;
+      state.modal = null;
+      draw();
+    };
 
     return {
       id: 'modal-overlay',
@@ -377,11 +412,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
       width: w,
       height: totalH,
       label: 'новый проект',
-      onDismiss: () => {
-        if (m.busy) return;
-        state.modal = null;
-        draw();
-      },
+      onDismiss: dismissCreate,
       items: [
         {
           id: 'pc-box',
@@ -390,9 +421,10 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           y: 0,
           width: w,
           height: totalH,
-          title: fitText('новый проект', cancelX - 5, true),
+          title: fitText('новый проект', Math.max(8, w - 10), true),
           color: PALETTE.muted,
         },
+        { ...modalCloseBtn('pc-close', w, dismissCreate), disabled: Boolean(m.busy) },
         { id: 'pc-lbl', type: 'text', x: 3, y: 2, width: w - 6, text: 'название проекта:', color: PALETTE.muted },
         {
           id: 'pc-input',
@@ -555,28 +587,13 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           label: `дозволенность: ${curPerm.label}`,
           options: permOptions,
         },
-        {
-          id: 'pc-ok',
-          type: 'button',
-          x: w - textWidth(createText) - 2,
-          y: totalH - 1,
-          text: createText,
-          disabled: Boolean(m.busy),
-          onActivate: submit,
-        },
-        {
-          id: 'pc-cancel',
-          type: 'button',
-          x: cancelX,
-          y: 0,
-          text: cancelText,
-          disabled: Boolean(m.busy),
-          intent: 'danger',
-          onActivate: () => {
-            state.modal = null;
-            draw();
-          },
-        },
+        ...modalFooterPair(
+          w,
+          totalH,
+          { id: 'pc-cancel', text: '[отмена]', disabled: Boolean(m.busy), onActivate: dismissCreate },
+          { id: 'pc-ok', text: createText, intent: 'success', disabled: Boolean(m.busy), onActivate: submit },
+          'pc-act-dot'
+        ),
       ],
     };
   }
@@ -585,7 +602,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
   if (m.kind === 'project-rename') {
     const isRename = true;
     const w = Math.min(state.cols - 4, 56);
-    const h = 10;
+    const h = 7;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.max(1, Math.floor((state.rows - h) / 2));
     const submit = async () => {
@@ -642,26 +659,13 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           },
           onSubmit: submit,
         },
-        {
-          id: 'pc-ok',
-          type: 'button',
-          x: 3,
-          y: 7,
-          text: isRename ? '[сохранить]' : '[создать]',
-          onActivate: submit,
-        },
-        {
-          id: 'pc-cancel',
-          type: 'button',
-          x: 18,
-          y: 7,
-          text: '[отмена]',
-          intent: 'danger',
-          onActivate: () => {
-            state.modal = null;
-            draw();
-          },
-        },
+        ...modalFooterPair(
+          w,
+          h,
+          { id: 'pc-cancel', text: '[отмена]', onActivate: () => { state.modal = null; draw(); } },
+          { id: 'pc-ok', text: isRename ? '[сохранить]' : '[создать]', intent: 'success', onActivate: submit },
+          'pc-act-dot'
+        ),
       ],
     };
   }
@@ -775,12 +779,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     const mcpBtnTxt = `[выбрать мсп]`;
     const wsClearTxt = `[сбросить]`;
     const borderCol = PALETTE.muted;
-    const cancelTxt = '[отмена]';
-    const cancelW = textWidth(cancelTxt);
-    const cancelX = Math.max(2, w - cancelW - 2);
     const applyTxt = m.busy ? '[применение…]' : '[применить]';
-    const applyW = textWidth(applyTxt);
-    const applyX = Math.max(2, w - applyW - 2);
 
     return {
       id: 'modal-overlay',
@@ -799,21 +798,10 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           y: 0,
           width: w,
           height: h,
-          title: fitText(isUngrouped ? 'стандартный чат · без проекта' : `стандартный чат · ${proj.name}`, Math.max(10, cancelX - 4), true),
+          title: fitText(isUngrouped ? 'стандартный чат · без проекта' : `стандартный чат · ${proj.name}`, Math.max(10, w - 10), true),
           color: borderCol,
         },
-        {
-          id: 'pd-cancel',
-          type: 'button',
-          x: cancelX,
-          y: 0,
-          text: cancelTxt,
-          disabled: Boolean(m.busy),
-          intent: 'danger',
-          bg: PALETTE.background,
-          label: 'отмена',
-          onActivate: dismissPd,
-        },
+        { ...modalCloseBtn('pd-close', w, dismissPd), disabled: Boolean(m.busy) },
         {
           id: 'pd-hint',
           type: 'text',
@@ -832,7 +820,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           y: 4,
           width: w - 6,
           text: `среда: ${wsLabel}`,
-          marquee: true,
+          marquee: false,
           color: ws.mode !== 'none' ? PALETTE.green : PALETTE.foreground,
         },
         {
@@ -865,7 +853,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           y: 7,
           width: w - 6,
           text: `мсп: ${mcpLabel}`,
-          marquee: true,
+          marquee: false,
           color: mcps.length ? PALETTE.green : PALETTE.foreground,
         },
         {
@@ -964,22 +952,20 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
             draw();
           },
         },
-        ...(isChanged || m.busy
-          ? [
-              {
-                id: 'pd-save',
-                type: 'button',
-                x: applyX,
-                y: h - 1,
-                text: applyTxt,
-                intent: 'success',
-                disabled: Boolean(m.busy),
-                bg: PALETTE.background,
-                label: 'применить настройки стандартного чата',
-                onActivate: save,
-              },
-            ]
-          : []),
+        ...modalFooterPair(
+          w,
+          h,
+          { id: 'pd-cancel', text: '[отмена]', disabled: Boolean(m.busy), label: 'отмена', onActivate: dismissPd },
+          {
+            id: 'pd-save',
+            text: applyTxt,
+            intent: 'success',
+            disabled: Boolean(m.busy) || !isChanged,
+            label: 'применить настройки стандартного чата',
+            onActivate: save,
+          },
+          'pd-act-dot'
+        ),
       ],
     };
   }
@@ -987,7 +973,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
   // 3. Confirm delete project WITH all its chats
   if (m.kind === 'project-delete-confirm') {
     const w = Math.min(state.cols - 4, 60);
-    const h = 10;
+    const h = 7;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.max(1, Math.floor((state.rows - h) / 2));
     const cnt = Number(m.chatCount || 0);
@@ -1004,7 +990,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
         draw();
       },
       items: [
-        { id: 'pdc-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'удалить проект вместе с чатами', color: PALETTE.negative },
+        { id: 'pdc-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'удалить проект вместе с чатами', color: PALETTE.muted },
         modalCloseBtn('pdc-close', w),
         {
           id: 'pdc-txt1',
@@ -1024,31 +1010,23 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           text: cnt > 0 ? `будут безвозвратно удалены чаты внутри: ${cnt} шт.` : 'в проекте сейчас нет чатов.',
           color: cnt > 0 ? PALETTE.negative : PALETTE.muted,
         },
-        {
-          id: 'pdc-ok',
-          type: 'button',
-          x: 3,
-          y: 7,
-          text: '[удалить всё]',
-          intent: 'danger',
-          onActivate: async () => {
-            const pid = m.projectId;
-            state.modal = null;
-            draw();
-            await deleteCustomProject(pid, 'with_chats');
+        ...modalFooterPair(
+          w,
+          h,
+          { id: 'pdc-cancel', text: '[отмена]', onActivate: () => { state.modal = null; draw(); } },
+          {
+            id: 'pdc-ok',
+            text: '[удалить всё]',
+            intent: 'danger',
+            onActivate: async () => {
+              const pid = m.projectId;
+              state.modal = null;
+              draw();
+              await deleteCustomProject(pid, 'with_chats');
+            },
           },
-        },
-        {
-          id: 'pdc-cancel',
-          type: 'button',
-          x: 20,
-          y: 7,
-          text: '[отмена]',
-          onActivate: () => {
-            state.modal = null;
-            draw();
-          },
-        },
+          'pdc-act-dot'
+        ),
       ],
     };
   }
@@ -1206,6 +1184,18 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     const ctxPart = used > 0 ? `контекст: ${formatTokensShort(used)}` : '';
     const metaStr = [m.model || '', ctxPart, m.convId ? m.convId.slice(0, 8) : ''].filter(Boolean).join(' · ');
 
+    const cvRefRight = Math.max(5, w - 8);
+    const cvRefBtn = actionButton('refresh', {
+      id: 'cv-ref',
+      x: 0,
+      y: 0,
+      room: Math.max(3, cvRefRight - 28),
+      onActivate: () => openConversationLink(m.convId, m.label),
+    });
+    cvRefBtn.x = Math.max(2, cvRefRight - textWidth(cvRefBtn.text));
+    cvRefBtn.bg = PALETTE.background;
+    cvRefBtn.label = 'обновить разговор';
+
     return {
       id: 'modal-overlay',
       type: 'overlay',
@@ -1226,19 +1216,20 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           y: 0,
           width: w,
           height: h,
-          title: fitText(`разговор · ${m.title || m.label || ''}`, w - 14, true),
+          title: fitText(`разговор · ${m.title || m.label || ''}`, Math.max(8, cvRefBtn.x - 5), true),
           color: PALETTE.muted,
           dividers: [3],
         },
+        cvRefBtn,
         {
-          id: 'cv-ref',
-          type: 'button',
-          x: Math.max(2, w - 9),
+          id: 'cv-hdr-dot',
+          type: 'text',
+          x: Math.max(5, w - 8),
           y: 0,
-          text: '[↻]',
+          width: 3,
+          text: ' · ',
+          color: PALETTE.muted,
           bg: PALETTE.background,
-          label: 'обновить разговор',
-          onActivate: () => openConversationLink(m.convId, m.label),
         },
         modalCloseBtn('cv-close', w),
         {
