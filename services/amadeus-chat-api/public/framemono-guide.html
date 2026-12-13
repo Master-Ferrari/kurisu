@@ -5,6 +5,7 @@
 <title>FrameMono · справочник интерфейса</title>
 <link rel="stylesheet" href="./framemono/style.css">
 <style>
+  html { scrollbar-gutter: stable; }
   body { margin: 0; }
   main { margin: 0 auto; width: max-content; }
   .fm .fm-node:focus-visible:is(button,a) { opacity: 1; color: transparent; outline: 1px dotted var(--fm-pos); outline-offset: -1px; }
@@ -22,15 +23,55 @@ const chapters = [
   {
     id: 'windows', name: 'окна', title: 'одно окно · одна задача',
     lead: 'почти весь интерфейс живёт в окнах. каждое окно — остров со своей задачей. набор видимых островов определяет, что можно делать одновременно.',
-    hint: 'откройте файлы и вернитесь в диалог. обратите внимание на рамки без названий.',
+    hint: 'откройте файлы и вернитесь в диалог. на широком экране обе рамки стоят вплотную.',
     rule: 'диалог остаётся на экране, пока вы пишете. список файлов нужен время от времени. выделите ему окно, если файл нужно сверять с перепиской. для счётчика рядом с заголовком достаточно нескольких ячеек.',
-    detail: 'убирайте пустые строки между связанными действиями. оставляйте запас там, где вырастут черновик, длинное имя или список. в рамку обычного окна переносите действие, только если это экономит строку.',
+    detail: 'ставьте соседние окна вплотную, без пустой строки или колонки между рамками. оставляйте запас там, где вырастут черновик, длинное имя или список. в рамку обычного окна переносите действие, только если это экономит строку.',
     source: 'app.js · scroll-sessions, scroll-messages, composer',
     actual: 'список диалогов помогает выбрать беседу, история даёт контекст, поле ввода позволяет ответить. в примере файлы занимают место рядом с перепиской на широком экране и сменяют её на узком.',
     code: `// w и h включают обе границы
 { id: 'chat', type: 'box', x: 0, y: 0,
   width: w, height: h, color: p.muted }
 // содержимое начинается в x = 1, y = 1`
+  },
+  {
+    id: 'layout', name: 'вёрстка', title: 'от краёв к содержимому',
+    lead: 'считайте размеры в целых ячейках. у окна есть начало x, y и размеры w, h вместе с рамкой. правая грань проходит через x + w − 1, нижняя — через y + h − 1. между соседними окнами нет пустой колонки или строки.',
+    hint: 'измените ширину и высоту. следите за кнопкой обновления справа и подписью внизу. попробуйте изменить размер самого окна браузера.',
+    rule: 'чтобы прижать кнопку к правой грани изнутри, вычтите из x + w одну ячейку рамки и ширину кнопки со скобками. для подписи над нижней гранью возьмите y + h − 2. оставшееся место отдайте списку.',
+    detail: 'сначала зарезервируйте края. если полная кнопка уже не помещается, возьмите её короткий вариант. если места всё равно мало, перенесите действие или перестройте окна в колонку. в самом справочнике при ширине меньше 92 ячеек оглавление переезжает наверх.',
+    source: 'app.js · computeGridSize, reflowGridNow  /  framemono/index.js · resizeGrid',
+    actual: 'при изменении размера Amadeus пересчитывает число колонок и строк по размеру ячейки. resizeGrid меняет сетку. приложение заново вычисляет координаты и вызывает render с прежними id, сохраняя состояние элементов.',
+    code: `const cols = Math.floor(widthPx / cellWidth)
+const rows = Math.floor(heightPx / cellHeight)
+view.resizeGrid(cols, rows, true)
+const right = x + w - 1
+const buttonX = right - textWidth(button.text)
+const footerY = y + h - 2
+// соседняя рамка начинается сразу за этой
+const nextX = x + w
+const nextY = y + h
+view.render(layout(cols, rows))`
+  },
+  {
+    id: 'split', name: 'разделители', title: 'две области · одна подвижная линия',
+    lead: 'разделитель нужен, когда пользователь сам выбирает, какой области дать больше места. если окна стоят рядом, линия занимает одну колонку. если они друг над другом — одну строку. пустых ячеек по бокам линии нет.',
+    hint: 'потяните пунктир. дважды нажмите на линию, чтобы поменять окна местами. переключите расположение и попробуйте снова.',
+    rule: 'вертикальная линия ┆ движется по оси x, горизонтальная ┄ — по оси y. при наведении или захвате они становятся сплошными ┃ и ━. курсор тянет линию за точку захвата, а итоговая позиция округляется до ячейки.',
+    detail: 'вычтите одну ячейку под разделитель. ограничьте движение минимальным размером обоих окон. храните долю первой области, чтобы при изменении сетки восстановить пропорции. в примере минимум — 12 колонок или 3 строки.',
+    source: 'modules/pane-layout.js · moveDivider, swapAcrossDivider  /  app.js · pane-divider',
+    actual: 'Amadeus сохраняет пропорции рабочих окон. при обмене фокус следует за активным окном. у боковой панели другое правило — если увести её разделитель левее колонки 15, панель сворачивается.',
+    code: `const space = w - 1
+const left = Math.max(min, Math.min(space - min,
+  Math.round(space * ratio)))
+const lineX = x + left
+const rightX = lineX + 1
+const rightWidth = space - left
+// onDrag получает координату в сетке
+function move(col) {
+  const n = Math.max(min, Math.min(space - min, col - x))
+  ratio = n / space
+  draw()
+}`
   },
   {
     id: 'footer', name: 'шапка и футер', title: 'две строки на всё приложение',
@@ -223,7 +264,7 @@ c.stroke()`
     id: 'lines', name: 'линии', title: 'от ячейки до ветки',
     lead: 'координаты начинаются с нуля. ширина, высота, текст, зона клика и каретка привязаны к целым ячейкам. в символьной сетке есть и псевдографика юникода. элементов вне сетки нет.',
     hint: 'смените углы и раскройте меню модели.',
-    rule: 'тонкие линии ─ │, толстые ━ ┃, пунктир ┆, двойные ═ ║. углы ╭ ╮ ╰ ╯ или ┌ ┐ └ ┘. стыки ├ ┤ ┬ ┴ и пересечение ┼. толщина показывает функцию, например захват разделителя. не добавляйте полосы ради украшения.',
+    rule: 'тонкие линии ─ │, толстые ━ ┃, пунктир ┆ ┄, двойные ═ ║. углы ╭ ╮ ╰ ╯ или ┌ ┐ └ ┘. стыки ├ ┤ ┬ ┴ и пересечение ┼. толщина показывает функцию, например захват разделителя. не добавляйте полосы ради украшения.',
     detail: 'рамка записывает символы в сетку. на canvas drawBoxGlyph строит штрихи от центра ячейки к краям, а скругления рисует дугами. так стыки не зависят от начертания шрифта. разделитель внутри box автоматически получает ├ и ┤.',
     source: 'framemono/index.js · BOX_GLYPHS, menuBranch  /  app.js · renderSessionRow',
     actual: 'в диалогах промежуточная ветка начинается с ├─, последняя с ╰─. меню вправо использует ├ и ╰, влево — ┤ и ╯. при раскрытии вверх крайние углы меняются на ╭ и ╮. для строк меню Amadeus также использует boxGlyphSvg.',
@@ -255,6 +296,8 @@ const eqFrame = () => formatBrailleHistogram(levels[state.tick % levels.length])
 const host = document.querySelector('main');
 const motion = matchMedia('(prefers-reduced-motion: reduce)');
 const state = {
+  narrow:false, tall:false, revision:1,
+  stacked:false, swapped:false, ratio:{x:0.5,y:0.5},
   connected:true, notice:'', noticeTimer:null,
   browser:true, page:1, preview:false, reloads:0, engine:'gpt-6.3-astra', effort:'high', sample:'',
   awake:false, count:1, pinned:false,
@@ -312,7 +355,7 @@ function demo(id,x,y,w) {
   switch(id) {
     case 'windows': {
       const side = state.files && w >= 53;
-      const left = side ? w-22 : w;
+      const left = side ? w-21 : w;
       const compact = state.files && !side;
       const lines = ['framemono','├─ grid.js','├─ index.js','╰─ style.css'];
       const toggle = state.files ? (side ? 'скрыть файлы' : 'к диалогу') : 'файлы';
@@ -324,11 +367,68 @@ function demo(id,x,y,w) {
             text(x+2,y+4,'функция drawBoxGlyph',p.muted));
       }
       if (state.files) {
-        const fx = side ? x+left+1 : x;
+        const fx = side ? x+left : x;
         if (side) add(box('tree',fx,y,21,7,''));
         lines.forEach((line,i)=>add(text(fx+2,y+i+1,line)));
       }
       return 7;
+    }
+    case 'layout': {
+      const width = state.narrow ? 23 : w;
+      const height = state.tall ? 9 : 6;
+      const top = y+1;
+      const right = x+width-1;
+      const footerY = top+height-2;
+      const title = 'файлы проекта';
+      const refresh = actionButton('refresh',{id:'layout-refresh',x:0,y:top+1,
+        room:width-3-textWidth(title),onActivate:()=>{state.revision++;draw();}});
+      refresh.x = right-textWidth(refresh.text);
+      const files = ['app.js','grid.js','index.js','selection.js','style.css'];
+      const visible = height-4;
+      add(button('layout-width',x,y,state.narrow?'шире':'уже',flip('narrow')),
+          button('layout-height',x+7,y,state.tall?'ниже':'выше',flip('tall')),
+          text(x+15,y,width+' × '+height,p.muted),
+          box('project',x,top,width,height,''),
+          text(x+1,top+1,title),refresh,
+          text(x+1,footerY,'видно '+visible+' из '+files.length,p.muted),
+          text(right-5,footerY,'v'+state.revision,p.muted,{width:5}));
+      files.slice(0,visible).forEach((file,i)=>add(text(x+1,top+2+i,file)));
+      return height+1;
+    }
+    case 'split': {
+      const stacked = state.stacked;
+      const axis = stacked ? 'y' : 'x';
+      const top = y+1, h = stacked ? 10 : 5;
+      const origin = stacked ? top : x;
+      const available = (stacked ? h : w)-1;
+      const min = stacked ? 3 : 12;
+      const clamp = n => Math.max(min,Math.min(available-min,Math.round(n)));
+      const size = clamp(state.ratio[axis]*available);
+      const swap = flip('swapped');
+      const names = state.swapped ? ['файлы','диалог'] : ['диалог','файлы'];
+      const pane = (index,offset,length) => {
+        const px = stacked ? x : x+offset;
+        const py = stacked ? top+offset : top;
+        const pw = stacked ? w : length;
+        const ph = stacked ? length : h;
+        const id = names[index]==='диалог' ? 'split-chat' : 'split-files';
+        add(box(id,px,py,pw,ph,''),text(px+1,py+1,names[index]));
+        if (stacked) add(text(px+pw-8,py+1,pw+' × '+ph,p.muted));
+        else add(text(px+1,py+ph-2,pw+' × '+ph,p.muted));
+      };
+      add(button('orientation',x,y,stacked?'рядом':'друг под другом',flip('stacked')),
+          button('swap',x+w-10,y,'поменять',swap));
+      pane(0,0,size);
+      pane(1,size+1,available-size);
+      add({id:'separator',type:'splitter',axis,color:p.dim,
+        x:stacked?x:x+size,y:stacked?top+size:top,
+        width:stacked?w:1,height:stacked?1:h,
+        onDoubleClick:swap,
+        onDrag:position=>{
+          state.ratio[axis]=clamp(position-origin)/available;
+          draw();
+        }});
+      return h+1;
     }
     case 'footer': {
       const bottom = y+5;
@@ -382,7 +482,7 @@ function demo(id,x,y,w) {
             text(x+2,y+3,state.preview?'снимки · нет файлов':number(state.page+1)+' · '+pages[state.page]),
             text(x+2,y+4,'обновлений · '+state.reloads,p.muted));
       } else add(button('reopen-browser',x,y,'открыть браузер',flip('browser')));
-      const row = y + (state.browser ? 7 : 2);
+      const row = y + (state.browser ? 6 : 1);
       const menu = (key,col,label,options) => ({
         id:key,type:'menu',x:col,y:row,text:'['+state[key]+']',label,openUp:true,
         width:textWidth(state[key])+4,color:p.muted,
@@ -547,7 +647,7 @@ function overlay(id) {
 function draw() {
   const c = chapters[chapter];
   const cw = innerWidth < 480 ? 8 : 9, ch = cw===8 ? 17 : 19;
-  W = Math.min(114,Math.max(34,Math.floor(document.documentElement.clientWidth/cw)-2));
+  W = Math.min(114,Math.max(34,Math.floor(document.body.clientWidth/cw)-2));
   const side = W >= 92;
   const panel = side ? 24 : 0;
   const width = W-panel;
@@ -557,17 +657,19 @@ function draw() {
   const changed = !p || p.background!==nextPalette.background;
   p=nextPalette;
   document.body.style.background=p.background;
-  let y=1;
+  let y=0;
   const add = (...a)=>items.push(...a);
   const paragraph = (s,color=p.foreground) => {
     for(const line of wrapWords(s,body)) add(text(x,y++,line,color));
   };
   const index = number(chapter+1);
-  add(text(1,y,'FrameMono',p.foreground),text(12,y,'· справочник',p.muted));
-  if(W>=49) add(text(W-22,y,'Amadeus · интерфейс',p.muted));
-  y+=2;
+  const repo = '[репозиторий]';
+  add(text(1,y,'FrameMono'),
+      {id:'repository',type:'link',x:W-1-textWidth(repo),y,text:repo,
+       label:'репозиторий FrameMono на GitHub',href:'https://github.com/Master-Ferrari/framemono'});
+  y++;
   if(side) {
-    add(box('index',0,y,panel-1,chapters.length*2+3,'разделы'));
+    add(box('index',0,y,panel,chapters.length*2+3,'разделы'));
     chapters.forEach((entry,i)=>{
       const row=y+2+i*2;
       add(text(2,row,i===chapter?'→ ':number(i+1),i===chapter?p.amber:p.muted));
@@ -585,7 +687,7 @@ function draw() {
       col+=size+1;
     });
     add(box('index',0,start,W,y-start+2,'разделы'));
-    y+=3;
+    y+=2;
   }
   const top=y;
   y++;
@@ -613,7 +715,7 @@ function draw() {
   const nextText=next===0?'к началу':'далее · '+chapters[next].name;
   add(box('article',panel,top,width,y-top+2,index+' / '+number(chapters.length)),
       button('next',W-textWidth(nextText)-4,y+1,nextText,()=>go(next)));
-  H = Math.max(y+3,side?chapters.length*2+7:0);
+  H = Math.max(y+3,side?chapters.length*2+5:0);
   if(!view) view=new FrameMono({columns:W,rows:H,cellWidth:cw,cellHeight:ch,fontSize:cw===8?13:15,
     fontFamily:'"JetBrains Mono",monospace',palette:p,label:'справочник FrameMono',boxGap:0}).mount(host);
   else {
