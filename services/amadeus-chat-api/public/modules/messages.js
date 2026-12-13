@@ -940,7 +940,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
             y,
             text: `[📄 ${lbl}${szPart}]`,
             bg: PALETTE.codeBg,
-            label: `открыть артефакт ${art.name || lbl}`,
+            label: `открыть файл ${art.name || lbl}`,
             onActivate: () => openMarkdownArtifactModal(art),
           }
         );

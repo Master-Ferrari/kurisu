@@ -769,7 +769,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     }
 
     const items = [
-      { id: 'ad-box', type: 'box', x: 0, y: 0, width: w, height: h, title: fitText(a.name || 'артефакт', w - 10, true), color: PALETTE.positive },
+      { id: 'ad-box', type: 'box', x: 0, y: 0, width: w, height: h, title: fitText(a.name || 'файл', w - 10, true), color: PALETTE.positive },
       modalCloseBtn('ad-close', w),
       { id: 'ad-meta', type: 'text', x: 2, y: 2, width: w - 4, text: metaLine, color: PALETTE.muted, marquee: true },
     ];
@@ -786,7 +786,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         fit: 'contain',
         controls: a.kind === 'video',
         muted: false,
-        label: a.name || 'артефакт',
+        label: a.name || 'файл',
         bg: PALETTE.background,
       });
     } else if (isPreviewableText) {
@@ -902,7 +902,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       y,
       width: w,
       height: h,
-      label: a.name || 'артефакт',
+      label: a.name || 'файл',
       onDismiss: () => { state.modal = null; draw(); },
       items,
     };
@@ -921,7 +921,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       y,
       width: w,
       height: h,
-      label: 'удалить артефакт',
+      label: 'удалить файл',
       onDismiss: () => { state.modal = null; draw(); },
       items: [
         { id: 'cda-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'удалить из хранилища', color: PALETTE.negative },
@@ -2269,7 +2269,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     }
 
     const modalItems = [
-      { id: 'amd-box', type: 'box', x: 0, y: 0, width: w, height: h, title: fitText(`${isMdDoc ? 'артефакт' : 'файл'} · ${m.title || m.name || 'document'}`, w - 10, true), color: PALETTE.positive, dividers: [h - 4] },
+      { id: 'amd-box', type: 'box', x: 0, y: 0, width: w, height: h, title: fitText(`${isMdDoc ? 'документ' : 'файл'} · ${m.title || m.name || 'document'}`, w - 10, true), color: PALETTE.positive, dividers: [h - 4] },
       modalCloseBtn('amd-close', w),
       {
         id: 'amd-scroll',
@@ -2342,7 +2342,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       y,
       width: w,
       height: h,
-      label: m.title || 'артефакт',
+      label: m.title || 'документ',
       onDismiss: () => {
         state.modal = null;
         draw();

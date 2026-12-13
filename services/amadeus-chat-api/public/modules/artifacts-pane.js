@@ -43,7 +43,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
   const innerMax = rightX + rightW - 2;
   const headerEnd = innerMax - headerReserve;
   const titleX = innerX + headerInset;
-  const titleTxt = isStorage ? 'обзор сред' : headerEnd - titleX >= 58 ? 'артефакты' : 'арт.';
+  const titleTxt = isStorage ? 'обзор сред' : headerEnd - titleX >= 15 ? 'галерея' : 'гал.';
   const splitStorage = isStorage && rightW >= 46;
   const tabs = isStorage ? (splitStorage ? [] : [
     { id: 'tree', label: 'дерево' }, { id: 'content', label: 'файлы' },

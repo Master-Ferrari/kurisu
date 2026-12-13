@@ -3803,7 +3803,7 @@ function buildMainItems() {
         x: 2,
         width: Math.max(10, sidebarW - 4),
         fullHitWidth: true,
-        text: artActive ? '[● артефакты]' : '[артефакты]',
+        text: artActive ? '[● галерея]' : '[галерея]',
         buttonSurface: 'sidebar',
         bg: artActive ? PALETTE.activeBg : undefined,
         onActivate: () => openArtifactsView(),
@@ -7094,7 +7094,7 @@ async function loadArtifacts() {
     state.artifacts = Array.isArray(data.items) ? data.items : [];
     if (data.usage) state.artifactsUsage = data.usage;
   } catch (err) {
-    showNotice('ошибка загрузки артефактов: ' + err.message);
+    showNotice('ошибка загрузки галереи: ' + err.message);
   } finally {
     state.artifactsLoading = false;
     draw();
@@ -7662,7 +7662,7 @@ async function deleteArtifactById(art) {
     state.artifacts = state.artifacts.filter((a) => a.id !== art.id);
     state.modal = null;
     draw();
-    showNotice(`артефакт «${art.name}» удалён из хранилища`);
+    showNotice(`файл «${art.name}» удалён из хранилища`);
   } catch (err) {
     showNotice('ошибка удаления: ' + err.message);
   }
@@ -7988,7 +7988,7 @@ async function sendMessage(overrideText = null, opts = null) {
     if (latestArt) {
       openMarkdownArtifactModal(latestArt);
     } else {
-      showNotice('В этом диалоге пока нет .md-артефактов');
+      showNotice('в этом диалоге пока нет файлов .md');
       draw();
     }
     return;
