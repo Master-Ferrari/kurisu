@@ -3424,6 +3424,11 @@ function buildPaneWorkspace(rect, consoleRects = null) {
   }
   for (const divider of dividers) {
     items.push({ id: 'pane-divider-' + divider.axis, type: 'splitter', ...divider, color: PALETTE.dim,
+      onDoubleClick: () => {
+        layout.swapAcrossDivider(divider.axis);
+        savePaneLayout();
+        draw();
+      },
       onDrag: coordinate => {
         layout.moveDivider(divider.axis, coordinate, grid);
         savePaneLayout({ debounce: true });

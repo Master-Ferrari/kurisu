@@ -1988,6 +1988,7 @@ export class FrameMono {
       entry = { el, item, isSplitter: true, hover: false, dragging: false };
       this.nodes.set(item.id, entry);
       this.layer.append(el);
+      el.addEventListener('dblclick', () => entry.item.onDoubleClick?.());
       const pointerCell = e => {
         const r = this.element.getBoundingClientRect();
         return entry.item.axis === 'y'

@@ -213,6 +213,14 @@ export class PaneLayout {
     return true;
   }
 
+  swapAcrossDivider(axis) {
+    // The low bit selects the column, the next bit selects the row.
+    // A pane spanning the divider has the same ID on both sides.
+    const flip = axis === 'x' ? 1 : 2;
+    this.cells = this.cells.map((_, i) => this.cells[i ^ flip]);
+    this.focusCell ^= flip;
+  }
+
   moveDivider(axis, coordinate, grid) {
     const space = (axis === 'x' ? grid.width : grid.height) - 1;
     if (space >= 2) this.ratio[axis] = clampSplit(coordinate - grid[axis], space, axis === 'x' ? this.minCols : MIN_PANE_ROWS) / space;

@@ -249,6 +249,34 @@ test("deleted conversations leave neither stale destinations nor duplicate arrow
   assert.equal(history.move('back'), null);
 });
 
+test("divider swaps mirror panes, retain focus and keep split positions", () => {
+  for (const [cells, axis, expected] of [
+    [[1, 2, 1, 2], "x", [2, 1, 2, 1]],
+    [[1, 1, 2, 2], "y", [2, 2, 1, 1]],
+    [[1, 1, 2, 3], "x", [1, 1, 3, 2]],
+    [[1, 2, 1, 3], "y", [1, 3, 1, 2]],
+    [[1, 2, 3, 4], "x", [2, 1, 4, 3]],
+    [[1, 2, 3, 4], "y", [3, 4, 1, 2]],
+  ]) {
+    const layout = new PaneLayout();
+    const rect = { x: 0, y: 0, width: 121, height: 61 };
+    layout.restore({ cells, active: cells[3], focusCell: 3, ratio: { x: 0.4, y: 0.6 } });
+    const before = layout.serialize();
+    const line = () => layout.geometry(rect, false).dividers.find(d => d.axis === axis);
+    const divider = line();
+    layout.swapAcrossDivider(axis);
+    assert.deepEqual(layout.cells, expected);
+    assert.deepEqual(line(), divider);
+    assert.equal(layout.active, before.active);
+    assert.equal(layout.cells[layout.focusCell], before.active);
+    const restored = new PaneLayout();
+    assert.ok(restored.restore(layout.serialize()));
+    assert.deepEqual(restored.cells, expected);
+    restored.swapAcrossDivider(axis);
+    assert.deepEqual(restored.serialize(), before);
+  }
+});
+
 test("pane layout preserves focus and shares both draggable dividers for every split order", () => {
   const rect = { x: 10, y: 2, width: 93, height: 53 };
   function explore(path) {
