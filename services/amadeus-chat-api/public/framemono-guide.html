@@ -190,11 +190,11 @@ const text = labels.find(t => textWidth(t) <= room)
   {
     id: 'words', name: 'текст', title: 'одно действие · одно название',
     lead: 'начинайте предложения, подписи и команды со строчной буквы. сохраняйте регистр имён собственных. например, «открыть Amadeus» и «написать Kurisu».',
-    hint: 'откройте поиск. смените ширину и закройте окно.',
+    hint: 'откройте поиск в шапке и введите «grid». крестик в строке поиска очищает запрос. нажмите «поиск» ещё раз, чтобы скрыть строку.',
     rule: 'закрыть убирает окно. назад возвращает на предыдущий экран. выйти завершает сеанс. у этих действий разные последствия. не меняйте глагол ради места.',
     detail: 'храните в словаре ключ, полную подпись и один знак. закрыть → ×, обновить → ↻, поиск → ⌕. при сжатии меняется только видимая надпись. у кнопки остаются её имя для диктора, id и обработчик. если нет даже трёх ячеек, перенесите действие.',
     source: 'modules/ui-actions.js · ACTIONS, actionButton',
-    actual: 'в боковой панели Amadeus поиск уже сокращается до ⌕. в панели файлов обновление обозначено ↻. справочник берёт их из нового общего словаря. остальные экраны пока выбирают подписи сами.',
+    actual: 'в боковой панели Amadeus кнопка поиска раскрывает строку под шапкой. на узком экране поиск обозначен знаком ⌕. в примере кнопки шапки используют общий словарь, а у крестика в поле своё действие — очистить запрос.',
     code: `import { actionButton } from './modules/ui-actions.js'
 
 const close = actionButton('close', {
@@ -622,29 +622,57 @@ function demo(id,x,y,w) {
             options:['быстрая','точная','локальная'].map(t=>({text:t,onActivate:()=>{state.model=t;draw();}}))});
       return 8;
     case 'words': {
-      const room = state.compact ? 3 : 10;
-      add(button('compact',x,y,state.compact?'шире':'уже',flip('compact')),
-          text(x+9,y,room===3?'краткие подписи':'полные подписи',p.muted));
       if (!state.open) {
-        add(button('reopen',x,y+2,'открыть файлы',flip('open')));
-        return 4;
+        add(button('reopen',x,y,'открыть файлы',flip('open')));
+        return 1;
       }
+      const width = state.compact ? 26 : w;
+      const top = y+1;
+      const title = 'файлы';
       const files = ['index.js','grid.js','style.css','selection.js'];
-      const names = files.slice(0,3+state.more).filter(s=>s.includes(state.query.toLowerCase()));
-      const close = actionButton('close',{id:'files-close',x:0,y:y+1,room,onActivate:()=>{
-        state.open=false;state.search=false;state.query='';draw();
-      }});
-      close.x=x+w-2-textWidth(close.text);
-      add(box('files-panel',x,y+1,w,8,'файлы'),close,
-          actionButton('refresh',{id:'reload',x:x+2,y:y+2,room,onActivate:flip('more')}),
-          actionButton('search',{id:'find',x:x+3+room,y:y+2,room,onActivate:()=>{
-            state.search=true;draw();view.getNode('query').el.focus();
-          }}));
-      if(state.search) add({id:'query',type:'input',x:x+2,y:y+3,width:w-4,
-        label:'поиск файлов',placeholder:'имя файла',value:state.query,nativeText:true,
-        onInput:v=>{state.query=v;draw();}});
-      (names.length?names:['нет совпадений']).forEach((name,i)=>add(text(x+2,y+4+i,name)));
-      return 9;
+      const names = files.slice(0,3+state.more).filter(s=>s.includes(state.query.trim().toLowerCase()));
+      const focusSearch = () => view.getNode('query').el.focus();
+      const toggleSearch = () => {
+        state.search = !state.search;
+        state.query = '';
+        draw();
+        if (state.search) focusSearch();
+      };
+      const close = () => {
+        state.open = state.search = false;
+        state.query = '';
+        draw();
+      };
+      // Reserve two shorter actions before choosing the search label.
+      const room = state.compact ? 9 : width-4-textWidth(title)-3;
+      const find = actionButton('search',{id:'find',x:0,y:top+1,room:room-6,onActivate:toggleSearch});
+      const rest = room-textWidth(find.text);
+      const reload = actionButton('refresh',{id:'reload',x:0,y:top+1,room:rest-3,onActivate:flip('more')});
+      const dismiss = actionButton('close',{id:'files-close',x:0,y:top+1,
+        room:rest-textWidth(reload.text),onActivate:close});
+      add(button('compact',x,y,state.compact?'шире':'уже',flip('compact')),
+          box('files-panel',x,top,width,10,'',{dividers:state.search?[2,4]:[2]}),
+          text(x+2,top+1,title));
+      let right = x+width-2;
+      for (const action of [dismiss,find,reload]) {
+        action.x = right-textWidth(action.text);
+        action.color = p.muted;
+        add(action);
+        right = action.x-1;
+      }
+      if (state.search) {
+        add({id:'query',type:'input',x:x+2,y:top+3,width:width-8,
+              label:'поиск файлов',placeholder:'имя файла',value:state.query,nativeText:true,
+              forceClear:state.query==='',onInput:v=>{state.query=v;draw();}},
+            button('clear-query',x+width-5,top+3,'×',()=>{
+              state.query='';
+              draw();
+              focusSearch();
+            },{label:'очистить запрос',color:p.muted}));
+      }
+      const first = top+(state.search?5:3);
+      (names.length?names:['нет совпадений']).forEach((name,i)=>add(text(x+2,first+i,name)));
+      return 11;
     }
     case 'icons':
       add(box('symbols',x,y,w,7,'геометрия',{dividers:[4]}),
