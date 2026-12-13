@@ -309,7 +309,7 @@ const state = {
   files: false, modal: false, deleted: false, short: false, few: false,
   draft: '', model: 'быстрая', tick: 0,
   compact:false, open:true, more:false, search:false, query:'',
-  action: '', code: false, theme:0, font:MONO_FONTS.findIndex(f=>f.id==='jetbrains-mono'), gap:0
+  action: '', code: false, codeRatio:null, theme:0, font:MONO_FONTS.findIndex(f=>f.id==='jetbrains-mono'), gap:0
 };
 let p, view, chapter, W, H, items, serial;
 const text = (x,y,value,color=p.foreground,extra={}) =>
@@ -748,7 +748,7 @@ function draw() {
     const size=textWidth(entry.name)+2;
     if(side) {
       row=spaced ? 1+i*2 : i;
-      nav.push(text(1,row,selected?'→ ':number(i+1),selected?p.amber:p.muted));
+      nav.push(selected ? text(2,row,'→',p.amber) : text(1,row,number(i+1),p.muted));
       col=4;
     } else if(col+size>W-2) {
       row++;
@@ -765,7 +765,7 @@ function draw() {
        label:'разделы',items:nav,contentRows:row+1});
   if(!side) y+=navHeight;
   const top=y;
-  const height=side ? sideHeight : Math.max(4,rows-top-1);
+  const height=side ? sideHeight : Math.max(5,rows-top-1);
   H=top+height+1;
   const shell=items;
   items=[];
@@ -786,11 +786,6 @@ function draw() {
   paragraph(c.actual);
   paragraph(c.source,p.muted);
   y++;
-  const codeRow=y;
-  if(state.code) {
-    y++;
-    paragraph(c.code,p.muted);
-  }
   const next=(chapter+1)%chapters.length;
   const codeText=state.code?'скрыть код':'показать код';
   const nextLabel=next===0?'к началу':'далее · '+chapters[next].name;
@@ -801,12 +796,28 @@ function draw() {
   const reading = {id:'reading',type:'scroll',x:panel+1,y:top+1,width:width-1,
     height:height-2,contentRows:y,items,label:c.title};
   items=shell;
-  add(box('article',panel,top,width,height,index+' / '+number(chapters.length)),reading,
-      button('code',codeX,bottom,codeText,()=>{
-        state.code=!state.code;
-        draw();
-        if(state.code) view.scrollTo('reading',codeRow);
-      }),
+  const frame=box('article',panel,top,width,height,index+' / '+number(chapters.length));
+  add(frame,reading);
+  if(state.code) {
+    // Reserve one row for the handle and keep both scroll regions usable.
+    const space=height-3;
+    const minimum=Math.min(3,Math.floor(space/2));
+    const clamp=n=>Math.max(minimum,Math.min(space-minimum,Math.round(n)));
+    const lines=wrapWords(c.code,body);
+    const codeRows=clamp(state.codeRatio===null ? Math.min(lines.length,space/3) : space*state.codeRatio);
+    reading.height=space-codeRows;
+    const dividerY=bottom-codeRows-1;
+    frame.dividers=[dividerY-top];
+    add({id:'code-divider',type:'splitter',axis:'y',x:panel+1,y:dividerY,width:width-2,
+         color:p.muted,onDrag:row=>{
+           state.codeRatio=clamp(bottom-row-1)/space;
+           draw();
+         }},
+        {id:'source',type:'scroll',x:panel+1,y:dividerY+1,width:width-1,height:codeRows,
+         contentRows:lines.length,label:'код · '+c.title,
+         items:lines.map((line,i)=>text(1,i,line))});
+  }
+  add(button('code',codeX,bottom,codeText,flip('code')),
       text(nextX-3,bottom,' · ',p.muted),
       button('next',nextX,bottom,nextText,()=>go(next),{label:nextLabel}),
       ...footer(H-1));
