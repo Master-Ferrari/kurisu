@@ -3678,7 +3678,7 @@ function buildMainItems() {
 
     const limitsOpen = state.modal?.kind === 'limits';
     const limitsText = limitsOpen && sidebarW >= 17 ? '[● лимиты]' : '[лимиты]';
-    const branchText = isMobileClient() ? '[⑂]' : '';
+    const branchText = ''; // Temporarily hidden on mobile.
     const afterLimits = 2 + textWidth(limitsText) + 1;
     const minSearchX = afterLimits + (branchText ? textWidth(branchText) + 1 : 0);
     const searchBtnTxt = minSearchX + textWidth('[поиск]') < sidebarW ? '[поиск]' : '[⌕]';
