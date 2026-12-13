@@ -54,8 +54,8 @@ const nextY = y + h
 view.render(layout(cols, rows))`
   },
   {
-    id: 'split', name: 'разделители', title: 'две области · одна подвижная линия',
-    lead: 'разделитель нужен, когда пользователь сам выбирает, какой области дать больше места. если окна стоят рядом, линия занимает одну колонку. если они друг над другом — одну строку. пустых ячеек по бокам линии нет.',
+    id: 'split', name: 'разделители', title: 'два окна · одна подвижная линия',
+    lead: 'подвижный разделитель ставьте только между окнами. у каждого окна своя замкнутая рамка. между рамками выделите одну колонку для вертикальной линии или одну строку для горизонтальной. внутри окна линии всегда неподвижны.',
     hint: 'потяните пунктир. дважды нажмите на линию, чтобы поменять окна местами. переключите расположение и попробуйте снова.',
     rule: 'вертикальная линия ┆ движется по оси x, горизонтальная ┄ — по оси y. при наведении или захвате они становятся сплошными ┃ и ━. курсор тянет линию за точку захвата, а итоговая позиция округляется до ячейки.',
     detail: 'вычтите одну ячейку под разделитель. ограничьте движение минимальным размером обоих окон. храните долю первой области, чтобы при изменении сетки восстановить пропорции. в примере минимум — 12 колонок или 3 строки.',
@@ -270,7 +270,7 @@ c.stroke()`
     lead: 'у FrameMono скруглённые рамки по умолчанию. координаты начинаются с нуля. ширина, высота, текст, зона клика и каретка привязаны к целым ячейкам. в символьной сетке есть и псевдографика юникода. элементов вне сетки нет.',
     hint: 'раскройте меню модели и сравните изгибы веток с углами рамки.',
     rule: 'тонкие линии ─ │, толстые ━ ┃, пунктир ┆ ┄, двойные ═ ║. для рамок выбирайте скруглённые углы ╭ ╮ ╰ ╯. прямые углы ┌ ┐ └ ┘ — исключение, которое включают явно через sharp: true. стыки ├ ┤ ┬ ┴ и пересечение ┼. толщина показывает функцию, например захват разделителя. не добавляйте полосы ради украшения.',
-    detail: 'рамка записывает символы в сетку. на canvas drawBoxGlyph строит штрихи от центра ячейки к краям, а скругления рисует дугами. так стыки не зависят от начертания шрифта. разделитель внутри box автоматически получает ├ и ┤.',
+    detail: 'рамка записывает символы в сетку. на canvas drawBoxGlyph строит штрихи от центра ячейки к краям, а скругления рисует дугами. так стыки не зависят от начертания шрифта. неподвижная линия внутри box стыкуется с рамкой через ├ и ┤. подвижный разделитель проходит снаружи, между двумя рамками.',
     source: 'framemono/index.js · BOX_GLYPHS, menuBranch  /  app.js · renderSessionRow',
     actual: 'в диалогах промежуточная ветка начинается с ├─, последняя с ╰─. меню вправо использует ├ и ╰, влево — ┤ и ╯. при раскрытии вверх крайние углы меняются на ╭ и ╮. для строк меню Amadeus также использует boxGlyphSvg.',
     code: `{ id: 'tree', type: 'box', x, y,
@@ -723,7 +723,7 @@ function draw() {
   const width = W-panel;
   const body = width-4;
   const normalHeight = chapters.length*2+3;
-  const sideHeight = Math.min(normalHeight,Math.max(6,rows-2));
+  const sideHeight = Math.min(normalHeight,Math.max(7,rows-2));
   items=[]; serial=0;
   const nextPalette=palette();
   const changed = !p || p.background!==nextPalette.background || p.foreground!==nextPalette.foreground;
@@ -765,7 +765,7 @@ function draw() {
        label:'разделы',items:nav,contentRows:row+1});
   if(!side) y+=navHeight;
   const top=y;
-  const height=side ? sideHeight : Math.max(5,rows-top-1);
+  const height=side ? sideHeight : Math.max(7,rows-top-1);
   H=top+height+1;
   const shell=items;
   items=[];
@@ -799,21 +799,23 @@ function draw() {
   const frame=box('article',panel,top,width,height,index+' / '+number(chapters.length));
   add(frame,reading);
   if(state.code) {
-    // Reserve one row for the handle and keep both scroll regions usable.
-    const space=height-3;
+    // Two complete frames and one independent splitter consume five rows.
+    const space=height-5;
     const minimum=Math.min(3,Math.floor(space/2));
     const clamp=n=>Math.max(minimum,Math.min(space-minimum,Math.round(n)));
     const lines=wrapWords(c.code,body);
     const codeRows=clamp(state.codeRatio===null ? Math.min(lines.length,space/3) : space*state.codeRatio);
     reading.height=space-codeRows;
-    const dividerY=bottom-codeRows-1;
-    frame.dividers=[dividerY-top];
-    add({id:'code-divider',type:'splitter',axis:'y',x:panel+1,y:dividerY,width:width-2,
-         color:p.muted,onDrag:row=>{
-           state.codeRatio=clamp(bottom-row-1)/space;
+    frame.height=reading.height+2;
+    const dividerY=top+frame.height;
+    const codeTop=dividerY+1;
+    add({id:'code-divider',type:'splitter',axis:'y',x:panel,y:dividerY,width,
+         color:p.dim,onDrag:row=>{
+           state.codeRatio=clamp(bottom-row-2)/space;
            draw();
          }},
-        {id:'source',type:'scroll',x:panel+1,y:dividerY+1,width:width-1,height:codeRows,
+        box('source-frame',panel,codeTop,width,codeRows+2,''),
+        {id:'source',type:'scroll',x:panel+1,y:codeTop+1,width:width-1,height:codeRows,
          contentRows:lines.length,label:'код · '+c.title,
          items:lines.map((line,i)=>text(1,i,line))});
   }
