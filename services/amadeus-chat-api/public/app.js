@@ -3267,6 +3267,8 @@ function activatePane(id) {
     el.setSelectionRange(start, end, direction);
     el.scrollTop = top;
   }
+  // Switching panes inside the same window does not fire window.focus.
+  focusComposerOnActivation();
 }
 
 function togglePaneEditor() {
