@@ -7,6 +7,8 @@
 <style>
   body { margin: 0; }
   main { margin: 0 auto; width: max-content; }
+  /* Match the sleeping body without disabling the header and border actions. */
+  .fm-pane[data-fm-id="list-window"]:has(.fm-pane-inactive) > .fm > canvas { opacity: .5; }
   .fm .fm-node:focus-visible:is(button,a) { opacity: 1; color: transparent; outline: 1px dotted var(--fm-pos); outline-offset: -1px; }
 </style>
 <main aria-label="справочник интерфейса"></main>
@@ -119,16 +121,20 @@ const second = menu('effort', dotX + 1, effort)`
     id: 'activation', name: 'активация', title: 'первый клик будит окно',
     lead: 'когда несколько окон видны одновременно, иногда важно явно выбрать рабочее. только в этом режиме первый клик внутри неактивного окна делает его активным. даже если под указателем оказалась кнопка, её действие не выполняется.',
     hint: 'нажмите «добавить» дважды. затем усыпите окно и попробуйте «закрепить» в шапке или «очистить» на рамке.',
-    rule: 'первый клик возвращает яркость, второй добавляет строку. клик по пустому месту внутри тоже будит окно. не передавайте тот же клик кнопке после активации.',
+    rule: 'у спящего окна тускнеют рамка, шапка и содержимое. первый клик внутри возвращает всему окну обычную яркость. второй клик по кнопке добавляет строку. клик по пустому месту внутри тоже будит окно. не передавайте тот же клик кнопке после активации.',
     detail: 'команды шапки и рамки доступны сразу. они выполняют своё действие без пробуждения. если выбирать рабочее окно не требуется, оставьте все окна активными.',
-    source: 'app.js · activatePane, pane-close  /  framemono/index.js · reconcilePane',
-    actual: 'в Amadeus первый клик принимает слой активации. через actionId над ним вынесено закрытие панели. в этом примере неактивна только область содержимого, поэтому вся шапка и рамка остаются доступны.',
-    code: `// шапка и рамка остаются в родительской сетке
+    source: 'framemono/style.css · .fm-pane-inactive  /  framemono/index.js · reconcilePane',
+    actual: 'у неактивной панели непрозрачность холста с рамкой и заголовком — 50 %, у вложенной области прокрутки — 70 %. в Amadeus над слоем активации доступно закрытие панели. в примере перехват ограничен содержимым.',
+    code: `// внешний pane рисует рамку и шапку
+// внутри него только body перехватывает клик
 { id: 'body', type: 'pane', label: 'список',
-  x: x + 1, y: y + 3, width: w - 2, height: h - 4,
+  x: 1, y: 3, width: w - 2, height: 3,
   inactive: !active, items: body,
   onActivate: () => { active = true; draw() } }
-// действие «добавить» живёт только в body`
+
+// рамка тускнеет вместе с содержимым
+.fm-pane[data-fm-id="list-window"]:has(.fm-pane-inactive)
+  > .fm > canvas { opacity: .5; }`
   },
   {
     id: 'modal', name: 'модалки', title: 'одно решение за раз',
@@ -167,12 +173,12 @@ const palette = {
   },
   {
     id: 'buttons', name: 'кнопки', title: 'цвет задаёт окружение',
-    lead: 'одна реализация кнопки обслуживает разные действия. большинство действий, включая раскрытие списка, отмечайте круглыми скобками. в коде пишите [текст]. обычные подписи оставляйте без скобок.',
+    lead: 'скруглённые рамки задают форму интерфейса FrameMono. кнопки и раскрывающиеся списки следуют тому же правилу — на экране их обрамляют круглые скобки. квадратные скобки допустимы в исходном коде. обычные подписи оставляйте без скобок.',
     hint: 'смените ширину. наведите и удерживайте кнопку.',
     rule: 'кнопки и текст на границе берут тон рамки. внутри они берут второй тон окна — цвет содержимого. в покое все действия одного контекста одинаковы. акцент появляется при наведении и удержании.',
     detail: 'недоступное действие не реагирует и везде выглядит одинаково. для него здесь взят dim с одинаковой прозрачностью. выбирайте первую подпись, которая помещается целиком вместе со скобками. сохраняйте id и полное доступное имя.',
-    source: 'app.js · compactCreate, normalizeButtonColorsAndBounds',
-    actual: 'Amadeus сокращает [новый диалог] до [диалог]. встроенный FrameMono умеет брать цвет границы через borderColorAt. явный color и buttonSurface имеют приоритет, а disabled ослабляет исходный цвет.',
+    source: 'framemono/index.js · buttonText  /  app.js · compactCreate',
+    actual: 'в коде Amadeus кнопка задана как [новый диалог]. функция buttonText выводит её как (новый диалог). если места мало, подпись сокращается до (диалог). форма скобок сохраняется.',
     code: `const labels = ['[новый диалог]', '[диалог]']
 const text = labels.find(t => textWidth(t) <= room)
 // если не влезло ничего, перенесите действие
@@ -201,7 +207,7 @@ if (close) items.push(close)
   {
     id: 'icons', name: 'значки', title: 'один знак · один рисунок',
     lead: 'подберите ближайший по смыслу символ Юникода. если шрифт меняет его размер или начертание, задайте рисунок один раз в общем рендерере. в тексте, при выделении и копировании оставьте сам символ.',
-    hint: 'сравните углы рамки и значки окна на одной сетке.',
+    hint: 'сравните изогнутые линии рамки и значки окна на одной сетке.',
     rule: 'рамка и значок используют центр, ширину и высоту ячейки. у × две равные диагонали. у угла два отрезка соединены дугой. цвет задаёт окружение. не подгоняйте знак пробелами или сдвигом отдельной кнопки.',
     detail: 'для нового рисунка проверьте ширину в одну ячейку, добавьте знак в набор и его геометрию в общий обработчик. сравните два шрифта, разные масштабы и нажатие. действие хранит знак, рендерер отвечает за линии.',
     source: 'framemono/index.js · BOX_GLYPHS, drawBoxGlyph, drawStatusGlyph',
@@ -261,9 +267,9 @@ c.stroke()`
   },
   {
     id: 'lines', name: 'линии', title: 'от ячейки до ветки',
-    lead: 'координаты начинаются с нуля. ширина, высота, текст, зона клика и каретка привязаны к целым ячейкам. в символьной сетке есть и псевдографика юникода. элементов вне сетки нет.',
-    hint: 'смените углы и раскройте меню модели.',
-    rule: 'тонкие линии ─ │, толстые ━ ┃, пунктир ┆ ┄, двойные ═ ║. углы ╭ ╮ ╰ ╯ или ┌ ┐ └ ┘. стыки ├ ┤ ┬ ┴ и пересечение ┼. толщина показывает функцию, например захват разделителя. не добавляйте полосы ради украшения.',
+    lead: 'у FrameMono скруглённые рамки по умолчанию. координаты начинаются с нуля. ширина, высота, текст, зона клика и каретка привязаны к целым ячейкам. в символьной сетке есть и псевдографика юникода. элементов вне сетки нет.',
+    hint: 'раскройте меню модели и сравните изгибы веток с углами рамки.',
+    rule: 'тонкие линии ─ │, толстые ━ ┃, пунктир ┆ ┄, двойные ═ ║. для рамок выбирайте скруглённые углы ╭ ╮ ╰ ╯. прямые углы ┌ ┐ └ ┘ — исключение, которое включают явно через sharp: true. стыки ├ ┤ ┬ ┴ и пересечение ┼. толщина показывает функцию, например захват разделителя. не добавляйте полосы ради украшения.',
     detail: 'рамка записывает символы в сетку. на canvas drawBoxGlyph строит штрихи от центра ячейки к краям, а скругления рисует дугами. так стыки не зависят от начертания шрифта. разделитель внутри box автоматически получает ├ и ┤.',
     source: 'framemono/index.js · BOX_GLYPHS, menuBranch  /  app.js · renderSessionRow',
     actual: 'в диалогах промежуточная ветка начинается с ├─, последняя с ╰─. меню вправо использует ├ и ╰, влево — ┤ и ╯. при раскрытии вверх крайние углы меняются на ╭ и ╮. для строк меню Amadeus также использует boxGlyphSvg.',
@@ -276,7 +282,7 @@ const text = branch + ' ' + title`
   {
     id: 'braille', name: 'брайль', title: 'движение в одной или двух ячейках',
     lead: 'точки показывают процесс, пока он идёт. у активной загрузки меняется рисунок одной ячейки. в футере две ячейки показывают четыре полосы частот. оба индикатора используют жёлтый акцент amber.',
-    hint: 'остановите пример. вместе с процессом исчезнут и точки.',
+    hint: 'сравните вращение точек в первой строке и изменение высоты столбцов во второй.',
     rule: 'загрузка проходит шесть кадров. в каждом горят три точки, поэтому яркость почти не меняется. у гистограммы каждая половина ячейки — столбец высотой от нуля до трёх точек. столбцы растут снизу вверх.',
     detail: 'оставьте рядом ясную подпись. при отключённом движении здесь остаётся только текст. для завершения используйте зелёную галочку. не оставляйте брайль как метку ожидания или отмены.',
     source: 'modules/constants.js · BRAILLE_SPINNER  /  modules/radio.js · formatBrailleHistogram',
@@ -301,7 +307,7 @@ const state = {
   browser:true, page:1, preview:false, reloads:0, engine:'gpt-6.3-astra', effort:'high', sample:'',
   awake:false, count:1, pinned:false,
   files: false, modal: false, deleted: false, short: false, few: false,
-  draft: '', sharp: false, model: 'быстрая', spinning: false, tick: 0,
+  draft: '', model: 'быстрая', tick: 0,
   compact:false, open:true, more:false, search:false, query:'',
   action: '', code: false, theme:0, font:MONO_FONTS.findIndex(f=>f.id==='jetbrains-mono'), gap:0
 };
@@ -333,7 +339,6 @@ function route() {
   chapter = Math.max(0,chapters.findIndex(c => c.id === location.hash.slice(1)));
   state.code = state.modal = false;
   state.awake = false;
-  state.spinning = chapters[chapter].id === 'braille';
   document.title = 'FrameMono · ' + chapters[chapter].name;
   draw();
   view.scrollTo('reading',0);
@@ -540,12 +545,15 @@ function demo(id,x,y,w) {
         text(1,0,'строк · '+state.count),
         button('append',1,2,'добавить',()=>{state.count++;draw();})
       ];
-      add(box('list-window',x,y,w,7,'',{dividers:[2]}),
-          text(x+2,y+1,state.pinned?'список · ★':'список'),
-          button('pin',x+w-2-textWidth(pin)-2,y+1,pin,flip('pinned'),{color:p.muted}),
-          {id:'body',type:'pane',x:x+1,y:y+3,width:w-2,height:3,label:'список',
-           items:body,inactive:!state.awake,active:state.awake,onActivate:()=>{state.awake=true;draw();}},
-          button('clear',x+2,y+6,'очистить',()=>{state.count=0;draw();}),
+      const windowItems = [
+        box('list-frame',0,0,w,7,'',{dividers:[2]}),
+        text(2,1,state.pinned?'список · ★':'список'),
+        button('pin',w-textWidth(pin)-4,1,pin,flip('pinned'),{color:p.muted}),
+        {id:'body',type:'pane',x:1,y:3,width:w-2,height:3,label:'список',
+         items:body,inactive:!state.awake,active:state.awake,onActivate:()=>{state.awake=true;draw();}},
+        button('clear',2,6,'очистить',()=>{state.count=0;draw();})
+      ];
+      add({id:'list-window',type:'pane',x,y,width:w,height:7,label:'окно списка',active:true,items:windowItems},
           text(x,y+7,state.awake?'окно активно':'окно неактивно',p.muted));
       if(state.awake) add(button('sleep',x+w-9,y+7,'усыпить',flip('awake')));
       return 8;
@@ -607,8 +615,7 @@ function demo(id,x,y,w) {
           button('show',x+2,y+5,'в модалке',flip('modal')));
       return 6;
     case 'lines':
-      add(box('threads',x,y,w,8,'ветки',{sharp:state.sharp,dividers:[2]}),
-          button('corners',x+w-13,y,state.sharp?'скруглить':'заострить',flip('sharp')),
+      add(box('threads',x,y,w,8,'ветки',{dividers:[2]}),
           text(x+2,y+1,'диалог'),
           text(x+2,y+3,'├─ набросок'),text(x+2,y+4,'╰─ правки'),
           {id:'model',type:'menu',x:x+2,y:y+6,text:'['+state.model+']',label:'модель',
@@ -640,24 +647,20 @@ function demo(id,x,y,w) {
       return 9;
     }
     case 'icons':
-      add(box('symbols',x,y,w,7,'геометрия',{sharp:state.sharp,dividers:[4]}),
-          button('angle',x+w-13,y,state.sharp?'скруглить':'заострить',flip('sharp')),
+      add(box('symbols',x,y,w,7,'геометрия',{dividers:[4]}),
           text(x+2,y+1,'− □ ❐ ×   окно'),
           text(x+2,y+2,'╭ ┬ ┼ ╯   границы'),
           text(x+2,y+3,'☆ ★ ○ ●   статусы'),
           text(x+2,y+5,'↻ ⌕       шрифт'));
       return 7;
     case 'braille': {
-      const show = state.spinning && !motion.matches;
-      add(box('status',x,y,w,6,'процессы',{dividers:[3]}),
-          button('start',x+2,y+2,state.spinning?'остановить':'запустить',flip('spinning')));
-      if(state.spinning) {
-        add(text(x+2+(show?2:0),y+1,'загрузка'),
-            text(x+2+(show?3:0),y+4,'музыка · футер'));
-        if(show) add(text(x+2,y+1,spinFrame(),p.amber,{id:'spinner'}),
-                     text(x+2,y+4,eqFrame(),p.amber,{id:'eq'}));
-      } else add(text(x+2,y+1,'пример остановлен',p.muted));
-      return 6;
+      const show = !motion.matches;
+      add(box('status',x,y,w,5,'процессы',{dividers:[2]}),
+          text(x+2+(show?2:0),y+1,'загрузка'),
+          text(x+2+(show?3:0),y+3,'музыка · футер'));
+      if(show) add(text(x+2,y+1,spinFrame(),p.amber,{id:'spinner'}),
+                   text(x+2,y+3,eqFrame(),p.amber,{id:'eq'}));
+      return 5;
     }
   }
 }
@@ -813,7 +816,7 @@ window.addEventListener('hashchange',route);
 window.addEventListener('resize',draw);
 motion.addEventListener('change',draw);
 setInterval(()=>{
-  if(!state.spinning || motion.matches || document.hidden) return;
+  if(chapters[chapter].id!=='braille' || motion.matches || document.hidden) return;
   state.tick++;
   for (const item of view.getNode('reading').item.items) {
     if (item.id==='spinner') item.text=spinFrame();
