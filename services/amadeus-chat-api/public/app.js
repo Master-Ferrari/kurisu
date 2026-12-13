@@ -1797,15 +1797,13 @@ frame = new FrameMono({
 const branchDrag = installBranchDrag(frame, {
   mobile: isMobileClient(),
   sessions: () => state.sessions,
-  palette: () => PALETTE,
-  notice: showNotice,
+  redraw: draw,
   async commit(sessionKey, parentKey) {
     try {
       await api('/app/api/sessions/branch', {
         method: 'POST', body: JSON.stringify({ sessionKey, parentKey }),
       });
       await refreshSessions();
-      showNotice(parentKey ? 'диалог добавлен в ветку' : 'диалог отделён');
     } catch (err) {
       showNotice('ошибка перемещения: ' + err.message);
     }
@@ -2356,7 +2354,10 @@ function buildSessionItems(innerW) {
       tagRuns.push({ text: (showTags ? ' ' : '') + paddedTime, color: isWorking && runStart ? PALETTE.amber : PALETTE.dim });
     }
 
-    const indicator = sessionIndicator(s, { hasQuestion, isWorking, blinkOn: state.blinkOn });
+    const isBranchTarget = branchDrag.targetKey === s.key;
+    const indicator = isBranchTarget
+      ? { text: '→', color: PALETTE.positive }
+      : sessionIndicator(s, { hasQuestion, isWorking, blinkOn: state.blinkOn });
 
     if (connector) items.push({
       id: `branch-${s.key}`, type: 'text', x: 1, y, text: connector, color: PALETTE.dim,
@@ -2399,6 +2400,11 @@ function buildSessionItems(innerW) {
         width: rightColW,
         runs: tagRuns.map((r) => ({ ...r, bg: isActive ? PALETTE.activeBg : undefined })),
       });
+    }
+    // Hover actions would paint over the target arrow and title.
+    if (isBranchTarget) {
+      y++;
+      return;
     }
     const rowMenuX = Math.max(btnX + 2, innerW - 6);
     items.push({
@@ -3689,7 +3695,6 @@ function buildMainItems() {
         bg: branchDrag.enabled ? PALETTE.activeBg : undefined,
         onActivate: () => {
           branchDrag.toggle();
-          showNotice(branchDrag.enabled ? 'перетащите на диалог или влево для отделения' : 'прокрутка включена');
           draw();
         },
       }] : []),
