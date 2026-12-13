@@ -1,6 +1,7 @@
 import { createWebPane } from './modules/web-artifacts.js';
 import { applyPluginComposer, composerMenus, paneComposer, viewTitle } from './modules/composer-header.js';
 import { selectedEffort } from './modules/model-selection.js';
+import { layoutSidebarNavigation } from './modules/sidebar-navigation.js';
 import { MIN_WINDOW_WIDTH, PaneLayout } from './modules/pane-layout.js';
 import { deliverPcApproval } from './modules/pc-approval.js';
 import { buildPaneSheet } from './modules/pane-sheet.js';
@@ -3857,6 +3858,7 @@ function buildMainItems() {
       }
     );
 
+    const sessionRows = sessBuilt.contentRows;
     for (const [i, button] of navItems.entries()) {
       if (scrollNavigation) {
         sessBuilt.items.push({ ...button, x: 1, y: sessBuilt.contentRows++ });
@@ -3868,7 +3870,7 @@ function buildMainItems() {
       id: 'scroll-sessions', type: 'scroll', x: 1, y: panelTop + sessTopOffset,
       width: sessScrollW, height: sessH, label: 'список диалогов',
       buttonSurface: 'sidebar',
-      contentRows: sessBuilt.contentRows, items: sessBuilt.items,
+      sessionRows, contentRows: sessBuilt.contentRows, items: sessBuilt.items,
     });
 
     if (narrowSwap) {
@@ -4724,6 +4726,7 @@ function draw() {
   const rawItems = state.screen === 'splash' ? buildSplashItems() : buildMainItems();
   coverPluginViews(Boolean(state.modal || visiblePairing() || state.screen !== 'main'));
   pluginRuntime.runDrawHooks(rawItems, { screen: state.screen, cols: state.cols, rows: state.rows });
+  layoutSidebarNavigation(rawItems);
   applyPluginComposer(rawItems);
   const items = normalizeButtonColorsAndBounds(rawItems);
   const visible = new Set(items.filter(item => item.type === 'pane').map(item => item.id));

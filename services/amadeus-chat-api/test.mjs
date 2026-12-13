@@ -45,6 +45,7 @@ import {
   workspaceSidebarTag,
 } from "./public/modules/workspace.js";
 import { PaneLayout } from "./public/modules/pane-layout.js";
+import { layoutSidebarNavigation } from "./public/modules/sidebar-navigation.js";
 import { groupBranches } from "./public/modules/session-branches.js";
 import { paneDropGeometry } from "./public/modules/pane-drag.js";
 import { PaneHistory } from "./public/modules/pane-history.js";
@@ -240,6 +241,54 @@ async function apiCall(port, method, urlPath, { owner = ADMIN_OWNER, body = unde
   const json = await res.json().catch(() => ({}));
   return { status: res.status, data: json };
 }
+
+test("sidebar navigation scrolls independently after seven rows, including plugin buttons", () => {
+  for (const count of [4, 7, 8, 15]) {
+    const box = { id: "box-sidebar", x: 0, y: 1, width: 34, height: 30, dividers: [2, 4, 28 - count] };
+    const sessions = { id: "scroll-sessions", x: 1, y: 6, width: 33, height: 23 - count,
+      sessionRows: 12, contentRows: 12, items: [] };
+    const header = { type: "button", x: 2, y: 4, buttonSurface: "sidebar" };
+    // Several plugins may choose the same row relative to the last built-in button.
+    const buttons = Array.from({ length: count }, (_, i) => ({
+      id: "nav-" + i, type: "button", x: 2, y: 30 - count + Math.min(i, 5),
+      buttonSurface: "sidebar", onActivate: () => i, onSecondaryActivate: () => i,
+    }));
+    const items = [box, header, ...buttons, sessions];
+    layoutSidebarNavigation(items);
+    const nav = items.find(item => item.id === "scroll-sidebar-nav");
+    assert.deepEqual(items, [box, header, sessions, nav]);
+    assert.equal(nav.height, Math.min(7, count));
+    assert.equal(nav.contentRows, count);
+    assert.equal(nav.y + nav.height, 30);
+    assert.equal(nav.y, sessions.y + sessions.height + 1);
+    assert.deepEqual(box.dividers, [2, 4, nav.y - 2]);
+    assert.equal(nav.x + nav.width, box.width);
+    nav.items.forEach((item, i) => {
+      assert.equal(item.y, i);
+      assert.equal(item.x + nav.x, 2);
+      assert.equal(item.onActivate(), i);
+      assert.equal(item.onSecondaryActivate(), i);
+    });
+  }
+});
+
+test("short sidebar separates navigation appended to the dialog list", () => {
+  const box = { id: "box-sidebar", x: 0, y: 1, width: 34, height: 10, dividers: [2, 4] };
+  const dialog = { type: "button", x: 1, y: 0, buttonSurface: "sidebar" };
+  const buttons = Array.from({ length: 9 }, (_, i) => ({
+    type: "button", x: 1, y: i + 1, buttonSurface: "sidebar",
+  }));
+  const sessions = { id: "scroll-sessions", x: 1, y: 6, width: 33, height: 4,
+    sessionRows: 1, contentRows: 10, items: [dialog, ...buttons] };
+  const items = [box, sessions];
+  layoutSidebarNavigation(items);
+  assert.deepEqual(sessions.items, [dialog]);
+  assert.equal(sessions.contentRows, 1);
+  assert.equal(sessions.height, 1);
+  assert.deepEqual(box.dividers, [2, 4, 6]);
+  assert.equal(items[2].height, 2);
+  assert.equal(items[2].contentRows, 9);
+});
 
 test("sidebar shows six more chats once, then ten per click until the last page", () => {
   assert.deepEqual(sidebarSessionPage(6), { visible: 6, nextLimit: null });

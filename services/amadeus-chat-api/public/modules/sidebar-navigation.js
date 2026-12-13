@@ -1,0 +1,39 @@
+const MAX_NAV_ROWS = 7;
+
+// Plugins see the original sidebar layout in onDraw. Some move the divider
+// and dock buttons, others append rows to the end of the session list.
+export function layoutSidebarNavigation(items) {
+  const sidebar = items.find(item => item.id === 'box-sidebar');
+  const sessions = items.find(item => item.id === 'scroll-sessions');
+  if (!sidebar || !sessions) return;
+
+  const bottom = sidebar.y + sidebar.height - 1;
+  const docked = items.filter(item => item.type === 'button' &&
+    item.x >= sessions.x && item.x < sidebar.x + sidebar.width - 1 &&
+    item.y >= sessions.y && item.y < bottom &&
+    (item.buttonSurface === 'sidebar' || item.x === sessions.x + 1));
+  const appended = sessions.items.filter(item => item.type === 'button' &&
+    item.y >= sessions.sessionRows && (item.buttonSurface === 'sidebar' || item.x === 1));
+  const buttons = [...docked, ...appended];
+  if (!buttons.length) return;
+
+  // Reserve a divider and at least one dialog row even in short windows.
+  const height = Math.min(MAX_NAV_ROWS, buttons.length, bottom - sessions.y - 2);
+  if (height < 1) return;
+  const top = bottom - height;
+  sessions.height = top - 1 - sessions.y;
+  sidebar.dividers = sidebar.dividers.filter(row => sidebar.y + row < sessions.y);
+  sidebar.dividers.push(top - 1 - sidebar.y);
+
+  if (appended.length) {
+    sessions.items = sessions.items.filter(item => !appended.includes(item));
+    sessions.contentRows = sessions.sessionRows;
+  }
+  for (const button of docked) items.splice(items.indexOf(button), 1);
+  items.splice(items.indexOf(sessions) + 1, 0, {
+    id: 'scroll-sidebar-nav', type: 'scroll', x: sessions.x, y: top,
+    width: sessions.width, height, label: 'навигация', buttonSurface: 'sidebar',
+    contentRows: buttons.length,
+    items: buttons.map((button, y) => ({ ...button, x: 1, y })),
+  });
+}
