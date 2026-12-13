@@ -645,6 +645,12 @@ export class FrameMono {
       this.scrollHost.addEventListener('scroll', this.onHostScroll, { passive: true });
     }
     this.selection.addEventListener('mousedown', (e) => {
+      // Keep repeated button clicks from selecting a word or line before click fires.
+      if (e.button === 0 && e.detail > 1 && !e.shiftKey) {
+        const { x, y } = this.cellAt(e);
+        if (this.hitAt(x, y)?.type === 'button') e.preventDefault();
+        return;
+      }
       if (e.button !== 1) return;
       const { x, y } = this.cellAt(e);
       const hit = this.hitAt(x, y);
