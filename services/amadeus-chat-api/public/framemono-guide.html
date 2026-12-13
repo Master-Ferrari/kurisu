@@ -5,7 +5,6 @@
 <title>FrameMono · справочник интерфейса</title>
 <link rel="stylesheet" href="./framemono/style.css">
 <style>
-  html { scrollbar-gutter: stable; }
   body { margin: 0; }
   main { margin: 0 auto; width: max-content; }
   .fm .fm-node:focus-visible:is(button,a) { opacity: 1; color: transparent; outline: 1px dotted var(--fm-pos); outline-offset: -1px; }
@@ -13,7 +12,7 @@
 <main aria-label="справочник интерфейса"></main>
 <script type="module">
 import { FrameMono, textWidth, wrapWords } from './framemono/index.js';
-import { PALETTE, THEMES, BRAILLE_SPINNER } from './modules/constants.js';
+import { THEMES, MONO_FONTS, BRAILLE_SPINNER } from './modules/constants.js';
 import { formatBrailleHistogram } from './modules/radio.js';
 import { connectionTokens } from './modules/workspace.js';
 import { actionButton } from './modules/ui-actions.js';
@@ -25,7 +24,7 @@ const chapters = [
     lead: 'почти весь интерфейс живёт в окнах. каждое окно — остров со своей задачей. набор видимых островов определяет, что можно делать одновременно.',
     hint: 'откройте файлы и вернитесь в диалог. на широком экране обе рамки стоят вплотную.',
     rule: 'диалог остаётся на экране, пока вы пишете. список файлов нужен время от времени. выделите ему окно, если файл нужно сверять с перепиской. для счётчика рядом с заголовком достаточно нескольких ячеек.',
-    detail: 'ставьте соседние окна вплотную, без пустой строки или колонки между рамками. оставляйте запас там, где вырастут черновик, длинное имя или список. в рамку обычного окна переносите действие, только если это экономит строку.',
+    detail: 'ставьте соседние окна вплотную, без пустой строки или колонки между рамками. обычно размер окна задаёт раскладка. когда содержимое растёт, прокручивайте его внутри окна. в рамку обычного окна переносите действие, только если это экономит строку.',
     source: 'app.js · scroll-sessions, scroll-messages, composer',
     actual: 'список диалогов помогает выбрать беседу, история даёт контекст, поле ввода позволяет ответить. в примере файлы занимают место рядом с перепиской на широком экране и сменяют её на узком.',
     code: `// w и h включают обе границы
@@ -135,7 +134,7 @@ const second = menu('effort', dotX + 1, effort)`
     id: 'modal', name: 'модалки', title: 'одно решение за раз',
     lead: 'модалка выглядит как окно. только она может лежать поверх остальных островов. для следующего вопроса замените текущую модалку. клик снаружи закрывает её без подтверждения.',
     hint: 'откройте диалог удаления. данные учебные.',
-    rule: 'впишите закрытие в верхнюю границу, а подтверждение и отмену в нижнюю. оставьте внутри вопрос и то, к чему он относится. пока вопрос открыт, фоновые действия недоступны.',
+    rule: 'размер модалки обычно фиксирован. если текст не помещается, прокручивайте только её содержимое. впишите закрытие в верхнюю границу, а подтверждение и отмену в нижнюю. оставьте внутри вопрос и то, к чему он относится. пока вопрос открыт, фоновые действия недоступны.',
     detail: 'меню раскрывается веткой своего элемента в сетке. для пояснения используйте строку в окне. всплывающих подсказок нет.',
     source: 'modules/modals.js · buildModalOverlay, cd-box',
     actual: 'за открытый диалог отвечают state.modal, overlay и onDismiss. в окне удаления крестик уже в рамке, а cd-ok и cd-cancel расположены внутри. здесь показано предлагаемое размещение всех трёх действий.',
@@ -219,7 +218,7 @@ c.stroke()`
     id: 'labels', name: 'подписи', title: 'сначала видимая часть',
     lead: 'обычную подпись можно прочитать сразу. связанные сведения соберите в одну строку через пробел, среднюю точку и пробел. самое важное поставьте первым.',
     hint: 'наведите на путь и дождитесь конца строки.',
-    rule: 'горизонтальная прокрутка полезна для редкого длинного пути. для названия команды или важного статуса она неудобна. сначала попробуйте короткую формулировку, перенос или отдельную строку.',
+    rule: 'горизонтальная прокрутка возможна, но её всегда стоит избегать. сначала сократите подпись, перенесите текст или перестройте окно. для длинного пути оставляйте прокрутку последним вариантом.',
     detail: 'не прячьте расшифровку в тултип. оставьте её в окне. разделитель · связывает части одной подписи. вертикальная граница разделяет самостоятельные области.',
     source: 'framemono/index.js · marqueeAt, setMarqueeTarget',
     actual: 'в modules/composer-header.js имя модели сокращается через fitText. для неподвижной строки задайте marquee: false. сейчас обрезанным пунктам меню FrameMono добавляет title. такая подсказка нарушает правило.',
@@ -246,10 +245,10 @@ c.stroke()`
   },
   {
     id: 'scroll', name: 'прокрутка', title: 'ползунок в границе',
-    lead: 'отдайте правую границу окна или модалки под прокрутку. внутри движется только список. заголовок, углы, разделители и действия остаются на месте.',
+    lead: 'размер окон и модалок обычно фиксирован. новые строки увеличивают длину содержимого. вертикальная прокрутка появляется в правой границе только при переполнении. заголовок и действия остаются на месте.',
     hint: 'тяните ползунок. сравните короткий и длинный списки.',
     rule: 'дорожка │ продолжает рамку в её цвете. ползунок ┃ показывает видимую долю списка и положение в нём. при наведении и перетаскивании он получает акцент. если всё помещается, остаётся обычная граница.',
-    detail: 'для окна шириной w начните scroll в x = 1 и задайте ширину w − 1. последняя колонка попадёт на правую грань. под строки останется w − 2 ячейки. по высоте исключите обе границы и неподвижные строки.',
+    detail: 'избегайте горизонтальной прокрутки. переносите текст по ширине окна. для окна шириной w начните scroll в x = 1 и задайте ширину w − 1. последняя колонка попадёт на правую грань. под строки останется w − 2 ячейки. по высоте исключите обе границы и неподвижные строки.',
     source: 'app.js · scroll-messages  /  framemono/index.js · drawScrollbar',
     actual: 'в чате msgScrollW равна rightW − 1, а построитель сообщений получает ещё на одну ячейку меньше. в модалке тот же расчёт ведётся от её локального начала координат.',
     code: `// сначала рамка, затем список
@@ -304,7 +303,7 @@ const state = {
   files: false, modal: false, deleted: false, short: false, few: false,
   draft: '', sharp: false, model: 'быстрая', spinning: false, tick: 0,
   compact:false, open:true, more:false, search:false, query:'',
-  action: '', code: false, light: false
+  action: '', code: false, theme:0, font:MONO_FONTS.findIndex(f=>f.id==='jetbrains-mono'), gap:0
 };
 let p, view, chapter, W, H, items, serial;
 const text = (x,y,value,color=p.foreground,extra={}) =>
@@ -337,10 +336,48 @@ function route() {
   state.spinning = chapters[chapter].id === 'braille';
   document.title = 'FrameMono · ' + chapters[chapter].name;
   draw();
-  window.scrollTo(0,0);
+  view.scrollTo('reading',0);
+  const nav=view.getNode('contents');
+  const row=nav.item.items.find(item=>item.id==='current').y;
+  const first=Math.floor(nav.el.scrollTop/view.cellHeight);
+  if(row<first || row>=first+nav.item.height) view.scrollTo('contents',Math.max(0,row-1));
+}
+function switchMode() {
+  state.theme = THEMES.findIndex(t => t.scheme !== THEMES[state.theme].scheme);
+}
+function changeSetting(key, delta) {
+  const count = {theme:THEMES.length, font:MONO_FONTS.length, gap:5}[key];
+  state[key] = (state[key]+delta+count)%count;
+  draw();
+}
+function footer(row) {
+  // Fixed slots keep both arrows still as the selected name changes.
+  const full = W >= 73;
+  const compact = W < 55;
+  const gapWidth = compact ? (W < 39 ? 5 : 7) : 9;
+  const maxName = full ? 22 : compact ? 12 : 14;
+  const slot = Math.min(maxName,Math.floor((W-20-gapWidth)/2));
+  const names = [
+    ['theme','палитра',THEMES[state.theme].label,slot],
+    ['font','шрифт',MONO_FONTS[state.font].label,slot],
+    ['gap','зазор',String(state.gap),gapWidth]
+  ];
+  const positions = [0,Math.floor((W-gapWidth-6)/2),W-gapWidth-6];
+  return names.flatMap(([key,label,value,size],i)=>{
+    const left = positions[i];
+    const name = key === 'gap' ? (size<7?'заз. ':'зазор ')+value : full ? label+' · '+value : value;
+    const visible = name.length>size ? name.slice(0,size) : name;
+    const arrow = (step,x) => button(key+(step<0?'-prev':'-next'),x,row,step<0?'←':'→',
+      ()=>changeSetting(key,step),{color:p.muted,label:label+' · '+value+' · '+(step<0?'назад':'вперёд')});
+    return [arrow(-1,left),text(left+3+Math.floor((size-textWidth(visible))/2),row,visible),
+      arrow(1,left+3+size)];
+  });
+}
+function fontFamily() {
+  return '"'+MONO_FONTS[state.font].family+'",monospace';
 }
 function palette() {
-  const base = state.light ? THEMES.find(t => t.id === 'ash').palette : PALETTE;
+  const base = THEMES[state.theme].palette;
   return { ...base, positive:base.amber, surface:base.background, overlayBg:base.background,
     hoverBg:base.background, placeholder:base.muted };
 }
@@ -451,8 +488,8 @@ function demo(id,x,y,w) {
             onActivate:()=>showNotice(state.connected ? 'список обновлён' : 'подключите пк')}),
           text(x,bottom,message,ink,{id:'notice',width:room,ellipsis:true}),
           button('settings',right,bottom,settings,()=>{
-            state.light = !state.light;
-            showNotice(state.light ? 'светлая тема' : 'тёмная тема');
+            switchMode();
+            showNotice(THEMES[state.theme].scheme==='light' ? 'светлая тема' : 'тёмная тема');
           },{color:p.muted,label:'сменить тему'}));
       return 6;
     }
@@ -530,7 +567,7 @@ function demo(id,x,y,w) {
       ];
       const cols = w >= 70 ? 2 : 1, rows = 8/cols;
       add(box('tones',x,y,w,rows+2,'тема'),
-          button('theme',x+w-12,y,state.light?'тёмная':'светлая',flip('light')));
+          button('theme',x+w-12,y,THEMES[state.theme].scheme==='light'?'тёмная':'светлая',()=>{switchMode();draw();}));
       swatches.forEach(([key,role],i)=>{
         const xx=x+2+Math.floor(i/rows)*Math.floor((w-2)/cols), yy=y+1+i%rows;
         add(text(xx,yy,key==='green'?'✓ ':'██',p[key],{bg:key==='background'?p.muted:p.background}),
@@ -628,8 +665,7 @@ function overlay(id) {
   const isList = id === 'scroll';
   const w = Math.min(W-2,43), h = isList ? 8 : 5;
   const x = Math.floor((W-w)/2);
-  const top = Math.floor(window.scrollY/view.cellHeight);
-  const y = Math.max(0,Math.min(H-h,top+Math.floor((innerHeight/view.cellHeight-h)/2)));
+  const y = Math.max(0,Math.floor((H-h)/2));
   const close = () => { state.modal=false; draw(); view.getNode(isList?'show':'delete')?.el.focus({preventScroll:true}); };
   const title = isList?'диалоги':'удаление';
   const content = [
@@ -646,15 +682,20 @@ function overlay(id) {
 }
 function draw() {
   const c = chapters[chapter];
-  const cw = innerWidth < 480 ? 8 : 9, ch = cw===8 ? 17 : 19;
+  const cw = innerWidth < 480 ? Math.min(8,Math.max(5,Math.floor(innerWidth/34))) : 9;
+  const ch = cw<=8 ? 17 : 19;
+  const size = cw<=8 ? Math.min(13,cw*2) : 15;
+  const rows = Math.floor(innerHeight/ch);
   W = Math.min(114,Math.max(34,Math.floor(document.body.clientWidth/cw)-2));
   const side = W >= 92;
   const panel = side ? 24 : 0;
   const width = W-panel;
-  const x = panel+2, body = width-4;
+  const body = width-4;
+  const normalHeight = chapters.length*2+3;
+  const sideHeight = Math.min(normalHeight,Math.max(6,rows-2));
   items=[]; serial=0;
   const nextPalette=palette();
-  const changed = !p || p.background!==nextPalette.background;
+  const changed = !p || p.background!==nextPalette.background || p.foreground!==nextPalette.foreground;
   p=nextPalette;
   document.body.style.background=p.background;
   let y=0;
@@ -668,29 +709,37 @@ function draw() {
       {id:'repository',type:'link',x:W-1-textWidth(repo),y,text:repo,
        label:'репозиторий FrameMono на GitHub',href:'https://github.com/Master-Ferrari/framemono'});
   y++;
-  if(side) {
-    add(box('index',0,y,panel,chapters.length*2+3,'разделы'));
-    chapters.forEach((entry,i)=>{
-      const row=y+2+i*2;
-      add(text(2,row,i===chapter?'→ ':number(i+1),i===chapter?p.amber:p.muted));
-      if(i===chapter) add(text(6,row,entry.name));
-      else add(button('nav-'+entry.id,5,row,entry.name,()=>go(i)));
-    });
-  } else {
-    const start=y++;
-    let col=2;
-    chapters.forEach((entry,i)=>{
-      const size=textWidth(entry.name)+2;
-      if(col+size>W-1){y++;col=2;}
-      if(chapter===i) add(text(col+1,y,entry.name,p.amber));
-      else add(button('nav-'+entry.id,col,y,entry.name,()=>go(i)));
-      col+=size+1;
-    });
-    add(box('index',0,start,W,y-start+2,'разделы'));
-    y+=2;
-  }
+  const nav = [];
+  let col=1, row=0;
+  const spaced = sideHeight === normalHeight;
+  chapters.forEach((entry,i)=>{
+    const selected = i===chapter;
+    const size=textWidth(entry.name)+2;
+    if(side) {
+      row=spaced ? 1+i*2 : i;
+      nav.push(text(1,row,selected?'→ ':number(i+1),selected?p.amber:p.muted));
+      col=4;
+    } else if(col+size>W-2) {
+      row++;
+      col=1;
+    }
+    if(selected) nav.push(text(col+1,row,entry.name,side?p.foreground:p.amber,{id:'current'}));
+    else nav.push(button('nav-'+entry.id,col,row,entry.name,()=>go(i)));
+    col+=size+1;
+  });
+  const navWidth=side?panel:W;
+  const navHeight=side?sideHeight:Math.min(row+3,Math.max(3,Math.floor(rows/4)));
+  add(box('index',0,y,navWidth,navHeight,'разделы'),
+      {id:'contents',type:'scroll',x:1,y:y+1,width:navWidth-1,height:navHeight-2,
+       label:'разделы',items:nav,contentRows:row+1});
+  if(!side) y+=navHeight;
   const top=y;
-  y++;
+  const height=side ? sideHeight : Math.max(4,rows-top-1);
+  H=top+height+1;
+  const shell=items;
+  items=[];
+  const x=1;
+  y=0;
   paragraph(c.title,p.amber);
   y++;
   paragraph(c.lead);
@@ -706,24 +755,48 @@ function draw() {
   paragraph(c.actual);
   paragraph(c.source,p.muted);
   y++;
-  add(button('code',x,y++,state.code?'скрыть код':'показать код',flip('code')));
+  const codeRow=y;
   if(state.code) {
     y++;
     paragraph(c.code,p.muted);
   }
   const next=(chapter+1)%chapters.length;
-  const nextText=next===0?'к началу':'далее · '+chapters[next].name;
-  add(box('article',panel,top,width,y-top+2,index+' / '+number(chapters.length)),
-      button('next',W-textWidth(nextText)-4,y+1,nextText,()=>go(next)));
-  H = Math.max(y+3,side?chapters.length*2+5:0);
-  if(!view) view=new FrameMono({columns:W,rows:H,cellWidth:cw,cellHeight:ch,fontSize:cw===8?13:15,
-    fontFamily:'"JetBrains Mono",monospace',palette:p,label:'справочник FrameMono',boxGap:0}).mount(host);
+  const codeText=state.code?'скрыть код':'показать код';
+  const nextLabel=next===0?'к началу':'далее · '+chapters[next].name;
+  const nextText=textWidth(codeText)+textWidth(nextLabel)+11<=width ? nextLabel : next===0?'к началу':'далее';
+  const bottom=top+height-1;
+  const nextX=W-textWidth(nextText)-4;
+  const codeX=nextX-5-textWidth(codeText);
+  const reading = {id:'reading',type:'scroll',x:panel+1,y:top+1,width:width-1,
+    height:height-2,contentRows:y,items,label:c.title};
+  items=shell;
+  add(box('article',panel,top,width,height,index+' / '+number(chapters.length)),reading,
+      button('code',codeX,bottom,codeText,()=>{
+        state.code=!state.code;
+        draw();
+        if(state.code) view.scrollTo('reading',codeRow);
+      }),
+      text(nextX-3,bottom,' · ',p.muted),
+      button('next',nextX,bottom,nextText,()=>go(next),{label:nextLabel}),
+      ...footer(H-1));
+  const family=fontFamily();
+  if(!view) view=new FrameMono({columns:W,rows:H,cellWidth:cw,cellHeight:ch,fontSize:size,
+    fontFamily:family,palette:p,label:'справочник FrameMono',boxGap:state.gap}).mount(host);
   else {
     if(changed) view.setPalette(p);
-    if(view.cellWidth!==cw) view.setMetrics({cellWidth:cw,cellHeight:ch,fontSize:cw===8?13:15},true);
+    if(view.cellWidth!==cw) view.setMetrics({cellWidth:cw,cellHeight:ch,fontSize:size},true);
     view.resizeGrid(W,H,true);
+    view.setBoxGap(state.gap);
+    if(view.fontFamily!==family) {
+      view.setFontFamily(family);
+      document.fonts.load(size+'px '+family).then(()=>{
+        if(view.fontFamily===family) {
+          view.setMetrics({cellWidth:view.cellWidth,cellHeight:view.cellHeight,fontSize:view.fontSize},true);
+          draw();
+        }
+      });
+    }
   }
-  document.body.style.overflow = state.modal ? 'hidden' : '';
   if(state.modal) items.push(overlay(c.id));
   view.render(items);
   for(const node of host.querySelectorAll('.fm-node')) {
@@ -742,7 +815,7 @@ motion.addEventListener('change',draw);
 setInterval(()=>{
   if(!state.spinning || motion.matches || document.hidden) return;
   state.tick++;
-  for (const item of items) {
+  for (const item of view.getNode('reading').item.items) {
     if (item.id==='spinner') item.text=spinFrame();
     if (item.id==='eq') item.text=eqFrame();
   }
