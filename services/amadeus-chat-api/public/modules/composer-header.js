@@ -3,6 +3,7 @@ import { modelsForEngine, selectedEffort } from './model-selection.js';
 import { sessionModelId } from './formatters.js';
 
 const viewTitles = new Map([
+  ['web-artifacts', 'веб-артефакты'],
   ['console', 'консоль'], ['storage', 'обзор сред'], ['plugins', 'плагины'], ['artifacts', 'галерея'],
 ]);
 

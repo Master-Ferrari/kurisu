@@ -1,3 +1,4 @@
+import { createWebPane } from './modules/web-artifacts.js';
 import { applyPluginComposer, composerMenus, paneComposer, viewTitle } from './modules/composer-header.js';
 import { selectedEffort } from './modules/model-selection.js';
 import { MIN_WINDOW_WIDTH, PaneLayout } from './modules/pane-layout.js';
@@ -3288,6 +3289,8 @@ async function restorePendingPaneViews(epoch) {
         if (state.me?.consoleEnabled) openConsoleView();
       } else if (spec.rightView === 'plugins') {
         tasks.push(openPluginsView());
+      } else if (spec.rightView === 'web-artifacts') {
+        tasks.push(openWebArtifacts());
       } else if (spec.rightView === 'chat' && spec.activeKey) {
         if (spec.activeKey === selfChatKey() || state.sessions.some((s) => s.key === spec.activeKey)) {
           tasks.push(selectSession(spec.activeKey));
@@ -3400,6 +3403,7 @@ function navigatePane(pane, direction) {
   if (entry.view === 'chat') return selectSession(entry.key);
   if (entry.view === 'console') return openConsoleView();
   if (entry.view === 'storage') return openStorageView();
+  if (entry.view === 'web-artifacts') return openWebArtifacts();
   if (entry.view === 'plugins') return openPluginsView();
   if (entry.view === 'artifacts') return openArtifactsView();
   state.narrowSidebarOpen = false;
@@ -3438,7 +3442,7 @@ function buildPaneWorkspace(rect, consoleRects = null) {
     const pane = panes.get(id);
     const active = layout.active === id;
     const chat = pane.rightView === 'chat';
-    const builtinView = ['chat', 'console', 'storage', 'plugins', 'artifacts'].includes(pane.rightView);
+    const builtinView = ['chat', 'console', 'storage', 'plugins', 'web-artifacts', 'artifacts'].includes(pane.rightView);
     const title = chat ? (isSelfChatActive(pane) ? 'самочат' : activeSession(pane)?.title || '')
       : viewTitle(pane);
     const nav = [];
@@ -3464,6 +3468,8 @@ function buildPaneWorkspace(rect, consoleRects = null) {
         headerInset,
         sheet,
       );
+    } else if (pane.rightView === 'web-artifacts') {
+      content = webPane.build(width, height, headerReserve, headerInset, resolvePaneSheet(pane, width, height, 4));
     } else if (pane.rightView === 'plugins') {
       const sheet = resolvePaneSheet(pane, width, height, 4);
       content = buildPluginsPaneItems(getUiCtx(pane), pane, width, height, headerReserve, headerInset, sheet);
@@ -3654,7 +3660,8 @@ function buildMainItems() {
     const searchRow = panelH > 10 ? 3 : 2;
     const createRow = gsOpen ? searchRow + 2 : 3;
     const sessTopOffset = createRow + 2;
-    const navCount = showConsole ? 5 : 4;
+    const showWebArtifacts = state.me?.webArtifactsEnabled;
+    const navCount = 4 + (showConsole ? 1 : 0) + (showWebArtifacts ? 1 : 0);
     const navStart = panelH - 1 - navCount;
     const scrollNavigation = navStart - 1 <= sessTopOffset;
     const listBottom = scrollNavigation ? panelH - 1 : navStart - 1;
@@ -3809,6 +3816,15 @@ function buildMainItems() {
         onActivate: () => openArtifactsView(),
         onSecondaryActivate: () => openInNewPane(() => openArtifactsView()),
       },
+      ...(showWebArtifacts ? [{
+        id: 'btn-web-artifacts', type: 'button', x: 2,
+        width: Math.max(10, sidebarW - 4), fullHitWidth: true,
+        text: state.rightView === 'web-artifacts' ? '[• веб-артефакты]' : '[веб-артефакты]',
+        buttonSurface: 'sidebar',
+        bg: state.rightView === 'web-artifacts' ? PALETTE.activeBg : undefined,
+        onActivate: () => openWebArtifacts(),
+        onSecondaryActivate: () => openInNewPane(() => openWebArtifacts()),
+      }] : []),
       {
         id: 'btn-storage',
         type: 'button',
@@ -7562,6 +7578,16 @@ function openConsoleView() {
   }
 }
 
+const webPane = createWebPane({ api, draw, copyTextToClipboard, showNotice, getOwner: () => state.me?.owner });
+
+async function openWebArtifacts() {
+  state.narrowSidebarOpen = false;
+  state.navigation.visit('web-artifacts');
+  state.rightView = 'web-artifacts';
+  savePaneLayout();
+  await webPane.refresh();
+}
+
 async function openArtifactsView(tab = null) {
   if (tab === 'storage') {
     await openStorageView();
@@ -8993,6 +9019,7 @@ window.__amadeusBack = () => {
     return true;
   }
   if (
+    state.rightView === 'web-artifacts' ||
     state.rightView === 'artifacts' ||
     state.rightView === 'storage' ||
     state.rightView === 'console' ||

@@ -588,6 +588,13 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
       return;
     }
 
+    // Only forward canonical public page and bundle paths, never user credentials.
+    if (host === 'amadeus.master-ferrari.com' && ['GET', 'HEAD'].includes(req.method) &&
+        (/^\/[a-z0-9-]{1,48}$/.test(urlPath) && !/^\/(?:internal|health|device|enroll|api|auth)$/.test(urlPath) ||
+         /^\/web-assets\/[a-f0-9]{48}\/(?:[\w-]+\/)*[\w-]+(?:\.[\w-]+)*$/.test(urlPath))) {
+      return proxyToChatApi(req, res, null, urlPath);
+    }
+
     // Legacy & active device API routes (100% backward compatible)
     try {
       if (req.method !== 'POST') fail(405, 'Use POST');

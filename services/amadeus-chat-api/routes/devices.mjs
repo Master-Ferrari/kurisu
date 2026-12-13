@@ -431,6 +431,7 @@ export async function handleDeviceAndMetaRoutes({
       role: adminService.isAdmin(owner) ? "admin" : "user",
       isAdmin: adminService.isAdmin(owner),
       consoleEnabled: execEnabled,
+      webArtifactsEnabled: true,
       vmEnabled: execEnabled,
       codexEnabled,
       agyEnabled: adminService.hasAgyAccess(owner),

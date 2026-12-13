@@ -274,6 +274,7 @@ function extractThreadId(body = {}) {
 }
 
 export async function handleInternalToolsRoutes({
+  webArtifacts,
   mcpAccess,
   req,
   res,
@@ -596,6 +597,15 @@ export async function handleInternalToolsRoutes({
     const callerSession = callerKey ? db.getSession(callerKey, scope.owner) : null;
     const callerRun = callerKey ? chatOrchestrator.getActiveRun(callerKey) : null;
     const targetClientId = String(callerRun?.clientId || "");
+
+    if (action === "web_artifacts") {
+      if (!callerSession || scope.purpose !== "legacy-chat" || (callerSession.readOnly && body.operation === "save")) {
+        sendJson(res, 403, { ok: false, error: "доступ запрещён" });
+      } else {
+        sendJson(res, 200, webArtifacts.manage(scope.owner, body, true));
+      }
+      return true;
+    }
 
     if (action === "suggest_chat_title") {
       const applied = scope.purpose === "legacy-chat" && !!callerSession &&

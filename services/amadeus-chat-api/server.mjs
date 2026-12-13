@@ -21,6 +21,7 @@ import { runLegacyArchive } from "./legacy-archive.mjs";
 import { createLegacyArchiveReader } from "./legacy-reader.mjs";
 import { createLoginCodeStore } from "./login-codes.mjs";
 import { createMediaStore } from "./media-store.mjs";
+import { createWebArtifacts } from "./web-artifacts.mjs";
 import { createMcpAccess } from "./mcp-access.mjs";
 import { createPcApprovals } from "./pc-approvals.mjs";
 import { createPcWorkspaceProxy } from "./pc-workspace-proxy.mjs";
@@ -314,6 +315,7 @@ export function createChatApiServer({
   }
 
   const NO_STORE = "no-store, no-cache, must-revalidate";
+  const webArtifacts = createWebArtifacts(db.rawDb);
   const staticFiles = {
     "/app/api/console/view": { file: "console/index.html", type: "text/html; charset=utf-8", cache: NO_STORE },
     "/app/api/console/style.css": { file: "console/style.css", type: "text/css; charset=utf-8", cache: NO_STORE },
@@ -449,6 +451,7 @@ export function createChatApiServer({
 
       if (
         await handleInternalToolsRoutes({
+          webArtifacts,
           mcpAccess,
           req,
           res,
@@ -491,11 +494,16 @@ export function createChatApiServer({
         return;
       }
 
+      if (webArtifacts.serve(req, res, pathname)) return;
       if (!pathname.startsWith("/app/api/")) {
         return sendJson(res, 404, { error: "Not found" });
       }
 
       const owner = authenticateApi(req);
+      if (pathname === "/app/api/web-artifacts") {
+        await webArtifacts.api(req, res, owner);
+        return;
+      }
       if (pathname.startsWith("/app/api/console/")) {
         if (!adminService.getRights(owner).exec) return sendJson(res, 403, { error: "нет права на выполнение команд" });
         await consoles.handle(req, res, owner, pathname.slice("/app/api/console/".length));

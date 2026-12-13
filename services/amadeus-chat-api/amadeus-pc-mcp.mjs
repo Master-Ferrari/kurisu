@@ -1112,6 +1112,23 @@ const ACTIVE_TOOLS = ONLY_PLUGINS
     ? [
         ...INTER_CHAT_TOOLS,
         {
+          name: "web_artifacts",
+          description: "веб-артефакты: list, read or save a private static page draft for this owner. Save replaces the whole bundle. Omit revision for a new slug, supply current revision for updates. Include index.html and relative local CSS, JS, JSON, images or fonts. No external requests, cookies or storage. Max 64 files, 950 KB including base64. Only the owner can preview and publish in веб-артефакты. Never include secrets.",
+          annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+          inputSchema: {
+            type: "object", required: ["operation"], additionalProperties: false,
+            properties: {
+              operation: { enum: ["list", "read", "save"] },
+              slug: { type: "string", description: "Lowercase letters a-z, digits, single hyphens, max 48." },
+              revision: { type: "string" },
+              files: { type: "array", items: {
+                type: "object", required: ["path", "content"], additionalProperties: false,
+                properties: { path: { type: "string" }, content: { type: "string" }, base64: { type: "boolean" } },
+              } },
+            },
+          },
+        },
+        {
           name: "list_mcps",
           description: "List available MCP servers for this user, their sources and whether they are selected in this chat.",
           annotations: { readOnlyHint: true, openWorldHint: false },
@@ -1324,7 +1341,9 @@ rl.on("line", (line) => {
           send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: guide }] } });
           return;
         }
-        if (name === "suggest_chat_title") {
+        if (name === "web_artifacts") {
+          payload = await callLegacyChatBridge({ ...args, action: name }, 25000, { signal: reqAc.signal });
+        } else if (name === "suggest_chat_title") {
           payload = await callLegacyChatBridge({ action: name, title: args.title }, 5000, { signal: reqAc.signal });
         } else if (name === "update_steps") {
           const valid = Array.isArray(args.steps) && args.steps.length > 0 && args.steps.every(
