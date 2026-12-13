@@ -1201,6 +1201,14 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
         assert.notEqual(loaded().pid, plugin.pid);
         assert.equal(session.engineThreadId, thread);
       }
+      workspaceEnv.senderPc = "pc2";
+      assert.match(await prompt(), /Пользователь пишет с pc2/);
+      assert.equal(await prompt(), "да");
+      workspaceEnv.senderPc = "pc1";
+      assert.match(await prompt(), /Пользователь пишет с pc1/);
+      workspaceEnv.senderPc = "";
+      assert.match(await prompt(), /компьютер пользователя неизвестен/);
+      assert.equal(await prompt(), "да");
       workspaceEnv.workspaceHint = "workspace B";
       assert.equal(await prompt(), "workspace B\n\nда");
       workspaceEnv.workspaceHint = "";
@@ -3041,6 +3049,7 @@ test("multi-workspace checkboxes, multi-PC MCP routing, and binary-safe file tra
 
   let capturedMcpSpec = null;
   let capturedHint = "";
+  let capturedSender;
   const fakeCodex = {
     name: "codex",
     isAvailable: () => true,
@@ -3051,6 +3060,7 @@ test("multi-workspace checkboxes, multi-PC MCP routing, and binary-safe file tra
     runTurn: async ({ workspaceEnv }) => {
       capturedMcpSpec = workspaceEnv.mcpPc;
       capturedHint = workspaceEnv.workspaceHint;
+      capturedSender = workspaceEnv.senderPc;
       return { status: "complete", text: "ok", engineThreadId: "thr_m", engineTurnId: "trn_m", tools: [], execs: [], diffs: [], generatedPaths: [] };
     },
     abortTurn: async () => false,
@@ -3153,13 +3163,14 @@ test("multi-workspace checkboxes, multi-PC MCP routing, and binary-safe file tra
 
     await apiCall(port, "POST", "/app/api/sessions/send", {
       owner: ADMIN_OWNER,
-      body: { sessionKey: adminSess.data.session.key, message: "sync" },
+      body: { sessionKey: adminSess.data.session.key, message: "sync", clientDeviceId: dev1Id },
     });
     await new Promise((r) => setTimeout(r, 120));
     assert.ok(capturedMcpSpec);
     assert.equal(capturedMcpSpec.envMap.AMADEUS_PC_MULTI, "1");
     assert.equal(capturedMcpSpec.envMap.AMADEUS_PC_TRANSFER, "1");
     assert.match(capturedHint, /pc\.transfer/);
+    assert.equal(capturedSender, "pc1");
 
     const mcpRes = await callPcMcp(capturedMcpSpec, [
       { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} },
@@ -3248,10 +3259,11 @@ test("multi-workspace checkboxes, multi-PC MCP routing, and binary-safe file tra
     assert.equal(stale.length, 4);
     for (const reply of stale) assert.equal(JSON.parse(reply.result.content[0].text).staleWorkspace, true);
     await apiCall(port, "POST", "/app/api/sessions/send", {
-      owner: ADMIN_OWNER, body: { sessionKey, message: "check pc2" },
+      owner: ADMIN_OWNER, body: { sessionKey, message: "check pc2", clientDeviceId: dev1Id },
     });
     await new Promise(r => setTimeout(r, 120));
     assert.match(capturedHint, /pc2 = DESKTOP-U98VK0F/);
+    assert.equal(capturedSender, "");
     const single = await callPcMcp(capturedMcpSpec, [
       { jsonrpc: "2.0", id: 30, method: "tools/call", params: { name: "status", arguments: {} } },
       { jsonrpc: "2.0", id: 31, method: "tools/call", params: { name: "read", arguments: { pc: "pc1", path: "hello.txt" } } },

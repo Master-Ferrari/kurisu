@@ -651,7 +651,7 @@ export function createChatOrchestrator(opts) {
           workspaceEnv = resolveExecutionWorkspace({
             session, userBase, pcWorkspaceProxy, pcApiUrl: opts.pcApiUrl,
             isAdmin: adminService.isAdmin(ownerStr), allowVm: hasVmAccess(ownerStr),
-            sessionMcps, numberedDevices,
+            sessionMcps, numberedDevices, clientDeviceId,
           });
         }
         // Engines may cache tools/list across turns. Keep the compact catalog in sync.
