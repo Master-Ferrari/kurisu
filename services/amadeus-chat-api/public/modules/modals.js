@@ -1262,15 +1262,9 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const helpRow = twoCol ? 7 : 16;
     const mcpRow = twoCol ? 10 : 18;
     const updRow = twoCol ? (showMcpBtn ? 13 : 10) : (showMcpBtn ? 20 : 18);
-    const userRow = twoCol
-      ? 13
-      : (18 + (showMcpBtn ? 2 : 0) + (showDesktopUpdate ? 2 : 0));
-    const contentRows = Math.max(
-      helpRow + 2,
-      showMcpBtn ? mcpRow + 2 : 0,
-      showDesktopUpdate ? updRow + 2 : 0,
-      userRow + 2
-    );
+    const logsRow = updRow + (showDesktopUpdate ? (twoCol ? 3 : 2) : 0);
+    const userRow = twoCol ? 13 : logsRow + 2;
+    const contentRows = Math.max(logsRow, userRow) + 2;
 
     const h = Math.max(7, Math.min(state.rows - 2, contentRows + 3));
     const scrollH = Math.max(4, h - 3);
@@ -1316,6 +1310,15 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
           }
           draw();
         },
+      },
+      {
+        id: 'fm-copy-logs',
+        type: 'button',
+        x: col2X,
+        y: logsRow,
+        text: '[копировать логи]',
+        color: PALETTE.muted,
+        onActivate: ctx.copyClientLogs,
       },
       {
         id: 'fm-help',

@@ -79,12 +79,15 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.37';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.38';
+import { createClientLogs } from './modules/client-logs.js';
 import { createPluginRuntime } from './modules/plugin-runtime.js?v=account1';
 import { pluginAccessOverlay, requestPluginAccess } from './modules/plugin-access.js';
 import { coverPluginViews } from './modules/plugin-webview.js';
 import { buildPluginsPaneItems } from './modules/plugins-pane.js?v=2.6.0-native1';
 import { latestHelpId, splitHelpItems } from './modules/help.js';
+
+const clientLogs = createClientLogs(window);
 
 function loadPref(key, fallback) {
   try {
@@ -1009,9 +1012,13 @@ async function api(url, opts = {}) {
     credentials: 'include',
     headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
     ...opts,
+  }).catch(error => {
+    if (error.name !== 'AbortError') clientLogs.apiFailure(url, 0);
+    throw error;
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    clientLogs.apiFailure(url, res.status);
     const err = new Error(data.error || `HTTP ${res.status}`);
     err.status = res.status;
     err.data = data;
@@ -1408,23 +1415,37 @@ function isLegacyActive() {
   return Boolean(activeSession()?.legacy);
 }
 
-function copyTextToClipboard(text) {
+async function copyTextToClipboard(text) {
   const val = String(text ?? '');
-  if (!val) return;
-  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-    navigator.clipboard.writeText(val).catch(() => {});
-    return;
-  }
+  if (!val) return false;
   try {
-    const ta = document.createElement('textarea');
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(val);
+      return true;
+    }
+  } catch {}
+  let ta;
+  try {
+    ta = document.createElement('textarea');
     ta.value = val;
     ta.style.position = 'fixed';
     ta.style.opacity = '0';
     document.body.appendChild(ta);
     ta.select();
-    document.execCommand('copy');
-    ta.remove();
-  } catch {}
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    ta?.remove();
+  }
+}
+
+async function copyClientLogs() {
+  const desktop = Boolean(getNative());
+  const client = desktop ? 'desktop' : mobileAppVersion ? 'mobile' : 'web';
+  const version = desktop ? state.desktopVersion : mobileAppVersion || webClientVersion;
+  const copied = await copyTextToClipboard(clientLogs.report(client, version));
+  showNotice(copied ? 'логи скопированы' : 'не удалось скопировать логи');
 }
 
 function getSessionRefUri(session) {
@@ -2768,6 +2789,7 @@ function getUiCtx(pane = state) {
     copySessionRefLink,
     copyPluginPrompt,
     copyTextToClipboard,
+    copyClientLogs,
     openAskNeighborModal,
     openAskQuestionModal,
     refreshLocalMcps,
