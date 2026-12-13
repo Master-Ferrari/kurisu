@@ -2,7 +2,7 @@
 <html lang="ru">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>FRAMEMONO · справочник интерфейса</title>
+<title>FrameMono · справочник интерфейса</title>
 <link rel="stylesheet" href="./framemono/style.css">
 <style>
   body { margin: 0; }
@@ -13,6 +13,8 @@
 <script type="module">
 import { FrameMono, textWidth, wrapWords } from './framemono/index.js';
 import { PALETTE, THEMES, BRAILLE_SPINNER } from './modules/constants.js';
+import { formatBrailleHistogram } from './modules/radio.js';
+import { actionButton } from './modules/ui-actions.js';
 
 // Разделы описывают правила проекта. Привязки к исходникам вынесены отдельно.
 const chapters = [
@@ -53,12 +55,12 @@ const close = () => {
     lead: 'берите цвет только из палитры текущей темы. основной тон меняется ступенями. фон у окна, поля и модалки общий. акцент сообщает о действии или состоянии.',
     hint: 'сравните роли цветов в двух темах.',
     rule: 'foreground — содержимое. muted — вторичный текст и заметные рамки. dim — слабые метки. line — тихие границы. это шкала контраста, заливать прямоугольники градиентом не нужно.',
-    detail: 'положительный акцент — действие, нейтральный — процесс, отрицательный — ошибка или риск. для редкой пассивной детали можно снизить alpha. свои оттенки, заливки отдельных полей и декоративные акцентные полосы у граней запрещены.',
+    detail: 'салатовый green — успех, жёлтый amber — активный процесс, negative — ошибка или риск. для редкой пассивной детали можно снизить alpha. свои оттенки, заливки отдельных полей и декоративные акцентные полосы у граней запрещены.',
     source: 'modules/constants.js · THEMES, PALETTE',
-    actual: 'у темы Amadeus больше ролей. green отмечает успех, amber встречается у статусов, есть cardBg и overlayBg. отдельного neutral нет. здесь amber предложен для нейтрального сигнала «в работе».',
+    actual: 'в modules/messages.js завершённый шаг получает ✓ и green, активный — amber, ошибка — negative. имя positive в теме Amadeus обозначает фирменный розовый. в этом справочнике обычное наведение использует amber, подтверждение — green.',
     code: `const p = PALETTE
 const palette = {
-  ...p, surface: p.background,
+  ...p, positive: p.amber, surface: p.background,
   overlayBg: p.background,
   hoverBg: p.background
 }
@@ -72,13 +74,47 @@ const palette = {
     rule: 'кнопки и текст на границе берут тон рамки. внутри они берут второй тон окна — цвет содержимого. в покое все действия одного контекста одинаковы. акцент появляется при наведении и удержании.',
     detail: 'недоступное действие не реагирует и везде выглядит одинаково. для него здесь взят dim с одинаковой прозрачностью. выбирайте первую подпись, которая помещается целиком вместе со скобками. сохраняйте id и полное доступное имя.',
     source: 'app.js · compactCreate, normalizeButtonColorsAndBounds',
-    actual: 'Amadeus сокращает [новый диалог] до [диалог]. встроенный FRAMEMONO умеет брать цвет границы через borderColorAt. явный color и buttonSurface имеют приоритет, а disabled ослабляет исходный цвет.',
+    actual: 'Amadeus сокращает [новый диалог] до [диалог]. встроенный FrameMono умеет брать цвет границы через borderColorAt. явный color и buttonSurface имеют приоритет, а disabled ослабляет исходный цвет.',
     code: `const labels = ['[новый диалог]', '[диалог]']
 const text = labels.find(t => textWidth(t) <= room)
 // если не влезло ничего, перенесите действие
 { id: 'new', type: 'button', x, y, text,
   label: 'новый диалог', onActivate: create }
-// для удаления укажите intent: 'danger'`
+// подтверждение — intent: 'success'
+// удаление — intent: 'danger'`
+  },
+  {
+    id: 'words', name: 'текст', title: 'одно действие · одно название',
+    lead: 'начинайте предложения, подписи и команды со строчной буквы. сохраняйте регистр имён собственных. например, «открыть Amadeus» и «написать Kurisu».',
+    hint: 'откройте поиск. смените ширину и закройте окно.',
+    rule: 'закрыть убирает окно. назад возвращает на предыдущий экран. выйти завершает сеанс. у этих действий разные последствия. не меняйте глагол ради места.',
+    detail: 'храните в словаре ключ, полную подпись и один знак. закрыть → ×, обновить → ↻, поиск → ⌕. при сжатии меняется только видимая надпись. у кнопки остаются её имя для диктора, id и обработчик. если нет даже трёх ячеек, перенесите действие.',
+    source: 'modules/ui-actions.js · ACTIONS, actionButton',
+    actual: 'в боковой панели Amadeus поиск уже сокращается до ⌕. в панели файлов обновление обозначено ↻. справочник берёт их из нового общего словаря. остальные экраны пока выбирают подписи сами.',
+    code: `import { actionButton } from './modules/ui-actions.js'
+
+const close = actionButton('close', {
+  id: 'files-close', x, y, room,
+  onActivate: closeFiles
+})
+if (close) items.push(close)
+// иначе пересчитайте раскладку`
+  },
+  {
+    id: 'icons', name: 'значки', title: 'один знак · один рисунок',
+    lead: 'подберите ближайший по смыслу символ Юникода. если шрифт меняет его размер или начертание, задайте рисунок один раз в общем рендерере. в тексте, при выделении и копировании оставьте сам символ.',
+    hint: 'сравните углы рамки и значки окна на одной сетке.',
+    rule: 'рамка и значок используют центр, ширину и высоту ячейки. у × две равные диагонали. у угла два отрезка соединены дугой. цвет задаёт окружение. не подгоняйте знак пробелами или сдвигом отдельной кнопки.',
+    detail: 'для нового рисунка проверьте ширину в одну ячейку, добавьте знак в набор и его геометрию в общий обработчик. сравните два шрифта, разные масштабы и нажатие. действие хранит знак, рендерер отвечает за линии.',
+    source: 'framemono/index.js · BOX_GLYPHS, drawBoxGlyph, drawStatusGlyph',
+    actual: 'в Amadeus линии и знаки − □ ❐ × рисует drawBoxGlyph. звёзды и кружки идут через drawStatusGlyph. у ↻ и ⌕ пока нет своей геометрии. здесь они отображаются шрифтом.',
+    code: `// drawBoxGlyph · центр ячейки cx, cy
+const d = Math.max(2.5, Math.min(cw * 0.34, ch * 0.22))
+c.moveTo(cx - d, cy - d)
+c.lineTo(cx + d, cy + d)
+c.moveTo(cx + d, cy - d)
+c.lineTo(cx - d, cy + d)
+c.stroke()`
   },
   {
     id: 'labels', name: 'подписи', title: 'сначала видимая часть',
@@ -87,7 +123,7 @@ const text = labels.find(t => textWidth(t) <= room)
     rule: 'горизонтальная прокрутка полезна для редкого длинного пути. для названия команды или важного статуса она неудобна. сначала попробуйте короткую формулировку, перенос или отдельную строку.',
     detail: 'не прячьте расшифровку в тултип. оставьте её в окне. разделитель · связывает части одной подписи. вертикальная граница разделяет самостоятельные области.',
     source: 'framemono/index.js · marqueeAt, setMarqueeTarget',
-    actual: 'в modules/composer-header.js имя модели сокращается через fitText. для неподвижной строки задайте marquee: false. сейчас обрезанным пунктам меню FRAMEMONO добавляет title. такая подсказка нарушает правило.',
+    actual: 'в modules/composer-header.js имя модели сокращается через fitText. для неподвижной строки задайте marquee: false. сейчас обрезанным пунктам меню FrameMono добавляет title. такая подсказка нарушает правило.',
     code: `{ id: 'meta', type: 'text', x, y,
   text: ['проект', '3 файла'].join(' · '),
   marquee: false }
@@ -108,7 +144,8 @@ const text = labels.find(t => textWidth(t) <= room)
   placeholder: 'написать', value: draft,
   nativeText: true, noUnderline: true,
   onInput: v => { draft = v } }`
-  },  {
+  },
+  {
     id: 'scroll', name: 'прокрутка', title: 'ползунок в границе',
     lead: 'отдайте правую границу окна или модалки под прокрутку. внутри движется только список. заголовок, углы, разделители и действия остаются на месте.',
     hint: 'тяните ползунок. сравните короткий и длинный списки.',
@@ -139,27 +176,30 @@ const branch = last ? '╰─' : '├─'
 const text = branch + ' ' + title`
   },
   {
-    id: 'braille', name: 'брайль', title: 'сигнал в одной ячейке',
-    lead: 'шеститочие ⠿ занимает одну ячейку. его роль зависит от задачи. цвет всегда акцентный. соседнее слово объясняет состояние без опоры на цвет или движение.',
-    hint: 'запустите и остановите индикатор.',
-    rule: 'для постоянной метки достаточно одного знака. для ожидания меняйте рисунок точек в той же ячейке. оставьте место под подпись, чтобы соседние элементы не прыгали.',
-    detail: 'движение можно отключить. текст по-прежнему должен сообщать, что происходит. не превращайте шеститочие в декоративный узор вдоль рамки.',
-    source: 'modules/constants.js · BRAILLE_SPINNER  /  modules/messages.js · loading-text',
-    actual: 'при загрузке диалога Amadeus перебирает шесть кадров по три точки. полное шеститочие как неподвижная метка здесь предложено для сравнения.',
-    code: `const frames = BRAILLE_SPINNER
-const glyph = frames[frame % frames.length]
-{ id: 'spin', type: 'text', x, y,
-  text: glyph, color: p.positive }
-{ id: 'status', type: 'text', x: x + 2, y,
-  text: 'загрузка диалога' }`
+    id: 'braille', name: 'брайль', title: 'движение в одной или двух ячейках',
+    lead: 'точки показывают процесс, пока он идёт. у активной загрузки меняется рисунок одной ячейки. в футере две ячейки показывают четыре полосы частот. оба индикатора используют жёлтый акцент amber.',
+    hint: 'остановите пример. вместе с процессом исчезнут и точки.',
+    rule: 'загрузка проходит шесть кадров. в каждом горят три точки, поэтому яркость почти не меняется. у гистограммы каждая половина ячейки — столбец высотой от нуля до трёх точек. столбцы растут снизу вверх.',
+    detail: 'оставьте рядом ясную подпись. при отключённом движении здесь остаётся только текст. для завершения используйте зелёную галочку. не оставляйте брайль как метку ожидания или отмены.',
+    source: 'modules/constants.js · BRAILLE_SPINNER  /  modules/radio.js · formatBrailleHistogram',
+    actual: 'у активного шага в modules/messages.js и у гистограммы audioEq в app.js цвет amber. отдельная заставка загрузки диалога ещё использует positive. здесь гистограмма получает учебные уровни без звука.',
+    code: `const spin = BRAILLE_SPINNER[frame % BRAILLE_SPINNER.length]
+const eq = formatBrailleHistogram([3, 1, 2, 3])
+// для обоих индикаторов
+const color = PALETTE.amber`
   }
 ];
 
+// Four sample levels, encoded by the same formatter as the Amadeus footer.
+const levels = [[1,2,3,1],[2,3,1,2],[3,1,2,0],[1,2,3,2],[2,1,1,3],[3,2,0,1],[2,3,2,1],[1,1,3,2]];
+const spinFrame = () => BRAILLE_SPINNER[state.tick % BRAILLE_SPINNER.length];
+const eqFrame = () => formatBrailleHistogram(levels[state.tick % levels.length]);
 const host = document.querySelector('main');
 const motion = matchMedia('(prefers-reduced-motion: reduce)');
 const state = {
   files: false, modal: false, deleted: false, short: false, few: false,
   draft: '', sharp: false, model: 'быстрая', spinning: false, tick: 0,
+  compact:false, open:true, more:false, search:false, query:'',
   action: '', code: false, light: false
 };
 let p, view, chapter, W, H, items, serial;
@@ -176,14 +216,15 @@ function go(index) {
 }
 function route() {
   chapter = Math.max(0,chapters.findIndex(c => c.id === location.hash.slice(1)));
-  state.code = state.modal = state.spinning = false;
-  document.title = 'FRAMEMONO · ' + chapters[chapter].name;
+  state.code = state.modal = false;
+  state.spinning = chapters[chapter].id === 'braille';
+  document.title = 'FrameMono · ' + chapters[chapter].name;
   draw();
   window.scrollTo(0,0);
 }
 function palette() {
   const base = state.light ? THEMES.find(t => t.id === 'ash').palette : PALETTE;
-  return { ...base, surface:base.background, overlayBg:base.background,
+  return { ...base, positive:base.amber, surface:base.background, overlayBg:base.background,
     hoverBg:base.background, placeholder:base.muted };
 }
 function list(id,x,y,w,h,count) {
@@ -227,7 +268,7 @@ function demo(id,x,y,w) {
     case 'palette': {
       const swatches = [
         ['foreground','текст'],['muted','второй план'],['dim','слабая метка'],
-        ['line','граница'],['positive','действие'],['amber','в работе'],
+        ['line','граница'],['green','готово'],['amber','в работе'],
         ['negative','ошибка'],['background','общий фон']
       ];
       const cols = w >= 70 ? 2 : 1, rows = 8/cols;
@@ -235,7 +276,7 @@ function demo(id,x,y,w) {
           button('theme',x+w-12,y,state.light?'тёмная':'светлая',flip('light')));
       swatches.forEach(([key,role],i)=>{
         const xx=x+2+Math.floor(i/rows)*Math.floor((w-2)/cols), yy=y+1+i%rows;
-        add(text(xx,yy,'██',p[key],{bg:key==='background'?p.muted:p.background}),
+        add(text(xx,yy,key==='green'?'✓ ':'██',p[key],{bg:key==='background'?p.muted:p.background}),
             text(xx+3,yy,key,p.foreground),text(xx+14,yy,role,p.muted,{width:Math.floor((w-2)/cols)-15}));
       });
       return rows+2;
@@ -246,7 +287,7 @@ function demo(id,x,y,w) {
       const act = action => () => { state.action=action; draw(); };
       add(box('actions',x,y,w,6,'действия'),
           button('width',x+w-11,y,state.short?'шире':'уже',flip('short')),
-          button('create',x+2,y+1,label,act('создан черновик'),{label:'новый диалог'}),
+          button('create',x+2,y+1,label,act('создан черновик'),{label:'новый диалог',intent:'success'}),
           button('remove',x+5+textWidth(label),y+1,'удалить',act('черновик удалён'),{intent:'danger'}),
           button('locked',x+2,y+2,'недоступно',null,{disabled:true,color:p.dim}),
           text(x+2,y+4,state.action||'выберите действие',p.muted));
@@ -279,13 +320,51 @@ function demo(id,x,y,w) {
           {id:'model',type:'menu',x:x+2,y:y+6,text:'['+state.model+']',label:'модель',
             options:['быстрая','точная','локальная'].map(t=>({text:t,onActivate:()=>{state.model=t;draw();}}))});
       return 8;
-    case 'braille':
-      add(box('status',x,y,w,6,'состояние'),
-          text(x+2,y+1,'⠿',p.positive),text(x+4,y+1,'отмечено'),
-          text(x+2,y+2,BRAILLE_SPINNER[state.tick%BRAILLE_SPINNER.length],p.positive,{id:'spinner'}),
-          text(x+4,y+2,state.spinning?'загрузка диалога':'ожидание'),
-          button('start',x+2,y+4,state.spinning?'остановить':'запустить',flip('spinning')));
+    case 'words': {
+      const room = state.compact ? 3 : 10;
+      add(button('compact',x,y,state.compact?'шире':'уже',flip('compact')),
+          text(x+9,y,room===3?'краткие подписи':'полные подписи',p.muted));
+      if (!state.open) {
+        add(button('reopen',x,y+2,'открыть файлы',flip('open')));
+        return 4;
+      }
+      const files = ['index.js','grid.js','style.css','selection.js'];
+      const names = files.slice(0,3+state.more).filter(s=>s.includes(state.query.toLowerCase()));
+      const close = actionButton('close',{id:'files-close',x:0,y:y+1,room,onActivate:()=>{
+        state.open=false;state.search=false;state.query='';draw();
+      }});
+      close.x=x+w-2-textWidth(close.text);
+      add(box('files-panel',x,y+1,w,8,'файлы'),close,
+          actionButton('refresh',{id:'reload',x:x+2,y:y+2,room,onActivate:flip('more')}),
+          actionButton('search',{id:'find',x:x+3+room,y:y+2,room,onActivate:()=>{
+            state.search=true;draw();view.getNode('query').el.focus();
+          }}));
+      if(state.search) add({id:'query',type:'input',x:x+2,y:y+3,width:w-4,
+        label:'поиск файлов',placeholder:'имя файла',value:state.query,nativeText:true,
+        onInput:v=>{state.query=v;draw();}});
+      (names.length?names:['нет совпадений']).forEach((name,i)=>add(text(x+2,y+4+i,name)));
+      return 9;
+    }
+    case 'icons':
+      add(box('symbols',x,y,w,7,'геометрия',{sharp:state.sharp,dividers:[4]}),
+          button('angle',x+w-13,y,state.sharp?'скруглить':'заострить',flip('sharp')),
+          text(x+2,y+1,'− □ ❐ ×   окно'),
+          text(x+2,y+2,'╭ ┬ ┼ ╯   границы'),
+          text(x+2,y+3,'☆ ★ ○ ●   статусы'),
+          text(x+2,y+5,'↻ ⌕       шрифт'));
+      return 7;
+    case 'braille': {
+      const show = state.spinning && !motion.matches;
+      add(box('status',x,y,w,6,'процессы',{dividers:[3]}),
+          button('start',x+2,y+2,state.spinning?'остановить':'запустить',flip('spinning')));
+      if(state.spinning) {
+        add(text(x+2+(show?2:0),y+1,'загрузка'),
+            text(x+2+(show?3:0),y+4,'музыка · футер'));
+        if(show) add(text(x+2,y+1,spinFrame(),p.amber,{id:'spinner'}),
+                     text(x+2,y+4,eqFrame(),p.amber,{id:'eq'}));
+      } else add(text(x+2,y+1,'пример остановлен',p.muted));
       return 6;
+    }
   }
 }
 function overlay(id) {
@@ -298,7 +377,7 @@ function overlay(id) {
   const title = isList?'диалоги':'удаление';
   const content = [
     box('frame',0,0,w,h,title),
-    button('close',w-5,0,'×',close,{label:'закрыть'})
+    actionButton('close',{id:'close',x:w-5,y:0,room:3,onActivate:close})
   ];
   if(isList) content.push(list('modal-rows',0,0,w,h,state.few?3:12));
   else content.push(text(2,2,'удалить «сетка и размеры»?'),
@@ -326,14 +405,14 @@ function draw() {
     for(const line of wrapWords(s,body)) add(text(x,y++,line,color));
   };
   const index = number(chapter+1);
-  add(text(1,y,'FRAMEMONO',p.positive),text(12,y,'· справочник',p.muted));
+  add(text(1,y,'FrameMono',p.foreground),text(12,y,'· справочник',p.muted));
   if(W>=49) add(text(W-22,y,'Amadeus · интерфейс',p.muted));
   y+=2;
   if(side) {
-    add(box('index',0,y,panel-1,21,'разделы'));
+    add(box('index',0,y,panel-1,chapters.length*2+3,'разделы'));
     chapters.forEach((entry,i)=>{
       const row=y+2+i*2;
-      add(text(2,row,i===chapter?'→ ':number(i+1),i===chapter?p.positive:p.muted));
+      add(text(2,row,i===chapter?'→ ':number(i+1),i===chapter?p.amber:p.muted));
       if(i===chapter) add(text(6,row,entry.name));
       else add(button('nav-'+entry.id,5,row,entry.name,()=>go(i)));
     });
@@ -343,7 +422,7 @@ function draw() {
     chapters.forEach((entry,i)=>{
       const size=textWidth(entry.name)+2;
       if(col+size>W-1){y++;col=2;}
-      if(chapter===i) add(text(col+1,y,entry.name,p.positive));
+      if(chapter===i) add(text(col+1,y,entry.name,p.amber));
       else add(button('nav-'+entry.id,col,y,entry.name,()=>go(i)));
       col+=size+1;
     });
@@ -352,7 +431,7 @@ function draw() {
   }
   const top=y;
   y++;
-  paragraph(c.title.toUpperCase(),p.positive);
+  paragraph(c.title,p.amber);
   y++;
   paragraph(c.lead);
   y++;
@@ -363,7 +442,7 @@ function draw() {
   y++;
   paragraph(c.detail);
   y++;
-  add(text(x,y++,'в Amadeus',p.positive));
+  add(text(x,y++,'в Amadeus',p.amber));
   paragraph(c.actual);
   paragraph(c.source,p.muted);
   y++;
@@ -376,7 +455,7 @@ function draw() {
   const nextText=next===0?'к началу':'далее · '+chapters[next].name;
   add(box('article',panel,top,width,y-top+2,index+' / '+number(chapters.length)),
       button('next',W-textWidth(nextText)-4,y+1,nextText,()=>go(next)));
-  H = Math.max(y+3,side?25:0);
+  H = Math.max(y+3,side?chapters.length*2+7:0);
   if(!view) view=new FrameMono({columns:W,rows:H,cellWidth:cw,cellHeight:ch,fontSize:cw===8?13:15,
     fontFamily:'"JetBrains Mono",monospace',palette:p,label:'справочник FrameMono',boxGap:0}).mount(host);
   else {
@@ -399,14 +478,15 @@ window.addEventListener('keydown',e=>{
 });
 window.addEventListener('hashchange',route);
 window.addEventListener('resize',draw);
+motion.addEventListener('change',draw);
 setInterval(()=>{
   if(!state.spinning || motion.matches || document.hidden) return;
   state.tick++;
-  const spinner=items.find(item=>item.id==='spinner');
-  if(spinner) {
-    spinner.text=BRAILLE_SPINNER[state.tick%BRAILLE_SPINNER.length];
-    view.render(items);
+  for (const item of items) {
+    if (item.id==='spinner') item.text=spinFrame();
+    if (item.id==='eq') item.text=eqFrame();
   }
+  view.render(items);
 },150);
 route();
 </script>
