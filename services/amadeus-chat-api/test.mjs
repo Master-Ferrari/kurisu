@@ -4227,6 +4227,16 @@ test("limits modal renders unified 4-column table with burn rate", async (t) => 
     assert.equal(rowText("lm-ag-g-0"), "antigravity · gemini");
     assert.equal(rowText("lm-ag-g-1"), "antigravity · claude / gpt");
 
+    const byY = new Map(scroll.items.map((it) => [it.y, it]));
+    for (const hdrId of ["lm-h-codex", "lm-ag-g-0", "lm-ag-g-1", "lm-h-whisper", "lm-h-tts", "lm-h-me"]) {
+      const hdrItem = scroll.items.find((x) => x.id === hdrId);
+      assert.ok(hdrItem && hdrItem.y > 0 && !byY.has(hdrItem.y - 1), `expected blank line before ${hdrId}`);
+    }
+    if (cols === 100) {
+      assert.ok(overlay.width <= 58, `expected tight frame width, got ${overlay.width}`);
+      assert.ok(overlay.height <= 30, `expected frame height <= rows-4, got ${overlay.height}`);
+    }
+
     for (const id of ["lm-cols-hdr", "lm-cx-0", "lm-ag-0-0", "lm-ag-0-1", "lm-ag-1-0", "lm-wh-0", "lm-wh-1"]) {
       const item = scroll.items.find((x) => x.id === id);
       const txt = rowText(id);

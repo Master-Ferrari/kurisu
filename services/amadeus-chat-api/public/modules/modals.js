@@ -2340,32 +2340,27 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
   }
 
   if (m.kind === 'limits') {
-    const w = Math.max(46, Math.min(state.cols - 4, 72));
-    const h = Math.max(14, Math.min(state.rows - 4, 24));
-    const x = Math.floor((state.cols - w) / 2);
-    const y = Math.floor((state.rows - h) / 2);
-    const scrollW = Math.max(24, w - 4);
-    const scrollH = Math.max(6, h - 3);
-    const bodyW = Math.max(20, scrollW - 3);
+    const maxW = Math.max(46, Math.min(state.cols - 4, 72));
+    const maxBodyW = Math.max(20, maxW - 6);
     const lim = state.limits;
     const d = lim.data;
     const sItems = [];
     let sy = 0;
 
     const pushRich = (id, runs) => {
-      sItems.push({ id, type: 'rich', x: 1, y: sy++, width: bodyW, runs });
+      sItems.push({ id, type: 'rich', x: 1, y: sy++, width: maxBodyW, runs });
     };
     const pushText = (id, text, color = PALETTE.foreground) => {
-      sItems.push({ id, type: 'text', x: 1, y: sy++, width: bodyW, text: fitText(text, bodyW, true), color });
+      sItems.push({ id, type: 'text', x: 1, y: sy++, width: maxBodyW, text: fitText(text, maxBodyW, true), color });
     };
-    const compact = bodyW < 48;
+    const compact = maxBodyW < 48;
     const rowIndent = compact ? 1 : 2;
     const colGap = compact ? 1 : 2;
     const col1W = compact ? 7 : 8;
     const col3W = 11;
     const col4W = 4;
     const fixedW = rowIndent + col1W + colGap + 5 + colGap + col3W + colGap + col4W;
-    const barW = Math.max(6, Math.min(12, bodyW - fixedW));
+    const barW = Math.max(6, Math.min(12, maxBodyW - fixedW));
     const col2W = barW + 5;
     const indentStr = ' '.repeat(rowIndent);
     const gapStr = ' '.repeat(colGap);
@@ -2414,6 +2409,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const agyEnabled = Boolean(state.me?.agyEnabled) && d?.agy?.enabled !== false;
 
     pushColsHeader();
+    sy++;
 
     if (restricted) {
       pushRich('lm-h-pl', [{ text: 'личный лимит', color: PALETTE.foreground }]);
@@ -2462,6 +2458,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         }
         let gi = 0;
         for (const [grp, list] of byGroup) {
+          if (gi > 0) sy++;
           const gLabel = formatAgyGroup(grp);
           const gTitle = gLabel ? `antigravity · ${gLabel}` : 'antigravity';
           pushRich(`lm-ag-g-${gi}`, [{ text: gTitle, color: PALETTE.foreground }]);
@@ -2510,7 +2507,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       }
     }
     sItems.push({
-      id: 'lm-tts-studio', type: 'button', x: 2, y: sy++, text: '[квоты в ai studio]',
+      id: 'lm-tts-studio', type: 'button', x: 1 + rowIndent, y: sy++, text: '[квоты в ai studio]',
       label: 'открыть квоты проекта в google ai studio',
       onActivate: () => openWebLink('https://aistudio.google.com/rate-limit'),
     });
@@ -2533,7 +2530,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         { text: ` · вх ${formatTokensShort(p.inputTokens)} / исх ${formatTokensShort(p.outputTokens)}`, color: PALETTE.dim },
       ]);
       const agyPart = agyEnabled
-        ? ` · antigravity: ${p.agySessionsCount || 0} чат. / ${p.agyMessagesCount || 0} сообщ.`
+        ? ` · agy ${p.agySessionsCount || 0} / ${p.agyMessagesCount || 0}`
         : '';
       pushRich('lm-me-cnt', [
         { text: '  диалоги: ', color: PALETTE.muted },
@@ -2543,15 +2540,34 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       pushRich('lm-me-disk', [
         { text: '  хранилище: ', color: PALETTE.muted },
         { text: `${formatBytes(p.storageUsedBytes || 0)} / ${formatBytes(p.storageQuotaBytes || 0)}`, color: PALETTE.foreground },
-        { text: ` · активность: ${formatDateTimeFull(p.lastActiveAt)}`, color: PALETTE.dim },
+        { text: ` · ${formatDateTimeFull(p.lastActiveAt).replace(',', '')}`, color: PALETTE.dim },
       ]);
     } else {
       pushText('lm-me-err', '  не удалось загрузить статистику', PALETTE.dim);
     }
     if (d?.updatedAt && !lim.loading) {
       sy++;
-      pushText('lm-upd', `обновлено: ${formatDateTimeFull(d.updatedAt)}`, PALETTE.dim);
+      pushText('lm-upd', `обновлено: ${formatDateTimeFull(d.updatedAt).replace(',', '')}`, PALETTE.dim);
     }
+
+    let maxContentW = 0;
+    for (const it of sItems) {
+      const tw = it.runs
+        ? it.runs.reduce((acc, r) => acc + textWidth(r.text), 0)
+        : textWidth(it.text || '');
+      const needed = (it.x - 1) + tw;
+      if (needed > maxContentW) maxContentW = needed;
+    }
+    const w = Math.max(46, Math.min(maxW, maxContentW + 6));
+    const scrollW = Math.max(24, w - 4);
+    const bodyW = Math.max(20, scrollW - 2);
+    for (const it of sItems) {
+      if (it.type === 'rich' || it.type === 'text') it.width = bodyW;
+    }
+    const h = Math.max(10, Math.min(state.rows - 4, sy + 4));
+    const scrollH = Math.max(6, h - 4);
+    const x = Math.floor((state.cols - w) / 2);
+    const y = Math.floor((state.rows - h) / 2);
 
     const lmRefRight = Math.max(5, w - 8);
     const lmRefBtn = actionButton('refresh', {
@@ -2587,7 +2603,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
           width: scrollW,
           height: scrollH,
           label: 'лимиты и личный расход',
-          contentRows: Math.max(scrollH, sy + 1),
+          contentRows: Math.max(scrollH, sy),
           items: sItems,
         },
       ],
