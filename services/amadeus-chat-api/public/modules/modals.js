@@ -196,14 +196,17 @@ export function buildChatSettingsCardItems(
   const refButtons = [
     {
       key: 'copy-ref',
-      text: isRefCopied ? '[скопировано]' : '[скопировать ссылку]',
+      text: isRefCopied ? '[скопировано]' : '[' + fitText('внутренняя ссылка', col2InnerMaxW, true) + ']',
       onActivate: () => copySessionRefLink?.(s),
     },
     ...(!isLegacy
       ? [
           {
             key: 'snapshots',
-            text: snapCount > 0 ? `[снапшоты: ${snapCount}]` : '[поделиться]',
+            text:
+              '[' +
+              fitText(snapCount > 0 ? `публичные ссылки: ${snapCount}` : 'публичная ссылка', col2InnerMaxW, true) +
+              ']',
             onActivate: () => openChatSnapshotsModal?.(s),
           },
         ]

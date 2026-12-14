@@ -122,7 +122,7 @@ export function createSnapshotsPane({
     if (owner === getOwner()) {
       if (!itemsList.length && !busy) {
         line('снапшотов пока нет.');
-        line('открой любой диалог · настройки диалога · поделиться, чтобы создать публичную ссылку.');
+        line('открой любой диалог · настройки диалога · публичная ссылка, чтобы создать снапшот.');
       }
       const sessions = typeof getSessions === 'function' ? getSessions() : [];
       const sessionKeys = new Set(sessions.map((s) => s.key));
