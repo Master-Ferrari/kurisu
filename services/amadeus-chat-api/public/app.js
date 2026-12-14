@@ -4037,7 +4037,8 @@ function buildMainItems() {
   };
   items.push(box);
   if (header.kind === 'llm') {
-    items.push(...composerMenus(header, activeSessForLayout, state.models, box, patchActiveSession));
+    items.push(...composerMenus(header, activeSessForLayout, state.models, box, patchActiveSession,
+      state.me?.devices, openWorkspaceModal));
   }
 
   if (legacyComposerActive) {

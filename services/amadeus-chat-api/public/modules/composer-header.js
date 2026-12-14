@@ -1,5 +1,6 @@
 import { fitText, textWidth } from '../framemono/grid.js';
 import { modelsForEngine, selectedEffort } from './model-selection.js';
+import { formatWorkspaceBadge } from './workspace.js';
 import { sessionModelId } from './formatters.js';
 
 const viewTitles = new Map([
@@ -29,7 +30,7 @@ export function paneComposer(pane, session, self, legacy, editing, levels) {
     placeholder: 'ответить Kurisu', model, effort, levels };
 }
 
-export function composerMenus(header, session, models, box, patch) {
+export function composerMenus(header, session, models, box, patch, devices, openWorkspace) {
   const { model, effort, levels } = header;
   const engine = session.engine === 'agy' || session.source === 'agy' ? 'agy' : 'codex';
   const catalog = modelsForEngine(models, engine);
@@ -46,18 +47,39 @@ export function composerMenus(header, session, models, box, patch) {
     onActivate: () => patch({ thinkingLevel: level }, key),
   }));
 
-  // Two padded FrameMono menus, a single dot and two border cells on each side.
-  const room = box.width - 13;
-  const effortText = fitText(levels.length ? effort : '—', Math.max(2, room - 3), true);
-  const modelText = fitText(shortName(model), room - textWidth(effortText), true);
-  const menu = (id, x, value, label, options) => ({
-    id: 'composer-' + id + '-' + key, type: 'menu', openUp: true,
-    x, y: box.y, width: textWidth(value) + 4, text: '[' + value + ']', label, options, disabled: !options.length,
+  // Keep all three controls even at the minimum pane width of 18 cells.
+  const tight = box.width < 26;
+  const edge = tight ? 1 : 2;
+  const separator = tight ? '·' : ' · ';
+  const gap = tight ? 0 : 1;
+  // A padded model menu takes four extra cells, the compact effort menu two.
+  const room = box.width - edge * 2 - 6 - separator.length - gap;
+  const full = formatWorkspaceBadge(session.workspace, devices, fitText);
+  const short = full.replace('[среда:', '[');
+  const level = levels.length ? effort : '—';
+  const available = room - textWidth(shortName(model)) - textWidth(level);
+  const badge = [full, short].find(label => textWidth(label) <= available) || '[среда]';
+  const menuRoom = room - textWidth(badge);
+  const effortText = fitText(level, Math.max(tight ? 1 : 2, menuRoom - 3), true);
+  const modelText = fitText(shortName(model), menuRoom - textWidth(effortText), true);
+  const menu = (id, x, value, label, options, compact = false) => ({
+    id: 'composer-' + id + '-' + key, type: 'menu', openUp: true, compact,
+    x, y: box.y, width: textWidth(value) + (compact ? 2 : 4),
+    text: '[' + value + ']', label, options, disabled: !options.length,
   });
-  const first = menu('model', box.x + 2, modelText, 'выбор модели', modelOptions);
-  const dot = { id: 'composer-dot', type: 'text', x: first.x + first.width, y: box.y,
-    width: 1, text: '·', color: box.color };
-  return [first, dot, menu('effort', dot.x + 1, effortText, 'уровень усердия', effortOptions)];
+  const first = menu('model', box.x + edge, modelText, 'выбор модели', modelOptions);
+  const second = menu('effort', first.x + first.width, effortText, 'уровень усердия', effortOptions, true);
+  const dot = { id: 'composer-dot', type: 'text', x: second.x + second.width, y: box.y,
+    width: separator.length, text: separator, color: box.color };
+  const workspace = {
+    id: 'composer-workspace-' + key, type: 'button', x: dot.x + dot.width, y: box.y,
+    width: textWidth(badge), text: badge, label: 'выбор среды',
+    onActivate: () => openWorkspace(session),
+  };
+  const items = [first, second, dot, workspace];
+  if (gap) items.push({ id: 'composer-gap', type: 'text', x: workspace.x + workspace.width,
+    y: box.y, width: gap, text: ' ' });
+  return items;
 }
 
 // Apply per-frame overrides after onDraw, only for the active plugin pane.

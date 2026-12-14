@@ -111,14 +111,18 @@ test("composer menus open up, fit narrow frames and target the original session"
   const header = paneComposer(pane, session, false, false, false, models[0].thinkingOptions);
   const calls = [];
   const menus = width => composerMenus(header, session, models, { width, x: 4, y: 9 }, (...args) => calls.push(args));
-  for (const width of [18, 26, 42, 80]) {
-    const [model, dot, effort] = menus(width);
-    assert.ok(model.openUp && effort.openUp);
-    assert.equal(model.x + model.width, dot.x);
-    assert.equal(dot.x + 1, effort.x);
-    assert.ok(effort.x + effort.width <= 4 + width - 2);
+  for (let width = 18; width <= 80; width++) {
+    const items = menus(width);
+    const [model, effort, , badge] = items;
+    assert.equal(badge.type, "button");
+    if (width < 26) assert.equal(badge.text, "[среда]");
+    assert.ok(model.openUp && effort.openUp && effort.compact);
+    for (const [i, item] of items.entries()) {
+      if (i) assert.equal(items[i - 1].x + items[i - 1].width, item.x);
+      assert.ok(item.x + item.width <= 4 + width - (width < 26 ? 1 : 2));
+    }
   }
-  const [model, , effort] = menus(80);
+  const [model, effort] = menus(80);
   assert.deepEqual(model.options.map(o => o.text), ["● gpt-6.3-astra", "  other"]);
   assert.deepEqual(effort.options.map(o => o.text), ["  low", "● persistent"]);
   pane.activeKey = "second";
@@ -126,8 +130,21 @@ test("composer menus open up, fit narrow frames and target the original session"
   effort.options[0].onActivate();
   assert.deepEqual(calls, [[{ model: "openai/other", thinkingLevel: "high" }, "first"], [{ thinkingLevel: "low" }, "first"]]);
   const agy = { engine: "agy", key: "second", model: models[2].id };
+  pane.thinking = "high";
   const next = paneComposer(pane, agy, false, false, false, models[2].thinkingOptions);
-  assert.deepEqual(composerMenus(next, agy, models, { width: 80, x: 0 })[0].options.map(o => o.text), ["● gemini-4-neon"]);
+  agy.workspace = { mode: "pc", bindingId: "pc2", name: "Kurisu" };
+  const devices = [{ bindingId: "pc2", number: 2, label: "DESKTOP-U98VK0F" }];
+  let opened;
+  const layout = width => composerMenus(next, agy, models, { width, x: 0 }, null, devices, s => { opened = s; });
+  const [gemini, high, dot, workspace] = layout(80);
+  assert.deepEqual(gemini.options.map(o => o.text), ["● gemini-4-neon"]);
+  assert.equal(high.text, "[high]");
+  assert.equal(dot.text, " · ");
+  assert.equal(workspace.text, "[среда:пк2·DESKTOP…\\Kurisu]");
+  assert.equal(layout(55)[3].text, "[пк2·DESKTOP…\\Kurisu]");
+  assert.equal(layout(45)[3].text, "[среда]");
+  layout(45)[3].onActivate();
+  assert.equal(opened, agy);
 });
 
 test("static headers and plugin hints follow the active pane", async () => {
