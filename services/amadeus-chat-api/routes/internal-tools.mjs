@@ -396,10 +396,47 @@ export async function handleInternalToolsRoutes({
     };
   }
 
-  function buildMessageIndexItem(m) {
+  function parseAgentChatRef(rawRef) {
+    const s = String(rawRef || "").trim();
+    if (!s) return { raw: "", baseRef: "", messageNum: null, isLegacy: false, invalidMessageNum: false };
+    const uriMatch = s.match(/^amadeus:\/\/(chat|legacy)\/([a-z0-9_-]+)(?:\/([^/?#\s]+))?$/i);
+    if (uriMatch) {
+      const kind = uriMatch[1].toLowerCase();
+      const id = uriMatch[2];
+      const tail = uriMatch[3];
+      const baseRef = `amadeus://${kind}/${id}`;
+      if (tail !== undefined) {
+        if (!/^[1-9]\d*$/.test(tail)) {
+          return { raw: s, baseRef, messageNum: null, isLegacy: kind === "legacy", invalidMessageNum: true };
+        }
+        return { raw: s, baseRef, messageNum: Number(tail), isLegacy: kind === "legacy", invalidMessageNum: false };
+      }
+      return { raw: s, baseRef, messageNum: null, isLegacy: kind === "legacy", invalidMessageNum: false };
+    }
+    const isLegacy =
+      /amadeus:\/\/legacy\//i.test(s) ||
+      /^legacy:/i.test(s) ||
+      /\bleg_[a-f0-9]{10}\b/i.test(s);
+    return { raw: s, baseRef: s, messageNum: null, isLegacy, invalidMessageNum: false };
+  }
+
+  function buildSearchSnippet(rawText, lowerQ, maxLen = 180) {
+    const clean = String(rawText || "").replace(/\s+/g, " ").trim();
+    if (!clean) return "";
+    if (clean.length <= maxLen) return clean;
+    const pos = lowerQ ? clean.toLowerCase().indexOf(lowerQ) : -1;
+    if (pos < 0) return clean.slice(0, maxLen) + "…";
+    const lead = Math.max(0, Math.floor((maxLen - lowerQ.length) / 3));
+    const start = Math.max(0, pos - lead);
+    const end = Math.min(clean.length, start + maxLen);
+    return `${start > 0 ? "…" : ""}${clean.slice(start, end)}${end < clean.length ? "…" : ""}`;
+  }
+
+  function buildMessageIndexItem(m, chatRef = "") {
     const cleanOneLine = String(m.text || "").replace(/\s+/g, " ").trim();
     return {
       num: m.num,
+      ...(chatRef ? { ref: `${chatRef}/${m.num}` } : {}),
       role: m.fromAgentChat ? `user (@kurisu из ${m.fromAgentChat})` : m.role,
       chars: m.chars,
       preview:
@@ -409,7 +446,7 @@ export async function handleInternalToolsRoutes({
     };
   }
 
-  function stripInternalMsgFields(m, singleMsgCap = DEFAULT_INLINE_CHAR_BUDGET) {
+  function stripInternalMsgFields(m, singleMsgCap = DEFAULT_INLINE_CHAR_BUDGET, chatRef = "") {
     const txt = String(m.text || "");
     const cappedText =
       txt.length > singleMsgCap
@@ -417,6 +454,7 @@ export async function handleInternalToolsRoutes({
         : txt;
     return {
       num: m.num,
+      ...(chatRef ? { ref: `${chatRef}/${m.num}` } : {}),
       role: m.role,
       ...(m.fromAgentChat ? { fromAgentChat: m.fromAgentChat } : {}),
       text: cappedText,
@@ -433,6 +471,7 @@ export async function handleInternalToolsRoutes({
     chatSummary,
     allMessages,
     body = {},
+    targetMessageNum = null,
   }) {
     const totalMessages = allMessages.length;
     const targetRef = chatSummary.ref;
@@ -451,16 +490,47 @@ export async function handleInternalToolsRoutes({
       (body.toMessage !== undefined && body.toMessage !== null);
     const q = String(body.query || "").trim().toLowerCase();
 
+    // 0. Direct message link (amadeus://chat/<id>/<num> or amadeus://legacy/leg_<id>/<num>)
+    if (Number.isSafeInteger(targetMessageNum) && targetMessageNum > 0 && !hasExplicitRange && !q) {
+      const targetMsg = allMessages.find((m) => m.num === targetMessageNum);
+      if (!targetMsg) {
+        return {
+          ok: false,
+          chat: chatSummary,
+          totalMessages,
+          error: `Сообщение #${targetMessageNum} не найдено в диалоге (всего сообщений: ${totalMessages}).`,
+        };
+      }
+      const aroundFrom = Math.max(1, targetMsg.num - 3);
+      const aroundTo = Math.min(Math.max(totalMessages, targetMsg.num), targetMsg.num + 3);
+      return {
+        ok: true,
+        mode: "single_message",
+        chat: chatSummary,
+        totalMessages,
+        messageNum: targetMsg.num,
+        messageRef: `${targetRef}/${targetMsg.num}`,
+        returnedCount: 1,
+        returnedRange: {
+          fromMessage: targetMsg.num,
+          toMessage: targetMsg.num,
+        },
+        messages: [stripInternalMsgFields(targetMsg, maxInlineChars, targetRef)],
+        hint: `Показано сообщение #${targetMsg.num} из ${totalMessages}. Чтобы прочесть сообщения вокруг, вызови read_chat(ref="${targetRef}", fromMessage=${aroundFrom}, toMessage=${aroundTo}).`,
+      };
+    }
+
     // 1. Explicit range or search query requested by the model
     if (hasExplicitRange || q) {
+      const maxNum = totalMessages > 0 ? allMessages[totalMessages - 1].num : 0;
       const fromNum =
         body.fromMessage !== undefined && body.fromMessage !== null
           ? Math.max(1, Math.floor(Number(body.fromMessage) || 1))
           : 1;
       const toNum =
         body.toMessage !== undefined && body.toMessage !== null
-          ? Math.min(totalMessages, Math.max(fromNum, Math.floor(Number(body.toMessage) || totalMessages)))
-          : totalMessages;
+          ? Math.min(maxNum, Math.max(fromNum, Math.floor(Number(body.toMessage) || maxNum)))
+          : maxNum;
 
       let selected = allMessages.filter((m) => m.num >= fromNum && m.num <= toNum);
       if (q) {
@@ -476,12 +546,12 @@ export async function handleInternalToolsRoutes({
           truncatedByBudget = true;
           break;
         }
-        packed.push(stripInternalMsgFields(m, maxInlineChars));
+        packed.push(stripInternalMsgFields(m, maxInlineChars, targetRef));
         usedChars += Math.min(cost, maxInlineChars);
       }
 
       const lastReturnedNum = packed.length ? packed[packed.length - 1].num : 0;
-      if (!q && lastReturnedNum === totalMessages && totalMessages > 0) {
+      if (!q && lastReturnedNum === maxNum && totalMessages > 0) {
         db.setAgentReadCursor(
           owner,
           effectiveCaller,
@@ -509,7 +579,7 @@ export async function handleInternalToolsRoutes({
               partialSelection: true,
               remainingIndex: selected
                 .slice(packed.length)
-                .map(buildMessageIndexItem),
+                .map((m) => buildMessageIndexItem(m, targetRef)),
               hint: `Выбранный диапазон превысил лимит (${maxInlineChars} симв.); возвращены сообщения по #${lastReturnedNum}. Запроси следующие по номерам из remainingIndex.`,
             }
           : {}),
@@ -564,7 +634,7 @@ export async function handleInternalToolsRoutes({
         totalChars: totalCandidateChars,
         maxInlineChars,
         messages: [],
-        messageIndex: candidates.map(buildMessageIndexItem),
+        messageIndex: candidates.map((m) => buildMessageIndexItem(m, targetRef)),
         hint: `Объём сообщений (${totalCandidateChars} симв.) превышает лимит одного чтения (${maxInlineChars} симв.). Выбери нужные сообщения из messageIndex и вызови read_chat повторно с параметрами fromMessage и toMessage (например fromMessage=${candidates[0].num}, toMessage=${Math.min(candidates[candidates.length - 1].num, candidates[0].num + 4)}).`,
       };
     }
@@ -578,7 +648,7 @@ export async function handleInternalToolsRoutes({
       chat: chatSummary,
       totalMessages,
       returnedCount: candidates.length,
-      messages: candidates.map((m) => stripInternalMsgFields(m, maxInlineChars)),
+      messages: candidates.map((m) => stripInternalMsgFields(m, maxInlineChars, targetRef)),
     };
   }
 
@@ -1280,6 +1350,150 @@ export async function handleInternalToolsRoutes({
       }
     }
 
+    if (action === "search_messages") {
+      const query = String(body.query || "").trim();
+      if (!query) {
+        sendJson(res, 200, { ok: false, error: "Укажи непустой параметр query для поиска сообщений." });
+        return true;
+      }
+      const lowerQ = query.toLowerCase();
+      const roleFilter = body.role === "user" || body.role === "assistant" ? body.role : "";
+      const limit = Math.max(1, Math.min(50, Math.floor(Number(body.limit) || 15)));
+
+      if (rawRef) {
+        const parsed = parseAgentChatRef(rawRef);
+        if (parsed.isLegacy) {
+          if (!legacyReader) {
+            sendJson(res, 503, { ok: false, error: "Legacy chat archive is unavailable" });
+            return true;
+          }
+          const legData = legacyReader.getSessionAndMessages(scope.owner, parsed.baseRef, {
+            limit: 5000,
+            overridesMap: db.getLegacyOverridesMap(scope.owner),
+          });
+          if (!legData) {
+            sendJson(res, 200, {
+              ok: false,
+              error: `Архивный диалог "${rawRef}" не найден или принадлежит другому пользователю.`,
+            });
+            return true;
+          }
+          const chatSummary = buildChatStateSummary(legData.session, { isLegacy: true });
+          const allMsgs = legData.allMessages || [];
+          const totalMessages = allMsgs.length;
+          const allHits = [];
+          for (let i = 0; i < allMsgs.length; i++) {
+            const m = allMsgs[i];
+            if (roleFilter && m.role !== roleFilter) continue;
+            const txt = String(m.text || "").trim();
+            if (!txt || !txt.toLowerCase().includes(lowerQ)) continue;
+            const num = m.num || i + 1;
+            allHits.push({
+              ref: `${chatSummary.ref}/${num}`,
+              chatRef: chatSummary.ref,
+              chatTitle: chatSummary.title,
+              num,
+              totalMessages,
+              role: m.role,
+              snippet: buildSearchSnippet(txt, lowerQ),
+              chars: txt.length,
+              ...(m.timestamp ? { timestamp: Number(m.timestamp) } : {}),
+              archived: true,
+            });
+          }
+          const sliced = allHits.slice(0, limit);
+          sendJson(res, 200, {
+            ok: true,
+            query,
+            chat: chatSummary,
+            totalMessages,
+            totalMatches: allHits.length,
+            returnedCount: sliced.length,
+            ...(allHits.length > sliced.length ? { truncated: true } : {}),
+            matches: sliced,
+            hint: sliced.length
+              ? `Чтобы прочесть сообщения вокруг совпадения, вызови read_chat(ref="${chatSummary.ref}", fromMessage=num-2, toMessage=num+2).`
+              : "Совпадений в этом диалоге не найдено.",
+          });
+          return true;
+        }
+
+        const v3Sess = db.resolveSessionByAgentRef(scope.owner, parsed.baseRef);
+        if (!v3Sess) {
+          sendJson(res, 200, {
+            ok: false,
+            error: `Диалог "${rawRef}" не найден или принадлежит другому пользователю.`,
+          });
+          return true;
+        }
+        const chatSummary = buildChatStateSummary(v3Sess);
+        const allMsgs = db.getAgentMessagesForSession(v3Sess.key);
+        const totalMessages = allMsgs.length;
+        const allHits = [];
+        for (const m of allMsgs) {
+          if (roleFilter && m.role !== roleFilter) continue;
+          if (!m.text || !m.text.toLowerCase().includes(lowerQ)) continue;
+          allHits.push({
+            ref: `${chatSummary.ref}/${m.num}`,
+            chatRef: chatSummary.ref,
+            chatTitle: chatSummary.title,
+            num: m.num,
+            totalMessages,
+            role: m.role,
+            ...(m.fromAgentChat ? { fromAgentChat: m.fromAgentChat } : {}),
+            snippet: buildSearchSnippet(m.text, lowerQ),
+            chars: m.chars,
+            ...(m.timestamp ? { timestamp: m.timestamp } : {}),
+          });
+        }
+        const sliced = allHits.slice(0, limit);
+        sendJson(res, 200, {
+          ok: true,
+          query,
+          chat: chatSummary,
+          totalMessages,
+          totalMatches: allHits.length,
+          returnedCount: sliced.length,
+          ...(allHits.length > sliced.length ? { truncated: true } : {}),
+          matches: sliced,
+          hint: sliced.length
+            ? `Чтобы прочесть сообщения вокруг совпадения, вызови read_chat(ref="${chatSummary.ref}", fromMessage=num-2, toMessage=num+2).`
+            : "Совпадений в этом диалоге не найдено.",
+        });
+        return true;
+      }
+
+      // Cross-dialog search across all v3 + archived dialogs of this owner
+      const v3Search = db.searchMessagesForOwner(scope.owner, query, { role: roleFilter, limit });
+      const legSearch = legacyReader
+        ? legacyReader.searchMessages(scope.owner, query, {
+            role: roleFilter,
+            limit,
+            overridesMap: db.getLegacyOverridesMap(scope.owner),
+          })
+        : { matches: [], totalMatches: 0 };
+      const combined = [...v3Search.matches, ...legSearch.matches]
+        .sort((a, b) => Number(b.timestamp || 0) - Number(a.timestamp || 0) || b.num - a.num)
+        .slice(0, limit)
+        .map(({ text, ...rest }) => ({
+          ...rest,
+          snippet: buildSearchSnippet(text, lowerQ),
+        }));
+      const totalMatches = Number(v3Search.totalMatches || 0) + Number(legSearch.totalMatches || 0);
+      sendJson(res, 200, {
+        ok: true,
+        query,
+        totalMatches,
+        returnedCount: combined.length,
+        ...(totalMatches > combined.length ? { truncated: true } : {}),
+        matches: combined,
+        hint: combined.length
+          ? "Чтобы прочесть сообщения вокруг совпадения, вызови read_chat(ref=match.chatRef, fromMessage=match.num-2, toMessage=match.num+2)."
+          : "Совпадений не найдено.",
+      });
+      return true;
+    }
+
     // --- Action: READ dialog (stateful per-caller cursor + budget-aware messageIndex + live chat status) ---
     if (!rawRef) {
       const v3List = db
@@ -1303,17 +1517,21 @@ export async function handleInternalToolsRoutes({
       return true;
     }
 
-    const isLegacyRef =
-      /amadeus:\/\/legacy\//i.test(rawRef) ||
-      /^legacy:/i.test(rawRef) ||
-      /\bleg_[a-f0-9]{10}\b/i.test(rawRef);
+    const parsedRef = parseAgentChatRef(rawRef);
+    if (parsedRef.invalidMessageNum) {
+      sendJson(res, 200, {
+        ok: false,
+        error: `Некорректный номер сообщения в ссылке "${rawRef}" (ожидается положительное целое число).`,
+      });
+      return true;
+    }
 
-    if (isLegacyRef) {
+    if (parsedRef.isLegacy) {
       if (!legacyReader) {
         sendJson(res, 503, { ok: false, error: "Legacy chat archive is unavailable" });
         return true;
       }
-      const legData = legacyReader.getSessionAndMessages(scope.owner, rawRef, {
+      const legData = legacyReader.getSessionAndMessages(scope.owner, parsedRef.baseRef, {
         limit: 5000,
         overridesMap: db.getLegacyOverridesMap(scope.owner),
       });
@@ -1326,9 +1544,10 @@ export async function handleInternalToolsRoutes({
       }
       const legMessages = (legData.allMessages || []).map((m, i) => {
         const txt = String(m.text || "").trim();
+        const num = m.num || i + 1;
         return {
-          num: i + 1,
-          cursorVal: i + 1,
+          num,
+          cursorVal: num,
           role: m.role,
           text: txt,
           chars: txt.length,
@@ -1353,12 +1572,13 @@ export async function handleInternalToolsRoutes({
         chatSummary: buildChatStateSummary(legData.session, { isLegacy: true }),
         allMessages: legMessages,
         body,
+        targetMessageNum: parsedRef.messageNum,
       });
       sendJson(res, 200, out);
       return true;
     }
 
-    const v3Sess = db.resolveSessionByAgentRef(scope.owner, rawRef);
+    const v3Sess = db.resolveSessionByAgentRef(scope.owner, parsedRef.baseRef);
     if (!v3Sess) {
       sendJson(res, 200, {
         ok: false,
@@ -1374,6 +1594,7 @@ export async function handleInternalToolsRoutes({
       chatSummary: buildChatStateSummary(v3Sess),
       allMessages: v3Messages,
       body,
+      targetMessageNum: parsedRef.messageNum,
     });
     sendJson(res, 200, out);
     return true;

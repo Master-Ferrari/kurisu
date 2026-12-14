@@ -19,13 +19,28 @@ export function setMarkdownUiHandlers({ onRedraw = null, onPreviewImage = null, 
 
 const PARSE_BLOCKS_CACHE = new Map();
 const PARSE_BLOCKS_CACHE_MAX = 500;
-const PLAIN_INLINE_MD_RE = /[\\*_`~[]|https?:\/\/|conversation:\/\/|amadeus:\/\/chat\//i;
-const CHAT_REF_RE = /^amadeus:\/\/chat\/[a-z0-9_-]+$/i;
+const PLAIN_INLINE_MD_RE = /[\\*_`~[]|https?:\/\/|conversation:\/\/|amadeus:\/\/(?:chat|legacy)\//i;
+const CHAT_REF_RE = /^amadeus:\/\/(chat|legacy)\/([a-z0-9_-]+)(?:\/([1-9]\d*))?$/i;
+
+export function parseChatRefUri(url) {
+  const m = String(url || '').trim().match(CHAT_REF_RE);
+  if (!m) return null;
+  const kind = m[1].toLowerCase();
+  const id = m[2];
+  const msgNum = m[3] ? Number(m[3]) : null;
+  return {
+    kind,
+    id,
+    chatRef: `amadeus://${kind}/${id}`,
+    msgNum: Number.isSafeInteger(msgNum) && msgNum > 0 ? msgNum : null,
+  };
+}
 
 export function chatRefLabel(url) {
-  if (!CHAT_REF_RE.test(url)) return null;
-  const title = mdUiHandlers.getChatTitle?.(url)?.trim() || 'диалог';
-  return `(${title})`;
+  const parsed = parseChatRefUri(url);
+  if (!parsed) return null;
+  const title = mdUiHandlers.getChatTitle?.(parsed.chatRef)?.trim() || 'диалог';
+  return parsed.msgNum ? `(${title} #${parsed.msgNum})` : `(${title})`;
 }
 
 export function parseInlineMarkdown(raw, baseStyle = {}, linksOut = null) {
@@ -105,7 +120,7 @@ export function parseInlineMarkdown(raw, baseStyle = {}, linksOut = null) {
     // Bare links in message text.
     if (/[hca]/i.test(s[i])) {
       const rest = s.slice(i);
-      const mUrl = rest.match(/^(?:amadeus:\/\/chat\/[a-z0-9_-]+|(?:https?:\/\/|conversation:\/\/)[^\s<>)\]"'`]+)/i);
+      const mUrl = rest.match(/^(?:amadeus:\/\/(?:chat|legacy)\/[a-z0-9_-]+(?:\/[1-9]\d*)?|(?:https?:\/\/|conversation:\/\/)[^\s<>)\]"'`]+)/i);
       if (mUrl && mUrl[0].length > 10) {
         let url = mUrl[0];
         while (url.length > 10 && /[.,;:!?]$/.test(url)) url = url.slice(0, -1);
@@ -280,7 +295,7 @@ export function wrapRichRuns(runs, maxWidth) {
 
 export function stripInlineMdPlain(s) {
   return String(s || '')
-    .replace(/\[([^\]]+)\]\((?:https?:\/\/|file:\/\/\/|explorer:\/\/|conversation:\/\/|amadeus:\/\/chat\/|\/|[A-Za-z]:[\\/])[^)]+\)/gi, '$1')
+    .replace(/\[([^\]]+)\]\((?:https?:\/\/|file:\/\/\/|explorer:\/\/|conversation:\/\/|amadeus:\/\/(?:chat|legacy)\/|\/|[A-Za-z]:[\\/])[^)]+\)/gi, '$1')
     .replace(/\*\*\*([^*]+)\*\*\*/g, '$1')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/~~([^~]+)~~/g, '$1')

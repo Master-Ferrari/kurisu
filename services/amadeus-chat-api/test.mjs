@@ -2498,6 +2498,7 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
     const listedTools = mcpResponses[0].result.tools.map((t) => t.name);
     assert.deepEqual(listedTools, [
       "read_chat",
+      "search_messages",
       "send_to_chat",
       "wait_for_chat",
       "create_chat",
@@ -2510,10 +2511,13 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
       "read_persona",
     ]);
     const readChatToolDef = mcpResponses[0].result.tools.find((t) => t.name === "read_chat");
+    const searchMessagesToolDef = mcpResponses[0].result.tools.find((t) => t.name === "search_messages");
     const sendChatToolDef = mcpResponses[0].result.tools.find((t) => t.name === "send_to_chat");
     const waitChatToolDef = mcpResponses[0].result.tools.find((t) => t.name === "wait_for_chat");
     assert.equal(readChatToolDef.annotations?.readOnlyHint, true);
     assert.equal(readChatToolDef.annotations?.openWorldHint, false);
+    assert.equal(searchMessagesToolDef.annotations?.readOnlyHint, true);
+    assert.equal(searchMessagesToolDef.annotations?.openWorldHint, false);
     assert.equal(sendChatToolDef.annotations?.readOnlyHint, false);
     assert.equal(sendChatToolDef.annotations?.openWorldHint, false);
     assert.equal(waitChatToolDef.annotations?.readOnlyHint, true);
@@ -4262,4 +4266,439 @@ test("limits modal renders unified 4-column table with burn rate", async (t) => 
     assert.match(rowText("lm-cx-0"), /7д.*58%.*\d\d\.\d\d \d\d:\d\d.*\d+\.\d×/);
     assert.match(rowText("lm-ag-1-0"), /5ч.*100%.*—.*—/);
   }
+});
+
+test("message links render as clickable inline buttons and menu action copies message ref", async (t) => {
+  const { registerHooks } = await import("node:module");
+  const hook = registerHooks({
+    resolve(spec, ctx, next) {
+      const url = spec.startsWith("/app/") ? new URL("./public/" + spec.slice(5), import.meta.url).href : spec;
+      return next(url, ctx);
+    },
+  });
+  t.after(() => hook.deregister());
+
+  const md = await import("./public/modules/markdown.js?v=3.0.9");
+  const { buildMessageItems } = await import("./public/modules/messages.js?v=3.0.19");
+
+  const titles = {
+    "amadeus://chat/1369d88dd8f54be7": "разработка ссылок",
+    "amadeus://legacy/leg_0123456789": "старый архив",
+  };
+  md.setMarkdownUiHandlers({ getChatTitle: (uri) => titles[uri] || "" });
+
+  assert.deepEqual(md.parseChatRefUri("amadeus://chat/1369d88dd8f54be7/4"), {
+    kind: "chat",
+    id: "1369d88dd8f54be7",
+    chatRef: "amadeus://chat/1369d88dd8f54be7",
+    msgNum: 4,
+  });
+  assert.deepEqual(md.parseChatRefUri("amadeus://legacy/leg_0123456789/2"), {
+    kind: "legacy",
+    id: "leg_0123456789",
+    chatRef: "amadeus://legacy/leg_0123456789",
+    msgNum: 2,
+  });
+  assert.equal(md.parseChatRefUri("amadeus://chat/1369d88dd8f54be7/0"), null);
+  assert.equal(md.chatRefLabel("amadeus://chat/1369d88dd8f54be7"), "(разработка ссылок)");
+  assert.equal(md.chatRefLabel("amadeus://chat/1369d88dd8f54be7/4"), "(разработка ссылок #4)");
+  assert.equal(md.chatRefLabel("amadeus://legacy/leg_0123456789/2"), "(старый архив #2)");
+
+  const linksOut = [];
+  const runs = md.parseInlineMarkdown(
+    "см. amadeus://chat/1369d88dd8f54be7/4. и `amadeus://legacy/leg_0123456789/2` и [тут](amadeus://chat/1369d88dd8f54be7/7)",
+    {},
+    linksOut
+  );
+  const hrefRuns = runs.filter((r) => r.href);
+  assert.equal(hrefRuns.length, 3);
+  assert.equal(hrefRuns[0].href, "amadeus://chat/1369d88dd8f54be7/4");
+  assert.equal(hrefRuns[0].text, "(разработка ссылок #4)");
+  assert.ok(hrefRuns[0].buttonGroup);
+  assert.equal(hrefRuns[1].href, "amadeus://legacy/leg_0123456789/2");
+  assert.equal(hrefRuns[1].text, "(старый архив #2)");
+  assert.equal(hrefRuns[2].href, "amadeus://chat/1369d88dd8f54be7/7");
+  assert.equal(hrefRuns[2].text, "(разработка ссылок #7)");
+
+  const copied = [];
+  const opened = [];
+  const session = { key: "v3:codex:1:1369d88dd8f54be7", chatRef: "amadeus://chat/1369d88dd8f54be7", title: "разработка ссылок" };
+  const state = {
+    activeKey: session.key,
+    me: { owner: "1", username: "user" },
+    messages: [
+      { role: "user", num: 1, entryId: "m1", text: "первое", timestamp: 1000 },
+      { role: "system", kind: "compaction", text: "контекст сжат", timestamp: 1500 },
+      { role: "assistant", num: 2, entryId: "m2", text: "ссылка amadeus://chat/1369d88dd8f54be7/1", timestamp: 2000 },
+    ],
+    queuedTurns: [],
+    streamingRunId: null,
+    highlightMsg: { num: 2 },
+    chatSearch: { open: false, query: "", activeIndex: 0, matchRows: [] },
+  };
+  const built = buildMessageItems(
+    {
+      state,
+      draw() {},
+      showNotice() {},
+      getNative: () => null,
+      activeSession: () => session,
+      isSelfChatActive: () => false,
+      getQueueForSession: () => [],
+      openChatRef: (u) => opened.push(u),
+      copyMessageRefLink: (s, n) => copied.push(`${s.chatRef}/${n}`),
+      forwardMessageToSelfChat() {},
+    },
+    80,
+    30
+  );
+
+  const menu0 = built.items.find((it) => it.id === "mact-0");
+  const menu2 = built.items.find((it) => it.id === "mact-2");
+  assert.ok(menu0 && menu2);
+  const copyOpt0 = menu0.options.find((o) => o.text === "копировать ссылку");
+  const copyOpt2 = menu2.options.find((o) => o.text === "копировать ссылку");
+  assert.ok(copyOpt0 && copyOpt2);
+  copyOpt0.onActivate();
+  copyOpt2.onActivate();
+  assert.deepEqual(copied, ["amadeus://chat/1369d88dd8f54be7/1", "amadeus://chat/1369d88dd8f54be7/2"]);
+
+  assert.equal(state.messageRowMap.find((r) => r.entryId === "m1")?.num, 1);
+  assert.equal(state.messageRowMap.find((r) => r.entryId === "m2")?.num, 2);
+  const highlightedHeader = built.items.find((it) => it.id === "mh-2");
+  const normalHeader = built.items.find((it) => it.id === "mh-0");
+  assert.equal(highlightedHeader.color, PALETTE.muted);
+  assert.equal(normalHeader.color, PALETTE.dim);
+
+  const linkBtn = built.items.find((it) => it.type === "button" && it.buttonGroup && it.label?.includes("разработка ссылок #1"));
+  assert.ok(linkBtn);
+  linkBtn.onActivate();
+  assert.deepEqual(opened, ["amadeus://chat/1369d88dd8f54be7/1"]);
+
+  // Self-chat must not show copy message link
+  const selfBuilt = buildMessageItems(
+    {
+      state: { ...state, activeKey: "self:1", messages: [{ role: "user", entryId: "sc1", text: "заметка", timestamp: 1000 }] },
+      draw() {},
+      showNotice() {},
+      getNative: () => null,
+      activeSession: () => null,
+      isSelfChatActive: () => true,
+      getQueueForSession: () => [],
+      copyMessageRefLink: (s, n) => copied.push(`bad:${n}`),
+    },
+    80,
+    30
+  );
+  const selfMenu = selfBuilt.items.find((it) => it.id === "mact-0");
+  assert.ok(!selfMenu.options.some((o) => o.text === "копировать ссылку"));
+});
+
+test("MCP message links (read_chat ref/<num>) and search_messages return accurate indices and surround context", async () => {
+  const tmp = makeTempDir("amadeus-msg-links-");
+  const ocDir = path.join(tmp, "oc");
+  fs.mkdirSync(ocDir, { recursive: true });
+  const archiveDbPath = path.join(tmp, "amadeus-legacy-archive.db");
+  const legacyDb = new DatabaseSync(archiveDbPath);
+  legacyDb.exec(`
+    CREATE TABLE legacy_sessions (
+      session_key TEXT PRIMARY KEY, owner TEXT NOT NULL, source TEXT NOT NULL,
+      title TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', thinking_level TEXT NOT NULL DEFAULT 'medium',
+      project_id TEXT NOT NULL DEFAULT '', workspace_json TEXT NOT NULL DEFAULT '{"mode":"none"}',
+      raw_meta_json TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE legacy_messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, session_key TEXT NOT NULL, entry_id TEXT NOT NULL,
+      role TEXT NOT NULL, text TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '',
+      thinking_level TEXT NOT NULL DEFAULT '', tools_json TEXT NOT NULL DEFAULT '[]',
+      execs_json TEXT NOT NULL DEFAULT '[]', diffs_json TEXT NOT NULL DEFAULT '[]',
+      artifacts_json TEXT NOT NULL DEFAULT '[]', files_json TEXT NOT NULL DEFAULT '[]',
+      raw_event_json TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL
+    );
+  `);
+  const legKey = "agent:main:telegram:dm:10001:legacy_msg_test";
+  legacyDb.prepare(
+    `INSERT INTO legacy_sessions (session_key, owner, source, title, model, created_at, updated_at) VALUES (?, ?, 'agy', ?, 'gemini-3', 1000, 2000)`
+  ).run(legKey, ADMIN_OWNER, "архив ссылок");
+  legacyDb.prepare(
+    `INSERT INTO legacy_messages (session_key, entry_id, role, text, raw_event_json, created_at) VALUES (?, 'l1', 'user', 'архивный вопрос про рефакторинг', '{}', 1100)`
+  ).run(legKey);
+  legacyDb.prepare(
+    `INSERT INTO legacy_messages (session_key, entry_id, role, text, raw_event_json, created_at) VALUES (?, 'l2', 'assistant', 'архивный ответ: уникальный_маркер_777', '{}', 1200)`
+  ).run(legKey);
+  legacyDb.close();
+
+  let capturedMcpSpec = null;
+  const mockCodexEngine = {
+    name: "codex",
+    isAvailable: () => true,
+    listModels: async () => [
+      { id: "openai/example-1", shortId: "example-1", name: "Example 1", provider: "openai", engine: "codex", reasoning: true, thinkingOptions: ["medium"], isDefault: true },
+    ],
+    getRateLimits: async () => ({ ok: true, providers: [] }),
+    runTurn: async ({ text, workspaceEnv }) => {
+      if (workspaceEnv?.mcpAmadeus && !capturedMcpSpec) capturedMcpSpec = workspaceEnv.mcpAmadeus;
+      return {
+        status: "complete",
+        text: `ответ на: ${String(text || "").slice(0, 60)}`,
+        engineThreadId: "thr_msg_links",
+        engineTurnId: `turn-${Date.now()}`,
+        tools: [],
+        execs: [],
+        diffs: [],
+        generatedPaths: [],
+      };
+    },
+    abortTurn: async () => true,
+    answerQuestion: async () => ({ ok: true }),
+    forkSession: async () => ({ engineThreadId: "thr_f" }),
+    rewindSession: async () => ({ ok: true, resetThread: false }),
+    compactSession: async () => ({ ok: true }),
+    shutdownAll: () => {},
+  };
+
+  const { server, db, shutdown } = createChatApiServer({
+    openclawConfig: makeOpenClawConfig(),
+    openclawDir: ocDir,
+    dbPath: path.join(tmp, "amadeus.db"),
+    legacyArchiveDbPath: archiveDbPath,
+    adminMetaPath: path.join(tmp, "admin-users.json"),
+    selfChatPath: path.join(tmp, "self-chat.json"),
+    projectsPath: path.join(tmp, "projects.json"),
+    artifactsPath: path.join(tmp, "artifacts.json"),
+    internalKey: INTERNAL_KEY,
+    pilot: async () => ({ devices: [], bindings: [], requests: [] }),
+    vmOpts: { userBase: path.join(tmp, "user-repos") },
+    codexEngine: mockCodexEngine,
+    agyEngine: { name: "agy", isAvailable: () => true, listModels: async () => [{ id: "agy/example", name: "Example" }] },
+    fetchImpl: async () => new Response(JSON.stringify({ ok: true, result: { message_id: 1, message_thread_id: 999 } }), { status: 200 }),
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+
+  try {
+    const sA = (await apiCall(port, "POST", "/app/api/sessions", { owner: ADMIN_OWNER, body: { title: "чат-источник" } })).data.session;
+    const sB = (await apiCall(port, "POST", "/app/api/sessions", { owner: ADMIN_OWNER, body: { title: "чат с историей" } })).data.session;
+    const sOther = (await apiCall(port, "POST", "/app/api/sessions", { owner: USER_OWNER, body: { title: "чужой чат" } })).data.session;
+
+    // Seed sB with messages + a system compaction row in the middle to verify numbering ignores compaction
+    db.appendMessage({ sessionKey: sB.key, owner: ADMIN_OWNER, role: "user", text: "первый вопрос про архитектуру", createdAt: 2001 });
+    db.appendMessage({ sessionKey: sB.key, owner: ADMIN_OWNER, role: "assistant", text: "первый ответ про модули", createdAt: 2002 });
+    db.appendMessage({ sessionKey: sB.key, owner: ADMIN_OWNER, role: "system", kind: "compaction", text: "контекст сжат", createdAt: 2003 });
+    db.appendMessage({ sessionKey: sB.key, owner: ADMIN_OWNER, role: "user", text: "второй вопрос: где ключ_поиска_42?", createdAt: 2004 });
+    db.appendMessage({ sessionKey: sB.key, owner: ADMIN_OWNER, role: "assistant", text: "второй ответ: вот ключ_поиска_42 и детали", createdAt: 2005 });
+    db.appendMessage({ sessionKey: sB.key, owner: ADMIN_OWNER, role: "user", text: "третий вопрос после находки", createdAt: 2006 });
+    db.appendMessage({ sessionKey: sOther.key, owner: USER_OWNER, role: "user", text: "чужой секрет ключ_поиска_42", createdAt: 2007 });
+
+    // Verify history API num & ensureNum when limit is small
+    const smallHist = (await apiCall(port, "GET", `/app/api/sessions/history?key=${encodeURIComponent(sB.key)}&limit=2`, { owner: ADMIN_OWNER })).data;
+    assert.deepEqual(smallHist.messages.map((m) => m.num), [4, 5]);
+    const ensuredHist = (await apiCall(port, "GET", `/app/api/sessions/history?key=${encodeURIComponent(sB.key)}&limit=2&ensureNum=1`, { owner: ADMIN_OWNER })).data;
+    assert.equal(ensuredHist.messages[0].num, 1);
+    assert.equal(ensuredHist.messages.find((m) => m.role === "system")?.num, undefined);
+    assert.deepEqual(ensuredHist.messages.filter((m) => m.num).map((m) => m.num), [1, 2, 3, 4, 5]);
+
+    // Trigger one turn on sA to capture MCP spec for ADMIN_OWNER
+    await apiCall(port, "POST", "/app/api/sessions/send", { owner: ADMIN_OWNER, body: { sessionKey: sA.key, message: "старт" } });
+    await new Promise((r) => setTimeout(r, 100));
+    assert.ok(capturedMcpSpec, "Expected MCP spec");
+
+    const callMcp = (requests) =>
+      new Promise((resolve, reject) => {
+        const proc = spawn(capturedMcpSpec.command, capturedMcpSpec.args, {
+          env: { ...process.env, ...capturedMcpSpec.envMap, AMADEUS_LEGACY_API_URL: `http://127.0.0.1:${port}/internal/legacy-chat` },
+          stdio: ["pipe", "pipe", "pipe"],
+        });
+        let out = "";
+        proc.stdout.on("data", (d) => (out += d.toString()));
+        proc.on("error", reject);
+        proc.on("close", () => resolve(out.trim().split("\n").filter(Boolean).map((l) => JSON.parse(l))));
+        for (const r of requests) proc.stdin.write(JSON.stringify(r) + "\n");
+        proc.stdin.end();
+      });
+
+    const tool = async (name, args = {}) => {
+      const [resp] = await callMcp([{ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }]);
+      return JSON.parse(resp.result.content[0].text);
+    };
+
+    // 1. Direct message link via read_chat
+    const single = await tool("read_chat", { ref: `${sB.chatRef}/4` });
+    assert.equal(single.ok, true);
+    assert.equal(single.mode, "single_message");
+    assert.equal(single.messageNum, 4);
+    assert.equal(single.messageRef, `${sB.chatRef}/4`);
+    assert.equal(single.totalMessages, 5);
+    assert.equal(single.messages.length, 1);
+    assert.equal(single.messages[0].num, 4);
+    assert.equal(single.messages[0].ref, `${sB.chatRef}/4`);
+    assert.match(single.messages[0].text, /ключ_поиска_42/);
+
+    // Incremental cursor was NOT consumed by single_message read
+    const fullAfterSingle = await tool("read_chat", { ref: sB.chatRef });
+    assert.equal(fullAfterSingle.mode, "initial_full");
+    assert.equal(fullAfterSingle.messages.length, 5);
+
+    // Out of range & invalid message numbers
+    const oob = await tool("read_chat", { ref: `${sB.chatRef}/99` });
+    assert.equal(oob.ok, false);
+    const badNum = await tool("read_chat", { ref: `${sB.chatRef}/0` });
+    assert.equal(badNum.ok, false);
+
+    // Archived legacy message link
+    const sessionsList = (await apiCall(port, "GET", "/app/api/sessions", { owner: ADMIN_OWNER })).data.sessions;
+    const legRef = sessionsList.find((s) => s.legacy).legacyRef;
+    const legSingle = await tool("read_chat", { ref: `${legRef}/2` });
+    assert.equal(legSingle.ok, true);
+    assert.equal(legSingle.mode, "single_message");
+    assert.equal(legSingle.messageNum, 2);
+    assert.equal(legSingle.messageRef, `${legRef}/2`);
+    assert.match(legSingle.messages[0].text, /уникальный_маркер_777/);
+
+    // 2. search_messages inside a specific dialog -> get index -> read surrounding messages via read_chat
+    const inChat = await tool("search_messages", { ref: sB.chatRef, query: "КЛЮЧ_ПОИСКА_42" });
+    assert.equal(inChat.ok, true);
+    assert.equal(inChat.totalMatches, 2);
+    assert.deepEqual(inChat.matches.map((m) => m.num), [3, 4]);
+    assert.equal(inChat.matches[0].ref, `${sB.chatRef}/3`);
+    assert.equal(inChat.matches[1].ref, `${sB.chatRef}/4`);
+
+    const targetIdx = inChat.matches[1].num;
+    const around = await tool("read_chat", { ref: sB.chatRef, fromMessage: targetIdx - 1, toMessage: targetIdx + 1 });
+    assert.equal(around.ok, true);
+    assert.deepEqual(around.messages.map((m) => m.num), [3, 4, 5]);
+    assert.match(around.messages[2].text, /третий вопрос после находки/);
+
+    // 3. search_messages across all dialogs (with role filter & owner isolation)
+    const cross = await tool("search_messages", { query: "ключ_поиска_42", role: "assistant" });
+    assert.equal(cross.ok, true);
+    assert.equal(cross.totalMatches, 1);
+    assert.equal(cross.matches[0].ref, `${sB.chatRef}/4`);
+    assert.ok(!cross.matches.some((m) => m.chatRef === sOther.chatRef), "Must not leak another user's messages");
+
+    // Cross-dialog search also finds archived legacy messages
+    const crossLeg = await tool("search_messages", { query: "уникальный_маркер_777" });
+    assert.equal(crossLeg.ok, true);
+    assert.equal(crossLeg.totalMatches, 1);
+    assert.equal(crossLeg.matches[0].ref, `${legRef}/2`);
+    assert.equal(crossLeg.matches[0].archived, true);
+
+    // Cross-owner ref blocked for both read_chat message link and search_messages
+    assert.equal((await tool("read_chat", { ref: `${sOther.chatRef}/1` })).ok, false);
+    assert.equal((await tool("search_messages", { ref: sOther.chatRef, query: "секрет" })).ok, false);
+  } finally {
+    shutdown();
+    await new Promise((r) => server.close(r));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("chat settings card exposes separate ask-in-subchat and ask-in-new-chat buttons", async (t) => {
+  const { registerHooks } = await import("node:module");
+  const hook = registerHooks({
+    resolve(spec, ctx, next) {
+      const url = spec.startsWith("/app/") ? new URL("./public/" + spec.slice(5), import.meta.url).href : spec;
+      return next(url, ctx);
+    },
+  });
+  t.after(() => hook.deregister());
+  const { buildChatSettingsCardItems, buildModalOverlay } = await import("./public/modules/modals.js");
+  const calls = [];
+  const makeCtx = (session) => ({
+    state: {
+      cols: 100,
+      rows: 40,
+      activeKey: session.key,
+      models: [{ id: "openai/gpt-5", shortId: "gpt-5", thinkingOptions: ["medium"] }],
+      projects: [{ id: "p1", name: "p1" }],
+      me: { codexEnabled: true, agyEnabled: true, devices: [] },
+      copiedCodeKey: "",
+      thinking: "medium",
+      sessions: [session],
+    },
+    frame: { focus() {} },
+    draw() {},
+    activeSession: () => session,
+    activeThinkingOptions: () => ["medium"],
+    patchActiveSession() {},
+    togglePinSession() {},
+    setSessionPermissions() {},
+    syncActiveSessionToTelegram() {},
+    compactActiveSession() {},
+    copySessionRefLink() {},
+    openWorkspaceModal() {},
+    openMcpPickerModal() {},
+    openChatSearch() {},
+    openAskNeighborModal: (s, opts) => calls.push({ key: s.key, opts }),
+  });
+
+  for (const legacy of [false, true]) {
+    const sess = {
+      key: legacy ? "legacy:1" : "v3:codex:1:a",
+      legacy,
+      title: "тест",
+      projectId: "p1",
+      engine: "codex",
+      model: "openai/gpt-5",
+      workspace: { mode: "none" },
+      mcps: [],
+    };
+    for (const maxWidth of [72, 58, 40, 28]) {
+      const built = buildChatSettingsCardItems(makeCtx(sess), { session: sess, maxWidth, isModal: true });
+      const subBtn = built.items.find((i) => i.id === "cs-ask-subchat");
+      const sibBtn = built.items.find((i) => i.id === "cs-ask-neighbor");
+      assert.ok(subBtn && sibBtn, `expected both ask buttons at w=${maxWidth} legacy=${legacy}`);
+      if (maxWidth >= 31) {
+        assert.equal(subBtn.text, "[спросить в новом подчате]");
+        assert.equal(sibBtn.text, "[спросить в новом чате]");
+      }
+      assert.ok(subBtn.x + subBtn.text.length <= built.width - 1);
+      assert.ok(sibBtn.x + sibBtn.text.length <= built.width - 1);
+      if (maxWidth === 72 && !legacy) {
+        subBtn.onActivate();
+        sibBtn.onActivate();
+      }
+    }
+  }
+  assert.deepEqual(calls, [
+    { key: "v3:codex:1:a", opts: { asSubchat: true } },
+    { key: "v3:codex:1:a", opts: { asSubchat: false } },
+  ]);
+
+  const ctx = makeCtx({ key: "v3:codex:1:a", title: "тест" });
+  ctx.state.modal = { kind: "new-project", title: "q", parentKey: "v3:codex:1:a", engine: "openclaw", model: "openai/gpt-5" };
+  const subOverlay = buildModalOverlay(ctx);
+  assert.equal(subOverlay.label, "новый подчат");
+  assert.equal(subOverlay.items.find((i) => i.id === "np-box").title, "новый подчат");
+
+  ctx.state.modal = { kind: "new-project", title: "q", parentKey: "", engine: "openclaw", model: "openai/gpt-5" };
+  const sibOverlay = buildModalOverlay(ctx);
+  assert.equal(sibOverlay.label, "новый диалог");
+  assert.equal(sibOverlay.items.find((i) => i.id === "np-box").title, "новый диалог");
+
+  const csCtx = makeCtx({
+    key: "v3:codex:1:a",
+    title: "разработка ui",
+    projectId: "p1",
+    engine: "codex",
+    model: "openai/gpt-5",
+    workspace: { mode: "none" },
+    mcps: [],
+  });
+  csCtx.state.modal = { kind: "chat-settings", sessionKey: "v3:codex:1:a" };
+  const csNamed = buildModalOverlay(csCtx);
+  assert.equal(csNamed.label, "настройки диалога · разработка ui");
+  assert.equal(csNamed.items.find((i) => i.id === "cs-box").title, "настройки диалога · разработка ui");
+
+  csCtx.state.sessions[0].title = "   ";
+  const csUnnamed = buildModalOverlay(csCtx);
+  assert.equal(csUnnamed.label, "настройки диалога");
+  assert.equal(csUnnamed.items.find((i) => i.id === "cs-box").title, "настройки диалога");
+
+  csCtx.state.sessions[0].title = "очень длинное название диалога которое точно не поместится в одну строку рамки целиком";
+  const csLong = buildModalOverlay(csCtx);
+  const csBox = csLong.items.find((i) => i.id === "cs-box");
+  assert.ok(csBox.title.startsWith("настройки диалога · "));
+  assert.ok(csBox.title.length <= csBox.width - 10, `title overflowed: ${csBox.title.length} > ${csBox.width - 10}`);
 });

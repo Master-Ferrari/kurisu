@@ -873,7 +873,7 @@ const TOOLS = [
 const CHAT_REF_TOOL = {
   name: "read_chat",
   description:
-    "Read another Amadeus dialog belonging to this user (amadeus://chat/<id> or archived amadeus://legacy/leg_<id>), or omit ref to list dialogs. First call loads the full dialog; subsequent calls from this agent automatically load ONLY new messages added since the last call. If the text exceeds the single-call size budget, returns messageIndex so you can select specific messages via fromMessage/toMessage. Always returns the target dialog's active model and live run state.",
+    "Read another Amadeus dialog or a specific linked message belonging to this user (amadeus://chat/<id>, amadeus://chat/<id>/<num>, amadeus://legacy/leg_<id>, or amadeus://legacy/leg_<id>/<num>), or omit ref to list dialogs. Passing a message link (<ref>/<num>) returns that exact message and its 1-based num so you can call read_chat again with fromMessage/toMessage to read surrounding messages. For dialog links without /<num>, first call loads the full dialog and subsequent calls automatically load ONLY new messages added since the last call. If the text exceeds the single-call size budget, returns messageIndex so you can select specific messages via fromMessage/toMessage. Always returns the target dialog's active model and live run state.",
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   inputSchema: {
     type: "object",
@@ -881,19 +881,19 @@ const CHAT_REF_TOOL = {
       ref: {
         type: "string",
         description:
-          "Dialog reference URI such as amadeus://chat/<id> or amadeus://legacy/leg_<id> (omit to list dialogs)",
+          "Dialog or message reference URI such as amadeus://chat/<id>, amadeus://chat/<id>/<num>, amadeus://legacy/leg_<id>, or amadeus://legacy/leg_<id>/<num> (omit to list dialogs)",
       },
       fromMessage: {
         type: "integer",
         minimum: 1,
         description:
-          "Optional 1-based start message number when reading specific messages from messageIndex or re-reading earlier history",
+          "Optional 1-based start message number when reading specific messages from messageIndex, reading around a found message, or re-reading earlier history",
       },
       toMessage: {
         type: "integer",
         minimum: 1,
         description:
-          "Optional 1-based end message number (inclusive) when reading specific messages from messageIndex",
+          "Optional 1-based end message number (inclusive) when reading specific messages from messageIndex or reading around a found message",
       },
       query: {
         type: "string",
@@ -902,6 +902,41 @@ const CHAT_REF_TOOL = {
       resetCursor: {
         type: "boolean",
         description: "Set true only if you need to reset your incremental read cursor and re-read from the start",
+      },
+    },
+  },
+};
+
+const SEARCH_MESSAGES_TOOL = {
+  name: "search_messages",
+  description:
+    "Find messages by case-insensitive text substring inside a specific Amadeus dialog (ref) or across all dialogs belonging to this user (omit ref). Returns compact matches with each message's 1-based index (num), totalMessages, snippet, and clickable message link (amadeus://chat/<id>/<num>) so you can use read_chat with fromMessage/toMessage to read messages around any match.",
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  inputSchema: {
+    type: "object",
+    required: ["query"],
+    additionalProperties: false,
+    properties: {
+      query: {
+        type: "string",
+        minLength: 1,
+        description: "Case-insensitive text substring to search for inside message bodies",
+      },
+      ref: {
+        type: "string",
+        description:
+          "Optional dialog reference URI (amadeus://chat/<id> or amadeus://legacy/leg_<id>). Omit to search across all dialogs of this user.",
+      },
+      role: {
+        type: "string",
+        enum: ["user", "assistant"],
+        description: "Optional filter by message author role",
+      },
+      limit: {
+        type: "integer",
+        minimum: 1,
+        maximum: 50,
+        description: "Maximum number of matches to return (default 15, max 50)",
       },
     },
   },
@@ -1032,6 +1067,7 @@ function buildPcTools() {
 const engineParameter = { type: "string", enum: ["codex", "agy"] };
 const INTER_CHAT_TOOLS = [
   CHAT_REF_TOOL,
+  SEARCH_MESSAGES_TOOL,
   SEND_TO_CHAT_TOOL,
   WAIT_FOR_CHAT_TOOL,
   {
@@ -1314,6 +1350,9 @@ const TOOL_ALIASES = {
   amadeus_read_chat: "read_chat",
   amadeus_legacy_chat: "read_chat",
   amadeus_read_legacy_chat: "read_chat",
+  find_message: "search_messages",
+  amadeus_search_messages: "search_messages",
+  amadeus_find_message: "search_messages",
   amadeus_send_to_chat: "send_to_chat",
   send_chat: "send_to_chat",
   amadeus_wait_for_chat: "wait_for_chat",
@@ -1478,6 +1517,8 @@ rl.on("line", (line) => {
             : await request();
         } else if (name === "read_chat") {
           payload = await callLegacyChatBridge({ ...args, action: "read" }, 25_000, { signal: reqAc.signal });
+        } else if (name === "search_messages") {
+          payload = await callLegacyChatBridge({ ...args, action: "search_messages" }, 25_000, { signal: reqAc.signal });
         } else if (
           name === "list_client_files" ||
           name === "read_client_file" ||

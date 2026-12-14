@@ -265,6 +265,7 @@ export async function handleSessionRoutes({
   if (req.method === "GET" && pathname === "/app/api/sessions/history") {
     const key = String(urlObj.searchParams.get("key") || "").trim();
     const limit = Number(urlObj.searchParams.get("limit") || 600);
+    const ensureNum = Math.max(0, Math.floor(Number(urlObj.searchParams.get("ensureNum") || 0)));
 
     if (isSelfChatKeyForOwner(key, owner)) {
       const messages = selfChat.getHistory(owner, { resolveFile });
@@ -292,6 +293,7 @@ export async function handleSessionRoutes({
       }
       const legData = legacyReader.getSessionAndMessages(owner, key, {
         limit,
+        ensureNum,
         resolveFile,
         overridesMap: db.getLegacyOverridesMap(owner),
       });
@@ -328,6 +330,7 @@ export async function handleSessionRoutes({
 
     const messages = db.listMessages(sess.key, {
       limit,
+      ensureNum,
       includeStreaming: false,
       resolveFile,
     });
@@ -451,11 +454,13 @@ export async function handleSessionRoutes({
         await chatOrchestrator.abortTurn(key, owner);
       }
     }
+    const userEntryId = started.userMessage?.entryId || null;
     sendJson(res, 200, {
       ok: true,
       runId: started.runId,
       queued: Boolean(started.queued),
-      entryId: started.userMessage?.entryId || null,
+      entryId: userEntryId,
+      ...(userEntryId ? { num: db.getMessageNum(key, userEntryId) } : {}),
       seq: eventBus.currentSeq(owner),
     });
     return true;

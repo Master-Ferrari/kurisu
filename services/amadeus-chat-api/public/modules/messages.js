@@ -2,8 +2,8 @@ import { openWebLink } from './web-links.js';
 import { buildMessageSelectionRegion, fitText, textWidth, wrapWords } from '/app/framemono/index.js';
 import { BRAILLE_SPINNER, PALETTE, TYPING_DOTS } from './constants.js';
 import { buildStepsDividerItems, formatBytes, formatElapsed, formatShortTime, formatTokensShort } from './formatters.js';
-import { chatRefLabel, extractExplorerLinks, parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.8';
-import { buildChatSettingsCardItems } from './modals.js?v=3.0.30';
+import { chatRefLabel, extractExplorerLinks, parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.9';
+import { buildChatSettingsCardItems } from './modals.js?v=3.0.44';
 import { describeDeferredQueue, QUEUE_STATUS_WAIT } from './deferred-queue.js?v=1.0.1';
 
 const messageLayoutCache = new WeakMap();
@@ -176,6 +176,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     openMarkdownArtifactModal,
     downloadMediaFile,
     copyCode,
+    copyMessageRefLink,
     openAskQuestionModal,
   } = ctx;
   const items = [];
@@ -370,7 +371,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     const url = String(rawUrl || '').trim();
     if (!url) return;
     const ownerId = state.me?.owner || '';
-    if (/^amadeus:\/\/chat\//i.test(url)) {
+    if (/^amadeus:\/\/(?:chat|legacy)\//i.test(url)) {
       openChatRef(url);
     } else if (/^conversation:\/\//i.test(url)) {
       const convId = url.replace(/^conversation:\/\//i, '').replace(/[/?#].*$/, '').trim();
@@ -423,19 +424,29 @@ export function buildMessageItems(ctx, innerW, viewH) {
     if (list[i].role === 'user' && list[i].kind !== 'context' && list[i].entryId) nextUserEid = list[i].entryId;
   }
 
+  let lastMsgNum = 0;
   for (let idx = 0; idx < list.length; idx++) {
     const m = list[idx];
     if (m.kind === 'context') continue; // Legacy synthetic entries from older servers.
     const isUser = m.role === 'user';
     const isQueued = Boolean(m.queued);
+    const isCompaction = m.kind === 'compaction' && m.role === 'system';
+    const msgNum =
+      !isCompaction && !isQueued && !m.streaming
+        ? Number.isSafeInteger(m.num) && m.num > 0
+          ? m.num
+          : lastMsgNum + 1
+        : 0;
+    if (msgNum > 0) lastMsgNum = msgNum;
     const isHighlighted =
       Boolean(hl) &&
       !isQueued &&
       !m.streaming &&
-      ((hl.entryId && m.entryId && hl.entryId === m.entryId) ||
+      ((hl.num && msgNum && Number(hl.num) === Number(msgNum)) ||
+        (hl.entryId && m.entryId && hl.entryId === m.entryId) ||
         (hl.timestamp && m.timestamp && Number(hl.timestamp) === Number(m.timestamp) && String(m.text || '').trim() === String(hl.text || '').trim()));
-    rowMap.push({ idx, entryId: m.entryId || '', timestamp: Number(m.timestamp || 0), text: String(m.text || '').trim(), y });
-    if (m.kind === 'compaction' && m.role === 'system') {
+    rowMap.push({ idx, num: msgNum, entryId: m.entryId || '', timestamp: Number(m.timestamp || 0), text: String(m.text || '').trim(), y });
+    if (isCompaction) {
       const lines = wrapWords(m.text || m.liveStatus, contentW);
       for (const [i, line] of lines.entries()) {
         items.push({ id: `compact-${idx}-${i}`, type: 'text', x: 1, y: y++, width: contentW,
@@ -503,6 +514,12 @@ export function buildMessageItems(ctx, innerW, viewH) {
             }
             showNotice('текст скопирован');
           },
+        });
+      }
+      if (!isSelfChatActive() && msgNum > 0 && copyMessageRefLink) {
+        opts.push({
+          text: 'копировать ссылку',
+          onActivate: () => copyMessageRefLink(activeSession(), msgNum),
         });
       }
       if (canSpeak && rawCopyText.trim()) {
@@ -746,7 +763,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
             messageFiles: m.files || null,
           });
           const measuredW = alignRight ? measureRenderedItemsWidth(rendered.items) : 0;
-          const chatLinks = cachedLinks.filter(link => /^amadeus:\/\/chat\//i.test(link.url));
+          const chatLinks = cachedLinks.filter(link => /^amadeus:\/\/(?:chat|legacy)\//i.test(link.url));
           cached = { items: rendered.items, height: rendered.endY, links: cachedLinks, chatLinks, measuredW };
           if (variants.size >= MAX_VARIANTS_PER_MSG) {
             const oldestKey = variants.keys().next().value;

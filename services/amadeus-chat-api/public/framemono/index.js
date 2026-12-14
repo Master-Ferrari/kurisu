@@ -36,7 +36,7 @@ const BOX_GLYPHS = new Set([
   '╭', '╮', '╯', '╰',
   '├', '┤', '┬', '┴', '┼',
   '═', '║',
-  '−', '□', '❐', '×', '↻', '⌕', '‖', '▸', '▾', '■',
+  '−', '□', '❐', '×', '↻', '⌕', '‖', '▸', '▾', '▴', '■',
 ]);
 
 const INPUT_GLYPHS = ['░', ...STATUS_GLYPHS, ...[...BOX_GLYPHS].filter(g => g >= '─' && g <= '╿')];
@@ -304,6 +304,17 @@ function drawBoxGlyph(c, g, px, py, cw, ch, color, alpha, gapLevel) {
       filled = true;
       break;
     }
+    case '▴': {
+      const d = Math.max(2.5, Math.min(cw * 0.34, ch * 0.22));
+      c.fillStyle = color;
+      c.moveTo(cx - d * 0.95, cy + d * 0.65);
+      c.lineTo(cx + d * 0.95, cy + d * 0.65);
+      c.lineTo(cx, cy - d * 0.85);
+      c.closePath();
+      c.fill();
+      filled = true;
+      break;
+    }
     case '■': {
       const side = Math.max(4, Math.min(cw - 3, Math.round(ch * 0.34)));
       c.fillStyle = color;
@@ -453,7 +464,7 @@ function boxGlyphSvg(g, cw, ch, gapLevel) {
 export const BUTTON_SURFACES = {
   modal: 'foreground',
   content: 'foreground',
-  composer: 'foreground',
+  composer: 'muted',
   sheet: 'foreground',
   footer: 'muted',
   header: 'muted',
@@ -3302,7 +3313,7 @@ export class FrameMono {
           y: item.y,
           w: Math.max(2, item.width ?? 10),
           h: Math.max(2, item.height ?? 3),
-          color: item.color ?? p.line,
+          color: item.titleColor ?? item.color ?? p.line,
         });
       }
     }

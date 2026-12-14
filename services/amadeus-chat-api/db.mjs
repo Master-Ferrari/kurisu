@@ -495,6 +495,7 @@ export function createAmadeusDb({ dbPath }) {
 
     return {
       seq: Number(row.seq),
+      ...(row.msg_num !== undefined && row.msg_num !== null ? { num: Number(row.msg_num) } : {}),
       entryId: row.entry_id,
       role: row.role,
       kind: row.kind || "chat",
@@ -884,23 +885,97 @@ export function createAmadeusDb({ dbPath }) {
     return hydrateMessage(row, opts);
   }
 
-  function listMessages(sessionKey, { limit = 600, includeStreaming = false, resolveFile = null } = {}) {
-    const lim = Math.max(1, Math.min(2000, Number(limit || 600)));
-    const rows = includeStreaming
-      ? db
+  function getMessageNum(sessionKey, entryId) {
+    if (!sessionKey || !entryId) return null;
+    const target = db
+      .prepare(
+        `SELECT seq, role, kind, status FROM messages
+         WHERE session_key = ? AND entry_id = ?`
+      )
+      .get(String(sessionKey), String(entryId));
+    if (
+      !target ||
+      (target.role !== "user" && target.role !== "assistant") ||
+      target.kind === "context" ||
+      target.status === "streaming"
+    ) {
+      return null;
+    }
+    const row = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM messages
+         WHERE session_key = ?
+           AND role IN ('user', 'assistant')
+           AND kind != 'context'
+           AND status != 'streaming'
+           AND seq <= ?`
+      )
+      .get(String(sessionKey), Number(target.seq));
+    return Number(row?.cnt || 0) || null;
+  }
+
+  function listMessages(
+    sessionKey,
+    { limit = 600, includeStreaming = false, resolveFile = null, ensureNum = 0 } = {}
+  ) {
+    const sk = String(sessionKey);
+    let lim = Math.max(1, Math.min(2000, Number(limit || 600)));
+    const targetNum = Math.floor(Number(ensureNum) || 0);
+    const numberedCte = `
+      WITH numbered AS (
+        SELECT m.*,
+          CASE
+            WHEN m.role IN ('user', 'assistant') AND m.kind != 'context' AND m.status != 'streaming'
+            THEN SUM(CASE WHEN m.role IN ('user', 'assistant') AND m.kind != 'context' AND m.status != 'streaming' THEN 1 ELSE 0 END)
+                 OVER (ORDER BY m.seq ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+            ELSE NULL
+          END AS msg_num
+        FROM messages m
+        WHERE m.session_key = ?
+      )
+    `;
+
+    if (targetNum > 0) {
+      const targetRow = db
+        .prepare(`${numberedCte} SELECT seq, msg_num FROM numbered WHERE msg_num = ? LIMIT 1`)
+        .get(sk, targetNum);
+      if (targetRow) {
+        const tailRow = db
           .prepare(
-            `SELECT * FROM (
-               SELECT * FROM messages WHERE session_key = ? ORDER BY seq DESC LIMIT ?
-             ) ORDER BY seq ASC`
+            `SELECT COUNT(*) AS cnt FROM messages
+             WHERE session_key = ? AND (? = 1 OR status != 'streaming') AND seq >= ?`
           )
-          .all(String(sessionKey), lim)
-      : db
-          .prepare(
-            `SELECT * FROM (
-               SELECT * FROM messages WHERE session_key = ? AND status != 'streaming' ORDER BY seq DESC LIMIT ?
-             ) ORDER BY seq ASC`
-          )
-          .all(String(sessionKey), lim);
+          .get(sk, includeStreaming ? 1 : 0, Number(targetRow.seq));
+        const needed = Number(tailRow?.cnt || 0) + 20;
+        if (needed > lim && needed <= 5000) {
+          lim = needed;
+        } else if (needed > 5000) {
+          const rows = db
+            .prepare(
+              `${numberedCte}
+               SELECT * FROM numbered
+               WHERE (? = 1 OR status != 'streaming')
+                 AND msg_num IS NOT NULL
+                 AND msg_num BETWEEN ? AND ?
+               ORDER BY seq ASC`
+            )
+            .all(sk, includeStreaming ? 1 : 0, Math.max(1, targetNum - 250), targetNum + 250);
+          return rows.map((r) => hydrateMessage(r, { resolveFile }));
+        }
+      }
+    }
+
+    const rows = db
+      .prepare(
+        `${numberedCte}
+         SELECT * FROM (
+           SELECT * FROM numbered
+           WHERE (? = 1 OR status != 'streaming')
+           ORDER BY seq DESC
+           LIMIT ?
+         ) ORDER BY seq ASC`
+      )
+      .all(sk, includeStreaming ? 1 : 0, lim);
     return rows.map((r) => hydrateMessage(r, { resolveFile }));
   }
 
@@ -1515,23 +1590,25 @@ export function createAmadeusDb({ dbPath }) {
   function getAgentMessagesForSession(sessionKey) {
     const allRows = db
       .prepare(
-        `SELECT seq, entry_id, role, text, tools_json, execs_json, diffs_json, origin_json, status, created_at
+        `SELECT seq, entry_id, role, kind, text, tools_json, execs_json, diffs_json, files_json, artifacts_json, origin_json, status, created_at
          FROM messages
-         WHERE session_key = ? AND role IN ('user', 'assistant')
+         WHERE session_key = ? AND role IN ('user', 'assistant') AND kind != 'context' AND status != 'streaming'
          ORDER BY seq ASC`
       )
       .all(String(sessionKey || ""));
 
     const out = [];
-    for (const r of allRows) {
-      if (r.status === "streaming") continue;
+    for (let i = 0; i < allRows.length; i++) {
+      const r = allRows[i];
+      const num = i + 1;
       const tools = safeJsonParse(r.tools_json, []);
       const execs = safeJsonParse(r.execs_json, []);
       const diffs = safeJsonParse(r.diffs_json, []);
+      const files = safeJsonParse(r.files_json, []);
+      const artifacts = safeJsonParse(r.artifacts_json, []);
       const origin = safeJsonParse(r.origin_json, null);
       const cleanText = String(r.text || "").trim();
-      if (!cleanText && !tools.length && !execs.length && !diffs.length) continue;
-      const num = out.length + 1;
+      if (!cleanText && !tools.length && !execs.length && !diffs.length && !files.length && !artifacts.length) continue;
       out.push({
         num,
         cursorVal: Number(r.seq),
@@ -1558,6 +1635,84 @@ export function createAmadeusDb({ dbPath }) {
       });
     }
     return out;
+  }
+
+  function searchMessagesForOwner(owner, rawQuery, { role = "", limit = 15 } = {}) {
+    const ownerStr = String(owner || "");
+    const q = String(rawQuery || "").trim();
+    if (!isValidOwner(ownerStr) || !q) return { matches: [], totalMatches: 0 };
+    const lowerQ = q.toLowerCase();
+    const roleFilter = role === "user" || role === "assistant" ? role : "";
+    const cap = Math.max(1, Math.min(50, Math.floor(Number(limit) || 15)));
+
+    const sessions = listSessionsForOwner(ownerStr);
+    const sessionByKey = new Map(sessions.map((s) => [s.key, s]));
+    if (!sessionByKey.size) return { matches: [], totalMatches: 0 };
+
+    const allRows = roleFilter
+      ? db
+          .prepare(
+            `SELECT seq, session_key, entry_id, role, text, origin_json, created_at
+             FROM messages
+             WHERE owner = ? AND role = ? AND kind != 'context' AND status != 'streaming'
+             ORDER BY created_at DESC, seq DESC`
+          )
+          .all(ownerStr, roleFilter)
+      : db
+          .prepare(
+            `SELECT seq, session_key, entry_id, role, text, origin_json, created_at
+             FROM messages
+             WHERE owner = ? AND role IN ('user', 'assistant') AND kind != 'context' AND status != 'streaming'
+             ORDER BY created_at DESC, seq DESC`
+          )
+          .all(ownerStr);
+
+    const hits = [];
+    let totalMatches = 0;
+    for (const r of allRows) {
+      const sess = sessionByKey.get(r.session_key);
+      if (!sess) continue;
+      const cleanText = String(r.text || "").trim();
+      if (!cleanText || !cleanText.toLowerCase().includes(lowerQ)) continue;
+      totalMatches++;
+      if (hits.length < cap) hits.push({ r, sess, cleanText });
+    }
+
+    const totalBySession = new Map();
+    const countTotalStmt = db.prepare(
+      `SELECT COUNT(*) AS cnt FROM messages
+       WHERE session_key = ? AND role IN ('user', 'assistant') AND kind != 'context' AND status != 'streaming'`
+    );
+    const countNumStmt = db.prepare(
+      `SELECT COUNT(*) AS cnt FROM messages
+       WHERE session_key = ? AND role IN ('user', 'assistant') AND kind != 'context' AND status != 'streaming' AND seq <= ?`
+    );
+
+    const matches = hits.map(({ r, sess, cleanText }) => {
+      let totalMessages = totalBySession.get(sess.key);
+      if (totalMessages === undefined) {
+        totalMessages = Number(countTotalStmt.get(sess.key)?.cnt || 0);
+        totalBySession.set(sess.key, totalMessages);
+      }
+      const num = Number(countNumStmt.get(sess.key, Number(r.seq))?.cnt || 0);
+      const origin = safeJsonParse(r.origin_json, null);
+      return {
+        ref: `${sess.chatRef}/${num}`,
+        chatRef: sess.chatRef,
+        chatTitle: sess.title,
+        num,
+        totalMessages,
+        role: r.role,
+        ...(origin?.source === "agent"
+          ? { fromAgentChat: origin.chatRef || origin.sessionTitle || "@kurisu" }
+          : {}),
+        text: cleanText,
+        chars: cleanText.length,
+        timestamp: Number(r.created_at || 0),
+      };
+    });
+
+    return { matches, totalMatches };
   }
 
   function insertUsageLedger({
@@ -1969,6 +2124,7 @@ export function createAmadeusDb({ dbPath }) {
     updateMessage,
     getMessage,
     getMessageBySeq,
+    getMessageNum,
     listMessages,
     rewindMessagesFromEntry,
     copyMessagesForFork,
@@ -1992,6 +2148,7 @@ export function createAmadeusDb({ dbPath }) {
     setAgentReadCursor,
     resolveSessionByAgentRef,
     getAgentMessagesForSession,
+    searchMessagesForOwner,
     readChatForAgent,
     insertUsageLedger,
     updateUsageLedger,

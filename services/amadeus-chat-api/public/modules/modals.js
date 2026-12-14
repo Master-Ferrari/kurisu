@@ -35,7 +35,7 @@ import {
   quotaColor,
   sessionModelId,
 } from './formatters.js?v=3.0.2';
-import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.8';
+import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.9';
 import { buildDiffsModal, buildExecsModal } from './diffs-modal.js?v=3.0.7';
 import { buildSubagentsModal } from './subagents-modal.js?v=1.0.2';
 import { buildProjectsOrConvModal, PERMISSION_MODES, permissionModeOf } from './projects-modals.js?v=3.0.17';
@@ -190,6 +190,7 @@ export function buildChatSettingsCardItems(
   }
 
   const isRefCopied = state.copiedCodeKey === `sess-ref:${s.key}`;
+  const col2InnerMaxW = Math.max(8, offsetX + w - col2X - 4);
   const refButtons = [
     {
       key: 'copy-ref',
@@ -197,9 +198,14 @@ export function buildChatSettingsCardItems(
       onActivate: () => copySessionRefLink?.(s),
     },
     {
+      key: 'ask-subchat',
+      text: '[' + fitText('спросить в новом подчате', col2InnerMaxW, true) + ']',
+      onActivate: () => openAskNeighborModal?.(s, { asSubchat: true }),
+    },
+    {
       key: 'ask-neighbor',
-      text: '[спросить в новом чате]',
-      onActivate: () => openAskNeighborModal?.(s),
+      text: '[' + fitText('спросить в новом чате', col2InnerMaxW, true) + ']',
+      onActivate: () => openAskNeighborModal?.(s, { asSubchat: false }),
     },
   ];
 
@@ -269,6 +275,9 @@ export function buildChatSettingsCardItems(
   const h = isLegacy ? divRow + 1 : compact ? divRow + 5 : divRow + 3;
   const id = (suffix) => `${idPrefix}-${suffix}`;
 
+  const maxTitleW = Math.max(8, w - (showClose ? 10 : 6));
+  const boxTitle = fitText(String(title || ''), maxTitleW, true);
+
   const items = [
     {
       id: id('box'),
@@ -277,7 +286,7 @@ export function buildChatSettingsCardItems(
       y: offsetY,
       width: w,
       height: h,
-      title,
+      title: boxTitle,
       color: borderColor,
       ...(titleColor ? { titleColor } : {}),
       ...(bg ? { bg } : {}),
@@ -1149,12 +1158,14 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
   if (m.kind === 'chat-settings') {
     const s = (m.sessionKey ? state.sessions.find((x) => x.key === m.sessionKey) : null) || activeSession();
     if (!s) return null;
+    const chatName = String(s.title || '').trim();
+    const modalTitle = chatName ? `настройки диалога · ${chatName}` : 'настройки диалога';
     const built = buildChatSettingsCardItems(ctx, {
       session: s,
       maxWidth: state.cols - 4,
       offsetX: 0,
       offsetY: 0,
-      title: 'настройки диалога',
+      title: modalTitle,
       idPrefix: 'cs',
       showClose: true,
       isModal: true,
@@ -1173,7 +1184,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       y,
       width: w,
       height: h,
-      label: 'настройки диалога',
+      label: modalTitle,
       onDismiss: () => { state.modal = null; draw(); },
       items: built.items,
     };
@@ -2081,6 +2092,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       await createProject(title, chosenEngine, projId, extraOpts);
     };
 
+    const newDialogTitle = m.parentKey ? 'новый подчат' : 'новый диалог';
     const modalItems = [
       {
         id: 'np-box',
@@ -2089,7 +2101,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         y: 0,
         width: w,
         height: h,
-        title: fitText('новый диалог', Math.max(8, w - 10), true),
+        title: fitText(newDialogTitle, Math.max(8, w - 10), true),
         color: PALETTE.muted,
       },
       { ...modalCloseBtn('np-close', w, dismissNewProj), disabled: Boolean(m.busy) },
@@ -2246,7 +2258,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       y,
       width: w,
       height: h,
-      label: 'новый диалог',
+      label: newDialogTitle,
       onDismiss: () => {
         if (m.busy) return;
         state.modal = null;

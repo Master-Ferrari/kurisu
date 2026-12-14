@@ -424,7 +424,11 @@ export function createLegacyArchiveReader({ archiveDbPath, userBase } = {}) {
     return out;
   }
 
-  function getSessionAndMessages(owner, refOrKey, { limit = 600, resolveFile = null, overridesMap = new Map() } = {}) {
+  function getSessionAndMessages(
+    owner,
+    refOrKey,
+    { limit = 600, ensureNum = 0, resolveFile = null, overridesMap = new Map() } = {}
+  ) {
     const row = findRawSessionForOwner(owner, refOrKey);
     if (!row) return null;
     const conn = ensureOpen();
@@ -439,9 +443,23 @@ export function createLegacyArchiveReader({ archiveDbPath, userBase } = {}) {
       .prepare("SELECT * FROM legacy_messages WHERE session_key = ? ORDER BY id ASC")
       .all(row.session_key);
 
-    const allMessages = reconstructMessages(row, rawRows, { resolveFile });
-    const lim = Math.max(1, Math.min(2000, Number(limit || 600)));
-    const messages = allMessages.length > lim ? allMessages.slice(-lim) : allMessages;
+    const allMessages = reconstructMessages(row, rawRows, { resolveFile }).map((m, i) => ({
+      ...m,
+      num: i + 1,
+    }));
+    let lim = Math.max(1, Math.min(2000, Number(limit || 600)));
+    const targetNum = Math.floor(Number(ensureNum) || 0);
+    if (targetNum > 0 && targetNum <= allMessages.length) {
+      const needed = allMessages.length - targetNum + 20;
+      if (needed > lim) lim = Math.min(5000, needed);
+    }
+    let messages;
+    if (targetNum > 0 && targetNum <= allMessages.length && allMessages.length - lim >= targetNum) {
+      const start = Math.max(0, targetNum - 250);
+      messages = allMessages.slice(start, Math.min(allMessages.length, start + 500));
+    } else {
+      messages = allMessages.length > lim ? allMessages.slice(-lim) : allMessages;
+    }
 
     return {
       session: formatSessionRow(row, ov),
@@ -573,6 +591,51 @@ export function createLegacyArchiveReader({ archiveDbPath, userBase } = {}) {
     return { titleMatches, contentMatches };
   }
 
+  function searchMessages(owner, rawQuery, { role = "", limit = 15, overridesMap = new Map() } = {}) {
+    const ownerStr = String(owner || "");
+    const q = String(rawQuery || "").trim();
+    if (!isValidOwner(ownerStr) || !q) return { matches: [], totalMatches: 0 };
+    const conn = ensureOpen();
+    if (!conn) return { matches: [], totalMatches: 0 };
+
+    const lowerQ = q.toLowerCase();
+    const roleFilter = role === "user" || role === "assistant" ? role : "";
+    const cap = Math.max(1, Math.min(50, Math.floor(Number(limit) || 15)));
+
+    const sessions = listSessionsForOwner(ownerStr, { overridesMap });
+    if (!sessions.length) return { matches: [], totalMatches: 0 };
+
+    const matches = [];
+    let totalMatches = 0;
+    for (const sess of sessions) {
+      const data = getSessionAndMessages(ownerStr, sess.key, { limit: 5000, overridesMap });
+      if (!data?.allMessages?.length) continue;
+      const totalMessages = data.allMessages.length;
+      for (let i = totalMessages - 1; i >= 0; i--) {
+        const m = data.allMessages[i];
+        if (roleFilter && m.role !== roleFilter) continue;
+        const cleanText = String(m.text || "").trim();
+        if (!cleanText || !cleanText.toLowerCase().includes(lowerQ)) continue;
+        totalMatches++;
+        matches.push({
+          ref: `${sess.legacyRef}/${m.num}`,
+          chatRef: sess.legacyRef,
+          chatTitle: sess.title,
+          num: m.num,
+          totalMessages,
+          role: m.role,
+          text: cleanText,
+          chars: cleanText.length,
+          timestamp: Number(m.timestamp || sess.updatedAt || 0),
+          archived: true,
+        });
+      }
+    }
+
+    matches.sort((a, b) => Number(b.timestamp || 0) - Number(a.timestamp || 0) || b.num - a.num);
+    return { matches: matches.slice(0, cap), totalMatches };
+  }
+
   function close() {
     try {
       db?.close();
@@ -585,6 +648,7 @@ export function createLegacyArchiveReader({ archiveDbPath, userBase } = {}) {
     getSessionAndMessages,
     readForAgent,
     searchDialogs,
+    searchMessages,
     close,
   };
 }

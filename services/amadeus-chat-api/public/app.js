@@ -17,7 +17,13 @@ import { MIN_WINDOW_WIDTH, PaneLayout } from './modules/pane-layout.js';
 import { deliverPcApproval } from './modules/pc-approval.js';
 import { buildPaneSheet } from './modules/pane-sheet.js';
 import { PaneHistory } from './modules/pane-history.js';
-import { groupBranches, installBranchDrag } from './modules/session-branches.js';
+import {
+  formatBranchFooterRow,
+  getBranchLimit,
+  groupBranches,
+  installBranchDrag,
+  paginateBranchChildren,
+} from './modules/session-branches.js';
 import { installPaneDrag } from './modules/pane-drag.js';
 import { FrameMono, textWidth, fitText, wrapWords, withButtonSurface } from '/app/framemono/index.js';
 import {
@@ -76,7 +82,7 @@ import {
   normalizeConsoleFavorites,
   removeConsoleFavorite,
 } from './modules/console-favorites.js';
-import { setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.8';
+import { parseChatRefUri, setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.9';
 import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.22';
 import { removeDeferredItem, takeNextDeferredWave, toggleDeferredItemMode } from './modules/deferred-queue.js?v=1.0.1';
 import { copyMediaToClipboard, isVideoMedia } from './modules/media-clipboard.js?v=1.0.0';
@@ -96,7 +102,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.42';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.45';
 import { formatSubagentsBarRuns } from './modules/subagents-modal.js?v=1.0.2';
 import { createClientLogs } from './modules/client-logs.js';
 import { createPluginRuntime } from './modules/plugin-runtime.js?v=account1';
@@ -196,6 +202,14 @@ const sharedState = {
   collapsedProjects: (() => {
     try {
       const parsed = JSON.parse(loadPref('amadeus.collapsedProjects', '{}'));
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  })(),
+  branchLimits: (() => {
+    try {
+      const parsed = JSON.parse(loadPref('amadeus.branchLimits', '{}'));
       return parsed && typeof parsed === 'object' ? parsed : {};
     } catch {
       return {};
@@ -1484,25 +1498,65 @@ function getSessionRefUri(session) {
 }
 
 function findChatRefSession(uri) {
-  const ref = uri.toLowerCase();
+  const parsed = parseChatRefUri(uri);
+  const ref = (parsed ? parsed.chatRef : String(uri || '').trim()).toLowerCase();
+  if (!ref) return undefined;
   return state.sessions.find(s => getSessionRefUri(s).toLowerCase() === ref);
 }
 
 async function openChatRef(uri) {
   try {
-    let session = findChatRefSession(uri);
+    const parsed = parseChatRefUri(uri);
+    const targetChatRef = parsed ? parsed.chatRef : String(uri || '').trim();
+    const targetNum = parsed?.msgNum || null;
+    let session = findChatRefSession(targetChatRef);
     if (!session) {
       await refreshSessions();
-      session = findChatRefSession(uri);
+      session = findChatRefSession(targetChatRef);
     }
     if (!session) {
       showNotice('диалог не найден');
       return;
     }
-    if (state.activeKey !== session.key || state.rightView !== 'chat') await selectSession(session.key);
+    const pane = state;
+    if (pane.activeKey === session.key && pane.rightView === 'chat') {
+      if (!targetNum) return;
+      const hit = Array.isArray(pane.messageRowMap)
+        ? pane.messageRowMap.find((r) => r.num && r.num === targetNum)
+        : null;
+      if (hit) {
+        if (pane.highlightTimer) {
+          clearTimeout(pane.highlightTimer);
+          pane.highlightTimer = null;
+        }
+        pane.highlightMsg = { num: targetNum };
+        draw();
+        const freshHit = Array.isArray(pane.messageRowMap)
+          ? pane.messageRowMap.find((r) => r.num && r.num === targetNum)
+          : hit;
+        paneView(pane)?.scrollTo('scroll-messages', Math.max(0, (freshHit || hit).y - 2));
+        pane.highlightTimer = setTimeout(() => {
+          pane.highlightMsg = null;
+          pane.highlightTimer = null;
+          draw();
+        }, 2600);
+        return;
+      }
+    }
+    await selectSession(session.key, targetNum ? { jumpTo: { num: targetNum } } : {});
   } catch (err) {
     showNotice('не удалось открыть диалог: ' + err.message);
   }
+}
+
+function copyMessageRefLink(session, msgNum) {
+  const s = session || activeSession();
+  const base = getSessionRefUri(s);
+  const num = Math.floor(Number(msgNum) || 0);
+  if (!base || num < 1) return;
+  const ref = `${base}/${num}`;
+  copyTextToClipboard(ref);
+  showNotice(`ссылка скопирована: ${ref}`);
 }
 
 function copySessionRefLink(session) {
@@ -1650,12 +1704,18 @@ function openNewDialogModal(opts = {}) {
   }, 0);
 }
 
-function openAskNeighborModal(session) {
+function openAskNeighborModal(session, { asSubchat = false } = {}) {
   const s = session || activeSession();
   if (!s) return;
   const ref = getSessionRefUri(s);
   const isLeg = Boolean(s.legacy || isLegacySessionKey(s.key));
-  const proj = s.projectId ? (state.projects || []).find((p) => p.id === s.projectId) : null;
+  const branchRoot = s.parentKey
+    ? (state.sessions || []).find((x) => x.key === s.parentKey)
+    : null;
+  const effectiveProjectId = branchRoot ? branchRoot.projectId || '' : s.projectId || '';
+  const proj = effectiveProjectId
+    ? (state.projects || []).find((p) => p.id === effectiveProjectId)
+    : null;
   const fallbackMirrorTg =
     proj?.defaults?.mirrorTelegram !== undefined
       ? Boolean(proj.defaults.mirrorTelegram)
@@ -1663,7 +1723,7 @@ function openAskNeighborModal(session) {
 
   openNewDialogModal({
     title: `${s.title || 'диалог'} - вопрос`.slice(0, 72),
-    projectId: s.projectId || '',
+    projectId: effectiveProjectId,
     engine: s.source === 'agy' || s.engine === 'agy' ? 'agy' : 'openclaw',
     model: s.model || '',
     thinkingLevel: s.thinkingLevel || '',
@@ -1674,7 +1734,7 @@ function openAskNeighborModal(session) {
     mirrorTelegram: isLeg ? fallbackMirrorTg : Boolean(s.tgMirrorEnabled),
     readOnly: Boolean(!isLeg && s.readOnly),
     autoApprove: Boolean(!isLeg && s.autoApprove),
-    parentKey: s.key,
+    parentKey: asSubchat ? s.key : '',
     initialDraft: ref ? `Прочти этот диалог: ${ref}\n` : '',
   });
 }
@@ -2390,13 +2450,83 @@ function buildSessionItems(innerW) {
     (sessionsByProject.get(branch.root.projectId) ?? ungrouped).push(branch);
   }
 
+  const openPaneKeys = new Set([...panes.values()].map((p) => p.activeKey).filter(Boolean));
+  if (state.activeKey) openPaneKeys.add(state.activeKey);
+  const sessionHasQuestion = (s) =>
+    hasSessionPcApproval(s.key) ||
+    Boolean(s.pendingQuestion?.questions?.length) ||
+    (s.key === state.activeKey && Boolean(state.pendingQuestion?.questions?.length)) ||
+    [...panes.values()].some((p) => p.activeKey === s.key && Boolean(p.pendingQuestion?.questions?.length));
+  const isHotBranchChild = (child) =>
+    openPaneKeys.has(child.key) ||
+    Boolean(child.pinned) ||
+    isSessionWorking(child) ||
+    sessionHasQuestion(child);
+
+  const renderBranchFooterRow = (root, part) => {
+    const footer = formatBranchFooterRow({
+      hiddenCount: part.hiddenCount,
+      canCollapse: part.canCollapse,
+      hiddenUnread: part.hiddenUnread,
+      hiddenHasCompleteUnread: part.hiddenHasCompleteUnread,
+      maxWidth: Math.max(6, innerW - 5),
+    });
+    if (!footer) return;
+    items.push({
+      id: `bconn-${root.key}`,
+      type: 'text',
+      x: 1,
+      y,
+      text: '╰─',
+      color: PALETTE.dim,
+    });
+    let cx = 4;
+    if (footer.moreText) {
+      items.push({
+        id: `bmore-${root.key}`,
+        type: 'button',
+        x: cx,
+        y,
+        text: footer.moreText,
+        label: footer.moreLabel,
+        onActivate: () => setBranchLimit(root.key, part.nextLimit),
+      });
+      cx += textWidth(footer.moreText);
+    }
+    if (footer.collapseText) {
+      if (footer.moreText) cx += 1;
+      items.push({
+        id: `bhide-${root.key}`,
+        type: 'button',
+        x: cx,
+        y,
+        text: footer.collapseText,
+        label: footer.collapseLabel,
+        onActivate: () => setBranchLimit(root.key, 0),
+      });
+      cx += textWidth(footer.collapseText);
+    }
+    if (footer.showUnread) {
+      const suffixText = ` · ● ${footer.hiddenUnread}`;
+      items.push({
+        id: `bmeta-${root.key}`,
+        type: 'rich',
+        x: cx,
+        y,
+        width: textWidth(suffixText),
+        runs: [
+          { text: ' · ', color: PALETTE.dim },
+          { text: '●', color: footer.unreadColor === 'green' ? PALETTE.green : PALETTE.dim },
+          { text: ` ${footer.hiddenUnread}`, color: PALETTE.dim },
+        ],
+      });
+    }
+    y++;
+  };
+
   const renderSessionRow = (s, connector = '') => {
     const isActive = s.key === state.activeKey;
-    const hasQuestion =
-      hasSessionPcApproval(s.key) ||
-      Boolean(s.pendingQuestion?.questions?.length) ||
-      (isActive && Boolean(state.pendingQuestion?.questions?.length)) ||
-      [...panes.values()].some((p) => p.activeKey === s.key && Boolean(p.pendingQuestion?.questions?.length));
+    const hasQuestion = sessionHasQuestion(s);
     const isWorking = isSessionWorking(s);
     const wsInfo = wsTags.get(s.key);
     const wsTag = wsInfo.text;
@@ -2614,7 +2744,15 @@ function buildSessionItems(innerW) {
         const { visible, nextLimit } = sidebarSessionPage(pSessions.length, state.sidebarSessionLimits.get(proj.id));
         for (const { root, children } of pSessions.slice(0, visible)) {
           renderSessionRow(root);
-          children.forEach((child, i) => renderSessionRow(child, i === children.length - 1 ? '╰─' : '├─'));
+          if (!children.length) continue;
+          const limit = getBranchLimit(root.key, state.branchLimits);
+          const part = paginateBranchChildren(children, { limit, isHot: isHotBranchChild });
+          const hasFooter = part.hiddenCount > 0 || part.canCollapse;
+          part.visible.forEach((child, i) => {
+            const isLast = !hasFooter && i === part.visible.length - 1;
+            renderSessionRow(child, isLast ? '╰─' : '├─');
+          });
+          if (hasFooter) renderBranchFooterRow(root, part);
         }
         if (nextLimit !== null) {
           items.push({
@@ -2902,6 +3040,7 @@ function getUiCtx(pane = state) {
     deleteArtifactById,
     deleteStorageItem,
     copyCode,
+    copyMessageRefLink,
     copySessionRefLink,
     copyPluginPrompt,
     copyTextToClipboard,
@@ -4193,6 +4332,7 @@ function buildMainItems() {
       width: favScrollW,
       height: composerRows,
       label: 'избранные команды',
+      buttonSurface: 'composer',
       contentRows: favBuilt.contentRows,
       items: favBuilt.items,
     });
@@ -4416,7 +4556,6 @@ function buildMainItems() {
           id: 'btn-send-console',
           type: 'button',
           text: consoleBtnText,
-          intent: 'success',
           disabled: !consoleReady || !hasConsoleText,
           label: 'отправить текст в консоль с enter на конце',
           onActivate: () => sendComposerToConsole(),
@@ -4481,7 +4620,6 @@ function buildMainItems() {
           id: 'btn-send',
           type: 'button',
           text: sendBtnText,
-          intent: 'success',
           disabled: !state.activeKey || !canSendComposer,
           onActivate: () => sendMessage(),
         },
@@ -5581,6 +5719,17 @@ function toggleProjectCollapsed(projectId) {
   draw();
 }
 
+function setBranchLimit(rootKey, nextLimit) {
+  if (!rootKey) return;
+  if (Number.isFinite(nextLimit) && nextLimit > 2) {
+    state.branchLimits[rootKey] = Math.floor(nextLimit);
+  } else {
+    delete state.branchLimits[rootKey];
+  }
+  savePref('amadeus.branchLimits', JSON.stringify(state.branchLimits));
+  draw();
+}
+
 function openGlobalSearch() {
   state.globalSearch.open = true;
   draw();
@@ -6325,7 +6474,8 @@ async function selectSession(key, opts = {}) {
   syncDesktopFolderForSession(s);
 
   try {
-    const hist = await api(`/app/api/sessions/history?key=${encodeURIComponent(key)}&limit=600`);
+    const ensureParam = opts?.jumpTo?.num ? `&ensureNum=${encodeURIComponent(opts.jumpTo.num)}` : '';
+    const hist = await api(`/app/api/sessions/history?key=${encodeURIComponent(key)}&limit=600${ensureParam}`);
     if (pane.activeKey !== key || reqEpoch !== pane.historyEpoch) return;
     if (typeof hist.seq === 'number' && hist.seq > pane.lastSseSeq) {
       pane.lastSseSeq = hist.seq;
@@ -6367,7 +6517,10 @@ async function selectSession(key, opts = {}) {
       const jt = opts?.jumpTo;
       if (jt && Array.isArray(pane.messageRowMap) && pane.messageRowMap.length) {
         const needle = String(jt.text || '').trim();
-        let hit = jt.entryId ? pane.messageRowMap.find((r) => r.entryId && r.entryId === jt.entryId) : null;
+        let hit = jt.num ? pane.messageRowMap.find((r) => r.num && r.num === Number(jt.num)) : null;
+        if (!hit && jt.entryId) {
+          hit = pane.messageRowMap.find((r) => r.entryId && r.entryId === jt.entryId);
+        }
         if (!hit && jt.timestamp) {
           hit = pane.messageRowMap.find((r) => r.timestamp === Number(jt.timestamp) && (!needle || r.text === needle));
         }
@@ -6385,9 +6538,13 @@ async function selectSession(key, opts = {}) {
         } else {
           pane.highlightMsg = null;
           paneView(pane)?.scrollToBottom('scroll-messages');
-          showNotice('сообщение не найдено в последних 600 сообщениях');
+          showNotice(jt.num ? `сообщение #${jt.num} не найдено` : 'сообщение не найдено в последних 600 сообщениях');
         }
       } else {
+        if (jt?.num) {
+          pane.highlightMsg = null;
+          showNotice(`сообщение #${jt.num} не найдено`);
+        }
         paneView(pane)?.scrollToBottom('scroll-messages');
       }
     }
@@ -8399,6 +8556,7 @@ async function sendMessage(overrideText = null, opts = null) {
   try {
     const res = await postMessage();
     if (res?.entryId) optimisticUserMsg.entryId = res.entryId;
+    if (Number.isSafeInteger(res?.num) && res.num > 0) optimisticUserMsg.num = res.num;
     if (typeof res?.seq === 'number' && res.seq > pane.lastSseSeq) {
       pane.lastSseSeq = res.seq;
     }
