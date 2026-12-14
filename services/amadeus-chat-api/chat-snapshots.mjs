@@ -149,27 +149,23 @@ function renderSnapshotHtml({ id, title, description, assetVersion = "" }) {
 </html>`;
 }
 
-function renderNotFoundHtml() {
+function renderNotFoundHtml(assetVersion = "") {
+  const v = assetVersion ? `?v=${encodeURIComponent(assetVersion)}` : "";
   return `<!doctype html>
 <html lang="ru">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
     <meta name="theme-color" content="#130e20" />
     <meta name="robots" content="noindex, nofollow" />
     <title>снапшот не найден · Amadeus</title>
-    <style>
-      html, body { margin: 0; height: 100%; background: #130e20; color: #eee2ee; font: 14px/1.6 'IBM Plex Mono', 'PT Mono', monospace; display: grid; place-items: center; }
-      .box { border: 1px solid #452e5c; padding: 20px 28px; max-width: 460px; background: #171126; }
-      .title { color: #ffb4d1; margin: 0 0 8px; font-weight: 600; }
-      .sub { color: #9b83ad; margin: 0; }
-    </style>
+    <link rel="icon" type="image/png" sizes="192x192" href="/app/assets/icon-192.png" />
+    <link rel="stylesheet" href="/app/framemono/style.css${v}" />
+    <link rel="stylesheet" href="/app/styles.css${v}" />
   </head>
   <body>
-    <div class="box">
-      <p class="title">снапшот не найден</p>
-      <p class="sub">ссылка недействительна или снапшот был отозван автором.</p>
-    </div>
+    <div id="surface" data-snapshot-error="ссылка недействительна или снапшот был отозван автором."></div>
+    <script type="module" src="/app/snapshot.js${v}"></script>
   </body>
 </html>`;
 }
@@ -582,12 +578,13 @@ export function createChatSnapshots({
       const id = pageMatch[1];
       const snapshot = getPublic(id);
       if (!snapshot) {
-        const html = renderNotFoundHtml();
+        const html = renderNotFoundHtml(assetVersion);
         res.writeHead(404, {
           ...baseHeaders,
+          "Cross-Origin-Opener-Policy": "same-origin",
           "Content-Type": "text/html; charset=utf-8",
           "Content-Security-Policy":
-            "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; style-src 'unsafe-inline'",
+            "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'",
         });
         res.end(req.method === "HEAD" ? undefined : html);
         return true;
@@ -712,9 +709,12 @@ export function createChatSnapshots({
 
     res.writeHead(404, {
       ...baseHeaders,
+      "Cross-Origin-Opener-Policy": "same-origin",
       "Content-Type": "text/html; charset=utf-8",
+      "Content-Security-Policy":
+        "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'",
     });
-    res.end(req.method === "HEAD" ? undefined : renderNotFoundHtml());
+    res.end(req.method === "HEAD" ? undefined : renderNotFoundHtml(assetVersion));
     return true;
   }
 

@@ -129,8 +129,9 @@ async function copyText(text) {
 }
 
 const surfaceEl = document.getElementById('surface');
+const initialError = String(surfaceEl?.dataset?.snapshotError || '').trim();
 const pathMatch = /^\/snapshots\/([a-z0-9]{16})\/?$/i.exec(window.location.pathname || '');
-const snapshotId = String(surfaceEl?.dataset?.snapshotId || pathMatch?.[1] || '').trim().toLowerCase();
+const snapshotId = initialError ? '' : String(surfaceEl?.dataset?.snapshotId || pathMatch?.[1] || '').trim().toLowerCase();
 
 const savedTheme = activeTheme(readCookie(COOKIE_THEME) || THEMES[0].id);
 const savedFont = activeFont(readCookie(COOKIE_FONT) || MONO_FONTS[0].id);
@@ -149,11 +150,11 @@ const state = {
   themeId: savedTheme.id,
   fontId: savedFont.id,
   boxGap: savedGap,
-  loadingHistory: true,
+  loadingHistory: !initialError,
   loadingSessions: false,
   activeKey: snapshotId ? `snapshot:${snapshotId}` : '',
   snapshot: null,
-  error: '',
+  error: initialError,
   messages: [],
   queuedTurns: [],
   streamingRunId: null,
@@ -673,33 +674,21 @@ function buildScene() {
   const innerW = Math.max(18, scrollW - 1);
 
   if (state.error) {
-    const errLines = wrapWords(state.error, Math.max(16, Math.min(innerW - 8, 52)));
-    const errBoxW = Math.max(26, Math.min(innerW - 4, 58));
-    const errBoxH = errLines.length + 4;
-    const errBoxX = Math.max(2, Math.floor((innerW - errBoxW) / 2));
-    const errBoxY = Math.max(1, Math.floor((scrollH - errBoxH) / 2));
-    const errItems = [
-      {
-        id: 'err-box',
-        type: 'box',
-        x: errBoxX,
-        y: errBoxY,
-        width: errBoxW,
-        height: errBoxH,
-        title: 'Amadeus',
-        color: PALETTE.line,
-        titleColor: PALETTE.muted,
-      },
-      ...errLines.map((line, i) => ({
+    const textW = Math.max(16, Math.min(innerW - 6, 56));
+    const errLines = wrapWords(state.error, textW);
+    const startY = Math.max(1, Math.floor((scrollH - errLines.length) / 2));
+    const errItems = errLines.map((line, i) => {
+      const lw = textWidth(line);
+      return {
         id: `err-line-${i}`,
         type: 'text',
-        x: errBoxX + 3,
-        y: errBoxY + 2 + i,
-        width: errBoxW - 6,
+        x: Math.max(2, Math.floor((innerW - lw) / 2)),
+        y: startY + i,
+        width: Math.max(1, lw),
         text: line,
         color: PALETTE.muted,
-      })),
-    ];
+      };
+    });
     items.push({
       id: 'scroll-messages',
       type: 'scroll',
@@ -707,7 +696,7 @@ function buildScene() {
       y: scrollY,
       width: scrollW,
       height: scrollH,
-      contentRows: Math.max(scrollH, errBoxY + errBoxH + 2),
+      contentRows: Math.max(scrollH, startY + errLines.length + 2),
       items: errItems,
       label: 'снапшот',
     });
@@ -845,4 +834,4 @@ async function loadSnapshot() {
   }
 }
 
-loadSnapshot();
+if (!initialError) loadSnapshot();
