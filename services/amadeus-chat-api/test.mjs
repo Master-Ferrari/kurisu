@@ -14,6 +14,7 @@ import "./test-plugin-webview.mjs";
 import "./test-plugin-mcp.mjs";
 import "./test-mcp-access.mjs";
 import "./test-wait-for-chat.mjs";
+import "./test-safe-restart.mjs";
 import assert from "node:assert/strict";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -585,9 +586,10 @@ test("sidebar reaches its minimum before hiding and restores after the second co
   assert.equal(sidebar(900, 42), 41);
   assert.equal(sidebar(630, 42), 21);
   assert.equal(sidebar(1100, 42), 42);
-  assert.equal(layout.sidebarWidth(68, 620, 9, 34), 0);
-  assert.equal(layout.sidebarWidth(69, 621, 9, 34), 23);
-  assert.equal(layout.sidebarWidth(80, 1600, 20, 1), 19);
+  assert.equal(layout.sidebarWidth(68, 619, 9, 34), 0);
+  assert.equal(layout.sidebarWidth(68, 620, 9, 34), 21);
+  assert.equal(layout.sidebarWidth(109, 1200, 11, 1), 21);
+  assert.equal(layout.sidebarWidth(80, 1600, 20, 1), 21);
 });
 
 test("shrinking and expanding either axis restores the original grid, focus and divider ratios", () => {

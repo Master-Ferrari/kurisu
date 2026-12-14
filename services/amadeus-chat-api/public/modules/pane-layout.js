@@ -1,6 +1,7 @@
 export const MIN_WINDOW_WIDTH = 420;
 const MIN_DOCKED_WIDTH = 620;
 const MIN_PANE_ROWS = 20;
+const MIN_SIDEBAR_COLS = 21;
 
 function minPaneCols(cellWidth) {
   // One cell at the edge opens the collapsed sidebar.
@@ -76,8 +77,8 @@ export class PaneLayout {
     const minCols = minPaneCols(cellWidth);
     const split = this.cells[0] !== this.cells[1] || this.cells[2] !== this.cells[3];
     const extra = split ? minCols + 1 : 0;
-    // Two eight-cell creation buttons, a gap, and the panel borders need 19 columns.
-    const minSidebar = Math.max(19, 1 + Math.min(22, Math.floor((MIN_DOCKED_WIDTH - MIN_WINDOW_WIDTH) / cellWidth)));
+    // Two eight-cell creation buttons, a gap, inner padding, and the panel borders need 21 columns.
+    const minSidebar = MIN_SIDEBAR_COLS;
     const spare = Math.min(cols - 1 - minCols - extra - minSidebar,
       Math.floor((viewportWidth - MIN_DOCKED_WIDTH) / cellWidth) - extra);
     if (spare < 0) return 0;
