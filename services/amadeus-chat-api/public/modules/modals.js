@@ -1,4 +1,3 @@
-import { openWebLink } from './web-links.js';
 import { fitText, textWidth, wrapWords } from '/app/framemono/index.js';
 import { actionButton } from './ui-actions.js';
 import { modelPicker, selectedEffort, modelsForEngine } from './model-selection.js';
@@ -2598,33 +2597,11 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       wh.windows.forEach((win, wi) => {
         pushQuotaRow(`lm-wh-${wi}`, win.label, win.remainingPercent, win.resetAt);
       });
-      if (wh.fallback) {
-        pushText('lm-wh-fb', `  резерв: ${wh.fallback}`, PALETTE.dim);
-      }
     } else if (wh?.provider === 'local') {
       pushText('lm-wh-loc', `  локальный режим: ${wh.model || 'faster-whisper small'}`, PALETTE.muted);
     } else {
       pushText('lm-wh-err', '  ' + (wh?.error || 'нет данных о лимитах whisper'), PALETTE.dim);
     }
-    sy++;
-
-    pushRich('lm-h-tts', [{ text: 'google tts', color: PALETTE.foreground }]);
-    if (d?.tts?.observedAt) {
-      pushText('lm-tts-seen', '  последний ответ 429', PALETTE.muted);
-      pushText('lm-tts-date', '  ' + formatDateTimeFull(d.tts.observedAt), PALETTE.dim);
-      d.tts.limits.forEach(({ unit, period, amount }, i) => {
-        const value = amount == null ? '' : ' · ' + amount;
-        pushText('lm-tts-' + i, '  ' + unit + ' / ' + period + value);
-      });
-      if (d.tts.retryAt > Date.now()) {
-        pushText('lm-tts-retry', '  повтор после ' + formatDateTimeFull(d.tts.retryAt), PALETTE.muted);
-      }
-    }
-    sItems.push({
-      id: 'lm-tts-studio', type: 'button', x: 1 + rowIndent, y: sy++, text: '[квоты в ai studio]',
-      label: 'открыть квоты проекта в google ai studio',
-      onActivate: () => openWebLink('https://aistudio.google.com/rate-limit'),
-    });
     if (state.me?.allowExpensiveModels === false) {
       sy++;
       pushText('lm-mod-rest', '  дорогие модели и сверхвысокий effort: выкл', PALETTE.dim);
@@ -2632,30 +2609,85 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     sy++;
     }
 
-    // 4. Personal usage (last 7 days)
-    pushRich('lm-h-me', [{ text: `личный расход · 7 дней · ${state.me?.username || state.me?.owner || ''}`, color: PALETTE.foreground }]);
+    // 4. Personal usage statistics
+    const meTag = state.me?.username || state.me?.owner || '';
+    pushRich('lm-h-me', [{ text: `личная статистика${meTag ? ` · ${meTag}` : ''}`, color: PALETTE.foreground }]);
     if (srcState.personal === 'loading') {
       pushText('lm-me-load', '  подключение к статистике…', PALETTE.muted);
     } else if (d?.personal) {
       const p = d.personal;
-      pushRich('lm-me-tok', [
-        { text: '  токены codex: ', color: PALETTE.muted },
-        { text: formatTokensShort(p.totalTokens), color: PALETTE.green },
-        { text: ` · вх ${formatTokensShort(p.inputTokens)} / исх ${formatTokensShort(p.outputTokens)}`, color: PALETTE.dim },
-      ]);
-      const agyPart = agyEnabled
-        ? ` · agy ${p.agySessionsCount || 0} / ${p.agyMessagesCount || 0}`
-        : '';
-      pushRich('lm-me-cnt', [
-        { text: '  диалоги: ', color: PALETTE.muted },
-        { text: `${p.sessionsCount || 0} чат. / ${p.messagesCount || 0} сообщ.`, color: PALETTE.foreground },
-        ...(agyPart ? [{ text: agyPart, color: PALETTE.dim }] : []),
-      ]);
-      pushRich('lm-me-disk', [
-        { text: '  хранилище: ', color: PALETTE.muted },
-        { text: `${formatBytes(p.storageUsedBytes || 0)} / ${formatBytes(p.storageQuotaBytes || 0)}`, color: PALETTE.foreground },
-        { text: ` · ${formatDateTimeFull(p.lastActiveAt).replace(',', '')}`, color: PALETTE.dim },
-      ]);
+      const meLblW = compact ? 7 : 10;
+      const meValW = compact ? 8 : 10;
+      const pushPersonalRow = (
+        id,
+        label,
+        value,
+        detail = '',
+        { labelColor = PALETTE.muted, valueColor = PALETTE.foreground, detailColor = PALETTE.dim } = {}
+      ) => {
+        const lblStr = fitText(label, meLblW, true).padEnd(meLblW, ' ');
+        const valRaw = String(value ?? '');
+        const runs = [{ text: indentStr + lblStr + gapStr, color: labelColor }];
+        if (detail) {
+          const valPad = valRaw + ' '.repeat(Math.max(0, meValW - textWidth(valRaw)));
+          const usedW = rowIndent + meLblW + colGap + textWidth(valPad) + colGap;
+          const detRoom = Math.max(6, maxBodyW - usedW);
+          runs.push({ text: valPad, color: valueColor });
+          runs.push({ text: gapStr + fitText(detail, detRoom, true), color: detailColor });
+        } else {
+          const valRoom = Math.max(8, maxBodyW - (rowIndent + meLblW + colGap));
+          runs.push({ text: fitText(valRaw, valRoom, true), color: valueColor });
+        }
+        pushRich(id, runs);
+      };
+
+      pushPersonalRow(
+        'lm-me-tok',
+        'токены',
+        formatTokensShort(p.totalTokens),
+        `вх ${formatTokensShort(p.inputTokens)} · исх ${formatTokensShort(p.outputTokens)}`,
+        { valueColor: PALETTE.green }
+      );
+
+      const totalSessions = Number(p.sessionsCount || 0);
+      const totalMessages = Number(p.messagesCount || 0);
+      const agySessions = Number(p.agySessionsCount || 0);
+      const agyMessages = Number(p.agyMessagesCount || 0);
+      const codexSessions = Math.max(0, totalSessions - agySessions);
+      const codexMessages = Math.max(0, totalMessages - agyMessages);
+
+      pushPersonalRow('lm-me-cnt', 'диалоги', `${totalSessions} чат.`, `${totalMessages} сообщ.`);
+      if ((agyEnabled || agySessions > 0) && (codexEnabled || codexSessions > 0)) {
+        const subIndent = compact ? ' ' : '  ';
+        pushPersonalRow('lm-me-cx', `${subIndent}codex`, `${codexSessions} чат.`, `${codexMessages} сообщ.`, {
+          labelColor: PALETTE.dim,
+          valueColor: PALETTE.muted,
+        });
+        pushPersonalRow('lm-me-ag', `${subIndent}agy`, `${agySessions} чат.`, `${agyMessages} сообщ.`, {
+          labelColor: PALETTE.dim,
+          valueColor: PALETTE.muted,
+        });
+      }
+
+      const usedBytes = Number(p.storageUsedBytes || 0);
+      const quotaBytes = Number(p.storageQuotaBytes || 0);
+      const diskPct = quotaBytes > 0 ? Math.min(100, Math.round((usedBytes / quotaBytes) * 100)) : 0;
+      const diskColor = diskPct >= 90 ? PALETTE.negative : diskPct >= 70 ? PALETTE.amber : PALETTE.foreground;
+      pushPersonalRow(
+        'lm-me-disk',
+        compact ? 'диск' : 'хранилище',
+        formatBytes(usedBytes),
+        quotaBytes > 0 ? `из ${formatBytes(quotaBytes)} · ${diskPct}%` : '',
+        { valueColor: diskColor }
+      );
+
+      pushPersonalRow(
+        'lm-me-act',
+        compact ? 'активн.' : 'активность',
+        formatDateTimeFull(p.lastActiveAt).replace(',', ''),
+        '',
+        { valueColor: PALETTE.dim }
+      );
     } else {
       pushText('lm-me-err', '  не удалось загрузить статистику', PALETTE.dim);
     }

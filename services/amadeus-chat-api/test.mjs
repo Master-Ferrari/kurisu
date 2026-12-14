@@ -4269,12 +4269,25 @@ test("limits modal renders unified 4-column table with burn rate", async (t) => 
           whisper: {
             ok: true,
             model: "whisper-large-v3",
+            fallback: "локальный faster-whisper small",
             windows: [
               { label: "аудио / час", remainingPercent: 100, resetAt: 0 },
               { label: "запросы / день", remainingPercent: 100, resetAt: 0 },
             ],
           },
-          personal: { totalTokens: 0, inputTokens: 0, outputTokens: 0, sessionsCount: 0, messagesCount: 0 },
+          tts: { observedAt: nowLive, limits: [], retryAt: 0 },
+          personal: {
+            totalTokens: 919_460_000,
+            inputTokens: 916_630_000,
+            outputTokens: 2_830_000,
+            sessionsCount: 270,
+            messagesCount: 2226,
+            agySessionsCount: 117,
+            agyMessagesCount: 895,
+            storageUsedBytes: Math.round(160.5 * 1024 * 1024),
+            storageQuotaBytes: 2 * 1024 * 1024 * 1024,
+            lastActiveAt: nowLive,
+          },
         },
       },
     };
@@ -4294,9 +4307,14 @@ test("limits modal renders unified 4-column table with burn rate", async (t) => 
     assert.equal(rowText("lm-h-codex"), "codex · prolite");
     assert.equal(rowText("lm-ag-g-0"), "antigravity · gemini");
     assert.equal(rowText("lm-ag-g-1"), "antigravity · claude / gpt");
+    assert.equal(rowText("lm-h-me"), "личная статистика · @test");
+
+    for (const removedId of ["lm-wh-fb", "lm-h-tts", "lm-tts-studio"]) {
+      assert.equal(scroll.items.some((x) => x.id === removedId), false, `unexpected item ${removedId}`);
+    }
 
     const byY = new Map(scroll.items.map((it) => [it.y, it]));
-    for (const hdrId of ["lm-h-codex", "lm-ag-g-0", "lm-ag-g-1", "lm-h-whisper", "lm-h-tts", "lm-h-me"]) {
+    for (const hdrId of ["lm-h-codex", "lm-ag-g-0", "lm-ag-g-1", "lm-h-whisper", "lm-h-me"]) {
       const hdrItem = scroll.items.find((x) => x.id === hdrId);
       assert.ok(hdrItem && hdrItem.y > 0 && !byY.has(hdrItem.y - 1), `expected blank line before ${hdrId}`);
     }
@@ -4305,13 +4323,23 @@ test("limits modal renders unified 4-column table with burn rate", async (t) => 
       assert.ok(overlay.height <= 30, `expected frame height <= rows-4, got ${overlay.height}`);
     }
 
-    for (const id of ["lm-cols-hdr", "lm-cx-0", "lm-ag-0-0", "lm-ag-0-1", "lm-ag-1-0", "lm-wh-0", "lm-wh-1"]) {
+    const personalIds = ["lm-me-tok", "lm-me-cnt", "lm-me-cx", "lm-me-ag", "lm-me-disk", "lm-me-act"];
+    for (const id of ["lm-cols-hdr", "lm-cx-0", "lm-ag-0-0", "lm-ag-0-1", "lm-ag-1-0", "lm-wh-0", "lm-wh-1", ...personalIds]) {
       const item = scroll.items.find((x) => x.id === id);
       const txt = rowText(id);
       assert.ok(textWidth(txt) <= item.width, `${id} overflows width at cols=${cols}: "${txt}"`);
     }
     assert.match(rowText("lm-cx-0"), /7д.*58%.*\d\d\.\d\d \d\d:\d\d.*\d+\.\d×/);
     assert.match(rowText("lm-ag-1-0"), /5ч.*100%.*—.*—/);
+    assert.match(rowText("lm-me-tok"), /токены.*919\.46M.*вх 916\.63M · исх 2\.83M/);
+    assert.match(rowText("lm-me-cnt"), /диалоги.*270 чат\..*2226 сообщ\./);
+    assert.match(rowText("lm-me-cx"), /codex.*153 чат\..*1331 сообщ\./);
+    assert.match(rowText("lm-me-ag"), /agy.*117 чат\..*895 сообщ\./);
+    assert.match(rowText("lm-me-disk"), /(хранилище|диск).*160\.5 MB.*из 2\.00 GB · 8%/);
+    assert.match(rowText("lm-me-act"), /(активность|активн\.).*\d\d\.\d\d \d\d:\d\d/);
+    for (const id of personalIds) {
+      assert.doesNotMatch(rowText(id), /[()]/, `${id} must not contain parentheses`);
+    }
   }
 });
 
