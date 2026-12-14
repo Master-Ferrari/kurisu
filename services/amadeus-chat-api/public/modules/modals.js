@@ -40,7 +40,7 @@ import { buildDiffsModal, buildExecsModal } from './diffs-modal.js?v=3.0.7';
 import { buildSubagentsModal } from './subagents-modal.js?v=1.0.2';
 import { buildProjectsOrConvModal, PERMISSION_MODES, permissionModeOf } from './projects-modals.js?v=3.0.17';
 import { buildMcpModal, formatMcpBadge } from './mcp-modal.js?v=3.0.2';
-import { buildPromptTemplatesModal } from './prompt-modal.js?v=1.0.1';
+import { buildPromptTemplatesModal } from './prompt-modal.js?v=1.0.2';
 import { splitHelpItems } from './help.js';
 import { isVideoMedia } from './media-clipboard.js?v=1.0.0';
 
