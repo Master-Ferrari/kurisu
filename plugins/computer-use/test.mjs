@@ -2,6 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import mount from './plugin.js'
 
 async function register(call) {
@@ -15,7 +17,7 @@ async function register(call) {
 }
 
 test('refuses an unrelated companion', async () => {
-  await assert.rejects(register(() => 'other'), /computer-use-v2.exe/)
+  await assert.rejects(register(() => 'other'), /несовместимая версия/)
 })
 
 test('MCP result and constraints', async t => {
@@ -49,7 +51,7 @@ test('MCP result and constraints', async t => {
 test('real helper starts locked and cannot be armed via IPC', { skip: process.platform !== 'win32' }, () => {
   const input = ['ping','status','screenshot','start','click','windows','window_screenshot','monitors','move_window','stop','display_count'].map((method,i) =>
     JSON.stringify({v:1, id:i+1, method, params:{}})).join('\n') + '\n'
-  const run = spawnSync(fileURLToPath(new URL('computer-use-v2.exe', import.meta.url)), [],
+  const run = spawnSync(fileURLToPath(new URL('dist/computer-use.exe', import.meta.url)), [],
     { input, encoding: 'utf8', windowsHide: true, timeout: 10000 })
   assert.equal(run.status, 0, run.stderr)
   const replies = run.stdout.trim().split('\n').map(line => JSON.parse(line))
@@ -102,4 +104,63 @@ test('display changes replace the registration only when needed', async t => {
   await tick()
   assert.equal(server.screenshot.inputSchema.properties.monitor.maximum,3)
   assert.equal(changes,3)
+})
+
+test('managed startup never opens the file picker on install or reactivation', async t => {
+  const { createPluginRuntime } = await import('../../services/amadeus-chat-api/public/modules/plugin-runtime.js')
+  const code = readFileSync(new URL('plugin.js', import.meta.url), 'utf8')
+  const store = new Map()
+  let consent = false, picker = 0, starts = 0, prompts = 0
+  const bridge = {
+    PluginConnect() { picker++ },
+    async PluginStartManaged(id, version, interactive) {
+      assert.equal(id, 'computer-use')
+      assert.equal(version, 1)
+      if (!consent && !interactive) return ''
+      if (!consent) { prompts++; consent = true }
+      return 'session-' + ++starts
+    },
+    async PluginClose() {},
+    async PluginRunning() { return true },
+  }
+  const saved = { window: globalThis.window, localStorage: globalThis.localStorage, Worker: globalThis.Worker }
+  t.after(() => Object.assign(globalThis, saved))
+  globalThis.localStorage = { getItem: k => store.get(k), setItem: (k,v) => store.set(k,v), removeItem: k => store.delete(k) }
+  globalThis.window = { location: { origin: 'https://example.org' }, go: { main: { App: bridge } } }
+  globalThis.Worker = class {
+    postMessage(msg) {
+      assert.equal(msg.available, true)
+      this.onmessage({ data: { ready: true } })
+    }
+    terminate() {}
+  }
+  const rt = createPluginRuntime({ draw() {}, getHostContext: () => ({}), getOwner: () => '123', getClientId: () => 'test' })
+  t.after(() => rt.stopAll())
+  const bundle = { id: 'computer-use', name: 'управление компьютером', code }
+  assert.equal(await rt.applyBundleLocally(bundle), false)
+  assert.equal(await rt.setEnabled(bundle.id, true), true)
+  await rt.setEnabled(bundle.id, false)
+  assert.equal(await rt.setEnabled(bundle.id, true), true)
+  assert.equal(await rt.applyBundleLocally(bundle), true)
+  assert.deepEqual({ picker, starts, prompts }, { picker: 0, starts: 3, prompts: 1 })
+})
+
+test('native distribution serves the tested binary with its digest', { skip: process.platform !== 'win32' }, async () => {
+  const { handlePluginRoutes } = await import('../../services/amadeus-chat-api/routes/plugins.mjs')
+  const binary = readFileSync(new URL('dist/computer-use.exe', import.meta.url))
+  const digest = createHash('sha256').update(binary).digest('hex')
+  const distRoot = fileURLToPath(new URL('dist/', import.meta.url))
+  for (const method of ['HEAD', 'GET']) {
+    let status, headers, body
+    const res = {
+      writeHead(code, h) { status = code; headers = h },
+      end(data) { body = data },
+    }
+    const pathname = '/app/api/plugins/native/computer-use-v1-windows-amd64.bin'
+    assert.equal(await handlePluginRoutes({ req: { method }, res, pathname, distRoot }), true)
+    assert.equal(status, 200)
+    assert.equal(headers['X-Amadeus-SHA256'], digest)
+    assert.equal(headers['Content-Length'], binary.length)
+    assert.deepEqual(body, method === 'GET' ? binary : undefined)
+  }
 })

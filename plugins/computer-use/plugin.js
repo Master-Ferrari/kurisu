@@ -1,5 +1,5 @@
 // @amadeus isolated
-// The user selects the companion executable through the desktop picker.
+// @amadeus native
 export default async function (amadeus) {
   if (!amadeus.native.available) {
     await amadeus.showNotice('управление компьютером доступно в Amadeus для windows')
@@ -8,7 +8,7 @@ export default async function (amadeus) {
   const peer = await amadeus.native.connect()
   if (await peer.call('ping', {}) !== 'computer-use/2') {
     await peer.close()
-    throw new Error('выбери программу computer-use-v2.exe')
+    throw new Error('несовместимая версия программы computer-use')
   }
 
   let remove, registeredCount

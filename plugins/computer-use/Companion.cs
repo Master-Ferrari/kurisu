@@ -42,6 +42,8 @@ class Companion : Form {
     [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h, int id, uint modifiers, uint vk);
     [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr h, int id);
     [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr context);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int command);
     readonly Session session = new Session();
     readonly Button view = new Button(), control = new Button(), stop = new Button();
     readonly Label status = new Label();
@@ -82,6 +84,8 @@ class Companion : Form {
         timer.Tick += delegate { if (armed && session.Mode == 0) Halt(); else Display(); };
         Display();
         Shown += delegate {
+            // Amadeus hides console helpers at process startup. Show the consent panel without taking focus.
+            if (!IsWindowVisible(Handle)) ShowWindow(Handle, 4); // SW_SHOWNOACTIVATE
             timer.Start();
             new Thread(Serve) { IsBackground = true }.Start();
         };
