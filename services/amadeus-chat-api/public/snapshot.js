@@ -3,33 +3,54 @@ import {
   CELL_H,
   CELL_W,
   DEFAULT_FONT_SIZE,
-  FONT_FAMILY_PREF_KEY,
   FONT_SIZE,
-  FONT_SIZE_PREF_KEY,
   MONO_FONTS,
   PALETTE,
-  THEME_PREF_KEY,
   THEMES,
 } from './modules/constants.js';
 import { formatBytes } from './modules/formatters.js';
 import { setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.9';
 import { buildMessageItems } from './modules/messages.js?v=3.0.23';
 
-function loadPref(key, fallback) {
+const COOKIE_THEME = 'amadeus_snap_theme';
+const COOKIE_GAP = 'amadeus_snap_gap';
+const COOKIE_FONT = 'amadeus_snap_font';
+const MAX_CHAT_WIDTH = 80;
+const PAGE_MARGIN_X = 2;
+const PAGE_MARGIN_Y = 2;
+
+function readCookie(name) {
   try {
-    const v = localStorage.getItem(key);
-    return v === null ? fallback : v;
-  } catch {
-    return fallback;
-  }
+    const raw = document.cookie || '';
+    for (const part of raw.split(';')) {
+      const idx = part.indexOf('=');
+      if (idx <= 0) continue;
+      if (part.slice(0, idx).trim() === name) {
+        return decodeURIComponent(part.slice(idx + 1).trim());
+      }
+    }
+  } catch {}
+  return null;
+}
+
+function writeSnapshotCookie(name, value) {
+  try {
+    const secure = window.location.protocol === 'https:' ? '; Secure' : '';
+    document.cookie = `${name}=${encodeURIComponent(String(value))}; Path=/snapshots; Max-Age=31536000; SameSite=Lax${secure}`;
+  } catch {}
 }
 
 function activeFont(fontId) {
   return MONO_FONTS.find((f) => f.id === fontId) || MONO_FONTS[0];
 }
 
+function activeTheme(themeId) {
+  return THEMES.find((t) => t.id === themeId) || THEMES[0];
+}
+
 function fontFamilyCss(font) {
-  return `'${font.family}', 'IBM Plex Mono', 'PT Mono', 'JetBrains Mono', monospace`;
+  if (!font || font.id === 'pt-mono') return '"PT Mono", monospace';
+  return `"${font.family}", "PT Mono", monospace`;
 }
 
 function getCellMetrics(fs) {
@@ -111,28 +132,23 @@ const surfaceEl = document.getElementById('surface');
 const pathMatch = /^\/snapshots\/([a-z0-9]{16})\/?$/i.exec(window.location.pathname || '');
 const snapshotId = String(surfaceEl?.dataset?.snapshotId || pathMatch?.[1] || '').trim().toLowerCase();
 
-const savedThemeId = loadPref(THEME_PREF_KEY, THEMES[0].id);
-const theme = THEMES.find((t) => t.id === savedThemeId) || THEMES[0];
-Object.assign(PALETTE, theme.palette);
-document.documentElement.style.setProperty('--app-bg', PALETTE.background);
-document.documentElement.style.setProperty('--app-fg', PALETTE.foreground);
-const themeMeta = document.querySelector('meta[name="theme-color"]');
-if (themeMeta) themeMeta.setAttribute('content', PALETTE.background);
+const savedTheme = activeTheme(readCookie(COOKIE_THEME) || THEMES[0].id);
+const savedFont = activeFont(readCookie(COOKIE_FONT) || MONO_FONTS[0].id);
+const rawGap = Number(readCookie(COOKIE_GAP));
+const savedGap = Number.isInteger(rawGap) && rawGap >= 0 && rawGap <= 4 ? rawGap : 2;
 
-const savedFontSize = Number(loadPref(FONT_SIZE_PREF_KEY, DEFAULT_FONT_SIZE));
 const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
-const initialFontSize = Number.isFinite(savedFontSize) && savedFontSize >= 10 && savedFontSize <= 24
-  ? (isMobile ? Math.min(savedFontSize, 15) : savedFontSize)
-  : (isMobile ? 13 : DEFAULT_FONT_SIZE);
-const font = activeFont(loadPref(FONT_FAMILY_PREF_KEY, MONO_FONTS[0].id));
+const initialFontSize = isMobile ? 13 : DEFAULT_FONT_SIZE;
 const metrics = getCellMetrics(initialFontSize);
-setMermaidFontMetrics(metrics.fontSize, fontFamilyCss(font));
 
 const state = {
   snapshotMode: true,
   cols: 120,
   rows: 40,
   fontSize: initialFontSize,
+  themeId: savedTheme.id,
+  fontId: savedFont.id,
+  boxGap: savedGap,
   loadingHistory: true,
   loadingSessions: false,
   activeKey: snapshotId ? `snapshot:${snapshotId}` : '',
@@ -157,6 +173,49 @@ const state = {
   _messageRowMap: [],
 };
 
+let frame = null;
+
+function applyTheme(themeId, { persist = true, repaint = true } = {}) {
+  const theme = activeTheme(themeId);
+  state.themeId = theme.id;
+  Object.assign(PALETTE, theme.palette);
+  if (persist) writeSnapshotCookie(COOKIE_THEME, theme.id);
+  document.documentElement.style.setProperty('--app-bg', PALETTE.background);
+  document.documentElement.style.setProperty('--app-fg', PALETTE.foreground);
+  const themeMeta = document.querySelector('meta[name="theme-color"]');
+  if (themeMeta) themeMeta.setAttribute('content', PALETTE.background);
+  if (frame) frame.setPalette(framePaletteFromCurrent());
+  if (repaint) draw();
+}
+
+function applyFontFamily(fontId, { persist = true, repaint = true } = {}) {
+  const font = activeFont(fontId);
+  state.fontId = font.id;
+  if (persist) writeSnapshotCookie(COOKIE_FONT, font.id);
+  const css = fontFamilyCss(font);
+  setMermaidFontMetrics(metrics.fontSize, css);
+  if (frame) frame.setFontFamily(css);
+  if (repaint) draw();
+  if (document.fonts?.load) {
+    document.fonts
+      .load(`${metrics.fontSize}px "${font.family}"`)
+      .then(() => {
+        if (state.fontId === font.id && frame) frame.repaint();
+      })
+      .catch(() => {});
+  }
+}
+
+function toggleBoxGap() {
+  state.boxGap = ((Number(state.boxGap) || 0) + 1) % 5;
+  writeSnapshotCookie(COOKIE_GAP, String(state.boxGap));
+  if (frame) frame.setBoxGap(state.boxGap);
+  draw();
+}
+
+applyTheme(state.themeId, { persist: false, repaint: false });
+setMermaidFontMetrics(metrics.fontSize, fontFamilyCss(activeFont(state.fontId)));
+
 function computeGridSize() {
   const vv = window.visualViewport;
   const rect = surfaceEl?.getBoundingClientRect?.();
@@ -173,8 +232,6 @@ function computeGridSize() {
 const initGrid = computeGridSize();
 state.cols = initGrid.cols;
 state.rows = initGrid.rows;
-
-let frame = null;
 
 function showNotice(text, ttlMs = 2400) {
   state.notice = String(text || '');
@@ -419,27 +476,122 @@ function buildMessageCtx() {
   };
 }
 
+function buildFooterControls(boxX, boxW, footerY) {
+  const curTheme = activeTheme(state.themeId);
+  const curFont = activeFont(state.fontId);
+  const innerStart = boxX + 2;
+  const innerWidth = Math.max(16, boxW - 4);
+
+  const themeOptions = THEMES.map((t) => ({
+    text: `${t.id === curTheme.id ? '● ' : '  '}${t.label}`,
+    onActivate: () => applyTheme(t.id),
+  }));
+  const fontOptions = MONO_FONTS.map((f) => ({
+    text: `${f.id === curFont.id ? '● ' : '  '}${f.label}`,
+    onActivate: () => applyFontFamily(f.id),
+  }));
+
+  const gapTxt = `[зазор: ${state.boxGap}]`;
+  const gapW = textWidth(gapTxt);
+  const fullThemeTxt = `[тема: ${curTheme.label}]`;
+  const fullFontTxt = `[шрифт: ${curFont.label}]`;
+  const shortThemeTxt = '[тема]';
+  const shortFontTxt = '[шрифт]';
+
+  let themeTxt = fullThemeTxt;
+  let fontTxt = fullFontTxt;
+  if (textWidth(themeTxt) + 1 + gapW + 1 + textWidth(fontTxt) > innerWidth) {
+    const budget = Math.max(8, innerWidth - gapW - 2);
+    const half = Math.floor(budget / 2);
+    themeTxt = half >= 12 ? `[тема: ${fitText(curTheme.label, half - 8, true)}]` : shortThemeTxt;
+    const rem = Math.max(6, budget - textWidth(themeTxt));
+    fontTxt = rem >= 13 ? `[шрифт: ${fitText(curFont.label, rem - 9, true)}]` : shortFontTxt;
+  }
+
+  const themeW = textWidth(themeTxt);
+  const fontW = textWidth(fontTxt);
+  let fx = innerStart;
+  const controls = [
+    {
+      id: 'snap-footer-theme',
+      type: 'menu',
+      openUp: true,
+      compact: true,
+      x: fx,
+      y: footerY,
+      width: themeW,
+      text: themeTxt,
+      label: 'тема',
+      options: themeOptions,
+    },
+  ];
+  fx += themeW + 1;
+
+  if (fx + gapW <= innerStart + innerWidth) {
+    controls.push({
+      id: 'snap-footer-gap',
+      type: 'button',
+      x: fx,
+      y: footerY,
+      width: gapW,
+      text: gapTxt,
+      label: 'зазор рамок',
+      onActivate: () => toggleBoxGap(),
+    });
+    fx += gapW + 1;
+  }
+
+  if (fx + fontW <= innerStart + innerWidth) {
+    controls.push({
+      id: 'snap-footer-font',
+      type: 'menu',
+      openUp: true,
+      compact: true,
+      x: fx,
+      y: footerY,
+      width: fontW,
+      text: fontTxt,
+      label: 'шрифт',
+      options: fontOptions,
+    });
+  }
+
+  return controls;
+}
+
 function buildScene() {
   const cols = state.cols;
   const rows = state.rows;
+  const marginX = cols >= 32 ? PAGE_MARGIN_X : 0;
+  const marginY = rows >= 14 ? PAGE_MARGIN_Y : 0;
+  const boxW = Math.min(MAX_CHAT_WIDTH, Math.max(28, cols - marginX * 2));
+  const boxH = Math.max(10, rows - marginY * 2);
+  const boxX = Math.max(0, Math.floor((cols - boxW) / 2));
+  const boxY = marginY;
+  const footerDividerRel = boxH - 3;
+  const footerY = boxY + boxH - 2;
   const items = [];
 
   items.push({
     id: 'box-snapshot',
     type: 'box',
-    x: 0,
-    y: 0,
-    width: cols,
-    height: rows,
+    x: boxX,
+    y: boxY,
+    width: boxW,
+    height: boxH,
     color: PALETTE.line,
-    dividers: [2],
+    dividers: [2, footerDividerRel],
   });
+
+  const headerY = boxY + 1;
+  const headerLeft = boxX + 2;
+  const headerRight = boxX + boxW - 2;
 
   const copyLbl = state.copiedCodeKey === 'snapshot-url' ? '[скопировано]' : '[копировать ссылку]';
   const compactCopyLbl = state.copiedCodeKey === 'snapshot-url' ? '[ок]' : '[ссылка]';
-  const copyTxt = cols >= 54 ? copyLbl : compactCopyLbl;
+  const copyTxt = boxW >= 54 ? copyLbl : compactCopyLbl;
   const copyW = textWidth(copyTxt);
-  const copyX = Math.max(2, cols - 2 - copyW);
+  const copyX = Math.max(headerLeft, headerRight - copyW);
 
   const dateTxt = state.snapshot ? formatSnapshotDate(state.snapshot.createdAt) : '';
   const modelTxt = state.snapshot ? shortModelName(state.snapshot.model) : '';
@@ -453,21 +605,21 @@ function buildScene() {
   let rightBoundary = copyX - 1;
   let chosenMeta = '';
   if (state.snapshot) {
-    const minTitleRoom = Math.min(24, Math.max(10, textWidth(rawTitle)));
-    if (rightBoundary - 2 - textWidth(metaFull) >= 2 + minTitleRoom + 2) {
+    const minTitleRoom = Math.min(20, Math.max(8, textWidth(rawTitle)));
+    if (rightBoundary - 2 - textWidth(metaFull) >= headerLeft + minTitleRoom + 2) {
       chosenMeta = metaFull;
-    } else if (rightBoundary - 2 - textWidth(metaShort) >= 2 + minTitleRoom + 2) {
+    } else if (rightBoundary - 2 - textWidth(metaShort) >= headerLeft + minTitleRoom + 2) {
       chosenMeta = metaShort;
     }
   }
   if (chosenMeta) {
     const metaW = textWidth(chosenMeta);
-    const metaX = Math.max(2, copyX - 2 - metaW);
+    const metaX = Math.max(headerLeft, copyX - 2 - metaW);
     items.push({
       id: 'snap-meta',
       type: 'text',
       x: metaX,
-      y: 1,
+      y: headerY,
       width: metaW,
       text: chosenMeta,
       color: PALETTE.dim,
@@ -475,12 +627,12 @@ function buildScene() {
     rightBoundary = metaX - 2;
   }
 
-  const titleW = Math.max(6, rightBoundary - 2);
+  const titleW = Math.max(6, rightBoundary - headerLeft);
   items.push({
     id: 'snap-title',
     type: 'text',
-    x: 2,
-    y: 1,
+    x: headerLeft,
+    y: headerY,
     width: titleW,
     text: fitText(rawTitle, titleW, true),
     color: PALETTE.foreground,
@@ -492,7 +644,7 @@ function buildScene() {
       id: 'snap-copy-url',
       type: 'button',
       x: copyX,
-      y: 1,
+      y: headerY,
       text: copyTxt,
       buttonSurface: 'header',
       label: 'копировать ссылку на снапшот',
@@ -514,26 +666,26 @@ function buildScene() {
     });
   }
 
-  const scrollX = 1;
-  const scrollY = 3;
-  const scrollW = Math.max(20, cols - 1);
-  const scrollH = Math.max(6, rows - 4);
+  const scrollX = boxX + 1;
+  const scrollY = boxY + 3;
+  const scrollW = Math.max(20, boxW - 1);
+  const scrollH = Math.max(4, boxH - 6);
   const innerW = Math.max(18, scrollW - 1);
 
   if (state.error) {
     const errLines = wrapWords(state.error, Math.max(16, Math.min(innerW - 8, 52)));
-    const boxW = Math.max(26, Math.min(innerW - 4, 58));
-    const boxH = errLines.length + 4;
-    const boxX = Math.max(2, Math.floor((innerW - boxW) / 2));
-    const boxY = Math.max(1, Math.floor((scrollH - boxH) / 2));
+    const errBoxW = Math.max(26, Math.min(innerW - 4, 58));
+    const errBoxH = errLines.length + 4;
+    const errBoxX = Math.max(2, Math.floor((innerW - errBoxW) / 2));
+    const errBoxY = Math.max(1, Math.floor((scrollH - errBoxH) / 2));
     const errItems = [
       {
         id: 'err-box',
         type: 'box',
-        x: boxX,
-        y: boxY,
-        width: boxW,
-        height: boxH,
+        x: errBoxX,
+        y: errBoxY,
+        width: errBoxW,
+        height: errBoxH,
         title: 'Amadeus',
         color: PALETTE.line,
         titleColor: PALETTE.muted,
@@ -541,9 +693,9 @@ function buildScene() {
       ...errLines.map((line, i) => ({
         id: `err-line-${i}`,
         type: 'text',
-        x: boxX + 3,
-        y: boxY + 2 + i,
-        width: boxW - 6,
+        x: errBoxX + 3,
+        y: errBoxY + 2 + i,
+        width: errBoxW - 6,
         text: line,
         color: PALETTE.muted,
       })),
@@ -555,7 +707,7 @@ function buildScene() {
       y: scrollY,
       width: scrollW,
       height: scrollH,
-      contentRows: Math.max(scrollH, boxY + boxH + 2),
+      contentRows: Math.max(scrollH, errBoxY + errBoxH + 2),
       items: errItems,
       label: 'снапшот',
     });
@@ -574,15 +726,17 @@ function buildScene() {
     });
   }
 
+  items.push(...buildFooterControls(boxX, boxW, footerY));
+
   if (state.notice) {
-    const nTxt = fitText(state.notice, Math.max(12, cols - 8), true);
+    const nTxt = fitText(state.notice, Math.max(12, boxW - 8), true);
     const nW = textWidth(nTxt) + 2;
-    const nX = Math.max(2, cols - 2 - nW);
+    const nX = Math.max(boxX + 2, boxX + boxW - 2 - nW);
     items.push({
       id: 'snap-notice',
       type: 'text',
       x: nX,
-      y: rows - 1,
+      y: boxY + boxH - 1,
       width: nW,
       text: ` ${nTxt} `,
       color: PALETTE.foreground,
@@ -615,7 +769,8 @@ frame = new FrameMono({
   cellWidth: metrics.cellWidth,
   cellHeight: metrics.cellHeight,
   fontSize: metrics.fontSize,
-  fontFamily: fontFamilyCss(font),
+  fontFamily: fontFamilyCss(activeFont(state.fontId)),
+  boxGap: state.boxGap,
   palette: framePaletteFromCurrent(),
   label: 'Amadeus',
 }).mount(surfaceEl);
