@@ -40,6 +40,7 @@ import { buildDiffsModal, buildExecsModal } from './diffs-modal.js?v=3.0.7';
 import { buildSubagentsModal } from './subagents-modal.js?v=1.0.2';
 import { buildProjectsOrConvModal, PERMISSION_MODES, permissionModeOf } from './projects-modals.js?v=3.0.17';
 import { buildMcpModal, formatMcpBadge } from './mcp-modal.js?v=3.0.2';
+import { buildPromptTemplatesModal } from './prompt-modal.js?v=1.0.0';
 import { splitHelpItems } from './help.js';
 import { isVideoMedia } from './media-clipboard.js?v=1.0.0';
 
@@ -1213,6 +1214,10 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
   const mcpModal = buildMcpModal(ctx, m, modalCloseBtn);
   if (mcpModal) return mcpModal;
 
+  if (m.kind === 'prompt-templates') {
+    return buildPromptTemplatesModal(ctx, m);
+  }
+
   if (m.kind === 'footer-audio') {
     const sfxTxt = state.sfxEnabled ? '[звуки:вкл]' : '[звуки:выкл]';
     const musicTxt = state.midiWanted ? '[музыка:вкл]' : '[музыка:выкл]';
@@ -1394,8 +1399,9 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const relRow = twoCol ? 1 : 12;
     const splRow = twoCol ? 4 : 14;
     const helpRow = twoCol ? 7 : 16;
-    const mcpRow = twoCol ? 10 : 18;
-    const updRow = twoCol ? (showMcpBtn ? 13 : 10) : (showMcpBtn ? 20 : 18);
+    const promptRow = twoCol ? 10 : 18;
+    const mcpRow = twoCol ? 13 : 20;
+    const updRow = mcpRow + (showMcpBtn ? (twoCol ? 3 : 2) : 0);
     const logsRow = updRow + (showDesktopUpdate ? (twoCol ? 3 : 2) : 0);
     const userRow = twoCol ? 13 : logsRow + 2;
     const contentRows = Math.max(logsRow, userRow) + 2;
@@ -1498,6 +1504,15 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         text: '[справка]',
         label: 'открыть справку',
         onActivate: () => ctx.openHelpModal?.(),
+      },
+      {
+        id: 'fm-prompt-templates',
+        type: 'button',
+        x: twoCol ? col2X : col1X,
+        y: promptRow,
+        text: '[системный промпт]',
+        label: 'конструктор системного промпта Amadeus',
+        onActivate: () => ctx.openPromptTemplatesModal?.(),
       },
     ];
     if (showMcpBtn) {

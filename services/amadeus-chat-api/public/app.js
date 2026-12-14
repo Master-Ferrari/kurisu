@@ -104,7 +104,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.51';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.52';
 import { formatSubagentsBarRuns } from './modules/subagents-modal.js?v=1.0.2';
 import { createClientLogs } from './modules/client-logs.js';
 import { createPluginRuntime } from './modules/plugin-runtime.js?v=manifest1';
@@ -495,6 +495,40 @@ let helpAutoShownKey = '';
 function openHelpModal({ seenId = Number(state.me?.helpSeenId || 0) } = {}) {
   state.modal = { kind: 'help', seenId };
   draw();
+}
+
+function openPromptTemplatesModal() {
+  const modal = {
+    kind: 'prompt-templates',
+    slot: 'start',
+    mode: 'editor',
+    loading: true,
+    saving: false,
+    simulateChanges: true,
+    draft: null,
+    initial: null,
+    defaults: null,
+    tags: null,
+    error: '',
+  };
+  state.modal = modal;
+  draw();
+  api('/app/api/prompt-templates')
+    .then((res) => {
+      if (state.modal !== modal) return;
+      modal.loading = false;
+      modal.defaults = res.defaults || null;
+      modal.tags = Array.isArray(res.tags) ? res.tags : null;
+      modal.initial = { start: String(res.start ?? ''), step: String(res.step ?? '') };
+      modal.draft = { start: String(res.start ?? ''), step: String(res.step ?? '') };
+      draw();
+    })
+    .catch((err) => {
+      if (state.modal !== modal) return;
+      modal.loading = false;
+      modal.error = err?.message || 'не удалось загрузить системный промпт';
+      draw();
+    });
 }
 
 function closeHelpModal() {
@@ -3129,6 +3163,7 @@ function getUiCtx(pane = state) {
     openMcpModal,
     openHelpModal,
     closeHelpModal,
+    openPromptTemplatesModal,
     pluginRuntime,
     openPluginsView,
   };

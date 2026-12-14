@@ -6,6 +6,10 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { shortDescription } from "../public/modules/mcp-descriptions.js";
+import {
+  DEFAULT_PROMPT_TEMPLATES,
+  PROMPT_TAGS,
+} from "../public/modules/prompt-templates.js";
 import { getTtsQuotaNotice, synthesizeSpeech } from "../tts.mjs";
 
 import { getDesktopLatestVersion, readJsonBody, sendJson } from "./helpers.mjs";
@@ -348,6 +352,7 @@ export async function handleDeviceAndMetaRoutes({
   pilot,
   pilotCache,
   pcApprovals,
+  chatOrchestrator = null,
   resolveOwnerUsername,
 }) {
   if (req.method === "POST" && pathname.startsWith("/app/api/pc-approvals/")) {
@@ -456,6 +461,54 @@ export async function handleDeviceAndMetaRoutes({
     const seenId = Math.max(0, Math.floor(Number(body?.seenId) || 0));
     const saved = db.markHelpSeen(owner, seenId);
     sendJson(res, 200, { ok: true, helpSeenId: saved });
+    return true;
+  }
+
+  // GET /app/api/prompt-templates
+  if (req.method === "GET" && pathname === "/app/api/prompt-templates") {
+    const current = db.getPromptTemplates(owner);
+    sendJson(res, 200, {
+      ...current,
+      defaults: DEFAULT_PROMPT_TEMPLATES,
+      tags: PROMPT_TAGS,
+    });
+    return true;
+  }
+
+  // POST/PUT /app/api/prompt-templates
+  if ((req.method === "POST" || req.method === "PUT") && pathname === "/app/api/prompt-templates") {
+    const body = await readJsonBody(req, 64 * 1024);
+    const saved = body?.reset
+      ? db.setPromptTemplates(owner, null)
+      : db.setPromptTemplates(owner, {
+          ...(typeof body?.start === "string" ? { start: body.start } : {}),
+          ...(typeof body?.step === "string" ? { step: body.step } : {}),
+        });
+    sendJson(res, 200, {
+      ok: true,
+      ...saved,
+      defaults: DEFAULT_PROMPT_TEMPLATES,
+    });
+    return true;
+  }
+
+  // POST /app/api/prompt-templates/preview
+  if (req.method === "POST" && pathname === "/app/api/prompt-templates/preview") {
+    if (!chatOrchestrator?.previewPromptTemplate) {
+      sendJson(res, 503, { error: "предпросмотр недоступен" });
+      return true;
+    }
+    const body = await readJsonBody(req, 64 * 1024);
+    const clientDeviceId = String(req.headers["x-amadeus-device-id"] || body?.clientDeviceId || "").trim();
+    const preview = await chatOrchestrator.previewPromptTemplate(owner, {
+      slot: body?.slot === "step" ? "step" : "start",
+      template: typeof body?.template === "string" ? body.template : null,
+      sessionKey: String(body?.sessionKey || "").trim(),
+      clientDeviceId,
+      sampleMessage: typeof body?.sampleMessage === "string" ? body.sampleMessage : "",
+      simulateChanges: body?.simulateChanges !== false,
+    });
+    sendJson(res, 200, { ok: true, ...preview });
     return true;
   }
 

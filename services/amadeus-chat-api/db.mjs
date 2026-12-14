@@ -4,6 +4,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { normalizeSessionMcps, normalizeWorkspaceSpec } from "./sandbox.mjs";
+import { normalizePromptTemplates } from "./public/modules/prompt-templates.js";
 import { isValidOwner } from "./user-scope.mjs";
 
 export { normalizeSessionMcps, normalizeWorkspaceSpec };
@@ -301,6 +302,10 @@ export function createAmadeusDb({ dbPath }) {
     db.exec("ALTER TABLE sessions ADD COLUMN mcps_json TEXT NOT NULL DEFAULT '[]'");
   }
 
+  if (!db.prepare("PRAGMA table_info(user_prefs)").all().some(column => column.name === "prompt_templates_json")) {
+    db.exec("ALTER TABLE user_prefs ADD COLUMN prompt_templates_json TEXT");
+  }
+
   if (!db.prepare("PRAGMA table_info(sessions)").all().some(column => column.name === "read_intro_words")) {
     db.exec(`BEGIN;
       ALTER TABLE sessions ADD COLUMN read_intro_words INTEGER NOT NULL DEFAULT 1;
@@ -361,6 +366,36 @@ export function createAmadeusDb({ dbPath }) {
         updated_at = excluded.updated_at
     `).run(ownerStr, next, now);
     return getHelpSeenId(ownerStr);
+  }
+
+  function getPromptTemplates(owner) {
+    const ownerStr = String(owner || "");
+    if (!ownerStr) return normalizePromptTemplates(null);
+    const row = db
+      .prepare("SELECT prompt_templates_json FROM user_prefs WHERE owner = ?")
+      .get(ownerStr);
+    const parsed = row?.prompt_templates_json
+      ? safeJsonParse(row.prompt_templates_json, null)
+      : null;
+    return normalizePromptTemplates(parsed);
+  }
+
+  function setPromptTemplates(owner, raw) {
+    const ownerStr = String(owner || "");
+    if (!ownerStr) return normalizePromptTemplates(null);
+    const normalized = normalizePromptTemplates(raw);
+    const jsonVal = normalized.isCustom
+      ? JSON.stringify({ start: normalized.start, step: normalized.step })
+      : null;
+    const now = Date.now();
+    db.prepare(`
+      INSERT INTO user_prefs (owner, help_seen_id, prompt_templates_json, updated_at)
+      VALUES (?, 0, ?, ?)
+      ON CONFLICT(owner) DO UPDATE SET
+        prompt_templates_json = excluded.prompt_templates_json,
+        updated_at = excluded.updated_at
+    `).run(ownerStr, jsonVal, now);
+    return normalized;
   }
 
   function getPromptContext(sessionKey) {
@@ -2107,6 +2142,8 @@ export function createAmadeusDb({ dbPath }) {
     saveMcpDescription,
     getHelpSeenId,
     markHelpSeen,
+    getPromptTemplates,
+    setPromptTemplates,
     getPromptContext,
     clearPromptContext,
     createSession,

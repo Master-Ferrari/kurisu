@@ -1057,6 +1057,7 @@ export function createCodexEngine({
     onThreadReady,
     previousPromptContext,
     onPromptContext,
+    promptTemplates,
     onDelta,
     onStatus,
     onSteps,
@@ -1091,6 +1092,7 @@ export function createCodexEngine({
       workspaceEnv,
       previousPromptContext,
       onPromptContext,
+      promptTemplates,
       showSteps: Boolean(workspaceEnv.mcpAmadeus),
       attachmentPaths: otherAttachments,
     });

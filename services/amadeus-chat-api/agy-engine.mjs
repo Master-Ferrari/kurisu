@@ -877,6 +877,7 @@ export function createAgyEngine({
     onThreadReady,
     previousPromptContext,
     onPromptContext,
+    promptTemplates,
     onDelta,
     onStatus,
     onSteps,
@@ -921,6 +922,7 @@ export function createAgyEngine({
       workspaceEnv,
       previousPromptContext,
       onPromptContext,
+      promptTemplates,
       attachmentPaths: attachments,
     });
     const fullPrompt = rehydrated

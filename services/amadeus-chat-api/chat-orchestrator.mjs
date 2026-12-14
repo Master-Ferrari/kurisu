@@ -9,7 +9,18 @@ import {
   stripMediaDirectives,
   stripResolvedMarkdownImages,
 } from "./media-store.mjs";
-import { filterAllowedWorkspace, hostFilePath, resolveExecutionWorkspace, workspaceItems } from "./sandbox.mjs";
+import {
+  buildPromptTagValues,
+  filterAllowedWorkspace,
+  hostFilePath,
+  resolveExecutionWorkspace,
+  workspaceItems,
+} from "./sandbox.mjs";
+import {
+  PROMPT_TAGS,
+  normalizePromptTemplates,
+  renderPromptTemplate,
+} from "./public/modules/prompt-templates.js";
 
 export function createChatOrchestrator(opts) {
   const {
@@ -752,6 +763,7 @@ export function createChatOrchestrator(opts) {
           recentMessages: recentMessagesPrior,
           previousPromptContext: db.getPromptContext(session.key),
           onPromptContext: (promptContext) => db.updateMessage(assistantPlaceholder.entryId, { promptContext }),
+          promptTemplates: db.getPromptTemplates(ownerStr),
           workspaceEnv,
           onThreadReady: ({ engineThreadId, engineCwd }) => {
             if (
@@ -1520,6 +1532,130 @@ export function createChatOrchestrator(opts) {
     }
   }
 
+  async function previewPromptTemplate(
+    owner,
+    {
+      slot = "start",
+      template = null,
+      sessionKey = "",
+      clientDeviceId = "",
+      sampleMessage = "",
+      simulateChanges = true,
+    } = {}
+  ) {
+    const ownerStr = String(owner || "");
+    const cleanSlot = slot === "step" ? "step" : "start";
+    const stored = db.getPromptTemplates(ownerStr);
+    const activeTemplate =
+      typeof template === "string"
+        ? normalizePromptTemplates({ [cleanSlot]: template })[cleanSlot]
+        : stored[cleanSlot];
+
+    const liveSession = sessionKey ? db.getSession(String(sessionKey), ownerStr) : null;
+    const sess = liveSession
+      ? {
+          ...liveSession,
+          workspace: filterAllowedWorkspace(liveSession.workspace, {
+            isAdmin: adminService.isAdmin(ownerStr),
+            allowVm: hasVmAccess(ownerStr),
+          }),
+          autoTitle: cleanSlot === "start",
+        }
+      : {
+          key: "preview",
+          owner: ownerStr,
+          engine: "codex",
+          workspace: { mode: "none" },
+          mcps: [],
+          autoTitle: cleanSlot === "start",
+          readOnly: false,
+        };
+
+    const previewProxy = pcWorkspaceProxy
+      ? { mintToken: () => "preview" }
+      : null;
+    const hasPc = workspaceItems(sess.workspace).some((item) => item.mode === "pc");
+    const [numberedDevices, sessionMcps] = await Promise.all([
+      hasPc && opts.getNumberedDevices ? opts.getNumberedDevices(ownerStr).catch(() => []) : null,
+      sess.mcps?.length && pcWorkspaceProxy?.resolveSessionMcps && liveSession
+        ? pcWorkspaceProxy.resolveSessionMcps(ownerStr, sess.mcps, sess.key).catch(() => null)
+        : null,
+    ]);
+
+    const workspaceEnv = resolveExecutionWorkspace({
+      session: sess,
+      userBase,
+      pcWorkspaceProxy: previewProxy,
+      pcApiUrl: opts.pcApiUrl,
+      isAdmin: adminService.isAdmin(ownerStr),
+      allowVm: hasVmAccess(ownerStr),
+      sessionMcps,
+      numberedDevices,
+      clientDeviceId,
+    });
+
+    if (workspaceEnv.mcpAmadeus && opts.mcpAccess) {
+      const lookup = opts
+        .mcpAccess(
+          { purpose: "legacy-chat", owner: ownerStr, sessionKey: sess.key },
+          { action: "list_mcps", snapshot: true }
+        )
+        .catch(() => null);
+      let timer;
+      const catalog = await Promise.race([
+        lookup,
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, 900);
+        }),
+      ]);
+      clearTimeout(timer);
+      if (catalog?.ok) {
+        workspaceEnv.mcpCatalog = catalog.servers.map(({ name, description, label, connected }) => [
+          name,
+          description,
+          label,
+          connected,
+        ]);
+      }
+    }
+
+    const isStep = cleanSlot === "step";
+    const includeSamples = !isStep || Boolean(simulateChanges);
+    const sampleAttachments = includeSamples
+      ? [{ name: "screenshot.png", absPath: "/repo/uploads/screenshot.png", mime: "image/png" }]
+      : [];
+    const showSteps = (sess.engine || "codex") !== "agy" && Boolean(workspaceEnv.mcpAmadeus || !liveSession);
+
+    const prevContext = isStep
+      ? buildPromptTagValues({ session: sess, workspaceEnv, showSteps, isStep: false }).nextContext
+      : null;
+    const { tagValues } = buildPromptTagValues({
+      session: sess,
+      workspaceEnv,
+      showSteps,
+      attachmentPaths: sampleAttachments,
+      isStep,
+      previous: prevContext,
+      forceChanged: !isStep || Boolean(simulateChanges),
+    });
+
+    if (!tagValues["мсп"] && includeSamples) {
+      const mcpMeta = PROMPT_TAGS.find((t) => t.id === "мсп");
+      if (mcpMeta) tagValues["мсп"] = mcpMeta.sample;
+    }
+
+    const messageText = String(sampleMessage || "").trim() || "Привет, проверь пожалуйста задачу.";
+    const rendered = renderPromptTemplate(activeTemplate, tagValues, { messageText });
+    return {
+      slot: cleanSlot,
+      rendered,
+      hasLiveSession: Boolean(liveSession),
+      sessionTitle: liveSession?.title || "",
+      engine: sess.engine || "codex",
+      simulateChanges: Boolean(simulateChanges),
+    };
+  }
+
   return {
     activeRuns,
     queuedTurns,
@@ -1543,5 +1679,6 @@ export function createChatOrchestrator(opts) {
     handleSuggestedTitle,
     handleEngineSubagentEvent,
     getContextUsage,
+    previewPromptTemplate,
   };
 }

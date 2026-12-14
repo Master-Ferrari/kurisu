@@ -555,6 +555,7 @@ export function createChatApiServer({
           pilot,
           pilotCache,
           pcApprovals,
+          chatOrchestrator,
           resolveOwnerUsername,
         })
       ) {
