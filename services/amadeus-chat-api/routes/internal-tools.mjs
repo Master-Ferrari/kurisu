@@ -5,12 +5,14 @@ import { fileURLToPath } from "node:url";
 
 import { createDialog, listDialogModels } from "../create-dialog.mjs";
 import {
+  MAX_NATIVE_BIN_BYTES,
   MAX_PLUGIN_CODE_BYTES,
   PLUGIN_ID_RE,
   sha256Hex,
   validatePluginName,
   validatePluginDescription,
 } from "../plugins-registry.mjs";
+import { serializeManifestMeta, validatePluginManifest } from "../public/modules/plugin-manifest.js";
 import { isValidOwner } from "../user-scope.mjs";
 import { readJsonBody, sendJson, telegramSend } from "./helpers.mjs";
 
@@ -689,6 +691,77 @@ export async function handleInternalToolsRoutes({
     };
   }
 
+  // POST /internal/plugin-native-upload (raw binary upload from plugins MCP tool, no SSH needed)
+  if (req.method === "POST" && pathname === "/internal/plugin-native-upload") {
+    const scope = pcWorkspaceProxy?.verifyAuthHeader(req.headers.authorization);
+    if (!scope || (scope.purpose !== "legacy-chat" && scope.purpose !== "pc")) {
+      sendJson(res, 403, { ok: false, error: "Unauthorized plugin upload token" });
+      return true;
+    }
+    if (!scope.pluginToolsEnabled) {
+      sendJson(res, 200, { ok: false, error: "MCP плагинов не подключён в этом диалоге" });
+      return true;
+    }
+    if (!pluginsRegistry?.saveNativeBinary) {
+      sendJson(res, 200, { ok: false, error: "Реестр плагинов недоступен" });
+      return true;
+    }
+    const callerKey = String(scope.sessionKey || "").trim();
+    const callerSession = callerKey ? db.getSession(callerKey, scope.owner) : null;
+    if (callerSession?.readOnly) {
+      sendJson(res, 200, { ok: false, error: "Диалог находится в режиме только чтения" });
+      return true;
+    }
+    const parsedUrl = new URL(req.url || pathname, "http://127.0.0.1");
+    const id = String(parsedUrl.searchParams.get("id") || "").trim().toLowerCase();
+    const target = String(parsedUrl.searchParams.get("target") || "").trim().toLowerCase();
+    const uploadScope = String(parsedUrl.searchParams.get("scope") || "local").trim().toLowerCase();
+    try {
+      const bytes = await new Promise((resolve, reject) => {
+        const chunks = [];
+        let total = 0;
+        let settled = false;
+        const fail = (err) => {
+          if (settled) return;
+          settled = true;
+          reject(err);
+        };
+        req.on("data", (chunk) => {
+          if (settled) return;
+          total += chunk.length;
+          if (total > MAX_NATIVE_BIN_BYTES) {
+            fail(Object.assign(new Error("размер файла превышает 32 МиБ"), { status: 413 }));
+            req.resume?.();
+            return;
+          }
+          chunks.push(chunk);
+        });
+        req.on("end", () => {
+          if (settled) return;
+          settled = true;
+          resolve(Buffer.concat(chunks, total));
+        });
+        req.on("error", fail);
+      });
+      const isAdmin = Boolean(adminService?.isAdmin?.(scope.owner));
+      const saved = pluginsRegistry.saveNativeBinary({
+        id,
+        target,
+        bytes,
+        owner: scope.owner,
+        scope: uploadScope,
+        isAdmin,
+      });
+      if (saved.scope === "catalog") {
+        eventBus.broadcastAll?.("plugins", { action: "catalog_changed" });
+      }
+      sendJson(res, 200, { ok: true, binary: saved });
+    } catch (err) {
+      sendJson(res, 200, { ok: false, error: err?.message || "Не удалось загрузить нативный файл" });
+    }
+    return true;
+  }
+
   // POST /internal/legacy-chat (scoped bearer-token bridge for agent read_chat & send_to_chat MCP tools)
   if (req.method === "POST" && pathname === "/internal/legacy-chat") {
     const scope = pcWorkspaceProxy?.verifyAuthHeader(req.headers.authorization);
@@ -821,8 +894,25 @@ export async function handleInternalToolsRoutes({
             sendJson(res, 200, { ok: false, error: checked.error });
             return true;
           }
+          const manifestCheck = validatePluginManifest(normalizedCode, {
+            id: cleanId,
+            icon: body.icon === undefined ? undefined : body.icon,
+          });
+          if (!manifestCheck.ok) {
+            sendJson(res, 200, { ok: false, error: manifestCheck.error });
+            return true;
+          }
+          const nativeBinaries = pluginsRegistry.listNativeBinaries
+            ? pluginsRegistry.listNativeBinaries(cleanId, { owner: scope.owner, source: "local" })
+            : {};
+          const manifest = serializeManifestMeta({
+            ...manifestCheck.manifest,
+            nativeBinaries,
+          });
           const bundle = {
             ...(body.description !== undefined && { description: checked.description }),
+            ...(manifest?.icon ? { icon: manifest.icon } : {}),
+            manifest,
             id: cleanId,
             name: nameCheck.name,
             authorName,
@@ -830,6 +920,7 @@ export async function handleInternalToolsRoutes({
             updatedAt: Date.now(),
             code: normalizedCode,
             enabled,
+            localDraft: true,
           };
           eventBus.broadcast(scope.owner, "plugins", {
             action: "apply",
@@ -840,10 +931,18 @@ export async function handleInternalToolsRoutes({
             ok: true,
             ...(action === "install_local_plugin" ? {
               dispatched: true, readiness: "unconfirmed",
-              hint: "Код отправлен на устройство. Проверь готовность в панели плагинов. Для нативной программы может потребоваться завершить установку.",
+              hint: "Код отправлен на устройство. Проверь готовность в панели плагинов. Для новых разрешений или нативной программы может потребоваться подтверждение в модалке установки.",
             } : { applied: true }),
             targetedClient: Boolean(targetClientId),
-            plugin: { id: cleanId, name: nameCheck.name, description: bundle.description, authorName, enabled },
+            plugin: {
+              id: cleanId,
+              name: nameCheck.name,
+              description: bundle.description,
+              ...(manifest?.icon ? { icon: manifest.icon } : {}),
+              manifest,
+              authorName,
+              enabled,
+            },
           });
           return true;
         }
@@ -884,6 +983,7 @@ export async function handleInternalToolsRoutes({
             id: body.id,
             name: body.name,
             description: body.description,
+            icon: body.icon,
             code: body.code,
             owner: scope.owner,
             authorName,
@@ -924,6 +1024,7 @@ export async function handleInternalToolsRoutes({
             eventBus.broadcastAll?.("plugins", { action: "catalog_changed" });
           }
           if (removeScope === "local" || removeScope === "both") {
+            pluginsRegistry.deleteOwnerNativeBinaries?.(scope.owner, cleanId);
             eventBus.broadcast(scope.owner, "plugins", {
               action: "remove_local",
               targetClientId,

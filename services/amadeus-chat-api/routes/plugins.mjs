@@ -2,7 +2,37 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { pluginDb, sharedPluginDb } from "../plugin-db.mjs";
+import { MAX_NATIVE_BIN_BYTES } from "../plugins-registry.mjs";
 import { readJsonBody, sendJson } from "./helpers.mjs";
+
+function readRawBody(req, maxBytes = MAX_NATIVE_BIN_BYTES) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let settled = false;
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+    req.on("data", (chunk) => {
+      if (settled) return;
+      total += chunk.length;
+      if (total > maxBytes) {
+        fail(Object.assign(new Error("размер файла превышает 32 МиБ"), { status: 413 }));
+        req.resume?.();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks, total));
+    });
+    req.on("error", fail);
+  });
+}
 
 export async function handlePluginRoutes({
   req,
@@ -20,16 +50,73 @@ export async function handlePluginRoutes({
 }) {
   if (!pathname.startsWith("/app/api/plugins")) return false;
 
-  // This directory is populated by the operator, never by the JS publishing API.
-  const helper = /^\/app\/api\/plugins\/native\/([a-z0-9][a-z0-9_-]{1,39}-v1-(?:windows-amd64|darwin-amd64|darwin-arm64)\.bin)$/.exec(pathname);
-  if (helper && (req.method === "HEAD" || req.method === "GET")) {
+  // GET /app/api/plugins/native/info?id=<id>&source=<local|catalog|auto>
+  if (req.method === "GET" && pathname === "/app/api/plugins/native/info") {
+    const id = String(urlObj?.searchParams?.get("id") || "").trim().toLowerCase();
+    const source = String(urlObj?.searchParams?.get("source") || "auto").trim().toLowerCase();
+    const binaries = pluginsRegistry?.listNativeBinaries
+      ? pluginsRegistry.listNativeBinaries(id, { owner, source, distRoot })
+      : {};
+    sendJson(res, 200, { ok: true, id, binaries });
+    return true;
+  }
+
+  // POST /app/api/plugins/native/upload?id=<id>&target=<target>&scope=<local|catalog>
+  if (req.method === "POST" && pathname === "/app/api/plugins/native/upload") {
+    if (!pluginsRegistry?.saveNativeBinary) {
+      sendJson(res, 503, { error: "реестр плагинов недоступен" });
+      return true;
+    }
     try {
-      const bytes = await readFile(path.join(distRoot, "native", helper[1]));
+      const id = String(urlObj?.searchParams?.get("id") || "").trim().toLowerCase();
+      const target = String(urlObj?.searchParams?.get("target") || "").trim().toLowerCase();
+      const scope = String(urlObj?.searchParams?.get("scope") || "local").trim().toLowerCase();
+      const bytes = await readRawBody(req, MAX_NATIVE_BIN_BYTES);
+      const saved = pluginsRegistry.saveNativeBinary({
+        id,
+        target,
+        bytes,
+        owner,
+        scope,
+        isAdmin: Boolean(adminService?.isAdmin?.(owner)),
+      });
+      if (saved.scope === "catalog") {
+        eventBus?.broadcastAll?.("plugins", { action: "catalog_changed" });
+      }
+      sendJson(res, 200, { ok: true, binary: saved });
+    } catch (err) {
+      sendJson(res, err.status || 400, { error: err?.message || "не удалось загрузить программу" });
+    }
+    return true;
+  }
+
+  // GET / HEAD /app/api/plugins/native/<id>-v1-<target>.bin
+  const helper = /^\/app\/api\/plugins\/native\/([a-z0-9][a-z0-9_-]{1,39})-v1-(windows-amd64|darwin-amd64|darwin-arm64)\.bin$/.exec(pathname);
+  if (helper && (req.method === "HEAD" || req.method === "GET")) {
+    const [, pluginId, target] = helper;
+    const source = String(urlObj?.searchParams?.get("source") || "auto").trim().toLowerCase();
+    try {
+      let bytes;
+      let sha256;
+      if (pluginsRegistry?.readNativeBinary) {
+        const found = pluginsRegistry.readNativeBinary({ id: pluginId, target, owner, source, distRoot });
+        if (found) {
+          bytes = found.bytes;
+          sha256 = found.sha256;
+        }
+      } else {
+        bytes = await readFile(path.join(distRoot, "native", `${pluginId}-v1-${target}.bin`));
+        sha256 = createHash("sha256").update(bytes).digest("hex");
+      }
+      if (!bytes) {
+        sendJson(res, 404, { error: "нет сборки программы" });
+        return true;
+      }
       res.writeHead(200, {
         "Content-Type": "application/octet-stream",
         "Content-Length": bytes.length,
         "X-Content-Type-Options": "nosniff",
-        "X-Amadeus-SHA256": createHash("sha256").update(bytes).digest("hex"),
+        "X-Amadeus-SHA256": sha256,
         "Cache-Control": "private, no-store",
       });
       res.end(req.method === "HEAD" ? undefined : bytes);
@@ -85,8 +172,15 @@ export async function handlePluginRoutes({
     if (pathname === "/app/api/plugins/publish") {
       const authorName = await resolveOwnerUsername(owner);
       result = pluginsRegistry.publish({
-        id, name: body.name, description: body.description, code: body.code, owner, authorName,
-        createOnly: true, expectedSha256: body.sha256,
+        id,
+        name: body.name,
+        description: body.description,
+        icon: body.icon,
+        code: body.code,
+        owner,
+        authorName,
+        createOnly: true,
+        expectedSha256: body.sha256,
       });
     } else {
       result = pluginsRegistry.remove(id, {

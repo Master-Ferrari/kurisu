@@ -9,14 +9,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
-	"runtime"
-	"strings"
 	"sync"
 	"time"
-
-	wails "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 const pluginFrameLimit = 1 << 20
@@ -37,44 +32,6 @@ type pluginSessions struct {
 	picking sync.Mutex
 	live    map[string]*nativePlugin
 	closed  bool
-}
-
-// Only the system picker supplies an executable. Never accept paths, command
-// lines, environment overrides or shell arguments from the webview.
-func (a *App) PluginConnect(id string, version int) (string, error) {
-	if !pluginName.MatchString(id) || version != 1 {
-		return "", errors.New("неподдерживаемый плагин или версия IPC")
-	}
-	s := &a.plugins
-	if !s.picking.TryLock() {
-		return "", errors.New("уже открыт выбор программы")
-	}
-	defer s.picking.Unlock()
-	opts := wails.OpenDialogOptions{Title: "выбрать программу для " + id}
-	if runtime.GOOS == "windows" {
-		opts.Filters = []wails.FileFilter{{DisplayName: "EXE", Pattern: "*.exe"}}
-	}
-	path, err := wails.OpenFileDialog(a.ctx, opts)
-	if err != nil || !filepath.IsAbs(path) {
-		return "", errors.New("выбор программы отменён")
-	}
-	path, err = filepath.EvalSymlinks(path)
-	if err != nil || (runtime.GOOS == "windows" && !strings.EqualFold(filepath.Ext(path), ".exe")) {
-		return "", errors.New("нужен исполняемый файл")
-	}
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() {
-		return "", errors.New("файл недоступен")
-	}
-	answer, err := wails.MessageDialog(a.ctx, wails.MessageDialogOptions{
-		Type: wails.QuestionDialog, Title: "запуск программы",
-		Message: "плагин " + id + " запрашивает запуск программы с вашими правами. запускайте только доверенные файлы.\n\n" + path,
-		Buttons: []string{"запустить", "отмена"}, DefaultButton: "отмена", CancelButton: "отмена",
-	})
-	if err != nil || (answer != "Yes" && answer != "запустить") {
-		return "", errors.New("запуск отменён")
-	}
-	return s.start(exec.Command(path))
 }
 
 func (s *pluginSessions) start(cmd *exec.Cmd) (string, error) {

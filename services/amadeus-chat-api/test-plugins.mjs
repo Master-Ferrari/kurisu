@@ -526,6 +526,7 @@ test("internal amadeus MCP plugin commands: read_plugin_guide, apply_plugin, pub
       "apply_plugin",
       "install_local_plugin",
       "publish_plugin",
+      "upload_plugin_native",
       "remove_plugin",
       "list_client_files",
       "read_client_file",

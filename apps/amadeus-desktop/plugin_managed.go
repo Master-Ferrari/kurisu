@@ -18,8 +18,8 @@ import (
 	wails "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-// Only the operator's release store can supply native packages. The webview
-// cannot provide an executable, a location, a digest or startup arguments.
+// Amadeus downloads and verifies native helpers by SHA-256 from the relay origin.
+// The webview cannot supply arbitrary executable paths or startup arguments.
 const helperLimit = 32 << 20
 
 func helperDir(id string) (string, error) {
@@ -31,6 +31,53 @@ func helperDir(id string) (string, error) {
 		return "", err
 	}
 	return filepath.Join(filepath.Dir(cfg), "native", "plugin-"+id), nil
+}
+
+func normalizeNativeSource(source string) string {
+	switch strings.ToLower(strings.TrimSpace(source)) {
+	case "local":
+		return "local"
+	case "catalog":
+		return "catalog"
+	default:
+		return "auto"
+	}
+}
+
+func managedHelperURL(id, source string) string {
+	u := relayOrigin + "/app/api/plugins/native/" + id + "-v1-" + runtime.GOOS + "-" + runtime.GOARCH + ".bin"
+	if s := normalizeNativeSource(source); s != "auto" {
+		u += "?source=" + s
+	}
+	return u
+}
+
+func (a *App) PluginInstallManaged(id string, version int, expectedHash string, source string) (string, error) {
+	dir, err := helperDir(id)
+	if err != nil || version != 1 {
+		return "", errors.New("неподдерживаемый плагин или версия IPC")
+	}
+	cleanHash := strings.ToLower(strings.TrimSpace(expectedHash))
+	if _, err := hex.DecodeString(cleanHash); err != nil || len(cleanHash) != 64 {
+		return "", errors.New("некорректная контрольная сумма программы")
+	}
+	cleanSource := normalizeNativeSource(source)
+	s := &a.plugins
+	s.picking.Lock()
+	defer s.picking.Unlock()
+	ctx, cancel := context.WithTimeout(a.ctx, 90*time.Second)
+	defer cancel()
+	client := http.Client{Jar: a.httpClient.Jar, Transport: a.httpClient.Transport}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	url := managedHelperURL(id, cleanSource)
+	path, err := prepareHelper(ctx, &client, url, dir, true, func(hash string) bool {
+		return strings.EqualFold(hash, cleanHash)
+	})
+	if err != nil || path == "" {
+		return "", err
+	}
+	_ = os.WriteFile(filepath.Join(dir, "source"), []byte(cleanSource), 0600)
+	return s.start(exec.Command(path))
 }
 
 func (a *App) PluginStartManaged(id string, version int, interactive bool) (string, error) {
@@ -51,7 +98,8 @@ func (a *App) PluginStartManaged(id string, version int, interactive bool) (stri
 	defer cancel()
 	client := http.Client{Jar: a.httpClient.Jar, Transport: a.httpClient.Transport}
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	url := relayOrigin + "/app/api/plugins/native/" + id + "-v1-" + runtime.GOOS + "-" + runtime.GOARCH + ".bin"
+	savedSource, _ := os.ReadFile(filepath.Join(dir, "source"))
+	url := managedHelperURL(id, string(savedSource))
 	path, err := prepareHelper(ctx, &client, url, dir, interactive, func(hash string) bool {
 		answer, err := wails.MessageDialog(a.ctx, wails.MessageDialogOptions{
 			Type: wails.QuestionDialog, Title: "установка программы Amadeus",
@@ -81,7 +129,7 @@ func prepareHelper(ctx context.Context, client *http.Client, url, dir string, in
 		return "", errors.New("не удалось проверить версию программы")
 	}
 	res.Body.Close()
-	hash := res.Header.Get("X-Amadeus-SHA256")
+	hash := strings.ToLower(strings.TrimSpace(res.Header.Get("X-Amadeus-SHA256")))
 	if _, err := hex.DecodeString(hash); err != nil || len(hash) != 64 || res.StatusCode != http.StatusOK {
 		return "", errors.New("нет сборки программы для этого компьютера")
 	}
@@ -156,8 +204,10 @@ func (a *App) PluginForgetManaged(id string) error {
 	}
 	a.plugins.picking.Lock()
 	defer a.plugins.picking.Unlock()
-	if err := os.Remove(filepath.Join(dir, "approved")); err != nil && !os.IsNotExist(err) {
-		return err
+	for _, name := range []string{"approved", "source"} {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
 	}
 	entries, _ := os.ReadDir(dir)
 	for _, entry := range entries {

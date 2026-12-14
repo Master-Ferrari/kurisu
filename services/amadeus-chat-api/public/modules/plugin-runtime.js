@@ -4,7 +4,15 @@
 
 import { runIsolated } from './plugin-isolated.js?v=account1';
 import { createPluginMcp } from './plugin-mcp.js?v=2.6.0-native1';
-import { pluginServices } from './plugin-services.js?v=account1';
+import { pluginServices } from './plugin-services.js?v=manifest1';
+import {
+  checkPluginRequirements,
+  detectClientEnv,
+  matchNativeBinaryForPlatform,
+  needsReapproval,
+  parsePluginManifest,
+  serializeManifestMeta,
+} from './plugin-manifest.js?v=manifest1';
 
 const INDEX_STORAGE_KEY = 'amadeus.devicePlugins.v2';
 const CODE_FALLBACK_PREFIX = 'amadeus.devicePluginCode.v2.';
@@ -246,14 +254,157 @@ export function createPluginRuntime(host) {
     }
   );
 
+  function buildClientEnv({ excludeId = '', bootMode = false } = {}) {
+    const raw = host.getClientEnv?.() || {};
+    const installedIds = new Set();
+    const enabledIds = new Set();
+    for (const [pid, item] of installed) {
+      if (pid === excludeId) continue;
+      installedIds.add(pid);
+      const isActive = Boolean(active.get(pid)?.ready);
+      const willBoot = bootMode && item.enabled && !issues.has(pid);
+      if (isActive || willBoot) enabledIds.add(pid);
+    }
+    return {
+      ...detectClientEnv({
+        platform: raw.platform || '',
+        desktopVersion: raw.desktopVersion || '',
+        installedIds,
+        enabledIds,
+      }),
+      arch: String(raw.arch || '').trim().toLowerCase(),
+    };
+  }
+
+  async function fetchNativeInfo(id, source, manifest) {
+    let binaries = manifest?.nativeBinaries && Object.keys(manifest.nativeBinaries).length
+      ? manifest.nativeBinaries
+      : null;
+    let loaded = Boolean(binaries);
+    if (!binaries || source === 'local') {
+      try {
+        const res = await host.api(
+          `/app/api/plugins/native/info?id=${encodeURIComponent(id)}&source=${encodeURIComponent(source || 'auto')}`
+        );
+        if (res && typeof res === 'object' && res.binaries && typeof res.binaries === 'object') {
+          binaries = res.binaries;
+          loaded = true;
+        }
+      } catch {
+        // Offline or mocked API without native/info route.
+      }
+    }
+    return { binaries: binaries || {}, loaded };
+  }
+
+  async function confirmInstallIfNeeded({
+    id,
+    name,
+    authorName,
+    icon,
+    manifest,
+    mode = 'install',
+    prevApproved = null,
+    source = 'auto',
+    interactive = true,
+  }) {
+    const env = buildClientEnv({ excludeId: id });
+    const requirements = checkPluginRequirements(manifest, env);
+    let nativeBinary = null;
+    let nativeMissing = false;
+    if (manifest.requiresNative && env.hasDesktopBridge) {
+      const info = await fetchNativeInfo(id, source, manifest);
+      nativeBinary = matchNativeBinaryForPlatform(info.binaries, env.platform, env.arch);
+      if (info.loaded && !nativeBinary) nativeMissing = true;
+    }
+    const reapproval = needsReapproval(prevApproved, manifest, nativeBinary?.sha256 || '');
+    const needsModal = mode === 'install' || !requirements.ok || nativeMissing || reapproval.needed;
+
+    if (!host.requestPluginInstall) {
+      if (!requirements.ok) {
+        return { accepted: false, requirements, nativeBinary, nativeMissing, reapproval };
+      }
+      return {
+        accepted: true,
+        requirements,
+        nativeBinary,
+        nativeMissing,
+        reapproval,
+        approved: prevApproved || null,
+      };
+    }
+
+    if (!needsModal) {
+      return {
+        accepted: true,
+        requirements,
+        nativeBinary,
+        nativeMissing,
+        reapproval,
+        approved: prevApproved,
+      };
+    }
+
+    if (!interactive) {
+      return {
+        accepted: false,
+        deferred: true,
+        requirements,
+        nativeBinary,
+        nativeMissing,
+        reapproval,
+      };
+    }
+
+    const accepted = await host.requestPluginInstall({
+      id,
+      name,
+      authorName,
+      icon,
+      mode,
+      manifest,
+      requirements,
+      addedPermissions: reapproval.addedPermissions,
+      nativeBinary,
+      nativeMissing,
+    });
+    if (!accepted || !requirements.ok || nativeMissing) {
+      return { accepted: false, requirements, nativeBinary, nativeMissing, reapproval };
+    }
+    return {
+      accepted: true,
+      requirements,
+      nativeBinary,
+      nativeMissing,
+      reapproval,
+      approved: {
+        permissions: [...manifest.permissions],
+        nativeSha256: nativeBinary?.sha256 || prevApproved?.nativeSha256 || '',
+        approvedAt: Date.now(),
+      },
+    };
+  }
+
   function buildPluginHandle(meta, rec) {
     const storage = createPluginStorage(meta.id);
+    const manifest = rec.manifest || null;
+    const enforcedPermissions = manifest && !manifest.legacy ? new Set(manifest.permissions) : null;
+    const approvedPermissions =
+      meta.approved && Array.isArray(meta.approved.permissions) ? new Set(meta.approved.permissions) : null;
+    const rawMcp = createPluginMcp(meta.id, host, rec);
+    const mcp = enforcedPermissions && !enforcedPermissions.has('mcp')
+      ? Object.freeze({
+          async register() {
+            throw new Error('нет разрешения плагина: mcp');
+          },
+        })
+      : rawMcp;
     const own = {
       id: meta.id,
       name: meta.name,
       storage,
-      ...pluginServices(meta.id, host, rec.cleanups, rec.managed),
-      mcp: createPluginMcp(meta.id, host, rec),
+      ...pluginServices(meta.id, host, rec.cleanups, rec.managed, { enforcedPermissions, approvedPermissions }),
+      mcp,
       onCleanup(fn) {
         if (typeof fn === 'function') rec.cleanups.add(fn);
         return () => rec.cleanups.delete(fn);
@@ -329,14 +480,19 @@ export function createPluginRuntime(host) {
     return false;
   }
 
-  async function prepareNative(id, rec, interactive) {
+  async function prepareNative(id, rec, interactive, { approvedHash = '', source = 'auto' } = {}) {
     const bridge = globalThis.window?.go?.main?.App;
-    if (!bridge?.PluginStartManaged) {
+    if (!bridge?.PluginStartManaged && !bridge?.PluginInstallManaged) {
       return failActivation(id, rec, bridge?.PluginConnect
         ? 'для установки программы обнови Amadeus до 2.6.0'
         : 'требуется Amadeus для компьютера', true);
     }
-    const token = await bridge.PluginStartManaged(id, 1, interactive);
+    let token = '';
+    if (bridge?.PluginInstallManaged && /^[a-f0-9]{64}$/i.test(approvedHash)) {
+      token = await bridge.PluginInstallManaged(id, 1, approvedHash.toLowerCase(), source || 'auto');
+    } else if (bridge?.PluginStartManaged) {
+      token = await bridge.PluginStartManaged(id, 1, interactive);
+    }
     if (!token) return failActivation(id, rec, 'установка не завершена · нужна программа ' + id, true);
     let closed = false;
     let timer;
@@ -375,7 +531,7 @@ export function createPluginRuntime(host) {
     return true;
   }
 
-  async function runPlugin(id, interactive = false) {
+  async function runPlugin(id, interactive = false, { bootMode = false, approvedNativeHash = '', nativeSource = 'auto' } = {}) {
     const meta = installed.get(id);
     teardownPlugin(id);
     if (!meta || !meta.enabled) {
@@ -390,13 +546,29 @@ export function createPluginRuntime(host) {
       const code = await readLocalCode(id);
       if (active.get(id) !== rec) return false;
       if (typeof code !== 'string' || !code.trim()) throw new Error('код плагина не найден');
-      // Existing localhost installs predate the native dependency directive.
-      rec.requiresNative = id === 'localhost' || /^\/\/ *@amadeus +native\s*$/m.test(code.split('\n', 3).join('\n'));
-      if (rec.requiresNative && !await prepareNative(id, rec, interactive)) return false;
+      const manifest = parsePluginManifest(code, {
+        id,
+        icon: meta.icon || undefined,
+        nativeBinaries: meta.manifest?.nativeBinaries,
+      });
+      rec.manifest = manifest;
+      meta.manifest = serializeManifestMeta(manifest);
+      if (manifest.icon && !meta.icon) meta.icon = manifest.icon;
+      const env = buildClientEnv({ excludeId: id, bootMode });
+      const reqCheck = checkPluginRequirements(manifest, env);
+      if (!reqCheck.ok) {
+        return failActivation(id, rec, reqCheck.reasons[0] || 'не выполнены требования плагина', true);
+      }
+      rec.requiresNative = Boolean(manifest.requiresNative);
+      const effectiveSource = nativeSource !== 'auto' ? nativeSource : meta.localDraft ? 'local' : 'auto';
+      const effectiveHash = approvedNativeHash || meta.approved?.nativeSha256 || '';
+      if (rec.requiresNative && !await prepareNative(id, rec, interactive, { approvedHash: effectiveHash, source: effectiveSource })) {
+        return false;
+      }
       if (active.get(id) !== rec) return false;
       const handle = buildPluginHandle(meta, rec);
       if (typeof window !== 'undefined') window.Amadeus = liveHostProxy;
-      if (/^\s*\/\/ *@amadeus +isolated\s*$/m.test(code.split('\n', 1)[0])) {
+      if (manifest.isolated) {
         await runIsolated(code, handle, rec.cleanups);
       } else {
         const mod = await dynamicImportSource(code, id, importNonce++);
@@ -453,6 +625,10 @@ export function createPluginRuntime(host) {
         id: item.id,
         name: item.name,
         description: item.description || '',
+        icon: item.icon || '',
+        manifest: item.manifest || null,
+        approved: item.approved || null,
+        localDraft: Boolean(item.localDraft),
         authorName: item.authorName || '',
         sha256: item.sha256 || '',
         updatedAt: Number(item.updatedAt || 0),
@@ -460,7 +636,7 @@ export function createPluginRuntime(host) {
       });
     }
     for (const item of installed.values()) {
-      if (item.enabled) void runPlugin(item.id);
+      if (item.enabled) void runPlugin(item.id, false, { bootMode: true });
     }
   }
 
@@ -485,8 +661,81 @@ export function createPluginRuntime(host) {
     }
   }
 
-  async function applyBundleLocally(bundle, { enabled = true, notify = true, interactive = false } = {}) {
+  function teardownDependents(stoppedId) {
+    for (const [pid, rec] of [...active.entries()]) {
+      if (pid === stoppedId) continue;
+      if (Array.isArray(rec.manifest?.requires) && rec.manifest.requires.includes(stoppedId)) {
+        teardownPlugin(pid);
+        issues.set(pid, { message: `требуется включить плагин ${stoppedId}`, setup: true });
+        host.onPluginDeactivated?.(pid);
+      }
+    }
+  }
+
+  async function applyBundleLocally(
+    bundle,
+    { enabled = true, notify = true, interactive = false, approved = undefined, approvedNativeHash = '' } = {}
+  ) {
     if (!bundle?.id || typeof bundle.code !== 'string') return false;
+    const prev = installed.get(bundle.id);
+    const parsedManifest = parsePluginManifest(bundle.code, {
+      id: bundle.id,
+      icon: bundle.icon !== undefined ? bundle.icon : bundle.manifest?.icon ?? prev?.icon ?? undefined,
+      nativeBinaries: bundle.manifest?.nativeBinaries || prev?.manifest?.nativeBinaries,
+    });
+    const manifest = serializeManifestMeta(parsedManifest);
+    const localDraft = Boolean(bundle.localDraft);
+    const source = localDraft ? 'local' : 'auto';
+    let effectiveApproved = approved !== undefined ? approved : prev?.approved || null;
+    let effectiveNativeHash = approvedNativeHash || effectiveApproved?.nativeSha256 || '';
+
+    if (enabled !== false && approved === undefined && host.requestPluginInstall) {
+      const decision = await confirmInstallIfNeeded({
+        id: bundle.id,
+        name: String(bundle.name || bundle.id),
+        authorName: String(bundle.authorName || prev?.authorName || ''),
+        icon: manifest?.icon || '',
+        manifest,
+        mode: prev ? 'update' : 'install',
+        prevApproved: prev?.approved || null,
+        source,
+        interactive,
+      });
+      if (!decision.accepted) {
+        if (decision.deferred) {
+          const saved = await saveLocalCode(bundle.id, bundle.code);
+          if (!saved) return false;
+          installed.set(bundle.id, {
+            id: bundle.id,
+            name: String(bundle.name || bundle.id),
+            description: bundle.description ?? prev?.description ?? '',
+            icon: manifest?.icon || '',
+            manifest,
+            approved: prev?.approved || null,
+            localDraft,
+            authorName: String(bundle.authorName || ''),
+            sha256: String(bundle.sha256 || ''),
+            updatedAt: Number(bundle.updatedAt || Date.now()),
+            enabled: true,
+          });
+          persistIndex();
+          teardownPlugin(bundle.id);
+          const msg = !decision.requirements.ok
+            ? decision.requirements.reasons[0]
+            : decision.nativeMissing
+              ? 'нет сборки нативной программы для этого компьютера'
+              : 'нужно подтвердить разрешения в разделе плагины';
+          issues.set(bundle.id, { message: msg, setup: true });
+          host.draw();
+          if (notify) host.showNotice?.('заверши установку в разделе плагины');
+          return false;
+        }
+        return false;
+      }
+      effectiveApproved = decision.approved;
+      effectiveNativeHash = decision.nativeBinary?.sha256 || effectiveApproved?.nativeSha256 || '';
+    }
+
     const saved = await saveLocalCode(bundle.id, bundle.code);
     if (!saved) {
       host.showNotice?.('не удалось сохранить плагин на устройстве');
@@ -495,7 +744,11 @@ export function createPluginRuntime(host) {
     const nextMeta = {
       id: bundle.id,
       name: String(bundle.name || bundle.id),
-      description: bundle.description ?? installed.get(bundle.id)?.description ?? '',
+      description: bundle.description ?? prev?.description ?? '',
+      icon: manifest?.icon || '',
+      manifest,
+      approved: effectiveApproved,
+      localDraft,
       authorName: String(bundle.authorName || ''),
       sha256: String(bundle.sha256 || ''),
       updatedAt: Number(bundle.updatedAt || Date.now()),
@@ -504,7 +757,9 @@ export function createPluginRuntime(host) {
     issues.delete(bundle.id);
     installed.set(bundle.id, nextMeta);
     persistIndex();
-    const ok = nextMeta.enabled ? await runPlugin(bundle.id, interactive) : (teardownPlugin(bundle.id), host.draw(), true);
+    const ok = nextMeta.enabled
+      ? await runPlugin(bundle.id, interactive, { approvedNativeHash: effectiveNativeHash, nativeSource: source })
+      : (teardownPlugin(bundle.id), teardownDependents(bundle.id), host.draw(), true);
     if (notify && issues.get(bundle.id)?.setup) host.showNotice?.('заверши установку в разделе плагины');
     if (notify && ok) {
       host.showNotice?.(
@@ -523,7 +778,40 @@ export function createPluginRuntime(host) {
       const res = await host.api(`/app/api/plugins/bundle?id=${encodeURIComponent(id)}`);
       if (!res?.plugin?.code) throw new Error('модуль не найден');
       const prev = installed.get(id);
-      if (!await applyBundleLocally(res.plugin, { enabled: prev ? prev.enabled : true, notify: false, interactive: true })) return false;
+      const parsedManifest = parsePluginManifest(res.plugin.code, {
+        id,
+        icon: res.plugin.icon !== undefined ? res.plugin.icon : res.plugin.manifest?.icon,
+        nativeBinaries: res.plugin.manifest?.nativeBinaries,
+      });
+      const manifest = serializeManifestMeta(parsedManifest);
+      const decision = await confirmInstallIfNeeded({
+        id,
+        name: res.plugin.name,
+        authorName: res.plugin.authorName || '',
+        icon: manifest?.icon || res.plugin.icon || '',
+        manifest,
+        mode: prev ? 'update' : 'install',
+        prevApproved: prev?.approved || null,
+        source: 'catalog',
+        interactive: true,
+      });
+      if (!decision.accepted) {
+        if (!decision.requirements.ok && !host.requestPluginInstall) {
+          host.showNotice?.(decision.requirements.reasons[0] || 'не выполнены требования плагина');
+        }
+        return false;
+      }
+      const ok = await applyBundleLocally(
+        { ...res.plugin, manifest, localDraft: false },
+        {
+          enabled: prev ? prev.enabled : true,
+          notify: false,
+          interactive: true,
+          approved: decision.approved,
+          approvedNativeHash: decision.nativeBinary?.sha256 || decision.approved?.nativeSha256 || '',
+        }
+      );
+      if (!ok) return false;
       host.showNotice?.(prev ? `плагин «${res.plugin.name}» обновлён` : `плагин «${res.plugin.name}» установлен`);
       return true;
     } catch (err) {
@@ -538,15 +826,45 @@ export function createPluginRuntime(host) {
   async function setEnabled(pluginId, enabled) {
     const item = installed.get(pluginId);
     if (!item) return false;
-    item.enabled = Boolean(enabled);
-    persistIndex();
-    if (item.enabled) return runPlugin(pluginId, true);
-    else {
-      issues.delete(pluginId);
-      teardownPlugin(pluginId);
-      host.onPluginDeactivated?.(pluginId);
-      host.draw();
+    const wantEnable = Boolean(enabled);
+    if (wantEnable) {
+      let approvedNativeHash = item.approved?.nativeSha256 || '';
+      const source = item.localDraft ? 'local' : 'auto';
+      if (host.requestPluginInstall) {
+        const code = await readLocalCode(pluginId);
+        if (typeof code === 'string' && code.trim()) {
+          const manifest = serializeManifestMeta(parsePluginManifest(code, {
+            id: pluginId,
+            icon: item.icon || undefined,
+            nativeBinaries: item.manifest?.nativeBinaries,
+          }));
+          const decision = await confirmInstallIfNeeded({
+            id: pluginId,
+            name: item.name,
+            authorName: item.authorName || '',
+            icon: manifest?.icon || item.icon || '',
+            manifest,
+            mode: 'review',
+            prevApproved: item.approved || null,
+            source,
+            interactive: true,
+          });
+          if (!decision.accepted) return false;
+          item.approved = decision.approved;
+          approvedNativeHash = decision.nativeBinary?.sha256 || decision.approved?.nativeSha256 || '';
+        }
+      }
+      item.enabled = true;
+      persistIndex();
+      return runPlugin(pluginId, true, { approvedNativeHash, nativeSource: source });
     }
+    item.enabled = false;
+    persistIndex();
+    issues.delete(pluginId);
+    teardownPlugin(pluginId);
+    teardownDependents(pluginId);
+    host.onPluginDeactivated?.(pluginId);
+    host.draw();
     return true;
   }
 
@@ -554,6 +872,7 @@ export function createPluginRuntime(host) {
     const item = installed.get(pluginId);
     if (!item) return false;
     teardownPlugin(pluginId);
+    teardownDependents(pluginId);
     issues.delete(pluginId);
     installed.delete(pluginId);
     persistIndex();
@@ -580,7 +899,13 @@ export function createPluginRuntime(host) {
         if (installed.get(id) !== meta || !code || owner !== host.getOwner()) {
           throw new Error('локальная версия недоступна');
         }
-        Object.assign(request, { name: meta.name, description: meta.description, code, sha256: meta.sha256 });
+        Object.assign(request, {
+          name: meta.name,
+          description: meta.description,
+          ...(meta.icon ? { icon: meta.icon } : {}),
+          code,
+          sha256: meta.sha256,
+        });
       } else {
         if (!row.canUnpublish) return false;
         request.version = row.version;
@@ -632,6 +957,7 @@ export function createPluginRuntime(host) {
     for (const c of state.catalog) {
       if (c?.id) catalogById.set(c.id, c);
     }
+    const env = buildClientEnv();
 
     const rows = [];
     const local = [];
@@ -648,6 +974,9 @@ export function createPluginRuntime(host) {
       );
       const useCatalog = cat && (hasUpdate || cat.sha256 === loc.sha256);
       const localOnly = !cat && state.catalogReady;
+      const manifest = useCatalog ? (cat.manifest || loc.manifest) : (loc.manifest || cat?.manifest || null);
+      const icon = useCatalog ? (cat.icon || cat.manifest?.icon || loc.icon || '') : (loc.icon || cat?.icon || '');
+      const compatibility = manifest ? checkPluginRequirements(manifest, buildClientEnv({ excludeId: loc.id })) : { ok: true, checks: [], reasons: [] };
       (localOnly ? local : rows).push({
         id: loc.id,
         localOnly,
@@ -656,6 +985,9 @@ export function createPluginRuntime(host) {
         canUnpublish: Boolean(cat?.canUnpublish),
         name: cat?.name || loc.name,
         description: useCatalog ? cat.description ?? loc.description : loc.description || cat?.description,
+        icon,
+        manifest,
+        compatibility,
         authorName: cat?.authorName || loc.authorName || 'локально',
         updatedAt: hasUpdate ? cat.updatedAt : loc.updatedAt || cat?.updatedAt || 0,
         saved: true,
@@ -670,12 +1002,17 @@ export function createPluginRuntime(host) {
     const catSorted = [...state.catalog].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
     for (const cat of catSorted) {
       if (!cat?.id || seen.has(cat.id)) continue;
+      const manifest = cat.manifest || null;
+      const compatibility = manifest ? checkPluginRequirements(manifest, env) : { ok: true, checks: [], reasons: [] };
       rows.push({
         id: cat.id,
         version: cat.version,
         canUnpublish: Boolean(cat.canUnpublish),
         name: cat.name,
         description: cat.description,
+        icon: cat.icon || cat.manifest?.icon || '',
+        manifest,
+        compatibility,
         authorName: cat.authorName || '',
         updatedAt: Number(cat.updatedAt || 0),
         installed: false,

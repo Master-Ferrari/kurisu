@@ -131,6 +131,102 @@ function callLegacyChatBridge(args = {}, reqTimeout = 25_000, opts = {}) {
   return callHttpJson(LEGACY_API_URL, LEGACY_TOKEN, args, reqTimeout, opts);
 }
 
+async function callPluginNativeUploadBridge(args = {}, { signal = null } = {}) {
+  if (!LEGACY_API_URL || !LEGACY_TOKEN) {
+    return { ok: false, error: "Amadeus chat bridge is not configured" };
+  }
+  const id = String(args.id || "").trim().toLowerCase();
+  const target = String(args.target || "").trim().toLowerCase();
+  const scope = args.scope === "catalog" ? "catalog" : "local";
+  if (!id || !target) {
+    return { ok: false, error: "Укажи id плагина и target (windows-amd64, darwin-amd64 или darwin-arm64)" };
+  }
+  let bytes;
+  const maxBytes = 32 * 1024 * 1024;
+  if (typeof args.filePath === "string" && args.filePath.trim()) {
+    try {
+      const st = await fs.stat(args.filePath.trim());
+      if (!st.isFile()) return { ok: false, error: "filePath должен указывать на обычный файл" };
+      if (st.size < 1 || st.size > maxBytes) {
+        return { ok: false, error: "размер нативного файла должен быть от 1 байта до 32 МиБ" };
+      }
+      bytes = await fs.readFile(args.filePath.trim());
+    } catch (err) {
+      return { ok: false, error: `не удалось прочитать filePath: ${err?.message || err}` };
+    }
+  } else if (typeof args.contentBase64 === "string" && args.contentBase64.trim()) {
+    const clean = args.contentBase64.replace(/\s+/g, "");
+    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(clean) || clean.length % 4 !== 0) {
+      return { ok: false, error: "некорректный base64 в contentBase64" };
+    }
+    bytes = Buffer.from(clean, "base64");
+    if (bytes.length < 1 || bytes.length > maxBytes) {
+      return { ok: false, error: "размер нативного файла должен быть от 1 байта до 32 МиБ" };
+    }
+  } else {
+    return { ok: false, error: "Передай filePath (путь к собранному файлу) или contentBase64" };
+  }
+
+  let urlObj;
+  try {
+    urlObj = new URL(LEGACY_API_URL);
+    urlObj.pathname = "/internal/plugin-native-upload";
+    urlObj.searchParams.set("id", id);
+    urlObj.searchParams.set("target", target);
+    urlObj.searchParams.set("scope", scope);
+  } catch {
+    return { ok: false, error: `Invalid API URL: ${LEGACY_API_URL}` };
+  }
+
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve({ ok: false, aborted: true, error: "Request cancelled" });
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+      resolve(val);
+    };
+    const req = http.request(
+      {
+        hostname: urlObj.hostname,
+        port: Number(urlObj.port || 80),
+        path: urlObj.pathname + urlObj.search,
+        method: "POST",
+        headers: {
+          "content-type": "application/octet-stream",
+          "content-length": bytes.length,
+          authorization: `Bearer ${LEGACY_TOKEN}`,
+        },
+        timeout: 90_000,
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          const text = Buffer.concat(chunks).toString("utf8");
+          try {
+            finish(JSON.parse(text));
+          } catch {
+            finish({ ok: false, error: `Invalid response (${res.statusCode})` });
+          }
+        });
+      }
+    );
+    const onAbort = () => {
+      req.destroy(new Error("Request cancelled"));
+      finish({ ok: false, aborted: true, error: "Request cancelled" });
+    };
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
+    req.on("timeout", () => {
+      req.destroy(new Error("Upload timeout"));
+      finish({ ok: false, error: "Upload timeout" });
+    });
+    req.on("error", (err) => finish({ ok: false, error: `Bridge unavailable: ${err.message}` }));
+    req.end(bytes);
+  });
+}
+
 const STATIC_CLIENT_SOURCE_FILES = [
   "app.js",
   "console/index.html",
@@ -167,6 +263,7 @@ const STATIC_CLIENT_SOURCE_FILES = [
   "modules/pc-approval.js",
   "modules/plugin-access.js",
   "modules/plugin-local.js",
+  "modules/plugin-manifest.js",
   "modules/plugin-mcp.js",
   "modules/plugin-runtime.js",
   "modules/plugin-services.js",
@@ -1111,6 +1208,7 @@ const LOCAL_PLUGIN_FIELDS = {
   id: { type: "string", description: "Plugin slug id (2..40 chars: a-z, 0-9, -, _)." },
   name: { type: "string", description: "Display name (lowercase; proper nouns Amadeus and Kurisu allowed, no parentheses or brackets)." },
   description: { type: "string", maxLength: 2000, description: "Plain text for the plugin browser. Lowercase (Amadeus and Kurisu allowed), no brackets. Omit on updates to keep the description." },
+  icon: { type: "string", maxLength: 98304, description: "Optional cover icon as data:image/(png|jpeg|webp);base64,... (max 96 KB)." },
   enabled: { type: "boolean", description: "Whether the plugin is active after applying (default true)." },
 };
 
@@ -1172,8 +1270,35 @@ const PLUGIN_TOOLS = [
         id: { type: "string", description: "Plugin slug id (2..40 chars: a-z, 0-9, -, _)." },
         name: { type: "string", description: "Display name (lowercase; proper nouns Amadeus and Kurisu allowed, no parentheses or brackets)." },
         description: { type: "string", maxLength: 2000, description: "Plain text for the plugin browser. Explain what the plugin does and how to use it. Lowercase (Amadeus and Kurisu allowed), no brackets. Omit on updates to keep the description." },
-        code: { type: "string", description: "Full ES module JS code." },
+        icon: { type: "string", maxLength: 98304, description: "Optional cover icon as data:image/(png|jpeg|webp);base64,... (max 96 KB). Omit on updates to keep existing icon, or pass empty string to reset." },
+        code: { type: "string", description: "Full ES module JS code (with @amadeus manifest directives at top)." },
         apply: { type: "boolean", description: "Also apply the published version on the user's current client device (default true)." },
+      },
+    },
+  },
+  {
+    name: "upload_plugin_native",
+    description:
+      "Upload a compiled native helper executable (<= 32 MiB) for a managed native plugin without SSH. Stored for the author's local testing by default and automatically promoted to the shared catalog on publish_plugin.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      required: ["id", "target"],
+      additionalProperties: false,
+      properties: {
+        id: { type: "string", description: "Plugin slug id (2..40 chars: a-z, 0-9, -, _)." },
+        target: {
+          type: "string",
+          enum: ["windows-amd64", "darwin-amd64", "darwin-arm64"],
+          description: "Target OS/architecture of the compiled native helper binary.",
+        },
+        filePath: { type: "string", description: "Path to the compiled binary file accessible in this workspace (preferred over contentBase64)." },
+        contentBase64: { type: "string", description: "Base64-encoded binary contents (alternative to filePath)." },
+        scope: {
+          type: "string",
+          enum: ["local", "catalog"],
+          description: "Upload target: 'local' (default, author draft; auto-promoted on publish_plugin) or 'catalog' (update an already published plugin directly).",
+        },
       },
     },
   },
@@ -1532,6 +1657,8 @@ rl.on("line", (line) => {
           } else if (name === "search_client_code" && !Array.isArray(payload?.matches) && payload?.ok !== false) {
             payload = await fallbackSearchClientCode(args.query, typeof args.path === "string" ? args.path : ".");
           }
+        } else if (name === "upload_plugin_native") {
+          payload = await callPluginNativeUploadBridge(args, { signal: reqAc.signal });
         } else if (
           name === "get_chat_info" ||
           name === "list_models" ||

@@ -35,16 +35,18 @@ test('SQL is confined to one account and database, with atomic quotas', async t 
   assert.equal(concurrent.find(r => r.status === 'rejected').reason.status, 507);
 });
 
-test('plugin services pin account, clean up IPC and warn once per threshold', async t => {
-  const prev = globalThis.window;
-  t.after(() => { if (prev === undefined) delete globalThis.window; else globalThis.window = prev; });
+test('plugin services pin account, require managed native and warn once per threshold', async () => {
   const notices = [], cleanups = new Set();
   let owner = '42', bytes = 80, closed = false;
-  globalThis.window = { go: { main: { App: {
-    PluginConnect: async (id, v) => { assert.equal(id, 'notes'); assert.equal(v, 1); return 'session'; },
-    PluginCall: async (key, method, params) => { assert.equal(key, 'session'); return params; },
-    PluginClose: () => { closed = true; },
-  } } } };
+  const managed = Object.freeze({
+    version: 1,
+    async call(method, params = {}) {
+      if (closed) throw new Error('соединение закрыто');
+      return params;
+    },
+    async close() { closed = true; },
+  });
+  cleanups.add(() => { closed = true; });
   const { native, db } = pluginServices('notes', {
     getOwner: () => owner,
     showNotice: msg => notices.push(msg),
@@ -55,7 +57,7 @@ test('plugin services pin account, clean up IPC and warn once per threshold', as
       if (req.action === 'revision') return { revision: bytes };
       return { rows: [], usage: { bytes, limit: 100, revision: bytes } };
     },
-  }, cleanups);
+  }, cleanups, managed);
   await db.cloud.query('select 1');
   await db.cloud.usage();
   let events = 0;
@@ -70,6 +72,9 @@ test('plugin services pin account, clean up IPC and warn once per threshold', as
   await assert.rejects(native.connect('other'));
   const conn = await native.connect();
   assert.deepEqual(await conn.call('ping', { ok: true }), { ok: true });
+  const unmanaged = pluginServices('notes', { getOwner: () => owner }, new Set());
+  assert.equal(unmanaged.native.available, false);
+  await assert.rejects(unmanaged.native.connect());
   owner = '43';
   await assert.rejects(db.cloud.usage());
   owner = '42';

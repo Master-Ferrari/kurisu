@@ -1,4 +1,4 @@
-import { pluginAccount } from './plugin-account.js';
+import { pluginAccount } from './plugin-account.js?v=manifest1';
 import { createWebviewApi } from './plugin-webview.js';
 import { createLocalDb } from './plugin-local.js';
 
@@ -82,7 +82,13 @@ function database(send, check, cleanups, notice) {
   });
 }
 
-export function pluginServices(id, host, cleanups, managed = null) {
+export function pluginServices(
+  id,
+  host,
+  cleanups,
+  managed = null,
+  { enforcedPermissions = null, approvedPermissions = null } = {}
+) {
   const owner = String(host.getOwner?.() || '');
   const controller = new AbortController();
   cleanups.add(() => controller.abort());
@@ -92,53 +98,45 @@ export function pluginServices(id, host, cleanups, managed = null) {
       throw new Error('нет активной сессии плагина');
     }
   }
-  const local = createLocalDb([owner, id], cleanups, check);
-  const remote = url => async request => {
+  function checkPerm(scope) {
+    check();
+    if (enforcedPermissions && !enforcedPermissions.has(scope)) {
+      throw new Error('нет разрешения плагина: ' + scope);
+    }
+  }
+  const local = createLocalDb([owner, id], cleanups, () => checkPerm('db.local'));
+  const remote = (url, perm) => async request => {
+    checkPerm(perm);
     const response = await host.api(url, {
       method: 'POST', signal: controller.signal, body: JSON.stringify({ owner, id, ...request }),
     });
     return request.action === 'usage' ? response.usage : response;
   };
-  const make = (send, label) => database(send, check, cleanups,
+  const make = (send, label, perm) => database(send, () => checkPerm(perm), cleanups,
     msg => host.showNotice?.(id + ' · ' + label + ' · ' + msg, 10000));
-  const bridge = globalThis.window?.go?.main?.App;
+  const rawWebview = createWebviewApi(id, cleanups, () => checkPerm('webview'));
+  const webview = enforcedPermissions && !enforcedPermissions.has('webview')
+    ? Object.freeze({
+        available: false,
+        async create() { throw new Error('нет разрешения плагина: webview'); },
+      })
+    : rawWebview;
   const native = Object.freeze({
-    available: Boolean(managed || bridge?.PluginConnect),
+    available: Boolean(managed && (!enforcedPermissions || enforcedPermissions.has('native'))),
     async connect(name = id) {
-      check();
+      checkPerm('native');
       if (name !== id) throw new Error('неверный идентификатор плагина');
-      if (managed) return managed;
-      if (!bridge?.PluginConnect) throw new Error('нужен Amadeus для компьютера версии 2.4.0 или новее');
-      const token = await bridge.PluginConnect(id, 1);
-      let closed = false;
-      const close = async () => {
-        if (closed) return;
-        closed = true;
-        cleanups.delete(dispose);
-        await bridge.PluginClose(token);
-      };
-      const dispose = () => { void close().catch(console.error); };
-      try { check(); } catch (err) { dispose(); throw err; }
-      cleanups.add(dispose);
-      return Object.freeze({
-        version: 1, close,
-        async call(method, params = {}) {
-          check();
-          if (closed) throw new Error('соединение закрыто');
-          const result = await bridge.PluginCall(token, method, JSON.stringify(params));
-          check();
-          return JSON.parse(result);
-        },
-      });
+      if (!managed) throw new Error('нативная программа не подключена · добавь разрешение native в манифест плагина');
+      return managed;
     },
   });
   return {
-    ...pluginAccount(id, owner, host, check, controller.signal),
-    webview: createWebviewApi(id, cleanups, check),
+    ...pluginAccount(id, owner, host, check, controller.signal, { enforcedPermissions, approvedPermissions }),
+    webview,
     db: Object.freeze({
-      local: make(local, 'устройство'),
-      cloud: make(remote('/app/api/plugins/db'), 'облако'),
-      shared: make(remote('/app/api/plugins/db/shared'), 'общая база'),
+      local: make(local, 'устройство', 'db.local'),
+      cloud: make(remote('/app/api/plugins/db', 'db.cloud'), 'облако', 'db.cloud'),
+      shared: make(remote('/app/api/plugins/db/shared', 'db.shared'), 'общая база', 'db.shared'),
     }),
     native,
   };

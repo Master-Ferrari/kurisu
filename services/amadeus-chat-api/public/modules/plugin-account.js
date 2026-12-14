@@ -16,10 +16,17 @@ function dialogInfo({ key, title, engine, model, createdAt, updatedAt, pinned, u
   return { key, title, engine, model, createdAt, updatedAt, pinned, unread, hasActiveRun };
 }
 
-export function pluginAccount(id, owner, host, check, signal) {
+export function pluginAccount(id, owner, host, check, signal, { enforcedPermissions = null, approvedPermissions = null } = {}) {
   const grants = new Map();
   async function allow(scope, detail = '') {
     check();
+    if (enforcedPermissions && !enforcedPermissions.has(scope)) {
+      throw new Error('нет разрешения плагина: ' + scope);
+    }
+    if (approvedPermissions) {
+      if (!approvedPermissions.has(scope)) throw new Error('доступ плагина запрещён');
+      return;
+    }
     // Concurrent calls share one prompt, except sends which always need fresh consent.
     let pending = grants.get(scope);
     if (!pending) {

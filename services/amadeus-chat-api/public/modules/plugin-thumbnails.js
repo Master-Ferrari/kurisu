@@ -49,8 +49,13 @@ function emblem(id) {
     `<path fill="white" d="${pixels}"/>`];
 }
 
+const CUSTOM_ICON_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
+
 const cache = new Map();
-export function pluginThumbnail(id) {
+export function pluginThumbnail(id, customIcon = '') {
+  if (typeof customIcon === 'string' && customIcon.length <= 96 * 1024 && CUSTOM_ICON_RE.test(customIcon)) {
+    return customIcon;
+  }
   if (cache.has(id)) return cache.get(id);
   const [dark, mid, light, subject] = covers.get(id) || emblem(id);
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="200" height="96" viewBox="0 0 200 96">

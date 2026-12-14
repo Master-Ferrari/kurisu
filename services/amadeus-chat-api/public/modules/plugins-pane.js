@@ -1,14 +1,16 @@
 import { fitText, textWidth, wrapWords } from '../framemono/grid.js';
 import { PALETTE } from './constants.js';
-import { pluginThumbnail } from './plugin-thumbnails.js';
+import { pluginThumbnail } from './plugin-thumbnails.js?v=manifest1';
 import { formatDateTimeFull } from './formatters.js';
+import { formatPlatformName } from './plugin-manifest.js?v=manifest1';
 import { actionButton } from './ui-actions.js';
 
 export const PLUGIN_AGENT_PROMPT = [
   'для создания и доработки клиентских плагинов Amadeus используй встроенный MCP-сервер `plugins`:',
-  '- `read_plugin_guide` — сначала изучи веб-справку (вики) интерфейса FrameMono и Amadeus, API `window.Amadeus` и правила публикации и по возможности следуй её принципам;',
+  '- `read_plugin_guide` — сначала изучи веб-справку (вики) интерфейса FrameMono и Amadeus, манифест разрешений/требований/обложек, API `window.Amadeus` и правила публикации;',
   '- `list_client_files` / `read_client_file` / `search_client_code` — чтение и поиск по исходникам клиента (`public/`);',
-  '- `list_plugins` — список опубликованных плагинов (с `id` вернёт исходный JS-код);',
+  '- `list_plugins` — список опубликованных плагинов (с `id` вернёт исходный JS-код и манифест);',
+  '- `upload_plugin_native` — загрузить нативный исполняемый файл без SSH для управляемого плагина;',
   '- `install_local_plugin` — установить код только на моё устройство для отладки без публикации;',
   '- `apply_plugin` — применить JS-плагин или установить его из каталога по id;',
   '- `publish_plugin` — опубликовать или обновить плагин на общей площадке (только по моей просьбе);',
@@ -36,14 +38,15 @@ function pluginCard(items, row, buttons, top, width, expanded, prompt) {
   };
   items.push(box, {
     id: `plg-thumb-${id}`, type: 'image', x: left, y: first,
-    width: imageW, height: imageH, src: pluginThumbnail(id), fit: 'cover', label: row.name,
+    width: imageW, height: imageH, src: pluginThumbnail(id, row.icon), fit: 'cover', label: row.name,
   });
 
   const text = (key, x, y, w, value, color) => items.push({
     id: `plg-${key}-${id}`, type: 'text', x, y, width: w, text: fitText(value, w, true), color,
   });
+  const incompatible = Boolean(row.compatibility && !row.compatibility.ok);
   const state = row.issue ? 'не готов' : row.starting ? 'запуск' : row.hasUpdate ? 'есть обновление'
-    : row.enabled ? 'включён' : row.saved || row.installed ? 'выключен' : '';
+    : row.enabled ? 'включён' : row.saved || row.installed ? 'выключен' : incompatible ? 'недоступен' : '';
   const status = state ? '  · ' + state : '';
   const room = infoW - textWidth(row.name);
   const suffix = !compact && room >= textWidth(status) ? status : '';
@@ -118,10 +121,28 @@ function pluginCard(items, row, buttons, top, width, expanded, prompt) {
   });
   if (!prompt && row.issue) {
     lines('issue', (row.issue.setup ? 'не готов · ' : 'ошибка запуска · ') + row.issue.message, PALETTE.muted);
+  } else if (!prompt && incompatible && row.compatibility.reasons?.[0]) {
+    lines('compat', 'не подходит · ' + row.compatibility.reasons[0], PALETTE.muted);
   }
   if (expanded && !side && !prompt) {
     box.dividers.push(y++ - top);
     lines('description', description, PALETTE.foreground);
+  }
+  if (expanded && !prompt && row.manifest) {
+    const m = row.manifest;
+    const summaryParts = [];
+    if (Array.isArray(m.platforms) && m.platforms.length) {
+      summaryParts.push('платформы: ' + m.platforms.map(formatPlatformName).join(', '));
+    }
+    if (Array.isArray(m.requires) && m.requires.length) {
+      summaryParts.push('зависимости: ' + m.requires.join(', '));
+    }
+    if (Array.isArray(m.permissions) && m.permissions.length) {
+      summaryParts.push('разрешения: ' + m.permissions.join(', '));
+    }
+    if (summaryParts.length) {
+      lines('manifest', summaryParts.join(' · '), PALETTE.muted);
+    }
   }
   box.height = y - top + 1;
   return y + 1;
