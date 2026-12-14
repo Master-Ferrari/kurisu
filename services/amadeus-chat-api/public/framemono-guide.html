@@ -309,7 +309,7 @@ const state = {
   files: false, modal: false, deleted: false, short: false, few: false,
   draft: '', model: 'быстрая', tick: 0,
   compact:false, open:true, more:false, search:false, query:'',
-  action: '', code: false, codeRatio:null, theme:0, font:MONO_FONTS.findIndex(f=>f.id==='jetbrains-mono'), gap:0
+  action: '', code: false, codeRatio:null, theme:0, font:MONO_FONTS.findIndex(f=>f.id==='jetbrains-mono'), gap:2
 };
 let p, view, chapter, W, H, items, serial;
 const text = (x,y,value,color=p.foreground,extra={}) =>
@@ -713,9 +713,11 @@ function overlay(id) {
 }
 function draw() {
   const c = chapters[chapter];
-  const cw = innerWidth < 480 ? Math.min(8,Math.max(5,Math.floor(innerWidth/34))) : 9;
-  const ch = cw<=8 ? 17 : 19;
-  const size = cw<=8 ? Math.min(13,cw*2) : 15;
+  const scale = 1.15;
+  const baseWidth = innerWidth < 480 ? Math.min(8,Math.max(5,Math.floor(innerWidth/scale/34))) : 9;
+  const cw = baseWidth * scale;
+  const ch = (baseWidth<=8 ? 17 : 19) * scale;
+  const size = (baseWidth<=8 ? Math.min(13,baseWidth*2) : 15) * scale;
   const rows = Math.floor(innerHeight/ch);
   W = Math.min(114,Math.max(34,Math.floor(document.body.clientWidth/cw)-2));
   const side = W >= 92;
@@ -786,13 +788,9 @@ function draw() {
   paragraph(c.actual);
   paragraph(c.source,p.muted);
   y++;
-  const next=(chapter+1)%chapters.length;
   const codeText=state.code?'скрыть код':'показать код';
-  const nextLabel=next===0?'к началу':'далее · '+chapters[next].name;
-  const nextText=textWidth(codeText)+textWidth(nextLabel)+11<=width ? nextLabel : next===0?'к началу':'далее';
   const bottom=top+height-1;
-  const nextX=W-textWidth(nextText)-4;
-  const codeX=nextX-5-textWidth(codeText);
+  const codeX=W-textWidth(codeText)-4;
   const reading = {id:'reading',type:'scroll',x:panel+1,y:top+1,width:width-1,
     height:height-2,contentRows:y,items,label:c.title};
   items=shell;
@@ -820,8 +818,6 @@ function draw() {
          items:lines.map((line,i)=>text(1,i,line))});
   }
   add(button('code',codeX,bottom,codeText,flip('code')),
-      text(nextX-3,bottom,' · ',p.muted),
-      button('next',nextX,bottom,nextText,()=>go(next),{label:nextLabel}),
       ...footer(H-1));
   const family=fontFamily();
   if(!view) view=new FrameMono({columns:W,rows:H,cellWidth:cw,cellHeight:ch,fontSize:size,
