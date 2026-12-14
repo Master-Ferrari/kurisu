@@ -1091,6 +1091,46 @@ export function buildMessageItems(ctx, innerW, viewH) {
           if (sz && szX + szW <= szLimit) {
             items.push({ id: `mfs-${idx}-${fIdx}`, type: 'text', x: szX, y, width: Math.max(1, szW), text: sz, color: PALETTE.dim });
           }
+        } else if (f.kind === 'video' && f.url) {
+          if (!alignRight) items.push({ id: `mfr-${idx}-${fIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
+          const dlTxt = '[↓ скачать]';
+          const dlW = textWidth(dlTxt);
+          const availRowW = alignRight ? bodyW : contentW;
+          const nameBudget = Math.max(10, availRowW - dlW - 9);
+          const prevTxt = `[▶ ${fitText(f.name || 'video.mp4', nameBudget, true)}]`;
+          const prevW = textWidth(prevTxt);
+          const szW = sz ? textWidth(sz) : 0;
+          const totalRowW = prevW + 1 + dlW + (szW && prevW + 1 + dlW + 1 + szW <= availRowW ? 1 + szW : 0);
+          const rowStartX = alignRight ? Math.max(1, rightRailX - 1 - totalRowW) : 3;
+          if (alignRight && totalRowW > rightBubbleMaxW) rightBubbleMaxW = totalRowW;
+          items.push(
+            {
+              id: `mfv-${idx}-${fIdx}`,
+              type: 'button',
+              x: rowStartX,
+              y,
+              text: prevTxt,
+              label: `открыть видео ${f.name}`,
+              onActivate: () => {
+                state.modal = { kind: 'media-preview', file: f };
+                draw();
+              },
+            },
+            {
+              id: `mfd-${idx}-${fIdx}`,
+              type: 'button',
+              x: rowStartX + prevW + 1,
+              y,
+              text: dlTxt,
+              label: `скачать ${f.name}`,
+              onActivate: () => downloadMediaFile(f),
+            }
+          );
+          const szX = rowStartX + prevW + 1 + dlW + 1;
+          const szLimit = alignRight ? rightRailX - 1 : innerW;
+          if (sz && szX + szW <= szLimit) {
+            items.push({ id: `mfs-${idx}-${fIdx}`, type: 'text', x: szX, y, width: Math.max(1, szW), text: sz, color: PALETTE.dim });
+          }
         } else {
           if (!alignRight) items.push({ id: `mfr-${idx}-${fIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
           const icon = f.kind === 'audio' ? '♪' : f.kind === 'video' ? '▶' : '≡';

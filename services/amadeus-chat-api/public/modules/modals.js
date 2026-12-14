@@ -41,6 +41,7 @@ import { buildSubagentsModal } from './subagents-modal.js?v=1.0.2';
 import { buildProjectsOrConvModal, PERMISSION_MODES, permissionModeOf } from './projects-modals.js?v=3.0.17';
 import { buildMcpModal, formatMcpBadge } from './mcp-modal.js?v=3.0.2';
 import { splitHelpItems } from './help.js';
+import { isVideoMedia } from './media-clipboard.js?v=1.0.0';
 
 /**
  * Shared chat-settings form used BOTH in the `chat-settings` modal overlay ("настройки диалога")
@@ -423,6 +424,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     openMarkdownArtifactModal,
     openCloudLocationInStorage,
     downloadMediaFile,
+    copyMediaFile,
     deleteArtifactById,
     deleteStorageItem,
     loadStorageDir,
@@ -810,17 +812,19 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     ];
 
     if (isMedia) {
+      const isVideo = isVideoMedia({ ...a, url: previewUrl });
       items.push({
         id: 'ad-media',
-        type: a.kind === 'video' ? 'video' : 'image',
+        type: isVideo ? 'video' : 'image',
         x: 3,
         y: 4,
         width: w - 6,
         height: h - 7,
         src: previewUrl,
         fit: 'contain',
-        controls: a.kind === 'video',
+        controls: isVideo,
         muted: false,
+        ...(isVideo ? { preload: 'auto' } : {}),
         label: a.name || 'файл',
         bg: PALETTE.background,
       });
@@ -885,15 +889,38 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
 
     const by = h - 2;
     let bx = 3;
-    const addActionBtn = (id, text, onActivate, intent) => {
+    const addActionBtn = (id, text, onActivate, intent, extra = null) => {
       const bw = textWidth(text);
       if (bx + bw > w - 3) return;
-      items.push({ id, type: 'button', x: bx, y: by, text, ...(intent ? { intent } : {}), onActivate });
+      items.push({ id, type: 'button', x: bx, y: by, text, ...(intent ? { intent } : {}), ...(extra || {}), onActivate });
       bx += bw + 2;
     };
 
     if (/\.(?:md|markdown)$/i.test(a.name || '') && previewUrl) {
       addActionBtn('ad-mdview', '[markdown]', () => openMarkdownArtifactModal({ ...a, url: previewUrl, downloadUrl: dlUrl }));
+    }
+    if (isMedia && copyMediaFile) {
+      const isVideo = isVideoMedia({ ...a, url: previewUrl });
+      const copyKey = `media:${previewUrl}`;
+      const isCopying = state.copyingMediaKey === copyKey;
+      const isCopied = state.copiedCodeKey === copyKey;
+      const copyText = isCopying
+        ? '[копирование…]'
+        : isCopied
+          ? '[скопировано]'
+          : isVideo
+            ? '[копировать кадр]'
+            : '[копировать]';
+      addActionBtn(
+        'ad-cp',
+        copyText,
+        () => copyMediaFile({ ...a, url: previewUrl, downloadUrl: dlUrl }, { nodeId: 'ad-media', copyKey }),
+        null,
+        {
+          disabled: isCopying,
+          label: isVideo ? 'скопировать текущий кадр в буфер' : 'скопировать изображение в буфер',
+        }
+      );
     }
     if (isPreviewableText && m.textPreview?.loaded && m.textPreview.text) {
       addActionBtn('ad-cp', '[копировать]', () => {
@@ -1032,11 +1059,80 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
 
   if (m.kind === 'media-preview' && m.file) {
     const f = m.file;
+    const isVideo = isVideoMedia(f);
+    const mediaNodeId = isVideo ? 'mp-video' : 'mp-img';
+    const fallbackLabel = isVideo ? 'видео' : 'изображение';
     const w = Math.max(36, Math.min(state.cols - 4, 86));
     const h = Math.max(16, Math.min(state.rows - 4, 34));
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
     const sz = formatBytes(f.size);
+    const items = [
+      { id: 'mp-box', type: 'box', x: 0, y: 0, width: w, height: h, title: fitText(f.name || fallbackLabel, w - 10, true), color: PALETTE.muted },
+      modalCloseBtn('mp-close', w),
+      {
+        id: mediaNodeId,
+        type: isVideo ? 'video' : 'image',
+        x: 2,
+        y: 2,
+        width: w - 4,
+        height: h - 5,
+        src: f.url,
+        fit: 'contain',
+        ...(isVideo ? { controls: true, muted: false, preload: 'auto' } : {}),
+        label: f.name || fallbackLabel,
+        bg: PALETTE.background,
+      },
+    ];
+    let bx = 3;
+    const by = h - 2;
+    if (copyMediaFile && f.url) {
+      const copyKey = `media:${f.url}`;
+      const isCopying = state.copyingMediaKey === copyKey;
+      const isCopied = state.copiedCodeKey === copyKey;
+      const copyText = isCopying
+        ? '[копирование…]'
+        : isCopied
+          ? '[скопировано]'
+          : isVideo
+            ? '[копировать кадр]'
+            : '[копировать]';
+      const cpW = textWidth(copyText);
+      if (bx + cpW <= w - 3) {
+        items.push({
+          id: 'mp-cp',
+          type: 'button',
+          x: bx,
+          y: by,
+          text: copyText,
+          disabled: isCopying,
+          label: isVideo ? 'скопировать текущий кадр в буфер' : 'скопировать изображение в буфер',
+          onActivate: () => copyMediaFile(f, { nodeId: mediaNodeId, copyKey }),
+        });
+        bx += cpW + 2;
+      }
+    }
+    const dlText = '[↓ скачать]';
+    const dlW = textWidth(dlText);
+    if (bx + dlW <= w - 3) {
+      items.push({
+        id: 'mp-dl',
+        type: 'button',
+        x: bx,
+        y: by,
+        text: dlText,
+        label: `скачать ${f.name || 'файл'}`,
+        onActivate: () => downloadMediaFile(f),
+      });
+      bx += dlW + 2;
+    }
+    if (sz) {
+      const szW = textWidth(sz);
+      const szX = w - szW - 3;
+      if (szX >= bx) {
+        items.push({ id: 'mp-sz', type: 'text', x: szX, y: by, width: szW, text: sz, color: PALETTE.muted });
+      }
+    }
     return {
       id: 'modal-overlay',
       type: 'overlay',
@@ -1044,34 +1140,9 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       y,
       width: w,
       height: h,
-      label: f.name || 'изображение',
+      label: f.name || fallbackLabel,
       onDismiss: () => { state.modal = null; draw(); },
-      items: [
-        { id: 'mp-box', type: 'box', x: 0, y: 0, width: w, height: h, title: fitText(f.name || 'изображение', w - 10, true), color: PALETTE.muted },
-        modalCloseBtn('mp-close', w),
-        {
-          id: 'mp-img',
-          type: 'image',
-          x: 2,
-          y: 2,
-          width: w - 4,
-          height: h - 5,
-          src: f.url,
-          label: f.name || 'изображение',
-          bg: PALETTE.background,
-        },
-        {
-          id: 'mp-dl',
-          type: 'button',
-          x: 3,
-          y: h - 2,
-          text: '[↓ скачать файл]',
-          onActivate: () => downloadMediaFile(f),
-        },
-        ...(sz
-          ? [{ id: 'mp-sz', type: 'text', x: w - textWidth(sz) - 3, y: h - 2, width: textWidth(sz), text: sz, color: PALETTE.muted }]
-          : []),
-      ],
+      items,
     };
   }
 

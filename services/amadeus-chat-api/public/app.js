@@ -68,7 +68,8 @@ import {
   removeConsoleFavorite,
 } from './modules/console-favorites.js';
 import { setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.8';
-import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.18';
+import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.19';
+import { copyMediaToClipboard, isVideoMedia } from './modules/media-clipboard.js?v=1.0.0';
 import { createSpeechPlayer } from './modules/speech.js';
 import { createAudioHistogram, createDatamoshRadio } from './modules/radio.js?v=1.0.4';
 import { syncDescriptions } from './modules/mcp-description-sync.js';
@@ -85,7 +86,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.41';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.42';
 import { formatSubagentsBarRuns } from './modules/subagents-modal.js?v=1.0.2';
 import { createClientLogs } from './modules/client-logs.js';
 import { createPluginRuntime } from './modules/plugin-runtime.js?v=account1';
@@ -1527,6 +1528,53 @@ function copyPluginPrompt(text) {
   }, 1600);
 }
 
+async function copyMediaFile(file, { nodeId = '', copyKey = '' } = {}) {
+  const url = String(file?.url || '').trim();
+  if (!url) return false;
+  const key = copyKey || `media:${url}`;
+  if (state.copyingMediaKey === key) return false;
+  const mediaEl = nodeId ? frame.getNode(nodeId)?.el || null : null;
+  state.copyingMediaKey = key;
+  // Invoke clipboard.write synchronously inside the user gesture before redraw/await.
+  const copyPromise = copyMediaToClipboard(file, { mediaEl });
+  draw();
+  try {
+    const res = await copyPromise;
+    if (res.ok) {
+      state.copiedCodeKey = key;
+      const msg =
+        res.kind === 'video-frame'
+          ? 'кадр видео скопирован'
+          : res.kind === 'gif'
+            ? 'gif скопирован'
+            : res.kind === 'gif-frame'
+              ? 'кадр gif скопирован'
+              : 'изображение скопировано';
+      showNotice(msg);
+      setTimeout(() => {
+        if (state.copiedCodeKey === key) {
+          state.copiedCodeKey = null;
+          draw();
+        }
+      }, 1600);
+      return true;
+    }
+    const failMsg =
+      res.reason === 'unsupported'
+        ? 'буфер обмена недоступен'
+        : res.kind === 'video-frame'
+          ? 'не удалось скопировать кадр'
+          : 'не удалось скопировать изображение';
+    showNotice(failMsg);
+    return false;
+  } finally {
+    if (state.copyingMediaKey === key) {
+      state.copyingMediaKey = null;
+    }
+    draw();
+  }
+}
+
 function openNewDialogModal(opts = {}) {
   const projectId = opts.projectId !== undefined ? String(opts.projectId || '') : '';
   const proj = projectId ? (state.projects || []).find((p) => p.id === projectId) : null;
@@ -2839,6 +2887,7 @@ function getUiCtx(pane = state) {
     openMarkdownArtifactModal,
     openCloudLocationInStorage,
     downloadMediaFile,
+    copyMediaFile,
     deleteArtifactById,
     deleteStorageItem,
     copyCode,
@@ -5580,6 +5629,33 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     moveComposerLines(e.target, e.key === 'ArrowUp');
     return;
+  }
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && !e.isComposing && (e.code === 'KeyC' || e.key.toLowerCase() === 'c')) {
+    const selText = window.getSelection?.()?.toString() || '';
+    const activeTag = String(document.activeElement?.tagName || '').toUpperCase();
+    if (!selText && activeTag !== 'INPUT' && activeTag !== 'TEXTAREA') {
+      const m = state.modal;
+      if (m?.kind === 'media-preview' && m.file?.url) {
+        e.preventDefault();
+        const nodeId = isVideoMedia(m.file) ? 'mp-video' : 'mp-img';
+        copyMediaFile(m.file, { nodeId, copyKey: `media:${m.file.url}` });
+        return;
+      }
+      if (m?.kind === 'artifact-detail' && m.artifact) {
+        const a = m.artifact;
+        const isCloud = a.source === 'cloud';
+        const previewUrl =
+          a.url ||
+          (!isCloud && a.localPath
+            ? `/app/api/pc-file?path=${encodeURIComponent(a.localPath)}${a.deviceId ? '&deviceId=' + encodeURIComponent(a.deviceId) : ''}${a.sessionKey ? '&sessionKey=' + encodeURIComponent(a.sessionKey) : ''}`
+            : '');
+        if ((a.kind === 'image' || a.kind === 'video') && previewUrl) {
+          e.preventDefault();
+          copyMediaFile({ ...a, url: previewUrl }, { nodeId: 'ad-media', copyKey: `media:${previewUrl}` });
+          return;
+        }
+      }
+    }
   }
   if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyF' || e.key.toLowerCase() === 'f')) {
     if (state.screen === 'main' && state.rightView === 'chat' && !state.modal) {
