@@ -16,21 +16,25 @@ import {
 } from './workspace.js';
 import { DEFAULT_FONT_SIZE, MONO_FONTS, PALETTE, THEMES } from './constants.js';
 import {
+  burnRateColor,
+  calcQuotaBurnRate,
   detectDesktopPlatform,
+  formatAgyGroup,
+  formatBurnRate,
   formatBytes,
   formatDateTimeFull,
+  formatResetCompact,
   formatSelfUpdateStatus,
-  formatResetInfo,
   formatShortTime,
   formatTokensShort,
   getDeviceDisplayName,
   isDesktopOutdated,
   latestDesktopVersion,
-  localizeWindowLabel,
+  parseQuotaWindow,
   quotaBar,
   quotaColor,
   sessionModelId,
-} from './formatters.js?v=3.0.1';
+} from './formatters.js?v=3.0.2';
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.8';
 import { buildDiffsModal, buildExecsModal } from './diffs-modal.js?v=3.0.7';
 import { buildSubagentsModal } from './subagents-modal.js?v=1.0.2';
@@ -2354,32 +2358,62 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const pushText = (id, text, color = PALETTE.foreground) => {
       sItems.push({ id, type: 'text', x: 1, y: sy++, width: bodyW, text: fitText(text, bodyW, true), color });
     };
-    const pushQuotaRow = (id, title, remPct, resetAt, detail = '') => {
-      const col = quotaColor(remPct);
-      const lbl = fitText(title, 14, true).padEnd(14, ' ');
-      const bar = quotaBar(remPct, 14);
-      const pctStr = `${String(remPct).padStart(3, ' ')}%`;
-      const rst = formatResetInfo(resetAt);
-      const extra = [detail, rst].filter(Boolean).join(' · ');
-      const runs = [
-        { text: '  ' + lbl + ' ', color: PALETTE.muted },
+    const compact = bodyW < 48;
+    const rowIndent = compact ? 1 : 2;
+    const colGap = compact ? 1 : 2;
+    const col1W = compact ? 7 : 8;
+    const col3W = 11;
+    const col4W = 4;
+    const fixedW = rowIndent + col1W + colGap + 5 + colGap + col3W + colGap + col4W;
+    const barW = Math.max(6, Math.min(12, bodyW - fixedW));
+    const col2W = barW + 5;
+    const indentStr = ' '.repeat(rowIndent);
+    const gapStr = ' '.repeat(colGap);
+
+    const pushColsHeader = () => {
+      pushRich('lm-cols-hdr', [
+        {
+          text:
+            indentStr +
+            fitText('период', col1W, true).padEnd(col1W, ' ') +
+            gapStr +
+            fitText('остаток', col2W, true).padEnd(col2W, ' ') +
+            gapStr +
+            fitText('сброс', col3W, true).padEnd(col3W, ' ') +
+            gapStr +
+            fitText('темп', col4W, true),
+          color: PALETTE.dim,
+        },
+      ]);
+    };
+
+    const pushQuotaRow = (id, rawLabel, remPct, resetAt, { windowId = '', durationMs = 0 } = {}) => {
+      const pct = Math.max(0, Math.min(100, Math.round(Number(remPct || 0))));
+      const parsed = parseQuotaWindow(rawLabel, windowId);
+      const durMs = durationMs > 0 ? durationMs : parsed.durationMs;
+      const col = quotaColor(pct);
+      const lbl = fitText(parsed.label, col1W, true).padEnd(col1W, ' ');
+      const bar = quotaBar(pct, barW);
+      const pctStr = `${String(pct).padStart(3, ' ')}%`;
+      const rst = fitText(formatResetCompact(resetAt), col3W, true).padEnd(col3W, ' ');
+      const rate = calcQuotaBurnRate(pct, resetAt, durMs);
+      const rateStr = formatBurnRate(rate);
+      const rateCol = burnRateColor(rate);
+      pushRich(id, [
+        { text: indentStr + lbl + gapStr, color: PALETTE.muted },
         { text: bar, color: col },
         { text: ` ${pctStr}`, color: col },
-      ];
-      const baseLen = 2 + 15 + 14 + 5;
-      if (extra && baseLen + 2 + textWidth(extra) <= bodyW) {
-        runs.push({ text: '  ' + extra, color: PALETTE.dim });
-      }
-      pushRich(id, runs);
-      if (extra && baseLen + 2 + textWidth(extra) > bodyW) {
-        pushText(`${id}-rst`, '    ' + extra, PALETTE.dim);
-      }
+        { text: gapStr + rst + gapStr, color: PALETTE.dim },
+        { text: rateStr, color: rateCol },
+      ]);
     };
 
     const srcState = lim.sources || {};
     const restricted = Boolean(state.me?.limitsRestricted || d?.restricted || d?.personal?.personalLimits?.enabled);
     const codexEnabled = state.me?.codexEnabled !== false && d?.codex?.enabled !== false;
     const agyEnabled = Boolean(state.me?.agyEnabled) && d?.agy?.enabled !== false;
+
+    pushColsHeader();
 
     if (restricted) {
       pushRich('lm-h-pl', [{ text: 'личный лимит', color: PALETTE.foreground }]);
@@ -2388,7 +2422,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       } else if (d?.personal?.personalLimits?.windows?.length) {
         const pl = d.personal.personalLimits;
         pl.windows.forEach((win, wi) => {
-          pushQuotaRow(`lm-pl-${wi}`, win.label, win.remainingPercent, win.resetAt);
+          pushQuotaRow(`lm-pl-${wi}`, win.label, win.remainingPercent, win.resetAt, { windowId: win.id });
         });
         if (!pl.allowExpensive) {
           pushText('lm-pl-exp', '  дорогие модели и сверхвысокий effort: выкл', PALETTE.dim);
@@ -2401,13 +2435,13 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     // 1. Codex / OpenAI
     if (codexEnabled) {
     const codexProv = d?.codex?.providers?.[0];
-    const planSuffix = codexProv?.plan ? ` · ${String(codexProv.plan)}` : '';
-    pushRich('lm-h-codex', [{ text: `Codex${planSuffix}`, color: PALETTE.foreground }]);
+    const planSuffix = codexProv?.plan ? ` · ${String(codexProv.plan).toLowerCase()}` : '';
+    pushRich('lm-h-codex', [{ text: `codex${planSuffix}`, color: PALETTE.foreground }]);
     if (srcState.codex === 'loading') {
       pushText('lm-cx-load', '  подключение к codex…', PALETTE.muted);
     } else if (d?.codex?.ok && codexProv?.windows?.length) {
       codexProv.windows.forEach((win, wi) => {
-        pushQuotaRow(`lm-cx-${wi}`, localizeWindowLabel(win.label), win.remainingPercent, win.resetAt);
+        pushQuotaRow(`lm-cx-${wi}`, win.label, win.remainingPercent, win.resetAt);
       });
     } else {
       pushText('lm-cx-err', '  ' + (d?.codex?.error || 'нет данных о лимитах codex'), PALETTE.dim);
@@ -2417,8 +2451,8 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
 
     // 2. Antigravity
     if (agyEnabled) {
-      pushRich('lm-h-agy', [{ text: 'Antigravity', color: PALETTE.foreground }]);
       if (srcState.agy === 'loading') {
+        pushRich('lm-h-agy', [{ text: 'antigravity', color: PALETTE.foreground }]);
         pushText('lm-ag-load', '  подключение к antigravity…', PALETTE.muted);
       } else if (d?.agy?.ok && d.agy.items?.length) {
         const byGroup = new Map();
@@ -2428,13 +2462,16 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         }
         let gi = 0;
         for (const [grp, list] of byGroup) {
-          pushText(`lm-ag-g-${gi}`, `  ${grp}:`, PALETTE.foreground);
+          const gLabel = formatAgyGroup(grp);
+          const gTitle = gLabel ? `antigravity · ${gLabel}` : 'antigravity';
+          pushRich(`lm-ag-g-${gi}`, [{ text: gTitle, color: PALETTE.foreground }]);
           list.forEach((it, ii) => {
-            pushQuotaRow(`lm-ag-${gi}-${ii}`, localizeWindowLabel(it.label), it.remainingPercent, it.resetAt);
+            pushQuotaRow(`lm-ag-${gi}-${ii}`, it.label, it.remainingPercent, it.resetAt);
           });
           gi++;
         }
       } else {
+        pushRich('lm-h-agy', [{ text: 'antigravity', color: PALETTE.foreground }]);
         pushText('lm-ag-err', '  ' + (d?.agy?.error || 'не удалось получить лимиты antigravity'), PALETTE.dim);
       }
       sy++;
@@ -2442,13 +2479,13 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
 
     // 3. Groq Whisper STT
     const wh = d?.whisper;
-    const whModelTag = wh?.model ? ` · ${String(wh.model)}` : ' · whisper-large-v3';
-    pushRich('lm-h-whisper', [{ text: `Groq Whisper${whModelTag}`, color: PALETTE.foreground }]);
+    const whModelTag = wh?.model ? ` · ${String(wh.model).toLowerCase()}` : ' · whisper-large-v3';
+    pushRich('lm-h-whisper', [{ text: `groq whisper${whModelTag}`, color: PALETTE.foreground }]);
     if (srcState.whisper === 'loading') {
       pushText('lm-wh-load', '  подключение к groq whisper…', PALETTE.muted);
     } else if (wh?.ok && wh.windows?.length) {
       wh.windows.forEach((win, wi) => {
-        pushQuotaRow(`lm-wh-${wi}`, win.label, win.remainingPercent, win.resetAt, win.detail || '');
+        pushQuotaRow(`lm-wh-${wi}`, win.label, win.remainingPercent, win.resetAt);
       });
       if (wh.fallback) {
         pushText('lm-wh-fb', `  резерв: ${wh.fallback}`, PALETTE.dim);
@@ -2460,7 +2497,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     }
     sy++;
 
-    pushRich('lm-h-tts', [{ text: 'Google TTS', color: PALETTE.foreground }]);
+    pushRich('lm-h-tts', [{ text: 'google tts', color: PALETTE.foreground }]);
     if (d?.tts?.observedAt) {
       pushText('lm-tts-seen', '  последний ответ 429', PALETTE.muted);
       pushText('lm-tts-date', '  ' + formatDateTimeFull(d.tts.observedAt), PALETTE.dim);

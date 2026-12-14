@@ -122,12 +122,138 @@ export function quotaBar(remainingPct, width = 16) {
   return '█'.repeat(filled) + '░'.repeat(Math.max(0, width - filled));
 }
 
+const MIN_MS = 60_000;
+const HOUR_MS = 3600_000;
+const DAY_MS = 86400_000;
+
+const WORD_NUMBERS = {
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7,
+  eight: 8, nine: 9, ten: 10, twelve: 12,
+};
+
+function formatDurationCompact(ms) {
+  if (!Number.isFinite(ms) || ms <= 0) return 'лимит';
+  if (ms % DAY_MS === 0) return `${ms / DAY_MS}д`;
+  if (ms % HOUR_MS === 0) return `${ms / HOUR_MS}ч`;
+  return `${Math.max(1, Math.round(ms / MIN_MS))}м`;
+}
+
+function parseDurationFromText(text) {
+  const s = String(text || '').trim().toLowerCase();
+  if (!s) return 0;
+
+  const numMatch = s.match(
+    /(?:^|[^a-zа-яё0-9])(\d+)\s*[- ]?\s*(недел[а-яё]*|weeks?|w(?=$|[^a-zа-яё0-9])|сут[а-яё]*|дн[а-яё]*|день|days?|д(?=$|[^a-zа-яё0-9])|d(?=$|[^a-zа-яё0-9])|час[а-яё]*|hours?|hrs?|ч(?=$|[^a-zа-яё0-9])|h(?=$|[^a-zа-яё0-9])|мин[а-яё]*|mins?|minutes?|м(?=$|[^a-zа-яё0-9])|m(?=$|[^a-zа-яё0-9]))/
+  );
+  if (numMatch) {
+    const n = Number(numMatch[1]);
+    const u = numMatch[2];
+    if (n > 0) {
+      if (/^(недел|week|w)/.test(u)) return n * 7 * DAY_MS;
+      if (/^(сут|дн|день|day|д|d)/.test(u)) return n * DAY_MS;
+      if (/^(час|hour|hr|ч|h)/.test(u)) return n * HOUR_MS;
+      if (/^(мин|min|м|m)/.test(u)) return n * MIN_MS;
+    }
+  }
+
+  if (/twenty[- ]?four\s*[- ]?\s*hours?/.test(s)) return DAY_MS;
+  const wordMatch = s.match(
+    /\b(one|two|three|four|five|six|seven|eight|nine|ten|twelve)\s*[- ]?\s*(weeks?|days?|hours?|minutes?)\b/
+  );
+  if (wordMatch) {
+    const n = WORD_NUMBERS[wordMatch[1]] || 0;
+    const u = wordMatch[2];
+    if (n > 0) {
+      if (u.startsWith('week')) return n * 7 * DAY_MS;
+      if (u.startsWith('day')) return n * DAY_MS;
+      if (u.startsWith('hour')) return n * HOUR_MS;
+      if (u.startsWith('minute')) return n * MIN_MS;
+    }
+  }
+
+  if (/\b(weekly|week)\b|недел/.test(s)) return 7 * DAY_MS;
+  if (/\b(daily|day)\b|сутк|день/.test(s)) return DAY_MS;
+  if (/\b(hourly|hour)\b|час/.test(s)) return HOUR_MS;
+
+  return 0;
+}
+
+export function parseQuotaWindow(label, windowId = '') {
+  const raw = String(label || '').trim();
+  const id = String(windowId || '').trim();
+  const low = raw.toLowerCase();
+
+  if (/аудио/.test(low)) {
+    const dur = parseDurationFromText(low) || HOUR_MS;
+    return { label: `${formatDurationCompact(dur)} аудио`, durationMs: dur };
+  }
+  if (/запрос/.test(low)) {
+    const dur = parseDurationFromText(low) || DAY_MS;
+    return { label: `${formatDurationCompact(dur)} запр`, durationMs: dur };
+  }
+
+  const dur = parseDurationFromText(id) || parseDurationFromText(low);
+  if (dur > 0) {
+    return { label: formatDurationCompact(dur), durationMs: dur };
+  }
+
+  return { label: (raw || 'лимит').toLowerCase(), durationMs: 0 };
+}
+
+export function formatResetCompact(ts, now = Date.now()) {
+  const t = Number(ts || 0);
+  if (!Number.isFinite(t) || t <= 0) return '—';
+  if (t <= now) return 'скоро';
+  const d = new Date(t);
+  if (Number.isNaN(d.getTime())) return '—';
+  const p = (n) => String(n).padStart(2, '0');
+  return `${p(d.getDate())}.${p(d.getMonth() + 1)} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+export function calcQuotaBurnRate(remainingPercent, resetAt, durationMs, now = Date.now()) {
+  const dur = Number(durationMs || 0);
+  const rst = Number(resetAt || 0);
+  const rem = Number(remainingPercent);
+  if (!Number.isFinite(dur) || dur <= 0) return null;
+  if (!Number.isFinite(rst) || rst <= now) return null;
+  if (!Number.isFinite(rem)) return null;
+
+  const usedFraction = Math.max(0, Math.min(1, (100 - rem) / 100));
+  const elapsedMs = dur - (rst - now);
+  if (elapsedMs <= 0) return usedFraction === 0 ? 0 : null;
+
+  return usedFraction / (elapsedMs / dur);
+}
+
+export function formatBurnRate(rate) {
+  if (rate == null || !Number.isFinite(Number(rate)) || Number(rate) < 0) return '—';
+  const r = Number(rate);
+  if (r >= 99.5) return '>99×';
+  if (r >= 9.95) return `${Math.round(r)}×`;
+  return `${r.toFixed(1)}×`;
+}
+
+export function burnRateColor(rate) {
+  if (rate == null || !Number.isFinite(Number(rate)) || Number(rate) < 0) return PALETTE.dim;
+  const r = Number(rate);
+  const rounded = r >= 9.95 ? Math.round(r) : Math.round(r * 10) / 10;
+  if (rounded <= 0) return PALETTE.dim;
+  if (rounded <= 1.0) return PALETTE.green;
+  if (rounded <= 1.5) return PALETTE.amber;
+  return PALETTE.negative;
+}
+
+export function formatAgyGroup(group) {
+  return String(group || '')
+    .trim()
+    .replace(/\s+models?\s*$/i, '')
+    .replace(/\s+and\s+/gi, ' / ')
+    .trim()
+    .toLowerCase();
+}
+
 export function localizeWindowLabel(label) {
-  const s = String(label || '').trim();
-  if (/^5h$/i.test(s)) return '5 часов';
-  if (/^week$/i.test(s) || /^weekly$/i.test(s) || /^7d$/i.test(s)) return 'неделя';
-  if (/^day$/i.test(s) || /^daily$/i.test(s) || /^24h$/i.test(s)) return 'сутки';
-  return s || 'лимит';
+  return parseQuotaWindow(label).label;
 }
 
 export function compareSemver(a, b) {

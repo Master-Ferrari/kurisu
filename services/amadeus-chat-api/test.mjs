@@ -4109,3 +4109,130 @@ test("web links use the desktop browser bridge or a separate browser tab", (t) =
   openWebLink(url);
   assert.deepEqual(tabs, [[url, "_blank", "noopener,noreferrer"]]);
 });
+
+test("limits modal renders unified 4-column table with burn rate", async (t) => {
+  const {
+    parseQuotaWindow,
+    formatResetCompact,
+    calcQuotaBurnRate,
+    formatBurnRate,
+    burnRateColor,
+    formatAgyGroup,
+  } = await import("./public/modules/formatters.js");
+
+  const HOUR = 3600_000;
+  const DAY = 86400_000;
+  assert.deepEqual(parseQuotaWindow("7д"), { label: "7д", durationMs: 7 * DAY });
+  assert.deepEqual(parseQuotaWindow("Weekly Limit (7d)"), { label: "7д", durationMs: 7 * DAY });
+  assert.deepEqual(parseQuotaWindow("Five Hour Limit"), { label: "5ч", durationMs: 5 * HOUR });
+  assert.deepEqual(parseQuotaWindow("5 часов", "5h"), { label: "5ч", durationMs: 5 * HOUR });
+  assert.deepEqual(parseQuotaWindow("неделя", "7d"), { label: "7д", durationMs: 7 * DAY });
+  assert.deepEqual(parseQuotaWindow("аудио / час"), { label: "1ч аудио", durationMs: HOUR });
+  assert.deepEqual(parseQuotaWindow("запросы / день"), { label: "1д запр", durationMs: DAY });
+  assert.deepEqual(parseQuotaWindow("Pro Quota"), { label: "pro quota", durationMs: 0 });
+
+  assert.equal(formatAgyGroup("Gemini Models"), "gemini");
+  assert.equal(formatAgyGroup("Claude and GPT models"), "claude / gpt");
+
+  const now = new Date(2026, 11, 14, 5, 0, 0).getTime();
+  assert.equal(formatResetCompact(0, now), "—");
+  assert.equal(formatResetCompact(now - 1000, now), "скоро");
+  assert.equal(formatResetCompact(new Date(2026, 11, 19, 7, 16, 0).getTime(), now), "19.12 07:16");
+
+  // 3% used in 15m of 5h window (5% elapsed) => 0.6x (green)
+  const slow = calcQuotaBurnRate(97, now + 4 * HOUR + 45 * 60_000, 5 * HOUR, now);
+  assert.ok(Math.abs(slow - 0.6) < 1e-6);
+  assert.equal(formatBurnRate(slow), "0.6×");
+  assert.equal(burnRateColor(slow), PALETTE.green);
+
+  // 42% used in 46h of 168h window => ~1.53x (1.5x amber)
+  const fast = calcQuotaBurnRate(58, now + (168 - 46) * HOUR, 7 * DAY, now);
+  assert.equal(formatBurnRate(fast), "1.5×");
+  assert.equal(burnRateColor(fast), PALETTE.amber);
+
+  // 60% used in 25% elapsed => 2.4x (negative)
+  const hot = calcQuotaBurnRate(40, now + 3.75 * HOUR, 5 * HOUR, now);
+  assert.equal(formatBurnRate(hot), "2.4×");
+  assert.equal(burnRateColor(hot), PALETTE.negative);
+
+  // Boundary & edge cases
+  assert.equal(burnRateColor(1.04), PALETTE.green);
+  assert.equal(burnRateColor(1.06), PALETTE.amber);
+  assert.equal(formatBurnRate(0), "0.0×");
+  assert.equal(burnRateColor(0), PALETTE.dim);
+  assert.equal(calcQuotaBurnRate(100, 0, 5 * HOUR, now), null);
+  assert.equal(formatBurnRate(null), "—");
+  assert.equal(formatBurnRate(12.4), "12×");
+  assert.equal(formatBurnRate(150), ">99×");
+
+  const { registerHooks } = await import("node:module");
+  const hook = registerHooks({
+    resolve(spec, ctx, next) {
+      const url = spec.startsWith("/app/") ? new URL("./public/" + spec.slice(5), import.meta.url).href : spec;
+      return next(url, ctx);
+    },
+  });
+  t.after(() => hook.deregister());
+  const { buildModalOverlay } = await import("./public/modules/modals.js");
+
+  const nowLive = Date.now();
+  for (const cols of [100, 50]) {
+    const state = {
+      cols,
+      rows: 30,
+      modal: { kind: "limits" },
+      me: { username: "@test", codexEnabled: true, agyEnabled: true },
+      limits: {
+        loading: false,
+        sources: {},
+        data: {
+          codex: {
+            ok: true,
+            providers: [{ plan: "prolite", windows: [{ label: "7д", remainingPercent: 58, resetAt: nowLive + 5 * DAY }] }],
+          },
+          agy: {
+            ok: true,
+            items: [
+              { group: "Gemini Models", label: "Weekly Limit", remainingPercent: 89, resetAt: nowLive + 6 * DAY },
+              { group: "Gemini Models", label: "Five Hour Limit", remainingPercent: 97, resetAt: nowLive + 4 * HOUR + 45 * 60_000 },
+              { group: "Claude and GPT models", label: "Five Hour Limit", remainingPercent: 100, resetAt: 0 },
+            ],
+          },
+          whisper: {
+            ok: true,
+            model: "whisper-large-v3",
+            windows: [
+              { label: "аудио / час", remainingPercent: 100, resetAt: 0 },
+              { label: "запросы / день", remainingPercent: 100, resetAt: 0 },
+            ],
+          },
+          personal: { totalTokens: 0, inputTokens: 0, outputTokens: 0, sessionsCount: 0, messagesCount: 0 },
+        },
+      },
+    };
+    const overlay = buildModalOverlay({ state, getNative: () => null, draw() {}, loadLimits() {} });
+    const scroll = overlay.items.find((it) => it.id === "lm-scroll");
+    const rowText = (id) => {
+      const it = scroll.items.find((x) => x.id === id);
+      assert.ok(it, `missing item ${id}`);
+      return it.runs ? it.runs.map((r) => r.text).join("") : it.text;
+    };
+    const hdr = rowText("lm-cols-hdr");
+    assert.match(hdr, /период/);
+    assert.match(hdr, /остаток/);
+    assert.match(hdr, /сброс/);
+    assert.match(hdr, /темп/);
+
+    assert.equal(rowText("lm-h-codex"), "codex · prolite");
+    assert.equal(rowText("lm-ag-g-0"), "antigravity · gemini");
+    assert.equal(rowText("lm-ag-g-1"), "antigravity · claude / gpt");
+
+    for (const id of ["lm-cols-hdr", "lm-cx-0", "lm-ag-0-0", "lm-ag-0-1", "lm-ag-1-0", "lm-wh-0", "lm-wh-1"]) {
+      const item = scroll.items.find((x) => x.id === id);
+      const txt = rowText(id);
+      assert.ok(textWidth(txt) <= item.width, `${id} overflows width at cols=${cols}: "${txt}"`);
+    }
+    assert.match(rowText("lm-cx-0"), /7д.*58%.*\d\d\.\d\d \d\d:\d\d.*\d+\.\d×/);
+    assert.match(rowText("lm-ag-1-0"), /5ч.*100%.*—.*—/);
+  }
+});

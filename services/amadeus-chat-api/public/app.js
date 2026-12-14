@@ -85,7 +85,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.39';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.40';
 import { formatSubagentsBarRuns } from './modules/subagents-modal.js?v=1.0.2';
 import { createClientLogs } from './modules/client-logs.js';
 import { createPluginRuntime } from './modules/plugin-runtime.js?v=account1';
