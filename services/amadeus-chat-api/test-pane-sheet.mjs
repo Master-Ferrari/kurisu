@@ -433,7 +433,7 @@ test('help items split unseen updates into a new section only for returning user
   assert.equal(latestId, 15);
   const pluginsSection = HELP_ITEMS[HELP_ITEMS.length - 1];
   assert.equal(pluginsSection.section, 'у плагинов:');
-  assert.equal(pluginsSection.items.length, 4);
+  assert.equal(pluginsSection.items.length, 5);
 
   // First-time user (seenId = 0): show all items cleanly without "новое" header
   const first = splitHelpItems(0);
