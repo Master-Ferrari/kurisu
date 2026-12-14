@@ -55,11 +55,27 @@ export function layoutSidebarNavigation(items, palette = PALETTE) {
     sessions.items = sessions.items.filter(item => !appended.includes(item));
     sessions.contentRows = sessions.sessionRows;
   }
+  const navItems = buttons.map((button, y) => ({ ...normalizeNavButton(button, palette), x: 1, y }));
+  const activeColor = palette?.foreground ?? PALETTE.foreground;
+  const mutedColor = palette?.muted ?? PALETTE.muted;
+  const dimColor = palette?.dim ?? PALETTE.dim;
+  if (navItems.some(item => item.bold && item.color === activeColor)) {
+    for (const item of sessions.items) {
+      if (item?.type === 'button' && typeof item.id === 'string' && item.id.startsWith('sess-') && item.bold) {
+        item.bold = false;
+        if (item.color === activeColor) item.color = mutedColor;
+      } else if (item?.type === 'rich' && typeof item.id === 'string' && item.id.startsWith('sdot-') && Array.isArray(item.runs)) {
+        for (const run of item.runs) {
+          if (run?.color === activeColor) run.color = dimColor;
+        }
+      }
+    }
+  }
   for (const button of docked) items.splice(items.indexOf(button), 1);
   items.splice(items.indexOf(sessions) + 1, 0, {
     id: 'scroll-sidebar-nav', type: 'scroll', x: sessions.x, y: top,
     width: sessions.width, height, label: 'навигация', buttonSurface: 'sidebar',
     contentRows: buttons.length,
-    items: buttons.map((button, y) => ({ ...normalizeNavButton(button, palette), x: 1, y })),
+    items: navItems,
   });
 }

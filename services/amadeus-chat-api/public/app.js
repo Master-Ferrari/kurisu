@@ -2481,8 +2481,10 @@ function buildSessionItems(innerW) {
     (sessionsByProject.get(branch.root.projectId) ?? ungrouped).push(branch);
   }
 
-  const openPaneKeys = new Set([...panes.values()].map((p) => p.activeKey).filter(Boolean));
-  if (state.activeKey) openPaneKeys.add(state.activeKey);
+  const openPaneKeys = new Set(
+    [...panes.values()].filter((p) => p.rightView === 'chat' && p.activeKey).map((p) => p.activeKey)
+  );
+  if (state.rightView === 'chat' && state.activeKey) openPaneKeys.add(state.activeKey);
   const sessionHasQuestion = (s) =>
     hasSessionPcApproval(s.key) ||
     Boolean(s.pendingQuestion?.questions?.length) ||
@@ -2559,7 +2561,7 @@ function buildSessionItems(innerW) {
   };
 
   const renderSessionRow = (s, connector = '') => {
-    const isActive = s.key === state.activeKey;
+    const isActive = state.rightView === 'chat' && s.key === state.activeKey;
     const hasQuestion = sessionHasQuestion(s);
     const isWorking = isSessionWorking(s);
     const wsInfo = wsTags.get(s.key);

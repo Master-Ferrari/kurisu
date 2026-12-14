@@ -345,6 +345,19 @@ test("sidebar navigation normalizes active plugin buttons to H3 style without do
   assert.equal(nav.items[4].color, undefined);
 });
 
+test("sidebar clears stale dialog highlight when a bottom navigation view is active", () => {
+  const palette = { background: "#130e20", foreground: "#eee2ee", muted: "#9b83ad", dim: "#6e5882", activeBg: "#271a40" };
+  const box = { id: "box-sidebar", x: 0, y: 1, width: 34, height: 20, dividers: [2, 4, 15] };
+  const dot = { id: "sdot-d1", type: "rich", x: 1, y: 0, width: 2, runs: [{ text: "○ ", color: palette.foreground }] };
+  const dialog = { id: "sess-d1", type: "button", x: 3, y: 0, text: "старый диалог", color: palette.foreground, bold: true };
+  const sessions = { id: "scroll-sessions", x: 1, y: 6, width: 33, height: 9, sessionRows: 1, contentRows: 1, items: [dot, dialog] };
+  const browserBtn = { id: "btn-browser", type: "button", x: 2, y: 16, text: " браузер", color: palette.foreground, bold: true, buttonSurface: "sidebar" };
+  layoutSidebarNavigation([box, browserBtn, sessions], palette);
+  assert.equal(dialog.bold, false);
+  assert.equal(dialog.color, palette.muted);
+  assert.equal(dot.runs[0].color, palette.dim);
+});
+
 test("sidebar shows six more chats once, then ten per click until the last page", () => {
   assert.deepEqual(sidebarSessionPage(6), { visible: 6, nextLimit: null });
   assert.deepEqual(sidebarSessionPage(7), { visible: 6, nextLimit: 12 });
