@@ -77,7 +77,8 @@ import {
   removeConsoleFavorite,
 } from './modules/console-favorites.js';
 import { setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.8';
-import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.19';
+import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.21';
+import { removeDeferredItem, takeNextDeferredWave, toggleDeferredItemMode } from './modules/deferred-queue.js?v=1.0.0';
 import { copyMediaToClipboard, isVideoMedia } from './modules/media-clipboard.js?v=1.0.0';
 import { createSpeechPlayer } from './modules/speech.js';
 import { createAudioHistogram, createDatamoshRadio } from './modules/radio.js?v=1.0.4';
@@ -2868,6 +2869,7 @@ function getUiCtx(pane = state) {
     sendMessage,
     getQueueForSession,
     sendQueuedItemNow,
+    toggleQueuedItemMode,
     restoreQueuedItemToComposer,
     removeQueuedItem,
     openEditSelfChatModal,
@@ -3648,6 +3650,7 @@ function buildMainItems() {
   const activeSessForLayout = chatSelected ? activeSession() : null;
   const legacyComposerActive = chatSelected && Boolean(isLegacySessionKey(state.activeKey) || activeSessForLayout?.legacy);
   const isStreamingNow = chatSelected && Boolean(state.streamingRunId);
+  const hasDeferredQueue = isStreamingNow && getQueueForSession(state.activeKey).length > 0;
   const showComposerSelfBtn = !isSelfChatActive();
   const attachBtnText = '[прикрепить]';
   const sendBtnText = isStreamingNow ? '[стоп]' : '[отправить]';
@@ -3656,7 +3659,9 @@ function buildMainItems() {
   const favAddBtnText = '[в избранное]';
   const favListBtnText = consoleFavsOpen ? '[● избранное]' : '[избранное]';
   const sendNowBtnText = '[отправить сейчас]';
-  const sendLaterBtnText = '[отправить после]';
+  const sendLaterBtnText = '[отправить потом]';
+  const sendTogetherBtnText = '[отправить вместе]';
+  const sendMoreLaterBtnText = '[отправить ещё позже]';
   const attachBtnW = textWidth(attachBtnText);
   const sendBtnW = textWidth(sendBtnText);
   const selfBtnW = textWidth(selfBtnText);
@@ -3665,10 +3670,14 @@ function buildMainItems() {
   const favListBtnW = textWidth(favListBtnText);
   const sendNowBtnW = textWidth(sendNowBtnText);
   const sendLaterBtnW = textWidth(sendLaterBtnText);
+  const sendTogetherBtnW = textWidth(sendTogetherBtnText);
+  const sendMoreLaterBtnW = textWidth(sendMoreLaterBtnText);
   const rightBtnsW = consoleSelected
     ? Math.max(consoleBtnW, selfBtnW, favAddBtnW, favListBtnW)
     : isStreamingNow
-      ? Math.max(attachBtnW, sendBtnW, sendNowBtnW, sendLaterBtnW, showComposerSelfBtn ? selfBtnW : 0)
+      ? hasDeferredQueue
+        ? Math.max(attachBtnW, sendBtnW, sendTogetherBtnW, sendMoreLaterBtnW, showComposerSelfBtn ? selfBtnW : 0)
+        : Math.max(attachBtnW, sendBtnW, sendNowBtnW, sendLaterBtnW, showComposerSelfBtn ? selfBtnW : 0)
       : Math.max(attachBtnW, sendBtnW, showComposerSelfBtn ? selfBtnW : 0);
   const btnColX = rightX + rightW - rightBtnsW - 2;
   const inputW = Math.max(12, rightW - rightBtnsW - 6);
@@ -4413,32 +4422,59 @@ function buildMainItems() {
         },
       ]
     : isStreamingNow
-    ? [
-        {
-          id: 'btn-send-now',
-          type: 'button',
-          text: sendNowBtnText,
-          disabled: !state.activeKey || !canSendComposer,
-          label: 'остановить текущий ответ и отправить сразу',
-          onActivate: () => sendNowFromComposer(),
-        },
-        {
-          id: 'btn-send-later',
-          type: 'button',
-          text: sendLaterBtnText,
-          disabled: !state.activeKey || !canSendComposer,
-          label: 'поставить сообщение в очередь после текущего ответа',
-          onActivate: () => enqueueComposerMessage(),
-        },
-        {
-          id: 'btn-send',
-          type: 'button',
-          text: sendBtnText,
-          intent: 'danger',
-          disabled: !state.activeKey,
-          onActivate: () => abortRun(),
-        },
-      ]
+    ? hasDeferredQueue
+      ? [
+          {
+            id: 'btn-send-together',
+            type: 'button',
+            text: sendTogetherBtnText,
+            disabled: !state.activeKey || !canSendComposer,
+            label: 'отправить вместе с предыдущим сообщением в очереди',
+            onActivate: () => enqueueComposerMessage({ separate: false }),
+          },
+          {
+            id: 'btn-send-more-later',
+            type: 'button',
+            text: sendMoreLaterBtnText,
+            disabled: !state.activeKey || !canSendComposer,
+            label: 'отправить отдельным следующим сообщением после предыдущей очереди',
+            onActivate: () => enqueueComposerMessage({ separate: true }),
+          },
+          {
+            id: 'btn-send',
+            type: 'button',
+            text: sendBtnText,
+            intent: 'danger',
+            disabled: !state.activeKey,
+            onActivate: () => abortRun(),
+          },
+        ]
+      : [
+          {
+            id: 'btn-send-now',
+            type: 'button',
+            text: sendNowBtnText,
+            disabled: !state.activeKey || !canSendComposer,
+            label: 'остановить текущий ответ и отправить сразу',
+            onActivate: () => sendNowFromComposer(),
+          },
+          {
+            id: 'btn-send-later',
+            type: 'button',
+            text: sendLaterBtnText,
+            disabled: !state.activeKey || !canSendComposer,
+            label: 'поставить сообщение в очередь после текущего ответа',
+            onActivate: () => enqueueComposerMessage({ separate: false }),
+          },
+          {
+            id: 'btn-send',
+            type: 'button',
+            text: sendBtnText,
+            intent: 'danger',
+            disabled: !state.activeKey,
+            onActivate: () => abortRun(),
+          },
+        ]
     : [
         {
           id: 'btn-send',
@@ -7988,7 +8024,7 @@ function getQueueForSession(key) {
   return Array.isArray(list) ? list : [];
 }
 
-function enqueueComposerMessage() {
+function enqueueComposerMessage(opts = null) {
   if (!state.activeKey || isSelfChatActive() || isLegacyActive()) return;
   if (state.pendingAttachments.some((a) => a.status === 'uploading')) {
     showNotice('дождись окончания загрузки файлов…');
@@ -8003,12 +8039,14 @@ function enqueueComposerMessage() {
   }
   const key = state.activeKey;
   if (!Array.isArray(state.queuedBySession[key])) state.queuedBySession[key] = [];
+  const separate = Boolean(opts?.separate) && state.queuedBySession[key].length > 0;
   state.queuedBySession[key].push({
     id: 'q_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
     text,
     attachments: readyAtts.map((a) => ({ ...a })),
     files: readyAtts.map((a) => ({ name: a.name, kind: a.kind, mime: a.mime, size: a.size, url: a.url, downloadUrl: a.downloadUrl })),
     createdAt: Date.now(),
+    separate,
   });
   applyComposerTextForActive('', { syncServer: true, immediate: true });
   state.pendingAttachments = [];
@@ -8057,12 +8095,20 @@ async function sendQueuedItemNow(sessionKey, qId) {
   const sendNow = activeSession()?.engine === 'agy';
   if (!sendNow && (!await abortRun() || state.activeKey !== sessionKey || state.streamingRunId)) return;
   const list = getQueueForSession(sessionKey);
-  const idx = list.findIndex((x) => x.id === qId);
-  if (idx < 0) return;
-  const [item] = list.splice(idx, 1);
-  if (!list.length) delete state.queuedBySession[sessionKey];
+  const { removed: item, rest } = removeDeferredItem(list, qId);
+  if (!item) return;
+  if (rest.length) state.queuedBySession[sessionKey] = rest;
+  else delete state.queuedBySession[sessionKey];
   draw();
   await sendMessage(item.text, { attachments: item.attachments, files: item.files, sendNow });
+}
+
+function toggleQueuedItemMode(sessionKey, qId) {
+  const list = getQueueForSession(sessionKey);
+  const res = toggleDeferredItemMode(list, qId);
+  if (!res.changed) return;
+  state.queuedBySession[sessionKey] = res.items;
+  draw();
 }
 
 async function changeWaitingTurn(sessionKey, id, action) {
@@ -8087,10 +8133,10 @@ function restoreQueuedItemToComposer(sessionKey, qId) {
     return changeWaitingTurn(sessionKey, qId, 'restore');
   }
   const list = getQueueForSession(sessionKey);
-  const idx = list.findIndex((x) => x.id === qId);
-  if (idx < 0) return;
-  const [item] = list.splice(idx, 1);
-  if (!list.length) delete state.queuedBySession[sessionKey];
+  const { removed: item, rest } = removeDeferredItem(list, qId);
+  if (!item) return;
+  if (rest.length) state.queuedBySession[sessionKey] = rest;
+  else delete state.queuedBySession[sessionKey];
   returnToComposer(sessionKey, item, state);
 }
 
@@ -8128,8 +8174,9 @@ function removeQueuedItem(sessionKey, qId) {
     return changeWaitingTurn(sessionKey, qId, 'cancel');
   }
   const list = getQueueForSession(sessionKey);
-  const next = list.filter((x) => x.id !== qId);
-  if (next.length) state.queuedBySession[sessionKey] = next;
+  const { removed, rest } = removeDeferredItem(list, qId);
+  if (!removed) return;
+  if (rest.length) state.queuedBySession[sessionKey] = rest;
   else delete state.queuedBySession[sessionKey];
   draw();
 }
@@ -8140,8 +8187,9 @@ async function flushQueueForSession(sessionKey) {
   const list = getQueueForSession(sessionKey);
   if (!list.length) return false;
   flushingQueues.add(sessionKey);
-  const batch = list.splice(0, list.length);
-  delete state.queuedBySession[sessionKey];
+  const { batch, rest } = takeNextDeferredWave(list);
+  if (rest.length) state.queuedBySession[sessionKey] = rest;
+  else delete state.queuedBySession[sessionKey];
   const combinedText = batch.map((x) => x.text).filter(Boolean).join('\n\n');
   const combinedAtts = batch.flatMap((x) => x.attachments || []);
   const combinedFiles = batch.flatMap((x) => x.files || []);
@@ -8168,6 +8216,7 @@ async function flushQueueForSession(sessionKey) {
           clearDraft: false,
         }),
       });
+      if (isSessionOpenInAnyPane(sessionKey)) draw();
       refreshSessions().catch(() => {});
     }
     return true;

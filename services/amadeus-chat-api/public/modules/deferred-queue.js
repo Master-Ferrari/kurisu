@@ -1,0 +1,91 @@
+export const QUEUE_STATUS_WAIT = 'отправится позже - агент занят';
+export const QUEUE_STATUS_TOGETHER = 'отправится вместе';
+export const QUEUE_STATUS_MORE_LATER = 'отправится ещё позже';
+
+/**
+ * Annotates client-side deferred queue items with their wave number and display status.
+ * Wave 1 always starts at index 0. Any subsequent item with `separate: true` begins a new wave;
+ * items with `!separate` are merged into the preceding wave when flushed.
+ */
+export function describeDeferredQueue(items) {
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length) return [];
+
+  let wave = 1;
+  const meta = list.map((item, index) => {
+    const isWaveStart = index === 0 || Boolean(item?.separate);
+    if (index > 0 && isWaveStart) wave += 1;
+    return {
+      item,
+      index,
+      wave,
+      isWaveStart,
+      separate: index > 0 && Boolean(item?.separate),
+      canToggleSeparate: index > 0,
+    };
+  });
+
+  const totalWaves = wave;
+  return meta.map((entry) => {
+    let statusLabel;
+    if (entry.index === 0) {
+      statusLabel = QUEUE_STATUS_WAIT;
+    } else if (!entry.isWaveStart) {
+      statusLabel = QUEUE_STATUS_TOGETHER;
+    } else if (totalWaves >= 3) {
+      statusLabel = `${QUEUE_STATUS_MORE_LATER} · ${entry.wave}`;
+    } else {
+      statusLabel = QUEUE_STATUS_MORE_LATER;
+    }
+    return { ...entry, totalWaves, statusLabel };
+  });
+}
+
+/**
+ * Splits off the first wave (index 0 plus all consecutive merged items) from the deferred queue.
+ * Remaining items keep their `separate` flags intact so restoring `batch` on send failure
+ * preserves wave boundaries.
+ */
+export function takeNextDeferredWave(items) {
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length) return { batch: [], rest: [] };
+  let splitIdx = 1;
+  while (splitIdx < list.length && !list[splitIdx]?.separate) {
+    splitIdx += 1;
+  }
+  return {
+    batch: list.slice(0, splitIdx),
+    rest: list.slice(splitIdx),
+  };
+}
+
+/**
+ * Removes an item by id from a deferred queue array, returning the removed item and remaining array.
+ * If a wave-starting item (index > 0 with `separate: true`) is removed and the immediately following
+ * item was merged into that wave, the following item inherits `separate: true` so it stays in the
+ * later wave instead of silently merging into the earlier wave.
+ */
+export function removeDeferredItem(items, id) {
+  const list = Array.isArray(items) ? items : [];
+  const idx = list.findIndex((x) => x && x.id === id);
+  if (idx < 0) return { removed: null, rest: list.slice() };
+  const removed = list[idx];
+  const rest = [...list.slice(0, idx), ...list.slice(idx + 1)];
+  if (idx > 0 && removed?.separate && rest[idx] && !rest[idx].separate) {
+    rest[idx] = { ...rest[idx], separate: true };
+  }
+  return { removed, rest };
+}
+
+/**
+ * Toggles an item's wave mode (`separate`) for any item after index 0.
+ */
+export function toggleDeferredItemMode(items, id) {
+  const list = Array.isArray(items) ? items : [];
+  const idx = list.findIndex((x) => x && x.id === id);
+  if (idx <= 0) return { changed: false, items: list.slice(), separate: false };
+  const nextSeparate = !list[idx]?.separate;
+  const next = list.slice();
+  next[idx] = { ...list[idx], separate: nextSeparate };
+  return { changed: true, items: next, separate: nextSeparate };
+}

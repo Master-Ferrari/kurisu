@@ -4,6 +4,7 @@ import { BRAILLE_SPINNER, PALETTE, TYPING_DOTS } from './constants.js';
 import { buildStepsDividerItems, formatBytes, formatElapsed, formatShortTime, formatTokensShort } from './formatters.js';
 import { chatRefLabel, extractExplorerLinks, parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.8';
 import { buildChatSettingsCardItems } from './modals.js?v=3.0.30';
+import { describeDeferredQueue, QUEUE_STATUS_WAIT } from './deferred-queue.js?v=1.0.0';
 
 const messageLayoutCache = new WeakMap();
 const MAX_VARIANTS_PER_MSG = 3;
@@ -155,6 +156,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     isSelfChatActive,
     getQueueForSession,
     sendQueuedItemNow,
+    toggleQueuedItemMode,
     restoreQueuedItemToComposer,
     removeQueuedItem,
     openEditSelfChatModal,
@@ -331,7 +333,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
       streaming: true,
     });
   }
-  function addQueuedMessage(qItem, canSendNow) {
+  function addQueuedMessage(qItem, canSendNow, queueMeta = null) {
     list.push({
       role: 'user',
       text: qItem.text,
@@ -339,12 +341,15 @@ export function buildMessageItems(ctx, innerW, viewH) {
       queued: true,
       queueId: qItem.id,
       queueError: qItem.error,
+      queueStatus: queueMeta?.statusLabel || '',
+      queueSeparate: Boolean(queueMeta?.separate),
+      canToggleQueueMode: Boolean(queueMeta?.canToggleSeparate),
       canSendNow,
       timestamp: qItem.createdAt,
     });
   }
   for (const item of state.queuedTurns) addQueuedMessage(item, false);
-  for (const item of deferredMessages) addQueuedMessage(item, true);
+  for (const entry of describeDeferredQueue(deferredMessages)) addQueuedMessage(entry.item, true, entry);
 
   const curWs = activeSession()?.workspace || { mode: 'none' };
   const contentW = Math.max(20, innerW - 3);
@@ -463,6 +468,12 @@ export function buildMessageItems(ctx, innerW, viewH) {
         { text: 'вернуть в поле ввода', onActivate: () => restoreQueuedItemToComposer(qKey, qId) },
         { text: 'удалить', onActivate: () => removeQueuedItem(qKey, qId) },
       ];
+      if (m.canToggleQueueMode && toggleQueuedItemMode) {
+        menuOpts.unshift({
+          text: m.queueSeparate ? 'отправить вместе' : 'отправить ещё позже',
+          onActivate: () => toggleQueuedItemMode(qKey, qId),
+        });
+      }
       if (m.canSendNow || m.queueError) {
         menuOpts.unshift({
           text: m.canSendNow ? 'отправить сейчас' : 'повторить',
@@ -1233,7 +1244,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
 
     // Finalize right-aligned user bubble: draw right vertical rail + header + mirrored footer
     const rawTs = m.timestamp ? formatShortTime(m.timestamp) : '';
-    const tsLabel = isQueued ? (m.queueError || 'отправится позже - агент занят') : rawTs ? (m.editedAt ? `${rawTs} · ред.` : rawTs) : m.editedAt ? 'ред.' : '';
+    const tsLabel = isQueued ? (m.queueError || m.queueStatus || QUEUE_STATUS_WAIT) : rawTs ? (m.editedAt ? `${rawTs} · ред.` : rawTs) : m.editedAt ? 'ред.' : '';
     if (alignRight) {
       for (let ry = bodyStartY; ry < y; ry++) {
         items.push({ id: `mrr-${idx}-${ry}`, type: 'text', x: rightRailX - 1, y: ry, width: 2, text: ' │', color: railColor });
