@@ -509,3 +509,16 @@ export function formatNotificationTitle({ sessionKey = '', sessions = [], projec
   const fb = String(fallback || '').replace(/\s+/g, ' ').trim();
   return fb ? `Amadeus · ${fb}` : 'Amadeus';
 }
+
+export function resolveSidebarMetaColumns({ innerW = 0, wsTagWidth = 0, hasAnyTg = false } = {}) {
+  const width = Number(innerW) || 0;
+  const wsW = Math.max(0, Number(wsTagWidth) || 0);
+  const dateColW = 5; // "HH:MM" or "DD.MM"
+  const engColW = 3 + (hasAnyTg ? 3 : 0);
+  const showDate = width >= 24;
+  const showEngTag = showDate && width >= 27 + engColW;
+  const showWsTag = showEngTag && wsW > 0 && width >= 32 + engColW + wsW;
+  const tagColW = (showEngTag ? engColW : 0) + (showWsTag ? wsW + 1 : 0);
+  const rightColW = tagColW + (tagColW && showDate ? 1 : 0) + (showDate ? dateColW : 0);
+  return { dateColW, engColW, showDate, showEngTag, showWsTag, tagColW, rightColW };
+}
