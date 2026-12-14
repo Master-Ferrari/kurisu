@@ -1,4 +1,4 @@
-export const QUEUE_STATUS_WAIT = 'отправится позже - агент занят';
+export const QUEUE_STATUS_WAIT = 'отправится позже · агент занят';
 export const QUEUE_STATUS_TOGETHER = 'отправится вместе';
 export const QUEUE_STATUS_MORE_LATER = 'отправится ещё позже';
 

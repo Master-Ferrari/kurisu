@@ -77,8 +77,8 @@ import {
   removeConsoleFavorite,
 } from './modules/console-favorites.js';
 import { setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.8';
-import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.21';
-import { removeDeferredItem, takeNextDeferredWave, toggleDeferredItemMode } from './modules/deferred-queue.js?v=1.0.0';
+import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.22';
+import { removeDeferredItem, takeNextDeferredWave, toggleDeferredItemMode } from './modules/deferred-queue.js?v=1.0.1';
 import { copyMediaToClipboard, isVideoMedia } from './modules/media-clipboard.js?v=1.0.0';
 import { createSpeechPlayer } from './modules/speech.js';
 import { createAudioHistogram, createDatamoshRadio } from './modules/radio.js?v=1.0.4';

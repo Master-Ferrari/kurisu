@@ -13,6 +13,7 @@ import {
 const msg = (id, text, separate = false) => ({ id, text, separate, createdAt: 1 });
 
 test('describeDeferredQueue marks wave 1, merged items, and 2nd wave without parens', () => {
+  assert.equal(QUEUE_STATUS_WAIT, 'отправится позже · агент занят');
   const items = [
     msg('a', 'first'),
     msg('b', 'second', false),
