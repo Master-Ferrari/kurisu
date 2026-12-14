@@ -2524,7 +2524,13 @@ export class FrameMono {
       rows = Math.max(item.height, item.contentRows ?? 0);
       for (let i = 0; i < children.length; i++) {
         const child = children[i];
-        const bottom = child.y + (child.height ?? 1) + (child.type === 'menu' ? child.options?.length ?? 0 : 0);
+        const menuPad =
+          child.type === 'menu'
+            ? child.noScrollPad
+              ? 0
+              : Math.min(child.options?.length ?? 0, child.maxRows ?? child.options?.length ?? 0)
+            : 0;
+        const bottom = child.y + (child.height ?? 1) + menuPad;
         if (bottom > rows) rows = bottom;
       }
     }
@@ -3052,7 +3058,8 @@ export class FrameMono {
     menu.setAttribute('aria-label', item.label ?? item.text);
     const options = item.options ?? [];
     const desiredW = Math.max(2, ...options.map((o) => textWidth(buttonText(o.text, false, true)) + 2));
-    const wantRows = Math.max(1, Math.min(options.length, 14));
+    const maxMenuRows = Number.isFinite(item.maxRows) && item.maxRows > 0 ? Math.floor(item.maxRows) : 14;
+    const wantRows = Math.max(1, Math.min(options.length, maxMenuRows));
     let availBelow = Math.max(0, this.rows - (item.y + 1));
     let availAbove = Math.max(0, item.y);
     if (this.scrollHost) {
@@ -3065,7 +3072,12 @@ export class FrameMono {
         availAbove = visAbove;
       }
     }
-    const openUp = item.openUp ? availAbove > 0 : availBelow < wantRows && availAbove > availBelow;
+    const openUp =
+      item.openUp === true
+        ? availAbove > 0
+        : item.openUp === false
+          ? availBelow <= 0 && availAbove > 0
+          : availBelow < wantRows && availAbove > availBelow;
     const visibleRows = openUp
       ? Math.max(1, Math.min(wantRows, availAbove))
       : Math.max(1, Math.min(wantRows, Math.max(1, availBelow)));
@@ -3249,12 +3261,21 @@ export class FrameMono {
       ? trigger.parentElement
       : this.element;
     menuHost.append(menu);
+    const menuButtons = [...listEl.querySelectorAll('button')];
+    const selectedIdx = options.findIndex((o) => o && o.selected && !o.disabled);
+    if (needsScroll && selectedIdx >= 0) {
+      const maxOffset = Math.max(0, options.length - visibleRows);
+      const targetRow = Math.max(0, Math.min(maxOffset, selectedIdx - Math.floor(visibleRows / 2)));
+      listEl.scrollTop = targetRow * this.cellHeight;
+      info.offset = targetRow;
+    }
     this.menu = menu;
     this.menuInfo = info;
     ACTIVE_MENU_VIEWS.add(this);
     this.paint();
     trigger.setAttribute('aria-expanded', 'true');
-    listEl.querySelector('button:not(:disabled)')?.focus();
+    const focusTarget = (selectedIdx >= 0 ? menuButtons[selectedIdx] : null) || listEl.querySelector('button:not(:disabled)');
+    focusTarget?.focus({ preventScroll: true });
   }
 
   closeMenu(restoreFocus = false) {

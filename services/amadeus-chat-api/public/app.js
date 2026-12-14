@@ -104,7 +104,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.50';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.51';
 import { formatSubagentsBarRuns } from './modules/subagents-modal.js?v=1.0.2';
 import { createClientLogs } from './modules/client-logs.js';
 import { createPluginRuntime } from './modules/plugin-runtime.js?v=manifest1';
@@ -955,6 +955,16 @@ function stepFontFamily(delta) {
   const cur = idx >= 0 ? idx : 0;
   const next = (cur + delta + MONO_FONTS.length) % MONO_FONTS.length;
   applyFontFamily(MONO_FONTS[next].id);
+}
+
+function stepBoxGap(delta) {
+  const cur = Math.max(0, Math.min(4, Math.round(Number(state.boxGap) || 0)));
+  const next = Math.max(0, Math.min(4, cur + delta));
+  if (next === cur) return;
+  state.boxGap = next;
+  savePref(BOX_STYLE_PREF_KEY, String(state.boxGap));
+  if (frame) frame.setBoxGap(state.boxGap);
+  draw();
 }
 
 function toggleBoxStyle() {
@@ -3029,8 +3039,11 @@ function getUiCtx(pane = state) {
     syncMinWindowSize,
     fontSizes: FONT_SIZES,
     stepFontSize,
+    applyFontFamily,
     stepFontFamily,
+    applyTheme,
     stepTheme,
+    stepBoxGap,
     toggleBoxStyle,
     toggleSfx,
     toggleMidi,

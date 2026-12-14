@@ -414,8 +414,11 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     syncMinWindowSize,
     fontSizes: FONT_SIZES,
     stepFontSize,
+    applyFontFamily,
     stepFontFamily,
+    applyTheme,
     stepTheme,
+    stepBoxGap,
     toggleBoxStyle,
     toggleSfx,
     toggleMidi,
@@ -1367,18 +1370,20 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const fsValStr = String(state.fontSize);
     const isMinFs = state.fontSize <= FONT_SIZES[0];
     const isMaxFs = state.fontSize >= FONT_SIZES[FONT_SIZES.length - 1];
-    const boxStyleTxt = `[зазор: ${state.boxGap}]`;
+    const curBoxGap = Math.max(0, Math.min(4, Math.round(Number(state.boxGap) || 0)));
+    const bgValStr = String(curBoxGap);
+    const isMinBg = curBoxGap <= 0;
+    const isMaxBg = curBoxGap >= 4;
     const userTag = state.me ? state.me.username || state.me.owner : 'подключение…';
     const showDesktopUpdate = isDesktopOutdated(state, Boolean(getNative()));
     const showMcpBtn = Boolean(getNative()?.listMcpServers);
-    const mcpCount = Array.isArray(state.localMcps) ? state.localMcps.length : 0;
     const mcpFooterTxt = '[подключенные мсп]';
 
     const twoCol = state.cols - 4 >= 48;
     const w = Math.max(24, Math.min(state.cols - 4, twoCol ? 62 : 42));
     const col1X = 1;
     const col2X = twoCol ? Math.max(24, Math.floor(w / 2)) : 1;
-    const col1MaxValW = twoCol ? Math.max(6, col2X - col1X - 11) : Math.max(6, w - 15);
+    const col1MaxValW = twoCol ? Math.max(8, col2X - col1X - 5) : Math.max(8, w - 8);
     const fontLbl = fitText(curFont.label, col1MaxValW, true);
     const themeLbl = fitText(curTheme.label, col1MaxValW, true);
 
@@ -1397,8 +1402,22 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
 
     const h = Math.max(7, Math.min(state.rows - 2, contentRows + 3));
     const scrollH = Math.max(4, h - 3);
+    const needsModalScroll = contentRows > scrollH;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.max(1, Math.floor((state.rows - h) / 2));
+
+    const fontMaxRows = needsModalScroll ? Math.max(2, scrollH - 1) : Math.max(3, h - 1 - (2 + ffRow + 1));
+    const themeMaxRows = needsModalScroll ? Math.max(2, scrollH - 1) : Math.max(3, h - 1 - (2 + thRow + 1));
+    const fontOptions = MONO_FONTS.map((f) => ({
+      text: (f.id === curFont.id ? '● ' : '  ') + f.label,
+      selected: f.id === curFont.id,
+      onActivate: () => applyFontFamily?.(f.id),
+    }));
+    const themeOptions = THEMES.map((t) => ({
+      text: (t.id === curTheme.id ? '● ' : '  ') + t.label,
+      selected: t.id === curTheme.id,
+      onActivate: () => applyTheme?.(t.id),
+    }));
 
     const contentItems = [
       // Font size stepper
@@ -1406,19 +1425,41 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       { id: 'fm-fs-minus', type: 'button', x: col1X, y: fsRow, text: '[-]', disabled: isMinFs, label: 'уменьшить кегль', onActivate: () => stepFontSize(-1) },
       { id: 'fm-fs-val', type: 'text', x: col1X + 4, y: fsRow, width: Math.max(2, textWidth(fsValStr)), text: fsValStr, color: state.fontSize !== DEFAULT_FONT_SIZE ? PALETTE.light : PALETTE.foreground },
       { id: 'fm-fs-plus', type: 'button', x: col1X + 5 + textWidth(fsValStr), y: fsRow, text: '[+]', disabled: isMaxFs, label: 'увеличить кегль', onActivate: () => stepFontSize(1) },
-      // Font family stepper
+      // Font family dropdown
       { id: 'fm-ff-lbl', type: 'text', x: col1X, y: ffRow - 1, width: 14, text: 'шрифт', color: PALETTE.dim },
-      { id: 'fm-ff-prev', type: 'button', x: col1X, y: ffRow, text: '[<]', label: 'предыдущий шрифт', onActivate: () => stepFontFamily(-1) },
-      { id: 'fm-ff-val', type: 'text', x: col1X + 4, y: ffRow, width: Math.max(1, textWidth(fontLbl)), text: curFont.label, marquee: false, color: state.fontId !== MONO_FONTS[0].id ? PALETTE.light : PALETTE.foreground },
-      { id: 'fm-ff-next', type: 'button', x: col1X + 5 + textWidth(fontLbl), y: ffRow, text: '[>]', label: 'следующий шрифт', onActivate: () => stepFontFamily(1) },
-      // Theme stepper
+      {
+        id: 'fm-ff-menu',
+        type: 'menu',
+        compact: true,
+        openUp: false,
+        noScrollPad: true,
+        maxRows: fontMaxRows,
+        x: col1X,
+        y: ffRow,
+        text: `[${fontLbl}]`,
+        label: 'выбор шрифта',
+        options: fontOptions,
+      },
+      // Theme dropdown
       { id: 'fm-th-lbl', type: 'text', x: col1X, y: thRow - 1, width: 14, text: 'тема', color: PALETTE.dim },
-      { id: 'fm-th-prev', type: 'button', x: col1X, y: thRow, text: '[<]', label: 'предыдущая цветовая схема', onActivate: () => stepTheme(-1) },
-      { id: 'fm-th-val', type: 'text', x: col1X + 4, y: thRow, width: Math.max(1, textWidth(themeLbl)), text: curTheme.label, marquee: false, color: state.themeId !== THEMES[0].id ? PALETTE.light : PALETTE.foreground },
-      { id: 'fm-th-next', type: 'button', x: col1X + 5 + textWidth(themeLbl), y: thRow, text: '[>]', label: 'следующая цветовая схема', onActivate: () => stepTheme(1) },
-      // Box border drawing mode
-      { id: 'fm-bs-lbl', type: 'text', x: col1X, y: bsRow - 1, width: 14, text: 'рамки', color: PALETTE.dim },
-      { id: 'fm-bs-btn', type: 'button', x: col1X, y: bsRow, text: boxStyleTxt, onActivate: () => toggleBoxStyle() },
+      {
+        id: 'fm-th-menu',
+        type: 'menu',
+        compact: true,
+        openUp: false,
+        noScrollPad: true,
+        maxRows: themeMaxRows,
+        x: col1X,
+        y: thRow,
+        text: `[${themeLbl}]`,
+        label: 'выбор цветовой схемы',
+        options: themeOptions,
+      },
+      // Box gap stepper
+      { id: 'fm-bg-lbl', type: 'text', x: col1X, y: bsRow - 1, width: 14, text: 'зазор', color: PALETTE.dim },
+      { id: 'fm-bg-minus', type: 'button', x: col1X, y: bsRow, text: '[-]', disabled: isMinBg, label: 'уменьшить зазор рамок', onActivate: () => stepBoxGap(-1) },
+      { id: 'fm-bg-val', type: 'text', x: col1X + 4, y: bsRow, width: Math.max(1, textWidth(bgValStr)), text: bgValStr, color: curBoxGap !== 2 ? PALETTE.light : PALETTE.foreground },
+      { id: 'fm-bg-plus', type: 'button', x: col1X + 5 + textWidth(bgValStr), y: bsRow, text: '[+]', disabled: isMaxBg, label: 'увеличить зазор рамок', onActivate: () => stepBoxGap(1) },
       // Navigation actions
       { id: 'fm-reload', type: 'button', x: col2X, y: relRow, text: '[перезапуск UI]', label: 'перезапуск UI', onActivate: () => { state.modal = null; reloadApp(); } },
       {
@@ -1499,17 +1540,21 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const modalItems = [
       { id: 'fm-box', type: 'box', x: 0, y: 0, width: w, height: h, title: fitText('настройки интерфейса', Math.max(8, w - 10), true), color: PALETTE.muted },
       modalCloseBtn('fm-close', w),
-      {
-        id: 'fm-scroll',
-        type: 'scroll',
-        x: 2,
-        y: 2,
-        width: w - 2,
-        height: scrollH,
-        label: 'настройки интерфейса',
-        contentRows: Math.max(scrollH, contentRows),
-        items: contentItems,
-      },
+      ...(needsModalScroll
+        ? [
+            {
+              id: 'fm-scroll',
+              type: 'scroll',
+              x: 2,
+              y: 2,
+              width: w - 2,
+              height: scrollH,
+              label: 'настройки интерфейса',
+              contentRows: Math.max(scrollH, contentRows),
+              items: contentItems,
+            },
+          ]
+        : contentItems.map((it) => ({ ...it, x: it.x + 2, y: it.y + 2 }))),
     ];
     return {
       id: 'modal-overlay',

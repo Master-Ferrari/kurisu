@@ -3,7 +3,7 @@ import { buildMessageSelectionRegion, fitText, textWidth, wrapWords } from '/app
 import { BRAILLE_SPINNER, PALETTE, TYPING_DOTS } from './constants.js';
 import { buildStepsDividerItems, formatBytes, formatElapsed, formatShortTime, formatTokensShort } from './formatters.js';
 import { chatRefLabel, extractExplorerLinks, parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.9';
-import { buildChatSettingsCardItems } from './modals.js?v=3.0.50';
+import { buildChatSettingsCardItems } from './modals.js?v=3.0.51';
 import { describeDeferredQueue, QUEUE_STATUS_WAIT } from './deferred-queue.js?v=1.0.1';
 
 const messageLayoutCache = new WeakMap();
