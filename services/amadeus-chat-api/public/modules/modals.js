@@ -1085,7 +1085,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         x: 2,
         y: 2,
         width: w - 4,
-        height: h - 5,
+        height: h - 4,
         src: f.url,
         fit: 'contain',
         ...(isVideo ? { controls: true, muted: false, preload: 'auto' } : {}),
@@ -1093,8 +1093,13 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         bg: PALETTE.background,
       },
     ];
-    let bx = 3;
-    const by = h - 2;
+    const dlBtn = {
+      id: 'mp-dl',
+      text: '[↓ скачать]',
+      label: `скачать ${f.name || 'файл'}`,
+      onActivate: () => downloadMediaFile(f),
+    };
+    let footerItems;
     if (copyMediaFile && f.url) {
       const copyKey = `media:${f.url}`;
       const isCopying = state.copyingMediaKey === copyKey;
@@ -1106,42 +1111,36 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
           : isVideo
             ? '[копировать кадр]'
             : '[копировать]';
-      const cpW = textWidth(copyText);
-      if (bx + cpW <= w - 3) {
-        items.push({
-          id: 'mp-cp',
-          type: 'button',
-          x: bx,
-          y: by,
-          text: copyText,
-          disabled: isCopying,
-          label: isVideo ? 'скопировать текущий кадр в буфер' : 'скопировать изображение в буфер',
-          onActivate: () => copyMediaFile(f, { nodeId: mediaNodeId, copyKey }),
-        });
-        bx += cpW + 2;
-      }
+      const copyBtn = {
+        id: 'mp-cp',
+        text: copyText,
+        disabled: isCopying,
+        label: isVideo ? 'скопировать текущий кадр в буфер' : 'скопировать изображение в буфер',
+        onActivate: () => copyMediaFile(f, { nodeId: mediaNodeId, copyKey }),
+      };
+      footerItems = modalFooterPair(w, h, copyBtn, dlBtn, 'mp-act-dot');
+    } else {
+      const dlW = textWidth(dlBtn.text);
+      footerItems = [{ ...dlBtn, type: 'button', x: Math.max(2, w - dlW - 2), y: h - 1, bg: PALETTE.background }];
     }
-    const dlText = '[↓ скачать]';
-    const dlW = textWidth(dlText);
-    if (bx + dlW <= w - 3) {
-      items.push({
-        id: 'mp-dl',
-        type: 'button',
-        x: bx,
-        y: by,
-        text: dlText,
-        label: `скачать ${f.name || 'файл'}`,
-        onActivate: () => downloadMediaFile(f),
-      });
-      bx += dlW + 2;
-    }
+    const leftBtnX = footerItems.reduce((min, it) => Math.min(min, it.x), w - 2);
     if (sz) {
-      const szW = textWidth(sz);
-      const szX = w - szW - 3;
-      if (szX >= bx) {
-        items.push({ id: 'mp-sz', type: 'text', x: szX, y: by, width: szW, text: sz, color: PALETTE.muted });
+      const szText = ` ${sz} `;
+      const szW = textWidth(szText);
+      if (2 + szW + 1 <= leftBtnX) {
+        items.push({
+          id: 'mp-sz',
+          type: 'text',
+          x: 2,
+          y: h - 1,
+          width: szW,
+          text: szText,
+          color: PALETTE.muted,
+          bg: PALETTE.background,
+        });
       }
     }
+    items.push(...footerItems);
     return {
       id: 'modal-overlay',
       type: 'overlay',

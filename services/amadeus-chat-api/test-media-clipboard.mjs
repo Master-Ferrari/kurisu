@@ -278,13 +278,22 @@ test('media-preview and artifact-detail modals render copy buttons for images, g
     const state = { cols, rows: 28, modal: { kind: 'media-preview', file: imgFile }, sessions: [] };
     const ctx = { state, copyMediaFile, downloadMediaFile() {}, draw() {} };
     const overlay = buildModalOverlay(ctx);
+    const imgNode = overlay.items.find((i) => i.id === 'mp-img');
     const cp = overlay.items.find((i) => i.id === 'mp-cp');
     const dl = overlay.items.find((i) => i.id === 'mp-dl');
     const sz = overlay.items.find((i) => i.id === 'mp-sz');
+    assert.equal(imgNode.height, overlay.height - 4);
     assert.equal(cp.text, '[копировать]');
     assert.equal(dl.text, '[↓ скачать]');
+    assert.equal(cp.y, overlay.height - 1);
+    assert.equal(dl.y, overlay.height - 1);
+    assert.equal(dl.x + dl.text.length, overlay.width - 2);
     assert.ok(cp.x + cp.text.length < dl.x);
-    if (sz) assert.ok(dl.x + dl.text.length < sz.x);
+    if (sz) {
+      assert.equal(sz.x, 2);
+      assert.equal(sz.y, overlay.height - 1);
+      assert.ok(sz.x + sz.width < cp.x);
+    }
     cp.onActivate();
     assert.equal(calls.at(-1).opts.nodeId, 'mp-img');
   }

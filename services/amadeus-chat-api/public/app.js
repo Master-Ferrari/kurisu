@@ -23,6 +23,7 @@ import {
   groupBranches,
   installBranchDrag,
   paginateBranchChildren,
+  paginateProjectBranches,
 } from './modules/session-branches.js';
 import { installPaneDrag } from './modules/pane-drag.js';
 import { FrameMono, textWidth, fitText, wrapWords, withButtonSurface } from '/app/framemono/index.js';
@@ -65,7 +66,6 @@ import {
   latestDesktopVersion,
   parseDesktopReleaseVersion,
   sessionIndicator,
-  sidebarSessionPage,
   sortSidebarSessions,
   sessionModelId,
 } from './modules/formatters.js';
@@ -102,7 +102,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.45';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.46';
 import { formatSubagentsBarRuns } from './modules/subagents-modal.js?v=1.0.2';
 import { createClientLogs } from './modules/client-logs.js';
 import { createPluginRuntime } from './modules/plugin-runtime.js?v=account1';
@@ -2463,53 +2463,56 @@ function buildSessionItems(innerW) {
     isSessionWorking(child) ||
     sessionHasQuestion(child);
 
-  const renderBranchFooterRow = (root, part) => {
+  const renderListFooterRow = ({ idPrefix, x, connector = '', part, itemNoun, onMore, onHide }) => {
     const footer = formatBranchFooterRow({
       hiddenCount: part.hiddenCount,
       canCollapse: part.canCollapse,
       hiddenUnread: part.hiddenUnread,
       hiddenHasCompleteUnread: part.hiddenHasCompleteUnread,
-      maxWidth: Math.max(6, innerW - 5),
+      maxWidth: Math.max(6, innerW - x - 1),
+      itemNoun,
     });
     if (!footer) return;
-    items.push({
-      id: `bconn-${root.key}`,
-      type: 'text',
-      x: 1,
-      y,
-      text: '╰─',
-      color: PALETTE.dim,
-    });
-    let cx = 4;
+    if (connector) {
+      items.push({
+        id: `${idPrefix}-conn`,
+        type: 'text',
+        x: 1,
+        y,
+        text: connector,
+        color: PALETTE.dim,
+      });
+    }
+    let cx = x;
     if (footer.moreText) {
       items.push({
-        id: `bmore-${root.key}`,
+        id: `${idPrefix}-more`,
         type: 'button',
         x: cx,
         y,
         text: footer.moreText,
         label: footer.moreLabel,
-        onActivate: () => setBranchLimit(root.key, part.nextLimit),
+        onActivate: onMore,
       });
       cx += textWidth(footer.moreText);
     }
     if (footer.collapseText) {
       if (footer.moreText) cx += 1;
       items.push({
-        id: `bhide-${root.key}`,
+        id: `${idPrefix}-hide`,
         type: 'button',
         x: cx,
         y,
         text: footer.collapseText,
         label: footer.collapseLabel,
-        onActivate: () => setBranchLimit(root.key, 0),
+        onActivate: onHide,
       });
       cx += textWidth(footer.collapseText);
     }
     if (footer.showUnread) {
       const suffixText = ` · ● ${footer.hiddenUnread}`;
       items.push({
-        id: `bmeta-${root.key}`,
+        id: `${idPrefix}-meta`,
         type: 'rich',
         x: cx,
         y,
@@ -2741,8 +2744,11 @@ function buildSessionItems(innerW) {
       if (!pSessions.length) {
         items.push({ id: `pempty-${proj.id}`, type: 'text', x: 2, y: y++, width: Math.max(1, innerW - 3), text: 'нет диалогов', color: PALETTE.dim });
       } else {
-        const { visible, nextLimit } = sidebarSessionPage(pSessions.length, state.sidebarSessionLimits.get(proj.id));
-        for (const { root, children } of pSessions.slice(0, visible)) {
+        const projPart = paginateProjectBranches(pSessions, {
+          limit: state.sidebarSessionLimits.get(proj.id),
+          isHotSession: isHotBranchChild,
+        });
+        for (const { root, children } of projPart.visible) {
           renderSessionRow(root);
           if (!children.length) continue;
           const limit = getBranchLimit(root.key, state.branchLimits);
@@ -2752,14 +2758,30 @@ function buildSessionItems(innerW) {
             const isLast = !hasFooter && i === part.visible.length - 1;
             renderSessionRow(child, isLast ? '╰─' : '├─');
           });
-          if (hasFooter) renderBranchFooterRow(root, part);
+          if (hasFooter) {
+            renderListFooterRow({
+              idPrefix: `b-${root.key}`,
+              x: 4,
+              connector: '╰─',
+              part,
+              itemNoun: 'подчаты',
+              onMore: () => setBranchLimit(root.key, part.nextLimit),
+              onHide: () => setBranchLimit(root.key, 0),
+            });
+          }
         }
-        if (nextLimit !== null) {
-          items.push({
-            id: `pmore-${proj.id}`, type: 'button', x: 3, y: y++,
-            text: '[показать ещё]',
-            onActivate: () => {
-              state.sidebarSessionLimits.set(proj.id, nextLimit);
+        if (projPart.hiddenCount > 0 || projPart.canCollapse) {
+          renderListFooterRow({
+            idPrefix: `p-${proj.id}`,
+            x: 3,
+            part: projPart,
+            itemNoun: 'диалоги',
+            onMore: () => {
+              state.sidebarSessionLimits.set(proj.id, projPart.nextLimit);
+              draw();
+            },
+            onHide: () => {
+              state.sidebarSessionLimits.delete(proj.id);
               draw();
             },
           });
