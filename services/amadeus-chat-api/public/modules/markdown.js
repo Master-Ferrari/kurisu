@@ -1233,7 +1233,13 @@ export function renderMarkdownBlocksToItems(
       const cellStyle = { color: baseTextColor, bg: tableBg };
       const wrappedHeader = wrapTableCells(rawHeaders, hdrStyle);
       const wrappedRows = rawRows.map((row) => wrapTableCells(row, cellStyle));
-      const hasMultiLineRows = wrappedRows.some((wr) => wr.some((lines) => lines.length > 1));
+      const rowSepColor = PALETTE.line;
+      const rowSepAlpha = PALETTE.scheme === 'light' ? 0.85 : 0.9;
+      const rowSepRuns = [{ text: '│', color: tableBorderColor, bg: tableBg }];
+      widths.forEach((w) => {
+        rowSepRuns.push({ text: '┄'.repeat(w + 2), color: rowSepColor, alpha: rowSepAlpha, bg: tableBg });
+        rowSepRuns.push({ text: '│', color: tableBorderColor, bg: tableBg });
+      });
 
       pushRail(`${idPrefix}-tb-rt-${bIdx}`);
       items.push({ id: `${idPrefix}-tb-t-${bIdx}`, type: 'text', x: bodyX, y, width: tableW, text: topBorder, color: tableBorderColor, bg: tableBg });
@@ -1244,9 +1250,9 @@ export function renderMarkdownBlocksToItems(
       y++;
       wrappedRows.forEach((wr, ri) => {
         emitWrappedRow(wr, cellStyle, `${idPrefix}-tb-row-${bIdx}-${ri}`);
-        if (hasMultiLineRows && ri < wrappedRows.length - 1) {
+        if (ri < wrappedRows.length - 1) {
           pushRail(`${idPrefix}-tb-sr-${bIdx}-${ri}`);
-          items.push({ id: `${idPrefix}-tb-s-${bIdx}-${ri}`, type: 'text', x: bodyX, y, width: tableW, text: midBorder, color: tableBorderColor, bg: tableBg });
+          items.push({ id: `${idPrefix}-tb-s-${bIdx}-${ri}`, type: 'rich', x: bodyX, y, width: tableW, bg: tableBg, runs: rowSepRuns });
           y++;
         }
       });
