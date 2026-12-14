@@ -1,4 +1,5 @@
 import "./test-web-artifacts.mjs";
+import "./test-chat-snapshots.mjs";
 import "./test-console.mjs";
 import "./test-mcp.mjs";
 import "./test-media.mjs";

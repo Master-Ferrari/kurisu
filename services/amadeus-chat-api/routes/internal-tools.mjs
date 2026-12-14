@@ -277,6 +277,7 @@ function extractThreadId(body = {}) {
 
 export async function handleInternalToolsRoutes({
   webArtifacts,
+  chatSnapshots = null,
   mcpAccess,
   req,
   res,
@@ -437,7 +438,9 @@ export async function handleInternalToolsRoutes({
 
   function parseAgentChatRef(rawRef) {
     const s = String(rawRef || "").trim();
-    if (!s) return { raw: "", baseRef: "", messageNum: null, isLegacy: false, invalidMessageNum: false };
+    if (!s) return { raw: "", baseRef: "", messageNum: null, isLegacy: false, isSnapshot: false, snapshotId: "", invalidMessageNum: false };
+    const snapParsed = chatSnapshots?.parseRef?.(s);
+    if (snapParsed) return snapParsed;
     const uriMatch = s.match(/^amadeus:\/\/(chat|legacy)\/([a-z0-9_-]+)(?:\/([^/?#\s]+))?$/i);
     if (uriMatch) {
       const kind = uriMatch[1].toLowerCase();
@@ -500,6 +503,8 @@ export async function handleInternalToolsRoutes({
       ...(m.tools ? { tools: m.tools } : {}),
       ...(m.execs ? { execs: m.execs } : {}),
       ...(m.changedFiles ? { changedFiles: m.changedFiles } : {}),
+      ...(m.files ? { files: m.files } : {}),
+      ...(m.artifacts ? { artifacts: m.artifacts } : {}),
       ...(m.timestamp ? { timestamp: m.timestamp } : {}),
     };
   }
@@ -1123,6 +1128,13 @@ export async function handleInternalToolsRoutes({
         return true;
       }
 
+      if (!created && chatSnapshots?.parseRef?.(rawRef)) {
+        sendJson(res, 200, {
+          ok: false,
+          error: "Это снапшот диалога (только чтение) — отправить сообщение в него нельзя.",
+        });
+        return true;
+      }
       const targetSession = created || db.resolveSessionByAgentRef(scope.owner, rawRef);
       if (!targetSession) {
         sendJson(res, 200, {
@@ -1368,6 +1380,12 @@ export async function handleInternalToolsRoutes({
             error: "Это архивный диалог v2 (только чтение) — ждать ответ в нём нельзя.",
           };
         }
+        if (chatSnapshots?.parseRef?.(ref)) {
+          return {
+            ok: false,
+            error: "Это снапшот диалога (только чтение) — ждать ответ в нём нельзя.",
+          };
+        }
         const targetSession = db.resolveSessionByAgentRef(scope.owner, ref);
         if (!targetSession) {
           return {
@@ -1501,6 +1519,50 @@ export async function handleInternalToolsRoutes({
 
       if (rawRef) {
         const parsed = parseAgentChatRef(rawRef);
+        if (parsed.isSnapshot) {
+          const snapData = chatSnapshots?.loadForAgent?.(parsed.snapshotId);
+          if (!snapData) {
+            sendJson(res, 200, {
+              ok: false,
+              error: `Снапшот "${rawRef}" не найден или был отозван автором.`,
+            });
+            return true;
+          }
+          const { chatSummary, allMessages: snapMsgs } = snapData;
+          const totalMessages = snapMsgs.length;
+          const allHits = [];
+          for (const m of snapMsgs) {
+            if (roleFilter && m.role !== roleFilter) continue;
+            if (!m.text || !m.text.toLowerCase().includes(lowerQ)) continue;
+            allHits.push({
+              ref: `${chatSummary.ref}/${m.num}`,
+              chatRef: chatSummary.ref,
+              chatTitle: chatSummary.title,
+              num: m.num,
+              totalMessages,
+              role: m.role,
+              snippet: buildSearchSnippet(m.text, lowerQ),
+              chars: m.chars,
+              ...(m.timestamp ? { timestamp: m.timestamp } : {}),
+              snapshot: true,
+            });
+          }
+          const sliced = allHits.slice(0, limit);
+          sendJson(res, 200, {
+            ok: true,
+            query,
+            chat: chatSummary,
+            totalMessages,
+            totalMatches: allHits.length,
+            returnedCount: sliced.length,
+            ...(allHits.length > sliced.length ? { truncated: true } : {}),
+            matches: sliced,
+            hint: sliced.length
+              ? `Чтобы прочесть сообщения вокруг совпадения, вызови read_chat(ref="${chatSummary.ref}", fromMessage=num-2, toMessage=num+2).`
+              : "Совпадений в этом снапшоте не найдено.",
+          });
+          return true;
+        }
         if (parsed.isLegacy) {
           if (!legacyReader) {
             sendJson(res, 503, { ok: false, error: "Legacy chat archive is unavailable" });
@@ -1665,6 +1727,26 @@ export async function handleInternalToolsRoutes({
       return true;
     }
 
+    if (parsedRef.isSnapshot) {
+      const snapData = chatSnapshots?.loadForAgent?.(parsedRef.snapshotId);
+      if (!snapData) {
+        sendJson(res, 200, {
+          ok: false,
+          error: `Снапшот "${rawRef}" не найден или был отозван автором.`,
+        });
+        return true;
+      }
+      const out = evaluateStatefulChatRead({
+        owner: scope.owner,
+        callerKey,
+        chatSummary: snapData.chatSummary,
+        allMessages: snapData.allMessages,
+        body,
+        targetMessageNum: parsedRef.messageNum,
+      });
+      sendJson(res, 200, out);
+      return true;
+    }
     if (parsedRef.isLegacy) {
       if (!legacyReader) {
         sendJson(res, 503, { ok: false, error: "Legacy chat archive is unavailable" });

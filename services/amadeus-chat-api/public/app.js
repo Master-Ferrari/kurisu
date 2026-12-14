@@ -1,4 +1,5 @@
 import { createWebPane } from './modules/web-artifacts.js';
+import { createSnapshotsPane } from './modules/snapshots-pane.js';
 import { actionButton } from './modules/ui-actions.js';
 import { applyPluginComposer, composerMenus, paneComposer, viewTitle } from './modules/composer-header.js';
 import { moveComposerLines } from './modules/composer-lines.js';
@@ -84,7 +85,7 @@ import {
   removeConsoleFavorite,
 } from './modules/console-favorites.js';
 import { parseChatRefUri, setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.9';
-import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.22';
+import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.23';
 import { removeDeferredItem, takeNextDeferredWave, toggleDeferredItemMode } from './modules/deferred-queue.js?v=1.0.1';
 import { copyMediaToClipboard, isVideoMedia } from './modules/media-clipboard.js?v=1.0.0';
 import { createSpeechPlayer } from './modules/speech.js';
@@ -103,7 +104,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.48';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.49';
 import { formatSubagentsBarRuns } from './modules/subagents-modal.js?v=1.0.2';
 import { createClientLogs } from './modules/client-logs.js';
 import { createPluginRuntime } from './modules/plugin-runtime.js?v=manifest1';
@@ -3102,6 +3103,10 @@ function getUiCtx(pane = state) {
     copyCode,
     copyMessageRefLink,
     copySessionRefLink,
+    openChatSnapshotsModal,
+    openSnapshotsView,
+    createChatSnapshot,
+    revokeChatSnapshot,
     copyPluginPrompt,
     copyTextToClipboard,
     copyClientLogs,
@@ -3551,6 +3556,8 @@ async function restorePendingPaneViews(epoch) {
         tasks.push(openPluginsView());
       } else if (spec.rightView === 'web-artifacts') {
         tasks.push(openWebArtifacts());
+      } else if (spec.rightView === 'snapshots') {
+        tasks.push(openSnapshotsView());
       } else if (spec.rightView === 'chat' && spec.activeKey) {
         if (spec.activeKey === selfChatKey() || state.sessions.some((s) => s.key === spec.activeKey)) {
           tasks.push(selectSession(spec.activeKey));
@@ -3664,6 +3671,7 @@ function navigatePane(pane, direction) {
   if (entry.view === 'console') return openConsoleView();
   if (entry.view === 'storage') return openStorageView();
   if (entry.view === 'web-artifacts') return openWebArtifacts();
+  if (entry.view === 'snapshots') return openSnapshotsView();
   if (entry.view === 'plugins') return openPluginsView();
   if (entry.view === 'artifacts') return openArtifactsView();
   state.narrowSidebarOpen = false;
@@ -3707,7 +3715,7 @@ function buildPaneWorkspace(rect, consoleRects = null) {
     const pane = panes.get(id);
     const active = layout.active === id;
     const chat = pane.rightView === 'chat';
-    const builtinView = ['chat', 'console', 'storage', 'plugins', 'web-artifacts', 'artifacts'].includes(pane.rightView);
+    const builtinView = ['chat', 'console', 'storage', 'plugins', 'web-artifacts', 'snapshots', 'artifacts'].includes(pane.rightView);
     const title = chat ? (isSelfChatActive(pane) ? 'самочат' : activeSession(pane)?.title || '')
       : viewTitle(pane);
     const nav = [];
@@ -3735,6 +3743,8 @@ function buildPaneWorkspace(rect, consoleRects = null) {
       );
     } else if (pane.rightView === 'web-artifacts') {
       content = webPane.build(width, height, headerReserve, headerInset, resolvePaneSheet(pane, width, height, 4));
+    } else if (pane.rightView === 'snapshots') {
+      content = snapshotsPane.build(width, height, headerReserve, headerInset, resolvePaneSheet(pane, width, height, 4));
     } else if (pane.rightView === 'plugins') {
       const sheet = resolvePaneSheet(pane, width, height, 4);
       content = buildPluginsPaneItems(getUiCtx(pane), pane, width, height, headerReserve, headerInset, sheet);
@@ -3942,7 +3952,7 @@ function buildMainItems() {
     const createRow = gsOpen ? searchRow + 2 : 3;
     const sessTopOffset = createRow + 2;
     const showWebArtifacts = false; // Hidden from the sidebar during beta.
-    const navCount = 4 + (showConsole ? 1 : 0) + (showWebArtifacts ? 1 : 0);
+    const navCount = 5 + (showConsole ? 1 : 0) + (showWebArtifacts ? 1 : 0);
     const navStart = panelH - 1 - navCount;
     const scrollNavigation = navStart - 1 <= sessTopOffset;
     const listBottom = scrollNavigation ? panelH - 1 : navStart - 1;
@@ -4061,6 +4071,7 @@ function buildMainItems() {
     const selfActive = isSelfChatActive();
     const consoleActive = state.rightView === 'console' && !state.pcMount?.consoleActive;
     const webArtActive = state.rightView === 'web-artifacts';
+    const snapshotsActive = state.rightView === 'snapshots';
     const pluginsActive = state.rightView === 'plugins';
     const navBtnStyle = (label, active) => active
       ? { text: ' ' + label, color: PALETTE.foreground, bold: true, hoverColor: PALETTE.foreground }
@@ -4102,6 +4113,17 @@ function buildMainItems() {
         buttonSurface: 'sidebar',
         onActivate: () => openArtifactsView(),
         onSecondaryActivate: () => openInNewPane(() => openArtifactsView()),
+      },
+      {
+        id: 'btn-snapshots',
+        type: 'button',
+        x: 2,
+        width: Math.max(10, sidebarW - 4),
+        fullHitWidth: true,
+        ...navBtnStyle('снапшоты', snapshotsActive),
+        buttonSurface: 'sidebar',
+        onActivate: () => openSnapshotsView(),
+        onSecondaryActivate: () => openInNewPane(() => openSnapshotsView()),
       },
       ...(showWebArtifacts ? [{
         id: 'btn-web-artifacts', type: 'button', x: 2,
@@ -8010,6 +8032,136 @@ function openConsoleView() {
 }
 
 const webPane = createWebPane({ api, draw, copyTextToClipboard, showNotice, getOwner: () => state.me?.owner });
+const snapshotsPane = createSnapshotsPane({
+  api,
+  draw,
+  copyTextToClipboard,
+  showNotice,
+  getOwner: () => state.me?.owner,
+  selectSession,
+  getSessions: () => state.sessions || [],
+  refreshSessions,
+});
+
+async function openSnapshotsView() {
+  state.narrowSidebarOpen = false;
+  state.navigation.visit('snapshots');
+  state.rightView = 'snapshots';
+  savePaneLayout();
+  await snapshotsPane.refresh();
+}
+
+function updateSessionSnapshotCount(sessionKey, count) {
+  const s = (state.sessions || []).find((x) => x.key === sessionKey);
+  if (s) s.snapshotCount = Math.max(0, Number(count || 0));
+}
+
+async function openChatSnapshotsModal(session) {
+  const s = session || activeSession();
+  if (!s || s.legacy || isLegacySessionKey(s.key)) return;
+  const modal = {
+    kind: 'chat-snapshots',
+    sessionKey: s.key,
+    title: s.title || 'диалог',
+    loading: true,
+    creating: false,
+    busy: false,
+    items: [],
+    confirmId: '',
+    error: '',
+  };
+  state.modal = modal;
+  draw();
+  try {
+    const res = await api(`/app/api/snapshots?sessionKey=${encodeURIComponent(s.key)}`);
+    if (state.modal !== modal) return;
+    modal.items = Array.isArray(res?.snapshots) ? res.snapshots : [];
+    modal.loading = false;
+    updateSessionSnapshotCount(s.key, modal.items.length);
+    draw();
+  } catch (err) {
+    if (state.modal !== modal) return;
+    modal.loading = false;
+    modal.error = err?.message || 'не удалось загрузить снапшоты';
+    draw();
+  }
+}
+
+async function createChatSnapshot(sessionKey) {
+  if (!sessionKey) return;
+  const modal = state.modal?.kind === 'chat-snapshots' && state.modal.sessionKey === sessionKey ? state.modal : null;
+  if (modal) {
+    modal.creating = true;
+    modal.busy = true;
+    modal.error = '';
+    modal.confirmId = '';
+    draw();
+  }
+  try {
+    const res = await api('/app/api/snapshots', {
+      method: 'POST',
+      body: JSON.stringify({ sessionKey }),
+    });
+    const created = res?.snapshot;
+    if (created) {
+      if (modal && state.modal === modal) {
+        modal.items = [created, ...(modal.items || [])];
+        updateSessionSnapshotCount(sessionKey, modal.items.length);
+      } else {
+        const s = (state.sessions || []).find((x) => x.key === sessionKey);
+        if (s) s.snapshotCount = Number(s.snapshotCount || 0) + 1;
+      }
+      const copied = await copyTextToClipboard(created.url);
+      showNotice(copied ? 'снапшот создан · ссылка скопирована' : 'снапшот создан');
+      if (state.rightView === 'snapshots') snapshotsPane.refresh().catch(() => {});
+    }
+  } catch (err) {
+    const msg = err?.message || 'не удалось создать снапшот';
+    if (modal && state.modal === modal) modal.error = msg;
+    showNotice(msg);
+  } finally {
+    if (modal && state.modal === modal) {
+      modal.creating = false;
+      modal.busy = false;
+      draw();
+    }
+  }
+}
+
+async function revokeChatSnapshot(id, sessionKey = '') {
+  if (!id) return;
+  const modal = state.modal?.kind === 'chat-snapshots' ? state.modal : null;
+  if (modal) {
+    modal.busy = true;
+    modal.confirmId = '';
+    modal.error = '';
+    draw();
+  }
+  try {
+    await api('/app/api/snapshots/revoke', {
+      method: 'POST',
+      body: JSON.stringify({ id }),
+    });
+    if (modal && state.modal === modal) {
+      modal.items = (modal.items || []).filter((x) => x.id !== id);
+      updateSessionSnapshotCount(sessionKey || modal.sessionKey, modal.items.length);
+    } else if (sessionKey) {
+      const s = (state.sessions || []).find((x) => x.key === sessionKey);
+      if (s) s.snapshotCount = Math.max(0, Number(s.snapshotCount || 0) - 1);
+    }
+    showNotice('снапшот отозван');
+    if (state.rightView === 'snapshots') snapshotsPane.refresh().catch(() => {});
+  } catch (err) {
+    const msg = err?.message || 'не удалось отозвать снапшот';
+    if (modal && state.modal === modal) modal.error = msg;
+    showNotice(msg);
+  } finally {
+    if (modal && state.modal === modal) {
+      modal.busy = false;
+      draw();
+    }
+  }
+}
 
 async function openWebArtifacts() {
   state.narrowSidebarOpen = false;
@@ -9498,6 +9650,7 @@ window.__amadeusBack = () => {
   }
   if (
     state.rightView === 'web-artifacts' ||
+    state.rightView === 'snapshots' ||
     state.rightView === 'artifacts' ||
     state.rightView === 'storage' ||
     state.rightView === 'console' ||

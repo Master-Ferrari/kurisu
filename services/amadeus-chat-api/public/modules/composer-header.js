@@ -5,6 +5,7 @@ import { sessionModelId } from './formatters.js';
 
 const viewTitles = new Map([
   ['web-artifacts', 'веб-артефакты'],
+  ['snapshots', 'снапшоты'],
   ['console', 'консоль'], ['storage', 'обзор сред'], ['plugins', 'плагины'], ['artifacts', 'галерея'],
 ]);
 

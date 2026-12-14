@@ -1,4 +1,5 @@
 import { fitText, textWidth, wrapWords } from '/app/framemono/index.js';
+import { buildChatSnapshotsModalOverlay, formatDeleteSnapshotsWarning } from './snapshots-pane.js';
 import { actionButton } from './ui-actions.js';
 import { modelPicker, selectedEffort, modelsForEngine } from './model-selection.js';
 import {
@@ -76,6 +77,7 @@ export function buildChatSettingsCardItems(
     syncActiveSessionToTelegram,
     compactActiveSession,
     copySessionRefLink,
+    openChatSnapshotsModal,
     openAskNeighborModal,
     openWorkspaceModal,
     openMcpPickerModal,
@@ -179,7 +181,7 @@ export function buildChatSettingsCardItems(
       text: '[удалить диалог]',
       intent: 'danger',
       onActivate: () => {
-        state.modal = { kind: 'confirm-delete', sessionKey: s.key, title: s.title };
+        state.modal = { kind: 'confirm-delete', sessionKey: s.key, title: s.title, snapshotCount: Number(s.snapshotCount || 0) };
         draw();
       },
     },
@@ -190,12 +192,22 @@ export function buildChatSettingsCardItems(
 
   const isRefCopied = state.copiedCodeKey === `sess-ref:${s.key}`;
   const col2InnerMaxW = Math.max(8, offsetX + w - col2X - 4);
+  const snapCount = Number(s.snapshotCount || 0);
   const refButtons = [
     {
       key: 'copy-ref',
       text: isRefCopied ? '[скопировано]' : '[скопировать ссылку]',
       onActivate: () => copySessionRefLink?.(s),
     },
+    ...(!isLegacy
+      ? [
+          {
+            key: 'snapshots',
+            text: snapCount > 0 ? `[снапшоты: ${snapCount}]` : '[поделиться]',
+            onActivate: () => openChatSnapshotsModal?.(s),
+          },
+        ]
+      : []),
     {
       key: 'ask-subchat',
       text: '[' + fitText('спросить в новом подчате', col2InnerMaxW, true) + ']',
@@ -440,6 +452,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     copyCode,
   } = ctx;
   if (!m) return null;
+  if (m.kind === 'chat-snapshots') return buildChatSnapshotsModalOverlay(ctx);
 
   const modalCloseBtn = (id, w, onClose = () => { state.modal = null; draw(); }) => ({
     id,
@@ -1902,8 +1915,12 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
   }
 
   if (m.kind === 'confirm-delete') {
+    const sessMatch = (state.sessions || []).find((s) => s.key === m.sessionKey);
+    const snapCount = Number(
+      m.snapshotCount !== undefined ? m.snapshotCount : sessMatch?.snapshotCount || 0
+    );
     const w = Math.min(state.cols - 4, 58);
-    const h = 7;
+    const h = snapCount > 0 ? 9 : 7;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
     return {
@@ -1919,6 +1936,17 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         { id: 'cd-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'удалить диалог', color: PALETTE.muted },
         modalCloseBtn('cd-close', w),
         { id: 'cd-txt', type: 'text', x: 3, y: 3, width: w - 6, text: `удалить «${fitText(m.title || '', w - 18, true)}»?`, color: PALETTE.foreground },
+        ...(snapCount > 0
+          ? [{
+              id: 'cd-snaps',
+              type: 'text',
+              x: 3,
+              y: 5,
+              width: w - 6,
+              text: fitText(formatDeleteSnapshotsWarning(snapCount), w - 6, true),
+              color: PALETTE.amber,
+            }]
+          : []),
         ...modalFooterPair(w, h, { id: 'cd-cancel', text: '[отмена]', onActivate: () => { state.modal = null; draw(); } }, { id: 'cd-ok', text: '[удалить]', intent: 'danger', onActivate: async () => { const key = m.sessionKey; state.modal = null; draw(); await deleteSession(key); } }, 'cd-act-dot'),
       ],
     };

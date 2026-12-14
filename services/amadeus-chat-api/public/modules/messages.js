@@ -3,7 +3,7 @@ import { buildMessageSelectionRegion, fitText, textWidth, wrapWords } from '/app
 import { BRAILLE_SPINNER, PALETTE, TYPING_DOTS } from './constants.js';
 import { buildStepsDividerItems, formatBytes, formatElapsed, formatShortTime, formatTokensShort } from './formatters.js';
 import { chatRefLabel, extractExplorerLinks, parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.9';
-import { buildChatSettingsCardItems } from './modals.js?v=3.0.44';
+import { buildChatSettingsCardItems } from './modals.js?v=3.0.49';
 import { describeDeferredQueue, QUEUE_STATUS_WAIT } from './deferred-queue.js?v=1.0.1';
 
 const messageLayoutCache = new WeakMap();
@@ -370,6 +370,10 @@ export function buildMessageItems(ctx, innerW, viewH) {
   const openInlineOrCardLink = (rawUrl, label = '') => {
     const url = String(rawUrl || '').trim();
     if (!url) return;
+    if (state.snapshotMode) {
+      if (/^https?:\/\//i.test(url)) openWebLink(url);
+      return;
+    }
     const ownerId = state.me?.owner || '';
     if (/^amadeus:\/\/(?:chat|legacy)\//i.test(url)) {
       openChatRef(url);
@@ -516,18 +520,20 @@ export function buildMessageItems(ctx, innerW, viewH) {
           },
         });
       }
-      if (!isSelfChatActive() && msgNum > 0 && copyMessageRefLink) {
+      if (!state.snapshotMode && !isSelfChatActive() && msgNum > 0 && copyMessageRefLink) {
         opts.push({
           text: 'копировать ссылку',
           onActivate: () => copyMessageRefLink(activeSession(), msgNum),
         });
       }
-      if (canSpeak && rawCopyText.trim()) {
+      if (!state.snapshotMode && canSpeak && rawCopyText.trim()) {
         opts.push({ text: 'озвучить', onActivate: () => ctx.speechPlayer.start(speechKey, rawCopyText) });
       }
       let forkTargetId = null;
       let rewindTargetId = null;
-      if (isSelfChatActive()) {
+      if (state.snapshotMode) {
+        // Read-only snapshot viewer: only text copy is available.
+      } else if (isSelfChatActive()) {
         if (m.origin?.sessionKey) {
           opts.push({
             text: 'найти в диалоге',
@@ -978,8 +984,8 @@ export function buildMessageItems(ctx, innerW, viewH) {
       const ownerId = state.me?.owner || '';
       mdLinks.slice(0, 8).forEach((lnk, li) => {
         const isWeb = /^https?:\/\//i.test(lnk.url);
-        const isFile = /^file:\/\//i.test(lnk.url);
-        const isConv = /^conversation:\/\//i.test(lnk.url);
+        const isFile = !state.snapshotMode && /^file:\/\//i.test(lnk.url);
+        const isConv = !state.snapshotMode && /^conversation:\/\//i.test(lnk.url);
         if (!isWeb && !isFile && !isConv) return;
         const convId = isConv ? lnk.url.replace(/^conversation:\/\//i, '').replace(/[/?#].*$/, '').trim() : '';
         const cleanFilePath = isFile ? cleanFileUrlToPath(lnk.url) : '';
@@ -1182,7 +1188,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     }
 
     // Render clickable PC Explorer / Finder links extracted from Kurisu's message
-    if (explorerLinks.length) {
+    if (!state.snapshotMode && explorerLinks.length) {
       explorerLinks.forEach((lnk, lIdx) => {
         const nameBudget = Math.max(10, contentW - 8);
         const btnTxt = `[▸ ${fitText(lnk.label, nameBudget, true)}]`;

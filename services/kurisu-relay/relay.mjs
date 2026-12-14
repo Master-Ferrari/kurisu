@@ -680,6 +680,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
               '/app/sw.js',
               '/app/styles.css',
               '/app/app.js',
+              '/app/snapshot.js',
               '/app/kas1.js',
               '/app/midi.js',
               '/app/framemono/style.css',
@@ -704,9 +705,15 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
       return;
     }
 
+    // Public read-only chat snapshots (/snapshots/<id>, /snapshots/<id>/data, /snapshots/<id>/media/<fileId>)
+    if (host === 'amadeus.master-ferrari.com' && ['GET', 'HEAD'].includes(req.method) &&
+        /^\/snapshots\/[a-zA-Z0-9_-]{1,64}(?:\/(?:data|media\/[a-zA-Z0-9_-]{1,32}))?\/?$/.test(urlPath)) {
+      return proxyToChatApi(req, res, null, urlPath + queryStr);
+    }
+
     // Only forward canonical public page and bundle paths, never user credentials.
     if (host === 'amadeus.master-ferrari.com' && ['GET', 'HEAD'].includes(req.method) &&
-        (/^\/[a-z0-9-]{1,48}$/.test(urlPath) && !/^\/(?:internal|health|device|enroll|api|auth)$/.test(urlPath) ||
+        (/^\/[a-z0-9-]{1,48}$/.test(urlPath) && !/^\/(?:internal|health|device|enroll|api|auth|snapshots)$/.test(urlPath) ||
          /^\/web-assets\/[a-f0-9]{48}\/(?:[\w-]+\/)*[\w-]+(?:\.[\w-]+)*$/.test(urlPath))) {
       return proxyToChatApi(req, res, null, urlPath);
     }

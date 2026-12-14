@@ -59,6 +59,7 @@ export async function handleSessionRoutes({
   selfChat,
   projectsStore,
   mediaStore,
+  chatSnapshots = null,
   pilotCache,
   vmOpts,
   eventBus,
@@ -151,7 +152,7 @@ export async function handleSessionRoutes({
     return { mode: "none" };
   }
 
-  async function enrichSessionWithModels(sess, subagentSummaries = null) {
+  async function enrichSessionWithModels(sess, subagentSummaries = null, snapshotCounts = null) {
     const models =
       sess.engine === "agy"
         ? await agyEngine.listModels().catch(() => [])
@@ -172,11 +173,17 @@ export async function handleSessionRoutes({
     const subagents = subagentSummaries
       ? subagentSummaries.get(sess.key) || { active: 0, total: 0 }
       : db.getSessionSubagentSummary(sess.key);
+    const snapshotCount = snapshotCounts
+      ? Number(snapshotCounts.get(sess.key) || 0)
+      : chatSnapshots
+        ? chatSnapshots.countForSession(owner, sess.key)
+        : 0;
     return {
       ...sess,
       workspace: sanitizeWs(sess.workspace),
       thinkingOptions,
       subagents,
+      snapshotCount,
       hasActiveRun: Boolean(live),
       activeRunId: live?.runId || null,
       activeRunStartedAt: live?.startedAt || 0,
@@ -230,8 +237,9 @@ export async function handleSessionRoutes({
   if (req.method === "GET" && pathname === "/app/api/sessions") {
     const rawSessions = db.listSessionsForOwner(owner);
     const subagentSummaries = db.getSubagentSummariesForOwner(owner);
+    const snapshotCounts = chatSnapshots ? chatSnapshots.countBySessionForOwner(owner) : null;
     const v3Sessions = await Promise.all(
-      rawSessions.map((sess) => enrichSessionWithModels(sess, subagentSummaries))
+      rawSessions.map((sess) => enrichSessionWithModels(sess, subagentSummaries, snapshotCounts))
     );
     const legacySessions = legacyReader
       ? legacyReader.listSessionsForOwner(owner, {

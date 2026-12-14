@@ -21,6 +21,7 @@ import { runLegacyArchive } from "./legacy-archive.mjs";
 import { createLegacyArchiveReader } from "./legacy-reader.mjs";
 import { createLoginCodeStore } from "./login-codes.mjs";
 import { createMediaStore } from "./media-store.mjs";
+import { createChatSnapshots } from "./chat-snapshots.mjs";
 import { createWebArtifacts } from "./web-artifacts.mjs";
 import { createMcpAccess } from "./mcp-access.mjs";
 import { createPcApprovals } from "./pc-approvals.mjs";
@@ -331,6 +332,7 @@ export function createChatApiServer({
 
   const NO_STORE = "no-store, no-cache, must-revalidate";
   const webArtifacts = createWebArtifacts(db.rawDb);
+  const chatSnapshots = createChatSnapshots({ db, mediaStore, assetVersion, clock });
   const staticFiles = {
     "/app/api/console/view": { file: "console/index.html", type: "text/html; charset=utf-8", cache: NO_STORE },
     "/app/api/console/style.css": { file: "console/style.css", type: "text/css; charset=utf-8", cache: NO_STORE },
@@ -346,6 +348,7 @@ export function createChatApiServer({
     "/app/assets/icon-192.png": { file: "assets/icon-192.png", type: "image/png", cache: "public, max-age=86400" },
     "/app/assets/icon-512.png": { file: "assets/icon-512.png", type: "image/png", cache: "public, max-age=86400" },
     "/app/app.js": { file: "app.js", type: "application/javascript; charset=utf-8", cache: NO_STORE },
+    "/app/snapshot.js": { file: "snapshot.js", type: "application/javascript; charset=utf-8", cache: NO_STORE },
     "/app/kas1.js": { file: "kas1.js", type: "application/javascript; charset=utf-8", cache: NO_STORE },
     "/app/midi.js": { file: "midi.js", type: "application/javascript; charset=utf-8", cache: NO_STORE },
     "/app/framemono/style.css": { file: "framemono/style.css", type: "text/css; charset=utf-8", cache: NO_STORE },
@@ -467,6 +470,7 @@ export function createChatApiServer({
       if (
         await handleInternalToolsRoutes({
           webArtifacts,
+          chatSnapshots,
           mcpAccess,
           req,
           res,
@@ -510,6 +514,7 @@ export function createChatApiServer({
         return;
       }
 
+      if (await chatSnapshots.serve(req, res, pathname, urlObj)) return;
       if (webArtifacts.serve(req, res, pathname)) return;
       if (!pathname.startsWith("/app/api/")) {
         return sendJson(res, 404, { error: "Not found" });
@@ -518,6 +523,11 @@ export function createChatApiServer({
       const owner = authenticateApi(req);
       if (pathname === "/app/api/web-artifacts") {
         await webArtifacts.api(req, res, owner);
+        return;
+      }
+      if (pathname === "/app/api/snapshots" || pathname.startsWith("/app/api/snapshots/")) {
+        const snapAgentId = resolveAgentForOwner(owner, openclawConfig);
+        await chatSnapshots.api(req, res, owner, { agentId: snapAgentId, pathname, urlObj, eventBus });
         return;
       }
       if (pathname.startsWith("/app/api/console/")) {
@@ -628,6 +638,7 @@ export function createChatApiServer({
           selfChat,
           projectsStore,
           mediaStore,
+          chatSnapshots,
           pilotCache,
           vmOpts,
           eventBus,

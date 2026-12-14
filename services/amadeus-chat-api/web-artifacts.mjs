@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { readJsonBody, sendJson } from "./routes/helpers.mjs";
 
 const ORIGIN = "https://amadeus.master-ferrari.com";
-const RESERVED = new Set("app admin internal api auth health device enroll assets web-assets login logout console plugins dist downloads static help cdn-cgi".split(" "));
+const RESERVED = new Set("app admin internal api auth health device enroll assets web-assets login logout console plugins dist downloads static help cdn-cgi snapshots".split(" "));
 const TYPES = {
   html: "text/html", css: "text/css", js: "text/javascript", mjs: "text/javascript",
   json: "application/json", txt: "text/plain", png: "image/png", jpg: "image/jpeg",
