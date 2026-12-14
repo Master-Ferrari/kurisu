@@ -428,25 +428,33 @@ test('buildStepsDividerItems places crossbar with optional fold button cleanly a
 });
 
 test('help items split unseen updates into a new section only for returning users', () => {
-  assert.equal(HELP_ITEMS.length, 13);
+  assert.equal(HELP_ITEMS.length, 14);
   const latestId = latestHelpId();
-  assert.equal(latestId, 18);
+  assert.equal(latestId, 19);
   const pluginsSection = HELP_ITEMS[HELP_ITEMS.length - 1];
   assert.equal(pluginsSection.section, 'у плагинов:');
   assert.equal(pluginsSection.items.length, 5);
 
-  // First-time user (seenId = 0): show all items cleanly without "новое" header
+  // First-time user (seenId = 0): show all items cleanly without "новое" header, security notice pinned first
   const first = splitHelpItems(0);
   assert.equal(first.hasUnseen, true);
   assert.equal(first.showNewSection, false);
   assert.equal(first.newItems.length, 0);
   assert.equal(first.regularItems.length, HELP_ITEMS.length);
+  assert.equal(first.regularItems[0].id, 13);
 
-  // Up-to-date user: no auto-show, manual reopen shows all items
+  // Up-to-date user: no auto-show, manual reopen shows all items with security notice pinned first
   const upToDate = splitHelpItems(latestId);
   assert.equal(upToDate.hasUnseen, false);
   assert.equal(upToDate.showNewSection, false);
   assert.equal(upToDate.regularItems.length, HELP_ITEMS.length);
+  assert.equal(upToDate.regularItems[0].id, 13);
+
+  // Returning user with seenId = 18 sees id 19 in new section, and security notice (id 13) first right after it
+  const withNew = splitHelpItems(18);
+  assert.equal(withNew.showNewSection, true);
+  assert.deepEqual(withNew.newItems.map((i) => i.id), [19]);
+  assert.equal(withNew.regularItems[0].id, 13);
 
   // Returning user when ALL entries are newer than seenId: no "новенькое" header
   const allNew = splitHelpItems(3);

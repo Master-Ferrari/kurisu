@@ -3,6 +3,15 @@
 // so returning users automatically see the modal again with a "новое" section.
 export const HELP_ITEMS = Object.freeze([
   Object.freeze({
+    id: 13,
+    pinTop: true,
+    text: 'это приложение, (если вы вдруг надеялись), нифига не безопасно. здесь прокинут ssh до ваших файлов с моего сервера, где изоляция сред и агентов всех юзеров существует без полной виртуализации, а плагины буквально могут иметь в своём составе исполняемый на устройстве код. но ,, никто ведь не будет Amadeus ломать. ну в самом же деле.',
+  }),
+  Object.freeze({
+    id: 19,
+    text: 'среду можно разделить на несколько окон, а на пк к тому же можно запустить несколько инстанций приложения',
+  }),
+  Object.freeze({
     id: 18,
     text: 'есть мсп',
   }),
@@ -15,16 +24,12 @@ export const HELP_ITEMS = Object.freeze([
     text: 'модное радио лейн фм',
   }),
   Object.freeze({
-    id: 13,
-    text: 'это приложение, (если вы вдруг надеялись), нифига не безопасно. здесь прокинут ssh до ваших файлов с моего сервера, где изоляция сред и агентов всех юзеров существует без полной виртуализации, а плагины буквально могут иметь в своём составе исполняемый на устройстве код. но ,, никто ведь не будет Amadeus ломать. ну в самом же деле.',
-  }),
-  Object.freeze({
     id: 12,
     text: 'вы можете дать одному чату ссылку на другой: агенты смогут узнать о других, ждать завершения друг друга, читать все или некоторые сообщения и даже запускать новые чаты',
   }),
   Object.freeze({
     id: 9,
-    text: 'в .exe и .dmg Amadeus вшиты токены под ваш акк. имейте ввиду',
+    text: 'в .exe Amadeus вшиты токены под ваш акк. имейте ввиду',
   }),
   Object.freeze({
     id: 14,
@@ -32,7 +37,7 @@ export const HELP_ITEMS = Object.freeze([
   }),
   Object.freeze({
     id: 11,
-    text: 'вы можете делать свои моды и плагины. это короче нужно зайти в списке диалогов в (плагины), скопировать промпт себе в чат и (*!*) подключить в этом чате мсп "plugins"',
+    text: 'вы можете делать свои моды и плагины. это короче нужно зайти в списке диалогов в (плагины), скопировать промпт себе в чат и *!* подключить в этом чате мсп "plugins"',
   }),
   Object.freeze({
     id: 5,
@@ -72,14 +77,24 @@ export function latestHelpId(items = HELP_ITEMS) {
   return maxId;
 }
 
+function orderPinnedFirst(items) {
+  const pinned = [];
+  const rest = [];
+  for (const item of items) {
+    if (item?.pinTop) pinned.push(item);
+    else rest.push(item);
+  }
+  return [...pinned, ...rest];
+}
+
 export function splitHelpItems(seenId = 0, items = HELP_ITEMS) {
   const list = Array.isArray(items) ? items : [];
   const seen = Math.max(0, Math.floor(Number(seenId) || 0));
   const latestId = latestHelpId(list);
   const hasUnseen = latestId > seen;
   if (seen > 0 && hasUnseen) {
-    const newItems = list.filter((item) => Number(item?.id || 0) > seen);
-    const regularItems = list.filter((item) => Number(item?.id || 0) <= seen);
+    const newItems = orderPinnedFirst(list.filter((item) => Number(item?.id || 0) > seen));
+    const regularItems = orderPinnedFirst(list.filter((item) => Number(item?.id || 0) <= seen));
     if (newItems.length > 0 && regularItems.length > 0) {
       return {
         latestId,
@@ -95,6 +110,6 @@ export function splitHelpItems(seenId = 0, items = HELP_ITEMS) {
     hasUnseen,
     showNewSection: false,
     newItems: [],
-    regularItems: [...list],
+    regularItems: orderPinnedFirst(list),
   };
 }
