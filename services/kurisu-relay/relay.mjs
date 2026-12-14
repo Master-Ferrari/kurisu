@@ -99,7 +99,7 @@ function parseCookies(header) {
   return out;
 }
 
-export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowedUsers, chatApiKey = '', chatApiPort = 24785}) {
+export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowedUsers, chatApiKey = '', chatApiPort = 24785, chatApiRetryAttempts = 16, chatApiRetryDelayMs = 350}) {
   if (typeof adminKey !== 'string' || adminKey.length < 32) throw new Error('A private control key of at least 32 characters is required');
   const sessions=deviceSessions(dataDir,clock,allowedUsers),{devices}=sessions;
   const enrollment=createEnrollment({adminKey,dataDir,clock,allowedUsers,sessions});
@@ -165,33 +165,57 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     return verifySignedCookieValue(cookies.amadeus_admin) || verifySignedCookieValue(cookies.amadeus_app);
   }
 
+  const MAX_PROXY_RETRY_BODY = 2 * 1024 * 1024;
+  const RETRYABLE_UPSTREAM_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'EPIPE', 'ECONNABORTED']);
+
+  function isRetryableUpstreamError(err, method, targetPath) {
+    const code = err?.code || '';
+    if (code === 'ECONNREFUSED') return true;
+    if (!RETRYABLE_UPSTREAM_CODES.has(code)) return false;
+    const m = String(method || 'GET').toUpperCase();
+    return m === 'GET' || m === 'HEAD' || String(targetPath || '').startsWith('/app/api/sessions/send');
+  }
+
   async function callChatApiJson(method, apiPath, payload = null, owner = null) {
     if (!chatApiKey) fail(503, 'Chat API not configured');
     const bodyStr = payload !== null ? JSON.stringify(payload) : '';
-    return new Promise((resolve, reject) => {
-      const headers = { 'x-amadeus-internal-key': chatApiKey };
-      if (owner) headers['x-amadeus-owner'] = owner;
-      if (payload !== null) {
-        headers['content-type'] = 'application/json';
-        headers['content-length'] = Buffer.byteLength(bodyStr);
-      }
-      const reqUp = http.request(
-        { hostname: '127.0.0.1', port: chatApiPort, path: apiPath, method, headers, timeout: 15000 },
-        (upRes) => {
-          const chunks = [];
-          upRes.on('data', (c) => chunks.push(c));
-          upRes.on('end', () => {
-            let parsed = {};
-            try { parsed = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch {}
-            resolve({ status: upRes.statusCode || 502, data: parsed });
-          });
+    const maxAttempts = Math.max(1, Number(chatApiRetryAttempts) || 1);
+    const retryDelay = Math.max(0, Number(chatApiRetryDelayMs) || 0);
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        return await new Promise((resolve, reject) => {
+          const headers = { 'x-amadeus-internal-key': chatApiKey };
+          if (owner) headers['x-amadeus-owner'] = owner;
+          if (payload !== null) {
+            headers['content-type'] = 'application/json';
+            headers['content-length'] = Buffer.byteLength(bodyStr);
+          }
+          const reqUp = http.request(
+            { hostname: '127.0.0.1', port: chatApiPort, path: apiPath, method, headers, timeout: 15000 },
+            (upRes) => {
+              const chunks = [];
+              upRes.on('data', (c) => chunks.push(c));
+              upRes.on('end', () => {
+                let parsed = {};
+                try { parsed = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch {}
+                resolve({ status: upRes.statusCode || 502, data: parsed });
+              });
+            }
+          );
+          reqUp.on('error', (err) => reject(Object.assign(new Error('Chat API unavailable'), { status: 502, code: err?.code })));
+          reqUp.on('timeout', () => { reqUp.destroy(); reject(Object.assign(new Error('Chat API timeout'), { status: 504, code: 'ETIMEDOUT' })); });
+          if (payload !== null) reqUp.write(bodyStr);
+          reqUp.end();
+        });
+      } catch (err) {
+        if (attempt < maxAttempts - 1 && isRetryableUpstreamError(err, method, apiPath)) {
+          await new Promise((r) => setTimeout(r, retryDelay));
+          continue;
         }
-      );
-      reqUp.on('error', () => reject(Object.assign(new Error('Chat API unavailable'), { status: 502 })));
-      reqUp.on('timeout', () => { reqUp.destroy(); reject(Object.assign(new Error('Chat API timeout'), { status: 504 })); });
-      if (payload !== null) reqUp.write(bodyStr);
-      reqUp.end();
-    });
+        throw err;
+      }
+    }
   }
 
   async function syncAllowedUsersFromChatApi() {
@@ -242,22 +266,114 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
       res.setTimeout(0);
     }
 
-    const upstream = http.request(
-      { hostname: '127.0.0.1', port: chatApiPort, path: targetPath, method: req.method, headers },
-      (upRes) => {
-        res.writeHead(upRes.statusCode || 502, upRes.headers);
-        upRes.pipe(res);
-      }
-    );
-    upstream.on('error', () => {
-      if (!res.headersSent) {
-        res.writeHead(502, {'Content-Type':'application/json'}).end(JSON.stringify({error:'Chat API unavailable'}));
-      } else {
-        res.end();
+    const method = String(req.method || 'GET').toUpperCase();
+    const isNoBody = method === 'GET' || method === 'HEAD';
+    const rawLen = req.headers['content-length'];
+    const declaredLen = rawLen !== undefined ? Number(rawLen) : NaN;
+    const canBufferForRetry = !isSse && (isNoBody || (Number.isFinite(declaredLen) && declaredLen >= 0 && declaredLen <= MAX_PROXY_RETRY_BODY));
+
+    if (!canBufferForRetry) {
+      const upstream = http.request(
+        { hostname: '127.0.0.1', port: chatApiPort, path: targetPath, method: req.method, headers },
+        (upRes) => {
+          res.writeHead(upRes.statusCode || 502, upRes.headers);
+          upRes.pipe(res);
+        }
+      );
+      upstream.on('error', () => {
+        if (!res.headersSent) {
+          res.writeHead(502, {'Content-Type':'application/json'}).end(JSON.stringify({error:'Chat API unavailable'}));
+        } else {
+          res.end();
+        }
+      });
+      res.on('close', () => { if (!res.writableEnded) upstream.destroy(); });
+      req.pipe(upstream);
+      return;
+    }
+
+    const maxAttempts = Math.max(1, Number(chatApiRetryAttempts) || 1);
+    const retryDelay = Math.max(0, Number(chatApiRetryDelayMs) || 0);
+    let clientClosed = false;
+    let activeUpstream = null;
+    let retryTimer = null;
+
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        clientClosed = true;
+        if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+        if (activeUpstream) { try { activeUpstream.destroy(); } catch {} activeUpstream = null; }
       }
     });
-    res.on('close', () => { if (!res.writableEnded) upstream.destroy(); });
-    req.pipe(upstream);
+
+    const forwardBuffered = (bodyBuf, attempt) => {
+      if (clientClosed || res.headersSent) return;
+      const attemptHeaders = { ...headers };
+      if (!isNoBody) {
+        delete attemptHeaders['transfer-encoding'];
+        attemptHeaders['content-length'] = String(bodyBuf.length);
+      }
+      let gotResponse = false;
+      const upstream = http.request(
+        { hostname: '127.0.0.1', port: chatApiPort, path: targetPath, method: req.method, headers: attemptHeaders },
+        (upRes) => {
+          gotResponse = true;
+          res.writeHead(upRes.statusCode || 502, upRes.headers);
+          upRes.pipe(res);
+        }
+      );
+      activeUpstream = upstream;
+      upstream.on('error', (err) => {
+        if (activeUpstream === upstream) activeUpstream = null;
+        if (clientClosed) return;
+        if (!gotResponse && !res.headersSent && attempt < maxAttempts - 1 && isRetryableUpstreamError(err, method, targetPath)) {
+          retryTimer = setTimeout(() => {
+            retryTimer = null;
+            forwardBuffered(bodyBuf, attempt + 1);
+          }, retryDelay);
+          return;
+        }
+        if (!res.headersSent) {
+          res.writeHead(502, {'Content-Type':'application/json'}).end(JSON.stringify({error:'Chat API unavailable'}));
+        } else {
+          res.end();
+        }
+      });
+      if (!isNoBody && bodyBuf.length) upstream.write(bodyBuf);
+      upstream.end();
+    };
+
+    if (isNoBody) {
+      forwardBuffered(Buffer.alloc(0), 0);
+      return;
+    }
+
+    const chunks = [];
+    let total = 0;
+    let aborted = false;
+    req.on('data', (chunk) => {
+      if (aborted) return;
+      total += chunk.length;
+      if (total > MAX_PROXY_RETRY_BODY) {
+        aborted = true;
+        if (!res.headersSent) {
+          res.writeHead(413, {'Content-Type':'application/json'}).end(JSON.stringify({error:'Request entity too large'}));
+        }
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('error', () => {
+      aborted = true;
+      if (!res.headersSent) {
+        res.writeHead(400, {'Content-Type':'application/json'}).end(JSON.stringify({error:'Bad request'}));
+      }
+    });
+    req.on('end', () => {
+      if (aborted || clientClosed) return;
+      forwardBuffered(Buffer.concat(chunks), 0);
+    });
   }
 
   async function audit(user, fields) {

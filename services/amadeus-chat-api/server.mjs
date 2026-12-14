@@ -40,6 +40,7 @@ import { handleProjectRoutes } from "./routes/projects.mjs";
 import { handleSessionRoutes } from "./routes/sessions.mjs";
 import { handleStorageAndMediaRoutes } from "./routes/storage.mjs";
 import { DEFAULT_USER_BASE } from "./sandbox.mjs";
+import { createSafeRestartController } from "./safe-restart.mjs";
 import { createSelfChatStore } from "./self-chat.mjs";
 import { createStorageArtifactsService } from "./storage-artifacts.mjs";
 import { createTelegramBridge } from "./telegram-bridge.mjs";
@@ -99,6 +100,8 @@ export function createChatApiServer({
   enableTelegramPoller = process.env.AMADEUS_TG_POLLER === "1",
   transcribeAudio = undefined,
   pollerOpts = {},
+  onSafeRestart = null,
+  safeRestartOpts = {},
 }) {
   const expectedKeyDigest = digest(internalKey);
   const botToken = openclawConfig?.channels?.telegram?.accounts?.default?.botToken || "";
@@ -298,6 +301,18 @@ export function createChatApiServer({
     telegramPoller.start();
   }
 
+  const safeRestart = createSafeRestartController({
+    chatOrchestrator,
+    telegramPoller,
+    clock,
+    onExecuteRestart: (info) => {
+      if (typeof onSafeRestart === "function") {
+        onSafeRestart(info);
+      }
+    },
+    ...safeRestartOpts,
+  });
+
   function authenticateInternalKeyOnly(req) {
     const key = String(req.headers["x-amadeus-internal-key"] || "");
     if (!key || !crypto.timingSafeEqual(digest(key), expectedKeyDigest)) {
@@ -473,6 +488,7 @@ export function createChatApiServer({
           botToken,
           fetchImpl,
           eventBus,
+          safeRestart,
         })
       ) {
         return;
@@ -718,6 +734,7 @@ export function createChatApiServer({
     activeMcpSockets.clear();
     pluginMcps.shutdown();
     consoles.shutdown();
+    safeRestart.dispose();
     telegramPoller.stop?.();
     chatOrchestrator.queuedTurns.stop();
     codexEngine.shutdownAll?.();
@@ -727,7 +744,7 @@ export function createChatApiServer({
   };
   server.on("close", shutdown);
 
-  return { server, db, eventBus, chatOrchestrator, userLimits, pluginsRegistry, pcWorkspaceProxy, telegramPoller, shutdown };
+  return { server, db, eventBus, chatOrchestrator, userLimits, pluginsRegistry, pcWorkspaceProxy, telegramPoller, safeRestart, shutdown };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -745,6 +762,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     console.error("[amadeus-v3] legacy archive warning:", err?.message || err);
   }
 
+  let triggerSafeRestartExit = () => {};
   const { server, shutdown } = createChatApiServer({
     openclawConfig,
     openclawConfigPath: OPENCLAW_CONFIG_PATH,
@@ -759,6 +777,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     pluginsDir: path.join(dataDir, "plugins"),
     artifactsPath: path.join(dataDir, "artifacts.json"),
     internalKey,
+    onSafeRestart: (info) => triggerSafeRestartExit(info),
   });
 
   let exiting = false;
@@ -773,6 +792,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       process.exit(0);
     }
     setTimeout(() => process.exit(0), 2000).unref?.();
+  };
+  triggerSafeRestartExit = ({ reason } = {}) => {
+    console.log(`[amadeus-v3] safe-restart idle${reason ? ` (${reason})` : ""}, exiting for systemd restart…`);
+    handleSignal("SAFE_RESTART");
   };
   process.on("SIGTERM", () => handleSignal("SIGTERM"));
   process.on("SIGINT", () => handleSignal("SIGINT"));

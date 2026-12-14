@@ -57,6 +57,7 @@ import {
   formatHeaderContext,
   formatNotificationTitle,
   headerContextColor,
+  resolveSidebarMetaColumns,
   sessionIndicator,
   sidebarSessionPage,
   sortSidebarSessions,
@@ -590,6 +591,36 @@ test("sidebar reaches its minimum before hiding and restores after the second co
   assert.equal(layout.sidebarWidth(68, 620, 9, 34), 21);
   assert.equal(layout.sidebarWidth(109, 1200, 11, 1), 21);
   assert.equal(layout.sidebarWidth(80, 1600, 20, 1), 21);
+});
+
+test("sidebar reveals cdx/agy before workspace tag while keeping title space", () => {
+  const titleBudget = (innerW, meta) => innerW - 4 - (meta.rightColW ? meta.rightColW + 1 : 0);
+
+  const narrow = resolveSidebarMetaColumns({ innerW: 19, wsTagWidth: 3, hasAnyTg: false });
+  assert.deepEqual([narrow.showDate, narrow.showEngTag, narrow.showWsTag, narrow.rightColW], [false, false, false, 0]);
+
+  const dateOnly = resolveSidebarMetaColumns({ innerW: 24, wsTagWidth: 3, hasAnyTg: false });
+  assert.deepEqual([dateOnly.showDate, dateOnly.showEngTag, dateOnly.showWsTag, dateOnly.rightColW], [true, false, false, 5]);
+  assert.equal(titleBudget(24, dateOnly), 14);
+
+  const engOnly = resolveSidebarMetaColumns({ innerW: 30, wsTagWidth: 3, hasAnyTg: false });
+  assert.deepEqual([engOnly.showDate, engOnly.showEngTag, engOnly.showWsTag, engOnly.rightColW], [true, true, false, 9]);
+  assert.equal(titleBudget(30, engOnly), 16);
+
+  const stillEngOnly = resolveSidebarMetaColumns({ innerW: 37, wsTagWidth: 3, hasAnyTg: false });
+  assert.deepEqual([stillEngOnly.showDate, stillEngOnly.showEngTag, stillEngOnly.showWsTag, stillEngOnly.rightColW], [true, true, false, 9]);
+
+  const both = resolveSidebarMetaColumns({ innerW: 38, wsTagWidth: 3, hasAnyTg: false });
+  assert.deepEqual([both.showDate, both.showEngTag, both.showWsTag, both.rightColW], [true, true, true, 13]);
+  assert.equal(titleBudget(38, both), 20);
+
+  const engWithTg = resolveSidebarMetaColumns({ innerW: 33, wsTagWidth: 3, hasAnyTg: true });
+  assert.deepEqual([engWithTg.showDate, engWithTg.showEngTag, engWithTg.showWsTag, engWithTg.rightColW], [true, true, false, 12]);
+  assert.equal(titleBudget(33, engWithTg), 16);
+
+  const bothWithTg = resolveSidebarMetaColumns({ innerW: 41, wsTagWidth: 3, hasAnyTg: true });
+  assert.deepEqual([bothWithTg.showDate, bothWithTg.showEngTag, bothWithTg.showWsTag, bothWithTg.rightColW], [true, true, true, 16]);
+  assert.equal(titleBudget(41, bothWithTg), 20);
 });
 
 test("shrinking and expanding either axis restores the original grid, focus and divider ratios", () => {

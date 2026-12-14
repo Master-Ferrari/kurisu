@@ -65,6 +65,7 @@ import {
   isDesktopOutdated,
   latestDesktopVersion,
   parseDesktopReleaseVersion,
+  resolveSidebarMetaColumns,
   sessionIndicator,
   sortSidebarSessions,
   sessionModelId,
@@ -1043,24 +1044,54 @@ function showNotice(msg, ms = 3600) {
   draw();
 }
 
-async function api(url, opts = {}) {
-  const res = await fetch(url, {
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
-    ...opts,
-  }).catch(error => {
-    if (error.name !== 'AbortError') clientLogs.apiFailure(url, 0);
-    throw error;
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    clientLogs.apiFailure(url, res.status);
-    const err = new Error(data.error || `HTTP ${res.status}`);
-    err.status = res.status;
-    err.data = data;
-    throw err;
+const API_TRANSIENT_STATUSES = new Set([502, 503, 504]);
+const API_RETRY_DELAYS_MS = [400, 800, 1200, 1600];
+
+function makeClientMessageId() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID().replace(/-/g, '');
   }
-  return data;
+  return `cm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+}
+
+async function api(url, opts = {}) {
+  const { retryOnTransient, ...fetchOpts } = opts;
+  const method = String(fetchOpts.method || 'GET').toUpperCase();
+  const canRetry = retryOnTransient !== undefined ? Boolean(retryOnTransient) : (method === 'GET' || method === 'HEAD');
+  const maxAttempts = canRetry ? API_RETRY_DELAYS_MS.length + 1 : 1;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    let res;
+    try {
+      res = await fetch(url, {
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', ...(fetchOpts.headers || {}) },
+        ...fetchOpts,
+      });
+    } catch (error) {
+      if (error.name === 'AbortError' || attempt >= maxAttempts - 1 || fetchOpts.signal?.aborted) {
+        if (error.name !== 'AbortError') clientLogs.apiFailure(url, 0);
+        throw error;
+      }
+      await new Promise((r) => setTimeout(r, API_RETRY_DELAYS_MS[attempt]));
+      continue;
+    }
+
+    if (API_TRANSIENT_STATUSES.has(res.status) && attempt < maxAttempts - 1 && !fetchOpts.signal?.aborted) {
+      await new Promise((r) => setTimeout(r, API_RETRY_DELAYS_MS[attempt]));
+      continue;
+    }
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      clientLogs.apiFailure(url, res.status);
+      const err = new Error(data.error || `HTTP ${res.status}`);
+      err.status = res.status;
+      err.data = data;
+      throw err;
+    }
+    return data;
+  }
 }
 
 // This per-window key is sent only in authenticated requests, never in SSE or chat history.
@@ -2431,16 +2462,16 @@ function buildSessionItems(innerW) {
   }
 
   // Uniform sidebar responsiveness: tags (without []) live in their own vertically aligned column,
-  // FIRST hide tags column for ALL rows, THEN hide date column for ALL rows.
+  // FIRST hide workspace tag for ALL rows, THEN hide engine/tg tags for ALL rows, THEN hide date for ALL rows.
   const wsTags = new Map(state.sessions.map(s => [s.key, workspaceSidebarTag(s.workspace, state.me?.devices)]));
   let wsTagWidth = 0;
   for (const tag of wsTags.values()) wsTagWidth = Math.max(wsTagWidth, tag.text.length);
   const hasAnyTg = state.sessions.some((s) => s.source === 'telegram');
-  const tagColW = (wsTagWidth ? wsTagWidth + 1 : 0) + 3 + (hasAnyTg ? 3 : 0);
-  const dateColW = 5; // "HH:MM" or "DD.MM"
-  const showDate = innerW >= 24;
-  const showTags = innerW >= 24 + tagColW + 2;
-  const rightColW = (showTags ? tagColW : 0) + (showTags && showDate ? 1 : 0) + (showDate ? dateColW : 0);
+  const { dateColW, showDate, showEngTag, showWsTag, rightColW } = resolveSidebarMetaColumns({
+    innerW,
+    wsTagWidth,
+    hasAnyTg,
+  });
 
   const projectsList = orderedSidebarProjects();
   const sessionsByProject = new Map(projectsList.map(({ id }) => [id, []]));
@@ -2542,10 +2573,10 @@ function buildSessionItems(innerW) {
 
     // Fixed-width aligned tag column (no brackets) + aligned date column
     const tagRuns = [];
-    if (showTags) {
-      if (wsTagWidth) {
-        tagRuns.push({ text: wsTag.padEnd(wsTagWidth) + ' ', color: wsInfo.hasHost ? PALETTE.amber : PALETTE.dim });
-      }
+    if (showWsTag) {
+      tagRuns.push({ text: wsTag.padEnd(wsTagWidth) + ' ', color: wsInfo.hasHost ? PALETTE.amber : PALETTE.dim });
+    }
+    if (showEngTag) {
       tagRuns.push({ text: engTag, color: PALETTE.dim });
       if (hasAnyTg) {
         tagRuns.push({ text: ' ' + (tgTag || '  '), color: PALETTE.dim });
@@ -2553,7 +2584,7 @@ function buildSessionItems(innerW) {
     }
     if (showDate) {
       const paddedTime = (timeTag || '').padStart(dateColW, ' ');
-      tagRuns.push({ text: (showTags ? ' ' : '') + paddedTime, color: isWorking && runStart ? PALETTE.amber : PALETTE.dim });
+      tagRuns.push({ text: (showEngTag ? ' ' : '') + paddedTime, color: isWorking && runStart ? PALETTE.amber : PALETTE.dim });
     }
 
     const isBranchTarget = branchDrag.targetKey === s.key;
@@ -8472,12 +8503,16 @@ async function sendMessage(overrideText = null, opts = null) {
     playSfx('send');
     draw();
     paneView(pane)?.scrollToBottom('scroll-messages');
+    const selfClientMessageId = makeClientMessageId();
+    const selfSendKey = pane.activeKey;
     try {
       const res = await api('/app/api/sessions/send', {
         method: 'POST',
+        retryOnTransient: true,
         body: JSON.stringify({
-          sessionKey: pane.activeKey,
+          sessionKey: selfSendKey,
           sessionTitle: 'самочат',
+          clientMessageId: selfClientMessageId,
           message: text,
           attachments: readyAtts.map(attachmentRef),
           ...(isOverride ? { clearDraft: false } : {}),
@@ -8496,6 +8531,7 @@ async function sendMessage(overrideText = null, opts = null) {
       }
     } catch (err) {
       pane.messages = pane.messages.filter((m) => m !== optimistic);
+      if (!isOverride) returnToComposer(selfSendKey, { text, attachments: readyAtts }, pane);
       showNotice('ошибка отправки: ' + err.message);
       draw();
     }
@@ -8524,10 +8560,12 @@ async function sendMessage(overrideText = null, opts = null) {
     pane.pendingAttachments = [];
   }
   const sendKey = pane.activeKey;
+  const clientMessageId = makeClientMessageId();
   const postMessage = () => api('/app/api/sessions/send', {
     method: 'POST',
+    retryOnTransient: true,
     body: JSON.stringify({
-      sessionKey: sendKey, approvalClient, clientId: state.clientId, sessionTitle: s?.title || '', message: text,
+      sessionKey: sendKey, approvalClient, clientId: state.clientId, clientMessageId, sessionTitle: s?.title || '', message: text,
       attachments: readyAtts.map(attachmentRef),
       thinking, deliver, ...(opts?.sendNow ? { interruptRunId: pane.streamingRunId } : {}),
       ...(isOverride ? { clearDraft: false } : {}),
@@ -8577,6 +8615,17 @@ async function sendMessage(overrideText = null, opts = null) {
 
   try {
     const res = await postMessage();
+    if (res?.queued) {
+      pane.messages = pane.messages.filter((m) => m !== optimisticUserMsg);
+      if (pane.activeKey === sendKey) {
+        stopStreamWatchdog(pane);
+        pane.streamingRunId = null;
+        pane.streamingStartedAt = 0;
+        await refreshActiveHistory(true, pane);
+        paneView(pane)?.scrollToBottom('scroll-messages');
+      }
+      return;
+    }
     if (res?.entryId) optimisticUserMsg.entryId = res.entryId;
     if (Number.isSafeInteger(res?.num) && res.num > 0) optimisticUserMsg.num = res.num;
     if (typeof res?.seq === 'number' && res.seq > pane.lastSseSeq) {
@@ -8588,11 +8637,13 @@ async function sendMessage(overrideText = null, opts = null) {
     }
     draw();
   } catch (err) {
+    pane.messages = pane.messages.filter((m) => m !== optimisticUserMsg);
+    if (!isOverride) returnToComposer(sendKey, { text, attachments: readyAtts }, pane);
     if (pane.activeKey === sendKey) {
       stopStreamWatchdog(pane);
       pane.streamingRunId = null;
       pane.streamingStartedAt = 0;
-      pane.messages.push({ role: 'assistant', text: `ошибка отправки: ${err.message}` });
+      showNotice('ошибка отправки: ' + err.message);
       draw();
       paneView(pane)?.scrollToBottom('scroll-messages');
     }

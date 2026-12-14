@@ -6,6 +6,40 @@ import { filterAllowedWorkspace, normalizeSessionMcps, normalizeWorkspaceSpec } 
 import { resolveVmPath } from "../vm-browser.mjs";
 import { readJsonBody, sendJson } from "./helpers.mjs";
 
+const SEND_IDEMPOTENCY_TTL_MS = 5 * 60 * 1000;
+const SEND_IDEMPOTENCY_MAX = 500;
+const CLIENT_MSG_ID_RE = /^[a-zA-Z0-9_-]{8,80}$/;
+const sendIdempotencyByDb = new WeakMap();
+
+function getSendIdempotencyCache(db) {
+  let cache = sendIdempotencyByDb.get(db);
+  if (!cache) {
+    cache = new Map();
+    sendIdempotencyByDb.set(db, cache);
+  }
+  return cache;
+}
+
+function readCachedSend(db, cacheKey) {
+  const cache = getSendIdempotencyCache(db);
+  const hit = cache.get(cacheKey);
+  if (!hit) return null;
+  if (Date.now() - hit.savedAt > SEND_IDEMPOTENCY_TTL_MS) {
+    cache.delete(cacheKey);
+    return null;
+  }
+  return hit.payload;
+}
+
+function writeCachedSend(db, cacheKey, payload) {
+  const cache = getSendIdempotencyCache(db);
+  cache.set(cacheKey, { savedAt: Date.now(), payload });
+  if (cache.size > SEND_IDEMPOTENCY_MAX) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+}
+
 
 
 export async function handleSessionRoutes({
@@ -389,6 +423,17 @@ export async function handleSessionRoutes({
   if (req.method === "POST" && pathname === "/app/api/sessions/send") {
     const body = await readJsonBody(req);
     const key = String(body.sessionKey || "").trim();
+    const rawClientMsgId = String(body.clientMessageId || "").trim();
+    const clientMessageId = CLIENT_MSG_ID_RE.test(rawClientMsgId) ? rawClientMsgId : "";
+    const idempotencyKey = clientMessageId ? `${owner}:${key}:${clientMessageId}` : "";
+
+    if (idempotencyKey) {
+      const cached = readCachedSend(db, idempotencyKey);
+      if (cached) {
+        sendJson(res, 200, { ...cached, deduped: true });
+        return true;
+      }
+    }
 
     if (isLegacySessionKey(key)) {
       sendJson(res, 400, { error: "Это архивный диалог из старой версии Amadeus (только чтение)" });
@@ -422,7 +467,9 @@ export async function handleSessionRoutes({
         action: "append",
         message: saved,
       });
-      sendJson(res, 200, { ok: true, message: saved });
+      const payload = { ok: true, message: saved };
+      if (idempotencyKey) writeCachedSend(db, idempotencyKey, payload);
+      sendJson(res, 200, payload);
       return true;
     }
 
@@ -442,27 +489,31 @@ export async function handleSessionRoutes({
       approvalClient: /^[a-f0-9]{32}$/.test(body.approvalClient || "") ? body.approvalClient : "",
       clientId,
       clientDeviceId,
+      ...(clientMessageId ? { clientMessageId } : {}),
       origin: { source: "web" },
     });
     if (body.clearDraft !== false) {
       db.setDraft(owner, key, "");
     }
 
-    if (started.queued && body.interruptRunId) {
+    if (started.queued && body.interruptRunId && !chatOrchestrator.isDraining?.()) {
       chatOrchestrator.queuedTurns.change(key, owner, started.runId, "send");
       if (chatOrchestrator.getActiveRun(key)?.runId === body.interruptRunId) {
         await chatOrchestrator.abortTurn(key, owner);
       }
     }
     const userEntryId = started.userMessage?.entryId || null;
-    sendJson(res, 200, {
+    const payload = {
       ok: true,
       runId: started.runId,
       queued: Boolean(started.queued),
+      ...(started.deduped ? { deduped: true } : {}),
       entryId: userEntryId,
       ...(userEntryId ? { num: db.getMessageNum(key, userEntryId) } : {}),
       seq: eventBus.currentSeq(owner),
-    });
+    };
+    if (idempotencyKey) writeCachedSend(db, idempotencyKey, payload);
+    sendJson(res, 200, payload);
     return true;
   }
 

@@ -34,6 +34,9 @@ export function createChatOrchestrator(opts) {
   const waitEdges = new Map();
   const callerWaitAborts = new Map();
   const waitStatuses = new WeakMap();
+  const idleListeners = new Set();
+  let draining = false;
+  let settlingRuns = 0;
   const hasVmAccess = (o) => Boolean(adminService?.getRights?.(o)?.exec);
 
   function getEngine(engineName) {
@@ -46,6 +49,41 @@ export function createChatOrchestrator(opts) {
 
   function hasAnyActiveRun() {
     return activeRuns.size > 0;
+  }
+
+  function hasBusyRuns() {
+    return activeRuns.size > 0 || settlingRuns > 0;
+  }
+
+  function notifyIfIdle() {
+    if (hasBusyRuns()) return;
+    for (const fn of [...idleListeners]) {
+      try {
+        fn();
+      } catch {}
+    }
+  }
+
+  function onIdle(fn) {
+    if (typeof fn !== "function") return () => {};
+    idleListeners.add(fn);
+    return () => idleListeners.delete(fn);
+  }
+
+  function isDraining() {
+    return draining;
+  }
+
+  function setDraining(flag) {
+    const next = Boolean(flag);
+    if (draining === next) return draining;
+    draining = next;
+    if (draining) {
+      queuedTurns.pause();
+    } else {
+      queuedTurns.unpause();
+    }
+    return draining;
   }
 
   function listActiveRuns() {
@@ -429,31 +467,61 @@ export function createChatOrchestrator(opts) {
   }
 
   const queuedTurns = createQueuedTurns({
-    db, engine: agyEngine, start: beginTurn, describe: describeQueued,
+    db,
+    engine: agyEngine,
+    start: beginTurn,
+    describe: describeQueued,
+    shouldReserve: (req) => {
+      const eng = req?.engine || db.getSession(req?.sessionKey, req?.owner)?.engine;
+      return eng === "agy" && Boolean(agyEngine?.reserveTurn);
+    },
     notify: ({ owner, sessionKey }) => eventBus.broadcast(owner, "sessions", { action: "queue_changed", sessionKey }),
   });
 
   function startTurn(request) {
     const owner = String(request.owner);
     const session = db.getSession(request.sessionKey, owner);
-    if (session?.engine !== "agy" || !agyEngine.reserveTurn) return beginTurn(request);
-    if (!adminService.hasAgyAccess(owner)) {
+    if (!session) {
+      throw Object.assign(new Error("Сессия не найдена"), { status: 404 });
+    }
+    const isAgy = session.engine === "agy";
+    if (isAgy && !adminService.hasAgyAccess(owner)) {
       throw Object.assign(new Error("Нет доступа к движку AGY"), { status: 403 });
     }
-    if (request.compactFromMenu) {
+    if (!isAgy && adminService.hasCodexAccess && !adminService.hasCodexAccess(owner)) {
+      throw Object.assign(new Error("нет доступа к движку codex"), { status: 403 });
+    }
+
+    const shouldQueueForDrain = draining;
+    const shouldQueueForAgy = isAgy && Boolean(agyEngine.reserveTurn);
+
+    if (!shouldQueueForDrain && !shouldQueueForAgy) {
+      return beginTurn(request);
+    }
+
+    if (shouldQueueForDrain && request.origin?.source === "agent" && request.waitForReply) {
+      throw Object.assign(
+        new Error("Сервер завершает текущие задачи перед перезапуском — повтори запрос после перезапуска"),
+        { status: 503 },
+      );
+    }
+
+    if (request.compactFromMenu && !shouldQueueForDrain) {
       if (queuedTurns.list(session.key, owner).length) {
         throw Object.assign(new Error("в диалоге есть сообщения в очереди"), { status: 409 });
       }
       return beginTurn(request);
     }
-    if (request.origin?.source !== "web" && activeRuns.has(session.key)) {
+    if (!shouldQueueForDrain && request.origin?.source !== "web" && activeRuns.has(session.key)) {
       throw Object.assign(new Error("В этом диалоге уже выполняется ход"), { status: 409 });
     }
     const text = String(request.text || "").trim();
     if (!text && !resolveSessionAttachments(owner, request.attachments).engineAttachments.length) {
       throw Object.assign(new Error("Пустое сообщение"), { status: 400 });
     }
-    const isCompactCmd = text === "/compact" && !request.attachments?.length && request.origin?.source !== "agent";
+    const isCompactCmd =
+      request.compactFromMenu ||
+      (text === "/compact" && !request.attachments?.length && request.origin?.source !== "agent");
     if (isCompactCmd && !session.engineThreadId) {
       throw Object.assign(new Error("пока нечего сжимать"), { status: 409 });
     }
@@ -464,7 +532,7 @@ export function createChatOrchestrator(opts) {
         thinkingLevel: request.thinkingOverride || session.thinkingLevel,
       });
     }
-    return queuedTurns.enqueue({ ...request, owner, text });
+    return queuedTurns.enqueue({ ...request, owner, text, engine: session.engine });
   }
 
   function beginTurn({
@@ -603,6 +671,7 @@ export function createChatOrchestrator(opts) {
       agentChain: Array.isArray(agentChain) ? [...agentChain] : [session.key],
     };
     activeRuns.set(session.key, liveRun);
+    settlingRuns += 1;
     if (!compact) {
       saveTokenUsage(session, { contextUsed: null });
       userLimits?.recordTurnStart({
@@ -957,6 +1026,10 @@ export function createChatOrchestrator(opts) {
           await telegramBridge.mirrorMessageAsync(session.key, ownerStr, failed).catch(() => {});
         }
         return failed || { status: "error", text: errText };
+      } finally {
+        if (activeRuns.get(session.key) === liveRun) activeRuns.delete(session.key);
+        settlingRuns = Math.max(0, settlingRuns - 1);
+        notifyIfIdle();
       }
     })();
 
@@ -1452,6 +1525,10 @@ export function createChatOrchestrator(opts) {
     queuedTurns,
     getActiveRun,
     hasAnyActiveRun,
+    hasBusyRuns,
+    isDraining,
+    setDraining,
+    onIdle,
     listActiveRuns,
     startTurn,
     waitForSession,

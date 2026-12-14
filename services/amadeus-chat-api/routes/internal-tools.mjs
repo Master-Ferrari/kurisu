@@ -295,6 +295,7 @@ export async function handleInternalToolsRoutes({
   botToken,
   fetchImpl,
   eventBus,
+  safeRestart = null,
 }) {
   // GET /internal/active-runs (deploy safety check)
   if (req.method === "GET" && pathname === "/internal/active-runs") {
@@ -306,7 +307,43 @@ export async function handleInternalToolsRoutes({
       agyRuns: active.filter((r) => r.sessionKey.startsWith("v3:agy:")),
       openclawRuns: active.filter((r) => !r.sessionKey.startsWith("v3:agy:")),
       totalActive: active.length,
+      draining: chatOrchestrator.isDraining?.() || false,
     });
+    return true;
+  }
+
+  // GET /internal/safe-restart (inspect graceful drain/restart state)
+  if (req.method === "GET" && pathname === "/internal/safe-restart") {
+    authenticateInternalKeyOnly(req);
+    if (!safeRestart) {
+      sendJson(res, 503, { ok: false, error: "Safe restart controller is not configured" });
+      return true;
+    }
+    sendJson(res, 200, safeRestart.status());
+    return true;
+  }
+
+  // POST /internal/safe-restart (enter draining mode; auto-exit cleanly when idle)
+  if (req.method === "POST" && pathname === "/internal/safe-restart") {
+    authenticateInternalKeyOnly(req);
+    if (!safeRestart) {
+      sendJson(res, 503, { ok: false, error: "Safe restart controller is not configured" });
+      return true;
+    }
+    const body = await readJsonBody(req, 64 * 1024);
+    sendJson(res, 200, safeRestart.request(body || {}));
+    return true;
+  }
+
+  // POST /internal/safe-restart/cancel (abort pending drain if restart hasn't started)
+  if (req.method === "POST" && pathname === "/internal/safe-restart/cancel") {
+    authenticateInternalKeyOnly(req);
+    if (!safeRestart) {
+      sendJson(res, 503, { ok: false, error: "Safe restart controller is not configured" });
+      return true;
+    }
+    const result = safeRestart.cancel();
+    sendJson(res, result.ok === false ? 409 : 200, result);
     return true;
   }
 
@@ -1035,6 +1072,7 @@ export async function handleInternalToolsRoutes({
         return true;
       }
 
+      const waitForReply = Boolean(body.waitForReply ?? body.wait);
       let started;
       try {
         started = chatOrchestrator.startTurn({
@@ -1047,6 +1085,7 @@ export async function handleInternalToolsRoutes({
             sessionTitle: callerSession?.title || "",
             chatRef: callerSession?.chatRef || "",
           },
+          waitForReply,
           mcpApprovalClient: callerRun?.owner === scope.owner ? callerRun.mcpApprovalClient : "",
           clientId: callerRun?.owner === scope.owner ? callerRun.clientId : "",
           agentHopDepth: callerHopDepth + 1,
@@ -1070,7 +1109,6 @@ export async function handleInternalToolsRoutes({
         );
       }
 
-      const waitForReply = Boolean(body.waitForReply ?? body.wait);
       if (!waitForReply) {
         const freshTarget = db.getSession(targetSession.key, scope.owner) || targetSession;
         sendJson(res, 200, {
