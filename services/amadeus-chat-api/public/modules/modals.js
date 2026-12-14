@@ -1513,7 +1513,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const { showNewSection, newItems, regularItems } = splitHelpItems(m.seenId);
     const w = Math.max(28, Math.min(state.cols - 4, 68));
     const scrollW = w - 2;
-    const contentW = Math.max(12, scrollW - 3);
+    const contentW = Math.max(12, scrollW - 4);
     const textW = Math.max(8, contentW - 2);
     const scrollItems = [];
     let ry = 0;
@@ -1600,7 +1600,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     }
 
     const contentRows = Math.max(1, ry - 1);
-    const h = Math.max(7, Math.min(state.rows - 2, contentRows + 4));
+    const h = Math.max(7, Math.min(state.rows - 2, 26, contentRows + 4));
     const scrollH = Math.max(3, h - 3);
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.max(1, Math.floor((state.rows - h) / 2));
