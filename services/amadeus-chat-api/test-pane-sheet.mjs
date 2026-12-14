@@ -428,9 +428,9 @@ test('buildStepsDividerItems places crossbar with optional fold button cleanly a
 });
 
 test('help items split unseen updates into a new section only for returning users', () => {
-  assert.equal(HELP_ITEMS.length, 14);
+  assert.equal(HELP_ITEMS.length, 15);
   const latestId = latestHelpId();
-  assert.equal(latestId, 19);
+  assert.equal(latestId, 20);
   const pluginsSection = HELP_ITEMS[HELP_ITEMS.length - 1];
   assert.equal(pluginsSection.section, 'у плагинов:');
   assert.equal(pluginsSection.items.length, 5);
@@ -450,10 +450,10 @@ test('help items split unseen updates into a new section only for returning user
   assert.equal(upToDate.regularItems.length, HELP_ITEMS.length);
   assert.equal(upToDate.regularItems[0].id, 13);
 
-  // Returning user with seenId = 18 sees id 19 in new section, and security notice (id 13) first right after it
-  const withNew = splitHelpItems(18);
+  // Returning user with seenId = latestId - 1 sees latestId in new section, and security notice (id 13) first right after it
+  const withNew = splitHelpItems(latestId - 1);
   assert.equal(withNew.showNewSection, true);
-  assert.deepEqual(withNew.newItems.map((i) => i.id), [19]);
+  assert.deepEqual(withNew.newItems.map((i) => i.id), [latestId]);
   assert.equal(withNew.regularItems[0].id, 13);
 
   // Returning user when ALL entries are newer than seenId: no "новенькое" header
