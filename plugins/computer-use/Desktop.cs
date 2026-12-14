@@ -14,15 +14,22 @@ class Frame {
     public readonly string Id = Guid.NewGuid().ToString("N");
     public readonly Rectangle Area;
     public readonly Size Size;
-    public readonly Size ScreenSize;
+    public readonly Layout Layout;
+    public readonly int Monitor;
+    public readonly WindowTarget Window;
+    public readonly Rectangle Source;
     public readonly IntPtr Focus;
     public readonly uint LastInput;
     public readonly int Generation;
     public readonly Stopwatch Age = Stopwatch.StartNew();
 
-    public Frame(Rectangle area, Size screen, IntPtr focus, uint lastInput, int generation) {
+    public Frame(Rectangle area, Layout layout, IntPtr focus, uint lastInput, int generation,
+        int monitor = 1, WindowTarget window = null, Rectangle? source = null) {
         Area = area;
-        ScreenSize = screen;
+        Layout = layout;
+        Monitor = monitor;
+        Window = window;
+        Source = source ?? area;
         Focus = focus;
         LastInput = lastInput;
         Generation = generation;
@@ -36,6 +43,10 @@ class Frame {
     }
     public Point PointAt(int x, int y) {
         return new Point(Area.X + Map(x, Size.Width, Area.Width), Area.Y + Map(y, Size.Height, Area.Height));
+    }
+    public void CheckPoint(Point p) {
+        if (!Layout.Contains(p)) throw new Exception("точка между мониторами");
+        if (Window != null) Window.CheckPoint(p);
     }
     public Rectangle Crop(int x, int y, int w, int h) {
         if (x < 0 || y < 0 || w < 1 || h < 1 || w > Size.Width - x || h > Size.Height - y)
@@ -67,16 +78,13 @@ class Desktop {
     [StructLayout(LayoutKind.Sequential)] struct InputTime { public uint size, time; }
     [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref InputTime value);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
-    [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
-    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr handle, out Bounds bounds);
-    struct Bounds { public int left, top, right, bottom; }
     [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr window);
     [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr window, IntPtr dc);
     [DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr dest, int x, int y, int w, int h,
         IntPtr source, int left, int top, uint operation);
 
     // Include layered windows so the image reflects what is actually above the click target.
-    static void Capture(Bitmap raw, Rectangle area) {
+    static void Capture(Bitmap raw, Rectangle area, Layout layout) {
         IntPtr screen = GetDC(IntPtr.Zero);
         if (screen == IntPtr.Zero) throw new Exception("экран недоступен");
         try {
@@ -84,8 +92,13 @@ class Desktop {
                 IntPtr target = g.GetHdc();
                 try {
                     const uint SRCCOPY = 0x00CC0020, CAPTUREBLT = 0x40000000;
-                    if (!BitBlt(target,0,0,area.Width,area.Height,screen,area.X,area.Y,SRCCOPY | CAPTUREBLT))
-                        throw new Exception("не удалось получить снимок");
+                    foreach (var monitor in layout.Areas) {
+                        var part = Rectangle.Intersect(monitor, area);
+                        if (part.Width <= 0 || part.Height <= 0) continue;
+                        if (!BitBlt(target,part.X-area.X,part.Y-area.Y,part.Width,part.Height,
+                            screen,part.X,part.Y,SRCCOPY | CAPTUREBLT))
+                            throw new Exception("не удалось получить снимок");
+                    }
                 } finally { g.ReleaseHdc(target); }
             }
         } finally { ReleaseDC(IntPtr.Zero,screen); }
@@ -96,50 +109,86 @@ class Desktop {
         if (!GetLastInputInfo(ref info)) throw new Exception("ввод недоступен");
         return info.time;
     }
-    static Size Resolution() { return new Size(GetSystemMetrics(0), GetSystemMetrics(1)); }
     readonly Session session;
+    readonly System.Collections.Generic.Dictionary<string,WindowTarget> windows =
+        new System.Collections.Generic.Dictionary<string,WindowTarget>();
+    int windowGeneration;
     Frame last;
     public Desktop(Session grant) { session = grant; }
 
+    static void Limit(Rectangle r) {
+        if (r.Width < 1 || r.Height < 1 || r.Width > 32767 || r.Height > 32767 ||
+            (long)r.Width*r.Height > 64000000) throw new Exception("слишком большая область снимка");
+    }
     public object Run(string method, Args a) {
-        bool read = method == "screenshot" || method == "zoom";
-        session.Check(read ? 1 : 2);
+        bool read = method == "screenshot" || method == "zoom" || method == "windows" ||
+            method == "window_screenshot" || method == "monitors";
         int generation = session.Generation;
-        Size size = Resolution();
-        Rectangle area = new Rectangle(Point.Empty, size);
+        session.CheckGeneration(generation,read ? 1 : 2);
+        Layout layout = Layout.Current();
+        if (method == "monitors") return layout.Describe();
+        if (method == "windows") {
+            windowGeneration = generation;
+            var rows = WindowTarget.List(layout,GetForegroundWindow(),windows);
+            session.CheckGeneration(generation,1);
+            return rows;
+        }
+
+        int monitor = 1;
+        WindowTarget window = null;
         Frame previous = last;
         last = null;
-
-        if (method != "screenshot") {
+        if (method == "screenshot") {
+            if (a.ContainsKey("monitor")) monitor = (int)a["monitor"];
+        } else if (method == "window_screenshot") {
+            if (windowGeneration != generation || !windows.TryGetValue((string)a["window"],out window))
+                throw new Exception("запроси список windows ещё раз");
+        } else {
             if (previous == null || (string)a["frame"] != previous.Id || previous.Generation != generation ||
-                previous.Age.Elapsed.TotalSeconds > 60 || size != previous.ScreenSize ||
+                previous.Age.Elapsed.TotalSeconds > 60 || layout.Signature != previous.Layout.Signature ||
                 previous.Focus != GetForegroundWindow() || previous.LastInput != Timestamp())
-                throw new Exception("кадр устарел или был ручной ввод. запроси screenshot");
-            if (method == "zoom") {
-                area = previous.Crop((int)a["x"], (int)a["y"], (int)a["width"], (int)a["height"]);
-            } else {
+                throw new Exception("кадр устарел или был ручной ввод. запроси новый снимок");
+            monitor = previous.Monitor;
+            window = previous.Window;
+            if (window != null && window.Check() != previous.Source)
+                throw new Exception("окно переместилось. запроси новый снимок");
+            if (method == "move_window") {
+                if (window == null) throw new Exception("сначала запроси window_screenshot");
+                window.Transfer(layout,(int)a["monitor"],() => session.CheckGeneration(generation,2));
+                Thread.Sleep(240);
+            } else if (method != "zoom") {
                 if (method == "type_text" || method == "hotkey") {
-                    Bounds b;
-                    if (!GetWindowRect(previous.Focus, out b) ||
-                        !area.IntersectsWith(Rectangle.FromLTRB(b.left,b.top,b.right,b.bottom)))
-                        throw new Exception("активное окно вне основного экрана");
+                    if (window != null ? previous.Focus != window.Handle :
+                        !previous.Source.IntersectsWith(WindowTarget.Bounds(previous.Focus)))
+                        throw new Exception("нужно активировать окно на выбранном экране");
                 }
-                new Input(session, generation).Execute(method, previous, a);
+                new Input(session,generation).Execute(method,previous,a);
                 Thread.Sleep(240);
             }
         }
 
-        session.CheckGeneration(generation, 1);
-        var next = new Frame(area, size, GetForegroundWindow(), Timestamp(), generation);
+        session.CheckGeneration(generation,1);
+        Rectangle source = window == null ? layout.Select(monitor) : window.Check();
+        if (window != null) monitor = layout.Number(source);
+        Rectangle area = method == "zoom"
+            ? previous.Crop((int)a["x"],(int)a["y"],(int)a["width"],(int)a["height"]) : source;
+        Limit(source);
+        Limit(area);
+        if (window == null && !layout.Areas.Any(m => m.IntersectsWith(area)))
+            throw new Exception("область между мониторами");
+        var next = new Frame(area,layout,GetForegroundWindow(),Timestamp(),generation,monitor,window,source);
         Point cursor = Cursor.Position;
         string jpeg;
-        using (var raw = new Bitmap(area.Width, area.Height, PixelFormat.Format24bppRgb)) {
-            Capture(raw, area);
+        using (var raw = new Bitmap(area.Width,area.Height,PixelFormat.Format24bppRgb)) {
+            if (window == null) Capture(raw,area,layout);
+            else window.Capture(raw,area,source);
             jpeg = next.Encode(raw);
         }
-        session.CheckGeneration(generation, 1);
+        session.CheckGeneration(generation,1);
         last = next;
         return new { frame = next.Id, width = next.Size.Width, height = next.Size.Height,
+            monitor, window = window == null ? null : window.Id, active = window != null && window.Handle == next.Focus,
+            origin = new { x = area.X, y = area.Y }, physicalWidth = area.Width, physicalHeight = area.Height,
             cursor = area.Contains(cursor) ? new { x = (cursor.X-area.X)*next.Size.Width/area.Width,
                 y = (cursor.Y-area.Y)*next.Size.Height/area.Height } : null, jpeg };
     }

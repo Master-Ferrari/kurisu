@@ -62,7 +62,7 @@ class Companion : Form {
         status.AutoSize = true;
         panel.Controls.Add(status);
         panel.Controls.Add(new Label { AutoSize = true, Padding = new Padding(0,8,0,8),
-            Text = "агент увидит основной экран целиком, включая уведомления.\n" +
+            Text = "агент может видеть все экраны, окна и уведомления.\n" +
                 "управление разрешает действия мышью и клавиатурой.\n" +
                 "доступ на 10 минут для чатов с этим MCP. остановка — F8." });
         var buttons = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
@@ -129,7 +129,8 @@ class Companion : Form {
     object Call(Request r) {
         if (r.v != 1) throw new Exception("неподдерживаемая версия");
         switch (r.method) {
-            case "ping": return "computer-use/1";
+            case "ping": return "computer-use/2";
+            case "display_count": return global::Layout.Current().Areas.Length;
             case "stop": Invoke(new Action(Halt)); return "доступ закрыт";
             case "status": return new { mode = new [] {"off", "view", "control"}[session.Mode],
                 seconds = session.Seconds, stop = "F8" };

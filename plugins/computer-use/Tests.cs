@@ -13,7 +13,31 @@ class Tests {
         throw new Exception("expected rejection");
     }
 
-    static void Main() {
+    sealed class Sample : System.Windows.Forms.Form {
+        protected override bool ShowWithoutActivation { get { return true; } }
+    }
+    static void CheckSample() {
+        var layout = Layout.Current();
+        using (var sample = new Sample()) {
+            sample.Text = "тест окна Amadeus";
+            sample.ShowInTaskbar = false;
+            sample.BackColor = Color.Magenta;
+            sample.StartPosition = System.Windows.Forms.FormStartPosition.Manual;
+            sample.Bounds = new Rectangle(layout.Work[0].X+20,layout.Work[0].Y+20,320,200);
+            sample.Show();
+            sample.Update();
+            var target = new WindowTarget(sample.Handle);
+            if (layout.Areas.Length > 1) target.Transfer(layout,2,() => {});
+            var bounds = target.Check();
+            Expect(layout.Number(bounds) == Math.Min(layout.Areas.Length,2));
+            using (var bitmap = new Bitmap(bounds.Width,bounds.Height)) {
+                target.Capture(bitmap,bounds,bounds);
+                Expect(bitmap.GetPixel(bounds.Width/2,bounds.Height/2).ToArgb() == Color.Magenta.ToArgb());
+            }
+            Console.WriteLine("sample window rendered on monitor " + layout.Number(bounds) + " " + bounds);
+        }
+    }
+    [STAThread] static void Main() {
         var grant = new Session();
         Reject(() => grant.Check(1));
         grant.Start(false);
@@ -27,15 +51,33 @@ class Tests {
         grant.CheckGeneration(grant.Generation, 2);
         grant.Stop();
 
+        Rectangle[] dual = { new Rectangle(0,0,1920,1080), new Rectangle(1920,-336,1024,1280) };
+        var layout = new Layout(dual,dual);
+        Expect(layout.Select(0) == new Rectangle(0,-336,2944,1416));
+        Expect(layout.Select(2) == dual[1]);
+        Reject(() => layout.Select(3));
+        var panorama = new Frame(layout.Select(0),layout,IntPtr.Zero,0,0,0);
+        Expect(panorama.PointAt(1200,100).Y < 0);
+        panorama.CheckPoint(panorama.PointAt(1200,100));
+        Reject(() => panorama.CheckPoint(panorama.PointAt(10,10)));
+        Expect(panorama.Crop(0,0,1600,panorama.Size.Height) == layout.Select(0));
+        var second = new Frame(dual[1],layout,IntPtr.Zero,0,0,2);
+        Expect(second.PointAt(0,0) == new Point(1920,-336));
+        Rectangle[] left = { dual[0], new Rectangle(-1024,0,1024,768) };
+        Expect(new Layout(left,left).Select(0).X == -1024);
+        CheckSample();
+
         Size size = new Size(3840,2160);
-        var frame = new Frame(new Rectangle(Point.Empty, size), size, IntPtr.Zero, 0, 0);
+        var single = new Layout(new[] { new Rectangle(Point.Empty,size) },new[] { new Rectangle(Point.Empty,size) });
+        Reject(() => single.Select(0));
+        var frame = new Frame(single.Select(1), single, IntPtr.Zero, 0, 0);
         Expect(frame.Size == new Size(1600,900));
         Expect(frame.PointAt(800,450) == new Point(1921,1081));
         Expect(frame.Crop(0,0,1600,900) == frame.Area);
         Reject(() => frame.PointAt(-1,0));
         Reject(() => frame.PointAt(1600,0));
         Reject(() => frame.Crop(1,0,1600,1));
-        var zoom = new Frame(frame.Crop(800,450,100,50), size, IntPtr.Zero, 0, 0);
+        var zoom = new Frame(frame.Crop(800,450,100,50), single, IntPtr.Zero, 0, 0);
         Expect(zoom.PointAt(5,6) == new Point(1925,1086));
         Expect(zoom.Size == new Size(240,120));
 

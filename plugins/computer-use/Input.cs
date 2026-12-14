@@ -84,12 +84,14 @@ class Input {
             return;
         }
         Point p = frame.PointAt((int)a["x"], (int)a["y"]);
+        frame.CheckPoint(p);
         switch (method) {
             case "move": Move(p); return;
             case "scroll":
                 int steps = (int)a["steps"];
                 if (steps == 0 || steps < -10 || steps > 10) throw new Exception("неверное число шагов");
                 Move(p);
+                frame.CheckPoint(p);
                 Check();
                 Send(new Event { mouseFlags = 0x800, wheel = steps * 120 });
                 return;
@@ -98,19 +100,25 @@ class Input {
                 var down = new Event { mouseFlags = right ? 8u : 2u };
                 var up = new Event { mouseFlags = right ? 16u : 4u };
                 Move(p);
+                frame.CheckPoint(p);
                 Check();
                 if (method == "double_click") Send(down, up, down, up);
                 else Send(down, up);
                 return;
             case "drag":
                 var end = frame.PointAt((int)a["endX"], (int)a["endY"]);
+                frame.CheckPoint(end);
+                var path = Enumerable.Range(1,24).Select(i =>
+                    new Point(p.X + (end.X-p.X)*i/24, p.Y + (end.Y-p.Y)*i/24)).ToArray();
+                foreach (Point step in path) frame.CheckPoint(step);
                 Move(p);
+                frame.CheckPoint(p);
                 Check();
                 Send(new Event { mouseFlags = 2 });
                 try {
-                    for (int i=1; i<=24; i++) {
+                    foreach (Point step in path) {
                         Thread.Sleep(12);
-                        Move(new Point(p.X + (end.X-p.X)*i/24, p.Y + (end.Y-p.Y)*i/24));
+                        Move(step);
                     }
                 } finally { Send(new Event { mouseFlags = 4 }); }
                 return;
