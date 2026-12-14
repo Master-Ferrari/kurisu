@@ -2,6 +2,15 @@ import { createWebPane } from './modules/web-artifacts.js';
 import { actionButton } from './modules/ui-actions.js';
 import { applyPluginComposer, composerMenus, paneComposer, viewTitle } from './modules/composer-header.js';
 import { moveComposerLines } from './modules/composer-lines.js';
+import {
+  COMPOSER_ATTACH_ROWS,
+  buildComposerAttachmentItems,
+  extractTextSnippet,
+  generateVideoThumbnail,
+  inferAttachmentKind,
+  isTextPreviewable,
+  revokeAttachmentPreview,
+} from './modules/composer-attachments.js';
 import { selectedEffort } from './modules/model-selection.js';
 import { layoutSidebarNavigation } from './modules/sidebar-navigation.js';
 import { MIN_WINDOW_WIDTH, PaneLayout } from './modules/pane-layout.js';
@@ -3666,7 +3675,7 @@ function buildMainItems() {
   const topBtnCount = 1 + (showComposerSelfBtn ? 1 : 0);
   const minComposerRows = isStreamingNow ? topBtnCount + 3 : 5;
   const hasAtts = chatSelected && !legacyComposerActive && state.pendingAttachments.length > 0;
-  const attachRows = hasAtts ? 2 : 0;
+  const attachRows = hasAtts ? COMPOSER_ATTACH_ROWS : 0;
   const showVoiceBtn = chatSelected && !legacyComposerActive;
   const voiceRows = showVoiceBtn ? 1 : 0;
   const maxComposerRows = Math.max(minComposerRows, Math.min(16 + voiceRows, panelH - 8 - attachRows - 2));
@@ -4015,7 +4024,7 @@ function buildMainItems() {
     title: header.kind === 'llm' ? '' : fitText(header.title, rightW - 5, true),
     titleColor: PALETTE.muted,
     color: PALETTE.line,
-    ...(hasAtts ? { dividers: [2] } : {}),
+    ...(hasAtts ? { dividers: [attachRows] } : {}),
   };
   items.push(box);
   if (header.kind === 'llm') {
@@ -4104,31 +4113,36 @@ function buildMainItems() {
     });
   } else {
   if (hasAtts) {
-    let ax = rightX + 2;
-    const ay = composerBoxY + 1;
-    const maxAx = rightX + rightW - 2;
-    state.pendingAttachments.forEach((att, idx) => {
-      const icon = att.status === 'uploading' ? '↑ ' : att.status === 'error' ? '! ' : att.kind === 'image' ? '⊞ ' : '+ ';
-      const suffix = att.status === 'uploading' ? ` ${att.progress || 0}%` : att.status === 'error' ? ' ×' : ` ${formatBytes(att.size)} ×`;
-      const lbl = `[${icon}${fitText(att.name || 'файл', 16, true)}${suffix}]`;
-      const lw = textWidth(lbl);
-      if (ax + lw > maxAx) return;
-      items.push({
-        id: `patt-${idx}`,
-        type: 'button',
-        x: ax,
-        y: ay,
-        text: lbl,
-        buttonSurface: 'composer',
-        intent: 'danger',
-        label: `убрать файл ${att.name}`,
-        onActivate: () => {
-          state.pendingAttachments = state.pendingAttachments.filter((x) => x.id !== att.id);
-          draw();
-        },
-      });
-      ax += lw + 1;
+    const attachStrip = buildComposerAttachmentItems({
+      attachments: state.pendingAttachments,
+      x: rightX + 1,
+      y: composerBoxY + 1,
+      width: Math.max(1, rightW - 2),
+      palette: PALETTE,
+      formatBytes,
+      onRemove: (att) => {
+        att.abortController?.abort();
+        revokeAttachmentPreview(att);
+        state.pendingAttachments = state.pendingAttachments.filter((x) => x.id !== att.id);
+        draw();
+      },
+      onPreview: (att, mediaSrc) => {
+        if (!mediaSrc) return;
+        state.modal = {
+          kind: 'media-preview',
+          file: {
+            name: att.name,
+            kind: att.kind,
+            mime: att.mime,
+            size: att.size,
+            url: mediaSrc,
+            downloadUrl: att.downloadUrl || mediaSrc,
+          },
+        };
+        draw();
+      },
     });
+    if (attachStrip) items.push(attachStrip);
   }
 
   const hasReadyFiles = state.pendingAttachments.some((a) => a.status === 'ready');
@@ -7177,47 +7191,91 @@ async function handleIncomingFiles(files, target = 'chat') {
     return;
   }
   const s = activeSession();
+  const targetPane = state;
   for (const f of files) {
     const localId = 'att_' + Math.random().toString(36).slice(2, 10);
+    const name = f.name || `clipboard-${Date.now()}.${(f.type || 'image/png').split('/')[1] || 'png'}`;
+    const kind = inferAttachmentKind(name, f.type || '');
+    const previewUrl =
+      (kind === 'image' || kind === 'video') && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+        ? URL.createObjectURL(f)
+        : '';
+    const abortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const entry = {
       id: localId,
-      name: f.name || `clipboard-${Date.now()}.${(f.type || 'image/png').split('/')[1] || 'png'}`,
+      name,
       size: f.size,
       mime: f.type || '',
-      kind: (f.type || '').startsWith('image/') ? 'image' : (f.type || '').startsWith('video/') ? 'video' : 'file',
+      kind,
       relPath: '',
       url: '',
       downloadUrl: '',
+      previewUrl,
+      thumbUrl: '',
+      textSnippet: [],
+      abortController,
       status: 'uploading',
       progress: 0,
       error: '',
     };
-    state.pendingAttachments.push(entry);
+    targetPane.pendingAttachments.push(entry);
     draw();
+    frame.scrollToEndX('scroll-composer-attachments');
+
+    if (kind === 'video' && previewUrl) {
+      generateVideoThumbnail(previewUrl).then((thumb) => {
+        if (!thumb || !targetPane.pendingAttachments.includes(entry)) return;
+        entry.thumbUrl = thumb;
+        draw();
+      });
+    } else if (kind === 'file' && isTextPreviewable(name, f.type || '')) {
+      extractTextSnippet(f).then((snippet) => {
+        if (!snippet.length || !targetPane.pendingAttachments.includes(entry)) return;
+        entry.textSnippet = snippet;
+        draw();
+      });
+    }
+
     uploadFileChunked(f, {
       sessionKey: state.activeKey,
       sessionTitle: s?.title || '',
       recordArtifact: true,
+      signal: abortController?.signal,
       onProgress: (pct) => {
+        if (!targetPane.pendingAttachments.includes(entry)) return;
         entry.progress = pct;
         draw();
       },
     })
       .then((fin) => {
+        entry.abortController = null;
+        if (!targetPane.pendingAttachments.includes(entry)) {
+          revokeAttachmentPreview(entry);
+          return;
+        }
         if (fin?.file) {
           entry.name = fin.file.name;
           entry.size = fin.file.size;
           entry.mime = fin.file.mime;
-          entry.kind = fin.file.kind;
+          entry.kind = fin.file.kind || inferAttachmentKind(fin.file.name, fin.file.mime);
           entry.relPath = fin.file.relPath;
           entry.url = fin.file.url;
           entry.downloadUrl = fin.file.downloadUrl;
           entry.status = 'ready';
           entry.progress = 100;
+          if (entry.kind === 'video' && !entry.thumbUrl && (entry.previewUrl || entry.url)) {
+            generateVideoThumbnail(entry.previewUrl || entry.url).then((thumb) => {
+              if (!thumb || !targetPane.pendingAttachments.includes(entry)) return;
+              entry.thumbUrl = thumb;
+              draw();
+            });
+          }
         }
         draw();
       })
       .catch((err) => {
+        entry.abortController = null;
+        if (err?.name === 'AbortError' || !targetPane.pendingAttachments.includes(entry)) return;
         entry.status = 'error';
         entry.error = err.message || 'ошибка';
         showNotice(`не удалось загрузить ${entry.name}: ${entry.error}`, 6000);
@@ -8050,7 +8108,15 @@ function returnToComposer(key, item, originPane) {
   const attachments = pane ? pane.pendingAttachments : (state.restoredAttachments[key] ||= []);
   for (const att of item.attachments || []) {
     if ((att.relPath || att.token) && !attachments.some(a => (att.relPath && a.relPath === att.relPath) || (att.token && a.token === att.token))) {
-      attachments.push({ ...att, status: 'ready' });
+      const restored = { ...att, kind: att.kind || inferAttachmentKind(att.name, att.mime), status: 'ready' };
+      attachments.push(restored);
+      if (restored.kind === 'video' && !restored.thumbUrl && (restored.previewUrl || restored.url)) {
+        generateVideoThumbnail(restored.previewUrl || restored.url).then((thumb) => {
+          if (!thumb || !attachments.includes(restored)) return;
+          restored.thumbUrl = thumb;
+          draw();
+        });
+      }
     }
   }
   draw();

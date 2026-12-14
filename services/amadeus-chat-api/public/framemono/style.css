@@ -66,6 +66,7 @@ input.fm-wide-caret:focus,textarea.fm-wide-caret:focus{caret-color:transparent}
 .fm-menu-rail span{display:block;height:var(--fm-ch,14px);line-height:var(--fm-ch,14px)}
 
 .fm-scroll{position:absolute;z-index:4;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;pointer-events:auto;scrollbar-width:none;outline:0;-webkit-overflow-scrolling:touch;touch-action:pan-y}
+.fm-scroll-x{overflow-x:auto;overflow-y:hidden;touch-action:pan-x}
 .fm-scroll::-webkit-scrollbar{display:none}
 .fm-scrollbar{position:absolute;z-index:5;pointer-events:auto;touch-action:none;cursor:pointer;outline:0;background:transparent}
 .fm-scrollbar[hidden]{display:none}

@@ -1,0 +1,517 @@
+import { fitText } from '../framemono/grid.js';
+
+export const COMPOSER_ATTACH_ROWS = 6;
+
+const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|avif|bmp|svg|ico|heic|heif)$/i;
+const VIDEO_EXT_RE = /\.(?:mp4|mov|webm|mkv|avi|m4v|ogv|3gp)$/i;
+const AUDIO_EXT_RE = /\.(?:mp3|wav|ogg|flac|m4a|aac|opus|wma)$/i;
+const ARCHIVE_EXT_RE = /^(?:zip|tar|gz|tgz|bz2|xz|7z|rar|zst)$/i;
+const SHEET_EXT_RE = /^(?:csv|tsv|xls|xlsx|ods|numbers)$/i;
+const DOC_EXT_RE = /^(?:doc|docx|odt|rtf|pages)$/i;
+const TEXT_EXT_RE =
+  /^(?:txt|md|markdown|js|mjs|cjs|ts|tsx|jsx|py|go|rs|c|h|cc|cpp|hpp|cs|java|kt|rb|php|swift|sh|bash|zsh|ps1|bat|cmd|json|jsonc|yaml|yml|toml|ini|cfg|conf|env|css|scss|less|html|htm|xml|sql|csv|tsv|log|diff|patch|dockerfile|makefile|gitignore)$/i;
+
+const svgCache = new Map();
+
+export function extractFileExtension(name = '') {
+  const base = String(name || '').trim().split(/[\\/]/).pop() || '';
+  const dot = base.lastIndexOf('.');
+  if (dot <= 0 || dot === base.length - 1) return '';
+  return base.slice(dot + 1).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 6);
+}
+
+export function inferAttachmentKind(name = '', mime = '') {
+  const m = String(mime || '').toLowerCase();
+  if (m.startsWith('image/')) return 'image';
+  if (m.startsWith('video/')) return 'video';
+  if (m.startsWith('audio/')) return 'audio';
+  const n = String(name || '');
+  if (IMAGE_EXT_RE.test(n)) return 'image';
+  if (VIDEO_EXT_RE.test(n)) return 'video';
+  if (AUDIO_EXT_RE.test(n)) return 'audio';
+  return 'file';
+}
+
+export function isTextPreviewable(name = '', mime = '') {
+  const m = String(mime || '').toLowerCase();
+  if (
+    m.startsWith('text/') ||
+    m === 'application/json' ||
+    m === 'application/javascript' ||
+    m === 'application/xml' ||
+    m === 'application/x-yaml' ||
+    m === 'application/toml' ||
+    m === 'application/sql' ||
+    m === 'application/x-sh'
+  ) {
+    return true;
+  }
+  const ext = extractFileExtension(name);
+  if (ext && TEXT_EXT_RE.test(ext)) return true;
+  const base = String(name || '').trim().split(/[\\/]/).pop()?.toLowerCase() || '';
+  return base === 'dockerfile' || base === 'makefile' || base === 'readme' || base === 'license';
+}
+
+export function formatAttachmentSubtitle(att) {
+  const ext = extractFileExtension(att?.name || '');
+  const kind = att?.kind || inferAttachmentKind(att?.name, att?.mime);
+  if (kind === 'image') return ext ? `фото · ${ext}` : 'фото';
+  if (kind === 'video') return ext ? `видео · ${ext}` : 'видео';
+  if (kind === 'audio') return ext ? `аудио · ${ext}` : 'аудио';
+  return ext || 'файл';
+}
+
+export async function extractTextSnippet(file, { maxBytes = 1536, maxLines = 6, maxLineChars = 22 } = {}) {
+  if (!file || typeof file.slice !== 'function') return [];
+  try {
+    const raw = await file.slice(0, maxBytes).text();
+    if (!raw || raw.includes('\u0000')) return [];
+    const lines = [];
+    for (const part of raw.replace(/\r\n?/g, '\n').split('\n')) {
+      const cleaned = part.replace(/\t/g, '  ').replace(/[\u0000-\u001f\u007f]/g, '').trimEnd();
+      if (!cleaned.trim()) continue;
+      lines.push(cleaned.slice(0, maxLineChars));
+      if (lines.length >= maxLines) break;
+    }
+    return lines;
+  } catch {
+    return [];
+  }
+}
+
+export function generateVideoThumbnail(videoUrl, { width = 160, height = 100, timeoutMs = 6000 } = {}) {
+  if (!videoUrl || typeof document === 'undefined') return Promise.resolve('');
+  return new Promise((resolve) => {
+    const video = document.createElement('video');
+    let done = false;
+    let seekAttempted = false;
+    const finish = (dataUrl = '') => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+      } catch {}
+      resolve(dataUrl);
+    };
+    const timer = setTimeout(() => finish(''), timeoutMs);
+    const capture = () => {
+      if (done) return;
+      const vw = video.videoWidth || 0;
+      const vh = video.videoHeight || 0;
+      if (!vw || !vh) {
+        finish('');
+        return;
+      }
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          finish('');
+          return;
+        }
+        const scale = Math.max(width / vw, height / vh);
+        const dw = vw * scale;
+        const dh = vh * scale;
+        ctx.drawImage(video, (width - dw) / 2, (height - dh) / 2, dw, dh);
+        // Subtle play marker in the bottom-right corner so video thumbnails stay distinct from photos.
+        const cx = width - 20;
+        const cy = height - 20;
+        ctx.fillStyle = 'rgba(0,0,0,0.58)';
+        ctx.beginPath();
+        ctx.arc(cx, cy, 13, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.moveTo(cx - 4, cy - 6);
+        ctx.lineTo(cx + 6, cy);
+        ctx.lineTo(cx - 4, cy + 6);
+        ctx.closePath();
+        ctx.fill();
+        finish(canvas.toDataURL('image/jpeg', 0.82));
+      } catch {
+        finish('');
+      }
+    };
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = 'auto';
+    video.addEventListener('error', () => finish(''), { once: true });
+    video.addEventListener('loadedmetadata', () => {
+      if (done) return;
+      const dur = Number.isFinite(video.duration) ? video.duration : 0;
+      const targetTime = dur > 0.1 ? Math.min(0.25, dur * 0.1) : 0;
+      if (targetTime > 0 && !seekAttempted) {
+        seekAttempted = true;
+        try {
+          video.currentTime = targetTime;
+          return;
+        } catch {}
+      }
+      if (video.readyState >= 2) capture();
+    }, { once: true });
+    video.addEventListener('seeked', capture, { once: true });
+    video.addEventListener('loadeddata', () => {
+      if (!seekAttempted) capture();
+    }, { once: true });
+    video.src = videoUrl;
+  });
+}
+
+export function revokeAttachmentPreview(att) {
+  if (!att || typeof att !== 'object') return;
+  if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function' && typeof att.previewUrl === 'string' && att.previewUrl.startsWith('blob:')) {
+    try {
+      URL.revokeObjectURL(att.previewUrl);
+    } catch {}
+  }
+  att.previewUrl = '';
+}
+
+function escapeXml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function hashSeed(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h = Math.imul(h ^ str.charCodeAt(i), 16777619);
+  }
+  return h >>> 0;
+}
+
+export function buildFileThumbnailSvg(att, palette = {}) {
+  const bg = palette.cardBg || palette.background || '#1b142c';
+  const baseBg = palette.background || '#130e20';
+  const line = palette.line || '#412c56';
+  const fg = palette.foreground || '#e9dce8';
+  const muted = palette.muted || '#9b83ad';
+  const dim = palette.dim || '#6e5882';
+  const accent = palette.light || palette.positive || '#ffb4d1';
+  const warn = palette.amber || accent;
+  const danger = palette.negative || '#ff7096';
+
+  const name = String(att?.name || 'файл');
+  const kind = att?.kind || inferAttachmentKind(name, att?.mime);
+  const ext = extractFileExtension(name);
+  const badge = (ext || (kind === 'audio' ? 'aud' : kind === 'video' ? 'vid' : kind === 'image' ? 'img' : 'file')).toUpperCase().slice(0, 5);
+  const snippet = Array.isArray(att?.textSnippet) ? att.textSnippet.slice(0, 6) : [];
+  const cacheKey = [bg, baseBg, line, fg, muted, dim, accent, kind, badge, snippet.join('\n'), kind === 'audio' ? name : ''].join('|');
+  if (svgCache.has(cacheKey)) return svgCache.get(cacheKey);
+
+  let body = '';
+  const badgeW = Math.max(36, badge.length * 10 + 16);
+  const badgeX = 160 - badgeW - 8;
+  const badgeColor = ext === 'pdf' ? danger : ARCHIVE_EXT_RE.test(ext) ? warn : accent;
+
+  if (snippet.length > 0) {
+    const linesXml = snippet
+      .map((ln, idx) => {
+        const fill = idx === 0 ? fg : muted;
+        const y = 21 + idx * 12;
+        return `<text x="14" y="${y}" fill="${fill}" font-family="monospace" font-size="10">${escapeXml(ln)}</text>`;
+      })
+      .join('');
+    body = `
+      <path d="M8 6h126l18 18v70H8z" fill="${baseBg}" stroke="${line}" stroke-width="2"/>
+      <path d="M134 6v18h18" fill="${bg}" stroke="${line}" stroke-width="2"/>
+      ${linesXml}
+      <rect x="${badgeX}" y="70" width="${badgeW}" height="20" rx="4" fill="${badgeColor}"/>
+      <text x="${badgeX + badgeW / 2}" y="84" text-anchor="middle" fill="${baseBg}" font-family="monospace" font-size="11" font-weight="700">${escapeXml(badge)}</text>
+    `;
+  } else if (kind === 'audio') {
+    const seed = hashSeed(`${name}:${att?.size || 0}`);
+    const bars = [];
+    for (let i = 0; i < 16; i++) {
+      const v = ((seed >>> ((i * 5) % 24)) ^ (i * 17)) & 31;
+      const h = 14 + (v % 44);
+      const y = Math.round(44 - h / 2);
+      const x = 14 + i * 8;
+      const fill = i % 3 === 0 ? accent : muted;
+      bars.push(`<rect x="${x}" y="${y}" width="4" height="${h}" rx="2" fill="${fill}" opacity="${i % 2 ? '0.9' : '0.68'}"/>`);
+    }
+    body = `
+      <rect x="4" y="4" width="152" height="92" rx="6" fill="${baseBg}" stroke="${line}" stroke-width="2"/>
+      ${bars.join('')}
+      <rect x="${badgeX}" y="72" width="${badgeW}" height="20" rx="4" fill="${accent}"/>
+      <text x="${badgeX + badgeW / 2}" y="86" text-anchor="middle" fill="${baseBg}" font-family="monospace" font-size="11" font-weight="700">${escapeXml(badge)}</text>
+    `;
+  } else if (kind === 'video') {
+    body = `
+      <rect x="4" y="4" width="152" height="92" rx="6" fill="${baseBg}" stroke="${line}" stroke-width="2"/>
+      <rect x="12" y="10" width="12" height="8" rx="1" fill="${line}"/>
+      <rect x="36" y="10" width="12" height="8" rx="1" fill="${line}"/>
+      <rect x="60" y="10" width="12" height="8" rx="1" fill="${line}"/>
+      <rect x="84" y="10" width="12" height="8" rx="1" fill="${line}"/>
+      <rect x="108" y="10" width="12" height="8" rx="1" fill="${line}"/>
+      <rect x="132" y="10" width="12" height="8" rx="1" fill="${line}"/>
+      <circle cx="80" cy="52" r="18" fill="${bg}" stroke="${accent}" stroke-width="2.5"/>
+      <polygon points="75,43 91,52 75,61" fill="${accent}"/>
+      <rect x="${badgeX}" y="72" width="${badgeW}" height="20" rx="4" fill="${accent}"/>
+      <text x="${badgeX + badgeW / 2}" y="86" text-anchor="middle" fill="${baseBg}" font-family="monospace" font-size="11" font-weight="700">${escapeXml(badge)}</text>
+    `;
+  } else if (kind === 'image') {
+    body = `
+      <rect x="4" y="4" width="152" height="92" rx="6" fill="${baseBg}" stroke="${line}" stroke-width="2"/>
+      <circle cx="44" cy="34" r="10" fill="${accent}" opacity="0.85"/>
+      <polygon points="16,84 58,42 94,76 116,56 144,84" fill="${muted}" opacity="0.55"/>
+      <rect x="${badgeX}" y="72" width="${badgeW}" height="20" rx="4" fill="${accent}"/>
+      <text x="${badgeX + badgeW / 2}" y="86" text-anchor="middle" fill="${baseBg}" font-family="monospace" font-size="11" font-weight="700">${escapeXml(badge)}</text>
+    `;
+  } else if (ARCHIVE_EXT_RE.test(ext)) {
+    body = `
+      <rect x="14" y="10" width="132" height="80" rx="6" fill="${baseBg}" stroke="${line}" stroke-width="2"/>
+      <rect x="74" y="12" width="12" height="76" fill="${bg}"/>
+      <rect x="76" y="18" width="8" height="6" rx="1" fill="${warn}"/>
+      <rect x="76" y="30" width="8" height="6" rx="1" fill="${muted}"/>
+      <rect x="76" y="42" width="8" height="6" rx="1" fill="${warn}"/>
+      <rect x="76" y="54" width="8" height="6" rx="1" fill="${muted}"/>
+      <rect x="26" y="24" width="38" height="6" rx="2" fill="${dim}"/>
+      <rect x="26" y="38" width="30" height="6" rx="2" fill="${dim}"/>
+      <rect x="96" y="24" width="38" height="6" rx="2" fill="${dim}"/>
+      <rect x="${badgeX}" y="70" width="${badgeW}" height="20" rx="4" fill="${warn}"/>
+      <text x="${badgeX + badgeW / 2}" y="84" text-anchor="middle" fill="${baseBg}" font-family="monospace" font-size="11" font-weight="700">${escapeXml(badge)}</text>
+    `;
+  } else if (SHEET_EXT_RE.test(ext)) {
+    body = `
+      <rect x="10" y="8" width="140" height="84" rx="5" fill="${baseBg}" stroke="${line}" stroke-width="2"/>
+      <rect x="11" y="9" width="138" height="18" fill="${line}" opacity="0.55"/>
+      <path d="M10 27h140M10 47h140M10 67h140M56 8v84M104 8v84" stroke="${line}" stroke-width="1.5"/>
+      <rect x="${badgeX}" y="70" width="${badgeW}" height="20" rx="4" fill="${accent}"/>
+      <text x="${badgeX + badgeW / 2}" y="84" text-anchor="middle" fill="${baseBg}" font-family="monospace" font-size="11" font-weight="700">${escapeXml(badge)}</text>
+    `;
+  } else {
+    const isPdf = ext === 'pdf';
+    const isDoc = DOC_EXT_RE.test(ext);
+    const barFill = isPdf ? danger : isDoc ? accent : muted;
+    body = `
+      <path d="M16 6h110l18 18v70H16z" fill="${baseBg}" stroke="${line}" stroke-width="2"/>
+      <path d="M126 6v18h18" fill="${bg}" stroke="${line}" stroke-width="2"/>
+      <rect x="28" y="20" width="66" height="8" rx="2" fill="${barFill}" opacity="0.88"/>
+      <rect x="28" y="36" width="96" height="5" rx="2" fill="${muted}" opacity="0.72"/>
+      <rect x="28" y="48" width="84" height="5" rx="2" fill="${dim}" opacity="0.85"/>
+      <rect x="28" y="60" width="92" height="5" rx="2" fill="${dim}" opacity="0.72"/>
+      <rect x="${badgeX}" y="70" width="${badgeW}" height="20" rx="4" fill="${badgeColor}"/>
+      <text x="${badgeX + badgeW / 2}" y="84" text-anchor="middle" fill="${baseBg}" font-family="monospace" font-size="11" font-weight="700">${escapeXml(badge)}</text>
+    `;
+  }
+
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="160" height="100" viewBox="0 0 160 100"><rect width="160" height="100" fill="${bg}"/>${body}</svg>`;
+  const src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+  if (svgCache.size >= 256) svgCache.clear();
+  svgCache.set(cacheKey, src);
+  return src;
+}
+
+export function buildComposerAttachmentItems({
+  attachments = [],
+  x,
+  y,
+  width,
+  palette = {},
+  formatBytes = (b) => `${b || 0} B`,
+  onRemove,
+  onPreview,
+} = {}) {
+  if (!Array.isArray(attachments) || !attachments.length || width < 1) return null;
+
+  const cardH = COMPOSER_ATTACH_ROWS - 1; // 5 rows for rounded box, 6th row is the embedded divider scrollbar
+  const gap = 1;
+  const cardW = width >= 28 ? 26 : Math.max(18, width - 2);
+  const thumbW = cardW >= 24 ? 8 : 6;
+  const thumbH = 3;
+  const cardItems = [];
+
+  attachments.forEach((att, idx) => {
+    const bx = 1 + idx * (cardW + gap);
+    const key = att.id ? String(att.id).replace(/[^a-zA-Z0-9_-]/g, '_') : String(idx);
+    const name = String(att.name || 'файл');
+    const kind = att.kind || inferAttachmentKind(name, att.mime);
+    const isUploading = att.status === 'uploading';
+    const isError = att.status === 'error';
+    const pct = Math.max(0, Math.min(100, Math.round(Number(att.progress || 0))));
+    const thumbX = bx + 2;
+    const infoX = thumbX + thumbW + 1;
+    const infoW = Math.max(4, bx + cardW - 2 - infoX);
+    const mediaSrc = att.previewUrl || att.url || '';
+
+    // 1. Rounded frame around each attachment
+    cardItems.push({
+      id: `patt-box-${key}`,
+      type: 'box',
+      x: bx,
+      y: 0,
+      width: cardW,
+      height: cardH,
+      color: isError ? palette.negative : palette.line,
+    });
+
+    // 2. Real thumbnail (image / video frame / live file miniature)
+    if (kind === 'image' && mediaSrc) {
+      cardItems.push({
+        id: `patt-thumb-${key}`,
+        type: 'image',
+        x: thumbX,
+        y: 1,
+        width: thumbW,
+        height: thumbH,
+        src: mediaSrc,
+        fit: 'cover',
+        bg: palette.cardBg || palette.background,
+        label: `предпросмотр ${name}`,
+        ...(onPreview ? { onActivate: () => onPreview(att, mediaSrc) } : {}),
+      });
+    } else if (kind === 'video' && (att.thumbUrl || mediaSrc)) {
+      if (att.thumbUrl) {
+        cardItems.push({
+          id: `patt-thumb-${key}`,
+          type: 'image',
+          x: thumbX,
+          y: 1,
+          width: thumbW,
+          height: thumbH,
+          src: att.thumbUrl,
+          fit: 'cover',
+          bg: palette.cardBg || palette.background,
+          label: `предпросмотр видео ${name}`,
+          ...(onPreview && mediaSrc ? { onActivate: () => onPreview(att, mediaSrc) } : {}),
+        });
+      } else {
+        cardItems.push({
+          id: `patt-thumb-${key}`,
+          type: 'video',
+          x: thumbX,
+          y: 1,
+          width: thumbW,
+          height: thumbH,
+          src: mediaSrc,
+          fit: 'cover',
+          muted: true,
+          controls: false,
+          preload: 'metadata',
+          bg: palette.cardBg || palette.background,
+          label: `предпросмотр видео ${name}`,
+          ...(onPreview ? { onActivate: () => onPreview(att, mediaSrc) } : {}),
+        });
+      }
+    } else {
+      cardItems.push({
+        id: `patt-thumb-${key}`,
+        type: 'image',
+        x: thumbX,
+        y: 1,
+        width: thumbW,
+        height: thumbH,
+        src: buildFileThumbnailSvg({ ...att, kind }, palette),
+        fit: 'cover',
+        bg: palette.cardBg || palette.background,
+        label: name,
+      });
+    }
+
+    // 3. Filename (truncates with ellipsis, smoothly marquees on hover if longer than infoW)
+    cardItems.push({
+      id: `patt-name-${key}`,
+      type: 'text',
+      x: infoX,
+      y: 1,
+      width: infoW,
+      text: name,
+      color: isError ? palette.negative : palette.foreground,
+    });
+
+    // 4. Size or live upload/error status
+    const statusText = isUploading
+      ? `загрузка ${pct}%`
+      : isError
+        ? 'ошибка'
+        : Number(att.size || 0) > 0
+          ? formatBytes(att.size)
+          : 'готово';
+    cardItems.push({
+      id: `patt-meta-${key}`,
+      type: 'text',
+      x: infoX,
+      y: 2,
+      width: infoW,
+      text: fitText(statusText, infoW, true),
+      color: isUploading ? palette.amber || palette.muted : isError ? palette.negative : palette.muted,
+    });
+
+    // 5. Progress bar while uploading, error text on failure, or file type summary when ready
+    if (isUploading) {
+      const filled = Math.max(0, Math.min(infoW, Math.round((pct / 100) * infoW)));
+      const rest = Math.max(0, infoW - filled);
+      cardItems.push({
+        id: `patt-sub-${key}`,
+        type: 'rich',
+        x: infoX,
+        y: 3,
+        width: infoW,
+        runs: [
+          ...(filled > 0 ? [{ text: '━'.repeat(filled), color: palette.light || palette.positive || palette.foreground }] : []),
+          ...(rest > 0 ? [{ text: '─'.repeat(rest), color: palette.line }] : []),
+        ],
+      });
+    } else if (isError) {
+      cardItems.push({
+        id: `patt-sub-${key}`,
+        type: 'text',
+        x: infoX,
+        y: 3,
+        width: infoW,
+        text: att.error || 'не загружен',
+        color: palette.dim,
+      });
+    } else {
+      cardItems.push({
+        id: `patt-sub-${key}`,
+        type: 'text',
+        x: infoX,
+        y: 3,
+        width: infoW,
+        text: fitText(formatAttachmentSubtitle({ ...att, kind }), infoW, true),
+        color: palette.dim,
+      });
+    }
+
+    // 6. Dedicated remove button embedded on the top-right rounded border
+    cardItems.push({
+      id: `patt-rm-${key}`,
+      type: 'button',
+      x: Math.max(bx + 2, bx + cardW - 5),
+      y: 0,
+      text: '[×]',
+      bg: palette.background,
+      color: palette.muted,
+      intent: 'danger',
+      label: `удалить файл ${name}`,
+      onActivate: () => onRemove?.(att),
+    });
+  });
+
+  const contentCols = Math.max(width, 1 + attachments.length * (cardW + gap));
+
+  return {
+    id: 'scroll-composer-attachments',
+    type: 'scroll',
+    axis: 'x',
+    x,
+    y,
+    width,
+    height: COMPOSER_ATTACH_ROWS,
+    contentCols,
+    label: 'прикреплённые файлы',
+    buttonSurface: 'composer',
+    items: cardItems,
+  };
+}

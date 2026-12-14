@@ -614,7 +614,9 @@ export class FrameMono {
     label = 'text interface',
     onBeforeCells = null,
     scrollHost = null,
+    scrollAxis = 'y',
     viewportRows = rows,
+    viewportCols = columns,
     buttonSurface = null,
     buttonColor = null,
   } = {}) {
@@ -632,7 +634,9 @@ export class FrameMono {
       boxGap: Math.max(0, Math.min(4, Number.isFinite(Number(boxGap)) ? Math.round(Number(boxGap)) : 2)),
       onBeforeCells,
       scrollHost,
+      scrollAxis,
       viewportRows,
+      viewportCols,
       buttonSurface,
       buttonColor,
     });
@@ -1612,18 +1616,27 @@ export class FrameMono {
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     this.element.style.width = w + 'px';
     this.element.style.height = fullH + 'px';
+    let canvasCols = this.columns;
     let canvasRows = this.rows;
     if (this.scrollHost) {
-      const hostH = this.scrollHost.clientHeight || (this.viewportRows ?? this.rows) * this.cellHeight;
-      canvasRows = Math.min(this.rows, Math.max(4, Math.ceil(hostH / this.cellHeight) + 2));
+      if (this.scrollAxis === 'x') {
+        const hostW = this.scrollHost.clientWidth || (this.viewportCols ?? this.columns) * this.cellWidth;
+        canvasCols = Math.min(this.columns, Math.max(8, Math.ceil(hostW / this.cellWidth) + 2));
+      } else {
+        const hostH = this.scrollHost.clientHeight || (this.viewportRows ?? this.rows) * this.cellHeight;
+        canvasRows = Math.min(this.rows, Math.max(4, Math.ceil(hostH / this.cellHeight) + 2));
+      }
     }
+    const canvasW = canvasCols * this.cellWidth;
     const canvasH = canvasRows * this.cellHeight;
+    this.canvasCols = canvasCols;
     this.canvasRows = canvasRows;
-    this.canvas.width = Math.max(1, Math.round(w * dpr));
+    this.canvas.width = Math.max(1, Math.round(canvasW * dpr));
     this.canvas.height = Math.max(1, Math.round(canvasH * dpr));
-    this.canvas.style.width = w + 'px';
+    this.canvas.style.width = canvasW + 'px';
     this.canvas.style.height = canvasH + 'px';
-    if (!this.scrollHost) this.canvas.style.top = '0px';
+    if (!this.scrollHost || this.scrollAxis !== 'x') this.canvas.style.left = '0px';
+    if (!this.scrollHost || this.scrollAxis === 'x') this.canvas.style.top = '0px';
     this.dpr = dpr;
     this.updateSelectionLetterSpacing();
     if (!skipPaint) this.paint();
@@ -1742,9 +1755,15 @@ export class FrameMono {
       if (![item.x, item.y].every(Number.isInteger)) throw new TypeError('coordinates must be integers');
       if (
         item.type === 'scroll' &&
-        (!Number.isInteger(item.height) || item.height < 1 || !Number.isInteger(item.width) || item.width < 2)
+        (item.axis === 'x'
+          ? (!Number.isInteger(item.height) || item.height < 2 || !Number.isInteger(item.width) || item.width < 1)
+          : (!Number.isInteger(item.height) || item.height < 1 || !Number.isInteger(item.width) || item.width < 2))
       ) {
-        throw new RangeError('scroll regions need width >= 2 and height >= 1');
+        throw new RangeError(
+          item.axis === 'x'
+            ? 'horizontal scroll regions need width >= 1 and height >= 2'
+            : 'scroll regions need width >= 2 and height >= 1'
+        );
       }
       if (item.width !== undefined && (!Number.isInteger(item.width) || item.width < 1)) {
         throw new RangeError('invalid item width');
@@ -2446,7 +2465,19 @@ export class FrameMono {
 
   scrollByWheel(event) {
     const host = this.scrollHost;
-    if (!host || host.scrollHeight <= host.clientHeight || event.ctrlKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return false;
+    if (!host || event.ctrlKey) return false;
+    if (this.scrollAxis === 'x') {
+      if (host.scrollWidth <= host.clientWidth) return false;
+      const rawDelta = Math.abs(event.deltaX) >= Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+      if (!rawDelta) return false;
+      event.preventDefault();
+      event.stopPropagation();
+      const unit = event.deltaMode === 1 ? this.cellWidth * 3 : event.deltaMode === 2 ? host.clientWidth : 1;
+      const delta = rawDelta * unit;
+      host.scrollLeft += Math.sign(delta) * Math.max(1, Math.round(Math.abs(delta) / this.cellWidth)) * this.cellWidth;
+      return true;
+    }
+    if (host.scrollHeight <= host.clientHeight || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return false;
     event.preventDefault();
     event.stopPropagation();
     const unit = event.deltaMode === 1 ? this.cellHeight : event.deltaMode === 2 ? host.clientHeight : 1;
@@ -2456,23 +2487,39 @@ export class FrameMono {
   }
 
   reconcileScroll(item) {
+    const isHoriz = item.axis === 'x';
     let entry = this.nodes.get(item.id);
-    if (entry && !entry.view) {
+    if (entry && (!entry.view || Boolean(entry.horizontal) !== isHoriz)) {
+      entry.view?.dispose();
+      entry.rail?.remove();
       entry.el.remove();
       this.nodes.delete(item.id);
       entry = null;
     }
     const children = item.items ?? [];
-    let rows = Math.max(item.height, item.contentRows ?? 0);
-    for (let i = 0; i < children.length; i++) {
-      const child = children[i];
-      const bottom = child.y + (child.height ?? 1) + (child.type === 'menu' ? child.options?.length ?? 0 : 0);
-      if (bottom > rows) rows = bottom;
+    const viewportCols = isHoriz ? item.width : item.width - 1;
+    const viewportRows = isHoriz ? item.height - 1 : item.height;
+    let columns = viewportCols;
+    let rows = viewportRows;
+    if (isHoriz) {
+      columns = Math.max(viewportCols, item.contentCols ?? 0);
+      for (let i = 0; i < children.length; i++) {
+        const child = children[i];
+        const childW = child.width ?? Math.max(1, textWidth(child.text ?? ''));
+        const right = child.x + childW;
+        if (right > columns) columns = right;
+      }
+    } else {
+      rows = Math.max(item.height, item.contentRows ?? 0);
+      for (let i = 0; i < children.length; i++) {
+        const child = children[i];
+        const bottom = child.y + (child.height ?? 1) + (child.type === 'menu' ? child.options?.length ?? 0 : 0);
+        if (bottom > rows) rows = bottom;
+      }
     }
-    const columns = item.width - 1;
     if (!entry) {
       const el = document.createElement('div');
-      el.className = 'fm-scroll';
+      el.className = isHoriz ? 'fm-scroll fm-scroll-x' : 'fm-scroll';
       el.dataset.fmId = item.id;
       el.tabIndex = 0;
       el.setAttribute('role', 'region');
@@ -2487,11 +2534,13 @@ export class FrameMono {
         palette: this.palette,
         label: item.label ?? item.id,
         scrollHost: el,
-        viewportRows: item.height,
+        scrollAxis: isHoriz ? 'x' : 'y',
+        viewportRows,
+        viewportCols,
         buttonSurface: item.buttonSurface ?? this.buttonSurface,
         buttonColor: item.buttonColor ?? this.buttonColor,
       }).mount(el);
-      entry = { el, view, item };
+      entry = { el, view, item, horizontal: isHoriz };
       this.nodes.set(item.id, entry);
       this.layer.append(el);
       this.createScrollbar(entry);
@@ -2520,23 +2569,29 @@ export class FrameMono {
         { passive: true }
       );
       el.addEventListener('scrollend', () => {
-        el.scrollTop = Math.round(el.scrollTop / this.cellHeight) * this.cellHeight;
+        if (isHoriz) {
+          el.scrollLeft = Math.round(el.scrollLeft / this.cellWidth) * this.cellWidth;
+        } else {
+          el.scrollTop = Math.round(el.scrollTop / this.cellHeight) * this.cellHeight;
+        }
       });
     }
     entry.item = item;
     const { el, view } = entry;
-    const prevVp = view.viewportRows;
-    view.viewportRows = item.height;
+    const prevVpRows = view.viewportRows;
+    const prevVpCols = view.viewportCols;
+    view.viewportRows = viewportRows;
+    view.viewportCols = viewportCols;
     Object.assign(el.style, {
       left: item.x * this.cellWidth + 'px',
       top: item.y * this.cellHeight + 'px',
-      width: columns * this.cellWidth + 'px',
-      height: item.height * this.cellHeight + 'px',
+      width: viewportCols * this.cellWidth + 'px',
+      height: viewportRows * this.cellHeight + 'px',
     });
     el.setAttribute('aria-label', item.label ?? item.id);
     view.buttonSurface = item.buttonSurface ?? this.buttonSurface;
     view.buttonColor = item.buttonColor ?? this.buttonColor;
-    if (view.columns !== columns || view.rows !== rows || prevVp !== item.height) {
+    if (view.columns !== columns || view.rows !== rows || prevVpRows !== viewportRows || prevVpCols !== viewportCols) {
       if (view.columns !== columns || view.rows !== rows) {
         view.grid = new Grid(columns, rows);
         view.columns = columns;
@@ -2551,6 +2606,16 @@ export class FrameMono {
   }
 
   scrollbarMetrics(entry) {
+    if (entry.horizontal) {
+      const width = entry.item.width;
+      const clientW = entry.el.clientWidth || width * this.cellWidth;
+      const scrollW = Math.max(clientW, entry.el.scrollWidth || (entry.view?.columns ?? width) * this.cellWidth);
+      const max = Math.max(0, scrollW - clientW);
+      const length = max ? Math.max(1, Math.floor((width * clientW) / scrollW)) : width;
+      const travel = width - length;
+      const start = max ? Math.max(0, Math.min(travel, Math.round((entry.el.scrollLeft / max) * travel))) : 0;
+      return { width, max, length, travel, start };
+    }
     const height = entry.item.height;
     const max = Math.max(0, entry.el.scrollHeight - entry.el.clientHeight);
     const length = max ? Math.max(1, Math.floor((height * entry.el.clientHeight) / entry.el.scrollHeight)) : height;
@@ -2683,8 +2748,20 @@ export class FrameMono {
     const { item } = entry;
     const { max, start, length } = this.scrollbarMetrics(entry);
     if (!max) return;
-    const x = item.x + item.width - 1;
     const thumbColor = entry.railHover || entry.drag ? (this.palette.amber ?? this.palette.light ?? this.palette.positive) : this.palette.foreground;
+    if (entry.horizontal) {
+      const y = item.y + item.height - 1;
+      for (let col = 0; col < item.width; col++) {
+        const x = item.x + col;
+        const thumb = col >= start && col < start + length;
+        // An embedded horizontal rail shares the divider already painted in this cell.
+        const cell = this.grid.cells[y]?.[x];
+        const trackColor = cell?.glyph === '─' ? cell.color : this.palette.line;
+        this.grid.write(x, y, thumb ? '━' : '─', { color: thumb ? thumbColor : trackColor });
+      }
+      return;
+    }
+    const x = item.x + item.width - 1;
     for (let row = 0; row < item.height; row++) {
       const y = item.y + row;
       const thumb = row >= start && row < start + length;
@@ -2758,22 +2835,28 @@ export class FrameMono {
   }
 
   createScrollbar(entry) {
+    const isHoriz = Boolean(entry.horizontal);
     const rail = document.createElement('div');
     entry.rail = rail;
     rail.className = 'fm-scrollbar';
     rail.tabIndex = 0;
     rail.setAttribute('role', 'scrollbar');
-    rail.setAttribute('aria-orientation', 'vertical');
+    rail.setAttribute('aria-orientation', isHoriz ? 'horizontal' : 'vertical');
     rail.setAttribute('aria-valuemin', '0');
     entry.el.id = 'fm-scroll-' + crypto.randomUUID();
     rail.setAttribute('aria-controls', entry.el.id);
     this.layer.append(rail);
-    const rowAt = (e) => {
+    const posAt = (e) => {
       const r = rail.getBoundingClientRect();
-      return ((e.clientY - r.top) / r.height) * entry.item.height;
+      if (isHoriz) return ((e.clientX - r.left) / Math.max(1, r.width)) * entry.item.width;
+      return ((e.clientY - r.top) / Math.max(1, r.height)) * entry.item.height;
     };
-    const set = (top) => {
-      entry.el.scrollTop = Math.round(top / this.cellHeight) * this.cellHeight;
+    const set = (offset) => {
+      if (isHoriz) {
+        entry.el.scrollLeft = Math.max(0, Math.round(offset / this.cellWidth) * this.cellWidth);
+      } else {
+        entry.el.scrollTop = Math.max(0, Math.round(offset / this.cellHeight) * this.cellHeight);
+      }
       this.updateScrollbar(entry);
     };
     rail.addEventListener('pointerenter', () => {
@@ -2789,19 +2872,21 @@ export class FrameMono {
       e.preventDefault();
       rail.focus({ preventScroll: true });
       const m = this.scrollbarMetrics(entry);
-      const row = rowAt(e);
-      if (row >= m.start && row < m.start + m.length) {
-        entry.drag = { row, top: entry.el.scrollTop, pointer: e.pointerId };
+      const pos = posAt(e);
+      const current = isHoriz ? entry.el.scrollLeft : entry.el.scrollTop;
+      const page = isHoriz ? entry.el.clientWidth : entry.el.clientHeight;
+      if (pos >= m.start && pos < m.start + m.length) {
+        entry.drag = { pos, origin: current, pointer: e.pointerId };
         if (e.isTrusted) rail.setPointerCapture(e.pointerId);
       } else {
-        set(entry.el.scrollTop + (row < m.start ? -1 : 1) * entry.el.clientHeight);
+        set(current + (pos < m.start ? -1 : 1) * page);
       }
       this.paint();
     });
     rail.addEventListener('pointermove', (e) => {
       if (!entry.drag) return;
       const m = this.scrollbarMetrics(entry);
-      if (m.travel) set(entry.drag.top + ((rowAt(e) - entry.drag.row) / m.travel) * m.max);
+      if (m.travel) set(entry.drag.origin + ((posAt(e) - entry.drag.pos) / m.travel) * m.max);
     });
     const release = () => {
       entry.drag = null;
@@ -2812,15 +2897,23 @@ export class FrameMono {
     rail.addEventListener('lostpointercapture', release);
     rail.addEventListener('keydown', (e) => {
       const m = this.scrollbarMetrics(entry);
-      const step = {
-        ArrowUp: -this.cellHeight,
-        ArrowDown: this.cellHeight,
-        PageUp: -entry.el.clientHeight,
-        PageDown: entry.el.clientHeight,
-      };
+      const current = isHoriz ? entry.el.scrollLeft : entry.el.scrollTop;
+      const step = isHoriz
+        ? {
+            ArrowLeft: -this.cellWidth * 3,
+            ArrowRight: this.cellWidth * 3,
+            PageUp: -entry.el.clientWidth,
+            PageDown: entry.el.clientWidth,
+          }
+        : {
+            ArrowUp: -this.cellHeight,
+            ArrowDown: this.cellHeight,
+            PageUp: -entry.el.clientHeight,
+            PageDown: entry.el.clientHeight,
+          };
       if (e.key in step) {
         e.preventDefault();
-        set(entry.el.scrollTop + step[e.key]);
+        set(current + step[e.key]);
       } else if (e.key === 'Home' || e.key === 'End') {
         e.preventDefault();
         set(e.key === 'Home' ? 0 : m.max);
@@ -2832,6 +2925,17 @@ export class FrameMono {
         if (e.ctrlKey) return;
         e.preventDefault();
         e.stopPropagation();
+        if (isHoriz) {
+          const rawDelta = Math.abs(e.deltaX) >= Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+          const delta =
+            e.deltaMode === 1
+              ? rawDelta * this.cellWidth * 3
+              : e.deltaMode === 2
+                ? rawDelta * entry.el.clientWidth
+                : rawDelta;
+          set(entry.el.scrollLeft + delta);
+          return;
+        }
         const delta =
           e.deltaMode === 1
             ? e.deltaY * this.cellHeight
@@ -2847,6 +2951,20 @@ export class FrameMono {
   updateScrollbar(entry, repaint = true) {
     const { rail, item } = entry;
     const m = this.scrollbarMetrics(entry);
+    if (entry.horizontal) {
+      Object.assign(rail.style, {
+        left: item.x * this.cellWidth + 'px',
+        top: (item.y + item.height - 1) * this.cellHeight + 'px',
+        width: item.width * this.cellWidth + 'px',
+        height: this.cellHeight + 'px',
+      });
+      rail.hidden = !m.max;
+      rail.setAttribute('aria-label', item.label ?? 'прокрутка');
+      rail.setAttribute('aria-valuemax', String(Math.round(m.max / this.cellWidth)));
+      rail.setAttribute('aria-valuenow', String(Math.round(entry.el.scrollLeft / this.cellWidth)));
+      if (repaint) this.paint();
+      return;
+    }
     Object.assign(rail.style, {
       left: (item.x + item.width - 1) * this.cellWidth + 'px',
       top: item.y * this.cellHeight + 'px',
@@ -2884,6 +3002,15 @@ export class FrameMono {
     if (!entry?.view) return this;
     entry.el.scrollTop = Math.max(0, entry.el.scrollHeight - entry.el.clientHeight);
     entry.view.syncVirtualWindow();
+    entry.view.paintCanvas();
+    this.updateScrollbar(entry);
+    return this;
+  }
+
+  scrollToEndX(id) {
+    const entry = this.getNode(id);
+    if (!entry?.view) return this;
+    entry.el.scrollLeft = Math.max(0, entry.el.scrollWidth - entry.el.clientWidth);
     entry.view.paintCanvas();
     this.updateScrollbar(entry);
     return this;
@@ -3518,14 +3645,23 @@ export class FrameMono {
     if (this.scrollHost && (startRow < this._laidOutStart || endRow > this._laidOutEnd)) {
       this.syncVirtualWindow(true);
     }
-    const cols = this.columns;
+    const visCols = this.canvasCols || this.columns;
+    let startCol = 0;
+    if (this.scrollHost && this.scrollAxis === 'x' && visCols < this.columns) {
+      startCol = Math.max(0, Math.min(this.columns - visCols, Math.floor(this.scrollHost.scrollLeft / cw)));
+      const nextLeft = startCol * cw + 'px';
+      if (this.canvas.style.left !== nextLeft) this.canvas.style.left = nextLeft;
+    } else if (this.canvas.style.left !== '0px') {
+      this.canvas.style.left = '0px';
+    }
+    const endCol = Math.min(this.columns, startCol + visCols);
     const baseFont = `${this.fontSize}px ${this.fontFamily}`;
 
     c.setTransform(this.dpr ?? 1, 0, 0, this.dpr ?? 1, 0, 0);
     c.globalAlpha = 1;
     c.fillStyle = p.background;
-    if (p.background === 'transparent') c.clearRect(0, 0, cols * cw, (endRow - startRow) * ch);
-    else c.fillRect(0, 0, cols * cw, (endRow - startRow) * ch);
+    if (p.background === 'transparent') c.clearRect(0, 0, (endCol - startCol) * cw, (endRow - startRow) * ch);
+    else c.fillRect(0, 0, (endCol - startCol) * cw, (endRow - startRow) * ch);
     c.font = baseFont;
     c.textBaseline = 'middle';
     c.textAlign = 'left';
@@ -3554,8 +3690,8 @@ export class FrameMono {
       const midY = py + 0.5 * ch;
 
       // Pass 1: batch contiguous horizontal background fills
-      let bx = 0;
-      while (bx < cols) {
+      let bx = startCol;
+      while (bx < endCol) {
         const cell = row[bx];
         const bg = cell && !cell.continuation ? cell.bg : null;
         if (!bg) {
@@ -3564,7 +3700,7 @@ export class FrameMono {
         }
         let span = cell.width || 1;
         let nx = bx + span;
-        while (nx < cols) {
+        while (nx < endCol) {
           const nc = row[nx];
           if (!nc || nc.continuation || nc.bg !== bg) break;
           const nw = nc.width || 1;
@@ -3579,17 +3715,19 @@ export class FrameMono {
           c.fillStyle = bg;
           curFill = bg;
         }
-        c.fillRect(bx * cw, py, span * cw, ch);
+        c.fillRect((bx - startCol) * cw, py, span * cw, ch);
         bx = nx;
       }
 
       // Pass 2: draw glyphs without per-cell save()/clip()/restore() GPU thrash
-      for (let x = 0; x < cols; x++) {
+      const glyphStart = startCol > 0 && row[startCol]?.continuation ? startCol - 1 : startCol;
+      for (let x = glyphStart; x < endCol; x++) {
         const cell = row[x];
         if (!cell || cell.continuation) continue;
         const g = cell.glyph;
         const color = cell.color ?? p.foreground;
         const alpha = cell.alpha ?? 1;
+        const px = (x - startCol) * cw;
 
         if (!g || g === ' ') {
           if (cell.strike || cell.underline) {
@@ -3601,14 +3739,14 @@ export class FrameMono {
             c.lineWidth = strikeLineW;
             if (cell.strike) {
               c.beginPath();
-              c.moveTo(x * cw, py + Math.round(0.52 * ch) + 0.5);
-              c.lineTo((x + cell.width) * cw, py + Math.round(0.52 * ch) + 0.5);
+              c.moveTo(px, py + Math.round(0.52 * ch) + 0.5);
+              c.lineTo(px + cell.width * cw, py + Math.round(0.52 * ch) + 0.5);
               c.stroke();
             }
             if (cell.underline) {
               c.beginPath();
-              c.moveTo(x * cw, py + ch - 1.5);
-              c.lineTo((x + cell.width) * cw, py + ch - 1.5);
+              c.moveTo(px, py + ch - 1.5);
+              c.lineTo(px + cell.width * cw, py + ch - 1.5);
               c.stroke();
             }
           }
@@ -3616,13 +3754,13 @@ export class FrameMono {
         }
 
         if (BOX_GLYPHS.has(g)) {
-          drawBoxGlyph(c, g, x * cw, py, cw, ch, color, alpha, this.boxGap);
+          drawBoxGlyph(c, g, px, py, cw, ch, color, alpha, this.boxGap);
           curAlpha = alpha;
           continue;
         }
         const gCode = g.length === 1 ? g.charCodeAt(0) : 0;
         if (gCode >= 0x2800 && gCode <= 0x28ff) {
-          drawBrailleGlyph(c, gCode, x * cw, py, cw, ch, color, alpha);
+          drawBrailleGlyph(c, gCode, px, py, cw, ch, color, alpha);
           curAlpha = alpha;
           curFill = color;
           continue;
@@ -3655,18 +3793,18 @@ export class FrameMono {
         if (g === '░') {
           const first = x;
           if (!cell.strike && !cell.underline) {
-            while (x + 1 < cols) {
+            while (x + 1 < endCol) {
               const next = row[x + 1];
               if (next?.glyph !== g || next.color !== cell.color || next.alpha !== cell.alpha ||
                   next.strike || next.underline) break;
               x++;
             }
           }
-          drawShadeRun(c, first * cw, py, x - first + 1, cw, ch, color, this.boxGap);
+          drawShadeRun(c, (first - startCol) * cw, py, x - first + 1, cw, ch, color, this.boxGap);
         } else if (STATUS_GLYPHS.has(g)) {
-          drawStatusGlyph(c, g, x * cw, py, cw, ch, color);
+          drawStatusGlyph(c, g, px, py, cw, ch, color);
         } else if (!isNativeGlyph) {
-          const cx = (x + cell.width * 0.5) * cw;
+          const cx = px + cell.width * 0.5 * cw;
           c.fillText(g, cx, midY);
           if (cell.embolden || cell.bold) {
             c.strokeStyle = color;
@@ -3676,12 +3814,12 @@ export class FrameMono {
           }
         } else {
           const cellPxW = cell.width * cw;
-          c.fillText(g, x * cw, midY, cellPxW);
+          c.fillText(g, px, midY, cellPxW);
           if (cell.embolden || cell.bold) {
             c.strokeStyle = color;
             c.lineWidth = cell.embolden ? 0.6 : 0.55;
             c.lineJoin = 'round';
-            c.strokeText(g, x * cw, midY, cellPxW);
+            c.strokeText(g, px, midY, cellPxW);
           }
         }
 
@@ -3690,14 +3828,14 @@ export class FrameMono {
           c.lineWidth = strikeLineW;
           if (cell.strike) {
             c.beginPath();
-            c.moveTo(x * cw, py + Math.round(0.52 * ch) + 0.5);
-            c.lineTo((x + cell.width) * cw, py + Math.round(0.52 * ch) + 0.5);
+            c.moveTo(px, py + Math.round(0.52 * ch) + 0.5);
+            c.lineTo(px + cell.width * cw, py + Math.round(0.52 * ch) + 0.5);
             c.stroke();
           }
           if (cell.underline) {
             c.beginPath();
-            c.moveTo(x * cw, py + ch - 1.5);
-            c.lineTo((x + cell.width) * cw, py + ch - 1.5);
+            c.moveTo(px, py + ch - 1.5);
+            c.lineTo(px + cell.width * cw, py + ch - 1.5);
             c.stroke();
           }
         }
@@ -3709,7 +3847,7 @@ export class FrameMono {
       for (const u of this.inputUnderlines) {
         if (u.y < startRow || u.y >= endRow) continue;
         c.fillStyle = u.active ? (p.light ?? p.positive) : p.line;
-        c.fillRect(u.x * cw, (u.y - startRow + 1) * ch - 1, u.width * cw, 1);
+        c.fillRect((u.x - startCol) * cw, (u.y - startRow + 1) * ch - 1, u.width * cw, 1);
       }
     }
   }
@@ -3732,21 +3870,23 @@ export class FrameMono {
     context.drawImage(this.canvas, x, y, width, height);
     const sx = width / (this.columns * this.cellWidth);
     const sy = height / (this.rows * this.cellHeight);
-    for (const { item, el, view } of this.nodes.values()) {
+    for (const { item, el, view, horizontal } of this.nodes.values()) {
       if (view && !item.isOverlay) {
+        const clipW = horizontal ? item.width : item.type === 'scroll' ? item.width - 1 : item.width;
+        const clipH = horizontal ? item.height - 1 : item.height;
         context.save();
         context.beginPath();
         context.rect(
           x + item.x * this.cellWidth * sx,
           y + item.y * this.cellHeight * sy,
-          item.width * this.cellWidth * sx,
-          item.height * this.cellHeight * sy
+          clipW * this.cellWidth * sx,
+          clipH * this.cellHeight * sy
         );
         context.clip();
         view.drawTo(
           context,
-          x + item.x * this.cellWidth * sx,
-          y + (item.y * this.cellHeight - el.scrollTop) * sy,
+          x + (item.x * this.cellWidth - (horizontal ? el.scrollLeft : 0)) * sx,
+          y + (item.y * this.cellHeight - (horizontal ? 0 : el.scrollTop)) * sy,
           view.columns * this.cellWidth * sx,
           view.rows * this.cellHeight * sy
         );
@@ -3758,12 +3898,21 @@ export class FrameMono {
   snapshot() {
     const grid = new Grid(this.columns, this.rows);
     grid.cells = this.grid.cells.map((row) => (row ? row.map((cell) => (cell ? { ...cell } : null)) : null));
-    for (const { item, el, view } of this.nodes.values()) {
+    for (const { item, el, view, horizontal } of this.nodes.values()) {
       if (view && item.type === 'scroll') {
         const lines = view.snapshot().split('\n');
-        const top = Math.floor(el.scrollTop / this.cellHeight);
-        for (let row = 0; row < item.height; row++) {
-          grid.write(item.x, item.y + row, fitText((lines[top + row] ?? '').padEnd(view.columns, ' '), view.columns));
+        if (horizontal) {
+          const left = Math.floor(el.scrollLeft / this.cellWidth);
+          const visH = item.height - 1;
+          for (let row = 0; row < visH; row++) {
+            const lineGlyphs = glyphs((lines[row] ?? '').padEnd(view.columns, ' '));
+            grid.write(item.x, item.y + row, fitText(lineGlyphs.slice(left).join(''), item.width));
+          }
+        } else {
+          const top = Math.floor(el.scrollTop / this.cellHeight);
+          for (let row = 0; row < item.height; row++) {
+            grid.write(item.x, item.y + row, fitText((lines[top + row] ?? '').padEnd(view.columns, ' '), view.columns));
+          }
         }
       }
     }
