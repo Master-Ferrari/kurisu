@@ -271,7 +271,7 @@ export default function (amadeus) {
 - `amadeus.openInNewPane(openFn)` — создать соседнее сплит-окно, сделать его активным и выполнить `openFn()` (используй в `onSecondaryActivate`).
 - `amadeus.activatePane(paneId)`, `amadeus.closePane(paneId)`, `amadeus.savePaneLayout()` — управление тайловыми окнами.
 - `amadeus.frame`, `amadeus.paneView(pane)` — корневой `FrameMono` и дочерний `FrameMono` конкретного тайлового окна `pane-<paneId>` (для фокусировки поля внутри окна вызывай `amadeus.paneView(pane)?.focus(inputId)`).
-- `amadeus.PALETTE`, `amadeus.THEMES` — живая палитра текущей темы (`background`, `foreground`, `line`, `light`, `negative`, `muted`, `dim`, `green`, `amber`) и массив всех 10 тем (6 тёмных и 4 светлых). **Всегда читай цвета из `amadeus.PALETTE` прямо внутри `onDraw`**, не кэшируй цвета один раз при загрузке модуля. Роли цветов и единый фон `background` см. в разделе `08 · палитра` веб-справки выше.
+- `amadeus.PALETTE`, `amadeus.THEMES` — живая палитра текущей темы (`background`, `foreground`, `line`, `light`, `negative`, `muted`, `dim`, `green`, `amber`) и массив всех 14 тем (8 тёмных и 6 светлых). **Всегда читай цвета из `amadeus.PALETTE` прямо внутри `onDraw`**, не кэшируй цвета один раз при загрузке модуля. Роли цветов и единый фон `background` см. в разделе `08 · палитра` веб-справки выше.
 - `amadeus.ui` — `{ FrameMono, textWidth, fitText, wrapWords, withButtonSurface }`.
 - `amadeus.draw()` — запросить перерисовку кадра.
 - `amadeus.showNotice(text, ms)` — показать уведомление с `✦` в левой части футера.
@@ -356,7 +356,7 @@ export default function (amadeus) {
 - `modules/plugins-pane.js`, `modules/artifacts-pane.js` — эталоны окон со скролл-списками, деревом и адаптивными кнопками шапки.
 - `modules/modals.js` — эталон модальных окон на `type: 'overlay'`.
 - `modules/pane-layout.js`, `modules/pane-drag.js`, `modules/pane-history.js`, `modules/pane-sheet.js` — сплиты до 4 окон, перетаскивание за шапку (`y < 3`), история `[←]`/`[→]`, шторки.
-- `modules/constants.js` — `PALETTE`, 10 тем `THEMES`, шрифты `MONO_FONTS`, `BRAILLE_SPINNER`.
+- `modules/constants.js` — `PALETTE`, 14 тем `THEMES`, шрифты `MONO_FONTS`, `BRAILLE_SPINNER`.
 - `modules/plugin-runtime.js` — загрузчик плагинов и устройство объекта `amadeus`.
 - `framemono/index.js`, `framemono/grid.js`, `framemono/style.css` — примитивы `FrameMono`, `textWidth`, `fitText`, `wrapWords`, векторная отрисовка рамок и значков.
 

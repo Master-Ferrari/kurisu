@@ -68,7 +68,7 @@ export const MONO_FONTS = [
   { id: 'anonymous-pro', label: 'anon pro', family: 'Anonymous Pro' },
 ];
 
-// 10 color schemes: 6 dark + 4 light; 5 adapted from Garrett Gunnell's AcerolaFX shader presets
+// 14 color schemes: 8 dark + 6 light; 5 adapted from Garrett Gunnell's AcerolaFX shader presets
 export const THEMES = [
   // 1. Dark #1 — AcerolaFX / Amadeus Original
   {
@@ -336,7 +336,45 @@ export const THEMES = [
       scheme: 'dark',
     },
   },
-  // 8. Light #1 — AcerolaFX_DistantPast.ini (_Color1..6 slate-stone & misty sage)
+  // 8. Dark #8 — AMOLED High-Contrast (Pure Black & Pure White)
+  {
+    id: 'amoled',
+    label: 'амолед',
+    scheme: 'dark',
+    acerola: false,
+    logo: ['#ffffff', '#e0e0e0', '#a8a8a8'],
+    kas1: {
+      rampStops: ['#2e2e2e', '#595959', '#8a8a8a', '#bdbdbd', '#e6e6e6', '#ffffff'],
+      cloudHex: '#808080',
+      divHex: '#d0d0d0',
+      light: false,
+    },
+    palette: {
+      background: '#000000',
+      foreground: '#ffffff',
+      line: '#525252',
+      light: '#ffffff',
+      negative: '#ff4d5e',
+      muted: '#bfbfbf',
+      dim: '#858585',
+      userAccent: '#ffffff',
+      botAccent: '#d9d9d9',
+      green: '#4dff88',
+      amber: '#ffd43b',
+      amberDim: '#997a1f',
+      codeBg: '#0a0a0a',
+      codeInk: '#ffffff',
+      cardBg: '#080808',
+      overlayBg: '#000000',
+      activeBg: '#1c1c1c',
+      titleBg: '#000000',
+      placeholder: '#8f8f8f',
+      selectionBg: '#ffffff55',
+      scrim: 'rgba(0,0,0,0.84)',
+      scheme: 'dark',
+    },
+  },
+  // 9. Light #1 — AcerolaFX_DistantPast.ini (_Color1..6 slate-stone & misty sage)
   {
     id: 'distant-past',
     label: 'distant past',
@@ -523,6 +561,44 @@ export const THEMES = [
       placeholder: '#7a7a84',
       selectionBg: '#6e6e7a55',
       scrim: 'rgba(29,29,33,0.42)',
+      scheme: 'light',
+    },
+  },
+  // 14. Light #6 — Pure White High-Contrast ("ай мой led")
+  {
+    id: 'my-led',
+    label: 'ай мой led',
+    scheme: 'light',
+    acerola: false,
+    logo: ['#000000', '#262626', '#595959'],
+    kas1: {
+      rampStops: ['#d6d6d6', '#adadad', '#808080', '#525252', '#262626', '#000000'],
+      cloudHex: '#666666',
+      divHex: '#262626',
+      light: true,
+    },
+    palette: {
+      background: '#ffffff',
+      foreground: '#000000',
+      line: '#999999',
+      light: '#000000',
+      negative: '#c9001b',
+      muted: '#3d3d3d',
+      dim: '#6e6e6e',
+      userAccent: '#000000',
+      botAccent: '#262626',
+      green: '#007a29',
+      amber: '#a35200',
+      amberDim: '#9e7a52',
+      codeBg: '#f5f5f5',
+      codeInk: '#000000',
+      cardBg: '#f7f7f7',
+      overlayBg: '#ffffff',
+      activeBg: '#e6e6e6',
+      titleBg: '#ffffff',
+      placeholder: '#666666',
+      selectionBg: '#00000038',
+      scrim: 'rgba(0,0,0,0.52)',
       scheme: 'light',
     },
   },
