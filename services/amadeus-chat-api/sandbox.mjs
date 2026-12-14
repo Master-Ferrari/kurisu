@@ -4,11 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { builtinDescriptions } from "./public/modules/mcp-descriptions.js";
 import {
-  AMADEUS_HINT,
   AUTO_TITLE_HINT,
-  MEDIA_HINT,
-  PERSONA_HINT,
-  QUESTIONS_HINT,
   STEPS_HINT,
   normalizePromptTemplates,
   renderPromptTemplate,
@@ -751,11 +747,7 @@ export function buildPromptTagValues({
   }
 
   const tagValues = {
-    амадеус: AMADEUS_HINT,
-    персона: PERSONA_HINT,
-    медиа: MEDIA_HINT,
     шаги: showSteps ? STEPS_HINT : "",
-    вопросы: QUESTIONS_HINT,
     автоназвание: !isStep && session.autoTitle && workspaceEnv.mcpAmadeus ? AUTO_TITLE_HINT : "",
     среда: workspaceChanged ? workspaceHint : "",
     пк: senderPcChanged ? senderPcText : "",

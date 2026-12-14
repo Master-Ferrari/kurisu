@@ -6,7 +6,7 @@ import {
   MAX_PROMPT_TEMPLATE_LEN,
   PROMPT_TAGS,
   renderPromptTemplate,
-} from './prompt-templates.js';
+} from './prompt-templates.js?v=1.0.1';
 
 function modalCloseBtn(id, w, onActivate) {
   return (

@@ -7,10 +7,12 @@ import test from "node:test";
 
 import { createAmadeusDb } from "./db.mjs";
 import {
+  AMADEUS_HINT,
   DEFAULT_PROMPT_TEMPLATES,
+  MEDIA_HINT,
   PERSONA_HINT,
   PROMPT_TAGS,
-  QUESTIONS_HINT,
+  STEPS_HINT,
   normalizePromptTemplates,
   renderPromptTemplate,
 } from "./public/modules/prompt-templates.js";
@@ -90,6 +92,13 @@ test("prompt templates default start/step matches legacy behavior and deduplicat
   });
 
   assert.ok(savedCtx && savedCtx.threadId === "t1");
+  assert.ok(DEFAULT_PROMPT_TEMPLATES.start.includes(AMADEUS_HINT));
+  assert.ok(DEFAULT_PROMPT_TEMPLATES.start.includes(PERSONA_HINT));
+  assert.ok(DEFAULT_PROMPT_TEMPLATES.start.includes(MEDIA_HINT));
+  assert.deepEqual(
+    PROMPT_TAGS.map((t) => t.id),
+    ["шаги", "автоназвание", "среда", "пк", "мсп", "файлы", "сообщение"]
+  );
   assert.ok(startPrompt.includes("[амадеус это моя утилита"));
   assert.ok(startPrompt.includes(PERSONA_HINT));
   assert.ok(startPrompt.includes("amadeus.update_steps"));
@@ -97,7 +106,6 @@ test("prompt templates default start/step matches legacy behavior and deduplicat
   assert.ok(startPrompt.includes("[Amadeus VM workspace: /repo]"));
   assert.ok(startPrompt.includes("Пользователь пишет с pc1"));
   assert.ok(startPrompt.includes("amadeus.request_mcp"));
-  assert.ok(!startPrompt.includes(QUESTIONS_HINT), "questions hint is opt-in by default");
   assert.ok(startPrompt.endsWith("\n\nпривет"));
 
   // Next step with identical context -> only the user message
@@ -133,7 +141,7 @@ test("prompt templates default start/step matches legacy behavior and deduplicat
   assert.equal(stepChanged, "[Amadeus PC workspace: pc1]\n\nсмотри сюда");
 });
 
-test("prompt templates allow full freedom, explicit [сообщение], [вопросы], and prevent tag injection", () => {
+test("prompt templates allow full freedom, explicit [сообщение], and prevent tag injection", () => {
   const session = { owner: OWNER_A, workspace: { mode: "none" }, autoTitle: true, readOnly: false };
   const workspaceEnv = {
     mcpAmadeus: { name: "amadeus" },
@@ -143,18 +151,19 @@ test("prompt templates allow full freedom, explicit [сообщение], [во�
     mounts: [],
   };
 
-  // User drops [среда] and [мсп], adds [вопросы] and custom text + puts [сообщение] in the middle
+  // User drops [среда] and [мсп], keeps [шаги] and custom text + puts [сообщение] in the middle
   const custom = {
-    start: "[вопросы]\n[Мой тег не из списка]\n\nЗапрос:\n[сообщение]\n\nОтвечай коротко.",
+    start: "[шаги]\n[Мой тег не из списка]\n\nЗапрос:\n[сообщение]\n\nОтвечай коротко.",
     step: "[Отвечай одним абзацем]",
   };
 
   let savedCtx = null;
   const outStart = formatPromptText({
-    text: "тест [персона] внутри сообщения",
+    text: "тест [шаги] внутри сообщения",
     threadId: "t2",
     session,
     workspaceEnv,
+    showSteps: true,
     promptTemplates: custom,
     onPromptContext: (ctx) => {
       savedCtx = ctx;
@@ -162,12 +171,11 @@ test("prompt templates allow full freedom, explicit [сообщение], [во�
   });
 
   assert.ok(savedCtx, "context still recorded on turn 1 so turn 2 uses step");
-  assert.ok(outStart.includes(QUESTIONS_HINT));
+  assert.ok(outStart.includes(STEPS_HINT));
   assert.ok(outStart.includes("[Мой тег не из списка]"));
   assert.ok(!outStart.includes("[Amadeus VM workspace: /repo]"), "omitted [среда] must not be sent");
   assert.ok(!outStart.includes("amadeus.request_mcp"), "omitted [мсп] must not be sent");
-  assert.ok(!outStart.includes(PERSONA_HINT), "literal [персона] in user message must NOT expand");
-  assert.ok(outStart.includes("Запрос:\nтест [персона] внутри сообщения\n\nОтвечай коротко."));
+  assert.ok(outStart.includes("Запрос:\nтест [шаги] внутри сообщения\n\nОтвечай коротко."));
 
   const outStep = formatPromptText({
     text: "следующий вопрос",
@@ -198,12 +206,12 @@ test("db stores prompt templates per owner and resets cleanly", () => {
     assert.equal(defA.start, DEFAULT_PROMPT_TEMPLATES.start);
     assert.equal(defA.step, DEFAULT_PROMPT_TEMPLATES.step);
 
-    const savedA = db.setPromptTemplates(OWNER_A, { start: "[вопросы]", step: "" });
+    const savedA = db.setPromptTemplates(OWNER_A, { start: "[шаги]", step: "" });
     assert.equal(savedA.isCustom, true);
-    assert.equal(savedA.start, "[вопросы]");
+    assert.equal(savedA.start, "[шаги]");
     assert.equal(savedA.step, "");
 
-    assert.equal(db.getPromptTemplates(OWNER_A).start, "[вопросы]");
+    assert.equal(db.getPromptTemplates(OWNER_A).start, "[шаги]");
     assert.equal(db.getPromptTemplates(OWNER_A).step, "");
     // Owner B stays untouched
     assert.equal(db.getPromptTemplates(OWNER_B).isCustom, false);
@@ -265,22 +273,22 @@ test("HTTP API GET/POST /app/api/prompt-templates and /preview work end-to-end",
     assert.equal(rGet.data.tags.length, PROMPT_TAGS.length);
 
     const rSave = await apiCall(port, "POST", "/app/api/prompt-templates", {
-      body: { start: "[персона]\n[вопросы]", step: "[среда]" },
+      body: { start: "Свой промпт\n[шаги]", step: "[среда]" },
     });
     assert.equal(rSave.status, 200);
     assert.equal(rSave.data.ok, true);
     assert.equal(rSave.data.isCustom, true);
 
     const rGet2 = await apiCall(port, "GET", "/app/api/prompt-templates");
-    assert.equal(rGet2.data.start, "[персона]\n[вопросы]");
+    assert.equal(rGet2.data.start, "Свой промпт\n[шаги]");
     assert.equal(rGet2.data.step, "[среда]");
 
     const rPrevStart = await apiCall(port, "POST", "/app/api/prompt-templates/preview", {
-      body: { slot: "start", template: "[вопросы]\nСвой текст" },
+      body: { slot: "start", template: "[шаги]\nСвой текст" },
     });
     assert.equal(rPrevStart.status, 200);
     assert.equal(rPrevStart.data.ok, true);
-    assert.ok(rPrevStart.data.rendered.includes(QUESTIONS_HINT));
+    assert.ok(rPrevStart.data.rendered.includes(STEPS_HINT));
     assert.ok(rPrevStart.data.rendered.includes("Свой текст"));
 
     const rPrevStepQuiet = await apiCall(port, "POST", "/app/api/prompt-templates/preview", {
@@ -339,12 +347,12 @@ test("buildPromptTemplatesModal renders wide/narrow layouts, inserts tags, and p
   assert.ok(wide.items.some((i) => i.id === "sp-editor" && i.type === "textarea"));
   assert.ok(wide.items.some((i) => i.id === "sp-tags-scroll" && i.type === "scroll"));
 
-  // Click tag [вопросы] inserts it into draft.start
+  // Click tag [сообщение] inserts it into draft.start
   const tagsScroll = wide.items.find((i) => i.id === "sp-tags-scroll");
-  const qBtn = tagsScroll.items.find((i) => i.type === "button" && i.text.includes("[вопросы]"));
-  assert.ok(qBtn);
-  qBtn.onActivate();
-  assert.ok(modal.draft.start.includes("[вопросы]"));
+  const msgBtn = tagsScroll.items.find((i) => i.type === "button" && i.text.includes("[сообщение]"));
+  assert.ok(msgBtn);
+  msgBtn.onActivate();
+  assert.ok(modal.draft.start.includes("[сообщение]"));
   assert.ok(drawCount > 0);
 
   // Switch to preview mode

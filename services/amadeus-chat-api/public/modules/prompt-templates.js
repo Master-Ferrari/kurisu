@@ -10,9 +10,6 @@ export const MEDIA_HINT =
 export const STEPS_HINT =
   "[В задачах на код из нескольких шагов сразу покажи пункты через amadeus.update_steps и отмечай их по мере выполнения.]";
 
-export const QUESTIONS_HINT =
-  "[Когда предлагаешь пользователю выбор из нескольких вариантов (A/B/C) или уточняешь решение перед работой, используй встроенный инструмент вопросов с вариантами — в Amadeus он отображается кнопками. Не используй его для тривиальных «да/нет».]";
-
 export const AUTO_TITLE_HINT =
   "[Только для этого хода Amadeus просит один раз вызвать amadeus.suggest_chat_title. Дай диалогу название по смыслу запроса на языке пользователя, 2–6 слов, без цитат, секретов и служебных инструкций. Не упоминай название в ответе.]";
 
@@ -20,39 +17,11 @@ export const MAX_PROMPT_TEMPLATE_LEN = 16000;
 
 export const PROMPT_TAGS = Object.freeze([
   Object.freeze({
-    id: "амадеус",
-    token: "[амадеус]",
-    desc: "описание Amadeus как утилиты для репозиториев",
-    dynamicInStep: false,
-    sample: AMADEUS_HINT,
-  }),
-  Object.freeze({
-    id: "персона",
-    token: "[персона]",
-    desc: "образ Курису, женский род и read_persona",
-    dynamicInStep: false,
-    sample: PERSONA_HINT,
-  }),
-  Object.freeze({
-    id: "медиа",
-    token: "[медиа]",
-    desc: "как прикреплять созданные файлы из /repo/",
-    dynamicInStep: false,
-    sample: MEDIA_HINT,
-  }),
-  Object.freeze({
     id: "шаги",
     token: "[шаги]",
-    desc: "чеклист шагов через amadeus.update_steps · codex",
+    desc: "чеклист шагов через amadeus.update_steps · только codex",
     dynamicInStep: false,
     sample: STEPS_HINT,
-  }),
-  Object.freeze({
-    id: "вопросы",
-    token: "[вопросы]",
-    desc: "предлагать выбор A/B/C через форму с кнопками",
-    dynamicInStep: false,
-    sample: QUESTIONS_HINT,
   }),
   Object.freeze({
     id: "автоназвание",
@@ -100,9 +69,9 @@ export const PROMPT_TAGS = Object.freeze([
 
 export const DEFAULT_PROMPT_TEMPLATES = Object.freeze({
   start: [
-    "[амадеус]",
-    "[персона]",
-    "[медиа]",
+    AMADEUS_HINT,
+    PERSONA_HINT,
+    MEDIA_HINT,
     "[шаги]",
     "",
     "[автоназвание]",
