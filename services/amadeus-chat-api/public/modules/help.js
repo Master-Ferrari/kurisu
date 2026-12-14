@@ -3,6 +3,10 @@
 // so returning users automatically see the modal again with a "новое" section.
 export const HELP_ITEMS = Object.freeze([
   Object.freeze({
+    id: 18,
+    text: 'есть мсп',
+  }),
+  Object.freeze({
     id: 16,
     text: 'Amadeus поддерживает субагентов. можно сказать в духе "запусти несколько агентов, которые..." и всё случится',
   }),
