@@ -428,9 +428,12 @@ test('buildStepsDividerItems places crossbar with optional fold button cleanly a
 });
 
 test('help items split unseen updates into a new section only for returning users', () => {
-  assert.equal(HELP_ITEMS.length, 9);
+  assert.equal(HELP_ITEMS.length, 10);
   const latestId = latestHelpId();
-  assert.equal(latestId, 14);
+  assert.equal(latestId, 15);
+  const pluginsSection = HELP_ITEMS[HELP_ITEMS.length - 1];
+  assert.equal(pluginsSection.section, 'у плагинов:');
+  assert.equal(pluginsSection.items.length, 4);
 
   // First-time user (seenId = 0): show all items cleanly without "новое" header
   const first = splitHelpItems(0);

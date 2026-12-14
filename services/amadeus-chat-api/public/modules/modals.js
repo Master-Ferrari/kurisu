@@ -1508,23 +1508,55 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const scrollItems = [];
     let ry = 0;
 
-    const pushItems = (list, bulletColor, prefixId) => {
+    const pushBullet = (text, bulletColor, idPrefix) => {
+      const lines = wrapWords(text, textW);
+      lines.forEach((line, li) => {
+        scrollItems.push({
+          id: `${idPrefix}-${li}`,
+          type: 'rich',
+          x: 1,
+          y: ry++,
+          width: contentW,
+          runs: [
+            { text: li === 0 ? '• ' : '  ', color: bulletColor },
+            { text: line, color: PALETTE.foreground },
+          ],
+        });
+      });
+      ry++;
+    };
+
+    const pushItems = (list, bulletColor, prefixId, headerColor = bulletColor) => {
       list.forEach((item, idx) => {
-        const lines = wrapWords(item.text, textW);
-        lines.forEach((line, li) => {
+        if (item.section && Array.isArray(item.items)) {
+          if (idx > 0) {
+            scrollItems.push({
+              id: `${prefixId}-div-${idx}`,
+              type: 'text',
+              x: 1,
+              y: ry++,
+              width: contentW,
+              text: '─'.repeat(contentW),
+              color: PALETTE.line,
+            });
+            ry++;
+          }
           scrollItems.push({
-            id: `${prefixId}-${idx}-${li}`,
-            type: 'rich',
+            id: `${prefixId}-sec-${idx}`,
+            type: 'text',
             x: 1,
             y: ry++,
             width: contentW,
-            runs: [
-              { text: li === 0 ? '• ' : '  ', color: bulletColor },
-              { text: line, color: PALETTE.foreground },
-            ],
+            text: item.section,
+            color: headerColor,
           });
-        });
-        ry++;
+          ry++;
+          item.items.forEach((subText, si) => {
+            pushBullet(subText, bulletColor, `${prefixId}-${idx}-${si}`);
+          });
+        } else {
+          pushBullet(item.text, bulletColor, `${prefixId}-${idx}`);
+        }
       });
     };
 
@@ -1539,7 +1571,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         color: PALETTE.light,
       });
       ry++;
-      pushItems(newItems, PALETTE.light, 'help-new');
+      pushItems(newItems, PALETTE.light, 'help-new', PALETTE.light);
       if (regularItems.length) {
         scrollItems.push({
           id: 'help-div',
@@ -1551,10 +1583,10 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
           color: PALETTE.line,
         });
         ry++;
-        pushItems(regularItems, PALETTE.muted, 'help-old');
+        pushItems(regularItems, PALETTE.muted, 'help-old', PALETTE.muted);
       }
     } else {
-      pushItems(regularItems, PALETTE.foreground, 'help-it');
+      pushItems(regularItems, PALETTE.foreground, 'help-it', PALETTE.light);
     }
 
     const contentRows = Math.max(1, ry - 1);
