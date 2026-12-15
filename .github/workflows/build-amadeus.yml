@@ -120,15 +120,17 @@ jobs:
           if-no-files-found: error
 
   build-macos:
-    runs-on: macos-latest
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - goarch: arm64
+            runner: macos-latest
             dmgname: Amadeus-macOS-arm64.dmg
             artifact: amadeus-macos-arm64
           - goarch: amd64
+            runner: macos-15-intel
             dmgname: Amadeus-macOS-x86_64.dmg
             artifact: amadeus-macos-x86_64
     defaults:
