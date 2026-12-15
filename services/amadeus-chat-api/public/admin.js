@@ -663,15 +663,40 @@ function buildLoginItems() {
   return items;
 }
 
-async function nodeAction(m, action, id) {
+function nodeOwnersModal(m) {
+  const users = state.users.filter(u => u.allowed);
+  const w = Math.min(state.cols - 4, 64);
+  const h = Math.min(state.rows - 4, Math.max(7, users.length + 6));
+  return {
+    id: 'modal-overlay', type: 'overlay', scrimTopRows: 1,
+    x: Math.floor((state.cols - w) / 2), y: Math.floor((state.rows - h) / 2),
+    width: w, height: h, label: 'выбор владельца ноды',
+    onDismiss: () => { state.modal = null; draw(); },
+    items: [
+      { id: 'no-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'ноды', color: PALETTE.muted },
+      modalCloseBtn('no-close', w),
+      { id: 'no-hint', type: 'text', x: 3, y: 2, width: w - 6, color: PALETTE.foreground,
+        text: users.length ? 'выбери аккаунт для управления нодами' : 'нет аккаунтов с доступом' },
+      { id: 'no-users', type: 'scroll', x: 3, y: 4, width: w - 5, height: h - 6,
+        label: 'аккаунты с доступом', contentRows: users.length,
+        items: users.map((user, y) => ({
+          id: 'no-user-' + user.id, type: 'button', x: 0, y, color: PALETTE.positive,
+          text: '[' + fitText(user.id + (user.username ? ' · ' + user.username : ''), w - 8, true) + ']',
+          onActivate: () => nodeAction(m, 'list', { user }),
+        })) },
+    ],
+  };
+}
+
+async function nodeAction(m, action, { id, user = m.user } = {}) {
   if (m.busy || state.modal !== m) return;
   m.busy = true;
   try {
     const result = await api('/admin/api/nodes', {
-      method: 'POST', body: JSON.stringify({ owner: m.user.id, action, id }),
+      method: 'POST', body: JSON.stringify({ owner: user.id, action, id }),
     });
     if (state.modal !== m) return;
-    state.modal = { kind: 'nodes', user: m.user, parent: m.parent || m, ...result };
+    state.modal = { kind: 'nodes', user, parent: m.parent || m, ...result };
     draw();
   } catch (err) {
     showNotice(err.message, 5000);
@@ -689,7 +714,7 @@ function nodeModal(m) {
   const lines = m.invitation?.match(new RegExp('.{1,' + inner + '}', 'g')) || [];
   const h = 7 + (lines.length || page.length || 1);
   const items = [
-    { id: 'nd-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'ноды · ' + m.user.id, color: PALETTE.muted },
+    { id: 'nd-box', type: 'box', x: 0, y: 0, width: w, height: h, title: fitText('ноды · ' + m.user.id + (m.user.username ? ' · ' + m.user.username : ''), w - 10, true), color: PALETTE.muted },
     modalCloseBtn('nd-close', w),
   ];
   const label = (id, y, text, color = PALETTE.muted, width = inner) =>
@@ -717,7 +742,7 @@ function nodeModal(m) {
       const status = online ? 'в сети' : paired ? 'не в сети' : 'ожидает';
       label('nd-' + id, 4 + i, id + ' · ' + status, online ? PALETTE.positive : PALETTE.muted, inner - 10);
       button('nd-drop-' + id, w - 13, 4 + i, m.confirm === id ? '[точно?]' : '[отозвать]', () => {
-        if (m.confirm === id) return nodeAction(m, 'revoke', id);
+        if (m.confirm === id) return nodeAction(m, 'revoke', { id });
         m.confirm = id;
         draw();
       });
@@ -735,6 +760,7 @@ function buildModalOverlay() {
   const m = state.modal;
   if (!m) return null;
 
+  if (m.kind === 'node-owners') return nodeOwnersModal(m);
   if (m.kind === 'nodes') return nodeModal(m);
   if (m.kind === 'issued-token' && m.token) {
     const w = Math.min(state.cols - 4, 64);
@@ -1178,7 +1204,7 @@ function buildMainItems() {
 
   // Toolbar controls on row 4
   let tx = 2;
-  const addBtn = '[+ добавить контакт ТГ]';
+  const addBtn = cols < 115 ? '[+ контакт ТГ]' : '[+ добавить контакт ТГ]';
   items.push({
     id: 'btn-add',
     type: 'button',
@@ -1193,6 +1219,14 @@ function buildMainItems() {
     },
   });
   tx += textWidth(addBtn) + 2;
+
+  const nodesBtn = '[ноды]';
+  items.push({
+    id: 'btn-nodes', type: 'button', x: tx, y: 4, text: nodesBtn,
+    color: PALETTE.positive, disabled: state.loading,
+    onActivate: () => { state.modal = { kind: 'node-owners' }; draw(); },
+  });
+  tx += textWidth(nodesBtn) + 2;
 
   const refBtn = '[↻ обновить]';
   items.push({
