@@ -46,9 +46,7 @@ export function buildClientsModal(ctx, m) {
   const upd = state.selfUpdate || {};
 
   const w = Math.min(state.cols - 4, 78);
-  const h = Math.min(state.rows - 4, 34);
   const innerW = Math.max(20, w - 6);
-  const scrollH = Math.max(6, h - 5);
 
   const dlPlatform = (plat, filename) => {
     if (state.selfUpdate?.busy) return;
@@ -139,7 +137,11 @@ export function buildClientsModal(ctx, m) {
     scrollItems.push(box);
     cy = top + 1;
 
+    const headTitle = `Amadeus · v${officialVer}`;
     const statusTag = ' · активен';
+    const verStatus = desktopOutdated ? ' · есть обновление' : ' · установлена последняя версия';
+    const usedTitleW = textWidth(headTitle) + textWidth(statusTag);
+    const verStatusRoom = cardInnerW - usedTitleW;
     scrollItems.push({
       id: 'cli-off-title',
       type: 'rich',
@@ -147,8 +149,11 @@ export function buildClientsModal(ctx, m) {
       y: cy++,
       width: cardInnerW,
       runs: [
-        { text: `Amadeus · v${officialVer}`, color: PALETTE.foreground, bold: true },
+        { text: fitText(headTitle, cardInnerW, true), color: PALETTE.foreground, bold: true },
         { text: statusTag, color: PALETTE.positive },
+        ...(verStatusRoom > 4
+          ? [{ text: fitText(verStatus, verStatusRoom, true), color: desktopOutdated ? PALETTE.amber : PALETTE.muted }]
+          : []),
       ],
     });
 
@@ -180,29 +185,23 @@ export function buildClientsModal(ctx, m) {
       });
     }
 
-    const showDownloads = Boolean(m.showDownloads || m.focusOfficial || desktopOutdated);
-    const offBtns = [];
     if (canSelfUpdate && (desktopOutdated || m.focusOfficial)) {
-      offBtns.push({
-        id: 'upd-auto',
-        text: fitText(upd.busy ? '[обновление…]' : '[↑ обновить и перезапустить]', cardInnerW, true),
-        intent: 'success',
-        disabled: Boolean(upd.busy),
-        label: 'скачать обновление, заменить приложение и перезапустить Amadeus',
-        onActivate: runSelfUpdate,
-      });
+      box.dividers.push(cy++ - top);
+      addButtonRow(
+        [
+          {
+            id: 'upd-auto',
+            text: fitText(upd.busy ? '[обновление…]' : '[↑ обновить и перезапустить]', cardInnerW, true),
+            intent: 'success',
+            disabled: Boolean(upd.busy),
+            label: 'скачать обновление, заменить приложение и перезапустить Amadeus',
+            onActivate: runSelfUpdate,
+          },
+        ],
+        2,
+        cardInnerW
+      );
     }
-    offBtns.push({
-      id: 'cli-off-dl-toggle',
-      text: showDownloads ? '[скрыть сборки]' : '[сборки пк и android]',
-      onActivate: () => {
-        m.showDownloads = !showDownloads;
-        m.focusOfficial = false;
-        draw();
-      },
-    });
-    box.dividers.push(cy++ - top);
-    addButtonRow(offBtns, 2, cardInnerW);
 
     if (upd.error) {
       addWrapped('upd-err', upd.error, 2, cardInnerW, PALETTE.negative);
@@ -219,34 +218,37 @@ export function buildClientsModal(ctx, m) {
       });
     }
 
-    if (showDownloads) {
-      box.dividers.push(cy++ - top);
+    const manualDivY = cy++;
+    box.dividers.push(manualDivY - top);
+    const manualDivLabel = ` ${fitText('ручная загрузка', Math.max(4, cardInnerW - 2), true)} `;
+    scrollItems.push({
+      id: 'upd-manual-div',
+      type: 'text',
+      x: 2,
+      y: manualDivY,
+      width: textWidth(manualDivLabel),
+      text: manualDivLabel,
+      color: PALETTE.dim,
+      bg: PALETTE.background,
+    });
+
+    const manualButtons = [
+      { id: 'upd-win', plat: 'windows', file: 'Amadeus-Windows.exe', text: '[↓ windows .exe]' },
+      { id: 'upd-mac-arm', plat: 'darwin-arm64', file: 'Amadeus-macOS-arm64.dmg', text: '[↓ macos apple silicon .dmg]' },
+      { id: 'upd-mac-x64', plat: 'darwin-x64', file: 'Amadeus-macOS-x86_64.dmg', text: '[↓ macos intel .dmg]' },
+      { id: 'upd-android', plat: 'android', file: 'Amadeus-Android.apk', text: '[↓ android .apk]' },
+    ];
+    for (const btn of manualButtons) {
       scrollItems.push({
-        id: 'upd-manual-lbl',
-        type: 'text',
+        id: btn.id,
+        type: 'button',
         x: 2,
         y: cy++,
-        width: cardInnerW,
-        text: fitText(`ручная загрузка сборок (актуальная пк v${desktopLatest}):`, cardInnerW, true),
-        color: PALETTE.dim,
+        text: fitText(btn.text, cardInnerW, true),
+        intent: !canSelfUpdate && curPlat === btn.plat ? 'success' : undefined,
+        disabled: Boolean(upd.busy),
+        onActivate: () => dlPlatform(btn.plat, btn.file),
       });
-      const manualButtons = [
-        { id: 'upd-win', plat: 'windows', file: 'Amadeus-Windows.exe', text: '[↓ windows .exe]' },
-        { id: 'upd-mac-arm', plat: 'darwin-arm64', file: 'Amadeus-macOS-arm64.dmg', text: '[↓ macos apple silicon]' },
-        { id: 'upd-mac-x64', plat: 'darwin-x64', file: 'Amadeus-macOS-x86_64.dmg', text: '[↓ macos intel]' },
-        { id: 'upd-android', plat: 'android', file: 'Amadeus-Android.apk', text: '[↓ android .apk]' },
-      ];
-      addButtonRow(
-        manualButtons.map((btn) => ({
-          id: btn.id,
-          text: fitText(btn.text, cardInnerW, true),
-          intent: !canSelfUpdate && curPlat === btn.plat ? 'success' : undefined,
-          disabled: Boolean(upd.busy),
-          onActivate: () => dlPlatform(btn.plat, btn.file),
-        })),
-        2,
-        cardInnerW
-      );
     }
 
     box.height = cy - top + 1;
@@ -527,19 +529,15 @@ export function buildClientsModal(ctx, m) {
       });
       for (const row of rows.draftRows) renderClientCard(row);
     }
-    if (!rows.catalogRows.length && !rows.draftRows.length) {
-      addWrapped(
-        'cli-empty',
-        'альтернативных клиентов пока нет · подключи встроенный MCP clients в чате и попроси агента собрать свой веб-интерфейс',
-        1,
-        cardW - 2,
-        PALETTE.dim
-      );
-    }
   }
 
-  // Modal header buttons: [копировать промпт] [↻] [×]
-  const copied = state.copiedCodeKey === 'client-prompt';
+  // Dynamic height: fit content neatly without excess void, capped at 34 rows
+  const contentHeight = Math.max(1, cy - 1);
+  const h = Math.max(12, Math.min(state.rows - 4, contentHeight + 6, 34));
+  const footDivY = h - 3;
+  const scrollH = Math.max(4, footDivY - 3);
+
+  // Modal header buttons: [↻] [×]
   const closeTxt = '[×]';
   const refBtn = actionButton('refresh', {
     id: 'cli-refresh',
@@ -553,17 +551,13 @@ export function buildClientsModal(ctx, m) {
   refBtn.x = refX;
   refBtn.buttonSurface = 'header';
   refBtn.label = 'обновить список клиентов';
+  const titleW = Math.max(8, refX - 3);
 
-  const fullPromptTxt = copied ? '[скопировано]' : '[копировать промпт]';
-  const shortPromptTxt = copied ? '[✓]' : '[промпт]';
-  const promptTxt =
-    refX - 1 - textWidth(fullPromptTxt) >= 24
-      ? fullPromptTxt
-      : refX - 1 - textWidth(shortPromptTxt) >= 16
-        ? shortPromptTxt
-        : null;
-  const promptX = promptTxt ? refX - 1 - textWidth(promptTxt) : refX;
-  const titleW = Math.max(8, promptX - 3);
+  // Bottom centered prompt button
+  const copied = state.copiedCodeKey === 'client-prompt';
+  const rawPromptLabel = copied ? 'скопировано' : 'промпт создания альтернативного клиента';
+  const promptTxt = `[${fitText(rawPromptLabel, Math.max(8, w - 6), true)}]`;
+  const promptX = Math.max(2, Math.floor((w - textWidth(promptTxt)) / 2));
 
   const items = [
     {
@@ -574,7 +568,7 @@ export function buildClientsModal(ctx, m) {
       width: w,
       height: h,
       color: PALETTE.muted,
-      dividers: [2],
+      dividers: [2, footDivY],
     },
     {
       id: 'cli-title',
@@ -585,35 +579,6 @@ export function buildClientsModal(ctx, m) {
       text: fitText('клиенты и обновления Amadeus', titleW, true),
       color: PALETTE.foreground,
     },
-    ...(promptTxt
-      ? [
-          {
-            id: 'cli-copy-prompt',
-            type: 'button',
-            x: promptX,
-            y: 1,
-            text: promptTxt,
-            buttonSurface: 'header',
-            label: 'копировать промпт для MCP clients',
-            onActivate: () => {
-              state.copiedCodeKey = 'client-prompt';
-              if (typeof copyTextToClipboard === 'function') {
-                copyTextToClipboard(CLIENT_AGENT_PROMPT);
-              } else if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-                navigator.clipboard.writeText(CLIENT_AGENT_PROMPT).catch(() => {});
-              }
-              showNotice('промпт для MCP clients скопирован');
-              draw();
-              setTimeout(() => {
-                if (state.copiedCodeKey === 'client-prompt') {
-                  state.copiedCodeKey = '';
-                  draw();
-                }
-              }, 1600);
-            },
-          },
-        ]
-      : []),
     refBtn,
     {
       id: 'cli-close',
@@ -636,8 +601,32 @@ export function buildClientsModal(ctx, m) {
       y: 3,
       width: innerW,
       height: scrollH,
-      contentHeight: Math.max(scrollH, cy),
+      contentHeight: Math.max(scrollH, contentHeight),
       items: scrollItems,
+    },
+    {
+      id: 'cli-copy-prompt',
+      type: 'button',
+      x: promptX,
+      y: h - 2,
+      text: promptTxt,
+      label: 'копировать промпт создания альтернативного клиента',
+      onActivate: () => {
+        state.copiedCodeKey = 'client-prompt';
+        if (typeof copyTextToClipboard === 'function') {
+          copyTextToClipboard(CLIENT_AGENT_PROMPT);
+        } else if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          navigator.clipboard.writeText(CLIENT_AGENT_PROMPT).catch(() => {});
+        }
+        showNotice('промпт для MCP clients скопирован');
+        draw();
+        setTimeout(() => {
+          if (state.copiedCodeKey === 'client-prompt') {
+            state.copiedCodeKey = '';
+            draw();
+          }
+        }, 1600);
+      },
     },
   ];
 
