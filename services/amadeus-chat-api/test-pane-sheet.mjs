@@ -19,7 +19,7 @@ import {
   removeConsoleFavorite,
 } from './public/modules/console-favorites.js';
 import { HELP_ITEMS, latestHelpId, splitHelpItems } from './public/modules/help.js';
-import { Grid, MAX_GRID_COLUMNS, MAX_GRID_ROWS, textWidth } from './public/framemono/grid.js';
+import { Grid, MAX_GRID_COLUMNS, MAX_GRID_ROWS, fitText, textWidth } from './public/framemono/grid.js';
 import {
   buildMessageSelectionRegion,
   buildSelectionRowPlans,
@@ -61,6 +61,46 @@ test('collapsed approval and question sheets take 1 divider row + 1 content row 
     assert.equal(btn.y, 22);
     btn.onActivate();
     assert.equal(toggled, 1);
+  }
+});
+
+test('approval header links to the requesting chat without deciding or collapsing', () => {
+  const opened = [];
+  const opts = {
+    kind: 'approval', width: 84, height: 22, PALETTE, textWidth, fitText,
+    prompt: { kind: 'mcp', sessionKey: 'chat-1', command: 'подключить plugins?' },
+    sessionTitle: '71 фрейм моно', sessionRef: 'amadeus://chat/chat-1',
+    onOpenSession: ref => opened.push(ref),
+    onDecision: () => assert.fail('unexpected approval'),
+    onToggleCollapse: () => assert.fail('unexpected collapse'),
+  };
+  const { items } = buildPaneSheet(opts);
+  const link = items.find(i => i.id === 'ap-session');
+  assert.equal(link.type, 'link');
+  assert.equal(link.href, opts.sessionRef);
+  assert.equal(link.text, '[71 фрейм моно]');
+  assert.equal(link.x, 2 + textWidth('доступ к мсп · '));
+  assert.equal(link.y, items.find(i => i.id === 'sheet-toggle').y);
+  let prevented = false;
+  link.onActivate({ preventDefault() { prevented = true; } });
+  assert.ok(prevented);
+  assert.deepEqual(opened, [opts.sessionRef]);
+
+  const pc = buildPaneSheet({ ...opts, prompt: { command: 'pwd', root: 'repo' }, deviceDisplay: 'пк1' });
+  const meta = pc.items.find(i => i.id === 'ap-meta');
+  assert.equal(meta.text, ' · пк1 · repo');
+  assert.equal(meta.x, pc.items.find(i => i.id === 'ap-session').x + textWidth(link.text));
+  const current = buildPaneSheet({ ...opts, sessionTitle: '', sessionRef: '' });
+  assert.ok(!current.items.some(i => i.id === 'ap-session'));
+
+  const sessionTitle = 'длинное название 界'.repeat(5);
+  for (let width = 22; width <= 80; width++) {
+    const narrow = buildPaneSheet({ ...opts, width, sessionTitle });
+    const target = narrow.items.find(i => i.id === 'ap-session');
+    const toggle = narrow.items.find(i => i.id === 'sheet-toggle');
+    assert.match(target.text, /^\[.*…\]$/);
+    assert.equal(target.label, 'открыть диалог ' + sessionTitle);
+    assert.ok(target.x + textWidth(target.text) < toggle.x);
   }
 });
 

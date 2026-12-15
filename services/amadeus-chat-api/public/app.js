@@ -1382,9 +1382,9 @@ function resolvePaneSheet(pane, width, height, minTopY) {
   const approval = getPaneApproval(pane);
   if (approval) {
     const isDifferentPane = pane.rightView !== 'chat' || !approval.sessionKey || pane.activeKey !== approval.sessionKey;
-    const sessTitle = isDifferentPane && approval.sessionKey
-      ? state.sessions.find((s) => s.key === approval.sessionKey)?.title || ''
-      : '';
+    const session = isDifferentPane && approval.sessionKey
+      ? state.sessions.find((s) => s.key === approval.sessionKey)
+      : null;
     return buildPaneSheet({
       kind: 'approval',
       width,
@@ -1396,7 +1396,9 @@ function resolvePaneSheet(pane, width, height, minTopY) {
       fitText,
       wrapWords,
       prompt: approval,
-      sessionTitle: sessTitle,
+      sessionTitle: session?.title || '',
+      sessionRef: getSessionRefUri(session),
+      onOpenSession: openChatRef,
       deviceDisplay: approval.kind === 'mcp' ? '' : pcDisplayName(approval, state.me?.devices, ''),
       onToggleCollapse: () => {
         approval.collapsed = !approval.collapsed;

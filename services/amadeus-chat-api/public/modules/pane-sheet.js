@@ -135,13 +135,17 @@ export function buildPaneSheet(opts) {
 
   // Max body rows so chat/pane content above stays readable
   const maxBodyH = Math.max(3, height - 2 - minTopY);
-  const collapseTxt = '[свернуть]';
+  const { sessionTitle, sessionRef, onOpenSession } = opts;
+  const hasChatLink = kind === 'approval' && sessionTitle && sessionRef && typeof onOpenSession === 'function';
+  const approvalTitle = opts.prompt?.kind === 'mcp' ? 'доступ к мсп' : 'разрешение';
+  const compact = hasChatLink && innerW < textWidth(approvalTitle + ' · [] [свернуть]') + Math.min(6, textWidth(sessionTitle));
+  const collapseTxt = compact ? '[−]' : '[свернуть]';
   const collapseW = textWidth(collapseTxt);
   const collapseX = Math.max(innerX + 2, rightEdge - collapseW);
   const headerAvailW = Math.max(1, collapseX - innerX - 1);
 
   if (kind === 'approval') {
-    const { prompt, sessionTitle = '', deviceDisplay = '', onDecision } = opts;
+    const { prompt, deviceDisplay = '', onDecision } = opts;
     if (!prompt) return null;
 
     const isMcp = prompt.kind === 'mcp';
@@ -198,24 +202,41 @@ export function buildPaneSheet(opts) {
     if (dividerY < minTopY) return null;
 
     const hdrY = dividerY + 1;
-    const metaParts = [sessionTitle, deviceDisplay, prompt.root || ''].filter(Boolean);
-    const baseTitle = isMcp ? 'доступ к мсп' : 'разрешение';
-    const baseW = textWidth(baseTitle);
-    const runs = [{ text: fitText(baseTitle, headerAvailW, true), color: PALETTE.foreground, bold: true }];
-    if (metaParts.length && headerAvailW > baseW + 4) {
-      const meta = ' · ' + metaParts.join(' · ');
-      runs.push({ text: fitText(meta, headerAvailW - baseW, true), color: PALETTE.muted });
+    const separator = ' · ';
+    const sepW = textWidth(separator);
+    // Leave room for the separator and at least a bracketed ellipsis.
+    const showLink = hasChatLink && headerAvailW >= sepW + 4;
+    const title = fitText(approvalTitle, headerAvailW - (showLink ? sepW + 3 : 0), true);
+    const titleW = textWidth(title);
+    const items = [{
+      id: 'sheet-title', type: 'rich', x: innerX, y: hdrY, width: titleW,
+      runs: [{ text: title, color: PALETTE.foreground, bold: true }],
+    }];
+    let x = innerX + titleW;
+    const endX = innerX + headerAvailW;
+    if (showLink) {
+      items.push({ id: 'ap-separator', type: 'text', x, y: hdrY, text: separator, color: PALETTE.muted });
+      x += sepW;
+      const text = '[' + fitText(sessionTitle, endX - x - 2, true) + ']';
+      items.push({
+        id: 'ap-session', type: 'link', x, y: hdrY, text, href: sessionRef,
+        buttonSurface: 'header', label: 'открыть диалог ' + sessionTitle,
+        onActivate: (event) => {
+          event?.preventDefault();
+          return onOpenSession(sessionRef);
+        },
+      });
+      x += textWidth(text);
+    }
+    const meta = [!showLink && sessionTitle, deviceDisplay, prompt.root].filter(Boolean).join(separator);
+    if (meta && endX - x > sepW + 1) {
+      items.push({
+        id: 'ap-meta', type: 'text', x, y: hdrY, width: endX - x,
+        text: fitText(separator + meta, endX - x, true), color: PALETTE.muted,
+      });
     }
 
-    const items = [
-      {
-        id: 'sheet-title',
-        type: 'rich',
-        x: innerX,
-        y: hdrY,
-        width: headerAvailW,
-        runs,
-      },
+    items.push(
       {
         id: 'sheet-toggle',
         type: 'button',
@@ -245,7 +266,7 @@ export function buildPaneSheet(opts) {
           color: PALETTE.codeInk,
         })),
       },
-    ];
+    );
 
     const btnStartY = height - 1 - btnRows.length;
     btnRows.forEach((row, ri) => {
