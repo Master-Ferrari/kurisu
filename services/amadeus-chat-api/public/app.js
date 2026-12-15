@@ -105,7 +105,8 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.54';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.55';
+import { loadNodeLimits } from './modules/limits.js?v=1.0.0';
 import { formatSubagentsBarRuns } from './modules/subagents-modal.js?v=1.0.2';
 import { createClientLogs } from './modules/client-logs.js';
 import { createPluginRuntime } from './modules/plugin-runtime.js?v=manifest1';
@@ -2072,7 +2073,7 @@ const paneDrag = installPaneDrag(frame, {
   redraw: draw,
 });
 
-const webClientVersion = '3';
+const webClientVersion = '3.1.0';
 const mobileAppVersion = /\bAmadeus(?:Android|IOS)\/([\w.+-]+)/i.exec(navigator.userAgent)?.[1];
 
 // Custom 1:1 ASCII OS Window Titlebar on Row 0 (Windows vs macOS vs Web)
@@ -2998,7 +2999,10 @@ function applyMe(me) {
   if (ownerChanged || agyAccessChanged || codexAccessChanged || limitsChanged) {
     state.limits.reqId++;
     state.limits.data = null;
-    if (state.modal?.kind === 'limits') void loadLimits();
+    if (state.modal?.kind === 'limits') {
+      state.modal.nodes = null;
+      void loadLimits();
+    }
   }
   announceDesktopUpdate();
   if (state.screen === 'main') maybeOpenHelpModal();
@@ -7012,71 +7016,12 @@ async function deleteSelfChatMessage(entryId) {
 }
 
 async function openLimitsModal() {
-  state.modal = { kind: 'limits' };
-  await loadLimits(false);
+  state.modal = { kind: 'limits', nodeId: activeSession()?.nodeId || 'nd1' };
+  await loadLimits();
 }
 
-async function loadLimits(force = false) {
-  const reqId = (state.limits.reqId || 0) + 1;
-  state.limits.reqId = reqId;
-  const restricted = Boolean(state.me?.limitsRestricted);
-  const codexEnabled = state.me?.codexEnabled !== false;
-  const agyEnabled = Boolean(state.me?.agyEnabled);
-  const activeSources = restricted
-    ? ['personal']
-    : [...(codexEnabled ? ['codex'] : []), ...(agyEnabled ? ['agy'] : []), 'whisper', 'personal'];
-
-  state.limits.data = restricted ? { restricted: true } : (state.limits.data || {});
-  if (!restricted) {
-    state.limits.data.restricted = false;
-    state.limits.data.codex = { enabled: codexEnabled };
-    state.limits.data.agy = { enabled: agyEnabled };
-  }
-  state.limits.sources = restricted
-    ? { codex: 'disabled', agy: 'disabled', whisper: 'disabled', personal: 'loading' }
-    : {
-        codex: codexEnabled ? 'loading' : 'disabled',
-        agy: agyEnabled ? 'loading' : 'disabled',
-        whisper: 'loading',
-        personal: 'loading',
-      };
-  state.limits.loading = true;
-  state.limits.error = '';
-  draw();
-
-  await Promise.all(
-    activeSources.map((src) =>
-      api(`/app/api/limits?source=${encodeURIComponent(src)}${force ? '&refresh=1' : ''}`)
-        .then((res) => {
-          if (state.limits.reqId !== reqId) return;
-          if (!state.limits.data) state.limits.data = {};
-          if (res?.restricted) state.limits.data.restricted = true;
-          state.limits.data[src] = res?.[src] ?? null;
-          if (src === 'personal' && !res?.restricted) state.limits.data.tts = res?.tts ?? null;
-          state.limits.data.updatedAt = Math.max(
-            Number(state.limits.data.updatedAt || 0),
-            Number(res?.updatedAt || Date.now())
-          );
-          state.limits.sources[src] = 'done';
-        })
-        .catch((err) => {
-          if (state.limits.reqId !== reqId) return;
-          if (!state.limits.data) state.limits.data = {};
-          state.limits.data[src] = {
-            ...(state.limits.data[src] || {}),
-            ...(src === 'agy' ? { enabled: agyEnabled } : {}),
-            ok: false,
-            error: err?.message || 'ошибка подключения',
-          };
-          state.limits.sources[src] = 'error';
-        })
-        .finally(() => {
-          if (state.limits.reqId !== reqId) return;
-          state.limits.loading = activeSources.some((k) => state.limits.sources[k] === 'loading');
-          draw();
-        })
-    )
-  );
+function loadLimits(force = false) {
+  return loadNodeLimits({ state, api, draw }, force);
 }
 
 function cleanMicLabel(raw) {

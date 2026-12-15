@@ -400,6 +400,18 @@ export function buildChatSettingsCardItems(
   return { width: w, height: h, items };
 }
 
+function nodeMenu(nodes, nodeId, onSelect, short = false) {
+  if (nodes.length < 2) return null;
+  const text = short ? '[' + nodeId + ']' : '[нода ' + nodeId + ']';
+  return {
+    type: 'menu', compact: true, text, width: textWidth(text), color: PALETTE.muted,
+    options: nodes.map(n => ({
+      text: (n.id === nodeId ? '● ' : '  ') + n.id + (n.online ? '' : ' · недоступна'),
+      onActivate: () => { if (n.id !== nodeId) return onSelect(n.id); },
+    })),
+  };
+}
+
 export function buildModalOverlay(ctx, m = ctx.state.modal) {
   const {
     state,
@@ -2059,8 +2071,8 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
   }
 
   if (m.kind === 'new-project') {
-    const nodeId = m.nodeId || 'nd1';
     const nodes = state.nodes || [];
+    const nodeId = nodes.length === 1 ? nodes[0].id : m.nodeId || 'nd1';
     const node = nodes.find(n => n.id === nodeId);
     const models = nodeId === 'nd1' ? state.models : state.nodeModels?.[nodeId] || [];
     const canCodex = node?.engines.includes('codex') ?? (state.me?.codexEnabled !== false);
@@ -2130,9 +2142,14 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       },
     }));
 
-    const nodeLabel = '[нода ' + nodeId + ']';
+    const picker = nodeMenu(nodes, nodeId, id => {
+      m.nodeId = id;
+      m.model = '';
+      m.thinkingLevel = '';
+      draw();
+    });
     const engineLabel = engine === 'agy' ? '[движок agy]' : '[движок cdx]';
-    const engineX = 5 + textWidth(nodeLabel);
+    const engineX = picker ? 5 + picker.width : 3;
     const inline = engineX + textWidth(engineLabel) <= w - 2;
     const engineY = inline ? 6 : 8;
     let ry = engineY + 3;
@@ -2215,20 +2232,8 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       },
     ];
 
+    if (picker) modalItems.push({ ...picker, id: 'np-node', x: 3, y: 6, label: 'нода диалога' });
     modalItems.push({
-      id: 'np-node', type: 'menu', compact: true, x: 3, y: 6,
-      width: textWidth(nodeLabel), text: nodeLabel, label: 'нода диалога',
-      options: nodes.map(n => ({
-        text: (n.id === nodeId ? '● ' : '  ') + n.id + (n.online ? '' : ' · недоступна'),
-        onActivate: () => {
-          if (n.id === nodeId) return;
-          m.nodeId = n.id;
-          m.model = '';
-          m.thinkingLevel = '';
-          draw();
-        },
-      })),
-    }, {
       id: 'np-engine', type: 'menu', compact: true, x: inline ? engineX : 3, y: engineY,
       width: textWidth(engineLabel), text: engineLabel, label: 'движок диалога',
       options: (node?.engines || []).map(e => ({
@@ -2551,8 +2556,10 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
   }
 
   if (m.kind === 'limits') {
-    const maxW = Math.max(46, Math.min(state.cols - 4, 72));
-    const maxBodyW = Math.max(20, maxW - 6);
+    const maxW = Math.min(state.cols - (state.cols < 46 ? 2 : 4), 72);
+    const maxBodyW = Math.max(16, maxW - 6);
+    const nodes = m.nodes || state.nodes || [];
+    const node = nodes.find(n => n.id === m.nodeId) || nodes[0];
     const lim = state.limits;
     const d = lim.data;
     const sItems = [];
@@ -2571,12 +2578,18 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const col3W = 11;
     const col4W = 4;
     const fixedW = rowIndent + col1W + colGap + 5 + colGap + col3W + colGap + col4W;
-    const barW = Math.max(6, Math.min(12, maxBodyW - fixedW));
+    const splitQuota = maxBodyW < fixedW + 2;
+    const barW = Math.min(12, maxBodyW - (splitQuota ? rowIndent + col1W + colGap + 5 : fixedW));
     const col2W = barW + 5;
     const indentStr = ' '.repeat(rowIndent);
     const gapStr = ' '.repeat(colGap);
 
     const pushColsHeader = () => {
+      if (splitQuota) {
+        pushText('lm-cols-hdr', ' период  остаток', PALETTE.dim);
+        pushText('lm-cols-reset', 'сброс       темп', PALETTE.dim);
+        return;
+      }
       pushRich('lm-cols-hdr', [
         {
           text:
@@ -2605,20 +2618,25 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       const rate = calcQuotaBurnRate(pct, resetAt, durMs);
       const rateStr = formatBurnRate(rate);
       const rateCol = burnRateColor(rate);
-      pushRich(id, [
+      const remaining = [
         { text: indentStr + lbl + gapStr, color: PALETTE.muted },
         { text: bar, color: col },
         { text: ` ${pctStr}`, color: col },
-        { text: gapStr + rst + gapStr, color: PALETTE.dim },
+      ];
+      const reset = [
+        { text: (splitQuota ? '' : gapStr) + rst + gapStr, color: PALETTE.dim },
         { text: rateStr, color: rateCol },
-      ]);
+      ];
+      pushRich(id, splitQuota ? remaining : [...remaining, ...reset]);
+      if (splitQuota) pushRich(id + '-reset', reset);
     };
 
     const srcState = lim.sources || {};
     const restricted = Boolean(state.me?.limitsRestricted || d?.restricted || d?.personal?.personalLimits?.enabled);
-    const codexEnabled = state.me?.codexEnabled !== false && d?.codex?.enabled !== false;
-    const agyEnabled = Boolean(state.me?.agyEnabled) && d?.agy?.enabled !== false;
+    const codexEnabled = node?.online !== false && state.me?.codexEnabled !== false && d?.codex?.enabled !== false;
+    const agyEnabled = node?.online !== false && Boolean(state.me?.agyEnabled) && d?.agy?.enabled !== false;
 
+    if (lim.error) pushText('lm-error', lim.error, PALETTE.muted);
     pushColsHeader();
     sy++;
 
@@ -2794,6 +2812,11 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       pushText('lm-upd', `обновлено: ${formatDateTimeFull(d.updatedAt).replace(',', '')}`, PALETTE.dim);
     }
 
+    if (lim.discovering) {
+      sItems.length = 0;
+      sy = 0;
+      pushText('lm-load', 'загрузка лимитов…', PALETTE.muted);
+    }
     let maxContentW = 0;
     for (const it of sItems) {
       const tw = it.runs
@@ -2802,9 +2825,9 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       const needed = (it.x - 1) + tw;
       if (needed > maxContentW) maxContentW = needed;
     }
-    const w = Math.max(46, Math.min(maxW, maxContentW + 6));
-    const scrollW = Math.max(24, w - 4);
-    const bodyW = Math.max(20, scrollW - 2);
+    const w = Math.min(maxW, Math.max(46, maxContentW + 6));
+    const scrollW = w - 4;
+    const bodyW = scrollW - 2;
     for (const it of sItems) {
       if (it.type === 'rich' || it.type === 'text') it.width = bodyW;
     }
@@ -2813,17 +2836,24 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
 
+    const picker = nodeMenu(nodes, node?.id, id => {
+      m.nodeId = id;
+      return loadLimits();
+    }, w < 40);
+    const pickerRoom = picker ? picker.width + 1 : 0;
     const lmRefRight = Math.max(5, w - 8);
     const lmRefBtn = actionButton('refresh', {
       id: 'lm-ref',
       x: 0,
       y: 0,
-      room: Math.max(3, lmRefRight - 21),
+      room: Math.max(3, lmRefRight - pickerRoom - 21),
       onActivate: () => { if (!lim.loading) loadLimits(true); },
     });
     lmRefBtn.x = Math.max(2, lmRefRight - textWidth(lmRefBtn.text));
     lmRefBtn.bg = PALETTE.background;
     lmRefBtn.label = 'обновить лимиты';
+    const pickerX = lmRefBtn.x - pickerRoom;
+    const title = fitText(pickerX >= 20 ? 'лимиты и расход' : 'лимиты', pickerX - 5, true);
 
     return {
       id: 'modal-overlay',
@@ -2835,7 +2865,8 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       label: 'лимиты и расход',
       onDismiss: () => { state.modal = null; draw(); },
       items: [
-        { id: 'lm-box', type: 'box', x: 0, y: 0, width: w, height: h, title: fitText('лимиты и расход', Math.max(8, lmRefBtn.x - 5), true), color: PALETTE.muted },
+        { id: 'lm-box', type: 'box', x: 0, y: 0, width: w, height: h, title, color: PALETTE.muted },
+        ...(picker ? [{ ...picker, id: 'lm-node', label: 'нода лимитов', x: pickerX, y: 0, bg: PALETTE.background }] : []),
         lmRefBtn,
         { id: 'lm-hdr-dot', type: 'text', x: Math.max(5, w - 8), y: 0, width: 3, text: ' · ', color: PALETTE.muted, bg: PALETTE.background },
         modalCloseBtn('lm-close', w),

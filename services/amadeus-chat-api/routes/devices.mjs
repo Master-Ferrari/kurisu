@@ -517,23 +517,23 @@ export async function handleDeviceAndMetaRoutes({
   if (req.method === "GET" && pathname === "/app/api/limits") {
     const refresh = urlObj.searchParams.get("refresh") === "1";
     const source = String(urlObj.searchParams.get("source") || "").trim().toLowerCase();
-    const codexEnabled = adminService.hasCodexAccess ? adminService.hasCodexAccess(owner) : true;
-    const agyEnabled = adminService.hasAgyAccess(owner);
+    const nodeId = urlObj.searchParams.get("nodeId") ?? "nd1";
+    const node = nodes.lookup(owner, nodeId);
     const restricted = Boolean(userLimits?.isRestricted(owner));
 
     const fetchCodex = async () => {
-      if (!codexEnabled) {
+      if (!node.engines.includes("codex")) {
         return { enabled: false, ok: false, updatedAt: Date.now(), providers: [] };
       }
-      const r = await codexEngine.getRateLimits({ force: refresh });
+      const r = await nodes.resolve({ owner, nodeId, engine: "codex" }).getRateLimits({ force: refresh });
       return { enabled: true, ...r };
     };
 
     const fetchAgy = async () => {
-      if (!agyEnabled) {
+      if (!node.engines.includes("agy")) {
         return { enabled: false, ok: false, updatedAt: Date.now(), items: [] };
       }
-      const r = await agyEngine.getRateLimits({ force: refresh });
+      const r = await nodes.resolve({ owner, nodeId, engine: "agy" }).getRateLimits({ force: refresh });
       return { enabled: true, ...r };
     };
 
@@ -565,11 +565,11 @@ export async function handleDeviceAndMetaRoutes({
     }
 
     if (source === "codex") {
-      sendJson(res, 200, { source: "codex", updatedAt: Date.now(), codex: await fetchCodex() });
+      sendJson(res, 200, { nodeId, source: "codex", updatedAt: Date.now(), codex: await fetchCodex() });
       return true;
     }
     if (source === "agy") {
-      sendJson(res, 200, { source: "agy", updatedAt: Date.now(), agy: await fetchAgy() });
+      sendJson(res, 200, { nodeId, source: "agy", updatedAt: Date.now(), agy: await fetchAgy() });
       return true;
     }
     if (source === "whisper") {
@@ -587,7 +587,7 @@ export async function handleDeviceAndMetaRoutes({
       fetchWhisper(),
       fetchPersonal(),
     ]);
-    sendJson(res, 200, { updatedAt: Date.now(), codex, agy, whisper, personal, tts: getTtsQuotaNotice() });
+    sendJson(res, 200, { nodeId, updatedAt: Date.now(), codex, agy, whisper, personal, tts: getTtsQuotaNotice() });
     return true;
   }
 
