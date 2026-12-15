@@ -80,6 +80,50 @@ test("node menu precedes engine, narrows models and blocks offline creation", as
     assert.equal(created[3].nodeId, "nd2");
   }
 
+  // The routing row shares the same columns and rhythm as all other controls.
+  for (const cols of [30, 34, 59, 60, 70, 100]) {
+    for (const rows of [22, 48]) {
+      for (const count of [1, 2]) {
+        const state = { cols, rows, models: [], me: {}, nodes: [
+          { id: "nd1", online: true, engines: ["codex", "agy"] },
+          { id: "nd2", name: "sky", online: true, engines: ["agy"] },
+        ].slice(0, count), modal: { kind: "new-project", nodeId: "nd1" } };
+        const snapshot = () => {
+          const { items, width, height } = buildModalOverlay({ state, draw() {} });
+          assert.ok(height < rows);
+          const controls = items.filter(i => i.type === "menu" || ["np-ws", "np-mcp", "np-tg", "np-intro"].includes(i.id));
+          const find = id => controls.find(i => i.id === id);
+          assert.equal(!!find("np-node"), count === 2);
+          if (count === 2) assert.equal(find("np-node").text, "[нода:nd1]");
+          assert.match(find("np-engine").text, /^\[движок:(cdx|agy)\]$/);
+          assert.match(find("np-model").text, /^\[модель:/);
+          const ys = [...new Set(controls.map(i => i.y))].sort((a, b) => a - b);
+          const xs = [...new Set(controls.map(i => i.x))];
+          assert.equal(xs.length, cols >= 60 ? 2 : 1);
+          assert.equal(find("np-engine").x, count === 2 ? find("np-think").x : 3);
+          assert.equal(find("np-perm").x, find("np-think").x);
+          assert.equal(find("np-mcp").x, find("np-think").x);
+          for (const [index, y] of ys.entries()) {
+            assert.equal(y, ys[0] + index * (ys[1] - ys[0]));
+            let end = 1;
+            for (const item of controls.filter(i => i.y === y).sort((a, b) => a.x - b.x)) {
+              assert.ok(item.x > end, item.id);
+              end = item.x + item.text.length;
+              assert.ok(end <= width - 3, item.id);
+            }
+          }
+          return controls.map(i => [i.id, i.x, i.y]);
+        };
+        const baseline = snapshot();
+        Object.assign(state.modal, {
+          engine: "agy", model: "agy/long-model-name-for-alignment", autoApprove: true, mirrorTelegram: false,
+          workspace: { mode: "pc", name: "long-project-name", deviceLabel: "long-device-name" },
+        });
+        assert.deepEqual(snapshot(), baseline);
+      }
+    }
+  }
+
   for (const cols of [24, 34, 46, 100]) {
     const state = { cols, rows: 40, me: { agyEnabled: true }, modal: { kind: "limits", nodeId: "nd1" },
       nodes: [{ id: "nd1", online: true, engines: ["agy"] }], limits: { sources: {}, data: {} } };

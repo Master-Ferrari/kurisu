@@ -405,7 +405,7 @@ export function buildChatSettingsCardItems(
 function nodeMenu(nodes, nodeId, onSelect, short = false) {
   if (nodes.length < 2) return null;
   const label = nodes.find(n => n.id === nodeId)?.name || nodeId;
-  const text = short ? '[' + label + ']' : '[нода ' + label + ']';
+  const text = short ? '[' + label + ']' : '[нода:' + label + ']';
   return {
     type: 'menu', compact: true, text, width: textWidth(text), color: PALETTE.muted,
     options: nodes.map(n => ({
@@ -2098,8 +2098,13 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         : 'openclaw';
     const w = Math.min(state.cols - 4, 66);
 
-    const fieldWidth = w - 5;
-    const fitButton = text => `[${fitText(text.slice(1, -1), fieldWidth - 2, true)}]`;
+    // Keep the same grid when the selected workspace, model or node changes.
+    const fieldWidth = w - 6;
+    const paired = fieldWidth >= 50;
+    const leftWidth = paired ? Math.floor(fieldWidth / 2) + 1 : fieldWidth;
+    const secondX = paired ? 3 + leftWidth + 2 : 3;
+    const rightWidth = w - 3 - secondX;
+    const fitButton = (text, width = fieldWidth) => `[${fitText(text.slice(1, -1), width - 2, true)}]`;
     const curProjId = m.projectId || '';
     const projects = state.projects || [];
     const curProj = projects.find((p) => p.id === curProjId) || null;
@@ -2125,23 +2130,23 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     ];
 
     const ws = m.workspace || { mode: 'none' };
-    const wsShort = fitButton(formatWorkspaceBadge(ws, state.me?.devices, fitText));
-    const wsBtnW = textWidth(wsShort);
+    const wsShort = fitButton(formatWorkspaceBadge(ws, state.me?.devices, fitText), leftWidth);
     const mcps = Array.isArray(m.mcps) ? m.mcps : [];
-    const mcpShort = fitButton(formatMcpBadge(mcps, state.me?.devices, fitText));
-    const mcpBtnW = textWidth(mcpShort);
+    const mcpShort = fitButton(formatMcpBadge(mcps, state.me?.devices, fitText), rightWidth);
 
     const { effectiveModel, modelName, curThink, modelOptions, thinkOptions } =
       modelPicker(models, engine, m, draw);
-    const modelLbl = fitButton(`[модель:${modelName}]`);
+    const modelLbl = fitButton(`[модель:${modelName}]`, leftWidth);
     const modelMenuW = textWidth(modelLbl);
-    const thinkLbl = fitButton(`[усердие:${curThink}]`);
+    const thinkLbl = fitButton(`[усердие:${curThink}]`, rightWidth);
     const thinkMenuW = textWidth(thinkLbl);
 
     const curMirrorTg = m.mirrorTelegram !== undefined ? Boolean(m.mirrorTelegram) : true;
     const curPerm = permissionModeOf(m);
-    const tgBtnTxt = `[${fieldWidth < 23 ? 'тг' : 'дублировать в тг'}: ${curMirrorTg ? 'вкл' : 'выкл'}]`;
-    const permBtnTxt = fitButton(`[дозволенность:${curPerm.label}]`);
+    const tgBtnTxt = `[${leftWidth < 24 ? 'тг' : 'дублировать в тг'}: ${curMirrorTg ? 'вкл' : 'выкл'}]`;
+    const permission = `[дозволенность:${curPerm.label}]`;
+    const permBtnTxt = textWidth(permission) <= rightWidth ? permission
+      : fitButton(`[права:${curPerm.label}]`, rightWidth);
     const permMenuW = textWidth(permBtnTxt);
     const permOptions = PERMISSION_MODES.map((pm) => ({
       text: (pm.id === curPerm.id ? '● ' : '  ') + pm.label,
@@ -2158,30 +2163,28 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       m.thinkingLevel = '';
       draw();
     });
-    const engineLabel = engine === 'agy' ? '[движок agy]' : '[движок cdx]';
-    const engineX = picker ? 5 + picker.width : 3;
-    const inline = engineX + textWidth(engineLabel) <= w - 2;
-    const engineY = inline ? 6 : 8;
-    let ry = engineY + 3;
-    const secondX = 3 + Math.max(projMenuW, wsBtnW, modelMenuW, textWidth(tgBtnTxt)) + 2;
-    const projY = ry;
-    ry += 2;
-
-    const wsMcpInline = secondX + mcpBtnW <= w - 3;
-    const wsY = ry;
-    const mcpY = wsMcpInline ? ry : ry + 2;
-    ry = mcpY + 2;
-
-    const modelThinkInline = secondX + thinkMenuW <= w - 3;
-    const modelY = ry;
-    const thinkY = modelThinkInline ? ry : ry + 2;
-    ry = thinkY + 2;
-
-    const tgPermInline = secondX + permMenuW <= w - 3;
-    const tgY = ry;
-    const permY = tgPermInline ? ry : ry + 2;
+    const engineLabel = engine === 'agy' ? '[движок:agy]' : '[движок:cdx]';
+    const hint = unavailable ? (!state.nodes ? 'загрузка нод…' : !node?.online ? 'нода недоступна' : 'загрузка моделей…')
+      : engine === 'agy' ? 'agy не поддерживает откат сообщений' : '';
     const readIntroWords = m.readIntroWords !== false;
-    const introY = permY + 2;
+    const introState = readIntroWords ? 'вкл' : 'выкл';
+    const introText = `[читать вступительное слово: ${introState}]`;
+    const introLabel = textWidth(introText) <= fieldWidth ? introText
+      : fitButton(`[вступление: ${introState}]`);
+
+    const splitNode = picker && !paired;
+    const engineX = picker ? secondX : 3;
+    const lines = (splitNode ? 1 : 0) + 2 + (paired ? 3 : 6) + 1;
+    const step = 6 + (lines - 1) * 2 + 3 < state.rows ? 2 : 1;
+    const engineY = 6 + (splitNode ? step : 0);
+    const projY = engineY + step;
+    const wsY = projY + step;
+    const mcpY = wsY + (paired ? 0 : step);
+    const modelY = mcpY + step;
+    const thinkY = modelY + (paired ? 0 : step);
+    const tgY = thinkY + step;
+    const permY = tgY + (paired ? 0 : step);
+    const introY = permY + step;
     const h = introY + 3;
     const createText = m.busy ? '[создание…]' : '[создать]';
     const dismissNewProj = () => { if (m.busy) return; state.modal = null; draw(); };
@@ -2244,7 +2247,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
 
     if (picker) modalItems.push({ ...picker, id: 'np-node', x: 3, y: 6, label: 'нода диалога' });
     modalItems.push({
-      id: 'np-engine', type: 'menu', compact: true, x: inline ? engineX : 3, y: engineY,
+      id: 'np-engine', type: 'menu', compact: true, x: engineX, y: engineY,
       width: textWidth(engineLabel), text: engineLabel, label: 'движок диалога',
       options: (node?.engines || []).map(e => ({
         text: (engine === (e === 'agy' ? 'agy' : 'openclaw') ? '● ' : '  ') + (e === 'agy' ? 'agy' : 'cdx'),
@@ -2256,10 +2259,8 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         },
       })),
     });
-    const hint = unavailable ? (!state.nodes ? 'загрузка нод…' : !node?.online ? 'нода недоступна' : 'загрузка моделей…')
-      : engine === 'agy' ? 'agy не поддерживает откат сообщений' : '';
     if (hint) modalItems.push({
-      id: 'np-hint', type: 'text', x: 3, y: engineY + 1, width: w - 6,
+      id: 'np-hint', type: 'text', x: 3, y: introY + 1, width: w - 6,
       text: fitText(hint, w - 6, true), color: PALETTE.muted,
     });
 
@@ -2287,7 +2288,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       {
         id: 'np-mcp',
         type: 'button',
-        x: wsMcpInline ? secondX : 3,
+        x: secondX,
         y: mcpY,
         text: mcpShort,
         label: 'выбрать мсп для диалога',
@@ -2308,7 +2309,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         id: 'np-think',
         type: 'menu',
         compact: true,
-        x: modelThinkInline ? secondX : 3,
+        x: secondX,
         y: thinkY,
         width: thinkMenuW,
         text: thinkLbl,
@@ -2331,7 +2332,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         type: 'button',
         x: 3,
         y: introY,
-        text: fitButton(`[читать вступительное слово: ${readIntroWords ? 'вкл' : 'выкл'}]`),
+        text: introLabel,
         label: `читать вступительное слово: ${readIntroWords ? 'вкл' : 'выкл'}`,
         onActivate: () => {
           m.readIntroWords = !readIntroWords;
@@ -2342,7 +2343,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         id: 'np-perm',
         type: 'menu',
         compact: true,
-        x: tgPermInline ? secondX : 3,
+        x: secondX,
         y: permY,
         width: permMenuW,
         text: permBtnTxt,

@@ -147,7 +147,7 @@ test("SDK transport client and clients-store helpers work cleanly", async () => 
       };
     },
   });
-  assert.equal(client.version.officialVersion, "3.9.5");
+  assert.equal(client.version.officialVersion, OFFICIAL_CLIENT_VERSION);
   const cap = await client.clients.capabilities();
   assert.equal(cap.ok, true);
   assert.equal(seen[0].url, "/app/api/clients/capabilities");
@@ -265,7 +265,7 @@ test("Core HTTP routes, hosted client HTML injection, and built-in clients MCP w
   assert.ok(toolNames.includes("install_local_client"));
   assert.ok(toolNames.includes("publish_client"));
   assert.match(responses[2].result.content[0].text, /AmadeusClientHost/);
-  assert.match(responses[2].result.content[0].text, /v3\.9\.5/);
+  assert.ok(responses[2].result.content[0].text.includes("v" + OFFICIAL_CLIENT_VERSION));
 
   const chTool = JSON.parse(responses[3].result.content[0].text);
   assert.equal(chTool.ok, true);
