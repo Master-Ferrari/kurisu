@@ -4,6 +4,7 @@ import "./test-console.mjs";
 import "./test-mcp.mjs";
 import "./test-media.mjs";
 import "./test-pc-approval.mjs";
+import "./test-pc-concurrency.mjs";
 import "./test-pane-sheet.mjs";
 import "./test-storage-pane.mjs";
 import "./test-owner-files.mjs";
@@ -3284,7 +3285,13 @@ test("multi-workspace checkboxes, multi-PC MCP routing, and binary-safe file tra
       child.on("error", reject);
       child.on("close", () => {
         const lines = out.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-        resolve(lines.map((l) => JSON.parse(l)));
+        // JSON-RPC replies can arrive in any order.
+        const replies = lines.map(l => JSON.parse(l));
+        const byId = new Map(replies.map(reply => [reply.id, reply]));
+        if (replies.length !== rpcCalls.length || rpcCalls.some(call => !byId.has(call.id))) {
+          return reject(new Error("Unexpected PC MCP response IDs"));
+        }
+        resolve(rpcCalls.map(call => byId.get(call.id)));
       });
       for (const req of rpcCalls) child.stdin.write(JSON.stringify(req) + "\n");
       child.stdin.end();

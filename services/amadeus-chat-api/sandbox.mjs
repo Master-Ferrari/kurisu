@@ -362,6 +362,7 @@ export function resolveExecutionWorkspace({
 
     const envMap = {
       AMADEUS_PC_API_URL: pcApiUrl,
+      AMADEUS_PC_SCHEDULER: "1",
       AMADEUS_PC_TOKEN: token,
       AMADEUS_MCP_DESCRIPTION: builtinDescriptions.pc,
       AMADEUS_OWNER: owner,
@@ -405,6 +406,7 @@ export function resolveExecutionWorkspace({
           `Pass parameter pc (${pcs.map((p) => `"${p.alias}"`).join(", ")} or a unique device label) to pc tools (status, list, read, edit, write, search, exec).]`
       );
     }
+    hintParts.push("[Independent PC calls may run concurrently. Wait for dependent operations. Commands queue per folder. On a file conflict, read again before retrying.]");
     if (transferEnabled) {
       hintParts.push(
         `[Use pc.transfer to copy files or folders directly between attached environments without passing file contents through chat context. Available transfer endpoints: ${transferTargets.join(", ")}.]`

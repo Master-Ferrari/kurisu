@@ -364,8 +364,16 @@ export async function handleInternalToolsRoutes({
     const body = await readJsonBody(req, 1024 * 1024);
     const tool = String(body.tool || "").trim();
     const args = body.args && typeof body.args === "object" ? body.args : {};
-    const result = await pcWorkspaceProxy.executeTool(scope, tool, args);
-    sendJson(res, 200, result);
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    res.once("close", cancel);
+    try {
+      if (res.destroyed) return true;
+      const result = await pcWorkspaceProxy.executeTool(scope, tool, args, controller.signal);
+      if (!res.destroyed) sendJson(res, 200, result);
+    } finally {
+      res.off("close", cancel);
+    }
     return true;
   }
 

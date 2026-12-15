@@ -5,6 +5,7 @@ import net from "node:net";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 
+import { createPcScheduler } from "./pc-scheduler.mjs";
 import { guessMediaKind, guessMime } from "./media-store.mjs";
 import { isBuiltinAmadeusMcp, normalizeSessionMcps, workspaceItems } from "./sandbox.mjs";
 import { isValidOwner } from "./user-scope.mjs";
@@ -140,6 +141,34 @@ export function createPcWorkspaceProxy({
   const scopeToToken = new Map();
   /** @type {Map<string, { at: number, devices: Array<object> }>} owner -> cached device list */
   const devicesCache = new Map();
+
+  const schedule = createPcScheduler();
+  const lockFiles = createPcScheduler();
+  const digest = data => crypto.createHash("sha256").update(data).digest("hex");
+  const ioSlots = device => ["io:" + device, 8];
+
+  function guard(scope) {
+    scope.signal?.throwIfAborted();
+    const stale = staleWorkspace(scope);
+    if (stale) return stale;
+    if (scope.mutating && (scope.readOnly || (scope.sessionKey && isSessionReadOnly?.(scope.sessionKey)))) {
+      return { ok: false, readOnlyBlocked: true, error: "режим «только чтение» включён для этого чата" };
+    }
+    return null;
+  }
+
+  // Use native paths to cover nested shares and case aliases on Windows.
+  function fileKey(ws, target) {
+    if (!ws.localPath) return target;
+    const rel = path.relative(ws.rootReal, target);
+    const local = path.posix.join(ws.localPath.replaceAll("\\", "/"), rel);
+    return ws.deviceKey + ":" + local.normalize("NFC").toLowerCase();
+  }
+
+  function withFile(scope, ws, target, exclusive, fn) {
+    return lockFiles(scope.sessionKey, [[fileKey(ws, target), 8, exclusive ? 8 : 1]],
+      scope.signal, () => guard(scope) ?? fn());
+  }
 
   function hashToken(raw) {
     return crypto.createHash("sha256").update(String(raw || "")).digest("hex");
@@ -573,6 +602,7 @@ export function createPcWorkspaceProxy({
         ok: true,
         connected: true,
         deviceId: dev.id,
+        deviceKey: dev.binding || dev.id,
         deviceLabel: dev.label || scope.deviceLabel || "ПК",
         folderName: matchedShare?.name || scope.name || "project",
         localPath: matchedShare?.localPath || scope.localPath || "",
@@ -606,14 +636,19 @@ export function createPcWorkspaceProxy({
   async function withResolvedWorkspace(scope, fn, { timeoutMs = 15_000 } = {}) {
     const ws = await resolveLiveWorkspace(scope, { timeoutMs: Math.min(timeoutMs, 5000) });
     if (!ws.ok) return { ok: false, connected: false, error: ws.error };
+    const run = (device) => {
+      const slots = [ioSlots(device.deviceKey)];
+      if (scope.operation === "search") slots.push(["search:" + device.deviceKey, 2]);
+      return schedule(scope.sessionKey, slots, scope.signal, () => guard(scope) ?? fn(device));
+    };
     try {
-      return staleWorkspace(scope) ?? await withTimeout(fn(ws), timeoutMs, "PC workspace tool");
+      return await withTimeout(run(ws), 41_000, "PC workspace tool");
     } catch (err) {
       // If the mount dropped mid-call, refresh devices once and retry read-only/idempotent resolution error
-      if (err?.code === "ENOTCONN" || err?.code === "ESTALE" || err?.code === "EIO" || err?.code === "ENOENT") {
+      if (!scope.mutating && !scope.signal?.aborted && ["ENOTCONN", "ESTALE", "EIO", "ENOENT"].includes(err?.code)) {
         const ws2 = await resolveLiveWorkspace(scope, { forceRefresh: true, timeoutMs: 4500 });
         if (ws2.ok && ws2.deviceId !== ws.deviceId) {
-          return staleWorkspace(scope) ?? await withTimeout(fn(ws2), timeoutMs, "PC workspace tool retry");
+          return await withTimeout(run(ws2), 41_000, "PC workspace tool retry");
         }
       }
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -744,6 +779,8 @@ export function createPcWorkspaceProxy({
       id: `pc:${ws.deviceId}:${ws.shareId || ""}`,
       label: `${sel.target.alias} (${ws.deviceLabel})`,
       rootReal: ws.rootReal,
+      deviceKey: ws.deviceKey,
+      localPath: ws.localPath,
       allowAbsolute: false,
       unrestricted: false,
     };
@@ -811,6 +848,15 @@ export function createPcWorkspaceProxy({
       return { ok: false, error: "Source and destination environments must be different." };
     }
 
+    const devices = new Set([srcEp.deviceKey, dstEp.deviceKey].filter(Boolean));
+    return schedule(scope.sessionKey, [...devices].map(ioSlots), AbortSignal.any([scope.signal, AbortSignal.timeout(135_000)]), () =>
+      guard(scope) ?? copyFiles(scope, srcEp, dstEp, {
+        cleanPaths, destDirRaw, destPath: hasDestPath ? args.destPath.trim() : "", overwrite, includeIgnored,
+      }));
+  }
+
+  async function copyFiles(scope, srcEp, dstEp, { cleanPaths, destDirRaw, destPath, overwrite, includeIgnored }) {
+    scope = { ...scope, signal: AbortSignal.any([scope.signal, AbortSignal.timeout(125_000)]) };
     const copied = [];
     const skipped = [];
     let filesCopied = 0;
@@ -847,27 +893,36 @@ export function createPcWorkspaceProxy({
         skipped.push({ path: formatEndpointRel(srcEp, srcAbs), reason: err?.message || "blocked destination" });
         return;
       }
-      if (!overwrite) {
-        const exists = await fsp.stat(dstAbs).then(() => true).catch(() => false);
-        if (exists) {
-          skipped.push({ path: formatEndpointRel(dstEp, dstAbs), reason: "exists (overwrite=false)" });
-          return;
+      const source = fileKey(srcEp, srcAbs);
+      const destination = fileKey(dstEp, dstAbs);
+      if (source === destination) throw new Error("Source and destination are the same file");
+      await lockFiles(scope.sessionKey, [[source, 8], [destination, 8, 8]], scope.signal, async () => {
+        const blocked = guard(scope);
+        if (blocked) throw new Error(blocked.error);
+        if (!overwrite) {
+          const exists = await fsp.stat(dstAbs).then(() => true).catch(() => false);
+          if (exists) {
+            skipped.push({ path: formatEndpointRel(dstEp, dstAbs), reason: "exists (overwrite=false)" });
+            return;
+          }
         }
-      }
-      await fsp.mkdir(path.dirname(dstAbs), { recursive: true });
-      await pipeline(fs.createReadStream(srcAbs), fs.createWriteStream(dstAbs));
-      filesCopied++;
-      totalBytes += st.size;
-      if (copied.length < 50) {
-        copied.push({
-          from: formatEndpointRel(srcEp, srcAbs),
-          to: formatEndpointRel(dstEp, dstAbs),
-          bytes: st.size,
-        });
-      }
+        await fsp.mkdir(path.dirname(dstAbs), { recursive: true });
+        scope.signal.throwIfAborted();
+        await pipeline(fs.createReadStream(srcAbs), fs.createWriteStream(dstAbs, { flags: overwrite ? "w" : "wx" }));
+        filesCopied++;
+        totalBytes += st.size;
+        if (copied.length < 50) {
+          copied.push({
+            from: formatEndpointRel(srcEp, srcAbs),
+            to: formatEndpointRel(dstEp, dstAbs),
+            bytes: st.size,
+          });
+        }
+      });
     };
 
     const copyDirRecursive = async (srcDirAbs, dstDirTarget, depth = 0) => {
+      scope.signal.throwIfAborted();
       if (limitError) return;
       if (depth > MAX_TRANSFER_DEPTH) {
         skipped.push({ path: formatEndpointRel(srcEp, srcDirAbs), reason: "max directory depth exceeded" });
@@ -915,10 +970,10 @@ export function createPcWorkspaceProxy({
               continue;
             }
             if (st.isFile()) {
-              const dstTarget = hasDestPath ? args.destPath.trim() : joinDest(destDirRaw, path.basename(srcAbs));
+              const dstTarget = destPath ? destPath : joinDest(destDirRaw, path.basename(srcAbs));
               await copySingleFile(srcAbs, dstTarget);
             } else if (st.isDirectory()) {
-              if (hasDestPath) {
+              if (destPath) {
                 throw new Error("'destPath' cannot be used with a directory source; use 'destDir' instead.");
               }
               const normP = rawP.replace(/\\/g, "/").replace(/\/+$/, "");
@@ -1031,6 +1086,20 @@ export function createPcWorkspaceProxy({
     );
   }
 
+  // A partial read must still identify the complete file. Keep only the
+  // display prefix in memory, even when several large reads run together.
+  async function snapshotFile(target, signal, limit = 0) {
+    const hash = crypto.createHash("sha256");
+    const parts = [];
+    let size = 0;
+    for await (const chunk of fs.createReadStream(target, { signal })) {
+      hash.update(chunk);
+      if (size < limit) parts.push(chunk.subarray(0, limit - size));
+      size += chunk.length;
+    }
+    return { sha256: hash.digest("hex"), prefix: Buffer.concat(parts), size };
+  }
+
   async function toolRead(scope, args = {}) {
     if (typeof args.path !== "string" || !args.path.trim()) {
       return { ok: false, error: "Parameter 'path' is required." };
@@ -1039,8 +1108,9 @@ export function createPcWorkspaceProxy({
       scope,
       async (ws) => {
         const target = await safeResolvePath(ws.rootReal, args.path);
-        const buf = await fsp.readFile(target);
-        const sliced = buf.subarray(0, MAX_READ_BYTES);
+        const snapshot = await withFile(scope, ws, target, false, () => snapshotFile(target, scope.signal, MAX_READ_BYTES));
+        if (!snapshot.sha256) return snapshot;
+        const sliced = snapshot.prefix;
         const allLines = sliced.toString("utf8").split(/\r?\n/);
         const start = Math.max(1, Number(args.startLine || 1) || 1);
         const end = Math.min(
@@ -1053,14 +1123,17 @@ export function createPcWorkspaceProxy({
           path: path.relative(ws.rootReal, target).replace(/\\/g, "/"),
           startLine: start,
           endLine: start + lines.length - 1,
+          sha256: snapshot.sha256,
           totalLines: allLines.length,
-          truncated: buf.length > MAX_READ_BYTES || end < allLines.length,
+          truncated: snapshot.size > MAX_READ_BYTES || end < allLines.length,
           content: lines.join("\n"),
         };
       },
       { timeoutMs: 15_000 }
     );
   }
+
+  const conflict = () => ({ ok: false, conflict: true, error: "File changed. Read again before editing." });
 
   async function toolEdit(scope, args = {}) {
     if (typeof args.path !== "string" || !args.path.trim()) {
@@ -1093,34 +1166,41 @@ export function createPcWorkspaceProxy({
       scope,
       async (ws) => {
         const target = await safeResolvePath(ws.rootReal, args.path);
-        const raw = await fsp.readFile(target, "utf8");
-        const firstIdx = raw.indexOf(targetText);
-        if (firstIdx === -1) {
-          return { ok: false, error: "Target text not found in file." };
-        }
-        let occurrences = 0;
-        let pos = 0;
-        while ((pos = raw.indexOf(targetText, pos)) !== -1) {
-          occurrences++;
-          pos += targetText.length;
-        }
-        if (occurrences > 1 && !replaceAll) {
+        return withFile(scope, ws, target, true, async () => {
+          const original = await fsp.readFile(target);
+          if (args.expectedSha256 !== undefined && args.expectedSha256 !== digest(original)) return conflict();
+          const raw = original.toString("utf8");
+          const firstIdx = raw.indexOf(targetText);
+          if (firstIdx === -1) {
+            return { ok: false, error: "Target text not found in file." };
+          }
+          let occurrences = 0;
+          let pos = 0;
+          while ((pos = raw.indexOf(targetText, pos)) !== -1) {
+            occurrences++;
+            pos += targetText.length;
+          }
+          if (occurrences > 1 && !replaceAll) {
+            return {
+              ok: false,
+              error: `Target text matched ${occurrences} times. Provide more surrounding context or set replaceAll=true.`,
+            };
+          }
+          const next = replaceAll ? raw.split(targetText).join(replacement) : raw.replace(targetText, () => replacement);
+          if (Buffer.byteLength(next, "utf8") > MAX_WRITE_BYTES) {
+            return { ok: false, error: `Resulting file exceeds ${MAX_WRITE_BYTES} bytes.` };
+          }
+          const blocked = guard(scope);
+          if (blocked) return blocked;
+          await fsp.writeFile(target, next, "utf8");
           return {
-            ok: false,
-            error: `Target text matched ${occurrences} times. Provide more surrounding context or set replaceAll=true.`,
+            ok: true,
+            sha256: digest(next),
+            path: path.relative(ws.rootReal, target).replace(/\\/g, "/"),
+            replacements: replaceAll ? occurrences : 1,
+            bytes: Buffer.byteLength(next, "utf8"),
           };
-        }
-        const next = replaceAll ? raw.split(targetText).join(replacement) : raw.replace(targetText, () => replacement);
-        if (Buffer.byteLength(next, "utf8") > MAX_WRITE_BYTES) {
-          return { ok: false, error: `Resulting file exceeds ${MAX_WRITE_BYTES} bytes.` };
-        }
-        await fsp.writeFile(target, next, "utf8");
-        return {
-          ok: true,
-          path: path.relative(ws.rootReal, target).replace(/\\/g, "/"),
-          replacements: replaceAll ? occurrences : 1,
-          bytes: Buffer.byteLength(next, "utf8"),
-        };
+        });
       },
       { timeoutMs: 15_000 }
     );
@@ -1143,18 +1223,37 @@ export function createPcWorkspaceProxy({
       scope,
       async (ws) => {
         const target = await safeResolvePath(ws.rootReal, args.path, { allowMissing: true });
-        const snap = await readSmallUtf8Safe(target);
-        await fsp.mkdir(path.dirname(target), { recursive: true });
-        await fsp.writeFile(target, args.content, "utf8");
-        return {
-          ok: true,
-          path: path.relative(ws.rootReal, target).replace(/\\/g, "/"),
-          bytes: Buffer.byteLength(args.content, "utf8"),
-          existedBefore: snap.existed,
-          ...(snap.existed && typeof snap.content === "string" && snap.content.length <= 64 * 1024
-            ? { previousContent: snap.content }
-            : {}),
-        };
+        return withFile(scope, ws, target, true, async () => {
+          if (args.expectedSha256 !== undefined) {
+            let current = "missing";
+            try {
+              current = (await snapshotFile(target, scope.signal)).sha256;
+            } catch (err) {
+              if (err.code !== "ENOENT") throw err;
+            }
+            if (current !== args.expectedSha256) return conflict();
+          }
+          const snap = await readSmallUtf8Safe(target);
+          await fsp.mkdir(path.dirname(target), { recursive: true });
+          const blocked = guard(scope);
+          if (blocked) return blocked;
+          try {
+            await fsp.writeFile(target, args.content, { flag: args.expectedSha256 === "missing" ? "wx" : "w" });
+          } catch (err) {
+            if (err.code === "EEXIST") return conflict();
+            throw err;
+          }
+          return {
+            ok: true,
+            sha256: digest(args.content),
+            path: path.relative(ws.rootReal, target).replace(/\\/g, "/"),
+            bytes: Buffer.byteLength(args.content, "utf8"),
+            existedBefore: snap.existed,
+            ...(snap.existed && typeof snap.content === "string" && snap.content.length <= 64 * 1024
+              ? { previousContent: snap.content }
+              : {}),
+          };
+        });
       },
       { timeoutMs: 15_000 }
     );
@@ -1185,6 +1284,7 @@ export function createPcWorkspaceProxy({
             return;
           }
           for (const item of items) {
+            scope.signal.throwIfAborted();
             if (matches.length >= MAX_SEARCH_MATCHES || filesScanned >= MAX_SEARCH_FILES || Date.now() > deadline) {
               truncated = true;
               return;
@@ -1209,7 +1309,8 @@ export function createPcWorkspaceProxy({
             if (st.size === 0 || st.size > MAX_SEARCH_FILE_BYTES) continue;
             let buf;
             try {
-              buf = await fsp.readFile(full);
+              buf = await withFile(scope, ws, full, false, () => fsp.readFile(full));
+              if (!Buffer.isBuffer(buf)) throw new Error(buf.error);
             } catch {
               continue;
             }
@@ -1240,10 +1341,11 @@ export function createPcWorkspaceProxy({
       return { ok: false, error: `Command exceeds ${MAX_EXEC_CMD_BYTES} bytes.` };
     }
     const timeoutMs = Math.min(Math.max(Number(args.timeoutMs ?? 120_000) || 120_000, 1000), 132_000);
-    const runExecOnce = (sockPath, shareId = "") =>
+    const runExecOnce = (sockPath, shareId, operationId) =>
       new Promise((resolve) => {
         const conn = net.createConnection(sockPath);
         let raw = "";
+        let submitted = false;
         let settled = false;
         const finish = (obj) => {
           if (settled) return;
@@ -1254,11 +1356,13 @@ export function createPcWorkspaceProxy({
         const trimOut = (s) =>
           typeof s === "string" && s.length > MAX_EXEC_OUT_CHARS ? s.slice(0, MAX_EXEC_OUT_CHARS) + "\n...[truncated]" : s;
         conn.setTimeout(timeoutMs, () => finish({ ok: false, error: "Command timed out waiting for PC response." }));
-        conn.on("error", (err) => finish({ ok: false, _sockErr: true, error: `Amadeus shell channel unavailable: ${err.message}` }));
+        conn.on("error", (err) => finish({ ok: false, _sockErr: !submitted, error: `Amadeus shell channel unavailable: ${err.message}` }));
         conn.on("connect", () => {
-          const stale = staleWorkspace(scope);
+          if (scope.signal.aborted) return finish({ ok: false, aborted: true, error: "Cancelled" });
+          const stale = guard(scope);
           if (stale) return finish(stale);
-          conn.write(JSON.stringify(shareId ? { command, share: shareId } : { command }) + "\n");
+          submitted = true;
+          conn.write(JSON.stringify(shareId ? { command, share: shareId, operationId } : { command }) + "\n");
         });
         conn.setEncoding("utf8");
         conn.on("data", (chunk) => {
@@ -1286,9 +1390,15 @@ export function createPcWorkspaceProxy({
 
     const ws = await resolveLiveWorkspace(scope, { timeoutMs: 4500 });
     if (!ws.ok) return { ok: false, error: ws.error };
-    const execute = device => pcApprovals
-      ? pcApprovals.track(scope, device, command, () => runExecOnce(device.sockPath, device.shareId || ""))
-      : runExecOnce(device.sockPath, device.shareId || "");
+    const execute = device => schedule(scope.sessionKey, [
+      ["exec:" + device.deviceKey, 4],
+      ["shell:" + device.deviceKey + ":" + device.shareId, 1],
+    ], scope.signal, () => {
+      const blocked = guard(scope);
+      if (blocked) return blocked;
+      const run = id => runExecOnce(device.sockPath, device.shareId, id);
+      return pcApprovals ? pcApprovals.track(scope, device, command, run) : run();
+    });
     const first = await execute(ws);
     if (first._sockErr) {
       const ws2 = await resolveLiveWorkspace(scope, { forceRefresh: true, timeoutMs: 4500 });
@@ -1302,20 +1412,23 @@ export function createPcWorkspaceProxy({
     return first;
   }
 
-  async function executeTool(scope, toolName, args = {}) {
-    const clean = String(toolName || "").replace(/^mcp_(?:amadeus-pc|pc)_/i, "").replace(/^amadeus_/i, "");
-    const stale = staleWorkspace(scope);
-    if (stale) return stale;
-    const readOnlyActive =
-      Boolean(scope?.readOnly) ||
-      Boolean(scope?.sessionKey && typeof isSessionReadOnly === "function" && isSessionReadOnly(scope.sessionKey));
-    if (readOnlyActive && (clean === "edit" || clean === "write" || clean === "exec" || clean === "transfer")) {
-      return {
-        ok: false,
-        readOnlyBlocked: true,
-        error: "Режим «только чтение» (read-only) включён для этого чата — изменение файлов и выполнение команд запрещены.",
-      };
+  async function executeTool(scope, toolName, args = {}, signal) {
+    try {
+      return await dispatchTool(scope, toolName, args, signal);
+    } catch (error) {
+      return { ok: false, error: error.message, aborted: Boolean(signal?.aborted) };
     }
+  }
+
+  async function dispatchTool(scope, toolName, args, signal) {
+    const clean = String(toolName || "").replace(/^mcp_(?:amadeus-pc|pc)_/i, "").replace(/^amadeus_/i, "");
+    // The bridge allows 275s for long calls. Leave room for a full shell
+    // timeout after waiting; an already submitted command is never replayed.
+    const deadline = AbortSignal.timeout(clean === "exec" ? 135_000 : clean === "transfer" ? 270_000 : 40_000);
+    scope = { ...scope, operation: clean, signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+      mutating: ["edit", "write", "exec", "transfer"].includes(clean) };
+    const blocked = guard(scope);
+    if (blocked) return blocked;
     if (clean === "status") return toolStatus(scope, args);
     if (clean === "transfer") return toolTransfer(scope, args);
     const sel = selectPcTarget(scope, args?.pc);

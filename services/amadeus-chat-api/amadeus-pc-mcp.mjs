@@ -19,6 +19,8 @@ import readline from "node:readline";
 import vm from "node:vm";
 
 const PC_API_URL = String(process.env.AMADEUS_PC_API_URL || "").trim();
+// Old Core processes can still launch this script during a rolling update.
+const PC_SCHEDULER = process.env.AMADEUS_PC_SCHEDULER === "1";
 const PC_TOKEN = String(process.env.AMADEUS_PC_TOKEN || "").trim();
 const LEGACY_API_URL = String(process.env.AMADEUS_LEGACY_API_URL || "").trim();
 const LEGACY_TOKEN = String(process.env.AMADEUS_LEGACY_TOKEN || "").trim();
@@ -119,9 +121,22 @@ function callHttpJson(apiUrl, bearerToken, bodyObj, reqTimeout = 25_000, { signa
   });
 }
 
-function callPcBridge(tool, args = {}) {
-  const reqTimeout = tool === "exec" || tool === "amadeus_exec" || tool === "transfer" ? 135_000 : 25_000;
-  return callHttpJson(PC_API_URL, PC_TOKEN, { tool, args }, reqTimeout);
+// Remember the version actually seen by this MCP client. An explicit hash
+// also works across turns where a fresh stdio process has no prior reads.
+const seenFiles = new Map();
+async function callPcBridge(tool, args, signal) {
+  const key = JSON.stringify([args.pc || "", args.path]);
+  if ((tool === "edit" || tool === "write") && seenFiles.has(key) && args.expectedSha256 === undefined) {
+    args = { ...args, expectedSha256: seenFiles.get(key) };
+  }
+  const reqTimeout = tool === "exec" || tool === "amadeus_exec" || tool === "transfer" ? 275_000 : 50_000;
+  const result = await callHttpJson(PC_API_URL, PC_TOKEN, { tool, args }, reqTimeout, { signal });
+  if (result?.ok && result.sha256) {
+    seenFiles.delete(key);
+    seenFiles.set(key, result.sha256);
+    if (seenFiles.size > 512) seenFiles.delete(seenFiles.keys().next().value);
+  }
+  return result;
 }
 
 function callLegacyChatBridge(args = {}, reqTimeout = 25_000, opts = {}) {
@@ -1143,6 +1158,12 @@ function buildPcTools() {
     ? `Target PC (${PC_TARGETS_HINT}). Pass alias like 'pc1', 'pc2', or device label.`
     : "Target PC alias (e.g. 'pc1', 'pc2') or device label.";
   const base = TOOLS.map((t) => {
+    if (PC_SCHEDULER && PC_API_URL && PC_TOKEN && ["edit", "write"].includes(t.name)) {
+      t = { ...t, inputSchema: { ...t.inputSchema, properties: {
+        ...t.inputSchema.properties,
+        expectedSha256: { type: "string", description: "Pass sha256 from read to reject stale changes. For write, 'missing' requires a new file." },
+      } } };
+    }
     if (!PC_MULTI) return t;
     const props = {
       pc: { type: "string", description: pcParamDesc },
@@ -1492,7 +1513,6 @@ function send(msg) {
 }
 
 const activeRequests = new Map();
-const cancelledRequests = new Set();
 
 function abortAllRequests() {
   for (const ac of activeRequests.values()) {
@@ -1538,7 +1558,7 @@ async function withWaitProgress(progressToken, fn, message = "waiting for dialog
 let inFlight = 0;
 let stdinClosed = false;
 function maybeExit() {
-  if (stdinClosed && inFlight <= 0) process.exit(0);
+  if (stdinClosed && inFlight <= 0) process.exitCode = 0;
 }
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -1563,7 +1583,6 @@ rl.on("line", (line) => {
       const key = String(reqId);
       const ac = activeRequests.get(key);
       if (ac) ac.abort();
-      else cancelledRequests.add(key);
     }
     return;
   }
@@ -1572,13 +1591,17 @@ rl.on("line", (line) => {
     send({ jsonrpc: "2.0", id, result: {} });
     return;
   }
+  if (PC_SCHEDULER && method === "tools/call" && inFlight >= 64) {
+    send({ jsonrpc: "2.0", id, error: { code: -32000, message: "Too many pending PC calls" } });
+    return;
+  }
   inFlight++;
   const reqKey = String(id);
-  lineQueue = lineQueue.then(async () => {
-    if (cancelledRequests.delete(reqKey)) return;
-    const reqAc = new AbortController();
-    activeRequests.set(reqKey, reqAc);
+  const reqAc = new AbortController();
+  activeRequests.set(reqKey, reqAc);
+  const handle = async () => {
     try {
+      if (reqAc.signal.aborted) return;
       if (method === "initialize") {
         send({
           jsonrpc: "2.0",
@@ -1685,7 +1708,7 @@ rl.on("line", (line) => {
             );
           payload = wantsWait ? await withWaitProgress(progressToken, runCall) : await runCall();
         } else if (PC_API_URL && PC_TOKEN) {
-          payload = await callPcBridge(name, args);
+          payload = await callPcBridge(name, args, reqAc.signal);
         } else {
           if (name === "status") payload = await toolStatus();
           else if (name === "list") payload = await toolList(args);
@@ -1715,5 +1738,14 @@ rl.on("line", (line) => {
       inFlight--;
       maybeExit();
     }
-  });
+  };
+  // Core arbitrates shared resources across chats. Keep direct mounts and
+  // unrelated Amadeus/plugin calls on their original sequential path.
+  const name = TOOL_ALIASES[params?.name] || params?.name;
+  if (method === "tools/call" && PC_SCHEDULER && PC_API_URL && PC_TOKEN && !ONLY_LEGACY && !ONLY_PLUGINS &&
+      (name === "transfer" || TOOLS.some(tool => tool.name === name))) {
+    void handle();
+  } else {
+    lineQueue = lineQueue.then(handle);
+  }
 });

@@ -13,10 +13,10 @@ export function createPcApprovals({
   async function track(scope, device, command, execute) {
     const run = getRun(scope.sessionKey);
     if (!run || run.owner !== scope.owner) return execute();
-    const entry = { owner: run.owner, run, device, command };
+    const entry = { owner: run.owner, run, device, command, operationId: randomUUID().replaceAll("-", "") };
     executing.add(entry);
     try {
-      const result = await execute();
+      const result = await execute(entry.operationId);
       // Older desktops use the same error string for every unapproved command.
       if (entry.failure && result?.error === "Пользователь отклонил выполнение команды.") {
         return { ...result, error: entry.failure };
@@ -31,7 +31,11 @@ export function createPcApprovals({
   // The native prompt supplies the actual command and device. Only match a
   // prompt that corresponds unambiguously to a PC tool call in a live turn.
   function findEntry(owner, body) {
+    // Older desktops generate a fresh 16-hex prompt ID locally. Never fall
+    // back to matching the command text for a new, stale operation ID.
+    const legacy = !body.requestId || /^[a-f0-9]{16}$/.test(body.requestId);
     const matches = [...executing].filter(e =>
+      (legacy || e.operationId === body.requestId) &&
       e.owner === owner && e.device.deviceId === body.deviceId &&
       e.command === body.command && getRun(e.run.sessionKey) === e.run
     );
@@ -138,7 +142,7 @@ export function createPcApprovals({
     const matched = findEntry(owner, body);
     if (isEntryAutoApproved(matched)) return { decision: "once", autoApproved: true };
     const entry = destination(owner, body);
-    if (!entry || !/^[a-f0-9]{16}$/.test(body.requestId || "")) return { decision: "deny", reason: "unavailable" };
+    if (!entry || !/^(?:[a-f0-9]{16}){1,2}$/.test(body.requestId || "")) return { decision: "deny", reason: "unavailable" };
     if (!entry.delivery && !entry.finish) {
       const delivery = { id: body.requestId, client: body.client, reply: { pending: true } };
       entry.delivery = delivery;
