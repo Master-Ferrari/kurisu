@@ -209,6 +209,59 @@ export function formatWorkspaceSummary(ws, devices = [], fallbackPc = 'пк') {
   return items.map(it => fmtOne(it, true)).filter(Boolean).join(' + ') || 'без среды';
 }
 
+export function formatWorkspaceDetails(ws, devices = [], fallbackPc = 'пк') {
+  const items = workspaceItems(ws);
+  if (!items.length) {
+    return [
+      { kind: 'heading', text: 'без среды', tone: 'muted' },
+      { kind: 'detail', prefix: '└ ', text: 'файлы и папки не подключены', tone: 'dim' },
+    ];
+  }
+  const groups = [];
+  for (const item of items) {
+    if (item.mode === 'pc') {
+      let group = groups.find(g => g.mode === 'pc' && samePcIdentity(g.first, item, devices));
+      if (!group) {
+        group = { mode: 'pc', first: item, items: [] };
+        groups.push(group);
+      }
+      group.items.push(item);
+    } else {
+      groups.push({ mode: item.mode, first: item, items: [item] });
+    }
+  }
+  const rows = [];
+  for (const group of groups) {
+    if (group.mode === 'pc') {
+      const device = findWorkspaceDevice(group.first, devices);
+      const label = pcDisplayName(group.first, devices, fallbackPc);
+      rows.push({ kind: 'heading', text: label, tone: 'foreground' });
+      const devNames = new Set(
+        [device?.label, group.first.deviceLabel, fallbackPc, 'пк']
+          .map(s => String(s || '').trim().toLowerCase())
+          .filter(Boolean)
+      );
+      group.items.forEach((it, idx) => {
+        const prefix = idx === group.items.length - 1 ? '└ ' : '├ ';
+        const rawPath = String(it.localPath || '').trim();
+        const rawName = String(it.name || '').trim();
+        const meaningfulName = rawName && !devNames.has(rawName.toLowerCase()) ? rawName : '';
+        const text = rawPath || meaningfulName || 'папка не выбрана';
+        const tone = rawPath || meaningfulName ? 'muted' : 'dim';
+        rows.push({ kind: 'detail', prefix, text, tone });
+      });
+    } else if (group.mode === 'vm') {
+      const rp = normRel(group.first.relPath);
+      rows.push({ kind: 'heading', text: 'сервер Amadeus', tone: 'foreground' });
+      rows.push({ kind: 'detail', prefix: '└ ', text: rp !== '.' ? `/${rp}` : '/', tone: 'muted' });
+    } else if (group.mode === 'host') {
+      rows.push({ kind: 'heading', text: 'vm Amadeus', tone: 'foreground' });
+      rows.push({ kind: 'detail', prefix: '└ ', text: 'хост-машина без ограничений', tone: 'amber' });
+    }
+  }
+  return rows;
+}
+
 export function formatComposerWorkspace(ws, devices = []) {
   return workspaceItems(ws).map(item => {
     if (item.mode !== 'pc') return formatWorkspaceSummary(item, devices);

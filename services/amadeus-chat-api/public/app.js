@@ -104,7 +104,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.56';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.57';
 import { loadNodeLimits } from './modules/limits.js?v=1.0.0';
 import { formatSubagentsBarRuns } from './modules/subagents-modal.js?v=1.0.2';
 import { createClientLogs } from './modules/client-logs.js';

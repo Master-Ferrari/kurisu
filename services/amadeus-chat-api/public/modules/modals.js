@@ -6,7 +6,7 @@ import {
   findWorkspaceDevice,
   findWorkspaceItem,
   formatWorkspaceBadge,
-  formatWorkspaceSummary,
+  formatWorkspaceDetails,
   normRel,
   pcDisplayName,
   sameWorkspace,
@@ -3076,13 +3076,17 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const tab = m.tab;
     const activeTabDef = tabDefs.find((t) => t.id === tab) || tabDefs[0] || null;
 
+    const footRows = formatWorkspaceDetails(m.draftWs, devicesList);
+    const footTitle = isChanged ? 'новая среда' : 'текущая среда';
     const w = Math.min(state.cols - 4, 84);
     const splitX = Math.max(24, Math.min(34, Math.floor(w * 0.4)));
     const leftInnerW = Math.max(18, splitX - 3);
     const rightX = splitX + 2;
     const rightW = Math.max(18, w - rightX - 2);
-    const h = Math.max(11, Math.min(state.rows - 2, 22));
-    const footDivY = h - 3;
+    const h = Math.max(13, Math.min(state.rows - 2, 24));
+    const maxFootH = Math.max(2, Math.min(6, h - 10));
+    const footH = Math.max(2, Math.min(footRows.length, maxFootH));
+    const footDivY = h - footH - 2;
     const bodyTop = 2;
     const bodyH = Math.max(4, footDivY - bodyTop);
     const x = Math.floor((state.cols - w) / 2);
@@ -3184,6 +3188,16 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         width: 1,
         text: '┴',
         color: borderCol,
+      },
+      {
+        id: 'ws-foot-title',
+        type: 'text',
+        x: 2,
+        y: footDivY,
+        width: textWidth(` ${fitText(footTitle, Math.max(4, splitX - 4), true)} `),
+        text: ` ${fitText(footTitle, Math.max(4, splitX - 4), true)} `,
+        color: borderCol,
+        bg: PALETTE.background,
       },
       wsRefBtn,
       { id: 'ws-hdr-dot', type: 'text', x: Math.max(5, w - 8), y: 0, width: 3, text: ' · ', color: PALETTE.muted, bg: PALETTE.background },
@@ -3606,19 +3620,70 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       );
     }
 
-    // Unified calm footer for current/new environment path; (применить) only when changed, matching border color
-    const footPrefix = isChanged ? 'новая среда: ' : 'текущая среда: ';
-    const footLine = `${footPrefix}${formatWorkspaceSummary(m.draftWs, devicesList)}`;
-    items.push({
-      id: 'ws-footer-path',
-      type: 'text',
-      x: 3,
-      y: h - 2,
-      width: w - 6,
-      text: footLine,
-      color: PALETTE.muted,
-      marquee: true,
+    const footToneColor = (tone) => (
+      tone === 'foreground' ? PALETTE.foreground
+        : tone === 'amber' ? PALETTE.amber
+        : tone === 'dim' ? PALETTE.dim
+        : PALETTE.muted
+    );
+    const footNeedsScroll = footRows.length > footH;
+    const footTextW = Math.max(10, w - 6);
+    const footItems = [];
+    footRows.forEach((row, ri) => {
+      const rowY = footNeedsScroll ? ri : footDivY + 1 + ri;
+      const rowX = footNeedsScroll ? 0 : 3;
+      if (row.kind === 'detail') {
+        const pfx = row.prefix || '  ';
+        const pfxW = textWidth(pfx);
+        footItems.push(
+          {
+            id: `ws-foot-pfx-${ri}`,
+            type: 'text',
+            x: rowX,
+            y: rowY,
+            width: pfxW,
+            text: pfx,
+            color: PALETTE.dim,
+          },
+          {
+            id: `ws-foot-val-${ri}`,
+            type: 'text',
+            x: rowX + pfxW,
+            y: rowY,
+            width: Math.max(6, footTextW - pfxW),
+            text: row.text,
+            color: footToneColor(row.tone),
+            marquee: true,
+          }
+        );
+      } else {
+        footItems.push({
+          id: `ws-foot-hd-${ri}`,
+          type: 'text',
+          x: rowX,
+          y: rowY,
+          width: footTextW,
+          text: row.text,
+          color: footToneColor(row.tone),
+          marquee: true,
+        });
+      }
     });
+    if (footNeedsScroll) {
+      items.push({
+        id: 'ws-footer-scroll',
+        type: 'scroll',
+        x: 3,
+        y: footDivY + 1,
+        width: w - 4,
+        height: footH,
+        label: footTitle,
+        contentRows: footRows.length,
+        items: footItems,
+      });
+    } else {
+      items.push(...footItems);
+    }
     items.push(...modalFooterPair(w, h, { id: 'ws-cancel', text: '[отмена]', label: 'отмена', onActivate: dismissWs }, { id: 'ws-apply', text: applyTxt, intent: 'success', disabled: !isChanged, label: 'применить выбранную среду', onActivate: commitApply }, 'ws-act-dot'));
 
     return { id: 'modal-overlay', type: 'overlay', x, y, width: w, height: h, label: 'настройка среды', onDismiss: dismissWs, items };

@@ -46,6 +46,7 @@ import {
   findWorkspaceDevice,
   formatComposerWorkspace,
   formatWorkspaceBadge,
+  formatWorkspaceDetails,
   formatWorkspaceSummary,
   numberDevices,
   pcDisplayName,
@@ -3169,6 +3170,37 @@ test("multi-workspace checkboxes, multi-PC MCP routing, and binary-safe file tra
   assert.equal(formatComposerWorkspace(ws, devices), "пк1·alpha + пк2·beta + vm Amadeus");
   assert.equal(formatComposerWorkspace({ ...pc1, localPath: "C:\\work\\Kurisu\\" }, devices), "пк1·Kurisu");
   assert.equal(formatComposerWorkspace({ ...pc1, name: pc1.deviceLabel }, devices), "пк1");
+  assert.deepEqual(formatWorkspaceDetails({ mode: "none" }, devices), [
+    { kind: "heading", text: "без среды", tone: "muted" },
+    { kind: "detail", prefix: "└ ", text: "файлы и папки не подключены", tone: "dim" },
+  ]);
+  assert.deepEqual(
+    formatWorkspaceDetails(
+      {
+        mode: "multi",
+        items: [
+          { ...pc1, localPath: "C:\\work\\Kurisu", shareId: "s1" },
+          { ...pc1, localPath: "C:\\work\\Other", shareId: "s2" },
+          { mode: "vm", relPath: "projects/demo" },
+          host,
+        ],
+      },
+      devices
+    ),
+    [
+      { kind: "heading", text: "пк1·Pecarnya", tone: "foreground" },
+      { kind: "detail", prefix: "├ ", text: "C:\\work\\Kurisu", tone: "muted" },
+      { kind: "detail", prefix: "└ ", text: "C:\\work\\Other", tone: "muted" },
+      { kind: "heading", text: "сервер Amadeus", tone: "foreground" },
+      { kind: "detail", prefix: "└ ", text: "/projects/demo", tone: "muted" },
+      { kind: "heading", text: "vm Amadeus", tone: "foreground" },
+      { kind: "detail", prefix: "└ ", text: "хост-машина без ограничений", tone: "amber" },
+    ]
+  );
+  assert.deepEqual(formatWorkspaceDetails({ ...pc1, name: pc1.deviceLabel }, devices), [
+    { kind: "heading", text: "пк1·Pecarnya", tone: "foreground" },
+    { kind: "detail", prefix: "└ ", text: "папка не выбрана", tone: "dim" },
+  ]);
   assert.deepEqual(workspaceSidebarTag(pc2, devices), { text: "пк2", hasHost: false });
   assert.deepEqual(workspaceSidebarTag({ mode: "vm" }), { text: "срв", hasHost: false });
   assert.deepEqual(workspaceSidebarTag(ws), { text: "3ср", hasHost: true });
