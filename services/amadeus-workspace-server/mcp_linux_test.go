@@ -182,6 +182,16 @@ func TestServeCommandLegacyAndMultiShare(t *testing.T) {
 		t.Fatalf("unexpected multi-share reply: %q (err=%v)", out, err)
 	}
 
+	const correlated = `{"share":"s_a1b2c3d4e5f6","command":"pwd","operationId":"0123456789abcdef0123456789abcdef"}`
+	a, b = net.Pipe()
+	go serveCommand(ctx, srvConn, a)
+	_, _ = io.WriteString(b, correlated+"\n")
+	out, err = bufio.NewReader(b).ReadString('\n')
+	_ = b.Close()
+	if err != nil || strings.TrimSpace(out) != "amadeus-powershell-v2|"+correlated {
+		t.Fatalf("lost operation ID: %q (err=%v)", out, err)
+	}
+
 	// 3. Invalid share ID closes connection without opening a channel
 	a, b = net.Pipe()
 	go serveCommand(ctx, srvConn, a)

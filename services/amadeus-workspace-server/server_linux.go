@@ -62,8 +62,8 @@ func serveCommand(ctx context.Context, transport ssh.Conn, local net.Conn) {
 	defer local.Close()
 	local.SetDeadline(time.Now().Add(135 * time.Second))
 	var msg struct {
-		Command     string `json:"command"`
 		Share       string `json:"share"`
+		Command     string `json:"command"`
 		OperationID string `json:"operationId,omitempty"`
 	}
 	if json.NewDecoder(io.LimitReader(local, 32769)).Decode(&msg) != nil || len(msg.Command) == 0 || len(msg.Command) > 8192 {
