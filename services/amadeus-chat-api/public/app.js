@@ -96,7 +96,6 @@ import { cloneMcpList, formatMcpSummary } from './modules/mcp-modal.js?v=3.0.2';
 import {
   connectionTokens,
   findWorkspaceDevice,
-  formatComposerWorkspace,
   formatWorkspaceSummary,
   numberDevices,
   packWorkspace,
@@ -4480,11 +4479,6 @@ function buildMainItems() {
   const hasConsoleText = Boolean(state.console.inputText.trim());
   const vr = state.voiceRec;
   const textareaH = showVoiceBtn ? Math.max(1, composerRows - 1) : composerRows;
-  let composerHint = header.placeholder;
-  if (header.kind === 'llm') {
-    const workspace = formatComposerWorkspace(activeSessForLayout.workspace, state.me?.devices);
-    composerHint += '\n' + fitText(workspace, inputW - 1, true);
-  }
 
   if (consoleFavsOpen) {
     const hoverOnly = window.matchMedia('(hover: hover)').matches;
@@ -4529,7 +4523,7 @@ function buildMainItems() {
     value: consoleSelected ? state.console.inputText : chatSelected ? state.composerText : '',
     forceClear: consoleSelected ? state.console.inputClearFlag : state.composerClearFlag,
     noUnderline: true,
-    placeholder: composerHint,
+    placeholder: header.placeholder,
     label: consoleSelected ? 'поле ввода команды для консоли' : 'поле ввода сообщения',
     enterNewline: isMobileClient(),
     enterKeyHint: isMobileClient() ? 'enter' : 'send',
