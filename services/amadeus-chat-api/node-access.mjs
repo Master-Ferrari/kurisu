@@ -7,6 +7,9 @@ function fail(status, message) { throw Object.assign(new Error(message), { statu
 export function createNodeAccess({ db, routes, adminService, baseOwner }) {
   if (baseOwner && !isValidOwner(baseOwner)) throw new Error("invalid AMADEUS_BASE_NODE_OWNER");
   db.exec(`
+    CREATE TABLE IF NOT EXISTS node_names (
+      node TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE
+    );
     CREATE TABLE IF NOT EXISTS node_delegates (
       node TEXT PRIMARY KEY, owner TEXT NOT NULL
     );
@@ -15,6 +18,27 @@ export function createNodeAccess({ db, routes, adminService, baseOwner }) {
       PRIMARY KEY(node, account, engine)
     );
   `);
+  const readName = db.prepare("SELECT name FROM node_names WHERE node=?");
+  const clearName = db.prepare("DELETE FROM node_names WHERE node=?");
+  const writeName = db.prepare(`
+    INSERT INTO node_names(node, name)
+    SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM node_names WHERE name=? AND node<>?)
+    ON CONFLICT(node) DO UPDATE SET name=excluded.name
+  `);
+  const nameOf = id => readName.get(id)?.name;
+  function rename(id, value) {
+    if (value === null) {
+      clearName.run(id);
+      return;
+    }
+    const letters = typeof value === "string" ? value.trim().normalize("NFC") : "";
+    if (!/^(?:[a-zA-Z]{3}|[а-яА-ЯёЁ]{3})$/.test(letters)) {
+      fail(400, "три буквы, один алфавит");
+    }
+    const name = letters.toLowerCase();
+    if (!writeName.run(id, name, name, id).changes) fail(409, "это имя уже занято");
+  }
+
   const delegated = db.prepare("SELECT 1 FROM node_delegates WHERE node=? AND owner=?");
   const granted = db.prepare("SELECT 1 FROM node_grants WHERE node=? AND account=? AND engine=?");
   const active = account => adminService.getAllowList().includes(account);
@@ -37,19 +61,22 @@ export function createNodeAccess({ db, routes, adminService, baseOwner }) {
   function describe(actor, id) {
     const route = routes.get(id);
     const owner = holder(id);
-    return { id, owner, mine: actor === owner, delegated: !!delegated.get(id, owner),
+    return { id, name: nameOf(id), owner, mine: actor === owner, delegated: !!delegated.get(id, owner),
       online: !!(route.local || route.link), engines: route.engines,
       upgrade: !!(route.holder && route.link?.legacy),
       ownerOnly: !!(route.holder && route.link && !route.link.shared) };
   }
-  function panel(actor, { action, id, target, engine, enabled }) {
+  function panel(actor, { action, id, target, engine, enabled, name }) {
     if (!active(actor)) fail(403, "нет доступа");
     if (action === "list") {
       return { nodes: [...routes.keys()].filter(key => canManage(actor, key)).map(key => describe(actor, key)) };
     }
     if (typeof id !== "string" || !canManage(actor, id)) fail(403, "управление нодой недоступно");
     const owner = holder(id);
-    if (action === "delegate") {
+    if (action === "rename") {
+      if (actor !== owner) fail(403, "имя меняет только владелец");
+      rename(id, name);
+    } else if (action === "delegate") {
       if (actor !== owner) fail(403, "только владелец может менять делегирование");
       if (typeof enabled !== "boolean") fail(400, "неверное значение");
       if (enabled) db.prepare("INSERT OR REPLACE INTO node_delegates VALUES (?,?)").run(id, owner);
@@ -70,6 +97,7 @@ export function createNodeAccess({ db, routes, adminService, baseOwner }) {
     return { node, users };
   }
   function forgetNode(id) {
+    clearName.run(id);
     db.prepare("DELETE FROM node_grants WHERE node=?").run(id);
     db.prepare("DELETE FROM node_delegates WHERE node=?").run(id);
   }
@@ -77,5 +105,5 @@ export function createNodeAccess({ db, routes, adminService, baseOwner }) {
     db.prepare("DELETE FROM node_grants WHERE account=?").run(id);
     db.prepare("DELETE FROM node_delegates WHERE owner=?").run(id);
   }
-  return { owns, panel, permits, active, holder, canManage, forgetNode, forgetAccount };
+  return { owns, panel, nameOf, permits, active, holder, canManage, forgetNode, forgetAccount };
 }

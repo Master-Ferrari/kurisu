@@ -110,7 +110,8 @@ export async function handleAdminRoutes({
     }
     if (req.method === "GET" && pathname === "/admin/api/users") {
       const [data, username] = await Promise.all([adminService.listUsers(), resolveOwnerUsername(owner)]);
-      sendJson(res, 200, { me: { owner, username, admin, nodeOwner, manageBase: adminService.canManageBase(owner), baseOwner: adminService.baseOwner }, ...data });
+      sendJson(res, 200, { me: { owner, username, admin, nodeOwner, manageBase: adminService.canManageBase(owner),
+        baseOwner: adminService.baseOwner, baseName: nodes.access.nameOf("nd1") }, ...data });
       return true;
     }
     if (req.method === "POST" && pathname === "/admin/api/users/upsert") {

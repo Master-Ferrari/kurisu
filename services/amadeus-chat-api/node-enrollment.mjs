@@ -34,7 +34,7 @@ export function createEnrollment({ db, routes, attach, adminService, access }) {
       "WHERE owner=? AND revoked IS NULL AND (credential IS NOT NULL OR expires>?) ORDER BY num DESC")
       .all(owner, Date.now()).map(({ num, expires, paired }) => {
         const id = "nd" + num;
-        return { id, expires, paired: !!paired, online: !!routes.get(id)?.link };
+        return { id, name: access.nameOf(id), expires, paired: !!paired, online: !!routes.get(id)?.link };
       });
   }
   function revoke(owner, id) {

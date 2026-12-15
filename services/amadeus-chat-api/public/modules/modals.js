@@ -291,7 +291,8 @@ export function buildChatSettingsCardItems(
   const id = (suffix) => `${idPrefix}-${suffix}`;
 
   const maxTitleW = Math.max(8, w - (showClose ? 10 : 6));
-  const route = s.nodeId ? s.nodeId + ' · ' + (isAgySess ? 'agy' : 'cdx') + ' · ' : '';
+  const nodeLabel = state.nodes?.find(n => n.id === s.nodeId)?.name || s.nodeId;
+  const route = nodeLabel ? nodeLabel + ' · ' + (isAgySess ? 'agy' : 'cdx') + ' · ' : '';
   const boxTitle = fitText(route + String(title || ''), maxTitleW, true);
 
   const items = [
@@ -402,11 +403,12 @@ export function buildChatSettingsCardItems(
 
 function nodeMenu(nodes, nodeId, onSelect, short = false) {
   if (nodes.length < 2) return null;
-  const text = short ? '[' + nodeId + ']' : '[нода ' + nodeId + ']';
+  const label = nodes.find(n => n.id === nodeId)?.name || nodeId;
+  const text = short ? '[' + label + ']' : '[нода ' + label + ']';
   return {
     type: 'menu', compact: true, text, width: textWidth(text), color: PALETTE.muted,
     options: nodes.map(n => ({
-      text: (n.id === nodeId ? '● ' : '  ') + n.id + (n.online ? '' : ' · недоступна'),
+      text: (n.id === nodeId ? '● ' : '  ') + (n.name || n.id) + (n.online ? '' : ' · недоступна'),
       onActivate: () => { if (n.id !== nodeId) return onSelect(n.id); },
     })),
   };

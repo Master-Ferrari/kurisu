@@ -690,11 +690,13 @@ async function openManaged() {
 
 function accessList(nodes, w, height) {
   const items = [];
-  nodes.forEach(({ id, mine, online, engines, owner }, y) => {
-    items.push(action('manage-' + id, 1, y, '[' + id + ']', () => openAccess(id), { color: PALETTE.positive }));
+  nodes.forEach(({ id, name, mine, online, engines, owner }, y) => {
+    items.push(action('manage-' + id, 1, y, '[' + (name || id) + ']', () => openAccess(id), { color: PALETTE.positive }));
     const desc = [online ? 'в сети' : 'не в сети', engines.map(e => e === 'codex' ? 'cdx' : e).join(' ')];
+    if (name) desc.unshift(id);
     if (state.me.admin) desc.push(mine ? 'моя' : owner);
-    items.push(caption('desc-' + id, 9, y, w - 13, desc.join(' · '), PALETTE.foreground));
+    const x = Math.max(9, (name || id).length + 4);
+    items.push(caption('desc-' + id, x, y, w - x - 4, desc.join(' · '), PALETTE.foreground));
   });
   return { id: 'managed-list', type: 'scroll', x: 1, y: 3, width: w - 1, height,
     label: 'управление доступом', contentRows: nodes.length, items };
@@ -752,11 +754,23 @@ async function changeAccess(m, change) {
   draw();
   try {
     const result = await accessApi({ id: m.node.id, ...change });
+    if (change.action === 'rename' && state.authed) {
+      const cached = state.managed.find(n => n.id === result.node.id);
+      if (cached) cached.name = result.node.name;
+      if (result.node.id === 'nd1') state.me.baseName = result.node.name;
+      m.draftName = undefined;
+      m.nameError = '';
+      m.nameSaved = true;
+    }
     if (state.modal === m) Object.assign(m, result);
     if (state.authed && state.me?.admin && m.node.id === 'nd1' && change.action === 'grant') await loadUsers();
   } catch (err) {
     if (state.modal !== m) return;
     if (err.status === 403) { state.modal = null; await loadUsers(); }
+    else if (change.action === 'rename') {
+      m.nameError = err.message;
+      return;
+    }
     showNotice(err.message);
   } finally {
     m.busy = false;
@@ -767,14 +781,32 @@ async function changeAccess(m, change) {
 function accessModal(m) {
   const { node, users } = m;
   const w = nodeWindowWidth(60);
-  const h = Math.min(state.rows - 2, users.length + 9);
+  const offset = node.mine ? 2 : 0;
+  const h = Math.min(state.rows - 2, users.length + 9 + offset);
+  const title = node.name ? node.name + ' · ' + node.id : node.id;
   const items = [
-    { id: 'access-box', type: 'box', x: 0, y: 0, width: w, height: h, title: node.id + ' · доступ', color: PALETTE.muted, dividers: [5] },
+    { id: 'access-box', type: 'box', x: 0, y: 0, width: w, height: h, title: title + ' · доступ', color: PALETTE.muted, dividers: [5 + offset] },
     modalCloseBtn('access-close', w),
-    caption('access-name', 2, 4, w - 15, 'аккаунт'),
+    caption('access-name', 2, 4 + offset, w - 15, 'аккаунт'),
   ];
   if (node.mine) {
-    items.push(action('access-delegate', 2, 1, (node.delegated ? '[● ' : '[○ ') + 'управление админами]',
+    const value = m.draftName ?? node.name ?? '';
+    const save = () => changeAccess(m, { action: 'rename', name: m.draftName ?? node.name ?? '' });
+    items.push(
+      caption('name-label', 2, 1, 3, 'имя'),
+      { id: 'node-name', type: 'input', x: 6, y: 1, width: 4, value, maxLength: 3,
+        label: 'имя ноды', placeholder: '···', disabled: m.busy, onSubmit: save,
+        onInput: v => { m.draftName = v; m.nameSaved = false; m.nameError = ''; draw(); } },
+      action('name-save', 11, 1, w < 32 ? '[задать]' : '[сохранить]', save, {
+        color: PALETTE.positive, disabled: m.busy || !value || value === node.name,
+      }),
+      caption('name-hint', 2, 2, w - 4,
+        m.nameError || (m.nameSaved ? (node.name ? 'имя сохранено' : 'имя сброшено') : 'три буквы · а–я, ё или a–z'),
+        m.nameError ? PALETTE.amber : m.nameSaved ? PALETTE.positive : PALETTE.muted),
+    );
+    if (node.name) items.push(action('name-reset', w < 32 ? 20 : 23, 1, '[сброс]',
+      () => changeAccess(m, { action: 'rename', name: null }), { disabled: m.busy, label: 'вернуть ' + node.id }));
+    items.push(action('access-delegate', 2, 1 + offset, (node.delegated ? '[● ' : '[○ ') + 'управление админами]',
       () => changeAccess(m, { action: 'delegate', enabled: !node.delegated }),
       { color: node.delegated ? PALETTE.positive : PALETTE.muted, disabled: m.busy }));
   } else {
@@ -783,11 +815,11 @@ function accessModal(m) {
   const hint = node.upgrade ? 'для гостей обнови docker' : node.ownerOnly ? 'гостям нужен bubblewrap' :
     !node.online ? 'нода не в сети' :
     node.delegated ? 'доступом управляют владелец и админы' : 'только владелец меняет доступ';
-  items.push(caption('access-hint', 2, 2, w - 4, hint, node.ownerOnly ? PALETTE.amber : PALETTE.muted));
+  items.push(caption('access-hint', 2, 2 + offset, w - 4, hint, node.ownerOnly ? PALETTE.amber : PALETTE.muted));
   const rows = [];
   const engines = ['codex', 'agy'].filter(e => node.engines.includes(e) || users.some(u => u.engines.includes(e)));
   const start = w - 2 - engines.length * 5;
-  engines.forEach((engine, i) => items.push(caption('access-' + engine, start + 5 * i, 4, 3, engine === 'codex' ? 'cdx' : 'agy')));
+  engines.forEach((engine, i) => items.push(caption('access-' + engine, start + 5 * i, 4 + offset, 3, engine === 'codex' ? 'cdx' : 'agy')));
   users.forEach((user, y) => {
     const owner = user.id === node.owner;
     const name = user.username ? user.username + ' · ' + user.id : user.id;
@@ -802,7 +834,7 @@ function accessModal(m) {
         }));
     });
   });
-  items.push({ id: 'access-rows', type: 'scroll', x: 1, y: 6, width: w - 1, height: h - 7,
+  items.push({ id: 'access-rows', type: 'scroll', x: 1, y: 6 + offset, width: w - 1, height: h - 7 - offset,
     label: 'доступ к движкам', contentRows: users.length, items: rows });
   rightActions(items, w - 2, h - 1, [action('access-back', 0, 0, '[назад]', () => {
     state.modal = null;
@@ -847,7 +879,7 @@ async function nodeAction(m, action, { id, user = m.user } = {}) {
       method: 'POST', body: JSON.stringify({ owner: user.id, action, id }),
     });
     if (state.modal !== m) return;
-    if (user.id === state.me.baseOwner) result.nodes.push({ id: 'nd1', online: true, base: true });
+    if (user.id === state.me.baseOwner) result.nodes.push({ id: 'nd1', name: state.me.baseName, online: true, base: true });
     state.modal = { kind: 'nodes', user, parent: m.parent || m, ...result };
     draw();
   } catch (err) {
@@ -890,9 +922,9 @@ function nodeModal(m) {
     if (offset) button('nd-prev', w - 11, 2, '[←]', () => { m.offset = offset - count; draw(); });
     if (offset + count < m.nodes.length) button('nd-next', w - 6, 2, '[→]', () => { m.offset = offset + count; draw(); });
     if (!page.length) label('nd-empty', 4, 'пока нет нод');
-    page.forEach(({ id, online, paired, base }, i) => {
+    page.forEach(({ id, name, online, paired, base }, i) => {
       const status = online ? 'в сети' : paired ? 'не в сети' : 'ожидает';
-      label('nd-' + id, 4 + i, id + ' · ' + status, online ? PALETTE.positive : PALETTE.muted, inner - 10);
+      label('nd-' + id, 4 + i, (name ? name + ' · ' : '') + id + ' · ' + status, online ? PALETTE.positive : PALETTE.muted, inner - 10);
       if (base) {
         if (state.me.manageBase) button('nd-base-access', w - 11, 4 + i, '[доступ]', () => openAccess(id));
         return;
@@ -1490,7 +1522,7 @@ function buildMainItems() {
     onInput: search => updateList({ search }) });
   const shown = buildUserTable(items, headerY, bottom);
   const status = state.notice ? '✦ ' + state.notice : state.loading ? 'загрузка…'
-    : 'показано ' + shown + ' из ' + state.users.length + (narrow ? '' : ' · cdx и agy на nd1 · нажми на имя для профиля');
+    : 'показано ' + shown + ' из ' + state.users.length + (narrow ? '' : ' · cdx и agy на ' + (state.me.baseName || 'nd1') + ' · нажми на имя для профиля');
   items.push(caption('st-foot', 1, rows - 1, cols - 2, status, state.notice ? PALETTE.amber : PALETTE.muted));
   const overlay = buildModalOverlay();
   if (overlay) items.push(overlay);

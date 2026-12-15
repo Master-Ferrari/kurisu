@@ -68,7 +68,8 @@ export function createNodeRegistry({ codexEngine, agyEngine, adminService, confi
       const engines = available.filter(engine => access.permits(owner, id, engine));
       if (!engines.length && owner !== holder && id !== "nd1") return null;
       const online = !!(route.local || (route.link && (owner === holder || route.link.shared)));
-      return { id, online, engines };
+      const name = access.nameOf(id);
+      return name ? { id, name, online, engines } : { id, online, engines };
     }
     if (route.owners && !route.owners.includes(owner)) return null;
     const engines = available.filter(engine =>
@@ -83,7 +84,7 @@ export function createNodeRegistry({ codexEngine, agyEngine, adminService, confi
   function resolve({ owner, nodeId, engine }) {
     const node = lookup(owner, nodeId);
     if (!node.engines.includes(engine)) fail(403, "движок недоступен на этой ноде");
-    if (!node.online) fail(503, "нода " + nodeId + " недоступна");
+    if (!node.online) fail(503, "нода " + (node.name || nodeId) + " недоступна");
     const route = routes.get(nodeId);
     return route.local ? route.local[engine] : remoteEngine(route.link, engine, owner);
   }

@@ -104,8 +104,8 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.57';
-import { loadNodeLimits } from './modules/limits.js?v=1.0.0';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.57&names=1';
+import { loadNodeLimits } from './modules/limits.js?v=1.0.1';
 import { formatSubagentsBarRuns } from './modules/subagents-modal.js?v=1.0.2';
 import { createClientLogs } from './modules/client-logs.js';
 import { createPluginRuntime } from './modules/plugin-runtime.js?v=manifest1';
@@ -2072,7 +2072,7 @@ const paneDrag = installPaneDrag(frame, {
   redraw: draw,
 });
 
-const webClientVersion = '3.2.0';
+const webClientVersion = '3.3.0';
 const mobileAppVersion = /\bAmadeus(?:Android|IOS)\/([\w.+-]+)/i.exec(navigator.userAgent)?.[1];
 
 // Custom 1:1 ASCII OS Window Titlebar on Row 0 (Windows vs macOS vs Web)
@@ -2558,7 +2558,9 @@ function buildSessionItems(innerW) {
   let wsTagWidth = 0;
   for (const tag of wsTags.values()) wsTagWidth = Math.max(wsTagWidth, tag.text.length);
   const hasAnyTg = state.sessions.some((s) => s.source === 'telegram');
-  const nodeWidth = state.sessions.reduce((w, s) => Math.max(w, s.nodeId?.length || 0), 0);
+  const nodeNames = new Map((state.nodes || []).map(n => [n.id, n.name || n.id]));
+  const nodeLabel = s => nodeNames.get(s.nodeId) || s.nodeId || '';
+  const nodeWidth = state.sessions.reduce((w, s) => Math.max(w, nodeLabel(s).length), 0);
   const { dateColW, showDate, showEngTag, showWsTag, rightColW } = resolveSidebarMetaColumns({
     nodeWidth,
     innerW,
@@ -2659,7 +2661,7 @@ function buildSessionItems(innerW) {
     const isWorking = isSessionWorking(s);
     const wsInfo = wsTags.get(s.key);
     const wsTag = wsInfo.text;
-    const engTag = (nodeWidth ? (s.nodeId || '').padEnd(nodeWidth) + ' ' : '') +
+    const engTag = (nodeWidth ? nodeLabel(s).padEnd(nodeWidth) + ' ' : '') +
       (s.source === 'agy' ? 'agy' : 'cdx');
     const tgTag = s.source === 'telegram' ? 'tg' : '';
     const runStart = isWorking

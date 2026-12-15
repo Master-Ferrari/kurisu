@@ -19,6 +19,7 @@ export async function loadNodeLimits({ state, api, draw }, force = false) {
       const { nodes } = await api('/app/api/nodes');
       if (!current()) return;
       modal.nodes = nodes;
+      state.nodes = nodes;
     } catch {
       if (!current()) return;
       lim.error = 'не удалось обновить список нод';
@@ -37,7 +38,7 @@ export async function loadNodeLimits({ state, api, draw }, force = false) {
       if (enabled && node.online) active.push(engine);
       else sources[engine] = 'disabled';
     }
-    if (node && !node.online) lim.error = 'нода ' + node.id + ' недоступна';
+    if (node && !node.online) lim.error = 'нода ' + (node.name || node.id) + ' недоступна';
   }
   for (const source of active) sources[source] = 'loading';
   draw();
