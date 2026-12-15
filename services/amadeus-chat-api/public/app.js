@@ -1,4 +1,5 @@
 import { createWebPane } from './modules/web-artifacts.js';
+import { createOwnerFiles, ownerRoots } from './modules/owner-files.js';
 import { createSnapshotsPane } from './modules/snapshots-pane.js';
 import { actionButton } from './modules/ui-actions.js';
 import { applyPluginComposer, composerMenus, paneComposer, viewTitle } from './modules/composer-header.js';
@@ -395,6 +396,8 @@ function getNative() {
     logout: () => (goApp.Logout ? goApp.Logout() : Promise.resolve()),
     loginWithCode: goApp.LoginWithCode ? (code) => goApp.LoginWithCode(code) : null,
     pickFolder: () => goApp.PickFolder(),
+    removeFolder: goApp.RemoveFolder ? id => goApp.RemoveFolder(id) : null,
+    ownerFile: goApp.OwnerFile ? data => goApp.OwnerFile(data) : null,
     stopConsole: () => goApp.StopConsole?.(),
     startLocalConsole: goApp.StartLocalConsole ? (id, target, cols, rows) => goApp.StartLocalConsole(id, target, cols, rows) : null,
     writeLocalConsole: goApp.WriteLocalConsole ? (id, data) => goApp.WriteLocalConsole(id, data) : null,
@@ -701,7 +704,19 @@ function notifyPcApproval(prompt) {
   notifyUser(title, body);
 }
 
-function downloadMediaFile(file) {
+const ownerFiles = createOwnerFiles(api, getNative);
+
+async function downloadMediaFile(file) {
+  if (file?.ownerDevice && !file?.url?.startsWith('blob:')) {
+    try {
+      const url = URL.createObjectURL(await ownerFiles.read(file));
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      file = { name: file.name, url };
+    } catch (err) {
+      showNotice(String(err.message || err));
+      return;
+    }
+  }
   if (!file?.downloadUrl && !file?.url) return;
   const a = document.createElement('a');
   a.href = file.downloadUrl || file.url;
@@ -3595,7 +3610,8 @@ async function restorePendingPaneViews(epoch) {
       layout.active = id;
       state = pane;
       if (spec.rightView === 'storage') {
-        tasks.push(openStorageView(spec.storageRel || '.', '', spec.storageRoot || 'cloud'));
+        tasks.push(String(spec.storageRoot).startsWith('pc:owner:') ? openStorageView('.', '', 'cloud')
+          : openStorageView(spec.storageRel || '.', '', spec.storageRoot || 'cloud'));
       } else if (spec.rightView === 'artifacts') {
         tasks.push(openArtifactsView(spec.artifactsTab || 'media'));
       } else if (spec.rightView === 'console') {
@@ -5535,7 +5551,8 @@ async function syncDesktopFolderForSession(session) {
   const isMultiShare = Boolean(state.pcMount?.multiShare);
   if (!isMultiShare && state.streamingRunId) return;
   const native = getNative();
-  if (!native?.connectFolder) return;
+  // Current desktops restore saved folders themselves. Never remount a revoked path from chat history.
+  if (!native?.connectFolder || native.removeFolder) return;
   const pcItems = workspaceItems(session.workspace).filter((i) => i.mode === 'pc' && i.localPath);
   if (!pcItems.length) return;
   const localDev = String(state.pcMount?.deviceLabel || '').trim().toLowerCase();
@@ -5979,7 +5996,7 @@ window.addEventListener('keydown', (e) => {
         const previewUrl =
           a.url ||
           (!isCloud && a.localPath
-            ? `/app/api/pc-file?path=${encodeURIComponent(a.localPath)}${a.deviceId ? '&deviceId=' + encodeURIComponent(a.deviceId) : ''}${a.sessionKey ? '&sessionKey=' + encodeURIComponent(a.sessionKey) : ''}`
+            ? `/app/api/pc-file?path=${encodeURIComponent(a.localPath)}${a.deviceId ? '&deviceId=' + encodeURIComponent(a.deviceId) : ''}${a.shareId ? '&shareId=' + encodeURIComponent(a.shareId) : ''}${a.sessionKey ? '&sessionKey=' + encodeURIComponent(a.sessionKey) : ''}`
             : '');
         if ((a.kind === 'image' || a.kind === 'video') && previewUrl) {
           e.preventDefault();
@@ -7646,7 +7663,8 @@ async function loadStorageTreeChildren(relPath = '.', { force = false, root = 'c
     const q = r === 'cloud'
       ? `path=${encodeURIComponent(rel)}`
       : `root=${encodeURIComponent(r)}&path=${encodeURIComponent(rel)}`;
-    const data = await api(`/app/api/storage/list?${q}`);
+    const data = r.startsWith('pc:owner:') ? await ownerFiles.list(r, rel) : await api(`/app/api/storage/list?${q}`);
+    if (data.truncated) showNotice('показаны первые 50000 записей');
     const resolvedRel = data.currentRel || rel;
     const resolvedKey = storageNodeKey(r, resolvedRel);
     const dirs = Array.isArray(data.dirs) ? data.dirs : [];
@@ -7695,7 +7713,8 @@ async function loadStorageDir(relPath = '.', highlightRel = '', root = null, sto
     const q = r === 'cloud'
       ? `path=${encodeURIComponent(relPath || '.')}`
       : `root=${encodeURIComponent(r)}&path=${encodeURIComponent(relPath || '.')}`;
-    const data = await api(`/app/api/storage/list?${q}`);
+    const data = r.startsWith('pc:owner:') ? await ownerFiles.list(r, relPath || '.') : await api(`/app/api/storage/list?${q}`);
+    if (data.truncated) showNotice('показаны первые 50000 записей');
     if (request !== storage.request) return;
     const cur = data.currentRel || '.';
     const curNodeKey = storageNodeKey(r, cur);
@@ -8388,7 +8407,7 @@ async function openMarkdownArtifactModal(art) {
   }
 }
 
-async function openMarkdownArtifactByPath(absPath, label = '') {
+async function openMarkdownArtifactByPath(absPath, label = '', ownerDevice = '') {
   const cleanP = String(absPath || '')
     .replace(/^file:\/\/\/(?=[A-Za-z]:)/i, '')
     .replace(/^file:\/\//i, '')
@@ -8409,6 +8428,46 @@ async function openMarkdownArtifactByPath(absPath, label = '') {
   state.modal = modal;
   draw();
   try {
+    const absolute = /^(?:[a-z]:[\\/]|\/)/i.test(cleanP);
+    const personal = cleanP.includes('/user-repos/') || cleanP.startsWith('/repo/');
+    if (absolute && !personal) {
+      const roots = ownerRoots(state.me?.devices, state.pcMount, getNative());
+      modal.sources = roots.map(root => ({
+        label: root.local ? 'этот пк' : root.label,
+        open: () => openMarkdownArtifactByPath(cleanP, label, root.id.slice('pc:owner:'.length)),
+      }));
+      if (!ownerDevice && !cleanP.startsWith('/run/amadeus-workspaces/')) {
+        if (roots[0]?.local) ownerDevice = 'local';
+        else if (roots.length === 1) ownerDevice = roots[0].deviceId;
+        else if (roots.length > 1) throw new Error('выбери пк для открытия файла');
+      }
+    }
+    if (ownerDevice) {
+      modal.ownerDevice = ownerDevice;
+      modal.source = 'pc';
+      const image = /\.(png|gif|jpe?g|webp|bmp|avif)$/i.test(baseName);
+      const video = /\.(mp4|mov|webm|m4v)$/i.test(baseName);
+      if (image || video) {
+        const blob = await ownerFiles.read(modal);
+        if (state.modal !== modal) return;
+        const url = URL.createObjectURL(blob);
+        const detail = { kind: 'artifact-detail', artifact: { name: baseName, source: 'pc', ownerDevice,
+          localPath: cleanP, url, size: blob.size, kind: image ? 'image' : 'video', deviceId: ownerDevice } };
+        const pane = state;
+        pane.modal = detail;
+        const timer = setInterval(() => {
+          if (pane.modal === detail) return;
+          URL.revokeObjectURL(url);
+          clearInterval(timer);
+        }, 1000);
+        draw();
+        return;
+      }
+      modal.content = await ownerFiles.read(modal, true);
+      modal.loading = false;
+      draw();
+      return;
+    }
     const sk = state.activeKey ? `&sessionKey=${encodeURIComponent(state.activeKey)}` : '';
     const data = await api(`/app/api/artifact-text?path=${encodeURIComponent(cleanP)}${sk}`);
     modal.name = data.name || modal.name;
@@ -8421,7 +8480,7 @@ async function openMarkdownArtifactByPath(absPath, label = '') {
     draw();
   } catch (err) {
     modal.loading = false;
-    modal.error = err?.message || 'файл недоступен';
+    modal.error = String(err?.message || err || 'файл недоступен');
     draw();
   }
 }

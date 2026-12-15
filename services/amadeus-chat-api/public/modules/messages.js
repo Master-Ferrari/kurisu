@@ -367,6 +367,12 @@ export function buildMessageItems(ctx, innerW, viewH) {
       }
     : null;
 
+  const canOpenDeviceFile = (path, personal) => {
+    if (personal || !/^(?:[a-z]:[\\/]|\/)/i.test(path)) return false;
+    const native = getNative();
+    if (!native) return state.me?.devices?.some(d => d.online || d.mcpOnline);
+    return native.ownerFile && /\.(?:png|gif|jpe?g|webp|bmp|avif|mp4|mov|webm|m4v)$/i.test(path);
+  };
   const openInlineOrCardLink = (rawUrl, label = '') => {
     const url = String(rawUrl || '').trim();
     if (!url) return;
@@ -397,7 +403,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
         const parts = rel ? rel.split('/') : [];
         const dirRel = parts.length > 1 ? parts.slice(0, -1).join('/') : '.';
         openStorageView?.(dirRel, rel);
-      } else if (isPreviewable) {
+      } else if (isPreviewable || canOpenDeviceFile(cleanFilePath, inPersonalStorage)) {
         openMarkdownArtifactByPath(cleanFilePath, label || baseName);
       } else if (getNative()?.openInExplorer) {
         openExplorerLink({ path: cleanFilePath, label: baseName || cleanFilePath });
@@ -1023,7 +1029,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
                 const parts = rel ? rel.split('/') : [];
                 const dirRel = parts.length > 1 ? parts.slice(0, -1).join('/') : '.';
                 openStorageView?.(dirRel, rel);
-              } else if (isPreviewable) {
+              } else if (isPreviewable || canOpenDeviceFile(cleanFilePath, inPersonalStorage)) {
                 openMarkdownArtifactByPath(cleanFilePath, lnk.label || baseName);
               } else if (getNative()?.openInExplorer) {
                 openExplorerLink({ path: cleanFilePath, label: baseName || cleanFilePath });

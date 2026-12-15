@@ -776,9 +776,9 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const previewUrl =
       a.url ||
       (!isCloud && a.localPath
-        ? `/app/api/pc-file?path=${encodeURIComponent(a.localPath)}${a.deviceId ? '&deviceId=' + encodeURIComponent(a.deviceId) : ''}${a.sessionKey ? '&sessionKey=' + encodeURIComponent(a.sessionKey) : ''}`
+        ? `/app/api/pc-file?path=${encodeURIComponent(a.localPath)}${a.deviceId ? '&deviceId=' + encodeURIComponent(a.deviceId) : ''}${a.shareId ? '&shareId=' + encodeURIComponent(a.shareId) : ''}${a.sessionKey ? '&sessionKey=' + encodeURIComponent(a.sessionKey) : ''}`
         : '');
-    const dlUrl = a.downloadUrl || (previewUrl ? (previewUrl.includes('?') ? previewUrl + '&download=1' : previewUrl + '?download=1') : '');
+    const dlUrl = a.downloadUrl || (a.ownerDevice && previewUrl.startsWith('blob:') ? previewUrl : '') || (previewUrl ? (previewUrl.includes('?') ? previewUrl + '&download=1' : previewUrl + '?download=1') : '');
     const isMedia = (a.kind === 'image' || a.kind === 'video') && Boolean(previewUrl);
     const isPreviewableText =
       !isMedia &&
@@ -965,7 +965,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     }
     if (isCloud && a.inStorage !== false) {
       addActionBtn('ad-loc-cloud', '[открыть расположение]', () => openCloudLocationInStorage(a));
-    } else if (!isCloud && a.localPath) {
+    } else if (!isCloud && a.localPath && (!a.ownerDevice || a.ownerDevice === 'local')) {
       addActionBtn('ad-loc-pc', '[открыть расположение]', () => {
         openExplorerLink({ path: a.localPath, label: a.name });
       });
@@ -2449,6 +2449,16 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       contentRows = Math.max(scrollH, ry + 1);
     }
 
+    if (!m.loading && m.sources?.length && (m.error || m.sources.length > 1)) {
+      const rows = m.sources.length + 1;
+      for (const item of scrollItems) item.y += rows;
+      contentRows += rows;
+      m.sources.forEach((source, index) => scrollItems.push({
+        id: 'amd-source-' + index, type: 'button', x: 1, y: index, width: bodyW,
+        text: '[открыть · ' + fitText(source.label, bodyW - 12, true) + ']',
+        color: PALETTE.muted, onActivate: source.open,
+      }));
+    }
     const modalItems = [
       { id: 'amd-box', type: 'box', x: 0, y: 0, width: w, height: h, title: fitText(`${isMdDoc ? 'документ' : 'файл'} · ${m.title || m.name || 'document'}`, w - 10, true), color: PALETTE.muted, dividers: [h - 4] },
       modalCloseBtn('amd-close', w),
@@ -2481,7 +2491,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       });
       bx += textWidth(cpTxt) + 2;
     }
-    if (m.localPath && getNative()?.openInExplorer) {
+    if (m.localPath && (!m.ownerDevice || m.ownerDevice === 'local') && getNative()?.openInExplorer) {
       const expTxt = '[▸ в проводнике]';
       modalItems.push({
         id: 'amd-exp',
@@ -2493,7 +2503,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       });
       bx += textWidth(expTxt) + 2;
     }
-    if (m.downloadUrl) {
+    if (m.downloadUrl || m.ownerDevice) {
       const dlTxt = '[↓ скачать]';
       modalItems.push({
         id: 'amd-dl',
@@ -2501,7 +2511,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         x: bx,
         y: by,
         text: dlTxt,
-        onActivate: () => downloadMediaFile({ name: m.name || 'artifact.md', downloadUrl: m.downloadUrl, url: m.url }),
+        onActivate: () => downloadMediaFile(m),
       });
       bx += textWidth(dlTxt) + 2;
     }
@@ -2908,10 +2918,10 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       const existingInitial = findWorkspaceItem(m.initialWs, pcRefForDevice(dev), devicesList);
       if (existingInitial) return { ...existingInitial };
       const isThisMachine = isLocalDevice(dev);
-      const preserveLocal =
-        isThisMachine && state.pcMount?.localPath
-          ? { localPath: state.pcMount.localPath, name: state.pcMount.name || dev?.folderName || dev?.label || 'пк' }
-          : {};
+      const shares = (isThisMachine && state.pcMount?.folders?.length ? state.pcMount.folders : dev?.shares) || [];
+      const sh = shares.find(s => s.localPath === state.pcMount?.localPath) || shares[0];
+      const preserveLocal = sh ? { shareId: sh.id, name: sh.name, localPath: sh.localPath } :
+        isThisMachine && state.pcMount?.localPath ? { localPath: state.pcMount.localPath, name: state.pcMount.name } : {};
       return {
         mode: 'pc',
         bindingId: dev?.bindingId || '',
@@ -2953,7 +2963,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
           onToggle: () => {
             const draft = buildDeviceDraft(tabId, dev);
             m.draftsByTab[tabId] = { ...draft };
-            m.draftWs = toggleWorkspaceItem(m.draftWs, draft, devicesList);
+            m.draftWs = toggleWorkspaceItem(m.draftWs, checked ? ref : draft, devicesList);
             draw();
           },
           onSelect: () => {
@@ -3249,12 +3259,9 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
           ...(dev?.bindingId ? { bindingId: dev.bindingId } : {}),
           ...(dev?.deviceId ? { deviceId: dev.deviceId } : {}),
         };
-        m.draftsByTab[tab] = { ...pickedPc };
-        if (findWorkspaceItem(m.draftWs, pcRefForDevice(dev), devicesList)) {
-          m.draftWs = upsertWorkspaceItem(m.draftWs, pickedPc, devicesList);
-        } else {
-          m.draftWs = toggleWorkspaceItem(m.draftWs, pickedPc, devicesList);
-        }
+        m.draftWs = toggleWorkspaceItem(m.draftWs, pickedPc, devicesList);
+        m.draftsByTab[tab] = findWorkspaceItem(m.draftWs, pickedPc, devicesList)
+          || findWorkspaceItem(m.draftWs, pcRefForDevice(dev), devicesList) || pickedPc;
         draw();
       };
 
@@ -3288,11 +3295,9 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
               ...(st.deviceId ? { deviceId: st.deviceId } : matched?.deviceId ? { deviceId: matched.deviceId } : dev?.deviceId ? { deviceId: dev.deviceId } : {}),
             };
             m.draftsByTab[tab] = { ...pickedPc };
-            if (findWorkspaceItem(m.draftWs, pcRefForDevice(dev), devicesList)) {
-              m.draftWs = upsertWorkspaceItem(m.draftWs, pickedPc, devicesList);
-            } else {
-              m.draftWs = toggleWorkspaceItem(m.draftWs, pickedPc, devicesList);
-            }
+            m.draftWs = findWorkspaceItem(m.draftWs, pickedPc, devicesList)
+              ? upsertWorkspaceItem(m.draftWs, pickedPc, devicesList)
+              : toggleWorkspaceItem(m.draftWs, pickedPc, devicesList);
             delete m.folderPathInput;
           } catch (err) {
             const detail = typeof err === 'string' ? err.trim() : err?.message;
@@ -3324,7 +3329,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
               text: '[подключить путь]', onActivate: connect }
           );
         }
-      } else if (mountedShares.length <= 1) {
+      } else if (mountedShares.length === 0) {
         items.push({
           id: 'wsp-webhint',
           type: 'text',
@@ -3338,7 +3343,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         });
       }
 
-      if (mountedShares.length > 1 && m.folderPathInput === undefined) {
+      if (mountedShares.length > 0 && m.folderPathInput === undefined) {
         const listTop = isThisMachine && native ? bodyTop + 6 : bodyTop + 4;
         const listBottom = hasUnpair ? unpairY - 1 : footDivY;
         const listH = Math.max(0, listBottom - listTop - 1);
@@ -3352,23 +3357,39 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
             text: 'открытые папки на пк:',
             color: PALETTE.dim,
           });
-          const curShareId = String(pcDraft?.shareId || '').trim();
-          const curLocalNorm = normPcP(pcDraft?.localPath);
           const shareItems = mountedShares.map((sh, idx) => {
-            const selected =
-              (curShareId && sh.id && curShareId === sh.id) ||
-              (curLocalNorm && sh.localPath && curLocalNorm === normPcP(sh.localPath));
-            const lbl = fitText(sh.name || sh.localPath || sh.id, Math.max(8, rightW - 5), true);
-            return {
-              id: `wsp-sh-${idx}`,
-              type: 'button',
-              x: 0,
-              y: idx,
-              width: Math.max(8, rightW - 1),
-              fullHitWidth: true,
-              text: selected ? `[▸ ${lbl}]` : `[${lbl}]`,
-              onActivate: () => applyShareChoice(sh),
+            const selected = Boolean(findWorkspaceItem(m.draftWs, {
+              ...pcRefForDevice(dev), shareId: sh.id, localPath: sh.localPath,
+            }, devicesList));
+            const removable = isThisMachine && native?.removeFolder && sh.id;
+            const removing = m.removingShare === sh.id;
+            const removeText = removing ? '[точно?]' : '[×]';
+            const width = rightW - (removable ? textWidth(removeText) + 2 : 1);
+            const duplicate = mountedShares.some(other => other !== sh && other.name === sh.name);
+            const lbl = fitText((duplicate && sh.localPath) || sh.name || sh.localPath || sh.id, Math.max(4, width - 4), true);
+            const row = {
+              id: `wsp-sh-${idx}`, type: 'button', x: 0, y: idx, width, fullHitWidth: true,
+              text: selected ? `[✓ ${lbl}]` : `[${lbl}]`,
+              color: selected ? PALETTE.positive : PALETTE.muted,
+              onActivate: () => { m.removingShare = ''; applyShareChoice(sh); },
             };
+            if (!removable) return [row];
+            return [row, {
+              id: 'wsp-remove-' + idx, type: 'button', x: width + 1, y: idx, text: removeText,
+              label: 'отключить папку ' + sh.name, color: PALETTE.muted,
+              onActivate: async () => {
+                if (!removing) { m.removingShare = sh.id; draw(); return; }
+                m.removingShare = '';
+                try {
+                  const status = await native.removeFolder(sh.id);
+                  updatePcStatus(status);
+                  if (selected) applyShareChoice(sh);
+                  delete m.draftsByTab[tab];
+                  await refreshMe(true);
+                } catch (err) { showNotice(String(err.message || err)); }
+                draw();
+              },
+            }];
           });
           items.push({
             id: 'wsp-shares-scroll',
@@ -3379,7 +3400,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
             height: listH,
             label: 'открытые папки на пк',
             contentRows: Math.max(listH, shareItems.length),
-            items: shareItems,
+            items: shareItems.flat(),
           });
         }
       }

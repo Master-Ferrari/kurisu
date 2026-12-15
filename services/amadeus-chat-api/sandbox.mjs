@@ -158,9 +158,10 @@ function workspaceItemKey(item) {
   if (item.mode === "vm") return "vm";
   if (item.mode === "host") return "host";
   if (item.mode === "pc") {
-    if (item.bindingId) return `pc:b:${item.bindingId}`;
-    if (item.deviceId) return `pc:d:${item.deviceId}`;
-    return `pc:l:${String(item.deviceLabel || item.name || "pc").trim().toLowerCase()}`;
+    const device = item.bindingId ? 'b:' + item.bindingId : item.deviceId ? 'd:' + item.deviceId :
+      'l:' + String(item.deviceLabel || item.name || "pc").trim().toLowerCase();
+    const local = String(item.localPath || '').replace(/\\/g, '/').replace(/\/+$/, '');
+    return JSON.stringify(['pc', device, item.shareId || (/^[a-z]:/i.test(local) ? local.toLowerCase() : local)]);
   }
   return "";
 }
@@ -313,12 +314,21 @@ export function resolveExecutionWorkspace({
       };
     });
 
+    const groups = new Map();
+    for (const pc of pcs) {
+      if (!groups.has(pc.alias)) groups.set(pc.alias, []);
+      groups.get(pc.alias).push(pc);
+    }
+    for (const group of groups.values()) {
+      if (group.length > 1) group.forEach((pc, index) => { pc.alias += '.' + (index + 1); });
+    }
+
     const transferTargets = [];
     if (pcs.length === 1) {
       transferTargets.push(`pc (${pcs[0].deviceLabel || pcs[0].name || "PC"})`);
     } else {
       for (const p of pcs) {
-        transferTargets.push(`${p.alias} (${p.deviceLabel || p.name || "PC"})`);
+        transferTargets.push(`${p.alias} (${[p.deviceLabel, p.name || p.localPath].filter(Boolean).join(" · ") || "PC"})`);
       }
     }
     if (vmRoot) {
@@ -359,7 +369,7 @@ export function resolveExecutionWorkspace({
         ? {
             AMADEUS_PC_MULTI: "1",
             AMADEUS_PC_TARGETS: pcs
-              .map((p) => `${p.alias} (${p.deviceLabel || p.name || "PC"})`)
+              .map((p) => `${p.alias} (${[p.deviceLabel, p.name || p.localPath].filter(Boolean).join(" · ") || "PC"})`)
               .join(", "),
           }
         : {}),
@@ -392,7 +402,7 @@ export function resolveExecutionWorkspace({
       hintParts.push(
         `[Amadeus PC workspaces connected via MCP server "pc": ${desc}` +
           `${session.readOnly ? " (READ-ONLY mode: write/edit/exec/transfer disabled)" : ""}. ` +
-          `Pass parameter pc (${pcs.map((p) => `"${p.alias}"`).join(", ")} or device label) to pc tools (status, list, read, edit, write, search, exec).]`
+          `Pass parameter pc (${pcs.map((p) => `"${p.alias}"`).join(", ")} or a unique device label) to pc tools (status, list, read, edit, write, search, exec).]`
       );
     }
     if (transferEnabled) {

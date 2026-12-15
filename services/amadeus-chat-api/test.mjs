@@ -6,6 +6,7 @@ import "./test-media.mjs";
 import "./test-pc-approval.mjs";
 import "./test-pane-sheet.mjs";
 import "./test-storage-pane.mjs";
+import "./test-owner-files.mjs";
 import "./test-user-limits.mjs";
 import "./test-subagents.mjs";
 import "./test-plugins.mjs";

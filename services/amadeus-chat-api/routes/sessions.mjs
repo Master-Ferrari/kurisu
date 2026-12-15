@@ -133,11 +133,15 @@ export async function handleSessionRoutes({
         bindingId: targetBinding, deviceId: targetDev, deviceLabel: rawWs.deviceLabel,
       });
       const matchedPaired = pairedList.find((x) => x.id === targetBinding);
+      const shares = matchedOnline?.shares || [];
+      const share = rawWs.shareId ? shares.find(s => s.id === rawWs.shareId)
+        : rawWs.localPath ? shares.find(s => s.localPath === rawWs.localPath)
+        : shares.length === 1 ? shares[0] : null;
 
       return {
         mode: "pc",
         name: String(
-          rawWs.name || matchedOnline?.shares?.[0]?.name || "project"
+          share?.name || rawWs.name || matchedOnline?.shares?.[0]?.name || "project"
         ).slice(0, 120),
         bindingId: String(
           targetBinding || matchedOnline?.binding || matchedPaired?.id || ""
@@ -146,7 +150,8 @@ export async function handleSessionRoutes({
         deviceLabel: String(
           matchedOnline?.label || matchedPaired?.label || rawWs.deviceLabel || "ПК"
         ),
-        localPath: String(rawWs.localPath || ""),
+        localPath: String(share?.localPath || rawWs.localPath || ""),
+        ...(matchedOnline?.multiShare || rawWs.shareId ? { shareId: String(share?.id || rawWs.shareId || "") } : {}),
       };
     }
     return { mode: "none" };

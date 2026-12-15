@@ -105,6 +105,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
   const enrollment=createEnrollment({adminKey,dataDir,clock,allowedUsers,sessions});
 
   const consoleAuth = consoleAccess(clock);
+  const fileAuth = consoleAccess(clock);
   function claimConsoleGrant(auth, data) {
     const d = devices.get(data.device);
     if (!d?.binding || !(d.fullWorkspace || d.consoleOnly) || !timingSafeEqual(d.hash, digest(auth))) {
@@ -593,6 +594,35 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
             'Cache-Control': 'no-store',
             'Set-Cookie': makeAppCookieHeader(owner),
           }).end(JSON.stringify({ ok: true, owner, invite }));
+          return;
+        }
+        if (urlPath === '/app/device/file-claim' && req.method === 'POST') {
+          const data = await body(req);
+          const d = devices.get(data.device);
+          if (!d?.binding || !d.mounted || !d.tunnel || d.tunnel.destroyed ||
+              !timingSafeEqual(d.hash, digest(req.headers.authorization || '')) ||
+              !fileAuth.consume(data.permit, d.owner, d.id, data.target)) fail(403, 'нет разрешения');
+          res.writeHead(200, {'Content-Type':'application/json','Cache-Control':'no-store'}).end('{"ok":true}');
+          return;
+        }
+        if (urlPath === '/app/api/owner-files') {
+          const owner = verifyAppCookie(req);
+          if (!owner) fail(401, 'требуется вход');
+          if (req.method !== 'POST' || req.headers['content-type']?.split(';')[0].trim() !== 'application/json' ||
+              req.headers['sec-fetch-site'] === 'cross-site') fail(403, 'доступ запрещён');
+          const { device, op, path: filePath, offset = 0 } = await body(req);
+          if (!['list','read'].includes(op) || typeof filePath !== 'string' || !filePath ||
+              Buffer.byteLength(filePath) > 8192 || !Number.isSafeInteger(offset) || offset < 0) fail(400, 'неверный запрос');
+          const d = devices.get(device);
+          if (!d?.binding || d.owner !== owner || !d.mounted || !d.tunnel || d.tunnel.destroyed) fail(404, 'пк не подключён');
+          const target = JSON.stringify({ op, path: filePath, offset });
+          const permit = fileAuth.issue(owner, device, target);
+          try {
+            const result = await callChatApiJson('POST', urlPath, { device, target, permit }, owner);
+            res.writeHead(result.status, {'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(result.data));
+          } finally {
+            fileAuth.discard(permit);
+          }
           return;
         }
         if (urlPath === '/app/device/console-claim' && req.method === 'POST') {

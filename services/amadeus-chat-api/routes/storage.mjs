@@ -94,7 +94,7 @@ export async function handleStorageAndMediaRoutes({
     const rawPath = urlObj.searchParams.get("path") || "";
     const sessionKey = urlObj.searchParams.get("sessionKey") || "";
     const deviceId = urlObj.searchParams.get("deviceId") || "";
-    const reg = mediaStore.registerFile(owner, agentId, rawPath);
+    const reg = !deviceId && mediaStore.registerFile(owner, agentId, rawPath);
     if (reg) {
       const entry = mediaStore.getForOwner(reg.token, owner);
       if (!entry) {
@@ -122,7 +122,7 @@ export async function handleStorageAndMediaRoutes({
       const pcFile = await pcProxy.resolveOwnerPcFile(owner, rawPath, {
         sessionWorkspace: sessWs,
         deviceId,
-      shareId: urlObj.searchParams.get("shareId") || "",
+        shareId: urlObj.searchParams.get("shareId") || "",
       });
       if (pcFile) {
         if (pcFile.size > 512 * 1024) {
@@ -134,7 +134,7 @@ export async function handleStorageAndMediaRoutes({
           sendJson(res, 415, { error: "Бинарный файл — предпросмотр текста недоступен" });
           return true;
         }
-        const q = `deviceId=${encodeURIComponent(pcFile.deviceId)}&path=${encodeURIComponent(pcFile.relPath)}`;
+        const q = `deviceId=${encodeURIComponent(pcFile.deviceId)}&shareId=${encodeURIComponent(pcFile.shareId || "")}&path=${encodeURIComponent(pcFile.relPath)}`;
         sendJson(res, 200, {
           ok: true,
           source: "pc",
@@ -142,6 +142,7 @@ export async function handleStorageAndMediaRoutes({
           size: pcFile.size,
           relPath: pcFile.relPath,
           deviceId: pcFile.deviceId,
+          shareId: pcFile.shareId,
           deviceLabel: pcFile.deviceLabel,
           folderName: pcFile.folderName,
           localPath: pcFile.localPath,
@@ -165,7 +166,7 @@ export async function handleStorageAndMediaRoutes({
       sendJson(res, 503, { error: "Подключение ПК недоступно" });
       return true;
     }
-    const sessWs = sessionKey ? stateStore?.getSession?.(sessionKey)?.workspace || null : null;
+    const sessWs = sessionKey ? db?.getSession?.(sessionKey, owner)?.workspace || null : null;
     const pcFile = await pcProxy.resolveOwnerPcFile(owner, rawPath, {
       sessionWorkspace: sessWs,
       deviceId,

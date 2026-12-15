@@ -101,6 +101,15 @@ test("relay callChatApiJson and proxyToChatApi retry transparently across brief 
     const appCookie = String(setCookie || "").split(";")[0];
     assert.match(appCookie, /^amadeus_app=/);
 
+    const fileRoute = "/app/api/owner-files";
+    const read = { device: "offline", op: "read", path: "/example" };
+    assert.equal((await httpReq(relayPort, "POST", fileRoute, { body: read })).status, 401);
+    assert.equal((await httpReq(relayPort, "POST", fileRoute, { cookie: appCookie, body: read })).status, 404);
+    assert.equal((await httpReq(relayPort, "POST", fileRoute, {
+      cookie: appCookie, body: { ...read, op: "write" },
+    })).status, 400);
+    assert.equal(received.filter(x => x.url === fileRoute).length, 0);
+
     // 2. Simulate chat-api going down for 120ms right before POST /app/api/sessions/send
     fakeChatApi.closeAllConnections?.();
     await new Promise((r) => fakeChatApi.close(r));

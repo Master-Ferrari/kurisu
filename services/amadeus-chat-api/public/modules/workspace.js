@@ -95,7 +95,13 @@ function matchesItemTarget(item, target, devices = []) {
   if (typeof target === 'string') return item.mode === target;
   if (item.mode !== target.mode) return false;
   if (item.mode === 'vm' || item.mode === 'host') return true;
-  if (item.mode === 'pc') return samePcIdentity(item, target, devices);
+  if (item.mode === 'pc') {
+    if (!samePcIdentity(item, target, devices)) return false;
+    if (item.shareId && target.shareId) return item.shareId === target.shareId;
+    if (item.localPath && target.localPath) return normLocalPath(item.localPath) === normLocalPath(target.localPath);
+    // A device-only reference addresses the entire group, including legacy chats.
+    return !(item.shareId || item.localPath) || !(target.shareId || target.localPath);
+  }
   return false;
 }
 
@@ -120,7 +126,7 @@ export function toggleWorkspaceItem(ws, candidate, devices = []) {
   const list = workspaceItems(ws);
   const idx = list.findIndex(item => matchesItemTarget(item, candidate, devices));
   if (idx >= 0) {
-    const next = list.filter((_, i) => i !== idx);
+    const next = list.filter(item => !matchesItemTarget(item, candidate, devices));
     return packWorkspace(next, devices);
   }
   return packWorkspace([...list, { ...candidate }], devices);
@@ -193,7 +199,8 @@ export function formatWorkspaceSummary(ws, devices = [], fallbackPc = 'пк') {
     }
     if (item.mode === 'pc') {
       const name = pcDisplayName(item, devices, fallbackPc);
-      if (compact) return name;
+      if (compact) return items.some(other => other !== item && samePcIdentity(item, other, devices))
+        ? [name, item.name || item.localPath].filter(Boolean).join('·') : name;
       return [name, item.localPath || item.name].filter(Boolean).join(' · ') || fallbackPc;
     }
     return '';

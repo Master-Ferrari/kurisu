@@ -535,7 +535,7 @@ export function createPcWorkspaceProxy({
       const wantLocal = normPcLocalPath(scope.localPath);
       matchedShare =
         (wantShareId && validShares.find((s) => s.id === wantShareId)) ||
-        (wantLocal && validShares.find((s) => normPcLocalPath(s.localPath) === wantLocal)) ||
+        (!wantShareId && wantLocal && validShares.find((s) => normPcLocalPath(s.localPath) === wantLocal)) ||
         null;
       if (!matchedShare && (wantShareId || wantLocal)) {
         if (!forceRefresh) {
@@ -657,8 +657,8 @@ export function createPcWorkspaceProxy({
     if (byAlias) return { ok: true, target: byAlias };
     if (numMatch) return { ok: false, error: `Unknown PC number. Available PCs: ${listSummary}.` };
 
-    const byId = pcs.find((p) => (p.bindingId && p.bindingId === raw) || (p.deviceId && p.deviceId === raw));
-    if (byId) return { ok: true, target: byId };
+    const byId = pcs.filter((p) => (p.bindingId && p.bindingId === raw) || (p.deviceId && p.deviceId === raw));
+    if (byId.length === 1) return { ok: true, target: byId[0] };
 
     const byLabel = pcs.filter((p) => p.deviceLabel && p.deviceLabel.toLowerCase() === low);
     if (byLabel.length === 1) return { ok: true, target: byLabel[0] };
@@ -741,7 +741,7 @@ export function createPcWorkspaceProxy({
     return {
       ok: true,
       kind: "pc",
-      id: `pc:${ws.deviceId}`,
+      id: `pc:${ws.deviceId}:${ws.shareId || ""}`,
       label: `${sel.target.alias} (${ws.deviceLabel})`,
       rootReal: ws.rootReal,
       allowAbsolute: false,
@@ -1482,7 +1482,7 @@ export function createPcWorkspaceProxy({
     };
 
     // 1. Direct mount path: /run/amadeus-workspaces/<id>/project/...
-    const mountPrefix = `/run/amadeus-workspaces/${ws.deviceId}/project/`;
+    const mountPrefix = `/run/amadeus-workspaces/${ws.deviceId}/project/${ws.shareId ? ws.shareId + "/" : ""}`;
     if (clean.toLowerCase().startsWith(mountPrefix.toLowerCase())) {
       add(clean.slice(mountPrefix.length));
     }
@@ -1491,29 +1491,24 @@ export function createPcWorkspaceProxy({
       add(clean.slice(rootPrefix.length));
     }
 
-    // 2. Match against session's bound Windows/macOS localPath prefix
-    const wsLocal = String(sessionWorkspace?.localPath || "").replace(/\\/g, "/").replace(/\/+$/, "");
-    if (wsLocal && clean.toLowerCase().startsWith(wsLocal.toLowerCase() + "/")) {
+    // 2. Only match the actual root of this share for absolute paths.
+    const wsLocal = String(ws.localPath || "").replace(/\\/g, "/").replace(/\/+$/, "");
+    if (wsLocal && normPcLocalPath(clean).startsWith(normPcLocalPath(wsLocal) + "/")) {
       add(clean.slice(wsLocal.length + 1));
     }
 
-    // 3. Match by mounted share folder name segment (resilient even if Windows username/drive differs slightly)
+    if (path.isAbsolute(clean) || /^[A-Za-z]:/.test(clean)) return cands;
+    // Try the exact relative path first, including subdirectories named like the share.
+    add(clean);
+    // 3. Legacy relative references sometimes include the project folder.
     const folderName = String(ws.folderName || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
     if (folderName) {
       const lowClean = clean.toLowerCase();
-      const needle = `/${folderName.toLowerCase()}/`;
-      const idx = lowClean.lastIndexOf(needle);
-      if (idx >= 0) {
-        add(clean.slice(idx + needle.length));
-      } else if (lowClean.startsWith(folderName.toLowerCase() + "/")) {
+      if (lowClean.startsWith(folderName.toLowerCase() + "/")) {
         add(clean.slice(folderName.length + 1));
       }
     }
 
-    // 4. Already a clean relative path
-    if (!path.isAbsolute(clean) && !/^[A-Za-z]:/.test(clean)) {
-      add(clean);
-    }
 
     return cands;
   }
@@ -1562,12 +1557,13 @@ export function createPcWorkspaceProxy({
           const name = path.basename(absPath);
           const mime = guessMime(name);
           const kind = guessMediaKind(name, mime);
-          const wsLocal = String(sessionWorkspace?.localPath || "").replace(/[\\/]+$/, "");
+          const wsLocal = String(ws.localPath || "").replace(/[\\/]+$/, "");
           const localPath = wsLocal
             ? `${wsLocal}${wsLocal.includes("\\") ? "\\" : "/"}${relNorm.replace(/\//g, wsLocal.includes("\\") ? "\\" : "/")}`
             : relNorm;
           return {
             absPath,
+            shareId: ws.shareId,
             relPath: relNorm,
             dirRel: path.dirname(relNorm) === "." ? "." : path.dirname(relNorm).replace(/\\/g, "/"),
             name,
@@ -1641,7 +1637,8 @@ export function createPcWorkspaceProxy({
           name: d.name,
           relPath: childRel,
           dirRel: resolvedRel,
-          localPath: childRel,
+          shareId: ws.shareId,
+          localPath: ws.localPath ? ws.localPath.replace(/[\\/]+$/, '') + '/' + childRel : childRel,
           size: st?.size || 0,
           mime,
           kind,

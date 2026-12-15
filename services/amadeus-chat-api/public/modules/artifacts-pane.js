@@ -1,5 +1,6 @@
 import { fitText, textWidth } from '../framemono/index.js';
 import { PALETTE } from './constants.js';
+import { ownerRoots } from './owner-files.js';
 import { pcDisplayName } from './workspace.js';
 import { formatBytes, formatShortTime } from './formatters.js';
 import { actionButton } from './ui-actions.js';
@@ -19,6 +20,16 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
     getNative,
     downloadMediaFile,
   } = ctx;
+  function openArtifact(art) {
+    if (art.source === 'pc' && /^(?:[a-z]:[\\/]|\/)/i.test(art.localPath || '') && !art.url && ctx.openMarkdownArtifactByPath) {
+      const local = state.pcMount;
+      const target = getNative?.()?.ownerFile && art.deviceId && art.deviceId === local?.deviceId ? 'local' : art.deviceId;
+      ctx.openMarkdownArtifactByPath(art.localPath, art.name, target || '');
+      return;
+    }
+    state.modal = { kind: 'artifact-detail', artifact: art };
+    draw();
+  }
   const items = [];
   const isStorage = state.rightView === 'storage';
   const tab = state.artifactsTab === 'files' ? 'files' : 'media';
@@ -171,8 +182,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
             label: art.name || 'медиа',
             bg: PALETTE.background,
             onActivate: () => {
-              state.modal = { kind: 'artifact-detail', artifact: art };
-              draw();
+              openArtifact(art);
             },
           });
         } else {
@@ -184,8 +194,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
             width: tileW - 2,
             text: fitText('[⌘ файл на пк]', tileW - 2, true),
             onActivate: () => {
-              state.modal = { kind: 'artifact-detail', artifact: art };
-              draw();
+              openArtifact(art);
             },
           });
         }
@@ -200,8 +209,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
             fullHitWidth: true,
             text: capTxt,
               onActivate: () => {
-              state.modal = { kind: 'artifact-detail', artifact: art };
-              draw();
+              openArtifact(art);
             },
           },
           {
@@ -274,8 +282,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
             fullHitWidth: true,
             text: `[${fitText(icon + (art.name || 'файл'), nameW - 2, true)}]`,
             onActivate: () => {
-              state.modal = { kind: 'artifact-detail', artifact: art };
-              draw();
+              openArtifact(art);
             },
           },
           {
@@ -337,7 +344,8 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
         folderName: d.folderName || 'project',
       }));
   })();
-  const activePcMeta = isPcRoot ? pcRoots.find((r) => r.id === curRoot) || null : null;
+  const allRoots = [...ownerRoots(state.me?.devices, state.pcMount, getNative?.()), ...pcRoots];
+  const activePcMeta = isPcRoot ? allRoots.find((r) => r.id === curRoot) || null : null;
   const nodeKeyOf = (r, rel) => (r === 'cloud' ? rel || '.' : `${r}::${rel || '.'}`);
 
   const yBar = panelTop + 3;
@@ -428,7 +436,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
         state.modal = { kind: 'confirm-delete-storage', relPath: entry.relPath, label, isDir };
         draw();
       }, 'danger');
-    } else if (!isDir && getNative?.()?.openInExplorer) {
+    } else if (!isDir && (!entry.ownerDevice || entry.ownerDevice === 'local') && getNative?.()?.openInExplorer) {
       action('-explorer', '[▸]', 'открыть в проводнике ' + entry.name, () =>
         openExplorerLink?.({ path: entry.localPath || entry.relPath, label: entry.name }));
     }
@@ -523,6 +531,10 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
               } else {
                 st.highlightRel = f.relPath;
               }
+              if (f.ownerDevice) {
+                ctx.openMarkdownArtifactByPath(f.localPath, f.name, f.ownerDevice);
+                return;
+              }
               const art = !isPc
                 ? state.artifacts.find((a) => a.source === 'cloud' && a.relPath === f.relPath) || {
                     id: f.token || f.relPath,
@@ -542,6 +554,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
                     id: `${rootId}:${f.relPath}`,
                     source: 'pc',
                     deviceId: f.deviceId,
+                    shareId: f.shareId,
                     deviceLabel: f.deviceLabel,
                     folderName: f.folderName,
                     name: f.name,
@@ -554,8 +567,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
                     downloadUrl: f.downloadUrl,
                     createdAt: f.mtime,
                   };
-              state.modal = { kind: 'artifact-detail', artifact: art };
-              draw();
+              openArtifact(art);
             },
           });
         });
@@ -564,7 +576,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
   };
 
   visit('cloud', '/ сервер Amadeus', '.', '/', 0);
-  for (const pcr of pcRoots) {
+  for (const pcr of allRoots) {
     ty++;
     const pcTitle = `⌘ ${pcDisplayName(pcr, state.me?.devices)}${pcr.folderName ? ' · ' + pcr.folderName : ''}`;
     visit(pcr.id, pcTitle, '.', pcr.folderName || pcr.label, 0);

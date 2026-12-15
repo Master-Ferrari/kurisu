@@ -30,6 +30,7 @@ import { createPluginMcps } from "./plugin-mcp.mjs";
 import { createPluginsRegistry } from "./plugins-registry.mjs";
 import { createProjectsStore } from "./projects.mjs";
 import { createConsoleSessions } from "./routes/console.mjs";
+import { ownerFileRequest } from "./routes/owner-files.mjs";
 import { handleAdminRoutes } from "./routes/admin.mjs";
 import { handleAuthAndInternalRoutes } from "./routes/auth.mjs";
 import { numberDevices } from "./public/modules/workspace.js";
@@ -122,11 +123,11 @@ export function createChatApiServer({
   const usernameCache = new Map();
   const codeCooldown = new Map();
   const pilotCache = createPilotSnapshotCache({ pilot, clock, ttlMs: pilotCacheTtlMs });
-  const consoles = createConsoleSessions({ mountsRoot, listDevices: async owner =>
-    {
-      const { d } = await pilotCache.get(owner, { force: true });
-      return d?.consoleDevices || d?.devices || [];
-    } });
+  const listLiveDevices = async owner => {
+    const { d } = await pilotCache.get(owner, { force: true });
+    return d?.consoleDevices || d?.devices || [];
+  };
+  const consoles = createConsoleSessions({ mountsRoot, listDevices: listLiveDevices });
 
   async function resolveOwnerUsername(owner) {
     if (usernameCache.has(owner)) return usernameCache.get(owner);
@@ -529,6 +530,9 @@ export function createChatApiServer({
         const snapAgentId = resolveAgentForOwner(owner, openclawConfig);
         await chatSnapshots.api(req, res, owner, { agentId: snapAgentId, pathname, urlObj, eventBus });
         return;
+      }
+      if (req.method === "POST" && pathname === "/app/api/owner-files") {
+        return await ownerFileRequest(req, res, owner, listLiveDevices, mountsRoot);
       }
       if (pathname.startsWith("/app/api/console/")) {
         if (!adminService.getRights(owner).exec) return sendJson(res, 403, { error: "нет права на выполнение команд" });
