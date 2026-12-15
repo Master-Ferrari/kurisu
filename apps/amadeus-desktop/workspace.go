@@ -137,18 +137,8 @@ func (m *workspaceManager) ensureShareLocked(dir string) (*openShare, bool, erro
 		m.primaryShare = id
 		return existing, false, nil
 	}
-	for len(m.shares) >= maxMountedShares && len(m.shareOrder) > 0 {
-		evictIdx := 0
-		if m.shareOrder[0] == m.primaryShare && len(m.shareOrder) > 1 {
-			evictIdx = 1
-		}
-		evictID := m.shareOrder[evictIdx]
-		if old := m.shares[evictID]; old != nil && old.root != nil {
-			_ = old.root.Close()
-		}
-		delete(m.shares, evictID)
-		delete(m.shareBusy, evictID)
-		m.shareOrder = append(m.shareOrder[:evictIdx], m.shareOrder[evictIdx+1:]...)
+	if len(m.shares) >= maxMountedShares {
+		return nil, false, errors.New("подключено 16 папок, сначала отключи одну из них")
 	}
 	root, err := os.OpenRoot(clean)
 	if err != nil {
@@ -409,6 +399,42 @@ func (m *workspaceManager) setStatus(s FolderStatus) {
 	}
 }
 
+func (m *workspaceManager) removeFolder(ctx context.Context, cfg localConfig, id string) error {
+	m.transition.Lock()
+	defer m.transition.Unlock()
+	m.mu.Lock()
+	sh := m.shares[id]
+	if sh == nil || len(m.shareBusy[id]) != 0 {
+		m.mu.Unlock()
+		return errors.New("папка отключена или занята")
+	}
+	delete(m.shares, id)
+	delete(m.shareBusy, id)
+	for i, key := range m.shareOrder {
+		if key == id {
+			m.shareOrder = append(m.shareOrder[:i], m.shareOrder[i+1:]...)
+			break
+		}
+	}
+	primary := m.primaryShareLocked()
+	st := m.status
+	st.Folders = m.mountedFoldersLocked()
+	if primary != nil {
+		m.primaryShare = primary.ID
+		st.Name, st.LocalPath = primary.Name, primary.LocalPath
+	}
+	m.mu.Unlock()
+	sh.root.Close()
+	if primary == nil {
+		return m.startTunnelLocked(ctx, cfg, false, true)
+	}
+	m.setStatus(st)
+	if err := m.SyncShares(ctx); err != nil {
+		return m.startTunnelLocked(ctx, cfg, true, true)
+	}
+	return nil
+}
+
 func (m *workspaceManager) Disconnect() {
 	m.transition.Lock()
 	defer m.transition.Unlock()
@@ -578,6 +604,17 @@ func (m *workspaceManager) runLoop(ctx context.Context, cfg localConfig, wantSha
 		}
 		err := m.runOnce(ctx, httpClient, cfg, wantShares, knownOnly)
 		if ctx.Err() != nil {
+			return
+		}
+		if knownOnly && err != nil && strings.Contains(err.Error(), "Device is not paired") {
+			m.mu.Lock()
+			if ctx.Err() != nil {
+				m.mu.Unlock()
+				return
+			}
+			m.multiShare = false
+			m.mu.Unlock()
+			m.setStatus(FolderStatus{Status: "пк не привязан"})
 			return
 		}
 		statusMsg := "Переподключение…"
@@ -889,6 +926,13 @@ func (m *workspaceManager) runOnce(ctx context.Context, client *http.Client, cfg
 			default:
 				_ = newCh.Reject(ssh.ResourceShortage, "консоль уже открыта")
 			}
+
+		case "amadeus-owner-files":
+			go serveOwnerFile(newCh, func(target, permit string) bool {
+				var result struct{ Ok bool }
+				data := map[string]string{"device": sess.Device, "target": target, "permit": permit}
+				return m.postRelay(ctx, client, "/app/device/file-claim", data, sess.Token, &result) == nil && result.Ok
+			})
 
 		case "amadeus-sftp":
 			ch, chReqs, err := newCh.Accept()

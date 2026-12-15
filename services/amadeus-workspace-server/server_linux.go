@@ -185,6 +185,11 @@ func workspace(ctx context.Context, c *ssh.ServerConn, id, token string, console
 }
 
 func serveReady(ctx context.Context, c *ssh.ServerConn, id, token, dir string, exited <-chan struct{}) error {
+	files, err := listenOwnerFiles(ctx, c, dir)
+	if err != nil {
+		return err
+	}
+	defer files.Close()
 	consoleSocket, err := net.Listen("unix", filepath.Join(dir, "console.sock"))
 	if err != nil {
 		return err

@@ -271,7 +271,7 @@ func (a *App) consumeSSEOnce(ctx context.Context) error {
 	return scanner.Err()
 }
 
-const appVersion = "2.7.4"
+const appVersion = "2.8.4"
 
 func (a *App) GetAppVersion() string {
 	return appVersion
@@ -371,9 +371,8 @@ func (a *App) autoConnectStartup() {
 		_ = a.ws.ConnectFolders(a.ctx, a.cfg, saved, true)
 		return
 	}
-	if a.cfg.ConsolePresence || a.mcp.HasEnabled() {
-		_ = a.ws.connect(a.ctx, a.cfg, "", true)
-	}
+	// Restore paired devices even without a mounted project.
+	_ = a.ws.connect(a.ctx, a.cfg, "", true)
 }
 
 func (a *App) EnsureAuth() error {
@@ -426,13 +425,31 @@ func (a *App) ConnectFolder(dir string) (FolderStatus, error) {
 		r, err := a.desktop.request(DesktopRequest{Op: "connect", Value: dir})
 		return r.Status, err
 	}
-	a.cfg.LastFolder = dir
-	a.cfg.Folders = mergeSavedFolders(a.cfg.Folders, dir, maxMountedShares)
-	_ = saveConfig(a.cfg)
 	if err := a.ws.Connect(a.ctx, a.cfg, dir); err != nil {
 		return a.ws.Status(), err
 	}
-	return a.ws.Status(), nil
+	a.cfg.LastFolder = dir
+	a.cfg.Folders = mergeSavedFolders(a.cfg.Folders, dir, maxMountedShares)
+	return a.ws.Status(), saveConfig(a.cfg)
+}
+
+func (a *App) RemoveFolder(id string) (FolderStatus, error) {
+	if a.desktop != nil {
+		r, err := a.desktop.request(DesktopRequest{Op: "remove-folder", Value: id})
+		return r.Status, err
+	}
+	if err := a.ws.removeFolder(a.ctx, a.cfg, id); err != nil {
+		return a.ws.Status(), err
+	}
+	saved := mergeSavedFolders(a.cfg.Folders, a.cfg.LastFolder, maxMountedShares)
+	a.cfg.Folders = nil
+	for _, dir := range saved {
+		if shareIDForPath(dir) != id {
+			a.cfg.Folders = append(a.cfg.Folders, dir)
+		}
+	}
+	a.cfg.LastFolder = a.ws.primaryRootPath()
+	return a.ws.Status(), saveConfig(a.cfg)
 }
 
 func (a *App) EnableConsole() (FolderStatus, error) {

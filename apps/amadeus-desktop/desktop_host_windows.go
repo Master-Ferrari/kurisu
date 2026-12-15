@@ -325,6 +325,8 @@ func (w *desktopWindow) Do(q DesktopRequest, r *DesktopReply) (err error) {
 			return errors.New("нет подключения к Amadeus")
 		}
 		switch q.Op {
+		case "remove-folder":
+			r.Status, err = a.RemoveFolder(q.Value)
 		case "connect":
 			r.Status, err = a.ConnectFolder(q.Value)
 		case "console":
