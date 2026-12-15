@@ -43,7 +43,7 @@ import { buildMcpModal, formatMcpBadge } from './mcp-modal.js?v=3.0.2';
 import { buildPromptTemplatesModal } from './prompt-modal.js?v=1.0.2';
 import { splitHelpItems } from './help.js';
 import { isVideoMedia } from './media-clipboard.js?v=1.0.0';
-import { buildClientsModal } from './clients-modal.js?v=1.0.4';
+import { buildClientsModal } from './clients-modal.js?v=1.0.5';
 
 /**
  * Shared chat-settings form used BOTH in the `chat-settings` modal overlay ("настройки диалога")
@@ -1412,11 +1412,11 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const ffRow = 4;
     const thRow = 7;
     const bsRow = 10;
-    const relRow = twoCol ? 1 : 12;
-    const splRow = twoCol ? 4 : 14;
-    const helpRow = twoCol ? 7 : 16;
-    const promptRow = twoCol ? 10 : 18;
-    const mcpRow = twoCol ? 13 : 20;
+
+    const splRow = twoCol ? 1 : 12;
+    const helpRow = twoCol ? 4 : 14;
+    const promptRow = twoCol ? 7 : 16;
+    const mcpRow = twoCol ? 10 : 18;
     const updRow = mcpRow + (showMcpBtn ? (twoCol ? 3 : 2) : 0);
     const logsRow = updRow + (showDesktopUpdate ? (twoCol ? 3 : 2) : 0);
     const userRow = twoCol ? 13 : logsRow + 2;
@@ -1483,7 +1483,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       { id: 'fm-bg-val', type: 'text', x: col1X + 4, y: bsRow, width: Math.max(1, textWidth(bgValStr)), text: bgValStr, color: curBoxGap !== 2 ? PALETTE.light : PALETTE.foreground },
       { id: 'fm-bg-plus', type: 'button', x: col1X + 5 + textWidth(bgValStr), y: bsRow, text: '[+]', disabled: isMaxBg, label: 'увеличить зазор рамок', onActivate: () => stepBoxGap(1) },
       // Navigation actions
-      { id: 'fm-reload', type: 'button', x: col2X, y: relRow, text: '[перезапуск UI]', label: 'перезапуск UI', onActivate: () => { state.modal = null; reloadApp(); } },
+
       {
         id: 'fm-splash',
         type: 'button',

@@ -6,12 +6,13 @@ import {
   formatDateTimeFull,
   formatSelfUpdateStatus,
   isDesktopOutdated,
+  isWebUiOutdated,
   latestDesktopVersion,
 } from './formatters.js';
 import { actionButton } from './ui-actions.js';
 import { pluginThumbnail } from './plugin-thumbnails.js?v=clients1';
 import { CLIENT_AGENT_PROMPT } from './clients-store.js';
-import { CLIENT_SDK_VERSION, OFFICIAL_CLIENT_VERSION } from '../sdk/version.js';
+import { CLIENT_SDK_VERSION, OFFICIAL_CLIENT_VERSION, WEB_REVISION } from '../sdk/version.js';
 
 export function buildClientsModal(ctx, m) {
   const {
@@ -22,6 +23,7 @@ export function buildClientsModal(ctx, m) {
     downloadMediaFile,
     clientsStore,
     copyTextToClipboard,
+    reloadApp,
   } = ctx;
 
   const cs = clientsStore?.state || { loading: false, catalog: [], drafts: [], official: null };
@@ -155,9 +157,21 @@ export function buildClientsModal(ctx, m) {
     });
     cy = first;
 
-    const headTitle = `Amadeus · v${officialVer}`;
+    const webOutdated = isWebUiOutdated(state, WEB_REVISION, OFFICIAL_CLIENT_VERSION);
+    const mobileVer =
+      typeof navigator !== 'undefined'
+        ? /\bAmadeus(?:Android|IOS)\/([\w.+-]+)/i.exec(navigator.userAgent || '')?.[1] || ''
+        : '';
+    const installedBase = isDesktop ? state.desktopVersion : mobileVer;
+    const headTitle = `Amadeus · v${installedBase || OFFICIAL_CLIENT_VERSION}/${WEB_REVISION}`;
     const statusTag = ' · активен';
-    const verStatusInline = desktopOutdated ? ' · есть обновление' : ' · установлена последняя версия';
+    const verStatusText = desktopOutdated
+      ? 'есть обновление сборки'
+      : webOutdated
+        ? 'нужно перезапустить UI'
+        : 'установлена последняя версия';
+    const verStatusColor = desktopOutdated || webOutdated ? PALETTE.amber : PALETTE.muted;
+    const verStatusInline = ' · ' + verStatusText;
     const fitsInline = textWidth(headTitle) + textWidth(statusTag) + textWidth(verStatusInline) <= infoW;
     scrollItems.push({
       id: 'cli-off-title',
@@ -168,9 +182,7 @@ export function buildClientsModal(ctx, m) {
       runs: [
         { text: fitText(headTitle, infoW, true), color: PALETTE.foreground, bold: true },
         { text: statusTag, color: PALETTE.positive },
-        ...(fitsInline
-          ? [{ text: verStatusInline, color: desktopOutdated ? PALETTE.amber : PALETTE.muted }]
-          : []),
+        ...(fitsInline ? [{ text: verStatusInline, color: verStatusColor }] : []),
       ],
     });
 
@@ -181,13 +193,12 @@ export function buildClientsModal(ctx, m) {
         x: infoX,
         y: cy++,
         width: infoW,
-        text: fitText(desktopOutdated ? 'есть обновление' : 'установлена последняя версия', infoW, true),
-        color: desktopOutdated ? PALETTE.amber : PALETTE.muted,
+        text: fitText(verStatusText, infoW, true),
+        color: verStatusColor,
       });
     }
 
-    const metaBits = [`официальный клиент`, `sdk v${sdkVer}`];
-    if (isDesktop && desktopCurrent) metaBits.push(`сборка пк ${desktopCurrent}`);
+    const metaBits = [`официальный клиент`, `веб v${OFFICIAL_CLIENT_VERSION}/${WEB_REVISION}`, `sdk v${sdkVer}`];
     scrollItems.push({
       id: 'cli-off-meta',
       type: 'text',
@@ -216,22 +227,53 @@ export function buildClientsModal(ctx, m) {
       });
     }
 
-    if (canSelfUpdate && (desktopOutdated || m.focusOfficial)) {
-      box.dividers.push(cy++ - top);
-      addButtonRow(
-        [
-          {
-            id: 'upd-auto',
-            text: fitText(upd.busy ? '[обновление…]' : '[↑ обновить и перезапустить]', cardInnerW, true),
-            intent: 'success',
-            disabled: Boolean(upd.busy),
-            label: 'скачать обновление, заменить приложение и перезапустить Amadeus',
-            onActivate: runSelfUpdate,
-          },
+    if (webOutdated) {
+      const nextRev = Number(state.webLatestRevision || 0);
+      const nextVer = String(state.webLatestVersion || '').trim();
+      const fromLbl = `v${OFFICIAL_CLIENT_VERSION}/${WEB_REVISION}`;
+      const toLbl = nextVer && nextRev ? `v${nextVer}/${nextRev}` : nextRev ? `/${nextRev}` : `v${nextVer}`;
+      scrollItems.push({
+        id: 'cli-off-web-upd',
+        type: 'rich',
+        x: 2,
+        y: cy++,
+        width: cardInnerW,
+        runs: [
+          { text: 'интерфейс: ', color: PALETTE.muted },
+          { text: fromLbl, color: PALETTE.amber },
+          { text: ' → новый: ', color: PALETTE.muted },
+          { text: toLbl, color: PALETTE.positive, bold: true },
         ],
-        2,
-        cardInnerW
-      );
+      });
+    }
+
+    const offActionBtns = [];
+    if (canSelfUpdate && (desktopOutdated || m.focusOfficial)) {
+      offActionBtns.push({
+        id: 'upd-auto',
+        text: fitText(upd.busy ? '[обновление…]' : '[↑ обновить и перезапустить]', cardInnerW, true),
+        intent: 'success',
+        disabled: Boolean(upd.busy),
+        label: 'скачать обновление, заменить приложение и перезапустить Amadeus',
+        onActivate: runSelfUpdate,
+      });
+    }
+    if (typeof reloadApp === 'function') {
+      offActionBtns.push({
+        id: 'cli-reload-ui',
+        text: fitText(webOutdated ? '[↻ перезапустить UI]' : '[перезапуск UI]', cardInnerW, true),
+        intent: webOutdated ? 'success' : undefined,
+        disabled: Boolean(upd.busy),
+        label: 'перезапустить UI Amadeus',
+        onActivate: () => {
+          state.modal = null;
+          reloadApp();
+        },
+      });
+    }
+    if (offActionBtns.length) {
+      box.dividers.push(cy++ - top);
+      addButtonRow(offActionBtns, 2, cardInnerW);
     }
 
     if (upd.error) {

@@ -292,6 +292,28 @@ export function isDesktopOutdated(state, isNative) {
   return compareSemver(current, latest) < 0;
 }
 
+export function parseWebReleaseInfo(source) {
+  const txt = String(source || '');
+  const revMatch = txt.match(/WEB_REVISION\s*=\s*(\d+)/);
+  const verMatch = txt.match(/OFFICIAL_CLIENT_VERSION\s*=\s*["']([^"']+)["']/);
+  return {
+    revision: revMatch ? parseInt(revMatch[1], 10) : 0,
+    version: verMatch ? verMatch[1].trim() : '',
+  };
+}
+
+export function isWebUiOutdated(state, currentRevision, currentVersion = '') {
+  const latestRev = Number(state?.webLatestRevision || 0);
+  if (latestRev > 0 && Number(currentRevision || 0) > 0 && latestRev > Number(currentRevision)) {
+    return true;
+  }
+  const latestVer = String(state?.webLatestVersion || '').trim();
+  if (latestVer && currentVersion && compareSemver(latestVer, currentVersion) > 0) {
+    return true;
+  }
+  return false;
+}
+
 export function detectDesktopPlatform(state) {
   const p = String(state.platform || '').toLowerCase();
   if (p.includes('darwin') || p.includes('mac')) {

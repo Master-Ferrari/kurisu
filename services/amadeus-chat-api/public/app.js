@@ -67,6 +67,8 @@ import {
   isDesktopOutdated,
   latestDesktopVersion,
   parseDesktopReleaseVersion,
+  parseWebReleaseInfo,
+  isWebUiOutdated,
   resolveSidebarMetaColumns,
   sessionIndicator,
   sortSidebarSessions,
@@ -104,7 +106,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.59';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.60';
 import {
   OFFICIAL_CLIENT_VERSION,
   createApiClient,
@@ -1130,7 +1132,7 @@ function showNotice(msg, ms = 3600) {
 function openClientsModal(opts = {}) {
   state.modal = { kind: 'clients', ...opts };
   draw();
-  if (state.authed) void clientsStore.refresh();
+  if (state.authed) { void clientsStore.refresh(); void checkWebRelease(true); void checkDesktopRelease(true); }
 }
 const approvalClient = getApprovalClient();
 const approvalApi = (action, body = {}, signal) => api('/app/api/pc-approvals/' + action, {
@@ -2049,7 +2051,7 @@ function buildTitlebarItems() {
   const updateLabel = '[обновить]';
   const version = displayClientVersion(isDesktop);
   const versionBtnText = version ? '[v' + version + ']' : '';
-  const hasAnyClientUpd = Boolean(clientsStore?.hasAnyClientUpdate?.());
+  const hasAnyClientUpd = Boolean(clientsStore?.hasAnyClientUpdate?.()) || isWebUiOutdated(state, WEB_REVISION, OFFICIAL_CLIENT_VERSION);
   const brandPrefix = 'Amadeus · ';
   const brand = versionBtnText ? brandPrefix + versionBtnText : 'Amadeus';
   const brandW = textWidth(brand);
@@ -3065,11 +3067,55 @@ async function checkDesktopRelease(force = false) {
   }
 }
 
+let lastWebReleaseCheck = 0;
+let webReleaseCheckInFlight = false;
+async function checkWebRelease(force = false) {
+  const now = Date.now();
+  if (webReleaseCheckInFlight) return;
+  if (!force && now - lastWebReleaseCheck < 30_000) return;
+  webReleaseCheckInFlight = true;
+  lastWebReleaseCheck = now;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 6000);
+  try {
+    const res = await fetch('/app/sdk/version.js?t=' + now, {
+      credentials: 'same-origin',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    if (!res.ok) return;
+    const info = parseWebReleaseInfo(await res.text());
+    const wasOutdated = isWebUiOutdated(state, WEB_REVISION, OFFICIAL_CLIENT_VERSION);
+    let changed = false;
+    if (info.revision > Number(state.webLatestRevision || 0)) {
+      state.webLatestRevision = info.revision;
+      changed = true;
+    }
+    if (info.version && compareSemver(info.version, state.webLatestVersion || '') > 0) {
+      state.webLatestVersion = info.version;
+      changed = true;
+    }
+    if (changed && isWebUiOutdated(state, WEB_REVISION, OFFICIAL_CLIENT_VERSION)) {
+      if (!wasOutdated) {
+        const tag = state.webLatestRevision ? '/' + state.webLatestRevision : 'v' + state.webLatestVersion;
+        showNotice(`доступно обновление UI (${tag}) — нажми на версию в шапке`, 6000);
+      }
+      draw();
+    }
+  } catch {
+    // ignore transient network errors
+  } finally {
+    clearTimeout(timeout);
+    webReleaseCheckInFlight = false;
+  }
+}
+
 function checkConnection() {
   if (document.hidden && !getNative()) return;
   const interval = document.hidden ? 5 * 60_000 : 12_000;
   if (Date.now() - lastMeCheck >= interval) refreshMe();
   void checkDesktopRelease();
+  void checkWebRelease();
 }
 setInterval(() => {
   checkConnection();
@@ -9480,6 +9526,7 @@ function onWindowActivated() {
   scheduleReflowBurst();
   silentAutoRefreshIfStale();
   void checkDesktopRelease();
+  void checkWebRelease();
   // Let the activating click finish moving focus before restoring the caret.
   requestAnimationFrame(focusComposerOnActivation);
 }

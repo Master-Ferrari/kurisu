@@ -14,6 +14,7 @@ import {
 } from "./clients-registry.mjs";
 import { createAmadeusClient, OFFICIAL_CLIENT_VERSION } from "./public/sdk/amadeus-client.js";
 import { buildUnifiedClientRows, hasClientUpdate } from "./public/modules/clients-store.js";
+import { isWebUiOutdated, parseWebReleaseInfo } from "./public/modules/formatters.js";
 import { PC_MCP_SCRIPT, resolveExecutionWorkspace } from "./sandbox.mjs";
 import { createChatApiServer } from "./server.mjs";
 
@@ -169,6 +170,12 @@ test("SDK transport client and clients-store helpers work cleanly", async () => 
   assert.equal(rows.catalogRows[0].hasUpdate, true);
   assert.equal(rows.catalogRows[0].behindOfficial, true);
   assert.equal(hasClientUpdate(rows.catalogRows[0], { version: "1.2.0", sha256: "bbb" }), false);
+
+  const parsedWeb = parseWebReleaseInfo('export const OFFICIAL_CLIENT_VERSION = "3.11.11";\nexport const WEB_REVISION = 412;\n');
+  assert.deepEqual(parsedWeb, { revision: 412, version: "3.11.11" });
+  assert.equal(isWebUiOutdated({ webLatestRevision: 411, webLatestVersion: "3.11.11" }, 411, "3.11.11"), false);
+  assert.equal(isWebUiOutdated({ webLatestRevision: 412, webLatestVersion: "3.11.11" }, 411, "3.11.11"), true);
+  assert.equal(isWebUiOutdated({ webLatestRevision: 411, webLatestVersion: "3.11.12" }, 411, "3.11.11"), true);
 });
 
 test("Core HTTP routes, hosted client HTML injection, and built-in clients MCP work end-to-end", async (t) => {
