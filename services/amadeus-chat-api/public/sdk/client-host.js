@@ -153,7 +153,7 @@
       .name { color: #eee2ee; font-weight: 600; }
       .meta { color: #9b83ad; font-size: 12px; }
       .upd { color: #8be9a8; font-size: 12px; }
-      .lag { color: #f1c27d; font-size: 12px; }
+      .lag { color: #ff6b98; }
       .desc { color: #d5c5e0; font-size: 12px; white-space: pre-wrap; line-height: 1.45; }
       .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 2px; }
       button.btn {
@@ -197,7 +197,7 @@
       badgeEl = document.createElement("button");
       badgeEl.type = "button";
       badgeEl.className = "badge";
-      badgeEl.title = "клиенты и обновления Amadeus (Ctrl+Shift+Alt+0)";
+      badgeEl.title = "клиент Amadeus: Ctrl+Shift+Alt+0 · откат в официальный: Ctrl+Shift+Alt+Backspace";
       badgeEl.addEventListener("click", () => void openClientsModal());
       root.appendChild(badgeEl);
     }
@@ -273,7 +273,7 @@
     hdr.className = "hdr";
     const title = document.createElement("div");
     title.className = "hdr-title";
-    title.textContent = "клиенты и обновления Amadeus";
+    title.textContent = "клиент Amadeus";
     const hdrActions = document.createElement("div");
     hdrActions.className = "hdr-actions";
 
@@ -295,6 +295,7 @@
         }
       })
     );
+    hdrActions.appendChild(btn("перезапуск UI", () => window.location.reload()));
     hdrActions.appendChild(btn("обновить список", () => void renderBody()));
     hdrActions.appendChild(btn("×", closeModal));
     hdr.append(title, hdrActions);
@@ -336,6 +337,11 @@
       const offActions = document.createElement("div");
       offActions.className = "actions";
       offActions.appendChild(btn("переключиться на официальный", switchToOfficial, { positive: true }));
+      const hkHint = document.createElement("span");
+      hkHint.className = "meta";
+      hkHint.style.alignSelf = "center";
+      hkHint.textContent = "хоткей отката: Ctrl+Shift+Alt+Backspace";
+      offActions.appendChild(hkHint);
       offCard.append(offTop, offActions);
       body.appendChild(offCard);
 
@@ -350,6 +356,9 @@
             (inst && inst.sha256 && inst.sha256 !== item.sha256) ||
               (isCurrent && meta.sha256 && meta.sha256 !== item.sha256)
           );
+        const behindOfficial = Boolean(
+          item.targetCoreVersion && compareSemver(officialVer, item.targetCoreVersion) > 0
+        );
         const head = document.createElement("div");
         head.className = "card-head";
         if (item.icon && /^data:image\/(png|jpeg|webp);base64,/i.test(item.icon)) {
@@ -363,11 +372,23 @@
         headBody.className = "card-head-body";
         const top = document.createElement("div");
         top.className = "card-top";
+        const nameSpan = document.createElement("span");
+        nameSpan.className = "name";
+        nameSpan.textContent = `${item.name} · v${item.version}`;
+        const metaSpan = document.createElement("span");
+        metaSpan.className = "meta";
         const statusParts = [];
         if (isCurrent) statusParts.push("активен");
         if (source === "draft") statusParts.push("черновик");
         if (item.authorName) statusParts.push(item.authorName);
-        top.innerHTML = `<span class="name">${item.name} · v${item.version}</span><span class="meta">${statusParts.join(" · ")}</span>`;
+        if (statusParts.length) {
+          metaSpan.appendChild(document.createTextNode(`${statusParts.join(" · ")} · `));
+        }
+        const baseSpan = document.createElement("span");
+        if (behindOfficial) baseSpan.className = "lag";
+        baseSpan.textContent = `база v${item.targetCoreVersion || officialVer}`;
+        metaSpan.appendChild(baseSpan);
+        top.append(nameSpan, metaSpan);
         headBody.appendChild(top);
         const kindEl = document.createElement("div");
         kindEl.className = "meta";
@@ -382,13 +403,6 @@
           updLine.className = "upd";
           updLine.textContent = `текущая: v${curVer} → новая: v${item.version}`;
           card.appendChild(updLine);
-        }
-
-        if (item.targetCoreVersion && compareSemver(officialVer, item.targetCoreVersion) > 0) {
-          const lag = document.createElement("div");
-          lag.className = "lag";
-          lag.textContent = `собрано под v${item.targetCoreVersion} · актуальная база v${officialVer}`;
-          card.appendChild(lag);
         }
 
         if (item.description) {
@@ -531,16 +545,34 @@
   window.addEventListener("unhandledrejection", (ev) => {
     if (!isReady) showRecovery(ev?.reason?.message || ev?.reason || "unhandled rejection");
   });
-  window.addEventListener("keydown", (ev) => {
-    if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.altKey && ev.code === "Digit0") {
-      ev.preventDefault();
-      void openClientsModal();
-    }
-  });
+  window.addEventListener(
+    "keydown",
+    (ev) => {
+      if (!(ev.ctrlKey || ev.metaKey) || !ev.shiftKey || !ev.altKey) return;
+      if (ev.code === "Backspace") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        ev.stopImmediatePropagation();
+        switchToOfficial();
+        return;
+      }
+      if (ev.code === "Digit0") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        ev.stopImmediatePropagation();
+        void openClientsModal();
+      }
+    },
+    true
+  );
 
   window.AmadeusClientHost = Object.freeze({
     client: meta,
     prompt: CLIENT_AGENT_PROMPT,
+    hotkeys: Object.freeze({
+      openClientsModal: "Ctrl+Shift+Alt+0",
+      switchToOfficial: "Ctrl+Shift+Alt+Backspace",
+    }),
     ready() {
       isReady = true;
       if (recoveryEl) {

@@ -125,6 +125,8 @@ export function buildClientsModal(ctx, m) {
     if (buttons.length) cy++;
   }
 
+  const webOutdated = isWebUiOutdated(state, WEB_REVISION, OFFICIAL_CLIENT_VERSION);
+
   // --- Card 1: Official Amadeus client & native shell update ---
   const compactCard = cardInnerW < 42;
   const thumbW = compactCard ? (cardInnerW < 28 ? 6 : 10) : 14;
@@ -157,7 +159,6 @@ export function buildClientsModal(ctx, m) {
     });
     cy = first;
 
-    const webOutdated = isWebUiOutdated(state, WEB_REVISION, OFFICIAL_CLIENT_VERSION);
     const mobileVer =
       typeof navigator !== 'undefined'
         ? /\bAmadeus(?:Android|IOS)\/([\w.+-]+)/i.exec(navigator.userAgent || '')?.[1] || ''
@@ -247,33 +248,22 @@ export function buildClientsModal(ctx, m) {
       });
     }
 
-    const offActionBtns = [];
     if (canSelfUpdate && (desktopOutdated || m.focusOfficial)) {
-      offActionBtns.push({
-        id: 'upd-auto',
-        text: fitText(upd.busy ? '[обновление…]' : '[↑ обновить и перезапустить]', cardInnerW, true),
-        intent: 'success',
-        disabled: Boolean(upd.busy),
-        label: 'скачать обновление, заменить приложение и перезапустить Amadeus',
-        onActivate: runSelfUpdate,
-      });
-    }
-    if (typeof reloadApp === 'function') {
-      offActionBtns.push({
-        id: 'cli-reload-ui',
-        text: fitText(webOutdated ? '[↻ перезапустить UI]' : '[перезапуск UI]', cardInnerW, true),
-        intent: webOutdated ? 'success' : undefined,
-        disabled: Boolean(upd.busy),
-        label: 'перезапустить UI Amadeus',
-        onActivate: () => {
-          state.modal = null;
-          reloadApp();
-        },
-      });
-    }
-    if (offActionBtns.length) {
       box.dividers.push(cy++ - top);
-      addButtonRow(offActionBtns, 2, cardInnerW);
+      addButtonRow(
+        [
+          {
+            id: 'upd-auto',
+            text: fitText(upd.busy ? '[обновление…]' : '[↑ обновить и перезапустить]', cardInnerW, true),
+            intent: 'success',
+            disabled: Boolean(upd.busy),
+            label: 'скачать обновление, заменить приложение и перезапустить Amadeus',
+            onActivate: runSelfUpdate,
+          },
+        ],
+        2,
+        cardInnerW
+      );
     }
 
     if (upd.error) {
@@ -384,15 +374,33 @@ export function buildClientsModal(ctx, m) {
 
     const dateStr = formatDateTimeFull(row.updatedAt);
     const kindLabel = row.kind === 'standalone' ? 'вид: глобальный реворк' : 'вид: на базе официального';
-    const meta = [row.authorName || '—', dateStr, `база v${row.targetCoreVersion || officialVer}`].join(' · ');
+    const baseText = `база v${row.targetCoreVersion || officialVer}`;
+    const baseColor = row.behindOfficial ? PALETTE.negative : PALETTE.muted;
+    const prefixText = [row.authorName || '—', dateStr].filter(Boolean).join(' · ');
+    const sep = prefixText ? ' · ' : '';
+    const baseW = textWidth(baseText);
+    const sepW = textWidth(sep);
+    let metaRuns;
+    if (prefixText && textWidth(prefixText) + sepW + baseW <= infoW) {
+      metaRuns = [
+        { text: `${prefixText}${sep}`, color: PALETTE.muted },
+        { text: baseText, color: baseColor },
+      ];
+    } else if (prefixText && infoW - sepW - baseW >= 6) {
+      metaRuns = [
+        { text: `${fitText(prefixText, infoW - sepW - baseW, true)}${sep}`, color: PALETTE.muted },
+        { text: baseText, color: baseColor },
+      ];
+    } else {
+      metaRuns = [{ text: fitText(baseText, infoW, true), color: baseColor }];
+    }
     scrollItems.push({
       id: `cli-meta-${key}`,
-      type: 'text',
+      type: 'rich',
       x: infoX,
       y: cy++,
       width: infoW,
-      text: fitText(meta, infoW, true),
-      color: PALETTE.muted,
+      runs: metaRuns,
     });
 
     scrollItems.push({
@@ -424,18 +432,6 @@ export function buildClientsModal(ctx, m) {
       });
     }
 
-    if (row.behindOfficial) {
-      scrollItems.push({
-        id: `cli-lag-${key}`,
-        type: 'text',
-        x: 2,
-        y: cy++,
-        width: cardInnerW,
-        text: fitText(`собран под v${row.targetCoreVersion} · можно обновить через MCP clients до v${officialVer}`, cardInnerW, true),
-        color: PALETTE.dim,
-      });
-    }
-
     if (!expanded && row.description) {
       scrollItems.push({
         id: `cli-prev-${key}`,
@@ -456,7 +452,7 @@ export function buildClientsModal(ctx, m) {
     if (pending) {
       const promptText =
         pending.action === 'activate'
-          ? `переключиться на клиент «${row.name}»? вернуться в Amadeus можно через версию в шапке или Ctrl+Shift+Alt+0.`
+          ? `переключиться на клиент «${row.name}»? быстрый откат в Amadeus: Ctrl+Shift+Alt+Backspace · витрина: Ctrl+Shift+Alt+0.`
           : pending.action === 'publish'
             ? `опубликовать «${row.name}» v${row.version} в общей витрине клиентов?`
             : pending.action === 'unpublish'
@@ -678,7 +674,7 @@ export function buildClientsModal(ctx, m) {
   const footDivY = h - 3;
   const scrollH = Math.max(4, footDivY - 3);
 
-  // Modal header buttons: [↻] [×]
+  // Modal header buttons: [перезапуск UI] [↻] [×]
   const closeTxt = '[×]';
   const refBtn = actionButton('refresh', {
     id: 'cli-refresh',
@@ -692,7 +688,36 @@ export function buildClientsModal(ctx, m) {
   refBtn.x = refX;
   refBtn.buttonSurface = 'header';
   refBtn.label = 'обновить список клиентов';
-  const titleW = Math.max(8, refX - 3);
+
+  const titleText = 'клиент Amadeus';
+  let reloadBtn = null;
+  let rightEdge = refX;
+  if (typeof reloadApp === 'function') {
+    const fullReloadTxt = '[перезапуск UI]';
+    const shortReloadTxt = '[↻ UI]';
+    const availForReload = refX - 4 - textWidth(titleText);
+    const reloadTxt = textWidth(fullReloadTxt) <= availForReload ? fullReloadTxt : shortReloadTxt;
+    const reloadX = refX - 1 - textWidth(reloadTxt);
+    if (reloadX >= 11) {
+      reloadBtn = {
+        id: 'cli-reload-ui',
+        type: 'button',
+        x: reloadX,
+        y: 1,
+        text: reloadTxt,
+        intent: webOutdated ? 'success' : undefined,
+        disabled: Boolean(upd.busy),
+        buttonSurface: 'header',
+        label: 'перезапустить UI Amadeus',
+        onActivate: () => {
+          state.modal = null;
+          reloadApp();
+        },
+      };
+      rightEdge = reloadX;
+    }
+  }
+  const titleW = Math.max(8, rightEdge - 3);
 
   // Bottom centered prompt button
   const copied = state.copiedCodeKey === 'client-prompt';
@@ -717,9 +742,10 @@ export function buildClientsModal(ctx, m) {
       x: 2,
       y: 1,
       width: titleW,
-      text: fitText('клиенты и обновления Amadeus', titleW, true),
+      text: fitText(titleText, titleW, true),
       color: PALETTE.foreground,
     },
+    ...(reloadBtn ? [reloadBtn] : []),
     refBtn,
     {
       id: 'cli-close',
@@ -728,7 +754,7 @@ export function buildClientsModal(ctx, m) {
       y: 1,
       text: closeTxt,
       buttonSurface: 'header',
-      label: 'закрыть окно клиентов',
+      label: 'закрыть окно клиента',
       onActivate: () => {
         if (state.selfUpdate?.busy) return;
         state.modal = null;
@@ -780,7 +806,7 @@ export function buildClientsModal(ctx, m) {
     y,
     width: w,
     height: h,
-    label: 'клиенты и обновления Amadeus',
+    label: 'клиент Amadeus',
     onDismiss: () => {
       if (state.selfUpdate?.busy) return;
       state.modal = null;

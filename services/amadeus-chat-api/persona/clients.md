@@ -121,8 +121,12 @@ Core автоматически подключает `/app/sdk/client-host.js` �
 - `AmadeusClientHost.hideFloatingBadge()` — скрывает дефолтный плавающий бейдж в углу экрана, если ты уже сделал свою кнопку версии в шапке.
 - `AmadeusClientHost.switchToOfficial()` — мгновенный возврат в официальный клиент `/app/?client=default`.
 - `AmadeusClientHost.client` — метаданные текущего клиента (`id`, `name`, `version`, `targetCoreVersion`, `officialVersion`, `source`, `sha256`).
+- `AmadeusClientHost.hotkeys` — встроенные глобальные хоткеи хоста (`{ openClientsModal: "Ctrl+Shift+Alt+0", switchToOfficial: "Ctrl+Shift+Alt+Backspace" }`).
 
-Горячая клавиша `Ctrl+Shift+Alt+0` (или `Cmd+Shift+Alt+0`) и адрес `/app/?safe=1` всегда позволяют вернуться в официальный Amadeus, даже если клиент завис.
+Глобальные горячие клавиши встроены в `client-host.js` в фазе захвата (capture) и работают во **всех** альтернативных клиентах автоматически (реализовывать их отдельно не нужно):
+- `Ctrl+Shift+Alt+Backspace` (или `Cmd+Shift+Alt+Backspace` на macOS) — мгновенный откат в официальный клиент Amadeus (`/app/?client=default`);
+- `Ctrl+Shift+Alt+0` (или `Cmd+Shift+Alt+0`) — открыть окно `клиент Amadeus` с витриной и переключением;
+- адрес `/app/?safe=1` — аварийный запуск официального Amadeus в безопасном режиме.
 
 ---
 
