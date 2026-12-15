@@ -93,6 +93,16 @@ export class AgyProcessQueue {
             closed = waitForClose(proc).then(exit => { proc = null; return exit; });
             return proc;
           },
+          async stop() {
+            slot.keepAliveUntil = 0;
+            if (!proc) return;
+            const current = proc;
+            const done = closed;
+            const timer = setTimeout(() => current.kill("SIGKILL"), 2000);
+            timer.unref?.();
+            current.kill("SIGTERM");
+            try { await done; } finally { clearTimeout(timer); }
+          },
           get closed() { return closed; },
           keepAliveUntil: 0,
         };

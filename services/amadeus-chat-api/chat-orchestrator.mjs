@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { createQueuedTurns } from "./queued-turns.mjs";
+import { mergeDiffEntries } from "./diff-utils.mjs";
 import {
   extractMarkdownMediaRefs,
   stripMediaDirectives,
@@ -654,6 +655,7 @@ export function createChatOrchestrator(opts) {
       status: "streaming",
     });
 
+    const MAX_MCP_RELOADS = 3;
     const initialContextUsed = Number(session.contextUsed || 0);
     const liveRun = {
       runId,
@@ -677,6 +679,15 @@ export function createChatOrchestrator(opts) {
       execCount: 0,
       agentHopDepth: Math.max(0, Number(agentHopDepth) || 0),
       agentChain: Array.isArray(agentChain) ? [...agentChain] : [session.key],
+      pendingMcpReload: [],
+      mcpReloadCount: 0,
+      abortRequested: false,
+      restartingMcp: false,
+      scheduleMcpReload(name) {
+        if (compact || this.abortRequested || this.mcpReloadCount >= MAX_MCP_RELOADS) return false;
+        if (name && !this.pendingMcpReload.includes(name)) this.pendingMcpReload.push(name);
+        return true;
+      },
     };
     activeRuns.set(session.key, liveRun);
     settlingRuns += 1;
@@ -716,14 +727,15 @@ export function createChatOrchestrator(opts) {
       let compactBefore = session.contextUsed;
       let compactUsage = null;
       try {
-        const hasPc = workspaceItems(session.workspace).some(item => item.mode === "pc");
+        async function refreshTurnWorkspace(forceResolve = false) {
+          const hasPc = workspaceItems(session.workspace).some(item => item.mode === "pc");
         const [numberedDevices, sessionMcps] = await Promise.all([
           hasPc && opts.getNumberedDevices ? opts.getNumberedDevices(ownerStr).catch(() => []) : null,
           session.mcps?.length && pcWorkspaceProxy?.resolveSessionMcps
             ? pcWorkspaceProxy.resolveSessionMcps(ownerStr, session.mcps, session.key).catch(() => null)
             : null,
         ]);
-        if (numberedDevices || sessionMcps?.active?.length || sessionMcps?.offline?.length) {
+        if (forceResolve || numberedDevices || sessionMcps?.active?.length || sessionMcps?.offline?.length) {
           workspaceEnv = resolveExecutionWorkspace({
             session, userBase, pcWorkspaceProxy, pcApiUrl: opts.pcApiUrl,
             isAdmin: adminService.isAdmin(ownerStr), allowVm: hasVmAccess(ownerStr),
@@ -747,18 +759,59 @@ export function createChatOrchestrator(opts) {
               [name, description, label, connected]);
           }
         }
+        }
+        await refreshTurnWorkspace(false);
         let introWords = "";
         if (!compact && session.readIntroWords && session.projectId && db.beginProjectVisit(session.key, session.projectId)) {
           introWords = opts.projectsStore.getForOwner(session.projectId, ownerStr)?.introWords || "";
         }
-        const result = await engine.runTurn({
+        let lastPromptContext = db.getPromptContext(session.key);
+        const mergedTools = [];
+        const mergedExecs = [];
+        let mergedDiffs = [];
+        const mergedGeneratedPaths = [];
+        let hasReceived = false;
+        const mergedReceived = new Map();
+        const mergeTools = (base, extra) => {
+          const out = [...base];
+          for (const t of extra || []) {
+            if (t && !out.includes(t)) out.push(t);
+          }
+          return out;
+        };
+
+        let result = null;
+        let nextText = introWords ? `${introWords}\n\n${promptTextForEngine}` : promptTextForEngine;
+        let nextAttachments = engineAttachments;
+
+        for (let pass = 0; ; pass++) {
+          if (pass > 0) {
+            session = db.getSession(session.key, ownerStr) || session;
+            if (liveRun.abortRequested || reservation?.controller?.signal?.aborted) {
+              result = { ...(result || {}), status: "aborted", text: "" };
+              liveRun.restartingMcp = false;
+              break;
+            }
+            await refreshTurnWorkspace(true);
+            if (liveRun.abortRequested || reservation?.controller?.signal?.aborted) {
+              result = { ...(result || {}), status: "aborted", text: "" };
+              liveRun.restartingMcp = false;
+              break;
+            }
+          }
+
+          liveRun.restartingMcp = false;
+          const passResult = await engine.runTurn({
           session,
-          text: introWords ? `${introWords}\n\n${promptTextForEngine}` : promptTextForEngine,
+          text: nextText,
           compact,
-          attachments: engineAttachments,
-          recentMessages: recentMessagesPrior,
-          previousPromptContext: db.getPromptContext(session.key),
-          onPromptContext: (promptContext) => db.updateMessage(assistantPlaceholder.entryId, { promptContext }),
+          attachments: nextAttachments,
+          recentMessages: pass === 0 ? recentMessagesPrior : [],
+          previousPromptContext: lastPromptContext,
+          onPromptContext: (promptContext) => {
+            lastPromptContext = promptContext;
+            db.updateMessage(assistantPlaceholder.entryId, { promptContext });
+          },
           promptTemplates: db.getPromptTemplates(ownerStr),
           workspaceEnv,
           onThreadReady: ({ engineThreadId, engineCwd }) => {
@@ -864,7 +917,10 @@ export function createChatOrchestrator(opts) {
           },
           onCheckpoint: ({ text: cpText, tools, execs, diffs }) => {
             if (compact) return;
-            if (Array.isArray(execs)) liveRun.execCount = execs.length;
+            execs = Array.isArray(execs) ? [...mergedExecs, ...execs] : mergedExecs;
+            liveRun.execCount = execs.length;
+            tools = mergeTools(mergedTools, tools);
+            diffs = mergeDiffEntries([...mergedDiffs, ...(Array.isArray(diffs) ? diffs : [])]);
             db.updateMessage(assistantPlaceholder.entryId, {
               text: cpText,
               tools,
@@ -873,6 +929,78 @@ export function createChatOrchestrator(opts) {
             });
           },
         }, reservation);
+
+          if (passResult.engineThreadId && passResult.engineThreadId !== session.engineThreadId) {
+            session =
+              db.patchSession(session.key, ownerStr, {
+                engineThreadId: passResult.engineThreadId,
+                touchUpdatedAt: false,
+              }) || session;
+          }
+          for (const t of passResult.tools || []) {
+            if (t && !mergedTools.includes(t)) mergedTools.push(t);
+          }
+          if (Array.isArray(passResult.execs) && passResult.execs.length) {
+            mergedExecs.push(...passResult.execs);
+          }
+          if (Array.isArray(passResult.diffs) && passResult.diffs.length) {
+            mergedDiffs = mergeDiffEntries([...mergedDiffs, ...passResult.diffs]);
+          }
+          if (Array.isArray(passResult.generatedPaths) && passResult.generatedPaths.length) {
+            mergedGeneratedPaths.push(...passResult.generatedPaths);
+          }
+          if (passResult.received instanceof Map) {
+            hasReceived = true;
+            for (const [k, v] of passResult.received.entries()) {
+              mergedReceived.set(k, v);
+            }
+          }
+
+          result = {
+            ...passResult,
+            tools: mergedTools,
+            execs: mergedExecs,
+            diffs: mergedDiffs,
+            generatedPaths: mergedGeneratedPaths,
+            ...(hasReceived ? { received: mergedReceived } : {}),
+          };
+
+          if (
+            !compact &&
+            passResult.status === "complete" &&
+            liveRun.pendingMcpReload.length > 0 &&
+            liveRun.mcpReloadCount < MAX_MCP_RELOADS &&
+            !liveRun.abortRequested &&
+            !reservation?.controller?.signal?.aborted
+          ) {
+            const reloadedNames = liveRun.pendingMcpReload.splice(0);
+            liveRun.mcpReloadCount += 1;
+            liveRun.restartingMcp = true;
+            liveRun.text = "";
+            liveRun.status = `перезапуск с mcp: ${reloadedNames.join(", ")}…`;
+            db.updateMessage(assistantPlaceholder.entryId, {
+              text: "",
+              tools: mergedTools,
+              execs: mergedExecs,
+              diffs: mergedDiffs,
+            });
+            eventBus.broadcast(ownerStr, "chat", {
+              sessionKey: session.key,
+              runId,
+              state: "delta",
+              message: "",
+            });
+            eventBus.broadcast(ownerStr, "status", {
+              sessionKey: session.key,
+              runId,
+              text: liveRun.status,
+            });
+            nextText = `[Система: MCP ${reloadedNames.join(", ")} подключены к этому диалогу и их инструменты теперь доступны. Продолжи выполнение последнего запроса пользователя без повторного приветствия.]`;
+            nextAttachments = [];
+            continue;
+          }
+          break;
+        }
 
         const { cleanText, files, artifacts, mediaEntries } = compact
           ? { cleanText: "", files: [], artifacts: [], mediaEntries: [] }
@@ -1297,7 +1425,11 @@ export function createChatOrchestrator(opts) {
         try { ac.abort(); } catch {}
       }
     }
-    if (run) return getEngine(sess).abortTurn(sess.key);
+    if (run) {
+      run.abortRequested = true;
+      const stopped = await getEngine(sess).abortTurn(sess.key);
+      return stopped || Boolean(run.restartingMcp);
+    }
     if (expectedId) return false;
     const [first] = queuedTurns.list(sess.key, owner);
     return first ? queuedTurns.change(sess.key, owner, first.id, "cancel") : false;

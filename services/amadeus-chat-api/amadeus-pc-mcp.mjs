@@ -1750,7 +1750,7 @@ const ACTIVE_TOOLS = ONLY_CLIENTS
         },
         {
           name: "request_mcp",
-          description: "Ask the user to connect an available MCP server by name to this chat until removed. Tools load on the next turn. Use source for duplicate names. Use list_mcps to refresh. Respect denials.",
+          description: "Ask the user to connect an available MCP server by name to this chat until removed. When approved, finish the current step briefly without asking the user to reply — Amadeus automatically restarts the turn with the new tools loaded. Use source for duplicate names. Use list_mcps to refresh. Respect denials.",
           annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
           inputSchema: {
             type: "object", required: ["name"], additionalProperties: false,

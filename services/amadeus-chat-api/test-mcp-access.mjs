@@ -7,6 +7,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createChatApiServer } from './server.mjs';
+import { AgyProcessQueue } from './agy-process-queue.mjs';
 import { buildMcpModal } from './public/modules/mcp-modal.js';
 import { syncDescriptions } from './public/modules/mcp-description-sync.js';
 import { formatPromptText, resolveExecutionWorkspace } from './sandbox.mjs';
@@ -167,6 +168,7 @@ test('request_mcp via stdio, approval sheet and next workspace, even with PC aut
   assert.equal(first.kind, 'mcp');
   assert.equal(first.onceOnly, true);
   assert.match(first.command, /docs.*work.*до отключения/);
+  assert.doesNotMatch(first.command, /со следующего хода/);
   const sheet = buildPaneSheet({ kind: 'approval', prompt: first, width: 50, height: 22, PALETTE: {} });
   assert.equal(sheet.items.find(i => i.id === 'ap-once').text, '[подключить]');
   assert.ok(!sheet.items.some(i => i.id === 'ap-auto'));
@@ -227,3 +229,259 @@ test('MCP consent is bound to the owner, source, live turn and originating windo
   }
   assert.equal(session.mcps[0].bindingId, 'plugin:notes');
 });
+
+test('request_mcp automatically restarts the active turn with newly connected MCPs', { timeout: 15000 }, async t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'amadeus-mcp-reload-'));
+  const internalKey = 'r'.repeat(48);
+  const calls = [];
+  let api;
+  const mockCodexEngine = {
+    name: 'codex',
+    isAvailable: () => true,
+    listModels: async () => [],
+    abortTurn: async () => false,
+    runTurn: async (opts) => {
+      const pass = calls.length;
+      calls.push({
+        pass,
+        text: opts.text,
+        threadId: opts.session.engineThreadId,
+        mcpUser: (opts.workspaceEnv?.mcpUser || []).map(m => m.name),
+        mcpCatalog: opts.workspaceEnv?.mcpCatalog || [],
+        previousPromptContext: opts.previousPromptContext,
+      });
+      opts.onThreadReady?.({ engineThreadId: 'thread-reload-1', engineCwd: opts.workspaceEnv.cwd });
+      opts.onPromptContext?.({
+        threadId: 'thread-reload-1',
+        workspaceHint: opts.workspaceEnv.workspaceHint,
+        workspaceKey: JSON.stringify(opts.session.workspace || null),
+        senderPc: opts.workspaceEnv.senderPc || '',
+        mcpCatalog: JSON.stringify(opts.workspaceEnv.mcpCatalog || []),
+      });
+      if (pass === 0) {
+        opts.onTool?.('read');
+        opts.onDelta?.('Подключаю plugins…');
+        const reqPromise = fetch(
+          opts.workspaceEnv.mcpAmadeus.envMap.AMADEUS_LEGACY_API_URL,
+          {
+            method: 'POST',
+            headers: {
+              authorization: 'Bearer ' + opts.workspaceEnv.mcpAmadeus.envMap.AMADEUS_LEGACY_TOKEN,
+              'content-type': 'application/json',
+            },
+            body: JSON.stringify({ action: 'request_mcp', name: 'plugins', reason: 'обновить плагин' }),
+          }
+        ).then(r => r.json());
+        let pendingPrompt = null;
+        for (let i = 0; i < 100; ++i) {
+          const res = await fetch(base + '/app/api/pc-approvals/pending', {
+            method: 'POST',
+            headers: { 'x-amadeus-internal-key': internalKey, 'x-amadeus-owner': owner, 'content-type': 'application/json' },
+            body: JSON.stringify({ client }),
+          }).then(r => r.json());
+          if (res.prompts?.length) { pendingPrompt = res.prompts[0]; break; }
+          await delay(10);
+        }
+        assert.ok(pendingPrompt, 'expected MCP approval prompt');
+        assert.doesNotMatch(pendingPrompt.command, /со следующего хода/);
+        await fetch(base + '/app/api/pc-approvals/answer', {
+          method: 'POST',
+          headers: { 'x-amadeus-internal-key': internalKey, 'x-amadeus-owner': owner, 'content-type': 'application/json' },
+          body: JSON.stringify({ client, id: pendingPrompt.id, decision: 'once' }),
+        });
+        const reply = await reqPromise;
+        assert.equal(reply.ok, true);
+        assert.equal(reply.autoRestart, true);
+        assert.equal(reply.availableFrom, 'auto_restart');
+        assert.match(reply.instruction, /автоматически перезапустит/);
+        return {
+          status: 'complete',
+          text: 'Подключаю plugins…',
+          engineThreadId: 'thread-reload-1',
+          tools: ['read', 'request_mcp'],
+          execs: [],
+          diffs: [],
+          generatedPaths: [],
+        };
+      }
+      opts.onTool?.('read_plugin_guide');
+      opts.onDelta?.('Плагин обновлён!');
+      return {
+        status: 'complete',
+        text: 'Плагин обновлён!',
+        engineThreadId: 'thread-reload-1',
+        tools: ['read_plugin_guide'],
+        execs: [],
+        diffs: [],
+        generatedPaths: [],
+      };
+    },
+  };
+  api = createChatApiServer({
+    internalKey,
+    dbPath: path.join(dir, 'test.db'),
+    openclawDir: dir,
+    vmOpts: { userBase: dir },
+    enableTelegramPoller: false,
+    codexEngine: mockCodexEngine,
+    pilot: async () => ({ devices: [] }),
+  });
+  t.after(async () => {
+    api.shutdown();
+    api.server.closeAllConnections();
+    await new Promise(resolve => api.server.close(resolve));
+    rmSync(dir, { recursive: true, force: true });
+  });
+  await new Promise(resolve => api.server.listen(0, '127.0.0.1', resolve));
+  const base = 'http://127.0.0.1:' + api.server.address().port;
+  const { key } = api.db.createSession(owner, { engine: 'codex', readOnly: false });
+
+  const started = await api.chatOrchestrator.startTurn({
+    sessionKey: key,
+    owner,
+    text: 'обнови плагин',
+    approvalClient: client,
+  });
+  const saved = await started.completionPromise;
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[0].mcpUser, []);
+  assert.deepEqual(calls[1].mcpUser, ['plugins']);
+  assert.equal(calls[1].threadId, 'thread-reload-1');
+  assert.equal(calls[1].previousPromptContext?.threadId, 'thread-reload-1');
+  assert.match(calls[1].text, /plugins/);
+  assert.equal(calls[1].mcpCatalog.find(row => row[0] === 'plugins')?.[3], true);
+
+  assert.equal(saved.status, 'complete');
+  assert.equal(saved.text, 'Плагин обновлён!');
+  assert.deepEqual(saved.tools, ['read', 'request_mcp', 'read_plugin_guide']);
+  const msgs = api.db.listMessages(key);
+  assert.equal(msgs.length, 2);
+  assert.equal(msgs[0].role, 'user');
+  assert.equal(msgs[1].role, 'assistant');
+  assert.equal(msgs[1].text, 'Плагин обновлён!');
+});
+
+test('AgyProcessQueue slot.stop cleanly replaces a running child in the same slot and AGY turns reuse the reservation on MCP reload', { timeout: 15000 }, async t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'amadeus-agy-slot-'));
+  const queue = new AgyProcessQueue(path.join(dir, 'agy.lock'), 1);
+  t.after(async () => {
+    await queue.shutdown();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const exitCode = await queue.submit(async slot => {
+    slot.spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)']);
+    slot.keepAliveUntil = Date.now() + 60_000;
+    await slot.stop();
+    assert.equal(slot.keepAliveUntil, 0);
+    slot.spawn(process.execPath, ['-e', 'process.exit(0)']);
+    const res = await slot.closed;
+    return res.code;
+  });
+  assert.equal(exitCode, 0);
+
+  const internalKey = 's'.repeat(48);
+  const reservations = [];
+  let api;
+  const mockAgyEngine = {
+    name: 'agy',
+    maxConcurrency: 1,
+    isAvailable: () => true,
+    listModels: async () => [],
+    abortTurn: async () => false,
+    reserveTurn(controller, work) {
+      const slot = { id: 'reserved-slot-1', async stop() {} };
+      return Promise.resolve(work({ slot, controller }));
+    },
+    runTurn: async (opts, reservation) => {
+      reservations.push({ pass: reservations.length, slotId: reservation?.slot?.id, mcpUser: (opts.workspaceEnv?.mcpUser || []).map(m => m.name) });
+      opts.onThreadReady?.({ engineThreadId: 'agy-thread-1', engineCwd: opts.workspaceEnv.cwd });
+      if (reservations.length === 1) {
+        const run = api.chatOrchestrator.getActiveRun(opts.session.key);
+        api.db.patchSession(opts.session.key, owner, { mcps: [{ name: 'plugins', builtin: true }] });
+        assert.equal(run.scheduleMcpReload('plugins'), true);
+        return { status: 'complete', text: '', engineThreadId: 'agy-thread-1', tools: ['request_mcp'], execs: [], diffs: [], generatedPaths: [] };
+      }
+      return { status: 'complete', text: 'Готово в AGY', engineThreadId: 'agy-thread-1', tools: ['read_plugin_guide'], execs: [], diffs: [], generatedPaths: [] };
+    },
+  };
+  api = createChatApiServer({
+    internalKey,
+    dbPath: path.join(dir, 'test.db'),
+    openclawDir: dir,
+    vmOpts: { userBase: dir },
+    enableTelegramPoller: false,
+    agyEngine: mockAgyEngine,
+    baseOwner: owner,
+    openclawConfig: { channels: { telegram: { allowFrom: [owner] } } },
+    pilot: async () => ({ devices: [] }),
+  });
+  t.after(async () => {
+    api.shutdown();
+    api.server.closeAllConnections();
+    await new Promise(resolve => api.server.close(resolve));
+  });
+  const { key } = api.db.createSession(owner, { engine: 'agy', readOnly: false });
+  const started = await api.chatOrchestrator.startTurn({ sessionKey: key, owner, text: 'сделай плагин', approvalClient: client });
+  const saved = await started.completionPromise;
+  assert.equal(saved.text, 'Готово в AGY');
+  assert.equal(reservations.length, 2);
+  assert.equal(reservations[0].slotId, 'reserved-slot-1');
+  assert.equal(reservations[1].slotId, 'reserved-slot-1');
+  assert.deepEqual(reservations[0].mcpUser, []);
+  assert.deepEqual(reservations[1].mcpUser, ['plugins']);
+});
+
+test('MCP auto-restart stops at the reload cap and respects abortTurn', { timeout: 15000 }, async t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'amadeus-mcp-cap-'));
+  const internalKey = 'c'.repeat(48);
+  let passes = 0;
+  let fourthScheduled = null;
+  let api;
+  const mockCodexEngine = {
+    name: 'codex',
+    isAvailable: () => true,
+    listModels: async () => [],
+    abortTurn: async () => true,
+    runTurn: async (opts) => {
+      passes += 1;
+      const run = api.chatOrchestrator.getActiveRun(opts.session.key);
+      if (opts.session.title === 'abort-case') {
+        assert.equal(run.scheduleMcpReload('plugins'), true);
+        await api.chatOrchestrator.abortTurn(opts.session.key, owner);
+        return { status: 'complete', text: 'прервано', engineThreadId: 't-abort', tools: [], execs: [], diffs: [], generatedPaths: [] };
+      }
+      const scheduled = run.scheduleMcpReload(`mcp-${passes}`);
+      if (passes === 4) fourthScheduled = scheduled;
+      return { status: 'complete', text: `pass-${passes}`, engineThreadId: 't-cap', tools: [], execs: [], diffs: [], generatedPaths: [] };
+    },
+  };
+  api = createChatApiServer({
+    internalKey,
+    dbPath: path.join(dir, 'test.db'),
+    openclawDir: dir,
+    vmOpts: { userBase: dir },
+    enableTelegramPoller: false,
+    codexEngine: mockCodexEngine,
+    pilot: async () => ({ devices: [] }),
+  });
+  t.after(async () => {
+    api.shutdown();
+    api.server.closeAllConnections();
+    await new Promise(resolve => api.server.close(resolve));
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const capSess = api.db.createSession(owner, { engine: 'codex', title: 'cap-case' });
+  const capTurn = await api.chatOrchestrator.startTurn({ sessionKey: capSess.key, owner, text: 'go', approvalClient: client });
+  const capResult = await capTurn.completionPromise;
+  assert.equal(passes, 4);
+  assert.equal(fourthScheduled, false);
+  assert.equal(capResult.text, 'pass-4');
+
+  passes = 0;
+  const abortSess = api.db.createSession(owner, { engine: 'codex', title: 'abort-case' });
+  const abortTurn = await api.chatOrchestrator.startTurn({ sessionKey: abortSess.key, owner, text: 'go', approvalClient: client });
+  await abortTurn.completionPromise;
+  assert.equal(passes, 1);
+});
+

@@ -894,6 +894,7 @@ export function createAgyEngine({
   }) {
     const ownerStr = String(session.owner);
     onStatus?.("запуск среды agy…");
+    await slot.stop?.();
     const models = await refreshModels(slot);
     const variantId = resolveVariantModelId(session.model, session.thinkingLevel, models);
     const client = await startClient(slot, ownerStr, workspaceEnv.extraBindDirs, { unsandboxed: Boolean(workspaceEnv.unsandboxed) });

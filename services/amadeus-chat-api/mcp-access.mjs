@@ -61,9 +61,15 @@ export function createMcpAccess({ db, pcWorkspaceProxy, pluginMcps, pcApprovals,
     if (choices.length > 1) return { ...failure("Уточни source для этого MCP"), choices: choices.map(describe) };
     const [item] = choices;
     const info = describe(item);
-    const success = alreadyConnected => ({
+    const success = (alreadyConnected, autoRestart = false) => ({
       ok: true, ...info, connected: true, alreadyConnected, scope: "chat",
-      ...(!alreadyConnected && { availableFrom: "next_turn" }),
+      ...(!alreadyConnected && {
+        autoRestart,
+        availableFrom: autoRestart ? "auto_restart" : "next_turn",
+        ...(autoRestart && {
+          instruction: "MCP подключён. Заверши текущий шаг без просьб написать «продолжай» — Amadeus автоматически перезапустит этот ход с новыми инструментами.",
+        }),
+      }),
     });
     if (selected.some(m => matches(m, item))) return success(true);
     if (!run.mcpApprovalClient && !run.approvalClient) return failure("Для подтверждения нужен запрос из окна Amadeus");
@@ -72,7 +78,7 @@ export function createMcpAccess({ db, pcWorkspaceProxy, pluginMcps, pcApprovals,
     const reason = typeof body.reason === "string" ? display(body.reason).slice(0, 180) : "";
     const label = item.builtin || item.bindingId.startsWith("plugin:") ? info.label : info.label + " · " + info.source;
     const command = "подключить " + name + " · " + label +
-      " к этому диалогу со следующего хода до отключения?" + (reason ? " цель запроса — " + reason : "");
+      " к этому диалогу до отключения?" + (reason ? " цель запроса — " + reason : "");
     const answer = await pcApprovals.requestMcp(run, name, command, signal);
     if (answer.decision !== "once") {
       return { ...failure("Доступ не выдан. Не повторяй запрос без указания пользователя."), reason: answer.reason || "denied" };
@@ -89,6 +95,9 @@ export function createMcpAccess({ db, pcWorkspaceProxy, pluginMcps, pcApprovals,
     if (mcps.length === existing.length) return failure("В диалоге уже выбрано 32 MCP");
     const updated = db.patchSession(sessionKey, owner, { mcps, touchUpdatedAt: false });
     eventBus.broadcast(owner, "sessions", { action: "mcps", sessionKey, mcps: updated.mcps });
-    return success(false);
+    const autoRestart = typeof run.scheduleMcpReload === "function"
+      ? Boolean(run.scheduleMcpReload(info.name))
+      : false;
+    return success(false, autoRestart);
   };
 }
