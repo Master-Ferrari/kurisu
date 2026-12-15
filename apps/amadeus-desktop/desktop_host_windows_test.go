@@ -80,7 +80,7 @@ func TestDesktopTwoWindows(t *testing.T) {
 	}
 	call(first, DesktopRequest{Op: "poll", Enabled: true})
 	answer := make(chan string, 1)
-	go func() { answer <- h.approve("fixture", "folder", "test") }()
+	go func() { answer <- h.approve("fixture", "folder", "test", "0123456789abcdef0123456789abcdef") }()
 	waitPrompt := func(l *desktopLink) string {
 		t.Helper()
 		deadline := time.Now().Add(3 * time.Second)
@@ -94,6 +94,9 @@ func TestDesktopTwoWindows(t *testing.T) {
 		return ""
 	}
 	id := waitPrompt(first)
+	if id != "0123456789abcdef0123456789abcdef" {
+		t.Fatal("operation ID lost")
+	}
 	if call(second, DesktopRequest{Op: "answer", ID: id, Value: "once"}).OK {
 		t.Fatal("wrong window answered")
 	}

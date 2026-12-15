@@ -79,8 +79,8 @@ func NewApp() (*App, error) {
 				runtime.EventsEmit(app.ctx, "amadeus:folder", st)
 			}
 		},
-		func(deviceId, root, command string) string {
-			return app.requestUserApproval(deviceId, root, command)
+		func(deviceId, root, command, operationID string) string {
+			return app.requestUserApproval(deviceId, root, command, operationID)
 		},
 	)
 	app.localConsole = newLocalConsoleManager(
@@ -271,7 +271,7 @@ func (a *App) consumeSSEOnce(ctx context.Context) error {
 	return scanner.Err()
 }
 
-const appVersion = "2.8.5"
+const appVersion = "2.9.5"
 
 func (a *App) GetAppVersion() string {
 	return appVersion
@@ -707,13 +707,13 @@ func (a *App) OpenInExplorer(rawTarget string) error {
 	return openPathInFileManager(candidate)
 }
 
-func (a *App) requestUserApproval(deviceId, root, command string) string {
+func (a *App) requestUserApproval(deviceId, root, command, operationID string) string {
 	if a.ctx == nil {
 		return "unavailable"
 	}
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
-	id := hex.EncodeToString(b)
+	id := approvalPromptID(operationID, hex.EncodeToString(b))
 	prompt := &pendingPcApproval{decision: make(chan string), done: make(chan struct{})}
 
 	a.approvalMu.Lock()

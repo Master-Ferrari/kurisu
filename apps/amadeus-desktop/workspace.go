@@ -81,10 +81,21 @@ type workspaceManager struct {
 	consoleCancel     context.CancelFunc
 	mcp               *mcpManager
 	onStatus          func(FolderStatus)
-	onApprove         func(deviceId, root, command string) string // returns "once", "session", or "deny"
+	onApprove         func(deviceId, root, command, operationID string) string // returns "once", "session", or "deny"
 }
 
-func newWorkspaceManager(onStatus func(FolderStatus), onApprove func(deviceId, root, command string) string) *workspaceManager {
+// The UI already echoes the native prompt ID. Keep 16 hex digits for legacy
+// tunnels and use the server's 32-digit correlation ID for new requests.
+func approvalPromptID(operationID, fallback string) string {
+	if len(operationID) == 32 {
+		if _, err := hex.DecodeString(operationID); err == nil {
+			return operationID
+		}
+	}
+	return fallback
+}
+
+func newWorkspaceManager(onStatus func(FolderStatus), onApprove func(deviceId, root, command, operationID string) string) *workspaceManager {
 	return &workspaceManager{
 		shares:      make(map[string]*openShare),
 		shareBusy:   make(map[string]chan struct{}),
@@ -830,7 +841,7 @@ func (m *workspaceManager) runOnce(ctx context.Context, client *http.Client, cfg
 		list:    m.listShareIDs,
 	}
 
-	execForShare := func(newCh ssh.NewChannel, shareID, script string) {
+	execForShare := func(newCh ssh.NewChannel, shareID, script, operationID string) {
 		ch, chReqs, err := newCh.Accept()
 		if err != nil {
 			return
@@ -867,7 +878,7 @@ func (m *workspaceManager) runOnce(ctx context.Context, client *http.Client, cfg
 			allowed := autoOk
 			decision := "unavailable"
 			if !allowed && m.onApprove != nil {
-				decision = m.onApprove(sess.Device, targetDir, script)
+				decision = m.onApprove(sess.Device, targetDir, script, operationID)
 				if decision == "session" {
 					m.mu.Lock()
 					m.sessionApprove = true
@@ -952,18 +963,19 @@ func (m *workspaceManager) runOnce(ctx context.Context, client *http.Client, cfg
 			}()
 
 		case "amadeus-powershell":
-			execForShare(newCh, "", string(newCh.ExtraData()))
+			execForShare(newCh, "", string(newCh.ExtraData()), "")
 
 		case "amadeus-powershell-v2":
 			var req struct {
-				Share   string `json:"share"`
-				Command string `json:"command"`
+				Share       string `json:"share"`
+				Command     string `json:"command"`
+				OperationID string `json:"operationId,omitempty"`
 			}
 			if err := json.Unmarshal(newCh.ExtraData(), &req); err != nil || strings.TrimSpace(req.Command) == "" {
 				_ = newCh.Reject(ssh.Prohibited, "некорректная команда")
 				continue
 			}
-			execForShare(newCh, strings.TrimSpace(req.Share), req.Command)
+			execForShare(newCh, strings.TrimSpace(req.Share), req.Command, req.OperationID)
 
 		default:
 			_ = newCh.Reject(ssh.UnknownChannelType, "unsupported")

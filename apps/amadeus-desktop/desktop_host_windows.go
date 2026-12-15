@@ -202,13 +202,13 @@ func (w *desktopWindow) detach() {
 	}
 }
 
-func (h *desktopHost) approve(device, root, command string) string {
+func (h *desktopHost) approve(device, root, command, operationID string) string {
 	h.mu.Lock()
 	if h.current == nil {
 		h.mu.Unlock()
 		return "unavailable"
 	}
-	id := generateDeviceKey()[:16]
+	id := approvalPromptID(operationID, generateDeviceKey()[:16])
 	p := &desktopPrompt{owner: h.current, answer: make(chan string, 1), data: map[string]string{
 		"id": id, "deviceId": device, "root": root, "command": command,
 	}}
