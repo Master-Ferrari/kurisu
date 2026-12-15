@@ -63,7 +63,11 @@ test("node menu precedes engine, narrows models and blocks offline creation", as
     assert.equal(created[3].nodeId, "nd2");
     state.nodes = both;
     state.modal = { kind: "new-project", nodeId: "nd1", engine: "openclaw" };
+    assert.match(item("np-node").text, /nd1/);
+    state.nodes[1].name = "лёд";
+    assert.match(item("np-node").options[1].text, /лёд/);
     item("np-node").options[1].onActivate();
+    assert.match(item("np-node").text, /лёд/);
     assert.equal(item("np-engine").options.length, 1);
     assert.match(item("np-model").text, /remote/);
     assert.ok(item("np-node").y < item("np-engine").y ||
@@ -83,13 +87,13 @@ test("node menu precedes engine, narrows models and blocks offline creation", as
     const item = id => buildModalOverlay({ state, draw() {}, loadLimits(force) { loads.push([state.modal.nodeId, force]); } })
       .items.find(i => i.id === id);
     assert.equal(item("lm-node"), undefined);
-    state.nodes.push({ id: "nd2", online: false, engines: ["agy"] });
+    state.nodes.push({ id: "nd2", name: "sun", online: false, engines: ["agy"] });
     const picker = item("lm-node");
     assert.equal(picker.y, 0);
     assert.ok(picker.x > 0 && picker.x + picker.width < item("lm-ref").x);
     assert.match(picker.options[1].text, /недоступна/);
     picker.options[1].onActivate();
-    assert.match(item("lm-node").text, /nd2/);
+    assert.match(item("lm-node").text, /sun/);
     item("lm-ref").onActivate();
     assert.deepEqual(loads, [["nd2", undefined], ["nd2", true]]);
   }

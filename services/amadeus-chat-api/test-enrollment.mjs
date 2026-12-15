@@ -62,6 +62,14 @@ test("admin invitations, HTTPS bridge via relay, persistence, revocation and acc
     return data;
   };
   const access = (actor, body, status) => request(actor, "/admin/api/node-access", body, status);
+  const rename = (actor, id, name, status) => access(actor, { action: "rename", id, name }, status);
+  for (const name of ["", "ab", "abcd", "nd1", "a b", "юbc", "a-b", "🧡a", ["abc"], 123, undefined]) {
+    await rename(admin, "nd1", name, 400);
+  }
+  assert.equal((await rename(admin, "nd1", "КЁТ")).node.name, "кёт");
+  assert.equal((await rename(admin, "nd1", "кёт")).node.name, "кёт");
+  assert.equal((await rename(admin, "nd1", null)).node.name, undefined);
+  assert.equal((await rename(admin, "nd1", "Sun")).node.name, "sun");
   const baseGrant = { action: "grant", id: "nd1", target: guest, engine: "codex", enabled: true };
   assert.equal((await access(admin, { action: "list" })).nodes[0].delegated, false);
   await access(otherAdmin, baseGrant, 403);
@@ -70,6 +78,8 @@ test("admin invitations, HTTPS bridge via relay, persistence, revocation and acc
   await access(admin, baseGrant);
   assert.deepEqual(app.nodes.lookup(guest, "nd1").engines, ["codex"]);
   await access(admin, { action: "delegate", id: "nd1", enabled: true });
+  await rename(otherAdmin, "nd1", "sky", 403);
+  await rename(otherAdmin, "nd1", null, 403);
   await access(otherAdmin, { ...baseGrant, enabled: false });
   await access(admin, { action: "delegate", id: "nd1", enabled: false });
   await access(otherAdmin, baseGrant, 403);
@@ -141,6 +151,16 @@ test("admin invitations, HTTPS bridge via relay, persistence, revocation and acc
   assert.throws(() => app.nodes.resolve({ ...route, engine: "codex" }), /недоступен/);
   await access(owner, delegate);
   await access(admin, { ...delegate, enabled: false }, 403);
+  await rename(admin, "nd2", "sky", 403);
+  await rename(guest, "nd2", "sky", 403);
+  await rename(owner, "nd2", "ЛЁД");
+  await rename(owner, "nd2", "SUN", 409);
+  assert.equal((await access(admin, { action: "get", id: "nd2" })).node.name, "лёд");
+  assert.equal((await manage("list")).nodes[0].name, "лёд");
+  assert.deepEqual((await request(guest, "/app/api/nodes")).nodes,
+    [{ id: "nd2", name: "лёд", online: true, engines: ["agy"] }]);
+  assert.ok(app.nodes.resolve(route));
+  assert.throws(() => app.nodes.resolve({ ...route, nodeId: "лёд" }), /нет доступа/);
   await access(admin, { ...grant, enabled: false });
   assert.throws(() => app.nodes.resolve(route), /нет доступа/);
   await access(owner, { ...delegate, enabled: false });
@@ -158,6 +178,8 @@ test("admin invitations, HTTPS bridge via relay, persistence, revocation and acc
   const next = await manage("issue");
   assert.equal(next.nodes[0].id, "nd4");
   assert.equal((await pair(next.invitation, key)).status, 200);
+  // An offline owner can reuse a name released by permanent revocation.
+  await rename(owner, "nd4", "лёд");
   await access(owner, { ...delegate, id: "nd4" });
   await access(owner, { ...grant, id: "nd4" });
   // First-generation Docker links remain usable by their owner only.
@@ -176,6 +198,8 @@ test("admin invitations, HTTPS bridge via relay, persistence, revocation and acc
   app = createChatApiServer(opts);
   assert.throws(() => app.nodes.lookup(owner, "nd2"));
   assert.equal(app.nodes.lookup(owner, "nd4").online, false);
+  assert.equal(app.nodes.lookup(guest, "nd4").name, "лёд");
+  assert.equal(app.nodes.lookup(admin, "nd1").name, "sun");
   assert.deepEqual(app.nodes.lookup(guest, "nd4").engines, ["agy"]);
   assert.equal(app.nodes.access.canManage(otherAdmin, "nd4"), true);
   app.nodes.enrollment.suspend(guest);
