@@ -663,9 +663,18 @@ function buildLoginItems() {
   return items;
 }
 
+// FrameMono centers a grid of at least 76 columns, even on phones.
+function visibleColumns() {
+  return Math.min(state.cols, Math.floor(window.innerWidth / cellMetrics.cellWidth));
+}
+
+function nodeWindowWidth(max) {
+  return Math.min(max, Math.max(30, visibleColumns() - 2));
+}
+
 function nodeOwnersModal(m) {
   const users = state.users.filter(u => u.allowed);
-  const w = Math.min(state.cols - 4, 64);
+  const w = nodeWindowWidth(64);
   const h = Math.min(state.rows - 4, Math.max(7, users.length + 6));
   return {
     id: 'modal-overlay', type: 'overlay', scrimTopRows: 1,
@@ -676,7 +685,7 @@ function nodeOwnersModal(m) {
       { id: 'no-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'ноды', color: PALETTE.muted },
       modalCloseBtn('no-close', w),
       { id: 'no-hint', type: 'text', x: 3, y: 2, width: w - 6, color: PALETTE.foreground,
-        text: users.length ? 'выбери аккаунт для управления нодами' : 'нет аккаунтов с доступом' },
+        text: users.length ? 'выбери аккаунт' : 'нет аккаунтов с доступом' },
       { id: 'no-users', type: 'scroll', x: 3, y: 4, width: w - 5, height: h - 6,
         label: 'аккаунты с доступом', contentRows: users.length,
         items: users.map((user, y) => ({
@@ -706,7 +715,7 @@ async function nodeAction(m, action, { id, user = m.user } = {}) {
 }
 
 function nodeModal(m) {
-  const w = Math.min(state.cols - 4, 72);
+  const w = nodeWindowWidth(72);
   const inner = w - 6;
   const count = Math.max(1, Math.min(7, state.rows - 11));
   const offset = m.offset || 0;
@@ -723,7 +732,7 @@ function nodeModal(m) {
     items.push({ id, type: 'button', x, y, text, onActivate, color: PALETTE.muted });
   const refresh = () => nodeAction(m, 'list');
   if (m.invitation) {
-    label('nd-hint', 2, m.nodes[0].id + ' · одноразовая ссылка на 15 мин');
+    label('nd-hint', 2, m.nodes[0].id + (inner < 40 ? ' · 15 мин' : ' · одноразовая ссылка на 15 мин'));
     lines.forEach((line, i) => label('nd-link-' + i, 4 + i, line, PALETTE.foreground));
     items.push(...modalFooterPair(w, h,
       { id: 'nd-done', text: '[готово]', onActivate: refresh },
@@ -1203,8 +1212,13 @@ function buildMainItems() {
   );
 
   // Toolbar controls on row 4
-  let tx = 2;
-  const addBtn = cols < 115 ? '[+ контакт ТГ]' : '[+ добавить контакт ТГ]';
+  const visible = visibleColumns();
+  const compact = visible < cols;
+  const addBtn = compact ? '[+ контакт]' : cols < 115 ? '[+ контакт ТГ]' : '[+ добавить контакт ТГ]';
+  const nodesBtn = '[ноды]';
+  const refBtn = visible < 35 ? '[↻]' : '[↻ обновить]';
+  const groupWidth = textWidth(addBtn) + textWidth(nodesBtn) + textWidth(refBtn) + 4;
+  let tx = compact ? Math.floor((cols - groupWidth) / 2) : 2;
   items.push({
     id: 'btn-add',
     type: 'button',
@@ -1220,7 +1234,6 @@ function buildMainItems() {
   });
   tx += textWidth(addBtn) + 2;
 
-  const nodesBtn = '[ноды]';
   items.push({
     id: 'btn-nodes', type: 'button', x: tx, y: 4, text: nodesBtn,
     color: PALETTE.positive, disabled: state.loading,
@@ -1228,13 +1241,13 @@ function buildMainItems() {
   });
   tx += textWidth(nodesBtn) + 2;
 
-  const refBtn = '[↻ обновить]';
   items.push({
     id: 'btn-ref',
     type: 'button',
     x: tx,
     y: 4,
     text: refBtn,
+    label: 'обновить список пользователей',
     onActivate: () => loadUsers().then(() => showNotice('данные обновлены')),
   });
   tx += textWidth(refBtn) + 3;
