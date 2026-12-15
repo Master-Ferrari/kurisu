@@ -271,7 +271,7 @@ func (a *App) consumeSSEOnce(ctx context.Context) error {
 	return scanner.Err()
 }
 
-const appVersion = "2.9.5"
+const appVersion = "3.9.6"
 
 func (a *App) GetAppVersion() string {
 	return appVersion
