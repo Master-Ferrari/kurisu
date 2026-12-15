@@ -50,8 +50,8 @@ export function createChatOrchestrator(opts) {
   let settlingRuns = 0;
   const hasVmAccess = (o) => Boolean(adminService?.getRights?.(o)?.exec);
 
-  function getEngine(engineName) {
-    return engineName === "agy" ? agyEngine : codexEngine;
+  function getEngine(session) {
+    return opts.nodes?.resolve(session) ?? (session.engine === "agy" ? agyEngine : codexEngine);
   }
 
   function getActiveRun(sessionKey) {
@@ -315,7 +315,7 @@ export function createChatOrchestrator(opts) {
     }
   }
 
-  function collectAssistantMedia(owner, session, rawText, diffs = [], generatedPaths = [], mounts) {
+  function collectAssistantMedia(owner, session, rawText, diffs = [], generatedPaths = [], mounts, received = null) {
     const stripped = stripMediaDirectives(String(rawText || ""));
     let cleanText = stripped.cleanText;
     const mdRefs = extractMarkdownMediaRefs(cleanText);
@@ -350,7 +350,8 @@ export function createChatOrchestrator(opts) {
     const resolvedMdImagePaths = new Set();
 
     for (const cand of candidates) {
-      const reg = stageGeneratedMediaFile(owner, session, cand.path, mounts, {
+      if (received && !received.has(cand.path)) continue;
+      const reg = stageGeneratedMediaFile(owner, session, received?.get(cand.path) || cand.path, mounts, {
         trustedEngineOutput: Boolean(cand.trustedEngineOutput),
       });
       if (!reg) continue;
@@ -441,7 +442,7 @@ export function createChatOrchestrator(opts) {
       const workspaceEnv = resolveExecutionWorkspace({
         session, userBase, pcWorkspaceProxy, pcApiUrl: opts.pcApiUrl, isAdmin: adminService.isAdmin(owner), allowVm: hasVmAccess(owner),
       });
-      const usage = await getEngine(session.engine).readContextUsage({ session, workspaceEnv }).catch(() => null);
+      const usage = await getEngine(session).readContextUsage({ session, workspaceEnv }).catch(() => null);
       const current = db.getSession(sessionKey, owner);
       if (!current || activeRuns.has(sessionKey) || current.engineThreadId !== session.engineThreadId ||
           current.model !== session.model || current.thinkingLevel !== session.thinkingLevel ||
@@ -483,8 +484,8 @@ export function createChatOrchestrator(opts) {
     start: beginTurn,
     describe: describeQueued,
     shouldReserve: (req) => {
-      const eng = req?.engine || db.getSession(req?.sessionKey, req?.owner)?.engine;
-      return eng === "agy" && Boolean(agyEngine?.reserveTurn);
+      const route = db.getSession(req.sessionKey, req.owner);
+      return route?.nodeId === "nd1" && route.engine === "agy" && Boolean(agyEngine?.reserveTurn);
     },
     notify: ({ owner, sessionKey }) => eventBus.broadcast(owner, "sessions", { action: "queue_changed", sessionKey }),
   });
@@ -495,6 +496,7 @@ export function createChatOrchestrator(opts) {
     if (!session) {
       throw Object.assign(new Error("Сессия не найдена"), { status: 404 });
     }
+    getEngine(session);
     const isAgy = session.engine === "agy";
     if (isAgy && !adminService.hasAgyAccess(owner)) {
       throw Object.assign(new Error("Нет доступа к движку AGY"), { status: 403 });
@@ -504,7 +506,7 @@ export function createChatOrchestrator(opts) {
     }
 
     const shouldQueueForDrain = draining;
-    const shouldQueueForAgy = isAgy && Boolean(agyEngine.reserveTurn);
+    const shouldQueueForAgy = isAgy && session.nodeId === "nd1" && Boolean(agyEngine.reserveTurn);
 
     if (!shouldQueueForDrain && !shouldQueueForAgy) {
       return beginTurn(request);
@@ -567,6 +569,8 @@ export function createChatOrchestrator(opts) {
     if (!session) {
       throw Object.assign(new Error("Сессия не найдена"), { status: 404 });
     }
+    const engine = getEngine(session);
+    opts.nodes?.checkWorkspace(session.nodeId, session.workspace);
     if (session.engine === "agy" && !adminService.hasAgyAccess(ownerStr)) {
       throw Object.assign(new Error("Нет доступа к движку AGY"), { status: 403 });
     }
@@ -666,6 +670,7 @@ export function createChatOrchestrator(opts) {
       clientId,
       owner: ownerStr,
       sessionKey: session.key,
+      nodeId: session.nodeId,
       engine: session.engine,
       assistantEntryId: assistantPlaceholder.entryId,
       startedAt: Date.now(),
@@ -710,7 +715,6 @@ export function createChatOrchestrator(opts) {
 
     // 2. Execute turn asynchronously in background
     const completionPromise = (async () => {
-      const engine = getEngine(session.engine);
       const promptTextForEngine =
         origin?.source === "agent"
           ? `[Сообщение от @kurisu из соседнего диалога${origin.sessionTitle ? ` «${origin.sessionTitle}»` : ""}${origin.chatRef ? ` (${origin.chatRef})` : ""}]\n\n${cleanUserText}`
@@ -880,7 +884,7 @@ export function createChatOrchestrator(opts) {
 
         const { cleanText, files, artifacts, mediaEntries } = compact
           ? { cleanText: "", files: [], artifacts: [], mediaEntries: [] }
-          : collectAssistantMedia(ownerStr, session, result.text, result.diffs, result.generatedPaths, workspaceEnv.mounts);
+          : collectAssistantMedia(ownerStr, session, result.text, result.diffs, result.generatedPaths, workspaceEnv.mounts, result.received);
 
         let finalText = cleanText.trim();
         if (compact) {
@@ -1085,15 +1089,15 @@ export function createChatOrchestrator(opts) {
   function wouldDeadlockAgySlots(callerKey, targetSession) {
     if (targetSession?.engine !== "agy") return false;
     if (activeRuns.has(targetSession.key)) return false;
-    const cap = getAgyConcurrencyLimit();
+    const cap = targetSession.nodeId === "nd1" ? getAgyConcurrencyLimit() : getEngine(targetSession).maxConcurrency;
     if (!Number.isFinite(cap)) return false;
     const blockedAgy = new Set();
     for (const [waiterKey, targets] of waitEdges.entries()) {
-      if (targets.size > 0 && activeRuns.get(waiterKey)?.engine === "agy") {
+      if (targets.size > 0 && activeRuns.get(waiterKey)?.engine === "agy" && activeRuns.get(waiterKey).nodeId === targetSession.nodeId) {
         blockedAgy.add(waiterKey);
       }
     }
-    if (callerKey && activeRuns.get(callerKey)?.engine === "agy") {
+    if (callerKey && activeRuns.get(callerKey)?.engine === "agy" && activeRuns.get(callerKey).nodeId === targetSession.nodeId) {
       blockedAgy.add(callerKey);
     }
     return blockedAgy.size >= cap;
@@ -1175,7 +1179,7 @@ export function createChatOrchestrator(opts) {
     }
 
     const callerRun = cleanCaller ? activeRuns.get(cleanCaller) : null;
-    const callerEngine = callerRun ? getEngine(callerRun.engine) : null;
+    const callerEngine = callerRun ? getEngine(callerRun) : null;
     function updateWaitStatus(state) {
       if (activeRuns.get(cleanCaller) !== callerRun) return;
       const count = state.titles.size;
@@ -1301,7 +1305,7 @@ export function createChatOrchestrator(opts) {
         try { ac.abort(); } catch {}
       }
     }
-    if (run) return getEngine(sess.engine).abortTurn(sess.key);
+    if (run) return getEngine(sess).abortTurn(sess.key);
     if (expectedId) return false;
     const [first] = queuedTurns.list(sess.key, owner);
     return first ? queuedTurns.change(sess.key, owner, first.id, "cancel") : false;
@@ -1310,7 +1314,7 @@ export function createChatOrchestrator(opts) {
   async function answerQuestion(sessionKey, owner, payload) {
     const sess = db.getSession(sessionKey, owner);
     if (!sess) throw Object.assign(new Error("Сессия не найдена"), { status: 404 });
-    const res = await getEngine(sess.engine).answerQuestion(sess.key, payload);
+    const res = await getEngine(sess).answerQuestion(sess.key, payload);
     const run = activeRuns.get(sess.key);
     if (run) run.pendingQuestion = null;
     return res;
@@ -1319,6 +1323,7 @@ export function createChatOrchestrator(opts) {
   async function forkSession(sessionKey, owner, { entryId, title }) {
     const source = db.getSession(sessionKey, owner);
     if (!source) throw Object.assign(new Error("Сессия не найдена"), { status: 404 });
+    const sourceEngine = getEngine(source);
     if (!source.capabilities.fork) {
       throw Object.assign(new Error("Этот движок не поддерживает ветвление истории"), {
         status: 400,
@@ -1332,6 +1337,7 @@ export function createChatOrchestrator(opts) {
       String(title || `${source.title} (ветка)`).trim().slice(0, 120) || "ветка";
     const created = db.createSession(owner, {
       engine: source.engine,
+      nodeId: source.nodeId,
       title: forkTitle,
       model: source.model,
       thinkingLevel: source.thinkingLevel,
@@ -1361,7 +1367,7 @@ export function createChatOrchestrator(opts) {
         isAdmin: adminService.isAdmin(owner),
         allowVm: hasVmAccess(owner),
       });
-      const forkedEngine = await codexEngine
+      const forkedEngine = await sourceEngine
         .forkSession({
           sourceSession: source,
           lastTurnId: copied.lastTurnId,
@@ -1388,6 +1394,7 @@ export function createChatOrchestrator(opts) {
   async function rewindSession(sessionKey, owner, { entryId }) {
     const sess = db.getSession(sessionKey, owner);
     if (!sess) throw Object.assign(new Error("Сессия не найдена"), { status: 404 });
+    const sessEngine = getEngine(sess);
     if (!sess.capabilities.rewind) {
       throw Object.assign(new Error("Откат сообщений отключён для этого движка"), {
         status: 400,
@@ -1411,7 +1418,7 @@ export function createChatOrchestrator(opts) {
         isAdmin: adminService.isAdmin(owner),
         allowVm: hasVmAccess(owner),
       });
-      const rev = await codexEngine
+      const rev = await sessEngine
         .rewindSession({
           session: sess,
           beforeTurnId: rewound.beforeTurnId,

@@ -290,6 +290,14 @@ export function createAmadeusDb({ dbPath }) {
   db.exec(`CREATE INDEX IF NOT EXISTS idx_messages_prompt_context ON messages(session_key, seq DESC)
     WHERE prompt_context_json IS NOT NULL`);
 
+  if (!db.prepare("PRAGMA table_info(sessions)").all().some(column => column.name === "node_id")) {
+    db.exec("ALTER TABLE sessions ADD COLUMN node_id TEXT NOT NULL DEFAULT 'nd1'");
+  }
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_sessions_node_thread ON sessions(owner,node_id,engine,engine_thread_id);
+    CREATE TRIGGER IF NOT EXISTS immutable_session_route BEFORE UPDATE OF engine,node_id ON sessions
+    WHEN NEW.engine <> OLD.engine OR NEW.node_id <> OLD.node_id
+    BEGIN SELECT RAISE(ABORT, 'immutable session route'); END`);
+
   if (!db.prepare("PRAGMA table_info(sessions)").all().some(column => column.name === "context_measured_at")) {
     db.exec("ALTER TABLE sessions ADD COLUMN context_measured_at INTEGER NOT NULL DEFAULT 0");
   }
@@ -452,6 +460,7 @@ export function createAmadeusDb({ dbPath }) {
       chatRef: shortId ? `amadeus://chat/${shortId}` : `amadeus://chat/${row.session_key}`,
       owner: row.owner,
       engine,
+      nodeId: row.node_id,
       // Keep UI `source` backwards-compatible (`'agy'` vs `'openclaw'` for cdx badge)
       source: engine === "agy" ? "agy" : "openclaw",
       // Empty storage distinguishes auto naming from a literal "новый диалог".
@@ -594,6 +603,7 @@ export function createAmadeusDb({ dbPath }) {
   function createSession(
     owner,
     {
+      nodeId = "nd1",
       engine = "codex",
       title = "",
       model = "",
@@ -629,14 +639,15 @@ export function createAmadeusDb({ dbPath }) {
 
     db.prepare(`
       INSERT INTO sessions (
-        session_key, owner, engine, title, model, thinking_level, project_id,
+        session_key, owner, node_id, engine, title, model, thinking_level, project_id,
         pinned, auto_approve, read_only, read_intro_words, unread, forked_from, workspace_json, mcps_json,
         engine_thread_id, engine_cwd, tg_thread_id, tg_mirror_enabled,
         created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       sessionKey,
       ownerStr,
+      nodeId,
       normEngine,
       cleanTitle,
       String(model || "").trim().slice(0, 120),
@@ -2099,17 +2110,17 @@ export function createAmadeusDb({ dbPath }) {
     return changed;
   }
 
-  function findSessionByEngineThreadId(owner, engineThreadId, engine = null) {
+  function findSessionByEngineThreadId(owner, engineThreadId, engine = null, nodeId = "nd1") {
     const ownerStr = String(owner || "");
     const tid = String(engineThreadId || "").trim();
     if (!ownerStr || !tid) return null;
     const row = engine
       ? db
-          .prepare("SELECT * FROM sessions WHERE owner = ? AND engine = ? AND engine_thread_id = ? LIMIT 1")
-          .get(ownerStr, engine, tid)
+          .prepare("SELECT * FROM sessions WHERE owner = ? AND engine = ? AND engine_thread_id = ? AND node_id = ? LIMIT 1")
+          .get(ownerStr, engine, tid, nodeId)
       : db
-          .prepare("SELECT * FROM sessions WHERE owner = ? AND engine_thread_id = ? LIMIT 1")
-          .get(ownerStr, tid);
+          .prepare("SELECT * FROM sessions WHERE owner = ? AND engine_thread_id = ? AND node_id = ? LIMIT 1")
+          .get(ownerStr, tid, nodeId);
     return row ? hydrateSession(row) : null;
   }
 

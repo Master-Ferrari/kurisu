@@ -1,3 +1,4 @@
+import { createNodeRegistry } from "./node-registry.mjs";
 import crypto from "node:crypto";
 import dns from "node:dns";
 import fs from "node:fs";
@@ -94,6 +95,7 @@ export function createChatApiServer({
   pilot = pilotCall,
   vmOpts = {},
   mediaOpts = {},
+  nodeConfig = null,
   codexEngine: customCodexEngine = null,
   agyEngine: customAgyEngine = null,
   mountsRoot = undefined,
@@ -245,6 +247,9 @@ export function createChatApiServer({
       onBackgroundUsage: (...args) => orchestratorRef?.handleBackgroundUsage(...args),
     });
 
+  const nodes = createNodeRegistry({ codexEngine, agyEngine, adminService, config: nodeConfig,
+    onTitle: (session, title) => orchestratorRef?.handleSuggestedTitle(session.owner, session.key, title),
+  });
   let serverRef = null;
   function getLocalPcApiUrl() {
     const addr = serverRef?.address?.();
@@ -255,6 +260,7 @@ export function createChatApiServer({
   const chatOrchestrator = createChatOrchestrator({
     db,
     projectsStore,
+    nodes,
     codexEngine,
     agyEngine,
     eventBus,
@@ -281,6 +287,7 @@ export function createChatApiServer({
   const telegramPoller = createTelegramPoller({
     db,
     chatOrchestrator,
+    nodes,
     codexEngine,
     agyEngine,
     adminService,
@@ -481,6 +488,7 @@ export function createChatApiServer({
           db,
           legacyReader,
           chatOrchestrator,
+          nodes,
           codexEngine,
           agyEngine,
           adminService,
@@ -551,6 +559,7 @@ export function createChatApiServer({
           agentId,
           openclawConfig,
           db,
+          nodes,
           codexEngine,
           agyEngine,
           adminService,
@@ -636,6 +645,7 @@ export function createChatApiServer({
           legacyReader,
           chatOrchestrator,
           telegramBridge,
+          nodes,
           codexEngine,
           agyEngine,
           adminService,
@@ -753,6 +763,7 @@ export function createChatApiServer({
     safeRestart.dispose();
     telegramPoller.stop?.();
     chatOrchestrator.queuedTurns.stop();
+    nodes.close();
     codexEngine.shutdownAll?.();
     agyEngine.shutdownAll?.();
     legacyReader.close();
@@ -760,7 +771,7 @@ export function createChatApiServer({
   };
   server.on("close", shutdown);
 
-  return { server, db, eventBus, chatOrchestrator, userLimits, pluginsRegistry, pcWorkspaceProxy, telegramPoller, safeRestart, shutdown };
+  return { server, nodes, db, eventBus, chatOrchestrator, userLimits, pluginsRegistry, pcWorkspaceProxy, telegramPoller, safeRestart, shutdown };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -780,6 +791,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
 
   let triggerSafeRestartExit = () => {};
   const { server, shutdown } = createChatApiServer({
+    nodeConfig: process.env.AMADEUS_NODES ? JSON.parse(fs.readFileSync(process.env.AMADEUS_NODES, "utf8")) : null,
     openclawConfig,
     openclawConfigPath: OPENCLAW_CONFIG_PATH,
     dbPath: path.join(dataDir, "amadeus.db"),

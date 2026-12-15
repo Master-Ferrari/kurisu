@@ -344,6 +344,7 @@ export async function handleDeviceAndMetaRoutes({
   owner,
   agentId,
   db,
+  nodes,
   codexEngine,
   agyEngine,
   adminService,
@@ -657,26 +658,35 @@ export async function handleDeviceAndMetaRoutes({
     return true;
   }
 
+  if (req.method === "GET" && pathname === "/app/api/nodes") {
+    sendJson(res, 200, { nodes: nodes.list(owner) });
+    return true;
+  }
+
   // GET /app/api/models
   if (req.method === "GET" && pathname === "/app/api/models") {
     const codexEnabled = adminService.hasCodexAccess ? adminService.hasCodexAccess(owner) : true;
-    const rawCodexModels = codexEnabled ? await codexEngine.listModels() : [];
+    const nodeId = urlObj.searchParams.get("nodeId") ?? "nd1";
+    const node = nodes.lookup(owner, nodeId);
+    const rawCodexModels = node.engines.includes("codex")
+      ? await nodes.models({ owner, nodeId, engine: "codex" }) : [];
     const codexModels = userLimits ? userLimits.filterModels(owner, "codex", rawCodexModels) : rawCodexModels;
     let allModels = [...codexModels];
     let agyAuthenticated = false;
     let agyModels = [];
-    if (adminService.hasAgyAccess(owner)) {
-      const rawAgyModels = await agyEngine.listModels();
+    if (node.engines.includes("agy")) {
+      const rawAgyModels = await nodes.models({ owner, nodeId, engine: "agy" });
       agyAuthenticated = rawAgyModels.length > 0;
       agyModels = userLimits ? userLimits.filterModels(owner, "agy", rawAgyModels) : rawAgyModels;
       allModels = [...allModels, ...agyModels];
     }
-    const defaultModel = codexEnabled
+    const defaultModel = node.engines.includes("codex")
       ? preferredModelId("codex", codexModels)
       : preferredModelId("agy", agyModels);
     sendJson(res, 200, {
       defaultModel,
-      codexEnabled,
+      nodeId,
+      codexEnabled: node.engines.includes("codex"),
       agyAuthenticated,
       models: allModels,
     });

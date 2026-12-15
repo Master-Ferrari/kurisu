@@ -45,17 +45,19 @@ async function resolveDialogModel(engine, model, caller, projectModel, engines, 
 }
 
 export async function createDialog({
-  owner, body, caller = null, db, projectsStore, adminService, userLimits = null, agyEngine, codexEngine,
+  nodes, owner, body, caller = null, db, projectsStore, adminService, userLimits = null, agyEngine, codexEngine,
   telegramBridge, eventBus, resolveRequestedWorkspace, legacyBranchKeys,
 }) {
   const projectId = String((body.projectId === undefined ? caller?.projectId : body.projectId) || "").trim();
   const project = projectId ? projectsStore.getForOwner(projectId, owner) : null;
   if (caller && projectId && !project) throw new Error("Проект не найден");
   const baseDefs = project ? project.defaults : projectsStore.getUngroupedDefaults(owner);
-  const codexAllowed = adminService.hasCodexAccess ? adminService.hasCodexAccess(owner) : true;
-  const agyAllowed = adminService.hasAgyAccess(owner);
+  const nodeId = body.nodeId ?? caller?.nodeId ?? "nd1";
+  const node = nodes?.lookup(owner, nodeId);
+  const codexAllowed = node ? node.engines.includes("codex") : (adminService.hasCodexAccess?.(owner) ?? true);
+  const agyAllowed = node ? node.engines.includes("agy") : adminService.hasAgyAccess(owner);
   const explicitEngineRaw = body.engine !== undefined && body.engine !== null ? String(body.engine).trim().toLowerCase() : "";
-  if (caller && explicitEngineRaw && !["codex", "agy", "openclaw"].includes(explicitEngineRaw)) {
+  if (explicitEngineRaw && !["codex", "agy", "openclaw"].includes(explicitEngineRaw)) {
     throw new Error("Неизвестный движок");
   }
   let requested = String(body.engine || caller?.engine || baseDefs?.engine || "").trim().toLowerCase();
@@ -74,6 +76,11 @@ export async function createDialog({
     throw Object.assign(new Error("нет доступа к движку codex"), { status: 403 });
   }
 
+  if (nodes) {
+    const adapter = nodes.resolve({ owner, nodeId, engine });
+    if (engine === "agy") agyEngine = adapter;
+    else codexEngine = adapter;
+  }
   const defaultModel = await resolveDialogModel(engine, body.model, caller, baseDefs?.model, { agyEngine, codexEngine }, { owner, userLimits });
   const isAdmin = adminService.isAdmin(owner);
   const allowVm = Boolean(adminService?.getRights?.(owner)?.exec);
@@ -94,6 +101,7 @@ export async function createDialog({
       ? await resolveRequestedWorkspace(body.workspace, { strictVm: false })
       : filterAllowedWorkspace(baseDefs?.workspace, { isAdmin, allowVm });
 
+  nodes?.checkWorkspace(nodeId, resolvedWorkspace);
   const resolvedMcps = Array.isArray(body.mcps)
     ? normalizeSessionMcps(body.mcps)
     : normalizeSessionMcps(baseDefs?.mcps);
@@ -117,7 +125,7 @@ export async function createDialog({
     throw Object.assign(new Error("родительский диалог не найден"), { status: 404 });
   }
   let session = db.createSession(owner, {
-    engine,
+    nodeId, engine,
     title: body.title,
     model: defaultModel,
     thinkingLevel,

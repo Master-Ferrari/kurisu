@@ -1470,6 +1470,17 @@ const ACTIVE_TOOLS = ONLY_PLUGINS
       ]
     : [...buildPcTools(), ...(LEGACY_API_URL && LEGACY_TOKEN ? INTER_CHAT_TOOLS : [])];
 
+if (ONLY_LEGACY && process.env.AMADEUS_CORE_FILES === "1") {
+  ACTIVE_TOOLS.push({
+    name: "core_files",
+    description: "Access the selected Amadeus Core folder. List directories or read/write UTF-8 text up to 512 KiB. Use relative paths. To replace a file supply the revision from read. Without revision write only creates.",
+    inputSchema: { type: "object", required: ["operation"], additionalProperties: false, properties: {
+      operation: { type: "string", enum: ["list", "read", "write"] },
+      file: { type: "string" }, text: { type: "string" }, revision: { type: "string" },
+    } },
+  });
+}
+
 if (ONLY_LEGACY && process.env.AMADEUS_CODEX_STEPS === "1") {
   ACTIVE_TOOLS.push({
     name: "update_steps",
@@ -1686,6 +1697,7 @@ rl.on("line", (line) => {
           payload = await callPluginNativeUploadBridge(args, { signal: reqAc.signal });
         } else if (
           name === "get_chat_info" ||
+          name === "core_files" ||
           name === "list_models" ||
           name === "list_plugins" ||
           name === "apply_plugin" ||

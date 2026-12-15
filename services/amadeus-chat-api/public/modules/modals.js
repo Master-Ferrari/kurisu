@@ -94,7 +94,7 @@ export function buildChatSettingsCardItems(
   const col1MaxW = compact ? Math.max(12, w - 6) : Math.max(12, col2X - col1X - 1);
 
   const isAgySess = s.source === 'agy' || s.engine === 'agy';
-  const eligibleModels = modelsForEngine(state.models, isAgySess ? 'agy' : 'codex');
+  const eligibleModels = modelsForEngine(s.nodeId && s.nodeId !== 'nd1' ? state.nodeModels?.[s.nodeId] : state.models, isAgySess ? 'agy' : 'codex');
   const curModelId = sessionModelId(s, state);
   const curModelShort = curModelId.includes('/') ? curModelId.split('/').pop() : curModelId;
   const modelLbl = `[модель:${fitText(curModelShort, 15, true)}]`;
@@ -291,7 +291,8 @@ export function buildChatSettingsCardItems(
   const id = (suffix) => `${idPrefix}-${suffix}`;
 
   const maxTitleW = Math.max(8, w - (showClose ? 10 : 6));
-  const boxTitle = fitText(String(title || ''), maxTitleW, true);
+  const route = s.nodeId ? s.nodeId + ' · ' + (isAgySess ? 'agy' : 'cdx') + ' · ' : '';
+  const boxTitle = fitText(route + String(title || ''), maxTitleW, true);
 
   const items = [
     {
@@ -2058,9 +2059,14 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
   }
 
   if (m.kind === 'new-project') {
-    const canCodex = state.me?.codexEnabled !== false;
-    const canAgy = Boolean(state.me?.agyEnabled);
+    const nodeId = m.nodeId || 'nd1';
+    const nodes = state.nodes || [];
+    const node = nodes.find(n => n.id === nodeId);
+    const models = nodeId === 'nd1' ? state.models : state.nodeModels?.[nodeId] || [];
+    const canCodex = node?.engines.includes('codex') ?? (state.me?.codexEnabled !== false);
+    const canAgy = node?.engines.includes('agy') ?? Boolean(state.me?.agyEnabled);
     const canSwitchEngine = canCodex && canAgy;
+    const unavailable = !node?.online || (nodeId !== 'nd1' && !state.nodeModels?.[nodeId]);
     const engine = canSwitchEngine
       ? m.engine === 'agy'
         ? 'agy'
@@ -2104,7 +2110,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const mcpBtnW = textWidth(mcpShort);
 
     const { effectiveModel, modelName, curThink, modelOptions, thinkOptions } =
-      modelPicker(state.models, engine, m, draw);
+      modelPicker(models, engine, m, draw);
     const modelLbl = fitButton(`[модель:${modelName}]`);
     const modelMenuW = textWidth(modelLbl);
     const thinkLbl = fitButton(`[усердие:${curThink}]`);
@@ -2124,14 +2130,12 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       },
     }));
 
-    const cxBtnTxt = engine === 'openclaw' ? '[● codex]' : '[codex]';
-    const agyBtnTxt = engine === 'agy' ? '[● antigravity]' : '[antigravity]';
-    const codexX = 11 + textWidth(cxBtnTxt) <= w - 2 ? 11 : 3;
-    const codexY = codexX === 11 ? 6 : 7;
-    const agyInlineX = codexX + textWidth(cxBtnTxt) + 2;
-    const agyInline = agyInlineX + textWidth(agyBtnTxt) <= w - 2;
-    const agyY = agyInline ? codexY : codexY + 1;
-    let ry = canSwitchEngine ? agyY + 3 : 6;
+    const nodeLabel = '[нода ' + nodeId + ']';
+    const engineLabel = engine === 'agy' ? '[движок agy]' : '[движок cdx]';
+    const engineX = 5 + textWidth(nodeLabel);
+    const inline = engineX + textWidth(engineLabel) <= w - 2;
+    const engineY = inline ? 6 : 8;
+    let ry = engineY + 3;
     const secondX = 3 + Math.max(projMenuW, wsBtnW, modelMenuW, textWidth(tgBtnTxt)) + 2;
     const projY = ry;
     ry += 2;
@@ -2162,10 +2166,11 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       if (m.busy) return;
       m.busy = true;
       const title = (m.title || '').trim();
+      if (unavailable) { m.busy = false; return; }
       const chosenEngine = engine;
       const projId = m.projectId || '';
       const extraOpts = {
-        model: effectiveModel,
+        nodeId, model: effectiveModel,
         thinkingLevel: curThink,
         workspace: m.workspace ? { ...m.workspace } : { mode: 'none' },
         mcps: Array.isArray(m.mcps) ? m.mcps.map((x) => ({ ...x })) : [],
@@ -2210,46 +2215,38 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       },
     ];
 
-    if (canSwitchEngine) {
-      modalItems.push(
-        { id: 'np-eng-lbl', type: 'text', x: 3, y: 6, width: 9, text: 'движок:', color: PALETTE.muted },
-        {
-          id: 'np-eng-oc',
-          type: 'button',
-          x: codexX,
-          y: codexY,
-          text: cxBtnTxt,
-          onActivate: () => {
-            m.engine = 'openclaw';
-            if (String(m.model || '').startsWith('agy/')) m.model = '';
-            draw();
-          },
+    modalItems.push({
+      id: 'np-node', type: 'menu', compact: true, x: 3, y: 6,
+      width: textWidth(nodeLabel), text: nodeLabel, label: 'нода диалога',
+      options: nodes.map(n => ({
+        text: (n.id === nodeId ? '● ' : '  ') + n.id + (n.online ? '' : ' · недоступна'),
+        onActivate: () => {
+          if (n.id === nodeId) return;
+          m.nodeId = n.id;
+          m.model = '';
+          m.thinkingLevel = '';
+          draw();
         },
-        {
-          id: 'np-eng-agy',
-          type: 'button',
-          x: agyInline ? agyInlineX : 3,
-          y: agyY,
-          text: agyBtnTxt,
-          onActivate: () => {
-            m.engine = 'agy';
-            if (m.model && !String(m.model).startsWith('agy/')) m.model = '';
-            draw();
-          },
-        }
-      );
-      if (engine === 'agy') {
-        modalItems.push({
-          id: 'np-agy-warn',
-          type: 'text',
-          x: 3,
-          y: agyY + 1,
-          width: w - 6,
-          text: 'agy не поддерживает откат сообщений',
-          color: PALETTE.amber,
-        });
-      }
-    }
+      })),
+    }, {
+      id: 'np-engine', type: 'menu', compact: true, x: inline ? engineX : 3, y: engineY,
+      width: textWidth(engineLabel), text: engineLabel, label: 'движок диалога',
+      options: (node?.engines || []).map(e => ({
+        text: (engine === (e === 'agy' ? 'agy' : 'openclaw') ? '● ' : '  ') + (e === 'agy' ? 'agy' : 'cdx'),
+        onActivate: () => {
+          m.engine = e === 'agy' ? 'agy' : 'openclaw';
+          m.model = '';
+          m.thinkingLevel = '';
+          draw();
+        },
+      })),
+    });
+    const hint = unavailable ? (!state.nodes ? 'загрузка нод…' : !node?.online ? 'нода недоступна' : 'загрузка моделей…')
+      : engine === 'agy' ? 'agy не поддерживает откат сообщений' : '';
+    if (hint) modalItems.push({
+      id: 'np-hint', type: 'text', x: 3, y: engineY + 1, width: w - 6,
+      text: fitText(hint, w - 6, true), color: PALETTE.muted,
+    });
 
     modalItems.push(
       {
@@ -2337,7 +2334,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         label: 'дозволенность',
         options: permOptions,
       },
-      ...modalFooterPair(w, h, { id: 'np-cancel', text: '[отмена]', disabled: Boolean(m.busy), onActivate: dismissNewProj }, { id: 'np-ok', text: createText, intent: 'success', disabled: Boolean(m.busy), onActivate: submit }, 'np-act-dot'),
+      ...modalFooterPair(w, h, { id: 'np-cancel', text: '[отмена]', disabled: Boolean(m.busy), onActivate: dismissNewProj }, { id: 'np-ok', text: createText, intent: 'success', disabled: Boolean(m.busy || unavailable), onActivate: submit }, 'np-act-dot'),
     );
 
     return {

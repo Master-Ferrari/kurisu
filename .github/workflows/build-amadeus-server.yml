@@ -1,0 +1,48 @@
+name: Amadeus Core and Node
+on:
+  workflow_dispatch:
+  push:
+    branches: [amadeus-v4, main]
+    paths:
+      - "services/amadeus-chat-api/**"
+      - "services/amadeus-node/**"
+      - "services/amadeus-workspace-server/**"
+      - "services/kurisu-relay/**"
+      - ".github/workflows/build-amadeus-server.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/amadeus-workspace-server/go.mod
+          cache-dependency-path: services/amadeus-workspace-server/go.sum
+      - name: Check server and web sources
+        run: |
+          find services/{amadeus-chat-api,amadeus-node,kurisu-relay} -type f \( -name '*.mjs' -o -name '*.js' \) -print0 | xargs -0 -n1 node --check
+      - name: Test Core and Node
+        working-directory: services/amadeus-chat-api
+        run: node --test test.mjs
+      - name: Test relay
+        run: node --test services/kurisu-relay/*.test.mjs
+      - name: Test and build workspace transport
+        working-directory: services/amadeus-workspace-server
+        run: |
+          go test -timeout 60s ./...
+          CGO_ENABLED=0 go build -trimpath -o amadeus-workspace-server .
+      - name: Package and smoke test both roles
+        run: bash services/amadeus-node/package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: amadeus-server-linux-amd64
+          path: dist-server/
+          if-no-files-found: error

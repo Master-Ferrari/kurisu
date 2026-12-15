@@ -3,7 +3,6 @@ import { randomBytes, randomUUID, createHash, createHmac, timingSafeEqual } from
 import { appendFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createRules } from './rules.mjs';
 import { consoleAccess } from './console-access.mjs';
 import { createEnrollment } from './enrollment.mjs';
 import { deviceSessions } from './device-sessions.mjs';
@@ -846,7 +845,8 @@ if(process.argv[1] && import.meta.url===pathToFileURL(path.resolve(process.argv[
   if (process.env.CREDENTIALS_DIRECTORY) {
     try { chatApiKey = readFileSync(path.join(process.env.CREDENTIALS_DIRECTORY, 'chat_api_key'), 'utf8').trim(); } catch {}
   }
-  const rules=bot&&allowed.size?createRules(dataDir,{allowed,async send(user,text){
+  // Reminder integration is an optional host module, loaded only when configured.
+  const rules=bot&&allowed.size?(await import('./rules.mjs')).createRules(dataDir,{allowed,async send(user,text){
     const resp=await fetch('https://api.telegram.org/bot'+bot+'/sendMessage',{method:'POST',redirect:'error',
       headers:{'content-type':'application/json'},body:JSON.stringify({chat_id:user,text}),signal:AbortSignal.timeout(8000)});
     if(!resp.ok||!(await resp.json()).ok)throw Error('Delivery failed');

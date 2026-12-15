@@ -52,6 +52,7 @@ export async function handleSessionRoutes({
   legacyReader = null,
   chatOrchestrator,
   telegramBridge,
+  nodes,
   codexEngine,
   agyEngine,
   adminService,
@@ -158,10 +159,8 @@ export async function handleSessionRoutes({
   }
 
   async function enrichSessionWithModels(sess, subagentSummaries = null, snapshotCounts = null) {
-    const models =
-      sess.engine === "agy"
-        ? await agyEngine.listModels().catch(() => [])
-        : await codexEngine.listModels().catch(() => []);
+    // Offline and revoked routes still have readable history.
+    const models = await nodes.models(sess).catch(() => []);
     const matched = models.find(
       (m) => m.id === sess.model || m.shortId === sess.model
     );
@@ -270,7 +269,7 @@ export async function handleSessionRoutes({
   if (req.method === "POST" && pathname === "/app/api/sessions") {
     const body = await readJsonBody(req);
     const created = await createDialog({
-      owner, body, db, projectsStore, adminService, userLimits, agyEngine, codexEngine,
+      nodes, owner, body, db, projectsStore, adminService, userLimits, agyEngine, codexEngine,
       telegramBridge, eventBus, resolveRequestedWorkspace, legacyBranchKeys,
     });
     sendJson(res, 200, { ok: true, ...created, session: await enrichSessionWithModels(created.session) });
@@ -591,6 +590,10 @@ export async function handleSessionRoutes({
       return true;
     }
 
+    if ("nodeId" in body || "engine" in body) {
+      sendJson(res, 409, { error: "нода и движок закреплены за диалогом" });
+      return true;
+    }
     const patch = { touchUpdatedAt: false };
     if (typeof body.title === "string" && body.title.trim()) {
       patch.title = body.title.trim().slice(0, 120);
@@ -601,10 +604,7 @@ export async function handleSessionRoutes({
     if (typeof body.model === "string" && body.model.trim()) {
       const nextModel = body.model.trim();
       if (userLimits) {
-        const engModels =
-          prev.engine === "agy"
-            ? await agyEngine.listModels().catch(() => [])
-            : await codexEngine.listModels().catch(() => []);
+        const engModels = await nodes.models(prev);
         const meta = engModels.find((m) => m.id === nextModel || m.shortId === nextModel) || null;
         userLimits.assertModelAndThinking(owner, { engine: prev.engine, model: nextModel, modelMeta: meta });
       }
@@ -731,6 +731,7 @@ export async function handleSessionRoutes({
     }
 
     const workspace = await resolveRequestedWorkspace(body, { strictVm: true });
+    nodes.checkWorkspace(sess.nodeId, workspace);
 
     const updated = db.patchSession(key, owner, {
       workspace,

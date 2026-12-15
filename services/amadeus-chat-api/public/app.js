@@ -1735,7 +1735,31 @@ async function copyMediaFile(file, { nodeId = '', copyKey = '' } = {}) {
   }
 }
 
+function sessionModels(session) {
+  const id = session?.nodeId || 'nd1';
+  return id === 'nd1' ? state.models : state.nodeModels?.[id] || [];
+}
+
+async function refreshNodes() {
+  const epoch = state.authEpoch;
+  const { nodes } = await api('/app/api/nodes');
+  if (epoch !== state.authEpoch || !state.authed) return;
+  state.nodes = nodes;
+  const cache = state.nodeModels = {};
+  draw();
+  await Promise.all(nodes.filter(n => n.online).map(async node => {
+    try {
+      const data = await api('/app/api/models?nodeId=' + encodeURIComponent(node.id));
+      if (epoch !== state.authEpoch || state.nodeModels !== cache) return;
+      cache[node.id] = data.models || [];
+      if (node.id === 'nd1') state.models = cache[node.id];
+      draw();
+    } catch {}
+  }));
+}
+
 function openNewDialogModal(opts = {}) {
+  refreshNodes().catch(() => {});
   const projectId = opts.projectId !== undefined ? String(opts.projectId || '') : '';
   const proj = projectId ? (state.projects || []).find((p) => p.id === projectId) : null;
   const baseDefs = proj?.defaults || state.ungroupedDefaults || {};
@@ -1759,6 +1783,7 @@ function openNewDialogModal(opts = {}) {
 
   state.modal = {
     kind: 'new-project',
+    nodeId: opts.nodeId || 'nd1',
     title: typeof opts.title === 'string' ? opts.title : '',
     projectId: proj ? proj.id : '',
     engine,
@@ -1820,6 +1845,7 @@ function openAskNeighborModal(session, { asSubchat = false } = {}) {
   openNewDialogModal({
     title: `${s.title || 'диалог'} - вопрос`.slice(0, 72),
     projectId: effectiveProjectId,
+    nodeId: s.nodeId || 'nd1',
     engine: s.source === 'agy' || s.engine === 'agy' ? 'agy' : 'openclaw',
     model: s.model || '',
     thinkingLevel: s.thinkingLevel || '',
@@ -1914,7 +1940,7 @@ function applyComposerTextForActive(nextText, { syncServer = false, immediate = 
 
 function activeThinkingOptions(session = activeSession()) {
   const mid = session ? sessionModelId(session, state) : '';
-  const model = state.models.find(m => m.id === mid || m.shortId === mid || (mid.includes('/') && m.shortId === mid.split('/').pop()));
+  const model = sessionModels(session).find(m => m.id === mid || m.shortId === mid || (mid.includes('/') && m.shortId === mid.split('/').pop()));
   if (model) return model.thinkingOptions || [];
   if (session?.thinkingOptions?.length) return session.thinkingOptions;
   return ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
@@ -2532,7 +2558,9 @@ function buildSessionItems(innerW) {
   let wsTagWidth = 0;
   for (const tag of wsTags.values()) wsTagWidth = Math.max(wsTagWidth, tag.text.length);
   const hasAnyTg = state.sessions.some((s) => s.source === 'telegram');
+  const nodeWidth = state.sessions.reduce((w, s) => Math.max(w, s.nodeId?.length || 0), 0);
   const { dateColW, showDate, showEngTag, showWsTag, rightColW } = resolveSidebarMetaColumns({
+    nodeWidth,
     innerW,
     wsTagWidth,
     hasAnyTg,
@@ -2631,7 +2659,8 @@ function buildSessionItems(innerW) {
     const isWorking = isSessionWorking(s);
     const wsInfo = wsTags.get(s.key);
     const wsTag = wsInfo.text;
-    const engTag = s.source === 'agy' ? 'agy' : 'cdx';
+    const engTag = (nodeWidth ? (s.nodeId || '').padEnd(nodeWidth) + ' ' : '') +
+      (s.source === 'agy' ? 'agy' : 'cdx');
     const tgTag = s.source === 'telegram' ? 'tg' : '';
     const runStart = isWorking
       ? Number(sessionRunStartedAt(s) || s.updatedAt || 0)
@@ -4324,7 +4353,7 @@ function buildMainItems() {
   };
   items.push(box);
   if (header.kind === 'llm') {
-    items.push(...composerMenus(header, activeSessForLayout, state.models, box, patchActiveSession,
+    items.push(...composerMenus(header, activeSessForLayout, sessionModels(activeSessForLayout), box, patchActiveSession,
       state.me?.devices, openWorkspaceModal));
   }
 
@@ -6711,6 +6740,7 @@ async function createProject(title, engine = 'openclaw', projectId = '', extraOp
   try {
     const payload = {
       title,
+      nodeId: extraOpts.nodeId || 'nd1',
       engine,
       ...(projectId ? { projectId } : {}),
       ...(extraOpts.model ? { model: extraOpts.model } : {}),
@@ -9814,13 +9844,10 @@ async function loadAuthenticatedData({ epoch = state.authEpoch, openWorkspaceIfP
   connectSSE();
   syncPcApprovals().catch(() => {});
   pluginRuntime.refreshCatalog({ silent: true }).catch(() => {});
-  api('/app/api/models')
-    .then((modelsRes) => {
-      if (epoch !== state.authEpoch || !state.authed) return;
-      state.models = modelsRes.models || [];
-      draw();
-    })
-    .catch(() => {});
+  state.nodes = null;
+  state.nodeModels = {};
+  state.models = [];
+  refreshNodes().catch(() => {});
 
   state.loadingSessions = true;
   draw();

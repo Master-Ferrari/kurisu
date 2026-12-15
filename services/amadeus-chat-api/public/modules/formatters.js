@@ -29,7 +29,8 @@ export function sessionIndicator(session, { hasQuestion, isWorking, blinkOn } = 
 export function sessionModelId(session, state) {
   if (session.model) return session.model;
   const engine = session.source === 'agy' || session.engine === 'agy' ? 'agy' : 'codex';
-  return preferredModelId(engine, modelsForEngine(state.models, engine));
+  const models = session.nodeId && session.nodeId !== 'nd1' ? state.nodeModels?.[session.nodeId] : state.models;
+  return preferredModelId(engine, modelsForEngine(models, engine));
 }
 
 export function formatBytes(bytes) {
@@ -510,11 +511,11 @@ export function formatNotificationTitle({ sessionKey = '', sessions = [], projec
   return fb ? `Amadeus · ${fb}` : 'Amadeus';
 }
 
-export function resolveSidebarMetaColumns({ innerW = 0, wsTagWidth = 0, hasAnyTg = false } = {}) {
+export function resolveSidebarMetaColumns({ innerW = 0, wsTagWidth = 0, nodeWidth = 0, hasAnyTg = false } = {}) {
   const width = Number(innerW) || 0;
   const wsW = Math.max(0, Number(wsTagWidth) || 0);
   const dateColW = 5; // "HH:MM" or "DD.MM"
-  const engColW = 3 + (hasAnyTg ? 3 : 0);
+  const engColW = 3 + (nodeWidth ? nodeWidth + 1 : 0) + (hasAnyTg ? 3 : 0);
   const showDate = width >= 24;
   const showEngTag = showDate && width >= 27 + engColW;
   const showWsTag = showEngTag && wsW > 0 && width >= 32 + engColW + wsW;

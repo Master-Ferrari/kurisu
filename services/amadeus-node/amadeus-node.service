@@ -1,0 +1,18 @@
+[Unit]
+Description=Amadeus Node
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/amadeus-node
+EnvironmentFile=%h/.config/amadeus-node/runtime.env
+ExecStart=/usr/bin/env node services/amadeus-node/start.mjs %h/.config/amadeus-node/node.json
+Restart=on-failure
+RestartSec=10
+UMask=0077
+KillMode=control-group
+
+[Install]
+WantedBy=default.target

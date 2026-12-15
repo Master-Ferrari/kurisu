@@ -285,7 +285,9 @@ export function resolveExecutionWorkspace({
       ? `. При необходимости работать вне конкретного проекта используй ${path.posix.join(agentCwd, "noproject")}.`
       : "";
     hintParts.push(
-      `[Amadeus VM workspace: ${agentCwd}${session.readOnly ? " (READ-ONLY)" : ""}${noProjNote}]`
+      session.nodeId && session.nodeId !== "nd1"
+        ? "[Use amadeus.core_files for the selected folder on Core. /repo is local to this node.]"
+        : `[Amadeus VM workspace: ${agentCwd}${session.readOnly ? " (READ-ONLY)" : ""}${noProjNote}]`
     );
   }
   if (hostActive) {
@@ -573,6 +575,7 @@ export function resolveExecutionWorkspace({
 
   return {
     ownerRoot,
+    vmRoot,
     mounts,
     cwd: agentCwd,
     extraBindDirs,

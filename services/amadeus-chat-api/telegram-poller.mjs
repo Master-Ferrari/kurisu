@@ -163,6 +163,7 @@ function sanitizeFileName(raw, fallback = "file") {
 export function createTelegramPoller({
   db,
   chatOrchestrator,
+  nodes,
   codexEngine,
   agyEngine,
   adminService,
@@ -367,7 +368,7 @@ export function createTelegramPoller({
   async function getSessionInfo(owner, threadId) {
     const linked = db.findSessionByTgThread(owner, threadId);
     if (linked) {
-      const rawModels =
+      const rawModels = nodes ? await nodes.models(linked).catch(() => []) :
         linked.engine === "agy"
           ? await agyEngine.listModels().catch(() => [])
           : await codexEngine.listModels().catch(() => []);

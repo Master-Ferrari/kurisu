@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { createDialog, listDialogModels } from "../create-dialog.mjs";
+import { createDialog } from "../create-dialog.mjs";
 import {
   MAX_NATIVE_BIN_BYTES,
   MAX_PLUGIN_CODE_BYTES,
@@ -286,6 +286,7 @@ export async function handleInternalToolsRoutes({
   db,
   legacyReader = null,
   chatOrchestrator,
+  nodes,
   codexEngine,
   agyEngine,
   adminService,
@@ -1084,7 +1085,7 @@ export async function handleInternalToolsRoutes({
       }
       const query = String(body.query || "").trim().toLowerCase();
       const offset = Number.isSafeInteger(body.offset) && body.offset > 0 ? body.offset : 0;
-      const rawModels = await listDialogModels(engine, { agyEngine, codexEngine });
+      const rawModels = await nodes.models({ ...callerSession, engine });
       const models = userLimits ? userLimits.filterModels(scope.owner, engine, rawModels) : rawModels;
       const matches = models.filter((m) => [m.id, m.shortId, m.name].some((s) => s?.toLowerCase().includes(query)));
       const page = matches.slice(offset, offset + 10).map(({ id, name }) => ({ id, name }));
@@ -1101,7 +1102,7 @@ export async function handleInternalToolsRoutes({
       try {
         ({ session: created } = await createDialog({
           owner: scope.owner, body: { title, projectId, engine, model }, caller: callerSession,
-          db, projectsStore, adminService, userLimits, agyEngine, codexEngine, telegramBridge, eventBus,
+          nodes, db, projectsStore, adminService, userLimits, agyEngine, codexEngine, telegramBridge, eventBus,
         }));
       } catch (err) {
         sendJson(res, 200, { ok: false, error: err.message });
@@ -1902,10 +1903,7 @@ export async function handleInternalToolsRoutes({
     const linked = tid > 0 ? db.findSessionByTgThread(owner, tid) : null;
 
     if (linked && linked.tgMirrorEnabled) {
-      const rawModels =
-        linked.engine === "agy"
-          ? await agyEngine.listModels()
-          : await codexEngine.listModels();
+      const rawModels = await nodes.models(linked);
       const models = userLimits ? userLimits.filterModels(owner, linked.engine, rawModels) : rawModels;
       const defaultModel = preferredModelId(linked.engine, models);
       const current = linked.model || defaultModel;
