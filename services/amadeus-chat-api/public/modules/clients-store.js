@@ -153,12 +153,15 @@ export function createClientsStore({
   }
 
   function getRows() {
+    const srvVer = state.official?.version;
+    const officialVersion =
+      srvVer && compareSemver(srvVer, OFFICIAL_CLIENT_VERSION) > 0 ? srvVer : OFFICIAL_CLIENT_VERSION;
     return buildUnifiedClientRows({
       catalog: state.catalog,
       drafts: state.drafts,
       installed: readInstalledClients(storage),
       active: readActiveClient(storage),
-      officialVersion: state.official?.version || OFFICIAL_CLIENT_VERSION,
+      officialVersion,
     });
   }
 

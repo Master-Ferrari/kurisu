@@ -12,6 +12,23 @@ import { readJsonBody, sendJson } from "./helpers.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CHANGELOG_PATH = path.resolve(__dirname, "..", "CLIENT_CHANGELOG.md");
+const VERSION_PATH = path.resolve(__dirname, "..", "public", "sdk", "version.js");
+
+export async function readLiveClientVersions() {
+  try {
+    const src = await fs.readFile(VERSION_PATH, "utf8");
+    const off = /OFFICIAL_CLIENT_VERSION\s*=\s*["']([^"']+)["']/.exec(src)?.[1] || OFFICIAL_CLIENT_VERSION;
+    const sdk = /CLIENT_SDK_VERSION\s*=\s*["']([^"']+)["']/.exec(src)?.[1] || CLIENT_SDK_VERSION;
+    const proto = Number(/CLIENT_PROTOCOL_VERSION\s*=\s*(\d+)/.exec(src)?.[1] || CLIENT_PROTOCOL_VERSION);
+    return { officialVersion: off, sdkVersion: sdk, protocolVersion: proto };
+  } catch {
+    return {
+      officialVersion: OFFICIAL_CLIENT_VERSION,
+      sdkVersion: CLIENT_SDK_VERSION,
+      protocolVersion: CLIENT_PROTOCOL_VERSION,
+    };
+  }
+}
 
 function escapeInlineJson(obj) {
   return JSON.stringify(obj)
@@ -78,14 +95,15 @@ export async function handleClientRoutes({
         sendJson(res, 404, { error: "файл черновика клиента не найден" });
         return true;
       }
+      const ver = file.relPath === "index.html" ? await readLiveClientVersions() : null;
       const body = file.relPath === "index.html"
         ? injectClientHost(
             file.content,
             {
               ...file.meta,
               source: "draft",
-              officialVersion: OFFICIAL_CLIENT_VERSION,
-              sdkVersion: CLIENT_SDK_VERSION,
+              officialVersion: ver.officialVersion,
+              sdkVersion: ver.sdkVersion,
             },
             assetVersion
           )
@@ -114,14 +132,15 @@ export async function handleClientRoutes({
         sendJson(res, 404, { error: "файл клиента не найден" });
         return true;
       }
+      const ver = file.relPath === "index.html" ? await readLiveClientVersions() : null;
       const body = file.relPath === "index.html"
         ? injectClientHost(
             file.content,
             {
               ...file.meta,
               source: "catalog",
-              officialVersion: OFFICIAL_CLIENT_VERSION,
-              sdkVersion: CLIENT_SDK_VERSION,
+              officialVersion: ver.officialVersion,
+              sdkVersion: ver.sdkVersion,
             },
             assetVersion
           )
@@ -147,11 +166,12 @@ export async function handleClientRoutes({
 
   // GET /app/api/clients/capabilities
   if (req.method === "GET" && pathname === "/app/api/clients/capabilities") {
+    const ver = await readLiveClientVersions();
     sendJson(res, 200, {
       ok: true,
-      officialVersion: OFFICIAL_CLIENT_VERSION,
-      sdkVersion: CLIENT_SDK_VERSION,
-      protocolVersion: CLIENT_PROTOCOL_VERSION,
+      officialVersion: ver.officialVersion,
+      sdkVersion: ver.sdkVersion,
+      protocolVersion: ver.protocolVersion,
       features: ["nodes", "branches", "pc", "plugins", "clients", "snapshots", "storage", "subagents", "voice"],
     });
     return true;
@@ -160,12 +180,12 @@ export async function handleClientRoutes({
   // GET /app/api/clients/changelog?since=X.Y.Z
   if (req.method === "GET" && pathname === "/app/api/clients/changelog") {
     const since = String(urlObj?.searchParams?.get("since") || "").trim();
-    const raw = await readClientChangelogText();
+    const [raw, ver] = await Promise.all([readClientChangelogText(), readLiveClientVersions()]);
     const parsed = parseClientChangelog(raw, since);
     sendJson(res, 200, {
       ok: true,
-      officialVersion: OFFICIAL_CLIENT_VERSION,
-      sdkVersion: CLIENT_SDK_VERSION,
+      officialVersion: ver.officialVersion,
+      sdkVersion: ver.sdkVersion,
       since: since || null,
       entries: parsed.entries,
       markdown: parsed.markdown,
@@ -175,6 +195,7 @@ export async function handleClientRoutes({
 
   // GET /app/api/clients — showcase catalog + caller's own drafts + official info
   if (req.method === "GET" && pathname === "/app/api/clients") {
+    const ver = await readLiveClientVersions();
     const isAdmin = Boolean(adminService?.isAdmin?.(owner));
     const catalog = clientsRegistry.list().map((item) => ({
       ...item,
@@ -195,9 +216,9 @@ export async function handleClientRoutes({
       official: {
         id: "default",
         name: "Amadeus",
-        version: OFFICIAL_CLIENT_VERSION,
-        sdkVersion: CLIENT_SDK_VERSION,
-        protocolVersion: CLIENT_PROTOCOL_VERSION,
+        version: ver.officialVersion,
+        sdkVersion: ver.sdkVersion,
+        protocolVersion: ver.protocolVersion,
         url: "/app/?client=default",
       },
       catalog,

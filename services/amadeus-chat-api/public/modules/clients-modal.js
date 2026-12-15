@@ -1,6 +1,7 @@
 import { fitText, textWidth, wrapWords } from '/app/framemono/index.js';
 import { PALETTE } from './constants.js';
 import {
+  compareSemver,
   detectDesktopPlatform,
   formatDateTimeFull,
   formatSelfUpdateStatus,
@@ -24,8 +25,14 @@ export function buildClientsModal(ctx, m) {
 
   const cs = clientsStore?.state || { loading: false, catalog: [], drafts: [], official: null };
   const rows = clientsStore?.getRows?.() || { catalogRows: [], draftRows: [] };
-  const officialVer = cs.official?.version || OFFICIAL_CLIENT_VERSION;
-  const sdkVer = cs.official?.sdkVersion || CLIENT_SDK_VERSION;
+  const officialVer =
+    cs.official?.version && compareSemver(cs.official.version, OFFICIAL_CLIENT_VERSION) > 0
+      ? cs.official.version
+      : OFFICIAL_CLIENT_VERSION;
+  const sdkVer =
+    cs.official?.sdkVersion && compareSemver(cs.official.sdkVersion, CLIENT_SDK_VERSION) > 0
+      ? cs.official.sdkVersion
+      : CLIENT_SDK_VERSION;
 
   const native = getNative?.();
   const isDesktop = Boolean(native);
