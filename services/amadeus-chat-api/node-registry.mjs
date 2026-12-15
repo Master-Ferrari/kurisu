@@ -42,7 +42,8 @@ export function createNodeRegistry({ codexEngine, agyEngine, adminService, confi
         const available = (route.onHello ? ["agy", "codex"] : route.engines).filter(e => args.engines.includes(e));
         if (!available.length || args.id !== route.id) return socket.destroy();
         route.onHello?.(available);
-        route.link = { ...link, available, grants, onTitle, models: new Map(), shared: args.shared === true,
+        route.link = { ...link, available, grants, onTitle, models: new Map(),
+          shared: args.shared === true, legacy: args.shared === undefined,
           capacity: Math.max(1, Number(args.capacity) || 1) };
         return true;
       }

@@ -780,9 +780,10 @@ function accessModal(m) {
   } else {
     items.push(caption('access-owner', 2, 1, w - 4, 'владелец · ' + node.owner));
   }
-  const hint = node.upgrade ? 'нужна изоляция в docker' : !node.online ? 'нода не в сети' :
+  const hint = node.upgrade ? 'для гостей обнови docker' : node.ownerOnly ? 'гостям нужен bubblewrap' :
+    !node.online ? 'нода не в сети' :
     node.delegated ? 'доступом управляют владелец и админы' : 'только владелец меняет доступ';
-  items.push(caption('access-hint', 2, 2, w - 4, hint, node.upgrade ? PALETTE.amber : PALETTE.muted));
+  items.push(caption('access-hint', 2, 2, w - 4, hint, node.ownerOnly ? PALETTE.amber : PALETTE.muted));
   const rows = [];
   const engines = ['codex', 'agy'].filter(e => node.engines.includes(e) || users.some(u => u.engines.includes(e)));
   const start = w - 2 - engines.length * 5;
@@ -846,6 +847,7 @@ async function nodeAction(m, action, { id, user = m.user } = {}) {
       method: 'POST', body: JSON.stringify({ owner: user.id, action, id }),
     });
     if (state.modal !== m) return;
+    if (user.id === state.me.baseOwner) result.nodes.push({ id: 'nd1', online: true, base: true });
     state.modal = { kind: 'nodes', user, parent: m.parent || m, ...result };
     draw();
   } catch (err) {
@@ -888,9 +890,13 @@ function nodeModal(m) {
     if (offset) button('nd-prev', w - 11, 2, '[←]', () => { m.offset = offset - count; draw(); });
     if (offset + count < m.nodes.length) button('nd-next', w - 6, 2, '[→]', () => { m.offset = offset + count; draw(); });
     if (!page.length) label('nd-empty', 4, 'пока нет нод');
-    page.forEach(({ id, online, paired }, i) => {
+    page.forEach(({ id, online, paired, base }, i) => {
       const status = online ? 'в сети' : paired ? 'не в сети' : 'ожидает';
       label('nd-' + id, 4 + i, id + ' · ' + status, online ? PALETTE.positive : PALETTE.muted, inner - 10);
+      if (base) {
+        if (state.me.manageBase) button('nd-base-access', w - 11, 4 + i, '[доступ]', () => openAccess(id));
+        return;
+      }
       button('nd-drop-' + id, w - 13, 4 + i, m.confirm === id ? '[точно?]' : '[отозвать]', () => {
         if (m.confirm === id) return nodeAction(m, 'revoke', { id });
         m.confirm = id;
@@ -1216,7 +1222,7 @@ function buildModalOverlay() {
         items.push(caption('ud-label-' + key, 3, row, inner - 7, spec.label),
           rightButton(u, key, w - 9, row, true));
       });
-      if (u.admin) items.push(action('ud-tokbtn', 3, 16, '[выдать токен админа]', () => issueTokenForAdmin(u.id)));
+      if (u.admin && (!u.nodeOwner || state.me.owner === u.id)) items.push(action('ud-tokbtn', 3, 16, '[выдать токен админа]', () => issueTokenForAdmin(u.id)));
       footer(action('ud-remove', 0, 0, '[удалить доступ]', () => {
         state.modal = { kind: 'confirm-remove', user: u, parent: m };
         draw();

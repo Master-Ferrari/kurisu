@@ -39,7 +39,8 @@ export function createNodeAccess({ db, routes, adminService, baseOwner }) {
     const owner = holder(id);
     return { id, owner, mine: actor === owner, delegated: !!delegated.get(id, owner),
       online: !!(route.local || route.link), engines: route.engines,
-      upgrade: !!(route.holder && route.link && !route.link.shared) };
+      upgrade: !!(route.holder && route.link?.legacy),
+      ownerOnly: !!(route.holder && route.link && !route.link.shared) };
   }
   function panel(actor, { action, id, target, engine, enabled }) {
     if (!active(actor)) fail(403, "нет доступа");

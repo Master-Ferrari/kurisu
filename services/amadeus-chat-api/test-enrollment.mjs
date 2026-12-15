@@ -111,8 +111,13 @@ test("admin invitations, HTTPS bridge via relay, persistence, revocation and acc
   assert.equal((await manage("list")).nodes[0].online, true);
   await request(owner, "/admin/auth/request-code", { target: "@host" });
   assert.ok(loginCode);
-  await request(owner, "/admin/auth/verify-code", { target: "@host", code: loginCode });
-  const me = await request(owner, "/admin/api/check");
+  const login = await fetch(relay + "/admin/auth/verify-code", { method: "POST",
+    headers: { "content-type": "application/json" }, body: JSON.stringify({ target: "@host", code: loginCode }) });
+  assert.equal(login.status, 200);
+  const cookie = login.headers.get("set-cookie").split(";")[0];
+  const panel = path => fetch(relay + "/admin/api/" + path, { headers: { cookie } });
+  const me = await (await panel("check")).json();
+  assert.equal((await panel("users")).status, 403);
   assert.equal(me.admin, false);
   assert.equal(me.nodeOwner, true);
   await request(owner, "/admin/api/users", undefined, 403);
@@ -144,7 +149,7 @@ test("admin invitations, HTTPS bridge via relay, persistence, revocation and acc
   await request(owner, "/admin/auth/request-code", { target: "@host" });
   await manage("revoke", "nd2");
   await request(owner, "/admin/auth/verify-code", { target: "@host", code: loginCode }, 403);
-  await request(owner, "/admin/api/check", undefined, 403);
+  assert.equal((await panel("check")).status, 403);
   assert.deepEqual(app.nodes.list(guest), []);
   assert.equal((await reader.read()).done, true);
   assert.equal((await send(2, "\n")).status, 403);
@@ -155,6 +160,17 @@ test("admin invitations, HTTPS bridge via relay, persistence, revocation and acc
   assert.equal((await pair(next.invitation, key)).status, 200);
   await access(owner, { ...delegate, id: "nd4" });
   await access(owner, { ...grant, id: "nd4" });
+  // First-generation Docker links remain usable by their owner only.
+  const legacy = await connect();
+  const legacyHello = JSON.stringify({ id: "old", method: "hello", args: { id: "nd4", engines: ["agy"] } }) + "\n";
+  const sent = await fetch(relay + "/app/node/v4/data", { method: "POST", body: legacyHello,
+    headers: { authorization: "Bearer " + legacy.headers.get("x-node-session"), "x-node-sequence": "0" } });
+  assert.equal(sent.status, 204);
+  await legacy.body.getReader().read();
+  assert.equal(app.nodes.lookup(owner, "nd4").online, true);
+  assert.equal(app.nodes.lookup(guest, "nd4").online, false);
+  assert.throws(() => app.nodes.resolve({ ...route, nodeId: "nd4" }), /недоступна/);
+  assert.equal((await access(owner, { action: "get", id: "nd4" })).node.upgrade, true);
   app.shutdown();
   app.server.close();
   app = createChatApiServer(opts);

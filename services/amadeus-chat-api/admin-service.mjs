@@ -558,6 +558,7 @@ export function createAdminService({
         note: meta[id]?.note || rights.comment || "",
         allowed,
         admin: rights.admin,
+        nodeOwner: ownsNode(id),
         exec: rights.exec,
         codex: id === baseOwner || meta[id]?.codex !== false,
         agy: id === baseOwner || Boolean(meta[id]?.agy),
