@@ -31,7 +31,7 @@ jobs:
           find services/{amadeus-chat-api,amadeus-node,kurisu-relay} -type f \( -name '*.mjs' -o -name '*.js' \) -print0 | xargs -0 -n1 node --check
       - name: Test Core and Node
         working-directory: services/amadeus-chat-api
-        run: node --test test.mjs
+        run: AMADEUS_VM_USER_BASE="$RUNNER_TEMP/repos" node --test test.mjs
       - name: Test relay
         run: node --test services/kurisu-relay/*.test.mjs
       - name: Test and build workspace transport

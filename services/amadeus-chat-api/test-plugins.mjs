@@ -792,6 +792,8 @@ test("plugins MCP is controlled strictly by session.mcps (no regex magic on prom
     abortTurn: async () => {},
   };
   const { server, db, chatOrchestrator, pcWorkspaceProxy, shutdown } = createChatApiServer({
+    vmOpts: { userBase: path.join(tmpDir, "repos") },
+    openclawDir: tmpDir,
     openclawConfig: makeOpenClawConfig(),
     dbPath: path.join(tmpDir, "amadeus.db"),
     pluginsDir: path.join(tmpDir, "plugins"),

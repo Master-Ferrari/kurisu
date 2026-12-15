@@ -1027,6 +1027,9 @@ export function createCodexEngine({
         return tid;
       } catch (err) {
         if (requireExisting) throw err;
+        if (session.nodeId && session.nodeId !== "nd1") {
+          throw new Error("не удалось восстановить сессию на ноде. создай новый чат со ссылкой на этот", { cause: err });
+        }
         // Fall through to fresh thread/start if resume fails
       }
     }

@@ -91,6 +91,7 @@ test("Core + mTLS Node: immutable routing, MCP, files, history and disconnect", 
   let localRuns = 0;
   const local = { listModels: async () => [], runTurn() { localRuns++; } };
   const app = createChatApiServer({ internalKey, openclawDir: root, openclawConfig: {
+    bindings: [{ type: "route", agentId: "exec", match: { channel: "telegram", accountId: "default", peer: { kind: "direct", id: owner } } }],
     channels: { telegram: { allowFrom: [owner, other] } } }, dbPath: path.join(root, "db"),
     enableTelegramPoller: false, adminMetaPath, vmOpts: { userBase }, codexEngine: local, agyEngine: local,
     nodeConfig: { ...issue("localhost"), port: 0, nodes: [{ id: "nd2", engines: ["agy"], owners: [owner], fingerprint }] } });
@@ -114,14 +115,22 @@ test("Core + mTLS Node: immutable routing, MCP, files, history and disconnect", 
     host: "127.0.0.1", servername: "localhost" });
   await once(socket, "secureConnect");
   let observed;
+  const second = Promise.withResolvers();
+  const stop = Promise.withResolvers();
   const agy = {
     listModels: async () => [{ id: "agy/remote", name: "remote" }],
+    async abortTurn(key) { stop.resolve({ status: "aborted", text: "halt" }); return key === observed.key; },
     async runTurn({ session, onThreadReady, onDelta, workspaceEnv, attachments }) {
+      if (session.engineThreadId) { second.resolve(session.engineThreadId); return stop.promise; }
       const env = workspaceEnv.mcpAmadeus.envMap;
       const mcp = await fetch(env.AMADEUS_LEGACY_API_URL, { method: "POST",
         headers: { authorization: "Bearer " + env.AMADEUS_LEGACY_TOKEN },
         body: JSON.stringify({ action: "list_models" }) });
       observed = { text: fs.readFileSync(attachments[0].absPath, "utf8"), mcp: await mcp.json(), key: session.key };
+      const file = await fetch(env.AMADEUS_LEGACY_API_URL, { method: "POST",
+        headers: { authorization: "Bearer " + env.AMADEUS_LEGACY_TOKEN },
+        body: JSON.stringify({ action: "core_files", operation: "read", file: "a.txt" }) });
+      observed.core = await file.json();
       fs.writeFileSync(path.join(workspaceEnv.ownerRoot, "out.txt"), "output");
       onThreadReady({ engineThreadId: "test-thread", engineCwd: "/repo" });
       onDelta("partial");
@@ -130,7 +139,7 @@ test("Core + mTLS Node: immutable routing, MCP, files, history and disconnect", 
   };
   const link = await serveNode(socket, { id: "nd2", titles: new Map(), userBase: path.join(root, "node"), engines: { agy } });
   await api("sessions", { ...route, engine: "codex" }, 403);
-  const { session } = await api("sessions", route);
+  const { session } = await api("sessions", { ...route, workspace: { mode: "vm", rootId: "personal", relPath: "." } });
   assert.equal(session.nodeId, "nd2");
   assert.equal(session.model, "agy/remote");
   const sessionKey = session.key;
@@ -142,12 +151,19 @@ test("Core + mTLS Node: immutable routing, MCP, files, history and disconnect", 
   const messages = (await history()).messages;
   assert.equal(observed?.text, "input", JSON.stringify(messages));
   assert.equal(observed.mcp.models[0].id, "agy/remote");
+  assert.equal(observed.core.text, "input", JSON.stringify(observed.core));
   assert.equal(messages.at(-1).text.trim(), "done");
   assert.equal(messages.at(-1).files.length, 1);
   assert.equal(app.db.getSession(sessionKey, owner).engineThreadId, "test-thread");
+  await api("sessions/send", { sessionKey, message: "second" });
+  assert.equal(await second.promise, "test-thread");
+  assert.equal(await app.chatOrchestrator.abortTurn(sessionKey, owner), true);
+  for (let n = 0; n < 150 && app.chatOrchestrator.getActiveRun(sessionKey); n++) await delay(20);
+  const beforeClose = (await history()).messages.length;
+  assert.equal(beforeClose, messages.length + 2);
   link.close();
   for (let i = 0; i < 50 && app.nodes.lookup(owner, "nd2").online; i++) await delay(10);
   await api("sessions/send", { sessionKey, message: "never replay" }, 503);
-  assert.equal((await history()).messages.length, messages.length);
+  assert.equal((await history()).messages.length, beforeClose);
   assert.equal(localRuns, 0);
 });

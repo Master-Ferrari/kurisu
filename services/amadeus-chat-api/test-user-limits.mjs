@@ -255,6 +255,7 @@ test("user-limits integration: admin toggle, personal-only limits tab, expensive
     openclawConfig: makeOpenClawConfig(),
     openclawConfigPath: path.join(dir, "openclaw.json"),
     openclawDir: dir,
+    vmOpts: { userBase: path.join(dir, "repos") },
     dbPath: path.join(dir, "amadeus.db"),
     adminMetaPath: path.join(dir, "admin-users.json"),
     adminTokensPath: path.join(dir, "admin-tokens.json"),

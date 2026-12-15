@@ -804,6 +804,9 @@ export function createAgyEngine({
       } catch (err) {
         client.loadedSessions.delete(session.engineThreadId);
         if (requireExisting) throw err;
+        if (session.nodeId && session.nodeId !== "nd1") {
+          throw new Error("не удалось восстановить сессию на ноде. создай новый чат со ссылкой на этот", { cause: err });
+        }
         // Session file missing or incompatible — create a new ACP session below
       }
     }
