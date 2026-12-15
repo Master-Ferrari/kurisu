@@ -259,7 +259,7 @@ export default function (amadeus) {
 
 **Важное техническое ограничение DOM:** весь UI Amadeus рендерится движком `FrameMono` в `#surface`. На `html, body` намеренно не задан `font-family` — любые HTML-кнопки `<button>`, `<dialog>`, `<input>` или плавающие `<div>` поверх `document.body` ломают шрифт (падают в Times New Roman) и перекрывают сетку. Строй весь интерфейс только примитивами `FrameMono` внутри `onDraw`, а `iframe`/`canvas`/`video`/`audio` используй строго для медиа-контента, вписанного во внутренние ячейки тела окна.
 
-### Свойства и методы `amadeus` (все поля живые через Proxy)
+### Свойства и методы `amadeus` (все поля живые через Proxy; в обычном не-isolated режиме тот же объект доступен глобально как `window.Amadeus`)
 
 - `amadeus.id`, `amadeus.name` — slug и название плагина.
 - `amadeus.storage` — локальное KV-хранилище плагина на устройстве: `get(key, fallback)`, `set(key, val)`, `remove(key)`, `clear()`.

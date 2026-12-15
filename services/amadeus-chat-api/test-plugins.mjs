@@ -324,9 +324,9 @@ test("unrestricted JS plugin runtime hot-reloads, cleans up hooks, targets sende
     assert.equal(copiedPrompts.length, 2);
     assert.equal(copiedPrompts[0], PLUGIN_AGENT_PROMPT);
     assert.match(PLUGIN_AGENT_PROMPT, /read_plugin_guide/);
-    assert.match(PLUGIN_AGENT_PROMPT, /веб-справку.*FrameMono/i);
-    assert.match(PLUGIN_AGENT_PROMPT, /apply_plugin/);
-    assert.match(PLUGIN_AGENT_PROMPT, /publish_plugin/);
+    assert.match(PLUGIN_AGENT_PROMPT, /request_mcp/);
+    assert.match(PLUGIN_AGENT_PROMPT, /\bplugins\b/);
+    assert.doesNotMatch(PLUGIN_AGENT_PROMPT, /apply_plugin|publish_plugin/);
 
     // Copied feedback state switches button label to [скопировано]
     const copiedUi = buildPluginsPaneItems(
@@ -518,6 +518,8 @@ test("internal amadeus MCP plugin commands: read_plugin_guide, apply_plugin, pub
     },
   ]);
   assert.equal(initPluginsRes[0].result.serverInfo.name, "plugins");
+  assert.match(initPluginsRes[1].result.tools.find((t) => t.name === "list_plugins").description, /manifest/i);
+  assert.match(initPluginsRes[1].result.tools.find((t) => t.name === "publish_plugin").description, /explicitly requested/i);
   assert.deepEqual(
     initPluginsRes[1].result.tools.map((tool) => tool.name),
     [
@@ -628,6 +630,7 @@ test("internal amadeus MCP plugin commands: read_plugin_guide, apply_plugin, pub
 
   const guideText = responsesA[0].result.content[0].text;
   assert.match(guideText, /public\/framemono-guide\.html/);
+  assert.match(guideText, /window\.Amadeus/);
   assert.match(guideText, /## 01 · окна — одно окно · одна задача/);
   assert.match(guideText, /## 08 · палитра — один фон · четыре тона/);
   assert.match(guideText, /## 09 · кнопки — цвет задаёт окружение/);

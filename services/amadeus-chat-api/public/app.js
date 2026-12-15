@@ -106,7 +106,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.61';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.62';
 import {
   OFFICIAL_CLIENT_VERSION,
   createApiClient,
@@ -114,7 +114,7 @@ import {
   makeClientMessageId,
 } from './sdk/amadeus-client.js';
 import { WEB_REVISION } from './sdk/version.js';
-import { createClientsStore } from './modules/clients-store.js?v=1.0.0';
+import { createClientsStore } from './modules/clients-store.js?v=1.0.1';
 import { loadNodeLimits } from './modules/limits.js?v=1.0.1';
 import { formatSubagentsBarRuns } from './modules/subagents-modal.js?v=1.0.2';
 import { createClientLogs } from './modules/client-logs.js';
@@ -126,7 +126,7 @@ import {
   requestPluginInstall,
 } from './modules/plugin-access.js?v=manifest1';
 import { coverPluginViews } from './modules/plugin-webview.js';
-import { buildPluginsPaneItems } from './modules/plugins-pane.js?v=manifest1';
+import { buildPluginsPaneItems } from './modules/plugins-pane.js?v=manifest2';
 import { latestHelpId, splitHelpItems } from './modules/help.js';
 
 const clientLogs = createClientLogs(window);

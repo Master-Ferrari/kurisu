@@ -1350,20 +1350,20 @@ const PLUGIN_TOOLS = [
   {
     name: "read_plugin_guide",
     description:
-      "Read the official FrameMono & Amadeus UI web wiki (public/framemono-guide.html) together with the Amadeus client plugin API, window.Amadeus hooks, and publication rules. Always study this wiki before creating, testing, or publishing a client plugin and follow its principles wherever possible.",
+      "Read the official FrameMono & Amadeus UI web wiki (public/framemono-guide.html) together with the Amadeus client plugin API (manifest permissions/requirements/icons, window.Amadeus hooks, DB/MCP/WebView/native) and publication rules. Always study this wiki before creating, testing, or publishing a client plugin and follow its principles wherever possible.",
     annotations: { readOnlyHint: true, openWorldHint: false },
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
     name: "list_plugins",
     description:
-      "List plugins published in the shared Amadeus catalog (id, name, description, author, updatedAt), or pass id to also read a published plugin's JS source code.",
+      "List plugins published in the shared Amadeus catalog (id, name, description, author, updatedAt), or pass id to also read a published plugin's JS source code and manifest.",
     annotations: { readOnlyHint: true, openWorldHint: false },
     inputSchema: {
       type: "object",
       additionalProperties: false,
       properties: {
-        id: { type: "string", description: "Optional plugin id to fetch its JS source code." },
+        id: { type: "string", description: "Optional plugin id to fetch its JS source code and manifest." },
       },
     },
   },
@@ -1394,7 +1394,7 @@ const PLUGIN_TOOLS = [
   {
     name: "publish_plugin",
     description:
-      "Publish a new JS client plugin or update your existing plugin in the shared Amadeus catalog for friends.",
+      "Publish a new JS client plugin or update your existing plugin in the shared Amadeus catalog for friends. Only call when explicitly requested by the user.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: "object",
@@ -1546,7 +1546,7 @@ const CLIENT_TOOLS = [
   {
     name: "list_clients",
     description:
-      "List published alternative web clients in the shared Amadeus showcase and your private drafts, or pass id to read the full source files of a specific client.",
+      "List published alternative web clients in the shared Amadeus showcase and your private drafts, or pass id to read the full source files and builds metadata of a specific client.",
     annotations: { readOnlyHint: true, openWorldHint: false },
     inputSchema: {
       type: "object",

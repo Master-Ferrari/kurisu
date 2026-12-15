@@ -13,7 +13,7 @@ import {
   validateClientId,
 } from "./clients-registry.mjs";
 import { createAmadeusClient, OFFICIAL_CLIENT_VERSION } from "./public/sdk/amadeus-client.js";
-import { buildUnifiedClientRows, hasClientUpdate } from "./public/modules/clients-store.js";
+import { buildUnifiedClientRows, CLIENT_AGENT_PROMPT, hasClientUpdate } from "./public/modules/clients-store.js";
 import { isWebUiOutdated, parseWebReleaseInfo } from "./public/modules/formatters.js";
 import { PC_MCP_SCRIPT, resolveExecutionWorkspace } from "./sandbox.mjs";
 import { createChatApiServer } from "./server.mjs";
@@ -271,8 +271,18 @@ test("Core HTTP routes, hosted client HTML injection, and built-in clients MCP w
   assert.ok(toolNames.includes("read_client_changelog"));
   assert.ok(toolNames.includes("install_local_client"));
   assert.ok(toolNames.includes("publish_client"));
+  assert.match(responses[1].result.tools.find((x) => x.name === "list_clients").description, /builds/i);
   assert.match(responses[2].result.content[0].text, /AmadeusClientHost/);
+  assert.match(responses[2].result.content[0].text, /github\.com\/Master-Ferrari\/kurisu/);
   assert.ok(responses[2].result.content[0].text.includes("v" + OFFICIAL_CLIENT_VERSION));
+
+  // Prompt stays compact (delegates details to MCP clients + read_client_guide) and matches client-host.js
+  assert.match(CLIENT_AGENT_PROMPT, /\bclients\b/);
+  assert.match(CLIENT_AGENT_PROMPT, /request_mcp/);
+  assert.match(CLIENT_AGENT_PROMPT, /read_client_guide/);
+  assert.doesNotMatch(CLIENT_AGENT_PROMPT, /install_local_client|publish_client/);
+  const clientHostSrc = fs.readFileSync(path.join(__dirname, "public", "sdk", "client-host.js"), "utf8");
+  assert.ok(clientHostSrc.includes(JSON.stringify(CLIENT_AGENT_PROMPT)));
 
   const chTool = JSON.parse(responses[3].result.content[0].text);
   assert.equal(chTool.ok, true);

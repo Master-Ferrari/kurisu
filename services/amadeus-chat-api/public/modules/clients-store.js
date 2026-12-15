@@ -4,17 +4,8 @@ import { CLIENT_SDK_VERSION, OFFICIAL_CLIENT_VERSION } from '../sdk/version.js';
 export const ACTIVE_CLIENT_STORAGE_KEY = 'amadeus.activeClient.v1';
 export const INSTALLED_CLIENTS_STORAGE_KEY = 'amadeus.installedClients.v1';
 
-export const CLIENT_AGENT_PROMPT = [
-  'для создания и обновления альтернативных клиентов Amadeus используй встроенный MCP-сервер `clients` (исходники: https://github.com/Master-Ferrari/kurisu):',
-  '- `read_client_guide` — изучи два формата клиентов (`web` — на базе официального SDK без отдельной сборки, и `standalone` — глобальный реворк со своими сборками), `/app/sdk/amadeus-client.js`, `window.AmadeusClientHost` и правила публикации;',
-  '- `read_client_changelog` — проверь изменения официального клиента и SDK начиная с версии `targetCoreVersion`;',
-  '- `list_sdk_files` / `read_sdk_file` / `search_client_code` — чтение исходников SDK и референсного клиента;',
-  '- `list_clients` — список клиентов в витрине и черновиков (с `id` вернёт файлы и сборки клиента);',
-  '- `install_local_client` — сохранить черновик только для меня и проверить на устройстве без публикации;',
-  '- `upload_client_build` — загрузить отдельную сборку (.exe/.dmg/.apk/.ipa) для глобального реворка без SSH;',
-  '- `publish_client` — опубликовать или обновить клиент в общей витрине (только по моей просьбе);',
-  '- `remove_client` — удалить черновик или снять клиент с витрины.',
-].join('\n');
+export const CLIENT_AGENT_PROMPT =
+  'для создания и обновления альтернативных клиентов Amadeus запроси MCP `clients` (через `request_mcp`, если ещё не подключён) и вызови `read_client_guide`.';
 
 function safeStorage(storage) {
   if (storage) return storage;

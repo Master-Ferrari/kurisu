@@ -11,7 +11,7 @@ import {
 } from './formatters.js';
 import { actionButton } from './ui-actions.js';
 import { pluginThumbnail } from './plugin-thumbnails.js?v=clients1';
-import { CLIENT_AGENT_PROMPT } from './clients-store.js';
+import { CLIENT_AGENT_PROMPT } from './clients-store.js?v=1.0.1';
 import { CLIENT_SDK_VERSION, OFFICIAL_CLIENT_VERSION, WEB_REVISION } from '../sdk/version.js';
 
 export function buildClientsModal(ctx, m) {

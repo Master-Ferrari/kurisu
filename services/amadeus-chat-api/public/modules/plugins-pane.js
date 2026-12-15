@@ -5,17 +5,8 @@ import { formatDateTimeFull } from './formatters.js';
 import { formatPlatformName } from './plugin-manifest.js?v=manifest1';
 import { actionButton } from './ui-actions.js';
 
-export const PLUGIN_AGENT_PROMPT = [
-  'для создания и доработки клиентских плагинов Amadeus используй встроенный MCP-сервер `plugins`:',
-  '- `read_plugin_guide` — сначала изучи веб-справку (вики) интерфейса FrameMono и Amadeus, манифест разрешений/требований/обложек, API `window.Amadeus` и правила публикации;',
-  '- `list_client_files` / `read_client_file` / `search_client_code` — чтение и поиск по исходникам клиента (`public/`);',
-  '- `list_plugins` — список опубликованных плагинов (с `id` вернёт исходный JS-код и манифест);',
-  '- `upload_plugin_native` — загрузить нативный исполняемый файл без SSH для управляемого плагина;',
-  '- `install_local_plugin` — установить код только на моё устройство для отладки без публикации;',
-  '- `apply_plugin` — применить JS-плагин или установить его из каталога по id;',
-  '- `publish_plugin` — опубликовать или обновить плагин на общей площадке (только по моей просьбе);',
-  '- `remove_plugin` — убрать плагин локально или с площадки.',
-].join('\n');
+export const PLUGIN_AGENT_PROMPT =
+  'для создания и доработки плагинов Amadeus запроси MCP `plugins` (через `request_mcp`, если ещё не подключён) и вызови `read_plugin_guide`.';
 
 // FrameMono coordinates are character cells. The thumbnail is about twice as
 // wide as it is tall in pixels, with a compact crop for split panes.
