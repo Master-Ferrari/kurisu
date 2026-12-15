@@ -13,6 +13,9 @@ import {
   validatePluginDescription,
 } from "../plugins-registry.mjs";
 import { serializeManifestMeta, validatePluginManifest } from "../public/modules/plugin-manifest.js";
+import { parseClientChangelog } from "../clients-registry.mjs";
+import { CLIENT_SDK_VERSION, OFFICIAL_CLIENT_VERSION } from "../public/sdk/version.js";
+import { readClientChangelogText } from "./clients.mjs";
 import { isValidOwner } from "../user-scope.mjs";
 import { readJsonBody, sendJson, telegramSend } from "./helpers.mjs";
 
@@ -293,6 +296,7 @@ export async function handleInternalToolsRoutes({
   userLimits = null,
   projectsStore,
   pluginsRegistry = null,
+  clientsRegistry = null,
   resolveOwnerUsername = null,
   telegramBridge,
   pcWorkspaceProxy,
@@ -806,6 +810,225 @@ export async function handleInternalToolsRoutes({
         chatOrchestrator.handleSuggestedTitle(scope.owner, callerKey, body.title);
       sendJson(res, 200, { ok: true, applied });
       return true;
+    }
+
+    if (
+      [
+        "read_client_changelog",
+        "list_clients",
+        "install_local_client",
+        "apply_client",
+        "publish_client",
+        "remove_client",
+        "list_sdk_files",
+        "read_sdk_file",
+      ].includes(action) ||
+      (action === "search_client_code" && scope.clientToolsEnabled)
+    ) {
+      if (!scope.clientToolsEnabled) {
+        sendJson(res, 200, { ok: false, error: "MCP клиентов не подключён в этом диалоге" });
+        return true;
+      }
+      if (action === "list_sdk_files") {
+        const sub = typeof body.path === "string" && body.path.trim() ? body.path : "sdk";
+        sendJson(res, 200, listClientSourceFiles(sub));
+        return true;
+      }
+      if (action === "read_sdk_file") {
+        const targetPath = typeof body.path === "string" ? body.path.trim() : "";
+        let resRead = readClientSourceFile(targetPath, body.startLine, body.endLine);
+        if (!resRead.ok && targetPath && !targetPath.startsWith("sdk/")) {
+          const alt = readClientSourceFile(`sdk/${targetPath}`, body.startLine, body.endLine);
+          if (alt.ok) resRead = alt;
+        }
+        sendJson(res, 200, resRead);
+        return true;
+      }
+      if (action === "search_client_code") {
+        sendJson(res, 200, searchClientSourceCode(body.query, typeof body.path === "string" ? body.path : "."));
+        return true;
+      }
+      if (action === "read_client_changelog") {
+        const raw = await readClientChangelogText();
+        const sinceVersion = typeof body.sinceVersion === "string" ? body.sinceVersion.trim() : "";
+        const parsed = parseClientChangelog(raw, sinceVersion);
+        sendJson(res, 200, {
+          ok: true,
+          officialVersion: OFFICIAL_CLIENT_VERSION,
+          sdkVersion: CLIENT_SDK_VERSION,
+          sinceVersion: sinceVersion || null,
+          entries: parsed.entries,
+          markdown: parsed.markdown,
+        });
+        return true;
+      }
+      if (!clientsRegistry) {
+        sendJson(res, 200, { ok: false, error: "Реестр клиентов недоступен" });
+        return true;
+      }
+      if (action === "list_clients") {
+        const reqId = typeof body.id === "string" ? body.id.trim().toLowerCase() : "";
+        const reqSource = typeof body.source === "string" ? body.source.trim().toLowerCase() : "";
+        if (reqId) {
+          let found = null;
+          let foundSource = null;
+          if (reqSource === "draft") {
+            found = clientsRegistry.getDraft(scope.owner, reqId);
+            foundSource = "draft";
+          } else if (reqSource === "catalog") {
+            found = clientsRegistry.get(reqId);
+            foundSource = "catalog";
+          } else {
+            found = clientsRegistry.getDraft(scope.owner, reqId);
+            if (found) foundSource = "draft";
+            else {
+              found = clientsRegistry.get(reqId);
+              if (found) foundSource = "catalog";
+            }
+          }
+          if (!found) {
+            sendJson(res, 200, { ok: false, error: `Клиент «${reqId}» не найден` });
+            return true;
+          }
+          sendJson(res, 200, {
+            ok: true,
+            source: foundSource,
+            officialVersion: OFFICIAL_CLIENT_VERSION,
+            sdkVersion: CLIENT_SDK_VERSION,
+            client: found,
+          });
+          return true;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          officialVersion: OFFICIAL_CLIENT_VERSION,
+          sdkVersion: CLIENT_SDK_VERSION,
+          catalog: clientsRegistry.list(),
+          drafts: clientsRegistry.listDrafts(scope.owner),
+        });
+        return true;
+      }
+      if (callerSession?.readOnly) {
+        sendJson(res, 200, { ok: false, error: "Диалог находится в режиме только чтения" });
+        return true;
+      }
+      const isAdmin = Boolean(adminService?.isAdmin?.(scope.owner));
+      const authorName = (await resolveOwnerUsername?.(scope.owner)) || scope.owner;
+
+      if (action === "install_local_client") {
+        try {
+          const saved = clientsRegistry.saveDraft({
+            owner: scope.owner,
+            authorName,
+            id: body.id,
+            name: body.name,
+            version: body.version,
+            targetCoreVersion: body.targetCoreVersion,
+            description: body.description,
+            changelog: body.changelog,
+            icon: body.icon,
+            files: body.files,
+          });
+          eventBus.broadcast(scope.owner, "clients", {
+            action: "draft_saved",
+            targetClientId,
+            activate: Boolean(body.activate),
+            client: saved.draft,
+            url: `/app/clients/draft/${encodeURIComponent(saved.draft.id)}/`,
+          });
+          sendJson(res, 200, {
+            ok: true,
+            isUpdate: saved.isUpdate,
+            url: `/app/clients/draft/${encodeURIComponent(saved.draft.id)}/`,
+            draft: saved.draft,
+            hint: "Черновик сохранён (виден только тебе). Открой меню версии в шапке Amadeus → «локальные черновики» или перейди по url.",
+          });
+        } catch (err) {
+          sendJson(res, 200, { ok: false, error: err?.message || "Не удалось сохранить черновик клиента" });
+        }
+        return true;
+      }
+
+      if (action === "apply_client") {
+        const cleanId = String(body.id || "").trim().toLowerCase();
+        const source = body.source === "draft" ? "draft" : "catalog";
+        const found = source === "draft"
+          ? clientsRegistry.getDraft(scope.owner, cleanId)
+          : clientsRegistry.get(cleanId);
+        if (!found) {
+          sendJson(res, 200, { ok: false, error: `Клиент «${cleanId}» не найден (${source})` });
+          return true;
+        }
+        const url = source === "draft"
+          ? `/app/clients/draft/${encodeURIComponent(found.id)}/`
+          : `/app/clients/${encodeURIComponent(found.id)}/`;
+        eventBus.broadcast(scope.owner, "clients", {
+          action: "apply",
+          source,
+          targetClientId,
+          activate: Boolean(body.activate),
+          client: { ...found, files: undefined },
+          url,
+        });
+        sendJson(res, 200, { ok: true, source, url, client: { ...found, files: undefined } });
+        return true;
+      }
+
+      if (action === "publish_client") {
+        try {
+          const published = clientsRegistry.publish({
+            id: body.id,
+            name: body.name,
+            version: body.version,
+            targetCoreVersion: body.targetCoreVersion,
+            description: body.description,
+            changelog: body.changelog,
+            icon: body.icon,
+            files: body.files,
+            fromDraft: body.fromDraft !== false && !body.files,
+            owner: scope.owner,
+            authorName,
+            isAdmin,
+          });
+          eventBus.broadcastAll?.("clients", {
+            action: "catalog_changed",
+            id: published.client.id,
+            version: published.client.version,
+          });
+          sendJson(res, 200, {
+            ok: true,
+            isUpdate: published.isUpdate,
+            url: `/app/clients/${encodeURIComponent(published.client.id)}/`,
+            client: published.client,
+          });
+        } catch (err) {
+          sendJson(res, 200, { ok: false, error: err?.message || "Не удалось опубликовать клиент" });
+        }
+        return true;
+      }
+
+      if (action === "remove_client") {
+        const cleanId = String(body.id || "").trim().toLowerCase();
+        if (!cleanId) {
+          sendJson(res, 200, { ok: false, error: "Укажи id клиента" });
+          return true;
+        }
+        const removeScope = ["draft", "catalog", "both"].includes(body.scope) ? body.scope : "draft";
+        try {
+          if (removeScope === "catalog" || removeScope === "both") {
+            clientsRegistry.remove(cleanId, { owner: scope.owner, isAdmin });
+            eventBus.broadcastAll?.("clients", { action: "catalog_changed", id: cleanId });
+          }
+          if (removeScope === "draft" || removeScope === "both") {
+            clientsRegistry.removeDraft(scope.owner, cleanId);
+            eventBus.broadcast(scope.owner, "clients", { action: "draft_changed", id: cleanId });
+          }
+          sendJson(res, 200, { ok: true, id: cleanId, scope: removeScope });
+        } catch (err) {
+          sendJson(res, 200, { ok: false, error: err?.message || "Не удалось удалить клиент" });
+        }
+        return true;
+      }
     }
 
     if (action === "list_mcps" || action === "request_mcp") {

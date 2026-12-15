@@ -27,6 +27,28 @@
     <div class="win-edge" data-edge="se"></div>
     <script>
       (function () {
+        try {
+          var qs = new URLSearchParams(window.location.search || "");
+          var forced = qs.get("client");
+          if (qs.get("safe") === "1" || forced === "default") {
+            localStorage.removeItem("amadeus.activeClient.v1");
+            if (window.history && window.history.replaceState) {
+              qs.delete("safe");
+              qs.delete("client");
+              var clean = qs.toString();
+              window.history.replaceState(null, "", window.location.pathname + (clean ? "?" + clean : "") + window.location.hash);
+            }
+          } else {
+            var saved = JSON.parse(localStorage.getItem("amadeus.activeClient.v1") || "null");
+            if (saved && typeof saved.id === "string" && /^[a-z0-9][a-z0-9_-]{1,39}$/.test(saved.id) && saved.id !== "default") {
+              var target = saved.source === "draft"
+                ? "/app/clients/draft/" + encodeURIComponent(saved.id) + "/"
+                : "/app/clients/" + encodeURIComponent(saved.id) + "/";
+              window.location.replace(target);
+              return;
+            }
+          }
+        } catch (e) {}
         function showBootError(msg) {
           var s = document.getElementById("surface");
           if (s && !s.children.length) {

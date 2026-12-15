@@ -40,7 +40,7 @@ export function createMcpAccess({ db, pcWorkspaceProxy, pluginMcps, pcApprovals,
   return async function mcpAccess(scope, body, signal) {
     const { owner, sessionKey } = scope;
     const run = getRun(sessionKey);
-    if (scope.purpose !== "legacy-chat" || scope.pluginToolsEnabled || !run ||
+    if (scope.purpose !== "legacy-chat" || scope.pluginToolsEnabled || scope.clientToolsEnabled || !run ||
         run.owner !== owner || !sessionKey || run.sessionKey !== sessionKey) {
       return failure("Нет активного диалога Amadeus");
     }

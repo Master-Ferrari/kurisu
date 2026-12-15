@@ -104,7 +104,14 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.57&names=1';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.58';
+import {
+  OFFICIAL_CLIENT_VERSION,
+  createApiClient,
+  getApprovalClient,
+  makeClientMessageId,
+} from './sdk/amadeus-client.js';
+import { createClientsStore } from './modules/clients-store.js?v=1.0.0';
 import { loadNodeLimits } from './modules/limits.js?v=1.0.1';
 import { formatSubagentsBarRuns } from './modules/subagents-modal.js?v=1.0.2';
 import { createClientLogs } from './modules/client-logs.js';
@@ -1109,70 +1116,21 @@ function showNotice(msg, ms = 3600) {
   draw();
 }
 
-const API_TRANSIENT_STATUSES = new Set([502, 503, 504]);
-const API_RETRY_DELAYS_MS = [400, 800, 1200, 1600];
+const api = createApiClient({
+  onFailure: (url, status) => clientLogs.apiFailure(url, status),
+});
 
-function makeClientMessageId() {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID().replace(/-/g, '');
-  }
-  return `cm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+const clientsStore = createClientsStore({
+  api,
+  draw: () => draw(),
+  showNotice: (msg, ms) => showNotice(msg, ms),
+});
+
+function openClientsModal(opts = {}) {
+  state.modal = { kind: 'clients', ...opts };
+  draw();
+  if (state.authed) void clientsStore.refresh();
 }
-
-async function api(url, opts = {}) {
-  const { retryOnTransient, ...fetchOpts } = opts;
-  const method = String(fetchOpts.method || 'GET').toUpperCase();
-  const canRetry = retryOnTransient !== undefined ? Boolean(retryOnTransient) : (method === 'GET' || method === 'HEAD');
-  const maxAttempts = canRetry ? API_RETRY_DELAYS_MS.length + 1 : 1;
-
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    let res;
-    try {
-      res = await fetch(url, {
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json', ...(fetchOpts.headers || {}) },
-        ...fetchOpts,
-      });
-    } catch (error) {
-      if (error.name === 'AbortError' || attempt >= maxAttempts - 1 || fetchOpts.signal?.aborted) {
-        if (error.name !== 'AbortError') clientLogs.apiFailure(url, 0);
-        throw error;
-      }
-      await new Promise((r) => setTimeout(r, API_RETRY_DELAYS_MS[attempt]));
-      continue;
-    }
-
-    if (API_TRANSIENT_STATUSES.has(res.status) && attempt < maxAttempts - 1 && !fetchOpts.signal?.aborted) {
-      await new Promise((r) => setTimeout(r, API_RETRY_DELAYS_MS[attempt]));
-      continue;
-    }
-
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      clientLogs.apiFailure(url, res.status);
-      const err = new Error(data.error || `HTTP ${res.status}`);
-      err.status = res.status;
-      err.data = data;
-      throw err;
-    }
-    return data;
-  }
-}
-
-// This per-window key is sent only in authenticated requests, never in SSE or chat history.
-function getApprovalClient() {
-  const create = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
-  try {
-    const saved = sessionStorage.getItem('amadeus.approvalClient');
-    if (/^[a-f0-9]{32}$/.test(saved || '')) return saved;
-    const key = create();
-    sessionStorage.setItem('amadeus.approvalClient', key);
-    return key;
-  } catch {
-    return create();
-  }
-}
-
 const approvalClient = getApprovalClient();
 const approvalApi = (action, body = {}, signal) => api('/app/api/pc-approvals/' + action, {
   method: 'POST', signal, body: JSON.stringify({ ...body, client: approvalClient }),
@@ -2072,7 +2030,7 @@ const paneDrag = installPaneDrag(frame, {
   redraw: draw,
 });
 
-const webClientVersion = '3.3.0';
+const webClientVersion = OFFICIAL_CLIENT_VERSION;
 const mobileAppVersion = /\bAmadeus(?:Android|IOS)\/([\w.+-]+)/i.exec(navigator.userAgent)?.[1];
 
 // Custom 1:1 ASCII OS Window Titlebar on Row 0 (Windows vs macOS vs Web)
@@ -2085,8 +2043,11 @@ function buildTitlebarItems() {
   const showUpdate = isDesktopOutdated(state, isDesktop);
   const showBrand = !isSplash || showUpdate;
   const updateLabel = '[обновить]';
-  const version = isDesktop ? state.desktopVersion : mobileAppVersion || webClientVersion;
-  const brand = version ? 'Amadeus · v' + version : 'Amadeus';
+  const version = webClientVersion;
+  const versionBtnText = version ? '[v' + version + ']' : '';
+  const hasAnyClientUpd = Boolean(clientsStore?.hasAnyClientUpdate?.());
+  const brandPrefix = 'Amadeus · ';
+  const brand = versionBtnText ? brandPrefix + versionBtnText : 'Amadeus';
   const brandW = textWidth(brand);
   const panesLabel = editingLayout ? 'отмена' : 'добавить окно';
   const controlsWidth = isMac ? 20 : isDesktop ? 19 : 5;
@@ -2102,8 +2063,25 @@ function buildTitlebarItems() {
   const brandSpace = brandEnd - brandX - 1;
   let updateText = '';
   if (showUpdate) updateText = brandSpace >= textWidth('Amadeus ') + textWidth(updateLabel) ? updateLabel : '[↑]';
-  const brandText = fitText(brand, brandSpace - (showUpdate ? textWidth(updateText) + 1 : 0), true);
-  const updateX = brandX + textWidth(brandText) + (brandText ? 1 : 0);
+  const availForBrand = brandSpace - (showUpdate ? textWidth(updateText) + 1 : 0);
+  let brandText = '';
+  let versionX = brandX;
+  let showVersionBtn = false;
+  if (showBrand && versionBtnText && availForBrand >= textWidth(versionBtnText)) {
+    const prefixRoom = availForBrand - textWidth(versionBtnText);
+    if (prefixRoom >= textWidth(brandPrefix)) {
+      brandText = brandPrefix;
+      versionX = brandX + textWidth(brandText);
+    } else if (prefixRoom >= 4) {
+      brandText = fitText('Amadeus', prefixRoom - 1, true) + ' ';
+      versionX = brandX + textWidth(brandText);
+    }
+    showVersionBtn = true;
+  } else if (showBrand && availForBrand > 0) {
+    brandText = fitText('Amadeus', availForBrand, true);
+  }
+  const brandVisualEnd = showVersionBtn ? versionX + textWidth(versionBtnText) : brandX + textWidth(brandText);
+  const updateX = brandVisualEnd + (brandVisualEnd > brandX ? 1 : 0);
   const titleEnd = showUpdate ? updateX + textWidth(updateText) + 1 : updateX;
   const items = [];
 
@@ -2150,9 +2128,13 @@ function buildTitlebarItems() {
 
   if (showUpdate) items.push({ id: 'tb-update', type: 'button', x: updateX, y: 0,
     text: updateText, label: 'обновить Amadeus', bg: PALETTE.background,
-    onActivate: () => { state.modal = { kind: 'update-desktop' }; draw(); } });
+    onActivate: () => openClientsModal({ focusOfficial: true, showDownloads: true }) });
   if (showBrand && brandText) items.push({ id: 'tb-brand', type: 'text', x: brandX, y: 0,
     width: textWidth(brandText), text: brandText, color: PALETTE.muted, bg: PALETTE.background });
+  if (showVersionBtn) items.push({ id: 'tb-version', type: 'button', x: versionX, y: 0,
+    text: versionBtnText, label: 'клиенты и обновления Amadeus', bg: PALETTE.background,
+    ...(showUpdate || hasAnyClientUpd ? { intent: 'success' } : {}),
+    onActivate: () => openClientsModal() });
   if (isDesktop && !isSplash) items.push({ id: 'tb-panes-separator', type: 'text', x: isMac ? panesX - 2 : panesX + panesW + 1, y: 0,
     text: '·', color: PALETTE.muted, bg: PALETTE.background });
   if (!isSplash) items.push({ id: 'tb-panes', type: 'button', x: panesX, y: 0,
@@ -3114,6 +3096,7 @@ function getUiCtx(pane = state) {
     getNative,
     activeSession: () => activeSession(pane),
     activeThinkingOptions,
+    clientsStore,
     activeFont,
     activeTheme,
     isSelfChatActive: () => isSelfChatActive(pane),
@@ -9059,6 +9042,7 @@ async function handleStreamEvent(eventName, rawData) {
     }
     if (eventName === 'pc-approval') return await syncPcApprovals();
     if (eventName === 'plugins') return await pluginRuntime.handleSseEvent(p, state.clientId);
+    if (eventName === 'clients') return clientsStore.handleSseEvent(p);
     if (eventName === 'sessions') {
       if (p.action === 'project_order_changed') {
         if (p.clientId && p.clientId === state.clientId) return;
@@ -9287,6 +9271,7 @@ function connectSSE() {
   es.addEventListener('pc-approval', (ev) => handleStreamEvent('pc-approval', ev.data));
   es.addEventListener('draft', (ev) => handleStreamEvent('draft', ev.data));
   es.addEventListener('plugins', (ev) => handleStreamEvent('plugins', ev.data));
+  es.addEventListener('clients', (ev) => handleStreamEvent('clients', ev.data));
 }
 
 function wireWindowEdgeGrips() {
@@ -9785,6 +9770,7 @@ async function loadAuthenticatedData({ epoch = state.authEpoch, openWorkspaceIfP
   connectSSE();
   syncPcApprovals().catch(() => {});
   pluginRuntime.refreshCatalog({ silent: true }).catch(() => {});
+  clientsStore.refresh().catch(() => {});
   state.nodes = null;
   state.nodeModels = {};
   state.models = [];

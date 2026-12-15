@@ -13,6 +13,7 @@ import "./test-owner-files.mjs";
 import "./test-user-limits.mjs";
 import "./test-subagents.mjs";
 import "./test-plugins.mjs";
+import "./test-clients.mjs";
 import "./test-plugin-manifest.mjs";
 import "./test-plugin-db.mjs";
 import "./test-plugin-account.mjs";

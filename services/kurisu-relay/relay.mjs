@@ -678,6 +678,19 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
           }).end(JSON.stringify({ ok: true, owner: d.owner }));
           return;
         }
+        if (req.method === 'GET' && urlPath.startsWith('/app/clients/')) {
+          const owner = resolveAppOwner(req);
+          if (!owner) {
+            const accept = String(req.headers.accept || '');
+            if (accept.includes('text/html') || urlPath.endsWith('/') || !/\.[a-z0-9]+$/i.test(urlPath)) {
+              res.writeHead(302, { Location: '/app/', 'Cache-Control': 'no-store' }).end();
+              return;
+            }
+            fail(401, 'Authentication required');
+          }
+          proxyToChatApi(req, res, owner);
+          return;
+        }
         if (urlPath.startsWith('/app/api/')) {
           const owner = urlPath.startsWith('/app/api/console/') ? verifyAppCookie(req) : resolveAppOwner(req);
           if (!owner) fail(401, 'Authentication required');
@@ -706,6 +719,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
             /^\/app\/framemono\/[A-Za-z0-9._-]+\.js$/.test(urlPath) ||
             /^\/app\/framemono\/fonts\/[A-Za-z0-9._-]+\.(?:ttf|woff2)$/.test(urlPath) ||
             /^\/app\/modules\/[A-Za-z0-9._-]+\.js$/.test(urlPath) ||
+            /^\/app\/sdk\/[A-Za-z0-9._-]+\.(?:js|css|json)$/.test(urlPath) ||
             [
               '/app',
               '/app/',

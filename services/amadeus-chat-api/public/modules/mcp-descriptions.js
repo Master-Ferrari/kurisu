@@ -3,6 +3,7 @@ export const builtinDescriptions = Object.freeze({
   amadeus: 'управление диалогами и подключениями Amadeus',
   pc: 'работа с файлами и консолью пк',
   plugins: 'создание и управление плагинами Amadeus',
+  clients: 'создание и управление веб-клиентами Amadeus',
 });
 
 export function shortDescription(value) {

@@ -18,7 +18,7 @@ export const DEFAULT_BWRAP_BIN = process.env.AMADEUS_BWRAP_BIN || "/usr/bin/bwra
 export const PC_MCP_SCRIPT = path.join(__dirname, "amadeus-pc-mcp.mjs");
 export const USER_MCP_BRIDGE_SCRIPT = path.join(__dirname, "amadeus-mcp-bridge.mjs");
 export const BUILTIN_AMADEUS_BINDING_ID = "amadeus";
-export const BUILTIN_AMADEUS_MCPS = new Set(["plugins"]);
+export const BUILTIN_AMADEUS_MCPS = new Set(["plugins", "clients"]);
 const USER_MCP_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const RESERVED_USER_MCP_NAMES = new Set(["amadeus", "pc"]);
 
@@ -462,6 +462,35 @@ export function resolveExecutionWorkspace({
     const legacyUrl = pcApiUrl.replace(/\/internal\/pc-tools$/, "/internal/legacy-chat");
     const attachedBuiltins = [];
     for (const item of builtinSelected) {
+      if (item.name === "clients" && !usedNames.has("clients")) {
+        usedNames.add("clients");
+        const clientToken = pcWorkspaceProxy.mintToken({
+          owner,
+          sessionKey: session.key,
+          purpose: "legacy-chat",
+          clientToolsEnabled: true,
+        });
+        const envMap = {
+          AMADEUS_ONLY_CLIENTS: "1",
+          AMADEUS_MCP_DESCRIPTION: builtinDescriptions.clients,
+          AMADEUS_LEGACY_API_URL: legacyUrl,
+          AMADEUS_LEGACY_TOKEN: clientToken,
+          AMADEUS_OWNER: owner,
+        };
+        mcpUser.push({
+          name: "clients",
+          rawName: "clients",
+          deviceLabel: "Amadeus",
+          transport: "builtin",
+          builtin: true,
+          command: process.execPath,
+          args: [PC_MCP_SCRIPT],
+          envMap,
+          envList: Object.entries(envMap).map(([k, v]) => ({ name: k, value: v })),
+        });
+        attachedBuiltins.push("clients");
+        continue;
+      }
       if (item.name !== "plugins" || usedNames.has("plugins")) continue;
       usedNames.add("plugins");
       const pluginToken = pcWorkspaceProxy.mintToken({
@@ -496,7 +525,7 @@ export function resolveExecutionWorkspace({
         ? " Перед созданием или доработкой плагинов вызови read_plugin_guide, изучи веб-справку (вики) интерфейса FrameMono и Amadeus и по возможности следуй её принципам."
         : "";
       hintParts.push(
-        `[Встроенные MCP-серверы Amadeus: ${attachedBuiltins.join(", ")}${roNote}.${wikiHint}]`
+        `[Встроенные MCP-серверы Amadeus: ${attachedBuiltins.join(", ")}${roNote}.${wikiHint}${attachedBuiltins.includes("clients") ? " Перед созданием или обновлением альтернативных веб-клиентов вызови read_client_guide и read_client_changelog." : ""}]`
       );
     }
   }

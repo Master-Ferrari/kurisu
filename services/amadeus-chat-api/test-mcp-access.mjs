@@ -156,10 +156,10 @@ test('request_mcp via stdio, approval sheet and next workspace, even with PC aut
   assert.match(hint, /plugins.*docs.*поиск по документам/);
   assert.doesNotMatch(hint, /private-command/);
   const catalog = await call('list_mcps');
-  assert.equal(catalog.servers[1].description, 'поиск по документам');
+  assert.equal(catalog.servers.find(s => s.name === 'docs')?.description, 'поиск по документам');
   assert.equal((await save({ remove: true })).status, 200);
   assert.deepEqual(api.db.getMcpDescriptions(owner), {});
-  assert.deepEqual(catalog.servers.map(s => s.name), ['plugins', 'docs']);
+  assert.deepEqual(catalog.servers.map(s => s.name), ['plugins', 'clients', 'docs']);
   assert.doesNotMatch(JSON.stringify(catalog), /private-command/);
   assert.equal((await call('request_mcp', { name: 'missing' })).ok, false);
   const denied = call('request_mcp', { name: 'docs' });

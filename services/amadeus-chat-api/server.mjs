@@ -28,6 +28,7 @@ import { createMcpAccess } from "./mcp-access.mjs";
 import { createPcApprovals } from "./pc-approvals.mjs";
 import { createPcWorkspaceProxy } from "./pc-workspace-proxy.mjs";
 import { createPluginMcps } from "./plugin-mcp.mjs";
+import { createClientsRegistry } from "./clients-registry.mjs";
 import { createPluginsRegistry } from "./plugins-registry.mjs";
 import { createProjectsStore } from "./projects.mjs";
 import { createConsoleSessions } from "./routes/console.mjs";
@@ -37,6 +38,7 @@ import { handleAuthAndInternalRoutes } from "./routes/auth.mjs";
 import { numberDevices } from "./public/modules/workspace.js";
 import { buildUnifiedDevicesList, createPilotSnapshotCache, handleDeviceAndMetaRoutes } from "./routes/devices.mjs";
 import { digest, pilotCall, sendJson } from "./routes/helpers.mjs";
+import { handleClientRoutes } from "./routes/clients.mjs";
 import { handleInternalToolsRoutes } from "./routes/internal-tools.mjs";
 import { handlePluginRoutes } from "./routes/plugins.mjs";
 import { handleProjectRoutes } from "./routes/projects.mjs";
@@ -87,6 +89,7 @@ export function createChatApiServer({
   selfChatPath = null,
   projectsPath = null,
   pluginsDir = null,
+  clientsDir = null,
   artifactsPath = null,
   loginCodeTtlMs = undefined,
   pilotCacheTtlMs = 3000,
@@ -199,6 +202,10 @@ export function createChatApiServer({
   const projectsStore = createProjectsStore({ filePath: projectsPath });
   const pluginsRegistry = createPluginsRegistry({
     pluginsDir,
+    clock,
+  });
+  const clientsRegistry = createClientsRegistry({
+    clientsDir,
     clock,
   });
 
@@ -444,6 +451,28 @@ export function createChatApiServer({
         return;
       }
 
+      if (req.method === "GET" && /^\/app\/sdk\/[A-Za-z0-9._-]+\.(?:js|css|json)$/.test(pathname)) {
+        const sdkFile = pathname.slice("/app/sdk/".length);
+        const full = path.join(PUBLIC_DIR, "sdk", sdkFile);
+        const ctype = sdkFile.endsWith(".css")
+          ? "text/css; charset=utf-8"
+          : sdkFile.endsWith(".json")
+            ? "application/json; charset=utf-8"
+            : "application/javascript; charset=utf-8";
+        try {
+          const content = await fsp.readFile(full);
+          res.writeHead(200, {
+            "Content-Type": ctype,
+            "Cache-Control": NO_STORE,
+            "X-Content-Type-Options": "nosniff",
+          });
+          res.end(content);
+        } catch {
+          sendJson(res, 404, { error: "SDK asset not found" });
+        }
+        return;
+      }
+
       if (req.method === "GET" && staticFiles[pathname]) {
         const asset = staticFiles[pathname];
         const full = path.join(PUBLIC_DIR, asset.file);
@@ -504,6 +533,7 @@ export function createChatApiServer({
           userLimits,
           projectsStore,
           pluginsRegistry,
+          clientsRegistry,
           resolveOwnerUsername,
           telegramBridge,
           pcWorkspaceProxy,
@@ -535,11 +565,27 @@ export function createChatApiServer({
 
       if (await chatSnapshots.serve(req, res, pathname, urlObj)) return;
       if (webArtifacts.serve(req, res, pathname)) return;
-      if (!pathname.startsWith("/app/api/")) {
+      if (!pathname.startsWith("/app/api/") && !pathname.startsWith("/app/clients/")) {
         return sendJson(res, 404, { error: "Not found" });
       }
 
       const owner = authenticateApi(req);
+      if (
+        await handleClientRoutes({
+          req,
+          res,
+          pathname,
+          urlObj,
+          owner,
+          clientsRegistry,
+          adminService,
+          resolveOwnerUsername,
+          eventBus,
+          assetVersion,
+        })
+      ) {
+        return;
+      }
       if (pathname === "/app/api/web-artifacts") {
         await webArtifacts.api(req, res, owner);
         return;
@@ -781,7 +827,7 @@ export function createChatApiServer({
   };
   server.on("close", shutdown);
 
-  return { server, nodes, db, eventBus, chatOrchestrator, userLimits, pluginsRegistry, pcWorkspaceProxy, telegramPoller, safeRestart, shutdown };
+  return { server, nodes, db, eventBus, chatOrchestrator, userLimits, pluginsRegistry, clientsRegistry, pcWorkspaceProxy, telegramPoller, safeRestart, shutdown };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -814,6 +860,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     selfChatPath: path.join(dataDir, "self-chat.json"),
     projectsPath: path.join(dataDir, "projects.json"),
     pluginsDir: path.join(dataDir, "plugins"),
+    clientsDir: path.join(dataDir, "clients"),
     artifactsPath: path.join(dataDir, "artifacts.json"),
     internalKey,
     onSafeRestart: (info) => triggerSafeRestartExit(info),

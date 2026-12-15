@@ -26,6 +26,7 @@ const LEGACY_API_URL = String(process.env.AMADEUS_LEGACY_API_URL || "").trim();
 const LEGACY_TOKEN = String(process.env.AMADEUS_LEGACY_TOKEN || "").trim();
 const ONLY_LEGACY = String(process.env.AMADEUS_ONLY_LEGACY || "") === "1";
 const ONLY_PLUGINS = String(process.env.AMADEUS_ONLY_PLUGINS || "") === "1";
+const ONLY_CLIENTS = String(process.env.AMADEUS_ONLY_CLIENTS || "") === "1";
 const PC_MULTI = String(process.env.AMADEUS_PC_MULTI || "") === "1";
 const PC_TARGETS_HINT = String(process.env.AMADEUS_PC_TARGETS || "").trim();
 const PC_TRANSFER = String(process.env.AMADEUS_PC_TRANSFER || "") === "1";
@@ -456,6 +457,20 @@ async function loadFramemonoGuideHtml() {
     if (localHtml) return localHtml;
   } catch {}
   return await fetchLocalClientAssetText("framemono-guide.html");
+}
+
+async function buildClientGuideText() {
+  const [guide, changelog, versionSrc] = await Promise.all([
+    fs.readFile(new URL("./persona/clients.md", import.meta.url), "utf8").catch(() => ""),
+    fs.readFile(new URL("./CLIENT_CHANGELOG.md", import.meta.url), "utf8").catch(() => ""),
+    fs.readFile(new URL("./public/sdk/version.js", import.meta.url), "utf8").catch(() => ""),
+  ]);
+  const offMatch = /OFFICIAL_CLIENT_VERSION\s*=\s*["']([^"']+)["']/.exec(versionSrc);
+  const sdkMatch = /CLIENT_SDK_VERSION\s*=\s*["']([^"']+)["']/.exec(versionSrc);
+  const header = `Текущая официальная версия Amadeus: v${offMatch?.[1] || "3.9.5"} · SDK v${sdkMatch?.[1] || "1.0.0"}`;
+  return [header, guide.trim(), changelog.trim() ? `# История изменений (CLIENT_CHANGELOG.md)\n\n${changelog.trim()}` : ""]
+    .filter(Boolean)
+    .join("\n\n---\n\n");
 }
 
 async function buildPluginGuideText() {
@@ -1411,7 +1426,177 @@ const PLUGIN_TOOLS = [
   },
 ];
 
-const ACTIVE_TOOLS = ONLY_PLUGINS
+const CLIENT_TOOLS = [
+  {
+    name: "read_client_guide",
+    description:
+      "Read the official Amadeus alternative web-client developer guide (transport SDK /app/sdk/amadeus-client.js, window.AmadeusClientHost, bundle format, publication rules) together with current official version and CLIENT_CHANGELOG.md. Always call before creating or updating a client.",
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "read_client_changelog",
+    description:
+      "Read structured Amadeus official client & SDK changelog (CLIENT_CHANGELOG.md). Pass sinceVersion (e.g. a client's targetCoreVersion) to see only newer changes that need to be ported to an alternative client.",
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        sinceVersion: { type: "string", description: "Optional semver X.Y.Z to filter entries strictly newer than this version." },
+      },
+    },
+  },
+  {
+    name: "list_clients",
+    description:
+      "List published alternative web clients in the shared Amadeus showcase and your private drafts, or pass id to read the full source files of a specific client.",
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        id: { type: "string", description: "Optional client slug id to fetch its full files bundle." },
+        source: { type: "string", enum: ["catalog", "draft"], description: "Source to read from when id is specified (auto-checks draft then catalog if omitted)." },
+      },
+    },
+  },
+  {
+    name: "install_local_client",
+    description:
+      "Save or update a private draft of an alternative web client on Core (visible only to the current user at /app/clients/draft/<id>/) and notify their active Amadeus device for local testing. Never publishes to the shared showcase.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      required: ["id", "files"],
+      additionalProperties: false,
+      properties: {
+        id: { type: "string", description: "Client slug id (2..40 chars: a-z, 0-9, -, _; not reserved)." },
+        name: { type: "string", description: "Display name (Amadeus style: lowercase or CAPS, Amadeus/Kurisu allowed, no brackets)." },
+        version: { type: "string", description: "Client semver X.Y.Z (default 1.0.0)." },
+        targetCoreVersion: { type: "string", description: "Official Amadeus client version this build targets (default current official version)." },
+        description: { type: "string", maxLength: 2000, description: "Plain text description (Amadeus style, no brackets)." },
+        changelog: { type: "string", maxLength: 2000, description: "Short summary of changes in this version." },
+        icon: { type: "string", maxLength: 98304, description: "Optional cover icon as data:image/(png|jpeg|webp);base64,... (max 96 KiB)." },
+        files: {
+          type: "object",
+          description: "Map of relative file paths (.html, .js, .mjs, .css, .json, .svg) to UTF-8 text contents (must include index.html or app.js, <= 32 files, <= 2 MiB total).",
+          additionalProperties: { type: "string" },
+        },
+        activate: { type: "boolean", description: "If true, prompts/switches the user's current device to open the draft (default false)." },
+      },
+    },
+  },
+  {
+    name: "apply_client",
+    description:
+      "Notify the user's current device to refresh/apply an existing published or draft client by id.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      required: ["id"],
+      additionalProperties: false,
+      properties: {
+        id: { type: "string", description: "Client slug id." },
+        source: { type: "string", enum: ["catalog", "draft"], description: "Source (default 'catalog')." },
+        activate: { type: "boolean", description: "Whether to switch the device to this client (default false)." },
+      },
+    },
+  },
+  {
+    name: "publish_client",
+    description:
+      "Publish a new alternative web client or update your published client in the shared Amadeus showcase for friends. Only call when explicitly requested by the user. If files is omitted, promotes your saved draft with the same id.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      required: ["id"],
+      additionalProperties: false,
+      properties: {
+        id: { type: "string", description: "Client slug id (2..40 chars: a-z, 0-9, -, _)." },
+        name: { type: "string", description: "Display name (Amadeus style, no brackets)." },
+        version: { type: "string", description: "Client semver X.Y.Z." },
+        targetCoreVersion: { type: "string", description: "Official Amadeus client version targeted by this release." },
+        description: { type: "string", maxLength: 2000, description: "Plain text description (Amadeus style, no brackets)." },
+        changelog: { type: "string", maxLength: 2000, description: "What changed in this version." },
+        icon: { type: "string", maxLength: 98304, description: "Optional cover icon data URL (max 96 KiB)." },
+        files: {
+          type: "object",
+          description: "Optional files map. Omit to publish your saved draft for this id.",
+          additionalProperties: { type: "string" },
+        },
+        fromDraft: { type: "boolean", description: "Promote from saved draft when files is omitted (default true)." },
+      },
+    },
+  },
+  {
+    name: "remove_client",
+    description:
+      "Delete your private client draft, unpublish your client from the shared showcase (author/admin only), or both.",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      required: ["id"],
+      additionalProperties: false,
+      properties: {
+        id: { type: "string", description: "Client slug id." },
+        scope: {
+          type: "string",
+          enum: ["draft", "catalog", "both"],
+          description: "Where to remove from: 'draft' (default), 'catalog', or 'both'.",
+        },
+      },
+    },
+  },
+  {
+    name: "list_sdk_files",
+    description:
+      "List files in Amadeus client SDK (public/sdk/) or any subdirectory of public/ (e.g. 'sdk', 'modules', 'framemono').",
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        path: { type: "string", description: "Relative subdirectory inside public/ (default 'sdk')." },
+      },
+    },
+  },
+  {
+    name: "read_sdk_file",
+    description:
+      "Read a line range from an Amadeus SDK or reference client source file inside public/ (up to 400 lines per call).",
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      required: ["path"],
+      additionalProperties: false,
+      properties: {
+        path: { type: "string", description: "Relative path inside public/ (e.g. 'sdk/amadeus-client.js', 'sdk/transport.js', 'app.js')." },
+        startLine: { type: "integer", minimum: 1, description: "1-based start line (default 1)." },
+        endLine: { type: "integer", minimum: 1, description: "1-based inclusive end line (capped at 400 lines)." },
+      },
+    },
+  },
+  {
+    name: "search_client_code",
+    description:
+      "Case-insensitive substring search across Amadeus SDK and reference client source files (public/).",
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      required: ["query"],
+      additionalProperties: false,
+      properties: {
+        query: { type: "string", minLength: 1, description: "Case-insensitive substring to search for." },
+        path: { type: "string", description: "Optional relative file or subdirectory inside public/." },
+      },
+    },
+  },
+];
+
+const ACTIVE_TOOLS = ONLY_CLIENTS
+  ? [...CLIENT_TOOLS]
+  : ONLY_PLUGINS
   ? [...PLUGIN_TOOLS]
   : ONLY_LEGACY
     ? [
@@ -1620,7 +1805,7 @@ rl.on("line", (line) => {
           result: {
             protocolVersion: params?.protocolVersion || "2024-11-05",
             capabilities: { tools: {} },
-            serverInfo: { name: ONLY_PLUGINS ? "plugins" : ONLY_LEGACY ? "amadeus" : "pc", version: "3.0.0",
+            serverInfo: { name: ONLY_CLIENTS ? "clients" : ONLY_PLUGINS ? "plugins" : ONLY_LEGACY ? "amadeus" : "pc", version: "3.0.0",
               description: process.env.AMADEUS_MCP_DESCRIPTION },
           },
         });
@@ -1654,6 +1839,11 @@ rl.on("line", (line) => {
         let payload;
         if (name === "read_persona") {
           const guide = await fs.readFile(new URL("./persona/kurisu.md", import.meta.url), "utf8");
+          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: guide }] } });
+          return;
+        }
+        if (name === "read_client_guide") {
+          const guide = await buildClientGuideText();
           send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: guide }] } });
           return;
         }
@@ -1703,7 +1893,15 @@ rl.on("line", (line) => {
           name === "apply_plugin" ||
           name === "install_local_plugin" ||
           name === "publish_plugin" ||
-          name === "remove_plugin"
+          name === "remove_plugin" ||
+          name === "read_client_changelog" ||
+          name === "list_clients" ||
+          name === "install_local_client" ||
+          name === "apply_client" ||
+          name === "publish_client" ||
+          name === "remove_client" ||
+          name === "list_sdk_files" ||
+          name === "read_sdk_file"
         ) {
           payload = await callLegacyChatBridge({ ...args, action: name });
         } else if (name === "wait_for_chat") {
@@ -1754,7 +1952,7 @@ rl.on("line", (line) => {
   // Core arbitrates shared resources across chats. Keep direct mounts and
   // unrelated Amadeus/plugin calls on their original sequential path.
   const name = TOOL_ALIASES[params?.name] || params?.name;
-  if (method === "tools/call" && PC_SCHEDULER && PC_API_URL && PC_TOKEN && !ONLY_LEGACY && !ONLY_PLUGINS &&
+  if (method === "tools/call" && PC_SCHEDULER && PC_API_URL && PC_TOKEN && !ONLY_LEGACY && !ONLY_PLUGINS && !ONLY_CLIENTS &&
       (name === "transfer" || TOOLS.some(tool => tool.name === name))) {
     void handle();
   } else {

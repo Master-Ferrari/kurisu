@@ -43,6 +43,7 @@ import { buildMcpModal, formatMcpBadge } from './mcp-modal.js?v=3.0.2';
 import { buildPromptTemplatesModal } from './prompt-modal.js?v=1.0.2';
 import { splitHelpItems } from './help.js';
 import { isVideoMedia } from './media-clipboard.js?v=1.0.0';
+import { buildClientsModal } from './clients-modal.js?v=1.0.0';
 
 /**
  * Shared chat-settings form used BOTH in the `chat-settings` modal overlay ("настройки диалога")
@@ -1743,7 +1744,14 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     };
   }
 
+  if (m.kind === 'clients') {
+    return buildClientsModal(ctx, m);
+  }
+
   if (m.kind === 'update-desktop') {
+    if (ctx.clientsStore) {
+      return buildClientsModal(ctx, { ...m, focusOfficial: true, showDownloads: true });
+    }
     const latest = latestDesktopVersion(state);
     const current = state.desktopVersion ? `v${state.desktopVersion}` : 'до 2.1.0';
     const curPlat = detectDesktopPlatform(state);
