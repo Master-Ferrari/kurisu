@@ -8,6 +8,8 @@ import {
   FONT_SIZES,
   FONT_SIZE_PREF_KEY,
   MONO_FONTS,
+  THEMES,
+  THEME_PREF_KEY,
 } from '/app/modules/constants.js';
 
 function loadAdminPref(key, fallback) {
@@ -43,18 +45,11 @@ const cellMetrics =
         fontSize: activeFontSize,
       };
 
-const PALETTE = {
-  background: '#130e20',
-  foreground: '#eee2ee',
-  line: '#452e5c',
-  light: '#ffb4d1',
-  negative: '#ff6b98',
-  muted: '#9b83ad',
-  dim: '#6e5882',
-  green: '#8ee0a8',
-  positive: '#8ee0a8',
-  amber: '#ffd18c',
-};
+const themeId = loadAdminPref(THEME_PREF_KEY, 'amadeus');
+const colors = (THEMES.find(t => t.id === themeId) || THEMES[0]).palette;
+const PALETTE = { ...colors, positive: colors.green };
+document.documentElement.style.setProperty('--app-bg', PALETTE.background);
+document.documentElement.style.setProperty('--app-fg', PALETTE.foreground);
 
 const state = {
   cols: 120,
@@ -66,7 +61,8 @@ const state = {
   users: [],
   summary: { totalAllowed: 0, totalAdmins: 0, totalExec: 0, totalTokens: 0, totalMessages: 0, totalSessions: 0 },
   sortBy: 'active', // 'active' | 'tokens' | 'rights'
-  filterBy: 'all',  // 'all' | 'allowed' | 'admin' | 'exec'
+  filterBy: 'all',
+  search: '',
   loginMode: 'tg',  // 'tg' | 'token'
   loginStep: 'target', // 'target' | 'code'
   loginTarget: '',
@@ -85,8 +81,8 @@ const state = {
 
 function computeGridSize() {
   return {
-    cols: Math.max(76, Math.floor(window.innerWidth / cellMetrics.cellWidth)),
-    rows: Math.max(24, Math.floor(window.innerHeight / cellMetrics.cellHeight)),
+    cols: Math.max(30, Math.min(154, Math.floor(window.innerWidth / cellMetrics.cellWidth))),
+    rows: Math.max(22, Math.min(52, Math.floor(window.innerHeight / cellMetrics.cellHeight))),
   };
 }
 
@@ -102,20 +98,12 @@ const frame = new FrameMono({
   fontSize: cellMetrics.fontSize,
   fontFamily: activeFontFamily,
   palette: {
-    background: PALETTE.background,
-    foreground: PALETTE.foreground,
-    muted: PALETTE.muted,
-    dim: PALETTE.dim,
-    line: PALETTE.line,
-    light: PALETTE.light,
-    negative: PALETTE.negative,
-    green: PALETTE.green,
-    amber: PALETTE.amber,
+    ...PALETTE,
     surface: PALETTE.background,
     overlayBg: PALETTE.background,
     hoverBg: PALETTE.background,
   },
-  label: 'Kurisu Admin',
+  label: 'Kurisu · управление',
 }).mount(document.querySelector('#surface'));
 
 function showNotice(msg, ms = 3800) {
@@ -334,6 +322,8 @@ async function logout() {
   state.authed = false;
   state.authChecking = false;
   state.users = [];
+  state.search = '';
+  state.filterBy = 'all';
   state.me = null;
   state.modal = null;
   draw();
@@ -368,7 +358,10 @@ async function removeUser(id) {
 }
 
 function getFilteredSortedUsers() {
-  let list = [...state.users];
+  const query = state.search.trim().toLowerCase();
+  let list = state.users.filter(u => !query || [u.id, u.username, userNote(u)]
+    .some(v => v && String(v).toLowerCase().includes(query)));
+  if (state.filterBy === 'limited') list = list.filter(u => u.allowed && (u.limits?.enabled || u.limits?.restrictModels));
   if (state.filterBy === 'allowed') list = list.filter((u) => u.allowed);
   else if (state.filterBy === 'admin') list = list.filter((u) => u.admin);
   else if (state.filterBy === 'exec') list = list.filter((u) => u.exec);
@@ -443,15 +436,15 @@ function modalFooterPair(w, h, cancel, ok, dotId = 'm-act-dot') {
 function buildCheckingItems() {
   const cols = state.cols;
   const rows = state.rows;
-  const w = Math.min(cols - 4, 42);
+  const w = Math.min(cols - 2, 42);
   const h = 5;
   const x = Math.floor((cols - w) / 2);
   const y = Math.max(2, Math.floor((rows - h) / 2));
   const msg = 'проверка сессии…';
   return [
     { id: 'tb-bg', type: 'text', x: 0, y: 0, width: cols, text: ' '.repeat(cols), bg: PALETTE.background },
-    { id: 'tb-title', type: 'text', x: 2, y: 0, width: 34, text: 'Kurisu Admin · панель управления', color: PALETTE.muted, bg: PALETTE.background },
-    { id: 'chk-box', type: 'box', x, y, width: w, height: h, title: 'Kurisu Admin', color: PALETTE.line, titleColor: PALETTE.muted },
+    { id: 'tb-title', type: 'text', x: 2, y: 0, width: 34, text: 'Kurisu · управление', color: PALETTE.muted, bg: PALETTE.background },
+    { id: 'chk-box', type: 'box', x, y, width: w, height: h, title: 'Kurisu', color: PALETTE.line, titleColor: PALETTE.muted },
     { id: 'chk-txt', type: 'text', x: x + Math.max(2, Math.floor((w - textWidth(msg)) / 2)), y: y + 2, width: w - 4, text: msg, color: PALETTE.muted },
   ];
 }
@@ -461,10 +454,10 @@ function buildLoginItems() {
   const rows = state.rows;
   const items = [
     { id: 'tb-bg', type: 'text', x: 0, y: 0, width: cols, text: ' '.repeat(cols), bg: PALETTE.background },
-    { id: 'tb-title', type: 'text', x: 2, y: 0, width: 32, text: 'Kurisu Admin · вход', color: PALETTE.muted, bg: PALETTE.background },
+    { id: 'tb-title', type: 'text', x: 2, y: 0, width: 32, text: 'Kurisu · вход', color: PALETTE.muted, bg: PALETTE.background },
   ];
 
-  const w = Math.min(cols - 4, 62);
+  const w = Math.min(cols - 2, 56);
   const innerW = Math.max(20, w - 6);
   const isToken = state.loginMode === 'token';
   const step = state.loginStep || 'target';
@@ -489,9 +482,9 @@ function buildLoginItems() {
   items.push({ id: 'lg-box', type: 'box', x, y, width: w, height: h, title, color: PALETTE.muted });
 
   if (isToken) {
-    const backTxt = '[вход через Telegram]';
+    const backTxt = w < 42 ? '[назад]' : '[через ТГ]';
     items.push(
-      { id: 'lg-lbl', type: 'text', x: x + 3, y: y + 2, width: innerW, text: 'персональный токен администратора:', color: PALETTE.muted },
+      { id: 'lg-lbl', type: 'text', x: x + 3, y: y + 2, width: innerW, text: 'токен администратора', color: PALETTE.muted },
       {
         id: 'lg-token',
         type: 'input',
@@ -534,7 +527,7 @@ function buildLoginItems() {
   } else if (step === 'target') {
     const tokTxt = '[по токену]';
     items.push(
-      { id: 'lg-lbl', type: 'text', x: x + 3, y: y + 2, width: innerW, text: 'логин Telegram:', color: PALETTE.muted },
+      { id: 'lg-lbl', type: 'text', x: x + 3, y: y + 2, width: innerW, text: 'логин в ТГ', color: PALETTE.muted },
       {
         id: 'lg-target',
         type: 'input',
@@ -562,7 +555,7 @@ function buildLoginItems() {
         type: 'button',
         x: x + 3,
         y: y + 6,
-        text: state.loginBusy ? '[отправка…]' : '[получить код]',
+        text: state.loginBusy ? '[отправка…]' : w < 36 ? '[код]' : '[получить код]',
         disabled: state.loginBusy,
         onActivate: () => requestAdminCode(),
       },
@@ -590,7 +583,7 @@ function buildLoginItems() {
         x: x + 3,
         y: y + 2,
         width: innerW,
-        text: `код отправлен в ЛС (${fitText(state.loginDisplay || state.loginTarget, Math.max(8, innerW - 22), true)}):`,
+        text: fitText('код в ЛС · ' + (state.loginDisplay || state.loginTarget), innerW, true),
         color: PALETTE.muted,
       },
       {
@@ -643,7 +636,7 @@ function buildLoginItems() {
       type: 'button',
       x: x + 3,
       y: curY,
-      text: state.loginBusy ? '[отправка…]' : '[попросить доступ у админов]',
+      text: state.loginBusy ? '[отправка…]' : '[запросить доступ]',
       disabled: state.loginBusy,
       onActivate: () => requestAdminAccess(),
     });
@@ -674,7 +667,7 @@ function nodeWindowWidth(max) {
 
 function nodeOwnersModal(m) {
   const users = state.users.filter(u => u.allowed);
-  const w = nodeWindowWidth(64);
+  const w = nodeWindowWidth(56);
   const h = Math.min(state.rows - 4, Math.max(7, users.length + 6));
   return {
     id: 'modal-overlay', type: 'overlay', scrimTopRows: 1,
@@ -686,10 +679,10 @@ function nodeOwnersModal(m) {
       modalCloseBtn('no-close', w),
       { id: 'no-hint', type: 'text', x: 3, y: 2, width: w - 6, color: PALETTE.foreground,
         text: users.length ? 'выбери аккаунт' : 'нет аккаунтов с доступом' },
-      { id: 'no-users', type: 'scroll', x: 3, y: 4, width: w - 5, height: h - 6,
+      { id: 'no-users', type: 'scroll', x: 1, y: 4, width: w - 1, height: h - 6,
         label: 'аккаунты с доступом', contentRows: users.length,
         items: users.map((user, y) => ({
-          id: 'no-user-' + user.id, type: 'button', x: 0, y, color: PALETTE.positive,
+          id: 'no-user-' + user.id, type: 'button', x: 2, y, color: PALETTE.positive,
           text: '[' + fitText(user.id + (user.username ? ' · ' + user.username : ''), w - 8, true) + ']',
           onActivate: () => nodeAction(m, 'list', { user }),
         })) },
@@ -715,7 +708,7 @@ async function nodeAction(m, action, { id, user = m.user } = {}) {
 }
 
 function nodeModal(m) {
-  const w = nodeWindowWidth(72);
+  const w = nodeWindowWidth(64);
   const inner = w - 6;
   const count = Math.max(1, Math.min(7, state.rows - 11));
   const offset = m.offset || 0;
@@ -772,8 +765,9 @@ function buildModalOverlay() {
   if (m.kind === 'node-owners') return nodeOwnersModal(m);
   if (m.kind === 'nodes') return nodeModal(m);
   if (m.kind === 'issued-token' && m.token) {
-    const w = Math.min(state.cols - 4, 64);
-    const h = 7;
+    const w = Math.min(state.cols - 2, 64);
+    const lines = m.token.match(new RegExp('.{1,' + (w - 6) + '}', 'g'));
+    const h = 6 + lines.length;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
     return {
@@ -787,10 +781,10 @@ function buildModalOverlay() {
       label: 'новый токен администратора',
       onDismiss: () => { state.modal = null; draw(); },
       items: [
-        { id: 'it-box', type: 'box', x: 0, y: 0, width: w, height: h, title: `токен для ${m.owner}`, color: PALETTE.muted },
+        { id: 'it-box', type: 'box', x: 0, y: 0, width: w, height: h, title: fitText('токен · ' + m.owner, w - 10, true), color: PALETTE.muted },
         modalCloseBtn('it-close', w),
-        { id: 'it-hint', type: 'text', x: 3, y: 2, width: w - 6, text: 'сохрани этот токен — повторно он не отобразится:', color: PALETTE.muted },
-        { id: 'it-tok', type: 'text', x: 3, y: 4, width: w - 6, text: m.token, color: PALETTE.foreground },
+        { id: 'it-hint', type: 'text', x: 3, y: 2, width: w - 6, text: 'сохрани токен сейчас', color: PALETTE.muted },
+        ...lines.map((line, i) => caption('it-tok-' + i, 3, 4 + i, w - 6, line, PALETTE.foreground)),
         ...modalFooterPair(
           w,
           h,
@@ -810,8 +804,8 @@ function buildModalOverlay() {
   }
 
   if (m.kind === 'add-user') {
-    const w = Math.min(state.cols - 4, 64);
-    const h = 12;
+    const w = Math.min(state.cols - 2, 54);
+    const h = 14;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
     const submit = async () => {
@@ -839,9 +833,9 @@ function buildModalOverlay() {
       label: 'добавить контакт ТГ',
       onDismiss: () => { state.modal = null; draw(); },
       items: [
-        { id: 'au-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'добавить контакт ТГ', color: PALETTE.muted },
+        { id: 'au-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'новый контакт', color: PALETTE.muted },
         modalCloseBtn('au-close', w),
-        { id: 'au-l1', type: 'text', x: 3, y: 2, width: w - 6, text: 'Telegram ID (или @username, если уже писал боту):', color: PALETTE.muted },
+        { id: 'au-l1', type: 'text', x: 3, y: 2, width: w - 6, text: 'ID в ТГ или @username', color: PALETTE.muted },
         {
           id: 'au-id',
           type: 'input',
@@ -854,7 +848,7 @@ function buildModalOverlay() {
           onInput: (v) => { m.id = v; },
           onSubmit: submit,
         },
-        { id: 'au-l2', type: 'text', x: 3, y: 5, width: w - 6, text: 'заметка / имя (необязательно):', color: PALETTE.muted },
+        { id: 'au-l2', type: 'text', x: 3, y: 5, width: w - 6, text: 'заметка', color: PALETTE.muted },
         {
           id: 'au-note',
           type: 'input',
@@ -872,15 +866,15 @@ function buildModalOverlay() {
           type: 'button',
           x: 3,
           y: 9,
-          text: m.admin ? '[● права админа: вкл]' : '[○ права админа: выкл]',
+          text: m.admin ? '[● администратор]' : '[○ администратор]',
           onActivate: () => { m.admin = !m.admin; draw(); },
         },
         {
           id: 'au-exec',
           type: 'button',
-          x: 28,
-          y: 9,
-          text: m.exec ? '[● exec на сервере: вкл]' : '[○ exec на сервере: выкл]',
+          x: 3,
+          y: 11,
+          text: m.exec ? '[● команды на ВМ]' : '[○ команды на ВМ]',
           onActivate: () => { m.exec = !m.exec; draw(); },
         },
         ...modalFooterPair(
@@ -896,8 +890,8 @@ function buildModalOverlay() {
 
   if (m.kind === 'confirm-remove' && m.user) {
     const u = m.user;
-    const w = Math.min(state.cols - 4, 60);
-    const h = 7;
+    const w = Math.min(state.cols - 2, 60);
+    const h = 9;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
     return {
@@ -911,16 +905,19 @@ function buildModalOverlay() {
       label: 'удалить пользователя',
       onDismiss: () => { state.modal = null; draw(); },
       items: [
-        { id: 'cr-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'удалить из дозволенных', color: PALETTE.muted },
+        { id: 'cr-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'удалить доступ', color: PALETTE.muted },
         modalCloseBtn('cr-close', w),
-        { id: 'cr-t', type: 'text', x: 3, y: 3, width: w - 6, text: `убрать ${u.username || u.id} (${u.id}) из allowlist?`, color: PALETTE.foreground, marquee: true },
+        caption('cr-t', 3, 2, w - 6, u.username || u.id, PALETTE.foreground),
+        caption('cr-id', 3, 3, w - 6, 'ID · ' + u.id),
+        caption('cr-nodes', 3, 5, w - 6, 'доступ к нодам тоже'),
+        caption('cr-warning', 3, 6, w - 6, 'будет отозван'),
         ...modalFooterPair(
           w,
           h,
-          { id: 'cr-no', text: '[отмена]', onActivate: () => { state.modal = null; draw(); } },
+          { id: 'cr-no', text: '[отмена]', onActivate: () => { state.modal = m.parent; draw(); } },
           {
             id: 'cr-ok',
-            text: '[удалить доступ]',
+            text: '[удалить]',
             intent: 'danger',
             onActivate: async () => {
               const id = u.id;
@@ -947,28 +944,12 @@ function buildModalOverlay() {
           : Boolean(u.limits?.enabled && !u.limits?.allowExpensive),
     };
     const lu = u.limitsUsage || null;
-    const w = Math.min(state.cols - 4, 78);
-    const h = Math.min(state.rows - 4, lim.enabled ? 30 : 28);
+    const w = Math.min(state.cols - 2, 64);
+    const h = Math.min(state.rows - 2, 23);
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
     const usage = u.usage || {};
     const sessions = Array.isArray(usage.sessions) ? usage.sessions : [];
-
-    const sessItems = [];
-    if (!sessions.length) {
-      sessItems.push({ id: 'ud-empty', type: 'text', x: 1, y: 0, width: w - 8, text: 'диалогов пока нет', color: PALETTE.dim });
-    } else {
-      sessions.forEach((s, idx) => {
-        const dt = formatDateTime(s.updatedAt);
-        const tk = formatTokens(s.totalTokens);
-        const right = `[${s.agentId}] ${tk} tok · ${dt}`;
-        const titleW = Math.max(10, w - 8 - textWidth(right) - 2);
-        sessItems.push(
-          { id: `uds-t-${idx}`, type: 'text', x: 1, y: idx, width: titleW, text: String(s.title || s.key), color: PALETTE.foreground, marquee: true },
-          { id: `uds-r-${idx}`, type: 'text', x: w - 7 - textWidth(right), y: idx, width: textWidth(right), text: right, color: PALETTE.muted }
-        );
-      });
-    }
 
     const stInfo = u.storage || { usedBytes: 0, quotaBytes: 2 * 1024 * 1024 * 1024 };
     const fmtBytes = (b) => {
@@ -979,9 +960,10 @@ function buildModalOverlay() {
     };
     const defaultQuotaMb = String(Math.round((stInfo.quotaBytes || 2 * 1024 * 1024 * 1024) / (1024 * 1024)));
     const saveNote = async () => {
-      await upsertUser({ id: u.id, note: m.note ?? u.note ?? '' }, 'заметка сохранена');
+      await upsertUser({ id: u.id, allowed: u.allowed, note: m.note ?? u.note ?? '' }, 'заметка сохранена');
     };
     const saveQuota = async () => {
+      if (!u.allowed) return;
       const mb = Number(m.quotaMb !== undefined ? m.quotaMb : defaultQuotaMb);
       if (!Number.isFinite(mb) || mb < 10 || mb > 102400) {
         showNotice('квота должна быть от 10 до 102400 МБ');
@@ -1006,6 +988,7 @@ function buildModalOverlay() {
       );
     };
     const saveLimits = async () => {
+      if (!u.allowed) return;
       const cx = Number(m.limCodex !== undefined ? m.limCodex : lim.codexMax);
       const ag = Number(m.limAgy !== undefined ? m.limAgy : lim.agyMax);
       if (!Number.isFinite(cx) || cx < 0 || cx > 1000000 || !Number.isFinite(ag) || ag < 0 || ag > 1000000) {
@@ -1029,496 +1012,342 @@ function buildModalOverlay() {
       );
     };
 
-    const hasCodex = u.codex !== false;
-    const limItems = [
-      {
-        id: 'ud-codex',
-        type: 'button',
-        x: 3,
-        y: 10,
-        text: hasCodex ? '[● codex: вкл]' : '[○ codex: выкл]',
-        disabled: !u.allowed,
-        onActivate: () =>
-          upsertUser(
-            { id: u.id, codex: !hasCodex },
-            !hasCodex ? `${u.username || u.id}: доступ к codex включён` : `${u.username || u.id}: доступ к codex отключён`
-          ),
-      },
-      {
-        id: 'ud-agy',
-        type: 'button',
-        x: 21,
-        y: 10,
-        text: u.agy ? '[● antigravity: вкл]' : '[○ antigravity: выкл]',
-        disabled: !u.allowed,
-        onActivate: () =>
-          upsertUser(
-            { id: u.id, agy: !u.agy },
-            !u.agy ? `${u.username || u.id}: доступ к antigravity включён` : `${u.username || u.id}: доступ к antigravity отключён`
-          ),
-      },
-      {
-        id: 'ud-lim-en',
-        type: 'button',
-        x: 3,
-        y: 12,
-        text: lim.enabled ? '[● лимит по квотам]' : '[○ лимит по квотам]',
-        disabled: !u.allowed,
-        onActivate: toggleLimited,
-      },
-      {
-        id: 'ud-lim-mod',
-        type: 'button',
-        x: 24,
-        y: 12,
-        text: lim.restrictModels ? '[● ограничить модели]' : '[○ ограничить модели]',
-        disabled: !u.allowed,
-        onActivate: toggleRestrictModels,
-      },
+    const tabs = { profile: 'профиль', rights: 'права', limits: 'лимиты', chats: 'диалоги' };
+    const tab = m.tab || 'profile';
+    const inner = w - 6;
+    const items = [
+      { id: 'ud-box', type: 'box', x: 0, y: 0, width: w, height: h,
+        title: fitText(u.username || u.id, w - 10, true), color: PALETTE.muted, dividers: [4] },
+      modalCloseBtn('ud-close', w),
     ];
-    let sessHeaderY = 14;
-    let dividers = [9, 11, 13];
-    if (lim.enabled) {
-      limItems.push(
-        { id: 'ud-lim-cxl', type: 'text', x: 3, y: 13, width: 11, text: 'codex нед:', color: PALETTE.muted },
-        {
-          id: 'ud-lim-cx',
-          type: 'input',
-          x: 14,
-          y: 13,
-          width: 8,
-          value: m.limCodex !== undefined ? m.limCodex : String(lim.codexMax),
-          label: 'недельный максимум codex',
-          onInput: (v) => { m.limCodex = v; },
-          onSubmit: saveLimits,
-        },
-        { id: 'ud-lim-agl', type: 'text', x: 24, y: 13, width: 9, text: 'agy нед:', color: PALETTE.muted },
-        {
-          id: 'ud-lim-ag',
-          type: 'input',
-          x: 33,
-          y: 13,
-          width: 8,
-          value: m.limAgy !== undefined ? m.limAgy : String(lim.agyMax),
-          label: 'недельный максимум agy',
-          onInput: (v) => { m.limAgy = v; },
-          onSubmit: saveLimits,
-        },
-        { id: 'ud-lim-save', type: 'button', x: 43, y: 13, text: '[сохранить лимит]', onActivate: saveLimits }
-      );
-      if (lu) {
-        const statTxt = `расход: 5ч ${lu.fiveHour?.usedPercent ?? 0}% · нед ${lu.weekly?.usedPercent ?? 0}% · codex ${lu.weekly?.codexUsed ?? 0}/${lu.weekly?.codexMax ?? lim.codexMax} · agy ${lu.weekly?.agyUsed ?? 0}/${lu.weekly?.agyMax ?? lim.agyMax}`;
-        limItems.push({ id: 'ud-lim-stat', type: 'text', x: 3, y: 14, width: w - 6, text: statTxt, color: PALETTE.dim, marquee: true });
-        dividers = [9, 11, 15];
-        sessHeaderY = 16;
-      } else {
-        dividers = [9, 11, 14];
-        sessHeaderY = 15;
+    const select = key => { m.tab = key; draw(); };
+    if (inner >= 46) {
+      let pos = 3;
+      for (const [key, label] of Object.entries(tabs)) {
+        const text = '[' + label + ']';
+        items.push(action('ud-tab-' + key, pos, 2, text, () => select(key),
+          { color: key === tab ? PALETTE.positive : PALETTE.muted }));
+        pos += textWidth(text) + 2;
       }
+    } else {
+      items.push({ id: 'ud-tabs', type: 'menu', compact: true, x: 3, y: 2, label: 'раздел профиля',
+        text: '[' + tabs[tab] + ']', color: PALETTE.positive,
+        options: Object.entries(tabs).map(([key, label]) => ({
+          text: (key === tab ? '● ' : '  ') + label, onActivate: () => select(key),
+        })) });
     }
-
-    return {
-      id: 'modal-overlay',
-      type: 'overlay',
-      scrimTopRows: 1,
-      x,
-      y,
-      width: w,
-      height: h,
-      label: 'профиль пользователя',
-      onDismiss: () => { state.modal = null; draw(); },
-      items: [
-        { id: 'ud-box', type: 'box', x: 0, y: 0, width: w, height: h, title: `пользователь ${u.username || u.id}`, color: PALETTE.muted, dividers },
-        modalCloseBtn('ud-close', w),
-        { id: 'ud-id', type: 'text', x: 3, y: 2, width: w - 6, text: `ID: ${u.id}   ник: ${u.username || '—'}   агент: ${u.agentId}`, color: PALETTE.foreground },
-        {
-          id: 'ud-stat',
-          type: 'text',
-          x: 3,
-          y: 3,
-          width: w - 6,
-          text: `токены: ${formatTokens(usage.totalTokens)} · вх ${formatTokens(usage.inputTokens)} / исх ${formatTokens(usage.outputTokens)} · чатов: ${usage.sessionsCount || 0} · сообщ.: ${usage.messagesCount || 0}`,
-          color: PALETTE.green,
-          marquee: true,
-        },
-        { id: 'ud-act', type: 'text', x: 3, y: 4, width: w - 6, text: `активность: ${formatDateTime(usage.lastActiveAt)} · диск: ${fmtBytes(stInfo.usedBytes)} / ${fmtBytes(stInfo.quotaBytes)}`, color: PALETTE.amber, marquee: true },
-        ...(u.admin
-          ? [{ id: 'ud-tokbtn', type: 'button', x: w - 24, y: 4, text: '[выдать новый токен]', onActivate: () => issueTokenForAdmin(u.id) }]
-          : []),
-        { id: 'ud-nodes', type: 'button', x: 3, y: 5, text: '[ноды]', color: PALETTE.muted, onActivate: () => nodeAction(m, 'list') },
-        { id: 'ud-nl', type: 'text', x: 3, y: 6, width: 9, text: 'заметка:', color: PALETTE.muted },
-        {
-          id: 'ud-note',
-          type: 'input',
-          x: 12,
-          y: 6,
-          width: Math.max(14, w - 28),
-          value: m.note !== undefined ? m.note : u.note || '',
-          label: 'заметка о пользователе',
-          onInput: (v) => { m.note = v; },
-          onSubmit: saveNote,
-        },
-        { id: 'ud-nsave', type: 'button', x: w - 14, y: 6, text: '[сохранить]', onActivate: saveNote },
-        { id: 'ud-ql', type: 'text', x: 3, y: 8, width: 17, text: 'квота диска МБ:', color: PALETTE.muted },
-        {
-          id: 'ud-quota',
-          type: 'input',
-          x: 21,
-          y: 8,
-          width: 12,
-          value: m.quotaMb !== undefined ? m.quotaMb : defaultQuotaMb,
-          label: 'квота хранилища в мегабайтах',
-          onInput: (v) => { m.quotaMb = v; },
-          onSubmit: saveQuota,
-        },
-        { id: 'ud-qsave', type: 'button', x: 35, y: 8, text: '[задать квоту]', onActivate: saveQuota },
-        ...limItems,
-        { id: 'ud-sh', type: 'text', x: 3, y: sessHeaderY, width: w - 6, text: 'последние диалоги и юзадж:', color: PALETTE.muted },
-        { id: 'ud-scroll', type: 'scroll', x: 2, y: sessHeaderY + 1, width: w - 4, height: Math.max(3, h - sessHeaderY - 3), label: 'диалоги пользователя', items: sessItems },
-      ],
+    const line = (key, row, text, tone) => items.push(caption('ud-' + key, 3, row, inner, text, tone));
+    const pair = (key, row, title, value) => {
+      const len = Math.min(textWidth(value), inner - 4);
+      items.push(caption('ud-' + key + '-name', 3, row, inner - len - 1, title),
+        caption('ud-' + key, w - 3 - len, row, len, value, PALETTE.foreground));
     };
+    const input = (id, key, row, label, value, width, onSubmit) => items.push({
+      id, type: 'input', x: w - 3 - width, y: row, width, label, value: m[key] ?? value,
+      onInput: v => { m[key] = v; }, onSubmit,
+    });
+    const footer = (...buttons) => rightActions(items, w - 2, h - 1, buttons);
+    const save = (id, fn) => action(id, 0, 0, '[сохранить]', fn, { disabled: !u.allowed });
+    if (tab === 'profile') {
+      pair('id', 6, 'ID', u.id);
+      pair('agent', 7, 'агент', String(u.agentId || '—'));
+      pair('active', 8, inner < 30 ? 'активен' : 'активность', formatDateTime(usage.lastActiveAt));
+      line('nl', 10, 'заметка');
+      input('ud-note', 'note', 11, 'заметка', u.note || '', inner, saveNote);
+      line('storage', 13, 'диск · ' + fmtBytes(stInfo.usedBytes) + ' из ' + fmtBytes(stInfo.quotaBytes));
+      line('quota-name', 15, 'квота в МБ');
+      input('ud-quota', 'quotaMb', 15, 'квота в МБ', defaultQuotaMb, 8, saveQuota);
+      items.push(action('ud-qsave', 3, 17, '[задать квоту]', saveQuota, { disabled: !u.allowed }));
+      footer(action('ud-nodes', 0, 0, '[ноды]', () => nodeAction(m, 'list'), { disabled: !u.allowed }),
+        action('ud-nsave', 0, 0, w < 34 ? '[сохранить]' : '[сохранить заметку]', saveNote));
+    } else if (tab === 'rights') {
+      Object.entries(rights).forEach(([key, spec], i) => {
+        const row = 6 + i * 2;
+        items.push(caption('ud-label-' + key, 3, row, inner - 7, spec.label),
+          rightButton(u, key, w - 9, row, true));
+      });
+      if (u.admin) items.push(action('ud-tokbtn', 3, 16, '[выдать токен админа]', () => issueTokenForAdmin(u.id)));
+      footer(action('ud-remove', 0, 0, '[удалить доступ]', () => {
+        state.modal = { kind: 'confirm-remove', user: u, parent: m };
+        draw();
+      }, { disabled: !u.allowed || state.me?.owner === u.id }));
+    } else if (tab === 'limits') {
+      const toggle = (key, y, title, enabled, fn) => items.push(
+        caption(key + '-title', 3, y, inner - 7, title),
+        action(key, w - 9, y, enabled ? '[вкл]' : '[выкл]', fn,
+          { label: title, disabled: !u.allowed, color: enabled ? PALETTE.positive : PALETTE.muted }));
+      toggle('ud-lim-en', 6, 'личные лимиты', lim.enabled, toggleLimited);
+      toggle('ud-lim-mod', 8, 'дорогие модели', !lim.restrictModels, toggleRestrictModels);
+      if (lim.enabled) {
+        line('max', 10, 'максимум за неделю');
+        for (const [engine, field, row, id] of [['codex', 'limCodex', 11, 'cx'], ['agy', 'limAgy', 13, 'ag']]) {
+          const used = lu?.weekly?.[engine + 'Used'];
+          items.push(caption('ud-lim-' + id + 'l', 3, row, inner - 9,
+            engine + (used == null ? '' : ' · ' + used), PALETTE.foreground));
+          input('ud-lim-' + id, field, row, 'недельный максимум ' + engine, String(lim[engine + 'Max']), 8, saveLimits);
+        }
+        if (lu) {
+          pair('5h', 15, 'за 5 часов', (lu.fiveHour?.usedPercent ?? 0) + '%');
+          pair('week', 16, 'за неделю', (lu.weekly?.usedPercent ?? 0) + '%');
+        }
+        footer(save('ud-lim-save', saveLimits));
+      }
+    } else {
+      pair('sessions', 6, 'диалоги', String(usage.sessionsCount || 0));
+      pair('messages', 7, 'сообщения', String(usage.messagesCount || 0));
+      pair('tokens', 8, 'токены', formatTokens(usage.totalTokens));
+      pair('input', 9, 'входящие', formatTokens(usage.inputTokens));
+      pair('output', 10, 'исходящие', formatTokens(usage.outputTokens));
+      line('recent', 12, 'последние диалоги');
+      const history = [];
+      if (!sessions.length) history.push(caption('ud-empty', 2, 0, inner, 'пока нет диалогов'));
+      sessions.forEach((s, i) => {
+        const info = [formatDateTime(s.updatedAt), formatTokens(s.totalTokens), s.agentId].filter(Boolean).join(' · ');
+        history.push(caption('uds-t-' + i, 2, 3 * i, inner, s.title || s.key, PALETTE.foreground),
+          caption('uds-r-' + i, 2, 3 * i + 1, inner, info));
+      });
+      items.push({ id: 'ud-scroll', type: 'scroll', x: 1, y: 13, width: w - 1, height: h - 14,
+        label: 'диалоги пользователя', items: history });
+    }
+    return { id: 'modal-overlay', type: 'overlay', scrimTopRows: 1, x, y, width: w, height: h,
+      label: 'профиль ' + (u.username || u.id), onDismiss: () => { state.modal = null; draw(); }, items };
   }
 
   return null;
 }
 
-function buildMainItems() {
-  const cols = state.cols;
-  const rows = state.rows;
-  const items = [];
+const filters = { all: 'все', allowed: 'с доступом', admin: 'админы', exec: 'exec', limited: 'с лимитами' };
+const sorts = { active: 'активность', tokens: 'токены', rights: 'права' };
 
-  // Top Title Bar
-  items.push(
-    { id: 'tb-bg', type: 'text', x: 0, y: 0, width: cols, text: ' '.repeat(cols), bg: PALETTE.background },
-    { id: 'tb-brand', type: 'text', x: 2, y: 0, width: 34, text: 'Kurisu Admin · панель управления', color: PALETTE.muted, bg: PALETTE.background }
-  );
-  const meStr = state.me?.username || state.me?.owner || 'admin';
-  const outTxt = '[выйти]';
-  const appTxt = '[в Amadeus]';
-  let rx = cols - 1;
-  rx -= textWidth(outTxt);
-  items.push({ id: 'tb-out', type: 'button', x: rx, y: 0, text: outTxt, buttonSurface: 'header', intent: 'danger', bg: PALETTE.background, onActivate: () => logout() });
-  rx -= 1 + textWidth(appTxt);
-  items.push({ id: 'tb-app', type: 'button', x: rx, y: 0, text: appTxt, buttonSurface: 'header', bg: PALETTE.background, onActivate: () => { window.location.href = 'https://amadeus.master-ferrari.com/app/'; } });
-  rx -= 2 + textWidth(meStr);
-  items.push({ id: 'tb-me', type: 'text', x: rx, y: 0, width: textWidth(meStr), text: meStr, color: PALETTE.green, bg: PALETTE.background });
+function openUser(user) {
+  state.modal = { kind: 'user-detail', user, tab: 'profile', note: user.note || '' };
+  draw();
+}
 
-  // Summary & Toolbar Box (rows 1..5)
-  const sm = state.summary;
-  const summaryLine = `дозволенных: ${sm.totalAllowed}  │  админов: ${sm.totalAdmins}  │  exec на сервере: ${sm.totalExec}  │  лимит: ${sm.totalLimited || 0}  │  чатов: ${sm.totalSessions}  │  токенов: ${formatTokens(sm.totalTokens)}`;
-  items.push(
-    { id: 'box-top', type: 'box', x: 0, y: 1, width: cols, height: 5, title: 'сводка и управление', color: PALETTE.line, dividers: [3] },
-    { id: 'sum-txt', type: 'text', x: 2, y: 2, width: cols - 4, text: summaryLine, color: PALETTE.foreground, marquee: true }
-  );
+function addContact() {
+  state.modal = { kind: 'add-user', id: '', note: '', admin: false, exec: false };
+  draw();
+  setTimeout(() => frame.focus('au-id'), 0);
+}
 
-  // Toolbar controls on row 4
-  const visible = visibleColumns();
-  const compact = visible < cols;
-  const addBtn = compact ? '[+ контакт]' : cols < 115 ? '[+ контакт ТГ]' : '[+ добавить контакт ТГ]';
-  const nodesBtn = '[ноды]';
-  const refBtn = visible < 35 ? '[↻]' : '[↻ обновить]';
-  const groupWidth = textWidth(addBtn) + textWidth(nodesBtn) + textWidth(refBtn) + 4;
-  let tx = compact ? Math.floor((cols - groupWidth) / 2) : 2;
-  items.push({
-    id: 'btn-add',
-    type: 'button',
-    x: tx,
-    y: 4,
-    text: addBtn,
-    intent: 'success',
-    onActivate: () => {
-      state.modal = { kind: 'add-user', id: '', note: '', admin: false, exec: false };
-      draw();
-      setTimeout(() => frame.focus('au-id'), 0);
-    },
-  });
-  tx += textWidth(addBtn) + 2;
+function action(id, x, y, text, onActivate, extra = {}) {
+  return { id, type: 'button', x, y, text, onActivate, color: PALETTE.muted, ...extra };
+}
 
-  items.push({
-    id: 'btn-nodes', type: 'button', x: tx, y: 4, text: nodesBtn,
-    color: PALETTE.positive, disabled: state.loading,
-    onActivate: () => { state.modal = { kind: 'node-owners' }; draw(); },
-  });
-  tx += textWidth(nodesBtn) + 2;
+function caption(id, x, y, width, text, color = PALETTE.muted) {
+  return { id, type: 'text', x, y, width, text: fitText(String(text), width, true), color };
+}
 
-  items.push({
-    id: 'btn-ref',
-    type: 'button',
-    x: tx,
-    y: 4,
-    text: refBtn,
-    label: 'обновить список пользователей',
-    onActivate: () => loadUsers().then(() => showNotice('данные обновлены')),
-  });
-  tx += textWidth(refBtn) + 3;
-
-  const filters = [
-    ['all', 'все'],
-    ['allowed', 'дозволенные'],
-    ['admin', 'админы'],
-    ['exec', 'exec'],
-  ];
-  for (const [fk, fl] of filters) {
-    const txt = state.filterBy === fk ? `[● ${fl}]` : `[${fl}]`;
-    if (tx + textWidth(txt) < cols - 28) {
-      items.push({
-        id: `flt-${fk}`,
-        type: 'button',
-        x: tx,
-        y: 4,
-        text: txt,
-        onActivate: () => { state.filterBy = fk; draw(); },
-      });
-      tx += textWidth(txt) + 1;
+// The border owns the separators, so the clickable area ends at the bracket.
+function rightActions(items, right, y, actions) {
+  let x = right;
+  for (const a of [...actions].reverse()) {
+    if (x < right) {
+      x -= 3;
+      items.push({ ...caption(a.id + '-sep', x, y, 3, ' · '), bg: PALETTE.background });
     }
+    x -= textWidth(a.text);
+    items.push({ ...a, x, y, bg: PALETTE.background });
   }
+  return x;
+}
 
-  const sortMap = { active: 'активность', tokens: 'токены', rights: 'права' };
-  const sortOrder = ['active', 'tokens', 'rights'];
-  const sortTxt = `[сорт: ${sortMap[state.sortBy]}]`;
-  items.push({
-    id: 'btn-sort',
-    type: 'button',
-    x: Math.max(tx + 1, cols - textWidth(sortTxt) - 2),
-    y: 4,
-    text: sortTxt,
-    onActivate: () => {
-      const nextIdx = (sortOrder.indexOf(state.sortBy) + 1) % sortOrder.length;
-      state.sortBy = sortOrder[nextIdx];
-      draw();
-    },
+const rights = {
+  allow: { key: 'allowed', title: 'доступ', label: 'доступ к Amadeus' },
+  adm: { key: 'admin', title: 'админ', label: 'права администратора' },
+  exec: { key: 'exec', title: 'exec', label: 'команды на ВМ' },
+  codex: { key: 'codex', title: 'cdx', label: 'codex' },
+  agy: { key: 'agy', title: 'agy', label: 'antigravity' },
+};
+
+function rightButton(u, name, x, y, full = false) {
+  const { key, label } = rights[name];
+  const me = state.me?.owner === u.id;
+  const value = key === 'codex' ? u.codex !== false : Boolean(u[key]);
+  const disabled = name === 'allow' ? me : !u.allowed || (name === 'adm' && me);
+  const on = u.allowed && value;
+  const toggle = () => {
+    const payload = { id: u.id, [key]: !value };
+    if (name === 'allow' && value) Object.assign(payload, { admin: false, exec: false });
+    return upsertUser(payload, `${u.username || u.id} · ${label} · ${value ? 'выкл' : 'вкл'}`);
+  };
+  const text = full ? (on ? '[вкл]' : '[выкл]') : (on ? '[●]' : '[○]');
+  return action((full ? 'ud-' : 'u-') + name + '-' + u.id, x, y, text, toggle, {
+    disabled, color: on ? PALETTE.positive : PALETTE.muted,
+    label: `${u.username || u.id} · ${label} · ${on ? 'вкл' : 'выкл'}`,
   });
+}
 
-  // Main Users Table Box (rows 6 .. rows-2)
-  const tableTop = 6;
-  const tableH = Math.max(8, rows - 1 - tableTop);
-  items.push({
-    id: 'box-users',
-    type: 'box',
-    x: 0,
-    y: tableTop,
-    width: cols,
-    height: tableH,
-    title: 'пользователи, права и юзадж',
-    color: PALETTE.line,
-    dividers: [2],
+function userNote(u) {
+  const note = (u.note || '').trim();
+  // Default agent comments repeat the ID in the adjacent column.
+  return ['exec: ' + u.id, 'admin: ' + u.id, u.id, u.username?.toLowerCase()].includes(note.toLowerCase()) ? '' : note;
+}
+
+function tableColumns(cols) {
+  // Optional columns collapse into the profile. The name never absorbs a wide viewport.
+  const gap = cols >= 90 ? 3 : 2;
+  const fields = [
+    ['user', 'контакт', 12, 0],
+    ['id', 'ID', 11, 6],
+    ['note', 'заметка', 14, 7],
+    ...Object.entries(rights).map(([id, r]) => [id, r.title, textWidth(r.title), id === 'allow' ? 1 : 4, 'center']),
+    ['limit', 'лимит', 6, 8, 'right'],
+    ['chat', 'чаты', 5, 5, 'right'],
+    ['msg', 'сообщ.', 7, 5, 'right'],
+    ['tok', 'токены', 8, 2, 'right'],
+    ['act', 'активность', 14, 3, 'right'],
+  ];
+  let shown;
+  let room;
+  for (let priority = 8; priority >= 0; priority--) {
+    shown = fields.filter(f => f[3] <= priority);
+    room = cols - 6 - (shown.length - 1) * gap - shown.reduce((n, f) => n + f[2], 0);
+    if (room >= 0) break;
+  }
+  const note = shown.find(f => f[0] === 'note');
+  if (note) {
+    const grow = Math.max(0, room - 12);
+    note[2] += grow;
+    room -= grow;
+  }
+  shown[0][2] += room;
+  let x = 3;
+  return shown.map(([key, title, width, , align]) => {
+    const col = { key, title, width, x, align };
+    x += width + gap;
+    return col;
   });
+}
 
-  // Responsive column layout inside scroll area (width = cols - 2)
-  const innerW = cols - 2;
-  const colDelX = innerW - 5;
-  const colActW = 14;
-  const colActX = colDelX - colActW - 1;
-  const colTokW = 9;
-  const colTokX = colActX - colTokW - 1;
-  const colMsgW = 10;
-  const colMsgX = colTokX - colMsgW - 1;
-  const colAgyX = colMsgX - 17;
-  const colCodexX = colAgyX - 11;
-  const colExecX = colCodexX - 10;
-  const colAdmX = colExecX - 11;
-  const colAllowX = colAdmX - 9;
-  const colUserW = Math.max(14, colAllowX - 2);
-
-  const hdrY = tableTop + 1;
-  items.push(
-    { id: 'th-user', type: 'text', x: 2, y: hdrY, width: colUserW, text: 'контакт / Telegram ID', color: PALETTE.muted },
-    { id: 'th-allow', type: 'text', x: colAllowX + 1, y: hdrY, width: 8, text: 'доступ', color: PALETTE.muted },
-    { id: 'th-adm', type: 'text', x: colAdmX + 1, y: hdrY, width: 10, text: 'админ', color: PALETTE.muted },
-    { id: 'th-exec', type: 'text', x: colExecX + 1, y: hdrY, width: 9, text: 'exec вм', color: PALETTE.muted },
-    { id: 'th-codex', type: 'text', x: colCodexX + 1, y: hdrY, width: 10, text: 'Codex', color: PALETTE.muted },
-    { id: 'th-agy', type: 'text', x: colAgyX + 1, y: hdrY, width: 14, text: 'Antigravity', color: PALETTE.muted },
-    { id: 'th-msg', type: 'text', x: colMsgX + 1, y: hdrY, width: colMsgW, text: 'чат/сообщ', color: PALETTE.muted },
-    { id: 'th-tok', type: 'text', x: colTokX + 1, y: hdrY, width: colTokW, text: 'токены', color: PALETTE.muted },
-    { id: 'th-act', type: 'text', x: colActX + 1, y: hdrY, width: colActW, text: 'активность', color: PALETTE.muted }
-  );
-
-  const visibleUsers = getFilteredSortedUsers();
-  const rowItems = [];
-  if (state.loading && !visibleUsers.length) {
-    rowItems.push({ id: 'u-load', type: 'text', x: 2, y: 1, width: innerW - 4, text: 'загрузка пользователей и статистики…', color: PALETTE.muted });
-  } else if (!visibleUsers.length) {
-    rowItems.push({ id: 'u-empty', type: 'text', x: 2, y: 1, width: innerW - 4, text: 'нет пользователей по выбранному фильтру', color: PALETTE.dim });
-  } else {
-    visibleUsers.forEach((u, idx) => {
-      const ry = idx * 2;
-      const isMe = state.me?.owner === u.id;
-      const namePart = u.username ? `${u.username} (${u.id})` : u.id;
-      const limTag = u.limits?.enabled
-        ? ` · лим ${u.limitsUsage?.weekly?.usedPercent ?? 0}%`
-        : u.limits?.restrictModels
-          ? ' · без дорогих'
-          : '';
-      const baseLabel = u.note && !namePart.includes(u.note) ? `${namePart} · ${u.note}` : namePart;
-      const label = `${baseLabel}${limTag}`;
-
-      rowItems.push(
-        {
-          id: `u-open-${u.id}`,
-          type: 'button',
-          x: 1,
-          y: ry,
-          width: colUserW,
-          text: fitText((isMe ? '★ ' : '  ') + label, colUserW, true),
-          color: u.allowed ? (u.admin ? PALETTE.light : PALETTE.foreground) : PALETTE.dim,
-          label: `детали ${namePart}`,
-          onActivate: () => {
-            state.modal = { kind: 'user-detail', user: u, note: u.note || '' };
-            draw();
-          },
-        },
-        {
-          id: `u-allow-${u.id}`,
-          type: 'button',
-          x: colAllowX,
-          y: ry,
-          text: u.allowed ? '[● да]' : '[○ нет]',
-          disabled: isMe,
-          label: 'доступ к боту',
-          onActivate: () =>
-            upsertUser(
-              { id: u.id, allowed: !u.allowed, admin: u.allowed ? false : u.admin, exec: u.allowed ? false : u.exec },
-              !u.allowed ? `${u.username || u.id}: доступ разрешён` : `${u.username || u.id}: доступ отключён`
-            ),
-        },
-        {
-          id: `u-adm-${u.id}`,
-          type: 'button',
-          x: colAdmX,
-          y: ry,
-          text: u.admin ? '[● админ]' : '[○ юзер]',
-          disabled: isMe || !u.allowed,
-          label: 'права администратора',
-          onActivate: () =>
-            upsertUser(
-              { id: u.id, allowed: true, admin: !u.admin, exec: u.exec },
-              !u.admin ? `${u.username || u.id}: выданы права админа` : `${u.username || u.id}: сняты права админа`
-            ),
-        },
-        {
-          id: `u-exec-${u.id}`,
-          type: 'button',
-          x: colExecX,
-          y: ry,
-          text: u.exec ? '[● exec]' : '[○ нет]',
-          disabled: !u.allowed,
-          label: 'право исполнения на сервере',
-          onActivate: () =>
-            upsertUser(
-              { id: u.id, allowed: true, admin: u.admin, exec: !u.exec },
-              !u.exec ? `${u.username || u.id}: выдано право exec на сервере` : `${u.username || u.id}: право exec отключено`
-            ),
-        },
-        {
-          id: `u-codex-${u.id}`,
-          type: 'button',
-          x: colCodexX,
-          y: ry,
-          text: u.codex !== false ? '[● codex]' : '[○ нет]',
-          disabled: !u.allowed,
-          label: 'доступ к движку codex',
-          onActivate: () => {
-            const next = u.codex === false;
-            return upsertUser(
-              { id: u.id, codex: next },
-              next ? `${u.username || u.id}: доступ к codex включён` : `${u.username || u.id}: доступ к codex отключён`
-            );
-          },
-        },
-        {
-          id: `u-agy-${u.id}`,
-          type: 'button',
-          x: colAgyX,
-          y: ry,
-          text: u.agy ? '[● antigravity]' : '[○ нет]',
-          disabled: !u.allowed,
-          label: 'доступ к движку antigravity',
-          onActivate: () =>
-            upsertUser(
-              { id: u.id, agy: !u.agy },
-              !u.agy ? `${u.username || u.id}: доступ к antigravity включён` : `${u.username || u.id}: доступ к antigravity отключён`
-            ),
-        },
-        {
-          id: `u-msg-${u.id}`,
-          type: 'text',
-          x: colMsgX,
-          y: ry,
-          width: colMsgW,
-          text: `${u.usage?.sessionsCount || 0}/${u.usage?.messagesCount || 0}`,
-          color: PALETTE.muted,
-        },
-        {
-          id: `u-tok-${u.id}`,
-          type: 'text',
-          x: colTokX,
-          y: ry,
-          width: colTokW,
-          text: formatTokens(u.usage?.totalTokens || 0),
-          color: (u.usage?.totalTokens || 0) > 0 ? PALETTE.green : PALETTE.dim,
-        },
-        {
-          id: `u-act-${u.id}`,
-          type: 'text',
-          x: colActX,
-          y: ry,
-          width: colActW,
-          text: formatDateTime(u.usage?.lastActiveAt || 0),
-          color: u.usage?.lastActiveAt ? PALETTE.foreground : PALETTE.dim,
-        },
-        {
-          id: `u-del-${u.id}`,
-          type: 'button',
-          x: colDelX,
-          y: ry,
-          text: '[×]',
-          disabled: isMe,
-          intent: 'danger',
-          label: 'удалить пользователя',
-          onActivate: () => {
-            state.modal = { kind: 'confirm-remove', user: u };
-            draw();
-          },
-        }
-      );
-      if (idx < visibleUsers.length - 1) {
-        rowItems.push({ id: `u-sep-${u.id}`, type: 'line', x: 1, y: ry + 1, width: innerW - 3, char: '·', color: '#2b1d3d' });
+function buildUserTable(items, headerY, bottom) {
+  const cols = tableColumns(state.cols);
+  const users = getFilteredSortedUsers();
+  const rows = [];
+  const align = (c, text) => {
+    const spare = Math.max(0, c.width - textWidth(text));
+    return c.align === 'right' ? spare : c.align === 'center' ? Math.floor(spare / 2) : 0;
+  };
+  for (const c of cols) {
+    const dx = align(c, c.title);
+    items.push(caption('th-' + c.key, c.x + dx, headerY, c.width - dx, c.title));
+  }
+  const stride = state.rows < 32 ? 1 : 2;
+  users.forEach((u, index) => {
+    const y = index * stride;
+    const usage = u.usage || {};
+    const fields = {
+      id: u.username ? u.id : '—', note: userNote(u),
+      limit: u.limits?.enabled ? (u.limitsUsage?.weekly?.usedPercent ?? 0) + '%' : u.limits?.restrictModels ? 'модели' : '—',
+      chat: String(usage.sessionsCount || 0), msg: String(usage.messagesCount || 0),
+      tok: formatTokens(usage.totalTokens), act: formatDateTime(usage.lastActiveAt),
+    };
+    for (const c of cols) {
+      const x = c.x - 1;
+      if (c.key === 'user') {
+        const name = u.username || u.id;
+        const tag = state.me?.owner === u.id ? ' · я' : '';
+        rows.push(action('u-open-' + u.id, x, y, '[' + fitText(name + tag, c.width - 2, true) + ']',
+          () => openUser(u), { label: 'открыть профиль ' + name, color: u.allowed ? PALETTE.positive : PALETTE.muted }));
+      } else if (rights[c.key]) {
+        rows.push(rightButton(u, c.key, x + align(c, '[●]'), y));
+      } else {
+        const value = fields[c.key];
+        const dx = align(c, value);
+        const tone = !value || value === '0' || value === '—' ? PALETTE.dim
+          : ['id', 'act'].includes(c.key) ? PALETTE.muted : PALETTE.foreground;
+        rows.push(caption('u-' + c.key + '-' + u.id, x + dx, y, c.width - dx, value, tone));
       }
-    });
-  }
+    }
+  });
+  if (!users.length) rows.push(caption('u-empty', 2, 0, state.cols - 6,
+    state.loading ? 'загрузка…' : 'ничего не найдено'));
+  items.push({ id: 'scroll-users', type: 'scroll', x: 1, y: headerY + 2, width: state.cols - 1,
+    height: bottom - headerY - 2, contentRows: Math.max(1, users.length * stride - stride + 1),
+    label: 'пользователи', items: rows });
+  return users.length;
+}
 
-  // Integrate scrollbar into right border of box-users (x=1, width=cols-1 -> rail on col cols-1)
-  items.push({
-    id: 'scroll-users',
-    type: 'scroll',
-    x: 1,
-    y: tableTop + 3,
-    width: cols - 1,
-    height: Math.max(3, tableH - 4),
-    label: 'список пользователей',
-    contentRows: Math.max(2, visibleUsers.length * 2),
-    items: rowItems,
+function updateList(change) {
+  Object.assign(state, change);
+  draw();
+  frame.scrollTo('scroll-users', 0);
+}
+
+function listMenu(id, key, labels, text) {
+  return { id, type: 'menu', compact: true, text: '[' + text + ']', label: id === 'btn-sort' ? 'сортировка' : 'фильтр',
+    color: PALETTE.muted, options: Object.entries(labels).map(([value, label]) => ({
+      text: (state[key] === value ? '● ' : '  ') + label,
+      onActivate: () => updateList({ [key]: value }),
+    })) };
+}
+
+function buildMainItems() {
+  const { cols, rows, summary: sm } = state;
+  const items = [];
+  const narrow = cols < 60;
+  const end = rightActions(items, cols - 1, 0, [
+    action('tb-app', 0, 0, '[Amadeus]', () => { window.location.href = 'https://amadeus.master-ferrari.com/app/'; }),
+    action('tb-out', 0, 0, '[выйти]', logout),
+  ]);
+  const brand = narrow ? 'Kurisu' : 'Kurisu · администрирование';
+  items.push(caption('tb-brand', 1, 0, end - 2, brand, PALETTE.foreground));
+  const me = state.me?.username || state.me?.owner || '';
+  if (end > textWidth(brand + me) + 5) items.push(caption('tb-me', end - 2 - textWidth(me), 0, textWidth(me), me));
+
+  const refresh = action('btn-ref', 0, 0, narrow ? '[↻]' : '[обновить]', loadUsers, { label: 'обновить', disabled: state.loading });
+  const metrics = [
+    ['с доступом', sm.totalAllowed], ['админы', sm.totalAdmins], ['exec', sm.totalExec],
+    ['лимиты', sm.totalLimited], ['codex', sm.totalCodex], ['agy', sm.totalAgy],
+    ['диалоги', sm.totalSessions], ['токены', formatTokens(sm.totalTokens)],
+  ];
+  const count = cols < 40 ? 2 : cols < 60 ? 3 : cols < 86 ? 5 : 8;
+  const stats = [...metrics.slice(0, count - 1), metrics.at(-1)];
+  items.push({ id: 'box-top', type: 'box', x: 0, y: 1, width: cols, height: 5,
+    title: 'сводка', color: PALETTE.muted });
+  rightActions(items, cols - 2, 1, [refresh]);
+  stats.forEach(([label, value], i) => {
+    const x = 3 + Math.floor(i * (cols - 5) / count);
+    const width = Math.floor((cols - 5) / count) - 1;
+    items.push(caption('stat-name-' + i, x, 2, width, label));
+    items.push(caption('stat-value-' + i, x, 3, width, value ?? 0, PALETTE.foreground));
   });
 
-  // Footer status line
-  const statusY = rows - 1;
-  const footLeft = state.notice
-    ? `✦ ${state.notice}`
-    : 'клик по имени — детали юзаджа · [● админ] и [● exec] переключаются сразу и синхронизируются с openclaw & relay';
-  items.push({
-    id: 'st-foot',
-    type: 'text',
-    x: 1,
-    y: statusY,
-    width: cols - 2,
-    text: footLeft,
-    color: state.notice ? PALETTE.amber : PALETTE.muted,
-    marquee: true,
-  });
-
+  const top = 6;
+  const bottom = rows - 2;
+  const headerY = top + (narrow ? 5 : 3);
+  items.push({ id: 'box-users', type: 'box', x: 0, y: top, width: cols, height: bottom - top + 1,
+    title: narrow ? '' : 'пользователи', color: PALETTE.muted, dividers: [headerY - top + 1] });
+  rightActions(items, cols - 2, top, [
+    action('btn-add', 0, 0, narrow ? '[+ контакт]' : '[+ добавить контакт]', addContact),
+    action('btn-nodes', 0, 0, '[ноды]', () => { state.modal = { kind: 'node-owners' }; draw(); }, { disabled: state.loading }),
+  ]);
+  const menuStart = rightActions(items, cols - 2, top + (narrow ? 3 : 1), [
+    listMenu('btn-filter', 'filterBy', filters, cols < 36 && state.filterBy === 'allowed' ? 'доступ' : filters[state.filterBy]),
+    listMenu('btn-sort', 'sortBy', sorts, (cols < 82 ? '' : 'сортировка · ') + sorts[state.sortBy]),
+  ]);
+  const searchWidth = Math.min(36, (narrow ? cols - 3 : menuStart - 2) - 10);
+  items.push(caption('search-label', 3, top + 1, 6, 'поиск'));
+  items.push({ id: 'user-search', type: 'input', x: 10, y: top + 1, width: searchWidth,
+    value: state.search, label: 'поиск по имени, ID и заметке', placeholder: fitText('имя, ID или заметка', searchWidth),
+    onInput: search => updateList({ search }) });
+  const shown = buildUserTable(items, headerY, bottom);
+  const status = state.notice ? '✦ ' + state.notice : state.loading ? 'загрузка…'
+    : 'показано ' + shown + ' из ' + state.users.length + (narrow ? '' : ' · нажми на имя, чтобы открыть профиль');
+  items.push(caption('st-foot', 1, rows - 1, cols - 2, status, state.notice ? PALETTE.amber : PALETTE.muted));
   const overlay = buildModalOverlay();
   if (overlay) items.push(overlay);
   return items;
+}
+
+function styleActions(items) {
+  for (const item of items) {
+    if (item.type === 'button' || item.type === 'menu') {
+      item.color ??= PALETTE.muted;
+      item.hoverColor = item.color === PALETTE.positive ? PALETTE.muted : PALETTE.positive;
+    }
+    if (item.items) styleActions(item.items);
+  }
 }
 
 function draw() {
@@ -1527,6 +1356,7 @@ function draw() {
     : state.authed
       ? buildMainItems()
       : buildLoginItems();
+  styleActions(items);
   frame.render(items);
 }
 
