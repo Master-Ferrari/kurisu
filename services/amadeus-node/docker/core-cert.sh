@@ -21,7 +21,7 @@ case "${1:-}" in
     id=${2:?expected node ID}
     csr=${3:?expected CSR path}
     [[ $id =~ ^nd[1-9][0-9]{0,5}$ && $id != nd1 ]]
-    openssl req -in "$csr" -verify -noout
+    openssl req -in "$csr" -verify -noout >&2
     [[ $(openssl req -in "$csr" -noout -subject -nameopt RFC2253) == "subject=CN=$id" ]] || { echo "CSR name mismatch" >&2; exit 1; }
     out=$(mktemp -d "$dir/$id.XXXXXXXX")
     cp "$dir/ca.crt" "$out/ca.crt"
