@@ -442,6 +442,7 @@ test('help items split unseen updates into a new section only for returning user
   assert.equal(first.newItems.length, 0);
   assert.equal(first.regularItems.length, HELP_ITEMS.length);
   assert.equal(first.regularItems[0].id, 13);
+  assert.equal(first.regularItems[1].id, 9);
 
   // Up-to-date user: no auto-show, manual reopen shows all items with security notice pinned first
   const upToDate = splitHelpItems(latestId);
@@ -449,12 +450,14 @@ test('help items split unseen updates into a new section only for returning user
   assert.equal(upToDate.showNewSection, false);
   assert.equal(upToDate.regularItems.length, HELP_ITEMS.length);
   assert.equal(upToDate.regularItems[0].id, 13);
+  assert.equal(upToDate.regularItems[1].id, 9);
 
-  // Returning user with seenId = latestId - 1 sees latestId in new section, and security notice (id 13) first right after it
+  // Returning user with seenId = latestId - 1 sees latestId in new section, and security notice (id 13) + exe token notice (id 9) first right after it
   const withNew = splitHelpItems(latestId - 1);
   assert.equal(withNew.showNewSection, true);
   assert.deepEqual(withNew.newItems.map((i) => i.id), [latestId]);
   assert.equal(withNew.regularItems[0].id, 13);
+  assert.equal(withNew.regularItems[1].id, 9);
 
   // Returning user when ALL entries are newer than seenId: no "новенькое" header
   const allNew = splitHelpItems(3);
