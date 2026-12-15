@@ -30,7 +30,7 @@ async function outputs(result, mounts) {
   return packFiles(files);
 }
 
-export async function serveNode(socket, { id, engines, userBase, titles, closed }) {
+export async function serveNode(socket, { id, engines, userBase, titles, closed }, containerOwner = null) {
   // Local CLI subprocesses use their normal stdio MCP bridge. Only a scoped
   // handle, never a Core credential, crosses the connection.
   const proxy = http.createServer(async (req, res) => {
@@ -60,11 +60,17 @@ export async function serveNode(socket, { id, engines, userBase, titles, closed 
       default: throw new Error("unknown operation");
     }
     const { session, workspace, attachments, ...opts } = args;
-    if (!isValidOwner(session.owner) || session.nodeId !== id || session.engine !== engine) {
+    if (!isValidOwner(session.owner) || session.nodeId !== id || session.engine !== engine ||
+        (containerOwner !== null && session.owner !== containerOwner)) {
       throw new Error("invalid route");
     }
     // Resolve all paths locally. Never accept bind mounts or an executable from Core.
-    const env = resolveExecutionWorkspace({ session: { ...session, workspace: { mode: "none" } }, userBase });
+    // Docker dedicates a whole container and its /repo volume to one owner.
+    // Native Node keeps using one bwrap sandbox per owner.
+    const env = containerOwner !== null
+      ? { cwd: "/repo", ownerRoot: "/repo", extraBindDirs: [], unsandboxed: false,
+          mounts: [{ host: "/repo", guest: "/repo" }] }
+      : resolveExecutionWorkspace({ session: { ...session, workspace: { mode: "none" } }, userBase });
     const port = proxy.address().port;
     const workspaceEnv = { ...env, workspaceHint: workspace.workspaceHint, senderPc: workspace.senderPc,
       mcpCatalog: workspace.mcpCatalog, mcpPc: bindMcp(workspace.mcpPc, port),

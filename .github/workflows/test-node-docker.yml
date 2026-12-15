@@ -1,0 +1,28 @@
+name: Amadeus Node Docker
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "services/amadeus-node/**"
+      - "services/amadeus-chat-api/*engine.mjs"
+      - "services/amadeus-chat-api/node-*.mjs"
+      - "services/amadeus-chat-api/sandbox.mjs"
+      - ".github/workflows/test-node-docker.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Test Docker Node against an isolated Core
+        run: bash services/amadeus-node/docker/test-compose.sh

@@ -1,0 +1,63 @@
+name: amadeus-${NODE_ID:-nd2}
+
+x-runtime: &runtime
+  restart: unless-stopped
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs:
+    - /tmp:rw,nosuid,nodev,mode=1777,size=512m
+
+services:
+  link:
+    <<: *runtime
+    build:
+      context: ../..
+      dockerfile: amadeus-node/docker/Dockerfile
+      target: link
+    environment:
+      NODE_ID: ${NODE_ID:-nd2}
+      CORE_HOST: ${CORE_HOST:-}
+      CORE_PORT: ${CORE_PORT:-24786}
+      CORE_SERVERNAME: ${CORE_SERVERNAME:-}
+    volumes:
+      - identity:/identity
+      - channel:/channel
+      - ./certs:/certs:ro
+    healthcheck:
+      test: ["CMD", "test", "-S", "/channel/node.sock"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  engine:
+    <<: *runtime
+    build:
+      context: ../..
+      dockerfile: amadeus-node/docker/Dockerfile
+      target: engine
+      args:
+        ENGINES: ${ENGINES:-agy}
+    depends_on:
+      link:
+        condition: service_healthy
+    environment:
+      NODE_ID: ${NODE_ID:-nd2}
+      OWNER_ID: ${OWNER_ID:-}
+      ENGINES: ${ENGINES:-agy}
+    volumes:
+      - channel:/channel:ro
+      - profile:/home/node
+      - workspace:/repo
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/registered"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  identity:
+  channel:
+  profile:
+  workspace:
