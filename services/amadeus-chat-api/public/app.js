@@ -111,6 +111,7 @@ import {
   getApprovalClient,
   makeClientMessageId,
 } from './sdk/amadeus-client.js';
+import { WEB_REVISION } from './sdk/version.js';
 import { createClientsStore } from './modules/clients-store.js?v=1.0.0';
 import { loadNodeLimits } from './modules/limits.js?v=1.0.1';
 import { formatSubagentsBarRuns } from './modules/subagents-modal.js?v=1.0.2';
@@ -1533,7 +1534,7 @@ async function copyTextToClipboard(text) {
 async function copyClientLogs() {
   const desktop = Boolean(getNative());
   const client = desktop ? 'desktop' : mobileAppVersion ? 'mobile' : 'web';
-  const version = desktop ? state.desktopVersion : mobileAppVersion || webClientVersion;
+  const version = displayClientVersion(desktop);
   const copied = await copyTextToClipboard(clientLogs.report(client, version));
   showNotice(copied ? 'логи скопированы' : 'не удалось скопировать логи');
 }
@@ -2030,7 +2031,10 @@ const paneDrag = installPaneDrag(frame, {
   redraw: draw,
 });
 
-const webClientVersion = OFFICIAL_CLIENT_VERSION;
+function displayClientVersion(desktop) {
+  const installed = desktop ? state.desktopVersion : mobileAppVersion;
+  return (installed || OFFICIAL_CLIENT_VERSION) + '/' + WEB_REVISION;
+}
 const mobileAppVersion = /\bAmadeus(?:Android|IOS)\/([\w.+-]+)/i.exec(navigator.userAgent)?.[1];
 
 // Custom 1:1 ASCII OS Window Titlebar on Row 0 (Windows vs macOS vs Web)
@@ -2043,7 +2047,7 @@ function buildTitlebarItems() {
   const showUpdate = isDesktopOutdated(state, isDesktop);
   const showBrand = !isSplash || showUpdate;
   const updateLabel = '[обновить]';
-  const version = webClientVersion;
+  const version = displayClientVersion(isDesktop);
   const versionBtnText = version ? '[v' + version + ']' : '';
   const hasAnyClientUpd = Boolean(clientsStore?.hasAnyClientUpdate?.());
   const brandPrefix = 'Amadeus · ';
