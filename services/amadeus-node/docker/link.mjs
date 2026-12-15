@@ -29,7 +29,7 @@ async function pair() {
   const pending = fs.existsSync(pendingPath) && read(pendingPath);
   const key = pending?.digest === digest ? pending.key : randomBytes(32).toString("base64url");
   save(pendingPath, { digest, key });
-  const res = await fetch(origin + "/node/v4/pair", {
+  const res = await fetch(origin + "/app/node/v4/pair", {
     method: "POST", redirect: "error", signal: AbortSignal.timeout(15000),
     headers: { "content-type": "application/json" }, body: JSON.stringify({ token, key }),
   });
@@ -51,7 +51,7 @@ async function connect(local) {
   local.once("close", () => abort.abort());
   const timer = setTimeout(() => abort.abort(), 15000);
   try {
-    const res = await fetch(origin + "/node/v4/connect", {
+    const res = await fetch(origin + "/app/node/v4/connect", {
       method: "POST", redirect: "error", signal: abort.signal,
       headers: { authorization: "Bearer " + key },
     });
@@ -62,7 +62,7 @@ async function connect(local) {
     async function upload() {
       for await (const chunk of local) {
         for (let pos = 0; pos < chunk.length; pos += 1024 * 1024) {
-          const response = await fetch(origin + "/node/v4/data", {
+          const response = await fetch(origin + "/app/node/v4/data", {
             method: "POST", redirect: "error", body: chunk.subarray(pos, pos + 1024 * 1024),
             headers: { authorization: "Bearer " + session, "x-node-sequence": String(seq++) },
             signal: AbortSignal.any([abort.signal, AbortSignal.timeout(20000)]),

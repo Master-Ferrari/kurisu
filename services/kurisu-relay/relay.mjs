@@ -260,7 +260,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     if (owner) headers['x-amadeus-owner'] = owner;
 
     const targetPath = overridePath || req.url;
-    const isSse = targetPath?.startsWith('/app/api/events') || targetPath === '/node/v4/connect';
+    const isSse = targetPath?.startsWith('/app/api/events') || targetPath === '/app/node/v4/connect';
     if (isSse) {
       req.setTimeout(0);
       res.setTimeout(0);
@@ -416,7 +416,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     const host = String(req.headers.host || '').toLowerCase().split(':')[0];
     const isAdminHost = host === 'kurisu-admin.master-ferrari.com' || host.startsWith('kurisu-admin.');
 
-    if (!isAdminHost && req.method === 'POST' && ['/node/v4/pair', '/node/v4/connect', '/node/v4/data'].includes(rawUrl)) {
+    if (!isAdminHost && req.method === 'POST' && ['/app/node/v4/pair', '/app/node/v4/connect', '/app/node/v4/data'].includes(rawUrl)) {
       return proxyToChatApi(req, res, null);
     }
 

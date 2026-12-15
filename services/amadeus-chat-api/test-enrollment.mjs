@@ -51,7 +51,7 @@ test("admin invitations, HTTPS bridge via relay, persistence, revocation and acc
   assert.equal(nodes[0].id, "nd2");
   assert.equal(app.nodes.list(owner).length, 1);
   const key = randomBytes(32).toString("base64url");
-  const pair = (link, secret) => fetch(relay + "/node/v4/pair", { method: "POST",
+  const pair = (link, secret) => fetch(relay + "/app/node/v4/pair", { method: "POST",
     body: JSON.stringify({ token: new URL(link).hash.slice(1), key: secret }) });
   const expired = await manage("issue");
   app.db.rawDb.exec("UPDATE node_enrollments SET expires=0 WHERE num=3");
@@ -62,12 +62,12 @@ test("admin invitations, HTTPS bridge via relay, persistence, revocation and acc
   const stored = JSON.stringify(app.db.rawDb.prepare("SELECT * FROM node_enrollments").all());
   assert.ok(!stored.includes(key) && !stored.includes(new URL(invitation).hash.slice(1)));
   assert.equal((await manage("list")).invitation, undefined);
-  const connect = () => fetch(relay + "/node/v4/connect", { method: "POST", headers: { authorization: "Bearer " + key } });
+  const connect = () => fetch(relay + "/app/node/v4/connect", { method: "POST", headers: { authorization: "Bearer " + key } });
   const stream = await connect();
   assert.equal(stream.status, 200);
   assert.equal((await connect()).status, 409);
   const session = stream.headers.get("x-node-session");
-  const send = (seq, body) => fetch(relay + "/node/v4/data", { method: "POST", body,
+  const send = (seq, body) => fetch(relay + "/app/node/v4/data", { method: "POST", body,
     headers: { authorization: "Bearer " + session, "x-node-sequence": String(seq) } });
   const hello = JSON.stringify({ id: "hello", method: "hello", args: { id: "nd2", engines: ["agy"] } }) + "\n";
   assert.equal((await send(0, hello.slice(0, 10))).status, 204);

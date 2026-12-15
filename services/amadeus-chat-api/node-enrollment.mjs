@@ -66,7 +66,7 @@ export function createEnrollment({ db, routes, attach, adminService }) {
   }
 
   async function http(req, res, path) {
-    if (path === "/node/v4/pair") {
+    if (path === "/app/node/v4/pair") {
       const { token, key } = (await readJsonBody(req, 2048)) || {};
       if (!/^node_[\w-]{43}$/.test(String(token)) || !/^[\w-]{43}$/.test(String(key)) ||
           typeof token !== "string" || typeof key !== "string") fail(400, "неверный формат приглашения");
@@ -85,7 +85,7 @@ export function createEnrollment({ db, routes, attach, adminService }) {
     }
     const key = /^Bearer ([\w-]{43})$/.exec(req.headers.authorization || "")?.[1];
     if (!key) fail(403, "нужен ключ ноды");
-    if (path === "/node/v4/connect") {
+    if (path === "/app/node/v4/connect") {
       const row = db.prepare("SELECT num, owner FROM node_enrollments WHERE credential=? AND revoked IS NULL").get(hash(key));
       const route = row && routes.get("nd" + row.num);
       if (!route || !allowed(row.owner)) fail(403, "доступ к ноде закрыт");
@@ -114,7 +114,7 @@ export function createEnrollment({ db, routes, attach, adminService }) {
       attach(route, socket);
       return;
     }
-    if (path !== "/node/v4/data") fail(404, "неизвестный маршрут");
+    if (path !== "/app/node/v4/data") fail(404, "неизвестный маршрут");
     const session = sessions.get(key);
     if (!session) fail(403, "соединение закрыто");
     const size = Number(req.headers["content-length"]);

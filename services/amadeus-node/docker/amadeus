@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -uo pipefail
 cd "$(dirname "$0")" || exit 1
-docker compose up -d || exit 1
+docker compose up -d </dev/null || exit 1
 
 status() {
   docker compose exec -T engine sh -c '
@@ -12,16 +12,16 @@ status() {
       echo "$(cat /tmp/registered) в сети"
     elif test -f /channel/binding.json; then
       echo "ожидание core"
-    fi'
+    fi' </dev/null
 }
 
 login() {
-  if docker compose exec -T link test -f /identity/node.json; then
-    read -rp 'после входа нода перезапустится. продолжить? [y/N] ' answer
+  if docker compose exec -T link test -f /identity/node.json </dev/null; then
+    read -rp 'после входа нода перезапустится. продолжить? [y/n] ' answer
     [[ "$answer" == y ]] || return
   fi
   if docker compose exec engine bash /usr/local/bin/amadeus-login "$1"; then
-    if docker compose exec -T link test -f /identity/node.json; then
+    if docker compose exec -T link test -f /identity/node.json </dev/null; then
       docker compose restart engine
     fi
   else
@@ -30,11 +30,11 @@ login() {
 }
 
 pair() {
-  if docker compose exec -T link test -f /identity/node.json; then
+  if docker compose exec -T link test -f /identity/node.json </dev/null; then
     echo 'нода уже зарегистрирована'
     return
   fi
-  if ! docker compose exec -T engine sh -c 'test -f "$HOME/.enabled-agy" || test -f "$HOME/.enabled-codex"'; then
+  if ! docker compose exec -T engine sh -c 'test -f "$HOME/.enabled-agy" || test -f "$HOME/.enabled-codex"' </dev/null; then
     echo 'сначала выполните вход хотя бы в один движок'
     return
   fi
@@ -43,7 +43,7 @@ pair() {
   echo
   printf '%s\n' "$invitation" | docker compose exec -T link node /opt/amadeus/amadeus-node/docker/link.mjs pair || return
   for i in {1..15}; do
-    if docker compose exec -T engine test -f /tmp/registered 2>/dev/null; then return; fi
+    if docker compose exec -T engine test -f /tmp/registered </dev/null 2>/dev/null; then return; fi
     sleep 1
   done
   echo 'регистрация сохранена, ожидание подключения'

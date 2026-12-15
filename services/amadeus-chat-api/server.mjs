@@ -375,7 +375,7 @@ export function createChatApiServer({
     const pathname = urlObj.pathname;
 
     try {
-      if (req.method === "POST" && pathname.startsWith("/node/v4/")) {
+      if (req.method === "POST" && pathname.startsWith("/app/node/v4/")) {
         authenticateInternalKeyOnly(req);
         return await nodes.enrollment.http(req, res, pathname);
       }
