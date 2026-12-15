@@ -243,6 +243,102 @@ async function callPluginNativeUploadBridge(args = {}, { signal = null } = {}) {
   });
 }
 
+async function callClientBuildUploadBridge(args = {}, { signal = null } = {}) {
+  if (!LEGACY_API_URL || !LEGACY_TOKEN) {
+    return { ok: false, error: "Amadeus chat bridge is not configured" };
+  }
+  const id = String(args.id || "").trim().toLowerCase();
+  const target = String(args.target || "").trim().toLowerCase();
+  const scope = args.scope === "catalog" ? "catalog" : "draft";
+  if (!id || !target) {
+    return { ok: false, error: "Укажи id клиента и target (windows, darwin-arm64, darwin-x64, android или ios)" };
+  }
+  let bytes;
+  const maxBytes = 128 * 1024 * 1024;
+  if (typeof args.filePath === "string" && args.filePath.trim()) {
+    try {
+      const st = await fs.stat(args.filePath.trim());
+      if (!st.isFile()) return { ok: false, error: "filePath должен указывать на обычный файл" };
+      if (st.size < 1 || st.size > maxBytes) {
+        return { ok: false, error: "размер файла сборки должен быть от 1 байта до 128 МиБ" };
+      }
+      bytes = await fs.readFile(args.filePath.trim());
+    } catch (err) {
+      return { ok: false, error: `не удалось прочитать filePath: ${err?.message || err}` };
+    }
+  } else if (typeof args.contentBase64 === "string" && args.contentBase64.trim()) {
+    const clean = args.contentBase64.replace(/\s+/g, "");
+    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(clean) || clean.length % 4 !== 0) {
+      return { ok: false, error: "некорректный base64 в contentBase64" };
+    }
+    bytes = Buffer.from(clean, "base64");
+    if (bytes.length < 1 || bytes.length > maxBytes) {
+      return { ok: false, error: "размер файла сборки должен быть от 1 байта до 128 МиБ" };
+    }
+  } else {
+    return { ok: false, error: "Передай filePath (путь к собранному файлу) или contentBase64" };
+  }
+
+  let urlObj;
+  try {
+    urlObj = new URL(LEGACY_API_URL);
+    urlObj.pathname = "/internal/client-build-upload";
+    urlObj.searchParams.set("id", id);
+    urlObj.searchParams.set("target", target);
+    urlObj.searchParams.set("scope", scope);
+  } catch {
+    return { ok: false, error: `Invalid API URL: ${LEGACY_API_URL}` };
+  }
+
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve({ ok: false, aborted: true, error: "Request cancelled" });
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+      resolve(val);
+    };
+    const req = http.request(
+      {
+        hostname: urlObj.hostname,
+        port: Number(urlObj.port || 80),
+        path: urlObj.pathname + urlObj.search,
+        method: "POST",
+        headers: {
+          "content-type": "application/octet-stream",
+          "content-length": bytes.length,
+          authorization: `Bearer ${LEGACY_TOKEN}`,
+        },
+        timeout: 180_000,
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          const text = Buffer.concat(chunks).toString("utf8");
+          try {
+            finish(JSON.parse(text));
+          } catch {
+            finish({ ok: false, error: `Invalid response (${res.statusCode})` });
+          }
+        });
+      }
+    );
+    const onAbort = () => {
+      req.destroy(new Error("Request cancelled"));
+      finish({ ok: false, aborted: true, error: "Request cancelled" });
+    };
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
+    req.on("timeout", () => {
+      req.destroy(new Error("Upload timeout"));
+      finish({ ok: false, error: "Upload timeout" });
+    });
+    req.on("error", (err) => finish({ ok: false, error: `Bridge unavailable: ${err.message}` }));
+    req.end(bytes);
+  });
+}
+
 const STATIC_CLIENT_SOURCE_FILES = [
   "app.js",
   "console/index.html",
@@ -467,7 +563,7 @@ async function buildClientGuideText() {
   ]);
   const offMatch = /OFFICIAL_CLIENT_VERSION\s*=\s*["']([^"']+)["']/.exec(versionSrc);
   const sdkMatch = /CLIENT_SDK_VERSION\s*=\s*["']([^"']+)["']/.exec(versionSrc);
-  const header = `Текущая официальная версия Amadeus: v${offMatch?.[1] || "3.9.5"} · SDK v${sdkMatch?.[1] || "1.0.0"}`;
+  const header = `Репозиторий Amadeus: https://github.com/Master-Ferrari/kurisu\nТекущая официальная версия Amadeus: v${offMatch?.[1] || "3.10.9"} · SDK v${sdkMatch?.[1] || "1.0.0"}`;
   return [header, guide.trim(), changelog.trim() ? `# История изменений (CLIENT_CHANGELOG.md)\n\n${changelog.trim()}` : ""]
     .filter(Boolean)
     .join("\n\n---\n\n");
@@ -1430,7 +1526,7 @@ const CLIENT_TOOLS = [
   {
     name: "read_client_guide",
     description:
-      "Read the official Amadeus alternative web-client developer guide (transport SDK /app/sdk/amadeus-client.js, window.AmadeusClientHost, bundle format, publication rules) together with current official version and CLIENT_CHANGELOG.md. Always call before creating or updating a client.",
+      "Read the official Amadeus alternative client developer guide (public repo: https://github.com/Master-Ferrari/kurisu; two client kinds: 'web' on top of official SDK vs 'standalone' global rework with custom builds via upload_client_build; /app/sdk/amadeus-client.js, window.AmadeusClientHost, and publication rules) together with current official version and CLIENT_CHANGELOG.md. Always call before creating or updating a client.",
     annotations: { readOnlyHint: true, openWorldHint: false },
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
@@ -1464,26 +1560,53 @@ const CLIENT_TOOLS = [
   {
     name: "install_local_client",
     description:
-      "Save or update a private draft of an alternative web client on Core (visible only to the current user at /app/clients/draft/<id>/) and notify their active Amadeus device for local testing. Never publishes to the shared showcase.",
+      "Save or update a private draft of an alternative client on Core (visible only to the current user). Supports two kinds: 'web' (default, preferred: HTML/CSS/JS bundle on top of official Amadeus SDK, no separate binaries needed) and 'standalone' (global rework with author-maintained builds uploaded via upload_client_build; files is optional for standalone). Never publishes to the shared showcase.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: "object",
-      required: ["id", "files"],
+      required: ["id"],
       additionalProperties: false,
       properties: {
         id: { type: "string", description: "Client slug id (2..40 chars: a-z, 0-9, -, _; not reserved)." },
+        kind: { type: "string", enum: ["web", "standalone"], description: "Client kind: 'web' (на базе официального, default/preferred) or 'standalone' (глобальный реворк with separate builds)." },
         name: { type: "string", description: "Display name (Amadeus style: lowercase or CAPS, Amadeus/Kurisu allowed, no brackets)." },
         version: { type: "string", description: "Client semver X.Y.Z (default 1.0.0)." },
         targetCoreVersion: { type: "string", description: "Official Amadeus client version this build targets (default current official version)." },
         description: { type: "string", maxLength: 2000, description: "Plain text description (Amadeus style, no brackets)." },
         changelog: { type: "string", maxLength: 2000, description: "Short summary of changes in this version." },
-        icon: { type: "string", maxLength: 98304, description: "Optional cover icon as data:image/(png|jpeg|webp);base64,... (max 96 KiB)." },
+        icon: { type: "string", maxLength: 98304, description: "Optional cover icon as data:image/(png|jpeg|webp);base64,... (max 96 KiB, ~2:1 aspect)." },
         files: {
           type: "object",
-          description: "Map of relative file paths (.html, .js, .mjs, .css, .json, .svg) to UTF-8 text contents (must include index.html or app.js, <= 32 files, <= 2 MiB total).",
+          description: "Map of relative file paths (.html, .js, .mjs, .css, .json, .svg) to UTF-8 text contents (required for kind='web', optional for kind='standalone'; <= 32 files, <= 2 MiB total).",
           additionalProperties: { type: "string" },
         },
         activate: { type: "boolean", description: "If true, prompts/switches the user's current device to open the draft (default false)." },
+      },
+    },
+  },
+  {
+    name: "upload_client_build",
+    description:
+      "Upload a compiled standalone build (.exe, .dmg, .apk, .ipa, <= 128 MiB) for a global rework client without SSH. Stored in the author's draft by default and automatically promoted to the shared showcase on publish_client.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      required: ["id", "target"],
+      additionalProperties: false,
+      properties: {
+        id: { type: "string", description: "Client slug id (2..40 chars: a-z, 0-9, -, _)." },
+        target: {
+          type: "string",
+          enum: ["windows", "darwin-arm64", "darwin-x64", "android", "ios"],
+          description: "Target platform of the compiled client build.",
+        },
+        filePath: { type: "string", description: "Path to the compiled build file accessible in this workspace (preferred over contentBase64)." },
+        contentBase64: { type: "string", description: "Base64-encoded binary contents (alternative to filePath)." },
+        scope: {
+          type: "string",
+          enum: ["draft", "catalog"],
+          description: "Upload target: 'draft' (default, author draft; auto-promoted on publish_client) or 'catalog' (update an already published client directly).",
+        },
       },
     },
   },
@@ -1514,6 +1637,7 @@ const CLIENT_TOOLS = [
       additionalProperties: false,
       properties: {
         id: { type: "string", description: "Client slug id (2..40 chars: a-z, 0-9, -, _)." },
+        kind: { type: "string", enum: ["web", "standalone"], description: "Client kind: 'web' (на базе официального) or 'standalone' (глобальный реворк). Inherits from draft/existing if omitted." },
         name: { type: "string", description: "Display name (Amadeus style, no brackets)." },
         version: { type: "string", description: "Client semver X.Y.Z." },
         targetCoreVersion: { type: "string", description: "Official Amadeus client version targeted by this release." },
@@ -1885,6 +2009,8 @@ rl.on("line", (line) => {
           }
         } else if (name === "upload_plugin_native") {
           payload = await callPluginNativeUploadBridge(args, { signal: reqAc.signal });
+        } else if (name === "upload_client_build") {
+          payload = await callClientBuildUploadBridge(args, { signal: reqAc.signal });
         } else if (
           name === "get_chat_info" ||
           name === "core_files" ||

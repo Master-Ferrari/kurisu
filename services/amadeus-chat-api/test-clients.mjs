@@ -306,4 +306,77 @@ test("Core HTTP routes, hosted client HTML injection, and built-in clients MCP w
   const pubJs = await fetch(`${base}/app/clients/minimal-chat/app.js`, { headers: headersFor(USER_B) });
   assert.equal(pubJs.status, 200);
   assert.match(await pubJs.text(), /AmadeusClientHost/);
+
+  // 5. Standalone global rework client + upload_client_build + repo link in guide
+  assert.match(responses[2].result.content[0].text, /https:\/\/github\.com\/Master-Ferrari\/kurisu/);
+  assert.ok(toolNames.includes("upload_client_build"));
+
+  const fakeExe = Buffer.from("MZ-fake-standalone-binary-v1");
+  const { responses: swRes } = await runMcpRequests(clientsMcp.envMap, [
+    {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: {
+        name: "install_local_client",
+        arguments: {
+          id: "rework-win",
+          kind: "standalone",
+          name: "глобальный реворк",
+          version: "1.0.0",
+          description: "отдельная сборка под windows",
+        },
+      },
+    },
+    {
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: {
+        name: "upload_client_build",
+        arguments: {
+          id: "rework-win",
+          target: "windows",
+          contentBase64: fakeExe.toString("base64"),
+        },
+      },
+    },
+    {
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: {
+        name: "publish_client",
+        arguments: { id: "rework-win" },
+      },
+    },
+  ]);
+
+  const swDraft = JSON.parse(swRes[0].result.content[0].text);
+  assert.equal(swDraft.ok, true);
+  assert.equal(swDraft.draft.kind, "standalone");
+  assert.equal(swDraft.draft.hasWebBundle, false);
+
+  const swUp = JSON.parse(swRes[1].result.content[0].text);
+  assert.equal(swUp.ok, true);
+  assert.equal(swUp.build.target, "windows");
+  assert.equal(swUp.build.size, fakeExe.length);
+
+  const swPub = JSON.parse(swRes[2].result.content[0].text);
+  assert.equal(swPub.ok, true);
+  assert.equal(swPub.client.kind, "standalone");
+  assert.ok(swPub.client.builds.windows);
+
+  // Draft build is private to USER_A, promoted catalog build is downloadable by USER_B
+  const draftBuildOther = await fetch(`${base}/app/api/clients/build?id=rework-win&target=windows&source=draft`, {
+    headers: headersFor(USER_B),
+  });
+  assert.equal(draftBuildOther.status, 404);
+
+  const catBuildOther = await fetch(`${base}/app/api/clients/build?id=rework-win&target=windows&source=catalog`, {
+    headers: headersFor(USER_B),
+  });
+  assert.equal(catBuildOther.status, 200);
+  assert.match(catBuildOther.headers.get("content-disposition") || "", /rework-win-windows\.exe/);
+  assert.equal(Buffer.from(await catBuildOther.arrayBuffer()).toString("utf8"), fakeExe.toString("utf8"));
 });

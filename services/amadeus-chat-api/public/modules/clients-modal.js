@@ -341,6 +341,7 @@ export function buildClientsModal(ctx, m) {
     });
 
     const dateStr = formatDateTimeFull(row.updatedAt);
+    const kindLabel = row.kind === 'standalone' ? 'вид: глобальный реворк' : 'вид: на базе официального';
     const meta = [row.authorName || '—', dateStr, `база v${row.targetCoreVersion || officialVer}`].join(' · ');
     scrollItems.push({
       id: `cli-meta-${key}`,
@@ -352,24 +353,26 @@ export function buildClientsModal(ctx, m) {
       color: PALETTE.muted,
     });
 
+    scrollItems.push({
+      id: `cli-kind-${key}`,
+      type: 'text',
+      x: infoX,
+      y: cy++,
+      width: infoW,
+      text: fitText(kindLabel, infoW, true),
+      color: PALETTE.dim,
+    });
+
     const expanded = m.expandedKey === key;
-    if (!expanded && row.description && !row.hasUpdate) {
-      scrollItems.push({
-        id: `cli-prev-${key}`,
-        type: 'text',
-        x: infoX,
-        y: cy++,
-        width: infoW,
-        text: fitText(row.description.replace(/\s+/g, ' ').trim(), infoW, true),
-        color: PALETTE.foreground,
-      });
-    } else if (row.hasUpdate) {
+    cy = Math.max(cy, first + thumbH);
+
+    if (row.hasUpdate) {
       scrollItems.push({
         id: `cli-upd-ver-${key}`,
         type: 'rich',
-        x: infoX,
+        x: 2,
         y: cy++,
-        width: infoW,
+        width: cardInnerW,
         runs: [
           { text: 'текущая: ', color: PALETTE.muted },
           { text: `v${row.installedVersion || '?'}`, color: PALETTE.amber },
@@ -378,8 +381,6 @@ export function buildClientsModal(ctx, m) {
         ],
       });
     }
-
-    cy = Math.max(cy, first + thumbH);
 
     if (row.behindOfficial) {
       scrollItems.push({
@@ -393,7 +394,7 @@ export function buildClientsModal(ctx, m) {
       });
     }
 
-    if (!expanded && row.description && row.hasUpdate) {
+    if (!expanded && row.description) {
       scrollItems.push({
         id: `cli-prev-${key}`,
         type: 'text',
@@ -477,15 +478,17 @@ export function buildClientsModal(ctx, m) {
           onActivate: () => clientsStore.updateOnly(row, source),
         });
       }
-      btns.push({
-        id: `cli-open-${key}`,
-        text: source === 'draft' ? '[открыть черновик]' : row.installed ? '[выбрать]' : '[установить и открыть]',
-        intent: 'success',
-        onActivate: () => {
-          m.pendingAction = { key, action: 'activate' };
-          draw();
-        },
-      });
+      if (row.hasWebBundle !== false) {
+        btns.push({
+          id: `cli-open-${key}`,
+          text: source === 'draft' ? '[открыть черновик]' : row.installed ? '[выбрать]' : '[установить и открыть]',
+          intent: 'success',
+          onActivate: () => {
+            m.pendingAction = { key, action: 'activate' };
+            draw();
+          },
+        });
+      }
       if (row.installed) {
         btns.push({
           id: `cli-rmloc-${key}`,
@@ -525,6 +528,46 @@ export function buildClientsModal(ctx, m) {
         });
       }
       addButtonRow(btns, 2, cardInnerW);
+    }
+
+    const buildTargetsOrder = [
+      { target: 'windows', label: 'windows .exe', ext: '.exe' },
+      { target: 'darwin-arm64', label: 'macos apple silicon .dmg', ext: '.dmg' },
+      { target: 'darwin-x64', label: 'macos intel .dmg', ext: '.dmg' },
+      { target: 'android', label: 'android .apk', ext: '.apk' },
+      { target: 'ios', label: 'ios .ipa', ext: '.ipa' },
+    ];
+    const availBuilds = buildTargetsOrder.filter((b) => row.builds && row.builds[b.target]);
+    if (availBuilds.length) {
+      const bDivY = cy++;
+      box.dividers.push(bDivY - top);
+      const bDivLabel = ` ${fitText('ручная загрузка', Math.max(4, cardInnerW - 2), true)} `;
+      scrollItems.push({
+        id: `cli-bdiv-${key}`,
+        type: 'text',
+        x: 2,
+        y: bDivY,
+        width: textWidth(bDivLabel),
+        text: bDivLabel,
+        color: PALETTE.dim,
+        bg: PALETTE.background,
+      });
+      for (const b of availBuilds) {
+        const filename = `${row.id}-${b.target}${b.ext}`;
+        const url = `/app/api/clients/build?id=${encodeURIComponent(row.id)}&target=${encodeURIComponent(b.target)}&source=${encodeURIComponent(source)}`;
+        scrollItems.push({
+          id: `cli-dl-${key}-${b.target}`,
+          type: 'button',
+          x: 2,
+          y: cy++,
+          text: fitText(`[↓ ${b.label}]`, cardInnerW, true),
+          intent: curPlat === b.target ? 'success' : undefined,
+          onActivate: () => {
+            downloadMediaFile({ name: filename, downloadUrl: url });
+            showNotice(`загрузка ${filename} начата…`);
+          },
+        });
+      }
     }
 
     if (expanded) {

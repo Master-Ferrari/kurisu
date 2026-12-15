@@ -13,7 +13,7 @@ import {
   validatePluginDescription,
 } from "../plugins-registry.mjs";
 import { serializeManifestMeta, validatePluginManifest } from "../public/modules/plugin-manifest.js";
-import { parseClientChangelog } from "../clients-registry.mjs";
+import { MAX_CLIENT_BUILD_BYTES, parseClientChangelog } from "../clients-registry.mjs";
 import { CLIENT_SDK_VERSION, OFFICIAL_CLIENT_VERSION } from "../public/sdk/version.js";
 import { readClientChangelogText } from "./clients.mjs";
 import { isValidOwner } from "../user-scope.mjs";
@@ -709,6 +709,83 @@ export async function handleInternalToolsRoutes({
     };
   }
 
+  // POST /internal/client-build-upload (raw binary build upload from clients MCP tool, no SSH needed)
+  if (req.method === "POST" && pathname === "/internal/client-build-upload") {
+    const scope = pcWorkspaceProxy?.verifyAuthHeader(req.headers.authorization);
+    if (!scope || (scope.purpose !== "legacy-chat" && scope.purpose !== "pc")) {
+      sendJson(res, 403, { ok: false, error: "Unauthorized client build upload token" });
+      return true;
+    }
+    if (!scope.clientToolsEnabled) {
+      sendJson(res, 200, { ok: false, error: "MCP клиентов не подключён в этом диалоге" });
+      return true;
+    }
+    if (!clientsRegistry?.saveBuild) {
+      sendJson(res, 200, { ok: false, error: "Реестр клиентов недоступен" });
+      return true;
+    }
+    const callerKey = String(scope.sessionKey || "").trim();
+    const callerSession = callerKey ? db.getSession(callerKey, scope.owner) : null;
+    if (callerSession?.readOnly) {
+      sendJson(res, 200, { ok: false, error: "Диалог находится в режиме только чтения" });
+      return true;
+    }
+    const parsedUrl = new URL(req.url || pathname, "http://127.0.0.1");
+    const id = String(parsedUrl.searchParams.get("id") || "").trim().toLowerCase();
+    const target = String(parsedUrl.searchParams.get("target") || "").trim().toLowerCase();
+    const uploadScope = String(parsedUrl.searchParams.get("scope") || "draft").trim().toLowerCase();
+    try {
+      const bytes = await new Promise((resolve, reject) => {
+        const chunks = [];
+        let total = 0;
+        let settled = false;
+        const failRead = (err) => {
+          if (settled) return;
+          settled = true;
+          reject(err);
+        };
+        req.on("data", (chunk) => {
+          if (settled) return;
+          total += chunk.length;
+          if (total > MAX_CLIENT_BUILD_BYTES) {
+            failRead(Object.assign(new Error("размер сборки превышает 128 МиБ"), { status: 413 }));
+            req.resume?.();
+            return;
+          }
+          chunks.push(chunk);
+        });
+        req.on("end", () => {
+          if (settled) return;
+          settled = true;
+          resolve(Buffer.concat(chunks, total));
+        });
+        req.on("error", failRead);
+      });
+      const isAdmin = Boolean(adminService?.isAdmin?.(scope.owner));
+      const saved = clientsRegistry.saveBuild({
+        id,
+        target,
+        bytes,
+        owner: scope.owner,
+        scope: uploadScope === "catalog" ? "catalog" : "draft",
+        isAdmin,
+      });
+      if (saved.scope === "catalog") {
+        eventBus.broadcastAll?.("clients", { action: "catalog_changed", id: saved.id });
+      } else {
+        eventBus.broadcast(scope.owner, "clients", { action: "draft_changed", id: saved.id });
+      }
+      sendJson(res, 200, {
+        ok: true,
+        build: saved,
+        downloadUrl: `/app/api/clients/build?id=${encodeURIComponent(saved.id)}&target=${encodeURIComponent(saved.target)}&source=${saved.scope}`,
+      });
+    } catch (err) {
+      sendJson(res, 200, { ok: false, error: err?.message || "Не удалось загрузить сборку клиента" });
+    }
+    return true;
+  }
+
   // POST /internal/plugin-native-upload (raw binary upload from plugins MCP tool, no SSH needed)
   if (req.method === "POST" && pathname === "/internal/plugin-native-upload") {
     const scope = pcWorkspaceProxy?.verifyAuthHeader(req.headers.authorization);
@@ -921,6 +998,7 @@ export async function handleInternalToolsRoutes({
             owner: scope.owner,
             authorName,
             id: body.id,
+            kind: body.kind,
             name: body.name,
             version: body.version,
             targetCoreVersion: body.targetCoreVersion,
@@ -978,6 +1056,7 @@ export async function handleInternalToolsRoutes({
         try {
           const published = clientsRegistry.publish({
             id: body.id,
+            kind: body.kind,
             name: body.name,
             version: body.version,
             targetCoreVersion: body.targetCoreVersion,

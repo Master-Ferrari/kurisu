@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { parseClientChangelog } from "../clients-registry.mjs";
+import { MAX_CLIENT_BUILD_BYTES, parseClientChangelog } from "../clients-registry.mjs";
 import {
   CLIENT_PROTOCOL_VERSION,
   CLIENT_SDK_VERSION,
@@ -242,6 +242,80 @@ export async function handleClientRoutes({
     return true;
   }
 
+  // GET / HEAD /app/api/clients/build?id=...&target=...&source=catalog|draft
+  if ((req.method === "GET" || req.method === "HEAD") && pathname === "/app/api/clients/build") {
+    const id = String(urlObj?.searchParams?.get("id") || "").trim().toLowerCase();
+    const target = String(urlObj?.searchParams?.get("target") || "").trim().toLowerCase();
+    const source = String(urlObj?.searchParams?.get("source") || "catalog").trim().toLowerCase();
+    const found = clientsRegistry.readBuild({ id, target, owner, source });
+    if (!found) {
+      sendJson(res, 404, { ok: false, error: "сборка не найдена" });
+      return true;
+    }
+    res.writeHead(200, {
+      "Content-Type": found.mime || "application/octet-stream",
+      "Content-Length": found.size,
+      "Content-Disposition": `attachment; filename="${found.filename}"`,
+      "X-Amadeus-SHA256": found.sha256,
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "private, no-store",
+    });
+    res.end(req.method === "HEAD" ? undefined : found.bytes);
+    return true;
+  }
+
+  // POST /app/api/clients/build/upload?id=...&target=...&scope=draft|catalog
+  if (req.method === "POST" && pathname === "/app/api/clients/build/upload") {
+    try {
+      const id = String(urlObj?.searchParams?.get("id") || "").trim().toLowerCase();
+      const target = String(urlObj?.searchParams?.get("target") || "").trim().toLowerCase();
+      const scope = String(urlObj?.searchParams?.get("scope") || "draft").trim().toLowerCase();
+      const bytes = await new Promise((resolve, reject) => {
+        const chunks = [];
+        let total = 0;
+        let settled = false;
+        const failRead = (err) => {
+          if (settled) return;
+          settled = true;
+          reject(err);
+        };
+        req.on("data", (chunk) => {
+          if (settled) return;
+          total += chunk.length;
+          if (total > MAX_CLIENT_BUILD_BYTES) {
+            failRead(Object.assign(new Error("размер сборки превышает 128 МиБ"), { status: 413 }));
+            req.resume?.();
+            return;
+          }
+          chunks.push(chunk);
+        });
+        req.on("end", () => {
+          if (settled) return;
+          settled = true;
+          resolve(Buffer.concat(chunks, total));
+        });
+        req.on("error", failRead);
+      });
+      const saved = clientsRegistry.saveBuild({
+        id,
+        target,
+        bytes,
+        owner,
+        scope,
+        isAdmin: Boolean(adminService?.isAdmin?.(owner)),
+      });
+      if (saved.scope === "catalog") {
+        eventBus?.broadcastAll?.("clients", { action: "catalog_changed", id: saved.id });
+      } else {
+        eventBus?.broadcast?.(owner, "clients", { action: "draft_changed", id: saved.id });
+      }
+      sendJson(res, 200, { ok: true, build: saved });
+    } catch (err) {
+      sendJson(res, err.status || 400, { error: err?.message || "не удалось загрузить сборку" });
+    }
+    return true;
+  }
+
   // POST /app/api/clients/publish
   if (req.method === "POST" && pathname === "/app/api/clients/publish") {
     if (!/^application\/json\b/i.test(req.headers["content-type"] || "")) {
@@ -256,6 +330,7 @@ export async function handleClientRoutes({
     const authorName = await resolveOwnerUsername(owner);
     const result = clientsRegistry.publish({
       id: body.id,
+      kind: body.kind,
       name: body.name,
       version: body.version,
       targetCoreVersion: body.targetCoreVersion,

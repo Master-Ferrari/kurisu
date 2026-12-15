@@ -11,6 +11,26 @@ export const SEMVER_RE = /^\d+\.\d+\.\d+$/;
 export const MAX_CLIENT_FILES = 32;
 export const MAX_CLIENT_TOTAL_BYTES = 2 * 1024 * 1024;
 export const MAX_CLIENT_FILE_BYTES = 1024 * 1024;
+export const MAX_CLIENT_BUILD_BYTES = 128 * 1024 * 1024;
+
+export const CLIENT_KINDS = Object.freeze(["web", "standalone"]);
+
+export const CLIENT_BUILD_TARGETS = Object.freeze({
+  windows: Object.freeze({ ext: ".exe", label: "windows .exe", mime: "application/octet-stream" }),
+  "darwin-arm64": Object.freeze({ ext: ".dmg", label: "macos apple silicon .dmg", mime: "application/octet-stream" }),
+  "darwin-x64": Object.freeze({ ext: ".dmg", label: "macos intel .dmg", mime: "application/octet-stream" }),
+  android: Object.freeze({ ext: ".apk", label: "android .apk", mime: "application/vnd.android.package-archive" }),
+  ios: Object.freeze({ ext: ".ipa", label: "ios .ipa", mime: "application/octet-stream" }),
+});
+
+export const CLIENT_BUILD_TARGET_LIST = Object.freeze(Object.keys(CLIENT_BUILD_TARGETS));
+
+export function normalizeClientKind(raw, fallback = "web") {
+  const v = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (v === "standalone" || v === "rework" || v === "native" || v === "global") return "standalone";
+  if (v === "web" || v === "official" || v === "sdk") return "web";
+  return fallback === "standalone" ? "standalone" : "web";
+}
 
 export const RESERVED_CLIENT_IDS = new Set([
   "default",
@@ -131,12 +151,17 @@ export function normalizeClientFilePath(rawPath) {
   return cleaned;
 }
 
-export function validateClientFiles(rawFiles, { name = "Amadeus" } = {}) {
-  if (!rawFiles || typeof rawFiles !== "object" || Array.isArray(rawFiles)) {
+export function validateClientFiles(rawFiles, { name = "Amadeus", allowEmpty = false } = {}) {
+  if (rawFiles === undefined || rawFiles === null) {
+    if (allowEmpty) return { ok: true, files: {}, totalBytes: 0, fileCount: 0 };
+    return { ok: false, error: "передай объект files вида { 'index.html': '...', 'app.js': '...' }" };
+  }
+  if (typeof rawFiles !== "object" || Array.isArray(rawFiles)) {
     return { ok: false, error: "передай объект files вида { 'index.html': '...', 'app.js': '...' }" };
   }
   const entries = Object.entries(rawFiles);
   if (!entries.length) {
+    if (allowEmpty) return { ok: true, files: {}, totalBytes: 0, fileCount: 0 };
     return { ok: false, error: "бандл клиента не может быть пустым" };
   }
   if (entries.length > MAX_CLIENT_FILES) {
@@ -192,13 +217,23 @@ export function validateClientFiles(rawFiles, { name = "Amadeus" } = {}) {
   return { ok: true, files, totalBytes, fileCount: Object.keys(files).length };
 }
 
-export function hashClientFiles(files) {
+export function hashClientFiles(files = {}, builds = {}) {
   const hash = crypto.createHash("sha256");
-  const keys = Object.keys(files).sort();
+  const keys = Object.keys(files || {}).sort();
   for (const key of keys) {
     hash.update(key, "utf8");
     hash.update("\0", "utf8");
     hash.update(files[key], "utf8");
+    hash.update("\0", "utf8");
+  }
+  const buildKeys = Object.keys(builds || {}).sort();
+  for (const bk of buildKeys) {
+    const info = builds[bk];
+    if (!info?.sha256) continue;
+    hash.update("build:", "utf8");
+    hash.update(bk, "utf8");
+    hash.update("\0", "utf8");
+    hash.update(String(info.sha256), "utf8");
     hash.update("\0", "utf8");
   }
   return hash.digest("hex");
@@ -243,14 +278,26 @@ export function parseClientChangelog(markdown, sinceVersion = "") {
   return { entries: filtered, markdown: filteredMd };
 }
 
+function sha256Buf(buf) {
+  return crypto.createHash("sha256").update(buf).digest("hex");
+}
+
 function atomicWriteFile(filePath, content, mode = 0o600) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-  fs.writeFileSync(tmp, content, { encoding: "utf8", mode });
+  if (Buffer.isBuffer(content) || ArrayBuffer.isView(content)) {
+    fs.writeFileSync(tmp, content, { mode });
+  } else {
+    fs.writeFileSync(tmp, content, { encoding: "utf8", mode });
+  }
   fs.renameSync(tmp, filePath);
 }
 
 function writeBundleDir(dir, files) {
+  if (!files || !Object.keys(files).length) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+    return;
+  }
   const tmpDir = `${dir}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   fs.mkdirSync(tmpDir, { recursive: true });
   for (const [rel, content] of Object.entries(files)) {
@@ -289,10 +336,106 @@ export function createClientsRegistry({ clientsDir = null, clock = Date.now } = 
   const memoryBundles = new Map();
   /** @type {Map<string, Map<string, { meta: object, files: Record<string, string> }>>} */
   const memoryDrafts = new Map();
+  /** @type {Map<string, { bytes: Buffer, sha256: string, size: number, updatedAt: number }>} */
+  const memoryBuilds = new Map();
 
   const indexFile = clientsDir ? path.join(clientsDir, "registry.json") : null;
   const bundlesDir = clientsDir ? path.join(clientsDir, "bundles") : null;
   const draftsDir = clientsDir ? path.join(clientsDir, "drafts") : null;
+  const buildsCatalogDir = clientsDir ? path.join(clientsDir, "builds", "catalog") : null;
+  const buildsDraftsDir = clientsDir ? path.join(clientsDir, "builds", "drafts") : null;
+
+  function buildMemKey(scope, owner, id, target) {
+    return scope === "catalog" ? `catalog:${id}:${target}` : `draft:${owner}:${id}:${target}`;
+  }
+
+  function buildFilePath(scope, owner, id, target) {
+    if (scope === "catalog") {
+      return buildsCatalogDir ? path.join(buildsCatalogDir, id, `${target}.bin`) : null;
+    }
+    return buildsDraftsDir ? path.join(buildsDraftsDir, String(owner), id, `${target}.bin`) : null;
+  }
+
+  function readBuildSlot(scope, owner, id, target) {
+    const fp = buildFilePath(scope, owner, id, target);
+    if (fp) {
+      try {
+        const bytes = fs.readFileSync(fp);
+        const st = fs.statSync(fp);
+        return {
+          bytes,
+          sha256: sha256Buf(bytes),
+          size: bytes.length,
+          updatedAt: Math.floor(st.mtimeMs || clock()),
+        };
+      } catch {
+        return null;
+      }
+    }
+    const mem = memoryBuilds.get(buildMemKey(scope, owner, id, target));
+    return mem ? { ...mem } : null;
+  }
+
+  function writeBuildSlot(scope, owner, id, target, bytes) {
+    const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+    const sha256 = sha256Buf(buf);
+    const updatedAt = clock();
+    const fp = buildFilePath(scope, owner, id, target);
+    if (fp) {
+      atomicWriteFile(fp, buf, 0o600);
+    } else {
+      memoryBuilds.set(buildMemKey(scope, owner, id, target), {
+        bytes: buf,
+        sha256,
+        size: buf.length,
+        updatedAt,
+      });
+    }
+    return { sha256, size: buf.length, updatedAt };
+  }
+
+  function scanBuilds(scope, owner, id) {
+    const out = {};
+    for (const target of CLIENT_BUILD_TARGET_LIST) {
+      const slot = readBuildSlot(scope, owner, id, target);
+      if (slot) {
+        const info = CLIENT_BUILD_TARGETS[target];
+        out[target] = {
+          sha256: slot.sha256,
+          size: slot.size,
+          updatedAt: slot.updatedAt,
+          ext: info.ext,
+          label: info.label,
+        };
+      }
+    }
+    return out;
+  }
+
+  function removeBuildsDir(scope, owner, id) {
+    if (clientsDir) {
+      const dir = scope === "catalog"
+        ? path.join(buildsCatalogDir, id)
+        : path.join(buildsDraftsDir, String(owner), id);
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+    } else {
+      for (const target of CLIENT_BUILD_TARGET_LIST) {
+        memoryBuilds.delete(buildMemKey(scope, owner, id, target));
+      }
+    }
+  }
+
+  function promoteDraftBuildsToCatalog(owner, id) {
+    let promoted = 0;
+    for (const target of CLIENT_BUILD_TARGET_LIST) {
+      const slot = readBuildSlot("draft", owner, id, target);
+      if (slot) {
+        writeBuildSlot("catalog", owner, id, target, slot.bytes);
+        promoted++;
+      }
+    }
+    return promoted;
+  }
 
   function loadCatalogFromDisk() {
     if (!indexFile || !fs.existsSync(indexFile)) return;
@@ -358,20 +501,26 @@ export function createClientsRegistry({ clientsDir = null, clock = Date.now } = 
 
   loadCatalogFromDisk();
 
-  function formatMeta(item) {
+  function formatMeta(item, { source = "catalog", owner = null } = {}) {
+    const builds = scanBuilds(source, owner || item.authorOwner, item.id);
+    const kind = normalizeClientKind(item.kind, Object.keys(builds).length && !(item.fileCount > 0) ? "standalone" : "web");
+    const fileCount = item.fileCount || 0;
     return {
       id: item.id,
       name: item.name,
+      kind,
+      hasWebBundle: fileCount > 0,
       version: item.version || "1.0.0",
       targetCoreVersion: item.targetCoreVersion || OFFICIAL_CLIENT_VERSION,
       description: item.description || "",
       changelog: item.changelog || "",
       ...(item.icon ? { icon: item.icon } : {}),
+      builds,
       authorOwner: item.authorOwner,
       authorName: item.authorName || item.authorOwner,
       sha256: item.sha256,
       size: item.size || 0,
-      fileCount: item.fileCount || 0,
+      fileCount,
       filesList: Array.isArray(item.filesList) ? [...item.filesList] : [],
       createdAt: item.createdAt,
       updatedAt: item.updatedAt,
@@ -381,15 +530,15 @@ export function createClientsRegistry({ clientsDir = null, clock = Date.now } = 
   function list() {
     return [...records.values()]
       .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
-      .map(formatMeta);
+      .map((item) => formatMeta(item, { source: "catalog" }));
   }
 
   function readPublishedFiles(id) {
     if (bundlesDir) {
-      return readBundleDir(path.join(bundlesDir, id));
+      return readBundleDir(path.join(bundlesDir, id)) || {};
     }
     const mem = memoryBundles.get(id);
-    return mem ? { ...mem } : null;
+    return mem ? { ...mem } : {};
   }
 
   function get(rawId) {
@@ -397,8 +546,7 @@ export function createClientsRegistry({ clientsDir = null, clock = Date.now } = 
     const rec = records.get(id);
     if (!rec) return null;
     const files = readPublishedFiles(id);
-    if (!files) return null;
-    return { ...formatMeta(rec), files };
+    return { ...formatMeta(rec, { source: "catalog" }), files };
   }
 
   function readPublishedFile(rawId, rawRelPath) {
@@ -418,7 +566,7 @@ export function createClientsRegistry({ clientsDir = null, clock = Date.now } = 
     }
     const ext = path.posix.extname(rel).toLowerCase();
     return {
-      meta: formatMeta(rec),
+      meta: formatMeta(rec, { source: "catalog" }),
       relPath: rel,
       content,
       contentType: CLIENT_FILE_MIME.get(ext) || "application/octet-stream",
@@ -429,7 +577,7 @@ export function createClientsRegistry({ clientsDir = null, clock = Date.now } = 
     if (!isValidOwner(String(owner || ""))) return [];
     const map = loadOwnerDraftMap(owner);
     return [...map.values()]
-      .map((entry) => formatMeta(entry.meta))
+      .map((entry) => formatMeta(entry.meta, { source: "draft", owner }))
       .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
   }
 
@@ -439,9 +587,10 @@ export function createClientsRegistry({ clientsDir = null, clock = Date.now } = 
     const map = loadOwnerDraftMap(owner);
     const entry = map.get(id);
     if (!entry) return null;
-    const files = draftsDir ? readBundleDir(ownerDraftBundleDir(owner, id)) : entry.files ? { ...entry.files } : null;
-    if (!files) return null;
-    return { ...formatMeta(entry.meta), files };
+    const files = draftsDir
+      ? readBundleDir(ownerDraftBundleDir(owner, id)) || {}
+      : entry.files ? { ...entry.files } : {};
+    return { ...formatMeta(entry.meta, { source: "draft", owner }), files };
   }
 
   function readDraftFile(owner, rawId, rawRelPath) {
@@ -462,17 +611,87 @@ export function createClientsRegistry({ clientsDir = null, clock = Date.now } = 
     }
     const ext = path.posix.extname(rel).toLowerCase();
     return {
-      meta: formatMeta(entry.meta),
+      meta: formatMeta(entry.meta, { source: "draft", owner }),
       relPath: rel,
       content,
       contentType: CLIENT_FILE_MIME.get(ext) || "application/octet-stream",
     };
   }
 
+  function saveBuild({ id: rawId, target: rawTarget, bytes, owner, scope = "draft", isAdmin = false }) {
+    const cleanOwner = String(owner || "");
+    if (!isValidOwner(cleanOwner)) fail("неверный владелец", 403);
+    const idCheck = validateClientId(rawId);
+    if (!idCheck.ok) fail(idCheck.error, 400);
+    const target = typeof rawTarget === "string" ? rawTarget.trim().toLowerCase() : "";
+    const targetInfo = CLIENT_BUILD_TARGETS[target];
+    if (!targetInfo) {
+      fail(`неизвестная платформа «${target}» (доступны: ${CLIENT_BUILD_TARGET_LIST.join(", ")})`, 400);
+    }
+    const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes || "");
+    if (buf.length < 1 || buf.length > MAX_CLIENT_BUILD_BYTES) {
+      fail("размер файла сборки должен быть от 1 байта до 128 МиБ", 400);
+    }
+    const cleanScope = scope === "catalog" ? "catalog" : "draft";
+    if (cleanScope === "catalog") {
+      const rec = records.get(idCheck.id);
+      if (!rec) fail(`клиент «${idCheck.id}» ещё не опубликован в витрине — сначала загрузи сборку в draft или опубликуй клиент`, 404);
+      if (rec.authorOwner !== cleanOwner && !isAdmin) {
+        fail(`клиент «${idCheck.id}» принадлежит другому автору`, 403);
+      }
+      const saved = writeBuildSlot("catalog", cleanOwner, idCheck.id, target, buf);
+      const builds = scanBuilds("catalog", cleanOwner, idCheck.id);
+      const files = readPublishedFiles(idCheck.id);
+      rec.sha256 = hashClientFiles(files, builds);
+      rec.updatedAt = saved.updatedAt;
+      saveCatalogToDisk();
+      return { id: idCheck.id, target, scope: "catalog", ...saved, ext: targetInfo.ext, label: targetInfo.label };
+    }
+    const saved = writeBuildSlot("draft", cleanOwner, idCheck.id, target, buf);
+    const map = loadOwnerDraftMap(cleanOwner);
+    const existing = map.get(idCheck.id);
+    if (existing) {
+      const builds = scanBuilds("draft", cleanOwner, idCheck.id);
+      const files = draftsDir ? readBundleDir(ownerDraftBundleDir(cleanOwner, idCheck.id)) || {} : existing.files || {};
+      existing.meta.sha256 = hashClientFiles(files, builds);
+      existing.meta.updatedAt = saved.updatedAt;
+      saveOwnerDraftIndex(cleanOwner, map);
+    }
+    return { id: idCheck.id, target, scope: "draft", ...saved, ext: targetInfo.ext, label: targetInfo.label };
+  }
+
+  function readBuild({ id: rawId, target: rawTarget, owner = null, source = "catalog" }) {
+    const idCheck = validateClientId(rawId);
+    if (!idCheck.ok) return null;
+    const target = typeof rawTarget === "string" ? rawTarget.trim().toLowerCase() : "";
+    const targetInfo = CLIENT_BUILD_TARGETS[target];
+    if (!targetInfo) return null;
+    const cleanSource = source === "draft" ? "draft" : "catalog";
+    if (cleanSource === "draft" && !isValidOwner(String(owner || ""))) return null;
+    const slot = readBuildSlot(cleanSource, owner, idCheck.id, target);
+    if (!slot) return null;
+    return {
+      ...slot,
+      id: idCheck.id,
+      target,
+      ext: targetInfo.ext,
+      label: targetInfo.label,
+      mime: targetInfo.mime,
+      filename: `${idCheck.id}-${target}${targetInfo.ext}`,
+    };
+  }
+
+  function listBuilds(rawId, { owner = null, source = "catalog" } = {}) {
+    const idCheck = validateClientId(rawId);
+    if (!idCheck.ok) return {};
+    return scanBuilds(source === "draft" ? "draft" : "catalog", owner, idCheck.id);
+  }
+
   function saveDraft({
     owner,
     authorName,
     id: rawId,
+    kind: rawKind,
     name: rawName,
     version: rawVersion,
     targetCoreVersion: rawTarget,
@@ -488,6 +707,7 @@ export function createClientsRegistry({ clientsDir = null, clock = Date.now } = 
     const map = loadOwnerDraftMap(cleanOwner);
     const prev = map.get(idCheck.id)?.meta || records.get(idCheck.id) || null;
 
+    const kind = normalizeClientKind(rawKind, prev?.kind || "web");
     const nameVal = rawName !== undefined && String(rawName).trim() ? rawName : prev?.name || idCheck.id;
     const nameCheck = validateClientName(nameVal);
     if (!nameCheck.ok) fail(nameCheck.error, 400);
@@ -519,13 +739,18 @@ export function createClientsRegistry({ clientsDir = null, clock = Date.now } = 
       }
     }
 
-    const filesCheck = validateClientFiles(rawFiles, { name: nameCheck.name });
+    const filesCheck = validateClientFiles(rawFiles, {
+      name: nameCheck.name,
+      allowEmpty: kind === "standalone",
+    });
     if (!filesCheck.ok) fail(filesCheck.error, 400);
 
+    const builds = scanBuilds("draft", cleanOwner, idCheck.id);
     const now = clock();
-    const sha256 = hashClientFiles(filesCheck.files);
+    const sha256 = hashClientFiles(filesCheck.files, builds);
     const meta = {
       id: idCheck.id,
+      kind,
       name: nameCheck.name,
       version: verCheck.version,
       targetCoreVersion: targetCheck.version,
@@ -548,7 +773,7 @@ export function createClientsRegistry({ clientsDir = null, clock = Date.now } = 
     map.set(idCheck.id, { meta, files: draftsDir ? null : { ...filesCheck.files } });
     saveOwnerDraftIndex(cleanOwner, map);
 
-    return { draft: formatMeta(meta), isUpdate: Boolean(prev) };
+    return { draft: formatMeta(meta, { source: "draft", owner: cleanOwner }), isUpdate: Boolean(prev) };
   }
 
   function removeDraft(owner, rawId) {
@@ -556,17 +781,19 @@ export function createClientsRegistry({ clientsDir = null, clock = Date.now } = 
     if (!isValidOwner(cleanOwner)) fail("неверный владелец", 403);
     const id = typeof rawId === "string" ? rawId.trim().toLowerCase() : "";
     const map = loadOwnerDraftMap(cleanOwner);
-    if (!map.has(id)) return { removed: false };
+    const hadMeta = map.has(id);
     map.delete(id);
     if (draftsDir) {
       try { fs.rmSync(ownerDraftBundleDir(cleanOwner, id), { recursive: true, force: true }); } catch {}
     }
-    saveOwnerDraftIndex(cleanOwner, map);
-    return { removed: true, id };
+    removeBuildsDir("draft", cleanOwner, id);
+    if (hadMeta) saveOwnerDraftIndex(cleanOwner, map);
+    return { removed: hadMeta, id };
   }
 
   function publish({
     id: rawId,
+    kind: rawKind,
     name: rawName,
     version: rawVersion,
     targetCoreVersion: rawTarget,
@@ -595,13 +822,12 @@ export function createClientsRegistry({ clientsDir = null, clock = Date.now } = 
     }
 
     const draft = (!rawFiles || fromDraft) ? getDraft(cleanOwner, idCheck.id) : null;
-    const sourceFiles = rawFiles || draft?.files;
-    if (!sourceFiles) {
-      fail("передай files или сначала сохрани локальный черновик клиента", 400);
-    }
     if (expectedSha256 && draft && draft.sha256 !== expectedSha256) {
       fail("черновик изменился, обнови список и повтори публикацию", 409);
     }
+
+    const kind = normalizeClientKind(rawKind, draft?.kind || existing?.kind || "web");
+    const sourceFiles = rawFiles !== undefined ? rawFiles : draft?.files;
 
     const nameVal = rawName !== undefined && String(rawName).trim()
       ? rawName
@@ -639,10 +865,20 @@ export function createClientsRegistry({ clientsDir = null, clock = Date.now } = 
       }
     }
 
-    const filesCheck = validateClientFiles(sourceFiles, { name: nameCheck.name });
+    const filesCheck = validateClientFiles(sourceFiles, {
+      name: nameCheck.name,
+      allowEmpty: kind === "standalone",
+    });
     if (!filesCheck.ok) fail(filesCheck.error, 400);
 
-    const sha256 = hashClientFiles(filesCheck.files);
+    // Promote any draft builds uploaded by the author to the catalog
+    promoteDraftBuildsToCatalog(cleanOwner, idCheck.id);
+    const builds = scanBuilds("catalog", cleanOwner, idCheck.id);
+    if (kind === "standalone" && filesCheck.fileCount === 0 && Object.keys(builds).length === 0) {
+      fail("для глобального реворка загрузи хотя бы одну сборку через upload_client_build (или передай files)", 400);
+    }
+
+    const sha256 = hashClientFiles(filesCheck.files, builds);
     if (expectedSha256 && !draft && sha256 !== expectedSha256) {
       fail("содержимое клиента не совпадает с ожидаемым sha256", 409);
     }
@@ -650,6 +886,7 @@ export function createClientsRegistry({ clientsDir = null, clock = Date.now } = 
     const now = clock();
     const record = {
       id: idCheck.id,
+      kind,
       name: nameCheck.name,
       version: verCheck.version,
       targetCoreVersion: targetCheck.version,
@@ -668,14 +905,16 @@ export function createClientsRegistry({ clientsDir = null, clock = Date.now } = 
 
     if (bundlesDir) {
       writeBundleDir(path.join(bundlesDir, idCheck.id), filesCheck.files);
-    } else {
+    } else if (filesCheck.fileCount > 0) {
       memoryBundles.set(idCheck.id, { ...filesCheck.files });
+    } else {
+      memoryBundles.delete(idCheck.id);
     }
     records.set(idCheck.id, record);
     saveCatalogToDisk();
 
     return {
-      client: formatMeta(record),
+      client: formatMeta(record, { source: "catalog" }),
       isUpdate: Boolean(existing),
     };
   }
@@ -697,6 +936,7 @@ export function createClientsRegistry({ clientsDir = null, clock = Date.now } = 
     } else {
       memoryBundles.delete(id);
     }
+    removeBuildsDir("catalog", existing.authorOwner, id);
     saveCatalogToDisk();
     return { removed: true, id };
   }
@@ -708,6 +948,9 @@ export function createClientsRegistry({ clientsDir = null, clock = Date.now } = 
     listDrafts,
     getDraft,
     readDraftFile,
+    saveBuild,
+    readBuild,
+    listBuilds,
     saveDraft,
     removeDraft,
     publish,

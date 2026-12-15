@@ -7,12 +7,13 @@
   const meta = Object.freeze({ ...(window.__AMADEUS_CLIENT_META__ || {}) });
 
   const CLIENT_AGENT_PROMPT = [
-    "для создания и обновления альтернативных веб-клиентов Amadeus используй встроенный MCP-сервер `clients`:",
-    "- `read_client_guide` — изучи транспортный SDK (`/app/sdk/amadeus-client.js`), `window.AmadeusClientHost`, формат бандла и правила публикации;",
+    "для создания и обновления альтернативных клиентов Amadeus используй встроенный MCP-сервер `clients` (исходники: https://github.com/Master-Ferrari/kurisu):",
+    "- `read_client_guide` — изучи два формата клиентов (`web` — на базе официального SDK без отдельной сборки, и `standalone` — глобальный реворк со своими сборками), `/app/sdk/amadeus-client.js`, `window.AmadeusClientHost` и правила публикации;",
     "- `read_client_changelog` — проверь изменения официального клиента и SDK начиная с версии `targetCoreVersion`;",
     "- `list_sdk_files` / `read_sdk_file` / `search_client_code` — чтение исходников SDK и референсного клиента;",
-    "- `list_clients` — список клиентов в витрине и черновиков (с `id` вернёт файлы клиента);",
+    "- `list_clients` — список клиентов в витрине и черновиков (с `id` вернёт файлы и сборки клиента);",
     "- `install_local_client` — сохранить черновик только для меня и протестировать на устройстве без публикации;",
+    "- `upload_client_build` — загрузить отдельную сборку (.exe/.dmg/.apk/.ipa) для глобального реворка без SSH;",
     "- `publish_client` — опубликовать или обновить клиент в общей витрине (только по моей просьбе);",
     "- `remove_client` — удалить черновик или снять клиент с витрины.",
   ].join("\n");
@@ -368,6 +369,10 @@
         if (item.authorName) statusParts.push(item.authorName);
         top.innerHTML = `<span class="name">${item.name} · v${item.version}</span><span class="meta">${statusParts.join(" · ")}</span>`;
         headBody.appendChild(top);
+        const kindEl = document.createElement("div");
+        kindEl.className = "meta";
+        kindEl.textContent = item.kind === "standalone" ? "вид: глобальный реворк" : "вид: на базе официального";
+        headBody.appendChild(kindEl);
         head.appendChild(headBody);
         card.appendChild(head);
 
@@ -409,10 +414,31 @@
             }, { positive: true })
           );
         }
-        if (!isCurrent) {
+        if (!isCurrent && item.hasWebBundle !== false) {
           actions.appendChild(
             btn(inst ? "выбрать" : "установить и открыть", () => switchClient(item.id, source, item), { positive: true })
           );
+        }
+        const buildOrder = [
+          ["windows", "windows .exe"],
+          ["darwin-arm64", "macos apple silicon .dmg"],
+          ["darwin-x64", "macos intel .dmg"],
+          ["android", "android .apk"],
+          ["ios", "ios .ipa"],
+        ];
+        const itemBuilds = buildOrder.filter(([t]) => item.builds && item.builds[t]);
+        if (itemBuilds.length) {
+          const buildsBox = document.createElement("div");
+          buildsBox.style.cssText = "display:flex;flex-direction:column;gap:4px;border-top:1px solid #452e5c;padding-top:6px;margin-top:4px;";
+          const bLbl = document.createElement("div");
+          bLbl.className = "meta";
+          bLbl.textContent = "ручная загрузка";
+          buildsBox.appendChild(bLbl);
+          for (const [target, label] of itemBuilds) {
+            const url = `/app/api/clients/build?id=${encodeURIComponent(item.id)}&target=${encodeURIComponent(target)}&source=${encodeURIComponent(source)}`;
+            buildsBox.appendChild(btn(`↓ ${label}`, () => window.location.assign(url)));
+          }
+          card.appendChild(buildsBox);
         }
         if (inst && !isCurrent) {
           actions.appendChild(
