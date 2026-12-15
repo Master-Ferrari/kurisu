@@ -271,7 +271,7 @@ func (a *App) consumeSSEOnce(ctx context.Context) error {
 	return scanner.Err()
 }
 
-const appVersion = "2.8.4"
+const appVersion = "2.8.5"
 
 func (a *App) GetAppVersion() string {
 	return appVersion
@@ -369,6 +369,10 @@ func (a *App) autoConnectStartup() {
 	saved := mergeSavedFolders(a.cfg.Folders, a.cfg.LastFolder, maxMountedShares)
 	if len(saved) > 0 {
 		_ = a.ws.ConnectFolders(a.ctx, a.cfg, saved, true)
+		return
+	}
+	// A second window must reuse the active device, including file-only sessions.
+	if a.ws.Status().DeviceID != "" || a.ws.IsTunnelActive() {
 		return
 	}
 	// Restore paired devices even without a mounted project.

@@ -97,17 +97,33 @@ func ownerFile(req OwnerFileRequest) (map[string]any, error) {
 		return nil, errors.New("файл изменился")
 	}
 	if req.Op == "list" {
-		entries, err := f.ReadDir(2001)
+		// Skip prior pages in bounded batches, without allocating the whole directory.
+		for remaining := req.Offset; remaining > 0; {
+			batch, err := f.ReadDir(int(min(remaining, 1000)))
+			if err != nil || len(batch) == 0 {
+				return nil, errors.New("содержимое папки изменилось")
+			}
+			remaining -= int64(len(batch))
+		}
+		entries, err := f.ReadDir(1001)
 		if err != nil && err != io.EOF {
 			return nil, errors.New("не удалось прочитать папку")
 		}
 		var items []map[string]any
-		for _, e := range entries[:min(2000, len(entries))] {
-			if e.IsDir() || e.Type().IsRegular() {
-				items = append(items, map[string]any{"name": e.Name(), "dir": e.IsDir()})
+		for _, e := range entries[:min(1000, len(entries))] {
+			mode := e.Type()
+			if mode&os.ModeSymlink != 0 {
+				dest, err := os.Stat(filepath.Join(p, e.Name()))
+				if err != nil {
+					continue
+				}
+				mode = dest.Mode()
+			}
+			if mode.IsDir() || mode.IsRegular() {
+				items = append(items, map[string]any{"name": e.Name(), "dir": mode.IsDir()})
 			}
 		}
-		return map[string]any{"items": items, "truncated": len(entries) > 2000}, nil
+		return map[string]any{"items": items, "truncated": len(entries) > 1000}, nil
 	}
 	if req.Offset > actual.Size() {
 		return nil, errors.New("файл изменился")
