@@ -128,6 +128,16 @@ import { latestHelpId, splitHelpItems } from './modules/help.js';
 
 const clientLogs = createClientLogs(window);
 
+const api = createApiClient({
+  onFailure: (url, status) => clientLogs.apiFailure(url, status),
+});
+
+const clientsStore = createClientsStore({
+  api,
+  draw: () => draw(),
+  showNotice: (msg, ms) => showNotice(msg, ms),
+});
+
 function loadPref(key, fallback) {
   try {
     const v = localStorage.getItem(key);
@@ -1115,16 +1125,6 @@ function showNotice(msg, ms = 3600) {
   }
   draw();
 }
-
-const api = createApiClient({
-  onFailure: (url, status) => clientLogs.apiFailure(url, status),
-});
-
-const clientsStore = createClientsStore({
-  api,
-  draw: () => draw(),
-  showNotice: (msg, ms) => showNotice(msg, ms),
-});
 
 function openClientsModal(opts = {}) {
   state.modal = { kind: 'clients', ...opts };
