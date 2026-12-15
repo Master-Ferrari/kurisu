@@ -378,7 +378,7 @@ export function createChatApiServer({
       if (pathname === "/health") {
         return sendJson(res, 200, {
           ok: true,
-          version: "3.0.0",
+          version: "4.0.0",
           codexAvailable: codexEngine.isAvailable(),
           agyAvailable: agyEngine.isAvailable(),
         });
@@ -783,10 +783,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   try {
     const archiveRes = runLegacyArchive({ dataDir });
     if (!archiveRes.skipped) {
-      console.log("[amadeus-v3] archived legacy v2 chats:", JSON.stringify(archiveRes.stats));
+      console.log("[amadeus-v4] archived legacy v2 chats:", JSON.stringify(archiveRes.stats));
     }
   } catch (err) {
-    console.error("[amadeus-v3] legacy archive warning:", err?.message || err);
+    console.error("[amadeus-v4] legacy archive warning:", err?.message || err);
   }
 
   let triggerSafeRestartExit = () => {};
@@ -812,7 +812,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const handleSignal = (sig) => {
     if (exiting) return;
     exiting = true;
-    console.log(`[amadeus-v3] received ${sig}, shutting down cleanly…`);
+    console.log(`[amadeus-v4] received ${sig}, shutting down cleanly…`);
     shutdown();
     try {
       server.close(() => process.exit(0));
@@ -822,13 +822,13 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     setTimeout(() => process.exit(0), 2000).unref?.();
   };
   triggerSafeRestartExit = ({ reason } = {}) => {
-    console.log(`[amadeus-v3] safe-restart idle${reason ? ` (${reason})` : ""}, exiting for systemd restart…`);
+    console.log(`[amadeus-v4] safe-restart idle${reason ? ` (${reason})` : ""}, exiting for systemd restart…`);
     handleSignal("SAFE_RESTART");
   };
   process.on("SIGTERM", () => handleSignal("SIGTERM"));
   process.on("SIGINT", () => handleSignal("SIGINT"));
 
   server.listen(PORT, HOST, () => {
-    console.log(`[amadeus-v3] listening on http://${HOST}:${PORT}`);
+    console.log(`[amadeus-v4] listening on http://${HOST}:${PORT}`);
   });
 }
