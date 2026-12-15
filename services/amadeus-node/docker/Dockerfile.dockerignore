@@ -16,3 +16,4 @@
 !amadeus-node/worker.mjs
 !amadeus-node/docker/link.mjs
 !amadeus-node/docker/engine.mjs
+!amadeus-node/docker/login.sh
