@@ -9,6 +9,7 @@ import {
   latestDesktopVersion,
 } from './formatters.js';
 import { actionButton } from './ui-actions.js';
+import { pluginThumbnail } from './plugin-thumbnails.js?v=clients1';
 import { CLIENT_AGENT_PROMPT } from './clients-store.js';
 import { CLIENT_SDK_VERSION, OFFICIAL_CLIENT_VERSION } from '../sdk/version.js';
 
@@ -123,8 +124,15 @@ export function buildClientsModal(ctx, m) {
   }
 
   // --- Card 1: Official Amadeus client & native shell update ---
+  const compactCard = cardInnerW < 42;
+  const thumbW = compactCard ? (cardInnerW < 28 ? 6 : 10) : 14;
+  const thumbH = compactCard ? 2 : 3;
+  const infoX = 2 + thumbW + (compactCard ? 1 : 2);
+  const infoW = Math.max(10, cardW - 2 - infoX);
+
   {
     const top = cy;
+    const first = top + 1;
     const box = {
       id: 'cli-card-official',
       type: 'box',
@@ -134,40 +142,63 @@ export function buildClientsModal(ctx, m) {
       color: PALETTE.line,
       dividers: [],
     };
-    scrollItems.push(box);
-    cy = top + 1;
+    scrollItems.push(box, {
+      id: 'cli-thumb-official',
+      type: 'image',
+      x: 2,
+      y: first,
+      width: thumbW,
+      height: thumbH,
+      src: pluginThumbnail('amadeus-official'),
+      fit: 'cover',
+      label: 'Amadeus',
+    });
+    cy = first;
 
     const headTitle = `Amadeus · v${officialVer}`;
     const statusTag = ' · активен';
-    const verStatus = desktopOutdated ? ' · есть обновление' : ' · установлена последняя версия';
-    const usedTitleW = textWidth(headTitle) + textWidth(statusTag);
-    const verStatusRoom = cardInnerW - usedTitleW;
+    const verStatusInline = desktopOutdated ? ' · есть обновление' : ' · установлена последняя версия';
+    const fitsInline = textWidth(headTitle) + textWidth(statusTag) + textWidth(verStatusInline) <= infoW;
     scrollItems.push({
       id: 'cli-off-title',
       type: 'rich',
-      x: 2,
+      x: infoX,
       y: cy++,
-      width: cardInnerW,
+      width: infoW,
       runs: [
-        { text: fitText(headTitle, cardInnerW, true), color: PALETTE.foreground, bold: true },
+        { text: fitText(headTitle, infoW, true), color: PALETTE.foreground, bold: true },
         { text: statusTag, color: PALETTE.positive },
-        ...(verStatusRoom > 4
-          ? [{ text: fitText(verStatus, verStatusRoom, true), color: desktopOutdated ? PALETTE.amber : PALETTE.muted }]
+        ...(fitsInline
+          ? [{ text: verStatusInline, color: desktopOutdated ? PALETTE.amber : PALETTE.muted }]
           : []),
       ],
     });
+
+    if (!fitsInline) {
+      scrollItems.push({
+        id: 'cli-off-ver-status',
+        type: 'text',
+        x: infoX,
+        y: cy++,
+        width: infoW,
+        text: fitText(desktopOutdated ? 'есть обновление' : 'установлена последняя версия', infoW, true),
+        color: desktopOutdated ? PALETTE.amber : PALETTE.muted,
+      });
+    }
 
     const metaBits = [`официальный клиент`, `sdk v${sdkVer}`];
     if (isDesktop && desktopCurrent) metaBits.push(`сборка пк ${desktopCurrent}`);
     scrollItems.push({
       id: 'cli-off-meta',
       type: 'text',
-      x: 2,
+      x: infoX,
       y: cy++,
-      width: cardInnerW,
-      text: fitText(metaBits.join(' · '), cardInnerW, true),
+      width: infoW,
+      text: fitText(metaBits.join(' · '), infoW, true),
       color: PALETTE.muted,
     });
+
+    cy = Math.max(cy, first + thumbH);
 
     if (desktopOutdated) {
       scrollItems.push({
@@ -265,6 +296,7 @@ export function buildClientsModal(ctx, m) {
     const source = row.source;
     const key = `${source}:${row.id}`;
     const top = cy;
+    const first = top + 1;
     const box = {
       id: `cli-card-${key}`,
       type: 'box',
@@ -274,8 +306,18 @@ export function buildClientsModal(ctx, m) {
       color: PALETTE.line,
       dividers: [],
     };
-    scrollItems.push(box);
-    cy = top + 1;
+    scrollItems.push(box, {
+      id: `cli-thumb-${key}`,
+      type: 'image',
+      x: 2,
+      y: first,
+      width: thumbW,
+      height: thumbH,
+      src: pluginThumbnail(row.id, row.icon),
+      fit: 'cover',
+      label: row.name,
+    });
+    cy = first;
 
     const status = row.hasUpdate
       ? ' · есть обновление'
@@ -284,15 +326,17 @@ export function buildClientsModal(ctx, m) {
         : row.installed
           ? ' · установлен'
           : '';
+    const titleBase = `${row.name} · v${row.version}`;
+    const statusFits = textWidth(titleBase) + textWidth(status) <= infoW;
     scrollItems.push({
       id: `cli-lbl-${key}`,
       type: 'rich',
-      x: 2,
+      x: infoX,
       y: cy++,
-      width: cardInnerW,
+      width: infoW,
       runs: [
-        { text: `${row.name} · v${row.version}`, color: PALETTE.foreground },
-        { text: status, color: row.hasUpdate ? PALETTE.positive : PALETTE.muted },
+        { text: fitText(titleBase, infoW, true), color: PALETTE.foreground },
+        ...(status && statusFits ? [{ text: status, color: row.hasUpdate ? PALETTE.positive : PALETTE.muted }] : []),
       ],
     });
 
@@ -301,20 +345,31 @@ export function buildClientsModal(ctx, m) {
     scrollItems.push({
       id: `cli-meta-${key}`,
       type: 'text',
-      x: 2,
+      x: infoX,
       y: cy++,
-      width: cardInnerW,
-      text: fitText(meta, cardInnerW, true),
+      width: infoW,
+      text: fitText(meta, infoW, true),
       color: PALETTE.muted,
     });
 
-    if (row.hasUpdate) {
+    const expanded = m.expandedKey === key;
+    if (!expanded && row.description && !row.hasUpdate) {
+      scrollItems.push({
+        id: `cli-prev-${key}`,
+        type: 'text',
+        x: infoX,
+        y: cy++,
+        width: infoW,
+        text: fitText(row.description.replace(/\s+/g, ' ').trim(), infoW, true),
+        color: PALETTE.foreground,
+      });
+    } else if (row.hasUpdate) {
       scrollItems.push({
         id: `cli-upd-ver-${key}`,
         type: 'rich',
-        x: 2,
+        x: infoX,
         y: cy++,
-        width: cardInnerW,
+        width: infoW,
         runs: [
           { text: 'текущая: ', color: PALETTE.muted },
           { text: `v${row.installedVersion || '?'}`, color: PALETTE.amber },
@@ -323,6 +378,8 @@ export function buildClientsModal(ctx, m) {
         ],
       });
     }
+
+    cy = Math.max(cy, first + thumbH);
 
     if (row.behindOfficial) {
       scrollItems.push({
@@ -336,8 +393,7 @@ export function buildClientsModal(ctx, m) {
       });
     }
 
-    const expanded = m.expandedKey === key;
-    if (!expanded && row.description) {
+    if (!expanded && row.description && row.hasUpdate) {
       scrollItems.push({
         id: `cli-prev-${key}`,
         type: 'text',

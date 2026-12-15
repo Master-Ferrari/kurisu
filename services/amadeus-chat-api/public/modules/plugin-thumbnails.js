@@ -30,6 +30,15 @@ const covers = new Map([
     <path d="M56 65a44 44 0 0 1 67-37" stroke="#eaff92" stroke-width="11" stroke-dasharray="8 4" fill="none"/>
     <path fill="#fff" d="m95 60 37-25-27 35z"/><circle fill="white" cx="100" cy="65" r="8"/>
     <path stroke="#eaff92" stroke-width="3" d="M60 77h80"/>`]],
+  ['amadeus-official', ['#130e20', '#5b2c86', '#ffb4d1', `
+    <g fill="none" stroke="#ffd6e8" stroke-width="2.5">
+      <rect x="54" y="16" width="92" height="62" rx="4" fill="#1b112e"/>
+      <path d="M54 30h92" stroke="#ffb4d1" stroke-width="1.8"/>
+      <path d="M84 66 100 38 116 66M89 58h22" stroke="#8be9a8" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+    <circle cx="63" cy="23" r="2.2" fill="#ff6b98"/>
+    <circle cx="71" cy="23" r="2.2" fill="#f1c27d"/>
+    <circle cx="79" cy="23" r="2.2" fill="#8be9a8"/>`]],
 ]);
 
 // A mirrored pixel emblem derived from the whole id for local and future plugins.

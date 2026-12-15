@@ -145,6 +145,9 @@
       .body { padding: 12px 14px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
       .section-lbl { color: #9b83ad; font-size: 12px; margin-top: 6px; }
       .card { border: 1px solid #452e5c; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+      .card-head { display: flex; gap: 10px; align-items: flex-start; }
+      .thumb { width: 96px; height: 46px; object-fit: cover; border: 1px solid #452e5c; flex-shrink: 0; background: #1b112e; }
+      .card-head-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
       .card-top { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; align-items: baseline; }
       .name { color: #eee2ee; font-weight: 600; }
       .meta { color: #9b83ad; font-size: 12px; }
@@ -346,6 +349,17 @@
             (inst && inst.sha256 && inst.sha256 !== item.sha256) ||
               (isCurrent && meta.sha256 && meta.sha256 !== item.sha256)
           );
+        const head = document.createElement("div");
+        head.className = "card-head";
+        if (item.icon && /^data:image\/(png|jpeg|webp);base64,/i.test(item.icon)) {
+          const img = document.createElement("img");
+          img.className = "thumb";
+          img.src = item.icon;
+          img.alt = item.name || item.id;
+          head.appendChild(img);
+        }
+        const headBody = document.createElement("div");
+        headBody.className = "card-head-body";
         const top = document.createElement("div");
         top.className = "card-top";
         const statusParts = [];
@@ -353,7 +367,9 @@
         if (source === "draft") statusParts.push("черновик");
         if (item.authorName) statusParts.push(item.authorName);
         top.innerHTML = `<span class="name">${item.name} · v${item.version}</span><span class="meta">${statusParts.join(" · ")}</span>`;
-        card.appendChild(top);
+        headBody.appendChild(top);
+        head.appendChild(headBody);
+        card.appendChild(head);
 
         if (hasUpdate) {
           const curVer = isCurrent ? meta.version : inst?.version || "?";
