@@ -105,7 +105,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.55';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.56';
 import { loadNodeLimits } from './modules/limits.js?v=1.0.0';
 import { formatSubagentsBarRuns } from './modules/subagents-modal.js?v=1.0.2';
 import { createClientLogs } from './modules/client-logs.js';
@@ -2073,7 +2073,7 @@ const paneDrag = installPaneDrag(frame, {
   redraw: draw,
 });
 
-const webClientVersion = '3.1.0';
+const webClientVersion = '3.2.0';
 const mobileAppVersion = /\bAmadeus(?:Android|IOS)\/([\w.+-]+)/i.exec(navigator.userAgent)?.[1];
 
 // Custom 1:1 ASCII OS Window Titlebar on Row 0 (Windows vs macOS vs Web)

@@ -7,7 +7,7 @@ const random = () => randomBytes(32).toString("base64url");
 const ttl = 15 * 60_000;
 function fail(status, message) { throw Object.assign(new Error(message), { status }); }
 
-export function createEnrollment({ db, routes, attach, adminService }) {
+export function createEnrollment({ db, routes, attach, adminService, access }) {
   const sessions = new Map();
   db.exec("CREATE TABLE IF NOT EXISTS node_enrollments (" +
     "num INTEGER PRIMARY KEY, owner TEXT NOT NULL, invite TEXT UNIQUE, expires INTEGER NOT NULL, " +
@@ -16,7 +16,7 @@ export function createEnrollment({ db, routes, attach, adminService }) {
   function register(row) {
     const id = "nd" + row.num;
     if (routes.has(id)) throw new Error("duplicate node " + id);
-    const route = { id, owners: [row.owner], engines: row.engines?.split(",") || ["agy", "codex"],
+    const route = { id, holder: row.owner, engines: row.engines?.split(",") || ["agy", "codex"],
       onHello(engines) {
         db.prepare("UPDATE node_enrollments SET engines=? WHERE num=?").run(engines.join(","), row.num);
         route.engines = engines;
@@ -26,7 +26,7 @@ export function createEnrollment({ db, routes, attach, adminService }) {
   }
   for (const row of db.prepare("SELECT * FROM node_enrollments WHERE revoked IS NULL").all()) {
     if (routes.has("nd" + row.num)) throw new Error("reserved node id nd" + row.num);
-    if (row.credential && allowed(row.owner)) register(row);
+    if (row.credential) register(row);
   }
 
   function list(owner) {
@@ -42,6 +42,7 @@ export function createEnrollment({ db, routes, attach, adminService }) {
       "WHERE owner=? AND 'nd'||num=? AND revoked IS NULL RETURNING num").get(Date.now(), owner, id);
     if (!row) fail(404, "нода не найдена");
     const route = routes.get(id);
+    access.forgetNode(id);
     routes.delete(id);
     route?.socket?.destroy();
   }
@@ -129,5 +130,11 @@ export function createEnrollment({ db, routes, attach, adminService }) {
     session.socket.push(Buffer.concat(chunks));
     res.writeHead(204).end();
   }
-  return { http, admin, revokeOwner(owner) { for (const { id } of list(owner)) revoke(owner, id); } };
+  return { http, admin, suspend(owner) {
+    access.forgetAccount(owner);
+    for (const { id } of list(owner)) routes.get(id)?.socket?.destroy();
+  }, revokeOwner(owner) {
+    access.forgetAccount(owner);
+    for (const { id } of list(owner)) revoke(owner, id);
+  } };
 }

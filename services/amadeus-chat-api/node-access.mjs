@@ -1,0 +1,80 @@
+import { isValidOwner } from "./user-scope.mjs";
+
+function fail(status, message) { throw Object.assign(new Error(message), { status }); }
+
+// The local node retains its existing engine switches. Paired nodes use
+// explicit grants and never inherit a user's local subscription permissions.
+export function createNodeAccess({ db, routes, adminService, baseOwner }) {
+  if (baseOwner && !isValidOwner(baseOwner)) throw new Error("invalid AMADEUS_BASE_NODE_OWNER");
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS node_delegates (
+      node TEXT PRIMARY KEY, owner TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS node_grants (
+      node TEXT NOT NULL, account TEXT NOT NULL, engine TEXT NOT NULL,
+      PRIMARY KEY(node, account, engine)
+    );
+  `);
+  const delegated = db.prepare("SELECT 1 FROM node_delegates WHERE node=? AND owner=?");
+  const granted = db.prepare("SELECT 1 FROM node_grants WHERE node=? AND account=? AND engine=?");
+  const active = account => adminService.getAllowList().includes(account);
+  const holder = id => id === "nd1" ? baseOwner : routes.get(id)?.holder;
+  function owns(actor) {
+    return active(actor) && [...routes.keys()].some(id => holder(id) === actor);
+  }
+  function canManage(actor, id) {
+    const owner = holder(id);
+    if (!owner || !active(owner) || !active(actor)) return false;
+    return owner === actor || (adminService.isAdmin(actor) && !!delegated.get(id, owner));
+  }
+  function permits(account, id, engine) {
+    const owner = holder(id);
+    if (!owner) return false;
+    if (account === owner) return true;
+    if (id === "nd1") return engine === "agy" ? adminService.hasAgyAccess(account) : adminService.hasCodexAccess(account);
+    return !!granted.get(id, account, engine);
+  }
+  function describe(actor, id) {
+    const route = routes.get(id);
+    const owner = holder(id);
+    return { id, owner, mine: actor === owner, delegated: !!delegated.get(id, owner),
+      online: !!(route.local || route.link), engines: route.engines,
+      upgrade: !!(route.holder && route.link && !route.link.shared) };
+  }
+  function panel(actor, { action, id, target, engine, enabled }) {
+    if (!active(actor)) fail(403, "нет доступа");
+    if (action === "list") {
+      return { nodes: [...routes.keys()].filter(key => canManage(actor, key)).map(key => describe(actor, key)) };
+    }
+    if (typeof id !== "string" || !canManage(actor, id)) fail(403, "управление нодой недоступно");
+    const owner = holder(id);
+    if (action === "delegate") {
+      if (actor !== owner) fail(403, "только владелец может менять делегирование");
+      if (typeof enabled !== "boolean") fail(400, "неверное значение");
+      if (enabled) db.prepare("INSERT OR REPLACE INTO node_delegates VALUES (?,?)").run(id, owner);
+      else db.prepare("DELETE FROM node_delegates WHERE node=?").run(id);
+    } else if (action === "grant") {
+      if (typeof target !== "string" || !active(target) || target === owner ||
+          typeof enabled !== "boolean" || !["codex","agy"].includes(engine)) fail(400, "неверный доступ");
+      if (enabled && !routes.get(id).engines.includes(engine)) fail(400, "движок недоступен");
+      if (id === "nd1") adminService.setBaseEngine(actor, target, engine, enabled);
+      else if (enabled) db.prepare("INSERT OR IGNORE INTO node_grants VALUES (?,?,?)").run(id, target, engine);
+      else db.prepare("DELETE FROM node_grants WHERE node=? AND account=? AND engine=?").run(id, target, engine);
+    } else if (action !== "get") fail(400, "неизвестное действие");
+    const node = describe(actor, id);
+    const users = adminService.nodeContacts().map(({ id: account, username }) => ({
+      id: account, username,
+      engines: ["codex","agy"].filter(e => (node.engines.includes(e) || account !== owner) && permits(account, id, e)),
+    }));
+    return { node, users };
+  }
+  function forgetNode(id) {
+    db.prepare("DELETE FROM node_grants WHERE node=?").run(id);
+    db.prepare("DELETE FROM node_delegates WHERE node=?").run(id);
+  }
+  function forgetAccount(id) {
+    db.prepare("DELETE FROM node_grants WHERE account=?").run(id);
+    db.prepare("DELETE FROM node_delegates WHERE owner=?").run(id);
+  }
+  return { owns, panel, permits, active, holder, canManage, forgetNode, forgetAccount };
+}

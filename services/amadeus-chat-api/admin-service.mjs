@@ -269,6 +269,10 @@ export function lookupTelegramIdByUsername(openclawDir, rawHandle) {
 }
 
 export function createAdminService({
+  baseOwner = null,
+  canManageBase = () => true,
+  ownsNode = () => false,
+  contactUsername = () => "",
   openclawConfig,
   openclawConfigPath = null,
   openclawDir = DEFAULT_OPENCLAW_DIR,
@@ -284,12 +288,32 @@ export function createAdminService({
   const DEFAULT_QUOTA_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
   const loginChallenges = new Map(); // owner -> { codeHash, expiresAt, attempts }
 
+  function nodeContacts() {
+    const meta = loadMeta();
+    return getAllowList().map(id => {
+      const username = String(contactUsername(id) || meta[id]?.username || "").replace(/^@+/, "");
+      return { id, username: username ? "@" + username : "" };
+    });
+  }
+
+  function setBaseEngine(actor, account, engine, enabled) {
+    if (!canManageBase(actor) || account === baseOwner || !getAllowList().includes(account) ||
+        !["agy", "codex"].includes(engine) || typeof enabled !== "boolean") {
+      throw Object.assign(new Error("нет доступа к настройкам ноды"), { status: 403 });
+    }
+    const meta = loadMeta();
+    meta[account] = { ...meta[account], [engine]: enabled, updatedAt: Date.now() };
+    saveMeta(meta);
+  }
+
   function hasAgyAccess(owner) {
+    if (baseOwner && owner === baseOwner) return true;
     const meta = loadMeta();
     return Boolean(meta[String(owner)]?.agy);
   }
 
   function hasCodexAccess(owner) {
+    if (baseOwner && owner === baseOwner) return true;
     const meta = loadMeta();
     return meta[String(owner)]?.codex !== false;
   }
@@ -535,8 +559,8 @@ export function createAdminService({
         allowed,
         admin: rights.admin,
         exec: rights.exec,
-        codex: meta[id]?.codex !== false,
-        agy: Boolean(meta[id]?.agy),
+        codex: id === baseOwner || meta[id]?.codex !== false,
+        agy: id === baseOwner || Boolean(meta[id]?.agy),
         limits,
         limitsUsage,
         agentId: rights.agentId,
@@ -583,6 +607,10 @@ export function createAdminService({
     }
 
     const allow = getAllowList();
+    if ((payload?.codex !== undefined || payload?.agy !== undefined) &&
+        (!canManageBase(String(actorOwner)) || id === baseOwner)) {
+      throw Object.assign(new Error("нет доступа к настройкам nd1"), { status: 403 });
+    }
     const curRights = getOwnerRights(id, openclawConfig);
     const nextAdmin = payload?.admin !== undefined ? Boolean(payload.admin) : curRights.admin;
     const nextExec = payload?.exec !== undefined ? Boolean(payload.exec) : curRights.exec;
@@ -625,9 +653,9 @@ export function createAdminService({
       payload?.codex !== undefined
         ? Boolean(payload.codex)
         : !wasAllowed && nextAllowed
-          ? true
+          ? !baseOwner
           : curCodex;
-    const nextAgy = payload?.agy !== undefined ? Boolean(payload.agy) : Boolean(meta[id]?.agy);
+    const nextAgy = payload?.agy !== undefined ? Boolean(payload.agy) : Boolean((wasAllowed || !baseOwner) && meta[id]?.agy);
     let nextLimits = meta[id]?.limits ? normalizeUserLimits(meta[id].limits) : null;
     if (payload?.limits && typeof payload.limits === "object") {
       const merged = {
@@ -762,9 +790,11 @@ export function createAdminService({
             username = resolved.startsWith("@") ? resolved : `@${resolved}`;
             // Persist discovered username into meta for faster lookups
             if (metaPath && meta[uid]?.username !== username) {
-              meta[uid] = { ...(meta[uid] || {}), username, updatedAt: Date.now() };
+              // Engine grants may have changed during the network lookup.
+              const latest = loadMeta();
+              latest[uid] = { ...(latest[uid] || {}), username, updatedAt: Date.now() };
               try {
-                saveMeta(meta);
+                saveMeta(latest);
               } catch {}
             }
             break;
@@ -786,8 +816,8 @@ export function createAdminService({
 
   function createLoginChallengeForOwner(ownerId) {
     const id = String(ownerId || "").trim();
-    if (!isValidOwner(id) || !isAdminOwner(id, openclawConfig)) {
-      throw Object.assign(new Error("Доступ только для администраторов Kurisu"), { status: 403 });
+    if (!isValidOwner(id) || !(isAdminOwner(id, openclawConfig) || ownsNode(id))) {
+      throw Object.assign(new Error("нет доступа к панели"), { status: 403 });
     }
     const code = String(crypto.randomInt(100000, 1000000));
     const codeHash = crypto.createHash("sha256").update(`${id}:${code}`).digest("hex");
@@ -813,8 +843,8 @@ export function createAdminService({
       throw Object.assign(new Error("Код устарел"), { status: 410 });
     }
     loginChallenges.delete(id);
-    if (!isAdminOwner(id, openclawConfig)) {
-      throw Object.assign(new Error("Права администратора отозваны"), { status: 403 });
+    if (!isAdminOwner(id, openclawConfig) && !ownsNode(id)) {
+      throw Object.assign(new Error("доступ к панели отозван"), { status: 403 });
     }
     return id;
   }
@@ -945,6 +975,7 @@ export function createAdminService({
 
   return {
     isAdmin: (owner) => isAdminOwner(owner, openclawConfig),
+    nodeContacts, setBaseEngine, baseOwner, canManageBase,
     hasCodexAccess,
     hasAgyAccess,
     getAdminOwners,

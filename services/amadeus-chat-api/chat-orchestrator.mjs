@@ -419,15 +419,17 @@ export function createChatOrchestrator(opts) {
     });
   }
 
+  function ensureEngineAccess(session, owner) {
+    const allowed = opts.nodes
+      ? opts.nodes.lookup(owner, session.nodeId).engines.includes(session.engine)
+      : session.engine === "agy" ? adminService.hasAgyAccess(owner) : (adminService.hasCodexAccess?.(owner) ?? true);
+    if (!allowed) throw Object.assign(new Error("нет доступа к движку"), { status: 403 });
+  }
+
   async function getContextUsage(sessionKey, owner, verify = false) {
     const session = db.getSession(sessionKey, owner);
     if (!session) throw Object.assign(new Error("диалог не найден"), { status: 404 });
-    if (session.engine === "agy" && !adminService.hasAgyAccess(owner)) {
-      throw Object.assign(new Error("нет доступа к движку"), { status: 403 });
-    }
-    if (session.engine === "codex" && adminService.hasCodexAccess && !adminService.hasCodexAccess(owner)) {
-      throw Object.assign(new Error("нет доступа к движку"), { status: 403 });
-    }
+    ensureEngineAccess(session, owner);
     const snapshot = (s) => {
       const run = activeRuns.get(sessionKey);
       if (!s || (run && !run.hasUsage)) return { contextUsed: null, contextLimit: 0, pending: Boolean(run) };
@@ -498,12 +500,7 @@ export function createChatOrchestrator(opts) {
     }
     getEngine(session);
     const isAgy = session.engine === "agy";
-    if (isAgy && !adminService.hasAgyAccess(owner)) {
-      throw Object.assign(new Error("Нет доступа к движку AGY"), { status: 403 });
-    }
-    if (!isAgy && adminService.hasCodexAccess && !adminService.hasCodexAccess(owner)) {
-      throw Object.assign(new Error("нет доступа к движку codex"), { status: 403 });
-    }
+    if (!opts.nodes) ensureEngineAccess(session, owner);
 
     const shouldQueueForDrain = draining;
     const shouldQueueForAgy = isAgy && session.nodeId === "nd1" && Boolean(agyEngine.reserveTurn);
@@ -571,12 +568,7 @@ export function createChatOrchestrator(opts) {
     }
     const engine = getEngine(session);
     opts.nodes?.checkWorkspace(session.nodeId, session.workspace);
-    if (session.engine === "agy" && !adminService.hasAgyAccess(ownerStr)) {
-      throw Object.assign(new Error("Нет доступа к движку AGY"), { status: 403 });
-    }
-    if (session.engine === "codex" && adminService.hasCodexAccess && !adminService.hasCodexAccess(ownerStr)) {
-      throw Object.assign(new Error("нет доступа к движку codex"), { status: 403 });
-    }
+    if (!opts.nodes) ensureEngineAccess(session, ownerStr);
     if (activeRuns.has(session.key)) {
       throw Object.assign(new Error("В этом диалоге уже выполняется ход"), { status: 409 });
     }

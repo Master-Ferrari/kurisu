@@ -1,5 +1,7 @@
 import fs from "node:fs";
 import net from "node:net";
+import { spawnSync } from "node:child_process";
+import { buildSandboxSpawn, DEFAULT_BWRAP_BIN } from "../../amadeus-chat-api/sandbox.mjs";
 import { setTimeout as delay } from "node:timers/promises";
 import { once } from "node:events";
 import { createAgyEngine } from "../../amadeus-chat-api/agy-engine.mjs";
@@ -7,7 +9,7 @@ import { createCodexEngine } from "../../amadeus-chat-api/codex-engine.mjs";
 import { isValidOwner } from "../../amadeus-chat-api/user-scope.mjs";
 import { serveNode } from "../worker.mjs";
 
-// Docker only. One user, one profile and one local project volume.
+// The owner keeps the original volume. Guest workspaces require a working sandbox.
 // The node key and all Core connection settings live in the link container.
 process.umask(0o077);
 if (process.getuid() === 0 || process.cwd() !== "/repo") throw new Error("use the non-root Docker Compose engine service");
@@ -16,18 +18,37 @@ while (!fs.existsSync("/channel/binding.json") || !selected().length) await dela
 const { id, owner } = JSON.parse(fs.readFileSync("/channel/binding.json", "utf8"));
 if (!isValidOwner(owner)) throw new Error("invalid account");
 const binding = JSON.stringify([id, owner]);
-for (const file of ["/home/node/.amadeus-binding", "/repo/.amadeus-binding"]) {
+for (const file of ["/home/node/.amadeus-binding", "/repo/.amadeus-binding", "/workspaces/.amadeus-binding"]) {
   if (!fs.existsSync(file)) fs.writeFileSync(file, binding, { flag: "wx" });
   if (fs.readFileSync(file, "utf8") !== binding) throw new Error("volume already assigned to another node or owner");
 }
-const userBase = fs.mkdtempSync("/tmp/owners-");
-fs.symlinkSync("/repo", userBase + "/" + owner);
+const userBase = "/workspaces";
+const ownerPath = userBase + "/" + owner;
+if (!fs.existsSync(ownerPath)) fs.symlinkSync("/repo", ownerPath);
+if (fs.realpathSync(ownerPath) !== "/repo") throw new Error("invalid owner workspace");
+
+// Docker hosts vary in their support for unprivileged namespaces. Probe the
+// actual mount layout before advertising guest support, even after a reboot.
+function canShare() {
+  if (process.env.AMADEUS_SANDBOX_EXEMPT_OWNERS) return false;
+  const spec = buildSandboxSpawn({
+    owner: ".probe", userBase, binPath: "/bin/sh",
+    binArgs: ["-ec", "test -w /repo && test ! -e /repo/.amadeus-binding && test ! -e /channel && test ! -e /workspaces"],
+  });
+  if (!spec.sandboxed) return false;
+  return spawnSync(spec.command, spec.args, { timeout: 5000 }).status === 0;
+}
+const shared = canShare();
+const sharedMarker = userBase + "/.isolated";
+if (shared) fs.writeFileSync(sharedMarker, "1");
+else if (fs.existsSync(sharedMarker)) throw new Error("restore bubblewrap isolation before starting this shared node");
+else console.warn("owner only: bubblewrap namespaces unavailable");
 const engines = {};
 const titles = new Map();
 for (const name of selected()) {
   const create = name === "agy" ? createAgyEngine : name === "codex" ? createCodexEngine : null;
 
-  engines[name] = create({ userBase, bwrapBin: "", onSessionTitle(owner, thread, title) {
+  engines[name] = create({ userBase, bwrapBin: shared ? DEFAULT_BWRAP_BIN : "", onSessionTitle(owner, thread, title) {
     titles.get(JSON.stringify([name, String(owner), thread]))?.(title);
   } });
   if (!engines[name].isAvailable()) throw new Error("reinstall " + name);
@@ -47,7 +68,7 @@ process.once("SIGTERM", () => stop(0));
 process.once("SIGINT", () => stop(0));
 try {
   await once(socket, "connect");
-  await serveNode(socket, { id, engines, titles, userBase, closed: () => stop(1) }, owner);
+  await serveNode(socket, { id, shared, engines, titles, userBase, closed: () => stop(1) }, owner);
 } catch {
   await stop(1);
   process.exit(1);

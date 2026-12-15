@@ -428,7 +428,8 @@ export async function handleDeviceAndMetaRoutes({
       snap.b
     );
     const limCfg = userLimits ? userLimits.getConfig(owner) : null;
-    const codexEnabled = adminService.hasCodexAccess ? adminService.hasCodexAccess(owner) : true;
+    const accessible = nodes.list(owner);
+    const codexEnabled = accessible.some(n => n.engines.includes("codex"));
     const execEnabled = Boolean(adminService.getRights(owner).exec);
     sendJson(res, 200, {
       owner,
@@ -440,7 +441,7 @@ export async function handleDeviceAndMetaRoutes({
       webArtifactsEnabled: true,
       vmEnabled: execEnabled,
       codexEnabled,
-      agyEnabled: adminService.hasAgyAccess(owner),
+      agyEnabled: accessible.some(n => n.engines.includes("agy")),
       agyInstalled: agyEngine.isAvailable(),
       limitsRestricted: Boolean(limCfg?.enabled),
       allowExpensiveModels: !limCfg?.restrictModels,
@@ -665,7 +666,6 @@ export async function handleDeviceAndMetaRoutes({
 
   // GET /app/api/models
   if (req.method === "GET" && pathname === "/app/api/models") {
-    const codexEnabled = adminService.hasCodexAccess ? adminService.hasCodexAccess(owner) : true;
     const nodeId = urlObj.searchParams.get("nodeId") ?? "nd1";
     const node = nodes.lookup(owner, nodeId);
     const rawCodexModels = node.engines.includes("codex")

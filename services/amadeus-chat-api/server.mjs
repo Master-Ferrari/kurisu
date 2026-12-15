@@ -96,6 +96,7 @@ export function createChatApiServer({
   vmOpts = {},
   mediaOpts = {},
   nodeConfig = null,
+  baseOwner = null,
   codexEngine: customCodexEngine = null,
   agyEngine: customAgyEngine = null,
   mountsRoot = undefined,
@@ -154,6 +155,10 @@ export function createChatApiServer({
   let storageArtifactsRef = null;
   let userLimitsRef = null;
   const adminService = createAdminService({
+    baseOwner,
+    canManageBase: actor => !baseOwner || nodes.access.canManage(actor, "nd1"),
+    ownsNode: actor => nodes.access.owns(actor),
+    contactUsername: id => db.getTgUser(id)?.username,
     openclawConfig,
     openclawConfigPath,
     openclawDir,
@@ -247,7 +252,7 @@ export function createChatApiServer({
       onBackgroundUsage: (...args) => orchestratorRef?.handleBackgroundUsage(...args),
     });
 
-  const nodes = createNodeRegistry({ codexEngine, agyEngine, adminService, db: db.rawDb, config: nodeConfig,
+  const nodes = createNodeRegistry({ codexEngine, agyEngine, adminService, db: db.rawDb, config: nodeConfig, baseOwner,
     onTitle: (session, title) => orchestratorRef?.handleSuggestedTitle(session.owner, session.key, title),
   });
   let serverRef = null;
@@ -796,6 +801,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
 
   let triggerSafeRestartExit = () => {};
   const { server, shutdown } = createChatApiServer({
+    baseOwner: process.env.AMADEUS_BASE_NODE_OWNER || null,
     nodeConfig: process.env.AMADEUS_NODES ? JSON.parse(fs.readFileSync(process.env.AMADEUS_NODES, "utf8")) : null,
     openclawConfig,
     openclawConfigPath: OPENCLAW_CONFIG_PATH,

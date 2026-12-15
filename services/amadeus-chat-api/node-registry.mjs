@@ -1,3 +1,4 @@
+import { createNodeAccess } from "./node-access.mjs";
 import { createEnrollment } from "./node-enrollment.mjs";
 import tls from "node:tls";
 import { workspaceItems } from "./sandbox.mjs";
@@ -6,7 +7,7 @@ import { remoteEngine, forwardTool } from "./remote-engine.mjs";
 
 function fail(status, message) { throw Object.assign(new Error(message), { status }); }
 
-export function createNodeRegistry({ codexEngine, agyEngine, adminService, config, onTitle, db }) {
+export function createNodeRegistry({ codexEngine, agyEngine, adminService, config, onTitle, db, baseOwner }) {
   const routes = new Map([["nd1", { engines: ["codex", "agy"], local: { codex: codexEngine, agy: agyEngine } }]]);
   const peers = new Map();
   const sockets = new Set();
@@ -41,7 +42,7 @@ export function createNodeRegistry({ codexEngine, agyEngine, adminService, confi
         const available = (route.onHello ? ["agy", "codex"] : route.engines).filter(e => args.engines.includes(e));
         if (!available.length || args.id !== route.id) return socket.destroy();
         route.onHello?.(available);
-        route.link = { ...link, available, grants, onTitle, models: new Map(),
+        route.link = { ...link, available, grants, onTitle, models: new Map(), shared: args.shared === true,
           capacity: Math.max(1, Number(args.capacity) || 1) };
         return true;
       }
@@ -54,26 +55,41 @@ export function createNodeRegistry({ codexEngine, agyEngine, adminService, confi
       if (route.link?.grants === grants) route.link = null;
     });
   }
-  const enrollment = db && createEnrollment({ db, routes, attach, adminService });
-  function lookup(owner, id) {
+  const access = db && createNodeAccess({ db, routes, adminService, baseOwner });
+  const enrollment = db && createEnrollment({ db, routes, attach, adminService, access });
+  function inspect(owner, id) {
     const route = routes.get(id);
-    if (!route || (route.owners && !route.owners.includes(String(owner)))) fail(403, "нет доступа к ноде");
-    const engines = (route.link?.available || route.engines).filter(engine =>
+    if (!route) return null;
+    const holder = access?.holder(id);
+    const available = route.link?.available || route.engines;
+    if (holder) {
+      if (!access.active(owner) || (route.holder && !access.active(holder))) return null;
+      const engines = available.filter(engine => access.permits(owner, id, engine));
+      if (!engines.length && owner !== holder && id !== "nd1") return null;
+      const online = !!(route.local || (route.link && (owner === holder || route.link.shared)));
+      return { id, online, engines };
+    }
+    if (route.owners && !route.owners.includes(owner)) return null;
+    const engines = available.filter(engine =>
       engine === "agy" ? adminService.hasAgyAccess(owner) : (adminService.hasCodexAccess?.(owner) ?? true));
     return { id, online: Boolean(route.local || route.link), engines };
+  }
+  function lookup(owner, id) {
+    const node = inspect(String(owner), id);
+    if (!node) fail(403, "нет доступа к ноде");
+    return node;
   }
   function resolve({ owner, nodeId, engine }) {
     const node = lookup(owner, nodeId);
     if (!node.engines.includes(engine)) fail(403, "движок недоступен на этой ноде");
     if (!node.online) fail(503, "нода " + nodeId + " недоступна");
     const route = routes.get(nodeId);
-    return route.local ? route.local[engine] : remoteEngine(route.link, engine);
+    return route.local ? route.local[engine] : remoteEngine(route.link, engine, owner);
   }
   return {
-    listener, lookup, resolve, enrollment,
+    listener, lookup, resolve, enrollment, access,
     list(owner) {
-      return [...routes].filter(([, r]) => !r.owners || r.owners.includes(String(owner)))
-        .map(([id]) => lookup(owner, id)).filter(n => n.engines.length);
+      return [...routes.keys()].map(id => inspect(String(owner), id)).filter(n => n?.engines.length);
     },
     async models(session) { return resolve(session).listModels(); },
     checkWorkspace(id, workspace) {

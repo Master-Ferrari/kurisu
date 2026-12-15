@@ -59,6 +59,7 @@ const state = {
   authed: false,
   me: null,
   users: [],
+  managed: [],
   summary: { totalAllowed: 0, totalAdmins: 0, totalExec: 0, totalTokens: 0, totalMessages: 0, totalSessions: 0 },
   sortBy: 'active', // 'active' | 'tokens' | 'rights'
   filterBy: 'all',
@@ -160,16 +161,20 @@ async function loadUsers() {
   state.loading = true;
   draw();
   try {
-    const data = await api('/admin/api/users');
+    const me = await api('/admin/api/check');
+    const limited = !me.admin && me.nodeOwner;
+    const data = limited ? await accessApi({ action: 'list' }) : await api('/admin/api/users');
+    state.managed = data.nodes || [];
     state.authed = true;
-    state.me = data.me || null;
+    state.me = { ...me, ...data.me };
     state.users = data.users || [];
     state.summary = data.summary || state.summary;
     state.loginError = '';
   } catch (err) {
     if (err.status === 401 || err.status === 403) {
       state.authed = false;
-      if (err.status === 403) state.loginError = 'у этой учётной записи нет прав администратора';
+      state.modal = null;
+      if (err.status === 403) state.loginError = 'нет доступа к панели управления';
     } else {
       showNotice('ошибка загрузки: ' + err.message);
     }
@@ -259,16 +264,13 @@ async function verifyAdminCode() {
   state.loginInfo = '';
   draw();
   try {
-    const res = await api('/admin/auth/verify-code', {
+    await api('/admin/auth/verify-code', {
       method: 'POST',
       body: JSON.stringify({ target, code }),
     });
     state.loginCode = '';
     state.loginStep = 'target';
     state.loginBusy = false;
-    state.authed = true;
-    state.authChecking = false;
-    if (res?.owner) state.me = { owner: res.owner, username: state.loginDisplay || '' };
     await loadUsers();
   } catch (err) {
     state.loginBusy = false;
@@ -289,11 +291,8 @@ async function loginByToken() {
   state.loginError = '';
   draw();
   try {
-    const res = await api('/admin/auth/login-token', { method: 'POST', body: JSON.stringify({ token }) });
+    await api('/admin/auth/login-token', { method: 'POST', body: JSON.stringify({ token }) });
     state.loginToken = '';
-    state.authed = true;
-    state.authChecking = false;
-    if (res?.owner) state.me = { owner: res.owner, username: '' };
     await loadUsers();
   } catch (err) {
     state.loginError = err.message;
@@ -325,6 +324,7 @@ async function logout() {
   state.search = '';
   state.filterBy = 'all';
   state.me = null;
+  state.managed = [];
   state.modal = null;
   draw();
 }
@@ -665,6 +665,154 @@ function nodeWindowWidth(max) {
   return Math.min(max, Math.max(30, visibleColumns() - 2));
 }
 
+function accessApi(body) {
+  return api('/admin/api/node-access', { method: 'POST', body: JSON.stringify(body) });
+}
+
+async function openManaged() {
+  if (state.me?.manageBase === undefined) {
+    state.modal = { kind: 'node-owners' };
+    draw();
+    return;
+  }
+  const m = state.modal = { kind: 'managed', nodes: [], busy: true };
+  draw();
+  try {
+    const { nodes } = await accessApi({ action: 'list' });
+    if (state.modal === m) m.nodes = nodes;
+  } catch (err) {
+    if (state.modal === m) { state.modal = null; showNotice(err.message); }
+  } finally {
+    m.busy = false;
+    draw();
+  }
+}
+
+function accessList(nodes, w, height) {
+  const items = [];
+  nodes.forEach(({ id, mine, online, engines, owner }, y) => {
+    items.push(action('manage-' + id, 1, y, '[' + id + ']', () => openAccess(id), { color: PALETTE.positive }));
+    const desc = [online ? 'в сети' : 'не в сети', engines.map(e => e === 'codex' ? 'cdx' : e).join(' ')];
+    if (state.me.admin) desc.push(mine ? 'моя' : owner);
+    items.push(caption('desc-' + id, 9, y, w - 13, desc.join(' · '), PALETTE.foreground));
+  });
+  return { id: 'managed-list', type: 'scroll', x: 1, y: 3, width: w - 1, height,
+    label: 'управление доступом', contentRows: nodes.length, items };
+}
+
+function managedModal(m) {
+  const w = nodeWindowWidth(56);
+  const h = Math.min(state.rows - 3, Math.max(8, m.nodes.length + 6));
+  const items = [
+    { id: 'managed-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'ноды', color: PALETTE.muted },
+    modalCloseBtn('managed-close', w),
+    caption('managed-hint', 2, 1, w - 4, m.busy ? 'загрузка…' : m.nodes.length ? 'выбери ноду для настройки доступа' : 'нет нод в управлении'),
+    accessList(m.nodes, w, h - 5),
+  ];
+  rightActions(items, w - 2, h - 1, [
+    action('managed-register', 0, 0, '[регистрация нод]', () => { state.modal = { kind: 'node-owners' }; draw(); }),
+  ]);
+  return { id: 'modal-overlay', type: 'overlay', scrimTopRows: 1, width: w, height: h,
+    x: Math.floor((state.cols - w) / 2), y: Math.floor((state.rows - h) / 2),
+    label: 'ноды', items, onDismiss: () => { state.modal = null; draw(); } };
+}
+
+function buildOwnerItems() {
+  const { cols, rows, managed } = state;
+  const w = Math.min(58, cols);
+  const h = Math.min(rows - 4, Math.max(7, managed.length + 5));
+  const x = Math.floor((cols - w) / 2);
+  const items = [
+    caption('owner-heading', x, 0, w - 10, 'Kurisu · мои ноды', PALETTE.foreground),
+    action('tb-out', x + w - 8, 0, '[выйти]', logout),
+    { id: 'owner-box', type: 'box', x, y: 2, width: w, height: h, title: 'доступ', color: PALETTE.muted },
+    caption('owner-hint', x + 2, 3, w - 4, 'выбери ноду для настройки доступа'),
+    { ...accessList(managed, w, h - 4), x: x + 1, y: 5 },
+    caption('owner-notice', x, h + 3, w, state.notice, PALETTE.amber),
+  ];
+  rightActions(items, x + w - 2, 2, [action('btn-ref', 0, 0, '[обновить]', loadUsers, { disabled: state.loading })]);
+  const overlay = buildModalOverlay();
+  if (overlay) items.push(overlay);
+  return items;
+}
+
+async function openAccess(id) {
+  const parent = state.modal;
+  try {
+    const result = await accessApi({ action: 'get', id });
+    if (!state.authed || state.modal !== parent) return;
+    state.modal = { kind: 'access', ...result };
+    draw();
+  } catch (err) { showNotice(err.message); }
+}
+
+async function changeAccess(m, change) {
+  if (m.busy || state.modal !== m) return;
+  m.busy = true;
+  draw();
+  try {
+    const result = await accessApi({ id: m.node.id, ...change });
+    if (state.modal === m) Object.assign(m, result);
+    if (state.authed && state.me?.admin && m.node.id === 'nd1' && change.action === 'grant') await loadUsers();
+  } catch (err) {
+    if (state.modal !== m) return;
+    if (err.status === 403) { state.modal = null; await loadUsers(); }
+    showNotice(err.message);
+  } finally {
+    m.busy = false;
+    draw();
+  }
+}
+
+function accessModal(m) {
+  const { node, users } = m;
+  const w = nodeWindowWidth(60);
+  const h = Math.min(state.rows - 2, users.length + 9);
+  const items = [
+    { id: 'access-box', type: 'box', x: 0, y: 0, width: w, height: h, title: node.id + ' · доступ', color: PALETTE.muted, dividers: [5] },
+    modalCloseBtn('access-close', w),
+    caption('access-name', 2, 4, w - 15, 'аккаунт'),
+  ];
+  if (node.mine) {
+    items.push(action('access-delegate', 2, 1, (node.delegated ? '[● ' : '[○ ') + 'управление админами]',
+      () => changeAccess(m, { action: 'delegate', enabled: !node.delegated }),
+      { color: node.delegated ? PALETTE.positive : PALETTE.muted, disabled: m.busy }));
+  } else {
+    items.push(caption('access-owner', 2, 1, w - 4, 'владелец · ' + node.owner));
+  }
+  const hint = node.upgrade ? 'нужна изоляция в docker' : !node.online ? 'нода не в сети' :
+    node.delegated ? 'доступом управляют владелец и админы' : 'только владелец меняет доступ';
+  items.push(caption('access-hint', 2, 2, w - 4, hint, node.upgrade ? PALETTE.amber : PALETTE.muted));
+  const rows = [];
+  const engines = ['codex', 'agy'].filter(e => node.engines.includes(e) || users.some(u => u.engines.includes(e)));
+  const start = w - 2 - engines.length * 5;
+  engines.forEach((engine, i) => items.push(caption('access-' + engine, start + 5 * i, 4, 3, engine === 'codex' ? 'cdx' : 'agy')));
+  users.forEach((user, y) => {
+    const owner = user.id === node.owner;
+    const name = user.username ? user.username + ' · ' + user.id : user.id;
+    rows.push(caption('contact-' + user.id, 1, y, start - 3, (owner ? '★ ' : '') + name, PALETTE.foreground));
+    engines.forEach((engine, i) => {
+      const on = user.engines.includes(engine);
+      rows.push(action('grant-' + engine + '-' + user.id, start - 1 + 5 * i, y, on ? '[●]' : '[○]',
+        () => changeAccess(m, { action: 'grant', target: user.id, engine, enabled: !on }), {
+          label: name + ' · ' + engine + (on ? ' · вкл' : ' · выкл'),
+          disabled: owner || m.busy || (!on && !node.engines.includes(engine)),
+          color: on ? PALETTE.positive : PALETTE.muted,
+        }));
+    });
+  });
+  items.push({ id: 'access-rows', type: 'scroll', x: 1, y: 6, width: w - 1, height: h - 7,
+    label: 'доступ к движкам', contentRows: users.length, items: rows });
+  rightActions(items, w - 2, h - 1, [action('access-back', 0, 0, '[назад]', () => {
+    state.modal = null;
+    if (state.me.admin) openManaged();
+    else loadUsers();
+  })]);
+  return { id: 'modal-overlay', type: 'overlay', scrimTopRows: 1, width: w, height: h,
+    x: Math.floor((state.cols - w) / 2), y: Math.floor((state.rows - h) / 2),
+    label: 'доступ к движкам', items, onDismiss: () => { state.modal = null; draw(); } };
+}
+
 function nodeOwnersModal(m) {
   const users = state.users.filter(u => u.allowed);
   const w = nodeWindowWidth(56);
@@ -762,6 +910,8 @@ function buildModalOverlay() {
   const m = state.modal;
   if (!m) return null;
 
+  if (m.kind === 'managed') return managedModal(m);
+  if (m.kind === 'access') return accessModal(m);
   if (m.kind === 'node-owners') return nodeOwnersModal(m);
   if (m.kind === 'nodes') return nodeModal(m);
   if (m.kind === 'issued-token' && m.token) {
@@ -1164,7 +1314,8 @@ function rightButton(u, name, x, y, full = false) {
   const { key, label } = rights[name];
   const me = state.me?.owner === u.id;
   const value = key === 'codex' ? u.codex !== false : Boolean(u[key]);
-  const disabled = name === 'allow' ? me : !u.allowed || (name === 'adm' && me);
+  const baseLocked = ['codex', 'agy'].includes(name) && (state.me?.manageBase === false || state.me?.baseOwner === u.id);
+  const disabled = name === 'allow' ? me : !u.allowed || baseLocked || (name === 'adm' && me);
   const on = u.allowed && value;
   const toggle = () => {
     const payload = { id: u.id, [key]: !value };
@@ -1320,7 +1471,7 @@ function buildMainItems() {
     title: narrow ? '' : 'пользователи', color: PALETTE.muted, dividers: [headerY - top + 1] });
   rightActions(items, cols - 2, top, [
     action('btn-add', 0, 0, narrow ? '[+ контакт]' : '[+ добавить контакт]', addContact),
-    action('btn-nodes', 0, 0, '[ноды]', () => { state.modal = { kind: 'node-owners' }; draw(); }, { disabled: state.loading }),
+    action('btn-nodes', 0, 0, '[ноды]', openManaged, { disabled: state.loading }),
   ]);
   const menuStart = rightActions(items, cols - 2, top + (narrow ? 3 : 1), [
     listMenu('btn-filter', 'filterBy', filters, cols < 36 && state.filterBy === 'allowed' ? 'доступ' : filters[state.filterBy]),
@@ -1333,7 +1484,7 @@ function buildMainItems() {
     onInput: search => updateList({ search }) });
   const shown = buildUserTable(items, headerY, bottom);
   const status = state.notice ? '✦ ' + state.notice : state.loading ? 'загрузка…'
-    : 'показано ' + shown + ' из ' + state.users.length + (narrow ? '' : ' · нажми на имя, чтобы открыть профиль');
+    : 'показано ' + shown + ' из ' + state.users.length + (narrow ? '' : ' · cdx и agy на nd1 · нажми на имя для профиля');
   items.push(caption('st-foot', 1, rows - 1, cols - 2, status, state.notice ? PALETTE.amber : PALETTE.muted));
   const overlay = buildModalOverlay();
   if (overlay) items.push(overlay);
@@ -1354,7 +1505,7 @@ function draw() {
   const items = state.authChecking
     ? buildCheckingItems()
     : state.authed
-      ? buildMainItems()
+      ? state.me?.admin ? buildMainItems() : buildOwnerItems()
       : buildLoginItems();
   styleActions(items);
   frame.render(items);
@@ -1385,24 +1536,10 @@ window.addEventListener('resize', () => {
 async function init() {
   await frame.fontReady;
   draw();
-  try {
-    const chk = await api('/admin/api/check');
-    state.authed = true;
-    state.authChecking = false;
-    state.me = { owner: chk.owner, username: chk.username || '' };
-    state.loginError = '';
-    draw();
-    await loadUsers();
-  } catch (err) {
-    state.authed = false;
-    state.authChecking = false;
-    state.loading = false;
-    if (err.status === 403) {
-      state.loginError = 'У этой учётной записи нет прав администратора';
-    }
-    draw();
-    setTimeout(() => frame.focus('lg-target'), 0);
-  }
+  await loadUsers();
+  state.authChecking = false;
+  draw();
+  if (!state.authed) setTimeout(() => frame.focus('lg-target'), 0);
 }
 
 init();

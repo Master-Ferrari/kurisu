@@ -38,6 +38,7 @@ services:
       - channel:/channel:ro
       - profile:/home/node
       - workspace:/repo
+      - guests:/workspaces
     healthcheck:
       test: ["CMD-SHELL", "test ! -f /channel/binding.json || test -f /tmp/registered"]
       interval: 5s
@@ -49,3 +50,4 @@ volumes:
   channel:
   profile:
   workspace:
+  guests:

@@ -2072,8 +2072,8 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
 
   if (m.kind === 'new-project') {
     const nodes = state.nodes || [];
-    const nodeId = nodes.length === 1 ? nodes[0].id : m.nodeId || 'nd1';
-    const node = nodes.find(n => n.id === nodeId);
+    const node = nodes.find(n => n.id === m.nodeId) || nodes[0];
+    const nodeId = node?.id || 'nd1';
     const models = nodeId === 'nd1' ? state.models : state.nodeModels?.[nodeId] || [];
     const canCodex = node?.engines.includes('codex') ?? (state.me?.codexEnabled !== false);
     const canAgy = node?.engines.includes('agy') ?? Boolean(state.me?.agyEnabled);

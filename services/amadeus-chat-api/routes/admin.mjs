@@ -38,13 +38,13 @@ export async function handleAdminRoutes({
       });
       return true;
     }
-    if (!info.admin) {
+    if (!info.admin && !nodes.access.owns(info.id)) {
       sendJson(res, 403, {
         ok: false,
         code: "NOT_ADMIN",
         canRequestAccess: true,
         target: info.display,
-        error: `У ${info.display} нет прав администратора Kurisu`,
+        error: "нет доступа к панели управления",
       });
       return true;
     }
@@ -52,7 +52,7 @@ export async function handleAdminRoutes({
     if (botToken) {
       const sent = await telegramSend(
         botToken,
-        { chat_id: targetOwner, text: `🔐 <b>Код входа в Kurisu Admin:</b> <code>${code}</code>`, parse_mode: "HTML" },
+        { chat_id: targetOwner, text: `🔐 <b>Вход в панель Kurisu</b> <code>${code}</code>`, parse_mode: "HTML" },
         fetchImpl
       ).catch(() => null);
       if (!sent) {
@@ -80,8 +80,24 @@ export async function handleAdminRoutes({
 
   if (pathname.startsWith("/admin/api/")) {
     const owner = authenticateApi(req);
-    if (!adminService.isAdmin(owner)) {
-      sendJson(res, 403, { error: "Требуются права администратора" });
+    const admin = adminService.isAdmin(owner);
+    const nodeOwner = nodes.access.owns(owner);
+    if (req.method === "GET" && pathname === "/admin/api/check" && (admin || nodeOwner)) {
+      const username = await resolveOwnerUsername(owner);
+      sendJson(res, 200, { ok: true, owner, username, admin, nodeOwner });
+      return true;
+    }
+    if (req.method === "POST" && pathname === "/admin/api/node-access" && (admin || nodeOwner)) {
+      if (req.headers["content-type"]?.split(";")[0] !== "application/json") {
+        sendJson(res, 415, { error: "нужен json" });
+        return true;
+      }
+      const request = await readJsonBody(req, 2048);
+      sendJson(res, 200, nodes.access.panel(owner, request || {}));
+      return true;
+    }
+    if (!admin) {
+      sendJson(res, 403, { error: "требуются права администратора" });
       return true;
     }
     if (req.method === "POST" && pathname === "/admin/api/nodes") {
@@ -92,19 +108,16 @@ export async function handleAdminRoutes({
       sendJson(res, 200, nodes.enrollment.admin((await readJsonBody(req, 2048)) || {}));
       return true;
     }
-    if (req.method === "GET" && pathname === "/admin/api/check") {
-      const username = await resolveOwnerUsername(owner);
-      sendJson(res, 200, { ok: true, owner, username, admin: true });
-      return true;
-    }
     if (req.method === "GET" && pathname === "/admin/api/users") {
       const [data, username] = await Promise.all([adminService.listUsers(), resolveOwnerUsername(owner)]);
-      sendJson(res, 200, { me: { owner, username }, ...data });
+      sendJson(res, 200, { me: { owner, username, admin, nodeOwner, manageBase: adminService.canManageBase(owner), baseOwner: adminService.baseOwner }, ...data });
       return true;
     }
     if (req.method === "POST" && pathname === "/admin/api/users/upsert") {
       const body = await readJsonBody(req);
+      const before = adminService.getAllowList();
       const data = await adminService.addOrUpdateUser(owner, body);
+      for (const id of before) if (!nodes.access.active(id)) nodes.enrollment.suspend(id);
       sendJson(res, 200, { ok: true, ...data });
       return true;
     }
@@ -117,7 +130,12 @@ export async function handleAdminRoutes({
     }
     if (req.method === "POST" && pathname === "/admin/api/tokens/issue") {
       const body = await readJsonBody(req);
-      const issued = adminService.issueAdminToken(body.id || owner);
+      const target = String(body.id || owner).trim();
+      if (target !== owner && nodes.access.owns(target)) {
+        sendJson(res, 403, { error: "владелец ноды выпускает свой токен сам" });
+        return true;
+      }
+      const issued = adminService.issueAdminToken(target);
       sendJson(res, 200, { ok: true, ...issued });
       return true;
     }

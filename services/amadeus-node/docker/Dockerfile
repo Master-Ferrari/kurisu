@@ -11,7 +11,8 @@ USER node
 ENTRYPOINT ["node", "/opt/amadeus/amadeus-node/docker/link.mjs"]
 
 FROM base AS engine
-RUN apt-get update && apt-get install -y --no-install-recommends curl git util-linux python3 xz-utils unzip \
+RUN apt-get update && apt-get install -y --no-install-recommends bubblewrap curl git util-linux python3 xz-utils unzip \
+    && install -d -o node -g node -m 0700 /workspaces \
     && rm -rf /var/lib/apt/lists/*
 COPY amadeus-node/docker/login.sh /usr/local/bin/amadeus-login
 COPY amadeus-chat-api/*.mjs amadeus-chat-api/

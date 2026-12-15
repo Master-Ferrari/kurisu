@@ -42,11 +42,12 @@ function exposeMcp(link, spec, active, signal, folder) {
   return { name: spec.name, env, url };
 }
 
-export function remoteEngine(link, engine) {
+export function remoteEngine(link, engine, account) {
   const call = (op, args, notify, timeout) => link.call("engine", { engine, op, args }, notify, timeout);
   async function execute(op, options) {
     const { workspaceEnv: ws, attachments, session, sourceSession, ...rest } = options;
     const current = session || sourceSession;
+    if (account && current.owner !== account) throw new Error("invalid route");
     const grants = [];
     const controller = new AbortController();
     const expose = spec => exposeMcp(link, spec, grants, controller.signal,

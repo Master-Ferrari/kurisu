@@ -30,7 +30,7 @@ async function outputs(result, mounts) {
   return packFiles(files);
 }
 
-export async function serveNode(socket, { id, engines, userBase, titles, closed }, containerOwner = null) {
+export async function serveNode(socket, { id, engines, userBase, titles, closed, shared = false }, containerOwner = null) {
   // Local CLI subprocesses use their normal stdio MCP bridge. Only a scoped
   // handle, never a Core credential, crosses the connection.
   const proxy = http.createServer(async (req, res) => {
@@ -61,16 +61,18 @@ export async function serveNode(socket, { id, engines, userBase, titles, closed 
     }
     const { session, workspace, attachments, ...opts } = args;
     if (!isValidOwner(session.owner) || session.nodeId !== id || session.engine !== engine ||
-        (containerOwner !== null && session.owner !== containerOwner)) {
+        (!shared && containerOwner !== null && session.owner !== containerOwner)) {
       throw new Error("invalid route");
     }
     // Resolve all paths locally. Never accept bind mounts or an executable from Core.
-    // Docker dedicates a whole container and its /repo volume to one owner.
-    // Native Node keeps using one bwrap sandbox per owner.
-    const env = containerOwner !== null
+    // Only owner-only Docker mode runs directly in the original /repo.
+    const env = containerOwner !== null && !shared
       ? { cwd: "/repo", ownerRoot: "/repo", extraBindDirs: [], unsandboxed: false,
           mounts: [{ host: "/repo", guest: "/repo" }] }
       : resolveExecutionWorkspace({ session: { ...session, workspace: { mode: "none" } }, userBase });
+    if (shared && (env.unsandboxed || !env.mounts.some(m => m.guest === "/repo" && m.host === env.ownerRoot))) {
+      throw new Error("isolated workspace required");
+    }
     const port = proxy.address().port;
     const workspaceEnv = { ...env, workspaceHint: workspace.workspaceHint, senderPc: workspace.senderPc,
       mcpCatalog: workspace.mcpCatalog, mcpPc: bindMcp(workspace.mcpPc, port),
@@ -100,6 +102,6 @@ export async function serveNode(socket, { id, engines, userBase, titles, closed 
   });
   proxy.listen(0, "127.0.0.1");
   await once(proxy, "listening");
-  await link.call("hello", { id, engines: Object.keys(engines), capacity: engines.agy?.maxConcurrency });
+  await link.call("hello", { id, shared, engines: Object.keys(engines), capacity: engines.agy?.maxConcurrency });
   return link;
 }

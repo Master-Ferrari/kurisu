@@ -1072,8 +1072,9 @@ export async function handleInternalToolsRoutes({
       return true;
     }
     if (action === "list_models") {
-      const codexAllowed = adminService.hasCodexAccess ? adminService.hasCodexAccess(scope.owner) : true;
-      const agyAllowed = adminService.hasAgyAccess(scope.owner);
+      const { engines } = nodes.lookup(scope.owner, callerSession.nodeId);
+      const codexAllowed = engines.includes("codex");
+      const agyAllowed = engines.includes("agy");
       const engine = body.engine ?? callerSession.engine;
       if (
         !["codex", "agy"].includes(engine) ||

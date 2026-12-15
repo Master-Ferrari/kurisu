@@ -11,16 +11,23 @@ import { createRelay } from "../kurisu-relay/relay.mjs";
 test("admin invitations, HTTPS bridge via relay, persistence, revocation and account isolation", { timeout: 15000 }, async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "enroll-"));
   const admin = "12345", owner = "54321", internalKey = "a".repeat(48);
+  const guest = "65432", otherAdmin = "77777";
+  let loginCode;
   const opts = {
+    baseOwner: admin,
+    fetchImpl: async (url, init) => {
+      if (url.endsWith("/sendMessage")) loginCode = JSON.parse(init.body).text.match(/<code>(\d+)<\/code>/)?.[1];
+      return Response.json({ ok: true, result: {} });
+    },
     internalKey, openclawDir: root, dbPath: path.join(root, "core.db"), enableTelegramPoller: false,
     openclawConfig: {
-      channels: { telegram: { allowFrom: [admin, owner] } },
-      bindings: [{ agentId: "admin", match: { channel: "telegram", peer: { kind: "direct", id: admin } } }],
+      channels: { telegram: { allowFrom: [admin, owner, guest, otherAdmin], accounts: { default: { botToken: "fixture" } } } },
+      bindings: [admin, otherAdmin].map(id => ({ agentId: "admin", match: { channel: "telegram", peer: { kind: "direct", id } } })),
     },
     adminMetaPath: path.join(root, "meta.json"), vmOpts: { userBase: root },
     codexEngine: {}, agyEngine: {},
   };
-  fs.writeFileSync(opts.adminMetaPath, JSON.stringify({ [owner]: { agy: true, codex: true } }));
+  fs.writeFileSync(opts.adminMetaPath, JSON.stringify({ [owner]: { username: "@host", agy: true, codex: true }, [guest]: { codex: false } }));
   let app = createChatApiServer(opts);
   app.server.listen(0, "127.0.0.1");
   await once(app.server, "listening");
@@ -46,6 +53,28 @@ test("admin invitations, HTTPS bridge via relay, persistence, revocation and acc
     assert.equal(r.status, status, data.error);
     return data;
   };
+  const request = async (actor, path, body, status = 200) => {
+    const r = await fetch(url + path, { method: body ? "POST" : "GET",
+      headers: { "x-amadeus-internal-key": internalKey, "x-amadeus-owner": actor, "content-type": "application/json" },
+      body: JSON.stringify(body) });
+    const data = await r.json();
+    assert.equal(r.status, status, path + " " + JSON.stringify(data));
+    return data;
+  };
+  const access = (actor, body, status) => request(actor, "/admin/api/node-access", body, status);
+  const baseGrant = { action: "grant", id: "nd1", target: guest, engine: "codex", enabled: true };
+  assert.equal((await access(admin, { action: "list" })).nodes[0].delegated, false);
+  await access(otherAdmin, baseGrant, 403);
+  await request(otherAdmin, "/admin/api/users/upsert", { id: guest, codex: true }, 403);
+  await request(otherAdmin, "/admin/api/tokens/issue", { id: admin }, 403);
+  await access(admin, baseGrant);
+  assert.deepEqual(app.nodes.lookup(guest, "nd1").engines, ["codex"]);
+  await access(admin, { action: "delegate", id: "nd1", enabled: true });
+  await access(otherAdmin, { ...baseGrant, enabled: false });
+  await access(admin, { action: "delegate", id: "nd1", enabled: false });
+  await access(otherAdmin, baseGrant, 403);
+  assert.deepEqual(app.nodes.list(guest), []);
+  await request(owner, "/admin/auth/request-code", { target: "@host" }, 403);
   await manage("issue", null, 403, owner);
   const { invitation, nodes } = await manage("issue");
   assert.equal(nodes[0].id, "nd2");
@@ -69,7 +98,7 @@ test("admin invitations, HTTPS bridge via relay, persistence, revocation and acc
   const session = stream.headers.get("x-node-session");
   const send = (seq, body) => fetch(relay + "/app/node/v4/data", { method: "POST", body,
     headers: { authorization: "Bearer " + session, "x-node-sequence": String(seq) } });
-  const hello = JSON.stringify({ id: "hello", method: "hello", args: { id: "nd2", engines: ["agy"] } }) + "\n";
+  const hello = JSON.stringify({ id: "hello", method: "hello", args: { id: "nd2", engines: ["agy"], shared: true } }) + "\n";
   assert.equal((await send(0, hello.slice(0, 10))).status, 204);
   assert.equal((await send(0, "bad")).status, 409);
   assert.equal((await send(1, hello.slice(10))).status, 204);
@@ -80,7 +109,43 @@ test("admin invitations, HTTPS bridge via relay, persistence, revocation and acc
   assert.deepEqual(app.nodes.lookup(owner, "nd2"), { id: "nd2", online: true, engines: ["agy"] });
   assert.throws(() => app.nodes.lookup(admin, "nd2"), /нет доступа/);
   assert.equal((await manage("list")).nodes[0].online, true);
+  await request(owner, "/admin/auth/request-code", { target: "@host" });
+  assert.ok(loginCode);
+  await request(owner, "/admin/auth/verify-code", { target: "@host", code: loginCode });
+  const me = await request(owner, "/admin/api/check");
+  assert.equal(me.admin, false);
+  assert.equal(me.nodeOwner, true);
+  await request(owner, "/admin/api/users", undefined, 403);
+  await request(owner, "/admin/api/users/upsert", { id: owner, admin: true }, 403);
+  await request(owner, "/admin/api/tokens/issue", { id: admin }, 403);
+  await access(owner, baseGrant, 403);
+  await access(guest, { action: "list" }, 403);
+  assert.deepEqual((await access(owner, { action: "list" })).nodes.map(n => n.id), ["nd2"]);
+  const grant = { ...baseGrant, id: "nd2", engine: "agy" };
+  const delegate = { action: "delegate", id: "nd2", enabled: true };
+  await access(admin, grant, 403);
+  await access(admin, delegate, 403);
+  await access(owner, { ...grant, target: owner }, 400);
+  await access(owner, { ...grant, engine: "codex" }, 400);
+  await access(owner, { ...grant, enabled: "false" }, 400);
+  const response = await access(owner, grant);
+  assert.deepEqual(Object.keys(response.users[0]).sort(), ["engines", "id", "username"]);
+  assert.deepEqual(app.nodes.list(guest), [{ id: "nd2", online: true, engines: ["agy"] }]);
+  const route = { owner: guest, nodeId: "nd2", engine: "agy" };
+  assert.ok(app.nodes.resolve(route));
+  assert.throws(() => app.nodes.resolve({ ...route, engine: "codex" }), /недоступен/);
+  await access(owner, delegate);
+  await access(admin, { ...delegate, enabled: false }, 403);
+  await access(admin, { ...grant, enabled: false });
+  assert.throws(() => app.nodes.resolve(route), /нет доступа/);
+  await access(owner, { ...delegate, enabled: false });
+  await access(admin, grant, 403);
+  await access(owner, grant);
+  await request(owner, "/admin/auth/request-code", { target: "@host" });
   await manage("revoke", "nd2");
+  await request(owner, "/admin/auth/verify-code", { target: "@host", code: loginCode }, 403);
+  await request(owner, "/admin/api/check", undefined, 403);
+  assert.deepEqual(app.nodes.list(guest), []);
   assert.equal((await reader.read()).done, true);
   assert.equal((await send(2, "\n")).status, 403);
   assert.equal((await connect()).status, 403);
@@ -88,11 +153,18 @@ test("admin invitations, HTTPS bridge via relay, persistence, revocation and acc
   const next = await manage("issue");
   assert.equal(next.nodes[0].id, "nd4");
   assert.equal((await pair(next.invitation, key)).status, 200);
+  await access(owner, { ...delegate, id: "nd4" });
+  await access(owner, { ...grant, id: "nd4" });
   app.shutdown();
   app.server.close();
   app = createChatApiServer(opts);
   assert.throws(() => app.nodes.lookup(owner, "nd2"));
   assert.equal(app.nodes.lookup(owner, "nd4").online, false);
+  assert.deepEqual(app.nodes.lookup(guest, "nd4").engines, ["agy"]);
+  assert.equal(app.nodes.access.canManage(otherAdmin, "nd4"), true);
+  app.nodes.enrollment.suspend(guest);
+  assert.throws(() => app.nodes.lookup(guest, "nd4"));
   app.nodes.enrollment.revokeOwner(owner);
+  assert.equal(app.nodes.access.canManage(otherAdmin, "nd4"), false);
   assert.throws(() => app.nodes.lookup(owner, "nd4"));
 });
