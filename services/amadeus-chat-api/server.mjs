@@ -247,7 +247,7 @@ export function createChatApiServer({
       onBackgroundUsage: (...args) => orchestratorRef?.handleBackgroundUsage(...args),
     });
 
-  const nodes = createNodeRegistry({ codexEngine, agyEngine, adminService, config: nodeConfig,
+  const nodes = createNodeRegistry({ codexEngine, agyEngine, adminService, db: db.rawDb, config: nodeConfig,
     onTitle: (session, title) => orchestratorRef?.handleSuggestedTitle(session.owner, session.key, title),
   });
   let serverRef = null;
@@ -375,6 +375,10 @@ export function createChatApiServer({
     const pathname = urlObj.pathname;
 
     try {
+      if (req.method === "POST" && pathname.startsWith("/node/v4/")) {
+        authenticateInternalKeyOnly(req);
+        return await nodes.enrollment.http(req, res, pathname);
+      }
       if (pathname === "/health") {
         return sendJson(res, 200, {
           ok: true,
@@ -509,6 +513,7 @@ export function createChatApiServer({
 
       if (
         await handleAdminRoutes({
+          nodes,
           req,
           res,
           pathname,

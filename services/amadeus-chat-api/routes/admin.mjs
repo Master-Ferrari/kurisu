@@ -1,6 +1,7 @@
 import { readJsonBody, sendJson, telegramSend } from "./helpers.mjs";
 
 export async function handleAdminRoutes({
+  nodes,
   req,
   res,
   pathname,
@@ -83,6 +84,14 @@ export async function handleAdminRoutes({
       sendJson(res, 403, { error: "Требуются права администратора" });
       return true;
     }
+    if (req.method === "POST" && pathname === "/admin/api/nodes") {
+      if (req.headers["content-type"]?.split(";")[0] !== "application/json") {
+        sendJson(res, 415, { error: "нужен json" });
+        return true;
+      }
+      sendJson(res, 200, nodes.enrollment.admin((await readJsonBody(req, 2048)) || {}));
+      return true;
+    }
     if (req.method === "GET" && pathname === "/admin/api/check") {
       const username = await resolveOwnerUsername(owner);
       sendJson(res, 200, { ok: true, owner, username, admin: true });
@@ -102,6 +111,7 @@ export async function handleAdminRoutes({
     if (req.method === "POST" && pathname === "/admin/api/users/remove") {
       const body = await readJsonBody(req);
       const data = await adminService.removeUser(owner, body.id);
+      nodes.enrollment.revokeOwner(String(body.id).trim());
       sendJson(res, 200, { ok: true, ...data });
       return true;
     }

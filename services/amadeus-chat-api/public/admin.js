@@ -52,6 +52,7 @@ const PALETTE = {
   muted: '#9b83ad',
   dim: '#6e5882',
   green: '#8ee0a8',
+  positive: '#8ee0a8',
   amber: '#ffd18c',
 };
 
@@ -662,10 +663,79 @@ function buildLoginItems() {
   return items;
 }
 
+async function nodeAction(m, action, id) {
+  if (m.busy || state.modal !== m) return;
+  m.busy = true;
+  try {
+    const result = await api('/admin/api/nodes', {
+      method: 'POST', body: JSON.stringify({ owner: m.user.id, action, id }),
+    });
+    if (state.modal !== m) return;
+    state.modal = { kind: 'nodes', user: m.user, parent: m.parent || m, ...result };
+    draw();
+  } catch (err) {
+    showNotice(err.message, 5000);
+  } finally {
+    m.busy = false;
+  }
+}
+
+function nodeModal(m) {
+  const w = Math.min(state.cols - 4, 72);
+  const inner = w - 6;
+  const count = Math.max(1, Math.min(7, state.rows - 11));
+  const offset = m.offset || 0;
+  const page = m.nodes.slice(offset, offset + count);
+  const lines = m.invitation?.match(new RegExp('.{1,' + inner + '}', 'g')) || [];
+  const h = 7 + (lines.length || page.length || 1);
+  const items = [
+    { id: 'nd-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'ноды · ' + m.user.id, color: PALETTE.muted },
+    modalCloseBtn('nd-close', w),
+  ];
+  const label = (id, y, text, color = PALETTE.muted, width = inner) =>
+    items.push({ id, type: 'text', x: 3, y, text, width, color });
+  const button = (id, x, y, text, onActivate) =>
+    items.push({ id, type: 'button', x, y, text, onActivate, color: PALETTE.muted });
+  const refresh = () => nodeAction(m, 'list');
+  if (m.invitation) {
+    label('nd-hint', 2, m.nodes[0].id + ' · одноразовая ссылка на 15 мин');
+    lines.forEach((line, i) => label('nd-link-' + i, 4 + i, line, PALETTE.foreground));
+    items.push(...modalFooterPair(w, h,
+      { id: 'nd-done', text: '[готово]', onActivate: refresh },
+      { id: 'nd-copy', text: '[скопировать]', color: PALETTE.positive, onActivate: async () => {
+        try {
+          await navigator.clipboard.writeText(m.invitation);
+          showNotice('ссылка скопирована');
+        } catch { showNotice('не удалось скопировать ссылку'); }
+      } }));
+  } else {
+    button('nd-refresh', 3, 2, '[обновить]', refresh);
+    if (offset) button('nd-prev', w - 11, 2, '[←]', () => { m.offset = offset - count; draw(); });
+    if (offset + count < m.nodes.length) button('nd-next', w - 6, 2, '[→]', () => { m.offset = offset + count; draw(); });
+    if (!page.length) label('nd-empty', 4, 'пока нет нод');
+    page.forEach(({ id, online, paired }, i) => {
+      const status = online ? 'в сети' : paired ? 'не в сети' : 'ожидает';
+      label('nd-' + id, 4 + i, id + ' · ' + status, online ? PALETTE.positive : PALETTE.muted, inner - 10);
+      button('nd-drop-' + id, w - 13, 4 + i, m.confirm === id ? '[точно?]' : '[отозвать]', () => {
+        if (m.confirm === id) return nodeAction(m, 'revoke', id);
+        m.confirm = id;
+        draw();
+      });
+    });
+    items.push(...modalFooterPair(w, h,
+      { id: 'nd-back', text: '[назад]', onActivate: () => { state.modal = m.parent; draw(); } },
+      { id: 'nd-add', text: '[выдать токен]', color: PALETTE.positive, onActivate: () => nodeAction(m, 'issue') }));
+  }
+  return { id: 'modal-overlay', type: 'overlay', scrimTopRows: 1,
+    x: Math.floor((state.cols - w) / 2), y: Math.floor((state.rows - h) / 2),
+    width: w, height: h, label: 'ноды', onDismiss: () => { state.modal = null; draw(); }, items };
+}
+
 function buildModalOverlay() {
   const m = state.modal;
   if (!m) return null;
 
+  if (m.kind === 'nodes') return nodeModal(m);
   if (m.kind === 'issued-token' && m.token) {
     const w = Math.min(state.cols - 4, 64);
     const h = 7;
@@ -1040,6 +1110,7 @@ function buildModalOverlay() {
         ...(u.admin
           ? [{ id: 'ud-tokbtn', type: 'button', x: w - 24, y: 4, text: '[выдать новый токен]', onActivate: () => issueTokenForAdmin(u.id) }]
           : []),
+        { id: 'ud-nodes', type: 'button', x: 3, y: 5, text: '[ноды]', color: PALETTE.muted, onActivate: () => nodeAction(m, 'list') },
         { id: 'ud-nl', type: 'text', x: 3, y: 6, width: 9, text: 'заметка:', color: PALETTE.muted },
         {
           id: 'ud-note',
