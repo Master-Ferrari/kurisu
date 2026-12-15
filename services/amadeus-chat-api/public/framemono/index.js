@@ -3334,19 +3334,23 @@ export class FrameMono {
           y: item.y,
           w: Math.max(2, item.width ?? 10),
           h: Math.max(2, item.height ?? 3),
-          color: item.titleColor ?? item.color ?? p.line,
+          color: item.color ?? p.line,
+          titleColor: item.titleColor,
         });
       }
     }
-    const borderColorAt = (item) => {
-      if (item.height !== undefined && item.height > 1) return undefined;
+    const restingButtonColor = (item) => {
+      const explicit = item.color ?? resolveButtonSurfaceColor(item.buttonSurface, p);
+      if (item.height > 1) return explicit;
       for (let i = boxes.length - 1; i >= 0; i--) {
         const b = boxes[i];
         if ((item.y === b.y || item.y === b.y + b.h - 1) && item.x >= b.x && item.x < b.x + b.w) {
-          return b.color;
+          // Passive strokes are too faint for controls, including plugin actions.
+          if (b.color === p.line || b.color === p.dim) return p.muted;
+          return explicit ?? b.titleColor ?? b.color;
         }
       }
-      return undefined;
+      return explicit;
     };
 
     for (const item of this.items) {
@@ -3514,9 +3518,7 @@ export class FrameMono {
       const active = item.id === this.hovered || held || (item.buttonGroup && item.buttonGroup === hoveredButtonGroup);
       const isInteractiveButton = ['button', 'link', 'menu'].includes(item.type);
       const nativeColor = isInteractiveButton
-        ? item.color ??
-          resolveButtonSurfaceColor(item.buttonSurface, p) ??
-          borderColorAt(item) ??
+        ? restingButtonColor(item) ??
           resolveButtonSurfaceColor(this.buttonSurface, p) ??
           resolveButtonSurfaceColor(this.buttonColor, p) ??
           p.foreground
