@@ -43,7 +43,7 @@ import { buildMcpModal, formatMcpBadge } from './mcp-modal.js?v=3.0.2';
 import { buildPromptTemplatesModal } from './prompt-modal.js?v=1.0.2';
 import { splitHelpItems } from './help.js';
 import { isVideoMedia } from './media-clipboard.js?v=1.0.0';
-import { buildClientsModal } from './clients-modal.js?v=1.0.3';
+import { buildClientsModal } from './clients-modal.js?v=1.0.4';
 
 /**
  * Shared chat-settings form used BOTH in the `chat-settings` modal overlay ("настройки диалога")

@@ -47,7 +47,7 @@ export function buildClientsModal(ctx, m) {
   const upd = state.selfUpdate || {};
 
   const w = Math.min(state.cols - 4, 78);
-  const innerW = Math.max(20, w - 6);
+  const scrollW = Math.max(20, w - 3);
 
   const dlPlatform = (plat, filename) => {
     if (state.selfUpdate?.busy) return;
@@ -89,7 +89,7 @@ export function buildClientsModal(ctx, m) {
 
   const scrollItems = [];
   let cy = 0;
-  const cardW = Math.max(18, innerW - 1);
+  const cardW = Math.max(18, scrollW - 1);
   const cardInnerW = Math.max(14, cardW - 4);
 
   function addWrapped(prefix, text, x, maxW, color) {
@@ -698,7 +698,7 @@ export function buildClientsModal(ctx, m) {
       type: 'scroll',
       x: 2,
       y: 3,
-      width: innerW,
+      width: scrollW,
       height: scrollH,
       contentHeight: Math.max(scrollH, contentHeight),
       items: scrollItems,
