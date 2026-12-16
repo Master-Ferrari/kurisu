@@ -2429,6 +2429,85 @@ function buildNodeLimitChart(items, x, y, w, plotRows, node, history, legendRigh
   });
 }
 
+function measureNodeRightValues(node, { spacedLimits, engGap, shortEng, shortInf }) {
+  const engines = Array.isArray(node?.engines) ? node.engines : [];
+  if (!engines.length || !node?.limits) {
+    return { agW: textWidth('нет активных движков'), defW: 0 };
+  }
+  let agW = 0;
+  let defW = 0;
+  for (let i = 0; i < engines.length; i++) {
+    const engine = engines[i];
+    const engLabel = shortEng && engine === 'codex' ? 'cdx' : engine;
+    const limit = node.limits[engine];
+    const limBtn = limit
+      ? (spacedLimits ? '[' + limit.personal + ' + ' + limit.shared + ']' : '[' + limit.personal + '+' + limit.shared + ']')
+      : (shortInf ? '[∞]' : '[без лимита]');
+    const defBtn = '[● ' + engLabel + ']';
+    if (i > 0) {
+      agW += engGap;
+      defW += engGap;
+    }
+    agW += textWidth(engLabel) + 1 + textWidth(limBtn);
+    defW += textWidth(defBtn);
+  }
+  return { agW, defW };
+}
+
+function planNodeSettingsLayout(w, node) {
+  const inner = Math.max(8, w - 4);
+  const mine = Boolean(node?.mine);
+  const fullDelW = textWidth('управление') + 1 + textWidth('[владелец и админы]');
+  const shortDelW = textWidth('управление') + 1 + textWidth('[+ админы]');
+  const ownerMinW = mine ? 0 : Math.min(26, Math.max(16, textWidth('владелец: ' + (node?.owner || '—'))));
+
+  const tiers = [
+    { shortDel: false, defLabel: 'по умолчанию', spacedLimits: true, engGap: 2, shortEng: false, shortInf: false },
+    { shortDel: false, defLabel: 'по умолчанию', spacedLimits: false, engGap: 2, shortEng: false, shortInf: true },
+    { shortDel: false, defLabel: 'по умолч.', spacedLimits: false, engGap: 2, shortEng: false, shortInf: true },
+    { shortDel: true, defLabel: 'по умолчанию', spacedLimits: false, engGap: 2, shortEng: false, shortInf: true },
+    { shortDel: true, defLabel: 'по умолч.', spacedLimits: false, engGap: 1, shortEng: false, shortInf: true },
+    { shortDel: true, defLabel: 'умолч.', spacedLimits: false, engGap: 1, shortEng: true, shortInf: true },
+  ];
+
+  for (const t of tiers) {
+    const leftMinW = mine ? (t.shortDel ? shortDelW : fullDelW) : ownerMinW;
+    const rightValOffset = textWidth(t.defLabel) + 1;
+    const { agW, defW } = measureNodeRightValues(node, t);
+    const rightNeedW = rightValOffset + Math.max(agW, defW);
+    if (leftMinW + 2 + rightNeedW <= inner) {
+      const minCol2Rel = leftMinW + 2;
+      const maxCol2Rel = Math.max(minCol2Rel, inner - rightNeedW);
+      const col2Rel = Math.max(minCol2Rel, Math.min(maxCol2Rel, Math.floor(inner / 2)));
+      return {
+        twoCols: true,
+        rows: 2,
+        ...t,
+        leftMinW,
+        leftAvail: col2Rel - 2,
+        col2Rel,
+        rightValOffset,
+      };
+    }
+  }
+
+  const tight = w < 46;
+  return {
+    twoCols: false,
+    rows: mine ? 4 : 3,
+    shortDel: inner < fullDelW,
+    defLabel: tight ? 'умолч.' : (inner < 36 ? 'по умолч.' : 'по умолчанию'),
+    spacedLimits: !tight,
+    engGap: tight ? 1 : 2,
+    shortEng: tight,
+    shortInf: tight,
+    leftMinW: inner,
+    leftAvail: inner,
+    col2Rel: 0,
+    rightValOffset: 0,
+  };
+}
+
 function buildSettingsIsland(items, x, y, w, h, refresh, plotRows = 5) {
   const inner = Math.max(8, w - 4);
   const ix = x + 2;
@@ -2522,20 +2601,37 @@ function buildSettingsIsland(items, x, y, w, h, refresh, plotRows = 5) {
   buildNodeLimitChart(items, x, y, w, plotRows, node, m?.limitHistory, legendRight);
 
   if (!m?.node) {
-    items.push(caption('cfg-status', ix, settingsY + 1, inner,
+    items.push(caption('cfg-status', ix, settingsY, inner,
       m?.error || (state.tab ? 'загрузка…' : 'нет нод в управлении'),
       m?.error ? PALETTE.amber : PALETTE.muted));
     return;
   }
 
+  const layout = planNodeSettingsLayout(w, node);
+  const rightEdge = x + w - 2;
+  const leftLimit = layout.leftAvail;
+  const delY = settingsY + 1;
+  const limY = layout.twoCols ? settingsY : settingsY + (node.mine ? 2 : 1);
+  const defY = layout.twoCols ? settingsY + 1 : limY + 1;
+  const hintY = settingsY + layout.rows;
+
   if (node.mine) {
     const displayName = node.name || node.id;
-    const nameW = textWidth(displayName);
     const editText = '[изменить]';
-    const editX = ix + 4 + nameW + 1;
+    const editW = textWidth(editText);
+    const delLbl = 'управление';
+    const delLblW = textWidth(delLbl);
+    const alignedValOffset = delLblW + 1;
+    const rawNameW = textWidth(displayName);
+    const useAlignedName = alignedValOffset + rawNameW + 1 + editW <= leftLimit;
+    const nameOffset = useAlignedName ? alignedValOffset : 4;
+    const maxNameW = Math.max(2, leftLimit - nameOffset - 1 - editW);
+    const shownName = fitText(displayName, maxNameW, true);
+    const shownNameW = textWidth(shownName);
+    const editX = ix + nameOffset + shownNameW + 1;
     items.push(
       caption('cfg-name-lbl', ix, settingsY, 3, 'имя'),
-      caption('cfg-name-val', ix + 4, settingsY, nameW, displayName, PALETTE.foreground),
+      caption('cfg-name-val', ix + nameOffset, settingsY, shownNameW, shownName, PALETTE.foreground),
       action('node-name-edit', editX, settingsY, editText, () => {
         state.modal = {
           kind: 'node-rename',
@@ -2547,58 +2643,49 @@ function buildSettingsIsland(items, x, y, w, h, refresh, plotRows = 5) {
         if (typeof setTimeout === 'function') setTimeout(() => frame.focus?.('node-rename-input'), 0);
       }, { disabled: m.busy, label: 'изменить имя ноды' }),
     );
-    const leftUsed = editX + textWidth(editText);
     const delValFull = node.delegated ? '[владелец и админы]' : '[только владелец]';
     const delValShort = node.delegated ? '[+ админы]' : '[владелец]';
-    const delLbl = 'управление';
-    const delLblW = textWidth(delLbl);
-    const rightEdge = x + w - 2;
-    const avail = rightEdge - leftUsed - 2;
+    const delText = layout.shortDel ? delValShort : delValFull;
     const delBtnOpts = {
       color: node.delegated ? PALETTE.positive : PALETTE.muted,
       disabled: m.busy,
       label: node.delegated ? 'управление: владелец и админы' : 'управление: только владелец',
     };
-    if (avail >= delLblW + 1 + textWidth(delValFull)) {
-      const btnW = textWidth(delValFull);
-      const btnX = rightEdge - btnW;
+    const delBtnX = ix + delLblW + 1;
+    if (delBtnX + textWidth(delText) <= ix + leftLimit) {
       items.push(
-        caption('cfg-del-lbl', btnX - 1 - delLblW, settingsY, delLblW, delLbl, PALETTE.muted),
-        action('access-delegate', btnX, settingsY, delValFull,
+        caption('cfg-del-lbl', ix, delY, delLblW, delLbl, PALETTE.muted),
+        action('access-delegate', delBtnX, delY, delText,
           () => changeAccess(m, { action: 'delegate', enabled: !node.delegated }), delBtnOpts),
       );
-    } else {
-      const delText = avail >= textWidth(delValFull) ? delValFull : delValShort;
-      const delW = textWidth(delText);
-      if (avail >= delW) {
-        items.push(action('access-delegate', rightEdge - delW, settingsY, delText,
-          () => changeAccess(m, { action: 'delegate', enabled: !node.delegated }), delBtnOpts));
-      }
+    } else if (ix + textWidth(delValShort) <= ix + leftLimit) {
+      items.push(action('access-delegate', ix, delY, delValShort,
+        () => changeAccess(m, { action: 'delegate', enabled: !node.delegated }), delBtnOpts));
     }
   } else {
-    items.push(caption('cfg-owner', ix, settingsY, inner, 'владелец: ' + node.owner, PALETTE.muted));
+    items.push(caption('cfg-owner', ix, settingsY, leftLimit, fitText('владелец: ' + node.owner, leftLimit, true), PALETTE.muted));
   }
 
+  const rightX = layout.twoCols ? ix + layout.col2Rel : ix;
   if (node.limits && node.engines?.length) {
-    const tight = w < 46;
-    let ex = ix;
-    if (!tight) {
-      items.push(caption('cfg-lim-lbl', ix, settingsY + 1, 6, 'агенты', PALETTE.muted));
-      ex = ix + 8;
+    const showLimLbl = layout.twoCols || w >= 42;
+    let ex = rightX;
+    if (showLimLbl) {
+      items.push(caption('cfg-lim-lbl', rightX, limY, 6, 'агенты', PALETTE.muted));
+      ex = rightX + (layout.twoCols ? layout.rightValOffset : 8);
     }
     for (const engine of node.engines) {
       const limit = node.limits[engine];
-      const engLabel = tight && engine === 'codex' ? 'cdx' : engine;
+      const engLabel = layout.shortEng && engine === 'codex' ? 'cdx' : engine;
       const btnText = limit
-        ? '[' + limit.personal + '+' + limit.shared + ']'
-        : (tight ? '[∞]' : '[без лимита]');
-      const spacedBtn = limit && !tight ? '[' + limit.personal + ' + ' + limit.shared + ']' : btnText;
+        ? (layout.spacedLimits ? '[' + limit.personal + ' + ' + limit.shared + ']' : '[' + limit.personal + '+' + limit.shared + ']')
+        : (layout.shortInf ? '[∞]' : '[без лимита]');
       const engW = textWidth(engLabel);
-      const btnW = textWidth(spacedBtn);
-      if (ex + engW + 1 + btnW > x + w - 2) break;
-      items.push(caption('cfg-eng-' + engine, ex, settingsY + 1, engW, engLabel, PALETTE.foreground));
+      const btnW = textWidth(btnText);
+      if (ex + engW + 1 + btnW > rightEdge) break;
+      items.push(caption('cfg-eng-' + engine, ex, limY, engW, engLabel, PALETTE.foreground));
       ex += engW + 1;
-      items.push(action('limit-' + engine, ex, settingsY + 1, spacedBtn, () => {
+      items.push(action('limit-' + engine, ex, limY, btnText, () => {
         state.modal = {
           kind: 'limit',
           panel: m,
@@ -2608,41 +2695,47 @@ function buildSettingsIsland(items, x, y, w, h, refresh, plotRows = 5) {
         };
         draw();
       }, { color: PALETTE.positive, disabled: m.busy }));
-      ex += btnW + (tight ? 2 : 3);
+      ex += btnW + layout.engGap;
     }
-    if (node.fixedAgy && node.engines.includes('agy') && ex < x + w - 10) {
-      items.push(caption('cfg-legacy-lim', ex, settingsY + 1, x + w - 2 - ex, 'agy ≤ ' + node.fixedAgy, PALETTE.amber));
+    if (node.fixedAgy && node.engines.includes('agy') && ex < rightEdge - 8) {
+      items.push(caption('cfg-legacy-lim', ex, limY, rightEdge - ex, 'agy ≤ ' + node.fixedAgy, PALETTE.amber));
+    }
+  } else if (layout.twoCols) {
+    items.push(caption('cfg-lim-lbl', rightX, limY, 6, 'агенты', PALETTE.muted));
+    const noEngX = rightX + layout.rightValOffset;
+    if (noEngX < rightEdge - 3) {
+      items.push(caption('cfg-no-eng', noEngX, limY, rightEdge - noEngX,
+        fitText('нет активных движков', rightEdge - noEngX, true), PALETTE.muted));
     }
   } else {
-    items.push(caption('cfg-no-eng', ix, settingsY + 1, inner, 'нет активных движков', PALETTE.muted));
+    items.push(caption('cfg-no-eng', ix, limY, inner, 'нет активных движков', PALETTE.muted));
   }
 
   if (node.engines?.length) {
-    const tight = w < 46;
-    const defLabel = tight ? 'умолч.' : 'по умолч.';
+    const defLabel = layout.defLabel;
     const defLabelW = textWidth(defLabel);
-    items.push(caption('cfg-def-lbl', ix, settingsY + 2, defLabelW, defLabel, PALETTE.muted));
-    let dx = ix + defLabelW + (tight ? 1 : 2);
+    items.push(caption('cfg-def-lbl', rightX, defY, defLabelW, defLabel, PALETTE.muted));
+    let dx = rightX + (layout.twoCols ? layout.rightValOffset : defLabelW + (w < 46 ? 1 : 2));
     const defs = Array.isArray(node.defaultEngines) ? node.defaultEngines : [];
     for (const engine of node.engines) {
       const on = defs.includes(engine);
-      const engLabel = tight && engine === 'codex' ? 'cdx' : engine;
+      const engLabel = layout.shortEng && engine === 'codex' ? 'cdx' : engine;
       const btnText = (on ? '[● ' : '[○ ') + engLabel + ']';
       const btnW = textWidth(btnText);
-      if (dx + btnW > x + w - 2) break;
-      items.push(action('default-grant-' + engine, dx, settingsY + 2, btnText,
+      if (dx + btnW > rightEdge) break;
+      items.push(action('default-grant-' + engine, dx, defY, btnText,
         () => changeAccess(m, { action: 'default-grant', engine, enabled: !on }), {
           color: on ? PALETTE.positive : PALETTE.muted,
           disabled: m.busy,
           label: 'по умолчанию · ' + engine + (on ? ' · вкл' : ' · выкл'),
         }));
-      dx += btnW + (tight ? 1 : 2);
+      dx += btnW + layout.engGap;
     }
   }
 
   const hint = getNodeHint(m, node);
   if (hint) {
-    items.push(caption('cfg-hint', ix, settingsY + 3, inner, hint.text, hint.color));
+    items.push(caption('cfg-hint', ix, hintY, inner, hint.text, hint.color));
   }
 }
 
@@ -2790,13 +2883,21 @@ function buildMainItems() {
   const isCore = !state.tab && state.me.admin;
   const showNodeChart = !isCore && Boolean(state.tab);
   const stacked = state.me.admin && cols < 74;
+  const sumW = cols >= 96 ? 36 : 34;
+  const gapX = cols >= 96 ? 2 : 1;
+  const cfgX = sumW + gapX;
+  const cfgW = state.me.admin && !stacked ? cols - cfgX : cols;
   const plotRows = rows >= (stacked ? 38 : 32) ? 5 : 3;
   const nodeDivRel = plotRows + 2;
   const coreIslandH = 7;
+  const activeNode = showNodeChart
+    ? (state.panel?.node || state.managed.find(n => n.id === state.tab) || null)
+    : null;
   const activeNodeHint = showNodeChart ? getNodeHint(state.panel, state.panel?.node) : null;
-  const nodeIslandH = nodeDivRel + (activeNodeHint ? 6 : 5);
+  const nodeLayout = showNodeChart ? planNodeSettingsLayout(cfgW, activeNode) : null;
+  const nodeIslandH = nodeDivRel + (nodeLayout ? nodeLayout.rows : 2) + (activeNodeHint ? 3 : 2);
   const islandH = showNodeChart ? nodeIslandH : coreIslandH;
-  const bottomBlockH = stacked ? coreIslandH + islandH : islandH;
+  const bottomBlockH = stacked ? coreIslandH + islandH : Math.max(coreIslandH, islandH);
   const narrowToolbar = cols < 64;
   const div1 = narrowToolbar ? 3 : 2;
   const minMainH = div1 + 5;
@@ -2855,10 +2956,6 @@ function buildMainItems() {
 
   if (state.me.admin) {
     if (!stacked) {
-      const sumW = cols >= 96 ? 36 : 34;
-      const gapX = cols >= 96 ? 2 : 1;
-      const cfgX = sumW + gapX;
-      const cfgW = cols - cfgX;
       buildSummaryIsland(items, 0, bottomIslandsY, sumW, coreIslandH, refresh, 2);
       buildSettingsIsland(items, cfgX, bottomIslandsY, cfgW, islandH, refresh, plotRows);
     } else {
