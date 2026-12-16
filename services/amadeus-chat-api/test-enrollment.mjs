@@ -386,6 +386,22 @@ test("admin tabs keep engine grants out of Core and support node-only managers",
     state.modal = null;
   }
   // Overflowing tabs produce a horizontal scroll strip on the main island top border with edge buttons
+  // Register-node button sits 1 cell right of the last tab and shrinks: [зарегистрировать ноду] -> [+ нода] -> [+]
+  Object.assign(state, { cols: 108, rows: 32, me: { admin: true, owner: "a" }, authed: true, authChecking: false,
+    users: [{ id: "a", allowed: true }], managed: [node], tab: null, modal: null });
+  const regFullItems = buildMainItems();
+  const lastTabR = regFullItems.find(i => i.id === "tab-r-nd1");
+  const regFull = regFullItems.find(i => i.id === "btn-reg-node");
+  assert.equal(regFull.text, "[зарегистрировать ноду]");
+  assert.equal(regFull.x, lastTabR.x + 2);
+  state.cols = 36;
+  const regMid = buildMainItems().find(i => i.id === "btn-reg-node");
+  assert.equal(regMid.text, "[+ нода]");
+  state.managed = [node, { id: "nd2", owner: "a", online: true, engines: ["agy"] }];
+  state.cols = 30;
+  const regShort = buildMainItems().find(i => i.id === "btn-reg-node");
+  assert.equal(regShort.text, "[+]");
+
   const manyNodes = Array.from({ length: 14 }, (_, idx) => ({ id: "nd" + (idx + 1), owner: "a", online: true, engines: ["agy"] }));
   Object.assign(state, { cols: 108, rows: 32, me: { admin: true, owner: "a" }, authed: true, authChecking: false,
     summary: { totalAllowed: 16, totalAdmins: 3, totalExec: 12, totalLimited: 1, totalSessions: 99, totalTokens: 3450000, activeDialogs: 3, activeByEngine: { codex: 2, agy: 1 }, activeByNode: { nd1: 2 } },
@@ -394,6 +410,7 @@ test("admin tabs keep engine grants out of Core and support node-only managers",
   const tabScroll = overflowItems.find(i => i.id === "scroll-tabs");
   const mainBox = overflowItems.find(i => i.id === "box-main");
   assert.ok(tabScroll && tabScroll.axis === "x");
+  assert.equal(tabScroll.items.find(i => i.id === "btn-reg-node")?.text, "[+]");
   assert.equal(tabScroll.y + tabScroll.height - 1, mainBox.y);
   assert.ok(overflowItems.some(i => i.id === "tabs-left") && overflowItems.some(i => i.id === "tabs-right"));
   // Summary and settings islands sit below the users island; users island stays vertically pinned across tabs

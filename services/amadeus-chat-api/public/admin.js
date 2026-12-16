@@ -2640,11 +2640,14 @@ function buildChromeTabs(items, tabTopY, boxTopY) {
   lastTabMeta = tabSpecs;
 
   const showReg = Boolean(state.me.admin);
-  const regText = '[зарегистрировать ноду]';
-  const regW = showReg ? textWidth(regText) : 0;
-  const regRelX = cur + (tabSpecs.length ? 2 : 0);
-  const totalStripW = showReg ? regRelX + regW : cur;
+  const regRelX = cur + (tabSpecs.length ? 1 : 0);
   const availNoScroll = Math.max(8, cols - 4);
+  const regVariants = ['[зарегистрировать ноду]', '[+ нода]', '[+]'];
+  const regText = showReg
+    ? (regVariants.find(v => regRelX + textWidth(v) <= availNoScroll) || regVariants[regVariants.length - 1])
+    : '';
+  const regW = showReg ? textWidth(regText) : 0;
+  const totalStripW = showReg ? regRelX + regW : cur;
   const needsScroll = totalStripW > availNoScroll;
 
   if (!needsScroll) {
