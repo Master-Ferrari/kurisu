@@ -1864,10 +1864,37 @@ function buildNodeLimitChart(items, x, y, w, plotRows, node, history, legendRigh
   const colMs = WINDOW_MS / plotW;
   const now = Number(history?.now || Date.now());
   const oldestTs = Number(history?.oldestTs || now);
-  const spanMs = Math.max(28 * DAY_MS, (now - oldestTs) + 2 * DAY_MS);
+
+  // Extract each engine's latest expected reset timestamp in the upcoming window
+  const MAX_FUTURE_RESET_MS = 10 * DAY_MS;
+  const resetAtByEng = {};
+  let maxResetAt = 0;
+  for (const eng of engines) {
+    const rawPts = Array.isArray(history?.engines?.[eng]) ? history.engines[eng] : [];
+    let latestTsForReset = -Infinity;
+    let latestReset = 0;
+    for (const pt of rawPts) {
+      const ts = Number(pt?.ts || 0);
+      const resetAt = Number(pt?.resetAt || 0);
+      if (!Number.isFinite(ts) || !Number.isFinite(resetAt) || resetAt <= 0) continue;
+      if (ts >= latestTsForReset) {
+        latestTsForReset = ts;
+        latestReset = resetAt;
+      }
+    }
+    if (latestReset > now && latestReset <= now + MAX_FUTURE_RESET_MS) {
+      resetAtByEng[eng] = latestReset;
+      if (latestReset > maxResetAt) maxResetAt = latestReset;
+    }
+  }
+
+  const endTs = maxResetAt > now ? maxResetAt + DAY_MS : now;
+  const pastSpanMs = Math.max(28 * DAY_MS, (now - oldestTs) + 2 * DAY_MS);
+  const futureSpanMs = Math.max(0, endTs - now);
+  const spanMs = pastSpanMs + futureSpanMs;
   const contentCols = Math.max(plotW + 1, Math.min(2000, Math.ceil(spanMs / colMs)));
   const totalSpanMs = contentCols * colMs;
-  const startTs = now - totalSpanMs;
+  const startTs = endTs - totalSpanMs;
 
   desiredChartScrollKey = `${node?.id || state.tab || ''}:${plotW}:${contentCols}`;
 
@@ -1916,6 +1943,7 @@ function buildNodeLimitChart(items, x, y, w, plotRows, node, history, legendRigh
 
   // Horizontal dashed gridlines aligned to Y-axis labels (100%..0%)
   const lineCol = PALETTE.line || '#452e5c';
+  const mutedCol = PALETTE.muted || '#9b83ad';
   for (let r = 0; r < plotRows; r++) {
     const gy = ((r + 0.5) * ch).toFixed(1);
     svgParts.push(
@@ -1923,15 +1951,40 @@ function buildNodeLimitChart(items, x, y, w, plotRows, node, history, legendRigh
     );
   }
 
-  // Subtle vertical lines at local midnight for each day
+  // Subtle vertical lines and bottom ticks at local midnight for each day (past + future)
+  const tickBot = Math.min(svgH, yBot + Math.max(3, Math.round(ch * 0.3)));
   const midnightDates = [];
-  const firstMid = new Date(startTs);
-  firstMid.setHours(24, 0, 0, 0);
-  for (let t = firstMid.getTime(); t <= now; t += DAY_MS) {
+  const dayCursor = new Date(startTs);
+  dayCursor.setHours(0, 0, 0, 0);
+  if (dayCursor.getTime() <= startTs) dayCursor.setDate(dayCursor.getDate() + 1);
+  while (dayCursor.getTime() <= endTs) {
+    const t = dayCursor.getTime();
     midnightDates.push(t);
     const vx = xAt(t).toFixed(1);
     svgParts.push(
-      `<line x1="${vx}" y1="${yTop.toFixed(1)}" x2="${vx}" y2="${yBot.toFixed(1)}" stroke="${lineCol}" stroke-opacity="0.22" stroke-width="1"/>`
+      `<line data-kind="day-grid" x1="${vx}" y1="${yTop.toFixed(1)}" x2="${vx}" y2="${yBot.toFixed(1)}" stroke="${lineCol}" stroke-opacity="0.38" stroke-width="1"/>`,
+      `<line data-kind="day-tick" x1="${vx}" y1="${yBot.toFixed(1)}" x2="${vx}" y2="${tickBot.toFixed(1)}" stroke="${mutedCol}" stroke-opacity="0.55" stroke-width="1"/>`
+    );
+    dayCursor.setDate(dayCursor.getDate() + 1);
+  }
+
+  // Dashed vertical markers for each engine's expected limit reset date in matching curve color
+  const resetMarkers = engines
+    .map((eng, ei) => ({ eng, ei, resetAt: resetAtByEng[eng] || 0 }))
+    .filter((m) => m.resetAt > now && m.resetAt <= endTs);
+  const resetXs = resetMarkers.map((m) => xAt(m.resetAt));
+  if (resetMarkers.length === 2 && Math.abs(resetXs[0] - resetXs[1]) < 2.5) {
+    resetXs[0] = Math.max(1, resetXs[0] - 1.2);
+    resetXs[1] = Math.min(usableW - 1, resetXs[1] + 1.2);
+  }
+  const resetTickBot = Math.min(svgH, yBot + Math.max(4, Math.round(ch * 0.36)));
+  for (let mi = 0; mi < resetMarkers.length; mi++) {
+    const { eng } = resetMarkers[mi];
+    const color = engineColors[eng] || PALETTE.foreground || '#eee2ee';
+    const rx = resetXs[mi].toFixed(1);
+    svgParts.push(
+      `<line data-kind="reset-line" data-engine="${eng}" x1="${rx}" y1="${yTop.toFixed(1)}" x2="${rx}" y2="${yBot.toFixed(1)}" stroke="${color}" stroke-opacity="0.85" stroke-width="1.4" stroke-dasharray="3 3"/>`,
+      `<line data-kind="reset-tick" data-engine="${eng}" x1="${rx}" y1="${yBot.toFixed(1)}" x2="${rx}" y2="${resetTickBot.toFixed(1)}" stroke="${color}" stroke-opacity="0.9" stroke-width="1.4"/>`
     );
   }
 
@@ -2014,13 +2067,32 @@ function buildNodeLimitChart(items, x, y, w, plotRows, node, history, legendRigh
     },
   ];
 
-  // Date ticks aligned to right edge (latest 2 weeks)
+  // Date labels aligned directly beneath local midnight day ticks
   const dateChars = new Array(contentCols).fill(' ');
-  const tickStep = Math.max(10, Math.floor(plotW / 4));
-  for (let c = contentCols - 5; c >= 0; c -= tickStep) {
-    const label = formatShortDate(startTs + (c + 2.5) * colMs);
-    for (let k = 0; k < label.length && c + k < contentCols; k++) {
+  const minLabelGap = Math.max(8, Math.floor(plotW / 5));
+  let lastPlacedCol = Infinity;
+  let placedCount = 0;
+  for (let i = midnightDates.length - 1; i >= 0; i--) {
+    const t = midnightDates[i];
+    const label = formatShortDate(t);
+    if (!label) continue;
+    const centerCol = xAt(t) / cw;
+    const c = Math.round(centerCol - label.length / 2);
+    if (c < 0 || c + label.length > contentCols) continue;
+    if (lastPlacedCol - c < minLabelGap || lastPlacedCol - (c + label.length) < 2) continue;
+    for (let k = 0; k < label.length; k++) {
       dateChars[c + k] = label[k];
+    }
+    lastPlacedCol = c;
+    placedCount++;
+  }
+  if (!placedCount) {
+    const tickStep = Math.max(10, Math.floor(plotW / 4));
+    for (let c = contentCols - 5; c >= 0; c -= tickStep) {
+      const label = formatShortDate(startTs + (c + 2.5) * colMs);
+      for (let k = 0; k < label.length && c + k < contentCols; k++) {
+        dateChars[c + k] = label[k];
+      }
     }
   }
   chartItems.push({

@@ -358,6 +358,8 @@ test("admin tabs keep engine grants out of Core and support node-only managers",
   const now = Date.now();
   const day = 24 * 60 * 60 * 1000;
   const halfHour = 30 * 60 * 1000;
+  const agyResetAt = now + 3 * day;
+  const codexResetAt = now + 5 * day;
   state.tab = "nd1";
   state.panel = {
     node,
@@ -369,14 +371,14 @@ test("admin tabs keep engine grants out of Core and support node-only managers",
       oldestTs: now - 21 * day,
       engines: {
         codex: [
-          { ts: now - 2 * halfHour, pct: 52 },
-          { ts: now - halfHour, pct: 50 },
-          { ts: now, pct: 49 },
+          { ts: now - 2 * halfHour, pct: 52, resetAt: codexResetAt },
+          { ts: now - halfHour, pct: 50, resetAt: codexResetAt },
+          { ts: now, pct: 49, resetAt: codexResetAt },
         ],
         agy: [
-          { ts: now - 2 * halfHour, pct: 80 },
-          { ts: now - halfHour, pct: 79 },
-          { ts: now, pct: 77 },
+          { ts: now - 2 * halfHour, pct: 80, resetAt: agyResetAt },
+          { ts: now - halfHour, pct: 79, resetAt: agyResetAt },
+          { ts: now, pct: 77, resetAt: agyResetAt },
         ],
       },
     },
@@ -394,10 +396,40 @@ test("admin tabs keep engine grants out of Core and support node-only managers",
   const svgItem = chartScroll.items.find(i => i.id === "ch-svg" && i.type === "image");
   assert.ok(svgItem && svgItem.src.startsWith("data:image/svg+xml;charset=utf-8,"));
   const decodedSvg = decodeURIComponent(svgItem.src.slice("data:image/svg+xml;charset=utf-8,".length));
-  const polylines = [...decodedSvg.matchAll(/<polyline[^>]*points="([^"]+)"/g)];
+  const polylines = [...decodedSvg.matchAll(/<polyline[^>]*stroke="([^"]+)"[^>]*points="([^"]+)"/g)];
   assert.equal(polylines.length, 2);
-  assert.equal(polylines[0][1].split(" ").length, 3);
-  assert.equal(polylines[1][1].split(" ").length, 3);
+  assert.equal(polylines[0][2].split(" ").length, 3);
+  assert.equal(polylines[1][2].split(" ").length, 3);
+  // Subtle day ticks (vertical midnight lines + bottom notches) span past + future days
+  const dayGrids = [...decodedSvg.matchAll(/<line[^>]*data-kind="day-grid"[^>]*>/g)];
+  const dayTicks = [...decodedSvg.matchAll(/<line[^>]*data-kind="day-tick"[^>]*>/g)];
+  assert.ok(dayGrids.length >= 28 && dayGrids.length === dayTicks.length);
+  // Dashed expected reset markers match each engine's polyline stroke color and appear in future order
+  const resetLines = [...decodedSvg.matchAll(/<line[^>]*data-kind="reset-line"[^>]*data-engine="([^"]+)"[^>]*x1="([^"]+)"[^>]*stroke="([^"]+)"[^>]*stroke-dasharray="[^"]+"[^>]*>/g)];
+  assert.equal(resetLines.length, 2);
+  const codexResetLine = resetLines.find(m => m[1] === "codex");
+  const agyResetLine = resetLines.find(m => m[1] === "agy");
+  assert.ok(codexResetLine && agyResetLine);
+  assert.equal(agyResetLine[3], polylines[0][1]);
+  assert.equal(codexResetLine[3], polylines[1][1]);
+  const lastCodexX = Number(polylines[1][2].split(" ").at(-1).split(",")[0]);
+  assert.ok(Number(agyResetLine[2]) > lastCodexX);
+  assert.ok(Number(codexResetLine[2]) > Number(agyResetLine[2]));
+  // Overlapping identical resetAt values are separated slightly so both dashed lines stay visible
+  state.panel.limitHistory.engines.codex.forEach(p => { p.resetAt = agyResetAt; });
+  const sameResetSvg = decodeURIComponent(
+    buildMainItems().find(i => i.id === "scroll-node-chart").items.find(i => i.id === "ch-svg").src.slice("data:image/svg+xml;charset=utf-8,".length)
+  );
+  const sameResetLines = [...sameResetSvg.matchAll(/<line[^>]*data-kind="reset-line"[^>]*x1="([^"]+)"/g)].map(m => Number(m[1]));
+  assert.equal(sameResetLines.length, 2);
+  assert.ok(Math.abs(sameResetLines[0] - sameResetLines[1]) >= 2);
+  // Expired resetAt (<= now) does not render a future reset marker
+  state.panel.limitHistory.engines.codex.forEach(p => { p.resetAt = now - halfHour; });
+  state.panel.limitHistory.engines.agy.forEach(p => { p.resetAt = 0; });
+  const noResetSvg = decodeURIComponent(
+    buildMainItems().find(i => i.id === "scroll-node-chart").items.find(i => i.id === "ch-svg").src.slice("data:image/svg+xml;charset=utf-8,".length)
+  );
+  assert.equal([...noResetSvg.matchAll(/data-kind="reset-line"/g)].length, 0);
 });
 
 test("node weekly limit history extracts weekly remaining percent and persists in sqlite", async () => {
