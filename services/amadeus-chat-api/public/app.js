@@ -106,7 +106,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.63';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.64';
 import {
   OFFICIAL_CLIENT_VERSION,
   createApiClient,

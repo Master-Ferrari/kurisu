@@ -91,20 +91,36 @@ test("node menu precedes engine, narrows models and blocks offline creation", as
         const snapshot = () => {
           const { items, width, height } = buildModalOverlay({ state, draw() {} });
           assert.ok(height < rows);
+          const box = items.find(i => i.id === "np-box");
+          assert.equal(box.dividers.length, 2);
+          const [nameDividerY, modelDividerY] = box.dividers;
+          assert.ok(items.find(i => i.id === "np-input").y < nameDividerY);
           const controls = items.filter(i => i.type === "menu" || ["np-ws", "np-mcp", "np-tg", "np-intro"].includes(i.id));
           const find = id => controls.find(i => i.id === id);
           assert.equal(!!find("np-node"), count === 2);
           if (count === 2) assert.equal(find("np-node").text, "[нода:nd1]");
           assert.match(find("np-engine").text, /^\[движок:(cdx|agy)\]$/);
           assert.match(find("np-model").text, /^\[модель:/);
+          if (cols >= 60) assert.equal(find("np-intro").text, "[читать вступительное слово проекта: вкл]");
+          assert.equal(find("np-intro").label, "читать вступительное слово проекта: вкл");
+          for (const id of [...(count === 2 ? ["np-node"] : []), "np-engine", "np-model", "np-think"]) {
+            assert.ok(find(id).y > nameDividerY && find(id).y < modelDividerY, id);
+          }
+          for (const id of ["np-proj", "np-ws", "np-mcp", "np-tg", "np-perm", "np-intro"]) {
+            assert.ok(find(id).y > modelDividerY && find(id).y < height - 1, id);
+          }
           const ys = [...new Set(controls.map(i => i.y))].sort((a, b) => a - b);
+          const slots = [...ys, modelDividerY].sort((a, b) => a - b);
+          const step = slots[1] - slots[0];
+          assert.equal(nameDividerY, 4 + step);
+          assert.equal(slots[0], nameDividerY + step);
           const xs = [...new Set(controls.map(i => i.x))];
           assert.equal(xs.length, cols >= 60 ? 2 : 1);
           assert.equal(find("np-engine").x, count === 2 ? find("np-think").x : 3);
           assert.equal(find("np-perm").x, find("np-think").x);
           assert.equal(find("np-mcp").x, find("np-think").x);
-          for (const [index, y] of ys.entries()) {
-            assert.equal(y, ys[0] + index * (ys[1] - ys[0]));
+          for (const [index, y] of slots.entries()) {
+            assert.equal(y, slots[0] + index * step);
             let end = 1;
             for (const item of controls.filter(i => i.y === y).sort((a, b) => a.x - b.x)) {
               assert.ok(item.x > end, item.id);

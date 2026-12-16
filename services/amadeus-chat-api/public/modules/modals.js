@@ -2168,21 +2168,24 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       : engine === 'agy' ? 'agy не поддерживает откат сообщений' : '';
     const readIntroWords = m.readIntroWords !== false;
     const introState = readIntroWords ? 'вкл' : 'выкл';
-    const introText = `[читать вступительное слово: ${introState}]`;
+    const introText = `[читать вступительное слово проекта: ${introState}]`;
     const introLabel = textWidth(introText) <= fieldWidth ? introText
       : fitButton(`[вступление: ${introState}]`);
 
     const splitNode = picker && !paired;
     const engineX = picker ? secondX : 3;
-    const lines = (splitNode ? 1 : 0) + 2 + (paired ? 3 : 6) + 1;
-    const step = 6 + (lines - 1) * 2 + 3 < state.rows ? 2 : 1;
-    const engineY = 6 + (splitNode ? step : 0);
-    const projY = engineY + step;
+    const totalSteps = 8 + (splitNode ? 1 : 0) + (paired ? 0 : 3);
+    const step = 4 + totalSteps * 2 + 3 < state.rows ? 2 : 1;
+    const nameDividerY = 4 + step;
+    const nodeY = nameDividerY + step;
+    const engineY = nodeY + (splitNode ? step : 0);
+    const modelY = engineY + step;
+    const thinkY = modelY + (paired ? 0 : step);
+    const modelDividerY = thinkY + step;
+    const projY = modelDividerY + step;
     const wsY = projY + step;
     const mcpY = wsY + (paired ? 0 : step);
-    const modelY = mcpY + step;
-    const thinkY = modelY + (paired ? 0 : step);
-    const tgY = thinkY + step;
+    const tgY = mcpY + step;
     const permY = tgY + (paired ? 0 : step);
     const introY = permY + step;
     const h = introY + 3;
@@ -2227,6 +2230,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         height: h,
         title: fitText(newDialogTitle, Math.max(8, w - 10), true),
         color: PALETTE.muted,
+        dividers: [nameDividerY, modelDividerY],
       },
       { ...modalCloseBtn('np-close', w, dismissNewProj), disabled: Boolean(m.busy) },
       { id: 'np-lbl', type: 'text', x: 3, y: 2, width: w - 6, text: 'название диалога:', color: PALETTE.muted },
@@ -2245,7 +2249,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       },
     ];
 
-    if (picker) modalItems.push({ ...picker, id: 'np-node', x: 3, y: 6, label: 'нода диалога' });
+    if (picker) modalItems.push({ ...picker, id: 'np-node', x: 3, y: nodeY, label: 'нода диалога' });
     modalItems.push({
       id: 'np-engine', type: 'menu', compact: true, x: engineX, y: engineY,
       width: textWidth(engineLabel), text: engineLabel, label: 'движок диалога',
@@ -2259,12 +2263,29 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         },
       })),
     });
-    if (hint) modalItems.push({
-      id: 'np-hint', type: 'text', x: 3, y: introY + 1, width: w - 6,
-      text: fitText(hint, w - 6, true), color: PALETTE.muted,
-    });
-
     modalItems.push(
+      {
+        id: 'np-model',
+        type: 'menu',
+        compact: true,
+        x: 3,
+        y: modelY,
+        width: modelMenuW,
+        text: modelLbl,
+        label: 'модель диалога',
+        options: modelOptions,
+      },
+      {
+        id: 'np-think',
+        type: 'menu',
+        compact: true,
+        x: secondX,
+        y: thinkY,
+        width: thinkMenuW,
+        text: thinkLbl,
+        label: 'уровень усердия',
+        options: thinkOptions,
+      },
       {
         id: 'np-proj',
         type: 'menu',
@@ -2295,28 +2316,6 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         onActivate: () => openProjectMcpPicker?.(m),
       },
       {
-        id: 'np-model',
-        type: 'menu',
-        compact: true,
-        x: 3,
-        y: modelY,
-        width: modelMenuW,
-        text: modelLbl,
-        label: 'модель диалога',
-        options: modelOptions,
-      },
-      {
-        id: 'np-think',
-        type: 'menu',
-        compact: true,
-        x: secondX,
-        y: thinkY,
-        width: thinkMenuW,
-        text: thinkLbl,
-        label: 'уровень усердия',
-        options: thinkOptions,
-      },
-      {
         id: 'np-tg',
         type: 'button',
         x: 3,
@@ -2333,7 +2332,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         x: 3,
         y: introY,
         text: introLabel,
-        label: `читать вступительное слово: ${readIntroWords ? 'вкл' : 'выкл'}`,
+        label: `читать вступительное слово проекта: ${introState}`,
         onActivate: () => {
           m.readIntroWords = !readIntroWords;
           draw();
@@ -2350,6 +2349,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         label: 'дозволенность',
         options: permOptions,
       },
+      ...(hint ? [{ id: 'np-hint', type: 'text', x: 3, y: introY + 1, width: w - 6, text: fitText(hint, w - 6, true), color: PALETTE.muted }] : []),
       ...modalFooterPair(w, h, { id: 'np-cancel', text: '[отмена]', disabled: Boolean(m.busy), onActivate: dismissNewProj }, { id: 'np-ok', text: createText, intent: 'success', disabled: Boolean(m.busy || unavailable), onActivate: submit }, 'np-act-dot'),
     );
 
