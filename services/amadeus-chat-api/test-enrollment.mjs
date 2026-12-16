@@ -314,6 +314,14 @@ test("admin tabs keep engine grants out of Core and support node-only managers",
       assert.equal(noteModal.scrimTopRows, 0);
       assert.ok(noteModal.items.some(i => i.id === "un-save"));
       state.modal = null;
+      flatCore.find(i => i.id === "u-open-a").onActivate();
+      const detailStats = buildMainItems().at(-1);
+      detailStats.items.find(i => i.id === "ud-tab-stats").onActivate();
+      const statsModal = buildMainItems().at(-1);
+      assert.ok(statsModal.items.some(i => i.id === "ud-tokens"));
+      assert.ok(!statsModal.items.some(i => i.id === "ud-scroll"));
+      assert.doesNotMatch(JSON.stringify(statsModal), /последние диалоги/);
+      state.modal = null;
     }
     state.tab = node.id;
     state.panel = { node, users: [{ id: "a", username: "@a", engines: ["agy"] }, { id: "b", username: "@b", engines: ["agy"] }] };

@@ -99,7 +99,6 @@ export function collectUserUsageStats(openclawDir = DEFAULT_OPENCLAW_DIR) {
         outputTokens: 0,
         totalTokens: 0,
         lastActiveAt: 0,
-        sessions: [],
       };
       statsByOwner.set(owner, b);
     }
@@ -113,7 +112,7 @@ export function collectUserUsageStats(openclawDir = DEFAULT_OPENCLAW_DIR) {
     try {
       db = new DatabaseSync(dbPath, { open: true, readOnly: true });
       const rows = db
-        .prepare("SELECT session_key, current_session_id, updated_at, label, display_name, entry_json FROM session_nodes")
+        .prepare("SELECT session_key, current_session_id, updated_at, entry_json FROM session_nodes")
         .all();
 
       const msgCountStmt = db.prepare(
@@ -153,14 +152,6 @@ export function collectUserUsageStats(openclawDir = DEFAULT_OPENCLAW_DIR) {
         b.outputTokens += out;
         b.totalTokens += tot;
         if (upd > b.lastActiveAt) b.lastActiveAt = upd;
-        b.sessions.push({
-          key: row.session_key,
-          agentId: ag,
-          title: row.label || row.display_name || ej?.activitySummary?.text || row.session_key.split(":").slice(-1)[0],
-          updatedAt: upd,
-          totalTokens: tot,
-          messagesCount: msgs,
-        });
       }
     } catch {
       // Ignore locked or uninitialized agent DBs gracefully
@@ -171,10 +162,6 @@ export function collectUserUsageStats(openclawDir = DEFAULT_OPENCLAW_DIR) {
     }
   }
 
-  for (const b of statsByOwner.values()) {
-    b.sessions.sort((a, c) => (c.updatedAt || 0) - (a.updatedAt || 0));
-    b.sessions = b.sessions.slice(0, 20);
-  }
   return statsByOwner;
 }
 
@@ -529,7 +516,6 @@ export function createAdminService({
         outputTokens: 0,
         totalTokens: 0,
         lastActiveAt: 0,
-        sessions: [],
       };
       let username = meta[id]?.username || "";
       if (!username) {

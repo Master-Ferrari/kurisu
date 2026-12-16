@@ -1223,7 +1223,6 @@ function buildModalOverlay() {
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.floor((state.rows - h) / 2);
     const usage = u.usage || {};
-    const sessions = Array.isArray(usage.sessions) ? usage.sessions : [];
 
     const stInfo = u.storage || { usedBytes: 0, quotaBytes: 2 * 1024 * 1024 * 1024 };
     const fmtBytes = (b) => {
@@ -1286,7 +1285,7 @@ function buildModalOverlay() {
       );
     };
 
-    const tabs = { profile: 'профиль', rights: 'права', limits: 'лимиты', chats: 'диалоги' };
+    const tabs = { profile: 'профиль', rights: 'права', limits: 'лимиты', stats: 'статистика' };
     const tab = m.tab || 'profile';
     const inner = w - 6;
     const items = [
@@ -1372,16 +1371,6 @@ function buildModalOverlay() {
       pair('tokens', 8, 'токены', formatTokens(usage.totalTokens));
       pair('input', 9, 'входящие', formatTokens(usage.inputTokens));
       pair('output', 10, 'исходящие', formatTokens(usage.outputTokens));
-      line('recent', 12, 'последние диалоги');
-      const history = [];
-      if (!sessions.length) history.push(caption('ud-empty', 2, 0, inner, 'пока нет диалогов'));
-      sessions.forEach((s, i) => {
-        const info = [formatDateTime(s.updatedAt), formatTokens(s.totalTokens), s.agentId].filter(Boolean).join(' · ');
-        history.push(caption('uds-t-' + i, 2, 3 * i, inner, s.title || s.key, PALETTE.foreground),
-          caption('uds-r-' + i, 2, 3 * i + 1, inner, info));
-      });
-      items.push({ id: 'ud-scroll', type: 'scroll', x: 1, y: 13, width: w - 1, height: h - 14,
-        label: 'диалоги пользователя', items: history });
     }
     return { id: 'modal-overlay', type: 'overlay', scrimTopRows: 0, x, y, width: w, height: h,
       label: 'профиль ' + (u.username || u.id), onDismiss: () => { state.modal = null; draw(); }, items };
