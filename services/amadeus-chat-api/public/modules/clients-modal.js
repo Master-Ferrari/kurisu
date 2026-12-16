@@ -1,6 +1,7 @@
 import { fitText, textWidth, wrapWords } from '/app/framemono/index.js';
 import { PALETTE } from './constants.js';
 import {
+  compareCoreVersion,
   compareSemver,
   detectDesktopPlatform,
   formatClientVersion,
@@ -12,8 +13,8 @@ import {
 } from './formatters.js';
 import { actionButton } from './ui-actions.js';
 import { pluginThumbnail } from './plugin-thumbnails.js?v=clients1';
-import { CLIENT_AGENT_PROMPT } from './clients-store.js?v=1.0.1';
-import { CLIENT_SDK_VERSION, OFFICIAL_CLIENT_VERSION } from '../sdk/version.js';
+import { CLIENT_AGENT_PROMPT } from './clients-store.js?v=1.0.2';
+import { CLIENT_SDK_VERSION, OFFICIAL_CLIENT_VERSION, WEB_VERSION } from '../sdk/version.js';
 
 export function buildClientsModal(ctx, m) {
   const {
@@ -29,9 +30,10 @@ export function buildClientsModal(ctx, m) {
 
   const cs = clientsStore?.state || { loading: false, catalog: [], drafts: [], official: null };
   const rows = clientsStore?.getRows?.() || { catalogRows: [], draftRows: [] };
+  const officialVerRaw = cs.official?.webVersion ?? cs.official?.version;
   const officialVer =
-    cs.official?.version && compareSemver(cs.official.version, OFFICIAL_CLIENT_VERSION) > 0
-      ? cs.official.version
+    officialVerRaw && compareCoreVersion(officialVerRaw, OFFICIAL_CLIENT_VERSION) > 0
+      ? String(officialVerRaw)
       : OFFICIAL_CLIENT_VERSION;
   const sdkVer =
     cs.official?.sdkVersion && compareSemver(cs.official.sdkVersion, CLIENT_SDK_VERSION) > 0
@@ -126,7 +128,7 @@ export function buildClientsModal(ctx, m) {
     if (buttons.length) cy++;
   }
 
-  const webOutdated = isWebUiOutdated(state, OFFICIAL_CLIENT_VERSION);
+  const webOutdated = isWebUiOutdated(state, WEB_VERSION);
 
   // --- Card 1: Official Amadeus client & native shell update ---
   const compactCard = cardInnerW < 42;
@@ -164,11 +166,13 @@ export function buildClientsModal(ctx, m) {
       typeof navigator !== 'undefined'
         ? /\bAmadeus(?:Android|IOS)\/([\w.+-]+)/i.exec(navigator.userAgent || '')?.[1] || ''
         : '';
-    const shellVer = isDesktop ? state.desktopVersion : mobileVer;
-    const headTitle = `Amadeus · v${formatClientVersion(OFFICIAL_CLIENT_VERSION, shellVer)}`;
+    const clientVer = isDesktop
+      ? (state.desktopVersion || desktopLatest)
+      : (mobileVer || desktopLatest);
+    const headTitle = `Amadeus · v${formatClientVersion(clientVer, WEB_VERSION)}`;
     const statusTag = ' · активен';
     const verStatusText = desktopOutdated
-      ? 'есть обновление оболочки'
+      ? 'есть обновление клиента'
       : webOutdated
         ? 'нужно перезапустить UI'
         : 'установлена последняя версия';
@@ -200,11 +204,7 @@ export function buildClientsModal(ctx, m) {
       });
     }
 
-    const metaBits = [
-      'официальный клиент',
-      ...(shellVer ? [`оболочка v${shellVer}`] : []),
-      `sdk v${sdkVer}`,
-    ];
+    const metaBits = ['официальный клиент', `веб ${WEB_VERSION}`, `sdk v${sdkVer}`];
     scrollItems.push({
       id: 'cli-off-meta',
       type: 'text',
@@ -225,18 +225,18 @@ export function buildClientsModal(ctx, m) {
         y: cy++,
         width: cardInnerW,
         runs: [
-          { text: 'оболочка: ', color: PALETTE.muted },
-          { text: desktopCurrent || 'старая', color: PALETTE.amber },
-          { text: ' → новая: ', color: PALETTE.muted },
+          { text: 'клиент: ', color: PALETTE.muted },
+          { text: desktopCurrent || 'старый', color: PALETTE.amber },
+          { text: ' → новый: ', color: PALETTE.muted },
           { text: `v${desktopLatest}`, color: PALETTE.positive, bold: true },
         ],
       });
     }
 
     if (webOutdated) {
-      const nextVer = String(state.webLatestVersion || '').trim();
-      const fromLbl = `v${OFFICIAL_CLIENT_VERSION}`;
-      const toLbl = nextVer ? `v${nextVer}` : '';
+      const nextVer = Number(state.webLatestVersion || 0);
+      const fromLbl = String(WEB_VERSION);
+      const toLbl = nextVer ? String(nextVer) : '';
       scrollItems.push({
         id: 'cli-off-web-upd',
         type: 'rich',
@@ -244,7 +244,7 @@ export function buildClientsModal(ctx, m) {
         y: cy++,
         width: cardInnerW,
         runs: [
-          { text: 'клиент: ', color: PALETTE.muted },
+          { text: 'веб: ', color: PALETTE.muted },
           { text: fromLbl, color: PALETTE.amber },
           ...(toLbl
             ? [
@@ -382,7 +382,8 @@ export function buildClientsModal(ctx, m) {
 
     const dateStr = formatDateTimeFull(row.updatedAt);
     const kindLabel = row.kind === 'standalone' ? 'вид: глобальный реворк' : 'вид: на базе официального';
-    const baseText = `база v${row.targetCoreVersion || officialVer}`;
+    const baseVal = String(row.targetCoreVersion || officialVer).trim();
+    const baseText = /^\d+$/.test(baseVal) ? `база /${baseVal}` : `база v${baseVal}`;
     const baseColor = row.behindOfficial ? PALETTE.negative : PALETTE.muted;
     const prefixText = [row.authorName || '—', dateStr].filter(Boolean).join(' · ');
     const sep = prefixText ? ' · ' : '';

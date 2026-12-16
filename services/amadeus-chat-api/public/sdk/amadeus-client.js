@@ -1,4 +1,4 @@
-import { CLIENT_PROTOCOL_VERSION, CLIENT_SDK_VERSION, OFFICIAL_CLIENT_VERSION } from "./version.js";
+import { CLIENT_PROTOCOL_VERSION, CLIENT_SDK_VERSION, OFFICIAL_CLIENT_VERSION, WEB_VERSION } from "./version.js";
 import {
   API_RETRY_DELAYS_MS,
   API_TRANSIENT_STATUSES,
@@ -16,6 +16,7 @@ export {
   CLIENT_PROTOCOL_VERSION,
   CLIENT_SDK_VERSION,
   OFFICIAL_CLIENT_VERSION,
+  WEB_VERSION,
   SSE_EVENT_TYPES,
   createApiClient,
   createEventStream,
@@ -70,6 +71,7 @@ export function createAmadeusClient(options = {}) {
 
   return {
     version: Object.freeze({
+      webVersion: WEB_VERSION,
       officialVersion: OFFICIAL_CLIENT_VERSION,
       sdkVersion: CLIENT_SDK_VERSION,
       protocolVersion: CLIENT_PROTOCOL_VERSION,

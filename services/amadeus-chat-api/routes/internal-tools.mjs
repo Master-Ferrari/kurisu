@@ -14,8 +14,7 @@ import {
 } from "../plugins-registry.mjs";
 import { serializeManifestMeta, validatePluginManifest } from "../public/modules/plugin-manifest.js";
 import { MAX_CLIENT_BUILD_BYTES, parseClientChangelog } from "../clients-registry.mjs";
-import { CLIENT_SDK_VERSION, OFFICIAL_CLIENT_VERSION } from "../public/sdk/version.js";
-import { readClientChangelogText } from "./clients.mjs";
+import { readClientChangelogText, readLiveClientVersions } from "./clients.mjs";
 import { isValidOwner } from "../user-scope.mjs";
 import { readJsonBody, sendJson, telegramSend } from "./helpers.mjs";
 
@@ -926,13 +925,15 @@ export async function handleInternalToolsRoutes({
         return true;
       }
       if (action === "read_client_changelog") {
-        const raw = await readClientChangelogText();
+        const [raw, ver] = await Promise.all([readClientChangelogText(), readLiveClientVersions()]);
         const sinceVersion = typeof body.sinceVersion === "string" ? body.sinceVersion.trim() : "";
         const parsed = parseClientChangelog(raw, sinceVersion);
         sendJson(res, 200, {
           ok: true,
-          officialVersion: OFFICIAL_CLIENT_VERSION,
-          sdkVersion: CLIENT_SDK_VERSION,
+          clientVersion: ver.clientVersion,
+            webVersion: ver.webVersion,
+            officialVersion: ver.officialVersion,
+          sdkVersion: ver.sdkVersion,
           sinceVersion: sinceVersion || null,
           entries: parsed.entries,
           markdown: parsed.markdown,
@@ -944,6 +945,7 @@ export async function handleInternalToolsRoutes({
         return true;
       }
       if (action === "list_clients") {
+        const ver = await readLiveClientVersions();
         const reqId = typeof body.id === "string" ? body.id.trim().toLowerCase() : "";
         const reqSource = typeof body.source === "string" ? body.source.trim().toLowerCase() : "";
         if (reqId) {
@@ -970,16 +972,20 @@ export async function handleInternalToolsRoutes({
           sendJson(res, 200, {
             ok: true,
             source: foundSource,
-            officialVersion: OFFICIAL_CLIENT_VERSION,
-            sdkVersion: CLIENT_SDK_VERSION,
+            clientVersion: ver.clientVersion,
+            webVersion: ver.webVersion,
+            officialVersion: ver.officialVersion,
+            sdkVersion: ver.sdkVersion,
             client: found,
           });
           return true;
         }
         sendJson(res, 200, {
           ok: true,
-          officialVersion: OFFICIAL_CLIENT_VERSION,
-          sdkVersion: CLIENT_SDK_VERSION,
+          clientVersion: ver.clientVersion,
+            webVersion: ver.webVersion,
+            officialVersion: ver.officialVersion,
+          sdkVersion: ver.sdkVersion,
           catalog: clientsRegistry.list(),
           drafts: clientsRegistry.listDrafts(scope.owner),
         });

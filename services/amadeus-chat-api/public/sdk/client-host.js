@@ -34,6 +34,16 @@
     return 0;
   }
 
+  function compareCoreVersion(a, b) {
+    const sa = String(a ?? "").trim().replace(/^[v/]+/i, "");
+    const sb = String(b ?? "").trim().replace(/^[v/]+/i, "");
+    const aInt = /^\d+$/.test(sa);
+    const bInt = /^\d+$/.test(sb);
+    if (aInt && bInt) return Number(sa) - Number(sb);
+    if (aInt !== bInt) return aInt ? 1 : -1;
+    return compareSemver(sa, sb);
+  }
+
   async function detectShellVersion() {
     try {
       const fn = window.go?.main?.App?.GetAppVersion;
@@ -332,14 +342,13 @@
       }
       body.innerHTML = "";
       const installed = readJson(INSTALLED_KEY, {});
-      const officialVer = data.official?.version || meta.officialVersion || "3.9.5";
+      const officialWebVer = String(data.official?.webVersion ?? data.official?.version ?? meta.webVersion ?? meta.officialVersion ?? "425");
+      const installedClientVer = await detectShellVersion();
+      const officialClientVer = installedClientVer || data.official?.clientVersion || meta.clientVersion || "3.9.6";
+      const officialDisplayVer = `${officialClientVer}/${officialWebVer}`;
 
       // 1. Official Amadeus card
-      const shellVer = await detectShellVersion();
-      const officialDisplayVer = shellVer ? `${officialVer}/${shellVer}` : officialVer;
-      const offMetaBits = ["официальный клиент"];
-      if (shellVer) offMetaBits.push(`оболочка v${shellVer}`);
-      offMetaBits.push(`sdk v${data.official?.sdkVersion || "1.0.0"}`);
+      const offMetaBits = ["официальный клиент", `веб ${officialWebVer}`, `sdk v${data.official?.sdkVersion || "1.0.0"}`];
       const offCard = document.createElement("div");
       offCard.className = "card";
       const offTop = document.createElement("div");
@@ -368,7 +377,7 @@
               (isCurrent && meta.sha256 && meta.sha256 !== item.sha256)
           );
         const behindOfficial = Boolean(
-          item.targetCoreVersion && compareSemver(officialVer, item.targetCoreVersion) > 0
+          item.targetCoreVersion && compareCoreVersion(officialWebVer, item.targetCoreVersion) > 0
         );
         const head = document.createElement("div");
         head.className = "card-head";
@@ -397,7 +406,8 @@
         }
         const baseSpan = document.createElement("span");
         if (behindOfficial) baseSpan.className = "lag";
-        baseSpan.textContent = `база v${item.targetCoreVersion || officialVer}`;
+        const baseVal = String(item.targetCoreVersion || officialWebVer).trim();
+        baseSpan.textContent = /^\d+$/.test(baseVal) ? `база /${baseVal}` : `база v${baseVal}`;
         metaSpan.appendChild(baseSpan);
         top.append(nameSpan, metaSpan);
         headBody.appendChild(top);

@@ -39,8 +39,8 @@ Amadeus разделён на два независимых слоя:
 
 ## 3. Инструменты MCP `clients`
 
-- `read_client_guide` — этот гайд + ссылка на репозиторий + текущая версия официального клиента и SDK + свежий changelog.
-- `read_client_changelog` — история изменений официального клиента и SDK (`{ sinceVersion?: "3.9.5" }`).
+- `read_client_guide` — этот гайд + ссылка на репозиторий + текущая версия официального клиента и веба (`vX.Y.Z/W`) + SDK + свежий changelog.
+- `read_client_changelog` — история изменений официального веба и SDK (`{ sinceVersion?: "425" }`).
 - `list_sdk_files` / `read_sdk_file` / `search_client_code` — чтение файлов `/app/sdk/` и референсного `public/`.
 - `list_clients` — витрина опубликованных клиентов и черновиков пользователя (с `{ id, source?: "catalog" | "draft" }` вернёт все файлы и метаданные сборок).
 - `install_local_client` — сохранить или обновить приватный черновик на Core (`{ id, kind?: "web" | "standalone", name?, version?, targetCoreVersion?, description?, changelog?, icon?, files?, activate? }`). Для `web` обязателен `files`; для `standalone` `files` необязателен.
@@ -57,7 +57,7 @@ Amadeus разделён на два независимых слоя:
 - Разрешённые расширения: `.html`, `.js`, `.mjs`, `.css`, `.json`, `.svg`.
 - Обязательный входной файл: `index.html` (если передать `app.js` без `index.html`, сервер обернёт его автоматически).
 - `id`: `2..40` символов `[a-z0-9_-]`, не зарезервированный (`default`, `official`, `amadeus`, `draft`, `local`, `sdk`, `api`, `assets`, `modules`, `framemono`, `console`, `admin`).
-- `version` и `targetCoreVersion`: строгий semver `X.Y.Z`.
+- `version`: строгий semver `X.Y.Z` для версии твоего клиента; `targetCoreVersion`: целый номер веб-версии Amadeus `W` (например, `"425"`).
 - `name` и `description`: стиль Amadeus — нижний регистр или КАПС, без скобок `()[]`, имена `Amadeus` и `Kurisu` (без `@`).
 - `icon`: необязательная заголовочная картинка (обложка карточки в витрине, как у плагинов) в формате `data:image/(png|jpeg|webp);base64,...` до 96 КиБ (рекомендуемое соотношение сторон ~2:1, например `200×96` или `400×192`, основной мотив в центре для аккуратного кропа). Без `icon` автоматически генерируется штатная обложка по `id`. При обновлении опусти `icon`, чтобы сохранить прежнюю, или передай `""`, чтобы сбросить.
 

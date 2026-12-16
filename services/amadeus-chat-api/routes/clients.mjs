@@ -3,26 +3,46 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { MAX_CLIENT_BUILD_BYTES, parseClientChangelog } from "../clients-registry.mjs";
+import { DESKTOP_LATEST_VERSION } from "../public/modules/desktop-release.js";
 import {
   CLIENT_PROTOCOL_VERSION,
   CLIENT_SDK_VERSION,
   OFFICIAL_CLIENT_VERSION,
+  WEB_VERSION,
 } from "../public/sdk/version.js";
 import { readJsonBody, sendJson } from "./helpers.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CHANGELOG_PATH = path.resolve(__dirname, "..", "CLIENT_CHANGELOG.md");
 const VERSION_PATH = path.resolve(__dirname, "..", "public", "sdk", "version.js");
+const DESKTOP_RELEASE_PATH = path.resolve(__dirname, "..", "public", "modules", "desktop-release.js");
 
 export async function readLiveClientVersions() {
   try {
-    const src = await fs.readFile(VERSION_PATH, "utf8");
-    const off = /OFFICIAL_CLIENT_VERSION\s*=\s*["']([^"']+)["']/.exec(src)?.[1] || OFFICIAL_CLIENT_VERSION;
+    const [src, deskSrc] = await Promise.all([
+      fs.readFile(VERSION_PATH, "utf8"),
+      fs.readFile(DESKTOP_RELEASE_PATH, "utf8").catch(() => ""),
+    ]);
+    const webMatch = /WEB_VERSION\s*=\s*(\d+)/.exec(src);
+    const offMatch = /OFFICIAL_CLIENT_VERSION\s*=\s*["']([^"']+)["']/.exec(src);
+    const webVer = webMatch
+      ? Number(webMatch[1])
+      : (offMatch && /^\d+$/.test(offMatch[1]) ? Number(offMatch[1]) : WEB_VERSION);
+    const off = offMatch?.[1] || String(webVer);
+    const cli = /DESKTOP_LATEST_VERSION\s*=\s*["']([^"']+)["']/.exec(deskSrc)?.[1] || DESKTOP_LATEST_VERSION;
     const sdk = /CLIENT_SDK_VERSION\s*=\s*["']([^"']+)["']/.exec(src)?.[1] || CLIENT_SDK_VERSION;
     const proto = Number(/CLIENT_PROTOCOL_VERSION\s*=\s*(\d+)/.exec(src)?.[1] || CLIENT_PROTOCOL_VERSION);
-    return { officialVersion: off, sdkVersion: sdk, protocolVersion: proto };
+    return {
+      clientVersion: cli,
+      webVersion: webVer,
+      officialVersion: off,
+      sdkVersion: sdk,
+      protocolVersion: proto,
+    };
   } catch {
     return {
+      clientVersion: DESKTOP_LATEST_VERSION,
+      webVersion: WEB_VERSION,
       officialVersion: OFFICIAL_CLIENT_VERSION,
       sdkVersion: CLIENT_SDK_VERSION,
       protocolVersion: CLIENT_PROTOCOL_VERSION,
@@ -102,6 +122,8 @@ export async function handleClientRoutes({
             {
               ...file.meta,
               source: "draft",
+              clientVersion: ver.clientVersion,
+              webVersion: ver.webVersion,
               officialVersion: ver.officialVersion,
               sdkVersion: ver.sdkVersion,
             },
@@ -139,6 +161,8 @@ export async function handleClientRoutes({
             {
               ...file.meta,
               source: "catalog",
+              clientVersion: ver.clientVersion,
+              webVersion: ver.webVersion,
               officialVersion: ver.officialVersion,
               sdkVersion: ver.sdkVersion,
             },
@@ -169,6 +193,8 @@ export async function handleClientRoutes({
     const ver = await readLiveClientVersions();
     sendJson(res, 200, {
       ok: true,
+      clientVersion: ver.clientVersion,
+      webVersion: ver.webVersion,
       officialVersion: ver.officialVersion,
       sdkVersion: ver.sdkVersion,
       protocolVersion: ver.protocolVersion,
@@ -177,13 +203,15 @@ export async function handleClientRoutes({
     return true;
   }
 
-  // GET /app/api/clients/changelog?since=X.Y.Z
+  // GET /app/api/clients/changelog?since=425
   if (req.method === "GET" && pathname === "/app/api/clients/changelog") {
     const since = String(urlObj?.searchParams?.get("since") || "").trim();
     const [raw, ver] = await Promise.all([readClientChangelogText(), readLiveClientVersions()]);
     const parsed = parseClientChangelog(raw, since);
     sendJson(res, 200, {
       ok: true,
+      clientVersion: ver.clientVersion,
+      webVersion: ver.webVersion,
       officialVersion: ver.officialVersion,
       sdkVersion: ver.sdkVersion,
       since: since || null,
@@ -216,6 +244,8 @@ export async function handleClientRoutes({
       official: {
         id: "default",
         name: "Amadeus",
+        clientVersion: ver.clientVersion,
+        webVersion: ver.webVersion,
         version: ver.officialVersion,
         sdkVersion: ver.sdkVersion,
         protocolVersion: ver.protocolVersion,

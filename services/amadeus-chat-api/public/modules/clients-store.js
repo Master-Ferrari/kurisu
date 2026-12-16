@@ -1,5 +1,5 @@
-import { compareSemver } from './formatters.js';
-import { CLIENT_SDK_VERSION, OFFICIAL_CLIENT_VERSION } from '../sdk/version.js';
+import { compareCoreVersion, compareSemver } from './formatters.js';
+import { CLIENT_SDK_VERSION, OFFICIAL_CLIENT_VERSION, WEB_VERSION } from '../sdk/version.js';
 
 export const ACTIVE_CLIENT_STORAGE_KEY = 'amadeus.activeClient.v1';
 export const INSTALLED_CLIENTS_STORAGE_KEY = 'amadeus.installedClients.v1';
@@ -63,7 +63,7 @@ export function hasClientUpdate(item, installedEntry) {
 
 export function isClientBehindOfficial(item, officialVersion = OFFICIAL_CLIENT_VERSION) {
   if (!item?.targetCoreVersion || !officialVersion) return false;
-  return compareSemver(officialVersion, item.targetCoreVersion) > 0;
+  return compareCoreVersion(officialVersion, item.targetCoreVersion) > 0;
 }
 
 export function clientEntryUrl(id, source = 'catalog') {
@@ -119,6 +119,7 @@ export function createClientsStore({
     official: {
       id: 'default',
       name: 'Amadeus',
+      webVersion: WEB_VERSION,
       version: OFFICIAL_CLIENT_VERSION,
       sdkVersion: CLIENT_SDK_VERSION,
     },
@@ -145,9 +146,11 @@ export function createClientsStore({
   }
 
   function getRows() {
-    const srvVer = state.official?.version;
+    const srvVer = state.official?.webVersion ?? state.official?.version;
     const officialVersion =
-      srvVer && compareSemver(srvVer, OFFICIAL_CLIENT_VERSION) > 0 ? srvVer : OFFICIAL_CLIENT_VERSION;
+      srvVer && compareCoreVersion(srvVer, OFFICIAL_CLIENT_VERSION) > 0
+        ? String(srvVer)
+        : OFFICIAL_CLIENT_VERSION;
     return buildUnifiedClientRows({
       catalog: state.catalog,
       drafts: state.drafts,

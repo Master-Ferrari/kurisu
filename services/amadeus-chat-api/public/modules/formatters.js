@@ -303,34 +303,51 @@ export function isDesktopOutdated(state, isNative) {
   return compareSemver(current, latest) < 0;
 }
 
-export function formatClientVersion(clientVersion, shellVersion = '') {
-  const cli = String(clientVersion || '').trim().replace(/^v/i, '');
-  const sh = String(shellVersion || '').trim().replace(/^v/i, '');
-  if (!cli) return sh;
-  return sh ? `${cli}/${sh}` : cli;
+export function compareCoreVersion(a, b) {
+  const sa = String(a ?? '').trim().replace(/^[v/]+/i, '');
+  const sb = String(b ?? '').trim().replace(/^[v/]+/i, '');
+  const aInt = /^\d+$/.test(sa);
+  const bInt = /^\d+$/.test(sb);
+  if (aInt && bInt) return Number(sa) - Number(sb);
+  if (aInt !== bInt) return aInt ? 1 : -1;
+  return compareSemver(sa, sb);
+}
+
+export function formatClientVersion(clientVersion, webVersion = '') {
+  const cli = String(clientVersion ?? '').trim().replace(/^v/i, '');
+  const web = String(webVersion ?? '').trim().replace(/^[v/]+/i, '');
+  if (!cli) return web;
+  return web ? `${cli}/${web}` : cli;
 }
 
 export function parseWebReleaseInfo(source) {
   const txt = String(source || '');
-  const revMatch = txt.match(/WEB_REVISION\s*=\s*(\d+)/);
+  const webMatch = txt.match(/WEB_VERSION\s*=\s*(\d+)/) || txt.match(/WEB_REVISION\s*=\s*(\d+)/);
   const verMatch = txt.match(/OFFICIAL_CLIENT_VERSION\s*=\s*["']([^"']+)["']/);
+  const verStr = verMatch ? verMatch[1].trim() : '';
+  const webVer = webMatch
+    ? parseInt(webMatch[1], 10)
+    : (/^\d+$/.test(verStr) ? parseInt(verStr, 10) : 0);
   return {
-    revision: revMatch ? parseInt(revMatch[1], 10) : 0,
-    version: verMatch ? verMatch[1].trim() : '',
+    webVersion: webVer,
+    revision: webVer,
+    version: verStr || (webVer ? String(webVer) : ''),
   };
 }
 
-export function isWebUiOutdated(state, currentVersionOrRev = '', legacyVersion = '') {
-  const latestVer = String(state?.webLatestVersion || '').trim();
-  const currentVersion = String(
-    legacyVersion || (typeof currentVersionOrRev === 'string' ? currentVersionOrRev : '')
-  ).trim();
-  if (latestVer && currentVersion && compareSemver(latestVer, currentVersion) > 0) {
+export function isWebUiOutdated(state, currentWebVersion = 0, legacyVersion = '') {
+  const latestWeb = Number(state?.webLatestVersion || state?.webLatestRevision || 0);
+  const curWeb = typeof currentWebVersion === 'number'
+    ? currentWebVersion
+    : (/^\d+$/.test(String(currentWebVersion || '').trim()) ? parseInt(String(currentWebVersion).trim(), 10) : 0);
+  if (latestWeb > 0 && curWeb > 0 && latestWeb > curWeb) {
     return true;
   }
-  const latestRev = Number(state?.webLatestRevision || 0);
-  const currentRev = typeof currentVersionOrRev === 'number' ? currentVersionOrRev : 0;
-  if (latestRev > 0 && currentRev > 0 && latestRev > currentRev) {
+  const latestVer = String(state?.webLatestVersion || '').trim();
+  const currentVersion = String(
+    legacyVersion || (typeof currentWebVersion === 'string' ? currentWebVersion : '')
+  ).trim();
+  if (latestVer && currentVersion && compareCoreVersion(latestVer, currentVersion) > 0) {
     return true;
   }
   return false;

@@ -12,9 +12,9 @@ import {
   validateClientFiles,
   validateClientId,
 } from "./clients-registry.mjs";
-import { createAmadeusClient, OFFICIAL_CLIENT_VERSION } from "./public/sdk/amadeus-client.js";
+import { createAmadeusClient, OFFICIAL_CLIENT_VERSION, WEB_VERSION } from "./public/sdk/amadeus-client.js";
 import { buildUnifiedClientRows, CLIENT_AGENT_PROMPT, hasClientUpdate } from "./public/modules/clients-store.js";
-import { formatClientVersion, isWebUiOutdated, parseWebReleaseInfo } from "./public/modules/formatters.js";
+import { compareCoreVersion, formatClientVersion, isWebUiOutdated, parseWebReleaseInfo } from "./public/modules/formatters.js";
 import { PC_MCP_SCRIPT, resolveExecutionWorkspace } from "./sandbox.mjs";
 import { createChatApiServer } from "./server.mjs";
 
@@ -121,6 +121,9 @@ test("clients-registry validates ids, files, drafts isolation, publish promotion
 test("parseClientChangelog filters entries strictly newer than sinceVersion", () => {
   const sample = [
     "# Changelog",
+    "## /425 · 2026-12-16",
+    "- single-number web version",
+    "",
     "## v3.10.5 · 2026-12-20",
     "- new voice feature",
     "",
@@ -128,11 +131,18 @@ test("parseClientChangelog filters entries strictly newer than sinceVersion", ()
     "- split transport sdk",
   ].join("\n");
   const all = parseClientChangelog(sample);
-  assert.equal(all.entries.length, 2);
-  const newer = parseClientChangelog(sample, "3.9.5");
-  assert.equal(newer.entries.length, 1);
-  assert.equal(newer.entries[0].version, "3.10.5");
-  const none = parseClientChangelog(sample, "3.10.5");
+  assert.equal(all.entries.length, 3);
+  const newerLegacy = parseClientChangelog(sample, "3.9.5");
+  assert.equal(newerLegacy.entries.length, 2);
+  assert.equal(newerLegacy.entries[0].version, "425");
+  assert.equal(newerLegacy.entries[1].version, "3.10.5");
+  const newerFromLastLegacy = parseClientChangelog(sample, "3.10.5");
+  assert.equal(newerFromLastLegacy.entries.length, 1);
+  assert.equal(newerFromLastLegacy.entries[0].version, "425");
+  const newerWeb = parseClientChangelog(sample, "424");
+  assert.equal(newerWeb.entries.length, 1);
+  assert.equal(newerWeb.entries[0].version, "425");
+  const none = parseClientChangelog(sample, "425");
   assert.equal(none.entries.length, 0);
 });
 
@@ -171,16 +181,20 @@ test("SDK transport client and clients-store helpers work cleanly", async () => 
   assert.equal(rows.catalogRows[0].behindOfficial, true);
   assert.equal(hasClientUpdate(rows.catalogRows[0], { version: "1.2.0", sha256: "bbb" }), false);
 
-  assert.equal(formatClientVersion("3.14.16", "3.9.6"), "3.14.16/3.9.6");
-  assert.equal(formatClientVersion("v3.14.16", "v3.9.6"), "3.14.16/3.9.6");
-  assert.equal(formatClientVersion("3.14.16", ""), "3.14.16");
-  assert.equal(formatClientVersion("3.14.16"), "3.14.16");
+  assert.equal(OFFICIAL_CLIENT_VERSION, String(WEB_VERSION));
+  assert.equal(formatClientVersion("3.9.6", 425), "3.9.6/425");
+  assert.equal(formatClientVersion("v3.9.6", "425"), "3.9.6/425");
+  assert.equal(formatClientVersion("3.9.6", ""), "3.9.6");
+  assert.equal(compareCoreVersion("425", "424") > 0, true);
+  assert.equal(compareCoreVersion("425", "3.18.17") > 0, true);
+  assert.equal(compareCoreVersion("3.18.17", "425") < 0, true);
 
-  const parsedWeb = parseWebReleaseInfo('export const OFFICIAL_CLIENT_VERSION = "3.14.16";\n');
-  assert.deepEqual(parsedWeb, { revision: 0, version: "3.14.16" });
-  assert.equal(isWebUiOutdated({ webLatestVersion: "3.14.16" }, "3.14.16"), false);
-  assert.equal(isWebUiOutdated({ webLatestVersion: "3.14.17" }, "3.14.16"), true);
-  assert.equal(isWebUiOutdated({ webLatestRevision: 412, webLatestVersion: "3.11.11" }, 411, "3.11.11"), true);
+  const parsedWeb = parseWebReleaseInfo('export const WEB_VERSION = 425;\nexport const OFFICIAL_CLIENT_VERSION = "425";\n');
+  assert.deepEqual(parsedWeb, { webVersion: 425, revision: 425, version: "425" });
+  assert.equal(isWebUiOutdated({ webLatestVersion: 425 }, 425), false);
+  assert.equal(isWebUiOutdated({ webLatestVersion: 426 }, 425), true);
+  assert.equal(isWebUiOutdated({ webLatestVersion: "426" }, "425"), true);
+  assert.equal(isWebUiOutdated({ webLatestVersion: "425" }, "3.18.17"), true);
 });
 
 test("Core HTTP routes, hosted client HTML injection, and built-in clients MCP work end-to-end", async (t) => {
@@ -221,6 +235,8 @@ test("Core HTTP routes, hosted client HTML injection, and built-in clients MCP w
   assert.equal(capRes.status, 200);
   const cap = await capRes.json();
   assert.equal(cap.officialVersion, OFFICIAL_CLIENT_VERSION);
+  assert.equal(cap.webVersion, WEB_VERSION);
+  assert.match(cap.clientVersion, /^\d+\.\d+\.\d+$/);
   assert.ok(cap.features.includes("clients"));
 
   const chRes = await fetch(`${base}/app/api/clients/changelog`, { headers: headersFor(USER_A) });
@@ -279,7 +295,7 @@ test("Core HTTP routes, hosted client HTML injection, and built-in clients MCP w
   assert.match(responses[1].result.tools.find((x) => x.name === "list_clients").description, /builds/i);
   assert.match(responses[2].result.content[0].text, /AmadeusClientHost/);
   assert.match(responses[2].result.content[0].text, /github\.com\/Master-Ferrari\/kurisu/);
-  assert.ok(responses[2].result.content[0].text.includes("v" + OFFICIAL_CLIENT_VERSION));
+  assert.ok(responses[2].result.content[0].text.includes("/" + WEB_VERSION));
 
   // Prompt stays compact (delegates details to MCP clients + read_client_guide) and matches client-host.js
   assert.match(CLIENT_AGENT_PROMPT, /\bclients\b/);

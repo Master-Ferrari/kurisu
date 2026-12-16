@@ -556,14 +556,18 @@ async function loadFramemonoGuideHtml() {
 }
 
 async function buildClientGuideText() {
-  const [guide, changelog, versionSrc] = await Promise.all([
+  const [guide, changelog, versionSrc, desktopSrc] = await Promise.all([
     fs.readFile(new URL("./persona/clients.md", import.meta.url), "utf8").catch(() => ""),
     fs.readFile(new URL("./CLIENT_CHANGELOG.md", import.meta.url), "utf8").catch(() => ""),
     fs.readFile(new URL("./public/sdk/version.js", import.meta.url), "utf8").catch(() => ""),
+    fs.readFile(new URL("./public/modules/desktop-release.js", import.meta.url), "utf8").catch(() => ""),
   ]);
-  const offMatch = /OFFICIAL_CLIENT_VERSION\s*=\s*["']([^"']+)["']/.exec(versionSrc);
+  const webMatch = /WEB_VERSION\s*=\s*(\d+)/.exec(versionSrc) || /OFFICIAL_CLIENT_VERSION\s*=\s*["']([^"']+)["']/.exec(versionSrc);
+  const cliMatch = /DESKTOP_LATEST_VERSION\s*=\s*["']([^"']+)["']/.exec(desktopSrc);
   const sdkMatch = /CLIENT_SDK_VERSION\s*=\s*["']([^"']+)["']/.exec(versionSrc);
-  const header = `Репозиторий Amadeus: https://github.com/Master-Ferrari/kurisu\nТекущая официальная версия Amadeus: v${offMatch?.[1] || "3.10.9"} · SDK v${sdkMatch?.[1] || "1.0.0"}`;
+  const cliVer = cliMatch?.[1] || "3.9.6";
+  const webVer = webMatch?.[1] || "425";
+  const header = `Репозиторий Amadeus: https://github.com/Master-Ferrari/kurisu\nТекущая официальная версия Amadeus: v${cliVer}/${webVer} (клиент v${cliVer}, веб ${webVer}) · SDK v${sdkMatch?.[1] || "1.0.0"}`;
   return [header, guide.trim(), changelog.trim() ? `# История изменений (CLIENT_CHANGELOG.md)\n\n${changelog.trim()}` : ""]
     .filter(Boolean)
     .join("\n\n---\n\n");
@@ -1544,7 +1548,7 @@ const CLIENT_TOOLS = [
       type: "object",
       additionalProperties: false,
       properties: {
-        sinceVersion: { type: "string", description: "Optional semver X.Y.Z to filter entries strictly newer than this version." },
+        sinceVersion: { type: "string", description: "Optional Amadeus web version number W (e.g. '425') or legacy semver to filter entries strictly newer than this version." },
       },
     },
   },
@@ -1576,7 +1580,7 @@ const CLIENT_TOOLS = [
         kind: { type: "string", enum: ["web", "standalone"], description: "Client kind: 'web' (на базе официального, default/preferred) or 'standalone' (глобальный реворк with separate builds)." },
         name: { type: "string", description: "Display name (Amadeus style: lowercase or CAPS, Amadeus/Kurisu allowed, no brackets)." },
         version: { type: "string", description: "Client semver X.Y.Z (default 1.0.0)." },
-        targetCoreVersion: { type: "string", description: "Official Amadeus client version this build targets (default current official version)." },
+        targetCoreVersion: { type: "string", description: "Official Amadeus web version number W this build targets (single integer, e.g. '425'; default current web version)." },
         description: { type: "string", maxLength: 2000, description: "Plain text description (Amadeus style, no brackets)." },
         changelog: { type: "string", maxLength: 2000, description: "Short summary of changes in this version." },
         icon: { type: "string", maxLength: 98304, description: "Optional cover icon as data:image/(png|jpeg|webp);base64,... (max 96 KiB, ~2:1 aspect)." },
@@ -1645,7 +1649,7 @@ const CLIENT_TOOLS = [
         kind: { type: "string", enum: ["web", "standalone"], description: "Client kind: 'web' (на базе официального) or 'standalone' (глобальный реворк). Inherits from draft/existing if omitted." },
         name: { type: "string", description: "Display name (Amadeus style, no brackets)." },
         version: { type: "string", description: "Client semver X.Y.Z." },
-        targetCoreVersion: { type: "string", description: "Official Amadeus client version targeted by this release." },
+        targetCoreVersion: { type: "string", description: "Official Amadeus web version number W targeted by this release (single integer, e.g. '425')." },
         description: { type: "string", maxLength: 2000, description: "Plain text description (Amadeus style, no brackets)." },
         changelog: { type: "string", maxLength: 2000, description: "What changed in this version." },
         icon: { type: "string", maxLength: 98304, description: "Optional cover icon data URL (max 96 KiB)." },

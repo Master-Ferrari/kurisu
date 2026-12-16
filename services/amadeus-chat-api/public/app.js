@@ -114,14 +114,15 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.66';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.67';
 import {
   OFFICIAL_CLIENT_VERSION,
+  WEB_VERSION,
   createApiClient,
   getApprovalClient,
   makeClientMessageId,
 } from './sdk/amadeus-client.js';
-import { createClientsStore } from './modules/clients-store.js?v=1.0.1';
+import { createClientsStore } from './modules/clients-store.js?v=1.0.2';
 import { loadNodeLimits } from './modules/limits.js?v=1.0.2';
 import { formatSubagentsBarRuns } from './modules/subagents-modal.js?v=1.0.2';
 import { createClientLogs } from './modules/client-logs.js';
@@ -2177,8 +2178,8 @@ const paneDrag = installPaneDrag(frame, {
 });
 
 function displayClientVersion(desktop) {
-  const installed = desktop ? state.desktopVersion : mobileAppVersion;
-  return formatClientVersion(OFFICIAL_CLIENT_VERSION, installed);
+  const clientVer = (desktop ? state.desktopVersion : mobileAppVersion) || latestDesktopVersion(state);
+  return formatClientVersion(clientVer, WEB_VERSION);
 }
 const mobileAppVersion = /\bAmadeus(?:Android|IOS)\/([\w.+-]+)/i.exec(navigator.userAgent)?.[1];
 
@@ -2194,7 +2195,7 @@ function buildTitlebarItems() {
   const updateLabel = '[обновить]';
   const version = displayClientVersion(isDesktop);
   const versionBtnText = version ? '[v' + version + ']' : '';
-  const hasAnyClientUpd = Boolean(clientsStore?.hasAnyClientUpdate?.()) || isWebUiOutdated(state, OFFICIAL_CLIENT_VERSION);
+  const hasAnyClientUpd = Boolean(clientsStore?.hasAnyClientUpdate?.()) || isWebUiOutdated(state, WEB_VERSION);
   const brandPrefix = 'Amadeus · ';
   const brand = versionBtnText ? brandPrefix + versionBtnText : 'Amadeus';
   const brandW = textWidth(brand);
@@ -3234,15 +3235,15 @@ async function checkWebRelease(force = false) {
     });
     if (!res.ok) return;
     const info = parseWebReleaseInfo(await res.text());
-    const wasOutdated = isWebUiOutdated(state, OFFICIAL_CLIENT_VERSION);
+    const wasOutdated = isWebUiOutdated(state, WEB_VERSION);
     let changed = false;
-    if (info.version && compareSemver(info.version, state.webLatestVersion || '') > 0) {
-      state.webLatestVersion = info.version;
+    if (info.webVersion > Number(state.webLatestVersion || 0)) {
+      state.webLatestVersion = info.webVersion;
       changed = true;
     }
-    if (changed && isWebUiOutdated(state, OFFICIAL_CLIENT_VERSION)) {
+    if (changed && isWebUiOutdated(state, WEB_VERSION)) {
       if (!wasOutdated) {
-        const tag = 'v' + state.webLatestVersion;
+        const tag = '/' + state.webLatestVersion;
         showNotice(`доступно обновление UI (${tag}) — нажми на версию в шапке`, 6000);
       }
       draw();

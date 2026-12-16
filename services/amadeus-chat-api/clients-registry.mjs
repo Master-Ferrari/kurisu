@@ -3,11 +3,12 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { validatePluginIcon } from "./public/modules/plugin-manifest.js";
-import { OFFICIAL_CLIENT_VERSION } from "./public/sdk/version.js";
+import { OFFICIAL_CLIENT_VERSION, WEB_VERSION } from "./public/sdk/version.js";
 import { isValidOwner } from "./user-scope.mjs";
 
 export const CLIENT_ID_RE = /^[a-z0-9][a-z0-9_-]{1,39}$/;
 export const SEMVER_RE = /^\d+\.\d+\.\d+$/;
+export const WEB_VERSION_RE = /^\d+$/;
 export const MAX_CLIENT_FILES = 32;
 export const MAX_CLIENT_TOTAL_BYTES = 2 * 1024 * 1024;
 export const MAX_CLIENT_FILE_BYTES = 1024 * 1024;
@@ -71,6 +72,16 @@ export function compareSemver(a, b) {
   return 0;
 }
 
+export function compareCoreVersion(a, b) {
+  const sa = String(a ?? "").trim().replace(/^[v/]+/i, "");
+  const sb = String(b ?? "").trim().replace(/^[v/]+/i, "");
+  const aInt = WEB_VERSION_RE.test(sa);
+  const bInt = WEB_VERSION_RE.test(sb);
+  if (aInt && bInt) return Number(sa) - Number(sb);
+  if (aInt !== bInt) return aInt ? 1 : -1;
+  return compareSemver(sa, sb);
+}
+
 export function validateClientId(rawId) {
   const id = typeof rawId === "string" ? rawId.trim().toLowerCase() : "";
   if (!CLIENT_ID_RE.test(id)) {
@@ -132,6 +143,19 @@ export function validateSemver(raw, field = "версия") {
     return { ok: false, error: `поле «${field}» должно быть в формате X.Y.Z` };
   }
   return { ok: true, version: v };
+}
+
+export function validateCoreVersion(raw, field = "версия веба") {
+  const v = (typeof raw === "number" ? String(raw) : typeof raw === "string" ? raw : "")
+    .trim()
+    .replace(/^[v/]+/i, "");
+  if (WEB_VERSION_RE.test(v) && Number(v) > 0) {
+    return { ok: true, version: String(Number(v)) };
+  }
+  if (SEMVER_RE.test(v)) {
+    return { ok: true, version: v };
+  }
+  return { ok: false, error: `поле «${field}» должно быть целым номером веб-версии (например, ${WEB_VERSION})` };
 }
 
 export function normalizeClientFilePath(rawPath) {
@@ -246,7 +270,7 @@ export function parseClientChangelog(markdown, sinceVersion = "") {
   const entries = [];
   let current = null;
   for (const line of lines) {
-    const m = /^##\s+v?(\d+\.\d+\.\d+)(?:\s*[·—-]\s*(.+))?$/i.exec(line.trim());
+    const m = /^##\s+(?:v|web\s+|\/)?(\d+(?:\.\d+\.\d+)?)(?:\s*[·—-]\s*(.+))?$/i.exec(line.trim());
     if (m) {
       if (current) entries.push(current);
       current = {
@@ -266,13 +290,17 @@ export function parseClientChangelog(markdown, sinceVersion = "") {
     body: e.lines.join("\n").trim(),
   }));
 
-  const since = String(sinceVersion || "").trim().replace(/^v/i, "");
-  const filtered = SEMVER_RE.test(since)
-    ? normalized.filter((e) => compareSemver(e.version, since) > 0)
+  const since = String(sinceVersion ?? "").trim().replace(/^[v/]+/i, "");
+  const hasSince = WEB_VERSION_RE.test(since) || SEMVER_RE.test(since);
+  const filtered = hasSince
+    ? normalized.filter((e) => compareCoreVersion(e.version, since) > 0)
     : normalized;
 
   const filteredMd = filtered
-    .map((e) => `## v${e.version}${e.meta ? ` · ${e.meta}` : ""}\n\n${e.body}`)
+    .map((e) => {
+      const heading = WEB_VERSION_RE.test(e.version) ? `/${e.version}` : `v${e.version}`;
+      return `## ${heading}${e.meta ? ` · ${e.meta}` : ""}\n\n${e.body}`;
+    })
     .join("\n\n");
 
   return { entries: filtered, markdown: filteredMd };
@@ -715,7 +743,7 @@ export function createClientsRegistry({ clientsDir = null, clock = Date.now } = 
     const verCheck = validateSemver(rawVersion || prev?.version || "1.0.0", "версия");
     if (!verCheck.ok) fail(verCheck.error, 400);
 
-    const targetCheck = validateSemver(rawTarget || prev?.targetCoreVersion || OFFICIAL_CLIENT_VERSION, "версия ядра");
+    const targetCheck = validateCoreVersion(rawTarget || prev?.targetCoreVersion || OFFICIAL_CLIENT_VERSION, "версия веба");
     if (!targetCheck.ok) fail(targetCheck.error, 400);
 
     const descCheck = rawDesc !== undefined
@@ -841,9 +869,9 @@ export function createClientsRegistry({ clientsDir = null, clock = Date.now } = 
     );
     if (!verCheck.ok) fail(verCheck.error, 400);
 
-    const targetCheck = validateSemver(
+    const targetCheck = validateCoreVersion(
       rawTarget || draft?.targetCoreVersion || existing?.targetCoreVersion || OFFICIAL_CLIENT_VERSION,
-      "версия ядра"
+      "версия веба"
     );
     if (!targetCheck.ok) fail(targetCheck.error, 400);
 
