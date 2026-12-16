@@ -357,17 +357,27 @@ test("admin tabs keep engine grants out of Core and support node-only managers",
   // Node tab renders weekly remaining limits chart with horizontal scrollbar on the divider
   const now = Date.now();
   const day = 24 * 60 * 60 * 1000;
+  const halfHour = 30 * 60 * 1000;
   state.tab = "nd1";
   state.panel = {
     node,
     users: [{ id: "a", username: "@a", engines: ["codex", "agy"] }],
     limitHistory: {
       nodeId: "nd1",
+      bucketMs: halfHour,
       now,
       oldestTs: now - 21 * day,
       engines: {
-        codex: [{ ts: now - 10 * day, pct: 95 }, { ts: now - 5 * day, pct: 50 }, { ts: now, pct: 74 }],
-        agy: [{ ts: now - 10 * day, pct: 80 }, { ts: now - 5 * day, pct: 25 }, { ts: now, pct: 88 }],
+        codex: [
+          { ts: now - 2 * halfHour, pct: 52 },
+          { ts: now - halfHour, pct: 50 },
+          { ts: now, pct: 49 },
+        ],
+        agy: [
+          { ts: now - 2 * halfHour, pct: 80 },
+          { ts: now - halfHour, pct: 79 },
+          { ts: now, pct: 77 },
+        ],
       },
     },
   };
@@ -381,6 +391,13 @@ test("admin tabs keep engine grants out of Core and support node-only managers",
   assert.equal(chartView.find(i => i.id === "cfg-y-4").text, "  0%");
   const legend = chartView.find(i => i.id === "cfg-chart-legend");
   assert.ok(legend && legend.runs.some(r => r.text.includes("codex")) && legend.runs.some(r => r.text.includes("agy")));
+  const svgItem = chartScroll.items.find(i => i.id === "ch-svg" && i.type === "image");
+  assert.ok(svgItem && svgItem.src.startsWith("data:image/svg+xml;charset=utf-8,"));
+  const decodedSvg = decodeURIComponent(svgItem.src.slice("data:image/svg+xml;charset=utf-8,".length));
+  const polylines = [...decodedSvg.matchAll(/<polyline[^>]*points="([^"]+)"/g)];
+  assert.equal(polylines.length, 2);
+  assert.equal(polylines[0][1].split(" ").length, 3);
+  assert.equal(polylines[1][1].split(" ").length, 3);
 });
 
 test("node weekly limit history extracts weekly remaining percent and persists in sqlite", async () => {

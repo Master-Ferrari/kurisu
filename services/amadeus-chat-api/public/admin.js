@@ -1808,7 +1808,6 @@ function formatShortDate(ts) {
 function buildNodeLimitChart(items, x, y, w, plotRows, node, history, legendRight) {
   const DAY_MS = 24 * 60 * 60 * 1000;
   const WINDOW_MS = 14 * DAY_MS;
-  const MAX_INTERP_GAP_MS = 36 * 60 * 60 * 1000;
   const divRel = plotRows + 2;
   const divY = y + divRel;
 
@@ -1859,133 +1858,161 @@ function buildNodeLimitChart(items, x, y, w, plotRows, node, history, legendRigh
     { id: 'cfg-ya-join', type: 'text', x: x + 6, y: divY, width: 1, text: '┴', color: PALETTE.muted },
   );
 
-  // Scrollable 2-week plot (horizontal scrollbar sits directly on divY)
+  // Scrollable 2-week high-precision SVG plot (30-min buckets, 0%..100%, scrollbar directly on divY)
   const plotX = x + 7;
   const plotW = Math.max(8, w - 8);
   const colMs = WINDOW_MS / plotW;
   const now = Number(history?.now || Date.now());
   const oldestTs = Number(history?.oldestTs || now);
   const spanMs = Math.max(28 * DAY_MS, (now - oldestTs) + 2 * DAY_MS);
-  const contentCols = Math.max(plotW + 1, Math.ceil(spanMs / colMs));
-  const startTs = now - contentCols * colMs;
+  const contentCols = Math.max(plotW + 1, Math.min(2000, Math.ceil(spanMs / colMs)));
+  const totalSpanMs = contentCols * colMs;
+  const startTs = now - totalSpanMs;
 
   desiredChartScrollKey = `${node?.id || state.tab || ''}:${plotW}:${contentCols}`;
 
-  const engGrids = {};
+  const cw = cellMetrics.cellWidth;
+  const ch = cellMetrics.cellHeight;
+  const svgW = Math.max(1, contentCols * cw);
+  const svgH = Math.max(1, plotRows * ch);
+  const padR = Math.min(4, cw * 0.4);
+  const usableW = Math.max(1, svgW - padR);
+  const yTop = ch * 0.5;
+  const yBot = (plotRows - 0.5) * ch;
+  const ySpan = Math.max(1, yBot - yTop);
+  const xAt = (ts) => Math.max(0, Math.min(usableW, ((ts - startTs) / totalSpanMs) * usableW));
+  const yAt = (pct) => yTop + ((100 - Math.max(0, Math.min(100, pct))) / 100) * ySpan;
+
+  const bucketMs = Math.max(60_000, Number(history?.bucketMs || 30 * 60 * 1000));
+  const maxGapMs = Math.max(6 * 60 * 60 * 1000, bucketMs * 12);
+
+  // Collect normalized, sorted 30-min points per engine
+  const seriesByEng = {};
+  const bucketMapByEng = {};
   let hasAnyData = false;
   for (const eng of engines) {
     const rawPts = Array.isArray(history?.engines?.[eng]) ? history.engines[eng] : [];
-    const colVals = new Array(contentCols).fill(null);
+    const pts = [];
+    const bmap = new Map();
     for (const pt of rawPts) {
       const ts = Number(pt?.ts || 0);
       const pct = Number(pt?.pct);
       if (!Number.isFinite(ts) || !Number.isFinite(pct)) continue;
-      const col = Math.floor((ts - startTs) / colMs);
-      if (col < 0 || col >= contentCols) continue;
-      colVals[col] = Math.max(0, Math.min(100, pct));
+      if (ts < startTs - bucketMs || ts > now + bucketMs) continue;
+      const clamped = Math.max(0, Math.min(100, pct));
+      pts.push({ ts, pct: clamped });
+      bmap.set(Math.round(ts / bucketMs), clamped);
       hasAnyData = true;
     }
-    // Linearly bridge gaps <= 36h so consecutive samples form crisp curves
-    let lastIdx = -1;
-    for (let c = 0; c < contentCols; c++) {
-      if (colVals[c] === null) continue;
-      if (lastIdx >= 0 && c - lastIdx > 1 && (c - lastIdx) * colMs <= MAX_INTERP_GAP_MS) {
-        const v0 = colVals[lastIdx];
-        const v1 = colVals[c];
-        for (let k = lastIdx + 1; k < c; k++) {
-          const frac = (k - lastIdx) / (c - lastIdx);
-          colVals[k] = v0 + (v1 - v0) * frac;
-        }
-      }
-      lastIdx = c;
-    }
-
-    const rowIdx = colVals.map((v) =>
-      v === null ? null : Math.max(0, Math.min(plotRows - 1, Math.round(((100 - v) / 100) * (plotRows - 1))))
-    );
-    const grid = Array.from({ length: plotRows }, () => new Array(contentCols).fill(''));
-    let prevR = null;
-    for (let c = 0; c < contentCols; c++) {
-      const r = rowIdx[c];
-      if (r === null) {
-        prevR = null;
-        continue;
-      }
-      const hasNext = c + 1 < contentCols && rowIdx[c + 1] !== null;
-      if (prevR === null) {
-        grid[r][c] = hasNext ? '─' : '●';
-      } else if (r === prevR) {
-        grid[r][c] = '─';
-      } else if (r > prevR) {
-        grid[prevR][c] = '╮';
-        for (let k = prevR + 1; k < r; k++) grid[k][c] = '│';
-        grid[r][c] = '╰';
-      } else {
-        grid[prevR][c] = '╯';
-        for (let k = r + 1; k < prevR; k++) grid[k][c] = '│';
-        grid[r][c] = '╭';
-      }
-      prevR = r;
-    }
-    engGrids[eng] = grid;
+    pts.sort((a, b) => a.ts - b.ts);
+    seriesByEng[eng] = pts;
+    bucketMapByEng[eng] = bmap;
   }
 
-  const chartItems = [];
+  const svgParts = [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${svgW}" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}">`,
+    `<rect width="${svgW}" height="${svgH}" fill="${PALETTE.background || '#130e20'}"/>`,
+  ];
+
+  // Horizontal dashed gridlines aligned to Y-axis labels (100%..0%)
+  const lineCol = PALETTE.line || '#452e5c';
   for (let r = 0; r < plotRows; r++) {
-    const runs = [];
-    let curText = '';
-    let curColor = null;
-    let curAlpha = 1;
-    const flush = () => {
-      if (!curText) return;
-      runs.push(curAlpha < 1 ? { text: curText, color: curColor, alpha: curAlpha } : { text: curText, color: curColor });
-      curText = '';
+    const gy = ((r + 0.5) * ch).toFixed(1);
+    svgParts.push(
+      `<line x1="0" y1="${gy}" x2="${svgW}" y2="${gy}" stroke="${lineCol}" stroke-opacity="0.45" stroke-width="1" stroke-dasharray="3 3"/>`
+    );
+  }
+
+  // Subtle vertical lines at local midnight for each day
+  const midnightDates = [];
+  const firstMid = new Date(startTs);
+  firstMid.setHours(24, 0, 0, 0);
+  for (let t = firstMid.getTime(); t <= now; t += DAY_MS) {
+    midnightDates.push(t);
+    const vx = xAt(t).toFixed(1);
+    svgParts.push(
+      `<line x1="${vx}" y1="${yTop.toFixed(1)}" x2="${vx}" y2="${yBot.toFixed(1)}" stroke="${lineCol}" stroke-opacity="0.22" stroke-width="1"/>`
+    );
+  }
+
+  // Plot each engine's 30-min curve with exact Y precision
+  for (let ei = 0; ei < engines.length; ei++) {
+    const eng = engines[ei];
+    const pts = seriesByEng[eng] || [];
+    if (!pts.length) continue;
+    const color = engineColors[eng] || PALETTE.foreground || '#eee2ee';
+    const otherEng = engines.length > 1 ? engines[ei === 0 ? 1 : 0] : null;
+    const otherMap = otherEng ? bucketMapByEng[otherEng] : null;
+
+    const ptY = (p) => {
+      let py = yAt(p.pct);
+      if (otherMap) {
+        const otherPct = otherMap.get(Math.round(p.ts / bucketMs));
+        if (otherPct !== undefined && Math.abs(otherPct - p.pct) <= 1.2) {
+          py += ei === 0 ? 1.0 : -1.0;
+        }
+      }
+      return Math.max(1.5, Math.min(svgH - 1.5, py));
     };
-    for (let c = 0; c < contentCols; c++) {
-      const hits = [];
-      for (const eng of engines) {
-        const g = engGrids[eng]?.[r]?.[c];
-        if (g) hits.push({ eng, g });
+
+    const segments = [];
+    let curSeg = [pts[0]];
+    for (let i = 1; i < pts.length; i++) {
+      if (pts[i].ts - pts[i - 1].ts <= maxGapMs) {
+        curSeg.push(pts[i]);
+      } else {
+        segments.push(curSeg);
+        curSeg = [pts[i]];
       }
-      let glyph = '┄';
-      let color = PALETTE.line;
-      let alpha = 0.24;
-      if (hits.length === 1) {
-        glyph = hits[0].g;
-        color = engineColors[hits[0].eng] || PALETTE.foreground;
-        alpha = 1;
-      } else if (hits.length > 1) {
-        const pick = hits[c % hits.length];
-        glyph = pick.g;
-        color = engineColors[pick.eng] || PALETTE.foreground;
-        alpha = 1;
-      }
-      if (color !== curColor || alpha !== curAlpha) {
-        flush();
-        curColor = color;
-        curAlpha = alpha;
-      }
-      curText += glyph;
     }
-    flush();
-    chartItems.push({ id: 'ch-r-' + r, type: 'rich', x: 0, y: r, width: contentCols, runs });
+    segments.push(curSeg);
+
+    for (let si = 0; si < segments.length; si++) {
+      const seg = segments[si];
+      if (seg.length >= 2) {
+        const coords = seg.map((p) => `${xAt(p.ts).toFixed(2)},${ptY(p).toFixed(2)}`).join(' ');
+        svgParts.push(
+          `<polyline fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" points="${coords}"/>`
+        );
+        if (si === segments.length - 1) {
+          const last = seg[seg.length - 1];
+          svgParts.push(
+            `<circle cx="${xAt(last.ts).toFixed(2)}" cy="${ptY(last).toFixed(2)}" r="2.2" fill="${color}"/>`
+          );
+        }
+      } else {
+        const p = seg[0];
+        svgParts.push(
+          `<circle cx="${xAt(p.ts).toFixed(2)}" cy="${ptY(p).toFixed(2)}" r="2.4" fill="${color}"/>`
+        );
+      }
+    }
   }
 
   if (!hasAnyData) {
-    const msg = 'ожидание данных о лимитах…';
-    const msgW = Math.min(plotW - 2, textWidth(msg));
-    const msgX = Math.max(0, contentCols - plotW + Math.floor((plotW - msgW) / 2));
-    chartItems.push({
-      id: 'ch-empty',
-      type: 'text',
-      x: msgX,
-      y: Math.floor(plotRows / 2),
-      width: msgW,
-      text: fitText(msg, msgW, true),
-      color: PALETTE.muted,
-      bg: PALETTE.background,
-    });
+    const emptyX = Math.max(10, svgW - plotW * cw * 0.5).toFixed(1);
+    const emptyY = (svgH * 0.5 + 4).toFixed(1);
+    svgParts.push(
+      `<text x="${emptyX}" y="${emptyY}" text-anchor="middle" fill="${PALETTE.muted || '#9b83ad'}" font-family="monospace" font-size="${Math.max(10, cellMetrics.fontSize - 1)}">ожидание данных о лимитах…</text>`
+    );
   }
+  svgParts.push('</svg>');
+  const svgDataUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgParts.join(''));
+
+  const chartItems = [
+    {
+      id: 'ch-svg',
+      type: 'image',
+      x: 0,
+      y: 0,
+      width: contentCols,
+      height: plotRows,
+      src: svgDataUrl,
+      fit: 'fill',
+      bg: PALETTE.background,
+      label: 'график недельных лимитов',
+    },
+  ];
 
   // Date ticks aligned to right edge (latest 2 weeks)
   const dateChars = new Array(contentCols).fill(' ');
