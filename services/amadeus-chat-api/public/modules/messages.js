@@ -7,8 +7,91 @@ import { buildChatSettingsCardItems } from './modals.js?v=3.0.51';
 import { describeDeferredQueue, QUEUE_STATUS_WAIT } from './deferred-queue.js?v=1.0.1';
 
 const messageLayoutCache = new WeakMap();
+const wholeMessageCache = new WeakMap();
 const MAX_VARIANTS_PER_MSG = 3;
+const MAX_WHOLE_VARIANTS_PER_MSG = 3;
 const PREVIEW_ROWS = 20;
+
+function filesStateSig(files) {
+  if (!Array.isArray(files) || !files.length) return '';
+  let out = '';
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    if (i) out += '|';
+    out += `${f?.missing ? 1 : 0}:${f?.kind || ''}:${f?.url || ''}:${f?.name || ''}:${f?.size || 0}`;
+  }
+  return out;
+}
+
+function artifactsStateSig(arts) {
+  if (!Array.isArray(arts) || !arts.length) return '';
+  let out = '';
+  const n = Math.min(arts.length, 6);
+  for (let i = 0; i < n; i++) {
+    const a = arts[i];
+    if (i) out += '|';
+    out += `${a?.missing ? 1 : 0}:${a?.name || ''}:${a?.title || ''}:${a?.size || 0}`;
+  }
+  return out;
+}
+
+function stepsStateSig(steps) {
+  if (!Array.isArray(steps) || !steps.length) return '';
+  let out = '';
+  for (let i = 0; i < steps.length; i++) {
+    const s = steps[i];
+    if (i) out += '|';
+    out += `${s?.status || ''}:${s?.title || ''}`;
+  }
+  return out;
+}
+
+function snapshotRelativeMessageItems(items, fromIdx, baseY) {
+  const len = items.length - fromIdx;
+  const rel = new Array(len);
+  for (let i = 0; i < len; i++) {
+    const it = items[fromIdx + i];
+    if (it.type === 'selectionRegion') {
+      rel[i] = {
+        ...it,
+        y: it.y - baseY,
+        headerY: it.headerY - baseY,
+        footerY: it.footerY - baseY,
+        footerEndY: it.footerEndY - baseY,
+        rows: Array.isArray(it.rows) ? it.rows.map((r) => ({ ...r, y: r.y - baseY })) : [],
+        frameRows: Array.isArray(it.frameRows) ? it.frameRows.map((ry) => ry - baseY) : [],
+        rowMap: undefined,
+      };
+    } else if (it.type === 'rich' && Array.isArray(it.runs)) {
+      rel[i] = { ...it, y: it.y - baseY, runs: it.runs.map((r) => ({ ...r })) };
+    } else {
+      rel[i] = { ...it, y: it.y - baseY };
+    }
+  }
+  return rel;
+}
+
+function emitShiftedCachedItems(dest, relItems, yOff) {
+  for (let i = 0; i < relItems.length; i++) {
+    const it = relItems[i];
+    if (it.type === 'selectionRegion') {
+      dest.push({
+        ...it,
+        y: it.y + yOff,
+        headerY: it.headerY + yOff,
+        footerY: it.footerY + yOff,
+        footerEndY: it.footerEndY + yOff,
+        rows: it.rows.map((r) => ({ ...r, y: r.y + yOff })),
+        frameRows: it.frameRows.map((ry) => ry + yOff),
+        rowMap: undefined,
+      });
+    } else if (it.type === 'rich' && Array.isArray(it.runs)) {
+      dest.push({ ...it, y: it.y + yOff, runs: it.runs.map((r) => ({ ...r })) });
+    } else {
+      dest.push({ ...it, y: it.y + yOff });
+    }
+  }
+}
 
 const PREVIEWABLE_FILE_EXT_RE =
   /\.(?:md|markdown|txt|json|jsonl|log|csv|tsv|yml|yaml|toml|ini|cfg|conf|js|mjs|cjs|ts|tsx|jsx|cs|csproj|sln|gd|tscn|tres|py|go|rs|c|cc|cpp|h|hpp|java|kt|rb|php|sh|bash|zsh|ps1|bat|cmd|sql|html|htm|css|scss|xml|svg)$/i;
@@ -434,6 +517,17 @@ export function buildMessageItems(ctx, innerW, viewH) {
     if (list[i].role === 'user' && list[i].kind !== 'context' && list[i].entryId) nextUserEid = list[i].entryId;
   }
 
+  const liveIndicatorIds = [];
+  const perfCounters = ctx.perfCounters || null;
+  const curSessForCache = activeSession();
+  const capsForCache = curSessForCache?.capabilities || {
+    fork: curSessForCache?.source !== 'agy',
+    rewind: curSessForCache?.source !== 'agy',
+  };
+  const selfChatForCache = isSelfChatActive();
+  const deviceOnlineSig = getNative() ? 'N' : state.me?.devices?.some(d => d.online || d.mcpOnline) ? '1' : '0';
+  const cacheEnvPrefix = `${innerW}|${selfChatForCache ? 1 : 0}|${myNick}|${state.snapshotMode ? 1 : 0}|${state.me?.owner || ''}|${capsForCache.fork ? 1 : 0}${capsForCache.rewind ? 1 : 0}|${deviceOnlineSig}|${curWs?.mode || ''}|${state.pcMount?.localPath || ''}|${PALETTE.background}|${PALETTE.foreground}|${PALETTE.userAccent}|${PALETTE.muted}|${PALETTE.dim}|${PALETTE.codeInk}|${PALETTE.light}|${PALETTE.green}|${PALETTE.amber}|${PALETTE.negative}|${new Date().toDateString()}`;
+
   let lastMsgNum = 0;
   for (let idx = 0; idx < list.length; idx++) {
     const m = list[idx];
@@ -455,7 +549,67 @@ export function buildMessageItems(ctx, innerW, viewH) {
       ((hl.num && msgNum && Number(hl.num) === Number(msgNum)) ||
         (hl.entryId && m.entryId && hl.entryId === m.entryId) ||
         (hl.timestamp && m.timestamp && Number(hl.timestamp) === Number(m.timestamp) && String(m.text || '').trim() === String(hl.text || '').trim()));
-    rowMap.push({ idx, num: msgNum, entryId: m.entryId || '', timestamp: Number(m.timestamp || 0), text: String(m.text || '').trim(), y });
+
+    const speechKey = JSON.stringify([state.activeKey, m.entryId || [idx, m.timestamp]]);
+    const player = ctx.speechPlayer;
+    const bodyKey = JSON.stringify([state.activeKey, m.streaming ? 'stream:' + state.streamingRunId :
+      isQueued ? 'queue:' + m.queueId : m.entryId || [m.timestamp, idx]]);
+    // A live answer and its saved copy follow the same user entry.
+    const question = list[idx - 1];
+    const foldKey = m.role === 'assistant' && question?.role === 'user' && question.entryId
+      ? JSON.stringify([state.activeKey, 'reply', question.entryId])
+      : bodyKey;
+    const expanded = state.messageBodyExpansion?.get(foldKey) ?? (idx === latestReply);
+    const copiedThis = state.copiedCodeKey && state.copiedCodeKey.startsWith(`m${idx}-`) ? state.copiedCodeKey : '';
+    const canCacheWhole =
+      !isCompaction &&
+      !isQueued &&
+      !m.streaming &&
+      !rawSearchQ &&
+      player?.key !== speechKey;
+
+    let wholeCacheKey = '';
+    let wholeFilesSig = '';
+    let wholeArtifactsSig = '';
+    let wholeStepsSig = '';
+    if (canCacheWhole) {
+      wholeFilesSig = filesStateSig(m.files);
+      wholeArtifactsSig = artifactsStateSig(m.artifacts);
+      wholeStepsSig = stepsStateSig(m.steps);
+      wholeCacheKey = `${cacheEnvPrefix}|${idx}|${msgNum}|${isHighlighted ? 1 : 0}|${expanded ? 1 : 0}|${copiedThis}|${prevUserIds[idx] || ''}|${nextUserIds[idx] || ''}|${m.model || ''}|${m.thinkingLevel || ''}|${m.origin?.sessionKey || ''}|${m.origin?.sessionTitle || ''}|${m.origin?.source || ''}|${m.origin?.role || ''}`;
+      const wholeVariants = wholeMessageCache.get(m);
+      const hit = wholeVariants?.get(wholeCacheKey);
+      if (
+        hit &&
+        hit.text === m.text &&
+        hit.editedAt === m.editedAt &&
+        hit.timestamp === m.timestamp &&
+        hit.paneRef === state &&
+        hit.activeKey === state.activeKey &&
+        hit.filesSig === wholeFilesSig &&
+        hit.artifactsSig === wholeArtifactsSig &&
+        hit.stepsSig === wholeStepsSig &&
+        hit.toolsLen === (m.tools?.length || 0) &&
+        hit.execsLen === (m.execs?.length || 0) &&
+        (!hit.chatLinks.length || !hit.chatLinks.some((link) => chatRefLabel(link.url) !== link.label))
+      ) {
+        // Refresh LRU order
+        wholeVariants.delete(wholeCacheKey);
+        wholeVariants.set(wholeCacheKey, hit);
+        if (perfCounters) perfCounters.messageCacheHits += 1;
+        rowMap.push({ idx, num: msgNum, entryId: m.entryId || '', timestamp: Number(m.timestamp || 0), text: hit.trimmedText, y });
+        emitShiftedCachedItems(items, hit.relItems, y);
+        y += hit.height;
+        continue;
+      }
+    }
+    if (perfCounters && !isCompaction) perfCounters.messageCacheMisses += 1;
+
+    const msgStartY = y;
+    const msgStartItem = items.length;
+    let msgHasDynamicBlock = false;
+    const trimmedMsgText = String(m.text || '').trim();
+    rowMap.push({ idx, num: msgNum, entryId: m.entryId || '', timestamp: Number(m.timestamp || 0), text: trimmedMsgText, y });
     if (isCompaction) {
       const lines = wrapWords(m.text || m.liveStatus, contentW);
       for (const [i, line] of lines.entries()) {
@@ -473,7 +627,6 @@ export function buildMessageItems(ctx, innerW, viewH) {
         : isUser
           ? myNick
           : '@kurisu';
-    const speechKey = JSON.stringify([state.activeKey, m.entryId || [idx, m.timestamp]]);
     const canSpeak = isKurisuReply(m);
     const originTag =
       (isSelfChatActive() || isAgentOrigin) && m.origin?.sessionTitle
@@ -736,23 +889,24 @@ export function buildMessageItems(ctx, innerW, viewH) {
     while (bEnd - bStart > 1 && rawBlocks[bEnd - 1].kind === 'line' && !rawBlocks[bEnd - 1].text.trim()) bEnd--;
     const blocks = bStart === 0 && bEnd === rawBlocks.length ? rawBlocks : rawBlocks.slice(bStart, bEnd);
 
+    const hasDynamicBlock = blocks.some((b) => b.kind === 'mermaid' || b.kind === 'carousel' || b.kind === 'image');
+    if (hasDynamicBlock) msgHasDynamicBlock = true;
     if (displayRawText || !m.streaming) {
       const canCacheLayout =
         !m.streaming &&
         !isQueued &&
         !rawSearchQ &&
-        !blocks.some((b) => b.kind === 'mermaid' || b.kind === 'carousel' || b.kind === 'image');
+        !hasDynamicBlock;
       if (canCacheLayout) {
         let variants = messageLayoutCache.get(m);
         if (!variants) {
           variants = new Map();
           messageLayoutCache.set(m, variants);
         }
-        const copiedThis = state.copiedCodeKey && state.copiedCodeKey.startsWith(`m${idx}-`) ? state.copiedCodeKey : '';
         const alignTag = alignRight ? 'R' : 'L';
-        const cacheKey = `${alignTag}|${idx}|${bodyW}|${baseTextColor}|${railColor}|${PALETTE.background}|${PALETTE.codeInk}|${PALETTE.light}|${PALETTE.dim}|${PALETTE.muted}|${copiedThis}|${displayRawText.length}:${displayRawText}`;
+        const cacheKey = `${alignTag}|${idx}|${bodyW}|${baseTextColor}|${railColor}|${PALETTE.background}|${PALETTE.codeInk}|${PALETTE.light}|${PALETTE.dim}|${PALETTE.muted}|${copiedThis}`;
         let cached = variants.get(cacheKey);
-        if (!cached || cached.chatLinks.some(link => chatRefLabel(link.url) !== link.label)) {
+        if (!cached || cached.rawText !== displayRawText || cached.chatLinks.some(link => chatRefLabel(link.url) !== link.label)) {
           const cachedLinks = [];
           const seenCached = new Set();
           const rendered = renderMarkdownBlocksToItems(blocks, {
@@ -776,7 +930,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
           });
           const measuredW = alignRight ? measureRenderedItemsWidth(rendered.items) : 0;
           const chatLinks = cachedLinks.filter(link => /^amadeus:\/\/(?:chat|legacy)\//i.test(link.url));
-          cached = { items: rendered.items, height: rendered.endY, links: cachedLinks, chatLinks, measuredW };
+          cached = { rawText: displayRawText, items: rendered.items, height: rendered.endY, links: cachedLinks, chatLinks, measuredW };
           if (variants.size >= MAX_VARIANTS_PER_MSG) {
             const oldestKey = variants.keys().next().value;
             variants.delete(oldestKey);
@@ -794,7 +948,15 @@ export function buildMessageItems(ctx, innerW, viewH) {
         const relItems = cached.items;
         for (let k = 0; k < relItems.length; k++) {
           const it = relItems[k];
-          items.push(xOff ? { ...it, x: it.x + xOff, y: it.y + yOff } : { ...it, y: it.y + yOff });
+          if (it.type === 'rich' && Array.isArray(it.runs)) {
+            items.push(
+              xOff
+                ? { ...it, x: it.x + xOff, y: it.y + yOff, runs: it.runs.map((r) => ({ ...r })) }
+                : { ...it, y: it.y + yOff, runs: it.runs.map((r) => ({ ...r })) }
+            );
+          } else {
+            items.push(xOff ? { ...it, x: it.x + xOff, y: it.y + yOff } : { ...it, y: it.y + yOff });
+          }
         }
         for (let k = 0; k < cached.links.length; k++) collectLink(cached.links[k]);
         y += cached.height;
@@ -831,14 +993,6 @@ export function buildMessageItems(ctx, innerW, viewH) {
     }
 
     // Only the Markdown body folds. Attachments, tools and actions keep their own layout.
-    const bodyKey = JSON.stringify([state.activeKey, m.streaming ? 'stream:' + state.streamingRunId :
-      isQueued ? 'queue:' + m.queueId : m.entryId || [m.timestamp, idx]]);
-    // A live answer and its saved copy follow the same user entry.
-    const question = list[idx - 1];
-    const foldKey = m.role === 'assistant' && question?.role === 'user' && question.entryId
-      ? JSON.stringify([state.activeKey, 'reply', question.entryId])
-      : bodyKey;
-    const expanded = state.messageBodyExpansion?.get(foldKey) ?? (idx === latestReply);
     const canFold = !rawSearchQ && y - bodyStartY > PREVIEW_ROWS;
     const folded = canFold && !expanded;
     if (folded || strikeMultiline) {
@@ -882,11 +1036,31 @@ export function buildMessageItems(ctx, innerW, viewH) {
         : elapsed;
       const spinGlyph = m.liveSpin || '◐';
       const statusLines = wrapWords(rawBody, Math.max(10, bodyW - 2));
+      const liveMeta = {
+        kind: 'liveStatus',
+        idx,
+        startedAt: Number(m.startedAt || 0),
+        baseStatus: String(state.streamingStatus || '').trim(),
+        hasStreamingText: Boolean(state.streamingText),
+        bodyW,
+        lineCount: statusLines.length,
+      };
       statusLines.forEach((line, li) => {
         const prefix = li === 0 ? `${spinGlyph} ` : '  ';
+        const statusId = `mlst-${idx}-${li}`;
+        if (li === 0) liveIndicatorIds.push(statusId);
         items.push(
           { id: `mlst-r-${idx}-${li}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
-          { id: `mlst-${idx}-${li}`, type: 'text', x: 3, y, width: bodyW, text: prefix + line, color: PALETTE.amber }
+          {
+            id: statusId,
+            type: 'text',
+            x: 3,
+            y,
+            width: bodyW,
+            text: prefix + line,
+            color: PALETTE.amber,
+            ...(li === 0 ? { _liveMeta: liveMeta } : {}),
+          }
         );
         y++;
       });
@@ -924,14 +1098,18 @@ export function buildMessageItems(ctx, innerW, viewH) {
                 : PALETTE.dim;
         const stepLines = wrapWords(String(st.title || ''), stepTextW);
         stepLines.forEach((line, li) => {
+          const stepId = `mst-${idx}-${si}-${li}`;
+          const isLiveStep = Boolean(m.streaming && st.status === 'in_progress' && li === 0);
+          if (isLiveStep) liveIndicatorIds.push(stepId);
           items.push(
             { id: `mst-r-${idx}-${si}-${li}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
             {
-              id: `mst-${idx}-${si}-${li}`,
+              id: stepId,
               type: 'rich',
               x: 3,
               y,
               width: bodyW,
+              ...(isLiveStep ? { _liveMeta: { kind: 'liveStep' } } : {}),
               runs: [
                 li === 0
                   ? { text: '  ' + icon, color: col, bold: st.status === 'in_progress' }
@@ -1292,15 +1470,23 @@ export function buildMessageItems(ctx, innerW, viewH) {
     }
     const endBodyItem = items.length;
     const footerStartY = y;
-    const player = ctx.speechPlayer;
+    const ttsStatusId = `tts-status-${idx}`;
+    const hasTtsProcessing = Boolean(player?.key === speechKey && player.processing);
+    if (hasTtsProcessing) liveIndicatorIds.push(ttsStatusId);
     const media = player?.key === speechKey ? [
       { id: `tts-pause-${idx}`, type: 'button', text: player.paused ? '[▸]' : '[‖]', label: player.paused ? 'продолжить' : 'пауза', onActivate: player.togglePause },
       { id: `tts-stop-${idx}`, type: 'button', text: '[■]', label: 'стоп', onActivate: player.stop },
       { id: `tts-back-${idx}`, type: 'button', text: '[-5]', label: 'назад на пять секунд', disabled: player.processing, onActivate: () => player.seekBy(-5) },
       { id: `tts-forward-${idx}`, type: 'button', text: '[+5]', label: 'вперёд на пять секунд', disabled: player.processing, onActivate: () => player.seekBy(5) },
-      { id: `tts-status-${idx}`, type: 'text', color: PALETTE.amber, text: player.processing
-        ? `${BRAILLE_SPINNER[state.animFrame % BRAILLE_SPINNER.length]} обработка`
-        : `${playbackTime(player.elapsed)}/${player.duration == null ? '…' : playbackTime(player.duration)}` },
+      {
+        id: ttsStatusId,
+        type: 'text',
+        color: PALETTE.amber,
+        ...(hasTtsProcessing ? { _liveMeta: { kind: 'ttsProcessing' } } : {}),
+        text: player.processing
+          ? `${BRAILLE_SPINNER[state.animFrame % BRAILLE_SPINNER.length]} обработка`
+          : `${playbackTime(player.elapsed)}/${player.duration == null ? '…' : playbackTime(player.duration)}`,
+      },
     ] : [];
     y = addMessageFooter(items, idx, y, innerW, alignRight, railColor, menuOpts, media, tsLabel, hasSteps ? null : foldButton);
     items.push(
@@ -1319,6 +1505,35 @@ export function buildMessageItems(ctx, innerW, viewH) {
       })
     );
     y += 2;
+
+    if (canCacheWhole && !msgHasDynamicBlock) {
+      let wholeVariants = wholeMessageCache.get(m);
+      if (!wholeVariants) {
+        wholeVariants = new Map();
+        wholeMessageCache.set(m, wholeVariants);
+      }
+      if (wholeVariants.size >= MAX_WHOLE_VARIANTS_PER_MSG) {
+        const oldestKey = wholeVariants.keys().next().value;
+        wholeVariants.delete(oldestKey);
+      }
+      const chatLinks = mdLinks.filter((link) => /^amadeus:\/\/(?:chat|legacy)\//i.test(link.url));
+      wholeVariants.set(wholeCacheKey, {
+        text: m.text,
+        trimmedText: trimmedMsgText,
+        editedAt: m.editedAt,
+        timestamp: m.timestamp,
+        paneRef: state,
+        activeKey: state.activeKey,
+        filesSig: wholeFilesSig,
+        artifactsSig: wholeArtifactsSig,
+        stepsSig: wholeStepsSig,
+        toolsLen: m.tools?.length || 0,
+        execsLen: m.execs?.length || 0,
+        chatLinks,
+        height: y - msgStartY,
+        relItems: snapshotRelativeMessageItems(items, msgStartItem, msgStartY),
+      });
+    }
   }
 
   state.messageRowMap = rowMap;
@@ -1328,5 +1543,5 @@ export function buildMessageItems(ctx, innerW, viewH) {
       state.chatSearch.activeIndex = 0;
     }
   }
-  return { items, contentRows: Math.max(viewH, y) };
+  return { items, contentRows: Math.max(viewH, y), liveIndicatorIds };
 }

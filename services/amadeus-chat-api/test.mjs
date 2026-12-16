@@ -24,6 +24,7 @@ import "./test-mcp-access.mjs";
 import "./test-wait-for-chat.mjs";
 import "./test-safe-restart.mjs";
 import "./test-prompt-templates.mjs";
+import "./test-draw-performance.mjs";
 import assert from "node:assert/strict";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";

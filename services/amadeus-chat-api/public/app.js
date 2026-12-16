@@ -65,6 +65,7 @@ import {
   compareSemver,
   createHeaderContextTracker,
   formatBytes,
+  formatElapsed,
   formatElapsedCompact,
   formatHeaderContext,
   formatNotificationTitle,
@@ -94,7 +95,7 @@ import {
   removeConsoleFavorite,
 } from './modules/console-favorites.js';
 import { parseChatRefUri, setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.9';
-import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.23';
+import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.24';
 import { removeDeferredItem, takeNextDeferredWave, toggleDeferredItemMode } from './modules/deferred-queue.js?v=1.0.1';
 import { copyMediaToClipboard, isVideoMedia } from './modules/media-clipboard.js?v=1.0.0';
 import { createSpeechPlayer } from './modules/speech.js';
@@ -134,6 +135,34 @@ import {
 import { coverPluginViews } from './modules/plugin-webview.js';
 import { buildPluginsPaneItems } from './modules/plugins-pane.js?v=manifest2';
 import { latestHelpId, splitHelpItems } from './modules/help.js';
+import {
+  applyIndicatorTick,
+  createDrawScheduler,
+  createHeaderTimerManager,
+  createPerfTracer,
+} from './modules/draw-scheduler.js?v=1.0.0';
+
+const perfTracer = createPerfTracer();
+let activeDrawStats = null;
+if (typeof window !== 'undefined') {
+  window.__amadeusPerf = {
+    summary: () => perfTracer.summary(),
+    frameMono: () => FrameMono.getPerfCounters(),
+    reset: () => {
+      perfTracer.reset();
+      FrameMono.resetPerfCounters();
+    },
+    get counters() {
+      return perfTracer.counters;
+    },
+    get marks() {
+      return perfTracer.marks;
+    },
+    set marks(v) {
+      perfTracer.marks = v;
+    },
+  };
+}
 
 const clientLogs = createClientLogs(window);
 
@@ -2093,6 +2122,8 @@ frame = new FrameMono({
   boxGap: state.boxGap,
   palette: framePaletteFromCurrent(),
   label: 'Amadeus',
+  perfId: 'root',
+  isBeforeCellsActive: () => state.screen === 'splash' && Boolean(window.AmadeusKAS1),
   onBeforeCells: (ctx, fm) => {
     if (state.screen === 'splash' && window.AmadeusKAS1) {
       const { logoX, compact, animTop, animBottom } = state.splashLayout;
@@ -2822,6 +2853,7 @@ function buildSessionItems(innerW) {
     if (rightColW && innerW - rightColW - 1 >= btnX + titleBudget) {
       items.push({
         id: `smeta-${s.key}`,
+        ...(isWorking && runStart && showDate ? { _elapsedMeta: { runStart, dateColW, prefix: showEngTag ? ' ' : '' } } : {}),
         type: 'rich',
         x: innerW - rightColW - 1,
         y,
@@ -3244,6 +3276,8 @@ function getUiCtx(pane = state) {
   return {
     state: pane,
     speechPlayer,
+    requestDraw,
+    perfCounters: perfTracer.counters,
     frame,
     draw,
     showNotice,
@@ -3505,6 +3539,7 @@ function buildChatPane(pane, rightW, chatBoxH, headerReserve, headerInset) {
             title.width = Math.max(1, ctxX - titleX - 2);
             items.push({
               id: 'lbl-chat-context',
+              _headerCtxMeta: { availWidth: moreX - titleX, titleWidth: textWidth(rawTitle), readOnly: Boolean(s.readOnly) },
               type: 'text',
               x: ctxX,
               y: title.y,
@@ -3546,7 +3581,14 @@ function buildChatPane(pane, rightW, chatBoxH, headerReserve, headerInset) {
     if (sheet) items.push(...sheet.items);
     return items;
   }
+  const msgSpan = perfTracer.begin('buildMessageItems');
   const msgBuilt = buildMessageItemsMod(getUiCtx(pane), msgScrollW - 1, msgH);
+  perfTracer.end(msgSpan, { messages: pane.messages.length + (pane.streamingRunId ? 1 : 0), rows: msgBuilt.contentRows });
+  if (activeDrawStats) {
+    activeDrawStats.messages += pane.messages.length + (pane.streamingRunId ? 1 : 0);
+    activeDrawStats.rows += msgBuilt.contentRows;
+    activeDrawStats.panes += 1;
+  }
   items.push({
     id: 'scroll-messages',
     type: 'scroll',
@@ -3556,6 +3598,7 @@ function buildChatPane(pane, rightW, chatBoxH, headerReserve, headerInset) {
     height: msgH,
     label: 'сообщения чата',
     contentRows: msgBuilt.contentRows,
+    liveIndicatorIds: msgBuilt.liveIndicatorIds || null,
     items: msgBuilt.items,
   });
   if (sheet) items.push(...sheet.items);
@@ -3961,7 +4004,9 @@ function buildPaneWorkspace(rect, consoleRects = null) {
     const headerInset = editingLayout ? 0 : buildPaneNavigation(pane, nav);
     let content;
     if (chat) {
+      const chatPaneSpan = perfTracer.begin('buildChatPane');
       content = buildChatPane(pane, width, height, headerReserve, headerInset);
+      perfTracer.end(chatPaneSpan);
     } else if (pane.rightView === 'console') {
       const sheet = resolvePaneSheet(pane, width, height, 4);
       if (consoleRects && pane.console.session) {
@@ -4306,7 +4351,9 @@ function buildMainItems() {
     // Integrate scrollbar into right border of box-sidebar (x=1, width=sidebarW-1 -> rail on col sidebarW-1)
     const sessScrollW = Math.max(10, sidebarW - 1);
     const sessH = Math.max(1, listBottom - sessTopOffset);
+    const sessSpan = perfTracer.begin('buildSessionItems');
     const sessBuilt = buildSessionItems(sessScrollW - 1);
+    perfTracer.end(sessSpan, { sessions: state.sessions.length, rows: sessBuilt.contentRows });
     const selfActive = isSelfChatActive();
     const consoleActive = state.rightView === 'console' && !state.pcMount?.consoleActive;
     const webArtActive = state.rightView === 'web-artifacts';
@@ -4457,7 +4504,9 @@ function buildMainItems() {
 
   const visibleConsoleRects = new Map();
   if (!narrowSwap) {
+    const wsSpan = perfTracer.begin('buildPaneWorkspace');
     items.push(...buildPaneWorkspace({ x: rightX, y: panelTop, width: rightW, height: chatBoxH }, visibleConsoleRects));
+    perfTracer.end(wsSpan, { panes: panes.size });
   }
   for (const pane of panes.values()) {
     if (!pane.console?.session) continue;
@@ -5145,8 +5194,14 @@ function buildMainItems() {
 }
 
 let lastAnimTickAt = 0;
+function hasAnyWorkingPane() {
+  for (const p of panes.values()) {
+    if (p.streamingRunId || p.loadingHistory || p.loadingSessions) return true;
+  }
+  return false;
+}
 function syncBlinkTimer() {
-  const anyWorking = speechPlayer.processing || Boolean(state.streamingRunId) || Boolean(state.loadingHistory) || Boolean(state.loadingSessions) || state.sessions.some((s) => s.hasActiveRun);
+  const anyWorking = speechPlayer.processing || hasAnyWorkingPane() || state.sessions.some((s) => s.hasActiveRun);
   const eqActive = state.screen === 'main' && state.midiWanted && state.midiPlaying;
   const needsAnim = anyWorking || eqActive;
   if (needsAnim && !state.blinkTimer) {
@@ -5158,21 +5213,25 @@ function syncBlinkTimer() {
       const tickMs = state.midiWanted && state.midiPlaying ? 85 : 110;
       if (now - lastAnimTickAt < tickMs) return;
       lastAnimTickAt = now;
-      const workingNow = speechPlayer.processing || Boolean(state.streamingRunId) || Boolean(state.loadingHistory) || Boolean(state.loadingSessions) || state.sessions.some((s) => s.hasActiveRun);
-      let shouldDraw = false;
+      const workingNow = speechPlayer.processing || hasAnyWorkingPane() || state.sessions.some((s) => s.hasActiveRun);
+      let needBlink = false;
+      let needEq = false;
       if (workingNow) {
         state.animFrame = (state.animFrame + 1) % 120;
         state.blinkOn = Math.floor(state.animFrame / 3) % 2 === 0;
-        shouldDraw = true;
+        needBlink = true;
+
       }
       if (state.midiWanted && state.midiPlaying) {
         const nextEq = sampleAudioEq(Date.now());
         if (nextEq !== state.audioEq) {
           state.audioEq = nextEq;
-          shouldDraw = true;
+          needEq = true;
+  
         }
       }
-      if (shouldDraw) draw();
+      if (needBlink) requestDraw('blink');
+      if (needEq) requestDraw('eq');
     };
     state.blinkTimer = requestAnimationFrame(tick);
   } else if (!needsAnim && state.blinkTimer) {
@@ -5222,7 +5281,7 @@ function markDisplayedChatRead() {
 
 const headerContext = createHeaderContextTracker();
 const headerContextWarming = new Set();
-let headerContextTimer = null;
+const headerContextTimerMgr = createHeaderTimerManager();
 
 function isSessionWorking(session) {
   if (!session?.key) return false;
@@ -5273,7 +5332,7 @@ async function warmSessionContext(sessionKey, { force = false } = {}) {
       s.contextUsed = usage.contextUsed;
       s.contextLimit = Number(usage.contextLimit || s.contextLimit || 0);
       if (!s.contextMeasuredAt) s.contextMeasuredAt = Date.now();
-      if (syncSessionHeaderContext(s, { force }) && isSessionOpenInAnyPane(sessionKey)) draw();
+      if (syncSessionHeaderContext(s, { force }) && isSessionOpenInAnyPane(sessionKey)) requestDraw('header');
     }
   } catch {
   } finally {
@@ -5282,9 +5341,7 @@ async function warmSessionContext(sessionKey, { force = false } = {}) {
 }
 
 function syncHeaderContextTimer() {
-  clearTimeout(headerContextTimer);
-  headerContextTimer = null;
-  if (state.screen !== 'main') return;
+  if (state.screen !== 'main') { headerContextTimerMgr.clear(); return; }
   const now = Date.now();
   const workingKeys = new Set();
   for (const pane of panes.values()) {
@@ -5295,36 +5352,48 @@ function syncHeaderContextTimer() {
     headerContext.sync(s, { working, startedAt: sessionRunStartedAt(s), now });
     if (working) workingKeys.add(s.key);
   }
-  if (!workingKeys.size) return;
-  const dueAt = headerContext.nextDueAt(workingKeys, now);
-  if (!dueAt) return;
-  headerContextTimer = setTimeout(() => {
-    headerContextTimer = null;
-    const tickNow = Date.now();
-    let changed = false;
-    for (const key of workingKeys) {
-      const s = state.sessions.find((x) => x.key === key);
-      if (!s) continue;
-      if (syncSessionHeaderContext(s, { now: tickNow })) changed = true;
-      if (isSessionWorking(s) && !Number.isFinite(s.contextUsed)) {
-        warmSessionContext(key, { force: true });
+  const dueAt = workingKeys.size ? headerContext.nextDueAt(workingKeys, now) : 0;
+  headerContextTimerMgr.sync({
+    active: state.screen === 'main',
+    workingKeys,
+    dueAt,
+    now,
+    onFire: (keys) => {
+      const tickNow = Date.now();
+      let changed = false;
+      for (const key of keys) {
+        const s = state.sessions.find((x) => x.key === key);
+        if (!s) continue;
+        if (syncSessionHeaderContext(s, { now: tickNow })) changed = true;
+        if (isSessionWorking(s) && !Number.isFinite(s.contextUsed)) {
+          warmSessionContext(key, { force: true });
+        }
       }
-    }
-    if (changed) draw();
-    else syncHeaderContextTimer();
-  }, Math.max(1000, dueAt - now + 25));
+      if (changed) requestDraw('header');
+      syncHeaderContextTimer();
+    },
+  });
 }
 
-function draw() {
+function drawCore(reason = 'sync') {
+  const totalSpan = perfTracer.begin('draw');
+  const prevDrawStats = activeDrawStats;
+  const stats = { messages: 0, rows: 0, panes: 0, reason: String(reason || 'sync') };
+  activeDrawStats = stats;
+  try {
   paneGeometry = null;
   syncBlinkTimer();
   syncHeaderContextTimer();
   const rawItems = state.screen === 'splash' ? buildSplashItems() : buildMainItems();
   coverPluginViews(Boolean(state.modal || visiblePairing() || state.screen !== 'main'));
+  const hooksSpan = perfTracer.begin('runDrawHooks');
   pluginRuntime.runDrawHooks(rawItems, { screen: state.screen, cols: state.cols, rows: state.rows });
+  perfTracer.end(hooksSpan);
   layoutSidebarNavigation(rawItems);
   applyPluginComposer(rawItems);
+  const normSpan = perfTracer.begin('normalize');
   const items = normalizeButtonColorsAndBounds(rawItems);
+  perfTracer.end(normSpan);
   const visible = new Set(items.filter(item => item.type === 'pane').map(item => item.id));
   for (const pane of panes.values()) {
     if (visible.has('pane-' + pane.paneId)) continue;
@@ -5332,7 +5401,9 @@ function draw() {
     if (view) pane.hiddenScroll = { key: pane.activeKey, tab: pane.rightView,
       rows: [...view.nodes.values()].filter(n => n.item.type === 'scroll').map(n => [n.item.id, n.el.scrollTop / view.cellHeight]) };
   }
+  const renderSpan = perfTracer.begin('frameRender');
   frame.render(items);
+  perfTracer.end(renderSpan, { items: items.length });
   paneDrag.afterRender();
   for (const pane of panes.values()) {
     const saved = pane.hiddenScroll;
@@ -5343,6 +5414,75 @@ function draw() {
     pane.hiddenScroll = null;
   }
   markDisplayedChatRead();
+  } finally {
+    const totalMs = perfTracer.end(totalSpan, stats);
+    perfTracer.counters.fullDraws += 1;
+    perfTracer.counters.lastMessages = stats.messages;
+    perfTracer.counters.lastRows = stats.rows;
+    perfTracer.counters.lastPanes = stats.panes;
+    perfTracer.counters.lastReason = stats.reason;
+    perfTracer.recordSample({
+      type: 'draw',
+      reason: stats.reason,
+      ms: Number(totalMs.toFixed(3)),
+      messages: stats.messages,
+      rows: stats.rows,
+      panes: stats.panes,
+    });
+    activeDrawStats = prevDrawStats;
+  }
+}
+
+function runIndicatorTick(scopes) {
+  const span = perfTracer.begin('indicatorTick');
+  const res = applyIndicatorTick({
+    scopes,
+    state,
+    panes,
+    frame,
+    paneView,
+    PALETTE,
+    BRAILLE_SPINNER,
+    TYPING_DOTS,
+    speechPlayer,
+    isSessionWorking,
+    sessionHasQuestion,
+    sessionIndicator,
+    branchDrag,
+    sampleAudioEq,
+    formatElapsed,
+    formatElapsedCompact,
+    formatHeaderContext,
+    headerContext,
+    activeSession,
+    isSelfChatActive,
+    editingLayout,
+    textWidth,
+    wrapWords,
+  });
+  const ms = perfTracer.end(span, { changed: res.changed ? 1 : 0, fallback: res.fallback ? 1 : 0 });
+  if (res.fallback) {
+    perfTracer.counters.indicatorFallbacks += 1;
+  } else if (res.changed) {
+    perfTracer.counters.indicatorDraws += 1;
+    perfTracer.recordSample({ type: 'indicator', ms: Number(ms.toFixed(3)) });
+  } else {
+    perfTracer.counters.skippedTicks += 1;
+  }
+  return res;
+}
+
+const drawScheduler = createDrawScheduler({
+  runDraw: drawCore,
+  runIndicators: runIndicatorTick,
+});
+
+function draw() {
+  drawScheduler.drawSync('sync');
+}
+
+function requestDraw(scope = 'content') {
+  drawScheduler.requestDraw(scope);
 }
 
 // --- Actions ---
@@ -5350,8 +5490,8 @@ function draw() {
 async function logoutApp() {
   speechPlayer.stop();
   headerContext.clear();
-  clearTimeout(headerContextTimer);
-  headerContextTimer = null;
+  headerContextTimerMgr.clear();
+  drawScheduler.dispose();
   clearTimeout(paneLayoutSaveTimer);
   paneLayoutSaveTimer = null;
   paneLayoutRestoredOwner = null;
@@ -8534,6 +8674,7 @@ const pluginRuntime = createPluginRuntime({
     createPane: (id) => createPane(id),
     savePaneLayout: (opts) => savePaneLayout(opts),
     draw: () => draw(),
+    requestDraw: (scope = 'content') => requestDraw(scope),
     showNotice: (msg, ms) => showNotice(msg, ms),
     api,
   }),
