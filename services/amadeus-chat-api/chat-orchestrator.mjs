@@ -135,6 +135,8 @@ export function createChatOrchestrator(opts) {
       sessionKey,
       owner: r.owner,
       runId: r.runId,
+      nodeId: r.nodeId || "nd1",
+      engine: r.engine || "codex",
       startedAt: r.startedAt,
       status: r.status,
     }));

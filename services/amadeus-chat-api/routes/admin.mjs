@@ -8,6 +8,8 @@ export async function handleAdminRoutes({
   authenticateInternalKeyOnly,
   authenticateApi,
   adminService,
+  chatOrchestrator = null,
+  nodeLimitHistory = null,
   botToken,
   fetchImpl,
   resolveOwnerUsername,
@@ -93,7 +95,26 @@ export async function handleAdminRoutes({
         return true;
       }
       const request = await readJsonBody(req, 2048);
-      sendJson(res, 200, nodes.access.panel(owner, request || {}));
+      if (request?.action === "limits-history") {
+        const nodeId = typeof request.id === "string" ? request.id : "";
+        if (!nodeId || !nodes.access.canManage(owner, nodeId)) {
+          sendJson(res, 403, { error: "управление нодой недоступно" });
+          return true;
+        }
+        if (nodeLimitHistory && request.refresh) {
+          await Promise.race([
+            nodeLimitHistory.sampleNode(nodeId, { force: true }).catch(() => {}),
+            new Promise((r) => setTimeout(r, 3500)),
+          ]);
+        }
+        sendJson(res, 200, { limitHistory: nodeLimitHistory ? nodeLimitHistory.getHistory(nodeId) : null });
+        return true;
+      }
+      const result = nodes.access.panel(owner, request || {});
+      if (nodeLimitHistory && request?.action === "get" && typeof request.id === "string") {
+        result.limitHistory = nodeLimitHistory.getHistory(request.id);
+      }
+      sendJson(res, 200, result);
       return true;
     }
     if (!admin) {
@@ -110,8 +131,23 @@ export async function handleAdminRoutes({
     }
     if (req.method === "GET" && pathname === "/admin/api/users") {
       const [data, username] = await Promise.all([adminService.listUsers(), resolveOwnerUsername(owner)]);
+      const activeRuns = typeof chatOrchestrator?.listActiveRuns === "function" ? chatOrchestrator.listActiveRuns() : [];
+      const activeByEngine = { codex: 0, agy: 0 };
+      const activeByNode = {};
+      for (const run of activeRuns) {
+        const eng = run?.engine === "agy" ? "agy" : "codex";
+        activeByEngine[eng] = (activeByEngine[eng] || 0) + 1;
+        const nid = String(run?.nodeId || "nd1");
+        activeByNode[nid] = (activeByNode[nid] || 0) + 1;
+      }
+      const summary = {
+        ...(data.summary || {}),
+        activeDialogs: activeRuns.length,
+        activeByEngine,
+        activeByNode,
+      };
       sendJson(res, 200, { me: { owner, username, admin, nodeOwner, manageBase: adminService.canManageBase(owner),
-        baseOwner: adminService.baseOwner, baseName: nodes.access.nameOf("nd1") }, ...data });
+        baseOwner: adminService.baseOwner, baseName: nodes.access.nameOf("nd1") }, ...data, summary });
       return true;
     }
     if (req.method === "POST" && pathname === "/admin/api/users/upsert") {

@@ -331,6 +331,7 @@ test("admin tabs keep engine grants out of Core and support node-only managers",
   // Overflowing tabs produce a horizontal scroll strip on the main island top border with edge buttons
   const manyNodes = Array.from({ length: 14 }, (_, idx) => ({ id: "nd" + (idx + 1), owner: "a", online: true, engines: ["agy"] }));
   Object.assign(state, { cols: 108, rows: 32, me: { admin: true, owner: "a" }, authed: true, authChecking: false,
+    summary: { totalAllowed: 16, totalAdmins: 3, totalExec: 12, totalLimited: 1, totalSessions: 99, totalTokens: 3450000, activeDialogs: 3, activeByEngine: { codex: 2, agy: 1 }, activeByNode: { nd1: 2 } },
     users: [{ id: "a", allowed: true }], managed: manyNodes, tab: null, modal: null });
   const overflowItems = buildMainItems();
   const tabScroll = overflowItems.find(i => i.id === "scroll-tabs");
@@ -338,4 +339,90 @@ test("admin tabs keep engine grants out of Core and support node-only managers",
   assert.ok(tabScroll && tabScroll.axis === "x");
   assert.equal(tabScroll.y + tabScroll.height - 1, mainBox.y);
   assert.ok(overflowItems.some(i => i.id === "tabs-left") && overflowItems.some(i => i.id === "tabs-right"));
+  // Summary displays active dialogs count above the divider
+  const sumBox = overflowItems.find(i => i.id === "box-summary");
+  assert.ok(Array.isArray(sumBox.dividers) && sumBox.dividers.length === 1);
+  assert.equal(overflowItems.find(i => i.id === "sm-active-v").text, "3");
+  assert.ok(overflowItems.find(i => i.id === "sm-active-v").y < sumBox.y + sumBox.dividers[0]);
+  assert.ok(overflowItems.find(i => i.id === "sm-allow-v").y > sumBox.y + sumBox.dividers[0]);
+
+  // Node tab renders weekly remaining limits chart with horizontal scrollbar on the divider
+  const now = Date.now();
+  const day = 24 * 60 * 60 * 1000;
+  state.tab = "nd1";
+  state.panel = {
+    node,
+    users: [{ id: "a", username: "@a", engines: ["codex", "agy"] }],
+    limitHistory: {
+      nodeId: "nd1",
+      now,
+      oldestTs: now - 21 * day,
+      engines: {
+        codex: [{ ts: now - 10 * day, pct: 95 }, { ts: now - 5 * day, pct: 50 }, { ts: now, pct: 74 }],
+        agy: [{ ts: now - 10 * day, pct: 80 }, { ts: now - 5 * day, pct: 25 }, { ts: now, pct: 88 }],
+      },
+    },
+  };
+  const chartView = buildMainItems();
+  const cfgBox = chartView.find(i => i.id === "box-config");
+  const chartScroll = chartView.find(i => i.id === "scroll-node-chart");
+  assert.ok(chartScroll && chartScroll.axis === "x");
+  assert.equal(chartScroll.y + chartScroll.height - 1, cfgBox.y + cfgBox.dividers[0]);
+  assert.ok(chartScroll.contentCols > chartScroll.width);
+  assert.equal(chartView.find(i => i.id === "cfg-y-0").text, "100%");
+  assert.equal(chartView.find(i => i.id === "cfg-y-4").text, "  0%");
+  const legend = chartView.find(i => i.id === "cfg-chart-legend");
+  assert.ok(legend && legend.runs.some(r => r.text.includes("codex")) && legend.runs.some(r => r.text.includes("agy")));
+});
+
+test("node weekly limit history extracts weekly remaining percent and persists in sqlite", async () => {
+  const { createNodeLimitHistory, extractWeeklyRemaining } = await import("./node-limit-history.mjs");
+  const { DatabaseSync } = await import("node:sqlite");
+  const now = Date.UTC(2026, 11, 16, 12, 0, 0);
+  const codexWeekly = extractWeeklyRemaining("codex", {
+    ok: true,
+    providers: [{
+      windows: [
+        { label: "5ч", remainingPercent: 40, resetAt: now + 3 * 3600_000 },
+        { label: "7д", remainingPercent: 72, resetAt: now + 5 * 86400_000 },
+      ],
+    }],
+  }, now);
+  assert.equal(codexWeekly.remainingPercent, 72);
+
+  const agyWeekly = extractWeeklyRemaining("agy", {
+    ok: true,
+    items: [
+      { group: "Gemini", label: "5-hour", remainingPercent: 10, resetAt: now + 2 * 3600_000 },
+      { group: "Gemini", label: "1 week", remainingPercent: 84, resetAt: now + 4 * 86400_000 },
+      { group: "Claude", label: "Weekly", remainingPercent: 66, resetAt: now + 4 * 86400_000 },
+    ],
+  }, now);
+  assert.equal(agyWeekly.remainingPercent, 66);
+
+  const db = new DatabaseSync(":memory:");
+  let fakeNow = now;
+  const mockNodes = {
+    listOnlineRoutes: () => [{ id: "nd1", engines: ["codex", "agy"] }],
+    engineForLimits: (id, eng) => id !== "nd1" ? null : ({
+      async getRateLimits() {
+        return eng === "codex"
+          ? { ok: true, providers: [{ windows: [{ label: "7д", remainingPercent: 77, resetAt: fakeNow + 4 * 86400_000 }] }] }
+          : { ok: true, items: [{ group: "Gemini", label: "1 week", remainingPercent: 61, resetAt: fakeNow + 4 * 86400_000 }] };
+      },
+    }),
+  };
+  const hist = createNodeLimitHistory({ db, nodes: mockNodes, clock: () => fakeNow });
+  hist.recordSample("nd1", "codex", 95, { ts: now - 10 * 86400_000 });
+  hist.recordSample("nd1", "agy", 88, { ts: now - 10 * 86400_000 });
+  const sampled = await hist.sampleNode("nd1");
+  assert.equal(sampled.length, 2);
+  const out = hist.getHistory("nd1");
+  assert.equal(out.engines.codex.length, 2);
+  assert.equal(out.engines.codex.at(-1).pct, 77);
+  assert.equal(out.engines.agy.length, 2);
+  assert.equal(out.engines.agy.at(-1).pct, 61);
+  hist.forgetNode("nd1");
+  assert.equal(hist.getHistory("nd1").engines.codex.length, 0);
+  db.close();
 });

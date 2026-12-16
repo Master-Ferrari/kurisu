@@ -81,7 +81,7 @@ const state = {
   managed: [],
   tab: null,
   panel: null,
-  summary: { totalAllowed: 0, totalAdmins: 0, totalExec: 0, totalTokens: 0, totalMessages: 0, totalSessions: 0 },
+  summary: { totalAllowed: 0, totalAdmins: 0, totalExec: 0, totalTokens: 0, totalMessages: 0, totalSessions: 0, activeDialogs: 0, activeByEngine: { codex: 0, agy: 0 }, activeByNode: {} },
   sortBy: 'active', // 'active' | 'tokens' | 'rights'
   filterBy: 'all',
   search: '',
@@ -229,7 +229,7 @@ async function api(url, opts = {}) {
   return data;
 }
 
-async function loadUsers() {
+async function loadUsers(forceRefresh = false) {
   state.loading = true;
   draw();
   try {
@@ -244,7 +244,7 @@ async function loadUsers() {
     state.users = data.users || [];
     state.summary = data.summary || state.summary;
     const current = state.managed.find(n => n.id === state.tab);
-    await selectTab(current?.id ?? (limited ? state.managed[0]?.id : null));
+    await selectTab(current?.id ?? (limited ? state.managed[0]?.id : null), { refresh: Boolean(forceRefresh) });
     state.loginError = '';
   } catch (err) {
     if (err.status === 401 || err.status === 403) {
@@ -780,10 +780,14 @@ function scrollActiveTabIntoView() {
   }
 }
 
-async function selectTab(id) {
+let lastChartScrollKey = '';
+let desiredChartScrollKey = '';
+
+async function selectTab(id, { refresh = false } = {}) {
   state.tab = id;
   state.panel = null;
   state.modal = null;
+  lastChartScrollKey = '';
   draw();
   scrollActiveTabIntoView();
   if (!id) return;
@@ -795,6 +799,24 @@ async function selectTab(id) {
     if (state.panel === panel) panel.error = error.message;
   }
   draw();
+  if (state.panel === panel && panel.node?.online) {
+    const hist = panel.limitHistory;
+    const latest = Math.max(
+      0,
+      ...(hist?.engines?.codex || []).map(p => Number(p.ts || 0)),
+      ...(hist?.engines?.agy || []).map(p => Number(p.ts || 0)),
+    );
+    if (refresh || !latest || Date.now() - latest > 5 * 60 * 1000) {
+      accessApi({ action: 'limits-history', id, refresh: true })
+        .then((res) => {
+          if (state.panel === panel && res?.limitHistory) {
+            panel.limitHistory = res.limitHistory;
+            draw();
+          }
+        })
+        .catch(() => {});
+    }
+  }
 }
 
 function userNoteModal(m) {
@@ -1731,9 +1753,20 @@ function buildFooterBar(items, showAuth = true) {
   }
 }
 
-function buildSummaryIsland(items, x, y, w, h, refresh) {
+function buildSummaryIsland(items, x, y, w, h, refresh, divRel = 2) {
   const sm = state.summary;
-  items.push({ id: 'box-summary', type: 'box', x, y, width: w, height: h, title: 'сводка', color: PALETTE.muted });
+  const activeCount = Math.max(0, Number(sm.activeDialogs || 0));
+  items.push({
+    id: 'box-summary',
+    type: 'box',
+    x,
+    y,
+    width: w,
+    height: h,
+    title: 'сводка',
+    color: PALETTE.muted,
+    dividers: [divRel],
+  });
   rightActions(items, x + w - 2, y, [refresh]);
   const inner = Math.max(10, w - 4);
   const colGap = w >= 36 ? 3 : 2;
@@ -1742,30 +1775,286 @@ function buildSummaryIsland(items, x, y, w, h, refresh) {
   const col1X = x + 2;
   const col2X = col1X + col1W + colGap;
 
-  const pairRow = (id, cx, cy, cw, lbl, rawVal) => {
+  const pairRow = (id, cx, cy, cw, lbl, rawVal, valColor = PALETTE.foreground) => {
     const val = String(rawVal ?? 0);
     const valW = Math.min(textWidth(val), Math.max(1, cw - 3));
     const lblW = Math.max(1, cw - valW - 1);
     items.push(
       caption(id + '-l', cx, cy, lblW, lbl, PALETTE.muted),
-      caption(id + '-v', cx + cw - valW, cy, valW, val, PALETTE.foreground),
+      caption(id + '-v', cx + cw - valW, cy, valW, val, valColor),
     );
   };
 
-  pairRow('sm-allow', col1X, y + 1, col1W, 'с доступом', sm.totalAllowed);
-  pairRow('sm-adm', col1X, y + 2, col1W, 'админы', sm.totalAdmins);
-  pairRow('sm-exec', col1X, y + 3, col1W, 'exec', sm.totalExec);
-  pairRow('sm-lim', col2X, y + 1, col2W, 'лимиты', sm.totalLimited);
-  pairRow('sm-sess', col2X, y + 2, col2W, 'диалоги', sm.totalSessions);
-  pairRow('sm-tok', col2X, y + 3, col2W, 'токены', formatTokens(sm.totalTokens));
+  pairRow(
+    'sm-active',
+    col1X,
+    y + 1,
+    inner,
+    'активные диалоги',
+    activeCount,
+    activeCount > 0 ? PALETTE.positive : PALETTE.foreground,
+  );
+  if (divRel >= 4 && state.tab) {
+    const onNode = Math.max(0, Number(sm.activeByNode?.[state.tab] || 0));
+    pairRow('sm-active-node', col1X, y + 2, inner, '  на этой ноде', onNode, onNode > 0 ? PALETTE.positive : PALETTE.muted);
+    if (divRel >= 5) {
+      const aCodex = Math.max(0, Number(sm.activeByEngine?.codex || 0));
+      const aAgy = Math.max(0, Number(sm.activeByEngine?.agy || 0));
+      pairRow('sm-active-cdx', col1X, y + 3, col1W, '  codex', aCodex, aCodex > 0 ? PALETTE.green : PALETTE.muted);
+      pairRow('sm-active-agy', col2X, y + 3, col2W, 'agy', aAgy, aAgy > 0 ? (PALETTE.light || PALETTE.amber) : PALETTE.muted);
+    }
+  }
+
+  const baseY = y + divRel + 1;
+  pairRow('sm-allow', col1X, baseY, col1W, 'с доступом', sm.totalAllowed);
+  pairRow('sm-adm', col1X, baseY + 1, col1W, 'админы', sm.totalAdmins);
+  pairRow('sm-exec', col1X, baseY + 2, col1W, 'exec', sm.totalExec);
+  pairRow('sm-lim', col2X, baseY, col2W, 'лимиты', sm.totalLimited);
+  pairRow('sm-sess', col2X, baseY + 1, col2W, 'диалоги', sm.totalSessions);
+  pairRow('sm-tok', col2X, baseY + 2, col2W, 'токены', formatTokens(sm.totalTokens));
 }
 
-function buildSettingsIsland(items, x, y, w, h, refresh) {
+function formatShortDate(ts) {
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return '';
+  return (
+    String(d.getDate()).padStart(2, '0') +
+    '.' +
+    String(d.getMonth() + 1).padStart(2, '0')
+  );
+}
+
+function buildNodeLimitChart(items, x, y, w, plotRows, node, history, legendRight) {
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const WINDOW_MS = 14 * DAY_MS;
+  const MAX_INTERP_GAP_MS = 36 * 60 * 60 * 1000;
+  const divRel = plotRows + 2;
+  const divY = y + divRel;
+
+  const engineColors = {
+    codex: PALETTE.green,
+    agy: PALETTE.light || PALETTE.amber,
+  };
+  const engines = (node?.engines?.length ? node.engines : ['codex', 'agy'])
+    .filter(e => e === 'codex' || e === 'agy');
+
+  // Colored legend in top border
+  const legendRuns = [];
+  const compactLegend = w < 62;
+  engines.forEach((eng, idx) => {
+    const pts = history?.engines?.[eng] || [];
+    const last = pts.length ? pts[pts.length - 1] : null;
+    const pctText = last ? `${Math.round(last.pct)}%` : '—';
+    const nameText = compactLegend && eng === 'codex' ? 'cdx' : eng;
+    if (idx > 0) legendRuns.push({ text: '  ', color: PALETTE.muted });
+    legendRuns.push(
+      { text: '● ' + nameText + ' ', color: engineColors[eng] || PALETTE.foreground },
+      { text: pctText, color: last ? PALETTE.foreground : PALETTE.dim },
+    );
+  });
+  const legendWidth = legendRuns.reduce((sum, r) => sum + textWidth(r.text), 0);
+  if (legendWidth > 0 && legendRight - legendWidth >= x + 22) {
+    items.push({
+      id: 'cfg-chart-legend',
+      type: 'rich',
+      x: legendRight - legendWidth,
+      y,
+      width: legendWidth,
+      bg: PALETTE.background,
+      runs: legendRuns,
+    });
+  }
+
+  // Fixed Y-axis (100%..0%) + vertical rule + junction on divider
+  const yLabels = plotRows === 5
+    ? ['100%', ' 75%', ' 50%', ' 25%', '  0%']
+    : ['100%', ' 50%', '  0%'];
+  for (let r = 0; r < plotRows; r++) {
+    items.push(caption('cfg-y-' + r, x + 2, y + 1 + r, 4, yLabels[r], PALETTE.muted));
+    items.push({ id: 'cfg-ya-' + r, type: 'text', x: x + 6, y: y + 1 + r, width: 1, text: '│', color: PALETTE.line });
+  }
+  items.push(
+    { id: 'cfg-ya-date', type: 'text', x: x + 6, y: y + 1 + plotRows, width: 1, text: '│', color: PALETTE.line },
+    { id: 'cfg-ya-join', type: 'text', x: x + 6, y: divY, width: 1, text: '┴', color: PALETTE.muted },
+  );
+
+  // Scrollable 2-week plot (horizontal scrollbar sits directly on divY)
+  const plotX = x + 7;
+  const plotW = Math.max(8, w - 8);
+  const colMs = WINDOW_MS / plotW;
+  const now = Number(history?.now || Date.now());
+  const oldestTs = Number(history?.oldestTs || now);
+  const spanMs = Math.max(28 * DAY_MS, (now - oldestTs) + 2 * DAY_MS);
+  const contentCols = Math.max(plotW + 1, Math.ceil(spanMs / colMs));
+  const startTs = now - contentCols * colMs;
+
+  desiredChartScrollKey = `${node?.id || state.tab || ''}:${plotW}:${contentCols}`;
+
+  const engGrids = {};
+  let hasAnyData = false;
+  for (const eng of engines) {
+    const rawPts = Array.isArray(history?.engines?.[eng]) ? history.engines[eng] : [];
+    const colVals = new Array(contentCols).fill(null);
+    for (const pt of rawPts) {
+      const ts = Number(pt?.ts || 0);
+      const pct = Number(pt?.pct);
+      if (!Number.isFinite(ts) || !Number.isFinite(pct)) continue;
+      const col = Math.floor((ts - startTs) / colMs);
+      if (col < 0 || col >= contentCols) continue;
+      colVals[col] = Math.max(0, Math.min(100, pct));
+      hasAnyData = true;
+    }
+    // Linearly bridge gaps <= 36h so consecutive samples form crisp curves
+    let lastIdx = -1;
+    for (let c = 0; c < contentCols; c++) {
+      if (colVals[c] === null) continue;
+      if (lastIdx >= 0 && c - lastIdx > 1 && (c - lastIdx) * colMs <= MAX_INTERP_GAP_MS) {
+        const v0 = colVals[lastIdx];
+        const v1 = colVals[c];
+        for (let k = lastIdx + 1; k < c; k++) {
+          const frac = (k - lastIdx) / (c - lastIdx);
+          colVals[k] = v0 + (v1 - v0) * frac;
+        }
+      }
+      lastIdx = c;
+    }
+
+    const rowIdx = colVals.map((v) =>
+      v === null ? null : Math.max(0, Math.min(plotRows - 1, Math.round(((100 - v) / 100) * (plotRows - 1))))
+    );
+    const grid = Array.from({ length: plotRows }, () => new Array(contentCols).fill(''));
+    let prevR = null;
+    for (let c = 0; c < contentCols; c++) {
+      const r = rowIdx[c];
+      if (r === null) {
+        prevR = null;
+        continue;
+      }
+      const hasNext = c + 1 < contentCols && rowIdx[c + 1] !== null;
+      if (prevR === null) {
+        grid[r][c] = hasNext ? '─' : '●';
+      } else if (r === prevR) {
+        grid[r][c] = '─';
+      } else if (r > prevR) {
+        grid[prevR][c] = '╮';
+        for (let k = prevR + 1; k < r; k++) grid[k][c] = '│';
+        grid[r][c] = '╰';
+      } else {
+        grid[prevR][c] = '╯';
+        for (let k = r + 1; k < prevR; k++) grid[k][c] = '│';
+        grid[r][c] = '╭';
+      }
+      prevR = r;
+    }
+    engGrids[eng] = grid;
+  }
+
+  const chartItems = [];
+  for (let r = 0; r < plotRows; r++) {
+    const runs = [];
+    let curText = '';
+    let curColor = null;
+    let curAlpha = 1;
+    const flush = () => {
+      if (!curText) return;
+      runs.push(curAlpha < 1 ? { text: curText, color: curColor, alpha: curAlpha } : { text: curText, color: curColor });
+      curText = '';
+    };
+    for (let c = 0; c < contentCols; c++) {
+      const hits = [];
+      for (const eng of engines) {
+        const g = engGrids[eng]?.[r]?.[c];
+        if (g) hits.push({ eng, g });
+      }
+      let glyph = '┄';
+      let color = PALETTE.line;
+      let alpha = 0.24;
+      if (hits.length === 1) {
+        glyph = hits[0].g;
+        color = engineColors[hits[0].eng] || PALETTE.foreground;
+        alpha = 1;
+      } else if (hits.length > 1) {
+        const pick = hits[c % hits.length];
+        glyph = pick.g;
+        color = engineColors[pick.eng] || PALETTE.foreground;
+        alpha = 1;
+      }
+      if (color !== curColor || alpha !== curAlpha) {
+        flush();
+        curColor = color;
+        curAlpha = alpha;
+      }
+      curText += glyph;
+    }
+    flush();
+    chartItems.push({ id: 'ch-r-' + r, type: 'rich', x: 0, y: r, width: contentCols, runs });
+  }
+
+  if (!hasAnyData) {
+    const msg = 'ожидание данных о лимитах…';
+    const msgW = Math.min(plotW - 2, textWidth(msg));
+    const msgX = Math.max(0, contentCols - plotW + Math.floor((plotW - msgW) / 2));
+    chartItems.push({
+      id: 'ch-empty',
+      type: 'text',
+      x: msgX,
+      y: Math.floor(plotRows / 2),
+      width: msgW,
+      text: fitText(msg, msgW, true),
+      color: PALETTE.muted,
+      bg: PALETTE.background,
+    });
+  }
+
+  // Date ticks aligned to right edge (latest 2 weeks)
+  const dateChars = new Array(contentCols).fill(' ');
+  const tickStep = Math.max(10, Math.floor(plotW / 4));
+  for (let c = contentCols - 5; c >= 0; c -= tickStep) {
+    const label = formatShortDate(startTs + (c + 2.5) * colMs);
+    for (let k = 0; k < label.length && c + k < contentCols; k++) {
+      dateChars[c + k] = label[k];
+    }
+  }
+  chartItems.push({
+    id: 'ch-dates',
+    type: 'text',
+    x: 0,
+    y: plotRows,
+    width: contentCols,
+    text: dateChars.join(''),
+    color: PALETTE.muted,
+  });
+
+  items.push({
+    id: 'scroll-node-chart',
+    type: 'scroll',
+    axis: 'x',
+    x: plotX,
+    y: y + 1,
+    width: plotW,
+    height: plotRows + 2,
+    contentCols,
+    label: 'график недельных лимитов',
+    items: chartItems,
+  });
+}
+
+function buildSettingsIsland(items, x, y, w, h, refresh, plotRows = 5) {
   const inner = Math.max(8, w - 4);
   const ix = x + 2;
 
   if (!state.tab && state.me.admin) {
-    items.push({ id: 'box-config', type: 'box', x, y, width: w, height: h, title: 'настройка · CORE', color: PALETTE.muted });
+    items.push({
+      id: 'box-config',
+      type: 'box',
+      x,
+      y,
+      width: w,
+      height: h,
+      title: 'настройка · CORE',
+      color: PALETTE.muted,
+      dividers: [2],
+    });
     const addText = w < 44 ? '[+ контакт]' : '[+ добавить контакт]';
     items.push(action('cfg-add-user', ix, y + 1, addText, addContact, { color: PALETTE.positive, label: 'добавить контакт' }));
     const tokText = w < 54 ? '[мой токен]' : '[выдать токен админа]';
@@ -1787,8 +2076,8 @@ function buildSettingsIsland(items, x, y, w, h, refresh) {
         { text: baseNode.name ? `${baseNode.name} · ${baseNode.id}` : baseNode.id, color: PALETTE.foreground },
       );
     }
-    items.push({ id: 'cfg-core-nodes', type: 'rich', x: ix, y: y + 2, width: inner, runs });
-    items.push(caption('cfg-core-hint', ix, y + 3, inner, 'доступ к движкам настраивается во вкладках нод', PALETTE.muted));
+    items.push({ id: 'cfg-core-nodes', type: 'rich', x: ix, y: y + 3, width: inner, runs });
+    items.push(caption('cfg-core-hint', ix, y + 4, inner, 'доступ к движкам настраивается во вкладках нод', PALETTE.muted));
     return;
   }
 
@@ -1797,7 +2086,9 @@ function buildSettingsIsland(items, x, y, w, h, refresh) {
   const node = m?.node || cachedNode;
   const nodeName = node ? (node.name ? node.name + ' · ' + node.id : node.id) : (state.tab || 'нода');
   const nodeStatus = node ? (node.online ? ' · в сети' : ' · не в сети') : '';
-  const titleMaxW = Math.max(8, w - (state.me.admin ? 6 : 18));
+  const divRel = plotRows + 2;
+  const settingsY = y + divRel + 1;
+  const titleMaxW = Math.max(8, Math.min(34, w - (state.me.admin ? 6 : 18)));
   items.push({
     id: 'box-config',
     type: 'box',
@@ -1807,10 +2098,17 @@ function buildSettingsIsland(items, x, y, w, h, refresh) {
     height: h,
     title: fitText('настройка · ' + nodeName + nodeStatus, titleMaxW, true),
     color: PALETTE.muted,
+    dividers: [divRel],
   });
-  if (!state.me.admin) rightActions(items, x + w - 2, y, [refresh]);
+  let legendRight = x + w - 2;
+  if (!state.me.admin) {
+    legendRight = rightActions(items, x + w - 2, y, [refresh]) - 2;
+  }
+
+  buildNodeLimitChart(items, x, y, w, plotRows, node, m?.limitHistory, legendRight);
+
   if (!m?.node) {
-    items.push(caption('cfg-status', ix, y + 2, inner,
+    items.push(caption('cfg-status', ix, settingsY + 1, inner,
       m?.error || (state.tab ? 'загрузка…' : 'нет нод в управлении'),
       m?.error ? PALETTE.amber : PALETTE.muted));
     return;
@@ -1822,12 +2120,12 @@ function buildSettingsIsland(items, x, y, w, h, refresh) {
     const saveText = w < 44 ? '[ок]' : '[сохранить]';
     const saveX = ix + 9;
     items.push(
-      caption('cfg-name-lbl', ix, y + 1, 3, 'имя'),
+      caption('cfg-name-lbl', ix, settingsY, 3, 'имя'),
       {
         id: 'node-name',
         type: 'input',
         x: ix + 4,
-        y: y + 1,
+        y: settingsY,
         width: 4,
         value,
         maxLength: 3,
@@ -1837,14 +2135,14 @@ function buildSettingsIsland(items, x, y, w, h, refresh) {
         onSubmit: save,
         onInput: v => { m.draftName = v; m.nameSaved = false; m.nameError = ''; draw(); },
       },
-      action('name-save', saveX, y + 1, saveText, save, {
+      action('name-save', saveX, settingsY, saveText, save, {
         color: PALETTE.positive,
         disabled: m.busy || !value || value === node.name,
       }),
     );
     let leftUsed = saveX + textWidth(saveText);
     if (node.name && leftUsed + 8 <= x + w - 2) {
-      items.push(action('name-reset', leftUsed + 1, y + 1, '[сброс]',
+      items.push(action('name-reset', leftUsed + 1, settingsY, '[сброс]',
         () => changeAccess(m, { action: 'rename', name: null }),
         { disabled: m.busy, label: 'вернуть ' + node.id }));
       leftUsed += 8;
@@ -1854,19 +2152,19 @@ function buildSettingsIsland(items, x, y, w, h, refresh) {
     const delText = leftUsed + 2 + textWidth(delFull) <= x + w - 2 ? delFull : delShort;
     const delW = textWidth(delText);
     if (leftUsed + 2 + delW <= x + w - 2) {
-      items.push(action('access-delegate', x + w - 2 - delW, y + 1, delText,
+      items.push(action('access-delegate', x + w - 2 - delW, settingsY, delText,
         () => changeAccess(m, { action: 'delegate', enabled: !node.delegated }),
         { color: node.delegated ? PALETTE.positive : PALETTE.muted, disabled: m.busy }));
     }
   } else {
-    items.push(caption('cfg-owner', ix, y + 1, inner, 'владелец: ' + node.owner, PALETTE.muted));
+    items.push(caption('cfg-owner', ix, settingsY, inner, 'владелец: ' + node.owner, PALETTE.muted));
   }
 
   if (node.limits && node.engines?.length) {
     const tight = w < 46;
     let ex = ix;
     if (!tight) {
-      items.push(caption('cfg-lim-lbl', ix, y + 2, 6, 'агенты', PALETTE.muted));
+      items.push(caption('cfg-lim-lbl', ix, settingsY + 1, 6, 'агенты', PALETTE.muted));
       ex = ix + 8;
     }
     for (const engine of node.engines) {
@@ -1879,9 +2177,9 @@ function buildSettingsIsland(items, x, y, w, h, refresh) {
       const engW = textWidth(engLabel);
       const btnW = textWidth(spacedBtn);
       if (ex + engW + 1 + btnW > x + w - 2) break;
-      items.push(caption('cfg-eng-' + engine, ex, y + 2, engW, engLabel, PALETTE.foreground));
+      items.push(caption('cfg-eng-' + engine, ex, settingsY + 1, engW, engLabel, PALETTE.foreground));
       ex += engW + 1;
-      items.push(action('limit-' + engine, ex, y + 2, spacedBtn, () => {
+      items.push(action('limit-' + engine, ex, settingsY + 1, spacedBtn, () => {
         state.modal = {
           kind: 'limit',
           panel: m,
@@ -1894,23 +2192,23 @@ function buildSettingsIsland(items, x, y, w, h, refresh) {
       ex += btnW + (tight ? 2 : 3);
     }
     if (node.fixedAgy && node.engines.includes('agy') && ex < x + w - 10) {
-      items.push(caption('cfg-legacy-lim', ex, y + 2, x + w - 2 - ex, 'agy ≤ ' + node.fixedAgy, PALETTE.amber));
+      items.push(caption('cfg-legacy-lim', ex, settingsY + 1, x + w - 2 - ex, 'agy ≤ ' + node.fixedAgy, PALETTE.amber));
     }
   } else {
-    items.push(caption('cfg-no-eng', ix, y + 2, inner, 'нет активных движков', PALETTE.muted));
+    items.push(caption('cfg-no-eng', ix, settingsY + 1, inner, 'нет активных движков', PALETTE.muted));
   }
 
   if (m.nameError) {
-    items.push(caption('cfg-hint', ix, y + 3, inner, m.nameError, PALETTE.amber));
+    items.push(caption('cfg-hint', ix, settingsY + 2, inner, m.nameError, PALETTE.amber));
   } else if (m.nameSaved) {
-    items.push(caption('cfg-hint', ix, y + 3, inner, node.name ? 'имя сохранено' : 'имя сброшено', PALETTE.positive));
+    items.push(caption('cfg-hint', ix, settingsY + 2, inner, node.name ? 'имя сохранено' : 'имя сброшено', PALETTE.positive));
   } else {
     const hint = node.upgrade ? 'для гостей обнови docker'
       : node.ownerOnly ? 'гостям нужен bubblewrap'
       : !node.online ? 'нода не в сети'
       : node.delegated ? 'доступом управляют владелец и админы'
       : 'только владелец меняет доступ';
-    items.push(caption('cfg-hint', ix, y + 3, inner, hint, node.ownerOnly || node.upgrade ? PALETTE.amber : PALETTE.muted));
+    items.push(caption('cfg-hint', ix, settingsY + 2, inner, hint, node.ownerOnly || node.upgrade ? PALETTE.amber : PALETTE.muted));
   }
 }
 
@@ -2039,12 +2337,20 @@ function buildChromeTabs(items, tabTopY, boxTopY) {
 function buildMainItems() {
   const { cols, rows } = state;
   const items = [];
+  desiredChartScrollKey = '';
   buildHeaderBar(items);
 
-  const gapY = rows >= 28 ? 1 : 0;
+  const isCore = !state.tab && state.me.admin;
+  const showNodeChart = !isCore && Boolean(state.tab);
+  const gapY = rows >= 30 ? 1 : 0;
   const topY = 1 + gapY;
-  const islandH = 5;
-  const refresh = action('btn-ref', 0, 0, cols < 40 ? '[↻]' : '[обновить]', loadUsers, {
+  const plotRows = rows >= 32 ? 5 : 3;
+  const nodeDivRel = plotRows + 2;
+  const coreIslandH = 7;
+  const nodeIslandH = nodeDivRel + 5;
+  const islandH = showNodeChart ? nodeIslandH : coreIslandH;
+  const divRel = showNodeChart ? nodeDivRel : 2;
+  const refresh = action('btn-ref', 0, 0, cols < 40 ? '[↻]' : '[обновить]', () => loadUsers(true), {
     label: 'обновить',
     disabled: state.loading,
   });
@@ -2056,23 +2362,22 @@ function buildMainItems() {
       const gapX = cols >= 96 ? 2 : 1;
       const cfgX = sumW + gapX;
       const cfgW = cols - cfgX;
-      buildSummaryIsland(items, 0, topY, sumW, islandH, refresh);
-      buildSettingsIsland(items, cfgX, topY, cfgW, islandH, refresh);
+      buildSummaryIsland(items, 0, topY, sumW, islandH, refresh, divRel);
+      buildSettingsIsland(items, cfgX, topY, cfgW, islandH, refresh, plotRows);
       afterTopY = topY + islandH + gapY;
     } else {
-      buildSummaryIsland(items, 0, topY, cols, islandH, refresh);
-      buildSettingsIsland(items, 0, topY + islandH, cols, islandH, refresh);
-      afterTopY = topY + islandH * 2 + gapY;
+      buildSummaryIsland(items, 0, topY, cols, coreIslandH, refresh, 2);
+      buildSettingsIsland(items, 0, topY + coreIslandH, cols, islandH, refresh, plotRows);
+      afterTopY = topY + coreIslandH + islandH + gapY;
     }
   } else {
-    buildSettingsIsland(items, 0, topY, cols, islandH, refresh);
+    buildSettingsIsland(items, 0, topY, cols, islandH, refresh, plotRows);
     afterTopY = topY + islandH + gapY;
   }
 
   const tabTopY = afterTopY;
   const boxTopY = tabTopY + 2;
   const bottom = rows - 2;
-  const isCore = !state.tab && state.me.admin;
   const narrowToolbar = cols < 64;
   const div1 = narrowToolbar ? 3 : 2;
   const headerY = isCore ? boxTopY + div1 + 1 : boxTopY + 1;
@@ -2140,6 +2445,10 @@ function draw() {
       : buildLoginItems();
   styleActions(items);
   frame.render(items);
+  if (desiredChartScrollKey && desiredChartScrollKey !== lastChartScrollKey) {
+    lastChartScrollKey = desiredChartScrollKey;
+    frame.scrollToEndX?.('scroll-node-chart');
+  }
 }
 
 window.addEventListener('keydown', (e) => {

@@ -1,4 +1,5 @@
 import { createNodeRegistry } from "./node-registry.mjs";
+import { createNodeLimitHistory } from "./node-limit-history.mjs";
 import crypto from "node:crypto";
 import dns from "node:dns";
 import fs from "node:fs";
@@ -262,6 +263,10 @@ export function createChatApiServer({
   const nodes = createNodeRegistry({ codexEngine, agyEngine, adminService, db: db.rawDb, config: nodeConfig, baseOwner,
     onTitle: (session, title) => orchestratorRef?.handleSuggestedTitle(session.owner, session.key, title),
   });
+  const nodeLimitHistory = createNodeLimitHistory({ db: db.rawDb, nodes, clock });
+  if (!customCodexEngine && !customAgyEngine) {
+    nodeLimitHistory.startScheduler();
+  }
   let serverRef = null;
   function getLocalPcApiUrl() {
     const addr = serverRef?.address?.();
@@ -555,6 +560,8 @@ export function createChatApiServer({
           authenticateInternalKeyOnly,
           authenticateApi,
           adminService,
+          chatOrchestrator,
+          nodeLimitHistory,
           botToken,
           fetchImpl,
           resolveOwnerUsername,
@@ -625,6 +632,7 @@ export function createChatApiServer({
           pilotCache,
           pcApprovals,
           chatOrchestrator,
+          nodeLimitHistory,
           resolveOwnerUsername,
         })
       ) {
@@ -818,6 +826,7 @@ export function createChatApiServer({
     consoles.shutdown();
     safeRestart.dispose();
     telegramPoller.stop?.();
+    nodeLimitHistory.stopScheduler?.();
     chatOrchestrator.queuedTurns.stop();
     nodes.close();
     codexEngine.shutdownAll?.();
@@ -827,7 +836,7 @@ export function createChatApiServer({
   };
   server.on("close", shutdown);
 
-  return { server, nodes, db, eventBus, chatOrchestrator, userLimits, pluginsRegistry, clientsRegistry, pcWorkspaceProxy, telegramPoller, safeRestart, shutdown };
+  return { server, nodes, nodeLimitHistory, db, eventBus, chatOrchestrator, userLimits, pluginsRegistry, clientsRegistry, pcWorkspaceProxy, telegramPoller, safeRestart, shutdown };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -355,7 +355,7 @@ export async function handleDeviceAndMetaRoutes({
   pilotCache,
   pcApprovals,
   chatOrchestrator = null,
-  pluginLlm = defaultPluginLlm,
+  pluginLlm = defaultPluginLlm, nodeLimitHistory = null,
   resolveOwnerUsername,
 }) {
   if (req.method === "POST" && pathname.startsWith("/app/api/pc-approvals/")) {
@@ -532,6 +532,7 @@ export async function handleDeviceAndMetaRoutes({
         return { enabled: false, ok: false, updatedAt: Date.now(), providers: [] };
       }
       const r = await nodes.resolve({ owner, nodeId, engine: "codex" }).getRateLimits({ force: refresh });
+      nodeLimitHistory?.record(nodeId, "codex", r);
       return { enabled: true, ...r };
     };
 
@@ -540,6 +541,7 @@ export async function handleDeviceAndMetaRoutes({
         return { enabled: false, ok: false, updatedAt: Date.now(), items: [] };
       }
       const r = await nodes.resolve({ owner, nodeId, engine: "agy" }).getRateLimits({ force: refresh });
+      nodeLimitHistory?.record(nodeId, "agy", r);
       return { enabled: true, ...r };
     };
 

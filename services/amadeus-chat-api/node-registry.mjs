@@ -89,8 +89,28 @@ export function createNodeRegistry({ codexEngine, agyEngine, adminService, confi
     const route = routes.get(nodeId);
     return route.local ? route.local[engine] : remoteEngine(route.link, engine, owner);
   }
+  function listOnlineRoutes() {
+    const out = [];
+    for (const [id, route] of routes.entries()) {
+      if (route.local) {
+        out.push({ id, engines: [...route.engines] });
+      } else if (route.link) {
+        out.push({ id, engines: [...(route.link.available || route.engines)] });
+      }
+    }
+    return out;
+  }
+  function engineForLimits(nodeId, engine) {
+    const route = routes.get(String(nodeId || ""));
+    if (!route) return null;
+    if (route.local) return route.engines.includes(engine) ? route.local[engine] || null : null;
+    if (route.link && (route.link.available || route.engines).includes(engine)) {
+      return remoteEngine(route.link, engine, null);
+    }
+    return null;
+  }
   return {
-    listener, lookup, resolve, enrollment, access,
+    listener, lookup, resolve, enrollment, access, listOnlineRoutes, engineForLimits,
     agyCeiling(id) {
       const engine = id === "nd1" ? agyEngine : routes.get(id)?.link;
       if (engine?.flexibleAgy) return Infinity;
