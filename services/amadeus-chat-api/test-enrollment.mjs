@@ -361,6 +361,18 @@ test("admin tabs keep engine grants out of Core and support node-only managers",
       assert.ok(defModal.items.some(i => i.id === "cd-quota"));
       state.modal = null;
       state.tab = node.id;
+      // Delegate button combines label and status without redundant bottom hint
+      if (cols >= 108) {
+        const delItems = allItems(buildMainItems());
+        assert.equal(delItems.find(i => i.id === "cfg-del-lbl")?.text, "управление");
+        assert.equal(delItems.find(i => i.id === "access-delegate")?.text, "[только владелец]");
+        assert.equal(delItems.find(i => i.id === "cfg-hint"), undefined);
+        state.panel.node = { ...state.panel.node, delegated: true };
+        const delOnItems = allItems(buildMainItems());
+        assert.equal(delOnItems.find(i => i.id === "access-delegate")?.text, "[владелец и админы]");
+        assert.equal(delOnItems.find(i => i.id === "cfg-hint"), undefined);
+        state.panel.node = { ...state.panel.node, delegated: false };
+      }
     }
     state.me.admin = false;
     const items = buildMainItems();

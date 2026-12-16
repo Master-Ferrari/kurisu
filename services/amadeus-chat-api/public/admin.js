@@ -2537,14 +2537,32 @@ function buildSettingsIsland(items, x, y, w, h, refresh, plotRows = 5) {
       }, { disabled: m.busy, label: 'изменить имя ноды' }),
     );
     const leftUsed = editX + textWidth(editText);
-    const delFull = (node.delegated ? '[● ' : '[○ ') + 'управление админами]';
-    const delShort = (node.delegated ? '[● ' : '[○ ') + 'админы]';
-    const delText = leftUsed + 2 + textWidth(delFull) <= x + w - 2 ? delFull : delShort;
-    const delW = textWidth(delText);
-    if (leftUsed + 2 + delW <= x + w - 2) {
-      items.push(action('access-delegate', x + w - 2 - delW, settingsY, delText,
-        () => changeAccess(m, { action: 'delegate', enabled: !node.delegated }),
-        { color: node.delegated ? PALETTE.positive : PALETTE.muted, disabled: m.busy }));
+    const delValFull = node.delegated ? '[владелец и админы]' : '[только владелец]';
+    const delValShort = node.delegated ? '[+ админы]' : '[владелец]';
+    const delLbl = 'управление';
+    const delLblW = textWidth(delLbl);
+    const rightEdge = x + w - 2;
+    const avail = rightEdge - leftUsed - 2;
+    const delBtnOpts = {
+      color: node.delegated ? PALETTE.positive : PALETTE.muted,
+      disabled: m.busy,
+      label: node.delegated ? 'управление: владелец и админы' : 'управление: только владелец',
+    };
+    if (avail >= delLblW + 1 + textWidth(delValFull)) {
+      const btnW = textWidth(delValFull);
+      const btnX = rightEdge - btnW;
+      items.push(
+        caption('cfg-del-lbl', btnX - 1 - delLblW, settingsY, delLblW, delLbl, PALETTE.muted),
+        action('access-delegate', btnX, settingsY, delValFull,
+          () => changeAccess(m, { action: 'delegate', enabled: !node.delegated }), delBtnOpts),
+      );
+    } else {
+      const delText = avail >= textWidth(delValFull) ? delValFull : delValShort;
+      const delW = textWidth(delText);
+      if (avail >= delW) {
+        items.push(action('access-delegate', rightEdge - delW, settingsY, delText,
+          () => changeAccess(m, { action: 'delegate', enabled: !node.delegated }), delBtnOpts));
+      }
     }
   } else {
     items.push(caption('cfg-owner', ix, settingsY, inner, 'владелец: ' + node.owner, PALETTE.muted));
@@ -2611,18 +2629,20 @@ function buildSettingsIsland(items, x, y, w, h, refresh, plotRows = 5) {
     }
   }
 
-  if (m.nameError) {
-    items.push(caption('cfg-hint', ix, settingsY + 3, inner, m.nameError, PALETTE.amber));
-  } else if (m.nameSaved) {
-    items.push(caption('cfg-hint', ix, settingsY + 3, inner, node.name ? 'имя сохранено' : 'имя сброшено', PALETTE.positive));
-  } else {
-    const hint = node.upgrade ? 'для гостей обнови docker'
-      : node.ownerOnly ? 'гостям нужен bubblewrap'
-      : !node.online ? 'нода не в сети'
-      : node.delegated ? 'доступом управляют владелец и админы'
-      : 'только владелец меняет доступ';
-    items.push(caption('cfg-hint', ix, settingsY + 3, inner, hint, node.ownerOnly || node.upgrade ? PALETTE.amber : PALETTE.muted));
+  const hint = getNodeHint(m, node);
+  if (hint) {
+    items.push(caption('cfg-hint', ix, settingsY + 3, inner, hint.text, hint.color));
   }
+}
+
+function getNodeHint(m, node) {
+  if (!m || !node) return null;
+  if (m.nameError) return { text: m.nameError, color: PALETTE.amber };
+  if (m.nameSaved) return { text: node.name ? 'имя сохранено' : 'имя сброшено', color: PALETTE.positive };
+  if (node.upgrade) return { text: 'для гостей обнови docker', color: PALETTE.amber };
+  if (node.ownerOnly) return { text: 'гостям нужен bubblewrap', color: PALETTE.amber };
+  if (!node.online) return { text: 'нода не в сети', color: PALETTE.muted };
+  return null;
 }
 
 function buildChromeTabs(items, tabTopY, boxTopY) {
@@ -2762,7 +2782,8 @@ function buildMainItems() {
   const plotRows = rows >= (stacked ? 38 : 32) ? 5 : 3;
   const nodeDivRel = plotRows + 2;
   const coreIslandH = 7;
-  const nodeIslandH = nodeDivRel + 6;
+  const activeNodeHint = showNodeChart ? getNodeHint(state.panel, state.panel?.node) : null;
+  const nodeIslandH = nodeDivRel + (activeNodeHint ? 6 : 5);
   const islandH = showNodeChart ? nodeIslandH : coreIslandH;
   const divRel = showNodeChart ? nodeDivRel : 2;
   const bottomBlockH = stacked ? coreIslandH + islandH : islandH;
