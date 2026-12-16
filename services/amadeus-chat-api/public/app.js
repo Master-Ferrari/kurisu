@@ -125,7 +125,7 @@ import { createClientsStore } from './modules/clients-store.js?v=1.0.1';
 import { loadNodeLimits } from './modules/limits.js?v=1.0.1';
 import { formatSubagentsBarRuns } from './modules/subagents-modal.js?v=1.0.2';
 import { createClientLogs } from './modules/client-logs.js';
-import { createPluginRuntime } from './modules/plugin-runtime.js?v=manifest1';
+import { createPluginRuntime } from './modules/plugin-runtime.js?v=agents1';
 import {
   pluginAccessOverlay,
   pluginInstallOverlay,
@@ -2544,6 +2544,16 @@ function buildHighlightedRuns(text, needleLower, baseColor, bg) {
   return runs.length ? runs : [{ text: s, color: baseColor, ...(bg ? { bg } : {}) }];
 }
 
+function sessionHasQuestion(s) {
+  if (!s?.key) return false;
+  return (
+    hasSessionPcApproval(s.key) ||
+    Boolean(s.pendingQuestion?.questions?.length) ||
+    (s.key === state.activeKey && Boolean(state.pendingQuestion?.questions?.length)) ||
+    [...panes.values()].some((p) => p.activeKey === s.key && Boolean(p.pendingQuestion?.questions?.length))
+  );
+}
+
 function buildSessionItems(innerW) {
   const items = [];
   let y = 0;
@@ -2704,11 +2714,6 @@ function buildSessionItems(innerW) {
     [...panes.values()].filter((p) => p.rightView === 'chat' && p.activeKey).map((p) => p.activeKey)
   );
   if (state.rightView === 'chat' && state.activeKey) openPaneKeys.add(state.activeKey);
-  const sessionHasQuestion = (s) =>
-    hasSessionPcApproval(s.key) ||
-    Boolean(s.pendingQuestion?.questions?.length) ||
-    (s.key === state.activeKey && Boolean(state.pendingQuestion?.questions?.length)) ||
-    [...panes.values()].some((p) => p.activeKey === s.key && Boolean(p.pendingQuestion?.questions?.length));
   const isHotBranchChild = (child) =>
     openPaneKeys.has(child.key) ||
     Boolean(child.pinned) ||
@@ -5435,31 +5440,37 @@ function drawCore(reason = 'sync') {
 
 function runIndicatorTick(scopes) {
   const span = perfTracer.begin('indicatorTick');
-  const res = applyIndicatorTick({
-    scopes,
-    state,
-    panes,
-    frame,
-    paneView,
-    PALETTE,
-    BRAILLE_SPINNER,
-    TYPING_DOTS,
-    speechPlayer,
-    isSessionWorking,
-    sessionHasQuestion,
-    sessionIndicator,
-    branchDrag,
-    sampleAudioEq,
-    formatElapsed,
-    formatElapsedCompact,
-    formatHeaderContext,
-    headerContext,
-    activeSession,
-    isSelfChatActive,
-    editingLayout,
-    textWidth,
-    wrapWords,
-  });
+  let res;
+  try {
+    res = applyIndicatorTick({
+      scopes,
+      state,
+      panes,
+      frame,
+      paneView,
+      PALETTE,
+      BRAILLE_SPINNER,
+      TYPING_DOTS,
+      speechPlayer,
+      isSessionWorking,
+      sessionHasQuestion,
+      sessionIndicator,
+      branchDrag,
+      sampleAudioEq,
+      formatElapsed,
+      formatElapsedCompact,
+      formatHeaderContext,
+      headerContext,
+      activeSession,
+      isSelfChatActive,
+      editingLayout,
+      textWidth,
+      wrapWords,
+    });
+  } catch (err) {
+    console.error('[amadeus indicator tick]', err);
+    res = { changed: false, fallback: 'content' };
+  }
   const ms = perfTracer.end(span, { changed: res.changed ? 1 : 0, fallback: res.fallback ? 1 : 0 });
   if (res.fallback) {
     perfTracer.counters.indicatorFallbacks += 1;
