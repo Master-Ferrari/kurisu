@@ -116,6 +116,10 @@ export async function handleAdminRoutes({
     }
     if (req.method === "POST" && pathname === "/admin/api/users/upsert") {
       const body = await readJsonBody(req);
+      if (adminService.baseOwner && (body?.agy !== undefined || body?.codex !== undefined)) {
+        sendJson(res, 403, { error: "доступ к движкам меняется на вкладке ноды" });
+        return true;
+      }
       const before = adminService.getAllowList();
       const data = await adminService.addOrUpdateUser(owner, body);
       for (const id of before) if (!nodes.access.active(id)) nodes.enrollment.suspend(id);

@@ -102,6 +102,7 @@ export async function serveNode(socket, { id, engines, userBase, titles, closed,
   });
   proxy.listen(0, "127.0.0.1");
   await once(proxy, "listening");
-  await link.call("hello", { id, shared, engines: Object.keys(engines), capacity: engines.agy?.maxConcurrency });
+  await link.call("hello", { id, shared, engines: Object.keys(engines), capacity: engines.agy?.maxConcurrency,
+    flexibleAgy: engines.agy?.flexibleAgy === true });
   return link;
 }

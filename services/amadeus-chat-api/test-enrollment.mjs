@@ -1,3 +1,7 @@
+import vm from "node:vm";
+import { textWidth, fitText } from "./public/framemono/grid.js";
+import { createTurnPool, hasRoom } from "./turn-pool.mjs";
+import { AgyProcessQueue } from "./agy-process-queue.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { once } from "node:events";
@@ -75,6 +79,11 @@ test("admin invitations, HTTPS bridge via relay, persistence, revocation and acc
   await access(otherAdmin, baseGrant, 403);
   await request(otherAdmin, "/admin/api/users/upsert", { id: guest, codex: true }, 403);
   await request(otherAdmin, "/admin/api/tokens/issue", { id: admin }, 403);
+  const limit = { action: "limit", id: "nd1", engine: "codex", personal: 2, shared: 0 };
+  await request(admin, "/admin/api/users/upsert", { id: guest, codex: true }, 403);
+  await access(otherAdmin, limit, 403);
+  for (const personal of [-1, 0, 1.5, "2", 100, null]) await access(admin, { ...limit, personal }, 400);
+  assert.deepEqual((await access(admin, limit)).node.limits, { agy: { personal: 1, shared: 3 }, codex: { personal: 2, shared: 0 } });
   await access(admin, baseGrant);
   assert.deepEqual(app.nodes.lookup(guest, "nd1").engines, ["codex"]);
   await access(admin, { action: "delegate", id: "nd1", enabled: true });
@@ -149,7 +158,12 @@ test("admin invitations, HTTPS bridge via relay, persistence, revocation and acc
   const route = { owner: guest, nodeId: "nd2", engine: "agy" };
   assert.ok(app.nodes.resolve(route));
   assert.throws(() => app.nodes.resolve({ ...route, engine: "codex" }), /недоступен/);
+  const remoteLimit = { ...limit, id: "nd2", engine: "agy", personal: 0, shared: 2 };
+  await access(admin, remoteLimit, 403);
   await access(owner, delegate);
+  await access(admin, remoteLimit);
+  assert.deepEqual((await access(owner, { action: "get", id: "nd2" })).node.limits.agy, { personal: 0, shared: 2 });
+  assert.deepEqual((await access(admin, { action: "get", id: "nd1" })).node.limits.agy, { personal: 1, shared: 3 });
   await access(admin, { ...delegate, enabled: false }, 403);
   await rename(admin, "nd2", "sky", 403);
   await rename(guest, "nd2", "sky", 403);
@@ -167,6 +181,7 @@ test("admin invitations, HTTPS bridge via relay, persistence, revocation and acc
   await access(admin, grant, 403);
   await access(owner, grant);
   await request(owner, "/admin/auth/request-code", { target: "@host" });
+  await access(admin, remoteLimit, 403);
   await manage("revoke", "nd2");
   await request(owner, "/admin/auth/verify-code", { target: "@host", code: loginCode }, 403);
   assert.equal((await panel("check")).status, 403);
@@ -196,6 +211,8 @@ test("admin invitations, HTTPS bridge via relay, persistence, revocation and acc
   app.shutdown();
   app.server.close();
   app = createChatApiServer(opts);
+  assert.deepEqual({ ...app.nodes.access.concurrency("nd1", "codex") }, { personal: 2, shared: 0 });
+  assert.equal(app.nodes.access.panel(admin, { ...limit, personal: null, shared: null }).node.limits.codex, null);
   assert.throws(() => app.nodes.lookup(owner, "nd2"));
   assert.equal(app.nodes.lookup(owner, "nd4").online, false);
   assert.equal(app.nodes.lookup(guest, "nd4").name, "лёд");
@@ -207,4 +224,85 @@ test("admin invitations, HTTPS bridge via relay, persistence, revocation and acc
   app.nodes.enrollment.revokeOwner(owner);
   assert.equal(app.nodes.access.canManage(otherAdmin, "nd4"), false);
   assert.throws(() => app.nodes.lookup(owner, "nd4"));
+});
+
+test("personal slots, shared overflow, cancellation and live node limits", async () => {
+  const limits = { personal: 1, shared: 3 };
+  const pool = createTurnPool((s, running) => hasRoom(s, running, limits));
+  const session = (key, owner = "a", nodeId = "nd1", engine = "agy") => ({ key, owner, nodeId, engine });
+  const first = pool.claim(session(1));
+  for (const key of [2, 3, 4]) assert.ok(pool.claim(session(key)));
+  assert.equal(pool.claim(session(5)), null);
+  const cancel = new AbortController();
+  const waiting = pool.reserve(session(5), cancel.signal, () => assert.fail("cancelled"));
+  assert.ok(pool.claim(session(6, "b")));
+  assert.equal(pool.claim(session(7, "b")), null);
+  assert.ok(pool.claim(session(8, "a", "nd2")));
+  assert.ok(pool.claim(session(9, "a", "nd1", "codex")));
+  cancel.abort();
+  await assert.rejects(waiting, { name: "AbortError" });
+  const starts = [];
+  const more = key => pool.reserve(session(key), new AbortController().signal, () => starts.push(key));
+  const p = more(10);
+  limits.shared = 2;
+  first();
+  await Promise.resolve();
+  assert.deepEqual(starts, []);
+  limits.shared = 3;
+  pool.dispatch();
+  await p;
+  assert.deepEqual(starts, [10]);
+});
+
+test("Core reservations can run five concurrent AGY slots with distinct locks", { timeout: 5000 }, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-slots-"));
+  const queue = new AgyProcessQueue(path.join(dir, "lock"), 3);
+  const ready = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  t.after(async () => {
+    finish.resolve();
+    await queue.shutdown();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  let count = 0;
+  const jobs = Array.from({ length: 5 }, (_, i) => queue.submit(() => {
+    if (++count === 5) ready.resolve();
+    return finish.promise;
+  }, null, "k" + i, true));
+  await ready.promise;
+  assert.equal(fs.readdirSync(dir).length, 5);
+  finish.resolve();
+  await Promise.all(jobs);
+});
+
+test("admin tabs keep engine grants out of Core and support node-only managers", () => {
+  const source = fs.readFileSync(new URL("./public/admin.js", import.meta.url), "utf8");
+  const context = {
+    textWidth, fitText, CELL_W: 10, CELL_H: 15, FONT_SIZE: 14, DEFAULT_FONT_SIZE: 14, FONT_SIZES: [14],
+    MONO_FONTS: [{}], THEMES: [{ palette: { green: "green" } }],
+    FONT_FAMILY_PREF_KEY: "", FONT_SIZE_PREF_KEY: "", THEME_PREF_KEY: "",
+    FrameMono: class { mount() { return this; } render() {} },
+    document: { documentElement: { style: { setProperty() {} } }, querySelector() {} },
+    location: { pathname: "/admin" },
+    window: { innerWidth: 1500, innerHeight: 700, addEventListener() {} },
+  };
+  const { state, buildMainItems } = vm.runInNewContext(
+    source.slice(source.indexOf("function loadAdminPref"), source.lastIndexOf("init();")) + "({ state, buildMainItems })", context);
+  const node = { id: "nd1", owner: "a", mine: true, engines: ["agy", "codex"],
+    limits: { agy: { personal: 1, shared: 3 }, codex: null } };
+  for (const cols of [30, 36, 60, 90, 154]) {
+    Object.assign(state, { cols, rows: 22, me: { admin: true, owner: "a" }, authed: true, authChecking: false,
+      users: [{ id: "a", allowed: true }], managed: [node], tab: null, modal: null });
+    const core = buildMainItems();
+    assert.ok(core.some(i => i.id === "tab-core"));
+    assert.doesNotMatch(JSON.stringify(core), /agy|cdx|codex/);
+    state.tab = node.id;
+    state.panel = { node, users: [{ id: "b", engines: ["agy"] }] };
+    state.me.admin = false;
+    const items = buildMainItems();
+    assert.ok(!items.some(i => i.id === "tab-core"));
+    assert.ok(items.find(i => i.id === "access-rows").items.some(i => i.id === "grant-agy-b"));
+    items.find(i => i.id === "limit-codex").onActivate();
+    assert.ok(buildMainItems().at(-1).items.some(i => i.id === "limit-save"));
+  }
 });

@@ -2,10 +2,9 @@ import crypto from "node:crypto";
 
 // Pending messages are separate from searchable chat history. Each ticket owns
 // one place in the engine FIFO and can only be reassigned within its own chat.
-export function createQueuedTurns({ db, engine, start, describe, notify, shouldReserve = () => true }) {
+export function createQueuedTurns({ db, reserve, start, describe, notify }) {
   const sql = db.rawDb;
   const waiting = new Map();
-  const directChains = new Map();
   const insert = sql.prepare("INSERT INTO queued_turns(id, session_key, payload, created_at) VALUES (?, ?, ?, ?)");
   const remove = sql.prepare("DELETE FROM queued_turns WHERE id = ?");
   const move = sql.prepare("UPDATE queued_turns SET position = ? WHERE id = ?");
@@ -101,26 +100,7 @@ export function createQueuedTurns({ db, engine, start, describe, notify, shouldR
       notify(r.request);
     };
 
-    if (shouldReserve(record.request) && engine?.reserveTurn) {
-      engine.reserveTurn(ticket.controller, (reservation) => claimAndStart(reservation), record.request.sessionKey)
-        .catch(handleScheduleError);
-      return;
-    }
-
-    // Non-reserved engines (e.g. Codex turns persisted while draining): serialize per sessionKey.
-    const sk = record.request.sessionKey;
-    const prev = directChains.get(sk) || Promise.resolve();
-    const run = prev
-      .catch(() => {})
-      .then(async () => {
-        const done = claimAndStart(null);
-        if (done) await Promise.resolve(done).catch(() => {});
-      })
-      .catch(handleScheduleError)
-      .finally(() => {
-        if (directChains.get(sk) === run) directChains.delete(sk);
-      });
-    directChains.set(sk, run);
+    reserve(record.request, ticket.controller, claimAndStart).catch(handleScheduleError);
   }
 
   function enqueue(request) {

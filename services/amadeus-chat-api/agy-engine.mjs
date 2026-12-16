@@ -861,7 +861,7 @@ export function createAgyEngine({
     try {
       if (reservation) return await executeTurn(reservation.slot, options);
       options.onStatus?.("ожидание очереди agy…");
-      return await queue.submit(slot => executeTurn(slot, options), controller.signal, key);
+      return await queue.submit(slot => executeTurn(slot, options), controller.signal, key, options.poolReserved === true);
     } catch (err) {
       if (!controller.signal.aborted) throw err;
       return { status: "aborted", text: "", engineThreadId: options.session.engineThreadId || "",
@@ -1180,14 +1180,15 @@ export function createAgyEngine({
   return {
     name: "agy",
     maxConcurrency: queue.paths.length,
+    flexibleAgy: true,
     pauseWatchdog(sessionKey) {
       activeTurns.get(String(sessionKey))?.pauseWatchdog?.();
     },
     resumeWatchdog(sessionKey) {
       activeTurns.get(String(sessionKey))?.resumeWatchdog?.();
     },
-    reserveTurn(controller, work, sessionKey) {
-      return queue.submit(slot => work({ slot, controller }), controller.signal, sessionKey);
+    reserveTurn(controller, work, sessionKey, poolReserved = false) {
+      return queue.submit(slot => work({ slot, controller }), controller.signal, sessionKey, poolReserved);
     },
     isAvailable,
     listModels,

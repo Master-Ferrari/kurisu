@@ -1,3 +1,4 @@
+import { createTurnPool, hasRoom } from "./turn-pool.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -512,14 +513,29 @@ export function createChatOrchestrator(opts) {
     return { text: request.text, files, attachments: files };
   }
 
+  function available(session, running) {
+    const limits = opts.nodes?.access?.concurrency(session.nodeId, session.engine);
+    const ceiling = session.engine === "agy"
+      ? opts.nodes?.agyCeiling?.(session.nodeId) ?? (agyEngine?.reserveTurn ? agyEngine.maxConcurrency || 1 : Infinity)
+      : Infinity;
+    return hasRoom(session, running, limits, ceiling);
+  }
+  const pool = createTurnPool(available);
+  opts.nodes?.access?.onLimitChange(pool.dispatch);
+
   const queuedTurns = createQueuedTurns({
     db,
-    engine: agyEngine,
     start: beginTurn,
     describe: describeQueued,
-    shouldReserve: (req) => {
-      const route = db.getSession(req.sessionKey, req.owner);
-      return route?.nodeId === "nd1" && route.engine === "agy" && Boolean(agyEngine?.reserveTurn);
+    async reserve(req, controller, start) {
+      const session = db.getSession(req.sessionKey, req.owner);
+      if (!session) throw new Error("сессия не найдена");
+      return pool.reserve(session, controller.signal, () => {
+        if (session.nodeId === "nd1" && session.engine === "agy" && agyEngine?.reserveTurn) {
+          return agyEngine.reserveTurn(controller, start, session.key, true);
+        }
+        return Promise.resolve().then(() => start(null));
+      });
     },
     notify: ({ owner, sessionKey }) => eventBus.broadcast(owner, "sessions", { action: "queue_changed", sessionKey }),
   });
@@ -538,7 +554,20 @@ export function createChatOrchestrator(opts) {
     const shouldQueueForAgy = isAgy && session.nodeId === "nd1" && Boolean(agyEngine.reserveTurn);
 
     if (!shouldQueueForDrain && !shouldQueueForAgy) {
-      return beginTurn(request);
+      if (activeRuns.has(session.key)) {
+        throw Object.assign(new Error("В этом диалоге уже выполняется ход"), { status: 409 });
+      }
+      const release = pool.claim(session);
+      if (release) {
+        try {
+          const started = beginTurn(request);
+          started.completionPromise.then(release, release);
+          return started;
+        } catch (error) {
+          release();
+          throw error;
+        }
+      }
     }
 
     if (shouldQueueForDrain && request.origin?.source === "agent" && request.waitForReply) {
@@ -552,7 +581,7 @@ export function createChatOrchestrator(opts) {
       if (queuedTurns.list(session.key, owner).length) {
         throw Object.assign(new Error("в диалоге есть сообщения в очереди"), { status: 409 });
       }
-      return beginTurn(request);
+      if (activeRuns.has(session.key)) throw Object.assign(new Error("диалог занят"), { status: 409 });
     }
     if (!shouldQueueForDrain && request.origin?.source !== "web" && activeRuns.has(session.key)) {
       throw Object.assign(new Error("В этом диалоге уже выполняется ход"), { status: 409 });
@@ -833,6 +862,7 @@ export function createChatOrchestrator(opts) {
 
           liveRun.restartingMcp = false;
           const passResult = await engine.runTurn({
+          poolReserved: session.engine === "agy",
           session,
           text: nextText,
           compact,
@@ -1231,27 +1261,11 @@ export function createChatOrchestrator(opts) {
     return false;
   }
 
-  function getAgyConcurrencyLimit() {
-    if (!agyEngine?.reserveTurn) return Infinity;
-    const cap = Number(agyEngine.maxConcurrency);
-    return Number.isFinite(cap) && cap > 0 ? Math.floor(cap) : 1;
-  }
-
-  function wouldDeadlockAgySlots(callerKey, targetSession) {
-    if (targetSession?.engine !== "agy") return false;
-    if (activeRuns.has(targetSession.key)) return false;
-    const cap = targetSession.nodeId === "nd1" ? getAgyConcurrencyLimit() : getEngine(targetSession).maxConcurrency;
-    if (!Number.isFinite(cap)) return false;
-    const blockedAgy = new Set();
-    for (const [waiterKey, targets] of waitEdges.entries()) {
-      if (targets.size > 0 && activeRuns.get(waiterKey)?.engine === "agy" && activeRuns.get(waiterKey).nodeId === targetSession.nodeId) {
-        blockedAgy.add(waiterKey);
-      }
-    }
-    if (callerKey && activeRuns.get(callerKey)?.engine === "agy" && activeRuns.get(callerKey).nodeId === targetSession.nodeId) {
-      blockedAgy.add(callerKey);
-    }
-    return blockedAgy.size >= cap;
+  function wouldDeadlockSlots(callerKey, targetSession) {
+    if (!targetSession || activeRuns.has(targetSession.key)) return false;
+    const blocked = [...activeRuns.values()].filter(run =>
+      run.sessionKey === callerKey || waitEdges.get(run.sessionKey)?.size);
+    return !available(targetSession, blocked);
   }
 
   function addWaitEdge(callerKey, targetKey) {
@@ -1308,12 +1322,12 @@ export function createChatOrchestrator(opts) {
       return { ok: true, waited: false, completed: true, result: null };
     }
 
-    if (wouldDeadlockAgySlots(cleanCaller, targetSession)) {
+    if (wouldDeadlockSlots(cleanCaller, targetSession)) {
       return {
         ok: false,
         deadlockRisk: true,
         error:
-          "Все параллельные слоты AGY заняты ожидающими диалогами — синхронное ожидание приведёт к взаимоблокировке.",
+          "Все параллельные слоты движка заняты ожидающими диалогами — синхронное ожидание приведёт к взаимоблокировке.",
       };
     }
 
@@ -1404,12 +1418,12 @@ export function createChatOrchestrator(opts) {
           if (!nextPromise || nextPromise === prevPromise) break;
           if (!active) {
             const freshSess = db.getSession(targetKey, ownerStr);
-            if (wouldDeadlockAgySlots(cleanCaller, freshSess)) {
+            if (wouldDeadlockSlots(cleanCaller, freshSess)) {
               return {
                 ok: false,
                 deadlockRisk: true,
                 error:
-                  "Все параллельные слоты AGY заняты ожидающими диалогами — синхронное ожидание приведёт к взаимоблокировке.",
+                  "Все параллельные слоты движка заняты ожидающими диалогами — синхронное ожидание приведёт к взаимоблокировке.",
               };
             }
           }

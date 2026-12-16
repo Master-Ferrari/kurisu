@@ -7,6 +7,10 @@ function fail(status, message) { throw Object.assign(new Error(message), { statu
 export function createNodeAccess({ db, routes, adminService, baseOwner }) {
   if (baseOwner && !isValidOwner(baseOwner)) throw new Error("invalid AMADEUS_BASE_NODE_OWNER");
   db.exec(`
+    CREATE TABLE IF NOT EXISTS node_concurrency (
+      node TEXT NOT NULL, engine TEXT NOT NULL, personal INTEGER NOT NULL, shared INTEGER NOT NULL,
+      PRIMARY KEY(node, engine)
+    );
     CREATE TABLE IF NOT EXISTS node_names (
       node TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE
     );
@@ -58,15 +62,25 @@ export function createNodeAccess({ db, routes, adminService, baseOwner }) {
     if (id === "nd1") return engine === "agy" ? adminService.hasAgyAccess(account) : adminService.hasCodexAccess(account);
     return !!granted.get(id, account, engine);
   }
+  const readLimit = db.prepare("SELECT personal, shared FROM node_concurrency WHERE node=? AND engine=?");
+  const listeners = new Set();
+  function concurrency(id, engine) {
+    return readLimit.get(id, engine) ?? (engine === "agy" ? { personal: 1, shared: 3 } : null);
+  }
+  function onLimitChange(callback) {
+    listeners.add(callback);
+  }
   function describe(actor, id) {
     const route = routes.get(id);
     const owner = holder(id);
     return { id, name: nameOf(id), owner, mine: actor === owner, delegated: !!delegated.get(id, owner),
       online: !!(route.local || route.link), engines: route.engines,
+      limits: Object.fromEntries(route.engines.map(engine => [engine, concurrency(id, engine)])),
+      fixedAgy: route.link && !route.link.flexibleAgy ? route.link.capacity : undefined,
       upgrade: !!(route.holder && route.link?.legacy),
       ownerOnly: !!(route.holder && route.link && !route.link.shared) };
   }
-  function panel(actor, { action, id, target, engine, enabled, name }) {
+  function panel(actor, { action, id, target, engine, enabled, name, personal, shared }) {
     if (!active(actor)) fail(403, "нет доступа");
     if (action === "list") {
       return { nodes: [...routes.keys()].filter(key => canManage(actor, key)).map(key => describe(actor, key)) };
@@ -81,6 +95,19 @@ export function createNodeAccess({ db, routes, adminService, baseOwner }) {
       if (typeof enabled !== "boolean") fail(400, "неверное значение");
       if (enabled) db.prepare("INSERT OR REPLACE INTO node_delegates VALUES (?,?)").run(id, owner);
       else db.prepare("DELETE FROM node_delegates WHERE node=?").run(id);
+    } else if (action === "limit") {
+      if (!["agy", "codex"].includes(engine) || !routes.get(id).engines.includes(engine)) {
+        fail(400, "движок недоступен");
+      }
+      if (engine === "codex" && personal === null && shared === null) {
+        db.prepare("DELETE FROM node_concurrency WHERE node=? AND engine=?").run(id, engine);
+      } else {
+        if (![personal, shared].every(n => Number.isInteger(n) && n >= 0 && n <= 99) || personal + shared === 0) {
+          fail(400, "укажи от 0 до 99 мест в каждом поле и хотя бы одно место в сумме");
+        }
+        db.prepare("INSERT OR REPLACE INTO node_concurrency VALUES (?,?,?,?)").run(id, engine, personal, shared);
+      }
+      for (const listener of listeners) listener();
     } else if (action === "grant") {
       if (typeof target !== "string" || !active(target) || target === owner ||
           typeof enabled !== "boolean" || !["codex","agy"].includes(engine)) fail(400, "неверный доступ");
@@ -98,6 +125,7 @@ export function createNodeAccess({ db, routes, adminService, baseOwner }) {
   }
   function forgetNode(id) {
     clearName.run(id);
+    db.prepare("DELETE FROM node_concurrency WHERE node=?").run(id);
     db.prepare("DELETE FROM node_grants WHERE node=?").run(id);
     db.prepare("DELETE FROM node_delegates WHERE node=?").run(id);
   }
@@ -105,5 +133,5 @@ export function createNodeAccess({ db, routes, adminService, baseOwner }) {
     db.prepare("DELETE FROM node_grants WHERE account=?").run(id);
     db.prepare("DELETE FROM node_delegates WHERE owner=?").run(id);
   }
-  return { owns, panel, nameOf, permits, active, holder, canManage, forgetNode, forgetAccount };
+  return { concurrency, onLimitChange, owns, panel, nameOf, permits, active, holder, canManage, forgetNode, forgetAccount };
 }

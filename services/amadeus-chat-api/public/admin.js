@@ -60,6 +60,8 @@ const state = {
   me: null,
   users: [],
   managed: [],
+  tab: null,
+  panel: null,
   summary: { totalAllowed: 0, totalAdmins: 0, totalExec: 0, totalTokens: 0, totalMessages: 0, totalSessions: 0 },
   sortBy: 'active', // 'active' | 'tokens' | 'rights'
   filterBy: 'all',
@@ -163,12 +165,16 @@ async function loadUsers() {
   try {
     const me = await api('/admin/api/check');
     const limited = !me.admin && me.nodeOwner;
-    const data = limited ? await accessApi({ action: 'list' }) : await api('/admin/api/users');
-    state.managed = data.nodes || [];
+    const [data, managed] = await Promise.all([
+      limited ? {} : api('/admin/api/users'), accessApi({ action: 'list' }),
+    ]);
+    state.managed = managed.nodes || [];
     state.authed = true;
     state.me = { ...me, ...data.me };
     state.users = data.users || [];
     state.summary = data.summary || state.summary;
+    const current = state.managed.find(n => n.id === state.tab);
+    await selectTab(current?.id ?? (limited ? state.managed[0]?.id : null));
     state.loginError = '';
   } catch (err) {
     if (err.status === 401 || err.status === 403) {
@@ -325,6 +331,7 @@ async function logout() {
   state.filterBy = 'all';
   state.me = null;
   state.managed = [];
+  state.tab = state.panel = null;
   state.modal = null;
   draw();
 }
@@ -669,87 +676,87 @@ function accessApi(body) {
   return api('/admin/api/node-access', { method: 'POST', body: JSON.stringify(body) });
 }
 
-async function openManaged() {
-  if (state.me?.manageBase === undefined) {
-    state.modal = { kind: 'node-owners' };
-    draw();
-    return;
-  }
-  const m = state.modal = { kind: 'managed', nodes: [], busy: true };
+async function selectTab(id) {
+  state.tab = id;
+  state.panel = null;
+  state.modal = null;
   draw();
+  if (!id) return;
+  const panel = state.panel = { id };
   try {
-    const { nodes } = await accessApi({ action: 'list' });
-    if (state.modal === m) m.nodes = nodes;
-  } catch (err) {
-    if (state.modal === m) { state.modal = null; showNotice(err.message); }
-  } finally {
-    m.busy = false;
-    draw();
+    const data = await accessApi({ action: 'get', id });
+    if (state.panel === panel) Object.assign(panel, data);
+  } catch (error) {
+    if (state.panel === panel) panel.error = error.message;
+  }
+  draw();
+}
+
+function buildTabs(items) {
+  const tabs = state.managed.map(n => ({ id: n.id, title: n.name || n.id }));
+  if (state.me.admin) tabs.unshift({ id: null, title: 'CORE' });
+  const pages = [[]];
+  let used = 0;
+  for (const tab of tabs) {
+    const width = textWidth(tab.title) + 3;
+    if (used + width > visibleColumns() - 10) {
+      pages.push([]);
+      used = 0;
+    }
+    pages.at(-1).push(tab);
+    used += width;
+  }
+  const current = Math.max(0, pages.findIndex(page => page.some(t => t.id === state.tab)));
+  let x = 1;
+  if (pages.length > 1) {
+    items.push(action('tabs-prev', x, 1, '[←]', () => selectTab(pages[current - 1][0].id), { disabled: !current }));
+    items.push(action('tabs-next', visibleColumns() - 4, 1, '[→]', () => selectTab(pages[current + 1][0].id),
+      { disabled: current === pages.length - 1 }));
+    x += 4;
+  }
+  for (const { id, title } of pages[current]) {
+    items.push(action('tab-' + (id || 'core'), x, 1, '[' + title + ']', () => selectTab(id),
+      { color: id === state.tab ? PALETTE.positive : PALETTE.muted }));
+    x += textWidth(title) + 3;
   }
 }
 
-function accessList(nodes, w, height) {
-  const items = [];
-  nodes.forEach(({ id, name, mine, online, engines, owner }, y) => {
-    items.push(action('manage-' + id, 1, y, '[' + (name || id) + ']', () => openAccess(id), { color: PALETTE.positive }));
-    const desc = [online ? 'в сети' : 'не в сети', engines.map(e => e === 'codex' ? 'cdx' : e).join(' ')];
-    if (name) desc.unshift(id);
-    if (state.me.admin) desc.push(mine ? 'моя' : owner);
-    const x = Math.max(9, (name || id).length + 4);
-    items.push(caption('desc-' + id, x, y, w - x - 4, desc.join(' · '), PALETTE.foreground));
-  });
-  return { id: 'managed-list', type: 'scroll', x: 1, y: 3, width: w - 1, height,
-    label: 'управление доступом', contentRows: nodes.length, items };
-}
-
-function managedModal(m) {
-  const w = nodeWindowWidth(56);
-  const h = Math.min(state.rows - 3, Math.max(8, m.nodes.length + 6));
+function limitModal(m) {
+  const w = nodeWindowWidth(46);
+  const h = 12;
+  const close = () => { state.modal = null; draw(); };
+  const save = async unlimited => {
+    if (m.panel !== state.panel || m.panel.busy) return;
+    const personal = unlimited ? null : Number(m.personal);
+    const shared = unlimited ? null : Number(m.shared);
+    if (!unlimited && (![m.personal, m.shared].every(v => /^\d{1,2}$/.test(v)) || !(personal + shared))) {
+      m.error = 'нужно хотя бы одно место';
+      draw();
+      return;
+    }
+    if (await changeAccess(m.panel, { action: 'limit', engine: m.engine, personal, shared }) && state.modal === m) close();
+  };
   const items = [
-    { id: 'managed-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'ноды', color: PALETTE.muted },
-    modalCloseBtn('managed-close', w),
-    caption('managed-hint', 2, 1, w - 4, m.busy ? 'загрузка…' : m.nodes.length ? 'выбери ноду для настройки доступа' : 'нет нод в управлении'),
-    accessList(m.nodes, w, h - 5),
+    { id: 'limit-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'агенты · ' + m.engine, color: PALETTE.muted },
+    modalCloseBtn('limit-close', w),
+    caption('limit-hint', 2, 1, w - 4, 'одновременно · от 0 до 99'),
+    caption('limit-personal', 2, 3, w - 9, 'каждому пользователю'),
+    caption('limit-shared', 2, 5, w - 9, 'общий пул на ноде'),
+    caption('limit-error', 2, 7, w - 4, m.error || '', PALETTE.amber),
+    action('limit-save', w - 13, 9, '[сохранить]', () => save(false), { disabled: m.panel.busy, color: PALETTE.positive }),
   ];
-  rightActions(items, w - 2, h - 1, [
-    action('managed-register', 0, 0, '[регистрация нод]', () => { state.modal = { kind: 'node-owners' }; draw(); }),
-  ]);
+  if (m.engine === 'codex') items.push(action('limit-off', 2, 9, '[без лимита]', () => save(true), { disabled: m.panel.busy }));
+  ['personal', 'shared'].forEach((key, i) => items.push({
+    id: 'limit-input-' + key, type: 'input', x: w - 6, y: 3 + i * 2, width: 3, maxLength: 2,
+    label: i ? 'общий пул' : 'каждому', value: m[key], onInput: value => { m[key] = value; }, onSubmit: () => save(false),
+  }));
   return { id: 'modal-overlay', type: 'overlay', scrimTopRows: 1, width: w, height: h,
     x: Math.floor((state.cols - w) / 2), y: Math.floor((state.rows - h) / 2),
-    label: 'ноды', items, onDismiss: () => { state.modal = null; draw(); } };
-}
-
-function buildOwnerItems() {
-  const { cols, rows, managed } = state;
-  const w = Math.min(58, cols);
-  const h = Math.min(rows - 4, Math.max(7, managed.length + 5));
-  const x = Math.floor((cols - w) / 2);
-  const items = [
-    caption('owner-heading', x, 0, w - 10, 'Kurisu · мои ноды', PALETTE.foreground),
-    action('tb-out', x + w - 8, 0, '[выйти]', logout),
-    { id: 'owner-box', type: 'box', x, y: 2, width: w, height: h, title: 'доступ', color: PALETTE.muted },
-    caption('owner-hint', x + 2, 3, w - 4, 'выбери ноду для настройки доступа'),
-    { ...accessList(managed, w, h - 4), x: x + 1, y: 5 },
-    caption('owner-notice', x, h + 3, w, state.notice, PALETTE.amber),
-  ];
-  rightActions(items, x + w - 2, 2, [action('btn-ref', 0, 0, '[обновить]', loadUsers, { disabled: state.loading })]);
-  const overlay = buildModalOverlay();
-  if (overlay) items.push(overlay);
-  return items;
-}
-
-async function openAccess(id) {
-  const parent = state.modal;
-  try {
-    const result = await accessApi({ action: 'get', id });
-    if (!state.authed || state.modal !== parent) return;
-    state.modal = { kind: 'access', ...result };
-    draw();
-  } catch (err) { showNotice(err.message); }
+    label: 'параллельные агенты', items, onDismiss: close };
 }
 
 async function changeAccess(m, change) {
-  if (m.busy || state.modal !== m) return;
+  if (m.busy || state.panel !== m) return;
   m.busy = true;
   draw();
   try {
@@ -762,32 +769,33 @@ async function changeAccess(m, change) {
       m.nameError = '';
       m.nameSaved = true;
     }
-    if (state.modal === m) Object.assign(m, result);
-    if (state.authed && state.me?.admin && m.node.id === 'nd1' && change.action === 'grant') await loadUsers();
+    if (state.panel === m) Object.assign(m, result);
+    return true;
   } catch (err) {
-    if (state.modal !== m) return;
-    if (err.status === 403) { state.modal = null; await loadUsers(); }
+    if (state.panel !== m) return;
+    if (err.status === 403) { state.panel = state.modal = null; await loadUsers(); }
     else if (change.action === 'rename') {
       m.nameError = err.message;
       return;
     }
-    showNotice(err.message);
+    if (state.modal?.kind === 'limit') state.modal.error = err.message;
+    else showNotice(err.message);
   } finally {
     m.busy = false;
     draw();
   }
 }
 
-function accessModal(m) {
+function accessItems(m) {
   const { node, users } = m;
-  const w = nodeWindowWidth(60);
+  const w = nodeWindowWidth(76);
   const offset = node.mine ? 2 : 0;
-  const h = Math.min(state.rows - 2, users.length + 9 + offset);
+  const header = 4 + offset + (node.limits ? 2 + node.engines.length + Number(!!node.fixedAgy && node.engines.includes('agy')) : 0);
+  const h = state.rows - 4;
   const title = node.name ? node.name + ' · ' + node.id : node.id;
   const items = [
-    { id: 'access-box', type: 'box', x: 0, y: 0, width: w, height: h, title: title + ' · доступ', color: PALETTE.muted, dividers: [5 + offset] },
-    modalCloseBtn('access-close', w),
-    caption('access-name', 2, 4 + offset, w - 15, 'аккаунт'),
+    { id: 'access-box', type: 'box', x: 0, y: 0, width: w, height: h, title: title + (node.online ? ' · в сети' : ' · не в сети'), color: PALETTE.muted, dividers: [header + 1] },
+    caption('access-name', 2, header, w - 15, 'аккаунт'),
   ];
   if (node.mine) {
     const value = m.draftName ?? node.name ?? '';
@@ -816,10 +824,27 @@ function accessModal(m) {
     !node.online ? 'нода не в сети' :
     node.delegated ? 'доступом управляют владелец и админы' : 'только владелец меняет доступ';
   items.push(caption('access-hint', 2, 2 + offset, w - 4, hint, node.ownerOnly ? PALETTE.amber : PALETTE.muted));
+  if (node.limits) {
+    items.push(caption('limit-title', 2, 4 + offset, w - 4, 'агенты · каждому + общие', PALETTE.foreground));
+    node.engines.forEach((engine, index) => {
+      const limit = node.limits[engine];
+      const y = 5 + offset + index;
+      items.push(caption('engine-' + engine, 2, y, 6, engine));
+      items.push(action('limit-' + engine, 9, y, limit ? '[' + limit.personal + ' + ' + limit.shared + ']' : '[без лимита]', () => {
+        state.modal = { kind: 'limit', panel: m, engine,
+          personal: String(limit?.personal ?? 1), shared: String(limit?.shared ?? 3) };
+        draw();
+      }, { color: PALETTE.positive, disabled: m.busy }));
+    });
+    if (node.fixedAgy && node.engines.includes('agy')) {
+      items.push(caption('legacy-limit', 2, 5 + offset + node.engines.length, w - 4,
+        'до обновления agy ≤ ' + node.fixedAgy, PALETTE.amber));
+    }
+  }
   const rows = [];
   const engines = ['codex', 'agy'].filter(e => node.engines.includes(e) || users.some(u => u.engines.includes(e)));
   const start = w - 2 - engines.length * 5;
-  engines.forEach((engine, i) => items.push(caption('access-' + engine, start + 5 * i, 4 + offset, 3, engine === 'codex' ? 'cdx' : 'agy')));
+  engines.forEach((engine, i) => items.push(caption('access-' + engine, start + 5 * i, header, 3, engine === 'codex' ? 'cdx' : 'agy')));
   users.forEach((user, y) => {
     const owner = user.id === node.owner;
     const name = user.username ? user.username + ' · ' + user.id : user.id;
@@ -834,16 +859,10 @@ function accessModal(m) {
         }));
     });
   });
-  items.push({ id: 'access-rows', type: 'scroll', x: 1, y: 6 + offset, width: w - 1, height: h - 7 - offset,
+  items.push({ id: 'access-rows', type: 'scroll', x: 1, y: header + 2, width: w - 1, height: h - header - 3,
     label: 'доступ к движкам', contentRows: users.length, items: rows });
-  rightActions(items, w - 2, h - 1, [action('access-back', 0, 0, '[назад]', () => {
-    state.modal = null;
-    if (state.me.admin) openManaged();
-    else loadUsers();
-  })]);
-  return { id: 'modal-overlay', type: 'overlay', scrimTopRows: 1, width: w, height: h,
-    x: Math.floor((state.cols - w) / 2), y: Math.floor((state.rows - h) / 2),
-    label: 'доступ к движкам', items, onDismiss: () => { state.modal = null; draw(); } };
+  const x = Math.floor((state.cols - w) / 2);
+  return items.map(item => ({ ...item, x: item.x + x, y: item.y + 3 }));
 }
 
 function nodeOwnersModal(m) {
@@ -925,10 +944,7 @@ function nodeModal(m) {
     page.forEach(({ id, name, online, paired, base }, i) => {
       const status = online ? 'в сети' : paired ? 'не в сети' : 'ожидает';
       label('nd-' + id, 4 + i, (name ? name + ' · ' : '') + id + ' · ' + status, online ? PALETTE.positive : PALETTE.muted, inner - 10);
-      if (base) {
-        if (state.me.manageBase) button('nd-base-access', w - 11, 4 + i, '[доступ]', () => openAccess(id));
-        return;
-      }
+      if (base) return;
       button('nd-drop-' + id, w - 13, 4 + i, m.confirm === id ? '[точно?]' : '[отозвать]', () => {
         if (m.confirm === id) return nodeAction(m, 'revoke', { id });
         m.confirm = id;
@@ -948,8 +964,7 @@ function buildModalOverlay() {
   const m = state.modal;
   if (!m) return null;
 
-  if (m.kind === 'managed') return managedModal(m);
-  if (m.kind === 'access') return accessModal(m);
+  if (m.kind === 'limit') return limitModal(m);
   if (m.kind === 'node-owners') return nodeOwnersModal(m);
   if (m.kind === 'nodes') return nodeModal(m);
   if (m.kind === 'issued-token' && m.token) {
@@ -1344,16 +1359,13 @@ const rights = {
   allow: { key: 'allowed', title: 'доступ', label: 'доступ к Amadeus' },
   adm: { key: 'admin', title: 'админ', label: 'права администратора' },
   exec: { key: 'exec', title: 'exec', label: 'команды на ВМ' },
-  codex: { key: 'codex', title: 'cdx', label: 'codex' },
-  agy: { key: 'agy', title: 'agy', label: 'antigravity' },
 };
 
 function rightButton(u, name, x, y, full = false) {
   const { key, label } = rights[name];
   const me = state.me?.owner === u.id;
-  const value = key === 'codex' ? u.codex !== false : Boolean(u[key]);
-  const baseLocked = ['codex', 'agy'].includes(name) && (state.me?.manageBase === false || state.me?.baseOwner === u.id);
-  const disabled = name === 'allow' ? me : !u.allowed || baseLocked || (name === 'adm' && me);
+  const value = Boolean(u[key]);
+  const disabled = name === 'allow' ? me : !u.allowed || (name === 'adm' && me);
   const on = u.allowed && value;
   const toggle = () => {
     const payload = { id: u.id, [key]: !value };
@@ -1485,31 +1497,41 @@ function buildMainItems() {
   if (end > textWidth(brand + me) + 5) items.push(caption('tb-me', end - 2 - textWidth(me), 0, textWidth(me), me));
 
   const refresh = action('btn-ref', 0, 0, narrow ? '[↻]' : '[обновить]', loadUsers, { label: 'обновить', disabled: state.loading });
+  buildTabs(items);
+  if (state.tab || !state.me.admin) {
+    rightActions(items, cols - 2, 2, [refresh]);
+    if (state.panel?.node) items.push(...accessItems(state.panel));
+    else items.push(caption('tab-status', 1, 4, cols - 2, state.panel?.error || (state.tab ? 'загрузка…' : 'нет нод в управлении')));
+    items.push(caption('tab-notice', 1, rows - 1, cols - 2, state.notice || '', PALETTE.amber));
+    const overlay = buildModalOverlay();
+    if (overlay) items.push(overlay);
+    return items;
+  }
   const metrics = [
     ['с доступом', sm.totalAllowed], ['админы', sm.totalAdmins], ['exec', sm.totalExec],
-    ['лимиты', sm.totalLimited], ['codex', sm.totalCodex], ['agy', sm.totalAgy],
+    ['лимиты', sm.totalLimited],
     ['диалоги', sm.totalSessions], ['токены', formatTokens(sm.totalTokens)],
   ];
-  const count = cols < 40 ? 2 : cols < 60 ? 3 : cols < 86 ? 5 : 8;
+  const count = cols < 40 ? 2 : cols < 60 ? 3 : cols < 86 ? 5 : 6;
   const stats = [...metrics.slice(0, count - 1), metrics.at(-1)];
-  items.push({ id: 'box-top', type: 'box', x: 0, y: 1, width: cols, height: 5,
+  items.push({ id: 'box-top', type: 'box', x: 0, y: 2, width: cols, height: 5,
     title: 'сводка', color: PALETTE.muted });
-  rightActions(items, cols - 2, 1, [refresh]);
+  rightActions(items, cols - 2, 2, [refresh]);
   stats.forEach(([label, value], i) => {
     const x = 3 + Math.floor(i * (cols - 5) / count);
     const width = Math.floor((cols - 5) / count) - 1;
-    items.push(caption('stat-name-' + i, x, 2, width, label));
-    items.push(caption('stat-value-' + i, x, 3, width, value ?? 0, PALETTE.foreground));
+    items.push(caption('stat-name-' + i, x, 3, width, label));
+    items.push(caption('stat-value-' + i, x, 4, width, value ?? 0, PALETTE.foreground));
   });
 
-  const top = 6;
+  const top = 7;
   const bottom = rows - 2;
   const headerY = top + (narrow ? 5 : 3);
   items.push({ id: 'box-users', type: 'box', x: 0, y: top, width: cols, height: bottom - top + 1,
     title: narrow ? '' : 'пользователи', color: PALETTE.muted, dividers: [headerY - top + 1] });
   rightActions(items, cols - 2, top, [
     action('btn-add', 0, 0, narrow ? '[+ контакт]' : '[+ добавить контакт]', addContact),
-    action('btn-nodes', 0, 0, '[ноды]', openManaged, { disabled: state.loading }),
+    action('btn-nodes', 0, 0, narrow ? '[ноды]' : '[регистрация нод]', () => { state.modal = { kind: 'node-owners' }; draw(); }, { disabled: state.loading }),
   ]);
   const menuStart = rightActions(items, cols - 2, top + (narrow ? 3 : 1), [
     listMenu('btn-filter', 'filterBy', filters, cols < 36 && state.filterBy === 'allowed' ? 'доступ' : filters[state.filterBy]),
@@ -1522,7 +1544,7 @@ function buildMainItems() {
     onInput: search => updateList({ search }) });
   const shown = buildUserTable(items, headerY, bottom);
   const status = state.notice ? '✦ ' + state.notice : state.loading ? 'загрузка…'
-    : 'показано ' + shown + ' из ' + state.users.length + (narrow ? '' : ' · cdx и agy на ' + (state.me.baseName || 'nd1') + ' · нажми на имя для профиля');
+    : 'показано ' + shown + ' из ' + state.users.length + (narrow ? '' : ' · нажми на имя для профиля');
   items.push(caption('st-foot', 1, rows - 1, cols - 2, status, state.notice ? PALETTE.amber : PALETTE.muted));
   const overlay = buildModalOverlay();
   if (overlay) items.push(overlay);
@@ -1543,7 +1565,7 @@ function draw() {
   const items = state.authChecking
     ? buildCheckingItems()
     : state.authed
-      ? state.me?.admin ? buildMainItems() : buildOwnerItems()
+      ? buildMainItems()
       : buildLoginItems();
   styleActions(items);
   frame.render(items);

@@ -44,6 +44,7 @@ export function createNodeRegistry({ codexEngine, agyEngine, adminService, confi
         route.onHello?.(available);
         route.link = { ...link, available, grants, onTitle, models: new Map(),
           shared: args.shared === true, legacy: args.shared === undefined,
+          flexibleAgy: args.flexibleAgy === true,
           capacity: Math.max(1, Number(args.capacity) || 1) };
         return true;
       }
@@ -90,6 +91,11 @@ export function createNodeRegistry({ codexEngine, agyEngine, adminService, confi
   }
   return {
     listener, lookup, resolve, enrollment, access,
+    agyCeiling(id) {
+      const engine = id === "nd1" ? agyEngine : routes.get(id)?.link;
+      if (engine?.flexibleAgy) return Infinity;
+      return engine?.capacity || engine?.maxConcurrency || (engine?.reserveTurn ? 1 : Infinity);
+    },
     list(owner) {
       return [...routes.keys()].map(id => inspect(String(owner), id)).filter(n => n?.engines.length);
     },

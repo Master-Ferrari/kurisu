@@ -40,6 +40,7 @@ export class AgyProcessQueue {
   constructor(lockPath = path.join(os.homedir(), ".local/state/amadeus-chat-api/agy.lock"), capacity = 1) {
     this.lockPath = lockPath;
     this.paths = Array.from({ length: capacity }, (_, i) => i ? lockPath + "." + (i + 1) : lockPath);
+    this.reservedPaths = [...this.paths];
     this.pending = [];
     this.active = new Set();
     this.keys = new Set();
@@ -47,8 +48,9 @@ export class AgyProcessQueue {
   }
 
   dispatch() {
-    while (this.active.size < this.paths.length) {
-      const i = this.pending.findIndex(job => !job.key || !this.keys.has(job.key));
+    for (;;) {
+      const i = this.pending.findIndex(job =>
+        (job.poolReserved || this.active.size < this.paths.length) && (!job.key || !this.keys.has(job.key)));
       if (i < 0) return;
       const [job] = this.pending.splice(i, 1);
       if (job.key) this.keys.add(job.key);
@@ -61,12 +63,12 @@ export class AgyProcessQueue {
     }
   }
 
-  submit(work, cancel, key) {
+  submit(work, cancel, key, poolReserved = false) {
     const signal = cancel ? AbortSignal.any([cancel, this.stopped.signal]) : this.stopped.signal;
     const result = Promise.withResolvers();
     let started = false;
     if (signal.aborted) return Promise.reject(signal.reason);
-    const job = { key, run: null };
+    const job = { key, poolReserved, run: null };
     const cancelWaiting = () => {
       const index = this.pending.indexOf(job);
       if (index >= 0) this.pending.splice(index, 1);
@@ -78,7 +80,13 @@ export class AgyProcessQueue {
       const kill = () => proc?.kill("SIGKILL");
       try {
         signal.throwIfAborted();
-        file = await acquireSlot(this.paths, signal);
+        // Core already accounted for this turn. Keep a distinct flock per
+        // process while leaving standalone CLI tasks on the original paths.
+        const paths = poolReserved ? this.reservedPaths : this.paths;
+        if (poolReserved) {
+          while (paths.length <= this.active.size) paths.push(this.lockPath + "." + (paths.length + 1));
+        }
+        file = await acquireSlot(paths, signal);
         signal.throwIfAborted();
         started = true;
         signal.addEventListener("abort", kill, { once: true });
