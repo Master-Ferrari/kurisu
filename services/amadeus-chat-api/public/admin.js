@@ -1991,20 +1991,7 @@ function buildFooterBar(items, showAuth = true) {
   const fsW = textWidth(fsStr);
   const isMinFs = state.fontSize <= FONT_SIZES[0];
   const isMaxFs = state.fontSize >= FONT_SIZES[FONT_SIZES.length - 1];
-  items.push(
-    action('ft-fs-minus', 1, footY, '[-]', () => stepFontSize(-1), { disabled: isMinFs, label: 'уменьшить кегль' }),
-    {
-      id: 'ft-fs-val',
-      type: 'text',
-      x: 5,
-      y: footY,
-      width: fsW,
-      text: fsStr,
-      color: state.fontSize !== DEFAULT_ADMIN_FONT_SIZE ? PALETTE.light : PALETTE.foreground,
-    },
-    action('ft-fs-plus', 6 + fsW, footY, '[+]', () => stepFontSize(1), { disabled: isMaxFs, label: 'увеличить кегль' }),
-  );
-  const leftEnd = 9 + fsW;
+  const fsTotalW = 3 + 1 + fsW + 1 + 3;
 
   let rightStart = cols - 1;
   if (showAuth && state.authed) {
@@ -2013,8 +2000,9 @@ function buildFooterBar(items, showAuth = true) {
     const outX = cols - 1 - outW;
     items.push(action('ft-out', outX, footY, outText, logout, { label: 'выйти' }));
     rightStart = outX;
+
     const me = state.me?.username || state.me?.owner || '';
-    const maxMeW = outX - leftEnd - 4;
+    const maxMeW = outX - 1 - fsTotalW - 3 - 2;
     if (me && maxMeW >= 3) {
       const meFit = fitText(me, maxMeW, true);
       const meW = textWidth(meFit);
@@ -2022,14 +2010,37 @@ function buildFooterBar(items, showAuth = true) {
       items.push(caption('ft-me', meX, footY, meW, meFit, PALETTE.muted));
       rightStart = meX;
     }
+
+    const sepX = rightStart - 3;
+    if (sepX - fsTotalW >= 1) {
+      items.push(caption('ft-fs-sep', sepX, footY, 3, ' · ', PALETTE.muted));
+      rightStart = sepX;
+    } else {
+      rightStart -= 1;
+    }
   }
 
-  const noticeAvail = rightStart - leftEnd - 4;
+  const fsX = Math.max(1, rightStart - fsTotalW);
+  items.push(
+    action('ft-fs-minus', fsX, footY, '[-]', () => stepFontSize(-1), { disabled: isMinFs, label: 'уменьшить кегль' }),
+    {
+      id: 'ft-fs-val',
+      type: 'text',
+      x: fsX + 4,
+      y: footY,
+      width: fsW,
+      text: fsStr,
+      color: state.fontSize !== DEFAULT_ADMIN_FONT_SIZE ? PALETTE.light : PALETTE.foreground,
+    },
+    action('ft-fs-plus', fsX + 5 + fsW, footY, '[+]', () => stepFontSize(1), { disabled: isMaxFs, label: 'увеличить кегль' }),
+  );
+  rightStart = fsX;
+
+  const noticeAvail = rightStart - 3;
   if (state.notice && noticeAvail >= 6) {
     const msg = fitText('✦ ' + state.notice, noticeAvail, true);
     const msgW = textWidth(msg);
-    const nx = leftEnd + 2 + Math.floor((noticeAvail - msgW) / 2);
-    items.push(caption('ft-notice', nx, footY, msgW, msg, PALETTE.amber));
+    items.push(caption('ft-notice', 1, footY, msgW, msg, PALETTE.amber));
   }
 }
 
@@ -2785,7 +2796,6 @@ function buildMainItems() {
   const activeNodeHint = showNodeChart ? getNodeHint(state.panel, state.panel?.node) : null;
   const nodeIslandH = nodeDivRel + (activeNodeHint ? 6 : 5);
   const islandH = showNodeChart ? nodeIslandH : coreIslandH;
-  const divRel = showNodeChart ? nodeDivRel : 2;
   const bottomBlockH = stacked ? coreIslandH + islandH : islandH;
   const narrowToolbar = cols < 64;
   const div1 = narrowToolbar ? 3 : 2;
@@ -2849,7 +2859,7 @@ function buildMainItems() {
       const gapX = cols >= 96 ? 2 : 1;
       const cfgX = sumW + gapX;
       const cfgW = cols - cfgX;
-      buildSummaryIsland(items, 0, bottomIslandsY, sumW, islandH, refresh, divRel);
+      buildSummaryIsland(items, 0, bottomIslandsY, sumW, coreIslandH, refresh, 2);
       buildSettingsIsland(items, cfgX, bottomIslandsY, cfgW, islandH, refresh, plotRows);
     } else {
       buildSummaryIsland(items, 0, bottomIslandsY, cols, coreIslandH, refresh, 2);
