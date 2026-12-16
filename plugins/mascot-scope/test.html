@@ -1,0 +1,34 @@
+<!doctype html><meta charset="utf-8"><body><canvas id="base" width="800" height="600"></canvas>
+<div id="layer"><canvas data-amadeus-mascot="sprite" id="actor" width="64" height="64" style="position:absolute;left:180px;top:180px"></canvas></div>
+<output id="result">waiting</output>
+<script type="module">
+import mount from './plugin.js';
+window.onerror = msg=>result.textContent=String(msg);
+// Run through a local static server with the plugin in the same directory.
+
+let row,cleanup,tick;
+window.requestAnimationFrame=fn=>{tick=fn;return 1};
+actor.getContext('2d').fillRect(20,20,20,20);
+mount({frame:{canvas:base,layer},state:{sfxEnabled:false},sidebar:{setRow:f=>row=f},draw(){},onCleanup:f=>cleanup=f});
+const check=(v,m)=>{if(!v)throw Error(m)};
+row().buttons[0].onActivate();
+const overlay=document.body.lastElementChild;
+tick(performance.now()+500);
+const gl=overlay.firstChild.getContext('webgl');
+const fire=x=>overlay.dispatchEvent(new PointerEvent('pointerdown',{clientX:x,clientY:x,button:0}));
+fire(185);
+check(!actor.hasAttribute('data-scope-out'),'miss');
+await new Promise(resolve=>setTimeout(resolve,300));
+{
+fire(210);
+check(getComputedStyle(actor).visibility==='hidden','hit');
+tick(performance.now()+10);
+window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
+tick(performance.now()+500);
+check(!overlay.isConnected,'esc');
+row().buttons[1].onActivate();
+check(getComputedStyle(actor).visibility==='visible','restore');
+cleanup();
+result.textContent='PASS '+(gl?'WebGL':'canvas');
+}
+</script>
