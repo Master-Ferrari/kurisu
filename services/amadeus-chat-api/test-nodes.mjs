@@ -112,7 +112,10 @@ test("node menu precedes engine, narrows models and blocks offline creation", as
           const ys = [...new Set(controls.map(i => i.y))].sort((a, b) => a - b);
           const slots = [...ys, modelDividerY].sort((a, b) => a - b);
           const step = slots[1] - slots[0];
-          assert.equal(nameDividerY, 4 + step);
+          assert.equal(step, 1);
+          assert.equal(items.find(i => i.id === "np-lbl").y, 1);
+          assert.equal(items.find(i => i.id === "np-input").y, 2);
+          assert.equal(nameDividerY, 3);
           assert.equal(slots[0], nameDividerY + step);
           const xs = [...new Set(controls.map(i => i.x))];
           assert.equal(xs.length, cols >= 60 ? 2 : 1);

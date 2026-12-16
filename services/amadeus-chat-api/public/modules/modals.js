@@ -2175,9 +2175,10 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
 
     const splitNode = picker && !paired;
     const engineX = picker ? secondX : 3;
-    const totalSteps = 8 + (splitNode ? 1 : 0) + (paired ? 0 : 3);
-    const step = 4 + totalSteps * 2 + 3 < state.rows ? 2 : 1;
-    const nameDividerY = 4 + step;
+    const lblY = 1;
+    const inputY = 2;
+    const step = 1;
+    const nameDividerY = inputY + 1;
     const nodeY = nameDividerY + step;
     const engineY = nodeY + (splitNode ? step : 0);
     const modelY = engineY + step;
@@ -2189,7 +2190,8 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const tgY = mcpY + step;
     const permY = tgY + (paired ? 0 : step);
     const introY = permY + step;
-    const h = introY + 3;
+    const hintY = introY + (hint && introY + 4 < state.rows ? 2 : 1);
+    const h = hint ? hintY + 2 : introY + 2;
     const createText = m.busy ? '[создание…]' : '[создать]';
     const dismissNewProj = () => { if (m.busy) return; state.modal = null; draw(); };
 
@@ -2234,12 +2236,12 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         dividers: [nameDividerY, modelDividerY],
       },
       { ...modalCloseBtn('np-close', w, dismissNewProj), disabled: Boolean(m.busy) },
-      { id: 'np-lbl', type: 'text', x: 3, y: 2, width: w - 6, text: 'название диалога:', color: PALETTE.muted },
+      { id: 'np-lbl', type: 'text', x: 3, y: lblY, width: w - 6, text: 'название диалога:', color: PALETTE.muted },
       {
         id: 'np-input',
         type: 'input',
         x: 3,
-        y: 4,
+        y: inputY,
         width: w - 6,
         value: m.title || '',
         placeholder: 'авто',
@@ -2350,7 +2352,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         label: 'дозволенность',
         options: permOptions,
       },
-      ...(hint ? [{ id: 'np-hint', type: 'text', x: 3, y: introY + 1, width: w - 6, text: fitText(hint, w - 6, true), color: PALETTE.muted }] : []),
+      ...(hint ? [{ id: 'np-hint', type: 'text', x: 3, y: hintY, width: w - 6, text: fitText(hint, w - 6, true), color: PALETTE.muted }] : []),
       ...modalFooterPair(w, h, { id: 'np-cancel', text: '[отмена]', disabled: Boolean(m.busy), onActivate: dismissNewProj }, { id: 'np-ok', text: createText, intent: 'success', disabled: Boolean(m.busy || unavailable), onActivate: submit }, 'np-act-dot'),
     );
 
