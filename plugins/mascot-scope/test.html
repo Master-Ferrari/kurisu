@@ -8,6 +8,9 @@ window.onerror = msg=>result.textContent=String(msg);
 
 let row,cleanup,tick;
 window.requestAnimationFrame=fn=>{tick=fn;return 1};
+base.getContext('2d').fillStyle = 'blue';
+base.getContext('2d').fillRect(0,0,800,600);
+actor.getContext('2d').fillStyle = 'red';
 actor.getContext('2d').fillRect(20,20,20,20);
 mount({frame:{canvas:base,layer},state:{sfxEnabled:false},sidebar:{setRow:f=>row=f},draw(){},onCleanup:f=>cleanup=f});
 const check=(v,m)=>{if(!v)throw Error(m)};
@@ -15,12 +18,26 @@ row().buttons[0].onActivate();
 const overlay=document.body.lastElementChild;
 tick(performance.now()+500);
 const gl=overlay.firstChild.getContext('webgl');
+const view=overlay.firstChild;
+const aim=x=>{
+  overlay.dispatchEvent(new PointerEvent('pointermove',{clientX:x,clientY:x}));
+  tick(performance.now()+500);
+  const b=view.getBoundingClientRect();
+  check(Math.abs(b.left+b.width/2-innerWidth/2)<1 && Math.abs(b.top+b.height/2-innerHeight/2)<1,'fixed center');
+};
 const fire=x=>overlay.dispatchEvent(new PointerEvent('pointerdown',{clientX:x,clientY:x,button:0}));
-fire(185);
+aim(185);
+fire(210);
 check(!actor.hasAttribute('data-scope-out'),'miss');
 await new Promise(resolve=>setTimeout(resolve,300));
 {
-fire(210);
+aim(210);
+const p=new Uint8Array(4);
+const mid=view.width/2;
+if(gl) gl.readPixels(mid,mid,1,1,gl.RGBA,gl.UNSIGNED_BYTE,p);
+else p.set(view.getContext('2d').getImageData(mid,mid,1,1).data);
+check(p[0]>200 && p[2]<20,'center projects sprite '+p);
+fire(185);
 check(getComputedStyle(actor).visibility==='hidden','hit');
 tick(performance.now()+10);
 window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
