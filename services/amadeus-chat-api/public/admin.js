@@ -2150,10 +2150,10 @@ function buildNodeLimitChart(items, x, y, w, plotRows, node, history, legendRigh
     : ['100%', ' 50%', '  0%'];
   for (let r = 0; r < plotRows; r++) {
     items.push(caption('cfg-y-' + r, x + 2, y + 1 + r, 4, yLabels[r], PALETTE.muted));
-    items.push({ id: 'cfg-ya-' + r, type: 'text', x: x + 6, y: y + 1 + r, width: 1, text: '│', color: PALETTE.line });
+    items.push({ id: 'cfg-ya-' + r, type: 'text', x: x + 6, y: y + 1 + r, width: 1, text: '│', color: PALETTE.muted });
   }
   items.push(
-    { id: 'cfg-ya-date', type: 'text', x: x + 6, y: y + 1 + plotRows, width: 1, text: '│', color: PALETTE.line },
+    { id: 'cfg-ya-date', type: 'text', x: x + 6, y: y + 1 + plotRows, width: 1, text: '│', color: PALETTE.muted },
     { id: 'cfg-ya-join', type: 'text', x: x + 6, y: divY, width: 1, text: '┴', color: PALETTE.muted },
   );
 
@@ -2653,7 +2653,7 @@ function buildChromeTabs(items, tabTopY, boxTopY) {
     for (const t of tabSpecs) {
       const tx = baseX + t.relX;
       const key = t.id || 'core';
-      const borderColor = t.active ? PALETTE.muted : PALETTE.line;
+      const borderColor = PALETTE.muted;
       items.push(
         { id: 'tab-top-' + key, type: 'text', x: tx, y: tabTopY, width: t.width, text: '╭' + '─'.repeat(t.width - 2) + '╮', color: borderColor },
         { id: 'tab-l-' + key, type: 'text', x: tx, y: tabTopY + 1, width: 1, text: '│', color: borderColor },
@@ -2708,7 +2708,7 @@ function buildChromeTabs(items, tabTopY, boxTopY) {
   const tabScrollItems = [];
   for (const t of tabSpecs) {
     const key = t.id || 'core';
-    const borderColor = t.active ? PALETTE.muted : PALETTE.line;
+    const borderColor = PALETTE.muted;
     tabScrollItems.push(
       { id: 'tab-top-' + key, type: 'text', x: t.relX, y: 0, width: t.width, text: '╭' + '─'.repeat(t.width - 2) + '╮', color: borderColor },
       { id: 'tab-l-' + key, type: 'text', x: t.relX, y: 1, width: 1, text: '│', color: borderColor },

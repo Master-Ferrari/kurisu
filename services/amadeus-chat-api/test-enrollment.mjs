@@ -440,6 +440,9 @@ test("admin tabs keep engine grants out of Core and support node-only managers",
   assert.ok(chartScroll.contentCols > chartScroll.width);
   assert.equal(chartView.find(i => i.id === "cfg-y-0").text, "100%");
   assert.equal(chartView.find(i => i.id === "cfg-y-4").text, "  0%");
+  assert.equal(chartView.find(i => i.id === "cfg-ya-0").color, "muted");
+  assert.equal(chartView.find(i => i.id === "cfg-ya-date").color, "muted");
+  assert.equal(chartView.find(i => i.id === "tab-top-core")?.color ?? chartView.find(i => i.id === "scroll-tabs")?.items.find(i => i.id === "tab-top-core")?.color, "muted");
   const legend = chartView.find(i => i.id === "cfg-chart-legend");
   assert.ok(legend && legend.runs.some(r => r.text.includes("codex")) && legend.runs.some(r => r.text.includes("agy")));
   const svgItem = chartScroll.items.find(i => i.id === "ch-svg" && i.type === "image");
