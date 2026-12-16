@@ -396,8 +396,11 @@ test("admin tabs keep engine grants out of Core and support node-only managers",
   assert.ok(tabScroll && tabScroll.axis === "x");
   assert.equal(tabScroll.y + tabScroll.height - 1, mainBox.y);
   assert.ok(overflowItems.some(i => i.id === "tabs-left") && overflowItems.some(i => i.id === "tabs-right"));
-  // Summary displays active dialogs count above the divider
+  // Summary and settings islands sit below the users island; users island stays vertically pinned across tabs
   const sumBox = overflowItems.find(i => i.id === "box-summary");
+  const coreCfgBox = overflowItems.find(i => i.id === "box-config");
+  assert.ok(mainBox.y + mainBox.height <= sumBox.y);
+  assert.ok(mainBox.y + mainBox.height <= coreCfgBox.y);
   assert.ok(Array.isArray(sumBox.dividers) && sumBox.dividers.length === 1);
   assert.equal(overflowItems.find(i => i.id === "sm-active-v").text, "3");
   assert.ok(overflowItems.find(i => i.id === "sm-active-v").y < sumBox.y + sumBox.dividers[0]);
@@ -433,7 +436,10 @@ test("admin tabs keep engine grants out of Core and support node-only managers",
     },
   };
   const chartView = buildMainItems();
+  const nodeMainBox = chartView.find(i => i.id === "box-main");
   const cfgBox = chartView.find(i => i.id === "box-config");
+  assert.equal(nodeMainBox.y, mainBox.y);
+  assert.ok(nodeMainBox.y + nodeMainBox.height <= cfgBox.y);
   const chartScroll = chartView.find(i => i.id === "scroll-node-chart");
   assert.ok(chartScroll && chartScroll.axis === "x");
   assert.equal(chartScroll.y + chartScroll.height - 1, cfgBox.y + cfgBox.dividers[0]);

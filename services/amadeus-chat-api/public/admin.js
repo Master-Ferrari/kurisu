@@ -2755,46 +2755,28 @@ function buildMainItems() {
 
   const isCore = !state.tab && state.me.admin;
   const showNodeChart = !isCore && Boolean(state.tab);
-  const gapY = rows >= 30 ? 1 : 0;
-  const topY = 1 + gapY;
-  const plotRows = rows >= 32 ? 5 : 3;
+  const stacked = state.me.admin && cols < 74;
+  const plotRows = rows >= (stacked ? 38 : 32) ? 5 : 3;
   const nodeDivRel = plotRows + 2;
   const coreIslandH = 7;
   const nodeIslandH = nodeDivRel + 6;
   const islandH = showNodeChart ? nodeIslandH : coreIslandH;
   const divRel = showNodeChart ? nodeDivRel : 2;
+  const bottomBlockH = stacked ? coreIslandH + islandH : islandH;
+  const narrowToolbar = cols < 64;
+  const div1 = narrowToolbar ? 3 : 2;
+  const minMainH = div1 + 5;
+  const gapY = rows >= 30 && rows - 2 - bottomBlockH - (1 + 2 + minMainH) >= 2 ? 1 : 0;
+  const tabTopY = 1 + gapY;
+  const boxTopY = tabTopY + 2;
+  const bottomIslandsY = Math.max(boxTopY + minMainH + gapY, rows - 1 - bottomBlockH);
+  const boxBottomY = Math.max(boxTopY + 3, bottomIslandsY - 1 - gapY);
+  const headerY = boxTopY + div1 + 1;
+  const dividers = [div1, div1 + 2];
   const refresh = action('btn-ref', 0, 0, cols < 40 ? '[↻]' : '[обновить]', () => loadUsers(true), {
     label: 'обновить',
     disabled: state.loading,
   });
-
-  let afterTopY;
-  if (state.me.admin) {
-    if (cols >= 74) {
-      const sumW = cols >= 96 ? 36 : 34;
-      const gapX = cols >= 96 ? 2 : 1;
-      const cfgX = sumW + gapX;
-      const cfgW = cols - cfgX;
-      buildSummaryIsland(items, 0, topY, sumW, islandH, refresh, divRel);
-      buildSettingsIsland(items, cfgX, topY, cfgW, islandH, refresh, plotRows);
-      afterTopY = topY + islandH + gapY;
-    } else {
-      buildSummaryIsland(items, 0, topY, cols, coreIslandH, refresh, 2);
-      buildSettingsIsland(items, 0, topY + coreIslandH, cols, islandH, refresh, plotRows);
-      afterTopY = topY + coreIslandH + islandH + gapY;
-    }
-  } else {
-    buildSettingsIsland(items, 0, topY, cols, islandH, refresh, plotRows);
-    afterTopY = topY + islandH + gapY;
-  }
-
-  const tabTopY = afterTopY;
-  const boxTopY = tabTopY + 2;
-  const bottom = rows - 2;
-  const narrowToolbar = cols < 64;
-  const div1 = narrowToolbar ? 3 : 2;
-  const headerY = boxTopY + div1 + 1;
-  const dividers = [div1, div1 + 2];
 
   items.push({
     id: 'box-main',
@@ -2802,7 +2784,7 @@ function buildMainItems() {
     x: 0,
     y: boxTopY,
     width: cols,
-    height: Math.max(4, bottom - boxTopY + 1),
+    height: Math.max(4, boxBottomY - boxTopY + 1),
     color: PALETTE.muted,
     dividers,
   });
@@ -2835,7 +2817,23 @@ function buildMainItems() {
     placeholder: fitText(isAdmin ? 'имя, ID или заметка' : 'имя или ID', searchWidth),
     onInput: search => updateList({ search }),
   });
-  buildUserTable(items, headerY, bottom, { isCore, panel: state.panel });
+  buildUserTable(items, headerY, boxBottomY, { isCore, panel: state.panel });
+
+  if (state.me.admin) {
+    if (!stacked) {
+      const sumW = cols >= 96 ? 36 : 34;
+      const gapX = cols >= 96 ? 2 : 1;
+      const cfgX = sumW + gapX;
+      const cfgW = cols - cfgX;
+      buildSummaryIsland(items, 0, bottomIslandsY, sumW, islandH, refresh, divRel);
+      buildSettingsIsland(items, cfgX, bottomIslandsY, cfgW, islandH, refresh, plotRows);
+    } else {
+      buildSummaryIsland(items, 0, bottomIslandsY, cols, coreIslandH, refresh, 2);
+      buildSettingsIsland(items, 0, bottomIslandsY + coreIslandH, cols, islandH, refresh, plotRows);
+    }
+  } else {
+    buildSettingsIsland(items, 0, bottomIslandsY, cols, islandH, refresh, plotRows);
+  }
 
   buildFooterBar(items, true);
   const overlay = buildModalOverlay();
