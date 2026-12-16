@@ -172,7 +172,7 @@ async function openBrowser(amadeus, rect) {
 
 ## 5. SQLite, изолированный режим и JS + Native
 
-Для фоновых плагинов ставь первой строкой `// @amadeus isolated`. Модуль работает в Worker с непрозрачным origin. Доступны `id`, `name`, `showNotice`, `db`, `mcp`, `files`, `dialogs`, `limits`, `webview` и `native` через канал сообщений. Нет прямого доступа к DOM, состоянию приложения, IndexedDB страницы и мосту Wails. При отключении Worker завершается. Если изоляция недоступна, модуль не запускается.
+Для фоновых плагинов ставь первой строкой `// @amadeus isolated`. Модуль работает в Worker с непрозрачным origin. Доступны `id`, `name`, `showNotice`, `sidebar`, `db`, `mcp`, `files`, `dialogs`, `limits`, `webview` и `native` через канал сообщений. Нет прямого доступа к DOM, состоянию приложения, IndexedDB страницы и мосту Wails. При отключении Worker завершается. Если изоляция недоступна, модуль не запускается.
 
 Режим без заголовка нужен для FrameMono и DOM. Доверенный JS выполняется с правами страницы. Раздельные имена баз не защищают от вредоносного кода в этом режиме. Устанавливай только проверенные модули.
 
@@ -280,6 +280,7 @@ export default function (amadeus) {
 - `amadeus.PALETTE`, `amadeus.THEMES` — живая палитра текущей темы (`background`, `foreground`, `line`, `light`, `negative`, `muted`, `dim`, `green`, `amber`) и массив всех 14 тем (8 тёмных и 6 светлых). **Всегда читай цвета из `amadeus.PALETTE` прямо внутри `onDraw`**, не кэшируй цвета один раз при загрузке модуля. Роли цветов и единый фон `background` см. в разделе `08 · палитра` веб-справки выше.
 - `amadeus.ui` — `{ FrameMono, textWidth, fitText, wrapWords, withButtonSurface }`.
 - `amadeus.draw()` — запросить перерисовку кадра.
+- `amadeus.sidebar` — стандартный API собственной строки плагина в нижнем блоке панели списка диалогов (`setRow`, `setNotifications`, `clearRow`; работает и в обычных, и в `isolated`-плагинах — см. раздел `7.1`).
 - `amadeus.showNotice(text, ms)` — показать уведомление с `✦` в левой части футера.
 - `amadeus.api(path, options)` — авторизованный запрос к `/app/api/*`.
 
@@ -375,54 +376,67 @@ export default function (amadeus) {
 - Внутри `paneItem.items` координаты локальные (`0 .. paneItem.width - 1`, `0 .. paneItem.height - 1`); в корневом `items` — глобальные по экрану.
 - В шапке `y = 1` уже лежат штатные `pane-back`, `pane-forward`, `pane-nav-divider` (слева) и `pane-close` (справа при нескольких окнах).
 
-### 7.1. Кнопка нового вида окна в нижнем блоке сайдбара (`box-sidebar`)
+### 7.1. Строка плагина в панели списка диалогов (`amadeus.sidebar`)
 
-Добавляй вход в новый вид окна прямо в нижний блок системных окон `box-sidebar` (ЛКМ — открыть в активном окне, ПКМ — в новом сплит-окне). Активный пункт выделяется жирным `PALETTE.foreground` без скобок и без отдельного фона, неактивный — `[название]`:
+Используй стандартный API `amadeus.sidebar` вместо ручного вмешательства в `box-sidebar` / `scroll-sessions` — он выделяет плагину собственную строку в нижнем блоке навигации, автоматически адаптирует ширину кнопок по правилам FrameMono, рисует точки уведомлений и снимает строку при отключении плагина. Работает и в обычных UI-плагинах, и в `// @amadeus isolated`.
+
+- `amadeus.sidebar.setRow(specOrFn)` — задать или обновить строку плагина (возвращает функцию снятия):
+  - Принимает `{ buttons, notifications? }`, массив кнопок `[...]`, одиночную кнопку `{ text, onActivate, ... }` или `null`/`false` для скрытия строки.
+  - В обычном UI-плагине можно передать функцию `({ width, cols, rows, palette, activePane }) => ({ buttons, notifications })`, которая вычисляется на каждом кадре (удобно для динамического `active: amadeus.state.rightView === VIEW_ID`).
+  - В `// @amadeus isolated` передавай объект или массив кнопок (`await amadeus.sidebar.setRow(...)`); клики `onActivate` / `onSecondaryActivate` доставляются обратно в Worker.
+- `amadeus.sidebar.setNotifications(spec)` — отдельно обновить точки уведомлений в строке плагина без повторной передачи кнопок.
+- `amadeus.sidebar.clearRow()` — убрать строку плагина.
+
+**Параметры каждой кнопки в `buttons`** (до 8 кнопок в строке; одиночная кнопка без точек автоматически получает `fullHitWidth` на всю ширину):
+- `id?` — стабильный локальный ключ кнопки;
+- `text` — основная подпись (скобки можно не писать — `'браузер'` и `'[браузер]'` эквивалентны);
+- `variants?` / `shortText?` / `icon?` / `action?` (`'close' | 'refresh' | 'search'` из `ui-actions.js`) — варианты сокращения от длинного к короткому. При сужении сайдбара Amadeus сначала переключает кнопки на более короткие варианты, затем сокращает подпись с `…` внутри скобок `(…)`, сохраняя полное имя `label`, а при экстремальной узости убирает невлезшие кнопки в компактное меню `[…]`;
+- `active?` — `true` включает штатный стиль активного пункта (`PALETTE.foreground`, жирный без скобок) и снимает выделение с активного диалога;
+- `intent?` (`'success' | 'danger'`), `disabled?`, `label?`, `onActivate`, `onSecondaryActivate`.
+
+**Точки уведомлений (`notifications`)** рисуются в конце той же строки в том же стиле, что у свёрнутых диалогов (` · ● 3`):
+- `null | false | 0 | []` — скрыть;
+- `true` — зелёная точка без числа (` · ●`);
+- положительное число `n` — зелёная точка с числом (` · ● n`);
+- объект `{ count?, tone?, visible? }` или массив до 4 таких объектов (например `[{ count: 2, tone: 'green' }, { count: 1, tone: 'amber' }]` → ` · ● 2 ● 1`). Допустимые `tone` из палитры темы: `'green'` (по умолчанию), `'amber'`, `'negative'`, `'dim'`, `'light'`, `'foreground'`.
 
 ```js
-const NAV_IDS = new Set([
-  'btn-console', 'btn-selfchat', 'btn-artifacts', 'btn-web-artifacts', 'btn-storage', 'btn-plugins',
-]);
+const VIEW_ID = `plugin:${amadeus.id}`;
 
-function injectSidebarWindowButton(amadeus, items, { id, label, isActive, onOpen }) {
-  const sidebarBox = items.find((it) => it.id === 'box-sidebar');
-  const sessScroll = items.find((it) => it.id === 'scroll-sessions');
-  if (!sidebarBox || !sessScroll) return;
+// Одна кнопка (например, окно браузера или маскота):
+amadeus.sidebar.setRow(() => ({
+  buttons: [{
+    id: 'open',
+    text: 'браузер',
+    shortText: 'брауз.',
+    icon: '◈',
+    active: amadeus.state.rightView === VIEW_ID,
+    onActivate: () => openWindowInPane(amadeus.state),
+    onSecondaryActivate: () => amadeus.openInNewPane?.(() => openWindowInPane(amadeus.state)),
+  }],
+}));
 
-  const p = amadeus.PALETTE;
-  const style = isActive
-    ? { text: ' ' + label, color: p.foreground, bold: true, hoverColor: p.foreground }
-    : { text: `[${label}]` };
-
-  const btnBase = {
-    id,
-    type: 'button',
-    ...style,
-    fullHitWidth: true,
-    buttonSurface: 'sidebar',
-    onActivate: () => onOpen(amadeus.state),
-    onSecondaryActivate: () => amadeus.openInNewPane?.(() => onOpen(amadeus.state)),
-  };
-
-  const dockedNav = items.filter((it) => NAV_IDS.has(it.id));
-  if (dockedNav.length && sessScroll.height > 3) {
-    sessScroll.height -= 1;
-    if (Array.isArray(sidebarBox.dividers) && sidebarBox.dividers.length) {
-      const lastIdx = sidebarBox.dividers.length - 1;
-      sidebarBox.dividers = sidebarBox.dividers.map((d, i) => (i === lastIdx ? d - 1 : d));
-    }
-    let maxY = 0;
-    for (const navBtn of dockedNav) {
-      navBtn.y -= 1;
-      if (navBtn.y > maxY) maxY = navBtn.y;
-    }
-    items.push({ ...btnBase, x: 2, y: maxY + 1, width: Math.max(10, sidebarBox.width - 4) });
-  } else if (Array.isArray(sessScroll.items)) {
-    const rowY = Number(sessScroll.contentRows || sessScroll.items.length);
-    sessScroll.items.push({ ...btnBase, x: 1, y: rowY, width: Math.max(10, sessScroll.width - 2) });
-    sessScroll.contentRows = rowY + 1;
-  }
-}
+// Несколько кнопок + точки уведомлений в одной строке:
+amadeus.sidebar.setRow(() => ({
+  buttons: [
+    {
+      id: 'main',
+      text: 'обамофикация',
+      variants: ['обамофикация', 'обама', 'об'],
+      active: amadeus.state.rightView === VIEW_ID,
+      onActivate: () => openWindowInPane(amadeus.state),
+      onSecondaryActivate: () => amadeus.openInNewPane?.(() => openWindowInPane(amadeus.state)),
+    },
+    {
+      id: 'toggle',
+      text: enabled ? 'выкл' : 'вкл',
+      icon: enabled ? '■' : '▸',
+      intent: enabled ? 'danger' : 'success',
+      onActivate: () => toggleEffect(),
+    },
+  ],
+  notifications: unreadCount, // либо [{ count: unreadCount, tone: 'green' }, { count: errors, tone: 'negative' }]
+}));
 ```
 
 ### 7.2. Поле ввода активного окна (`paneItem.composer`) и свой вид окна `'plugin:<id>'`
@@ -473,6 +487,6 @@ function openWindowInPane(pane = amadeus.state) {
 
 - [ ] Изучена веб-справка `public/framemono-guide.html` выше, и интерфейс следует её принципам: единый `background`, цвета из живого `amadeus.PALETTE` внутри `onDraw`, наследование цвета кнопок, скруглённые рамки, ползунок в правой границе, строчный регистр с сохранением имён собственных.
 - [ ] Нет HTML-кнопок `<button>`, `<dialog>` и плавающих DOM-оверлеев на `document.body` — всё построено на примитивах `FrameMono`.
-- [ ] Если нужен новый вид окна — реализован полноценный тайловый вид `pane.rightView = 'plugin:<id>'` с поддержкой сплита, `pane-back`/`pane-forward`/`pane-close`, `paneItem.locked` и кнопкой в нижнем блоке `box-sidebar`.
+- [ ] Если нужен новый вид окна или кнопки в сайдбаре — используй стандартный `amadeus.sidebar.setRow(...)` (а для окна — полноценный тайловый вид `pane.rightView = 'plugin:<id>'` с поддержкой сплита, `pane-back`/`pane-forward`/`pane-close`, `paneItem.locked`).
 - [ ] На узкой ширине (`width = 30`) подписи аккуратно сокращаются через `fitText` / `actionButton`, элементы не перекрываются.
 - [ ] Для нового плагина нарисована собственная обложка (thumbnail) `640×320` (2:1, `WebP`/`PNG`/`JPEG` до 96 КБ) через генерацию изображений (или программно, если imagegen недоступен) с главным мотивом в центре без текста и добавлена в манифест (`// @amadeus icon data:image/...` или параметр `icon`).

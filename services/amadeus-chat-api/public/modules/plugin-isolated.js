@@ -4,6 +4,62 @@ function bootstrap() {
   const pending = new Map();
   const listeners = new Map();
   const servers = new Map();
+  const sidebarHandlers = new Map();
+  function serializeSidebarSpec(spec) {
+    if (typeof spec === 'function') {
+      throw new TypeError('в изолированном плагине amadeus.sidebar.setRow принимает объект или массив кнопок');
+    }
+    if (!spec || typeof spec !== 'object') {
+      throw new TypeError('amadeus.sidebar.setRow ожидает объект или массив кнопок');
+    }
+    const rawButtons = Array.isArray(spec)
+      ? spec
+      : Array.isArray(spec.buttons)
+        ? spec.buttons
+        : [spec];
+    const nextHandlers = new Map();
+    const buttons = [];
+    for (let i = 0; i < rawButtons.length && buttons.length < 8; i++) {
+      const btn = rawButtons[i];
+      if (!btn || typeof btn !== 'object') continue;
+      const key = String(i);
+      const hasActivate = typeof btn.onActivate === 'function';
+      const hasSecondaryActivate = typeof btn.onSecondaryActivate === 'function';
+      if (hasActivate || hasSecondaryActivate) {
+        nextHandlers.set(key, {
+          onActivate: hasActivate ? btn.onActivate : null,
+          onSecondaryActivate: hasSecondaryActivate ? btn.onSecondaryActivate : null,
+        });
+      }
+      buttons.push({
+        key,
+        ...(btn.id !== undefined ? { id: String(btn.id) } : {}),
+        ...(btn.text !== undefined ? { text: String(btn.text) } : {}),
+        ...(btn.shortText !== undefined ? { shortText: Array.isArray(btn.shortText) ? btn.shortText.map(String) : String(btn.shortText) } : {}),
+        ...(btn.compactText !== undefined ? { compactText: Array.isArray(btn.compactText) ? btn.compactText.map(String) : String(btn.compactText) } : {}),
+        ...(Array.isArray(btn.variants) ? { variants: btn.variants.map(String) } : {}),
+        ...(Array.isArray(btn.labels) ? { labels: btn.labels.map(String) } : {}),
+        ...(btn.icon !== undefined ? { icon: String(btn.icon) } : {}),
+        ...(btn.action !== undefined ? { action: String(btn.action) } : {}),
+        ...(btn.label !== undefined ? { label: String(btn.label) } : {}),
+        ...(btn.active !== undefined ? { active: Boolean(btn.active) } : {}),
+        ...(btn.disabled !== undefined ? { disabled: Boolean(btn.disabled) } : {}),
+        ...(btn.intent !== undefined ? { intent: String(btn.intent) } : {}),
+        hasActivate,
+        hasSecondaryActivate,
+      });
+    }
+    sidebarHandlers.clear();
+    for (const [k, v] of nextHandlers) sidebarHandlers.set(k, v);
+    const hasNotifications = !Array.isArray(spec) && (
+      Object.hasOwn(spec, 'notifications') || Object.hasOwn(spec, 'dots') || Object.hasOwn(spec, 'badge')
+    );
+    return {
+      buttons,
+      hasNotifications,
+      notifications: hasNotifications ? (spec.notifications ?? spec.dots ?? spec.badge) : undefined,
+    };
+  }
   async function register({ name, description, tools }) {
     const handlers = new Map();
     const descriptions = tools.map(({ handler, ...tool }) => {
@@ -58,6 +114,12 @@ function bootstrap() {
       } catch (err) {
         postMessage({ toolReply: toolCall, error: String(err) });
       }
+    } else if (data.sidebarAction) {
+      const h = sidebarHandlers.get(data.sidebarAction.key);
+      const fn = data.sidebarAction.secondary ? h?.onSecondaryActivate : h?.onActivate;
+      if (typeof fn === 'function') {
+        Promise.resolve().then(() => fn()).catch(err => console.error('[amadeus plugin sidebar]', err));
+      }
     } else if (data.change) {
       for (const fn of listeners.get(data.change)) fn();
     } else if (data.n) {
@@ -74,6 +136,26 @@ function bootstrap() {
           id: data.id, name: data.name,
           db: { local: database('local'), cloud: database('cloud'), shared: database('shared') },
           showNotice: msg => rpc('notice', String(msg)),
+          sidebar: Object.freeze({
+            async setRow(spec) {
+              if (spec === null || spec === undefined || spec === false) {
+                sidebarHandlers.clear();
+                await rpc('sidebar-clear');
+                return () => rpc('sidebar-clear');
+              }
+              const payload = serializeSidebarSpec(spec);
+              await rpc('sidebar-set', payload);
+              return () => {
+                sidebarHandlers.clear();
+                return rpc('sidebar-clear');
+              };
+            },
+            setNotifications: dots => rpc('sidebar-notifications', dots),
+            clearRow() {
+              sidebarHandlers.clear();
+              return rpc('sidebar-clear');
+            },
+          }),
           mcp: { register },
           files: {
             list: path => rpc('files.list', path),
@@ -150,6 +232,36 @@ export function runIsolated(code, handle, cleanups) {
   async function invoke(op, args) {
     const [first, second, third] = args;
     switch (op) {
+      case 'sidebar-set': {
+        if (!handle.sidebar) throw new Error('боковая панель недоступна');
+        if (!first || typeof first !== 'object' || !Array.isArray(first.buttons)) {
+          throw new Error('неверный формат строки сайдбара');
+        }
+        const buttons = first.buttons.map((b) => {
+          const key = String(b.key ?? '');
+          return {
+            ...b,
+            onActivate: b.hasActivate
+              ? () => worker.postMessage({ sidebarAction: { key, secondary: false } })
+              : undefined,
+            onSecondaryActivate: b.hasSecondaryActivate
+              ? () => worker.postMessage({ sidebarAction: { key, secondary: true } })
+              : undefined,
+          };
+        });
+        handle.sidebar.setRow({
+          buttons,
+          ...(first.hasNotifications ? { notifications: first.notifications } : {}),
+        });
+        return;
+      }
+      case 'sidebar-notifications':
+        if (!handle.sidebar) throw new Error('боковая панель недоступна');
+        handle.sidebar.setNotifications(first);
+        return;
+      case 'sidebar-clear':
+        handle.sidebar?.clearRow();
+        return;
       case 'files.list': return handle.files.list(first);
       case 'files.read': return handle.files.read(first);
       case 'files.mkdir': return handle.files.mkdir(first);
@@ -213,6 +325,7 @@ export function runIsolated(code, handle, cleanups) {
   }
   return new Promise((resolve, reject) => {
     cleanups.add(() => {
+      handle.sidebar?.clearRow();
       for (const finish of calls.values()) finish({ error: 'плагин отключён' });
       worker.terminate();
       reject(new Error('плагин отключён'));

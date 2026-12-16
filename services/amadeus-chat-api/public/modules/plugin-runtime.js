@@ -2,7 +2,8 @@
 // Each device stores its own installed JS modules in IndexedDB (with localStorage fallback)
 // and runs them directly via native ES module dynamic import().
 
-import { runIsolated } from './plugin-isolated.js?v=account1';
+import { runIsolated } from './plugin-isolated.js?v=sidebar1';
+import { attachPluginSidebarRows } from './sidebar-navigation.js';
 import { createPluginMcp } from './plugin-mcp.js?v=2.6.0-native1';
 import { pluginServices } from './plugin-services.js?v=manifest1';
 import {
@@ -202,6 +203,7 @@ export function createPluginRuntime(host) {
   /** @type {Map<string, { cleanups: Set<Function>, drawHooks: Set<Function> }>} */
   const active = new Map();
   let importNonce = 1;
+  let inDrawHooks = false;
   const issues = new Map();
 
   const state = {
@@ -221,6 +223,7 @@ export function createPluginRuntime(host) {
     if (!rec) return;
     active.delete(id);
     rec.drawHooks.clear();
+    rec.sidebar = null;
     for (const fn of [...rec.cleanups].reverse()) {
       try {
         fn();
@@ -385,6 +388,54 @@ export function createPluginRuntime(host) {
     };
   }
 
+  function hasNotificationProp(obj) {
+    return Boolean(
+      obj &&
+        typeof obj === 'object' &&
+        (Object.hasOwn(obj, 'notifications') || Object.hasOwn(obj, 'dots') || Object.hasOwn(obj, 'badge'))
+    );
+  }
+
+  function createPluginSidebar(pluginId, rec) {
+    const entry = { spec: null, overrideNotifications: undefined };
+    rec.sidebar = entry;
+    const redraw = () => {
+      if (!inDrawHooks && active.get(pluginId) === rec) host.draw?.();
+    };
+    const clearRow = () => {
+      if (active.get(pluginId) !== rec) return;
+      entry.spec = null;
+      entry.overrideNotifications = undefined;
+      redraw();
+    };
+    return Object.freeze({
+      setRow(specOrFn) {
+        if (active.get(pluginId) !== rec) return () => {};
+        if (specOrFn === null || specOrFn === undefined || specOrFn === false) {
+          clearRow();
+          return () => {};
+        }
+        if (typeof specOrFn !== 'function' && typeof specOrFn !== 'object') {
+          throw new TypeError('amadeus.sidebar.setRow ожидает объект, массив кнопок или функцию');
+        }
+        entry.spec = specOrFn;
+        if (typeof specOrFn !== 'function' && hasNotificationProp(specOrFn)) {
+          entry.overrideNotifications = undefined;
+        }
+        redraw();
+        return () => {
+          if (entry.spec === specOrFn) clearRow();
+        };
+      },
+      setNotifications(dots) {
+        if (active.get(pluginId) !== rec) return;
+        entry.overrideNotifications = dots;
+        redraw();
+      },
+      clearRow,
+    });
+  }
+
   function buildPluginHandle(meta, rec) {
     const storage = createPluginStorage(meta.id);
     const manifest = rec.manifest || null;
@@ -404,6 +455,7 @@ export function createPluginRuntime(host) {
       name: meta.name,
       storage,
       ...pluginServices(meta.id, host, rec.cleanups, rec.managed, { enforcedPermissions, approvedPermissions }),
+      sidebar: createPluginSidebar(meta.id, rec),
       mcp,
       onCleanup(fn) {
         if (typeof fn === 'function') rec.cleanups.add(fn);
@@ -594,7 +646,50 @@ export function createPluginRuntime(host) {
     }
   }
 
+  function collectSidebarRows(items, screenInfo) {
+    const ctx = host.getHostContext?.() || null;
+    const sessions = Array.isArray(items) ? items.find(it => it?.id === 'scroll-sessions') : null;
+    const availWidth = sessions ? Math.max(3, (sessions.width || 0) - 3) : 30;
+    const rowCtx = {
+      width: availWidth,
+      cols: Number(screenInfo?.cols || 0),
+      rows: Number(screenInfo?.rows || 0),
+      palette: ctx?.PALETTE,
+      activePane: ctx?.state,
+    };
+    const out = [];
+    for (const [id, rec] of active) {
+      const entry = rec.sidebar;
+      if (!entry || entry.spec == null) continue;
+      try {
+        const raw = typeof entry.spec === 'function' ? entry.spec(rowCtx) : entry.spec;
+        if (!raw || typeof raw !== 'object') continue;
+        const resolved = Array.isArray(raw) ? { buttons: raw } : { ...raw };
+        resolved.pluginId = id;
+        if (entry.overrideNotifications !== undefined) {
+          if (typeof entry.spec !== 'function' || !hasNotificationProp(raw)) {
+            resolved.notifications = entry.overrideNotifications;
+          }
+        }
+        out.push(resolved);
+      } catch (err) {
+        console.error(`[amadeus plugin:${id}] sidebar row error:`, err);
+      }
+    }
+    return out;
+  }
+
   function runDrawHooks(items, screenInfo) {
+    inDrawHooks = true;
+    try {
+      runActiveDrawHooks(items, screenInfo);
+      attachPluginSidebarRows(items, collectSidebarRows(items, screenInfo));
+    } finally {
+      inDrawHooks = false;
+    }
+  }
+
+  function runActiveDrawHooks(items, screenInfo) {
     for (const [id, rec] of active) {
       for (const hook of rec.drawHooks) {
         try {
@@ -1037,6 +1132,7 @@ export function createPluginRuntime(host) {
     unpublish: row => changePublication(row, false),
     handleSseEvent,
     runDrawHooks,
+    getSidebarRows: (items, screenInfo) => collectSidebarRows(items, screenInfo),
     getUnifiedList,
     // Only local registrations have a plugin we can disable or remove here.
     getLocalMcpPlugins() {
