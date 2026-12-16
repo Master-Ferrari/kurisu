@@ -947,6 +947,120 @@ export function createAmadeusDb({ dbPath }) {
     return getMessageBySeq(Number(info.lastInsertRowid));
   }
 
+  /**
+   * Inserts a completed message and moves an active streaming placeholder after it
+   * (preserving the placeholder's entry_id and all fields while giving it a higher seq),
+   * so chronological history order stays accurate once the running turn finishes.
+   */
+  function insertMessageBeforeStreaming(
+    streamingEntryId,
+    {
+      sessionKey,
+      owner,
+      entryId = `msg_${crypto.randomBytes(8).toString("hex")}`,
+      role = "user",
+      kind = "chat",
+      text = "",
+      model = "",
+      thinkingLevel = "",
+      engineTurnId = "",
+      tools = [],
+      execs = [],
+      diffs = [],
+      artifacts = [],
+      files = [],
+      origin = null,
+      status = "complete",
+      createdAt = Date.now(),
+    }
+  ) {
+    let insertedSeq = 0;
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const info = db
+        .prepare(`
+          INSERT INTO messages (
+            entry_id, session_key, owner, role, kind, text, model, thinking_level,
+            engine_turn_id, tools_json, execs_json, diffs_json, artifacts_json,
+            files_json, origin_json, status, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `)
+        .run(
+          entryId,
+          sessionKey,
+          owner,
+          role,
+          kind,
+          String(text || ""),
+          String(model || ""),
+          String(thinkingLevel || ""),
+          String(engineTurnId || ""),
+          JSON.stringify(tools || []),
+          JSON.stringify(execs || []),
+          JSON.stringify(diffs || []),
+          JSON.stringify(artifacts || []),
+          JSON.stringify(files || []),
+          origin ? JSON.stringify(origin) : null,
+          status,
+          createdAt
+        );
+      insertedSeq = Number(info.lastInsertRowid);
+
+      if (streamingEntryId) {
+        const sr = db
+          .prepare(
+            "SELECT * FROM messages WHERE entry_id = ? AND session_key = ? AND status = 'streaming'"
+          )
+          .get(String(streamingEntryId), String(sessionKey));
+        if (sr) {
+          db.prepare("DELETE FROM messages WHERE seq = ?").run(sr.seq);
+          db.prepare(`
+            INSERT INTO messages (
+              entry_id, session_key, owner, role, kind, text, model, thinking_level,
+              engine_turn_id, prompt_context_json, tools_json, steps_json, execs_json,
+              diffs_json, artifacts_json, files_json, origin_json, status, created_at, edited_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `).run(
+            sr.entry_id,
+            sr.session_key,
+            sr.owner,
+            sr.role,
+            sr.kind,
+            sr.text,
+            sr.model,
+            sr.thinking_level,
+            sr.engine_turn_id,
+            sr.prompt_context_json ?? null,
+            sr.tools_json,
+            sr.steps_json,
+            sr.execs_json,
+            sr.diffs_json,
+            sr.artifacts_json,
+            sr.files_json,
+            sr.origin_json,
+            sr.status,
+            sr.created_at,
+            sr.edited_at ?? null
+          );
+        }
+      }
+
+      db.prepare("UPDATE sessions SET updated_at = ? WHERE session_key = ?").run(
+        createdAt,
+        sessionKey
+      );
+      db.exec("COMMIT");
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw err;
+    }
+
+    const saved = getMessageBySeq(insertedSeq);
+    if (!saved) return null;
+    const num = getMessageNum(sessionKey, saved.entryId);
+    return num ? { ...saved, num } : saved;
+  }
+
   function updateMessage(entryId, patch = {}) {
     const sets = [];
     const vals = [];
@@ -2320,6 +2434,7 @@ export function createAmadeusDb({ dbPath }) {
     clearProjectFromSessions,
     deleteSessionsByProject,
     appendMessage,
+    insertMessageBeforeStreaming,
     updateMessage,
     getMessage,
     getMessageBySeq,

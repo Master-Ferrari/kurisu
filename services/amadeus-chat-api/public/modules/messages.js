@@ -498,12 +498,14 @@ export function buildMessageItems(ctx, innerW, viewH) {
   };
 
   // Precompute nearest previous/next user entryId in O(N) instead of O(N^2)
+  const isTurnUserEntry = (msg) =>
+    msg.role === 'user' && msg.kind !== 'context' && msg.kind !== 'question_answer' && msg.entryId;
   const prevUserIds = new Array(list.length);
   const nextUserIds = new Array(list.length);
   let lastUserEid = null;
   for (let i = 0; i < list.length; i++) {
     prevUserIds[i] = lastUserEid;
-    if (list[i].role === 'user' && list[i].kind !== 'context' && list[i].entryId) lastUserEid = list[i].entryId;
+    if (isTurnUserEntry(list[i])) lastUserEid = list[i].entryId;
   }
   const isKurisuReply = m => m.role === 'assistant' ||
     (m.role === 'user' && m.origin?.source === 'agent') ||
@@ -514,7 +516,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     const message = list[i];
     if (latestReply < 0 && message.kind !== 'context' && message.text && isKurisuReply(message)) latestReply = i;
     nextUserIds[i] = nextUserEid;
-    if (list[i].role === 'user' && list[i].kind !== 'context' && list[i].entryId) nextUserEid = list[i].entryId;
+    if (isTurnUserEntry(list[i])) nextUserEid = list[i].entryId;
   }
 
   const liveIndicatorIds = [];
@@ -554,10 +556,11 @@ export function buildMessageItems(ctx, innerW, viewH) {
     const player = ctx.speechPlayer;
     const bodyKey = JSON.stringify([state.activeKey, m.streaming ? 'stream:' + state.streamingRunId :
       isQueued ? 'queue:' + m.queueId : m.entryId || [m.timestamp, idx]]);
-    // A live answer and its saved copy follow the same user entry.
+    // A live answer and its saved copy follow the same turn-starting user entry.
     const question = list[idx - 1];
-    const foldKey = m.role === 'assistant' && question?.role === 'user' && question.entryId
-      ? JSON.stringify([state.activeKey, 'reply', question.entryId])
+    const foldAnchor = prevUserIds[idx] || (question?.role === 'user' && question.entryId ? question.entryId : null);
+    const foldKey = m.role === 'assistant' && foldAnchor
+      ? JSON.stringify([state.activeKey, 'reply', foldAnchor])
       : bodyKey;
     const expanded = state.messageBodyExpansion?.get(foldKey) ?? (idx === latestReply);
     const copiedThis = state.copiedCodeKey && state.copiedCodeKey.startsWith(`m${idx}-`) ? state.copiedCodeKey : '';
@@ -733,8 +736,10 @@ export function buildMessageItems(ctx, innerW, viewH) {
           rewind: curSess?.source !== 'agy',
         };
         if (isUser && m.entryId) {
-          if (caps.fork) forkTargetId = m.entryId;
-          if (caps.rewind) rewindTargetId = m.entryId;
+          if (m.kind !== 'question_answer') {
+            if (caps.fork) forkTargetId = m.entryId;
+            if (caps.rewind) rewindTargetId = m.entryId;
+          }
         } else if (!isUser) {
           const prevUserId = prevUserIds[idx];
           const nextUserId = nextUserIds[idx];

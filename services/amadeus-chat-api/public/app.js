@@ -96,7 +96,7 @@ import {
   removeConsoleFavorite,
 } from './modules/console-favorites.js';
 import { parseChatRefUri, setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.9';
-import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.24';
+import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.25';
 import { removeDeferredItem, takeNextDeferredWave, toggleDeferredItemMode } from './modules/deferred-queue.js?v=1.0.1';
 import { copyMediaToClipboard, isVideoMedia } from './modules/media-clipboard.js?v=1.0.0';
 import { createSpeechPlayer } from './modules/speech.js';
@@ -1283,12 +1283,19 @@ async function submitQuestionForm(form, pane) {
       }),
     });
     clearQuestionFormsForSession(targetKey);
+    const stickPanes = [];
     for (const p of panes.values()) {
-      if (p.activeKey === targetKey) p.pendingQuestion = null;
+      if (p.activeKey !== targetKey) continue;
+      p.pendingQuestion = null;
+      if (res?.message?.entryId && !p.messages.some((m) => m.entryId === res.message.entryId)) {
+        if (p.screen === 'main' && paneView(p)?.isNearBottom('scroll-messages')) stickPanes.push(p);
+        p.messages.push(res.message);
+      }
     }
     const targetSess = state.sessions.find((s) => s.key === targetKey);
     if (targetSess) targetSess.pendingQuestion = null;
     draw();
+    for (const p of stickPanes) paneView(p)?.scrollToBottom('scroll-messages');
     if (res?.mode === 'fallback' && fallbackLines.length) {
       await sendMessage(fallbackLines.join('\n'), { pane: pane || state });
     }
@@ -9480,6 +9487,15 @@ function updatePaneFromEvent(pane, eventName, p) {
       draw();
       if (stickBottom) paneView(pane)?.scrollToBottom('scroll-messages');
     }
+    return;
+  }
+  if (eventName === 'chat' && p.state === 'question_answer' && p.message?.entryId) {
+    if (pane.messages.some((m) => m.entryId === p.message.entryId)) return;
+    const stickBottom = pane.screen === 'main' && paneView(pane)?.isNearBottom('scroll-messages');
+    pane.messages.push(p.message);
+    draw();
+    if (stickBottom) paneView(pane)?.scrollToBottom('scroll-messages');
+    return;
   }
 }
 
@@ -9491,7 +9507,7 @@ async function handleStreamEvent(eventName, rawData) {
       state.lastSseSeq = p.seq;
     }
     const matching = p.sessionKey ? [...panes.values()].filter(pane => pane.activeKey === p.sessionKey) : [];
-    if (['selfchat', 'status', 'steps', 'tool'].includes(eventName) || (eventName === 'chat' && p.state === 'delta')) {
+    if (['selfchat', 'status', 'steps', 'tool'].includes(eventName) || (eventName === 'chat' && (p.state === 'delta' || p.state === 'question_answer'))) {
       for (const pane of matching) updatePaneFromEvent(pane, eventName, p);
       return;
     }

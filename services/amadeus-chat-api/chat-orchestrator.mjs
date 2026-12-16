@@ -23,6 +23,37 @@ import {
   renderPromptTemplate,
 } from "./public/modules/prompt-templates.js";
 
+export function formatQuestionAnswerText(questions = [], answers = []) {
+  if (!Array.isArray(questions) || !questions.length) return "";
+  const blocks = [];
+  questions.forEach((q, qi) => {
+    if (!q) return;
+    const a = answers[qi] || {};
+    const optLabelFor = (val) => {
+      const idx = Array.isArray(q.optionValues) ? q.optionValues.indexOf(String(val)) : -1;
+      return idx >= 0 && q.options?.[idx] ? String(q.options[idx]) : String(val);
+    };
+    const otherOn = Boolean(a.otherChecked);
+    const custom = otherOn ? String(a.otherText || "").trim() : "";
+    let ansDisplay = "";
+    if (q.multiSelect) {
+      const arr = Array.isArray(a.selected) ? a.selected : a.selected ? [a.selected] : [];
+      const displayArr = arr.map(optLabelFor).filter(Boolean);
+      if (custom) displayArr.push(custom);
+      ansDisplay = displayArr.join(", ");
+    } else {
+      const selRaw = Array.isArray(a.selected) ? a.selected[0] : a.selected;
+      const selStr = !otherOn && selRaw != null ? String(selRaw) : "";
+      ansDisplay = custom || (selStr ? optLabelFor(selStr) : "");
+    }
+    if (!ansDisplay) return;
+    const qTitle = String(q.question || "").trim();
+    const heading = questions.length > 1 ? `${qi + 1}. ${qTitle}` : qTitle;
+    blocks.push(heading ? `${heading}\n— ${ansDisplay}` : ansDisplay);
+  });
+  return blocks.join("\n\n").trim();
+}
+
 export function createChatOrchestrator(opts) {
   const {
     db,
@@ -1438,10 +1469,40 @@ export function createChatOrchestrator(opts) {
   async function answerQuestion(sessionKey, owner, payload) {
     const sess = db.getSession(sessionKey, owner);
     if (!sess) throw Object.assign(new Error("Сессия не найдена"), { status: 404 });
-    const res = await getEngine(sess).answerQuestion(sess.key, payload);
     const run = activeRuns.get(sess.key);
+    const pendingQuestions = Array.isArray(run?.pendingQuestion?.questions)
+      ? run.pendingQuestion.questions
+      : [];
+    const res = await getEngine(sess).answerQuestion(sess.key, payload);
     if (run) run.pendingQuestion = null;
-    return res;
+
+    let savedMessage = null;
+    const action = payload?.action || "accept";
+    if (res?.ok && res.mode === "rpc" && action === "accept" && pendingQuestions.length) {
+      const answerText = formatQuestionAnswerText(pendingQuestions, payload?.answers || []);
+      if (answerText) {
+        savedMessage = db.insertMessageBeforeStreaming(run?.assistantEntryId || "", {
+          sessionKey: sess.key,
+          owner: String(owner),
+          role: "user",
+          kind: "question_answer",
+          text: answerText,
+          model: sess.model,
+          thinkingLevel: sess.thinkingLevel,
+          origin: { source: "web", kind: "question_answer" },
+          status: "complete",
+        });
+        if (savedMessage) {
+          eventBus.broadcast(String(owner), "chat", {
+            sessionKey: sess.key,
+            runId: run?.runId || "",
+            state: "question_answer",
+            message: savedMessage,
+          });
+        }
+      }
+    }
+    return savedMessage ? { ...res, message: savedMessage } : res;
   }
 
   async function forkSession(sessionKey, owner, { entryId, title }) {
@@ -1450,6 +1511,12 @@ export function createChatOrchestrator(opts) {
     const sourceEngine = getEngine(source);
     if (!source.capabilities.fork) {
       throw Object.assign(new Error("Этот движок не поддерживает ветвление истории"), {
+        status: 400,
+      });
+    }
+    const targetMsg = db.getMessage(entryId);
+    if (targetMsg?.kind === "question_answer") {
+      throw Object.assign(new Error("Для ответа на форму выбери исходное сообщение хода"), {
         status: 400,
       });
     }
@@ -1522,6 +1589,12 @@ export function createChatOrchestrator(opts) {
     const sessEngine = getEngine(sess);
     if (!sess.capabilities.rewind) {
       throw Object.assign(new Error("Откат сообщений отключён для этого движка"), {
+        status: 400,
+      });
+    }
+    const targetMsg = db.getMessage(entryId);
+    if (targetMsg?.kind === "question_answer") {
+      throw Object.assign(new Error("Для ответа на форму выбери исходное сообщение хода"), {
         status: 400,
       });
     }
