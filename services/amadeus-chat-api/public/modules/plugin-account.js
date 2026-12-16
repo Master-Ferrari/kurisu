@@ -1,4 +1,4 @@
-// Only the host owns credentials, constructs URLs and asks for permissions.
+// Only the host owns credentials, constructs URLs and enforces manifest permissions.
 function splitPath(path) {
   if (typeof path !== 'string' || !path || /[\\:\x00-\x1f]/.test(path) ||
       path.split('/').some(part => !part || part === '.' || part === '..' || part === '.uploading')) {
@@ -17,25 +17,14 @@ function dialogInfo({ key, title, engine, model, createdAt, updatedAt, pinned, u
 }
 
 export function pluginAccount(id, owner, host, check, signal, { enforcedPermissions = null, approvedPermissions = null } = {}) {
-  const grants = new Map();
-  async function allow(scope, detail = '') {
+  async function allow(scope) {
     check();
     if (enforcedPermissions && !enforcedPermissions.has(scope)) {
       throw new Error('нет разрешения плагина: ' + scope);
     }
-    if (approvedPermissions) {
-      if (!approvedPermissions.has(scope)) throw new Error('доступ плагина запрещён');
-      return;
+    if (approvedPermissions && !approvedPermissions.has(scope)) {
+      throw new Error('доступ плагина запрещён');
     }
-    // Concurrent calls share one prompt, except sends which always need fresh consent.
-    let pending = grants.get(scope);
-    if (!pending) {
-      pending = Promise.resolve(host.requestPluginAccess?.(id, scope, detail, signal));
-      if (scope !== 'dialogs.send') grants.set(scope, pending);
-    }
-    const accepted = await pending;
-    check();
-    if (accepted !== true) throw new Error('доступ плагина запрещён');
   }
 
   async function request(path, body) {
@@ -137,8 +126,7 @@ export function pluginAccount(id, owner, host, check, signal, { enforcedPermissi
     async send(key, message) {
       required(message, 32768);
       await allow('dialogs.read');
-      const session = await find(key);
-      await allow('dialogs.send', session.title + '\n' + key + '\n\n' + message);
+      await allow('dialogs.send');
       await find(key);
       const { runId, queued, entryId } = await request('sessions/send', {
         sessionKey: key, message, clearDraft: false,

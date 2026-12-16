@@ -5,7 +5,7 @@
 import { runIsolated } from './plugin-isolated.js?v=llm1';
 import { attachPluginSidebarRows } from './sidebar-navigation.js';
 import { createPluginMcp } from './plugin-mcp.js?v=2.6.0-native1';
-import { pluginServices } from './plugin-services.js?v=llm1';
+import { pluginServices } from './plugin-services.js?v=noaccess1';
 import {
   checkPluginRequirements,
   detectClientEnv,

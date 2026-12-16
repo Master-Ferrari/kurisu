@@ -126,13 +126,11 @@ import { createClientsStore } from './modules/clients-store.js?v=1.0.2';
 import { loadNodeLimits } from './modules/limits.js?v=1.0.2';
 import { formatSubagentsBarRuns } from './modules/subagents-modal.js?v=1.0.2';
 import { createClientLogs } from './modules/client-logs.js';
-import { createPluginRuntime } from './modules/plugin-runtime.js?v=drafts1';
+import { createPluginRuntime } from './modules/plugin-runtime.js?v=noaccess1';
 import {
-  pluginAccessOverlay,
   pluginInstallOverlay,
-  requestPluginAccess,
   requestPluginInstall,
-} from './modules/plugin-access.js?v=manifest1';
+} from './modules/plugin-access.js?v=noaccess1';
 import { coverPluginViews } from './modules/plugin-webview.js';
 import { buildPluginsPaneItems } from './modules/plugins-pane.js?v=drafts1';
 import { latestHelpId, splitHelpItems } from './modules/help.js';
@@ -4117,11 +4115,9 @@ function buildPaneWorkspace(rect, consoleRects = null) {
 
 function buildModalOverlay() {
   const modal = visiblePairing() || state.modal;
-  const overlay = modal?.kind === 'plugin-access'
-    ? pluginAccessOverlay(state, modal)
-    : modal?.kind === 'plugin-install'
-      ? pluginInstallOverlay(state, modal)
-      : buildModalOverlayMod(getUiCtx(), modal);
+  const overlay = modal?.kind === 'plugin-install'
+    ? pluginInstallOverlay(state, modal)
+    : buildModalOverlayMod(getUiCtx(), modal);
   if (overlay && overlay.type === 'overlay') {
     const isDesktop = Boolean(getNative());
     overlay.scrimTopRows = isDesktop ? 1 : 0;
@@ -8684,7 +8680,6 @@ async function openStorageView(relPath = null, highlightRel = '', root = null) {
 
 const pluginRuntime = createPluginRuntime({
   uploadFileChunked,
-  requestPluginAccess: (...args) => requestPluginAccess(sharedState, draw, ...args),
   requestPluginInstall: (spec) => requestPluginInstall(sharedState, draw, spec),
   getClientEnv: () => ({ platform: state.platform, desktopVersion: state.desktopVersion }),
   getOwner: () => state.me?.owner,

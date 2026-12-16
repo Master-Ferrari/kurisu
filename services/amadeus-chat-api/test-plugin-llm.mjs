@@ -13,7 +13,7 @@ import { handlePluginRoutes } from "./routes/plugins.mjs";
 import { parsePluginManifest, PLUGIN_PERMISSIONS } from "./public/modules/plugin-manifest.js";
 import { pluginServices } from "./public/modules/plugin-services.js";
 import { runIsolated } from "./public/modules/plugin-isolated.js";
-import { pluginAccessOverlay } from "./public/modules/plugin-access.js";
+import { pluginInstallOverlay } from "./public/modules/plugin-access.js";
 
 function makeSseResponse(chunks, { status = 200, headers = {} } = {}) {
   const encoder = new TextEncoder();
@@ -361,15 +361,22 @@ test("plugin manifest, access modal and client SDK enforce llm permission and st
   const inferred = parsePluginManifest("export default async (a) => { await a.llm.stream({ prompt: 'hi' }); };");
   assert.ok(inferred.permissions.includes("llm"));
 
-  const overlay = pluginAccessOverlay(
-    { cols: 60, rows: 20 },
-    { id: "translator", scope: "llm", detail: "", finish: () => {} }
+  const overlay = pluginInstallOverlay(
+    { cols: 64, rows: 24 },
+    {
+      id: "translator",
+      name: "переводчик",
+      mode: "install",
+      manifest: explicit,
+      requirements: { ok: true, checks: [], reasons: [] },
+      finish: () => {},
+    }
   );
-  const accessText = overlay.items
-    .find((i) => i.id === "access-detail")
-    .items.map((i) => i.text)
+  const installText = overlay.items
+    .find((i) => i.id === "inst-scroll")
+    .items.map((i) => i.text || "")
     .join(" ");
-  assert.match(accessText, /Groq/);
+  assert.match(installText, /Groq/);
 
   const deniedCleanups = new Set();
   const deniedSvc = pluginServices(

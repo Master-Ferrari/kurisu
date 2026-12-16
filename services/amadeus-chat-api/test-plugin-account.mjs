@@ -2,10 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { pluginServices } from './public/modules/plugin-services.js';
 import { runIsolated } from './public/modules/plugin-isolated.js';
-import { requestPluginAccess, pluginAccessOverlay } from './public/modules/plugin-access.js';
 
 const key = 'v3:codex:42:abcd';
-function fixture(overrides = {}) {
+function fixture(overrides = {}, permOpts = {}) {
   const calls = [], prompts = [], cleanups = new Set();
   const host = {
     getOwner: () => '42',
@@ -19,7 +18,7 @@ function fixture(overrides = {}) {
     },
     ...overrides,
   };
-  return { host, calls, prompts, cleanups, ...pluginServices('notes', host, cleanups) };
+  return { host, calls, prompts, cleanups, ...pluginServices('notes', host, cleanups, null, permOpts) };
 }
 
 test('plugin files use only cloud paths and return no PC roots, absolute paths or media tokens', async t => {
@@ -47,7 +46,7 @@ test('plugin files use only cloud paths and return no PC roots, absolute paths o
   assert.equal(listed.files[0].url, undefined);
   assert.equal(new TextDecoder().decode(await f.files.read(file.relPath)), 'abc');
   assert.equal((await f.files.upload(file.relPath, 'abc')).absPath, undefined);
-  assert.deepEqual(f.prompts.map(p => p.scope), ['files.read', 'files.write']);
+  assert.deepEqual(f.prompts, []);
   for (const path of ['../secret', 'a/../b', 'pc:42', '/foo', 'a\\b', '.uploading/x', 'a//b']) {
     await assert.rejects(f.files.mkdir(path), TypeError);
   }
@@ -56,7 +55,7 @@ test('plugin files use only cloud paths and return no PC roots, absolute paths o
   assert.deepEqual(setup.calls[0].body, { parentRel: 'one', name: 'sub' });
 });
 
-test('plugin dialogs filter Telegram, legacy, other owners and private metadata, and confirm each send', async () => {
+test('plugin dialogs filter Telegram, legacy, other owners and private metadata, and enforce manifest permissions without runtime prompts', async () => {
   const session = { key, title: 'test', engineThreadId: 'private', workspace: {} };
   const telegram = { key: 'v3:agy:42:tg', tgThreadId: 123 };
   const sent = [];
@@ -88,18 +87,23 @@ test('plugin dialogs filter Telegram, legacy, other owners and private metadata,
   assert.equal(sent[0].mirrorTelegram, false);
   for (const message of ['one', 'two']) await f.dialogs.send(key, message);
   assert.deepEqual(sent[1], { sessionKey: key, message: 'one', clearDraft: false });
-  assert.equal(f.prompts.filter(p => p.scope === 'dialogs.send').length, 2);
-  f.host.requestPluginAccess = () => false;
-  await assert.rejects(f.dialogs.send(key, 'three'));
-  assert.equal(sent.length, 3);
+  assert.equal(f.prompts.length, 0);
+
+  const readOnly = fixture({}, { enforcedPermissions: new Set(['dialogs.read']) });
+  await assert.rejects(readOnly.dialogs.send(key, 'three'), /нет разрешения плагина: dialogs\.send/);
+  assert.equal(readOnly.calls.length, 0);
 });
 
-test('limits respect denial, restricted accounts, owner changes and disposal', async () => {
-  const denied = fixture({ requestPluginAccess: () => false });
-  await assert.rejects(denied.limits.get());
-  assert.equal(denied.calls.length, 0);
+test('limits respect manifest/install approval, restricted accounts, owner changes and disposal without runtime popups', async () => {
+  const deniedByManifest = fixture({}, { enforcedPermissions: new Set(['files.read']) });
+  await assert.rejects(deniedByManifest.limits.get(), /нет разрешения плагина: limits/);
+  assert.equal(deniedByManifest.calls.length, 0);
+  const deniedByApproval = fixture({}, { approvedPermissions: new Set(['files.read']) });
+  await assert.rejects(deniedByApproval.limits.get(), /доступ плагина запрещён/);
+  assert.equal(deniedByApproval.calls.length, 0);
   const f = fixture();
   await f.limits.get('personal');
+  assert.equal(f.prompts.length, 0);
   assert.equal(f.calls[0].url, '/app/api/limits?source=personal');
   await assert.rejects(f.limits.get('codex&refresh=1'));
   f.host.api = () => ({ restricted: true, personal: { storageQuotaBytes: 100 } });
@@ -109,20 +113,6 @@ test('limits respect denial, restricted accounts, owner changes and disposal', a
   f.host.getOwner = () => '42';
   for (const fn of f.cleanups) fn();
   await assert.rejects(f.limits.get());
-});
-
-test('plugin access modal resolves on explicit consent and closes on abort', async () => {
-  const controller = new AbortController();
-  const state = { authed: true, screen: 'main', cols: 40, rows: 20 };
-  const ask = () => requestPluginAccess(state, () => {}, 'notes', 'limits', '', controller.signal);
-  const first = ask();
-  const overlay = pluginAccessOverlay(state, state.modal);
-  overlay.items.find(item => item.id === 'access-yes').onActivate();
-  assert.equal(await first, true);
-  const next = ask();
-  controller.abort();
-  assert.equal(await next, false);
-  assert.equal(state.modal, null);
 });
 
 test('isolated worker can only invoke allowlisted account methods', async t => {
