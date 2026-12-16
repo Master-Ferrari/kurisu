@@ -4273,6 +4273,7 @@ test("limits modal renders unified 4-column table with burn rate", async (t) => 
   assert.deepEqual(parseQuotaWindow("неделя", "7d"), { label: "7д", durationMs: 7 * DAY });
   assert.deepEqual(parseQuotaWindow("аудио / час"), { label: "1ч аудио", durationMs: HOUR });
   assert.deepEqual(parseQuotaWindow("запросы / день"), { label: "1д запр", durationMs: DAY });
+  assert.deepEqual(parseQuotaWindow("токены / мин"), { label: "1м ток", durationMs: 60_000 });
   assert.deepEqual(parseQuotaWindow("Pro Quota"), { label: "pro quota", durationMs: 0 });
 
   assert.equal(formatAgyGroup("Gemini Models"), "gemini");
@@ -4368,9 +4369,14 @@ test("limits modal renders unified 4-column table with burn rate", async (t) => 
       },
     };
     const overlay = buildModalOverlay({ state, getNative: () => null, draw() {}, loadLimits() {} });
+    const box = overlay.items.find((it) => it.id === "lm-box");
     const scroll = overlay.items.find((it) => it.id === "lm-scroll");
+    const meScroll = overlay.items.find((it) => it.id === "lm-me-scroll");
+    assert.ok(box && Array.isArray(box.dividers) && box.dividers.length === 1);
+    assert.ok(meScroll && meScroll.y > box.dividers[0]);
+    const allItems = [...scroll.items, ...meScroll.items];
     const rowText = (id) => {
-      const it = scroll.items.find((x) => x.id === id);
+      const it = allItems.find((x) => x.id === id);
       assert.ok(it, `missing item ${id}`);
       return it.runs ? it.runs.map((r) => r.text).join("") : it.text;
     };
@@ -4390,7 +4396,9 @@ test("limits modal renders unified 4-column table with burn rate", async (t) => 
     }
 
     const byY = new Map(scroll.items.map((it) => [it.y, it]));
-    for (const hdrId of ["lm-h-codex", "lm-ag-g-0", "lm-ag-g-1", "lm-h-whisper", "lm-h-me"]) {
+    assert.equal(scroll.items.some((x) => x.id === "lm-h-whisper"), false);
+    assert.equal(meScroll.items.some((x) => x.id === "lm-h-me"), true);
+    for (const hdrId of ["lm-h-codex", "lm-ag-g-0", "lm-ag-g-1"]) {
       const hdrItem = scroll.items.find((x) => x.id === hdrId);
       assert.ok(hdrItem && hdrItem.y > 0 && !byY.has(hdrItem.y - 1), `expected blank line before ${hdrId}`);
     }
@@ -4400,8 +4408,8 @@ test("limits modal renders unified 4-column table with burn rate", async (t) => 
     }
 
     const personalIds = ["lm-me-tok", "lm-me-cnt", "lm-me-cx", "lm-me-ag", "lm-me-disk", "lm-me-act"];
-    for (const id of ["lm-cols-hdr", "lm-cx-0", "lm-ag-0-0", "lm-ag-0-1", "lm-ag-1-0", "lm-wh-0", "lm-wh-1", ...personalIds]) {
-      const item = scroll.items.find((x) => x.id === id);
+    for (const id of ["lm-cols-hdr", "lm-cx-0", "lm-ag-0-0", "lm-ag-0-1", "lm-ag-1-0", ...personalIds]) {
+      const item = allItems.find((x) => x.id === id);
       const txt = rowText(id);
       assert.ok(textWidth(txt) <= item.width, `${id} overflows width at cols=${cols}: "${txt}"`);
     }

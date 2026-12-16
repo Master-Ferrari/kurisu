@@ -149,7 +149,7 @@ export function pluginAccount(id, owner, host, check, signal, { enforcedPermissi
 
   const limits = Object.freeze({
     async get(source = 'all') {
-      if (!['all', 'personal', 'codex', 'agy', 'whisper'].includes(source)) throw new TypeError('неизвестный источник');
+      if (!['all', 'personal', 'codex', 'agy', 'whisper', 'groq'].includes(source)) throw new TypeError('неизвестный источник');
       await allow('limits');
       return request(source === 'all' ? 'limits' : 'limits?source=' + source);
     },

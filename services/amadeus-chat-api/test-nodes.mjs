@@ -146,7 +146,12 @@ test("node menu precedes engine, narrows models and blocks offline creation", as
     const loads = [];
     const item = id => buildModalOverlay({ state, draw() {}, loadLimits(force) { loads.push([state.modal.nodeId, force]); } })
       .items.find(i => i.id === id);
+    const singlePicker = item("lm-node");
+    assert.ok(singlePicker && singlePicker.options.length === 2);
+    assert.match(singlePicker.options[1].text, /groq/);
+    state.me.limitsRestricted = true;
     assert.equal(item("lm-node"), undefined);
+    state.me.limitsRestricted = false;
     state.nodes.push({ id: "nd2", name: "sun", online: false, engines: ["agy"] });
     const picker = item("lm-node");
     assert.equal(picker.y, 0);
@@ -189,7 +194,14 @@ test("limits ignore stale replies and keep Core usage separate from node subscri
   calls.length = 0;
   await loadNodeLimits(ctx);
   assert.match(state.limits.error, /nd2/);
-  assert.deepEqual(calls.map(c => c[0]), ["personal", "whisper"]);
+  assert.deepEqual(calls.map(c => c[0]), ["personal"]);
+  state.modal.nodeId = "groq";
+  calls.length = 0;
+  await loadNodeLimits(ctx);
+  assert.deepEqual(calls.map(c => c[0]), ["personal", "groq"]);
+  assert.equal(state.limits.data.groq.ok, true);
+  assert.equal(state.limits.data.codex.enabled, false);
+  state.modal.nodeId = "nd2";
   state.me.limitsRestricted = true;
   nodes[1].online = true;
   calls.length = 0;

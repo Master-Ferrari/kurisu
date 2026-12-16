@@ -181,6 +181,7 @@ function parseDurationFromText(text) {
   if (/\b(weekly|week)\b|недел/.test(s)) return 7 * DAY_MS;
   if (/\b(daily|day)\b|сутк|день/.test(s)) return DAY_MS;
   if (/\b(hourly|hour)\b|час/.test(s)) return HOUR_MS;
+  if (/\bmin(?:ute)?s?\b|мин/.test(s)) return MIN_MS;
 
   return 0;
 }
@@ -193,6 +194,10 @@ export function parseQuotaWindow(label, windowId = '') {
   if (/аудио/.test(low)) {
     const dur = parseDurationFromText(low) || HOUR_MS;
     return { label: `${formatDurationCompact(dur)} аудио`, durationMs: dur };
+  }
+  if (/токен/.test(low)) {
+    const dur = parseDurationFromText(low) || MIN_MS;
+    return { label: `${formatDurationCompact(dur)} ток`, durationMs: dur };
   }
   if (/запрос/.test(low)) {
     const dur = parseDurationFromText(low) || DAY_MS;

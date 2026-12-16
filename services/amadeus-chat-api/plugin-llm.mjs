@@ -70,6 +70,30 @@ function parseStringHeader(headers, name) {
   return trimmed || null;
 }
 
+export function parseGroqDurationMs(raw) {
+  if (raw === null || raw === undefined) return 0;
+  const s = String(raw).trim().toLowerCase();
+  if (!s) return 0;
+  let totalMs = 0;
+  let matched = false;
+  const re = /(\d+(?:\.\d+)?)\s*(ms|h|m|s|d)/g;
+  let m;
+  while ((m = re.exec(s)) !== null) {
+    const val = Number(m[1]);
+    if (!Number.isFinite(val)) continue;
+    matched = true;
+    const unit = m[2];
+    if (unit === "d") totalMs += val * 86_400_000;
+    else if (unit === "h") totalMs += val * 3_600_000;
+    else if (unit === "m") totalMs += val * 60_000;
+    else if (unit === "s") totalMs += val * 1_000;
+    else if (unit === "ms") totalMs += val;
+  }
+  if (matched) return Math.max(0, Math.round(totalMs));
+  const plain = Number(s);
+  return Number.isFinite(plain) && plain > 0 ? Math.round(plain * 1000) : 0;
+}
+
 export function parseGroqRateLimitHeaders(headers) {
   if (!headers) return null;
   const requestsLimit = parseIntHeader(headers, "x-ratelimit-limit-requests");
@@ -493,8 +517,167 @@ export function createPluginLlmService({
   env = process.env,
   modelsCacheTtlMs = MODELS_CACHE_TTL_MS,
   requestTimeoutMs = REQUEST_TIMEOUT_MS,
+  limitsPath = "",
 } = {}) {
   let modelsCache = null;
+  let limitsStore = null;
+
+  function loadLimitsStore() {
+    if (limitsStore) return limitsStore;
+    if (limitsPath) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(limitsPath, "utf8"));
+        if (parsed && typeof parsed === "object" && parsed.models && typeof parsed.models === "object") {
+          limitsStore = { updatedAt: Number(parsed.updatedAt || 0), models: { ...parsed.models } };
+          return limitsStore;
+        }
+      } catch {}
+    }
+    limitsStore = { updatedAt: 0, models: {} };
+    return limitsStore;
+  }
+
+  function persistLimitsStore(store) {
+    if (!limitsPath) return;
+    try {
+      fs.mkdirSync(path.dirname(limitsPath), { recursive: true });
+      const tmp = `${limitsPath}.${process.pid}.${Math.random().toString(16).slice(2, 8)}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(store, null, 2), "utf8");
+      fs.renameSync(tmp, limitsPath);
+    } catch {}
+  }
+
+  function recordRateLimit({ model, rateLimit = null, usage = null, ok = true, error = "" } = {}) {
+    const cleanModel = String(model || "").trim();
+    if (!cleanModel) return;
+    if (!rateLimit && !usage && ok) return;
+    const ts = now();
+    const store = loadLimitsStore();
+    const prev = store.models[cleanModel] || {};
+    const next = {
+      model: cleanModel,
+      requestsLimit: rateLimit?.requestsLimit ?? prev.requestsLimit ?? null,
+      requestsRemaining: rateLimit?.requestsRemaining ?? prev.requestsRemaining ?? null,
+      requestsResetAt:
+        rateLimit?.requestsReset !== undefined && rateLimit?.requestsReset !== null
+          ? ts + parseGroqDurationMs(rateLimit.requestsReset)
+          : (prev.requestsResetAt ?? 0),
+      tokensLimit: rateLimit?.tokensLimit ?? prev.tokensLimit ?? null,
+      tokensRemaining: rateLimit?.tokensRemaining ?? prev.tokensRemaining ?? null,
+      tokensResetAt:
+        rateLimit?.tokensReset !== undefined && rateLimit?.tokensReset !== null
+          ? ts + parseGroqDurationMs(rateLimit.tokensReset)
+          : (prev.tokensResetAt ?? 0),
+      totalRequests: Number(prev.totalRequests || 0) + (rateLimit ? 1 : 0),
+      totalTokens: Number(prev.totalTokens || 0) + Number(usage?.totalTokens ?? usage?.total_tokens ?? 0),
+      ok: Boolean(ok),
+      error: ok ? "" : String(error || ""),
+      updatedAt: ts,
+    };
+    store.models[cleanModel] = next;
+    store.updatedAt = ts;
+    persistLimitsStore(store);
+  }
+
+  function buildModelLimitsItem(rec, ts) {
+    const windows = [];
+    const reqLim = Number(rec.requestsLimit || 0);
+    if (reqLim > 0) {
+      const rawResetAt = Number(rec.requestsResetAt || 0);
+      const expired = rawResetAt > 0 && ts >= rawResetAt;
+      const rem = expired
+        ? reqLim
+        : Math.max(0, Math.min(reqLim, rec.requestsRemaining !== undefined && rec.requestsRemaining !== null ? Number(rec.requestsRemaining) : reqLim));
+      const remPct = Math.max(0, Math.min(100, Math.round((rem / reqLim) * 100)));
+      windows.push({
+        id: "rpd",
+        label: "запросы / день",
+        usedPercent: 100 - remPct,
+        remainingPercent: remPct,
+        remaining: rem,
+        limit: reqLim,
+        detail: `${rem} / ${reqLim}`,
+        resetAt: rawResetAt > ts ? rawResetAt : 0,
+      });
+    }
+    const tokLim = Number(rec.tokensLimit || 0);
+    if (tokLim > 0) {
+      const rawResetAt = Number(rec.tokensResetAt || 0);
+      const expired = rawResetAt > 0 && ts >= rawResetAt;
+      const rem = expired
+        ? tokLim
+        : Math.max(0, Math.min(tokLim, rec.tokensRemaining !== undefined && rec.tokensRemaining !== null ? Number(rec.tokensRemaining) : tokLim));
+      const remPct = Math.max(0, Math.min(100, Math.round((rem / tokLim) * 100)));
+      windows.push({
+        id: "tpm",
+        label: "токены / мин",
+        usedPercent: 100 - remPct,
+        remainingPercent: remPct,
+        remaining: rem,
+        limit: tokLim,
+        detail: `${rem} / ${tokLim}`,
+        resetAt: rawResetAt > ts ? rawResetAt : 0,
+      });
+    }
+    const allExpired = windows.length > 0 && windows.every((w) => w.resetAt === 0 && w.remainingPercent === 100);
+    return {
+      model: String(rec.model),
+      ok: rec.ok !== false || allExpired,
+      updatedAt: Number(rec.updatedAt || ts),
+      totalRequests: Number(rec.totalRequests || 0),
+      totalTokens: Number(rec.totalTokens || 0),
+      windows,
+      ...(!allExpired && rec.ok === false && rec.error ? { error: String(rec.error) } : {}),
+    };
+  }
+
+  async function getLimitsSnapshot({ force = false, signal = null } = {}) {
+    const ts = now();
+    const apiKey = String(readApiKey() || "").trim();
+    if (!apiKey) {
+      return {
+        enabled: false,
+        ok: false,
+        provider: "none",
+        defaultModel: "",
+        availableModels: [],
+        items: [],
+        updatedAt: ts,
+        error: "groq api ключ не настроен",
+      };
+    }
+
+    let availableModels = [];
+    let defaultModel = "";
+    let probeError = "";
+    try {
+      const listed = await listModels({ force, signal });
+      availableModels = listed.models.map((m) => m.id);
+      defaultModel = listed.defaultModel || "";
+    } catch (err) {
+      probeError = err?.message || "не удалось подключиться к groq";
+    }
+
+    // Re-read from disk on force so external writers or fresh restarts are picked up.
+    if (force && limitsPath) limitsStore = null;
+    const store = loadLimitsStore();
+    const items = Object.values(store.models || {})
+      .filter((rec) => rec && typeof rec.model === "string" && rec.model)
+      .map((rec) => buildModelLimitsItem(rec, ts))
+      .filter((item) => item.windows.length > 0)
+      .sort((a, b) => (b.updatedAt - a.updatedAt) || a.model.localeCompare(b.model));
+
+    return {
+      enabled: true,
+      ok: !probeError,
+      provider: "groq",
+      defaultModel,
+      availableModels,
+      items,
+      updatedAt: Math.max(Number(store.updatedAt || 0), ts),
+      ...(probeError ? { error: probeError } : {}),
+    };
+  }
 
   function requireKey() {
     const key = String(readApiKey() || "").trim();
@@ -576,7 +759,13 @@ export function createPluginLlmService({
       if (signal?.aborted) throw httpError(499, "запрос отменён");
       throw httpError(502, `не удалось подключиться к groq: ${err?.message || err}`);
     }
-    if (!res.ok) throw await parseUpstreamError(res);
+    if (!res.ok) {
+      const upErr = await parseUpstreamError(res);
+      if (upErr.rateLimit) {
+        recordRateLimit({ model: payload.model, rateLimit: upErr.rateLimit, ok: false, error: upErr.message });
+      }
+      throw upErr;
+    }
     const rateLimit = parseGroqRateLimitHeaders(res.headers);
     const data = await res.json().catch(() => null);
     if (!data || typeof data !== "object") {
@@ -584,7 +773,7 @@ export function createPluginLlmService({
     }
     const choice = Array.isArray(data.choices) ? data.choices[0] : null;
     const msg = choice?.message || {};
-    return buildNormalizedCompletion({
+    const completion = buildNormalizedCompletion({
       id: data.id,
       model: data.model || payload.model,
       content: typeof msg.content === "string" ? msg.content : "",
@@ -594,6 +783,8 @@ export function createPluginLlmService({
       usage: data.usage || data.x_groq?.usage || null,
       rateLimit,
     });
+    recordRateLimit({ model: completion.model || payload.model, rateLimit, usage: completion.usage, ok: true });
+    return completion;
   }
 
   async function openStream(body, { signal = null } = {}) {
@@ -620,10 +811,17 @@ export function createPluginLlmService({
       if (signal?.aborted) throw httpError(499, "запрос отменён");
       throw httpError(502, `не удалось подключиться к groq: ${err?.message || err}`);
     }
-    if (!res.ok) throw await parseUpstreamError(res);
+    if (!res.ok) {
+      const upErr = await parseUpstreamError(res);
+      if (upErr.rateLimit) {
+        recordRateLimit({ model: payload.model, rateLimit: upErr.rateLimit, ok: false, error: upErr.message });
+      }
+      throw upErr;
+    }
     if (!res.body) throw httpError(502, "пустой поток ответа groq api");
 
     const rateLimit = parseGroqRateLimitHeaders(res.headers);
+    recordRateLimit({ model: payload.model, rateLimit, ok: true });
 
     async function* events() {
       let id = "";
@@ -730,18 +928,23 @@ export function createPluginLlmService({
         .sort((a, b) => a[0] - b[0])
         .map(([, tc]) => tc);
 
+      const doneCompletion = buildNormalizedCompletion({
+        id,
+        model,
+        content: text,
+        reasoning,
+        rawToolCalls,
+        finishReason,
+        usage,
+        rateLimit,
+      });
+      if (doneCompletion.usage) {
+        recordRateLimit({ model: doneCompletion.model || payload.model, usage: doneCompletion.usage, ok: true });
+      }
+
       yield {
         type: "done",
-        ...buildNormalizedCompletion({
-          id,
-          model,
-          content: text,
-          reasoning,
-          rawToolCalls,
-          finishReason,
-          usage,
-          rateLimit,
-        }),
+        ...doneCompletion,
       };
     }
 
@@ -752,10 +955,14 @@ export function createPluginLlmService({
     listModels,
     chat,
     openStream,
+    getLimitsSnapshot,
     clearCache() {
       modelsCache = null;
+      limitsStore = null;
     },
   };
 }
 
-export const defaultPluginLlm = createPluginLlmService();
+export const defaultPluginLlm = createPluginLlmService({
+  limitsPath: process.env.AMADEUS_GROQ_LLM_LIMITS_PATH || path.join(os.homedir(), ".cache", "kurisu-stt", "groq-llm-limits.json"),
+});

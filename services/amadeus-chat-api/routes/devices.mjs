@@ -11,6 +11,7 @@ import {
   PROMPT_TAGS,
 } from "../public/modules/prompt-templates.js";
 import { getTtsQuotaNotice, synthesizeSpeech } from "../tts.mjs";
+import { defaultPluginLlm } from "../plugin-llm.mjs";
 
 import { getDesktopLatestVersion, readJsonBody, sendJson } from "./helpers.mjs";
 
@@ -354,6 +355,7 @@ export async function handleDeviceAndMetaRoutes({
   pilotCache,
   pcApprovals,
   chatOrchestrator = null,
+  pluginLlm = defaultPluginLlm,
   resolveOwnerUsername,
 }) {
   if (req.method === "POST" && pathname.startsWith("/app/api/pc-approvals/")) {
@@ -542,6 +544,20 @@ export async function handleDeviceAndMetaRoutes({
     };
 
     const fetchWhisper = () => readGroqWhisperLimits({ force: refresh });
+    const fetchGroq = async () => {
+      const [llm, whisper] = await Promise.all([
+        pluginLlm.getLimitsSnapshot({ force: refresh }),
+        readGroqWhisperLimits({ force: refresh }),
+      ]);
+      return {
+        enabled: Boolean(llm?.enabled || whisper?.enabled),
+        ok: Boolean(llm?.ok || whisper?.ok),
+        provider: llm?.provider === "groq" || whisper?.provider === "groq" ? "groq" : (whisper?.provider || "none"),
+        updatedAt: Math.max(Number(llm?.updatedAt || 0), Number(whisper?.updatedAt || 0), Date.now()),
+        llm,
+        whisper,
+      };
+    };
 
     const fetchPersonal = async () => {
       const storageUsage = await Promise.resolve()
@@ -580,18 +596,23 @@ export async function handleDeviceAndMetaRoutes({
       sendJson(res, 200, { source: "whisper", updatedAt: Date.now(), whisper: await fetchWhisper() });
       return true;
     }
+    if (source === "groq") {
+      const groq = await fetchGroq();
+      sendJson(res, 200, { source: "groq", updatedAt: Date.now(), groq, whisper: groq.whisper });
+      return true;
+    }
     if (source === "personal") {
       sendJson(res, 200, { source: "personal", updatedAt: Date.now(), personal: await fetchPersonal(), tts: getTtsQuotaNotice() });
       return true;
     }
 
-    const [codex, agy, whisper, personal] = await Promise.all([
+    const [codex, agy, groq, personal] = await Promise.all([
       fetchCodex(),
       fetchAgy(),
-      fetchWhisper(),
+      fetchGroq(),
       fetchPersonal(),
     ]);
-    sendJson(res, 200, { nodeId, updatedAt: Date.now(), codex, agy, whisper, personal, tts: getTtsQuotaNotice() });
+    sendJson(res, 200, { nodeId, updatedAt: Date.now(), codex, agy, whisper: groq.whisper, groq, personal, tts: getTtsQuotaNotice() });
     return true;
   }
 

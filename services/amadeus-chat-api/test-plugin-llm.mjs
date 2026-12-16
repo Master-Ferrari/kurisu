@@ -6,6 +6,7 @@ import {
   createPluginLlmService,
   isChatLlmModel,
   normalizeChatRequest,
+  parseGroqDurationMs,
   parseGroqRateLimitHeaders,
 } from "./plugin-llm.mjs";
 import { handlePluginRoutes } from "./routes/plugins.mjs";
@@ -517,4 +518,159 @@ test("runIsolated bridges llm.models, llm.chat, llm.stream events and llm.abort"
   await pending;
   assert.equal(aborted, true);
   resolveHang?.({ text: "" });
+});
+
+test("parseGroqDurationMs, getLimitsSnapshot persistence/expiry, and Groq virtual node modal", async (t) => {
+  assert.equal(parseGroqDurationMs("14m24s"), (14 * 60 + 24) * 1000);
+  assert.equal(parseGroqDurationMs("1h2m3s"), (3600 + 120 + 3) * 1000);
+  assert.equal(parseGroqDurationMs("1.5s"), 1500);
+  assert.equal(parseGroqDurationMs("500ms"), 500);
+  assert.equal(parseGroqDurationMs(""), 0);
+
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "groq-lim-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const limitsFile = path.join(tmpDir, "groq-llm-limits.json");
+
+  let nowTs = 1_700_000_000_000;
+  const service = createPluginLlmService({
+    readApiKey: () => "gsk_lim_key",
+    now: () => nowTs,
+    limitsPath: limitsFile,
+    fetchImpl: async (url) => {
+      if (url.endsWith("/models")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              { id: "openai/gpt-oss-20b", owned_by: "OpenAI", context_window: 131072, active: true },
+              { id: "qwen/qwen3.8-27b", owned_by: "Alibaba Cloud", context_window: 131072, active: true },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          id: "c1",
+          model: "openai/gpt-oss-20b",
+          choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "ok" } }],
+          usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+        }),
+        {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json",
+            "x-ratelimit-limit-requests": "100",
+            "x-ratelimit-remaining-requests": "97",
+            "x-ratelimit-reset-requests": "30m",
+            "x-ratelimit-limit-tokens": "8000",
+            "x-ratelimit-remaining-tokens": "7200",
+            "x-ratelimit-reset-tokens": "10s",
+          },
+        }
+      );
+    },
+  });
+
+  // Before any call: available models listed, items empty
+  const snapBefore = await service.getLimitsSnapshot();
+  assert.equal(snapBefore.ok, true);
+  assert.deepEqual(snapBefore.availableModels, ["openai/gpt-oss-20b", "qwen/qwen3.8-27b"]);
+  assert.equal(snapBefore.items.length, 0);
+
+  // After a chat call: persisted to disk with both windows
+  await service.chat({ prompt: "hello" });
+  assert.equal(fs.existsSync(limitsFile), true);
+  const snapAfter = await service.getLimitsSnapshot({ force: true });
+  assert.equal(snapAfter.items.length, 1);
+  assert.equal(snapAfter.items[0].model, "openai/gpt-oss-20b");
+  assert.equal(snapAfter.items[0].windows[0].remainingPercent, 97);
+  assert.equal(snapAfter.items[0].windows[1].remainingPercent, 90);
+
+  // Advance clock past 10s token reset -> TPM resets to 100%, RPD still 97%
+  nowTs += 15_000;
+  const snapExpiredTpm = await service.getLimitsSnapshot();
+  assert.equal(snapExpiredTpm.items[0].windows[0].remainingPercent, 97);
+  assert.equal(snapExpiredTpm.items[0].windows[1].remainingPercent, 100);
+  assert.equal(snapExpiredTpm.items[0].windows[1].resetAt, 0);
+
+  // Render Groq virtual node in limits modal & check divider above personal stats
+  const { buildLimitsModal } = await import("./public/modules/limits.js");
+  const groqState = {
+    cols: 90,
+    rows: 34,
+    modal: { kind: "limits", nodeId: "groq", nodes: [{ id: "nd1", name: "nd1", online: true, engines: ["codex", "agy"] }] },
+    me: { username: "@test", codexEnabled: true, agyEnabled: true },
+    limits: {
+      loading: false,
+      sources: { groq: "done", personal: "done" },
+      data: {
+        groq: {
+          ok: true,
+          enabled: true,
+          provider: "groq",
+          llm: snapAfter,
+          whisper: {
+            ok: true,
+            model: "whisper-large-v3",
+            windows: [
+              { label: "аудио / час", remainingPercent: 100, resetAt: 0 },
+              { label: "запросы / день", remainingPercent: 100, resetAt: 0 },
+            ],
+          },
+        },
+        personal: {
+          totalTokens: 1000,
+          inputTokens: 600,
+          outputTokens: 400,
+          sessionsCount: 2,
+          messagesCount: 10,
+          agySessionsCount: 1,
+          agyMessagesCount: 5,
+          storageUsedBytes: 1024,
+          storageQuotaBytes: 1024 * 1024,
+          lastActiveAt: nowTs,
+        },
+      },
+    },
+  };
+  const overlay = buildLimitsModal(
+    {
+      state: groqState,
+      draw() {},
+      loadLimits() {},
+      nodeMenu(nodes, nodeId, onSelect) {
+        return {
+          type: "menu",
+          text: "[нода:" + nodeId + "]",
+          width: 12,
+          options: nodes.map((n) => ({ text: n.name, onActivate: () => onSelect(n.id) })),
+        };
+      },
+      modalCloseBtn: (id, w) => ({ id, type: "button", x: w - 5, y: 0, text: "[×]" }),
+    },
+    groqState.modal
+  );
+  const box = overlay.items.find((i) => i.id === "lm-box");
+  const top = overlay.items.find((i) => i.id === "lm-scroll");
+  const me = overlay.items.find((i) => i.id === "lm-me-scroll");
+  const picker = overlay.items.find((i) => i.id === "lm-node");
+  assert.ok(picker && picker.text.includes("groq"));
+  assert.equal(picker.options.length, 2);
+  assert.ok(box.dividers?.length === 1 && me.y > box.dividers[0]);
+  const txt = (id) => {
+    const it = [...top.items, ...me.items].find((x) => x.id === id);
+    assert.ok(it, `missing ${id}`);
+    return it.runs ? it.runs.map((r) => r.text).join("") : it.text;
+  };
+  assert.equal(txt("lm-gl-m-0"), "groq llm · openai/gpt-oss-20b");
+  assert.match(txt("lm-gl-0-0"), /1д запр.*97%/);
+  assert.match(txt("lm-gl-0-1"), /1м ток.*90%/);
+  assert.match(txt("lm-gl-avail"), /qwen\/qwen3\.8-27b/);
+  assert.equal(txt("lm-h-whisper"), "groq whisper · whisper-large-v3");
+  assert.match(txt("lm-wh-0"), /1ч аудио.*100%/);
+  assert.equal(txt("lm-h-me"), "личная статистика · @test");
+  assert.equal(top.items.some((x) => x.id === "lm-h-codex"), false);
 });

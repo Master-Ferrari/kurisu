@@ -109,7 +109,7 @@
 
 ### Лимиты
 
-`await amadeus.limits.get()` запрашивает сводку Amadeus. Для одного источника передай `personal`, `codex`, `agy` или `whisper`. Учитывай `restricted`, `enabled` и `ok`. Если доступ ограничен, ответ может содержать только `personal`. Для движков используй исключительно интерфейсы Amadeus.
+`await amadeus.limits.get()` запрашивает сводку Amadeus. Для одного источника передай `personal`, `codex`, `agy`, `groq` или `whisper`. Учитывай `restricted`, `enabled` и `ok`. Если доступ ограничен, ответ может содержать только `personal`. Для движков используй исключительно интерфейсы Amadeus.
 
 ```js
 const { personal } = await amadeus.limits.get('personal')
