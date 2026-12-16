@@ -1310,15 +1310,15 @@ export class FrameMono {
           return prefix + ' '.repeat(Math.max(0, width - textWidth(prefix))) + (openUp ? '╯' : '╮');
         }
         const corner = openUp ? '╰' : '╭';
-        return ' '.repeat(this.actionOffset(item)) + corner + label;
+        return corner + label;
       }
-      return item.compact ? '(' + label + ')' : ' (' + label + ') ';
+      return '(' + label + ')';
     }
     return buttonText(item.text ?? '', held);
   }
 
-  actionOffset(item) {
-    return item.type === 'menu' && !item.compact ? 1 : 0;
+  actionOffset() {
+    return 0;
   }
 
   actionWidth(item) {

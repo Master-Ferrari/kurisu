@@ -153,18 +153,25 @@ test("composer menus open up, fit narrow frames and target the original session"
   const header = paneComposer(pane, session, false, false, false, models[0].thinkingOptions);
   const calls = [];
   const menus = width => composerMenus(header, session, models, { width, x: 4, y: 9 }, (...args) => calls.push(args));
+  const { FrameMono } = await import("./public/framemono/index.js");
+  assert.equal(FrameMono.prototype.displayText.call({ pressed: null, menuId: null, menuInfo: null }, { id: "m", type: "menu", text: "[high]" }), "(high)");
+  assert.equal(FrameMono.prototype.actionOffset({ type: "menu" }), 0);
   for (let width = 18; width <= 80; width++) {
     const items = menus(width);
-    const [model, effort, , badge] = items;
+    const [model, space, effort, , badge] = items;
+    assert.equal(items.length, 5);
+    assert.equal(space.text, " ");
     assert.equal(badge.type, "button");
     if (width < 26) assert.equal(badge.text, "[среда]");
-    assert.ok(model.openUp && effort.openUp && effort.compact);
+    assert.ok(model.openUp && model.compact && effort.openUp && effort.compact);
+    assert.equal(model.width, textWidth(model.text));
+    assert.equal(effort.width, textWidth(effort.text));
     for (const [i, item] of items.entries()) {
       if (i) assert.equal(items[i - 1].x + items[i - 1].width, item.x);
       assert.ok(item.x + item.width <= 4 + width - (width < 26 ? 1 : 2));
     }
   }
-  const [model, effort] = menus(80);
+  const [model, , effort] = menus(80);
   assert.deepEqual(model.options.map(o => o.text), ["● gpt-6.3-astra", "  other"]);
   assert.deepEqual(effort.options.map(o => o.text), ["  low", "● persistent"]);
   pane.activeKey = "second";
@@ -178,14 +185,14 @@ test("composer menus open up, fit narrow frames and target the original session"
   const devices = [{ bindingId: "pc2", number: 2, label: "DESKTOP-U98VK0F" }];
   let opened;
   const layout = width => composerMenus(next, agy, models, { width, x: 0 }, null, devices, s => { opened = s; });
-  const [gemini, high, dot, workspace] = layout(80);
+  const [gemini, , high, dot, workspace] = layout(80);
   assert.deepEqual(gemini.options.map(o => o.text), ["● gemini-4-neon"]);
   assert.equal(high.text, "[high]");
   assert.equal(dot.text, " · ");
   assert.equal(workspace.text, "[среда:пк2·DESKTOP…\\Kurisu]");
-  assert.equal(layout(55)[3].text, "[пк2·DESKTOP…\\Kurisu]");
-  assert.equal(layout(45)[3].text, "[среда]");
-  layout(45)[3].onActivate();
+  assert.equal(layout(55)[4].text, "[пк2·DESKTOP…\\Kurisu]");
+  assert.equal(layout(45)[4].text, "[среда]");
+  layout(45)[4].onActivate();
   assert.equal(opened, agy);
 });
 

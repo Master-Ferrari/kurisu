@@ -52,9 +52,8 @@ export function composerMenus(header, session, models, box, patch, devices, open
   const tight = box.width < 26;
   const edge = tight ? 1 : 2;
   const separator = tight ? '·' : ' · ';
-  const gap = tight ? 0 : 1;
-  // A padded model menu takes four extra cells, the compact effort menu two.
-  const room = box.width - edge * 2 - 6 - separator.length - gap;
+  // Two menus take two bracket cells each, plus one space between them.
+  const room = box.width - edge * 2 - 5 - separator.length;
   const full = formatWorkspaceBadge(session.workspace, devices, fitText);
   const short = full.replace('[среда:', '[');
   const level = levels.length ? effort : '—';
@@ -63,13 +62,15 @@ export function composerMenus(header, session, models, box, patch, devices, open
   const menuRoom = room - textWidth(badge);
   const effortText = fitText(level, Math.max(tight ? 1 : 2, menuRoom - 3), true);
   const modelText = fitText(shortName(model), menuRoom - textWidth(effortText), true);
-  const menu = (id, x, value, label, options, compact = false) => ({
-    id: 'composer-' + id + '-' + key, type: 'menu', openUp: true, compact,
-    x, y: box.y, width: textWidth(value) + (compact ? 2 : 4),
+  const menu = (id, x, value, label, options) => ({
+    id: 'composer-' + id + '-' + key, type: 'menu', openUp: true, compact: true,
+    x, y: box.y, width: textWidth(value) + 2,
     text: '[' + value + ']', label, options, disabled: !options.length,
   });
   const first = menu('model', box.x + edge, modelText, 'выбор модели', modelOptions);
-  const second = menu('effort', first.x + first.width, effortText, 'уровень усердия', effortOptions, true);
+  const space = { id: 'composer-space', type: 'text', x: first.x + first.width, y: box.y,
+    width: 1, text: ' ' };
+  const second = menu('effort', space.x + space.width, effortText, 'уровень усердия', effortOptions);
   const dot = { id: 'composer-dot', type: 'text', x: second.x + second.width, y: box.y,
     width: separator.length, text: separator, color: box.color };
   const workspace = {
@@ -77,10 +78,7 @@ export function composerMenus(header, session, models, box, patch, devices, open
     width: textWidth(badge), text: badge, label: 'выбор среды',
     onActivate: () => openWorkspace(session),
   };
-  const items = [first, second, dot, workspace];
-  if (gap) items.push({ id: 'composer-gap', type: 'text', x: workspace.x + workspace.width,
-    y: box.y, width: gap, text: ' ' });
-  return items;
+  return [first, space, second, dot, workspace];
 }
 
 // Apply per-frame overrides after onDraw, only for the active plugin pane.
