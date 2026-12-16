@@ -823,10 +823,7 @@ function userNoteModal(m) {
   const u = state.users.find((x) => x.id === m.user.id) || m.user;
   const w = Math.min(state.cols - 2, 56);
   const inner = w - 6;
-  const noteText = userNote(u);
-  const wrapped = noteText ? wrapWords(noteText, inner).slice(0, 6) : [];
-  const editY = wrapped.length ? 3 + wrapped.length : 2;
-  const h = editY + 5;
+  const h = 7;
   const x = Math.floor((state.cols - w) / 2);
   const y = Math.floor((state.rows - h) / 2);
   const save = async () => {
@@ -838,18 +835,13 @@ function userNoteModal(m) {
   const items = [
     { id: 'un-box', type: 'box', x: 0, y: 0, width: w, height: h, title: fitText('заметка · ' + (u.username || u.id), w - 10, true), color: PALETTE.muted },
     modalCloseBtn('un-close', w),
-  ];
-  wrapped.forEach((line, i) => {
-    items.push({ id: 'un-line-' + i, type: 'text', x: 3, y: 2 + i, width: inner, text: line, color: PALETTE.foreground });
-  });
-  items.push(
-    caption('un-lbl', 3, editY, inner, 'изменить заметку'),
     {
       id: 'un-input',
-      type: 'input',
+      type: 'textarea',
       x: 3,
-      y: editY + 1,
-      width: inner,
+      y: 2,
+      width: inner + 1,
+      height: 3,
       value: m.note ?? u.note ?? '',
       placeholder: 'заметка…',
       label: 'заметка',
@@ -863,7 +855,7 @@ function userNoteModal(m) {
       { id: 'un-save', text: '[сохранить]', color: PALETTE.positive, onActivate: save },
       'un-act-dot'
     ),
-  );
+  ];
   return {
     id: 'modal-overlay',
     type: 'overlay',
