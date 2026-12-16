@@ -301,6 +301,8 @@ test("admin tabs keep engine grants out of Core and support node-only managers",
     assert.ok(flatCore.some(i => i.id === "tab-core"));
     assert.ok(flatCore.some(i => i.id === "btn-reg-node"));
     assert.ok(flatCore.some(i => i.id === "tb-tg"));
+    assert.equal(flatCore.find(i => i.id === "tb-brand")?.text, "Kurisu");
+    assert.equal(core.find(i => i.id === "box-main")?.y, 3);
     assert.ok(flatCore.some(i => i.id === "ft-fs-minus") && flatCore.some(i => i.id === "ft-out"));
     assert.doesNotMatch(JSON.stringify(core), /agy|cdx|codex|показано|три буквы/);
     const coreBoxW = core.find(i => i.id === "box-main").width;

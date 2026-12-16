@@ -1954,7 +1954,7 @@ function buildHeaderBar(items) {
   const appW = textWidth(appText);
   const tgX = Math.max(1, cols - 1 - tgW);
   const appX = Math.max(1, tgX - 1 - appW);
-  const brand = cols < 56 ? 'Kurisu' : 'Kurisu · администрирование';
+  const brand = 'Kurisu';
   items.push(
     caption('tb-brand', 1, 0, Math.max(4, appX - 2), brand, PALETTE.foreground),
     {
@@ -2790,8 +2790,8 @@ function buildMainItems() {
   const narrowToolbar = cols < 64;
   const div1 = narrowToolbar ? 3 : 2;
   const minMainH = div1 + 5;
-  const gapY = rows >= 30 && rows - 2 - bottomBlockH - (1 + 2 + minMainH) >= 2 ? 1 : 0;
-  const tabTopY = 1 + gapY;
+  const gapY = rows >= 30 && rows - 2 - bottomBlockH - (1 + 2 + minMainH) >= 1 ? 1 : 0;
+  const tabTopY = 1;
   const boxTopY = tabTopY + 2;
   const bottomIslandsY = Math.max(boxTopY + minMainH + gapY, rows - 1 - bottomBlockH);
   const boxBottomY = Math.max(boxTopY + 3, bottomIslandsY - 1 - gapY);
