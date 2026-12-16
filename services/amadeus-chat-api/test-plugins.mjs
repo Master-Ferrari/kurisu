@@ -486,7 +486,7 @@ test("internal amadeus MCP plugin commands: read_plugin_guide, apply_plugin, pub
   assert.match(envA.workspaceHint, /Встроенные MCP-серверы Amadeus: plugins/);
   assert.match(envA.workspaceHint, /read_plugin_guide/);
   assert.match(envA.workspaceHint, /FrameMono/);
-  assert.match(envA.workspaceHint, /thumbnail.*640×320|640×320.*@amadeus icon/);
+  assert.match(envA.workspaceHint, /384×128.*ретро-пиксель-арт|384×128.*@amadeus icon/);
 
   // Built-in plugins MCP initializes as "plugins" and exposes plugin + read-only client source tools
   const initPluginsRes = await callAmadeusMcp(mcpA, [
@@ -521,9 +521,9 @@ test("internal amadeus MCP plugin commands: read_plugin_guide, apply_plugin, pub
   assert.equal(initPluginsRes[0].result.serverInfo.name, "plugins");
   assert.match(initPluginsRes[1].result.tools.find((t) => t.name === "list_plugins").description, /manifest/i);
   assert.match(initPluginsRes[1].result.tools.find((t) => t.name === "publish_plugin").description, /explicitly requested/i);
-  assert.match(initPluginsRes[1].result.tools.find((t) => t.name === "install_local_plugin").description, /640x320.*thumbnail.*imagegen/i);
-  assert.match(initPluginsRes[1].result.tools.find((t) => t.name === "apply_plugin").description, /640x320.*thumbnail.*imagegen/i);
-  assert.match(initPluginsRes[1].result.tools.find((t) => t.name === "publish_plugin").inputSchema.properties.icon.description, /640x320.*imagegen/i);
+  assert.match(initPluginsRes[1].result.tools.find((t) => t.name === "install_local_plugin").description, /384x128.*pixel-art thumbnail.*imagegen/i);
+  assert.match(initPluginsRes[1].result.tools.find((t) => t.name === "apply_plugin").description, /384x128.*pixel-art thumbnail.*imagegen/i);
+  assert.match(initPluginsRes[1].result.tools.find((t) => t.name === "publish_plugin").inputSchema.properties.icon.description, /384x128.*retro pixel art.*imagegen/i);
   assert.deepEqual(
     initPluginsRes[1].result.tools.map((tool) => tool.name),
     [
@@ -642,8 +642,9 @@ test("internal amadeus MCP plugin commands: read_plugin_guide, apply_plugin, pub
   assert.match(guideText, /\*\*В Amadeus:\*\*/);
   assert.match(guideText, /apply_plugin/);
   assert.match(guideText, /amadeus\.mcp\.register/);
-  assert.match(guideText, /Обложка \(thumbnail\) — по умолчанию обязательна/);
-  assert.match(guideText, /640×320/);
+  assert.match(guideText, /Обложка \(thumbnail\) — по умолчанию для каждого нового плагина/);
+  assert.match(guideText, /384×128/);
+  assert.match(guideText, /ретро-пиксель-арт/);
   assert.match(guideText, /image-generator/);
   assert.match(guideText, /\/\/ @amadeus icon data:image\/webp;base64,/);
   assert.match(guideText, /amadeus\.webview/);

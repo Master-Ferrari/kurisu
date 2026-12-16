@@ -522,7 +522,7 @@ export function resolveExecutionWorkspace({
     if (attachedBuiltins.length > 0) {
       const roNote = session.readOnly ? " (READ-ONLY: избегай изменяющих вызовов)" : "";
       const wikiHint = attachedBuiltins.includes("plugins")
-        ? " Перед созданием или доработкой плагинов вызови read_plugin_guide, изучи веб-справку (вики) интерфейса FrameMono и Amadeus и по возможности следуй её принципам. Для новых плагинов по умолчанию рисуй обложку (thumbnail) 640×320 в WebP через генерацию изображений (или программно, если её нет) и добавляй её в манифест (`// @amadeus icon ...` или параметр `icon`)."
+        ? " Перед созданием или доработкой плагинов вызови read_plugin_guide, изучи веб-справку (вики) интерфейса FrameMono и Amadeus и по возможности следуй её принципам. Для новых плагинов по умолчанию рисуй обложку 384×128 WebP (3:1, ретро-пиксель-арт с главным мотивом в центре) через imagegen (или программно) в манифест `// @amadeus icon ...`."
         : "";
       hintParts.push(
         `[Встроенные MCP-серверы Amadeus: ${attachedBuiltins.join(", ")}${roNote}.${wikiHint}${attachedBuiltins.includes("clients") ? " Перед созданием или обновлением альтернативных веб-клиентов вызови read_client_guide и read_client_changelog." : ""}]`

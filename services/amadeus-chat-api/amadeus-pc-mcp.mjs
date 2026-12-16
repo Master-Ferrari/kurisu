@@ -1342,7 +1342,7 @@ const LOCAL_PLUGIN_FIELDS = {
   id: { type: "string", description: "Plugin slug id (2..40 chars: a-z, 0-9, -, _)." },
   name: { type: "string", description: "Display name (lowercase; proper nouns Amadeus and Kurisu allowed, no parentheses or brackets)." },
   description: { type: "string", maxLength: 2000, description: "Plain text for the plugin browser. Lowercase (Amadeus and Kurisu allowed), no brackets. Omit on updates to keep the description." },
-  icon: { type: "string", maxLength: 98304, description: "Plugin cover thumbnail as data:image/(png|jpeg|webp);base64,... (max 96 KB; target 640x320 WebP, 2:1 aspect, central motif, no text). By default, every new plugin should generate its own thumbnail via imagegen (or a suitable programmatic fallback if unavailable) and include it in the manifest (// @amadeus icon ...) or pass it here." },
+  icon: { type: "string", maxLength: 98304, description: "Cover thumbnail as data:image/(webp|png|jpeg);base64,... (max 96 KB; target 384x128 WebP, 3:1). By default, new plugins should generate one via imagegen (or programmatically if unavailable) in crisp retro pixel art: dark color gradient, faint terminal grid, pixel stars, bold central-square motif, no text. Put in // @amadeus icon ... or here." },
   enabled: { type: "boolean", description: "Whether the plugin is active after applying (default true)." },
 };
 
@@ -1370,7 +1370,7 @@ const PLUGIN_TOOLS = [
   {
     name: "apply_plugin",
     description:
-      "Install and immediately apply a JS client plugin on the user's current Amadeus client device (pass code + id + name to live-test new/modified JS code, or pass only id to install from the shared catalog). By default, new plugins should generate a 640x320 WebP thumbnail via imagegen (or a suitable programmatic fallback if unavailable) and include it in the manifest (// @amadeus icon data:image/webp;base64,...) or icon param.",
+      "Install and immediately apply a JS client plugin on the user's current Amadeus client device (pass code + id + name to live-test new/modified JS code, or pass only id to install from the shared catalog). By default, new plugins should include a 384x128 WebP retro pixel-art thumbnail (imagegen or programmatic fallback) in // @amadeus icon ... or icon param.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: "object",
@@ -1384,7 +1384,7 @@ const PLUGIN_TOOLS = [
   },
   {
     name: "install_local_plugin",
-    description: "Install or replace a JS plugin on the initiating Amadeus device for local testing. Never publishes it. Use a fresh id for a separate local draft. Requires an active client. By default, new plugins should generate a 640x320 WebP thumbnail via imagegen (or a suitable programmatic fallback if unavailable) and include it in the manifest (// @amadeus icon data:image/webp;base64,...) or icon param.",
+    description: "Install or replace a JS plugin on the initiating Amadeus device for local testing. Never publishes it. Use a fresh id for a separate local draft. Requires an active client. By default, new plugins should include a 384x128 WebP retro pixel-art thumbnail (imagegen or programmatic fallback) in // @amadeus icon ... or icon param.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: "object", required: ["id", "code"], additionalProperties: false,
@@ -1404,7 +1404,7 @@ const PLUGIN_TOOLS = [
         id: { type: "string", description: "Plugin slug id (2..40 chars: a-z, 0-9, -, _)." },
         name: { type: "string", description: "Display name (lowercase; proper nouns Amadeus and Kurisu allowed, no parentheses or brackets)." },
         description: { type: "string", maxLength: 2000, description: "Plain text for the plugin browser. Explain what the plugin does and how to use it. Lowercase (Amadeus and Kurisu allowed), no brackets. Omit on updates to keep the description." },
-        icon: { type: "string", maxLength: 98304, description: "Plugin cover thumbnail as data:image/(png|jpeg|webp);base64,... (max 96 KB; target 640x320 WebP, 2:1 aspect, central motif, no text). By default, new plugins should include a generated thumbnail (via imagegen or a suitable programmatic fallback if unavailable) in the manifest (// @amadeus icon ...) or here. Omit on updates to keep existing icon, or pass empty string to reset." },
+        icon: { type: "string", maxLength: 98304, description: "Cover thumbnail as data:image/(webp|png|jpeg);base64,... (max 96 KB; target 384x128 WebP, 3:1, crisp retro pixel art: dark gradient, faint grid, pixel stars, bold central motif, no text). New plugins should include one via imagegen (or fallback) in // @amadeus icon ... or here. Omit on updates to keep existing, or pass empty string to reset." },
         code: { type: "string", description: "Full ES module JS code (with @amadeus manifest directives at top, including // @amadeus icon ... for new plugins unless passed via icon)." },
         apply: { type: "boolean", description: "Also apply the published version on the user's current client device (default true)." },
       },
