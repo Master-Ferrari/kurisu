@@ -869,6 +869,8 @@ export class FrameMono {
     this._overlayInertNodes = new Set();
     this._laidOutStart = 0;
     this._laidOutEnd = 0;
+    this._writtenStart = 0;
+    this._writtenEnd = 0;
     this._selStartRow = 0;
     this._selEndRow = 0;
     this._selSig = '';
@@ -1816,6 +1818,8 @@ export class FrameMono {
     this.grid = new Grid(columns, rows);
     this._laidOutStart = 0;
     this._laidOutEnd = 0;
+    this._writtenStart = 0;
+    this._writtenEnd = 0;
     this._bumpGeometry();
     this.resize(skipPaint);
     return this;
@@ -1981,6 +1985,8 @@ export class FrameMono {
       this.grid = new Grid(columns, rows);
       this._laidOutStart = 0;
       this._laidOutEnd = 0;
+      this._writtenStart = 0;
+      this._writtenEnd = 0;
       this.resize(true);
     }
     return this;
@@ -2975,6 +2981,8 @@ export class FrameMono {
         view.rows = rows;
         view._laidOutStart = 0;
         view._laidOutEnd = 0;
+        view._writtenStart = 0;
+        view._writtenEnd = 0;
       }
       view.resize(true);
       this._visualDirty = true;
@@ -3686,8 +3694,10 @@ export class FrameMono {
       const bounds = this.visibleRowBounds(24);
       rangeStart = bounds.startRow;
       rangeEnd = bounds.endRow;
-      if (this._laidOutEnd > this._laidOutStart) {
-        this.grid.clearRange(this._laidOutStart, this._laidOutEnd);
+      const prevStart = Math.min(this._laidOutStart, this._writtenStart);
+      const prevEnd = Math.max(this._laidOutEnd, this._writtenEnd);
+      if (prevEnd > prevStart) {
+        this.grid.clearRange(prevStart, prevEnd);
       }
       this.grid.clearRange(rangeStart, rangeEnd);
       this.inputUnderlines = [];
@@ -4042,11 +4052,15 @@ export class FrameMono {
 
     if (!hasDirty) {
       if (isVirtualized) {
-        this._laidOutStart = writtenStart;
-        this._laidOutEnd = writtenEnd;
+        this._laidOutStart = rangeStart;
+        this._laidOutEnd = rangeEnd;
+        this._writtenStart = writtenStart;
+        this._writtenEnd = writtenEnd;
       } else {
         this._laidOutStart = 0;
         this._laidOutEnd = this.rows;
+        this._writtenStart = 0;
+        this._writtenEnd = this.rows;
       }
       this.scheduleSyncSelection();
     } else if (this.hasActiveSelection()) {

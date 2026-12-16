@@ -17,6 +17,8 @@ const SIDEBAR_SETTINGS = Object.freeze({
 
 export const PLUGIN_SORT_FIELDS = Object.freeze(['updated', 'created', 'author']);
 
+const DESC_PREVIEW_ROWS = 3;
+
 const SORT_LABELS = Object.freeze({
   updated: Object.freeze({ full: 'обновление', short: 'обн', menu: 'по обновлению', defaultDir: 'desc' }),
   created: Object.freeze({ full: 'загрузка', short: 'загр', menu: 'по загрузке', defaultDir: 'desc' }),
@@ -32,6 +34,11 @@ export function normalizePluginsSort(raw) {
 function normalizeAuthor(raw) {
   const s = String(raw || '').trim().replace(/^@/, '').toLowerCase();
   return s === '—' ? '' : s;
+}
+
+function authorDisplayLabel(raw) {
+  const s = String(raw || '').trim();
+  return !s || s === '—' ? 'без автора' : s;
 }
 
 function matchesPluginQuery(row, tokens) {
@@ -90,14 +97,6 @@ export function filterAndSortPlugins(rows, { query = '', sort = null } = {}) {
   return catalog.concat(local);
 }
 
-function shortSummary(description) {
-  const raw = String(description || '').trim();
-  if (!raw) return 'описание пока не добавлено';
-  const firstPara = raw.split(/\r?\n/)[0].replace(/\s+/g, ' ').trim();
-  if (!firstPara) return 'описание пока не добавлено';
-  return firstPara.split(/(?<=[.!?])\s+/, 1)[0] || firstPara;
-}
-
 function formatMetaLine(author, dateStr, width) {
   const sep = ' · ';
   const full = author + sep + dateStr;
@@ -108,6 +107,22 @@ function formatMetaLine(author, dateStr, width) {
     return fitText(author, width - datePartW, true) + datePart;
   }
   return fitText(full, width, true);
+}
+
+function collectManifestSummary(row) {
+  const m = row?.manifest;
+  if (!m) return '';
+  const summaryParts = [];
+  if (Array.isArray(m.platforms) && m.platforms.length) {
+    summaryParts.push('платформы: ' + m.platforms.map(formatPlatformName).join(', '));
+  }
+  if (Array.isArray(m.requires) && m.requires.length) {
+    summaryParts.push('зависимости: ' + m.requires.join(', '));
+  }
+  if (Array.isArray(m.permissions) && m.permissions.length) {
+    summaryParts.push('разрешения: ' + m.permissions.join(', '));
+  }
+  return summaryParts.join(' · ');
 }
 
 function openPluginSettings(ctx, id) {
@@ -161,12 +176,10 @@ function layoutHeaderControls({ span, isPromptCopied, sort, searchOpen }) {
     return titleReserve + parts.reduce((acc, s) => acc + 1 + textWidth(s), 0);
   };
 
-  // Fit compact controls in priority order: refresh -> search -> sort -> copy prompt.
   if (used() + 1 + textWidth(searchShort) <= span) searchText = searchShort;
   if (used() + 1 + textWidth(sortMin) <= span) sortText = sortMin;
   if (used() + 1 + textWidth(copyShort) <= span) copyText = copyShort;
 
-  // Progressively expand labels when width allows.
   if (titleReserve < fullTitleW && used() + (fullTitleW - titleReserve) <= span) {
     titleReserve = fullTitleW;
   }
@@ -188,13 +201,12 @@ function layoutHeaderControls({ span, isPromptCopied, sort, searchOpen }) {
   return { refText, copyText, sortText, searchText, searchOpen };
 }
 
-function buildCardButtons(ctx, pane, row, innerW) {
+function buildCardActions(ctx, pane, row, innerW) {
   const { pluginRuntime } = ctx;
   const pState = pluginRuntime.state || {};
   const { id } = row;
   const busy = pState.changingId === id;
   const isInstalling = pState.installingId === id;
-  const expanded = pane.pluginDescriptionId === id;
   const saved = Boolean(row.saved || row.installed);
 
   const ask = (action) => {
@@ -238,7 +250,7 @@ function buildCardButtons(ctx, pane, row, innerW) {
             : 'удалить только с этого устройства?';
     return {
       prompt,
-      buttons: [
+      primary: [
         {
           id: `plg-cancel-${id}`,
           text: cancelText,
@@ -259,17 +271,18 @@ function buildCardButtons(ctx, pane, row, innerW) {
           },
         },
       ],
+      moreMenu: null,
     };
   }
 
-  const buttons = [];
+  const primary = [];
   const hasSettings =
     Boolean(row.enabled) &&
     !row.issue &&
     (Boolean(row.hasSettings) || Object.hasOwn(SIDEBAR_SETTINGS, id));
 
   if (!saved) {
-    buttons.push({
+    primary.push({
       id: `plg-inst-${id}`,
       text: isInstalling ? '[установка…]' : '[установить]',
       label: isInstalling ? 'установка…' : 'установить',
@@ -279,7 +292,7 @@ function buildCardButtons(ctx, pane, row, innerW) {
     });
   } else {
     if (row.hasUpdate) {
-      buttons.push({
+      primary.push({
         id: `plg-upd-${id}`,
         text: isInstalling ? '[обновление…]' : '[обновить]',
         label: isInstalling ? 'обновление…' : 'обновить',
@@ -311,7 +324,7 @@ function buildCardButtons(ctx, pane, row, innerW) {
           : row.enabled
             ? 'выключить'
             : 'включить';
-    buttons.push({
+    primary.push({
       id: `plg-tgl-${id}`,
       text: toggleText,
       label: toggleLabel,
@@ -321,61 +334,66 @@ function buildCardButtons(ctx, pane, row, innerW) {
     });
   }
 
+  const menuOptions = [];
   if (hasSettings) {
-    buttons.push({
+    menuOptions.push({
       id: `plg-settings-${id}`,
-      text: '[настройки]',
-      label: 'настройки плагина',
+      text: 'настройки',
       onActivate: () => openPluginSettings(ctx, id),
     });
   }
-
-  buttons.push({
-    id: `plg-desc-${id}`,
-    text: expanded ? '[свернуть]' : '[описание]',
-    label: expanded ? 'свернуть описание' : 'описание',
-    onActivate: () => {
-      pane.pluginDescriptionId = expanded ? '' : id;
-      ctx.draw();
-    },
-  });
-
   if (saved) {
-    buttons.push({
+    menuOptions.push({
       id: `plg-rm-${id}`,
-      text: '[удалить]',
-      label: 'удалить с устройства',
+      text: 'удалить с устройства',
       intent: 'danger',
       disabled: busy,
       onActivate: () => ask('remove'),
     });
   }
-
   if (row.localOnly) {
-    buttons.push({
+    menuOptions.push({
       id: `plg-pub-${id}`,
-      text: innerW >= 14 ? '[опубликовать]' : '[опубл.]',
-      label: 'опубликовать',
+      text: 'опубликовать',
       intent: 'success',
       disabled: Boolean(pState.changingId),
       onActivate: () => ask('publish'),
     });
   } else if (row.canUnpublish) {
-    buttons.push({
+    menuOptions.push({
       id: `plg-unpub-${id}`,
-      text: innerW >= 13 ? '[из каталога]' : '[снять]',
-      label: 'удалить из общего списка',
+      text: 'удалить из общего списка',
       intent: 'danger',
       disabled: Boolean(pState.changingId),
       onActivate: () => ask('unpublish'),
     });
   }
 
-  return { prompt: '', buttons };
+  const moreMenu = menuOptions.length
+    ? {
+        id: `plg-more-${id}`,
+        type: 'menu',
+        compact: true,
+        text: '[···]',
+        width: textWidth('[···]'),
+        label: 'действия с плагином',
+        options: menuOptions,
+      }
+    : null;
+
+  return { prompt: '', primary, moreMenu };
 }
 
-// FrameMono showcase card: pure monospace grid + cover image + bold title + readable buttons.
-function renderPluginCard(items, row, buttons, { x, y: top, width, imageH, expanded, prompt, sortBy }) {
+// FrameMono showcase card: cover + bold title + meta/status + faded description +
+// divider-integrated description toggle + compact 1-row footer with [···] menu.
+function renderPluginCard(
+  items,
+  ctx,
+  pane,
+  row,
+  { prompt, primary, moreMenu },
+  { x, y: top, width, imageH, expanded, sortBy }
+) {
   const { id } = row;
   const innerX = x + 2;
   const innerW = Math.max(4, width - 4);
@@ -432,42 +450,11 @@ function renderPluginCard(items, row, buttons, { x, y: top, width, imageH, expan
 
   addText('lbl', row.name || id, PALETTE.foreground, { bold: true });
 
-  const description = row.description || 'описание пока не добавлено';
-  if (prompt) {
-    const count = addWrapped('prompt', prompt, PALETTE.foreground);
-    if (count < 2) line += 2 - count;
-  } else if (expanded) {
-    addWrapped('description', description, PALETTE.foreground);
-    if (row.manifest) {
-      const m = row.manifest;
-      const summaryParts = [];
-      if (Array.isArray(m.platforms) && m.platforms.length) {
-        summaryParts.push('платформы: ' + m.platforms.map(formatPlatformName).join(', '));
-      }
-      if (Array.isArray(m.requires) && m.requires.length) {
-        summaryParts.push('зависимости: ' + m.requires.join(', '));
-      }
-      if (Array.isArray(m.permissions) && m.permissions.length) {
-        summaryParts.push('разрешения: ' + m.permissions.join(', '));
-      }
-      if (summaryParts.length) {
-        addWrapped('manifest', summaryParts.join(' · '), PALETTE.muted);
-      }
-    }
-  } else {
-    const summary = shortSummary(description);
-    const wrapped = wrapWords(summary, innerW);
-    if (wrapped[0]) {
-      addText('summary-0', wrapped[0], PALETTE.muted);
-    } else {
-      line += 1;
-    }
-    if (wrapped.length > 1) {
-      addText('summary-1', wrapped.slice(1).join(' '), PALETTE.muted);
-    } else {
-      line += 1;
-    }
-  }
+  const author = row.authorName || '—';
+  const dateTs = sortBy === 'created' ? row.createdAt || row.updatedAt : row.updatedAt;
+  const dateStr = formatDateTimeFull(dateTs);
+  const metaText = sortBy === 'author' ? dateStr : formatMetaLine(author, dateStr, innerW);
+  addText('meta', metaText, PALETTE.dim);
 
   const incompatible = Boolean(row.compatibility && !row.compatibility.ok);
   if (!prompt && row.issue) {
@@ -496,15 +483,83 @@ function renderPluginCard(items, row, buttons, { x, y: top, width, imageH, expan
     else line += 1;
   }
 
-  const author = row.authorName || '—';
-  const dateTs = sortBy === 'created' ? row.createdAt || row.updatedAt : row.updatedAt;
-  const dateStr = formatDateTimeFull(dateTs);
-  addText('meta', formatMetaLine(author, dateStr, innerW), PALETTE.dim);
+  const description = row.description || 'описание пока не добавлено';
+  const descLines = wrapWords(description, innerW);
+  const manifestSummary = collectManifestSummary(row);
+  const descOverflow = descLines.length > DESC_PREVIEW_ROWS;
+  const canExpand = descOverflow || Boolean(manifestSummary);
+  const isExpanded = Boolean(expanded && canExpand);
 
-  box.dividers.push(line++ - top);
+  if (prompt) {
+    const count = addWrapped('prompt', prompt, PALETTE.foreground);
+    if (count < DESC_PREVIEW_ROWS) line += DESC_PREVIEW_ROWS - count;
+  } else if (isExpanded) {
+    descLines.forEach((part, i) => {
+      items.push({
+        id: `plg-description-${i}-${id}`,
+        type: 'text',
+        x: innerX,
+        y: line++,
+        width: innerW,
+        text: fitText(part, innerW, true),
+        color: PALETTE.foreground,
+      });
+    });
+    if (manifestSummary) {
+      addWrapped('manifest', manifestSummary, PALETTE.muted);
+    }
+  } else {
+    const shown = descLines.slice(0, DESC_PREVIEW_ROWS);
+    shown.forEach((part, i) => {
+      const alpha = descOverflow && i >= DESC_PREVIEW_ROWS - 2
+        ? i === DESC_PREVIEW_ROWS - 1
+          ? 0.40
+          : 0.65
+        : 1;
+      items.push({
+        id: `plg-summary-${i}-${id}`,
+        type: 'text',
+        x: innerX,
+        y: line++,
+        width: innerW,
+        text: fitText(part, innerW, !descOverflow),
+        color: PALETTE.muted,
+        ...(alpha < 1 ? { alpha } : {}),
+      });
+    });
+    if (shown.length < DESC_PREVIEW_ROWS) {
+      line += DESC_PREVIEW_ROWS - shown.length;
+    }
+  }
+
+  const dividerY = line++;
+  box.dividers.push(dividerY - top);
+
+  if (!prompt && canExpand) {
+    const toggleText = isExpanded
+      ? innerW >= 10
+        ? '[свернуть]'
+        : '[▴]'
+      : innerW >= 10
+        ? '[описание]'
+        : '[▾]';
+    items.push({
+      id: `plg-desc-${id}`,
+      type: 'button',
+      x: innerX,
+      y: dividerY,
+      text: toggleText,
+      color: PALETTE.muted,
+      label: isExpanded ? 'свернуть описание' : 'описание',
+      onActivate: () => {
+        pane.pluginDescriptionId = isExpanded ? '' : id;
+        ctx.draw();
+      },
+    });
+  }
 
   let bx = innerX;
-  for (const btn of buttons) {
+  for (const btn of primary) {
     const bw = textWidth(btn.text);
     if (bx > innerX && bx + bw > innerX + innerW) {
       bx = innerX;
@@ -513,10 +568,54 @@ function renderPluginCard(items, row, buttons, { x, y: top, width, imageH, expan
     items.push({ ...btn, type: 'button', x: bx, y: line });
     bx += bw + 1;
   }
+
+  if (moreMenu) {
+    const mw = moreMenu.width;
+    const rightX = innerX + innerW - mw;
+    if (bx <= rightX) {
+      items.push({ ...moreMenu, x: rightX, y: line });
+    } else {
+      line += 1;
+      items.push({ ...moreMenu, x: innerX, y: line });
+    }
+  }
   line += 1;
 
   box.height = line - top + 1;
-  return { box, expanded: Boolean(expanded || prompt) };
+  return { box, expanded: Boolean(isExpanded || prompt) };
+}
+
+function pushAuthorDivider(scrollItems, label, y, width, index) {
+  const prefix = '──';
+  const maxLbl = Math.max(1, width - textWidth(prefix) - 2);
+  const badge = ' ' + fitText(label || 'без автора', maxLbl, true) + ' ';
+  const fill = Math.max(0, width - textWidth(prefix) - textWidth(badge));
+  scrollItems.push({
+    id: `plg-author-sep-${index}`,
+    type: 'rich',
+    x: 1,
+    y,
+    width,
+    runs: [
+      { text: prefix, color: PALETTE.line },
+      { text: badge, color: PALETTE.foreground, bold: true },
+      ...(fill > 0 ? [{ text: '─'.repeat(fill), color: PALETTE.line }] : []),
+    ],
+  });
+}
+
+function groupByAuthor(rows) {
+  const groups = [];
+  for (const row of rows) {
+    const key = normalizeAuthor(row.authorName);
+    const last = groups[groups.length - 1];
+    if (last && last.key === key) {
+      last.rows.push(row);
+    } else {
+      groups.push({ key, label: authorDisplayLabel(row.authorName), rows: [row] });
+    }
+  }
+  return groups;
 }
 
 export function buildPluginsPaneItems(
@@ -841,15 +940,14 @@ export function buildPluginsPaneItems(
           const row = group[i + col];
           const cardX = 1 + col * (cardW + gapX);
           const expanded = pane.pluginDescriptionId === row.id;
-          const { prompt, buttons } = buildCardButtons(ctx, pane, row, innerCardW);
+          const actions = buildCardActions(ctx, pane, row, innerCardW);
           rowCards.push(
-            renderPluginCard(scrollItems, row, buttons, {
+            renderPluginCard(scrollItems, ctx, pane, row, actions, {
               x: cardX,
               y: rowTop,
               width: cardW,
               imageH,
               expanded,
-              prompt,
               sortBy: sort.by,
             })
           );
@@ -867,7 +965,15 @@ export function buildPluginsPaneItems(
       }
     };
 
-    renderGroup(catalogRows);
+    if (sort.by === 'author' && catalogRows.length) {
+      const groups = groupByAuthor(catalogRows);
+      groups.forEach((grp, idx) => {
+        pushAuthorDivider(scrollItems, grp.label, cy++, gridW, idx);
+        renderGroup(grp.rows);
+      });
+    } else {
+      renderGroup(catalogRows);
+    }
 
     if (localRows.length) {
       scrollItems.push({
