@@ -681,3 +681,321 @@ test("parseGroqDurationMs, getLimitsSnapshot persistence/expiry, and Groq virtua
   assert.equal(txt("lm-h-me"), "личная статистика · @test");
   assert.equal(top.items.some((x) => x.id === "lm-h-codex"), false);
 });
+
+test("createPluginLlmService rotates healthy general models round-robin and excludes safeguard/allam", async () => {
+  const seenModels = [];
+  const service = createPluginLlmService({
+    readApiKey: () => "gsk_rot_key",
+    fetchImpl: async (url, opts) => {
+      if (url.endsWith("/models")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              { id: "allam-2-7b", owned_by: "SDAIA", active: true },
+              { id: "openai/gpt-oss-120b", owned_by: "OpenAI", active: true },
+              { id: "openai/gpt-oss-20b", owned_by: "OpenAI", active: true },
+              { id: "openai/gpt-oss-safeguard-20b", owned_by: "OpenAI", active: true },
+              { id: "qwen/qwen3.8-27b", owned_by: "Alibaba Cloud", active: true },
+              { id: "whisper-large-v3", owned_by: "OpenAI", active: true },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      const reqBody = JSON.parse(opts.body);
+      seenModels.push(reqBody.model);
+      return new Response(
+        JSON.stringify({
+          id: `c-${seenModels.length}`,
+          model: reqBody.model,
+          choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: `from:${reqBody.model}` } }],
+          usage: { prompt_tokens: 5, completion_tokens: 3, total_tokens: 8 },
+        }),
+        {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json",
+            "x-ratelimit-limit-requests": "100",
+            "x-ratelimit-remaining-requests": "95",
+          },
+        }
+      );
+    },
+  });
+
+  const listed = await service.listModels();
+  assert.deepEqual(listed.rotationModels, [
+    "openai/gpt-oss-20b",
+    "qwen/qwen3.8-27b",
+    "openai/gpt-oss-120b",
+  ]);
+  assert.equal(listed.models.some((m) => m.id === "allam-2-7b"), true);
+  assert.equal(listed.models.some((m) => m.id === "openai/gpt-oss-safeguard-20b"), true);
+
+  const r1 = await service.chat({ prompt: "1" });
+  const r2 = await service.chat({ prompt: "2" });
+  const r3 = await service.chat({ prompt: "3", model: "auto" });
+  const r4 = await service.chat({ prompt: "4" });
+
+  assert.deepEqual(seenModels, [
+    "openai/gpt-oss-20b",
+    "qwen/qwen3.8-27b",
+    "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
+  ]);
+  assert.equal(r1.model, "openai/gpt-oss-20b");
+  assert.equal(r2.model, "qwen/qwen3.8-27b");
+  assert.equal(r3.model, "openai/gpt-oss-120b");
+  assert.equal(r4.model, "openai/gpt-oss-20b");
+
+  // Explicit model outside rotation pool still works when requested directly
+  const explicit = await service.chat({ model: "allam-2-7b", prompt: "direct" });
+  assert.equal(explicit.model, "allam-2-7b");
+});
+
+test("createPluginLlmService fails over on 429 in chat and stream, skips cooling models and recovers after retry-after", async () => {
+  let nowTs = 1_800_000_000_000;
+  const attempts = [];
+  let gpt20Blocked = true;
+
+  const service = createPluginLlmService({
+    readApiKey: () => "gsk_failover_key",
+    now: () => nowTs,
+    fetchImpl: async (url, opts) => {
+      if (url.endsWith("/models")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              { id: "openai/gpt-oss-20b", active: true },
+              { id: "qwen/qwen3.8-27b", active: true },
+              { id: "openai/gpt-oss-120b", active: true },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      const reqBody = JSON.parse(opts.body);
+      attempts.push({ model: reqBody.model, stream: Boolean(reqBody.stream) });
+
+      if (reqBody.model === "openai/gpt-oss-20b" && gpt20Blocked) {
+        return new Response(
+          JSON.stringify({ error: { message: "Rate limit reached. Please try again in 30s.", code: "rate_limit_exceeded" } }),
+          {
+            status: 429,
+            headers: {
+              "Content-Type": "application/json",
+              "retry-after": "30",
+              "x-ratelimit-limit-requests": "100",
+              "x-ratelimit-remaining-requests": "0",
+              "x-ratelimit-reset-requests": "24h",
+            },
+          }
+        );
+      }
+      if (reqBody.stream) {
+        return makeSseResponse(
+          [
+            `data: {"id":"s-fo","model":"${reqBody.model}","choices":[{"index":0,"delta":{"content":"ok"}}]}\n\n`,
+            `data: {"id":"s-fo","model":"${reqBody.model}","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}\n\n`,
+            "data: [DONE]\n\n",
+          ],
+          {
+            headers: {
+              "x-ratelimit-limit-requests": "100",
+              "x-ratelimit-remaining-requests": "99",
+            },
+          }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          id: "c-fo",
+          model: reqBody.model,
+          choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "ok" } }],
+          usage: { prompt_tokens: 4, completion_tokens: 2, total_tokens: 6 },
+        }),
+        {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json",
+            "x-ratelimit-limit-requests": "100",
+            "x-ratelimit-remaining-requests": "99",
+          },
+        }
+      );
+    },
+  });
+
+  // 1) First chat tries gpt-oss-20b -> 429 -> transparently falls back to qwen/qwen3.8-27b
+  const r1 = await service.chat({ prompt: "hello" });
+  assert.equal(r1.model, "qwen/qwen3.8-27b");
+  assert.deepEqual(attempts, [
+    { model: "openai/gpt-oss-20b", stream: false },
+    { model: "qwen/qwen3.8-27b", stream: false },
+  ]);
+
+  // 2) Next call skips cooling-down gpt-oss-20b without even calling it, moves to gpt-oss-120b
+  attempts.length = 0;
+  const r2 = await service.chat({ prompt: "second" });
+  assert.equal(r2.model, "openai/gpt-oss-120b");
+  assert.deepEqual(attempts, [{ model: "openai/gpt-oss-120b", stream: false }]);
+
+  // 3) Next call wraps around and still skips cooling-down gpt-oss-20b -> goes to qwen/qwen3.8-27b
+  attempts.length = 0;
+  const r3 = await service.chat({ prompt: "third" });
+  assert.equal(r3.model, "qwen/qwen3.8-27b");
+  assert.deepEqual(attempts, [{ model: "qwen/qwen3.8-27b", stream: false }]);
+
+  // 4) Explicit model WITH fallback: true skips cooling gpt-oss-20b and streams from next healthy model
+  attempts.length = 0;
+  const stream = await service.openStream({ model: "openai/gpt-oss-20b", fallback: true, prompt: "stream-fo" });
+  const events = [];
+  for await (const ev of stream.events()) events.push(ev);
+  assert.equal(stream.model, "qwen/qwen3.8-27b");
+  assert.equal(events.at(-1).model, "qwen/qwen3.8-27b");
+  assert.deepEqual(attempts, [{ model: "qwen/qwen3.8-27b", stream: true }]);
+
+  // 5) Advance past 30s retry-after (even though requestsResetAt was 24h!) -> gpt-oss-20b re-enters rotation
+  nowTs += 31_000;
+  gpt20Blocked = false;
+  attempts.length = 0;
+  const r4 = await service.chat({ prompt: "fourth" });
+  const r5 = await service.chat({ prompt: "fifth" });
+  assert.ok([r4.model, r5.model].includes("openai/gpt-oss-20b"));
+});
+
+test("createPluginLlmService skips pre-exhausted model from persisted limits file and supports custom models/env pool", async (t) => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "groq-rot-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const limitsFile = path.join(tmpDir, "groq-llm-limits.json");
+
+  const nowTs = 1_800_000_000_000;
+  // Simulate legacy persisted cache without retryAfterAt (like production groq-llm-limits.json)
+  fs.writeFileSync(
+    limitsFile,
+    JSON.stringify({
+      updatedAt: nowTs - 60_000,
+      models: {
+        "openai/gpt-oss-20b": {
+          model: "openai/gpt-oss-20b",
+          requestsLimit: 100,
+          requestsRemaining: 0,
+          requestsResetAt: nowTs + 86_400_000,
+          ok: false,
+          error: "groq: Rate limit reached. Please try again in 14m24s.",
+          updatedAt: nowTs - 60_000,
+        },
+      },
+    }),
+    "utf8"
+  );
+
+  const tried = [];
+  const service = createPluginLlmService({
+    readApiKey: () => "gsk_disk_key",
+    now: () => nowTs,
+    limitsPath: limitsFile,
+    env: { AMADEUS_GROQ_MODEL_POOL: "openai/gpt-oss-20b, qwen/qwen3.8-27b" },
+    fetchImpl: async (url, opts) => {
+      if (url.endsWith("/models")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              { id: "openai/gpt-oss-20b", active: true },
+              { id: "qwen/qwen3.8-27b", active: true },
+              { id: "openai/gpt-oss-120b", active: true },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      const reqBody = JSON.parse(opts.body);
+      tried.push(reqBody.model);
+      return new Response(
+        JSON.stringify({
+          id: "c-disk",
+          model: reqBody.model,
+          choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "ok" } }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    },
+  });
+
+  const listed = await service.listModels();
+  assert.deepEqual(listed.rotationModels, ["openai/gpt-oss-20b", "qwen/qwen3.8-27b"]);
+
+  // Immediately skips openai/gpt-oss-20b from disk cache and goes straight to qwen/qwen3.8-27b
+  const reply = await service.chat({ prompt: "hi" });
+  assert.equal(reply.model, "qwen/qwen3.8-27b");
+  assert.deepEqual(tried, ["qwen/qwen3.8-27b"]);
+
+  // Priority rotation with explicit models array always picks first healthy model
+  tried.length = 0;
+  const p1 = await service.chat({ models: ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"], rotation: "priority", prompt: "p1" });
+  const p2 = await service.chat({ models: ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"], rotation: "priority", prompt: "p2" });
+  assert.equal(p1.model, "openai/gpt-oss-120b");
+  assert.equal(p2.model, "openai/gpt-oss-120b");
+  assert.deepEqual(tried, ["openai/gpt-oss-120b", "openai/gpt-oss-120b"]);
+});
+
+test("createPluginLlmService does not failover on 400/401 and probes earliest-recovering model when all exhausted", async () => {
+  let nowTs = 1_800_000_000_000;
+  const tried = [];
+  let mode = "bad_request";
+
+  const service = createPluginLlmService({
+    readApiKey: () => "gsk_edge_key",
+    now: () => nowTs,
+    fetchImpl: async (url, opts) => {
+      if (url.endsWith("/models")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              { id: "openai/gpt-oss-20b", active: true },
+              { id: "qwen/qwen3.8-27b", active: true },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      const reqBody = JSON.parse(opts.body);
+      tried.push(reqBody.model);
+      if (mode === "bad_request") {
+        return new Response(JSON.stringify({ error: { message: "Invalid schema" } }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      const retrySec = reqBody.model === "openai/gpt-oss-20b" ? "120" : "20";
+      return new Response(JSON.stringify({ error: { message: "Rate limit reached" } }), {
+        status: 429,
+        headers: {
+          "Content-Type": "application/json",
+          "retry-after": retrySec,
+          "x-ratelimit-limit-requests": "100",
+          "x-ratelimit-remaining-requests": "0",
+        },
+      });
+    },
+  });
+
+  // 400 must fail immediately without retrying other models
+  await assert.rejects(() => service.chat({ prompt: "bad" }), (err) => err.status === 400);
+  assert.equal(tried.length, 1);
+
+  // Exhaust both models (one retries in 120s, the other in 20s)
+  tried.length = 0;
+  mode = "all_429";
+  await assert.rejects(() => service.chat({ prompt: "all429" }), (err) => err.status === 429);
+  assert.equal(tried.length, 2);
+
+  // Next call when all exhausted probes ONLY the earliest-recovering model (qwen/qwen3.8-27b with 20s)
+  tried.length = 0;
+  await assert.rejects(() => service.chat({ prompt: "probe" }), (err) => err.status === 429);
+  assert.deepEqual(tried, ["qwen/qwen3.8-27b"]);
+});
+

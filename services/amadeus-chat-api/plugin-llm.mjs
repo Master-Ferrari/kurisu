@@ -16,6 +16,10 @@ const MAX_STOP = 4;
 const MODEL_ID_RE = /^[a-zA-Z0-9._:/-]{1,128}$/;
 
 const NON_CHAT_MODEL_RE = /(?:^|[/._-])(?:whisper|orpheus|playai-tts|tts|prompt-guard|llama-guard)(?:$|[/._-])/i;
+const NON_ROTATION_MODEL_RE = /(?:^|[/._-])(?:safeguard|guard|allam)(?:$|[/._-])/i;
+const DEFAULT_429_COOLDOWN_MS = 60_000;
+const TRANSIENT_COOLDOWN_MS = 30_000;
+const MAX_ROUTING_MODELS = 32;
 
 const PREFERRED_DEFAULT_MODELS = Object.freeze([
   "openai/gpt-oss-20b",
@@ -28,6 +32,25 @@ const PREFERRED_DEFAULT_MODELS = Object.freeze([
 const VALID_ROLES = new Set(["system", "developer", "user", "assistant", "tool"]);
 const VALID_REASONING_EFFORTS = new Set(["none", "low", "medium", "high", "default"]);
 const VALID_REASONING_FORMATS = new Set(["parsed", "raw", "hidden"]);
+const VALID_ROTATION_MODES = new Set(["round-robin", "priority", "failover"]);
+
+function extractRetryAfterMsFromMessage(message) {
+  if (!message) return 0;
+  const match = String(message).match(
+    /try again in\s+((?:\d+(?:\.\d+)?\s*(?:ms|d|h|m|s)\s*)+)/i
+  );
+  if (!match) return 0;
+  return parseGroqDurationMs(match[1]);
+}
+
+function isFailoverError(err) {
+  if (!err) return false;
+  const status = Number(err.upstreamStatus || err.status || 0);
+  if (status === 429 || status === 503 || status === 404) return true;
+  const code = String(err.code || "").toLowerCase();
+  if (code === "model_decommissioned" || code === "model_not_found") return true;
+  return false;
+}
 
 function httpError(status, message, extra = {}) {
   const err = new Error(message);
@@ -343,18 +366,69 @@ function checkNumber(value, name, min, max, { integer = false } = {}) {
   return n;
 }
 
+function assertChatModelId(id) {
+  const clean = String(id || "").trim();
+  if (!clean || !MODEL_ID_RE.test(clean)) {
+    throw httpError(400, "некорректный идентификатор модели");
+  }
+  if (NON_CHAT_MODEL_RE.test(clean)) {
+    throw httpError(400, `модель «${clean}» не является текстовой LLM`);
+  }
+  return clean;
+}
+
+function normalizeRoutingOptions(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw httpError(400, "ожидается JSON-объект запроса");
+  }
+  const rawModel = typeof body.model === "string" ? body.model.trim() : "";
+  const isAutoModel = !rawModel || rawModel.toLowerCase() === "auto";
+  const explicitModel = isAutoModel ? "" : assertChatModelId(rawModel);
+
+  let explicitModels = null;
+  if (body.models !== undefined && body.models !== null) {
+    if (!Array.isArray(body.models) || !body.models.length || body.models.length > MAX_ROUTING_MODELS) {
+      throw httpError(400, `models должен быть массивом от 1 до ${MAX_ROUTING_MODELS} моделей`);
+    }
+    explicitModels = [];
+    const seen = new Set();
+    for (const item of body.models) {
+      if (typeof item !== "string") {
+        throw httpError(400, "каждый элемент models должен быть строкой");
+      }
+      const clean = assertChatModelId(item);
+      if (!seen.has(clean)) {
+        seen.add(clean);
+        explicitModels.push(clean);
+      }
+    }
+  }
+
+  let rotation = "";
+  if (body.rotation !== undefined && body.rotation !== null && body.rotation !== "") {
+    const val = String(body.rotation).trim().toLowerCase();
+    if (!VALID_ROTATION_MODES.has(val)) {
+      throw httpError(400, "некорректный режим rotation (допустимо: round-robin, priority, failover)");
+    }
+    rotation = val;
+  }
+
+  const fallback =
+    body.fallback !== undefined && body.fallback !== null
+      ? Boolean(body.fallback)
+      : isAutoModel || Boolean(explicitModels?.length);
+
+  return { isAutoModel, explicitModel, explicitModels, rotation, fallback };
+}
+
 export function normalizeChatRequest(body, { defaultModel = "" } = {}) {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     throw httpError(400, "ожидается JSON-объект запроса");
   }
   const rawModel = typeof body.model === "string" ? body.model.trim() : "";
-  const model = rawModel || String(defaultModel || "").trim();
-  if (!model || !MODEL_ID_RE.test(model)) {
-    throw httpError(400, "некорректный идентификатор модели");
-  }
-  if (NON_CHAT_MODEL_RE.test(model)) {
-    throw httpError(400, `модель «${model}» не является текстовой LLM`);
-  }
+  const model = assertChatModelId(
+    (rawModel && rawModel.toLowerCase() !== "auto" ? rawModel : "") || String(defaultModel || "").trim()
+  );
 
   const payload = {
     model,
@@ -521,6 +595,8 @@ export function createPluginLlmService({
 } = {}) {
   let modelsCache = null;
   let limitsStore = null;
+  let rotationCursor = 0;
+  const transientCooldowns = new Map();
 
   function loadLimitsStore() {
     if (limitsStore) return limitsStore;
@@ -547,27 +623,55 @@ export function createPluginLlmService({
     } catch {}
   }
 
-  function recordRateLimit({ model, rateLimit = null, usage = null, ok = true, error = "" } = {}) {
+  function recordRateLimit({ model, rateLimit = null, usage = null, ok = true, error = "", status = 0 } = {}) {
     const cleanModel = String(model || "").trim();
     if (!cleanModel) return;
-    if (!rateLimit && !usage && ok) return;
+    const isRateLimited = Number(status || 0) === 429 || rateLimit?.retryAfterSec !== undefined;
+    if (!rateLimit && !usage && ok && !isRateLimited) return;
     const ts = now();
+    if (ok) transientCooldowns.delete(cleanModel);
     const store = loadLimitsStore();
     const prev = store.models[cleanModel] || {};
+    const requestsResetAt =
+      rateLimit?.requestsReset !== undefined && rateLimit?.requestsReset !== null
+        ? ts + parseGroqDurationMs(rateLimit.requestsReset)
+        : (prev.requestsResetAt ?? 0);
+    const tokensResetAt =
+      rateLimit?.tokensReset !== undefined && rateLimit?.tokensReset !== null
+        ? ts + parseGroqDurationMs(rateLimit.tokensReset)
+        : (prev.tokensResetAt ?? 0);
+
+    let retryAfterAt = ok ? 0 : Number(prev.retryAfterAt || 0);
+    if (!ok && isRateLimited) {
+      let retryMs = 0;
+      if (rateLimit?.retryAfterSec !== undefined && rateLimit?.retryAfterSec !== null) {
+        retryMs = Math.max(1000, Math.round(Number(rateLimit.retryAfterSec) * 1000));
+      } else {
+        retryMs = extractRetryAfterMsFromMessage(error);
+      }
+      if (retryMs <= 0) {
+        if (rateLimit?.tokensRemaining === 0 && tokensResetAt > ts) {
+          retryMs = tokensResetAt - ts;
+        } else if (rateLimit?.requestsRemaining === 0 && requestsResetAt > ts) {
+          const reqLim = Number(rateLimit?.requestsLimit ?? prev.requestsLimit ?? 0);
+          const slotMs = reqLim > 0 ? Math.ceil(86_400_000 / reqLim) : DEFAULT_429_COOLDOWN_MS;
+          retryMs = Math.min(requestsResetAt - ts, slotMs);
+        } else {
+          retryMs = DEFAULT_429_COOLDOWN_MS;
+        }
+      }
+      retryAfterAt = ts + Math.max(1000, retryMs);
+    }
+
     const next = {
       model: cleanModel,
       requestsLimit: rateLimit?.requestsLimit ?? prev.requestsLimit ?? null,
       requestsRemaining: rateLimit?.requestsRemaining ?? prev.requestsRemaining ?? null,
-      requestsResetAt:
-        rateLimit?.requestsReset !== undefined && rateLimit?.requestsReset !== null
-          ? ts + parseGroqDurationMs(rateLimit.requestsReset)
-          : (prev.requestsResetAt ?? 0),
+      requestsResetAt,
       tokensLimit: rateLimit?.tokensLimit ?? prev.tokensLimit ?? null,
       tokensRemaining: rateLimit?.tokensRemaining ?? prev.tokensRemaining ?? null,
-      tokensResetAt:
-        rateLimit?.tokensReset !== undefined && rateLimit?.tokensReset !== null
-          ? ts + parseGroqDurationMs(rateLimit.tokensReset)
-          : (prev.tokensResetAt ?? 0),
+      tokensResetAt,
+      retryAfterAt,
       totalRequests: Number(prev.totalRequests || 0) + (rateLimit ? 1 : 0),
       totalTokens: Number(prev.totalTokens || 0) + Number(usage?.totalTokens ?? usage?.total_tokens ?? 0),
       ok: Boolean(ok),
@@ -577,6 +681,116 @@ export function createPluginLlmService({
     store.models[cleanModel] = next;
     store.updatedAt = ts;
     persistLimitsStore(store);
+  }
+
+  function getModelCooldownUntil(modelId, ts) {
+    let until = 0;
+    const transientUntil = Number(transientCooldowns.get(modelId) || 0);
+    if (transientUntil > ts) {
+      until = transientUntil;
+    } else if (transientUntil > 0) {
+      transientCooldowns.delete(modelId);
+    }
+
+    const store = loadLimitsStore();
+    const rec = store.models?.[modelId];
+    if (!rec) return until;
+
+    let retryAt = Number(rec.retryAfterAt || 0);
+    if (!retryAt && rec.ok === false && rec.error && rec.updatedAt) {
+      const parsedMs = extractRetryAfterMsFromMessage(rec.error);
+      if (parsedMs > 0) retryAt = Number(rec.updatedAt) + parsedMs;
+    }
+
+    if (retryAt > ts) {
+      until = Math.max(until, retryAt);
+    } else {
+      const retryExpired = retryAt > 0 && ts >= retryAt;
+      if (!retryExpired) {
+        const reqLim = Number(rec.requestsLimit || 0);
+        if (
+          reqLim > 0 &&
+          rec.requestsRemaining !== null &&
+          rec.requestsRemaining !== undefined &&
+          Number(rec.requestsRemaining) <= 0
+        ) {
+          const rawResetAt = Number(rec.requestsResetAt || 0);
+          if (rawResetAt > ts) {
+            const slotMs = Math.ceil(86_400_000 / Math.max(1, reqLim));
+            const estReset = rec.updatedAt ? Math.min(rawResetAt, Number(rec.updatedAt) + slotMs) : rawResetAt;
+            if (estReset > ts) until = Math.max(until, estReset);
+          }
+        }
+        const tokLim = Number(rec.tokensLimit || 0);
+        if (
+          tokLim > 0 &&
+          rec.tokensRemaining !== null &&
+          rec.tokensRemaining !== undefined &&
+          Number(rec.tokensRemaining) <= 0
+        ) {
+          const tokResetAt = Number(rec.tokensResetAt || 0);
+          if (tokResetAt > ts) until = Math.max(until, tokResetAt);
+        }
+      }
+    }
+    return until > ts ? until : 0;
+  }
+
+  function buildRotationPool(models) {
+    const ids = new Set(models.map((m) => m.id));
+    const pool = [];
+    const seen = new Set();
+    const add = (id) => {
+      const clean = String(id || "").trim();
+      if (!clean || seen.has(clean) || !ids.has(clean)) return;
+      seen.add(clean);
+      pool.push(clean);
+    };
+
+    const rawEnvPool = String(env.AMADEUS_GROQ_MODEL_POOL || "").trim();
+    if (rawEnvPool) {
+      for (const part of rawEnvPool.split(",")) add(part);
+      if (pool.length) return pool;
+    }
+
+    const configured = String(env.AMADEUS_GROQ_DEFAULT_MODEL || "").trim();
+    if (configured) add(configured);
+    for (const candidate of PREFERRED_DEFAULT_MODELS) add(candidate);
+    for (const m of models) {
+      if (!NON_ROTATION_MODEL_RE.test(m.id)) add(m.id);
+    }
+    if (!pool.length) {
+      for (const m of models) add(m.id);
+    }
+    return pool;
+  }
+
+  function advanceRotationCursor(pool, usedModel) {
+    if (!Array.isArray(pool) || !pool.length) return;
+    const idx = pool.indexOf(usedModel);
+    if (idx >= 0) rotationCursor = (idx + 1) % pool.length;
+  }
+
+  function orderCandidates(pool, { rotate = false, allowFallback = true, ts = now() } = {}) {
+    if (!pool.length) return [];
+    const startIdx = rotate ? rotationCursor % pool.length : 0;
+    const healthy = [];
+    const cooling = [];
+    for (let offset = 0; offset < pool.length; offset++) {
+      const model = pool[(startIdx + offset) % pool.length];
+      const cooldownUntil = getModelCooldownUntil(model, ts);
+      if (cooldownUntil > ts) {
+        cooling.push({ model, cooldownUntil });
+      } else {
+        healthy.push(model);
+      }
+    }
+    if (healthy.length) {
+      if (rotate) advanceRotationCursor(pool, healthy[0]);
+      return allowFallback ? healthy : [healthy[0]];
+    }
+    cooling.sort((a, b) => a.cooldownUntil - b.cooldownUntil);
+    return [cooling[0].model];
   }
 
   function buildModelLimitsItem(rec, ts) {
@@ -723,9 +937,11 @@ export function createPluginLlmService({
         maxCompletionTokens: Number.isFinite(Number(m.max_completion_tokens)) ? Number(m.max_completion_tokens) : null,
       }))
       .sort((a, b) => a.id.localeCompare(b.id));
+    const rotationModels = buildRotationPool(models);
     const result = {
       provider: "groq",
       defaultModel: pickDefaultModel(models),
+      rotationModels,
       models,
       cachedAt: ts,
     };
@@ -733,95 +949,185 @@ export function createPluginLlmService({
     return result;
   }
 
-  async function resolveDefaultModel(body, signal) {
-    if (typeof body?.model === "string" && body.model.trim()) return body.model.trim();
-    const { defaultModel } = await listModels({ signal });
-    if (!defaultModel) throw httpError(503, "нет доступных текстовых моделей groq");
-    return defaultModel;
+  function recordUpstreamFailure(model, upErr) {
+    const upstreamStatus = Number(upErr?.upstreamStatus || upErr?.status || 0);
+    if (upErr?.rateLimit || upstreamStatus === 429) {
+      recordRateLimit({
+        model,
+        rateLimit: upErr.rateLimit || null,
+        ok: false,
+        error: upErr.message,
+        status: upstreamStatus,
+      });
+      return;
+    }
+    if (isFailoverError(upErr)) {
+      transientCooldowns.set(model, now() + TRANSIENT_COOLDOWN_MS);
+    }
+  }
+
+  async function resolveCandidates(routing, signal) {
+    const ts = now();
+    const envRotation = String(env.AMADEUS_GROQ_ROTATION_MODE || "round-robin").trim().toLowerCase();
+    const effectiveMode = routing.rotation || (VALID_ROTATION_MODES.has(envRotation) ? envRotation : "round-robin");
+    const useRoundRobin = effectiveMode === "round-robin";
+
+    if (!routing.isAutoModel && !routing.explicitModels && !routing.fallback) {
+      return { candidates: [routing.explicitModel], pool: [routing.explicitModel], advanceCursor: false };
+    }
+
+    if (routing.explicitModels) {
+      const pool = routing.explicitModel
+        ? [routing.explicitModel, ...routing.explicitModels.filter((m) => m !== routing.explicitModel)]
+        : [...routing.explicitModels];
+      const rotate = useRoundRobin && routing.isAutoModel;
+      return {
+        candidates: orderCandidates(pool, { rotate, allowFallback: routing.fallback, ts }),
+        pool,
+        advanceCursor: rotate,
+      };
+    }
+
+    if (!routing.isAutoModel && routing.fallback) {
+      let serverPool = [];
+      try {
+        const listed = await listModels({ signal });
+        serverPool = listed.rotationModels || [];
+      } catch {}
+      const pool = [routing.explicitModel, ...serverPool.filter((m) => m !== routing.explicitModel)];
+      return {
+        candidates: orderCandidates(pool, { rotate: false, allowFallback: true, ts }),
+        pool,
+        advanceCursor: false,
+      };
+    }
+
+    const listed = await listModels({ signal });
+    const pool = listed.rotationModels?.length ? listed.rotationModels : (listed.defaultModel ? [listed.defaultModel] : []);
+    if (!pool.length) throw httpError(503, "нет доступных текстовых моделей groq");
+    return {
+      candidates: orderCandidates(pool, { rotate: useRoundRobin, allowFallback: routing.fallback, ts }),
+      pool,
+      advanceCursor: useRoundRobin,
+    };
   }
 
   async function chat(body, { signal = null } = {}) {
     const apiKey = requireKey();
-    const defaultModel = await resolveDefaultModel(body, signal);
-    const payload = { ...normalizeChatRequest(body, { defaultModel }), stream: false };
-    let res;
-    try {
-      res = await fetchImpl(`${baseUrl}/chat/completions`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(payload),
-        signal: linkSignals(signal, requestTimeoutMs),
-      });
-    } catch (err) {
-      if (signal?.aborted) throw httpError(499, "запрос отменён");
-      throw httpError(502, `не удалось подключиться к groq: ${err?.message || err}`);
-    }
-    if (!res.ok) {
-      const upErr = await parseUpstreamError(res);
-      if (upErr.rateLimit) {
-        recordRateLimit({ model: payload.model, rateLimit: upErr.rateLimit, ok: false, error: upErr.message });
+    const routing = normalizeRoutingOptions(body);
+    const basePayload = normalizeChatRequest(body, { defaultModel: routing.explicitModel || "auto-placeholder" });
+    const { candidates, pool, advanceCursor } = await resolveCandidates(routing, signal);
+
+    let lastErr = null;
+    for (let i = 0; i < candidates.length; i++) {
+      const candidateModel = candidates[i];
+      const payload = { ...basePayload, model: candidateModel, stream: false };
+      let res;
+      try {
+        res = await fetchImpl(`${baseUrl}/chat/completions`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(payload),
+          signal: linkSignals(signal, requestTimeoutMs),
+        });
+      } catch (err) {
+        if (signal?.aborted) throw httpError(499, "запрос отменён");
+        throw httpError(502, `не удалось подключиться к groq: ${err?.message || err}`);
       }
-      throw upErr;
+      if (!res.ok) {
+        const upErr = await parseUpstreamError(res);
+        recordUpstreamFailure(payload.model, upErr);
+        lastErr = upErr;
+        if (i < candidates.length - 1 && isFailoverError(upErr)) {
+          continue;
+        }
+        throw upErr;
+      }
+      const rateLimit = parseGroqRateLimitHeaders(res.headers);
+      const data = await res.json().catch(() => null);
+      if (!data || typeof data !== "object") {
+        throw httpError(502, "некорректный ответ groq api");
+      }
+      const choice = Array.isArray(data.choices) ? data.choices[0] : null;
+      const msg = choice?.message || {};
+      const completion = buildNormalizedCompletion({
+        id: data.id,
+        model: data.model || payload.model,
+        content: typeof msg.content === "string" ? msg.content : "",
+        reasoning: typeof msg.reasoning === "string" ? msg.reasoning : "",
+        rawToolCalls: Array.isArray(msg.tool_calls) ? msg.tool_calls : [],
+        finishReason: choice?.finish_reason || null,
+        usage: data.usage || data.x_groq?.usage || null,
+        rateLimit,
+      });
+      recordRateLimit({ model: completion.model || payload.model, rateLimit, usage: completion.usage, ok: true });
+      if (advanceCursor && i > 0) advanceRotationCursor(pool, candidateModel);
+      return completion;
     }
-    const rateLimit = parseGroqRateLimitHeaders(res.headers);
-    const data = await res.json().catch(() => null);
-    if (!data || typeof data !== "object") {
-      throw httpError(502, "некорректный ответ groq api");
-    }
-    const choice = Array.isArray(data.choices) ? data.choices[0] : null;
-    const msg = choice?.message || {};
-    const completion = buildNormalizedCompletion({
-      id: data.id,
-      model: data.model || payload.model,
-      content: typeof msg.content === "string" ? msg.content : "",
-      reasoning: typeof msg.reasoning === "string" ? msg.reasoning : "",
-      rawToolCalls: Array.isArray(msg.tool_calls) ? msg.tool_calls : [],
-      finishReason: choice?.finish_reason || null,
-      usage: data.usage || data.x_groq?.usage || null,
-      rateLimit,
-    });
-    recordRateLimit({ model: completion.model || payload.model, rateLimit, usage: completion.usage, ok: true });
-    return completion;
+    throw lastErr || httpError(503, "нет доступных текстовых моделей groq");
   }
 
   async function openStream(body, { signal = null } = {}) {
     const apiKey = requireKey();
-    const defaultModel = await resolveDefaultModel(body, signal);
-    const payload = {
-      ...normalizeChatRequest(body, { defaultModel }),
-      stream: true,
-      stream_options: { include_usage: true },
-    };
-    let res;
-    try {
-      res = await fetchImpl(`${baseUrl}/chat/completions`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          "Content-Type": "application/json",
-          Accept: "text/event-stream",
-        },
-        body: JSON.stringify(payload),
-        signal: linkSignals(signal, requestTimeoutMs),
-      });
-    } catch (err) {
-      if (signal?.aborted) throw httpError(499, "запрос отменён");
-      throw httpError(502, `не удалось подключиться к groq: ${err?.message || err}`);
-    }
-    if (!res.ok) {
-      const upErr = await parseUpstreamError(res);
-      if (upErr.rateLimit) {
-        recordRateLimit({ model: payload.model, rateLimit: upErr.rateLimit, ok: false, error: upErr.message });
+    const routing = normalizeRoutingOptions(body);
+    const basePayload = normalizeChatRequest(body, { defaultModel: routing.explicitModel || "auto-placeholder" });
+    const { candidates, pool, advanceCursor } = await resolveCandidates(routing, signal);
+
+    let res = null;
+    let payload = null;
+    let chosenCandidate = "";
+    let chosenIndex = 0;
+    let lastErr = null;
+
+    for (let i = 0; i < candidates.length; i++) {
+      const candidateModel = candidates[i];
+      const attemptPayload = {
+        ...basePayload,
+        model: candidateModel,
+        stream: true,
+        stream_options: { include_usage: true },
+      };
+      let attemptRes;
+      try {
+        attemptRes = await fetchImpl(`${baseUrl}/chat/completions`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+            Accept: "text/event-stream",
+          },
+          body: JSON.stringify(attemptPayload),
+          signal: linkSignals(signal, requestTimeoutMs),
+        });
+      } catch (err) {
+        if (signal?.aborted) throw httpError(499, "запрос отменён");
+        throw httpError(502, `не удалось подключиться к groq: ${err?.message || err}`);
       }
-      throw upErr;
+      if (!attemptRes.ok) {
+        const upErr = await parseUpstreamError(attemptRes);
+        recordUpstreamFailure(attemptPayload.model, upErr);
+        lastErr = upErr;
+        if (i < candidates.length - 1 && isFailoverError(upErr)) {
+          continue;
+        }
+        throw upErr;
+      }
+      res = attemptRes;
+      payload = attemptPayload;
+      chosenCandidate = candidateModel;
+      chosenIndex = i;
+      break;
     }
+
+    if (!res || !payload) throw lastErr || httpError(503, "нет доступных текстовых моделей groq");
     if (!res.body) throw httpError(502, "пустой поток ответа groq api");
 
     const rateLimit = parseGroqRateLimitHeaders(res.headers);
     recordRateLimit({ model: payload.model, rateLimit, ok: true });
+    if (advanceCursor && chosenIndex > 0) advanceRotationCursor(pool, chosenCandidate);
 
     async function* events() {
       let id = "";
@@ -959,6 +1265,8 @@ export function createPluginLlmService({
     clearCache() {
       modelsCache = null;
       limitsStore = null;
+      rotationCursor = 0;
+      transientCooldowns.clear();
     },
   };
 }
