@@ -575,12 +575,15 @@ export function formatNotificationTitle({ sessionKey = '', sessions = [], projec
 export function resolveSidebarMetaColumns({ innerW = 0, wsTagWidth = 0, nodeWidth = 0, hasAnyTg = false } = {}) {
   const width = Number(innerW) || 0;
   const wsW = Math.max(0, Number(wsTagWidth) || 0);
+  const nodeW = Math.max(0, Number(nodeWidth) || 0);
   const dateColW = 5; // "HH:MM" or "DD.MM"
-  const engColW = 3 + (nodeWidth ? nodeWidth + 1 : 0) + (hasAnyTg ? 3 : 0);
+  const engColW = 3 + (hasAnyTg ? 3 : 0);
   const showDate = width >= 24;
   const showEngTag = showDate && width >= 27 + engColW;
   const showWsTag = showEngTag && wsW > 0 && width >= 32 + engColW + wsW;
-  const tagColW = (showEngTag ? engColW : 0) + (showWsTag ? wsW + 1 : 0);
+  const wsPartW = showWsTag ? wsW + 1 : 0;
+  const showNodeTag = (wsW > 0 ? showWsTag : showEngTag) && nodeW > 0 && width >= 36 + engColW + wsPartW + nodeW;
+  const tagColW = (showEngTag ? engColW : 0) + wsPartW + (showNodeTag ? nodeW + 1 : 0);
   const rightColW = tagColW + (tagColW && showDate ? 1 : 0) + (showDate ? dateColW : 0);
-  return { dateColW, engColW, showDate, showEngTag, showWsTag, tagColW, rightColW };
+  return { dateColW, engColW, showDate, showEngTag, showWsTag, showNodeTag, tagColW, rightColW };
 }

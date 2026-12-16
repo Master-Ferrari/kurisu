@@ -676,6 +676,44 @@ test("sidebar reveals cdx/agy before workspace tag while keeping title space", (
   assert.equal(titleBudget(41, bothWithTg), 20);
 });
 
+test("sidebar reveals node tag last after date, engine, and workspace tag", () => {
+  const titleBudget = (innerW, meta) => innerW - 4 - (meta.rightColW ? meta.rightColW + 1 : 0);
+  const pick = (m) => [m.showDate, m.showEngTag, m.showWsTag, m.showNodeTag, m.rightColW];
+
+  const engOnly = resolveSidebarMetaColumns({ innerW: 30, wsTagWidth: 3, nodeWidth: 3, hasAnyTg: false });
+  assert.deepEqual(pick(engOnly), [true, true, false, false, 9]);
+  assert.equal(titleBudget(30, engOnly), 16);
+
+  const withWs = resolveSidebarMetaColumns({ innerW: 38, wsTagWidth: 3, nodeWidth: 3, hasAnyTg: false });
+  assert.deepEqual(pick(withWs), [true, true, true, false, 13]);
+  assert.equal(titleBudget(38, withWs), 20);
+
+  const beforeNode = resolveSidebarMetaColumns({ innerW: 45, wsTagWidth: 3, nodeWidth: 3, hasAnyTg: false });
+  assert.deepEqual(pick(beforeNode), [true, true, true, false, 13]);
+
+  const withNode = resolveSidebarMetaColumns({ innerW: 46, wsTagWidth: 3, nodeWidth: 3, hasAnyTg: false });
+  assert.deepEqual(pick(withNode), [true, true, true, true, 17]);
+  assert.equal(titleBudget(46, withNode), 24);
+
+  const wsWithTg = resolveSidebarMetaColumns({ innerW: 41, wsTagWidth: 3, nodeWidth: 3, hasAnyTg: true });
+  assert.deepEqual(pick(wsWithTg), [true, true, true, false, 16]);
+  assert.equal(titleBudget(41, wsWithTg), 20);
+
+  const beforeNodeTg = resolveSidebarMetaColumns({ innerW: 48, wsTagWidth: 3, nodeWidth: 3, hasAnyTg: true });
+  assert.deepEqual(pick(beforeNodeTg), [true, true, true, false, 16]);
+
+  const nodeWithTg = resolveSidebarMetaColumns({ innerW: 49, wsTagWidth: 3, nodeWidth: 3, hasAnyTg: true });
+  assert.deepEqual(pick(nodeWithTg), [true, true, true, true, 20]);
+  assert.equal(titleBudget(49, nodeWithTg), 24);
+
+  const noWsBeforeNode = resolveSidebarMetaColumns({ innerW: 41, wsTagWidth: 0, nodeWidth: 3, hasAnyTg: false });
+  assert.deepEqual(pick(noWsBeforeNode), [true, true, false, false, 9]);
+
+  const noWsWithNode = resolveSidebarMetaColumns({ innerW: 42, wsTagWidth: 0, nodeWidth: 3, hasAnyTg: false });
+  assert.deepEqual(pick(noWsWithNode), [true, true, false, true, 13]);
+  assert.equal(titleBudget(42, noWsWithNode), 24);
+});
+
 test("shrinking and expanding either axis restores the original grid, focus and divider ratios", () => {
   const layout = new PaneLayout();
   layout.add({ axis: 'x', side: 1, target: 1 });

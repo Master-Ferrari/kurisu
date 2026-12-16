@@ -2706,7 +2706,7 @@ function buildSessionItems(innerW) {
   }
 
   // Uniform sidebar responsiveness: tags (without []) live in their own vertically aligned column,
-  // FIRST hide workspace tag for ALL rows, THEN hide engine/tg tags for ALL rows, THEN hide date for ALL rows.
+  // FIRST hide node tag, THEN hide workspace tag, THEN hide engine/tg tags, THEN hide date (for ALL rows).
   const wsTags = new Map(state.sessions.map(s => [s.key, workspaceSidebarTag(s.workspace, state.me?.devices)]));
   let wsTagWidth = 0;
   for (const tag of wsTags.values()) wsTagWidth = Math.max(wsTagWidth, tag.text.length);
@@ -2714,7 +2714,7 @@ function buildSessionItems(innerW) {
   const nodeNames = new Map((state.nodes || []).map(n => [n.id, n.name || n.id]));
   const nodeLabel = s => nodeNames.get(s.nodeId) || s.nodeId || '';
   const nodeWidth = state.sessions.reduce((w, s) => Math.max(w, nodeLabel(s).length), 0);
-  const { dateColW, showDate, showEngTag, showWsTag, rightColW } = resolveSidebarMetaColumns({
+  const { dateColW, showDate, showEngTag, showWsTag, showNodeTag, rightColW } = resolveSidebarMetaColumns({
     nodeWidth,
     innerW,
     wsTagWidth,
@@ -2809,8 +2809,8 @@ function buildSessionItems(innerW) {
     const isWorking = isSessionWorking(s);
     const wsInfo = wsTags.get(s.key);
     const wsTag = wsInfo.text;
-    const engTag = (nodeWidth ? nodeLabel(s).padEnd(nodeWidth) + ' ' : '') +
-      (s.source === 'agy' ? 'agy' : 'cdx');
+    const nodeTag = nodeLabel(s);
+    const engTag = s.source === 'agy' ? 'agy' : 'cdx';
     const tgTag = s.source === 'telegram' ? 'tg' : '';
     const runStart = isWorking
       ? Number(sessionRunStartedAt(s) || s.updatedAt || 0)
@@ -2819,6 +2819,9 @@ function buildSessionItems(innerW) {
 
     // Fixed-width aligned tag column (no brackets) + aligned date column
     const tagRuns = [];
+    if (showNodeTag) {
+      tagRuns.push({ text: nodeTag.padEnd(nodeWidth) + ' ', color: PALETTE.dim });
+    }
     if (showWsTag) {
       tagRuns.push({ text: wsTag.padEnd(wsTagWidth) + ' ', color: wsInfo.hasHost ? PALETTE.amber : PALETTE.dim });
     }
