@@ -44,7 +44,7 @@ import {
   getUnreadProjectSessions,
   PERMISSION_MODES,
   permissionModeOf,
-} from './projects-modals.js?v=3.0.18';
+} from './projects-modals.js?v=3.0.19';
 export { getUnreadProjectSessions };
 import { buildMcpModal, formatMcpBadge } from './mcp-modal.js?v=3.0.2';
 import { buildPromptTemplatesModal } from './prompt-modal.js?v=1.0.3';
@@ -1231,7 +1231,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     };
   }
 
-  const projOrConv = buildProjectsOrConvModal(ctx, m, modalCloseBtn);
+  const projOrConv = buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu);
   if (projOrConv) return projOrConv;
 
   const mcpModal = buildMcpModal(ctx, m, modalCloseBtn);

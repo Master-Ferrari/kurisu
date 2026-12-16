@@ -52,7 +52,7 @@ export async function createDialog({
   const project = projectId ? projectsStore.getForOwner(projectId, owner) : null;
   if (caller && projectId && !project) throw new Error("Проект не найден");
   const baseDefs = project ? project.defaults : projectsStore.getUngroupedDefaults(owner);
-  const nodeId = body.nodeId ?? caller?.nodeId ?? "nd1";
+  const nodeId = body.nodeId || caller?.nodeId || baseDefs?.nodeId || "nd1";
   const node = nodes?.lookup(owner, nodeId);
   const codexAllowed = node ? node.engines.includes("codex") : (adminService.hasCodexAccess?.(owner) ?? true);
   const agyAllowed = node ? node.engines.includes("agy") : adminService.hasAgyAccess(owner);
@@ -132,7 +132,7 @@ export async function createDialog({
     projectId: project ? project.id : "",
     workspace: resolvedWorkspace,
     mcps: resolvedMcps,
-    readIntroWords: body.readIntroWords !== false,
+    readIntroWords: body.readIntroWords !== undefined ? Boolean(body.readIntroWords) : baseDefs?.readIntroWords !== false,
     autoApprove: resolvedAutoApprove,
     readOnly: resolvedReadOnly,
   });

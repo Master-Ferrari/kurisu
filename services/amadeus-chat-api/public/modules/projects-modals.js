@@ -1,11 +1,11 @@
 import { fitText, textWidth, wrapWords } from '/app/framemono/index.js';
 import { modelPicker } from './model-selection.js';
 import { actionButton } from './ui-actions.js';
-import { formatWorkspaceSummary, pcDisplayName, sameWorkspace } from './workspace.js';
+import { formatWorkspaceBadge, sameWorkspace } from './workspace.js';
 import { PALETTE } from './constants.js';
 import { formatTokensShort } from './formatters.js';
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.9';
-import { cloneMcpList, formatMcpSummary, sameMcpSelection } from './mcp-modal.js?v=3.0.2';
+import { cloneMcpList, formatMcpBadge, sameMcpSelection } from './mcp-modal.js?v=3.0.2';
 
 export const PERMISSION_MODES = [
   { id: 'readonly', label: 'только чтение', readOnly: true, autoApprove: false },
@@ -91,7 +91,247 @@ function modalFooterPair(w, h, cancel, ok, dotId = 'm-act-dot') {
   return res;
 }
 
-export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
+function buildDialogDefaultsSection({
+  state,
+  m,
+  draw,
+  w,
+  startY,
+  prefix,
+  nodeMenu,
+  openProjectWorkspacePicker,
+  openProjectMcpPicker,
+  hintGapWhenRoom = true,
+}) {
+  const fieldWidth = w - 6;
+  const paired = fieldWidth >= 50;
+  const leftWidth = paired ? Math.floor(fieldWidth / 2) + 1 : fieldWidth;
+  const secondX = paired ? 3 + leftWidth + 2 : 3;
+  const rightWidth = w - 3 - secondX;
+  const fitButton = (text, width = fieldWidth) => `[${fitText(text.slice(1, -1), width - 2, true)}]`;
+
+  const nodes = state.nodes || [];
+  const node = nodes.find((n) => n.id === m.nodeId) || nodes[0];
+  const nodeId = node?.id || m.nodeId || 'nd1';
+  const models = nodeId === 'nd1' ? state.models : state.nodeModels?.[nodeId] || [];
+  const canCodex = node?.engines ? node.engines.includes('codex') : state.me?.codexEnabled !== false;
+  const canAgy = node?.engines ? node.engines.includes('agy') : Boolean(state.me?.agyEnabled);
+  const canSwitchEngine = canCodex && canAgy;
+  const engine = canSwitchEngine
+    ? m.engine === 'agy'
+      ? 'agy'
+      : 'openclaw'
+    : canAgy
+      ? 'agy'
+      : 'openclaw';
+
+  const availableEngines = node?.engines?.length
+    ? node.engines
+    : [...(canCodex ? ['codex'] : []), ...(canAgy ? ['agy'] : [])];
+
+  const picker = typeof nodeMenu === 'function'
+    ? nodeMenu(nodes, nodeId, (id) => {
+        m.nodeId = id;
+        m.model = '';
+        m.thinkingLevel = '';
+        draw();
+      })
+    : null;
+  const engineLabel = engine === 'agy' ? '[движок:agy]' : '[движок:cdx]';
+
+  const { effectiveModel, modelName, curThink, modelOptions, thinkOptions } =
+    modelPicker(models, engine, m, draw);
+  const modelLbl = fitButton(`[модель:${modelName}]`, leftWidth);
+  const modelMenuW = textWidth(modelLbl);
+  const thinkLbl = fitButton(`[усердие:${curThink}]`, rightWidth);
+  const thinkMenuW = textWidth(thinkLbl);
+
+  const ws = m.workspace || { mode: 'none' };
+  const wsShort = fitButton(formatWorkspaceBadge(ws, state.me?.devices, fitText), leftWidth);
+  const mcps = cloneMcpList(m.mcps);
+  const mcpShort = fitButton(formatMcpBadge(mcps, state.me?.devices, fitText), rightWidth);
+
+  const curMirrorTg = m.mirrorTelegram !== undefined ? Boolean(m.mirrorTelegram) : true;
+  const curPerm = permissionModeOf(m);
+  const tgBtnTxt = `[${leftWidth < 24 ? 'тг' : 'дублировать в тг'}: ${curMirrorTg ? 'вкл' : 'выкл'}]`;
+  const permission = `[дозволенность:${curPerm.label}]`;
+  const permBtnTxt = textWidth(permission) <= rightWidth
+    ? permission
+    : fitButton(`[права:${curPerm.label}]`, rightWidth);
+  const permMenuW = textWidth(permBtnTxt);
+  const permOptions = PERMISSION_MODES.map((pm) => ({
+    text: (pm.id === curPerm.id ? '● ' : '  ') + pm.label,
+    onActivate: () => {
+      m.readOnly = pm.readOnly;
+      m.autoApprove = pm.autoApprove;
+      draw();
+    },
+  }));
+
+  const readIntroWords = m.readIntroWords !== false;
+  const introState = readIntroWords ? 'вкл' : 'выкл';
+  const introText = `[читать вступительное слово проекта: ${introState}]`;
+  const introLabel = textWidth(introText) <= fieldWidth
+    ? introText
+    : fitButton(`[вступление: ${introState}]`);
+
+  const hint = node && !node.online
+    ? 'нода недоступна'
+    : node && nodeId !== 'nd1' && !state.nodeModels?.[nodeId]
+      ? 'загрузка моделей…'
+      : engine === 'agy'
+        ? 'agy не поддерживает откат сообщений'
+        : '';
+
+  const splitNode = picker && !paired;
+  const engineX = picker ? secondX : 3;
+  const nodeY = startY;
+  const engineY = nodeY + (splitNode ? 1 : 0);
+  const modelY = engineY + 1;
+  const thinkY = modelY + (paired ? 0 : 1);
+  const modelDividerY = thinkY + 1;
+  const wsY = modelDividerY + 1;
+  const mcpY = wsY + (paired ? 0 : 1);
+  const tgY = mcpY + 1;
+  const permY = tgY + (paired ? 0 : 1);
+  const introY = permY + 1;
+  const hintY = hint
+    ? introY + (hintGapWhenRoom && introY + 4 < state.rows ? 2 : 1)
+    : introY;
+  const endY = hint ? hintY : introY;
+
+  const items = [];
+  if (picker) {
+    items.push({ ...picker, id: `${prefix}-node`, x: 3, y: nodeY, label: 'нода диалога' });
+  }
+  items.push(
+    {
+      id: `${prefix}-engine`,
+      type: 'menu',
+      compact: true,
+      x: engineX,
+      y: engineY,
+      width: textWidth(engineLabel),
+      text: engineLabel,
+      label: 'движок диалога',
+      options: availableEngines.map((e) => ({
+        text: (engine === (e === 'agy' ? 'agy' : 'openclaw') ? '● ' : '  ') + (e === 'agy' ? 'agy' : 'cdx'),
+        onActivate: () => {
+          m.engine = e === 'agy' ? 'agy' : 'openclaw';
+          m.model = '';
+          m.thinkingLevel = '';
+          draw();
+        },
+      })),
+    },
+    {
+      id: `${prefix}-model`,
+      type: 'menu',
+      compact: true,
+      x: 3,
+      y: modelY,
+      width: modelMenuW,
+      text: modelLbl,
+      label: 'модель диалога',
+      options: modelOptions,
+    },
+    {
+      id: `${prefix}-think`,
+      type: 'menu',
+      compact: true,
+      x: secondX,
+      y: thinkY,
+      width: thinkMenuW,
+      text: thinkLbl,
+      label: 'уровень усердия',
+      options: thinkOptions,
+    },
+    {
+      id: `${prefix}-ws`,
+      type: 'button',
+      x: 3,
+      y: wsY,
+      text: wsShort,
+      label: 'выбрать среду диалога',
+      onActivate: () => openProjectWorkspacePicker?.(m),
+    },
+    {
+      id: `${prefix}-mcp`,
+      type: 'button',
+      x: secondX,
+      y: mcpY,
+      text: mcpShort,
+      label: 'выбрать мсп для диалога',
+      onActivate: () => openProjectMcpPicker?.(m),
+    },
+    {
+      id: `${prefix}-tg`,
+      type: 'button',
+      x: 3,
+      y: tgY,
+      text: tgBtnTxt,
+      onActivate: () => {
+        m.mirrorTelegram = !curMirrorTg;
+        draw();
+      },
+    },
+    {
+      id: `${prefix}-perm`,
+      type: 'menu',
+      compact: true,
+      x: secondX,
+      y: permY,
+      width: permMenuW,
+      text: permBtnTxt,
+      label: 'дозволенность',
+      options: permOptions,
+    },
+    {
+      id: `${prefix}-intro`,
+      type: 'button',
+      x: 3,
+      y: introY,
+      text: introLabel,
+      label: `читать вступительное слово проекта: ${introState}`,
+      onActivate: () => {
+        m.readIntroWords = !readIntroWords;
+        draw();
+      },
+    },
+    ...(hint
+      ? [
+          {
+            id: `${prefix}-hint`,
+            type: 'text',
+            x: 3,
+            y: hintY,
+            width: fieldWidth,
+            text: fitText(hint, fieldWidth, true),
+            color: PALETTE.muted,
+          },
+        ]
+      : [])
+  );
+
+  return {
+    items,
+    modelDividerY,
+    endY,
+    values: {
+      nodeId,
+      engine,
+      effectiveModel,
+      curThink,
+      ws,
+      mcps,
+      curMirrorTg,
+      readIntroWords,
+      curPerm,
+    },
+  };
+}
+
+export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null) {
   const {
     state,
     frame,
@@ -101,6 +341,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     renameCustomProject,
     saveProjectSettings,
     saveUngroupedDefaults,
+    refreshNodes,
     deleteCustomProject,
     markProjectRead,
     isSessionWorking,
@@ -149,16 +390,19 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           y: 3,
           text: '[настроить стандартный чат]',
           onActivate: () => {
+            refreshNodes?.().catch(() => {});
             state.modal = {
               kind: 'project-defaults',
               isUngrouped: true,
               projectId: '',
+              nodeId: defs.nodeId || 'nd1',
               workspace: defs.workspace ? { ...defs.workspace } : { mode: 'none' },
               mcps: cloneMcpList(defs.mcps),
               engine: defs.engine || (defs.model?.startsWith('agy/') ? 'agy' : 'openclaw'),
               model: defs.model || '',
               thinkingLevel: defs.thinkingLevel || '',
               mirrorTelegram: defs.mirrorTelegram !== undefined ? Boolean(defs.mirrorTelegram) : true,
+              readIntroWords: defs.readIntroWords !== false,
               readOnly: Boolean(defs.readOnly),
               autoApprove: Boolean(!defs.readOnly && defs.autoApprove),
               busy: false,
@@ -278,15 +522,18 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           y: topInline ? 1 : 2,
           text: defTxt,
           onActivate: () => {
+            refreshNodes?.().catch(() => {});
             state.modal = {
               kind: 'project-defaults',
               projectId: proj.id,
+              nodeId: proj.defaults?.nodeId || 'nd1',
               workspace: proj.defaults?.workspace ? { ...proj.defaults.workspace } : { mode: 'none' },
               mcps: cloneMcpList(proj.defaults?.mcps),
               engine: proj.defaults?.engine || (proj.defaults?.model?.startsWith('agy/') ? 'agy' : 'openclaw'),
               model: proj.defaults?.model || '',
               thinkingLevel: proj.defaults?.thinkingLevel || '',
               mirrorTelegram: proj.defaults?.mirrorTelegram !== undefined ? Boolean(proj.defaults.mirrorTelegram) : true,
+              readIntroWords: proj.defaults?.readIntroWords !== false,
               readOnly: Boolean(proj.defaults?.readOnly),
               autoApprove: Boolean(!proj.defaults?.readOnly && proj.defaults?.autoApprove),
               busy: false,
@@ -367,43 +614,34 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     };
   }
 
-  // 1a. Create a custom project group WITH default chat settings (среда, движок, модель, усердие, дублировать в тг)
+  // 1a. Create a custom project group WITH default chat settings (нода, движок, модель, усердие, среда, мсп, тг, права, вступление)
   if (m.kind === 'project-create') {
-    const canCodex = state.me?.codexEnabled !== false;
-    const canAgy = Boolean(state.me?.agyEnabled);
-    const canSwitchEngine = canCodex && canAgy;
-    const curEngine = canSwitchEngine
-      ? m.engine === 'agy'
-        ? 'agy'
-        : 'openclaw'
-      : canAgy
-        ? 'agy'
-        : 'openclaw';
-    const curMirrorTg = m.mirrorTelegram !== undefined ? Boolean(m.mirrorTelegram) : true;
-    const w = Math.min(state.cols - 4, 68);
+    const w = Math.min(state.cols - 4, 66);
     const x = Math.floor((state.cols - w) / 2);
-
-    const ws = m.workspace || { mode: 'none' };
-    const wsLabel = formatWorkspaceSummary(ws, state.me?.devices);
-
-    const { effectiveModel, modelName, curThink, modelOptions, thinkOptions } =
-      modelPicker(state.models, curEngine, m, draw);
-    const modelLbl = `[модель:${fitText(modelName, Math.min(22, w - 13), true)}]`;
-    const thinkLbl = `[усердие:${curThink}]`;
-    const modelMenuW = textWidth(modelLbl);
-    const thinkMenuW = textWidth(thinkLbl);
-
-    const curPerm = permissionModeOf(m);
-    const permLbl = `[дозволенность:${fitText(curPerm.label, Math.max(8, w - 22), true)}]`;
-    const permMenuW = textWidth(permLbl);
-    const permOptions = PERMISSION_MODES.map((pm) => ({
-      text: (pm.id === curPerm.id ? '● ' : '  ') + pm.label,
-      onActivate: () => {
-        m.readOnly = pm.readOnly;
-        m.autoApprove = pm.autoApprove;
-        draw();
-      },
-    }));
+    const lblY = 1;
+    const inputY = 2;
+    const nameDividerY = inputY + 1;
+    const defaultsSec = buildDialogDefaultsSection({
+      state,
+      m,
+      draw,
+      w,
+      startY: nameDividerY + 1,
+      prefix: 'pc',
+      nodeMenu,
+      openProjectWorkspacePicker,
+      openProjectMcpPicker,
+      hintGapWhenRoom: false,
+    });
+    const {
+      nodeId,
+      engine,
+      effectiveModel,
+      curThink,
+      curMirrorTg,
+      readIntroWords,
+      curPerm,
+    } = defaultsSec.values;
 
     const submit = async () => {
       if (m.busy) return;
@@ -416,12 +654,14 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
       m.busy = true;
       draw();
       await createCustomProject(name, {
+        nodeId,
         workspace: m.workspace || { mode: 'none' },
         mcps: cloneMcpList(m.mcps),
-        engine: curEngine,
+        engine,
         model: effectiveModel,
         thinkingLevel: curThink,
         mirrorTelegram: curMirrorTg,
+        readIntroWords,
         readOnly: curPerm.readOnly,
         autoApprove: curPerm.autoApprove,
       }, m.introWords || '');
@@ -429,27 +669,10 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
       draw();
     };
 
-    const mcps = cloneMcpList(m.mcps);
-    const mcpLabel = formatMcpSummary(mcps, state.me?.devices);
-    const wsBtnTxt = '[выбрать среду]';
-    const mcpBtnTxt = '[выбрать мсп]';
-    const wsClearTxt = '[сбросить]';
-    const tgBtnTxt = `[дублировать в тг: ${curMirrorTg ? 'вкл' : 'выкл'}]`;
-    const twoColMenus = 3 + modelMenuW + 2 + thinkMenuW <= w - 3;
-    const twoColTgPerm = 3 + textWidth(tgBtnTxt) + 2 + permMenuW <= w - 3;
-    const ocBtnTxt = curEngine === 'openclaw' ? '[● codex]' : '[codex]';
-    const agyBtnTxt = curEngine === 'agy' ? '[● antigravity]' : '[antigravity]';
-    const codexX = 11 + textWidth(ocBtnTxt) <= w - 2 ? 11 : 3;
-    const codexY = codexX === 11 ? 14 : 15;
-    const agyInlineX = codexX + textWidth(ocBtnTxt) + 2;
-    const agyInline = agyInlineX + textWidth(agyBtnTxt) <= w - 2;
-    const agyY = agyInline ? codexY : codexY + 1;
-    const modelY = canSwitchEngine ? agyY + 2 : 14;
-    const tgY = modelY + (twoColMenus ? 2 : 4);
-    const permY = twoColTgPerm ? tgY : tgY + 2;
-    const introY = permY + 2;
-    const introH = Math.max(3, Math.min(6, state.rows - 4 - (introY + 3)));
-    const totalH = introY + introH + 3;
+    const introDividerY = defaultsSec.endY + 1;
+    const introY = introDividerY + 1;
+    const introH = Math.max(2, Math.min(5, state.rows - 4 - (introY + 2)));
+    const totalH = introY + 1 + introH + 1;
     const y = Math.max(1, Math.floor((state.rows - totalH) / 2));
     const createText = m.busy ? '[создание…]' : '[создать]';
     const dismissCreate = () => {
@@ -477,14 +700,15 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           height: totalH,
           title: fitText('новый проект', Math.max(8, w - 10), true),
           color: PALETTE.muted,
+          dividers: [nameDividerY, defaultsSec.modelDividerY, introDividerY],
         },
         { ...modalCloseBtn('pc-close', w, dismissCreate), disabled: Boolean(m.busy) },
-        { id: 'pc-lbl', type: 'text', x: 3, y: 2, width: w - 6, text: 'название проекта:', color: PALETTE.muted },
+        { id: 'pc-lbl', type: 'text', x: 3, y: lblY, width: w - 6, text: 'название проекта:', color: PALETTE.muted },
         {
           id: 'pc-input',
           type: 'input',
           x: 3,
-          y: 4,
+          y: inputY,
           width: w - 6,
           value: m.name || '',
           label: 'название проекта',
@@ -494,153 +718,8 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           },
           onSubmit: submit,
         },
-        {
-          id: 'pc-def-hdr',
-          type: 'text',
-          x: 3,
-          y: 6,
-          width: w - 6,
-          text: 'настройки новых чатов',
-          color: PALETTE.dim,
-        },
-        {
-          id: 'pc-ws-lbl',
-          type: 'text',
-          x: 3,
-          y: 8,
-          width: w - 6,
-          text: `среда: ${fitText(wsLabel, Math.max(10, w - 14), true)}`,
-          color: ws.mode !== 'none' ? PALETTE.green : PALETTE.foreground,
-        },
-        {
-          id: 'pc-ws-pick',
-          type: 'button',
-          x: 3,
-          y: 9,
-          text: wsBtnTxt,
-          onActivate: () => openProjectWorkspacePicker(m),
-        },
-        ...(ws.mode !== 'none'
-          ? [
-              {
-                id: 'pc-ws-clr',
-                type: 'button',
-                x: 3 + textWidth(wsBtnTxt) + 2,
-                y: 9,
-                text: wsClearTxt,
-                onActivate: () => {
-                  m.workspace = { mode: 'none' };
-                  draw();
-                },
-              },
-            ]
-          : []),
-        {
-          id: 'pc-mcp-lbl',
-          type: 'text',
-          x: 3,
-          y: 11,
-          width: w - 6,
-          text: `мсп: ${fitText(mcpLabel, Math.max(10, w - 12), true)}`,
-          color: mcps.length ? PALETTE.green : PALETTE.foreground,
-        },
-        {
-          id: 'pc-mcp-pick',
-          type: 'button',
-          x: 3,
-          y: 12,
-          text: mcpBtnTxt,
-          onActivate: () => openProjectMcpPicker?.(m),
-        },
-        ...(mcps.length
-          ? [
-              {
-                id: 'pc-mcp-clr',
-                type: 'button',
-                x: 3 + textWidth(mcpBtnTxt) + 2,
-                y: 12,
-                text: wsClearTxt,
-                onActivate: () => {
-                  m.mcps = [];
-                  draw();
-                },
-              },
-            ]
-          : []),
-        ...(canSwitchEngine
-          ? [
-              { id: 'pc-eng-lbl', type: 'text', x: 3, y: 14, width: 8, text: 'движок:', color: PALETTE.muted },
-              {
-                id: 'pc-eng-oc',
-                type: 'button',
-                x: codexX,
-                y: codexY,
-                text: ocBtnTxt,
-                onActivate: () => {
-                  m.engine = 'openclaw';
-                  if (String(m.model || '').startsWith('agy/')) m.model = '';
-                  draw();
-                },
-              },
-              {
-                id: 'pc-eng-agy',
-                type: 'button',
-                x: agyInline ? agyInlineX : 3,
-                y: agyY,
-                text: agyBtnTxt,
-                onActivate: () => {
-                  m.engine = 'agy';
-                  if (m.model && !String(m.model).startsWith('agy/')) m.model = '';
-                  draw();
-                },
-              },
-            ]
-          : []),
-        {
-          id: 'pc-model',
-          type: 'menu',
-          compact: true,
-          x: 3,
-          y: modelY,
-          width: modelMenuW,
-          text: modelLbl,
-          label: `модель: ${modelName}`,
-          options: modelOptions,
-        },
-        {
-          id: 'pc-think',
-          type: 'menu',
-          compact: true,
-          x: twoColMenus ? 3 + modelMenuW + 2 : 3,
-          y: twoColMenus ? modelY : modelY + 2,
-          width: thinkMenuW,
-          text: thinkLbl,
-          label: `усердие: ${curThink}`,
-          options: thinkOptions,
-        },
+        ...defaultsSec.items,
         ...introFields(m, introY, w - 6, draw, { height: introH }),
-        {
-          id: 'pc-tg',
-          type: 'button',
-          x: 3,
-          y: tgY,
-          text: tgBtnTxt,
-          onActivate: () => {
-            m.mirrorTelegram = !curMirrorTg;
-            draw();
-          },
-        },
-        {
-          id: 'pc-perm',
-          type: 'menu',
-          compact: true,
-          x: twoColTgPerm ? 3 + textWidth(tgBtnTxt) + 2 : 3,
-          y: permY,
-          width: permMenuW,
-          text: permLbl,
-          label: `дозволенность: ${curPerm.label}`,
-          options: permOptions,
-        },
         ...modalFooterPair(
           w,
           totalH,
@@ -724,55 +803,58 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     };
   }
 
-  // 2. Configure default chat settings (среда, движок, модель, усердие, дублировать в тг) for a project or ungrouped chats
+  // 2. Configure default chat settings (нода, движок, модель, усердие, среда, мсп, тг, права, вступление) for a project or ungrouped chats
   if (m.kind === 'project-defaults') {
     const isUngrouped = Boolean(m.isUngrouped);
     const proj = isUngrouped ? null : (state.projects || []).find((p) => p.id === m.projectId);
     if (!isUngrouped && !proj) return null;
-    const canCodex = state.me?.codexEnabled !== false;
-    const canAgy = Boolean(state.me?.agyEnabled);
-    const canSwitchEngine = canCodex && canAgy;
-    const curEngine = canSwitchEngine
-      ? m.engine === 'agy'
-        ? 'agy'
-        : 'openclaw'
-      : canAgy
-        ? 'agy'
-        : 'openclaw';
-    const curMirrorTg = m.mirrorTelegram !== undefined ? Boolean(m.mirrorTelegram) : true;
-    const curPerm = permissionModeOf(m);
-    const w = Math.min(state.cols - 4, 68);
-    const ocBtnTxt = curEngine === 'openclaw' ? '[● codex]' : '[codex]';
-    const agyBtnTxt = curEngine === 'agy' ? '[● antigravity]' : '[antigravity]';
-    const codexX = 11 + textWidth(ocBtnTxt) <= w - 2 ? 11 : 3;
-    const codexY = codexX === 11 ? 10 : 11;
-    const agyInlineX = codexX + textWidth(ocBtnTxt) + 2;
-    const agyInline = agyInlineX + textWidth(agyBtnTxt) <= w - 2;
-    const agyY = agyInline ? codexY : codexY + 1;
-    const warningLines = curEngine === 'agy' ? wrapWords('agy не поддерживает откат сообщений', w - 6) : [];
-    const modelY = canSwitchEngine ? agyY + warningLines.length + 2 : 10;
-    const h = modelY + 9;
+
+    const w = Math.min(state.cols - 4, 66);
+    const fieldWidth = w - 6;
+    const hintTop = isUngrouped
+      ? 'новые чаты без проекта будут автоматически наследовать:'
+      : 'новые чаты в этом проекте будут автоматически наследовать:';
+    const hintTopLines = wrapWords(hintTop, fieldWidth);
+    const topDividerY = 1 + hintTopLines.length;
+
+    const defaultsSec = buildDialogDefaultsSection({
+      state,
+      m,
+      draw,
+      w,
+      startY: topDividerY + 1,
+      prefix: 'pd',
+      nodeMenu,
+      openProjectWorkspacePicker,
+      openProjectMcpPicker,
+      hintGapWhenRoom: true,
+    });
+    const {
+      nodeId,
+      engine,
+      effectiveModel,
+      curThink,
+      ws,
+      mcps,
+      curMirrorTg,
+      readIntroWords,
+      curPerm,
+    } = defaultsSec.values;
+
+    const h = defaultsSec.endY + 2;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.max(1, Math.floor((state.rows - h) / 2));
 
-    const ws = m.workspace || { mode: 'none' };
-    const wsLabel = formatWorkspaceSummary(ws, state.me?.devices);
-    const mcps = cloneMcpList(m.mcps);
-    const mcpLabel = formatMcpSummary(mcps, state.me?.devices);
-
-    const { effectiveModel, modelName, curThink, modelOptions, thinkOptions } =
-      modelPicker(state.models, curEngine, m, draw);
-    const modelLbl = `[модель:${fitText(modelName, Math.min(22, w - 13), true)}]`;
-    const thinkLbl = `[усердие:${curThink}]`;
-
     if (!m.initialDefaults) {
       m.initialDefaults = {
+        nodeId,
         workspace: ws ? { ...ws } : { mode: 'none' },
         mcps: cloneMcpList(mcps),
-        engine: curEngine,
+        engine,
         model: effectiveModel,
         thinkingLevel: curThink,
         mirrorTelegram: curMirrorTg,
+        readIntroWords,
         readOnly: curPerm.readOnly,
         autoApprove: curPerm.autoApprove,
       };
@@ -781,24 +863,16 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     const init = m.initialDefaults;
     const initPerm = permissionModeOf(init);
     const isChanged = !(
+      (init.nodeId || 'nd1') === nodeId &&
       sameWorkspace(init.workspace, ws) &&
       sameMcpSelection(init.mcps, mcps, state.me?.devices) &&
-      (init.engine || 'openclaw') === curEngine &&
+      (init.engine || 'openclaw') === engine &&
       (init.model || '') === effectiveModel &&
       init.thinkingLevel === curThink &&
       Boolean(init.mirrorTelegram !== undefined ? init.mirrorTelegram : true) === curMirrorTg &&
+      Boolean(init.readIntroWords !== false) === readIntroWords &&
       initPerm.id === curPerm.id
     );
-
-    const permLbl = `[дозволенность:${fitText(curPerm.label, Math.max(8, w - 22), true)}]`;
-    const permOptions = PERMISSION_MODES.map((pm) => ({
-      text: (pm.id === curPerm.id ? '● ' : '  ') + pm.label,
-      onActivate: () => {
-        m.readOnly = pm.readOnly;
-        m.autoApprove = pm.autoApprove;
-        draw();
-      },
-    }));
 
     const dismissPd = () => {
       if (m.busy) return;
@@ -811,12 +885,14 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
       m.busy = true;
       draw();
       const payload = {
+        nodeId,
         workspace: m.workspace || { mode: 'none' },
         mcps: cloneMcpList(m.mcps),
-        engine: curEngine,
+        engine,
         model: effectiveModel,
         thinkingLevel: curThink,
         mirrorTelegram: curMirrorTg,
+        readIntroWords,
         readOnly: curPerm.readOnly,
         autoApprove: curPerm.autoApprove,
       };
@@ -829,10 +905,6 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
       draw();
     };
 
-    const wsBtnTxt = `[выбрать среду]`;
-    const mcpBtnTxt = `[выбрать мсп]`;
-    const wsClearTxt = `[сбросить]`;
-    const borderCol = PALETTE.muted;
     const applyTxt = m.busy ? '[применение…]' : '[применить]';
 
     return {
@@ -853,159 +925,20 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           width: w,
           height: h,
           title: fitText(isUngrouped ? 'стандартный чат · без проекта' : `стандартный чат · ${proj.name}`, Math.max(10, w - 10), true),
-          color: borderCol,
+          color: PALETTE.muted,
+          dividers: [topDividerY, defaultsSec.modelDividerY],
         },
         { ...modalCloseBtn('pd-close', w, dismissPd), disabled: Boolean(m.busy) },
-        {
-          id: 'pd-hint',
+        ...hintTopLines.map((line, i) => ({
+          id: i === 0 ? 'pd-hint-top' : `pd-hint-top-${i}`,
           type: 'text',
           x: 3,
-          y: 2,
-          width: w - 6,
-          text: isUngrouped
-            ? 'новые чаты без проекта будут автоматически наследовать:'
-            : 'новые чаты в этом проекте будут автоматически наследовать:',
+          y: 1 + i,
+          width: fieldWidth,
+          text: line,
           color: PALETTE.muted,
-        },
-        {
-          id: 'pd-ws-lbl',
-          type: 'text',
-          x: 3,
-          y: 4,
-          width: w - 6,
-          text: `среда: ${wsLabel}`,
-          marquee: false,
-          color: ws.mode !== 'none' ? PALETTE.green : PALETTE.foreground,
-        },
-        {
-          id: 'pd-ws-pick',
-          type: 'button',
-          x: 3,
-          y: 5,
-          text: wsBtnTxt,
-          onActivate: () => openProjectWorkspacePicker(m),
-        },
-        ...(ws.mode !== 'none'
-          ? [
-              {
-                id: 'pd-ws-clear',
-                type: 'button',
-                x: 3 + textWidth(wsBtnTxt) + 2,
-                y: 5,
-                text: wsClearTxt,
-                onActivate: () => {
-                  m.workspace = { mode: 'none' };
-                  draw();
-                },
-              },
-            ]
-          : []),
-        {
-          id: 'pd-mcp-lbl',
-          type: 'text',
-          x: 3,
-          y: 7,
-          width: w - 6,
-          text: `мсп: ${mcpLabel}`,
-          marquee: false,
-          color: mcps.length ? PALETTE.green : PALETTE.foreground,
-        },
-        {
-          id: 'pd-mcp-pick',
-          type: 'button',
-          x: 3,
-          y: 8,
-          text: mcpBtnTxt,
-          onActivate: () => openProjectMcpPicker?.(m),
-        },
-        ...(mcps.length
-          ? [
-              {
-                id: 'pd-mcp-clear',
-                type: 'button',
-                x: 3 + textWidth(mcpBtnTxt) + 2,
-                y: 8,
-                text: wsClearTxt,
-                onActivate: () => {
-                  m.mcps = [];
-                  draw();
-                },
-              },
-            ]
-          : []),
-        ...(canSwitchEngine
-          ? [
-              { id: 'pd-eng-lbl', type: 'text', x: 3, y: 10, width: 8, text: 'движок:', color: PALETTE.muted },
-              {
-                id: 'pd-eng-oc',
-                type: 'button',
-                x: codexX,
-                y: codexY,
-                text: ocBtnTxt,
-                onActivate: () => {
-                  m.engine = 'openclaw';
-                  if (String(m.model || '').startsWith('agy/')) m.model = '';
-                  draw();
-                },
-              },
-              {
-                id: 'pd-eng-agy',
-                type: 'button',
-                x: agyInline ? agyInlineX : 3,
-                y: agyY,
-                text: agyBtnTxt,
-                onActivate: () => {
-                  m.engine = 'agy';
-                  if (m.model && !String(m.model).startsWith('agy/')) m.model = '';
-                  draw();
-                },
-              },
-            ]
-          : []),
-        ...warningLines.map((text, i) => ({
-          id: `pd-agy-warn-${i}`, type: 'text', x: 3, y: agyY + 1 + i, text, color: PALETTE.amber,
         })),
-        {
-          id: 'pd-model',
-          type: 'menu',
-          compact: true,
-          x: 3,
-          y: modelY,
-          text: modelLbl,
-          label: `модель: ${modelName}`,
-          options: modelOptions,
-        },
-        {
-          id: 'pd-think',
-          type: 'menu',
-          compact: true,
-          x: 3,
-          y: modelY + 2,
-          text: thinkLbl,
-          label: `усердие: ${curThink}`,
-          options: thinkOptions,
-        },
-        {
-          id: 'pd-perm',
-          type: 'menu',
-          compact: true,
-          x: 3,
-          y: modelY + 4,
-          text: permLbl,
-          label: 'дозволенность новых чатов',
-          options: permOptions,
-        },
-        {
-          id: 'pd-tg',
-          type: 'button',
-          x: 3,
-          y: modelY + 6,
-          text: `[дублировать в тг: ${curMirrorTg ? 'вкл' : 'выкл'}]`,
-          onActivate: () => {
-            m.mirrorTelegram = !curMirrorTg;
-            draw();
-          },
-        },
+        ...defaultsSec.items,
         ...modalFooterPair(
           w,
           h,
@@ -1176,7 +1109,22 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           y: h - 2,
           text: '[+ новый проект]',
           onActivate: () => {
-            state.modal = { kind: 'project-create', name: '' };
+            refreshNodes?.().catch(() => {});
+            state.modal = {
+              kind: 'project-create',
+              name: '',
+              nodeId: 'nd1',
+              workspace: { mode: 'none' },
+              mcps: [],
+              engine: 'openclaw',
+              model: '',
+              thinkingLevel: '',
+              mirrorTelegram: true,
+              readIntroWords: true,
+              readOnly: false,
+              autoApprove: false,
+              busy: false,
+            };
             draw();
             setTimeout(() => frame.focus('pc-input'), 0);
           },

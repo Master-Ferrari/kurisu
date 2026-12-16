@@ -114,7 +114,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.68';
+import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.69';
 import {
   OFFICIAL_CLIENT_VERSION,
   WEB_VERSION,
@@ -245,7 +245,7 @@ const sharedState = {
   sidebarProjectOrder: [],
   consoleFavorites: [],
   sidebarSessionLimits: new Map(),
-  ungroupedDefaults: { workspace: { mode: 'none' }, mcps: [], model: '', thinkingLevel: '', readOnly: false, autoApprove: false },
+  ungroupedDefaults: { nodeId: 'nd1', workspace: { mode: 'none' }, mcps: [], model: '', thinkingLevel: '', readIntroWords: true, readOnly: false, autoApprove: false },
   loadingSessions: false,
   chatSettingsBusy: { syncingTg: false, compacting: false },
   clientId: (() => {
@@ -1804,7 +1804,7 @@ function openNewDialogModal(opts = {}) {
 
   state.modal = {
     kind: 'new-project',
-    nodeId: opts.nodeId || 'nd1',
+    nodeId: opts.nodeId || baseDefs.nodeId || 'nd1',
     title: typeof opts.title === 'string' ? opts.title : '',
     projectId: proj ? proj.id : '',
     engine,
@@ -1825,6 +1825,10 @@ function openNewDialogModal(opts = {}) {
         : baseDefs.mirrorTelegram !== undefined
           ? Boolean(baseDefs.mirrorTelegram)
           : true,
+    readIntroWords:
+      opts.readIntroWords !== undefined
+        ? Boolean(opts.readIntroWords)
+        : baseDefs.readIntroWords !== false,
     readOnly: Boolean(
       opts.readOnly !== undefined ? opts.readOnly : baseDefs.readOnly
     ),
@@ -3339,6 +3343,7 @@ function getUiCtx(pane = state) {
     renameCustomProject,
     saveProjectSettings,
     saveUngroupedDefaults,
+    refreshNodes,
     deleteCustomProject,
     markProjectRead,
     isSessionWorking,
@@ -4334,8 +4339,22 @@ function buildMainItems() {
         id: 'btn-new-custom-project', type: 'button', x: sidebarW - createInset - textWidth(projectText), y: panelTop + createRow,
         text: projectText, label: 'новый проект', intent: 'success',
         onActivate: () => {
-          state.modal = { kind: 'project-create', name: '', workspace: { mode: 'none' },
-            engine: 'openclaw', model: '', thinkingLevel: '', busy: false };
+          refreshNodes().catch(() => {});
+          state.modal = {
+            kind: 'project-create',
+            name: '',
+            nodeId: 'nd1',
+            workspace: { mode: 'none' },
+            mcps: [],
+            engine: 'openclaw',
+            model: '',
+            thinkingLevel: '',
+            mirrorTelegram: true,
+            readIntroWords: true,
+            readOnly: false,
+            autoApprove: false,
+            busy: false,
+          };
           draw();
           setTimeout(() => frame.focus('pc-input'), 0);
         },

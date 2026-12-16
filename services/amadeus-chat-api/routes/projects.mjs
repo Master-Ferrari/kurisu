@@ -202,6 +202,7 @@ export async function handleProjectRoutes({
 async function normalizeIncomingDefaults(raw, owner, vmOpts, isAdmin = false, allowVm = false) {
   if (!raw || typeof raw !== "object") return {};
   const out = {};
+  if (typeof raw.nodeId === "string") out.nodeId = raw.nodeId.trim().slice(0, 60);
   if (typeof raw.engine === "string") {
     const eng = raw.engine.trim().toLowerCase();
     if (eng === "" || eng === "openclaw" || eng === "codex" || eng === "agy") {
@@ -211,6 +212,7 @@ async function normalizeIncomingDefaults(raw, owner, vmOpts, isAdmin = false, al
   if (typeof raw.model === "string") out.model = raw.model.trim().slice(0, 120);
   if (typeof raw.thinkingLevel === "string") out.thinkingLevel = raw.thinkingLevel.trim();
   if (typeof raw.mirrorTelegram === "boolean") out.mirrorTelegram = raw.mirrorTelegram;
+  if (typeof raw.readIntroWords === "boolean") out.readIntroWords = raw.readIntroWords;
   if (typeof raw.readOnly === "boolean") out.readOnly = raw.readOnly;
   if (typeof raw.autoApprove === "boolean") out.autoApprove = raw.autoApprove;
   if (out.readOnly === true) out.autoApprove = false;

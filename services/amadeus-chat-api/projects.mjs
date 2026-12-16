@@ -10,6 +10,7 @@ const VALID_ENGINE = new Set(["", "openclaw", "codex", "agy"]);
 
 function normalizeDefaults(raw = {}) {
   const src = raw && typeof raw === "object" ? raw : {};
+  const nodeId = typeof src.nodeId === "string" ? src.nodeId.trim().slice(0, 60) : "";
   const rawEngine = typeof src.engine === "string" ? src.engine.trim().toLowerCase() : "";
   const engine = VALID_ENGINE.has(rawEngine) ? rawEngine : "";
   const model = typeof src.model === "string" ? src.model.trim().slice(0, 120) : "";
@@ -18,9 +19,10 @@ function normalizeDefaults(raw = {}) {
   const workspace = normalizeWorkspaceSpec(src.workspace);
   const mcps = normalizeSessionMcps(src.mcps);
   const mirrorTelegram = src.mirrorTelegram !== undefined ? Boolean(src.mirrorTelegram) : true;
+  const readIntroWords = src.readIntroWords !== undefined ? Boolean(src.readIntroWords) : true;
   const readOnly = Boolean(src.readOnly);
   const autoApprove = readOnly ? false : Boolean(src.autoApprove);
-  return { workspace, mcps, engine, model, thinkingLevel, mirrorTelegram, readOnly, autoApprove };
+  return { nodeId, workspace, mcps, engine, model, thinkingLevel, mirrorTelegram, readIntroWords, readOnly, autoApprove };
 }
 
 function mergeDefaults(prev, defaults = {}) {
@@ -36,12 +38,14 @@ function mergeDefaults(prev, defaults = {}) {
       ? Boolean(defaults.autoApprove)
       : Boolean(prev.autoApprove);
   return normalizeDefaults({
+    nodeId: defaults.nodeId !== undefined ? defaults.nodeId : prev.nodeId,
     workspace: defaults.workspace !== undefined ? defaults.workspace : prev.workspace,
     mcps: defaults.mcps !== undefined ? defaults.mcps : prev.mcps,
     engine: defaults.engine !== undefined ? defaults.engine : prev.engine,
     model: defaults.model !== undefined ? defaults.model : prev.model,
     thinkingLevel: defaults.thinkingLevel !== undefined ? defaults.thinkingLevel : prev.thinkingLevel,
     mirrorTelegram: defaults.mirrorTelegram !== undefined ? Boolean(defaults.mirrorTelegram) : prev.mirrorTelegram,
+    readIntroWords: defaults.readIntroWords !== undefined ? Boolean(defaults.readIntroWords) : prev.readIntroWords,
     readOnly,
     autoApprove,
   });
@@ -146,12 +150,14 @@ export function createProjectsStore({ filePath = null } = {}) {
     const defs = ungroupedDefaults.get(ownerStr) || normalizeDefaults({});
     const readOnly = Boolean(defs.readOnly);
     return {
+      nodeId: defs.nodeId || "",
       workspace: normalizeWorkspaceSpec(defs.workspace),
       mcps: normalizeSessionMcps(defs.mcps),
       engine: defs.engine || "",
       model: defs.model || "",
       thinkingLevel: defs.thinkingLevel || "",
       mirrorTelegram: defs.mirrorTelegram !== undefined ? Boolean(defs.mirrorTelegram) : true,
+      readIntroWords: defs.readIntroWords !== undefined ? Boolean(defs.readIntroWords) : true,
       readOnly,
       autoApprove: readOnly ? false : Boolean(defs.autoApprove),
     };
@@ -175,12 +181,14 @@ export function createProjectsStore({ filePath = null } = {}) {
       name: p.name,
       introWords: p.introWords,
       defaults: {
+        nodeId: p.defaults?.nodeId || "",
         workspace: normalizeWorkspaceSpec(p.defaults?.workspace),
         mcps: normalizeSessionMcps(p.defaults?.mcps),
         engine: p.defaults?.engine || "",
         model: p.defaults?.model || "",
         thinkingLevel: p.defaults?.thinkingLevel || "",
         mirrorTelegram: p.defaults?.mirrorTelegram !== undefined ? Boolean(p.defaults.mirrorTelegram) : true,
+        readIntroWords: p.defaults?.readIntroWords !== undefined ? Boolean(p.defaults.readIntroWords) : true,
         readOnly,
         autoApprove: readOnly ? false : Boolean(p.defaults?.autoApprove),
       },
