@@ -1330,3 +1330,172 @@ test("FrameMono virtual scroll keeps _laidOutStart accurate when tall card boxes
   assert.equal(view.grid.cells[7]?.[3]?.glyph, "п");
 });
 
+test("owner server drafts sync via GET /app/api/plugins, bundle?source=draft, SSE fallback, and UI actions", async (t) => {
+  const tmpDir = makeTempDir();
+  const pluginsDir = path.join(tmpDir, "plugins");
+  const seedReg = createPluginsRegistry({ pluginsDir });
+  seedReg.saveDraft({
+    id: "auto-draft",
+    name: "автоввод",
+    description: "черновик для автоответов",
+    owner: FRIEND_A,
+    authorName: "@friendA",
+    code: "export default function () { return () => {}; }",
+    agentsMd: SAMPLE_AGENTS_MD,
+  });
+  seedReg.saveDraft({
+    id: "only-on-server",
+    name: "черновик на сервере",
+    description: "не установлен на устройстве",
+    owner: FRIEND_A,
+    authorName: "@friendA",
+    code: "export default function () { return () => {}; }",
+    agentsMd: SAMPLE_AGENTS_MD,
+  });
+  seedReg.saveDraft({
+    id: "secret-b",
+    name: "чужой черновик",
+    owner: FRIEND_B,
+    authorName: "@friendB",
+    code: "export default function () { return () => {}; }",
+    agentsMd: SAMPLE_AGENTS_MD,
+  });
+
+  const { server, eventBus, shutdown } = createChatApiServer({
+    openclawConfig: makeOpenClawConfig(),
+    dbPath: path.join(tmpDir, "amadeus.db"),
+    pluginsDir,
+    internalKey: INTERNAL_KEY,
+    pilot: async () => ({ ok: true, devices: [] }),
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+
+  const store = new Map();
+  const prevStorage = globalThis.localStorage;
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+  };
+
+  t.after(async () => {
+    globalThis.localStorage = prevStorage;
+    shutdown();
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  // 1. GET /app/api/plugins isolates drafts per owner
+  const listA = await apiCall(port, "GET", "/app/api/plugins", { owner: FRIEND_A });
+  assert.equal(listA.status, 200);
+  assert.deepEqual(listA.data.drafts.map((d) => d.id).sort(), ["auto-draft", "only-on-server"]);
+  assert.equal(listA.data.drafts.every((d) => d.localDraft === true), true);
+
+  const listB = await apiCall(port, "GET", "/app/api/plugins", { owner: FRIEND_B });
+  assert.equal(listB.status, 200);
+  assert.deepEqual(listB.data.drafts.map((d) => d.id), ["secret-b"]);
+
+  // 2. GET /app/api/plugins/bundle?source=draft returns owner's draft and hides it from others & default catalog
+  const bundleA = await apiCall(port, "GET", "/app/api/plugins/bundle?id=auto-draft&source=draft", { owner: FRIEND_A });
+  assert.equal(bundleA.status, 200);
+  assert.equal(bundleA.data.plugin.localDraft, true);
+  assert.match(bundleA.data.plugin.code, /export default function/);
+
+  const bundleWrongOwner = await apiCall(port, "GET", "/app/api/plugins/bundle?id=auto-draft&source=draft", { owner: FRIEND_B });
+  assert.equal(bundleWrongOwner.status, 404);
+
+  const bundleCatalog = await apiCall(port, "GET", "/app/api/plugins/bundle?id=auto-draft", { owner: FRIEND_A });
+  assert.equal(bundleCatalog.status, 404);
+
+  // 3. Client runtime syncs server drafts into local list, renders card, installs from draft, and deletes server-only draft
+  const rt = createPluginRuntime({
+    getOwner: () => FRIEND_A,
+    api: async (url, opts = {}) => {
+      const method = opts.method || "GET";
+      const body = opts.body ? JSON.parse(opts.body) : undefined;
+      const { status, data } = await apiCall(port, method, url, { owner: FRIEND_A, body });
+      if (status !== 200) throw Object.assign(new Error(data.error || "api error"), { status });
+      return data;
+    },
+    draw: () => {},
+    showNotice: () => {},
+    getHostContext: () => ({ PALETTE: { light: "#ffb4d1" } }),
+  });
+
+  // Even when a targeted SSE apply arrives for another clientId, runtime refreshes drafts so the plugin appears
+  await rt.handleSseEvent(
+    { action: "apply", targetClientId: "other-tab-id", plugin: { id: "auto-draft", localDraft: true } },
+    "my-tab-id"
+  );
+  const unifiedBefore = rt.getUnifiedList();
+  const serverOnlyRow = unifiedBefore.find((r) => r.id === "auto-draft");
+  assert.ok(serverOnlyRow);
+  assert.equal(serverOnlyRow.localOnly, true);
+  assert.equal(serverOnlyRow.localDraft, true);
+  assert.equal(serverOnlyRow.serverDraftOnly, true);
+  assert.equal(serverOnlyRow.saved, false);
+  assert.equal(serverOnlyRow.installed, false);
+
+  // Plugins pane shows 'черновик' status, [установить], and [удалить черновик] without [опубликовать]
+  const pane = {};
+  const scrollItems = buildPluginsPaneItems(
+    { draw: () => {}, pluginRuntime: rt, state: {} },
+    pane,
+    100,
+    28
+  ).find((i) => i.id === "scroll-plugins").items;
+  assert.equal(scrollItems.find((i) => i.id === "plg-status-auto-draft")?.text, "черновик");
+  assert.equal(scrollItems.find((i) => i.id === "plg-inst-auto-draft")?.text, "[установить]");
+  assert.equal(findCardAction(scrollItems, "rm", "auto-draft")?.text, "удалить черновик");
+  assert.equal(findCardAction(scrollItems, "pub", "auto-draft"), null);
+
+  // Installing fetches ?source=draft and marks it saved + installed + enabled
+  const installedOk = await rt.installFromCatalog("auto-draft");
+  assert.equal(installedOk, true);
+  const installedRow = rt.getUnifiedList().find((r) => r.id === "auto-draft");
+  assert.equal(installedRow.saved, true);
+  assert.equal(installedRow.installed, true);
+  assert.equal(installedRow.enabled, true);
+  assert.equal(installedRow.localDraft, true);
+  assert.equal(installedRow.serverDraftOnly, undefined);
+
+  // Newer server draft flags hasUpdate + draftUpdate on locally installed draft
+  rt.state.drafts = rt.state.drafts.map((d) =>
+    d.id === "auto-draft"
+      ? { ...d, sha256: "f".repeat(64), updatedAt: Number(d.updatedAt || 0) + 60_000, description: "обновлённый черновик" }
+      : d
+  );
+  const updatedRow = rt.getUnifiedList().find((r) => r.id === "auto-draft");
+  assert.equal(updatedRow.hasUpdate, true);
+  assert.equal(updatedRow.draftUpdate, true);
+  assert.equal(updatedRow.description, "обновлённый черновик");
+
+  // Removing a server-only draft calls /app/api/plugins/draft/remove and broadcasts drafts_changed
+  const sseEvents = [];
+  const mockRes = {
+    writeHead() {},
+    write(chunk) {
+      const m = String(chunk).match(/event: plugins\ndata: ([^\n]+)/);
+      if (m) sseEvents.push(JSON.parse(m[1]));
+    },
+    on() {},
+  };
+  const detach = eventBus.attachClient(FRIEND_A, { headers: {}, on() {} }, mockRes);
+  try {
+    const removedServerOnly = await rt.removeLocal("only-on-server", { notify: false });
+    assert.equal(removedServerOnly, true);
+    assert.equal(rt.getUnifiedList().some((r) => r.id === "only-on-server"), false);
+    assert.ok(
+      sseEvents.some((e) => e.action === "drafts_changed" && e.id === "only-on-server"),
+      "draft/remove must broadcast drafts_changed"
+    );
+    const listAfter = await apiCall(port, "GET", "/app/api/plugins", { owner: FRIEND_A });
+    assert.deepEqual(listAfter.data.drafts.map((d) => d.id), ["auto-draft"]);
+  } finally {
+    detach();
+  }
+});
+
+
+

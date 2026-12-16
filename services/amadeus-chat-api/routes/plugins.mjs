@@ -250,6 +250,7 @@ export async function handlePluginRoutes({
     }
     const id = String(body.id || "").trim().toLowerCase();
     pluginsRegistry.removeDraft?.(owner, id);
+    eventBus.broadcast?.(owner, "plugins", { action: "drafts_changed", id });
     sendJson(res, 200, { ok: true, deletedId: id });
     return true;
   }
@@ -290,7 +291,7 @@ export async function handlePluginRoutes({
     return true;
   }
 
-  // GET /app/api/plugins — shared catalog
+  // GET /app/api/plugins — shared catalog + current owner's unpublished local drafts
   if (req.method === "GET" && pathname === "/app/api/plugins") {
     const isAdmin = adminService.isAdmin(owner);
     const plugins = pluginsRegistry.list().map(plugin => ({
@@ -298,19 +299,29 @@ export async function handlePluginRoutes({
       canUnpublish: plugin.authorOwner === owner || isAdmin,
       version: plugin.updatedAt + ":" + plugin.sha256,
     }));
-    sendJson(res, 200, { ok: true, plugins });
+    const drafts = (pluginsRegistry.listDrafts ? pluginsRegistry.listDrafts(owner) : []).map(draft => ({
+      ...draft,
+      localDraft: true,
+    }));
+    sendJson(res, 200, { ok: true, plugins, drafts });
     return true;
   }
 
-  // GET /app/api/plugins/bundle?id=... — download JS module for installation on client device
+  // GET /app/api/plugins/bundle?id=...[&source=draft] — download JS module for installation on client device
   if (req.method === "GET" && pathname === "/app/api/plugins/bundle") {
     const id = String(urlObj.searchParams.get("id") || "").trim().toLowerCase();
-    const plugin = pluginsRegistry.get(id);
+    const source = String(urlObj.searchParams.get("source") || "").trim().toLowerCase();
+    const plugin = source === "draft"
+      ? (pluginsRegistry.getDraft ? pluginsRegistry.getDraft(owner, id) : null)
+      : pluginsRegistry.get(id);
     if (!plugin) {
       sendJson(res, 404, { ok: false, error: "плагин не найден" });
       return true;
     }
-    sendJson(res, 200, { ok: true, plugin });
+    sendJson(res, 200, {
+      ok: true,
+      plugin: source === "draft" ? { ...plugin, localDraft: true } : plugin,
+    });
     return true;
   }
 

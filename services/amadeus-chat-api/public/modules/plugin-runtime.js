@@ -236,6 +236,7 @@ export function createPluginRuntime(host) {
 
   const state = {
     catalog: [],
+    drafts: [],
     catalogLoading: false,
     catalogReady: false,
     changingId: '',
@@ -739,6 +740,7 @@ export function createPluginRuntime(host) {
   function bootFromLocalDevice() {
     stopAll();
     state.catalog = [];
+    state.drafts = [];
     state.catalogReady = false;
     if (typeof window !== 'undefined') {
       window.Amadeus = liveHostProxy;
@@ -777,6 +779,7 @@ export function createPluginRuntime(host) {
       const res = await host.api('/app/api/plugins');
       if (seq !== refreshSeq || owner !== host.getOwner?.() || !Array.isArray(res?.plugins)) return;
       state.catalog = res.plugins;
+      state.drafts = Array.isArray(res.drafts) ? res.drafts : [];
       state.catalogReady = true;
     } catch {
       // ignore transient errors
@@ -896,15 +899,23 @@ export function createPluginRuntime(host) {
     return ok;
   }
 
-  async function installFromCatalog(pluginId) {
+  async function installFromCatalog(pluginId, { source = 'auto' } = {}) {
     const id = String(pluginId || '').trim().toLowerCase();
     if (!id || state.installingId) return false;
     state.installingId = id;
     host.draw();
     try {
-      const res = await host.api(`/app/api/plugins/bundle?id=${encodeURIComponent(id)}`);
-      if (!res?.plugin?.code) throw new Error('модуль не найден');
       const prev = installed.get(id);
+      const hasCatalog = state.catalog.some((c) => c?.id === id);
+      const hasDraft = state.drafts.some((d) => d?.id === id);
+      const useDraft =
+        source === 'draft' ||
+        (source !== 'catalog' && hasDraft && (!hasCatalog || Boolean(prev?.localDraft)));
+      const bundleUrl = useDraft
+        ? `/app/api/plugins/bundle?id=${encodeURIComponent(id)}&source=draft`
+        : `/app/api/plugins/bundle?id=${encodeURIComponent(id)}`;
+      const res = await host.api(bundleUrl);
+      if (!res?.plugin?.code) throw new Error('модуль не найден');
       const parsedManifest = parsePluginManifest(res.plugin.code, {
         id,
         icon: res.plugin.icon !== undefined ? res.plugin.icon : res.plugin.manifest?.icon,
@@ -919,7 +930,7 @@ export function createPluginRuntime(host) {
         manifest,
         mode: prev ? 'update' : 'install',
         prevApproved: prev?.approved || null,
-        source: 'catalog',
+        source: useDraft ? 'local' : 'catalog',
         interactive: true,
       });
       if (!decision.accepted) {
@@ -929,7 +940,7 @@ export function createPluginRuntime(host) {
         return false;
       }
       const ok = await applyBundleLocally(
-        { ...res.plugin, manifest, localDraft: false },
+        { ...res.plugin, manifest, localDraft: useDraft },
         {
           enabled: prev ? prev.enabled : true,
           notify: false,
@@ -997,13 +1008,29 @@ export function createPluginRuntime(host) {
 
   async function removeLocal(pluginId, { notify = true } = {}) {
     const item = installed.get(pluginId);
-    if (!item) return false;
+    if (!item) {
+      const draft = state.drafts.find((d) => d?.id === pluginId);
+      if (!draft) return false;
+      state.drafts = state.drafts.filter((d) => d?.id !== pluginId);
+      if (host.api && host.getOwner?.()) {
+        await host.api('/app/api/plugins/draft/remove', {
+          method: 'POST',
+          body: JSON.stringify({ owner: host.getOwner(), id: pluginId }),
+        }).catch(() => {});
+      }
+      host.draw();
+      if (notify) host.showNotice?.(`черновик «${draft.name}» удалён`);
+      return true;
+    }
     teardownPlugin(pluginId);
     teardownDependents(pluginId);
     issues.delete(pluginId);
     installed.delete(pluginId);
     persistIndex();
     await deleteLocalCode(pluginId);
+    if (item.localDraft) {
+      state.drafts = state.drafts.filter((d) => d?.id !== pluginId);
+    }
     if (item.localDraft && host.api && host.getOwner?.()) {
       await host.api('/app/api/plugins/draft/remove', {
         method: 'POST',
@@ -1048,6 +1075,13 @@ export function createPluginRuntime(host) {
       await host.api('/app/api/plugins/' + (publish ? 'publish' : 'unpublish'), {
         method: 'POST', body: JSON.stringify(request),
       });
+      if (publish) {
+        const cur = installed.get(id);
+        if (cur && cur.localDraft) {
+          cur.localDraft = false;
+          persistIndex();
+        }
+      }
       host.showNotice?.(publish ? 'плагин опубликован' : 'плагин удалён из общего списка');
       return true;
     } catch (err) {
@@ -1061,11 +1095,17 @@ export function createPluginRuntime(host) {
 
   async function handleSseEvent(payload, myClientId) {
     if (!payload || typeof payload !== 'object') return;
-    if (payload.action === 'catalog_changed') {
+    if (payload.action === 'catalog_changed' || payload.action === 'drafts_changed') {
       await refreshCatalog({ silent: true });
       return;
     }
     if (payload.targetClientId && payload.targetClientId !== myClientId) {
+      if (
+        host.api &&
+        ((payload.action === 'apply' && payload.plugin?.localDraft) || payload.action === 'remove_local')
+      ) {
+        await refreshCatalog({ silent: true });
+      }
       return;
     }
     if (payload.action === 'mcp-wake') {
@@ -1076,6 +1116,10 @@ export function createPluginRuntime(host) {
         enabled: payload.plugin.enabled !== false,
         notify: true,
       });
+      if (payload.plugin.localDraft) {
+        const { code: _code, agentsMd: _agentsMd, ...meta } = payload.plugin;
+        state.drafts = [meta, ...state.drafts.filter((d) => d?.id !== meta.id)];
+      }
       return;
     }
     if (payload.action === 'remove_local' && payload.id) {
@@ -1092,6 +1136,10 @@ export function createPluginRuntime(host) {
     for (const c of state.catalog) {
       if (c?.id) catalogById.set(c.id, c);
     }
+    const draftById = new Map();
+    for (const d of state.drafts) {
+      if (d?.id) draftById.set(d.id, d);
+    }
     const env = buildClientEnv();
 
     const rows = [];
@@ -1102,30 +1150,35 @@ export function createPluginRuntime(host) {
     for (const loc of localSorted) {
       seen.add(loc.id);
       const cat = catalogById.get(loc.id) || null;
+      const draft = draftById.get(loc.id) || null;
+      const remote = !cat ? draft : (loc.localDraft && draft ? draft : cat);
       const hasUpdate = Boolean(
-        cat &&
-          ((cat.sha256 && loc.sha256 && cat.sha256 !== loc.sha256 && Number(cat.updatedAt || 0) > Number(loc.updatedAt || 0)) ||
-            (!loc.sha256 && Number(cat.updatedAt || 0) > Number(loc.updatedAt || 0)))
+        remote &&
+          ((remote.sha256 && loc.sha256 && remote.sha256 !== loc.sha256 && Number(remote.updatedAt || 0) > Number(loc.updatedAt || 0)) ||
+            (!loc.sha256 && Number(remote.updatedAt || 0) > Number(loc.updatedAt || 0)))
       );
-      const useCatalog = cat && (hasUpdate || cat.sha256 === loc.sha256);
+      const draftUpdate = Boolean(remote && remote === draft && hasUpdate);
+      const useRemote = remote && (hasUpdate || remote.sha256 === loc.sha256);
       const localOnly = !cat && state.catalogReady;
-      const manifest = useCatalog ? (cat.manifest || loc.manifest) : (loc.manifest || cat?.manifest || null);
-      const icon = useCatalog ? (cat.icon || cat.manifest?.icon || loc.icon || '') : (loc.icon || cat?.icon || '');
+      const manifest = useRemote ? (remote.manifest || loc.manifest) : (loc.manifest || remote?.manifest || null);
+      const icon = useRemote ? (remote.icon || remote.manifest?.icon || loc.icon || '') : (loc.icon || remote?.icon || '');
       const compatibility = manifest ? checkPluginRequirements(manifest, buildClientEnv({ excludeId: loc.id })) : { ok: true, checks: [], reasons: [] };
       (localOnly ? local : rows).push({
         id: loc.id,
         localOnly,
+        localDraft: Boolean(loc.localDraft || draft),
+        draftUpdate,
         sha256: loc.sha256,
         version: cat?.version,
         canUnpublish: Boolean(cat?.canUnpublish),
-        name: cat?.name || loc.name,
-        description: useCatalog ? cat.description ?? loc.description : loc.description || cat?.description,
+        name: (useRemote ? remote.name : '') || cat?.name || loc.name || draft?.name,
+        description: useRemote ? remote.description ?? loc.description : loc.description || remote?.description,
         icon,
         manifest,
         compatibility,
-        authorName: cat?.authorName || loc.authorName || 'локально',
-        createdAt: Number(cat?.createdAt || loc.createdAt || loc.updatedAt || cat?.updatedAt || 0),
-        updatedAt: hasUpdate ? cat.updatedAt : loc.updatedAt || cat?.updatedAt || 0,
+        authorName: cat?.authorName || loc.authorName || draft?.authorName || 'локально',
+        createdAt: Number(remote?.createdAt || loc.createdAt || loc.updatedAt || remote?.updatedAt || 0),
+        updatedAt: hasUpdate ? remote.updatedAt : loc.updatedAt || remote?.updatedAt || 0,
         saved: true,
         installed: !issues.has(loc.id) && (!loc.enabled || Boolean(active.get(loc.id)?.ready)),
         enabled: Boolean(active.get(loc.id)?.ready),
@@ -1153,6 +1206,34 @@ export function createPluginRuntime(host) {
         authorName: cat.authorName || '',
         createdAt: Number(cat.createdAt || cat.updatedAt || 0),
         updatedAt: Number(cat.updatedAt || 0),
+        installed: false,
+        enabled: false,
+        hasSettings: false,
+        hasUpdate: false,
+      });
+    }
+
+    const draftSorted = [...state.drafts].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    for (const draft of draftSorted) {
+      if (!draft?.id || seen.has(draft.id) || catalogById.has(draft.id)) continue;
+      seen.add(draft.id);
+      const manifest = draft.manifest || null;
+      const compatibility = manifest ? checkPluginRequirements(manifest, env) : { ok: true, checks: [], reasons: [] };
+      local.push({
+        id: draft.id,
+        localOnly: true,
+        localDraft: true,
+        serverDraftOnly: true,
+        sha256: draft.sha256 || '',
+        name: draft.name,
+        description: draft.description || '',
+        icon: draft.icon || draft.manifest?.icon || '',
+        manifest,
+        compatibility,
+        authorName: draft.authorName || 'локально',
+        createdAt: Number(draft.createdAt || draft.updatedAt || 0),
+        updatedAt: Number(draft.updatedAt || 0),
+        saved: false,
         installed: false,
         enabled: false,
         hasSettings: false,

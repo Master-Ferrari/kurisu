@@ -126,7 +126,7 @@ import { createClientsStore } from './modules/clients-store.js?v=1.0.2';
 import { loadNodeLimits } from './modules/limits.js?v=1.0.2';
 import { formatSubagentsBarRuns } from './modules/subagents-modal.js?v=1.0.2';
 import { createClientLogs } from './modules/client-logs.js';
-import { createPluginRuntime } from './modules/plugin-runtime.js?v=showcase1';
+import { createPluginRuntime } from './modules/plugin-runtime.js?v=drafts1';
 import {
   pluginAccessOverlay,
   pluginInstallOverlay,
@@ -134,7 +134,7 @@ import {
   requestPluginInstall,
 } from './modules/plugin-access.js?v=manifest1';
 import { coverPluginViews } from './modules/plugin-webview.js';
-import { buildPluginsPaneItems } from './modules/plugins-pane.js?v=showcase4';
+import { buildPluginsPaneItems } from './modules/plugins-pane.js?v=drafts1';
 import { latestHelpId, splitHelpItems } from './modules/help.js';
 import {
   applyIndicatorTick,
@@ -250,10 +250,21 @@ const sharedState = {
   ungroupedDefaults: { workspace: { mode: 'none' }, mcps: [], model: '', thinkingLevel: '', readOnly: false, autoApprove: false },
   loadingSessions: false,
   chatSettingsBusy: { syncingTg: false, compacting: false },
-  clientId:
-    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? crypto.randomUUID()
-      : 'cli_' + Math.random().toString(36).slice(2, 12),
+  clientId: (() => {
+    const key = 'amadeus.tabClientId.v1';
+    try {
+      const existing = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(key) : '';
+      if (existing && /^[\w-]{8,64}$/.test(existing)) return existing;
+    } catch {}
+    const fresh =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : 'cli_' + Math.random().toString(36).slice(2, 12);
+    try {
+      if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(key, fresh);
+    } catch {}
+    return fresh;
+  })(),
   draftsBySession: {},
   draftDirtyBySession: {},
   draftSaveTimers: {},

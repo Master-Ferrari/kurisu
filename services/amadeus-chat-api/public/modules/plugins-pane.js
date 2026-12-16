@@ -220,6 +220,7 @@ function buildCardActions(ctx, pane, row, innerW) {
   const busy = pState.changingId === id;
   const isInstalling = pState.installingId === id;
   const saved = Boolean(row.saved || row.installed);
+  const canRemove = saved || Boolean(row.serverDraftOnly);
 
   const ask = (action) => {
     pane.pluginAction = { action, id, version: row.version, sha256: row.sha256 };
@@ -232,9 +233,9 @@ function buildCardActions(ctx, pane, row, innerW) {
       ? pending.action
       : '';
   const confirming =
-    (action === 'remove' && saved) ||
+    (action === 'remove' && canRemove) ||
     (action === 'unpublish' && row.canUnpublish) ||
-    (action === 'publish' && row.localOnly);
+    (action === 'publish' && row.localOnly && saved);
 
   if (confirming) {
     const close = () => {
@@ -257,9 +258,11 @@ function buildCardActions(ctx, pane, row, innerW) {
         ? 'опубликовать код для всех пользователей Amadeus?'
         : action === 'unpublish'
           ? 'удалить из общего списка? установленные копии останутся на устройствах.'
-          : row.localOnly
-            ? 'удалить локальный плагин? его кода нет в общем списке.'
-            : 'удалить только с этого устройства?';
+          : row.serverDraftOnly
+            ? 'удалить черновик плагина с сервера?'
+            : row.localOnly
+              ? 'удалить локальный плагин? его кода нет в общем списке.'
+              : 'удалить только с этого устройства?';
     return {
       prompt,
       primary: [
@@ -308,8 +311,16 @@ function buildCardActions(ctx, pane, row, innerW) {
       disabled: busy,
       onActivate: () => ask('remove'),
     });
+  } else if (row.serverDraftOnly) {
+    menuOptions.push({
+      id: `plg-rm-${id}`,
+      text: 'удалить черновик',
+      intent: 'danger',
+      disabled: busy,
+      onActivate: () => ask('remove'),
+    });
   }
-  if (row.localOnly) {
+  if (row.localOnly && saved) {
     menuOptions.push({
       id: `plg-pub-${id}`,
       text: 'опубликовать',
@@ -317,7 +328,7 @@ function buildCardActions(ctx, pane, row, innerW) {
       disabled: Boolean(pState.changingId),
       onActivate: () => ask('publish'),
     });
-  } else if (row.canUnpublish) {
+  } else if (!row.localOnly && row.canUnpublish) {
     menuOptions.push({
       id: `plg-unpub-${id}`,
       text: 'удалить из общего списка',
@@ -484,9 +495,11 @@ function renderPluginCard(
             ? '● включён'
             : row.saved || row.installed
               ? '○ выключен'
-              : incompatible
-                ? 'недоступен'
-                : '';
+              : row.serverDraftOnly
+                ? 'черновик'
+                : incompatible
+                  ? 'недоступен'
+                  : '';
   const statusColor = row.issue?.setup || row.starting || row.hasUpdate
     ? PALETTE.amber
     : row.issue
