@@ -157,14 +157,23 @@ function openPluginSettings(ctx, id) {
   ctx.showNotice?.('настройки плагина недоступны');
 }
 
-function layoutHeaderControls({ span, isPromptCopied, sort, searchOpen }) {
+function layoutHeaderControls({
+  span,
+  isPromptCopied,
+  sort,
+  searchOpen,
+  updateCount = 0,
+  isUpdatingAll = false,
+}) {
   const meta = SORT_LABELS[sort.by];
   const arrow = sort.dir === 'asc' ? '↑' : '↓';
 
+  const showUpdate = updateCount > 0 || isUpdatingAll;
   const searchShort = '[⌕]';
   const searchFull = '[поиск]';
-  const refShort = '[↻]';
-  const refFull = '[обновить]';
+  const updShort = '[↻]';
+  const updMid = isUpdatingAll ? '[↻…]' : `[↻ ${updateCount}]`;
+  const updFull = isUpdatingAll ? '[обновление…]' : `[обновить: ${updateCount}]`;
   const copyShort = isPromptCopied ? '[✓]' : '[промпт]';
   const copyFull = isPromptCopied ? '[скопировано]' : '[копировать промпт]';
   const sortMin = `[${arrow}]`;
@@ -174,14 +183,15 @@ function layoutHeaderControls({ span, isPromptCopied, sort, searchOpen }) {
   const fullTitleW = textWidth('плагины');
   const minTitleW = Math.min(fullTitleW, Math.max(3, Math.min(4, span - 4)));
 
-  let refText = refShort;
+  let updText = showUpdate ? updShort : null;
   let copyText = null;
   let sortText = null;
   let searchText = null;
   let titleReserve = minTitleW;
 
   const used = () => {
-    const parts = [refText];
+    const parts = [];
+    if (updText) parts.push(updText);
     if (searchText) parts.push(searchText);
     if (copyText) parts.push(copyText);
     if (sortText) parts.push(sortText);
@@ -195,6 +205,11 @@ function layoutHeaderControls({ span, isPromptCopied, sort, searchOpen }) {
   if (titleReserve < fullTitleW && used() + (fullTitleW - titleReserve) <= span) {
     titleReserve = fullTitleW;
   }
+  if (updText && used() + (textWidth(updFull) - textWidth(updText)) <= span) {
+    updText = updFull;
+  } else if (updText && used() + (textWidth(updMid) - textWidth(updText)) <= span) {
+    updText = updMid;
+  }
   if (copyText && used() + (textWidth(copyFull) - textWidth(copyText)) <= span) {
     copyText = copyFull;
   }
@@ -206,11 +221,8 @@ function layoutHeaderControls({ span, isPromptCopied, sort, searchOpen }) {
   if (searchText && used() + (textWidth(searchFull) - textWidth(searchText)) <= span) {
     searchText = searchFull;
   }
-  if (used() + (textWidth(refFull) - textWidth(refText)) <= span) {
-    refText = refFull;
-  }
 
-  return { refText, copyText, sortText, searchText, searchOpen };
+  return { updText, copyText, sortText, searchText, searchOpen };
 }
 
 function buildCardActions(ctx, pane, row, innerW) {
@@ -219,6 +231,7 @@ function buildCardActions(ctx, pane, row, innerW) {
   const { id } = row;
   const busy = pState.changingId === id;
   const isInstalling = pState.installingId === id;
+  const isUpdatingAll = Boolean(pState.updatingAll);
   const saved = Boolean(row.saved || row.installed);
   const canRemove = saved || Boolean(row.serverDraftOnly);
 
@@ -359,7 +372,7 @@ function buildCardActions(ctx, pane, row, innerW) {
       text: isInstalling ? '[установка…]' : '[установить]',
       label: isInstalling ? 'установка…' : 'установить',
       intent: 'success',
-      disabled: isInstalling,
+      disabled: isInstalling || isUpdatingAll,
       onActivate: () => void pluginRuntime.installFromCatalog(id),
     });
   } else {
@@ -369,7 +382,7 @@ function buildCardActions(ctx, pane, row, innerW) {
         text: isInstalling ? '[обновление…]' : '[обновить]',
         label: isInstalling ? 'обновление…' : 'обновить',
         intent: 'success',
-        disabled: isInstalling,
+        disabled: isInstalling || isUpdatingAll,
         onActivate: () => void pluginRuntime.installFromCatalog(id),
       });
     }
@@ -714,7 +727,19 @@ export function buildPluginsPaneItems(
   const span = Math.max(4, headerEnd - titleX);
 
   const isPromptCopied = ctx.state?.copiedCodeKey === 'plugin-prompt';
-  const hdr = layoutHeaderControls({ span, isPromptCopied, sort, searchOpen });
+  const updateCount = allRows.reduce(
+    (acc, r) => acc + ((r?.saved || r?.installed) && r?.hasUpdate ? 1 : 0),
+    0
+  );
+  const isUpdatingAll = Boolean(pState.updatingAll);
+  const hdr = layoutHeaderControls({
+    span,
+    isPromptCopied,
+    sort,
+    searchOpen,
+    updateCount,
+    isUpdatingAll,
+  });
 
   const selectSort = (field) => {
     const cur = normalizePluginsSort(pane.pluginsSort);
@@ -744,7 +769,7 @@ export function buildPluginsPaneItems(
   };
 
   // Place controls right-to-left so search sits at the far right end:
-  // [сортировка] [копировать промпт] [обновить] [поиск]
+  // [сортировка] [копировать промпт] [обновить: n] [поиск]
   let cursor = headerEnd;
   const headerControls = [];
 
@@ -765,22 +790,29 @@ export function buildPluginsPaneItems(
     headerControls.push(searchBtn);
   }
 
-  const refBtn = actionButton('refresh', {
-    id: 'plg-refresh',
-    x: 0,
-    y: yHdr,
-    room: textWidth(hdr.refText),
-    onActivate: () => void pluginRuntime.refreshCatalog(),
-  });
-  const refGap = headerControls.length ? 1 : 0;
-  refBtn.x = Math.max(titleX + 2, cursor - refGap - textWidth(refBtn.text));
-  refBtn.buttonSurface = 'header';
-  refBtn.label = 'обновить список плагинов';
-  cursor = refBtn.x;
-  headerControls.push(refBtn);
+  if (hdr.updText) {
+    const updGap = headerControls.length ? 1 : 0;
+    const updX = Math.max(titleX + 2, cursor - updGap - textWidth(hdr.updText));
+    cursor = updX;
+    headerControls.push({
+      id: 'plg-update-all',
+      type: 'button',
+      x: updX,
+      y: yHdr,
+      text: hdr.updText,
+      buttonSurface: 'header',
+      intent: 'success',
+      disabled: isUpdatingAll || Boolean(pState.installingId),
+      label: isUpdatingAll
+        ? 'обновление плагинов…'
+        : `обновить установленные плагины: ${updateCount}`,
+      onActivate: () => void pluginRuntime.updateAllInstalled?.(),
+    });
+  }
 
   if (hdr.copyText) {
-    const copyX = cursor - 1 - textWidth(hdr.copyText);
+    const copyGap = headerControls.length ? 1 : 0;
+    const copyX = cursor - copyGap - textWidth(hdr.copyText);
     cursor = copyX;
     headerControls.push({
       id: 'plg-copy-prompt',
@@ -806,7 +838,8 @@ export function buildPluginsPaneItems(
 
   if (hdr.sortText) {
     const arrow = sort.dir === 'asc' ? '↑' : '↓';
-    const sortX = cursor - 1 - textWidth(hdr.sortText);
+    const sortGap = headerControls.length ? 1 : 0;
+    const sortX = cursor - sortGap - textWidth(hdr.sortText);
     cursor = sortX;
     headerControls.push({
       id: 'plg-sort',
@@ -828,7 +861,7 @@ export function buildPluginsPaneItems(
     });
   }
 
-  const titleW = Math.max(1, cursor - titleX - 1);
+  const titleW = Math.max(1, cursor - titleX - (headerControls.length ? 1 : 0));
   items.push({
     id: 'plg-title',
     type: 'text',

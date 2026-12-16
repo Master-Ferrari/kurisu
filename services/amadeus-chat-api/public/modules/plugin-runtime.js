@@ -241,6 +241,7 @@ export function createPluginRuntime(host) {
     catalogReady: false,
     changingId: '',
     installingId: '',
+    updatingAll: false,
   };
 
   function persistIndex() {
@@ -899,7 +900,7 @@ export function createPluginRuntime(host) {
     return ok;
   }
 
-  async function installFromCatalog(pluginId, { source = 'auto' } = {}) {
+  async function installFromCatalog(pluginId, { source = 'auto', notify = true, onError = null } = {}) {
     const id = String(pluginId || '').trim().toLowerCase();
     if (!id || state.installingId) return false;
     state.installingId = id;
@@ -935,7 +936,9 @@ export function createPluginRuntime(host) {
       });
       if (!decision.accepted) {
         if (!decision.requirements.ok && !host.requestPluginInstall) {
-          host.showNotice?.(decision.requirements.reasons[0] || 'не выполнены требования плагина');
+          const reason = decision.requirements.reasons[0] || 'не выполнены требования плагина';
+          if (notify) host.showNotice?.(reason);
+          else onError?.(reason);
         }
         return false;
       }
@@ -950,13 +953,79 @@ export function createPluginRuntime(host) {
         }
       );
       if (!ok) return false;
-      host.showNotice?.(prev ? `плагин «${res.plugin.name}» обновлён` : `плагин «${res.plugin.name}» установлен`);
+      if (notify) {
+        host.showNotice?.(prev ? `плагин «${res.plugin.name}» обновлён` : `плагин «${res.plugin.name}» установлен`);
+      }
       return true;
     } catch (err) {
-      host.showNotice?.('ошибка установки: ' + (err?.message || err));
+      const msg = String(err?.message || err);
+      if (notify) host.showNotice?.('ошибка установки: ' + msg);
+      else onError?.(msg);
       return false;
     } finally {
       state.installingId = '';
+      host.draw();
+    }
+  }
+
+  function orderUpdatesByDependencies(rows) {
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    const visited = new Set();
+    const visiting = new Set();
+    const ordered = [];
+    const visit = (row) => {
+      if (visited.has(row.id) || visiting.has(row.id)) return;
+      visiting.add(row.id);
+      const reqs = Array.isArray(row.manifest?.requires) ? row.manifest.requires : [];
+      for (const reqId of reqs) {
+        const dep = byId.get(reqId);
+        if (dep) visit(dep);
+      }
+      visiting.delete(row.id);
+      visited.add(row.id);
+      ordered.push(row);
+    };
+    for (const row of rows) visit(row);
+    return ordered;
+  }
+
+  async function updateAllInstalled() {
+    if (state.updatingAll || state.installingId) return { updated: 0, total: 0, failed: 0 };
+    const targets = orderUpdatesByDependencies(getUnifiedList().filter((r) => r.saved && r.hasUpdate));
+    if (!targets.length) return { updated: 0, total: 0, failed: 0 };
+    state.updatingAll = true;
+    host.draw();
+    let updated = 0;
+    let failed = 0;
+    let lastUpdatedName = '';
+    let firstError = '';
+    try {
+      for (const row of targets) {
+        const ok = await installFromCatalog(row.id, {
+          notify: false,
+          onError: (msg) => {
+            if (!firstError && msg) firstError = msg;
+          },
+        });
+        if (ok) {
+          updated += 1;
+          lastUpdatedName = installed.get(row.id)?.name || row.name || row.id;
+        } else {
+          failed += 1;
+        }
+      }
+      if (updated === 1 && targets.length === 1) {
+        host.showNotice?.(`плагин «${lastUpdatedName}» обновлён`);
+      } else if (updated > 0 && failed === 0) {
+        host.showNotice?.(`обновлено плагинов: ${updated}`);
+      } else if (updated > 0 && failed > 0) {
+        host.showNotice?.(`обновлено плагинов: ${updated} из ${targets.length}`);
+      } else if (firstError) {
+        host.showNotice?.('ошибка обновления: ' + firstError);
+      }
+      return { updated, total: targets.length, failed };
+    } finally {
+      state.updatingAll = false;
       host.draw();
     }
   }
@@ -1251,6 +1320,7 @@ export function createPluginRuntime(host) {
     refreshCatalog,
     applyBundleLocally,
     installFromCatalog,
+    updateAllInstalled,
     setEnabled,
     removeLocal,
     publishLocal: row => changePublication(row, true),

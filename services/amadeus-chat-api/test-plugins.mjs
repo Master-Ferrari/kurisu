@@ -291,10 +291,12 @@ test("plugins showcase grid uses FrameMono ASCII buttons, supports search, sorti
   const pane = {};
   const ui100 = buildPluginsPaneItems(ctx, pane, 100, 26);
   const sortMenu1 = ui100.find(i => i.id === "plg-sort");
-  const refBtn100 = ui100.find(i => i.id === "plg-refresh");
+  const copyBtn100 = ui100.find(i => i.id === "plg-copy-prompt");
   const searchBtn100 = ui100.find(i => i.id === "plg-search");
+  assert.equal(ui100.find(i => i.id === "plg-refresh"), undefined);
+  assert.equal(ui100.find(i => i.id === "plg-update-all"), undefined);
   assert.equal(sortMenu1.text, "[сортировка: по дате обновления ↓]");
-  assert.ok(searchBtn100.x > refBtn100.x, "search button must be at the right end of header");
+  assert.ok(searchBtn100.x > copyBtn100.x, "search button must be at the right end of header");
   // Collapses to [сортировка] when header space is tight
   assert.equal(buildPluginsPaneItems(ctx, pane, 64, 26).find(i => i.id === "plg-sort")?.text, "[сортировка]");
   sortMenu1.options[1].onActivate();
@@ -463,12 +465,14 @@ test("unrestricted JS plugin runtime hot-reloads, cleans up hooks, targets sende
         0,
         null
       );
-      const refBtn = uiItems.find((i) => i.id === "plg-refresh");
+      const searchBtn = uiItems.find((i) => i.id === "plg-search");
       const copyBtn = uiItems.find((i) => i.id === "plg-copy-prompt");
       const titleItem = uiItems.find((i) => i.id === "plg-title");
-      assert.ok(refBtn && copyBtn && titleItem);
-      assert.equal(copyBtn.y, refBtn.y);
-      assert.ok(copyBtn.x < refBtn.x, `copy prompt button must sit left of refresh at width=${width}`);
+      assert.equal(uiItems.find((i) => i.id === "plg-refresh"), undefined);
+      assert.equal(uiItems.find((i) => i.id === "plg-update-all"), undefined);
+      assert.ok(searchBtn && copyBtn && titleItem);
+      assert.equal(copyBtn.y, searchBtn.y);
+      assert.ok(copyBtn.x < searchBtn.x, `copy prompt button must sit left of search at width=${width}`);
       assert.ok(copyBtn.x > titleItem.x + titleItem.width - 1, `copy prompt button must not overlap title at width=${width}`);
       assert.equal(copyBtn.text, width >= 40 ? "[копировать промпт]" : "[промпт]");
       copyBtn.onActivate();
@@ -1496,6 +1500,206 @@ test("owner server drafts sync via GET /app/api/plugins, bundle?source=draft, SS
     detach();
   }
 });
+
+test("plugins header shows (обновить: n) only when installed plugins have updates and adapts cleanly across widths", () => {
+  let updateAllCalls = 0;
+  const rowsWithUpdates = [
+    { id: "p1", name: "первый", saved: true, enabled: true, hasUpdate: true },
+    { id: "p2", name: "второй", saved: true, enabled: false, hasUpdate: true },
+    { id: "p3", name: "третий", saved: true, enabled: true, hasUpdate: false },
+    { id: "p4", name: "каталог", saved: false, installed: false, hasUpdate: false },
+  ];
+  const state = { updatingAll: false, installingId: "" };
+  const ctx = {
+    draw() {},
+    pluginRuntime: {
+      state,
+      getUnifiedList: () => rowsWithUpdates,
+      updateAllInstalled: () => { updateAllCalls += 1; },
+    },
+  };
+
+  for (const w of [22, 26, 30, 38, 46, 64, 84, 100, 128]) {
+    const ui = buildPluginsPaneItems(ctx, {}, w, 24);
+    checkHeaderNoOverlap(ui, w);
+    assert.equal(ui.find((i) => i.id === "plg-refresh"), undefined);
+    const updBtn = ui.find((i) => i.id === "plg-update-all");
+    assert.ok(updBtn, `plg-update-all must render at width=${w}`);
+    const searchBtn = ui.find((i) => i.id === "plg-search");
+    if (searchBtn) assert.ok(updBtn.x < searchBtn.x, `update button must sit left of search at width=${w}`);
+  }
+
+  const ui100 = buildPluginsPaneItems(ctx, {}, 100, 24);
+  const upd100 = ui100.find((i) => i.id === "plg-update-all");
+  assert.equal(upd100.text, "[обновить: 2]");
+  assert.equal(upd100.intent, "success");
+  assert.equal(upd100.disabled, false);
+  upd100.onActivate();
+  assert.equal(updateAllCalls, 1);
+
+  // Even when search filters down visible rows, header count reflects all outdated installed plugins
+  const filteredPane = { pluginsSearch: { open: true, query: "третий" } };
+  const uiFiltered = buildPluginsPaneItems(ctx, filteredPane, 100, 24);
+  assert.equal(uiFiltered.find((i) => i.id === "plg-update-all")?.text, "[обновить: 2]");
+
+  // While batch update is running, header button shows progress and disables card install/update actions
+  state.updatingAll = true;
+  const uiBusy = buildPluginsPaneItems(ctx, {}, 100, 24);
+  const updBusy = uiBusy.find((i) => i.id === "plg-update-all");
+  assert.equal(updBusy.text, "[обновление…]");
+  assert.equal(updBusy.disabled, true);
+  const busyScroll = uiBusy.find((i) => i.id === "scroll-plugins").items;
+  assert.equal(busyScroll.find((i) => i.id === "plg-upd-p1")?.disabled, true);
+  assert.equal(busyScroll.find((i) => i.id === "plg-inst-p4")?.disabled, true);
+
+  // Hidden when there are no updates and not currently updating
+  state.updatingAll = false;
+  const noUpdatesCtx = {
+    draw() {},
+    pluginRuntime: {
+      state,
+      getUnifiedList: () => rowsWithUpdates.map((r) => ({ ...r, hasUpdate: false })),
+    },
+  };
+  const uiZero = buildPluginsPaneItems(noUpdatesCtx, {}, 100, 24);
+  assert.equal(uiZero.find((i) => i.id === "plg-update-all"), undefined);
+  assert.equal(uiZero.find((i) => i.id === "plg-refresh"), undefined);
+});
+
+test("pluginRuntime.updateAllInstalled updates only outdated installed plugins in dependency order and summarizes notices", async () => {
+  const store = new Map();
+  const prevStorage = globalThis.localStorage;
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+  };
+
+  try {
+    const notices = [];
+    const fetchedIds = [];
+    const executed = [];
+    globalThis.__updAllLog = (tag) => executed.push(tag);
+
+    const bundles = {
+      "dep-base": {
+        id: "dep-base",
+        name: "база",
+        description: "базовый плагин v2",
+        authorName: "@me",
+        sha256: "b2".repeat(32),
+        updatedAt: 2000,
+        code: "export default function () { globalThis.__updAllLog('base-v2'); }",
+      },
+      "dep-child": {
+        id: "dep-child",
+        name: "дочерний",
+        description: "зависимый плагин v2",
+        authorName: "@me",
+        sha256: "c2".repeat(32),
+        updatedAt: 2000,
+        code: "// @amadeus requires: dep-base\nexport default function () { globalThis.__updAllLog('child-v2'); }",
+      },
+      "off-plugin": {
+        id: "off-plugin",
+        name: "выключенный",
+        description: "обновляется выключенным",
+        authorName: "@me",
+        sha256: "d2".repeat(32),
+        updatedAt: 2000,
+        code: "export default function () { globalThis.__updAllLog('off-v2'); }",
+      },
+      "up-to-date": {
+        id: "up-to-date",
+        name: "свежий",
+        description: "без обновлений",
+        authorName: "@me",
+        sha256: "u1".repeat(32),
+        updatedAt: 1000,
+        code: "export default function () { globalThis.__updAllLog('up-to-date'); }",
+      },
+      "not-installed": {
+        id: "not-installed",
+        name: "не установлен",
+        description: "только в каталоге",
+        authorName: "@me",
+        sha256: "n1".repeat(32),
+        updatedAt: 2000,
+        code: "export default function () {}",
+      },
+    };
+
+    const rt = createPluginRuntime({
+      api: async (url) => {
+        if (url === "/app/api/plugins") {
+          return {
+            plugins: Object.values(bundles).map(({ code, ...meta }) => ({
+              ...meta,
+              manifest: meta.id === "dep-child" ? { requires: ["dep-base"] } : undefined,
+            })),
+            drafts: [],
+          };
+        }
+        const m = /\/app\/api\/plugins\/bundle\?id=([^&]+)/.exec(url);
+        if (m) {
+          const id = decodeURIComponent(m[1]);
+          fetchedIds.push(id);
+          return { plugin: bundles[id] };
+        }
+        throw new Error("unexpected url: " + url);
+      },
+      draw: () => {},
+      showNotice: (msg) => notices.push(msg),
+      getHostContext: () => ({}),
+    });
+
+    // Install v1 copies: dep-child newer than dep-base locally so default sort would put dep-child first
+    await rt.applyBundleLocally(
+      { id: "dep-base", name: "база", sha256: "b1".repeat(32), updatedAt: 1000, code: "export default () => {}" },
+      { enabled: true, notify: false }
+    );
+    await rt.applyBundleLocally(
+      {
+        id: "dep-child",
+        name: "дочерний",
+        sha256: "c1".repeat(32),
+        updatedAt: 1500,
+        code: "// @amadeus requires: dep-base\nexport default () => {}",
+      },
+      { enabled: true, notify: false }
+    );
+    await rt.applyBundleLocally(
+      { id: "off-plugin", name: "выключенный", sha256: "d1".repeat(32), updatedAt: 1200, code: "export default () => {}" },
+      { enabled: false, notify: false }
+    );
+    await rt.applyBundleLocally(
+      { id: "up-to-date", name: "свежий", sha256: "u1".repeat(32), updatedAt: 1000, code: "export default () => {}" },
+      { enabled: true, notify: false }
+    );
+
+    await rt.refreshCatalog();
+    const beforeOutdated = rt.getUnifiedList().filter((r) => r.hasUpdate).map((r) => r.id).sort();
+    assert.deepEqual(beforeOutdated, ["dep-base", "dep-child", "off-plugin"]);
+
+    const res = await rt.updateAllInstalled();
+    assert.deepEqual(res, { updated: 3, total: 3, failed: 0 });
+    assert.equal(rt.state.updatingAll, false);
+    assert.equal(rt.state.installingId, "");
+    // dep-base must be updated before dep-child despite dep-child having newer local updatedAt
+    assert.ok(fetchedIds.indexOf("dep-base") < fetchedIds.indexOf("dep-child"));
+    assert.equal(fetchedIds.includes("up-to-date"), false);
+    assert.equal(fetchedIds.includes("not-installed"), false);
+    // off-plugin stays disabled after update
+    assert.deepEqual(executed, ["base-v2", "child-v2"]);
+    assert.equal(rt.getUnifiedList().find((r) => r.id === "off-plugin")?.enabled, false);
+    assert.equal(rt.getUnifiedList().filter((r) => r.hasUpdate).length, 0);
+    assert.deepEqual(notices, ["обновлено плагинов: 3"]);
+  } finally {
+    delete globalThis.__updAllLog;
+    globalThis.localStorage = prevStorage;
+  }
+});
+
 
 
 
