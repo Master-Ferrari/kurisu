@@ -1512,6 +1512,7 @@ export function createChatOrchestrator(opts) {
     return {
       session: finalSess,
       editorText: copied.editorText,
+      editorFiles: copied.editorFiles || [],
     };
   }
 
@@ -1560,7 +1561,7 @@ export function createChatOrchestrator(opts) {
 
     db.patchSession(sess.key, owner, { contextUsed: null, touchUpdatedAt: false });
     eventBus.broadcast(owner, "sessions", { action: "rewound", sessionKey: sess.key });
-    return { editorText: rewound.editorText };
+    return { editorText: rewound.editorText, editorFiles: rewound.editorFiles || [] };
   }
 
   function compactSession(sessionKey, owner) {

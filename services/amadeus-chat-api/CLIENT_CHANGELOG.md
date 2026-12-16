@@ -3,6 +3,22 @@
 Журнал изменений официального веб-клиента, транспортного SDK (`/app/sdk/`) и клиентского API Core.
 Читается встроенным MCP `clients` (`read_client_changelog`), чтобы легко обновлять альтернативные веб-клиенты.
 
+## v3.13.13 · 2026-12-16
+
+### SDK и API
+- Расширена таблица `session_drafts` (`attachments_json`) и API черновиков:
+  - `POST /app/api/sessions/draft` принимает и возвращает `draftAttachments` (при отсутствии поля существующие вложения черновика сохраняются), рассылает `draftAttachments` в SSE-событии `draft`.
+  - `GET /app/api/sessions` возвращает карту `draftAttachments` рядом с `drafts`; `GET /app/api/sessions/history` возвращает `draftAttachments` рядом с `draftText`.
+  - `POST /app/api/sessions/send` при очистке черновика удаляет и вложения, рассылая пустое SSE-событие `draft`.
+  - `POST /app/api/sessions/rewind` и `POST /app/api/sessions/fork` возвращают `editorAttachments` и сохраняют восстановленные вложения в черновик диалога (при `rewind` не теряя уже прикреплённые вложения черновика).
+
+### Официальный клиент
+- Прикреплённые к полю ввода файлы теперь сохраняются на сервере вместе с текстом черновика и синхронизируются при переключении диалогов, перезагрузке и между устройствами.
+- «изменить прошлое» (и «дивергенция») больше не теряет вложения сообщения и переносит их обратно в поле ввода вместе с текстом.
+
+### Что обновить в альтернативных клиентах
+- Опционально: передавайте `draftAttachments` в `POST /app/api/sessions/draft`, восстанавливайте `draftAttachments` из `GET /app/api/sessions`, `GET /app/api/sessions/history` и SSE-события `draft`, а также переносите `editorAttachments` из ответов `POST /app/api/sessions/rewind` и `POST /app/api/sessions/fork` в поле ввода.
+
 ## v3.12.13 · 2026-12-16
 
 ### Официальный клиент

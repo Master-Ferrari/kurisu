@@ -6,6 +6,12 @@ import { applyPluginComposer, composerMenus, paneComposer, viewTitle } from './m
 import { moveComposerLines } from './modules/composer-lines.js';
 import {
   COMPOSER_ATTACH_ROWS,
+  attachmentIdentityKey,
+  draftStateSignature,
+  mergePendingAttachmentsWithDraft,
+  normalizeDraftAttachment,
+  normalizeDraftAttachments,
+  serializeDraftAttachments,
   buildComposerAttachmentItems,
   extractTextSnippet,
   generateVideoThumbnail,
@@ -222,6 +228,9 @@ const sharedState = {
   draftDirtyBySession: {},
   draftSaveTimers: {},
   lastSavedDraftBySession: {},
+  draftAttachmentsBySession: {},
+  uploadingAttachmentsBySession: {},
+  lastSavedDraftSigBySession: {},
   mirrorTelegram: true,
   queuedBySession: {},
   subagentsBySession: {},
@@ -1827,7 +1836,86 @@ function openAskNeighborModal(session, { asSubchat = false } = {}) {
   });
 }
 
-function persistDraftToServer(sessionKey, rawText, { keepalive = false } = {}) {
+function ensureVideoThumbsForAttachments(list) {
+  if (!Array.isArray(list)) return;
+  for (const att of list) {
+    if (!att || att.kind !== 'video' || att.thumbUrl || att._thumbRequested) continue;
+    const src = att.previewUrl || att.url || '';
+    if (!src) continue;
+    att._thumbRequested = true;
+    generateVideoThumbnail(src).then((thumb) => {
+      if (!thumb) return;
+      att.thumbUrl = thumb;
+      draw();
+    });
+  }
+}
+
+function getDraftAttachmentsForSession(sessionKey) {
+  if (!sessionKey) return [];
+  const list = state.draftAttachmentsBySession[sessionKey];
+  return Array.isArray(list) ? list : [];
+}
+
+function rememberSavedDraft(sessionKey, text, attachments) {
+  if (!sessionKey) return;
+  const cleanText = String(text ?? '');
+  const cleanAtts = normalizeDraftAttachments(attachments);
+  state.draftsBySession[sessionKey] = cleanText;
+  state.draftAttachmentsBySession[sessionKey] = cleanAtts;
+  state.lastSavedDraftBySession[sessionKey] = cleanText;
+  state.lastSavedDraftSigBySession[sessionKey] = draftStateSignature(cleanText, cleanAtts);
+}
+
+function clearSessionDraftLocal(sessionKey) {
+  if (!sessionKey) return;
+  if (state.draftSaveTimers[sessionKey]) {
+    clearTimeout(state.draftSaveTimers[sessionKey]);
+    delete state.draftSaveTimers[sessionKey];
+  }
+  delete state.draftDirtyBySession[sessionKey];
+  rememberSavedDraft(sessionKey, '', []);
+}
+
+function syncPanesForSessionDraft(sessionKey, { syncText = false, syncAttachments = true } = {}) {
+  if (!sessionKey || isLegacySessionKey(sessionKey)) return false;
+  let changed = false;
+  const txt = String(state.draftsBySession[sessionKey] ?? '');
+  const readyAtts = getDraftAttachmentsForSession(sessionKey);
+  for (const pane of panes.values()) {
+    if (pane.activeKey !== sessionKey) continue;
+    if (syncText && pane.composerText !== txt) {
+      pane.composerText = txt;
+      pane.composerClearFlag = true;
+      changed = true;
+    }
+    if (syncAttachments) {
+      const prevSig = draftStateSignature('', pane.pendingAttachments);
+      const nextPending = mergePendingAttachmentsWithDraft(pane.pendingAttachments, readyAtts);
+      const nextSig = draftStateSignature('', nextPending);
+      if (prevSig !== nextSig || nextPending.length !== pane.pendingAttachments.length) {
+        changed = true;
+      }
+      pane.pendingAttachments = nextPending;
+      ensureVideoThumbsForAttachments(pane.pendingAttachments);
+    }
+  }
+  return changed;
+}
+
+function setSessionDraftAttachments(sessionKey, rawAttachments, { syncServer = false, immediate = true, syncPanes = true } = {}) {
+  if (!sessionKey || isLegacySessionKey(sessionKey)) return;
+  const nextAtts = normalizeDraftAttachments(rawAttachments);
+  state.draftAttachmentsBySession[sessionKey] = nextAtts;
+  if (syncPanes) syncPanesForSessionDraft(sessionKey, { syncText: false, syncAttachments: true });
+  if (syncServer) {
+    state.draftDirtyBySession[sessionKey] = Date.now();
+    if (immediate) persistDraftToServer(sessionKey, state.draftsBySession[sessionKey] ?? '', { attachments: nextAtts });
+    else scheduleDraftSave(sessionKey, state.draftsBySession[sessionKey] ?? '');
+  }
+}
+
+function persistDraftToServer(sessionKey, rawText = undefined, { keepalive = false, attachments = undefined } = {}) {
   if (!sessionKey || isLegacySessionKey(sessionKey) || !state.authed) return;
   if (state.draftSaveTimers[sessionKey]) {
     clearTimeout(state.draftSaveTimers[sessionKey]);
@@ -1835,11 +1923,15 @@ function persistDraftToServer(sessionKey, rawText, { keepalive = false } = {}) {
   }
   const text = String(rawText ?? '');
   state.draftsBySession[sessionKey] = text;
-  if ((state.lastSavedDraftBySession[sessionKey] ?? '') === text) {
+  const atts = attachments === undefined ? getDraftAttachmentsForSession(sessionKey) : normalizeDraftAttachments(attachments);
+  state.draftAttachmentsBySession[sessionKey] = atts;
+  const sig = draftStateSignature(text, atts);
+  if (state.lastSavedDraftSigBySession[sessionKey] === sig) {
     delete state.draftDirtyBySession[sessionKey];
     return;
   }
   state.lastSavedDraftBySession[sessionKey] = text;
+  state.lastSavedDraftSigBySession[sessionKey] = sig;
   fetch('/app/api/sessions/draft', {
     method: 'POST',
     credentials: 'include',
@@ -1848,17 +1940,19 @@ function persistDraftToServer(sessionKey, rawText, { keepalive = false } = {}) {
     body: JSON.stringify({
       sessionKey,
       draftText: text,
+      draftAttachments: serializeDraftAttachments(atts),
       clientId: state.clientId,
     }),
   })
     .then((res) => {
       if (!res.ok) throw new Error('draft_save_failed');
-      if ((state.draftsBySession[sessionKey] ?? '') === text) {
+      if (draftStateSignature(state.draftsBySession[sessionKey] ?? '', getDraftAttachmentsForSession(sessionKey)) === sig) {
         delete state.draftDirtyBySession[sessionKey];
       }
     })
     .catch(() => {
       delete state.lastSavedDraftBySession[sessionKey];
+      delete state.lastSavedDraftSigBySession[sessionKey];
     });
 }
 
@@ -1884,7 +1978,13 @@ function scheduleDraftSave(sessionKey, rawText, delayMs = 350) {
 function flushActiveDraft({ keepalive = false } = {}) {
   if (state.activeKey && !isLegacySessionKey(state.activeKey)) {
     state.draftsBySession[state.activeKey] = state.composerText;
-    persistDraftToServer(state.activeKey, state.composerText, { keepalive });
+    for (const pane of panes.values()) {
+      if (!pane.activeKey || isLegacySessionKey(pane.activeKey)) continue;
+      const readyAtts = normalizeDraftAttachments(pane.pendingAttachments.filter((a) => a.status === 'ready'));
+      state.draftsBySession[pane.activeKey] = pane.composerText;
+      state.draftAttachmentsBySession[pane.activeKey] = readyAtts;
+      persistDraftToServer(pane.activeKey, pane.composerText, { keepalive, attachments: readyAtts });
+    }
   }
   for (const k of Object.keys(state.draftSaveTimers)) {
     persistDraftToServer(k, state.draftsBySession[k] ?? '', { keepalive });
@@ -3727,7 +3827,10 @@ function activatePane(id) {
   frame.closeMenus();
   layout.active = id;
   state = panes.get(id);
-  if (state.activeKey && !isLegacyActive()) state.composerText = state.draftsBySession[state.activeKey] ?? state.composerText;
+  if (state.activeKey && !isLegacyActive()) {
+    state.composerText = state.draftsBySession[state.activeKey] ?? state.composerText;
+    syncPanesForSessionDraft(state.activeKey, { syncText: false, syncAttachments: true });
+  }
   state.composerClearFlag = true;
   const session = activeSession();
   if (session && state.rightView === 'chat') syncDesktopFolderForSession(session);
@@ -4490,9 +4593,20 @@ function buildMainItems() {
       palette: PALETTE,
       formatBytes,
       onRemove: (att) => {
+        att._removed = true;
         att.abortController?.abort();
         revokeAttachmentPreview(att);
         state.pendingAttachments = state.pendingAttachments.filter((x) => x.id !== att.id);
+        if (state.activeKey && !isLegacyActive()) {
+          const upList = state.uploadingAttachmentsBySession[state.activeKey];
+          if (Array.isArray(upList)) {
+            const nextUp = upList.filter((x) => x.id !== att.id);
+            if (nextUp.length) state.uploadingAttachmentsBySession[state.activeKey] = nextUp;
+            else delete state.uploadingAttachmentsBySession[state.activeKey];
+          }
+          const ready = state.pendingAttachments.filter((x) => x.status === 'ready');
+          setSessionDraftAttachments(state.activeKey, ready, { syncServer: true, immediate: true, syncPanes: true });
+        }
         draw();
       },
       onPreview: (att, mediaSrc) => {
@@ -5280,6 +5394,12 @@ async function logoutApp() {
   state.queuedBySession = {};
   state.subagentsBySession = {};
   state.restoredAttachments = {};
+  state.draftsBySession = {};
+  state.draftAttachmentsBySession = {};
+  state.uploadingAttachmentsBySession = {};
+  state.draftDirtyBySession = {};
+  state.lastSavedDraftBySession = {};
+  state.lastSavedDraftSigBySession = {};
   for (const pane of panes.values()) pane.queuedTurns = [];
   state.pendingPairing = null;
   state.streamingRunId = null;
@@ -5696,6 +5816,9 @@ async function refreshSessions() {
   const request = ++sessionsRequest;
   const orderVersionAtRequest = projectOrderSaveVersion;
   const draftsAtRequest = { ...state.draftsBySession };
+  const draftAttSigsAtRequest = Object.fromEntries(
+    Object.keys(state.draftAttachmentsBySession).map((k) => [k, draftStateSignature('', state.draftAttachmentsBySession[k])])
+  );
   const pendingDrafts = new Set(Object.keys(state.draftDirtyBySession));
   const data = await api('/app/api/sessions');
   if (epoch !== state.authEpoch || request < appliedSessionsRequest) return;
@@ -5743,19 +5866,29 @@ async function refreshSessions() {
   }
   if (data.drafts && typeof data.drafts === 'object') {
     const serverDrafts = data.drafts;
+    const hasServerDraftAtts = Boolean(data.draftAttachments && typeof data.draftAttachments === 'object');
+    const serverDraftAtts = hasServerDraftAtts ? data.draftAttachments : {};
     const knownKeys = new Set([
       ...Object.keys(state.draftsBySession),
       ...Object.keys(serverDrafts),
+      ...Object.keys(state.draftAttachmentsBySession),
+      ...Object.keys(serverDraftAtts),
       ...state.sessions.map((s) => s.key),
     ]);
     const sk = selfChatKey();
     if (sk) knownKeys.add(sk);
     for (const k of knownKeys) {
       if (!k || isLegacySessionKey(k)) continue;
-      if (pendingDrafts.has(k) || state.draftDirtyBySession[k] || state.draftsBySession[k] !== draftsAtRequest[k]) continue;
+      const curAttSig = draftStateSignature('', state.draftAttachmentsBySession[k]);
+      const reqAttSig = draftAttSigsAtRequest[k] || draftStateSignature('', []);
+      if (pendingDrafts.has(k) || state.draftDirtyBySession[k] || state.draftsBySession[k] !== draftsAtRequest[k] || curAttSig !== reqAttSig) continue;
       const txt = String(serverDrafts[k] || '');
       state.draftsBySession[k] = txt;
-      state.lastSavedDraftBySession[k] = txt;
+      const nextAtts = hasServerDraftAtts
+        ? normalizeDraftAttachments(serverDraftAtts[k] || [])
+        : getDraftAttachmentsForSession(k);
+      rememberSavedDraft(k, txt, nextAtts);
+      syncPanesForSessionDraft(k, { syncText: true, syncAttachments: hasServerDraftAtts });
       if (k === state.activeKey && !isLegacyActive() && state.composerText !== txt) {
         state.composerText = txt;
         state.composerClearFlag = true;
@@ -6449,6 +6582,12 @@ async function setSessionPermissions(session, { readOnly = false, autoApprove = 
 }
 
 function clearDeletedChat(key) {
+  delete state.draftsBySession[key];
+  delete state.draftAttachmentsBySession[key];
+  delete state.uploadingAttachmentsBySession[key];
+  delete state.draftDirtyBySession[key];
+  delete state.lastSavedDraftBySession[key];
+  delete state.lastSavedDraftSigBySession[key];
   let clearedActive = false;
   for (const pane of panes.values()) {
     pane.navigation.forgetChat(key);
@@ -6634,7 +6773,12 @@ async function selectSession(key, opts = {}) {
     }
     if (!isLegacySessionKey(prevKey)) {
       pane.draftsBySession[prevKey] = pane.composerText;
-      persistDraftToServer(prevKey, pane.composerText);
+      const readyPrev = normalizeDraftAttachments(pane.pendingAttachments.filter((a) => a.status === 'ready'));
+      const inFlightPrev = pane.pendingAttachments.filter((a) => a.status === 'uploading' || a.status === 'error');
+      if (inFlightPrev.length) state.uploadingAttachmentsBySession[prevKey] = inFlightPrev;
+      else delete state.uploadingAttachmentsBySession[prevKey];
+      state.draftAttachmentsBySession[prevKey] = readyPrev;
+      persistDraftToServer(prevKey, pane.composerText, { attachments: readyPrev });
     }
     pane.pendingAttachments = [];
   }
@@ -6678,6 +6822,14 @@ async function selectSession(key, opts = {}) {
   const targetIsLegacy = Boolean(isLegacySessionKey(key) || s?.legacy);
   if (prevKey !== key) {
     pane.composerText = targetIsLegacy ? '' : (pane.draftsBySession[key] ?? '');
+    if (targetIsLegacy) {
+      pane.pendingAttachments = [];
+    } else {
+      const targetReady = getDraftAttachmentsForSession(key);
+      const targetInFlight = Array.isArray(state.uploadingAttachmentsBySession[key]) ? state.uploadingAttachmentsBySession[key] : [];
+      pane.pendingAttachments = mergePendingAttachmentsWithDraft(targetInFlight, targetReady);
+      ensureVideoThumbsForAttachments(pane.pendingAttachments);
+    }
     pane.composerClearFlag = true;
   } else if (targetIsLegacy && pane.composerText !== '') {
     pane.composerText = '';
@@ -6711,14 +6863,23 @@ async function selectSession(key, opts = {}) {
       if (hist.legacySnippet) s.legacySnippet = hist.legacySnippet;
     }
     if (hist.legacy || isLegacySessionKey(key)) {
+      pane.pendingAttachments = [];
       if (pane.composerText !== '') {
         pane.composerText = '';
         pane.composerClearFlag = true;
       }
     } else if (typeof hist.draftText === 'string') {
+      const hasHistAtts = Array.isArray(hist.draftAttachments);
+      const histAtts = hasHistAtts ? normalizeDraftAttachments(hist.draftAttachments) : getDraftAttachmentsForSession(key);
       pane.lastSavedDraftBySession[key] = hist.draftText;
+      pane.lastSavedDraftSigBySession[key] = draftStateSignature(hist.draftText, histAtts);
       if (!pane.draftDirtyBySession[key]) {
         pane.draftsBySession[key] = hist.draftText;
+        if (hasHistAtts) {
+          pane.draftAttachmentsBySession[key] = histAtts;
+          pane.pendingAttachments = mergePendingAttachmentsWithDraft(pane.pendingAttachments, histAtts);
+          ensureVideoThumbsForAttachments(pane.pendingAttachments);
+        }
         if (pane.composerText !== hist.draftText) {
           pane.composerText = hist.draftText;
           pane.composerClearFlag = true;
@@ -6804,7 +6965,7 @@ async function createProject(title, engine = 'openclaw', projectId = '', extraOp
           : '';
     if (res.session?.key && seedDraft) {
       state.draftsBySession[res.session.key] = seedDraft;
-      state.lastSavedDraftBySession[res.session.key] = seedDraft;
+      rememberSavedDraft(res.session.key, seedDraft, []);
     }
     await refreshSessions();
     if (res.session?.key) await selectSession(res.session.key);
@@ -6850,9 +7011,13 @@ async function performFork(entryId, title) {
     if (res.session?.key) {
       if (typeof res.editorText === 'string') {
         state.draftsBySession[res.session.key] = res.editorText;
-        state.lastSavedDraftBySession[res.session.key] = res.editorText;
+        rememberSavedDraft(res.session.key, res.editorText, res.editorAttachments || []);
       }
       await selectSession(res.session.key);
+      if (Array.isArray(res.editorAttachments) && res.editorAttachments.length) {
+        setSessionDraftAttachments(res.session.key, res.editorAttachments, { syncServer: false, syncPanes: true });
+        draw();
+      }
       if (res.editorText) {
         applyComposerTextForActive(res.editorText, { syncServer: false });
         draw();
@@ -6871,15 +7036,23 @@ async function performTimeLeap(entryId) {
   try {
     const res = await api('/app/api/sessions/rewind', {
       method: 'POST',
-      body: JSON.stringify({ sessionKey: state.activeKey, entryId }),
+      body: JSON.stringify({ sessionKey: state.activeKey, entryId, clientId: state.clientId }),
     });
     const targetKey = state.activeKey;
     if (typeof res.editorText === 'string' && targetKey) {
       state.draftsBySession[targetKey] = res.editorText;
-      state.lastSavedDraftBySession[targetKey] = res.editorText;
+      const restoredAtts = Array.isArray(res.editorAttachments)
+        ? normalizeDraftAttachments(res.editorAttachments)
+        : getDraftAttachmentsForSession(targetKey);
+      rememberSavedDraft(targetKey, res.editorText, restoredAtts);
+      syncPanesForSessionDraft(targetKey, { syncText: false, syncAttachments: true });
       delete state.draftDirtyBySession[targetKey];
     }
     await selectSession(targetKey);
+    if (Array.isArray(res.editorAttachments)) {
+      setSessionDraftAttachments(targetKey, res.editorAttachments, { syncServer: false, syncPanes: true });
+      draw();
+    }
     if (res.editorText) {
       applyComposerTextForActive(res.editorText, { syncServer: false });
       draw();
@@ -6949,6 +7122,14 @@ async function sendComposerToSelfChat() {
     return;
   }
   const originKey = state.activeKey;
+  if (originKey && !isLegacySessionKey(originKey)) {
+    const hasContent =
+      Boolean(state.composerText.trim()) ||
+      state.pendingAttachments.some((a) => a.status === 'ready' && (a.relPath || a.token));
+    if (hasContent) {
+      state.draftAttachmentsBySession[originKey] = [];
+    }
+  }
   const text = state.composerText.trim();
   const readyAtts = state.pendingAttachments.filter((a) => a.status === 'ready' && (a.relPath || a.token));
   if (!text && !readyAtts.length) return;
@@ -6964,6 +7145,7 @@ async function sendComposerToSelfChat() {
         sessionTitle: 'самочат',
         message: text,
         attachments: readyAtts.map(attachmentRef),
+        clientId: state.clientId,
         clearDraft: originKey === selfKey,
       }),
     });
@@ -6974,7 +7156,10 @@ async function sendComposerToSelfChat() {
     if (text && !state.composerText && state.activeKey === originKey) {
       applyComposerTextForActive(text, { syncServer: true, immediate: true });
     }
-    if (pane.activeKey === originKey && readyAtts.length && !pane.pendingAttachments.length) pane.pendingAttachments = readyAtts;
+    if (readyAtts.length && originKey && !isLegacySessionKey(originKey)) {
+      const mergedRestored = normalizeDraftAttachments([...getDraftAttachmentsForSession(originKey), ...readyAtts]);
+      setSessionDraftAttachments(originKey, mergedRestored, { syncServer: true, immediate: true, syncPanes: true });
+    }
     draw();
     showNotice('ошибка отправки в самочат: ' + err.message);
   }
@@ -7544,6 +7729,7 @@ async function handleIncomingFiles(files, target = 'chat') {
   }
   const s = activeSession();
   const targetPane = state;
+  const uploadSessionKey = state.activeKey;
   for (const f of files) {
     const localId = 'att_' + Math.random().toString(36).slice(2, 10);
     const name = f.name || `clipboard-${Date.now()}.${(f.type || 'image/png').split('/')[1] || 'png'}`;
@@ -7571,6 +7757,7 @@ async function handleIncomingFiles(files, target = 'chat') {
       error: '',
     };
     targetPane.pendingAttachments.push(entry);
+    (state.uploadingAttachmentsBySession[uploadSessionKey] ||= []).push(entry);
     draw();
     frame.scrollToEndX('scroll-composer-attachments');
 
@@ -7601,7 +7788,13 @@ async function handleIncomingFiles(files, target = 'chat') {
     })
       .then((fin) => {
         entry.abortController = null;
-        if (!targetPane.pendingAttachments.includes(entry)) {
+        const upList = state.uploadingAttachmentsBySession[uploadSessionKey];
+        if (Array.isArray(upList)) {
+          const nextUp = upList.filter((x) => x !== entry);
+          if (nextUp.length) state.uploadingAttachmentsBySession[uploadSessionKey] = nextUp;
+          else delete state.uploadingAttachmentsBySession[uploadSessionKey];
+        }
+        if (entry._removed) {
           revokeAttachmentPreview(entry);
           return;
         }
@@ -7611,9 +7804,27 @@ async function handleIncomingFiles(files, target = 'chat') {
           entry.mime = fin.file.mime;
           entry.kind = fin.file.kind || inferAttachmentKind(fin.file.name, fin.file.mime);
           entry.relPath = fin.file.relPath;
+          entry.token =
+            fin.file.token ||
+            (typeof fin.file.url === 'string' && fin.file.url.startsWith('/app/api/media/')
+              ? fin.file.url.slice('/app/api/media/'.length).split('?')[0]
+              : '');
           entry.url = fin.file.url;
           entry.downloadUrl = fin.file.downloadUrl;
           entry.status = 'ready';
+          entry.progress = 100;
+          if (!targetPane.pendingAttachments.includes(entry)) {
+            revokeAttachmentPreview(entry);
+          }
+          const nextDraftAtts = normalizeDraftAttachments([
+            ...getDraftAttachmentsForSession(uploadSessionKey),
+            entry,
+          ]);
+          setSessionDraftAttachments(uploadSessionKey, nextDraftAtts, {
+            syncServer: true,
+            immediate: true,
+            syncPanes: true,
+          });
           entry.progress = 100;
           if (entry.kind === 'video' && !entry.thumbUrl && (entry.previewUrl || entry.url)) {
             generateVideoThumbnail(entry.previewUrl || entry.url).then((thumb) => {
@@ -7627,7 +7838,15 @@ async function handleIncomingFiles(files, target = 'chat') {
       })
       .catch((err) => {
         entry.abortController = null;
-        if (err?.name === 'AbortError' || !targetPane.pendingAttachments.includes(entry)) return;
+        if (err?.name === 'AbortError' || entry._removed) {
+          const upList = state.uploadingAttachmentsBySession[uploadSessionKey];
+          if (Array.isArray(upList)) {
+            const nextUp = upList.filter((x) => x !== entry);
+            if (nextUp.length) state.uploadingAttachmentsBySession[uploadSessionKey] = nextUp;
+            else delete state.uploadingAttachmentsBySession[uploadSessionKey];
+          }
+          return;
+        }
         entry.status = 'error';
         entry.error = err.message || 'ошибка';
         showNotice(`не удалось загрузить ${entry.name}: ${entry.error}`, 6000);
@@ -8530,6 +8749,7 @@ function enqueueComposerMessage(opts = null) {
   const key = state.activeKey;
   if (!Array.isArray(state.queuedBySession[key])) state.queuedBySession[key] = [];
   const separate = Boolean(opts?.separate) && state.queuedBySession[key].length > 0;
+  state.draftAttachmentsBySession[key] = [];
   state.queuedBySession[key].push({
     id: 'q_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
     text,
@@ -8571,6 +8791,11 @@ async function sendNowFromComposer() {
     applyComposerTextForActive('', { syncServer: true, immediate: true });
   }
   state.pendingAttachments = state.pendingAttachments.filter(a => !readyAtts.includes(a));
+  setSessionDraftAttachments(key, state.pendingAttachments.filter((a) => a.status === 'ready'), {
+    syncServer: true,
+    immediate: true,
+    syncPanes: true,
+  });
   await sendMessage(text, {
     attachments: readyAtts,
     files: readyAtts.map((a) => ({ name: a.name, kind: a.kind, mime: a.mime, size: a.size, url: a.url, downloadUrl: a.downloadUrl })),
@@ -8641,7 +8866,15 @@ function returnToComposer(key, item, originPane) {
     }
     scheduleDraftSave(key, merged);
   }
-  const attachments = pane ? pane.pendingAttachments : (state.restoredAttachments[key] ||= []);
+  if (Array.isArray(item.attachments) && item.attachments.length) {
+    const restoredReady = normalizeDraftAttachments([
+      ...getDraftAttachmentsForSession(key),
+      ...(pane ? pane.pendingAttachments.filter((a) => a.status === 'ready') : []),
+      ...item.attachments,
+    ]);
+    setSessionDraftAttachments(key, restoredReady, { syncServer: true, immediate: true, syncPanes: true });
+  }
+  const attachments = pane ? pane.pendingAttachments : [];
   for (const att of item.attachments || []) {
     if ((att.relPath || att.token) && !attachments.some(a => (att.relPath && a.relPath === att.relPath) || (att.token && a.token === att.token))) {
       const restored = { ...att, kind: att.kind || inferAttachmentKind(att.name, att.mime), status: 'ready' };
@@ -8766,7 +8999,8 @@ async function sendMessage(overrideText = null, opts = null) {
       }
       delete pane.draftDirtyBySession[pane.activeKey];
       pane.draftsBySession[pane.activeKey] = '';
-      pane.lastSavedDraftBySession[pane.activeKey] = '';
+      clearSessionDraftLocal(pane.activeKey);
+      syncPanesForSessionDraft(pane.activeKey, { syncText: true, syncAttachments: true });
       pane.composerText = '';
       pane.composerClearFlag = true;
       pane.pendingAttachments = [];
@@ -8791,6 +9025,7 @@ async function sendMessage(overrideText = null, opts = null) {
         body: JSON.stringify({
           sessionKey: selfSendKey,
           sessionTitle: 'самочат',
+          clientId: state.clientId,
           clientMessageId: selfClientMessageId,
           message: text,
           attachments: readyAtts.map(attachmentRef),
@@ -8833,7 +9068,8 @@ async function sendMessage(overrideText = null, opts = null) {
     }
     delete pane.draftDirtyBySession[pane.activeKey];
     pane.draftsBySession[pane.activeKey] = '';
-    pane.lastSavedDraftBySession[pane.activeKey] = '';
+    clearSessionDraftLocal(pane.activeKey);
+    syncPanesForSessionDraft(pane.activeKey, { syncText: true, syncAttachments: true });
     pane.composerText = '';
     pane.composerClearFlag = true;
     pane.pendingAttachments = [];
@@ -9181,7 +9417,10 @@ async function handleStreamEvent(eventName, rawData) {
       }
       if (p.action === 'deleted' && p.sessionKey) {
         delete state.draftsBySession[p.sessionKey];
+        delete state.draftAttachmentsBySession[p.sessionKey];
+        delete state.uploadingAttachmentsBySession[p.sessionKey];
         delete state.lastSavedDraftBySession[p.sessionKey];
+        delete state.lastSavedDraftSigBySession[p.sessionKey];
         delete state.draftDirtyBySession[p.sessionKey];
         if (state.draftSaveTimers[p.sessionKey]) {
           clearTimeout(state.draftSaveTimers[p.sessionKey]);
@@ -9195,6 +9434,13 @@ async function handleStreamEvent(eventName, rawData) {
       if (!dk || isLegacySessionKey(dk)) return;
       if (p.clientId && p.clientId === state.clientId) return;
       const txt = String(p.draftText || '');
+      const hasAtts = Array.isArray(p.draftAttachments);
+      const atts = hasAtts ? normalizeDraftAttachments(p.draftAttachments) : getDraftAttachmentsForSession(dk);
+      rememberSavedDraft(dk, txt, atts);
+      delete state.draftDirtyBySession[dk];
+      if (syncPanesForSessionDraft(dk, { syncText: true, syncAttachments: hasAtts })) {
+        draw();
+      }
       state.draftsBySession[dk] = txt;
       state.lastSavedDraftBySession[dk] = txt;
       delete state.draftDirtyBySession[dk];

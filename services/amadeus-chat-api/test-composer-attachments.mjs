@@ -2,13 +2,18 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   COMPOSER_ATTACH_ROWS,
+  attachmentIdentityKey,
   buildComposerAttachmentItems,
   buildFileThumbnailSvg,
+  draftStateSignature,
   extractFileExtension,
   extractTextSnippet,
   formatAttachmentSubtitle,
   inferAttachmentKind,
   isTextPreviewable,
+  mergePendingAttachmentsWithDraft,
+  normalizeDraftAttachments,
+  serializeDraftAttachments,
 } from './public/modules/composer-attachments.js';
 
 test('infers attachment kind from MIME and file extension', () => {
@@ -188,4 +193,65 @@ test('does not overflow horizontally when cards fit within viewport width', () =
   assert.equal(formatAttachmentSubtitle({ name: 'doc.pdf', kind: 'file' }), 'pdf');
   const svg = decodeURIComponent(buildFileThumbnailSvg({ name: 'doc.pdf', kind: 'file' }, {}).split(',')[1]);
   assert.ok(svg.includes('PDF'));
+});
+
+test('normalizes, serializes, deduplicates, and merges draft attachments while preserving previews and uploads', () => {
+  const norm = normalizeDraftAttachments([
+    { relPath: 'noproject/2026-12-16/shot.png', token: 'tok111111111111', name: 'shot.png', mime: 'image/png', size: 1234 },
+    { relPath: 'noproject/2026-12-16/shot.png', token: 'tok111111111111', name: 'shot.png', mime: 'image/png', size: 1234 },
+    { name: 'broken-no-ref.png' },
+    { token: 'tok222222222222', name: 'clip.mp4', mime: 'video/mp4', size: 9999 },
+  ]);
+  assert.equal(norm.length, 2);
+  assert.equal(norm[0].status, 'ready');
+  assert.equal(norm[0].kind, 'image');
+  assert.equal(norm[0].url, '/app/api/media/tok111111111111');
+  assert.equal(norm[1].kind, 'video');
+  assert.equal(attachmentIdentityKey(norm[0]), 'rel:noproject/2026-12-16/shot.png');
+  assert.equal(attachmentIdentityKey(norm[1]), 'tok:tok222222222222');
+
+  const serialized = serializeDraftAttachments([
+    ...norm,
+    { id: 'up1', relPath: 'noproject/2026-12-16/up.bin', status: 'uploading', name: 'up.bin' },
+    { id: 'err1', relPath: 'noproject/2026-12-16/err.bin', status: 'error', name: 'err.bin' },
+  ]);
+  assert.equal(serialized.length, 2);
+  assert.equal(serialized[0].relPath, 'noproject/2026-12-16/shot.png');
+  assert.equal(serialized[1].token, 'tok222222222222');
+
+  const sigA = draftStateSignature('hello', norm);
+  const sigB = draftStateSignature('hello', [...norm]);
+  const sigC = draftStateSignature('hello!', norm);
+  assert.equal(sigA, sigB);
+  assert.notEqual(sigA, sigC);
+
+  const merged = mergePendingAttachmentsWithDraft(
+    [
+      {
+        id: 'local_shot',
+        relPath: 'noproject/2026-12-16/shot.png',
+        token: 'tok111111111111',
+        name: 'shot.png',
+        mime: 'image/png',
+        kind: 'image',
+        size: 1234,
+        previewUrl: 'blob:keep-me',
+        textSnippet: [],
+        status: 'ready',
+      },
+      {
+        id: 'up_live',
+        name: 'big.zip',
+        status: 'uploading',
+        progress: 40,
+      },
+    ],
+    norm
+  );
+  assert.equal(merged.length, 3);
+  assert.equal(merged[0].previewUrl, 'blob:keep-me');
+  assert.equal(merged[0].id, 'local_shot');
+  assert.equal(merged[1].token, 'tok222222222222');
+  assert.equal(merged[2].id, 'up_live');
+  assert.equal(merged[2].status, 'uploading');
 });

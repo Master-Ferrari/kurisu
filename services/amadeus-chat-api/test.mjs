@@ -4714,6 +4714,276 @@ test("MCP message links (read_chat ref/<num>) and search_messages return accurat
   }
 });
 
+test("draft attachments persist across reloads/restarts/devices and survive rewind & fork", async () => {
+  const tmp = makeTempDir("amadeus-draft-attachments-");
+  const ocDir = path.join(tmp, "openclaw");
+  const userBase = path.join(tmp, "user-repos");
+  const ownerFilesDir = path.join(userBase, ADMIN_OWNER, "noproject", "2026-12-16");
+  const otherOwnerDir = path.join(userBase, USER_OWNER, "noproject", "2026-12-16");
+  const tgMediaDir = path.join(ocDir, "media");
+  fs.mkdirSync(ownerFilesDir, { recursive: true });
+  fs.mkdirSync(otherOwnerDir, { recursive: true });
+  fs.mkdirSync(tgMediaDir, { recursive: true });
+
+  const fileA = path.join(ownerFilesDir, "photo-a.png");
+  const fileB = path.join(ownerFilesDir, "notes-b.txt");
+  const fileC = path.join(ownerFilesDir, "extra-c.png");
+  const foreignFile = path.join(otherOwnerDir, "secret.txt");
+  const tgFile = path.join(tgMediaDir, "tg-shot.png");
+  fs.writeFileSync(fileA, Buffer.from("PNGDATA-A"));
+  fs.writeFileSync(fileB, Buffer.from("hello notes B"));
+  fs.writeFileSync(fileC, Buffer.from("PNGDATA-C"));
+  fs.writeFileSync(foreignFile, Buffer.from("other user secret"));
+  fs.writeFileSync(tgFile, Buffer.from("TG-PNG"));
+
+  const relA = "noproject/2026-12-16/photo-a.png";
+  const relB = "noproject/2026-12-16/notes-b.txt";
+  const relC = "noproject/2026-12-16/extra-c.png";
+
+  const makeMockCodex = () => ({
+    name: "codex",
+    isAvailable: () => true,
+    listModels: async () => [{ id: "openai/gpt-5", name: "GPT-5" }],
+    runTurn: async ({ text, attachments = [], onThreadReady }) => {
+      onThreadReady?.({ engineThreadId: "thr_da", engineCwd: tmp });
+      return {
+        status: "complete",
+        text: `ok:${text}:${attachments.length}`,
+        engineThreadId: "thr_da",
+        engineTurnId: "turn_da_1",
+        tools: [],
+        execs: [],
+        diffs: [],
+        generatedPaths: [],
+      };
+    },
+    abortTurn: async () => true,
+    answerQuestion: async () => ({ ok: true }),
+    forkSession: async () => ({ engineThreadId: "thr_da_fork" }),
+    rewindSession: async () => ({ ok: true, resetThread: false }),
+    compactSession: async () => ({ ok: true }),
+    shutdownAll: () => {},
+  });
+
+  const serverOpts = () => ({
+    openclawConfig: makeOpenClawConfig(),
+    openclawDir: ocDir,
+    dbPath: path.join(tmp, "amadeus.db"),
+    adminMetaPath: path.join(tmp, "admin-users.json"),
+    selfChatPath: path.join(tmp, "self-chat.json"),
+    projectsPath: path.join(tmp, "projects.json"),
+    artifactsPath: path.join(tmp, "artifacts.json"),
+    internalKey: INTERNAL_KEY,
+    pilot: async () => ({ devices: [], bindings: [], requests: [] }),
+    vmOpts: { userBase },
+    codexEngine: makeMockCodex(),
+    agyEngine: { name: "agy", isAvailable: () => true, listModels: async () => [{ id: "agy/example", name: "Example" }] },
+    fetchImpl: async () => new Response(JSON.stringify({ ok: true, result: { message_id: 1, message_thread_id: 1 } }), { status: 200 }),
+  });
+
+  let srv = createChatApiServer(serverOpts());
+  await new Promise((r) => srv.server.listen(0, "127.0.0.1", r));
+  let port = srv.server.address().port;
+
+  const stopSrv = async (inst) => {
+    if (!inst) return;
+    inst.shutdown();
+    await new Promise((r) => inst.server.close(r));
+  };
+
+  let keyA = "";
+  let keyB = "";
+  const selfKey = `self:${ADMIN_OWNER}`;
+
+  try {
+    const c1 = await apiCall(port, "POST", "/app/api/sessions", {
+      owner: ADMIN_OWNER,
+      body: { title: "Чат с вложениями", engine: "codex", mirrorTelegram: false },
+    });
+    const c2 = await apiCall(port, "POST", "/app/api/sessions", {
+      owner: ADMIN_OWNER,
+      body: { title: "Второй чат", engine: "codex", mirrorTelegram: false },
+    });
+    keyA = c1.data.session.key;
+    keyB = c2.data.session.key;
+
+    // 1. Save draft with text + attachment + traversal attempt (must be filtered out)
+    const savedDraft = await apiCall(port, "POST", "/app/api/sessions/draft", {
+      owner: ADMIN_OWNER,
+      body: {
+        sessionKey: keyA,
+        draftText: "черновик с фото",
+        draftAttachments: [
+          { relPath: relA, name: "photo-a.png", mime: "image/png" },
+          { relPath: `../${USER_OWNER}/noproject/2026-12-16/secret.txt`, name: "secret.txt" },
+          { absPath: foreignFile, name: "secret.txt" },
+        ],
+        clientId: "device-1",
+      },
+    });
+    assert.equal(savedDraft.status, 200);
+    assert.equal(savedDraft.data.draftText, "черновик с фото");
+    assert.equal(savedDraft.data.draftAttachments.length, 1);
+    assert.equal(savedDraft.data.draftAttachments[0].relPath, relA);
+    assert.ok(savedDraft.data.draftAttachments[0].token);
+    assert.ok(savedDraft.data.draftAttachments[0].url.startsWith("/app/api/media/"));
+
+    // 2. Attachment-only draft (empty text) in Chat B and in self-chat
+    const savedOnlyAtt = await apiCall(port, "POST", "/app/api/sessions/draft", {
+      owner: ADMIN_OWNER,
+      body: {
+        sessionKey: keyB,
+        draftText: "",
+        draftAttachments: [{ relPath: relB, name: "notes-b.txt", mime: "text/plain" }],
+        clientId: "device-1",
+      },
+    });
+    assert.equal(savedOnlyAtt.status, 200);
+    assert.equal(savedOnlyAtt.data.draftText, "");
+    assert.equal(savedOnlyAtt.data.draftAttachments.length, 1);
+
+    await apiCall(port, "POST", "/app/api/sessions/draft", {
+      owner: ADMIN_OWNER,
+      body: {
+        sessionKey: selfKey,
+        draftText: "в самочат",
+        draftAttachments: [{ relPath: relA, name: "photo-a.png", mime: "image/png" }],
+        clientId: "device-1",
+      },
+    });
+
+    // 3. Updating ONLY draftText (without draftAttachments field) preserves saved attachments
+    const textOnlyUpdate = await apiCall(port, "POST", "/app/api/sessions/draft", {
+      owner: ADMIN_OWNER,
+      body: { sessionKey: keyA, draftText: "обновлённый текст", clientId: "device-2" },
+    });
+    assert.equal(textOnlyUpdate.status, 200);
+    assert.equal(textOnlyUpdate.data.draftText, "обновлённый текст");
+    assert.equal(textOnlyUpdate.data.draftAttachments.length, 1);
+    assert.equal(textOnlyUpdate.data.draftAttachments[0].relPath, relA);
+
+    // 4. GET /sessions and GET /sessions/history return draftAttachments for another device
+    const list1 = await apiCall(port, "GET", "/app/api/sessions", { owner: ADMIN_OWNER });
+    assert.equal(list1.data.drafts[keyA], "обновлённый текст");
+    assert.equal(list1.data.draftAttachments[keyA].length, 1);
+    assert.equal(list1.data.draftAttachments[keyB].length, 1);
+    assert.equal(list1.data.draftAttachments[selfKey].length, 1);
+
+    const histSelf = await apiCall(port, "GET", `/app/api/sessions/history?key=${encodeURIComponent(selfKey)}`, { owner: ADMIN_OWNER });
+    assert.equal(histSelf.data.draftText, "в самочат");
+    assert.equal(histSelf.data.draftAttachments.length, 1);
+
+    // 5. Simulate full server restart (fresh in-memory mediaStore!) — drafts still re-hydrate with working media URLs
+    await stopSrv(srv);
+    srv = createChatApiServer(serverOpts());
+    await new Promise((r) => srv.server.listen(0, "127.0.0.1", r));
+    port = srv.server.address().port;
+
+    const histAfterRestart = await apiCall(port, "GET", `/app/api/sessions/history?key=${encodeURIComponent(keyB)}`, { owner: ADMIN_OWNER });
+    assert.equal(histAfterRestart.data.draftText, "");
+    assert.equal(histAfterRestart.data.draftAttachments.length, 1);
+    assert.equal(histAfterRestart.data.draftAttachments[0].relPath, relB);
+    const mediaFetch = await fetch(`http://127.0.0.1:${port}${histAfterRestart.data.draftAttachments[0].url}`, {
+      headers: { "x-amadeus-internal-key": INTERNAL_KEY, "x-amadeus-owner": ADMIN_OWNER },
+    });
+    assert.equal(mediaFetch.status, 200);
+    assert.equal(await mediaFetch.text(), "hello notes B");
+
+    // 6. Sending message in Chat A clears both draft text & draft attachments
+    const sent = await apiCall(port, "POST", "/app/api/sessions/send", {
+      owner: ADMIN_OWNER,
+      body: {
+        sessionKey: keyA,
+        message: "сообщение с двумя файлами",
+        attachments: [
+          { relPath: relA, name: "photo-a.png", mime: "image/png" },
+          { absPath: tgFile, name: "tg-shot.png", mime: "image/png" },
+        ],
+        clientId: "device-2",
+      },
+    });
+    assert.equal(sent.status, 200);
+    await new Promise((r) => setTimeout(r, 80));
+
+    const histAfterSend = await apiCall(port, "GET", `/app/api/sessions/history?key=${encodeURIComponent(keyA)}`, { owner: ADMIN_OWNER });
+    assert.equal(histAfterSend.data.draftText, "");
+    assert.deepEqual(histAfterSend.data.draftAttachments, []);
+    const userMsg = histAfterSend.data.messages.find((m) => m.role === "user");
+    assert.ok(userMsg && userMsg.files.length === 2);
+
+    // 7. Fork ("дивергенция") preserves user message attachments into forked dialog's composer draft
+    const forked = await apiCall(port, "POST", "/app/api/sessions/fork", {
+      owner: ADMIN_OWNER,
+      body: { sessionKey: keyA, entryId: userMsg.entryId, title: "Ветка с файлами" },
+    });
+    assert.equal(forked.status, 200);
+    assert.equal(forked.data.editorText, "сообщение с двумя файлами");
+    assert.equal(forked.data.editorAttachments.length, 2);
+    const forkHist = await apiCall(
+      port,
+      "GET",
+      `/app/api/sessions/history?key=${encodeURIComponent(forked.data.session.key)}`,
+      { owner: ADMIN_OWNER }
+    );
+    assert.equal(forkHist.data.draftText, "сообщение с двумя файлами");
+    assert.equal(forkHist.data.draftAttachments.length, 2);
+
+    // 8. Leave an extra unsent attachment in composer, then Rewind ("изменить прошлое") —
+    //    restores rewound message's attachments AND does not kill the unsent composer attachment!
+    await apiCall(port, "POST", "/app/api/sessions/draft", {
+      owner: ADMIN_OWNER,
+      body: {
+        sessionKey: keyA,
+        draftText: "",
+        draftAttachments: [{ relPath: relC, name: "extra-c.png", mime: "image/png" }],
+        clientId: "device-2",
+      },
+    });
+    const rewound = await apiCall(port, "POST", "/app/api/sessions/rewind", {
+      owner: ADMIN_OWNER,
+      body: { sessionKey: keyA, entryId: userMsg.entryId, clientId: "device-2" },
+    });
+    assert.equal(rewound.status, 200);
+    assert.equal(rewound.data.editorText, "сообщение с двумя файлами");
+    assert.equal(rewound.data.editorAttachments.length, 3);
+    assert.deepEqual(
+      rewound.data.editorAttachments.map((a) => a.name),
+      ["photo-a.png", "tg-shot.png", "extra-c.png"]
+    );
+
+    // Reopening on another device after rewind still has text + all 3 attachments (including external tgFile via token!)
+    const histAfterRewind = await apiCall(port, "GET", `/app/api/sessions/history?key=${encodeURIComponent(keyA)}`, { owner: ADMIN_OWNER });
+    assert.equal(histAfterRewind.data.draftText, "сообщение с двумя файлами");
+    assert.equal(histAfterRewind.data.draftAttachments.length, 3);
+    const tgDraftAtt = histAfterRewind.data.draftAttachments.find((a) => a.name === "tg-shot.png");
+    assert.ok(tgDraftAtt && tgDraftAtt.token);
+
+    // 9. Re-send using token after a server restart (fallback lookup in session_drafts)
+    await stopSrv(srv);
+    srv = createChatApiServer(serverOpts());
+    await new Promise((r) => srv.server.listen(0, "127.0.0.1", r));
+    port = srv.server.address().port;
+
+    const resent = await apiCall(port, "POST", "/app/api/sessions/send", {
+      owner: ADMIN_OWNER,
+      body: {
+        sessionKey: keyA,
+        message: "повтор после рестарта",
+        attachments: [{ token: tgDraftAtt.token, name: tgDraftAtt.name, mime: tgDraftAtt.mime }],
+        clientId: "device-2",
+      },
+    });
+    assert.equal(resent.status, 200);
+    await new Promise((r) => setTimeout(r, 80));
+    const histFinal = await apiCall(port, "GET", `/app/api/sessions/history?key=${encodeURIComponent(keyA)}`, { owner: ADMIN_OWNER });
+    assert.equal(histFinal.data.draftAttachments.length, 0);
+    assert.equal(histFinal.data.messages.find((m) => m.role === "user").files.length, 1);
+  } finally {
+    await stopSrv(srv).catch(() => {});
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test("chat settings card exposes separate ask-in-subchat and ask-in-new-chat buttons", async (t) => {
   const { registerHooks } = await import("node:module");
   const hook = registerHooks({

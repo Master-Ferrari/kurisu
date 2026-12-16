@@ -4,6 +4,7 @@ import { findOnlinePc } from "../pc-workspace-proxy.mjs";
 import { createDialog, VALID_THINKING } from "../create-dialog.mjs";
 import { filterAllowedWorkspace, normalizeSessionMcps, normalizeWorkspaceSpec } from "../sandbox.mjs";
 import { resolveVmPath } from "../vm-browser.mjs";
+import { createDraftAttachmentHelper } from "../draft-attachments.mjs";
 import { readJsonBody, sendJson } from "./helpers.mjs";
 
 const SEND_IDEMPOTENCY_TTL_MS = 5 * 60 * 1000;
@@ -74,6 +75,12 @@ export async function handleSessionRoutes({
     d && typeof d === "object" ? { ...d, workspace: sanitizeWs(d.workspace) } : d;
   const resolveFile = (absPath, opts) =>
     mediaStore.registerFile(owner, "main", absPath, opts);
+  const draftAttachmentsHelper = createDraftAttachmentHelper({
+    owner,
+    userBase: vmOpts?.userBase,
+    mediaStore,
+    resolveFile,
+  });
 
   async function resolveRequestedWorkspace(rawWs, { strictVm = false } = {}) {
     if (!rawWs || typeof rawWs !== "object") return { mode: "none" };
@@ -256,7 +263,7 @@ export async function handleSessionRoutes({
     );
     sendJson(res, 200, {
       sessions: sessions.map(s => ({ ...s, parentKey: parents.get(s.key) || "" })),
-      drafts: db.getAllDraftsForOwner(owner),
+      ...draftAttachmentsHelper.buildOwnerDraftMaps(db.getAllDraftStatesForOwner(owner)),
       projects: projectsStore.listForOwner(owner).map(sanitizeProject),
       ungroupedDefaults: sanitizeDefaults(projectsStore.getUngroupedDefaults(owner)),
       projectOrder: projectsStore.getProjectOrder(owner),
@@ -317,7 +324,10 @@ export async function handleSessionRoutes({
       const messages = selfChat.getHistory(owner, { resolveFile });
       sendJson(res, 200, {
         messages,
-        draftText: db.getDraft(owner, key),
+        ...(() => {
+          const d = db.getDraftState(owner, key);
+          return { draftText: d.text, draftAttachments: draftAttachmentsHelper.hydrateList(d.attachments) };
+        })(),
         pendingQuestion: null,
         workspace: { mode: "none" },
         hasActiveRun: false,
@@ -354,6 +364,7 @@ export async function handleSessionRoutes({
         legacySnippet: legData.session.legacySnippet,
         capabilities: LEGACY_CAPABILITIES,
         draftText: "",
+        draftAttachments: [],
         pendingQuestion: null,
         workspace: legData.session.workspace,
         hasActiveRun: false,
@@ -391,7 +402,10 @@ export async function handleSessionRoutes({
     sendJson(res, 200, {
       messages,
       queued: chatOrchestrator.queuedTurns.list(sess.key, owner),
-      draftText: db.getDraft(owner, sess.key),
+      ...(() => {
+        const d = db.getDraftState(owner, sess.key);
+        return { draftText: d.text, draftAttachments: draftAttachmentsHelper.hydrateList(d.attachments) };
+      })(),
       capabilities: sess.capabilities,
       pendingQuestion: live?.pendingQuestion || null,
       workspace: sanitizeWs(sess.workspace),
@@ -414,20 +428,37 @@ export async function handleSessionRoutes({
     const body = await readJsonBody(req);
     const key = String(body.sessionKey || "").trim();
     if (!key || isLegacySessionKey(key)) {
-      sendJson(res, 200, { ok: true, draftText: "" });
+      sendJson(res, 200, { ok: true, draftText: "", draftAttachments: [] });
       return true;
     }
     if (!isSelfChatKeyForOwner(key, owner) && !db.getSession(key, owner)) {
       sendJson(res, 404, { error: "Диалог не найден" });
       return true;
     }
-    const saved = db.setDraft(owner, key, body.draftText ?? "");
+    const prevDraft = db.getDraftState(owner, key);
+    const hasText = body.draftText !== undefined;
+    const hasAtts = body.draftAttachments !== undefined;
+    const resolvedAtts = hasAtts
+      ? draftAttachmentsHelper.resolveList(body.draftAttachments, {
+          fallbackStored: prevDraft.attachments,
+          allowAbsPath: false,
+        })
+      : null;
+    const savedState = db.setDraftState(owner, key, {
+      ...(hasText ? { text: body.draftText ?? "" } : {}),
+      ...(resolvedAtts ? { attachments: resolvedAtts.stored } : {}),
+    });
+    const saved = savedState.text;
+    const savedAttachments = resolvedAtts
+      ? resolvedAtts.client
+      : draftAttachmentsHelper.hydrateList(savedState.attachments);
     eventBus.broadcast(owner, "draft", {
       sessionKey: key,
       draftText: saved,
+      draftAttachments: savedAttachments,
       clientId: String(body.clientId || ""),
     });
-    sendJson(res, 200, { ok: true, draftText: saved });
+    sendJson(res, 200, { ok: true, draftText: saved, draftAttachments: savedAttachments });
     return true;
   }
 
@@ -455,7 +486,9 @@ export async function handleSessionRoutes({
     const attachments = (Array.isArray(body.attachments) ? body.attachments : []).map(a => {
       if (typeof a?.relPath === "string" && a.relPath) return { relPath: a.relPath, name: a.name, mime: a.mime };
       if (a?.absPath && !isSelfChatKeyForOwner(key, owner)) return { absPath: a.absPath, name: a.name, mime: a.mime };
-      const file = mediaStore.getForOwner(a?.token, owner);
+      const file =
+        mediaStore.getForOwner(a?.token, owner) ||
+        draftAttachmentsHelper.resolveFallbackToken(a?.token, db.getDraftState(owner, key).attachments);
       if (!file) throw Object.assign(new Error("вложение недоступно"), { status: 400 });
       return { absPath: file.realPath, name: file.name, mime: file.mime };
     });
@@ -472,7 +505,13 @@ export async function handleSessionRoutes({
         resolveFile,
       });
       if (body.clearDraft !== false) {
-        db.setDraft(owner, key, "");
+        db.clearDraft(owner, key);
+      eventBus.broadcast(owner, "draft", {
+        sessionKey: key,
+        draftText: "",
+        draftAttachments: [],
+        clientId: typeof body.clientId === "string" ? body.clientId.trim().slice(0, 64) : "",
+      });
       }
       eventBus.broadcast(owner, "selfchat", {
         sessionKey: selfChatKeyForOwner(owner),
@@ -505,7 +544,13 @@ export async function handleSessionRoutes({
       origin: { source: "web" },
     });
     if (body.clearDraft !== false) {
-      db.setDraft(owner, key, "");
+      db.clearDraft(owner, key);
+      eventBus.broadcast(owner, "draft", {
+        sessionKey: key,
+        draftText: "",
+        draftAttachments: [],
+        clientId: typeof body.clientId === "string" ? body.clientId.trim().slice(0, 64) : "",
+      });
     }
 
     if (started.queued && body.interruptRunId && !chatOrchestrator.isDraining?.()) {
@@ -682,13 +727,18 @@ export async function handleSessionRoutes({
       entryId: String(body.entryId || ""),
       title: body.title || "",
     });
-    if (forked.editorText) {
-      db.setDraft(owner, forked.session.key, forked.editorText);
+    const forkAtts = draftAttachmentsHelper.resolveList(forked.editorFiles || [], { allowAbsPath: true });
+    if (forked.editorText || forkAtts.stored.length) {
+      db.setDraftState(owner, forked.session.key, {
+        text: forked.editorText || "",
+        attachments: forkAtts.stored,
+      });
     }
     sendJson(res, 200, {
       ok: true,
       session: await enrichSessionWithModels(forked.session),
       editorText: forked.editorText,
+      editorAttachments: forkAtts.client,
     });
     return true;
   }
@@ -700,10 +750,27 @@ export async function handleSessionRoutes({
     const rewound = await chatOrchestrator.rewindSession(key, owner, {
       entryId: String(body.entryId || ""),
     });
+    let rewoundAttachments = [];
     if (rewound.editorText !== undefined) {
-      db.setDraft(owner, key, rewound.editorText || "");
+      const existingDraft = db.getDraftState(owner, key);
+      const mergedAtts = draftAttachmentsHelper.mergeLists(
+        rewound.editorFiles || [],
+        existingDraft.attachments || [],
+        { allowAbsPath: true }
+      );
+      rewoundAttachments = mergedAtts.client;
+      const savedRewindDraft = db.setDraftState(owner, key, {
+        text: rewound.editorText || "",
+        attachments: mergedAtts.stored,
+      });
+      eventBus.broadcast(owner, "draft", {
+        sessionKey: key,
+        draftText: savedRewindDraft.text,
+        draftAttachments: rewoundAttachments,
+        clientId: typeof body.clientId === "string" ? body.clientId.trim().slice(0, 64) : "",
+      });
     }
-    sendJson(res, 200, { ok: true, editorText: rewound.editorText });
+    sendJson(res, 200, { ok: true, editorText: rewound.editorText, editorAttachments: rewoundAttachments });
     return true;
   }
 

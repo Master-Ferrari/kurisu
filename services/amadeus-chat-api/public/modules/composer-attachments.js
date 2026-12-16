@@ -515,3 +515,137 @@ export function buildComposerAttachmentItems({
     items: cardItems,
   };
 }
+
+export function attachmentIdentityKey(att) {
+  if (!att || typeof att !== 'object') return '';
+  const rel = typeof att.relPath === 'string' ? att.relPath.trim() : '';
+  if (rel) return `rel:${rel}`;
+  const tok = typeof att.token === 'string' ? att.token.trim() : '';
+  if (tok) return `tok:${tok}`;
+  const id = typeof att.id === 'string' ? att.id.trim() : '';
+  if (id) return `id:${id}`;
+  return '';
+}
+
+export function normalizeDraftAttachment(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const relPath = typeof raw.relPath === 'string' ? raw.relPath.trim() : '';
+  const token = typeof raw.token === 'string' ? raw.token.trim() : '';
+  if (!relPath && !token) return null;
+  const name = String(raw.name || relPath.split('/').pop() || 'файл').trim() || 'файл';
+  const mime = String(raw.mime || '').trim();
+  const kind = raw.kind || inferAttachmentKind(name, mime);
+  const id =
+    (typeof raw.id === 'string' && raw.id.trim()) ||
+    (token ? `att_${token.slice(0, 12)}` : `att_${hashSeed(relPath).toString(36)}`);
+  const url = String(raw.url || (token ? `/app/api/media/${token}` : '')).trim();
+  const downloadUrl = String(raw.downloadUrl || (token ? `/app/api/media/${token}?download=1` : url)).trim();
+  return {
+    id,
+    name,
+    size: Number.isFinite(Number(raw.size)) && Number(raw.size) > 0 ? Number(raw.size) : 0,
+    mime,
+    kind,
+    relPath,
+    token,
+    url,
+    downloadUrl,
+    previewUrl: typeof raw.previewUrl === 'string' ? raw.previewUrl : '',
+    thumbUrl: typeof raw.thumbUrl === 'string' ? raw.thumbUrl : '',
+    textSnippet: Array.isArray(raw.textSnippet) ? raw.textSnippet : [],
+    abortController: null,
+    status: 'ready',
+    progress: 100,
+    error: '',
+  };
+}
+
+export function normalizeDraftAttachments(list) {
+  if (!Array.isArray(list) || !list.length) return [];
+  const out = [];
+  const seen = new Set();
+  for (const raw of list) {
+    const norm = normalizeDraftAttachment(raw);
+    if (!norm) continue;
+    const key = attachmentIdentityKey(norm);
+    if (key && seen.has(key)) continue;
+    if (key) seen.add(key);
+    out.push(norm);
+  }
+  return out;
+}
+
+export function serializeDraftAttachments(list) {
+  if (!Array.isArray(list) || !list.length) return [];
+  const out = [];
+  const seen = new Set();
+  for (const a of list) {
+    if (!a || typeof a !== 'object') continue;
+    if (a.status === 'uploading' || a.status === 'error') continue;
+    const relPath = typeof a.relPath === 'string' ? a.relPath.trim() : '';
+    const token = typeof a.token === 'string' ? a.token.trim() : '';
+    if (!relPath && !token) continue;
+    const key = relPath ? `rel:${relPath}` : `tok:${token}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      id: typeof a.id === 'string' ? a.id.trim() : '',
+      relPath,
+      token,
+      name: String(a.name || ''),
+      mime: String(a.mime || ''),
+    });
+  }
+  return out;
+}
+
+export function draftStateSignature(text, attachments) {
+  const refs = serializeDraftAttachments(attachments).map(
+    (a) => `${a.relPath}|${a.token}|${a.name}|${a.mime}`
+  );
+  return JSON.stringify([String(text ?? ''), refs]);
+}
+
+export function mergePendingAttachmentsWithDraft(currentPending = [], draftReady = []) {
+  const existingByKey = new Map();
+  const inFlight = [];
+  for (const item of Array.isArray(currentPending) ? currentPending : []) {
+    if (!item || typeof item !== 'object') continue;
+    if (item.status === 'uploading' || item.status === 'error') {
+      inFlight.push(item);
+      continue;
+    }
+    const key = attachmentIdentityKey(item);
+    if (key && !existingByKey.has(key)) existingByKey.set(key, item);
+  }
+
+  const next = [];
+  const seen = new Set();
+  for (const raw of normalizeDraftAttachments(draftReady)) {
+    const key = attachmentIdentityKey(raw);
+    if (key && seen.has(key)) continue;
+    if (key) seen.add(key);
+    const prev = key ? existingByKey.get(key) : null;
+    if (prev) {
+      next.push({
+        ...prev,
+        name: raw.name || prev.name,
+        size: raw.size || prev.size,
+        mime: raw.mime || prev.mime,
+        kind: raw.kind || prev.kind,
+        relPath: raw.relPath || prev.relPath,
+        token: raw.token || prev.token,
+        url: raw.url || prev.url,
+        downloadUrl: raw.downloadUrl || prev.downloadUrl,
+        status: 'ready',
+        progress: 100,
+        error: '',
+      });
+    } else {
+      next.push(raw);
+    }
+  }
+
+  for (const item of inFlight) next.push(item);
+  return next;
+}

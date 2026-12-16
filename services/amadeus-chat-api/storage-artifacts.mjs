@@ -354,6 +354,7 @@ export function createStorageArtifactsService({
         absPath,
         relPath,
         dirRel,
+        token: media?.token || "",
         url: media?.url || "",
         downloadUrl: media?.downloadUrl || "",
       },

@@ -184,6 +184,7 @@ export function createAmadeusDb({ dbPath }) {
       owner TEXT NOT NULL,
       session_key TEXT NOT NULL,
       draft_text TEXT NOT NULL DEFAULT '',
+      attachments_json TEXT NOT NULL DEFAULT '[]',
       updated_at INTEGER NOT NULL,
       PRIMARY KEY (owner, session_key)
     ) STRICT;
@@ -308,6 +309,10 @@ export function createAmadeusDb({ dbPath }) {
 
   if (!db.prepare("PRAGMA table_info(sessions)").all().some(column => column.name === "mcps_json")) {
     db.exec("ALTER TABLE sessions ADD COLUMN mcps_json TEXT NOT NULL DEFAULT '[]'");
+  }
+
+  if (!db.prepare("PRAGMA table_info(session_drafts)").all().some(column => column.name === "attachments_json")) {
+    db.exec("ALTER TABLE session_drafts ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'");
   }
 
   if (!db.prepare("PRAGMA table_info(user_prefs)").all().some(column => column.name === "prompt_templates_json")) {
@@ -1120,6 +1125,10 @@ export function createAmadeusDb({ dbPath }) {
 
     return {
       editorText: targetRow.role === "user" ? String(targetRow.text || "") : "",
+      editorFiles:
+        targetRow.role === "user"
+          ? safeJsonParse(targetRow.files_json, []).filter((f) => f && typeof f === "object")
+          : [],
       removedEntryIds,
       beforeTurnId,
       tgMessagesToDelete: tgRows.map((r) => ({
@@ -1196,6 +1205,9 @@ export function createAmadeusDb({ dbPath }) {
 
     return {
       editorText: isUserTarget ? String(targetRow.text || "") : "",
+      editorFiles: isUserTarget
+        ? safeJsonParse(targetRow.files_json, []).filter((f) => f && typeof f === "object")
+        : [],
       lastTurnId,
       copiedCount: prefixRows.length,
     };
@@ -1449,6 +1461,95 @@ export function createAmadeusDb({ dbPath }) {
     };
   }
 
+  function normalizeStoredDraftAttachments(rawList) {
+    if (!Array.isArray(rawList)) return [];
+    const out = [];
+    const seen = new Set();
+    for (const item of rawList) {
+      if (!item || typeof item !== "object") continue;
+      const absPath = typeof item.absPath === "string" ? item.absPath.trim() : "";
+      const relPath = typeof item.relPath === "string" ? item.relPath.trim() : "";
+      if (!absPath && !relPath) continue;
+      const dedupeKey = absPath || relPath;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      out.push({
+        id: typeof item.id === "string" ? item.id.trim().slice(0, 80) : "",
+        absPath: absPath.slice(0, 1024),
+        relPath: relPath.slice(0, 512),
+        name: typeof item.name === "string" ? item.name.trim().slice(0, 260) : "",
+        mime: typeof item.mime === "string" ? item.mime.trim().slice(0, 120) : "",
+        kind: typeof item.kind === "string" ? item.kind.trim().slice(0, 32) : "",
+        size: Number.isFinite(Number(item.size)) && Number(item.size) > 0 ? Math.floor(Number(item.size)) : 0,
+      });
+      if (out.length >= 64) break;
+    }
+    return out;
+  }
+
+  function getDraftState(owner, sessionKey) {
+    if (!owner || !sessionKey) return { text: "", attachments: [] };
+    const row = db
+      .prepare("SELECT draft_text, attachments_json FROM session_drafts WHERE owner = ? AND session_key = ?")
+      .get(String(owner), String(sessionKey));
+    const text = row?.draft_text ? String(row.draft_text) : "";
+    const attachments = normalizeStoredDraftAttachments(safeJsonParse(row?.attachments_json, []));
+    return { text, attachments };
+  }
+
+  function getAllDraftStatesForOwner(owner) {
+    const ownerStr = String(owner || "");
+    if (!isValidOwner(ownerStr)) return {};
+    const rows = db
+      .prepare("SELECT session_key, draft_text, attachments_json FROM session_drafts WHERE owner = ?")
+      .all(ownerStr);
+    const out = {};
+    for (const r of rows) {
+      const text = r.draft_text ? String(r.draft_text) : "";
+      const attachments = normalizeStoredDraftAttachments(safeJsonParse(r.attachments_json, []));
+      if (text || attachments.length) {
+        out[r.session_key] = { text, attachments };
+      }
+    }
+    return out;
+  }
+
+  function setDraftState(owner, sessionKey, { text, attachments } = {}) {
+    const ownerStr = String(owner || "");
+    const keyStr = String(sessionKey || "").trim();
+    if (!isValidOwner(ownerStr) || !keyStr) return { text: "", attachments: [] };
+    const prev = text === undefined || attachments === undefined ? getDraftState(ownerStr, keyStr) : null;
+    const nextText = text === undefined ? prev.text : String(text ?? "").slice(0, 65_536);
+    const nextAttachments =
+      attachments === undefined ? prev.attachments : normalizeStoredDraftAttachments(attachments);
+    if (!nextText && !nextAttachments.length) {
+      db.prepare("DELETE FROM session_drafts WHERE owner = ? AND session_key = ?").run(
+        ownerStr,
+        keyStr
+      );
+      return { text: "", attachments: [] };
+    }
+    db.prepare(`
+      INSERT INTO session_drafts (owner, session_key, draft_text, attachments_json, updated_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(owner, session_key) DO UPDATE SET
+        draft_text = excluded.draft_text,
+        attachments_json = excluded.attachments_json,
+        updated_at = excluded.updated_at
+    `).run(ownerStr, keyStr, nextText, JSON.stringify(nextAttachments), Date.now());
+    return { text: nextText, attachments: nextAttachments };
+  }
+
+  function clearDraft(owner, sessionKey) {
+    const ownerStr = String(owner || "");
+    const keyStr = String(sessionKey || "").trim();
+    if (!isValidOwner(ownerStr) || !keyStr) return;
+    db.prepare("DELETE FROM session_drafts WHERE owner = ? AND session_key = ?").run(
+      ownerStr,
+      keyStr
+    );
+  }
+
   function getDraft(owner, sessionKey) {
     if (!owner || !sessionKey) return "";
     const row = db
@@ -1475,7 +1576,7 @@ export function createAmadeusDb({ dbPath }) {
     const keyStr = String(sessionKey || "").trim();
     if (!isValidOwner(ownerStr) || !keyStr) return "";
     const text = String(draftText ?? "").slice(0, 65_536);
-    if (!text) {
+    if (!text && !getDraftState(ownerStr, keyStr).attachments.length) {
       db.prepare("DELETE FROM session_drafts WHERE owner = ? AND session_key = ?").run(
         ownerStr,
         keyStr
@@ -2238,6 +2339,10 @@ export function createAmadeusDb({ dbPath }) {
     searchDialogs,
     getOwnerUsageStats,
     getDraft,
+    getDraftState,
+    getAllDraftStatesForOwner,
+    setDraftState,
+    clearDraft,
     getAllDraftsForOwner,
     setDraft,
     getLegacyOverridesMap,
