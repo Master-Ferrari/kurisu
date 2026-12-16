@@ -334,6 +334,9 @@ test("admin tabs keep engine grants out of Core and support node-only managers",
     assert.ok(flatNodeAdmin.some(i => i.id === "default-grant-codex"));
     assert.ok(flatNodeAdmin.some(i => i.id === "default-grant-agy"));
     assert.ok(flatNodeAdmin.some(i => i.id === "u-open-a"));
+    assert.equal(flatNodeAdmin.find(i => i.id === "cfg-name-val")?.text, "nd1");
+    assert.equal(flatNodeAdmin.find(i => i.id === "node-name-edit")?.text, "[изменить]");
+    assert.ok(!flatNodeAdmin.some(i => i.id === "node-name"));
     if (cols >= 60) {
       assert.equal(flatNodeAdmin.find(i => i.id === "th-user").x, flatCore.find(i => i.id === "th-user").x);
       assert.equal(flatNodeAdmin.find(i => i.id === "th-id").x, flatCore.find(i => i.id === "th-id").x);
@@ -366,6 +369,21 @@ test("admin tabs keep engine grants out of Core and support node-only managers",
     assert.ok(items.find(i => i.id === "scroll-users").items.some(i => i.id === "grant-agy-b"));
     items.find(i => i.id === "limit-codex").onActivate();
     assert.ok(buildMainItems().at(-1).items.some(i => i.id === "limit-save"));
+    state.modal = null;
+    items.find(i => i.id === "node-name-edit").onActivate();
+    const renameModal = buildMainItems().at(-1);
+    assert.ok(renameModal.items.some(i => i.id === "node-rename-input"));
+    assert.ok(renameModal.items.some(i => i.id === "nr-save" && i.disabled));
+    assert.ok(!renameModal.items.some(i => i.id === "nr-reset"));
+    renameModal.items.find(i => i.id === "node-rename-input").onInput("cat");
+    assert.ok(buildMainItems().at(-1).items.some(i => i.id === "nr-save" && !i.disabled));
+    state.panel.node = { ...state.panel.node, name: "cat" };
+    state.modal = null;
+    const namedItems = buildMainItems();
+    assert.equal(namedItems.find(i => i.id === "cfg-name-val")?.text, "cat");
+    namedItems.find(i => i.id === "node-name-edit").onActivate();
+    assert.ok(buildMainItems().at(-1).items.some(i => i.id === "nr-reset"));
+    state.modal = null;
   }
   // Overflowing tabs produce a horizontal scroll strip on the main island top border with edge buttons
   const manyNodes = Array.from({ length: 14 }, (_, idx) => ({ id: "nd" + (idx + 1), owner: "a", online: true, engines: ["agy"] }));

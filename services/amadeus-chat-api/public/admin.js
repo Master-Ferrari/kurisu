@@ -975,6 +975,64 @@ function limitModal(m) {
     label: 'параллельные агенты', items, onDismiss: close };
 }
 
+function nodeRenameModal(m) {
+  const node = m.panel?.node;
+  const w = nodeWindowWidth(46);
+  const h = 10;
+  const close = () => { state.modal = null; draw(); };
+  const save = async reset => {
+    if (m.panel !== state.panel || m.panel.busy) return;
+    const nextName = reset ? null : String(m.value || '').trim();
+    if (!reset && !/^(?:[a-zA-Z]{3}|[а-яА-ЯёЁ]{3})$/.test(nextName)) {
+      m.error = 'три буквы, один алфавит';
+      draw();
+      return;
+    }
+    m.error = '';
+    if (await changeAccess(m.panel, { action: 'rename', name: nextName }) && state.modal === m) close();
+  };
+  const currentVal = String(m.value ?? '');
+  const trimmed = currentVal.trim().toLowerCase();
+  const saveDisabled = m.panel.busy || !trimmed || trimmed === (node?.name || '');
+  const items = [
+    { id: 'nr-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'имя ноды · ' + (node?.id || ''), color: PALETTE.muted },
+    modalCloseBtn('nr-close', w),
+    caption('nr-hint', 2, 1, w - 4, 'три буквы, один алфавит'),
+    caption('nr-lbl', 2, 3, w - 11, 'короткое имя', PALETTE.foreground),
+    {
+      id: 'node-rename-input',
+      type: 'input',
+      x: w - 8,
+      y: 3,
+      width: 5,
+      maxLength: 3,
+      label: 'имя ноды',
+      placeholder: node?.id || '···',
+      value: currentVal,
+      disabled: m.panel.busy,
+      onInput: value => { m.value = value; m.error = ''; draw(); },
+      onSubmit: () => save(false),
+    },
+    caption('nr-error', 2, 5, w - 4, m.error || '', PALETTE.amber),
+    action('nr-save', w - 13, 7, '[сохранить]', () => save(false), { disabled: saveDisabled, color: PALETTE.positive }),
+  ];
+  if (node?.name) {
+    items.push(action('nr-reset', 2, 7, '[сбросить]', () => save(true), { disabled: m.panel.busy, label: 'вернуть ' + node.id }));
+  }
+  return {
+    id: 'modal-overlay',
+    type: 'overlay',
+    scrimTopRows: 0,
+    width: w,
+    height: h,
+    x: Math.floor((state.cols - w) / 2),
+    y: Math.floor((state.rows - h) / 2),
+    label: 'имя ноды',
+    items,
+    onDismiss: close,
+  };
+}
+
 async function changeAccess(m, change) {
   if (m.busy || state.panel !== m) return;
   m.busy = true;
@@ -1002,7 +1060,8 @@ async function changeAccess(m, change) {
     if (state.panel !== m) return;
     if (err.status === 403) { state.panel = state.modal = null; await loadUsers(); }
     else if (change.action === 'rename') {
-      m.nameError = err.message;
+      if (state.modal?.kind === 'node-rename') state.modal.error = err.message;
+      else m.nameError = err.message;
       return;
     }
     if (state.modal?.kind === 'limit') state.modal.error = err.message;
@@ -1245,6 +1304,7 @@ function buildModalOverlay() {
   if (m.kind === 'user-note' && m.user) return userNoteModal(m);
   if (m.kind === 'core-defaults') return coreDefaultsModal(m);
   if (m.kind === 'limit') return limitModal(m);
+  if (m.kind === 'node-rename') return nodeRenameModal(m);
   if (m.kind === 'node-owners') return nodeOwnersModal(m);
   if (m.kind === 'nodes') return nodeModal(m);
   if (m.kind === 'issued-token' && m.token) {
@@ -2458,38 +2518,25 @@ function buildSettingsIsland(items, x, y, w, h, refresh, plotRows = 5) {
   }
 
   if (node.mine) {
-    const value = m.draftName ?? node.name ?? '';
-    const save = () => changeAccess(m, { action: 'rename', name: m.draftName ?? node.name ?? '' });
-    const saveText = w < 44 ? '[ок]' : '[сохранить]';
-    const saveX = ix + 9;
+    const displayName = node.name || node.id;
+    const nameW = textWidth(displayName);
+    const editText = '[изменить]';
+    const editX = ix + 4 + nameW + 1;
     items.push(
       caption('cfg-name-lbl', ix, settingsY, 3, 'имя'),
-      {
-        id: 'node-name',
-        type: 'input',
-        x: ix + 4,
-        y: settingsY,
-        width: 4,
-        value,
-        maxLength: 3,
-        label: 'имя ноды',
-        placeholder: '···',
-        disabled: m.busy,
-        onSubmit: save,
-        onInput: v => { m.draftName = v; m.nameSaved = false; m.nameError = ''; draw(); },
-      },
-      action('name-save', saveX, settingsY, saveText, save, {
-        color: PALETTE.positive,
-        disabled: m.busy || !value || value === node.name,
-      }),
+      caption('cfg-name-val', ix + 4, settingsY, nameW, displayName, PALETTE.foreground),
+      action('node-name-edit', editX, settingsY, editText, () => {
+        state.modal = {
+          kind: 'node-rename',
+          panel: m,
+          value: node.name || '',
+          error: '',
+        };
+        draw();
+        if (typeof setTimeout === 'function') setTimeout(() => frame.focus?.('node-rename-input'), 0);
+      }, { disabled: m.busy, label: 'изменить имя ноды' }),
     );
-    let leftUsed = saveX + textWidth(saveText);
-    if (node.name && leftUsed + 8 <= x + w - 2) {
-      items.push(action('name-reset', leftUsed + 1, settingsY, '[сброс]',
-        () => changeAccess(m, { action: 'rename', name: null }),
-        { disabled: m.busy, label: 'вернуть ' + node.id }));
-      leftUsed += 8;
-    }
+    const leftUsed = editX + textWidth(editText);
     const delFull = (node.delegated ? '[● ' : '[○ ') + 'управление админами]';
     const delShort = (node.delegated ? '[● ' : '[○ ') + 'админы]';
     const delText = leftUsed + 2 + textWidth(delFull) <= x + w - 2 ? delFull : delShort;
