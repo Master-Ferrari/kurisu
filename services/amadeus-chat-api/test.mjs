@@ -66,6 +66,7 @@ import { paneDropGeometry } from "./public/modules/pane-drag.js";
 import { PaneHistory } from "./public/modules/pane-history.js";
 import { textWidth } from "./public/framemono/grid.js";
 import {
+  formatElapsedCompact,
   formatHeaderContext,
   formatNotificationTitle,
   headerContextColor,
@@ -84,6 +85,32 @@ import { createTurnFeedback, emojiForTool } from "./telegram-feedback.mjs";
 const INTERNAL_KEY = "k".repeat(48);
 const ADMIN_OWNER = "332387588";
 const USER_OWNER = "187882872";
+
+test("formatElapsedCompact keeps a fixed 5-char width with seconds up to 59m59", () => {
+  const base = 1_700_000_000_000;
+  const cases = [
+    [0, "0м00с"],
+    [5, "0м05с"],
+    [59, "0м59с"],
+    [60, "1м00с"],
+    [599, "9м59с"],
+    [600, "10м00"],
+    [12 * 60 + 34, "12м34"],
+    [59 * 60 + 59, "59м59"],
+    [60 * 60, "1ч00м"],
+    [9 * 3600 + 59 * 60 + 59, "9ч59м"],
+    [10 * 3600, "10ч00"],
+    [99 * 3600 + 59 * 60, "99ч59"],
+    [100 * 3600, "4д04ч"],
+    [10 * 86400 + 2 * 3600, "10д02"],
+  ];
+  assert.equal(formatElapsedCompact(0, base), "");
+  for (const [sec, expected] of cases) {
+    const actual = formatElapsedCompact(base, base + sec * 1000);
+    assert.equal(actual, expected);
+    assert.equal(actual.length, 5);
+  }
+});
 
 test("model menus mark the resolved selection and preserve explicit choices", async () => {
   const { modelPicker, preferredModelId } = await import("./public/modules/model-selection.js");

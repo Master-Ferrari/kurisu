@@ -72,12 +72,18 @@ export function formatElapsedCompact(startedAt, finishedAt = 0) {
   if (!s) return '';
   const end = Number(finishedAt || 0) || Date.now();
   const sec = Math.max(0, Math.floor((end - s) / 1000));
-  if (sec < 60) return `${sec}с`;
   const m = Math.floor(sec / 60);
-  if (m < 10) return `${m}м${String(sec % 60).padStart(2, '0')}с`;
-  if (m < 60) return `${m}м`;
+  const remSec = String(sec % 60).padStart(2, '0');
+  if (m < 10) return `${m}м${remSec}с`;
+  if (m < 60) return `${m}м${remSec}`;
   const h = Math.floor(m / 60);
-  return `${h}ч${String(m % 60).padStart(2, '0')}м`;
+  const remMin = String(m % 60).padStart(2, '0');
+  if (h < 10) return `${h}ч${remMin}м`;
+  if (h < 100) return `${h}ч${remMin}`;
+  const d = Math.floor(h / 24);
+  const remHr = String(h % 24).padStart(2, '0');
+  if (d < 10) return `${d}д${remHr}ч`;
+  return `${Math.min(99, d)}д${remHr}`;
 }
 
 export function formatTokensShort(n) {
