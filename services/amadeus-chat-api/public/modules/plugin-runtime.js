@@ -2,10 +2,10 @@
 // Each device stores its own installed JS modules in IndexedDB (with localStorage fallback)
 // and runs them directly via native ES module dynamic import().
 
-import { runIsolated } from './plugin-isolated.js?v=sidebar1';
+import { runIsolated } from './plugin-isolated.js?v=llm1';
 import { attachPluginSidebarRows } from './sidebar-navigation.js';
 import { createPluginMcp } from './plugin-mcp.js?v=2.6.0-native1';
-import { pluginServices } from './plugin-services.js?v=manifest1';
+import { pluginServices } from './plugin-services.js?v=llm1';
 import {
   checkPluginRequirements,
   detectClientEnv,
@@ -13,7 +13,7 @@ import {
   needsReapproval,
   parsePluginManifest,
   serializeManifestMeta,
-} from './plugin-manifest.js?v=manifest1';
+} from './plugin-manifest.js?v=llm1';
 
 const INDEX_STORAGE_KEY = 'amadeus.devicePlugins.v2';
 const CODE_FALLBACK_PREFIX = 'amadeus.devicePluginCode.v2.';
@@ -521,6 +521,7 @@ export function createPluginRuntime(host) {
       },
       addEventListener(target, type, listener, options) {
         if (!target?.addEventListener) return () => {};
+        if (type === 'amadeus:open-plugin-settings') rec.hasSettings = true;
         target.addEventListener(type, listener, options);
         const off = () => target.removeEventListener(type, listener, options);
         rec.cleanups.add(off);
@@ -754,6 +755,7 @@ export function createPluginRuntime(host) {
         localDraft: Boolean(item.localDraft),
         authorName: item.authorName || '',
         sha256: item.sha256 || '',
+        createdAt: Number(item.createdAt || item.updatedAt || 0),
         updatedAt: Number(item.updatedAt || 0),
         enabled: item.enabled !== false,
       });

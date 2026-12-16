@@ -5,6 +5,21 @@ function bootstrap() {
   const listeners = new Map();
   const servers = new Map();
   const sidebarHandlers = new Map();
+  const llmStreams = new Map();
+  async function runWithLlmSignal(reqId, signal, fn) {
+    if (signal?.aborted) {
+      const err = new Error('запрос отменён');
+      err.name = 'AbortError';
+      throw err;
+    }
+    const onAbort = () => { void rpc('llm.abort', reqId).catch(() => {}); };
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+    try {
+      return await fn();
+    } finally {
+      signal?.removeEventListener?.('abort', onAbort);
+    }
+  }
   function serializeSidebarSpec(spec) {
     if (typeof spec === 'function') {
       throw new TypeError('в изолированном плагине amadeus.sidebar.setRow принимает объект или массив кнопок');
@@ -120,13 +135,29 @@ function bootstrap() {
       if (typeof fn === 'function') {
         Promise.resolve().then(() => fn()).catch(err => console.error('[amadeus plugin sidebar]', err));
       }
+    } else if (data.llmStream) {
+      const sub = llmStreams.get(data.llmStream);
+      if (sub && data.event) {
+        try {
+          sub.onEvent?.(data.event);
+          if (data.event.type === 'delta') sub.onDelta?.(data.event);
+        } catch (err) {
+          console.error('[amadeus plugin llm stream]', err);
+        }
+      }
     } else if (data.change) {
       for (const fn of listeners.get(data.change)) fn();
     } else if (data.n) {
       const request = pending.get(data.n);
       pending.delete(data.n);
-      if (data.error) request?.reject(new Error(data.error));
-      else request?.resolve(data.value);
+      if (data.error) {
+        const err = new Error(data.error);
+        if (data.status !== undefined) err.status = data.status;
+        if (data.data !== undefined) err.data = data.data;
+        request?.reject(err);
+      } else {
+        request?.resolve(data.value);
+      }
     } else {
       try {
         if (self.origin !== 'null') throw new Error('нет изолированного окружения');
@@ -170,6 +201,34 @@ function bootstrap() {
             send: (key, text) => rpc('dialogs.send', key, text),
           },
           limits: { get: source => rpc('limits.get', source) },
+          llm: Object.freeze({
+            models(options = {}) {
+              const { signal, ...rest } = options && typeof options === 'object' ? options : {};
+              const reqId = ++next;
+              return runWithLlmSignal(reqId, signal, () => rpc('llm.models', reqId, rest));
+            },
+            chat(options = {}) {
+              if (!options || typeof options !== 'object' || Array.isArray(options)) {
+                return Promise.reject(new TypeError('ожидается объект параметров llm'));
+              }
+              const { signal, onDelta, onEvent, ...rest } = options;
+              const reqId = ++next;
+              return runWithLlmSignal(reqId, signal, () => rpc('llm.chat', reqId, rest));
+            },
+            stream(options = {}, onDeltaArg = null) {
+              if (!options || typeof options !== 'object' || Array.isArray(options)) {
+                return Promise.reject(new TypeError('ожидается объект параметров llm'));
+              }
+              const { signal, onDelta, onEvent, ...rest } = options;
+              const handleDelta = typeof onDeltaArg === 'function' ? onDeltaArg : (typeof onDelta === 'function' ? onDelta : null);
+              const handleEvent = typeof onEvent === 'function' ? onEvent : null;
+              const reqId = ++next;
+              llmStreams.set(reqId, { onDelta: handleDelta, onEvent: handleEvent });
+              return runWithLlmSignal(reqId, signal, () => rpc('llm.stream', reqId, rest)).finally(() => {
+                llmStreams.delete(reqId);
+              });
+            },
+          }),
           webview: {
             available: data.views,
             async create(options) {
@@ -212,6 +271,7 @@ export function runIsolated(code, handle, cleanups) {
   const views = new Map();
   const servers = new Map();
   const calls = new Map();
+  const llmControllers = new Map();
   let nextCall = 0;
   function toolCall(server, name, args) {
     return new Promise((resolve, reject) => {
@@ -271,6 +331,55 @@ export function runIsolated(code, handle, cleanups) {
       case 'dialogs.create': return handle.dialogs.create(first);
       case 'dialogs.send': return handle.dialogs.send(first, second);
       case 'limits.get': return handle.limits.get(first);
+      case 'llm.abort': {
+        const ctrl = llmControllers.get(first);
+        if (ctrl) {
+          llmControllers.delete(first);
+          ctrl.abort();
+        }
+        return;
+      }
+      case 'llm.models': {
+        const hasId = Number.isSafeInteger(first);
+        const opts = hasId ? second : first;
+        const ctrl = new AbortController();
+        if (hasId) llmControllers.set(first, ctrl);
+        try {
+          return await handle.llm.models({ ...(opts && typeof opts === 'object' ? opts : {}), signal: ctrl.signal });
+        } finally {
+          if (hasId) llmControllers.delete(first);
+        }
+      }
+      case 'llm.chat': {
+        const hasId = Number.isSafeInteger(first);
+        const opts = hasId ? second : first;
+        const ctrl = new AbortController();
+        if (hasId) llmControllers.set(first, ctrl);
+        try {
+          return await handle.llm.chat({ ...(opts && typeof opts === 'object' ? opts : {}), signal: ctrl.signal });
+        } finally {
+          if (hasId) llmControllers.delete(first);
+        }
+      }
+      case 'llm.stream': {
+        const hasId = Number.isSafeInteger(first);
+        const opts = hasId ? second : first;
+        const ctrl = new AbortController();
+        if (hasId) llmControllers.set(first, ctrl);
+        try {
+          return await handle.llm.stream({
+            ...(opts && typeof opts === 'object' ? opts : {}),
+            signal: ctrl.signal,
+            onEvent(event) {
+              if (!ctrl.signal.aborted && hasId) {
+                worker.postMessage({ llmStream: first, event });
+              }
+            },
+          });
+        } finally {
+          if (hasId) llmControllers.delete(first);
+        }
+      }
       case 'mcp-register': {
         if (!Number.isSafeInteger(first) || servers.has(first)) throw new Error('неверная регистрация');
         const close = await handle.mcp.register({
@@ -326,6 +435,10 @@ export function runIsolated(code, handle, cleanups) {
   return new Promise((resolve, reject) => {
     cleanups.add(() => {
       handle.sidebar?.clearRow();
+      for (const ctrl of llmControllers.values()) {
+        try { ctrl.abort(); } catch {}
+      }
+      llmControllers.clear();
       for (const finish of calls.values()) finish({ error: 'плагин отключён' });
       worker.terminate();
       reject(new Error('плагин отключён'));
@@ -340,7 +453,14 @@ export function runIsolated(code, handle, cleanups) {
         const value = await invoke(data.op, data.args);
         worker.postMessage({ n: data.n, value });
       } catch (err) {
-        worker.postMessage({ n: data.n, error: String(err) });
+        const payload = { n: data.n, error: err?.message ? String(err.message) : String(err) };
+        if (err && typeof err === 'object') {
+          if (Number.isInteger(err.status)) payload.status = err.status;
+          if (err.data && typeof err.data === 'object') {
+            try { payload.data = JSON.parse(JSON.stringify(err.data)); } catch {}
+          }
+        }
+        worker.postMessage(payload);
       }
     };
     worker.postMessage({ id: handle.id, name: handle.name, available: handle.native.available, views: handle.webview.available, url: source(code) });

@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { pluginDb, sharedPluginDb } from "../plugin-db.mjs";
+import { defaultPluginLlm } from "../plugin-llm.mjs";
 import { MAX_NATIVE_BIN_BYTES } from "../plugins-registry.mjs";
 import { readJsonBody, sendJson } from "./helpers.mjs";
 
@@ -46,6 +47,7 @@ export async function handlePluginRoutes({
   pluginMcps,
   owner,
   dbRoot,
+  pluginLlm = defaultPluginLlm,
   distRoot = "/opt/kurisu-connect/dist",
 }) {
   if (!pathname.startsWith("/app/api/plugins")) return false;
@@ -153,6 +155,85 @@ export async function handlePluginRoutes({
       sendJson(res, 200, await run(dbRoot, owner, request));
     } catch (err) {
       sendJson(res, err.status || 500, { error: err.status ? err.message : "ошибка базы плагина", usage: err.usage });
+    }
+    return true;
+  }
+
+  if (req.method === "GET" && pathname === "/app/api/plugins/llm/models") {
+    const controller = new AbortController();
+    res.once?.("close", () => controller.abort());
+    try {
+      const force = urlObj?.searchParams?.get("refresh") === "1";
+      const result = await pluginLlm.listModels({ force, signal: controller.signal });
+      if (!res.destroyed) sendJson(res, 200, { ok: true, ...result });
+    } catch (err) {
+      if (!res.destroyed) {
+        sendJson(res, err.status || 502, {
+          error: err.status ? err.message : "ошибка получения моделей llm",
+          ...(err.rateLimit ? { rateLimit: err.rateLimit } : {}),
+          ...(err.retryAfterSec !== undefined ? { retryAfterSec: err.retryAfterSec } : {}),
+          ...(err.code ? { code: err.code } : {}),
+        });
+      }
+    }
+    return true;
+  }
+
+  if (req.method === "POST" && (pathname === "/app/api/plugins/llm/chat" || pathname === "/app/api/plugins/llm/stream")) {
+    if (!/^application\/json\b/i.test(req.headers["content-type"] || "")) {
+      sendJson(res, 415, { error: "ожидается JSON" });
+      return true;
+    }
+    const controller = new AbortController();
+    res.once?.("close", () => {
+      if (!res.writableEnded) controller.abort();
+    });
+    const isStream = pathname === "/app/api/plugins/llm/stream";
+    try {
+      const body = await readJsonBody(req, 2 * 1024 * 1024);
+      if (!isStream) {
+        const result = await pluginLlm.chat(body, { signal: controller.signal });
+        if (!res.destroyed) sendJson(res, 200, { ok: true, ...result });
+        return true;
+      }
+      const stream = await pluginLlm.openStream(body, { signal: controller.signal });
+      if (res.destroyed || controller.signal.aborted) return true;
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-store",
+        Connection: "keep-alive",
+        "X-Accel-Buffering": "no",
+      });
+      res.flushHeaders?.();
+      try {
+        for await (const ev of stream.events()) {
+          if (res.destroyed || controller.signal.aborted) break;
+          res.write(`data: ${JSON.stringify(ev)}\n\n`);
+        }
+      } catch (streamErr) {
+        if (!res.destroyed && !controller.signal.aborted) {
+          res.write(
+            `data: ${JSON.stringify({
+              type: "error",
+              status: streamErr.status || 502,
+              error: streamErr.status ? streamErr.message : "ошибка потока llm",
+              ...(streamErr.rateLimit ? { rateLimit: streamErr.rateLimit } : {}),
+            })}\n\n`
+          );
+        }
+      }
+      if (!res.destroyed && !res.writableEnded) res.end();
+    } catch (err) {
+      if (!res.destroyed && !res.headersSent) {
+        sendJson(res, err.status || 502, {
+          error: err.status ? err.message : "ошибка запроса llm",
+          ...(err.rateLimit ? { rateLimit: err.rateLimit } : {}),
+          ...(err.retryAfterSec !== undefined ? { retryAfterSec: err.retryAfterSec } : {}),
+          ...(err.code ? { code: err.code } : {}),
+        });
+      } else if (!res.destroyed && !res.writableEnded) {
+        res.end();
+      }
     }
     return true;
   }

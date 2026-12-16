@@ -1,0 +1,761 @@
+// Server-side Groq LLM proxy for Amadeus plugins.
+// Keeps the Groq API key strictly on the server while exposing chat completions,
+// SSE streaming, model listing, JSON mode and tool calling to authenticated users.
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const GROQ_BASE_URL = "https://api.groq.com/openai/v1";
+const MODELS_CACHE_TTL_MS = 5 * 60 * 1000;
+const REQUEST_TIMEOUT_MS = 120_000;
+const MODELS_TIMEOUT_MS = 10_000;
+const MAX_MESSAGES = 200;
+const MAX_TOOLS = 128;
+const MAX_STOP = 4;
+const MODEL_ID_RE = /^[a-zA-Z0-9._:/-]{1,128}$/;
+
+const NON_CHAT_MODEL_RE = /(?:^|[/._-])(?:whisper|orpheus|playai-tts|tts|prompt-guard|llama-guard)(?:$|[/._-])/i;
+
+const PREFERRED_DEFAULT_MODELS = Object.freeze([
+  "openai/gpt-oss-20b",
+  "llama-3.3-70b-versatile",
+  "llama-3.1-8b-instant",
+  "qwen/qwen3.8-27b",
+  "openai/gpt-oss-120b",
+]);
+
+const VALID_ROLES = new Set(["system", "developer", "user", "assistant", "tool"]);
+const VALID_REASONING_EFFORTS = new Set(["none", "low", "medium", "high", "default"]);
+const VALID_REASONING_FORMATS = new Set(["parsed", "raw", "hidden"]);
+
+function httpError(status, message, extra = {}) {
+  const err = new Error(message);
+  err.status = status;
+  Object.assign(err, extra);
+  return err;
+}
+
+export function readGroqApiKey({ env = process.env, fsModule = fs, homeDir = os.homedir() } = {}) {
+  const envKey = String(env.GROQ_API_KEY || "").trim();
+  if (envKey) return envKey;
+  const keyPath = env.AMADEUS_GROQ_KEY_PATH || path.join(homeDir, ".config", "kurisu-stt-groq.key");
+  try {
+    return fsModule.readFileSync(keyPath, "utf8").trim();
+  } catch {
+    return "";
+  }
+}
+
+export function isChatLlmModel(model) {
+  if (!model || typeof model !== "object") return false;
+  if (model.active === false) return false;
+  const id = String(model.id || "").trim();
+  if (!id || !MODEL_ID_RE.test(id)) return false;
+  if (NON_CHAT_MODEL_RE.test(id)) return false;
+  return true;
+}
+
+function parseIntHeader(headers, name) {
+  const raw = headers?.get?.(name);
+  if (raw === null || raw === undefined || raw === "") return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : null;
+}
+
+function parseStringHeader(headers, name) {
+  const raw = headers?.get?.(name);
+  if (raw === null || raw === undefined) return null;
+  const trimmed = String(raw).trim();
+  return trimmed || null;
+}
+
+export function parseGroqRateLimitHeaders(headers) {
+  if (!headers) return null;
+  const requestsLimit = parseIntHeader(headers, "x-ratelimit-limit-requests");
+  const requestsRemaining = parseIntHeader(headers, "x-ratelimit-remaining-requests");
+  const requestsReset = parseStringHeader(headers, "x-ratelimit-reset-requests");
+  const tokensLimit = parseIntHeader(headers, "x-ratelimit-limit-tokens");
+  const tokensRemaining = parseIntHeader(headers, "x-ratelimit-remaining-tokens");
+  const tokensReset = parseStringHeader(headers, "x-ratelimit-reset-tokens");
+  const retryAfterSec = parseIntHeader(headers, "retry-after");
+  if (
+    requestsLimit === null &&
+    requestsRemaining === null &&
+    requestsReset === null &&
+    tokensLimit === null &&
+    tokensRemaining === null &&
+    tokensReset === null &&
+    retryAfterSec === null
+  ) {
+    return null;
+  }
+  return {
+    requestsLimit,
+    requestsRemaining,
+    requestsReset,
+    tokensLimit,
+    tokensRemaining,
+    tokensReset,
+    ...(retryAfterSec !== null ? { retryAfterSec } : {}),
+  };
+}
+
+function normalizeUsage(rawUsage) {
+  if (!rawUsage || typeof rawUsage !== "object") return null;
+  const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : null);
+  return {
+    promptTokens: num(rawUsage.prompt_tokens),
+    completionTokens: num(rawUsage.completion_tokens),
+    totalTokens: num(rawUsage.total_tokens),
+    ...(rawUsage.queue_time !== undefined ? { queueTime: num(rawUsage.queue_time) } : {}),
+    ...(rawUsage.prompt_time !== undefined ? { promptTime: num(rawUsage.prompt_time) } : {}),
+    ...(rawUsage.completion_time !== undefined ? { completionTime: num(rawUsage.completion_time) } : {}),
+    ...(rawUsage.total_time !== undefined ? { totalTime: num(rawUsage.total_time) } : {}),
+  };
+}
+
+function formatToolCalls(rawToolCalls) {
+  if (!Array.isArray(rawToolCalls) || !rawToolCalls.length) return [];
+  return rawToolCalls.map((tc, idx) => {
+    const fn = tc?.function && typeof tc.function === "object" ? tc.function : {};
+    const name = String(fn.name || "");
+    const rawArgs = typeof fn.arguments === "string" ? fn.arguments : JSON.stringify(fn.arguments ?? {});
+    let args = null;
+    try {
+      args = rawArgs ? JSON.parse(rawArgs) : {};
+    } catch {
+      args = null;
+    }
+    return {
+      id: String(tc?.id || `call_${idx}`),
+      type: String(tc?.type || "function"),
+      name,
+      arguments: rawArgs,
+      args,
+    };
+  });
+}
+
+function normalizeMessageContent(content) {
+  if (content === null || content === undefined) return "";
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    if (!content.length || content.length > 64) {
+      throw httpError(400, "массив частей content должен содержать от 1 до 64 элементов");
+    }
+    return content.map((part) => {
+      if (!part || typeof part !== "object") {
+        throw httpError(400, "некорректная часть content сообщения");
+      }
+      if (part.type === "text" && typeof part.text === "string") {
+        return { type: "text", text: part.text };
+      }
+      if (part.type === "image_url" && part.image_url && typeof part.image_url.url === "string") {
+        const url = part.image_url.url.trim();
+        if (!/^(?:https?:\/\/|data:image\/)/i.test(url)) {
+          throw httpError(400, "image_url должен быть http(s) или data:image/");
+        }
+        return {
+          type: "image_url",
+          image_url: {
+            url,
+            ...(typeof part.image_url.detail === "string" ? { detail: part.image_url.detail } : {}),
+          },
+        };
+      }
+      throw httpError(400, `неподдерживаемый тип части content: ${String(part.type || "")}`);
+    });
+  }
+  throw httpError(400, "поле content сообщения должно быть строкой, массивом или null");
+}
+
+function normalizeMessages(body) {
+  const out = [];
+  if (typeof body.system === "string" && body.system.trim()) {
+    out.push({ role: "system", content: body.system });
+  }
+  if (Array.isArray(body.messages)) {
+    for (const raw of body.messages) {
+      if (!raw || typeof raw !== "object") {
+        throw httpError(400, "каждое сообщение в messages должно быть объектом");
+      }
+      const role = String(raw.role || "").trim();
+      if (!VALID_ROLES.has(role)) {
+        throw httpError(400, `недопустимая роль сообщения: ${role || "(пусто)"}`);
+      }
+      const msg = { role };
+      if (raw.content === null) {
+        msg.content = null;
+      } else if (raw.content !== undefined) {
+        msg.content = normalizeMessageContent(raw.content);
+      } else if (role === "assistant" && Array.isArray(raw.tool_calls)) {
+        msg.content = null;
+      } else {
+        throw httpError(400, "сообщение должно содержать content");
+      }
+      if (typeof raw.name === "string" && raw.name.trim()) {
+        msg.name = raw.name.trim().slice(0, 64);
+      }
+      if (role === "tool") {
+        const callId = String(raw.tool_call_id || raw.toolCallId || "").trim();
+        if (!callId) throw httpError(400, "сообщение с ролью tool требует tool_call_id");
+        msg.tool_call_id = callId.slice(0, 128);
+      }
+      const rawToolCalls = raw.tool_calls ?? raw.toolCalls;
+      if (role === "assistant" && Array.isArray(rawToolCalls) && rawToolCalls.length) {
+        msg.tool_calls = rawToolCalls.map((tc, i) => {
+          if (!tc || typeof tc !== "object") throw httpError(400, "некорректный элемент tool_calls");
+          const fn = tc.function && typeof tc.function === "object"
+            ? {
+                name: String(tc.function.name || ""),
+                arguments:
+                  typeof tc.function.arguments === "string"
+                    ? tc.function.arguments
+                    : JSON.stringify(tc.function.arguments ?? {}),
+              }
+            : {
+                name: String(tc.name || ""),
+                arguments:
+                  typeof tc.arguments === "string"
+                    ? tc.arguments
+                    : JSON.stringify(tc.args ?? tc.arguments ?? {}),
+              };
+          if (!fn.name) throw httpError(400, "tool_calls требует имя функции");
+          return {
+            id: String(tc.id || `call_${i}`),
+            type: "function",
+            function: fn,
+          };
+        });
+      }
+      out.push(msg);
+    }
+  } else if (typeof body.prompt === "string" && body.prompt.trim()) {
+    out.push({ role: "user", content: body.prompt });
+  }
+  if (!out.length) {
+    throw httpError(400, "передай непустой массив messages или строку prompt");
+  }
+  if (out.length > MAX_MESSAGES) {
+    throw httpError(400, `слишком много сообщений (максимум ${MAX_MESSAGES})`);
+  }
+  return out;
+}
+
+function normalizeResponseFormat(raw) {
+  if (raw === undefined || raw === null) return undefined;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw httpError(400, "responseFormat должен быть объектом");
+  }
+  const type = String(raw.type || "").trim();
+  if (type === "text" || type === "json_object") {
+    return { type };
+  }
+  if (type === "json_schema") {
+    const spec = raw.json_schema || raw.jsonSchema;
+    if (!spec || typeof spec !== "object" || typeof spec.name !== "string" || !spec.name.trim() || !spec.schema || typeof spec.schema !== "object") {
+      throw httpError(400, "responseFormat json_schema требует json_schema: { name, schema }");
+    }
+    return {
+      type: "json_schema",
+      json_schema: {
+        name: spec.name.trim().slice(0, 64),
+        ...(typeof spec.description === "string" ? { description: spec.description } : {}),
+        schema: spec.schema,
+        ...(spec.strict !== undefined ? { strict: Boolean(spec.strict) } : {}),
+      },
+    };
+  }
+  throw httpError(400, `неподдерживаемый responseFormat.type: ${type || "(пусто)"}`);
+}
+
+function normalizeTools(rawTools) {
+  if (rawTools === undefined || rawTools === null) return undefined;
+  if (!Array.isArray(rawTools)) throw httpError(400, "tools должен быть массивом");
+  if (rawTools.length > MAX_TOOLS) throw httpError(400, `слишком много tools (максимум ${MAX_TOOLS})`);
+  if (!rawTools.length) return undefined;
+  return rawTools.map((tool) => {
+    if (!tool || typeof tool !== "object") throw httpError(400, "некорректное описание инструмента в tools");
+    const fn = tool.type === "function" && tool.function && typeof tool.function === "object"
+      ? tool.function
+      : typeof tool.name === "string"
+        ? tool
+        : null;
+    if (!fn || typeof fn.name !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(fn.name.trim())) {
+      throw httpError(400, "инструмент в tools должен иметь валидное function.name");
+    }
+    return {
+      type: "function",
+      function: {
+        name: fn.name.trim(),
+        ...(typeof fn.description === "string" ? { description: fn.description } : {}),
+        ...(fn.parameters && typeof fn.parameters === "object" ? { parameters: fn.parameters } : {}),
+        ...(fn.strict !== undefined ? { strict: Boolean(fn.strict) } : {}),
+      },
+    };
+  });
+}
+
+function normalizeToolChoice(raw) {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw === "string") {
+    if (!["none", "auto", "required"].includes(raw)) {
+      throw httpError(400, "toolChoice должен быть none, auto, required или объектом функции");
+    }
+    return raw;
+  }
+  if (raw && typeof raw === "object" && raw.type === "function" && typeof raw.function?.name === "string" && raw.function.name.trim()) {
+    return { type: "function", function: { name: raw.function.name.trim() } };
+  }
+  throw httpError(400, "некорректное значение toolChoice");
+}
+
+function checkNumber(value, name, min, max, { integer = false } = {}) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || (integer && !Number.isInteger(n)) || n < min || n > max) {
+    throw httpError(400, `${name} должно быть ${integer ? "целым " : ""}числом от ${min} до ${max}`);
+  }
+  return n;
+}
+
+export function normalizeChatRequest(body, { defaultModel = "" } = {}) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw httpError(400, "ожидается JSON-объект запроса");
+  }
+  const rawModel = typeof body.model === "string" ? body.model.trim() : "";
+  const model = rawModel || String(defaultModel || "").trim();
+  if (!model || !MODEL_ID_RE.test(model)) {
+    throw httpError(400, "некорректный идентификатор модели");
+  }
+  if (NON_CHAT_MODEL_RE.test(model)) {
+    throw httpError(400, `модель «${model}» не является текстовой LLM`);
+  }
+
+  const payload = {
+    model,
+    messages: normalizeMessages(body),
+  };
+
+  if (body.temperature !== undefined && body.temperature !== null) {
+    payload.temperature = checkNumber(body.temperature, "temperature", 0, 2);
+  }
+  const topP = body.topP ?? body.top_p;
+  if (topP !== undefined && topP !== null) {
+    payload.top_p = checkNumber(topP, "topP", 0, 1);
+  }
+  const maxTokens = body.maxCompletionTokens ?? body.max_completion_tokens ?? body.maxTokens ?? body.max_tokens;
+  if (maxTokens !== undefined && maxTokens !== null) {
+    payload.max_completion_tokens = checkNumber(maxTokens, "maxTokens", 1, 131072, { integer: true });
+  }
+  if (body.stop !== undefined && body.stop !== null) {
+    if (typeof body.stop === "string") {
+      payload.stop = body.stop;
+    } else if (Array.isArray(body.stop) && body.stop.length <= MAX_STOP && body.stop.every((s) => typeof s === "string")) {
+      payload.stop = body.stop;
+    } else {
+      throw httpError(400, `stop должен быть строкой или массивом до ${MAX_STOP} строк`);
+    }
+  }
+  if (body.seed !== undefined && body.seed !== null) {
+    payload.seed = checkNumber(body.seed, "seed", -2147483648, 2147483647, { integer: true });
+  }
+  const presencePenalty = body.presencePenalty ?? body.presence_penalty;
+  if (presencePenalty !== undefined && presencePenalty !== null) {
+    payload.presence_penalty = checkNumber(presencePenalty, "presencePenalty", -2, 2);
+  }
+  const frequencyPenalty = body.frequencyPenalty ?? body.frequency_penalty;
+  if (frequencyPenalty !== undefined && frequencyPenalty !== null) {
+    payload.frequency_penalty = checkNumber(frequencyPenalty, "frequencyPenalty", -2, 2);
+  }
+
+  const responseFormat = normalizeResponseFormat(body.responseFormat ?? body.response_format);
+  if (responseFormat) payload.response_format = responseFormat;
+
+  const tools = normalizeTools(body.tools);
+  if (tools) payload.tools = tools;
+
+  const toolChoice = normalizeToolChoice(body.toolChoice ?? body.tool_choice);
+  if (toolChoice !== undefined) payload.tool_choice = toolChoice;
+
+  const parallelToolCalls = body.parallelToolCalls ?? body.parallel_tool_calls;
+  if (parallelToolCalls !== undefined && parallelToolCalls !== null) {
+    payload.parallel_tool_calls = Boolean(parallelToolCalls);
+  }
+
+  const reasoningEffort = body.reasoningEffort ?? body.reasoning_effort;
+  if (reasoningEffort !== undefined && reasoningEffort !== null && reasoningEffort !== "") {
+    const val = String(reasoningEffort).trim().toLowerCase();
+    if (!VALID_REASONING_EFFORTS.has(val)) {
+      throw httpError(400, "некорректный reasoningEffort");
+    }
+    payload.reasoning_effort = val;
+  }
+
+  const reasoningFormat = body.reasoningFormat ?? body.reasoning_format;
+  if (reasoningFormat !== undefined && reasoningFormat !== null && reasoningFormat !== "") {
+    const val = String(reasoningFormat).trim().toLowerCase();
+    if (!VALID_REASONING_FORMATS.has(val)) {
+      throw httpError(400, "некорректный reasoningFormat");
+    }
+    payload.reasoning_format = val;
+  }
+
+  return payload;
+}
+
+function buildNormalizedCompletion({ id = "", model = "", content = "", reasoning = "", rawToolCalls = [], finishReason = null, usage = null, rateLimit = null }) {
+  const toolCalls = formatToolCalls(rawToolCalls);
+  const message = {
+    role: "assistant",
+    content: content || (toolCalls.length ? null : ""),
+    ...(reasoning ? { reasoning } : {}),
+    ...(toolCalls.length
+      ? {
+          tool_calls: rawToolCalls.map((tc, i) => ({
+            id: String(tc.id || `call_${i}`),
+            type: "function",
+            function: {
+              name: String(tc.function?.name || ""),
+              arguments: typeof tc.function?.arguments === "string" ? tc.function.arguments : JSON.stringify(tc.function?.arguments ?? {}),
+            },
+          })),
+        }
+      : {}),
+  };
+  return {
+    id: String(id || ""),
+    provider: "groq",
+    model: String(model || ""),
+    text: String(content || ""),
+    ...(reasoning ? { reasoning: String(reasoning) } : {}),
+    message,
+    toolCalls,
+    finishReason: finishReason || null,
+    usage: normalizeUsage(usage),
+    rateLimit,
+  };
+}
+
+async function parseUpstreamError(response) {
+  const rateLimit = parseGroqRateLimitHeaders(response.headers);
+  let detail = "";
+  let code = "";
+  let type = "";
+  try {
+    const parsed = await response.json();
+    detail = String(parsed?.error?.message || parsed?.message || "").trim();
+    code = String(parsed?.error?.code || "").trim();
+    type = String(parsed?.error?.type || "").trim();
+  } catch {
+    try {
+      detail = (await response.text()).trim().slice(0, 400);
+    } catch {}
+  }
+  const status = response.status === 401 || response.status === 403 ? 502 : response.status || 502;
+  const message =
+    response.status === 401 || response.status === 403
+      ? "ошибка авторизации groq api на сервере"
+      : detail
+        ? `groq: ${detail}`
+        : `groq api HTTP ${response.status}`;
+  return httpError(status, message, {
+    upstreamStatus: response.status,
+    ...(code ? { code } : {}),
+    ...(type ? { type } : {}),
+    ...(rateLimit ? { rateLimit } : {}),
+    ...(rateLimit?.retryAfterSec !== undefined ? { retryAfterSec: rateLimit.retryAfterSec } : {}),
+  });
+}
+
+function linkSignals(externalSignal, timeoutMs) {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  if (!externalSignal) return timeoutSignal;
+  if (typeof AbortSignal.any === "function") {
+    return AbortSignal.any([externalSignal, timeoutSignal]);
+  }
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (externalSignal.aborted || timeoutSignal.aborted) {
+    controller.abort();
+  } else {
+    externalSignal.addEventListener("abort", abort, { once: true });
+    timeoutSignal.addEventListener("abort", abort, { once: true });
+  }
+  return controller.signal;
+}
+
+export function createPluginLlmService({
+  fetchImpl = (...args) => globalThis.fetch(...args),
+  readApiKey = () => readGroqApiKey(),
+  baseUrl = GROQ_BASE_URL,
+  now = () => Date.now(),
+  env = process.env,
+  modelsCacheTtlMs = MODELS_CACHE_TTL_MS,
+  requestTimeoutMs = REQUEST_TIMEOUT_MS,
+} = {}) {
+  let modelsCache = null;
+
+  function requireKey() {
+    const key = String(readApiKey() || "").trim();
+    if (!key) throw httpError(503, "groq api ключ не настроен");
+    return key;
+  }
+
+  function pickDefaultModel(models) {
+    const ids = new Set(models.map((m) => m.id));
+    const configured = String(env.AMADEUS_GROQ_DEFAULT_MODEL || "").trim();
+    if (configured && ids.has(configured)) return configured;
+    for (const candidate of PREFERRED_DEFAULT_MODELS) {
+      if (ids.has(candidate)) return candidate;
+    }
+    return models[0]?.id || "";
+  }
+
+  async function listModels({ force = false, signal = null } = {}) {
+    const ts = now();
+    if (!force && modelsCache && ts - modelsCache.cachedAt < modelsCacheTtlMs) {
+      return modelsCache;
+    }
+    const apiKey = requireKey();
+    let res;
+    try {
+      res = await fetchImpl(`${baseUrl}/models`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${apiKey}` },
+        signal: linkSignals(signal, MODELS_TIMEOUT_MS),
+      });
+    } catch (err) {
+      if (signal?.aborted) throw httpError(499, "запрос отменён");
+      throw httpError(502, `не удалось подключиться к groq: ${err?.message || err}`);
+    }
+    if (!res.ok) throw await parseUpstreamError(res);
+    const data = await res.json().catch(() => ({}));
+    const models = (Array.isArray(data?.data) ? data.data : [])
+      .filter(isChatLlmModel)
+      .map((m) => ({
+        id: String(m.id),
+        ownedBy: String(m.owned_by || ""),
+        contextWindow: Number.isFinite(Number(m.context_window)) ? Number(m.context_window) : null,
+        maxCompletionTokens: Number.isFinite(Number(m.max_completion_tokens)) ? Number(m.max_completion_tokens) : null,
+      }))
+      .sort((a, b) => a.id.localeCompare(b.id));
+    const result = {
+      provider: "groq",
+      defaultModel: pickDefaultModel(models),
+      models,
+      cachedAt: ts,
+    };
+    modelsCache = result;
+    return result;
+  }
+
+  async function resolveDefaultModel(body, signal) {
+    if (typeof body?.model === "string" && body.model.trim()) return body.model.trim();
+    const { defaultModel } = await listModels({ signal });
+    if (!defaultModel) throw httpError(503, "нет доступных текстовых моделей groq");
+    return defaultModel;
+  }
+
+  async function chat(body, { signal = null } = {}) {
+    const apiKey = requireKey();
+    const defaultModel = await resolveDefaultModel(body, signal);
+    const payload = { ...normalizeChatRequest(body, { defaultModel }), stream: false };
+    let res;
+    try {
+      res = await fetchImpl(`${baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+        signal: linkSignals(signal, requestTimeoutMs),
+      });
+    } catch (err) {
+      if (signal?.aborted) throw httpError(499, "запрос отменён");
+      throw httpError(502, `не удалось подключиться к groq: ${err?.message || err}`);
+    }
+    if (!res.ok) throw await parseUpstreamError(res);
+    const rateLimit = parseGroqRateLimitHeaders(res.headers);
+    const data = await res.json().catch(() => null);
+    if (!data || typeof data !== "object") {
+      throw httpError(502, "некорректный ответ groq api");
+    }
+    const choice = Array.isArray(data.choices) ? data.choices[0] : null;
+    const msg = choice?.message || {};
+    return buildNormalizedCompletion({
+      id: data.id,
+      model: data.model || payload.model,
+      content: typeof msg.content === "string" ? msg.content : "",
+      reasoning: typeof msg.reasoning === "string" ? msg.reasoning : "",
+      rawToolCalls: Array.isArray(msg.tool_calls) ? msg.tool_calls : [],
+      finishReason: choice?.finish_reason || null,
+      usage: data.usage || data.x_groq?.usage || null,
+      rateLimit,
+    });
+  }
+
+  async function openStream(body, { signal = null } = {}) {
+    const apiKey = requireKey();
+    const defaultModel = await resolveDefaultModel(body, signal);
+    const payload = {
+      ...normalizeChatRequest(body, { defaultModel }),
+      stream: true,
+      stream_options: { include_usage: true },
+    };
+    let res;
+    try {
+      res = await fetchImpl(`${baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+        },
+        body: JSON.stringify(payload),
+        signal: linkSignals(signal, requestTimeoutMs),
+      });
+    } catch (err) {
+      if (signal?.aborted) throw httpError(499, "запрос отменён");
+      throw httpError(502, `не удалось подключиться к groq: ${err?.message || err}`);
+    }
+    if (!res.ok) throw await parseUpstreamError(res);
+    if (!res.body) throw httpError(502, "пустой поток ответа groq api");
+
+    const rateLimit = parseGroqRateLimitHeaders(res.headers);
+
+    async function* events() {
+      let id = "";
+      let model = payload.model;
+      let text = "";
+      let reasoning = "";
+      let finishReason = null;
+      let usage = null;
+      const toolCallsByIndex = new Map();
+
+      yield { type: "start", provider: "groq", model, rateLimit };
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      const processLine = (rawLine, outEvents) => {
+        const line = rawLine.trim();
+        if (!line || line.startsWith(":") || !line.startsWith("data:")) return;
+        const dataStr = line.slice(5).trim();
+        if (!dataStr || dataStr === "[DONE]") return;
+        let chunk;
+        try {
+          chunk = JSON.parse(dataStr);
+        } catch {
+          return;
+        }
+        if (chunk.error) {
+          throw httpError(502, `groq: ${String(chunk.error.message || chunk.error)}`);
+        }
+        if (chunk.id) id = String(chunk.id);
+        if (chunk.model) model = String(chunk.model);
+        if (chunk.usage) usage = chunk.usage;
+        if (chunk.x_groq?.usage) usage = chunk.x_groq.usage;
+
+        const choice = Array.isArray(chunk.choices) ? chunk.choices[0] : null;
+        if (!choice) return;
+        if (choice.finish_reason) finishReason = choice.finish_reason;
+        const delta = choice.delta || {};
+        const deltaText = typeof delta.content === "string" ? delta.content : "";
+        const deltaReasoning = typeof delta.reasoning === "string" ? delta.reasoning : "";
+        let toolCallDeltas = null;
+
+        if (deltaText) text += deltaText;
+        if (deltaReasoning) reasoning += deltaReasoning;
+
+        if (Array.isArray(delta.tool_calls) && delta.tool_calls.length) {
+          toolCallDeltas = [];
+          for (const tc of delta.tool_calls) {
+            const idx = Number.isInteger(tc?.index) ? tc.index : toolCallsByIndex.size;
+            const prev = toolCallsByIndex.get(idx) || {
+              id: "",
+              type: "function",
+              function: { name: "", arguments: "" },
+            };
+            if (tc.id) prev.id = String(tc.id);
+            if (tc.type) prev.type = String(tc.type);
+            if (tc.function?.name) prev.function.name += String(tc.function.name);
+            if (tc.function?.arguments) prev.function.arguments += String(tc.function.arguments);
+            toolCallsByIndex.set(idx, prev);
+            toolCallDeltas.push({
+              index: idx,
+              ...(tc.id ? { id: String(tc.id) } : {}),
+              ...(tc.function?.name ? { name: String(tc.function.name) } : {}),
+              ...(tc.function?.arguments ? { arguments: String(tc.function.arguments) } : {}),
+            });
+          }
+        }
+
+        if (deltaText || deltaReasoning || toolCallDeltas) {
+          outEvents.push({
+            type: "delta",
+            text: deltaText,
+            ...(deltaReasoning ? { reasoning: deltaReasoning } : {}),
+            ...(toolCallDeltas ? { toolCallDeltas } : {}),
+          });
+        }
+      };
+
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split(/\r?\n/);
+          buffer = lines.pop() || "";
+          const batch = [];
+          for (const line of lines) processLine(line, batch);
+          for (const ev of batch) yield ev;
+        }
+        buffer += decoder.decode();
+        if (buffer.trim()) {
+          const batch = [];
+          for (const line of buffer.split(/\r?\n/)) processLine(line, batch);
+          for (const ev of batch) yield ev;
+        }
+      } finally {
+        try {
+          reader.releaseLock();
+        } catch {}
+      }
+
+      const rawToolCalls = [...toolCallsByIndex.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([, tc]) => tc);
+
+      yield {
+        type: "done",
+        ...buildNormalizedCompletion({
+          id,
+          model,
+          content: text,
+          reasoning,
+          rawToolCalls,
+          finishReason,
+          usage,
+          rateLimit,
+        }),
+      };
+    }
+
+    return { model: payload.model, rateLimit, events };
+  }
+
+  return {
+    listModels,
+    chat,
+    openStream,
+    clearCache() {
+      modelsCache = null;
+    },
+  };
+}
+
+export const defaultPluginLlm = createPluginLlmService();

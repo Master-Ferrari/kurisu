@@ -3,6 +3,18 @@
 Журнал изменений официального веб-клиента, транспортного SDK (`/app/sdk/`) и клиентского API Core.
 Читается встроенным MCP `clients` (`read_client_changelog`), чтобы легко обновлять альтернативные веб-клиенты.
 
+## v3.15.16 · 2026-12-16
+
+### SDK и API
+- Добавлен серверный прокси Groq LLM для плагинов (`GET /app/api/plugins/llm/models`, `POST /app/api/plugins/llm/chat`, `POST /app/api/plugins/llm/stream`) — API-ключ Groq хранится только на сервере, ответы возвращают `usage` и заголовки `rateLimit`.
+- Добавлено разрешение манифеста `llm` (`// @amadeus permissions llm`) и API `amadeus.llm` (`models()`, `chat()`, `stream()` с поддержкой JSON-режима, `tools` / function calling, `AbortSignal` и песочницы `// @amadeus isolated`).
+
+### Официальный клиент
+- Обновлены модули плагинов (`plugin-manifest.js`, `plugin-access.js`, `plugin-account.js`, `plugin-isolated.js`) для поддержки `amadeus.llm`.
+
+### Что обновить в альтернативных клиентах
+- Обязательных изменений нет.
+
 ## v3.14.16 · 2026-12-16
 
 ### SDK и API

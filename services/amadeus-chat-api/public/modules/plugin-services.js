@@ -1,4 +1,4 @@
-import { pluginAccount } from './plugin-account.js?v=manifest1';
+import { pluginAccount } from './plugin-account.js?v=llm1';
 import { createWebviewApi } from './plugin-webview.js';
 import { createLocalDb } from './plugin-local.js';
 

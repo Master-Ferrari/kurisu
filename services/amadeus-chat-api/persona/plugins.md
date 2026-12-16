@@ -57,6 +57,7 @@
   - `files.read`, `files.write` — чтение и запись личного хранилища;
   - `dialogs.read`, `dialogs.create`, `dialogs.send` — чтение, создание и отправка сообщений в диалоги;
   - `limits` — чтение лимитов аккаунта;
+  - `llm` — отправка текстовых запросов к LLM через серверный Groq API (ключ хранится только на сервере);
   - `db.local`, `db.cloud`, `db.shared` — локальная, облачная и общая SQLite.
 - `// @amadeus platforms <список>` — поддерживаемые платформы из `windows`, `macos`, `ios`, `android`, `web` (если не указано — работает везде). На неподдерживаемой платформе Amadeus заблокирует установку и объяснит причину.
 - `// @amadeus requires <id...>` — обязательные плагины-зависимости (должны быть установлены и включены).
@@ -87,7 +88,7 @@
 
 ## 2. Личные файлы, диалоги и лимиты
 
-Обычные и изолированные плагины получают `amadeus.files`, `amadeus.dialogs` и `amadeus.limits`. Все методы асинхронные. Запрашивай доступ по действию пользователя. Для чтения файлов, записи, чтения диалогов, создания диалогов и лимитов Amadeus запрашивает разрешения отдельно. Выбор действует до перезапуска плагина. Каждая отправка сообщения требует отдельного подтверждения. При отказе, тайм-ауте или смене аккаунта обработай ошибку. Не повторяй запрос в цикле.
+Обычные и изолированные плагины получают `amadeus.files`, `amadeus.dialogs`, `amadeus.limits` и `amadeus.llm`. Все методы асинхронные. Запрашивай доступ по действию пользователя. Для чтения файлов, записи, чтения диалогов, создания диалогов, лимитов и LLM Amadeus запрашивает разрешения отдельно. Выбор действует до перезапуска плагина. Каждая отправка сообщения требует отдельного подтверждения. При отказе, тайм-ауте или смене аккаунта обработай ошибку. Не повторяй запрос в цикле.
 
 В режиме `// @amadeus isolated` доступны только предусмотренные операции через сообщения. Обычный JS-плагин выполняется в контексте страницы и имеет прямой доступ к состоянию и `api`. Устанавливай такие плагины только из доверенных источников.
 
@@ -114,6 +115,34 @@
 const { personal } = await amadeus.limits.get('personal')
 const free = personal.storageQuotaBytes - personal.storageUsedBytes
 amadeus.showNotice('свободно ' + Math.floor(free / 1048576) + ' миб')
+```
+
+### LLM (Groq)
+
+Для вызовов языковых моделей используй `amadeus.llm` (требует разрешение `llm` в манифесте `// @amadeus permissions llm`, работает и в обычных, и в `// @amadeus isolated` плагинах). Ключ Groq хранится строго на сервере — плагинам он недоступен.
+
+- `await amadeus.llm.models({ refresh?, signal? })` — возвращает `{ provider: 'groq', defaultModel, models: [{ id, ownedBy, contextWindow, maxCompletionTokens }], cachedAt }` (только текстовые LLM без Whisper/TTS/Guard).
+- `await amadeus.llm.chat(options)` — обычный запрос к Groq Chat Completions. Принимает `{ model?, messages?, prompt?, system?, temperature?, topP?, maxTokens?, stop?, seed?, presencePenalty?, frequencyPenalty?, responseFormat?, tools?, toolChoice?, parallelToolCalls?, reasoningEffort?, reasoningFormat?, signal? }`. Если `model` не указана, используется `defaultModel`. Возвращает `{ id, provider, model, text, reasoning?, message, toolCalls, finishReason, usage, rateLimit }`.
+  - Для JSON-режима передай `responseFormat: { type: 'json_object' }` или `{ type: 'json_schema', jsonSchema: { name, schema, strict: true } }`.
+  - Для function calling передай `tools: [{ type: 'function', function: { name, description, parameters } }]` (и при необходимости `toolChoice`). Разобранные вызовы доступны в `res.toolCalls` (`{ id, name, arguments, args }`), а сырой объект ответа ассистента — в `res.message` (его можно сразу добавлять обратно в `messages` перед сообщением с `role: 'tool'`, `tool_call_id`).
+- `await amadeus.llm.stream(options, onDelta?)` — потоковая генерация через SSE (поддерживает коллбэки `onDelta(chunk)` и `onEvent(ev)`, а также `AbortSignal`). На каждый токен вызывает `onDelta({ type: 'delta', text, reasoning?, toolCallDeltas? })` и в конце возвращает тот же итоговый объект, что и `chat()` (включая `text`, `toolCalls`, `usage` и `rateLimit`).
+
+```js
+// @amadeus isolated
+// @amadeus permissions llm
+export default async function (amadeus) {
+  let out = ''
+  const res = await amadeus.llm.stream(
+    {
+      system: 'отвечай кратко',
+      prompt: 'назови 3 цвета в JSON',
+      responseFormat: { type: 'json_object' },
+      maxTokens: 256,
+    },
+    (chunk) => { out += chunk.text }
+  )
+  console.log(res.text, res.usage, res.rateLimit)
+}
 ```
 
 ---
@@ -188,7 +217,7 @@ async function openBrowser(amadeus, rect) {
 
 ## 5. SQLite, изолированный режим и JS + Native
 
-Для фоновых плагинов ставь первой строкой `// @amadeus isolated`. Модуль работает в Worker с непрозрачным origin. Доступны `id`, `name`, `showNotice`, `sidebar`, `db`, `mcp`, `files`, `dialogs`, `limits`, `webview` и `native` через канал сообщений. Нет прямого доступа к DOM, состоянию приложения, IndexedDB страницы и мосту Wails. При отключении Worker завершается. Если изоляция недоступна, модуль не запускается.
+Для фоновых плагинов ставь первой строкой `// @amadeus isolated`. Модуль работает в Worker с непрозрачным origin. Доступны `id`, `name`, `showNotice`, `sidebar`, `db`, `mcp`, `files`, `dialogs`, `limits`, `llm`, `webview` и `native` через канал сообщений. Нет прямого доступа к DOM, состоянию приложения, IndexedDB страницы и мосту Wails. При отключении Worker завершается. Если изоляция недоступна, модуль не запускается.
 
 Режим без заголовка нужен для FrameMono и DOM. Доверенный JS выполняется с правами страницы. Раздельные имена баз не защищают от вредоносного кода в этом режиме. Устанавливай только проверенные модули.
 

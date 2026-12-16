@@ -154,5 +154,135 @@ export function pluginAccount(id, owner, host, check, signal, { enforcedPermissi
       return request(source === 'all' ? 'limits' : 'limits?source=' + source);
     },
   });
-  return { files, dialogs, limits };
+  function combineSignals(userSignal) {
+    if (!userSignal) return signal;
+    if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.any === 'function') {
+      return AbortSignal.any([signal, userSignal]);
+    }
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    if (signal.aborted || userSignal.aborted) {
+      controller.abort();
+    } else {
+      signal.addEventListener('abort', abort, { once: true });
+      userSignal.addEventListener('abort', abort, { once: true });
+    }
+    return controller.signal;
+  }
+
+  function cleanLlmOptions(options) {
+    if (!options || typeof options !== 'object' || Array.isArray(options)) {
+      throw new TypeError('ожидается объект параметров llm');
+    }
+    const { onDelta, onEvent, signal: userSignal, ...payload } = options;
+    return { payload, onDelta, onEvent, userSignal };
+  }
+
+  function stripOk(data) {
+    if (!data || typeof data !== 'object') return data;
+    const { ok, ...rest } = data;
+    return rest;
+  }
+
+  const llm = Object.freeze({
+    async models({ refresh = false, signal: userSignal } = {}) {
+      await allow('llm');
+      check();
+      const url = refresh ? '/app/api/plugins/llm/models?refresh=1' : '/app/api/plugins/llm/models';
+      const data = await host.api(url, { signal: combineSignals(userSignal) });
+      check();
+      return stripOk(data);
+    },
+    async chat(options = {}) {
+      const { payload, userSignal } = cleanLlmOptions(options);
+      await allow('llm');
+      check();
+      const data = await host.api('/app/api/plugins/llm/chat', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+        signal: combineSignals(userSignal),
+      });
+      check();
+      return stripOk(data);
+    },
+    async stream(options = {}, onDeltaArg = null) {
+      const { payload, onDelta, onEvent, userSignal } = cleanLlmOptions(options);
+      const handleDelta = typeof onDeltaArg === 'function' ? onDeltaArg : (typeof onDelta === 'function' ? onDelta : null);
+      const handleEvent = typeof onEvent === 'function' ? onEvent : null;
+      await allow('llm');
+      check();
+      const reqSignal = combineSignals(userSignal);
+      const fetchFn = host.fetch || globalThis.fetch;
+      const response = await fetchFn('/app/api/plugins/llm/stream', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: reqSignal,
+        redirect: 'error',
+      });
+      check();
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        const err = new Error(data.error || `HTTP ${response.status}`);
+        err.status = response.status;
+        err.data = data;
+        throw err;
+      }
+      if (!response.body) throw new Error('пустой поток ответа llm');
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let finalResult = null;
+      const processLine = (rawLine) => {
+        const line = rawLine.trim();
+        if (!line || line.startsWith(':') || !line.startsWith('data:')) return;
+        const raw = line.slice(5).trim();
+        if (!raw) return;
+        let ev;
+        try {
+          ev = JSON.parse(raw);
+        } catch {
+          return;
+        }
+        check();
+        if (ev.type === 'error') {
+          const err = new Error(ev.error || 'ошибка потока llm');
+          err.status = ev.status || 502;
+          err.data = ev;
+          throw err;
+        }
+        handleEvent?.(ev);
+        if (ev.type === 'delta') {
+          handleDelta?.(ev);
+        } else if (ev.type === 'done') {
+          const { type, ...rest } = ev;
+          finalResult = rest;
+        }
+      };
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split(/\r?\n/);
+          buffer = lines.pop() || '';
+          for (const line of lines) processLine(line);
+        }
+        buffer += decoder.decode();
+        if (buffer.trim()) {
+          for (const line of buffer.split(/\r?\n/)) processLine(line);
+        }
+      } finally {
+        try {
+          reader.releaseLock();
+        } catch {}
+      }
+      check();
+      if (!finalResult) throw new Error('поток llm завершился без результата');
+      return finalResult;
+    },
+  });
+
+  return { files, dialogs, limits, llm };
 }

@@ -19,6 +19,7 @@ export const PLUGIN_PERMISSION_ORDER = Object.freeze([
   'dialogs.read',
   'dialogs.create',
   'limits',
+  'llm',
   'mcp',
   'webview',
   'db.local',
@@ -66,6 +67,11 @@ export const PLUGIN_PERMISSIONS = Object.freeze({
     id: 'limits',
     level: 'normal',
     label: 'получать лимиты аккаунта',
+  }),
+  llm: Object.freeze({
+    id: 'llm',
+    level: 'normal',
+    label: 'отправлять запросы к LLM через Groq',
   }),
   mcp: Object.freeze({
     id: 'mcp',
@@ -147,6 +153,7 @@ function inferLegacyPermissions(code, isolated, id) {
   if (/\bdialogs\s*\.\s*create\b/.test(code)) perms.add('dialogs.create');
   if (/\bdialogs\s*\.\s*send\b/.test(code)) perms.add('dialogs.send');
   if (/\blimits\s*\.\s*get\b/.test(code)) perms.add('limits');
+  if (/\bllm\s*\.\s*(?:models|chat|stream)\b/.test(code)) perms.add('llm');
   if (/\bdb\s*\.\s*local\b/.test(code)) perms.add('db.local');
   if (/\bdb\s*\.\s*cloud\b/.test(code)) perms.add('db.cloud');
   if (/\bdb\s*\.\s*shared\b/.test(code)) perms.add('db.shared');

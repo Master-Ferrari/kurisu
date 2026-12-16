@@ -1,6 +1,6 @@
 import { fitText, textWidth, wrapWords } from '../framemono/grid.js';
 import { PALETTE } from './constants.js';
-import { PLUGIN_PERMISSIONS } from './plugin-manifest.js?v=manifest1';
+import { PLUGIN_PERMISSIONS } from './plugin-manifest.js?v=llm1';
 import { pluginThumbnail } from './plugin-thumbnails.js?v=manifest1';
 
 const descriptions = {
@@ -10,6 +10,7 @@ const descriptions = {
   'dialogs.create': 'создавать диалоги без привязки к Telegram',
   'dialogs.send': 'отправить это сообщение и запустить агента с правами диалога',
   limits: 'получать лимиты аккаунта',
+  llm: 'отправлять запросы к LLM через Groq',
 };
 
 // Wait for other modals. Escape, logout, replacement and timeout all deny access.

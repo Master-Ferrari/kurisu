@@ -2,7 +2,7 @@ import { fitText, textWidth, wrapWords } from '../framemono/grid.js';
 import { PALETTE } from './constants.js';
 import { pluginThumbnail } from './plugin-thumbnails.js?v=manifest1';
 import { formatDateTimeFull } from './formatters.js';
-import { formatPlatformName } from './plugin-manifest.js?v=manifest1';
+import { formatPlatformName } from './plugin-manifest.js?v=llm1';
 import { actionButton } from './ui-actions.js';
 
 export const PLUGIN_AGENT_PROMPT =
