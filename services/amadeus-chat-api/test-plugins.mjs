@@ -228,8 +228,10 @@ test("plugin descriptions expand per pane without installing or overlapping acti
     assert.equal(collapsed.find(i => i.id === "plg-summary-2-other")?.alpha, 0.40);
     const otherBox = collapsed.find(i => i.id === "plg-card-other");
     assert.equal(button("other").y, otherBox.y + otherBox.dividers[0]);
-    assert.equal(button("other").text, "[описание]");
-    assert.equal(button("other").label, "описание");
+    const expectedToggle = otherBox.width - 4 >= 20 ? "[показать полностью]" : "[показать]";
+    assert.equal(button("other").text, expectedToggle);
+    assert.equal(button("other").label, "показать полностью");
+    assert.equal(button("other").x, otherBox.x + Math.floor((otherBox.width - textWidth(expectedToggle)) / 2));
     button("other").onActivate();
     assert.equal(button("other").text, "[свернуть]");
     assert.equal(button("other").label, "свернуть описание");
@@ -287,16 +289,36 @@ test("plugins showcase grid uses FrameMono ASCII buttons, supports search, sorti
   assert.deepEqual(filterAndSortPlugins(rows, { sort: { by: "author", dir: "desc" } }).map(r => r.id), ["alpha", "gamma", "beta", "delta"]);
 
   const pane = {};
-  const sortMenu1 = buildPluginsPaneItems(ctx, pane, 100, 26).find(i => i.id === "plg-sort");
-  assert.equal(sortMenu1.text, "[обновление ↓]");
+  const ui100 = buildPluginsPaneItems(ctx, pane, 100, 26);
+  const sortMenu1 = ui100.find(i => i.id === "plg-sort");
+  const refBtn100 = ui100.find(i => i.id === "plg-refresh");
+  const searchBtn100 = ui100.find(i => i.id === "plg-search");
+  assert.equal(sortMenu1.text, "[сортировка: по дате обновления ↓]");
+  assert.ok(searchBtn100.x > refBtn100.x, "search button must be at the right end of header");
+  // Collapses to [сортировка] when header space is tight
+  assert.equal(buildPluginsPaneItems(ctx, pane, 64, 26).find(i => i.id === "plg-sort")?.text, "[сортировка]");
   sortMenu1.options[1].onActivate();
   assert.deepEqual(pane.pluginsSort, { by: "created", dir: "desc" });
   const sortMenu2 = buildPluginsPaneItems(ctx, pane, 100, 26).find(i => i.id === "plg-sort");
-  assert.equal(sortMenu2.text, "[загрузка ↓]");
+  assert.equal(sortMenu2.text, "[сортировка: по дате загрузки ↓]");
   sortMenu2.options[1].onActivate();
   assert.deepEqual(pane.pluginsSort, { by: "created", dir: "asc" });
   sortMenu2.options[2].onActivate();
   assert.deepEqual(pane.pluginsSort, { by: "author", dir: "asc" });
+  assert.equal(buildPluginsPaneItems(ctx, pane, 100, 26).find(i => i.id === "plg-sort")?.text, "[сортировка: по автору ↑]");
+
+  // Long issue/error text folds inside description without stretching sibling cards
+  const issueRows = [
+    { id: "ok1", name: "норм", description: "коротко.", enabled: true, saved: true },
+    { id: "err1", name: "сломан", description: "подробное описание.", saved: true, issue: { message: "очень длинная ошибка запуска плагина ".repeat(6) } },
+  ];
+  const issueScroll = buildPluginsPaneItems({ draw() {}, pluginRuntime: { state: {}, getUnifiedList: () => issueRows } }, {}, 90, 30)
+    .find(i => i.id === "scroll-plugins").items;
+  assert.equal(
+    issueScroll.find(i => i.id === "plg-card-ok1").height,
+    issueScroll.find(i => i.id === "plg-card-err1").height
+  );
+  assert.ok(issueScroll.some(i => i.id === "plg-desc-err1"));
 
   const authorScroll = buildPluginsPaneItems(ctx, pane, 100, 30).find(i => i.id === "scroll-plugins").items;
   checkPluginCards(authorScroll, 100, rows.length);
@@ -458,7 +480,8 @@ test("unrestricted JS plugin runtime hot-reloads, cleans up hooks, targets sende
       assert.ok(findCardAction(scroll.items, "pub", "snow-fx"));
       assert.ok(scroll.items.some((i) => i.id === "plg-inst-cat-only"));
       const header = scroll.items.find(i => i.id === 'plg-local-header');
-      assert.equal(header.text, 'локальные плагины');
+      assert.equal(header.type, 'rich');
+      assert.ok(header.runs.map(r => r.text).join('').startsWith('── локальные плагины ──'));
       assert.ok(header.y > scroll.items.find(i => i.id === 'plg-inst-cat-only').y);
       assert.ok(header.y < scroll.items.find(i => i.id === 'plg-card-snow-fx').y);
       assert.ok(!scroll.items.some(i => i.id === 'plg-unpub-cat-only'));
@@ -629,7 +652,7 @@ test("internal amadeus MCP plugin commands: read_plugin_guide, apply_plugin, pub
   assert.match(envA.workspaceHint, /Встроенные MCP-серверы Amadeus: plugins/);
   assert.match(envA.workspaceHint, /read_plugin_guide/);
   assert.match(envA.workspaceHint, /FrameMono/);
-  assert.match(envA.workspaceHint, /384×128.*ретро-пиксель-арт|384×128.*@amadeus icon/);
+  assert.match(envA.workspaceHint, /640×320.*ретро-пиксель-арт|640×320.*@amadeus icon/);
 
   // Built-in plugins MCP initializes as "plugins" and exposes plugin + read-only client source tools
   const initPluginsRes = await callAmadeusMcp(mcpA, [
@@ -664,9 +687,9 @@ test("internal amadeus MCP plugin commands: read_plugin_guide, apply_plugin, pub
   assert.equal(initPluginsRes[0].result.serverInfo.name, "plugins");
   assert.match(initPluginsRes[1].result.tools.find((t) => t.name === "list_plugins").description, /manifest/i);
   assert.match(initPluginsRes[1].result.tools.find((t) => t.name === "publish_plugin").description, /explicitly requested/i);
-  assert.match(initPluginsRes[1].result.tools.find((t) => t.name === "install_local_plugin").description, /384x128.*pixel-art thumbnail.*imagegen/i);
-  assert.match(initPluginsRes[1].result.tools.find((t) => t.name === "apply_plugin").description, /384x128.*pixel-art thumbnail.*imagegen/i);
-  assert.match(initPluginsRes[1].result.tools.find((t) => t.name === "publish_plugin").inputSchema.properties.icon.description, /384x128.*retro pixel art.*imagegen/i);
+  assert.match(initPluginsRes[1].result.tools.find((t) => t.name === "install_local_plugin").description, /640x320.*pixel-art thumbnail.*imagegen/i);
+  assert.match(initPluginsRes[1].result.tools.find((t) => t.name === "apply_plugin").description, /640x320.*pixel-art thumbnail.*imagegen/i);
+  assert.match(initPluginsRes[1].result.tools.find((t) => t.name === "publish_plugin").inputSchema.properties.icon.description, /640x320.*retro pixel art.*imagegen/i);
   assert.deepEqual(
     initPluginsRes[1].result.tools.map((tool) => tool.name),
     [
@@ -786,7 +809,17 @@ test("internal amadeus MCP plugin commands: read_plugin_guide, apply_plugin, pub
   assert.match(guideText, /apply_plugin/);
   assert.match(guideText, /amadeus\.mcp\.register/);
   assert.match(guideText, /Обложка \(thumbnail\) — по умолчанию для каждого нового плагина/);
-  assert.match(guideText, /384×128/);
+  assert.match(guideText, /640×320/);
+  assert.match(guideText, /better-plugin-menu\.webp/);
+  assert.match(guideText, /obamify\.webp/);
+  const guideImages = responsesA[0].result.content.filter((block) => block.type === "image");
+  assert.equal(guideImages.length, 2);
+  for (const img of guideImages) {
+    assert.equal(img.mimeType, "image/webp");
+    const raw = Buffer.from(img.data, "base64");
+    assert.equal(raw.subarray(0, 4).toString("ascii"), "RIFF");
+    assert.equal(raw.subarray(8, 12).toString("ascii"), "WEBP");
+  }
   assert.match(guideText, /ретро-пиксель-арт/);
   assert.match(guideText, /image-generator/);
   assert.match(guideText, /\/\/ @amadeus icon data:image\/webp;base64,/);

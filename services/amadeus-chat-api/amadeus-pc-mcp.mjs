@@ -16,6 +16,7 @@ import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import readline from "node:readline";
+import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
 const PC_API_URL = String(process.env.AMADEUS_PC_API_URL || "").trim();
@@ -583,6 +584,54 @@ async function buildPluginGuideText() {
     ? formatFramemonoGuideMarkdown(chapters)
     : "# Веб-справка (вики) интерфейса FrameMono и Amadeus\n\nПрочитай `public/framemono-guide.html` через `read_client_file` перед созданием плагина и следуй её принципам.";
   return [wikiSection, apiGuide.trim()].filter(Boolean).join("\n\n---\n\n");
+}
+
+const PLUGIN_COVER_REFS = [
+  {
+    id: "better-plugin-menu",
+    label: "витрина плагинов",
+    relPath: "./persona/plugin-cover-refs/better-plugin-menu.webp",
+    mimeType: "image/webp",
+  },
+  {
+    id: "obamify",
+    label: "обамафикация",
+    relPath: "./persona/plugin-cover-refs/obamify.webp",
+    mimeType: "image/webp",
+  },
+];
+
+async function loadPluginCoverRefs() {
+  const loaded = await Promise.all(
+    PLUGIN_COVER_REFS.map(async (ref) => {
+      const url = new URL(ref.relPath, import.meta.url);
+      const bytes = await fs.readFile(url).catch(() => null);
+      if (!bytes || !bytes.length) return null;
+      return {
+        ...ref,
+        filePath: fileURLToPath(url),
+        base64: bytes.toString("base64"),
+      };
+    })
+  );
+  return loaded.filter(Boolean);
+}
+
+async function buildPluginGuideContent() {
+  const [guide, refs] = await Promise.all([buildPluginGuideText(), loadPluginCoverRefs()]);
+  const refNote = refs.length
+    ? "\n\n---\n\n### Референсы обложек плагинов (640×320 WebP)\n\n" +
+      "Ниже к ответу приложены 2 эталонные обложки — ориентируйся на них по стилю и композиции (передавай их пути в `image-generator` / imagegen при генерации):\n" +
+      refs.map((r) => `- «${r.label}» (\`${r.id}\`): \`${r.filePath}\``).join("\n")
+    : "";
+  const content = [{ type: "text", text: guide + refNote }];
+  for (const ref of refs) {
+    content.push(
+      { type: "text", text: `Референс обложки — «${ref.label}» (${ref.id}, 640×320 WebP, файл: ${ref.filePath})` },
+      { type: "image", mimeType: ref.mimeType, data: ref.base64 }
+    );
+  }
+  return content;
 }
 
 async function fallbackListClientFiles(relPath = ".") {
@@ -1346,7 +1395,7 @@ const LOCAL_PLUGIN_FIELDS = {
   id: { type: "string", description: "Plugin slug id (2..40 chars: a-z, 0-9, -, _)." },
   name: { type: "string", description: "Display name (lowercase; proper nouns Amadeus and Kurisu allowed, no parentheses or brackets)." },
   description: { type: "string", maxLength: 2000, description: "Plain text for the plugin browser. Lowercase (Amadeus and Kurisu allowed), no brackets. Omit on updates to keep the description." },
-  icon: { type: "string", maxLength: 98304, description: "Cover thumbnail as data:image/(webp|png|jpeg);base64,... (max 96 KB; target 384x128 WebP, 3:1). By default, new plugins should generate one via imagegen (or programmatically if unavailable) in crisp retro pixel art: dark color gradient, faint terminal grid, pixel stars, bold central-square motif, no text. Put in // @amadeus icon ... or here." },
+  icon: { type: "string", maxLength: 98304, description: "Cover thumbnail as data:image/(webp|png|jpeg);base64,... (max 96 KB; target 640x320 WebP, 2:1). By default, new plugins should generate one via imagegen (or programmatically if unavailable) matching the two reference covers in read_plugin_guide (crisp retro pixel art: dark gradient, faint terminal grid, pixel stars, bold central-square motif, no text). Put in // @amadeus icon ... or here." },
   agentsMd: { type: "string", maxLength: 65536, description: "Internal plugin AGENTS.md (Markdown, 40..65536 bytes). REQUIRED for new plugins and updates without an existing AGENTS.md (omit on updates only to keep existing AGENTS.md). Explain the plugin's architecture, public integration hooks/contracts for dependent plugins (// @amadeus requires), and the author/user's motivation." },
   enabled: { type: "boolean", description: "Whether the plugin is active after applying (default true)." },
 };
@@ -1355,7 +1404,7 @@ const PLUGIN_TOOLS = [
   {
     name: "read_plugin_guide",
     description:
-      "Read the official FrameMono & Amadeus UI web wiki (public/framemono-guide.html) together with the Amadeus client plugin API (manifest permissions/requirements/thumbnails, window.Amadeus hooks, DB/MCP/WebView/native) and publication rules. Always study this wiki before creating, testing, or publishing a client plugin and follow its principles wherever possible.",
+      "Read the official FrameMono & Amadeus UI web wiki (public/framemono-guide.html) together with the Amadeus client plugin API (manifest permissions/requirements/thumbnails, window.Amadeus hooks, DB/MCP/WebView/native), publication rules, and two reference cover thumbnails. Always study this wiki before creating, testing, or publishing a client plugin and follow its principles wherever possible.",
     annotations: { readOnlyHint: true, openWorldHint: false },
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
@@ -1378,7 +1427,7 @@ const PLUGIN_TOOLS = [
   {
     name: "apply_plugin",
     description:
-      "Install and immediately apply a JS client plugin on the user's current Amadeus client device (pass code + id + name + agentsMd to save a local draft and live-test new/modified JS code, or pass only id to install from the shared catalog). Internal AGENTS.md (agentsMd) is required for new plugins and updates without existing AGENTS.md. By default, new plugins should include a 384x128 WebP retro pixel-art thumbnail (imagegen or programmatic fallback) in // @amadeus icon ... or icon param.",
+      "Install and immediately apply a JS client plugin on the user's current Amadeus client device (pass code + id + name + agentsMd to save a local draft and live-test new/modified JS code, or pass only id to install from the shared catalog). Internal AGENTS.md (agentsMd) is required for new plugins and updates without existing AGENTS.md. By default, new plugins should include a 640x320 WebP retro pixel-art thumbnail (imagegen with the reference covers from read_plugin_guide, or programmatic fallback) in // @amadeus icon ... or icon param.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: "object",
@@ -1392,7 +1441,7 @@ const PLUGIN_TOOLS = [
   },
   {
     name: "install_local_plugin",
-    description: "Install or replace a JS plugin on the initiating Amadeus device for local testing and save it as the user's local draft. Never publishes it. Use a fresh id for a separate local draft. Requires an active client and internal AGENTS.md (agentsMd) for new plugins and updates without existing AGENTS.md. By default, new plugins should include a 384x128 WebP retro pixel-art thumbnail (imagegen or programmatic fallback) in // @amadeus icon ... or icon param.",
+    description: "Install or replace a JS plugin on the initiating Amadeus device for local testing and save it as the user's local draft. Never publishes it. Use a fresh id for a separate local draft. Requires an active client and internal AGENTS.md (agentsMd) for new plugins and updates without existing AGENTS.md. By default, new plugins should include a 640x320 WebP retro pixel-art thumbnail (imagegen with the reference covers from read_plugin_guide, or programmatic fallback) in // @amadeus icon ... or icon param.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: "object", required: ["id", "code"], additionalProperties: false,
@@ -1412,7 +1461,7 @@ const PLUGIN_TOOLS = [
         id: { type: "string", description: "Plugin slug id (2..40 chars: a-z, 0-9, -, _)." },
         name: { type: "string", description: "Display name (lowercase; proper nouns Amadeus and Kurisu allowed, no parentheses or brackets)." },
         description: { type: "string", maxLength: 2000, description: "Plain text for the plugin browser. Explain what the plugin does and how to use it. Lowercase (Amadeus and Kurisu allowed), no brackets. Omit on updates to keep the description." },
-        icon: { type: "string", maxLength: 98304, description: "Cover thumbnail as data:image/(webp|png|jpeg);base64,... (max 96 KB; target 384x128 WebP, 3:1, crisp retro pixel art: dark gradient, faint grid, pixel stars, bold central motif, no text). New plugins should include one via imagegen (or fallback) in // @amadeus icon ... or here. Omit on updates to keep existing, or pass empty string to reset." },
+        icon: { type: "string", maxLength: 98304, description: "Cover thumbnail as data:image/(webp|png|jpeg);base64,... (max 96 KB; target 640x320 WebP, 2:1, matching the reference covers in read_plugin_guide: crisp retro pixel art, dark gradient, faint grid, pixel stars, bold central motif, no text). New plugins should include one via imagegen (or fallback) in // @amadeus icon ... or here. Omit on updates to keep existing, or pass empty string to reset." },
         code: { type: "string", description: "Full ES module JS code (with @amadeus manifest directives at top, including // @amadeus icon ... for new plugins unless passed via icon)." },
         agentsMd: LOCAL_PLUGIN_FIELDS.agentsMd,
         apply: { type: "boolean", description: "Also apply the published version on the user's current client device (default true)." },
@@ -1981,8 +2030,8 @@ rl.on("line", (line) => {
           return;
         }
         if (name === "read_plugin_guide") {
-          const guide = await buildPluginGuideText();
-          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: guide }] } });
+          const content = await buildPluginGuideContent();
+          send({ jsonrpc: "2.0", id, result: { content } });
           return;
         }
         if (name === "web_artifacts") {
