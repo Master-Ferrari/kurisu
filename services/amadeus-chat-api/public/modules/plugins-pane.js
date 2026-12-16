@@ -20,9 +20,21 @@ export const PLUGIN_SORT_FIELDS = Object.freeze(['updated', 'created', 'author']
 const DESC_PREVIEW_ROWS = 3;
 
 const SORT_LABELS = Object.freeze({
-  updated: Object.freeze({ full: 'обновление', short: 'обн', menu: 'по обновлению', defaultDir: 'desc' }),
-  created: Object.freeze({ full: 'загрузка', short: 'загр', menu: 'по загрузке', defaultDir: 'desc' }),
-  author: Object.freeze({ full: 'автор', short: 'авт', menu: 'по автору', defaultDir: 'asc' }),
+  updated: Object.freeze({
+    full: 'сортировка: по дате обновления',
+    menu: 'по дате обновления',
+    defaultDir: 'desc',
+  }),
+  created: Object.freeze({
+    full: 'сортировка: по дате загрузки',
+    menu: 'по дате загрузки',
+    defaultDir: 'desc',
+  }),
+  author: Object.freeze({
+    full: 'сортировка: по автору',
+    menu: 'по автору',
+    defaultDir: 'asc',
+  }),
 });
 
 export function normalizePluginsSort(raw) {
@@ -149,15 +161,15 @@ function layoutHeaderControls({ span, isPromptCopied, sort, searchOpen }) {
   const meta = SORT_LABELS[sort.by];
   const arrow = sort.dir === 'asc' ? '↑' : '↓';
 
+  const searchShort = '[⌕]';
+  const searchFull = '[поиск]';
   const refShort = '[↻]';
   const refFull = '[обновить]';
   const copyShort = isPromptCopied ? '[✓]' : '[промпт]';
   const copyFull = isPromptCopied ? '[скопировано]' : '[копировать промпт]';
   const sortMin = `[${arrow}]`;
-  const sortShort = `[${meta.short} ${arrow}]`;
+  const sortShort = '[сортировка]';
   const sortFull = `[${meta.full} ${arrow}]`;
-  const searchShort = '[⌕]';
-  const searchFull = '[поиск]';
 
   const fullTitleW = textWidth('плагины');
   const minTitleW = Math.min(fullTitleW, Math.max(3, Math.min(4, span - 4)));
@@ -170,9 +182,9 @@ function layoutHeaderControls({ span, isPromptCopied, sort, searchOpen }) {
 
   const used = () => {
     const parts = [refText];
+    if (searchText) parts.push(searchText);
     if (copyText) parts.push(copyText);
     if (sortText) parts.push(sortText);
-    if (searchText) parts.push(searchText);
     return titleReserve + parts.reduce((acc, s) => acc + 1 + textWidth(s), 0);
   };
 
@@ -275,64 +287,10 @@ function buildCardActions(ctx, pane, row, innerW) {
     };
   }
 
-  const primary = [];
   const hasSettings =
     Boolean(row.enabled) &&
     !row.issue &&
     (Boolean(row.hasSettings) || Object.hasOwn(SIDEBAR_SETTINGS, id));
-
-  if (!saved) {
-    primary.push({
-      id: `plg-inst-${id}`,
-      text: isInstalling ? '[установка…]' : '[установить]',
-      label: isInstalling ? 'установка…' : 'установить',
-      intent: 'success',
-      disabled: isInstalling,
-      onActivate: () => void pluginRuntime.installFromCatalog(id),
-    });
-  } else {
-    if (row.hasUpdate) {
-      primary.push({
-        id: `plg-upd-${id}`,
-        text: isInstalling ? '[обновление…]' : '[обновить]',
-        label: isInstalling ? 'обновление…' : 'обновить',
-        intent: 'success',
-        disabled: isInstalling,
-        onActivate: () => void pluginRuntime.installFromCatalog(id),
-      });
-    }
-    const isSetup = Boolean(row.issue?.setup);
-    const toggleText = row.starting
-      ? '[запуск…]'
-      : isSetup
-        ? innerW >= 21
-          ? '[завершить установку]'
-          : innerW >= 11
-            ? '[завершить]'
-            : '[!]'
-        : row.issue
-          ? '[повторить]'
-          : row.enabled
-            ? '[выкл]'
-            : '[вкл]';
-    const toggleLabel = row.starting
-      ? 'запуск…'
-      : isSetup
-        ? 'завершить установку'
-        : row.issue
-          ? 'повторить запуск'
-          : row.enabled
-            ? 'выключить'
-            : 'включить';
-    primary.push({
-      id: `plg-tgl-${id}`,
-      text: toggleText,
-      label: toggleLabel,
-      disabled: Boolean(row.starting),
-      intent: !row.enabled || row.issue ? 'success' : undefined,
-      onActivate: () => void pluginRuntime.setEnabled(id, !row.enabled),
-    });
-  }
 
   const menuOptions = [];
   if (hasSettings) {
@@ -381,11 +339,68 @@ function buildCardActions(ctx, pane, row, innerW) {
       }
     : null;
 
+  const primary = [];
+  const moreReserve = moreMenu ? moreMenu.width + 1 : 0;
+
+  if (!saved) {
+    primary.push({
+      id: `plg-inst-${id}`,
+      text: isInstalling ? '[установка…]' : '[установить]',
+      label: isInstalling ? 'установка…' : 'установить',
+      intent: 'success',
+      disabled: isInstalling,
+      onActivate: () => void pluginRuntime.installFromCatalog(id),
+    });
+  } else {
+    if (row.hasUpdate) {
+      primary.push({
+        id: `plg-upd-${id}`,
+        text: isInstalling ? '[обновление…]' : '[обновить]',
+        label: isInstalling ? 'обновление…' : 'обновить',
+        intent: 'success',
+        disabled: isInstalling,
+        onActivate: () => void pluginRuntime.installFromCatalog(id),
+      });
+    }
+    const isSetup = Boolean(row.issue?.setup);
+    const setupRoom = innerW - moreReserve - (row.hasUpdate ? textWidth(primary[0].text) + 1 : 0);
+    const toggleText = row.starting
+      ? '[запуск…]'
+      : isSetup
+        ? setupRoom >= 21
+          ? '[завершить установку]'
+          : innerW >= 11
+            ? '[завершить]'
+            : '[!]'
+        : row.issue
+          ? '[повторить]'
+          : row.enabled
+            ? '[выкл]'
+            : '[вкл]';
+    const toggleLabel = row.starting
+      ? 'запуск…'
+      : isSetup
+        ? 'завершить установку'
+        : row.issue
+          ? 'повторить запуск'
+          : row.enabled
+            ? 'выключить'
+            : 'включить';
+    primary.push({
+      id: `plg-tgl-${id}`,
+      text: toggleText,
+      label: toggleLabel,
+      disabled: Boolean(row.starting),
+      intent: !row.enabled || row.issue ? 'success' : undefined,
+      onActivate: () => void pluginRuntime.setEnabled(id, !row.enabled),
+    });
+  }
+
   return { prompt: '', primary, moreMenu };
 }
 
-// FrameMono showcase card: cover + bold title + meta/status + faded description +
-// divider-integrated description toggle + compact 1-row footer with [···] menu.
+// FrameMono showcase card: fixed-height header + faded foldable body (incl. long
+// issue/compat/description details) + centered divider toggle + 1-row footer.
 function renderPluginCard(
   items,
   ctx,
@@ -457,73 +472,95 @@ function renderPluginCard(
   addText('meta', metaText, PALETTE.dim);
 
   const incompatible = Boolean(row.compatibility && !row.compatibility.ok);
-  if (!prompt && row.issue) {
-    const prefix = row.issue.setup ? 'не готов · ' : 'ошибка запуска · ';
-    addWrapped('issue', prefix + row.issue.message, row.issue.setup ? PALETTE.amber : PALETTE.negative);
-  } else if (!prompt && incompatible && row.compatibility.reasons?.[0]) {
-    addWrapped('compat', 'не подходит · ' + row.compatibility.reasons[0], PALETTE.negative);
-  } else {
-    const statusText = row.starting
-      ? 'запуск…'
-      : row.hasUpdate
-        ? 'есть обновление'
-        : row.enabled
-          ? '● включён'
-          : row.saved || row.installed
-            ? '○ выключен'
-            : incompatible
-              ? 'недоступен'
-              : '';
-    const statusColor = row.starting || row.hasUpdate
-      ? PALETTE.amber
+  const statusText = row.issue?.setup
+    ? 'не готов'
+    : row.issue
+      ? 'ошибка запуска'
+      : row.starting
+        ? 'запуск…'
+        : row.hasUpdate
+          ? 'есть обновление'
+          : row.enabled
+            ? '● включён'
+            : row.saved || row.installed
+              ? '○ выключен'
+              : incompatible
+                ? 'недоступен'
+                : '';
+  const statusColor = row.issue?.setup || row.starting || row.hasUpdate
+    ? PALETTE.amber
+    : row.issue
+      ? PALETTE.negative
       : row.enabled
         ? PALETTE.green
         : PALETTE.muted;
-    if (statusText) addText('status', statusText, statusColor);
-    else line += 1;
-  }
+  if (statusText) addText('status', statusText, statusColor);
+  else line += 1;
 
+  // All long text (issue/compat notes + description) belongs to the foldable body so
+  // collapsed cards keep a uniform height and never stretch sibling cards.
+  const bodyLines = [];
+  if (!prompt && row.issue?.message) {
+    const col = row.issue.setup ? PALETTE.amber : PALETTE.negative;
+    wrapWords(row.issue.message, innerW).forEach((text, i) => {
+      bodyLines.push({ id: `plg-issue-${i}-${id}`, text, color: col, isDetail: true });
+    });
+  } else if (!prompt && incompatible && row.compatibility.reasons?.[0]) {
+    wrapWords(row.compatibility.reasons[0], innerW).forEach((text, i) => {
+      bodyLines.push({ id: `plg-compat-${i}-${id}`, text, color: PALETTE.negative, isDetail: true });
+    });
+  }
   const description = row.description || 'описание пока не добавлено';
   const descLines = wrapWords(description, innerW);
+  descLines.forEach((text, i) => {
+    bodyLines.push({
+      id: `plg-description-${i}-${id}`,
+      collapsedId: `plg-summary-${i}-${id}`,
+      text,
+      color: null,
+      isDetail: false,
+    });
+  });
+
   const manifestSummary = collectManifestSummary(row);
-  const descOverflow = descLines.length > DESC_PREVIEW_ROWS;
-  const canExpand = descOverflow || Boolean(manifestSummary);
+  const bodyOverflow = bodyLines.length > DESC_PREVIEW_ROWS;
+  const canExpand = bodyOverflow || Boolean(manifestSummary);
   const isExpanded = Boolean(expanded && canExpand);
 
   if (prompt) {
     const count = addWrapped('prompt', prompt, PALETTE.foreground);
     if (count < DESC_PREVIEW_ROWS) line += DESC_PREVIEW_ROWS - count;
   } else if (isExpanded) {
-    descLines.forEach((part, i) => {
+    bodyLines.forEach((entry) => {
       items.push({
-        id: `plg-description-${i}-${id}`,
+        id: entry.id,
         type: 'text',
         x: innerX,
         y: line++,
         width: innerW,
-        text: fitText(part, innerW, true),
-        color: PALETTE.foreground,
+        text: fitText(entry.text, innerW, true),
+        color: entry.color || PALETTE.foreground,
       });
     });
     if (manifestSummary) {
       addWrapped('manifest', manifestSummary, PALETTE.muted);
     }
   } else {
-    const shown = descLines.slice(0, DESC_PREVIEW_ROWS);
-    shown.forEach((part, i) => {
-      const alpha = descOverflow && i >= DESC_PREVIEW_ROWS - 2
+    const shown = bodyLines.slice(0, DESC_PREVIEW_ROWS);
+    shown.forEach((entry, i) => {
+      const alpha = bodyOverflow && i >= DESC_PREVIEW_ROWS - 2
         ? i === DESC_PREVIEW_ROWS - 1
           ? 0.40
           : 0.65
         : 1;
       items.push({
-        id: `plg-summary-${i}-${id}`,
+        id: entry.collapsedId || entry.id,
         type: 'text',
         x: innerX,
         y: line++,
         width: innerW,
-        text: fitText(part, innerW, !descOverflow),
-        color: PALETTE.muted,
+        text: fitText(entry.text, innerW, !bodyOverflow),
+        color: entry.color || PALETTE.muted,
         ...(alpha < 1 ? { alpha } : {}),
       });
     });
@@ -540,17 +577,21 @@ function renderPluginCard(
       ? innerW >= 10
         ? '[свернуть]'
         : '[▴]'
-      : innerW >= 10
-        ? '[описание]'
-        : '[▾]';
+      : innerW >= 20
+        ? '[показать полностью]'
+        : innerW >= 10
+          ? '[показать]'
+          : '[▾]';
+    const toggleW = textWidth(toggleText);
+    const toggleX = x + Math.max(1, Math.floor((width - toggleW) / 2));
     items.push({
       id: `plg-desc-${id}`,
       type: 'button',
-      x: innerX,
+      x: toggleX,
       y: dividerY,
       text: toggleText,
       color: PALETTE.muted,
-      label: isExpanded ? 'свернуть описание' : 'описание',
+      label: isExpanded ? 'свернуть описание' : 'показать полностью',
       onActivate: () => {
         pane.pluginDescriptionId = isExpanded ? '' : id;
         ctx.draw();
@@ -582,16 +623,16 @@ function renderPluginCard(
   line += 1;
 
   box.height = line - top + 1;
-  return { box, expanded: Boolean(isExpanded || prompt) };
+  return top + box.height;
 }
 
-function pushAuthorDivider(scrollItems, label, y, width, index) {
+function pushSectionDivider(scrollItems, id, label, y, width) {
   const prefix = '──';
   const maxLbl = Math.max(1, width - textWidth(prefix) - 2);
   const badge = ' ' + fitText(label || 'без автора', maxLbl, true) + ' ';
   const fill = Math.max(0, width - textWidth(prefix) - textWidth(badge));
   scrollItems.push({
-    id: `plg-author-sep-${index}`,
+    id,
     type: 'rich',
     x: 1,
     y,
@@ -689,8 +730,27 @@ export function buildPluginsPaneItems(
     }
   };
 
+  // Place controls right-to-left so search sits at the far right end:
+  // [сортировка] [копировать промпт] [обновить] [поиск]
   let cursor = headerEnd;
   const headerControls = [];
+
+  if (hdr.searchText) {
+    const searchBtn = actionButton('search', {
+      id: 'plg-search',
+      x: 0,
+      y: yHdr,
+      room: textWidth(hdr.searchText),
+      onActivate: toggleSearch,
+    });
+    const searchX = Math.max(titleX + 2, cursor - textWidth(searchBtn.text));
+    cursor = searchX;
+    searchBtn.x = searchX;
+    searchBtn.buttonSurface = 'header';
+    searchBtn.label = searchOpen ? 'скрыть поиск плагинов' : 'поиск по плагинам';
+    if (searchOpen) searchBtn.color = PALETTE.amber;
+    headerControls.push(searchBtn);
+  }
 
   const refBtn = actionButton('refresh', {
     id: 'plg-refresh',
@@ -699,7 +759,8 @@ export function buildPluginsPaneItems(
     room: textWidth(hdr.refText),
     onActivate: () => void pluginRuntime.refreshCatalog(),
   });
-  refBtn.x = Math.max(titleX + 2, cursor - textWidth(refBtn.text));
+  const refGap = headerControls.length ? 1 : 0;
+  refBtn.x = Math.max(titleX + 2, cursor - refGap - textWidth(refBtn.text));
   refBtn.buttonSurface = 'header';
   refBtn.label = 'обновить список плагинов';
   cursor = refBtn.x;
@@ -752,23 +813,6 @@ export function buildPluginsPaneItems(
         onActivate: () => selectSort(field),
       })),
     });
-  }
-
-  if (hdr.searchText) {
-    const searchBtn = actionButton('search', {
-      id: 'plg-search',
-      x: 0,
-      y: yHdr,
-      room: textWidth(hdr.searchText),
-      onActivate: toggleSearch,
-    });
-    const searchX = cursor - 1 - textWidth(searchBtn.text);
-    cursor = searchX;
-    searchBtn.x = searchX;
-    searchBtn.buttonSurface = 'header';
-    searchBtn.label = searchOpen ? 'скрыть поиск плагинов' : 'поиск по плагинам';
-    if (searchOpen) searchBtn.color = PALETTE.amber;
-    headerControls.push(searchBtn);
   }
 
   const titleW = Math.max(1, cursor - titleX - 1);
@@ -935,30 +979,20 @@ export function buildPluginsPaneItems(
     const renderGroup = (group) => {
       for (let i = 0; i < group.length; i += columns) {
         const rowTop = cy;
-        const rowCards = [];
+        let rowBottom = rowTop;
         for (let col = 0; col < columns && i + col < group.length; col++) {
           const row = group[i + col];
           const cardX = 1 + col * (cardW + gapX);
           const expanded = pane.pluginDescriptionId === row.id;
           const actions = buildCardActions(ctx, pane, row, innerCardW);
-          rowCards.push(
-            renderPluginCard(scrollItems, ctx, pane, row, actions, {
-              x: cardX,
-              y: rowTop,
-              width: cardW,
-              imageH,
-              expanded,
-              sortBy: sort.by,
-            })
-          );
-        }
-        const collapsedMaxH = Math.max(0, ...rowCards.filter((c) => !c.expanded).map((c) => c.box.height));
-        let rowBottom = rowTop;
-        for (const c of rowCards) {
-          if (!c.expanded && collapsedMaxH > c.box.height) {
-            c.box.height = collapsedMaxH;
-          }
-          const bottom = rowTop + c.box.height;
+          const bottom = renderPluginCard(scrollItems, ctx, pane, row, actions, {
+            x: cardX,
+            y: rowTop,
+            width: cardW,
+            imageH,
+            expanded,
+            sortBy: sort.by,
+          });
           if (bottom > rowBottom) rowBottom = bottom;
         }
         cy = rowBottom + 1;
@@ -968,7 +1002,7 @@ export function buildPluginsPaneItems(
     if (sort.by === 'author' && catalogRows.length) {
       const groups = groupByAuthor(catalogRows);
       groups.forEach((grp, idx) => {
-        pushAuthorDivider(scrollItems, grp.label, cy++, gridW, idx);
+        pushSectionDivider(scrollItems, `plg-author-sep-${idx}`, grp.label, cy++, gridW);
         renderGroup(grp.rows);
       });
     } else {
@@ -976,15 +1010,7 @@ export function buildPluginsPaneItems(
     }
 
     if (localRows.length) {
-      scrollItems.push({
-        id: 'plg-local-header',
-        type: 'text',
-        x: 1,
-        y: cy++,
-        width: gridW,
-        text: fitText('локальные плагины', gridW, true),
-        color: PALETTE.muted,
-      });
+      pushSectionDivider(scrollItems, 'plg-local-header', 'локальные плагины', cy++, gridW);
       renderGroup(localRows);
     }
   }

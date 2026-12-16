@@ -134,7 +134,7 @@ import {
   requestPluginInstall,
 } from './modules/plugin-access.js?v=manifest1';
 import { coverPluginViews } from './modules/plugin-webview.js';
-import { buildPluginsPaneItems } from './modules/plugins-pane.js?v=showcase3';
+import { buildPluginsPaneItems } from './modules/plugins-pane.js?v=showcase4';
 import { latestHelpId, splitHelpItems } from './modules/help.js';
 import {
   applyIndicatorTick,
