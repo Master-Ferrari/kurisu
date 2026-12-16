@@ -840,6 +840,7 @@ export function createPluginRuntime(host) {
             localDraft,
             authorName: String(bundle.authorName || ''),
             sha256: String(bundle.sha256 || ''),
+            createdAt: Number(bundle.createdAt || prev?.createdAt || bundle.updatedAt || Date.now()),
             updatedAt: Number(bundle.updatedAt || Date.now()),
             enabled: true,
           });
@@ -876,6 +877,7 @@ export function createPluginRuntime(host) {
       localDraft,
       authorName: String(bundle.authorName || ''),
       sha256: String(bundle.sha256 || ''),
+      createdAt: Number(bundle.createdAt || prev?.createdAt || bundle.updatedAt || Date.now()),
       updatedAt: Number(bundle.updatedAt || Date.now()),
       enabled: enabled !== false,
     };
@@ -1122,10 +1124,12 @@ export function createPluginRuntime(host) {
         manifest,
         compatibility,
         authorName: cat?.authorName || loc.authorName || 'локально',
+        createdAt: Number(cat?.createdAt || loc.createdAt || loc.updatedAt || cat?.updatedAt || 0),
         updatedAt: hasUpdate ? cat.updatedAt : loc.updatedAt || cat?.updatedAt || 0,
         saved: true,
         installed: !issues.has(loc.id) && (!loc.enabled || Boolean(active.get(loc.id)?.ready)),
         enabled: Boolean(active.get(loc.id)?.ready),
+        hasSettings: Boolean(active.get(loc.id)?.ready && active.get(loc.id)?.hasSettings),
         starting: Boolean(active.has(loc.id) && !active.get(loc.id).ready),
         issue: issues.get(loc.id),
         hasUpdate,
@@ -1147,9 +1151,11 @@ export function createPluginRuntime(host) {
         manifest,
         compatibility,
         authorName: cat.authorName || '',
+        createdAt: Number(cat.createdAt || cat.updatedAt || 0),
         updatedAt: Number(cat.updatedAt || 0),
         installed: false,
         enabled: false,
+        hasSettings: false,
         hasUpdate: false,
       });
     }

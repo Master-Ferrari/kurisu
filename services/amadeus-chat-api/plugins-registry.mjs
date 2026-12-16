@@ -518,6 +518,7 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
       authorOwner: rec.authorOwner,
       authorName: rec.authorName,
       sha256: rec.sha256,
+      createdAt: rec.createdAt,
       updatedAt: rec.updatedAt,
       ...(viewerOwner !== null && viewerOwner !== undefined
         ? { isMine: Boolean(rec.authorOwner && rec.authorOwner === String(viewerOwner)) }

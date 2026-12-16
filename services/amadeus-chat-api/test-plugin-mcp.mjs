@@ -70,7 +70,8 @@ test('native setup gates old localhost copies and never opens a file picker from
   assert.equal(calls, 1);
   assert.equal(row().enabled, true);
   assert.equal(row().installed, true);
-  assert.equal(render().find(i => i.id === 'plg-tgl-localhost').text, '[выкл]');
+  assert.equal(render().find(i => i.id === 'plg-tgl-localhost').text, '[●]');
+  assert.equal(render().find(i => i.id === 'plg-tgl-localhost').label, 'выключить');
   const [entry] = broker.list(owner, clientId);
   assert.equal(entry.name, 'localhost');
   assert.equal(broker.resolve(owner, entry, clientId).deviceId, clientId);

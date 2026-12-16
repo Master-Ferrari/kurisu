@@ -125,7 +125,7 @@ import { createClientsStore } from './modules/clients-store.js?v=1.0.1';
 import { loadNodeLimits } from './modules/limits.js?v=1.0.1';
 import { formatSubagentsBarRuns } from './modules/subagents-modal.js?v=1.0.2';
 import { createClientLogs } from './modules/client-logs.js';
-import { createPluginRuntime } from './modules/plugin-runtime.js?v=agents1';
+import { createPluginRuntime } from './modules/plugin-runtime.js?v=showcase1';
 import {
   pluginAccessOverlay,
   pluginInstallOverlay,
@@ -133,7 +133,7 @@ import {
   requestPluginInstall,
 } from './modules/plugin-access.js?v=manifest1';
 import { coverPluginViews } from './modules/plugin-webview.js';
-import { buildPluginsPaneItems } from './modules/plugins-pane.js?v=manifest2';
+import { buildPluginsPaneItems } from './modules/plugins-pane.js?v=showcase1';
 import { latestHelpId, splitHelpItems } from './modules/help.js';
 import {
   applyIndicatorTick,
@@ -3388,6 +3388,10 @@ function getUiCtx(pane = state) {
     openPromptTemplatesModal,
     pluginRuntime,
     openPluginsView,
+    focusPluginsSearch: (targetPane = pane) => {
+      const view = paneView(targetPane) || frame;
+      setTimeout(() => view?.focus?.('plg-search-in'), 0);
+    },
   };
 }
 
@@ -4031,7 +4035,7 @@ function buildPaneWorkspace(rect, consoleRects = null) {
     } else if (pane.rightView === 'snapshots') {
       content = snapshotsPane.build(width, height, headerReserve, headerInset, resolvePaneSheet(pane, width, height, 4));
     } else if (pane.rightView === 'plugins') {
-      const sheet = resolvePaneSheet(pane, width, height, 4);
+      const sheet = resolvePaneSheet(pane, width, height, pane.pluginsSearch?.open ? 6 : 4);
       content = buildPluginsPaneItems(getUiCtx(pane), pane, width, height, headerReserve, headerInset, sheet);
     } else if (!builtinView) {
       const titleX = 2 + headerInset;
@@ -6357,6 +6361,13 @@ window.addEventListener('keydown', (e) => {
     if (state.screen === 'main' && state.rightView === 'chat' && !state.modal) {
       e.preventDefault();
       openChatSearch();
+    } else if (state.screen === 'main' && state.rightView === 'plugins' && !state.modal) {
+      e.preventDefault();
+      if (!state.pluginsSearch) state.pluginsSearch = { open: false, query: '' };
+      state.pluginsSearch.open = true;
+      draw();
+      const view = paneView(state) || frame;
+      setTimeout(() => view?.focus?.('plg-search-in'), 0);
     }
     return;
   }
@@ -6364,6 +6375,11 @@ window.addEventListener('keydown', (e) => {
     if (state.chatSearch.open) {
       e.preventDefault();
       closeChatSearch();
+    } else if (state.rightView === 'plugins' && state.pluginsSearch?.open) {
+      e.preventDefault();
+      state.pluginsSearch.open = false;
+      state.pluginsSearch.query = '';
+      draw();
     } else if (state.globalSearch.open) {
       e.preventDefault();
       closeGlobalSearch();

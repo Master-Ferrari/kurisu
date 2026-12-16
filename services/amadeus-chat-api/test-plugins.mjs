@@ -10,7 +10,7 @@ import { createPluginsRegistry, validatePluginName } from "./plugins-registry.mj
 import { textWidth } from "./public/framemono/grid.js";
 import { pluginServices } from "./public/modules/plugin-services.js";
 import { createPluginRuntime } from "./public/modules/plugin-runtime.js";
-import { buildPluginsPaneItems, PLUGIN_AGENT_PROMPT } from "./public/modules/plugins-pane.js";
+import { buildPluginsPaneItems, filterAndSortPlugins, PLUGIN_AGENT_PROMPT } from "./public/modules/plugins-pane.js";
 import { BUILTIN_AMADEUS_BINDING_ID, resolveExecutionWorkspace } from "./sandbox.mjs";
 import { createChatApiServer } from "./server.mjs";
 
@@ -131,15 +131,24 @@ function checkPluginCards(items, width, count) {
   assert.equal(images.length, count);
   assert.equal(new Set(images.map(i => i.src)).size, count);
   for (const image of images) assert.match(image.src, /^data:image\/svg\+xml/);
-  let bottom = 0;
+  const boxCells = new Set();
   for (const box of boxes) {
-    assert.ok(box.y >= bottom && box.x >= 1 && box.x + box.width <= width - 3, box.id);
-    bottom = box.y + box.height;
+    assert.ok(box.y >= 0 && box.x >= 1 && box.x + box.width <= width - 3, box.id);
+    for (let y = box.y; y < box.y + box.height; y++) {
+      for (let x = box.x; x < box.x + box.width; x++) {
+        const cell = y * width + x;
+        assert.ok(!boxCells.has(cell), box.id + ' box overlaps another box at width ' + width);
+        boxCells.add(cell);
+      }
+    }
   }
   const occupied = new Set();
   for (const item of items) {
     if (item.type === 'box' || item.id === 'plg-local-header') continue;
-    const box = boxes.find(b => b.y < item.y && item.y < b.y + b.height - 1);
+    const box = boxes.find(b =>
+      b.x < item.x && item.x < b.x + b.width - 1 &&
+      b.y < item.y && item.y < b.y + b.height - 1
+    );
     assert.ok(box, item.id);
     const end = item.x + (item.width ?? textWidth(item.text));
     assert.ok(item.x > box.x && end <= box.x + box.width - 1, item.id);
@@ -154,6 +163,19 @@ function checkPluginCards(items, width, count) {
   }
 }
 
+function checkHeaderNoOverlap(uiItems, width) {
+  const row = uiItems.filter(i => i.y === 1 && i.type !== 'box');
+  const used = new Set();
+  for (const item of row) {
+    const end = item.x + (item.width ?? textWidth(item.text));
+    assert.ok(item.x >= 2 && end <= width - 2, `${item.id} out of header bounds at width=${width}`);
+    for (let x = item.x; x < end; x++) {
+      assert.ok(!used.has(x), `${item.id} overlaps header cell ${x} at width=${width}`);
+      used.add(x);
+    }
+  }
+}
+
 test("plugin cards have stable covers and reflow across split panes and confirmations", () => {
   const rows = ['browser', 'localhost', 'personal-mascot', 'provider-limits-footer', 'local-demo'].map((id, i) => ({
     id, name: 'пример плагина', description: 'пример '.repeat(50), enabled: true, saved: true,
@@ -164,7 +186,9 @@ test("plugin cards have stable covers and reflow across split panes and confirma
   let covers;
   for (const w of [22, 26, 30, 38, 42, 49, 50, 68, 81, 82, 110, 137]) {
     const pane = {};
-    const render = () => buildPluginsPaneItems(ctx, pane, w, 24).find(i => i.id === 'scroll-plugins').items;
+    const renderPane = () => buildPluginsPaneItems(ctx, pane, w, 24);
+    const render = () => renderPane().find(i => i.id === 'scroll-plugins').items;
+    checkHeaderNoOverlap(renderPane(), w);
     const items = render();
     checkPluginCards(items, w, rows.length);
     const current = items.filter(i => i.type === 'image').map(i => i.src);
@@ -186,9 +210,11 @@ test("plugin descriptions expand per pane without installing or overlapping acti
     const pane = {};
     const render = (p = pane) => buildPluginsPaneItems(ctx, p, w, 22).find(i => i.id === "scroll-plugins").items;
     const button = id => render().find(i => i.id === "plg-desc-" + id);
-    assert.equal(button("other").text, "[описание]");
+    assert.equal(button("other").text, "[▾]");
+    assert.equal(button("other").label, "описание");
     button("other").onActivate();
-    assert.equal(button("other").text, "[свернуть]");
+    assert.equal(button("other").text, "[▴]");
+    assert.equal(button("other").label, "свернуть описание");
     const fullText = items => items.filter(i => i.id.startsWith('plg-description-')).map(i => i.text).join('');
     assert.equal(fullText(render()), rows[1].description.replace('\n', ''));
     assert.equal(fullText(render({})), '');
@@ -199,6 +225,83 @@ test("plugin descriptions expand per pane without installing or overlapping acti
     button("demo").onActivate();
     assert.ok(render().some(i => i.text?.startsWith("описание пока")));
   }
+});
+
+test("plugins showcase grid uses FrameMono ASCII buttons, supports search, sorting by author/createdAt/updatedAt, and settings", () => {
+  const rows = [
+    { id: "alpha", name: "альфа", description: "быстрый поиск по чату.", authorName: "@zebra", createdAt: 1000, updatedAt: 3000, enabled: true, saved: true, hasSettings: true },
+    { id: "beta", name: "бета", description: "музыка и радио.", authorName: "@amamanka", createdAt: 4000, updatedAt: 2000, enabled: false, saved: true },
+    { id: "gamma", name: "гамма", description: "утилита для окон.", authorName: "@UtritDark", createdAt: 2000, updatedAt: 5000, installed: false },
+    { id: "delta", name: "дельта", description: "черновик для теста.", authorName: "@amamanka", createdAt: 3000, updatedAt: 1000, localOnly: true, saved: true, enabled: true },
+  ];
+  const ctx = { draw() {}, pluginRuntime: { state: {}, getUnifiedList: () => rows } };
+
+  const colsAt = (w) => {
+    const items = buildPluginsPaneItems(ctx, {}, w, 30).find(i => i.id === "scroll-plugins").items;
+    checkPluginCards(items, w, rows.length);
+    const catalogBoxes = items.filter(i => i.type === "box" && i.id !== "plg-card-delta");
+    return new Set(catalogBoxes.map(b => b.x)).size;
+  };
+  assert.equal(colsAt(36), 1);
+  assert.equal(colsAt(66), 2);
+  assert.equal(colsAt(96), 3);
+
+  const wideItems = buildPluginsPaneItems(ctx, {}, 120, 30);
+  const wideScroll = wideItems.find(i => i.id === "scroll-plugins").items;
+  assert.equal(wideScroll.find(i => i.id === "plg-settings-alpha")?.text, "[≡]");
+  assert.equal(wideScroll.find(i => i.id === "plg-settings-beta"), undefined);
+  assert.equal(wideScroll.find(i => i.id === "plg-tgl-alpha")?.text, "[●]");
+  assert.equal(wideScroll.find(i => i.id === "plg-tgl-beta")?.text, "[○]");
+  assert.equal(wideScroll.find(i => i.id === "plg-inst-gamma")?.text, "[↓]");
+  assert.equal(wideScroll.find(i => i.id === "plg-pub-delta")?.text, "[↑]");
+  assert.equal(wideScroll.find(i => i.id === "plg-rm-alpha")?.text, "[×]");
+
+  assert.deepEqual(filterAndSortPlugins(rows, { sort: { by: "updated", dir: "desc" } }).map(r => r.id), ["gamma", "alpha", "beta", "delta"]);
+  assert.deepEqual(filterAndSortPlugins(rows, { sort: { by: "created", dir: "desc" } }).map(r => r.id), ["beta", "gamma", "alpha", "delta"]);
+  assert.deepEqual(filterAndSortPlugins(rows, { sort: { by: "created", dir: "asc" } }).map(r => r.id), ["alpha", "gamma", "beta", "delta"]);
+  assert.deepEqual(filterAndSortPlugins(rows, { sort: { by: "author", dir: "asc" } }).map(r => r.id), ["beta", "gamma", "alpha", "delta"]);
+  assert.deepEqual(filterAndSortPlugins(rows, { sort: { by: "author", dir: "desc" } }).map(r => r.id), ["alpha", "gamma", "beta", "delta"]);
+
+  const pane = {};
+  const sortMenu1 = buildPluginsPaneItems(ctx, pane, 100, 26).find(i => i.id === "plg-sort");
+  assert.equal(sortMenu1.text, "[обновление ↓]");
+  sortMenu1.options[1].onActivate();
+  assert.deepEqual(pane.pluginsSort, { by: "created", dir: "desc" });
+  const sortMenu2 = buildPluginsPaneItems(ctx, pane, 100, 26).find(i => i.id === "plg-sort");
+  assert.equal(sortMenu2.text, "[загрузка ↓]");
+  sortMenu2.options[1].onActivate();
+  assert.deepEqual(pane.pluginsSort, { by: "created", dir: "asc" });
+  sortMenu2.options[2].onActivate();
+  assert.deepEqual(pane.pluginsSort, { by: "author", dir: "asc" });
+
+  const searchBtn = buildPluginsPaneItems(ctx, pane, 100, 26).find(i => i.id === "plg-search");
+  assert.equal(searchBtn.text, "[поиск]");
+  searchBtn.onActivate();
+  assert.equal(pane.pluginsSearch.open, true);
+  const openUi = buildPluginsPaneItems(ctx, pane, 100, 26);
+  const input = openUi.find(i => i.id === "plg-search-in");
+  assert.ok(input);
+  input.onInput("amamanka музыка");
+  const filteredUi = buildPluginsPaneItems(ctx, pane, 100, 26);
+  assert.equal(filteredUi.find(i => i.id === "plg-search-cnt")?.text, "1/4");
+  const filteredBoxes = filteredUi.find(i => i.id === "scroll-plugins").items.filter(i => i.type === "box");
+  assert.deepEqual(filteredBoxes.map(b => b.id), ["plg-card-beta"]);
+
+  input.onInput("несуществующий");
+  const emptyUi = buildPluginsPaneItems(ctx, pane, 100, 26);
+  const emptyScroll = emptyUi.find(i => i.id === "scroll-plugins").items;
+  assert.ok(emptyScroll.some(i => i.id === "plg-search-empty"));
+  emptyScroll.find(i => i.id === "plg-search-reset").onActivate();
+  assert.equal(pane.pluginsSearch.query, "");
+
+  let now = 1_700_000_000_000;
+  const reg = createPluginsRegistry({ clock: () => now });
+  reg.publish({ id: "timed", name: "таймер", owner: FRIEND_A, code: "export default () => 1", agentsMd: SAMPLE_AGENTS_MD });
+  now += 50_000;
+  reg.publish({ id: "timed", name: "таймер", owner: FRIEND_A, code: "export default () => 2", agentsMd: SAMPLE_AGENTS_MD });
+  const listed = reg.list().find(p => p.id === "timed");
+  assert.equal(listed.createdAt, 1_700_000_000_000);
+  assert.equal(listed.updatedAt, 1_700_000_050_000);
 });
 
 test("unrestricted JS plugin runtime hot-reloads, cleans up hooks, targets sender clientId, and renders plugin cards", async () => {
@@ -314,7 +417,8 @@ test("unrestricted JS plugin runtime hot-reloads, cleans up hooks, targets sende
       const scroll = uiItems.find((i) => i.id === "scroll-plugins");
       assert.ok(scroll);
       assert.ok(scroll.items.some((i) => i.id === "plg-tgl-snow-fx"));
-      assert.equal(scroll.items.find((i) => i.id === "plg-rm-snow-fx").text, "[удалить с устройства]");
+      assert.equal(scroll.items.find((i) => i.id === "plg-rm-snow-fx").text, "[×]");
+      assert.equal(scroll.items.find((i) => i.id === "plg-rm-snow-fx").label, "удалить с устройства");
       assert.ok(scroll.items.some((i) => i.id === "plg-inst-cat-only"));
       const header = scroll.items.find(i => i.id === 'plg-local-header');
       assert.equal(header.text, 'локальные плагины');
@@ -759,9 +863,12 @@ test("device drafts publish with confirmation, survive unpublishing and stay ind
   button("confirm").onActivate();
   assert.equal(await task, true);
   assert.ok(!render().some(i => i.id === "plg-local-header"));
-  assert.equal(button("unpub").text, "[удалить из общего списка]");
-  assert.equal(button("tgl").text, "[вкл]");
-  assert.equal(button("rm").text, "[удалить с устройства]");
+  assert.equal(button("unpub").text, "[−]");
+  assert.equal(button("unpub").label, "удалить из общего списка");
+  assert.equal(button("tgl").text, "[○]");
+  assert.equal(button("tgl").label, "включить");
+  assert.equal(button("rm").text, "[×]");
+  assert.equal(button("rm").label, "удалить с устройства");
   for (const width of [22, 26, 30, 50, 110]) {
     for (const b of render(width).filter(i => i.type === "button")) assert.ok(b.x + textWidth(b.text) <= width - 3);
   }
@@ -769,6 +876,7 @@ test("device drafts publish with confirmation, survive unpublishing and stay ind
   const [entry] = await list(FRIEND_B);
   assert.equal(entry.canUnpublish, false);
   assert.equal(entry.description, meta.description);
+  assert.ok(Number(entry.createdAt) > 0);
   assert.equal((await list(ADMIN_OWNER))[0].canUnpublish, true);
   const post = (op, owner, body) => apiCall(port, "POST", "/app/api/plugins/" + op, { owner, body: { owner, ...body } });
   const deletion = { id: meta.id, version: entry.version };
