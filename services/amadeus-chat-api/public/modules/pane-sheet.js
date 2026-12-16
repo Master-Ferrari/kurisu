@@ -74,6 +74,7 @@ function layoutButtonRows(buttons, startX, innerW) {
 }
 
 export const QUESTION_SHEET_MAX_SCROLL_ROWS = 22;
+export const QUESTION_SHEET_MAX_SHARE = 0.6;
 
 export function buildPaneSheet(opts) {
   const {
@@ -454,17 +455,21 @@ export function buildPaneSheet(opts) {
 
     const contentRows = Math.max(1, sy > 0 ? sy - 1 : 1);
     const fixedRows = 1 + btnRows.length;
-    const wantGap = maxBodyH >= fixedRows + 2 ? 1 : 0;
+    // Shared messages + question area spans rows (minTopY - 1)..(height - 2) => height - minTopY rows.
+    // Keep total question sheet height (divider + header + scroll + gap + buttons) <= 60% of that shared area.
+    const sharedRows = Math.max(0, height - minTopY);
+    const maxShareTotalH = Math.floor(sharedRows * QUESTION_SHEET_MAX_SHARE);
+    const maxQuestionBodyH = Math.min(maxBodyH, Math.max(fixedRows + 1, maxShareTotalH - 1));
+    const wantGap = maxQuestionBodyH >= fixedRows + 2 ? 1 : 0;
     const maxScrollH = Math.max(
       1,
       Math.min(
         QUESTION_SHEET_MAX_SCROLL_ROWS,
-        Math.floor(height * 0.55),
-        maxBodyH - fixedRows - wantGap,
+        maxQuestionBodyH - fixedRows - wantGap,
       ),
     );
     const scrollH = Math.max(1, Math.min(contentRows, maxScrollH));
-    const bodyHeight = Math.min(maxBodyH, 1 + scrollH + wantGap + btnRows.length);
+    const bodyHeight = Math.min(maxQuestionBodyH, 1 + scrollH + wantGap + btnRows.length);
     const dividerY = height - 1 - bodyHeight - 1;
     if (dividerY < minTopY) return null;
 

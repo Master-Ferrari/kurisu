@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createChatApiServer } from './server.mjs';
-import { QUESTION_SHEET_MAX_SCROLL_ROWS, buildPaneSheet } from './public/modules/pane-sheet.js';
+import { QUESTION_SHEET_MAX_SCROLL_ROWS, QUESTION_SHEET_MAX_SHARE, buildPaneSheet } from './public/modules/pane-sheet.js';
 import { PaneLayout } from './public/modules/pane-layout.js';
 import {
   HEADER_CONTEXT_INTERVAL_MS,
@@ -370,6 +370,35 @@ test('question sheet wraps long options onto multiple lines without ellipsis and
   const twoScroll = twoSheet.items.find((i) => i.id === 'aq-scroll');
   assert.equal(twoScroll.height, twoScroll.contentRows);
   assert.ok(twoScroll.height < QUESTION_SHEET_MAX_SCROLL_ROWS);
+
+  // Total question sheet height stays <= 60% of shared messages+question area across typical heights
+  for (const h of [18, 27, 36, 50, 80]) {
+    const minTopY = 4;
+    const sharedRows = h - minTopY;
+    const bounded = buildPaneSheet({
+      kind: 'question',
+      width: 60,
+      height: h,
+      minTopY,
+      collapsed: false,
+      PALETTE,
+      textWidth,
+      fitText,
+      wrapWords,
+      form,
+      onToggleCollapse: () => {},
+      onSubmit: () => {},
+      onDecline: () => {},
+      draw: () => {},
+    });
+    assert.ok(bounded);
+    const msgRows = bounded.dividerY - (minTopY - 1);
+    assert.equal(msgRows + bounded.totalHeight, sharedRows);
+    assert.ok(
+      bounded.totalHeight / sharedRows <= QUESTION_SHEET_MAX_SHARE,
+      `height=${h}: sheet ${bounded.totalHeight}/${sharedRows} exceeded ${QUESTION_SHEET_MAX_SHARE}`,
+    );
+  }
 });
 
 test('PaneLayout.nextChoice opens new panes when space exists and returns null when full', () => {
