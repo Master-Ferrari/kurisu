@@ -1766,10 +1766,11 @@ export function createChatOrchestrator(opts) {
   ) {
     const ownerStr = String(owner || "");
     const cleanSlot = slot === "step" ? "step" : "start";
+    const defaults = db.getDefaultPromptTemplates();
     const stored = db.getPromptTemplates(ownerStr);
     const activeTemplate =
       typeof template === "string"
-        ? normalizePromptTemplates({ [cleanSlot]: template })[cleanSlot]
+        ? normalizePromptTemplates({ [cleanSlot]: template }, { defaults })[cleanSlot]
         : stored[cleanSlot];
 
     const liveSession = sessionKey ? db.getSession(String(sessionKey), ownerStr) : null;

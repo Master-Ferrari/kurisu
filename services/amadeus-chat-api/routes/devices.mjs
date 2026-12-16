@@ -7,7 +7,6 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { shortDescription } from "../public/modules/mcp-descriptions.js";
 import {
-  DEFAULT_PROMPT_TEMPLATES,
   PROMPT_TAGS,
 } from "../public/modules/prompt-templates.js";
 import { getTtsQuotaNotice, synthesizeSpeech } from "../tts.mjs";
@@ -473,7 +472,7 @@ export async function handleDeviceAndMetaRoutes({
     const current = db.getPromptTemplates(owner);
     sendJson(res, 200, {
       ...current,
-      defaults: DEFAULT_PROMPT_TEMPLATES,
+      defaults: db.getDefaultPromptTemplates(),
       tags: PROMPT_TAGS,
     });
     return true;
@@ -494,7 +493,32 @@ export async function handleDeviceAndMetaRoutes({
     sendJson(res, 200, {
       ok: true,
       ...saved,
-      defaults: DEFAULT_PROMPT_TEMPLATES,
+      defaults: db.getDefaultPromptTemplates(),
+    });
+    return true;
+  }
+
+  // POST/PUT /app/api/prompt-templates/defaults (admin only: update global defaults for all users)
+  if ((req.method === "POST" || req.method === "PUT") && pathname === "/app/api/prompt-templates/defaults") {
+    if (!adminService.isAdmin(owner)) {
+      sendJson(res, 403, { error: "доступно только администраторам" });
+      return true;
+    }
+    const body = await readJsonBody(req, 64 * 1024);
+    const defaults = body?.reset
+      ? db.setDefaultPromptTemplates(null)
+      : db.setDefaultPromptTemplates({
+          ...(typeof body?.start === "string" ? { start: body.start } : {}),
+          ...(typeof body?.step === "string" ? { step: body.step } : {}),
+        });
+    const saved = db.setPromptTemplates(owner, {
+      start: defaults.start,
+      step: defaults.step,
+    });
+    sendJson(res, 200, {
+      ok: true,
+      ...saved,
+      defaults,
     });
     return true;
   }

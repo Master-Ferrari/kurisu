@@ -538,3 +538,260 @@ test("buildPromptTemplatesModal turns [сбросить] into [сбросить 
   const reverted = buildPromptTemplatesModal(ctx, modal);
   assert.equal(reverted.items.find((i) => i.id === "sp-reset").text, "[сбросить и обновить]");
 });
+
+test("db global prompt defaults update untouched users, flag customized users, and survive reopen", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-pt-global-"));
+  const dbPath = path.join(dir, "amadeus.sqlite");
+  const OWNER_C = "364441413";
+  let db = createAmadeusDb({ dbPath });
+  try {
+    // OWNER_B customizes only start on top of initial code default; OWNER_C never customizes
+    db.setPromptTemplates(OWNER_B, {
+      start: "личный старт B\n[среда]",
+      step: DEFAULT_PROMPT_TEMPLATES.step,
+    });
+    assert.equal(db.getPromptTemplates(OWNER_B).hasDefaultUpdate, false);
+
+    // Admin updates global defaults (start changed, step unchanged)
+    const newStart = "новый глобальный старт\n[среда]";
+    const updatedDefs = db.setDefaultPromptTemplates({
+      start: newStart,
+      step: DEFAULT_PROMPT_TEMPLATES.step,
+    });
+    assert.equal(updatedDefs.start, newStart);
+    assert.equal(updatedDefs.step, DEFAULT_PROMPT_TEMPLATES.step);
+
+    // Untouched user automatically receives new global default
+    const cAfter = db.getPromptTemplates(OWNER_C);
+    assert.equal(cAfter.start, newStart);
+    assert.equal(cAfter.isCustom, false);
+    assert.equal(cAfter.hasDefaultUpdate, false);
+
+    // Customized user keeps their prompt untouched and gets flagged for reset-and-update
+    const bAfter = db.getPromptTemplates(OWNER_B);
+    assert.equal(bAfter.start, "личный старт B\n[среда]");
+    assert.equal(bAfter.isCustom, true);
+    assert.deepEqual(bAfter.defaultUpdated, { start: true, step: false });
+    assert.equal(bAfter.hasDefaultUpdate, true);
+    assert.equal(bAfter.defaultHashes.start, hashPromptTemplate(newStart));
+
+    // User who explicitly saves the old code default as custom must keep it across DB reopen
+    db.setPromptTemplates(OWNER_C, {
+      start: DEFAULT_PROMPT_TEMPLATES.start,
+      step: DEFAULT_PROMPT_TEMPLATES.step,
+    });
+    assert.equal(db.getPromptTemplates(OWNER_C).isCustom, true);
+    assert.equal(db.getPromptTemplates(OWNER_C).start, DEFAULT_PROMPT_TEMPLATES.start);
+  } finally {
+    db.close();
+  }
+
+  // Reopen DB and verify persistence + migration safety
+  db = createAmadeusDb({ dbPath });
+  try {
+    assert.equal(db.getDefaultPromptTemplates().start, "новый глобальный старт\n[среда]");
+    assert.equal(db.getPromptTemplates(OWNER_B).start, "личный старт B\n[среда]");
+    assert.equal(db.getPromptTemplates(OWNER_B).hasDefaultUpdate, true);
+    assert.equal(db.getPromptTemplates(OWNER_C).start, DEFAULT_PROMPT_TEMPLATES.start);
+    assert.equal(db.getPromptTemplates(OWNER_C).isCustom, true);
+  } finally {
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("HTTP API POST /app/api/prompt-templates/defaults is admin-only and preserves user edits", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-pt-admin-"));
+  const userBase = path.join(tmpDir, "users");
+  const OWNER_C = "364441413";
+  fs.mkdirSync(path.join(userBase, OWNER_A), { recursive: true });
+  fs.mkdirSync(path.join(userBase, OWNER_B), { recursive: true });
+  fs.mkdirSync(path.join(userBase, OWNER_C), { recursive: true });
+  const dummyEngine = {
+    name: "codex",
+    isAvailable: () => true,
+    listModels: async () => [],
+    getRateLimits: async () => ({ ok: true, providers: [] }),
+    runTurn: async () => ({ status: "complete", text: "ok" }),
+    abortTurn: async () => false,
+    answerQuestion: async () => ({ ok: false }),
+    shutdown: () => {},
+  };
+  const srv = createChatApiServer({
+    openclawConfig: {
+      channels: { telegram: { accounts: { default: { botToken: "" } } } },
+      bindings: [
+        { agentId: "admin", match: { channel: "telegram", peer: { kind: "direct", id: OWNER_A } } },
+      ],
+    },
+    dbPath: path.join(tmpDir, "amadeus.db"),
+    legacyArchiveDbPath: path.join(tmpDir, "legacy.db"),
+    adminMetaPath: path.join(tmpDir, "admin-users.json"),
+    adminTokensPath: path.join(tmpDir, "admin-tokens.json"),
+    loginCodesPath: path.join(tmpDir, "login-codes.json"),
+    accessRequestsPath: path.join(tmpDir, "access-requests.json"),
+    selfChatPath: path.join(tmpDir, "self-chat.json"),
+    projectsPath: path.join(tmpDir, "projects.json"),
+    pluginsDir: path.join(tmpDir, "plugins"),
+    artifactsPath: path.join(tmpDir, "artifacts.json"),
+    internalKey: INTERNAL_KEY,
+    vmOpts: { userBase },
+    codexEngine: dummyEngine,
+    agyEngine: { ...dummyEngine, name: "agy" },
+    pilot: async () => ({ ok: true, devices: [], bindings: [] }),
+    enableTelegramPoller: false,
+  });
+
+  await new Promise((resolve) => srv.server.listen(0, "127.0.0.1", resolve));
+  const port = srv.server.address().port;
+  try {
+    // Non-admin cannot save global defaults
+    const rForbidden = await apiCall(port, "POST", "/app/api/prompt-templates/defaults", {
+      owner: OWNER_B,
+      body: { start: "взлом" },
+    });
+    assert.equal(rForbidden.status, 403);
+
+    // User B customizes start only (step remains default)
+    const rUserB = await apiCall(port, "POST", "/app/api/prompt-templates", {
+      owner: OWNER_B,
+      body: { start: "кастом B\n[среда]", step: DEFAULT_PROMPT_TEMPLATES.step },
+    });
+    assert.equal(rUserB.status, 200);
+    assert.equal(rUserB.data.isCustom, true);
+
+    // Admin saves new global defaults for both start and step
+    const newStart = "глобальный старт от админа\n[среда]";
+    const newStep = "глобальный шаг от админа\n[среда]";
+    const rAdminSave = await apiCall(port, "POST", "/app/api/prompt-templates/defaults", {
+      owner: OWNER_A,
+      body: { start: newStart, step: newStep },
+    });
+    assert.equal(rAdminSave.status, 200);
+    assert.equal(rAdminSave.data.ok, true);
+    assert.equal(rAdminSave.data.isCustom, false);
+    assert.equal(rAdminSave.data.start, newStart);
+    assert.equal(rAdminSave.data.step, newStep);
+    assert.equal(rAdminSave.data.defaults.start, newStart);
+    assert.equal(rAdminSave.data.defaults.step, newStep);
+
+    // Untouched user C automatically gets new global defaults
+    const rGetC = await apiCall(port, "GET", "/app/api/prompt-templates", { owner: OWNER_C });
+    assert.equal(rGetC.status, 200);
+    assert.equal(rGetC.data.start, newStart);
+    assert.equal(rGetC.data.step, newStep);
+    assert.equal(rGetC.data.isCustom, false);
+    assert.equal(rGetC.data.hasDefaultUpdate, false);
+
+    // Customized user B keeps custom start (flagged as updated) and gets new step automatically
+    const rGetB = await apiCall(port, "GET", "/app/api/prompt-templates", { owner: OWNER_B });
+    assert.equal(rGetB.status, 200);
+    assert.equal(rGetB.data.start, "кастом B\n[среда]");
+    assert.equal(rGetB.data.step, newStep);
+    assert.equal(rGetB.data.isCustom, true);
+    assert.deepEqual(rGetB.data.defaultUpdated, { start: true, step: false });
+    assert.equal(rGetB.data.hasDefaultUpdate, true);
+    assert.equal(rGetB.data.defaults.start, newStart);
+
+    // Resetting user B applies admin's new global default
+    const rResetB = await apiCall(port, "POST", "/app/api/prompt-templates", {
+      owner: OWNER_B,
+      body: { reset: true },
+    });
+    assert.equal(rResetB.status, 200);
+    assert.equal(rResetB.data.start, newStart);
+    assert.equal(rResetB.data.isCustom, false);
+    assert.equal(rResetB.data.hasDefaultUpdate, false);
+  } finally {
+    await new Promise((resolve) => srv.server.close(resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("buildPromptTemplatesModal shows 'админ: [сохранить для всех]' only for admins and saves globally", async () => {
+  const apiCalls = [];
+  const notices = [];
+  const state = { cols: 108, rows: 32, modal: null, me: { isAdmin: false, role: "user" } };
+  const ctx = {
+    state,
+    api: async (url, opts) => {
+      apiCalls.push({ url, opts });
+      const parsed = JSON.parse(opts.body);
+      return {
+        ok: true,
+        start: parsed.start,
+        step: parsed.step,
+        defaults: { start: parsed.start, step: parsed.step },
+        defaultHashes: {
+          start: hashPromptTemplate(parsed.start),
+          step: hashPromptTemplate(parsed.step),
+        },
+        baseHashes: {
+          start: hashPromptTemplate(parsed.start),
+          step: hashPromptTemplate(parsed.step),
+        },
+        isCustom: false,
+      };
+    },
+    draw: () => {},
+    showNotice: (msg) => notices.push(msg),
+    activeSession: () => null,
+  };
+  const modal = {
+    kind: "prompt-templates",
+    slot: "start",
+    mode: "editor",
+    loading: false,
+    saving: false,
+    simulateChanges: true,
+    initial: { start: DEFAULT_PROMPT_TEMPLATES.start, step: DEFAULT_PROMPT_TEMPLATES.step },
+    draft: { start: DEFAULT_PROMPT_TEMPLATES.start, step: DEFAULT_PROMPT_TEMPLATES.step },
+    defaults: DEFAULT_PROMPT_TEMPLATES,
+    defaultHashes: DEFAULT_PROMPT_HASHES,
+    tags: PROMPT_TAGS,
+    error: "",
+  };
+  state.modal = modal;
+
+  // Regular user: no admin label or save-for-all button
+  const nonAdminView = buildPromptTemplatesModal(ctx, modal);
+  assert.equal(nonAdminView.items.find((i) => i.id === "sp-admin-label"), undefined);
+  assert.equal(nonAdminView.items.find((i) => i.id === "sp-save-all"), undefined);
+
+  // Admin: shows plain text 'админ: ' + button '[сохранить для всех]' (disabled when equal to defaults)
+  state.me = { isAdmin: true, role: "admin" };
+  const adminClean = buildPromptTemplatesModal(ctx, modal);
+  const admLbl = adminClean.items.find((i) => i.id === "sp-admin-label");
+  const admBtn = adminClean.items.find((i) => i.id === "sp-save-all");
+  const statusLine = adminClean.items.find((i) => i.id === "sp-status");
+  assert.ok(admLbl && admLbl.type === "text" && admLbl.text === "админ: ");
+  assert.ok(admBtn && admBtn.type === "button" && admBtn.text === "[сохранить для всех]");
+  assert.equal(admBtn.intent, "success");
+  assert.equal(admBtn.disabled, true);
+  assert.equal(admLbl.y, admBtn.y);
+  assert.equal(admLbl.x + admLbl.width, admBtn.x);
+  assert.ok(statusLine.x + statusLine.width < admLbl.x, "status must not overlap admin control on wide layout");
+
+  // Narrow layout moves admin row below status without overflow
+  state.cols = 42;
+  const adminNarrow = buildPromptTemplatesModal(ctx, modal);
+  const nLbl = adminNarrow.items.find((i) => i.id === "sp-admin-label");
+  const nBtn = adminNarrow.items.find((i) => i.id === "sp-save-all");
+  const nStatus = adminNarrow.items.find((i) => i.id === "sp-status");
+  assert.equal(nStatus.y + 1, nLbl.y);
+  assert.equal(nLbl.y, nBtn.y);
+  assert.ok(nBtn.x + nBtn.text.length <= adminNarrow.width - 2);
+
+  // Admin edits draft -> button becomes enabled and submits POST /app/api/prompt-templates/defaults
+  state.cols = 108;
+  modal.draft.start = "новый общий промпт\n[среда]";
+  const adminDirty = buildPromptTemplatesModal(ctx, modal);
+  const activeBtn = adminDirty.items.find((i) => i.id === "sp-save-all");
+  assert.equal(activeBtn.disabled, false);
+  await activeBtn.onActivate();
+  assert.equal(apiCalls.length, 1);
+  assert.equal(apiCalls[0].url, "/app/api/prompt-templates/defaults");
+  assert.equal(JSON.parse(apiCalls[0].opts.body).start, "новый общий промпт\n[среда]");
+  assert.equal(state.modal, null);
+  assert.equal(notices[0], "системный промпт сохранён для всех");
+});

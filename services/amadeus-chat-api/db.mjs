@@ -4,7 +4,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { normalizeSessionMcps, normalizeWorkspaceSpec } from "./sandbox.mjs";
-import { DEFAULT_PROMPT_HASHES, DEFAULT_PROMPT_TEMPLATES, normalizePromptTemplates } from "./public/modules/prompt-templates.js";
+import { DEFAULT_PROMPT_HASHES, DEFAULT_PROMPT_TEMPLATES, hashPromptTemplate, normalizePromptTemplates } from "./public/modules/prompt-templates.js";
 import { isValidOwner } from "./user-scope.mjs";
 
 export { normalizeSessionMcps, normalizeWorkspaceSpec };
@@ -236,6 +236,12 @@ export function createAmadeusDb({ dbPath }) {
       updated_at INTEGER NOT NULL
     ) STRICT;
 
+    CREATE TABLE IF NOT EXISTS app_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL DEFAULT '',
+      updated_at INTEGER NOT NULL
+    ) STRICT;
+
     CREATE TABLE IF NOT EXISTS usage_ledger (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       owner TEXT NOT NULL,
@@ -319,30 +325,89 @@ export function createAmadeusDb({ dbPath }) {
     db.exec("ALTER TABLE user_prefs ADD COLUMN prompt_templates_json TEXT");
   }
 
+  function getDefaultPromptTemplates() {
+    const row = db
+      .prepare("SELECT value FROM app_settings WHERE key = ?")
+      .get("prompt_templates_defaults");
+    const parsed = row?.value ? safeJsonParse(row.value, null) : null;
+    if (!parsed || typeof parsed !== "object") {
+      return {
+        start: DEFAULT_PROMPT_TEMPLATES.start,
+        step: DEFAULT_PROMPT_TEMPLATES.step,
+      };
+    }
+    const normalized = normalizePromptTemplates(parsed, { defaults: DEFAULT_PROMPT_TEMPLATES });
+    return {
+      start: normalized.start,
+      step: normalized.step,
+    };
+  }
+
+  function setDefaultPromptTemplates(raw) {
+    if (raw === null) {
+      db.prepare("DELETE FROM app_settings WHERE key = ?").run("prompt_templates_defaults");
+      return getDefaultPromptTemplates();
+    }
+    const current = getDefaultPromptTemplates();
+    const merged = raw && typeof raw === "object"
+      ? {
+          start: typeof raw.start === "string" ? raw.start : current.start,
+          step: typeof raw.step === "string" ? raw.step : current.step,
+        }
+      : current;
+    const normalized = normalizePromptTemplates(merged, { defaults: DEFAULT_PROMPT_TEMPLATES });
+    const next = {};
+    for (const slot of ["start", "step"]) {
+      if (normalized.customSlots[slot]) {
+        next[slot] = normalized[slot];
+      }
+    }
+    if (Object.keys(next).length > 0) {
+      db.prepare(`
+        INSERT INTO app_settings (key, value, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET
+          value = excluded.value,
+          updated_at = excluded.updated_at
+      `).run("prompt_templates_defaults", JSON.stringify(next), Date.now());
+    } else {
+      db.prepare("DELETE FROM app_settings WHERE key = ?").run("prompt_templates_defaults");
+    }
+    return {
+      start: normalized.start,
+      step: normalized.step,
+    };
+  }
+
   // Backfill per-slot default base hashes and drop unchanged default slots in legacy prompt_templates_json rows
+  const activeMigrationDefaults = getDefaultPromptTemplates();
+  const activeMigrationDefaultHashes = {
+    start: hashPromptTemplate(activeMigrationDefaults.start),
+    step: hashPromptTemplate(activeMigrationDefaults.step),
+  };
   for (const row of db.prepare("SELECT owner, prompt_templates_json FROM user_prefs WHERE prompt_templates_json IS NOT NULL").all()) {
     const parsed = safeJsonParse(row.prompt_templates_json, null);
     if (!parsed || typeof parsed !== "object") continue;
     const hasStart = typeof parsed.start === "string";
     const hasStep = typeof parsed.step === "string";
     const needsMigration =
-      (hasStart && (parsed.start === DEFAULT_PROMPT_TEMPLATES.start || typeof parsed.startBaseHash !== "string" || !parsed.startBaseHash)) ||
-      (hasStep && (parsed.step === DEFAULT_PROMPT_TEMPLATES.step || typeof parsed.stepBaseHash !== "string" || !parsed.stepBaseHash));
+      (hasStart && (parsed.start === activeMigrationDefaults.start || typeof parsed.startBaseHash !== "string" || !parsed.startBaseHash)) ||
+      (hasStep && (parsed.step === activeMigrationDefaults.step || typeof parsed.stepBaseHash !== "string" || !parsed.stepBaseHash));
     if (!needsMigration) continue;
     const next = {};
-    if (hasStart && parsed.start !== DEFAULT_PROMPT_TEMPLATES.start) {
+    if (hasStart && parsed.start !== activeMigrationDefaults.start) {
       next.start = parsed.start;
       next.startBaseHash =
         typeof parsed.startBaseHash === "string" && parsed.startBaseHash.trim()
           ? parsed.startBaseHash.trim().slice(0, 64)
-          : DEFAULT_PROMPT_HASHES.start;
+          : activeMigrationDefaultHashes.start;
     }
-    if (hasStep && parsed.step !== DEFAULT_PROMPT_TEMPLATES.step) {
+    if (hasStep && parsed.step !== activeMigrationDefaults.step) {
       next.step = parsed.step;
       next.stepBaseHash =
         typeof parsed.stepBaseHash === "string" && parsed.stepBaseHash.trim()
           ? parsed.stepBaseHash.trim().slice(0, 64)
-          : DEFAULT_PROMPT_HASHES.step;
+          : activeMigrationDefaultHashes.step;
     }
     const nextJson = Object.keys(next).length ? JSON.stringify(next) : null;
     db.prepare("UPDATE user_prefs SET prompt_templates_json = ? WHERE owner = ?").run(nextJson, row.owner);
@@ -412,19 +477,25 @@ export function createAmadeusDb({ dbPath }) {
 
   function getPromptTemplates(owner) {
     const ownerStr = String(owner || "");
-    if (!ownerStr) return normalizePromptTemplates(null);
+    const defaults = getDefaultPromptTemplates();
+    if (!ownerStr) return normalizePromptTemplates(null, { defaults });
     const row = db
       .prepare("SELECT prompt_templates_json FROM user_prefs WHERE owner = ?")
       .get(ownerStr);
     const parsed = row?.prompt_templates_json
       ? safeJsonParse(row.prompt_templates_json, null)
       : null;
-    return normalizePromptTemplates(parsed);
+    return normalizePromptTemplates(parsed, { defaults });
   }
 
   function setPromptTemplates(owner, raw) {
     const ownerStr = String(owner || "");
-    if (!ownerStr) return normalizePromptTemplates(null);
+    const defaults = getDefaultPromptTemplates();
+    const defaultHashes = {
+      start: hashPromptTemplate(defaults.start),
+      step: hashPromptTemplate(defaults.step),
+    };
+    if (!ownerStr) return normalizePromptTemplates(null, { defaults });
     let stored = null;
     if (raw && typeof raw === "object") {
       const prevRow = db
@@ -433,7 +504,7 @@ export function createAmadeusDb({ dbPath }) {
       const prevParsed = prevRow?.prompt_templates_json
         ? safeJsonParse(prevRow.prompt_templates_json, null)
         : null;
-      const incoming = normalizePromptTemplates(raw);
+      const incoming = normalizePromptTemplates(raw, { defaults });
       const next = {};
       for (const slot of ["start", "step"]) {
         if (!incoming.customSlots[slot]) continue;
@@ -442,11 +513,11 @@ export function createAmadeusDb({ dbPath }) {
         const explicitHash = typeof explicitHashRaw === "string" ? explicitHashRaw.trim().slice(0, 64) : "";
         const prevHashRaw = prevParsed && typeof prevParsed[slot] === "string" ? prevParsed[`${slot}BaseHash`] : "";
         const prevHash = typeof prevHashRaw === "string" ? prevHashRaw.trim().slice(0, 64) : "";
-        next[`${slot}BaseHash`] = explicitHash || prevHash || DEFAULT_PROMPT_HASHES[slot];
+        next[`${slot}BaseHash`] = explicitHash || prevHash || defaultHashes[slot];
       }
       stored = Object.keys(next).length ? next : null;
     }
-    const normalized = normalizePromptTemplates(stored);
+    const normalized = normalizePromptTemplates(stored, { defaults });
     const jsonVal = normalized.isCustom
       ? JSON.stringify(stored)
       : null;
@@ -2418,6 +2489,8 @@ export function createAmadeusDb({ dbPath }) {
     saveMcpDescription,
     getHelpSeenId,
     markHelpSeen,
+    getDefaultPromptTemplates,
+    setDefaultPromptTemplates,
     getPromptTemplates,
     setPromptTemplates,
     getPromptContext,

@@ -160,9 +160,13 @@ export function buildPromptTemplatesModal(ctx, m) {
   };
   const curText = String(draft[slot] ?? '');
 
+  const isAdmin = Boolean(state.me?.isAdmin || state.me?.role === 'admin');
   const isDirty =
     String(draft.start ?? '') !== String(initial.start ?? '') ||
     String(draft.step ?? '') !== String(initial.step ?? '');
+  const isDiffFromDefaults =
+    String(draft.start ?? '') !== String(defaults.start ?? '') ||
+    String(draft.step ?? '') !== String(defaults.step ?? '');
   const isSlotCustom = curText !== String(defaults[slot] ?? '');
   const effectiveSlotBaseHash =
     curText === String(initial[slot] ?? '') ? initialBaseHashes[slot] : baseHashes[slot];
@@ -222,8 +226,9 @@ export function buildPromptTemplatesModal(ctx, m) {
   }
 
   const commitSave = async () => {
-    if (m.saving || !isDirty) return;
+    if (m.saving || m.loading || !isDirty) return;
     m.saving = true;
+    m.savingMode = 'self';
     m.error = '';
     draw();
     const saveBaseHashes = {
@@ -247,6 +252,10 @@ export function buildPromptTemplatesModal(ctx, m) {
       });
       if (state.modal === m) {
         m.saving = false;
+        m.savingMode = '';
+        if (res.defaults) {
+          m.defaults = { ...res.defaults };
+        }
         m.initial = { start: res.start, step: res.step };
         m.draft = { start: res.start, step: res.step };
         if (res.baseHashes) {
@@ -263,14 +272,58 @@ export function buildPromptTemplatesModal(ctx, m) {
     } catch (err) {
       if (state.modal === m) {
         m.saving = false;
+        m.savingMode = '';
         m.error = err?.message || 'ошибка сохранения';
         draw();
       }
     }
   };
 
+  const commitSaveAll = async () => {
+    if (!isAdmin || m.saving || m.loading || !isDiffFromDefaults) return;
+    m.saving = true;
+    m.savingMode = 'all';
+    m.error = '';
+    draw();
+    try {
+      const res = await api('/app/api/prompt-templates/defaults', {
+        method: 'POST',
+        body: JSON.stringify({
+          start: String(draft.start ?? ''),
+          step: String(draft.step ?? ''),
+        }),
+      });
+      if (state.modal === m) {
+        m.saving = false;
+        m.savingMode = '';
+        if (res.defaults) {
+          m.defaults = { ...res.defaults };
+        }
+        m.initial = { start: res.start, step: res.step };
+        m.draft = { start: res.start, step: res.step };
+        if (res.baseHashes) {
+          m.initialBaseHashes = { ...res.baseHashes };
+          m.baseHashes = { ...res.baseHashes };
+        }
+        if (res.defaultHashes) {
+          m.defaultHashes = { ...res.defaultHashes };
+        }
+        state.modal = null;
+      }
+      showNotice('системный промпт сохранён для всех');
+      draw();
+    } catch (err) {
+      if (state.modal === m) {
+        m.saving = false;
+        m.savingMode = '';
+        m.error = err?.message || 'ошибка сохранения для всех';
+        draw();
+      }
+    }
+  };
+
   const resetActiveSlot = () => {
-    if (m.saving || !isSlotCustom) return;
+    if (m.saving || m.loading || !isSlotCustom) return;
     m.draft[slot] = defaults[slot];
     m.baseHashes = { ...baseHashes, [slot]: defaultHashes[slot] };
     m.previewKey = '';
@@ -279,6 +332,11 @@ export function buildPromptTemplatesModal(ctx, m) {
 
   // Layout geometry
   const innerW = w - 4;
+  const adminPrefix = 'админ: ';
+  const adminPrefixW = textWidth(adminPrefix);
+  const saveAllTxt = m.savingMode === 'all' ? '[сохранение…]' : '[сохранить для всех]';
+  const adminFullW = adminPrefixW + textWidth(saveAllTxt);
+  const adminOwnRow = isAdmin && innerW < adminFullW + 24;
   const leftW = twoCol ? Math.max(30, Math.floor(innerW * 0.6)) : innerW;
   const rightX = 2 + leftW + 2;
   const rightW = twoCol ? Math.max(20, w - 2 - rightX) : innerW;
@@ -288,7 +346,8 @@ export function buildPromptTemplatesModal(ctx, m) {
   const subY = modeY + 1;
   const divY = subY + 1;
   const bodyY = divY + 1;
-  const footerInfoY = h - 2;
+  const adminY = h - 2;
+  const footerInfoY = adminOwnRow ? h - 3 : h - 2;
   const bodyH = Math.max(4, footerInfoY - bodyY);
 
   const items = [
@@ -618,11 +677,15 @@ export function buildPromptTemplatesModal(ctx, m) {
     });
   }
 
-  // Status line above footer
+  // Status line above footer (+ admin save-for-all control)
+  const adminX = isAdmin ? Math.max(2, w - 2 - adminFullW) : w;
+  const statusW = isAdmin && !adminOwnRow ? Math.max(8, adminX - 4) : innerW;
   const statusTxt = m.error
     ? m.error
     : m.saving
-      ? 'сохранение…'
+      ? m.savingMode === 'all'
+        ? 'сохранение для всех…'
+        : 'сохранение…'
       : isDirty
         ? `${curText.length} симв. · есть несохранённые изменения`
         : isSlotCustom && hasSlotDefaultUpdate
@@ -635,10 +698,35 @@ export function buildPromptTemplatesModal(ctx, m) {
     type: 'text',
     x: 2,
     y: footerInfoY,
-    width: innerW,
-    text: fitText(statusTxt, innerW, true),
+    width: statusW,
+    text: fitText(statusTxt, statusW, true),
     color: m.error ? PALETTE.negative : PALETTE.dim,
   });
+
+  if (isAdmin) {
+    items.push(
+      {
+        id: 'sp-admin-label',
+        type: 'text',
+        x: adminX,
+        y: adminY,
+        width: adminPrefixW,
+        text: adminPrefix,
+        color: PALETTE.muted,
+      },
+      {
+        id: 'sp-save-all',
+        type: 'button',
+        x: adminX + adminPrefixW,
+        y: adminY,
+        text: saveAllTxt,
+        label: 'сохранить системный промпт как стандарт для всех',
+        intent: 'success',
+        disabled: Boolean(m.saving || m.loading || !isDiffFromDefaults),
+        onActivate: commitSaveAll,
+      }
+    );
+  }
 
   // Footer buttons: left [сбросить] / [сбросить и обновить], right [отмена] · [сохранить]
   const footerPair = modalFooterPair(
@@ -647,10 +735,10 @@ export function buildPromptTemplatesModal(ctx, m) {
     { id: 'sp-cancel', text: '[отмена]', label: 'отмена', disabled: Boolean(m.saving), onActivate: dismiss },
     {
       id: 'sp-save',
-      text: m.saving ? '[сохранение…]' : '[сохранить]',
+      text: m.savingMode === 'self' ? '[сохранение…]' : '[сохранить]',
       label: 'сохранить системный промпт',
       intent: 'success',
-      disabled: m.saving || !isDirty,
+      disabled: Boolean(m.saving || m.loading || !isDirty),
       onActivate: commitSave,
     },
     'sp-act-dot'
@@ -676,7 +764,7 @@ export function buildPromptTemplatesModal(ctx, m) {
       ? 'сбросить текущую вкладку и обновить до нового стандарта'
       : 'сбросить текущую вкладку к стандарту',
     ...(hasSlotDefaultUpdate ? { intent: 'success' } : {}),
-    disabled: m.saving || !isSlotCustom,
+    disabled: Boolean(m.saving || m.loading || !isSlotCustom),
     bg: PALETTE.background,
     onActivate: resetActiveSlot,
   });
