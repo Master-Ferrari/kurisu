@@ -6,7 +6,6 @@ import {
   FONT_FAMILY_PREF_KEY,
   FONT_SIZE,
   FONT_SIZES,
-  FONT_SIZE_PREF_KEY,
   MONO_FONTS,
   THEMES,
   THEME_PREF_KEY,
@@ -21,9 +20,35 @@ function loadAdminPref(key, fallback) {
   }
 }
 
-const activeFontSize = (() => {
-  const n = Number(loadAdminPref(FONT_SIZE_PREF_KEY, String(DEFAULT_FONT_SIZE)));
-  return FONT_SIZES.includes(n) ? n : DEFAULT_FONT_SIZE;
+const ADMIN_FONT_SIZE_PREF_KEY = 'amadeus.admin.fontSize';
+const DEFAULT_ADMIN_FONT_SIZE =
+  FONT_SIZES[Math.min(FONT_SIZES.length - 1, Math.max(0, FONT_SIZES.indexOf(DEFAULT_FONT_SIZE)) + 1)] || 15;
+const MAX_COLS = 108;
+const MAX_ROWS = 52;
+
+function saveAdminPref(key, value) {
+  try {
+    localStorage.setItem(key, String(value));
+  } catch {}
+}
+
+function getCellMetrics(fontSize) {
+  return fontSize === FONT_SIZE
+    ? { cellWidth: CELL_W, cellHeight: CELL_H, fontSize: FONT_SIZE }
+    : {
+        cellWidth: Math.max(6, Math.round((CELL_W * fontSize) / FONT_SIZE)),
+        cellHeight: Math.max(10, Math.round((CELL_H * fontSize) / FONT_SIZE)),
+        fontSize,
+      };
+}
+
+const initialFontSize = (() => {
+  const saved = loadAdminPref(ADMIN_FONT_SIZE_PREF_KEY, null);
+  if (saved !== null) {
+    const n = Number(saved);
+    if (FONT_SIZES.includes(n)) return n;
+  }
+  return DEFAULT_ADMIN_FONT_SIZE;
 })();
 
 const activeFontObj = (() => {
@@ -36,14 +61,7 @@ const activeFontFamily =
     ? '"PT Mono", monospace'
     : `"${activeFontObj.family}", "PT Mono", monospace`;
 
-const cellMetrics =
-  activeFontSize === FONT_SIZE
-    ? { cellWidth: CELL_W, cellHeight: CELL_H, fontSize: FONT_SIZE }
-    : {
-        cellWidth: Math.max(6, Math.round((CELL_W * activeFontSize) / FONT_SIZE)),
-        cellHeight: Math.max(10, Math.round((CELL_H * activeFontSize) / FONT_SIZE)),
-        fontSize: activeFontSize,
-      };
+let cellMetrics = getCellMetrics(initialFontSize);
 
 const themeId = loadAdminPref(THEME_PREF_KEY, 'amadeus');
 const colors = (THEMES.find(t => t.id === themeId) || THEMES[0]).palette;
@@ -52,8 +70,9 @@ document.documentElement.style.setProperty('--app-bg', PALETTE.background);
 document.documentElement.style.setProperty('--app-fg', PALETTE.foreground);
 
 const state = {
-  cols: 120,
+  cols: 108,
   rows: 42,
+  fontSize: initialFontSize,
   loading: true,
   authChecking: true,
   authed: false,
@@ -84,14 +103,35 @@ const state = {
 
 function computeGridSize() {
   return {
-    cols: Math.max(30, Math.min(154, Math.floor(window.innerWidth / cellMetrics.cellWidth))),
-    rows: Math.max(22, Math.min(52, Math.floor(window.innerHeight / cellMetrics.cellHeight))),
+    cols: Math.max(32, Math.min(MAX_COLS, Math.floor(window.innerWidth / cellMetrics.cellWidth))),
+    rows: Math.max(22, Math.min(MAX_ROWS, Math.floor(window.innerHeight / cellMetrics.cellHeight))),
   };
 }
 
 const initialSize = computeGridSize();
 state.cols = initialSize.cols;
 state.rows = initialSize.rows;
+
+const surfaceEl = document.querySelector('#surface');
+let outerScrim = null;
+if (surfaceEl && typeof document.createElement === 'function') {
+  outerScrim = document.createElement('div');
+  Object.assign(outerScrim.style, {
+    position: 'fixed',
+    inset: '0',
+    zIndex: '1',
+    background: PALETTE.scrim || 'rgba(12,8,22,0.72)',
+    display: 'none',
+    pointerEvents: 'auto',
+  });
+  outerScrim.addEventListener('pointerdown', (e) => {
+    if (e.target === outerScrim && state.modal) {
+      state.modal = null;
+      draw();
+    }
+  });
+  surfaceEl.append(outerScrim);
+}
 
 const frame = new FrameMono({
   columns: state.cols,
@@ -107,7 +147,37 @@ const frame = new FrameMono({
     hoverBg: PALETTE.background,
   },
   label: 'Kurisu · управление',
-}).mount(document.querySelector('#surface'));
+}).mount(surfaceEl);
+
+if (frame?.element?.style) {
+  Object.assign(frame.element.style, {
+    position: 'relative',
+    zIndex: '2',
+    background: PALETTE.background,
+  });
+}
+
+function applyFontSize(nextSize) {
+  const clamped = FONT_SIZES.includes(nextSize)
+    ? nextSize
+    : FONT_SIZES.reduce((best, s) => (Math.abs(s - nextSize) < Math.abs(best - nextSize) ? s : best), DEFAULT_ADMIN_FONT_SIZE);
+  if (clamped === state.fontSize) return;
+  state.fontSize = clamped;
+  saveAdminPref(ADMIN_FONT_SIZE_PREF_KEY, clamped);
+  cellMetrics = getCellMetrics(clamped);
+  const next = computeGridSize();
+  state.cols = next.cols;
+  state.rows = next.rows;
+  frame.setMetricsAndGrid(cellMetrics, state.cols, state.rows);
+  draw();
+}
+
+function stepFontSize(delta) {
+  const idx = FONT_SIZES.indexOf(state.fontSize);
+  const curIdx = idx >= 0 ? idx : FONT_SIZES.indexOf(DEFAULT_ADMIN_FONT_SIZE);
+  const nextIdx = Math.max(0, Math.min(FONT_SIZES.length - 1, curIdx + delta));
+  applyFontSize(FONT_SIZES[nextIdx]);
+}
 
 function showNotice(msg, ms = 3800) {
   state.notice = String(msg || '');
@@ -448,21 +518,21 @@ function buildCheckingItems() {
   const x = Math.floor((cols - w) / 2);
   const y = Math.max(2, Math.floor((rows - h) / 2));
   const msg = 'проверка сессии…';
-  return [
-    { id: 'tb-bg', type: 'text', x: 0, y: 0, width: cols, text: ' '.repeat(cols), bg: PALETTE.background },
-    { id: 'tb-title', type: 'text', x: 2, y: 0, width: 34, text: 'Kurisu · управление', color: PALETTE.muted, bg: PALETTE.background },
+  const items = [];
+  buildHeaderBar(items);
+  items.push(
     { id: 'chk-box', type: 'box', x, y, width: w, height: h, title: 'Kurisu', color: PALETTE.line, titleColor: PALETTE.muted },
     { id: 'chk-txt', type: 'text', x: x + Math.max(2, Math.floor((w - textWidth(msg)) / 2)), y: y + 2, width: w - 4, text: msg, color: PALETTE.muted },
-  ];
+  );
+  buildFooterBar(items, false);
+  return items;
 }
 
 function buildLoginItems() {
   const cols = state.cols;
   const rows = state.rows;
-  const items = [
-    { id: 'tb-bg', type: 'text', x: 0, y: 0, width: cols, text: ' '.repeat(cols), bg: PALETTE.background },
-    { id: 'tb-title', type: 'text', x: 2, y: 0, width: 32, text: 'Kurisu · вход', color: PALETTE.muted, bg: PALETTE.background },
-  ];
+  const items = [];
+  buildHeaderBar(items);
 
   const w = Math.min(cols - 2, 56);
   const innerW = Math.max(20, w - 6);
@@ -660,6 +730,7 @@ function buildLoginItems() {
       color: PALETTE.green,
     });
   });
+  buildFooterBar(items, false);
   return items;
 }
 
@@ -676,11 +747,45 @@ function accessApi(body) {
   return api('/admin/api/node-access', { method: 'POST', body: JSON.stringify(body) });
 }
 
+let lastTabMeta = [];
+
+function scrollTabsBy(deltaCols) {
+  const entry = frame.getNode('scroll-tabs');
+  if (!entry?.el) return;
+  const max = Math.max(0, entry.el.scrollWidth - entry.el.clientWidth);
+  const next = Math.max(0, Math.min(max, entry.el.scrollLeft + deltaCols * cellMetrics.cellWidth));
+  entry.el.scrollLeft = Math.round(next / cellMetrics.cellWidth) * cellMetrics.cellWidth;
+  entry.view?.paintCanvas();
+  frame.updateScrollbar(entry);
+}
+
+function scrollActiveTabIntoView() {
+  const entry = frame.getNode('scroll-tabs');
+  if (!entry?.el) return;
+  const active = lastTabMeta.find(t => t.id === state.tab);
+  if (!active) return;
+  const cw = cellMetrics.cellWidth;
+  const tabLeft = active.relX * cw;
+  const tabRight = (active.relX + active.width) * cw;
+  const viewLeft = entry.el.scrollLeft;
+  const viewRight = viewLeft + entry.el.clientWidth;
+  if (tabLeft < viewLeft) {
+    entry.el.scrollLeft = Math.max(0, tabLeft);
+    entry.view?.paintCanvas();
+    frame.updateScrollbar(entry);
+  } else if (tabRight > viewRight) {
+    entry.el.scrollLeft = Math.max(0, tabRight - entry.el.clientWidth);
+    entry.view?.paintCanvas();
+    frame.updateScrollbar(entry);
+  }
+}
+
 async function selectTab(id) {
   state.tab = id;
   state.panel = null;
   state.modal = null;
   draw();
+  scrollActiveTabIntoView();
   if (!id) return;
   const panel = state.panel = { id };
   try {
@@ -692,33 +797,63 @@ async function selectTab(id) {
   draw();
 }
 
-function buildTabs(items) {
-  const tabs = state.managed.map(n => ({ id: n.id, title: n.name || n.id }));
-  if (state.me.admin) tabs.unshift({ id: null, title: 'CORE' });
-  const pages = [[]];
-  let used = 0;
-  for (const tab of tabs) {
-    const width = textWidth(tab.title) + 3;
-    if (used + width > visibleColumns() - 10) {
-      pages.push([]);
-      used = 0;
-    }
-    pages.at(-1).push(tab);
-    used += width;
-  }
-  const current = Math.max(0, pages.findIndex(page => page.some(t => t.id === state.tab)));
-  let x = 1;
-  if (pages.length > 1) {
-    items.push(action('tabs-prev', x, 1, '[←]', () => selectTab(pages[current - 1][0].id), { disabled: !current }));
-    items.push(action('tabs-next', visibleColumns() - 4, 1, '[→]', () => selectTab(pages[current + 1][0].id),
-      { disabled: current === pages.length - 1 }));
-    x += 4;
-  }
-  for (const { id, title } of pages[current]) {
-    items.push(action('tab-' + (id || 'core'), x, 1, '[' + title + ']', () => selectTab(id),
-      { color: id === state.tab ? PALETTE.positive : PALETTE.muted }));
-    x += textWidth(title) + 3;
-  }
+function userNoteModal(m) {
+  const u = state.users.find((x) => x.id === m.user.id) || m.user;
+  const w = Math.min(state.cols - 2, 56);
+  const inner = w - 6;
+  const noteText = userNote(u);
+  const wrapped = noteText ? wrapWords(noteText, inner).slice(0, 6) : [];
+  const editY = wrapped.length ? 3 + wrapped.length : 2;
+  const h = editY + 5;
+  const x = Math.floor((state.cols - w) / 2);
+  const y = Math.floor((state.rows - h) / 2);
+  const save = async () => {
+    const nextNote = m.note ?? u.note ?? '';
+    state.modal = null;
+    draw();
+    await upsertUser({ id: u.id, allowed: u.allowed, note: nextNote }, 'заметка сохранена');
+  };
+  const items = [
+    { id: 'un-box', type: 'box', x: 0, y: 0, width: w, height: h, title: fitText('заметка · ' + (u.username || u.id), w - 10, true), color: PALETTE.muted },
+    modalCloseBtn('un-close', w),
+  ];
+  wrapped.forEach((line, i) => {
+    items.push({ id: 'un-line-' + i, type: 'text', x: 3, y: 2 + i, width: inner, text: line, color: PALETTE.foreground });
+  });
+  items.push(
+    caption('un-lbl', 3, editY, inner, 'изменить заметку'),
+    {
+      id: 'un-input',
+      type: 'input',
+      x: 3,
+      y: editY + 1,
+      width: inner,
+      value: m.note ?? u.note ?? '',
+      placeholder: 'заметка…',
+      label: 'заметка',
+      onInput: (v) => { m.note = v; },
+      onSubmit: save,
+    },
+    ...modalFooterPair(
+      w,
+      h,
+      { id: 'un-cancel', text: '[отмена]', onActivate: () => { state.modal = null; draw(); } },
+      { id: 'un-save', text: '[сохранить]', color: PALETTE.positive, onActivate: save },
+      'un-act-dot'
+    ),
+  );
+  return {
+    id: 'modal-overlay',
+    type: 'overlay',
+    scrimTopRows: 0,
+    x,
+    y,
+    width: w,
+    height: h,
+    label: 'заметка ' + (u.username || u.id),
+    onDismiss: () => { state.modal = null; draw(); },
+    items,
+  };
 }
 
 function limitModal(m) {
@@ -750,7 +885,7 @@ function limitModal(m) {
     id: 'limit-input-' + key, type: 'input', x: w - 6, y: 3 + i * 2, width: 3, maxLength: 2,
     label: i ? 'общий пул' : 'каждому', value: m[key], onInput: value => { m[key] = value; }, onSubmit: () => save(false),
   }));
-  return { id: 'modal-overlay', type: 'overlay', scrimTopRows: 1, width: w, height: h,
+  return { id: 'modal-overlay', type: 'overlay', scrimTopRows: 0, width: w, height: h,
     x: Math.floor((state.cols - w) / 2), y: Math.floor((state.rows - h) / 2),
     label: 'параллельные агенты', items, onDismiss: close };
 }
@@ -786,91 +921,12 @@ async function changeAccess(m, change) {
   }
 }
 
-function accessItems(m) {
-  const { node, users } = m;
-  const w = nodeWindowWidth(76);
-  const offset = node.mine ? 2 : 0;
-  const header = 4 + offset + (node.limits ? 2 + node.engines.length + Number(!!node.fixedAgy && node.engines.includes('agy')) : 0);
-  const h = state.rows - 4;
-  const title = node.name ? node.name + ' · ' + node.id : node.id;
-  const items = [
-    { id: 'access-box', type: 'box', x: 0, y: 0, width: w, height: h, title: title + (node.online ? ' · в сети' : ' · не в сети'), color: PALETTE.muted, dividers: [header + 1] },
-    caption('access-name', 2, header, w - 15, 'аккаунт'),
-  ];
-  if (node.mine) {
-    const value = m.draftName ?? node.name ?? '';
-    const save = () => changeAccess(m, { action: 'rename', name: m.draftName ?? node.name ?? '' });
-    items.push(
-      caption('name-label', 2, 1, 3, 'имя'),
-      { id: 'node-name', type: 'input', x: 6, y: 1, width: 4, value, maxLength: 3,
-        label: 'имя ноды', placeholder: '···', disabled: m.busy, onSubmit: save,
-        onInput: v => { m.draftName = v; m.nameSaved = false; m.nameError = ''; draw(); } },
-      action('name-save', 11, 1, w < 32 ? '[задать]' : '[сохранить]', save, {
-        color: PALETTE.positive, disabled: m.busy || !value || value === node.name,
-      }),
-      caption('name-hint', 2, 2, w - 4,
-        m.nameError || (m.nameSaved ? (node.name ? 'имя сохранено' : 'имя сброшено') : 'три буквы · а–я, ё или a–z'),
-        m.nameError ? PALETTE.amber : m.nameSaved ? PALETTE.positive : PALETTE.muted),
-    );
-    if (node.name) items.push(action('name-reset', w < 32 ? 20 : 23, 1, '[сброс]',
-      () => changeAccess(m, { action: 'rename', name: null }), { disabled: m.busy, label: 'вернуть ' + node.id }));
-    items.push(action('access-delegate', 2, 1 + offset, (node.delegated ? '[● ' : '[○ ') + 'управление админами]',
-      () => changeAccess(m, { action: 'delegate', enabled: !node.delegated }),
-      { color: node.delegated ? PALETTE.positive : PALETTE.muted, disabled: m.busy }));
-  } else {
-    items.push(caption('access-owner', 2, 1, w - 4, 'владелец · ' + node.owner));
-  }
-  const hint = node.upgrade ? 'для гостей обнови docker' : node.ownerOnly ? 'гостям нужен bubblewrap' :
-    !node.online ? 'нода не в сети' :
-    node.delegated ? 'доступом управляют владелец и админы' : 'только владелец меняет доступ';
-  items.push(caption('access-hint', 2, 2 + offset, w - 4, hint, node.ownerOnly ? PALETTE.amber : PALETTE.muted));
-  if (node.limits) {
-    items.push(caption('limit-title', 2, 4 + offset, w - 4, 'агенты · каждому + общие', PALETTE.foreground));
-    node.engines.forEach((engine, index) => {
-      const limit = node.limits[engine];
-      const y = 5 + offset + index;
-      items.push(caption('engine-' + engine, 2, y, 6, engine));
-      items.push(action('limit-' + engine, 9, y, limit ? '[' + limit.personal + ' + ' + limit.shared + ']' : '[без лимита]', () => {
-        state.modal = { kind: 'limit', panel: m, engine,
-          personal: String(limit?.personal ?? 1), shared: String(limit?.shared ?? 3) };
-        draw();
-      }, { color: PALETTE.positive, disabled: m.busy }));
-    });
-    if (node.fixedAgy && node.engines.includes('agy')) {
-      items.push(caption('legacy-limit', 2, 5 + offset + node.engines.length, w - 4,
-        'до обновления agy ≤ ' + node.fixedAgy, PALETTE.amber));
-    }
-  }
-  const rows = [];
-  const engines = ['codex', 'agy'].filter(e => node.engines.includes(e) || users.some(u => u.engines.includes(e)));
-  const start = w - 2 - engines.length * 5;
-  engines.forEach((engine, i) => items.push(caption('access-' + engine, start + 5 * i, header, 3, engine === 'codex' ? 'cdx' : 'agy')));
-  users.forEach((user, y) => {
-    const owner = user.id === node.owner;
-    const name = user.username ? user.username + ' · ' + user.id : user.id;
-    rows.push(caption('contact-' + user.id, 1, y, start - 3, (owner ? '★ ' : '') + name, PALETTE.foreground));
-    engines.forEach((engine, i) => {
-      const on = user.engines.includes(engine);
-      rows.push(action('grant-' + engine + '-' + user.id, start - 1 + 5 * i, y, on ? '[●]' : '[○]',
-        () => changeAccess(m, { action: 'grant', target: user.id, engine, enabled: !on }), {
-          label: name + ' · ' + engine + (on ? ' · вкл' : ' · выкл'),
-          disabled: owner || m.busy || (!on && !node.engines.includes(engine)),
-          color: on ? PALETTE.positive : PALETTE.muted,
-        }));
-    });
-  });
-  items.push({ id: 'access-rows', type: 'scroll', x: 1, y: header + 2, width: w - 1, height: h - header - 3,
-    label: 'доступ к движкам', contentRows: users.length, items: rows });
-  const x = Math.floor((state.cols - w) / 2);
-  return items.map(item => ({ ...item, x: item.x + x, y: item.y + 3 }));
-}
-
 function nodeOwnersModal(m) {
   const users = state.users.filter(u => u.allowed);
   const w = nodeWindowWidth(56);
   const h = Math.min(state.rows - 4, Math.max(7, users.length + 6));
   return {
-    id: 'modal-overlay', type: 'overlay', scrimTopRows: 1,
+    id: 'modal-overlay', type: 'overlay', scrimTopRows: 0,
     x: Math.floor((state.cols - w) / 2), y: Math.floor((state.rows - h) / 2),
     width: w, height: h, label: 'выбор владельца ноды',
     onDismiss: () => { state.modal = null; draw(); },
@@ -955,7 +1011,7 @@ function nodeModal(m) {
       { id: 'nd-back', text: '[назад]', onActivate: () => { state.modal = m.parent; draw(); } },
       { id: 'nd-add', text: '[выдать токен]', color: PALETTE.positive, onActivate: () => nodeAction(m, 'issue') }));
   }
-  return { id: 'modal-overlay', type: 'overlay', scrimTopRows: 1,
+  return { id: 'modal-overlay', type: 'overlay', scrimTopRows: 0,
     x: Math.floor((state.cols - w) / 2), y: Math.floor((state.rows - h) / 2),
     width: w, height: h, label: 'ноды', onDismiss: () => { state.modal = null; draw(); }, items };
 }
@@ -964,6 +1020,7 @@ function buildModalOverlay() {
   const m = state.modal;
   if (!m) return null;
 
+  if (m.kind === 'user-note' && m.user) return userNoteModal(m);
   if (m.kind === 'limit') return limitModal(m);
   if (m.kind === 'node-owners') return nodeOwnersModal(m);
   if (m.kind === 'nodes') return nodeModal(m);
@@ -976,7 +1033,7 @@ function buildModalOverlay() {
     return {
       id: 'modal-overlay',
       type: 'overlay',
-      scrimTopRows: 1,
+      scrimTopRows: 0,
       x,
       y,
       width: w,
@@ -1028,7 +1085,7 @@ function buildModalOverlay() {
     return {
       id: 'modal-overlay',
       type: 'overlay',
-      scrimTopRows: 1,
+      scrimTopRows: 0,
       x,
       y,
       width: w,
@@ -1100,7 +1157,7 @@ function buildModalOverlay() {
     return {
       id: 'modal-overlay',
       type: 'overlay',
-      scrimTopRows: 1,
+      scrimTopRows: 0,
       x,
       y,
       width: w,
@@ -1312,7 +1369,7 @@ function buildModalOverlay() {
       items.push({ id: 'ud-scroll', type: 'scroll', x: 1, y: 13, width: w - 1, height: h - 14,
         label: 'диалоги пользователя', items: history });
     }
-    return { id: 'modal-overlay', type: 'overlay', scrimTopRows: 1, x, y, width: w, height: h,
+    return { id: 'modal-overlay', type: 'overlay', scrimTopRows: 0, x, y, width: w, height: h,
       label: 'профиль ' + (u.username || u.id), onDismiss: () => { state.modal = null; draw(); }, items };
   }
 
@@ -1324,6 +1381,11 @@ const sorts = { active: 'активность', tokens: 'токены', rights: 
 
 function openUser(user) {
   state.modal = { kind: 'user-detail', user, tab: 'profile', note: user.note || '' };
+  draw();
+}
+
+function openUserNote(user) {
+  state.modal = { kind: 'user-note', user, note: user.note || '' };
   draw();
 }
 
@@ -1386,34 +1448,26 @@ function userNote(u) {
 }
 
 function tableColumns(cols) {
-  // Optional columns collapse into the profile. The name never absorbs a wide viewport.
-  const gap = cols >= 90 ? 3 : 2;
+  const gap = 2;
   const fields = [
-    ['user', 'контакт', 12, 0],
-    ['id', 'ID', 11, 6],
-    ['note', 'заметка', 14, 7],
+    ['user', 'контакт', 18, 0],
+    ['id', 'ID', 10, 6],
     ...Object.entries(rights).map(([id, r]) => [id, r.title, textWidth(r.title), id === 'allow' ? 1 : 4, 'center']),
     ['limit', 'лимит', 6, 8, 'right'],
-    ['chat', 'чаты', 5, 5, 'right'],
-    ['msg', 'сообщ.', 7, 5, 'right'],
-    ['tok', 'токены', 8, 2, 'right'],
+    ['chat', 'чаты', 4, 5, 'right'],
+    ['msg', 'сообщ.', 6, 5, 'right'],
+    ['tok', 'токены', 6, 2, 'right'],
     ['act', 'активность', 14, 3, 'right'],
   ];
   let shown;
   let room;
   for (let priority = 8; priority >= 0; priority--) {
     shown = fields.filter(f => f[3] <= priority);
-    room = cols - 6 - (shown.length - 1) * gap - shown.reduce((n, f) => n + f[2], 0);
+    room = cols - 4 - (shown.length - 1) * gap - shown.reduce((n, f) => n + f[2], 0);
     if (room >= 0) break;
   }
-  const note = shown.find(f => f[0] === 'note');
-  if (note) {
-    const grow = Math.max(0, room - 12);
-    note[2] += grow;
-    room -= grow;
-  }
-  shown[0][2] += room;
-  let x = 3;
+  shown[0][2] += Math.max(0, room);
+  let x = 2;
   return shown.map(([key, title, width, , align]) => {
     const col = { key, title, width, x, align };
     x += width + gap;
@@ -1433,12 +1487,13 @@ function buildUserTable(items, headerY, bottom) {
     const dx = align(c, c.title);
     items.push(caption('th-' + c.key, c.x + dx, headerY, c.width - dx, c.title));
   }
-  const stride = state.rows < 32 ? 1 : 2;
+  const stride = 2;
+  const sepW = Math.max(1, state.cols - 4);
   users.forEach((u, index) => {
     const y = index * stride;
     const usage = u.usage || {};
     const fields = {
-      id: u.username ? u.id : '—', note: userNote(u),
+      id: u.username ? u.id : '—',
       limit: u.limits?.enabled ? (u.limitsUsage?.weekly?.usedPercent ?? 0) + '%' : u.limits?.restrictModels ? 'модели' : '—',
       chat: String(usage.sessionsCount || 0), msg: String(usage.messagesCount || 0),
       tok: formatTokens(usage.totalTokens), act: formatDateTime(usage.lastActiveAt),
@@ -1448,8 +1503,15 @@ function buildUserTable(items, headerY, bottom) {
       if (c.key === 'user') {
         const name = u.username || u.id;
         const tag = state.me?.owner === u.id ? ' · я' : '';
-        rows.push(action('u-open-' + u.id, x, y, '[' + fitText(name + tag, c.width - 2, true) + ']',
+        const note = userNote(u);
+        const noteSlot = note ? 4 : 0;
+        const btnText = '[' + fitText(name + tag, Math.max(4, c.width - 2 - noteSlot), true) + ']';
+        rows.push(action('u-open-' + u.id, x, y, btnText,
           () => openUser(u), { label: 'открыть профиль ' + name, color: u.allowed ? PALETTE.positive : PALETTE.muted }));
+        if (note) {
+          rows.push(action('u-note-' + u.id, x + textWidth(btnText) + 1, y, '[?]',
+            () => openUserNote(u), { label: 'заметка ' + name, color: PALETTE.muted }));
+        }
       } else if (rights[c.key]) {
         rows.push(rightButton(u, c.key, x + align(c, '[●]'), y));
       } else {
@@ -1460,13 +1522,111 @@ function buildUserTable(items, headerY, bottom) {
         rows.push(caption('u-' + c.key + '-' + u.id, x + dx, y, c.width - dx, value, tone));
       }
     }
+    if (index < users.length - 1) {
+      rows.push({
+        id: 'u-sep-' + u.id,
+        type: 'text',
+        x: 1,
+        y: y + 1,
+        width: sepW,
+        text: '┄'.repeat(sepW),
+        color: PALETTE.line,
+        alpha: 0.75,
+      });
+    }
   });
-  if (!users.length) rows.push(caption('u-empty', 2, 0, state.cols - 6,
-    state.loading ? 'загрузка…' : 'ничего не найдено'));
-  items.push({ id: 'scroll-users', type: 'scroll', x: 1, y: headerY + 2, width: state.cols - 1,
-    height: bottom - headerY - 2, contentRows: Math.max(1, users.length * stride - stride + 1),
-    label: 'пользователи', items: rows });
+  if (!users.length) {
+    rows.push(caption('u-empty', 1, 0, sepW, state.loading ? 'загрузка…' : 'ничего не найдено'));
+  }
+  const scrollH = Math.max(1, bottom - (headerY + 2));
+  items.push({
+    id: 'scroll-users',
+    type: 'scroll',
+    x: 1,
+    y: headerY + 2,
+    width: state.cols - 1,
+    height: scrollH,
+    contentRows: Math.max(1, users.length ? users.length * stride - 1 : 1),
+    label: 'пользователи',
+    items: rows,
+  });
   return users.length;
+}
+
+function buildNodeUsersTable(items, panel, boxTopY, bottom) {
+  const { cols } = state;
+  const inner = Math.max(8, cols - 4);
+  if (!panel?.node) {
+    items.push(caption('node-tbl-status', 2, boxTopY + 1, inner,
+      panel?.error || (state.tab ? 'загрузка…' : 'нет нод в управлении'),
+      panel?.error ? PALETTE.amber : PALETTE.muted));
+    return;
+  }
+  const { node, users } = panel;
+  const engines = ['codex', 'agy'].filter(e => node.engines.includes(e) || users.some(u => u.engines.includes(e)));
+  const engPos = engines.map((_, i) => cols - 5 - (engines.length - 1 - i) * 6);
+  const engStart = engines.length ? engPos[0] : cols - 2;
+  const showIdCol = cols >= 56;
+  const idX = Math.min(34, Math.max(22, Math.floor((engStart - 2) * 0.55)));
+  const headerY = boxTopY + 1;
+  items.push(caption('na-th-name', 2, headerY, Math.max(7, (showIdCol ? idX : engStart) - 4), 'аккаунт'));
+  if (showIdCol) items.push(caption('na-th-id', idX, headerY, Math.min(12, engStart - idX - 2), 'ID'));
+  engines.forEach((engine, i) => {
+    items.push(caption('na-th-' + engine, engPos[i], headerY, 3, engine === 'codex' ? 'cdx' : 'agy'));
+  });
+
+  const rows = [];
+  const stride = 2;
+  const sepW = Math.max(1, cols - 4);
+  users.forEach((user, index) => {
+    const y = index * stride;
+    const owner = user.id === node.owner;
+    const rawName = showIdCol
+      ? (user.username || user.id)
+      : (user.username ? user.username + ' · ' + user.id : user.id);
+    const nameW = Math.max(6, (showIdCol ? idX : engStart) - 4);
+    rows.push(caption('contact-' + user.id, 1, y, nameW, (owner ? '★ ' : '') + rawName, PALETTE.foreground));
+    if (showIdCol) {
+      rows.push(caption('contact-id-' + user.id, idX - 1, y, Math.min(12, engStart - idX - 2),
+        user.username ? user.id : '—', user.username ? PALETTE.muted : PALETTE.dim));
+    }
+    engines.forEach((engine, i) => {
+      const on = user.engines.includes(engine);
+      rows.push(action('grant-' + engine + '-' + user.id, engPos[i] - 1, y, on ? '[●]' : '[○]',
+        () => changeAccess(panel, { action: 'grant', target: user.id, engine, enabled: !on }), {
+          label: rawName + ' · ' + engine + (on ? ' · вкл' : ' · выкл'),
+          disabled: owner || panel.busy || (!on && !node.engines.includes(engine)),
+          color: on ? PALETTE.positive : PALETTE.muted,
+        }));
+    });
+    if (index < users.length - 1) {
+      rows.push({
+        id: 'na-sep-' + user.id,
+        type: 'text',
+        x: 1,
+        y: y + 1,
+        width: sepW,
+        text: '┄'.repeat(sepW),
+        color: PALETTE.line,
+        alpha: 0.75,
+      });
+    }
+  });
+  if (!users.length) {
+    rows.push(caption('na-empty', 1, 0, sepW, 'нет аккаунтов с доступом'));
+  }
+  const scrollH = Math.max(1, bottom - (headerY + 2));
+  items.push({
+    id: 'access-rows',
+    type: 'scroll',
+    x: 1,
+    y: headerY + 2,
+    width: cols - 1,
+    height: scrollH,
+    contentRows: Math.max(1, users.length ? users.length * stride - 1 : 1),
+    label: 'доступ к движкам',
+    items: rows,
+  });
 }
 
 function updateList(change) {
@@ -1483,69 +1643,479 @@ function listMenu(id, key, labels, text) {
     })) };
 }
 
-function buildMainItems() {
-  const { cols, rows, summary: sm } = state;
-  const items = [];
-  const narrow = cols < 60;
-  const end = rightActions(items, cols - 1, 0, [
-    action('tb-app', 0, 0, '[Amadeus]', () => { window.location.href = 'https://amadeus.master-ferrari.com/app/'; }),
-    action('tb-out', 0, 0, '[выйти]', logout),
-  ]);
-  const brand = narrow ? 'Kurisu' : 'Kurisu · администрирование';
-  items.push(caption('tb-brand', 1, 0, end - 2, brand, PALETTE.foreground));
-  const me = state.me?.username || state.me?.owner || '';
-  if (end > textWidth(brand + me) + 5) items.push(caption('tb-me', end - 2 - textWidth(me), 0, textWidth(me), me));
+function buildHeaderBar(items) {
+  const { cols } = state;
+  const narrow = cols < 68;
+  const appText = narrow ? '[Amadeus]' : '[webapp: Amadeus]';
+  const tgText = narrow ? '[tg]' : '[tg: @KurisuMakise17Bot]';
+  const tgW = textWidth(tgText);
+  const appW = textWidth(appText);
+  const tgX = Math.max(1, cols - 1 - tgW);
+  const appX = Math.max(1, tgX - 1 - appW);
+  const brand = cols < 56 ? 'Kurisu' : 'Kurisu · администрирование';
+  items.push(
+    caption('tb-brand', 1, 0, Math.max(4, appX - 2), brand, PALETTE.foreground),
+    {
+      id: 'tb-app',
+      type: 'link',
+      x: appX,
+      y: 0,
+      text: appText,
+      href: 'https://amadeus.master-ferrari.com/app/',
+      color: PALETTE.muted,
+      label: 'открыть Amadeus',
+    },
+    {
+      id: 'tb-tg',
+      type: 'link',
+      x: tgX,
+      y: 0,
+      text: tgText,
+      href: 'https://t.me/KurisuMakise17Bot',
+      color: PALETTE.muted,
+      label: 'открыть @KurisuMakise17Bot в Telegram',
+      onActivate: (e) => {
+        e?.preventDefault?.();
+        window.open('https://t.me/KurisuMakise17Bot', '_blank', 'noopener');
+      },
+    },
+  );
+}
 
-  const refresh = action('btn-ref', 0, 0, narrow ? '[↻]' : '[обновить]', loadUsers, { label: 'обновить', disabled: state.loading });
-  buildTabs(items);
-  if (state.tab || !state.me.admin) {
-    rightActions(items, cols - 2, 2, [refresh]);
-    if (state.panel?.node) items.push(...accessItems(state.panel));
-    else items.push(caption('tab-status', 1, 4, cols - 2, state.panel?.error || (state.tab ? 'загрузка…' : 'нет нод в управлении')));
-    items.push(caption('tab-notice', 1, rows - 1, cols - 2, state.notice || '', PALETTE.amber));
-    const overlay = buildModalOverlay();
-    if (overlay) items.push(overlay);
-    return items;
+function buildFooterBar(items, showAuth = true) {
+  const { cols, rows } = state;
+  const footY = rows - 1;
+  const fsStr = String(state.fontSize);
+  const fsW = textWidth(fsStr);
+  const isMinFs = state.fontSize <= FONT_SIZES[0];
+  const isMaxFs = state.fontSize >= FONT_SIZES[FONT_SIZES.length - 1];
+  items.push(
+    action('ft-fs-minus', 1, footY, '[-]', () => stepFontSize(-1), { disabled: isMinFs, label: 'уменьшить кегль' }),
+    {
+      id: 'ft-fs-val',
+      type: 'text',
+      x: 5,
+      y: footY,
+      width: fsW,
+      text: fsStr,
+      color: state.fontSize !== DEFAULT_ADMIN_FONT_SIZE ? PALETTE.light : PALETTE.foreground,
+    },
+    action('ft-fs-plus', 6 + fsW, footY, '[+]', () => stepFontSize(1), { disabled: isMaxFs, label: 'увеличить кегль' }),
+  );
+  const leftEnd = 9 + fsW;
+
+  let rightStart = cols - 1;
+  if (showAuth && state.authed) {
+    const outText = '[выйти]';
+    const outW = textWidth(outText);
+    const outX = cols - 1 - outW;
+    items.push(action('ft-out', outX, footY, outText, logout, { label: 'выйти' }));
+    rightStart = outX;
+    const me = state.me?.username || state.me?.owner || '';
+    const maxMeW = outX - leftEnd - 4;
+    if (me && maxMeW >= 3) {
+      const meFit = fitText(me, maxMeW, true);
+      const meW = textWidth(meFit);
+      const meX = outX - 2 - meW;
+      items.push(caption('ft-me', meX, footY, meW, meFit, PALETTE.muted));
+      rightStart = meX;
+    }
   }
-  const metrics = [
-    ['с доступом', sm.totalAllowed], ['админы', sm.totalAdmins], ['exec', sm.totalExec],
-    ['лимиты', sm.totalLimited],
-    ['диалоги', sm.totalSessions], ['токены', formatTokens(sm.totalTokens)],
-  ];
-  const count = cols < 40 ? 2 : cols < 60 ? 3 : cols < 86 ? 5 : 6;
-  const stats = [...metrics.slice(0, count - 1), metrics.at(-1)];
-  items.push({ id: 'box-top', type: 'box', x: 0, y: 2, width: cols, height: 5,
-    title: 'сводка', color: PALETTE.muted });
-  rightActions(items, cols - 2, 2, [refresh]);
-  stats.forEach(([label, value], i) => {
-    const x = 3 + Math.floor(i * (cols - 5) / count);
-    const width = Math.floor((cols - 5) / count) - 1;
-    items.push(caption('stat-name-' + i, x, 3, width, label));
-    items.push(caption('stat-value-' + i, x, 4, width, value ?? 0, PALETTE.foreground));
+
+  const noticeAvail = rightStart - leftEnd - 4;
+  if (state.notice && noticeAvail >= 6) {
+    const msg = fitText('✦ ' + state.notice, noticeAvail, true);
+    const msgW = textWidth(msg);
+    const nx = leftEnd + 2 + Math.floor((noticeAvail - msgW) / 2);
+    items.push(caption('ft-notice', nx, footY, msgW, msg, PALETTE.amber));
+  }
+}
+
+function buildSummaryIsland(items, x, y, w, h, refresh) {
+  const sm = state.summary;
+  items.push({ id: 'box-summary', type: 'box', x, y, width: w, height: h, title: 'сводка', color: PALETTE.muted });
+  rightActions(items, x + w - 2, y, [refresh]);
+  const inner = Math.max(10, w - 4);
+  const colGap = w >= 36 ? 3 : 2;
+  const col1W = Math.floor((inner - colGap) / 2);
+  const col2W = inner - colGap - col1W;
+  const col1X = x + 2;
+  const col2X = col1X + col1W + colGap;
+
+  const pairRow = (id, cx, cy, cw, lbl, rawVal) => {
+    const val = String(rawVal ?? 0);
+    const valW = Math.min(textWidth(val), Math.max(1, cw - 3));
+    const lblW = Math.max(1, cw - valW - 1);
+    items.push(
+      caption(id + '-l', cx, cy, lblW, lbl, PALETTE.muted),
+      caption(id + '-v', cx + cw - valW, cy, valW, val, PALETTE.foreground),
+    );
+  };
+
+  pairRow('sm-allow', col1X, y + 1, col1W, 'с доступом', sm.totalAllowed);
+  pairRow('sm-adm', col1X, y + 2, col1W, 'админы', sm.totalAdmins);
+  pairRow('sm-exec', col1X, y + 3, col1W, 'exec', sm.totalExec);
+  pairRow('sm-lim', col2X, y + 1, col2W, 'лимиты', sm.totalLimited);
+  pairRow('sm-sess', col2X, y + 2, col2W, 'диалоги', sm.totalSessions);
+  pairRow('sm-tok', col2X, y + 3, col2W, 'токены', formatTokens(sm.totalTokens));
+}
+
+function buildSettingsIsland(items, x, y, w, h, refresh) {
+  const inner = Math.max(8, w - 4);
+  const ix = x + 2;
+
+  if (!state.tab && state.me.admin) {
+    items.push({ id: 'box-config', type: 'box', x, y, width: w, height: h, title: 'настройка · CORE', color: PALETTE.muted });
+    const addText = w < 44 ? '[+ контакт]' : '[+ добавить контакт]';
+    items.push(action('cfg-add-user', ix, y + 1, addText, addContact, { color: PALETTE.positive, label: 'добавить контакт' }));
+    const tokText = w < 54 ? '[мой токен]' : '[выдать токен админа]';
+    const tokW = textWidth(tokText);
+    if (ix + textWidth(addText) + 2 + tokW <= x + w - 2) {
+      items.push(action('cfg-issue-tok', x + w - 2 - tokW, y + 1, tokText,
+        () => issueTokenForAdmin(state.me.owner), { label: 'выдать токен администратора' }));
+    }
+    const onlineNodes = state.managed.filter(n => n.online).length;
+    const totalNodes = state.managed.length;
+    const baseNode = state.managed.find(n => n.id === 'nd1');
+    const runs = [
+      { text: 'ноды: ', color: PALETTE.muted },
+      { text: `${onlineNodes} из ${totalNodes} в сети`, color: PALETTE.foreground },
+    ];
+    if (baseNode) {
+      runs.push(
+        { text: ' · база: ', color: PALETTE.muted },
+        { text: baseNode.name ? `${baseNode.name} · ${baseNode.id}` : baseNode.id, color: PALETTE.foreground },
+      );
+    }
+    items.push({ id: 'cfg-core-nodes', type: 'rich', x: ix, y: y + 2, width: inner, runs });
+    items.push(caption('cfg-core-hint', ix, y + 3, inner, 'доступ к движкам настраивается во вкладках нод', PALETTE.muted));
+    return;
+  }
+
+  const m = state.panel;
+  const cachedNode = state.managed.find(n => n.id === state.tab);
+  const node = m?.node || cachedNode;
+  const nodeName = node ? (node.name ? node.name + ' · ' + node.id : node.id) : (state.tab || 'нода');
+  const nodeStatus = node ? (node.online ? ' · в сети' : ' · не в сети') : '';
+  const titleMaxW = Math.max(8, w - (state.me.admin ? 6 : 18));
+  items.push({
+    id: 'box-config',
+    type: 'box',
+    x,
+    y,
+    width: w,
+    height: h,
+    title: fitText('настройка · ' + nodeName + nodeStatus, titleMaxW, true),
+    color: PALETTE.muted,
+  });
+  if (!state.me.admin) rightActions(items, x + w - 2, y, [refresh]);
+  if (!m?.node) {
+    items.push(caption('cfg-status', ix, y + 2, inner,
+      m?.error || (state.tab ? 'загрузка…' : 'нет нод в управлении'),
+      m?.error ? PALETTE.amber : PALETTE.muted));
+    return;
+  }
+
+  if (node.mine) {
+    const value = m.draftName ?? node.name ?? '';
+    const save = () => changeAccess(m, { action: 'rename', name: m.draftName ?? node.name ?? '' });
+    const saveText = w < 44 ? '[ок]' : '[сохранить]';
+    const saveX = ix + 9;
+    items.push(
+      caption('cfg-name-lbl', ix, y + 1, 3, 'имя'),
+      {
+        id: 'node-name',
+        type: 'input',
+        x: ix + 4,
+        y: y + 1,
+        width: 4,
+        value,
+        maxLength: 3,
+        label: 'имя ноды',
+        placeholder: '···',
+        disabled: m.busy,
+        onSubmit: save,
+        onInput: v => { m.draftName = v; m.nameSaved = false; m.nameError = ''; draw(); },
+      },
+      action('name-save', saveX, y + 1, saveText, save, {
+        color: PALETTE.positive,
+        disabled: m.busy || !value || value === node.name,
+      }),
+    );
+    let leftUsed = saveX + textWidth(saveText);
+    if (node.name && leftUsed + 8 <= x + w - 2) {
+      items.push(action('name-reset', leftUsed + 1, y + 1, '[сброс]',
+        () => changeAccess(m, { action: 'rename', name: null }),
+        { disabled: m.busy, label: 'вернуть ' + node.id }));
+      leftUsed += 8;
+    }
+    const delFull = (node.delegated ? '[● ' : '[○ ') + 'управление админами]';
+    const delShort = (node.delegated ? '[● ' : '[○ ') + 'админы]';
+    const delText = leftUsed + 2 + textWidth(delFull) <= x + w - 2 ? delFull : delShort;
+    const delW = textWidth(delText);
+    if (leftUsed + 2 + delW <= x + w - 2) {
+      items.push(action('access-delegate', x + w - 2 - delW, y + 1, delText,
+        () => changeAccess(m, { action: 'delegate', enabled: !node.delegated }),
+        { color: node.delegated ? PALETTE.positive : PALETTE.muted, disabled: m.busy }));
+    }
+  } else {
+    items.push(caption('cfg-owner', ix, y + 1, inner, 'владелец: ' + node.owner, PALETTE.muted));
+  }
+
+  if (node.limits && node.engines?.length) {
+    const tight = w < 46;
+    let ex = ix;
+    if (!tight) {
+      items.push(caption('cfg-lim-lbl', ix, y + 2, 6, 'агенты', PALETTE.muted));
+      ex = ix + 8;
+    }
+    for (const engine of node.engines) {
+      const limit = node.limits[engine];
+      const engLabel = tight && engine === 'codex' ? 'cdx' : engine;
+      const btnText = limit
+        ? '[' + limit.personal + '+' + limit.shared + ']'
+        : (tight ? '[∞]' : '[без лимита]');
+      const spacedBtn = limit && !tight ? '[' + limit.personal + ' + ' + limit.shared + ']' : btnText;
+      const engW = textWidth(engLabel);
+      const btnW = textWidth(spacedBtn);
+      if (ex + engW + 1 + btnW > x + w - 2) break;
+      items.push(caption('cfg-eng-' + engine, ex, y + 2, engW, engLabel, PALETTE.foreground));
+      ex += engW + 1;
+      items.push(action('limit-' + engine, ex, y + 2, spacedBtn, () => {
+        state.modal = {
+          kind: 'limit',
+          panel: m,
+          engine,
+          personal: String(limit?.personal ?? 1),
+          shared: String(limit?.shared ?? 3),
+        };
+        draw();
+      }, { color: PALETTE.positive, disabled: m.busy }));
+      ex += btnW + (tight ? 2 : 3);
+    }
+    if (node.fixedAgy && node.engines.includes('agy') && ex < x + w - 10) {
+      items.push(caption('cfg-legacy-lim', ex, y + 2, x + w - 2 - ex, 'agy ≤ ' + node.fixedAgy, PALETTE.amber));
+    }
+  } else {
+    items.push(caption('cfg-no-eng', ix, y + 2, inner, 'нет активных движков', PALETTE.muted));
+  }
+
+  if (m.nameError) {
+    items.push(caption('cfg-hint', ix, y + 3, inner, m.nameError, PALETTE.amber));
+  } else if (m.nameSaved) {
+    items.push(caption('cfg-hint', ix, y + 3, inner, node.name ? 'имя сохранено' : 'имя сброшено', PALETTE.positive));
+  } else {
+    const hint = node.upgrade ? 'для гостей обнови docker'
+      : node.ownerOnly ? 'гостям нужен bubblewrap'
+      : !node.online ? 'нода не в сети'
+      : node.delegated ? 'доступом управляют владелец и админы'
+      : 'только владелец меняет доступ';
+    items.push(caption('cfg-hint', ix, y + 3, inner, hint, node.ownerOnly || node.upgrade ? PALETTE.amber : PALETTE.muted));
+  }
+}
+
+function buildChromeTabs(items, tabTopY, boxTopY) {
+  const { cols } = state;
+  const tabs = state.managed.map(n => ({ id: n.id, title: n.name || n.id }));
+  if (state.me.admin) tabs.unshift({ id: null, title: 'CORE' });
+
+  const tabSpecs = [];
+  let cur = 0;
+  for (const tab of tabs) {
+    const width = textWidth(tab.title) + 4;
+    tabSpecs.push({ ...tab, relX: cur, width, active: tab.id === state.tab });
+    cur += width;
+  }
+  lastTabMeta = tabSpecs;
+
+  const showReg = Boolean(state.me.admin);
+  const regText = '[зарегистрировать ноду]';
+  const regW = showReg ? textWidth(regText) : 0;
+  const regRelX = cur + (tabSpecs.length ? 2 : 0);
+  const totalStripW = showReg ? regRelX + regW : cur;
+  const availNoScroll = Math.max(8, cols - 4);
+  const needsScroll = totalStripW > availNoScroll;
+
+  if (!needsScroll) {
+    const baseX = 2;
+    const activeTabs = [];
+    for (const t of tabSpecs) {
+      const tx = baseX + t.relX;
+      const key = t.id || 'core';
+      const borderColor = t.active ? PALETTE.muted : PALETTE.line;
+      items.push(
+        { id: 'tab-top-' + key, type: 'text', x: tx, y: tabTopY, width: t.width, text: '╭' + '─'.repeat(t.width - 2) + '╮', color: borderColor },
+        { id: 'tab-l-' + key, type: 'text', x: tx, y: tabTopY + 1, width: 1, text: '│', color: borderColor },
+        {
+          id: 'tab-' + key,
+          type: 'button',
+          x: tx + 1,
+          y: tabTopY + 1,
+          width: t.width - 2,
+          fullHitWidth: true,
+          text: ' ' + t.title + ' ',
+          color: t.active ? PALETTE.positive : PALETTE.muted,
+          label: 'вкладка ' + t.title,
+          onActivate: () => selectTab(t.id),
+        },
+        { id: 'tab-r-' + key, type: 'text', x: tx + t.width - 1, y: tabTopY + 1, width: 1, text: '│', color: borderColor },
+      );
+      if (t.active) {
+        activeTabs.push({ key, tx, width: t.width });
+      } else {
+        items.push(
+          { id: 'tab-jl-' + key, type: 'text', x: tx, y: boxTopY, width: 1, text: '┴', color: PALETTE.muted },
+          { id: 'tab-jr-' + key, type: 'text', x: tx + t.width - 1, y: boxTopY, width: 1, text: '┴', color: PALETTE.muted },
+        );
+      }
+    }
+    for (const a of activeTabs) {
+      items.push({
+        id: 'tab-join-' + a.key,
+        type: 'text',
+        x: a.tx,
+        y: boxTopY,
+        width: a.width,
+        text: '╯' + ' '.repeat(a.width - 2) + '╰',
+        color: PALETTE.muted,
+        bg: PALETTE.background,
+      });
+    }
+    if (showReg) {
+      items.push(action('btn-reg-node', baseX + regRelX, tabTopY + 1, regText, () => {
+        state.modal = { kind: 'node-owners' };
+        draw();
+      }, { disabled: state.loading, label: 'зарегистрировать ноду' }));
+    }
+    return;
+  }
+
+  items.push(
+    action('tabs-left', 1, tabTopY + 1, '[←]', () => scrollTabsBy(-12), { label: 'прокрутить вкладки влево' }),
+    action('tabs-right', cols - 4, tabTopY + 1, '[→]', () => scrollTabsBy(12), { label: 'прокрутить вкладки вправо' }),
+  );
+  const tabScrollItems = [];
+  for (const t of tabSpecs) {
+    const key = t.id || 'core';
+    const borderColor = t.active ? PALETTE.muted : PALETTE.line;
+    tabScrollItems.push(
+      { id: 'tab-top-' + key, type: 'text', x: t.relX, y: 0, width: t.width, text: '╭' + '─'.repeat(t.width - 2) + '╮', color: borderColor },
+      { id: 'tab-l-' + key, type: 'text', x: t.relX, y: 1, width: 1, text: '│', color: borderColor },
+      {
+        id: 'tab-' + key,
+        type: 'button',
+        x: t.relX + 1,
+        y: 1,
+        width: t.width - 2,
+        fullHitWidth: true,
+        text: ' ' + t.title + ' ',
+        color: t.active ? PALETTE.positive : PALETTE.muted,
+        label: 'вкладка ' + t.title,
+        onActivate: () => selectTab(t.id),
+      },
+      { id: 'tab-r-' + key, type: 'text', x: t.relX + t.width - 1, y: 1, width: 1, text: '│', color: borderColor },
+    );
+  }
+  if (showReg) {
+    tabScrollItems.push(action('btn-reg-node', regRelX, 1, regText, () => {
+      state.modal = { kind: 'node-owners' };
+      draw();
+    }, { disabled: state.loading, label: 'зарегистрировать ноду' }));
+  }
+  items.push({
+    id: 'scroll-tabs',
+    type: 'scroll',
+    axis: 'x',
+    x: 5,
+    y: tabTopY,
+    width: Math.max(8, cols - 10),
+    height: 3,
+    contentCols: totalStripW,
+    label: 'вкладки нод',
+    items: tabScrollItems,
+  });
+}
+
+function buildMainItems() {
+  const { cols, rows } = state;
+  const items = [];
+  buildHeaderBar(items);
+
+  const gapY = rows >= 28 ? 1 : 0;
+  const topY = 1 + gapY;
+  const islandH = 5;
+  const refresh = action('btn-ref', 0, 0, cols < 40 ? '[↻]' : '[обновить]', loadUsers, {
+    label: 'обновить',
+    disabled: state.loading,
   });
 
-  const top = 7;
+  let afterTopY;
+  if (state.me.admin) {
+    if (cols >= 74) {
+      const sumW = cols >= 96 ? 36 : 34;
+      const gapX = cols >= 96 ? 2 : 1;
+      const cfgX = sumW + gapX;
+      const cfgW = cols - cfgX;
+      buildSummaryIsland(items, 0, topY, sumW, islandH, refresh);
+      buildSettingsIsland(items, cfgX, topY, cfgW, islandH, refresh);
+      afterTopY = topY + islandH + gapY;
+    } else {
+      buildSummaryIsland(items, 0, topY, cols, islandH, refresh);
+      buildSettingsIsland(items, 0, topY + islandH, cols, islandH, refresh);
+      afterTopY = topY + islandH * 2 + gapY;
+    }
+  } else {
+    buildSettingsIsland(items, 0, topY, cols, islandH, refresh);
+    afterTopY = topY + islandH + gapY;
+  }
+
+  const tabTopY = afterTopY;
+  const boxTopY = tabTopY + 2;
   const bottom = rows - 2;
-  const headerY = top + (narrow ? 5 : 3);
-  items.push({ id: 'box-users', type: 'box', x: 0, y: top, width: cols, height: bottom - top + 1,
-    title: narrow ? '' : 'пользователи', color: PALETTE.muted, dividers: [headerY - top + 1] });
-  rightActions(items, cols - 2, top, [
-    action('btn-add', 0, 0, narrow ? '[+ контакт]' : '[+ добавить контакт]', addContact),
-    action('btn-nodes', 0, 0, narrow ? '[ноды]' : '[регистрация нод]', () => { state.modal = { kind: 'node-owners' }; draw(); }, { disabled: state.loading }),
-  ]);
-  const menuStart = rightActions(items, cols - 2, top + (narrow ? 3 : 1), [
-    listMenu('btn-filter', 'filterBy', filters, cols < 36 && state.filterBy === 'allowed' ? 'доступ' : filters[state.filterBy]),
-    listMenu('btn-sort', 'sortBy', sorts, (cols < 82 ? '' : 'сортировка · ') + sorts[state.sortBy]),
-  ]);
-  const searchWidth = Math.min(36, (narrow ? cols - 3 : menuStart - 2) - 10);
-  items.push(caption('search-label', 3, top + 1, 6, 'поиск'));
-  items.push({ id: 'user-search', type: 'input', x: 10, y: top + 1, width: searchWidth,
-    value: state.search, label: 'поиск по имени, ID и заметке', placeholder: fitText('имя, ID или заметка', searchWidth),
-    onInput: search => updateList({ search }) });
-  const shown = buildUserTable(items, headerY, bottom);
-  const status = state.notice ? '✦ ' + state.notice : state.loading ? 'загрузка…'
-    : 'показано ' + shown + ' из ' + state.users.length + (narrow ? '' : ' · нажми на имя для профиля');
-  items.push(caption('st-foot', 1, rows - 1, cols - 2, status, state.notice ? PALETTE.amber : PALETTE.muted));
+  const isCore = !state.tab && state.me.admin;
+  const narrowToolbar = cols < 64;
+  const div1 = narrowToolbar ? 3 : 2;
+  const headerY = isCore ? boxTopY + div1 + 1 : boxTopY + 1;
+  const dividers = isCore ? [div1, div1 + 2] : state.panel?.node ? [2] : [];
+
+  items.push({
+    id: 'box-main',
+    type: 'box',
+    x: 0,
+    y: boxTopY,
+    width: cols,
+    height: Math.max(4, bottom - boxTopY + 1),
+    color: PALETTE.muted,
+    dividers,
+  });
+
+  buildChromeTabs(items, tabTopY, boxTopY);
+
+  if (isCore) {
+    const menuStart = rightActions(items, cols - 2, boxTopY + (narrowToolbar ? 2 : 1), [
+      listMenu('btn-filter', 'filterBy', filters, cols < 36 && state.filterBy === 'allowed' ? 'доступ' : filters[state.filterBy]),
+      listMenu('btn-sort', 'sortBy', sorts, (cols < 72 ? '' : 'сортировка: ') + sorts[state.sortBy]),
+    ]);
+    const searchMaxW = (narrowToolbar ? cols - 2 : menuStart - 2) - 8;
+    const searchWidth = Math.max(8, Math.min(32, searchMaxW));
+    items.push(caption('search-label', 2, boxTopY + 1, 5, 'поиск'));
+    items.push({
+      id: 'user-search',
+      type: 'input',
+      x: 8,
+      y: boxTopY + 1,
+      width: searchWidth,
+      value: state.search,
+      label: 'поиск по имени, ID и заметке',
+      placeholder: fitText('имя, ID или заметка', searchWidth),
+      onInput: search => updateList({ search }),
+    });
+    buildUserTable(items, headerY, bottom);
+  } else {
+    buildNodeUsersTable(items, state.panel, boxTopY, bottom);
+  }
+
+  buildFooterBar(items, true);
   const overlay = buildModalOverlay();
   if (overlay) items.push(overlay);
   return items;
@@ -1553,7 +2123,7 @@ function buildMainItems() {
 
 function styleActions(items) {
   for (const item of items) {
-    if (item.type === 'button' || item.type === 'menu') {
+    if (item.type === 'button' || item.type === 'menu' || item.type === 'link') {
       item.color ??= PALETTE.muted;
       item.hoverColor = item.color === PALETTE.positive ? PALETTE.muted : PALETTE.positive;
     }
@@ -1562,6 +2132,7 @@ function styleActions(items) {
 }
 
 function draw() {
+  if (outerScrim) outerScrim.style.display = state.modal ? 'block' : 'none';
   const items = state.authChecking
     ? buildCheckingItems()
     : state.authed

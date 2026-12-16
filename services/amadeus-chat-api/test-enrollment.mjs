@@ -278,31 +278,64 @@ test("Core reservations can run five concurrent AGY slots with distinct locks", 
 test("admin tabs keep engine grants out of Core and support node-only managers", () => {
   const source = fs.readFileSync(new URL("./public/admin.js", import.meta.url), "utf8");
   const context = {
-    textWidth, fitText, CELL_W: 10, CELL_H: 15, FONT_SIZE: 14, DEFAULT_FONT_SIZE: 14, FONT_SIZES: [14],
-    MONO_FONTS: [{}], THEMES: [{ palette: { green: "green" } }],
+    textWidth, fitText, wrapWords: (t) => [String(t)], CELL_W: 10, CELL_H: 15, FONT_SIZE: 14, DEFAULT_FONT_SIZE: 14, FONT_SIZES: [14, 15, 16],
+    MONO_FONTS: [{}], THEMES: [{ palette: { green: "green", muted: "muted", line: "line", foreground: "fg", background: "bg", dim: "dim", light: "light", amber: "amber" } }],
     FONT_FAMILY_PREF_KEY: "", FONT_SIZE_PREF_KEY: "", THEME_PREF_KEY: "",
-    FrameMono: class { mount() { return this; } render() {} },
+    FrameMono: class { mount() { return this; } render() {} setMetricsAndGrid() {} getNode() {} },
     document: { documentElement: { style: { setProperty() {} } }, querySelector() {} },
     location: { pathname: "/admin" },
     window: { innerWidth: 1500, innerHeight: 700, addEventListener() {} },
   };
   const { state, buildMainItems } = vm.runInNewContext(
     source.slice(source.indexOf("function loadAdminPref"), source.lastIndexOf("init();")) + "({ state, buildMainItems })", context);
-  const node = { id: "nd1", owner: "a", mine: true, engines: ["agy", "codex"],
+  const allItems = (list) => list.flatMap(i => [i, ...(i.items ? allItems(i.items) : [])]);
+  const node = { id: "nd1", owner: "a", mine: true, online: true, engines: ["agy", "codex"],
     limits: { agy: { personal: 1, shared: 3 }, codex: null } };
-  for (const cols of [30, 36, 60, 90, 154]) {
-    Object.assign(state, { cols, rows: 22, me: { admin: true, owner: "a" }, authed: true, authChecking: false,
-      users: [{ id: "a", allowed: true }], managed: [node], tab: null, modal: null });
+  assert.equal(state.fontSize, 15);
+  for (const cols of [30, 36, 60, 90, 108]) {
+    Object.assign(state, { cols, rows: 32, me: { admin: true, owner: "a", username: "@a" }, authed: true, authChecking: false,
+      users: [{ id: "a", username: "@a", allowed: true, note: "important note" }, { id: "b", username: "@b", allowed: true }],
+      managed: [node], tab: null, modal: null });
     const core = buildMainItems();
-    assert.ok(core.some(i => i.id === "tab-core"));
-    assert.doesNotMatch(JSON.stringify(core), /agy|cdx|codex/);
+    const flatCore = allItems(core);
+    assert.ok(flatCore.some(i => i.id === "tab-core"));
+    assert.ok(flatCore.some(i => i.id === "btn-reg-node"));
+    assert.ok(flatCore.some(i => i.id === "tb-tg"));
+    assert.ok(flatCore.some(i => i.id === "ft-fs-minus") && flatCore.some(i => i.id === "ft-out"));
+    assert.doesNotMatch(JSON.stringify(core), /agy|cdx|codex|показано|три буквы/);
+    const coreBoxW = core.find(i => i.id === "box-main").width;
+    assert.equal(coreBoxW, cols);
+    if (cols >= 90) {
+      assert.equal(flatCore.find(i => i.id === "btn-sort").text, "[сортировка: активность]");
+      assert.ok(flatCore.some(i => i.id === "u-note-a"));
+      assert.ok(flatCore.some(i => i.id === "u-sep-a"));
+      flatCore.find(i => i.id === "u-note-a").onActivate();
+      const noteModal = buildMainItems().at(-1);
+      assert.equal(noteModal.scrimTopRows, 0);
+      assert.ok(noteModal.items.some(i => i.id === "un-save"));
+      state.modal = null;
+    }
     state.tab = node.id;
-    state.panel = { node, users: [{ id: "b", engines: ["agy"] }] };
+    state.panel = { node, users: [{ id: "a", username: "@a", engines: ["agy"] }, { id: "b", username: "@b", engines: ["agy"] }] };
+    const nodeItemsAdmin = buildMainItems();
+    assert.equal(nodeItemsAdmin.find(i => i.id === "box-main").width, coreBoxW);
+    assert.doesNotMatch(JSON.stringify(nodeItemsAdmin), /три буквы/);
     state.me.admin = false;
     const items = buildMainItems();
-    assert.ok(!items.some(i => i.id === "tab-core"));
+    const flatNode = allItems(items);
+    assert.ok(!flatNode.some(i => i.id === "tab-core"));
     assert.ok(items.find(i => i.id === "access-rows").items.some(i => i.id === "grant-agy-b"));
     items.find(i => i.id === "limit-codex").onActivate();
     assert.ok(buildMainItems().at(-1).items.some(i => i.id === "limit-save"));
   }
+  // Overflowing tabs produce a horizontal scroll strip on the main island top border with edge buttons
+  const manyNodes = Array.from({ length: 14 }, (_, idx) => ({ id: "nd" + (idx + 1), owner: "a", online: true, engines: ["agy"] }));
+  Object.assign(state, { cols: 108, rows: 32, me: { admin: true, owner: "a" }, authed: true, authChecking: false,
+    users: [{ id: "a", allowed: true }], managed: manyNodes, tab: null, modal: null });
+  const overflowItems = buildMainItems();
+  const tabScroll = overflowItems.find(i => i.id === "scroll-tabs");
+  const mainBox = overflowItems.find(i => i.id === "box-main");
+  assert.ok(tabScroll && tabScroll.axis === "x");
+  assert.equal(tabScroll.y + tabScroll.height - 1, mainBox.y);
+  assert.ok(overflowItems.some(i => i.id === "tabs-left") && overflowItems.some(i => i.id === "tabs-right"));
 });
