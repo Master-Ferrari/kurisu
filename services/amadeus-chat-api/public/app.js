@@ -106,7 +106,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.62';
+import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.63';
 import {
   OFFICIAL_CLIENT_VERSION,
   createApiClient,
@@ -541,6 +541,9 @@ function openPromptTemplatesModal() {
       if (state.modal !== modal) return;
       modal.loading = false;
       modal.defaults = res.defaults || null;
+      modal.defaultHashes = res.defaultHashes || null;
+      modal.initialBaseHashes = res.baseHashes ? { ...res.baseHashes } : null;
+      modal.baseHashes = res.baseHashes ? { ...res.baseHashes } : null;
       modal.tags = Array.isArray(res.tags) ? res.tags : null;
       modal.initial = { start: String(res.start ?? ''), step: String(res.step ?? '') };
       modal.draft = { start: String(res.start ?? ''), step: String(res.step ?? '') };

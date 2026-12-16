@@ -104,25 +104,80 @@ const TAG_PATTERN = TAG_IDS.join("|");
 const TAG_TOKEN_RE = new RegExp(`\\[(${TAG_PATTERN})\\]`, "g");
 const LINE_ONLY_TAGS_RE = new RegExp(`^(?:\\s*\\[(?:${TAG_PATTERN})\\]\\s*)+$`);
 
+export function hashPromptTemplate(text) {
+  const s = typeof text === "string" ? text.replace(/\r\n?/g, "\n") : "";
+  let h1 = 0x811c9dc5;
+  let h2 = 0x811c9dc5 ^ 0x9e3779b9;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= c ^ ((i & 0xff) << 8);
+    h2 = Math.imul(h2, 0x01000193);
+  }
+  return (h1 >>> 0).toString(16).padStart(8, "0") + (h2 >>> 0).toString(16).padStart(8, "0");
+}
+
+export const DEFAULT_PROMPT_HASHES = Object.freeze({
+  start: hashPromptTemplate(DEFAULT_PROMPT_TEMPLATES.start),
+  step: hashPromptTemplate(DEFAULT_PROMPT_TEMPLATES.step),
+});
+
 function normalizeTemplateString(raw, fallback) {
   if (typeof raw !== "string") return fallback;
   return raw.replace(/\r\n?/g, "\n").slice(0, MAX_PROMPT_TEMPLATE_LEN);
 }
 
-export function normalizePromptTemplates(raw) {
+function normalizeBaseHash(raw) {
+  if (typeof raw !== "string") return "";
+  return raw.trim().slice(0, 64);
+}
+
+export function normalizePromptTemplates(raw, { defaults = DEFAULT_PROMPT_TEMPLATES } = {}) {
+  const defStart = normalizeTemplateString(defaults?.start, DEFAULT_PROMPT_TEMPLATES.start);
+  const defStep = normalizeTemplateString(defaults?.step, DEFAULT_PROMPT_TEMPLATES.step);
+  const defaultHashes =
+    defStart === DEFAULT_PROMPT_TEMPLATES.start && defStep === DEFAULT_PROMPT_TEMPLATES.step
+      ? { start: DEFAULT_PROMPT_HASHES.start, step: DEFAULT_PROMPT_HASHES.step }
+      : { start: hashPromptTemplate(defStart), step: hashPromptTemplate(defStep) };
+
   if (!raw || typeof raw !== "object") {
     return {
-      start: DEFAULT_PROMPT_TEMPLATES.start,
-      step: DEFAULT_PROMPT_TEMPLATES.step,
+      start: defStart,
+      step: defStep,
       isCustom: false,
+      customSlots: { start: false, step: false },
+      baseHashes: { start: defaultHashes.start, step: defaultHashes.step },
+      defaultHashes,
+      defaultUpdated: { start: false, step: false },
+      hasDefaultUpdate: false,
     };
   }
-  const start = normalizeTemplateString(raw.start, DEFAULT_PROMPT_TEMPLATES.start);
-  const step = normalizeTemplateString(raw.step, DEFAULT_PROMPT_TEMPLATES.step);
-  const isCustom =
-    start !== DEFAULT_PROMPT_TEMPLATES.start ||
-    step !== DEFAULT_PROMPT_TEMPLATES.step;
-  return { start, step, isCustom };
+
+  const start = normalizeTemplateString(raw.start, defStart);
+  const step = normalizeTemplateString(raw.step, defStep);
+  const startCustom = start !== defStart;
+  const stepCustom = step !== defStep;
+
+  const rawStartBase = normalizeBaseHash(raw.startBaseHash ?? raw.baseHashes?.start);
+  const rawStepBase = normalizeBaseHash(raw.stepBaseHash ?? raw.baseHashes?.step);
+
+  const startBaseHash = startCustom ? rawStartBase || defaultHashes.start : defaultHashes.start;
+  const stepBaseHash = stepCustom ? rawStepBase || defaultHashes.step : defaultHashes.step;
+
+  const startDefaultUpdated = startCustom && startBaseHash !== defaultHashes.start;
+  const stepDefaultUpdated = stepCustom && stepBaseHash !== defaultHashes.step;
+
+  return {
+    start,
+    step,
+    isCustom: startCustom || stepCustom,
+    customSlots: { start: startCustom, step: stepCustom },
+    baseHashes: { start: startBaseHash, step: stepBaseHash },
+    defaultHashes,
+    defaultUpdated: { start: startDefaultUpdated, step: stepDefaultUpdated },
+    hasDefaultUpdate: startDefaultUpdated || stepDefaultUpdated,
+  };
 }
 
 export function renderPromptTemplate(template, tagValues = {}, { messageText = "" } = {}) {

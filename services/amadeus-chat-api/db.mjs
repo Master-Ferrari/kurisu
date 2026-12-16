@@ -4,7 +4,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { normalizeSessionMcps, normalizeWorkspaceSpec } from "./sandbox.mjs";
-import { normalizePromptTemplates } from "./public/modules/prompt-templates.js";
+import { DEFAULT_PROMPT_HASHES, DEFAULT_PROMPT_TEMPLATES, normalizePromptTemplates } from "./public/modules/prompt-templates.js";
 import { isValidOwner } from "./user-scope.mjs";
 
 export { normalizeSessionMcps, normalizeWorkspaceSpec };
@@ -314,6 +314,35 @@ export function createAmadeusDb({ dbPath }) {
     db.exec("ALTER TABLE user_prefs ADD COLUMN prompt_templates_json TEXT");
   }
 
+  // Backfill per-slot default base hashes and drop unchanged default slots in legacy prompt_templates_json rows
+  for (const row of db.prepare("SELECT owner, prompt_templates_json FROM user_prefs WHERE prompt_templates_json IS NOT NULL").all()) {
+    const parsed = safeJsonParse(row.prompt_templates_json, null);
+    if (!parsed || typeof parsed !== "object") continue;
+    const hasStart = typeof parsed.start === "string";
+    const hasStep = typeof parsed.step === "string";
+    const needsMigration =
+      (hasStart && (parsed.start === DEFAULT_PROMPT_TEMPLATES.start || typeof parsed.startBaseHash !== "string" || !parsed.startBaseHash)) ||
+      (hasStep && (parsed.step === DEFAULT_PROMPT_TEMPLATES.step || typeof parsed.stepBaseHash !== "string" || !parsed.stepBaseHash));
+    if (!needsMigration) continue;
+    const next = {};
+    if (hasStart && parsed.start !== DEFAULT_PROMPT_TEMPLATES.start) {
+      next.start = parsed.start;
+      next.startBaseHash =
+        typeof parsed.startBaseHash === "string" && parsed.startBaseHash.trim()
+          ? parsed.startBaseHash.trim().slice(0, 64)
+          : DEFAULT_PROMPT_HASHES.start;
+    }
+    if (hasStep && parsed.step !== DEFAULT_PROMPT_TEMPLATES.step) {
+      next.step = parsed.step;
+      next.stepBaseHash =
+        typeof parsed.stepBaseHash === "string" && parsed.stepBaseHash.trim()
+          ? parsed.stepBaseHash.trim().slice(0, 64)
+          : DEFAULT_PROMPT_HASHES.step;
+    }
+    const nextJson = Object.keys(next).length ? JSON.stringify(next) : null;
+    db.prepare("UPDATE user_prefs SET prompt_templates_json = ? WHERE owner = ?").run(nextJson, row.owner);
+  }
+
   if (!db.prepare("PRAGMA table_info(sessions)").all().some(column => column.name === "read_intro_words")) {
     db.exec(`BEGIN;
       ALTER TABLE sessions ADD COLUMN read_intro_words INTEGER NOT NULL DEFAULT 1;
@@ -391,9 +420,30 @@ export function createAmadeusDb({ dbPath }) {
   function setPromptTemplates(owner, raw) {
     const ownerStr = String(owner || "");
     if (!ownerStr) return normalizePromptTemplates(null);
-    const normalized = normalizePromptTemplates(raw);
+    let stored = null;
+    if (raw && typeof raw === "object") {
+      const prevRow = db
+        .prepare("SELECT prompt_templates_json FROM user_prefs WHERE owner = ?")
+        .get(ownerStr);
+      const prevParsed = prevRow?.prompt_templates_json
+        ? safeJsonParse(prevRow.prompt_templates_json, null)
+        : null;
+      const incoming = normalizePromptTemplates(raw);
+      const next = {};
+      for (const slot of ["start", "step"]) {
+        if (!incoming.customSlots[slot]) continue;
+        next[slot] = incoming[slot];
+        const explicitHashRaw = raw[`${slot}BaseHash`] ?? raw.baseHashes?.[slot];
+        const explicitHash = typeof explicitHashRaw === "string" ? explicitHashRaw.trim().slice(0, 64) : "";
+        const prevHashRaw = prevParsed && typeof prevParsed[slot] === "string" ? prevParsed[`${slot}BaseHash`] : "";
+        const prevHash = typeof prevHashRaw === "string" ? prevHashRaw.trim().slice(0, 64) : "";
+        next[`${slot}BaseHash`] = explicitHash || prevHash || DEFAULT_PROMPT_HASHES[slot];
+      }
+      stored = Object.keys(next).length ? next : null;
+    }
+    const normalized = normalizePromptTemplates(stored);
     const jsonVal = normalized.isCustom
-      ? JSON.stringify({ start: normalized.start, step: normalized.step })
+      ? JSON.stringify(stored)
       : null;
     const now = Date.now();
     db.prepare(`

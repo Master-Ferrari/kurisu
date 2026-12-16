@@ -485,6 +485,9 @@ export async function handleDeviceAndMetaRoutes({
       : db.setPromptTemplates(owner, {
           ...(typeof body?.start === "string" ? { start: body.start } : {}),
           ...(typeof body?.step === "string" ? { step: body.step } : {}),
+          ...(body?.baseHashes && typeof body.baseHashes === "object" ? { baseHashes: body.baseHashes } : {}),
+          ...(typeof body?.startBaseHash === "string" ? { startBaseHash: body.startBaseHash } : {}),
+          ...(typeof body?.stepBaseHash === "string" ? { stepBaseHash: body.stepBaseHash } : {}),
         });
     sendJson(res, 200, {
       ok: true,

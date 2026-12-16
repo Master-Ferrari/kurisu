@@ -3,17 +3,20 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
 import { createAmadeusDb } from "./db.mjs";
 import {
   AMADEUS_HINT,
+  DEFAULT_PROMPT_HASHES,
   DEFAULT_PROMPT_TEMPLATES,
   MEDIA_HINT,
   PERSONA_HINT,
   PROMPT_TAGS,
   QUESTIONS_HINT,
   STEPS_HINT,
+  hashPromptTemplate,
   normalizePromptTemplates,
   renderPromptTemplate,
 } from "./public/modules/prompt-templates.js";
@@ -369,4 +372,169 @@ test("buildPromptTemplatesModal renders wide/narrow layouts, inserts tags, and p
   const narrow = buildPromptTemplatesModal(ctx, modal);
   assert.ok(narrow.items.some((i) => i.id === "sp-mode-tags"));
   assert.ok(narrow.items.some((i) => i.id === "sp-tags-scroll"));
+});
+
+test("prompt templates preserve user edits across default updates and track per-slot base hashes", () => {
+  const oldDefaults = { start: "стандарт v1\n[среда]", step: "шаг v1\n[среда]" };
+  const newDefaults = { start: "стандарт v2\n[среда]", step: "шаг v2\n[среда]" };
+  const oldStartHash = hashPromptTemplate(oldDefaults.start);
+  const newStartHash = hashPromptTemplate(newDefaults.start);
+  assert.notEqual(oldStartHash, newStartHash);
+
+  // User customized only start on v1; step was omitted so it follows v2 automatically
+  const stored = { start: "мой промпт\n[среда]", startBaseHash: oldStartHash };
+  const onV1 = normalizePromptTemplates(stored, { defaults: oldDefaults });
+  assert.equal(onV1.start, "мой промпт\n[среда]");
+  assert.equal(onV1.step, oldDefaults.step);
+  assert.equal(onV1.isCustom, true);
+  assert.deepEqual(onV1.customSlots, { start: true, step: false });
+  assert.deepEqual(onV1.defaultUpdated, { start: false, step: false });
+  assert.equal(onV1.hasDefaultUpdate, false);
+
+  // When defaults update to v2, user's custom start stays intact and is flagged as having a default update,
+  // while untouched step automatically picks up v2 without being marked outdated.
+  const onV2 = normalizePromptTemplates(stored, { defaults: newDefaults });
+  assert.equal(onV2.start, "мой промпт\n[среда]");
+  assert.equal(onV2.step, newDefaults.step);
+  assert.deepEqual(onV2.customSlots, { start: true, step: false });
+  assert.deepEqual(onV2.defaultUpdated, { start: true, step: false });
+  assert.equal(onV2.hasDefaultUpdate, true);
+});
+
+test("db migrates legacy prompt_templates_json, persists per-slot base hashes, and keeps outdated flag until reset", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-pt-mig-"));
+  const dbPath = path.join(dir, "amadeus.sqlite");
+  let db = createAmadeusDb({ dbPath });
+  db.close();
+
+  // Seed legacy and outdated rows directly into SQLite
+  const rawDb = new DatabaseSync(dbPath);
+  try {
+    rawDb
+      .prepare("INSERT INTO user_prefs (owner, help_seen_id, prompt_templates_json, updated_at) VALUES (?, 0, ?, ?)")
+      .run(
+        OWNER_A,
+        JSON.stringify({ start: "старый свой старт", step: DEFAULT_PROMPT_TEMPLATES.step }),
+        Date.now()
+      );
+    rawDb
+      .prepare("INSERT INTO user_prefs (owner, help_seen_id, prompt_templates_json, updated_at) VALUES (?, 0, ?, ?)")
+      .run(
+        OWNER_B,
+        JSON.stringify({ start: "свой старт с v1", startBaseHash: "0000000000000001" }),
+        Date.now()
+      );
+  } finally {
+    rawDb.close();
+  }
+
+  // Reopen DB to run startup migration
+  db = createAmadeusDb({ dbPath });
+  try {
+    const inspectDb = new DatabaseSync(dbPath);
+    let rawA;
+    try {
+      rawA = JSON.parse(
+        inspectDb.prepare("SELECT prompt_templates_json FROM user_prefs WHERE owner = ?").get(OWNER_A)
+          .prompt_templates_json
+      );
+    } finally {
+      inspectDb.close();
+    }
+    assert.equal(rawA.start, "старый свой старт");
+    assert.equal(rawA.startBaseHash, DEFAULT_PROMPT_HASHES.start);
+    assert.equal(rawA.step, undefined, "unchanged default step must be dropped during migration");
+
+    const curB = db.getPromptTemplates(OWNER_B);
+    assert.equal(curB.start, "свой старт с v1");
+    assert.equal(curB.defaultUpdated.start, true);
+    assert.equal(curB.defaultUpdated.step, false);
+    assert.equal(curB.hasDefaultUpdate, true);
+
+    // Editing custom start without resetting preserves old startBaseHash
+    const tweakedB = db.setPromptTemplates(OWNER_B, {
+      start: "свой старт с v1 + правка",
+      step: DEFAULT_PROMPT_TEMPLATES.step,
+    });
+    assert.equal(tweakedB.start, "свой старт с v1 + правка");
+    assert.equal(tweakedB.baseHashes.start, "0000000000000001");
+    assert.equal(tweakedB.defaultUpdated.start, true);
+
+    // Resetting and saving on top of current default clears outdated flag
+    const updatedB = db.setPromptTemplates(OWNER_B, {
+      start: `${DEFAULT_PROMPT_TEMPLATES.start}\nОтвечай коротко.`,
+      step: DEFAULT_PROMPT_TEMPLATES.step,
+      baseHashes: { start: DEFAULT_PROMPT_HASHES.start, step: DEFAULT_PROMPT_HASHES.step },
+    });
+    assert.equal(updatedB.isCustom, true);
+    assert.equal(updatedB.baseHashes.start, DEFAULT_PROMPT_HASHES.start);
+    assert.equal(updatedB.defaultUpdated.start, false);
+    assert.equal(updatedB.hasDefaultUpdate, false);
+  } finally {
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("buildPromptTemplatesModal turns [сбросить] into [сбросить и обновить] on default update and avoids overlap", () => {
+  const state = { cols: 100, rows: 32, modal: null };
+  const ctx = {
+    state,
+    api: async () => ({ ok: true }),
+    draw: () => {},
+    showNotice: () => {},
+    activeSession: () => null,
+  };
+  const modal = {
+    kind: "prompt-templates",
+    slot: "start",
+    mode: "editor",
+    loading: false,
+    saving: false,
+    simulateChanges: true,
+    initial: { start: "свой старт v1", step: DEFAULT_PROMPT_TEMPLATES.step },
+    draft: { start: "свой старт v1", step: DEFAULT_PROMPT_TEMPLATES.step },
+    defaults: DEFAULT_PROMPT_TEMPLATES,
+    defaultHashes: DEFAULT_PROMPT_HASHES,
+    initialBaseHashes: { start: "0000000000000001", step: DEFAULT_PROMPT_HASHES.step },
+    baseHashes: { start: "0000000000000001", step: DEFAULT_PROMPT_HASHES.step },
+    tags: PROMPT_TAGS,
+    error: "",
+  };
+  state.modal = modal;
+
+  // Wide layout: button becomes [сбросить и обновить] with success intent, status notes update
+  const wide = buildPromptTemplatesModal(ctx, modal);
+  const resetBtn = wide.items.find((i) => i.id === "sp-reset");
+  const statusLine = wide.items.find((i) => i.id === "sp-status");
+  assert.equal(resetBtn.text, "[сбросить и обновить]");
+  assert.equal(resetBtn.intent, "success");
+  assert.equal(resetBtn.disabled, false);
+  assert.ok(statusLine.text.includes("стандарт обновлён"));
+
+  // Narrow layout: [сбросить и обновить] degrades gracefully without overlapping [отмена]
+  state.cols = 42;
+  const narrow = buildPromptTemplatesModal(ctx, modal);
+  const nReset = narrow.items.find((i) => i.id === "sp-reset");
+  const nCancel = narrow.items.find((i) => i.id === "sp-cancel");
+  assert.ok(nReset.x + nReset.text.length < nCancel.x, "reset button must not overlap cancel button");
+
+  // Activating [сбросить и обновить] resets draft to new default and updates baseHash
+  state.cols = 100;
+  resetBtn.onActivate();
+  assert.equal(modal.draft.start, DEFAULT_PROMPT_TEMPLATES.start);
+  assert.equal(modal.baseHashes.start, DEFAULT_PROMPT_HASHES.start);
+
+  // Subsequent edit on top of the updated default shows regular [сбросить]
+  modal.draft.start = `${DEFAULT_PROMPT_TEMPLATES.start}\nМоя добавка`;
+  const afterEdit = buildPromptTemplatesModal(ctx, modal);
+  const resetAfter = afterEdit.items.find((i) => i.id === "sp-reset");
+  assert.equal(resetAfter.text, "[сбросить]");
+  assert.equal(resetAfter.intent, undefined);
+  assert.equal(resetAfter.disabled, false);
+
+  // Reverting draft back to initial custom text restores [сбросить и обновить]
+  modal.draft.start = modal.initial.start;
+  const reverted = buildPromptTemplatesModal(ctx, modal);
+  assert.equal(reverted.items.find((i) => i.id === "sp-reset").text, "[сбросить и обновить]");
 });

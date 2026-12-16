@@ -2,11 +2,13 @@ import { fitText, textWidth, wrapWords } from '../framemono/grid.js';
 import { PALETTE } from './constants.js';
 import { actionButton } from './ui-actions.js';
 import {
+  DEFAULT_PROMPT_HASHES,
   DEFAULT_PROMPT_TEMPLATES,
   MAX_PROMPT_TEMPLATE_LEN,
   PROMPT_TAGS,
+  hashPromptTemplate,
   renderPromptTemplate,
-} from './prompt-templates.js?v=1.0.3';
+} from './prompt-templates.js?v=1.0.4';
 
 function modalCloseBtn(id, w, onActivate) {
   return (
@@ -131,17 +133,41 @@ function insertTagIntoEditor(m, token, draw) {
 export function buildPromptTemplatesModal(ctx, m) {
   const { state, api, draw, showNotice, activeSession } = ctx;
   const defaults = m.defaults || DEFAULT_PROMPT_TEMPLATES;
+  const defaultHashes =
+    m.defaultHashes && typeof m.defaultHashes === 'object'
+      ? {
+          start: String(m.defaultHashes.start || hashPromptTemplate(defaults.start)),
+          step: String(m.defaultHashes.step || hashPromptTemplate(defaults.step)),
+        }
+      : defaults === DEFAULT_PROMPT_TEMPLATES
+        ? DEFAULT_PROMPT_HASHES
+        : {
+            start: hashPromptTemplate(defaults.start),
+            step: hashPromptTemplate(defaults.step),
+          };
   const tags = Array.isArray(m.tags) && m.tags.length ? m.tags : PROMPT_TAGS;
   const slot = m.slot === 'step' ? 'step' : 'start';
   const mode = m.mode || 'editor';
   const draft = m.draft || { start: defaults.start, step: defaults.step };
   const initial = m.initial || { start: defaults.start, step: defaults.step };
+  const initialBaseHashes = {
+    start: String(m.initialBaseHashes?.start ?? m.baseHashes?.start ?? defaultHashes.start),
+    step: String(m.initialBaseHashes?.step ?? m.baseHashes?.step ?? defaultHashes.step),
+  };
+  const baseHashes = {
+    start: String(m.baseHashes?.start ?? initialBaseHashes.start),
+    step: String(m.baseHashes?.step ?? initialBaseHashes.step),
+  };
   const curText = String(draft[slot] ?? '');
 
   const isDirty =
     String(draft.start ?? '') !== String(initial.start ?? '') ||
     String(draft.step ?? '') !== String(initial.step ?? '');
   const isSlotCustom = curText !== String(defaults[slot] ?? '');
+  const effectiveSlotBaseHash =
+    curText === String(initial[slot] ?? '') ? initialBaseHashes[slot] : baseHashes[slot];
+  const hasSlotDefaultUpdate =
+    isSlotCustom && Boolean(effectiveSlotBaseHash) && effectiveSlotBaseHash !== defaultHashes[slot];
 
   const w = Math.max(32, Math.min(state.cols - 4, 108));
   const h = Math.max(16, Math.min(state.rows - 2, 34));
@@ -200,18 +226,36 @@ export function buildPromptTemplatesModal(ctx, m) {
     m.saving = true;
     m.error = '';
     draw();
+    const saveBaseHashes = {
+      start:
+        String(draft.start ?? '') === String(initial.start ?? '')
+          ? initialBaseHashes.start
+          : baseHashes.start,
+      step:
+        String(draft.step ?? '') === String(initial.step ?? '')
+          ? initialBaseHashes.step
+          : baseHashes.step,
+    };
     try {
       const res = await api('/app/api/prompt-templates', {
         method: 'POST',
         body: JSON.stringify({
           start: String(draft.start ?? ''),
           step: String(draft.step ?? ''),
+          baseHashes: saveBaseHashes,
         }),
       });
       if (state.modal === m) {
         m.saving = false;
         m.initial = { start: res.start, step: res.step };
         m.draft = { start: res.start, step: res.step };
+        if (res.baseHashes) {
+          m.initialBaseHashes = { ...res.baseHashes };
+          m.baseHashes = { ...res.baseHashes };
+        }
+        if (res.defaultHashes) {
+          m.defaultHashes = { ...res.defaultHashes };
+        }
         state.modal = null;
       }
       showNotice(res.isCustom ? 'системный промпт сохранён' : 'восстановлен стандартный промпт');
@@ -228,6 +272,7 @@ export function buildPromptTemplatesModal(ctx, m) {
   const resetActiveSlot = () => {
     if (m.saving || !isSlotCustom) return;
     m.draft[slot] = defaults[slot];
+    m.baseHashes = { ...baseHashes, [slot]: defaultHashes[slot] };
     m.previewKey = '';
     draw();
   };
@@ -580,9 +625,11 @@ export function buildPromptTemplatesModal(ctx, m) {
       ? 'сохранение…'
       : isDirty
         ? `${curText.length} симв. · есть несохранённые изменения`
-        : isSlotCustom
-          ? `${curText.length} симв. · свой шаблон`
-          : `${curText.length} симв. · стандартный шаблон`;
+        : isSlotCustom && hasSlotDefaultUpdate
+          ? `${curText.length} симв. · свой шаблон · стандарт обновлён`
+          : isSlotCustom
+            ? `${curText.length} симв. · свой шаблон`
+            : `${curText.length} симв. · стандартный шаблон`;
   items.push({
     id: 'sp-status',
     type: 'text',
@@ -593,35 +640,47 @@ export function buildPromptTemplatesModal(ctx, m) {
     color: m.error ? PALETTE.negative : PALETTE.dim,
   });
 
-  // Footer buttons: left [сбросить], right [отмена] · [сохранить]
-  const resetTxt = w < 44 ? '[сброс]' : '[сбросить]';
+  // Footer buttons: left [сбросить] / [сбросить и обновить], right [отмена] · [сохранить]
+  const footerPair = modalFooterPair(
+    w,
+    h,
+    { id: 'sp-cancel', text: '[отмена]', label: 'отмена', disabled: Boolean(m.saving), onActivate: dismiss },
+    {
+      id: 'sp-save',
+      text: m.saving ? '[сохранение…]' : '[сохранить]',
+      label: 'сохранить системный промпт',
+      intent: 'success',
+      disabled: m.saving || !isDirty,
+      onActivate: commitSave,
+    },
+    'sp-act-dot'
+  );
+  const cancelX = footerPair[0]?.x ?? w;
+  const resetRoom = Math.max(0, cancelX - 3);
+  const resetTxt = hasSlotDefaultUpdate
+    ? resetRoom >= textWidth('[сбросить и обновить]')
+      ? '[сбросить и обновить]'
+      : resetRoom >= textWidth('[обновить]')
+        ? '[обновить]'
+        : '[сброс]'
+    : resetRoom >= textWidth('[сбросить]')
+      ? '[сбросить]'
+      : '[сброс]';
   items.push({
     id: 'sp-reset',
     type: 'button',
     x: 2,
     y: h - 1,
     text: resetTxt,
-    label: 'сбросить текущую вкладку к стандарту',
+    label: hasSlotDefaultUpdate
+      ? 'сбросить текущую вкладку и обновить до нового стандарта'
+      : 'сбросить текущую вкладку к стандарту',
+    ...(hasSlotDefaultUpdate ? { intent: 'success' } : {}),
     disabled: m.saving || !isSlotCustom,
     bg: PALETTE.background,
     onActivate: resetActiveSlot,
   });
-  items.push(
-    ...modalFooterPair(
-      w,
-      h,
-      { id: 'sp-cancel', text: '[отмена]', label: 'отмена', disabled: Boolean(m.saving), onActivate: dismiss },
-      {
-        id: 'sp-save',
-        text: m.saving ? '[сохранение…]' : '[сохранить]',
-        label: 'сохранить системный промпт',
-        intent: 'success',
-        disabled: m.saving || !isDirty,
-        onActivate: commitSave,
-      },
-      'sp-act-dot'
-    )
-  );
+  items.push(...footerPair);
 
   return {
     id: 'modal-overlay',
