@@ -210,10 +210,10 @@ test("plugin descriptions expand per pane without installing or overlapping acti
     const pane = {};
     const render = (p = pane) => buildPluginsPaneItems(ctx, p, w, 22).find(i => i.id === "scroll-plugins").items;
     const button = id => render().find(i => i.id === "plg-desc-" + id);
-    assert.equal(button("other").text, "[▾]");
+    assert.equal(button("other").text, "[описание]");
     assert.equal(button("other").label, "описание");
     button("other").onActivate();
-    assert.equal(button("other").text, "[▴]");
+    assert.equal(button("other").text, "[свернуть]");
     assert.equal(button("other").label, "свернуть описание");
     const fullText = items => items.filter(i => i.id.startsWith('plg-description-')).map(i => i.text).join('');
     assert.equal(fullText(render()), rows[1].description.replace('\n', ''));
@@ -248,13 +248,16 @@ test("plugins showcase grid uses FrameMono ASCII buttons, supports search, sorti
 
   const wideItems = buildPluginsPaneItems(ctx, {}, 120, 30);
   const wideScroll = wideItems.find(i => i.id === "scroll-plugins").items;
-  assert.equal(wideScroll.find(i => i.id === "plg-settings-alpha")?.text, "[≡]");
+  assert.equal(wideScroll.find(i => i.id === "plg-lbl-alpha")?.bold, true);
+  assert.equal(wideScroll.find(i => i.id === "plg-settings-alpha")?.text, "[настройки]");
   assert.equal(wideScroll.find(i => i.id === "plg-settings-beta"), undefined);
-  assert.equal(wideScroll.find(i => i.id === "plg-tgl-alpha")?.text, "[●]");
-  assert.equal(wideScroll.find(i => i.id === "plg-tgl-beta")?.text, "[○]");
-  assert.equal(wideScroll.find(i => i.id === "plg-inst-gamma")?.text, "[↓]");
-  assert.equal(wideScroll.find(i => i.id === "plg-pub-delta")?.text, "[↑]");
-  assert.equal(wideScroll.find(i => i.id === "plg-rm-alpha")?.text, "[×]");
+  assert.equal(wideScroll.find(i => i.id === "plg-tgl-alpha")?.text, "[выкл]");
+  assert.equal(wideScroll.find(i => i.id === "plg-tgl-beta")?.text, "[вкл]");
+  assert.equal(wideScroll.find(i => i.id === "plg-inst-gamma")?.text, "[установить]");
+  assert.equal(wideScroll.find(i => i.id === "plg-pub-delta")?.text, "[опубликовать]");
+  assert.equal(wideScroll.find(i => i.id === "plg-rm-alpha")?.text, "[удалить]");
+  const rowBoxes = wideScroll.filter(i => i.type === "box" && i.id !== "plg-card-delta");
+  assert.equal(new Set(rowBoxes.map(b => b.height)).size, 1);
 
   assert.deepEqual(filterAndSortPlugins(rows, { sort: { by: "updated", dir: "desc" } }).map(r => r.id), ["gamma", "alpha", "beta", "delta"]);
   assert.deepEqual(filterAndSortPlugins(rows, { sort: { by: "created", dir: "desc" } }).map(r => r.id), ["beta", "gamma", "alpha", "delta"]);
@@ -417,7 +420,7 @@ test("unrestricted JS plugin runtime hot-reloads, cleans up hooks, targets sende
       const scroll = uiItems.find((i) => i.id === "scroll-plugins");
       assert.ok(scroll);
       assert.ok(scroll.items.some((i) => i.id === "plg-tgl-snow-fx"));
-      assert.equal(scroll.items.find((i) => i.id === "plg-rm-snow-fx").text, "[×]");
+      assert.equal(scroll.items.find((i) => i.id === "plg-rm-snow-fx").text, "[удалить]");
       assert.equal(scroll.items.find((i) => i.id === "plg-rm-snow-fx").label, "удалить с устройства");
       assert.ok(scroll.items.some((i) => i.id === "plg-inst-cat-only"));
       const header = scroll.items.find(i => i.id === 'plg-local-header');
@@ -863,11 +866,11 @@ test("device drafts publish with confirmation, survive unpublishing and stay ind
   button("confirm").onActivate();
   assert.equal(await task, true);
   assert.ok(!render().some(i => i.id === "plg-local-header"));
-  assert.equal(button("unpub").text, "[−]");
+  assert.equal(button("unpub").text, "[из каталога]");
   assert.equal(button("unpub").label, "удалить из общего списка");
-  assert.equal(button("tgl").text, "[○]");
+  assert.equal(button("tgl").text, "[вкл]");
   assert.equal(button("tgl").label, "включить");
-  assert.equal(button("rm").text, "[×]");
+  assert.equal(button("rm").text, "[удалить]");
   assert.equal(button("rm").label, "удалить с устройства");
   for (const width of [22, 26, 30, 50, 110]) {
     for (const b of render(width).filter(i => i.type === "button")) assert.ok(b.x + textWidth(b.text) <= width - 3);

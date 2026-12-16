@@ -133,7 +133,7 @@ import {
   requestPluginInstall,
 } from './modules/plugin-access.js?v=manifest1';
 import { coverPluginViews } from './modules/plugin-webview.js';
-import { buildPluginsPaneItems } from './modules/plugins-pane.js?v=showcase1';
+import { buildPluginsPaneItems } from './modules/plugins-pane.js?v=showcase2';
 import { latestHelpId, splitHelpItems } from './modules/help.js';
 import {
   applyIndicatorTick,

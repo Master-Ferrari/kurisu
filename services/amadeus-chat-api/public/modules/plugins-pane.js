@@ -262,35 +262,16 @@ function buildCardButtons(ctx, pane, row, innerW) {
     };
   }
 
-  const buttons = [
-    {
-      id: `plg-desc-${id}`,
-      text: expanded ? '[▴]' : '[▾]',
-      label: expanded ? 'свернуть описание' : 'описание',
-      onActivate: () => {
-        pane.pluginDescriptionId = expanded ? '' : id;
-        ctx.draw();
-      },
-    },
-  ];
-
+  const buttons = [];
   const hasSettings =
     Boolean(row.enabled) &&
     !row.issue &&
     (Boolean(row.hasSettings) || Object.hasOwn(SIDEBAR_SETTINGS, id));
-  if (hasSettings) {
-    buttons.push({
-      id: `plg-settings-${id}`,
-      text: '[≡]',
-      label: 'настройки плагина',
-      onActivate: () => openPluginSettings(ctx, id),
-    });
-  }
 
   if (!saved) {
     buttons.push({
       id: `plg-inst-${id}`,
-      text: isInstalling ? '[…]' : '[↓]',
+      text: isInstalling ? '[установка…]' : '[установить]',
       label: isInstalling ? 'установка…' : 'установить',
       intent: 'success',
       disabled: isInstalling,
@@ -300,7 +281,7 @@ function buildCardButtons(ctx, pane, row, innerW) {
     if (row.hasUpdate) {
       buttons.push({
         id: `plg-upd-${id}`,
-        text: isInstalling ? '[…]' : '[↻]',
+        text: isInstalling ? '[обновление…]' : '[обновить]',
         label: isInstalling ? 'обновление…' : 'обновить',
         intent: 'success',
         disabled: isInstalling,
@@ -309,7 +290,7 @@ function buildCardButtons(ctx, pane, row, innerW) {
     }
     const isSetup = Boolean(row.issue?.setup);
     const toggleText = row.starting
-      ? '[…]'
+      ? '[запуск…]'
       : isSetup
         ? innerW >= 21
           ? '[завершить установку]'
@@ -317,10 +298,10 @@ function buildCardButtons(ctx, pane, row, innerW) {
             ? '[завершить]'
             : '[!]'
         : row.issue
-          ? '[↻]'
+          ? '[повторить]'
           : row.enabled
-            ? '[●]'
-            : '[○]';
+            ? '[выкл]'
+            : '[вкл]';
     const toggleLabel = row.starting
       ? 'запуск…'
       : isSetup
@@ -338,9 +319,31 @@ function buildCardButtons(ctx, pane, row, innerW) {
       intent: !row.enabled || row.issue ? 'success' : undefined,
       onActivate: () => void pluginRuntime.setEnabled(id, !row.enabled),
     });
+  }
+
+  if (hasSettings) {
+    buttons.push({
+      id: `plg-settings-${id}`,
+      text: '[настройки]',
+      label: 'настройки плагина',
+      onActivate: () => openPluginSettings(ctx, id),
+    });
+  }
+
+  buttons.push({
+    id: `plg-desc-${id}`,
+    text: expanded ? '[свернуть]' : '[описание]',
+    label: expanded ? 'свернуть описание' : 'описание',
+    onActivate: () => {
+      pane.pluginDescriptionId = expanded ? '' : id;
+      ctx.draw();
+    },
+  });
+
+  if (saved) {
     buttons.push({
       id: `plg-rm-${id}`,
-      text: '[×]',
+      text: '[удалить]',
       label: 'удалить с устройства',
       intent: 'danger',
       disabled: busy,
@@ -351,7 +354,7 @@ function buildCardButtons(ctx, pane, row, innerW) {
   if (row.localOnly) {
     buttons.push({
       id: `plg-pub-${id}`,
-      text: '[↑]',
+      text: innerW >= 14 ? '[опубликовать]' : '[опубл.]',
       label: 'опубликовать',
       intent: 'success',
       disabled: Boolean(pState.changingId),
@@ -360,7 +363,7 @@ function buildCardButtons(ctx, pane, row, innerW) {
   } else if (row.canUnpublish) {
     buttons.push({
       id: `plg-unpub-${id}`,
-      text: '[−]',
+      text: innerW >= 13 ? '[из каталога]' : '[снять]',
       label: 'удалить из общего списка',
       intent: 'danger',
       disabled: Boolean(pState.changingId),
@@ -371,7 +374,7 @@ function buildCardButtons(ctx, pane, row, innerW) {
   return { prompt: '', buttons };
 }
 
-// FrameMono showcase card: pure monospace grid + cover image + ASCII/Unicode action buttons.
+// FrameMono showcase card: pure monospace grid + cover image + bold title + readable buttons.
 function renderPluginCard(items, row, buttons, { x, y: top, width, imageH, expanded, prompt, sortBy }) {
   const { id } = row;
   const innerX = x + 2;
@@ -399,7 +402,7 @@ function renderPluginCard(items, row, buttons, { x, y: top, width, imageH, expan
   });
 
   let line = top + 1 + imageH;
-  const addText = (key, value, color) => {
+  const addText = (key, value, color, extra = null) => {
     items.push({
       id: `plg-${key}-${id}`,
       type: 'text',
@@ -408,6 +411,7 @@ function renderPluginCard(items, row, buttons, { x, y: top, width, imageH, expan
       width: innerW,
       text: fitText(value, innerW, true),
       color,
+      ...(extra || {}),
     });
   };
   const addWrapped = (key, value, color) => {
@@ -426,7 +430,7 @@ function renderPluginCard(items, row, buttons, { x, y: top, width, imageH, expan
     return wrapped.length;
   };
 
-  addText('lbl', row.name || id, PALETTE.foreground);
+  addText('lbl', row.name || id, PALETTE.foreground, { bold: true });
 
   const description = row.description || 'описание пока не добавлено';
   if (prompt) {
@@ -512,7 +516,7 @@ function renderPluginCard(items, row, buttons, { x, y: top, width, imageH, expan
   line += 1;
 
   box.height = line - top + 1;
-  return top + box.height;
+  return { box, expanded: Boolean(expanded || prompt) };
 }
 
 export function buildPluginsPaneItems(
@@ -817,7 +821,7 @@ export function buildPluginsPaneItems(
       },
     });
   } else {
-    const columns = gridW >= 114 ? 4 : gridW >= 82 ? 3 : gridW >= 54 ? 2 : 1;
+    const columns = gridW >= 118 ? 4 : gridW >= 88 ? 3 : gridW >= 58 ? 2 : 1;
     const gapX = 1;
     const cardW = Math.max(8, Math.floor((gridW - (columns - 1) * gapX) / columns));
     const innerCardW = Math.max(4, cardW - 4);
@@ -832,21 +836,31 @@ export function buildPluginsPaneItems(
     const renderGroup = (group) => {
       for (let i = 0; i < group.length; i += columns) {
         const rowTop = cy;
-        let rowBottom = rowTop;
+        const rowCards = [];
         for (let col = 0; col < columns && i + col < group.length; col++) {
           const row = group[i + col];
           const cardX = 1 + col * (cardW + gapX);
           const expanded = pane.pluginDescriptionId === row.id;
           const { prompt, buttons } = buildCardButtons(ctx, pane, row, innerCardW);
-          const bottom = renderPluginCard(scrollItems, row, buttons, {
-            x: cardX,
-            y: rowTop,
-            width: cardW,
-            imageH,
-            expanded,
-            prompt,
-            sortBy: sort.by,
-          });
+          rowCards.push(
+            renderPluginCard(scrollItems, row, buttons, {
+              x: cardX,
+              y: rowTop,
+              width: cardW,
+              imageH,
+              expanded,
+              prompt,
+              sortBy: sort.by,
+            })
+          );
+        }
+        const collapsedMaxH = Math.max(0, ...rowCards.filter((c) => !c.expanded).map((c) => c.box.height));
+        let rowBottom = rowTop;
+        for (const c of rowCards) {
+          if (!c.expanded && collapsedMaxH > c.box.height) {
+            c.box.height = collapsedMaxH;
+          }
+          const bottom = rowTop + c.box.height;
           if (bottom > rowBottom) rowBottom = bottom;
         }
         cy = rowBottom + 1;
