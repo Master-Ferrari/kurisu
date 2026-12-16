@@ -39,7 +39,7 @@ try {
   }
   console.log("HTTPS registration, both engine adapters and owner isolation passed");
   fs.writeFileSync(dir + "/ready", "1");
-  for (let i = 0; i < 240 && !fs.existsSync(dir + "/done"); i++) await delay(200);
+  for (let i = 0; i < 2400 && !fs.existsSync(dir + "/done"); i++) await delay(200);
   assert.ok(fs.existsSync(dir + "/done"));
 } finally {
   registry.close();

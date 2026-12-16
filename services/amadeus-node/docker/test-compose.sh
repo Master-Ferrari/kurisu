@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 [[ ! -e .env ]] || exit 1
+export AMADEUS_AUTO_UPDATE=0
 export AMADEUS_PKI=$(mktemp -d)
 export COMPOSE_PROJECT_NAME="amadeus-test-${AMADEUS_PKI##*.}"
 COMPOSE_PROJECT_NAME=${COMPOSE_PROJECT_NAME,,}
@@ -49,6 +50,34 @@ grep -q 'nd2 в сети' "$AMADEUS_PKI/menu"
 docker compose exec -T engine test ! -e /identity/node.json
 for i in {1..100}; do [[ ! -e "$AMADEUS_PKI/ready" ]] || break; sleep 0.2; done
 test -f "$AMADEUS_PKI/ready"
+old=$(docker compose ps -q engine)
+docker compose exec -T engine mkdir /tmp/node-busy
+bash update.sh --test
+test "$(docker compose ps -q engine)" = "$old"
+docker compose exec -T engine rmdir /tmp/node-busy
+# Simulate a failed health check after replacing both containers.
+previous=$(docker inspect -f '{{.Image}}' "$old")
+(
+  docker() {
+    command docker "$@" || return 1
+    if [[ "$1 $2" == "compose up" && ! -e "$AMADEUS_PKI/failed" ]]; then
+      touch "$AMADEUS_PKI/failed"
+      return 1
+    fi
+  }
+  export -f docker
+  if bash update.sh --test; then exit 1; fi
+)
+test -f "$AMADEUS_PKI/failed"
+old=$(docker compose ps -q engine)
+test "$(docker inspect -f '{{.Image}}' "$old")" = "$previous"
+docker compose exec -T engine grep -q nd2 /tmp/registered
+bash update.sh --test
+new=$(docker compose ps -q engine)
+test "$new" != "$old"
+docker compose exec -T engine grep -q nd2 /tmp/registered
+bash update.sh --test
+test "$(docker compose ps -q engine)" = "$new"
 touch "$AMADEUS_PKI/done"
 wait "$core"
 core=

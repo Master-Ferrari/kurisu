@@ -53,6 +53,23 @@ for (const name of selected()) {
   } });
   if (!engines[name].isAvailable()) throw new Error("reinstall " + name);
 }
+// The updater competes for the same atomic mkdir. Concurrent RPCs share
+// one reservation, including attachment uploads and result collection.
+let active = 0;
+async function withActivity(run) {
+  if (!active) {
+    try { fs.mkdirSync("/tmp/node-busy"); }
+    catch (err) {
+      if (err.code !== "EEXIST") throw err;
+      throw new Error("node updating");
+    }
+  }
+  active++;
+  try { return await run(); }
+  finally {
+    if (!--active) fs.rmdirSync("/tmp/node-busy");
+  }
+}
 const socket = net.connect("/channel/node.sock");
 let closing = false;
 async function stop(code) {
@@ -68,10 +85,11 @@ process.once("SIGTERM", () => stop(0));
 process.once("SIGINT", () => stop(0));
 try {
   await once(socket, "connect");
-  await serveNode(socket, { id, shared, engines, titles, userBase, closed: () => stop(1) }, owner);
+  await serveNode(socket, { id, shared, withActivity, engines, titles, userBase, closed: () => stop(1) }, owner);
 } catch {
   await stop(1);
   process.exit(1);
 }
 fs.writeFileSync("/tmp/registered", id);
+fs.writeFileSync("/tmp/update-ready", "1");
 console.log("connected", id, Object.keys(engines).join(","));

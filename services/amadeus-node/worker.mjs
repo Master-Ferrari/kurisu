@@ -30,7 +30,7 @@ async function outputs(result, mounts) {
   return packFiles(files);
 }
 
-export async function serveNode(socket, { id, engines, userBase, titles, closed, shared = false }, containerOwner = null) {
+export async function serveNode(socket, { id, engines, userBase, titles, closed, shared = false, withActivity = fn => fn() }, containerOwner = null) {
   // Local CLI subprocesses use their normal stdio MCP bridge. Only a scoped
   // handle, never a Core credential, crosses the connection.
   const proxy = http.createServer(async (req, res) => {
@@ -47,7 +47,7 @@ export async function serveNode(socket, { id, engines, userBase, titles, closed,
       res.writeHead(response.status, { "content-type": "application/json" }).end(response.body);
     } catch { res.writeHead(502).end('{"error":"tool unavailable"}'); }
   });
-  const link = channel(socket, async (method, { engine, op, args }, notify) => {
+  const link = channel(socket, (method, { engine, op, args }, notify) => withActivity(async () => {
     if (method !== "engine" || !Object.hasOwn(engines, engine)) throw new Error("unknown engine");
     const adapter = engines[engine];
     switch (op) {
@@ -95,7 +95,7 @@ export async function serveNode(socket, { id, engines, userBase, titles, closed,
     } finally {
       for (const key of titleKeys) titles.delete(key);
     }
-  }, () => {
+  }), () => {
     proxy.close();
     proxy.closeAllConnections();
     closed?.();

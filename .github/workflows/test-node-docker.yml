@@ -5,9 +5,18 @@ on:
     branches: [main]
     paths:
       - "services/amadeus-node/**"
-      - "services/amadeus-chat-api/*engine.mjs"
-      - "services/amadeus-chat-api/node-*.mjs"
+      - "services/amadeus-chat-api/agy-*.mjs"
+      - "services/amadeus-chat-api/codex-engine.mjs"
+      - "services/amadeus-chat-api/amadeus-*.mjs"
+      - "services/amadeus-chat-api/node-wire.mjs"
+      - "services/amadeus-chat-api/node-files.mjs"
+      - "services/amadeus-chat-api/context-usage.mjs"
+      - "services/amadeus-chat-api/diff-utils.mjs"
+      - "services/amadeus-chat-api/media-store.mjs"
+      - "services/amadeus-chat-api/user-scope.mjs"
       - "services/amadeus-chat-api/sandbox.mjs"
+      - "services/amadeus-chat-api/public/modules/mcp-descriptions.js"
+      - "services/amadeus-chat-api/public/modules/prompt-templates.js"
       - ".github/workflows/test-node-docker.yml"
 
 permissions:
@@ -26,3 +35,14 @@ jobs:
           node-version: "24"
       - name: Test Docker Node against an isolated Core
         run: bash services/amadeus-node/docker/test-compose.sh
+
+  publish:
+    needs: compose
+    if: github.ref == 'refs/heads/main' && github.repository_owner == 'Master-Ferrari'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Fast-forward only: a late build cannot roll nodes back.
+      - run: git push origin HEAD:refs/heads/amadeus-node-stable
