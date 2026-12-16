@@ -114,7 +114,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod } from './modules/modals.js?v=3.0.67';
+import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.68';
 import {
   OFFICIAL_CLIENT_VERSION,
   WEB_VERSION,
@@ -3340,6 +3340,8 @@ function getUiCtx(pane = state) {
     saveProjectSettings,
     saveUngroupedDefaults,
     deleteCustomProject,
+    markProjectRead,
+    isSessionWorking,
     moveSessionToProject,
     openProjectWorkspacePicker,
     openWorkspaceModal,
@@ -6600,6 +6602,54 @@ async function deleteCustomProject(projectId, mode = 'dissolve') {
   } catch (err) {
     showNotice('ошибка удаления проекта: ' + err.message);
   }
+}
+
+async function markProjectRead(projectId) {
+  const targets = getUnreadProjectSessions(state.sessions, projectId, isSessionWorking);
+  if (!targets.length) {
+    showNotice('непрочитанных диалогов нет');
+    return 0;
+  }
+  let clearedCount = 0;
+  let failed = 0;
+  const concurrency = 6;
+  for (let i = 0; i < targets.length; i += concurrency) {
+    const batch = targets.slice(i, i + concurrency);
+    const results = await Promise.all(
+      batch.map(async (target) => {
+        try {
+          const res = await api('/app/api/sessions/read', {
+            method: 'POST',
+            body: JSON.stringify({ sessionKey: target.key }),
+          });
+          target.unread = false;
+          const live = state.sessions.find((s) => s.key === target.key);
+          if (live) live.unread = false;
+          return { ok: true, cleared: Boolean(res?.cleared) };
+        } catch {
+          return { ok: false, cleared: false };
+        }
+      })
+    );
+    for (const r of results) {
+      if (r.ok) {
+        if (r.cleared) clearedCount += 1;
+      } else {
+        failed += 1;
+      }
+    }
+  }
+  draw();
+  if (failed > 0 && clearedCount === 0) {
+    showNotice('ошибка при прочтении диалогов');
+  } else if (failed > 0) {
+    showNotice(`прочитано диалогов: ${clearedCount} · ошибок: ${failed}`);
+  } else if (clearedCount > 0) {
+    showNotice(`прочитано диалогов: ${clearedCount}`);
+  } else {
+    showNotice('непрочитанных диалогов нет');
+  }
+  return clearedCount;
 }
 
 async function moveSessionToProject(sessionKey, projectId) {

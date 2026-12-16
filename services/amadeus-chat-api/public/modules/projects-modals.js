@@ -19,6 +19,17 @@ export function permissionModeOf(obj) {
   return PERMISSION_MODES[1];
 }
 
+export function getUnreadProjectSessions(sessions, projectId, isWorking = null) {
+  if (!Array.isArray(sessions) || !projectId) return [];
+  const byKey = new Map(sessions.map((s) => [s.key, s]));
+  return sessions.filter((s) => {
+    if (!s?.key || !s.unread) return false;
+    if (typeof isWorking === 'function' && isWorking(s)) return false;
+    const root = (s.parentKey && byKey.get(s.parentKey)) || s;
+    return root.projectId === projectId;
+  });
+}
+
 function introFields(modal, y, width, draw, opts = {}) {
   const {
     height = 3,
@@ -91,6 +102,8 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
     saveProjectSettings,
     saveUngroupedDefaults,
     deleteCustomProject,
+    markProjectRead,
+    isSessionWorking,
     moveSessionToProject,
     openProjectWorkspacePicker,
     openProjectMcpPicker,
@@ -174,35 +187,51 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
       draw();
     };
     const allInProjCount = (state.sessions || []).filter((s) => s.projectId === proj.id).length;
+    const unreadSessions = getUnreadProjectSessions(state.sessions, proj.id, isSessionWorking);
     const w = Math.min(state.cols - 4, 68);
     const innerW = Math.max(12, w - 6);
 
     const renTxt = '[переименовать]';
     const defTxt = '[настроить стандартный чат]';
     const saveTxt = '[сохранить]';
+    const readTxt = '[прочесть]';
     const disTxt = '[расформировать]';
     const delTxt = '[удалить вместе с чатами]';
 
     const topInline = textWidth(renTxt) + 2 + textWidth(defTxt) <= innerW;
     const saveInline = textWidth('вступительные слова') + 2 + textWidth(saveTxt) <= innerW;
-    const botInline = textWidth(disTxt) + 2 + textWidth(delTxt) <= innerW;
 
-    const topRows = topInline ? 1 : 3;
-    const div1 = topRows + 3;
-    const introHeaderY = div1 + 2;
-    const introGap = saveInline ? 2 : 1;
+    const botTexts = [readTxt, disTxt, delTxt];
+    const botPos = [];
+    let bx = 3;
+    let brow = 0;
+    for (const txt of botTexts) {
+      const bw = textWidth(txt);
+      if (bx > 3 && bx + bw > w - 3) {
+        brow += 1;
+        bx = 3;
+      }
+      botPos.push({ x: bx, row: brow });
+      bx += bw + 2;
+    }
+
+    const topRows = topInline ? 1 : 2;
+    const div1 = 1 + topRows;
+    const introHeaderY = div1 + 1;
+    const introGap = 1;
     const introInputY = introHeaderY + introGap;
-    const botRows = botInline ? 1 : 3;
-    const fixedH = introInputY + (saveInline ? 1 : 3) + botRows + 4;
+    const saveExtra = saveInline ? 0 : 1;
+    const botRows = brow + 1;
+    const fixedH = introInputY + saveExtra + botRows + 2;
     const introH = Math.max(4, Math.min(10, state.rows - 4 - fixedH));
-    const div2 = introInputY + introH + (saveInline ? 1 : 3);
-    const botY = div2 + 2;
-    const h = div2 + botRows + 4;
+    const div2 = introInputY + introH + saveExtra;
+    const botY = div2 + 1;
+    const h = div2 + botRows + 2;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.max(1, Math.floor((state.rows - h) / 2));
 
     const saveX = saveInline ? w - 3 - textWidth(saveTxt) : 3;
-    const saveY = saveInline ? introHeaderY : introInputY + introH + 1;
+    const saveY = saveInline ? introHeaderY : introInputY + introH;
     const introLabelW = saveInline ? Math.max(8, saveX - 5) : innerW;
 
     return {
@@ -234,7 +263,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           id: 'pm-ren',
           type: 'button',
           x: 3,
-          y: 2,
+          y: 1,
           text: renTxt,
           onActivate: () => {
             state.modal = { kind: 'project-rename', projectId: proj.id, name: proj.name || '' };
@@ -246,7 +275,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           id: 'pm-def',
           type: 'button',
           x: topInline ? 3 + textWidth(renTxt) + 2 : 3,
-          y: topInline ? 2 : 4,
+          y: topInline ? 1 : 2,
           text: defTxt,
           onActivate: () => {
             state.modal = {
@@ -281,10 +310,35 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
           onActivate: saveIntro,
         },
         {
+          id: 'pm-read',
+          type: 'button',
+          x: botPos[0].x,
+          y: botY + botPos[0].row,
+          text: readTxt,
+          disabled: m.busy || !unreadSessions.length,
+          onActivate: async () => {
+            if (m.busy || !unreadSessions.length || typeof markProjectRead !== 'function') return;
+            if (!isIntroDirty) {
+              state.modal = null;
+              draw();
+              await markProjectRead(proj.id);
+              return;
+            }
+            m.busy = true;
+            draw();
+            try {
+              await markProjectRead(proj.id);
+            } finally {
+              m.busy = false;
+              draw();
+            }
+          },
+        },
+        {
           id: 'pm-dis',
           type: 'button',
-          x: 3,
-          y: botY,
+          x: botPos[1].x,
+          y: botY + botPos[1].row,
           text: disTxt,
           onActivate: async () => {
             state.modal = null;
@@ -295,8 +349,8 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn) {
         {
           id: 'pm-del',
           type: 'button',
-          x: botInline ? 3 + textWidth(disTxt) + 2 : 3,
-          y: botInline ? botY : botY + 2,
+          x: botPos[2].x,
+          y: botY + botPos[2].row,
           text: delTxt,
           intent: 'danger',
           onActivate: () => {

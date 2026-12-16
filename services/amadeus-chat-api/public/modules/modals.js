@@ -39,7 +39,13 @@ import { buildLimitsModal } from './limits.js?v=1.0.2';
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.9';
 import { buildDiffsModal, buildExecsModal } from './diffs-modal.js?v=3.0.7';
 import { buildSubagentsModal } from './subagents-modal.js?v=1.0.2';
-import { buildProjectsOrConvModal, PERMISSION_MODES, permissionModeOf } from './projects-modals.js?v=3.0.17';
+import {
+  buildProjectsOrConvModal,
+  getUnreadProjectSessions,
+  PERMISSION_MODES,
+  permissionModeOf,
+} from './projects-modals.js?v=3.0.18';
+export { getUnreadProjectSessions };
 import { buildMcpModal, formatMcpBadge } from './mcp-modal.js?v=3.0.2';
 import { buildPromptTemplatesModal } from './prompt-modal.js?v=1.0.3';
 import { splitHelpItems } from './help.js';
