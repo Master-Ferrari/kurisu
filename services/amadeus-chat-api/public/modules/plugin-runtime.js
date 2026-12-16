@@ -17,6 +17,7 @@ import {
 
 const INDEX_STORAGE_KEY = 'amadeus.devicePlugins.v2';
 const CODE_FALLBACK_PREFIX = 'amadeus.devicePluginCode.v2.';
+const AGENTS_FALLBACK_PREFIX = 'amadeus.devicePluginAgents.v2.';
 const KV_STORAGE_PREFIX = 'amadeus.pluginKv.v2.';
 const IDB_NAME = 'amadeus_device_plugins_v2';
 const IDB_STORE = 'modules';
@@ -40,13 +41,38 @@ function openModulesDb() {
   });
 }
 
-async function saveLocalCode(id, code) {
+async function readLocalAgentsMd(id) {
+  const db = await openModulesDb();
+  if (db) {
+    const found = await new Promise((resolve) => {
+      try {
+        const tx = db.transaction(IDB_STORE, 'readonly');
+        const req = tx.objectStore(IDB_STORE).get(id);
+        req.onsuccess = () => resolve(typeof req.result?.agentsMd === 'string' ? req.result.agentsMd : '');
+        req.onerror = () => resolve('');
+      } catch {
+        resolve('');
+      }
+    });
+    db.close?.();
+    if (found) return found;
+  }
+  try {
+    return localStorage.getItem(AGENTS_FALLBACK_PREFIX + id) || '';
+  } catch {
+    return '';
+  }
+}
+
+async function saveLocalCode(id, code, agentsMd = undefined) {
+  const resolvedAgentsMd =
+    typeof agentsMd === 'string' ? agentsMd : await readLocalAgentsMd(id);
   const db = await openModulesDb();
   if (db) {
     const ok = await new Promise((resolve) => {
       try {
         const tx = db.transaction(IDB_STORE, 'readwrite');
-        tx.objectStore(IDB_STORE).put({ id, code });
+        tx.objectStore(IDB_STORE).put({ id, code, ...(resolvedAgentsMd ? { agentsMd: resolvedAgentsMd } : {}) });
         tx.oncomplete = () => resolve(true);
         tx.onerror = () => resolve(false);
       } catch {
@@ -55,12 +81,14 @@ async function saveLocalCode(id, code) {
     });
     db.close?.();
     if (ok) {
-      try { localStorage.removeItem(CODE_FALLBACK_PREFIX + id); } catch {}
+      try { localStorage.removeItem(CODE_FALLBACK_PREFIX + id); localStorage.removeItem(AGENTS_FALLBACK_PREFIX + id); } catch {}
       return true;
     }
   }
   try {
     localStorage.setItem(CODE_FALLBACK_PREFIX + id, code);
+    if (resolvedAgentsMd) localStorage.setItem(AGENTS_FALLBACK_PREFIX + id, resolvedAgentsMd);
+    else localStorage.removeItem(AGENTS_FALLBACK_PREFIX + id);
     return true;
   } catch {
     return false;
@@ -91,7 +119,7 @@ async function readLocalCode(id) {
 }
 
 async function deleteLocalCode(id) {
-  try { localStorage.removeItem(CODE_FALLBACK_PREFIX + id); } catch {}
+  try { localStorage.removeItem(CODE_FALLBACK_PREFIX + id); localStorage.removeItem(AGENTS_FALLBACK_PREFIX + id); } catch {}
   const db = await openModulesDb();
   if (!db) return;
   await new Promise((resolve) => {
@@ -798,7 +826,7 @@ export function createPluginRuntime(host) {
       });
       if (!decision.accepted) {
         if (decision.deferred) {
-          const saved = await saveLocalCode(bundle.id, bundle.code);
+          const saved = await saveLocalCode(bundle.id, bundle.code, bundle.agentsMd);
           if (!saved) return false;
           installed.set(bundle.id, {
             id: bundle.id,
@@ -831,7 +859,7 @@ export function createPluginRuntime(host) {
       effectiveNativeHash = decision.nativeBinary?.sha256 || effectiveApproved?.nativeSha256 || '';
     }
 
-    const saved = await saveLocalCode(bundle.id, bundle.code);
+    const saved = await saveLocalCode(bundle.id, bundle.code, bundle.agentsMd);
     if (!saved) {
       host.showNotice?.('не удалось сохранить плагин на устройстве');
       return false;
@@ -972,6 +1000,12 @@ export function createPluginRuntime(host) {
     installed.delete(pluginId);
     persistIndex();
     await deleteLocalCode(pluginId);
+    if (item.localDraft && host.api && host.getOwner?.()) {
+      await host.api('/app/api/plugins/draft/remove', {
+        method: 'POST',
+        body: JSON.stringify({ owner: host.getOwner(), id: pluginId }),
+      }).catch(() => {});
+    }
     await globalThis.window?.go?.main?.App?.PluginForgetManaged?.(pluginId).catch(() => host.showNotice?.('не удалось удалить программу'));
     host.onPluginDeactivated?.(pluginId);
     host.draw();
@@ -991,6 +1025,7 @@ export function createPluginRuntime(host) {
         const meta = installed.get(id);
         if (!meta || !row.localOnly || meta.sha256 !== row.sha256) throw new Error('локальный плагин изменился');
         const code = await readLocalCode(id);
+        const agentsMd = await readLocalAgentsMd(id);
         if (installed.get(id) !== meta || !code || owner !== host.getOwner()) {
           throw new Error('локальная версия недоступна');
         }
@@ -999,6 +1034,7 @@ export function createPluginRuntime(host) {
           description: meta.description,
           ...(meta.icon ? { icon: meta.icon } : {}),
           code,
+          ...(agentsMd ? { agentsMd } : {}),
           sha256: meta.sha256,
         });
       } else {

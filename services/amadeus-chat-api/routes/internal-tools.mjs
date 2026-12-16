@@ -1157,16 +1157,31 @@ export async function handleInternalToolsRoutes({
       }
       if (action === "list_plugins") {
         const reqId = typeof body.id === "string" ? body.id.trim().toLowerCase() : "";
+        const listScope = ["all", "catalog", "drafts"].includes(body.scope) ? body.scope : "all";
+        const includeCode = body.includeCode !== false;
+        const currentAuthorName = (await resolveOwnerUsername?.(scope.owner)) || scope.owner;
         if (reqId) {
-          const found = pluginsRegistry.get(reqId);
+          const found = pluginsRegistry.getForOwner
+            ? pluginsRegistry.getForOwner(scope.owner, reqId, { scope: listScope, includeCode })
+            : pluginsRegistry.get(reqId);
           if (!found) {
-            sendJson(res, 200, { ok: false, error: `Плагин «${reqId}» не найден в каталоге` });
+            sendJson(res, 200, { ok: false, error: `Плагин «${reqId}» не найден` });
             return true;
           }
           sendJson(res, 200, { ok: true, plugin: found });
           return true;
         }
-        sendJson(res, 200, { ok: true, plugins: pluginsRegistry.list() });
+        const mineOnly = Boolean(body.mine);
+        const plugins = pluginsRegistry.listForOwner
+          ? pluginsRegistry.listForOwner(scope.owner, { mine: mineOnly, scope: listScope })
+          : pluginsRegistry.list();
+        sendJson(res, 200, {
+          ok: true,
+          currentAuthor: { owner: String(scope.owner), name: currentAuthorName },
+          mine: mineOnly,
+          scope: listScope,
+          plugins,
+        });
         return true;
       }
       if (callerSession?.readOnly) {
@@ -1194,47 +1209,27 @@ export async function handleInternalToolsRoutes({
           return true;
         }
         if (hasCode) {
-          const normalizedCode = body.code.replace(/\r\n/g, "\n");
-          if (Buffer.byteLength(normalizedCode, "utf8") > MAX_PLUGIN_CODE_BYTES) {
-            sendJson(res, 200, { ok: false, error: "размер js-файла плагина превышает 512 КБ" });
+          let saved;
+          try {
+            saved = pluginsRegistry.saveDraft({
+              id: cleanId,
+              name: body.name,
+              description: body.description,
+              icon: body.icon,
+              code: body.code,
+              agentsMd: body.agentsMd,
+              owner: scope.owner,
+              authorName,
+            });
+          } catch (err) {
+            sendJson(res, 200, { ok: false, error: err?.message || "Не удалось сохранить черновик плагина" });
             return true;
           }
-          const rawTitle = body.name !== undefined && String(body.name).trim() ? String(body.name) : cleanId;
-          const nameCheck = validatePluginName(rawTitle);
-          if (!nameCheck.ok) {
-            sendJson(res, 200, { ok: false, error: nameCheck.error });
-            return true;
-          }
-          const checked = validatePluginDescription(body.description);
-          if (!checked.ok) {
-            sendJson(res, 200, { ok: false, error: checked.error });
-            return true;
-          }
-          const manifestCheck = validatePluginManifest(normalizedCode, {
-            id: cleanId,
-            icon: body.icon === undefined ? undefined : body.icon,
-          });
-          if (!manifestCheck.ok) {
-            sendJson(res, 200, { ok: false, error: manifestCheck.error });
-            return true;
-          }
-          const nativeBinaries = pluginsRegistry.listNativeBinaries
-            ? pluginsRegistry.listNativeBinaries(cleanId, { owner: scope.owner, source: "local" })
-            : {};
-          const manifest = serializeManifestMeta({
-            ...manifestCheck.manifest,
-            nativeBinaries,
-          });
           const bundle = {
-            ...(body.description !== undefined && { description: checked.description }),
-            ...(manifest?.icon ? { icon: manifest.icon } : {}),
-            manifest,
-            id: cleanId,
-            name: nameCheck.name,
-            authorName,
-            sha256: sha256Hex(normalizedCode),
-            updatedAt: Date.now(),
-            code: normalizedCode,
+            ...saved.plugin,
+            ...(body.description !== undefined || saved.plugin.description ? { description: saved.plugin.description } : {}),
+            code: saved.code,
+            agentsMd: saved.agentsMd,
             enabled,
             localDraft: true,
           };
@@ -1251,12 +1246,7 @@ export async function handleInternalToolsRoutes({
             } : { applied: true }),
             targetedClient: Boolean(targetClientId),
             plugin: {
-              id: cleanId,
-              name: nameCheck.name,
-              description: bundle.description,
-              ...(manifest?.icon ? { icon: manifest.icon } : {}),
-              manifest,
-              authorName,
+              ...saved.plugin,
               enabled,
             },
           });
@@ -1301,6 +1291,7 @@ export async function handleInternalToolsRoutes({
             description: body.description,
             icon: body.icon,
             code: body.code,
+            agentsMd: body.agentsMd,
             owner: scope.owner,
             authorName,
             isAdmin,
@@ -1312,7 +1303,7 @@ export async function handleInternalToolsRoutes({
             eventBus.broadcast(scope.owner, "plugins", {
               action: "apply",
               targetClientId,
-              plugin: { ...published.plugin, code: normalizedCode, enabled: true },
+              plugin: { ...published.plugin, code: normalizedCode, agentsMd: published.agentsMd, enabled: true },
             });
           }
           sendJson(res, 200, {
@@ -1341,6 +1332,7 @@ export async function handleInternalToolsRoutes({
           }
           if (removeScope === "local" || removeScope === "both") {
             pluginsRegistry.deleteOwnerNativeBinaries?.(scope.owner, cleanId);
+            pluginsRegistry.removeDraft?.(scope.owner, cleanId);
             eventBus.broadcast(scope.owner, "plugins", {
               action: "remove_local",
               targetClientId,

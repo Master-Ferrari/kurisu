@@ -269,6 +269,7 @@ test("native binaries upload via MCP without SSH, promote on publish, and instal
           description: "тест управляемого бинарника",
           icon: TINY_PNG_DATA_URL,
           code: pluginCode,
+          agentsMd: "# my-native\n\nМотивация: тест нативного хелпера. Архитектура: вызывает ping через amadeus.native.connect().",
           apply: false,
         },
       },

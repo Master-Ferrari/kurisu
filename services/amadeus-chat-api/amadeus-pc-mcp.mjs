@@ -1343,6 +1343,7 @@ const LOCAL_PLUGIN_FIELDS = {
   name: { type: "string", description: "Display name (lowercase; proper nouns Amadeus and Kurisu allowed, no parentheses or brackets)." },
   description: { type: "string", maxLength: 2000, description: "Plain text for the plugin browser. Lowercase (Amadeus and Kurisu allowed), no brackets. Omit on updates to keep the description." },
   icon: { type: "string", maxLength: 98304, description: "Cover thumbnail as data:image/(webp|png|jpeg);base64,... (max 96 KB; target 384x128 WebP, 3:1). By default, new plugins should generate one via imagegen (or programmatically if unavailable) in crisp retro pixel art: dark color gradient, faint terminal grid, pixel stars, bold central-square motif, no text. Put in // @amadeus icon ... or here." },
+  agentsMd: { type: "string", maxLength: 65536, description: "Internal plugin AGENTS.md (Markdown, 40..65536 bytes). REQUIRED for new plugins and updates without an existing AGENTS.md (omit on updates only to keep existing AGENTS.md). Explain the plugin's architecture, public integration hooks/contracts for dependent plugins (// @amadeus requires), and the author/user's motivation." },
   enabled: { type: "boolean", description: "Whether the plugin is active after applying (default true)." },
 };
 
@@ -1357,20 +1358,23 @@ const PLUGIN_TOOLS = [
   {
     name: "list_plugins",
     description:
-      "List plugins published in the shared Amadeus catalog (id, name, description, author, updatedAt), or pass id to also read a published plugin's JS source code and manifest.",
+      "List plugins in the shared Amadeus catalog plus the current user's unpublished local drafts (with isMine, source, hasAgentsMd, manifest, author, updatedAt). Pass mine: true to list only plugins authored by the current user (published + local drafts). Pass id to inspect a plugin's manifest, internal AGENTS.md, and JS source code (set includeCode: false to read only metadata, manifest, and AGENTS.md).",
     annotations: { readOnlyHint: true, openWorldHint: false },
     inputSchema: {
       type: "object",
       additionalProperties: false,
       properties: {
-        id: { type: "string", description: "Optional plugin id to fetch its JS source code and manifest." },
+        id: { type: "string", description: "Optional plugin id to fetch its manifest, internal AGENTS.md, and JS source code." },
+        mine: { type: "boolean", description: "When true (and id is omitted), return only plugins authored by the current user (both published catalog plugins and unpublished local drafts)." },
+        scope: { type: "string", enum: ["all", "catalog", "drafts"], description: "Filter source: 'all' (default: shared catalog + current user's local drafts), 'catalog' (shared catalog only), or 'drafts' (current user's local drafts only)." },
+        includeCode: { type: "boolean", description: "When id is provided, whether to include full JS source code (default true). Set false to read only metadata, manifest, and AGENTS.md." },
       },
     },
   },
   {
     name: "apply_plugin",
     description:
-      "Install and immediately apply a JS client plugin on the user's current Amadeus client device (pass code + id + name to live-test new/modified JS code, or pass only id to install from the shared catalog). By default, new plugins should include a 384x128 WebP retro pixel-art thumbnail (imagegen or programmatic fallback) in // @amadeus icon ... or icon param.",
+      "Install and immediately apply a JS client plugin on the user's current Amadeus client device (pass code + id + name + agentsMd to save a local draft and live-test new/modified JS code, or pass only id to install from the shared catalog). Internal AGENTS.md (agentsMd) is required for new plugins and updates without existing AGENTS.md. By default, new plugins should include a 384x128 WebP retro pixel-art thumbnail (imagegen or programmatic fallback) in // @amadeus icon ... or icon param.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: "object",
@@ -1384,7 +1388,7 @@ const PLUGIN_TOOLS = [
   },
   {
     name: "install_local_plugin",
-    description: "Install or replace a JS plugin on the initiating Amadeus device for local testing. Never publishes it. Use a fresh id for a separate local draft. Requires an active client. By default, new plugins should include a 384x128 WebP retro pixel-art thumbnail (imagegen or programmatic fallback) in // @amadeus icon ... or icon param.",
+    description: "Install or replace a JS plugin on the initiating Amadeus device for local testing and save it as the user's local draft. Never publishes it. Use a fresh id for a separate local draft. Requires an active client and internal AGENTS.md (agentsMd) for new plugins and updates without existing AGENTS.md. By default, new plugins should include a 384x128 WebP retro pixel-art thumbnail (imagegen or programmatic fallback) in // @amadeus icon ... or icon param.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: "object", required: ["id", "code"], additionalProperties: false,
@@ -1394,7 +1398,7 @@ const PLUGIN_TOOLS = [
   {
     name: "publish_plugin",
     description:
-      "Publish a new JS client plugin or update your existing plugin in the shared Amadeus catalog for friends. Only call when explicitly requested by the user.",
+      "Publish a new JS client plugin or update your existing plugin in the shared Amadeus catalog for friends. Internal AGENTS.md (agentsMd) is required for new plugins and updates without existing AGENTS.md. Only call when explicitly requested by the user.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: "object",
@@ -1406,6 +1410,7 @@ const PLUGIN_TOOLS = [
         description: { type: "string", maxLength: 2000, description: "Plain text for the plugin browser. Explain what the plugin does and how to use it. Lowercase (Amadeus and Kurisu allowed), no brackets. Omit on updates to keep the description." },
         icon: { type: "string", maxLength: 98304, description: "Cover thumbnail as data:image/(webp|png|jpeg);base64,... (max 96 KB; target 384x128 WebP, 3:1, crisp retro pixel art: dark gradient, faint grid, pixel stars, bold central motif, no text). New plugins should include one via imagegen (or fallback) in // @amadeus icon ... or here. Omit on updates to keep existing, or pass empty string to reset." },
         code: { type: "string", description: "Full ES module JS code (with @amadeus manifest directives at top, including // @amadeus icon ... for new plugins unless passed via icon)." },
+        agentsMd: LOCAL_PLUGIN_FIELDS.agentsMd,
         apply: { type: "boolean", description: "Also apply the published version on the user's current client device (default true)." },
       },
     },

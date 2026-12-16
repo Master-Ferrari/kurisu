@@ -157,6 +157,22 @@ export async function handlePluginRoutes({
     return true;
   }
 
+  if (req.method === "POST" && pathname === "/app/api/plugins/draft/remove") {
+    if (!/^application\/json\b/i.test(req.headers["content-type"] || "")) {
+      sendJson(res, 415, { error: "ожидается JSON" });
+      return true;
+    }
+    const body = await readJsonBody(req, 64 * 1024);
+    if (body?.owner !== owner) {
+      sendJson(res, 403, { error: "сменился аккаунт" });
+      return true;
+    }
+    const id = String(body.id || "").trim().toLowerCase();
+    pluginsRegistry.removeDraft?.(owner, id);
+    sendJson(res, 200, { ok: true, deletedId: id });
+    return true;
+  }
+
   if (req.method === "POST" && ["/app/api/plugins/publish", "/app/api/plugins/unpublish"].includes(pathname)) {
     if (!/^application\/json\b/i.test(req.headers["content-type"] || "")) {
       sendJson(res, 415, { error: "ожидается JSON" });
@@ -177,6 +193,7 @@ export async function handlePluginRoutes({
         description: body.description,
         icon: body.icon,
         code: body.code,
+        agentsMd: body.agentsMd,
         owner,
         authorName,
         createOnly: true,

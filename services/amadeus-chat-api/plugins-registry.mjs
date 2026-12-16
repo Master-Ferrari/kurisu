@@ -14,6 +14,8 @@ import {
 import { isValidOwner } from "./user-scope.mjs";
 
 export const MAX_PLUGIN_CODE_BYTES = 512 * 1024;
+export const MAX_PLUGIN_AGENTS_MD_BYTES = 64 * 1024;
+export const MIN_PLUGIN_AGENTS_MD_CHARS = 40;
 export const MAX_NATIVE_BIN_BYTES = 32 * 1024 * 1024;
 export { PLUGIN_ID_RE, PLUGIN_NATIVE_TARGETS, validatePluginIcon };
 
@@ -34,6 +36,29 @@ export function validatePluginDescription(raw = "") {
   }
   const description = raw.replace(/\r\n?/g, "\n").trim();
   return validatePluginText(description, "описание") || { ok: true, description };
+}
+
+export function validatePluginAgentsMd(raw) {
+  if (typeof raw !== "string") {
+    return {
+      ok: false,
+      error: `обязателен внутренний AGENTS.md плагина (параметр agentsMd, от ${MIN_PLUGIN_AGENTS_MD_CHARS} символов до 64 КБ): опиши устройство плагина, точки интеграции для зависимых плагинов и мотивацию пользователя`,
+    };
+  }
+  const agentsMd = raw.replace(/\r\n?/g, "\n").trim();
+  if (agentsMd.length < MIN_PLUGIN_AGENTS_MD_CHARS) {
+    return {
+      ok: false,
+      error: `внутренний AGENTS.md плагина слишком короткий (нужно минимум ${MIN_PLUGIN_AGENTS_MD_CHARS} символов): опиши устройство плагина, точки интеграции для зависимых плагинов и мотивацию пользователя`,
+    };
+  }
+  if (Buffer.byteLength(agentsMd, "utf8") > MAX_PLUGIN_AGENTS_MD_BYTES) {
+    return {
+      ok: false,
+      error: "размер внутреннего AGENTS.md плагина превышает 64 КБ",
+    };
+  }
+  return { ok: true, agentsMd };
 }
 
 function storedDescription(item) {
@@ -86,11 +111,21 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
   const records = new Map();
   /** @type {Map<string, string>} */
   const memoryCode = new Map();
+  /** @type {Map<string, string>} */
+  const memoryAgents = new Map();
+  /** @type {Map<string, Map<string, object>>} */
+  const draftRecords = new Map();
+  /** @type {Map<string, string>} */
+  const memoryDraftCode = new Map();
+  /** @type {Map<string, string>} */
+  const memoryDraftAgents = new Map();
   /** @type {Map<string, { bytes: Buffer, sha256: string, size: number, updatedAt: number }>} */
   const memoryNative = new Map();
 
   const indexFile = pluginsDir ? path.join(pluginsDir, "registry.json") : null;
   const modulesDir = pluginsDir ? path.join(pluginsDir, "modules") : null;
+  const agentsDir = pluginsDir ? path.join(pluginsDir, "agents") : null;
+  const draftsDir = pluginsDir ? path.join(pluginsDir, "drafts") : null;
   const nativeCatalogDir = pluginsDir ? path.join(pluginsDir, "native", "catalog") : null;
   const nativeOwnersDir = pluginsDir ? path.join(pluginsDir, "native", "owners") : null;
 
@@ -178,13 +213,14 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
   function persistIndex() {
     if (!indexFile) return;
     const payload = {
-      version: 3,
+      version: 4,
       plugins: [...records.values()].map((rec) => ({
         id: rec.id,
         name: rec.name,
         description: rec.description,
         ...(rec.icon ? { icon: rec.icon } : {}),
         ...(rec.manifest ? { manifest: serializeManifestMeta(rec.manifest) } : {}),
+        hasAgentsMd: Boolean(rec.hasAgentsMd),
         authorOwner: rec.authorOwner,
         authorName: rec.authorName,
         sha256: rec.sha256,
@@ -224,10 +260,153 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
     }
   }
 
-  function buildRecordManifest(id, code, icon, existingNativeBinaries = null) {
-    const catalogBins = scanNativeBinaries("catalog", null, id);
-    const nativeBinaries = Object.keys(catalogBins).length
-      ? catalogBins
+  function writeAgentsMd(id, text) {
+    if (agentsDir) {
+      atomicWriteFile(path.join(agentsDir, `${id}.md`), text);
+    } else {
+      memoryAgents.set(id, text);
+    }
+  }
+
+  function readAgentsMd(id) {
+    if (agentsDir) {
+      try {
+        return fs.readFileSync(path.join(agentsDir, `${id}.md`), "utf8");
+      } catch {
+        return "";
+      }
+    }
+    return memoryAgents.get(id) ?? "";
+  }
+
+  function deleteAgentsMd(id) {
+    if (agentsDir) {
+      try {
+        fs.unlinkSync(path.join(agentsDir, `${id}.md`));
+      } catch {}
+    } else {
+      memoryAgents.delete(id);
+    }
+  }
+
+  function ownerDraftMap(owner, create = false) {
+    const key = String(owner || "");
+    if (!key) return null;
+    let map = draftRecords.get(key);
+    if (!map && create) {
+      map = new Map();
+      draftRecords.set(key, map);
+    }
+    return map || null;
+  }
+
+  function draftMemKey(owner, id) {
+    return `${String(owner)}:${id}`;
+  }
+
+  function draftOwnerDir(owner) {
+    return draftsDir ? path.join(draftsDir, String(owner)) : null;
+  }
+
+  function persistDraftIndex(owner) {
+    const dir = draftOwnerDir(owner);
+    if (!dir) return;
+    const map = ownerDraftMap(owner, false);
+    const listEntries = map ? [...map.values()] : [];
+    const fp = path.join(dir, "registry.json");
+    if (!listEntries.length) {
+      try {
+        fs.unlinkSync(fp);
+      } catch {}
+      return;
+    }
+    const payload = {
+      version: 1,
+      plugins: listEntries.map((rec) => ({
+        id: rec.id,
+        name: rec.name,
+        description: rec.description,
+        ...(rec.icon ? { icon: rec.icon } : {}),
+        ...(rec.manifest ? { manifest: serializeManifestMeta(rec.manifest) } : {}),
+        hasAgentsMd: Boolean(rec.hasAgentsMd),
+        authorOwner: rec.authorOwner,
+        authorName: rec.authorName,
+        sha256: rec.sha256,
+        createdAt: rec.createdAt,
+        updatedAt: rec.updatedAt,
+      })),
+    };
+    atomicWriteFile(fp, JSON.stringify(payload, null, 2) + "\n");
+  }
+
+  function writeDraftCode(owner, id, code) {
+    const dir = draftOwnerDir(owner);
+    if (dir) {
+      atomicWriteFile(path.join(dir, "modules", `${id}.mjs`), code);
+    } else {
+      memoryDraftCode.set(draftMemKey(owner, id), code);
+    }
+  }
+
+  function readDraftCode(owner, id) {
+    const dir = draftOwnerDir(owner);
+    if (dir) {
+      try {
+        return fs.readFileSync(path.join(dir, "modules", `${id}.mjs`), "utf8");
+      } catch {
+        return null;
+      }
+    }
+    return memoryDraftCode.get(draftMemKey(owner, id)) ?? null;
+  }
+
+  function deleteDraftCode(owner, id) {
+    const dir = draftOwnerDir(owner);
+    if (dir) {
+      try {
+        fs.unlinkSync(path.join(dir, "modules", `${id}.mjs`));
+      } catch {}
+    } else {
+      memoryDraftCode.delete(draftMemKey(owner, id));
+    }
+  }
+
+  function writeDraftAgentsMd(owner, id, text) {
+    const dir = draftOwnerDir(owner);
+    if (dir) {
+      atomicWriteFile(path.join(dir, "agents", `${id}.md`), text);
+    } else {
+      memoryDraftAgents.set(draftMemKey(owner, id), text);
+    }
+  }
+
+  function readDraftAgentsMd(owner, id) {
+    const dir = draftOwnerDir(owner);
+    if (dir) {
+      try {
+        return fs.readFileSync(path.join(dir, "agents", `${id}.md`), "utf8");
+      } catch {
+        return "";
+      }
+    }
+    return memoryDraftAgents.get(draftMemKey(owner, id)) ?? "";
+  }
+
+  function deleteDraftAgentsMd(owner, id) {
+    const dir = draftOwnerDir(owner);
+    if (dir) {
+      try {
+        fs.unlinkSync(path.join(dir, "agents", `${id}.md`));
+      } catch {}
+    } else {
+      memoryDraftAgents.delete(draftMemKey(owner, id));
+    }
+  }
+
+  function buildRecordManifest(id, code, icon, existingNativeBinaries = null, { scope = "catalog", owner = null } = {}) {
+    const bins = scanNativeBinaries(scope, owner, id);
+    const nativeBinaries = Object.keys(bins).length
+      ? bins
       : sanitizeNativeBinaries(existingNativeBinaries);
     const parsed = parsePluginManifest(code || "", {
       id,
@@ -237,56 +416,123 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
     return serializeManifestMeta(parsed);
   }
 
-  function loadFromDisk() {
-    if (!indexFile || !fs.existsSync(indexFile)) return;
+  function loadDraftsFromDisk() {
+    if (!draftsDir || !fs.existsSync(draftsDir)) return;
+    let ownerEntries;
     try {
-      const raw = JSON.parse(fs.readFileSync(indexFile, "utf8"));
-      if (!Array.isArray(raw?.plugins)) return;
-      for (const item of raw.plugins) {
-        if (!item?.id || !PLUGIN_ID_RE.test(item.id)) continue;
-        if (item.isBuiltin) continue;
-        const name = String(item.name || item?.manifest?.name || "").trim();
-        if (!name) continue;
-        if (modulesDir && !fs.existsSync(path.join(modulesDir, `${item.id}.mjs`))) continue;
-        const code = readCode(item.id) || "";
-        const storedIcon = validatePluginIcon(item.icon ?? item.manifest?.icon).icon || "";
-        const manifest = buildRecordManifest(item.id, code, storedIcon || undefined, item.manifest?.nativeBinaries);
-        records.set(item.id, {
-          id: item.id,
-          name,
-          description: storedDescription(item),
-          icon: manifest?.icon || storedIcon || "",
-          manifest,
-          authorOwner: String(item.authorOwner || ""),
-          authorName: String(item.authorName || item.authorOwner || ""),
-          sha256: String(item.sha256 || ""),
-          createdAt: Number(item.createdAt || clock()),
-          updatedAt: Number(item.updatedAt || clock()),
-        });
-      }
-    } catch {}
+      ownerEntries = fs.readdirSync(draftsDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of ownerEntries) {
+      if (!entry.isDirectory()) continue;
+      const owner = entry.name;
+      if (!isValidOwner(owner)) continue;
+      const fp = path.join(draftsDir, owner, "registry.json");
+      if (!fs.existsSync(fp)) continue;
+      try {
+        const raw = JSON.parse(fs.readFileSync(fp, "utf8"));
+        if (!Array.isArray(raw?.plugins)) continue;
+        const map = ownerDraftMap(owner, true);
+        for (const item of raw.plugins) {
+          if (!item?.id || !PLUGIN_ID_RE.test(item.id)) continue;
+          const name = String(item.name || item?.manifest?.name || "").trim();
+          if (!name) continue;
+          const code = readDraftCode(owner, item.id);
+          if (typeof code !== "string") continue;
+          const agentsMd = readDraftAgentsMd(owner, item.id);
+          const storedIcon = validatePluginIcon(item.icon ?? item.manifest?.icon).icon || "";
+          const manifest = buildRecordManifest(
+            item.id,
+            code,
+            storedIcon || undefined,
+            item.manifest?.nativeBinaries,
+            { scope: "local", owner }
+          );
+          map.set(item.id, {
+            id: item.id,
+            name,
+            description: storedDescription(item),
+            icon: manifest?.icon || storedIcon || "",
+            manifest,
+            hasAgentsMd: Boolean(agentsMd.trim()),
+            authorOwner: owner,
+            authorName: String(item.authorName || owner),
+            sha256: String(item.sha256 || sha256Hex(code)),
+            createdAt: Number(item.createdAt || clock()),
+            updatedAt: Number(item.updatedAt || clock()),
+          });
+        }
+      } catch {}
+    }
+  }
+
+  function loadFromDisk() {
+    if (indexFile && fs.existsSync(indexFile)) {
+      try {
+        const raw = JSON.parse(fs.readFileSync(indexFile, "utf8"));
+        if (Array.isArray(raw?.plugins)) {
+          for (const item of raw.plugins) {
+            if (!item?.id || !PLUGIN_ID_RE.test(item.id)) continue;
+            if (item.isBuiltin) continue;
+            const name = String(item.name || item?.manifest?.name || "").trim();
+            if (!name) continue;
+            if (modulesDir && !fs.existsSync(path.join(modulesDir, `${item.id}.mjs`))) continue;
+            const code = readCode(item.id) || "";
+            const agentsMd = readAgentsMd(item.id);
+            const storedIcon = validatePluginIcon(item.icon ?? item.manifest?.icon).icon || "";
+            const manifest = buildRecordManifest(item.id, code, storedIcon || undefined, item.manifest?.nativeBinaries);
+            records.set(item.id, {
+              id: item.id,
+              name,
+              description: storedDescription(item),
+              icon: manifest?.icon || storedIcon || "",
+              manifest,
+              hasAgentsMd: Boolean(agentsMd.trim()),
+              authorOwner: String(item.authorOwner || ""),
+              authorName: String(item.authorName || item.authorOwner || ""),
+              sha256: String(item.sha256 || ""),
+              createdAt: Number(item.createdAt || clock()),
+              updatedAt: Number(item.updatedAt || clock()),
+            });
+          }
+        }
+      } catch {}
+    }
+    loadDraftsFromDisk();
   }
 
   loadFromDisk();
 
-  function serializeMeta(rec) {
+  function serializeMeta(
+    rec,
+    { viewerOwner = null, source = null, hasLocalDraft = false, publishedInCatalog = false } = {}
+  ) {
     return {
       id: rec.id,
       name: rec.name,
       description: rec.description,
       ...(rec.icon ? { icon: rec.icon } : {}),
       manifest: serializeManifestMeta(rec.manifest),
+      hasAgentsMd: Boolean(rec.hasAgentsMd),
       authorOwner: rec.authorOwner,
       authorName: rec.authorName,
       sha256: rec.sha256,
       updatedAt: rec.updatedAt,
+      ...(viewerOwner !== null && viewerOwner !== undefined
+        ? { isMine: Boolean(rec.authorOwner && rec.authorOwner === String(viewerOwner)) }
+        : {}),
+      ...(source ? { source } : {}),
+      ...(source === "draft" ? { localDraft: true } : {}),
+      ...(hasLocalDraft ? { hasLocalDraft: true } : {}),
+      ...(publishedInCatalog ? { publishedInCatalog: true } : {}),
     };
   }
 
   function list() {
     return [...records.values()]
       .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
-      .map(serializeMeta);
+      .map((rec) => serializeMeta(rec));
   }
 
   function get(id) {
@@ -295,7 +541,252 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
     if (!rec) return null;
     const code = readCode(cleanId);
     if (typeof code !== "string") return null;
-    return { ...serializeMeta(rec), code };
+    const agentsMd = readAgentsMd(cleanId);
+    return { ...serializeMeta(rec), code, agentsMd };
+  }
+
+  function listDrafts(owner) {
+    const cleanOwner = String(owner || "");
+    if (!isValidOwner(cleanOwner)) return [];
+    const map = ownerDraftMap(cleanOwner, false);
+    if (!map) return [];
+    return [...map.values()]
+      .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
+      .map((rec) =>
+        serializeMeta(rec, {
+          viewerOwner: cleanOwner,
+          source: "draft",
+          publishedInCatalog: records.has(rec.id),
+        })
+      );
+  }
+
+  function getDraft(owner, id) {
+    const cleanOwner = String(owner || "");
+    if (!isValidOwner(cleanOwner)) return null;
+    const cleanId = String(id || "").trim().toLowerCase();
+    const map = ownerDraftMap(cleanOwner, false);
+    const rec = map?.get(cleanId);
+    if (!rec) return null;
+    const code = readDraftCode(cleanOwner, cleanId);
+    if (typeof code !== "string") return null;
+    const agentsMd = readDraftAgentsMd(cleanOwner, cleanId);
+    return {
+      ...serializeMeta(rec, {
+        viewerOwner: cleanOwner,
+        source: "draft",
+        publishedInCatalog: records.has(cleanId),
+      }),
+      code,
+      agentsMd,
+    };
+  }
+
+  function removeDraft(owner, id) {
+    const cleanOwner = String(owner || "");
+    if (!isValidOwner(cleanOwner)) return null;
+    const cleanId = String(id || "").trim().toLowerCase();
+    if (!PLUGIN_ID_RE.test(cleanId)) return null;
+    const map = ownerDraftMap(cleanOwner, false);
+    const existed = Boolean(map?.delete(cleanId));
+    deleteDraftCode(cleanOwner, cleanId);
+    deleteDraftAgentsMd(cleanOwner, cleanId);
+    if (existed) persistDraftIndex(cleanOwner);
+    return existed ? { deletedId: cleanId } : null;
+  }
+
+  function listForOwner(owner, { mine = false, scope = "all" } = {}) {
+    const cleanOwner = String(owner || "");
+    const cleanScope = ["all", "catalog", "drafts"].includes(scope) ? scope : "all";
+    const draftMap = isValidOwner(cleanOwner) ? ownerDraftMap(cleanOwner, false) : null;
+    const draftIds = new Set(draftMap ? draftMap.keys() : []);
+    const out = [];
+
+    if (cleanScope !== "drafts") {
+      const sortedCatalog = [...records.values()].sort(
+        (a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id)
+      );
+      for (const rec of sortedCatalog) {
+        const isMine = Boolean(cleanOwner && rec.authorOwner && rec.authorOwner === cleanOwner);
+        if (mine && !isMine) continue;
+        out.push(
+          serializeMeta(rec, {
+            viewerOwner: cleanOwner,
+            source: "catalog",
+            hasLocalDraft: draftIds.has(rec.id),
+          })
+        );
+      }
+    }
+
+    if (cleanScope !== "catalog" && draftMap) {
+      const sortedDrafts = [...draftMap.values()].sort(
+        (a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id)
+      );
+      for (const rec of sortedDrafts) {
+        out.push(
+          serializeMeta(rec, {
+            viewerOwner: cleanOwner,
+            source: "draft",
+            publishedInCatalog: records.has(rec.id),
+          })
+        );
+      }
+    }
+
+    return out;
+  }
+
+  function getForOwner(owner, id, { scope = "all", includeCode = true } = {}) {
+    const cleanOwner = String(owner || "");
+    const cleanId = String(id || "").trim().toLowerCase();
+    if (!cleanId) return null;
+    const cleanScope = ["all", "catalog", "drafts"].includes(scope) ? scope : "all";
+
+    const shape = (entry) => {
+      if (!entry) return null;
+      if (includeCode === false) {
+        const { code: _omitted, ...rest } = entry;
+        return rest;
+      }
+      return entry;
+    };
+
+    if (cleanScope === "drafts") {
+      return shape(getDraft(cleanOwner, cleanId));
+    }
+
+    const fromCatalog = () => {
+      const rec = records.get(cleanId);
+      if (!rec) return null;
+      const code = readCode(cleanId);
+      if (typeof code !== "string") return null;
+      const agentsMd = readAgentsMd(cleanId);
+      const hasLocalDraft = Boolean(ownerDraftMap(cleanOwner, false)?.has(cleanId));
+      return {
+        ...serializeMeta(rec, {
+          viewerOwner: cleanOwner,
+          source: "catalog",
+          hasLocalDraft,
+        }),
+        code,
+        agentsMd,
+      };
+    };
+
+    if (cleanScope === "catalog") {
+      return shape(fromCatalog());
+    }
+
+    return shape(getDraft(cleanOwner, cleanId) || fromCatalog());
+  }
+
+  function saveDraft({
+    id,
+    name,
+    description,
+    icon,
+    code,
+    agentsMd,
+    owner,
+    authorName,
+  }) {
+    const cleanOwner = String(owner || "");
+    if (!isValidOwner(cleanOwner)) {
+      throw Object.assign(new Error("некорректный автор"), { status: 401 });
+    }
+    const cleanId = String(id || "").trim().toLowerCase();
+    if (!PLUGIN_ID_RE.test(cleanId)) {
+      throw Object.assign(
+        new Error("id плагина должен состоять из 2..40 символов a-z, 0-9, - или _"),
+        { status: 400 }
+      );
+    }
+    const map = ownerDraftMap(cleanOwner, true);
+    const existingDraft = map.get(cleanId) || null;
+    const catalogRec = records.get(cleanId) || null;
+    const ownCatalogRec = catalogRec && catalogRec.authorOwner === cleanOwner ? catalogRec : null;
+
+    const effectiveNameInput =
+      name !== undefined && String(name).trim()
+        ? name
+        : existingDraft?.name || ownCatalogRec?.name || cleanId;
+    const nameCheck = validatePluginName(effectiveNameInput);
+    if (!nameCheck.ok) {
+      throw Object.assign(new Error(nameCheck.error), { status: 400 });
+    }
+    if (typeof code !== "string" || !code.trim()) {
+      throw Object.assign(new Error("код плагина (code) не может быть пустым"), { status: 400 });
+    }
+    const normalizedCode = code.replace(/\r\n/g, "\n");
+    const sizeBytes = Buffer.byteLength(normalizedCode, "utf8");
+    if (sizeBytes > MAX_PLUGIN_CODE_BYTES) {
+      throw Object.assign(new Error("размер js-файла плагина превышает 512 КБ"), { status: 400 });
+    }
+
+    const effectiveDesc =
+      description === undefined ? (existingDraft?.description ?? ownCatalogRec?.description ?? "") : description;
+    const checked = validatePluginDescription(effectiveDesc);
+    if (!checked.ok) throw Object.assign(new Error(checked.error), { status: 400 });
+
+    const fallbackAgentsMd =
+      readDraftAgentsMd(cleanOwner, cleanId) || (ownCatalogRec ? readAgentsMd(cleanId) : "");
+    const agentsCheck = validatePluginAgentsMd(agentsMd !== undefined ? agentsMd : fallbackAgentsMd);
+    if (!agentsCheck.ok) {
+      throw Object.assign(new Error(agentsCheck.error), { status: 400 });
+    }
+
+    const manifestCheck = validatePluginManifest(normalizedCode, {
+      id: cleanId,
+      icon: icon === undefined ? undefined : icon,
+    });
+    if (!manifestCheck.ok) {
+      throw Object.assign(new Error(manifestCheck.error), { status: 400 });
+    }
+
+    const effectiveIcon =
+      icon !== undefined
+        ? manifestCheck.manifest.icon
+        : manifestCheck.manifest.icon || existingDraft?.icon || ownCatalogRec?.icon || "";
+
+    const localBins = listNativeBinaries(cleanId, { owner: cleanOwner, source: "local" });
+    const manifest = serializeManifestMeta({
+      ...manifestCheck.manifest,
+      icon: effectiveIcon,
+      nativeBinaries: localBins,
+    });
+
+    const now = clock();
+    const hash = sha256Hex(normalizedCode);
+    const cleanAuthor = String(authorName || cleanOwner).trim() || cleanOwner;
+    const nextRec = {
+      id: cleanId,
+      name: nameCheck.name,
+      description: checked.description,
+      icon: effectiveIcon,
+      manifest,
+      hasAgentsMd: true,
+      authorOwner: cleanOwner,
+      authorName: cleanAuthor,
+      sha256: hash,
+      createdAt: existingDraft?.createdAt || now,
+      updatedAt: now,
+    };
+
+    writeDraftCode(cleanOwner, cleanId, normalizedCode);
+    writeDraftAgentsMd(cleanOwner, cleanId, agentsCheck.agentsMd);
+    map.set(cleanId, nextRec);
+    persistDraftIndex(cleanOwner);
+
+    return {
+      plugin: serializeMeta(nextRec, {
+        viewerOwner: cleanOwner,
+        source: "draft",
+        publishedInCatalog: records.has(cleanId),
+      }),
+      code: normalizedCode,
+      agentsMd: agentsCheck.agentsMd,
+    };
   }
 
   function publish({
@@ -304,6 +795,7 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
     description,
     icon,
     code,
+    agentsMd,
     owner,
     authorName,
     isAdmin = false,
@@ -348,8 +840,21 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
       }
     }
 
+    const now = clock();
+    const hash = sha256Hex(normalizedCode);
+    if (expectedSha256 && expectedSha256 !== hash) {
+      throw Object.assign(new Error("локальный код изменился, перезагрузи страницу"), { status: 409 });
+    }
+
     const checked = validatePluginDescription(description === undefined ? existing?.description : description);
     if (!checked.ok) throw Object.assign(new Error(checked.error), { status: 400 });
+
+    const fallbackAgentsMd =
+      readDraftAgentsMd(String(owner), cleanId) || (existing ? readAgentsMd(cleanId) : "");
+    const agentsCheck = validatePluginAgentsMd(agentsMd !== undefined ? agentsMd : fallbackAgentsMd);
+    if (!agentsCheck.ok) {
+      throw Object.assign(new Error(agentsCheck.error), { status: 400 });
+    }
 
     const manifestCheck = validatePluginManifest(normalizedCode, {
       id: cleanId,
@@ -363,12 +868,6 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
       icon !== undefined
         ? manifestCheck.manifest.icon
         : manifestCheck.manifest.icon || existing?.icon || "";
-
-    const now = clock();
-    const hash = sha256Hex(normalizedCode);
-    if (expectedSha256 && expectedSha256 !== hash) {
-      throw Object.assign(new Error("локальный код изменился, перезагрузи страницу"), { status: 409 });
-    }
 
     // Automatically promote any author-uploaded local native binaries into the published catalog.
     promoteOwnerNativeBinaries(String(owner), cleanId);
@@ -387,6 +886,7 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
           description: checked.description,
           icon: effectiveIcon,
           manifest,
+          hasAgentsMd: true,
           authorOwner: existing.authorOwner || String(owner),
           authorName: existing.authorName || cleanAuthor,
           sha256: hash,
@@ -398,6 +898,7 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
           description: checked.description,
           icon: effectiveIcon,
           manifest,
+          hasAgentsMd: true,
           authorOwner: String(owner),
           authorName: cleanAuthor,
           sha256: hash,
@@ -406,12 +907,15 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
         };
 
     writeCode(cleanId, normalizedCode);
+    writeAgentsMd(cleanId, agentsCheck.agentsMd);
     records.set(cleanId, nextRec);
     persistIndex();
+    removeDraft(String(owner), cleanId);
 
     return {
       isUpdate: Boolean(existing),
-      plugin: serializeMeta(nextRec),
+      plugin: serializeMeta(nextRec, { viewerOwner: String(owner), source: "catalog" }),
+      agentsMd: agentsCheck.agentsMd,
     };
   }
 
@@ -537,6 +1041,7 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
     }
     records.delete(cleanId);
     deleteCode(cleanId);
+    deleteAgentsMd(cleanId);
     removeNativeDir("catalog", null, cleanId);
     persistIndex();
     return { deletedId: cleanId };
@@ -545,6 +1050,12 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
   return {
     list,
     get,
+    listDrafts,
+    getDraft,
+    saveDraft,
+    removeDraft,
+    listForOwner,
+    getForOwner,
     publish,
     remove,
     saveNativeBinary,

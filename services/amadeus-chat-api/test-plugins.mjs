@@ -19,6 +19,8 @@ const INTERNAL_KEY = "p".repeat(48);
 const ADMIN_OWNER = "332387588";
 const FRIEND_A = "187882872";
 const FRIEND_B = "294817263";
+const SAMPLE_AGENTS_MD =
+  "# Пример плагина\n\nМотивация: пользователь хочет удобное расширение интерфейса Amadeus.\nАрхитектура: ES-модуль с публичными хуками (window.__samplePlugin) для зависимых плагинов.";
 
 function makeTempDir(prefix = "amadeus-plugins-v2-") {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -110,7 +112,7 @@ test("plugin descriptions persist on disk, can be cleared, and reject invalid up
   const pluginsDir = makeTempDir();
   t.after(() => fs.rmSync(pluginsDir, { recursive: true, force: true }));
   const reg = createPluginsRegistry({ pluginsDir });
-  const plugin = { id: "sample", name: "пример", owner: FRIEND_A, code: "export default () => {}" };
+  const plugin = { id: "sample", name: "пример", owner: FRIEND_A, code: "export default () => {}", agentsMd: SAMPLE_AGENTS_MD };
   reg.publish({ ...plugin, description: "  тема Amadeus\r\nдля чата " });
   for (const description of ["а".repeat(2001), "Тема (чата)", "[кнопка]", 42]) {
     assert.throws(() => reg.publish({ ...plugin, description }), { status: 400 });
@@ -589,7 +591,7 @@ test("internal amadeus MCP plugin commands: read_plugin_guide, apply_plugin, pub
   };
   const getRun = chatOrchestrator.getActiveRun;
   const run = { owner: FRIEND_A, clientId: "preview" };
-  const args = { id: "preview", name: "тест", code: rawCodeV1, enabled: false };
+  const args = { id: "preview", name: "тест", code: rawCodeV1, agentsMd: SAMPLE_AGENTS_MD, enabled: false };
   assert.equal((await install(args)).ok, false, "no broadcast without device");
   chatOrchestrator.getActiveRun = key => key === sessA.key ? run : null;
   try {
@@ -610,7 +612,7 @@ test("internal amadeus MCP plugin commands: read_plugin_guide, apply_plugin, pub
       jsonrpc: "2.0",
       id: 2,
       method: "tools/call",
-      params: { name: "apply_plugin", arguments: { id: "matrix-rain", name: "дождь матрицы", description: "зелёные символы", code: rawCodeV1 } },
+      params: { name: "apply_plugin", arguments: { id: "matrix-rain", name: "дождь матрицы", description: "зелёные символы", code: rawCodeV1, agentsMd: SAMPLE_AGENTS_MD } },
     },
     {
       jsonrpc: "2.0",
@@ -739,7 +741,7 @@ test("device drafts publish with confirmation, survive unpublishing and stay ind
   const render = (width = 50) => buildPluginsPaneItems({ pluginRuntime: runtime, draw() {} }, pane, width, 30)
     .find(i => i.id === "scroll-plugins").items;
   const button = key => render().find(i => i.id === "plg-" + key + "-draft");
-  const meta = { id: "draft", name: "отладка", description: "тестирование", code: "export default () => {}" };
+  const meta = { id: "draft", name: "отладка", description: "тестирование", code: "export default () => {}", agentsMd: SAMPLE_AGENTS_MD };
   const mismatch = await apiCall(port, "POST", "/app/api/plugins/publish", {
     body: { ...meta, owner: FRIEND_A, sha256: "old" },
   });
@@ -904,6 +906,202 @@ test("plugin runtime keeps live host getters across pane switches and fires onPl
   } finally {
     delete globalThis.__capturePluginHandle;
     globalThis.localStorage = prevStorage;
+  }
+});
+
+test("plugins MCP enforces mandatory AGENTS.md, supports mine/scope filters, owner drafts, includeCode: false, and legacy catalog plugins", async (t) => {
+  const tmpDir = makeTempDir("amadeus-plugins-agents-");
+  const pluginsDir = path.join(tmpDir, "plugins");
+
+  // Seed a pre-existing legacy catalog plugin on disk WITHOUT agents/<id>.md
+  fs.mkdirSync(path.join(pluginsDir, "modules"), { recursive: true });
+  const legacyCode = "export default function () {}";
+  fs.writeFileSync(path.join(pluginsDir, "modules", "legacy-mod.mjs"), legacyCode, "utf8");
+  fs.writeFileSync(
+    path.join(pluginsDir, "registry.json"),
+    JSON.stringify({
+      version: 3,
+      plugins: [
+        {
+          id: "legacy-mod",
+          name: "старый мод",
+          description: "работает со старой версии",
+          authorOwner: FRIEND_A,
+          authorName: "@friend_a",
+          sha256: "0".repeat(64),
+          createdAt: 1700000000000,
+          updatedAt: 1700000000000,
+        },
+      ],
+    }),
+    "utf8"
+  );
+
+  const { server, db, pcWorkspaceProxy, chatOrchestrator, shutdown } = createChatApiServer({
+    openclawConfig: makeOpenClawConfig(),
+    dbPath: path.join(tmpDir, "amadeus.db"),
+    pluginsDir,
+    internalKey: INTERNAL_KEY,
+    pilot: async () => ({ ok: true, devices: [] }),
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  t.after(async () => {
+    shutdown();
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const builtinPluginsSel = [{ bindingId: BUILTIN_AMADEUS_BINDING_ID, name: "plugins" }];
+  const sessA = db.createSession(FRIEND_A, { engine: "codex", mcps: builtinPluginsSel });
+  const sessB = db.createSession(FRIEND_B, { engine: "codex", mcps: builtinPluginsSel });
+  const pcApiUrl = `http://127.0.0.1:${port}/internal/pc-tools`;
+  const envA = resolveExecutionWorkspace({ session: sessA, userBase: path.join(tmpDir, "repos"), pcWorkspaceProxy, pcApiUrl });
+  const envB = resolveExecutionWorkspace({ session: sessB, userBase: path.join(tmpDir, "repos"), pcWorkspaceProxy, pcApiUrl });
+  const mcpA = envA.mcpUser.find((m) => m.name === "plugins");
+  const mcpB = envB.mcpUser.find((m) => m.name === "plugins");
+  assert.match(envA.workspaceHint, /AGENTS\.md/);
+
+  const call = async (mcp, name, args = {}) => {
+    const [res] = await callAmadeusMcp(mcp, [
+      { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } },
+    ]);
+    return JSON.parse(res.result.content[0].text);
+  };
+
+  // 1. Missing or too-short agentsMd is strictly rejected on install_local_plugin, apply_plugin (with code), and publish_plugin
+  const getRun = chatOrchestrator.getActiveRun;
+  const runA = { owner: FRIEND_A, clientId: "dev-a" };
+  const runB = { owner: FRIEND_B, clientId: "dev-b" };
+  chatOrchestrator.getActiveRun = (key) => (key === sessA.key ? runA : key === sessB.key ? runB : null);
+  try {
+    const noAgentsInstall = await call(mcpA, "install_local_plugin", {
+      id: "draft-a",
+      name: "черновик",
+      code: "export default () => {}",
+    });
+    assert.equal(noAgentsInstall.ok, false);
+    assert.match(noAgentsInstall.error, /AGENTS\.md/);
+
+    const shortAgentsApply = await call(mcpA, "apply_plugin", {
+      id: "draft-a",
+      name: "черновик",
+      code: "export default () => {}",
+      agentsMd: "слишком коротко",
+    });
+    assert.equal(shortAgentsApply.ok, false);
+    assert.match(shortAgentsApply.error, /короткий/);
+
+    const noAgentsPublish = await call(mcpA, "publish_plugin", {
+      id: "pub-a",
+      name: "плагин а",
+      code: "export default () => {}",
+    });
+    assert.equal(noAgentsPublish.ok, false);
+    assert.match(noAgentsPublish.error, /AGENTS\.md/);
+
+    // 2. Legacy catalog plugin without AGENTS.md still loads & can be installed by id,
+    //    but cannot be updated via publish_plugin until AGENTS.md is supplied
+    const legacyInstall = await call(mcpB, "apply_plugin", { id: "legacy-mod" });
+    assert.equal(legacyInstall.ok, true);
+    const legacyUpdateFail = await call(mcpA, "publish_plugin", {
+      id: "legacy-mod",
+      name: "старый мод",
+      code: "export default () => { /* v2 */ }",
+    });
+    assert.equal(legacyUpdateFail.ok, false);
+    assert.match(legacyUpdateFail.error, /AGENTS\.md/);
+
+    // 3. Friend A creates an unpublished draft and a published plugin; Friend B creates a published plugin + unpublished draft + draft override of pub-b
+    const agentsA = "# Плагин A (base)\n\nМотивация: автор хотел общую шину событий [window.__bus].\nИнтеграция: зависимые плагины подписываются через `window.__bus.on('tick', fn)`.";
+    const agentsDraftA = "# Черновик A\n\nМотивация: локальный эксперимент автора A до публикации в каталог Amadeus.";
+    const agentsB = "# Плагин B\n\nМотивация: пользователь B сделал виджет статистики с API `window.__statsB`.";
+    const agentsBOverride = "# Плагин B (v2 draft)\n\nМотивация: локальная доработка v2 с новым методом `window.__statsB.reset()`.";
+    const agentsDraftB = "# Черновик B\n\nМотивация: приватный локальный черновик пользователя B, скрытый от других.";
+
+    assert.equal(
+      (await call(mcpA, "install_local_plugin", { id: "draft-a", name: "черновик а", code: "export default () => 'da'", agentsMd: agentsDraftA })).ok,
+      true
+    );
+    assert.equal(
+      (await call(mcpA, "publish_plugin", { id: "pub-a", name: "плагин а", code: "export default () => 'pa'", agentsMd: agentsA, apply: false })).ok,
+      true
+    );
+    assert.equal(
+      (await call(mcpB, "publish_plugin", { id: "pub-b", name: "плагин б", code: "export default () => 'pb'", agentsMd: agentsB, apply: false })).ok,
+      true
+    );
+    assert.equal(
+      (await call(mcpB, "install_local_plugin", { id: "draft-b", name: "черновик б", code: "export default () => 'db'", agentsMd: agentsDraftB })).ok,
+      true
+    );
+    assert.equal(
+      (await call(mcpB, "install_local_plugin", { id: "pub-b", name: "плагин б", code: "export default () => 'pb-v2'", agentsMd: agentsBOverride })).ok,
+      true
+    );
+
+    // 4. Friend A list_plugins(): sees catalog (legacy-mod, pub-a, pub-b) + own draft-a, NEVER sees Friend B's drafts
+    const allForA = await call(mcpA, "list_plugins", {});
+    assert.equal(allForA.ok, true);
+    assert.equal(allForA.currentAuthor.owner, FRIEND_A);
+    assert.equal(allForA.plugins.some((p) => p.id === "draft-b"), false, "other user drafts must be isolated");
+    assert.equal(allForA.plugins.find((p) => p.id === "pub-a")?.isMine, true);
+    assert.equal(allForA.plugins.find((p) => p.id === "pub-a")?.hasAgentsMd, true);
+    assert.equal(allForA.plugins.find((p) => p.id === "pub-b")?.isMine, false);
+    assert.equal(allForA.plugins.find((p) => p.id === "legacy-mod")?.hasAgentsMd, false);
+    assert.equal(allForA.plugins.find((p) => p.id === "draft-a")?.source, "draft");
+    assert.equal(allForA.plugins.find((p) => p.id === "draft-a")?.localDraft, true);
+    assert.equal(allForA.plugins.find((p) => p.id === "draft-a")?.isMine, true);
+
+    // 5. Friend A list_plugins({ mine: true }): ONLY Friend A's catalog plugins + Friend A's drafts
+    const mineForA = await call(mcpA, "list_plugins", { mine: true });
+    assert.equal(mineForA.ok, true);
+    assert.equal(mineForA.mine, true);
+    assert.deepEqual(
+      mineForA.plugins.map((p) => `${p.source}:${p.id}`).sort(),
+      ["catalog:legacy-mod", "catalog:pub-a", "draft:draft-a"]
+    );
+
+    const draftsOnlyA = await call(mcpA, "list_plugins", { scope: "drafts" });
+    assert.deepEqual(draftsOnlyA.plugins.map((p) => p.id), ["draft-a"]);
+
+    const catalogMineA = await call(mcpA, "list_plugins", { mine: true, scope: "catalog" });
+    assert.deepEqual(catalogMineA.plugins.map((p) => p.id).sort(), ["legacy-mod", "pub-a"]);
+
+    // 6. Inspecting a parent plugin for "plugin-for-plugin" with includeCode: false returns AGENTS.md without JS code
+    const parentDocs = await call(mcpB, "list_plugins", { id: "pub-a", includeCode: false });
+    assert.equal(parentDocs.ok, true);
+    assert.equal(parentDocs.plugin.id, "pub-a");
+    assert.equal(parentDocs.plugin.isMine, false);
+    assert.equal(parentDocs.plugin.agentsMd, agentsA);
+    assert.equal(parentDocs.plugin.code, undefined);
+
+    // 7. Friend B inspecting pub-b: default returns local draft override; scope: 'catalog' returns published version
+    const bDraftView = await call(mcpB, "list_plugins", { id: "pub-b" });
+    assert.equal(bDraftView.plugin.source, "draft");
+    assert.equal(bDraftView.plugin.publishedInCatalog, true);
+    assert.equal(bDraftView.plugin.code, "export default () => 'pb-v2'");
+    assert.equal(bDraftView.plugin.agentsMd, agentsBOverride);
+
+    const bCatalogView = await call(mcpB, "list_plugins", { id: "pub-b", scope: "catalog" });
+    assert.equal(bCatalogView.plugin.source, "catalog");
+    assert.equal(bCatalogView.plugin.hasLocalDraft, true);
+    assert.equal(bCatalogView.plugin.code, "export default () => 'pb'");
+    assert.equal(bCatalogView.plugin.agentsMd, agentsB);
+
+    // 8. Reloading registry from disk preserves both catalog AGENTS.md and per-owner drafts
+    const reloaded = createPluginsRegistry({ pluginsDir });
+    assert.equal(reloaded.get("pub-a").agentsMd, agentsA);
+    assert.equal(reloaded.get("legacy-mod").hasAgentsMd, false);
+    assert.equal(reloaded.getDraft(FRIEND_A, "draft-a").agentsMd, agentsDraftA);
+    assert.equal(reloaded.getDraft(FRIEND_B, "draft-b").agentsMd, agentsDraftB);
+
+    // 9. Removing local draft via remove_plugin removes it from server drafts too
+    assert.equal((await call(mcpA, "remove_plugin", { id: "draft-a", scope: "local" })).ok, true);
+    assert.deepEqual((await call(mcpA, "list_plugins", { scope: "drafts" })).plugins, []);
+  } finally {
+    chatOrchestrator.getActiveRun = getRun;
   }
 });
 
