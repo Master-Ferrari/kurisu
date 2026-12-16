@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createChatApiServer } from './server.mjs';
-import { buildPaneSheet } from './public/modules/pane-sheet.js';
+import { QUESTION_SHEET_MAX_SCROLL_ROWS, buildPaneSheet } from './public/modules/pane-sheet.js';
 import { PaneLayout } from './public/modules/pane-layout.js';
 import {
   HEADER_CONTEXT_INTERVAL_MS,
@@ -19,7 +19,7 @@ import {
   removeConsoleFavorite,
 } from './public/modules/console-favorites.js';
 import { HELP_ITEMS, latestHelpId, splitHelpItems } from './public/modules/help.js';
-import { Grid, MAX_GRID_COLUMNS, MAX_GRID_ROWS, fitText, textWidth } from './public/framemono/grid.js';
+import { Grid, MAX_GRID_COLUMNS, MAX_GRID_ROWS, fitText, textWidth, wrapWords } from './public/framemono/grid.js';
 import {
   buildMessageSelectionRegion,
   buildSelectionRowPlans,
@@ -257,6 +257,119 @@ test('multi-select question sheet uses round (✓)/( ) checkboxes with no litera
   for (const item of [opt0After, opt1After, obtnAfter]) {
     assert.doesNotMatch(item.text, /\[|\]/, `checkbox ${item.id} must not use literal square brackets`);
   }
+});
+
+test('question sheet wraps long options onto multiple lines without ellipsis and bounds height with right scrollbar', () => {
+  const longOpt =
+    'использовать локальную базу sqlite с автоматическими миграциями и резервным копированием перед стартом (рекомендуется)';
+  const form = {
+    id: 'q-wrap-scroll',
+    questions: [
+      {
+        question: 'какое хранилище выбрать для первого запуска проекта и как настроить миграции?',
+        options: [longOpt, 'оставить только память без сохранения между перезапусками'],
+        multiSelect: false,
+        allowOther: true,
+      },
+      {
+        question: 'нужен ли фоновый воркер очереди?',
+        options: ['да, запускать автоматически вместе с сервером', 'нет, выполнять синхронно'],
+        multiSelect: false,
+        allowOther: true,
+      },
+      {
+        question: 'какие уведомления подключить?',
+        options: ['telegram', 'веб-пуши в браузере', 'только лог в интерфейсе'],
+        multiSelect: true,
+        allowOther: true,
+      },
+      {
+        question: 'как собирать релизные артефакты?',
+        options: ['github actions по тегу', 'локальный скрипт сборки', 'вручную по запросу'],
+        multiSelect: false,
+        allowOther: true,
+      },
+    ],
+    answers: ['', '', [], ''],
+    others: ['', '', '', ''],
+    otherChecked: [false, false, false, false],
+    busy: false,
+  };
+
+  const width = 48;
+  const sheet = buildPaneSheet({
+    kind: 'question',
+    width,
+    height: 80,
+    minTopY: 4,
+    collapsed: false,
+    PALETTE,
+    textWidth,
+    fitText,
+    wrapWords,
+    form,
+    onToggleCollapse: () => {},
+    onSubmit: () => {},
+    onDecline: () => {},
+    draw: () => {},
+  });
+  assert.ok(sheet);
+  const scroll = sheet.items.find((i) => i.id === 'aq-scroll');
+  assert.ok(scroll);
+  // Right scrollbar rail sits directly on the pane's right border (width - 1)
+  assert.equal(scroll.x + scroll.width - 1, width - 1);
+  // Height is capped at QUESTION_SHEET_MAX_SCROLL_ROWS on tall panes, enabling scrolling
+  assert.equal(scroll.height, QUESTION_SHEET_MAX_SCROLL_ROWS);
+  assert.ok(scroll.contentRows > scroll.height, 'multi-question form should overflow and scroll');
+
+  const opt0 = scroll.items.find((i) => i.id === 'aq-opt-0-0');
+  const opt1 = scroll.items.find((i) => i.id === 'aq-opt-0-1');
+  assert.ok(opt0 && opt1);
+  assert.equal(opt0.wrap, true);
+  assert.equal(opt0.ellipsis, false);
+  assert.ok(opt0.height >= 3, `expected long option to wrap into >=3 rows, got ${opt0.height}`);
+  assert.equal(opt1.y, opt0.y + opt0.height, 'next option must start immediately after wrapped rows');
+  const renderedLines = wrapWords(opt0.text, opt0.width);
+  assert.equal(renderedLines.length, opt0.height);
+  assert.ok(renderedLines[0].startsWith('( ) '));
+  for (let i = 1; i < renderedLines.length; i++) {
+    assert.ok(renderedLines[i].startsWith('    '), `continuation line ${i} must keep hanging indent`);
+  }
+  const reconstructed = renderedLines.map((l, i) => (i === 0 ? l.slice(4) : l.trimStart())).join(' ');
+  assert.equal(reconstructed, longOpt);
+  assert.doesNotMatch(opt0.text, /…/);
+
+  // Compact form with 2 short questions fits without hitting the cap
+  const twoQForm = {
+    id: 'q-two',
+    questions: [
+      { question: 'первый вопрос?', options: ['да', 'нет'], multiSelect: false, allowOther: true },
+      { question: 'второй вопрос?', options: ['вариант а', 'вариант б'], multiSelect: false, allowOther: true },
+    ],
+    answers: ['', ''],
+    others: ['', ''],
+    otherChecked: [false, false],
+    busy: false,
+  };
+  const twoSheet = buildPaneSheet({
+    kind: 'question',
+    width: 60,
+    height: 60,
+    minTopY: 4,
+    collapsed: false,
+    PALETTE,
+    textWidth,
+    fitText,
+    wrapWords,
+    form: twoQForm,
+    onToggleCollapse: () => {},
+    onSubmit: () => {},
+    onDecline: () => {},
+    draw: () => {},
+  });
+  const twoScroll = twoSheet.items.find((i) => i.id === 'aq-scroll');
+  assert.equal(twoScroll.height, twoScroll.contentRows);
+  assert.ok(twoScroll.height < QUESTION_SHEET_MAX_SCROLL_ROWS);
 });
 
 test('PaneLayout.nextChoice opens new panes when space exists and returns null when full', () => {

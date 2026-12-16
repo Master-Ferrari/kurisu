@@ -12,6 +12,7 @@ import {
   MEDIA_HINT,
   PERSONA_HINT,
   PROMPT_TAGS,
+  QUESTIONS_HINT,
   STEPS_HINT,
   normalizePromptTemplates,
   renderPromptTemplate,
@@ -95,12 +96,14 @@ test("prompt templates default start/step matches legacy behavior and deduplicat
   assert.ok(DEFAULT_PROMPT_TEMPLATES.start.includes(AMADEUS_HINT));
   assert.ok(DEFAULT_PROMPT_TEMPLATES.start.includes(PERSONA_HINT));
   assert.ok(DEFAULT_PROMPT_TEMPLATES.start.includes(MEDIA_HINT));
+  assert.ok(DEFAULT_PROMPT_TEMPLATES.start.includes(QUESTIONS_HINT));
   assert.deepEqual(
     PROMPT_TAGS.map((t) => t.id),
     ["шаги", "автоназвание", "среда", "пк", "мсп", "файлы", "сообщение"]
   );
   assert.ok(startPrompt.includes("[амадеус это моя утилита"));
   assert.ok(startPrompt.includes(PERSONA_HINT));
+  assert.ok(startPrompt.includes(QUESTIONS_HINT));
   assert.ok(startPrompt.includes("amadeus.update_steps"));
   assert.ok(startPrompt.includes("amadeus.suggest_chat_title"));
   assert.ok(startPrompt.includes("[Amadeus VM workspace: /repo]"));

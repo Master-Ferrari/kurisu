@@ -73,6 +73,8 @@ function layoutButtonRows(buttons, startX, innerW) {
   return rows;
 }
 
+export const QUESTION_SHEET_MAX_SCROLL_ROWS = 22;
+
 export function buildPaneSheet(opts) {
   const {
     kind,
@@ -293,8 +295,11 @@ export function buildPaneSheet(opts) {
       form.otherChecked = form.questions.map(() => false);
     }
 
-    const scrollW = Math.max(8, width - 3);
+    // Integrate right scrollbar into the pane's right border (x=innerX, width=width-innerX -> rail at width-1)
+    const scrollW = Math.max(8, width - innerX);
     const contentW = Math.max(6, scrollW - 2);
+    const qW = contentW;
+    const optW = Math.max(6, contentW - 1);
     const scrollItems = [];
     let sy = 0;
 
@@ -303,20 +308,20 @@ export function buildPaneSheet(opts) {
       const otherVal = form.others[qi] || '';
       const otherPicked = Boolean(form.otherChecked[qi]);
       const qTitle = `${form.questions.length > 1 ? `${qi + 1}. ` : ''}${q.question}${q.multiSelect ? ' · можно несколько' : ''}`;
-      const qLines = wrapWords(qTitle, Math.max(6, contentW - 1));
+      const qLines = wrapWords(qTitle, qW);
       qLines.forEach((ql, li) => {
         scrollItems.push({
           id: `aq-q-${qi}-${li}`,
           type: 'rich',
           x: 0,
           y: sy++,
-          width: Math.max(6, contentW - 1),
+          width: qW,
           runs: [{ text: ql, color: PALETTE.foreground, bold: true }],
         });
       });
 
       (q.options || []).forEach((opt, oi) => {
-        const optLabel = typeof opt === 'string' ? opt : String(opt?.label || opt?.title || '');
+        const optLabel = (typeof opt === 'string' ? opt : String(opt?.label || opt?.title || '')).replace(/\r\n?/g, '\n');
         const optVal =
           Array.isArray(q.optionValues) && q.optionValues[oi] !== undefined
             ? String(q.optionValues[oi])
@@ -325,14 +330,25 @@ export function buildPaneSheet(opts) {
           ? Array.isArray(sel) && (sel.includes(optVal) || sel.includes(optLabel))
           : !otherPicked && (sel === optVal || sel === optLabel);
         const prefix = q.multiSelect ? (isPicked ? '(✓) ' : '( ) ') : isPicked ? '(●) ' : '( ) ';
+        const prefixW = textWidth(prefix);
+        const optLabelW = Math.max(1, optW - prefixW);
+        const wrappedOpt = wrapWords(optLabel, optLabelW);
+        const indent = ' '.repeat(prefixW);
+        const optText = wrappedOpt
+          .map((line, li) => (li === 0 ? `${prefix}${line}` : `${indent}${line}`))
+          .join('\n');
         scrollItems.push({
           id: `aq-opt-${qi}-${oi}`,
           type: 'button',
           x: 1,
-          y: sy++,
-          width: Math.max(6, contentW - 2),
+          y: sy,
+          width: optW,
+          height: wrappedOpt.length,
+          wrap: true,
+          ellipsis: false,
           fullHitWidth: true,
-          text: `${prefix}${optLabel}`,
+          text: optText,
+          label: `${prefix}${optLabel}`,
           buttonSurface: 'sheet',
           onActivate: () => {
             if (q.multiSelect) {
@@ -348,6 +364,7 @@ export function buildPaneSheet(opts) {
             draw?.();
           },
         });
+        sy += wrappedOpt.length;
       });
 
       if (q.allowOther !== false) {
@@ -382,7 +399,7 @@ export function buildPaneSheet(opts) {
             type: 'input',
             x: 1 + otherBulletW + 1,
             y: sy,
-            width: Math.max(8, contentW - otherBulletW - 3),
+            width: Math.max(8, contentW - otherBulletW - 2),
             value: otherVal,
             placeholder: 'свой вариант…',
             label: `свой ответ на вопрос ${qi + 1}`,
@@ -438,7 +455,14 @@ export function buildPaneSheet(opts) {
     const contentRows = Math.max(1, sy > 0 ? sy - 1 : 1);
     const fixedRows = 1 + btnRows.length;
     const wantGap = maxBodyH >= fixedRows + 2 ? 1 : 0;
-    const maxScrollH = Math.max(1, Math.min(Math.floor(height * 0.55), maxBodyH - fixedRows - wantGap));
+    const maxScrollH = Math.max(
+      1,
+      Math.min(
+        QUESTION_SHEET_MAX_SCROLL_ROWS,
+        Math.floor(height * 0.55),
+        maxBodyH - fixedRows - wantGap,
+      ),
+    );
     const scrollH = Math.max(1, Math.min(contentRows, maxScrollH));
     const bodyHeight = Math.min(maxBodyH, 1 + scrollH + wantGap + btnRows.length);
     const dividerY = height - 1 - bodyHeight - 1;

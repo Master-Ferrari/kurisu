@@ -7,6 +7,9 @@ export const PERSONA_HINT =
 export const MEDIA_HINT =
   "[Чтобы отправить пользователю созданный файл (картинку, гифку, видео, документ, архив) в Amadeus и Telegram, сохрани его в /repo/ и укажи ссылкой [название](/repo/имя) или строкой MEDIA: /repo/имя — система автоматически прикрепит его вложением.]";
 
+export const QUESTIONS_HINT =
+  "[Если для старта работы необходимы уточнения, задавай их через встроенный инструмент вопросов.]";
+
 export const STEPS_HINT =
   "[В задачах на код из нескольких шагов сразу покажи пункты через amadeus.update_steps и отмечай их по мере выполнения.]";
 
@@ -72,6 +75,7 @@ export const DEFAULT_PROMPT_TEMPLATES = Object.freeze({
     AMADEUS_HINT,
     PERSONA_HINT,
     MEDIA_HINT,
+    QUESTIONS_HINT,
     "[шаги]",
     "",
     "[автоназвание]",
