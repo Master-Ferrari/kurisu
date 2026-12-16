@@ -3,6 +3,7 @@ import { PALETTE } from './constants.js';
 import {
   compareSemver,
   detectDesktopPlatform,
+  formatClientVersion,
   formatDateTimeFull,
   formatSelfUpdateStatus,
   isDesktopOutdated,
@@ -12,7 +13,7 @@ import {
 import { actionButton } from './ui-actions.js';
 import { pluginThumbnail } from './plugin-thumbnails.js?v=clients1';
 import { CLIENT_AGENT_PROMPT } from './clients-store.js?v=1.0.1';
-import { CLIENT_SDK_VERSION, OFFICIAL_CLIENT_VERSION, WEB_REVISION } from '../sdk/version.js';
+import { CLIENT_SDK_VERSION, OFFICIAL_CLIENT_VERSION } from '../sdk/version.js';
 
 export function buildClientsModal(ctx, m) {
   const {
@@ -125,7 +126,7 @@ export function buildClientsModal(ctx, m) {
     if (buttons.length) cy++;
   }
 
-  const webOutdated = isWebUiOutdated(state, WEB_REVISION, OFFICIAL_CLIENT_VERSION);
+  const webOutdated = isWebUiOutdated(state, OFFICIAL_CLIENT_VERSION);
 
   // --- Card 1: Official Amadeus client & native shell update ---
   const compactCard = cardInnerW < 42;
@@ -163,11 +164,11 @@ export function buildClientsModal(ctx, m) {
       typeof navigator !== 'undefined'
         ? /\bAmadeus(?:Android|IOS)\/([\w.+-]+)/i.exec(navigator.userAgent || '')?.[1] || ''
         : '';
-    const installedBase = isDesktop ? state.desktopVersion : mobileVer;
-    const headTitle = `Amadeus · v${installedBase || OFFICIAL_CLIENT_VERSION}/${WEB_REVISION}`;
+    const shellVer = isDesktop ? state.desktopVersion : mobileVer;
+    const headTitle = `Amadeus · v${formatClientVersion(OFFICIAL_CLIENT_VERSION, shellVer)}`;
     const statusTag = ' · активен';
     const verStatusText = desktopOutdated
-      ? 'есть обновление сборки'
+      ? 'есть обновление оболочки'
       : webOutdated
         ? 'нужно перезапустить UI'
         : 'установлена последняя версия';
@@ -199,7 +200,11 @@ export function buildClientsModal(ctx, m) {
       });
     }
 
-    const metaBits = [`официальный клиент`, `веб v${OFFICIAL_CLIENT_VERSION}/${WEB_REVISION}`, `sdk v${sdkVer}`];
+    const metaBits = [
+      'официальный клиент',
+      ...(shellVer ? [`оболочка v${shellVer}`] : []),
+      `sdk v${sdkVer}`,
+    ];
     scrollItems.push({
       id: 'cli-off-meta',
       type: 'text',
@@ -220,7 +225,7 @@ export function buildClientsModal(ctx, m) {
         y: cy++,
         width: cardInnerW,
         runs: [
-          { text: 'сборка пк: ', color: PALETTE.muted },
+          { text: 'оболочка: ', color: PALETTE.muted },
           { text: desktopCurrent || 'старая', color: PALETTE.amber },
           { text: ' → новая: ', color: PALETTE.muted },
           { text: `v${desktopLatest}`, color: PALETTE.positive, bold: true },
@@ -229,10 +234,9 @@ export function buildClientsModal(ctx, m) {
     }
 
     if (webOutdated) {
-      const nextRev = Number(state.webLatestRevision || 0);
       const nextVer = String(state.webLatestVersion || '').trim();
-      const fromLbl = `v${OFFICIAL_CLIENT_VERSION}/${WEB_REVISION}`;
-      const toLbl = nextVer && nextRev ? `v${nextVer}/${nextRev}` : nextRev ? `/${nextRev}` : `v${nextVer}`;
+      const fromLbl = `v${OFFICIAL_CLIENT_VERSION}`;
+      const toLbl = nextVer ? `v${nextVer}` : '';
       scrollItems.push({
         id: 'cli-off-web-upd',
         type: 'rich',
@@ -240,10 +244,14 @@ export function buildClientsModal(ctx, m) {
         y: cy++,
         width: cardInnerW,
         runs: [
-          { text: 'интерфейс: ', color: PALETTE.muted },
+          { text: 'клиент: ', color: PALETTE.muted },
           { text: fromLbl, color: PALETTE.amber },
-          { text: ' → новый: ', color: PALETTE.muted },
-          { text: toLbl, color: PALETTE.positive, bold: true },
+          ...(toLbl
+            ? [
+                { text: ' → новый: ', color: PALETTE.muted },
+                { text: toLbl, color: PALETTE.positive, bold: true },
+              ]
+            : []),
         ],
       });
     }

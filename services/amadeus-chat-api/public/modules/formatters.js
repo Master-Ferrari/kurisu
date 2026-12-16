@@ -292,6 +292,13 @@ export function isDesktopOutdated(state, isNative) {
   return compareSemver(current, latest) < 0;
 }
 
+export function formatClientVersion(clientVersion, shellVersion = '') {
+  const cli = String(clientVersion || '').trim().replace(/^v/i, '');
+  const sh = String(shellVersion || '').trim().replace(/^v/i, '');
+  if (!cli) return sh;
+  return sh ? `${cli}/${sh}` : cli;
+}
+
 export function parseWebReleaseInfo(source) {
   const txt = String(source || '');
   const revMatch = txt.match(/WEB_REVISION\s*=\s*(\d+)/);
@@ -302,13 +309,17 @@ export function parseWebReleaseInfo(source) {
   };
 }
 
-export function isWebUiOutdated(state, currentRevision, currentVersion = '') {
-  const latestRev = Number(state?.webLatestRevision || 0);
-  if (latestRev > 0 && Number(currentRevision || 0) > 0 && latestRev > Number(currentRevision)) {
+export function isWebUiOutdated(state, currentVersionOrRev = '', legacyVersion = '') {
+  const latestVer = String(state?.webLatestVersion || '').trim();
+  const currentVersion = String(
+    legacyVersion || (typeof currentVersionOrRev === 'string' ? currentVersionOrRev : '')
+  ).trim();
+  if (latestVer && currentVersion && compareSemver(latestVer, currentVersion) > 0) {
     return true;
   }
-  const latestVer = String(state?.webLatestVersion || '').trim();
-  if (latestVer && currentVersion && compareSemver(latestVer, currentVersion) > 0) {
+  const latestRev = Number(state?.webLatestRevision || 0);
+  const currentRev = typeof currentVersionOrRev === 'number' ? currentVersionOrRev : 0;
+  if (latestRev > 0 && currentRev > 0 && latestRev > currentRev) {
     return true;
   }
   return false;

@@ -34,6 +34,21 @@
     return 0;
   }
 
+  async function detectShellVersion() {
+    try {
+      const fn = window.go?.main?.App?.GetAppVersion;
+      if (typeof fn === "function") {
+        const v = String((await fn()) || "").trim().replace(/^v/i, "");
+        if (v) return v;
+      }
+    } catch {}
+    if (typeof navigator !== "undefined") {
+      const m = /\bAmadeus(?:Android|IOS)\/([\w.+-]+)/i.exec(navigator.userAgent || "");
+      if (m?.[1]) return m[1];
+    }
+    return "";
+  }
+
   function clientUrl(id, source) {
     if (!id || id === "default") return "/app/?client=default";
     return source === "draft"
@@ -320,11 +335,16 @@
       const officialVer = data.official?.version || meta.officialVersion || "3.9.5";
 
       // 1. Official Amadeus card
+      const shellVer = await detectShellVersion();
+      const officialDisplayVer = shellVer ? `${officialVer}/${shellVer}` : officialVer;
+      const offMetaBits = ["официальный клиент"];
+      if (shellVer) offMetaBits.push(`оболочка v${shellVer}`);
+      offMetaBits.push(`sdk v${data.official?.sdkVersion || "1.0.0"}`);
       const offCard = document.createElement("div");
       offCard.className = "card";
       const offTop = document.createElement("div");
       offTop.className = "card-top";
-      offTop.innerHTML = `<span class="name">Amadeus · v${officialVer}</span><span class="meta">официальный клиент · sdk v${data.official?.sdkVersion || "1.0.0"}</span>`;
+      offTop.innerHTML = `<span class="name">Amadeus · v${officialDisplayVer}</span><span class="meta">${offMetaBits.join(" · ")}</span>`;
       const offActions = document.createElement("div");
       offActions.className = "actions";
       offActions.appendChild(btn("переключиться на официальный", switchToOfficial, { positive: true }));
