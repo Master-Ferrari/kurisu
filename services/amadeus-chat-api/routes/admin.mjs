@@ -147,7 +147,18 @@ export async function handleAdminRoutes({
         activeByNode,
       };
       sendJson(res, 200, { me: { owner, username, admin, nodeOwner, manageBase: adminService.canManageBase(owner),
-        baseOwner: adminService.baseOwner, baseName: nodes.access.nameOf("nd1") }, ...data, summary });
+        baseOwner: adminService.baseOwner, baseName: nodes.access.nameOf("nd1") },
+        userDefaults: adminService.getUserDefaults(), ...data, summary });
+      return true;
+    }
+    if (req.method === "GET" && pathname === "/admin/api/defaults") {
+      sendJson(res, 200, { ok: true, userDefaults: adminService.getUserDefaults() });
+      return true;
+    }
+    if (req.method === "POST" && pathname === "/admin/api/defaults") {
+      const body = await readJsonBody(req);
+      const userDefaults = adminService.updateUserDefaults(body || {});
+      sendJson(res, 200, { ok: true, userDefaults });
       return true;
     }
     if (req.method === "POST" && pathname === "/admin/api/users/upsert") {

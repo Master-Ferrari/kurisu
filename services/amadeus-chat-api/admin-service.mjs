@@ -255,11 +255,25 @@ export function lookupTelegramIdByUsername(openclawDir, rawHandle) {
   return null;
 }
 
+const DEFAULT_QUOTA_MB = 2048;
+
+export function normalizeCoreUserDefaults(raw) {
+  const exec = Boolean(raw?.exec);
+  const rawQuota = Number(raw?.quotaMb);
+  const quotaMb =
+    Number.isFinite(rawQuota) && rawQuota >= 10 && rawQuota <= 102400
+      ? Math.round(rawQuota)
+      : DEFAULT_QUOTA_MB;
+  const limits = normalizeUserLimits(raw?.limits);
+  return { exec, quotaMb, limits };
+}
+
 export function createAdminService({
   baseOwner = null,
   canManageBase = () => true,
   ownsNode = () => false,
   contactUsername = () => "",
+  onUserGranted = null,
   openclawConfig,
   openclawConfigPath = null,
   openclawDir = DEFAULT_OPENCLAW_DIR,
@@ -272,8 +286,60 @@ export function createAdminService({
   getLimitsSnapshot = null,
   gateway = null,
 }) {
-  const DEFAULT_QUOTA_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
+  const DEFAULT_QUOTA_BYTES = DEFAULT_QUOTA_MB * 1024 * 1024; // 2 GiB
   const loginChallenges = new Map(); // owner -> { codeHash, expiresAt, attempts }
+  let memoryDefaults = null;
+
+  function getUserDefaults() {
+    const meta = loadMeta();
+    return normalizeCoreUserDefaults(meta._defaults || memoryDefaults);
+  }
+
+  function updateUserDefaults(patch) {
+    const cur = getUserDefaults();
+    const nextExec = patch?.exec !== undefined ? Boolean(patch.exec) : cur.exec;
+    let nextQuotaMb = cur.quotaMb;
+    if (patch?.quotaMb !== undefined) {
+      const mb = Number(patch.quotaMb);
+      if (!Number.isFinite(mb) || mb < 10 || mb > 102400) {
+        throw Object.assign(new Error("квота должна быть от 10 до 102400 МБ"), { status: 400 });
+      }
+      nextQuotaMb = Math.round(mb);
+    }
+    let nextLimits = cur.limits;
+    if (patch?.limits && typeof patch.limits === "object") {
+      for (const field of ["codexMax", "agyMax"]) {
+        if (patch.limits[field] !== undefined) {
+          const v = Number(patch.limits[field]);
+          if (!Number.isFinite(v) || v < 0 || v > 1_000_000) {
+            throw Object.assign(new Error("максимум должен быть числом от 0 до 1000000"), { status: 400 });
+          }
+        }
+      }
+      const merged = { ...cur.limits, ...patch.limits };
+      if (patch.limits.restrictModels !== undefined) {
+        merged.restrictModels = Boolean(patch.limits.restrictModels);
+        merged.allowExpensive = !merged.restrictModels;
+      } else if (patch.limits.allowExpensive !== undefined) {
+        merged.allowExpensive = Boolean(patch.limits.allowExpensive);
+        merged.restrictModels = !merged.allowExpensive;
+      }
+      nextLimits = normalizeUserLimits(merged);
+    }
+    const next = normalizeCoreUserDefaults({ exec: nextExec, quotaMb: nextQuotaMb, limits: nextLimits });
+    memoryDefaults = next;
+    const meta = loadMeta();
+    meta._defaults = next;
+    saveMeta(meta);
+    return next;
+  }
+
+  function applyBaseEngineDefault(account, engine) {
+    if (account === baseOwner || !getAllowList().includes(account) || !["agy", "codex"].includes(engine)) return;
+    const meta = loadMeta();
+    meta[account] = { ...meta[account], [engine]: true, updatedAt: Date.now() };
+    saveMeta(meta);
+  }
 
   function nodeContacts() {
     const meta = loadMeta();
@@ -599,9 +665,17 @@ export function createAdminService({
       throw Object.assign(new Error("нет доступа к настройкам nd1"), { status: 403 });
     }
     const curRights = getOwnerRights(id, openclawConfig);
-    const nextAdmin = payload?.admin !== undefined ? Boolean(payload.admin) : curRights.admin;
-    const nextExec = payload?.exec !== undefined ? Boolean(payload.exec) : curRights.exec;
+    const wasAllowed = allow.includes(id);
     const nextAllowed = payload?.allowed !== undefined ? Boolean(payload.allowed) : true;
+    const newlyAllowed = !wasAllowed && nextAllowed;
+    const defaults = newlyAllowed ? getUserDefaults() : null;
+    const nextAdmin = payload?.admin !== undefined ? Boolean(payload.admin) : curRights.admin;
+    const nextExec =
+      payload?.exec !== undefined
+        ? Boolean(payload.exec)
+        : newlyAllowed
+          ? Boolean(curRights.exec || defaults.exec)
+          : curRights.exec;
 
     // Prevent removing admin rights from the last admin (or self-lockout)
     if (String(actorOwner) === id && (!nextAdmin || !nextAllowed)) {
@@ -633,13 +707,14 @@ export function createAdminService({
       if (Number.isFinite(mb) && mb >= 10 && mb <= 102400) {
         nextQuotaBytes = Math.round(mb * 1024 * 1024);
       }
+    } else if (newlyAllowed && !nextQuotaBytes) {
+      nextQuotaBytes = defaults.quotaMb * 1024 * 1024;
     }
-    const wasAllowed = allow.includes(id);
     const curCodex = meta[id]?.codex !== undefined ? Boolean(meta[id].codex) : true;
     const nextCodex =
       payload?.codex !== undefined
         ? Boolean(payload.codex)
-        : !wasAllowed && nextAllowed
+        : newlyAllowed
           ? !baseOwner
           : curCodex;
     const nextAgy = payload?.agy !== undefined ? Boolean(payload.agy) : Boolean((wasAllowed || !baseOwner) && meta[id]?.agy);
@@ -657,6 +732,8 @@ export function createAdminService({
         merged.restrictModels = !merged.allowExpensive;
       }
       nextLimits = normalizeUserLimits(merged);
+    } else if (newlyAllowed && !nextLimits) {
+      nextLimits = normalizeUserLimits(defaults.limits);
     }
     meta[id] = {
       ...(meta[id] || {}),
@@ -681,6 +758,12 @@ export function createAdminService({
     }
 
     persistConfigAndAllowlist();
+    if (newlyAllowed && typeof onUserGranted === "function") {
+      onUserGranted(id, {
+        explicitCodex: payload?.codex !== undefined,
+        explicitAgy: payload?.agy !== undefined,
+      });
+    }
     return listUsers();
   }
 
@@ -962,7 +1045,8 @@ export function createAdminService({
 
   return {
     isAdmin: (owner) => isAdminOwner(owner, openclawConfig),
-    nodeContacts, setBaseEngine, baseOwner, canManageBase,
+    nodeContacts, setBaseEngine, applyBaseEngineDefault, baseOwner, canManageBase,
+    getUserDefaults, updateUserDefaults,
     hasCodexAccess,
     hasAgyAccess,
     getAdminOwners,

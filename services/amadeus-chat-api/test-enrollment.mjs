@@ -324,15 +324,46 @@ test("admin tabs keep engine grants out of Core and support node-only managers",
       state.modal = null;
     }
     state.tab = node.id;
-    state.panel = { node, users: [{ id: "a", username: "@a", engines: ["agy"] }, { id: "b", username: "@b", engines: ["agy"] }] };
+    state.panel = { node: { ...node, defaultEngines: ["codex"] }, users: [{ id: "a", username: "@a", engines: ["agy"] }, { id: "b", username: "@b", engines: ["agy"] }] };
     const nodeItemsAdmin = buildMainItems();
+    const flatNodeAdmin = allItems(nodeItemsAdmin);
     assert.equal(nodeItemsAdmin.find(i => i.id === "box-main").width, coreBoxW);
     assert.doesNotMatch(JSON.stringify(nodeItemsAdmin), /три буквы/);
+    assert.ok(flatNodeAdmin.some(i => i.id === "user-search"));
+    assert.ok(flatNodeAdmin.some(i => i.id === "btn-sort"));
+    assert.ok(flatNodeAdmin.some(i => i.id === "default-grant-codex"));
+    assert.ok(flatNodeAdmin.some(i => i.id === "default-grant-agy"));
+    assert.ok(flatNodeAdmin.some(i => i.id === "u-open-a"));
+    if (cols >= 60) {
+      assert.equal(flatNodeAdmin.find(i => i.id === "th-user").x, flatCore.find(i => i.id === "th-user").x);
+      assert.equal(flatNodeAdmin.find(i => i.id === "th-id").x, flatCore.find(i => i.id === "th-id").x);
+      assert.equal(flatNodeAdmin.find(i => i.id === "u-open-a").x, flatCore.find(i => i.id === "u-open-a").x);
+      assert.equal(flatNodeAdmin.find(i => i.id === "u-note-a").x, flatCore.find(i => i.id === "u-note-a").x);
+      assert.equal(flatNodeAdmin.find(i => i.id === "u-id-a").x, flatCore.find(i => i.id === "u-id-a").x);
+    }
+    if (cols >= 90) {
+      // Search by note persists and filters users on node tabs identically to CORE
+      state.search = "important";
+      const searchedNode = allItems(buildMainItems());
+      assert.ok(searchedNode.some(i => i.id === "u-open-a"));
+      assert.ok(!searchedNode.some(i => i.id === "u-open-b"));
+      state.search = "";
+      // CORE defaults button opens defaults modal
+      state.tab = null;
+      const coreBtns = allItems(buildMainItems());
+      coreBtns.find(i => i.id === "cfg-core-defaults").onActivate();
+      const defModal = buildMainItems().at(-1);
+      assert.ok(defModal.items.some(i => i.id === "cd-save"));
+      assert.ok(defModal.items.some(i => i.id === "cd-exec"));
+      assert.ok(defModal.items.some(i => i.id === "cd-quota"));
+      state.modal = null;
+      state.tab = node.id;
+    }
     state.me.admin = false;
     const items = buildMainItems();
     const flatNode = allItems(items);
     assert.ok(!flatNode.some(i => i.id === "tab-core"));
-    assert.ok(items.find(i => i.id === "access-rows").items.some(i => i.id === "grant-agy-b"));
+    assert.ok(items.find(i => i.id === "scroll-users").items.some(i => i.id === "grant-agy-b"));
     items.find(i => i.id === "limit-codex").onActivate();
     assert.ok(buildMainItems().at(-1).items.some(i => i.id === "limit-save"));
   }
@@ -483,3 +514,139 @@ test("node weekly limit history extracts weekly remaining percent and persists i
   assert.equal(hist.getHistory("nd1").engines.codex.length, 0);
   db.close();
 });
+
+test("CORE and per-node user defaults apply only to newly granted users and persist", { timeout: 15000 }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "defaults-"));
+  const admin = "12345", existing = "23456", nodeOwner = "34567", newcomer = "45678", overrideUser = "56789";
+  const internalKey = "d".repeat(48);
+  const opts = {
+    baseOwner: admin,
+    internalKey,
+    openclawDir: root,
+    dbPath: path.join(root, "core.db"),
+    enableTelegramPoller: false,
+    openclawConfig: {
+      channels: { telegram: { allowFrom: [admin, existing, nodeOwner] } },
+      bindings: [{ agentId: "admin", match: { channel: "telegram", peer: { kind: "direct", id: admin } } }],
+    },
+    adminMetaPath: path.join(root, "meta.json"),
+    vmOpts: { userBase: root },
+    codexEngine: {},
+    agyEngine: {},
+  };
+  fs.writeFileSync(opts.adminMetaPath, JSON.stringify({
+    [existing]: { username: "@existing", codex: false, agy: false },
+    [nodeOwner]: { username: "@nodeowner" },
+  }));
+
+  let app = createChatApiServer(opts);
+  app.server.listen(0, "127.0.0.1");
+  await once(app.server, "listening");
+  let url = "http://127.0.0.1:" + app.server.address().port;
+  t.after(() => {
+    app.shutdown();
+    app.server.closeAllConnections();
+    app.server.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  const reqApi = async (actor, route, body, status = 200) => {
+    const r = await fetch(url + route, {
+      method: body ? "POST" : "GET",
+      headers: { "x-amadeus-internal-key": internalKey, "x-amadeus-owner": actor, "content-type": "application/json" },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const data = await r.json();
+    assert.equal(r.status, status, route + " " + JSON.stringify(data));
+    return data;
+  };
+
+  // Enroll a paired node nd2 owned by nodeOwner advertising agy
+  const inv = await reqApi(admin, "/admin/api/nodes", { owner: nodeOwner, action: "issue" });
+  const nd2Id = inv.nodes[0].id;
+  assert.equal(nd2Id, "nd2");
+  const pairRes = await fetch(url + "/app/node/v4/pair", {
+    method: "POST",
+    headers: { "x-amadeus-internal-key": internalKey, "content-type": "application/json" },
+    body: JSON.stringify({ token: new URL(inv.invitation).hash.slice(1), key: randomBytes(32).toString("base64url") }),
+  });
+  assert.equal(pairRes.status, 200);
+  const nd2Route = app.db.rawDb.prepare("UPDATE node_enrollments SET engines='agy' WHERE num=2").run();
+  assert.ok(nd2Route.changes >= 1);
+  // Reload app so nd2 route loads with engines=['agy']
+  app.shutdown();
+  app.server.close();
+  app = createChatApiServer(opts);
+  app.server.listen(0, "127.0.0.1");
+  await once(app.server, "listening");
+  url = "http://127.0.0.1:" + app.server.address().port;
+
+  // Configure CORE defaults
+  await reqApi(nodeOwner, "/admin/api/defaults", { exec: true }, 403);
+  await reqApi(admin, "/admin/api/defaults", { quotaMb: 5 }, 400);
+  const savedDef = await reqApi(admin, "/admin/api/defaults", {
+    exec: true,
+    quotaMb: 4096,
+    limits: { enabled: true, restrictModels: true, codexMax: 900, agyMax: 750 },
+  });
+  assert.deepEqual(savedDef.userDefaults, {
+    exec: true,
+    quotaMb: 4096,
+    limits: { enabled: true, restrictModels: true, allowExpensive: false, codexMax: 900, agyMax: 750 },
+  });
+
+  // Configure node default engine grants: nd1 -> codex, nd2 -> agy
+  await reqApi(nodeOwner, "/admin/api/node-access", { action: "default-grant", id: "nd1", engine: "codex", enabled: true }, 403);
+  await reqApi(admin, "/admin/api/node-access", { action: "default-grant", id: "nd2", engine: "agy", enabled: true }, 403);
+  const nd1Def = await reqApi(admin, "/admin/api/node-access", { action: "default-grant", id: "nd1", engine: "codex", enabled: true });
+  assert.deepEqual(nd1Def.node.defaultEngines, ["codex"]);
+  const nd2Def = await reqApi(nodeOwner, "/admin/api/node-access", { action: "default-grant", id: "nd2", engine: "agy", enabled: true });
+  assert.deepEqual(nd2Def.node.defaultEngines, ["agy"]);
+  await reqApi(nodeOwner, "/admin/api/node-access", { action: "default-grant", id: "nd2", engine: "codex", enabled: true }, 400);
+
+  // Existing user MUST remain untouched
+  const beforeList = await reqApi(admin, "/admin/api/users");
+  assert.equal(beforeList.userDefaults.quotaMb, 4096);
+  const exBefore = beforeList.users.find(u => u.id === existing);
+  assert.equal(exBefore.exec, false);
+  assert.equal(exBefore.storage.quotaBytes, 2 * 1024 * 1024 * 1024);
+  assert.equal(exBefore.limits.enabled, false);
+  assert.equal(exBefore.codex, false);
+  assert.equal(app.nodes.access.permits(existing, "nd2", "agy"), false);
+
+  // Grant access to newcomer -> CORE defaults + nd1/nd2 node defaults apply automatically
+  const added = await reqApi(admin, "/admin/api/users/upsert", { id: newcomer, username: "@newcomer", allowed: true });
+  const nu = added.users.find(u => u.id === newcomer);
+  assert.equal(nu.allowed, true);
+  assert.equal(nu.exec, true);
+  assert.equal(nu.storage.quotaBytes, 4096 * 1024 * 1024);
+  assert.equal(nu.limits.enabled, true);
+  assert.equal(nu.limits.restrictModels, true);
+  assert.equal(nu.limits.codexMax, 900);
+  assert.equal(nu.limits.agyMax, 750);
+  assert.equal(nu.codex, true);
+  assert.equal(nu.agy, false);
+  assert.equal(app.nodes.access.permits(newcomer, "nd1", "codex"), true);
+  assert.equal(app.nodes.access.permits(newcomer, "nd1", "agy"), false);
+  assert.equal(app.nodes.access.permits(newcomer, "nd2", "agy"), true);
+
+  // Explicit override in payload (exec: false) is honored while other defaults still apply
+  const overridden = await reqApi(admin, "/admin/api/users/upsert", { id: overrideUser, allowed: true, exec: false });
+  const ou = overridden.users.find(u => u.id === overrideUser);
+  assert.equal(ou.exec, false);
+  assert.equal(ou.storage.quotaBytes, 4096 * 1024 * 1024);
+  assert.equal(ou.limits.enabled, true);
+  assert.equal(app.nodes.access.permits(overrideUser, "nd1", "codex"), true);
+  assert.equal(app.nodes.access.permits(overrideUser, "nd2", "agy"), true);
+
+  // Changing defaults later does NOT mutate existing users or newcomer
+  await reqApi(admin, "/admin/api/defaults", { exec: false, quotaMb: 1024, limits: { enabled: false, restrictModels: false } });
+  await reqApi(admin, "/admin/api/node-access", { action: "default-grant", id: "nd1", engine: "codex", enabled: false });
+  const afterChange = await reqApi(admin, "/admin/api/users");
+  const nuAfter = afterChange.users.find(u => u.id === newcomer);
+  assert.equal(nuAfter.exec, true);
+  assert.equal(nuAfter.storage.quotaBytes, 4096 * 1024 * 1024);
+  assert.equal(nuAfter.limits.enabled, true);
+  assert.equal(app.nodes.access.permits(newcomer, "nd1", "codex"), true);
+});
+

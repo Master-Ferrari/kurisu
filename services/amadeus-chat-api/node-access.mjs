@@ -21,6 +21,10 @@ export function createNodeAccess({ db, routes, adminService, baseOwner }) {
       node TEXT NOT NULL, account TEXT NOT NULL, engine TEXT NOT NULL,
       PRIMARY KEY(node, account, engine)
     );
+    CREATE TABLE IF NOT EXISTS node_default_grants (
+      node TEXT NOT NULL, engine TEXT NOT NULL,
+      PRIMARY KEY(node, engine)
+    );
   `);
   const readName = db.prepare("SELECT name FROM node_names WHERE node=?");
   const clearName = db.prepare("DELETE FROM node_names WHERE node=?");
@@ -45,6 +49,8 @@ export function createNodeAccess({ db, routes, adminService, baseOwner }) {
 
   const delegated = db.prepare("SELECT 1 FROM node_delegates WHERE node=? AND owner=?");
   const granted = db.prepare("SELECT 1 FROM node_grants WHERE node=? AND account=? AND engine=?");
+  const readDefaultGrant = db.prepare("SELECT 1 FROM node_default_grants WHERE node=? AND engine=?");
+  const defaultEngines = id => ["codex", "agy"].filter(e => !!readDefaultGrant.get(id, e));
   const active = account => adminService.getAllowList().includes(account);
   const holder = id => id === "nd1" ? baseOwner : routes.get(id)?.holder;
   function owns(actor) {
@@ -75,10 +81,27 @@ export function createNodeAccess({ db, routes, adminService, baseOwner }) {
     const owner = holder(id);
     return { id, name: nameOf(id), owner, mine: actor === owner, delegated: !!delegated.get(id, owner),
       online: !!(route.local || route.link), engines: route.engines,
+      defaultEngines: defaultEngines(id).filter(e => route.engines.includes(e)),
       limits: Object.fromEntries(route.engines.map(engine => [engine, concurrency(id, engine)])),
       fixedAgy: route.link && !route.link.flexibleAgy ? route.link.capacity : undefined,
       upgrade: !!(route.holder && route.link?.legacy),
       ownerOnly: !!(route.holder && route.link && !route.link.shared) };
+  }
+  function applyDefaultsForUser(account, { explicitCodex = false, explicitAgy = false } = {}) {
+    if (!active(account)) return;
+    const rows = db.prepare("SELECT node, engine FROM node_default_grants").all();
+    for (const { node: nodeId, engine } of rows) {
+      const route = routes.get(nodeId);
+      if (!route || !route.engines.includes(engine)) continue;
+      const owner = holder(nodeId);
+      if (!owner || !active(owner) || account === owner) continue;
+      if (nodeId === "nd1") {
+        if ((engine === "codex" && explicitCodex) || (engine === "agy" && explicitAgy)) continue;
+        adminService.applyBaseEngineDefault?.(account, engine);
+      } else {
+        db.prepare("INSERT OR IGNORE INTO node_grants VALUES (?,?,?)").run(nodeId, account, engine);
+      }
+    }
   }
   function panel(actor, { action, id, target, engine, enabled, name, personal, shared }) {
     if (!active(actor)) fail(403, "нет доступа");
@@ -108,6 +131,11 @@ export function createNodeAccess({ db, routes, adminService, baseOwner }) {
         db.prepare("INSERT OR REPLACE INTO node_concurrency VALUES (?,?,?,?)").run(id, engine, personal, shared);
       }
       for (const listener of listeners) listener();
+    } else if (action === "default-grant") {
+      if (typeof enabled !== "boolean" || !["codex", "agy"].includes(engine)) fail(400, "неверный доступ");
+      if (enabled && !routes.get(id).engines.includes(engine)) fail(400, "движок недоступен");
+      if (enabled) db.prepare("INSERT OR IGNORE INTO node_default_grants VALUES (?,?)").run(id, engine);
+      else db.prepare("DELETE FROM node_default_grants WHERE node=? AND engine=?").run(id, engine);
     } else if (action === "grant") {
       if (typeof target !== "string" || !active(target) || target === owner ||
           typeof enabled !== "boolean" || !["codex","agy"].includes(engine)) fail(400, "неверный доступ");
@@ -127,11 +155,12 @@ export function createNodeAccess({ db, routes, adminService, baseOwner }) {
     clearName.run(id);
     db.prepare("DELETE FROM node_concurrency WHERE node=?").run(id);
     db.prepare("DELETE FROM node_grants WHERE node=?").run(id);
+    db.prepare("DELETE FROM node_default_grants WHERE node=?").run(id);
     db.prepare("DELETE FROM node_delegates WHERE node=?").run(id);
   }
   function forgetAccount(id) {
     db.prepare("DELETE FROM node_grants WHERE account=?").run(id);
     db.prepare("DELETE FROM node_delegates WHERE owner=?").run(id);
   }
-  return { concurrency, onLimitChange, owns, panel, nameOf, permits, active, holder, canManage, forgetNode, forgetAccount };
+  return { concurrency, onLimitChange, owns, panel, nameOf, permits, active, holder, canManage, applyDefaultsForUser, forgetNode, forgetAccount };
 }

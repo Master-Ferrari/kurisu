@@ -79,11 +79,19 @@ const state = {
   me: null,
   users: [],
   managed: [],
+  panels: {},
+  coreDefaults: {
+    exec: false,
+    quotaMb: 2048,
+    limits: { enabled: false, codexMax: 1900, agyMax: 1900, restrictModels: false, allowExpensive: true },
+  },
   tab: null,
   panel: null,
   summary: { totalAllowed: 0, totalAdmins: 0, totalExec: 0, totalTokens: 0, totalMessages: 0, totalSessions: 0, activeDialogs: 0, activeByEngine: { codex: 0, agy: 0 }, activeByNode: {} },
   sortBy: 'active', // 'active' | 'tokens' | 'rights'
   filterBy: 'all',
+  nodeSortBy: 'access', // 'access' | 'name' (used for non-admin node owners)
+  nodeFilterBy: 'all', // 'all' | 'granted'
   search: '',
   loginMode: 'tg',  // 'tg' | 'token'
   loginStep: 'target', // 'target' | 'code'
@@ -243,6 +251,8 @@ async function loadUsers(forceRefresh = false) {
     state.me = { ...me, ...data.me };
     state.users = data.users || [];
     state.summary = data.summary || state.summary;
+    if (data.userDefaults) state.coreDefaults = data.userDefaults;
+    if (forceRefresh) state.panels = {};
     const current = state.managed.find(n => n.id === state.tab);
     await selectTab(current?.id ?? (limited ? state.managed[0]?.id : null), { refresh: Boolean(forceRefresh) });
     state.loginError = '';
@@ -399,11 +409,29 @@ async function logout() {
   state.users = [];
   state.search = '';
   state.filterBy = 'all';
+  state.nodeFilterBy = 'all';
+  state.nodeSortBy = 'access';
   state.me = null;
   state.managed = [];
+  state.panels = {};
   state.tab = state.panel = null;
   state.modal = null;
   draw();
+}
+
+async function refreshActivePanel() {
+  state.panels = {};
+  const id = state.tab;
+  if (!id || !state.panel || state.panel.id !== id) return;
+  const panel = state.panel;
+  try {
+    const data = await accessApi({ action: 'get', id });
+    if (state.panel === panel) {
+      Object.assign(panel, data);
+      state.panels[id] = panel;
+      draw();
+    }
+  } catch {}
 }
 
 async function upsertUser(payload, okMsg) {
@@ -415,6 +443,7 @@ async function upsertUser(payload, okMsg) {
     state.users = data.users || [];
     state.summary = data.summary || state.summary;
     showNotice(okMsg || 'права обновлены и синхронизированы');
+    refreshActivePanel();
   } catch (err) {
     showNotice('ошибка: ' + err.message, 5000);
   }
@@ -429,9 +458,42 @@ async function removeUser(id) {
     state.users = data.users || [];
     state.summary = data.summary || state.summary;
     showNotice(`пользователь ${id} удалён из списка дозволенных`);
+    refreshActivePanel();
   } catch (err) {
     showNotice('ошибка удаления: ' + err.message, 5000);
   }
+}
+
+async function saveCoreDefaults(payload) {
+  const data = await api('/admin/api/defaults', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  if (data.userDefaults) state.coreDefaults = data.userDefaults;
+  showNotice('настройки по умолчанию сохранены');
+  return data.userDefaults;
+}
+
+function getFilteredSortedNodeUsers(panel) {
+  const raw = Array.isArray(panel?.users) ? panel.users : [];
+  const ownerId = panel?.node?.owner;
+  const query = state.search.trim().toLowerCase();
+  let list = raw.filter(u => !query || [u.id, u.username]
+    .some(v => v && String(v).toLowerCase().includes(query)));
+  if (state.nodeFilterBy === 'granted') {
+    list = list.filter(u => u.id === ownerId || (u.engines && u.engines.length > 0));
+  }
+  if (state.nodeSortBy === 'name') {
+    list.sort((a, b) => String(a.username || a.id).localeCompare(String(b.username || b.id), 'ru'));
+  } else {
+    list.sort(
+      (a, b) =>
+        Number(b.id === ownerId) - Number(a.id === ownerId) ||
+        (b.engines?.length || 0) - (a.engines?.length || 0) ||
+        String(a.username || a.id).localeCompare(String(b.username || b.id), 'ru')
+    );
+  }
+  return list;
 }
 
 function getFilteredSortedUsers() {
@@ -785,16 +847,24 @@ let desiredChartScrollKey = '';
 
 async function selectTab(id, { refresh = false } = {}) {
   state.tab = id;
-  state.panel = null;
   state.modal = null;
   lastChartScrollKey = '';
+  if (!id) {
+    state.panel = null;
+    draw();
+    scrollActiveTabIntoView();
+    return;
+  }
+  const cached = state.panels[id];
+  const panel = state.panel = cached ? { ...cached, id, error: '' } : { id };
   draw();
   scrollActiveTabIntoView();
-  if (!id) return;
-  const panel = state.panel = { id };
   try {
     const data = await accessApi({ action: 'get', id });
-    if (state.panel === panel) Object.assign(panel, data);
+    if (state.panel === panel) {
+      Object.assign(panel, data);
+      state.panels[id] = panel;
+    }
   } catch (error) {
     if (state.panel === panel) panel.error = error.message;
   }
@@ -811,6 +881,7 @@ async function selectTab(id, { refresh = false } = {}) {
         .then((res) => {
           if (state.panel === panel && res?.limitHistory) {
             panel.limitHistory = res.limitHistory;
+            state.panels[id] = panel;
             draw();
           }
         })
@@ -910,15 +981,22 @@ async function changeAccess(m, change) {
   draw();
   try {
     const result = await accessApi({ id: m.node.id, ...change });
+    const cached = state.managed.find(n => n.id === result.node.id);
+    if (cached && result.node) {
+      cached.name = result.node.name;
+      cached.delegated = result.node.delegated;
+      cached.defaultEngines = result.node.defaultEngines;
+    }
     if (change.action === 'rename' && state.authed) {
-      const cached = state.managed.find(n => n.id === result.node.id);
-      if (cached) cached.name = result.node.name;
       if (result.node.id === 'nd1') state.me.baseName = result.node.name;
       m.draftName = undefined;
       m.nameError = '';
       m.nameSaved = true;
     }
-    if (state.panel === m) Object.assign(m, result);
+    if (state.panel === m) {
+      Object.assign(m, result);
+      state.panels[result.node.id] = m;
+    }
     return true;
   } catch (err) {
     if (state.panel !== m) return;
@@ -933,6 +1011,136 @@ async function changeAccess(m, change) {
     m.busy = false;
     draw();
   }
+}
+
+function coreDefaultsModal(m) {
+  const w = Math.min(state.cols - 2, 58);
+  const inner = w - 6;
+  const h = Math.min(state.rows - 2, m.limitsEnabled ? 19 : 14);
+  const x = Math.floor((state.cols - w) / 2);
+  const y = Math.floor((state.rows - h) / 2);
+  const close = () => { state.modal = null; draw(); };
+  const save = async () => {
+    if (m.busy) return;
+    const mb = Number(m.quotaMb);
+    if (!Number.isFinite(mb) || mb < 10 || mb > 102400) {
+      m.error = 'квота должна быть от 10 до 102400 МБ';
+      draw();
+      return;
+    }
+    const cx = Number(m.codexMax);
+    const ag = Number(m.agyMax);
+    if (m.limitsEnabled && (!Number.isFinite(cx) || cx < 0 || cx > 1000000 || !Number.isFinite(ag) || ag < 0 || ag > 1000000)) {
+      m.error = 'максимум должен быть числом от 0 до 1000000';
+      draw();
+      return;
+    }
+    m.busy = true;
+    m.error = '';
+    draw();
+    try {
+      await saveCoreDefaults({
+        exec: Boolean(m.exec),
+        quotaMb: Math.round(mb),
+        limits: {
+          enabled: Boolean(m.limitsEnabled),
+          restrictModels: Boolean(m.restrictModels),
+          allowExpensive: !m.restrictModels,
+          codexMax: Math.round(Number.isFinite(cx) ? cx : 1900),
+          agyMax: Math.round(Number.isFinite(ag) ? ag : 1900),
+        },
+      });
+      if (state.modal === m) close();
+    } catch (err) {
+      m.error = err.message || 'ошибка сохранения';
+      m.busy = false;
+      draw();
+    }
+  };
+  const items = [
+    { id: 'cd-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'по умолчанию · CORE', color: PALETTE.muted },
+    modalCloseBtn('cd-close', w),
+    caption('cd-hint', 3, 2, inner, 'для новых пользователей', PALETTE.muted),
+  ];
+  const toggle = (id, row, label, enabled, fn) => items.push(
+    caption(id + '-lbl', 3, row, inner - 7, label, PALETTE.foreground),
+    action(id, w - 9, row, enabled ? '[вкл]' : '[выкл]', fn, {
+      label,
+      disabled: m.busy,
+      color: enabled ? PALETTE.positive : PALETTE.muted,
+    }),
+  );
+  toggle('cd-exec', 4, 'команды на ВМ · exec', m.exec, () => { m.exec = !m.exec; draw(); });
+  items.push(
+    caption('cd-quota-lbl', 3, 6, inner - 9, 'квота диска · МБ', PALETTE.foreground),
+    {
+      id: 'cd-quota',
+      type: 'input',
+      x: w - 11,
+      y: 6,
+      width: 8,
+      value: m.quotaMb,
+      label: 'квота диска в МБ',
+      disabled: m.busy,
+      onInput: v => { m.quotaMb = v; m.error = ''; },
+      onSubmit: save,
+    },
+  );
+  toggle('cd-lim-en', 8, 'личные лимиты', m.limitsEnabled, () => { m.limitsEnabled = !m.limitsEnabled; draw(); });
+  toggle('cd-lim-mod', 10, 'дорогие модели', !m.restrictModels, () => { m.restrictModels = !m.restrictModels; draw(); });
+  if (m.limitsEnabled && h >= 18) {
+    items.push(
+      caption('cd-max-lbl', 3, 12, inner, 'максимум за неделю', PALETTE.muted),
+      caption('cd-cx-lbl', 3, 13, inner - 9, 'codex', PALETTE.foreground),
+      {
+        id: 'cd-lim-cx',
+        type: 'input',
+        x: w - 11,
+        y: 13,
+        width: 8,
+        value: m.codexMax,
+        label: 'недельный максимум codex',
+        disabled: m.busy,
+        onInput: v => { m.codexMax = v; m.error = ''; },
+        onSubmit: save,
+      },
+      caption('cd-ag-lbl', 3, 15, inner - 9, 'agy', PALETTE.foreground),
+      {
+        id: 'cd-lim-ag',
+        type: 'input',
+        x: w - 11,
+        y: 15,
+        width: 8,
+        value: m.agyMax,
+        label: 'недельный максимум agy',
+        disabled: m.busy,
+        onInput: v => { m.agyMax = v; m.error = ''; },
+        onSubmit: save,
+      },
+    );
+  }
+  if (m.error) {
+    items.push(caption('cd-err', 3, h - 2, inner, m.error, PALETTE.amber));
+  }
+  items.push(...modalFooterPair(
+    w,
+    h,
+    { id: 'cd-cancel', text: '[отмена]', onActivate: close },
+    { id: 'cd-save', text: m.busy ? '[сохранение…]' : '[сохранить]', color: PALETTE.positive, disabled: m.busy, onActivate: save },
+    'cd-act-dot'
+  ));
+  return {
+    id: 'modal-overlay',
+    type: 'overlay',
+    scrimTopRows: 0,
+    x,
+    y,
+    width: w,
+    height: h,
+    label: 'настройки по умолчанию CORE',
+    onDismiss: close,
+    items,
+  };
 }
 
 function nodeOwnersModal(m) {
@@ -1035,6 +1243,7 @@ function buildModalOverlay() {
   if (!m) return null;
 
   if (m.kind === 'user-note' && m.user) return userNoteModal(m);
+  if (m.kind === 'core-defaults') return coreDefaultsModal(m);
   if (m.kind === 'limit') return limitModal(m);
   if (m.kind === 'node-owners') return nodeOwnersModal(m);
   if (m.kind === 'nodes') return nodeModal(m);
@@ -1381,6 +1590,8 @@ function buildModalOverlay() {
 
 const filters = { all: 'все', allowed: 'с доступом', admin: 'админы', exec: 'exec', limited: 'с лимитами' };
 const sorts = { active: 'активность', tokens: 'токены', rights: 'права' };
+const nodeFilters = { all: 'все', granted: 'с доступом' };
+const nodeSorts = { access: 'доступ', name: 'имя' };
 
 function openUser(user) {
   state.modal = { kind: 'user-detail', user, tab: 'profile', note: user.note || '' };
@@ -1392,8 +1603,34 @@ function openUserNote(user) {
   draw();
 }
 
+function openCoreDefaults() {
+  const d = state.coreDefaults || {};
+  const lim = d.limits || {};
+  state.modal = {
+    kind: 'core-defaults',
+    exec: Boolean(d.exec),
+    quotaMb: String(d.quotaMb ?? 2048),
+    limitsEnabled: Boolean(lim.enabled),
+    restrictModels:
+      lim.restrictModels !== undefined
+        ? Boolean(lim.restrictModels)
+        : Boolean(lim.enabled && !lim.allowExpensive),
+    codexMax: String(lim.codexMax ?? 1900),
+    agyMax: String(lim.agyMax ?? 1900),
+    busy: false,
+    error: '',
+  };
+  draw();
+}
+
 function addContact() {
-  state.modal = { kind: 'add-user', id: '', note: '', admin: false, exec: false };
+  state.modal = {
+    kind: 'add-user',
+    id: '',
+    note: '',
+    admin: false,
+    exec: Boolean(state.coreDefaults?.exec),
+  };
   draw();
   setTimeout(() => frame.focus('au-id'), 0);
 }
@@ -1454,13 +1691,13 @@ function tableColumns(cols) {
   const gap = 2;
   const fields = [
     ['user', 'контакт', 18, 0],
-    ['id', 'ID', 10, 6],
+    ['id', 'ID', 10, 2],
     ...Object.entries(rights).map(([id, r]) => [id, r.title, textWidth(r.title), id === 'allow' ? 1 : 4, 'center']),
     ['limit', 'лимит', 6, 8, 'right'],
     ['chat', 'чаты', 4, 5, 'right'],
     ['msg', 'сообщ.', 6, 5, 'right'],
-    ['tok', 'токены', 6, 2, 'right'],
-    ['act', 'активность', 14, 3, 'right'],
+    ['tok', 'токены', 6, 3, 'right'],
+    ['act', 'активность', 14, 4, 'right'],
   ];
   let shown;
   let room;
@@ -1478,9 +1715,56 @@ function tableColumns(cols) {
   });
 }
 
-function buildUserTable(items, headerY, bottom) {
-  const cols = tableColumns(state.cols);
-  const users = getFilteredSortedUsers();
+function nodeTableColumns(cols, engines) {
+  const gap = 2;
+  const coreCols = tableColumns(cols);
+  const shared = coreCols.filter(c => c.key === 'user' || c.key === 'id').map(c => ({ ...c }));
+  const firstRightCore = coreCols.find(c => c.key !== 'user' && c.key !== 'id');
+  const tight = cols < 44;
+  const engGap = tight ? 1 : 2;
+  const engSpecs = engines.map(engine => {
+    const title = tight && engine === 'codex' ? 'cdx' : engine;
+    const width = Math.max(3, textWidth(title));
+    return { key: 'eng:' + engine, engine, title, width, align: 'center' };
+  });
+  const totalEngW = engSpecs.reduce((s, c) => s + c.width, 0) + Math.max(0, engSpecs.length - 1) * engGap;
+  let rightX = firstRightCore ? firstRightCore.x : (shared.at(-1).x + shared.at(-1).width + gap);
+  const overflow = rightX + totalEngW - (cols - 2);
+  if (overflow > 0) {
+    const shrink = Math.min(overflow, Math.max(0, shared[0].width - 10));
+    shared[0].width -= shrink;
+    for (let i = 1; i < shared.length; i++) shared[i].x -= shrink;
+    rightX -= shrink;
+  }
+  const result = [...shared];
+  let x = rightX;
+  for (const spec of engSpecs) {
+    result.push({ ...spec, x });
+    x += spec.width + engGap;
+  }
+  if (!engSpecs.length) {
+    const statusW = Math.max(6, cols - 2 - rightX);
+    result.push({ key: 'node-status', title: 'статус', width: statusW, x: rightX, align: 'left' });
+  } else {
+    const statusX = x - engGap + gap;
+    const statusW = cols - 2 - statusX;
+    if (statusW >= 10) {
+      result.push({ key: 'node-status', title: 'статус', width: statusW, x: statusX, align: 'left' });
+    }
+  }
+  return result;
+}
+
+function buildUserTable(items, headerY, bottom, { isCore = true, panel = null } = {}) {
+  const isAdmin = Boolean(state.me?.admin);
+  const node = !isCore ? panel?.node : null;
+  const panelUsers = Array.isArray(panel?.users) ? panel.users : [];
+  const panelUserMap = new Map(panelUsers.map(u => [u.id, u]));
+  const engines = node
+    ? ['codex', 'agy'].filter(e => node.engines.includes(e) || panelUsers.some(u => u.engines.includes(e)))
+    : [];
+  const cols = isCore ? tableColumns(state.cols) : nodeTableColumns(state.cols, engines);
+  const users = isAdmin ? getFilteredSortedUsers() : getFilteredSortedNodeUsers(panel);
   const rows = [];
   const align = (c, text) => {
     const spare = Math.max(0, c.width - textWidth(text));
@@ -1492,9 +1776,15 @@ function buildUserTable(items, headerY, bottom) {
   }
   const stride = 2;
   const sepW = Math.max(1, state.cols - 4);
+  const nodeWaitingMsg = !isCore && !node ? (panel?.error || (state.tab ? 'загрузка…' : 'нет нод в управлении')) : '';
+  const nodeWaitingColor = panel?.error ? PALETTE.amber : PALETTE.muted;
+
   users.forEach((u, index) => {
     const y = index * stride;
     const usage = u.usage || {};
+    const nodeUser = !isCore ? panelUserMap.get(u.id) : null;
+    const isNodeOwner = Boolean(node && u.id === node.owner);
+    const isAllowed = isAdmin ? Boolean(u.allowed) : true;
     const fields = {
       id: u.username ? u.id : '—',
       limit: u.limits?.enabled ? (u.limitsUsage?.weekly?.usedPercent ?? 0) + '%' : u.limits?.restrictModels ? 'модели' : '—',
@@ -1505,19 +1795,43 @@ function buildUserTable(items, headerY, bottom) {
       const x = c.x - 1;
       if (c.key === 'user') {
         const name = u.username || u.id;
-        const tag = state.me?.owner === u.id ? ' · я' : '';
-        const note = userNote(u);
-        const noteSlot = note ? 4 : 0;
-        const btnText = '[' + fitText(name + tag, Math.max(4, c.width - 2 - noteSlot), true) + ']';
-        rows.push(action('u-open-' + u.id, x, y, btnText,
-          () => openUser(u), { label: 'открыть профиль ' + name, color: u.allowed ? PALETTE.positive : PALETTE.muted }));
-        if (note) {
-          rows.push(action('u-note-' + u.id, x + textWidth(btnText) + 1, y, '[?]',
-            () => openUserNote(u), { label: 'заметка ' + name, color: PALETTE.muted }));
+        if (isAdmin) {
+          const tag = state.me?.owner === u.id ? ' · я' : '';
+          const note = userNote(u);
+          const noteSlot = note ? 4 : 0;
+          const btnText = '[' + fitText(name + tag, Math.max(4, c.width - 2 - noteSlot), true) + ']';
+          rows.push(action('u-open-' + u.id, x, y, btnText,
+            () => openUser(u), { label: 'открыть профиль ' + name, color: u.allowed ? PALETTE.positive : PALETTE.muted }));
+          if (note) {
+            rows.push(action('u-note-' + u.id, x + textWidth(btnText) + 1, y, '[?]',
+              () => openUserNote(u), { label: 'заметка ' + name, color: PALETTE.muted }));
+          }
+        } else {
+          const tag = isNodeOwner ? '★ ' : '';
+          rows.push(caption('contact-' + u.id, x, y, c.width, tag + name, PALETTE.foreground));
         }
-      } else if (rights[c.key]) {
+      } else if (c.key === 'id') {
+        const value = fields.id;
+        rows.push(caption('u-id-' + u.id, x, y, c.width, value, value === '—' ? PALETTE.dim : PALETTE.muted));
+      } else if (isCore && rights[c.key]) {
         rows.push(rightButton(u, c.key, x + align(c, '[●]'), y));
-      } else {
+      } else if (!isCore && c.engine) {
+        const on = Boolean(nodeUser?.engines?.includes(c.engine));
+        rows.push(action('grant-' + c.engine + '-' + u.id, x + align(c, '[●]'), y, on ? '[●]' : '[○]',
+          () => changeAccess(panel, { action: 'grant', target: u.id, engine: c.engine, enabled: !on }), {
+            label: (u.username || u.id) + ' · ' + c.engine + (on ? ' · вкл' : ' · выкл'),
+            disabled: !isAllowed || isNodeOwner || panel.busy || (!on && !node.engines.includes(c.engine)),
+            color: on ? PALETTE.positive : PALETTE.muted,
+          }));
+      } else if (!isCore && c.key === 'node-status') {
+        if (nodeWaitingMsg) {
+          if (index === 0) rows.push(caption('node-tbl-status', x, y, c.width, nodeWaitingMsg, nodeWaitingColor));
+        } else if (isNodeOwner) {
+          rows.push(caption('u-nst-' + u.id, x, y, c.width, '★ владелец', PALETTE.muted));
+        } else if (!isAllowed) {
+          rows.push(caption('u-nst-' + u.id, x, y, c.width, 'нет доступа', PALETTE.dim));
+        }
+      } else if (isCore) {
         const value = fields[c.key];
         const dx = align(c, value);
         const tone = !value || value === '0' || value === '—' ? PALETTE.dim
@@ -1539,7 +1853,8 @@ function buildUserTable(items, headerY, bottom) {
     }
   });
   if (!users.length) {
-    rows.push(caption('u-empty', 1, 0, sepW, state.loading ? 'загрузка…' : 'ничего не найдено'));
+    const emptyMsg = nodeWaitingMsg || (state.loading ? 'загрузка…' : 'ничего не найдено');
+    rows.push(caption('u-empty', 1, 0, sepW, emptyMsg, nodeWaitingMsg ? nodeWaitingColor : PALETTE.muted));
   }
   const scrollH = Math.max(1, bottom - (headerY + 2));
   items.push({
@@ -1550,86 +1865,10 @@ function buildUserTable(items, headerY, bottom) {
     width: state.cols - 1,
     height: scrollH,
     contentRows: Math.max(1, users.length ? users.length * stride - 1 : 1),
-    label: 'пользователи',
+    label: isCore ? 'пользователи' : 'доступ к движкам',
     items: rows,
   });
   return users.length;
-}
-
-function buildNodeUsersTable(items, panel, boxTopY, bottom) {
-  const { cols } = state;
-  const inner = Math.max(8, cols - 4);
-  if (!panel?.node) {
-    items.push(caption('node-tbl-status', 2, boxTopY + 1, inner,
-      panel?.error || (state.tab ? 'загрузка…' : 'нет нод в управлении'),
-      panel?.error ? PALETTE.amber : PALETTE.muted));
-    return;
-  }
-  const { node, users } = panel;
-  const engines = ['codex', 'agy'].filter(e => node.engines.includes(e) || users.some(u => u.engines.includes(e)));
-  const engPos = engines.map((_, i) => cols - 5 - (engines.length - 1 - i) * 6);
-  const engStart = engines.length ? engPos[0] : cols - 2;
-  const showIdCol = cols >= 56;
-  const idX = Math.min(34, Math.max(22, Math.floor((engStart - 2) * 0.55)));
-  const headerY = boxTopY + 1;
-  items.push(caption('na-th-name', 2, headerY, Math.max(7, (showIdCol ? idX : engStart) - 4), 'аккаунт'));
-  if (showIdCol) items.push(caption('na-th-id', idX, headerY, Math.min(12, engStart - idX - 2), 'ID'));
-  engines.forEach((engine, i) => {
-    items.push(caption('na-th-' + engine, engPos[i], headerY, 3, engine === 'codex' ? 'cdx' : 'agy'));
-  });
-
-  const rows = [];
-  const stride = 2;
-  const sepW = Math.max(1, cols - 4);
-  users.forEach((user, index) => {
-    const y = index * stride;
-    const owner = user.id === node.owner;
-    const rawName = showIdCol
-      ? (user.username || user.id)
-      : (user.username ? user.username + ' · ' + user.id : user.id);
-    const nameW = Math.max(6, (showIdCol ? idX : engStart) - 4);
-    rows.push(caption('contact-' + user.id, 1, y, nameW, (owner ? '★ ' : '') + rawName, PALETTE.foreground));
-    if (showIdCol) {
-      rows.push(caption('contact-id-' + user.id, idX - 1, y, Math.min(12, engStart - idX - 2),
-        user.username ? user.id : '—', user.username ? PALETTE.muted : PALETTE.dim));
-    }
-    engines.forEach((engine, i) => {
-      const on = user.engines.includes(engine);
-      rows.push(action('grant-' + engine + '-' + user.id, engPos[i] - 1, y, on ? '[●]' : '[○]',
-        () => changeAccess(panel, { action: 'grant', target: user.id, engine, enabled: !on }), {
-          label: rawName + ' · ' + engine + (on ? ' · вкл' : ' · выкл'),
-          disabled: owner || panel.busy || (!on && !node.engines.includes(engine)),
-          color: on ? PALETTE.positive : PALETTE.muted,
-        }));
-    });
-    if (index < users.length - 1) {
-      rows.push({
-        id: 'na-sep-' + user.id,
-        type: 'text',
-        x: 1,
-        y: y + 1,
-        width: sepW,
-        text: '┄'.repeat(sepW),
-        color: PALETTE.line,
-        alpha: 0.75,
-      });
-    }
-  });
-  if (!users.length) {
-    rows.push(caption('na-empty', 1, 0, sepW, 'нет аккаунтов с доступом'));
-  }
-  const scrollH = Math.max(1, bottom - (headerY + 2));
-  items.push({
-    id: 'access-rows',
-    type: 'scroll',
-    x: 1,
-    y: headerY + 2,
-    width: cols - 1,
-    height: scrollH,
-    contentRows: Math.max(1, users.length ? users.length * stride - 1 : 1),
-    label: 'доступ к движкам',
-    items: rows,
-  });
 }
 
 function updateList(change) {
@@ -2157,7 +2396,31 @@ function buildSettingsIsland(items, x, y, w, h, refresh, plotRows = 5) {
       );
     }
     items.push({ id: 'cfg-core-nodes', type: 'rich', x: ix, y: y + 3, width: inner, runs });
-    items.push(caption('cfg-core-hint', ix, y + 4, inner, 'доступ к движкам настраивается во вкладках нод', PALETTE.muted));
+    const d = state.coreDefaults || {};
+    const dLim = d.limits || {};
+    const quotaMb = Number(d.quotaMb ?? 2048);
+    const quotaText = quotaMb >= 1024 && quotaMb % 1024 === 0 ? `${quotaMb / 1024} ГБ` : `${quotaMb} МБ`;
+    const defParts = [
+      d.exec ? 'exec вкл' : 'exec выкл',
+      quotaText,
+      dLim.enabled ? 'лимиты вкл' : 'без лимитов',
+    ];
+    if (dLim.restrictModels) defParts.push('без дорогих');
+    items.push({
+      id: 'cfg-core-defaults-summary',
+      type: 'rich',
+      x: ix,
+      y: y + 4,
+      width: inner,
+      runs: [
+        { text: 'по умолч.: ', color: PALETTE.muted },
+        { text: fitText(defParts.join(' · '), Math.max(4, inner - 11), true), color: PALETTE.foreground },
+      ],
+    });
+    const defBtnText = w < 36 ? '[по умолчанию]' : '[настройки по умолчанию]';
+    items.push(action('cfg-core-defaults', ix, y + 5, defBtnText, openCoreDefaults, {
+      label: 'настройки пользователя по умолчанию',
+    }));
     return;
   }
 
@@ -2278,17 +2541,40 @@ function buildSettingsIsland(items, x, y, w, h, refresh, plotRows = 5) {
     items.push(caption('cfg-no-eng', ix, settingsY + 1, inner, 'нет активных движков', PALETTE.muted));
   }
 
+  if (node.engines?.length) {
+    const tight = w < 46;
+    const defLabel = tight ? 'умолч.' : 'по умолч.';
+    const defLabelW = textWidth(defLabel);
+    items.push(caption('cfg-def-lbl', ix, settingsY + 2, defLabelW, defLabel, PALETTE.muted));
+    let dx = ix + defLabelW + (tight ? 1 : 2);
+    const defs = Array.isArray(node.defaultEngines) ? node.defaultEngines : [];
+    for (const engine of node.engines) {
+      const on = defs.includes(engine);
+      const engLabel = tight && engine === 'codex' ? 'cdx' : engine;
+      const btnText = (on ? '[● ' : '[○ ') + engLabel + ']';
+      const btnW = textWidth(btnText);
+      if (dx + btnW > x + w - 2) break;
+      items.push(action('default-grant-' + engine, dx, settingsY + 2, btnText,
+        () => changeAccess(m, { action: 'default-grant', engine, enabled: !on }), {
+          color: on ? PALETTE.positive : PALETTE.muted,
+          disabled: m.busy,
+          label: 'по умолчанию · ' + engine + (on ? ' · вкл' : ' · выкл'),
+        }));
+      dx += btnW + (tight ? 1 : 2);
+    }
+  }
+
   if (m.nameError) {
-    items.push(caption('cfg-hint', ix, settingsY + 2, inner, m.nameError, PALETTE.amber));
+    items.push(caption('cfg-hint', ix, settingsY + 3, inner, m.nameError, PALETTE.amber));
   } else if (m.nameSaved) {
-    items.push(caption('cfg-hint', ix, settingsY + 2, inner, node.name ? 'имя сохранено' : 'имя сброшено', PALETTE.positive));
+    items.push(caption('cfg-hint', ix, settingsY + 3, inner, node.name ? 'имя сохранено' : 'имя сброшено', PALETTE.positive));
   } else {
     const hint = node.upgrade ? 'для гостей обнови docker'
       : node.ownerOnly ? 'гостям нужен bubblewrap'
       : !node.online ? 'нода не в сети'
       : node.delegated ? 'доступом управляют владелец и админы'
       : 'только владелец меняет доступ';
-    items.push(caption('cfg-hint', ix, settingsY + 2, inner, hint, node.ownerOnly || node.upgrade ? PALETTE.amber : PALETTE.muted));
+    items.push(caption('cfg-hint', ix, settingsY + 3, inner, hint, node.ownerOnly || node.upgrade ? PALETTE.amber : PALETTE.muted));
   }
 }
 
@@ -2427,7 +2713,7 @@ function buildMainItems() {
   const plotRows = rows >= 32 ? 5 : 3;
   const nodeDivRel = plotRows + 2;
   const coreIslandH = 7;
-  const nodeIslandH = nodeDivRel + 5;
+  const nodeIslandH = nodeDivRel + 6;
   const islandH = showNodeChart ? nodeIslandH : coreIslandH;
   const divRel = showNodeChart ? nodeDivRel : 2;
   const refresh = action('btn-ref', 0, 0, cols < 40 ? '[↻]' : '[обновить]', () => loadUsers(true), {
@@ -2460,8 +2746,8 @@ function buildMainItems() {
   const bottom = rows - 2;
   const narrowToolbar = cols < 64;
   const div1 = narrowToolbar ? 3 : 2;
-  const headerY = isCore ? boxTopY + div1 + 1 : boxTopY + 1;
-  const dividers = isCore ? [div1, div1 + 2] : state.panel?.node ? [2] : [];
+  const headerY = boxTopY + div1 + 1;
+  const dividers = [div1, div1 + 2];
 
   items.push({
     id: 'box-main',
@@ -2476,29 +2762,33 @@ function buildMainItems() {
 
   buildChromeTabs(items, tabTopY, boxTopY);
 
-  if (isCore) {
-    const menuStart = rightActions(items, cols - 2, boxTopY + (narrowToolbar ? 2 : 1), [
-      listMenu('btn-filter', 'filterBy', filters, cols < 36 && state.filterBy === 'allowed' ? 'доступ' : filters[state.filterBy]),
-      listMenu('btn-sort', 'sortBy', sorts, (cols < 72 ? '' : 'сортировка: ') + sorts[state.sortBy]),
-    ]);
-    const searchMaxW = (narrowToolbar ? cols - 2 : menuStart - 2) - 8;
-    const searchWidth = Math.max(8, Math.min(32, searchMaxW));
-    items.push(caption('search-label', 2, boxTopY + 1, 5, 'поиск'));
-    items.push({
-      id: 'user-search',
-      type: 'input',
-      x: 8,
-      y: boxTopY + 1,
-      width: searchWidth,
-      value: state.search,
-      label: 'поиск по имени, ID и заметке',
-      placeholder: fitText('имя, ID или заметка', searchWidth),
-      onInput: search => updateList({ search }),
-    });
-    buildUserTable(items, headerY, bottom);
-  } else {
-    buildNodeUsersTable(items, state.panel, boxTopY, bottom);
-  }
+  const isAdmin = Boolean(state.me.admin);
+  const fKey = isAdmin ? 'filterBy' : 'nodeFilterBy';
+  const fLabels = isAdmin ? filters : nodeFilters;
+  const sKey = isAdmin ? 'sortBy' : 'nodeSortBy';
+  const sLabels = isAdmin ? sorts : nodeSorts;
+  const curFilter = state[fKey];
+  const curSort = state[sKey];
+  const filterText = cols < 36 && (curFilter === 'allowed' || curFilter === 'granted') ? 'доступ' : fLabels[curFilter];
+  const menuStart = rightActions(items, cols - 2, boxTopY + (narrowToolbar ? 2 : 1), [
+    listMenu('btn-filter', fKey, fLabels, filterText),
+    listMenu('btn-sort', sKey, sLabels, (cols < 72 ? '' : 'сортировка: ') + sLabels[curSort]),
+  ]);
+  const searchMaxW = (narrowToolbar ? cols - 2 : menuStart - 2) - 8;
+  const searchWidth = Math.max(8, Math.min(32, searchMaxW));
+  items.push(caption('search-label', 2, boxTopY + 1, 5, 'поиск'));
+  items.push({
+    id: 'user-search',
+    type: 'input',
+    x: 8,
+    y: boxTopY + 1,
+    width: searchWidth,
+    value: state.search,
+    label: isAdmin ? 'поиск по имени, ID и заметке' : 'поиск по имени и ID',
+    placeholder: fitText(isAdmin ? 'имя, ID или заметка' : 'имя или ID', searchWidth),
+    onInput: search => updateList({ search }),
+  });
+  buildUserTable(items, headerY, bottom, { isCore, panel: state.panel });
 
   buildFooterBar(items, true);
   const overlay = buildModalOverlay();
