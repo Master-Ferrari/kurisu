@@ -1342,7 +1342,7 @@ const LOCAL_PLUGIN_FIELDS = {
   id: { type: "string", description: "Plugin slug id (2..40 chars: a-z, 0-9, -, _)." },
   name: { type: "string", description: "Display name (lowercase; proper nouns Amadeus and Kurisu allowed, no parentheses or brackets)." },
   description: { type: "string", maxLength: 2000, description: "Plain text for the plugin browser. Lowercase (Amadeus and Kurisu allowed), no brackets. Omit on updates to keep the description." },
-  icon: { type: "string", maxLength: 98304, description: "Optional cover icon as data:image/(png|jpeg|webp);base64,... (max 96 KB)." },
+  icon: { type: "string", maxLength: 98304, description: "Plugin cover thumbnail as data:image/(png|jpeg|webp);base64,... (max 96 KB; target 640x320 WebP, 2:1 aspect, central motif, no text). By default, every new plugin should generate its own thumbnail via imagegen (or a suitable programmatic fallback if unavailable) and include it in the manifest (// @amadeus icon ...) or pass it here." },
   enabled: { type: "boolean", description: "Whether the plugin is active after applying (default true)." },
 };
 
@@ -1350,7 +1350,7 @@ const PLUGIN_TOOLS = [
   {
     name: "read_plugin_guide",
     description:
-      "Read the official FrameMono & Amadeus UI web wiki (public/framemono-guide.html) together with the Amadeus client plugin API (manifest permissions/requirements/icons, window.Amadeus hooks, DB/MCP/WebView/native) and publication rules. Always study this wiki before creating, testing, or publishing a client plugin and follow its principles wherever possible.",
+      "Read the official FrameMono & Amadeus UI web wiki (public/framemono-guide.html) together with the Amadeus client plugin API (manifest permissions/requirements/thumbnails, window.Amadeus hooks, DB/MCP/WebView/native) and publication rules. Always study this wiki before creating, testing, or publishing a client plugin and follow its principles wherever possible.",
     annotations: { readOnlyHint: true, openWorldHint: false },
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
@@ -1370,7 +1370,7 @@ const PLUGIN_TOOLS = [
   {
     name: "apply_plugin",
     description:
-      "Install and immediately apply a JS client plugin on the user's current Amadeus client device (pass code + id + name to live-test new/modified JS code, or pass only id to install from the shared catalog).",
+      "Install and immediately apply a JS client plugin on the user's current Amadeus client device (pass code + id + name to live-test new/modified JS code, or pass only id to install from the shared catalog). By default, new plugins should generate a 640x320 WebP thumbnail via imagegen (or a suitable programmatic fallback if unavailable) and include it in the manifest (// @amadeus icon data:image/webp;base64,...) or icon param.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: "object",
@@ -1378,17 +1378,17 @@ const PLUGIN_TOOLS = [
       additionalProperties: false,
       properties: {
         ...LOCAL_PLUGIN_FIELDS,
-        code: { type: "string", description: "Full ES module JS code. Omit to install an existing plugin by id from the catalog." },
+        code: { type: "string", description: "Full ES module JS code (with @amadeus manifest directives at top, including // @amadeus icon ... for new plugins unless passed via icon). Omit to install an existing plugin by id from the catalog." },
       },
     },
   },
   {
     name: "install_local_plugin",
-    description: "Install or replace a JS plugin on the initiating Amadeus device for local testing. Never publishes it. Use a fresh id for a separate local draft. Requires an active client.",
+    description: "Install or replace a JS plugin on the initiating Amadeus device for local testing. Never publishes it. Use a fresh id for a separate local draft. Requires an active client. By default, new plugins should generate a 640x320 WebP thumbnail via imagegen (or a suitable programmatic fallback if unavailable) and include it in the manifest (// @amadeus icon data:image/webp;base64,...) or icon param.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: "object", required: ["id", "code"], additionalProperties: false,
-      properties: { ...LOCAL_PLUGIN_FIELDS, code: { type: "string", description: "Full ES module JS code." } },
+      properties: { ...LOCAL_PLUGIN_FIELDS, code: { type: "string", description: "Full ES module JS code (with @amadeus manifest directives at top, including // @amadeus icon ... for new plugins unless passed via icon)." } },
     },
   },
   {
@@ -1404,8 +1404,8 @@ const PLUGIN_TOOLS = [
         id: { type: "string", description: "Plugin slug id (2..40 chars: a-z, 0-9, -, _)." },
         name: { type: "string", description: "Display name (lowercase; proper nouns Amadeus and Kurisu allowed, no parentheses or brackets)." },
         description: { type: "string", maxLength: 2000, description: "Plain text for the plugin browser. Explain what the plugin does and how to use it. Lowercase (Amadeus and Kurisu allowed), no brackets. Omit on updates to keep the description." },
-        icon: { type: "string", maxLength: 98304, description: "Optional cover icon as data:image/(png|jpeg|webp);base64,... (max 96 KB). Omit on updates to keep existing icon, or pass empty string to reset." },
-        code: { type: "string", description: "Full ES module JS code (with @amadeus manifest directives at top)." },
+        icon: { type: "string", maxLength: 98304, description: "Plugin cover thumbnail as data:image/(png|jpeg|webp);base64,... (max 96 KB; target 640x320 WebP, 2:1 aspect, central motif, no text). By default, new plugins should include a generated thumbnail (via imagegen or a suitable programmatic fallback if unavailable) in the manifest (// @amadeus icon ...) or here. Omit on updates to keep existing icon, or pass empty string to reset." },
+        code: { type: "string", description: "Full ES module JS code (with @amadeus manifest directives at top, including // @amadeus icon ... for new plugins unless passed via icon)." },
         apply: { type: "boolean", description: "Also apply the published version on the user's current client device (default true)." },
       },
     },
