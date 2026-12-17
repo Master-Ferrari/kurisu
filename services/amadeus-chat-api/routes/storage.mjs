@@ -2,6 +2,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 
+import { resolveSandboxHostPath } from "../sandbox.mjs";
 import { createVmDirectory, listVmDirectories } from "../vm-browser.mjs";
 import { readJsonBody, readRawBody, sendJson } from "./helpers.mjs";
 
@@ -94,7 +95,21 @@ export async function handleStorageAndMediaRoutes({
     const rawPath = urlObj.searchParams.get("path") || "";
     const sessionKey = urlObj.searchParams.get("sessionKey") || "";
     const deviceId = urlObj.searchParams.get("deviceId") || "";
-    const reg = !deviceId && mediaStore.registerFile(owner, agentId, rawPath);
+    const effectiveSessionKey = sessionKey || urlObj.searchParams.get("key") || "";
+    const cloudSessionWs = effectiveSessionKey
+      ? db?.getSession?.(effectiveSessionKey, owner)?.workspace || null
+      : null;
+    const isAdmin = Boolean(adminService?.isAdmin?.(owner) ?? agentId === "admin");
+    const cloudPath = !deviceId
+      ? resolveSandboxHostPath({
+          owner,
+          rawPath,
+          sessionWorkspace: cloudSessionWs,
+          userBase: vmOpts?.userBase,
+          isAdmin,
+        })
+      : "";
+    const reg = !deviceId && cloudPath && mediaStore.registerFile(owner, agentId, cloudPath);
     if (reg) {
       const entry = mediaStore.getForOwner(reg.token, owner);
       if (!entry) {
@@ -105,7 +120,12 @@ export async function handleStorageAndMediaRoutes({
         sendJson(res, 413, { error: "Файл слишком большой для предпросмотра (> 512 КБ)" });
         return true;
       }
-      const content = await fsp.readFile(entry.realPath, "utf8");
+      const buf = await fsp.readFile(entry.realPath);
+      if (buf.subarray(0, 1024).includes(0)) {
+        sendJson(res, 415, { error: "Бинарный файл — предпросмотр текста недоступен" });
+        return true;
+      }
+      const content = buf.toString("utf8");
       sendJson(res, 200, {
         ok: true,
         source: "cloud",

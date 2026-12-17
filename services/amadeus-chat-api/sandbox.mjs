@@ -111,6 +111,49 @@ export function hostPath(mounts, file) {
   return mount ? path.join(mount.host, path.relative(mount.guest, file)) : file;
 }
 
+// Resolve a guest sandbox path (/repo/..., /files/..., /project-N/...) to a real host path
+// within the owner's sandbox mounts. Non-guest paths are returned unchanged.
+export function resolveSandboxHostPath({
+  owner,
+  rawPath,
+  sessionWorkspace = null,
+  userBase = DEFAULT_USER_BASE,
+  isAdmin = false,
+} = {}) {
+  const file = String(rawPath || "").trim();
+  if (!file || !path.isAbsolute(file)) return file;
+  const isGuestPath =
+    file === "/repo" ||
+    file.startsWith("/repo/") ||
+    file === "/files" ||
+    file.startsWith("/files/") ||
+    /^\/project-\d+(?:\/|$)/.test(file);
+  if (!isGuestPath) return file;
+  const ownerStr = String(owner || "").trim();
+  if (!ownerStr) return null;
+  const ownerRoot = path.join(userBase || DEFAULT_USER_BASE, ownerStr);
+  const extraBindDirs = [];
+  if (isAdmin && sessionWorkspace) {
+    const vmItem = workspaceItems(sessionWorkspace).find((i) => i.mode === "vm");
+    if (vmItem && typeof vmItem.absPath === "string" && vmItem.absPath) {
+      const candidate = path.resolve(vmItem.absPath);
+      if (fs.existsSync(candidate) && !isSubpathOrSame(ownerRoot, candidate)) {
+        extraBindDirs.push(candidate);
+      }
+    }
+  }
+  const mounts = repoMounts(ownerRoot, extraBindDirs);
+  const resolved = hostFilePath(mounts, file, true);
+  if (resolved) return resolved;
+  // Fallback to owner's personal storage if session workspace changed after the link was created.
+  if (file.startsWith("/repo/") || file.startsWith("/files/")) {
+    const guest = file.startsWith("/files/") ? "/files" : "/repo";
+    const fallback = hostFilePath([{ host: ownerRoot, guest }], file, true);
+    if (fallback) return fallback;
+  }
+  return null;
+}
+
 // A file consumed by the server must still resolve inside its guest mount.
 export function hostFilePath(mounts, file, mountedOnly = false) {
   if (!mounts?.length || !path.isAbsolute(file)) return file;

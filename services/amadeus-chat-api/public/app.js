@@ -8895,7 +8895,7 @@ async function openMarkdownArtifactByPath(absPath, label = '', ownerDevice = '')
     kind: 'artifact-md',
     title: label || baseName,
     name: baseName,
-    localPath: cleanP,
+    localPath: '',
     source: 'cloud',
     url: '',
     downloadUrl: '',
@@ -8907,7 +8907,11 @@ async function openMarkdownArtifactByPath(absPath, label = '', ownerDevice = '')
   draw();
   try {
     const absolute = /^(?:[a-z]:[\\/]|\/)/i.test(cleanP);
-    const personal = cleanP.includes('/user-repos/') || cleanP.startsWith('/repo/');
+    const personal =
+      cleanP.includes('/user-repos/') ||
+      cleanP.startsWith('/repo/') ||
+      cleanP.startsWith('/files/') ||
+      /^\/project-\d+\//.test(cleanP);
     if (absolute && !personal) {
       const roots = ownerRoots(state.me?.devices, state.pcMount, getNative());
       modal.sources = roots.map(root => ({
@@ -8923,6 +8927,7 @@ async function openMarkdownArtifactByPath(absPath, label = '', ownerDevice = '')
     if (ownerDevice) {
       modal.ownerDevice = ownerDevice;
       modal.source = 'pc';
+      modal.localPath = cleanP;
       const image = /\.(png|gif|jpe?g|webp|bmp|avif)$/i.test(baseName);
       const video = /\.(mp4|mov|webm|m4v)$/i.test(baseName);
       if (image || video) {
@@ -8950,7 +8955,7 @@ async function openMarkdownArtifactByPath(absPath, label = '', ownerDevice = '')
     const data = await api(`/app/api/artifact-text?path=${encodeURIComponent(cleanP)}${sk}`);
     modal.name = data.name || modal.name;
     modal.source = data.source || 'cloud';
-    if (data.localPath) modal.localPath = data.localPath;
+    modal.localPath = data.source === 'pc' && data.localPath ? data.localPath : '';
     modal.url = data.url || '';
     modal.downloadUrl = data.downloadUrl || '';
     modal.content = data.content || '';

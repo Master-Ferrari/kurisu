@@ -2513,7 +2513,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       });
       bx += textWidth(cpTxt) + 2;
     }
-    if (m.localPath && (!m.ownerDevice || m.ownerDevice === 'local') && getNative()?.openInExplorer) {
+    if (m.source === 'pc' && m.localPath && (!m.ownerDevice || m.ownerDevice === 'local') && getNative()?.openInExplorer) {
       const expTxt = '[▸ в проводнике]';
       modalItems.push({
         id: 'amd-exp',

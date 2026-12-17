@@ -13,7 +13,8 @@ import {
   stripResolvedMarkdownImages,
 } from "./media-store.mjs";
 import { createTelegramBridge } from "./telegram-bridge.mjs";
-import { ensureOwnerWorkspaceDir, formatPromptText, resolveExecutionWorkspace } from "./sandbox.mjs";
+import { ensureOwnerWorkspaceDir, formatPromptText, resolveExecutionWorkspace, resolveSandboxHostPath } from "./sandbox.mjs";
+import { handleStorageAndMediaRoutes } from "./routes/storage.mjs";
 import { createChatApiServer } from "./server.mjs";
 import { createPcWorkspaceProxy } from "./pc-workspace-proxy.mjs";
 import net from "node:net";
@@ -686,6 +687,124 @@ test("pcWorkspaceProxy isolates simultaneous multi-share folders on one PC and r
     );
   } finally {
     await new Promise((r) => sockServer.close(r));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("resolveSandboxHostPath and /app/api/artifact-text resolve /repo and /files links safely", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-sandbox-link-"));
+  try {
+    const openclawDir = path.join(tmp, ".openclaw");
+    const userBase = path.join(openclawDir, "user-repos");
+    const owner = "332387588";
+    const otherOwner = "999999999";
+    const ownerRoot = ensureOwnerWorkspaceDir(owner, userBase);
+    const otherRoot = ensureOwnerWorkspaceDir(otherOwner, userBase);
+    const adminExtDir = path.join(openclawDir, "workspace-admin", "ext-proj");
+    fs.mkdirSync(path.join(ownerRoot, "docs"), { recursive: true });
+    fs.mkdirSync(adminExtDir, { recursive: true });
+
+    const hudPath = path.join(ownerRoot, "HUD.md");
+    const nestedPath = path.join(ownerRoot, "docs", "ui.md");
+    const binPath = path.join(ownerRoot, "bin.dat");
+    const extPath = path.join(adminExtDir, "ext.md");
+    const secretPath = path.join(otherRoot, "secret.md");
+    fs.writeFileSync(hudPath, "# HUD\n\nPlay Bold 16px.\n");
+    fs.writeFileSync(nestedPath, "# UI\n");
+    fs.writeFileSync(binPath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]));
+    fs.writeFileSync(extPath, "# External Admin Doc\n");
+    fs.writeFileSync(secretPath, "top secret\n");
+
+    const escapeLink = path.join(ownerRoot, "escape.md");
+    try {
+      fs.symlinkSync(secretPath, escapeLink);
+    } catch {}
+
+    // Direct unit checks for resolveSandboxHostPath
+    assert.equal(resolveSandboxHostPath({ owner, rawPath: "/repo/HUD.md", userBase }), fs.realpathSync(hudPath));
+    assert.equal(resolveSandboxHostPath({ owner, rawPath: "/repo/docs/ui.md", userBase }), fs.realpathSync(nestedPath));
+    assert.equal(resolveSandboxHostPath({ owner, rawPath: "/files/HUD.md", userBase }), fs.realpathSync(hudPath));
+    assert.equal(resolveSandboxHostPath({ owner, rawPath: "/repo/../999999999/secret.md", userBase }), null);
+    if (fs.existsSync(escapeLink)) {
+      assert.equal(resolveSandboxHostPath({ owner, rawPath: "/repo/escape.md", userBase }), null);
+    }
+    assert.equal(resolveSandboxHostPath({ owner, rawPath: "/tmp/other.md", userBase }), "/tmp/other.md");
+
+    // Admin external VM mount: /repo -> extDir, /files -> ownerRoot, fallback /repo/HUD.md -> ownerRoot
+    const extWs = { mode: "vm", absPath: adminExtDir, relPath: "." };
+    assert.equal(
+      resolveSandboxHostPath({ owner, rawPath: "/repo/ext.md", sessionWorkspace: extWs, userBase, isAdmin: true }),
+      fs.realpathSync(extPath)
+    );
+    assert.equal(
+      resolveSandboxHostPath({ owner, rawPath: "/files/HUD.md", sessionWorkspace: extWs, userBase, isAdmin: true }),
+      fs.realpathSync(hudPath)
+    );
+    assert.equal(
+      resolveSandboxHostPath({ owner, rawPath: "/repo/HUD.md", sessionWorkspace: extWs, userBase, isAdmin: true }),
+      fs.realpathSync(hudPath)
+    );
+    // Non-admin must NOT resolve external VM mount even if workspace spec mentions it
+    assert.equal(
+      resolveSandboxHostPath({ owner, rawPath: "/repo/ext.md", sessionWorkspace: extWs, userBase, isAdmin: false }),
+      null
+    );
+
+    // Route-level test for GET /app/api/artifact-text
+    const mediaStore = createMediaStore({ openclawDir, userBase });
+    const fakeDb = {
+      getSession: (key) => (key === "sess_ext" ? { workspace: extWs } : { workspace: { mode: "pc" } }),
+    };
+    const callArtifactText = async (query, { asAdmin = false } = {}) => {
+      let status = 0;
+      let body = "";
+      const res = {
+        writeHead(code) {
+          status = code;
+        },
+        end(chunk = "") {
+          body += String(chunk);
+        },
+      };
+      const urlObj = new URL(`http://127.0.0.1/app/api/artifact-text?${query}`);
+      const handled = await handleStorageAndMediaRoutes({
+        req: { method: "GET", headers: {} },
+        res,
+        pathname: "/app/api/artifact-text",
+        urlObj,
+        owner,
+        agentId: asAdmin ? "admin" : "main",
+        adminService: { isAdmin: () => asAdmin },
+        vmOpts: { userBase },
+        db: fakeDb,
+        storageArtifacts: {},
+        mediaStore,
+        pcProxy: null,
+      });
+      assert.equal(handled, true);
+      return { status, data: JSON.parse(body) };
+    };
+
+    const r1 = await callArtifactText("path=%2Frepo%2FHUD.md&sessionKey=sess_pc");
+    assert.equal(r1.status, 200);
+    assert.equal(r1.data.source, "cloud");
+    assert.equal(r1.data.name, "HUD.md");
+    assert.match(r1.data.content, /Play Bold 16px/);
+    assert.equal(r1.data.localPath, undefined);
+
+    const rBin = await callArtifactText("path=%2Frepo%2Fbin.dat&sessionKey=sess_pc");
+    assert.equal(rBin.status, 415);
+
+    const rTrav = await callArtifactText("path=%2Frepo%2F..%2F999999999%2Fsecret.md");
+    assert.equal(rTrav.status, 404);
+
+    const rExtAdmin = await callArtifactText("path=%2Frepo%2Fext.md&key=sess_ext", { asAdmin: true });
+    assert.equal(rExtAdmin.status, 200);
+    assert.match(rExtAdmin.data.content, /External Admin Doc/);
+
+    const rExtUser = await callArtifactText("path=%2Frepo%2Fext.md&key=sess_ext", { asAdmin: false });
+    assert.equal(rExtUser.status, 404);
+  } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

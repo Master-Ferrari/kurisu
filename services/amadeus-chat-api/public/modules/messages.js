@@ -481,14 +481,21 @@ export function buildMessageItems(ctx, innerW, viewH) {
       const isPreviewable = PREVIEWABLE_FILE_EXT_RE.test(cleanFilePath);
       const storageMarker = ownerId ? `/user-repos/${ownerId}` : '';
       const inPersonalStorage = Boolean(storageMarker && cleanFilePath.includes(storageMarker));
+      const isSandboxPersonal = /^\/(?:repo|files)\//.test(cleanFilePath);
+      const isSandboxPath = isSandboxPersonal || /^\/project-\d+\//.test(cleanFilePath);
       if (inPersonalStorage && !/\.(?:md|markdown)$/i.test(cleanFilePath)) {
         const rel = cleanFilePath.slice(cleanFilePath.indexOf(storageMarker) + storageMarker.length).replace(/^\/+/, '');
         const parts = rel ? rel.split('/') : [];
         const dirRel = parts.length > 1 ? parts.slice(0, -1).join('/') : '.';
         openStorageView?.(dirRel, rel);
-      } else if (isPreviewable || canOpenDeviceFile(cleanFilePath, inPersonalStorage)) {
+      } else if (isSandboxPersonal && !isPreviewable) {
+        const rel = cleanFilePath.replace(/^\/(?:repo|files)\/+/, '');
+        const parts = rel ? rel.split('/') : [];
+        const dirRel = parts.length > 1 ? parts.slice(0, -1).join('/') : '.';
+        openStorageView?.(dirRel, rel);
+      } else if (isPreviewable || canOpenDeviceFile(cleanFilePath, inPersonalStorage || isSandboxPath)) {
         openMarkdownArtifactByPath(cleanFilePath, label || baseName);
-      } else if (getNative()?.openInExplorer) {
+      } else if (!isSandboxPath && getNative()?.openInExplorer) {
         openExplorerLink({ path: cleanFilePath, label: baseName || cleanFilePath });
       } else {
         navigator.clipboard?.writeText(cleanFilePath).catch(() => {});
@@ -1184,6 +1191,8 @@ export function buildMessageItems(ctx, innerW, viewH) {
         if (isMdFile && baseName && shownArtNames.has(baseName.toLowerCase())) return;
         const storageMarker = ownerId ? `/user-repos/${ownerId}` : '';
         const inPersonalStorage = isFile && storageMarker && cleanFilePath.includes(storageMarker);
+        const isSandboxPersonal = isFile && /^\/(?:repo|files)\//.test(cleanFilePath);
+        const isSandboxPath = isSandboxPersonal || (isFile && /^\/project-\d+\//.test(cleanFilePath));
         const btnLabel = fitText(lnk.label || (isConv ? `разговор ${convId.slice(0, 8)}` : isWeb ? lnk.url : baseName || 'файл'), Math.max(10, contentW - 10), true);
         const btnTxt = isConv
           ? `[💬 ${btnLabel}]`
@@ -1191,7 +1200,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
             ? `[↗ ${btnLabel}]`
             : isMdFile
               ? `[≡ ${btnLabel}]`
-              : inPersonalStorage
+              : inPersonalStorage || (isSandboxPersonal && !isPreviewable)
                 ? `[▸ ${btnLabel}]`
                 : `[≡ ${btnLabel}]`;
         items.push(
@@ -1212,9 +1221,14 @@ export function buildMessageItems(ctx, innerW, viewH) {
                 const parts = rel ? rel.split('/') : [];
                 const dirRel = parts.length > 1 ? parts.slice(0, -1).join('/') : '.';
                 openStorageView?.(dirRel, rel);
-              } else if (isPreviewable || canOpenDeviceFile(cleanFilePath, inPersonalStorage)) {
+              } else if (isSandboxPersonal && !isPreviewable) {
+                const rel = cleanFilePath.replace(/^\/(?:repo|files)\/+/, '');
+                const parts = rel ? rel.split('/') : [];
+                const dirRel = parts.length > 1 ? parts.slice(0, -1).join('/') : '.';
+                openStorageView?.(dirRel, rel);
+              } else if (isPreviewable || canOpenDeviceFile(cleanFilePath, inPersonalStorage || isSandboxPath)) {
                 openMarkdownArtifactByPath(cleanFilePath, lnk.label || baseName);
-              } else if (getNative()?.openInExplorer) {
+              } else if (!isSandboxPath && getNative()?.openInExplorer) {
                 openExplorerLink({ path: cleanFilePath, label: baseName || cleanFilePath });
               } else {
                 navigator.clipboard?.writeText(cleanFilePath).catch(() => {});
