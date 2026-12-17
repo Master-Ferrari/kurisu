@@ -834,7 +834,12 @@ export default function mountWebSnippets(amadeus) {
         tools: [
           {
             name: 'get_widget_guide',
-            description: 'получить инструкцию и шаблон для создания интерактивного веб-сниппета (```widget) прямо в ответе чата',
+            description:
+              'Полный шаблон и гайд по интерактивным веб-сниппетам в чате Amadeus. ' +
+              'Чтобы встроить мини-вьюпорт прямо в ответ, используй fenced-блок ```widget Заголовок [height=260] ' +
+              '(алиасы: snippet, amadeus-snippet, html-snippet) с самодостаточным vanilla HTML/CSS/SVG/Canvas/JS без внешних CDN и сети (строгий CSP, sandbox="allow-scripts"). ' +
+              'Под текущую тему Amadeus уже проброшены CSS-переменные в :root (--bg, --surface, --fg, --muted, --dim, --line, --accent, --green, --amber, --red, --code) ' +
+              'и JS-объект window.amadeusSnippet ({ theme, initialState, saveState(obj), resize() }) для Canvas/SVG и сохранения состояния контролов.',
             inputSchema: {
               type: 'object',
               properties: {},
