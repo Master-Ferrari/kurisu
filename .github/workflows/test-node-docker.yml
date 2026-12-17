@@ -8,6 +8,8 @@ on:
       - "services/amadeus-chat-api/agy-*.mjs"
       - "services/amadeus-chat-api/codex-engine.mjs"
       - "services/amadeus-chat-api/amadeus-*.mjs"
+      - "services/amadeus-chat-api/node-updates.mjs"
+      - "services/amadeus-chat-api/node-registry.mjs"
       - "services/amadeus-chat-api/node-wire.mjs"
       - "services/amadeus-chat-api/node-files.mjs"
       - "services/amadeus-chat-api/context-usage.mjs"
@@ -44,5 +46,24 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # Fast-forward only: a late build cannot roll nodes back.
-      - run: git push origin HEAD:refs/heads/amadeus-node-stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Sign tested application bundle
+        env:
+          SIGNING_KEY: ${{ secrets.AMADEUS_NODE_SIGNING_KEY }}
+        run: node services/amadeus-node/docker/pack.mjs
+      - name: Publish signed release without rewriting history
+        run: |
+          set -euo pipefail
+          ref=refs/heads/amadeus-node-releases
+          parents=()
+          if git ls-remote --exit-code origin "$ref" >/dev/null; then
+            git fetch --depth=1 origin "$ref"
+            test "$(git show FETCH_HEAD:version.txt)" -lt "$GITHUB_RUN_NUMBER" || exit 0
+            parents=(-p "$(git rev-parse FETCH_HEAD)")
+          fi
+          export GIT_INDEX_FILE="$RUNNER_TEMP/release-index"
+          git add -f latest.json version.txt
+          commit=$(git -c user.name=github-actions -c user.email=github-actions@github.com commit-tree "$(git write-tree)" "${parents[@]}" -m "Node $GITHUB_RUN_NUMBER from $GITHUB_SHA")
+          git push origin "$commit:$ref"

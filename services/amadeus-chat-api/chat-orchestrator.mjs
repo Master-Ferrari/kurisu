@@ -516,6 +516,7 @@ export function createChatOrchestrator(opts) {
   }
 
   function available(session, running) {
+    if (opts.nodes?.updates?.blocked(session.nodeId)) return false;
     const limits = opts.nodes?.access?.concurrency(session.nodeId, session.engine);
     const ceiling = session.engine === "agy"
       ? opts.nodes?.agyCeiling?.(session.nodeId) ?? (agyEngine?.reserveTurn ? agyEngine.maxConcurrency || 1 : Infinity)
@@ -524,6 +525,7 @@ export function createChatOrchestrator(opts) {
   }
   const pool = createTurnPool(available);
   opts.nodes?.access?.onLimitChange(pool.dispatch);
+  opts.nodes?.updates?.bind(pool);
 
   const queuedTurns = createQueuedTurns({
     db,
@@ -548,11 +550,13 @@ export function createChatOrchestrator(opts) {
     if (!session) {
       throw Object.assign(new Error("Сессия не найдена"), { status: 404 });
     }
-    getEngine(session);
+    const updating = opts.nodes?.updates?.blocked(session.nodeId);
+    if (updating) opts.nodes.lookup(owner, session.nodeId);
+    else getEngine(session);
     const isAgy = session.engine === "agy";
     if (!opts.nodes) ensureEngineAccess(session, owner);
 
-    const shouldQueueForDrain = draining;
+    const shouldQueueForDrain = draining || updating;
     const shouldQueueForAgy = isAgy && session.nodeId === "nd1" && Boolean(agyEngine.reserveTurn);
 
     if (!shouldQueueForDrain && !shouldQueueForAgy) {

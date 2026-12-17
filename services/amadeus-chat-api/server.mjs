@@ -856,7 +856,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   }
 
   let triggerSafeRestartExit = () => {};
-  const { server, shutdown } = createChatApiServer({
+  const { server, shutdown, nodes } = createChatApiServer({
     baseOwner: process.env.AMADEUS_BASE_NODE_OWNER || null,
     nodeConfig: process.env.AMADEUS_NODES ? JSON.parse(fs.readFileSync(process.env.AMADEUS_NODES, "utf8")) : null,
     openclawConfig,
@@ -876,6 +876,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     onSafeRestart: (info) => triggerSafeRestartExit(info),
   });
 
+  nodes.updates.monitor();
   let exiting = false;
   const handleSignal = (sig) => {
     if (exiting) return;

@@ -4,11 +4,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && install -d -o node -g node -m 0700 /channel /identity /repo
 WORKDIR /opt/amadeus
 COPY amadeus-chat-api/node-wire.mjs amadeus-chat-api/
-COPY amadeus-node/docker/link.mjs amadeus-node/docker/
+COPY amadeus-node/docker/bootstrap.mjs amadeus-node/docker/release.mjs amadeus-node/docker/link.mjs amadeus-node/docker/
 
 FROM base AS link
 USER node
-ENTRYPOINT ["node", "/opt/amadeus/amadeus-node/docker/link.mjs"]
+ENTRYPOINT ["node", "/opt/amadeus/amadeus-node/docker/bootstrap.mjs", "link"]
 
 FROM base AS engine
 RUN apt-get update && apt-get install -y --no-install-recommends bubblewrap curl git util-linux python3 xz-utils unzip \
@@ -23,4 +23,4 @@ ENV HOME=/home/node PATH="/home/node/.local/bin:$PATH" \
     AMADEUS_AGY_BIN=/home/node/.local/bin/agy AMADEUS_CODEX_BIN=/home/node/.local/bin/codex
 USER node
 WORKDIR /repo
-CMD ["node", "/opt/amadeus/amadeus-node/docker/engine.mjs"]
+CMD ["node", "/opt/amadeus/amadeus-node/docker/bootstrap.mjs", "engine"]

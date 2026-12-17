@@ -30,7 +30,7 @@ async function outputs(result, mounts) {
   return packFiles(files);
 }
 
-export async function serveNode(socket, { id, engines, userBase, titles, closed, shared = false, withActivity = fn => fn() }, containerOwner = null) {
+export async function serveNode(socket, { id, engines, userBase, titles, closed, shared = false, version, update, withActivity = fn => fn() }, containerOwner = null) {
   // Local CLI subprocesses use their normal stdio MCP bridge. Only a scoped
   // handle, never a Core credential, crosses the connection.
   const proxy = http.createServer(async (req, res) => {
@@ -47,7 +47,15 @@ export async function serveNode(socket, { id, engines, userBase, titles, closed,
       res.writeHead(response.status, { "content-type": "application/json" }).end(response.body);
     } catch { res.writeHead(502).end('{"error":"tool unavailable"}'); }
   });
-  const link = channel(socket, (method, { engine, op, args }, notify) => withActivity(async () => {
+  const link = channel(socket, (method, params, notify) => {
+    if (method === "update" && update) return update(params);
+    return withActivity(() => handle(method, params, notify));
+  }, () => {
+    proxy.close();
+    proxy.closeAllConnections();
+    closed?.();
+  });
+  async function handle(method, { engine, op, args }, notify) {
     if (method !== "engine" || !Object.hasOwn(engines, engine)) throw new Error("unknown engine");
     const adapter = engines[engine];
     switch (op) {
@@ -95,14 +103,10 @@ export async function serveNode(socket, { id, engines, userBase, titles, closed,
     } finally {
       for (const key of titleKeys) titles.delete(key);
     }
-  }), () => {
-    proxy.close();
-    proxy.closeAllConnections();
-    closed?.();
-  });
+  }
   proxy.listen(0, "127.0.0.1");
   await once(proxy, "listening");
-  await link.call("hello", { id, shared, engines: Object.keys(engines), capacity: engines.agy?.maxConcurrency,
+  await link.call("hello", { id, shared, version, engines: Object.keys(engines), capacity: engines.agy?.maxConcurrency,
     flexibleAgy: engines.agy?.flexibleAgy === true });
   return link;
 }

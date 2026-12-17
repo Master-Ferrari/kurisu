@@ -9,87 +9,95 @@ import { createCodexEngine } from "../../amadeus-chat-api/codex-engine.mjs";
 import { isValidOwner } from "../../amadeus-chat-api/user-scope.mjs";
 import { serveNode } from "../worker.mjs";
 
-// The owner keeps the original volume. Guest workspaces require a working sandbox.
-// The node key and all Core connection settings live in the link container.
-process.umask(0o077);
-if (process.getuid() === 0 || process.cwd() !== "/repo") throw new Error("use the non-root Docker Compose engine service");
-const selected = () => ["agy", "codex"].filter(name => fs.existsSync("/home/node/.enabled-" + name));
-while (!fs.existsSync("/channel/binding.json") || !selected().length) await delay(500);
-const { id, owner } = JSON.parse(fs.readFileSync("/channel/binding.json", "utf8"));
-if (!isValidOwner(owner)) throw new Error("invalid account");
-const binding = JSON.stringify([id, owner]);
-for (const file of ["/home/node/.amadeus-binding", "/repo/.amadeus-binding", "/workspaces/.amadeus-binding"]) {
-  if (!fs.existsSync(file)) fs.writeFileSync(file, binding, { flag: "wx" });
-  if (fs.readFileSync(file, "utf8") !== binding) throw new Error("volume already assigned to another node or owner");
-}
-const userBase = "/workspaces";
-const ownerPath = userBase + "/" + owner;
-if (!fs.existsSync(ownerPath)) fs.symlinkSync("/repo", ownerPath);
-if (fs.realpathSync(ownerPath) !== "/repo") throw new Error("invalid owner workspace");
+export async function start(version, request) {
+  // The owner keeps the original volume. Guest workspaces require a working sandbox.
+  // The node key and all Core connection settings live in the link container.
+  process.umask(0o077);
+  if (process.getuid() === 0 || process.cwd() !== "/repo") throw new Error("use the non-root Docker Compose engine service");
+  const selected = () => ["agy", "codex"].filter(name => fs.existsSync("/home/node/.enabled-" + name));
+  while (!fs.existsSync("/channel/binding.json") || !selected().length) await delay(500);
+  const { id, owner } = JSON.parse(fs.readFileSync("/channel/binding.json", "utf8"));
+  if (!isValidOwner(owner)) throw new Error("invalid account");
+  const binding = JSON.stringify([id, owner]);
+  for (const file of ["/home/node/.amadeus-binding", "/repo/.amadeus-binding", "/workspaces/.amadeus-binding"]) {
+    if (!fs.existsSync(file)) fs.writeFileSync(file, binding, { flag: "wx" });
+    if (fs.readFileSync(file, "utf8") !== binding) throw new Error("volume already assigned to another node or owner");
+  }
+  const userBase = "/workspaces";
+  const ownerPath = userBase + "/" + owner;
+  if (!fs.existsSync(ownerPath)) fs.symlinkSync("/repo", ownerPath);
+  if (fs.realpathSync(ownerPath) !== "/repo") throw new Error("invalid owner workspace");
 
-// Docker hosts vary in their support for unprivileged namespaces. Probe the
-// actual mount layout before advertising guest support, even after a reboot.
-function canShare() {
-  if (process.env.AMADEUS_SANDBOX_EXEMPT_OWNERS) return false;
-  const spec = buildSandboxSpawn({
-    owner: ".probe", userBase, binPath: "/bin/sh",
-    binArgs: ["-ec", "test -w /repo && test ! -e /repo/.amadeus-binding && test ! -e /channel && test ! -e /workspaces"],
-  });
-  if (!spec.sandboxed) return false;
-  return spawnSync(spec.command, spec.args, { timeout: 5000 }).status === 0;
-}
-const shared = canShare();
-const sharedMarker = userBase + "/.isolated";
-if (shared) fs.writeFileSync(sharedMarker, "1");
-else if (fs.existsSync(sharedMarker)) throw new Error("restore bubblewrap isolation before starting this shared node");
-else console.warn("owner only: bubblewrap namespaces unavailable");
-const engines = {};
-const titles = new Map();
-for (const name of selected()) {
-  const create = name === "agy" ? createAgyEngine : name === "codex" ? createCodexEngine : null;
+  // Docker hosts vary in their support for unprivileged namespaces. Probe the
+  // actual mount layout before advertising guest support, even after a reboot.
+  function canShare() {
+    if (process.env.AMADEUS_SANDBOX_EXEMPT_OWNERS) return false;
+    const spec = buildSandboxSpawn({
+      owner: ".probe", userBase, binPath: "/bin/sh",
+      binArgs: ["-ec", "test -w /repo && test ! -e /repo/.amadeus-binding && test ! -e /channel && test ! -e /workspaces"],
+    });
+    if (!spec.sandboxed) return false;
+    return spawnSync(spec.command, spec.args, { timeout: 5000 }).status === 0;
+  }
+  const shared = canShare();
+  const sharedMarker = userBase + "/.isolated";
+  if (shared) fs.writeFileSync(sharedMarker, "1");
+  else if (fs.existsSync(sharedMarker)) throw new Error("restore bubblewrap isolation before starting this shared node");
+  else console.warn("owner only: bubblewrap namespaces unavailable");
+  const engines = {};
+  const titles = new Map();
+  for (const name of selected()) {
+    const create = name === "agy" ? createAgyEngine : name === "codex" ? createCodexEngine : null;
 
-  engines[name] = create({ userBase, bwrapBin: shared ? DEFAULT_BWRAP_BIN : "", onSessionTitle(owner, thread, title) {
-    titles.get(JSON.stringify([name, String(owner), thread]))?.(title);
-  } });
-  if (!engines[name].isAvailable()) throw new Error("reinstall " + name);
-}
-// The updater competes for the same atomic mkdir. Concurrent RPCs share
-// one reservation, including attachment uploads and result collection.
-let active = 0;
-async function withActivity(run) {
-  if (!active) {
-    try { fs.mkdirSync("/tmp/node-busy"); }
-    catch (err) {
-      if (err.code !== "EEXIST") throw err;
-      throw new Error("node updating");
+    engines[name] = create({ userBase, bwrapBin: shared ? DEFAULT_BWRAP_BIN : "", onSessionTitle(owner, thread, title) {
+      titles.get(JSON.stringify([name, String(owner), thread]))?.(title);
+    } });
+    if (!engines[name].isAvailable()) throw new Error("reinstall " + name);
+  }
+  let active = 0;
+  let switching = false;
+  async function withActivity(run) {
+    if (switching) throw Error("node updating");
+    active++;
+    try { return await run(); }
+    finally { active--; }
+  }
+  async function update({ action, target, force }) {
+    if (action === "check") return request("check");
+    if (action !== "apply" || !Number.isSafeInteger(target) || switching) throw Error("invalid update");
+    if (active && force !== true) return "busy";
+    switching = true;
+    try {
+      await request("apply " + target);
+      // Allow the reply to flush. Closing link also interrupts stuck RPCs.
+      setTimeout(() => stop(0), 300);
+      return "switching";
+    } catch (err) {
+      switching = false;
+      throw err;
     }
   }
-  active++;
-  try { return await run(); }
-  finally {
-    if (!--active) fs.rmdirSync("/tmp/node-busy");
+  const socket = net.connect("/channel/node.sock");
+  let closing = false;
+  async function stop(code) {
+    if (closing) return;
+    closing = true;
+    fs.rmSync("/tmp/registered", { force: true });
+    socket.destroy();
+    setTimeout(() => process.exit(code), 5000).unref();
+    await Promise.allSettled(Object.values(engines).map(e => e.shutdownAll()));
+    process.exit(code);
   }
+  process.once("SIGTERM", () => stop(0));
+  process.once("SIGINT", () => stop(0));
+  try {
+    await once(socket, "connect");
+    await serveNode(socket, { id, shared, withActivity, version, update, engines, titles, userBase, closed: () => stop(1) }, owner);
+  } catch {
+    await stop(1);
+    process.exit(1);
+  }
+  fs.writeFileSync("/tmp/registered", id);
+  await request("ready " + version);
+  console.log("connected", id, Object.keys(engines).join(","));
 }
-const socket = net.connect("/channel/node.sock");
-let closing = false;
-async function stop(code) {
-  if (closing) return;
-  closing = true;
-  fs.rmSync("/tmp/registered", { force: true });
-  socket.destroy();
-  setTimeout(() => process.exit(code), 5000).unref();
-  await Promise.allSettled(Object.values(engines).map(e => e.shutdownAll()));
-  process.exit(code);
-}
-process.once("SIGTERM", () => stop(0));
-process.once("SIGINT", () => stop(0));
-try {
-  await once(socket, "connect");
-  await serveNode(socket, { id, shared, withActivity, engines, titles, userBase, closed: () => stop(1) }, owner);
-} catch {
-  await stop(1);
-  process.exit(1);
-}
-fs.writeFileSync("/tmp/registered", id);
-fs.writeFileSync("/tmp/update-ready", "1");
-console.log("connected", id, Object.keys(engines).join(","));

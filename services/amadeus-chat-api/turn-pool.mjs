@@ -61,5 +61,6 @@ export function createTurnPool(available) {
     });
   }
 
-  return { claim, reserve, dispatch };
+  function busy(id) { return [...running.values()].filter(session => session.nodeId === id).length; }
+  return { claim, reserve, dispatch, busy };
 }

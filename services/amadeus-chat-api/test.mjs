@@ -1,4 +1,5 @@
 import "./test-nodes.mjs";
+import "./test-node-updates.mjs";
 import "./test-enrollment.mjs";
 import "./test-web-artifacts.mjs";
 import "./test-chat-snapshots.mjs";

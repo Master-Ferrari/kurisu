@@ -38,9 +38,25 @@ try {
     }), /invalid route/);
   }
   console.log("HTTPS registration, both engine adapters and owner isolation passed");
+  for (let i = 0; i < 150 && !fs.existsSync(dir + "/paired"); i++) await delay(200);
+  assert.ok(fs.existsSync(dir + "/paired"));
+  const updates = registry.updates;
+  const status = () => updates.status("nd2");
+  assert.equal(status().version, 1);
+  const publish = n => fs.copyFileSync(dir + "/fixtures/" + n, dir + "/fixtures/latest");
+  for (const n of [2, 3, 4]) {
+    publish(n);
+    updates.request("nd2", n === 4);
+    for (let i = 0; i < 300 && !["updated", "rolled-back", "failed"].includes(status().phase); i++) await delay(200);
+    console.log("update result", status());
+    assert.equal(status().phase, n === 3 ? "rolled-back" : "updated");
+    assert.equal(status().version, n === 3 ? 2 : n);
+  }
+  publish(5);
   fs.writeFileSync(dir + "/ready", "1");
-  for (let i = 0; i < 2400 && !fs.existsSync(dir + "/done"); i++) await delay(200);
-  assert.ok(fs.existsSync(dir + "/done"));
+  for (let i = 0; i < 300 && status().version !== 5; i++) await delay(200);
+  assert.equal(status().version, 5);
+  console.log("engine crash recovery passed");
 } finally {
   registry.close();
   server.close();

@@ -1,3 +1,4 @@
+import { createNodeUpdates } from "./node-updates.mjs";
 import { createNodeAccess } from "./node-access.mjs";
 import { createEnrollment } from "./node-enrollment.mjs";
 import tls from "node:tls";
@@ -9,6 +10,7 @@ function fail(status, message) { throw Object.assign(new Error(message), { statu
 
 export function createNodeRegistry({ codexEngine, agyEngine, adminService, config, onTitle, db, baseOwner }) {
   const routes = new Map([["nd1", { engines: ["codex", "agy"], local: { codex: codexEngine, agy: agyEngine } }]]);
+  const updates = createNodeUpdates(routes);
   const peers = new Map();
   const sockets = new Set();
   let listener;
@@ -43,6 +45,7 @@ export function createNodeRegistry({ codexEngine, agyEngine, adminService, confi
         if (!available.length || args.id !== route.id) return socket.destroy();
         route.onHello?.(available);
         route.link = { ...link, available, grants, onTitle, models: new Map(),
+          version: route.onHello && Number.isSafeInteger(args.version) && args.version >= 0 ? args.version : null,
           shared: args.shared === true, legacy: args.shared === undefined,
           flexibleAgy: args.flexibleAgy === true,
           capacity: Math.max(1, Number(args.capacity) || 1) };
@@ -110,7 +113,7 @@ export function createNodeRegistry({ codexEngine, agyEngine, adminService, confi
     return null;
   }
   return {
-    listener, lookup, resolve, enrollment, access, listOnlineRoutes, engineForLimits,
+    listener, lookup, resolve, enrollment, access, updates, listOnlineRoutes, engineForLimits,
     agyCeiling(id) {
       const engine = id === "nd1" ? agyEngine : routes.get(id)?.link;
       if (engine?.flexibleAgy) return Infinity;
@@ -126,6 +129,7 @@ export function createNodeRegistry({ codexEngine, agyEngine, adminService, confi
       }
     },
     close() {
+      updates.close();
       for (const socket of sockets) socket.destroy();
       listener?.close();
     },

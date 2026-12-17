@@ -3,16 +3,6 @@ set -uo pipefail
 cd "$(dirname "$0")" || exit 1
 export MSYS_NO_PATHCONV=1
 docker compose up -d </dev/null || exit 1
-if [[ ${AMADEUS_AUTO_UPDATE:-1} == 1 ]]; then
-  if ! docker compose exec -T engine grep -q update-ready /opt/amadeus/amadeus-node/docker/engine.mjs </dev/null; then
-    echo 'для перехода на автообновления дождитесь завершения всех диалогов'
-    read -rp 'обновить контейнеры сейчас? [y/n] ' answer
-    [[ $answer == y ]] || exit 0
-    bash update.sh --migrate || exit 1
-  fi
-  bash schedule.sh && echo 'автообновление каждые 15 минут' ||
-    echo 'не удалось настроить автообновление, см. README.md' >&2
-fi
 
 status() {
   docker compose exec -T engine sh -c '
