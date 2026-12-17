@@ -114,7 +114,8 @@ class Desktop {
         new System.Collections.Generic.Dictionary<string,WindowTarget>();
     int windowGeneration;
     Frame last;
-    public Desktop(Session grant) { session = grant; }
+    readonly FlameOverlay overlay;
+    public Desktop(Session grant, FlameOverlay effect) { session = grant; overlay = effect; }
 
     static void Limit(Rectangle r) {
         if (r.Width < 1 || r.Height < 1 || r.Width > 32767 || r.Height > 32767 ||
@@ -180,8 +181,11 @@ class Desktop {
         Point cursor = Cursor.Position;
         string jpeg;
         using (var raw = new Bitmap(area.Width,area.Height,PixelFormat.Format24bppRgb)) {
-            if (window == null) Capture(raw,area,layout);
-            else window.Capture(raw,area,source);
+            overlay.AroundCapture(() => {
+                session.CheckGeneration(generation,1);
+                if (window == null) Capture(raw,area,layout);
+                else window.Capture(raw,area,source);
+            }, generation);
             jpeg = next.Encode(raw);
         }
         session.CheckGeneration(generation,1);

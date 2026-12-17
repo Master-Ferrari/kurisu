@@ -16,6 +16,53 @@ class Tests {
     sealed class Sample : System.Windows.Forms.Form {
         protected override bool ShowWithoutActivation { get { return true; } }
     }
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    static void CheckOverlay(Sample sample) {
+        var grant = new Session();
+        var atlas = new byte[8*16*14];
+        for (int i=0; i<atlas.Length; i++) atlas[i]=255;
+        var args = new System.Collections.Generic.Dictionary<string,object> {
+            {"atlas",Convert.ToBase64String(atlas)}, {"w",8}, {"h",16},
+            {"colors",System.Linq.Enumerable.Repeat(0xff88bb,16)}, {"light",false}
+        };
+        var style = new FlameStyle(args);
+        Expect(FlameStyle.Pulse(0)==0 && FlameStyle.Pulse(0.15)==1 && FlameStyle.Pulse(1)==0);
+        int[] pixels = new int[640*480];
+        style.Draw(pixels,640,480,0,2);
+        Expect(pixels[0]!=0 && pixels[240*640+40]==0);
+        style.Draw(pixels,640,480,0,0.15);
+        Expect(pixels[240*640+40]!=0 && pixels[240*640+320]==0);
+        using (var owner = new System.Windows.Forms.Form())
+        using (var overlay = new FlameOverlay(grant,owner,() => sample.Handle)) {
+            var handle = owner.Handle;
+            IntPtr focus=GetForegroundWindow();
+            overlay.SetStyle(style);
+            overlay.PaintFrame();
+            Expect(!IsWindowVisible(overlay.Handle));
+            grant.Start(false);
+            overlay.PaintFrame();
+            Expect(IsWindowVisible(overlay.Handle) && GetForegroundWindow()==focus);
+            for (int i=0; i<2; i++) {
+                overlay.AroundCapture(() => {
+                    overlay.PaintFrame();
+                    Expect(!IsWindowVisible(overlay.Handle));
+                    Rectangle bounds=WindowTarget.Bounds(sample.Handle);
+                    using (var raw=new Bitmap(bounds.Width,bounds.Height)) {
+                        new WindowTarget(sample.Handle).Capture(raw,bounds,bounds);
+                        Expect(raw.GetPixel(12,bounds.Height/2).ToArgb()==Color.Magenta.ToArgb());
+                    }
+                },grant.Generation);
+                Expect(IsWindowVisible(overlay.Handle));
+            }
+            Reject(() => overlay.AroundCapture(() => { throw new Exception(); },grant.Generation));
+            Expect(IsWindowVisible(overlay.Handle));
+            grant.Stop();
+            overlay.PaintFrame();
+            Expect(!IsWindowVisible(overlay.Handle));
+        }
+        Console.WriteLine("overlay focus, pulse, two capture barriers, failure recovery and stop passed");
+    }
     static void CheckSample() {
         var layout = Layout.Current();
         using (var sample = new Sample()) {
@@ -34,6 +81,7 @@ class Tests {
                 target.Capture(bitmap,bounds,bounds);
                 Expect(bitmap.GetPixel(bounds.Width/2,bounds.Height/2).ToArgb() == Color.Magenta.ToArgb());
             }
+            CheckOverlay(sample);
             Console.WriteLine("sample window rendered on monitor " + layout.Number(bounds) + " " + bounds);
         }
     }

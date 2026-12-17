@@ -9,6 +9,7 @@ import mount from './plugin.js'
 async function register(call) {
   let server
   await mount({
+    setInterval() {},
     native: { available: true, connect: async () => ({ call, close() {} }) },
     mcp: { register(s) { server = s } },
   })
@@ -25,7 +26,7 @@ test('MCP result and constraints', async t => {
   const frame = 'a'.repeat(32)
   const calls = []
   const tools = await register((name, args) => {
-    if (name === 'ping') return 'computer-use/2'
+    if (name === 'ping') return 'computer-use/3'
     if (name === 'display_count') return 1
     calls.push([name, args])
     if (name === 'stop') return 'off'
@@ -56,7 +57,7 @@ test('real helper starts locked and cannot be armed via IPC', { skip: process.pl
   assert.equal(run.status, 0, run.stderr)
   const replies = run.stdout.trim().split('\n').map(line => JSON.parse(line))
   assert.deepEqual(replies.map(r => r.id), [1,2,3,4,5,6,7,8,9,10,11])
-  assert.equal(replies[0].result, 'computer-use/2')
+  assert.equal(replies[0].result, 'computer-use/3')
   assert.equal(replies[1].result.mode, 'off')
   for (const r of replies.slice(2,9)) assert.match(r.error, /нет доступа/)
   assert.ok(replies[10].result >= 1)
@@ -65,12 +66,13 @@ test('real helper starts locked and cannot be armed via IPC', { skip: process.pl
 
 test('display changes replace the registration only when needed', async t => {
   let count = 2, tick, server, changes = 0
-  t.mock.method(globalThis, 'setTimeout', fn => { tick = fn })
+
   const frame = 'b'.repeat(32)
   await mount({
+    setInterval(fn, ms) { if (ms === 10000) tick = fn },
     native: { available: true, connect: async () => ({
       call(name, args) {
-        if (name === 'ping') return 'computer-use/2'
+        if (name === 'ping') return 'computer-use/3'
         if (name === 'display_count') return count
         if (name === 'monitors') return [1,2]
         return { frame, jpeg: 'AA==', ...args }
@@ -120,6 +122,7 @@ test('managed startup never opens the file picker on install or reactivation', a
       if (!consent) { prompts++; consent = true }
       return 'session-' + ++starts
     },
+    async PluginCall(_, name) { return JSON.stringify(name === 'ping' ? 'computer-use/3' : 2) },
     async PluginClose() {},
     async PluginRunning() { return true },
   }
@@ -127,14 +130,9 @@ test('managed startup never opens the file picker on install or reactivation', a
   t.after(() => Object.assign(globalThis, saved))
   globalThis.localStorage = { getItem: k => store.get(k), setItem: (k,v) => store.set(k,v), removeItem: k => store.delete(k) }
   globalThis.window = { location: { origin: 'https://example.org' }, go: { main: { App: bridge } } }
-  globalThis.Worker = class {
-    postMessage(msg) {
-      assert.equal(msg.available, true)
-      this.onmessage({ data: { ready: true } })
-    }
-    terminate() {}
-  }
-  const rt = createPluginRuntime({ draw() {}, getHostContext: () => ({}), getOwner: () => '123', getClientId: () => 'test' })
+  const rt = createPluginRuntime({ draw() {},
+    getClientEnv: () => ({ platform: 'windows', desktopVersion: '3.10.0' }),
+    api: async () => ({key:'test', calls:[]}), getHostContext: () => ({}), getOwner: () => '123', getClientId: () => 'test' })
   t.after(() => rt.stopAll())
   const bundle = { id: 'computer-use', name: 'управление компьютером', code }
   assert.equal(await rt.applyBundleLocally(bundle), false)
@@ -163,4 +161,44 @@ test('native distribution serves the tested binary with its digest', { skip: pro
     assert.equal(headers['Content-Length'], binary.length)
     assert.deepEqual(body, method === 'GET' ? binary : undefined)
   }
+})
+
+test('glyph atlas follows FrameMono and the splash palette', async t => {
+  const saved = { window: globalThis.window, document: globalThis.document }
+  t.after(() => Object.assign(globalThis, saved))
+  let sync
+  const sent = []
+  const ctx = { fillText() {}, getImageData(x,y,w,h) { return { data:new Uint8Array(w*h*4) } } }
+  globalThis.window = { devicePixelRatio:1 }
+  globalThis.document = { fonts:{ load: async () => {} }, createElement: () => ({ getContext: () => ctx }) }
+  const app = {
+    frame: { cellWidth:8, cellHeight:16, fontSize:14, fontFamily:'Mono' },
+    state: { themeId:'pink' },
+    THEMES: [
+      { id:'pink', kas1:{ rampStops:['#221133','#ff88aa'] } },
+      { id:'blue', kas1:{ rampStops:['#cceeff','#334455'], light:true } },
+    ],
+    native: { available:true, connect:async () => ({
+      call(name,args) {
+        if (name === 'ping') return 'computer-use/3'
+        if (name === 'display_count') return 1
+        if (name === 'appearance') sent.push(args)
+      },
+    }) },
+    mcp: { register: async () => () => {} },
+    setInterval(fn,ms) { if (ms===600) sync=fn },
+  }
+  await mount(app)
+  await sync()
+  assert.equal(sent.length,1)
+  assert.equal(sent[0].colors[15],0xff88aa)
+  app.frame.fontFamily='Other'
+  app.frame.fontSize=16
+  app.state.themeId='blue'
+  window.devicePixelRatio=1.5
+  await sync()
+  assert.equal(ctx.font,'24px Other')
+  assert.equal(sent[1].light,true)
+  assert.equal(sent[1].colors[0],0xcceeff)
+  assert.equal(atob(sent[1].atlas).length,14*12*24)
 })
