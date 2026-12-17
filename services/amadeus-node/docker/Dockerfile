@@ -12,11 +12,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 WORKDIR /opt/amadeus
 COPY amadeus-node/docker/bootstrap.mjs amadeus-node/docker/release.mjs amadeus-node/docker/link.mjs amadeus-node/docker/
 COPY amadeus-node/docker/supervise.sh /usr/local/bin/amadeus-supervise
+COPY --chmod=0755 amadeus-node/docker/sandbox.sh /usr/local/bin/amadeus-bwrap
 COPY amadeus-node/docker/login.sh /usr/local/bin/amadeus-login
 COPY amadeus-chat-api/*.mjs amadeus-chat-api/
 COPY amadeus-chat-api/public/modules/*.js amadeus-chat-api/public/modules/
 COPY amadeus-node/worker.mjs amadeus-node/
 COPY amadeus-node/docker/engine.mjs amadeus-node/docker/
-ENV HOME=/home/node \
+ENV HOME=/home/node AMADEUS_BWRAP_BIN=/usr/local/bin/amadeus-bwrap \
     AMADEUS_AGY_BIN=/home/node/.local/bin/agy AMADEUS_CODEX_BIN=/home/node/.local/bin/codex
 ENTRYPOINT ["/bin/bash", "/usr/local/bin/amadeus-supervise"]

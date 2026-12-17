@@ -39,7 +39,7 @@ docker compose config --quiet
 export AMADEUS_IMAGE=amadeus-tested:local
 docker build -f Dockerfile -t "$AMADEUS_IMAGE" ../..
 docker compose up -d --wait
-docker compose exec -T -u node node bwrap --unshare-pid --ro-bind / / --proc /proc -- /bin/true
+docker compose exec -T -u node node /usr/local/bin/amadeus-bwrap --unshare-pid --ro-bind / / --proc /proc -- /bin/true
 docker compose exec -T -u node node sh -ec '
   test "$(id -u)" != 0
   test ! -r /identity && test ! -w /channel
@@ -51,6 +51,18 @@ docker compose exec -T -u node node sh -ec '
   # Exercise registration with installed binaries without performing an OAuth login.
   touch "$HOME/.enabled-agy" "$HOME/.enabled-codex"
 '
+docker compose exec -T -u node node node --input-type=module <<'JS'
+import {buildSandboxSpawn} from "./amadeus-chat-api/sandbox.mjs";
+import {spawnSync} from "node:child_process";
+import fs from "node:fs";
+fs.writeFileSync("/repo/private-test", "owner");
+for (const binPath of ["/bin/sh", process.env.AMADEUS_CODEX_BIN, process.env.AMADEUS_AGY_BIN]) {
+  const binArgs = binPath === "/bin/sh" ? ["-ec", "test ! -e /repo/private-test && test ! -e /data && test ! -e /channel && test ! -e /identity && test ! -e /proc/1/root && echo guest > /repo/test"] : ["--version"];
+  const spec = buildSandboxSpawn({owner:"22222", userBase:"/workspaces", binPath, binArgs});
+  if (!spec.sandboxed || spawnSync(spec.command, spec.args, {stdio:"inherit",timeout:15000}).status !== 0) throw Error("guest probe failed " + binPath);
+}
+if (fs.readFileSync("/workspaces/22222/test","utf8").trim() !== "guest") throw Error("wrong workspace");
+JS
 node test-core.mjs &
 core=$!
 for i in {1..50}; do [[ ! -s "$AMADEUS_PKI/invitation" ]] || break; sleep 0.2; done

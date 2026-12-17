@@ -20,3 +20,4 @@
 !amadeus-node/docker/bootstrap.mjs
 !amadeus-node/docker/release.mjs
 !amadeus-node/docker/supervise.sh
+!amadeus-node/docker/sandbox.sh
