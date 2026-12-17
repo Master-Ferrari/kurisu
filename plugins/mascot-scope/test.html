@@ -7,6 +7,9 @@ window.onerror = msg=>result.textContent=String(msg);
 // Run through a local static server with the plugin in the same directory.
 
 let row,cleanup;
+const sounds=[];
+window.Audio=class {play(){sounds.push(this.volume);return Promise.resolve()} pause(){}};
+let tries=0;
 const frames=new Map();
 let serial=0;
 window.requestAnimationFrame=fn=>{ frames.set(++serial,fn); return serial; };
@@ -28,7 +31,7 @@ Date.now=()=>now;
 window.AmadeusMascots={
   enabled:()=>enabled ? [{number:7},{number:42}] : [{number:7}],
   listInstalled:()=>[{number:42,enabled}],
-  async disable(n){ if(n!==42) return false; document.getElementById("actor").remove(); enabled=false; offAt=now; return true; },
+  async disable(n){ if(n!==42 || ++tries===1) return false; document.getElementById("actor").remove(); enabled=false; offAt=now; return true; },
   async enable(n){ if(n!==42) return false; layer.append(actor); enabled=true; return true; },
   teleport(n,x,y){edge=[n,x,y];return true;}
 };
@@ -39,7 +42,7 @@ base.getContext('2d').fillStyle = 'blue';
 base.getContext('2d').fillRect(0,0,800,600);
 actor.getContext('2d').fillStyle = 'red';
 actor.getContext('2d').fillRect(20,20,20,20);
-mount({frame:{canvas:base,layer},state:{sfxEnabled:false},sidebar:{setRow:f=>row=f},draw(){},onCleanup:f=>cleanup=f});
+mount({frame:{canvas:base,layer},state:{sfxEnabled:true},onDraw:fn=>fn([{type:'text',text:'hello',x:19,y:15}]),sidebar:{setRow:f=>row=f},draw(){},onCleanup:f=>cleanup=f});
 const check=(v,m)=>{if(!v)throw Error(m)};
 row().buttons[0].onActivate();
 const overlay=document.body.lastElementChild;
@@ -55,7 +58,7 @@ const aim=x=>{
 const fire=x=>overlay.dispatchEvent(new PointerEvent('pointerdown',{clientX:x,clientY:x,button:0}));
 aim(185);
 fire(210);
-check(!actor.hasAttribute('data-scope-out'),'miss');
+check(enabled && !sounds.length && !tries,'silent entry and miss');
 await new Promise(resolve=>setTimeout(resolve,300));
 {
 aim(210);
@@ -65,15 +68,20 @@ if(gl) gl.readPixels(mid,mid,1,1,gl.RGBA,gl.UNSIGNED_BYTE,p);
 else p.set(view.getContext('2d').getImageData(mid,mid,1,1).data);
 check(p[0]>200 && p[2]<20,'center projects sprite '+p);
 fire(185);
-check(getComputedStyle(actor).visibility==='hidden','hit');
+check(getComputedStyle(actor).visibility==='visible','no ghost during retry');
+await new Promise(resolve=>setTimeout(resolve,130));
+check(!enabled && !actor.isConnected && tries===2,'real disable');
+check(sounds.length===1 && sounds[0]>.68,'hit only');
+check(overlay.style.transition.includes('160ms') || overlay.style.transition.includes('0.16s'),'marker delay');
 tick(performance.now()+10);
 window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
 tick(performance.now()+500);
 check(!overlay.isConnected,'esc');
-check(enabled,'disabled before landing');
+check(!enabled && sounds.length===1,'silent exit');
+check(document.querySelector('[data-scope-trail]'),'flight survives escape');
 tick(performance.now()+3100);
 await Promise.resolve();
-check(!enabled && offAt===clock,'disable exact actor after fall');
+check(!enabled && offAt===clock,'disable exact actor');
 now+=59999;
 wake();
 check(!enabled,'too early');
@@ -84,6 +92,7 @@ check(enabled && edge?.[0]===42 && edge[1]===0 && edge[2]>0,'edge after one minu
 check(row().buttons.length===1,'cleared timer');
 check(getComputedStyle(actor).visibility==='visible','restore');
 cleanup();
+check(!document.querySelector('[data-scope-trail]'),'trail cleanup');
 result.textContent='PASS '+(gl?'WebGL':'canvas');
 }
 </script>
