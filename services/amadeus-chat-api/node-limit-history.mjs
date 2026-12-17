@@ -6,11 +6,136 @@ export const LIMIT_HISTORY_BUCKET_MS = 30 * MIN_MS;
 export const LIMIT_HISTORY_RETENTION_MS = 180 * DAY_MS;
 
 const WEEKLY_MIN_DURATION_MS = 6 * DAY_MS;
-const TRACKED_ENGINES = ["codex", "agy"];
-const MAX_PCT_PER_UNIT = Object.freeze({ codex: 0.15, agy: 0.25 });
+const POLL_ENGINES = ["codex", "agy"];
+export const TRACKED_POOLS = ["codex", "agy", "agy_claude"];
+const MAX_PCT_PER_UNIT = Object.freeze({ codex: 0.25, agy: 0.6, agy_claude: 0.6 });
+const POOL_LABELS = Object.freeze({ codex: "codex", agy: "gemini", agy_claude: "opus" });
+
+const CLAUDE_GROUP_RE = /(?:claude|opus|sonnet|haiku|gpt|openai)/i;
+
+function clampPct(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return null;
+  return Math.max(0, Math.min(100, Math.round(n * 10) / 10));
+}
 
 function round1(val) {
   return Math.round((Number(val) || 0) * 10) / 10;
+}
+
+function round2(val) {
+  return Math.round((Number(val) || 0) * 100) / 100;
+}
+
+export function classifyLedgerPool(engine, model = "") {
+  if (engine !== "agy") return "codex";
+  return CLAUDE_GROUP_RE.test(String(model || "")) ? "agy_claude" : "agy";
+}
+
+function parseDurationMs(text) {
+  const s = String(text || "").trim().toLowerCase();
+  if (!s) return 0;
+  const m = s.match(
+    /(?:^|[^a-zа-яё0-9])(\d+)\s*[- ]?\s*(недел[а-яё]*|weeks?|w(?=$|[^a-zа-яё0-9])|сут[а-яё]*|дн[а-яё]*|день|days?|д(?=$|[^a-zа-яё0-9])|d(?=$|[^a-zа-яё0-9])|час[а-яё]*|hours?|hrs?|ч(?=$|[^a-zа-яё0-9])|h(?=$|[^a-zа-яё0-9])|мин[а-яё]*|mins?|minutes?|м(?=$|[^a-zа-яё0-9])|m(?=$|[^a-zа-яё0-9]))/
+  );
+  if (m) {
+    const n = Number(m[1]);
+    const u = m[2];
+    if (n > 0) {
+      if (/^(недел|week|w)/.test(u)) return n * 7 * DAY_MS;
+      if (/^(сут|дн|день|day|д|d)/.test(u)) return n * DAY_MS;
+      if (/^(час|hour|hr|ч|h)/.test(u)) return n * HOUR_MS;
+      if (/^(мин|min|м|m)/.test(u)) return n * MIN_MS;
+    }
+  }
+  if (/\b(?:one|1)\s*[- ]?\s*week\b|\bweekly\b|\bweek\b|недел/.test(s)) return 7 * DAY_MS;
+  if (/\b(?:one|1)\s*[- ]?\s*day\b|\bdaily\b|сутк|день/.test(s)) return DAY_MS;
+  if (/\bhourly\b|\bhour\b|час/.test(s)) return HOUR_MS;
+  return 0;
+}
+
+function isWeeklyWindow(entry, now) {
+  const dur = parseDurationMs(entry?.label);
+  if (dur >= WEEKLY_MIN_DURATION_MS) return true;
+  if (dur > 0 && dur < WEEKLY_MIN_DURATION_MS) return false;
+  const resetAt = Number(entry?.resetAt || 0);
+  return Number.isFinite(resetAt) && resetAt - now > 24 * HOUR_MS;
+}
+
+function pickLowestRemaining(items) {
+  let best = null;
+  for (const item of items) {
+    const pct = clampPct(item?.remainingPercent);
+    if (pct === null) continue;
+    if (!best || pct < best.remainingPercent) {
+      best = {
+        remainingPercent: pct,
+        resetAt: Math.max(0, Math.round(Number(item?.resetAt || 0) || 0)),
+      };
+    }
+  }
+  return best;
+}
+
+export function extractWeeklyRemaining(engine, payload, now = Date.now()) {
+  if (!payload || payload.ok !== true) return null;
+  if (engine === "codex") {
+    const windows = Array.isArray(payload.providers?.[0]?.windows) ? payload.providers[0].windows : [];
+    if (!windows.length) return null;
+    const weekly =
+      windows.find((w) => isWeeklyWindow(w, now)) ||
+      (windows.length >= 2 ? windows[1] : windows[0]);
+    const remainingPercent = clampPct(weekly?.remainingPercent);
+    if (remainingPercent === null) return null;
+    return {
+      remainingPercent,
+      resetAt: Math.max(0, Math.round(Number(weekly?.resetAt || 0) || 0)),
+    };
+  }
+  if (engine === "agy") {
+    const items = Array.isArray(payload.items) ? payload.items : [];
+    if (!items.length) return null;
+    const valid = items.filter((it) => clampPct(it?.remainingPercent) !== null);
+    if (!valid.length) return null;
+    const weeklyItems = valid.filter((it) => isWeeklyWindow(it, now));
+    return pickLowestRemaining(weeklyItems.length ? weeklyItems : valid);
+  }
+  return null;
+}
+
+/**
+ * Extract all distinct weekly quota pools from an engine's rate-limit payload.
+ * For AGY, separates Gemini Models (`agy`) and Claude/Opus/GPT models (`agy_claude`).
+ */
+export function extractWeeklyPools(engine, payload, now = Date.now()) {
+  if (!payload || payload.ok !== true) return [];
+  if (engine === "codex") {
+    const res = extractWeeklyRemaining("codex", payload, now);
+    return res ? [{ pool: "codex", ...res }] : [];
+  }
+  if (engine === "agy") {
+    const items = Array.isArray(payload.items) ? payload.items : [];
+    if (!items.length) return [];
+    const valid = items.filter((it) => clampPct(it?.remainingPercent) !== null);
+    if (!valid.length) return [];
+    const weeklyItems = valid.filter((it) => isWeeklyWindow(it, now));
+    const poolItems = weeklyItems.length ? weeklyItems : valid;
+
+    const claudeItems = poolItems.filter((it) => CLAUDE_GROUP_RE.test(String(it?.group || "")));
+    const geminiItems = poolItems.filter((it) => !CLAUDE_GROUP_RE.test(String(it?.group || "")));
+
+    const out = [];
+    const gemBest = pickLowestRemaining(geminiItems);
+    if (gemBest) out.push({ pool: "agy", ...gemBest });
+    const claudeBest = pickLowestRemaining(claudeItems);
+    if (claudeBest) out.push({ pool: "agy_claude", ...claudeBest });
+    if (!out.length) {
+      const anyBest = pickLowestRemaining(poolItems);
+      if (anyBest) out.push({ pool: "agy", ...anyBest });
+    }
+    return out;
+  }
+  return [];
 }
 
 function splitEngineCycles(points, now) {
@@ -61,11 +186,26 @@ function splitEngineCycles(points, now) {
       ? lastPt.pct
       : rc.points.reduce((m, p) => Math.min(m, p.pct), lastPt.pct);
     const usedPct = Math.max(0, Math.min(100, round1(100 - minRem)));
-    cycles.push({ start, end, resetAt: rc.resetAt, usedPct, isCurrent });
+    cycles.push({
+      points: rc.points,
+      start,
+      end,
+      resetAt: rc.resetAt,
+      usedPct,
+      remainingPct: minRem,
+      isCurrent,
+    });
   }
   return cycles;
 }
 
+/**
+ * Interval-based (drop-span) attribution of real weekly limit drops across users.
+ * - Pre-observation prefix [cycle.start, firstPt.ts]: distributes (100 - firstPt.pct) proportionally to units.
+ * - Observed history intervals: merges consecutive flat buckets into drop-spans until remaining_percent drops,
+ *   then attributes each real drop strictly to users who actually ran turns during that span.
+ * - Guards against external CLI usage via MAX_PCT_PER_UNIT cap and zero-attribution for empty spans.
+ */
 export function computeNodeUserWeeklyUsage({
   engines,
   ledgerRows = [],
@@ -73,47 +213,102 @@ export function computeNodeUserWeeklyUsage({
   bucketMs = LIMIT_HISTORY_BUCKET_MS,
 }) {
   const weeklyByUser = {};
-  const seriesMap = new Map(); // `${owner}:${engine}` -> { owner, engine, currentPct, maxPct, segments }
-  const currentEngineActive = { codex: false, agy: false };
+  const currentCycleByPool = {};
+  const ownerCycleStats = {}; // `${owner}:${pool}` -> { units, turnsCount }
+  const seriesMap = new Map(); // `${owner}:${pool}` -> { owner, engine: pool, currentPct, maxPct, segments }
+  const currentEngineActive = { codex: false, agy: false, agy_claude: false };
 
-  for (const engine of TRACKED_ENGINES) {
-    const pts = Array.isArray(engines?.[engine]) ? engines[engine] : [];
+  for (const pool of TRACKED_POOLS) {
+    const pts = Array.isArray(engines?.[pool]) ? engines[pool] : [];
     const cycles = splitEngineCycles(pts, now);
     if (!cycles.length) continue;
 
-    const engRows = ledgerRows.filter((r) => r && r.engine === engine && Number(r.units) > 0 && r.owner);
-    const maxRate = MAX_PCT_PER_UNIT[engine] ?? 0.15;
+    const poolRows = ledgerRows.filter(
+      (r) => r && classifyLedgerPool(r.engine, r.model) === pool && Number(r.units) > 0 && r.owner
+    );
+    const maxRate = MAX_PCT_PER_UNIT[pool] ?? 0.25;
 
     for (const cycle of cycles) {
-      if (cycle.isCurrent) currentEngineActive[engine] = true;
-      const inCycle = engRows.filter((r) => r.createdAt >= cycle.start && r.createdAt <= cycle.end);
+      if (cycle.isCurrent) {
+        currentEngineActive[pool] = true;
+        currentCycleByPool[pool] = {
+          pool,
+          label: POOL_LABELS[pool] || pool,
+          cycleStart: cycle.start,
+          resetAt: cycle.resetAt,
+          nodeUsedPercent: cycle.usedPct,
+          nodeRemainingPercent: cycle.remainingPct,
+        };
+      }
+      const inCycle = poolRows.filter((r) => r.createdAt >= cycle.start && r.createdAt <= cycle.end);
+      if (cycle.isCurrent) {
+        for (const r of inCycle) {
+          const statKey = `${r.owner}:${pool}`;
+          if (!ownerCycleStats[statKey]) ownerCycleStats[statKey] = { units: 0, turnsCount: 0 };
+          ownerCycleStats[statKey].units += Number(r.units || 0);
+          ownerCycleStats[statKey].turnsCount += 1;
+        }
+      }
       if (!inCycle.length || cycle.usedPct <= 0) continue;
 
-      let totalUnits = 0;
-      const byOwnerBuckets = new Map();
-      for (const r of inCycle) {
-        const owner = String(r.owner);
-        const units = Number(r.units || 0);
-        totalUnits += units;
-        let bmap = byOwnerBuckets.get(owner);
-        if (!bmap) {
-          bmap = new Map();
-          byOwnerBuckets.set(owner, bmap);
-        }
-        const bts = Math.max(cycle.start, Math.floor(r.createdAt / bucketMs) * bucketMs);
-        bmap.set(bts, (bmap.get(bts) || 0) + units);
+      // Build ordered drop-spans: prefix [cycle.start, firstPt.ts] + observed drop spans
+      const spans = [];
+      const firstPt = cycle.points[0];
+      const prefixDrop = Math.max(0, round1(100 - firstPt.pct));
+      if (prefixDrop > 0) {
+        spans.push({ from: cycle.start, to: firstPt.ts, drop: prefixDrop, inclusiveStart: true });
       }
-      if (totalUnits <= 0) continue;
+      let spanStartTs = firstPt.ts;
+      let spanStartPct = firstPt.pct;
+      for (let i = 1; i < cycle.points.length; i++) {
+        const cur = cycle.points[i];
+        const delta = round1(spanStartPct - cur.pct);
+        if (delta > 0) {
+          spans.push({ from: spanStartTs, to: cur.ts, drop: delta, inclusiveStart: false });
+          spanStartTs = cur.ts;
+          spanStartPct = cur.pct;
+        } else if (cur.pct > spanStartPct) {
+          spanStartPct = cur.pct;
+        }
+      }
 
-      const pctPerUnit = Math.min(cycle.usedPct / totalUnits, maxRate);
-      for (const [owner, bmap] of byOwnerBuckets.entries()) {
+      // Attribute each drop-span strictly to turns inside that span
+      const ownerBucketDelta = new Map(); // owner -> Map<bucketTs, pctDelta>
+      for (const span of spans) {
+        const spanRows = inCycle.filter((r) =>
+          span.inclusiveStart
+            ? r.createdAt >= span.from && r.createdAt <= span.to
+            : r.createdAt > span.from && r.createdAt <= span.to
+        );
+        if (!spanRows.length) continue;
+
+        let spanUnits = 0;
+        for (const r of spanRows) spanUnits += Number(r.units || 0);
+        if (spanUnits <= 0) continue;
+
+        const pctPerUnit = Math.min(span.drop / spanUnits, maxRate);
+        for (const r of spanRows) {
+          const owner = String(r.owner);
+          const pctDelta = Number(r.units || 0) * pctPerUnit;
+          if (pctDelta <= 0) continue;
+          let bmap = ownerBucketDelta.get(owner);
+          if (!bmap) {
+            bmap = new Map();
+            ownerBucketDelta.set(owner, bmap);
+          }
+          const bts = Math.max(cycle.start, Math.min(cycle.end, Math.floor(r.createdAt / bucketMs) * bucketMs));
+          bmap.set(bts, (bmap.get(bts) || 0) + pctDelta);
+        }
+      }
+
+      for (const [owner, bmap] of ownerBucketDelta.entries()) {
         const sortedBuckets = [...bmap.entries()].sort((a, b) => a[0] - b[0]);
         const seg = [{ ts: cycle.start, pct: 0 }];
-        let cumUnits = 0;
+        let cumPct = 0;
         let lastPct = 0;
-        for (const [bts, u] of sortedBuckets) {
-          cumUnits += u;
-          const pct = Math.min(100, round1(cumUnits * pctPerUnit));
+        for (const [bts, deltaPct] of sortedBuckets) {
+          cumPct += deltaPct;
+          const pct = Math.min(100, round1(cumPct));
           const ptTs = Math.min(cycle.end, Math.max(cycle.start, bts + bucketMs));
           if (seg.length === 1 && bts > cycle.start) {
             seg.push({ ts: bts, pct: 0 });
@@ -131,13 +326,13 @@ export function computeNodeUserWeeklyUsage({
 
         if (cycle.isCurrent) {
           if (!weeklyByUser[owner]) weeklyByUser[owner] = {};
-          weeklyByUser[owner][engine] = lastPct;
+          weeklyByUser[owner][pool] = lastPct;
         }
 
-        const key = `${owner}:${engine}`;
+        const key = `${owner}:${pool}`;
         let rec = seriesMap.get(key);
         if (!rec) {
-          rec = { owner, engine, currentPct: 0, maxPct: 0, segments: [] };
+          rec = { owner, engine: pool, currentPct: 0, maxPct: 0, segments: [] };
           seriesMap.set(key, rec);
         }
         if (cycle.isCurrent) rec.currentPct = lastPct;
@@ -151,81 +346,7 @@ export function computeNodeUserWeeklyUsage({
     .filter((s) => s.segments.length > 0 && s.maxPct >= 0.2)
     .sort((a, b) => b.currentPct - a.currentPct || b.maxPct - a.maxPct);
 
-  return { weeklyByUser, userSeries, currentEngineActive };
-}
-
-function clampPct(val) {
-  const n = Number(val);
-  if (!Number.isFinite(n)) return null;
-  return Math.max(0, Math.min(100, Math.round(n * 10) / 10));
-}
-
-function parseDurationMs(text) {
-  const s = String(text || "").trim().toLowerCase();
-  if (!s) return 0;
-  const m = s.match(
-    /(?:^|[^a-zа-яё0-9])(\d+)\s*[- ]?\s*(недел[а-яё]*|weeks?|w(?=$|[^a-zа-яё0-9])|сут[а-яё]*|дн[а-яё]*|день|days?|д(?=$|[^a-zа-яё0-9])|d(?=$|[^a-zа-яё0-9])|час[а-яё]*|hours?|hrs?|ч(?=$|[^a-zа-яё0-9])|h(?=$|[^a-zа-яё0-9])|мин[а-яё]*|mins?|minutes?|м(?=$|[^a-zа-яё0-9])|m(?=$|[^a-zа-яё0-9]))/
-  );
-  if (m) {
-    const n = Number(m[1]);
-    const u = m[2];
-    if (n > 0) {
-      if (/^(недел|week|w)/.test(u)) return n * 7 * DAY_MS;
-      if (/^(сут|дн|день|day|д|d)/.test(u)) return n * DAY_MS;
-      if (/^(час|hour|hr|ч|h)/.test(u)) return n * HOUR_MS;
-      if (/^(мин|min|м|m)/.test(u)) return n * MIN_MS;
-    }
-  }
-  if (/\b(?:one|1)\s*[- ]?\s*week\b|\bweekly\b|\bweek\b|недел/.test(s)) return 7 * DAY_MS;
-  if (/\b(?:one|1)\s*[- ]?\s*day\b|\bdaily\b|сутк|день/.test(s)) return DAY_MS;
-  if (/\bhourly\b|\bhour\b|час/.test(s)) return HOUR_MS;
-  return 0;
-}
-
-function isWeeklyWindow(entry, now) {
-  const dur = parseDurationMs(entry?.label);
-  if (dur >= WEEKLY_MIN_DURATION_MS) return true;
-  if (dur > 0 && dur < WEEKLY_MIN_DURATION_MS) return false;
-  const resetAt = Number(entry?.resetAt || 0);
-  return Number.isFinite(resetAt) && resetAt - now > 24 * HOUR_MS;
-}
-
-export function extractWeeklyRemaining(engine, payload, now = Date.now()) {
-  if (!payload || payload.ok !== true) return null;
-  if (engine === "codex") {
-    const windows = Array.isArray(payload.providers?.[0]?.windows) ? payload.providers[0].windows : [];
-    if (!windows.length) return null;
-    const weekly =
-      windows.find((w) => isWeeklyWindow(w, now)) ||
-      (windows.length >= 2 ? windows[1] : windows[0]);
-    const remainingPercent = clampPct(weekly?.remainingPercent);
-    if (remainingPercent === null) return null;
-    return {
-      remainingPercent,
-      resetAt: Math.max(0, Math.round(Number(weekly?.resetAt || 0) || 0)),
-    };
-  }
-  if (engine === "agy") {
-    const items = Array.isArray(payload.items) ? payload.items : [];
-    if (!items.length) return null;
-    const valid = items.filter((it) => clampPct(it?.remainingPercent) !== null);
-    if (!valid.length) return null;
-    const weeklyItems = valid.filter((it) => isWeeklyWindow(it, now));
-    const pool = weeklyItems.length ? weeklyItems : valid;
-    let best = null;
-    for (const item of pool) {
-      const pct = clampPct(item.remainingPercent);
-      if (pct === null) continue;
-      if (!best || pct < best.remainingPercent) {
-        best = {
-          remainingPercent: pct,
-          resetAt: Math.max(0, Math.round(Number(item.resetAt || 0) || 0)),
-        };
-      }
-    }
-    return best;
-  }
-  return null;
+  return { weeklyByUser, userSeries, currentEngineActive, currentCycleByPool, ownerCycleStats };
 }
 
 export function createNodeLimitHistory({
@@ -239,7 +360,7 @@ export function createNodeLimitHistory({
   db.exec(`
     CREATE TABLE IF NOT EXISTS node_limit_history (
       node_id TEXT NOT NULL,
-      engine TEXT NOT NULL CHECK (engine IN ('codex', 'agy')),
+      engine TEXT NOT NULL CHECK (engine IN ('codex', 'agy', 'agy_claude')),
       bucket_ts INTEGER NOT NULL,
       remaining_percent REAL NOT NULL,
       reset_at INTEGER NOT NULL DEFAULT 0,
@@ -248,6 +369,31 @@ export function createNodeLimitHistory({
     CREATE INDEX IF NOT EXISTS idx_node_limit_history_node_ts
       ON node_limit_history (node_id, bucket_ts);
   `);
+
+  // Migrate older CHECK(engine IN ('codex', 'agy')) constraint to include 'agy_claude'
+  const schemaRow = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'node_limit_history'")
+    .get();
+  if (schemaRow?.sql && !schemaRow.sql.includes("agy_claude")) {
+    db.exec(`
+      BEGIN IMMEDIATE;
+      CREATE TABLE node_limit_history_v2 (
+        node_id TEXT NOT NULL,
+        engine TEXT NOT NULL CHECK (engine IN ('codex', 'agy', 'agy_claude')),
+        bucket_ts INTEGER NOT NULL,
+        remaining_percent REAL NOT NULL,
+        reset_at INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (node_id, engine, bucket_ts)
+      ) STRICT;
+      INSERT INTO node_limit_history_v2 (node_id, engine, bucket_ts, remaining_percent, reset_at)
+      SELECT node_id, engine, bucket_ts, remaining_percent, reset_at FROM node_limit_history;
+      DROP TABLE node_limit_history;
+      ALTER TABLE node_limit_history_v2 RENAME TO node_limit_history;
+      CREATE INDEX IF NOT EXISTS idx_node_limit_history_node_ts
+        ON node_limit_history (node_id, bucket_ts);
+      COMMIT;
+    `);
+  }
 
   const upsertStmt = db.prepare(`
     INSERT INTO node_limit_history (node_id, engine, bucket_ts, remaining_percent, reset_at)
@@ -296,7 +442,7 @@ export function createNodeLimitHistory({
 
   function recordSample(nodeId, engine, remainingPercent, { resetAt = 0, ts = clock() } = {}) {
     const id = String(nodeId || "").trim();
-    if (!id || !TRACKED_ENGINES.includes(engine)) return null;
+    if (!id || !TRACKED_POOLS.includes(engine)) return null;
     const pct = clampPct(remainingPercent);
     if (pct === null) return null;
     const now = Number(ts) || clock();
@@ -308,12 +454,17 @@ export function createNodeLimitHistory({
   }
 
   function record(nodeId, engine, payload, now = clock()) {
-    const extracted = extractWeeklyRemaining(engine, payload, now);
-    if (!extracted) return null;
-    return recordSample(nodeId, engine, extracted.remainingPercent, {
-      resetAt: extracted.resetAt,
-      ts: now,
-    });
+    const pools = extractWeeklyPools(engine, payload, now);
+    if (!pools.length) return null;
+    let primary = null;
+    for (const p of pools) {
+      const saved = recordSample(nodeId, p.pool, p.remainingPercent, {
+        resetAt: p.resetAt,
+        ts: now,
+      });
+      if (saved && (!primary || p.pool === engine)) primary = saved;
+    }
+    return primary;
   }
 
   function latestTs(nodeId, engine = null) {
@@ -339,24 +490,25 @@ export function createNodeLimitHistory({
       const hasSessions = db
         .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sessions'")
         .get();
-      const hasNodeCol = db
-        .prepare("PRAGMA table_info(usage_ledger)")
-        .all()
-        .some((c) => c.name === "node_id");
+      const cols = db.prepare("PRAGMA table_info(usage_ledger)").all();
+      const hasNodeCol = cols.some((c) => c.name === "node_id");
+      const hasModelCol = cols.some((c) => c.name === "model");
+      const modelSel = hasModelCol ? "u.model" : "'' AS model";
+      const modelSelPlain = hasModelCol ? "model" : "'' AS model";
       const sql = hasSessions && hasNodeCol
-        ? `SELECT u.owner, u.engine, u.units, u.created_at
+        ? `SELECT u.owner, u.engine, ${modelSel}, u.units, u.created_at
            FROM usage_ledger u
            LEFT JOIN sessions s ON s.session_key = u.session_key
            WHERE COALESCE(NULLIF(u.node_id, ''), NULLIF(s.node_id, ''), 'nd1') = ?
              AND u.created_at >= ? AND u.created_at <= ? AND u.units > 0
            ORDER BY u.created_at ASC`
         : hasNodeCol
-          ? `SELECT owner, engine, units, created_at
+          ? `SELECT owner, engine, ${modelSelPlain}, units, created_at
              FROM usage_ledger
              WHERE COALESCE(NULLIF(node_id, ''), 'nd1') = ?
                AND created_at >= ? AND created_at <= ? AND units > 0
              ORDER BY created_at ASC`
-          : `SELECT owner, engine, units, created_at
+          : `SELECT owner, engine, ${modelSelPlain}, units, created_at
              FROM usage_ledger
              WHERE created_at >= ? AND created_at <= ? AND units > 0
              ORDER BY created_at ASC`;
@@ -368,6 +520,7 @@ export function createNodeLimitHistory({
       return rows.map((r) => ({
         owner: String(r.owner || ""),
         engine: r.engine === "agy" ? "agy" : "codex",
+        model: String(r.model || ""),
         units: Number(r.units || 0),
         createdAt: Number(r.created_at || 0),
       }));
@@ -376,12 +529,12 @@ export function createNodeLimitHistory({
     }
   }
 
-  function getHistory(nodeId, { since = 0, until = clock() } = {}) {
+  function buildHistoryRaw(nodeId, { since = 0, until = clock() } = {}) {
     const id = String(nodeId || "").trim();
     const now = Number(until) || clock();
     const from = Math.max(0, Number(since) || 0);
     const rows = id ? listStmt.all(id, from, now + bucketMs) : [];
-    const engines = { codex: [], agy: [] };
+    const engines = { codex: [], agy: [], agy_claude: [] };
     let oldestTs = 0;
     for (const row of rows) {
       if (!engines[row.engine]) continue;
@@ -395,7 +548,7 @@ export function createNodeLimitHistory({
     }
     const ledgerSince = Math.max(0, (oldestTs || now) - 8 * DAY_MS);
     const ledgerRows = id ? readLedgerRows(id, ledgerSince, now) : [];
-    const { weeklyByUser, userSeries } = computeNodeUserWeeklyUsage({
+    const computed = computeNodeUserWeeklyUsage({
       engines,
       ledgerRows,
       now,
@@ -407,8 +560,60 @@ export function createNodeLimitHistory({
       now,
       oldestTs: oldestTs || now,
       engines,
-      weeklyByUser,
-      userSeries,
+      ...computed,
+    };
+  }
+
+  function getHistory(nodeId, opts = {}) {
+    const full = buildHistoryRaw(nodeId, opts);
+    return {
+      nodeId: full.nodeId,
+      bucketMs: full.bucketMs,
+      now: full.now,
+      oldestTs: full.oldestTs,
+      engines: full.engines,
+      weeklyByUser: full.weeklyByUser,
+      userSeries: full.userSeries,
+    };
+  }
+
+  /**
+   * Owner-scoped personal share of current weekly node limits (returns ONLY this owner's stats).
+   */
+  function getOwnerWeeklyShare(nodeId, owner, { allowedEngines = null, until = clock() } = {}) {
+    const id = String(nodeId || "").trim();
+    const ownerStr = String(owner || "").trim();
+    const now = Number(until) || clock();
+    if (!id || !ownerStr) return { nodeId: id, updatedAt: now, pools: {} };
+    const full = buildHistoryRaw(id, { since: now - 16 * DAY_MS, until: now });
+    const allowSet = Array.isArray(allowedEngines) ? new Set(allowedEngines) : null;
+    const pools = {};
+    for (const pool of TRACKED_POOLS) {
+      const parentEngine = pool === "codex" ? "codex" : "agy";
+      if (allowSet && !allowSet.has(parentEngine)) continue;
+      const cycle = full.currentCycleByPool[pool];
+      if (!cycle) continue;
+      const userUsedPercent = Number(full.weeklyByUser?.[ownerStr]?.[pool] || 0);
+      const nodeUsedPercent = Number(cycle.nodeUsedPercent || 0);
+      const shareOfUsedPercent =
+        nodeUsedPercent > 0 ? Math.min(100, round1((userUsedPercent / nodeUsedPercent) * 100)) : 0;
+      const st = full.ownerCycleStats[`${ownerStr}:${pool}`] || { units: 0, turnsCount: 0 };
+      pools[pool] = {
+        label: cycle.label,
+        userUsedPercent,
+        shareOfUsedPercent,
+        nodeUsedPercent,
+        nodeRemainingPercent: cycle.nodeRemainingPercent,
+        cycleStart: cycle.cycleStart,
+        resetAt: cycle.resetAt,
+        units: round2(st.units),
+        turnsCount: st.turnsCount,
+      };
+    }
+    return {
+      nodeId: id,
+      updatedAt: now,
+      pools,
     };
   }
 
@@ -419,7 +624,7 @@ export function createNodeLimitHistory({
     const work = (async () => {
       const results = [];
       await Promise.all(
-        TRACKED_ENGINES.map(async (engine) => {
+        POLL_ENGINES.map(async (engine) => {
           const eng = nodes.engineForLimits(id, engine);
           if (!eng || typeof eng.getRateLimits !== "function") return;
           try {
@@ -482,6 +687,7 @@ export function createNodeLimitHistory({
     recordSample,
     latestTs,
     getHistory,
+    getOwnerWeeklyShare,
     sampleNode,
     sampleAllOnline,
     startScheduler,

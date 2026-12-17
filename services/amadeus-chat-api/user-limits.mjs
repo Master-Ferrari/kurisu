@@ -186,6 +186,35 @@ export function contextCostMultiplier(contextUsed) {
   return round2(1 + Math.max(0, ctx - 32_000) / 128_000);
 }
 
+export function isAgyClaudeModel(model) {
+  const s = String(model || "").trim().toLowerCase();
+  return Boolean(s && /(?:claude|opus|sonnet|haiku|gpt)/i.test(s));
+}
+
+export function countSpecialToolCalls(tools = [], generatedImagesCount = 0) {
+  let imageToolCalls = 0;
+  let subagentCalls = 0;
+  if (Array.isArray(tools)) {
+    for (const raw of tools) {
+      const name = typeof raw === "string"
+        ? raw
+        : String(raw?.name || raw?.tool || raw?.typeName || raw?.role || "");
+      const low = name.trim().toLowerCase();
+      if (!low) continue;
+      if (/(?:image[-_]?gen|generate[-_]?image|nano[-_]?banana|imagen)/i.test(low)) {
+        imageToolCalls += 1;
+      } else if (/(?:invoke_subagent|spawn_agent|collab|subagent)/i.test(low)) {
+        subagentCalls += 1;
+      }
+    }
+  }
+  const genImgs = Math.max(0, Math.floor(Number(generatedImagesCount) || 0));
+  return {
+    imageCalls: Math.max(imageToolCalls, genImgs),
+    subagentCalls,
+  };
+}
+
 export function workCostMultiplier({
   engine = "codex",
   inputTokens = 0,
@@ -193,20 +222,25 @@ export function workCostMultiplier({
   toolCalls = 0,
   execCalls = 0,
   outputChars = 0,
+  imageCalls = 0,
+  subagentCalls = 0,
 } = {}) {
   const tools = Math.max(0, Number(toolCalls) || 0) + Math.max(0, Number(execCalls) || 0);
   const inTok = Math.max(0, Number(inputTokens) || 0);
   const outTok = Math.max(0, Number(outputTokens) || 0);
   const estOutTok = outTok > 0 ? outTok : Math.ceil(Math.max(0, Number(outputChars) || 0) / 4);
+  const specialLoad =
+    Math.max(0, Number(imageCalls) || 0) * 2.5 +
+    Math.max(0, Number(subagentCalls) || 0) * 1.5;
 
   if (engine === "codex" && (inTok > 0 || outTok > 0)) {
     // Codex input_tokens includes cached prompt re-reads across tool steps; discount heavily for prompt cache
     const tokenLoad = (inTok * 0.02 + estOutTok * 1.0) / 20_000;
     const toolLoad = tools * 0.2;
-    return round2(1 + Math.max(tokenLoad, toolLoad));
+    return round2(1 + Math.max(tokenLoad, toolLoad) + specialLoad);
   }
   const toolLoad = tools * 0.2 + (estOutTok / 4_000) * 0.5;
-  return round2(1 + toolLoad);
+  return round2(1 + toolLoad + specialLoad);
 }
 
 export function estimateInitialTurnUnits({
@@ -234,12 +268,14 @@ export function computeFinalTurnUnits({
   toolCalls = 0,
   execCalls = 0,
   outputChars = 0,
+  imageCalls = 0,
+  subagentCalls = 0,
 } = {}) {
   const raw =
     modelCostMultiplier(engine, model, modelMeta) *
     thinkingCostMultiplier(thinkingLevel) *
     contextCostMultiplier(contextUsed) *
-    workCostMultiplier({ engine, inputTokens, outputTokens, toolCalls, execCalls, outputChars });
+    workCostMultiplier({ engine, inputTokens, outputTokens, toolCalls, execCalls, outputChars, imageCalls, subagentCalls });
   return Math.max(0.25, round2(raw));
 }
 
@@ -484,6 +520,8 @@ export function createUserLimitsService({ db, adminService, clock = Date.now }) 
     toolCalls = 0,
     execCalls = 0,
     outputChars = 0,
+    imageCalls = 0,
+    subagentCalls = 0,
   }) {
     if (!runId) return;
     const units = computeFinalTurnUnits({
@@ -496,6 +534,8 @@ export function createUserLimitsService({ db, adminService, clock = Date.now }) 
       toolCalls,
       execCalls,
       outputChars,
+      imageCalls,
+      subagentCalls,
     });
     db.updateUsageLedger(String(runId), {
       contextUsed: Math.max(0, Math.floor(Number(contextUsed) || 0)),
@@ -518,6 +558,8 @@ export function createUserLimitsService({ db, adminService, clock = Date.now }) 
     toolCalls = 0,
     execCalls = 0,
     outputChars = 0,
+    imageCalls = 0,
+    subagentCalls = 0,
     hadOutput = true,
   }) {
     if (!runId) return;
@@ -535,6 +577,8 @@ export function createUserLimitsService({ db, adminService, clock = Date.now }) 
           toolCalls,
           execCalls,
           outputChars,
+          imageCalls,
+          subagentCalls,
         });
     db.updateUsageLedger(String(runId), {
       status: String(status || "complete"),
@@ -545,6 +589,58 @@ export function createUserLimitsService({ db, adminService, clock = Date.now }) 
       units,
       finishedAt: now,
     });
+  }
+
+  function getPersonalRollingStats(owner) {
+    const now = Number(clock()) || Date.now();
+    const rows = db.listUsageLedgerSince(owner, now - WINDOW_7D_MS);
+    const summarize = (windowMs) => {
+      const cutoff = now - windowMs;
+      let turnsCount = 0;
+      let units = 0;
+      let codexUnits = 0;
+      let agyUnits = 0;
+      let agyClaudeUnits = 0;
+      let inputTokens = 0;
+      let outputTokens = 0;
+      let toolCalls = 0;
+      let earliestTs = 0;
+      for (const r of rows) {
+        const ts = Number(r.createdAt || 0);
+        if (ts < cutoff) continue;
+        turnsCount += 1;
+        if (!earliestTs || ts < earliestTs) earliestTs = ts;
+        const u = Math.max(0, Number(r.units || 0));
+        units += u;
+        if (r.engine === "agy") {
+          if (isAgyClaudeModel(r.model)) agyClaudeUnits += u;
+          else agyUnits += u;
+        } else {
+          codexUnits += u;
+        }
+        inputTokens += Math.max(0, Number(r.inputTokens || 0));
+        outputTokens += Math.max(0, Number(r.outputTokens || 0));
+        toolCalls += Math.max(0, Number(r.toolCalls || 0));
+      }
+      return {
+        windowMs,
+        turnsCount,
+        units: round2(units),
+        codexUnits: round2(codexUnits),
+        agyUnits: round2(agyUnits),
+        agyClaudeUnits: round2(agyClaudeUnits),
+        inputTokens,
+        outputTokens,
+        totalTokens: inputTokens + outputTokens,
+        toolCalls,
+        resetAt: earliestTs > 0 ? earliestTs + windowMs : 0,
+      };
+    };
+    return {
+      updatedAt: now,
+      window5h: summarize(WINDOW_5H_MS),
+      window7d: summarize(WINDOW_7D_MS),
+    };
   }
 
   function formatTelegramLimitsReport(owner, v3Usage) {
@@ -570,6 +666,7 @@ export function createUserLimitsService({ db, adminService, clock = Date.now }) 
     getConfig,
     isRestricted,
     getSnapshot,
+    getPersonalRollingStats,
     assertModelAndThinking,
     filterModels,
     filterThinkingOptions,

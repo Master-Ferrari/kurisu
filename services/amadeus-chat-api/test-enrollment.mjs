@@ -747,15 +747,16 @@ test("node weekly user attribution computes per-user % share, rising curves, and
     ],
   });
 
-  // 4000 / 5000 of 70% = 56%, 1000 / 5000 of 70% = 14%
-  assert.equal(weeklyByUser["1001"].codex, 56);
-  assert.equal(weeklyByUser["1002"].codex, 14);
-  assert.ok(weeklyByUser["1002"].agy <= 0.3, `expected cap on tiny ledger units, got ${weeklyByUser["1002"].agy}`);
+  // Prefix drop (50%): 2000/3000 = 33.3% (1001) + 16.7% (1002); observed span drop (20%): 100% to 1001 -> 53.3% / 16.7%
+  assert.equal(weeklyByUser["1001"].codex, 53.3);
+  assert.equal(weeklyByUser["1002"].codex, 16.7);
+  // AGY stayed flat (40% -> 40%) during (now - 6h, now], so the 1-unit turn at now - 1h isn't blamed for earlier 60% drop
+  assert.ok((weeklyByUser["1002"].agy ?? 0) <= 0.6, `expected cap/zero on tiny ledger units, got ${weeklyByUser["1002"].agy}`);
 
   const s1 = userSeries.find(s => s.owner === "1001" && s.engine === "codex");
   assert.ok(s1 && s1.segments.length === 1);
   assert.equal(s1.segments[0][0].pct, 0);
-  assert.equal(s1.segments[0].at(-1).pct, 56);
+  assert.equal(s1.segments[0].at(-1).pct, 53.3);
   // Strictly non-decreasing rising curve
   for (let i = 1; i < s1.segments[0].length; i++) {
     assert.ok(s1.segments[0][i].pct >= s1.segments[0][i - 1].pct);
@@ -960,6 +961,167 @@ test("Amadeus config migrates once from openclaw.json and serves live v3 stats w
   assert.equal(data.summary.totalSessions, 1);
   assert.equal(data.summary.totalTokens, 1500);
   assert.equal(fs.existsSync(legacyPath), false);
+});
+
+test("interval drop-span attribution, separate AGY Opus pool migration, image/subagent weights, and personal limits API", async (t) => {
+  const { computeNodeUserWeeklyUsage, createNodeLimitHistory, extractWeeklyPools } = await import("./node-limit-history.mjs");
+  const { countSpecialToolCalls, computeFinalTurnUnits } = await import("./user-limits.mjs");
+  const { DatabaseSync } = await import("node:sqlite");
+
+  // 1. Special weights for image-generator & subagents
+  const baseUnits = computeFinalTurnUnits({ engine: "agy", model: "agy/gemini-4-neon", thinkingLevel: "medium", toolCalls: 1, outputChars: 400 });
+  const spec = countSpecialToolCalls(["invoke_subagent", "image-generator"], 1);
+  assert.equal(spec.imageCalls, 1);
+  assert.equal(spec.subagentCalls, 1);
+  const heavyUnits = computeFinalTurnUnits({
+    engine: "agy", model: "agy/gemini-4-neon", thinkingLevel: "medium",
+    toolCalls: 2, outputChars: 400, imageCalls: spec.imageCalls, subagentCalls: spec.subagentCalls,
+  });
+  assert.ok(heavyUnits > baseUnits * 2.5, `expected image+subagent boost, got ${heavyUnits} vs ${baseUnits}`);
+
+  // 2. Separate AGY Gemini + Claude/Opus weekly pools + old table CHECK migration
+  const now = Date.UTC(2026, 11, 17, 12, 0, 0);
+  const day = 24 * 60 * 60 * 1000;
+  const halfHour = 30 * 60 * 1000;
+  const pools = extractWeeklyPools("agy", {
+    ok: true,
+    items: [
+      { group: "Gemini Models", label: "Weekly Limit Remaining", remainingPercent: 40, resetAt: now + 3 * day },
+      { group: "Gemini Models", label: "Five Hour Limit Remaining", remainingPercent: 90, resetAt: now + 3 * 3600_000 },
+      { group: "Claude and GPT models", label: "Weekly Limit Remaining", remainingPercent: 50, resetAt: now + 2 * day },
+    ],
+  }, now);
+  assert.equal(pools.length, 2);
+  assert.equal(pools.find(p => p.pool === "agy").remainingPercent, 40);
+  assert.equal(pools.find(p => p.pool === "agy_claude").remainingPercent, 50);
+
+  const memDb = new DatabaseSync(":memory:");
+  // Simulate legacy schema before agy_claude was allowed
+  memDb.exec(`
+    CREATE TABLE node_limit_history (
+      node_id TEXT NOT NULL,
+      engine TEXT NOT NULL CHECK (engine IN ('codex', 'agy')),
+      bucket_ts INTEGER NOT NULL,
+      remaining_percent REAL NOT NULL,
+      reset_at INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (node_id, engine, bucket_ts)
+    ) STRICT;
+    INSERT INTO node_limit_history VALUES ('nd1', 'codex', ${now - halfHour}, 80, ${now + 4 * day});
+  `);
+  const hist = createNodeLimitHistory({ db: memDb, clock: () => now });
+  hist.record("nd1", "agy", {
+    ok: true,
+    items: [
+      { group: "Gemini Models", label: "Weekly Limit Remaining", remainingPercent: 40, resetAt: now + 3 * day },
+      { group: "Claude and GPT models", label: "Weekly Limit Remaining", remainingPercent: 50, resetAt: now + 2 * day },
+    ],
+  }, now);
+  const out = hist.getHistory("nd1");
+  assert.equal(out.engines.codex.length, 1);
+  assert.equal(out.engines.agy.at(-1).pct, 40);
+  assert.equal(out.engines.agy_claude.at(-1).pct, 50);
+  memDb.close();
+
+  // 3. Interval drop-span attribution: flat buckets merge, external drops ignored, Opus pool isolated
+  const resetAt = now + 4 * day;
+  const cycleStart = resetAt - 7 * day;
+  const t0 = now - 4 * halfHour;
+  const t1 = now - 3 * halfHour;
+  const t2 = now - 2 * halfHour;
+  const t3 = now - 1 * halfHour;
+  const attr = computeNodeUserWeeklyUsage({
+    now,
+    bucketMs: halfHour,
+    engines: {
+      codex: [
+        { ts: t0, pct: 80, resetAt }, // prefix drop: 20% -> Alice only
+        { ts: t1, pct: 80, resetAt }, // flat bucket while Bob starts working
+        { ts: t2, pct: 74, resetAt }, // -6% drop over (t0, t2] -> Bob only!
+        { ts: t3, pct: 70, resetAt }, // -4% external CLI drop over (t2, t3] -> nobody!
+      ],
+      agy: [
+        { ts: t0, pct: 60, resetAt: now + 3 * day },
+        { ts: now, pct: 60, resetAt: now + 3 * day },
+      ],
+      agy_claude: [
+        { ts: t0, pct: 75, resetAt: now + 2 * day },
+        { ts: now, pct: 75, resetAt: now + 2 * day },
+      ],
+    },
+    ledgerRows: [
+      { owner: "1001", engine: "codex", model: "openai/gpt-6.3-astra", units: 200, createdAt: cycleStart + day },
+      { owner: "1002", engine: "codex", model: "openai/gpt-6.3-astra", units: 40, createdAt: t0 + 10 * 60_000 },
+      { owner: "1001", engine: "agy", model: "agy/gemini-4-neon", units: 100, createdAt: cycleStart + day },
+      { owner: "1002", engine: "agy", model: "agy/claude-opus-5-5", units: 80, createdAt: cycleStart + day },
+    ],
+  });
+  assert.equal(attr.weeklyByUser["1001"].codex, 20);
+  assert.equal(attr.weeklyByUser["1002"].codex, 6);
+  assert.equal(attr.weeklyByUser["1001"].agy, 40);
+  assert.equal(attr.weeklyByUser["1002"].agy_claude, 25);
+  assert.equal(attr.weeklyByUser["1001"].agy_claude, undefined);
+
+  // 4. End-to-end GET /app/api/limits?source=personal returns personal.rolling & personal.weeklyShare (owner-isolated)
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-personal-lim-"));
+  const internalKey = "p".repeat(48);
+  const alice = "111222";
+  const bob = "333444";
+  const app = createChatApiServer({
+    baseOwner: alice,
+    internalKey,
+    openclawConfig: {
+      channels: { telegram: { allowFrom: [alice, bob] } },
+      bindings: [{ agentId: "admin", match: { channel: "telegram", peer: { kind: "direct", id: alice } } }],
+    },
+    dbPath: path.join(root, "amadeus.db"),
+    adminMetaPath: path.join(root, "admin-users.json"),
+    enableTelegramPoller: false,
+    clock: () => now,
+    vmOpts: { userBase: root },
+    codexEngine: { getRateLimits: async () => ({ ok: true, providers: [{ windows: [{ label: "7д", remainingPercent: 70, resetAt }] }] }) },
+    agyEngine: { getRateLimits: async () => ({ ok: true, items: [{ group: "Claude and GPT models", label: "Weekly Limit Remaining", remainingPercent: 50, resetAt: now + 2 * day }] }) },
+  });
+  app.server.listen(0, "127.0.0.1");
+  await once(app.server, "listening");
+  const port = app.server.address().port;
+  t.after(() => {
+    app.shutdown();
+    app.server.closeAllConnections();
+    app.server.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  // Seed limit samples & ledger turns for both alice and bob
+  app.nodeLimitHistory.recordSample("nd1", "codex", 70, { resetAt, ts: now });
+  app.nodeLimitHistory.recordSample("nd1", "agy_claude", 50, { resetAt: now + 2 * day, ts: now });
+  app.db.insertUsageLedger({
+    owner: alice, sessionKey: "s1", nodeId: "nd1", runId: "r1", engine: "codex",
+    model: "openai/gpt-6.3-astra", units: 200, inputTokens: 1000, outputTokens: 200, toolCalls: 3, createdAt: now - 3600_000,
+  });
+  app.db.insertUsageLedger({
+    owner: bob, sessionKey: "s2", nodeId: "nd1", runId: "r2", engine: "codex",
+    model: "openai/gpt-6.3-astra", units: 100, inputTokens: 500, outputTokens: 100, toolCalls: 1, createdAt: now - 3600_000,
+  });
+  app.db.insertUsageLedger({
+    owner: alice, sessionKey: "s3", nodeId: "nd1", runId: "r3", engine: "agy",
+    model: "agy/claude-opus-5-5", units: 100, inputTokens: 100, outputTokens: 50, toolCalls: 2, createdAt: now - 1800_000,
+  });
+
+  const limRes = await fetch(`http://127.0.0.1:${port}/app/api/limits?source=personal`, {
+    headers: { "x-amadeus-internal-key": internalKey, "x-amadeus-owner": alice },
+  });
+  assert.equal(limRes.status, 200);
+  const limData = await limRes.json();
+  assert.equal(limData.personal.rolling.window5h.turnsCount, 2);
+  assert.equal(limData.personal.rolling.window5h.codexUnits, 200);
+  assert.equal(limData.personal.rolling.window5h.agyClaudeUnits, 100);
+  assert.equal(limData.personal.rolling.window7d.units, 300);
+  // Alice has 200/(200+100) of 30% codex = 20% of full weekly quota (66.7% share of consumed)
+  assert.equal(limData.personal.weeklyShare.pools.codex.userUsedPercent, 20);
+  assert.equal(limData.personal.weeklyShare.pools.codex.shareOfUsedPercent, 66.7);
+  assert.equal(limData.personal.weeklyShare.pools.agy_claude.userUsedPercent, 50);
+  // Zero leakage of bob's owner ID
+  assert.ok(!JSON.stringify(limData).includes(bob));
 });
 
 

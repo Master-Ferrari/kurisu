@@ -105,6 +105,9 @@ test('limits respect manifest/install approval, restricted accounts, owner chang
   await f.limits.get('personal');
   assert.equal(f.prompts.length, 0);
   assert.equal(f.calls[0].url, '/app/api/limits?source=personal');
+  await f.limits.get('personal', { nodeId: 'nd2' });
+  assert.equal(f.calls[1].url, '/app/api/limits?source=personal&nodeId=nd2');
+  await assert.rejects(f.limits.get('personal', { nodeId: 'nd1&refresh=1' }), TypeError);
   await assert.rejects(f.limits.get('codex&refresh=1'));
   f.host.api = () => ({ restricted: true, personal: { storageQuotaBytes: 100 } });
   assert.equal((await f.limits.get('agy')).restricted, true);

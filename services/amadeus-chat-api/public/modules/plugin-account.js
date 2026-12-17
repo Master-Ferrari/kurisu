@@ -136,10 +136,19 @@ export function pluginAccount(id, owner, host, check, signal, { enforcedPermissi
   });
 
   const limits = Object.freeze({
-    async get(source = 'all') {
+    async get(source = 'all', options = null) {
       if (!['all', 'personal', 'codex', 'agy', 'whisper', 'groq'].includes(source)) throw new TypeError('неизвестный источник');
+      let nodeQuery = '';
+      if (options && typeof options === 'object' && options.nodeId !== undefined && options.nodeId !== null && options.nodeId !== '') {
+        const nid = String(options.nodeId);
+        if (!/^[a-z0-9_-]{1,24}$/i.test(nid)) throw new TypeError('некорректный идентификатор ноды');
+        nodeQuery = 'nodeId=' + encodeURIComponent(nid);
+      }
       await allow('limits');
-      return request(source === 'all' ? 'limits' : 'limits?source=' + source);
+      const params = [];
+      if (source !== 'all') params.push('source=' + source);
+      if (nodeQuery) params.push(nodeQuery);
+      return request(params.length ? 'limits?' + params.join('&') : 'limits');
     },
   });
   function combineSignals(userSignal) {

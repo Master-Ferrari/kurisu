@@ -3,6 +3,17 @@
 Журнал изменений официального веб-интерфейса, транспортного SDK (`/app/sdk/`) и клиентского API Core.
 Читается встроенным MCP `clients` (`read_client_changelog`), чтобы легко обновлять альтернативные веб-клиенты.
 
+## /456 · 2026-12-17
+
+### Официальный клиент, админка и API плагинов
+- Поинтервальная атрибуция недельных лимитов ноды (`node-limit-history.mjs`): реальные падения `remaining_percent` по 30-минутным интервалам списываются строго на пользователей, которые работали в этот промежуток (с авто-объединением плоских бакетов и префиксной оценкой до первой точки истории).
+- Добавлен повышенный вес в `usage_ledger` для генерации картинок (`image-generator` / сгенерированные изображения) и запусков субагентов (`invoke_subagent`).
+- В AGY выделена отдельная недельная квота `opus` (`agy_claude` — группа `Claude and GPT models`): собирается в `node_limit_history`, отображается отдельной линией на графиках ноды, колонкой `opus %` в таблице ноды и переключателем `(● opus)` в модалке `(статистика)`.
+- В `GET /app/api/limits` и Plugin SDK (`amadeus.limits.get(source, { nodeId })`) добавлены личные метрики текущего скользящего окна `personal.rolling` (`window5h`, `window7d` с `units`, `codexUnits`, `agyUnits`, `agyClaudeUnits`, токенами, ходами и `resetAt`) и личная доля текущего недельного цикла ноды `personal.weeklyShare` (`pools.codex`, `pools.agy`, `pools.agy_claude` с `userUsedPercent`, `shareOfUsedPercent`, `nodeUsedPercent`, `nodeRemainingPercent`, `resetAt`, `units`, `turnsCount`).
+
+### Что обновить в альтернативных клиентах и плагинах
+- Плагины с разрешением `limits` могут сразу читать `personal.rolling` и `personal.weeklyShare` из `await amadeus.limits.get('personal')` (или `amadeus.limits.get('personal', { nodeId })`).
+
 ## /455 · 2026-12-17
 
 ### Официальный клиент и админка

@@ -200,7 +200,7 @@ function bootstrap() {
             create: options => rpc('dialogs.create', options),
             send: (key, text) => rpc('dialogs.send', key, text),
           },
-          limits: { get: source => rpc('limits.get', source) },
+          limits: { get: (source, options) => rpc('limits.get', source, options) },
           llm: Object.freeze({
             models(options = {}) {
               const { signal, ...rest } = options && typeof options === 'object' ? options : {};
@@ -330,7 +330,7 @@ export function runIsolated(code, handle, cleanups) {
       case 'dialogs.history': return handle.dialogs.history(first, second);
       case 'dialogs.create': return handle.dialogs.create(first);
       case 'dialogs.send': return handle.dialogs.send(first, second);
-      case 'limits.get': return handle.limits.get(first);
+      case 'limits.get': return handle.limits.get(first, second);
       case 'llm.abort': {
         const ctrl = llmControllers.get(first);
         if (ctrl) {

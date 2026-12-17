@@ -2336,7 +2336,7 @@ export function createAmadeusDb({ dbPath }) {
     const to = Math.max(from, Math.floor(Number(untilMs) || Date.now()));
     const rows = db
       .prepare(
-        `SELECT u.owner, u.engine, u.units, u.created_at
+        `SELECT u.owner, u.engine, u.model, u.units, u.created_at
          FROM usage_ledger u
          LEFT JOIN sessions s ON s.session_key = u.session_key
          WHERE COALESCE(NULLIF(u.node_id, ''), NULLIF(s.node_id, ''), 'nd1') = ?
@@ -2349,6 +2349,7 @@ export function createAmadeusDb({ dbPath }) {
     return rows.map((r) => ({
       owner: String(r.owner || ""),
       engine: r.engine === "agy" ? "agy" : "codex",
+      model: String(r.model || ""),
       units: Number(r.units || 0),
       createdAt: Number(r.created_at || 0),
     }));

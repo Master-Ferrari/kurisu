@@ -591,10 +591,18 @@ export async function handleDeviceAndMetaRoutes({
         .catch(() => ({ usedBytes: 0, quotaBytes: 2 * 1024 * 1024 * 1024 }));
       const v3Stats = db.getOwnerUsageStats(owner);
       const personalLimits = restricted ? userLimits.getSnapshot(owner) : null;
+      const rolling = typeof userLimits?.getPersonalRollingStats === "function"
+        ? userLimits.getPersonalRollingStats(owner)
+        : null;
+      const weeklyShare = !restricted && typeof nodeLimitHistory?.getOwnerWeeklyShare === "function"
+        ? nodeLimitHistory.getOwnerWeeklyShare(nodeId, owner, { allowedEngines: node.engines })
+        : null;
       return {
         ...v3Stats,
         storageUsedBytes: Number(storageUsage?.usedBytes || 0),
         storageQuotaBytes: Number(storageUsage?.quotaBytes || 2 * 1024 * 1024 * 1024),
+        ...(rolling ? { rolling } : {}),
+        ...(weeklyShare ? { weeklyShare } : {}),
         ...(personalLimits ? { personalLimits } : {}),
       };
     };

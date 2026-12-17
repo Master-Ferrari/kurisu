@@ -481,7 +481,7 @@ function getFilteredSortedNodeUsers(panel) {
   const weeklyByUser = panel?.limitHistory?.weeklyByUser || {};
   const userWeeklySum = (id) => {
     const w = weeklyByUser[id];
-    return w ? Number(w.codex || 0) + Number(w.agy || 0) : 0;
+    return w ? Number(w.codex || 0) + Number(w.agy || 0) + Number(w.agy_claude || 0) : 0;
   };
   const query = state.search.trim().toLowerCase();
   let list = raw.filter(u => !query || [u.id, u.username]
@@ -923,10 +923,27 @@ function collectNodeStatsUsers(history, engines, panelUsers) {
   return list;
 }
 
+function poolDisplayLabel(pool, short = false) {
+  if (pool === 'agy_claude') return 'opus';
+  if (pool === 'codex') return short ? 'cdx' : 'codex';
+  return 'agy';
+}
+
+function nodeLimitPools(node, history) {
+  const base = (node?.engines?.length ? node.engines : ['codex', 'agy'])
+    .filter((e) => e === 'codex' || e === 'agy');
+  const hasClaudePts = Array.isArray(history?.engines?.agy_claude) && history.engines.agy_claude.length > 0;
+  const hasClaudeWeekly = Object.values(history?.weeklyByUser || {}).some((w) => Number(w?.agy_claude || 0) > 0);
+  const hasClaudeSeries = Array.isArray(history?.userSeries) && history.userSeries.some((s) => s?.engine === 'agy_claude');
+  if ((hasClaudePts || hasClaudeWeekly || hasClaudeSeries) && !base.includes('agy_claude')) {
+    return [...base, 'agy_claude'];
+  }
+  return base;
+}
+
 function openNodeStatsModal(node, panel) {
   if (!node) return;
-  const engines = (node.engines?.length ? node.engines : ['codex', 'agy'])
-    .filter((e) => e === 'codex' || e === 'agy');
+  const engines = nodeLimitPools(node, panel?.limitHistory);
   const usersList = collectNodeStatsUsers(panel?.limitHistory, engines, panel?.users);
   const topIds = usersList.filter((u) => u.maxPct >= 0.5).slice(0, 6).map((u) => u.id);
   const defaultIds = topIds.length ? topIds : usersList.slice(0, 6).map((u) => u.id);
@@ -1746,8 +1763,7 @@ function buildModalOverlay() {
     const panel = state.panels[m.nodeId] || (state.panel?.node?.id === m.nodeId ? state.panel : null);
     const node = panel?.node || state.managed.find((n) => n.id === m.nodeId) || { id: m.nodeId, engines: ['codex', 'agy'] };
     const history = panel?.limitHistory || null;
-    const allEngines = (node?.engines?.length ? node.engines : ['codex', 'agy'])
-      .filter((e) => e === 'codex' || e === 'agy');
+    const allEngines = nodeLimitPools(node, history);
     const activeEngines = allEngines.filter((e) => m.engines?.[e] !== false);
     const statsUsers = collectNodeStatsUsers(history, allEngines, panel?.users);
     const ownerColors = new Map(statsUsers.map((u) => [u.id, u.color]));
@@ -1809,15 +1825,15 @@ function buildModalOverlay() {
     // Configurable legend controls row (engines, remaining toggle, user presets)
     const ctrlY = divChart + 1;
     let cx = 2;
-    const tightCtrl = w < 64;
+    const tightCtrl = w < 68 || allEngines.length > 2;
     for (const eng of allEngines) {
       const on = m.engines?.[eng] !== false;
-      const lbl = tightCtrl && eng === 'codex' ? 'cdx' : eng;
+      const lbl = poolDisplayLabel(eng, tightCtrl);
       const text = (on ? '[● ' : '[○ ') + lbl + ']';
       items.push(action('ns-eng-' + eng, cx, ctrlY, text, () => {
         m.engines = { ...(m.engines || {}), [eng]: !on };
         draw();
-      }, { color: on ? PALETTE.positive : PALETTE.muted, label: 'движок ' + eng + (on ? ' · вкл' : ' · выкл') }));
+      }, { color: on ? PALETTE.positive : PALETTE.muted, label: 'квота ' + lbl + (on ? ' · вкл' : ' · выкл') }));
       cx += textWidth(text) + 1;
     }
     const remOn = m.showRemaining !== false;
@@ -1861,7 +1877,7 @@ function buildModalOverlay() {
         for (const eng of allEngines) {
           const val = u.weekly[eng];
           if (val != null && val > 0) {
-            const tag = allEngines.length > 1 ? (eng === 'codex' ? 'cdx ' : 'agy ') : '';
+            const tag = allEngines.length > 1 ? poolDisplayLabel(eng, true) + ' ' : '';
             pctParts.push(tag + formatWeeklyPct(val));
           }
         }
@@ -2052,7 +2068,7 @@ function tableColumns(cols) {
   });
 }
 
-function nodeTableColumns(cols, engines) {
+function nodeTableColumns(cols, engines, pctPools = engines) {
   const gap = 2;
   const coreCols = tableColumns(cols);
   const shared = coreCols.filter(c => c.key === 'user' || c.key === 'id').map(c => ({ ...c }));
@@ -2079,9 +2095,9 @@ function nodeTableColumns(cols, engines) {
     result.push({ ...spec, x });
     x += spec.width + engGap;
   }
-  const pctSpecs = engines.map(engine => {
-    const title = (engine === 'codex' ? 'cdx' : engine) + ' %';
-    return { key: 'pct:' + engine, usageEngine: engine, title, width: Math.max(5, textWidth(title)), align: 'right' };
+  const pctSpecs = pctPools.map(pool => {
+    const title = poolDisplayLabel(pool, true) + ' %';
+    return { key: 'pct:' + pool, usageEngine: pool, title, width: Math.max(5, textWidth(title)), align: 'right' };
   });
   if (pctSpecs.length) {
     const pctStart = x - engGap + gap;
@@ -2116,7 +2132,8 @@ function buildUserTable(items, headerY, bottom, { isCore = true, panel = null } 
   const engines = node
     ? ['codex', 'agy'].filter(e => node.engines.includes(e) || panelUsers.some(u => u.engines.includes(e)))
     : [];
-  const cols = isCore ? tableColumns(state.cols) : nodeTableColumns(state.cols, engines);
+  const pctPools = node ? nodeLimitPools({ ...node, engines }, panel?.limitHistory) : [];
+  const cols = isCore ? tableColumns(state.cols) : nodeTableColumns(state.cols, engines, pctPools);
   const users = isAdmin ? getFilteredSortedUsers() : getFilteredSortedNodeUsers(panel);
   const rows = [];
   const align = (c, text) => {
@@ -2438,17 +2455,18 @@ function buildLimitChartPlot(items, {
   const engineColors = {
     codex: PALETTE.green,
     agy: PALETTE.light || PALETTE.amber,
+    agy_claude: '#d8a6ff',
   };
   const legendEngines = showRemaining ? engines : [];
 
   // Colored legend in top border
   const legendRuns = [];
-  const compactLegend = w < 62;
+  const compactLegend = w < 62 || legendEngines.length > 2;
   legendEngines.forEach((eng, idx) => {
     const pts = history?.engines?.[eng] || [];
     const last = pts.length ? pts[pts.length - 1] : null;
     const pctText = last ? `${Math.round(last.pct)}%` : '—';
-    const nameText = compactLegend && eng === 'codex' ? 'cdx' : eng;
+    const nameText = poolDisplayLabel(eng, compactLegend);
     if (idx > 0) legendRuns.push({ text: '  ', color: PALETTE.muted });
     legendRuns.push(
       { text: '● ' + nameText + ' ', color: engineColors[eng] || PALETTE.foreground },
@@ -2609,9 +2627,13 @@ function buildLimitChartPlot(items, {
         .filter((m) => m.resetAt > now && m.resetAt <= endTs)
     : [];
   const resetXs = resetMarkers.map((m) => xAt(m.resetAt));
-  if (resetMarkers.length === 2 && Math.abs(resetXs[0] - resetXs[1]) < 2.5) {
-    resetXs[0] = Math.max(1, resetXs[0] - 1.2);
-    resetXs[1] = Math.min(usableW - 1, resetXs[1] + 1.2);
+  for (let a = 0; a < resetXs.length; a++) {
+    for (let b = a + 1; b < resetXs.length; b++) {
+      if (Math.abs(resetXs[a] - resetXs[b]) < 2.5) {
+        resetXs[a] = Math.max(1, resetXs[a] - 1.2);
+        resetXs[b] = Math.min(usableW - 1, resetXs[b] + 1.2);
+      }
+    }
   }
   const resetTickBot = Math.min(svgH, yBot + Math.max(4, Math.round(ch * 0.36)));
   for (let mi = 0; mi < resetMarkers.length; mi++) {
@@ -2640,7 +2662,9 @@ function buildLimitChartPlot(items, {
     for (const s of userSeries) {
       if (!s || !engines.includes(s.engine) || !Array.isArray(s.segments) || !s.segments.length) continue;
       const uColor = colorForOwner(s.owner);
-      const dashed = engines.length > 1 && s.engine === 'agy' ? ' stroke-dasharray="4 2"' : '';
+      const dashed = engines.length > 1
+        ? (s.engine === 'agy_claude' ? ' stroke-dasharray="2 2"' : s.engine === 'agy' ? ' stroke-dasharray="4 2"' : '')
+        : '';
       let latestDrawnPt = null;
       for (const seg of s.segments) {
         if (!Array.isArray(seg) || seg.length < 2) continue;
@@ -2667,7 +2691,7 @@ function buildLimitChartPlot(items, {
         svgParts.push(
           `<circle data-kind="user-dot" data-owner="${escSvg(s.owner)}" data-engine="${escSvg(s.engine)}" cx="${lx.toFixed(2)}" cy="${ly.toFixed(2)}" r="1.9" fill="${uColor}"/>`
         );
-        const engTag = engines.length > 1 ? `·${s.engine === 'codex' ? 'cdx' : 'agy'}` : '';
+        const engTag = engines.length > 1 ? `·${poolDisplayLabel(s.engine, true)}` : '';
         const pctText = s.currentPct < 1 ? '<1%' : `${Math.round(s.currentPct)}%`;
         const nameText = typeof userLabelFor === 'function' ? userLabelFor(s.owner) : String(s.owner);
         userEndLabels.push({
@@ -2847,8 +2871,7 @@ function buildLimitChartPlot(items, {
 }
 
 function buildNodeLimitChart(items, x, y, w, plotRows, node, history, legendRight) {
-  const engines = (node?.engines?.length ? node.engines : ['codex', 'agy'])
-    .filter(e => e === 'codex' || e === 'agy');
+  const engines = nodeLimitPools(node, history);
   buildLimitChartPlot(items, {
     prefix: 'cfg',
     scrollId: 'scroll-node-chart',

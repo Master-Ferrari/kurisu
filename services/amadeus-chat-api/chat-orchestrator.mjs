@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { createQueuedTurns } from "./queued-turns.mjs";
+import { countSpecialToolCalls } from "./user-limits.mjs";
 import { mergeDiffEntries } from "./diff-utils.mjs";
 import {
   extractMarkdownMediaRefs,
@@ -959,6 +960,7 @@ export function createChatOrchestrator(opts) {
               if (Number(usage?.inputTokens) > 0) liveRun.runInputTokens += Number(usage.inputTokens);
               if (Number(usage?.outputTokens) > 0) liveRun.runOutputTokens += Number(usage.outputTokens);
               saveTokenUsage(session, usage);
+              const special = countSpecialToolCalls(liveRun.tools);
               userLimits?.updateTurnUsage({
                 runId,
                 engine: session.engine,
@@ -970,6 +972,8 @@ export function createChatOrchestrator(opts) {
                 toolCalls: liveRun.tools.length,
                 execCalls: liveRun.execCount,
                 outputChars: liveRun.text.length,
+                imageCalls: special.imageCalls,
+                subagentCalls: special.subagentCalls,
               });
             }
           },
@@ -1110,6 +1114,9 @@ export function createChatOrchestrator(opts) {
           const hadOutput = Boolean(
             cleanText.trim() || files.length || result.diffs?.length || result.execs?.length
           );
+          const turnTools = result.tools || liveRun.tools || [];
+          const genImageCount = (Array.isArray(files) ? files : []).filter((f) => String(f?.mime || "").startsWith("image/")).length;
+          const special = countSpecialToolCalls(turnTools, genImageCount);
           userLimits.finishTurn({
             runId,
             engine: session.engine,
@@ -1119,9 +1126,11 @@ export function createChatOrchestrator(opts) {
             contextUsed: liveRun.peakContextUsed,
             inputTokens: finalIn,
             outputTokens: finalOut,
-            toolCalls: (result.tools || liveRun.tools || []).length,
+            toolCalls: turnTools.length,
             execCalls: (result.execs || []).length,
             outputChars: cleanText.trim().length,
+            imageCalls: special.imageCalls,
+            subagentCalls: special.subagentCalls,
             hadOutput,
           });
         }
@@ -1194,6 +1203,7 @@ export function createChatOrchestrator(opts) {
       } catch (unexpectedErr) {
         feedback?.finish("error");
         if (!compact && userLimits) {
+          const special = countSpecialToolCalls(liveRun.tools);
           userLimits.finishTurn({
             runId,
             engine: session.engine,
@@ -1206,6 +1216,8 @@ export function createChatOrchestrator(opts) {
             toolCalls: liveRun.tools.length,
             execCalls: liveRun.execCount,
             outputChars: liveRun.text.length,
+            imageCalls: special.imageCalls,
+            subagentCalls: special.subagentCalls,
             hadOutput: Boolean(liveRun.text.trim()),
           });
         }
