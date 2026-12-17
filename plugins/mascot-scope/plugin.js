@@ -334,6 +334,10 @@ export default function mount(app) {
     const next = Math.min(...[...down.values()].filter(d=>!d.busy).map(d=>d.until));
     timer=setTimeout(check,Math.max(0,Math.min(1000,next-Date.now())));
   }
+  function toggle(api,number,on) {
+    if (api.setEnabled) return api.setEnabled(number,on);
+    return on ? api.enable(number) : api.disable(number);
+  }
   async function revive(d) {
     if (d.busy || owner()!==profile) return;
     d.stop?.();
@@ -346,7 +350,7 @@ export default function mount(app) {
       if (!list?.length) return;
       const row=list.find(m=>m.number===d.number);
       if (!row || row.enabled) return finish(d);
-      if (!await api.enable(d.number)) return;
+      if (!await toggle(api,d.number,true)) return;
       if (owner()!==profile || down.get(d.number)!==d) return;
       const layer=app.frame.layer;
       api.teleport(d.number,d.side ? (layer.clientWidth || innerWidth) : 0,
@@ -383,20 +387,19 @@ export default function mount(app) {
     const actors=window.AmadeusMascots?.enabled?.() || [];
     return nodes.length===actors.length ? actors[nodes.indexOf(sprite)]?.number : undefined;
   }
-  async function launch(sprite,impact,root) {
+  async function launch(sprite,box,impact,root,report,confirmHit) {
     if (owner()!==profile) check();
     const api=window.AmadeusMascots;
     const number=identify(sprite);
-    if (!Number.isInteger(number) || !api?.disable || !api.enable || !api.teleport || !api.listInstalled) {
-      app.showNotice?.('обнови плагин «личный маскот»');
-      return;
-    }
+    if (!api?.enabled || !api.listInstalled || !api.teleport ||
+        (!api.setEnabled && !(api.disable && api.enable))) return report('обнови плагин «личный маскот»');
+    if (!Number.isInteger(number)) return report('не удалось определить маскота');
     if (down.has(number)) {
       const previous=down.get(number);
       if (previous.busy) return;
       finish(previous);
     }
-    const image=canvas(), box=sprite.getBoundingClientRect();
+    const image=canvas();
     image.width=sprite.width;
     image.height=sprite.height;
     image.getContext('2d').drawImage(sprite,0,0);
@@ -408,8 +411,8 @@ export default function mount(app) {
       if (disposed || owner()!==profile || api!==window.AmadeusMascots ||
           identify(sprite)!==number || !d.until) break;
       try {
-        await api.disable(number);
-        disabled=!api.enabled().some(m=>m.number===number);
+        const changed=await toggle(api,number,false);
+        disabled=changed && !api.enabled().some(m=>m.number===number) && !sprite.isConnected;
       } catch {}
       if (disabled) break;
       await new Promise(resolve=>setTimeout(resolve,90*(attempt+1)));
@@ -418,10 +421,11 @@ export default function mount(app) {
     if (down.get(number)!==d) return;
     if (!disabled) {
       finish(d);
-      if (!disposed) app.showNotice?.('не удалось отключить маскота');
+      if (!disposed) report('маскот не отключился · проверь версии в мастерской');
       return;
     }
     if (disposed || !d.until) return revive(d);
+    confirmHit();
     root.style.transition='opacity 110ms 160ms';
     root.style.opacity='0';
     function reveal() {
@@ -463,14 +467,22 @@ export default function mount(app) {
     let x = innerWidth/2, y = innerHeight/2, r, raf, end = 0, shot = -Infinity, hit = false;
     let radius, aimX = .5, aimY = .5;
     const sprites = () => [...app.frame.layer.querySelectorAll('canvas[data-amadeus-mascot="sprite"]:not([hidden])')];
-    function target() {
-      for (const el of sprites().reverse()) {
+    let displayed=null, warning='', warningUntil=0;
+    function report(message) {
+      warning=message;
+      warningUntil=performance.now()+3500;
+    }
+    // Test the exact frame displayed, even if the mascot moves before pointerdown.
+    function target(actors) {
+      for (const el of actors.reverse()) {
+        const box=el.getBoundingClientRect();
+        if (x<box.left || x>=box.right || y<box.top || y>=box.bottom) continue;
         alpha.resetTransform();
         alpha.clearRect(0,0,1,1);
         alpha.translate(.5-x,.5-y);
         alpha.imageSmoothingEnabled = false;
         paintLayer(alpha,el,true);
-        if (alpha.getImageData(0,0,1,1).data[3] > 32) return el;
+        if (alpha.getImageData(0,0,1,1).data[3] > 32) return {sprite:el,box,x};
       }
     }
     function resize() {
@@ -510,7 +522,9 @@ export default function mount(app) {
       }
       const fx = app.frame.layer.querySelector('canvas[data-amadeus-mascot="effects"]:not([hidden])');
       if (fx) paintLayer(source,fx);
-      for (const el of sprites()) paintLayer(source,el,true);
+      const actors=sprites();
+      for (const el of actors) paintLayer(source,el,true);
+      displayed=target(actors);
       for (const trail of document.querySelectorAll('canvas[data-scope-trail]')) paintLayer(source,trail);
       render((y-hud.height/2)/radius,radius);
     }
@@ -574,6 +588,14 @@ export default function mount(app) {
       optics();
       c.restore();
 
+      if (now<warningUntil && !end) {
+        c.font='14px monospace';
+        c.textAlign='center';
+        c.fillStyle='#000d';
+        c.fillRect(-hud.width/2,r*.56,hud.width,32);
+        c.fillStyle=app.PALETTE?.foreground || '#fff';
+        c.fillText(warning,0,r*.56+21,hud.width-20);
+      }
       if (hit && !end) {
         const t = clamp((now-shot)/460);
         if (t<1) {
@@ -607,12 +629,16 @@ export default function mount(app) {
       if ([...down.values()].some(d=>d.busy) || root.style.opacity==='0' || end || e.button !== 0 || performance.now()-shot<220) return;
       shot = performance.now();
       // Fire at the displayed view. A click never moves the camera.
-      const sprite = target();
-      hit = !!sprite;
-      if (sprite) {
-        void launch(sprite,x,root);
-        play(marker,.92);
-      }
+      hit=false;
+      warningUntil=0;
+      if (!displayed) return;
+      const {sprite,box,x:impact}=displayed;
+      displayed=null;
+      void launch(sprite,box,impact,root,report,()=>{
+        shot=performance.now();
+        hit=true;
+        if (root.isConnected && !end) play(marker,.92);
+      });
     }
     close = () => {
       listeners.abort();

@@ -67,7 +67,10 @@ const mid=view.width/2;
 if(gl) gl.readPixels(mid,mid,1,1,gl.RGBA,gl.UNSIGNED_BYTE,p);
 else p.set(view.getContext('2d').getImageData(mid,mid,1,1).data);
 check(p[0]>200 && p[2]<20,'center projects sprite '+p);
+// The actor can move between render and pointerdown.
+actor.style.left='360px';
 fire(185);
+check(!sounds.length,'no marker before confirmation');
 check(getComputedStyle(actor).visibility==='visible','no ghost during retry');
 await new Promise(resolve=>setTimeout(resolve,130));
 check(!enabled && !actor.isConnected && tries===2,'real disable');
