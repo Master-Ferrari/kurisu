@@ -15,11 +15,16 @@ const SIDEBAR_SETTINGS = Object.freeze({
   'personal-mascot': 'personal-mascot-open',
 });
 
-export const PLUGIN_SORT_FIELDS = Object.freeze(['updated', 'created', 'author']);
+export const PLUGIN_SORT_FIELDS = Object.freeze(['recommended', 'updated', 'created', 'author']);
 
 const DESC_PREVIEW_ROWS = 3;
 
 const SORT_LABELS = Object.freeze({
+  recommended: Object.freeze({
+    full: 'сортировка: сначала рекомендуемые',
+    menu: 'сначала рекомендуемые',
+    defaultDir: 'desc',
+  }),
   updated: Object.freeze({
     full: 'сортировка: по дате обновления',
     menu: 'по дате обновления',
@@ -38,9 +43,13 @@ const SORT_LABELS = Object.freeze({
 });
 
 export function normalizePluginsSort(raw) {
-  const by = raw && Object.hasOwn(SORT_LABELS, raw.by) ? raw.by : 'updated';
+  const by = raw && Object.hasOwn(SORT_LABELS, raw.by) ? raw.by : 'recommended';
   const dir = raw?.dir === 'asc' || raw?.dir === 'desc' ? raw.dir : SORT_LABELS[by].defaultDir;
   return { by, dir };
+}
+
+function hasPluginTag(row, tag) {
+  return Boolean(row && !row.localOnly && Array.isArray(row.tags) && row.tags.includes(tag));
 }
 
 function normalizeAuthor(raw) {
@@ -64,6 +73,14 @@ function matchesPluginQuery(row, tokens) {
 
 function comparePlugins(a, b, sort) {
   const factor = sort.dir === 'asc' ? 1 : -1;
+  if (sort.by === 'recommended') {
+    const ra = hasPluginTag(a, 'recommended') ? 1 : 0;
+    const rb = hasPluginTag(b, 'recommended') ? 1 : 0;
+    if (ra !== rb) return (ra - rb) * factor;
+    const upd = Number(b.updatedAt || 0) - Number(a.updatedAt || 0);
+    if (upd !== 0) return upd;
+    return String(a.name || a.id || '').localeCompare(String(b.name || b.id || ''), 'ru');
+  }
   if (sort.by === 'author') {
     const aa = normalizeAuthor(a.authorName);
     const ba = normalizeAuthor(b.authorName);
@@ -248,7 +265,8 @@ function buildCardActions(ctx, pane, row, innerW) {
   const confirming =
     (action === 'remove' && canRemove) ||
     (action === 'unpublish' && row.canUnpublish) ||
-    (action === 'publish' && row.localOnly && saved);
+    (action === 'publish' && row.localOnly && saved) ||
+    (action === 'rollout' && !row.localOnly && row.canManageTags);
 
   if (confirming) {
     const close = () => {
@@ -263,19 +281,28 @@ function buildCardActions(ctx, pane, row, innerW) {
           : innerW >= 14
             ? '[да]'
             : '[✓]'
-        : innerW >= 18
-          ? '[удалить]'
-          : '[✓]';
+        : action === 'rollout'
+          ? innerW >= 20
+            ? '[установить]'
+            : innerW >= 14
+              ? '[да]'
+              : '[✓]'
+          : innerW >= 18
+            ? '[удалить]'
+            : '[✓]';
     const prompt =
       action === 'publish'
         ? 'опубликовать код для всех пользователей Amadeus?'
-        : action === 'unpublish'
-          ? 'удалить из общего списка? установленные копии останутся на устройствах.'
-          : row.serverDraftOnly
-            ? 'удалить черновик плагина с сервера?'
-            : row.localOnly
-              ? 'удалить локальный плагин? его кода нет в общем списке.'
-              : 'удалить только с этого устройства?';
+        : action === 'rollout'
+          ? 'установить плагин всем пользователям?'
+          : action === 'unpublish'
+            ? 'удалить из общего списка? установленные копии останутся на устройствах.'
+            : row.serverDraftOnly
+              ? 'удалить черновик плагина с сервера?'
+              : row.localOnly
+                ? 'удалить локальный плагин? его кода нет в общем списке.'
+                : 'удалить только с этого устройства?';
+    const isPositiveAction = action === 'publish' || action === 'rollout';
     return {
       prompt,
       primary: [
@@ -288,12 +315,13 @@ function buildCardActions(ctx, pane, row, innerW) {
         {
           id: `plg-confirm-${id}`,
           text: confirmText,
-          label: action === 'publish' ? 'опубликовать' : 'удалить',
-          intent: action === 'publish' ? 'success' : 'danger',
+          label: action === 'publish' ? 'опубликовать' : action === 'rollout' ? 'установить всем' : 'удалить',
+          intent: isPositiveAction ? 'success' : 'danger',
           disabled: Boolean(pState.changingId),
           onActivate: () => {
             close();
             if (action === 'publish') void pluginRuntime.publishLocal(row);
+            else if (action === 'rollout') void pluginRuntime.rolloutPluginToAll?.(row);
             else if (action === 'unpublish') void pluginRuntime.unpublish(row);
             else void pluginRuntime.removeLocal(id);
           },
@@ -315,6 +343,30 @@ function buildCardActions(ctx, pane, row, innerW) {
       text: 'настройки',
       onActivate: () => openPluginSettings(ctx, id),
     });
+  }
+  if (!row.localOnly && row.canManageTags) {
+    const isRecommended = hasPluginTag(row, 'recommended');
+    const isPreinstalled = hasPluginTag(row, 'preinstalled');
+    menuOptions.push(
+      {
+        id: `plg-tag-rec-${id}`,
+        text: isRecommended ? '★ рекомендуемый' : '☆ рекомендуемый',
+        disabled: Boolean(pState.changingId),
+        onActivate: () => void pluginRuntime.togglePluginTag?.(row, 'recommended'),
+      },
+      {
+        id: `plg-tag-pre-${id}`,
+        text: isPreinstalled ? '● предустановленный' : '○ предустановленный',
+        disabled: Boolean(pState.changingId),
+        onActivate: () => void pluginRuntime.togglePluginTag?.(row, 'preinstalled'),
+      },
+      {
+        id: `plg-rollout-${id}`,
+        text: 'установить всем',
+        disabled: Boolean(pState.changingId),
+        onActivate: () => ask('rollout'),
+      }
+    );
   }
   if (saved) {
     menuOptions.push({
@@ -487,7 +539,36 @@ function renderPluginCard(
     return wrapped.length;
   };
 
-  addText('lbl', row.name || id, PALETTE.foreground, { bold: true });
+  const isRecommended = hasPluginTag(row, 'recommended');
+  const titleText = row.name || id;
+  if (isRecommended && innerW >= 3) {
+    const titleW = Math.max(1, innerW - 2);
+    items.push(
+      {
+        id: `plg-lbl-${id}`,
+        type: 'text',
+        x: innerX,
+        y: line,
+        width: titleW,
+        text: fitText(titleText, titleW, true),
+        color: PALETTE.foreground,
+        bold: true,
+      },
+      {
+        id: `plg-rec-${id}`,
+        type: 'text',
+        x: innerX + innerW - 1,
+        y: line,
+        width: 1,
+        text: '★',
+        color: PALETTE.amber,
+        label: 'рекомендуемый плагин',
+      }
+    );
+    line++;
+  } else {
+    addText('lbl', titleText, PALETTE.foreground, { bold: true });
+  }
 
   const author = row.authorName || '—';
   const dateTs = sortBy === 'created' ? row.createdAt || row.updatedAt : row.updatedAt;

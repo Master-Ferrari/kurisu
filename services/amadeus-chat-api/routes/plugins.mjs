@@ -291,19 +291,44 @@ export async function handlePluginRoutes({
     return true;
   }
 
+  if (req.method === "POST" && ["/app/api/plugins/tags", "/app/api/plugins/rollout"].includes(pathname)) {
+    if (!/^application\/json\b/i.test(req.headers["content-type"] || "")) {
+      sendJson(res, 415, { error: "ожидается JSON" });
+      return true;
+    }
+    const body = await readJsonBody(req, 64 * 1024);
+    if (body?.owner !== owner) {
+      sendJson(res, 403, { error: "сменился аккаунт" });
+      return true;
+    }
+    const id = String(body.id || "").trim().toLowerCase();
+    const isAdmin = Boolean(adminService?.isAdmin?.(owner));
+    try {
+      const result = pathname === "/app/api/plugins/tags"
+        ? pluginsRegistry.setTags(id, { tags: body.tags, isAdmin })
+        : pluginsRegistry.triggerRollout(id, { isAdmin });
+      eventBus?.broadcastAll?.("plugins", { action: "catalog_changed" });
+      sendJson(res, 200, { ok: true, ...result });
+    } catch (err) {
+      sendJson(res, err.status || 400, { error: err?.message || "не удалось обновить плагин" });
+    }
+    return true;
+  }
+
   // GET /app/api/plugins — shared catalog + current owner's unpublished local drafts
   if (req.method === "GET" && pathname === "/app/api/plugins") {
     const isAdmin = adminService.isAdmin(owner);
     const plugins = pluginsRegistry.list().map(plugin => ({
       ...plugin,
       canUnpublish: plugin.authorOwner === owner || isAdmin,
+      canManageTags: isAdmin,
       version: plugin.updatedAt + ":" + plugin.sha256,
     }));
     const drafts = (pluginsRegistry.listDrafts ? pluginsRegistry.listDrafts(owner) : []).map(draft => ({
       ...draft,
       localDraft: true,
     }));
-    sendJson(res, 200, { ok: true, plugins, drafts });
+    sendJson(res, 200, { ok: true, isAdmin, plugins, drafts });
     return true;
   }
 

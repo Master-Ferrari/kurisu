@@ -295,17 +295,20 @@ test("plugins showcase grid uses FrameMono ASCII buttons, supports search, sorti
   const searchBtn100 = ui100.find(i => i.id === "plg-search");
   assert.equal(ui100.find(i => i.id === "plg-refresh"), undefined);
   assert.equal(ui100.find(i => i.id === "plg-update-all"), undefined);
-  assert.equal(sortMenu1.text, "[сортировка: по дате обновления ↓]");
+  assert.equal(sortMenu1.text, "[сортировка: сначала рекомендуемые ↓]");
   assert.ok(searchBtn100.x > copyBtn100.x, "search button must be at the right end of header");
   // Collapses to [сортировка] when header space is tight
   assert.equal(buildPluginsPaneItems(ctx, pane, 64, 26).find(i => i.id === "plg-sort")?.text, "[сортировка]");
   sortMenu1.options[1].onActivate();
+  assert.deepEqual(pane.pluginsSort, { by: "updated", dir: "desc" });
+  assert.equal(buildPluginsPaneItems(ctx, pane, 100, 26).find(i => i.id === "plg-sort")?.text, "[сортировка: по дате обновления ↓]");
+  sortMenu1.options[2].onActivate();
   assert.deepEqual(pane.pluginsSort, { by: "created", dir: "desc" });
   const sortMenu2 = buildPluginsPaneItems(ctx, pane, 100, 26).find(i => i.id === "plg-sort");
   assert.equal(sortMenu2.text, "[сортировка: по дате загрузки ↓]");
-  sortMenu2.options[1].onActivate();
-  assert.deepEqual(pane.pluginsSort, { by: "created", dir: "asc" });
   sortMenu2.options[2].onActivate();
+  assert.deepEqual(pane.pluginsSort, { by: "created", dir: "asc" });
+  sortMenu2.options[3].onActivate();
   assert.deepEqual(pane.pluginsSort, { by: "author", dir: "asc" });
   assert.equal(buildPluginsPaneItems(ctx, pane, 100, 26).find(i => i.id === "plg-sort")?.text, "[сортировка: по автору ↑]");
 
@@ -1696,6 +1699,329 @@ test("pluginRuntime.updateAllInstalled updates only outdated installed plugins i
     assert.deepEqual(notices, ["обновлено плагинов: 3"]);
   } finally {
     delete globalThis.__updAllLog;
+    globalThis.localStorage = prevStorage;
+  }
+});
+
+test("hidden plugin tags (preinstalled, recommended) and rollout persist, enforce admin-only API, and survive republish", async (t) => {
+  const tmpRoot = makeTempDir("amadeus-plugin-tags-");
+  const pluginsDir = path.join(tmpRoot, "plugins");
+  t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
+
+  let now = 1_700_000_000_000;
+  const reg = createPluginsRegistry({ pluginsDir, clock: () => now });
+  reg.publish({
+    id: "starter",
+    name: "стартовый",
+    owner: FRIEND_A,
+    code: "export default () => 1;",
+    agentsMd: SAMPLE_AGENTS_MD,
+  });
+  const initialUpdatedAt = reg.list()[0].updatedAt;
+  assert.deepEqual(reg.list()[0].tags, []);
+  assert.equal(reg.list()[0].rolloutAt, undefined);
+
+  assert.throws(() => reg.setTags("starter", { tags: ["recommended"], isAdmin: false }), { status: 403 });
+  assert.throws(() => reg.triggerRollout("starter", { isAdmin: false }), { status: 403 });
+  assert.throws(() => reg.setTags("starter", { tags: ["unknown"], isAdmin: true }), { status: 400 });
+  assert.throws(() => reg.setTags("missing", { tags: ["recommended"], isAdmin: true }), { status: 404 });
+
+  now += 10_000;
+  const tagged = reg.setTags("starter", { tags: ["recommended", "preinstalled"], isAdmin: true });
+  assert.deepEqual(tagged.plugin.tags, ["preinstalled", "recommended"]);
+  assert.equal(tagged.plugin.updatedAt, initialUpdatedAt, "changing tags must not bump updatedAt");
+
+  now += 5_000;
+  const rolled1 = reg.triggerRollout("starter", { isAdmin: true });
+  assert.equal(rolled1.rolloutAt, now);
+  const rolled2 = reg.triggerRollout("starter", { isAdmin: true });
+  assert.equal(rolled2.rolloutAt, now + 1, "consecutive rollouts must stay strictly monotonic");
+
+  // Republishing code preserves tags and rolloutAt
+  now += 20_000;
+  reg.publish({
+    id: "starter",
+    name: "стартовый",
+    owner: FRIEND_A,
+    code: "export default () => 2;",
+    agentsMd: SAMPLE_AGENTS_MD,
+  });
+
+  const reloaded = createPluginsRegistry({ pluginsDir, clock: () => now });
+  const persisted = reloaded.list().find((p) => p.id === "starter");
+  assert.deepEqual(persisted.tags, ["preinstalled", "recommended"]);
+  assert.equal(persisted.rolloutAt, rolled2.rolloutAt);
+
+  // End-to-end HTTP routes: admin vs non-admin
+  const { server, shutdown } = createChatApiServer({
+    openclawConfig: makeOpenClawConfig(),
+    dbPath: path.join(tmpRoot, "amadeus.db"),
+    pluginsDir,
+    internalKey: INTERNAL_KEY,
+    pilot: async () => ({ ok: true, devices: [] }),
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  t.after(async () => {
+    shutdown();
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  const friendList = await apiCall(port, "GET", "/app/api/plugins", { owner: FRIEND_A });
+  assert.equal(friendList.status, 200);
+  assert.equal(friendList.data.isAdmin, false);
+  assert.equal(friendList.data.plugins[0].canManageTags, false);
+  assert.deepEqual(friendList.data.plugins[0].tags, ["preinstalled", "recommended"]);
+
+  const adminList = await apiCall(port, "GET", "/app/api/plugins", { owner: ADMIN_OWNER });
+  assert.equal(adminList.status, 200);
+  assert.equal(adminList.data.isAdmin, true);
+  assert.equal(adminList.data.plugins[0].canManageTags, true);
+
+  const friendTagRes = await apiCall(port, "POST", "/app/api/plugins/tags", {
+    owner: FRIEND_A,
+    body: { owner: FRIEND_A, id: "starter", tags: [] },
+  });
+  assert.equal(friendTagRes.status, 403);
+
+  const adminTagRes = await apiCall(port, "POST", "/app/api/plugins/tags", {
+    owner: ADMIN_OWNER,
+    body: { owner: ADMIN_OWNER, id: "starter", tags: ["recommended"] },
+  });
+  assert.equal(adminTagRes.status, 200);
+  assert.deepEqual(adminTagRes.data.plugin.tags, ["recommended"]);
+
+  const friendRollout = await apiCall(port, "POST", "/app/api/plugins/rollout", {
+    owner: FRIEND_A,
+    body: { owner: FRIEND_A, id: "starter" },
+  });
+  assert.equal(friendRollout.status, 403);
+
+  const adminRollout = await apiCall(port, "POST", "/app/api/plugins/rollout", {
+    owner: ADMIN_OWNER,
+    body: { owner: ADMIN_OWNER, id: "starter" },
+  });
+  assert.equal(adminRollout.status, 200);
+  assert.ok(adminRollout.data.rolloutAt > rolled2.rolloutAt);
+});
+
+test("recommended plugins render amber star at right edge of title, sort first by default, and expose admin-only tag menu", async () => {
+  const { PALETTE } = await import("./public/modules/constants.js");
+  const rows = [
+    { id: "newest", name: "самый новый", description: "обычный", updatedAt: 5000, tags: [], canManageTags: true },
+    { id: "pick-old", name: "выбор старый", description: "рекомендован", updatedAt: 1000, tags: ["recommended"], canManageTags: true },
+    { id: "pick-new", name: "выбор новый и очень длинное название", description: "рекомендован", updatedAt: 3000, tags: ["preinstalled", "recommended"], canManageTags: true },
+    { id: "pre-only", name: "скрытый старт", description: "только предустановленный", updatedAt: 4000, tags: ["preinstalled"], canManageTags: false },
+  ];
+
+  // Default sort ("recommended" desc): starred first (by updatedAt desc), then non-starred (by updatedAt desc)
+  assert.deepEqual(
+    filterAndSortPlugins(rows).map((r) => r.id),
+    ["pick-new", "pick-old", "newest", "pre-only"]
+  );
+  // Explicit sort by updated ignores star priority
+  assert.deepEqual(
+    filterAndSortPlugins(rows, { sort: { by: "updated", dir: "desc" } }).map((r) => r.id),
+    ["newest", "pre-only", "pick-new", "pick-old"]
+  );
+
+  const toggled = [];
+  const rolledOut = [];
+  const ctx = {
+    draw() {},
+    pluginRuntime: {
+      state: { isAdmin: true },
+      getUnifiedList: () => rows,
+      togglePluginTag: (row, tag) => toggled.push([row.id, tag]),
+      rolloutPluginToAll: (row) => rolledOut.push(row.id),
+    },
+  };
+
+  for (const w of [30, 66, 96, 124]) {
+    const pane = {};
+    const scrollItems = buildPluginsPaneItems(ctx, pane, w, 30).find((i) => i.id === "scroll-plugins").items;
+    checkPluginCards(scrollItems, w, rows.length);
+
+    for (const starredId of ["pick-old", "pick-new"]) {
+      const box = scrollItems.find((i) => i.id === `plg-card-${starredId}`);
+      const lbl = scrollItems.find((i) => i.id === `plg-lbl-${starredId}`);
+      const star = scrollItems.find((i) => i.id === `plg-rec-${starredId}`);
+      assert.ok(star, `missing star for ${starredId} at width=${w}`);
+      assert.equal(star.text, "★");
+      assert.equal(star.color, PALETTE.amber);
+      assert.equal(star.y, lbl.y, "star must share the title line");
+      assert.equal(star.x, box.x + box.width - 3, "star must sit at right edge of card inner width");
+    }
+    // Non-recommended (including preinstalled-only) have NO star badge
+    assert.equal(scrollItems.find((i) => i.id === "plg-rec-newest"), undefined);
+    assert.equal(scrollItems.find((i) => i.id === "plg-rec-pre-only"), undefined);
+  }
+
+  // Admin menu items vs non-admin card
+  const pane = {};
+  const scroll = buildPluginsPaneItems(ctx, pane, 100, 30).find((i) => i.id === "scroll-plugins").items;
+  assert.equal(findCardAction(scroll, "tag-rec", "pick-new")?.text, "★ рекомендуемый");
+  assert.equal(findCardAction(scroll, "tag-pre", "pick-new")?.text, "● предустановленный");
+  assert.equal(findCardAction(scroll, "tag-rec", "newest")?.text, "☆ рекомендуемый");
+  assert.equal(findCardAction(scroll, "tag-pre", "newest")?.text, "○ предустановленный");
+  assert.equal(findCardAction(scroll, "rollout", "newest")?.text, "установить всем");
+  // Non-admin row ("pre-only" has canManageTags: false) has no admin actions
+  assert.equal(findCardAction(scroll, "tag-rec", "pre-only"), null);
+  assert.equal(findCardAction(scroll, "tag-pre", "pre-only"), null);
+  assert.equal(findCardAction(scroll, "rollout", "pre-only"), null);
+
+  findCardAction(scroll, "tag-rec", "newest").onActivate();
+  findCardAction(scroll, "tag-pre", "pick-new").onActivate();
+  assert.deepEqual(toggled, [["newest", "recommended"], ["pick-new", "preinstalled"]]);
+
+  // Rollout asks for inline confirmation before calling rolloutPluginToAll
+  findCardAction(scroll, "rollout", "newest").onActivate();
+  assert.deepEqual(rolledOut, []);
+  const confirmScroll = buildPluginsPaneItems(ctx, pane, 100, 30).find((i) => i.id === "scroll-plugins").items;
+  assert.ok(confirmScroll.some((i) => i.id === "plg-prompt-0-newest" && i.text.includes("всем")));
+  confirmScroll.find((i) => i.id === "plg-confirm-newest").onActivate();
+  assert.deepEqual(rolledOut, ["newest"]);
+});
+
+test("preinstalled plugins auto-enable silently only on fresh client start and on admin rollout", async () => {
+  const prevStorage = globalThis.localStorage;
+  const makeMemoryStorage = () => {
+    const map = new Map();
+    return {
+      map,
+      getItem: (k) => (map.has(k) ? map.get(k) : null),
+      setItem: (k, v) => map.set(k, String(v)),
+      removeItem: (k) => map.delete(k),
+    };
+  };
+
+  try {
+    const executed = [];
+    globalThis.__preinstallLog = (tag) => executed.push(tag);
+
+    let catalog = [
+      {
+        id: "pre-web",
+        name: "старт веб",
+        sha256: "a1".repeat(32),
+        updatedAt: 1000,
+        tags: ["preinstalled"],
+        rolloutAt: 0,
+        canManageTags: true,
+      },
+      {
+        id: "pre-win-only",
+        name: "только вин",
+        sha256: "b1".repeat(32),
+        updatedAt: 1000,
+        tags: ["preinstalled"],
+        rolloutAt: 0,
+        canManageTags: true,
+      },
+      {
+        id: "normal-mod",
+        name: "обычный",
+        sha256: "c1".repeat(32),
+        updatedAt: 1000,
+        tags: [],
+        rolloutAt: 0,
+        canManageTags: true,
+      },
+    ];
+    const bundles = {
+      "pre-web": {
+        id: "pre-web",
+        name: "старт веб",
+        sha256: "a1".repeat(32),
+        updatedAt: 1000,
+        code: "export default () => { globalThis.__preinstallLog('pre-web'); };",
+      },
+      "pre-win-only": {
+        id: "pre-win-only",
+        name: "только вин",
+        sha256: "b1".repeat(32),
+        updatedAt: 1000,
+        code: "// @amadeus platforms windows\nexport default () => { globalThis.__preinstallLog('pre-win-only'); };",
+      },
+      "normal-mod": {
+        id: "normal-mod",
+        name: "обычный",
+        sha256: "c1".repeat(32),
+        updatedAt: 1000,
+        code: "export default () => { globalThis.__preinstallLog('normal-mod'); };",
+      },
+    };
+
+    let modalCalls = 0;
+    const makeRt = () =>
+      createPluginRuntime({
+        getOwner: () => ADMIN_OWNER,
+        getClientEnv: () => ({ platform: "web", desktopVersion: "" }),
+        requestPluginInstall: async () => {
+          modalCalls++;
+          return false;
+        },
+        api: async (url) => {
+          if (url === "/app/api/plugins") return { ok: true, isAdmin: true, plugins: catalog, drafts: [] };
+          const m = /\/app\/api\/plugins\/bundle\?id=([^&]+)/.exec(url);
+          if (m) return { ok: true, plugin: bundles[decodeURIComponent(m[1])] };
+          throw new Error("unexpected url: " + url);
+        },
+        draw: () => {},
+        showNotice: () => {},
+        getHostContext: () => ({}),
+      });
+
+    // 1. Fresh client: installs compatible preinstalled ("pre-web"), skips incompatible ("pre-win-only") and non-preinstalled ("normal-mod"), without modal!
+    const freshStorage = makeMemoryStorage();
+    globalThis.localStorage = freshStorage;
+    const rtFresh = makeRt();
+    rtFresh.bootFromLocalDevice();
+    await rtFresh.refreshCatalog();
+
+    assert.equal(modalCalls, 0, "preinstalled auto-install must not open permission modal");
+    assert.deepEqual(executed, ["pre-web"]);
+    assert.equal(rtFresh.getUnifiedList().find((r) => r.id === "pre-web")?.enabled, true);
+    assert.equal(rtFresh.getUnifiedList().find((r) => r.id === "pre-win-only")?.saved, undefined);
+    assert.equal(rtFresh.getUnifiedList().find((r) => r.id === "normal-mod")?.saved, undefined);
+
+    // User disables pre-web -> subsequent catalog refresh must NOT re-enable it
+    await rtFresh.setEnabled("pre-web", false);
+    assert.equal(rtFresh.getUnifiedList().find((r) => r.id === "pre-web")?.enabled, false);
+    await rtFresh.refreshCatalog();
+    assert.equal(rtFresh.getUnifiedList().find((r) => r.id === "pre-web")?.enabled, false);
+    rtFresh.stopAll();
+
+    // 2. Existing client (already initialized local index): does NOT retroactively install preinstalled without rollout
+    executed.length = 0;
+    const existingStorage = makeMemoryStorage();
+    existingStorage.setItem("amadeus.devicePlugins.v2", "[]");
+    globalThis.localStorage = existingStorage;
+    const rtExisting = makeRt();
+    rtExisting.bootFromLocalDevice();
+    await rtExisting.refreshCatalog();
+    assert.deepEqual(executed, []);
+    assert.equal(rtExisting.getUnifiedList().find((r) => r.id === "pre-web")?.saved, undefined);
+
+    // 3. Admin triggers "установить всем" (rolloutAt > 0) -> existing client installs & enables it once!
+    catalog = catalog.map((p) => (p.id === "normal-mod" ? { ...p, rolloutAt: 5000 } : p));
+    await rtExisting.handleSseEvent({ action: "catalog_changed" }, "cli-1");
+    assert.deepEqual(executed, ["normal-mod"]);
+    assert.equal(rtExisting.getUnifiedList().find((r) => r.id === "normal-mod")?.enabled, true);
+
+    // User removes normal-mod -> reloading catalog with same rolloutAt=5000 does NOT reinstall it
+    await rtExisting.removeLocal("normal-mod", { notify: false });
+    await rtExisting.refreshCatalog();
+    assert.equal(rtExisting.getUnifiedList().find((r) => r.id === "normal-mod")?.saved, undefined);
+
+    // Admin triggers rollout AGAIN (rolloutAt=6000) -> installs again!
+    catalog = catalog.map((p) => (p.id === "normal-mod" ? { ...p, rolloutAt: 6000 } : p));
+    await rtExisting.refreshCatalog();
+    assert.deepEqual(executed, ["normal-mod", "normal-mod"]);
+    assert.equal(rtExisting.getUnifiedList().find((r) => r.id === "normal-mod")?.enabled, true);
+    rtExisting.stopAll();
+  } finally {
+    delete globalThis.__preinstallLog;
     globalThis.localStorage = prevStorage;
   }
 });

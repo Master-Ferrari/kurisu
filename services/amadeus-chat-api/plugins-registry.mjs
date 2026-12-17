@@ -17,10 +17,22 @@ export const MAX_PLUGIN_CODE_BYTES = 512 * 1024;
 export const MAX_PLUGIN_AGENTS_MD_BYTES = 64 * 1024;
 export const MIN_PLUGIN_AGENTS_MD_CHARS = 40;
 export const MAX_NATIVE_BIN_BYTES = 32 * 1024 * 1024;
+export const PLUGIN_HIDDEN_TAGS = Object.freeze(["preinstalled", "recommended"]);
 export { PLUGIN_ID_RE, PLUGIN_NATIVE_TARGETS, validatePluginIcon };
 
 const ALLOWED_PROPER_WORDS = new Set(["Amadeus", "Kurisu"]);
 const VALID_NATIVE_TARGETS = new Set(PLUGIN_NATIVE_TARGETS);
+const VALID_HIDDEN_TAGS = new Set(PLUGIN_HIDDEN_TAGS);
+
+export function sanitizePluginTags(raw) {
+  if (!Array.isArray(raw)) return [];
+  const found = new Set();
+  for (const entry of raw) {
+    const tag = String(entry || "").trim().toLowerCase();
+    if (VALID_HIDDEN_TAGS.has(tag)) found.add(tag);
+  }
+  return PLUGIN_HIDDEN_TAGS.filter((tag) => found.has(tag));
+}
 
 export function validatePluginName(rawName) {
   const name = typeof rawName === "string" ? rawName.trim() : "";
@@ -213,20 +225,26 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
   function persistIndex() {
     if (!indexFile) return;
     const payload = {
-      version: 4,
-      plugins: [...records.values()].map((rec) => ({
-        id: rec.id,
-        name: rec.name,
-        description: rec.description,
-        ...(rec.icon ? { icon: rec.icon } : {}),
-        ...(rec.manifest ? { manifest: serializeManifestMeta(rec.manifest) } : {}),
-        hasAgentsMd: Boolean(rec.hasAgentsMd),
-        authorOwner: rec.authorOwner,
-        authorName: rec.authorName,
-        sha256: rec.sha256,
-        createdAt: rec.createdAt,
-        updatedAt: rec.updatedAt,
-      })),
+      version: 5,
+      plugins: [...records.values()].map((rec) => {
+        const tags = sanitizePluginTags(rec.tags);
+        const rolloutAt = Math.max(0, Number(rec.rolloutAt || 0));
+        return {
+          id: rec.id,
+          name: rec.name,
+          description: rec.description,
+          ...(rec.icon ? { icon: rec.icon } : {}),
+          ...(rec.manifest ? { manifest: serializeManifestMeta(rec.manifest) } : {}),
+          ...(tags.length ? { tags } : {}),
+          ...(rolloutAt > 0 ? { rolloutAt } : {}),
+          hasAgentsMd: Boolean(rec.hasAgentsMd),
+          authorOwner: rec.authorOwner,
+          authorName: rec.authorName,
+          sha256: rec.sha256,
+          createdAt: rec.createdAt,
+          updatedAt: rec.updatedAt,
+        };
+      }),
     };
     atomicWriteFile(indexFile, JSON.stringify(payload, null, 2) + "\n");
   }
@@ -488,6 +506,8 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
               description: storedDescription(item),
               icon: manifest?.icon || storedIcon || "",
               manifest,
+              tags: sanitizePluginTags(item.tags),
+              rolloutAt: Math.max(0, Number(item.rolloutAt || 0)),
               hasAgentsMd: Boolean(agentsMd.trim()),
               authorOwner: String(item.authorOwner || ""),
               authorName: String(item.authorName || item.authorOwner || ""),
@@ -508,12 +528,15 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
     rec,
     { viewerOwner = null, source = null, hasLocalDraft = false, publishedInCatalog = false } = {}
   ) {
+    const rolloutAt = Math.max(0, Number(rec.rolloutAt || 0));
     return {
       id: rec.id,
       name: rec.name,
       description: rec.description,
       ...(rec.icon ? { icon: rec.icon } : {}),
       manifest: serializeManifestMeta(rec.manifest),
+      ...(source !== "draft" ? { tags: sanitizePluginTags(rec.tags) } : {}),
+      ...(source !== "draft" && rolloutAt > 0 ? { rolloutAt } : {}),
       hasAgentsMd: Boolean(rec.hasAgentsMd),
       authorOwner: rec.authorOwner,
       authorName: rec.authorName,
@@ -887,6 +910,8 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
           description: checked.description,
           icon: effectiveIcon,
           manifest,
+          tags: sanitizePluginTags(existing.tags),
+          rolloutAt: Math.max(0, Number(existing.rolloutAt || 0)),
           hasAgentsMd: true,
           authorOwner: existing.authorOwner || String(owner),
           authorName: existing.authorName || cleanAuthor,
@@ -899,6 +924,8 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
           description: checked.description,
           icon: effectiveIcon,
           manifest,
+          tags: [],
+          rolloutAt: 0,
           hasAgentsMd: true,
           authorOwner: String(owner),
           authorName: cleanAuthor,
@@ -1048,6 +1075,44 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
     return { deletedId: cleanId };
   }
 
+  function setTags(id, { tags, isAdmin = false } = {}) {
+    if (!isAdmin) {
+      throw Object.assign(new Error("изменять категории плагинов может только админ"), { status: 403 });
+    }
+    const cleanId = String(id || "").trim().toLowerCase();
+    const rec = records.get(cleanId);
+    if (!rec) {
+      throw Object.assign(new Error(`плагин «${cleanId}» не найден в каталоге`), { status: 404 });
+    }
+    if (!Array.isArray(tags)) {
+      throw Object.assign(new Error("ожидается список категорий tags"), { status: 400 });
+    }
+    for (const entry of tags) {
+      const cleanTag = String(entry || "").trim().toLowerCase();
+      if (!VALID_HIDDEN_TAGS.has(cleanTag)) {
+        throw Object.assign(new Error(`неизвестная категория «${entry}»`), { status: 400 });
+      }
+    }
+    rec.tags = sanitizePluginTags(tags);
+    persistIndex();
+    return { plugin: serializeMeta(rec) };
+  }
+
+  function triggerRollout(id, { isAdmin = false } = {}) {
+    if (!isAdmin) {
+      throw Object.assign(new Error("устанавливать плагин всем может только админ"), { status: 403 });
+    }
+    const cleanId = String(id || "").trim().toLowerCase();
+    const rec = records.get(cleanId);
+    if (!rec) {
+      throw Object.assign(new Error(`плагин «${cleanId}» не найден в каталоге`), { status: 404 });
+    }
+    const now = Math.max(Number(clock()), Number(rec.rolloutAt || 0) + 1);
+    rec.rolloutAt = now;
+    persistIndex();
+    return { plugin: serializeMeta(rec), rolloutAt: now };
+  }
+
   return {
     list,
     get,
@@ -1058,6 +1123,8 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
     listForOwner,
     getForOwner,
     publish,
+    setTags,
+    triggerRollout,
     remove,
     saveNativeBinary,
     listNativeBinaries,

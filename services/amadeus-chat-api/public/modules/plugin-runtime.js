@@ -19,11 +19,66 @@ import {
 } from './plugin-manifest.js?v=deps1';
 
 const INDEX_STORAGE_KEY = 'amadeus.devicePlugins.v2';
+const TAG_STATE_STORAGE_KEY = 'amadeus.pluginTagsState.v1';
 const CODE_FALLBACK_PREFIX = 'amadeus.devicePluginCode.v2.';
 const AGENTS_FALLBACK_PREFIX = 'amadeus.devicePluginAgents.v2.';
 const KV_STORAGE_PREFIX = 'amadeus.pluginKv.v2.';
 const IDB_NAME = 'amadeus_device_plugins_v2';
 const IDB_STORE = 'modules';
+const KNOWN_HIDDEN_TAGS = new Set(['preinstalled', 'recommended']);
+
+function sanitizeTags(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const t of ['preinstalled', 'recommended']) {
+    if (raw.some((x) => String(x || '').trim().toLowerCase() === t && KNOWN_HIDDEN_TAGS.has(t))) {
+      out.push(t);
+    }
+  }
+  return out;
+}
+
+function readTagState() {
+  try {
+    const raw = localStorage.getItem(TAG_STATE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    const rollouts = {};
+    if (parsed.rollouts && typeof parsed.rollouts === 'object' && !Array.isArray(parsed.rollouts)) {
+      for (const [k, v] of Object.entries(parsed.rollouts)) {
+        const n = Math.max(0, Number(v) || 0);
+        if (k && n > 0) rollouts[String(k)] = n;
+      }
+    }
+    return {
+      firstBootDone: Boolean(parsed.firstBootDone),
+      rollouts,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeTagState(next) {
+  try {
+    localStorage.setItem(
+      TAG_STATE_STORAGE_KEY,
+      JSON.stringify({
+        firstBootDone: Boolean(next?.firstBootDone),
+        rollouts: next?.rollouts || {},
+      })
+    );
+  } catch {}
+}
+
+function hasExistingLocalIndex() {
+  try {
+    return localStorage.getItem(INDEX_STORAGE_KEY) !== null;
+  } catch {
+    return false;
+  }
+}
 
 function openModulesDb() {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
@@ -240,6 +295,7 @@ export function createPluginRuntime(host) {
   const state = {
     catalog: [],
     drafts: [],
+    isAdmin: false,
     catalogLoading: false,
     catalogReady: false,
     changingId: '',
@@ -694,46 +750,45 @@ export function createPluginRuntime(host) {
           },
         })
       : rawMcp;
+    let mdBlockSeq = 0;
+    const markdown = enforcedPermissions && !enforcedPermissions.has('ui')
+      ? Object.freeze({
+          registerBlock() {
+            throw new Error('нет разрешения плагина: ui');
+          },
+        })
+      : Object.freeze({
+          registerBlock(spec) {
+            if (active.get(meta.id) !== rec) return () => {};
+            if (!spec || typeof spec !== 'object' || typeof spec.render !== 'function') {
+              throw new TypeError('amadeus.markdown.registerBlock ожидает объект { langs, render }');
+            }
+            const localId = String(spec.id || ++mdBlockSeq).trim() || String(++mdBlockSeq);
+            const fullId = `${meta.id}:${localId}`;
+            const off = registerMarkdownBlockRenderer({
+              ...spec,
+              id: fullId,
+            });
+            let disposed = false;
+            const cleanup = () => {
+              if (disposed) return;
+              disposed = true;
+              rec.cleanups.delete(cleanup);
+              off();
+              if (!inDrawHooks) host.draw?.();
+            };
+            rec.cleanups.add(cleanup);
+            if (!inDrawHooks) host.draw?.();
+            return cleanup;
+          },
+        });
     const own = {
       id: meta.id,
       name: meta.name,
       storage,
       ...pluginServices(meta.id, host, rec.cleanups, rec.managed, { enforcedPermissions, approvedPermissions }),
       sidebar: createPluginSidebar(meta.id, rec),
-      markdown: enforcedPermissions && !enforcedPermissions.has('ui')
-        ? Object.freeze({
-            registerBlock() {
-              throw new Error('нет разрешения плагина: ui');
-            },
-          })
-        : (() => {
-            let mdBlockSeq = 0;
-            return Object.freeze({
-              registerBlock(spec) {
-                if (active.get(meta.id) !== rec) return () => {};
-                if (!spec || typeof spec !== 'object' || typeof spec.render !== 'function') {
-                  throw new TypeError('amadeus.markdown.registerBlock ожидает объект { langs, render }');
-                }
-                const localId = String(spec.id || ++mdBlockSeq).trim() || String(++mdBlockSeq);
-                const fullId = meta.id + ':' + localId;
-                const off = registerMarkdownBlockRenderer({
-                  ...spec,
-                  id: fullId,
-                });
-                let disposed = false;
-                const cleanup = () => {
-                  if (disposed) return;
-                  disposed = true;
-                  rec.cleanups.delete(cleanup);
-                  off();
-                  if (!inDrawHooks) host.draw?.();
-                };
-                rec.cleanups.add(cleanup);
-                if (!inDrawHooks) host.draw?.();
-                return cleanup;
-              },
-            });
-          })(),
+      markdown,
       mcp,
       onCleanup(fn) {
         if (typeof fn === 'function') rec.cleanups.add(fn);
@@ -1044,25 +1099,206 @@ export function createPluginRuntime(host) {
     }
   }
 
+  async function autoInstallCatalogPlugin(pluginId, { expectedBootSeq, expectedOwner } = {}) {
+    const id = String(pluginId || '').trim().toLowerCase();
+    if (!id || typeof host.api !== 'function') return false;
+    if (expectedBootSeq !== undefined && expectedBootSeq !== bootSeq) return false;
+    if (expectedOwner !== undefined && expectedOwner !== host.getOwner?.()) return false;
+    try {
+      const prev = installed.get(id);
+      const cat = state.catalog.find((c) => c?.id === id);
+      if (!cat) return false;
+
+      const isUpToDate = Boolean(
+        prev &&
+          prev.sha256 &&
+          cat.sha256 &&
+          prev.sha256 === cat.sha256 &&
+          !prev.localDraft
+      );
+      if (prev && prev.enabled && isUpToDate && active.get(id)?.ready && !issues.has(id)) {
+        return true;
+      }
+
+      if (prev && isUpToDate) {
+        const code = await readLocalCode(id);
+        if (expectedBootSeq !== undefined && expectedBootSeq !== bootSeq) return false;
+        if (typeof code === 'string' && code.trim()) {
+          const manifest = serializeManifestMeta(
+            parsePluginManifest(code, {
+              id,
+              icon: prev.icon || cat.icon || undefined,
+              nativeBinaries: cat.manifest?.nativeBinaries || prev.manifest?.nativeBinaries,
+            })
+          );
+          const env = buildClientEnv({ excludeId: id });
+          const graph = await prepareDependencyPlan(
+            {
+              id,
+              name: prev.name || cat.name || id,
+              authorName: prev.authorName || cat.authorName || '',
+              icon: manifest?.icon || prev.icon || cat.icon || '',
+              manifest,
+              action: 'enable',
+              prevApproved: prev.approved || null,
+              nativeSource: 'catalog',
+              bundle: null,
+              useDraft: false,
+              enabled: true,
+            },
+            { env, fetchRemote: true }
+          );
+          if (expectedBootSeq !== undefined && expectedBootSeq !== bootSeq) return false;
+          const anyNativeMissing = graph.order.some((p) => p.nativeMissing);
+          if (!graph.ok || anyNativeMissing) return false;
+          const now = Date.now();
+          const approvals = new Map();
+          for (const p of graph.order) {
+            approvals.set(p.id, {
+              permissions: [...(p.manifest?.permissions || [])],
+              nativeSha256: p.nativeBinary?.sha256 || p.prevApproved?.nativeSha256 || '',
+              approvedAt: now,
+            });
+          }
+          const execRes = await executePlan(graph, approvals, { interactive: false });
+          return execRes.ok;
+        }
+      }
+
+      const fetched = await fetchPluginBundle(id, { source: 'catalog' });
+      if (expectedBootSeq !== undefined && expectedBootSeq !== bootSeq) return false;
+      const env = buildClientEnv({ excludeId: id });
+      const graph = await prepareDependencyPlan(
+        {
+          id,
+          name: String(fetched.bundle.name || id),
+          authorName: String(fetched.bundle.authorName || ''),
+          icon: fetched.manifest?.icon || fetched.bundle.icon || '',
+          manifest: fetched.manifest,
+          action: prev ? 'update' : 'install',
+          prevApproved: prev?.approved || null,
+          nativeSource: 'catalog',
+          bundle: fetched.bundle,
+          useDraft: false,
+          enabled: true,
+        },
+        { env, fetchRemote: true }
+      );
+      if (expectedBootSeq !== undefined && expectedBootSeq !== bootSeq) return false;
+      const anyNativeMissing = graph.order.some((p) => p.nativeMissing);
+      if (!graph.ok || anyNativeMissing) return false;
+      const now = Date.now();
+      const approvals = new Map();
+      for (const p of graph.order) {
+        approvals.set(p.id, {
+          permissions: [...(p.manifest?.permissions || [])],
+          nativeSha256: p.nativeBinary?.sha256 || p.prevApproved?.nativeSha256 || '',
+          approvedAt: now,
+        });
+      }
+      const execRes = await executePlan(graph, approvals, { interactive: false });
+      return execRes.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  let tagSyncChain = Promise.resolve();
+  function syncPreinstalledAndRollouts(expectedBootSeq, expectedOwner) {
+    const run = async () => {
+      if (expectedBootSeq !== bootSeq || expectedOwner !== host.getOwner?.()) return;
+      const catalog = Array.isArray(state.catalog) ? state.catalog : [];
+      const stored = readTagState();
+      const isFreshClient = !stored && !hasExistingLocalIndex() && installed.size === 0;
+      const nextState = stored
+        ? { firstBootDone: Boolean(stored.firstBootDone), rollouts: { ...stored.rollouts } }
+        : { firstBootDone: false, rollouts: {} };
+
+      const targetIds = [];
+      const targetSet = new Set();
+      let stateChanged = !stored;
+
+      if (isFreshClient) {
+        nextState.firstBootDone = true;
+        stateChanged = true;
+        for (const cat of catalog) {
+          if (!cat?.id) continue;
+          const rolloutAt = Math.max(0, Number(cat.rolloutAt || 0));
+          if (rolloutAt > 0) {
+            nextState.rollouts[cat.id] = Math.max(Number(nextState.rollouts[cat.id] || 0), rolloutAt);
+          }
+          const tags = sanitizeTags(cat.tags);
+          if (tags.includes('preinstalled') && !targetSet.has(cat.id)) {
+            targetSet.add(cat.id);
+            targetIds.push(cat.id);
+          }
+        }
+      } else {
+        if (!nextState.firstBootDone) {
+          nextState.firstBootDone = true;
+          stateChanged = true;
+        }
+        for (const cat of catalog) {
+          if (!cat?.id) continue;
+          const rolloutAt = Math.max(0, Number(cat.rolloutAt || 0));
+          const seenAt = Math.max(0, Number(nextState.rollouts[cat.id] || 0));
+          if (rolloutAt > seenAt) {
+            nextState.rollouts[cat.id] = rolloutAt;
+            stateChanged = true;
+            if (!targetSet.has(cat.id)) {
+              targetSet.add(cat.id);
+              targetIds.push(cat.id);
+            }
+          }
+        }
+      }
+
+      if (stateChanged) {
+        writeTagState(nextState);
+      }
+      if (!targetIds.length) return;
+
+      const byId = new Map(catalog.filter((c) => c?.id).map((c) => [c.id, c]));
+      const ordered = orderByDependencies(
+        targetIds.map((id) => byId.get(id)).filter(Boolean)
+      );
+      for (const item of ordered) {
+        if (expectedBootSeq !== bootSeq || expectedOwner !== host.getOwner?.()) break;
+        await autoInstallCatalogPlugin(item.id, { expectedBootSeq, expectedOwner });
+      }
+      host.draw();
+    };
+    tagSyncChain = tagSyncChain.then(run, run);
+    return tagSyncChain;
+  }
+
   let refreshSeq = 0;
   async function refreshCatalog({ silent = false } = {}) {
     const seq = ++refreshSeq;
+    const myBootSeq = bootSeq;
     const owner = host.getOwner?.();
     if (!silent) {
       state.catalogLoading = true;
       host.draw();
     }
+    let loaded = false;
     try {
       const res = await host.api('/app/api/plugins');
       if (seq !== refreshSeq || owner !== host.getOwner?.() || !Array.isArray(res?.plugins)) return;
       state.catalog = res.plugins;
       state.drafts = Array.isArray(res.drafts) ? res.drafts : [];
+      if (typeof res.isAdmin === 'boolean') state.isAdmin = res.isAdmin;
+      else state.isAdmin = res.plugins.some((p) => Boolean(p?.canManageTags));
       state.catalogReady = true;
+      loaded = true;
     } catch {
       // ignore transient errors
     } finally {
       if (seq === refreshSeq) state.catalogLoading = false;
       host.draw();
+    }
+    if (loaded) {
+      await syncPreinstalledAndRollouts(myBootSeq, owner);
     }
   }
 
@@ -1475,6 +1711,61 @@ export function createPluginRuntime(host) {
     }
   }
 
+  async function setPluginTags(row, nextTags) {
+    if (state.changingId || !state.catalogReady || !row?.id || row.localOnly || !row.canManageTags) return false;
+    const owner = host.getOwner?.();
+    const id = row.id;
+    const tags = sanitizeTags(nextTags);
+    state.changingId = id;
+    host.draw();
+    try {
+      await host.api('/app/api/plugins/tags', {
+        method: 'POST',
+        body: JSON.stringify({ owner, id, tags }),
+      });
+      host.showNotice?.('категории плагина обновлены');
+      return true;
+    } catch (err) {
+      host.showNotice?.(err?.message || 'не удалось изменить категории плагина');
+      return false;
+    } finally {
+      state.changingId = '';
+      await refreshCatalog({ silent: true });
+    }
+  }
+
+  async function togglePluginTag(row, tag) {
+    const cleanTag = String(tag || '').trim().toLowerCase();
+    if (!KNOWN_HIDDEN_TAGS.has(cleanTag)) return false;
+    const current = sanitizeTags(row?.tags);
+    const next = current.includes(cleanTag)
+      ? current.filter((t) => t !== cleanTag)
+      : [...current, cleanTag];
+    return setPluginTags(row, next);
+  }
+
+  async function rolloutPluginToAll(row) {
+    if (state.changingId || !state.catalogReady || !row?.id || row.localOnly || !row.canManageTags) return false;
+    const owner = host.getOwner?.();
+    const id = row.id;
+    state.changingId = id;
+    host.draw();
+    try {
+      await host.api('/app/api/plugins/rollout', {
+        method: 'POST',
+        body: JSON.stringify({ owner, id }),
+      });
+      host.showNotice?.(`плагин «${row.name || id}» отправлен на установку всем`);
+      return true;
+    } catch (err) {
+      host.showNotice?.(err?.message || 'не удалось запустить установку всем');
+      return false;
+    } finally {
+      state.changingId = '';
+      await refreshCatalog({ silent: true });
+    }
+  }
+
   async function handleSseEvent(payload, myClientId) {
     if (!payload || typeof payload !== 'object') return;
     if (payload.action === 'catalog_changed' || payload.action === 'drafts_changed') {
@@ -1593,6 +1884,9 @@ export function createPluginRuntime(host) {
         sha256: loc.sha256,
         version: cat?.version,
         canUnpublish: Boolean(cat?.canUnpublish),
+        canManageTags: Boolean(!localOnly && (cat?.canManageTags ?? state.isAdmin)),
+        tags: localOnly ? [] : sanitizeTags(cat?.tags),
+        rolloutAt: localOnly ? 0 : Math.max(0, Number(cat?.rolloutAt || 0)),
         name: displayName,
         description: useRemote ? remote.description ?? loc.description : loc.description || remote?.description,
         icon,
@@ -1620,6 +1914,9 @@ export function createPluginRuntime(host) {
         id: cat.id,
         version: cat.version,
         canUnpublish: Boolean(cat.canUnpublish),
+        canManageTags: Boolean(cat.canManageTags ?? state.isAdmin),
+        tags: sanitizeTags(cat.tags),
+        rolloutAt: Math.max(0, Number(cat.rolloutAt || 0)),
         name: cat.name,
         description: cat.description,
         icon: cat.icon || cat.manifest?.icon || '',
@@ -1646,6 +1943,9 @@ export function createPluginRuntime(host) {
         localOnly: true,
         localDraft: true,
         serverDraftOnly: true,
+        canManageTags: false,
+        tags: [],
+        rolloutAt: 0,
         sha256: draft.sha256 || '',
         name: draft.name,
         description: draft.description || '',
@@ -1678,6 +1978,9 @@ export function createPluginRuntime(host) {
     removeLocal,
     publishLocal: row => changePublication(row, true),
     unpublish: row => changePublication(row, false),
+    setPluginTags,
+    togglePluginTag,
+    rolloutPluginToAll,
     handleSseEvent,
     runDrawHooks,
     getSidebarRows: (items, screenInfo) => collectSidebarRows(items, screenInfo),
