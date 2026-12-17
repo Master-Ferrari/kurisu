@@ -832,12 +832,48 @@ test("admin node tab renders per-user weekly % columns and rising user lines on 
   const chartScroll = items.find(i => i.id === "scroll-node-chart");
   const svgSrc = chartScroll.items.find(i => i.id === "ch-svg").src;
   const decoded = decodeURIComponent(svgSrc.slice("data:image/svg+xml;charset=utf-8,".length));
-  const userLines = [...decoded.matchAll(/<polyline[^>]*data-kind="user-line"[^>]*>/g)];
-  const userLabels = [...decoded.matchAll(/<text[^>]*data-kind="user-label"[^>]*>([^<]+)<\/text>/g)];
+  // Inline chart stays clean: ONLY engine remaining-% polylines, no per-user lines
+  assert.equal([...decoded.matchAll(/data-kind="user-line"/g)].length, 0);
+  const statsBtn = items.find(i => i.id === "btn-node-stats");
+  assert.ok(statsBtn && statsBtn.text === "[статистика]");
+
+  // Clicking [статистика] opens detailed modal with rising per-user curves & configurable legend
+  statsBtn.onActivate();
+  assert.equal(state.modal?.kind, "node-stats");
+  const modalView = buildMainItems();
+  const statsOverlay = modalView.find(i => i.id === "modal-overlay");
+  assert.ok(statsOverlay);
+  const statsChart = statsOverlay.items.find(i => i.id === "scroll-stats-chart");
+  const statsSvg = decodeURIComponent(
+    statsChart.items.find(i => i.id === "ch-svg").src.slice("data:image/svg+xml;charset=utf-8,".length)
+  );
+  const userLines = [...statsSvg.matchAll(/<polyline[^>]*data-kind="user-line"[^>]*>/g)];
+  const userLabels = [...statsSvg.matchAll(/<text[^>]*data-kind="user-label"[^>]*>([^<]+)<\/text>/g)];
   assert.equal(userLines.length, 2);
   assert.equal(userLabels.length, 2);
   assert.ok(userLabels.some(m => m[1].includes("alice") && m[1].includes("58%")));
   assert.ok(userLabels.some(m => m[1].includes("alice") && m[1].includes("40%")));
+
+  // Toggling agy engine off in modal legend removes agy user line dynamically
+  const agyBtn = statsOverlay.items.find(i => i.id === "ns-eng-agy");
+  assert.ok(agyBtn);
+  agyBtn.onActivate();
+  const afterToggle = buildMainItems().find(i => i.id === "modal-overlay");
+  const afterSvg = decodeURIComponent(
+    afterToggle.items.find(i => i.id === "scroll-stats-chart").items.find(i => i.id === "ch-svg").src.slice("data:image/svg+xml;charset=utf-8,".length)
+  );
+  assert.equal([...afterSvg.matchAll(/data-kind="user-line"/g)].length, 1);
+
+  // Toggling user off in legend hides their rising lines
+  const legendScroll = afterToggle.items.find(i => i.id === "scroll-stats-legend");
+  const aliceToggle = legendScroll.items.find(i => i.id === "ns-user-1001");
+  assert.ok(aliceToggle);
+  aliceToggle.onActivate();
+  const afterUserOff = buildMainItems().find(i => i.id === "modal-overlay");
+  const afterUserOffSvg = decodeURIComponent(
+    afterUserOff.items.find(i => i.id === "scroll-stats-chart").items.find(i => i.id === "ch-svg").src.slice("data:image/svg+xml;charset=utf-8,".length)
+  );
+  assert.equal([...afterUserOffSvg.matchAll(/data-kind="user-line"/g)].length, 0);
 
   // CORE tab shows no node weekly % columns and profile modal hides legacy agent row
   state.tab = null;

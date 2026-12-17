@@ -202,6 +202,7 @@ function showNotice(msg, ms = 3800) {
 function formatTokens(n) {
   const v = Number(n || 0);
   if (!v) return '0';
+  if (v >= 1_000_000_000) return (v / 1_000_000_000).toFixed(2) + 'B';
   if (v >= 1_000_000) return (v / 1_000_000).toFixed(2) + 'M';
   if (v >= 1_000) return (v / 1_000).toFixed(1) + 'K';
   return String(v);
@@ -857,6 +858,90 @@ function scrollActiveTabIntoView() {
 
 let lastChartScrollKey = '';
 let desiredChartScrollKey = '';
+let lastStatsChartScrollKey = '';
+let desiredStatsChartScrollKey = '';
+
+const NODE_STATS_USER_COLORS = [
+  '#7dd3fc',
+  '#f472b6',
+  '#c084fc',
+  '#fb923c',
+  '#2dd4bf',
+  '#facc15',
+  '#a5b4fc',
+  '#fb7185',
+];
+
+function collectNodeStatsUsers(history, engines, panelUsers) {
+  const byOwner = new Map();
+  const weekly = history?.weeklyByUser || {};
+  const seriesList = Array.isArray(history?.userSeries) ? history.userSeries : [];
+  const ensure = (owner) => {
+    const id = String(owner || '');
+    if (!byOwner.has(id)) {
+      const fromPanel = (panelUsers || []).find((u) => u.id === id)?.username;
+      const fromCore = (state.users || []).find((u) => u.id === id)?.username;
+      byOwner.set(id, {
+        id,
+        label: fromPanel || fromCore || id,
+        weekly: {},
+        totalCurrent: 0,
+        maxPct: 0,
+        hasSeries: false,
+      });
+    }
+    return byOwner.get(id);
+  };
+  for (const s of seriesList) {
+    if (!s || !engines.includes(s.engine)) continue;
+    const rec = ensure(s.owner);
+    rec.hasSeries = true;
+    rec.maxPct = Math.max(rec.maxPct, Number(s.maxPct || 0));
+    if (Number(s.currentPct || 0) > 0 && rec.weekly[s.engine] == null) {
+      rec.weekly[s.engine] = Number(s.currentPct);
+    }
+  }
+  for (const [owner, engMap] of Object.entries(weekly)) {
+    if (!engMap || typeof engMap !== 'object') continue;
+    for (const eng of engines) {
+      const v = Number(engMap[eng] || 0);
+      if (v > 0) {
+        const rec = ensure(owner);
+        rec.weekly[eng] = v;
+        rec.maxPct = Math.max(rec.maxPct, v);
+      }
+    }
+  }
+  const list = [...byOwner.values()];
+  for (const rec of list) {
+    rec.totalCurrent = engines.reduce((sum, e) => sum + Number(rec.weekly[e] || 0), 0);
+  }
+  list.sort((a, b) => b.totalCurrent - a.totalCurrent || b.maxPct - a.maxPct || a.label.localeCompare(b.label, 'ru'));
+  list.forEach((rec, idx) => {
+    rec.color = NODE_STATS_USER_COLORS[idx % NODE_STATS_USER_COLORS.length];
+  });
+  return list;
+}
+
+function openNodeStatsModal(node, panel) {
+  if (!node) return;
+  const engines = (node.engines?.length ? node.engines : ['codex', 'agy'])
+    .filter((e) => e === 'codex' || e === 'agy');
+  const usersList = collectNodeStatsUsers(panel?.limitHistory, engines, panel?.users);
+  const topIds = usersList.filter((u) => u.maxPct >= 0.5).slice(0, 6).map((u) => u.id);
+  const defaultIds = topIds.length ? topIds : usersList.slice(0, 6).map((u) => u.id);
+  const owners = {};
+  for (const id of defaultIds) owners[id] = true;
+  lastStatsChartScrollKey = '';
+  state.modal = {
+    kind: 'node-stats',
+    nodeId: node.id,
+    showRemaining: true,
+    engines: Object.fromEntries(engines.map((e) => [e, true])),
+    owners,
+  };
+  draw();
+}
 
 async function selectTab(id, { refresh = false } = {}) {
   state.tab = id;
@@ -1657,6 +1742,179 @@ function buildModalOverlay() {
       label: 'профиль ' + (u.username || u.id), onDismiss: () => { state.modal = null; draw(); }, items };
   }
 
+  if (m.kind === 'node-stats') {
+    const panel = state.panels[m.nodeId] || (state.panel?.node?.id === m.nodeId ? state.panel : null);
+    const node = panel?.node || state.managed.find((n) => n.id === m.nodeId) || { id: m.nodeId, engines: ['codex', 'agy'] };
+    const history = panel?.limitHistory || null;
+    const allEngines = (node?.engines?.length ? node.engines : ['codex', 'agy'])
+      .filter((e) => e === 'codex' || e === 'agy');
+    const activeEngines = allEngines.filter((e) => m.engines?.[e] !== false);
+    const statsUsers = collectNodeStatsUsers(history, allEngines, panel?.users);
+    const ownerColors = new Map(statsUsers.map((u) => [u.id, u.color]));
+    const userLabelMap = new Map(statsUsers.map((u) => [u.id, u.label]));
+
+    const w = Math.max(40, Math.min(state.cols - 2, 92));
+    const h = Math.max(18, Math.min(state.rows - 2, 26));
+    const x = Math.floor((state.cols - w) / 2);
+    const y = Math.floor((state.rows - h) / 2);
+    const plotRows = Math.max(5, Math.min(9, h - 12));
+    const divChart = plotRows + 2;
+    const divCtrl = divChart + 2;
+    const nodeTitle = node.name ? `${node.name} · ${node.id}` : node.id;
+
+    const items = [
+      {
+        id: 'ns-box',
+        type: 'box',
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+        title: fitText('статистика · ' + nodeTitle, w - 10, true),
+        color: PALETTE.muted,
+        dividers: [divChart, divCtrl],
+      },
+      modalCloseBtn('ns-close', w),
+    ];
+
+    const selectedOwners = new Set(Object.entries(m.owners || {}).filter(([, v]) => v).map(([k]) => k));
+    const rawUserSeries = Array.isArray(history?.userSeries) ? history.userSeries : [];
+    const filteredUserSeries = rawUserSeries.filter(
+      (s) => s && activeEngines.includes(s.engine) && selectedOwners.has(String(s.owner))
+    );
+
+    buildLimitChartPlot(items, {
+      prefix: 'ns',
+      scrollId: 'scroll-stats-chart',
+      x: 0,
+      y: 0,
+      w,
+      plotRows,
+      engines: activeEngines,
+      allEngines,
+      history,
+      legendRight: w - 6,
+      showRemaining: m.showRemaining !== false,
+      userSeries: filteredUserSeries,
+      ownerColors,
+      userLabelFor: (owner) => {
+        const raw = String(userLabelMap.get(String(owner)) || owner).replace(/^@+/, '');
+        return raw.length > 11 ? raw.slice(0, 10) + '…' : raw;
+      },
+      onScrollKey: (key) => {
+        desiredStatsChartScrollKey = key;
+      },
+    });
+
+    // Configurable legend controls row (engines, remaining toggle, user presets)
+    const ctrlY = divChart + 1;
+    let cx = 2;
+    const tightCtrl = w < 64;
+    for (const eng of allEngines) {
+      const on = m.engines?.[eng] !== false;
+      const lbl = tightCtrl && eng === 'codex' ? 'cdx' : eng;
+      const text = (on ? '[● ' : '[○ ') + lbl + ']';
+      items.push(action('ns-eng-' + eng, cx, ctrlY, text, () => {
+        m.engines = { ...(m.engines || {}), [eng]: !on };
+        draw();
+      }, { color: on ? PALETTE.positive : PALETTE.muted, label: 'движок ' + eng + (on ? ' · вкл' : ' · выкл') }));
+      cx += textWidth(text) + 1;
+    }
+    const remOn = m.showRemaining !== false;
+    const remText = remOn ? (tightCtrl ? '[● ост.]' : '[● остаток]') : (tightCtrl ? '[○ ост.]' : '[○ остаток]');
+    if (cx + textWidth(remText) <= w - 18) {
+      items.push(action('ns-rem', cx, ctrlY, remText, () => {
+        m.showRemaining = !remOn;
+        draw();
+      }, { color: remOn ? PALETTE.positive : PALETTE.muted, label: 'линии остатка лимита' }));
+    }
+
+    const presetBtns = [
+      action('ns-preset-top', 0, 0, '[топ]', () => {
+        const top = statsUsers.filter((u) => u.maxPct >= 0.5).slice(0, 6);
+        const pick = top.length ? top : statsUsers.slice(0, 6);
+        m.owners = Object.fromEntries(pick.map((u) => [u.id, true]));
+        draw();
+      }, { label: 'показать топ пользователей' }),
+      action('ns-preset-all', 0, 0, '[все]', () => {
+        m.owners = Object.fromEntries(statsUsers.map((u) => [u.id, true]));
+        draw();
+      }, { label: 'показать всех пользователей' }),
+      action('ns-preset-none', 0, 0, tightCtrl ? '[сброс]' : '[сбросить]', () => {
+        m.owners = {};
+        draw();
+      }, { label: 'скрыть линии пользователей' }),
+    ];
+    rightActions(items, w - 2, ctrlY, presetBtns);
+
+    // Scrollable per-user legend rows
+    const listY = divCtrl + 1;
+    const listH = Math.max(2, h - 1 - listY);
+    const listInnerW = Math.max(10, w - 4);
+    const legRows = [];
+    if (!statsUsers.length) {
+      legRows.push(caption('ns-empty', 1, 0, listInnerW, 'нет данных о расходе пользователей за цикл', PALETTE.muted));
+    } else {
+      statsUsers.forEach((u, idx) => {
+        const on = Boolean(m.owners?.[u.id]);
+        const pctParts = [];
+        for (const eng of allEngines) {
+          const val = u.weekly[eng];
+          if (val != null && val > 0) {
+            const tag = allEngines.length > 1 ? (eng === 'codex' ? 'cdx ' : 'agy ') : '';
+            pctParts.push(tag + formatWeeklyPct(val));
+          }
+        }
+        const pctStr = pctParts.length ? pctParts.join(' · ') : '—';
+        const pctW = textWidth(pctStr);
+        const maxBtnW = Math.max(8, listInnerW - 2 - pctW - 2);
+        const nameFit = fitText(u.label, Math.max(4, maxBtnW - 4), true);
+        const btnText = (on ? '[● ' : '[○ ') + nameFit + ']';
+        legRows.push(
+          { id: 'ns-dot-' + u.id, type: 'text', x: 1, y: idx, width: 1, text: '●', color: on ? u.color : PALETTE.dim },
+          action('ns-user-' + u.id, 3, idx, btnText, () => {
+            const next = { ...(m.owners || {}) };
+            if (next[u.id]) delete next[u.id];
+            else next[u.id] = true;
+            m.owners = next;
+            draw();
+          }, {
+            color: on ? PALETTE.positive : PALETTE.muted,
+            label: u.label + (on ? ' · скрыть на графике' : ' · показать на графике'),
+          }),
+          caption('ns-pct-' + u.id, Math.max(4, 1 + listInnerW - pctW), idx, pctW, pctStr, on ? PALETTE.foreground : PALETTE.muted),
+        );
+      });
+    }
+    items.push({
+      id: 'scroll-stats-legend',
+      type: 'scroll',
+      x: 1,
+      y: listY,
+      width: w - 2,
+      height: listH,
+      contentRows: Math.max(1, statsUsers.length),
+      label: 'легенда пользователей',
+      items: legRows,
+    });
+
+    return {
+      id: 'modal-overlay',
+      type: 'overlay',
+      scrimTopRows: 0,
+      x,
+      y,
+      width: w,
+      height: h,
+      label: 'статистика ' + nodeTitle,
+      onDismiss: () => {
+        state.modal = null;
+        draw();
+      },
+      items,
+    };
+  }
+
   return null;
 }
 
@@ -2155,7 +2413,23 @@ function formatShortDate(ts) {
   );
 }
 
-function buildNodeLimitChart(items, x, y, w, plotRows, node, history, legendRight) {
+function buildLimitChartPlot(items, {
+  prefix = 'cfg',
+  scrollId = 'scroll-node-chart',
+  x,
+  y,
+  w,
+  plotRows,
+  engines,
+  allEngines = engines,
+  history,
+  legendRight,
+  showRemaining = true,
+  userSeries = [],
+  ownerColors = null,
+  userLabelFor = null,
+  onScrollKey = null,
+}) {
   const DAY_MS = 24 * 60 * 60 * 1000;
   const WINDOW_MS = 14 * DAY_MS;
   const divRel = plotRows + 2;
@@ -2165,13 +2439,12 @@ function buildNodeLimitChart(items, x, y, w, plotRows, node, history, legendRigh
     codex: PALETTE.green,
     agy: PALETTE.light || PALETTE.amber,
   };
-  const engines = (node?.engines?.length ? node.engines : ['codex', 'agy'])
-    .filter(e => e === 'codex' || e === 'agy');
+  const legendEngines = showRemaining ? engines : [];
 
   // Colored legend in top border
   const legendRuns = [];
   const compactLegend = w < 62;
-  engines.forEach((eng, idx) => {
+  legendEngines.forEach((eng, idx) => {
     const pts = history?.engines?.[eng] || [];
     const last = pts.length ? pts[pts.length - 1] : null;
     const pctText = last ? `${Math.round(last.pct)}%` : '—';
@@ -2183,9 +2456,9 @@ function buildNodeLimitChart(items, x, y, w, plotRows, node, history, legendRigh
     );
   });
   const legendWidth = legendRuns.reduce((sum, r) => sum + textWidth(r.text), 0);
-  if (legendWidth > 0 && legendRight - legendWidth >= x + 22) {
+  if (legendWidth > 0 && legendRight - legendWidth >= x + 20) {
     items.push({
-      id: 'cfg-chart-legend',
+      id: prefix + '-chart-legend',
       type: 'rich',
       x: legendRight - legendWidth,
       y,
@@ -2198,14 +2471,21 @@ function buildNodeLimitChart(items, x, y, w, plotRows, node, history, legendRigh
   // Fixed Y-axis (100%..0%) + vertical rule + junction on divider
   const yLabels = plotRows === 5
     ? ['100%', ' 75%', ' 50%', ' 25%', '  0%']
-    : ['100%', ' 50%', '  0%'];
+    : plotRows === 3
+      ? ['100%', ' 50%', '  0%']
+      : Array.from({ length: plotRows }, (_, r) => {
+          if (r === 0) return '100%';
+          if (r === plotRows - 1) return '  0%';
+          const pct = Math.round(100 * (1 - r / (plotRows - 1)));
+          return String(pct).padStart(3, ' ') + '%';
+        });
   for (let r = 0; r < plotRows; r++) {
-    items.push(caption('cfg-y-' + r, x + 2, y + 1 + r, 4, yLabels[r], PALETTE.muted));
-    items.push({ id: 'cfg-ya-' + r, type: 'text', x: x + 6, y: y + 1 + r, width: 1, text: '│', color: PALETTE.muted });
+    items.push(caption(prefix + '-y-' + r, x + 2, y + 1 + r, 4, yLabels[r], PALETTE.muted));
+    items.push({ id: prefix + '-ya-' + r, type: 'text', x: x + 6, y: y + 1 + r, width: 1, text: '│', color: PALETTE.muted });
   }
   items.push(
-    { id: 'cfg-ya-date', type: 'text', x: x + 6, y: y + 1 + plotRows, width: 1, text: '│', color: PALETTE.muted },
-    { id: 'cfg-ya-join', type: 'text', x: x + 6, y: divY, width: 1, text: '┴', color: PALETTE.muted },
+    { id: prefix + '-ya-date', type: 'text', x: x + 6, y: y + 1 + plotRows, width: 1, text: '│', color: PALETTE.muted },
+    { id: prefix + '-ya-join', type: 'text', x: x + 6, y: divY, width: 1, text: '┴', color: PALETTE.muted },
   );
 
   // Scrollable 2-week high-precision SVG plot (30-min buckets, 0%..100%, scrollbar directly on divY)
@@ -2219,7 +2499,7 @@ function buildNodeLimitChart(items, x, y, w, plotRows, node, history, legendRigh
   const MAX_FUTURE_RESET_MS = 10 * DAY_MS;
   const resetAtByEng = {};
   let maxResetAt = 0;
-  for (const eng of engines) {
+  for (const eng of allEngines) {
     const rawPts = Array.isArray(history?.engines?.[eng]) ? history.engines[eng] : [];
     let latestTsForReset = -Infinity;
     let latestReset = 0;
@@ -2246,7 +2526,9 @@ function buildNodeLimitChart(items, x, y, w, plotRows, node, history, legendRigh
   const totalSpanMs = contentCols * colMs;
   const startTs = endTs - totalSpanMs;
 
-  desiredChartScrollKey = `${node?.id || state.tab || ''}:${plotW}:${contentCols}`;
+  if (typeof onScrollKey === 'function') {
+    onScrollKey(`${history?.nodeId || state.tab || ''}:${plotW}:${contentCols}`);
+  }
 
   const cw = cellMetrics.cellWidth;
   const ch = cellMetrics.cellHeight;
@@ -2267,23 +2549,25 @@ function buildNodeLimitChart(items, x, y, w, plotRows, node, history, legendRigh
   const seriesByEng = {};
   const bucketMapByEng = {};
   let hasAnyData = false;
-  for (const eng of engines) {
-    const rawPts = Array.isArray(history?.engines?.[eng]) ? history.engines[eng] : [];
-    const pts = [];
-    const bmap = new Map();
-    for (const pt of rawPts) {
-      const ts = Number(pt?.ts || 0);
-      const pct = Number(pt?.pct);
-      if (!Number.isFinite(ts) || !Number.isFinite(pct)) continue;
-      if (ts < startTs - bucketMs || ts > now + bucketMs) continue;
-      const clamped = Math.max(0, Math.min(100, pct));
-      pts.push({ ts, pct: clamped });
-      bmap.set(Math.round(ts / bucketMs), clamped);
-      hasAnyData = true;
+  if (showRemaining) {
+    for (const eng of engines) {
+      const rawPts = Array.isArray(history?.engines?.[eng]) ? history.engines[eng] : [];
+      const pts = [];
+      const bmap = new Map();
+      for (const pt of rawPts) {
+        const ts = Number(pt?.ts || 0);
+        const pct = Number(pt?.pct);
+        if (!Number.isFinite(ts) || !Number.isFinite(pct)) continue;
+        if (ts < startTs - bucketMs || ts > now + bucketMs) continue;
+        const clamped = Math.max(0, Math.min(100, pct));
+        pts.push({ ts, pct: clamped });
+        bmap.set(Math.round(ts / bucketMs), clamped);
+        hasAnyData = true;
+      }
+      pts.sort((a, b) => a.ts - b.ts);
+      seriesByEng[eng] = pts;
+      bucketMapByEng[eng] = bmap;
     }
-    pts.sort((a, b) => a.ts - b.ts);
-    seriesByEng[eng] = pts;
-    bucketMapByEng[eng] = bmap;
   }
 
   const svgParts = [
@@ -2319,9 +2603,11 @@ function buildNodeLimitChart(items, x, y, w, plotRows, node, history, legendRigh
   }
 
   // Dashed vertical markers for each engine's expected limit reset date in matching curve color
-  const resetMarkers = engines
-    .map((eng, ei) => ({ eng, ei, resetAt: resetAtByEng[eng] || 0 }))
-    .filter((m) => m.resetAt > now && m.resetAt <= endTs);
+  const resetMarkers = showRemaining
+    ? engines
+        .map((eng, ei) => ({ eng, ei, resetAt: resetAtByEng[eng] || 0 }))
+        .filter((m) => m.resetAt > now && m.resetAt <= endTs)
+    : [];
   const resetXs = resetMarkers.map((m) => xAt(m.resetAt));
   if (resetMarkers.length === 2 && Math.abs(resetXs[0] - resetXs[1]) < 2.5) {
     resetXs[0] = Math.max(1, resetXs[0] - 1.2);
@@ -2338,121 +2624,116 @@ function buildNodeLimitChart(items, x, y, w, plotRows, node, history, legendRigh
     );
   }
 
-  // Rising per-user cumulative weekly limit share lines (0% -> consumed %)
-  const rawUserSeries = Array.isArray(history?.userSeries) ? history.userSeries : [];
-  const visibleUserSeries = rawUserSeries
-    .filter((s) => s && engines.includes(s.engine) && Array.isArray(s.segments) && s.segments.length > 0 && Number(s.maxPct || 0) >= 0.5)
-    .slice(0, 6);
-  const USER_LINE_COLORS = ['#7dd3fc', '#f472b6', '#c084fc', '#fb923c', '#2dd4bf', '#facc15'];
-  const ownerColorMap = new Map();
+  // Optional rising per-user cumulative weekly limit share lines (0% -> consumed %)
+  const escSvg = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const fallbackColorMap = new Map();
   const colorForOwner = (owner) => {
     const key = String(owner || '');
-    if (!ownerColorMap.has(key)) {
-      ownerColorMap.set(key, USER_LINE_COLORS[ownerColorMap.size % USER_LINE_COLORS.length]);
+    if (ownerColors?.has(key)) return ownerColors.get(key);
+    if (!fallbackColorMap.has(key)) {
+      fallbackColorMap.set(key, NODE_STATS_USER_COLORS[fallbackColorMap.size % NODE_STATS_USER_COLORS.length]);
     }
-    return ownerColorMap.get(key);
-  };
-  const escSvg = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  const userLabelFor = (owner) => {
-    const id = String(owner || '');
-    const fromPanel = (state.panel?.users || []).find((u) => u.id === id)?.username;
-    const fromCore = (state.users || []).find((u) => u.id === id)?.username;
-    const raw = (fromPanel || fromCore || id).replace(/^@+/, '');
-    return raw.length > 11 ? raw.slice(0, 10) + '…' : raw;
+    return fallbackColorMap.get(key);
   };
   const userEndLabels = [];
-  for (const s of visibleUserSeries) {
-    const uColor = colorForOwner(s.owner);
-    const dashed = engines.length > 1 && s.engine === 'agy' ? ' stroke-dasharray="4 2"' : '';
-    let latestDrawnPt = null;
-    for (const seg of s.segments) {
-      if (!Array.isArray(seg) || seg.length < 2) continue;
-      const pts = seg
-        .filter((p) => Number.isFinite(Number(p?.ts)) && Number.isFinite(Number(p?.pct)))
-        .filter((p) => p.ts >= startTs - bucketMs && p.ts <= now + bucketMs);
-      if (pts.length < 2) continue;
-      hasAnyData = true;
-      const coords = pts
-        .map((p) => {
-          const px = xAt(p.ts);
-          const py = Math.max(1.5, Math.min(svgH - 1.5, yAt(p.pct)));
-          return `${px.toFixed(2)},${py.toFixed(2)}`;
-        })
-        .join(' ');
-      svgParts.push(
-        `<polyline data-kind="user-line" data-owner="${escSvg(s.owner)}" data-engine="${escSvg(s.engine)}" fill="none" stroke="${uColor}" stroke-opacity="0.78" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"${dashed} points="${coords}"/>`
-      );
-      latestDrawnPt = pts[pts.length - 1];
-    }
-    if (latestDrawnPt && Number(s.currentPct || 0) >= 0.5) {
-      const lx = xAt(latestDrawnPt.ts);
-      const ly = Math.max(1.5, Math.min(svgH - 1.5, yAt(latestDrawnPt.pct)));
-      svgParts.push(
-        `<circle data-kind="user-dot" data-owner="${escSvg(s.owner)}" data-engine="${escSvg(s.engine)}" cx="${lx.toFixed(2)}" cy="${ly.toFixed(2)}" r="1.7" fill="${uColor}"/>`
-      );
-      const engTag = engines.length > 1 ? `·${s.engine === 'codex' ? 'cdx' : 'agy'}` : '';
-      const pctText = s.currentPct < 1 ? '<1%' : `${Math.round(s.currentPct)}%`;
-      userEndLabels.push({
-        owner: s.owner,
-        engine: s.engine,
-        x: lx,
-        y: ly,
-        color: uColor,
-        text: `${userLabelFor(s.owner)}${engTag} ${pctText}`,
-      });
+  if (Array.isArray(userSeries) && userSeries.length) {
+    for (const s of userSeries) {
+      if (!s || !engines.includes(s.engine) || !Array.isArray(s.segments) || !s.segments.length) continue;
+      const uColor = colorForOwner(s.owner);
+      const dashed = engines.length > 1 && s.engine === 'agy' ? ' stroke-dasharray="4 2"' : '';
+      let latestDrawnPt = null;
+      for (const seg of s.segments) {
+        if (!Array.isArray(seg) || seg.length < 2) continue;
+        const pts = seg
+          .filter((p) => Number.isFinite(Number(p?.ts)) && Number.isFinite(Number(p?.pct)))
+          .filter((p) => p.ts >= startTs - bucketMs && p.ts <= now + bucketMs);
+        if (pts.length < 2) continue;
+        hasAnyData = true;
+        const coords = pts
+          .map((p) => {
+            const px = xAt(p.ts);
+            const py = Math.max(1.5, Math.min(svgH - 1.5, yAt(p.pct)));
+            return `${px.toFixed(2)},${py.toFixed(2)}`;
+          })
+          .join(' ');
+        svgParts.push(
+          `<polyline data-kind="user-line" data-owner="${escSvg(s.owner)}" data-engine="${escSvg(s.engine)}" fill="none" stroke="${uColor}" stroke-opacity="0.86" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"${dashed} points="${coords}"/>`
+        );
+        latestDrawnPt = pts[pts.length - 1];
+      }
+      if (latestDrawnPt && Number(s.currentPct || 0) > 0) {
+        const lx = xAt(latestDrawnPt.ts);
+        const ly = Math.max(1.5, Math.min(svgH - 1.5, yAt(latestDrawnPt.pct)));
+        svgParts.push(
+          `<circle data-kind="user-dot" data-owner="${escSvg(s.owner)}" data-engine="${escSvg(s.engine)}" cx="${lx.toFixed(2)}" cy="${ly.toFixed(2)}" r="1.9" fill="${uColor}"/>`
+        );
+        const engTag = engines.length > 1 ? `·${s.engine === 'codex' ? 'cdx' : 'agy'}` : '';
+        const pctText = s.currentPct < 1 ? '<1%' : `${Math.round(s.currentPct)}%`;
+        const nameText = typeof userLabelFor === 'function' ? userLabelFor(s.owner) : String(s.owner);
+        userEndLabels.push({
+          owner: s.owner,
+          engine: s.engine,
+          x: lx,
+          y: ly,
+          color: uColor,
+          text: `${nameText}${engTag} ${pctText}`,
+        });
+      }
     }
   }
 
-  // Plot each engine's 30-min curve with exact Y precision
-  for (let ei = 0; ei < engines.length; ei++) {
-    const eng = engines[ei];
-    const pts = seriesByEng[eng] || [];
-    if (!pts.length) continue;
-    const color = engineColors[eng] || PALETTE.foreground || '#eee2ee';
-    const otherEng = engines.length > 1 ? engines[ei === 0 ? 1 : 0] : null;
-    const otherMap = otherEng ? bucketMapByEng[otherEng] : null;
+  // Plot each engine's 30-min remaining-% curve with exact Y precision
+  if (showRemaining) {
+    for (let ei = 0; ei < engines.length; ei++) {
+      const eng = engines[ei];
+      const pts = seriesByEng[eng] || [];
+      if (!pts.length) continue;
+      const color = engineColors[eng] || PALETTE.foreground || '#eee2ee';
+      const otherEng = engines.length > 1 ? engines[ei === 0 ? 1 : 0] : null;
+      const otherMap = otherEng ? bucketMapByEng[otherEng] : null;
 
-    const ptY = (p) => {
-      let py = yAt(p.pct);
-      if (otherMap) {
-        const otherPct = otherMap.get(Math.round(p.ts / bucketMs));
-        if (otherPct !== undefined && Math.abs(otherPct - p.pct) <= 1.2) {
-          py += ei === 0 ? 1.0 : -1.0;
+      const ptY = (p) => {
+        let py = yAt(p.pct);
+        if (otherMap) {
+          const otherPct = otherMap.get(Math.round(p.ts / bucketMs));
+          if (otherPct !== undefined && Math.abs(otherPct - p.pct) <= 1.2) {
+            py += ei === 0 ? 1.0 : -1.0;
+          }
+        }
+        return Math.max(1.5, Math.min(svgH - 1.5, py));
+      };
+
+      const segments = [];
+      let curSeg = [pts[0]];
+      for (let i = 1; i < pts.length; i++) {
+        if (pts[i].ts - pts[i - 1].ts <= maxGapMs) {
+          curSeg.push(pts[i]);
+        } else {
+          segments.push(curSeg);
+          curSeg = [pts[i]];
         }
       }
-      return Math.max(1.5, Math.min(svgH - 1.5, py));
-    };
+      segments.push(curSeg);
 
-    const segments = [];
-    let curSeg = [pts[0]];
-    for (let i = 1; i < pts.length; i++) {
-      if (pts[i].ts - pts[i - 1].ts <= maxGapMs) {
-        curSeg.push(pts[i]);
-      } else {
-        segments.push(curSeg);
-        curSeg = [pts[i]];
-      }
-    }
-    segments.push(curSeg);
-
-    for (let si = 0; si < segments.length; si++) {
-      const seg = segments[si];
-      if (seg.length >= 2) {
-        const coords = seg.map((p) => `${xAt(p.ts).toFixed(2)},${ptY(p).toFixed(2)}`).join(' ');
-        svgParts.push(
-          `<polyline fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" points="${coords}"/>`
-        );
-        if (si === segments.length - 1) {
-          const last = seg[seg.length - 1];
+      for (let si = 0; si < segments.length; si++) {
+        const seg = segments[si];
+        if (seg.length >= 2) {
+          const coords = seg.map((p) => `${xAt(p.ts).toFixed(2)},${ptY(p).toFixed(2)}`).join(' ');
           svgParts.push(
-            `<circle cx="${xAt(last.ts).toFixed(2)}" cy="${ptY(last).toFixed(2)}" r="2.2" fill="${color}"/>`
+            `<polyline fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" points="${coords}"/>`
+          );
+          if (si === segments.length - 1) {
+            const last = seg[seg.length - 1];
+            svgParts.push(
+              `<circle cx="${xAt(last.ts).toFixed(2)}" cy="${ptY(last).toFixed(2)}" r="2.2" fill="${color}"/>`
+            );
+          }
+        } else {
+          const p = seg[0];
+          svgParts.push(
+            `<circle cx="${xAt(p.ts).toFixed(2)}" cy="${ptY(p).toFixed(2)}" r="2.4" fill="${color}"/>`
           );
         }
-      } else {
-        const p = seg[0];
-        svgParts.push(
-          `<circle cx="${xAt(p.ts).toFixed(2)}" cy="${ptY(p).toFixed(2)}" r="2.4" fill="${color}"/>`
-        );
       }
     }
   }
@@ -2488,8 +2769,11 @@ function buildNodeLimitChart(items, x, y, w, plotRows, node, history, legendRigh
   if (!hasAnyData) {
     const emptyX = Math.max(10, svgW - plotW * cw * 0.5).toFixed(1);
     const emptyY = (svgH * 0.5 + 4).toFixed(1);
+    const emptyMsg = !showRemaining && !userSeries.length
+      ? 'выбери линии в легенде ниже'
+      : 'ожидание данных о лимитах…';
     svgParts.push(
-      `<text x="${emptyX}" y="${emptyY}" text-anchor="middle" fill="${PALETTE.muted || '#9b83ad'}" font-family="monospace" font-size="${Math.max(10, cellMetrics.fontSize - 1)}">ожидание данных о лимитах…</text>`
+      `<text x="${emptyX}" y="${emptyY}" text-anchor="middle" fill="${PALETTE.muted || '#9b83ad'}" font-family="monospace" font-size="${Math.max(10, cellMetrics.fontSize - 1)}">${emptyMsg}</text>`
     );
   }
   svgParts.push('</svg>');
@@ -2549,7 +2833,7 @@ function buildNodeLimitChart(items, x, y, w, plotRows, node, history, legendRigh
   });
 
   items.push({
-    id: 'scroll-node-chart',
+    id: scrollId,
     type: 'scroll',
     axis: 'x',
     x: plotX,
@@ -2559,6 +2843,28 @@ function buildNodeLimitChart(items, x, y, w, plotRows, node, history, legendRigh
     contentCols,
     label: 'график недельных лимитов',
     items: chartItems,
+  });
+}
+
+function buildNodeLimitChart(items, x, y, w, plotRows, node, history, legendRight) {
+  const engines = (node?.engines?.length ? node.engines : ['codex', 'agy'])
+    .filter(e => e === 'codex' || e === 'agy');
+  buildLimitChartPlot(items, {
+    prefix: 'cfg',
+    scrollId: 'scroll-node-chart',
+    x,
+    y,
+    w,
+    plotRows,
+    engines,
+    allEngines: engines,
+    history,
+    legendRight,
+    showRemaining: true,
+    userSeries: [],
+    onScrollKey: (key) => {
+      desiredChartScrollKey = key;
+    },
   });
 }
 
@@ -2726,10 +3032,13 @@ function buildSettingsIsland(items, x, y, w, h, refresh, plotRows = 5) {
     color: PALETTE.muted,
     dividers: [divRel],
   });
-  let legendRight = x + w - 2;
-  if (!state.me.admin) {
-    legendRight = rightActions(items, x + w - 2, y, [refresh]) - 2;
-  }
+  const statsBtnText = w < 54 ? '[стат.]' : '[статистика]';
+  const statsBtn = action('btn-node-stats', 0, 0, statsBtnText, () => openNodeStatsModal(node, m), {
+    disabled: !node,
+    label: 'подробная статистика по пользователям',
+  });
+  const topActions = state.me.admin ? [statsBtn] : [statsBtn, refresh];
+  const legendRight = rightActions(items, x + w - 2, y, topActions) - 2;
 
   buildNodeLimitChart(items, x, y, w, plotRows, node, m?.limitHistory, legendRight);
 
@@ -3011,6 +3320,7 @@ function buildMainItems() {
   const { cols, rows } = state;
   const items = [];
   desiredChartScrollKey = '';
+  desiredStatsChartScrollKey = '';
   buildHeaderBar(items);
 
   const isCore = !state.tab && state.me.admin;
@@ -3127,6 +3437,10 @@ function draw() {
   if (desiredChartScrollKey && desiredChartScrollKey !== lastChartScrollKey) {
     lastChartScrollKey = desiredChartScrollKey;
     frame.scrollToEndX?.('scroll-node-chart');
+  }
+  if (desiredStatsChartScrollKey && desiredStatsChartScrollKey !== lastStatsChartScrollKey) {
+    lastStatsChartScrollKey = desiredStatsChartScrollKey;
+    frame.scrollToEndX?.('scroll-stats-chart');
   }
 }
 
