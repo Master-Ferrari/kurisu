@@ -7,6 +7,152 @@ export const LIMIT_HISTORY_RETENTION_MS = 180 * DAY_MS;
 
 const WEEKLY_MIN_DURATION_MS = 6 * DAY_MS;
 const TRACKED_ENGINES = ["codex", "agy"];
+const MAX_PCT_PER_UNIT = Object.freeze({ codex: 0.15, agy: 0.25 });
+
+function round1(val) {
+  return Math.round((Number(val) || 0) * 10) / 10;
+}
+
+function splitEngineCycles(points, now) {
+  if (!Array.isArray(points) || !points.length) return [];
+  const sorted = [...points].sort((a, b) => a.ts - b.ts);
+  const rawCycles = [];
+  let cur = null;
+  for (const pt of sorted) {
+    const prev = cur ? cur.points[cur.points.length - 1] : null;
+    const resetChanged =
+      cur &&
+      pt.resetAt > 0 &&
+      cur.resetAt > 0 &&
+      Math.abs(pt.resetAt - cur.resetAt) > 6 * HOUR_MS;
+    const jumpedUp = prev && pt.pct - prev.pct >= 20;
+    if (!cur || resetChanged || jumpedUp) {
+      cur = { points: [pt], resetAt: pt.resetAt > 0 ? pt.resetAt : 0 };
+      rawCycles.push(cur);
+    } else {
+      cur.points.push(pt);
+      if (pt.resetAt > 0) cur.resetAt = pt.resetAt;
+    }
+  }
+
+  const cycles = [];
+  for (let i = 0; i < rawCycles.length; i++) {
+    const rc = rawCycles[i];
+    const isLast = i === rawCycles.length - 1;
+    const firstTs = rc.points[0].ts;
+    const lastPt = rc.points[rc.points.length - 1];
+    const prevCycle = cycles.length ? cycles[cycles.length - 1] : null;
+    const nextFirstTs = !isLast ? rawCycles[i + 1].points[0].ts : 0;
+
+    let start = rc.resetAt > 0 ? rc.resetAt - 7 * DAY_MS : firstTs;
+    if (prevCycle && start < prevCycle.end) start = prevCycle.end;
+    if (start > lastPt.ts) start = firstTs;
+
+    const expired = rc.resetAt > 0 && now >= rc.resetAt;
+    const isCurrent = isLast && !expired;
+    let end = isCurrent
+      ? Math.max(now, lastPt.ts)
+      : rc.resetAt > 0 && (!nextFirstTs || rc.resetAt <= nextFirstTs)
+        ? rc.resetAt
+        : lastPt.ts;
+    if (end < start) end = lastPt.ts;
+
+    const minRem = isCurrent
+      ? lastPt.pct
+      : rc.points.reduce((m, p) => Math.min(m, p.pct), lastPt.pct);
+    const usedPct = Math.max(0, Math.min(100, round1(100 - minRem)));
+    cycles.push({ start, end, resetAt: rc.resetAt, usedPct, isCurrent });
+  }
+  return cycles;
+}
+
+export function computeNodeUserWeeklyUsage({
+  engines,
+  ledgerRows = [],
+  now = Date.now(),
+  bucketMs = LIMIT_HISTORY_BUCKET_MS,
+}) {
+  const weeklyByUser = {};
+  const seriesMap = new Map(); // `${owner}:${engine}` -> { owner, engine, currentPct, maxPct, segments }
+  const currentEngineActive = { codex: false, agy: false };
+
+  for (const engine of TRACKED_ENGINES) {
+    const pts = Array.isArray(engines?.[engine]) ? engines[engine] : [];
+    const cycles = splitEngineCycles(pts, now);
+    if (!cycles.length) continue;
+
+    const engRows = ledgerRows.filter((r) => r && r.engine === engine && Number(r.units) > 0 && r.owner);
+    const maxRate = MAX_PCT_PER_UNIT[engine] ?? 0.15;
+
+    for (const cycle of cycles) {
+      if (cycle.isCurrent) currentEngineActive[engine] = true;
+      const inCycle = engRows.filter((r) => r.createdAt >= cycle.start && r.createdAt <= cycle.end);
+      if (!inCycle.length || cycle.usedPct <= 0) continue;
+
+      let totalUnits = 0;
+      const byOwnerBuckets = new Map();
+      for (const r of inCycle) {
+        const owner = String(r.owner);
+        const units = Number(r.units || 0);
+        totalUnits += units;
+        let bmap = byOwnerBuckets.get(owner);
+        if (!bmap) {
+          bmap = new Map();
+          byOwnerBuckets.set(owner, bmap);
+        }
+        const bts = Math.max(cycle.start, Math.floor(r.createdAt / bucketMs) * bucketMs);
+        bmap.set(bts, (bmap.get(bts) || 0) + units);
+      }
+      if (totalUnits <= 0) continue;
+
+      const pctPerUnit = Math.min(cycle.usedPct / totalUnits, maxRate);
+      for (const [owner, bmap] of byOwnerBuckets.entries()) {
+        const sortedBuckets = [...bmap.entries()].sort((a, b) => a[0] - b[0]);
+        const seg = [{ ts: cycle.start, pct: 0 }];
+        let cumUnits = 0;
+        let lastPct = 0;
+        for (const [bts, u] of sortedBuckets) {
+          cumUnits += u;
+          const pct = Math.min(100, round1(cumUnits * pctPerUnit));
+          const ptTs = Math.min(cycle.end, Math.max(cycle.start, bts + bucketMs));
+          if (seg.length === 1 && bts > cycle.start) {
+            seg.push({ ts: bts, pct: 0 });
+          }
+          if (seg[seg.length - 1].ts === ptTs) {
+            seg[seg.length - 1].pct = pct;
+          } else {
+            seg.push({ ts: ptTs, pct });
+          }
+          lastPct = pct;
+        }
+        if (seg[seg.length - 1].ts < cycle.end) {
+          seg.push({ ts: cycle.end, pct: lastPct });
+        }
+
+        if (cycle.isCurrent) {
+          if (!weeklyByUser[owner]) weeklyByUser[owner] = {};
+          weeklyByUser[owner][engine] = lastPct;
+        }
+
+        const key = `${owner}:${engine}`;
+        let rec = seriesMap.get(key);
+        if (!rec) {
+          rec = { owner, engine, currentPct: 0, maxPct: 0, segments: [] };
+          seriesMap.set(key, rec);
+        }
+        if (cycle.isCurrent) rec.currentPct = lastPct;
+        if (lastPct > rec.maxPct) rec.maxPct = lastPct;
+        if (lastPct >= 0.2) rec.segments.push(seg);
+      }
+    }
+  }
+
+  const userSeries = [...seriesMap.values()]
+    .filter((s) => s.segments.length > 0 && s.maxPct >= 0.2)
+    .sort((a, b) => b.currentPct - a.currentPct || b.maxPct - a.maxPct);
+
+  return { weeklyByUser, userSeries, currentEngineActive };
+}
 
 function clampPct(val) {
   const n = Number(val);
@@ -85,6 +231,7 @@ export function extractWeeklyRemaining(engine, payload, now = Date.now()) {
 export function createNodeLimitHistory({
   db,
   nodes = null,
+  listNodeUsageLedger = null,
   clock = () => Date.now(),
   bucketMs = LIMIT_HISTORY_BUCKET_MS,
   retentionMs = LIMIT_HISTORY_RETENTION_MS,
@@ -176,6 +323,59 @@ export function createNodeLimitHistory({
     return Number(row?.ts || 0);
   }
 
+  function readLedgerRows(id, sinceMs, untilMs) {
+    if (typeof listNodeUsageLedger === "function") {
+      try {
+        return listNodeUsageLedger(id, sinceMs, untilMs) || [];
+      } catch {
+        return [];
+      }
+    }
+    try {
+      const hasLedger = db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'usage_ledger'")
+        .get();
+      if (!hasLedger) return [];
+      const hasSessions = db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sessions'")
+        .get();
+      const hasNodeCol = db
+        .prepare("PRAGMA table_info(usage_ledger)")
+        .all()
+        .some((c) => c.name === "node_id");
+      const sql = hasSessions && hasNodeCol
+        ? `SELECT u.owner, u.engine, u.units, u.created_at
+           FROM usage_ledger u
+           LEFT JOIN sessions s ON s.session_key = u.session_key
+           WHERE COALESCE(NULLIF(u.node_id, ''), NULLIF(s.node_id, ''), 'nd1') = ?
+             AND u.created_at >= ? AND u.created_at <= ? AND u.units > 0
+           ORDER BY u.created_at ASC`
+        : hasNodeCol
+          ? `SELECT owner, engine, units, created_at
+             FROM usage_ledger
+             WHERE COALESCE(NULLIF(node_id, ''), 'nd1') = ?
+               AND created_at >= ? AND created_at <= ? AND units > 0
+             ORDER BY created_at ASC`
+          : `SELECT owner, engine, units, created_at
+             FROM usage_ledger
+             WHERE created_at >= ? AND created_at <= ? AND units > 0
+             ORDER BY created_at ASC`;
+      const rows = hasNodeCol
+        ? db.prepare(sql).all(id, Math.floor(sinceMs), Math.floor(untilMs))
+        : id === "nd1"
+          ? db.prepare(sql).all(Math.floor(sinceMs), Math.floor(untilMs))
+          : [];
+      return rows.map((r) => ({
+        owner: String(r.owner || ""),
+        engine: r.engine === "agy" ? "agy" : "codex",
+        units: Number(r.units || 0),
+        createdAt: Number(r.created_at || 0),
+      }));
+    } catch {
+      return [];
+    }
+  }
+
   function getHistory(nodeId, { since = 0, until = clock() } = {}) {
     const id = String(nodeId || "").trim();
     const now = Number(until) || clock();
@@ -193,12 +393,22 @@ export function createNodeLimitHistory({
         resetAt: Number(row.reset_at || 0),
       });
     }
+    const ledgerSince = Math.max(0, (oldestTs || now) - 8 * DAY_MS);
+    const ledgerRows = id ? readLedgerRows(id, ledgerSince, now) : [];
+    const { weeklyByUser, userSeries } = computeNodeUserWeeklyUsage({
+      engines,
+      ledgerRows,
+      now,
+      bucketMs,
+    });
     return {
       nodeId: id,
       bucketMs,
       now,
       oldestTs: oldestTs || now,
       engines,
+      weeklyByUser,
+      userSeries,
     };
   }
 

@@ -1,4 +1,3 @@
-import { lookupTelegramIdByUsername } from "../admin-service.mjs";
 import { isValidOwner } from "../user-scope.mjs";
 import { escapeTgHtml, readJsonBody, sendJson, telegramCall, telegramSend } from "./helpers.mjs";
 
@@ -7,8 +6,6 @@ export async function handleAuthAndInternalRoutes({
   res,
   pathname,
   authenticateInternalKeyOnly,
-  openclawConfig,
-  openclawDir,
   adminService,
   loginCodes,
   accessRequests,
@@ -19,14 +16,10 @@ export async function handleAuthAndInternalRoutes({
   resolveOwnerUsername,
   lookupUsernameOwner = null,
 }) {
-  // Internal relay sync: live Telegram allowFrom list (protected by internal key only)
+  // Internal relay sync: live allowlist (protected by internal key only)
   if (req.method === "GET" && pathname === "/internal/allowed-users") {
     authenticateInternalKeyOnly(req);
-    const raw =
-      openclawConfig?.channels?.telegram?.allowFrom ||
-      openclawConfig?.channels?.telegram?.accounts?.default?.allowFrom ||
-      [];
-    sendJson(res, 200, { users: [...new Set(raw.map(String).filter(isValidOwner))] });
+    sendJson(res, 200, { users: adminService.getAllowList().filter(isValidOwner) });
     return true;
   }
 
@@ -235,7 +228,7 @@ export async function handleAuthAndInternalRoutes({
 
     let targetId = accReq.telegramId;
     if (!targetId && accReq.username) {
-      targetId = lookupUsernameOwner?.(accReq.username) || lookupTelegramIdByUsername(openclawDir, accReq.username) || "";
+      targetId = lookupUsernameOwner?.(accReq.username) || "";
     }
     if (!targetId) {
       sendJson(res, 409, {

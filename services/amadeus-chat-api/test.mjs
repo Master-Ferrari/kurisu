@@ -3725,7 +3725,9 @@ test("Standalone Telegram poller handles DM, topics, commands, voice STT, status
         data: `amadeus:acc:approve:${accReqRes.data.id}`,
       },
     });
-    assert.ok(cfg.channels.telegram.allowFrom.includes(NEW_USER));
+    const allowedRes = await apiCall(port, "GET", "/internal/allowed-users", { internalOnly: true });
+    assert.equal(allowedRes.status, 200);
+    assert.ok(allowedRes.data.users.includes(NEW_USER));
 
     // 2. Allowed user writes in DM root (no threadId) -> auto-creates DM session + status reactions + reply without thread_id
     await telegramPoller.processUpdate({

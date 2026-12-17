@@ -443,6 +443,7 @@ export function createUserLimitsService({ db, adminService, clock = Date.now }) 
     runId,
     owner,
     sessionKey,
+    nodeId = "",
     engine,
     model = "",
     thinkingLevel = "medium",
@@ -455,6 +456,7 @@ export function createUserLimitsService({ db, adminService, clock = Date.now }) 
     db.insertUsageLedger({
       owner: String(owner),
       sessionKey: String(sessionKey || ""),
+      nodeId: String(nodeId || ""),
       runId: String(runId),
       engine: engine === "agy" ? "agy" : "codex",
       model: String(model || ""),

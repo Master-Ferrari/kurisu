@@ -1,7 +1,6 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
 
 const DEFAULT_OPENCLAW_DIR =
   process.env.OPENCLAW_STATE_DIR || "/home/nv1c56f5f39540/.openclaw";
@@ -436,45 +435,8 @@ export function createMediaStore({
     return entry;
   }
 
-  function readSessionManagedRecords(sessionKey) {
-    const sqlitePath = path.join(openclawDir, "state", "openclaw.sqlite");
-    if (!fs.existsSync(sqlitePath)) return [];
-    let db;
-    try {
-      db = new DatabaseSync(sqlitePath, { open: true, readOnly: true });
-      const rows = db
-        .prepare(
-          `SELECT message_id, original_media_root, original_media_subdir, original_media_id,
-                  original_filename, original_content_type, created_at
-           FROM managed_outgoing_image_records
-           WHERE session_key = ?
-           ORDER BY created_at ASC`
-        )
-        .all(sessionKey);
-      return rows
-        .map((r) => ({
-          messageId: r.message_id || "",
-          path: path.join(
-            r.original_media_root || path.join(openclawDir, "media"),
-            r.original_media_subdir || "",
-            r.original_media_id || ""
-          ),
-          filename: r.original_filename || r.original_media_id || "",
-          mime: r.original_content_type || "",
-        }))
-        .filter((x) => x.path);
-    } catch {
-      return [];
-    } finally {
-      try {
-        db?.close();
-      } catch {}
-    }
-  }
-
   return {
     registerFile,
     getForOwner,
-    readSessionManagedRecords,
   };
 }

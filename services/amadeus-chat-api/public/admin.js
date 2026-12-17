@@ -477,6 +477,11 @@ async function saveCoreDefaults(payload) {
 function getFilteredSortedNodeUsers(panel) {
   const raw = Array.isArray(panel?.users) ? panel.users : [];
   const ownerId = panel?.node?.owner;
+  const weeklyByUser = panel?.limitHistory?.weeklyByUser || {};
+  const userWeeklySum = (id) => {
+    const w = weeklyByUser[id];
+    return w ? Number(w.codex || 0) + Number(w.agy || 0) : 0;
+  };
   const query = state.search.trim().toLowerCase();
   let list = raw.filter(u => !query || [u.id, u.username]
     .some(v => v && String(v).toLowerCase().includes(query)));
@@ -485,11 +490,19 @@ function getFilteredSortedNodeUsers(panel) {
   }
   if (state.nodeSortBy === 'name') {
     list.sort((a, b) => String(a.username || a.id).localeCompare(String(b.username || b.id), 'ru'));
+  } else if (state.nodeSortBy === 'usage') {
+    list.sort(
+      (a, b) =>
+        userWeeklySum(b.id) - userWeeklySum(a.id) ||
+        Number(b.id === ownerId) - Number(a.id === ownerId) ||
+        String(a.username || a.id).localeCompare(String(b.username || b.id), 'ru')
+    );
   } else {
     list.sort(
       (a, b) =>
         Number(b.id === ownerId) - Number(a.id === ownerId) ||
         (b.engines?.length || 0) - (a.engines?.length || 0) ||
+        userWeeklySum(b.id) - userWeeklySum(a.id) ||
         String(a.username || a.id).localeCompare(String(b.username || b.id), 'ru')
     );
   }
@@ -1592,14 +1605,13 @@ function buildModalOverlay() {
     const save = (id, fn) => action(id, 0, 0, '[сохранить]', fn, { disabled: !u.allowed });
     if (tab === 'profile') {
       pair('id', 6, 'ID', u.id);
-      pair('agent', 7, 'агент', String(u.agentId || '—'));
-      pair('active', 8, inner < 30 ? 'активен' : 'активность', formatDateTime(usage.lastActiveAt));
-      line('nl', 10, 'заметка');
-      input('ud-note', 'note', 11, 'заметка', u.note || '', inner, saveNote);
-      line('storage', 13, 'диск · ' + fmtBytes(stInfo.usedBytes) + ' из ' + fmtBytes(stInfo.quotaBytes));
-      line('quota-name', 15, 'квота в МБ');
-      input('ud-quota', 'quotaMb', 15, 'квота в МБ', defaultQuotaMb, 8, saveQuota);
-      items.push(action('ud-qsave', 3, 17, '[задать квоту]', saveQuota, { disabled: !u.allowed }));
+      pair('active', 7, inner < 30 ? 'активен' : 'активность', formatDateTime(usage.lastActiveAt));
+      line('nl', 9, 'заметка');
+      input('ud-note', 'note', 10, 'заметка', u.note || '', inner, saveNote);
+      line('storage', 12, 'диск · ' + fmtBytes(stInfo.usedBytes) + ' из ' + fmtBytes(stInfo.quotaBytes));
+      line('quota-name', 14, 'квота в МБ');
+      input('ud-quota', 'quotaMb', 14, 'квота в МБ', defaultQuotaMb, 8, saveQuota);
+      items.push(action('ud-qsave', 3, 16, '[задать квоту]', saveQuota, { disabled: !u.allowed }));
       footer(action('ud-nodes', 0, 0, '[ноды]', () => nodeAction(m, 'list'), { disabled: !u.allowed }),
         action('ud-nsave', 0, 0, w < 34 ? '[сохранить]' : '[сохранить заметку]', saveNote));
     } else if (tab === 'rights') {
@@ -1651,7 +1663,14 @@ function buildModalOverlay() {
 const filters = { all: 'все', allowed: 'с доступом', admin: 'админы', exec: 'exec', limited: 'с лимитами' };
 const sorts = { active: 'активность', tokens: 'токены', rights: 'права' };
 const nodeFilters = { all: 'все', granted: 'с доступом' };
-const nodeSorts = { access: 'доступ', name: 'имя' };
+const nodeSorts = { access: 'доступ', usage: 'расход', name: 'имя' };
+
+function formatWeeklyPct(val) {
+  const n = Number(val);
+  if (val == null || !Number.isFinite(n) || n <= 0) return '—';
+  if (n < 1) return '<1%';
+  return '~' + Math.round(n) + '%';
+}
 
 function openUser(user) {
   state.modal = { kind: 'user-detail', user, tab: 'profile', note: user.note || '' };
@@ -1802,6 +1821,21 @@ function nodeTableColumns(cols, engines) {
     result.push({ ...spec, x });
     x += spec.width + engGap;
   }
+  const pctSpecs = engines.map(engine => {
+    const title = (engine === 'codex' ? 'cdx' : engine) + ' %';
+    return { key: 'pct:' + engine, usageEngine: engine, title, width: Math.max(5, textWidth(title)), align: 'right' };
+  });
+  if (pctSpecs.length) {
+    const pctStart = x - engGap + gap;
+    const totalPctW = pctSpecs.reduce((s, c) => s + c.width, 0) + (pctSpecs.length - 1) * engGap;
+    if (pctStart + totalPctW <= cols - 2) {
+      x = pctStart;
+      for (const spec of pctSpecs) {
+        result.push({ ...spec, x });
+        x += spec.width + engGap;
+      }
+    }
+  }
   if (!engSpecs.length) {
     const statusW = Math.max(6, cols - 2 - rightX);
     result.push({ key: 'node-status', title: 'статус', width: statusW, x: rightX, align: 'left' });
@@ -1820,6 +1854,7 @@ function buildUserTable(items, headerY, bottom, { isCore = true, panel = null } 
   const node = !isCore ? panel?.node : null;
   const panelUsers = Array.isArray(panel?.users) ? panel.users : [];
   const panelUserMap = new Map(panelUsers.map(u => [u.id, u]));
+  const weeklyByUser = !isCore ? (panel?.limitHistory?.weeklyByUser || {}) : null;
   const engines = node
     ? ['codex', 'agy'].filter(e => node.engines.includes(e) || panelUsers.some(u => u.engines.includes(e)))
     : [];
@@ -1883,6 +1918,11 @@ function buildUserTable(items, headerY, bottom, { isCore = true, panel = null } 
             disabled: !isAllowed || isNodeOwner || panel.busy || (!on && !node.engines.includes(c.engine)),
             color: on ? PALETTE.positive : PALETTE.muted,
           }));
+      } else if (!isCore && c.usageEngine) {
+        const value = formatWeeklyPct(weeklyByUser?.[u.id]?.[c.usageEngine]);
+        const dx = align(c, value);
+        rows.push(caption('u-pct-' + c.usageEngine + '-' + u.id, x + dx, y, c.width - dx, value,
+          value === '—' ? PALETTE.dim : PALETTE.foreground));
       } else if (!isCore && c.key === 'node-status') {
         if (nodeWaitingMsg) {
           if (index === 0) rows.push(caption('node-tbl-status', x, y, c.width, nodeWaitingMsg, nodeWaitingColor));
@@ -2298,6 +2338,71 @@ function buildNodeLimitChart(items, x, y, w, plotRows, node, history, legendRigh
     );
   }
 
+  // Rising per-user cumulative weekly limit share lines (0% -> consumed %)
+  const rawUserSeries = Array.isArray(history?.userSeries) ? history.userSeries : [];
+  const visibleUserSeries = rawUserSeries
+    .filter((s) => s && engines.includes(s.engine) && Array.isArray(s.segments) && s.segments.length > 0 && Number(s.maxPct || 0) >= 0.5)
+    .slice(0, 6);
+  const USER_LINE_COLORS = ['#7dd3fc', '#f472b6', '#c084fc', '#fb923c', '#2dd4bf', '#facc15'];
+  const ownerColorMap = new Map();
+  const colorForOwner = (owner) => {
+    const key = String(owner || '');
+    if (!ownerColorMap.has(key)) {
+      ownerColorMap.set(key, USER_LINE_COLORS[ownerColorMap.size % USER_LINE_COLORS.length]);
+    }
+    return ownerColorMap.get(key);
+  };
+  const escSvg = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const userLabelFor = (owner) => {
+    const id = String(owner || '');
+    const fromPanel = (state.panel?.users || []).find((u) => u.id === id)?.username;
+    const fromCore = (state.users || []).find((u) => u.id === id)?.username;
+    const raw = (fromPanel || fromCore || id).replace(/^@+/, '');
+    return raw.length > 11 ? raw.slice(0, 10) + '…' : raw;
+  };
+  const userEndLabels = [];
+  for (const s of visibleUserSeries) {
+    const uColor = colorForOwner(s.owner);
+    const dashed = engines.length > 1 && s.engine === 'agy' ? ' stroke-dasharray="4 2"' : '';
+    let latestDrawnPt = null;
+    for (const seg of s.segments) {
+      if (!Array.isArray(seg) || seg.length < 2) continue;
+      const pts = seg
+        .filter((p) => Number.isFinite(Number(p?.ts)) && Number.isFinite(Number(p?.pct)))
+        .filter((p) => p.ts >= startTs - bucketMs && p.ts <= now + bucketMs);
+      if (pts.length < 2) continue;
+      hasAnyData = true;
+      const coords = pts
+        .map((p) => {
+          const px = xAt(p.ts);
+          const py = Math.max(1.5, Math.min(svgH - 1.5, yAt(p.pct)));
+          return `${px.toFixed(2)},${py.toFixed(2)}`;
+        })
+        .join(' ');
+      svgParts.push(
+        `<polyline data-kind="user-line" data-owner="${escSvg(s.owner)}" data-engine="${escSvg(s.engine)}" fill="none" stroke="${uColor}" stroke-opacity="0.78" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"${dashed} points="${coords}"/>`
+      );
+      latestDrawnPt = pts[pts.length - 1];
+    }
+    if (latestDrawnPt && Number(s.currentPct || 0) >= 0.5) {
+      const lx = xAt(latestDrawnPt.ts);
+      const ly = Math.max(1.5, Math.min(svgH - 1.5, yAt(latestDrawnPt.pct)));
+      svgParts.push(
+        `<circle data-kind="user-dot" data-owner="${escSvg(s.owner)}" data-engine="${escSvg(s.engine)}" cx="${lx.toFixed(2)}" cy="${ly.toFixed(2)}" r="1.7" fill="${uColor}"/>`
+      );
+      const engTag = engines.length > 1 ? `·${s.engine === 'codex' ? 'cdx' : 'agy'}` : '';
+      const pctText = s.currentPct < 1 ? '<1%' : `${Math.round(s.currentPct)}%`;
+      userEndLabels.push({
+        owner: s.owner,
+        engine: s.engine,
+        x: lx,
+        y: ly,
+        color: uColor,
+        text: `${userLabelFor(s.owner)}${engTag} ${pctText}`,
+      });
+    }
+  }
+
   // Plot each engine's 30-min curve with exact Y precision
   for (let ei = 0; ei < engines.length; ei++) {
     const eng = engines[ei];
@@ -2349,6 +2454,34 @@ function buildNodeLimitChart(items, x, y, w, plotRows, node, history, legendRigh
           `<circle cx="${xAt(p.ts).toFixed(2)}" cy="${ptY(p).toFixed(2)}" r="2.4" fill="${color}"/>`
         );
       }
+    }
+  }
+
+  // Non-overlapping inline labels for active rising user curves
+  if (userEndLabels.length) {
+    const lblFontSize = Math.max(8, Math.min(10, cellMetrics.fontSize - 4));
+    const minGapY = lblFontSize + 2;
+    const topBound = Math.max(lblFontSize, yTop + 2);
+    const botBound = Math.min(svgH - 2, yBot);
+    userEndLabels.sort((a, b) => a.y - b.y);
+    for (let i = 0; i < userEndLabels.length; i++) {
+      const prevY = i > 0 ? userEndLabels[i - 1].placedY : -Infinity;
+      userEndLabels[i].placedY = Math.max(topBound, Math.max(userEndLabels[i].y + lblFontSize * 0.32, prevY + minGapY));
+    }
+    for (let i = userEndLabels.length - 1; i >= 0; i--) {
+      const limitY = i < userEndLabels.length - 1 ? userEndLabels[i + 1].placedY - minGapY : botBound;
+      if (userEndLabels[i].placedY > limitY) {
+        userEndLabels[i].placedY = Math.max(topBound, limitY);
+      }
+    }
+    const bgCol = PALETTE.background || '#130e20';
+    for (const lbl of userEndLabels) {
+      const roomRight = usableW - lbl.x >= 62;
+      const tx = roomRight ? lbl.x + 4 : Math.max(2, lbl.x - 4);
+      const anchor = roomRight ? 'start' : 'end';
+      svgParts.push(
+        `<text data-kind="user-label" data-owner="${escSvg(lbl.owner)}" data-engine="${escSvg(lbl.engine)}" x="${tx.toFixed(1)}" y="${lbl.placedY.toFixed(1)}" text-anchor="${anchor}" fill="${lbl.color}" stroke="${bgCol}" stroke-width="2.5" paint-order="stroke" font-family="monospace" font-size="${lblFontSize}">${escSvg(lbl.text)}</text>`
+      );
     }
   }
 

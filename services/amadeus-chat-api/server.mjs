@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 dns.setDefaultResultOrder("ipv4first");
 
 import { createAccessRequestStore } from "./access-requests.mjs";
-import { createAdminService } from "./admin-service.mjs";
+import { createAdminService, extractLegacyAcl } from "./admin-service.mjs";
 import { createAgyEngine } from "./agy-engine.mjs";
 import { createChatOrchestrator } from "./chat-orchestrator.mjs";
 import { createCodexEngine } from "./codex-engine.mjs";
@@ -51,22 +51,55 @@ import { createSelfChatStore } from "./self-chat.mjs";
 import { createStorageArtifactsService } from "./storage-artifacts.mjs";
 import { createTelegramBridge } from "./telegram-bridge.mjs";
 import { createTelegramPoller } from "./telegram-poller.mjs";
-import { readTelegramUsernameFromDb } from "./topic-titles.mjs";
 import { createUserLimitsService } from "./user-limits.mjs";
-import { isValidOwner, resolveAgentForOwner } from "./user-scope.mjs";
+import { isValidOwner } from "./user-scope.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, "public");
 
 const PORT = Number(process.env.AMADEUS_CHAT_PORT || 24785);
 const HOST = process.env.AMADEUS_CHAT_HOST || "127.0.0.1";
-const OPENCLAW_CONFIG_PATH =
-  process.env.OPENCLAW_CONFIG_PATH || "/home/nv1c56f5f39540/.openclaw/openclaw.json";
 const INTERNAL_KEY_PATH =
   process.env.AMADEUS_CHAT_KEY_PATH || "/home/nv1c56f5f39540/.config/amadeus-chat-api.key";
 const STATE_PATH =
   process.env.AMADEUS_CHAT_STATE_PATH ||
   "/home/nv1c56f5f39540/.local/share/amadeus-chat-api/state.json";
+const AMADEUS_CONFIG_PATH =
+  process.env.AMADEUS_CONFIG_PATH ||
+  path.join(path.dirname(STATE_PATH), "amadeus-config.json");
+const LEGACY_OPENCLAW_CONFIG_PATH =
+  process.env.OPENCLAW_CONFIG_PATH || "/home/nv1c56f5f39540/.openclaw/openclaw.json";
+
+export function loadOrMigrateAmadeusConfig({
+  configPath = AMADEUS_CONFIG_PATH,
+  legacyConfigPath = LEGACY_OPENCLAW_CONFIG_PATH,
+} = {}) {
+  if (configPath && fs.existsSync(configPath)) {
+    const config = JSON.parse(fs.readFileSync(configPath, "utf8")) || {};
+    return { config, initialAcl: null, migrated: false };
+  }
+  if (legacyConfigPath && fs.existsSync(legacyConfigPath)) {
+    const legacy = JSON.parse(fs.readFileSync(legacyConfigPath, "utf8")) || {};
+    const botToken = String(legacy?.channels?.telegram?.accounts?.default?.botToken || "").trim();
+    const config = {
+      version: 1,
+      telegram: { botToken },
+      migratedAt: Date.now(),
+    };
+    if (configPath) {
+      fs.mkdirSync(path.dirname(configPath), { recursive: true, mode: 0o700 });
+      const tmp = `${configPath}.tmp-${process.pid}-${Date.now()}`;
+      fs.writeFileSync(tmp, JSON.stringify(config, null, 2) + "\n", { mode: 0o600 });
+      fs.renameSync(tmp, configPath);
+    }
+    return { config, initialAcl: extractLegacyAcl(legacy), migrated: true };
+  }
+  return {
+    config: { version: 1, telegram: { botToken: String(process.env.AMADEUS_TELEGRAM_BOT_TOKEN || "").trim() } },
+    initialAcl: null,
+    migrated: false,
+  };
+}
 
 function injectAssetCacheBust(html, tag) {
   return String(html)
@@ -78,8 +111,10 @@ function injectAssetCacheBust(html, tag) {
 }
 
 export function createChatApiServer({
-  openclawConfig = {},
-  openclawConfigPath = null,
+  amadeusConfig = null,
+  botToken: explicitBotToken = "",
+  initialAcl = null,
+  openclawConfig = null,
   openclawDir = process.env.OPENCLAW_STATE_DIR || "/home/nv1c56f5f39540/.openclaw",
   dbPath = null,
   legacyArchiveDbPath = null,
@@ -113,7 +148,13 @@ export function createChatApiServer({
   safeRestartOpts = {},
 }) {
   const expectedKeyDigest = digest(internalKey);
-  const botToken = openclawConfig?.channels?.telegram?.accounts?.default?.botToken || "";
+  const botToken = String(
+    explicitBotToken ||
+      process.env.AMADEUS_TELEGRAM_BOT_TOKEN ||
+      amadeusConfig?.telegram?.botToken ||
+      openclawConfig?.channels?.telegram?.accounts?.default?.botToken ||
+      ""
+  ).trim();
   const userBase = vmOpts.userBase || DEFAULT_USER_BASE;
   const mediaStore = createMediaStore({ openclawDir, ...vmOpts, ...mediaOpts });
   const assetVersion = Date.now().toString(36);
@@ -139,7 +180,7 @@ export function createChatApiServer({
   async function resolveOwnerUsername(owner) {
     if (usernameCache.has(owner)) return usernameCache.get(owner);
     const tgUser = db.getTgUser(owner);
-    let handle = tgUser?.username || tgUser?.firstName || readTelegramUsernameFromDb(owner, { openclawDir });
+    let handle = tgUser?.username || tgUser?.firstName || "";
     if (!handle && botToken) {
       try {
         const res = await fetchImpl(
@@ -164,16 +205,15 @@ export function createChatApiServer({
     ownsNode: actor => nodes.access.owns(actor),
     contactUsername: id => db.getTgUser(id)?.username,
     onUserGranted: (id, opts) => nodes?.access?.applyDefaultsForUser?.(id, opts),
-    openclawConfig,
-    openclawConfigPath,
-    openclawDir,
+    initialAcl: initialAcl || openclawConfig,
     metaPath: adminMetaPath,
     tokensPath: adminTokensPath,
     resolveUsername: resolveOwnerUsername,
     lookupUsernameOwner: (handle) => db.findOwnerByTgUsername(handle),
+    getAllUsage: () => db.getAllOwnersUsageStats(),
+    getOwnerUsageSince: (owner, sinceMs) => db.getOwnerUsageStatsSince(owner, sinceMs),
     getStorageUsage: (owner) => storageArtifactsRef?.getUsage(owner),
     getLimitsSnapshot: (owner) => userLimitsRef?.getSnapshot(owner),
-    gateway: null,
   });
 
   const userLimits = createUserLimitsService({
@@ -240,7 +280,7 @@ export function createChatApiServer({
 
   const telegramBridge = createTelegramBridge({
     db,
-    getBotToken: () => openclawConfig?.channels?.telegram?.accounts?.default?.botToken || botToken,
+    getBotToken: () => botToken,
     mediaStore,
     fetchImpl,
   });
@@ -264,7 +304,12 @@ export function createChatApiServer({
   const nodes = createNodeRegistry({ codexEngine, agyEngine, adminService, db: db.rawDb, config: nodeConfig, baseOwner,
     onTitle: (session, title) => orchestratorRef?.handleSuggestedTitle(session.owner, session.key, title),
   });
-  const nodeLimitHistory = createNodeLimitHistory({ db: db.rawDb, nodes, clock });
+  const nodeLimitHistory = createNodeLimitHistory({
+    db: db.rawDb,
+    nodes,
+    listNodeUsageLedger: (nodeId, sinceMs, untilMs) => db.listNodeUsageLedgerSince(nodeId, sinceMs, untilMs),
+    clock,
+  });
   if (!customCodexEngine && !customAgyEngine) {
     nodeLimitHistory.startScheduler();
   }
@@ -317,8 +362,7 @@ export function createChatApiServer({
     pilot,
     userBase,
     distRoot,
-    openclawConfig,
-    getBotToken: () => openclawConfig?.channels?.telegram?.accounts?.default?.botToken || botToken,
+    getBotToken: () => botToken,
     resolveOwnerUsername,
     fetchImpl,
     ...(transcribeAudio ? { transcribeAudio } : {}),
@@ -503,8 +547,6 @@ export function createChatApiServer({
           res,
           pathname,
           authenticateInternalKeyOnly,
-          openclawConfig,
-          openclawDir,
           adminService,
           loginCodes,
           accessRequests,
@@ -528,7 +570,6 @@ export function createChatApiServer({
           res,
           pathname,
           authenticateInternalKeyOnly,
-          openclawConfig,
           db,
           legacyReader,
           chatOrchestrator,
@@ -599,7 +640,7 @@ export function createChatApiServer({
         return;
       }
       if (pathname === "/app/api/snapshots" || pathname.startsWith("/app/api/snapshots/")) {
-        const snapAgentId = resolveAgentForOwner(owner, openclawConfig);
+        const snapAgentId = adminService.getRights(owner).agentId;
         await chatSnapshots.api(req, res, owner, { agentId: snapAgentId, pathname, urlObj, eventBus });
         return;
       }
@@ -611,7 +652,7 @@ export function createChatApiServer({
         await consoles.handle(req, res, owner, pathname.slice("/app/api/console/".length));
         return;
       }
-      const agentId = resolveAgentForOwner(owner, openclawConfig);
+      const agentId = adminService.getRights(owner).agentId;
 
       if (
         await handleDeviceAndMetaRoutes({
@@ -621,7 +662,6 @@ export function createChatApiServer({
           urlObj,
           owner,
           agentId,
-          openclawConfig,
           db,
           nodes,
           codexEngine,
@@ -841,28 +881,37 @@ export function createChatApiServer({
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const openclawConfig = JSON.parse(fs.readFileSync(OPENCLAW_CONFIG_PATH, "utf8"));
   const internalKey = fs.readFileSync(INTERNAL_KEY_PATH, "utf8").trim();
   if (internalKey.length < 32) throw new Error("chat-api.key must be at least 32 characters");
 
   const dataDir = path.dirname(STATE_PATH);
-  try {
-    const archiveRes = runLegacyArchive({ dataDir });
-    if (!archiveRes.skipped) {
-      console.log("[amadeus-v4] archived legacy v2 chats:", JSON.stringify(archiveRes.stats));
+  const { config: amadeusConfig, initialAcl, migrated } = loadOrMigrateAmadeusConfig({
+    configPath: AMADEUS_CONFIG_PATH,
+    legacyConfigPath: LEGACY_OPENCLAW_CONFIG_PATH,
+  });
+  if (migrated) {
+    console.log(`[amadeus-v4] migrated config to ${AMADEUS_CONFIG_PATH}`);
+  }
+  const legacyArchiveDbPath = path.join(dataDir, "amadeus-legacy-archive.db");
+  if (!fs.existsSync(legacyArchiveDbPath)) {
+    try {
+      const archiveRes = runLegacyArchive({ dataDir, archiveDbPath: legacyArchiveDbPath });
+      if (!archiveRes.skipped) {
+        console.log("[amadeus-v4] archived legacy v2 chats:", JSON.stringify(archiveRes.stats));
+      }
+    } catch (err) {
+      console.error("[amadeus-v4] legacy archive warning:", err?.message || err);
     }
-  } catch (err) {
-    console.error("[amadeus-v4] legacy archive warning:", err?.message || err);
   }
 
   let triggerSafeRestartExit = () => {};
   const { server, shutdown, nodes } = createChatApiServer({
     baseOwner: process.env.AMADEUS_BASE_NODE_OWNER || null,
     nodeConfig: process.env.AMADEUS_NODES ? JSON.parse(fs.readFileSync(process.env.AMADEUS_NODES, "utf8")) : null,
-    openclawConfig,
-    openclawConfigPath: OPENCLAW_CONFIG_PATH,
+    amadeusConfig,
+    initialAcl,
     dbPath: path.join(dataDir, "amadeus.db"),
-    legacyArchiveDbPath: path.join(dataDir, "amadeus-legacy-archive.db"),
+    legacyArchiveDbPath,
     adminMetaPath: path.join(dataDir, "admin-users.json"),
     adminTokensPath: path.join(dataDir, "admin-tokens.json"),
     loginCodesPath: path.join(dataDir, "login-codes.json"),

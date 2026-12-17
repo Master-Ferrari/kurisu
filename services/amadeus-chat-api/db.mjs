@@ -300,6 +300,18 @@ export function createAmadeusDb({ dbPath }) {
   if (!db.prepare("PRAGMA table_info(sessions)").all().some(column => column.name === "node_id")) {
     db.exec("ALTER TABLE sessions ADD COLUMN node_id TEXT NOT NULL DEFAULT 'nd1'");
   }
+  if (!db.prepare("PRAGMA table_info(usage_ledger)").all().some(column => column.name === "node_id")) {
+    db.exec(`
+      ALTER TABLE usage_ledger ADD COLUMN node_id TEXT NOT NULL DEFAULT '';
+      UPDATE usage_ledger
+      SET node_id = COALESCE(
+        (SELECT NULLIF(s.node_id, '') FROM sessions s WHERE s.session_key = usage_ledger.session_key),
+        'nd1'
+      )
+      WHERE node_id = '';
+    `);
+  }
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_usage_ledger_node_time ON usage_ledger(node_id, engine, created_at ASC)`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_sessions_node_thread ON sessions(owner,node_id,engine,engine_thread_id);
     CREATE TRIGGER IF NOT EXISTS immutable_session_route BEFORE UPDATE OF engine,node_id ON sessions
     WHEN NEW.engine <> OLD.engine OR NEW.node_id <> OLD.node_id
@@ -1646,6 +1658,103 @@ export function createAmadeusDb({ dbPath }) {
     };
   }
 
+  function getAllOwnersUsageStats() {
+    const map = new Map();
+    const getBucket = (owner) => {
+      const key = String(owner || "");
+      let b = map.get(key);
+      if (!b) {
+        b = {
+          sessionsCount: 0,
+          messagesCount: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          totalTokens: 0,
+          lastActiveAt: 0,
+        };
+        map.set(key, b);
+      }
+      return b;
+    };
+
+    const sessRows = db
+      .prepare(
+        `SELECT
+           owner,
+           COUNT(*) AS sessionsCount,
+           COALESCE(SUM(input_tokens), 0) AS inputTokens,
+           COALESCE(SUM(output_tokens), 0) AS outputTokens,
+           COALESCE(MAX(updated_at), 0) AS lastActiveAt
+         FROM sessions
+         GROUP BY owner`
+      )
+      .all();
+    for (const r of sessRows) {
+      if (!r?.owner) continue;
+      const b = getBucket(r.owner);
+      b.sessionsCount = Number(r.sessionsCount || 0);
+      b.inputTokens = Number(r.inputTokens || 0);
+      b.outputTokens = Number(r.outputTokens || 0);
+      b.totalTokens = b.inputTokens + b.outputTokens;
+      b.lastActiveAt = Math.max(b.lastActiveAt, Number(r.lastActiveAt || 0));
+    }
+
+    const msgRows = db
+      .prepare(
+        `SELECT owner, COUNT(*) AS messagesCount, COALESCE(MAX(created_at), 0) AS lastMsgAt
+         FROM messages
+         GROUP BY owner`
+      )
+      .all();
+    for (const r of msgRows) {
+      if (!r?.owner) continue;
+      const b = getBucket(r.owner);
+      b.messagesCount = Number(r.messagesCount || 0);
+      b.lastActiveAt = Math.max(b.lastActiveAt, Number(r.lastMsgAt || 0));
+    }
+
+    return map;
+  }
+
+  function getOwnerUsageStatsSince(owner, sinceMs) {
+    const ownerStr = String(owner || "");
+    const cutoff = Math.max(0, Math.floor(Number(sinceMs) || 0));
+    if (!ownerStr) {
+      return { sessionsCount: 0, messagesCount: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, lastActiveAt: 0 };
+    }
+    const ledger = db
+      .prepare(
+        `SELECT
+           COUNT(DISTINCT NULLIF(session_key, '')) AS sessionsCount,
+           COALESCE(SUM(input_tokens), 0) AS inputTokens,
+           COALESCE(SUM(output_tokens), 0) AS outputTokens,
+           COALESCE(MAX(created_at), 0) AS lastActiveAt
+         FROM usage_ledger
+         WHERE owner = ? AND created_at >= ?`
+      )
+      .get(ownerStr, cutoff);
+    const msgs = db
+      .prepare(
+        `SELECT
+           COUNT(*) AS messagesCount,
+           COUNT(DISTINCT session_key) AS msgSessionsCount,
+           COALESCE(MAX(created_at), 0) AS lastMsgAt
+         FROM messages
+         WHERE owner = ? AND created_at >= ?`
+      )
+      .get(ownerStr, cutoff);
+    const inputTokens = Number(ledger?.inputTokens || 0);
+    const outputTokens = Number(ledger?.outputTokens || 0);
+    return {
+      sessionsCount: Math.max(Number(ledger?.sessionsCount || 0), Number(msgs?.msgSessionsCount || 0)),
+      messagesCount: Number(msgs?.messagesCount || 0),
+      inputTokens,
+      outputTokens,
+      totalTokens: inputTokens + outputTokens,
+      lastActiveAt: Math.max(Number(ledger?.lastActiveAt || 0), Number(msgs?.lastMsgAt || 0)),
+    };
+  }
+
   function normalizeStoredDraftAttachments(rawList) {
     if (!Array.isArray(rawList)) return [];
     const out = [];
@@ -2100,6 +2209,7 @@ export function createAmadeusDb({ dbPath }) {
   function insertUsageLedger({
     owner,
     sessionKey = "",
+    nodeId = "",
     runId,
     engine = "codex",
     model = "",
@@ -2115,12 +2225,14 @@ export function createAmadeusDb({ dbPath }) {
     finishedAt = 0,
   }) {
     if (!owner || !runId) return;
+    const cleanNodeId = String(nodeId || "").trim() || "nd1";
     db.prepare(
       `INSERT INTO usage_ledger (
-         owner, session_key, run_id, engine, model, thinking_level, source, status,
+         owner, session_key, node_id, run_id, engine, model, thinking_level, source, status,
          context_used, input_tokens, output_tokens, tool_calls, units, created_at, finished_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(run_id) DO UPDATE SET
+         node_id = CASE WHEN usage_ledger.node_id = '' THEN excluded.node_id ELSE usage_ledger.node_id END,
          status = excluded.status,
          context_used = excluded.context_used,
          input_tokens = excluded.input_tokens,
@@ -2131,6 +2243,7 @@ export function createAmadeusDb({ dbPath }) {
     ).run(
       String(owner),
       String(sessionKey || ""),
+      cleanNodeId,
       String(runId),
       engine === "agy" ? "agy" : "codex",
       String(model || ""),
@@ -2213,6 +2326,31 @@ export function createAmadeusDb({ dbPath }) {
       units: Number(r.units || 0),
       createdAt: Number(r.created_at || 0),
       finishedAt: Number(r.finished_at || 0),
+    }));
+  }
+
+  function listNodeUsageLedgerSince(nodeId, sinceMs, untilMs = Date.now()) {
+    const id = String(nodeId || "").trim();
+    if (!id) return [];
+    const from = Math.max(0, Math.floor(Number(sinceMs) || 0));
+    const to = Math.max(from, Math.floor(Number(untilMs) || Date.now()));
+    const rows = db
+      .prepare(
+        `SELECT u.owner, u.engine, u.units, u.created_at
+         FROM usage_ledger u
+         LEFT JOIN sessions s ON s.session_key = u.session_key
+         WHERE COALESCE(NULLIF(u.node_id, ''), NULLIF(s.node_id, ''), 'nd1') = ?
+           AND u.created_at >= ?
+           AND u.created_at <= ?
+           AND u.units > 0
+         ORDER BY u.created_at ASC`
+      )
+      .all(id, from, to);
+    return rows.map((r) => ({
+      owner: String(r.owner || ""),
+      engine: r.engine === "agy" ? "agy" : "codex",
+      units: Number(r.units || 0),
+      createdAt: Number(r.created_at || 0),
     }));
   }
 
@@ -2526,6 +2664,9 @@ export function createAmadeusDb({ dbPath }) {
     setTgKv,
     searchDialogs,
     getOwnerUsageStats,
+    getAllOwnersUsageStats,
+    getOwnerUsageStatsSince,
+    listNodeUsageLedgerSince,
     getDraft,
     getDraftState,
     getAllDraftStatesForOwner,

@@ -718,3 +718,212 @@ test("CORE and per-node user defaults apply only to newly granted users and pers
   assert.equal(app.nodes.access.permits(newcomer, "nd1", "codex"), true);
 });
 
+test("node weekly user attribution computes per-user % share, rising curves, and respects external-usage cap", async () => {
+  const { computeNodeUserWeeklyUsage } = await import("./node-limit-history.mjs");
+  const day = 24 * 60 * 60 * 1000;
+  const hour = 60 * 60 * 1000;
+  const now = Date.UTC(2026, 11, 17, 6, 30, 0);
+  const resetAt = now + 4 * day;
+  const cycleStart = resetAt - 7 * day;
+
+  const { weeklyByUser, userSeries } = computeNodeUserWeeklyUsage({
+    now,
+    engines: {
+      codex: [
+        { ts: now - 12 * hour, pct: 50, resetAt },
+        { ts: now, pct: 30, resetAt }, // 70% used in current cycle
+      ],
+      agy: [
+        { ts: now - 6 * hour, pct: 40, resetAt: now + 3 * day },
+        { ts: now, pct: 40, resetAt: now + 3 * day }, // 60% used
+      ],
+    },
+    ledgerRows: [
+      { owner: "1001", engine: "codex", units: 2000, createdAt: cycleStart + day },
+      { owner: "1001", engine: "codex", units: 2000, createdAt: now - 2 * hour },
+      { owner: "1002", engine: "codex", units: 1000, createdAt: cycleStart + 2 * day },
+      // Tiny external-usage edge case on agy: 60% used externally, only 1 unit in ledger -> capped at 0.25%
+      { owner: "1002", engine: "agy", units: 1, createdAt: now - hour },
+    ],
+  });
+
+  // 4000 / 5000 of 70% = 56%, 1000 / 5000 of 70% = 14%
+  assert.equal(weeklyByUser["1001"].codex, 56);
+  assert.equal(weeklyByUser["1002"].codex, 14);
+  assert.ok(weeklyByUser["1002"].agy <= 0.3, `expected cap on tiny ledger units, got ${weeklyByUser["1002"].agy}`);
+
+  const s1 = userSeries.find(s => s.owner === "1001" && s.engine === "codex");
+  assert.ok(s1 && s1.segments.length === 1);
+  assert.equal(s1.segments[0][0].pct, 0);
+  assert.equal(s1.segments[0].at(-1).pct, 56);
+  // Strictly non-decreasing rising curve
+  for (let i = 1; i < s1.segments[0].length; i++) {
+    assert.ok(s1.segments[0][i].pct >= s1.segments[0][i - 1].pct);
+  }
+});
+
+test("admin node tab renders per-user weekly % columns and rising user lines on chart", () => {
+  const source = fs.readFileSync(new URL("./public/admin.js", import.meta.url), "utf8");
+  const context = {
+    textWidth, fitText, wrapWords: (t) => [String(t)], CELL_W: 10, CELL_H: 15, FONT_SIZE: 14, DEFAULT_FONT_SIZE: 14, FONT_SIZES: [14, 15, 16],
+    MONO_FONTS: [{}], THEMES: [{ palette: { green: "green", muted: "muted", line: "line", foreground: "fg", background: "bg", dim: "dim", light: "light", amber: "amber" } }],
+    FONT_FAMILY_PREF_KEY: "", FONT_SIZE_PREF_KEY: "", THEME_PREF_KEY: "",
+    FrameMono: class { mount() { return this; } render() {} setMetricsAndGrid() {} getNode() {} },
+    document: { documentElement: { style: { setProperty() {} } }, querySelector() {} },
+    location: { pathname: "/admin" },
+    window: { innerWidth: 1500, innerHeight: 700, addEventListener() {} },
+  };
+  const { buildMainItems, state } = vm.runInNewContext(
+    source.slice(source.indexOf("function loadAdminPref"), source.lastIndexOf("init();")) + "({ state, buildMainItems })", context);
+  const now = Date.UTC(2026, 11, 17, 6, 30, 0);
+  const day = 24 * 60 * 60 * 1000;
+  const halfHour = 30 * 60 * 1000;
+  const resetAt = now + 4 * day;
+  const node = { id: "nd1", owner: "1001", mine: true, online: true, engines: ["codex", "agy"], limits: { codex: null, agy: { personal: 1, shared: 3 } } };
+  Object.assign(state, {
+    cols: 108,
+    rows: 32,
+    authed: true,
+    authChecking: false,
+    me: { admin: true, owner: "1001" },
+    users: [
+      { id: "1001", username: "@alice", allowed: true, admin: true, exec: true, usage: { sessionsCount: 5, messagesCount: 20, totalTokens: 1000, lastActiveAt: now } },
+      { id: "1002", username: "@bob", allowed: true, admin: false, exec: false, usage: { sessionsCount: 2, messagesCount: 6, totalTokens: 500, lastActiveAt: now - halfHour } },
+    ],
+    managed: [node],
+    tab: "nd1",
+    modal: null,
+    panel: {
+      node,
+      users: [
+        { id: "1001", username: "@alice", engines: ["codex", "agy"] },
+        { id: "1002", username: "@bob", engines: ["codex"] },
+      ],
+      limitHistory: {
+        nodeId: "nd1",
+        bucketMs: halfHour,
+        now,
+        oldestTs: now - 5 * day,
+        engines: {
+          codex: [{ ts: now - halfHour, pct: 35, resetAt }, { ts: now, pct: 31, resetAt }],
+          agy: [{ ts: now - halfHour, pct: 45, resetAt: now + 3 * day }, { ts: now, pct: 42, resetAt: now + 3 * day }],
+        },
+        weeklyByUser: {
+          "1001": { codex: 40.2, agy: 57.6 },
+          "1002": { codex: 0.6 },
+        },
+        userSeries: [
+          { owner: "1001", engine: "agy", currentPct: 57.6, maxPct: 57.6, segments: [[{ ts: now - 3 * day, pct: 0 }, { ts: now, pct: 57.6 }]] },
+          { owner: "1001", engine: "codex", currentPct: 40.2, maxPct: 40.2, segments: [[{ ts: now - 3 * day, pct: 0 }, { ts: now, pct: 40.2 }]] },
+        ],
+      },
+    },
+  });
+
+  const items = buildMainItems();
+  assert.ok(items.some(i => i.id === "th-pct:codex" && i.text === "cdx %"));
+  assert.ok(items.some(i => i.id === "th-pct:agy" && i.text === "agy %"));
+  const scroll = items.find(i => i.id === "scroll-users");
+  assert.equal(scroll.items.find(i => i.id === "u-pct-codex-1001")?.text, "~40%");
+  assert.equal(scroll.items.find(i => i.id === "u-pct-agy-1001")?.text, "~58%");
+  assert.equal(scroll.items.find(i => i.id === "u-pct-codex-1002")?.text, "<1%");
+  assert.equal(scroll.items.find(i => i.id === "u-pct-agy-1002")?.text, "—");
+
+  const chartScroll = items.find(i => i.id === "scroll-node-chart");
+  const svgSrc = chartScroll.items.find(i => i.id === "ch-svg").src;
+  const decoded = decodeURIComponent(svgSrc.slice("data:image/svg+xml;charset=utf-8,".length));
+  const userLines = [...decoded.matchAll(/<polyline[^>]*data-kind="user-line"[^>]*>/g)];
+  const userLabels = [...decoded.matchAll(/<text[^>]*data-kind="user-label"[^>]*>([^<]+)<\/text>/g)];
+  assert.equal(userLines.length, 2);
+  assert.equal(userLabels.length, 2);
+  assert.ok(userLabels.some(m => m[1].includes("alice") && m[1].includes("58%")));
+  assert.ok(userLabels.some(m => m[1].includes("alice") && m[1].includes("40%")));
+
+  // CORE tab shows no node weekly % columns and profile modal hides legacy agent row
+  state.tab = null;
+  state.modal = { kind: "user-detail", user: state.users[0], tab: "profile" };
+  const coreItems = buildMainItems();
+  assert.ok(!coreItems.some(i => i.id === "th-pct:codex"));
+  const overlay = coreItems.find(i => i.id === "modal-overlay");
+  assert.ok(!overlay.items.some(i => i.id === "ud-agent" || i.id === "ud-agent-name"));
+});
+
+test("Amadeus config migrates once from openclaw.json and serves live v3 stats without OpenClaw", async (t) => {
+  const { loadOrMigrateAmadeusConfig } = await import("./server.mjs");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-no-oc-"));
+  const legacyPath = path.join(root, "openclaw.json");
+  const amadeusCfgPath = path.join(root, "amadeus-config.json");
+  const adminMetaPath = path.join(root, "admin-users.json");
+  const adminId = "123456";
+  const userId = "654321";
+
+  fs.writeFileSync(legacyPath, JSON.stringify({
+    channels: { telegram: { allowFrom: [adminId, userId], accounts: { default: { botToken: "999:test-token" } } } },
+    bindings: [{ agentId: "admin", comment: "@boss", match: { channel: "telegram", peer: { kind: "direct", id: adminId } } }],
+  }));
+
+  const first = loadOrMigrateAmadeusConfig({ configPath: amadeusCfgPath, legacyConfigPath: legacyPath });
+  assert.equal(first.migrated, true);
+  assert.equal(first.config.telegram.botToken, "999:test-token");
+  assert.deepEqual(first.initialAcl.allowed, [adminId, userId]);
+  assert.equal(first.initialAcl.rights[adminId].admin, true);
+
+  // Delete legacy openclaw.json completely — subsequent loads must work with zero dependency on it
+  fs.unlinkSync(legacyPath);
+  const second = loadOrMigrateAmadeusConfig({ configPath: amadeusCfgPath, legacyConfigPath: legacyPath });
+  assert.equal(second.migrated, false);
+  assert.equal(second.config.telegram.botToken, "999:test-token");
+
+  const internalKey = "n".repeat(48);
+  const app = createChatApiServer({
+    internalKey,
+    amadeusConfig: first.config,
+    initialAcl: first.initialAcl,
+    dbPath: path.join(root, "amadeus.db"),
+    adminMetaPath,
+    enableTelegramPoller: false,
+    vmOpts: { userBase: root },
+    codexEngine: {},
+    agyEngine: {},
+  });
+  app.server.listen(0, "127.0.0.1");
+  await once(app.server, "listening");
+  const port = app.server.address().port;
+  t.after(() => {
+    app.shutdown();
+    app.server.closeAllConnections();
+    app.server.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  // Seed live v3 session + message in amadeus.db
+  const created = app.db.createSession(userId, {
+    engine: "codex",
+    title: "live chat",
+  });
+  app.db.patchSession(created.key, userId, { addInputTokens: 1200, addOutputTokens: 300 });
+  app.db.appendMessage({
+    entryId: "m1",
+    sessionKey: created.key,
+    owner: userId,
+    role: "user",
+    text: "hello",
+    createdAt: 1700000010000,
+  });
+
+  const res = await fetch(`http://127.0.0.1:${port}/admin/api/users`, {
+    headers: { "x-amadeus-internal-key": internalKey, "x-amadeus-owner": adminId },
+  });
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  const uRow = data.users.find(u => u.id === userId);
+  assert.equal(uRow.usage.sessionsCount, 1);
+  assert.equal(uRow.usage.messagesCount, 1);
+  assert.equal(uRow.usage.totalTokens, 1500);
+  assert.ok(uRow.usage.lastActiveAt > 0);
+  assert.equal(data.summary.totalSessions, 1);
+  assert.equal(data.summary.totalTokens, 1500);
+  assert.equal(fs.existsSync(legacyPath), false);
+});
+
+
