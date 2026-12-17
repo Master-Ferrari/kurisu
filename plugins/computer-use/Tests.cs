@@ -18,6 +18,15 @@ class Tests {
     }
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("dwmapi.dll")] static extern int DwmFlush();
+    static int SamplePixel(Rectangle bounds,Layout layout,int inset=12) {
+        Expect(DwmFlush()>=0);
+        var point = new Rectangle(bounds.X+inset,bounds.Y+bounds.Height/2,1,1);
+        using (var pixel=new Bitmap(1,1,PixelFormat.Format24bppRgb)) {
+            Desktop.Capture(pixel,point,layout);
+            return pixel.GetPixel(0,0).ToArgb();
+        }
+    }
     static void CheckOverlay(Sample sample) {
         var grant = new Session();
         var atlas = new byte[8*16*14];
@@ -39,7 +48,7 @@ class Tests {
         new FlameStyle(args).Draw(pixels,640,480,0,1.1);
         Expect((pixels[0]&0xffffff)!=0 && (pixels[0]>>24 & 255)>(pixels[16*640+8]>>24 & 255));
         using (var owner = new System.Windows.Forms.Form())
-        using (var overlay = new FlameOverlay(grant,owner,() => sample.Handle)) {
+        using (var overlay = new FlameOverlay(grant,owner)) {
             var handle = owner.Handle;
             IntPtr focus=GetForegroundWindow();
             overlay.SetStyle(style);
@@ -48,32 +57,59 @@ class Tests {
             grant.Start(false);
             overlay.PaintFrame();
             Expect(!IsWindowVisible(overlay.Handle) && GetForegroundWindow()==focus);
-            for (int i=0; i<2; i++) {
+            var layout = Layout.Current();
+            var bounds = WindowTarget.Bounds(sample.Handle);
+            var display = layout.Select(layout.Number(bounds));
+            var other = focus!=IntPtr.Zero && !display.IntersectsWith(WindowTarget.Bounds(focus)) ? focus : IntPtr.Zero;
+            var cursor = new Point(bounds.X+70,bounds.Y+90);
+            Func<IntPtr> explicitWindow = () => sample.Handle;
+            Expect(SamplePixel(bounds,layout)==Color.Magenta.ToArgb());
+            for (int i=0; i<3; i++) {
                 overlay.AroundCapture(() => {
                     overlay.PaintFrame();
                     Expect(!IsWindowVisible(overlay.Handle));
-                    Rectangle bounds=WindowTarget.Bounds(sample.Handle);
+                    Expect(SamplePixel(bounds,layout)==Color.Magenta.ToArgb());
                     using (var raw=new Bitmap(bounds.Width,bounds.Height)) {
                         new WindowTarget(sample.Handle).Capture(raw,bounds,bounds);
                         Expect(raw.GetPixel(12,bounds.Height/2).ToArgb()==Color.Magenta.ToArgb());
                     }
-                },grant.Generation);
+                },grant.Generation,display,() => {
+                    var selected = i==2 ? explicitWindow() :
+                        WindowTarget.ForCapture(display,other,i==1 ? (Point?)cursor : null);
+                    Expect(selected==sample.Handle);
+                    return selected;
+                });
                 Expect(IsWindowVisible(overlay.Handle) && GetForegroundWindow()==focus);
+                Expect(WindowTarget.Bounds(overlay.Handle)==bounds);
+                Expect(SamplePixel(bounds,layout)!=Color.Magenta.ToArgb());
             }
-            Reject(() => overlay.AroundCapture(() => { throw new Exception(); },grant.Generation));
+            // Let the real WinForms timer move the pulse inward, then expire.
+            var age = System.Diagnostics.Stopwatch.StartNew();
+            bool pulse=false;
+            while (age.ElapsedMilliseconds < 2250) {
+                System.Windows.Forms.Application.DoEvents();
+                if (!pulse && age.ElapsedMilliseconds>=100 && age.ElapsedMilliseconds<500)
+                    pulse=SamplePixel(bounds,layout,32)!=Color.Magenta.ToArgb();
+                System.Threading.Thread.Sleep(15);
+            }
+            Expect(pulse && !IsWindowVisible(overlay.Handle));
+            Expect(SamplePixel(bounds,layout)==Color.Magenta.ToArgb());
+            Reject(() => overlay.AroundCapture(() => { throw new Exception(); },grant.Generation,display,explicitWindow));
             Expect(!IsWindowVisible(overlay.Handle));
-            overlay.AroundCapture(() => {},grant.Generation);
+            overlay.AroundCapture(() => {},grant.Generation,display,explicitWindow);
             grant.Stop();
             overlay.PaintFrame();
             Expect(!IsWindowVisible(overlay.Handle));
         }
-        Console.WriteLine("overlay focus, pulse, two capture barriers, failure recovery and stop passed");
+        Console.WriteLine("overlay focus, timed pulse and expiry, three screen pixel checks, failure recovery and stop passed");
     }
     static void CheckSample() {
         var layout = Layout.Current();
         using (var sample = new Sample()) {
             sample.Text = "тест окна Amadeus";
             sample.ShowInTaskbar = false;
+            sample.TopMost = true;
+            sample.FormBorderStyle = System.Windows.Forms.FormBorderStyle.None;
             sample.BackColor = Color.Magenta;
             sample.StartPosition = System.Windows.Forms.FormStartPosition.Manual;
             sample.Bounds = new Rectangle(layout.Work[0].X+20,layout.Work[0].Y+20,320,200);
@@ -81,6 +117,7 @@ class Tests {
             sample.Update();
             var target = new WindowTarget(sample.Handle);
             if (layout.Areas.Length > 1) target.Transfer(layout,2,() => {});
+            if (layout.Areas.Length>1) sample.Location = new Point(layout.Work[1].X+40,layout.Work[1].Y+40);
             var bounds = target.Check();
             Expect(layout.Number(bounds) == Math.Min(layout.Areas.Length,2));
             using (var bitmap = new Bitmap(bounds.Width,bounds.Height)) {
