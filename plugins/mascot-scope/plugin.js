@@ -297,6 +297,9 @@ export default function mount(app) {
   app.onDraw(list=>{items=list;});
   let close;
   const marker = new Audio(MARK), bolt = new Audio(BOLT);
+  const miss = new Audio(MARK);
+  miss.preservesPitch = false;
+  miss.playbackRate = .78;
   let boltTimer;
   function stopBolt() {
     clearTimeout(boltTimer);
@@ -461,7 +464,7 @@ export default function mount(app) {
     const render = lensRenderer(view,scene);
     const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
     const start = performance.now(), listeners = new AbortController();
-    let x = innerWidth/2, y = innerHeight/2, r, raf, end = 0, shot = -Infinity, hit = false;
+    let x = innerWidth/2, y = innerHeight/2, r, raf, end = 0, shot = -Infinity, feedback = null;
     let radius, aimX = .5, aimY = .5;
     const sprites = () => [...app.frame.layer.querySelectorAll('canvas[data-amadeus-mascot="sprite"]:not([hidden])')];
     let displayed=null, warning='', warningUntil=0;
@@ -593,7 +596,10 @@ export default function mount(app) {
         c.fillStyle=app.PALETTE?.foreground || '#fff';
         c.fillText(warning,0,r*.56+21,hud.width-20);
       }
-      if (hit && !end) {
+      if (feedback==='miss' && !end) {
+        const t=clamp((now-shot)/185);
+        if (t<1) cross(14,.52*(1-t));
+      } else if (feedback==='hit' && !end) {
         const t = clamp((now-shot)/460);
         if (t<1) {
           cross(reduced ? 25 : 23+13*(1-t)**4, Math.min(1,2*(1-t)));
@@ -629,14 +635,18 @@ export default function mount(app) {
       stopBolt();
       if (app.state.sfxEnabled !== false) boltTimer=setTimeout(()=>play(bolt,.72),260);
       // Fire at the displayed view. A click never moves the camera.
-      hit=false;
+      feedback=null;
       warningUntil=0;
-      if (!displayed) return;
+      if (!displayed) {
+        feedback='miss';
+        play(miss,.34);
+        return;
+      }
       const {sprite,box,x:impact}=displayed;
       displayed=null;
       void launch(sprite,box,impact,report,()=>{
         shot=performance.now();
-        hit=true;
+        feedback='hit';
         if (root.isConnected && !end) play(marker,.92);
       });
     }
@@ -681,5 +691,6 @@ export default function mount(app) {
     for (const d of down.values()) void revive(d);
 
     marker.pause();
+    miss.pause();
   });
 }

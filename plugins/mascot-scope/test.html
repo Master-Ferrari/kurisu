@@ -57,8 +57,18 @@ const aim=x=>{
 };
 const fire=x=>overlay.dispatchEvent(new PointerEvent('pointerdown',{clientX:x,clientY:x,button:0}));
 aim(185);
+check(!sounds.length,'silent entry');
+const hud=overlay.lastElementChild;
+function diagonal() {
+  return hud.getContext('2d').getImageData(hud.width/2+7,hud.height/2+7,1,1).data[3];
+}
+const baseline=diagonal();
 fire(210);
-check(enabled && !sounds.length && !tries,'silent entry and miss');
+check(enabled && !tries && sounds.length===1 && sounds.pop()===.34,'quiet miss without disable');
+tick(performance.now()+15);
+check(diagonal()>baseline && diagonal()<180,'dim miss cross');
+tick(performance.now()+205);
+check(diagonal()===baseline,'miss cross fades before reload');
 await new Promise(resolve=>setTimeout(resolve,300));
 {
 check(sounds.length===1 && sounds.pop()===.72,'bolt on miss');
