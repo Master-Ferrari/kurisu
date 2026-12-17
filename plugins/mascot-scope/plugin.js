@@ -96,8 +96,109 @@ function paintLayer(c, el, sprite) {
   c.restore();
 }
 
+// Run outside the scope so Escape never interrupts a fall.
+function flight(sprite, impact, done) {
+  const box = sprite.getBoundingClientRect();
+  const image = canvas(), layer = canvas();
+  image.width = sprite.width;
+  image.height = sprite.height;
+  image.getContext('2d').drawImage(sprite,0,0);
+  layer.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483646';
+  layer.width = innerWidth;
+  layer.height = innerHeight;
+  document.body.append(layer);
+  const c = layer.getContext('2d');
+  c.imageSmoothingEnabled = false;
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const size = box.width, half = size/2, floor = layer.height-half;
+  let x = box.left+box.width/2, y = box.top+box.height/2;
+  const dir = Math.abs(x-impact)<4 ? (x<layer.width/2 ? 1 : -1) : Math.sign(x-impact);
+  const gravity = layer.height*3.7;
+  let vx = dir*Math.min(650,layer.width*.52), vy = -layer.height*.95;
+  let angle = 0, spin = dir*9, bounces = 0, age = 0;
+  const colors = ['#ff397a','#ffb524','#fff378','#4fffbc','#30dfff','#b286ff'];
+  if (reduced) { vx *= .35; vy *= .35; }
+  const sparks = [], trail = [];
+  function scatter(n,up) {
+    for (let i=0;i<n;i++) {
+      const a = Math.random()*(up ? -Math.PI : TAU), v = 80+Math.random()*340;
+      sparks.push({x,y:up ? floor+half-5 : y,vx:v*Math.cos(a),vy:v*Math.sin(a),
+        life:.35+Math.random()*.4,color:colors[i%6]});
+    }
+  }
+  scatter(reduced ? 12 : 48,false);
+  function step(dt) {
+    age += dt;
+    vy += gravity*dt;
+    x += vx*dt;
+    y += vy*dt;
+    angle += spin*dt;
+    if (x<half || x>layer.width-half) {
+      x = Math.max(half,Math.min(layer.width-half,x));
+      vx *= -.68;
+      spin *= -.8;
+    }
+    if (y<half && vy<0) { y=half; vy*=-.45; }
+    if (y>=floor && vy>0) {
+      y=floor;
+      if (bounces<2) {
+        scatter(22,true);
+        vy *= -.39;
+        vx *= .68;
+        spin *= .55;
+        bounces++;
+      } else {
+        if (bounces===2) scatter(40,true);
+        bounces=3;
+        vx=vy=spin=0;
+      }
+    }
+    for (const p of sparks) {
+      p.life-=dt;
+      p.x+=p.vx*dt;
+      p.y+=p.vy*dt;
+      p.vy+=700*dt;
+    }
+  }
+  let id, fade=0;
+  const start=performance.now();
+  function frame(now) {
+    const time=Math.min(3,Math.max(0,(now-start)/1000));
+    while (age+1/120<=time) step(1/120);
+    if (bounces===3) fade ||= time;
+    const opacity=fade ? clamp(1-(time-fade)/.32) : 1;
+    if (time>=3 || !opacity) { layer.remove(); done(); return; }
+    c.clearRect(0,0,layer.width,layer.height);
+    if (!reduced) {
+      trail.unshift({x,y});
+      if (trail.length>12) trail.pop();
+      trail.forEach((p,i)=>{
+        c.globalAlpha=opacity*(1-i/12)*.65;
+        c.fillStyle=colors[Math.floor(i/2)];
+        const w=size*.48*(1-i/14);
+        c.fillRect(p.x-w/2,p.y-w/2,w,w);
+      });
+    }
+    for (const p of sparks) {
+        if (p.life<=0) continue;
+        c.globalAlpha=opacity*clamp(p.life*4);
+        c.fillStyle=p.color;
+        c.fillRect(p.x,p.y,6,4);
+    }
+    c.save();
+    c.globalAlpha=opacity;
+    c.translate(x,y);
+    if (!reduced) c.rotate(angle);
+    c.drawImage(image,-half,-half,size,size);
+    c.restore();
+    id=requestAnimationFrame(frame);
+  }
+  id=requestAnimationFrame(frame);
+  return ()=>{ cancelAnimationFrame(id); layer.remove(); };
+}
+
 export default function mount(app) {
-  const down = new Set();
+  const down = new Map();
   const style = document.createElement('style');
   style.textContent = 'canvas[data-scope-out]{visibility:hidden!important;pointer-events:none!important}';
   document.head.append(style);
@@ -109,11 +210,120 @@ export default function mount(app) {
     clip.currentTime = 0;
     void clip.play().catch(()=>{});
   }
+  const owner = () => String(app.state.me?.owner || app.state.me?.username || '');
+  const selector = 'canvas[data-amadeus-mascot="sprite"]';
+  let disposed = false, profile = owner(), timer;
+  function key() { return 'mascot-scope:returns:'+profile; }
+  function save() {
+    try {
+      const rows = [...down.values()].filter(d=>d.pending).map(d=>[d.number,d.until,d.side]);
+      if (rows.length) localStorage.setItem(key(),JSON.stringify(rows));
+      else localStorage.removeItem(key());
+    } catch {}
+  }
+  function loadReturns() {
+    try {
+      for (const [number,until,side] of JSON.parse(localStorage.getItem(key()) || '[]')) {
+        if (Number.isSafeInteger(number) && Number.isFinite(until))
+          down.set(number,{number,until,side,pending:true});
+      }
+    } catch {}
+  }
+  function finish(d) {
+    d.stop?.();
+    d.sprite?.removeAttribute('data-scope-out');
+    if (down.get(d.number)!==d) return;
+    down.delete(d.number);
+    save();
+    if (!disposed) app.draw();
+  }
+  function schedule() {
+    clearTimeout(timer);
+    if (disposed) return;
+    const next = Math.min(...[...down.values()].filter(d=>!d.busy).map(d=>d.until));
+    timer=setTimeout(check,Math.max(0,Math.min(1000,next-Date.now())));
+  }
+  async function revive(d) {
+    if (d.busy || owner()!==profile) return;
+    if (!d.pending) return finish(d);
+    const api=window.AmadeusMascots;
+    d.busy=true;
+    try {
+      const list=api?.listInstalled?.();
+      if (!list?.length) return;
+      const row=list.find(m=>m.number===d.number);
+      if (!row || row.enabled) return finish(d);
+      if (!await api.enable(d.number)) return;
+      if (owner()!==profile || down.get(d.number)!==d) return;
+      const layer=app.frame.layer;
+      api.teleport(d.number,d.side ? (layer.clientWidth || innerWidth) : 0,
+        (layer.clientHeight || innerHeight)*.28);
+      finish(d);
+    } catch {} finally {
+      d.busy=false;
+      d.until=Date.now()+1000;
+      schedule();
+    }
+  }
+  function check() {
+    if (owner()!==profile) {
+      for (const d of down.values()) {
+        d.stop?.();
+        d.sprite?.removeAttribute('data-scope-out');
+      }
+      down.clear();
+      profile=owner();
+      loadReturns();
+      app.draw();
+    }
+    for (const d of down.values()) if (d.until<=Date.now()) void revive(d);
+    schedule();
+  }
   function restore() {
-    for (const sprite of down) sprite.removeAttribute('data-scope-out');
-    down.clear();
+    for (const d of down.values()) d.until=0;
+    check();
+  }
+  // personal-mascot appends one canvas per Map entry in enabled() order.
+  // Keep hidden actors in the index and recheck the binding before disabling.
+  function identify(sprite) {
+    const nodes=[...app.frame.layer.querySelectorAll(selector)];
+    const actors=window.AmadeusMascots?.enabled?.() || [];
+    return nodes.length===actors.length ? actors[nodes.indexOf(sprite)]?.number : undefined;
+  }
+  function launch(sprite,impact,root) {
+    if (owner()!==profile) check();
+    const api=window.AmadeusMascots;
+    const number=identify(sprite) ?? sprite;
+    if (down.has(number)) return;
+    const d={sprite,number,side:impact>innerWidth/2,until:Infinity};
+    down.set(number,d);
+    root.style.transition='opacity 150ms';
+    root.style.opacity='0';
+    const cancel=flight(sprite,impact,async ()=>{
+      root.style.opacity='1';
+      d.stop=null;
+      d.until=Date.now()+60000;
+      if (owner()!==profile || !sprite.isConnected) return finish(d);
+      if (Number.isInteger(number) && api===window.AmadeusMascots &&
+          identify(sprite)===number && api?.disable && api.enable && api.teleport && api.listInstalled) {
+        d.pending=d.busy=true;
+        save();
+        try {
+          d.pending=await api.disable(number);
+        } catch { d.pending=false; }
+        d.busy=false;
+        if (down.get(number)!==d) return;
+        save();
+        if (disposed || d.until===0) return revive(d);
+      }
+      schedule();
+    });
+    d.stop=()=>{ cancel(); root.style.opacity='1'; };
+    sprite.setAttribute('data-scope-out','');
     app.draw();
   }
+  loadReturns();
+  schedule();
   function open() {
     if (close) return;
     const root = document.createElement('div');
@@ -272,15 +482,13 @@ export default function mount(app) {
     function fire(e) {
       e.preventDefault();
       if (e.button === 2 || (e.pointerType==='touch' && !e.isPrimary)) return leave();
-      if (end || e.button !== 0 || performance.now()-shot<220) return;
+      if (root.style.opacity==='0' || end || e.button !== 0 || performance.now()-shot<220) return;
       shot = performance.now();
       // Fire at the displayed view. A click never moves the camera.
       const sprite = target();
       hit = !!sprite;
       if (sprite) {
-        sprite.setAttribute('data-scope-out','');
-        down.add(sprite);
-        app.draw();
+        launch(sprite,x,root);
         play(marker,.68);
         play(horn,.22);
       }
@@ -315,14 +523,15 @@ export default function mount(app) {
   }
 
   app.sidebar.setRow(()=>{
-    for (const el of down) if (!el.isConnected) down.delete(el);
     const buttons = [{id:'scope',text:'выключить маскота',shortText:'прицел',icon:'◎',onActivate:open}];
     if (down.size) buttons.push({id:'restore',text:'вернуть',shortText:'вернуть',icon:'↺',onActivate:restore});
     return {buttons};
   });
   app.onCleanup(()=>{
     close?.();
-    restore();
+    disposed=true;
+    clearTimeout(timer);
+    for (const d of down.values()) void revive(d);
     style.remove();
     horn.pause();
     marker.pause();

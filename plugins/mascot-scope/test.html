@@ -6,8 +6,35 @@ import mount from './plugin.js';
 window.onerror = msg=>result.textContent=String(msg);
 // Run through a local static server with the plugin in the same directory.
 
-let row,cleanup,tick;
-window.requestAnimationFrame=fn=>{tick=fn;return 1};
+let row,cleanup;
+const frames=new Map();
+let serial=0;
+window.requestAnimationFrame=fn=>{ frames.set(++serial,fn); return serial; };
+window.cancelAnimationFrame=id=>frames.delete(id);
+function tick(t) {
+  const list=[...frames.values()];
+  frames.clear();
+  for (const fn of list) fn(t);
+}
+const actor=document.getElementById("actor");
+const other=actor.cloneNode();
+other.hidden=true;
+other.id='other';
+layer.prepend(other);
+let enabled=true, edge=null, offAt;
+const clock=Date.now();
+let now=clock;
+Date.now=()=>now;
+window.AmadeusMascots={
+  enabled:()=>enabled ? [{number:7},{number:42}] : [{number:7}],
+  listInstalled:()=>[{number:42,enabled}],
+  async disable(n){ if(n!==42) return false; document.getElementById("actor").remove(); enabled=false; offAt=now; return true; },
+  async enable(n){ if(n!==42) return false; layer.append(actor); enabled=true; return true; },
+  teleport(n,x,y){edge=[n,x,y];return true;}
+};
+const originalTimeout=setTimeout;
+let wake;
+window.setTimeout=(fn,ms)=>fn.name==='check' ? (wake=fn,-1) : originalTimeout(fn,ms);
 base.getContext('2d').fillStyle = 'blue';
 base.getContext('2d').fillRect(0,0,800,600);
 actor.getContext('2d').fillStyle = 'red';
@@ -43,7 +70,18 @@ tick(performance.now()+10);
 window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
 tick(performance.now()+500);
 check(!overlay.isConnected,'esc');
-row().buttons[1].onActivate();
+check(enabled,'disabled before landing');
+tick(performance.now()+3100);
+await Promise.resolve();
+check(!enabled && offAt===clock,'disable exact actor after fall');
+now+=59999;
+wake();
+check(!enabled,'too early');
+now++;
+wake();
+await Promise.resolve();
+check(enabled && edge?.[0]===42 && edge[1]===0 && edge[2]>0,'edge after one minute');
+check(row().buttons.length===1,'cleared timer');
 check(getComputedStyle(actor).visibility==='visible','restore');
 cleanup();
 result.textContent='PASS '+(gl?'WebGL':'canvas');
