@@ -12,7 +12,7 @@ for (const line of fs.readFileSync(new URL("Dockerfile.dockerignore", import.met
   files[line.slice(1)] = fs.readFileSync(new URL(line.slice(1), root), "utf8");
 }
 export function pack(version, commit, signer, extra = {}) {
-  const blob = gzipSync(JSON.stringify({ format: 1, version, commit, files: { ...files, ...extra } }));
+  const blob = gzipSync(JSON.stringify({ format: 1, layout: "unified", version, commit, files: { ...files, ...extra } }));
   return Buffer.from(JSON.stringify({ data: blob.toString("base64"), signature: sign(null, blob, signer).toString("base64") }));
 }
 

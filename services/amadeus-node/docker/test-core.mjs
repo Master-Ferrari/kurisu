@@ -29,6 +29,7 @@ try {
   assert.ok(node.online, "node failed to register");
   assert.deepEqual(node.engines, ["agy", "codex"]);
   assert.throws(() => registry.lookup("22222", "nd2"));
+  assert.equal(registry.access.panel(owner, { action: "get", id: "nd2" }).node.ownerOnly, false);
   for (const engine of node.engines) {
     const session = { owner, nodeId: "nd2", engine };
     const remote = registry.resolve(session);

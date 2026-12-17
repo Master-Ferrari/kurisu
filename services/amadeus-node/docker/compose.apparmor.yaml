@@ -1,0 +1,4 @@
+services:
+  node:
+    security_opt:
+      - apparmor=amadeus-node

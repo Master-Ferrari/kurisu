@@ -11,12 +11,14 @@ const stateFile = "/channel/release-state.json";
 const file = version => "/channel/release-" + version;
 function save(name, data) {
   fs.writeFileSync(name + ".tmp", data);
+  if (name !== stateFile) fs.chmodSync(name + ".tmp", 0o640);
   fs.renameSync(name + ".tmp", name);
 }
 
 async function serve() {
   const state = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile)) : { good: 0, high: 0 };
   const persist = () => save(stateFile, JSON.stringify(state));
+  // A container restart also covers a crash of just one role.
   // Restart before registration means a failed trial. Don't loop on it.
   if (state.trial) {
     console.warn("rolling back node release", state.trial);
@@ -98,7 +100,7 @@ async function serve() {
         client.end("error\n");
       });
     });
-  }).listen(socket);
+  }).listen(socket, () => fs.chmodSync(socket, 0o660));
 }
 
 function request(cmd) {

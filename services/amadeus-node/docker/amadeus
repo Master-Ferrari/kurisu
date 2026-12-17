@@ -2,10 +2,11 @@
 set -uo pipefail
 cd "$(dirname "$0")" || exit 1
 export MSYS_NO_PATHCONV=1
-docker compose up -d </dev/null || exit 1
+if [[ -f .amadeus-apparmor ]]; then export COMPOSE_FILE=compose.yaml:compose.apparmor.yaml; fi
+docker compose up -d --wait </dev/null || exit 1
 
 status() {
-  docker compose exec -T engine sh -c '
+  docker compose exec -T -u node node sh -c '
     for name in agy codex; do
       if test -f "$HOME/.enabled-$name"; then echo "$name подключён"; fi
     done
@@ -17,13 +18,13 @@ status() {
 }
 
 login() {
-  if docker compose exec -T link test -f /identity/node.json </dev/null; then
+  if docker compose exec -T -u link node test -f /identity/node.json </dev/null; then
     read -rp 'после входа нода перезапустится. продолжить? [y/n] ' answer
     [[ "$answer" == y ]] || return
   fi
-  if docker compose exec engine bash /usr/local/bin/amadeus-login "$1"; then
-    if docker compose exec -T link test -f /identity/node.json </dev/null; then
-      docker compose restart engine
+  if docker compose exec -u node node bash /usr/local/bin/amadeus-login "$1"; then
+    if docker compose exec -T -u link node test -f /identity/node.json </dev/null; then
+      docker compose restart node
     fi
   else
     echo 'вход не завершён'
@@ -31,20 +32,20 @@ login() {
 }
 
 pair() {
-  if docker compose exec -T link test -f /identity/node.json </dev/null; then
+  if docker compose exec -T -u link node test -f /identity/node.json </dev/null; then
     echo 'нода уже зарегистрирована'
     return
   fi
-  if ! docker compose exec -T engine sh -c 'test -f "$HOME/.enabled-agy" || test -f "$HOME/.enabled-codex"' </dev/null; then
+  if ! docker compose exec -T -u node node sh -c 'test -f "$HOME/.enabled-agy" || test -f "$HOME/.enabled-codex"' </dev/null; then
     echo 'сначала выполните вход хотя бы в один движок'
     return
   fi
   local invitation
   read -rsp 'вставьте ссылку из админки и нажмите enter ' invitation
   echo
-  printf '%s\n' "$invitation" | docker compose exec -T link node /opt/amadeus/amadeus-node/docker/link.mjs pair || return
+  printf '%s\n' "$invitation" | docker compose exec -T -u link node node /opt/amadeus/amadeus-node/docker/link.mjs pair || return
   for i in {1..15}; do
-    if docker compose exec -T engine test -f /tmp/registered </dev/null 2>/dev/null; then return; fi
+    if docker compose exec -T -u node node test -f /tmp/registered </dev/null 2>/dev/null; then return; fi
     sleep 1
   done
   echo 'регистрация сохранена, ожидание подключения'

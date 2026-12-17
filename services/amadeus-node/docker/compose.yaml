@@ -1,53 +1,23 @@
 name: amadeus-node
-
-x-runtime: &runtime
-  restart: unless-stopped
-  init: true
-  read_only: true
-  cap_drop: [ALL]
-  security_opt: ["no-new-privileges:true"]
-  tmpfs:
-    - /tmp:rw,nosuid,nodev,mode=1777,size=512m
-
 services:
-  link:
-    <<: *runtime
-    build:
-      context: ../..
-      dockerfile: amadeus-node/docker/Dockerfile
-      target: link
+  node:
+    image: ${AMADEUS_IMAGE:-ghcr.io/master-ferrari/amadeus-node:latest}
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, KILL]
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./seccomp.json
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,mode=1777,size=512m
     volumes:
-      - identity:/identity
-      - channel:/channel
+      - data:/data
     healthcheck:
-      test: ["CMD", "test", "-S", "/channel/node.sock"]
+      test: ["CMD-SHELL", "test -S /channel/update.sock && test -S /channel/node.sock && { test ! -f /channel/binding.json || test -f /tmp/registered; }"]
       interval: 5s
       timeout: 3s
-      retries: 5
-
-  engine:
-    <<: *runtime
-    build:
-      context: ../..
-      dockerfile: amadeus-node/docker/Dockerfile
-      target: engine
-    depends_on:
-      link:
-        condition: service_healthy
-    volumes:
-      - channel:/channel:ro
-      - profile:/home/node
-      - workspace:/repo
-      - guests:/workspaces
-    healthcheck:
-      test: ["CMD-SHELL", "test ! -f /channel/binding.json || test -f /tmp/registered"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
-
+      retries: 22
 volumes:
-  identity:
-  channel:
-  profile:
-  workspace:
-  guests:
+  data:

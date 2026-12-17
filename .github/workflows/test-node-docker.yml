@@ -26,7 +26,13 @@ permissions:
 
 jobs:
   compose:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: amd64 }
+          - { runner: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -37,6 +43,15 @@ jobs:
           node-version: "24"
       - name: Test Docker Node against an isolated Core
         run: bash services/amadeus-node/docker/test-compose.sh
+
+      - name: Save tested image
+        run: docker save amadeus-tested:local | gzip -1 > node-${{ matrix.arch }}.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: node-${{ matrix.arch }}
+          path: node-*.tar.gz
+          retention-days: 1
+          compression-level: 0
 
   publish:
     needs: compose

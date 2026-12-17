@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
+export PATH="$HOME/.local/bin:$PATH"
 mkdir -p "$HOME/.local/bin"
 case "$1" in
   agy)

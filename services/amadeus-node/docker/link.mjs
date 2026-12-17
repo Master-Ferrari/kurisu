@@ -14,6 +14,7 @@ const socketPath = "/channel/node.sock";
 const read = path => JSON.parse(fs.readFileSync(path, "utf8"));
 function save(path, value) {
   fs.writeFileSync(path + ".tmp", JSON.stringify(value), { mode: 0o600 });
+  if (path === bindingPath) fs.chmodSync(path + ".tmp", 0o640);
   fs.renameSync(path + ".tmp", path);
 }
 function publish({ id, owner }) { save(bindingPath, { id, owner }); }
@@ -96,5 +97,5 @@ if (process.argv[2] === "pair") {
     busy = true;
     connect(local).catch(err => console.error("соединение закрыто", err.message))
       .finally(() => { busy = false; local.destroy(); });
-  }).listen(socketPath);
+  }).listen(socketPath, () => fs.chmodSync(socketPath, 0o660));
 }

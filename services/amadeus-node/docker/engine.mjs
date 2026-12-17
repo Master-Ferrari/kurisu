@@ -11,9 +11,9 @@ import { serveNode } from "../worker.mjs";
 
 export async function start(version, request) {
   // The owner keeps the original volume. Guest workspaces require a working sandbox.
-  // The node key and all Core connection settings live in the link container.
+  // The node key and all Core connection settings live with the link user.
   process.umask(0o077);
-  if (process.getuid() === 0 || process.cwd() !== "/repo") throw new Error("use the non-root Docker Compose engine service");
+  if (process.getuid() === 0 || process.cwd() !== fs.realpathSync("/repo")) throw new Error("use the non-root Docker Compose engine service");
   const selected = () => ["agy", "codex"].filter(name => fs.existsSync("/home/node/.enabled-" + name));
   while (!fs.existsSync("/channel/binding.json") || !selected().length) await delay(500);
   const { id, owner } = JSON.parse(fs.readFileSync("/channel/binding.json", "utf8"));
@@ -26,7 +26,7 @@ export async function start(version, request) {
   const userBase = "/workspaces";
   const ownerPath = userBase + "/" + owner;
   if (!fs.existsSync(ownerPath)) fs.symlinkSync("/repo", ownerPath);
-  if (fs.realpathSync(ownerPath) !== "/repo") throw new Error("invalid owner workspace");
+  if (fs.realpathSync(ownerPath) !== fs.realpathSync("/repo")) throw new Error("invalid owner workspace");
 
   // Docker hosts vary in their support for unprivileged namespaces. Probe the
   // actual mount layout before advertising guest support, even after a reboot.
@@ -34,12 +34,15 @@ export async function start(version, request) {
     if (process.env.AMADEUS_SANDBOX_EXEMPT_OWNERS) return false;
     const spec = buildSandboxSpawn({
       owner: ".probe", userBase, binPath: "/bin/sh",
-      binArgs: ["-ec", "test -w /repo && test ! -e /repo/.amadeus-binding && test ! -e /channel && test ! -e /workspaces"],
+      binArgs: ["-ec", "test -w /repo && test ! -e /repo/.amadeus-binding && test ! -e /channel && test ! -e /workspaces && test ! -e /identity && test ! -e /data"],
     });
     if (!spec.sandboxed) return false;
-    return spawnSync(spec.command, spec.args, { timeout: 5000 }).status === 0;
+    const result = spawnSync(spec.command, spec.args, { timeout: 5000, encoding: "utf8" });
+    if (result.status !== 0) console.warn("guest isolation probe failed:", result.error?.message || result.stderr.trim() || result.status);
+    return result.status === 0;
   }
   const shared = canShare();
+  if (!shared && process.env.AMADEUS_REQUIRE_GUESTS === "1") throw Error("guest isolation required");
   const sharedMarker = userBase + "/.isolated";
   if (shared) fs.writeFileSync(sharedMarker, "1");
   else if (fs.existsSync(sharedMarker)) throw new Error("restore bubblewrap isolation before starting this shared node");

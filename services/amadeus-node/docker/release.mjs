@@ -14,7 +14,7 @@ export function decode(bytes, publicKey = key) {
   const signer = createPublicKey({ key: Buffer.from(publicKey, "base64"), format: "der", type: "spki" });
   if (!verify(null, blob, signer, Buffer.from(signature, "base64"))) throw Error("invalid update signature");
   const pkg = JSON.parse(gunzipSync(blob, { maxOutputLength: 4 * limit }));
-  if (pkg.format !== 1 || !Number.isSafeInteger(pkg.version) || pkg.version < 1 ||
+  if (pkg.layout !== "unified" || pkg.format !== 1 || !Number.isSafeInteger(pkg.version) || pkg.version < 1 ||
       !/^[a-f0-9]{40}$/.test(pkg.commit)) throw Error("unsupported node release");
   for (const [name, source] of Object.entries(pkg.files)) {
     if (!/^amadeus-(node|chat-api)\/(?:[\w-]+\/)*[\w-]+\.m?js$/.test(name) ||

@@ -19,3 +19,4 @@
 !amadeus-node/docker/login.sh
 !amadeus-node/docker/bootstrap.mjs
 !amadeus-node/docker/release.mjs
+!amadeus-node/docker/supervise.sh

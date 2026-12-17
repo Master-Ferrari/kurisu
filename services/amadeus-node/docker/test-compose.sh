@@ -21,22 +21,28 @@ chmod 644 "$AMADEUS_PKI/core.crt"
 node test-pack.mjs
 cat > "$AMADEUS_PKI/test.yaml" <<EOF
 services:
-  link:
+  node:
     environment:
+      AMADEUS_REQUIRE_GUESTS: "1"
       NODE_EXTRA_CA_CERTS: /core.crt
     volumes:
       - "$AMADEUS_PKI/core.crt:/core.crt:ro"
       - "$AMADEUS_PKI/fixtures:/fixtures:ro"
       - "$AMADEUS_PKI/fixtures/release.mjs:/opt/amadeus/amadeus-node/docker/release.mjs:ro"
-  engine:
-    volumes:
-      - "$AMADEUS_PKI/fixtures/release.mjs:/opt/amadeus/amadeus-node/docker/release.mjs:ro"
+
 EOF
+if docker info --format '{{json .SecurityOptions}}' | grep -q apparmor; then
+  sudo apparmor_parser -r apparmor
+  export COMPOSE_FILE="$COMPOSE_FILE:compose.apparmor.yaml"
+fi
 docker compose config --quiet
-docker compose up -d --build --wait
-docker compose exec -T engine sh -ec '
+export AMADEUS_IMAGE=amadeus-tested:local
+docker build -f Dockerfile -t "$AMADEUS_IMAGE" ../..
+docker compose up -d --wait
+docker compose exec -T -u node node bwrap --unshare-pid --ro-bind / / --proc /proc -- /bin/true
+docker compose exec -T -u node node sh -ec '
   test "$(id -u)" != 0
-  test ! -e /identity/node.json
+  test ! -r /identity && test ! -w /channel
   test -w /repo && test -w "$HOME"
   test ! -e "$AMADEUS_AGY_BIN" && test ! -e "$AMADEUS_CODEX_BIN"
   bash /usr/local/bin/amadeus-login agy install
@@ -52,13 +58,15 @@ printf '3\n%s\n0\n' "$(cat "$AMADEUS_PKI/invitation")" | bash amadeus > "$AMADEU
 if grep -q 'node_' "$AMADEUS_PKI/menu"; then echo "invitation was echoed"; exit 1; fi
 cat "$AMADEUS_PKI/menu"
 grep -q 'nd2 в сети' "$AMADEUS_PKI/menu"
-docker compose exec -T engine test ! -e /identity/node.json
+docker compose exec -T -u node node test ! -r /identity/node.json
+docker compose exec -T -u link node test -s /identity/node.json
+docker compose exec -T -u node node test -f /workspaces/.isolated
 touch "$AMADEUS_PKI/paired"
 for i in {1..1200}; do [[ ! -e "$AMADEUS_PKI/ready" ]] || break; kill -0 "$core"; sleep 0.2; done
 test -f "$AMADEUS_PKI/ready"
-engine=$(docker compose ps -q engine)
+engine=$(docker compose ps -q node)
 before=$(docker inspect -f '{{.RestartCount}}' "$engine")
-docker compose exec -T engine node -e '
+docker compose exec -T -u node node node -e '
   const fs = require("node:fs");
   for (const p of fs.readdirSync("/proc")) {
     if (!(+p > 1) || +p === process.pid) continue;
