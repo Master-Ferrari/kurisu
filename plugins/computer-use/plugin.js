@@ -1,12 +1,49 @@
-// @amadeus isolated
-// @amadeus native
+// @amadeus permissions native mcp ui
+// @amadeus platforms windows
+
+// Same glyph order, font metrics and 16 ink levels as public/kas1.js.
+// Rasterizing here also supports FrameMono web fonts missing from Windows.
+const glyphs = ' .:coPO?@█|_\\/'
+function appearance(amadeus) {
+  const fm = amadeus.frame
+  const theme = amadeus.THEMES?.find(t => t.id === amadeus.state.themeId)
+  if (!fm || !theme?.kas1) return null
+  const { fontFamily, fontSize, cellWidth, cellHeight } = fm
+  const { rampStops, light } = theme.kas1
+  return { fontFamily, fontSize, cellWidth, cellHeight, rampStops, light, scale: window.devicePixelRatio || 1 }
+}
+
+function rasterize({fontFamily, fontSize, cellWidth, cellHeight, scale, rampStops, light}) {
+  const w = Math.round(cellWidth * scale), h = Math.round(cellHeight * scale)
+  const canvas = document.createElement('canvas')
+  canvas.width = glyphs.length * w
+  canvas.height = h
+  const ctx = canvas.getContext('2d')
+  ctx.font = `${fontSize * scale}px ${fontFamily}`
+  ctx.textBaseline = 'middle'
+  for (let i = 0; i < glyphs.length; i++) ctx.fillText(glyphs[i], i*w, h/2, w)
+  const rgba = ctx.getImageData(0,0,canvas.width,h).data
+  let alpha = ''
+  for (let i=3; i<rgba.length; i+=4) alpha += String.fromCharCode(rgba[i])
+  const stops = rampStops.map(hex => parseInt(hex.slice(1),16))
+  const colors = Array.from({length:16}, (_, i) => {
+    const t = i / 15 * (stops.length - 1)
+    const k = Math.min(stops.length - 2, Math.floor(t))
+    return [16,8,0].reduce((rgb,shift) => {
+      const a = (stops[k] >> shift) & 255, b = (stops[k+1] >> shift) & 255
+      return rgb | (Math.round(a + (b-a)*(t-k)) << shift)
+    },0)
+  })
+  return { w, h, atlas: btoa(alpha), colors, light: Boolean(light) }
+}
+
 export default async function (amadeus) {
   if (!amadeus.native.available) {
     await amadeus.showNotice('управление компьютером доступно в Amadeus для windows')
     return
   }
   const peer = await amadeus.native.connect()
-  if (await peer.call('ping', {}) !== 'computer-use/2') {
+  if (await peer.call('ping', {}) !== 'computer-use/3') {
     await peer.close()
     throw new Error('несовместимая версия программы computer-use')
   }
@@ -27,12 +64,23 @@ export default async function (amadeus) {
     registeredCount = count
   }
   await refresh()
-  // The isolated worker and timer live only while the plugin is enabled.
-  async function poll() {
-    try { await refresh() } catch (error) { console.warn(String(error)) }
-    setTimeout(poll, 10000)
+  let lastStyle = '', busy = false
+  async function syncStyle() {
+    if (busy) return
+    busy = true
+    try {
+      const style = appearance(amadeus)
+      const key = JSON.stringify(style)
+      if (!style || key === lastStyle) return
+      await document.fonts.load(`${style.fontSize}px ${style.fontFamily}`)
+      await peer.call('appearance', rasterize(style))
+      lastStyle = key
+    } catch (error) { console.warn(String(error)) }
+    finally { busy = false }
   }
-  setTimeout(poll, 10000)
+  await syncStyle()
+  amadeus.setInterval(syncStyle, 600)
+  amadeus.setInterval(() => refresh().catch(console.warn), 10000)
 }
 
 function createTools(peer, count) {

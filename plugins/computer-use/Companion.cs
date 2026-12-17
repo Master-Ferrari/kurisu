@@ -50,9 +50,11 @@ class Companion : Form {
     readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
     bool armed;
     readonly Desktop desktop;
+    readonly FlameOverlay overlay;
 
     Companion() {
-        desktop = new Desktop(session);
+        overlay = new FlameOverlay(session,this);
+        desktop = new Desktop(session,overlay);
         Font = new Font("Segoe UI", 10);
         AutoSize = true;
         AutoSizeMode = AutoSizeMode.GrowAndShrink;
@@ -104,6 +106,7 @@ class Companion : Form {
     }
     void Halt() {
         session.Stop();
+        overlay.Clear();
         if (armed) UnregisterHotKey(Handle, 1);
         armed = false;
         Display();
@@ -121,6 +124,7 @@ class Companion : Form {
     }
     protected override void OnFormClosing(FormClosingEventArgs e) {
         Halt();
+        overlay.Dispose();
         base.OnFormClosing(e);
     }
 
@@ -133,7 +137,11 @@ class Companion : Form {
     object Call(Request r) {
         if (r.v != 1) throw new Exception("неподдерживаемая версия");
         switch (r.method) {
-            case "ping": return "computer-use/2";
+            case "ping": return "computer-use/3";
+            case "appearance":
+                var style = new FlameStyle(r.@params);
+                Invoke(new Action(() => overlay.SetStyle(style)));
+                return true;
             case "display_count": return global::Layout.Current().Areas.Length;
             case "stop": Invoke(new Action(Halt)); return "доступ закрыт";
             case "status": return new { mode = new [] {"off", "view", "control"}[session.Mode],
