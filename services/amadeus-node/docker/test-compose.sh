@@ -56,6 +56,21 @@ docker compose exec -T engine test ! -e /identity/node.json
 touch "$AMADEUS_PKI/paired"
 for i in {1..1200}; do [[ ! -e "$AMADEUS_PKI/ready" ]] || break; kill -0 "$core"; sleep 0.2; done
 test -f "$AMADEUS_PKI/ready"
-docker compose exec -T engine node -e 'const fs=require("fs"); for(const p of fs.readdirSync("/proc")) if(+p>1 && +p!==process.pid && fs.readFileSync("/proc/"+p+"/comm","utf8").trim()==="node") { process.kill(+p,"SIGKILL"); break; }' || true
+engine=$(docker compose ps -q engine)
+before=$(docker inspect -f '{{.RestartCount}}' "$engine")
+docker compose exec -T engine node -e '
+  const fs = require("node:fs");
+  for (const p of fs.readdirSync("/proc")) {
+    if (!(+p > 1) || +p === process.pid) continue;
+    const argv = fs.readFileSync("/proc/" + p + "/cmdline", "utf8").split("\0");
+    if (argv[1] === "/opt/amadeus/amadeus-node/docker/bootstrap.mjs" && argv[2] === "engine") {
+      console.log("crashing engine", p);
+      process.kill(+p, "SIGKILL");
+      process.exit(0);
+    }
+  }
+  throw Error("engine process not found");
+' || test "$?" = 137
 wait "$core"
+test "$(docker inspect -f '{{.RestartCount}}' "$engine")" -gt "$before"
 core=
