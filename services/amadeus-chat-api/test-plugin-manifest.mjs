@@ -10,10 +10,13 @@ import {
   checkPluginRequirements,
   detectClientEnv,
   needsReapproval,
+  orderByDependencies,
   parsePluginManifest,
+  resolvePluginDependencyGraph,
   validatePluginIcon,
   validatePluginManifest,
 } from "./public/modules/plugin-manifest.js";
+import { textWidth } from "./public/framemono/grid.js";
 import { pluginInstallOverlay, requestPluginInstall } from "./public/modules/plugin-access.js";
 import { pluginServices } from "./public/modules/plugin-services.js";
 import { createPluginRuntime } from "./public/modules/plugin-runtime.js";
@@ -367,4 +370,328 @@ test("native binaries upload via MCP without SSH, promote on publish, and instal
   assert.equal(item.id, "my-native");
   assert.equal(item.icon, TINY_PNG_DATA_URL);
   assert.equal(item.manifest.nativeBinaries["windows-amd64"].sha256, binHash);
+});
+
+test("resolvePluginDependencyGraph resolves diamond chains, skips active deps, and rejects missing/cyclic/conflicting/incompatible deps", () => {
+  const mk = (id, directives) => ({
+    id,
+    name: id,
+    action: "install",
+    manifest: parsePluginManifest(directives.join("\n") + "\nexport default () => {};", { id }),
+  });
+
+  // Diamond: app -> [mod-a, mod-b], mod-a -> core, mod-b -> core
+  const catalog = new Map([
+    ["core", mk("core", ["// @amadeus isolated", "// @amadeus permissions db.local"])],
+    ["mod-a", mk("mod-a", ["// @amadeus isolated", "// @amadeus permissions mcp", "// @amadeus requires core"])],
+    ["mod-b", mk("mod-b", ["// @amadeus isolated", "// @amadeus permissions limits", "// @amadeus requires core"])],
+    ["app", mk("app", ["// @amadeus permissions files.read", "// @amadeus requires mod-a mod-b"])],
+  ]);
+
+  const webEnv = detectClientEnv({ platform: "web", win: {}, nav: { userAgent: "Mozilla/5.0" } });
+  const diamond = resolvePluginDependencyGraph("app", {
+    getPlugin: id => catalog.get(id) || null,
+    env: webEnv,
+  });
+  assert.equal(diamond.ok, true);
+  assert.deepEqual(diamond.order.map(p => p.id), ["core", "mod-a", "mod-b", "app"]);
+  assert.deepEqual(diamond.dependencies.map(p => p.id), ["core", "mod-a", "mod-b"]);
+
+  // Already-enabled dependency is skipped from install plan and recorded in satisfied
+  const withCoreActive = resolvePluginDependencyGraph("app", {
+    getPlugin: id => catalog.get(id) || null,
+    env: { ...webEnv, installedIds: new Set(["core"]), enabledIds: new Set(["core"]) },
+  });
+  assert.equal(withCoreActive.ok, true);
+  assert.deepEqual(withCoreActive.order.map(p => p.id), ["mod-a", "mod-b", "app"]);
+  assert.deepEqual(withCoreActive.satisfied, ["core"]);
+
+  // Cycle detection: cyc-a -> cyc-b -> cyc-a
+  const cyclicCatalog = new Map([
+    ["cyc-a", mk("cyc-a", ["// @amadeus isolated", "// @amadeus permissions none", "// @amadeus requires cyc-b"])],
+    ["cyc-b", mk("cyc-b", ["// @amadeus isolated", "// @amadeus permissions none", "// @amadeus requires cyc-a"])],
+  ]);
+  const cyclic = resolvePluginDependencyGraph("cyc-a", {
+    getPlugin: id => cyclicCatalog.get(id) || null,
+    env: webEnv,
+  });
+  assert.equal(cyclic.ok, false);
+  assert.equal(cyclic.cycles.length, 1);
+  assert.ok(cyclic.reasons.some(r => /циклическая зависимость/.test(r)));
+
+  // Missing transitive dependency: top -> mid -> ghost
+  const missingCatalog = new Map([
+    ["top", mk("top", ["// @amadeus isolated", "// @amadeus permissions none", "// @amadeus requires mid"])],
+    ["mid", mk("mid", ["// @amadeus isolated", "// @amadeus permissions none", "// @amadeus requires ghost"])],
+  ]);
+  const missing = resolvePluginDependencyGraph("top", {
+    getPlugin: id => missingCatalog.get(id) || null,
+    env: webEnv,
+  });
+  assert.equal(missing.ok, false);
+  assert.deepEqual(missing.missing, [{ id: "ghost", requiredBy: "mid" }]);
+  assert.ok(missing.reasons.some(r => /ghost/.test(r) && /mid/.test(r)));
+
+  // Platform incompatibility on transitive dependency blocks the whole chain
+  const winOnlyCatalog = new Map([
+    ["web-ui", mk("web-ui", ["// @amadeus isolated", "// @amadeus permissions none", "// @amadeus requires win-core"])],
+    ["win-core", mk("win-core", ["// @amadeus isolated", "// @amadeus permissions none", "// @amadeus platforms windows"])],
+  ]);
+  const platBlocked = resolvePluginDependencyGraph("web-ui", {
+    getPlugin: id => winOnlyCatalog.get(id) || null,
+    env: webEnv,
+  });
+  assert.equal(platBlocked.ok, false);
+  assert.ok(platBlocked.reasons.some(r => /win-core/.test(r) && /windows/.test(r)));
+
+  // Sibling conflict inside the same install chain blocks installation
+  const conflictCatalog = new Map([
+    ["bundle-x", mk("bundle-x", ["// @amadeus isolated", "// @amadeus permissions none", "// @amadeus requires left right"])],
+    ["left", mk("left", ["// @amadeus isolated", "// @amadeus permissions none", "// @amadeus conflicts right"])],
+    ["right", mk("right", ["// @amadeus isolated", "// @amadeus permissions none"])],
+  ]);
+  const conflicted = resolvePluginDependencyGraph("bundle-x", {
+    getPlugin: id => conflictCatalog.get(id) || null,
+    env: webEnv,
+  });
+  assert.equal(conflicted.ok, false);
+  assert.ok(conflicted.reasons.some(r => /несовместим/.test(r) && /right/.test(r)));
+
+  // orderByDependencies sorts arbitrary order into topological order
+  const ordered = orderByDependencies([catalog.get("app"), catalog.get("mod-b"), catalog.get("core"), catalog.get("mod-a")]);
+  assert.deepEqual(ordered.map(p => p.id), ["core", "mod-a", "mod-b", "app"]);
+});
+
+test("pluginInstallOverlay renders multi-plugin dependency form with permissions and single (установить с зависимостями) button", async () => {
+  const coreManifest = parsePluginManifest(
+    "// @amadeus isolated\n// @amadeus permissions db.local mcp\nexport default () => {};",
+    { id: "audio-core" }
+  );
+  const uiManifest = parsePluginManifest(
+    "// @amadeus permissions ui files.read\n// @amadeus requires audio-core\nexport default () => {};",
+    { id: "radio-ui" }
+  );
+  const plan = [
+    { id: "audio-core", name: "ядро звука", action: "install", isTarget: false, manifest: coreManifest },
+    { id: "radio-ui", name: "радио", action: "install", isTarget: true, manifest: uiManifest },
+  ];
+
+  for (const cols of [34, 44, 64, 80]) {
+    const state = { cols, rows: 26, modal: null };
+    const p = requestPluginInstall(state, () => {}, {
+      id: "radio-ui",
+      name: "радио",
+      authorName: "@amamanka",
+      mode: "install",
+      manifest: uiManifest,
+      requirements: { ok: true, checks: [], reasons: [] },
+      hasDependencies: true,
+      plan,
+    });
+    const overlay = pluginInstallOverlay(state, state.modal);
+    const yesBtn = overlay.items.find(i => i.id === "inst-yes");
+    const noBtn = overlay.items.find(i => i.id === "inst-no");
+    assert.equal(yesBtn.disabled, false);
+    if (cols >= 44) {
+      assert.equal(yesBtn.text, "[установить с зависимостями]");
+      assert.equal(noBtn.text, "[отмена]");
+    }
+    assert.ok(noBtn.x >= 2 && yesBtn.x + textWidth(yesBtn.text) <= overlay.width - 1, `footer fits at cols=${cols}`);
+    assert.ok(noBtn.x + textWidth(noBtn.text) < yesBtn.x, `footer buttons do not overlap at cols=${cols}`);
+
+    const scrollItems = overlay.items.find(i => i.id === "inst-scroll").items;
+    const allText = scrollItems.filter(i => i.type === "text").map(i => i.text).join(" ");
+    assert.match(allText, /ядро звука/);
+    assert.match(allText, /радио/);
+    assert.match(allText, /SQLite/);
+    assert.match(allText, /инструменты мсп/);
+    assert.match(allText, /полный доступ к интерфейсу/);
+    assert.match(allText, /читать файлы/);
+
+    yesBtn.onActivate();
+    assert.equal(await p, true);
+  }
+});
+
+test("pluginRuntime resolves transitive dependency chains on install, enable, teardown, and boot with a single confirmation modal", async () => {
+  const store = new Map();
+  const prevStorage = globalThis.localStorage;
+  globalThis.localStorage = {
+    getItem: k => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: k => store.delete(k),
+  };
+
+  const events = [];
+  globalThis.__depChainLog = tag => events.push(tag);
+
+  const bundles = {
+    "dep-core": {
+      id: "dep-core",
+      name: "ядро",
+      description: "базовое ядро",
+      authorName: "@me",
+      sha256: "1".repeat(64),
+      updatedAt: 1000,
+      code: [
+        "// @amadeus permissions ui limits",
+        "export default function () {",
+        "  globalThis.__depChainLog('start:core');",
+        "  return () => globalThis.__depChainLog('stop:core');",
+        "}",
+      ].join("\n"),
+    },
+    "dep-mid": {
+      id: "dep-mid",
+      name: "движок",
+      description: "промежуточный модуль",
+      authorName: "@me",
+      sha256: "2".repeat(64),
+      updatedAt: 1000,
+      code: [
+        "// @amadeus permissions ui mcp",
+        "// @amadeus requires dep-core",
+        "export default function () {",
+        "  globalThis.__depChainLog('start:mid');",
+        "  return () => globalThis.__depChainLog('stop:mid');",
+        "}",
+      ].join("\n"),
+    },
+    "dep-top": {
+      id: "dep-top",
+      name: "оболочка",
+      description: "верхний плагин",
+      authorName: "@me",
+      sha256: "3".repeat(64),
+      updatedAt: 1000,
+      code: [
+        "// @amadeus permissions ui files.read",
+        "// @amadeus requires dep-mid",
+        "export default function () {",
+        "  globalThis.__depChainLog('start:top');",
+        "  return () => globalThis.__depChainLog('stop:top');",
+        "}",
+      ].join("\n"),
+    },
+    "dep-broken": {
+      id: "dep-broken",
+      name: "сломанный",
+      description: "ссылается на отсутствующий плагин",
+      authorName: "@me",
+      sha256: "4".repeat(64),
+      updatedAt: 1000,
+      code: [
+        "// @amadeus permissions ui",
+        "// @amadeus requires nonexistent-plugin",
+        "export default function () {}",
+      ].join("\n"),
+    },
+  };
+
+  const catalogList = Object.values(bundles).map(({ code, ...meta }) => ({
+    ...meta,
+    manifest: parsePluginManifest(code, { id: meta.id }),
+  }));
+
+  try {
+    const modalSpecs = [];
+    const notices = [];
+    let modalAnswer = false;
+
+    const makeRuntime = () =>
+      createPluginRuntime({
+        api: async url => {
+          if (url === "/app/api/plugins") return { plugins: catalogList, drafts: [] };
+          const m = /\/app\/api\/plugins\/bundle\?id=([^&]+)/.exec(url);
+          if (m) {
+            const id = decodeURIComponent(m[1]);
+            if (bundles[id]) return { plugin: bundles[id] };
+            throw Object.assign(new Error("плагин не найден"), { status: 404 });
+          }
+          throw new Error("unexpected url: " + url);
+        },
+        draw: () => {},
+        showNotice: msg => notices.push(msg),
+        getHostContext: () => ({}),
+        getClientEnv: () => ({ platform: "web" }),
+        requestPluginInstall: async spec => {
+          modalSpecs.push(spec);
+          return modalAnswer;
+        },
+      });
+
+    const rt = makeRuntime();
+    await rt.refreshCatalog();
+
+    // Before installation, dep-top is compatible because dep-mid & dep-core exist in catalog,
+    // while dep-broken is marked incompatible because nonexistent-plugin is missing.
+    const unifiedBefore = rt.getUnifiedList();
+    assert.equal(unifiedBefore.find(r => r.id === "dep-top")?.compatibility?.ok, true);
+    assert.equal(unifiedBefore.find(r => r.id === "dep-broken")?.compatibility?.ok, false);
+
+    // 1. Cancelling the unified modal installs nothing
+    modalAnswer = false;
+    assert.equal(await rt.installFromCatalog("dep-top"), false);
+    assert.equal(modalSpecs.length, 1);
+    assert.equal(modalSpecs[0].hasDependencies, true);
+    assert.deepEqual(modalSpecs[0].plan.map(p => p.id), ["dep-core", "dep-mid", "dep-top"]);
+    assert.deepEqual(events, []);
+
+    // 2. Accepting the unified modal installs the full chain in topological order with ONE modal
+    modalSpecs.length = 0;
+    modalAnswer = true;
+    assert.equal(await rt.installFromCatalog("dep-top"), true);
+    assert.equal(modalSpecs.length, 1);
+    assert.deepEqual(modalSpecs[0].plan.map(p => ({ id: p.id, action: p.action })), [
+      { id: "dep-core", action: "install" },
+      { id: "dep-mid", action: "install" },
+      { id: "dep-top", action: "install" },
+    ]);
+    assert.deepEqual(events, ["start:core", "start:mid", "start:top"]);
+    assert.ok(notices.some(n => /установлен с зависимостями/.test(n)));
+
+    // 3. Disabling dep-core transitively tears down BOTH dep-mid AND dep-top
+    events.length = 0;
+    assert.equal(await rt.setEnabled("dep-core", false), true);
+    assert.deepEqual(events, ["stop:core", "stop:mid", "stop:top"]);
+    const afterDisable = rt.getUnifiedList();
+    assert.equal(afterDisable.find(r => r.id === "dep-core")?.enabled, false);
+    assert.equal(afterDisable.find(r => r.id === "dep-mid")?.enabled, false);
+    assert.equal(afterDisable.find(r => r.id === "dep-top")?.enabled, false);
+
+    // 4. Re-enabling dep-top resolves dep-core and dep-mid as 'enable' in one modal and starts all three in order
+    modalSpecs.length = 0;
+    events.length = 0;
+    assert.equal(await rt.setEnabled("dep-top", true), true);
+    assert.equal(modalSpecs.length, 1);
+    assert.equal(modalSpecs[0].hasDependencies, true);
+    assert.deepEqual(modalSpecs[0].plan.map(p => ({ id: p.id, action: p.action })), [
+      { id: "dep-core", action: "enable" },
+      { id: "dep-mid", action: "enable" },
+      { id: "dep-top", action: "enable" },
+    ]);
+    assert.deepEqual(events, ["start:core", "start:mid", "start:top"]);
+
+    // 5. Installing a plugin with a missing dependency shows blocked modal and refuses to install
+    modalSpecs.length = 0;
+    assert.equal(await rt.installFromCatalog("dep-broken"), false);
+    assert.equal(modalSpecs.length, 1);
+    assert.equal(modalSpecs[0].requirements.ok, false);
+    assert.ok(modalSpecs[0].requirements.reasons.some(r => /nonexistent-plugin/.test(r)));
+
+    // 6. bootFromLocalDevice starts enabled plugins in topological order even if index is reversed
+    const rawIdx = JSON.parse(store.get("amadeus.devicePlugins.v2"));
+    store.set("amadeus.devicePlugins.v2", JSON.stringify([...rawIdx].reverse()));
+    events.length = 0;
+    rt.stopAll();
+    events.length = 0;
+    const rt2 = makeRuntime();
+    rt2.bootFromLocalDevice();
+    await new Promise(resolve => setTimeout(resolve, 150));
+    assert.deepEqual(events, ["start:core", "start:mid", "start:top"]);
+    rt2.stopAll();
+  } finally {
+    delete globalThis.__depChainLog;
+    globalThis.localStorage = prevStorage;
+  }
 });

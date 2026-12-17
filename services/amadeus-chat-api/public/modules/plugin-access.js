@@ -1,6 +1,6 @@
 import { fitText, textWidth, wrapWords } from '../framemono/grid.js';
 import { PALETTE } from './constants.js';
-import { PLUGIN_PERMISSIONS } from './plugin-manifest.js?v=llm1';
+import { PLUGIN_PERMISSIONS } from './plugin-manifest.js?v=deps1';
 import { pluginThumbnail } from './plugin-thumbnails.js?v=manifest1';
 
 function layoutFooterButtons(width, cancelTxt, okTxt) {
@@ -56,6 +56,30 @@ function sectionHeading(title, width) {
   return prefix + '─'.repeat(fill);
 }
 
+function formatPlanSummary(plan) {
+  let installCount = 0;
+  let updateCount = 0;
+  let enableCount = 0;
+  for (const step of plan) {
+    if (step?.action === 'enable') enableCount++;
+    else if (step?.action === 'update') updateCount++;
+    else installCount++;
+  }
+  const parts = [];
+  if (installCount) parts.push(`установить: ${installCount}`);
+  if (updateCount) parts.push(`обновить: ${updateCount}`);
+  if (enableCount) parts.push(`включить: ${enableCount}`);
+  return parts.length > 1
+    ? parts.join(' · ')
+    : `плагинов в цепочке: ${plan.length}`;
+}
+
+function planActionLabel(action) {
+  if (action === 'enable') return 'включить';
+  if (action === 'update') return 'обновить';
+  return 'установить';
+}
+
 export function pluginInstallOverlay(state, modal) {
   const {
     id = '',
@@ -71,12 +95,24 @@ export function pluginInstallOverlay(state, modal) {
     finish,
   } = modal;
 
+  const plan = Array.isArray(modal.plan) ? modal.plan : [];
+  const hasDependencies = Boolean(
+    modal.hasDependencies ||
+      plan.length > 1 ||
+      (Array.isArray(modal.missingDependencies) && modal.missingDependencies.length > 0) ||
+      (Array.isArray(modal.dependencyCycles) && modal.dependencyCycles.length > 0)
+  );
+  const showMultiPlan = plan.length > 1;
+  const anyNativeMissing = showMultiPlan
+    ? plan.some(p => Boolean(p?.nativeMissing))
+    : Boolean(nativeMissing);
+
   const width = Math.max(30, Math.min(state.cols - 2, 72));
   const innerW = Math.max(16, width - 6);
   const scrollItems = [];
   let y = 0;
 
-  const pushWrapped = (key, text, color, x = 2, w = innerW) => {
+  const pushWrapped = (key, text, color, x = 2, w = innerW, extra = null) => {
     const lines = wrapWords(text, Math.max(8, w));
     lines.forEach((line, i) => {
       scrollItems.push({
@@ -87,9 +123,71 @@ export function pluginInstallOverlay(state, modal) {
         width: Math.max(8, w),
         text: line,
         color,
+        ...(extra || {}),
       });
     });
   };
+
+  const renderPermissionsList = (
+    itemManifest,
+    {
+      keyPrefix = 'perm',
+      itemMode = mode,
+      itemAdded = addedPermissions,
+      itemNativeBinary = nativeBinary,
+      x = 2,
+      w = innerW,
+    } = {}
+  ) => {
+    if (itemManifest?.legacy) {
+      pushWrapped(
+        `${keyPrefix}-legacy`,
+        'старый формат без явного манифеста · права определены по коду',
+        PALETTE.muted,
+        x,
+        w
+      );
+    }
+    const permissions = Array.isArray(itemManifest?.permissions) ? itemManifest.permissions : [];
+    const addedSet = new Set(Array.isArray(itemAdded) ? itemAdded : []);
+    if (!permissions.length) {
+      pushWrapped(`${keyPrefix}-none`, 'без дополнительных разрешений', PALETTE.muted, x, w);
+      return;
+    }
+    for (let i = 0; i < permissions.length; i++) {
+      const pid = permissions[i];
+      const info = PLUGIN_PERMISSIONS[pid] || { label: pid, level: 'normal' };
+      const prefix = info.level === 'danger' ? '! ' : info.level === 'warn' ? '! ' : '· ';
+      const suffix = itemMode === 'update' && addedSet.has(pid) ? ' · новое' : '';
+      const color = info.level === 'danger'
+        ? PALETTE.negative
+        : info.level === 'warn'
+          ? (PALETTE.amber || PALETTE.foreground)
+          : PALETTE.foreground;
+      pushWrapped(`${keyPrefix}-${i}`, prefix + info.label + suffix, color, x, w);
+      if (pid === 'native' && itemNativeBinary?.sha256) {
+        const shortHash = itemNativeBinary.sha256.slice(0, 16) + '…';
+        pushWrapped(
+          `${keyPrefix}-native-hash`,
+          `  сборка ${itemNativeBinary.target || ''} · sha256 ${shortHash}`,
+          PALETTE.muted,
+          x,
+          w
+        );
+      }
+    }
+  };
+
+  const summaryText = showMultiPlan
+    ? formatPlanSummary(plan)
+    : manifest.isolated
+      ? 'режим: песочница'
+      : 'режим: полный доступ к интерфейсу';
+  const summaryColor = showMultiPlan
+    ? PALETTE.foreground
+    : manifest.isolated
+      ? PALETTE.muted
+      : PALETTE.negative;
 
   const showIcon = innerW >= 34;
   if (showIcon) {
@@ -128,36 +226,34 @@ export function pluginInstallOverlay(state, modal) {
       text: fitText(metaText, tw, true),
       color: PALETTE.muted,
     });
-    const modeText = manifest.isolated ? 'режим: песочница' : 'режим: полный доступ к интерфейсу';
     scrollItems.push({
       id: 'inst-mode',
       type: 'text',
       x: tx,
       y: 2,
       width: tw,
-      text: fitText(modeText, tw, true),
-      color: manifest.isolated ? PALETTE.muted : PALETTE.negative,
+      text: fitText(summaryText, tw, true),
+      color: summaryColor,
     });
     y = iconH + 1;
   } else {
-    pushWrapped('name', name, PALETTE.foreground);
+    pushWrapped('name', name, PALETTE.foreground, 2, innerW, { bold: true });
     pushWrapped('meta', authorName ? `${id} · ${authorName}` : id, PALETTE.muted);
-    pushWrapped(
-      'mode',
-      manifest.isolated ? 'режим: песочница' : 'режим: полный доступ к интерфейсу',
-      manifest.isolated ? PALETTE.muted : PALETTE.negative
-    );
+    pushWrapped('mode', summaryText, summaryColor);
     y++;
   }
 
-  const reqChecks = Array.isArray(requirements?.checks) ? [...requirements.checks] : [];
-  if (manifest.requiresNative && nativeMissing) {
-    reqChecks.push({
+  const rawChecks = Array.isArray(requirements?.checks) ? [...requirements.checks] : [];
+  if (!showMultiPlan && manifest.requiresNative && nativeMissing && !rawChecks.some(c => c.kind === 'native-binary')) {
+    rawChecks.push({
       kind: 'native-binary',
       ok: false,
       label: 'нет сборки нативной программы для этого компьютера',
     });
   }
+  const reqChecks = showMultiPlan
+    ? rawChecks.filter(ch => !(ch.kind === 'requires' && ch.ok && /будет (?:установлен|включён)/.test(ch.label || '')))
+    : rawChecks;
 
   if (reqChecks.length) {
     scrollItems.push({
@@ -180,60 +276,113 @@ export function pluginInstallOverlay(state, modal) {
     y++;
   }
 
-  scrollItems.push({
-    id: 'inst-perm-hdr',
-    type: 'text',
-    x: 2,
-    y: y++,
-    width: innerW,
-    text: fitText(sectionHeading('разрешения', innerW), innerW, false),
-    color: PALETTE.muted,
-  });
-
-  if (manifest.legacy) {
-    pushWrapped('legacy', 'старый формат без явного манифеста · права определены по коду', PALETTE.muted);
-  }
-
-  const permissions = Array.isArray(manifest.permissions) ? manifest.permissions : [];
-  const addedSet = new Set(Array.isArray(addedPermissions) ? addedPermissions : []);
-  if (!permissions.length) {
-    pushWrapped('no-perms', 'без дополнительных разрешений', PALETTE.muted);
-  } else {
-    for (let i = 0; i < permissions.length; i++) {
-      const pid = permissions[i];
-      const info = PLUGIN_PERMISSIONS[pid] || { label: pid, level: 'normal' };
-      const prefix = info.level === 'danger' ? '! ' : info.level === 'warn' ? '! ' : '· ';
-      const suffix = mode === 'update' && addedSet.has(pid) ? ' · новое' : '';
-      const color = info.level === 'danger'
-        ? PALETTE.negative
-        : info.level === 'warn'
-          ? (PALETTE.amber || PALETTE.foreground)
-          : PALETTE.foreground;
-      pushWrapped('perm-' + i, prefix + info.label + suffix, color);
-      if (pid === 'native' && nativeBinary?.sha256) {
-        const shortHash = nativeBinary.sha256.slice(0, 16) + '…';
-        pushWrapped('native-hash', `  сборка ${nativeBinary.target || ''} · sha256 ${shortHash}`, PALETTE.muted);
+  if (showMultiPlan) {
+    scrollItems.push({
+      id: 'inst-perm-hdr',
+      type: 'text',
+      x: 2,
+      y: y++,
+      width: innerW,
+      text: fitText(sectionHeading(`плагины и разрешения · ${plan.length}`, innerW), innerW, false),
+      color: PALETTE.muted,
+    });
+    const indentX = innerW >= 24 ? 4 : 2;
+    const indentW = Math.max(8, innerW - (indentX - 2));
+    for (let idx = 0; idx < plan.length; idx++) {
+      const step = plan[idx] || {};
+      const stepManifest = step.manifest || {};
+      const stepId = step.id || '';
+      const stepName = step.name || stepId;
+      const actionTxt = planActionLabel(step.action);
+      const roleSuffix = step.isTarget ? '' : ' · зависимость';
+      const stepHeader = `${idx + 1}. ${stepName} · ${stepId} · ${actionTxt}${roleSuffix}`;
+      pushWrapped(`plan-${idx}-hdr`, stepHeader, PALETTE.foreground, 2, innerW, { bold: true });
+      pushWrapped(
+        `plan-${idx}-mode`,
+        stepManifest.isolated ? 'режим: песочница' : 'режим: полный доступ к интерфейсу',
+        stepManifest.isolated ? PALETTE.muted : PALETTE.negative,
+        indentX,
+        indentW
+      );
+      if (Array.isArray(stepManifest.requires) && stepManifest.requires.length) {
+        pushWrapped(
+          `plan-${idx}-deps`,
+          `зависит от: ${stepManifest.requires.join(', ')}`,
+          PALETTE.muted,
+          indentX,
+          indentW
+        );
       }
+      renderPermissionsList(stepManifest, {
+        keyPrefix: `plan-${idx}-perm`,
+        itemMode: step.action === 'update' ? 'update' : 'install',
+        itemAdded: step.addedPermissions || [],
+        itemNativeBinary: step.nativeBinary || null,
+        x: indentX,
+        w: indentW,
+      });
+      if (idx < plan.length - 1) y++;
     }
+  } else {
+    scrollItems.push({
+      id: 'inst-perm-hdr',
+      type: 'text',
+      x: 2,
+      y: y++,
+      width: innerW,
+      text: fitText(sectionHeading('разрешения', innerW), innerW, false),
+      color: PALETTE.muted,
+    });
+    renderPermissionsList(manifest, {
+      keyPrefix: 'perm',
+      itemMode: mode,
+      itemAdded: addedPermissions,
+      itemNativeBinary: nativeBinary,
+      x: 2,
+      w: innerW,
+    });
   }
 
-  const canConfirm = Boolean(requirements?.ok) && !nativeMissing;
+  const canConfirm = Boolean(requirements?.ok) && !anyNativeMissing;
   if (!canConfirm) {
     y++;
     pushWrapped('blocked', 'установка недоступна · не выполнены требования', PALETTE.negative);
   }
 
-  const title = mode === 'update'
-    ? 'обновление плагина'
-    : mode === 'review'
-      ? 'разрешения плагина'
-      : 'установка плагина';
-  const okTxt = mode === 'update'
-    ? '[обновить]'
-    : mode === 'review'
-      ? '[подтвердить]'
-      : '[установить]';
-  const cancelTxt = '[отмена]';
+  const title = hasDependencies
+    ? width >= 34
+      ? mode === 'update'
+        ? 'обновление с зависимостями'
+        : 'установка с зависимостями'
+      : mode === 'update'
+        ? 'обновление'
+        : 'установка'
+    : mode === 'update'
+      ? 'обновление плагина'
+      : mode === 'review'
+        ? 'разрешения плагина'
+        : 'установка плагина';
+
+  let okTxt;
+  let cancelTxt = '[отмена]';
+  if (hasDependencies) {
+    if (width >= 42) {
+      okTxt = '[установить с зависимостями]';
+    } else if (width >= 36) {
+      cancelTxt = '[×]';
+      okTxt = '[установить с зависимостями]';
+    } else {
+      cancelTxt = '[×]';
+      okTxt = '[установить]';
+    }
+  } else {
+    okTxt = mode === 'update'
+      ? '[обновить]'
+      : mode === 'review'
+        ? '[подтвердить]'
+        : '[установить]';
+  }
+
   const height = Math.max(9, Math.min(state.rows - 2, y + 4));
   const { cancelX, dotX, dotTxt, dotW, okX } = layoutFooterButtons(width, cancelTxt, okTxt);
 

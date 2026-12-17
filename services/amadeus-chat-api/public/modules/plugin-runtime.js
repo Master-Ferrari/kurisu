@@ -11,9 +11,11 @@ import {
   detectClientEnv,
   matchNativeBinaryForPlatform,
   needsReapproval,
+  orderByDependencies,
   parsePluginManifest,
+  resolvePluginDependencyGraph,
   serializeManifestMeta,
-} from './plugin-manifest.js?v=llm1';
+} from './plugin-manifest.js?v=deps1';
 
 const INDEX_STORAGE_KEY = 'amadeus.devicePlugins.v2';
 const CODE_FALLBACK_PREFIX = 'amadeus.devicePluginCode.v2.';
@@ -330,51 +332,196 @@ export function createPluginRuntime(host) {
     return { binaries: binaries || {}, loaded };
   }
 
-  async function confirmInstallIfNeeded({
-    id,
-    name,
-    authorName,
-    icon,
-    manifest,
-    mode = 'install',
-    prevApproved = null,
-    source = 'auto',
-    interactive = true,
-  }) {
-    const env = buildClientEnv({ excludeId: id });
-    const requirements = checkPluginRequirements(manifest, env);
-    let nativeBinary = null;
-    let nativeMissing = false;
-    if (manifest.requiresNative && env.hasDesktopBridge) {
-      const info = await fetchNativeInfo(id, source, manifest);
-      nativeBinary = matchNativeBinaryForPlatform(info.binaries, env.platform, env.arch);
-      if (info.loaded && !nativeBinary) nativeMissing = true;
+  function getActiveManifests(excludeId = '') {
+    const map = new Map();
+    for (const [pid, rec] of active) {
+      if (pid === excludeId || !rec?.ready || !rec.manifest) continue;
+      map.set(pid, rec.manifest);
     }
-    const reapproval = needsReapproval(prevApproved, manifest, nativeBinary?.sha256 || '');
-    const needsModal = mode === 'install' || !requirements.ok || nativeMissing || reapproval.needed;
+    return map;
+  }
+
+  async function fetchPluginBundle(pluginId, { source = 'auto' } = {}) {
+    const id = String(pluginId || '').trim().toLowerCase();
+    const prev = installed.get(id);
+    const hasCatalog = state.catalog.some((c) => c?.id === id);
+    const hasDraft = state.drafts.some((d) => d?.id === id);
+    const useDraft =
+      source === 'draft' ||
+      (source !== 'catalog' && hasDraft && (!hasCatalog || Boolean(prev?.localDraft)));
+    const bundleUrl = useDraft
+      ? `/app/api/plugins/bundle?id=${encodeURIComponent(id)}&source=draft`
+      : `/app/api/plugins/bundle?id=${encodeURIComponent(id)}`;
+    const res = await host.api(bundleUrl);
+    if (!res?.plugin?.code) throw new Error('модуль не найден');
+    const parsedManifest = parsePluginManifest(res.plugin.code, {
+      id,
+      icon: res.plugin.icon !== undefined ? res.plugin.icon : res.plugin.manifest?.icon,
+      nativeBinaries: res.plugin.manifest?.nativeBinaries,
+    });
+    const manifest = serializeManifestMeta(parsedManifest);
+    return {
+      id,
+      bundle: res.plugin,
+      manifest,
+      useDraft,
+      nativeSource: useDraft ? 'local' : 'catalog',
+    };
+  }
+
+  async function prepareDependencyPlan(targetEntry, { env, fetchRemote = true } = {}) {
+    const cleanTargetId = String(targetEntry.id || '').trim().toLowerCase();
+    const resolvedMap = new Map();
+    resolvedMap.set(cleanTargetId, { ...targetEntry, id: cleanTargetId });
+
+    const queued = new Set([cleanTargetId]);
+    const queue = [cleanTargetId];
+
+    while (queue.length) {
+      const curId = queue.shift();
+      const cur = resolvedMap.get(curId);
+      const reqs = Array.isArray(cur?.manifest?.requires) ? cur.manifest.requires : [];
+      for (const rawDepId of reqs) {
+        const depId = String(rawDepId || '').trim().toLowerCase();
+        if (!depId || queued.has(depId)) continue;
+        queued.add(depId);
+        if (env.enabledIds?.has(depId)) continue;
+
+        const localMeta = installed.get(depId);
+        if (localMeta) {
+          const localCode = await readLocalCode(depId);
+          if (typeof localCode === 'string' && localCode.trim()) {
+            const parsed = parsePluginManifest(localCode, {
+              id: depId,
+              icon: localMeta.icon || undefined,
+              nativeBinaries: localMeta.manifest?.nativeBinaries,
+            });
+            const depManifest = serializeManifestMeta(parsed);
+            resolvedMap.set(depId, {
+              id: depId,
+              name: localMeta.name || depId,
+              authorName: localMeta.authorName || '',
+              icon: depManifest?.icon || localMeta.icon || '',
+              manifest: depManifest,
+              action: 'enable',
+              prevApproved: localMeta.approved || null,
+              nativeSource: localMeta.localDraft ? 'local' : 'auto',
+              bundle: null,
+              useDraft: Boolean(localMeta.localDraft),
+              enabled: true,
+            });
+            queue.push(depId);
+            continue;
+          }
+        }
+
+        if (fetchRemote && typeof host.api === 'function') {
+          try {
+            const fetched = await fetchPluginBundle(depId, { source: 'auto' });
+            resolvedMap.set(depId, {
+              id: depId,
+              name: String(fetched.bundle.name || depId),
+              authorName: String(fetched.bundle.authorName || ''),
+              icon: fetched.manifest?.icon || fetched.bundle.icon || '',
+              manifest: fetched.manifest,
+              action: localMeta ? 'update' : 'install',
+              prevApproved: localMeta?.approved || null,
+              nativeSource: fetched.nativeSource,
+              bundle: fetched.bundle,
+              useDraft: fetched.useDraft,
+              enabled: true,
+            });
+            queue.push(depId);
+          } catch {
+            // Absent from resolvedMap so resolvePluginDependencyGraph records it as missing.
+          }
+        }
+      }
+    }
+
+    for (const entry of resolvedMap.values()) {
+      if (entry.manifest?.requiresNative && env.hasDesktopBridge) {
+        const info = await fetchNativeInfo(entry.id, entry.nativeSource, entry.manifest);
+        const nativeBinary = matchNativeBinaryForPlatform(info.binaries, env.platform, env.arch);
+        entry.nativeBinary = nativeBinary;
+        entry.nativeMissing = Boolean(info.loaded && !nativeBinary);
+      } else {
+        entry.nativeBinary = null;
+        entry.nativeMissing = false;
+      }
+      entry.reapproval = needsReapproval(
+        entry.prevApproved,
+        entry.manifest,
+        entry.nativeBinary?.sha256 || ''
+      );
+    }
+
+    return resolvePluginDependencyGraph(cleanTargetId, {
+      getPlugin: pid => resolvedMap.get(pid) || null,
+      env,
+      activeManifests: getActiveManifests(cleanTargetId),
+    });
+  }
+
+  function buildPreservedApprovals(order) {
+    const map = new Map();
+    for (const step of order) {
+      map.set(step.id, step.prevApproved || null);
+    }
+    return map;
+  }
+
+  async function confirmPlanIfNeeded(graph, { mode = 'install', interactive = true } = {}) {
+    const target = graph.order.find(p => p.isTarget) || graph.order[graph.order.length - 1];
+    const hasDependencies =
+      graph.dependencies.length > 0 ||
+      graph.missing.length > 0 ||
+      graph.cycles.length > 0;
+    const anyNativeMissing = graph.order.some(p => p.nativeMissing);
+    const anyReapproval = graph.order.some(p => p.reapproval?.needed);
+    const needsModal =
+      mode === 'install' ||
+      hasDependencies ||
+      !graph.ok ||
+      anyNativeMissing ||
+      anyReapproval;
+    const requirements = {
+      ok: graph.ok,
+      checks: graph.checks,
+      reasons: graph.reasons,
+    };
 
     if (!host.requestPluginInstall) {
-      if (!requirements.ok) {
-        return { accepted: false, requirements, nativeBinary, nativeMissing, reapproval };
+      if (!graph.ok || anyNativeMissing) {
+        return {
+          accepted: false,
+          graph,
+          requirements,
+          nativeBinary: target?.nativeBinary || null,
+          nativeMissing: anyNativeMissing,
+          reapproval: target?.reapproval,
+        };
       }
       return {
         accepted: true,
+        graph,
         requirements,
-        nativeBinary,
-        nativeMissing,
-        reapproval,
-        approved: prevApproved || null,
+        nativeBinary: target?.nativeBinary || null,
+        nativeMissing: anyNativeMissing,
+        reapproval: target?.reapproval,
+        approvals: buildPreservedApprovals(graph.order),
       };
     }
 
     if (!needsModal) {
       return {
         accepted: true,
+        graph,
         requirements,
-        nativeBinary,
-        nativeMissing,
-        reapproval,
-        approved: prevApproved,
+        nativeBinary: target?.nativeBinary || null,
+        nativeMissing: anyNativeMissing,
+        reapproval: target?.reapproval,
+        approvals: buildPreservedApprovals(graph.order),
       };
     }
 
@@ -382,40 +529,106 @@ export function createPluginRuntime(host) {
       return {
         accepted: false,
         deferred: true,
+        graph,
         requirements,
-        nativeBinary,
-        nativeMissing,
-        reapproval,
+        nativeBinary: target?.nativeBinary || null,
+        nativeMissing: anyNativeMissing,
+        reapproval: target?.reapproval,
       };
     }
 
     const accepted = await host.requestPluginInstall({
-      id,
-      name,
-      authorName,
-      icon,
+      id: target.id,
+      name: target.name,
+      authorName: target.authorName || '',
+      icon: target.icon || '',
       mode,
-      manifest,
+      manifest: target.manifest,
       requirements,
-      addedPermissions: reapproval.addedPermissions,
-      nativeBinary,
-      nativeMissing,
+      addedPermissions: target.reapproval?.addedPermissions || [],
+      nativeBinary: target.nativeBinary || null,
+      nativeMissing: Boolean(target.nativeMissing),
+      hasDependencies,
+      plan: graph.order.map(p => ({
+        id: p.id,
+        name: p.name,
+        authorName: p.authorName || '',
+        icon: p.icon || '',
+        action: p.action,
+        isTarget: p.isTarget,
+        manifest: p.manifest,
+        requirements: p.requirements,
+        addedPermissions: p.reapproval?.addedPermissions || [],
+        nativeBinary: p.nativeBinary || null,
+        nativeMissing: Boolean(p.nativeMissing),
+      })),
+      satisfiedDependencies: graph.satisfied,
+      missingDependencies: graph.missing,
+      dependencyCycles: graph.cycles,
     });
-    if (!accepted || !requirements.ok || nativeMissing) {
-      return { accepted: false, requirements, nativeBinary, nativeMissing, reapproval };
+    if (!accepted || !graph.ok || anyNativeMissing) {
+      return {
+        accepted: false,
+        graph,
+        requirements,
+        nativeBinary: target?.nativeBinary || null,
+        nativeMissing: anyNativeMissing,
+        reapproval: target?.reapproval,
+      };
+    }
+    const now = Date.now();
+    const approvals = new Map();
+    for (const p of graph.order) {
+      approvals.set(p.id, {
+        permissions: [...(p.manifest?.permissions || [])],
+        nativeSha256: p.nativeBinary?.sha256 || p.prevApproved?.nativeSha256 || '',
+        approvedAt: now,
+      });
     }
     return {
       accepted: true,
+      graph,
       requirements,
-      nativeBinary,
-      nativeMissing,
-      reapproval,
-      approved: {
-        permissions: [...manifest.permissions],
-        nativeSha256: nativeBinary?.sha256 || prevApproved?.nativeSha256 || '',
-        approvedAt: Date.now(),
-      },
+      nativeBinary: target?.nativeBinary || null,
+      nativeMissing: anyNativeMissing,
+      reapproval: target?.reapproval,
+      approvals,
     };
+  }
+
+  async function executePlan(graph, approvals, { interactive = true } = {}) {
+    for (const step of graph.order) {
+      const approved = approvals?.get(step.id);
+      const approvedNativeHash = step.nativeBinary?.sha256 || approved?.nativeSha256 || '';
+      let ok = false;
+      if (step.action === 'enable') {
+        const meta = installed.get(step.id);
+        if (!meta) return { ok: false, failedStep: step };
+        if (approved !== undefined) meta.approved = approved;
+        meta.enabled = true;
+        issues.delete(step.id);
+        persistIndex();
+        ok = await runPlugin(step.id, interactive, {
+          approvedNativeHash,
+          nativeSource: step.nativeSource || (meta.localDraft ? 'local' : 'auto'),
+        });
+      } else {
+        ok = await applyBundleLocally(
+          { ...step.bundle, manifest: step.manifest, localDraft: step.useDraft },
+          {
+            enabled: step.enabled !== false,
+            notify: false,
+            interactive,
+            approved: approved !== undefined ? approved : null,
+            approvedNativeHash,
+          }
+        );
+      }
+      if (!ok) {
+        return { ok: false, failedStep: step };
+      }
+    }
+    return { ok: true, failedStep: null };
   }
 
   function hasNotificationProp(obj) {
@@ -732,7 +945,9 @@ export function createPluginRuntime(host) {
     }
   }
 
+  let bootSeq = 0;
   function stopAll() {
+    bootSeq++;
     installed.clear();
     issues.clear();
     for (const id of [...active.keys()]) teardownPlugin(id);
@@ -740,6 +955,7 @@ export function createPluginRuntime(host) {
 
   function bootFromLocalDevice() {
     stopAll();
+    const seq = ++bootSeq;
     state.catalog = [];
     state.drafts = [];
     state.catalogReady = false;
@@ -763,8 +979,33 @@ export function createPluginRuntime(host) {
         enabled: item.enabled !== false,
       });
     }
-    for (const item of installed.values()) {
-      if (item.enabled) void runPlugin(item.id, false, { bootMode: true });
+    const enabledItems = orderByDependencies(
+      [...installed.values()].filter((item) => item.enabled)
+    );
+    const bootPromises = new Map();
+    const startItem = (id, stack = new Set()) => {
+      if (bootPromises.has(id)) return bootPromises.get(id);
+      const item = installed.get(id);
+      if (!item || !item.enabled) return Promise.resolve(false);
+      const promise = (async () => {
+        const reqs = Array.isArray(item.manifest?.requires) ? item.manifest.requires : [];
+        if (reqs.length) {
+          const nextStack = new Set(stack);
+          nextStack.add(id);
+          for (const depId of reqs) {
+            if (!nextStack.has(depId) && installed.get(depId)?.enabled) {
+              await startItem(depId, nextStack);
+            }
+          }
+        }
+        if (seq !== bootSeq) return false;
+        return runPlugin(id, false, { bootMode: true });
+      })();
+      bootPromises.set(id, promise);
+      return promise;
+    };
+    for (const item of enabledItems) {
+      void startItem(item.id);
     }
   }
 
@@ -791,12 +1032,19 @@ export function createPluginRuntime(host) {
   }
 
   function teardownDependents(stoppedId) {
-    for (const [pid, rec] of [...active.entries()]) {
-      if (pid === stoppedId) continue;
-      if (Array.isArray(rec.manifest?.requires) && rec.manifest.requires.includes(stoppedId)) {
-        teardownPlugin(pid);
-        issues.set(pid, { message: `требуется включить плагин ${stoppedId}`, setup: true });
-        host.onPluginDeactivated?.(pid);
+    const queue = [stoppedId];
+    const seen = new Set([stoppedId]);
+    while (queue.length) {
+      const current = queue.shift();
+      for (const [pid, rec] of [...active.entries()]) {
+        if (seen.has(pid)) continue;
+        if (Array.isArray(rec.manifest?.requires) && rec.manifest.requires.includes(current)) {
+          seen.add(pid);
+          teardownPlugin(pid);
+          issues.set(pid, { message: `требуется включить плагин ${current}`, setup: true });
+          host.onPluginDeactivated?.(pid);
+          queue.push(pid);
+        }
       }
     }
   }
@@ -819,15 +1067,25 @@ export function createPluginRuntime(host) {
     let effectiveNativeHash = approvedNativeHash || effectiveApproved?.nativeSha256 || '';
 
     if (enabled !== false && approved === undefined && host.requestPluginInstall) {
-      const decision = await confirmInstallIfNeeded({
-        id: bundle.id,
-        name: String(bundle.name || bundle.id),
-        authorName: String(bundle.authorName || prev?.authorName || ''),
-        icon: manifest?.icon || '',
-        manifest,
+      const env = buildClientEnv({ excludeId: bundle.id });
+      const graph = await prepareDependencyPlan(
+        {
+          id: bundle.id,
+          name: String(bundle.name || bundle.id),
+          authorName: String(bundle.authorName || prev?.authorName || ''),
+          icon: manifest?.icon || '',
+          manifest,
+          action: prev ? 'update' : 'install',
+          prevApproved: prev?.approved || null,
+          nativeSource: source,
+          bundle,
+          useDraft: localDraft,
+          enabled: true,
+        },
+        { env, fetchRemote: Boolean(interactive) }
+      );
+      const decision = await confirmPlanIfNeeded(graph, {
         mode: prev ? 'update' : 'install',
-        prevApproved: prev?.approved || null,
-        source,
         interactive,
       });
       if (!decision.accepted) {
@@ -850,11 +1108,18 @@ export function createPluginRuntime(host) {
           });
           persistIndex();
           teardownPlugin(bundle.id);
-          const msg = !decision.requirements.ok
-            ? decision.requirements.reasons[0]
-            : decision.nativeMissing
-              ? 'нет сборки нативной программы для этого компьютера'
-              : 'нужно подтвердить разрешения в разделе плагины';
+          const deferredDepsOnly =
+            !interactive &&
+            graph.missing.length > 0 &&
+            graph.cycles.length === 0 &&
+            graph.checks.every(c => c.ok || c.kind === 'requires-missing');
+          const msg = deferredDepsOnly
+            ? 'нужно подтвердить установку с зависимостями в разделе плагины'
+            : !decision.requirements.ok
+              ? decision.requirements.reasons[0]
+              : decision.nativeMissing
+                ? 'нет сборки нативной программы для этого компьютера'
+                : 'нужно подтвердить разрешения в разделе плагины';
           issues.set(bundle.id, { message: msg, setup: true });
           host.draw();
           if (notify) host.showNotice?.('заверши установку в разделе плагины');
@@ -862,7 +1127,12 @@ export function createPluginRuntime(host) {
         }
         return false;
       }
-      effectiveApproved = decision.approved;
+      if (graph.dependencies.length > 0) {
+        const depGraph = { ...graph, order: graph.dependencies };
+        const depRes = await executePlan(depGraph, decision.approvals, { interactive });
+        if (!depRes.ok) return false;
+      }
+      effectiveApproved = decision.approvals?.get(bundle.id) ?? effectiveApproved;
       effectiveNativeHash = decision.nativeBinary?.sha256 || effectiveApproved?.nativeSha256 || '';
     }
 
@@ -907,31 +1177,26 @@ export function createPluginRuntime(host) {
     host.draw();
     try {
       const prev = installed.get(id);
-      const hasCatalog = state.catalog.some((c) => c?.id === id);
-      const hasDraft = state.drafts.some((d) => d?.id === id);
-      const useDraft =
-        source === 'draft' ||
-        (source !== 'catalog' && hasDraft && (!hasCatalog || Boolean(prev?.localDraft)));
-      const bundleUrl = useDraft
-        ? `/app/api/plugins/bundle?id=${encodeURIComponent(id)}&source=draft`
-        : `/app/api/plugins/bundle?id=${encodeURIComponent(id)}`;
-      const res = await host.api(bundleUrl);
-      if (!res?.plugin?.code) throw new Error('модуль не найден');
-      const parsedManifest = parsePluginManifest(res.plugin.code, {
-        id,
-        icon: res.plugin.icon !== undefined ? res.plugin.icon : res.plugin.manifest?.icon,
-        nativeBinaries: res.plugin.manifest?.nativeBinaries,
-      });
-      const manifest = serializeManifestMeta(parsedManifest);
-      const decision = await confirmInstallIfNeeded({
-        id,
-        name: res.plugin.name,
-        authorName: res.plugin.authorName || '',
-        icon: manifest?.icon || res.plugin.icon || '',
-        manifest,
+      const fetched = await fetchPluginBundle(id, { source });
+      const env = buildClientEnv({ excludeId: id });
+      const graph = await prepareDependencyPlan(
+        {
+          id,
+          name: String(fetched.bundle.name || id),
+          authorName: String(fetched.bundle.authorName || ''),
+          icon: fetched.manifest?.icon || fetched.bundle.icon || '',
+          manifest: fetched.manifest,
+          action: prev ? 'update' : 'install',
+          prevApproved: prev?.approved || null,
+          nativeSource: fetched.nativeSource,
+          bundle: fetched.bundle,
+          useDraft: fetched.useDraft,
+          enabled: prev ? prev.enabled : true,
+        },
+        { env, fetchRemote: true }
+      );
+      const decision = await confirmPlanIfNeeded(graph, {
         mode: prev ? 'update' : 'install',
-        prevApproved: prev?.approved || null,
-        source: useDraft ? 'local' : 'catalog',
         interactive: true,
       });
       if (!decision.accepted) {
@@ -942,19 +1207,29 @@ export function createPluginRuntime(host) {
         }
         return false;
       }
-      const ok = await applyBundleLocally(
-        { ...res.plugin, manifest, localDraft: useDraft },
-        {
-          enabled: prev ? prev.enabled : true,
-          notify: false,
-          interactive: true,
-          approved: decision.approved,
-          approvedNativeHash: decision.nativeBinary?.sha256 || decision.approved?.nativeSha256 || '',
+      const execRes = await executePlan(graph, decision.approvals, { interactive: true });
+      if (!execRes.ok) {
+        if (execRes.failedStep && !execRes.failedStep.isTarget) {
+          const reason = `ошибка установки зависимости: ${execRes.failedStep.name || execRes.failedStep.id}`;
+          if (notify) host.showNotice?.(reason);
+          else onError?.(reason);
         }
-      );
-      if (!ok) return false;
+        return false;
+      }
       if (notify) {
-        host.showNotice?.(prev ? `плагин «${res.plugin.name}» обновлён` : `плагин «${res.plugin.name}» установлен`);
+        const depCount = graph.dependencies.length;
+        const targetName = fetched.bundle.name || id;
+        if (depCount > 0) {
+          host.showNotice?.(
+            prev
+              ? `плагин «${targetName}» обновлён с зависимостями · +${depCount}`
+              : `плагин «${targetName}» установлен с зависимостями · +${depCount}`
+          );
+        } else {
+          host.showNotice?.(
+            prev ? `плагин «${targetName}» обновлён` : `плагин «${targetName}» установлен`
+          );
+        }
       }
       return true;
     } catch (err) {
@@ -969,24 +1244,7 @@ export function createPluginRuntime(host) {
   }
 
   function orderUpdatesByDependencies(rows) {
-    const byId = new Map(rows.map((r) => [r.id, r]));
-    const visited = new Set();
-    const visiting = new Set();
-    const ordered = [];
-    const visit = (row) => {
-      if (visited.has(row.id) || visiting.has(row.id)) return;
-      visiting.add(row.id);
-      const reqs = Array.isArray(row.manifest?.requires) ? row.manifest.requires : [];
-      for (const reqId of reqs) {
-        const dep = byId.get(reqId);
-        if (dep) visit(dep);
-      }
-      visiting.delete(row.id);
-      visited.add(row.id);
-      ordered.push(row);
-    };
-    for (const row of rows) visit(row);
-    return ordered;
+    return orderByDependencies(rows);
   }
 
   async function updateAllInstalled() {
@@ -1037,29 +1295,49 @@ export function createPluginRuntime(host) {
     if (wantEnable) {
       let approvedNativeHash = item.approved?.nativeSha256 || '';
       const source = item.localDraft ? 'local' : 'auto';
-      if (host.requestPluginInstall) {
-        const code = await readLocalCode(pluginId);
-        if (typeof code === 'string' && code.trim()) {
-          const manifest = serializeManifestMeta(parsePluginManifest(code, {
-            id: pluginId,
-            icon: item.icon || undefined,
-            nativeBinaries: item.manifest?.nativeBinaries,
-          }));
-          const decision = await confirmInstallIfNeeded({
+      const code = await readLocalCode(pluginId);
+      if (typeof code === 'string' && code.trim()) {
+        const manifest = serializeManifestMeta(parsePluginManifest(code, {
+          id: pluginId,
+          icon: item.icon || undefined,
+          nativeBinaries: item.manifest?.nativeBinaries,
+        }));
+        const env = buildClientEnv({ excludeId: pluginId });
+        const graph = await prepareDependencyPlan(
+          {
             id: pluginId,
             name: item.name,
             authorName: item.authorName || '',
             icon: manifest?.icon || item.icon || '',
             manifest,
-            mode: 'review',
+            action: 'enable',
             prevApproved: item.approved || null,
-            source,
-            interactive: true,
-          });
-          if (!decision.accepted) return false;
-          item.approved = decision.approved;
-          approvedNativeHash = decision.nativeBinary?.sha256 || decision.approved?.nativeSha256 || '';
+            nativeSource: source,
+            bundle: null,
+            useDraft: Boolean(item.localDraft),
+            enabled: true,
+          },
+          { env, fetchRemote: true }
+        );
+        const decision = await confirmPlanIfNeeded(graph, {
+          mode: 'review',
+          interactive: true,
+        });
+        if (!decision.accepted) {
+          if (!decision.requirements.ok && !host.requestPluginInstall) {
+            host.showNotice?.(decision.requirements.reasons[0] || 'не выполнены требования плагина');
+          }
+          return false;
         }
+        if (graph.dependencies.length > 0) {
+          const execRes = await executePlan(graph, decision.approvals, { interactive: true });
+          if (!execRes.ok && execRes.failedStep && !execRes.failedStep.isTarget) {
+            host.showNotice?.(`ошибка установки зависимости: ${execRes.failedStep.name || execRes.failedStep.id}`);
+          }
+          return execRes.ok;
+        }
+        item.approved = decision.approvals?.get(pluginId) ?? item.approved;
+        approvedNativeHash = decision.nativeBinary?.sha256 || item.approved?.nativeSha256 || '';
       }
       item.enabled = true;
       persistIndex();
@@ -1210,6 +1488,39 @@ export function createPluginRuntime(host) {
       if (d?.id) draftById.set(d.id, d);
     }
     const env = buildClientEnv();
+    const activeManifests = getActiveManifests();
+
+    const lookupKnownPlugin = (pid) => {
+      const loc = installed.get(pid);
+      if (loc) {
+        const cat = catalogById.get(pid) || null;
+        const draft = draftById.get(pid) || null;
+        const manifest = loc.manifest || cat?.manifest || draft?.manifest || null;
+        return { id: pid, name: loc.name || pid, manifest, action: 'enable' };
+      }
+      const cat = catalogById.get(pid);
+      if (cat) {
+        return { id: pid, name: cat.name || pid, manifest: cat.manifest || null, action: 'install' };
+      }
+      const draft = draftById.get(pid);
+      if (draft) {
+        return { id: pid, name: draft.name || pid, manifest: draft.manifest || null, action: 'install' };
+      }
+      return null;
+    };
+
+    const computeCompatibility = (id, name, manifest, rowEnv, action) => {
+      if (!manifest) return { ok: true, checks: [], reasons: [] };
+      const graph = resolvePluginDependencyGraph(id, {
+        getPlugin: (pid) =>
+          pid === id
+            ? { id, name: name || id, manifest, action }
+            : lookupKnownPlugin(pid),
+        env: rowEnv,
+        activeManifests,
+      });
+      return { ok: graph.ok, checks: graph.checks, reasons: graph.reasons };
+    };
 
     const rows = [];
     const local = [];
@@ -1231,7 +1542,14 @@ export function createPluginRuntime(host) {
       const localOnly = !cat && state.catalogReady;
       const manifest = useRemote ? (remote.manifest || loc.manifest) : (loc.manifest || remote?.manifest || null);
       const icon = useRemote ? (remote.icon || remote.manifest?.icon || loc.icon || '') : (loc.icon || remote?.icon || '');
-      const compatibility = manifest ? checkPluginRequirements(manifest, buildClientEnv({ excludeId: loc.id })) : { ok: true, checks: [], reasons: [] };
+      const displayName = (useRemote ? remote.name : '') || cat?.name || loc.name || draft?.name;
+      const compatibility = computeCompatibility(
+        loc.id,
+        displayName,
+        manifest,
+        buildClientEnv({ excludeId: loc.id }),
+        hasUpdate ? 'update' : 'enable'
+      );
       (localOnly ? local : rows).push({
         id: loc.id,
         localOnly,
@@ -1240,7 +1558,7 @@ export function createPluginRuntime(host) {
         sha256: loc.sha256,
         version: cat?.version,
         canUnpublish: Boolean(cat?.canUnpublish),
-        name: (useRemote ? remote.name : '') || cat?.name || loc.name || draft?.name,
+        name: displayName,
         description: useRemote ? remote.description ?? loc.description : loc.description || remote?.description,
         icon,
         manifest,
@@ -1262,7 +1580,7 @@ export function createPluginRuntime(host) {
     for (const cat of catSorted) {
       if (!cat?.id || seen.has(cat.id)) continue;
       const manifest = cat.manifest || null;
-      const compatibility = manifest ? checkPluginRequirements(manifest, env) : { ok: true, checks: [], reasons: [] };
+      const compatibility = computeCompatibility(cat.id, cat.name, manifest, env, 'install');
       rows.push({
         id: cat.id,
         version: cat.version,
@@ -1287,7 +1605,7 @@ export function createPluginRuntime(host) {
       if (!draft?.id || seen.has(draft.id) || catalogById.has(draft.id)) continue;
       seen.add(draft.id);
       const manifest = draft.manifest || null;
-      const compatibility = manifest ? checkPluginRequirements(manifest, env) : { ok: true, checks: [], reasons: [] };
+      const compatibility = computeCompatibility(draft.id, draft.name, manifest, env, 'install');
       local.push({
         id: draft.id,
         localOnly: true,

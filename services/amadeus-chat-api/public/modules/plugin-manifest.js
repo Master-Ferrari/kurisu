@@ -547,3 +547,239 @@ export function needsReapproval(prevApproval, manifest, nativeSha256 = '') {
     nativeChanged,
   };
 }
+
+export function orderByDependencies(
+  items,
+  {
+    getId = item => item?.id,
+    getRequires = item => item?.manifest?.requires,
+  } = {}
+) {
+  const list = Array.isArray(items) ? items : [];
+  const byId = new Map();
+  for (const item of list) {
+    const id = String(getId(item) || '').trim().toLowerCase();
+    if (id && !byId.has(id)) byId.set(id, item);
+  }
+  const visited = new Set();
+  const visiting = new Set();
+  const ordered = [];
+  const visit = item => {
+    const id = String(getId(item) || '').trim().toLowerCase();
+    if (!id || visited.has(id) || visiting.has(id)) return;
+    visiting.add(id);
+    const reqs = Array.isArray(getRequires(item)) ? getRequires(item) : [];
+    for (const reqId of reqs) {
+      const dep = byId.get(String(reqId || '').trim().toLowerCase());
+      if (dep) visit(dep);
+    }
+    visiting.delete(id);
+    visited.add(id);
+    ordered.push(item);
+  };
+  for (const item of list) visit(item);
+  return ordered;
+}
+
+export function resolvePluginDependencyGraph(
+  targetId,
+  { getPlugin, env = {}, activeManifests = null } = {}
+) {
+  const cleanTargetId = String(targetId || '').trim().toLowerCase();
+  const baseInstalled = env?.installedIds instanceof Set
+    ? env.installedIds
+    : new Set(env?.installedIds || []);
+  const baseEnabled = env?.enabledIds instanceof Set
+    ? env.enabledIds
+    : new Set(env?.enabledIds || []);
+
+  const visiting = [];
+  const visited = new Set();
+  const order = [];
+  const satisfied = [];
+  const satisfiedSet = new Set();
+  const missing = [];
+  const missingSet = new Set();
+  const cycles = [];
+  const cycleKeys = new Set();
+
+  function visit(id, requiredBy = null) {
+    const cleanId = String(id || '').trim().toLowerCase();
+    if (!cleanId) return;
+    const cycleIdx = visiting.indexOf(cleanId);
+    if (cycleIdx !== -1) {
+      const cyclePath = [...visiting.slice(cycleIdx), cleanId];
+      const key = cyclePath.join('>');
+      if (!cycleKeys.has(key)) {
+        cycleKeys.add(key);
+        cycles.push({ path: cyclePath });
+      }
+      return;
+    }
+    if (visited.has(cleanId)) return;
+    if (cleanId !== cleanTargetId && baseEnabled.has(cleanId)) {
+      if (!satisfiedSet.has(cleanId)) {
+        satisfiedSet.add(cleanId);
+        satisfied.push(cleanId);
+      }
+      visited.add(cleanId);
+      return;
+    }
+    const plugin = typeof getPlugin === 'function' ? getPlugin(cleanId) : null;
+    if (!plugin) {
+      if (cleanId !== cleanTargetId && !missingSet.has(cleanId)) {
+        missingSet.add(cleanId);
+        missing.push({ id: cleanId, requiredBy });
+      }
+      return;
+    }
+    visiting.push(cleanId);
+    const reqs = Array.isArray(plugin.manifest?.requires) ? plugin.manifest.requires : [];
+    for (const depId of reqs) {
+      visit(depId, cleanId);
+    }
+    visiting.pop();
+    visited.add(cleanId);
+    order.push(plugin);
+  }
+
+  visit(cleanTargetId, null);
+
+  const plannedIds = new Set(
+    order.map(p => String(p?.id || '').trim().toLowerCase()).filter(Boolean)
+  );
+  const plannedById = new Map(
+    order.map(p => [String(p?.id || '').trim().toLowerCase(), p])
+  );
+  const combinedChecks = [];
+  const combinedReasons = [];
+  const seenOkLabels = new Set();
+
+  const pushCheck = (check, isFailure = !check.ok) => {
+    if (isFailure) {
+      combinedChecks.push(check);
+      combinedReasons.push(check.label);
+      return;
+    }
+    const key = `${check.kind || ''}:${check.label}`;
+    if (seenOkLabels.has(key)) return;
+    seenOkLabels.add(key);
+    combinedChecks.push(check);
+  };
+
+  for (const cycle of cycles) {
+    pushCheck({
+      kind: 'cycle',
+      ok: false,
+      label: `циклическая зависимость: ${cycle.path.join(' → ')}`,
+      path: cycle.path,
+    }, true);
+  }
+
+  for (const miss of missing) {
+    const label = miss.requiredBy && miss.requiredBy !== cleanTargetId
+      ? `зависимость ${miss.id} для ${miss.requiredBy} не найдена в каталоге`
+      : `зависимость ${miss.id} не найдена в каталоге`;
+    pushCheck({
+      kind: 'requires-missing',
+      ok: false,
+      label,
+      pluginId: miss.id,
+      requiredBy: miss.requiredBy,
+    }, true);
+  }
+
+  const evaluated = [];
+  for (const plugin of order) {
+    const pid = String(plugin.id || '').trim().toLowerCase();
+    const isTarget = pid === cleanTargetId;
+    const simInstalled = new Set([...baseInstalled, ...plannedIds]);
+    simInstalled.delete(pid);
+    const simEnabled = new Set([...baseEnabled, ...plannedIds]);
+    simEnabled.delete(pid);
+    const simEnv = {
+      ...(env || {}),
+      installedIds: simInstalled,
+      enabledIds: simEnabled,
+    };
+    const rawReq = checkPluginRequirements(plugin.manifest || {}, simEnv);
+    const checks = [];
+    const reasons = [];
+
+    for (const ch of rawReq.checks) {
+      if (ch.kind === 'requires' && !ch.ok && missingSet.has(ch.pluginId)) {
+        continue;
+      }
+      let nextCh = ch;
+      if (ch.kind === 'requires' && ch.ok) {
+        if (plannedById.has(ch.pluginId) && !baseEnabled.has(ch.pluginId)) {
+          const depPlan = plannedById.get(ch.pluginId);
+          const actionWord = depPlan?.action === 'enable' ? 'будет включён' : 'будет установлен';
+          nextCh = { ...ch, label: `зависимость: ${ch.pluginId} · ${actionWord}` };
+        } else if (baseEnabled.has(ch.pluginId)) {
+          nextCh = { ...ch, label: `зависимость: ${ch.pluginId} · уже включён` };
+        }
+      } else if (ch.kind === 'conflicts' && !ch.ok && plannedById.has(ch.pluginId) && !baseEnabled.has(ch.pluginId)) {
+        nextCh = { ...ch, label: `несовместим с плагином ${ch.pluginId}` };
+      }
+      checks.push(nextCh);
+      if (!nextCh.ok) reasons.push(nextCh.label);
+    }
+
+    if (plugin.manifest?.requiresNative && plugin.nativeMissing) {
+      const ch = {
+        kind: 'native-binary',
+        ok: false,
+        label: 'нет сборки нативной программы для этого компьютера',
+      };
+      checks.push(ch);
+      reasons.push(ch.label);
+    }
+
+    if (activeManifests && typeof activeManifests[Symbol.iterator] === 'function') {
+      const alreadyConflicted = new Set(
+        checks.filter(c => c.kind === 'conflicts' && !c.ok).map(c => c.pluginId)
+      );
+      for (const [activeId, activeManifest] of activeManifests) {
+        if (!activeId || activeId === pid || alreadyConflicted.has(activeId)) continue;
+        if (Array.isArray(activeManifest?.conflicts) && activeManifest.conflicts.includes(pid)) {
+          const ch = {
+            kind: 'conflicts',
+            ok: false,
+            label: `несовместим с включённым плагином ${activeId}`,
+            pluginId: activeId,
+          };
+          checks.push(ch);
+          reasons.push(ch.label);
+          alreadyConflicted.add(activeId);
+        }
+      }
+    }
+
+    const reqResult = { ok: reasons.length === 0, checks, reasons };
+    evaluated.push({ ...plugin, isTarget, requirements: reqResult });
+
+    for (const ch of checks) {
+      if (ch.kind === 'requires' && ch.ok && !isTarget) {
+        continue;
+      }
+      if (!ch.ok) {
+        const label = isTarget ? ch.label : `зависимость ${pid}: ${ch.label}`;
+        pushCheck({ ...ch, label, sourcePluginId: pid }, true);
+      } else {
+        pushCheck(ch, false);
+      }
+    }
+  }
+
+  return {
+    ok: combinedReasons.length === 0,
+    order: evaluated,
+    dependencies: evaluated.filter(p => !p.isTarget),
+    satisfied,
+    missing,
+    cycles,
+    checks: combinedChecks,
+    reasons: combinedReasons,
+  };
+}
