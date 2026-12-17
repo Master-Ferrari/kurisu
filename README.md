@@ -4,6 +4,12 @@
 
 **[Подключить ноду через Docker](services/amadeus-node/docker/README.md)**
 
+Установка или перенос существующей ноды на Linux с Docker Compose v2
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/Master-Ferrari/kurisu/main/services/amadeus-node/docker/install.sh)
+```
+
 ## Что внутри
 
 - [`services/amadeus-chat-api`](services/amadeus-chat-api) — ядро: чаты, история, вложения, веб-интерфейс и Telegram.

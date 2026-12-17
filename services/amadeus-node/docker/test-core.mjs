@@ -10,7 +10,7 @@ const { CORE_HOST: host, AMADEUS_PKI: dir } = process.env;
 const owner = "11111";
 const db = new DatabaseSync(":memory:");
 const registry = createNodeRegistry({ db,
-  adminService: { hasAgyAccess: () => true, getAllowList: () => [owner] },
+  adminService: { hasAgyAccess: () => true, getAllowList: () => [owner, "22222"], nodeContacts: () => [] },
 });
 const server = https.createServer({
   key: fs.readFileSync(dir + "/core.key"), cert: fs.readFileSync(dir + "/core.crt"),
@@ -30,6 +30,10 @@ try {
   assert.deepEqual(node.engines, ["agy", "codex"]);
   assert.throws(() => registry.lookup("22222", "nd2"));
   assert.equal(registry.access.panel(owner, { action: "get", id: "nd2" }).node.ownerOnly, false);
+  registry.access.panel(owner, { action: "grant", id: "nd2", target: "22222", engine: "codex", enabled: true });
+  const guest = registry.lookup("22222", "nd2");
+  assert.equal(guest.online, true);
+  assert.deepEqual(guest.engines, ["codex"]);
   for (const engine of node.engines) {
     const session = { owner, nodeId: "nd2", engine };
     const remote = registry.resolve(session);

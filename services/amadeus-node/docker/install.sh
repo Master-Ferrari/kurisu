@@ -4,6 +4,7 @@ set -euo pipefail
 export MSYS_NO_PATHCONV=1
 base=https://raw.githubusercontent.com/Master-Ferrari/kurisu
 dest=${AMADEUS_DIR:-"$HOME/.amadeus-node"}
+umask 077
 mkdir -p "$dest"
 cd "$dest"
 docker compose version >/dev/null
@@ -35,12 +36,13 @@ if ! docker image inspect "$AMADEUS_IMAGE" >/dev/null 2>&1 && ! docker pull "$AM
   docker tag "amadeus-tested:node-$sha" "$AMADEUS_IMAGE"
 fi
 if docker info --format '{{json .SecurityOptions}}' | grep -q apparmor; then
+  command -v apparmor_parser >/dev/null || [[ -x /usr/sbin/apparmor_parser ]] || { echo 'нужен apparmor_parser на хосте docker' >&2; exit 1; }
   echo 'для изоляции гостей нужен профиль apparmor только для Amadeus'
   read -rp 'установить профиль в /etc/apparmor.d/amadeus-node? [y/n] ' answer
   [[ $answer == y ]] || exit 1
   admin=()
   if (( EUID )); then admin=(sudo); fi
-  if ! "${admin[@]}" apparmor_parser --version | grep -Eq 'version [4-9]\.'; then
+  if "${admin[@]}" apparmor_parser --version | grep -Eq 'version [23]\.'; then
     sed -i '/^  userns,$/d' "$tmp/apparmor"
   fi
   "${admin[@]}" apparmor_parser -r "$tmp/apparmor"
