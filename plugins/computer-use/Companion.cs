@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -34,98 +33,52 @@ class Session {
         Interlocked.Exchange(ref deadline, 0);
     }
     public void Check(int required) {
-        if (Mode < required) throw new Exception("нет доступа. выбери режим в панели на компьютере");
+        if (Mode < required) throw new Exception("нет доступа. запроси разрешение в Amadeus");
     }
 }
 
-class Companion : Form {
+class Companion : Control {
     [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h, int id, uint modifiers, uint vk);
     [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr h, int id);
     [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr context);
-    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
-    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int command);
     readonly Session session = new Session();
-    readonly Button view = new Button(), control = new Button(), stop = new Button();
-    readonly Label status = new Label();
-    readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
-    bool armed;
     readonly Desktop desktop;
     readonly FlameOverlay overlay;
+    readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval=500 };
+    bool armed;
 
+    // A message-only HWND receives F8 and dispatches IPC work on the UI thread.
+    protected override CreateParams CreateParams {
+        get {
+            var cp = base.CreateParams;
+            cp.Parent = new IntPtr(-3); // HWND_MESSAGE
+            return cp;
+        }
+    }
     Companion() {
+        var handle = Handle;
         overlay = new FlameOverlay(session,this);
         desktop = new Desktop(session,overlay);
-        Font = new Font("Segoe UI", 10);
-        AutoSize = true;
-        AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        FormBorderStyle = FormBorderStyle.FixedSingle;
-        MaximizeBox = false;
-        StartPosition = FormStartPosition.CenterScreen;
-        var panel = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown,
-            WrapContents = false, Padding = new Padding(14), Dock = DockStyle.Fill };
-        status.AutoSize = true;
-        panel.Controls.Add(status);
-        panel.Controls.Add(new Label { AutoSize = true, Padding = new Padding(0,8,0,8),
-            Text = "агент может видеть все экраны, окна и уведомления.\n" +
-                "управление разрешает действия мышью и клавиатурой.\n" +
-                "доступ на 10 минут для чатов с этим MCP. остановка — F8." });
-        var buttons = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
-        view.Text = "только просмотр";
-        control.Text = "разрешить управление";
-        stop.Text = "остановить";
-        foreach (var b in new [] { view, control, stop }) {
-            b.AutoSize = true;
-            buttons.Controls.Add(b);
-        }
-        panel.Controls.Add(buttons);
-        Controls.Add(panel);
-        view.Click += delegate { Grant(false); };
-        control.Click += delegate { Grant(true); };
-        stop.Click += delegate { Halt(); };
-        timer.Interval = 250;
-        timer.Tick += delegate { if (armed && session.Mode == 0) Halt(); else Display(); };
-        Display();
-        Shown += delegate {
-            // Amadeus hides console helpers at process startup. Show the consent panel without taking focus.
-            if (!IsWindowVisible(Handle)) ShowWindow(Handle, 4); // SW_SHOWNOACTIVATE
-            timer.Start();
-            new Thread(Serve) { IsBackground = true }.Start();
-        };
+        timer.Tick += delegate { if (armed && session.Mode==0) Halt(); };
     }
-
-    void Grant(bool input) {
-        if (armed) return;
-        if (!RegisterHotKey(Handle, 1, 0x4000, (uint)Keys.F8)) {
-            MessageBox.Show("клавиша F8 занята. доступ остался закрыт");
-            return;
-        }
+    void Grant(string mode) {
+        if (mode != "view" && mode != "control") throw new Exception("неверный режим доступа");
+        if (!armed && !RegisterHotKey(Handle,1,0x4000,(uint)Keys.F8))
+            throw new Exception("клавиша F8 занята. доступ остался закрыт");
         armed = true;
-        session.Start(input);
-        Display();
-        WindowState = FormWindowState.Minimized;
+        session.Start(mode=="control");
+        timer.Start();
     }
     void Halt() {
+        timer.Stop();
         session.Stop();
         overlay.Clear();
-        if (armed) UnregisterHotKey(Handle, 1);
-        armed = false;
-        Display();
-    }
-    void Display() {
-        view.Enabled = control.Enabled = !armed;
-        stop.Enabled = armed;
-        string mode = new [] { "доступ закрыт", "просмотр", "управление" }[session.Mode];
-        Text = "Amadeus · " + mode + (armed ? " · F8" : "");
-        status.Text = mode + (armed ? " · осталось " + session.Seconds + " с" : "");
+        if (armed) UnregisterHotKey(Handle,1);
+        armed=false;
     }
     protected override void WndProc(ref Message m) {
-        if (m.Msg == 0x312 && m.WParam.ToInt32() == 1) Halt();
+        if (m.Msg==0x312 && m.WParam.ToInt32()==1) Halt();
         base.WndProc(ref m);
-    }
-    protected override void OnFormClosing(FormClosingEventArgs e) {
-        Halt();
-        overlay.Dispose();
-        base.OnFormClosing(e);
     }
 
     public class Request {
@@ -137,7 +90,10 @@ class Companion : Form {
     object Call(Request r) {
         if (r.v != 1) throw new Exception("неподдерживаемая версия");
         switch (r.method) {
-            case "ping": return "computer-use/3";
+            case "ping": return "computer-use/4";
+            case "consent":
+                Invoke(new Action(() => Grant((string)r.@params["mode"])));
+                return true;
             case "appearance":
                 var style = new FlameStyle(r.@params);
                 Invoke(new Action(() => overlay.SetStyle(style)));
@@ -167,11 +123,17 @@ class Companion : Form {
                 }
             }
         }
-        BeginInvoke(new Action(Close));
+        BeginInvoke(new Action(Application.ExitThread));
     }
     [STAThread] static void Main() {
         if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) return;
         Application.EnableVisualStyles();
-        Application.Run(new Companion());
+        using (var host = new Companion()) {
+            new Thread(host.Serve) { IsBackground=true }.Start();
+            Application.Run();
+            host.Halt();
+            host.timer.Dispose();
+            host.overlay.Dispose();
+        }
     }
 }

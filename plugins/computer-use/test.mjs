@@ -9,6 +9,7 @@ import mount from './plugin.js'
 async function register(call) {
   let server
   await mount({
+    onDraw() {}, onCleanup() {},
     setInterval() {},
     native: { available: true, connect: async () => ({ call, close() {} }) },
     mcp: { register(s) { server = s } },
@@ -26,8 +27,9 @@ test('MCP result and constraints', async t => {
   const frame = 'a'.repeat(32)
   const calls = []
   const tools = await register((name, args) => {
-    if (name === 'ping') return 'computer-use/3'
+    if (name === 'ping') return 'computer-use/4'
     if (name === 'display_count') return 1
+    if (name === 'status') return { mode:'control' }
     calls.push([name, args])
     if (name === 'stop') return 'off'
     return { jpeg: '/9j/2Q==', frame, width: 10, height: 10 }
@@ -49,7 +51,7 @@ test('MCP result and constraints', async t => {
   assert.equal(await tools.stop.handler({}), 'off')
 })
 
-test('real helper starts locked and cannot be armed via IPC', { skip: process.platform !== 'win32' }, () => {
+test('helper starts locked and rejects unsolicited actions', { skip: process.platform !== 'win32' }, () => {
   const input = ['ping','status','screenshot','start','click','windows','window_screenshot','monitors','move_window','stop','display_count'].map((method,i) =>
     JSON.stringify({v:1, id:i+1, method, params:{}})).join('\n') + '\n'
   const run = spawnSync(fileURLToPath(new URL('dist/computer-use.exe', import.meta.url)), [],
@@ -57,7 +59,7 @@ test('real helper starts locked and cannot be armed via IPC', { skip: process.pl
   assert.equal(run.status, 0, run.stderr)
   const replies = run.stdout.trim().split('\n').map(line => JSON.parse(line))
   assert.deepEqual(replies.map(r => r.id), [1,2,3,4,5,6,7,8,9,10,11])
-  assert.equal(replies[0].result, 'computer-use/3')
+  assert.equal(replies[0].result, 'computer-use/4')
   assert.equal(replies[1].result.mode, 'off')
   for (const r of replies.slice(2,9)) assert.match(r.error, /нет доступа/)
   assert.ok(replies[10].result >= 1)
@@ -69,11 +71,13 @@ test('display changes replace the registration only when needed', async t => {
 
   const frame = 'b'.repeat(32)
   await mount({
+    onDraw() {}, onCleanup() {},
     setInterval(fn, ms) { if (ms === 10000) tick = fn },
     native: { available: true, connect: async () => ({
       call(name, args) {
-        if (name === 'ping') return 'computer-use/3'
+        if (name === 'ping') return 'computer-use/4'
         if (name === 'display_count') return count
+        if (name === 'status') return { mode:'control' }
         if (name === 'monitors') return [1,2]
         return { frame, jpeg: 'AA==', ...args }
       },
@@ -122,7 +126,7 @@ test('managed startup never opens the file picker on install or reactivation', a
       if (!consent) { prompts++; consent = true }
       return 'session-' + ++starts
     },
-    async PluginCall(_, name) { return JSON.stringify(name === 'ping' ? 'computer-use/3' : 2) },
+    async PluginCall(_, name) { return JSON.stringify(name === 'ping' ? 'computer-use/4' : 2) },
     async PluginClose() {},
     async PluginRunning() { return true },
   }
@@ -172,6 +176,7 @@ test('glyph atlas follows FrameMono and the splash palette', async t => {
   globalThis.window = { devicePixelRatio:1 }
   globalThis.document = { fonts:{ load: async () => {} }, createElement: () => ({ getContext: () => ctx }) }
   const app = {
+    onDraw() {}, onCleanup() {}, PALETTE:{ background:'#123456' },
     frame: { cellWidth:8, cellHeight:16, fontSize:14, fontFamily:'Mono' },
     state: { themeId:'pink' },
     THEMES: [
@@ -180,7 +185,7 @@ test('glyph atlas follows FrameMono and the splash palette', async t => {
     ],
     native: { available:true, connect:async () => ({
       call(name,args) {
-        if (name === 'ping') return 'computer-use/3'
+        if (name === 'ping') return 'computer-use/4'
         if (name === 'display_count') return 1
         if (name === 'appearance') sent.push(args)
       },
@@ -191,6 +196,7 @@ test('glyph atlas follows FrameMono and the splash palette', async t => {
   await mount(app)
   await sync()
   assert.equal(sent.length,1)
+  assert.equal(sent[0].background,0x123456)
   assert.equal(sent[0].colors[15],0xff88aa)
   app.frame.fontFamily='Other'
   app.frame.fontSize=16
@@ -201,4 +207,58 @@ test('glyph atlas follows FrameMono and the splash palette', async t => {
   assert.equal(sent[1].light,true)
   assert.equal(sent[1].colors[0],0xcceeff)
   assert.equal(atob(sent[1].atlas).length,14*12*24)
+})
+
+test('consent pauses MCP, supports cancellation, and resumes only the approved call', async () => {
+  const actions = []
+  let tools, hook, cleanup, modal, mode='off'
+  const app = {
+    state: { modal:null }, PALETTE:{}, ui:{ wrapWords: line => [line] },
+    setInterval() {}, onDraw(fn) { hook=fn }, onCleanup(fn) { cleanup=fn },
+    draw() { const items=[]; hook(items,{cols:70,rows:21}); modal=items[0] },
+    native:{ available:true, connect:async () => ({
+      call(name,args) {
+        if (name==='ping') return 'computer-use/4'
+        if (name==='display_count') return 1
+        if (name==='status') return {mode}
+        actions.push(name)
+        if (name==='consent') mode=args.mode
+        if (name==='stop') mode='off'
+        if (name==='screenshot') return { frame:'a'.repeat(32), jpeg:'AA==' }
+      },
+    }) },
+    mcp:{ register: async s => {
+      tools=Object.fromEntries(s.tools.map(t=>[t.name,t.handler]))
+      return () => {}
+    } },
+  }
+  const tick=()=>new Promise(resolve=>setImmediate(resolve))
+  await mount(app)
+  assert.equal(tools.consent,undefined)
+  assert.equal((await tools.status()).mode,'off')
+  const denied=tools.request_access()
+  await tick()
+  assert.equal(modal.type,'overlay')
+  modal.onDismiss()
+  await assert.rejects(denied,/отмен/)
+  assert.deepEqual(actions,[])
+  const shot=tools.screenshot()
+  await tick()
+  assert.deepEqual(actions,[])
+  modal.items.find(item=>item.id==='cu-view').onActivate()
+  await shot
+  assert.equal(mode,'view')
+  assert.deepEqual(actions,['consent','screenshot'])
+  const control=tools.request_access()
+  await tick()
+  modal.items.find(item=>item.id==='cu-control').onActivate()
+  assert.equal((await control).mode,'control')
+  await tools.stop()
+  const stopped=tools.screenshot()
+  await tick()
+  const stale=modal.items.find(item=>item.id==='cu-control')
+  cleanup()
+  stale.onActivate()
+  await assert.rejects(stopped,/отмен/)
+  assert.equal(mode,'off')
 })

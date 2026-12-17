@@ -12,8 +12,10 @@ sealed class FlameStyle {
     readonly byte[] alpha;
     readonly int[] colors;
     readonly bool light;
+    readonly int background;
 
     public FlameStyle(Args a) {
+        background = (int)a["background"];
         W = (int)a["w"];
         H = (int)a["h"];
         alpha = Convert.FromBase64String((string)a["atlas"]);
@@ -50,6 +52,8 @@ sealed class FlameStyle {
 
     public void Draw(int[] pixels, int width, int height, double seconds, double age) {
         Array.Clear(pixels,0,pixels.Length);
+        if (age<0 || age>=2) return;
+        double visibility = Ease((2-age)/0.4);
         double pulse = Pulse(age);
         int cols = (width+W-1)/W, rows = (height+H-1)/H;
         int reach = (int)Math.Ceiling(3 + 14*pulse);
@@ -69,7 +73,7 @@ sealed class FlameStyle {
                 double inward = (distance+0.35)/depth;
                 if (inward>=1) continue;
                 double fade = 1-Ease(inward);
-                double opacity = fade*(0.56+0.44*pulse);
+                double opacity = fade*visibility;
                 double energy = 0.12 + 0.38*fade + 0.25*flow + 0.25*pulse;
                 int shade = Math.Min(15,(int)(energy*16));
                 int glyph = Math.Min(9,1+(int)((0.4*energy+0.6*flow)*9));
@@ -86,12 +90,16 @@ sealed class FlameStyle {
     }
     void Stamp(int[] pixels,int width,int height,int px,int py,int glyph,int rgb,double opacity) {
         int red=rgb>>16, green=(rgb>>8)&255, blue=rgb&255;
+        int br=background>>16, bg=(background>>8)&255, bb=background&255;
+        int a=(int)(opacity*235);
+        if (a==0) return;
         for (int y=Math.Max(0,-py); y<H && py+y<height; y++) {
             int dst=(py+y)*width+px, src=(y*14+glyph)*W;
             for (int x=Math.Max(0,-px); x<W && px+x<width; x++) {
-                int a = (int)(alpha[src+x]*opacity);
-                if (a==0) continue;
-                pixels[dst+x]=(a<<24) | ((red*a/255)<<16) | ((green*a/255)<<8) | (blue*a/255);
+                // Mix the glyph into the theme paper, then fade the whole cell.
+                int ink=(alpha[src+x]*a+127)/255, paper=a-ink;
+                pixels[dst+x]=(a<<24) | (((red*ink+br*paper)/255)<<16)
+                    | (((green*ink+bg*paper)/255)<<8) | ((blue*ink+bb*paper)/255);
             }
         }
     }
@@ -173,9 +181,9 @@ sealed class FlameOverlay : NativeWindow, IDisposable {
     }
     public void SetStyle(FlameStyle next) {
         style=next;
-        timer.Start();
     }
     public void Clear() {
+        timer.Stop();
         ShowWindow(Handle,0);
         flash=-2;
         target=IntPtr.Zero;
@@ -185,16 +193,15 @@ sealed class FlameOverlay : NativeWindow, IDisposable {
         if (suspended || style==null) return;
         IntPtr active=foreground();
         Rect rect;
-        if (session.Mode==0 || active==IntPtr.Zero || active==owner.Handle ||
+        if (target!=active || clock.Elapsed.TotalSeconds-flash>=2 || session.Mode==0 || active==IntPtr.Zero || active==owner.Handle ||
             !IsWindowVisible(active) || IsIconic(active) || DwmGetWindowAttribute(active,9,out rect,16)!=0) {
-            if (surface!=null) Clear();
+            Clear();
             return;
         }
         var bounds=Rectangle.Intersect(SystemInformation.VirtualScreen,
             Rectangle.FromLTRB(rect.left,rect.top,rect.right,rect.bottom));
         int w=bounds.Width, h=bounds.Height;
         if (w<=0 || h<=0 || (long)w*h>32000000) { Clear(); return; }
-        if (target!=active) { flash=-2; target=active; }
         double now=clock.Elapsed.TotalSeconds;
         timer.Interval = now-flash < 1 ? 33 : 80;
         try {
@@ -221,8 +228,10 @@ sealed class FlameOverlay : NativeWindow, IDisposable {
         } finally {
             owner.Invoke(new Action(() => {
                 suspended=false;
-                flash=ok && session.Generation==generation ? clock.Elapsed.TotalSeconds : -2;
+                if (!ok || session.Generation!=generation || style==null) { Clear(); return; }
+                flash=clock.Elapsed.TotalSeconds;
                 target=foreground();
+                timer.Start();
                 PaintFrame();
             }));
         }

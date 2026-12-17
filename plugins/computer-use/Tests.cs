@@ -5,8 +5,8 @@ using System.IO;
 using System.Runtime.InteropServices;
 
 class Tests {
-    static void Expect(bool value) {
-        if (!value) throw new Exception("assertion failed");
+    static void Expect(bool value, [System.Runtime.CompilerServices.CallerLineNumber] int line = 0) {
+        if (!value) throw new Exception("assertion failed at line " + line);
     }
     static void Reject(Action action) {
         try { action(); } catch { return; }
@@ -23,16 +23,21 @@ class Tests {
         var atlas = new byte[8*16*14];
         for (int i=0; i<atlas.Length; i++) atlas[i]=255;
         var args = new System.Collections.Generic.Dictionary<string,object> {
-            {"atlas",Convert.ToBase64String(atlas)}, {"w",8}, {"h",16},
+            {"background",0x604020}, {"atlas",Convert.ToBase64String(atlas)}, {"w",8}, {"h",16},
             {"colors",System.Linq.Enumerable.Repeat(0xff88bb,16)}, {"light",false}
         };
         var style = new FlameStyle(args);
         Expect(FlameStyle.Pulse(0)==0 && FlameStyle.Pulse(0.15)==1 && FlameStyle.Pulse(1)==0);
         int[] pixels = new int[640*480];
-        style.Draw(pixels,640,480,0,2);
+        style.Draw(pixels,640,480,0,1.2);
         Expect(pixels[0]!=0 && pixels[240*640+40]==0);
         style.Draw(pixels,640,480,0,0.15);
         Expect(pixels[240*640+40]!=0 && pixels[240*640+320]==0);
+        style.Draw(pixels,640,480,0,2);
+        Expect(Array.TrueForAll(pixels,p => p==0));
+        args["atlas"]=Convert.ToBase64String(new byte[atlas.Length]);
+        new FlameStyle(args).Draw(pixels,640,480,0,1.1);
+        Expect((pixels[0]&0xffffff)!=0 && (pixels[0]>>24 & 255)>(pixels[16*640+8]>>24 & 255));
         using (var owner = new System.Windows.Forms.Form())
         using (var overlay = new FlameOverlay(grant,owner,() => sample.Handle)) {
             var handle = owner.Handle;
@@ -42,7 +47,7 @@ class Tests {
             Expect(!IsWindowVisible(overlay.Handle));
             grant.Start(false);
             overlay.PaintFrame();
-            Expect(IsWindowVisible(overlay.Handle) && GetForegroundWindow()==focus);
+            Expect(!IsWindowVisible(overlay.Handle) && GetForegroundWindow()==focus);
             for (int i=0; i<2; i++) {
                 overlay.AroundCapture(() => {
                     overlay.PaintFrame();
@@ -53,10 +58,11 @@ class Tests {
                         Expect(raw.GetPixel(12,bounds.Height/2).ToArgb()==Color.Magenta.ToArgb());
                     }
                 },grant.Generation);
-                Expect(IsWindowVisible(overlay.Handle));
+                Expect(IsWindowVisible(overlay.Handle) && GetForegroundWindow()==focus);
             }
             Reject(() => overlay.AroundCapture(() => { throw new Exception(); },grant.Generation));
-            Expect(IsWindowVisible(overlay.Handle));
+            Expect(!IsWindowVisible(overlay.Handle));
+            overlay.AroundCapture(() => {},grant.Generation);
             grant.Stop();
             overlay.PaintFrame();
             Expect(!IsWindowVisible(overlay.Handle));
