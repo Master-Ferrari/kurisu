@@ -308,6 +308,7 @@ export async function handleInternalToolsRoutes({
   if (req.method === "GET" && pathname === "/internal/active-runs") {
     authenticateInternalKeyOnly(req);
     const active = chatOrchestrator.listActiveRuns();
+    const restartStatus = safeRestart?.status?.() || null;
     sendJson(res, 200, {
       ok: true,
       activeRuns: active,
@@ -315,6 +316,8 @@ export async function handleInternalToolsRoutes({
       openclawRuns: active.filter((r) => !r.sessionKey.startsWith("v3:agy:")),
       totalActive: active.length,
       draining: chatOrchestrator.isDraining?.() || false,
+      restartState: restartStatus?.state || "idle",
+      restartMode: restartStatus?.mode || null,
     });
     return true;
   }
@@ -330,7 +333,7 @@ export async function handleInternalToolsRoutes({
     return true;
   }
 
-  // GET /internal/safe-restart (inspect graceful drain/restart state)
+  // GET /internal/safe-restart (inspect restart state: idle | waiting | draining | restarting)
   if (req.method === "GET" && pathname === "/internal/safe-restart") {
     authenticateInternalKeyOnly(req);
     if (!safeRestart) {
@@ -341,7 +344,7 @@ export async function handleInternalToolsRoutes({
     return true;
   }
 
-  // POST /internal/safe-restart (enter draining mode; auto-exit cleanly when idle)
+  // POST /internal/safe-restart (modes: normal | fast | hard)
   if (req.method === "POST" && pathname === "/internal/safe-restart") {
     authenticateInternalKeyOnly(req);
     if (!safeRestart) {
@@ -349,7 +352,8 @@ export async function handleInternalToolsRoutes({
       return true;
     }
     const body = await readJsonBody(req, 64 * 1024);
-    sendJson(res, 200, safeRestart.request(body || {}));
+    const result = safeRestart.request(body || {});
+    sendJson(res, result.ok === false ? (result.status || 400) : 200, result);
     return true;
   }
 

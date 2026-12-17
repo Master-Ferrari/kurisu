@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 
 // Pending messages are separate from searchable chat history. Each ticket owns
 // one place in the engine FIFO and can only be reassigned within its own chat.
-export function createQueuedTurns({ db, reserve, start, describe, notify }) {
+export function createQueuedTurns({ db, reserve, start, describe, notify, onActivity = null, onIdle = null }) {
   const sql = db.rawDb;
   const waiting = new Map();
   const insert = sql.prepare("INSERT INTO queued_turns(id, session_key, payload, created_at) VALUES (?, ?, ?, ?)");
@@ -10,6 +10,20 @@ export function createQueuedTurns({ db, reserve, start, describe, notify }) {
   const move = sql.prepare("UPDATE queued_turns SET position = ? WHERE id = ?");
   let stopped = false;
   let paused = false;
+
+  function pendingCount() {
+    let count = 0;
+    for (const r of waiting.values()) {
+      if (!r.error) count += 1;
+    }
+    return count;
+  }
+
+  function notifyIdleIfEmpty() {
+    if (pendingCount() === 0) {
+      try { onIdle?.(); } catch {}
+    }
+  }
 
   function transaction(fn) {
     sql.exec("BEGIN IMMEDIATE");
@@ -98,6 +112,7 @@ export function createQueuedTurns({ db, reserve, start, describe, notify }) {
       sql.prepare("UPDATE queued_turns SET error = ? WHERE id = ?").run(r.error, r.item.id);
       r.completion.resolve({ status: "error", text: `⚠️ ${r.error}`, errorMessage: r.error, queuedError: true });
       notify(r.request);
+      notifyIdleIfEmpty();
     };
 
     reserve(record.request, ticket.controller, claimAndStart).catch(handleScheduleError);
@@ -122,7 +137,10 @@ export function createQueuedTurns({ db, reserve, start, describe, notify }) {
       const { lastInsertRowid } = insert.run(id, request.sessionKey, JSON.stringify(request), createdAt);
       return register({ id, created_at: createdAt, position: lastInsertRowid }, request);
     });
-    if (!paused) schedule(item);
+    if (!paused) {
+      try { onActivity?.(); } catch {}
+      schedule(item);
+    }
     notify(request);
     return {
       queued: true,
@@ -140,12 +158,18 @@ export function createQueuedTurns({ db, reserve, start, describe, notify }) {
       waiting.delete(id);
       r.ticket?.controller.abort();
       r.completion.resolve({ status: "aborted", text: "_(отменено в очереди)_", cancelledInQueue: true });
+      notify(r.request);
+      notifyIdleIfEmpty();
+      return true;
     } else if (action === "send") {
       if (r.error) {
         const row = sql.prepare("UPDATE queued_turns SET error = '', position = (SELECT MAX(position)+1 FROM queued_turns) WHERE id = ? RETURNING position").get(id);
         r.position = row.position;
         r.error = "";
-        schedule(r);
+        if (!paused) {
+          try { onActivity?.(); } catch {}
+          schedule(r);
+        }
       }
       const before = records(key, owner).filter(other => other.position < r.position && other.ticket);
       if (before.length) {
@@ -210,6 +234,7 @@ export function createQueuedTurns({ db, reserve, start, describe, notify }) {
     unpause,
     isPaused: () => paused,
     count: () => waiting.size,
+    pendingCount,
     findByClientMessageId,
     stop() { stopped = true; },
   };

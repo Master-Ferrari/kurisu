@@ -80,6 +80,7 @@ export function createChatOrchestrator(opts) {
   const callerWaitAborts = new Map();
   const waitStatuses = new WeakMap();
   const idleListeners = new Set();
+  const busyListeners = new Set();
   let draining = false;
   let settlingRuns = 0;
   const hasVmAccess = (o) => Boolean(adminService?.getRights?.(o)?.exec);
@@ -98,6 +99,20 @@ export function createChatOrchestrator(opts) {
 
   function hasBusyRuns() {
     return activeRuns.size > 0 || settlingRuns > 0;
+  }
+
+  function notifyBusy() {
+    for (const fn of [...busyListeners]) {
+      try {
+        fn();
+      } catch {}
+    }
+  }
+
+  function onBusy(fn) {
+    if (typeof fn !== "function") return () => {};
+    busyListeners.add(fn);
+    return () => busyListeners.delete(fn);
   }
 
   function notifyIfIdle() {
@@ -543,6 +558,8 @@ export function createChatOrchestrator(opts) {
       });
     },
     notify: ({ owner, sessionKey }) => eventBus.broadcast(owner, "sessions", { action: "queue_changed", sessionKey }),
+    onActivity: notifyBusy,
+    onIdle: notifyIfIdle,
   });
 
   function startTurn(request) {
@@ -758,6 +775,7 @@ export function createChatOrchestrator(opts) {
     };
     activeRuns.set(session.key, liveRun);
     settlingRuns += 1;
+    notifyBusy();
     if (!compact) {
       saveTokenUsage(session, { contextUsed: null });
       userLimits?.recordTurnStart({
@@ -1499,6 +1517,26 @@ export function createChatOrchestrator(opts) {
     return first ? queuedTurns.change(sess.key, owner, first.id, "cancel") : false;
   }
 
+  function abortAllRuns() {
+    const runs = [...activeRuns.entries()];
+    for (const [sessionKey, run] of runs) {
+      const waitSet = callerWaitAborts.get(sessionKey);
+      if (waitSet) {
+        for (const ac of [...waitSet]) {
+          try { ac.abort(); } catch {}
+        }
+      }
+      run.abortRequested = true;
+      const sess = db.getSession(sessionKey, run.owner);
+      if (sess) {
+        try {
+          Promise.resolve(getEngine(sess).abortTurn?.(sess.key)).catch(() => {});
+        } catch {}
+      }
+    }
+    return runs.length;
+  }
+
   async function answerQuestion(sessionKey, owner, payload) {
     const sess = db.getSession(sessionKey, owner);
     if (!sess) throw Object.assign(new Error("Сессия не найдена"), { status: 404 });
@@ -1905,10 +1943,12 @@ export function createChatOrchestrator(opts) {
     isDraining,
     setDraining,
     onIdle,
+    onBusy,
     listActiveRuns,
     startTurn,
     waitForSession,
     abortTurn,
+    abortAllRuns,
     answerQuestion,
     forkSession,
     rewindSession,

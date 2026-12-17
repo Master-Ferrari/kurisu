@@ -61,7 +61,8 @@ function apiCall(port, method, reqPath, { owner = OWNER, body = null, includeOwn
 
 function makeControlledEngine(name, { withReserve = false } = {}) {
   const started = [];
-  let nextGate = null;
+  const aborted = [];
+  const gates = [];
   const modelId = name === "agy" ? "agy/gemini-3-pro" : "openai/gpt-6.2-astra";
   const engine = {
     name,
@@ -82,13 +83,17 @@ function makeControlledEngine(name, { withReserve = false } = {}) {
     defaultModel: () => modelId,
     onSubagentEvent: () => () => {},
     shutdownAll: () => {},
+    abortTurn: async (sessionKey) => {
+      aborted.push(sessionKey);
+      return true;
+    },
     setNextGate(deferred) {
-      nextGate = deferred;
+      gates.push(deferred);
     },
     started,
+    aborted,
     async runTurn({ session, text, onDelta }) {
-      const gate = nextGate;
-      nextGate = null;
+      const gate = gates.shift() || null;
       started.push({ sessionKey: session?.key, text });
       onDelta?.(`[${name}] working on ${text}`);
       if (gate) {
@@ -125,20 +130,10 @@ function execFileAsync(cmd, args, opts) {
   });
 }
 
-test("safe-restart drains active runs, persists new Codex+AGY turns to SQLite, triggers exit on idle, and resumes after restart", async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-safe-restart-"));
-  const dbPath = path.join(tmpDir, "amadeus.db");
-  const userBase = path.join(tmpDir, "users");
-  fs.mkdirSync(path.join(userBase, OWNER), { recursive: true });
-
-  const codex1 = makeControlledEngine("codex", { withReserve: false });
-  const agy1 = makeControlledEngine("agy", { withReserve: true });
-  const restartSignal = Promise.withResolvers();
-  let restartCalls = 0;
-
-  const srv1 = createChatApiServer({
+function makeServerConfig(tmpDir, userBase, extra = {}) {
+  return {
     openclawConfig: makeOpenClawConfig(),
-    dbPath,
+    dbPath: path.join(tmpDir, "amadeus.db"),
     legacyArchiveDbPath: path.join(tmpDir, "legacy.db"),
     adminMetaPath: path.join(tmpDir, "admin-users.json"),
     adminTokensPath: path.join(tmpDir, "admin-tokens.json"),
@@ -150,21 +145,36 @@ test("safe-restart drains active runs, persists new Codex+AGY turns to SQLite, t
     artifactsPath: path.join(tmpDir, "artifacts.json"),
     internalKey: INTERNAL_KEY,
     vmOpts: { userBase },
+    enableTelegramPoller: false,
+    ...extra,
+  };
+}
+
+test("safe-restart fast mode drains active runs, persists new turns to SQLite, triggers exit on idle, and resumes after restart", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-safe-restart-"));
+  const userBase = path.join(tmpDir, "users");
+  fs.mkdirSync(path.join(userBase, OWNER), { recursive: true });
+
+  const codex1 = makeControlledEngine("codex", { withReserve: false });
+  const agy1 = makeControlledEngine("agy", { withReserve: true });
+  const restartSignal = Promise.withResolvers();
+  let restartCalls = 0;
+
+  const srv1 = createChatApiServer(makeServerConfig(tmpDir, userBase, {
     codexEngine: codex1,
     agyEngine: agy1,
-    enableTelegramPoller: false,
     safeRestartOpts: { defaultGraceMs: 40, defaultIdleDelayMs: 40 },
     onSafeRestart: (info) => {
       restartCalls += 1;
       restartSignal.resolve(info);
     },
-  });
+  }));
 
   await new Promise((resolve) => srv1.server.listen(0, "127.0.0.1", resolve));
   const port1 = srv1.server.address().port;
 
+  const activeGate = Promise.withResolvers();
   try {
-    // Grant AGY access to OWNER
     srv1.db.rawDb.exec("SELECT 1");
     const c1 = await apiCall(port1, "POST", "/app/api/sessions", {
       body: { engine: "codex", title: "codex active" },
@@ -179,7 +189,6 @@ test("safe-restart drains active runs, persists new Codex+AGY turns to SQLite, t
     const codexKey2 = c2.data.session.key;
 
     // 1. Start a blocked Codex turn
-    const activeGate = Promise.withResolvers();
     codex1.setNextGate(activeGate);
     const send1 = await apiCall(port1, "POST", "/app/api/sessions/send", {
       body: { sessionKey: codexKey1, message: "long task", clientMessageId: "cm_active_0001" },
@@ -187,7 +196,6 @@ test("safe-restart drains active runs, persists new Codex+AGY turns to SQLite, t
     assert.equal(send1.status, 200);
     assert.equal(send1.data.queued, false);
 
-    // Wait until codex1.runTurn has entered the gate
     const startWait = Date.now() + 2000;
     while (Date.now() < startWait && codex1.started.length === 0) {
       await new Promise((r) => setTimeout(r, 15));
@@ -203,13 +211,15 @@ test("safe-restart drains active runs, persists new Codex+AGY turns to SQLite, t
     assert.equal(send1Dup.data.runId, send1.data.runId);
     assert.equal(codex1.started.length, 1);
 
-    // 2. Request safe-restart via HTTP endpoint while active run is in flight
+    // 2. Request fast (accelerated) safe-restart via HTTP endpoint while active run is in flight
     const drainRes = await apiCall(port1, "POST", "/internal/safe-restart", {
       includeOwner: false,
-      body: { reason: "test-deploy", graceMs: 40 },
+      body: { mode: "fast", reason: "test-deploy", graceMs: 40 },
     });
     assert.equal(drainRes.status, 200);
     assert.equal(drainRes.data.state, "draining");
+    assert.equal(drainRes.data.mode, "fast");
+    assert.equal(drainRes.data.draining, true);
     assert.equal(drainRes.data.totalActive, 1);
     assert.equal(restartCalls, 0);
 
@@ -240,6 +250,7 @@ test("safe-restart drains active runs, persists new Codex+AGY turns to SQLite, t
       new Promise((_, rej) => setTimeout(() => rej(new Error("timed out waiting for safe restart")), 3000)),
     ]);
     assert.equal(restartCalls, 1);
+    assert.equal(restartInfo.mode, "fast");
     assert.equal(restartInfo.reason, "test-deploy");
 
     // 5. Simulate systemd restart: close srv1, boot srv2 against the SAME SQLite db
@@ -247,29 +258,14 @@ test("safe-restart drains active runs, persists new Codex+AGY turns to SQLite, t
 
     const codex2 = makeControlledEngine("codex", { withReserve: false });
     const agy2 = makeControlledEngine("agy", { withReserve: true });
-    const srv2 = createChatApiServer({
-      openclawConfig: makeOpenClawConfig(),
-      dbPath,
-      legacyArchiveDbPath: path.join(tmpDir, "legacy.db"),
-      adminMetaPath: path.join(tmpDir, "admin-users.json"),
-      adminTokensPath: path.join(tmpDir, "admin-tokens.json"),
-      loginCodesPath: path.join(tmpDir, "login-codes.json"),
-      accessRequestsPath: path.join(tmpDir, "access-requests.json"),
-      selfChatPath: path.join(tmpDir, "self-chat.json"),
-      projectsPath: path.join(tmpDir, "projects.json"),
-      pluginsDir: path.join(tmpDir, "plugins"),
-      artifactsPath: path.join(tmpDir, "artifacts.json"),
-      internalKey: INTERNAL_KEY,
-      vmOpts: { userBase },
+    const srv2 = createChatApiServer(makeServerConfig(tmpDir, userBase, {
       codexEngine: codex2,
       agyEngine: agy2,
-      enableTelegramPoller: false,
-    });
+    }));
     await new Promise((resolve) => srv2.server.listen(0, "127.0.0.1", resolve));
     const port2 = srv2.server.address().port;
 
     try {
-      // Wait for resumed queued Codex turn to execute on srv2
       const deadline = Date.now() + 3000;
       while (Date.now() < deadline) {
         const hist = await apiCall(port2, "GET", `/app/api/sessions/history?key=${encodeURIComponent(codexKey2)}`);
@@ -285,13 +281,235 @@ test("safe-restart drains active runs, persists new Codex+AGY turns to SQLite, t
       await new Promise((resolve) => srv2.server.close(resolve));
     }
   } finally {
-    try { activeGate?.resolve?.(); } catch {}
+    try { activeGate.resolve(); } catch {}
     try { srv1.server.close(); } catch {}
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
-test("safe-restart cancel unpauses queued turns and CLI safe-restart.mjs talks to server cleanly", async () => {
+test("safe-restart normal mode (default) does not block new turns and waits until all dialogs naturally go quiet", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-safe-restart-normal-"));
+  const userBase = path.join(tmpDir, "users");
+  fs.mkdirSync(path.join(userBase, OWNER), { recursive: true });
+
+  const codex = makeControlledEngine("codex", { withReserve: false });
+  const agy = makeControlledEngine("agy", { withReserve: true });
+  const restartSignal = Promise.withResolvers();
+  let restartCalls = 0;
+
+  const srv = createChatApiServer(makeServerConfig(tmpDir, userBase, {
+    codexEngine: codex,
+    agyEngine: agy,
+    safeRestartOpts: { defaultGraceMs: 80, defaultIdleDelayMs: 80 },
+    onSafeRestart: (info) => {
+      restartCalls += 1;
+      restartSignal.resolve(info);
+    },
+  }));
+
+  await new Promise((resolve) => srv.server.listen(0, "127.0.0.1", resolve));
+  const port = srv.server.address().port;
+
+  const gate1 = Promise.withResolvers();
+  const gate2 = Promise.withResolvers();
+  const gate3 = Promise.withResolvers();
+  try {
+    const c1 = await apiCall(port, "POST", "/app/api/sessions", { body: { engine: "codex", title: "chat 1" } });
+    const c2 = await apiCall(port, "POST", "/app/api/sessions", { body: { engine: "codex", title: "chat 2" } });
+    const c3 = await apiCall(port, "POST", "/app/api/sessions", { body: { engine: "codex", title: "chat 3" } });
+    const key1 = c1.data.session.key;
+    const key2 = c2.data.session.key;
+    const key3 = c3.data.session.key;
+
+    // 1. Start first active turn
+    codex.setNextGate(gate1);
+    const s1 = await apiCall(port, "POST", "/app/api/sessions/send", {
+      body: { sessionKey: key1, message: "turn 1" },
+    });
+    assert.equal(s1.status, 200);
+    assert.equal(s1.data.queued, false);
+    while (codex.started.length < 1) await new Promise((r) => setTimeout(r, 10));
+
+    // 2. Request safe-restart WITHOUT mode -> defaults to normal!
+    const reqRes = await apiCall(port, "POST", "/internal/safe-restart", {
+      includeOwner: false,
+      body: { reason: "gentle-deploy", graceMs: 120 },
+    });
+    assert.equal(reqRes.status, 200);
+    assert.equal(reqRes.data.state, "waiting");
+    assert.equal(reqRes.data.mode, "normal");
+    assert.equal(reqRes.data.draining, false);
+    assert.equal(reqRes.data.totalActive, 1);
+
+    // 3. New turn arrives in another chat -> MUST run immediately (NOT queued!)
+    codex.setNextGate(gate2);
+    const s2 = await apiCall(port, "POST", "/app/api/sessions/send", {
+      body: { sessionKey: key2, message: "turn 2 during normal wait" },
+    });
+    assert.equal(s2.status, 200);
+    assert.equal(s2.data.queued, false);
+    while (codex.started.length < 2) await new Promise((r) => setTimeout(r, 10));
+
+    // 4. Finish turn 1 while turn 2 is still running -> must NOT restart
+    gate1.resolve();
+    await new Promise((r) => setTimeout(r, 160));
+    assert.equal(restartCalls, 0);
+
+    // 5. Finish turn 2 -> grace timer (120ms) starts, then turn 3 arrives within grace -> cancels timer!
+    gate2.resolve();
+    await new Promise((r) => setTimeout(r, 35));
+    codex.setNextGate(gate3);
+    const s3 = await apiCall(port, "POST", "/app/api/sessions/send", {
+      body: { sessionKey: key3, message: "turn 3 during grace" },
+    });
+    assert.equal(s3.status, 200);
+    assert.equal(s3.data.queued, false);
+    while (codex.started.length < 3) await new Promise((r) => setTimeout(r, 10));
+
+    // Wait longer than original grace -> still must NOT restart while turn 3 runs
+    await new Promise((r) => setTimeout(r, 180));
+    assert.equal(restartCalls, 0);
+
+    // 6. Finish turn 3 -> server stays quiet for graceMs -> restarts!
+    gate3.resolve();
+    const info = await Promise.race([
+      restartSignal.promise,
+      new Promise((_, rej) => setTimeout(() => rej(new Error("timed out waiting for normal restart")), 3000)),
+    ]);
+    assert.equal(restartCalls, 1);
+    assert.equal(info.mode, "normal");
+    assert.equal(info.reason, "gentle-deploy");
+    assert.equal(srv.chatOrchestrator.isDraining(), true, "should flip draining on at restarting transition");
+  } finally {
+    try { gate1.resolve(); } catch {}
+    try { gate2.resolve(); } catch {}
+    try { gate3.resolve(); } catch {}
+    await new Promise((resolve) => srv.server.close(resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("safe-restart hard mode aborts active runs immediately and supports escalation normal -> fast -> hard", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-safe-restart-hard-"));
+  const userBase = path.join(tmpDir, "users");
+  fs.mkdirSync(path.join(userBase, OWNER), { recursive: true });
+
+  const codex = makeControlledEngine("codex", { withReserve: false });
+  const agy = makeControlledEngine("agy", { withReserve: true });
+  const restartSignal = Promise.withResolvers();
+  let restartCalls = 0;
+
+  const srv = createChatApiServer(makeServerConfig(tmpDir, userBase, {
+    codexEngine: codex,
+    agyEngine: agy,
+    safeRestartOpts: { defaultGraceMs: 500, defaultIdleDelayMs: 500, defaultHardDelayMs: 30 },
+    onSafeRestart: (info) => {
+      restartCalls += 1;
+      restartSignal.resolve(info);
+    },
+  }));
+
+  await new Promise((resolve) => srv.server.listen(0, "127.0.0.1", resolve));
+  const port = srv.server.address().port;
+
+  const gate1 = Promise.withResolvers();
+  try {
+    const c1 = await apiCall(port, "POST", "/app/api/sessions", { body: { engine: "codex", title: "blocked chat" } });
+    const c2 = await apiCall(port, "POST", "/app/api/sessions", { body: { engine: "codex", title: "second chat" } });
+    const key1 = c1.data.session.key;
+    const key2 = c2.data.session.key;
+
+    // Invalid mode rejected with 400
+    const bad = await apiCall(port, "POST", "/internal/safe-restart", {
+      includeOwner: false,
+      body: { mode: "bogus" },
+    });
+    assert.equal(bad.status, 400);
+    assert.equal(bad.data.ok, false);
+
+    // Start blocked turn
+    codex.setNextGate(gate1);
+    await apiCall(port, "POST", "/app/api/sessions/send", {
+      body: { sessionKey: key1, message: "stuck task" },
+    });
+    while (codex.started.length < 1) await new Promise((r) => setTimeout(r, 10));
+
+    // 1. Start in normal mode
+    const rNormal = await apiCall(port, "POST", "/internal/safe-restart", {
+      includeOwner: false,
+      body: { mode: "normal", reason: "initial-normal" },
+    });
+    assert.equal(rNormal.status, 200);
+    assert.equal(rNormal.data.state, "waiting");
+    assert.equal(rNormal.data.mode, "normal");
+    assert.equal(rNormal.data.draining, false);
+
+    // 2. Escalate normal -> fast
+    const rFast = await apiCall(port, "POST", "/internal/safe-restart", {
+      includeOwner: false,
+      body: { mode: "fast" },
+    });
+    assert.equal(rFast.status, 200);
+    assert.equal(rFast.data.state, "draining");
+    assert.equal(rFast.data.mode, "fast");
+    assert.equal(rFast.data.draining, true);
+    assert.equal(rFast.data.escalated, true);
+    assert.equal(rFast.data.previousMode, "normal");
+    assert.equal(rFast.data.reason, "initial-normal");
+
+    // Attempting downgrade fast -> normal does not downgrade
+    const rDowngrade = await apiCall(port, "POST", "/internal/safe-restart", {
+      includeOwner: false,
+      body: { mode: "normal" },
+    });
+    assert.equal(rDowngrade.status, 200);
+    assert.equal(rDowngrade.data.alreadyScheduled, true);
+    assert.equal(rDowngrade.data.mode, "fast");
+    assert.equal(rDowngrade.data.state, "draining");
+
+    // 3. Escalate fast -> hard (while gate1 is STILL blocked!)
+    const rHard = await apiCall(port, "POST", "/internal/safe-restart", {
+      includeOwner: false,
+      body: { mode: "hard", reason: "emergency" },
+    });
+    assert.equal(rHard.status, 200);
+    assert.equal(rHard.data.state, "restarting");
+    assert.equal(rHard.data.mode, "hard");
+    assert.equal(rHard.data.draining, true);
+    assert.equal(rHard.data.escalated, true);
+    assert.equal(rHard.data.previousMode, "fast");
+    assert.equal(rHard.data.abortedCount, 1);
+    assert.deepEqual(codex.aborted, [key1]);
+
+    // Cancel must fail with 409 once restarting
+    const canc = await apiCall(port, "POST", "/internal/safe-restart/cancel", { includeOwner: false, body: {} });
+    assert.equal(canc.status, 409);
+
+    // Request arriving in flush window is persisted to SQLite (queued) instead of started
+    const queuedInHard = await apiCall(port, "POST", "/app/api/sessions/send", {
+      body: { sessionKey: key2, message: "saved during hard flush" },
+    });
+    assert.equal(queuedInHard.status, 200);
+    assert.equal(queuedInHard.data.queued, true);
+    assert.equal(codex.started.length, 1);
+
+    // onSafeRestart fires immediately without waiting for gate1!
+    const info = await Promise.race([
+      restartSignal.promise,
+      new Promise((_, rej) => setTimeout(() => rej(new Error("timed out waiting for hard restart")), 2000)),
+    ]);
+    assert.equal(restartCalls, 1);
+    assert.equal(info.mode, "hard");
+    assert.equal(info.reason, "emergency");
+    assert.equal(info.abortedCount, 1);
+  } finally {
+    try { gate1.resolve(); } catch {}
+    await new Promise((resolve) => srv.server.close(resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("safe-restart cancel unpauses queued turns and CLI safe-restart.mjs supports normal/fast/hard flags", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-safe-restart-cli-"));
   const keyPath = path.join(tmpDir, "key.txt");
   fs.writeFileSync(keyPath, INTERNAL_KEY, "utf8");
@@ -300,30 +518,18 @@ test("safe-restart cancel unpauses queued turns and CLI safe-restart.mjs talks t
 
   const codex = makeControlledEngine("codex", { withReserve: false });
   const agy = makeControlledEngine("agy", { withReserve: true });
+  const hardSignal = Promise.withResolvers();
   let restartCount = 0;
 
-  const srv = createChatApiServer({
-    openclawConfig: makeOpenClawConfig(),
-    dbPath: path.join(tmpDir, "amadeus.db"),
-    legacyArchiveDbPath: path.join(tmpDir, "legacy.db"),
-    adminMetaPath: path.join(tmpDir, "admin-users.json"),
-    adminTokensPath: path.join(tmpDir, "admin-tokens.json"),
-    loginCodesPath: path.join(tmpDir, "login-codes.json"),
-    accessRequestsPath: path.join(tmpDir, "access-requests.json"),
-    selfChatPath: path.join(tmpDir, "self-chat.json"),
-    projectsPath: path.join(tmpDir, "projects.json"),
-    pluginsDir: path.join(tmpDir, "plugins"),
-    artifactsPath: path.join(tmpDir, "artifacts.json"),
-    internalKey: INTERNAL_KEY,
-    vmOpts: { userBase },
+  const srv = createChatApiServer(makeServerConfig(tmpDir, userBase, {
     codexEngine: codex,
     agyEngine: agy,
-    enableTelegramPoller: false,
-    safeRestartOpts: { defaultGraceMs: 500, defaultIdleDelayMs: 500 },
-    onSafeRestart: () => {
+    safeRestartOpts: { defaultGraceMs: 500, defaultIdleDelayMs: 500, defaultHardDelayMs: 30 },
+    onSafeRestart: (info) => {
       restartCount += 1;
+      hardSignal.resolve(info);
     },
-  });
+  }));
 
   await new Promise((resolve) => srv.server.listen(0, "127.0.0.1", resolve));
   const port = srv.server.address().port;
@@ -342,16 +548,34 @@ test("safe-restart cancel unpauses queued turns and CLI safe-restart.mjs talks t
     // CLI --status
     const st1 = await execFileAsync(process.execPath, [path.join(__dirname, "safe-restart.mjs"), "--status"], { env });
     assert.equal(JSON.parse(st1.stdout).state, "idle");
+    assert.equal(JSON.parse(st1.stdout).mode, null);
 
-    // CLI request with long delay so we can enqueue & cancel
-    const req1 = await execFileAsync(
+    // CLI default (no mode flag) -> normal mode (state: waiting, draining: false)
+    const reqNormal = await execFileAsync(
       process.execPath,
-      [path.join(__dirname, "safe-restart.mjs"), "--reason", "cli-test", "--delay-ms", "5000"],
+      [path.join(__dirname, "safe-restart.mjs"), "--reason", "cli-normal", "--delay-ms", "5000"],
       { env }
     );
-    const reqJson = JSON.parse(req1.stdout);
-    assert.equal(reqJson.state, "draining");
-    assert.equal(reqJson.reason, "cli-test");
+    const reqNormalJson = JSON.parse(reqNormal.stdout);
+    assert.equal(reqNormalJson.state, "waiting");
+    assert.equal(reqNormalJson.mode, "normal");
+    assert.equal(reqNormalJson.draining, false);
+
+    // CLI --cancel works for normal mode
+    const cancNormal = await execFileAsync(process.execPath, [path.join(__dirname, "safe-restart.mjs"), "--cancel"], { env });
+    assert.equal(JSON.parse(cancNormal.stdout).cancelled, true);
+    assert.equal(JSON.parse(cancNormal.stdout).state, "idle");
+
+    // CLI --fast with long delay so we can enqueue & cancel
+    const reqFast = await execFileAsync(
+      process.execPath,
+      [path.join(__dirname, "safe-restart.mjs"), "--fast", "--reason", "cli-fast", "--delay-ms", "5000"],
+      { env }
+    );
+    const reqFastJson = JSON.parse(reqFast.stdout);
+    assert.equal(reqFastJson.state, "draining");
+    assert.equal(reqFastJson.mode, "fast");
+    assert.equal(reqFastJson.reason, "cli-fast");
 
     // Enqueue while draining
     const sent = await apiCall(port, "POST", "/app/api/sessions/send", {
@@ -378,6 +602,29 @@ test("safe-restart cancel unpauses queued turns and CLI safe-restart.mjs talks t
     assert.equal(codex.started.length, 1);
     assert.match(codex.started[0].text, /queued before cancel/);
     assert.equal(restartCount, 0);
+
+    // Invalid --mode fails cleanly
+    await assert.rejects(
+      execFileAsync(process.execPath, [path.join(__dirname, "safe-restart.mjs"), "--mode", "nope"], { env })
+    );
+
+    // CLI --hard triggers immediate restart
+    const reqHard = await execFileAsync(
+      process.execPath,
+      [path.join(__dirname, "safe-restart.mjs"), "--hard", "--reason", "cli-hard", "--delay-ms", "20"],
+      { env }
+    );
+    const reqHardJson = JSON.parse(reqHard.stdout);
+    assert.equal(reqHardJson.state, "restarting");
+    assert.equal(reqHardJson.mode, "hard");
+
+    const hardInfo = await Promise.race([
+      hardSignal.promise,
+      new Promise((_, rej) => setTimeout(() => rej(new Error("timed out waiting for CLI hard restart")), 2000)),
+    ]);
+    assert.equal(restartCount, 1);
+    assert.equal(hardInfo.mode, "hard");
+    assert.equal(hardInfo.reason, "cli-hard");
   } finally {
     await new Promise((resolve) => srv.server.close(resolve));
     fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -939,8 +939,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     }
     setTimeout(() => process.exit(0), 2000).unref?.();
   };
-  triggerSafeRestartExit = ({ reason } = {}) => {
-    console.log(`[amadeus-v4] safe-restart idle${reason ? ` (${reason})` : ""}, exiting for systemd restart…`);
+  triggerSafeRestartExit = ({ mode, reason, abortedCount } = {}) => {
+    const modeLabel = mode || "fast";
+    const extra = [reason, abortedCount ? `aborted=${abortedCount}` : ""].filter(Boolean).join(", ");
+    console.log(`[amadeus-v4] safe-restart (${modeLabel})${extra ? ` [${extra}]` : ""}, exiting for systemd restart…`);
     handleSignal("SAFE_RESTART");
   };
   process.on("SIGTERM", () => handleSignal("SIGTERM"));
