@@ -12,6 +12,7 @@ cleanup() {
   if [[ $? != 0 ]]; then docker compose logs --tail=30 || true; fi
   if [[ -n ${core:-} ]]; then kill "$core" 2>/dev/null || true; fi
   docker compose down -v --remove-orphans || true
+  for name in identity profile workspace guests; do docker volume rm "${COMPOSE_PROJECT_NAME}_$name" || true; done
   rm -rf "$AMADEUS_PKI"
 }
 trap cleanup EXIT
@@ -38,7 +39,17 @@ fi
 docker compose config --quiet
 export AMADEUS_IMAGE=amadeus-tested:local
 docker build -f Dockerfile -t "$AMADEUS_IMAGE" ../..
+# Simulate the old four persistent volumes; never use customer credentials.
+old=()
+for name in identity profile workspace guests; do
+  old+=(-v "${COMPOSE_PROJECT_NAME}_$name:/old/$name")
+done
+docker run --rm --network none "${old[@]}" --entrypoint bash "$AMADEUS_IMAGE" -ec '
+  for d in /old/*; do echo migrated > "$d/marker"; chmod 700 "$d"; chown -R node:node "$d"; done'
+bash migrate.sh "$AMADEUS_IMAGE"
 docker compose up -d --wait
+docker compose exec -T -u link node grep -q migrated /identity/marker
+docker compose exec -T -u node node sh -ec 'for d in /repo /home/node /workspaces; do grep -q migrated "$d/marker"; done'
 docker compose exec -T -u node node /usr/local/bin/amadeus-bwrap --unshare-pid --ro-bind / / --proc /proc -- /bin/true
 docker compose exec -T -u node node sh -ec '
   test "$(id -u)" != 0

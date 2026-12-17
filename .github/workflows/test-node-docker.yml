@@ -45,7 +45,9 @@ jobs:
         run: bash services/amadeus-node/docker/test-compose.sh
 
       - name: Save tested image
-        run: docker save amadeus-tested:local | gzip -1 > node-${{ matrix.arch }}.tar.gz
+        run: |
+          docker tag amadeus-tested:local "amadeus-tested:node-$GITHUB_SHA"
+          docker save "amadeus-tested:node-$GITHUB_SHA" | gzip -1 > node-${{ matrix.arch }}.tar.gz
       - uses: actions/upload-artifact@v4
         with:
           name: node-${{ matrix.arch }}
@@ -58,6 +60,7 @@ jobs:
     if: github.ref == 'refs/heads/main' && github.repository_owner == 'Master-Ferrari'
     permissions:
       contents: write
+      packages: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -68,6 +71,33 @@ jobs:
         env:
           SIGNING_KEY: ${{ secrets.AMADEUS_NODE_SIGNING_KEY }}
         run: node services/amadeus-node/docker/pack.mjs
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: node-*
+          merge-multiple: true
+      - name: Publish the two tested images and a portable Docker archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo=ghcr.io/master-ferrari/amadeus-node
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for arch in amd64 arm64; do
+            docker load -i "node-$arch.tar.gz"
+            img=amadeus-tested:node-$GITHUB_SHA
+            test "$(docker image inspect --format '{{.Architecture}}' "$img")" = "$arch"
+            docker tag "$img" "$repo:$GITHUB_SHA-$arch"
+            docker push "$repo:$GITHUB_SHA-$arch"
+            docker rmi "$img"
+          done
+          docker buildx imagetools create -t "$repo:$GITHUB_SHA" -t "$repo:latest" "$repo:$GITHUB_SHA-amd64" "$repo:$GITHUB_SHA-arm64"
+          tag=amadeus-node-$GITHUB_RUN_NUMBER
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --target "$GITHUB_SHA" --latest=false --title "Amadeus Node $GITHUB_RUN_NUMBER" --notes "Docker images for amd64 and arm64" node-*.tar.gz
+          else
+            gh release upload "$tag" --clobber node-*.tar.gz
+          fi
+          echo "$GITHUB_SHA $GITHUB_RUN_NUMBER $(sha256sum node-amd64.tar.gz | cut -d' ' -f1) $(sha256sum node-arm64.tar.gz | cut -d' ' -f1)" > image.txt
       - name: Publish signed release without rewriting history
         run: |
           set -euo pipefail
@@ -79,6 +109,6 @@ jobs:
             parents=(-p "$(git rev-parse FETCH_HEAD)")
           fi
           export GIT_INDEX_FILE="$RUNNER_TEMP/release-index"
-          git add -f latest.json version.txt
+          git add -f latest.json version.txt image.txt
           commit=$(git -c user.name=github-actions -c user.email=github-actions@github.com commit-tree "$(git write-tree)" "${parents[@]}" -m "Node $GITHUB_RUN_NUMBER from $GITHUB_SHA")
           git push origin "$commit:$ref"
