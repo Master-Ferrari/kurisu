@@ -3,6 +3,16 @@
 Журнал изменений официального веб-интерфейса, транспортного SDK (`/app/sdk/`) и клиентского API Core.
 Читается встроенным MCP `clients` (`read_client_changelog`), чтобы легко обновлять альтернативные веб-клиенты.
 
+## /457 · 2026-12-17
+
+### Официальный клиент и API плагинов
+- В `FrameMono` (`public/framemono/index.js`, `selection.js`) добавлена поддержка `srcdoc` для примитива `type: 'iframe'` (с установкой `sandbox` до `srcdoc`, сохранением состояния при перерисовках и перезапуском по `reloadKey`), а также исключение `iframe`, `frameChrome` и `innerRail` из текстового выделения.
+- В `public/modules/markdown.js` и `public/modules/plugin-runtime.js` добавлен публичный хук кастомных рендереров fenced-блоков Markdown `amadeus.markdown.registerBlock({ id?, langs, dynamic?, render })` с поддержкой мета-строки заголовка блока (`block.info`), аккуратной потоковой заглушкой для незакрытых блоков во время стриминга и автоматической инвалидацией кэша сообщений (`public/modules/messages.js`).
+- Добавлен эталонный плагин `web-snippets` (`plugins/web-snippets/`), рендерящий fenced-блоки ```` ```widget ```` / ```` ```snippet ```` / ```` ```amadeus-snippet ```` / ```` ```html-snippet ```` в изолированном `<iframe sandbox="allow-scripts">` без сети (строгий CSP), с пробросом CSS-переменных темы Amadeus, авто-высотой через `ResizeObserver`, сохранением состояния, переключением `[код]`/`[виджет]` и полноэкранной модалкой `[развернуть]`.
+
+### Что обновить в альтернативных клиентах и плагинах
+- UI-плагины теперь могут регистрировать собственные рендереры fenced-блоков чата через `amadeus.markdown.registerBlock(...)` (подробнее в `persona/plugins.md`).
+
 ## /456 · 2026-12-17
 
 ### Официальный клиент, админка и API плагинов

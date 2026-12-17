@@ -2,7 +2,14 @@ import { openWebLink } from './web-links.js';
 import { buildMessageSelectionRegion, fitText, textWidth, wrapWords } from '/app/framemono/index.js';
 import { BRAILLE_SPINNER, PALETTE, TYPING_DOTS } from './constants.js';
 import { buildStepsDividerItems, formatBytes, formatElapsed, formatShortTime, formatTokensShort } from './formatters.js';
-import { chatRefLabel, extractExplorerLinks, parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.9';
+import {
+  chatRefLabel,
+  extractExplorerLinks,
+  getMarkdownBlockRenderersVersion,
+  hasMarkdownBlockRenderer,
+  parseMessageBlocks,
+  renderMarkdownBlocksToItems,
+} from './markdown.js?v=3.0.10';
 import { buildChatSettingsCardItems } from './modals.js?v=3.0.51';
 import { describeDeferredQueue, QUEUE_STATUS_WAIT } from './deferred-queue.js?v=1.0.1';
 
@@ -183,7 +190,7 @@ function measureRenderedItemsWidth(arr) {
       }
     } else if (it.type === 'text' || it.type === 'button' || it.type === 'link') {
       w = textWidth(String(it.text || '').trimEnd());
-    } else if (it.type === 'image' || it.type === 'video' || it.type === 'box') {
+    } else if (it.type === 'image' || it.type === 'video' || it.type === 'iframe' || it.type === 'box') {
       w = Number(it.width || 0);
     }
     const rightEdge = (Number(it.x) || 0) + w;
@@ -535,7 +542,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
   };
   const selfChatForCache = isSelfChatActive();
   const deviceOnlineSig = getNative() ? 'N' : state.me?.devices?.some(d => d.online || d.mcpOnline) ? '1' : '0';
-  const cacheEnvPrefix = `${innerW}|${selfChatForCache ? 1 : 0}|${myNick}|${state.snapshotMode ? 1 : 0}|${state.me?.owner || ''}|${capsForCache.fork ? 1 : 0}${capsForCache.rewind ? 1 : 0}|${deviceOnlineSig}|${curWs?.mode || ''}|${state.pcMount?.localPath || ''}|${PALETTE.background}|${PALETTE.foreground}|${PALETTE.userAccent}|${PALETTE.muted}|${PALETTE.dim}|${PALETTE.codeInk}|${PALETTE.light}|${PALETTE.green}|${PALETTE.amber}|${PALETTE.negative}|${new Date().toDateString()}`;
+  const cacheEnvPrefix = `${innerW}|${selfChatForCache ? 1 : 0}|${myNick}|${state.snapshotMode ? 1 : 0}|${state.me?.owner || ''}|${capsForCache.fork ? 1 : 0}${capsForCache.rewind ? 1 : 0}|${deviceOnlineSig}|${curWs?.mode || ''}|${state.pcMount?.localPath || ''}|${PALETTE.background}|${PALETTE.foreground}|${PALETTE.userAccent}|${PALETTE.muted}|${PALETTE.dim}|${PALETTE.codeInk}|${PALETTE.light}|${PALETTE.green}|${PALETTE.amber}|${PALETTE.negative}|${new Date().toDateString()}|mbr${getMarkdownBlockRenderersVersion()}`;
 
   let lastMsgNum = 0;
   for (let idx = 0; idx < list.length; idx++) {
@@ -892,7 +899,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     };
     const strikeMultiline = isSelfChatActive() && displayRawText.includes('\n') && displayRawText.startsWith('~~') &&
       displayRawText.indexOf('~~', 2) === displayRawText.length - 2;
-    const rawBlocks = parseMessageBlocks(strikeMultiline ? displayRawText.slice(2, -2) : displayRawText);
+    const rawBlocks = parseMessageBlocks(strikeMultiline ? displayRawText.slice(2, -2) : displayRawText, { allowUnclosedFence: Boolean(m.streaming) });
     const bodyW = alignRight ? userMaxBodyW : Math.max(12, contentW - 2);
     // Trim leading/trailing empty 'line' blocks around code/tables without mutating cached blocks
     let bStart = 0;
@@ -901,7 +908,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     while (bEnd - bStart > 1 && rawBlocks[bEnd - 1].kind === 'line' && !rawBlocks[bEnd - 1].text.trim()) bEnd--;
     const blocks = bStart === 0 && bEnd === rawBlocks.length ? rawBlocks : rawBlocks.slice(bStart, bEnd);
 
-    const hasDynamicBlock = blocks.some((b) => b.kind === 'mermaid' || b.kind === 'carousel' || b.kind === 'image');
+    const hasDynamicBlock = blocks.some((b) => b.kind === 'mermaid' || b.kind === 'carousel' || b.kind === 'image' || (b.kind === 'code' && hasMarkdownBlockRenderer(b.lang)));
     if (hasDynamicBlock) msgHasDynamicBlock = true;
     if (displayRawText || !m.streaming) {
       const canCacheLayout =

@@ -1,5 +1,5 @@
 import { openWebLink } from './web-links.js';
-import { fitText, textWidth, wrapWords } from '/app/framemono/index.js';
+import { fitText, textWidth, wrapWords } from '../framemono/index.js';
 import { PALETTE } from './constants.js';
 import {
   getOrRenderMermaid,
@@ -12,6 +12,64 @@ export { setMermaidFontMetrics };
 
 let mdUiHandlers = { onRedraw: null, onPreviewImage: null };
 const carouselSlideIndex = new Map();
+const markdownBlockRenderers = new Map();
+const markdownBlockLangIndex = new Map();
+let markdownBlockRenderersVersion = 0;
+
+function rebuildMarkdownBlockLangIndex() {
+  markdownBlockLangIndex.clear();
+  for (const entry of markdownBlockRenderers.values()) {
+    for (const lang of entry.langs) {
+      markdownBlockLangIndex.set(lang, entry);
+    }
+  }
+}
+
+export function registerMarkdownBlockRenderer({ id, langs, dynamic = true, render } = {}) {
+  const cleanId = String(id || '').trim();
+  if (!cleanId) throw new TypeError('registerMarkdownBlockRenderer: id is required');
+  if (typeof render !== 'function') throw new TypeError('registerMarkdownBlockRenderer: render must be a function');
+  const rawLangs = Array.isArray(langs) ? langs : [langs];
+  const langSet = new Set();
+  for (const raw of rawLangs) {
+    const clean = String(raw || '').trim().toLowerCase();
+    if (!clean || clean === 'carousel') continue;
+    langSet.add(clean);
+  }
+  if (!langSet.size) throw new TypeError('registerMarkdownBlockRenderer: at least one language is required');
+  markdownBlockRenderers.set(cleanId, {
+    id: cleanId,
+    langs: langSet,
+    dynamic: Boolean(dynamic),
+    render,
+  });
+  rebuildMarkdownBlockLangIndex();
+  markdownBlockRenderersVersion++;
+  return () => unregisterMarkdownBlockRenderer(cleanId);
+}
+
+export function unregisterMarkdownBlockRenderer(id) {
+  const cleanId = String(id || '').trim();
+  if (!cleanId || !markdownBlockRenderers.has(cleanId)) return false;
+  markdownBlockRenderers.delete(cleanId);
+  rebuildMarkdownBlockLangIndex();
+  markdownBlockRenderersVersion++;
+  return true;
+}
+
+export function getMarkdownBlockRenderer(lang) {
+  const clean = String(lang || '').trim().toLowerCase();
+  if (!clean) return null;
+  return markdownBlockLangIndex.get(clean) || null;
+}
+
+export function hasMarkdownBlockRenderer(lang) {
+  return Boolean(getMarkdownBlockRenderer(lang));
+}
+
+export function getMarkdownBlockRenderersVersion() {
+  return markdownBlockRenderersVersion;
+}
 
 export function setMarkdownUiHandlers({ onRedraw = null, onPreviewImage = null, getChatTitle = null } = {}) {
   mdUiHandlers = { onRedraw, onPreviewImage, getChatTitle };
@@ -318,13 +376,15 @@ export function splitTableRow(line) {
   return t.split('|').map((c) => c.trim());
 }
 
-export function parseMessageBlocks(raw) {
+export function parseMessageBlocks(raw, { allowUnclosedFence = false } = {}) {
   const rawStr = String(raw || '');
-  const cached = PARSE_BLOCKS_CACHE.get(rawStr);
-  if (cached) {
-    PARSE_BLOCKS_CACHE.delete(rawStr);
-    PARSE_BLOCKS_CACHE.set(rawStr, cached);
-    return cached;
+  if (!allowUnclosedFence) {
+    const cached = PARSE_BLOCKS_CACHE.get(rawStr);
+    if (cached) {
+      PARSE_BLOCKS_CACHE.delete(rawStr);
+      PARSE_BLOCKS_CACHE.set(rawStr, cached);
+      return cached;
+    }
   }
   const text = rawStr.indexOf('\r') >= 0 ? rawStr.replace(/\r\n/g, '\n').replace(/\r/g, '\n') : rawStr;
   const parts = [];
@@ -441,7 +501,7 @@ export function parseMessageBlocks(raw) {
 
   let idx = 0;
   while (idx < srcLines.length) {
-    const openM = srcLines[idx].match(/^\s*(`{3,})([a-zA-Z0-9_+-]*)\s*$/);
+    const openM = srcLines[idx].match(/^\s*(`{3,})([a-zA-Z0-9_+-]*)(?:[ \t]+([^\r\n`]*?))?\s*$/);
     if (!openM) {
       textBuf.push(srcLines[idx]);
       idx++;
@@ -449,6 +509,7 @@ export function parseMessageBlocks(raw) {
     }
     const tickLen = openM[1].length;
     const lang = (openM[2] || '').trim();
+    const info = (openM[3] || '').trim();
     const closeRe = new RegExp(`^\\s*\`{${tickLen},}\\s*$`);
     let endIdx = -1;
     for (let j = idx + 1; j < srcLines.length; j++) {
@@ -457,15 +518,31 @@ export function parseMessageBlocks(raw) {
         break;
       }
     }
+    const lowLang = lang.toLowerCase();
     if (endIdx < 0) {
-      // Unclosed fence (e.g. mid-stream) — treat remaining lines as fence body if mermaid/carousel/code
+      if (allowUnclosedFence && lowLang && lowLang !== 'carousel') {
+        flushTextBuf();
+        const body = srcLines.slice(idx + 1).join('\n');
+        if (lowLang === 'mermaid') {
+          parts.push({ kind: 'mermaid', content: body.replace(/\n$/, ''), unclosed: true });
+        } else {
+          parts.push({
+            kind: 'code',
+            lang,
+            ...(info ? { info } : {}),
+            content: body.replace(/\n$/, ''),
+            unclosed: true,
+          });
+        }
+        break;
+      }
+      // Unclosed fence — keep as plain text lines in finished messages
       textBuf.push(srcLines[idx]);
       idx++;
       continue;
     }
     flushTextBuf();
     const body = srcLines.slice(idx + 1, endIdx).join('\n');
-    const lowLang = lang.toLowerCase();
     if (lowLang === 'carousel') {
       const rawSlides = body
         .split(/^\s*<!--\s*slide\s*-->\s*$/im)
@@ -483,17 +560,24 @@ export function parseMessageBlocks(raw) {
     } else if (lowLang === 'mermaid') {
       parts.push({ kind: 'mermaid', content: body.replace(/\n$/, '') });
     } else {
-      parts.push({ kind: 'code', lang: lang || 'code', content: body.replace(/\n$/, '') });
+      parts.push({
+        kind: 'code',
+        lang: lang || 'code',
+        ...(info ? { info } : {}),
+        content: body.replace(/\n$/, ''),
+      });
     }
     idx = endIdx + 1;
   }
   flushTextBuf();
   if (!parts.length) parts.push({ kind: 'line', text: '' });
-  if (PARSE_BLOCKS_CACHE.size >= PARSE_BLOCKS_CACHE_MAX) {
-    const oldestKey = PARSE_BLOCKS_CACHE.keys().next().value;
-    PARSE_BLOCKS_CACHE.delete(oldestKey);
+  if (!allowUnclosedFence) {
+    if (PARSE_BLOCKS_CACHE.size >= PARSE_BLOCKS_CACHE_MAX) {
+      const oldestKey = PARSE_BLOCKS_CACHE.keys().next().value;
+      PARSE_BLOCKS_CACHE.delete(oldestKey);
+    }
+    PARSE_BLOCKS_CACHE.set(rawStr, parts);
   }
-  PARSE_BLOCKS_CACHE.set(rawStr, parts);
   return parts;
 }
 
@@ -681,46 +765,95 @@ export function renderMarkdownBlocksToItems(
   for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
     const b = blocks[bIdx];
     if (b.kind === 'code') {
-      const codeW = Math.max(16, bodyW - 1);
-      const codeLines = [];
-      for (const rawLine of b.content.split('\n')) codeLines.push(...wrapWords(rawLine, codeW - 2));
-      const copyKey = `${idPrefix}-${bIdx}`;
-      const copyTxt = copiedCodeKey === copyKey ? '[скопировано]' : '[копировать]';
-      const copyW = textWidth(copyTxt);
-      const codeHead = fitText(`╭─ ${b.lang} `, Math.max(4, codeW - copyW - 1), true);
-      const codeRule = Math.max(1, codeW - textWidth(codeHead) - copyW);
+      const renderStandardCodeBlock = (destItems, startRowY) => {
+        let curY = startRowY;
+        const codeW = Math.max(16, bodyW - 1);
+        const codeLines = [];
+        for (const rawLine of b.content.split('\n')) codeLines.push(...wrapWords(rawLine, codeW - 2));
+        const copyKey = `${idPrefix}-${bIdx}`;
+        const copyTxt = copiedCodeKey === copyKey ? '[скопировано]' : '[копировать]';
+        const copyW = textWidth(copyTxt);
+        const label = b.info ? `${b.lang} · ${b.info}` : b.lang;
+        const codeHead = fitText(`╭─ ${label} `, Math.max(4, codeW - copyW - 1), true);
+        const codeRule = Math.max(1, codeW - textWidth(codeHead) - copyW);
 
-      pushRail(`${idPrefix}-cr-${bIdx}-top`);
-      items.push(
-        { id: `${idPrefix}-ch-${bIdx}`, type: 'text', x: bodyX, y, width: Math.max(1, codeW - copyW), text: codeHead + '─'.repeat(codeRule), color: PALETTE.dim },
-        {
-          id: `${idPrefix}-cp-${bIdx}`,
-          type: 'button',
-          x: bodyX + Math.max(1, codeW - copyW),
-          y,
-          text: copyTxt,
-          color: PALETTE.dim,
-          onActivate: () => {
-            if (onCopyCode) onCopyCode(copyKey, b.content);
-            else navigator.clipboard?.writeText(b.content).catch(() => {});
-          },
+        if (railColor) destItems.push({ id: `${idPrefix}-cr-${bIdx}-top`, type: 'text', x: 1, y: curY, width: 2, text: '│ ', color: railColor });
+        destItems.push(
+          { id: `${idPrefix}-ch-${bIdx}`, type: 'text', x: bodyX, y: curY, width: Math.max(1, codeW - copyW), text: codeHead + '─'.repeat(codeRule), color: PALETTE.dim },
+          {
+            id: `${idPrefix}-cp-${bIdx}`,
+            type: 'button',
+            x: bodyX + Math.max(1, codeW - copyW),
+            y: curY,
+            text: copyTxt,
+            color: PALETTE.dim,
+            onActivate: () => {
+              if (onCopyCode) onCopyCode(copyKey, b.content);
+              else navigator.clipboard?.writeText(b.content).catch(() => {});
+            },
+          }
+        );
+        curY++;
+
+        codeLines.forEach((cl, li) => {
+          if (railColor) destItems.push({ id: `${idPrefix}-cl-${bIdx}-${li}`, type: 'text', x: 1, y: curY, width: 2, text: '│ ', color: railColor });
+          const codeRuns = [
+            { text: '│ ', decoration: true, color: PALETTE.dim },
+            ...highlightRunsForSearch([{ text: cl, color: PALETTE.codeInk }], searchHighlight, curY),
+          ];
+          destItems.push({ id: `${idPrefix}-cc-${bIdx}-${li}`, type: 'rich', x: bodyX, y: curY, width: codeW, runs: codeRuns });
+          curY++;
+        });
+
+        if (railColor) destItems.push({ id: `${idPrefix}-cb-r-${bIdx}`, type: 'text', x: 1, y: curY, width: 2, text: '│ ', color: railColor });
+        destItems.push({ id: `${idPrefix}-cb-${bIdx}`, type: 'text', x: bodyX, y: curY, width: codeW, text: '╰' + '─'.repeat(Math.max(1, codeW - 1)), color: PALETTE.dim });
+        curY++;
+        return curY;
+      };
+
+      const customRenderer = getMarkdownBlockRenderer(b.lang);
+      if (customRenderer) {
+        let customRes = null;
+        try {
+          customRes = customRenderer.render({
+            block: b,
+            blockIndex: bIdx,
+            lang: b.lang,
+            info: b.info || '',
+            content: b.content,
+            unclosed: Boolean(b.unclosed),
+            idPrefix,
+            y,
+            bodyX,
+            bodyW,
+            railColor,
+            baseTextColor,
+            isStreaming: Boolean(isStreaming),
+            copiedCodeKey,
+            onCopyCode,
+            searchHighlight,
+            messageFiles,
+            onRedraw: triggerRedraw,
+            onPreviewImage: triggerPreview,
+            pushRail: (id, rowY = y) => {
+              if (railColor) items.push({ id, type: 'text', x: 1, y: rowY, width: 2, text: '│ ', color: railColor });
+            },
+            renderCodeBlock: (startRowY = y) => {
+              const outItems = [];
+              const endY = renderStandardCodeBlock(outItems, startRowY);
+              return { items: outItems, endY };
+            },
+          });
+        } catch (err) {
+          console.error(`[amadeus markdown:${customRenderer.id}] render error:`, err);
         }
-      );
-      y++;
-
-      codeLines.forEach((cl, li) => {
-        pushRail(`${idPrefix}-cl-${bIdx}-${li}`);
-        const codeRuns = [
-          { text: '│ ', decoration: true, color: PALETTE.dim },
-          ...highlightRunsForSearch([{ text: cl, color: PALETTE.codeInk }], searchHighlight, y),
-        ];
-        items.push({ id: `${idPrefix}-cc-${bIdx}-${li}`, type: 'rich', x: bodyX, y, width: codeW, runs: codeRuns });
-        y++;
-      });
-
-      pushRail(`${idPrefix}-cb-r-${bIdx}`);
-      items.push({ id: `${idPrefix}-cb-${bIdx}`, type: 'text', x: bodyX, y, width: codeW, text: '╰' + '─'.repeat(Math.max(1, codeW - 1)), color: PALETTE.dim });
-      y++;
+        if (customRes && Array.isArray(customRes.items) && Number.isFinite(customRes.endY)) {
+          items.push(...customRes.items);
+          y = Math.max(y, customRes.endY);
+          continue;
+        }
+      }
+      y = renderStandardCodeBlock(items, y);
     } else if (b.kind === 'mermaid') {
       const boxW = Math.max(20, bodyW - 1);
       const mmdKey = `${idPrefix}-mmd-${bIdx}`;

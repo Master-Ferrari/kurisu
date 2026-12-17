@@ -6,6 +6,7 @@ import { runIsolated } from './plugin-isolated.js?v=llm1';
 import { attachPluginSidebarRows } from './sidebar-navigation.js';
 import { createPluginMcp } from './plugin-mcp.js?v=2.6.0-native1';
 import { pluginServices } from './plugin-services.js?v=noaccess1';
+import { registerMarkdownBlockRenderer } from './markdown.js?v=3.0.10';
 import {
   checkPluginRequirements,
   detectClientEnv,
@@ -699,6 +700,40 @@ export function createPluginRuntime(host) {
       storage,
       ...pluginServices(meta.id, host, rec.cleanups, rec.managed, { enforcedPermissions, approvedPermissions }),
       sidebar: createPluginSidebar(meta.id, rec),
+      markdown: enforcedPermissions && !enforcedPermissions.has('ui')
+        ? Object.freeze({
+            registerBlock() {
+              throw new Error('нет разрешения плагина: ui');
+            },
+          })
+        : (() => {
+            let mdBlockSeq = 0;
+            return Object.freeze({
+              registerBlock(spec) {
+                if (active.get(meta.id) !== rec) return () => {};
+                if (!spec || typeof spec !== 'object' || typeof spec.render !== 'function') {
+                  throw new TypeError('amadeus.markdown.registerBlock ожидает объект { langs, render }');
+                }
+                const localId = String(spec.id || ++mdBlockSeq).trim() || String(++mdBlockSeq);
+                const fullId = meta.id + ':' + localId;
+                const off = registerMarkdownBlockRenderer({
+                  ...spec,
+                  id: fullId,
+                });
+                let disposed = false;
+                const cleanup = () => {
+                  if (disposed) return;
+                  disposed = true;
+                  rec.cleanups.delete(cleanup);
+                  off();
+                  if (!inDrawHooks) host.draw?.();
+                };
+                rec.cleanups.add(cleanup);
+                if (!inDrawHooks) host.draw?.();
+                return cleanup;
+              },
+            });
+          })(),
       mcp,
       onCleanup(fn) {
         if (typeof fn === 'function') rec.cleanups.add(fn);

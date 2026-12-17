@@ -4,7 +4,7 @@ import { actionButton } from './ui-actions.js';
 import { formatWorkspaceBadge, sameWorkspace } from './workspace.js';
 import { PALETTE } from './constants.js';
 import { formatTokensShort } from './formatters.js';
-import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.9';
+import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.10';
 import { cloneMcpList, formatMcpBadge, sameMcpSelection } from './mcp-modal.js?v=3.0.2';
 
 export const PERMISSION_MODES = [

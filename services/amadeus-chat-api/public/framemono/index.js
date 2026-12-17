@@ -2468,15 +2468,28 @@ export class FrameMono {
       }
       if (item.referrerPolicy !== undefined && el.referrerPolicy !== item.referrerPolicy) el.referrerPolicy = item.referrerPolicy;
       if (item.allow !== undefined && el.getAttribute('allow') !== String(item.allow)) el.setAttribute('allow', String(item.allow));
-      const nextSrc = item.src ?? (item.type === 'console' ? '/app/api/console/view' : 'about:blank');
       const nextTitle = item.label || (item.type === 'console' ? 'консоль Amadeus' : 'iframe');
       if (el.title !== nextTitle) el.title = nextTitle;
       const forceReload = item.reloadKey !== undefined && entry.reloadKey !== undefined && entry.reloadKey !== item.reloadKey;
       entry.reloadKey = item.reloadKey;
-      if (el.getAttribute('src') !== nextSrc || forceReload) el.src = nextSrc;
+      if (item.srcdoc !== undefined) {
+        const nextDoc = String(item.srcdoc);
+        if (el.hasAttribute('src')) el.removeAttribute('src');
+        if (entry.srcdoc !== nextDoc || forceReload) {
+          entry.srcdoc = nextDoc;
+          el.srcdoc = nextDoc;
+        }
+      } else {
+        if (entry.srcdoc !== undefined) {
+          entry.srcdoc = undefined;
+          el.removeAttribute('srcdoc');
+        }
+        const nextSrc = item.src ?? (item.type === 'console' ? '/app/api/console/view' : 'about:blank');
+        if (el.getAttribute('src') !== nextSrc || forceReload) el.src = nextSrc;
+      }
       Object.assign(el.style, {
         visibility: item.hidden ? 'hidden' : 'visible',
-        opacity: item.hidden ? '0' : item.inactive ? '0.5' : '1',
+        opacity: item.hidden ? '0' : item.inactive ? '0.5' : String(item.alpha ?? 1),
         pointerEvents: item.hidden || item.inactive ? 'none' : 'auto',
         zIndex: item.hidden ? '-1' : '5',
         border: '0',
@@ -3874,7 +3887,7 @@ export class FrameMono {
         }
         continue;
       }
-      if (item.type === 'image' || item.type === 'video') continue;
+      if (item.type === 'image' || item.type === 'video' || item.type === 'iframe' || item.type === 'console') continue;
       if (item.type === 'rich') {
         const maxW = item.width ?? this.columns - item.x;
         let col = item.x;

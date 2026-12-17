@@ -95,8 +95,8 @@ import {
   normalizeConsoleFavorites,
   removeConsoleFavorite,
 } from './modules/console-favorites.js';
-import { parseChatRefUri, setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.9';
-import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.25';
+import { parseChatRefUri, setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.10';
+import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.26';
 import { removeDeferredItem, takeNextDeferredWave, toggleDeferredItemMode } from './modules/deferred-queue.js?v=1.0.1';
 import { copyMediaToClipboard, isVideoMedia } from './modules/media-clipboard.js?v=1.0.0';
 import { createSpeechPlayer } from './modules/speech.js';
@@ -114,7 +114,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.70';
+import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.71';
 import {
   OFFICIAL_CLIENT_VERSION,
   WEB_VERSION,
@@ -126,7 +126,7 @@ import { createClientsStore } from './modules/clients-store.js?v=1.0.2';
 import { loadNodeLimits } from './modules/limits.js?v=1.0.2';
 import { formatSubagentsBarRuns } from './modules/subagents-modal.js?v=1.0.2';
 import { createClientLogs } from './modules/client-logs.js';
-import { createPluginRuntime } from './modules/plugin-runtime.js?v=deps1';
+import { createPluginRuntime } from './modules/plugin-runtime.js?v=deps2';
 import {
   pluginInstallOverlay,
   requestPluginInstall,

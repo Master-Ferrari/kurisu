@@ -36,7 +36,7 @@ import {
   sessionModelId,
 } from './formatters.js?v=3.0.3';
 import { buildLimitsModal } from './limits.js?v=1.0.2';
-import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.9';
+import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.10';
 import { buildDiffsModal, buildExecsModal } from './diffs-modal.js?v=3.0.7';
 import { buildSubagentsModal } from './subagents-modal.js?v=1.0.2';
 import {
@@ -44,7 +44,7 @@ import {
   getUnreadProjectSessions,
   PERMISSION_MODES,
   permissionModeOf,
-} from './projects-modals.js?v=3.0.19';
+} from './projects-modals.js?v=3.0.20';
 export { getUnreadProjectSessions };
 import { buildMcpModal, formatMcpBadge } from './mcp-modal.js?v=3.0.2';
 import { buildPromptTemplatesModal } from './prompt-modal.js?v=1.0.4';

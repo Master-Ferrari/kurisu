@@ -326,6 +326,7 @@ export default function (amadeus) {
 - `amadeus.ui` — `{ FrameMono, textWidth, fitText, wrapWords, withButtonSurface }`.
 - `amadeus.draw()` — запросить перерисовку кадра.
 - `amadeus.sidebar` — стандартный API собственной строки плагина в нижнем блоке панели списка диалогов (`setRow`, `setNotifications`, `clearRow`; работает и в обычных, и в `isolated`-плагинах — см. раздел `7.1`).
+- `amadeus.markdown.registerBlock({ id?, langs, dynamic?, render })` — зарегистрировать кастомный рендерер fenced-блоков Markdown в ленте сообщений (требует `ui`, автоматически снимается при отключении плагина и инвалидирует кэш сообщений). `render(ctx)` получает `{ block, blockIndex, lang, info, content, unclosed, idPrefix, y, bodyX, bodyW, railColor, baseTextColor, isStreaming, copiedCodeKey, onCopyCode, searchHighlight, messageFiles, onRedraw, onPreviewImage, pushRail, renderCodeBlock }` и возвращает `{ items, endY }` (либо `null` для отката к обычному блоку кода). Для элементов рамки и внутренних рельсов ставь `frameChrome: true` / `innerRail: true`, чтобы они исключались из текстового выделения.
 - `amadeus.showNotice(text, ms)` — показать уведомление с `✦` в левой части футера.
 - `amadeus.api(path, options)` — авторизованный запрос к `/app/api/*`.
 
@@ -381,7 +382,7 @@ export default function (amadeus) {
     id: `myplg-frame-${paneId}`,
     type: 'iframe',
     x, y, width, height,
-    src: 'https://example.com',
+    src: 'https://example.com', // или srcdoc: '<!doctype html>...' для песочницы без сети
     label: 'веб-страница',
     sandbox?: 'allow-scripts allow-forms allow-same-origin allow-popups',
     referrerPolicy?: 'no-referrer',

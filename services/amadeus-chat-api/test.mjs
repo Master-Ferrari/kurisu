@@ -15,6 +15,7 @@ import "./test-user-limits.mjs";
 import "./test-subagents.mjs";
 import "./test-plugins.mjs";
 import "./test-sidebar-plugins.mjs";
+import "./test-markdown-blocks.mjs";
 import "./test-clients.mjs";
 import "./test-plugin-manifest.mjs";
 import "./test-plugin-db.mjs";
@@ -4486,7 +4487,7 @@ test("message links render as clickable inline buttons and menu action copies me
   });
   t.after(() => hook.deregister());
 
-  const md = await import("./public/modules/markdown.js?v=3.0.9");
+  const md = await import("./public/modules/markdown.js?v=3.0.10");
   const { buildMessageItems } = await import("./public/modules/messages.js?v=3.0.19");
 
   const titles = {

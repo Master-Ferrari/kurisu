@@ -49,11 +49,11 @@ export function buildMessageSelectionRegion({
     if (!it || it.hitOnly) continue;
     if (it.y < bodyStartY || it.y >= footerY) continue;
     if (dividerRows.has(it.y)) continue;
-    if (it.type === 'image' || it.type === 'video' || it.type === 'selectionRegion' || it.type === 'selectableText') continue;
+    if (it.type === 'image' || it.type === 'video' || it.type === 'iframe' || it.type === 'console' || it.type === 'selectionRegion' || it.type === 'selectableText') continue;
     if (!alignRight && it.type === 'text' && it.x === railX && it.text === '│ ') continue;
     if (alignRight && it.type === 'text' && it.x === railX - 1 && it.text === ' │') continue;
-    if (it.type === 'text' && it.text === '│ ' && typeof it.id === 'string' && INNER_RAIL_ID_RE.test(it.id)) continue;
-    if (typeof it.id === 'string' && FRAME_ITEM_ID_RE.test(it.id)) {
+    if (it.innerRail || (it.type === 'text' && it.text === '│ ' && typeof it.id === 'string' && INNER_RAIL_ID_RE.test(it.id))) continue;
+    if (it.frameChrome || (typeof it.id === 'string' && FRAME_ITEM_ID_RE.test(it.id))) {
       frameRows.add(it.y);
       continue;
     }
