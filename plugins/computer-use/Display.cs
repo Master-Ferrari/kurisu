@@ -79,6 +79,33 @@ class WindowTarget {
         if (!Visible() || IsHungAppWindow(Handle)) throw new Exception("окно недоступно или свёрнуто");
         return Bounds(Handle);
     }
+    // Resolve the feedback target while the overlay is hidden. The user may
+    // keep Amadeus focused on another display throughout a capture.
+    public static IntPtr ForCapture(Rectangle area, IntPtr focus, Point? action) {
+        if (action.HasValue && area.Contains(action.Value)) {
+            IntPtr hit = GetAncestor(WindowFromPoint(action.Value),2);
+            if (hit!=IntPtr.Zero && new WindowTarget(hit).Visible()) return hit;
+        }
+        Rect rect;
+        if (focus!=IntPtr.Zero && GetWindowRect(focus,out rect) && new WindowTarget(focus).Visible()) {
+            Rectangle bounds=Rectangle.FromLTRB(rect.left,rect.top,rect.right,rect.bottom);
+            Rectangle overlap=Rectangle.Intersect(area,bounds);
+            // Ignore invisible resize margins of maximized windows on adjacent displays.
+            if (overlap.Width>16 && overlap.Height>16) return focus;
+        }
+        IntPtr result=IntPtr.Zero;
+        EnumWindows((h,unused) => {
+            Rect r;
+            if (!GetWindowRect(h,out r)) return true;
+            Rectangle part=Rectangle.Intersect(area,Rectangle.FromLTRB(r.left,r.top,r.right,r.bottom));
+            if (part.Width<32 || part.Height<32 || !new WindowTarget(h).Visible()) return true;
+            var title = new StringBuilder(2);
+            if (GetWindowText(h,title,title.Capacity)==0) return true;
+            result=h;
+            return false;
+        },IntPtr.Zero);
+        return result;
+    }
     public static object List(Layout layout, IntPtr active, Dictionary<string,WindowTarget> targets) {
         var rows = new List<object>();
         targets.Clear();

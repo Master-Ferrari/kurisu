@@ -154,7 +154,6 @@ sealed class FlameSurface : IDisposable {
 
 sealed class FlameOverlay : NativeWindow, IDisposable {
     [StructLayout(LayoutKind.Sequential)] struct Rect { public int left,top,right,bottom; }
-    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h,int command);
@@ -170,9 +169,8 @@ sealed class FlameOverlay : NativeWindow, IDisposable {
     bool suspended;
     double flash = -2;
     IntPtr target;
-    readonly Func<IntPtr> foreground;
-    public FlameOverlay(Session grant,Control host,Func<IntPtr> currentWindow=null) {
-        foreground=currentWindow ?? GetForegroundWindow;
+    Rectangle display;
+    public FlameOverlay(Session grant,Control host) {
         session=grant;
         owner=host;
         // Layered, transparent to input, tool window, no activation.
@@ -191,15 +189,20 @@ sealed class FlameOverlay : NativeWindow, IDisposable {
     }
     internal void PaintFrame() {
         if (suspended || style==null) return;
-        IntPtr active=foreground();
-        Rect rect;
-        if (target!=active || clock.Elapsed.TotalSeconds-flash>=2 || session.Mode==0 || active==IntPtr.Zero || active==owner.Handle ||
-            !IsWindowVisible(active) || IsIconic(active) || DwmGetWindowAttribute(active,9,out rect,16)!=0) {
+        if (clock.Elapsed.TotalSeconds-flash>=2 || session.Mode==0 || target==owner.Handle) {
             Clear();
             return;
         }
-        var bounds=Rectangle.Intersect(SystemInformation.VirtualScreen,
-            Rectangle.FromLTRB(rect.left,rect.top,rect.right,rect.bottom));
+        var bounds=display;
+        if (target!=IntPtr.Zero) {
+            Rect rect;
+            if (!IsWindowVisible(target) || IsIconic(target) ||
+                DwmGetWindowAttribute(target,9,out rect,16)!=0) {
+                Clear();
+                return;
+            }
+            bounds=Rectangle.Intersect(display,Rectangle.FromLTRB(rect.left,rect.top,rect.right,rect.bottom));
+        }
         int w=bounds.Width, h=bounds.Height;
         if (w<=0 || h<=0 || (long)w*h>32000000) { Clear(); return; }
         double now=clock.Elapsed.TotalSeconds;
@@ -211,11 +214,13 @@ sealed class FlameOverlay : NativeWindow, IDisposable {
                 surface=new FlameSurface(bounds.Size);
             }
             if (!surface.Render(Handle,bounds.Location,style,now,now-flash)) { Clear(); return; }
-            if (!IsWindowVisible(Handle)) SetWindowPos(Handle,new IntPtr(-1),0,0,0,0,0x53);
+            if (!IsWindowVisible(Handle))
+                SetWindowPos(Handle,new IntPtr(-1),bounds.X,bounds.Y,w,h,0x50); // show topmost without activating
         } catch (InvalidOperationException) { Clear(); }
     }
     // Called from the IPC thread. Wait for composition, keeping the UI free to handle F8.
-    public void AroundCapture(Action capture,int generation) {
+    public void AroundCapture(Action capture,int generation,Rectangle clip,Func<IntPtr> selectTarget) {
+        IntPtr captured=IntPtr.Zero;
         bool ok=false;
         owner.Invoke(new Action(() => {
             suspended=true;
@@ -223,6 +228,7 @@ sealed class FlameOverlay : NativeWindow, IDisposable {
         }));
         try {
             if (IsWindowVisible(Handle) || DwmFlush()<0) throw new Exception("композитор экрана недоступен");
+            captured=selectTarget();
             capture();
             ok=true;
         } finally {
@@ -230,7 +236,8 @@ sealed class FlameOverlay : NativeWindow, IDisposable {
                 suspended=false;
                 if (!ok || session.Generation!=generation || style==null) { Clear(); return; }
                 flash=clock.Elapsed.TotalSeconds;
-                target=foreground();
+                target=captured;
+                display=clip;
                 timer.Start();
                 PaintFrame();
             }));

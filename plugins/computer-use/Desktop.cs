@@ -84,7 +84,7 @@ class Desktop {
         IntPtr source, int left, int top, uint operation);
 
     // Include layered windows so the image reflects what is actually above the click target.
-    static void Capture(Bitmap raw, Rectangle area, Layout layout) {
+    internal static void Capture(Bitmap raw, Rectangle area, Layout layout) {
         IntPtr screen = GetDC(IntPtr.Zero);
         if (screen == IntPtr.Zero) throw new Exception("экран недоступен");
         try {
@@ -179,13 +179,16 @@ class Desktop {
             throw new Exception("область между мониторами");
         var next = new Frame(area,layout,GetForegroundWindow(),Timestamp(),generation,monitor,window,source);
         Point cursor = Cursor.Position;
+        bool pointer = !read && a.ContainsKey("x") && a.ContainsKey("y");
+        Rectangle display = window!=null || monitor==0 ? SystemInformation.VirtualScreen : source;
         string jpeg;
         using (var raw = new Bitmap(area.Width,area.Height,PixelFormat.Format24bppRgb)) {
             overlay.AroundCapture(() => {
                 session.CheckGeneration(generation,1);
                 if (window == null) Capture(raw,area,layout);
                 else window.Capture(raw,area,source);
-            }, generation);
+            }, generation, display, () => window != null ? window.Handle :
+                WindowTarget.ForCapture(area,next.Focus,pointer ? (Point?)cursor : null));
             jpeg = next.Encode(raw);
         }
         session.CheckGeneration(generation,1);
