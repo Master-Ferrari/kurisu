@@ -466,7 +466,7 @@ export default function mount(app) {
     const start = performance.now(), listeners = new AbortController();
     let x = innerWidth/2, y = innerHeight/2, r, raf, end = 0, shot = -Infinity, feedback = null;
     let radius, aimX = .5, aimY = .5;
-    const sprites = () => [...app.frame.layer.querySelectorAll('canvas[data-amadeus-mascot="sprite"]:not([hidden])')];
+
     let displayed=null, warning='', warningUntil=0;
     function report(message) {
       warning=message;
@@ -496,39 +496,149 @@ export default function mount(app) {
       scene.width = scene.height = 2*Math.ceil(3.2*r/ZOOM+4);
       source.imageSmoothingEnabled = false;
     }
+    // Capture the complete FrameMono window in paint order. Modal views are
+    // siblings of the main layer, and each scroll viewport clips its own view.
+    const layouts=new WeakMap();
+    function fieldLayout(el) {
+      const css=getComputedStyle(el), box=el.getBoundingClientRect();
+      const active=document.activeElement===el;
+      const value=el.type==='password' ? '•'.repeat(el.value.length) : el.value;
+      const text=value || (active && el.dataset.fmId==='composer' ? '' : el.placeholder);
+      const line=parseFloat(css.lineHeight)||app.frame.cellHeight;
+      const font=css.fontWeight+' '+css.fontSize+' '+css.fontFamily;
+      const cached=layouts.get(el);
+      if (cached && cached.text===text && cached.width===box.width && cached.font===font &&
+          cached.line===line && cached.spacing===css.letterSpacing) return cached;
+      // Let the browser measure wrapping using the same font and word breaks.
+      const mirror=document.createElement('div');
+      mirror.style.cssText='position:fixed;left:0;top:0;visibility:hidden;pointer-events:none;contain:layout style paint';
+      Object.assign(mirror.style,{font,lineHeight:line+'px',letterSpacing:css.letterSpacing,
+        width:el.clientWidth+'px',whiteSpace:el.tagName==='TEXTAREA'?'pre-wrap':'pre',
+        overflowWrap:css.overflowWrap,wordBreak:css.wordBreak});
+      const node=document.createTextNode(text+'\u200b');
+      mirror.append(node);
+      document.body.append(mirror);
+      const rows=[];
+      try {
+        const range=document.createRange();
+        const top=i=>{
+          range.setStart(node,i);
+          range.setEnd(node,i+1);
+          return range.getBoundingClientRect().top;
+        };
+        for (let start=0;start<=text.length;) {
+          const y=top(start);
+          let lo=start+1, hi=node.length;
+          while (lo<hi) {
+            const mid=(lo+hi)>>1;
+            if (top(mid)<y+line*.5) lo=mid+1;
+            else hi=mid;
+          }
+          rows.push({start,text:text.slice(start,lo).replace(/\n$/,'')});
+          start=lo;
+        }
+      } finally { mirror.remove(); }
+      const layout={rows,line,font,spacing:css.letterSpacing,text,width:box.width};
+      layouts.set(el,layout);
+      return layout;
+    }
+    function fieldMetrics(el) {
+      const layout=fieldLayout(el);
+      source.font=layout.font;
+      source.letterSpacing=layout.spacing==='normal'?'0px':layout.spacing;
+      return layout;
+    }
+    function paintField(el,box) {
+      const active=document.activeElement===el;
+      if (!el.classList.contains('fm-native-text') && !active) return;
+      const css=getComputedStyle(el);
+      const {rows,line}=fieldMetrics(el);
+      const ink=css.getPropertyValue('--fm-ink').trim() || css.color;
+      const start=el.selectionStart, end=el.selectionEnd;
+      source.textBaseline='middle';
+      source.translate(box.left-el.scrollLeft,box.top-el.scrollTop);
+      const first=Math.floor(el.scrollTop/line);
+      for (let i=first;i<rows.length && i<=first+Math.ceil(box.height/line);i++) {
+        const row=rows[i], y=i*line;
+        const offset=n=>source.measureText(row.text.slice(0,Math.max(0,n-row.start))).width;
+        if (active && start!=null && el.value && start!==end) {
+          source.fillStyle=css.getPropertyValue('--fm-sel').trim()||'#5484aa88';
+          source.fillRect(offset(start),y,offset(end)-offset(start),line);
+        }
+        source.fillStyle=el.value ? ink : (css.getPropertyValue('--fm-placeholder').trim()||'#888');
+        source.fillText(row.text,0,y+line/2);
+        if (active && start!=null && start===end && start>=row.start &&
+            start<(rows[i+1]?.start??Infinity) && performance.now()%1050<650) {
+          source.fillStyle=ink;
+          source.fillRect(offset(start),y,1.5,line);
+        }
+      }
+    }
+    function focusField(el) {
+      el.focus({preventScroll:true});
+      if (el.selectionStart==null || !el.value) return;
+      const box=el.getBoundingClientRect();
+      source.save();
+      const {rows,line}=fieldMetrics(el);
+      const index=Math.max(0,Math.min(rows.length-1,Math.floor((y-box.top+el.scrollTop)/line)));
+      const row=rows[index], left=x-box.left+el.scrollLeft;
+      let pos=0, previous=0;
+      for (const glyph of row.text) {
+        const next=source.measureText(row.text.slice(0,pos+glyph.length)).width;
+        if (left<(previous+next)/2) break;
+        previous=next;
+        pos+=glyph.length;
+      }
+      source.restore();
+      el.setSelectionRange(row.start+pos,row.start+pos);
+    }
     function sample() {
-      // Snap to the same source pixel used by the hit mask.
-      x = Math.min(hud.width-1,Math.floor(aimX*hud.width));
-      y = Math.min(hud.height-1,Math.floor(aimY*hud.height));
-      const half = scene.width/2;
+      x=Math.min(hud.width-1,Math.floor(aimX*hud.width));
+      y=Math.min(hud.height-1,Math.floor(aimY*hud.height));
+      const half=scene.width/2;
       source.resetTransform();
-      source.fillStyle = '#070b11';
+      source.fillStyle='#070b11';
       source.fillRect(0,0,scene.width,scene.height);
       source.translate(half-x,half-y);
-      paintLayer(source,app.frame.canvas);
-      for (const el of app.frame.layer.querySelectorAll('.fm > canvas:first-child')) {
-        const b = el.getBoundingClientRect();
-        if (b.right<x-half || b.left>x+half || b.bottom<y-half || b.top>y+half) continue;
+      const actors=[];
+      function capture(el) {
+        const box=el.getBoundingClientRect();
+        if (!box.width || !box.height || box.right<x-half || box.left>x+half ||
+            box.bottom<y-half || box.top>y+half) return;
+        const css=getComputedStyle(el);
+        if (css.visibility==='hidden' || css.opacity==='0') return;
         source.save();
-        for (let node = el.parentElement; node && node !== app.frame.layer; node = node.parentElement) {
-          if (!node.classList.contains('fm')) continue;
-          const box = node.getBoundingClientRect();
+        source.globalAlpha*=Number(css.opacity);
+        if (el.tagName==='CANVAS') {
+          const sprite=el.matches(selector);
+          if (sprite) actors.push(el);
+          paintLayer(source,el,sprite);
+        } else {
           source.beginPath();
           source.rect(box.left,box.top,box.width,box.height);
           source.clip();
+          if (el.matches('input,textarea')) paintField(el,box);
+          else if (el.matches('.fm-overlay-scrim')) {
+            source.fillStyle=css.backgroundColor;
+            source.fillRect(box.left,box.top,box.width,box.height);
+            if (x>=box.left && x<box.right && y>=box.top && y<box.bottom) actors.length=0;
+          } else {
+            const children=[];
+            for (const child of el.children) {
+              if (child.hidden || !child.matches('canvas,.fm,.fm-layer,.fm-pane,.fm-scroll,.fm-overlay-box,.fm-overlay-scrim,input,textarea')) continue;
+              children.push({child,z:parseInt(getComputedStyle(child).zIndex,10)||0});
+            }
+            children.sort((a,b)=>a.z-b.z);
+            for (const {child} of children) capture(child);
+          }
         }
-        paintLayer(source,el);
         source.restore();
       }
-      const fx = app.frame.layer.querySelector('canvas[data-amadeus-mascot="effects"]:not([hidden])');
-      if (fx) paintLayer(source,fx);
-      const actors=sprites();
-      for (const el of actors) paintLayer(source,el,true);
+      capture(app.frame.element);
       displayed=target(actors);
       for (const trail of document.querySelectorAll('canvas[data-scope-trail]')) paintLayer(source,trail);
       render((y-hud.height/2)/radius,radius);
     }
-
     // Four separated strokes with a clear center, like a montage hit marker.
     function cross(size, opacity, angle = 0) {
       c.save();
@@ -628,12 +738,30 @@ export default function mount(app) {
     // Use the displayed scene coordinates, not the pointerdown position.
     // Ignore the scope and transparent pixels of a sprite, but never click
     // through an unrelated overlay or an inactive pane.
-    function buttonAtAim() {
-      const surface=document.elementsFromPoint(x,y).find(el=>
-        !root.contains(el) && !el.matches(selector));
+    function surfaceAtAim() {
+      return document.elementsFromPoint(x,y).find(el=>!root.contains(el) && !el.matches(selector));
+    }
+    function wheel(e) {
+      e.preventDefault();
+      if (end || e.ctrlKey) return;
+      const surface=surfaceAtAim();
+      if (!surface || !app.frame.element.contains(surface) || surface.closest('[inert]')) return;
+      const area=surface.closest('textarea');
+      if (area && area.scrollHeight>area.clientHeight) {
+        const unit=e.deltaMode===1 ? app.frame.cellHeight : e.deltaMode===2 ? area.clientHeight : 1;
+        area.scrollTop+=e.deltaY*unit;
+        return;
+      }
+      // FrameMono scroll hosts handle rounding, horizontal rails and nested scroll.
+      surface.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,
+        clientX:x,clientY:y,deltaX:e.deltaX,deltaY:e.deltaY,deltaMode:e.deltaMode,
+        shiftKey:e.shiftKey,altKey:e.altKey,metaKey:e.metaKey}));
+    }
+    function controlAtAim() {
+      const surface=surfaceAtAim();
       const frame=app.frame;
       if (!surface || !frame.element?.contains(surface) || surface.closest('[inert]')) return;
-      const native=surface.closest('button,[role="button"]');
+      const native=surface.closest('button,[role="button"],input,textarea');
       if (native) return native;
       let view=frame;
       const host=surface.closest('.fm');
@@ -645,7 +773,7 @@ export default function mount(app) {
       const item=view.hitAt(cell.x,cell.y);
       if (!item || item.disabled) return;
       if (item.menuIndex!==undefined) return view.menu?.children[item.menuIndex];
-      if (item.type==='button' || item.type==='menu') return view.nodes.get(item.id)?.el;
+      if (['button','menu','input','textarea'].includes(item.type)) return view.nodes.get(item.id)?.el;
     }
     function fire(e) {
       e.preventDefault();
@@ -660,8 +788,9 @@ export default function mount(app) {
       if (!displayed) {
         feedback='miss';
         play(miss,.34);
-        const button=buttonAtAim();
+        const button=controlAtAim();
         if (button && !button.matches(':disabled') && !button.closest('[inert],[aria-disabled="true"]')) {
+          if (button.matches('input,textarea')) return focusField(button);
           button.focus({preventScroll:true});
           if (button.isConnected) button.click();
         }
@@ -685,7 +814,7 @@ export default function mount(app) {
     };
     const listen = (el,type,fn) => el.addEventListener(type,fn,{capture:true,signal:listeners.signal});
     listen(window,'keydown',e=>{
-      if (e.key !== 'Escape') return;
+      if (e.key !== 'Escape' || e.isComposing) return;
       e.preventDefault();
       e.stopImmediatePropagation();
       leave();
@@ -693,7 +822,7 @@ export default function mount(app) {
     listen(window,'resize',resize);
     listen(view,'webglcontextlost',close);
     listen(root,'contextmenu',e=>e.preventDefault());
-    listen(root,'wheel',e=>e.preventDefault());
+    listen(root,'wheel',wheel);
     listen(root,'pointermove',move);
     listen(root,'pointerdown',fire);
     root.append(view,hud);

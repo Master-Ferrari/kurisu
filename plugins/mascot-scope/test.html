@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><body style="margin:0"><canvas data-amadeus-mascot="sprite" id="actor" width="64" height="64" style="position:absolute;left:180px;top:180px"></canvas>
+<!doctype html><meta charset="utf-8"><body style="margin:0"><canvas data-amadeus-mascot="sprite" id="actor" width="64" height="64" style="position:absolute;z-index:9;left:180px;top:180px"></canvas>
 <output style="position:absolute" id="result">waiting</output>
 <script type="module">
 import mount from './plugin.js';
@@ -132,6 +132,57 @@ await Promise.resolve();
 check(enabled && edge?.[0]===42 && edge[1]===0 && edge[2]>0,'edge after one minute');
 check(row().buttons.length===1,'cleared timer');
 check(getComputedStyle(actor).visibility==='visible','restore');
+actor.style.left='180px';
+frame.render([{id:'dialog',type:'overlay',x:10,y:10,width:32,height:26,items:[
+  {type:'textarea',id:'body',x:3,y:3,width:20,height:4,value:'one\ntwo\nthree\nfour\nfive\nsix'},
+  {type:'input',id:'name',x:3,y:11,width:20,value:'abc'},
+  {type:'scroll',id:'list',x:2,y:13,width:25,height:8,contentRows:40,items:[
+    {type:'text',id:'last',text:'last',x:1,y:39}
+  ]}
+]}]);
+const modal=frame.nodes.get('dialog').view;
+const field=modal.nodes.get('name').el;
+const scroll=modal.nodes.get('list').el;
+modal.canvas.getContext('2d').fillStyle='#00ff00';
+modal.canvas.getContext('2d').fillRect(0,0,320,260);
+row().buttons[0].onActivate();
+const second=document.body.lastElementChild;
+const aimAt=(x,y)=>{
+  second.dispatchEvent(new PointerEvent('pointermove',{clientX:x,clientY:y}));
+  tick(performance.now()+500);
+};
+aimAt(210,210);
+const lens=second.firstChild, center=lens.width/2;
+const gpu=lens.getContext('webgl');
+const pixel=()=>{
+  if (!gpu) return lens.getContext('2d').getImageData(center,center,1,1).data;
+  const rgba=new Uint8Array(4);
+  gpu.readPixels(center,center,1,1,gpu.RGBA,gpu.UNSIGNED_BYTE,rgba);
+  return rgba;
+};
+check(pixel()[1]>200 && pixel()[0]<30,'modal covers mascot');
+second.dispatchEvent(new PointerEvent('pointerdown',{button:0}));
+check(document.activeElement===field && enabled && tries===2,'focus real input through scope');
+field.setRangeText('xyz',field.selectionStart,field.selectionEnd,'end');
+field.dispatchEvent(new InputEvent('input',{bubbles:true}));
+check(field.value==='abcxyz','type in modal');
+field.style.setProperty('--fm-ink','#000');
+aimAt(137,215);
+const patch=new Uint8Array(80*40*4);
+if (gpu) gpu.readPixels(center-35,center-20,80,40,gpu.RGBA,gpu.UNSIGNED_BYTE,patch);
+else patch.set(lens.getContext('2d').getImageData(center-35,center-20,80,40).data);
+check(patch.some((v,i)=>i%4===1 && v<140),'visible text over green modal');
+await new Promise(resolve=>setTimeout(resolve,280));
+const bodyField=modal.nodes.get('body').el;
+aimAt(188,144);
+second.dispatchEvent(new PointerEvent('pointerdown',{button:0}));
+check(document.activeElement===bodyField && bodyField.selectionStart===7,'textarea caret on second row');
+second.dispatchEvent(new WheelEvent('wheel',{deltaY:10,cancelable:true}));
+check(bodyField.scrollTop>0,'textarea scroll');
+aimAt(180,250);
+second.dispatchEvent(new WheelEvent('wheel',{deltaY:40,cancelable:true}));
+check(scroll.scrollTop===40,'scroll modal list');
+check(second.isConnected,'scope remains open');
 cleanup();
 check(!document.querySelector('[data-scope-trail]'),'trail cleanup');
 result.textContent='PASS '+(gl?'WebGL':'canvas');
