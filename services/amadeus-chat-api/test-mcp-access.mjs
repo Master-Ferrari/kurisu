@@ -23,10 +23,10 @@ test('catalog appears on first prompt and after changes only', () => {
   const workspaceEnv = { mcpCatalog: [['docs', 'поиск по документам', 'пк', false]] };
   const args = { threadId: 'one', session: {}, workspaceEnv, text: 'ask',
     onPromptContext: ctx => { args.previousPromptContext = ctx; } };
-  assert.match(formatPromptText(args), /request_mcp.*поиск по документам/);
+  assert.match(formatPromptText(args), /request_mcp[\s\S]*поиск по документам/);
   assert.equal(formatPromptText(args), 'ask');
   workspaceEnv.mcpCatalog[0][3] = true;
-  assert.match(formatPromptText(args), /request_mcp.*true/);
+  assert.match(formatPromptText(args), /request_mcp[\s\S]*true/);
 });
 
 test('desktop MCP form validates, queues until paired and pre-fills the description', async t => {

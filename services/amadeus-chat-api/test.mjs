@@ -3477,7 +3477,7 @@ test("multi-workspace checkboxes, multi-PC MCP routing, and binary-safe file tra
     assert.equal(statusPayload.ok, true);
     assert.equal(statusPayload.multi, true);
     assert.equal(statusPayload.pcs.length, 2);
-    assert.match(capturedHint, /pc2 = DESKTOP-U98VK0F.*pc1 = Pecarnya/);
+    assert.match(capturedHint, /pc2 = DESKTOP-U98VK0F[\s\S]*pc1 = Pecarnya/);
     assert.deepEqual(statusPayload.pcs.map(p => p.pc), ["pc2", "pc1"]);
     assert.equal(statusPayload.pcs[0].connected, true);
     assert.equal(statusPayload.pcs[1].connected, true);

@@ -362,7 +362,7 @@ test("per-session MCP UI helpers, multi-PC sandbox resolution, and device listin
     assert.deepEqual(env.mcpUser.map((m) => m.name), ["blender", "blender_2"]);
     assert.equal(minted.find((t) => t.bindingId === BIND_UUID)?.mcpName, "blender");
     assert.equal(minted.find((t) => t.bindingId === "bbbbbbbb-cccc-dddd-eeee-ffffffffffff")?.mcpName, "blender");
-    assert.match(env.workspaceHint, /PC-A: blender; PC-B: blender_2/);
+    assert.match(env.workspaceHint, /- PC-A: blender\n- PC-B: blender_2/);
     assert.match(env.workspaceHint, /PC-C\/cinema4d/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

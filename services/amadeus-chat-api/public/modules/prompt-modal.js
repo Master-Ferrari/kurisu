@@ -8,7 +8,34 @@ import {
   PROMPT_TAGS,
   hashPromptTemplate,
   renderPromptTemplate,
-} from './prompt-templates.js?v=1.0.4';
+} from './prompt-templates.js?v=1.0.5';
+
+function countBracketDelta(line) {
+  let delta = 0;
+  let inQuote = false;
+  let escaped = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQuote) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inQuote = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inQuote = true;
+    } else if (ch === '[') {
+      delta += 1;
+    } else if (ch === ']') {
+      delta -= 1;
+    }
+  }
+  return delta;
+}
 
 function modalCloseBtn(id, w, onActivate) {
   return (
@@ -593,13 +620,27 @@ export function buildPromptTemplatesModal(ctx, m) {
     } else {
       const rawLines = previewText.split('\n');
       let lineIdx = 0;
+      let bracketDepth = 0;
       for (const rawLine of rawLines) {
         if (!rawLine.trim()) {
           py += 1;
+          bracketDepth = 0;
           continue;
         }
-        const isBracketBlock = rawLine.trimStart().startsWith('[');
-        const wrapped = wrapWords(rawLine, prevW);
+        const trimmed = rawLine.trimStart();
+        const startsBlock = bracketDepth === 0 && trimmed.startsWith('[');
+        const isBracketBlock = bracketDepth > 0 || startsBlock;
+        if (isBracketBlock) {
+          bracketDepth = Math.max(0, bracketDepth + countBracketDelta(rawLine));
+        }
+        const leadIndent = rawLine.length - trimmed.length;
+        const isBullet = /^- /.test(trimmed);
+        const wrapped =
+          isBullet && prevW >= 12
+            ? wrapWords(trimmed.slice(2), Math.max(8, prevW - leadIndent - 2)).map(
+                (l, i) => ' '.repeat(leadIndent) + (i === 0 ? '- ' : '  ') + l
+              )
+            : wrapWords(rawLine, prevW);
         for (const wl of wrapped) {
           previewItems.push({
             id: `sp-prev-l-${lineIdx++}`,
