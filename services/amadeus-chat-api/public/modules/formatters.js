@@ -15,13 +15,14 @@ export function sidebarSessionPage(total, limit = 6) {
   };
 }
 
-export function sessionIndicator(session, { hasQuestion, isWorking, blinkOn } = {}) {
+export function sessionIndicator(session, { hasQuestion, isWorking, isWaiting, blinkOn } = {}) {
   if (hasQuestion) return { text: '?', color: PALETTE.amber, bold: true };
   const filled = session.pinned ? '★' : '●';
   const hollow = session.pinned ? '☆' : '○';
   if (isWorking) return blinkOn
     ? { text: filled, color: PALETTE.amber }
     : { text: hollow, color: PALETTE.amberDim };
+  if (isWaiting) return { text: session.pinned ? '◈' : '◇', color: PALETTE.muted };
   if (!session.unread) return { text: hollow, color: PALETTE.dim };
   return { text: filled, color: session.lastTurnStatus === 'complete' ? PALETTE.green : PALETTE.dim };
 }
@@ -84,6 +85,24 @@ export function formatElapsedCompact(startedAt, finishedAt = 0) {
   const remHr = String(h % 24).padStart(2, '0');
   if (d < 10) return `${d}д${remHr}ч`;
   return `${Math.min(99, d)}д${remHr}`;
+}
+
+export function formatCountdownCompact(fireAt, now = Date.now()) {
+  const target = Number(fireAt || 0);
+  if (!Number.isFinite(target) || target <= 0) return '';
+  const remMs = target - Number(now || Date.now());
+  if (remMs <= 0) return 'скоро';
+  const sec = Math.ceil(remMs / 1000);
+  if (sec < 60) return `${sec}с`;
+  const m = Math.floor(sec / 60);
+  const remSec = String(sec % 60).padStart(2, '0');
+  if (m < 60) return `${m}м${remSec}с`;
+  const h = Math.floor(m / 60);
+  const remMin = String(m % 60).padStart(2, '0');
+  if (h < 24) return `${h}ч${remMin}м`;
+  const d = Math.floor(h / 24);
+  const remHr = String(h % 24).padStart(2, '0');
+  return `${d}д${remHr}ч`;
 }
 
 export function formatTokensShort(n) {

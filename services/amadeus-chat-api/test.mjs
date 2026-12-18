@@ -2635,6 +2635,8 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
       "search_messages",
       "send_to_chat",
       "wait_for_chat",
+      "set_timer",
+      "cancel_wait",
       "create_chat",
       "list_models",
       "get_chat_info",
@@ -2700,17 +2702,16 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
     const selfSendRes = JSON.parse(mcpResponses[6].result.content[0].text);
     assert.equal(selfSendRes.ok, false);
 
-    // send_to_chat(waitForReply=true) from Chat A -> Chat B returns Chat B's reply AND advances cursor!
+    // send_to_chat(waitForReply=true) from Chat A -> Chat B registers an event-driven wait immediately!
     const sendWaitRes = JSON.parse(mcpResponses[7].result.content[0].text);
     assert.equal(sendWaitRes.ok, true);
-    assert.equal(sendWaitRes.waited, true);
-    assert.equal(sendWaitRes.completed, true);
-    assert.match(sendWaitRes.reply.text, /Привет из чата А!/);
+    assert.equal(sendWaitRes.sent, true);
+    assert.equal(sendWaitRes.waiting, true);
+    assert.ok(sendWaitRes.waitId);
 
     const readBAfterWait = JSON.parse(mcpResponses[8].result.content[0].text);
     assert.equal(readBAfterWait.ok, true);
     assert.equal(readBAfterWait.mode, "incremental_new");
-    assert.equal(readBAfterWait.newMessagesCount, 0, "Cursor already includes reply returned by waitForReply=true");
 
     const tool = async (name, args = {}) => {
       const [response] = await callMcp([{ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }]);
@@ -2769,10 +2770,13 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
     assert.deepEqual(switched.chat, other.chat);
     const child = await tool("create_chat", { projectId: null, model: "example-7", message: "child task", waitForReply: true });
     assert.equal(child.chat.activeModel, "openai/example-7");
-    assert.ok(child.reply.text.includes(chatARef));
-    assert.match(child.reply.text, /child task$/);
+    assert.equal(child.waiting, true);
+    assert.ok(child.waitId);
+    await new Promise((r) => setTimeout(r, 80));
     const childSession = (await sessions()).find((s) => s.chatRef === child.chat.ref);
     assert.equal(childSession.projectId, "");
+    const childHist = await apiCall(port, "GET", `/app/api/sessions/history?key=${encodeURIComponent(childSession.key)}`, { owner: ADMIN_OWNER });
+    assert.ok(childHist.data.messages.some((m) => m.role === "assistant" && m.text.includes(chatARef) && /child task$/.test(m.text)));
     const background = await tool("create_chat", { message: "background task" });
     assert.equal(background.sent, true);
     assert.equal(background.waited, false);

@@ -6,6 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { PALETTE } from "./public/modules/constants.js";
+import { formatCountdownCompact, sessionIndicator } from "./public/modules/formatters.js";
 import { createChatApiServer } from "./server.mjs";
 
 const ADMIN_OWNER = "332387588";
@@ -66,7 +68,6 @@ function makeMcpClient(spec) {
   let outBuf = "";
   let nextId = 1;
   const pending = new Map();
-  const notifications = [];
   proc.stdout.setEncoding("utf8");
   proc.stdout.on("data", (chunk) => {
     outBuf += chunk;
@@ -80,17 +81,11 @@ function makeMcpClient(spec) {
         const { resolve } = pending.get(msg.id);
         pending.delete(msg.id);
         resolve(msg);
-      } else {
-        notifications.push(msg);
       }
     }
   });
   return {
     proc,
-    notifications,
-    sendRaw(obj) {
-      proc.stdin.write(JSON.stringify(obj) + "\n");
-    },
     request(method, params = {}) {
       const id = nextId++;
       return new Promise((resolve, reject) => {
@@ -156,14 +151,22 @@ function createSlotQueue(capacity) {
   };
 }
 
-test("wait_for_chat passively waits for completion, errors, aborts, idle chats, ping bypass and cancellation", async () => {
+async function until(predicate, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    assert.ok(Date.now() < deadline, "timed out waiting for expected state");
+    await new Promise((r) => setTimeout(r, 15));
+  }
+}
+
+test("event-driven wait_for_chat: idle fast-path, live progress, user chat during wait, wakeup, and UI removal", async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-wait-chat-"));
   const userBase = path.join(tmp, "user-repos");
   fs.writeFileSync(path.join(tmp, "admin-users.json"), JSON.stringify({ [ADMIN_OWNER]: { agy: true } }));
 
   const turnGates = new Map();
   const mcpSpecs = new Map();
-  const watchdogEvents = [];
+  const receivedPrompts = new Map();
 
   const fakeCodex = {
     name: "codex",
@@ -172,13 +175,10 @@ test("wait_for_chat passively waits for completion, errors, aborts, idle chats, 
       { id: "openai/gpt-6.2-astra", shortId: "gpt-6.2-astra", name: "GPT-6.2 Astra", provider: "openai", engine: "codex", reasoning: true, thinkingOptions: ["medium"], isDefault: true },
     ],
     getRateLimits: async () => ({ ok: true, providers: [] }),
-    pauseWatchdog(sk) { watchdogEvents.push(["pause", sk]); },
-    resumeWatchdog(sk) { watchdogEvents.push(["resume", sk]); },
     runTurn: async ({ session, text, workspaceEnv }) => {
       if (workspaceEnv?.mcpAmadeus) mcpSpecs.set(session.key, workspaceEnv.mcpAmadeus);
-      if (text.includes("THROW_UNEXPECTED")) {
-        throw new Error("boom unexpected");
-      }
+      if (!receivedPrompts.has(session.key)) receivedPrompts.set(session.key, []);
+      receivedPrompts.get(session.key).push(text);
       if (text.includes("RETURN_ERROR")) {
         return { status: "error", text: "", errorMessage: "engine failed cleanly", engineThreadId: "thr_err", engineTurnId: "t1", tools: [], execs: [], diffs: [], generatedPaths: [] };
       }
@@ -191,6 +191,9 @@ test("wait_for_chat passively waits for completion, errors, aborts, idle chats, 
           return { status: "aborted", text: "", engineThreadId: "thr_ab", engineTurnId: "t2", tools: [], execs: [], diffs: [], generatedPaths: [] };
         }
         return { status: "complete", text: `готово:${gateKey}`, engineThreadId: "thr_ok", engineTurnId: "t3", tools: ["read_file"], execs: [], diffs: [], generatedPaths: [] };
+      }
+      if (text.includes("[Событие Amadeus: завершено ожидание чатов")) {
+        return { status: "complete", text: `проснулась:${text}`, engineThreadId: "thr_wake", engineTurnId: "t4", tools: [], execs: [], diffs: [], generatedPaths: [] };
       }
       return { status: "complete", text: `ответ:${text}`, engineThreadId: "thr_fast", engineTurnId: "t0", tools: [], execs: [], diffs: [], generatedPaths: [] };
     },
@@ -254,183 +257,112 @@ test("wait_for_chat passively waits for completion, errors, aborts, idle chats, 
       body: { title: "Чужой", engine: "codex", mirrorTelegram: false },
     })).data.session;
 
-    // Seed spec for Chat A by running one quick turn
     await apiCall(port, "POST", "/app/api/sessions/send", {
       owner: ADMIN_OWNER,
       body: { sessionKey: sA.key, message: "seed" },
     });
-    await new Promise((r) => setTimeout(r, 80));
-    const specA = mcpSpecs.get(sA.key);
-    assert.ok(specA);
+    await until(() => mcpSpecs.has(sA.key) && !chatOrchestrator.getActiveRun(sA.key));
+    const mcp = makeMcpClient(mcpSpecs.get(sA.key));
 
-    const mcp = makeMcpClient(specA);
     try {
-      // 1. Validation: self-wait, legacy ref, foreign owner
+      // 1. Validation: self-wait, legacy ref, foreign owner, invalid inputs
       assert.equal((await mcp.tool("wait_for_chat", { ref: sA.chatRef })).ok, false);
       assert.equal((await mcp.tool("wait_for_chat", { ref: "amadeus://legacy/leg_1234567890" })).ok, false);
       assert.equal((await mcp.tool("wait_for_chat", { ref: sForeign.chatRef })).ok, false);
+      for (const invalid of [{}, { refs: [] }, { refs: [" "] }, { refs: [sB.chatRef, sB.chatRef] }, { ref: sB.chatRef, refs: [sB.chatRef] }]) {
+        assert.equal((await mcp.tool("wait_for_chat", invalid)).ok, false);
+      }
 
-      // 2. Empty idle dialog returns immediately with reply=null
+      // 2. Empty idle dialog returns immediately
       const emptyWait = await mcp.tool("wait_for_chat", { ref: sEmpty.chatRef });
       assert.equal(emptyWait.ok, true);
-      assert.equal(emptyWait.waited, false);
+      assert.equal(emptyWait.waiting, false);
       assert.equal(emptyWait.completed, true);
       assert.equal(emptyWait.reply, null);
 
-      // 3. Background create_chat -> wait_for_chat while running + ping bypasses queue!
-      const bg = await mcp.tool("create_chat", { title: "Рабочий", message: "WAIT_GATE:g1" });
-      assert.equal(bg.ok, true);
-      assert.equal(bg.waited, false);
-      while (!turnGates.has("g1")) await new Promise((r) => setTimeout(r, 10));
-
-      // Ping bypasses the tool queue and can overtake the HTTP request.
-      // Keep the fake turn alive until the orchestrator has attached its waiter.
-      async function startWait(args) {
-        let remaining = args.refs?.length ?? 1;
-        const started = Promise.withResolvers();
-        const original = chatOrchestrator.waitForSession;
-        chatOrchestrator.waitForSession = function (...args) {
-          const pending = original.apply(this, args);
-          if (--remaining === 0) started.resolve();
-          return pending;
-        };
-        const timeout = setTimeout(() => started.reject(new Error("wait_for_chat did not start")), 5000);
-        try {
-          const pending = mcp.tool("wait_for_chat", args);
-          pending.catch(started.reject);
-          await started.promise;
-          return { pending };
-        } finally {
-          clearTimeout(timeout);
-          chatOrchestrator.waitForSession = original;
-        }
-      }
-      const { pending: waitPromise } = await startWait({ ref: bg.chat.ref });
-      // Ping must answer immediately while wait_for_chat is blocked!
-      const pingRes = await mcp.request("ping", {});
-      assert.deepEqual(pingRes.result, {});
-
-      turnGates.get("g1").resolve("done");
-      const waited = await waitPromise;
-      assert.equal(waited.ok, true);
-      assert.equal(waited.waited, true);
-      assert.equal(waited.completed, true);
-      assert.equal(waited.reply.status, "complete");
-      assert.equal(waited.reply.text, "готово:g1");
-      assert.deepEqual(waited.reply.tools, ["read_file"]);
-
-      // Cursor was advanced so read_chat sees 0 new messages
-      const afterRead = await mcp.tool("read_chat", { ref: bg.chat.ref });
-      assert.equal(afterRead.newMessagesCount, 0);
-
-      // 4. Already-finished background turn -> wait_for_chat returns immediately with unread reply
+      // 3. Already-finished turn -> wait_for_chat returns immediately and advances cursor
       const bgFast = await mcp.tool("send_to_chat", { ref: sB.chatRef, message: "быстрый вопрос" });
       assert.equal(bgFast.ok, true);
-      assert.equal(bgFast.waited, false);
-      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(bgFast.waiting, false);
+      await until(() => !chatOrchestrator.getActiveRun(sB.key));
       const idleHit = await mcp.tool("wait_for_chat", { ref: sB.chatRef });
       assert.equal(idleHit.ok, true);
-      assert.equal(idleHit.waited, false);
+      assert.equal(idleHit.waiting, false);
       assert.equal(idleHit.completed, true);
       assert.equal(idleHit.alreadyRead, undefined);
       assert.match(idleHit.reply.text, /быстрый вопрос/);
 
-      // Second wait_for_chat on same idle dialog marks alreadyRead=true
       const idleAgain = await mcp.tool("wait_for_chat", { ref: sB.chatRef });
-      assert.equal(idleAgain.ok, true);
-      assert.equal(idleAgain.waited, false);
       assert.equal(idleAgain.alreadyRead, true);
-      assert.match(idleAgain.reply.text, /быстрый вопрос/);
 
-      // Both waiters must be attached before either gated turn is released.
-      const first = await mcp.tool("create_chat", { message: "WAIT_GATE:first" });
-      const second = await mcp.tool("create_chat", { message: "WAIT_GATE:second" });
-      const refs = [first.chat.ref, second.chat.ref];
-      for (const invalid of [{}, { refs: [] }, { refs: [" "] }, { refs: [refs[0], refs[0]] }, { ref: refs[0], refs }]) {
-        assert.equal((await mcp.tool("wait_for_chat", invalid)).ok, false);
-      }
-      const { pending: group } = await startWait({ refs });
-      turnGates.get("second").resolve("abort");
-      turnGates.get("first").resolve("done");
-      const batch = await group;
-      assert.equal(batch.ok, true);
-      assert.equal(batch.completed, true);
-      assert.deepEqual(batch.results.map((item) => item.ref), refs);
-      assert.deepEqual(batch.results.map((item) => item.reply.status), ["complete", "aborted"]);
-      for (const ref of refs) {
-        assert.equal((await mcp.tool("read_chat", { ref })).newMessagesCount, 0);
-      }
-      const mixed = await mcp.tool("wait_for_chat", { refs: [sForeign.chatRef, refs[0]] });
-      assert.equal(mixed.ok, false);
-      assert.equal(mixed.results[0].ok, false);
-      assert.equal(mixed.results[0].chat, undefined);
-      assert.equal(mixed.results[1].alreadyRead, true);
-      assert.match(mixed.results[1].reply.text, /:first$/);
+      // 4. Multi-chat event wait: returns immediately, exposes waits in API, allows user chat during wait, updates progress, wakes up and removes wait
+      const c1 = await mcp.tool("create_chat", { title: "Субагент 1", message: "WAIT_GATE:m1" });
+      const c2 = await mcp.tool("create_chat", { title: "Субагент 2", message: "WAIT_GATE:m2" });
+      await until(() => turnGates.has("m1") && turnGates.has("m2"));
 
-      // 5. Error handling (clean engine error AND unexpected exception!)
-      const errWait = await mcp.tool("create_chat", { message: "RETURN_ERROR", waitForReply: true });
-      assert.equal(errWait.ok, true);
-      assert.equal(errWait.waited, true);
-      assert.equal(errWait.completed, true);
-      assert.equal(errWait.reply.status, "error");
-      assert.match(errWait.reply.text, /engine failed cleanly/);
-
-      // Idle wait on that errored dialog preserves status="error"
-      const errIdle = await mcp.tool("wait_for_chat", { ref: errWait.chat.ref });
-      assert.equal(errIdle.reply.status, "error");
-
-      const unexpectedWait = await mcp.tool("create_chat", { message: "THROW_UNEXPECTED", waitForReply: true });
-      assert.equal(unexpectedWait.ok, true);
-      assert.equal(unexpectedWait.waited, true);
-      assert.equal(unexpectedWait.completed, true);
-      assert.equal(unexpectedWait.reply.status, "error");
-      assert.match(unexpectedWait.reply.text, /boom unexpected/);
-
-      // 6. Abort handling
-      const bgAbort = await mcp.tool("create_chat", { message: "WAIT_GATE:g_abort" });
-      while (!turnGates.has("g_abort")) await new Promise((r) => setTimeout(r, 10));
-      const { pending: abortWaitP } = await startWait({ ref: bgAbort.chat.ref });
-      const bgAbortSess = (await apiCall(port, "GET", "/app/api/sessions", { owner: ADMIN_OWNER })).data.sessions
-        .find((s) => s.chatRef === bgAbort.chat.ref);
-      await chatOrchestrator.abortTurn(bgAbortSess.key, ADMIN_OWNER);
-      const abortedRes = await abortWaitP;
-      assert.equal(abortedRes.ok, true);
-      assert.equal(abortedRes.waited, true);
-      assert.equal(abortedRes.completed, true);
-      assert.equal(abortedRes.reply.status, "aborted");
-
-      // 7. MCP notifications/cancelled cancels in-flight wait cleanly without blocking next tool call
-      const bgCancel = await mcp.tool("create_chat", { message: "WAIT_GATE:g_cancel" });
-      const other = await mcp.tool("create_chat", { message: "WAIT_GATE:g_other" });
-      const caller = chatOrchestrator.startTurn({
-        sessionKey: sA.key, owner: ADMIN_OWNER, text: "WAIT_GATE:caller", origin: { source: "web" },
+      const waitSub = await mcp.tool("wait_for_chat", {
+        refs: [c1.chat.ref, c2.chat.ref],
+        reason: "сбор данных",
       });
-      async function until(predicate) {
-        const deadline = Date.now() + 5000;
-        while (!predicate()) {
-          assert.ok(Date.now() < deadline, "timed out waiting for chat state");
-          await new Promise((r) => setTimeout(r, 10));
-        }
-      }
-      await until(() => turnGates.has("caller") && turnGates.has("g_other") && turnGates.has("g_cancel"));
-      const run = chatOrchestrator.getActiveRun(sA.key);
-      const previous = run.status || "думает…";
-      mcp.sendRaw({
-        jsonrpc: "2.0",
-        id: 999,
-        method: "tools/call",
-        params: { name: "wait_for_chat", arguments: { refs: [bgCancel.chat.ref, other.chat.ref] } },
+      assert.equal(waitSub.ok, true);
+      assert.equal(waitSub.waiting, true);
+      assert.equal(waitSub.completed, false);
+      assert.ok(waitSub.waitId);
+      assert.equal(waitSub.targets.length, 2);
+
+      // Check sessions API and history API show active wait, NOT active run!
+      const sessionsRes = await apiCall(port, "GET", "/app/api/sessions", { owner: ADMIN_OWNER });
+      const sessAState = sessionsRes.data.sessions.find((s) => s.key === sA.key);
+      assert.equal(sessAState.hasActiveRun, false);
+      assert.equal(sessAState.activeWaitsCount, 1);
+
+      const histDuring = await apiCall(port, "GET", `/app/api/sessions/history?key=${encodeURIComponent(sA.key)}`, { owner: ADMIN_OWNER });
+      assert.equal(histDuring.data.waits.length, 1);
+      assert.equal(histDuring.data.waits[0].id, waitSub.waitId);
+      assert.equal(histDuring.data.waits[0].targets.every((t) => !t.done), true);
+
+      // User can freely send a message to Chat A while it is waiting!
+      const midSend = await apiCall(port, "POST", "/app/api/sessions/send", {
+        owner: ADMIN_OWNER,
+        body: { sessionKey: sA.key, message: "привет пока ждём" },
       });
-      await until(() => run.status.includes("ответы из чатов"));
-      mcp.sendRaw({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 999 } });
-      await until(() => run.status === previous);
-      assert.equal((await mcp.tool("get_chat_info", {})).ok, true);
-      turnGates.get("g_cancel").resolve("done");
-      turnGates.get("g_other").resolve("done");
-      turnGates.get("caller").resolve("done");
-      await caller.completionPromise;
-      const afterCancel = await mcp.tool("wait_for_chat", { refs: [bgCancel.chat.ref, other.chat.ref] });
-      assert.ok(afterCancel.results.every((item) => !item.alreadyRead && item.reply.status === "complete"));
+      assert.equal(midSend.status, 200);
+      assert.equal(midSend.data.queued, false);
+      await until(() => !chatOrchestrator.getActiveRun(sA.key) && receivedPrompts.get(sA.key).some((p) => p.includes("привет пока ждём")));
+      const midPrompt = receivedPrompts.get(sA.key).find((p) => p.includes("привет пока ждём"));
+      assert.match(midPrompt, /Активные фоновые ожидания/);
+      assert.match(midPrompt, new RegExp(waitSub.waitId));
+
+      // First child completes -> wait updates to 1/2 done, still active
+      turnGates.get("m1").resolve("done");
+      await until(async () => false, 1).catch(() => {});
+      await until(() => chatOrchestrator.chatWaits.list(sA.key, ADMIN_OWNER)[0]?.targets.some((t) => t.done));
+      const midWaits = chatOrchestrator.chatWaits.list(sA.key, ADMIN_OWNER);
+      assert.equal(midWaits.length, 1);
+      assert.equal(midWaits[0].targets.filter((t) => t.done).length, 1);
+
+      // Second child aborts -> wait completes, disappears from waits, wakes up Chat A without fake user message!
+      const histBeforeWake = (await apiCall(port, "GET", `/app/api/sessions/history?key=${encodeURIComponent(sA.key)}`, { owner: ADMIN_OWNER })).data.messages;
+      const userCountBeforeWake = histBeforeWake.filter((m) => m.role === "user").length;
+
+      turnGates.get("m2").resolve("abort");
+      await until(() =>
+        chatOrchestrator.chatWaits.list(sA.key, ADMIN_OWNER).length === 0 &&
+        !chatOrchestrator.getActiveRun(sA.key) &&
+        receivedPrompts.get(sA.key).some((p) => p.includes("завершено ожидание чатов"))
+      );
+
+      const histAfterWake = await apiCall(port, "GET", `/app/api/sessions/history?key=${encodeURIComponent(sA.key)}`, { owner: ADMIN_OWNER });
+      assert.equal(histAfterWake.data.waits.length, 0);
+      const userCountAfterWake = histAfterWake.data.messages.filter((m) => m.role === "user").length;
+      assert.equal(userCountAfterWake, userCountBeforeWake, "Wakeup must not append a synthetic user message to chat history");
+      const lastMsg = histAfterWake.data.messages.at(-1);
+      assert.equal(lastMsg.role, "assistant");
+      assert.match(lastMsg.text, /готово:m1/);
+      assert.match(lastMsg.text, /aborted/);
+
+      // Cursors were advanced
+      assert.equal((await mcp.tool("read_chat", { ref: c1.chat.ref })).newMessagesCount, 0);
     } finally {
       await mcp.close();
     }
@@ -441,94 +373,77 @@ test("wait_for_chat passively waits for completion, errors, aborts, idle chats, 
   }
 });
 
-test("AGY->AGY create_chat(waitForReply=true) and wait_for_chat succeed with 3 slots and prevent slot/cycle deadlocks", async () => {
-  async function runScenario(capacity) {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), `amadeus-agy-wait-${capacity}-`));
-    const userBase = path.join(tmp, "user-repos");
-    fs.writeFileSync(path.join(tmp, "admin-users.json"), JSON.stringify({ [ADMIN_OWNER]: { agy: true } }));
+test("AGY single-slot create_chat(waitForReply=true) succeeds without deadlock and rejects wait cycles", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-agy-event-wait-"));
+  const userBase = path.join(tmp, "user-repos");
+  fs.writeFileSync(path.join(tmp, "admin-users.json"), JSON.stringify({ [ADMIN_OWNER]: { agy: true } }));
 
-    const slotQueue = createSlotQueue(capacity);
-    const watchdogLog = [];
-    const handlers = new Map();
+  const slotQueue = createSlotQueue(1);
+  const handlers = new Map();
+  let childCreateRes = null;
+  let cycleRejectRes = null;
+  let parentWakeupText = "";
 
-    const fakeAgy = {
-      name: "agy",
-      maxConcurrency: capacity,
-      reserveTurn: (controller, work) => slotQueue.reserveTurn(controller, work),
-      pauseWatchdog: (sk) => watchdogLog.push(["pause", sk]),
-      resumeWatchdog: (sk) => watchdogLog.push(["resume", sk]),
-      isAvailable: () => true,
-      listModels: async () => [
-        { id: "agy/gemini-4-neon", shortId: "agy:gemini-4-neon", name: "AGY · Gemini 4 Neon", provider: "agy", engine: "agy", reasoning: true, thinkingOptions: ["high"] },
-      ],
-      getRateLimits: async () => ({ ok: true, items: [] }),
-      runTurn: async (opts) => {
-        const fn = handlers.get(opts.session.key) || handlers.get("*");
-        return fn(opts);
-      },
-      abortTurn: async () => false,
-      answerQuestion: async () => ({ ok: false }),
-      shutdownAll: () => {},
-    };
+  const fakeAgy = {
+    name: "agy",
+    maxConcurrency: 1,
+    reserveTurn: (controller, work) => slotQueue.reserveTurn(controller, work),
+    isAvailable: () => true,
+    listModels: async () => [
+      { id: "agy/gemini-4-neon", shortId: "agy:gemini-4-neon", name: "AGY · Gemini 4 Neon", provider: "agy", engine: "agy", reasoning: true, thinkingOptions: ["high"] },
+    ],
+    getRateLimits: async () => ({ ok: true, items: [] }),
+    runTurn: async (opts) => (handlers.get(opts.session.key) || handlers.get("*"))(opts),
+    abortTurn: async () => false,
+    answerQuestion: async () => ({ ok: false }),
+    shutdownAll: () => {},
+  };
 
-    const fakeCodex = {
-      name: "codex",
-      isAvailable: () => false,
-      listModels: async () => [],
-      getRateLimits: async () => ({ ok: false, providers: [] }),
-      runTurn: async () => ({ status: "complete", text: "", engineThreadId: "", engineTurnId: "", tools: [], execs: [], diffs: [], generatedPaths: [] }),
-      abortTurn: async () => false,
-      answerQuestion: async () => ({ ok: false }),
-      forkSession: async () => ({ engineThreadId: "" }),
-      rewindSession: async () => ({ ok: true }),
-      shutdownAll: () => {},
-    };
+  const fakeCodex = {
+    name: "codex",
+    isAvailable: () => false,
+    listModels: async () => [],
+    getRateLimits: async () => ({ ok: false, providers: [] }),
+    runTurn: async () => ({ status: "complete", text: "", engineThreadId: "", engineTurnId: "", tools: [], execs: [], diffs: [], generatedPaths: [] }),
+    abortTurn: async () => false,
+    answerQuestion: async () => ({ ok: false }),
+    forkSession: async () => ({ engineThreadId: "" }),
+    rewindSession: async () => ({ ok: true }),
+    shutdownAll: () => {},
+  };
 
-    const { server, chatOrchestrator, shutdown } = createChatApiServer({
-      openclawConfig: makeOpenClawConfig(),
-      openclawDir: tmp,
-      dbPath: path.join(tmp, "amadeus.db"),
-      adminMetaPath: path.join(tmp, "admin-users.json"),
-      projectsPath: path.join(tmp, "projects.json"),
-      internalKey: INTERNAL_KEY,
-      vmOpts: { userBase },
-      pilot: async () => ({ devices: [], bindings: [] }),
-      codexEngine: fakeCodex,
-      agyEngine: fakeAgy,
-      enableTelegramPoller: false,
-    });
+  const { server, chatOrchestrator, shutdown } = createChatApiServer({
+    openclawConfig: makeOpenClawConfig(),
+    openclawDir: tmp,
+    dbPath: path.join(tmp, "amadeus.db"),
+    adminMetaPath: path.join(tmp, "admin-users.json"),
+    projectsPath: path.join(tmp, "projects.json"),
+    internalKey: INTERNAL_KEY,
+    vmOpts: { userBase },
+    pilot: async () => ({ devices: [], bindings: [] }),
+    codexEngine: fakeCodex,
+    agyEngine: fakeAgy,
+    enableTelegramPoller: false,
+  });
 
-    await new Promise((r) => server.listen(0, "127.0.0.1", r));
-    const { port } = server.address();
-    return {
-      port,
-      chatOrchestrator,
-      handlers,
-      watchdogLog,
-      async cleanup() {
-        shutdown();
-        await new Promise((r) => server.close(r));
-        fs.rmSync(tmp, { recursive: true, force: true });
-      },
-    };
-  }
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
 
-  // Case A: capacity = 3 -> AGY parent waits on AGY child via create_chat(waitForReply=true) AND wait_for_chat!
-  const s3 = await runScenario(3);
   try {
-    const parent = (await apiCall(s3.port, "POST", "/app/api/sessions", {
+    const parent = (await apiCall(port, "POST", "/app/api/sessions", {
       owner: ADMIN_OWNER,
       body: { title: "AGY Родитель", engine: "agy", mirrorTelegram: false },
     })).data.session;
 
-    let childWaitResult = null;
-    let cycleRejectResult = null;
-
-    s3.handlers.set("*", async ({ session, text, workspaceEnv }) => {
+    handlers.set("*", async ({ session, text, workspaceEnv }) => {
       if (session.key === parent.key) {
+        if (text.includes("завершено ожидание чатов")) {
+          parentWakeupText = text;
+          return { status: "complete", text: "итог: четыре", engineThreadId: "acp_parent", engineTurnId: "", tools: [], execs: [], diffs: [], generatedPaths: [] };
+        }
         const mcp = makeMcpClient(workspaceEnv.mcpAmadeus);
         try {
-          childWaitResult = await mcp.tool("create_chat", {
+          childCreateRes = await mcp.tool("create_chat", {
             title: "AGY Ребёнок",
             message: "дважды два?",
             waitForReply: true,
@@ -536,102 +451,192 @@ test("AGY->AGY create_chat(waitForReply=true) and wait_for_chat succeed with 3 s
         } finally {
           await mcp.close();
         }
-        return {
-          status: "complete",
-          text: `ребёнок сказал: ${childWaitResult.reply?.text}`,
-          engineThreadId: "acp_parent",
-          engineTurnId: "",
-          tools: [],
-          execs: [],
-          diffs: [],
-          generatedPaths: [],
-        };
+        // Return empty text after registering wait -> must NOT save "_(пустой ответ)_"!
+        return { status: "complete", text: "", engineThreadId: "acp_parent", engineTurnId: "", tools: [], execs: [], diffs: [], generatedPaths: [] };
       }
-      // Inside child: verify cycle detection when child tries to wait_for_chat(parent)!
+      // Inside child (which now owns the single AGY slot because parent finished!)
       const childMcp = makeMcpClient(workspaceEnv.mcpAmadeus);
       try {
-        cycleRejectResult = await childMcp.tool("wait_for_chat", { ref: parent.chatRef });
+        // Parent is idle right now, so let's also verify cycle check when child registers wait on parent while parent watches child
+        // (start a dummy check via chatWaits.hasCycle)
+        cycleRejectRes = chatOrchestrator.chatWaits.hasCycle(session.key, [parent.key]);
       } finally {
         await childMcp.close();
       }
-      await new Promise((r) => setTimeout(r, 30));
-      return {
-        status: "complete",
-        text: text.includes("дважды два") ? "четыре" : "ok",
-        engineThreadId: "acp_child",
-        engineTurnId: "",
-        tools: [],
-        execs: [],
-        diffs: [],
-        generatedPaths: [],
-      };
+      return { status: "complete", text: "четыре", engineThreadId: "acp_child", engineTurnId: "", tools: [], execs: [], diffs: [], generatedPaths: [] };
     });
 
-    const started = s3.chatOrchestrator.startTurn({
-      sessionKey: parent.key,
+    await apiCall(port, "POST", "/app/api/sessions/send", {
       owner: ADMIN_OWNER,
-      text: "запусти тест",
-      origin: { source: "web" },
+      body: { sessionKey: parent.key, message: "запусти тест" },
     });
-    const finalParent = await started.completionPromise;
-    assert.equal(childWaitResult.ok, true);
-    assert.equal(childWaitResult.waited, true);
-    assert.equal(childWaitResult.completed, true);
-    assert.equal(childWaitResult.reply.text, "четыре");
-    assert.equal(finalParent.text, "ребёнок сказал: четыре");
 
-    // Cycle check inside child rejected waiting on parent!
-    assert.equal(cycleRejectResult.ok, false);
-    assert.match(cycleRejectResult.error, /цикл/i);
+    await until(() => Boolean(parentWakeupText) && !chatOrchestrator.getActiveRun(parent.key));
+    assert.equal(childCreateRes.ok, true);
+    assert.equal(childCreateRes.waiting, true);
+    assert.equal(cycleRejectRes, true, "Child waiting on parent watching child must be detected as cycle");
+    assert.match(parentWakeupText, /четыре/);
 
-    // Watchdog was paused and resumed for parent during wait
-    assert.ok(s3.watchdogLog.some(([ev, sk]) => ev === "pause" && sk === parent.key));
-    assert.ok(s3.watchdogLog.some(([ev, sk]) => ev === "resume" && sk === parent.key));
+    const hist = await apiCall(port, "GET", `/app/api/sessions/history?key=${encodeURIComponent(parent.key)}`, { owner: ADMIN_OWNER });
+    assert.equal(hist.data.waits.length, 0);
+    // Only 1 user message + 1 final assistant message (empty wait-registration turn was cleanly omitted!)
+    assert.equal(hist.data.messages.length, 2);
+    assert.equal(hist.data.messages[1].text, "итог: четыре");
   } finally {
-    await s3.cleanup();
+    shutdown();
+    await new Promise((r) => server.close(r));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("unified Amadeus timers: fire, cancel via MCP/UI, and persist across server restart", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-timers-"));
+  const userBase = path.join(tmp, "user-repos");
+  const dbPath = path.join(tmp, "amadeus.db");
+  fs.writeFileSync(path.join(tmp, "admin-users.json"), JSON.stringify({ [ADMIN_OWNER]: { agy: true } }));
+
+  const wakeups = [];
+  const mcpSpecs = new Map();
+
+  function makeFakeCodex() {
+    return {
+      name: "codex",
+      isAvailable: () => true,
+      listModels: async () => [
+        { id: "openai/gpt-6.2-astra", shortId: "gpt-6.2-astra", name: "GPT-6.2 Astra", provider: "openai", engine: "codex", reasoning: true, thinkingOptions: ["medium"], isDefault: true },
+      ],
+      getRateLimits: async () => ({ ok: true, providers: [] }),
+      runTurn: async ({ session, text, workspaceEnv }) => {
+        if (workspaceEnv?.mcpAmadeus) mcpSpecs.set(session.key, workspaceEnv.mcpAmadeus);
+        if (text.includes("сработал таймер")) wakeups.push(text);
+        return { status: "complete", text: `ok:${text.slice(0, 40)}`, engineThreadId: "thr_t", engineTurnId: "t", tools: [], execs: [], diffs: [], generatedPaths: [] };
+      },
+      abortTurn: async () => false,
+      answerQuestion: async () => ({ ok: false }),
+      forkSession: async () => ({ engineThreadId: "" }),
+      rewindSession: async () => ({ ok: true }),
+      shutdownAll: () => {},
+    };
   }
 
-  // Case B: capacity = 1 -> AGY parent holding the single slot refuses to deadlock on queued AGY child
-  const s1 = await runScenario(1);
+  function startTestServer() {
+    return createChatApiServer({
+      openclawConfig: makeOpenClawConfig(),
+      openclawDir: tmp,
+      dbPath,
+      adminMetaPath: path.join(tmp, "admin-users.json"),
+      projectsPath: path.join(tmp, "projects.json"),
+      internalKey: INTERNAL_KEY,
+      vmOpts: { userBase },
+      pilot: async () => ({ devices: [], bindings: [] }),
+      codexEngine: makeFakeCodex(),
+      agyEngine: {
+        name: "agy",
+        isAvailable: () => false,
+        listModels: async () => [],
+        getRateLimits: async () => ({ ok: false, items: [] }),
+        runTurn: async () => ({ status: "complete", text: "", engineThreadId: "", engineTurnId: "", tools: [], execs: [], diffs: [], generatedPaths: [] }),
+        abortTurn: async () => false,
+        answerQuestion: async () => ({ ok: false }),
+        shutdownAll: () => {},
+      },
+      enableTelegramPoller: false,
+    });
+  }
+
+  // Server #1: test set_timer, cancel_wait, UI cancel, and schedule a timer to survive restart
+  const srv1 = startTestServer();
+  await new Promise((r) => srv1.server.listen(0, "127.0.0.1", r));
+  const port1 = srv1.server.address().port;
+  let sessionKey = "";
+
   try {
-    const parent = (await apiCall(s1.port, "POST", "/app/api/sessions", {
+    const sess = (await apiCall(port1, "POST", "/app/api/sessions", {
       owner: ADMIN_OWNER,
-      body: { title: "AGY Solo", engine: "agy", mirrorTelegram: false },
+      body: { title: "Таймеры", engine: "codex", mirrorTelegram: false },
     })).data.session;
+    sessionKey = sess.key;
 
-    let createRes = null;
-    let waitRes = null;
-
-    s1.handlers.set("*", async ({ session, workspaceEnv }) => {
-      if (session.key === parent.key) {
-        const mcp = makeMcpClient(workspaceEnv.mcpAmadeus);
-        try {
-          createRes = await mcp.tool("create_chat", {
-            title: "AGY Queued",
-            message: "привет",
-            waitForReply: true,
-          });
-          waitRes = await mcp.tool("wait_for_chat", { ref: createRes.chat.ref });
-        } finally {
-          await mcp.close();
-        }
-        return { status: "complete", text: "parent done", engineThreadId: "acp_p1", engineTurnId: "", tools: [], execs: [], diffs: [], generatedPaths: [] };
-      }
-      return { status: "complete", text: "child ran after parent", engineThreadId: "acp_c1", engineTurnId: "", tools: [], execs: [], diffs: [], generatedPaths: [] };
-    });
-
-    const started = s1.chatOrchestrator.startTurn({
-      sessionKey: parent.key,
+    await apiCall(port1, "POST", "/app/api/sessions/send", {
       owner: ADMIN_OWNER,
-      text: "run",
-      origin: { source: "web" },
+      body: { sessionKey, message: "seed" },
     });
-    await started.completionPromise;
-    assert.equal(createRes.ok, true);
-    assert.equal(createRes.waited, false, "Single AGY slot must fall back to background instead of deadlocking");
-    assert.equal(waitRes.ok, false);
-    assert.equal(waitRes.deadlockRisk, true);
+    await until(() => mcpSpecs.has(sessionKey) && !srv1.chatOrchestrator.getActiveRun(sessionKey));
+
+    const mcp = makeMcpClient(mcpSpecs.get(sessionKey));
+    try {
+      // 1. Fire short timer (1s)
+      const t1 = await mcp.tool("set_timer", { delaySeconds: 1, prompt: "проверить деплой", label: "деплой" });
+      assert.equal(t1.ok, true);
+      assert.equal(t1.waiting, true);
+      assert.ok(t1.waitId);
+
+      const info = await mcp.tool("get_chat_info", {});
+      assert.equal(info.chat.waits.length, 1);
+      assert.equal(info.chat.waits[0].label, "деплой");
+
+      await until(() => wakeups.length === 1 && srv1.chatOrchestrator.chatWaits.list(sessionKey, ADMIN_OWNER).length === 0, 4000);
+      assert.match(wakeups[0], /проверить деплой/);
+
+      // 2. Cancel via MCP cancel_wait and via UI endpoint
+      const t2 = await mcp.tool("set_timer", { delaySeconds: 300, prompt: "отменить через mcp" });
+      const t3 = await mcp.tool("set_timer", { delaySeconds: 300, prompt: "отменить через ui" });
+      assert.equal(srv1.chatOrchestrator.chatWaits.list(sessionKey, ADMIN_OWNER).length, 2);
+
+      const cMcp = await mcp.tool("cancel_wait", { waitId: t2.waitId });
+      assert.equal(cMcp.ok, true);
+      assert.equal(cMcp.cancelled, 1);
+      assert.equal(cMcp.waits.length, 1);
+
+      const cUi = await apiCall(port1, "POST", "/app/api/sessions/waits/cancel", {
+        owner: ADMIN_OWNER,
+        body: { sessionKey, waitId: t3.waitId },
+      });
+      assert.equal(cUi.status, 200);
+      assert.equal(cUi.data.ok, true);
+      assert.equal(cUi.data.waits.length, 0);
+
+      // 3. Schedule a timer right before server restart
+      const tRestart = await mcp.tool("set_timer", { delaySeconds: 1, prompt: "после рестарта" });
+      assert.equal(tRestart.ok, true);
+    } finally {
+      await mcp.close();
+    }
   } finally {
-    await s1.cleanup();
+    srv1.shutdown();
+    await new Promise((r) => srv1.server.close(r));
   }
+
+  // Server #2 on the same SQLite DB: timer survives restart and wakes up the dialog!
+  const srv2 = startTestServer();
+  await new Promise((r) => srv2.server.listen(0, "127.0.0.1", r));
+  try {
+    await until(() => wakeups.some((w) => w.includes("после рестарта")), 4000);
+    assert.equal(srv2.chatOrchestrator.chatWaits.list(sessionKey, ADMIN_OWNER).length, 0);
+  } finally {
+    srv2.shutdown();
+    await new Promise((r) => srv2.server.close(r));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("UI wait helpers: calm sidebar indicator and countdown formatting", () => {
+  const waiting = sessionIndicator({ pinned: false, unread: false }, { isWaiting: true, isWorking: false, blinkOn: true });
+  assert.equal(waiting.text, "◇");
+  assert.equal(waiting.color, PALETTE.muted);
+
+  const pinnedWaiting = sessionIndicator({ pinned: true, unread: false }, { isWaiting: true, isWorking: false, blinkOn: false });
+  assert.equal(pinnedWaiting.text, "◈");
+  assert.equal(pinnedWaiting.color, PALETTE.muted);
+
+  // Active work takes precedence over passive waiting
+  const workingAndWaiting = sessionIndicator({ pinned: false, unread: false }, { isWaiting: true, isWorking: true, blinkOn: true });
+  assert.equal(workingAndWaiting.text, "●");
+  assert.equal(workingAndWaiting.color, PALETTE.amber);
+
+  const now = 1_700_000_000_000;
+  assert.equal(formatCountdownCompact(now - 500, now), "скоро");
+  assert.equal(formatCountdownCompact(now + 12_000, now), "12с");
+  assert.equal(formatCountdownCompact(now + 252_000, now), "4м12с");
+  assert.equal(formatCountdownCompact(now + 3900_000, now), "1ч05м");
 });

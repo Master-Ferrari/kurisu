@@ -1369,7 +1369,7 @@ export async function handleInternalToolsRoutes({
     }
 
     let created = null;
-    if (["create_chat", "get_chat_info", "list_models"].includes(action) && !callerSession) {
+    if (["create_chat", "get_chat_info", "list_models", "set_timer", "cancel_wait"].includes(action) && !callerSession) {
       sendJson(res, 403, { ok: false, error: "Вызывающий диалог не найден" });
       return true;
     }
@@ -1383,7 +1383,57 @@ export async function handleInternalToolsRoutes({
         readOnly: summary.readOnly, autoApprove: callerSession.autoApprove, pinned: callerSession.pinned,
         mirrorTelegram: callerSession.tgMirrorEnabled,
         contextUsed: callerSession.contextUsed, contextLimit: callerSession.contextLimit,
+        waits: chatOrchestrator.chatWaits.list(callerSession.key, scope.owner),
       } });
+      return true;
+    }
+    if (action === "set_timer") {
+      const callerRun = chatOrchestrator.getActiveRun(callerSession.key);
+      let fireAt = 0;
+      if (body.at !== undefined && body.at !== null && body.at !== "") {
+        const parsed = typeof body.at === "number" ? body.at : Date.parse(String(body.at));
+        if (!Number.isFinite(parsed) || parsed <= Date.now()) {
+          sendJson(res, 200, { ok: false, error: "Параметр at должен указывать время в будущем (ISO-8601 или unix ms)." });
+          return true;
+        }
+        fireAt = Math.round(parsed);
+      }
+      const delaySeconds = body.delaySeconds ?? body.durationSeconds;
+      const reg = chatOrchestrator.chatWaits.registerTimer({
+        owner: scope.owner,
+        callerKey: callerSession.key,
+        delaySeconds,
+        fireAt,
+        prompt: body.prompt,
+        label: body.label,
+        clientId: callerRun?.owner === scope.owner ? callerRun.clientId : "",
+        mcpApprovalClient: callerRun?.owner === scope.owner ? callerRun.mcpApprovalClient : "",
+      });
+      if (!reg.ok) {
+        sendJson(res, 200, { ok: false, error: reg.error });
+        return true;
+      }
+      if (callerRun) callerRun.registeredWait = true;
+      sendJson(res, 200, {
+        ok: true,
+        waiting: true,
+        waitId: reg.wait.id,
+        wait: reg.wait,
+        fireAt: reg.wait.fireAt,
+        delaySeconds: reg.wait.delaySeconds,
+        instruction: "Таймер зарегистрирован как фоновое событие. Заверши текущий ход — когда время выйдет, Amadeus автоматически разбудит этот диалог.",
+      });
+      return true;
+    }
+    if (action === "cancel_wait") {
+      const resCancel = chatOrchestrator.chatWaits.cancel(callerSession.key, scope.owner, {
+        waitId: body.waitId,
+        all: Boolean(body.all),
+      });
+      sendJson(res, 200, {
+        ...resCancel,
+        waits: chatOrchestrator.chatWaits.list(callerSession.key, scope.owner),
+      });
       return true;
     }
     if (action === "list_models") {
@@ -1552,100 +1602,68 @@ export async function handleInternalToolsRoutes({
         sendJson(res, 200, {
           ok: true,
           sent: true,
+          waiting: false,
           waited: false,
           runId: started.runId,
           chat: buildChatStateSummary(freshTarget),
           hint: started.queued
-            ? "Сообщение в очереди. Ход начнётся, когда освободится слот. Дождаться полного ответа можно через wait_for_chat или проверить через read_chat."
-            : "Сообщение доставлено, ход запущен в фоне. Дождаться полного ответа можно через wait_for_chat или проверить через read_chat.",
+            ? "Сообщение в очереди. Ход начнётся, когда освободится слот. Подписаться на ответ можно через wait_for_chat или проверить через read_chat."
+            : "Сообщение доставлено, ход запущен в фоне. Подписаться на ответ можно через wait_for_chat или проверить через read_chat.",
         });
         return true;
-      }
-
-      req.setTimeout(0);
-      res.setTimeout(0);
-      const waitTimeoutMs =
-        body._testWaitTimeoutMs !== undefined
-          ? Math.max(50, Math.min(MAX_WAIT_FOR_CHAT_MS, Number(body._testWaitTimeoutMs) || MAX_WAIT_FOR_CHAT_MS))
-          : MAX_WAIT_FOR_CHAT_MS;
-      const waitAc = new AbortController();
-      const onClientClose = () => {
-        if (!res.writableEnded) waitAc.abort();
-      };
-      req.once("close", onClientClose);
-      let waitRes;
-      try {
-        waitRes = await chatOrchestrator.waitForSession({
-          targetSessionKey: targetSession.key,
-          owner: scope.owner,
-          callerKey,
-          initialPromise: started.completionPromise,
-          signal: waitAc.signal,
-          timeoutMs: waitTimeoutMs,
-        });
-      } finally {
-        req.off("close", onClientClose);
       }
 
       const freshTarget = db.getSession(targetSession.key, scope.owner) || targetSession;
-      if (waitRes.deadlockRisk) {
-        sendJson(res, 200, {
-          ok: true,
-          sent: true,
-          waited: false,
-          runId: started.runId,
-          chat: buildChatStateSummary(freshTarget),
-          hint: "Все параллельные слоты AGY заняты ожидающими диалогами — сообщение поставлено в очередь в фоне, чтобы избежать взаимоблокировки. Проверить ответ можно через wait_for_chat или read_chat.",
-        });
-        return true;
-      }
-      if (waitRes.aborted) {
-        if (!res.writableEnded) {
-          sendJson(res, 200, {
-            ok: false,
-            sent: true,
-            waited: true,
-            completed: false,
-            aborted: true,
-            chat: buildChatStateSummary(freshTarget),
-            error: waitRes.error || "Ожидание прервано.",
-          });
-        }
-        return true;
-      }
-      if (!waitRes.ok) {
+      if (!callerKey) {
         sendJson(res, 200, {
           ok: false,
           sent: true,
-          waited: false,
+          waiting: false,
           chat: buildChatStateSummary(freshTarget),
-          error: waitRes.error || "Не удалось дождаться ответа.",
+          error: "Для подписки на ответ нужен вызывающий диалог.",
         });
         return true;
       }
-      if (waitRes.timedOut) {
+      const reg = chatOrchestrator.chatWaits.registerChatsWait({
+        owner: scope.owner,
+        callerKey,
+        targets: [
+          {
+            ref: freshTarget.chatRef,
+            sessionKey: freshTarget.key,
+            title: freshTarget.title || "диалог",
+            done: false,
+          },
+        ],
+        mode: "all",
+        reason: "",
+        agentHopDepth: callerHopDepth,
+        agentChain: callerChain,
+        clientId: callerRun?.owner === scope.owner ? callerRun.clientId : "",
+        mcpApprovalClient: callerRun?.owner === scope.owner ? callerRun.mcpApprovalClient : "",
+      });
+      if (!reg.ok) {
         sendJson(res, 200, {
-          ok: true,
+          ok: false,
           sent: true,
-          waited: true,
-          completed: false,
+          waiting: false,
           chat: buildChatStateSummary(freshTarget),
-          hint: "Целевой диалог принял сообщение и продолжает выполнять ход. Дождаться завершения можно через wait_for_chat или проверить статус через read_chat.",
+          error: reg.error || "Не удалось зарегистрировать ожидание ответа.",
         });
         return true;
       }
-
-      if (callerKey && waitRes.result?.seq) {
-        db.setAgentReadCursor(scope.owner, callerKey, freshTarget.chatRef, waitRes.result.seq);
-      }
-
+      if (callerRun) callerRun.registeredWait = true;
       sendJson(res, 200, {
         ok: true,
         sent: true,
-        waited: true,
-        completed: true,
+        waiting: true,
+        waited: false,
+        completed: false,
+        waitId: reg.wait.id,
+        wait: reg.wait,
+        runId: started.runId,
         chat: buildChatStateSummary(freshTarget),
-        reply: formatWaitReply(waitRes.result, { chatRef: freshTarget.chatRef }),
+        instruction: "Сообщение отправлено, ожидание ответа зарегистрировано как фоновое событие. Заверши текущий ход (без повторного wait_for_chat и без поллинга read_chat) — когда диалог завершится, Amadeus автоматически разбудит этот чат с его ответом.",
       });
       return true;
     }
@@ -1666,134 +1684,70 @@ export async function handleInternalToolsRoutes({
         sendJson(res, 200, { ok: false, error: "ссылки в refs должны быть уникальными" });
         return true;
       }
-
-      req.setTimeout(0);
-      res.setTimeout(0);
-      const waitTimeoutMs =
-        body._testWaitTimeoutMs !== undefined
-          ? Math.max(50, Math.min(MAX_WAIT_FOR_CHAT_MS, Number(body._testWaitTimeoutMs) || MAX_WAIT_FOR_CHAT_MS))
-          : MAX_WAIT_FOR_CHAT_MS;
-      const waitAc = new AbortController();
-      const onClientClose = () => {
-        if (!res.writableEnded) waitAc.abort();
-      };
+      const mode = body.mode === "any" ? "any" : "all";
+      const reason = typeof body.reason === "string" ? body.reason.trim().slice(0, 120) : "";
       const maxChars = Math.floor(DEFAULT_INLINE_CHAR_BUDGET / refs.length);
-      res.once("close", onClientClose);
-      try {
-        const results = await Promise.all(refs.map(waitOne));
-        if (!res.destroyed && !res.writableEnded) {
-          sendJson(res, 200, batch ? {
-            ok: results.every((result) => result.ok),
-            completed: results.every((result) => result.completed),
-            results: results.map((result, i) => ({ ref: refs[i], ...result })),
-          } : results[0]);
-        }
-      } finally {
-        res.off("close", onClientClose);
-        waitAc.abort();
-      }
-      return true;
 
-      async function waitOne(ref) {
+      const resolved = [];
+      for (const ref of refs) {
         if (
           /amadeus:\/\/legacy\//i.test(ref) ||
           /^legacy:/i.test(ref) ||
           /\bleg_[a-f0-9]{10}\b/i.test(ref)
         ) {
-          return {
-            ok: false,
-            error: "Это архивный диалог v2 (только чтение) — ждать ответ в нём нельзя.",
-          };
+          resolved.push({ ref, error: "Это архивный диалог v2 (только чтение) — ждать ответ в нём нельзя." });
+          continue;
         }
         if (chatSnapshots?.parseRef?.(ref)) {
-          return {
-            ok: false,
-            error: "Это снапшот диалога (только чтение) — ждать ответ в нём нельзя.",
-          };
+          resolved.push({ ref, error: "Это снапшот диалога (только чтение) — ждать ответ в нём нельзя." });
+          continue;
         }
         const targetSession = db.resolveSessionByAgentRef(scope.owner, ref);
         if (!targetSession) {
-          return {
-            ok: false,
-            error: `Целевой диалог "${ref}" не найден или принадлежит другому пользователю.`,
-          };
+          resolved.push({ ref, error: `Целевой диалог "${ref}" не найден или принадлежит другому пользователю.` });
+          continue;
         }
         if (callerKey && targetSession.key === callerKey) {
-          return {
-            ok: false,
-            error: "Нельзя ждать собственный диалог.",
-          };
+          resolved.push({ ref, error: "Нельзя ждать собственный диалог." });
+          continue;
         }
+        const isBusy = Boolean(
+          chatOrchestrator.getActiveRun(targetSession.key) ||
+          chatOrchestrator.queuedTurns.getPending(targetSession.key, scope.owner).length
+        );
+        resolved.push({ ref, session: targetSession, isBusy });
+      }
 
-        const waitRes = await chatOrchestrator.waitForSession({
-          targetSessionKey: targetSession.key,
-          owner: scope.owner,
-          callerKey,
-          signal: waitAc.signal,
-          timeoutMs: waitTimeoutMs,
-        });
-        if (waitAc.signal.aborted) return { ok: false, aborted: true };
-
-        const freshTarget = db.getSession(targetSession.key, scope.owner);
-        if (!freshTarget) {
-          return {
+      const firstErr = resolved.find((r) => r.error);
+      if (firstErr) {
+        if (batch) {
+          sendJson(res, 200, {
             ok: false,
-            error: "Целевой диалог был удалён во время ожидания.",
-          };
-        }
-        if (!waitRes.ok) {
-          return {
-            ok: false,
-            ...(waitRes.deadlockRisk ? { busy: true, deadlockRisk: true } : {}),
-            ...(waitRes.aborted ? { aborted: true } : {}),
-            chat: buildChatStateSummary(freshTarget),
-            error: waitRes.error || "Не удалось дождаться завершения диалога.",
-          };
-        }
-        if (waitRes.timedOut) {
-          return {
-            ok: true,
-            waited: true,
             completed: false,
-            chat: buildChatStateSummary(freshTarget),
-            hint: "Целевой диалог всё ещё выполняется. Можно вызвать wait_for_chat снова или проверить статус через read_chat.",
-          };
+            error: firstErr.error,
+            results: resolved.map((r) =>
+              r.error
+                ? { ref: r.ref, ok: false, error: r.error }
+                : { ref: r.ref, ok: true, chat: buildChatStateSummary(r.session) }
+            ),
+          });
+        } else {
+          sendJson(res, 200, { ok: false, error: firstErr.error });
         }
+        return true;
+      }
 
-        if (waitRes.waited) {
-          let replyObj = waitRes.result;
-          if (callerKey) {
-            if (replyObj?.seq) {
-              db.setAgentReadCursor(scope.owner, callerKey, freshTarget.chatRef, replyObj.seq);
-            } else {
-              const msgs = db.getAgentMessagesForSession(freshTarget.key);
-              if (msgs.length > 0) {
-                db.setAgentReadCursor(scope.owner, callerKey, freshTarget.chatRef, msgs[msgs.length - 1].cursorVal);
-                if (!replyObj) {
-                  replyObj = [...msgs].reverse().find((m) => m.role === "assistant") || null;
-                }
-              }
-            }
-          }
-          return {
-            ok: true,
-            waited: true,
-            completed: true,
-            chat: buildChatStateSummary(freshTarget),
-            reply: formatWaitReply(replyObj, { maxChars, chatRef: freshTarget.chatRef }),
-          };
-        }
-
-        // Already idle when wait_for_chat was called: return failed queued error or unread/latest assistant reply immediately
+      function readIdleTarget(targetSession) {
         const failedQueued = chatOrchestrator.queuedTurns
-          .list(freshTarget.key, scope.owner)
+          .list(targetSession.key, scope.owner)
           .find((q) => q.error);
         if (failedQueued) {
           return {
             ok: true,
+            waiting: false,
             waited: false,
             completed: true,
-            chat: buildChatStateSummary(freshTarget),
+            chat: buildChatStateSummary(targetSession),
             reply: {
               role: "assistant",
               text: `⚠️ ${failedQueued.error}`,
@@ -1801,16 +1755,15 @@ export async function handleInternalToolsRoutes({
             },
           };
         }
-
-        const allMessages = db.getAgentMessagesForSession(freshTarget.key);
+        const allMessages = db.getAgentMessagesForSession(targetSession.key);
         const prevCursor = callerKey
-          ? db.getAgentReadCursor(scope.owner, callerKey, freshTarget.chatRef)
+          ? db.getAgentReadCursor(scope.owner, callerKey, targetSession.chatRef)
           : 0;
         const unread = allMessages.filter((m) => m.cursorVal > prevCursor);
         if (callerKey && allMessages.length > 0) {
           const lastCur = allMessages[allMessages.length - 1].cursorVal;
           if (lastCur > prevCursor) {
-            db.setAgentReadCursor(scope.owner, callerKey, freshTarget.chatRef, lastCur);
+            db.setAgentReadCursor(scope.owner, callerKey, targetSession.chatRef, lastCur);
           }
         }
         const unreadAssistant = [...unread].reverse().find((m) => m.role === "assistant") || null;
@@ -1820,16 +1773,69 @@ export async function handleInternalToolsRoutes({
         const latestReply = unreadAssistant || fallbackAssistant;
         return {
           ok: true,
+          waiting: false,
           waited: false,
           completed: true,
           ...(fallbackAssistant ? { alreadyRead: true } : {}),
-          chat: buildChatStateSummary(freshTarget),
-          reply: formatWaitReply(latestReply, { maxChars, chatRef: freshTarget.chatRef }),
+          chat: buildChatStateSummary(targetSession),
+          reply: formatWaitReply(latestReply, { maxChars, chatRef: targetSession.chatRef }),
           ...(!latestReply
             ? { hint: "Диалог сейчас не выполняется и в нём пока нет ответов ассистента." }
             : {}),
         };
       }
+
+      const anyBusy = resolved.some((r) => r.isBusy);
+      if (!anyBusy) {
+        const idleResults = resolved.map((r) => readIdleTarget(r.session));
+        sendJson(res, 200, batch ? {
+          ok: idleResults.every((r) => r.ok),
+          waiting: false,
+          completed: true,
+          results: idleResults.map((r, i) => ({ ref: refs[i], ...r })),
+        } : idleResults[0]);
+        return true;
+      }
+
+      if (!callerKey) {
+        sendJson(res, 200, { ok: false, error: "Для подписки на ожидание нужен вызывающий диалог." });
+        return true;
+      }
+      const callerRun = chatOrchestrator.getActiveRun(callerKey);
+      const reg = chatOrchestrator.chatWaits.registerChatsWait({
+        owner: scope.owner,
+        callerKey,
+        targets: resolved.map((r) => ({
+          ref: r.session.chatRef,
+          sessionKey: r.session.key,
+          title: r.session.title || "диалог",
+          done: !r.isBusy,
+          status: r.isBusy ? "" : "complete",
+        })),
+        mode,
+        reason,
+        agentHopDepth: Number(callerRun?.agentHopDepth || 0),
+        agentChain: Array.isArray(callerRun?.agentChain) ? callerRun.agentChain : [callerKey],
+        clientId: callerRun?.owner === scope.owner ? callerRun.clientId : "",
+        mcpApprovalClient: callerRun?.owner === scope.owner ? callerRun.mcpApprovalClient : "",
+      });
+      if (!reg.ok) {
+        sendJson(res, 200, { ok: false, error: reg.error || "Не удалось зарегистрировать ожидание." });
+        return true;
+      }
+      if (callerRun) callerRun.registeredWait = true;
+      sendJson(res, 200, {
+        ok: true,
+        waiting: true,
+        waited: false,
+        completed: false,
+        waitId: reg.wait.id,
+        wait: reg.wait,
+        mode: reg.wait.mode,
+        targets: reg.wait.targets,
+        instruction: "Ожидание зарегистрировано как фоновое событие. Заверши текущий ход (без повторного вызова wait_for_chat и без поллинга read_chat) — когда диалоги завершатся, Amadeus автоматически разбудит этот чат с их ответами.",
+      });
+      return true;
     }
 
     if (action === "search_messages") {

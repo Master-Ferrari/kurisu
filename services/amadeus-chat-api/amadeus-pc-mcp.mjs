@@ -1223,7 +1223,7 @@ const SEARCH_MESSAGES_TOOL = {
 const SEND_TO_CHAT_TOOL = {
   name: "send_to_chat",
   description:
-    "Send a message into another live Amadeus dialog (amadeus://chat/<id>) belonging to the same user. Set waitForReply=true to passively wait until that dialog finishes answering (or errors/aborts) and receive its reply directly; leave waitForReply=false to run in the background and wait later via wait_for_chat or check via read_chat.",
+    "Send a message into another live Amadeus dialog (amadeus://chat/<id>) belonging to the same user. Set waitForReply=true to register an event-driven background wait and return immediately (finish your turn and Amadeus will wake this dialog with the reply); leave waitForReply=false to start in the background and wait later via wait_for_chat or inspect via read_chat.",
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   inputSchema: {
     type: "object",
@@ -1240,7 +1240,7 @@ const SEND_TO_CHAT_TOOL = {
       waitForReply: {
         type: "boolean",
         description:
-          "If true, passively wait until the target dialog's agent finishes answering (or errors/aborts) and return its reply. If false (default), start asynchronously and return immediately.",
+          "If true, register a persistent event wait for the reply and return immediately (end your turn to be woken up automatically). If false (default), start in the background without subscribing.",
       },
     },
   },
@@ -1249,8 +1249,8 @@ const SEND_TO_CHAT_TOOL = {
 const WAIT_FOR_CHAT_TOOL = {
   name: "wait_for_chat",
   description:
-    "Passively wait for running or queued turns to finish, fail or abort. Provide either ref for one live Amadeus dialog or refs to wait for all concurrently. Idle dialogs return immediately. Advances each read cursor. For refs, results contains replies or errors in input order.",
-  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    "Subscribe to an event-driven wait for running or queued Amadeus dialogs to finish, fail or abort. Returns immediately: finish your turn (do not poll) and Amadeus will automatically wake this dialog in a new turn with the replies. Already-idle dialogs return their replies immediately. Provide either ref (one dialog) or refs (1..16 unique dialogs).",
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -1266,6 +1266,72 @@ const WAIT_FOR_CHAT_TOOL = {
         maxItems: 16,
         uniqueItems: true,
         description: "Live dialog URIs (amadeus://chat/<id>) to await together. Omit ref.",
+      },
+      mode: {
+        type: "string",
+        enum: ["all", "any"],
+        description: "Wake when 'all' dialogs finish (default) or as soon as 'any' one finishes.",
+      },
+      reason: {
+        type: "string",
+        maxLength: 120,
+        description: "Optional short label for the UI wait event.",
+      },
+    },
+  },
+};
+
+const SET_TIMER_TOOL = {
+  name: "set_timer",
+  description:
+    "Schedule a persistent Amadeus timer for this dialog (works identically in AGY and Codex, survives server restarts, shown as a wait event in UI). Prefer this over engine-native schedule or shell sleep. Returns immediately: end your turn and Amadeus will wake this dialog with your prompt when the timer fires.",
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["prompt"],
+    properties: {
+      delaySeconds: {
+        type: "integer",
+        minimum: 1,
+        maximum: 604800,
+        description: "Seconds from now until the timer fires (1..604800, up to 7 days). Omit if using 'at'.",
+      },
+      at: {
+        type: "string",
+        description: "Optional ISO-8601 future timestamp instead of delaySeconds.",
+      },
+      prompt: {
+        type: "string",
+        minLength: 1,
+        maxLength: 2000,
+        description: "Task or reminder text delivered when the timer wakes this dialog.",
+      },
+      label: {
+        type: "string",
+        maxLength: 80,
+        description: "Optional short label shown in the UI wait event (defaults to truncated prompt).",
+      },
+    },
+  },
+};
+
+const CANCEL_WAIT_TOOL = {
+  name: "cancel_wait",
+  description:
+    "Cancel an active chat wait or timer in this dialog by waitId, or pass all=true to cancel all active waits/timers in this dialog.",
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      waitId: {
+        type: "string",
+        description: "ID of the wait or timer to cancel (from wait_for_chat, set_timer, or get_chat_info).",
+      },
+      all: {
+        type: "boolean",
+        description: "If true, cancel all active waits and timers for this dialog.",
       },
     },
   },
@@ -1354,9 +1420,11 @@ const INTER_CHAT_TOOLS = [
   SEARCH_MESSAGES_TOOL,
   SEND_TO_CHAT_TOOL,
   WAIT_FOR_CHAT_TOOL,
+  SET_TIMER_TOOL,
+  CANCEL_WAIT_TOOL,
   {
     name: "create_chat",
-    description: "Preferred way to launch subagents: create a separate Amadeus dialog with empty history for each task. Returns chat.ref. Use wait_for_chat with refs to await multiple dialogs together. Project, engine and model default to the caller's. Include all necessary context in the optional first message.",
+    description: "Preferred way to launch subagents: create a separate Amadeus dialog with empty history for each task. Returns chat.ref. Use wait_for_chat with refs (event-driven: returns immediately, finish your turn to be woken up automatically) to await multiple dialogs together. Project, engine and model default to the caller's. Include all necessary context in the optional first message.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     inputSchema: {
       type: "object", additionalProperties: false,
@@ -1366,7 +1434,7 @@ const INTER_CHAT_TOOLS = [
         engine: engineParameter,
         model: { type: "string", minLength: 1, description: "Model ID. Switching engines selects the new engine's default unless specified." },
         message: { type: "string", minLength: 1, description: "First message. Omit to leave the chat empty." },
-        waitForReply: { type: "boolean", description: "With message, passively wait until the first reply completes (or errors/aborts). Defaults to background execution." },
+        waitForReply: { type: "boolean", description: "With message, register an event-driven wait for the reply and return immediately (end your turn to be woken up automatically). Defaults to background execution without subscribing." },
       },
     },
   },
@@ -2071,6 +2139,8 @@ rl.on("line", (line) => {
           payload = await callClientBuildUploadBridge(args, { signal: reqAc.signal });
         } else if (
           name === "get_chat_info" ||
+          name === "set_timer" ||
+          name === "cancel_wait" ||
           name === "core_files" ||
           name === "list_models" ||
           name === "list_plugins" ||
@@ -2089,18 +2159,13 @@ rl.on("line", (line) => {
         ) {
           payload = await callLegacyChatBridge({ ...args, action: name });
         } else if (name === "wait_for_chat") {
-          payload = await withWaitProgress(progressToken, () =>
-            callLegacyChatBridge({ ...args, action: "wait" }, 0, { signal: reqAc.signal })
-          );
+          payload = await callLegacyChatBridge({ ...args, action: "wait" }, 25_000, { signal: reqAc.signal });
         } else if (name === "send_to_chat" || name === "create_chat") {
-          const wantsWait = Boolean(args.waitForReply ?? args.wait);
-          const runCall = () =>
-            callLegacyChatBridge(
-              { ...args, action: name === "create_chat" ? name : "send" },
-              wantsWait ? 0 : name === "create_chat" ? 55_000 : 25_000,
-              { signal: reqAc.signal }
-            );
-          payload = wantsWait ? await withWaitProgress(progressToken, runCall) : await runCall();
+          payload = await callLegacyChatBridge(
+            { ...args, action: name === "create_chat" ? name : "send" },
+            name === "create_chat" ? 55_000 : 25_000,
+            { signal: reqAc.signal }
+          );
         } else if (PC_API_URL && PC_TOKEN) {
           payload = await callPcBridge(name, args, reqAc.signal);
         } else {

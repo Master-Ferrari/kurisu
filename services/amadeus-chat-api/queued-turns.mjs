@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 
 // Pending messages are separate from searchable chat history. Each ticket owns
 // one place in the engine FIFO and can only be reassigned within its own chat.
-export function createQueuedTurns({ db, reserve, start, describe, notify, onActivity = null, onIdle = null }) {
+export function createQueuedTurns({ db, reserve, start, describe, notify, onActivity = null, onIdle = null, onCancel = null }) {
   const sql = db.rawDb;
   const waiting = new Map();
   const insert = sql.prepare("INSERT INTO queued_turns(id, session_key, payload, created_at) VALUES (?, ?, ?, ?)");
@@ -158,6 +158,7 @@ export function createQueuedTurns({ db, reserve, start, describe, notify, onActi
       waiting.delete(id);
       r.ticket?.controller.abort();
       r.completion.resolve({ status: "aborted", text: "_(отменено в очереди)_", cancelledInQueue: true });
+      try { onCancel?.(r.request); } catch {}
       notify(r.request);
       notifyIdleIfEmpty();
       return true;

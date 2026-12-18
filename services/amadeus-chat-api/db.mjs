@@ -174,6 +174,22 @@ export function createAmadeusDb({ dbPath }) {
       error TEXT NOT NULL DEFAULT ''
     ) STRICT;
 
+    CREATE TABLE IF NOT EXISTS chat_waits (
+      id TEXT PRIMARY KEY,
+      session_key TEXT NOT NULL REFERENCES sessions(session_key) ON DELETE CASCADE,
+      owner TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('chats', 'timer')),
+      payload_json TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      fire_at INTEGER NOT NULL DEFAULT 0
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS idx_chat_waits_session
+      ON chat_waits(session_key, created_at ASC);
+
+    CREATE INDEX IF NOT EXISTS idx_chat_waits_owner
+      ON chat_waits(owner, created_at ASC);
+
     CREATE TABLE IF NOT EXISTS session_project_visits (
       session_key TEXT NOT NULL REFERENCES sessions(session_key) ON DELETE CASCADE,
       project_id TEXT NOT NULL,
@@ -1408,6 +1424,12 @@ export function createAmadeusDb({ dbPath }) {
       lastTurnId,
       copiedCount: prefixRows.length,
     };
+  }
+
+  function deleteMessage(entryId) {
+    const id = String(entryId || "").trim();
+    if (!id) return false;
+    return db.prepare("DELETE FROM messages WHERE entry_id = ?").run(id).changes > 0;
   }
 
   // Telegram relational link helpers
@@ -2648,6 +2670,7 @@ export function createAmadeusDb({ dbPath }) {
     appendMessage,
     insertMessageBeforeStreaming,
     updateMessage,
+    deleteMessage,
     getMessage,
     getMessageBySeq,
     getMessageNum,

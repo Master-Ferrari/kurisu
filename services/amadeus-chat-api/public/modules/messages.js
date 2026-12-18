@@ -1,7 +1,7 @@
 import { openWebLink } from './web-links.js';
 import { buildMessageSelectionRegion, fitText, textWidth, wrapWords } from '/app/framemono/index.js';
 import { BRAILLE_SPINNER, PALETTE, TYPING_DOTS } from './constants.js';
-import { buildStepsDividerItems, formatBytes, formatElapsed, formatShortTime, formatTokensShort } from './formatters.js';
+import { buildStepsDividerItems, formatBytes, formatCountdownCompact, formatElapsed, formatShortTime, formatTokensShort } from './formatters.js';
 import {
   chatRefLabel,
   extractExplorerLinks,
@@ -249,6 +249,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     toggleQueuedItemMode,
     restoreQueuedItemToComposer,
     removeQueuedItem,
+    cancelWait,
     openEditSelfChatModal,
     editSelfChatMessage,
     deleteSelfChatMessage,
@@ -339,7 +340,8 @@ export function buildMessageItems(ctx, innerW, viewH) {
   }
 
   const deferredMessages = getQueueForSession(state.activeKey);
-  if (!state.messages.length && !state.streamingRunId && !state.queuedTurns.length && !deferredMessages.length) {
+  const pendingWaits = Array.isArray(state.pendingWaits) ? state.pendingWaits : [];
+  if (!state.messages.length && !state.streamingRunId && !state.queuedTurns.length && !deferredMessages.length && !pendingWaits.length) {
     if (isSelfChatActive()) {
       const msg = 'записная книжка';
       const boxW = Math.max(24, Math.min(innerW - 4, textWidth(msg) + 10));
@@ -441,6 +443,14 @@ export function buildMessageItems(ctx, innerW, viewH) {
   }
   for (const item of state.queuedTurns) addQueuedMessage(item, false);
   for (const entry of describeDeferredQueue(deferredMessages)) addQueuedMessage(entry.item, true, entry);
+  for (const w of pendingWaits) {
+    list.push({
+      role: 'system',
+      kind: 'wait',
+      wait: w,
+      timestamp: w.createdAt || 0,
+    });
+  }
 
   const curWs = activeSession()?.workspace || { mode: 'none' };
   const contentW = Math.max(20, innerW - 3);
@@ -551,8 +561,9 @@ export function buildMessageItems(ctx, innerW, viewH) {
     const isUser = m.role === 'user';
     const isQueued = Boolean(m.queued);
     const isCompaction = m.kind === 'compaction' && m.role === 'system';
+    const isWait = m.kind === 'wait' && m.role === 'system' && Boolean(m.wait);
     const msgNum =
-      !isCompaction && !isQueued && !m.streaming
+      !isCompaction && !isWait && !isQueued && !m.streaming
         ? Number.isSafeInteger(m.num) && m.num > 0
           ? m.num
           : lastMsgNum + 1
@@ -579,7 +590,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     const expanded = state.messageBodyExpansion?.get(foldKey) ?? (idx === latestReply);
     const copiedThis = state.copiedCodeKey && state.copiedCodeKey.startsWith(`m${idx}-`) ? state.copiedCodeKey : '';
     const canCacheWhole =
-      !isCompaction &&
+      !isCompaction && !isWait &&
       !isQueued &&
       !m.streaming &&
       !rawSearchQ &&
@@ -620,13 +631,158 @@ export function buildMessageItems(ctx, innerW, viewH) {
         continue;
       }
     }
-    if (perfCounters && !isCompaction) perfCounters.messageCacheMisses += 1;
+    if (perfCounters && !isCompaction && !isWait) perfCounters.messageCacheMisses += 1;
 
     const msgStartY = y;
     const msgStartItem = items.length;
     let msgHasDynamicBlock = false;
     const trimmedMsgText = String(m.text || '').trim();
     rowMap.push({ idx, num: msgNum, entryId: m.entryId || '', timestamp: Number(m.timestamp || 0), text: trimmedMsgText, y });
+    if (isWait) {
+      const w = m.wait;
+      const cancelTxt = '[отменить]';
+      const cancelW = textWidth(cancelTxt);
+      const canCancel = Boolean(!state.snapshotMode && cancelWait && w.id);
+      if (w.kind === 'timer') {
+        const rem = formatCountdownCompact(w.fireAt) || 'скоро';
+        const headRaw = `◇ таймер · ${rem}`;
+        const headBudget = canCancel ? Math.max(10, contentW - cancelW - 2) : contentW;
+        const headFit = fitText(headRaw, headBudget, true);
+        items.push({
+          id: `wait-${idx}-head`,
+          type: 'rich',
+          x: 1,
+          y,
+          width: textWidth(headFit),
+          runs: [
+            { text: '◇ ', color: PALETTE.muted },
+            { text: headFit.slice(2), color: PALETTE.muted },
+          ],
+        });
+        if (canCancel) {
+          const btnX = 1 + textWidth(headFit) + 2;
+          items.push({
+            id: `wait-${idx}-cancel`,
+            type: 'button',
+            x: btnX,
+            y,
+            width: cancelW,
+            text: cancelTxt,
+            color: PALETTE.muted,
+            label: 'отменить таймер',
+            onActivate: () => cancelWait(state.activeKey, w.id),
+          });
+        }
+        y++;
+        const noteText = String(w.label || w.prompt || '').replace(/\s+/g, ' ').trim().toLowerCase();
+        if (noteText) {
+          const noteLines = wrapWords(noteText, Math.max(10, contentW - 2)).slice(0, 2);
+          noteLines.forEach((line, li) => {
+            items.push({
+              id: `wait-${idx}-note-${li}`,
+              type: 'text',
+              x: 3,
+              y: y++,
+              width: Math.max(10, contentW - 2),
+              text: line,
+              color: PALETTE.dim,
+            });
+          });
+        }
+      } else {
+        const targets = Array.isArray(w.targets) ? w.targets : [];
+        const total = targets.length;
+        const doneCount = targets.filter((t) => t.done).length;
+        const modeText = w.mode === 'any' && total > 1 ? 'любого ответа' : total > 1 ? 'ответов' : 'ответа';
+        const progressPart = total > 1 ? ` · ${doneCount}/${total}` : '';
+        const reasonPart = w.reason ? ` · ${String(w.reason).trim().toLowerCase()}` : '';
+        const headRaw = `◇ ожидание ${modeText}${progressPart}${reasonPart}`;
+        const headBudget = canCancel ? Math.max(10, contentW - cancelW - 2) : contentW;
+        const headFit = fitText(headRaw, headBudget, true);
+        items.push({
+          id: `wait-${idx}-head`,
+          type: 'text',
+          x: 1,
+          y,
+          width: textWidth(headFit),
+          text: headFit,
+          color: PALETTE.muted,
+        });
+        if (canCancel) {
+          const btnX = 1 + textWidth(headFit) + 2;
+          items.push({
+            id: `wait-${idx}-cancel`,
+            type: 'button',
+            x: btnX,
+            y,
+            width: cancelW,
+            text: cancelTxt,
+            color: PALETTE.muted,
+            label: 'отменить ожидание',
+            onActivate: () => cancelWait(state.activeKey, w.id),
+          });
+        }
+        y++;
+        targets.forEach((t, ti) => {
+          const isErr = t.status === 'error' || t.status === 'deleted' || t.status === 'aborted';
+          const icon = t.done ? (isErr ? '✕' : '✓') : '○';
+          const iconColor = t.done ? (isErr ? PALETTE.negative : PALETTE.green) : PALETTE.dim;
+          const statusSuffix = t.done ? (isErr ? ` · ${t.status === 'deleted' ? 'удалён' : t.status === 'aborted' ? 'остановлен' : 'ошибка'}` : ' · готово') : '';
+          const suffixW = statusSuffix ? textWidth(statusSuffix) : 0;
+          const rawTitle = String(t.title || 'диалог').trim().toLowerCase();
+          const btnMaxW = Math.max(8, contentW - 5 - suffixW);
+          const fittedTitle = fitText(rawTitle, Math.max(4, btnMaxW - 2), true);
+          const btnTxt = `[${fittedTitle}]`;
+          const btnW = textWidth(btnTxt);
+          items.push({
+            id: `wait-${idx}-ti-${ti}`,
+            type: 'text',
+            x: 3,
+            y,
+            width: 2,
+            text: `${icon} `,
+            color: iconColor,
+          });
+          if (!state.snapshotMode && t.sessionKey && selectSession) {
+            items.push({
+              id: `wait-${idx}-tb-${ti}`,
+              type: 'button',
+              x: 5,
+              y,
+              width: btnW,
+              text: btnTxt,
+              color: PALETTE.muted,
+              label: `открыть диалог ${rawTitle}`,
+              onActivate: () => selectSession(t.sessionKey),
+            });
+          } else {
+            items.push({
+              id: `wait-${idx}-tt-${ti}`,
+              type: 'text',
+              x: 5,
+              y,
+              width: Math.max(4, contentW - 5 - suffixW),
+              text: fittedTitle,
+              color: PALETTE.muted,
+            });
+          }
+          if (statusSuffix) {
+            items.push({
+              id: `wait-${idx}-ts-${ti}`,
+              type: 'text',
+              x: 5 + (!state.snapshotMode && t.sessionKey && selectSession ? btnW : textWidth(fittedTitle)),
+              y,
+              width: suffixW,
+              text: statusSuffix,
+              color: isErr ? PALETTE.negative : PALETTE.dim,
+            });
+          }
+          y++;
+        });
+      }
+      y++;
+      continue;
+    }
     if (isCompaction) {
       const lines = wrapWords(m.text || m.liveStatus, contentW);
       for (const [i, line] of lines.entries()) {

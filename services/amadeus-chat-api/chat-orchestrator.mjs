@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { createQueuedTurns } from "./queued-turns.mjs";
+import { createChatWaits } from "./chat-waits.mjs";
 import { countSpecialToolCalls } from "./user-limits.mjs";
 import { mergeDiffEntries } from "./diff-utils.mjs";
 import {
@@ -140,8 +141,10 @@ export function createChatOrchestrator(opts) {
     draining = next;
     if (draining) {
       queuedTurns.pause();
+      chatWaits.pause();
     } else {
       queuedTurns.unpause();
+      chatWaits.unpause();
     }
     return draining;
   }
@@ -522,6 +525,14 @@ export function createChatOrchestrator(opts) {
   }
 
   function describeQueued(request) {
+    if (request.origin?.source === "wait") {
+      return {
+        text: String(request.origin?.label || "событие ожидания…"),
+        files: [],
+        attachments: [],
+        isWaitWakeup: true,
+      };
+    }
     const { resolvedFiles } = resolveSessionAttachments(request.owner, request.attachments);
     const root = path.join(userBase, request.owner);
     const files = resolvedFiles.map(({ absPath, ...file }) => {
@@ -560,6 +571,29 @@ export function createChatOrchestrator(opts) {
     notify: ({ owner, sessionKey }) => eventBus.broadcast(owner, "sessions", { action: "queue_changed", sessionKey }),
     onActivity: notifyBusy,
     onIdle: notifyIfIdle,
+    onCancel: (req) => {
+      chatWaits.onTurnFinished(req.sessionKey, req.owner, {
+        status: "aborted",
+        result: { errorMessage: "Ход в целевом диалоге был отменён в очереди." },
+      });
+    },
+  });
+
+  const chatWaits = createChatWaits({
+    db,
+    isSessionBusy: (sk, own) =>
+      activeRuns.has(String(sk)) || queuedTurns.getPending(String(sk), String(own)).length > 0,
+    hasActiveRun: (sk) => activeRuns.has(String(sk)),
+    startWakeupTurn: (req) => startTurn(req),
+    notify: (own, sk, items) => {
+      eventBus.broadcast(String(own), "waits", { sessionKey: String(sk), items });
+      eventBus.broadcast(String(own), "sessions", {
+        action: "waits_changed",
+        sessionKey: String(sk),
+        activeWaitsCount: items.length,
+      });
+    },
+    ...(opts.clock ? { clock: opts.clock } : {}),
   });
 
   function startTurn(request) {
@@ -607,7 +641,7 @@ export function createChatOrchestrator(opts) {
       }
       if (activeRuns.has(session.key)) throw Object.assign(new Error("диалог занят"), { status: 409 });
     }
-    if (!shouldQueueForDrain && request.origin?.source !== "web" && activeRuns.has(session.key)) {
+    if (!shouldQueueForDrain && !["web", "wait"].includes(request.origin?.source) && activeRuns.has(session.key)) {
       throw Object.assign(new Error("В этом диалоге уже выполняется ход"), { status: 409 });
     }
     const text = String(request.text || "").trim();
@@ -643,6 +677,7 @@ export function createChatOrchestrator(opts) {
     origin = { source: "web" },
     inboundTgMessageId = 0,
     compactFromMenu = false,
+    skipUserMessage = false,
     agentHopDepth = 0,
     agentChain = null,
   }, reservation, queuedId) {
@@ -695,7 +730,8 @@ export function createChatOrchestrator(opts) {
     const recentMessagesPrior =
       session.engine === "agy" ? db.listMessages(session.key, { limit: 24 }) : [];
 
-    const userMsg = compactFromMenu ? null : db.appendMessage({
+    const omitUserMsg = Boolean(compactFromMenu || skipUserMessage || origin?.source === "wait");
+    const userMsg = omitUserMsg ? null : db.appendMessage({
       sessionKey: session.key,
       owner: ownerStr,
       role: "user",
@@ -767,6 +803,7 @@ export function createChatOrchestrator(opts) {
       mcpReloadCount: 0,
       abortRequested: false,
       restartingMcp: false,
+      registeredWait: false,
       scheduleMcpReload(name) {
         if (compact || this.abortRequested || this.mcpReloadCount >= MAX_MCP_RELOADS) return false;
         if (name && !this.pendingMcpReload.includes(name)) this.pendingMcpReload.push(name);
@@ -804,14 +841,23 @@ export function createChatOrchestrator(opts) {
 
     // 2. Execute turn asynchronously in background
     const completionPromise = (async () => {
-      const promptTextForEngine =
+      const activeWaitsHint =
+        !compact && origin?.source !== "wait"
+          ? chatWaits.formatActiveHint(session.key, ownerStr)
+          : "";
+      const basePromptText =
         origin?.source === "agent"
           ? `[Сообщение от @kurisu из соседнего диалога${origin.sessionTitle ? ` «${origin.sessionTitle}»` : ""}${origin.chatRef ? ` (${origin.chatRef})` : ""}]\n\n${cleanUserText}`
           : cleanUserText;
+      const promptTextForEngine = activeWaitsHint
+        ? `${activeWaitsHint}\n\n${basePromptText}`
+        : basePromptText;
 
       const feedback = compact ? null : telegramBridge.startTurnFeedback(session, inboundTgMessageId);
       let compactBefore = session.contextUsed;
       let compactUsage = null;
+      let finishedStatus = "error";
+      let finishedResult = null;
       try {
         async function refreshTurnWorkspace(forceResolve = false) {
           const hasPc = workspaceItems(session.workspace).some(item => item.mode === "pc");
@@ -1097,6 +1143,15 @@ export function createChatOrchestrator(opts) {
           : collectAssistantMedia(ownerStr, session, result.text, result.diffs, result.generatedPaths, workspaceEnv.mounts, result.received);
 
         let finalText = cleanText.trim();
+        const emptyWaitOnly =
+          !compact &&
+          result.status === "complete" &&
+          liveRun.registeredWait &&
+          !finalText &&
+          !files.length &&
+          !result.diffs?.length &&
+          !result.execs?.length;
+
         if (compact) {
           if (result.status === "complete") {
             saveTokenUsage(session, compactUsage || { contextUsed: null });
@@ -1110,7 +1165,7 @@ export function createChatOrchestrator(opts) {
           finalText = finalText ? `${finalText}\n\n${errNote}` : errNote;
         } else if (result.status === "aborted" && !finalText) {
           finalText = "_(остановлено)_";
-        } else if (!finalText && !files.length && !result.diffs?.length && !result.execs?.length) {
+        } else if (!emptyWaitOnly && !finalText && !files.length && !result.diffs?.length && !result.execs?.length) {
           finalText = "_(пустой ответ)_";
         }
 
@@ -1154,25 +1209,37 @@ export function createChatOrchestrator(opts) {
         }
 
         const finishedAt = Date.now();
-        const savedAssistant = db.updateMessage(assistantPlaceholder.entryId, {
-          text: finalText,
-          engineTurnId: result.engineTurnId || "",
-          tools: result.tools || [],
-          execs: result.execs || [],
-          diffs: result.diffs || [],
-          artifacts,
-          files,
-          status: result.status,
-          createdAt: finishedAt,
-        });
+        let savedAssistant = null;
+        if (emptyWaitOnly) {
+          db.deleteMessage(assistantPlaceholder.entryId);
+        } else {
+          savedAssistant = db.updateMessage(assistantPlaceholder.entryId, {
+            text: finalText,
+            engineTurnId: result.engineTurnId || "",
+            tools: result.tools || [],
+            execs: result.execs || [],
+            diffs: result.diffs || [],
+            artifacts,
+            files,
+            status: result.status,
+            createdAt: finishedAt,
+          });
+        }
 
         const draftSettled = feedback?.finish(result.status);
 
-        db.patchSession(session.key, ownerStr, {
-          ...(result.status === "complete" || origin?.source === "telegram" || origin?.source === "agent"
-            ? { unread: true }
-            : {}),
-        });
+        if (!emptyWaitOnly) {
+          db.patchSession(session.key, ownerStr, {
+            ...(result.status === "complete" || origin?.source === "telegram" || origin?.source === "agent" || origin?.source === "wait"
+              ? { unread: true }
+              : {}),
+          });
+        }
+
+        finishedStatus = result.status || "complete";
+        finishedResult = savedAssistant
+          ? { ...savedAssistant, errorMessage: result.errorMessage || "" }
+          : { status: finishedStatus, text: finalText, errorMessage: result.errorMessage || "" };
 
         if (session.engine === "agy") {
           const finalSubStatus = result.status === "complete" ? "done" : "stopped";
@@ -1199,6 +1266,7 @@ export function createChatOrchestrator(opts) {
           runId,
           state: sseState,
           ...(compact ? { kind: "compaction" } : {}),
+          ...(emptyWaitOnly ? { silent: true } : {}),
           message: finalText,
           ...(result.errorMessage ? { errorMessage: result.errorMessage } : {}),
         });
@@ -1259,11 +1327,19 @@ export function createChatOrchestrator(opts) {
         if (compact && session.tgMirrorEnabled && failed) {
           await telegramBridge.mirrorMessageAsync(session.key, ownerStr, failed).catch(() => {});
         }
+        finishedStatus = "error";
+        finishedResult = { status: "error", text: errText, errorMessage: unexpectedErr?.message || "Внутренняя ошибка" };
         return failed || { status: "error", text: errText };
       } finally {
         if (activeRuns.get(session.key) === liveRun) activeRuns.delete(session.key);
         settlingRuns = Math.max(0, settlingRuns - 1);
         notifyIfIdle();
+        try {
+          chatWaits.onTurnFinished(session.key, ownerStr, {
+            status: finishedStatus,
+            result: finishedResult,
+          });
+        } catch {}
       }
     })();
 
@@ -1937,6 +2013,7 @@ export function createChatOrchestrator(opts) {
   return {
     activeRuns,
     queuedTurns,
+    chatWaits,
     getActiveRun,
     hasAnyActiveRun,
     hasBusyRuns,

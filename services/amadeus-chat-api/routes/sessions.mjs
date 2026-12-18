@@ -165,7 +165,7 @@ export async function handleSessionRoutes({
     return { mode: "none" };
   }
 
-  async function enrichSessionWithModels(sess, subagentSummaries = null, snapshotCounts = null) {
+  async function enrichSessionWithModels(sess, subagentSummaries = null, snapshotCounts = null, waitCounts = null) {
     // Offline and revoked routes still have readable history.
     const models = await nodes.models(sess).catch(() => []);
     const matched = models.find(
@@ -195,6 +195,7 @@ export async function handleSessionRoutes({
       thinkingOptions,
       subagents,
       snapshotCount,
+      activeWaitsCount: waitCounts ? Number(waitCounts.get(sess.key) || 0) : chatOrchestrator.chatWaits.list(sess.key, owner).length,
       hasActiveRun: Boolean(live),
       activeRunId: live?.runId || null,
       activeRunStartedAt: live?.startedAt || 0,
@@ -249,8 +250,9 @@ export async function handleSessionRoutes({
     const rawSessions = db.listSessionsForOwner(owner);
     const subagentSummaries = db.getSubagentSummariesForOwner(owner);
     const snapshotCounts = chatSnapshots ? chatSnapshots.countBySessionForOwner(owner) : null;
+    const waitCounts = chatOrchestrator.chatWaits.countBySessionForOwner(owner);
     const v3Sessions = await Promise.all(
-      rawSessions.map((sess) => enrichSessionWithModels(sess, subagentSummaries, snapshotCounts))
+      rawSessions.map((sess) => enrichSessionWithModels(sess, subagentSummaries, snapshotCounts, waitCounts))
     );
     const legacySessions = legacyReader
       ? legacyReader.listSessionsForOwner(owner, {
@@ -401,7 +403,8 @@ export async function handleSessionRoutes({
 
     sendJson(res, 200, {
       messages,
-      queued: chatOrchestrator.queuedTurns.list(sess.key, owner),
+      queued: chatOrchestrator.queuedTurns.list(sess.key, owner).filter((q) => !q.isWaitWakeup),
+      waits: chatOrchestrator.chatWaits.list(sess.key, owner),
       ...(() => {
         const d = db.getDraftState(owner, sess.key);
         return { draftText: d.text, draftAttachments: draftAttachmentsHelper.hydrateList(d.attachments) };
@@ -589,6 +592,25 @@ export async function handleSessionRoutes({
     return true;
   }
 
+  // POST /app/api/sessions/waits/cancel
+  if (req.method === "POST" && pathname === "/app/api/sessions/waits/cancel") {
+    const body = await readJsonBody(req);
+    const key = String(body.sessionKey || "").trim();
+    if (!key) {
+      sendJson(res, 400, { error: "не указан диалог" });
+      return true;
+    }
+    const result = chatOrchestrator.chatWaits.cancel(key, owner, {
+      waitId: body.waitId,
+      all: Boolean(body.all),
+    });
+    sendJson(res, result.ok ? 200 : 404, {
+      ...result,
+      waits: chatOrchestrator.chatWaits.list(key, owner),
+    });
+    return true;
+  }
+
   // POST /app/api/sessions/abort
   if (req.method === "POST" && pathname === "/app/api/sessions/abort") {
     const body = await readJsonBody(req);
@@ -699,6 +721,7 @@ export async function handleSessionRoutes({
       return true;
     }
     chatOrchestrator.queuedTurns.discard(key, owner);
+    chatOrchestrator.chatWaits.onSessionDeleted(key, owner);
     await chatOrchestrator.abortTurn(key, owner).catch(() => {});
     const deleted = db.deleteSession(key, owner);
     if (!deleted) {

@@ -441,6 +441,7 @@ function createPane(id) {
     streamWatchdog: null,
     activeTools: [],
     queuedTurns: [],
+    pendingWaits: [],
     sendingInFlight: 0,
   };
   const pane = new Proxy(local, {
@@ -2739,6 +2740,7 @@ function buildSessionItems(innerW) {
     openPaneKeys.has(child.key) ||
     Boolean(child.pinned) ||
     isSessionWorking(child) ||
+    Number(child.activeWaitsCount || 0) > 0 ||
     sessionHasQuestion(child);
 
   const renderListFooterRow = ({ idPrefix, x, connector = '', part, itemNoun, onMore, onHide }) => {
@@ -2841,7 +2843,7 @@ function buildSessionItems(innerW) {
     const isBranchTarget = branchDrag.targetKey === s.key;
     const rawIndicator = isBranchTarget
       ? { text: '→', color: PALETTE.amber }
-      : sessionIndicator(s, { hasQuestion, isWorking, blinkOn: state.blinkOn });
+      : sessionIndicator(s, { hasQuestion, isWorking, isWaiting: Number(s.activeWaitsCount || 0) > 0, blinkOn: state.blinkOn });
     const indicator =
       isActive && !isBranchTarget && (rawIndicator.color === PALETTE.dim || rawIndicator.color === PALETTE.muted)
         ? { ...rawIndicator, color: PALETTE.foreground }
@@ -3367,6 +3369,7 @@ function getUiCtx(pane = state) {
     toggleQueuedItemMode,
     restoreQueuedItemToComposer,
     removeQueuedItem,
+    cancelWait,
     openEditSelfChatModal,
     editSelfChatMessage,
     deleteSelfChatMessage,
@@ -5590,7 +5593,8 @@ async function logoutApp() {
   state.draftDirtyBySession = {};
   state.lastSavedDraftBySession = {};
   state.lastSavedDraftSigBySession = {};
-  for (const pane of panes.values()) pane.queuedTurns = [];
+  for (const pane of panes.values()) { pane.queuedTurns = []; pane.pendingWaits = []; }
+  syncWaitCountdownTimer();
   state.pendingPairing = null;
   state.streamingRunId = null;
   state.streamingStartedAt = 0;
@@ -6951,6 +6955,10 @@ async function refreshActiveHistory(forceClearIfIdle = false, pane = state) {
     pane.loadingHistory = false;
     pane.messages = hist.messages || [];
     pane.queuedTurns = hist.queued || [];
+    pane.pendingWaits = Array.isArray(hist.waits) ? hist.waits : [];
+    const _ws = activeSession(pane);
+    if (_ws) _ws.activeWaitsCount = pane.pendingWaits.length;
+    syncWaitCountdownTimer();
     pane.pendingQuestion = hist.pendingQuestion || null;
     if (hist.subagents) applySessionSubagents(key, hist.subagents);
     const s = activeSession(pane);
@@ -7039,6 +7047,8 @@ async function selectSession(key, opts = {}) {
   pane.narrowSidebarOpen = false;
   pane.chatSearch = { open: false, query: '', activeIndex: 0, matchRows: [] };
   pane.queuedTurns = [];
+  pane.pendingWaits = [];
+  syncWaitCountdownTimer();
   if (pane.restoredAttachments[key]) {
     pane.pendingAttachments.push(...pane.restoredAttachments[key]);
     delete pane.restoredAttachments[key];
@@ -7101,6 +7111,10 @@ async function selectSession(key, opts = {}) {
     pane.loadingHistory = false;
     pane.messages = hist.messages || [];
     pane.queuedTurns = hist.queued || [];
+    pane.pendingWaits = Array.isArray(hist.waits) ? hist.waits : [];
+    const _ws = activeSession(pane);
+    if (_ws) _ws.activeWaitsCount = pane.pendingWaits.length;
+    syncWaitCountdownTimer();
     pane.pendingQuestion = hist.pendingQuestion || null;
     if (hist.subagents) applySessionSubagents(key, hist.subagents);
     if (s) {
@@ -9159,6 +9173,45 @@ function removeQueuedItem(sessionKey, qId) {
   draw();
 }
 
+let waitCountdownTimer = null;
+function syncWaitCountdownTimer() {
+  let hasTimerWait = false;
+  for (const pane of panes.values()) {
+    if (pane.rightView === 'chat' && Array.isArray(pane.pendingWaits) && pane.pendingWaits.some((w) => w?.kind === 'timer')) {
+      hasTimerWait = true;
+      break;
+    }
+  }
+  if (hasTimerWait && !waitCountdownTimer) {
+    waitCountdownTimer = setInterval(() => {
+      if (state.screen === 'main' && !document.hidden) requestDraw();
+    }, 1000);
+  } else if (!hasTimerWait && waitCountdownTimer) {
+    clearInterval(waitCountdownTimer);
+    waitCountdownTimer = null;
+  }
+}
+
+async function cancelWait(sessionKey, waitId) {
+  if (!sessionKey || !waitId) return;
+  try {
+    const res = await api('/app/api/sessions/waits/cancel', {
+      method: 'POST',
+      body: JSON.stringify({ sessionKey, waitId }),
+    });
+    const nextWaits = Array.isArray(res?.waits) ? res.waits : [];
+    for (const pane of panes.values()) {
+      if (pane.activeKey === sessionKey) pane.pendingWaits = nextWaits;
+    }
+    const sess = state.sessions.find((x) => x.key === sessionKey);
+    if (sess) sess.activeWaitsCount = nextWaits.length;
+    syncWaitCountdownTimer();
+    draw();
+  } catch (err) {
+    showNotice('не удалось отменить ожидание: ' + (err?.message || 'ошибка'));
+  }
+}
+
 const flushingQueues = new Set();
 async function flushQueueForSession(sessionKey) {
   if (!sessionKey || flushingQueues.has(sessionKey)) return false;
@@ -9607,6 +9660,14 @@ async function handleStreamEvent(eventName, rawData) {
         }
         return;
       }
+      if (p.action === 'waits_changed') {
+        const session = state.sessions.find((s) => s.key === p.sessionKey);
+        if (session) {
+          session.activeWaitsCount = Number(p.activeWaitsCount || 0);
+          draw();
+        }
+        return;
+      }
       if (p.action === 'queue_changed') {
         await Promise.all(matching.filter(pane => !pane.sendingInFlight).map(pane => refreshActiveHistory(true, pane)));
         return;
@@ -9716,6 +9777,20 @@ async function handleStreamEvent(eventName, rawData) {
       return;
     }
 
+    if (eventName === 'waits') {
+      const nextWaits = Array.isArray(p.items) ? p.items : [];
+      for (const pane of matching) {
+        const stickBottom = pane.screen === 'main' && paneView(pane)?.isNearBottom('scroll-messages');
+        pane.pendingWaits = nextWaits;
+        if (stickBottom) setTimeout(() => paneView(pane)?.scrollToBottom('scroll-messages'), 0);
+      }
+      const sess = state.sessions.find((x) => x.key === p.sessionKey);
+      if (sess) sess.activeWaitsCount = nextWaits.length;
+      syncWaitCountdownTimer();
+      draw();
+      return;
+    }
+
     if (eventName === 'subagents') {
       if (p.sessionKey) {
         applySessionSubagents(p.sessionKey, {
@@ -9767,14 +9842,14 @@ async function handleStreamEvent(eventName, rawData) {
       const relevant = matching.filter(pane => !(p.state === 'aborted' && pane.streamingRunId === 'pending') &&
         (!p.runId || !pane.streamingRunId || ['pending', 'active', p.runId].includes(pane.streamingRunId)));
       if (matching.length && !relevant.length) return;
-      if (p.state === 'final') {
+      if (p.state === 'final' && !p.silent) {
         playSfx('reply');
         const preview = extractText(p.message).replace(/\s+/g, ' ').trim().slice(0, 140) || 'ответ готов';
         notifyUser(
           sessionNotificationTitle(p.sessionKey, p.kind === 'compaction' ? 'сжатие контекста' : 'Kurisu ответила'),
           preview
         );
-      } else if (matching.includes(state)) {
+      } else if (p.state !== 'final' && matching.includes(state)) {
         playSfx('error');
         if (p.errorMessage) showNotice('ошибка: ' + p.errorMessage);
       }
@@ -9830,6 +9905,7 @@ function connectSSE() {
   es.addEventListener('chat', (ev) => handleStreamEvent('chat', ev.data));
   es.addEventListener('steps', (ev) => handleStreamEvent('steps', ev.data));
   es.addEventListener('subagents', (ev) => handleStreamEvent('subagents', ev.data));
+  es.addEventListener('waits', (ev) => handleStreamEvent('waits', ev.data));
   es.addEventListener('question', (ev) => handleStreamEvent('question', ev.data));
   es.addEventListener('selfchat', (ev) => handleStreamEvent('selfchat', ev.data));
   es.addEventListener('sessions', (ev) => handleStreamEvent('sessions', ev.data));

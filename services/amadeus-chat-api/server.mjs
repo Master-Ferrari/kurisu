@@ -854,7 +854,10 @@ export function createChatApiServer({
       rejectUpgrade(500, err?.message || "MCP bridge error");
     }
   });
-  server.once("listening", () => chatOrchestrator.queuedTurns.resume());
+  server.once("listening", () => {
+    chatOrchestrator.queuedTurns.resume();
+    chatOrchestrator.chatWaits.resume();
+  });
   let didShutdown = false;
   const shutdown = () => {
     if (didShutdown) return;
@@ -868,6 +871,7 @@ export function createChatApiServer({
     safeRestart.dispose();
     telegramPoller.stop?.();
     nodeLimitHistory.stopScheduler?.();
+    chatOrchestrator.chatWaits.stop();
     chatOrchestrator.queuedTurns.stop();
     nodes.close();
     codexEngine.shutdownAll?.();
