@@ -70,7 +70,7 @@ import readline from "node:readline";
 fs.writeFileSync("/repo/private-test", "owner");
 for (const binPath of ["/bin/sh", process.env.AMADEUS_CODEX_BIN, process.env.AMADEUS_AGY_BIN]) {
   const binArgs = binPath === "/bin/sh"
-    ? ["-ec", "test ! -e /repo/private-test && test ! -e /data && test ! -e /channel && test ! -e /identity && test -L /proc/self/exe && ! grep -qaE 'amadeus-supervise|bootstrap\\.mjs|link\\.mjs' /proc/[0-9]*/cmdline && echo guest > /repo/test"]
+    ? ["-ec", "test ! -e /repo/private-test && test ! -e /data && test ! -e /channel && test ! -e /identity && test -L /proc/self/exe && ! grep -qaE '[a]madeus-supervise|[b]ootstrap\\.mjs|[l]ink\\.mjs' /proc/[0-9]*/cmdline && echo guest > /repo/test"]
     : ["--version"];
   const spec = buildSandboxSpawn({owner:"22222", userBase:"/workspaces", binPath, binArgs});
   if (!spec.sandboxed || spawnSync(spec.command, spec.args, {stdio:"inherit",timeout:15000}).status !== 0) throw Error("guest probe failed " + binPath);
