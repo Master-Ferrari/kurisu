@@ -1,5 +1,5 @@
 import { isValidOwner } from "../user-scope.mjs";
-import { escapeTgHtml, readJsonBody, sendJson, telegramCall, telegramSend } from "./helpers.mjs";
+import { escapeTgHtml, readJsonBody, sendJson, telegramCall, sendAccessApproval, telegramSend } from "./helpers.mjs";
 
 export async function handleAuthAndInternalRoutes({
   req,
@@ -261,11 +261,7 @@ export async function handleAuthAndInternalRoutes({
           fetchImpl
         ).catch(() => {});
       }
-      const userMsg =
-        accReq.scope === "admin"
-          ? "✅ Права администратора Kurisu Admin одобрены! Вернись на сайт и запроси код для входа."
-          : "✅ Доступ в Amadeus одобрен! Вернись в приложение и запроси код для входа.";
-      await telegramSend(botToken, { chat_id: targetId, text: userMsg }, fetchImpl).catch(() => {});
+      await sendAccessApproval(botToken, targetId, accReq.scope, fetchImpl).catch(() => {});
     }
     sendJson(res, 200, { ok: true, status: "approved", owner: targetId });
     return true;

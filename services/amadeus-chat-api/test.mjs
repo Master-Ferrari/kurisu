@@ -3734,6 +3734,11 @@ test("Standalone Telegram poller handles DM, topics, commands, voice STT, status
     const allowedRes = await apiCall(port, "GET", "/internal/allowed-users", { internalOnly: true });
     assert.equal(allowedRes.status, 200);
     assert.ok(allowedRes.data.users.includes(NEW_USER));
+    const platforms = ["amadeus:win", "amadeus:mac", "amadeus:android", "amadeus:ios"];
+    const messagesForNewUser = tgCalls.filter(c => c.method === "sendMessage" && String(c.body.chat_id) === NEW_USER);
+    assert.equal(messagesForNewUser.length, 2);
+    assert.equal(messagesForNewUser[0].body.reply_markup, undefined);
+    assert.deepEqual(messagesForNewUser[1].body.reply_markup.inline_keyboard.flat().map(b => b.callback_data), platforms);
 
     // 2. Allowed user writes in DM root (no threadId) -> auto-creates DM session + status reactions + reply without thread_id
     await telegramPoller.processUpdate({
@@ -3857,12 +3862,18 @@ test("Standalone Telegram poller handles DM, topics, commands, voice STT, status
     assert.equal(welcomes.length, 2);
     assert.ok(welcomes.every(call => call.body.parse_mode === "HTML"));
     for (const { body } of welcomes) {
-      assert.equal(body.text, 'Можно общаться здесь, но лучше в Amadeus\nAmadeus <a href="https://t.me/KurisuMakise17Bot?start=installer">вот</a>');
+      assert.ok(body.text.includes("?start=installer"));
+      assert.deepEqual(body.reply_markup.inline_keyboard.flat().map(b => b.callback_data), platforms);
     }
     const pins = tgCalls.slice(startCalls).filter(call => call.method === "pinChatMessage");
     assert.equal(pins.length, 1);
     assert.equal(pins[0].body.chat_id, USER_OWNER);
     assert.equal(pins[0].body.disable_notification, true);
+    await telegramPoller.processUpdate({ callback_query: {
+      id: "cb_pinned_mac", from, message: { chat, message_id: pins[0].body.message_id }, data: "amadeus:mac",
+    } });
+    assert.equal(tgCalls.at(-1).method, "sendMessage");
+    assert.ok(tgCalls.at(-1).body.reply_markup.inline_keyboard.flat().some(b => b.callback_data === "amadeus:intel"));
     for (const text of ["/amadeus", "/start installer"]) {
       await telegramPoller.processUpdate({ message: { ...msg, text } });
       const picker = tgCalls.at(-1).body;

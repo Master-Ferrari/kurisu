@@ -9,7 +9,7 @@ import { promisify } from "node:util";
 
 import { ensureOwnerWorkspaceDir, filterAllowedWorkspace, workspaceItems } from "./sandbox.mjs";
 import { isValidOwner } from "./user-scope.mjs";
-import { escapeTgHtml, telegramCall, telegramSend } from "./routes/helpers.mjs";
+import { escapeTgHtml, telegramCall, AMADEUS_PLATFORM_BUTTONS, sendAccessApproval } from "./routes/helpers.mjs";
 
 const execFileAsync = promisify(execFile);
 
@@ -29,16 +29,6 @@ const THINK_LABELS = {
 };
 
 const REGEN_BUTTONS = [[{ text: "Перегенерировать код", callback_data: "amadeus:regen" }]];
-const AMADEUS_PLATFORM_BUTTONS = [
-  [
-    { text: "Windows", callback_data: "amadeus:win" },
-    { text: "macOS", callback_data: "amadeus:mac" },
-  ],
-  [
-    { text: "Android", callback_data: "amadeus:android" },
-    { text: "iOS", callback_data: "amadeus:ios" },
-  ],
-];
 const AMADEUS_MAC_ARCH_BUTTONS = [
   [
     { text: "Apple Silicon (M1-M4)", callback_data: "amadeus:arm64" },
@@ -237,8 +227,8 @@ export function createTelegramPoller({
 
   async function sendWelcome(owner, threadId) {
     const welcome = await sendText(owner, threadId,
-      'Можно общаться здесь, но лучше в Amadeus\nAmadeus <a href="https://t.me/KurisuMakise17Bot?start=installer">вот</a>',
-      { parseMode: "HTML" });
+      'можно общаться здесь или в Amadeus. выбери платформу для установки.\n<a href="https://t.me/KurisuMakise17Bot?start=installer">открыть выбор платформы ещё раз</a>',
+      { parseMode: "HTML", buttons: AMADEUS_PLATFORM_BUTTONS });
     const messageId = welcome?.result?.message_id;
     const pinKey = `installer_link_pin:${owner}`;
     if (threadId || !messageId || db.getTgKv(pinKey)) return;
@@ -578,17 +568,18 @@ export function createTelegramPoller({
       }
     }
     if (tok) {
-      const userMsg =
-        accReq.scope === "admin"
-          ? "✅ Тебе одобрили права администратора Kurisu! Можешь запрашивать код входа."
-          : "✅ Тебе одобрили доступ в Amadeus! Можешь нажать «получить код» на экране входа.";
-      await telegramSend(tok, { chat_id: targetId, text: userMsg }, fetchImpl).catch(() => {});
+      await sendAccessApproval(tok, targetId, accReq.scope, fetchImpl).catch(() => {});
     }
   }
 
   async function handleInstallerCallback(owner, threadId, action, cbMsg) {
     const msgId = cbMsg?.message_id;
     if (action === "mac") {
+      // Keep the pinned welcome and its installer link intact.
+      if (msgId && db.getTgKv(`installer_link_pin:${owner}`) === String(msgId)) {
+        await sendText(owner, threadId, "выбери процессор mac", { buttons: AMADEUS_MAC_ARCH_BUTTONS });
+        return;
+      }
       await tgPost("editMessageText", {
         chat_id: String(owner),
         message_id: msgId,

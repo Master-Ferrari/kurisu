@@ -68,6 +68,28 @@ export async function telegramCall(botToken, method, payload, fetchImpl = global
   return res.ok && data.ok ? data.result : null;
 }
 
+export const AMADEUS_PLATFORM_BUTTONS = [
+  [
+    { text: "Windows", callback_data: "amadeus:win" },
+    { text: "macOS", callback_data: "amadeus:mac" },
+  ],
+  [
+    { text: "Android", callback_data: "amadeus:android" },
+    { text: "iOS", callback_data: "amadeus:ios" },
+  ],
+];
+
+export function sendAccessApproval(token, owner, scope, fetchImpl) {
+  const admin = scope === "admin";
+  return telegramSend(token, {
+    chat_id: owner,
+    text: admin
+      ? "права администратора Kurisu одобрены. запроси код на экране входа."
+      : "доступ к Amadeus одобрен. выбери платформу для установки или запроси код в приложении, если оно уже установлено.",
+    ...(!admin ? { reply_markup: { inline_keyboard: AMADEUS_PLATFORM_BUTTONS } } : {}),
+  }, fetchImpl);
+}
+
 export async function telegramSend(botToken, payload, fetchImpl = globalThis.fetch) {
   return telegramCall(botToken, "sendMessage", payload, fetchImpl);
 }
