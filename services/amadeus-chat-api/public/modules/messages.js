@@ -644,9 +644,6 @@ export function buildMessageItems(ctx, innerW, viewH) {
       const spin = BRAILLE_SPINNER[state.animFrame % BRAILLE_SPINNER.length];
       const maxBoxW = Math.max(24, Math.min(contentW, innerW - 3));
       const bodyW = Math.max(12, maxBoxW - 3);
-      const cancelTxt = '[отменить]';
-      const cancelW = textWidth(cancelTxt);
-      const canCancel = Boolean(!state.snapshotMode && cancelWait && w.id);
 
       let headTitle = 'ожидание';
       let contentMaxW = 0;
@@ -687,8 +684,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
       }
 
       const headerLeft = fitText(`╭─ ${headTitle} `, maxBoxW - 3, true);
-      const minFooterW = canCancel ? cancelW + 6 : 24;
-      const boxW = Math.min(maxBoxW, Math.max(textWidth(headerLeft) + 4, contentMaxW + 2, minFooterW, 28));
+      const boxW = Math.min(maxBoxW, Math.max(textWidth(headerLeft) + 4, contentMaxW + 2, 28));
       const topFill = Math.max(1, boxW - textWidth(headerLeft));
       items.push({
         id: `wait-${idx}-top`,
@@ -801,38 +797,15 @@ export function buildMessageItems(ctx, innerW, viewH) {
         });
       }
 
-      if (canCancel) {
-        const footLeft = '╰─ ';
-        const footLeftW = textWidth(footLeft);
-        const btnX = 1 + footLeftW;
-        const tailX = btnX + cancelW;
-        const tailFill = Math.max(1, boxW - footLeftW - cancelW - 1);
-        items.push(
-          { id: `wait-${idx}-bl`, type: 'text', x: 1, y, width: footLeftW, text: footLeft, color: railColor },
-          {
-            id: `wait-${idx}-cancel`,
-            type: 'button',
-            x: btnX,
-            y,
-            width: cancelW,
-            text: cancelTxt,
-            color: PALETTE.muted,
-            label: w.kind === 'timer' ? 'отменить таймер' : 'отменить ожидание',
-            onActivate: () => cancelWait(state.activeKey, w.id),
-          },
-          { id: `wait-${idx}-br`, type: 'text', x: tailX, y, width: tailFill + 1, text: ' ' + '─'.repeat(tailFill), color: railColor }
-        );
-      } else {
-        items.push({
-          id: `wait-${idx}-bot`,
-          type: 'text',
-          x: 1,
-          y,
-          width: boxW,
-          text: '╰' + '─'.repeat(Math.max(1, boxW - 1)),
-          color: railColor,
-        });
-      }
+      items.push({
+        id: `wait-${idx}-bot`,
+        type: 'text',
+        x: 1,
+        y,
+        width: boxW,
+        text: '╰' + '─'.repeat(Math.max(1, boxW - 1)),
+        color: railColor,
+      });
       y += 2;
       continue;
     }
