@@ -795,3 +795,93 @@ test("buildPromptTemplatesModal shows 'админ: [сохранить для в
   assert.equal(state.modal, null);
   assert.equal(notices[0], "системный промпт сохранён для всех");
 });
+
+test("prompt preview populates live MCP catalog without an active turn (including clientId localOnly plugins)", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-pt-mcp-"));
+  const userBase = path.join(tmpDir, "users");
+  fs.mkdirSync(path.join(userBase, OWNER_A), { recursive: true });
+  const dummyEngine = {
+    name: "codex",
+    isAvailable: () => true,
+    listModels: async () => [],
+    getRateLimits: async () => ({ ok: true, providers: [] }),
+    runTurn: async () => ({ status: "complete", text: "ok" }),
+    abortTurn: async () => false,
+    answerQuestion: async () => ({ ok: false }),
+    shutdown: () => {},
+  };
+  const srv = createChatApiServer({
+    openclawConfig: {
+      channels: { telegram: { accounts: { default: { botToken: "" } } } },
+    },
+    dbPath: path.join(tmpDir, "amadeus.db"),
+    legacyArchiveDbPath: path.join(tmpDir, "legacy.db"),
+    adminMetaPath: path.join(tmpDir, "admin-users.json"),
+    adminTokensPath: path.join(tmpDir, "admin-tokens.json"),
+    loginCodesPath: path.join(tmpDir, "login-codes.json"),
+    accessRequestsPath: path.join(tmpDir, "access-requests.json"),
+    selfChatPath: path.join(tmpDir, "self-chat.json"),
+    projectsPath: path.join(tmpDir, "projects.json"),
+    pluginsDir: path.join(tmpDir, "plugins"),
+    artifactsPath: path.join(tmpDir, "artifacts.json"),
+    internalKey: INTERNAL_KEY,
+    vmOpts: { userBase },
+    codexEngine: dummyEngine,
+    agyEngine: { ...dummyEngine, name: "agy" },
+    pilot: async () => ({ ok: true, devices: [], bindings: [] }),
+    enableTelegramPoller: false,
+  });
+
+  await new Promise((resolve) => srv.server.listen(0, "127.0.0.1", resolve));
+  const port = srv.server.address().port;
+  try {
+    const regShared = await apiCall(port, "POST", "/app/api/plugins/mcp", {
+      body: {
+        action: "register",
+        owner: OWNER_A,
+        id: "browser",
+        clientId: "tab-preview-1",
+        name: "browser",
+        description: "открытие сайтов",
+        tools: [{ name: "open", description: "open url", inputSchema: { type: "object" } }],
+      },
+    });
+    assert.equal(regShared.status, 200);
+
+    const regLocal = await apiCall(port, "POST", "/app/api/plugins/mcp", {
+      body: {
+        action: "register",
+        owner: OWNER_A,
+        id: "localhost",
+        clientId: "tab-preview-1",
+        name: "localhost",
+        description: "локальный сервер",
+        localOnly: true,
+        tools: [{ name: "ping", description: "ping local", inputSchema: { type: "object" } }],
+      },
+    });
+    assert.equal(regLocal.status, 200);
+
+    const rPrev = await apiCall(port, "POST", "/app/api/prompt-templates/preview", {
+      body: { slot: "start", template: "[мсп]", clientId: "tab-preview-1" },
+    });
+    assert.equal(rPrev.status, 200);
+    assert.equal(rPrev.data.ok, true);
+    const rendered = rPrev.data.rendered;
+    assert.ok(rendered.includes('["plugins"'), "builtin plugins present");
+    assert.ok(rendered.includes('["clients"'), "builtin clients present (proves not hardcoded sample)");
+    assert.ok(rendered.includes('["browser","открытие сайтов","плагин browser",false]'), "plugin MCP present");
+    assert.ok(rendered.includes('["localhost","локальный сервер","плагин localhost",false]'), "localOnly plugin MCP present for matching clientId");
+
+    // Different tab clientId should still see shared plugins & builtins, but not tab-1's localOnly localhost
+    const rPrevOtherTab = await apiCall(port, "POST", "/app/api/prompt-templates/preview", {
+      body: { slot: "start", template: "[мсп]", clientId: "tab-other" },
+    });
+    assert.equal(rPrevOtherTab.status, 200);
+    assert.ok(rPrevOtherTab.data.rendered.includes('["browser"'));
+    assert.ok(!rPrevOtherTab.data.rendered.includes('["localhost"'));
+  } finally {
+    await new Promise((resolve) => srv.server.close(resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

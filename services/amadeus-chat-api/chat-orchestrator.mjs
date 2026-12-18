@@ -1893,6 +1893,7 @@ export function createChatOrchestrator(opts) {
       template = null,
       sessionKey = "",
       clientDeviceId = "",
+      clientId = "",
       sampleMessage = "",
       simulateChanges = true,
     } = {}
@@ -1950,12 +1951,18 @@ export function createChatOrchestrator(opts) {
     });
 
     if (workspaceEnv.mcpAmadeus && opts.mcpAccess) {
-      const lookup = opts
-        .mcpAccess(
-          { purpose: "legacy-chat", owner: ownerStr, sessionKey: sess.key },
-          { action: "list_mcps", snapshot: true }
-        )
-        .catch(() => null);
+      const lookup = (
+        typeof opts.mcpAccess.listSnapshot === "function"
+          ? opts.mcpAccess.listSnapshot(ownerStr, {
+              mcps: sess.mcps,
+              clientId: String(clientId || "").trim(),
+              forceRefresh: false,
+            })
+          : opts.mcpAccess(
+              { purpose: "legacy-chat", owner: ownerStr, sessionKey: sess.key },
+              { action: "list_mcps", snapshot: true }
+            )
+      ).catch(() => null);
       let timer;
       const catalog = await Promise.race([
         lookup,

@@ -531,11 +531,13 @@ export async function handleDeviceAndMetaRoutes({
     }
     const body = await readJsonBody(req, 64 * 1024);
     const clientDeviceId = String(req.headers["x-amadeus-device-id"] || body?.clientDeviceId || "").trim();
+    const clientId = String(req.headers["x-amadeus-client-id"] || body?.clientId || "").trim();
     const preview = await chatOrchestrator.previewPromptTemplate(owner, {
       slot: body?.slot === "step" ? "step" : "start",
       template: typeof body?.template === "string" ? body.template : null,
       sessionKey: String(body?.sessionKey || "").trim(),
       clientDeviceId,
+      clientId,
       sampleMessage: typeof body?.sampleMessage === "string" ? body.sampleMessage : "",
       simulateChanges: body?.simulateChanges !== false,
     });

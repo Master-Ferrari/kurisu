@@ -37,7 +37,18 @@ export function createMcpAccess({ db, pcWorkspaceProxy, pluginMcps, pcApprovals,
     return [...unique.values()];
   }
 
-  return async function mcpAccess(scope, body, signal) {
+  async function listSnapshot(owner, { mcps = [], clientId = "", forceRefresh = false } = {}) {
+    const servers = await catalog(String(owner || ""), String(clientId || ""), Boolean(forceRefresh));
+    const selected = normalizeSessionMcps(mcps);
+    return {
+      ok: true,
+      servers: servers.map(item => ({
+        ...describe(item), connected: selected.some(m => matches(m, item)),
+      })),
+    };
+  }
+
+  async function mcpAccess(scope, body, signal) {
     const { owner, sessionKey } = scope;
     const run = getRun(sessionKey);
     if (scope.purpose !== "legacy-chat" || scope.pluginToolsEnabled || scope.clientToolsEnabled || !run ||
@@ -99,5 +110,8 @@ export function createMcpAccess({ db, pcWorkspaceProxy, pluginMcps, pcApprovals,
       ? Boolean(run.scheduleMcpReload(info.name))
       : false;
     return success(false, autoRestart);
-  };
+  }
+
+  mcpAccess.listSnapshot = listSnapshot;
+  return mcpAccess;
 }

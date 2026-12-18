@@ -201,6 +201,7 @@ export function buildPromptTemplatesModal(ctx, m) {
         slot,
         template: curText,
         sessionKey,
+        clientId: state.clientId || '',
         simulateChanges: sim,
       }),
     })
