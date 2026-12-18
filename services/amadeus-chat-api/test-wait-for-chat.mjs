@@ -620,19 +620,153 @@ test("unified Amadeus timers: fire, cancel via MCP/UI, and persist across server
   }
 });
 
-test("UI wait helpers: calm sidebar indicator and countdown formatting", () => {
-  const waiting = sessionIndicator({ pinned: false, unread: false }, { isWaiting: true, isWorking: false, blinkOn: true });
-  assert.equal(waiting.text, "◇");
-  assert.equal(waiting.color, PALETTE.muted);
+test("nested subagents (parent -> child -> grandchild): parent waits until child finishes its own nested wait and exposes messageRef + liveStatus", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-nested-wait-"));
+  const userBase = path.join(tmp, "user-repos");
+  fs.writeFileSync(path.join(tmp, "admin-users.json"), JSON.stringify({ [ADMIN_OWNER]: { agy: true } }));
 
-  const pinnedWaiting = sessionIndicator({ pinned: true, unread: false }, { isWaiting: true, isWorking: false, blinkOn: false });
-  assert.equal(pinnedWaiting.text, "◈");
-  assert.equal(pinnedWaiting.color, PALETTE.muted);
+  const grandGate = Promise.withResolvers();
+  let parentWakeCount = 0;
+  let parentFinalWakePrompt = "";
+  let childRef = "";
 
-  // Active work takes precedence over passive waiting
-  const workingAndWaiting = sessionIndicator({ pinned: false, unread: false }, { isWaiting: true, isWorking: true, blinkOn: true });
-  assert.equal(workingAndWaiting.text, "●");
-  assert.equal(workingAndWaiting.color, PALETTE.amber);
+  const fakeCodex = {
+    name: "codex",
+    isAvailable: () => true,
+    listModels: async () => [
+      { id: "openai/gpt-6.2-astra", shortId: "gpt-6.2-astra", name: "GPT-6.2 Astra", provider: "openai", engine: "codex", reasoning: true, thinkingOptions: ["medium"], isDefault: true },
+    ],
+    getRateLimits: async () => ({ ok: true, providers: [] }),
+    runTurn: async ({ session, text, workspaceEnv, onStatus }) => {
+      if (session.title === "Родитель") {
+        if (text.includes("завершено ожидание чатов")) {
+          parentWakeCount += 1;
+          parentFinalWakePrompt = text;
+          return { status: "complete", text: "родитель получил финал", engineThreadId: "thr_p", engineTurnId: "t", tools: [], execs: [], diffs: [], generatedPaths: [] };
+        }
+        const mcp = makeMcpClient(workspaceEnv.mcpAmadeus);
+        try {
+          const created = await mcp.tool("create_chat", {
+            title: "Базовый свет",
+            message: "сделай шаг 1",
+            waitForReply: true,
+          });
+          childRef = created.chat.ref;
+        } finally {
+          await mcp.close();
+        }
+        return { status: "complete", text: "", engineThreadId: "thr_p", engineTurnId: "t", tools: [], execs: [], diffs: [], generatedPaths: [] };
+      }
+
+      if (session.title === "Базовый свет") {
+        if (text.includes("завершено ожидание чатов")) {
+          onStatus?.("инструмент: pc:exec");
+          return { status: "complete", text: "ФИНАЛЬНЫЙ ОТЧЁТ БАЗОВОГО СВЕТА", engineThreadId: "thr_c", engineTurnId: "t", tools: [], execs: [], diffs: [], generatedPaths: [] };
+        }
+        const mcp = makeMcpClient(workspaceEnv.mcpAmadeus);
+        try {
+          await mcp.tool("create_chat", {
+            title: "Солнце и небо",
+            message: "настрой солнце",
+            waitForReply: true,
+          });
+        } finally {
+          await mcp.close();
+        }
+        // Child finishes turn #1 while waiting on grandchild -> parent MUST NOT wake up yet!
+        return { status: "complete", text: "передала задачу внуку и жду", engineThreadId: "thr_c", engineTurnId: "t", tools: [], execs: [], diffs: [], generatedPaths: [] };
+      }
+
+      if (session.title === "Солнце и небо") {
+        onStatus?.("инструмент: pc:edit");
+        await grandGate.promise;
+        return { status: "complete", text: "солнце готово", engineThreadId: "thr_g", engineTurnId: "t", tools: [], execs: [], diffs: [], generatedPaths: [] };
+      }
+
+      return { status: "complete", text: "ok", engineThreadId: "thr_x", engineTurnId: "t", tools: [], execs: [], diffs: [], generatedPaths: [] };
+    },
+    abortTurn: async () => false,
+    answerQuestion: async () => ({ ok: false }),
+    forkSession: async () => ({ engineThreadId: "" }),
+    rewindSession: async () => ({ ok: true }),
+    shutdownAll: () => {},
+  };
+
+  const { server, chatOrchestrator, shutdown } = createChatApiServer({
+    openclawConfig: makeOpenClawConfig(),
+    openclawDir: tmp,
+    dbPath: path.join(tmp, "amadeus.db"),
+    adminMetaPath: path.join(tmp, "admin-users.json"),
+    projectsPath: path.join(tmp, "projects.json"),
+    internalKey: INTERNAL_KEY,
+    vmOpts: { userBase },
+    pilot: async () => ({ devices: [], bindings: [] }),
+    codexEngine: fakeCodex,
+    agyEngine: {
+      name: "agy",
+      isAvailable: () => false,
+      listModels: async () => [],
+      getRateLimits: async () => ({ ok: false, items: [] }),
+      runTurn: async () => ({ status: "complete", text: "", engineThreadId: "", engineTurnId: "", tools: [], execs: [], diffs: [], generatedPaths: [] }),
+      abortTurn: async () => false,
+      answerQuestion: async () => ({ ok: false }),
+      shutdownAll: () => {},
+    },
+    enableTelegramPoller: false,
+  });
+
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+
+  try {
+    const parent = (await apiCall(port, "POST", "/app/api/sessions", {
+      owner: ADMIN_OWNER,
+      body: { title: "Родитель", engine: "codex", mirrorTelegram: false },
+    })).data.session;
+
+    await apiCall(port, "POST", "/app/api/sessions/send", {
+      owner: ADMIN_OWNER,
+      body: { sessionKey: parent.key, message: "стартуй" },
+    });
+
+    // Wait until child has finished turn #1 and is now passively waiting on grandchild
+    await until(() => {
+      const pWaits = chatOrchestrator.chatWaits.list(parent.key, ADMIN_OWNER);
+      const t = pWaits[0]?.targets?.[0];
+      return Boolean(t && !t.done && t.liveStatus?.includes("Солнце и небо"));
+    });
+
+    // Give extra time to ensure parent does NOT wake prematurely!
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(parentWakeCount, 0, "Parent must NOT wake while child is still waiting on grandchild");
+
+    const histWhileWaiting = await apiCall(port, "GET", `/app/api/sessions/history?key=${encodeURIComponent(parent.key)}`, { owner: ADMIN_OWNER });
+    assert.equal(histWhileWaiting.data.waits.length, 1);
+    const targetInfo = histWhileWaiting.data.waits[0].targets[0];
+    assert.equal(targetInfo.messageRef, `${childRef}/1`);
+    assert.match(targetInfo.liveStatus, /ожидает: Солнце и небо/);
+
+    // Release grandchild -> child wakes up -> finishes final turn -> parent wakes up ONCE with final report!
+    grandGate.resolve();
+    await until(() => parentWakeCount === 1 && !chatOrchestrator.getActiveRun(parent.key));
+    assert.equal(parentWakeCount, 1);
+    assert.match(parentFinalWakePrompt, /ФИНАЛЬНЫЙ ОТЧЁТ БАЗОВОГО СВЕТА/);
+    assert.equal(chatOrchestrator.chatWaits.list(parent.key, ADMIN_OWNER).length, 0);
+  } finally {
+    shutdown();
+    await new Promise((r) => server.close(r));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("UI wait helpers: countdown formatting and clean sidebar indicator without diamond", () => {
+  const idle = sessionIndicator({ pinned: false, unread: false }, { isWorking: false, blinkOn: true });
+  assert.equal(idle.text, "○");
+  assert.equal(idle.color, PALETTE.dim);
+
+  const working = sessionIndicator({ pinned: false, unread: false }, { isWorking: true, blinkOn: true });
+  assert.equal(working.text, "●");
+  assert.equal(working.color, PALETTE.amber);
 
   const now = 1_700_000_000_000;
   assert.equal(formatCountdownCompact(now - 500, now), "скоро");

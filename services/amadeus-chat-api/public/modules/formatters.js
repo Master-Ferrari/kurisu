@@ -15,14 +15,13 @@ export function sidebarSessionPage(total, limit = 6) {
   };
 }
 
-export function sessionIndicator(session, { hasQuestion, isWorking, isWaiting, blinkOn } = {}) {
+export function sessionIndicator(session, { hasQuestion, isWorking, blinkOn } = {}) {
   if (hasQuestion) return { text: '?', color: PALETTE.amber, bold: true };
   const filled = session.pinned ? '★' : '●';
   const hollow = session.pinned ? '☆' : '○';
   if (isWorking) return blinkOn
     ? { text: filled, color: PALETTE.amber }
     : { text: hollow, color: PALETTE.amberDim };
-  if (isWaiting) return { text: session.pinned ? '◈' : '◇', color: PALETTE.muted };
   if (!session.unread) return { text: hollow, color: PALETTE.dim };
   return { text: filled, color: session.lastTurnStatus === 'complete' ? PALETTE.green : PALETTE.dim };
 }

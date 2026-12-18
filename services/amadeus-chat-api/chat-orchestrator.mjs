@@ -584,6 +584,7 @@ export function createChatOrchestrator(opts) {
     isSessionBusy: (sk, own) =>
       activeRuns.has(String(sk)) || queuedTurns.getPending(String(sk), String(own)).length > 0,
     hasActiveRun: (sk) => activeRuns.has(String(sk)),
+    getSessionLiveStatus: (sk) => activeRuns.get(String(sk))?.status || "",
     startWakeupTurn: (req) => startTurn(req),
     notify: (own, sk, items) => {
       eventBus.broadcast(String(own), "waits", { sessionKey: String(sk), items });

@@ -640,77 +640,176 @@ export function buildMessageItems(ctx, innerW, viewH) {
     rowMap.push({ idx, num: msgNum, entryId: m.entryId || '', timestamp: Number(m.timestamp || 0), text: trimmedMsgText, y });
     if (isWait) {
       const w = m.wait;
+      const railColor = PALETTE.dim;
+      const spin = BRAILLE_SPINNER[state.animFrame % BRAILLE_SPINNER.length];
+      const maxBoxW = Math.max(24, Math.min(contentW, innerW - 3));
+      const bodyW = Math.max(12, maxBoxW - 3);
       const cancelTxt = '[отменить]';
       const cancelW = textWidth(cancelTxt);
       const canCancel = Boolean(!state.snapshotMode && cancelWait && w.id);
+
+      let headTitle = 'ожидание';
+      let contentMaxW = 0;
+      const timerNoteLines = [];
+      const preparedTargets = [];
+
       if (w.kind === 'timer') {
         const rem = formatCountdownCompact(w.fireAt) || 'скоро';
-        const headRaw = `◇ таймер · ${rem}`;
-        const headBudget = canCancel ? Math.max(10, contentW - cancelW - 2) : contentW;
-        const headFit = fitText(headRaw, headBudget, true);
-        items.push({
-          id: `wait-${idx}-head`,
-          type: 'rich',
-          x: 1,
-          y,
-          width: textWidth(headFit),
-          runs: [
-            { text: '◇ ', color: PALETTE.muted },
-            { text: headFit.slice(2), color: PALETTE.muted },
-          ],
-        });
-        if (canCancel) {
-          const btnX = 1 + textWidth(headFit) + 2;
-          items.push({
-            id: `wait-${idx}-cancel`,
-            type: 'button',
-            x: btnX,
-            y,
-            width: cancelW,
-            text: cancelTxt,
-            color: PALETTE.muted,
-            label: 'отменить таймер',
-            onActivate: () => cancelWait(state.activeKey, w.id),
-          });
-        }
-        y++;
-        const noteText = String(w.label || w.prompt || '').replace(/\s+/g, ' ').trim().toLowerCase();
-        if (noteText) {
-          const noteLines = wrapWords(noteText, Math.max(10, contentW - 2)).slice(0, 2);
-          noteLines.forEach((line, li) => {
-            items.push({
-              id: `wait-${idx}-note-${li}`,
-              type: 'text',
-              x: 3,
-              y: y++,
-              width: Math.max(10, contentW - 2),
-              text: line,
-              color: PALETTE.dim,
-            });
-          });
+        headTitle = `таймер · ${rem}`;
+        const noteText = String(w.label || w.prompt || '').replace(/\s+/g, ' ').trim().toLowerCase() || 'таймер';
+        for (const line of wrapWords(noteText, Math.max(10, bodyW - 2)).slice(0, 3)) {
+          timerNoteLines.push(line);
+          contentMaxW = Math.max(contentMaxW, 4 + textWidth(line));
         }
       } else {
         const targets = Array.isArray(w.targets) ? w.targets : [];
         const total = targets.length;
         const doneCount = targets.filter((t) => t.done).length;
-        const modeText = w.mode === 'any' && total > 1 ? 'любого ответа' : total > 1 ? 'ответов' : 'ответа';
-        const progressPart = total > 1 ? ` · ${doneCount}/${total}` : '';
-        const reasonPart = w.reason ? ` · ${String(w.reason).trim().toLowerCase()}` : '';
-        const headRaw = `◇ ожидание ${modeText}${progressPart}${reasonPart}`;
-        const headBudget = canCancel ? Math.max(10, contentW - cancelW - 2) : contentW;
-        const headFit = fitText(headRaw, headBudget, true);
-        items.push({
-          id: `wait-${idx}-head`,
-          type: 'text',
-          x: 1,
-          y,
-          width: textWidth(headFit),
-          text: headFit,
-          color: PALETTE.muted,
-        });
-        if (canCancel) {
-          const btnX = 1 + textWidth(headFit) + 2;
+        headTitle = total > 1 ? `ожидание · ${doneCount}/${total}` : 'ожидание';
+        const rowAvailW = Math.max(10, bodyW - 2);
+        for (const t of targets) {
+          const isErr = t.status === 'error' || t.status === 'deleted' || t.status === 'aborted';
+          const linkUrl = String(t.messageRef || t.ref || '').trim();
+          const parsedLinkLabel = linkUrl ? chatRefLabel(linkUrl) : null;
+          const rawLinkLabel = parsedLinkLabel || `(${String(t.title || 'диалог').trim()})`;
+          const liveFromSse = !t.done && t.sessionKey ? String(state.liveStatusBySession?.[t.sessionKey] || '').trim() : '';
+          const statusRaw = String(liveFromSse || t.liveStatus || (t.done ? 'готово' : 'думает…')).trim().toLowerCase();
+          const linkMaxW = statusRaw ? Math.max(8, Math.floor(rowAvailW * 0.55)) : rowAvailW;
+          const fittedLink = fitText(rawLinkLabel, linkMaxW, true);
+          const linkW = textWidth(fittedLink);
+          const sep = statusRaw ? ' · ' : '';
+          const statusAvailW = Math.max(0, rowAvailW - linkW - textWidth(sep));
+          const fittedStatus = statusAvailW >= 4 && statusRaw ? fitText(statusRaw, statusAvailW, true) : '';
+          const rowTotalW = 4 + linkW + (fittedStatus ? textWidth(sep) + textWidth(fittedStatus) : 0);
+          contentMaxW = Math.max(contentMaxW, rowTotalW);
+          preparedTargets.push({ t, isErr, linkUrl, fittedLink, linkW, sep, fittedStatus });
+        }
+      }
+
+      const headerLeft = fitText(`╭─ ${headTitle} `, maxBoxW - 3, true);
+      const minFooterW = canCancel ? cancelW + 6 : 24;
+      const boxW = Math.min(maxBoxW, Math.max(textWidth(headerLeft) + 4, contentMaxW + 2, minFooterW, 28));
+      const topFill = Math.max(1, boxW - textWidth(headerLeft));
+      items.push({
+        id: `wait-${idx}-top`,
+        type: 'text',
+        x: 1,
+        y: y++,
+        width: boxW,
+        text: headerLeft + '─'.repeat(topFill),
+        color: railColor,
+      });
+
+      if (w.kind === 'timer') {
+        timerNoteLines.forEach((line, li) => {
+          items.push({ id: `wait-${idx}-tr-${li}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
+          if (li === 0) {
+            const spinId = `wait-${idx}-tspin`;
+            liveIndicatorIds.push(spinId);
+            items.push({
+              id: spinId,
+              type: 'text',
+              x: 3,
+              y,
+              width: 2,
+              text: `${spin} `,
+              color: PALETTE.amber,
+              _liveMeta: { kind: 'waitSpin' },
+            });
+          }
           items.push({
+            id: `wait-${idx}-tn-${li}`,
+            type: 'text',
+            x: 5,
+            y,
+            width: Math.max(10, bodyW - 2),
+            text: line,
+            color: PALETTE.muted,
+          });
+          y++;
+        });
+      } else {
+        preparedTargets.forEach(({ t, isErr, linkUrl, fittedLink, linkW, sep, fittedStatus }, ti) => {
+          items.push({ id: `wait-${idx}-r-${ti}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
+          if (t.done) {
+            items.push({
+              id: `wait-${idx}-ic-${ti}`,
+              type: 'text',
+              x: 3,
+              y,
+              width: 2,
+              text: `${isErr ? '✕' : '✓'} `,
+              color: isErr ? PALETTE.negative : PALETTE.green,
+            });
+          } else {
+            const spinId = `wait-${idx}-sp-${ti}`;
+            liveIndicatorIds.push(spinId);
+            items.push({
+              id: spinId,
+              type: 'text',
+              x: 3,
+              y,
+              width: 2,
+              text: `${spin} `,
+              color: PALETTE.amber,
+              _liveMeta: { kind: 'waitSpin' },
+            });
+          }
+
+          if (!state.snapshotMode && linkUrl && openChatRef) {
+            items.push({
+              id: `wait-${idx}-lnk-${ti}`,
+              type: 'button',
+              buttonGroup: Symbol(),
+              x: 5,
+              y,
+              width: Math.max(1, linkW),
+              fullHitWidth: true,
+              text: fittedLink,
+              color: PALETTE.muted,
+              label: `открыть ссылку ${fittedLink}`,
+              onActivate: () => openChatRef(linkUrl),
+            });
+          } else {
+            items.push({
+              id: `wait-${idx}-lnk-${ti}`,
+              type: 'text',
+              x: 5,
+              y,
+              width: Math.max(1, linkW),
+              text: fittedLink,
+              color: PALETTE.muted,
+            });
+          }
+
+          if (fittedStatus) {
+            const stX = 5 + linkW;
+            const stW = textWidth(sep) + textWidth(fittedStatus);
+            items.push({
+              id: `wait-${idx}-st-${ti}`,
+              type: 'rich',
+              x: stX,
+              y,
+              width: stW,
+              runs: [
+                { text: sep, color: PALETTE.dim },
+                { text: fittedStatus, color: t.done ? (isErr ? PALETTE.negative : PALETTE.dim) : PALETTE.amber },
+              ],
+            });
+          }
+          y++;
+        });
+      }
+
+      if (canCancel) {
+        const footLeft = '╰─ ';
+        const footLeftW = textWidth(footLeft);
+        const btnX = 1 + footLeftW;
+        const tailX = btnX + cancelW;
+        const tailFill = Math.max(1, boxW - footLeftW - cancelW - 1);
+        items.push(
+          { id: `wait-${idx}-bl`, type: 'text', x: 1, y, width: footLeftW, text: footLeft, color: railColor },
+          {
             id: `wait-${idx}-cancel`,
             type: 'button',
             x: btnX,
@@ -718,69 +817,23 @@ export function buildMessageItems(ctx, innerW, viewH) {
             width: cancelW,
             text: cancelTxt,
             color: PALETTE.muted,
-            label: 'отменить ожидание',
+            label: w.kind === 'timer' ? 'отменить таймер' : 'отменить ожидание',
             onActivate: () => cancelWait(state.activeKey, w.id),
-          });
-        }
-        y++;
-        targets.forEach((t, ti) => {
-          const isErr = t.status === 'error' || t.status === 'deleted' || t.status === 'aborted';
-          const icon = t.done ? (isErr ? '✕' : '✓') : '○';
-          const iconColor = t.done ? (isErr ? PALETTE.negative : PALETTE.green) : PALETTE.dim;
-          const statusSuffix = t.done ? (isErr ? ` · ${t.status === 'deleted' ? 'удалён' : t.status === 'aborted' ? 'остановлен' : 'ошибка'}` : ' · готово') : '';
-          const suffixW = statusSuffix ? textWidth(statusSuffix) : 0;
-          const rawTitle = String(t.title || 'диалог').trim().toLowerCase();
-          const btnMaxW = Math.max(8, contentW - 5 - suffixW);
-          const fittedTitle = fitText(rawTitle, Math.max(4, btnMaxW - 2), true);
-          const btnTxt = `[${fittedTitle}]`;
-          const btnW = textWidth(btnTxt);
-          items.push({
-            id: `wait-${idx}-ti-${ti}`,
-            type: 'text',
-            x: 3,
-            y,
-            width: 2,
-            text: `${icon} `,
-            color: iconColor,
-          });
-          if (!state.snapshotMode && t.sessionKey && selectSession) {
-            items.push({
-              id: `wait-${idx}-tb-${ti}`,
-              type: 'button',
-              x: 5,
-              y,
-              width: btnW,
-              text: btnTxt,
-              color: PALETTE.muted,
-              label: `открыть диалог ${rawTitle}`,
-              onActivate: () => selectSession(t.sessionKey),
-            });
-          } else {
-            items.push({
-              id: `wait-${idx}-tt-${ti}`,
-              type: 'text',
-              x: 5,
-              y,
-              width: Math.max(4, contentW - 5 - suffixW),
-              text: fittedTitle,
-              color: PALETTE.muted,
-            });
-          }
-          if (statusSuffix) {
-            items.push({
-              id: `wait-${idx}-ts-${ti}`,
-              type: 'text',
-              x: 5 + (!state.snapshotMode && t.sessionKey && selectSession ? btnW : textWidth(fittedTitle)),
-              y,
-              width: suffixW,
-              text: statusSuffix,
-              color: isErr ? PALETTE.negative : PALETTE.dim,
-            });
-          }
-          y++;
+          },
+          { id: `wait-${idx}-br`, type: 'text', x: tailX, y, width: tailFill + 1, text: ' ' + '─'.repeat(tailFill), color: railColor }
+        );
+      } else {
+        items.push({
+          id: `wait-${idx}-bot`,
+          type: 'text',
+          x: 1,
+          y,
+          width: boxW,
+          text: '╰' + '─'.repeat(Math.max(1, boxW - 1)),
+          color: railColor,
         });
       }
-      y++;
+      y += 2;
       continue;
     }
     if (isCompaction) {

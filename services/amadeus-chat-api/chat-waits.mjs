@@ -38,6 +38,7 @@ export function createChatWaits({
   db,
   isSessionBusy,
   hasActiveRun,
+  getSessionLiveStatus = null,
   startWakeupTurn,
   notify,
   clock = () => Date.now(),
@@ -81,6 +82,50 @@ export function createChatWaits({
     return out;
   }
 
+  function isEffectivelyBusy(sessionKey, owner) {
+    return Boolean(isSessionBusy(sessionKey, owner) || hasPending(sessionKey, owner));
+  }
+
+  function describeTargetLiveStatus(t, owner) {
+    if (t.done) {
+      if (t.status === "deleted") return "удалён";
+      if (t.status === "aborted") return "остановлен";
+      if (t.status === "error") return "ошибка";
+      return "готово";
+    }
+    const runStatus = String(getSessionLiveStatus?.(t.sessionKey, owner) || "").trim();
+    if (runStatus) return runStatus;
+    const nested = recordsForSession(t.sessionKey, owner);
+    if (nested.length) {
+      const first = nested[0];
+      if (first.kind === "timer") {
+        const lbl = String(first.payload.label || first.payload.prompt || "").trim();
+        return lbl ? `таймер · ${lbl}` : "ожидает таймер";
+      }
+      const names = (first.payload.targets || [])
+        .filter((x) => !x.done)
+        .map((x) => x.title || "диалог")
+        .slice(0, 2);
+      return names.length ? `ожидает: ${names.join(", ")}` : "ожидает ответ…";
+    }
+    if (isSessionBusy(t.sessionKey, owner)) return "в очереди…";
+    return "думает…";
+  }
+
+  function notifyWatchersOf(targetSessionKey, owner) {
+    const sk = String(targetSessionKey || "");
+    const own = String(owner || "");
+    if (!sk || !own) return;
+    const notified = new Set();
+    for (const r of waits.values()) {
+      if (r.kind !== "chats" || r.owner !== own || notified.has(r.sessionKey)) continue;
+      if ((r.payload.targets || []).some((t) => t.sessionKey === sk && !t.done)) {
+        notified.add(r.sessionKey);
+        notifySession(r.owner, r.sessionKey);
+      }
+    }
+  }
+
   function serializeWait(record) {
     if (record.kind === "timer") {
       return {
@@ -102,10 +147,12 @@ export function createChatWaits({
       createdAt: record.createdAt,
       targets: targets.map((t) => ({
         ref: String(t.ref || ""),
+        messageRef: String(t.messageRef || t.ref || ""),
         sessionKey: String(t.sessionKey || ""),
         title: String(t.title || "диалог"),
         done: Boolean(t.done),
         status: String(t.status || ""),
+        liveStatus: describeTargetLiveStatus(t, record.owner),
       })),
     };
   }
@@ -374,6 +421,7 @@ export function createChatWaits({
     const cleanReason = normalizeLabel(reason, 120);
     const cleanTargets = (Array.isArray(targets) ? targets : []).map((t) => ({
       ref: String(t.ref || ""),
+      messageRef: String(t.messageRef || t.ref || ""),
       sessionKey: String(t.sessionKey || ""),
       title: String(t.title || "диалог"),
       done: Boolean(t.done),
@@ -441,6 +489,7 @@ export function createChatWaits({
     insertStmt.run(id, sk, own, "chats", JSON.stringify(payload), createdAt, 0);
     waits.set(id, record);
     notifySession(own, sk);
+    notifyWatchersOf(sk, own);
 
     if (isChatsConditionMet(record)) {
       record.payload.ready = true;
@@ -521,6 +570,7 @@ export function createChatWaits({
     waits.set(id, record);
     armTimer(record);
     notifySession(own, sk);
+    notifyWatchersOf(sk, own);
 
     return { ok: true, wait: serializeWait(record) };
   }
@@ -531,7 +581,14 @@ export function createChatWaits({
     const listForSess = recordsForSession(sk, own);
     if (all) {
       for (const r of listForSess) removeRecord(r, false);
-      if (listForSess.length) notifySession(own, sk);
+      if (listForSess.length) {
+        notifySession(own, sk);
+        if (!isEffectivelyBusy(sk, own)) {
+          onTurnFinished(sk, own, { status: "complete" });
+        } else {
+          notifyWatchersOf(sk, own);
+        }
+      }
       return { ok: true, cancelled: listForSess.length };
     }
     const targetId = String(waitId || "").trim();
@@ -543,6 +600,11 @@ export function createChatWaits({
       return { ok: false, error: "Ожидание не найдено или уже завершено." };
     }
     removeRecord(match, true);
+    if (!isEffectivelyBusy(sk, own)) {
+      onTurnFinished(sk, own, { status: "complete" });
+    } else {
+      notifyWatchersOf(sk, own);
+    }
     return { ok: true, cancelled: 1, waitId: targetId };
   }
 
@@ -551,45 +613,49 @@ export function createChatWaits({
     const sk = String(sessionKey || "");
     const own = String(owner || "");
 
-    // 1. Update any parent waits watching this session (only if no more active/queued turns remain).
-    const stillBusy = isSessionBusy(sk, own);
-    if (!stillBusy) {
-      const freshTarget = db.getSession(sk, own);
-      for (const record of [...waits.values()]) {
-        if (record.kind !== "chats" || record.owner !== own) continue;
-        let touched = false;
-        for (const t of record.payload.targets || []) {
-          if (t.sessionKey !== sk || t.done) continue;
-          t.done = true;
-          t.status = String(status || "complete");
-          if (freshTarget?.title) t.title = freshTarget.title;
-          if (result && typeof result.text === "string" && result.text.trim()) {
-            t.replyText = result.text.trim().slice(0, 8000);
-          }
-          if (result?.errorMessage) {
-            t.errorMessage = String(result.errorMessage).slice(0, 1000);
-          }
-          touched = true;
-        }
-        if (!touched) continue;
-        if (isChatsConditionMet(record)) {
-          record.payload.ready = true;
-          persistPayload(record);
-          if (!tryFire(record)) {
-            notifySession(record.owner, record.sessionKey);
-          }
-        } else {
-          persistPayload(record);
-          notifySession(record.owner, record.sessionKey);
-        }
-      }
-    }
-
-    // 2. If this session itself has ready waits queued up while it was finishing a turn, fire the oldest one.
+    // 1. If this session itself has ready waits queued up while it was finishing a turn, fire the oldest one first.
     const ownWaits = recordsForSession(sk, own);
     for (const record of ownWaits) {
       if (record.payload.ready && !record.firing) {
         if (tryFire(record)) break;
+      }
+    }
+
+    // 2. Update any parent waits watching this session ONLY if this session has no active run,
+    // no queued turns, AND no active nested waits of its own.
+    const stillBusy = isEffectivelyBusy(sk, own);
+    if (stillBusy) {
+      notifyWatchersOf(sk, own);
+      return;
+    }
+
+    const freshTarget = db.getSession(sk, own);
+    for (const record of [...waits.values()]) {
+      if (record.kind !== "chats" || record.owner !== own) continue;
+      let touched = false;
+      for (const t of record.payload.targets || []) {
+        if (t.sessionKey !== sk || t.done) continue;
+        t.done = true;
+        t.status = String(status || "complete");
+        if (freshTarget?.title) t.title = freshTarget.title;
+        if (result && typeof result.text === "string" && result.text.trim()) {
+          t.replyText = result.text.trim().slice(0, 8000);
+        }
+        if (result?.errorMessage) {
+          t.errorMessage = String(result.errorMessage).slice(0, 1000);
+        }
+        touched = true;
+      }
+      if (!touched) continue;
+      if (isChatsConditionMet(record)) {
+        record.payload.ready = true;
+        persistPayload(record);
+        if (!tryFire(record)) {
+          notifySession(record.owner, record.sessionKey);
+        }
+      } else {
+        persistPayload(record);
+        notifySession(record.owner, record.sessionKey);
       }
     }
   }
@@ -650,6 +716,7 @@ export function createChatWaits({
     if (stopped) return;
     const now = clock();
     const rows = selectAllStmt.all();
+    const loaded = [];
     for (const row of rows) {
       if (waits.has(row.id)) continue;
       const payload = safeJsonParse(row.payload_json, {});
@@ -669,7 +736,11 @@ export function createChatWaits({
         continue;
       }
       waits.set(record.id, record);
+      loaded.push(record);
+    }
 
+    for (const record of loaded) {
+      if (!waits.has(record.id)) continue;
       if (record.kind === "timer") {
         if (record.payload.ready || record.fireAt <= now) {
           record.payload.ready = true;
@@ -688,7 +759,7 @@ export function createChatWaits({
             t.status = "deleted";
             t.errorMessage = "Целевой диалог был удалён во время ожидания.";
             changed = true;
-          } else if (!isSessionBusy(t.sessionKey, record.owner)) {
+          } else if (!isEffectivelyBusy(t.sessionKey, record.owner)) {
             t.done = true;
             t.status = "complete";
             t.title = targetSess.title || t.title;

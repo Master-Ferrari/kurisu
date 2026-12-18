@@ -470,6 +470,8 @@ export function applyIndicatorTick(ctx) {
             if (!Array.isArray(item.runs) || !item.runs.length) continue;
             const nextRuns = item.runs.map((r, ri) => (ri === 0 ? { ...r, text: `  ${spin} ` } : r));
             msgPatches.push({ id: item.id, runs: nextRuns });
+          } else if (meta.kind === 'waitSpin') {
+            msgPatches.push({ id: item.id, text: `${spin} ` });
           } else if (meta.kind === 'ttsProcessing') {
             if (!speechPlayer?.processing) return { changed: anyChanged, fallback: 'content' };
             msgPatches.push({ id: item.id, text: `${spin} обработка` });

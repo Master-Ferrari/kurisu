@@ -1624,12 +1624,17 @@ export async function handleInternalToolsRoutes({
         });
         return true;
       }
+      const targetMsgNum = started.userMessage?.entryId
+        ? db.getMessageNum(freshTarget.key, started.userMessage.entryId)
+        : db.getAgentMessagesForSession(freshTarget.key).length;
+      const targetMessageRef = targetMsgNum > 0 ? `${freshTarget.chatRef}/${targetMsgNum}` : freshTarget.chatRef;
       const reg = chatOrchestrator.chatWaits.registerChatsWait({
         owner: scope.owner,
         callerKey,
         targets: [
           {
             ref: freshTarget.chatRef,
+            messageRef: targetMessageRef,
             sessionKey: freshTarget.key,
             title: freshTarget.title || "диалог",
             done: false,
@@ -1713,9 +1718,13 @@ export async function handleInternalToolsRoutes({
         }
         const isBusy = Boolean(
           chatOrchestrator.getActiveRun(targetSession.key) ||
-          chatOrchestrator.queuedTurns.getPending(targetSession.key, scope.owner).length
+          chatOrchestrator.queuedTurns.getPending(targetSession.key, scope.owner).length ||
+          chatOrchestrator.chatWaits.hasPending(targetSession.key, scope.owner)
         );
-        resolved.push({ ref, session: targetSession, isBusy });
+        const targetMsgs = db.getAgentMessagesForSession(targetSession.key);
+        const msgNum = targetMsgs.length;
+        const messageRef = msgNum > 0 ? `${targetSession.chatRef}/${msgNum}` : targetSession.chatRef;
+        resolved.push({ ref, messageRef, session: targetSession, isBusy });
       }
 
       const firstErr = resolved.find((r) => r.error);
@@ -1807,6 +1816,7 @@ export async function handleInternalToolsRoutes({
         callerKey,
         targets: resolved.map((r) => ({
           ref: r.session.chatRef,
+          messageRef: r.messageRef || r.session.chatRef,
           sessionKey: r.session.key,
           title: r.session.title || "диалог",
           done: !r.isBusy,

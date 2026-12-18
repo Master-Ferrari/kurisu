@@ -371,6 +371,7 @@ const sharedState = {
     reqId: 0,
   },
   lastSseSeq: 0,
+  liveStatusBySession: {},
   vmBrowse: { rootId: '', relPath: '.', roots: [], dirs: [], newDirName: '', loading: false, error: '' },
   es: null,
   splashLayout: { logoX: 1, logoY: 20 },
@@ -2843,7 +2844,7 @@ function buildSessionItems(innerW) {
     const isBranchTarget = branchDrag.targetKey === s.key;
     const rawIndicator = isBranchTarget
       ? { text: '→', color: PALETTE.amber }
-      : sessionIndicator(s, { hasQuestion, isWorking, isWaiting: Number(s.activeWaitsCount || 0) > 0, blinkOn: state.blinkOn });
+      : sessionIndicator(s, { hasQuestion, isWorking, blinkOn: state.blinkOn });
     const indicator =
       isActive && !isBranchTarget && (rawIndicator.color === PALETTE.dim || rawIndicator.color === PALETTE.muted)
         ? { ...rawIndicator, color: PALETTE.foreground }
@@ -5247,8 +5248,26 @@ function hasAnyWorkingPane() {
   }
   return false;
 }
+function hasAnyWaitingPane() {
+  for (const p of panes.values()) {
+    if (p.rightView === 'chat' && Array.isArray(p.pendingWaits) && p.pendingWaits.length > 0) return true;
+  }
+  return false;
+}
+function isTargetWatchedInOpenPane(targetSessionKey) {
+  if (!targetSessionKey) return false;
+  for (const p of panes.values()) {
+    if (p.rightView !== 'chat' || !Array.isArray(p.pendingWaits)) continue;
+    for (const w of p.pendingWaits) {
+      if (w?.kind === 'chats' && Array.isArray(w.targets) && w.targets.some((t) => t?.sessionKey === targetSessionKey)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 function syncBlinkTimer() {
-  const anyWorking = speechPlayer.processing || hasAnyWorkingPane() || state.sessions.some((s) => s.hasActiveRun);
+  const anyWorking = speechPlayer.processing || hasAnyWorkingPane() || hasAnyWaitingPane() || state.sessions.some((s) => s.hasActiveRun);
   const eqActive = state.screen === 'main' && state.midiWanted && state.midiPlaying;
   const needsAnim = anyWorking || eqActive;
   if (needsAnim && !state.blinkTimer) {
@@ -5260,7 +5279,7 @@ function syncBlinkTimer() {
       const tickMs = state.midiWanted && state.midiPlaying ? 85 : 110;
       if (now - lastAnimTickAt < tickMs) return;
       lastAnimTickAt = now;
-      const workingNow = speechPlayer.processing || hasAnyWorkingPane() || state.sessions.some((s) => s.hasActiveRun);
+      const workingNow = speechPlayer.processing || hasAnyWorkingPane() || hasAnyWaitingPane() || state.sessions.some((s) => s.hasActiveRun);
       let needBlink = false;
       let needEq = false;
       if (workingNow) {
@@ -9190,6 +9209,7 @@ function syncWaitCountdownTimer() {
     clearInterval(waitCountdownTimer);
     waitCountdownTimer = null;
   }
+  syncBlinkTimer();
 }
 
 async function cancelWait(sessionKey, waitId) {
@@ -9644,6 +9664,12 @@ async function handleStreamEvent(eventName, rawData) {
       state.lastSseSeq = p.seq;
     }
     const matching = p.sessionKey ? [...panes.values()].filter(pane => pane.activeKey === p.sessionKey) : [];
+    if (eventName === 'status' && p.sessionKey) {
+      state.liveStatusBySession[p.sessionKey] = String(p.text || '').trim();
+      for (const pane of matching) updatePaneFromEvent(pane, eventName, p);
+      if (isTargetWatchedInOpenPane(p.sessionKey)) requestDraw('content');
+      return;
+    }
     if (['selfchat', 'status', 'steps', 'tool'].includes(eventName) || (eventName === 'chat' && (p.state === 'delta' || p.state === 'question_answer'))) {
       for (const pane of matching) updatePaneFromEvent(pane, eventName, p);
       return;
@@ -9698,6 +9724,8 @@ async function handleStreamEvent(eventName, rawData) {
         }
       }
       if (p.action === 'turn_completed') {
+        if (p.sessionKey) delete state.liveStatusBySession[p.sessionKey];
+        if (p.sessionKey && isTargetWatchedInOpenPane(p.sessionKey)) requestDraw('content');
         const session = state.sessions.find(s => s.key === p.sessionKey);
         if (session) {
           session.hasActiveRun = false;
