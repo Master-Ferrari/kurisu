@@ -217,7 +217,7 @@ async function openBrowser(amadeus, rect) {
 
 ## 5. SQLite, изолированный режим и JS + Native
 
-Для фоновых плагинов ставь первой строкой `// @amadeus isolated`. Модуль работает в Worker с непрозрачным origin. Доступны `id`, `name`, `showNotice`, `sidebar`, `db`, `mcp`, `files`, `dialogs`, `limits`, `llm`, `webview` и `native` через канал сообщений. Нет прямого доступа к DOM, состоянию приложения, IndexedDB страницы и мосту Wails. При отключении Worker завершается. Если изоляция недоступна, модуль не запускается.
+Для фоновых плагинов ставь первой строкой `// @amadeus isolated`. Модуль работает в Worker с непрозрачным origin. Доступны `id`, `name`, `showNotice`, `sidebar`, `settings`, `db`, `mcp`, `files`, `dialogs`, `limits`, `llm`, `webview` и `native` через канал сообщений. Нет прямого доступа к DOM, состоянию приложения, IndexedDB страницы и мосту Wails. При отключении Worker завершается. Если изоляция недоступна, модуль не запускается.
 
 Режим без заголовка нужен для FrameMono и DOM. Доверенный JS выполняется с правами страницы. Раздельные имена баз не защищают от вредоносного кода в этом режиме. Устанавливай только проверенные модули.
 
@@ -326,6 +326,7 @@ export default function (amadeus) {
 - `amadeus.ui` — `{ FrameMono, textWidth, fitText, wrapWords, withButtonSurface }`.
 - `amadeus.draw()` — запросить перерисовку кадра.
 - `amadeus.sidebar` — стандартный API собственной строки плагина в нижнем блоке панели списка диалогов (`setRow`, `setNotifications`, `clearRow`; работает и в обычных, и в `isolated`-плагинах — см. раздел `7.1`).
+- `amadeus.settings` — стандартный API собственной вкладки настроек плагина в общем окне `(настройки)` в футере (`setTab`, `clearTab`, `open`; работает и в обычных, и в `isolated`-плагинах — см. раздел `7.4`).
 - `amadeus.markdown.registerBlock({ id?, langs, dynamic?, render })` — зарегистрировать кастомный рендерер fenced-блоков Markdown в ленте сообщений (требует `ui`, автоматически снимается при отключении плагина и инвалидирует кэш сообщений). `render(ctx)` получает `{ block, blockIndex, lang, info, content, unclosed, idPrefix, y, bodyX, bodyW, railColor, baseTextColor, isStreaming, copiedCodeKey, onCopyCode, searchHighlight, messageFiles, onRedraw, onPreviewImage, pushRail, renderCodeBlock }` и возвращает `{ items, endY }` (либо `null` для отката к обычному блоку кода). Для элементов рамки и внутренних рельсов ставь `frameChrome: true` / `innerRail: true`, чтобы они исключались из текстового выделения.
 - `amadeus.showNotice(text, ms)` — показать уведомление с `✦` в левой части футера.
 - `amadeus.api(path, options)` — авторизованный запрос к `/app/api/*`.
@@ -519,6 +520,31 @@ function openWindowInPane(pane = amadeus.state) {
 - глобально (для корневого `items`): `gx = paneItem.x + 1, gy = paneItem.y + 3, gw = Math.max(1, paneItem.width - 2), gh = Math.max(1, paneItem.height - 4)`.
 
 Повторяй архитектуру `console-screen-<paneId>` в `app.js`: для панелей с открытым `url` пушь в корневой `items` элемент `type: 'iframe'` с `hidden: !visibleRect` и `inactive: Boolean(visibleRect?.inactive)`, чтобы при переключении вкладки или сворачивании сайдбара страница не перезагружалась, а клик по неактивному сплит-окну пробуждал его. Блокируй опасные схемы (`javascript:`, `data:`, `file:`), разрешая только `http://` и `https://`.
+
+### 7.4. Вкладка настроек плагина (`amadeus.settings`)
+
+Вместо собственной модалки и события `amadeus:open-plugin-settings` регистрируй вкладку прямо в общем окне `(настройки)` (в футере и в меню плагина в разделе «плагины»). Вкладка автоматически отображается и в узком виде (вкладки сверху над модалкой), и в широком (боковой список разделов как в вики FrameMono), и снимается при выключении плагина.
+
+- `amadeus.settings.setTab(specOrFn)` — зарегистрировать или обновить вкладку плагина (возвращает функцию снятия):
+  - **Обычный UI-плагин** может передать функцию `render({ width, height, palette, modal, close, draw, openTab })` или объект `{ title?, render | controls, footer?, onOpen?, onClose? }`. `render` возвращает массив примитивов `FrameMono` (в локальных координатах области прокрутки `0..width-1`) либо `{ items, contentRows?, footer? }` (либо `{ controls, footer? }`).
+  - **Изолированный плагин (`// @amadeus isolated`)** передаёт декларативный объект `{ title?, controls: [...], footer?: [...], onOpen?, onClose? }`: поддерживаются типы `heading`, `divider`, `text` (`tone`), `toggle` (`value`, `onLabel`, `offLabel`, `onChange`), `stepper` (`value`, `min`, `max`, `step`, `onChange`), `select` (`value`, `options`, `onChange`), `input` (`value`, `placeholder`, `width`, `onInput`, `onSubmit`), `button` (`text`, `label`, `intent`, `onActivate`). Кнопки `footer` выводятся на нижней границе модалки.
+- `amadeus.settings.clearTab()` — убрать вкладку настроек.
+- `amadeus.settings.open()` — открыть общее окно настроек сразу на вкладке этого плагина.
+
+```js
+// Декларативные настройки (работают и в обычном, и в // @amadeus isolated плагине):
+let enabled = true;
+function syncSettings() {
+  amadeus.settings.setTab({
+    title: 'мой плагин',
+    controls: [
+      { type: 'toggle', id: 'on', label: 'режим', value: enabled, onChange(v) { enabled = v; syncSettings(); } },
+      { type: 'text', text: 'настройки сохраняются локально', tone: 'muted' },
+    ],
+  });
+}
+syncSettings();
+```
 
 ---
 

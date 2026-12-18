@@ -45,9 +45,9 @@ test('copy logs fits footer settings with optional desktop controls', async t =>
   });
   t.after(() => hook.deregister());
   const { buildModalOverlay } = await import('./public/modules/modals.js');
-  for (const cols of [28, 51, 52, 80]) {
+  for (const cols of [28, 51, 52, 80, 96]) {
     for (const native of [null, {}, { listMcpServers() {} }]) {
-      const state = { cols, rows: 14, fontSize: 14, desktopVersion: '1.0.0', modal: { kind: 'footer-settings' } };
+      const state = { cols, rows: 14, fontSize: 14, desktopVersion: '1.0.0', modal: { kind: 'footer-settings', tab: 'other' } };
       const ctx = {
         state, getNative: () => native, fontSizes: [12, 14, 16], copyClientLogs() {},
         activeFont: () => ({ label: 'mono' }), activeTheme: () => ({ label: 'dark' }),

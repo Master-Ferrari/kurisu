@@ -15,6 +15,7 @@ import "./test-user-limits.mjs";
 import "./test-subagents.mjs";
 import "./test-plugins.mjs";
 import "./test-sidebar-plugins.mjs";
+import "./test-settings-modal.mjs";
 import "./test-markdown-blocks.mjs";
 import "./test-clients.mjs";
 import "./test-plugin-manifest.mjs";

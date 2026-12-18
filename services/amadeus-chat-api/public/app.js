@@ -114,7 +114,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.73';
+import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.74';
 import {
   OFFICIAL_CLIENT_VERSION,
   WEB_VERSION,
@@ -126,13 +126,13 @@ import { createClientsStore } from './modules/clients-store.js?v=1.0.2';
 import { loadNodeLimits } from './modules/limits.js?v=1.0.2';
 import { formatSubagentsBarRuns } from './modules/subagents-modal.js?v=1.0.2';
 import { createClientLogs } from './modules/client-logs.js';
-import { createPluginRuntime } from './modules/plugin-runtime.js?v=tags1';
+import { createPluginRuntime } from './modules/plugin-runtime.js?v=settings1';
 import {
   pluginInstallOverlay,
   requestPluginInstall,
 } from './modules/plugin-access.js?v=deps1';
 import { coverPluginViews } from './modules/plugin-webview.js';
-import { buildPluginsPaneItems } from './modules/plugins-pane.js?v=tags1';
+import { buildPluginsPaneItems, openLegacyPluginSettings } from './modules/plugins-pane.js?v=settings1';
 import { latestHelpId, splitHelpItems } from './modules/help.js';
 import {
   applyIndicatorTick,
@@ -567,6 +567,15 @@ let helpAutoShownKey = '';
 
 function openHelpModal({ seenId = Number(state.me?.helpSeenId || 0) } = {}) {
   state.modal = { kind: 'help', seenId };
+  draw();
+}
+
+function openSettingsModal(tab = 'appearance') {
+  if (state.modal?.kind === 'footer-settings') {
+    state.modal.tab = tab || 'appearance';
+  } else {
+    state.modal = { kind: 'footer-settings', tab: tab || 'appearance' };
+  }
   draw();
 }
 
@@ -3417,6 +3426,8 @@ function getUiCtx(pane = state) {
     openHelpModal,
     closeHelpModal,
     openPromptTemplatesModal,
+    openSettingsModal,
+    openLegacyPluginSettings: (id) => openLegacyPluginSettings(getUiCtx(), id),
     pluginRuntime,
     openPluginsView,
     focusPluginsSearch: (targetPane = pane) => {
@@ -4141,7 +4152,7 @@ function buildModalOverlay() {
     }
     if (Array.isArray(overlay.items) && overlay.width > 4) {
       for (const it of overlay.items) {
-        if (it && it.type === 'scroll' && typeof it.x === 'number' && typeof it.width === 'number') {
+        if (it && it.type === 'scroll' && it.axis !== 'x' && !it.fixedWidth && typeof it.x === 'number' && typeof it.width === 'number') {
           if (it.x + it.width >= overlay.width - 5) {
             it.width = Math.max(2, overlay.width - it.x);
           }
@@ -5078,7 +5089,7 @@ function buildMainItems() {
   const userTag = state.me ? state.me.username || state.me.owner : 'подключение…';
   const musicTxt = state.midiWanted ? '[музыка:вкл]' : '[музыка:выкл]';
   const audioMoreTxt = '[♪]';
-  const moreTxt = '[···]';
+  const moreTxt = cols >= 40 ? '[настройки]' : '[···]';
 
   const minLeftReserve = 20;
   const fixedBtnsW = textWidth(audioMoreTxt) + 1 + textWidth(moreTxt);
@@ -5102,11 +5113,8 @@ function buildMainItems() {
     x: sxRight,
     y: statusY,
     text: moreTxt,
-    label: 'настройки интерфейса',
-    onActivate: () => {
-      state.modal = { kind: 'footer-settings' };
-      draw();
-    },
+    label: 'настройки',
+    onActivate: () => openSettingsModal(),
   });
 
   sxRight -= 1 + textWidth(audioMoreTxt);
@@ -8789,6 +8797,7 @@ const pluginRuntime = createPluginRuntime({
   api,
   draw: () => draw(),
   showNotice: (msg, ms) => showNotice(msg, ms),
+  openPluginSettingsTab: (pluginId) => openSettingsModal(`plugin:${pluginId}`),
   onPluginDeactivated: (pluginId) => {
     for (const pane of panes.values()) {
       const rv = String(pane.rightView || '');
@@ -10069,6 +10078,10 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     if (state.modal.kind === 'approval') return void respondToPcApproval(state.modal, 'deny');
     if (state.modal.kind === 'help') return void closeHelpModal();
+    if (state.modal.kind === 'footer-settings') {
+      try { state.modal._activePluginSpec?.onClose?.(); } catch {}
+      state.modal._activePluginSpec = null;
+    }
     state.modal = null;
     draw();
   }

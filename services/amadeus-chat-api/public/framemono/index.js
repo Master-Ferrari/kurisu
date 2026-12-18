@@ -1916,10 +1916,15 @@ export class FrameMono {
     for (const entry of this.nodes.values()) {
       if (entry.view) {
         if (entry.isOverlay) {
+          const baseBg = this.palette.overlayBg || this.palette.background;
           entry.view.setPalette({
             ...this.palette,
-            background: entry.item?.background || this.palette.overlayBg || this.palette.background,
+            background: entry.item?.background || baseBg,
+            surface: this.palette.surface || baseBg,
+            hoverBg: this.palette.hoverBg || baseBg,
           });
+        } else if (entry.item?.background) {
+          entry.view.setPalette({ ...this.palette, background: entry.item.background });
         } else {
           entry.view.setPalette(this.palette);
         }
@@ -2746,6 +2751,10 @@ export class FrameMono {
     }
     const cols = item.width;
     const rows = item.height;
+    const baseBg = this.palette.overlayBg || this.palette.background;
+    const nextBg = item.background || baseBg;
+    const nextSurface = this.palette.surface || baseBg;
+    const nextHoverBg = this.palette.hoverBg || baseBg;
     if (!entry) {
       const scrim = document.createElement('div');
       scrim.className = 'fm-overlay-scrim';
@@ -2763,18 +2772,34 @@ export class FrameMono {
         fontSize: this.fontSize,
         fontFamily: this.fontFamily,
         boxGap: this.boxGap,
-        palette: { ...this.palette, background: item.background || this.palette.overlayBg || this.palette.background },
+        palette: { ...this.palette, background: nextBg, surface: nextSurface, hoverBg: nextHoverBg },
         label: item.label ?? item.id,
         perfId: `${this._perfId}/${item.id}`,
         buttonSurface: item.buttonSurface ?? 'modal',
         buttonColor: item.buttonColor ?? null,
       }).mount(el);
+      view.element.addEventListener('pointerdown', (e) => {
+        if (entry.item?.background !== 'transparent') return;
+        if (e.target !== view.element && e.target !== view.selection) return;
+        const { x, y } = view.cellAt(e);
+        const cell = view.grid.cells[y]?.[x];
+        if (!cell || (!cell.bg && (!cell.glyph || cell.glyph === ' '))) {
+          entry.item.onDismiss?.();
+        }
+      });
       entry = { el, view, scrim, item, isOverlay: true };
       this.nodes.set(item.id, entry);
       this.element.append(scrim, el);
     }
     entry.item = item;
     const { el, view, scrim } = entry;
+    if (
+      view.palette.background !== nextBg ||
+      view.palette.surface !== nextSurface ||
+      view.palette.hoverBg !== nextHoverBg
+    ) {
+      view.setPalette({ ...this.palette, background: nextBg, surface: nextSurface, hoverBg: nextHoverBg });
+    }
     const scrimTopRows = Math.max(0, Number(item.scrimTopRows ?? 0) || 0);
     scrim.style.top = scrimTopRows > 0 ? scrimTopRows * this.cellHeight + 'px' : '0';
     Object.assign(el.style, {
@@ -2912,6 +2937,7 @@ export class FrameMono {
         if (bottom > rows) rows = bottom;
       }
     }
+    const scrollBg = item.background || this.palette.background;
     if (!entry) {
       const el = document.createElement('div');
       el.className = isHoriz ? 'fm-scroll fm-scroll-x' : 'fm-scroll';
@@ -2926,7 +2952,7 @@ export class FrameMono {
         fontSize: this.fontSize,
         fontFamily: this.fontFamily,
         boxGap: this.boxGap,
-        palette: this.palette,
+        palette: item.background ? { ...this.palette, background: item.background } : this.palette,
         label: item.label ?? item.id,
         perfId: `${this._perfId}/${item.id}`,
         scrollHost: el,
@@ -2974,6 +3000,9 @@ export class FrameMono {
     }
     entry.item = item;
     const { el, view } = entry;
+    if (view.palette.background !== scrollBg) {
+      view.setPalette(item.background ? { ...this.palette, background: item.background } : this.palette);
+    }
     const prevVpRows = view.viewportRows;
     const prevVpCols = view.viewportCols;
     view.viewportRows = viewportRows;

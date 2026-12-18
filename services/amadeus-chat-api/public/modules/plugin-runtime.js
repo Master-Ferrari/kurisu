@@ -2,7 +2,7 @@
 // Each device stores its own installed JS modules in IndexedDB (with localStorage fallback)
 // and runs them directly via native ES module dynamic import().
 
-import { runIsolated } from './plugin-isolated.js?v=llm1';
+import { runIsolated } from './plugin-isolated.js?v=settings1';
 import { attachPluginSidebarRows } from './sidebar-navigation.js';
 import { createPluginMcp } from './plugin-mcp.js?v=2.6.0-native1';
 import { pluginServices } from './plugin-services.js?v=noaccess1';
@@ -313,6 +313,7 @@ export function createPluginRuntime(host) {
     active.delete(id);
     rec.drawHooks.clear();
     rec.sidebar = null;
+    rec.settingsTab = null;
     for (const fn of [...rec.cleanups].reverse()) {
       try {
         fn();
@@ -736,6 +737,62 @@ export function createPluginRuntime(host) {
     });
   }
 
+  const LEGACY_SIDEBAR_SETTINGS = new Set(['obamify', 'personal-mascot']);
+
+  function createPluginSettings(pluginId, rec) {
+    const redraw = () => {
+      if (!inDrawHooks && active.get(pluginId) === rec) host.draw?.();
+    };
+    const clearTab = () => {
+      if (active.get(pluginId) !== rec) return;
+      rec.settingsTab = null;
+      redraw();
+    };
+    return Object.freeze({
+      setTab(specOrFn) {
+        if (active.get(pluginId) !== rec) return () => {};
+        if (specOrFn === null || specOrFn === undefined || specOrFn === false) {
+          clearTab();
+          return () => {};
+        }
+        let normalized = null;
+        if (typeof specOrFn === 'function') {
+          normalized = { render: specOrFn };
+        } else if (typeof specOrFn === 'object') {
+          const hasRender = typeof specOrFn.render === 'function';
+          const hasControls = Array.isArray(specOrFn.controls);
+          if (!hasRender && !hasControls) {
+            throw new TypeError(
+              'amadeus.settings.setTab ожидает функцию render или объект { title?, render | controls, footer?, onOpen?, onClose? }'
+            );
+          }
+          normalized = {
+            ...(specOrFn.title !== undefined && String(specOrFn.title).trim()
+              ? { title: String(specOrFn.title).trim() }
+              : {}),
+            ...(hasRender ? { render: specOrFn.render } : {}),
+            ...(hasControls ? { controls: specOrFn.controls } : {}),
+            ...(Array.isArray(specOrFn.footer) ? { footer: specOrFn.footer } : {}),
+            ...(typeof specOrFn.onOpen === 'function' ? { onOpen: specOrFn.onOpen } : {}),
+            ...(typeof specOrFn.onClose === 'function' ? { onClose: specOrFn.onClose } : {}),
+          };
+        } else {
+          throw new TypeError('amadeus.settings.setTab ожидает объект или функцию');
+        }
+        rec.settingsTab = normalized;
+        redraw();
+        return () => {
+          if (rec.settingsTab === normalized) clearTab();
+        };
+      },
+      clearTab,
+      open() {
+        if (active.get(pluginId) !== rec) return;
+        host.openPluginSettingsTab?.(pluginId);
+      },
+    });
+  }
+
   function buildPluginHandle(meta, rec) {
     const storage = createPluginStorage(meta.id);
     const manifest = rec.manifest || null;
@@ -788,6 +845,7 @@ export function createPluginRuntime(host) {
       storage,
       ...pluginServices(meta.id, host, rec.cleanups, rec.managed, { enforcedPermissions, approvedPermissions }),
       sidebar: createPluginSidebar(meta.id, rec),
+      settings: createPluginSettings(meta.id, rec),
       markdown,
       mcp,
       onCleanup(fn) {
@@ -1898,7 +1956,9 @@ export function createPluginRuntime(host) {
         saved: true,
         installed: !issues.has(loc.id) && (!loc.enabled || Boolean(active.get(loc.id)?.ready)),
         enabled: Boolean(active.get(loc.id)?.ready),
-        hasSettings: Boolean(active.get(loc.id)?.ready && active.get(loc.id)?.hasSettings),
+        hasSettings: Boolean(
+          active.get(loc.id)?.ready && (active.get(loc.id)?.hasSettings || active.get(loc.id)?.settingsTab)
+        ),
         starting: Boolean(active.has(loc.id) && !active.get(loc.id).ready),
         issue: issues.get(loc.id),
         hasUpdate,
@@ -1984,6 +2044,32 @@ export function createPluginRuntime(host) {
     handleSseEvent,
     runDrawHooks,
     getSidebarRows: (items, screenInfo) => collectSidebarRows(items, screenInfo),
+    hasSettingsTab(pluginId) {
+      const rec = active.get(pluginId);
+      return Boolean(rec?.ready && rec.settingsTab);
+    },
+    getSettingsTabs() {
+      const tabs = [];
+      for (const [id, rec] of active) {
+        if (!rec?.ready) continue;
+        const hasEmbedded = Boolean(rec.settingsTab);
+        const hasLegacy = Boolean(rec.hasSettings || LEGACY_SIDEBAR_SETTINGS.has(id));
+        if (!hasEmbedded && !hasLegacy) continue;
+        const meta = installed.get(id);
+        const name = String(meta?.name || id);
+        const title = String(rec.settingsTab?.title || name || id).trim() || id;
+        tabs.push({
+          pluginId: id,
+          tabId: `plugin:${id}`,
+          title,
+          name,
+          description: String(meta?.description || ''),
+          mode: hasEmbedded ? 'embedded' : 'legacy',
+          spec: rec.settingsTab || null,
+        });
+      }
+      return tabs;
+    },
     getUnifiedList,
     // Only local registrations have a plugin we can disable or remove here.
     getLocalMcpPlugins() {

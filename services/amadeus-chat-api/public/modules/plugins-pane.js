@@ -154,10 +154,10 @@ function collectManifestSummary(row) {
   return summaryParts.join(' · ');
 }
 
-function openPluginSettings(ctx, id) {
+export function openLegacyPluginSettings(ctx, id) {
   if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
     const ev = new CustomEvent(PLUGIN_SETTINGS_EVENT, { detail: id, cancelable: true });
-    if (!window.dispatchEvent(ev)) return;
+    if (!window.dispatchEvent(ev)) return true;
   }
   const nodeId = SIDEBAR_SETTINGS[id];
   const frame = ctx.frame;
@@ -168,10 +168,19 @@ function openPluginSettings(ctx, id) {
       frame.getNode('scroll-sessions')?.view?.getNode?.(nodeId);
     if (node?.item?.onActivate) {
       node.item.onActivate();
-      return;
+      return true;
     }
   }
   ctx.showNotice?.('настройки плагина недоступны');
+  return false;
+}
+
+function openPluginSettings(ctx, id) {
+  if (ctx.pluginRuntime?.hasSettingsTab?.(id) && typeof ctx.openSettingsModal === 'function') {
+    ctx.openSettingsModal(`plugin:${id}`);
+    return;
+  }
+  openLegacyPluginSettings(ctx, id);
 }
 
 function layoutHeaderControls({

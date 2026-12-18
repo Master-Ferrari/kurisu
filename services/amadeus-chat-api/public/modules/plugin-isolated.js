@@ -5,6 +5,8 @@ function bootstrap() {
   const listeners = new Map();
   const servers = new Map();
   const sidebarHandlers = new Map();
+  const settingsHandlers = new Map();
+  let settingsLifecycle = { onOpen: null, onClose: null };
   const llmStreams = new Map();
   async function runWithLlmSignal(reqId, signal, fn) {
     if (signal?.aborted) {
@@ -75,6 +77,98 @@ function bootstrap() {
       notifications: hasNotifications ? (spec.notifications ?? spec.dots ?? spec.badge) : undefined,
     };
   }
+  function serializeSettingsSpec(spec) {
+    if (typeof spec === 'function') {
+      throw new TypeError('в изолированном плагине amadeus.settings.setTab принимает объект { title?, controls, footer?, onOpen?, onClose? }');
+    }
+    if (!spec || typeof spec !== 'object' || !Array.isArray(spec.controls)) {
+      throw new TypeError('amadeus.settings.setTab ожидает объект с массивом controls');
+    }
+    const nextHandlers = new Map();
+    const controls = [];
+    for (let i = 0; i < spec.controls.length && controls.length < 64; i++) {
+      const c = spec.controls[i];
+      if (!c || typeof c !== 'object') continue;
+      const key = 'c:' + i;
+      const hasChange = typeof c.onChange === 'function';
+      const hasInput = typeof c.onInput === 'function';
+      const hasSubmit = typeof c.onSubmit === 'function';
+      const hasActivate = typeof c.onActivate === 'function';
+      if (hasChange || hasInput || hasSubmit || hasActivate) {
+        nextHandlers.set(key, {
+          onChange: hasChange ? c.onChange : null,
+          onInput: hasInput ? c.onInput : null,
+          onSubmit: hasSubmit ? c.onSubmit : null,
+          onActivate: hasActivate ? c.onActivate : null,
+        });
+      }
+      controls.push({
+        key,
+        type: String(c.type || 'text'),
+        ...(c.id !== undefined ? { id: String(c.id) } : {}),
+        ...(c.label !== undefined ? { label: String(c.label) } : {}),
+        ...(c.text !== undefined ? { text: String(c.text) } : {}),
+        ...(c.value !== undefined ? { value: c.value } : {}),
+        ...(c.placeholder !== undefined ? { placeholder: String(c.placeholder) } : {}),
+        ...(c.tone !== undefined ? { tone: String(c.tone) } : {}),
+        ...(c.intent !== undefined ? { intent: String(c.intent) } : {}),
+        ...(c.disabled !== undefined ? { disabled: Boolean(c.disabled) } : {}),
+        ...(c.min !== undefined ? { min: Number(c.min) } : {}),
+        ...(c.max !== undefined ? { max: Number(c.max) } : {}),
+        ...(c.step !== undefined ? { step: Number(c.step) } : {}),
+        ...(c.width !== undefined ? { width: Number(c.width) } : {}),
+        ...(c.onLabel !== undefined ? { onLabel: String(c.onLabel) } : {}),
+        ...(c.offLabel !== undefined ? { offLabel: String(c.offLabel) } : {}),
+        ...(Array.isArray(c.options)
+          ? {
+              options: c.options.slice(0, 64).map(o =>
+                o && typeof o === 'object'
+                  ? { value: o.value, label: String(o.label ?? o.text ?? o.value ?? '') }
+                  : { value: o, label: String(o ?? '') }
+              ),
+            }
+          : {}),
+        hasChange,
+        hasInput,
+        hasSubmit,
+        hasActivate,
+      });
+    }
+    const footer = [];
+    if (Array.isArray(spec.footer)) {
+      for (let i = 0; i < spec.footer.length && footer.length < 4; i++) {
+        const b = spec.footer[i];
+        if (!b || typeof b !== 'object') continue;
+        const key = 'f:' + i;
+        const hasActivate = typeof b.onActivate === 'function';
+        if (hasActivate) nextHandlers.set(key, { onActivate: b.onActivate });
+        footer.push({
+          key,
+          ...(b.id !== undefined ? { id: String(b.id) } : {}),
+          text: String(b.text ?? b.label ?? ''),
+          ...(b.label !== undefined ? { label: String(b.label) } : {}),
+          ...(b.intent !== undefined ? { intent: String(b.intent) } : {}),
+          ...(b.disabled !== undefined ? { disabled: Boolean(b.disabled) } : {}),
+          hasActivate,
+        });
+      }
+    }
+    settingsHandlers.clear();
+    for (const [k, v] of nextHandlers) settingsHandlers.set(k, v);
+    const hasOpen = typeof spec.onOpen === 'function';
+    const hasClose = typeof spec.onClose === 'function';
+    settingsLifecycle = {
+      onOpen: hasOpen ? spec.onOpen : null,
+      onClose: hasClose ? spec.onClose : null,
+    };
+    return {
+      ...(spec.title !== undefined && String(spec.title).trim() ? { title: String(spec.title).trim() } : {}),
+      controls,
+      footer,
+      hasOpen,
+      hasClose,
+    };
+  }
   async function register({ name, description, tools }) {
     const handlers = new Map();
     const descriptions = tools.map(({ handler, ...tool }) => {
@@ -135,6 +229,15 @@ function bootstrap() {
       if (typeof fn === 'function') {
         Promise.resolve().then(() => fn()).catch(err => console.error('[amadeus plugin sidebar]', err));
       }
+    } else if (data.settingsAction) {
+      const { key, kind, value } = data.settingsAction;
+      let fn = null;
+      if (kind === 'open') fn = settingsLifecycle.onOpen;
+      else if (kind === 'close') fn = settingsLifecycle.onClose;
+      else fn = settingsHandlers.get(key)?.[kind];
+      if (typeof fn === 'function') {
+        Promise.resolve().then(() => fn(value)).catch(err => console.error('[amadeus plugin settings]', err));
+      }
     } else if (data.llmStream) {
       const sub = llmStreams.get(data.llmStream);
       if (sub && data.event) {
@@ -186,6 +289,29 @@ function bootstrap() {
               sidebarHandlers.clear();
               return rpc('sidebar-clear');
             },
+          }),
+          settings: Object.freeze({
+            async setTab(spec) {
+              if (spec === null || spec === undefined || spec === false) {
+                settingsHandlers.clear();
+                settingsLifecycle = { onOpen: null, onClose: null };
+                await rpc('settings-clear');
+                return () => rpc('settings-clear');
+              }
+              const payload = serializeSettingsSpec(spec);
+              await rpc('settings-set', payload);
+              return () => {
+                settingsHandlers.clear();
+                settingsLifecycle = { onOpen: null, onClose: null };
+                return rpc('settings-clear');
+              };
+            },
+            clearTab() {
+              settingsHandlers.clear();
+              settingsLifecycle = { onOpen: null, onClose: null };
+              return rpc('settings-clear');
+            },
+            open: () => rpc('settings-open'),
           }),
           mcp: { register },
           files: {
@@ -322,6 +448,45 @@ export function runIsolated(code, handle, cleanups) {
       case 'sidebar-clear':
         handle.sidebar?.clearRow();
         return;
+      case 'settings-set': {
+        if (!handle.settings) throw new Error('вкладка настроек недоступна');
+        if (!first || typeof first !== 'object' || !Array.isArray(first.controls)) {
+          throw new Error('неверный формат вкладки настроек');
+        }
+        const controls = first.controls.map((c) => {
+          const key = String(c.key ?? '');
+          return {
+            ...c,
+            onChange: c.hasChange ? (val) => worker.postMessage({ settingsAction: { key, kind: 'onChange', value: val } }) : undefined,
+            onInput: c.hasInput ? (val) => worker.postMessage({ settingsAction: { key, kind: 'onInput', value: val } }) : undefined,
+            onSubmit: c.hasSubmit ? (val) => worker.postMessage({ settingsAction: { key, kind: 'onSubmit', value: val } }) : undefined,
+            onActivate: c.hasActivate ? () => worker.postMessage({ settingsAction: { key, kind: 'onActivate' } }) : undefined,
+          };
+        });
+        const footer = Array.isArray(first.footer)
+          ? first.footer.map((b) => {
+              const key = String(b.key ?? '');
+              return {
+                ...b,
+                onActivate: b.hasActivate ? () => worker.postMessage({ settingsAction: { key, kind: 'onActivate' } }) : undefined,
+              };
+            })
+          : undefined;
+        handle.settings.setTab({
+          ...(first.title ? { title: first.title } : {}),
+          controls,
+          ...(footer?.length ? { footer } : {}),
+          ...(first.hasOpen ? { onOpen: () => worker.postMessage({ settingsAction: { kind: 'open' } }) } : {}),
+          ...(first.hasClose ? { onClose: () => worker.postMessage({ settingsAction: { kind: 'close' } }) } : {}),
+        });
+        return;
+      }
+      case 'settings-clear':
+        handle.settings?.clearTab();
+        return;
+      case 'settings-open':
+        handle.settings?.open();
+        return;
       case 'files.list': return handle.files.list(first);
       case 'files.read': return handle.files.read(first);
       case 'files.mkdir': return handle.files.mkdir(first);
@@ -435,6 +600,7 @@ export function runIsolated(code, handle, cleanups) {
   return new Promise((resolve, reject) => {
     cleanups.add(() => {
       handle.sidebar?.clearRow();
+      handle.settings?.clearTab();
       for (const ctrl of llmControllers.values()) {
         try { ctrl.abort(); } catch {}
       }
