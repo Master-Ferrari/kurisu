@@ -154,10 +154,11 @@ frame.render([{id:'dialog',type:'overlay',x:10,y:10,width:32,height:26,items:[
 const modal=frame.nodes.get('dialog').view;
 const field=modal.nodes.get('name').el;
 const scroll=modal.nodes.get('list').el;
-modal.canvas.getContext('2d').fillStyle='#00ff00';
-modal.canvas.getContext('2d').fillRect(0,0,320,260);
 row().buttons[0].onActivate();
 const second=document.body.lastElementChild;
+modal.canvas.getContext('2d').fillStyle='#00ff00';
+modal.canvas.getContext('2d').fillRect(0,0,320,260);
+
 const aimAt=(x,y)=>{
   second.dispatchEvent(new PointerEvent('pointermove',{clientX:x,clientY:y}));
   tick(performance.now()+500);
@@ -203,7 +204,32 @@ aimAt(180,250);
 second.dispatchEvent(new WheelEvent('wheel',{deltaY:40,cancelable:true}));
 check(scroll.scrollTop===40,'scroll modal list');
 check(second.isConnected,'scope remains open');
+const press=code=>window.dispatchEvent(new KeyboardEvent('keydown',{code,cancelable:true}));
+check(press('KeyR') && press('Digit2') && !lens.hidden,'typing shortcuts ignored in editor');
+second.focus({preventScroll:true});
+check(!press('KeyR') && sounds.at(-1)===.84,'manual reload with rounds remaining');
+tick(performance.now()+2000);
+press('Digit2');
+tick(performance.now()+20);
+check(lens.hidden,'automatic weapon has no scope');
+const holes=()=>document.querySelectorAll('[data-scope-hole]').length;
+aimAt(380,320);
+second.dispatchEvent(new PointerEvent('pointerdown',{button:0,pointerId:8}));
+check(holes()===1,'first impact');
+tick(performance.now()+110);
+tick(performance.now()+220);
+check(holes()===3,'held fire');
+window.dispatchEvent(new PointerEvent('pointerup',{pointerId:8}));
+tick(performance.now()+340);
+check(holes()===3,'release stops burst');
+press('KeyR');
+check(sounds.at(-1)===.84,'reload automatic');
+second.dispatchEvent(new PointerEvent('pointerdown',{button:0}));
+check(holes()===3,'no shooting during reload');
+press('Digit1');
+check(!lens.hidden,'back to scope');
 cleanup();
+check(!holes(),'clear impact layer');
 check(!document.querySelector('[data-scope-trail]'),'trail cleanup');
 result.textContent='PASS '+(gl?'WebGL':'canvas');
 }

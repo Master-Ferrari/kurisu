@@ -302,7 +302,8 @@ export default function mount(app) {
   const miss = new Audio(MARK);
   miss.preservesPitch = false;
   miss.playbackRate = .78;
-  const capacity=5, reloadMs=1870, reload=new Audio(RELOAD);
+  const magazines=[5,30], reloadMs=1870, reload=new Audio(RELOAD);
+  let auto=false, capacity=5;
   let rounds=capacity, reloadUntil=0;
   function updateMagazine(now) {
     if (reloadUntil && now>=reloadUntil) {
@@ -461,6 +462,55 @@ export default function mount(app) {
   }
   loadReturns();
   schedule();
+  // Scars are cosmetic and never become input targets or part of the chat.
+  const scars=new Set();
+  function removeScar(mark) {
+    clearTimeout(mark.timer);
+    mark.el.remove();
+    scars.delete(mark);
+  }
+  function puncture(x,y) {
+    if (scars.size>=80) removeScar(scars.values().next().value);
+    const el=canvas();
+    el.width=el.height=32;
+    el.dataset.scopeHole='';
+    el.style.cssText='position:fixed;pointer-events:none;z-index:2147483645;left:'+(x-16)+'px;top:'+(y-16)+'px';
+    const ctx=el.getContext('2d');
+    ctx.translate(16,16);
+    const soot=ctx.createRadialGradient(0,0,3,0,0,13);
+    soot.addColorStop(0,'#000c');
+    soot.addColorStop(1,'#0000');
+    ctx.fillStyle=soot;
+    ctx.fillRect(-14,-14,28,28);
+    for (let i=0;i<9;i++) {
+      ctx.rotate(.45+Math.random()*.5);
+      ctx.beginPath();
+      ctx.moveTo(3,0);
+      ctx.lineTo(7,Math.random()*3-1.5);
+      ctx.lineTo(8+Math.random()*7,-1);
+      ctx.strokeStyle=i%3 ? '#090910de' : '#dfd4ad99';
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    for (let i=0;i<16;i++) {
+      const radius=3+Math.random()*2.5;
+      ctx.lineTo(Math.cos(i*TAU/16)*radius,Math.sin(i*TAU/16)*radius);
+    }
+    ctx.closePath();
+    const rim=ctx.createLinearGradient(0,-4,0,5);
+    rim.addColorStop(0,'#322d28');
+    rim.addColorStop(1,'#efdab0');
+    ctx.strokeStyle=rim;
+    ctx.lineWidth=2;
+    ctx.stroke();
+    ctx.fillStyle='#050408';
+    ctx.fill();
+    const mark={el,x,y,expires:performance.now()+20000};
+    scars.add(mark);
+    document.body.append(el);
+    el.animate?.([{opacity:1,offset:0},{opacity:1,offset:.9},{opacity:0}],20000);
+    mark.timer=setTimeout(()=>removeScar(mark),20000);
+  }
   function open() {
     if (close) return;
     const root = document.createElement('div');
@@ -477,6 +527,7 @@ export default function mount(app) {
     let x = innerWidth/2, y = innerHeight/2, r, raf, end = 0, shot = -Infinity, feedback = null;
     let radius, aimX = .5, aimY = .5;
 
+    let held=null;
     let displayed=null, warning='', warningUntil=0;
     function report(message) {
       warning=message;
@@ -503,7 +554,9 @@ export default function mount(app) {
       r = Math.floor(Math.min(hud.width,hud.height)*.5);
       view.width = view.height = 2*r;
       radius = Math.max(hud.width,hud.height)/2.1;
-      scene.width = scene.height = 2*Math.ceil(3.2*r/ZOOM+4);
+      const diameter=2*Math.ceil(3.2*r/ZOOM+4);
+      scene.width=auto ? 2*Math.ceil(hud.width/4) : diameter;
+      scene.height=auto ? 2*Math.ceil(hud.height/4) : diameter;
       source.imageSmoothingEnabled = false;
     }
     // Capture the complete FrameMono window in paint order. Modal views are
@@ -605,16 +658,16 @@ export default function mount(app) {
     function sample(now) {
       x=Math.min(hud.width-1,Math.floor(aimX*hud.width));
       y=Math.min(hud.height-1,Math.floor(aimY*hud.height));
-      const half=scene.width/2;
+      const half=scene.width/2, high=scene.height/2;
       source.resetTransform();
       source.fillStyle='#070b11';
       source.fillRect(0,0,scene.width,scene.height);
-      source.translate(half-x,half-y);
+      source.translate(half-x,high-y);
       const actors=[];
       function capture(el) {
         const box=el.getBoundingClientRect();
         if (!box.width || !box.height || box.right<x-half || box.left>x+half ||
-            box.bottom<y-half || box.top>y+half) return;
+            box.bottom<y-high || box.top>y+high) return;
         const css=getComputedStyle(el);
         if (css.visibility==='hidden' || css.opacity==='0') return;
         source.save();
@@ -648,7 +701,13 @@ export default function mount(app) {
       displayed=target(actors);
       evade(actors,now);
       for (const trail of document.querySelectorAll('canvas[data-scope-trail]')) paintLayer(source,trail);
-      render((y-hud.height/2)/radius,radius);
+      for (const mark of scars) {
+        if (Math.abs(mark.x-x)>half+16 || Math.abs(mark.y-y)>high+16) continue;
+        source.globalAlpha=clamp((mark.expires-now)/2000);
+        source.drawImage(mark.el,mark.x-16,mark.y-16);
+      }
+      source.globalAlpha=1;
+      if (!auto) render((y-hud.height/2)/radius,radius);
     }
     // Four separated strokes with a clear center, like a montage hit marker.
     function cross(size, opacity, angle = 0) {
@@ -704,7 +763,7 @@ export default function mount(app) {
       c.shadowBlur=4;
       c.fillStyle='#ffc558';
       function digit(n,left) {
-        const segments=['abcdef','bc','abged','abgcd','fgbc','afgcd'][n];
+        const segments=['abcdef','bc','abged','abgcd','fgbc','afgcd','afgecd','abc','abcdefg','abcdfg'][n];
         c.save();
         c.translate(left,0);
         c.transform(1,0,-.06,1,2,0);
@@ -724,11 +783,16 @@ export default function mount(app) {
         }
         c.restore();
       }
-      digit(0,0);
-      digit(rounds,30);
+      digit(Math.floor(rounds/10),0);
+      digit(rounds%10,30);
       for (let i=0;i<capacity;i++) {
         c.save();
         c.globalAlpha=i<(reloadUntil ? progress*capacity : rounds) ? .95 : .18;
+        if (auto) {
+          c.fillRect(66+(i%10)*7,29-Math.floor(i/10)*13,4,10);
+          c.restore();
+          continue;
+        }
         c.translate(65+i*14,36);
         c.rotate(.39);
         c.fillRect(-4,-19,8,17);
@@ -738,12 +802,7 @@ export default function mount(app) {
         c.moveTo(-2.5,-24); c.lineTo(0,-34); c.lineTo(2.5,-24); c.fill();
         c.restore();
       }
-      if (!rounds) {
-        c.textAlign='right';
-        c.font='bold 13px monospace';
-        c.fillText(reloadUntil ? 'перезарядка' : 'клик · перезарядка',141,-12);
-        if (reloadUntil) c.fillRect(0,46,140*progress,2);
-      }
+      if (reloadUntil) c.fillRect(0,46,140*progress,2);
       c.restore();
     }
     // Roll once on entry. A wider release radius keeps a stationary aim from
@@ -759,7 +818,7 @@ export default function mount(app) {
         if (!size) continue;
         const cx=box.left+size/2, cy=box.top+box.height/2;
         const distance=Math.hypot(cx-x,cy-y);
-        const near=Math.min(r/ZOOM,Math.max(42,size*1.6));
+        const near=Math.min(r/(auto?2:ZOOM),Math.max(42,size*1.6));
         let state=approaches.get(el);
         if (!state && distance<near) {
           state={run:Math.random()<.5,start:now+115};
@@ -795,6 +854,7 @@ export default function mount(app) {
       if (leaving >= 1) return close();
       updateMagazine(now);
       try { sample(now); } catch (error) { close(); throw error; }
+      if (held!==null && auto && !end && !reloadUntil && rounds && now-shot>=100) shoot(now,false);
       const phase = end ? leaving : 1-entering;
       const scale = reduced ? 1 : 1-phase**2;
       view.style.transform = 'translate(-50%,-50%) scale('+scale+')';
@@ -803,7 +863,22 @@ export default function mount(app) {
       c.translate(hud.width/2,hud.height/2);
       c.save();
       c.scale(scale,scale);
-      optics();
+      if (auto) {
+        c.imageSmoothingEnabled=false;
+        c.drawImage(scene,-scene.width,-scene.height,scene.width*2,scene.height*2);
+        const kick=clamp(1-(now-shot)/90);
+        c.fillStyle='#ffbd47';
+        c.shadowColor='#000';
+        c.shadowBlur=3;
+        c.fillRect(-1.5,-1.5,3,3);
+        if (kick>0 && !reduced) {
+          c.globalAlpha=kick;
+          for (let i=0;i<6;i++) {
+            c.rotate(TAU/6);
+            c.fillRect(7,0,10*kick,2);
+          }
+        }
+      } else optics();
       c.restore();
 
       if (now<warningUntil && !end) {
@@ -838,6 +913,7 @@ export default function mount(app) {
     }
     function leave() {
       if (end) return;
+      stopBurst();
       stopBolt();
       end = performance.now();
     }
@@ -886,31 +962,61 @@ export default function mount(app) {
       if (item.menuIndex!==undefined) return view.menu?.children[item.menuIndex];
       if (['button','menu','input','textarea'].includes(item.type)) return view.nodes.get(item.id)?.el;
     }
+    function stopBurst() {
+      held=null;
+    }
+    function startReload(now) {
+      stopBurst();
+      if (end || reloadUntil || rounds===capacity) return;
+      stopBolt();
+      reloadUntil=now+reloadMs;
+      play(reload,.84);
+    }
+    function switchWeapon(next) {
+      if (auto===next || end) return;
+      stopBurst();
+      stopBolt();
+      reload.pause();
+      reloadUntil=0;
+      magazines[+auto]=rounds;
+      auto=next;
+      capacity=auto ? 30 : 5;
+      rounds=magazines[+auto];
+      feedback=displayed=null;
+      shot=-Infinity;
+      view.hidden=auto;
+      resize();
+    }
     function fire(e) {
-      if (e.button === 2 || (e.pointerType==='touch' && !e.isPrimary)) return leave();
+      if (e.button===2 || (e.pointerType==='touch' && !e.isPrimary)) return leave();
       const now=performance.now();
       updateMagazine(now);
       if (reloadUntil || end || e.button!==0) return;
-      if (!rounds) {
-        stopBolt();
-        reloadUntil=now+reloadMs;
-        play(reload,.84);
-        return;
-      }
-      if ([...down.values()].some(d=>d.busy) || now-shot<220) return;
-      // personal-mascot treats only cancelled pointerdowns as actual shots.
+      if (!rounds) return startReload(now);
+      if ([...down.values()].some(d=>d.busy) || now-shot<(auto ? 100 : 220)) return;
       e.preventDefault();
+      if (auto) held=e.pointerId;
+      shoot(now,true);
+    }
+    function shoot(now,first) {
       rounds--;
-      shot = now;
+      shot=now;
+      if (auto) {
+        puncture(x,y);
+        if (!rounds) stopBurst();
+      }
       stopBolt();
-      if (app.state.sfxEnabled !== false) boltTimer=setTimeout(()=>play(bolt,.72),260);
+      if (!auto && app.state.sfxEnabled !== false) boltTimer=setTimeout(()=>play(bolt,.72),260);
       // Fire at the displayed view. A click never moves the camera.
       feedback=null;
       warningUntil=0;
       if (!displayed) {
         feedback='miss';
         play(miss,.34);
+        // A burst must never repeatedly activate the interface.
+        if (!first) return;
         const button=controlAtAim();
+        if (!button) root.focus({preventScroll:true});
         if (button && !button.matches(':disabled') && !button.closest('[inert],[aria-disabled="true"]')) {
           if (button.matches('input,textarea')) return focusField(button);
           button.focus({preventScroll:true});
@@ -927,6 +1033,7 @@ export default function mount(app) {
       });
     }
     close = () => {
+      stopBurst();
       reload.pause();
       stopBolt();
       listeners.abort();
@@ -937,10 +1044,20 @@ export default function mount(app) {
     };
     const listen = (el,type,fn) => el.addEventListener(type,fn,{capture:true,signal:listeners.signal});
     listen(window,'keydown',e=>{
-      if (e.key !== 'Escape' || e.isComposing) return;
+      if (e.isComposing) return;
+      if (e.key==='Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        return leave();
+      }
+      if (end || e.ctrlKey || e.metaKey || e.altKey ||
+          document.activeElement?.matches('input,textarea,[contenteditable="true"]')) return;
+      if (!['KeyR','Digit1','Digit2','Numpad1','Numpad2'].includes(e.code)) return;
       e.preventDefault();
       e.stopImmediatePropagation();
-      leave();
+      if (e.repeat) return;
+      if (e.code==='KeyR') startReload(performance.now());
+      else switchWeapon(e.code.endsWith('2'));
     });
     listen(window,'resize',resize);
     listen(view,'webglcontextlost',close);
@@ -948,8 +1065,17 @@ export default function mount(app) {
     listen(root,'wheel',wheel);
     listen(root,'pointermove',move);
     listen(root,'pointerdown',fire);
+    for (const type of ['pointerup','pointercancel']) listen(window,type,e=>{
+      if (held===e.pointerId) stopBurst();
+    });
+    listen(window,'blur',e=>{if (e.target===window) stopBurst();});
+    listen(root,'pointerleave',stopBurst);
+    root.tabIndex=-1;
+    root.style.outline='none';
+    view.hidden=auto;
     root.append(view,hud);
     document.body.append(root);
+    root.focus({preventScroll:true});
     resize();
 
     raf = requestAnimationFrame(frame);
@@ -966,6 +1092,7 @@ export default function mount(app) {
     clearTimeout(timer);
     for (const d of down.values()) void revive(d);
 
+    for (const mark of scars) removeScar(mark);
     marker.pause();
     miss.pause();
   });
