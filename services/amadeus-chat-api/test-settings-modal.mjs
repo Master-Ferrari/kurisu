@@ -504,3 +504,193 @@ test('plugins-registry enforces unified settings policy on draft and publish wit
   const savedDispatcher = reg.saveDraft({ owner: '1001001', authorName: 'alice', id: 'showcase-cfg', name: 'витрина', code: dispatcherCode, agentsMd: validAgentsMd });
   assert.equal(savedDispatcher.plugin.id, 'showcase-cfg');
 });
+
+test('settings modal passes exact layout, innerX/innerW, ui helpers, and guaranteed bounds to plugin render', async (t) => {
+  installAppResolveHook(t);
+  const { buildSettingsModal, SETTINGS_BODY_BOUNDS } = await import('./public/modules/settings-modal.js');
+
+  const seen = [];
+  const plugin = {
+    pluginId: 'tbl-plg',
+    tabId: 'plugin:tbl-plg',
+    title: 'таблица',
+    name: 'таблица',
+    description: '',
+    mode: 'embedded',
+    spec: {
+      render(rctx) {
+        seen.push(rctx);
+        return {
+          items: [
+            { id: 't-box', type: 'box', x: rctx.innerX, y: 1, width: rctx.innerW, height: 5, dividers: [2] },
+          ],
+          contentRows: 7,
+        };
+      },
+    },
+  };
+
+  for (const [cols, rows, expectedLayout] of [
+    [28, 14, 'tabs'],
+    [60, 24, 'tabs'],
+    [84, 30, 'sidebar'],
+    [140, 42, 'sidebar'],
+  ]) {
+    const ctx = makeCtx({
+      state: { cols, rows, modal: { kind: 'footer-settings', tab: 'plugin:tbl-plg' } },
+      pluginRuntime: { getSettingsTabs: () => [plugin] },
+    });
+    buildSettingsModal(ctx, ctx.state.modal);
+    const r = seen.at(-1);
+    assert.equal(r.layout, expectedLayout);
+    assert.deepEqual(r.bounds, SETTINGS_BODY_BOUNDS);
+    assert.ok(r.width >= SETTINGS_BODY_BOUNDS.minWidth && r.width <= SETTINGS_BODY_BOUNDS.maxWidth);
+    assert.ok(r.height >= SETTINGS_BODY_BOUNDS.minHeight && r.height <= SETTINGS_BODY_BOUNDS.maxHeight);
+    if (expectedLayout === 'sidebar') {
+      assert.ok(r.width >= SETTINGS_BODY_BOUNDS.wideMinWidth);
+    }
+    assert.equal(r.innerW, r.width - r.innerX * 2);
+    assert.equal(typeof r.ui.textWidth, 'function');
+    assert.equal(typeof r.ui.fitText, 'function');
+    assert.equal(typeof r.ui.wrapWords, 'function');
+  }
+});
+
+test('sanitizeIsolatedFrameItems allows full FrameMono table primitives and strips unsafe items', async () => {
+  const { sanitizeIsolatedFrameItems } = await import('./public/modules/plugin-isolated.js');
+  const events = [];
+  const dispatch = (key, kind, val) => events.push({ key, kind, val });
+
+  const sanitized = sanitizeIsolatedFrameItems(
+    [
+      { key: 'i:0', id: 'tbl', type: 'box', x: 2, y: 1, width: 40, height: 6, dividers: [2], color: '#452e5c' },
+      { key: 'i:1', id: 'r1', type: 'rich', x: 4, y: 2, width: 30, runs: [{ text: 'ключ', color: '#ffd18c' }, { text: ' · ок', color: '#8ee0a8' }] },
+      { key: 'i:2', id: 'btn', type: 'button', x: 4, y: 4, text: '[применить]', intent: 'success', hasActivate: true },
+      { key: 'i:3', id: 'mnu', type: 'menu', x: 18, y: 4, text: '[режим]', options: [{ key: 'm:3:0', text: 'авто', selected: true, hasActivate: true }] },
+      { key: 'i:4', id: 'in1', type: 'input', x: 4, y: 5, width: 20, value: 'a', hasInput: true, hasSubmit: true },
+      { key: 'i:5', id: 'ok-lnk', type: 'link', x: 4, y: 6, text: '[сайт]', href: 'https://example.org' },
+      { key: 'i:6', id: 'bad-lnk', type: 'link', x: 4, y: 7, text: '[xss]', href: 'javascript:alert(1)' },
+      { key: 'i:7', id: 'bad-if', type: 'iframe', x: 0, y: 0, width: 10, height: 10, src: 'https://evil.test' },
+      { key: 'i:8', id: 'bad-ov', type: 'overlay', x: 0, y: 0, width: 10, height: 10, items: [] },
+    ],
+    dispatch
+  );
+
+  assert.deepEqual(sanitized.map((it) => it.id), ['tbl', 'r1', 'btn', 'mnu', 'in1', 'ok-lnk']);
+  sanitized.find((i) => i.id === 'btn').onActivate();
+  sanitized.find((i) => i.id === 'mnu').options[0].onActivate();
+  sanitized.find((i) => i.id === 'in1').onInput('abc');
+  sanitized.find((i) => i.id === 'in1').onSubmit('abc');
+  assert.deepEqual(events, [
+    { key: 'i:2', kind: 'onActivate', val: undefined },
+    { key: 'm:3:0', kind: 'onActivate', val: undefined },
+    { key: 'i:4', kind: 'onInput', val: 'abc' },
+    { key: 'i:4', kind: 'onSubmit', val: 'abc' },
+  ]);
+});
+
+test('runIsolated bridges full FrameMono render(ctx) with viewport bounds, deduped renders, and resize', async () => {
+  const { runIsolated } = await import('./public/modules/plugin-isolated.js');
+  const prevWorker = globalThis.Worker;
+  let capturedTab = null;
+  let redraws = 0;
+  let closed = 0;
+  let workerInstance = null;
+
+  class MockWorker {
+    constructor(url) {
+      this.url = url;
+      this.postedToWorker = [];
+      this.onmessage = null;
+      this.onerror = null;
+      workerInstance = this;
+    }
+    postMessage(msg) {
+      this.postedToWorker.push(msg);
+      if (msg.url) {
+        queueMicrotask(() => {
+          this.onmessage?.({
+            data: {
+              n: 1,
+              op: 'settings-set',
+              args: [{ mode: 'render', title: 'таблица', footer: [{ key: 'f:0', id: 'save', text: 'сохранить', hasActivate: true }], hasOpen: true, hasClose: true }],
+            },
+          });
+          this.onmessage?.({ data: { ready: true } });
+        });
+      } else if (msg.settingsRender) {
+        const r = msg.settingsRender;
+        this.onmessage?.({
+          data: {
+            settingsFrame: {
+              items: [
+                { key: 'i:0', id: 'tbl', type: 'box', x: r.innerX, y: 1, width: r.innerW, height: 5, dividers: [2] },
+                { key: 'i:1', id: 'act', type: 'button', x: r.innerX + 2, y: 3, text: '[жми]', hasActivate: true },
+              ],
+              contentRows: 7,
+            },
+          },
+        });
+      }
+    }
+    terminate() {}
+  }
+
+  globalThis.Worker = MockWorker;
+  const cleanups = new Set();
+  try {
+    const handle = {
+      id: 'iso-table',
+      name: 'таблица',
+      native: { available: false },
+      webview: { available: false },
+      settings: {
+        setTab(spec) { capturedTab = spec; },
+        clearTab() {},
+        redraw() { redraws++; },
+        open() {},
+        close() { closed++; },
+      },
+    };
+    await runIsolated('export default () => {}', handle, cleanups);
+    assert.ok(capturedTab && typeof capturedTab.render === 'function');
+
+    const ctx1 = {
+      width: 58,
+      height: 18,
+      innerX: 2,
+      innerW: 54,
+      layout: 'sidebar',
+      bounds: { minWidth: 22, maxWidth: 66, wideMinWidth: 54, minHeight: 5, maxHeight: 24 },
+      palette: { background: '#130e20', foreground: '#eee2ee', amber: '#ffd18c', line: '#452e5c' },
+    };
+    const res1 = capturedTab.render(ctx1);
+    assert.equal(res1.items.length, 2);
+    assert.equal(res1.items[0].width, 54);
+    assert.equal(res1.footer.length, 1);
+    assert.equal(redraws, 1);
+
+    // Calling render again with identical viewport must NOT re-post settingsRender (no loop!)
+    capturedTab.render(ctx1);
+    const renderCalls1 = workerInstance.postedToWorker.filter((m) => m.settingsRender);
+    assert.equal(renderCalls1.length, 1);
+
+    // Resizing viewport posts a fresh settingsRender and updates table width
+    const res2 = capturedTab.render({ ...ctx1, width: 34, innerW: 30, layout: 'tabs' });
+    assert.equal(res2.items[0].width, 30);
+    assert.equal(workerInstance.postedToWorker.filter((m) => m.settingsRender).length, 2);
+
+    // Clicking rendered button forwards settingsAction back to worker
+    res2.items[1].onActivate();
+    assert.ok(workerInstance.postedToWorker.some((m) => m.settingsAction?.key === 'i:1' && m.settingsAction?.kind === 'onActivate'));
+
+    // settings-close RPC reaches handle.settings.close
+    workerInstance.onmessage({ data: { n: 99, op: 'settings-close', args: [] } });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(closed, 1);
+
+    for (const fn of cleanups) fn();
+  } finally {
+    globalThis.Worker = prevWorker;
+  }
+});

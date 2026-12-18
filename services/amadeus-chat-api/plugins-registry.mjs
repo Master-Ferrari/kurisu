@@ -31,7 +31,7 @@ export function validatePluginSettingsPolicy(code = "") {
     return {
       ok: false,
       error:
-        "устаревший формат настроек через событие amadeus:open-plugin-settings больше не принимается: оформляй настройки в общем формате через amadeus.settings.setTab({ title?, controls, footer? }) (подробнее в read_plugin_guide, раздел 7.4)",
+        "устаревший формат настроек через событие amadeus:open-plugin-settings больше не принимается: оформляй настройки во вкладке общего окна через amadeus.settings.setTab({ title?, render | controls, footer? }) (подробнее в read_plugin_guide, раздел 7.4)",
     };
   }
   return { ok: true };

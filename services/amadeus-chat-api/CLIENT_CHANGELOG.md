@@ -3,6 +3,13 @@
 Журнал изменений официального веб-интерфейса, транспортного SDK (`/app/sdk/`) и клиентского API Core.
 Читается встроенным MCP `clients` (`read_client_changelog`), чтобы легко обновлять альтернативные веб-клиенты.
 
+## /466 · 2026-12-18
+
+### Полная разметка FrameMono во вкладке настроек для всех плагинов
+- Всем плагинам, включая изолированные (`// @amadeus isolated`), открыта полная безопасная разметка `FrameMono` во вкладке настроек (`public/modules/plugin-isolated.js`, `public/modules/plugin-runtime.js`, `public/modules/settings-modal.js`): через `amadeus.settings.setTab({ title?, render, footer? })` можно строить таблицы (`box` с `dividers`, `line`, `vline`, `rich`, `text`), кнопки, меню, поля `input`/`textarea`, ссылки и `art`, с автоматической перерисовкой по `amadeus.settings.redraw()` и при изменении размера/темы.
+- Изолированные плагины получили встроенные хелперы `amadeus.ui` (`textWidth`, `fitText`, `wrapWords`) и точные границы рабочей области `amadeus.settings.bounds` (`width: 22..66`, на десктопе `54..66`, `height: 5..24` + вертикальный скролл), а `render(ctx)` получает `{ width, height, innerX, innerW, layout, bounds, palette, ui }`.
+- Обновлены `persona/plugins.md`, `sandbox.mjs` и описания MCP `plugins` в `amadeus-pc-mcp.mjs`.
+
 ## /465 · 2026-12-18
 
 ### Стандарт единых настроек плагинов

@@ -7,7 +7,128 @@ function bootstrap() {
   const sidebarHandlers = new Map();
   const settingsHandlers = new Map();
   let settingsLifecycle = { onOpen: null, onClose: null };
+  let settingsRenderFn = null;
+  let lastSettingsRenderCtx = null;
   const llmStreams = new Map();
+  const SETTINGS_BOUNDS = Object.freeze({
+    minWidth: 22,
+    maxWidth: 66,
+    wideMinWidth: 54,
+    minHeight: 5,
+    maxHeight: 24,
+  });
+  const segmenter = typeof Intl !== 'undefined' && Intl.Segmenter
+    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+    : null;
+  const MARK_RE = /^[\p{Mark}\u200d\ufe0f]+$/u;
+  const PICTO_RE = /\p{Extended_Pictographic}/u;
+  const SINGLE_CELL_SYMS = new Set([
+    ...'(){}<>«»‹›⟨⟩⟪⟫〈〉《》┌┐└┘╭╮╰╯╔╗╚╝├┤┬┴┼╠╣┣┫│┃┆║→←↑↓▸▾▴◂▹◃▲▼◆◇◈■□⊞≡⌘‖↻⌕❐●○◐•♪⑂✎✦×−─━═☐☑✓✕',
+  ]);
+  function isSimple1Cell(s) {
+    for (let i = 0; i < s.length; i++) {
+      const cp = s.charCodeAt(i);
+      if (cp >= 0x20 && cp <= 0x024f) continue;
+      if ((cp >= 0x0400 && cp <= 0x0482) || (cp >= 0x048a && cp <= 0x04ff)) continue;
+      if (cp >= 0x2010 && cp <= 0x2027) continue;
+      if (cp >= 0x2500 && cp <= 0x259f) continue;
+      return false;
+    }
+    return true;
+  }
+  function glyphList(text) {
+    const s = String(text ?? '');
+    if (isSimple1Cell(s)) return s.split('');
+    if (segmenter) return Array.from(segmenter.segment(s), (x) => x.segment);
+    return Array.from(s);
+  }
+  function glyphWidth(g) {
+    if (g.length === 1) {
+      const cp = g.charCodeAt(0);
+      if ((cp >= 0x20 && cp <= 0x024f) || (cp >= 0x0400 && cp <= 0x0482) || (cp >= 0x048a && cp <= 0x04ff) || (cp >= 0x2500 && cp <= 0x259f)) {
+        return 1;
+      }
+    }
+    if (SINGLE_CELL_SYMS.has(g)) return 1;
+    const cp = g.codePointAt(0);
+    if (MARK_RE.test(g)) return 0;
+    if (PICTO_RE.test(g) || (cp >= 0x1100 && (cp <= 0x115f || (cp >= 0x2e80 && cp <= 0xa4cf) || (cp >= 0xac00 && cp <= 0xd7a3) || (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0xfe10 && cp <= 0xfe6f) || (cp >= 0xff01 && cp <= 0xff60) || (cp >= 0xffe0 && cp <= 0xffe6) || (cp >= 0x20000 && cp <= 0x3ffff)))) {
+      return 2;
+    }
+    return 1;
+  }
+  function textWidth(text) {
+    const s = String(text ?? '');
+    if (!s.length) return 0;
+    if (isSimple1Cell(s)) return s.length;
+    let total = 0;
+    for (const g of glyphList(s)) total += glyphWidth(g);
+    return total;
+  }
+  function fitText(text, width, ellipsis = false) {
+    if (width <= 0) return '';
+    const s = String(text ?? '').replace(/[\r\n\t]/g, ' ');
+    if (isSimple1Cell(s)) {
+      if (s.length <= width) return s;
+      return ellipsis ? s.slice(0, Math.max(0, width - 1)) + '…' : s.slice(0, width);
+    }
+    const chars = glyphList(s);
+    let total = 0;
+    for (const g of chars) total += glyphWidth(g);
+    const trunc = ellipsis && total > width;
+    let out = '', used = 0;
+    const limit = width - (trunc ? 1 : 0);
+    for (const g of chars) {
+      const w = glyphWidth(g);
+      if (used + w > limit) break;
+      out += g;
+      used += w;
+    }
+    return out + (trunc ? '…' : '');
+  }
+  function wrapWords(text, width) {
+    const maxW = Math.max(1, Math.floor(Number(width) || 1));
+    const lines = [];
+    for (const para of String(text ?? '').split('\n')) {
+      const clean = para.replace(/\t/g, '    ');
+      if (!clean.length) { lines.push(''); continue; }
+      const words = clean.split(' ');
+      let cur = '';
+      let curW = 0;
+      for (const word of words) {
+        const ww = textWidth(word);
+        if (!cur) {
+          if (ww <= maxW) { cur = word; curW = ww; }
+          else {
+            let chunk = '', cw = 0;
+            for (const g of glyphList(word)) {
+              const gw = glyphWidth(g);
+              if (cw + gw > maxW && chunk) { lines.push(chunk); chunk = g; cw = gw; }
+              else { chunk += g; cw += gw; }
+            }
+            cur = chunk; curW = cw;
+          }
+        } else if (curW + 1 + ww <= maxW) {
+          cur += ' ' + word; curW += 1 + ww;
+        } else {
+          lines.push(cur);
+          if (ww <= maxW) { cur = word; curW = ww; }
+          else {
+            let chunk = '', cw = 0;
+            for (const g of glyphList(word)) {
+              const gw = glyphWidth(g);
+              if (cw + gw > maxW && chunk) { lines.push(chunk); chunk = g; cw = gw; }
+              else { chunk += g; cw += gw; }
+            }
+            cur = chunk; curW = cw;
+          }
+        }
+      }
+      lines.push(cur);
+    }
+    return lines;
+  }
+  const uiHelpers = Object.freeze({ textWidth, fitText, wrapWords });
   async function runWithLlmSignal(reqId, signal, fn) {
     if (signal?.aborted) {
       const err = new Error('запрос отменён');
@@ -77,17 +198,10 @@ function bootstrap() {
       notifications: hasNotifications ? (spec.notifications ?? spec.dots ?? spec.badge) : undefined,
     };
   }
-  function serializeSettingsSpec(spec) {
-    if (typeof spec === 'function') {
-      throw new TypeError('в изолированном плагине amadeus.settings.setTab принимает объект { title?, controls, footer?, onOpen?, onClose? }');
-    }
-    if (!spec || typeof spec !== 'object' || !Array.isArray(spec.controls)) {
-      throw new TypeError('amadeus.settings.setTab ожидает объект с массивом controls');
-    }
-    const nextHandlers = new Map();
+  function serializeControlsList(rawControls, nextHandlers) {
     const controls = [];
-    for (let i = 0; i < spec.controls.length && controls.length < 64; i++) {
-      const c = spec.controls[i];
+    for (let i = 0; i < rawControls.length && controls.length < 64; i++) {
+      const c = rawControls[i];
       if (!c || typeof c !== 'object') continue;
       const key = 'c:' + i;
       const hasChange = typeof c.onChange === 'function';
@@ -138,10 +252,117 @@ function bootstrap() {
         hasActivate,
       });
     }
+    return controls;
+  }
+  function serializeFrameItemsList(rawItems, nextHandlers) {
+    const ALLOWED = new Set(['text', 'rich', 'box', 'line', 'vline', 'art', 'button', 'menu', 'input', 'textarea', 'link']);
+    const items = [];
+    for (let i = 0; i < rawItems.length && items.length < 500; i++) {
+      const it = rawItems[i];
+      if (!it || typeof it !== 'object') continue;
+      const type = String(it.type || '');
+      if (!ALLOWED.has(type)) continue;
+      const key = 'i:' + i;
+      const hasActivate = typeof it.onActivate === 'function';
+      const hasInput = typeof it.onInput === 'function';
+      const hasSubmit = typeof it.onSubmit === 'function';
+      if (hasActivate || hasInput || hasSubmit) {
+        nextHandlers.set(key, {
+          onActivate: hasActivate ? it.onActivate : null,
+          onInput: hasInput ? it.onInput : null,
+          onSubmit: hasSubmit ? it.onSubmit : null,
+        });
+      }
+      const out = {
+        key,
+        id: it.id !== undefined ? String(it.id) : `iso-it-${i}`,
+        type,
+        x: Math.round(Number(it.x) || 0),
+        y: Math.round(Number(it.y) || 0),
+        ...(it.width !== undefined ? { width: Math.round(Number(it.width) || 0) } : {}),
+        ...(it.height !== undefined ? { height: Math.round(Number(it.height) || 0) } : {}),
+        ...(it.text !== undefined ? { text: String(it.text) } : {}),
+        ...(it.label !== undefined ? { label: String(it.label) } : {}),
+        ...(it.title !== undefined ? { title: String(it.title) } : {}),
+        ...(it.color !== undefined ? { color: String(it.color) } : {}),
+        ...(it.titleColor !== undefined ? { titleColor: String(it.titleColor) } : {}),
+        ...(it.hoverColor !== undefined ? { hoverColor: String(it.hoverColor) } : {}),
+        ...(it.borderColor !== undefined ? { borderColor: String(it.borderColor) } : {}),
+        ...(it.bg !== undefined ? { bg: String(it.bg) } : {}),
+        ...(it.bold !== undefined ? { bold: Boolean(it.bold) } : {}),
+        ...(it.alpha !== undefined ? { alpha: Number(it.alpha) } : {}),
+        ...(it.marquee !== undefined ? { marquee: Boolean(it.marquee) } : {}),
+        ...(it.wrap !== undefined ? { wrap: Boolean(it.wrap) } : {}),
+        ...(it.ellipsis !== undefined ? { ellipsis: Boolean(it.ellipsis) } : {}),
+        ...(it.sharp !== undefined ? { sharp: Boolean(it.sharp) } : {}),
+        ...(Array.isArray(it.dividers) ? { dividers: it.dividers.slice(0, 64).map((d) => Math.round(Number(d) || 0)) } : {}),
+        ...(it.char !== undefined ? { char: String(it.char).slice(0, 2) } : {}),
+        ...(it.fill !== undefined ? { fill: String(it.fill).slice(0, 2) } : {}),
+        ...(it.intent !== undefined ? { intent: String(it.intent) } : {}),
+        ...(it.disabled !== undefined ? { disabled: Boolean(it.disabled) } : {}),
+        ...(it.fullHitWidth !== undefined ? { fullHitWidth: Boolean(it.fullHitWidth) } : {}),
+        ...(it.framed !== undefined ? { framed: Boolean(it.framed) } : {}),
+        ...(it.compact !== undefined ? { compact: Boolean(it.compact) } : {}),
+        ...(it.openUp !== undefined ? { openUp: Boolean(it.openUp) } : {}),
+        ...(it.noScrollPad !== undefined ? { noScrollPad: Boolean(it.noScrollPad) } : {}),
+        ...(it.maxRows !== undefined ? { maxRows: Math.round(Number(it.maxRows) || 8) } : {}),
+        ...(it.value !== undefined ? { value: String(it.value) } : {}),
+        ...(it.placeholder !== undefined ? { placeholder: String(it.placeholder) } : {}),
+        ...(it.underline !== undefined ? { underline: Boolean(it.underline) } : {}),
+        ...(it.noUnderline !== undefined ? { noUnderline: Boolean(it.noUnderline) } : {}),
+        ...(it.nativeText !== undefined ? { nativeText: Boolean(it.nativeText) } : {}),
+        ...(it.enterNewline !== undefined ? { enterNewline: Boolean(it.enterNewline) } : {}),
+        ...(it.forceClear !== undefined ? { forceClear: Boolean(it.forceClear) } : {}),
+        ...(it.href !== undefined ? { href: String(it.href) } : {}),
+        hasActivate,
+        hasInput,
+        hasSubmit,
+      };
+      if (type === 'rich' && Array.isArray(it.runs)) {
+        out.runs = it.runs.slice(0, 64).map((r) =>
+          r && typeof r === 'object'
+            ? {
+                text: String(r.text ?? ''),
+                ...(r.color !== undefined ? { color: String(r.color) } : {}),
+                ...(r.bg !== undefined ? { bg: String(r.bg) } : {}),
+                ...(r.bold !== undefined ? { bold: Boolean(r.bold) } : {}),
+                ...(r.alpha !== undefined ? { alpha: Number(r.alpha) } : {}),
+              }
+            : { text: String(r ?? '') }
+        );
+      }
+      if (type === 'art' && Array.isArray(it.lines)) {
+        out.lines = it.lines.slice(0, 128).map((ln) =>
+          ln && typeof ln === 'object'
+            ? { text: String(ln.text ?? ''), ...(ln.color !== undefined ? { color: String(ln.color) } : {}) }
+            : String(ln ?? '')
+        );
+      }
+      if (type === 'menu' && Array.isArray(it.options)) {
+        out.options = it.options.slice(0, 64).map((opt, oi) => {
+          if (!opt || typeof opt !== 'object') return { key: `m:${i}:${oi}`, text: String(opt ?? ''), hasActivate: false };
+          const okey = `m:${i}:${oi}`;
+          const oHasAct = typeof opt.onActivate === 'function';
+          if (oHasAct) nextHandlers.set(okey, { onActivate: opt.onActivate });
+          return {
+            key: okey,
+            text: String(opt.text ?? ''),
+            ...(opt.selected !== undefined ? { selected: Boolean(opt.selected) } : {}),
+            ...(opt.disabled !== undefined ? { disabled: Boolean(opt.disabled) } : {}),
+            ...(opt.intent !== undefined ? { intent: String(opt.intent) } : {}),
+            hasActivate: oHasAct,
+          };
+        });
+      }
+      items.push(out);
+    }
+    return items;
+  }
+  function serializeFooterList(rawFooter, nextHandlers) {
     const footer = [];
-    if (Array.isArray(spec.footer)) {
-      for (let i = 0; i < spec.footer.length && footer.length < 4; i++) {
-        const b = spec.footer[i];
+    if (Array.isArray(rawFooter)) {
+      for (let i = 0; i < rawFooter.length && footer.length < 4; i++) {
+        const b = rawFooter[i];
         if (!b || typeof b !== 'object') continue;
         const key = 'f:' + i;
         const hasActivate = typeof b.onActivate === 'function';
@@ -157,21 +378,96 @@ function bootstrap() {
         });
       }
     }
-    settingsHandlers.clear();
-    for (const [k, v] of nextHandlers) settingsHandlers.set(k, v);
+    return footer;
+  }
+  function runWorkerSettingsRender(renderCtx) {
+    if (typeof settingsRenderFn !== 'function' || !renderCtx) return;
+    const nextHandlers = new Map();
+    try {
+      const res = settingsRenderFn({
+        ...renderCtx,
+        bounds: SETTINGS_BOUNDS,
+        ui: uiHelpers,
+        close: () => { void rpc('settings-close').catch(() => {}); },
+        draw: () => runWorkerSettingsRender(lastSettingsRenderCtx),
+        redraw: () => runWorkerSettingsRender(lastSettingsRenderCtx),
+      });
+      if (Array.isArray(res)) {
+        const items = serializeFrameItemsList(res, nextHandlers);
+        settingsHandlers.clear();
+        for (const [k, v] of nextHandlers) settingsHandlers.set(k, v);
+        postMessage({ settingsFrame: { items } });
+        return;
+      }
+      if (res && typeof res === 'object') {
+        const footer = serializeFooterList(res.footer, nextHandlers);
+        const contentRows = Number.isFinite(Number(res.contentRows)) ? Number(res.contentRows) : undefined;
+        if (Array.isArray(res.controls)) {
+          const controls = serializeControlsList(res.controls, nextHandlers);
+          settingsHandlers.clear();
+          for (const [k, v] of nextHandlers) settingsHandlers.set(k, v);
+          postMessage({ settingsFrame: { controls, contentRows, footer } });
+          return;
+        }
+        const items = Array.isArray(res.items) ? serializeFrameItemsList(res.items, nextHandlers) : [];
+        settingsHandlers.clear();
+        for (const [k, v] of nextHandlers) settingsHandlers.set(k, v);
+        postMessage({ settingsFrame: { items, contentRows, footer } });
+        return;
+      }
+      settingsHandlers.clear();
+      postMessage({ settingsFrame: { items: [] } });
+    } catch (err) {
+      postMessage({ settingsFrame: { error: String(err?.message || err || 'ошибка рендера настроек') } });
+    }
+  }
+  function serializeSettingsSpec(specOrFn) {
+    const spec = typeof specOrFn === 'function' ? { render: specOrFn } : specOrFn;
+    if (!spec || typeof spec !== 'object') {
+      throw new TypeError('amadeus.settings.setTab ожидает функцию render или объект { title?, render | items | controls, footer?, onOpen?, onClose? }');
+    }
+    const hasRender = typeof spec.render === 'function';
+    const hasItems = Array.isArray(spec.items);
+    const hasControls = Array.isArray(spec.controls);
+    if (!hasRender && !hasItems && !hasControls) {
+      throw new TypeError('amadeus.settings.setTab ожидает функцию render, массив items или массив controls');
+    }
     const hasOpen = typeof spec.onOpen === 'function';
     const hasClose = typeof spec.onClose === 'function';
     settingsLifecycle = {
       onOpen: hasOpen ? spec.onOpen : null,
       onClose: hasClose ? spec.onClose : null,
     };
-    return {
-      ...(spec.title !== undefined && String(spec.title).trim() ? { title: String(spec.title).trim() } : {}),
-      controls,
-      footer,
-      hasOpen,
-      hasClose,
-    };
+    const titleObj = spec.title !== undefined && String(spec.title).trim() ? { title: String(spec.title).trim() } : {};
+    if (hasRender) {
+      settingsRenderFn = spec.render;
+      const nextHandlers = new Map();
+      const footer = serializeFooterList(spec.footer, nextHandlers);
+      settingsHandlers.clear();
+      for (const [k, v] of nextHandlers) settingsHandlers.set(k, v);
+      return { mode: 'render', ...titleObj, footer, hasOpen, hasClose };
+    }
+    settingsRenderFn = null;
+    const nextHandlers = new Map();
+    const footer = serializeFooterList(spec.footer, nextHandlers);
+    if (hasItems) {
+      const items = serializeFrameItemsList(spec.items, nextHandlers);
+      settingsHandlers.clear();
+      for (const [k, v] of nextHandlers) settingsHandlers.set(k, v);
+      return {
+        mode: 'items',
+        ...titleObj,
+        items,
+        ...(Number.isFinite(Number(spec.contentRows)) ? { contentRows: Number(spec.contentRows) } : {}),
+        footer,
+        hasOpen,
+        hasClose,
+      };
+    }
+    const controls = serializeControlsList(spec.controls, nextHandlers);
+    settingsHandlers.clear();
+    for (const [k, v] of nextHandlers) settingsHandlers.set(k, v);
+    return { mode: 'controls', ...titleObj, controls, footer, hasOpen, hasClose };
   }
   async function register({ name, description, tools }) {
     const handlers = new Map();
@@ -233,12 +529,19 @@ function bootstrap() {
       if (typeof fn === 'function') {
         Promise.resolve().then(() => fn()).catch(err => console.error('[amadeus plugin sidebar]', err));
       }
+    } else if (data.settingsRender) {
+      lastSettingsRenderCtx = data.settingsRender;
+      runWorkerSettingsRender(lastSettingsRenderCtx);
     } else if (data.settingsAction) {
       const { key, kind, value } = data.settingsAction;
       let fn = null;
       if (kind === 'open') fn = settingsLifecycle.onOpen;
-      else if (kind === 'close') fn = settingsLifecycle.onClose;
-      else fn = settingsHandlers.get(key)?.[kind];
+      else if (kind === 'close') {
+        lastSettingsRenderCtx = null;
+        fn = settingsLifecycle.onClose;
+      } else {
+        fn = settingsHandlers.get(key)?.[kind];
+      }
       if (typeof fn === 'function') {
         Promise.resolve().then(() => fn(value)).catch(err => console.error('[amadeus plugin settings]', err));
       }
@@ -272,6 +575,7 @@ function bootstrap() {
         const mount = mod.default || mod.mount;
         await mount({
           id: data.id, name: data.name,
+          ui: uiHelpers,
           db: { local: database('local'), cloud: database('cloud'), shared: database('shared') },
           showNotice: msg => rpc('notice', String(msg)),
           sidebar: Object.freeze({
@@ -295,27 +599,45 @@ function bootstrap() {
             },
           }),
           settings: Object.freeze({
+            bounds: SETTINGS_BOUNDS,
             async setTab(spec) {
               if (spec === null || spec === undefined || spec === false) {
                 settingsHandlers.clear();
                 settingsLifecycle = { onOpen: null, onClose: null };
+                settingsRenderFn = null;
+                lastSettingsRenderCtx = null;
                 await rpc('settings-clear');
                 return () => rpc('settings-clear');
               }
               const payload = serializeSettingsSpec(spec);
               await rpc('settings-set', payload);
+              if (payload.mode === 'render' && lastSettingsRenderCtx) {
+                runWorkerSettingsRender(lastSettingsRenderCtx);
+              }
               return () => {
                 settingsHandlers.clear();
                 settingsLifecycle = { onOpen: null, onClose: null };
+                settingsRenderFn = null;
+                lastSettingsRenderCtx = null;
                 return rpc('settings-clear');
               };
+            },
+            redraw() {
+              if (settingsRenderFn && lastSettingsRenderCtx) {
+                runWorkerSettingsRender(lastSettingsRenderCtx);
+                return Promise.resolve();
+              }
+              return rpc('settings-redraw');
             },
             clearTab() {
               settingsHandlers.clear();
               settingsLifecycle = { onOpen: null, onClose: null };
+              settingsRenderFn = null;
+              lastSettingsRenderCtx = null;
               return rpc('settings-clear');
             },
             open: () => rpc('settings-open'),
+            close: () => rpc('settings-close'),
           }),
           mcp: { register },
           files: {
@@ -394,6 +716,209 @@ function bootstrap() {
   };
 }
 
+const ISOLATED_FRAME_TYPES = new Set([
+  'text',
+  'rich',
+  'box',
+  'line',
+  'vline',
+  'art',
+  'button',
+  'menu',
+  'input',
+  'textarea',
+  'link',
+]);
+const SAFE_COLOR_RE = /^(?:#[0-9a-fA-F]{3,8}|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)|transparent)$/;
+const SAFE_HTTP_URL_RE = /^https?:\/\/[^\s"'<>]+$/i;
+
+function clampInt(n, min, max, fallback = 0) {
+  const v = Math.round(Number(n));
+  if (!Number.isFinite(v)) return fallback;
+  return Math.max(min, Math.min(max, v));
+}
+
+function safeColor(raw) {
+  if (typeof raw !== 'string') return undefined;
+  const s = raw.trim();
+  return SAFE_COLOR_RE.test(s) ? s : undefined;
+}
+
+function safeIntent(raw) {
+  return raw === 'success' || raw === 'danger' ? raw : undefined;
+}
+
+export function sanitizeIsolatedFrameItems(rawItems, dispatchAction) {
+  if (!Array.isArray(rawItems)) return [];
+  const out = [];
+  for (let i = 0; i < rawItems.length && out.length < 500; i++) {
+    const it = rawItems[i];
+    if (!it || typeof it !== 'object') continue;
+    const type = String(it.type || '');
+    if (!ISOLATED_FRAME_TYPES.has(type)) continue;
+    const key = String(it.key ?? `i:${i}`);
+    const id = String(it.id || `iso-it-${i}`).slice(0, 80);
+    const x = clampInt(it.x, 0, 500, 0);
+    const y = clampInt(it.y, 0, 2000, 0);
+    const item = { id, type, x, y };
+    if (it.width !== undefined) item.width = clampInt(it.width, 1, 500, 1);
+    if (it.height !== undefined) item.height = clampInt(it.height, 1, 200, 1);
+    const color = safeColor(it.color);
+    const bg = safeColor(it.bg);
+    const titleColor = safeColor(it.titleColor);
+    const hoverColor = safeColor(it.hoverColor);
+    const borderColor = safeColor(it.borderColor);
+    if (color) item.color = color;
+    if (bg) item.bg = bg;
+    if (titleColor) item.titleColor = titleColor;
+    if (hoverColor) item.hoverColor = hoverColor;
+    if (borderColor) item.borderColor = borderColor;
+    if (it.bold !== undefined) item.bold = Boolean(it.bold);
+    if (it.alpha !== undefined && Number.isFinite(Number(it.alpha))) {
+      item.alpha = Math.max(0, Math.min(1, Number(it.alpha)));
+    }
+    if (it.disabled !== undefined) item.disabled = Boolean(it.disabled);
+    if (it.label !== undefined) item.label = String(it.label).slice(0, 200);
+    if (it.text !== undefined) item.text = String(it.text).slice(0, 4000);
+
+    if (type === 'text') {
+      if (it.marquee !== undefined) item.marquee = Boolean(it.marquee);
+      if (it.wrap !== undefined) item.wrap = Boolean(it.wrap);
+      if (it.ellipsis !== undefined) item.ellipsis = Boolean(it.ellipsis);
+    } else if (type === 'rich') {
+      if (it.marquee !== undefined) item.marquee = Boolean(it.marquee);
+      item.runs = Array.isArray(it.runs)
+        ? it.runs.slice(0, 64).map((r) => {
+            if (!r || typeof r !== 'object') return { text: String(r ?? '').slice(0, 500) };
+            const rc = safeColor(r.color);
+            const rbg = safeColor(r.bg);
+            return {
+              text: String(r.text ?? '').slice(0, 500),
+              ...(rc ? { color: rc } : {}),
+              ...(rbg ? { bg: rbg } : {}),
+              ...(r.bold !== undefined ? { bold: Boolean(r.bold) } : {}),
+              ...(r.alpha !== undefined && Number.isFinite(Number(r.alpha))
+                ? { alpha: Math.max(0, Math.min(1, Number(r.alpha))) }
+                : {}),
+            };
+          })
+        : [];
+    } else if (type === 'box') {
+      if (it.title !== undefined) item.title = String(it.title).slice(0, 120);
+      if (it.sharp !== undefined) item.sharp = Boolean(it.sharp);
+      if (Array.isArray(it.dividers)) {
+        item.dividers = it.dividers.slice(0, 64).map((d) => clampInt(d, 1, 200, 1));
+      }
+    } else if (type === 'line' || type === 'vline') {
+      if (it.char !== undefined) item.char = String(it.char).slice(0, 2);
+    } else if (type === 'art') {
+      item.lines = Array.isArray(it.lines)
+        ? it.lines.slice(0, 128).map((ln) => {
+            if (ln && typeof ln === 'object') {
+              const lc = safeColor(ln.color);
+              return { text: String(ln.text ?? '').slice(0, 300), ...(lc ? { color: lc } : {}) };
+            }
+            return String(ln ?? '').slice(0, 300);
+          })
+        : [];
+    } else if (type === 'button') {
+      const intent = safeIntent(it.intent);
+      if (intent) item.intent = intent;
+      if (it.fullHitWidth !== undefined) item.fullHitWidth = Boolean(it.fullHitWidth);
+      if (it.framed !== undefined) item.framed = Boolean(it.framed);
+      if (it.fill !== undefined) item.fill = String(it.fill).slice(0, 2);
+      if (it.hasActivate && dispatchAction) {
+        item.onActivate = () => dispatchAction(key, 'onActivate');
+      }
+    } else if (type === 'menu') {
+      if (it.compact !== undefined) item.compact = Boolean(it.compact);
+      if (it.openUp !== undefined) item.openUp = Boolean(it.openUp);
+      if (it.noScrollPad !== undefined) item.noScrollPad = Boolean(it.noScrollPad);
+      if (it.maxRows !== undefined) item.maxRows = clampInt(it.maxRows, 1, 20, 8);
+      item.options = Array.isArray(it.options)
+        ? it.options.slice(0, 64).map((opt, oi) => {
+            if (!opt || typeof opt !== 'object') return { text: String(opt ?? '').slice(0, 200) };
+            const okey = String(opt.key ?? `m:${i}:${oi}`);
+            const intent = safeIntent(opt.intent);
+            return {
+              text: String(opt.text ?? '').slice(0, 200),
+              ...(opt.selected !== undefined ? { selected: Boolean(opt.selected) } : {}),
+              ...(opt.disabled !== undefined ? { disabled: Boolean(opt.disabled) } : {}),
+              ...(intent ? { intent } : {}),
+              ...(opt.hasActivate && dispatchAction
+                ? { onActivate: () => dispatchAction(okey, 'onActivate') }
+                : {}),
+            };
+          })
+        : [];
+    } else if (type === 'input' || type === 'textarea') {
+      item.value = String(it.value ?? '').slice(0, 8000);
+      item.placeholder = String(it.placeholder ?? '').slice(0, 200);
+      item.nativeText = it.nativeText !== false;
+      if (it.underline !== undefined) item.underline = Boolean(it.underline);
+      if (it.noUnderline !== undefined) item.noUnderline = Boolean(it.noUnderline);
+      if (it.enterNewline !== undefined) item.enterNewline = Boolean(it.enterNewline);
+      if (it.forceClear !== undefined) item.forceClear = Boolean(it.forceClear);
+      if (it.hasInput && dispatchAction) {
+        item.onInput = (val) => dispatchAction(key, 'onInput', String(val ?? ''));
+      }
+      if (it.hasSubmit && dispatchAction) {
+        item.onSubmit = (val) => dispatchAction(key, 'onSubmit', String(val ?? ''));
+      }
+    } else if (type === 'link') {
+      const href = String(it.href ?? '').trim();
+      if (!SAFE_HTTP_URL_RE.test(href)) continue;
+      item.href = href;
+    }
+    out.push(item);
+  }
+  return out;
+}
+
+export function sanitizeIsolatedFooter(rawFooter, dispatchAction) {
+  if (!Array.isArray(rawFooter)) return [];
+  const out = [];
+  for (let i = 0; i < rawFooter.length && out.length < 4; i++) {
+    const b = rawFooter[i];
+    if (!b || typeof b !== 'object') continue;
+    const key = String(b.key ?? `f:${i}`);
+    const intent = safeIntent(b.intent);
+    out.push({
+      ...(b.id !== undefined ? { id: String(b.id).slice(0, 60) } : {}),
+      text: String(b.text ?? b.label ?? '').slice(0, 60),
+      ...(b.label !== undefined ? { label: String(b.label).slice(0, 120) } : {}),
+      ...(intent ? { intent } : {}),
+      ...(b.disabled !== undefined ? { disabled: Boolean(b.disabled) } : {}),
+      ...(b.hasActivate && dispatchAction ? { onActivate: () => dispatchAction(key, 'onActivate') } : {}),
+    });
+  }
+  return out;
+}
+
+function hydrateIsolatedControls(rawControls, dispatchAction) {
+  if (!Array.isArray(rawControls)) return [];
+  return rawControls.slice(0, 64).map((c) => {
+    const key = String(c.key ?? '');
+    return {
+      ...c,
+      onChange: c.hasChange ? (val) => dispatchAction(key, 'onChange', val) : undefined,
+      onInput: c.hasInput ? (val) => dispatchAction(key, 'onInput', val) : undefined,
+      onSubmit: c.hasSubmit ? (val) => dispatchAction(key, 'onSubmit', val) : undefined,
+      onActivate: c.hasActivate ? () => dispatchAction(key, 'onActivate') : undefined,
+    };
+  });
+}
+
+function snapshotPalette(p) {
+  if (!p || typeof p !== 'object') return {};
+  const keys = ['background', 'foreground', 'muted', 'dim', 'line', 'light', 'green', 'amber', 'negative', 'scheme'];
+  const out = {};
+  for (const k of keys) {
+    if (typeof p[k] === 'string') out[k] = p[k];
+  }
+  return out;
+}
+
 export function runIsolated(code, handle, cleanups) {
   const source = text => 'data:text/javascript;charset=utf-8,' + encodeURIComponent(text);
   const worker = new Worker(source('(' + bootstrap.toString() + ')()'), { type: 'module' });
@@ -403,6 +928,13 @@ export function runIsolated(code, handle, cleanups) {
   const calls = new Map();
   const llmControllers = new Map();
   let nextCall = 0;
+  let latestSettingsFrame = { items: [], controls: null, contentRows: undefined, footer: [], error: '' };
+  let lastSettingsRenderSig = '';
+  let lastSettingsRenderParams = null;
+  let isolatedRenderFooter = [];
+  const dispatchSettingsAction = (key, kind, value) => {
+    worker.postMessage({ settingsAction: { key, kind, ...(value !== undefined ? { value } : {}) } });
+  };
   function toolCall(server, name, args) {
     return new Promise((resolve, reject) => {
       const id = ++nextCall;
@@ -454,42 +986,106 @@ export function runIsolated(code, handle, cleanups) {
         return;
       case 'settings-set': {
         if (!handle.settings) throw new Error('вкладка настроек недоступна');
-        if (!first || typeof first !== 'object' || !Array.isArray(first.controls)) {
+        if (!first || typeof first !== 'object') {
           throw new Error('неверный формат вкладки настроек');
         }
-        const controls = first.controls.map((c) => {
-          const key = String(c.key ?? '');
-          return {
-            ...c,
-            onChange: c.hasChange ? (val) => worker.postMessage({ settingsAction: { key, kind: 'onChange', value: val } }) : undefined,
-            onInput: c.hasInput ? (val) => worker.postMessage({ settingsAction: { key, kind: 'onInput', value: val } }) : undefined,
-            onSubmit: c.hasSubmit ? (val) => worker.postMessage({ settingsAction: { key, kind: 'onSubmit', value: val } }) : undefined,
-            onActivate: c.hasActivate ? () => worker.postMessage({ settingsAction: { key, kind: 'onActivate' } }) : undefined,
-          };
-        });
-        const footer = Array.isArray(first.footer)
-          ? first.footer.map((b) => {
-              const key = String(b.key ?? '');
-              return {
-                ...b,
-                onActivate: b.hasActivate ? () => worker.postMessage({ settingsAction: { key, kind: 'onActivate' } }) : undefined,
+        const titleObj = first.title ? { title: String(first.title) } : {};
+        const footer = sanitizeIsolatedFooter(first.footer, dispatchSettingsAction);
+        const onOpen = () => {
+          lastSettingsRenderSig = '';
+          if (first.hasOpen) worker.postMessage({ settingsAction: { kind: 'open' } });
+        };
+        const onClose = () => {
+          lastSettingsRenderSig = '';
+          if (first.hasClose) worker.postMessage({ settingsAction: { kind: 'close' } });
+        };
+        if (first.mode === 'render') {
+          isolatedRenderFooter = footer;
+          lastSettingsRenderSig = '';
+          handle.settings.setTab({
+            ...titleObj,
+            onOpen,
+            onClose,
+            render(ctx) {
+              const pal = snapshotPalette(ctx.palette);
+              const sig = `${ctx.width}|${ctx.height}|${ctx.layout}|${pal.background || ''}|${pal.foreground || ''}|${pal.amber || ''}|${pal.line || ''}`;
+              lastSettingsRenderParams = {
+                width: ctx.width,
+                height: ctx.height,
+                innerX: ctx.innerX,
+                innerW: ctx.innerW,
+                layout: ctx.layout,
+                bounds: ctx.bounds,
+                palette: pal,
               };
-            })
-          : undefined;
+              if (sig !== lastSettingsRenderSig) {
+                lastSettingsRenderSig = sig;
+                worker.postMessage({ settingsRender: lastSettingsRenderParams });
+              }
+              if (latestSettingsFrame.error) {
+                throw new Error(latestSettingsFrame.error);
+              }
+              const effFooter = latestSettingsFrame.footer?.length ? latestSettingsFrame.footer : isolatedRenderFooter;
+              if (Array.isArray(latestSettingsFrame.controls)) {
+                return {
+                  controls: latestSettingsFrame.controls,
+                  ...(latestSettingsFrame.contentRows !== undefined ? { contentRows: latestSettingsFrame.contentRows } : {}),
+                  footer: effFooter,
+                };
+              }
+              return {
+                items: latestSettingsFrame.items || [],
+                ...(latestSettingsFrame.contentRows !== undefined ? { contentRows: latestSettingsFrame.contentRows } : {}),
+                footer: effFooter,
+              };
+            },
+          });
+          return;
+        }
+        if (first.mode === 'items' || Array.isArray(first.items)) {
+          const items = sanitizeIsolatedFrameItems(first.items, dispatchSettingsAction);
+          handle.settings.setTab({
+            ...titleObj,
+            items,
+            ...(Number.isFinite(Number(first.contentRows)) ? { contentRows: Number(first.contentRows) } : {}),
+            ...(footer.length ? { footer } : {}),
+            ...(first.hasOpen ? { onOpen } : {}),
+            ...(first.hasClose ? { onClose } : {}),
+          });
+          return;
+        }
+        if (!Array.isArray(first.controls)) {
+          throw new Error('неверный формат вкладки настроек');
+        }
+        const controls = hydrateIsolatedControls(first.controls, dispatchSettingsAction);
         handle.settings.setTab({
-          ...(first.title ? { title: first.title } : {}),
+          ...titleObj,
           controls,
-          ...(footer?.length ? { footer } : {}),
-          ...(first.hasOpen ? { onOpen: () => worker.postMessage({ settingsAction: { kind: 'open' } }) } : {}),
-          ...(first.hasClose ? { onClose: () => worker.postMessage({ settingsAction: { kind: 'close' } }) } : {}),
+          ...(footer.length ? { footer } : {}),
+          ...(first.hasOpen ? { onOpen } : {}),
+          ...(first.hasClose ? { onClose } : {}),
         });
         return;
       }
+      case 'settings-redraw':
+        if (lastSettingsRenderParams) {
+          worker.postMessage({ settingsRender: lastSettingsRenderParams });
+        } else {
+          handle.settings?.redraw?.();
+        }
+        return;
       case 'settings-clear':
+        latestSettingsFrame = { items: [], controls: null, contentRows: undefined, footer: [], error: '' };
+        lastSettingsRenderSig = '';
+        lastSettingsRenderParams = null;
+        isolatedRenderFooter = [];
         handle.settings?.clearTab();
         return;
       case 'settings-open':
         handle.settings?.open();
+        return;
+      case 'settings-close':
+        handle.settings?.close?.();
         return;
       case 'files.list': return handle.files.list(first);
       case 'files.read': return handle.files.read(first);
@@ -616,6 +1212,18 @@ export function runIsolated(code, handle, cleanups) {
     worker.onerror = event => reject(new Error(event.message || 'ошибка запуска изолированного плагина'));
     worker.onmessage = async ({ data }) => {
       if (data?.toolReply) return calls.get(data.toolReply)?.(data);
+      if (data?.settingsFrame) {
+        const f = data.settingsFrame;
+        latestSettingsFrame = {
+          items: Array.isArray(f.items) ? sanitizeIsolatedFrameItems(f.items, dispatchSettingsAction) : [],
+          controls: Array.isArray(f.controls) ? hydrateIsolatedControls(f.controls, dispatchSettingsAction) : null,
+          contentRows: Number.isFinite(Number(f.contentRows)) ? Number(f.contentRows) : undefined,
+          footer: sanitizeIsolatedFooter(f.footer, dispatchSettingsAction),
+          error: f.error ? String(f.error).slice(0, 300) : '',
+        };
+        handle.settings?.redraw?.();
+        return;
+      }
       if (data?.ready) return resolve();
       if (data?.failed) return reject(new Error(data.failed));
       if (!Number.isSafeInteger(data?.n) || !Array.isArray(data.args)) return;

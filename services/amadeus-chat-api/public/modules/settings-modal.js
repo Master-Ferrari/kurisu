@@ -1,8 +1,15 @@
-import { fitText, textWidth, wrapWords } from '/app/framemono/index.js';
-import { DEFAULT_FONT_SIZE, MONO_FONTS, PALETTE, THEMES } from './constants.js';
+import { fitText, textWidth, wrapWords } from '../framemono/grid.js';
+import {
+  DEFAULT_FONT_SIZE,
+  MONO_FONTS,
+  PALETTE,
+  SETTINGS_BODY_BOUNDS,
+  SETTINGS_WIDE_MIN_COLS,
+  THEMES,
+} from './constants.js';
 import { isDesktopOutdated } from './formatters.js?v=3.0.3';
 
-export const SETTINGS_WIDE_MIN_COLS = 84;
+export { SETTINGS_BODY_BOUNDS, SETTINGS_WIDE_MIN_COLS };
 
 function bracketButtonText(raw) {
   const s = String(raw || '').trim();
@@ -595,30 +602,48 @@ function buildLegacyPluginContent(ctx, plugin, viewportW) {
   return { items, contentRows: y + 1 };
 }
 
-function buildEmbeddedPluginContent(ctx, plugin, { viewportW, scrollH, modal, dismiss, selectTab }) {
+function measureContentRows(items) {
+  let maxY = 1;
+  for (const it of items) {
+    if (!it || typeof it !== 'object') continue;
+    const ih =
+      it.height !== undefined
+        ? Number(it.height) || 1
+        : it.type === 'art' && Array.isArray(it.lines)
+          ? Math.max(1, it.lines.length)
+          : 1;
+    const b = Number(it.y || 0) + ih;
+    if (b > maxY) maxY = b;
+  }
+  return Math.max(1, maxY + 1);
+}
+
+function buildEmbeddedPluginContent(ctx, plugin, { viewportW, scrollH, layout, modal, dismiss, selectTab }) {
   const spec = plugin.spec;
   if (!spec) return { items: [], contentRows: 1, footer: [] };
+  const innerX = viewportW <= 24 ? 1 : 2;
+  const innerW = Math.max(8, viewportW - innerX * 2);
   try {
     if (typeof spec.render === 'function') {
       const res = spec.render({
         width: viewportW,
         height: scrollH,
+        innerX,
+        innerW,
+        layout,
+        bounds: SETTINGS_BODY_BOUNDS,
         palette: PALETTE,
+        ui: { textWidth, fitText, wrapWords },
         modal,
         close: dismiss,
         draw: () => ctx.draw?.(),
+        redraw: () => ctx.draw?.(),
         openTab: selectTab,
       });
       if (Array.isArray(res)) {
-        let maxY = 1;
-        for (const it of res) {
-          if (!it || typeof it !== 'object') continue;
-          const b = Number(it.y || 0) + Number(it.height || 1);
-          if (b > maxY) maxY = b;
-        }
         return {
           items: res,
-          contentRows: Math.max(1, maxY + 1),
+          contentRows: measureContentRows(res),
           footer: Array.isArray(spec.footer) ? spec.footer : [],
         };
       }
@@ -636,19 +661,21 @@ function buildEmbeddedPluginContent(ctx, plugin, { viewportW, scrollH, modal, di
           };
         }
         const items = Array.isArray(res.items) ? res.items : [];
-        let maxY = 1;
-        for (const it of items) {
-          if (!it || typeof it !== 'object') continue;
-          const b = Number(it.y || 0) + Number(it.height || 1);
-          if (b > maxY) maxY = b;
-        }
         return {
           items,
-          contentRows: Number.isFinite(Number(res.contentRows)) ? Math.max(1, Number(res.contentRows)) : Math.max(1, maxY + 1),
+          contentRows: Number.isFinite(Number(res.contentRows)) ? Math.max(1, Number(res.contentRows)) : measureContentRows(items),
           footer: Array.isArray(res.footer) ? res.footer : Array.isArray(spec.footer) ? spec.footer : [],
         };
       }
       return { items: [], contentRows: 1, footer: Array.isArray(spec.footer) ? spec.footer : [] };
+    }
+
+    if (Array.isArray(spec.items)) {
+      return {
+        items: spec.items,
+        contentRows: Number.isFinite(Number(spec.contentRows)) ? Math.max(1, Number(spec.contentRows)) : measureContentRows(spec.items),
+        footer: Array.isArray(spec.footer) ? spec.footer : [],
+      };
     }
 
     if (Array.isArray(spec.controls)) {
@@ -664,15 +691,13 @@ function buildEmbeddedPluginContent(ctx, plugin, { viewportW, scrollH, modal, di
       };
     }
   } catch (err) {
-    const x0 = viewportW <= 24 ? 1 : 2;
-    const innerW = Math.max(10, viewportW - x0 * 2);
     const msg = String(err?.message || err || 'неизвестная ошибка').slice(0, 200);
     const lines = wrapWords(`ошибка настроек плагина: ${msg}`, innerW);
     return {
       items: lines.map((line, i) => ({
         id: `fm-plg-err-${i}`,
         type: 'text',
-        x: x0,
+        x: innerX,
         y: 1 + i,
         width: innerW,
         text: line,
@@ -804,7 +829,7 @@ export function buildSettingsModal(ctx, m) {
         : activeTab.id === 'other'
           ? buildOtherContent(ctx, viewportW, dismiss)
           : activeTab.plugin?.mode === 'embedded'
-            ? buildEmbeddedPluginContent(ctx, activeTab.plugin, { viewportW, scrollH, modal: m, dismiss, selectTab })
+            ? buildEmbeddedPluginContent(ctx, activeTab.plugin, { viewportW, scrollH, layout: 'sidebar', modal: m, dismiss, selectTab })
             : buildLegacyPluginContent(ctx, activeTab.plugin, viewportW);
 
     // Build FrameMono wiki-style left navigation panel
@@ -924,7 +949,7 @@ export function buildSettingsModal(ctx, m) {
       : activeTab.id === 'other'
         ? buildOtherContent(ctx, viewportW, dismiss)
         : activeTab.plugin?.mode === 'embedded'
-          ? buildEmbeddedPluginContent(ctx, activeTab.plugin, { viewportW, scrollH, modal: m, dismiss, selectTab })
+          ? buildEmbeddedPluginContent(ctx, activeTab.plugin, { viewportW, scrollH, layout: 'tabs', modal: m, dismiss, selectTab })
           : buildLegacyPluginContent(ctx, activeTab.plugin, viewportW);
 
   const maxTabTitleW = Math.max(6, Math.min(18, w - 14));

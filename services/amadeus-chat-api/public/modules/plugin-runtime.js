@@ -2,8 +2,9 @@
 // Each device stores its own installed JS modules in IndexedDB (with localStorage fallback)
 // and runs them directly via native ES module dynamic import().
 
-import { runIsolated } from './plugin-isolated.js?v=settings2';
+import { runIsolated } from './plugin-isolated.js?v=settings3';
 import { attachPluginSidebarRows } from './sidebar-navigation.js';
+import { SETTINGS_BODY_BOUNDS } from './constants.js';
 import { createPluginMcp } from './plugin-mcp.js?v=2.6.0-native1';
 import { pluginServices } from './plugin-services.js?v=noaccess1';
 import { registerMarkdownBlockRenderer } from './markdown.js?v=3.0.10';
@@ -749,6 +750,7 @@ export function createPluginRuntime(host) {
       redraw();
     };
     return Object.freeze({
+      bounds: SETTINGS_BODY_BOUNDS,
       setTab(specOrFn) {
         if (active.get(pluginId) !== rec) return () => {};
         if (specOrFn === null || specOrFn === undefined || specOrFn === false) {
@@ -760,10 +762,11 @@ export function createPluginRuntime(host) {
           normalized = { render: specOrFn };
         } else if (typeof specOrFn === 'object') {
           const hasRender = typeof specOrFn.render === 'function';
+          const hasItems = Array.isArray(specOrFn.items);
           const hasControls = Array.isArray(specOrFn.controls);
-          if (!hasRender && !hasControls) {
+          if (!hasRender && !hasItems && !hasControls) {
             throw new TypeError(
-              'amadeus.settings.setTab ожидает функцию render или объект { title?, render | controls, footer?, onOpen?, onClose? }'
+              'amadeus.settings.setTab ожидает функцию render или объект { title?, render | items | controls, contentRows?, footer?, onOpen?, onClose? }'
             );
           }
           normalized = {
@@ -771,6 +774,8 @@ export function createPluginRuntime(host) {
               ? { title: String(specOrFn.title).trim() }
               : {}),
             ...(hasRender ? { render: specOrFn.render } : {}),
+            ...(hasItems ? { items: specOrFn.items } : {}),
+            ...(Number.isFinite(Number(specOrFn.contentRows)) ? { contentRows: Number(specOrFn.contentRows) } : {}),
             ...(hasControls ? { controls: specOrFn.controls } : {}),
             ...(Array.isArray(specOrFn.footer) ? { footer: specOrFn.footer } : {}),
             ...(typeof specOrFn.onOpen === 'function' ? { onOpen: specOrFn.onOpen } : {}),
@@ -786,9 +791,14 @@ export function createPluginRuntime(host) {
         };
       },
       clearTab,
+      redraw,
       open() {
         if (active.get(pluginId) !== rec) return;
         host.openPluginSettingsTab?.(pluginId);
+      },
+      close() {
+        if (active.get(pluginId) !== rec) return;
+        host.closePluginSettingsTab?.(pluginId);
       },
     });
   }

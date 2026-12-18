@@ -608,6 +608,14 @@ export const PALETTE = { ...THEMES[0].palette };
 
 export const SPLASH_MIN_COLS = 94;
 export const SPLASH_MIN_ROWS = 42;
+export const SETTINGS_WIDE_MIN_COLS = 84;
+export const SETTINGS_BODY_BOUNDS = Object.freeze({
+  minWidth: 22,
+  maxWidth: 66,
+  wideMinWidth: 54,
+  minHeight: 5,
+  maxHeight: 24,
+});
 // Smooth 6-dot clockwise Braille ring: strictly 3 dots per frame, zero vertical baseline jump
 export const BRAILLE_SPINNER = ['⠋', '⠙', '⠸', '⠴', '⠦', '⠇'];
 export const TYPING_DOTS = ['', '.', '..', '...'];

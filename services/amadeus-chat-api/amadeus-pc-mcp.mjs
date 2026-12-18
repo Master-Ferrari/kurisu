@@ -1495,7 +1495,7 @@ const PLUGIN_TOOLS = [
   {
     name: "apply_plugin",
     description:
-      "Install and immediately apply a JS client plugin on the user's current Amadeus client device (pass code + id + name + agentsMd to save a local draft and live-test new/modified JS code, or pass only id to install from the shared catalog). Internal AGENTS.md (agentsMd) is required for new plugins and updates without existing AGENTS.md. By default, new plugins should include a 640x320 WebP retro pixel-art thumbnail (imagegen with the reference covers from read_plugin_guide, or programmatic fallback) in // @amadeus icon ... or icon param. If the plugin needs settings, implement them in the unified settings format via amadeus.settings.setTab({ title?, controls, footer? }) — legacy amadeus:open-plugin-settings listeners are rejected.",
+      "Install and immediately apply a JS client plugin on the user's current Amadeus client device (pass code + id + name + agentsMd to save a local draft and live-test new/modified JS code, or pass only id to install from the shared catalog). Internal AGENTS.md (agentsMd) is required for new plugins and updates without existing AGENTS.md. By default, new plugins should include a 640x320 WebP retro pixel-art thumbnail (imagegen with the reference covers from read_plugin_guide, or programmatic fallback) in // @amadeus icon ... or icon param. If the plugin needs settings, implement them in the unified settings tab via amadeus.settings.setTab({ title?, render | controls, footer? }) — full FrameMono layout via render({ width, height, innerX, innerW, layout, bounds, palette, ui }) is available to ALL plugins including // @amadeus isolated (body bounds: width 22..66, desktop 54..66, height 5..24 + vertical scroll); legacy amadeus:open-plugin-settings listeners are rejected.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: "object",
@@ -1509,7 +1509,7 @@ const PLUGIN_TOOLS = [
   },
   {
     name: "install_local_plugin",
-    description: "Install or replace a JS plugin on the initiating Amadeus device for local testing and save it as the user's local draft. Never publishes it. Use a fresh id for a separate local draft. Requires an active client and internal AGENTS.md (agentsMd) for new plugins and updates without existing AGENTS.md. By default, new plugins should include a 640x320 WebP retro pixel-art thumbnail (imagegen with the reference covers from read_plugin_guide, or programmatic fallback) in // @amadeus icon ... or icon param. If the plugin needs settings, implement them in the unified settings format via amadeus.settings.setTab({ title?, controls, footer? }) — legacy amadeus:open-plugin-settings listeners are rejected.",
+    description: "Install or replace a JS plugin on the initiating Amadeus device for local testing and save it as the user's local draft. Never publishes it. Use a fresh id for a separate local draft. Requires an active client and internal AGENTS.md (agentsMd) for new plugins and updates without existing AGENTS.md. By default, new plugins should include a 640x320 WebP retro pixel-art thumbnail (imagegen with the reference covers from read_plugin_guide, or programmatic fallback) in // @amadeus icon ... or icon param. If the plugin needs settings, implement them in the unified settings tab via amadeus.settings.setTab({ title?, render | controls, footer? }) — full FrameMono layout via render({ width, height, innerX, innerW, layout, bounds, palette, ui }) is available to ALL plugins including // @amadeus isolated (body bounds: width 22..66, desktop 54..66, height 5..24 + vertical scroll); legacy amadeus:open-plugin-settings listeners are rejected.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: "object", required: ["id", "code"], additionalProperties: false,
@@ -1519,7 +1519,7 @@ const PLUGIN_TOOLS = [
   {
     name: "publish_plugin",
     description:
-      "Publish a new JS client plugin or update your existing plugin in the shared Amadeus catalog for friends. Internal AGENTS.md (agentsMd) is required for new plugins and updates without existing AGENTS.md. If the plugin needs settings, implement them in the unified settings format via amadeus.settings.setTab({ title?, controls, footer? }) — legacy amadeus:open-plugin-settings listeners are rejected. Only call when explicitly requested by the user.",
+      "Publish a new JS client plugin or update your existing plugin in the shared Amadeus catalog for friends. Internal AGENTS.md (agentsMd) is required for new plugins and updates without existing AGENTS.md. If the plugin needs settings, implement them in the unified settings tab via amadeus.settings.setTab({ title?, render | controls, footer? }) — full FrameMono layout via render({ width, height, innerX, innerW, layout, bounds, palette, ui }) is available to ALL plugins including // @amadeus isolated (body bounds: width 22..66, desktop 54..66, height 5..24 + vertical scroll); legacy amadeus:open-plugin-settings listeners are rejected. Only call when explicitly requested by the user.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: "object",

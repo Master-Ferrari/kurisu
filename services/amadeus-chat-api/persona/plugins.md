@@ -18,7 +18,7 @@
    Не угадывай ID элементов, координаты и структуру панелей наугад — проверяй нужный модуль напрямую.
 3. **Нарисуй обложку (thumbnail) для манифеста** (по умолчанию для каждого нового плагина, см. 1.5): `640×320` WebP (2:1) в стиле двух референсов из `read_plugin_guide` через imagegen (или программно, если его нет) и пропиши `// @amadeus icon data:image/webp;base64,...`.
 4. **Напиши внутренний `AGENTS.md` плагина (`agentsMd`)** — это обязательная часть стандарта (см. 1.6): объясни устройство плагина, точки интеграции для зависимых плагинов (`// @amadeus requires ...`) и мотивацию пользователя, для которого он создаётся. Если делаешь «плагин для плагина» (с зависимостью `requires`), сначала прочитай `AGENTS.md` родительского плагина через `list_plugins({ id, includeCode: false })`.
-5. **Если плагину нужны настройки — делай их в общем формате через `amadeus.settings.setTab`** (см. 7.4): используй декларативный список `controls` (`heading`, `divider`, `text`, `toggle`, `stepper`, `select`, `input`, `textarea`, `button`) и `footer`. Не делай отдельную модалку настроек, кнопку в сайдбаре ради открытия настроек и не подписывайся на устаревшее событие `amadeus:open-plugin-settings` (сервер отклоняет новые и обновлённые плагины с этим слушателем). Если плагину настройки не нужны — просто не вызывай `amadeus.settings.setTab`.
+5. **Если плагину нужны настройки — делай их во вкладке общего окна `(настройки)` через `amadeus.settings.setTab`** (см. 7.4): всем плагинам (включая `// @amadeus isolated`) доступна **полная разметка `FrameMono`** через `render({ width, height, innerX, innerW, layout, bounds, palette, ui })` (таблицы, рамки, разделители, колонки, кнопки, меню, поля ввода) либо короткий декларативный список `controls`. Не делай отдельную модалку настроек, кнопку в сайдбаре ради открытия настроек и не подписывайся на устаревшее событие `amadeus:open-plugin-settings` (сервер отклоняет новые и обновлённые плагины с этим слушателем). Если плагину настройки не нужны — просто не вызывай `amadeus.settings.setTab`.
 6. **Установи плагин для локальной проверки** через `install_local_plugin({ id, name, description, code, agentsMd })` или `apply_plugin` — черновик сохранится на сервере для текущего пользователя и станет виден в `list_plugins({ mine: true })`.
 7. **Публикуй на общую площадку** (`publish_plugin`) **только по прямой просьбе пользователя**.
 
@@ -218,7 +218,7 @@ async function openBrowser(amadeus, rect) {
 
 ## 5. SQLite, изолированный режим и JS + Native
 
-Для фоновых плагинов ставь первой строкой `// @amadeus isolated`. Модуль работает в Worker с непрозрачным origin. Доступны `id`, `name`, `showNotice`, `sidebar`, `settings`, `db`, `mcp`, `files`, `dialogs`, `limits`, `llm`, `webview` и `native` через канал сообщений. Нет прямого доступа к DOM, состоянию приложения, IndexedDB страницы и мосту Wails. При отключении Worker завершается. Если изоляция недоступна, модуль не запускается.
+Для фоновых плагинов ставь первой строкой `// @amadeus isolated`. Модуль работает в Worker с непрозрачным origin. Доступны `id`, `name`, `ui` (`textWidth`, `fitText`, `wrapWords`), `showNotice`, `sidebar`, `settings` (с полной безопасной разметкой FrameMono во вкладке настроек), `db`, `mcp`, `files`, `dialogs`, `limits`, `llm`, `webview` и `native` через канал сообщений. Нет прямого доступа к DOM, состоянию приложения, IndexedDB страницы и мосту Wails. При отключении Worker завершается. Если изоляция недоступна, модуль не запускается.
 
 Режим без заголовка нужен для FrameMono и DOM. Доверенный JS выполняется с правами страницы. Раздельные имена баз не защищают от вредоносного кода в этом режиме. Устанавливай только проверенные модули.
 
@@ -522,48 +522,93 @@ function openWindowInPane(pane = amadeus.state) {
 
 Повторяй архитектуру `console-screen-<paneId>` в `app.js`: для панелей с открытым `url` пушь в корневой `items` элемент `type: 'iframe'` с `hidden: !visibleRect` и `inactive: Boolean(visibleRect?.inactive)`, чтобы при переключении вкладки или сворачивании сайдбара страница не перезагружалась, а клик по неактивному сплит-окну пробуждал его. Блокируй опасные схемы (`javascript:`, `data:`, `file:`), разрешая только `http://` и `https://`.
 
-### 7.4. Единый формат настроек плагина (`amadeus.settings`)
+### 7.4. Вкладка настроек плагина и полная разметка `FrameMono` (`amadeus.settings`)
 
-**Обязательное правило:** если плагину вообще нужны настройки, они **должны** жить во вкладке общего окна `(настройки)` через `amadeus.settings.setTab(...)`. Если настройки плагину не нужны — не регистрируй пустую вкладку.
+**Обязательное правило:** если плагину нужны настройки, они **должны** жить во вкладке общего окна `(настройки)` через `amadeus.settings.setTab(...)`. Если настройки плагину не нужны — не регистрируй пустую вкладку.
 
 - **Запрещено** для новых и обновляемых плагинов:
   - подписываться на устаревшее событие `amadeus:open-plugin-settings` (сервер автоматически отклонит сохранение черновика и публикацию);
   - городить собственную отдельную модалку настроек (`type: 'overlay'`) или вешать отдельную кнопку в сайдбаре исключительно для открытия настроек.
-- **Предпочтительный (общий) формат** — декларативный объект `{ title?, controls, footer?, onOpen?, onClose? }`. Он сам рисует аккуратную адаптивную форму в едином стиле Amadeus (и в узком виде со вкладками сверху, и в широком виде как в вики FrameMono), работает одинаково в обычных и `// @amadeus isolated` плагинах и автоматически снимается при отключении плагина:
-  - `heading`: `{ type: 'heading', text, tone? }` — заголовок секции;
-  - `divider`: `{ type: 'divider' }` — горизонтальный разделитель;
-  - `text`: `{ type: 'text', text, tone? }` — многострочная подпись или статус (`foreground | muted | dim | amber | green | negative`);
-  - `toggle`: `{ type: 'toggle', id, label, value, onLabel?, offLabel?, hint?, disabled?, onChange(bool) }` — переключатель `(вкл)` / `(выкл)`;
-  - `stepper`: `{ type: 'stepper', id, label, value, min?, max?, step?, suffix?, hint?, disabled?, onChange(num) }` — числовой выбор `(-) 15 сек (+)`;
-  - `select`: `{ type: 'select', id, label, value, options: [{ value, label }], hint?, disabled?, onChange(val) }` — выпадающий список;
-  - `input`: `{ type: 'input', id, label, value, placeholder?, width?, hint?, disabled?, onInput(str), onSubmit(str) }` — однострочное поле;
-  - `textarea`: `{ type: 'textarea', id, label, value, placeholder?, rows?, width?, hint?, disabled?, onInput(str), onSubmit(str) }` — многострочное поле (`rows`: `2..8`);
-  - `button`: `{ type: 'button', id, label?, text, intent?, hint?, disabled?, onActivate() }` — действие внутри формы;
-  - `footer`: `[{ id?, text, label?, intent?, disabled?, onActivate() }]` — кнопки на нижней границе модалки (например `[сбросить]` и `[сохранить]`).
-- **Кастомный `render` (только крайний случай):** обычный UI-плагин может передать функцию `render({ width, height, palette, modal, close, draw, openTab })` вместо `controls` **только** если декларативный формат действительно не может выразить нужный контрол (например, живой перехват хоткея или превью на `<canvas>`).
-- `amadeus.settings.clearTab()` — убрать вкладку настроек.
-- `amadeus.settings.open()` — открыть общее окно настроек сразу на вкладке этого плагина.
+
+#### Габариты рабочей области вкладки (`amadeus.settings.bounds` и аргумент `render`)
+
+Окно настроек адаптивное: на узких/средних экранах (`cols < 84`) вкладки возвышаются сверху (`layout: 'tabs'`), на широких (`cols >= 84`) слева стоит панель разделов как в вики FrameMono (`layout: 'sidebar'`). Плагин всегда получает точные текущие размеры и гарантированный диапазон **от–до** через `amadeus.settings.bounds` и аргументы `render(ctx)`:
+
+- **`width`** (ширина скролл-области в ячейках): **`22 .. 66`**
+  - на широком экране (`layout === 'sidebar'`): **`54 .. 66`** колонок;
+  - на компактном/среднем экране (`layout === 'tabs'`): **`22 .. 62`** колонок;
+- **`innerX` / `innerW`** (рекомендуемый внутренний отступ и полезная ширина): `innerX = 2` (или `1` при `width <= 24`), `innerW = width - innerX * 2` (**`20 .. 62`** колонок);
+- **`height`** (видимая высота скролл-области в строках): **`5 .. 24`** строк (вертикальная прокрутка в правой границе рамки включается автоматически при `contentRows > height` — высота содержимого не ограничена);
+- **Ориентир для таблиц и колонок**: табличную или двухколоночную разметку удобно включать при `innerW >= 40` (`width >= 44`), а при `innerW < 40` складывать строки вертикально.
+
+#### Способ 1: Полная разметка `FrameMono` через `render(ctx)` (доступна ВСЕМ плагинам, включая `// @amadeus isolated`)
+
+Передай `amadeus.settings.setTab({ title?, render, footer?, onOpen?, onClose? })` (или коротко `amadeus.settings.setTab(renderFn)`).
+
+- `render({ width, height, innerX, innerW, layout, bounds, palette, ui, close, redraw, draw, openTab })` возвращает массив примитивов `FrameMono` (координаты `0..width-1`, `0..contentRows-1`) либо `{ items, contentRows?, footer? }` (или `{ controls, footer? }`).
+- **Доступные примитивы `FrameMono` (работают и в обычных, и в `// @amadeus isolated` плагинах):** `text`, `rich`, `box` (включая `dividers`, `title`, `sharp`), `line`, `vline`, `art`, `button` (`intent`, `framed`, `fullHitWidth`, `onActivate`), `menu` (`options` с `onActivate`), `input` (`onInput`, `onSubmit`), `textarea` (`onInput`, `onSubmit`), `link` (`http://`/`https://`).
+- Хелперы `ui` (`textWidth`, `fitText`, `wrapWords`) доступны и через `ctx.ui`, и через `amadeus.ui` — в том числе внутри `// @amadeus isolated` Worker без импорта `/app/...`.
+- После изменения локального состояния вызывай `amadeus.settings.redraw()` (или `redraw()` из контекста), чтобы перерисовать вкладку.
+- Кнопки `footer` (`[{ id?, text, label?, intent?, disabled?, onActivate }]`, до 4 шт.) выводятся на нижней границе модалки справа через ` · `.
+- Дополнительно: `amadeus.settings.clearTab()`, `amadeus.settings.open()`, `amadeus.settings.close()`, `amadeus.settings.bounds`.
 
 ```js
-// Общий декларативный формат (работает и в обычном, и в // @amadeus isolated плагине):
-let cfg = { enabled: true, interval: 15, mode: 'auto', note: '' };
-function syncSettings() {
-  amadeus.settings.setTab({
-    title: 'мой плагин',
-    controls: [
-      { type: 'heading', text: 'основное' },
-      { type: 'toggle', id: 'enabled', label: 'автозапуск', value: cfg.enabled, onChange(v) { cfg.enabled = v; syncSettings(); } },
-      { type: 'stepper', id: 'interval', label: 'интервал', value: cfg.interval, min: 5, max: 60, step: 5, suffix: 'сек', onChange(v) { cfg.interval = v; syncSettings(); } },
-      { type: 'select', id: 'mode', label: 'режим', value: cfg.mode, options: [{ value: 'auto', label: 'авто' }, { value: 'manual', label: 'вручную' }], onChange(v) { cfg.mode = v; syncSettings(); } },
-      { type: 'input', id: 'note', label: 'подпись', value: cfg.note, placeholder: 'необязательно', hint: 'сохраняется локально на устройстве', onInput(v) { cfg.note = v; } },
-    ],
-    footer: [
-      { id: 'save', text: 'сохранить', intent: 'success', onActivate() { amadeus.showNotice('сохранено'); } },
-    ],
-  });
-}
-syncSettings();
+// Полная табличная разметка FrameMono (работает и в обычном, и в // @amadeus isolated плагине):
+let rows = [
+  { name: 'уведомления', enabled: true },
+  { name: 'автосинк', enabled: false },
+];
+
+amadeus.settings.setTab({
+  title: 'правила',
+  render({ innerX, innerW, palette, ui: { fitText }, redraw }) {
+    const compact = innerW < 40;
+    const items = [];
+    if (!compact) {
+      const boxH = rows.length + 4;
+      const col2 = innerX + Math.floor(innerW * 0.62);
+      items.push(
+        { id: 'tbl-box', type: 'box', x: innerX, y: 1, width: innerW, height: boxH, dividers: [2], color: palette.line },
+        { id: 'h-name', type: 'text', x: innerX + 2, y: 2, width: col2 - innerX - 3, text: 'параметр', color: palette.muted, marquee: false },
+        { id: 'h-val', type: 'text', x: col2, y: 2, width: innerX + innerW - col2 - 2, text: 'статус', color: palette.muted, marquee: false },
+      );
+      rows.forEach((r, idx) => {
+        const ry = 4 + idx;
+        items.push(
+          { id: `r-n-${idx}`, type: 'text', x: innerX + 2, y: ry, width: col2 - innerX - 3, text: fitText(r.name, col2 - innerX - 3, true), color: palette.foreground, marquee: false },
+          { id: `r-b-${idx}`, type: 'button', x: col2, y: ry, text: r.enabled ? '[вкл]' : '[выкл]', color: r.enabled ? palette.green : palette.muted, onActivate: () => { r.enabled = !r.enabled; redraw(); } },
+        );
+      });
+      return { items, contentRows: boxH + 2 };
+    }
+    let y = 1;
+    rows.forEach((r, idx) => {
+      items.push(
+        { id: `m-n-${idx}`, type: 'text', x: innerX, y: y++, width: innerW, text: fitText(r.name, innerW, true), color: palette.dim, marquee: false },
+        { id: `m-b-${idx}`, type: 'button', x: innerX, y: y++, text: r.enabled ? '[вкл]' : '[выкл]', color: r.enabled ? palette.green : palette.muted, onActivate: () => { r.enabled = !r.enabled; redraw(); } },
+      );
+      y++;
+    });
+    return { items, contentRows: y };
+  },
+  footer: [
+    { id: 'save', text: 'сохранить', intent: 'success', onActivate() { amadeus.showNotice('сохранено'); } },
+  ],
+});
 ```
+
+#### Способ 2: Короткий декларативный формат `controls` (для простых списков настроек)
+
+Если своя сетка или таблица не нужна, можно передать `{ title?, controls: [...], footer?, onOpen?, onClose? }`:
+- `heading`: `{ type: 'heading', text, tone? }` — заголовок секции;
+- `divider`: `{ type: 'divider' }` — горизонтальный разделитель;
+- `text`: `{ type: 'text', text, tone? }` — подпись/статус (`foreground | muted | dim | amber | green | negative`);
+- `toggle`: `{ type: 'toggle', id, label, value, onLabel?, offLabel?, hint?, disabled?, onChange(bool) }`;
+- `stepper`: `{ type: 'stepper', id, label, value, min?, max?, step?, suffix?, hint?, disabled?, onChange(num) }`;
+- `select`: `{ type: 'select', id, label, value, options: [{ value, label }], hint?, disabled?, onChange(val) }`;
+- `input`: `{ type: 'input', id, label, value, placeholder?, width?, hint?, disabled?, onInput(str), onSubmit(str) }`;
+- `textarea`: `{ type: 'textarea', id, label, value, placeholder?, rows?, width?, hint?, disabled?, onInput(str), onSubmit(str) }`;
+- `button`: `{ type: 'button', id, label?, text, intent?, hint?, disabled?, onActivate() }`.
 
 ---
 
@@ -580,7 +625,7 @@ syncSettings();
 - [ ] Изучена веб-справка `public/framemono-guide.html` выше, и интерфейс следует её принципам: единый `background`, цвета из живого `amadeus.PALETTE` внутри `onDraw`, наследование цвета кнопок, скруглённые рамки, ползунок в правой границе, строчный регистр с сохранением имён собственных.
 - [ ] Нет HTML-кнопок `<button>`, `<dialog>` и плавающих DOM-оверлеев на `document.body` — всё построено на примитивах `FrameMono`.
 - [ ] Если нужен новый вид окна или кнопки в сайдбаре — используй стандартный `amadeus.sidebar.setRow(...)` (а для окна — полноценный тайловый вид `pane.rightView = 'plugin:<id>'` с поддержкой сплита, `pane-back`/`pane-forward`/`pane-close`, `paneItem.locked`).
-- [ ] Если плагину нужны настройки — они оформлены в общем формате через `amadeus.settings.setTab({ title?, controls, footer? })`, без отдельной модалки настроек, без кнопки в сайдбаре ради настроек и без устаревшего `amadeus:open-plugin-settings` (если настройки не нужны — вкладка не регистрируется).
+- [ ] Если плагину нужны настройки — они оформлены во вкладке общего окна через `amadeus.settings.setTab({ title?, render | controls, footer? })`, корректно адаптируются в диапазоне `width: 22..66` (таблицы/колонки на широкой, стек на узкой), без отдельной модалки настроек, без кнопки в сайдбаре ради настроек и без устаревшего `amadeus:open-plugin-settings` (если настройки не нужны — вкладка не регистрируется).
 - [ ] На узкой ширине (`width = 30`) подписи аккуратно сокращаются через `fitText` / `actionButton`, элементы не перекрываются.
 - [ ] Для нового плагина добавлена обложка `640×320` WebP (2:1, ретро-пиксель-арт в стиле референсов из `read_plugin_guide`, главный мотив в центре, без текста) в манифест (`// @amadeus icon ...` или `icon`).
 - [ ] Написан внутренний `AGENTS.md` плагина (`agentsMd`) с описанием устройства, точек интеграции для зависимых плагинов (`requires`) и мотивации пользователя.

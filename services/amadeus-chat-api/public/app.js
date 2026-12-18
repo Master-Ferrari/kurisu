@@ -114,7 +114,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.75';
+import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.76';
 import {
   OFFICIAL_CLIENT_VERSION,
   WEB_VERSION,
@@ -126,7 +126,7 @@ import { createClientsStore } from './modules/clients-store.js?v=1.0.2';
 import { loadNodeLimits } from './modules/limits.js?v=1.0.2';
 import { formatSubagentsBarRuns } from './modules/subagents-modal.js?v=1.0.2';
 import { createClientLogs } from './modules/client-logs.js';
-import { createPluginRuntime } from './modules/plugin-runtime.js?v=settings2';
+import { createPluginRuntime } from './modules/plugin-runtime.js?v=settings3';
 import {
   pluginInstallOverlay,
   requestPluginInstall,
@@ -8798,6 +8798,14 @@ const pluginRuntime = createPluginRuntime({
   draw: () => draw(),
   showNotice: (msg, ms) => showNotice(msg, ms),
   openPluginSettingsTab: (pluginId) => openSettingsModal(`plugin:${pluginId}`),
+  closePluginSettingsTab: (pluginId) => {
+    if (state.modal?.kind === 'footer-settings' && (!pluginId || state.modal.tab === `plugin:${pluginId}`)) {
+      try { state.modal._activePluginSpec?.onClose?.(); } catch {}
+      state.modal._activePluginSpec = null;
+      state.modal = null;
+      draw();
+    }
+  },
   onPluginDeactivated: (pluginId) => {
     for (const pane of panes.values()) {
       const rv = String(pane.rightView || '');

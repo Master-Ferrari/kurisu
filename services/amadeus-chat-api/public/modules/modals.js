@@ -51,7 +51,7 @@ import { buildPromptTemplatesModal } from './prompt-modal.js?v=1.0.6';
 import { splitHelpItems } from './help.js';
 import { isVideoMedia } from './media-clipboard.js?v=1.0.0';
 import { buildClientsModal } from './clients-modal.js?v=1.0.9';
-import { buildSettingsModal } from './settings-modal.js?v=1.0.1';
+import { buildSettingsModal } from './settings-modal.js?v=1.0.2';
 
 /**
  * Shared chat-settings form used BOTH in the `chat-settings` modal overlay ("настройки диалога")
