@@ -1,10 +1,19 @@
-<!doctype html><meta charset="utf-8"><body><canvas id="base" width="800" height="600"></canvas>
-<div id="layer"><canvas data-amadeus-mascot="sprite" id="actor" width="64" height="64" style="position:absolute;left:180px;top:180px"></canvas></div>
-<output id="result">waiting</output>
+<!doctype html><meta charset="utf-8"><body style="margin:0"><canvas data-amadeus-mascot="sprite" id="actor" width="64" height="64" style="position:absolute;left:180px;top:180px"></canvas>
+<output style="position:absolute" id="result">waiting</output>
 <script type="module">
 import mount from './plugin.js';
+import {FrameMono} from '../../services/amadeus-chat-api/public/framemono/index.js';
 window.onerror = msg=>result.textContent=String(msg);
-// Run through a local static server with the plugin in the same directory.
+// Serve the repository root and open /plugins/mascot-scope/test.html.
+const frame=new FrameMono({columns:80,rows:45,cellWidth:10,cellHeight:10}).mount(document.body);
+await frame.styleReady;
+const {canvas:base,layer}=frame;
+let clicks=0;
+frame.render([{id:'pane',type:'pane',x:10,y:10,width:30,height:20,items:[
+  {id:'trigger',type:'button',x:7,y:8,text:'[click]',onActivate:()=>clicks++},
+  {id:'behind',type:'button',x:7,y:11,text:'[behind]',onActivate:()=>clicks+=10},
+  {id:'disabled',type:'button',x:7,y:6,text:'[disabled]',disabled:true,onActivate:()=>clicks+=100}
+]}]);
 
 let row,cleanup;
 const sounds=[];
@@ -23,7 +32,7 @@ const actor=document.getElementById("actor");
 const other=actor.cloneNode();
 other.hidden=true;
 other.id='other';
-layer.prepend(other);
+layer.prepend(other,actor);
 let enabled=true, edge=null, offAt;
 const clock=Date.now();
 let now=clock;
@@ -42,7 +51,7 @@ base.getContext('2d').fillStyle = 'blue';
 base.getContext('2d').fillRect(0,0,800,600);
 actor.getContext('2d').fillStyle = 'red';
 actor.getContext('2d').fillRect(20,20,20,20);
-mount({frame:{canvas:base,layer},state:{sfxEnabled:true},onDraw:fn=>fn([{type:'text',text:'hello',x:19,y:15}]),sidebar:{setRow:f=>row=f},draw(){},onCleanup:f=>cleanup=f});
+mount({frame,state:{sfxEnabled:true},onDraw:fn=>fn([{type:'text',text:'hello',x:19,y:15}]),sidebar:{setRow:f=>row=f},draw(){},onCleanup:f=>cleanup=f});
 const check=(v,m)=>{if(!v)throw Error(m)};
 row().buttons[0].onActivate();
 const overlay=document.body.lastElementChild;
@@ -64,6 +73,7 @@ function diagonal() {
 }
 const baseline=diagonal();
 fire(210);
+check(clicks===1,'one click on pane button at displayed aim');
 check(enabled && !tries && sounds.length===1 && sounds.pop()===.34,'quiet miss without disable');
 tick(performance.now()+15);
 check(diagonal()>baseline && diagonal()<180,'dim miss cross');
@@ -84,13 +94,17 @@ fire(185);
 check(!sounds.length,'no marker before confirmation');
 check(getComputedStyle(actor).visibility==='visible','no ghost during retry');
 await new Promise(resolve=>setTimeout(resolve,130));
+check(clicks===1,'no click through mascot');
 check(!enabled && !actor.isConnected && tries===2,'real disable');
 check(sounds.length===1 && sounds[0]>.68,'hit only');
 check(getComputedStyle(overlay).opacity==='1','visible on hit');
-await new Promise(resolve=>setTimeout(resolve,180));
+await new Promise(resolve=>setTimeout(resolve,320));
 tick(performance.now()+330);
 check(sounds.length===2 && sounds[1]===.72,'bolt after marker');
 check(overlay.isConnected && getComputedStyle(overlay).opacity==='1','visible during fall');
+aim(165);
+fire(165);
+check(clicks===1 && sounds.pop()===.34,'disabled button stays inactive');
 tick(performance.now()+10);
 window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
 tick(performance.now()+500);

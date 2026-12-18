@@ -554,8 +554,6 @@ export default function mount(app) {
       c.fillStyle = shade;
       c.fillRect(-r,-r,r*2,r*2);
       c.save();
-      c.shadowColor = '#ffffff85';
-      c.shadowBlur = 2;
       c.fillStyle = '#050505';
       const w = Math.max(3,r*.022);
       for (let i=0;i<4;i++) {
@@ -627,6 +625,28 @@ export default function mount(app) {
       aimX = clamp(e.clientX/hud.width);
       aimY = clamp(e.clientY/hud.height);
     }
+    // Use the displayed scene coordinates, not the pointerdown position.
+    // Ignore the scope and transparent pixels of a sprite, but never click
+    // through an unrelated overlay or an inactive pane.
+    function buttonAtAim() {
+      const surface=document.elementsFromPoint(x,y).find(el=>
+        !root.contains(el) && !el.matches(selector));
+      const frame=app.frame;
+      if (!surface || !frame.element?.contains(surface) || surface.closest('[inert]')) return;
+      const native=surface.closest('button,[role="button"]');
+      if (native) return native;
+      let view=frame;
+      const host=surface.closest('.fm');
+      while (view && view.element!==host) {
+        view=Array.from(view.nodes.values()).find(node=>node.view?.element.contains(host))?.view;
+      }
+      if (!view?.isSurfaceTarget(surface)) return;
+      const cell=view.cellAt({clientX:x,clientY:y});
+      const item=view.hitAt(cell.x,cell.y);
+      if (!item || item.disabled) return;
+      if (item.menuIndex!==undefined) return view.menu?.children[item.menuIndex];
+      if (item.type==='button' || item.type==='menu') return view.nodes.get(item.id)?.el;
+    }
     function fire(e) {
       e.preventDefault();
       if (e.button === 2 || (e.pointerType==='touch' && !e.isPrimary)) return leave();
@@ -640,6 +660,11 @@ export default function mount(app) {
       if (!displayed) {
         feedback='miss';
         play(miss,.34);
+        const button=buttonAtAim();
+        if (button && !button.matches(':disabled') && !button.closest('[inert],[aria-disabled="true"]')) {
+          button.focus({preventScroll:true});
+          if (button.isConnected) button.click();
+        }
         return;
       }
       const {sprite,box,x:impact}=displayed;
