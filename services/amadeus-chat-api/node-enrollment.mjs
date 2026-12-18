@@ -37,6 +37,14 @@ export function createEnrollment({ db, routes, attach, adminService, access }) {
         return { id, name: access.nameOf(id), expires, paired: !!paired, online: !!routes.get(id)?.link };
       });
   }
+  function counts() {
+    const out = new Map();
+    for (const row of db.prepare("SELECT owner, COUNT(*) AS cnt FROM node_enrollments " +
+      "WHERE revoked IS NULL AND (credential IS NOT NULL OR expires>?) GROUP BY owner").all(Date.now())) {
+      out.set(String(row.owner), Number(row.cnt) || 0);
+    }
+    return out;
+  }
   function revoke(owner, id) {
     const row = db.prepare("UPDATE node_enrollments SET revoked=?, invite=NULL, credential=NULL " +
       "WHERE owner=? AND 'nd'||num=? AND revoked IS NULL RETURNING num").get(Date.now(), owner, id);
@@ -130,7 +138,7 @@ export function createEnrollment({ db, routes, attach, adminService, access }) {
     session.socket.push(Buffer.concat(chunks));
     res.writeHead(204).end();
   }
-  return { http, admin, suspend(owner) {
+  return { http, admin, counts, suspend(owner) {
     access.forgetAccount(owner);
     for (const { id } of list(owner)) routes.get(id)?.socket?.destroy();
   }, revokeOwner(owner) {

@@ -1317,28 +1317,62 @@ function coreDefaultsModal(m) {
   };
 }
 
+function ownerNodeCount(user) {
+  if (Number.isInteger(user?.nodesCount)) return user.nodesCount;
+  const ids = new Set(state.managed.filter(n => n.owner === user.id).map(n => n.id));
+  if (user.id === state.me?.baseOwner) ids.add('nd1');
+  return ids.size;
+}
+
+function formatNodeCount(n) {
+  const v = Math.max(0, Number(n) || 0);
+  const m10 = v % 10;
+  const m100 = v % 100;
+  if (m10 === 1 && m100 !== 11) return `${v} нода`;
+  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return `${v} ноды`;
+  return `${v} нод`;
+}
+
 function nodeOwnersModal(m) {
   const users = state.users.filter(u => u.allowed);
   const w = nodeWindowWidth(56);
-  const h = Math.min(state.rows - 4, Math.max(7, users.length + 6));
+  const h = Math.min(state.rows - 4, Math.max(5, users.length + 4));
+  const items = [
+    { id: 'no-box', type: 'box', x: 0, y: 0, width: w, height: h, title: fitText('выбор владельца', w - 10, true), color: PALETTE.muted },
+    modalCloseBtn('no-close', w),
+  ];
+  if (!users.length) {
+    items.push({ id: 'no-empty', type: 'text', x: 3, y: 2, width: w - 6, color: PALETTE.muted, text: 'нет аккаунтов с доступом' });
+  } else {
+    items.push({
+      id: 'no-users', type: 'scroll', x: 1, y: 2, width: w - 1, height: Math.max(1, h - 4),
+      label: 'аккаунты с доступом', contentRows: users.length,
+      items: users.flatMap((user, y) => {
+        const cnt = ownerNodeCount(user);
+        const cntText = formatNodeCount(cnt);
+        const cntW = textWidth(cntText);
+        const cntX = Math.max(2, w - 4 - cntW);
+        const maxLabelW = Math.max(4, cntX - 5);
+        return [
+          {
+            id: 'no-user-' + user.id, type: 'button', x: 2, y, color: PALETTE.positive,
+            text: '[' + fitText(user.id + (user.username ? ' · ' + user.username : ''), maxLabelW, true) + ']',
+            onActivate: () => nodeAction(m, 'list', { user }),
+          },
+          {
+            id: 'no-cnt-' + user.id, type: 'text', x: cntX, y, width: cntW,
+            text: cntText, color: cnt > 0 ? PALETTE.foreground : PALETTE.muted,
+          },
+        ];
+      }),
+    });
+  }
   return {
     id: 'modal-overlay', type: 'overlay', scrimTopRows: 0,
     x: Math.floor((state.cols - w) / 2), y: Math.floor((state.rows - h) / 2),
-    width: w, height: h, label: 'выбор владельца ноды',
+    width: w, height: h, label: 'выбор владельца',
     onDismiss: () => { state.modal = null; draw(); },
-    items: [
-      { id: 'no-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'ноды', color: PALETTE.muted },
-      modalCloseBtn('no-close', w),
-      { id: 'no-hint', type: 'text', x: 3, y: 2, width: w - 6, color: PALETTE.foreground,
-        text: users.length ? 'выбери аккаунт' : 'нет аккаунтов с доступом' },
-      { id: 'no-users', type: 'scroll', x: 1, y: 4, width: w - 1, height: h - 6,
-        label: 'аккаунты с доступом', contentRows: users.length,
-        items: users.map((user, y) => ({
-          id: 'no-user-' + user.id, type: 'button', x: 2, y, color: PALETTE.positive,
-          text: '[' + fitText(user.id + (user.username ? ' · ' + user.username : ''), w - 8, true) + ']',
-          onActivate: () => nodeAction(m, 'list', { user }),
-        })) },
-    ],
+    items,
   };
 }
 
@@ -1351,6 +1385,8 @@ async function nodeAction(m, action, { id, user = m.user } = {}) {
     });
     if (state.modal !== m) return;
     if (user.id === state.me.baseOwner) result.nodes.push({ id: 'nd1', name: state.me.baseName, online: true, base: true });
+    const target = state.users.find(u => u.id === user.id);
+    if (target) target.nodesCount = result.nodes.length;
     state.modal = { kind: 'nodes', user, parent: m.parent || m, ...result };
     draw();
   } catch (err) {
@@ -1367,16 +1403,27 @@ function nodeModal(m) {
   const offset = m.offset || 0;
   const page = m.nodes.slice(offset, offset + count);
   const lines = m.invitation?.match(new RegExp('.{1,' + inner + '}', 'g')) || [];
-  const h = 7 + (lines.length || page.length || 1);
+  const hasPaging = !m.invitation && (offset > 0 || offset + count < m.nodes.length);
+  const listTop = hasPaging ? 4 : 2;
+  const h = m.invitation ? 7 + (lines.length || 1) : listTop + (page.length || 1) + 2;
+  const refresh = () => nodeAction(m, 'list');
+  const refText = w < 38 ? '[↻]' : '[обновить]';
+  const refX = Math.max(2, w - 8 - textWidth(refText));
+  const titleMaxW = m.invitation ? Math.max(6, w - 10) : Math.max(6, refX - 5);
   const items = [
-    { id: 'nd-box', type: 'box', x: 0, y: 0, width: w, height: h, title: fitText('ноды · ' + m.user.id + (m.user.username ? ' · ' + m.user.username : ''), w - 10, true), color: PALETTE.muted },
+    { id: 'nd-box', type: 'box', x: 0, y: 0, width: w, height: h, title: fitText('ноды · ' + m.user.id + (m.user.username ? ' · ' + m.user.username : ''), titleMaxW, true), color: PALETTE.muted },
+    ...(!m.invitation
+      ? [
+          { id: 'nd-refresh', type: 'button', x: refX, y: 0, text: refText, color: PALETTE.muted, bg: PALETTE.background, label: 'обновить', onActivate: refresh },
+          { id: 'nd-hdr-dot', type: 'text', x: Math.max(5, w - 8), y: 0, width: 3, text: ' · ', color: PALETTE.muted, bg: PALETTE.background },
+        ]
+      : []),
     modalCloseBtn('nd-close', w),
   ];
   const label = (id, y, text, color = PALETTE.muted, width = inner) =>
     items.push({ id, type: 'text', x: 3, y, text, width, color });
   const button = (id, x, y, text, onActivate) =>
     items.push({ id, type: 'button', x, y, text, onActivate, color: PALETTE.muted });
-  const refresh = () => nodeAction(m, 'list');
   if (m.invitation) {
     label('nd-hint', 2, m.nodes[0].id + (inner < 40 ? ' · 15 мин' : ' · одноразовая ссылка на 15 мин'));
     lines.forEach((line, i) => label('nd-link-' + i, 4 + i, line, PALETTE.foreground));
@@ -1389,15 +1436,20 @@ function nodeModal(m) {
         } catch { showNotice('не удалось скопировать ссылку'); }
       } }));
   } else {
-    button('nd-refresh', 3, 2, '[обновить]', refresh);
     if (offset) button('nd-prev', w - 11, 2, '[←]', () => { m.offset = offset - count; draw(); });
     if (offset + count < m.nodes.length) button('nd-next', w - 6, 2, '[→]', () => { m.offset = offset + count; draw(); });
-    if (!page.length) label('nd-empty', 4, 'пока нет нод');
+    if (!page.length) label('nd-empty', listTop, 'пока нет нод');
     page.forEach(({ id, name, online, paired, base }, i) => {
+      const rowY = listTop + i;
       const status = online ? 'в сети' : paired ? 'не в сети' : 'ожидает';
-      label('nd-' + id, 4 + i, (name ? name + ' · ' : '') + id + ' · ' + status, online ? PALETTE.positive : PALETTE.muted, inner - 10);
+      const btnText = m.confirm === id ? '[точно?]' : '[отозвать токен]';
+      const btnW = textWidth(btnText);
+      const btnX = w - 3 - btnW;
+      const labelW = base ? inner : Math.max(4, btnX - 4);
+      const rowText = (name ? name + ' · ' : '') + id + ' · ' + status;
+      label('nd-' + id, rowY, fitText(rowText, labelW, true), online ? PALETTE.positive : PALETTE.muted, labelW);
       if (base) return;
-      button('nd-drop-' + id, w - 13, 4 + i, m.confirm === id ? '[точно?]' : '[отозвать]', () => {
+      button('nd-drop-' + id, btnX, rowY, btnText, () => {
         if (m.confirm === id) return nodeAction(m, 'revoke', { id });
         m.confirm = id;
         draw();
@@ -1405,7 +1457,7 @@ function nodeModal(m) {
     });
     items.push(...modalFooterPair(w, h,
       { id: 'nd-back', text: '[назад]', onActivate: () => { state.modal = m.parent; draw(); } },
-      { id: 'nd-add', text: '[выдать токен]', color: PALETTE.positive, onActivate: () => nodeAction(m, 'issue') }));
+      { id: 'nd-add', text: '[выдать новый токен]', color: PALETTE.positive, onActivate: () => nodeAction(m, 'issue') }));
   }
   return { id: 'modal-overlay', type: 'overlay', scrimTopRows: 0,
     x: Math.floor((state.cols - w) / 2), y: Math.floor((state.rows - h) / 2),

@@ -148,6 +148,7 @@ export function createAdminService({
   baseOwner = null,
   canManageBase = () => true,
   ownsNode = () => false,
+  getNodeCounts = null,
   contactUsername = () => "",
   onUserGranted = null,
   initialAcl = null,
@@ -435,6 +436,7 @@ export function createAdminService({
     const allow = getAllowList();
     const meta = loadMeta();
     const usageMap = collectUsageMap();
+    const nodeCounts = typeof getNodeCounts === "function" ? getNodeCounts() : null;
     const allIds = new Set([...allow, ...usageMap.keys()]);
 
     const users = [];
@@ -463,6 +465,9 @@ export function createAdminService({
           limitsUsage = getLimitsSnapshot(id);
         } catch {}
       }
+      const enrolledNodes =
+        nodeCounts instanceof Map ? nodeCounts.get(id) || 0 : Number(nodeCounts?.[id] || 0);
+      const nodesCount = enrolledNodes + (baseOwner && id === baseOwner ? 1 : 0);
       users.push({
         id,
         username: username || "",
@@ -470,6 +475,7 @@ export function createAdminService({
         allowed,
         admin: rights.admin,
         nodeOwner: ownsNode(id),
+        nodesCount,
         exec: rights.exec,
         codex: id === baseOwner || meta[id]?.codex !== false,
         agy: id === baseOwner || Boolean(meta[id]?.agy),

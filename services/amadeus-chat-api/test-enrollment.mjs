@@ -1124,4 +1124,135 @@ test("interval drop-span attribution, separate AGY Opus pool migration, image/su
   assert.ok(!JSON.stringify(limData).includes(bob));
 });
 
+test("admin node modals: owner picker counts, header refresh, revoke/issue token labels", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "node-counts-"));
+  const admin = "10001", owner = "10002", guest = "10003";
+  const internalKey = "c".repeat(48);
+  const app = createChatApiServer({
+    baseOwner: admin,
+    internalKey,
+    dbPath: path.join(root, "core.db"),
+    adminMetaPath: path.join(root, "meta.json"),
+    enableTelegramPoller: false,
+    openclawConfig: {
+      channels: { telegram: { allowFrom: [admin, owner, guest] } },
+      bindings: [{ agentId: "admin", match: { channel: "telegram", peer: { kind: "direct", id: admin } } }],
+    },
+    vmOpts: { userBase: root },
+    codexEngine: {},
+    agyEngine: {},
+  });
+  app.server.listen(0, "127.0.0.1");
+  await once(app.server, "listening");
+  const baseUrl = "http://127.0.0.1:" + app.server.address().port;
+  t.after(() => {
+    app.shutdown();
+    app.server.closeAllConnections();
+    app.server.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  const apiReq = async (route, body) => {
+    const r = await fetch(baseUrl + route, {
+      method: body ? "POST" : "GET",
+      headers: { "x-amadeus-internal-key": internalKey, "x-amadeus-owner": admin, "content-type": "application/json" },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    assert.equal(r.status, 200);
+    return r.json();
+  };
+
+  // Issue 2 nodes for owner (1 paired, 1 pending), plus 1 expired that must not count
+  const inv1 = await apiReq("/admin/api/nodes", { owner, action: "issue" });
+  const inv2 = await apiReq("/admin/api/nodes", { owner, action: "issue" });
+  const invExpired = await apiReq("/admin/api/nodes", { owner, action: "issue" });
+  app.db.rawDb.exec("UPDATE node_enrollments SET expires=0 WHERE num=4");
+  const pairRes = await fetch(baseUrl + "/app/node/v4/pair", {
+    method: "POST",
+    headers: { "x-amadeus-internal-key": internalKey, "content-type": "application/json" },
+    body: JSON.stringify({ token: new URL(inv1.invitation).hash.slice(1), key: randomBytes(32).toString("base64url") }),
+  });
+  assert.equal(pairRes.status, 200);
+  assert.ok(inv2.invitation && invExpired.invitation);
+
+  const usersResp = await apiReq("/admin/api/users");
+  const byId = Object.fromEntries(usersResp.users.map(u => [u.id, u]));
+  assert.equal(byId[admin].nodesCount, 1);
+  assert.equal(byId[owner].nodesCount, 2);
+  assert.equal(byId[guest].nodesCount, 0);
+
+  // Verify admin UI rendering for node-owners and nodes modals
+  const source = fs.readFileSync(new URL("./public/admin.js", import.meta.url), "utf8");
+  const context = {
+    textWidth, fitText, wrapWords: (v) => [String(v)], CELL_W: 10, CELL_H: 15, FONT_SIZE: 14, DEFAULT_FONT_SIZE: 14, FONT_SIZES: [14, 15, 16],
+    MONO_FONTS: [{}], THEMES: [{ palette: { green: "green", muted: "muted", line: "line", foreground: "fg", background: "bg", dim: "dim", light: "light", amber: "amber" } }],
+    FONT_FAMILY_PREF_KEY: "", FONT_SIZE_PREF_KEY: "", THEME_PREF_KEY: "",
+    FrameMono: class { mount() { return this; } render() {} setMetricsAndGrid() {} getNode() {} },
+    document: { documentElement: { style: { setProperty() {} } }, querySelector() {} },
+    location: { pathname: "/admin" },
+    window: { innerWidth: 1500, innerHeight: 700, addEventListener() {} },
+  };
+  const { state, buildMainItems } = vm.runInNewContext(
+    source.slice(source.indexOf("function loadAdminPref"), source.lastIndexOf("init();")) + "({ state, buildMainItems })",
+    context
+  );
+  Object.assign(state, {
+    cols: 108,
+    rows: 32,
+    authed: true,
+    authChecking: false,
+    me: { admin: true, owner: admin, baseOwner: admin },
+    users: [
+      { id: admin, username: "@boss", allowed: true, nodesCount: 1 },
+      { id: owner, username: "@UtritDark", allowed: true, nodesCount: 2 },
+      { id: guest, username: "@guest", allowed: true, nodesCount: 0 },
+    ],
+    managed: [],
+    tab: null,
+    modal: { kind: "node-owners" },
+  });
+
+  const ownersOverlay = buildMainItems().find(i => i.id === "modal-overlay");
+  assert.equal(ownersOverlay.items.find(i => i.id === "no-box").title, "выбор владельца");
+  assert.ok(!JSON.stringify(ownersOverlay).includes("выбери аккаунт"));
+  const ownersScroll = ownersOverlay.items.find(i => i.id === "no-users");
+  assert.equal(ownersScroll.y, 2);
+  assert.equal(ownersScroll.items.find(i => i.id === "no-cnt-" + admin)?.text, "1 нода");
+  assert.equal(ownersScroll.items.find(i => i.id === "no-cnt-" + owner)?.text, "2 ноды");
+  assert.equal(ownersScroll.items.find(i => i.id === "no-cnt-" + guest)?.text, "0 нод");
+  for (const id of [admin, owner, guest]) {
+    const btn = ownersScroll.items.find(i => i.id === "no-user-" + id);
+    const cnt = ownersScroll.items.find(i => i.id === "no-cnt-" + id);
+    assert.ok(btn.x + textWidth(btn.text) < cnt.x, `overlap for ${id}`);
+  }
+
+  // Node modal: [обновить] in top border left of [×], [отозвать токен], [выдать новый токен]
+  state.modal = {
+    kind: "nodes",
+    user: { id: owner, username: "@UtritDark" },
+    parent: { kind: "node-owners" },
+    nodes: [{ id: "nd2", name: "utr", online: true, paired: true }],
+  };
+  const nodeOverlay = buildMainItems().find(i => i.id === "modal-overlay");
+  const refBtn = nodeOverlay.items.find(i => i.id === "nd-refresh");
+  const hdrDot = nodeOverlay.items.find(i => i.id === "nd-hdr-dot");
+  const closeBtn = nodeOverlay.items.find(i => i.id === "nd-close");
+  assert.equal(refBtn.y, 0);
+  assert.equal(refBtn.text, "[обновить]");
+  assert.equal(refBtn.x + textWidth(refBtn.text), hdrDot.x);
+  assert.equal(hdrDot.x + textWidth(hdrDot.text), closeBtn.x);
+  const dropBtn = nodeOverlay.items.find(i => i.id === "nd-drop-nd2");
+  assert.equal(dropBtn.text, "[отозвать токен]");
+  assert.ok(dropBtn.x + textWidth(dropBtn.text) <= nodeOverlay.width - 3);
+  const rowLbl = nodeOverlay.items.find(i => i.id === "nd-nd2");
+  assert.ok(rowLbl.x + rowLbl.width < dropBtn.x);
+  assert.equal(nodeOverlay.items.find(i => i.id === "nd-add").text, "[выдать новый токен]");
+
+  // Clicking revoke once switches to [точно?]
+  dropBtn.onActivate();
+  const confirmOverlay = buildMainItems().find(i => i.id === "modal-overlay");
+  assert.equal(confirmOverlay.items.find(i => i.id === "nd-drop-nd2").text, "[точно?]");
+});
+
+
 

@@ -203,6 +203,7 @@ export function createChatApiServer({
     baseOwner,
     canManageBase: actor => !baseOwner || nodes.access.canManage(actor, "nd1"),
     ownsNode: actor => nodes.access.owns(actor),
+    getNodeCounts: () => nodes.enrollment?.counts?.() || new Map(),
     contactUsername: id => db.getTgUser(id)?.username,
     onUserGranted: (id, opts) => nodes?.access?.applyDefaultsForUser?.(id, opts),
     initialAcl: initialAcl || openclawConfig,
