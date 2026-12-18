@@ -68,7 +68,18 @@ const aim=x=>{
   check(Math.abs(b.left+b.width/2-innerWidth/2)<1 && Math.abs(b.top+b.height/2-innerHeight/2)<1,'fixed center');
 };
 const fire=x=>overlay.dispatchEvent(new PointerEvent('pointerdown',{clientX:x,clientY:x,button:0}));
+const random=Math.random;
+Math.random=()=>.75;
 aim(185);
+tick(performance.now()+850);
+check(!edge,'stays on upper half of random range');
+aim(55);
+Math.random=()=>.25;
+aim(185);
+tick(performance.now()+850);
+check(edge?.[0]===42 && edge[1]>180,'runs away on lower half');
+edge=null;
+Math.random=random;
 check(!sounds.length,'silent entry');
 const hud=overlay.lastElementChild;
 function diagonal() {
@@ -173,6 +184,15 @@ if (gpu) gpu.readPixels(center-35,center-20,80,40,gpu.RGBA,gpu.UNSIGNED_BYTE,pat
 else patch.set(lens.getContext('2d').getImageData(center-35,center-20,80,40).data);
 check(patch.some((v,i)=>i%4===1 && v<140),'visible text over green modal');
 await new Promise(resolve=>setTimeout(resolve,280));
+// Four previous shots plus the shot on the modal input exhaust the magazine.
+const oldCount=sounds.length;
+aimAt(188,144);
+const reloadClick=new PointerEvent('pointerdown',{button:0,cancelable:true});
+second.dispatchEvent(reloadClick);
+check(!reloadClick.defaultPrevented && sounds.length===oldCount+1 && sounds.at(-1)===.84,'reload only');
+second.dispatchEvent(new PointerEvent('pointerdown',{button:0}));
+check(sounds.length===oldCount+1 && document.activeElement===field,'blocked while loading');
+tick(performance.now()+1900);
 const bodyField=modal.nodes.get('body').el;
 aimAt(188,144);
 second.dispatchEvent(new PointerEvent('pointerdown',{button:0}));
