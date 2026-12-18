@@ -31,7 +31,7 @@ const WIDGET_GUIDE_MD = `# Интерактивные веб-сниппеты в
 <style>
   .controls { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }
   label { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
-  canvas { width: 100%; height: 180px; display: block; border: 1px solid var(--line); }
+  canvas { width: 100%; height: 180px; display: block; border: var(--border); border-radius: var(--radius); }
 </style>
 <div class="controls">
   <label>частота <input id="freq" type="range" min="1" max="8" step="0.1" value="2"><span id="fv">2.0</span></label>
@@ -67,12 +67,49 @@ const WIDGET_GUIDE_MD = `# Интерактивные веб-сниппеты в
 ## Правила и возможности
 - В заголовке блока можно указать короткое название и опциональную начальную высоту: \`\`\`widget Синусоида height=260\`.
 - Сниппет запускается в изолированном \`<iframe sandbox="allow-scripts">\` **без сети и без CDN** (строгий CSP) — пиши самодостаточный vanilla HTML/CSS/SVG/Canvas/JS.
-- Доступны CSS-переменные текущей темы Amadeus: \`--bg\`, \`--surface\`, \`--fg\`, \`--muted\`, \`--dim\`, \`--line\`, \`--accent\`, \`--green\`, \`--amber\`, \`--red\`, \`--code\`.
+- Доступны CSS-переменные текущей темы и геометрии рамок \`╭─╯\` Amadeus:
+  - цвета: \`--bg\`, \`--surface\`, \`--fg\`, \`--muted\`, \`--dim\`, \`--line\`, \`--accent\`, \`--green\`, \`--amber\`, \`--red\`, \`--code\`;
+  - рамки и фаски (1:1 с канвас-рамками FrameMono): \`--border-width\`, \`--radius\`, \`--border\` (\`var(--border-width) solid var(--line)\`), \`--cell-w\`, \`--cell-h\`, \`--font-size\`, \`--font-mono\`.
 - Доступен объект \`window.amadeusSnippet\`:
   - \`.theme\` — текущие цвета палитры Amadeus;
+  - \`.frame\` — живые метрики рамок FrameMono (\`{ borderWidth, radius, cellWidth, cellHeight, fontSize, boxGap }\`);
   - \`.initialState\` / \`.saveState(obj)\` — сохранение состояния ползунков при перерисовках и разворачивании;
   - \`.resize()\` — принудительный пересчёт высоты (обычно работает автоматически через ResizeObserver).
 - Делай виджеты компактными (оптимально 160–420 px по высоте), адаптивными по ширине (\`width: 100%\`) и без внешнего скролла.`;
+
+export function computeFrameMetrics(frame = {}) {
+  const cw = Number.isFinite(Number(frame?.cellWidth)) && Number(frame.cellWidth) > 2 ? Number(frame.cellWidth) : 9;
+  const ch = Number.isFinite(Number(frame?.cellHeight)) && Number(frame.cellHeight) > 4 ? Number(frame.cellHeight) : 18;
+  const fontSize = Number.isFinite(Number(frame?.fontSize)) && Number(frame.fontSize) >= 8 ? Number(frame.fontSize) : 13;
+  const boxGap = Math.max(0, Math.min(4, Number(frame?.boxGap ?? 0) || 0));
+
+  // Match FrameMono drawBoxGlyph stroke width and corner arc radius (╭─╮╰─╯) pixel-for-pixel.
+  const borderWidth = Math.max(1, Math.round(cw / 8.5));
+  const half = borderWidth % 2 === 1 ? 0.5 : 0;
+  const frac = boxGap / 4;
+  const gx = boxGap > 0 ? Math.min(cw * 0.24, Math.max(0.35 * boxGap, cw * 0.16 * frac)) : 0;
+  const gy = boxGap > 0 ? Math.min(ch * 0.24, Math.max(0.5 * boxGap, ch * 0.16 * frac)) : 0;
+  const cx = Math.floor(cw / 2) + half;
+  const cy = Math.floor(ch / 2) + half;
+  const rawRadius = Math.max(1, Math.min(cw - gx - cx, cx - gx, ch - gy - cy, cy - gy));
+  const radius = Math.round(rawRadius * 100) / 100;
+
+  return {
+    cellWidth: cw,
+    cellHeight: ch,
+    fontSize,
+    boxGap,
+    borderWidth,
+    radius,
+  };
+}
+
+function sanitizeFontFamily(raw) {
+  const fallback = "ui-monospace, 'IBM Plex Mono', 'PT Mono', Menlo, Consolas, monospace";
+  const s = String(raw || '').trim();
+  if (!s || s.length > 200 || /[;{}<>\\]/.test(s)) return fallback;
+  return s;
+}
 
 export function hashSnippet(str) {
   const s = String(str || '');
@@ -157,7 +194,7 @@ function extractPartsFromRawHtml(rawCode) {
   return { headExtra, bodyHtml };
 }
 
-export function buildSnippetDocument(rawCode, { token = '', palette = {}, initialState = null } = {}) {
+export function buildSnippetDocument(rawCode, { token = '', palette = {}, frame = {}, initialState = null } = {}) {
   const theme = {
     bg: sanitizeColor(palette.background, '#130e20'),
     surface: sanitizeColor(palette.surface || palette.background, '#1a132c'),
@@ -171,11 +208,14 @@ export function buildSnippetDocument(rawCode, { token = '', palette = {}, initia
     red: sanitizeColor(palette.negative, '#ff6b98'),
     code: sanitizeColor(palette.codeInk || palette.foreground, '#d7f3ff'),
   };
+  const metrics = computeFrameMetrics(frame);
+  const fontFamilyCss = sanitizeFontFamily(frame?.fontFamily);
 
   const { headExtra, bodyHtml } = extractPartsFromRawHtml(rawCode);
   const bootstrapPayload = escapeInlineJson({
     token: String(token || ''),
     theme,
+    frame: metrics,
     initialState: initialState === undefined ? null : initialState,
   });
 
@@ -198,6 +238,13 @@ export function buildSnippetDocument(rawCode, { token = '', palette = {}, initia
   --amber: ${theme.amber};
   --red: ${theme.red};
   --code: ${theme.code};
+  --border-width: ${metrics.borderWidth}px;
+  --radius: ${metrics.radius}px;
+  --border: var(--border-width) solid var(--line);
+  --cell-w: ${metrics.cellWidth}px;
+  --cell-h: ${metrics.cellHeight}px;
+  --font-size: ${metrics.fontSize}px;
+  --font-mono: ${fontFamilyCss};
   color-scheme: dark light;
 }
 *, *::before, *::after { box-sizing: border-box; }
@@ -206,7 +253,7 @@ html, body {
   padding: 0;
   background: var(--bg);
   color: var(--fg);
-  font: 13px/1.45 ui-monospace, 'IBM Plex Mono', 'PT Mono', Menlo, Consolas, monospace;
+  font: var(--font-size)/1.45 var(--font-mono);
   overflow-x: hidden;
 }
 #__amadeus_root {
@@ -218,8 +265,8 @@ button, select, input[type="text"], input[type="number"] {
   font: inherit;
   color: var(--fg);
   background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 4px;
+  border: var(--border);
+  border-radius: var(--radius);
   padding: 4px 8px;
 }
 button {
@@ -236,11 +283,20 @@ input[type="range"] {
 canvas, svg {
   max-width: 100%;
 }
+canvas {
+  border-radius: var(--radius);
+}
+.box, .card, .panel {
+  border: var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
 #__amadeus_err {
   display: none;
   margin-top: 8px;
   padding: 6px 8px;
-  border: 1px solid var(--red);
+  border: var(--border-width) solid var(--red);
+  border-radius: var(--radius);
   color: var(--red);
   font-size: 12px;
   white-space: pre-wrap;
@@ -294,6 +350,7 @@ canvas, svg {
   });
   window.amadeusSnippet = Object.freeze({
     theme: Object.freeze(cfg.theme),
+    frame: Object.freeze(cfg.frame),
     initialState: cfg.initialState,
     resize: sendResize,
     saveState: function (nextState) {
@@ -358,6 +415,11 @@ export default function mountWebSnippets(amadeus) {
   const paletteSignature = (p) =>
     `${p.background || ''}|${p.surface || ''}|${p.foreground || ''}|${p.muted || ''}|${p.dim || ''}|${p.line || ''}|${p.light || ''}|${p.green || ''}|${p.amber || ''}|${p.negative || ''}`;
 
+  const frameSignature = () => {
+    const f = amadeus.frame || {};
+    return `${f.cellWidth || ''}|${f.cellHeight || ''}|${f.fontSize || ''}|${f.boxGap ?? ''}|${f.fontFamily || ''}`;
+  };
+
   function ensureToken(key, hash) {
     const existing = keyToToken.get(key);
     if (existing && existing.hash === hash) return existing.token;
@@ -373,10 +435,10 @@ export default function mountWebSnippets(amadeus) {
     const stateEntry = savedStates.get(key);
     const initialState = stateEntry && stateEntry.hash === hash ? stateEntry.state : null;
     const reloadNum = reloadKeys.get(key) || 0;
-    const cacheKey = `${hash}|${reloadNum}|${paletteSignature(palette)}`;
+    const cacheKey = `${hash}|${reloadNum}|${paletteSignature(palette)}|${frameSignature()}`;
     const cached = docCache.get(key);
     if (cached && cached.cacheKey === cacheKey) return cached.srcdoc;
-    const srcdoc = buildSnippetDocument(content, { token, palette, initialState });
+    const srcdoc = buildSnippetDocument(content, { token, palette, frame: amadeus.frame || {}, initialState });
     if (docCache.size > 160) {
       const oldest = docCache.keys().next().value;
       docCache.delete(oldest);
@@ -838,8 +900,10 @@ export default function mountWebSnippets(amadeus) {
               'Полный шаблон и гайд по интерактивным веб-сниппетам в чате Amadeus. ' +
               'Чтобы встроить мини-вьюпорт прямо в ответ, используй fenced-блок ```widget Заголовок [height=260] ' +
               '(алиасы: snippet, amadeus-snippet, html-snippet) с самодостаточным vanilla HTML/CSS/SVG/Canvas/JS без внешних CDN и сети (строгий CSP, sandbox="allow-scripts"). ' +
-              'Под текущую тему Amadeus уже проброшены CSS-переменные в :root (--bg, --surface, --fg, --muted, --dim, --line, --accent, --green, --amber, --red, --code) ' +
-              'и JS-объект window.amadeusSnippet ({ theme, initialState, saveState(obj), resize() }) для Canvas/SVG и сохранения состояния контролов.',
+              'Под текущую тему и канвас-рамки ╭─╯ Amadeus уже проброшены CSS-переменные в :root: ' +
+              'цвета (--bg, --surface, --fg, --muted, --dim, --line, --accent, --green, --amber, --red, --code) ' +
+              'и точная геометрия рамок (--border-width, --radius, --border, --cell-w, --cell-h, --font-size, --font-mono; для контейнеров есть классы .box/.card/.panel), ' +
+              'а также JS-объект window.amadeusSnippet ({ theme, frame: { borderWidth, radius, cellWidth, cellHeight, fontSize, boxGap }, initialState, saveState(obj), resize() }).',
             inputSchema: {
               type: 'object',
               properties: {},

@@ -250,11 +250,19 @@ test("web-snippets plugin manifest, document hardening, and runtime lifecycle wo
     explicitHeightPx: 720,
   });
 
+  const metricsDefault = pluginMod.computeFrameMetrics({ cellWidth: 9, cellHeight: 18, fontSize: 14, boxGap: 0 });
+  assert.equal(metricsDefault.borderWidth, 1);
+  assert.equal(metricsDefault.radius, 4.5);
+  const metricsLarge = pluginMod.computeFrameMetrics({ cellWidth: 14, cellHeight: 26, fontSize: 22, boxGap: 2 });
+  assert.equal(metricsLarge.borderWidth, 2);
+  assert.ok(metricsLarge.radius > 4 && metricsLarge.radius < 7);
+
   const doc = pluginMod.buildSnippetDocument(
     '<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src *"><base href="https://evil.example"><link rel="stylesheet" href="https://evil.example/a.css"><style>.x{color:var(--accent)}</style></head><body><iframe src="https://evil.example"></iframe><canvas id="c"></canvas></body></html>',
     {
       token: "tok123",
       palette: { background: "#130e20", foreground: "#e8e0f5", light: "#7ee6ff" },
+      frame: { cellWidth: 9, cellHeight: 18, fontSize: 14, boxGap: 0 },
       initialState: { note: "</script><script>alert(1)</script>" },
     }
   );
@@ -263,6 +271,9 @@ test("web-snippets plugin manifest, document hardening, and runtime lifecycle wo
   assert.equal(doc.includes("evil.example"), false, "must strip meta/base/link/iframe tags");
   assert.equal(doc.includes("</script><script>alert(1)"), false, "must escape </script> in initialState JSON");
   assert.ok(doc.includes("--accent: #7ee6ff;"), "must inject Amadeus theme palette variables");
+  assert.ok(doc.includes("--border-width: 1px;"), "must inject exact FrameMono border width");
+  assert.ok(doc.includes("--radius: 4.5px;"), "must inject exact FrameMono corner radius");
+  assert.ok(doc.includes("--border: var(--border-width) solid var(--line);"), "must inject shorthand --border");
   assert.ok(doc.includes('<canvas id="c"></canvas>'), "must preserve widget body markup");
 
   // Exercise plugin registration via createPluginRuntime + messages.js cache invalidation.
