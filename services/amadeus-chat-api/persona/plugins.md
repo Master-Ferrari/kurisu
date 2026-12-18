@@ -18,8 +18,9 @@
    Не угадывай ID элементов, координаты и структуру панелей наугад — проверяй нужный модуль напрямую.
 3. **Нарисуй обложку (thumbnail) для манифеста** (по умолчанию для каждого нового плагина, см. 1.5): `640×320` WebP (2:1) в стиле двух референсов из `read_plugin_guide` через imagegen (или программно, если его нет) и пропиши `// @amadeus icon data:image/webp;base64,...`.
 4. **Напиши внутренний `AGENTS.md` плагина (`agentsMd`)** — это обязательная часть стандарта (см. 1.6): объясни устройство плагина, точки интеграции для зависимых плагинов (`// @amadeus requires ...`) и мотивацию пользователя, для которого он создаётся. Если делаешь «плагин для плагина» (с зависимостью `requires`), сначала прочитай `AGENTS.md` родительского плагина через `list_plugins({ id, includeCode: false })`.
-5. **Установи плагин для локальной проверки** через `install_local_plugin({ id, name, description, code, agentsMd })` или `apply_plugin` — черновик сохранится на сервере для текущего пользователя и станет виден в `list_plugins({ mine: true })`.
-6. **Публикуй на общую площадку** (`publish_plugin`) **только по прямой просьбе пользователя**.
+5. **Если плагину нужны настройки — делай их в общем формате через `amadeus.settings.setTab`** (см. 7.4): используй декларативный список `controls` (`heading`, `divider`, `text`, `toggle`, `stepper`, `select`, `input`, `textarea`, `button`) и `footer`. Не делай отдельную модалку настроек, кнопку в сайдбаре ради открытия настроек и не подписывайся на устаревшее событие `amadeus:open-plugin-settings` (сервер отклоняет новые и обновлённые плагины с этим слушателем). Если плагину настройки не нужны — просто не вызывай `amadeus.settings.setTab`.
+6. **Установи плагин для локальной проверки** через `install_local_plugin({ id, name, description, code, agentsMd })` или `apply_plugin` — черновик сохранится на сервере для текущего пользователя и станет виден в `list_plugins({ mine: true })`.
+7. **Публикуй на общую площадку** (`publish_plugin`) **только по прямой просьбе пользователя**.
 
 ### Команды MCP-сервера `plugins`
 
@@ -521,25 +522,43 @@ function openWindowInPane(pane = amadeus.state) {
 
 Повторяй архитектуру `console-screen-<paneId>` в `app.js`: для панелей с открытым `url` пушь в корневой `items` элемент `type: 'iframe'` с `hidden: !visibleRect` и `inactive: Boolean(visibleRect?.inactive)`, чтобы при переключении вкладки или сворачивании сайдбара страница не перезагружалась, а клик по неактивному сплит-окну пробуждал его. Блокируй опасные схемы (`javascript:`, `data:`, `file:`), разрешая только `http://` и `https://`.
 
-### 7.4. Вкладка настроек плагина (`amadeus.settings`)
+### 7.4. Единый формат настроек плагина (`amadeus.settings`)
 
-Вместо собственной модалки и события `amadeus:open-plugin-settings` регистрируй вкладку прямо в общем окне `(настройки)` (в футере и в меню плагина в разделе «плагины»). Вкладка автоматически отображается и в узком виде (вкладки сверху над модалкой), и в широком (боковой список разделов как в вики FrameMono), и снимается при выключении плагина.
+**Обязательное правило:** если плагину вообще нужны настройки, они **должны** жить во вкладке общего окна `(настройки)` через `amadeus.settings.setTab(...)`. Если настройки плагину не нужны — не регистрируй пустую вкладку.
 
-- `amadeus.settings.setTab(specOrFn)` — зарегистрировать или обновить вкладку плагина (возвращает функцию снятия):
-  - **Обычный UI-плагин** может передать функцию `render({ width, height, palette, modal, close, draw, openTab })` или объект `{ title?, render | controls, footer?, onOpen?, onClose? }`. `render` возвращает массив примитивов `FrameMono` (в локальных координатах области прокрутки `0..width-1`) либо `{ items, contentRows?, footer? }` (либо `{ controls, footer? }`).
-  - **Изолированный плагин (`// @amadeus isolated`)** передаёт декларативный объект `{ title?, controls: [...], footer?: [...], onOpen?, onClose? }`: поддерживаются типы `heading`, `divider`, `text` (`tone`), `toggle` (`value`, `onLabel`, `offLabel`, `onChange`), `stepper` (`value`, `min`, `max`, `step`, `onChange`), `select` (`value`, `options`, `onChange`), `input` (`value`, `placeholder`, `width`, `onInput`, `onSubmit`), `button` (`text`, `label`, `intent`, `onActivate`). Кнопки `footer` выводятся на нижней границе модалки.
+- **Запрещено** для новых и обновляемых плагинов:
+  - подписываться на устаревшее событие `amadeus:open-plugin-settings` (сервер автоматически отклонит сохранение черновика и публикацию);
+  - городить собственную отдельную модалку настроек (`type: 'overlay'`) или вешать отдельную кнопку в сайдбаре исключительно для открытия настроек.
+- **Предпочтительный (общий) формат** — декларативный объект `{ title?, controls, footer?, onOpen?, onClose? }`. Он сам рисует аккуратную адаптивную форму в едином стиле Amadeus (и в узком виде со вкладками сверху, и в широком виде как в вики FrameMono), работает одинаково в обычных и `// @amadeus isolated` плагинах и автоматически снимается при отключении плагина:
+  - `heading`: `{ type: 'heading', text, tone? }` — заголовок секции;
+  - `divider`: `{ type: 'divider' }` — горизонтальный разделитель;
+  - `text`: `{ type: 'text', text, tone? }` — многострочная подпись или статус (`foreground | muted | dim | amber | green | negative`);
+  - `toggle`: `{ type: 'toggle', id, label, value, onLabel?, offLabel?, hint?, disabled?, onChange(bool) }` — переключатель `(вкл)` / `(выкл)`;
+  - `stepper`: `{ type: 'stepper', id, label, value, min?, max?, step?, suffix?, hint?, disabled?, onChange(num) }` — числовой выбор `(-) 15 сек (+)`;
+  - `select`: `{ type: 'select', id, label, value, options: [{ value, label }], hint?, disabled?, onChange(val) }` — выпадающий список;
+  - `input`: `{ type: 'input', id, label, value, placeholder?, width?, hint?, disabled?, onInput(str), onSubmit(str) }` — однострочное поле;
+  - `textarea`: `{ type: 'textarea', id, label, value, placeholder?, rows?, width?, hint?, disabled?, onInput(str), onSubmit(str) }` — многострочное поле (`rows`: `2..8`);
+  - `button`: `{ type: 'button', id, label?, text, intent?, hint?, disabled?, onActivate() }` — действие внутри формы;
+  - `footer`: `[{ id?, text, label?, intent?, disabled?, onActivate() }]` — кнопки на нижней границе модалки (например `[сбросить]` и `[сохранить]`).
+- **Кастомный `render` (только крайний случай):** обычный UI-плагин может передать функцию `render({ width, height, palette, modal, close, draw, openTab })` вместо `controls` **только** если декларативный формат действительно не может выразить нужный контрол (например, живой перехват хоткея или превью на `<canvas>`).
 - `amadeus.settings.clearTab()` — убрать вкладку настроек.
 - `amadeus.settings.open()` — открыть общее окно настроек сразу на вкладке этого плагина.
 
 ```js
-// Декларативные настройки (работают и в обычном, и в // @amadeus isolated плагине):
-let enabled = true;
+// Общий декларативный формат (работает и в обычном, и в // @amadeus isolated плагине):
+let cfg = { enabled: true, interval: 15, mode: 'auto', note: '' };
 function syncSettings() {
   amadeus.settings.setTab({
     title: 'мой плагин',
     controls: [
-      { type: 'toggle', id: 'on', label: 'режим', value: enabled, onChange(v) { enabled = v; syncSettings(); } },
-      { type: 'text', text: 'настройки сохраняются локально', tone: 'muted' },
+      { type: 'heading', text: 'основное' },
+      { type: 'toggle', id: 'enabled', label: 'автозапуск', value: cfg.enabled, onChange(v) { cfg.enabled = v; syncSettings(); } },
+      { type: 'stepper', id: 'interval', label: 'интервал', value: cfg.interval, min: 5, max: 60, step: 5, suffix: 'сек', onChange(v) { cfg.interval = v; syncSettings(); } },
+      { type: 'select', id: 'mode', label: 'режим', value: cfg.mode, options: [{ value: 'auto', label: 'авто' }, { value: 'manual', label: 'вручную' }], onChange(v) { cfg.mode = v; syncSettings(); } },
+      { type: 'input', id: 'note', label: 'подпись', value: cfg.note, placeholder: 'необязательно', hint: 'сохраняется локально на устройстве', onInput(v) { cfg.note = v; } },
+    ],
+    footer: [
+      { id: 'save', text: 'сохранить', intent: 'success', onActivate() { amadeus.showNotice('сохранено'); } },
     ],
   });
 }
@@ -561,6 +580,7 @@ syncSettings();
 - [ ] Изучена веб-справка `public/framemono-guide.html` выше, и интерфейс следует её принципам: единый `background`, цвета из живого `amadeus.PALETTE` внутри `onDraw`, наследование цвета кнопок, скруглённые рамки, ползунок в правой границе, строчный регистр с сохранением имён собственных.
 - [ ] Нет HTML-кнопок `<button>`, `<dialog>` и плавающих DOM-оверлеев на `document.body` — всё построено на примитивах `FrameMono`.
 - [ ] Если нужен новый вид окна или кнопки в сайдбаре — используй стандартный `amadeus.sidebar.setRow(...)` (а для окна — полноценный тайловый вид `pane.rightView = 'plugin:<id>'` с поддержкой сплита, `pane-back`/`pane-forward`/`pane-close`, `paneItem.locked`).
+- [ ] Если плагину нужны настройки — они оформлены в общем формате через `amadeus.settings.setTab({ title?, controls, footer? })`, без отдельной модалки настроек, без кнопки в сайдбаре ради настроек и без устаревшего `amadeus:open-plugin-settings` (если настройки не нужны — вкладка не регистрируется).
 - [ ] На узкой ширине (`width = 30`) подписи аккуратно сокращаются через `fitText` / `actionButton`, элементы не перекрываются.
 - [ ] Для нового плагина добавлена обложка `640×320` WebP (2:1, ретро-пиксель-арт в стиле референсов из `read_plugin_guide`, главный мотив в центре, без текста) в манифест (`// @amadeus icon ...` или `icon`).
 - [ ] Написан внутренний `AGENTS.md` плагина (`agentsMd`) с описанием устройства, точек интеграции для зависимых плагинов (`requires`) и мотивации пользователя.

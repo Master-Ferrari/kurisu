@@ -27,6 +27,24 @@ export function renderPluginSettingsControls(controls, { width, palette = PALETT
   const items = [];
   let y = 1;
 
+  const pushHint = (cid, hint) => {
+    const hText = typeof hint === 'string' ? hint.trim() : '';
+    if (!hText) return;
+    const hLines = wrapWords(hText, innerW);
+    for (let li = 0; li < hLines.length; li++) {
+      items.push({
+        id: `ps-hint-${cid}-${li}`,
+        type: 'text',
+        x: x0,
+        y: y++,
+        width: innerW,
+        text: hLines[li],
+        color: palette.dim,
+        marquee: false,
+      });
+    }
+  };
+
   for (let i = 0; i < list.length; i++) {
     const c = list[i];
     if (!c || typeof c !== 'object') continue;
@@ -114,6 +132,7 @@ export function renderPluginSettingsControls(controls, { width, palette = PALETT
           draw?.();
         },
       });
+      pushHint(cid, c.hint);
       y++;
       continue;
     }
@@ -124,7 +143,8 @@ export function renderPluginSettingsControls(controls, { width, palette = PALETT
       const min = Number.isFinite(Number(c.min)) ? Number(c.min) : -Infinity;
       const max = Number.isFinite(Number(c.max)) ? Number(c.max) : Infinity;
       const val = Number.isFinite(Number(c.value)) ? Number(c.value) : 0;
-      const valStr = String(val);
+      const suffix = typeof c.suffix === 'string' && c.suffix.trim() ? ` ${c.suffix.trim()}` : '';
+      const valStr = `${val}${suffix}`;
       const valW = Math.max(1, textWidth(valStr));
       items.push({
         id: `ps-st-lbl-${cid}`,
@@ -176,7 +196,9 @@ export function renderPluginSettingsControls(controls, { width, palette = PALETT
           },
         }
       );
-      y += 2;
+      y++;
+      pushHint(cid, c.hint);
+      y++;
       continue;
     }
 
@@ -221,6 +243,7 @@ export function renderPluginSettingsControls(controls, { width, palette = PALETT
           },
         })),
       });
+      pushHint(cid, c.hint);
       y++;
       continue;
     }
@@ -254,6 +277,46 @@ export function renderPluginSettingsControls(controls, { width, palette = PALETT
         onInput: (val) => c.onInput?.(val),
         onSubmit: (val) => c.onSubmit?.(val),
       });
+      pushHint(cid, c.hint);
+      y++;
+      continue;
+    }
+
+    if (type === 'textarea') {
+      const label = String(c.label || cid);
+      const rows = Math.max(2, Math.min(8, Math.floor(Number(c.rows ?? c.height ?? 3)) || 3));
+      const areaW = Number.isFinite(Number(c.width))
+        ? Math.max(10, Math.min(innerW, Math.floor(Number(c.width))))
+        : innerW;
+      items.push({
+        id: `ps-ta-lbl-${cid}`,
+        type: 'text',
+        x: x0,
+        y: y++,
+        width: innerW,
+        text: fitText(label, innerW, true),
+        color: palette.dim,
+        marquee: false,
+      });
+      items.push({
+        id: `ps-ta-${cid}`,
+        type: 'textarea',
+        x: x0,
+        y,
+        width: areaW,
+        height: rows,
+        label,
+        placeholder: String(c.placeholder || ''),
+        value: String(c.value ?? ''),
+        disabled: Boolean(c.disabled),
+        nativeText: true,
+        noUnderline: true,
+        enterNewline: true,
+        onInput: (val) => c.onInput?.(val),
+        onSubmit: (val) => c.onSubmit?.(val),
+      });
+      y += rows;
+      pushHint(cid, c.hint);
       y++;
       continue;
     }
@@ -286,6 +349,7 @@ export function renderPluginSettingsControls(controls, { width, palette = PALETT
           draw?.();
         },
       });
+      pushHint(cid, c.hint);
       y++;
     }
   }

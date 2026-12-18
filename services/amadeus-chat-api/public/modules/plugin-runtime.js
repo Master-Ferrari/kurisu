@@ -2,7 +2,7 @@
 // Each device stores its own installed JS modules in IndexedDB (with localStorage fallback)
 // and runs them directly via native ES module dynamic import().
 
-import { runIsolated } from './plugin-isolated.js?v=settings1';
+import { runIsolated } from './plugin-isolated.js?v=settings2';
 import { attachPluginSidebarRows } from './sidebar-navigation.js';
 import { createPluginMcp } from './plugin-mcp.js?v=2.6.0-native1';
 import { pluginServices } from './plugin-services.js?v=noaccess1';

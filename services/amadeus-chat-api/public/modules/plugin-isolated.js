@@ -117,6 +117,10 @@ function bootstrap() {
         ...(c.max !== undefined ? { max: Number(c.max) } : {}),
         ...(c.step !== undefined ? { step: Number(c.step) } : {}),
         ...(c.width !== undefined ? { width: Number(c.width) } : {}),
+        ...(c.rows !== undefined ? { rows: Number(c.rows) } : {}),
+        ...(c.height !== undefined ? { height: Number(c.height) } : {}),
+        ...(c.suffix !== undefined ? { suffix: String(c.suffix) } : {}),
+        ...(c.hint !== undefined ? { hint: String(c.hint) } : {}),
         ...(c.onLabel !== undefined ? { onLabel: String(c.onLabel) } : {}),
         ...(c.offLabel !== undefined ? { offLabel: String(c.offLabel) } : {}),
         ...(Array.isArray(c.options)

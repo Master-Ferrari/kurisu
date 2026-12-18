@@ -441,3 +441,66 @@ test('runIsolated bridges amadeus.settings RPC and control callbacks cleanly', a
     globalThis.Worker = prevWorker;
   }
 });
+
+test('renderPluginSettingsControls supports textarea, stepper suffix, and per-control hint', async (t) => {
+  installAppResolveHook(t);
+  const { renderPluginSettingsControls } = await import('./public/modules/settings-modal.js');
+
+  let typed = '';
+  const built = renderPluginSettingsControls(
+    [
+      { type: 'stepper', id: 'delay', label: 'задержка', value: 15, min: 5, max: 60, step: 5, suffix: 'сек', hint: 'интервал проверки' },
+      { type: 'textarea', id: 'prompt', label: 'шаблон', value: 'привет', rows: 4, hint: 'можно несколько строк', onInput: (v) => { typed = v; } },
+    ],
+    { width: 48 }
+  );
+
+  const valItem = built.items.find((i) => i.id === 'ps-st-val-delay');
+  const plusBtn = built.items.find((i) => i.id === 'ps-st-plus-delay');
+  assert.equal(valItem.text, '15 сек');
+  assert.ok(plusBtn.x > valItem.x + valItem.width, '[+] button should shift past suffix cleanly');
+  assert.ok(built.items.some((i) => i.id === 'ps-hint-delay-0' && i.text.includes('интервал проверки')));
+
+  const area = built.items.find((i) => i.id === 'ps-ta-prompt');
+  assert.equal(area.type, 'textarea');
+  assert.equal(area.height, 4);
+  area.onInput('обновлено');
+  assert.equal(typed, 'обновлено');
+  assert.ok(built.items.some((i) => i.id === 'ps-hint-prompt-0' && i.text.includes('несколько строк')));
+});
+
+test('plugins-registry enforces unified settings policy on draft and publish without breaking dispatchers', async () => {
+  const { createPluginsRegistry, validatePluginSettingsPolicy } = await import('./plugins-registry.mjs');
+
+  const legacyCode = `export default function (amadeus) {
+    amadeus.addEventListener(window, 'amadeus:open-plugin-settings', (e) => { e.preventDefault(); });
+  }`;
+  const unifiedCode = `export default function (amadeus) {
+    amadeus.settings.setTab({ controls: [{ type: 'toggle', id: 'on', label: 'вкл', value: true }] });
+  }`;
+  const dispatcherCode = `export default function () {
+    window.dispatchEvent(new CustomEvent('amadeus:open-plugin-settings', { detail: 'x', cancelable: true }));
+  }`;
+  const noSettingsCode = `export default function () {}`;
+
+  assert.equal(validatePluginSettingsPolicy(legacyCode).ok, false);
+  assert.match(validatePluginSettingsPolicy(legacyCode).error, /amadeus\.settings\.setTab/);
+  assert.equal(validatePluginSettingsPolicy(unifiedCode).ok, true);
+  assert.equal(validatePluginSettingsPolicy(dispatcherCode).ok, true);
+  assert.equal(validatePluginSettingsPolicy(noSettingsCode).ok, true);
+
+  const reg = createPluginsRegistry();
+  const validAgentsMd = 'Мотивация: тест единого формата настроек плагинов Amadeus и проверки политики.';
+  assert.throws(
+    () => reg.saveDraft({ owner: '1001001', authorName: 'alice', id: 'old-cfg', name: 'старый', code: legacyCode, agentsMd: validAgentsMd }),
+    /amadeus\.settings\.setTab/
+  );
+  assert.throws(
+    () => reg.publish({ owner: '1001001', authorName: 'alice', id: 'old-cfg', name: 'старый', code: legacyCode, agentsMd: validAgentsMd }),
+    /amadeus\.settings\.setTab/
+  );
+  const saved = reg.saveDraft({ owner: '1001001', authorName: 'alice', id: 'new-cfg', name: 'новый', code: unifiedCode, agentsMd: validAgentsMd });
+  assert.equal(saved.plugin.id, 'new-cfg');
+  const savedDispatcher = reg.saveDraft({ owner: '1001001', authorName: 'alice', id: 'showcase-cfg', name: 'витрина', code: dispatcherCode, agentsMd: validAgentsMd });
+  assert.equal(savedDispatcher.plugin.id, 'showcase-cfg');
+});

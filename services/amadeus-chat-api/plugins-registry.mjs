@@ -23,6 +23,19 @@ export { PLUGIN_ID_RE, PLUGIN_NATIVE_TARGETS, validatePluginIcon };
 const ALLOWED_PROPER_WORDS = new Set(["Amadeus", "Kurisu"]);
 const VALID_NATIVE_TARGETS = new Set(PLUGIN_NATIVE_TARGETS);
 const VALID_HIDDEN_TAGS = new Set(PLUGIN_HIDDEN_TAGS);
+const LEGACY_SETTINGS_LISTENER_RE = /\baddEventListener\s*\([^)]*['"`]amadeus:open-plugin-settings['"`]/;
+
+export function validatePluginSettingsPolicy(code = "") {
+  const text = String(code || "");
+  if (LEGACY_SETTINGS_LISTENER_RE.test(text)) {
+    return {
+      ok: false,
+      error:
+        "устаревший формат настроек через событие amadeus:open-plugin-settings больше не принимается: оформляй настройки в общем формате через amadeus.settings.setTab({ title?, controls, footer? }) (подробнее в read_plugin_guide, раздел 7.4)",
+    };
+  }
+  return { ok: true };
+}
 
 export function sanitizePluginTags(raw) {
   if (!Array.isArray(raw)) return [];
@@ -767,6 +780,10 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
     if (!manifestCheck.ok) {
       throw Object.assign(new Error(manifestCheck.error), { status: 400 });
     }
+    const settingsPolicyCheck = validatePluginSettingsPolicy(normalizedCode);
+    if (!settingsPolicyCheck.ok) {
+      throw Object.assign(new Error(settingsPolicyCheck.error), { status: 400 });
+    }
 
     const effectiveIcon =
       icon !== undefined
@@ -886,6 +903,10 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
     });
     if (!manifestCheck.ok) {
       throw Object.assign(new Error(manifestCheck.error), { status: 400 });
+    }
+    const settingsPolicyCheck = validatePluginSettingsPolicy(normalizedCode);
+    if (!settingsPolicyCheck.ok) {
+      throw Object.assign(new Error(settingsPolicyCheck.error), { status: 400 });
     }
 
     const effectiveIcon =
