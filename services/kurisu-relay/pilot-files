@@ -1,0 +1,64 @@
+#!/usr/bin/python3 -I
+import json
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+settings = dict(line.split("=", 1) for line in Path("/etc/kurisu-connect/relay.env").read_text().splitlines())
+allowed = set(u.strip() for u in settings.get("KURISU_TELEGRAM_USERS", "").split(",") if u.strip().isdigit())
+try:
+    oc = json.loads(Path("/home/nv1c56f5f39540/.openclaw/openclaw.json").read_text())
+    tg = oc.get("channels", {}).get("telegram", {})
+    for u in (tg.get("allowFrom") or tg.get("accounts", {}).get("default", {}).get("allowFrom") or []):
+        if str(u).isdigit():
+            allowed.add(str(u))
+except Exception:
+    pass
+
+def allowed_by_amadeus(owner):
+    # Relay also checks its synchronized allowlist on every control request.
+    try:
+        key = Path("/run/credentials/kurisu-relay.service/chat_api_key").read_text().strip()
+        req = urllib.request.Request("http://127.0.0.1:24785/internal/allowed-users",
+                                     headers={"X-Amadeus-Internal-Key": key})
+        with urllib.request.urlopen(req, timeout=2) as response:
+            users = json.load(response)["users"]
+        return isinstance(users, list) and owner in users
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+call = json.load(sys.stdin)
+owner = call["user"]
+if not isinstance(owner, str) or (owner not in allowed and not allowed_by_amadeus(owner)):
+    sys.exit("Unknown pilot account")
+
+def control(route, **fields):
+    req = urllib.request.Request("http://127.0.0.1:24782/" + route,
+        data=json.dumps(dict(fields, user=owner)).encode(),
+        headers={"Authorization": "Bearer " + settings["KURISU_CONTROL_KEY"], "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=5) as response:
+        return json.load(response)
+
+def run():
+    action = call["action"]
+    if action == "pending":
+        deadline = time.monotonic() + 20
+        while True:
+            result = control("enroll/pending")
+            if result["requests"] or time.monotonic() >= deadline:
+                return result
+            time.sleep(1)
+    if action in ("invite", "bindings", "sent", "approve", "deny", "unpair"):
+        return control("enroll/" + action, **{k: call[k] for k in ("topic", "id") if k in call})
+    if call["action"] == "devices":
+        return control("devices", **{k: call[k] for k in ("topic",) if k in call})
+    raise ValueError("Unknown pilot action")
+
+try:
+    result = run()
+except urllib.error.HTTPError as error:
+    result = {"error": {400: "invalid", 404: "unavailable", 429: "busy"}.get(error.code, "relay")}
+print(json.dumps(result, ensure_ascii=False))
