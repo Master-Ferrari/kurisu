@@ -34,7 +34,7 @@ export async function start(version, request) {
     if (process.env.AMADEUS_SANDBOX_EXEMPT_OWNERS) return false;
     const spec = buildSandboxSpawn({
       owner: ".probe", userBase, binPath: "/bin/sh",
-      binArgs: ["-ec", "test -w /repo && test ! -e /repo/.amadeus-binding && test ! -e /channel && test ! -e /workspaces && test ! -e /identity && test ! -e /data"],
+      binArgs: ["-ec", "test -w /repo && test -L /proc/self/exe && test ! -e /repo/.amadeus-binding && test ! -e /channel && test ! -e /workspaces && test ! -e /identity && test ! -e /data"],
     });
     if (!spec.sandboxed) return false;
     const result = spawnSync(spec.command, spec.args, { timeout: 5000, encoding: "utf8" });

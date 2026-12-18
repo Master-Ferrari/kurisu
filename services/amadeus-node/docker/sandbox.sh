@@ -1,6 +1,6 @@
 #!/bin/bash
-# Nested procfs mounts fail under Docker's masked /proc. Never bind the
-# outer process table, even read-only. Keep a separate PID namespace.
+# Preserve private procfs inside the guest PID namespace (requires Docker
+# systempaths=unconfined) and normalize /data/profile/.local bind targets.
 set -eu
 args=()
 while (($#)); do
@@ -16,7 +16,6 @@ while (($#)); do
         *) args+=("$1" "$2" "$3") ;;
       esac
       shift 3 ;;
-    --proc) [[ $2 == /proc ]]; args+=(--tmpfs /proc); shift 2 ;;
     --) break ;;
     *) args+=("$1"); shift ;;
   esac

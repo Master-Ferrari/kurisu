@@ -64,15 +64,62 @@ docker compose exec -T -u node node sh -ec '
 '
 docker compose exec -T -u node node node --input-type=module <<'JS'
 import {buildSandboxSpawn} from "./amadeus-chat-api/sandbox.mjs";
-import {spawnSync} from "node:child_process";
+import {spawn, spawnSync} from "node:child_process";
 import fs from "node:fs";
+import readline from "node:readline";
 fs.writeFileSync("/repo/private-test", "owner");
 for (const binPath of ["/bin/sh", process.env.AMADEUS_CODEX_BIN, process.env.AMADEUS_AGY_BIN]) {
-  const binArgs = binPath === "/bin/sh" ? ["-ec", "test ! -e /repo/private-test && test ! -e /data && test ! -e /channel && test ! -e /identity && test ! -e /proc/1/root && echo guest > /repo/test"] : ["--version"];
+  const binArgs = binPath === "/bin/sh"
+    ? ["-ec", "test ! -e /repo/private-test && test ! -e /data && test ! -e /channel && test ! -e /identity && test -L /proc/self/exe && ! grep -qaE 'amadeus-supervise|bootstrap\\.mjs|link\\.mjs' /proc/[0-9]*/cmdline && echo guest > /repo/test"]
+    : ["--version"];
   const spec = buildSandboxSpawn({owner:"22222", userBase:"/workspaces", binPath, binArgs});
   if (!spec.sandboxed || spawnSync(spec.command, spec.args, {stdio:"inherit",timeout:15000}).status !== 0) throw Error("guest probe failed " + binPath);
 }
 if (fs.readFileSync("/workspaces/22222/test","utf8").trim() !== "guest") throw Error("wrong workspace");
+
+// Verify Codex app-server actually initializes inside the guest bubblewrap sandbox (needs /proc/self/exe).
+const codexSpec = buildSandboxSpawn({
+  owner: "22222",
+  userBase: "/workspaces",
+  binPath: process.env.AMADEUS_CODEX_BIN,
+  binArgs: ["-c", "features.default_mode_request_user_input=true", "app-server"],
+  authHomeSubdirs: [".codex"],
+});
+if (!codexSpec.sandboxed) throw Error("codex guest spec not sandboxed");
+await new Promise((resolve, reject) => {
+  const proc = spawn(codexSpec.command, codexSpec.args, {
+    stdio: ["pipe", "pipe", "pipe"],
+    env: { ...process.env, NO_COLOR: "1" },
+  });
+  let stderr = "";
+  let done = false;
+  const finish = (err) => {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    try { proc.kill("SIGTERM"); } catch {}
+    if (err) reject(err);
+    else resolve();
+  };
+  const timer = setTimeout(() => finish(Error("codex app-server init timed out: " + stderr)), 20000);
+  proc.stderr.setEncoding("utf8").on("data", (d) => { stderr += d; });
+  proc.once("error", finish);
+  proc.once("close", (code, sig) => finish(Error(`codex app-server exited (${code}/${sig}): ${stderr}`)));
+  readline.createInterface({ input: proc.stdout }).on("line", (line) => {
+    let msg;
+    try { msg = JSON.parse(line); } catch { return; }
+    if (msg.id === 1) {
+      if (msg.error) return finish(Error("codex initialize error: " + JSON.stringify(msg.error)));
+      if (/no \/proc\/self\/exe available/i.test(stderr)) return finish(Error("unexpected /proc warning: " + stderr));
+      finish(null);
+    }
+  });
+  proc.stdin.write(JSON.stringify({
+    id: 1,
+    method: "initialize",
+    params: { clientInfo: { name: "amadeus-ci", version: "1.0.0" }, capabilities: { experimentalApi: true } },
+  }) + "\n");
+});
 JS
 node test-core.mjs &
 core=$!
