@@ -691,7 +691,6 @@ export default function mount(app) {
       leave();
     });
     listen(window,'resize',resize);
-    listen(window,'blur',close);
     listen(view,'webglcontextlost',close);
     listen(root,'contextmenu',e=>e.preventDefault());
     listen(root,'wheel',e=>e.preventDefault());
