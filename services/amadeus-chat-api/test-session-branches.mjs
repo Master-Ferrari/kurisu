@@ -1,12 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { PALETTE } from './public/modules/constants.js';
+import { sessionIndicator, sortSidebarSessions } from './public/modules/formatters.js';
+import { STATUS_GLYPHS, textWidth } from './public/framemono/grid.js';
 import {
   BRANCH_DEFAULT_LIMIT,
+  PROJECT_DEFAULT_LIMIT,
   formatBranchFooterRow,
   getBranchLimit,
   groupBranches,
   nextBranchLimit,
+  nextProjectLimit,
   paginateBranchChildren,
+  paginateProjectBranches,
 } from './public/modules/session-branches.js';
 
 function makeChildren(count, makeExtra = () => ({})) {
@@ -196,4 +202,143 @@ test('groupBranches still groups children under root in priority order', () => {
   assert.deepEqual([...branches.keys()], ['r1', 'r2']);
   assert.deepEqual(branches.get('r1').children.map((c) => c.key), ['c1', 'c2']);
   assert.deepEqual(branches.get('r2').children, []);
+});
+
+test('paginateProjectBranches shares pagination, hot surfacing, and hidden unread summary with branches', () => {
+  assert.equal(PROJECT_DEFAULT_LIMIT, 6);
+  assert.equal(nextProjectLimit(6), 12);
+  assert.equal(nextProjectLimit(12), 22);
+  assert.equal(nextProjectLimit(22), 32);
+
+  const branches = Array.from({ length: 15 }, (_, i) => ({
+    root: {
+      key: `r-${i + 1}`,
+      unread: i >= 6 && i % 2 === 0,
+      lastTurnStatus: 'complete',
+    },
+    children: i === 10
+      ? [{ key: 'hot-child', unread: false, hot: true }]
+      : i === 12
+        ? [{ key: 'unread-child', unread: true, lastTurnStatus: 'complete' }]
+        : [],
+  }));
+
+  // Step 0 (limit 6): branch 11 surfaces because of hot-child; remaining 9 branches hidden.
+  // Hidden roots with unread: i=6,8,12,14 (4) + unread-child inside branch 13 (1) = 5 unread.
+  const p0 = paginateProjectBranches(branches, { limit: 6, isHotSession: (s) => Boolean(s.hot) });
+  assert.equal(p0.visible.length, 6);
+  assert.equal(p0.visible.some((b) => b.root.key === 'r-11'), true);
+  assert.equal(p0.hiddenCount, 9);
+  assert.equal(p0.hiddenUnread, 5);
+  assert.equal(p0.hiddenHasCompleteUnread, true);
+  assert.equal(p0.canCollapse, false);
+  assert.equal(p0.nextLimit, 12);
+
+  // Step 1 (limit 12): 12 visible, 3 hidden, canCollapse = true, next = 22
+  const p1 = paginateProjectBranches(branches, { limit: 12, isHotSession: (s) => Boolean(s.hot) });
+  assert.equal(p1.visible.length, 12);
+  assert.equal(p1.hiddenCount, 3);
+  assert.equal(p1.canCollapse, true);
+  assert.equal(p1.nextLimit, 22);
+
+  // Step 2 (limit 22): all 15 visible, 0 hidden, canCollapse = true, next = null
+  const p2 = paginateProjectBranches(branches, { limit: 22, isHotSession: (s) => Boolean(s.hot) });
+  assert.equal(p2.visible.length, 15);
+  assert.equal(p2.hiddenCount, 0);
+  assert.equal(p2.canCollapse, true);
+  assert.equal(p2.nextLimit, null);
+
+  const footer = formatBranchFooterRow({
+    hiddenCount: p1.hiddenCount,
+    canCollapse: p1.canCollapse,
+    hiddenUnread: p1.hiddenUnread,
+    hiddenHasCompleteUnread: p1.hiddenHasCompleteUnread,
+    maxWidth: 36,
+    itemNoun: 'диалоги',
+  });
+  assert.equal(footer.moreText, '[▸ ещё 3]');
+  assert.equal(footer.collapseText, '[▴ скрыть]');
+  assert.equal(footer.moreLabel, 'показать ещё диалоги (скрыто 3)');
+  assert.equal(footer.collapseLabel, 'скрыть диалоги');
+});
+
+test('muted subchats are excluded from hidden unread counts in branch and project footers', () => {
+  const children = makeChildren(5, (i) => ({
+    unread: true,
+    muted: i !== 3,
+    lastTurnStatus: 'complete',
+  }));
+  const branchPage = paginateBranchChildren(children, { limit: 2 });
+  assert.equal(branchPage.hiddenCount, 3);
+  assert.equal(branchPage.hiddenUnread, 1);
+  assert.equal(branchPage.hiddenHasCompleteUnread, true);
+
+  const allMutedBranch = paginateBranchChildren(
+    makeChildren(4, () => ({ unread: true, muted: true, lastTurnStatus: 'complete' })),
+    { limit: 2 }
+  );
+  assert.equal(allMutedBranch.hiddenCount, 2);
+  assert.equal(allMutedBranch.hiddenUnread, 0);
+  assert.equal(allMutedBranch.hiddenHasCompleteUnread, false);
+
+  const projectBranches = Array.from({ length: 8 }, (_, i) => ({
+    root: { key: `r-${i + 1}`, parentKey: '', unread: i === 6, lastTurnStatus: 'complete' },
+    children: i === 7
+      ? [
+          { key: 'muted-child', parentKey: 'r-8', unread: true, muted: true, lastTurnStatus: 'complete' },
+          { key: 'unmuted-child', parentKey: 'r-8', unread: true, muted: false, lastTurnStatus: 'error' },
+        ]
+      : i === 6
+        ? [{ key: 'muted-only', parentKey: 'r-7', unread: true, muted: true, lastTurnStatus: 'complete' }]
+        : [],
+  }));
+  const projPage = paginateProjectBranches(projectBranches, { limit: 6 });
+  assert.equal(projPage.hiddenCount, 2);
+  // Only hidden root r-7 (unread) + unmuted-child inside r-8 count; muted subchats are excluded.
+  assert.equal(projPage.hiddenUnread, 2);
+  assert.equal(projPage.hiddenHasCompleteUnread, true);
+
+  const onlyMutedChildrenHidden = Array.from({ length: 7 }, (_, i) => ({
+    root: { key: `m-${i + 1}`, parentKey: '', unread: false, lastTurnStatus: 'complete' },
+    children: i === 6
+      ? [{ key: 'mc-1', parentKey: 'm-7', unread: true, muted: true, lastTurnStatus: 'complete' }]
+      : [],
+  }));
+  const projMutedOnly = paginateProjectBranches(onlyMutedChildrenHidden, { limit: 6 });
+  assert.equal(projMutedOnly.hiddenCount, 1);
+  assert.equal(projMutedOnly.hiddenUnread, 0);
+  assert.equal(projMutedOnly.hiddenHasCompleteUnread, false);
+});
+
+test('subchat status indicators use small circles when muted, ignore pin, and mute glyphs are single-cell', () => {
+  assert.equal(STATUS_GLYPHS.has('○̸'), true);
+  assert.equal(STATUS_GLYPHS.has('◦'), true);
+  assert.equal(STATUS_GLYPHS.has('∙'), true);
+  assert.equal(textWidth('[○̸]'), 3);
+  assert.equal(textWidth('[○]'), 3);
+  assert.equal(textWidth('◦'), 1);
+  assert.equal(textWidth('∙'), 1);
+
+  const mutedSub = { key: 'sub1', parentKey: 'root1', muted: true, pinned: true, unread: false, lastTurnStatus: 'complete' };
+  assert.deepEqual(sessionIndicator(mutedSub), { text: '◦', color: PALETTE.dim });
+  assert.deepEqual(sessionIndicator({ ...mutedSub, unread: true }), { text: '∙', color: PALETTE.green });
+  assert.deepEqual(sessionIndicator({ ...mutedSub, unread: true, lastTurnStatus: 'error' }), { text: '∙', color: PALETTE.dim });
+  assert.deepEqual(sessionIndicator(mutedSub, { isWorking: true, blinkOn: true }), { text: '∙', color: PALETTE.amber });
+  assert.deepEqual(sessionIndicator(mutedSub, { isWorking: true, blinkOn: false }), { text: '◦', color: PALETTE.amberDim });
+  assert.deepEqual(sessionIndicator(mutedSub, { hasQuestion: true }), { text: '?', color: PALETTE.amber, bold: true });
+
+  const unmutedSub = { key: 'sub2', parentKey: 'root1', muted: false, pinned: true, unread: true, lastTurnStatus: 'complete' };
+  assert.deepEqual(sessionIndicator(unmutedSub), { text: '●', color: PALETTE.green });
+  assert.deepEqual(sessionIndicator({ ...unmutedSub, unread: false }), { text: '○', color: PALETTE.dim });
+
+  // Subchats never sort as pinned even if stale pinned flag exists
+  const sorted = sortSidebarSessions(
+    [
+      { key: 'root-idle', parentKey: '', pinned: false },
+      { key: 'sub-stale-pin', parentKey: 'root-idle', pinned: true },
+      { key: 'root-pin', parentKey: '', pinned: true },
+    ],
+    () => false
+  );
+  assert.deepEqual(sorted.map((s) => s.key), ['root-pin', 'root-idle', 'sub-stale-pin']);
 });

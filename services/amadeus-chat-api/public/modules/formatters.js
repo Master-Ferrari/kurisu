@@ -4,7 +4,7 @@ import { DESKTOP_LATEST_VERSION } from './desktop-release.js';
 
 // Stable sort keeps the API's recency order within each group.
 export function sortSidebarSessions(sessions, isWorking) {
-  const rank = s => (s.pinned ? 0 : 2) + (isWorking(s) ? 0 : 1);
+  const rank = s => (!s.parentKey && s.pinned ? 0 : 2) + (isWorking(s) ? 0 : 1);
   return sessions.sort((a, b) => rank(a) - rank(b));
 }
 
@@ -17,8 +17,11 @@ export function sidebarSessionPage(total, limit = 6) {
 
 export function sessionIndicator(session, { hasQuestion, isWorking, blinkOn } = {}) {
   if (hasQuestion) return { text: '?', color: PALETTE.amber, bold: true };
-  const filled = session.pinned ? '★' : '●';
-  const hollow = session.pinned ? '☆' : '○';
+  const isSubchat = Boolean(session?.parentKey);
+  const isMuted = isSubchat && Boolean(session?.muted);
+  const isPinned = !isSubchat && Boolean(session?.pinned);
+  const filled = isPinned ? '★' : isMuted ? '∙' : '●';
+  const hollow = isPinned ? '☆' : isMuted ? '◦' : '○';
   if (isWorking) return blinkOn
     ? { text: filled, color: PALETTE.amber }
     : { text: hollow, color: PALETTE.amberDim };

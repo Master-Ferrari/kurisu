@@ -1262,12 +1262,13 @@ export function createChatOrchestrator(opts) {
               ? "aborted"
               : "final";
 
+        const isMutedSubchat = Boolean(db.getSessionBranch?.(ownerStr, session.key)?.muted);
         eventBus.broadcast(ownerStr, "chat", {
           sessionKey: session.key,
           runId,
           state: sseState,
           ...(compact ? { kind: "compaction" } : {}),
-          ...(emptyWaitOnly ? { silent: true } : {}),
+          ...(emptyWaitOnly || isMutedSubchat ? { silent: true } : {}),
           message: finalText,
           ...(result.errorMessage ? { errorMessage: result.errorMessage } : {}),
         });

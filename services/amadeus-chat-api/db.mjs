@@ -720,6 +720,7 @@ export function createAmadeusDb({ dbPath }) {
       owner TEXT NOT NULL,
       child TEXT NOT NULL,
       parent TEXT NOT NULL CHECK (parent <> child),
+      muted INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (owner, child)
     );
     CREATE INDEX IF NOT EXISTS idx_branch_parent ON session_branches(owner, parent);
@@ -729,12 +730,32 @@ export function createAmadeusDb({ dbPath }) {
     END;
   `);
 
+  if (!db.prepare("PRAGMA table_info(session_branches)").all().some((col) => col.name === "muted")) {
+    db.exec("ALTER TABLE session_branches ADD COLUMN muted INTEGER NOT NULL DEFAULT 0");
+  }
+
+  function sessionBranches(owner) {
+    return new Map(
+      db
+        .prepare("SELECT child, parent, muted FROM session_branches WHERE owner = ?")
+        .all(String(owner))
+        .map((row) => [row.child, { parentKey: row.parent, muted: Boolean(row.muted) }])
+    );
+  }
+
+  function getSessionBranch(owner, key) {
+    const row = db
+      .prepare("SELECT parent, muted FROM session_branches WHERE owner = ? AND child = ?")
+      .get(String(owner), String(key));
+    return row ? { parentKey: row.parent, muted: Boolean(row.muted) } : null;
+  }
+
   function sessionParents(owner) {
     return new Map(db.prepare("SELECT child, parent FROM session_branches WHERE owner = ?")
       .all(String(owner)).map(row => [row.child, row.parent]));
   }
 
-  function setSessionParent(owner, key, target, legacyKeys = new Set()) {
+  function setSessionParent(owner, key, target, legacyKeys = new Set(), { muted } = {}) {
     owner = String(owner);
     const exists = k => legacyKeys.has(k) || db.prepare("SELECT 1 FROM sessions WHERE owner = ? AND session_key = ?").get(owner, k);
     if (!exists(key) || (target && !exists(target))) {
@@ -750,8 +771,23 @@ export function createAmadeusDb({ dbPath }) {
         db.prepare("SELECT 1 FROM session_branches WHERE owner = ? AND parent = ?").get(owner, key)) {
       throw Object.assign(new Error("доступен только один уровень подчатов"), { status: 409 });
     }
-    db.prepare(`INSERT INTO session_branches(owner, child, parent) VALUES (?, ?, ?)
-      ON CONFLICT(owner, child) DO UPDATE SET parent = excluded.parent`).run(owner, key, parent);
+    // Subchats do not support pinning; clear any previous pin when attaching under a parent.
+    db.prepare("UPDATE sessions SET pinned = 0 WHERE owner = ? AND session_key = ? AND pinned != 0").run(owner, key);
+    db.prepare("UPDATE legacy_session_overrides SET pinned = 0 WHERE owner = ? AND legacy_key = ? AND pinned = 1").run(owner, key);
+    if (typeof muted === "boolean") {
+      db.prepare(`INSERT INTO session_branches(owner, child, parent, muted) VALUES (?, ?, ?, ?)
+        ON CONFLICT(owner, child) DO UPDATE SET parent = excluded.parent, muted = excluded.muted`).run(owner, key, parent, muted ? 1 : 0);
+    } else {
+      db.prepare(`INSERT INTO session_branches(owner, child, parent, muted) VALUES (?, ?, ?, 0)
+        ON CONFLICT(owner, child) DO UPDATE SET parent = excluded.parent`).run(owner, key, parent);
+    }
+  }
+
+  function setSessionMuted(owner, key, muted) {
+    const res = db
+      .prepare("UPDATE session_branches SET muted = ? WHERE owner = ? AND child = ?")
+      .run(muted ? 1 : 0, String(owner), String(key));
+    return res.changes > 0;
   }
 
   function createSession(
@@ -2657,7 +2693,10 @@ export function createAmadeusDb({ dbPath }) {
     getPromptContext,
     clearPromptContext,
     createSession,
+    sessionBranches,
+    getSessionBranch,
     sessionParents,
+    setSessionMuted,
     setSessionParent,
     getSession,
     listSessionsForOwner,

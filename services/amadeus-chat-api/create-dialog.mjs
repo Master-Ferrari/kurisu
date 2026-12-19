@@ -137,7 +137,9 @@ export async function createDialog({
     readOnly: resolvedReadOnly,
   });
 
-  if (parentKey) db.setSessionParent(owner, session.key, parentKey, legacyKeys || undefined);
+  const defaultMuted = Boolean(caller);
+  const muted = typeof body.muted === "boolean" ? body.muted : defaultMuted;
+  if (parentKey) db.setSessionParent(owner, session.key, parentKey, legacyKeys || undefined, { muted });
 
   const initialDraft =
     typeof body.initialDraft === "string" ? body.initialDraft.slice(0, 64 * 1024) : "";

@@ -114,7 +114,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.80';
+import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.81';
 import {
   OFFICIAL_CLIENT_VERSION,
   WEB_VERSION,
@@ -2748,7 +2748,7 @@ function buildSessionItems(innerW) {
   if (state.rightView === 'chat' && state.activeKey) openPaneKeys.add(state.activeKey);
   const isHotBranchChild = (child) =>
     openPaneKeys.has(child.key) ||
-    Boolean(child.pinned) ||
+    (!child.parentKey && Boolean(child.pinned)) ||
     isSessionWorking(child) ||
     Number(child.activeWaitsCount || 0) > 0 ||
     sessionHasQuestion(child);
@@ -2916,16 +2916,16 @@ function buildSessionItems(innerW) {
     });
     const rowMenuX = Math.max(btnX + 2, innerW - 6);
     items.push({
-      id: `spin-${s.key}`,
+      id: connector ? `smute-${s.key}` : `spin-${s.key}`,
       type: 'button',
       x: dotCol - 1,
       y,
-      text: s.pinned ? '[☆̸]' : '[☆]',
+      text: connector ? (s.muted ? '[○]' : '[○̸]') : (s.pinned ? '[☆̸]' : '[☆]'),
       bg: PALETTE.background,
       hoverGroup: s.key,
       hoverOnly: true,
-      label: `${s.pinned ? 'открепить' : 'закрепить'} диалог ${s.title}`,
-      onActivate: () => togglePinSession(s),
+      label: connector ? `${s.muted ? 'размьютить' : 'замьютить'} подчат ${s.title}` : `${s.pinned ? 'открепить' : 'закрепить'} диалог ${s.title}`,
+      onActivate: () => (connector ? toggleMuteSession(s) : togglePinSession(s)),
     });
     items.push({
       id: `smenu-${s.key}`,
@@ -3343,6 +3343,7 @@ function getUiCtx(pane = state) {
     openRadioTrackModal,
     sendTrackToSelfChat,
     togglePinSession,
+    toggleMuteSession,
     toggleAutoApprove,
     toggleReadOnly,
     setSessionPermissions,
@@ -6793,6 +6794,7 @@ async function patchSession(key, patch) {
     await refreshSessions();
     if (patch.title) showNotice(`переименовано: ${patch.title}`);
     else if (patch.pinned !== undefined) showNotice(patch.pinned ? 'диалог закреплён' : 'диалог откреплён');
+    else if (patch.muted !== undefined) showNotice(patch.muted ? 'подчат замьючен' : 'подчат размьючен');
     else if (patch.autoApprove !== undefined) showNotice(patch.autoApprove ? 'автоапрув команд для диалога: вкл' : 'автоапрув команд для диалога: выкл');
     else if (patch.readOnly !== undefined) showNotice(patch.readOnly ? 'режим только чтение: вкл' : 'режим только чтение: выкл');
     else if (patch.model) showNotice(`модель: ${patch.model.split('/').pop()}`);
@@ -6837,6 +6839,10 @@ async function syncActiveSessionToTelegram(targetKey = state.activeKey) {
 
 async function togglePinSession(session) {
   await patchSession(session.key, { pinned: !session.pinned });
+}
+
+async function toggleMuteSession(session) {
+  await patchSession(session.key, { muted: !session.muted });
 }
 
 async function toggleAutoApprove(session) {
@@ -9892,7 +9898,9 @@ async function handleStreamEvent(eventName, rawData) {
       const relevant = matching.filter(pane => !(p.state === 'aborted' && pane.streamingRunId === 'pending') &&
         (!p.runId || !pane.streamingRunId || ['pending', 'active', p.runId].includes(pane.streamingRunId)));
       if (matching.length && !relevant.length) return;
-      if (p.state === 'final' && !p.silent) {
+      const eventSession = state.sessions.find(s => s.key === p.sessionKey);
+      const isMutedSubchat = Boolean(eventSession?.parentKey && eventSession?.muted);
+      if (p.state === 'final' && !p.silent && !isMutedSubchat) {
         playSfx('reply');
         const preview = extractText(p.message).replace(/\s+/g, ' ').trim().slice(0, 140) || 'ответ готов';
         notifyUser(

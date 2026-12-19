@@ -81,6 +81,7 @@ export function buildChatSettingsCardItems(
     activeThinkingOptions,
     patchActiveSession,
     togglePinSession,
+    toggleMuteSession,
     toggleAutoApprove,
     toggleReadOnly,
     setSessionPermissions,
@@ -160,11 +161,12 @@ export function buildChatSettingsCardItems(
       },
     },
     {
-      key: 'pin',
-      text: s.pinned ? '[открепить]' : '[закрепить]',
+      key: s.parentKey ? 'mute' : 'pin',
+      text: s.parentKey ? (s.muted ? '[размьютить]' : '[замьютить]') : (s.pinned ? '[открепить]' : '[закрепить]'),
       onActivate: () => {
         if (isModal) state.modal = null;
-        togglePinSession(s);
+        if (s.parentKey) toggleMuteSession(s);
+        else togglePinSession(s);
       },
     },
     ...(!isLegacy
@@ -451,6 +453,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     openRadioTrackModal,
     sendTrackToSelfChat,
     togglePinSession,
+    toggleMuteSession,
     toggleAutoApprove,
     reloadApp,
     patchActiveSession,

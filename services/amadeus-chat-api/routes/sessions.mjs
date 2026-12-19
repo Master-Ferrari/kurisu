@@ -165,7 +165,7 @@ export async function handleSessionRoutes({
     return { mode: "none" };
   }
 
-  async function enrichSessionWithModels(sess, subagentSummaries = null, snapshotCounts = null, waitCounts = null) {
+  async function enrichSessionWithModels(sess, subagentSummaries = null, snapshotCounts = null, waitCounts = null, branchesMap = null) {
     // Offline and revoked routes still have readable history.
     const models = await nodes.models(sess).catch(() => []);
     const matched = models.find(
@@ -181,6 +181,11 @@ export async function handleSessionRoutes({
     const thinkingOptions = userLimits
       ? userLimits.filterThinkingOptions(owner, sess.engine, rawThinkingOptions)
       : rawThinkingOptions;
+    const branch = branchesMap
+      ? branchesMap.get(sess.key) || null
+      : db.getSessionBranch(owner, sess.key);
+    const parentKey = branch?.parentKey || "";
+    const muted = Boolean(branch?.muted);
     const subagents = subagentSummaries
       ? subagentSummaries.get(sess.key) || { active: 0, total: 0 }
       : db.getSessionSubagentSummary(sess.key);
@@ -192,6 +197,9 @@ export async function handleSessionRoutes({
     return {
       ...sess,
       workspace: sanitizeWs(sess.workspace),
+      parentKey,
+      muted,
+      ...(parentKey ? { pinned: false } : {}),
       thinkingOptions,
       subagents,
       snapshotCount,
@@ -251,20 +259,30 @@ export async function handleSessionRoutes({
     const subagentSummaries = db.getSubagentSummariesForOwner(owner);
     const snapshotCounts = chatSnapshots ? chatSnapshots.countBySessionForOwner(owner) : null;
     const waitCounts = chatOrchestrator.chatWaits.countBySessionForOwner(owner);
+    const branches = db.sessionBranches(owner);
     const v3Sessions = await Promise.all(
-      rawSessions.map((sess) => enrichSessionWithModels(sess, subagentSummaries, snapshotCounts, waitCounts))
+      rawSessions.map((sess) => enrichSessionWithModels(sess, subagentSummaries, snapshotCounts, waitCounts, branches))
     );
     const legacySessions = legacyReader
       ? legacyReader.listSessionsForOwner(owner, {
           overridesMap: db.getLegacyOverridesMap(owner),
         })
       : [];
-    const parents = db.sessionParents(owner);
-    const sessions = [...v3Sessions, ...legacySessions].sort(
+
+    const sessions = [...v3Sessions, ...legacySessions.map((s) => {
+      const b = branches.get(s.key);
+      const parentKey = b?.parentKey || "";
+      return {
+        ...s,
+        parentKey,
+        muted: Boolean(b?.muted),
+        ...(parentKey ? { pinned: false } : {}),
+      };
+    })].sort(
       (a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || Number(b.updatedAt || 0) - Number(a.updatedAt || 0)
     );
     sendJson(res, 200, {
-      sessions: sessions.map(s => ({ ...s, parentKey: parents.get(s.key) || "" })),
+      sessions,
       ...draftAttachmentsHelper.buildOwnerDraftMaps(db.getAllDraftStatesForOwner(owner)),
       projects: projectsStore.listForOwner(owner).map(sanitizeProject),
       ungroupedDefaults: sanitizeDefaults(projectsStore.getUngroupedDefaults(owner)),
@@ -636,18 +654,38 @@ export async function handleSessionRoutes({
     const key = String(body.sessionKey || "").trim();
 
     if (isLegacySessionKey(key)) {
-      const legPatch = {};
+    const branch = db.getSessionBranch(owner, key);
+    if (typeof body.muted === "boolean" && !branch) {
+      sendJson(res, 409, { error: "мьют доступен только для подчатов" });
+      return true;
+    }
+    if (body.pinned === true && branch) {
+      sendJson(res, 409, { error: "закреп недоступен для подчатов" });
+      return true;
+    }
+    const legPatch = {};
       if (typeof body.title === "string" && body.title.trim()) {
         legPatch.title = body.title.trim().slice(0, 120);
       }
-      if (typeof body.pinned === "boolean") legPatch.pinned = body.pinned;
+      if (typeof body.pinned === "boolean" && !branch) legPatch.pinned = body.pinned;
+      if (typeof body.muted === "boolean") db.setSessionMuted(owner, key, body.muted);
       db.upsertLegacyOverride(owner, key, legPatch);
       eventBus.broadcast(owner, "sessions", { action: "patched", sessionKey: key });
       const legData = legacyReader?.getSessionAndMessages(owner, key, {
         limit: 1,
         overridesMap: db.getLegacyOverridesMap(owner),
       });
-      sendJson(res, 200, { ok: true, session: legData?.session || { key } });
+      const updatedBranch = db.getSessionBranch(owner, key);
+      const legSession = legData?.session || { key };
+      sendJson(res, 200, {
+        ok: true,
+        session: {
+          ...legSession,
+          parentKey: updatedBranch?.parentKey || "",
+          muted: Boolean(updatedBranch?.muted),
+          ...(updatedBranch ? { pinned: false } : {}),
+        },
+      });
       return true;
     }
 
@@ -661,11 +699,21 @@ export async function handleSessionRoutes({
       sendJson(res, 409, { error: "нода и движок закреплены за диалогом" });
       return true;
     }
+    const branch = db.getSessionBranch(owner, key);
+    if (typeof body.muted === "boolean" && !branch) {
+      sendJson(res, 409, { error: "мьют доступен только для подчатов" });
+      return true;
+    }
+    if (body.pinned === true && branch) {
+      sendJson(res, 409, { error: "закреп недоступен для подчатов" });
+      return true;
+    }
     const patch = { touchUpdatedAt: false };
     if (typeof body.title === "string" && body.title.trim()) {
       patch.title = body.title.trim().slice(0, 120);
     }
-    if (typeof body.pinned === "boolean") patch.pinned = body.pinned;
+    if (typeof body.pinned === "boolean" && !branch) patch.pinned = body.pinned;
+    if (typeof body.muted === "boolean") db.setSessionMuted(owner, key, body.muted);
     if (typeof body.autoApprove === "boolean") patch.autoApprove = body.autoApprove;
     if (typeof body.readOnly === "boolean") patch.readOnly = body.readOnly;
     if (typeof body.model === "string" && body.model.trim()) {

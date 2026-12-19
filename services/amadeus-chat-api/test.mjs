@@ -2739,7 +2739,28 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
     assert.equal(emptySession.projectId, project.id);
     const neighborKey = neighborCreated.data.session.key;
     assert.equal(emptySession.parentKey, keyA);
-    assert.equal(afterEmpty.find(s => s.key === neighborKey).parentKey, keyA);
+    assert.equal(emptySession.muted, true);
+    assert.equal(emptySession.pinned, false);
+    const neighborSession = afterEmpty.find(s => s.key === neighborKey);
+    assert.equal(neighborSession.parentKey, keyA);
+    assert.equal(neighborSession.muted, false);
+    assert.equal((await apiCall(port, "POST", "/app/api/sessions/patch", {
+      owner: ADMIN_OWNER, body: { sessionKey: emptySession.key, pinned: true },
+    })).status, 409);
+    assert.equal((await apiCall(port, "POST", "/app/api/sessions/patch", {
+      owner: ADMIN_OWNER, body: { sessionKey: keyA, muted: true },
+    })).status, 409);
+    const unmutedEmpty = await apiCall(port, "POST", "/app/api/sessions/patch", {
+      owner: ADMIN_OWNER, body: { sessionKey: emptySession.key, muted: false },
+    });
+    assert.equal(unmutedEmpty.status, 200);
+    assert.equal(unmutedEmpty.data.session.muted, false);
+    const mutedNeighbor = await apiCall(port, "POST", "/app/api/sessions/patch", {
+      owner: ADMIN_OWNER, body: { sessionKey: neighborKey, muted: true },
+    });
+    assert.equal(mutedNeighbor.status, 200);
+    assert.equal(mutedNeighbor.data.session.muted, true);
+    assert.equal((await sessions()).find(s => s.key === neighborKey).muted, true);
     const move = (sessionKey, parentKey) => apiCall(port, "POST", "/app/api/sessions/branch", {
       owner: ADMIN_OWNER, body: { sessionKey, parentKey },
     });
@@ -2748,10 +2769,21 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
     assert.equal((await move(keyB, keyB)).status, 409);
     assert.equal((await move(keyB, userV3.data.session.key)).status, 404);
     assert.equal((await move(userV3.data.session.key, keyB)).status, 404);
+    assert.equal((await apiCall(port, "POST", "/app/api/sessions/patch", {
+      owner: ADMIN_OWNER, body: { sessionKey: keyB, pinned: true },
+    })).status, 200);
     assert.equal((await move(keyB, neighborKey)).status, 200);
-    assert.equal((await sessions()).find(s => s.key === keyB).parentKey, keyA);
+    const attachedB = (await sessions()).find(s => s.key === keyB);
+    assert.equal(attachedB.parentKey, keyA);
+    assert.equal(attachedB.pinned, false);
+    assert.equal(attachedB.muted, false);
+    assert.equal((await apiCall(port, "POST", "/app/api/sessions/patch", {
+      owner: ADMIN_OWNER, body: { sessionKey: keyB, muted: true },
+    })).status, 200);
     assert.equal((await move(keyB, "")).status, 200);
-    assert.equal((await sessions()).find(s => s.key === keyB).parentKey, "");
+    const detachedB = (await sessions()).find(s => s.key === keyB);
+    assert.equal(detachedB.parentKey, "");
+    assert.equal(detachedB.muted, false);
     const emptyHistory = await apiCall(port, "GET", `/app/api/sessions/history?key=${encodeURIComponent(emptySession.key)}`, { owner: ADMIN_OWNER });
     assert.equal(emptyHistory.data.messages.length, 0);
 
@@ -5166,6 +5198,7 @@ test("chat settings card exposes separate ask-in-subchat and ask-in-new-chat but
     activeThinkingOptions: () => ["medium"],
     patchActiveSession() {},
     togglePinSession() {},
+    toggleMuteSession: (s) => calls.push({ key: s.key, muted: !s.muted }),
     setSessionPermissions() {},
     syncActiveSessionToTelegram() {},
     compactActiveSession() {},
@@ -5244,4 +5277,31 @@ test("chat settings card exposes separate ask-in-subchat and ask-in-new-chat but
   const csBox = csLong.items.find((i) => i.id === "cs-box");
   assert.ok(csBox.title.startsWith("настройки диалога · "));
   assert.ok(csBox.title.length <= csBox.width - 10, `title overflowed: ${csBox.title.length} > ${csBox.width - 10}`);
+
+  // Subchat settings card replaces [закрепить]/[открепить] with [замьютить]/[размьютить]
+  const subSess = {
+    key: "v3:codex:1:sub",
+    parentKey: "v3:codex:1:a",
+    muted: true,
+    pinned: false,
+    title: "подчат",
+    projectId: "p1",
+    engine: "codex",
+    model: "openai/gpt-5",
+    workspace: { mode: "none" },
+    mcps: [],
+  };
+  const subCard = buildChatSettingsCardItems(makeCtx(subSess), { session: subSess, maxWidth: 72, isModal: true });
+  assert.equal(subCard.items.find((i) => i.id === "cs-pin"), undefined);
+  const muteBtn = subCard.items.find((i) => i.id === "cs-mute");
+  assert.ok(muteBtn);
+  assert.equal(muteBtn.text, "[размьютить]");
+  muteBtn.onActivate();
+  assert.deepEqual(calls.at(-1), { key: "v3:codex:1:sub", muted: false });
+
+  const unmutedCard = buildChatSettingsCardItems(
+    makeCtx({ ...subSess, muted: false }),
+    { session: { ...subSess, muted: false }, maxWidth: 72, isModal: true }
+  );
+  assert.equal(unmutedCard.items.find((i) => i.id === "cs-mute").text, "[замьютить]");
 });

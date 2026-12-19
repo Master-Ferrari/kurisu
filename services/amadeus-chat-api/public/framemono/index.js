@@ -340,15 +340,16 @@ function drawStatusGlyph(c, glyph, px, py, cw, ch, color) {
   const cx = px + cw / 2;
   const cy = py + ch / 2;
   const size = Math.min(cw, ch);
-  const dot = glyph === '○' || glyph === '●';
+  const dot = glyph === '○' || glyph === '●' || glyph === '○̸';
+  const smallDot = glyph === '◦' || glyph === '∙';
   const lineWidth = Math.max(0.75, size * 0.085);
   c.fillStyle = color;
   c.strokeStyle = color;
   c.lineWidth = lineWidth;
   c.lineJoin = 'round';
   c.beginPath();
-  if (dot) {
-    c.arc(cx, cy, size * 0.33, 0, Math.PI * 2);
+  if (dot || smallDot) {
+    c.arc(cx, cy, size * (smallDot ? 0.20 : 0.33), 0, Math.PI * 2);
   } else {
     // The two side tips are 18 degrees above the horizontal.
     const radius = Math.min((cw - lineWidth) / (2 * Math.cos(Math.PI / 10)), (ch - lineWidth) / 2);
@@ -358,8 +359,8 @@ function drawStatusGlyph(c, glyph, px, py, cw, ch, color) {
     }
     c.closePath();
   }
-  if (glyph === '●' || glyph === '★') c.fill();
-  if (glyph === '☆̸') {
+  if (glyph === '●' || glyph === '★' || glyph === '∙') c.fill();
+  if (glyph === '☆̸' || glyph === '○̸') {
     // Clip the outline above the rising slash, leaving one stroke width of air.
     // Below the slash the outline continues into it, even on a transparent canvas.
     const mask = new Path2D();

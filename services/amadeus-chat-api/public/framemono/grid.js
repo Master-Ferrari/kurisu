@@ -2,7 +2,7 @@ const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 const MARK_RE = /^[\p{Mark}\u200d\ufe0f]+$/u;
 const PICTO_RE = /\p{Extended_Pictographic}/u;
 
-export const STATUS_GLYPHS = new Set(['☆̸', '☆', '★', '○', '●']);
+export const STATUS_GLYPHS = new Set(['☆̸', '☆', '★', '○̸', '○', '●', '◦', '∙']);
 
 // Fast-path check for strings containing ONLY guaranteed 1-cell BMP characters
 // (ASCII, Latin, Cyrillic excluding combining marks 0x0483-0x0489, common punctuation, box drawing).
