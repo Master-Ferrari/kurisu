@@ -3,19 +3,19 @@
 Журнал изменений официального веб-интерфейса, транспортного SDK (`/app/sdk/`) и клиентского API Core.
 Читается встроенным MCP `clients` (`read_client_changelog`), чтобы легко обновлять альтернативные веб-клиенты.
 
-## /489 · 2026-12-19
-
-### Веб-страницы: `<script type="application/amadeus-shared">` (optimistic prediction, батчинг и server rebase)
-- Добавлен опциональный блок `<script type="application/amadeus-shared">` внутри однофайловых веб-страниц: один и тот же детерминированный JS-код редьюсеров исполняется мгновенно в браузере (0 мс отклик, клиентский SDK `amadeus.sync.create({ flushIntervalMs, maxBatchSize, pollIntervalMs })`) и авторитетно пачками на сервере в `bwrap`-песочнице (`GET/POST /_page-api/<id>/sync`).
-- Реализованы: детерминированный PRNG `ctx.rand()` (идентичный FNV-1a + Mulberry32 на клиенте и сервере по `syncSeed + actionId`), проверка окна клиентского времени `±10с` с монотонностью `last_ts` на пользователя, идемпотентность по `action_id` в `_amadeus_shared_acks` и автоматический `rebase` локальной очереди поверх подтверждённого стейта сервера при конкурентных мутациях.
-
-## /488 · 2026-12-19
+## /490 · 2026-12-19
 
 ### Плагины: лимит JS до 5 МиБ, `filePath` / `saveToPath` в MCP, статические ассеты (`amadeus.assets`) и рантайм-медиа (`amadeus.media`)
 - Лимит JS-файла плагина (`MAX_PLUGIN_CODE_BYTES` в `plugins-registry.mjs`) поднят с 512 КБ до **5 МиБ**; увеличены лимиты JSON-тел (`/app/api/plugins/publish` → 8 МиБ, `/internal/legacy-chat` → 10 МиБ), а крупные плагины (> 256 КБ) в SSE `apply` передаются без тела `code` (`codeOmitted: true`) и подгружаются клиентом через `/app/api/plugins/bundle`.
 - В MCP-сервере `plugins` (`amadeus-pc-mcp.mjs`) добавлены параметры `filePath`, `agentsMdPath`, `iconPath` для `install_local_plugin` / `apply_plugin` / `publish_plugin` и `saveToPath` для `list_plugins`, чтобы агенты не тратили output/context tokens на перепечатку больших файлов плагинов.
 - Добавлены **статические ассеты плагина (`amadeus.assets`)** — загрузка через MCP (`upload_plugin_asset`, `list_plugin_assets`, `delete_plugin_asset`) или HTTP (`/app/api/plugins/assets/*`), до 32 МиБ на файл / 128 МиБ и 256 файлов на плагин, автопромоут из локального черновика в каталог при `publish_plugin`, раздача с `ETag`, `Range` (206) и `CSP: sandbox`, SDK-методы `amadeus.assets.{url, list, read, readText, readJson}` (включая `isolated`).
 - Добавлено **рантайм-хранилище медиа (`amadeus.media`)** по аналогии с `amadeus.db` — права `media.local` (IndexedDB, до 256 МиБ), `media.cloud` (личный облачный пул, до 512 МиБ на плагин / 2 ГиБ на пользователя) и `media.shared` (общий пул, до 512 МиБ на плагин / 2 ГиБ суммарно), файлы до 32 МиБ, раздача с `Range` и `ETag`, поддержка в `isolated`.
+
+## /489 · 2026-12-19
+
+### Веб-страницы: `<script type="application/amadeus-shared">` (optimistic prediction, батчинг и server rebase)
+- Добавлен опциональный блок `<script type="application/amadeus-shared">` внутри однофайловых веб-страниц: один и тот же детерминированный JS-код редьюсеров исполняется мгновенно в браузере (0 мс отклик, клиентский SDK `amadeus.sync.create({ flushIntervalMs, maxBatchSize, pollIntervalMs })`) и авторитетно пачками на сервере в `bwrap`-песочнице (`GET/POST /_page-api/<id>/sync`).
+- Реализованы: детерминированный PRNG `ctx.rand()` (идентичный FNV-1a + Mulberry32 на клиенте и сервере по `syncSeed + actionId`), проверка окна клиентского времени `±10с` с монотонностью `last_ts` на пользователя, идемпотентность по `action_id` в `_amadeus_shared_acks` и автоматический `rebase` локальной очереди поверх подтверждённого стейта сервера при конкурентных мутациях.
 
 ## /487 · 2026-12-19
 
