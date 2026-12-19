@@ -892,7 +892,7 @@ export default function mountWebSnippets(amadeus) {
     void amadeus.mcp
       .register({
         name: 'web-snippets',
-        description: 'интерактивные веб-сниппеты и виджеты в чате',
+        description: 'интерактивные веб-сниппеты и виджеты в чате. рекомендуется для объяснения сложных тем пользователю на интерактивных примерах.',
         tools: [
           {
             name: 'get_widget_guide',

@@ -1,5 +1,5 @@
 import { fitText, textWidth, wrapWords } from '../framemono/grid.js';
-import { mcpDescription, shortDescription } from './mcp-descriptions.js';
+import { mcpDescription, shortDescription } from './mcp-descriptions.js?v=1.0.1';
 import { localDescription, queueDescription } from './mcp-description-sync.js';
 import { PALETTE } from './constants.js';
 import { findWorkspaceDevice, pcDisplayName } from './workspace.js';
@@ -951,7 +951,7 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
       if (m.busy) return;
       const description = shortDescription(form.description);
       if (form.description?.trim() && !description) {
-        m.error = 'от 1 до 6 слов или оставь поле пустым';
+        m.error = 'до 30 слов (240 симв.) или оставь поле пустым';
         draw();
         return;
       }
@@ -999,11 +999,11 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
 
     formItems.push(
       { id: 'mcpf-desc-lbl', type: 'text', x: 1, y: cy, width: contentW,
-        text: 'описание для агента · 1–6 слов', color: PALETTE.dim },
+        text: 'описание для агента · до 30 слов', color: PALETTE.dim },
       {
         id: 'mcpf-desc', type: 'input', x: 1, y: cy + 1, width: contentW - 2,
-        value: form.description || '', maxLength: 120,
-        label: 'описание для агента, необязательно, от 1 до 6 слов', placeholder: 'редактирование трёхмерных сцен',
+        value: form.description || '', maxLength: 240,
+        label: 'описание для агента, необязательно, до 30 слов и 240 символов', placeholder: 'редактирование трёхмерных сцен',
         onInput: (v) => { form.description = v; if (m.error) { m.error = ''; draw(); } },
         onSubmit: submitForm,
       }

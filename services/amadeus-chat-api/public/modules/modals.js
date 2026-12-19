@@ -46,7 +46,7 @@ import {
   permissionModeOf,
 } from './projects-modals.js?v=3.0.20';
 export { getUnreadProjectSessions };
-import { buildMcpModal, formatMcpBadge } from './mcp-modal.js?v=3.0.2';
+import { buildMcpModal, formatMcpBadge } from './mcp-modal.js?v=3.0.3';
 import { buildPromptTemplatesModal } from './prompt-modal.js?v=1.0.6';
 import { splitHelpItems } from './help.js';
 import { isVideoMedia } from './media-clipboard.js?v=1.0.0';

@@ -64,7 +64,7 @@ export function createPluginMcps({ db, eventBus, getClientId, clock = Date.now }
       if (id === 'localhost' && req.localOnly !== true) fail('обнови Amadeus и заверши установку localhost');
       const tools = describe(req.tools);
       const description = shortDescription(req.description);
-      if (req.description != null && !description) fail('описание мсп — от 1 до 6 слов');
+      if (req.description != null && !description) fail('описание мсп — от 1 до 30 слов (до 240 символов)');
       const bindingId = 'plugin:' + id;
       const all = forOwner(owner);
       const previous = all.find(p => p.bindingId === bindingId && p.clientId === clientId && p.name === name);

@@ -155,7 +155,7 @@ export default async function (amadeus) {
       remove = null
     }
     remove = await amadeus.mcp.register({
-      name: 'computer-use', description: 'экран, мышь и клавиатура windows',
+      name: 'computer-use', description: 'экран, мышь и клавиатура windows. используй по желанию пользователя.',
       tools: createTools(call, count),
     })
     registeredCount = count

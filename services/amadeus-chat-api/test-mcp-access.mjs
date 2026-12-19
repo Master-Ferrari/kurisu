@@ -54,14 +54,15 @@ test('desktop MCP form validates, queues until paired and pre-fills the descript
   const field = id => render().items.flatMap(i => i.items || [i]).find(i => i.id === id);
   field('mcpf-name').onInput('docs');
   field('mcpf-cmd').onInput('private-command');
-  assert.equal(field('mcpf-desc-lbl').text, 'описание для агента · 1–6 слов');
-  for (const bad of ['...', '1 2 3 4 5 6 7']) {
+  assert.equal(field('mcpf-desc-lbl').text, 'описание для агента · до 30 слов');
+  const tooManyWords = Array.from({ length: 31 }, (_, i) => `w${i + 1}`).join(' ');
+  for (const bad of ['...', tooManyWords, 'а'.repeat(241)]) {
     field('mcpf-desc').onInput(bad);
     await field('mcpf-save').onActivate();
-    assert.match(modal.error, /1.*6/);
+    assert.match(modal.error, /30/);
   }
   assert.equal(saves, 0);
-  const description = 'поиск по документам на этом пк';
+  const description = 'интерактивные веб-сниппеты и виджеты в чате. рекомендуется для объяснения сложных тем пользователю на интерактивных примерах.';
   field('mcpf-desc').onInput(description);
   await field('mcpf-save').onActivate();
   assert.equal(saves, 1);
@@ -143,7 +144,8 @@ test('request_mcp via stdio, approval sheet and next workspace, even with PC aut
     headers: { 'x-amadeus-internal-key': internalKey, 'x-amadeus-owner': owner, 'content-type': 'application/json' },
     body: JSON.stringify({ owner, source: deviceId, name: 'docs', ...data }),
   });
-  for (const description of ['', '   ', '...', 'a b c d e f g', 'x'.repeat(121)]) {
+  const tooLongWords = Array.from({ length: 31 }, (_, i) => `w${i + 1}`).join(' ');
+  for (const description of ['', '   ', '...', tooLongWords, 'x'.repeat(241)]) {
     assert.equal((await save({ description })).status, 400);
   }
   assert.equal((await save({ owner: '999', description: 'other' })).status, 400);

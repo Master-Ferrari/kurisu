@@ -6,10 +6,20 @@ export const builtinDescriptions = Object.freeze({
   clients: 'создание и управление веб-клиентами Amadeus',
 });
 
+export const MAX_MCP_DESCRIPTION_LEN = 240;
+export const MAX_MCP_DESCRIPTION_WORDS = 30;
+
 export function shortDescription(value) {
   if (typeof value !== 'string') return '';
   const text = value.replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim();
-  if (!text || text.length > 120 || text.split(' ').length > 6 || !/[\p{L}\p{N}]/u.test(text)) return '';
+  if (
+    !text ||
+    text.length > MAX_MCP_DESCRIPTION_LEN ||
+    text.split(' ').length > MAX_MCP_DESCRIPTION_WORDS ||
+    !/[\p{L}\p{N}]/u.test(text)
+  ) {
+    return '';
+  }
   return text;
 }
 

@@ -409,7 +409,7 @@ export async function handleDeviceAndMetaRoutes({
         !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(source) ||
         !validName(name) || (previousName !== "" && !validName(previousName)) ||
         (remove !== true && !description)) {
-      sendJson(res, 400, { error: "проверь пк, имя и описание мсп от 1 до 6 слов" });
+      sendJson(res, 400, { error: "проверь пк, имя и описание мсп (до 30 слов и 240 символов)" });
       return true;
     }
     db.saveMcpDescription(owner, source, name, remove === true ? "" : description, previousName);
