@@ -13,6 +13,7 @@ const VIEW_LABELS = [
 ];
 
 const WRITE_LABELS = [
+  ['rpc', 'только rpc'],
   ['owner', 'только я'],
   ['approved', 'одобренные'],
   ['amadeus', 'amadeus'],
@@ -378,9 +379,12 @@ export function createWebPane({ api, draw, copyTextToClipboard, showNotice, getO
             ? `одобренные: ${(p.approvedUsers || []).length}`
             : labelFor(VIEW_LABELS, p.viewAccess);
         const sqlText = p.sqlEnabled
-          ? `sqlite: запись ${labelFor(WRITE_LABELS, p.sqlWriteAccess)} · ${formatBytes(p.dbBytes)}`
+          ? p.sqlWriteAccess === 'rpc'
+            ? `sqlite: только rpc · ${formatBytes(p.dbBytes)}`
+            : `sqlite: запись ${labelFor(WRITE_LABELS, p.sqlWriteAccess)} · ${formatBytes(p.dbBytes)}`
           : 'sqlite: выкл';
-        cardLine(`доступ: ${viewText} · ${sqlText} · html ${formatBytes(p.htmlBytes)}`, PALETTE.dim);
+        const rpcText = p.hasServerRpc ? ` · rpc: ${(p.rpcFunctions || []).length}` : '';
+        cardLine(`доступ: ${viewText} · ${sqlText}${rpcText} · html ${formatBytes(p.htmlBytes)}`, PALETTE.dim);
 
         // Divider before actions
         dividers.push(cy - cardTop);

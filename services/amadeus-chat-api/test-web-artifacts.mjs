@@ -407,6 +407,137 @@ test("pages built-in MCP server exposes page tools and read_pages_guide over std
     "unpublish_page",
     "delete_page",
     "page_sql",
+    "page_rpc",
   ]);
-  assert.match(responses[2].result.content[0].text, /amadeus_user_id\(\)/);
+  assert.match(responses[2].result.content[0].text, /application\/amadeus-server/);
+});
+
+test("web pages: <script type=application/amadeus-server> strips server code, locks direct SQL to rpc-only, and runs isolated bwrap RPC", async (t) => {
+  const { wa, req } = makeFixture(t);
+
+  // Syntax error in amadeus-server is rejected on publish
+  await assert.rejects(
+    () =>
+      wa.manage("10001", {
+        operation: "publish",
+        slug: "broken-rpc",
+        html: '<html><script type="application/amadeus-server">export function ( {</script></html>',
+      }),
+    { status: 400 }
+  );
+
+  const html = `<!doctype html>
+<html>
+<head>
+  <script type="application/amadeus-server">
+    const SERVER_SECRET_XYZ = "only-on-server-42";
+    async function ensure(db) {
+      await db.run("CREATE TABLE IF NOT EXISTS scores (user_id TEXT PRIMARY KEY, username TEXT, score INTEGER NOT NULL DEFAULT 0)");
+    }
+    export async function click(args, ctx) {
+      if (!ctx.user.loggedIn) throw rpcError("нужно войти", 401);
+      await ensure(ctx.db);
+      await ctx.db.run(
+        "INSERT INTO scores (user_id, username, score) VALUES (?, ?, 1) ON CONFLICT(user_id) DO UPDATE SET score = score + 1, username = excluded.username",
+        [ctx.user.userId, ctx.user.username || ctx.user.userId]
+      );
+      const row = await ctx.db.get("SELECT user_id, username, score FROM scores WHERE user_id = ?", [ctx.user.userId]);
+      return { ...row, hash: ctx.crypto.sha256(SERVER_SECRET_XYZ).slice(0, 8) };
+    }
+    export async function board(args, ctx) {
+      await ensure(ctx.db);
+      return await ctx.db.all("SELECT username, score FROM scores ORDER BY score DESC");
+    }
+    export async function tryEscape() {
+      const checks = {};
+      checks.hasProcess = typeof process !== "undefined";
+      checks.hasRequire = typeof require !== "undefined";
+      checks.hasFetch = typeof fetch !== "undefined";
+      try {
+        // codeGeneration.strings = false blocks new Function
+        new Function("return 1")();
+        checks.canEval = true;
+      } catch {
+        checks.canEval = false;
+      }
+      return checks;
+    }
+  </script>
+</head>
+<body><main>clicker</main></body>
+</html>`;
+
+  const created = await wa.manage("10001", {
+    operation: "publish",
+    slug: "clicker",
+    html,
+    sqlEnabled: true,
+  });
+  assert.equal(created.page.sqlWriteAccess, "rpc");
+  assert.equal(created.page.hasServerRpc, true);
+  assert.deepEqual(created.page.rpcFunctions, ["click", "board", "tryEscape"]);
+
+  // Frame strips <script type="application/amadeus-server"> completely!
+  const frame = await req("GET", `/_page-frame/${created.page.id}`, {
+    headers: { "sec-fetch-dest": "iframe" },
+  });
+  assert.equal(frame.status, 200);
+  assert.match(frame.body, /<main>clicker<\/main>/);
+  assert.doesNotMatch(frame.body, /SERVER_SECRET_XYZ|application\/amadeus-server/);
+
+  // Owner read still sees full HTML including server block
+  const ownerRead = await wa.manage("10001", { operation: "read", id: created.page.id });
+  assert.match(ownerRead.page.html, /SERVER_SECRET_XYZ/);
+
+  // Direct client SQL is blocked (403) in rpc-only mode even for SELECT and even for owner!
+  const directSqlAnon = await req("POST", `/_page-api/${created.page.id}/sql`, {
+    body: { sql: "SELECT 1" },
+  });
+  assert.equal(directSqlAnon.status, 403);
+  const directSqlOwner = await req("POST", `/_page-api/${created.page.id}/sql`, {
+    headers: { "x-amadeus-page-user": "10001" },
+    body: { sql: "SELECT 1" },
+  });
+  assert.equal(directSqlOwner.status, 403);
+
+  // Anonymous call to click returns rpcError 401
+  await assert.rejects(
+    () =>
+      req("POST", `/_page-api/${created.page.id}/rpc`, {
+        body: { fn: "click", args: {} },
+      }),
+    { status: 401 }
+  );
+
+  // Authenticated bob calls click twice via isolated bwrap RPC
+  const c1 = await req("POST", `/_page-api/${created.page.id}/rpc`, {
+    headers: { "x-amadeus-page-user": "20002" },
+    body: { fn: "click", args: {} },
+  });
+  assert.equal(c1.status, 200);
+  assert.equal(c1.json.result.username, "bob");
+  assert.equal(c1.json.result.score, 1);
+  assert.equal(c1.json.result.hash.length, 8);
+
+  const c2 = await req("POST", `/_page-api/${created.page.id}/rpc`, {
+    headers: { "x-amadeus-page-user": "20002" },
+    body: { fn: "click", args: {} },
+  });
+  assert.equal(c2.json.result.score, 2);
+
+  // Board works for anonymous reader via RPC while raw SQL remains blocked
+  const boardRes = await req("POST", `/_page-api/${created.page.id}/rpc`, {
+    body: { fn: "board", args: {} },
+  });
+  assert.equal(boardRes.status, 200);
+  assert.deepEqual(boardRes.json.result, [{ username: "bob", score: 2 }]);
+
+  // Sandbox isolation checks inside bwrap worker
+  const esc = await wa.manage("10001", { operation: "rpc", id: created.page.id, fn: "tryEscape" });
+  assert.deepEqual(esc.result, {
+    hasProcess: false,
+    hasRequire: false,
+    hasFetch: false,
+    canEval: false,
+  });
 });

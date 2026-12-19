@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { pageDbDelete, pageDbExecute, pageDbInspect } from "./page-db.mjs";
+import { extractServerCode, runPageRpc, validateServerCode } from "./page-rpc.mjs";
 import { readJsonBody, sendJson } from "./routes/helpers.mjs";
 import { isValidOwner } from "./user-scope.mjs";
 
@@ -21,7 +22,7 @@ export const RESERVED_FIRST_SEGMENTS = new Set(
 );
 
 const VIEW_ACCESS_VALUES = new Set(["public", "amadeus", "approved", "owner"]);
-const SQL_WRITE_VALUES = new Set(["owner", "approved", "amadeus", "public"]);
+const SQL_WRITE_VALUES = new Set(["rpc", "owner", "approved", "amadeus", "public"]);
 
 function fail(status, message) {
   throw Object.assign(new Error(message), { status });
@@ -248,6 +249,8 @@ const BRIDGE_JS = `(() => {
       batch: (statements) => rpc('db.batch', { statements }),
       usage: () => rpc('db.usage'),
     },
+    rpc: (fn, args = {}) => rpc('rpc.call', { fn, args }),
+    call: (fn, args = {}) => rpc('rpc.call', { fn, args }),
   };
 
   window.amadeus = api;
@@ -395,6 +398,12 @@ const SHELL_JS = `(() => {
         }));
       } else if (msg.action === 'db.usage') {
         reply(true, await apiJson(base + '/usage'));
+      } else if (msg.action === 'rpc.call') {
+        const res = await apiJson(base + '/rpc', {
+          method: 'POST',
+          body: JSON.stringify({ fn: p.fn, args: p.args ?? {} }),
+        });
+        reply(true, res.result);
       } else {
         reply(false, 'неизвестное действие');
       }
@@ -599,6 +608,7 @@ export function createWebArtifacts(
       sql_enabled INTEGER NOT NULL DEFAULT 0,
       sql_write_access TEXT NOT NULL DEFAULT 'owner',
       approved_users_json TEXT NOT NULL DEFAULT '[]',
+      rpc_functions_json TEXT NOT NULL DEFAULT '[]',
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL,
       UNIQUE(owner, slug)
@@ -606,6 +616,9 @@ export function createWebArtifacts(
     CREATE INDEX IF NOT EXISTS web_pages_owner_idx ON web_pages(owner, updated_at DESC);
     CREATE INDEX IF NOT EXISTS web_pages_owner_slug_idx ON web_pages(owner_slug, slug);
   `);
+  try {
+    db.exec("ALTER TABLE web_pages ADD COLUMN rpc_functions_json TEXT NOT NULL DEFAULT '[]'");
+  } catch {}
 
   // One-time migration from legacy web_artifacts table if present and web_pages is empty.
   try {
@@ -648,7 +661,7 @@ export function createWebArtifacts(
   } catch {}
 
   const BASE_FIELDS =
-    "id, owner, owner_slug, slug, title, length(CAST(html AS BLOB)) AS html_bytes, published, view_access, sql_enabled, sql_write_access, approved_users_json, created_at, updated_at";
+    "id, owner, owner_slug, slug, title, length(CAST(html AS BLOB)) AS html_bytes, published, view_access, sql_enabled, sql_write_access, approved_users_json, rpc_functions_json, created_at, updated_at";
 
   async function getOwnerSlug(owner) {
     const resolved = await Promise.resolve(resolveOwnerUsername(owner)).catch(() => "");
@@ -741,6 +754,11 @@ export function createWebArtifacts(
       pagesDbRoot ? pageDbInspect(pagesDbRoot, row.owner, row.id) : { bytes: 0, revision: "0" },
     ]);
     const pathUrl = `/${ownerSlug}/${row.slug}`;
+    let rpcFunctions = [];
+    try {
+      const parsed = JSON.parse(row.rpc_functions_json || "[]");
+      if (Array.isArray(parsed)) rpcFunctions = parsed.map(String);
+    } catch {}
     return {
       id: row.id,
       owner: row.owner,
@@ -753,6 +771,8 @@ export function createWebArtifacts(
       viewAccess: row.view_access || "public",
       sqlEnabled: Boolean(row.sql_enabled),
       sqlWriteAccess: row.sql_write_access || "owner",
+      hasServerRpc: rpcFunctions.length > 0,
+      rpcFunctions,
       approvedUserIds: approvedIds,
       approvedUsers,
       htmlBytes: Number(row.html_bytes ?? Buffer.byteLength(String(row.html || ""), "utf8")),
@@ -770,7 +790,9 @@ export function createWebArtifacts(
     if (Buffer.byteLength(html, "utf8") > MAX_HTML_BYTES) {
       fail(413, "размер html превышает 4 МиБ");
     }
-    return html;
+    const { hasServer, code } = extractServerCode(html);
+    const { functions } = hasServer ? validateServerCode(code) : { functions: [] };
+    return { html, hasServer, rpcFunctions: functions };
   }
 
   function validateViewAccess(raw) {
@@ -784,7 +806,7 @@ export function createWebArtifacts(
   function validateSqlWriteAccess(raw) {
     const v = String(raw || "owner").trim().toLowerCase();
     if (!SQL_WRITE_VALUES.has(v)) {
-      fail(400, "sqlWriteAccess должен быть owner, approved, amadeus или public");
+      fail(400, "sqlWriteAccess должен быть rpc, owner, approved, amadeus или public");
     }
     return v;
   }
@@ -854,12 +876,14 @@ export function createWebArtifacts(
       if (existing) {
         fail(409, `адрес /${slug} уже занят (id: ${existing.id}); используйте update с этим id или другой адрес`);
       }
-      const html = validateHtml(body.html);
+      const { html, hasServer, rpcFunctions } = validateHtml(body.html);
       const title = String(body.title || slug).trim().slice(0, 120) || slug;
       const published = body.published === undefined ? 1 : body.published ? 1 : 0;
       const viewAccess = validateViewAccess(body.viewAccess);
       const sqlEnabled = body.sqlEnabled ? 1 : 0;
-      const sqlWriteAccess = validateSqlWriteAccess(body.sqlWriteAccess);
+      const sqlWriteAccess = validateSqlWriteAccess(
+        body.sqlWriteAccess !== undefined ? body.sqlWriteAccess : hasServer ? "rpc" : "owner"
+      );
       const approvedIds =
         body.approvedUsers !== undefined ? await resolveApprovedList(body.approvedUsers) : [];
       const ownerSlug = await getOwnerSlug(owner);
@@ -867,8 +891,8 @@ export function createWebArtifacts(
       const id = makePageId();
       db.prepare(
         `INSERT INTO web_pages
-          (id, owner, owner_slug, slug, title, html, published, view_access, sql_enabled, sql_write_access, approved_users_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          (id, owner, owner_slug, slug, title, html, published, view_access, sql_enabled, sql_write_access, approved_users_json, rpc_functions_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         id,
         owner,
@@ -881,6 +905,7 @@ export function createWebArtifacts(
         sqlEnabled,
         sqlWriteAccess,
         JSON.stringify(approvedIds),
+        JSON.stringify(rpcFunctions),
         now,
         now
       );
@@ -910,7 +935,11 @@ export function createWebArtifacts(
         body.title !== undefined
           ? String(body.title || nextSlug).trim().slice(0, 120) || nextSlug
           : row.title;
-      const nextHtml = body.html !== undefined ? validateHtml(body.html) : row.html;
+      const parsedHtml = body.html !== undefined ? validateHtml(body.html) : null;
+      const nextHtml = parsedHtml ? parsedHtml.html : row.html;
+      const nextRpcJson = parsedHtml
+        ? JSON.stringify(parsedHtml.rpcFunctions)
+        : row.rpc_functions_json || "[]";
       const nextPublished =
         body.published !== undefined ? (body.published ? 1 : 0) : row.published;
       const nextViewAccess =
@@ -931,7 +960,7 @@ export function createWebArtifacts(
         `UPDATE web_pages
          SET owner_slug = ?, slug = ?, title = ?, html = ?, published = ?,
              view_access = ?, sql_enabled = ?, sql_write_access = ?,
-             approved_users_json = ?, updated_at = ?
+             approved_users_json = ?, rpc_functions_json = ?, updated_at = ?
          WHERE id = ? AND owner = ?`
       ).run(
         ownerSlug,
@@ -943,6 +972,7 @@ export function createWebArtifacts(
         nextSqlEnabled,
         nextSqlWrite,
         nextApprovedJson,
+        nextRpcJson,
         now,
         row.id,
         owner
@@ -1032,6 +1062,31 @@ export function createWebArtifacts(
       return { ok: true, id: row.id, ...result };
     }
 
+    if (op === "rpc") {
+      const row = getRowByOwner(owner, { id: body.id });
+      if (!row) fail(404, "страница с таким id не найдена");
+      const { hasServer, code } = extractServerCode(row.html);
+      if (!hasServer) fail(404, "на этой странице нет блока <script type=\"application/amadeus-server\">");
+      const ownerSlug = await getOwnerSlug(owner);
+      const rpcRes = await runPageRpc({
+        code,
+        fn: body.fn,
+        args: body.args ?? {},
+        page: row,
+        user: {
+          loggedIn: true,
+          userId: owner,
+          username: ownerSlug,
+          isOwner: true,
+          isApproved: true,
+        },
+        pagesDbRoot,
+        sqlEnabled: Boolean(row.sql_enabled),
+        now: clock(),
+      });
+      return { ok: true, id: row.id, ...rpcRes };
+    }
+
     fail(400, "неизвестная операция");
   }
 
@@ -1055,7 +1110,8 @@ export function createWebArtifacts(
     let sqlMode = null;
     if (row.sql_enabled && canView) {
       const writeAccess = row.sql_write_access || "owner";
-      if (isOwner) sqlMode = "ddl";
+      if (writeAccess === "rpc") sqlMode = "rpc";
+      else if (isOwner) sqlMode = "ddl";
       else if (writeAccess === "public") sqlMode = "dml";
       else if (writeAccess === "amadeus" && isAmadeus) sqlMode = "dml";
       else if (writeAccess === "approved" && isApproved) sqlMode = "dml";
@@ -1077,6 +1133,7 @@ export function createWebArtifacts(
       isApproved,
       canView,
       canWriteDb: sqlMode === "ddl" || sqlMode === "dml",
+      rpcOnlyDb: sqlMode === "rpc",
       sqlMode,
       viewAccess,
       sqlEnabled: Boolean(row.sql_enabled),
@@ -1128,12 +1185,13 @@ export function createWebArtifacts(
       return true;
     }
 
-    // 2. Page runtime API: /_page-api/<pageId>/(me|sql|batch|usage)
-    const apiMatch = /^\/_page-api\/([a-z0-9]{8,32})\/(me|sql|batch|usage)$/.exec(pathname);
+    // 2. Page runtime API: /_page-api/<pageId>/(me|sql|batch|usage|rpc)
+    const apiMatch = /^\/_page-api\/([a-z0-9]{8,32})\/(me|sql|batch|usage|rpc)$/.exec(pathname);
     if (apiMatch) {
       const [, pageId, endpoint] = apiMatch;
+      const selectCols = endpoint === "rpc" ? `${BASE_FIELDS}, html` : BASE_FIELDS;
       const row = db
-        .prepare(`SELECT ${BASE_FIELDS} FROM web_pages WHERE id = ? AND published = 1`)
+        .prepare(`SELECT ${selectCols} FROM web_pages WHERE id = ? AND published = 1`)
         .get(pageId);
       if (!row) {
         sendJson(res, 404, { error: "страница не найдена" });
@@ -1150,6 +1208,35 @@ export function createWebArtifacts(
         sendJson(res, 403, { error: "нет доступа к странице" });
         return true;
       }
+
+      if (endpoint === "rpc" && method === "POST") {
+        if (
+          !/^application\/json(?:;|$)/i.test(req.headers["content-type"] || "") ||
+          req.headers["sec-fetch-site"] === "cross-site"
+        ) {
+          sendJson(res, 403, { error: "запрос отклонён" });
+          return true;
+        }
+        const { hasServer, code } = extractServerCode(row.html);
+        if (!hasServer) {
+          sendJson(res, 404, { error: "на этой странице нет серверного блока amadeus-server" });
+          return true;
+        }
+        const body = (await readJsonBody(req, 192 * 1024)) || {};
+        const rpcRes = await runPageRpc({
+          code,
+          fn: body.fn,
+          args: body.args ?? {},
+          page: row,
+          user: access,
+          pagesDbRoot,
+          sqlEnabled: Boolean(row.sql_enabled),
+          now: clock(),
+        });
+        sendJson(res, 200, rpcRes);
+        return true;
+      }
+
       if (!row.sql_enabled) {
         sendJson(res, 403, { error: "sqlite отключён для этой страницы" });
         return true;
@@ -1170,6 +1257,7 @@ export function createWebArtifacts(
           ...usage,
           enabled: true,
           canWrite: access.canWriteDb,
+          rpcOnly: access.sqlMode === "rpc",
           mode: access.sqlMode,
         });
         return true;
@@ -1181,6 +1269,10 @@ export function createWebArtifacts(
           req.headers["sec-fetch-site"] === "cross-site"
         ) {
           sendJson(res, 403, { error: "запрос отклонён" });
+          return true;
+        }
+        if (access.sqlMode === "rpc") {
+          sendJson(res, 403, { error: "прямой sql с клиента отключён — используйте amadeus.rpc" });
           return true;
         }
         const body = (await readJsonBody(req, 512 * 1024)) || {};
@@ -1230,7 +1322,8 @@ export function createWebArtifacts(
         res.writeHead(403, baseHeaders).end();
         return true;
       }
-      const html = injectBridgeScript(String(row.html || ""));
+      const { strippedHtml } = extractServerCode(String(row.html || ""));
+      const html = injectBridgeScript(strippedHtml);
       res.writeHead(200, {
         ...baseHeaders,
         "Content-Type": "text/html; charset=utf-8",

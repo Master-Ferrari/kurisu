@@ -896,6 +896,7 @@ export async function handleInternalToolsRoutes({
         "unpublish_page",
         "delete_page",
         "page_sql",
+        "page_rpc",
       ].includes(action)
     ) {
       if (!scope.pageToolsEnabled) {
@@ -915,6 +916,7 @@ export async function handleInternalToolsRoutes({
         unpublish_page: "unpublish",
         delete_page: "delete",
         page_sql: "sql",
+        page_rpc: "rpc",
       };
       sendJson(res, 200, await webArtifacts.manage(scope.owner, { ...body, operation: opMap[action] }));
       return true;

@@ -6,98 +6,116 @@
 ## Главные правила
 
 1. **Единофайловый HTML**: каждая страница передаётся одной строкой `html` (до 4 МиБ). Стили, скрипты, SVG и небольшие ассеты встраиваются в этот файл; внешние CDN, шрифты, картинки, `fetch`, скачивание файлов, формы и ссылки тоже работают.
-2. **Главный ориентир — `id`**: при создании (`publish_page`) сервер выдаёт неизменяемый внутренний `id` (например `a1b2c3d4e5f6`). Всегда ссылайся на страницу по `id` при обновлении (`update_page`), депубликации (`unpublish_page`), удалении (`delete_page`) и запросах в БД (`page_sql`), потому что пользователь может переименовать `slug` (адрес) или `title` в боковом меню Amadeus.
-3. **Изоляция**: страница работает в `<iframe sandbox>` без `allow-same-origin` (чтобы защитить основную сессию Amadeus), но с разрешёнными скриптами, скачиванием, формами, попапами, внешними запросами и т.д. Не полагайся на `localStorage` без `try/catch` — для хранения данных используй встроенный личный SQLite страницы.
+2. **Главный ориентир — `id`**: при создании (`publish_page`) сервер выдаёт неизменяемый внутренний `id` (например `a1b2c3d4e5f6`). Всегда ссылайся на страницу по `id` при обновлении (`update_page`), депубликации (`unpublish_page`), удалении (`delete_page`), `page_sql` и `page_rpc`, потому что пользователь может переименовать `slug` (адрес) или `title` в боковом меню Amadeus.
+3. **Изоляция**: страница работает в `<iframe sandbox>` без `allow-same-origin` (защищает основную сессию Amadeus), но с разрешёнными скриптами, скачиванием, формами, попапами, внешними запросами и т.д. Не полагайся на `localStorage` без `try/catch` — для хранения данных используй встроенный SQLite и серверный RPC.
 
-## Опциональный SDK на странице (`window.amadeus`)
+## Серверные RPC-функции в одном HTML (`<script type="application/amadeus-server">`)
 
-В каждую страницу автоматически инжектируется легковесный мост `window.amadeus` (алиас `window.amadeusPage`). Статическая страница может его полностью игнорировать.
+Если странице нужна **честная серверная бизнес-логика** (игры, лидерборды, экономика, кулдауны, скрытые данные, валидация, защита от подкрутки из DevTools), просто добавь прямо внутрь того же `.html` тег `<script type="application/amadeus-server">`:
+
+- **Скрытность**: сервер **вырезает** этот тег перед отдачей HTML в браузер — посетитель никогда не видит исходный код этого блока.
+- **Изоляция**: каждый вызов выполняется в отдельной Linux-песочнице `bwrap --unshare-all` + `node --permission` (без сети, без ФС, 32 МиБ RAM, 3.5 сек таймаут, до 24 обращений к SQLite за вызов).
+- **Защита SQLite (`sqlWriteAccess: "rpc"`)**: при публикации страницы с блоком `amadeus-server` по умолчанию включается `sqlWriteAccess = "rpc"` — прямой `amadeus.db.query()` из браузера **полностью запрещён** (403, включая `SELECT`), поэтому данные в SQLite доступны **только** через твои серверные RPC-функции (и твой MCP `page_sql`).
+- **Синтаксис экспортов**: используй `export async function name(args, ctx) { ... }`, `export function name(args, ctx) { ... }` или `rpc.name = async (args, ctx) => ...` (без `export default`).
+
+### Контекст `ctx` в серверной функции
+
+- `ctx.user` — проверенный на сервере посетитель: `{ loggedIn, userId, username, isOwner, isApproved }`
+- `ctx.page` — `{ id, slug, title }`
+- `ctx.now` — серверное время (`Date.now()`)
+- `ctx.db` — доступ к личному SQLite страницы (если `sqlEnabled: true`):
+  - `await ctx.db.query(sql, params)` → `{ rows, changes, lastInsertRowid }`
+  - `await ctx.db.all(sql, params)` → массив строк
+  - `await ctx.db.get(sql, params)` → первая строка или `null`
+  - `await ctx.db.run(sql, params)` → `{ changes, lastInsertRowid }`
+  - `await ctx.db.batch([{ sql, params }, ...])` → `{ results }`
+  - `await ctx.db.usage()` → `{ bytes, limit, ... }`
+- `ctx.crypto` — `{ randomUUID(), randomHex(bytes), sha256(text) }`
+- `rpcError(message, status = 400)` — вернуть чистую HTTP-ошибку (400–499) на клиент.
+
+### Пример страницы с серверным RPC
+
+```html
+<!doctype html>
+<html>
+<head>
+  <title>Честный кликер</title>
+  <script type="application/amadeus-server">
+    async function ensureSchema(db) {
+      await db.run(`CREATE TABLE IF NOT EXISTS scores (
+        user_id TEXT PRIMARY KEY,
+        username TEXT,
+        score INTEGER NOT NULL DEFAULT 0,
+        last_click INTEGER NOT NULL DEFAULT 0
+      )`);
+    }
+
+    export async function getBoard(args, ctx) {
+      await ensureSchema(ctx.db);
+      return await ctx.db.all('SELECT username, score FROM scores ORDER BY score DESC LIMIT 20');
+    }
+
+    export async function click(args, ctx) {
+      if (!ctx.user.loggedIn) throw rpcError('нужно войти через telegram', 401);
+      await ensureSchema(ctx.db);
+      const row = await ctx.db.get('SELECT score, last_click FROM scores WHERE user_id = ?', [ctx.user.userId]);
+      if (row && ctx.now - row.last_click < 1000) throw rpcError('подождите 1 сек', 429);
+      await ctx.db.run(
+        `INSERT INTO scores (user_id, username, score, last_click) VALUES (?, ?, 1, ?)
+         ON CONFLICT(user_id) DO UPDATE SET username = excluded.username, score = score + 1, last_click = excluded.last_click`,
+        [ctx.user.userId, ctx.user.username || ctx.user.userId, ctx.now]
+      );
+      return await ctx.db.get('SELECT score FROM scores WHERE user_id = ?', [ctx.user.userId]);
+    }
+  </script>
+</head>
+<body>
+  <div id="auth"></div>
+  <button id="btn">+1</button>
+  <pre id="out"></pre>
+  <script>
+    amadeus.auth.mountWidget(document.getElementById('auth'));
+    document.getElementById('btn').onclick = async () => {
+      await amadeus.rpc('click');
+      document.getElementById('out').textContent = JSON.stringify(await amadeus.rpc('getBoard'), null, 2);
+    };
+  </script>
+</body>
+</html>
+```
+
+Проверить серверную функцию сразу после публикации можно инструментом MCP `page_rpc({ id, fn, args })`.
+
+## Клиентский SDK (`window.amadeus`)
+
+В каждую страницу автоматически инжектируется мост `window.amadeus` (алиас `window.amadeusPage`).
 
 ### 1. Виджет входа через Telegram Amadeus (`window.amadeus.auth`)
 
 ```js
-// Проверить текущего посетителя
 const me = await amadeus.auth.getUser();
-// { loggedIn, userId, username, isOwner, isApproved, canWriteDb, sqlMode, viewAccess, sqlEnabled, sqlWriteAccess }
-
-// Встроить готовый виджет входа/выхода (в элемент или в угол экрана)
-amadeus.auth.mountWidget(document.getElementById('auth-slot'));
-// или плавающий в углу:
-amadeus.auth.mountWidget({ position: 'top-right' });
-
-// Либо открыть модалку входа вручную по своей кнопке
+amadeus.auth.mountWidget(document.getElementById('auth-slot')); // или { position: 'top-right' }
 const user = await amadeus.auth.login();
 await amadeus.auth.logout();
-
-// Подписка на смену аккаунта
 const unsub = amadeus.auth.onChange((user) => { ... });
 ```
 
-### 2. Личный SQLite страницы (`window.amadeus.db`)
-
-Включается флагом `sqlEnabled: true` в `publish_page` / `update_page` (или пользователем в боковом меню). База привязана к неизменяемому `id` страницы, поэтому при смене адреса данные не теряются.
+### 2. Вызов серверного RPC (`window.amadeus.rpc`)
 
 ```js
-const { rows, changes, lastInsertRowid, usage } = await amadeus.db.query(
-  'SELECT id, text, author_name FROM notes ORDER BY id DESC LIMIT ?',
-  [50]
-);
-await amadeus.db.batch([
-  { sql: 'INSERT INTO notes (author_id, author_name, text) VALUES (amadeus_user_id(), amadeus_username(), ?)', params: ['привет'] },
-]);
-const info = await amadeus.db.usage();
+const data = await amadeus.rpc('getBoard', { limit: 10 });
 ```
 
-## Модель прав и защита SQLite
+### 3. Прямой SQLite с клиента (`window.amadeus.db`, если `sqlWriteAccess !== 'rpc'`)
 
-У страницы два независимых уровня доступа:
-- **`viewAccess`** (кто видит страницу):
-  - `public` — любой по ссылке (виджет входа необязателен).
-  - `amadeus` — все пользователи Amadeus (сервер скрывает HTML до входа через Telegram).
-  - `approved` — владелец и список одобренных пользователей (сервер скрывает HTML до входа).
-  - `owner` — только владелец.
-- **`sqlWriteAccess`** (кто может писать в SQLite, если `sqlEnabled: true`):
-  - `owner` (по умолчанию) — владелец имеет полные права (`DDL + DML`), остальные — только `SELECT` (`read-only`).
-  - `approved` — одобренные пользователи могут делать `INSERT/UPDATE/DELETE` (`DML`), но **не** `DROP/ALTER/CREATE TABLE` (`DDL` только у владельца!).
-  - `amadeus` — все авторизованные пользователи Amadeus имеют `DML`.
-  - `public` — любой посетитель имеет `DML` (подходит для открытых гостевых форм).
+Если странице не нужен серверный блок `amadeus-server` и достаточно простого прямого SQL:
+- `sqlWriteAccess: 'owner'` — владелец имеет `DDL + DML`, остальные `SELECT` (`read-only`).
+- `sqlWriteAccess: 'approved'` / `'amadeus'` / `'public'` — запись (`DML`, без `DROP`/`ALTER`) открыта выбранной группе; для защиты чужих строк используй серверные SQL-функции `amadeus_user_id()`, `amadeus_username()`, `amadeus_is_owner()`, `amadeus_is_approved()` в `CHECK` и `TRIGGER`.
+- `sqlWriteAccess: 'rpc'` — прямой SQL с клиента полностью закрыт, всё идёт только через `amadeus.rpc()`.
 
-### Серверные SQL-функции защиты строк
+## Уровни видимости страницы (`viewAccess`)
 
-При каждом SQL-запросе сервер подставляет неподделываемые функции из проверенной сессии Telegram:
-- `amadeus_user_id()` — числовой ID пользователя (или `NULL` для гостя)
-- `amadeus_username()` — username без `@` в нижнем регистре (или `NULL`)
-- `amadeus_is_owner()` — `1` если владелец страницы, иначе `0`
-- `amadeus_is_approved()` — `1` если владелец или одобренный пользователь, иначе `0`
-
-**Рекомендуемый паттерн для общих таблиц** (инициализируй схему через MCP-инструмент `page_sql` — он выполняется от имени владельца с правами DDL):
-
-```sql
-CREATE TABLE IF NOT EXISTS items (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  author_id TEXT NOT NULL CHECK (author_id = amadeus_user_id() OR amadeus_is_owner() = 1),
-  author_name TEXT,
-  body TEXT NOT NULL,
-  created_at INTEGER NOT NULL
-);
-
-CREATE TRIGGER IF NOT EXISTS items_guard_update
-BEFORE UPDATE ON items
-BEGIN
-  SELECT CASE
-    WHEN OLD.author_id != amadeus_user_id() AND amadeus_is_owner() != 1
-    THEN RAISE(ABORT, 'можно редактировать только свои записи')
-  END;
-END;
-
-CREATE TRIGGER IF NOT EXISTS items_guard_delete
-BEFORE DELETE ON items
-BEGIN
-  SELECT CASE
-    WHEN OLD.author_id != amadeus_user_id() AND amadeus_is_owner() != 1
-    THEN RAISE(ABORT, 'можно удалять только свои записи')
-  END;
-END;
-```
-
-При такой схеме даже через DevTools посторонний не сможет ни удалить таблицу (DDL заблокирован), ни изменить чужую строку (триггер и `CHECK` сверяют `amadeus_user_id()` на сервере).
+- `public` — любой по ссылке (виджет входа необязателен).
+- `amadeus` — все пользователи Amadeus (сервер скрывает HTML и RPC до входа через Telegram).
+- `approved` — владелец и список одобренных пользователей (сервер скрывает HTML и RPC до входа).
+- `owner` — только владелец.

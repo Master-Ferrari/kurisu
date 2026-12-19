@@ -864,7 +864,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
       if (['GET', 'HEAD'].includes(req.method) && /^\/_page-frame\/[a-z0-9]{8,32}$/.test(urlPath)) {
         return proxyToChatApi(req, res, null, urlPath, { pageUser: verifyPageCookie(req) });
       }
-      if (['GET', 'POST'].includes(req.method) && /^\/_page-api\/[a-z0-9]{8,32}\/(?:me|sql|batch|usage)$/.test(urlPath)) {
+      if (['GET', 'POST'].includes(req.method) && /^\/_page-api\/[a-z0-9]{8,32}\/(?:me|sql|batch|usage|rpc)$/.test(urlPath)) {
         return proxyToChatApi(req, res, null, urlPath, { pageUser: verifyPageCookie(req) });
       }
       if (['GET', 'HEAD'].includes(req.method) &&

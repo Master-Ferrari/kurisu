@@ -113,6 +113,13 @@ test("relay routes /<username>/<pagename>, isolates amadeus_page cookie from /ap
   assert.equal(sqlReq.status, 200);
   assert.equal(sqlReq.json.pageUser, "364441410");
 
+  const rpcReq = await httpReq(relayPort, "POST", "/_page-api/aabbcc112233/rpc", {
+    cookie: pageCookie,
+    body: { fn: "click", args: {} },
+  });
+  assert.equal(rpcReq.status, 200);
+  assert.equal(rpcReq.json.pageUser, "364441410");
+
   // 4. CRITICAL SECURITY CHECK: amadeus_page cookie NEVER grants access to /app/api/*
   const appApiRes = await httpReq(relayPort, "GET", "/app/api/me", { cookie: pageCookie });
   assert.equal(appApiRes.status, 401);
