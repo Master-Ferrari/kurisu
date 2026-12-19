@@ -204,6 +204,17 @@ function playbackTime(seconds) {
   return Math.floor(whole / 60) + ':' + String(whole % 60).padStart(2, '0');
 }
 
+function applyMessageTextBg(items, fromIdx, bg) {
+  if (!bg) return;
+  for (let i = fromIdx; i < items.length; i++) {
+    const it = items[i];
+    if (!it || it.hitOnly || it.bg || it.textBg) continue;
+    if (it.type === 'rich' || it.type === 'text' || it.type === 'button' || it.type === 'link' || it.type === 'menu') {
+      it.textBg = bg;
+    }
+  }
+}
+
 function addMessageFooter(items, idx, y, innerW, alignRight, color, menu, media, timestamp, toggle) {
   const edge = alignRight ? Math.max(4, innerW - 2) : 1;
   const available = alignRight ? edge : Math.max(1, innerW - 2);
@@ -840,6 +851,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
         text: '╰' + '─'.repeat(Math.max(1, boxW - 1)),
         color: railColor,
       });
+      applyMessageTextBg(items, msgStartItem, PALETTE.background);
       y += 2;
       continue;
     }
@@ -849,6 +861,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
         items.push({ id: `compact-${idx}-${i}`, type: 'text', x: 1, y: y++, width: contentW,
           text: line, color: PALETTE.muted });
       }
+      applyMessageTextBg(items, msgStartItem, PALETTE.background);
       y++;
       continue;
     }
@@ -1735,6 +1748,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
       },
     ] : [];
     y = addMessageFooter(items, idx, y, innerW, alignRight, railColor, menuOpts, media, tsLabel, hasSteps ? null : foldButton);
+    applyMessageTextBg(items, msgStartItem, PALETTE.background);
     items.push(
       buildMessageSelectionRegion({
         id: `msel-${idx}`,

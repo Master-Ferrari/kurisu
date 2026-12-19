@@ -873,6 +873,7 @@ function fmItemVisuallyEqual(a, b) {
     a.nativeText !== b.nativeText ||
     a.inkBg !== b.inkBg ||
     a.inkHalo !== b.inkHalo ||
+    a.textBg !== b.textBg ||
     Boolean(a.hidden) !== Boolean(b.hidden) ||
     Boolean(a.inactive) !== Boolean(b.inactive) ||
     Boolean(a.locked) !== Boolean(b.locked) ||
@@ -2275,6 +2276,7 @@ export class FrameMono {
       const nextText = p.text !== undefined ? p.text : item.text;
       const nextColor = p.color !== undefined ? p.color : item.color;
       const nextBg = p.bg !== undefined ? p.bg : item.bg;
+      const nextTextBg = p.textBg !== undefined ? p.textBg : item.textBg;
       const nextAlpha = p.alpha !== undefined ? p.alpha : item.alpha;
       const nextBold = p.bold !== undefined ? p.bold : item.bold;
       const nextRuns = p.runs !== undefined ? p.runs : item.runs;
@@ -2282,11 +2284,12 @@ export class FrameMono {
         nextText !== item.text ||
         nextColor !== item.color ||
         nextBg !== item.bg ||
+        nextTextBg !== item.textBg ||
         nextAlpha !== item.alpha ||
         Boolean(nextBold) !== Boolean(item.bold) ||
         (item.type === 'rich' && !fmRunsEqual(item.runs, nextRuns));
       if (changed) {
-        staged.push({ idx, item, nextText, nextColor, nextBg, nextAlpha, nextBold, nextRuns });
+        staged.push({ idx, item, nextText, nextColor, nextBg, nextTextBg, nextAlpha, nextBold, nextRuns });
       }
     }
     if (!staged.length) {
@@ -2308,6 +2311,7 @@ export class FrameMono {
         text: s.nextText,
         color: s.nextColor,
         bg: s.nextBg,
+        textBg: s.nextTextBg,
         alpha: s.nextAlpha,
         bold: s.nextBold,
         ...(s.item.type === 'rich' ? { runs: Array.isArray(s.nextRuns) ? s.nextRuns.map((r) => ({ ...r })) : [] } : {}),
@@ -4038,22 +4042,44 @@ export class FrameMono {
         let col = item.x;
         const limitX = item.x + maxW;
         if (item.bg) this.grid.fillBg(item.x, item.y, maxW, 1, item.bg);
+        const rawTextBg = item.textBg === true ? p.background : item.textBg;
+        let textBg = rawTextBg || undefined;
+        let textBgLimit = limitX;
+        if (textBg) {
+          let scanCol = item.x;
+          let lastInkEnd = item.x;
+          for (const run of item.runs ?? []) {
+            if (!run || !run.text) continue;
+            for (const g of glyphs(String(run.text))) {
+              const gw = widthOf(g);
+              if (!gw) continue;
+              if (scanCol + gw > limitX) break;
+              scanCol += gw;
+              if (g !== ' ') lastInkEnd = scanCol;
+            }
+            if (scanCol >= limitX) break;
+          }
+          textBgLimit = lastInkEnd;
+          if (textBgLimit <= item.x) textBg = undefined;
+        }
         for (const run of item.runs ?? []) {
           if (!run || !run.text) continue;
+          const baseBg = run.bg || item.bg || undefined;
           const style = {
             color: (run.strike && p.muted) || run.color || item.color || p.foreground,
             alpha: run.alpha ?? item.alpha ?? 1,
-            ...(run.bg ? { bg: run.bg } : item.bg ? { bg: item.bg } : {}),
+            ...(baseBg ? { bg: baseBg } : {}),
             ...(run.bold ? { bold: true } : {}),
             ...(run.italic ? { italic: true } : {}),
             ...(run.strike ? { strike: true } : {}),
             ...(run.underline ? { underline: true } : {}),
           };
+          const bgStyle = textBg && !baseBg ? { ...style, bg: textBg } : style;
           for (const g of glyphs(String(run.text))) {
             const gw = widthOf(g);
             if (!gw) continue;
             if (col + gw > limitX) break;
-            this.grid.write(col, item.y, g, style);
+            this.grid.write(col, item.y, g, textBg && !baseBg && col + gw <= textBgLimit ? bgStyle : style);
             col += gw;
           }
           if (col >= limitX) break;
@@ -4165,11 +4191,14 @@ export class FrameMono {
       } else {
         lines = [fitText(text, wrapW, item.ellipsis ?? true)];
       }
+      const resolvedTextBg = item.textBg === true ? p.background : item.textBg;
+      const lineBg = item.bg ?? (item.type === 'input' && p.surface && p.surface !== p.background ? p.surface : undefined);
       lines.forEach((line, i) => {
+        const writeBg = lineBg ?? (resolvedTextBg && line.trim().length ? resolvedTextBg : undefined);
         this.grid.write(item.x, item.y + i, line, {
           color: isPlaceholder ? item.placeholderColor ?? p.placeholder ?? '#866e98' : color,
           alpha: (item.alpha ?? 1) * (item.disabled ? (isInteractiveButton ? 0.65 : 0.42) : 1),
-          bg: item.bg ?? (item.type === 'input' && p.surface && p.surface !== p.background ? p.surface : undefined),
+          bg: writeBg,
           bold: Boolean(item.bold),
         });
         if (held && ['button', 'menu', 'link'].includes(item.type)) this.emboldenButton(item.x, item.y + i, line);
@@ -4325,11 +4354,12 @@ export class FrameMono {
       const midY = py + 0.5 * ch;
 
       // Pass 1: batch contiguous horizontal background fills
+      const skipDefaultBg = !hasBeforeCells && p.background !== 'transparent';
       let bx = startCol;
       while (bx < endCol) {
         const cell = row[bx];
         const bg = cell && !cell.continuation ? cell.bg : null;
-        if (!bg) {
+        if (!bg || (skipDefaultBg && bg === p.background)) {
           bx++;
           continue;
         }

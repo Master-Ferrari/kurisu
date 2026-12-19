@@ -5341,3 +5341,144 @@ test("chat settings card exposes separate ask-in-subchat and ask-in-new-chat but
   );
   assert.equal(unmutedCard.items.find((i) => i.id === "cs-mute").text, "[замьютить]");
 });
+
+test("FrameMono textBg fills internal spaces in messages without filling trailing width or breaking highlights", async (t) => {
+  const { registerHooks } = await import("node:module");
+  const hook = registerHooks({
+    resolve(spec, ctx, next) {
+      const url = spec.startsWith("/app/") ? new URL("./public/" + spec.slice(5), import.meta.url).href : spec;
+      return next(url, ctx);
+    },
+  });
+  t.after(() => hook.deregister());
+
+  const { Grid } = await import("./public/framemono/grid.js");
+  const { FrameMono } = await import("./public/framemono/index.js");
+  const { PALETTE } = await import("./public/modules/constants.js");
+  const { buildMessageItems } = await import("./public/modules/messages.js?v=3.0.30");
+
+  const fakeFm = Object.create(FrameMono.prototype);
+  fakeFm.columns = 40;
+  fakeFm.rows = 6;
+  fakeFm.grid = new Grid(40, 6);
+  fakeFm.palette = { background: "#130e20", foreground: "#ffffff", line: "#444", muted: "#888", dim: "#666", positive: "#fff" };
+  fakeFm.nodes = new Map();
+  fakeFm.hovered = null;
+  fakeFm.pressed = null;
+  fakeFm.menuId = null;
+  fakeFm.menuInfo = null;
+  fakeFm.marqueeId = null;
+  fakeFm.buttonSurface = null;
+  fakeFm.buttonColor = null;
+  fakeFm.scrollHost = null;
+  fakeFm.inputUnderlines = [];
+  fakeFm._perfRecord = () => {};
+  fakeFm.scheduleSyncSelection = () => {};
+  fakeFm.hasActiveSelection = () => false;
+  fakeFm.items = [
+    {
+      id: "r1",
+      type: "rich",
+      x: 3,
+      y: 0,
+      width: 35,
+      textBg: "#130e20",
+      runs: [
+        { text: "привет ", color: "#fff" },
+        { text: "мир", color: "#130e20", bg: "#ffaa00" },
+        { text: " и все ", color: "#fff" },
+      ],
+    },
+    {
+      id: "r-blank",
+      type: "rich",
+      x: 3,
+      y: 1,
+      width: 35,
+      textBg: "#130e20",
+      runs: [{ text: " " }],
+    },
+    {
+      id: "t1",
+      type: "text",
+      x: 1,
+      y: 2,
+      width: 30,
+      text: "два слова",
+      textBg: "#130e20",
+    },
+    {
+      id: "rail",
+      type: "text",
+      x: 1,
+      y: 3,
+      width: 2,
+      text: "│ ",
+      textBg: "#130e20",
+    },
+  ];
+  fakeFm.layoutCells();
+
+  // Row 0: "привет " (cols 3..9), "мир" (cols 10..12), " и все" (cols 13..18), trailing " " (col 19)
+  assert.equal(fakeFm.grid.cells[0][3].bg, "#130e20");
+  assert.equal(fakeFm.grid.cells[0][9].glyph, " ");
+  assert.equal(fakeFm.grid.cells[0][9].bg, "#130e20");
+  assert.equal(fakeFm.grid.cells[0][10].bg, "#ffaa00");
+  assert.equal(fakeFm.grid.cells[0][13].glyph, " ");
+  assert.equal(fakeFm.grid.cells[0][13].bg, "#130e20");
+  assert.equal(fakeFm.grid.cells[0][15].glyph, " ");
+  assert.equal(fakeFm.grid.cells[0][15].bg, "#130e20");
+  assert.equal(fakeFm.grid.cells[0][18].bg, "#130e20");
+  assert.equal(fakeFm.grid.cells[0][19].bg, undefined);
+  assert.equal(fakeFm.grid.cells[0][25], null);
+
+  // Row 1: blank rich line must not get a stray dark cell
+  assert.equal(fakeFm.grid.cells[1][3].bg, undefined);
+
+  // Row 2: text item fills characters + internal space, not unused width beyond text
+  assert.equal(fakeFm.grid.cells[2][1].bg, "#130e20");
+  assert.equal(fakeFm.grid.cells[2][4].glyph, " ");
+  assert.equal(fakeFm.grid.cells[2][4].bg, "#130e20");
+  assert.equal(fakeFm.grid.cells[2][9].bg, "#130e20");
+  assert.equal(fakeFm.grid.cells[2][10], null);
+
+  // Row 3: side rail preserves its 1-cell margin space bg
+  assert.equal(fakeFm.grid.cells[3][1].bg, "#130e20");
+  assert.equal(fakeFm.grid.cells[3][2].glyph, " ");
+  assert.equal(fakeFm.grid.cells[3][2].bg, "#130e20");
+
+  // Verify buildMessageItems tags user & assistant message items with PALETTE.background
+  const session = { key: "v3:codex:1:textbg", title: "тест" };
+  const built = buildMessageItems(
+    {
+      state: {
+        activeKey: session.key,
+        me: { owner: "1", username: "tester" },
+        messages: [
+          { role: "user", num: 1, entryId: "u1", text: "вопрос из нескольких слов", timestamp: 1000 },
+          { role: "assistant", num: 2, entryId: "a1", text: "ответ со [ссылкой](https://example.com) и пробелами", timestamp: 2000 },
+        ],
+        queuedTurns: [],
+        streamingRunId: null,
+        chatSearch: { open: false, query: "", activeIndex: 0, matchRows: [] },
+      },
+      draw() {},
+      showNotice() {},
+      getNative: () => null,
+      activeSession: () => session,
+      isSelfChatActive: () => false,
+      getQueueForSession: () => [],
+      forwardMessageToSelfChat() {},
+    },
+    80,
+    30
+  );
+  const userRich = built.items.find((it) => it.id === "m0-b-0-0");
+  const assistantRich = built.items.find((it) => it.id === "m1-b-0-0");
+  const hitOnlyLink = built.items.find((it) => it.hitOnly);
+  const selRegion = built.items.find((it) => it.type === "selectionRegion");
+  assert.equal(userRich?.textBg, PALETTE.background);
+  assert.equal(assistantRich?.textBg, PALETTE.background);
+  assert.equal(hitOnlyLink?.textBg, undefined);
+  assert.equal(selRegion?.textBg, undefined);
+});
