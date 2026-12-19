@@ -335,14 +335,14 @@ function drawBoxGlyph(c, g, px, py, cw, ch, color, alpha, gapLevel) {
         }
         return w;
       };
-      const maxBw = Math.max(4, cw - 2 - (lw - 1));
-      const bw = snapWidth(Math.min(maxBw, ch * 0.45), 4, maxBw);
+      const maxBw = Math.max(4, cw - lw);
+      const bw = snapWidth(maxBw, 4, maxBw);
       const minSw = Math.max(2, lw + 1);
       const maxSw = Math.max(minSw, bw - 2 * Math.max(1, lw));
-      const sw = snapWidth(bw * 0.6, minSw, maxSw);
+      const sw = snapWidth(bw * 0.58, minSw, maxSw);
       const sr = sw * 0.5;
-      const bh = Math.max(cw >= 9 ? 5 : 4, Math.round(bw * 0.8));
-      const stem = Math.max(1, Math.round(bh * 0.22));
+      const bh = Math.max(cw >= 8 ? 5 : 4, Math.round(bw * 0.76));
+      const stem = Math.max(1, Math.round(bh * 0.24));
 
       // Center stroke-length mass vertically on cell midpoint (py + ch * 0.5)
       const wBody = 2 * (bw + bh) + Math.max(1, bh * 0.35);
@@ -357,7 +357,7 @@ function drawBoxGlyph(c, g, px, py, cw, ch, color, alpha, gapLevel) {
       const sx1 = sx0 + sw;
       const scx = px + cw * 0.5;
       const scy = by - stem;
-      const rad = Math.max(1, Math.min(2.2, bw * 0.2, bw * 0.5, bh * 0.5));
+      const rad = Math.max(1.2, Math.min(2.6, bw * 0.22, bw * 0.5, bh * 0.5));
 
       // Soft rounded lock body
       c.moveTo(bx + rad, by);
