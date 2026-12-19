@@ -370,8 +370,8 @@ export function buildPromptTemplatesModal(ctx, m) {
   const adminFullW = adminPrefixW + textWidth(saveAllTxt);
   const adminOwnRow = isAdmin && innerW < adminFullW + 24;
   const rightW = twoCol ? Math.min(Math.max(18, maxTagBtnW + 2), Math.floor(innerW * 0.34)) : innerW;
-  const leftW = twoCol ? Math.max(24, innerW - rightW - 3) : innerW;
-  const sepX = 2 + leftW + 1;
+  const leftW = twoCol ? Math.max(24, innerW - rightW - 1) : w - 2;
+  const sepX = 2 + leftW - 1;
   const rightX = sepX + 2;
   const toolbarY = 2;
   const modeOnSameRow = w >= 62;
@@ -526,6 +526,41 @@ export function buildPromptTemplatesModal(ctx, m) {
     return { scrollItems: out, contentRows: Math.max(1, ry) };
   };
 
+  // Vertical column divider painted BEFORE editor/preview so their embedded scrollbar rail overlays it
+  if (twoCol && !m.loading) {
+    items.push({
+      id: 'sp-vsep-top',
+      type: 'text',
+      x: sepX,
+      y: divY,
+      width: 1,
+      text: '┬',
+      color: PALETTE.muted,
+      bg: PALETTE.background,
+    });
+    for (let sy = bodyY; sy < footerDivY; sy++) {
+      items.push({
+        id: `sp-vsep-${sy}`,
+        type: 'text',
+        x: sepX,
+        y: sy,
+        width: 1,
+        text: '│',
+        color: PALETTE.muted,
+      });
+    }
+    items.push({
+      id: 'sp-vsep-bot',
+      type: 'text',
+      x: sepX,
+      y: footerDivY,
+      width: 1,
+      text: '┴',
+      color: PALETTE.muted,
+      bg: PALETTE.background,
+    });
+  }
+
   // Main body
   if (m.loading) {
     items.push({
@@ -661,39 +696,8 @@ export function buildPromptTemplatesModal(ctx, m) {
     });
   }
 
-  // Right column: vertical separator + compact clickable tag list on wide screens
+  // Right column: compact clickable tag list on wide screens
   if (twoCol && !m.loading) {
-    items.push({
-      id: 'sp-vsep-top',
-      type: 'text',
-      x: sepX,
-      y: divY,
-      width: 1,
-      text: '┬',
-      color: PALETTE.muted,
-      bg: PALETTE.background,
-    });
-    for (let sy = bodyY; sy < footerDivY; sy++) {
-      items.push({
-        id: `sp-vsep-${sy}`,
-        type: 'text',
-        x: sepX,
-        y: sy,
-        width: 1,
-        text: '│',
-        color: PALETTE.muted,
-      });
-    }
-    items.push({
-      id: 'sp-vsep-bot',
-      type: 'text',
-      x: sepX,
-      y: footerDivY,
-      width: 1,
-      text: '┴',
-      color: PALETTE.muted,
-      bg: PALETTE.background,
-    });
     const { scrollItems, contentRows } = buildTagsScrollItems(rightW);
     items.push({
       id: 'sp-tags-scroll',

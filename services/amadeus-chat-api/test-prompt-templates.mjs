@@ -361,8 +361,19 @@ test("buildPromptTemplatesModal renders wide/narrow layouts, inserts tags, and p
   assert.ok(wideEditor.width >= 68, `editor should be wide (got ${wideEditor.width})`);
   assert.ok(wideTags.width <= 24, `tags column should be compact (got ${wideTags.width})`);
   assert.equal(wideBox.dividers.length, 2, "box has top and footer horizontal dividers");
-  assert.equal(wide.items.find((i) => i.id === "sp-vsep-top")?.text, "┬");
-  assert.equal(wide.items.find((i) => i.id === "sp-vsep-bot")?.text, "┴");
+  const vsepTop = wide.items.find((i) => i.id === "sp-vsep-top");
+  const vsepBot = wide.items.find((i) => i.id === "sp-vsep-bot");
+  assert.equal(vsepTop?.text, "┬");
+  assert.equal(vsepBot?.text, "┴");
+  assert.equal(
+    wideEditor.x + wideEditor.width - 1,
+    vsepTop.x,
+    "editor scrollbar rail must sit directly on the vertical divider"
+  );
+  assert.ok(
+    wide.items.indexOf(vsepTop) < wide.items.indexOf(wideEditor),
+    "divider must be painted before editor so scrollbar thumb renders on top of divider"
+  );
 
   // Click tag [сообщение] inserts it into draft.start
   const tagsScroll = wideTags;
@@ -375,7 +386,14 @@ test("buildPromptTemplatesModal renders wide/narrow layouts, inserts tags, and p
   // Switch to preview mode
   modal.mode = "preview";
   const prevOverlay = buildPromptTemplatesModal(ctx, modal);
-  assert.ok(prevOverlay.items.some((i) => i.id === "sp-preview-scroll"));
+  const prevScroll = prevOverlay.items.find((i) => i.id === "sp-preview-scroll");
+  const prevVsep = prevOverlay.items.find((i) => i.id === "sp-vsep-top");
+  assert.ok(prevScroll);
+  assert.equal(
+    prevScroll.x + prevScroll.width - 1,
+    prevVsep.x,
+    "preview scrollbar rail must also sit directly on the vertical divider"
+  );
 
   // Narrow layout exposes dedicated [теги] tab
   state.cols = 52;
