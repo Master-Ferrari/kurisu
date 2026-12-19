@@ -41,10 +41,20 @@ export function paneDropGeometry(moves, geometry) {
   return { grid: geometry.grid, panes, zones };
 }
 
-export function installPaneDrag(frame, { workspace, moves, commit, redraw }) {
+export function installPaneDrag(frame, {
+  workspace,
+  moves,
+  commit,
+  redraw,
+  onHeaderContextMenu,
+  canHeaderMiddleClick,
+  onHeaderMiddleClick,
+}) {
   const root = frame.element;
   let gesture = null;
   let suppressClick = false;
+  let middlePress = null;
+  let suppressAuxClick = false;
 
   function headerAt(event, point) {
     const geometry = workspace();
@@ -149,10 +159,28 @@ export function installPaneDrag(frame, { workspace, moves, commit, redraw }) {
     event.preventDefault();
   }
 
+  root.addEventListener('mousedown', e => {
+    if (e.button !== 1 || gesture || !canHeaderMiddleClick) return;
+    const pane = headerAt(e, e);
+    if (pane && canHeaderMiddleClick(pane.id)) e.preventDefault();
+  }, true);
   window.addEventListener('pointerdown', event => {
-    if (!event.isPrimary) { cancel(); return; }
+    if (!event.isPrimary) { cancel(); middlePress = null; return; }
     cancel();
     suppressClick = false;
+    suppressAuxClick = false;
+    if (event.button === 1) {
+      middlePress = null;
+      if (canHeaderMiddleClick) {
+        const pane = headerAt(event, event);
+        if (pane && canHeaderMiddleClick(pane.id)) {
+          middlePress = { id: pane.id, pointer: event.pointerId };
+          event.preventDefault();
+        }
+      }
+      return;
+    }
+    middlePress = null;
     if (event.button !== 0) return;
     const pane = headerAt(event, event);
     if (!pane || !moves(pane.id).length) return;
@@ -161,6 +189,17 @@ export function installPaneDrag(frame, { workspace, moves, commit, redraw }) {
   }, true);
   window.addEventListener('pointermove', track, { capture: true, passive: false });
   window.addEventListener('pointerup', event => {
+    if (event.button === 1 && middlePress && event.pointerId === middlePress.pointer) {
+      const pressId = middlePress.id;
+      middlePress = null;
+      const pane = headerAt(event, event);
+      if (pane && pane.id === pressId && onHeaderMiddleClick?.(pane.id, event)) {
+        suppressAuxClick = true;
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      return;
+    }
     if (!gesture || event.pointerId !== gesture.pointer) return;
     if (gesture.preview) track(event);
     const { source, plan, hover } = gesture;
@@ -170,13 +209,38 @@ export function installPaneDrag(frame, { workspace, moves, commit, redraw }) {
       redraw();
     }
   }, true);
-  window.addEventListener('pointercancel', e => { if (e.pointerId === gesture?.pointer) cancel(); }, true);
-  window.addEventListener('blur', cancel);
-  window.addEventListener('keydown', e => {
-    if (gesture && e.key === 'Escape') {
+  window.addEventListener('auxclick', e => {
+    if (e.button !== 1) return;
+    if (suppressAuxClick) {
+      suppressAuxClick = false;
       e.preventDefault();
-      e.stopImmediatePropagation();
-      cancel();
+      e.stopPropagation();
+      return;
+    }
+    if (!canHeaderMiddleClick) return;
+    const pane = headerAt(e, e);
+    if (pane && canHeaderMiddleClick(pane.id)) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, true);
+  window.addEventListener('pointercancel', e => {
+    if (e.pointerId === middlePress?.pointer) middlePress = null;
+    if (e.pointerId === gesture?.pointer) cancel();
+  }, true);
+  window.addEventListener('blur', () => {
+    middlePress = null;
+    suppressAuxClick = false;
+    cancel();
+  });
+  window.addEventListener('keydown', e => {
+    if (e.key === 'Escape') {
+      middlePress = null;
+      if (gesture) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        cancel();
+      }
     }
   }, true);
   window.addEventListener('click', e => {
@@ -187,7 +251,18 @@ export function installPaneDrag(frame, { workspace, moves, commit, redraw }) {
     }
   }, true);
   root.addEventListener('selectstart', e => { if (gesture) e.preventDefault(); });
-  root.addEventListener('contextmenu', e => { if (gesture) e.preventDefault(); });
+  root.addEventListener('contextmenu', e => {
+    if (gesture) {
+      e.preventDefault();
+      return;
+    }
+    if (e.pointerType === 'touch' || !onHeaderContextMenu) return;
+    const pane = headerAt(e, e);
+    if (pane && onHeaderContextMenu(pane.id, e)) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, true);
 
   return {
     ownsTouch(event) {

@@ -1184,10 +1184,11 @@ export class FrameMono {
       }
       const { x, y } = this.cellAt(e);
       const hit = this.hitAt(x, y);
-      if (hit && !hit.disabled && hit.onSecondaryActivate) {
+      const handler = hit && !hit.disabled ? (hit.onContextMenu || hit.onSecondaryActivate) : null;
+      if (handler) {
         e.preventDefault();
         e.stopPropagation();
-        if (e.pointerType !== 'touch') hit.onSecondaryActivate(e);
+        if (e.pointerType !== 'touch') handler(e);
       }
     });
     this.releaseHold = (e) => {

@@ -2199,6 +2199,22 @@ const paneDrag = installPaneDrag(frame, {
     return moved;
   },
   redraw: draw,
+  onHeaderContextMenu: (id) => {
+    if (editingLayout) return false;
+    const pane = panes.get(id);
+    if (!pane || pane.rightView !== 'chat' || isSelfChatActive(pane)) return false;
+    const session = activeSession(pane);
+    if (!session) return false;
+    openChatSettings(session);
+    return true;
+  },
+  canHeaderMiddleClick: (id) => layout.ids.length > 1 && panes.has(id),
+  onHeaderMiddleClick: (id) => {
+    if (layout.ids.length <= 1 || !panes.has(id)) return false;
+    frame.closeMenus();
+    closePane(id);
+    return true;
+  },
 });
 
 function displayClientVersion(desktop) {
@@ -2625,6 +2641,7 @@ function buildSessionItems(innerW) {
             onSecondaryActivate: () => {
               if (openInNewPane(() => selectSession(s.key))) closeGlobalSearch();
             },
+            onContextMenu: () => openChatSettings(s),
           },
           {
             id: `gs-tr-${ti}`,
@@ -2692,6 +2709,10 @@ function buildSessionItems(innerW) {
                   text: gsQ,
                 },
               }))) closeGlobalSearch();
+            },
+            onContextMenu: () => {
+              const target = state.sessions.find((x) => x.key === hit.sessionKey);
+              if (target) openChatSettings(target);
             },
           },
           {
@@ -2890,6 +2911,7 @@ function buildSessionItems(innerW) {
       bold: isActive,
       onActivate: () => selectSession(s.key),
       onSecondaryActivate: () => openInNewPane(() => selectSession(s.key)),
+      onContextMenu: () => openChatSettings(s),
     });
     if (rightColW && innerW - rightColW - 1 >= btnX + titleBudget) {
       items.push({
@@ -2913,6 +2935,7 @@ function buildSessionItems(innerW) {
       bg: PALETTE.background,
       hoverGroup: s.key, hoverOnly: true,
       onActivate: () => setSessionParent(s.key, ''),
+      onContextMenu: () => openChatSettings(s),
     });
     const rowMenuX = Math.max(btnX + 2, innerW - 6);
     items.push({
@@ -2926,6 +2949,7 @@ function buildSessionItems(innerW) {
       hoverOnly: true,
       label: connector ? `${s.muted ? 'размьютить' : 'замьютить'} подчат ${s.title}` : `${s.pinned ? 'открепить' : 'закрепить'} диалог ${s.title}`,
       onActivate: () => (connector ? toggleMuteSession(s) : togglePinSession(s)),
+      onContextMenu: () => openChatSettings(s),
     });
     items.push({
       id: `smenu-${s.key}`,
@@ -2938,6 +2962,7 @@ function buildSessionItems(innerW) {
       hoverOnly: true,
       label: `настройки диалога ${s.title}`,
       onActivate: () => openChatSettings(s),
+      onContextMenu: () => openChatSettings(s),
     });
     y++;
   };
@@ -6496,6 +6521,7 @@ async function refreshSettingsContext(modal, verify = false) {
 }
 
 function openChatSettings(session) {
+  frame.closeMenus();
   const modal = { kind: 'chat-settings', sessionKey: session.key, contextRequest: 0, usage: null };
   state.modal = modal;
   draw();
