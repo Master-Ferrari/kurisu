@@ -204,7 +204,11 @@ export function buildPromptTemplatesModal(ctx, m) {
   const h = Math.max(16, Math.min(state.rows - 2, 34));
   const x = Math.floor((state.cols - w) / 2);
   const y = Math.max(1, Math.floor((state.rows - h) / 2));
-  const twoCol = w >= 78;
+  const maxTagBtnW = tags.reduce(
+    (maxW, tag) => Math.max(maxW, textWidth(`[● ${tag.token}]`)),
+    16
+  );
+  const twoCol = w >= Math.max(66, maxTagBtnW + 44);
 
   const dismiss = () => {
     if (m.saving) return;
@@ -365,18 +369,21 @@ export function buildPromptTemplatesModal(ctx, m) {
   const saveAllTxt = m.savingMode === 'all' ? '[сохранение…]' : '[сохранить для всех]';
   const adminFullW = adminPrefixW + textWidth(saveAllTxt);
   const adminOwnRow = isAdmin && innerW < adminFullW + 24;
-  const leftW = twoCol ? Math.max(30, Math.floor(innerW * 0.6)) : innerW;
-  const rightX = 2 + leftW + 2;
-  const rightW = twoCol ? Math.max(20, w - 2 - rightX) : innerW;
+  const rightW = twoCol ? Math.min(Math.max(18, maxTagBtnW + 2), Math.floor(innerW * 0.34)) : innerW;
+  const leftW = twoCol ? Math.max(24, innerW - rightW - 3) : innerW;
+  const sepX = 2 + leftW + 1;
+  const rightX = sepX + 2;
   const toolbarY = 2;
   const modeOnSameRow = w >= 62;
   const modeY = modeOnSameRow ? toolbarY : toolbarY + 1;
+  const showStepSimRow = slot === 'step' && mode === 'preview';
   const subY = modeY + 1;
-  const divY = subY + 1;
+  const divY = showStepSimRow ? subY + 1 : modeY + 1;
   const bodyY = divY + 1;
   const adminY = h - 2;
   const footerInfoY = adminOwnRow ? h - 3 : h - 2;
-  const bodyH = Math.max(4, footerInfoY - bodyY);
+  const footerDivY = footerInfoY - 1;
+  const bodyH = Math.max(4, footerDivY - bodyY);
 
   const items = [
     {
@@ -388,7 +395,7 @@ export function buildPromptTemplatesModal(ctx, m) {
       height: h,
       title: fitText('системный промпт Amadeus', Math.max(10, w - 10), true),
       color: PALETTE.muted,
-      dividers: [divY],
+      dividers: [divY, footerDivY],
     },
     modalCloseBtn('sp-close', w, dismiss),
   ];
@@ -461,8 +468,8 @@ export function buildPromptTemplatesModal(ctx, m) {
     mx += textWidth(mb.txt) + 1;
   }
 
-  // Contextual subtitle / step preview toggle
-  if (slot === 'step' && mode === 'preview') {
+  // Contextual step preview toggle (only when viewing step preview)
+  if (showStepSimRow) {
     const simOn = m.simulateChanges !== false;
     const simTxt = simOn ? '[при смене среды]' : '[обычный шаг]';
     const simW = textWidth(simTxt);
@@ -495,27 +502,13 @@ export function buildPromptTemplatesModal(ctx, m) {
         color: PALETTE.dim,
       }
     );
-  } else {
-    const subTxt =
-      slot === 'start'
-        ? 'первый ход диалога и после сжатия · [теги] подставляются автоматически'
-        : 'каждый следующий ход · [среда], [пк], [мсп] подставляются только при смене';
-    items.push({
-      id: 'sp-sub',
-      type: 'text',
-      x: 2,
-      y: subY,
-      width: innerW,
-      text: fitText(subTxt, innerW, true),
-      color: PALETTE.dim,
-    });
   }
 
-  // Helper to build clickable tag list items
+  // Helper to build compact clickable tag list items
   const buildTagsScrollItems = (listW) => {
     const out = [];
     let ry = 0;
-    const descW = Math.max(10, listW - 3);
+    const btnMaxW = Math.max(10, listW);
     tags.forEach((tag, idx) => {
       const used = curText.includes(tag.token);
       const btnText = used ? `[● ${tag.token}]` : `[+ ${tag.token}]`;
@@ -524,26 +517,13 @@ export function buildPromptTemplatesModal(ctx, m) {
         type: 'button',
         x: 0,
         y: ry++,
-        text: fitText(btnText, Math.max(10, listW - 1), true),
-        label: `вставить ${tag.token}`,
+        text: fitText(btnText, btnMaxW, true),
+        label: tag.desc ? `вставить ${tag.token} — ${tag.desc}` : `вставить ${tag.token}`,
         color: used ? PALETTE.foreground : PALETTE.muted,
         onActivate: () => insertTagIntoEditor(m, tag.token, draw),
       });
-      const wrapped = wrapWords(tag.desc || '', descW);
-      wrapped.forEach((line, li) => {
-        out.push({
-          id: `sp-tag-desc-${idx}-${li}`,
-          type: 'text',
-          x: 2,
-          y: ry++,
-          width: descW,
-          text: line,
-          color: PALETTE.dim,
-        });
-      });
-      ry += 1;
     });
-    return { scrollItems: out, contentRows: Math.max(1, ry - 1) };
+    return { scrollItems: out, contentRows: Math.max(1, ry) };
   };
 
   // Main body
@@ -681,10 +661,19 @@ export function buildPromptTemplatesModal(ctx, m) {
     });
   }
 
-  // Right column: vertical separator + scrollable tag list on wide screens
+  // Right column: vertical separator + compact clickable tag list on wide screens
   if (twoCol && !m.loading) {
-    const sepX = 2 + leftW;
-    for (let sy = bodyY; sy < footerInfoY; sy++) {
+    items.push({
+      id: 'sp-vsep-top',
+      type: 'text',
+      x: sepX,
+      y: divY,
+      width: 1,
+      text: '┬',
+      color: PALETTE.muted,
+      bg: PALETTE.background,
+    });
+    for (let sy = bodyY; sy < footerDivY; sy++) {
       items.push({
         id: `sp-vsep-${sy}`,
         type: 'text',
@@ -692,29 +681,29 @@ export function buildPromptTemplatesModal(ctx, m) {
         y: sy,
         width: 1,
         text: '│',
-        color: PALETTE.line,
+        color: PALETTE.muted,
       });
     }
     items.push({
-      id: 'sp-tags-hdr',
+      id: 'sp-vsep-bot',
       type: 'text',
-      x: rightX,
-      y: bodyY,
-      width: rightW,
-      text: fitText('теги · клик — вставить', rightW, true),
-      color: PALETTE.dim,
+      x: sepX,
+      y: footerDivY,
+      width: 1,
+      text: '┴',
+      color: PALETTE.muted,
+      bg: PALETTE.background,
     });
-    const tagListH = Math.max(2, bodyH - 2);
     const { scrollItems, contentRows } = buildTagsScrollItems(rightW);
     items.push({
       id: 'sp-tags-scroll',
       type: 'scroll',
       x: rightX,
-      y: bodyY + 2,
+      y: bodyY,
       width: rightW,
-      height: tagListH,
+      height: bodyH,
       label: 'список тегов',
-      contentRows: Math.max(tagListH, contentRows),
+      contentRows: Math.max(bodyH, contentRows),
       items: scrollItems,
     });
   }

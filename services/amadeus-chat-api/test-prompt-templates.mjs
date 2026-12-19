@@ -348,13 +348,24 @@ test("buildPromptTemplatesModal renders wide/narrow layouts, inserts tags, and p
   };
   state.modal = modal;
 
-  // Wide layout has both editor textarea and tags scroll
+  // Wide layout has compact tags column, wide editor, footer divider, and no clutter captions
   const wide = buildPromptTemplatesModal(ctx, modal);
-  assert.ok(wide.items.some((i) => i.id === "sp-editor" && i.type === "textarea"));
-  assert.ok(wide.items.some((i) => i.id === "sp-tags-scroll" && i.type === "scroll"));
+  const wideBox = wide.items.find((i) => i.id === "sp-box");
+  const wideEditor = wide.items.find((i) => i.id === "sp-editor" && i.type === "textarea");
+  const wideTags = wide.items.find((i) => i.id === "sp-tags-scroll" && i.type === "scroll");
+  assert.ok(wideEditor);
+  assert.ok(wideTags);
+  assert.equal(wide.items.find((i) => i.id === "sp-sub"), undefined, "no static subtitle row in editor");
+  assert.equal(wide.items.find((i) => i.id === "sp-tags-hdr"), undefined, "no redundant tags header");
+  assert.ok(wideTags.items.every((i) => i.type === "button"), "tags column contains only compact tag buttons");
+  assert.ok(wideEditor.width >= 68, `editor should be wide (got ${wideEditor.width})`);
+  assert.ok(wideTags.width <= 24, `tags column should be compact (got ${wideTags.width})`);
+  assert.equal(wideBox.dividers.length, 2, "box has top and footer horizontal dividers");
+  assert.equal(wide.items.find((i) => i.id === "sp-vsep-top")?.text, "┬");
+  assert.equal(wide.items.find((i) => i.id === "sp-vsep-bot")?.text, "┴");
 
   // Click tag [сообщение] inserts it into draft.start
-  const tagsScroll = wide.items.find((i) => i.id === "sp-tags-scroll");
+  const tagsScroll = wideTags;
   const msgBtn = tagsScroll.items.find((i) => i.type === "button" && i.text.includes("[сообщение]"));
   assert.ok(msgBtn);
   msgBtn.onActivate();
