@@ -437,6 +437,7 @@ function createPane(id) {
     streamingStatus: '',
     streamingSteps: [],
     pendingQuestion: null,
+    pendingMcpRequest: null,
     chatSearch: { open: false, query: '', activeIndex: 0, matchRows: [] },
     lastStreamEventAt: 0,
     streamWatchdog: null,
@@ -1309,6 +1310,14 @@ async function submitQuestionForm(form, pane) {
     for (const p of panes.values()) {
       if (p.activeKey !== targetKey) continue;
       p.pendingQuestion = null;
+      if (res?.preMessage?.entryId && !p.messages.some((m) => m.entryId === res.preMessage.entryId)) {
+        if (p.screen === 'main' && paneView(p)?.isNearBottom('scroll-messages')) stickPanes.push(p);
+        p.messages.push(res.preMessage);
+        stopStreamRevealLoop(p);
+        p.streamingText = '';
+        p.streamingTargetText = '';
+        p.streamingShownLen = 0;
+      }
       if (res?.message?.entryId && !p.messages.some((m) => m.entryId === res.message.entryId)) {
         if (p.screen === 'main' && paneView(p)?.isNearBottom('scroll-messages')) stickPanes.push(p);
         p.messages.push(res.message);
@@ -5285,7 +5294,8 @@ function hasAnyWorkingPane() {
 }
 function hasAnyWaitingPane() {
   for (const p of panes.values()) {
-    if (p.rightView === 'chat' && Array.isArray(p.pendingWaits) && p.pendingWaits.length > 0) return true;
+    if (p.rightView !== 'chat') continue;
+    if ((Array.isArray(p.pendingWaits) && p.pendingWaits.length > 0) || p.pendingQuestion?.questions?.length || p.pendingMcpRequest) return true;
   }
   return false;
 }
@@ -6914,6 +6924,7 @@ function clearDeletedChat(key) {
     pane.composerClearFlag = true;
     pane.loadingHistory = false;
     pane.pendingQuestion = null;
+  pane.pendingMcpRequest = null;
     pane.streamingRunId = null;
     pane.streamingText = '';
     pane.streamingStatus = '';
@@ -7020,6 +7031,7 @@ async function refreshActiveHistory(forceClearIfIdle = false, pane = state) {
     if (_ws) _ws.activeWaitsCount = pane.pendingWaits.length;
     syncWaitCountdownTimer();
     pane.pendingQuestion = hist.pendingQuestion || null;
+    pane.pendingMcpRequest = hist.pendingMcpRequest || null;
     if (hist.subagents) applySessionSubagents(key, hist.subagents);
     const s = activeSession(pane);
     if (s) {
@@ -7132,6 +7144,7 @@ async function selectSession(key, opts = {}) {
   pane.streamingStatus = '';
   pane.streamingSteps = [];
   pane.pendingQuestion = null;
+  pane.pendingMcpRequest = null;
   pane.activeTools = [];
   if (pane.highlightTimer) {
     clearTimeout(pane.highlightTimer);
@@ -7176,6 +7189,7 @@ async function selectSession(key, opts = {}) {
     if (_ws) _ws.activeWaitsCount = pane.pendingWaits.length;
     syncWaitCountdownTimer();
     pane.pendingQuestion = hist.pendingQuestion || null;
+    pane.pendingMcpRequest = hist.pendingMcpRequest || null;
     if (hist.subagents) applySessionSubagents(key, hist.subagents);
     if (s) {
       s.pendingQuestion = hist.pendingQuestion || null;
@@ -9484,6 +9498,7 @@ async function sendMessage(overrideText = null, opts = null) {
     return;
   }
   pane.pendingQuestion = null;
+  pane.pendingMcpRequest = null;
   if (s) s.pendingQuestion = null;
   pane.historyEpoch++;
   pane.sendingInFlight++;
@@ -9697,11 +9712,24 @@ function updatePaneFromEvent(pane, eventName, p) {
     return;
   }
   if (eventName === 'chat' && p.state === 'question_answer' && p.message?.entryId) {
-    if (pane.messages.some((m) => m.entryId === p.message.entryId)) return;
     const stickBottom = pane.screen === 'main' && paneView(pane)?.isNearBottom('scroll-messages');
-    pane.messages.push(p.message);
-    draw();
-    if (stickBottom) paneView(pane)?.scrollToBottom('scroll-messages');
+    let added = false;
+    if (p.preMessage?.entryId && !pane.messages.some((m) => m.entryId === p.preMessage.entryId)) {
+      pane.messages.push(p.preMessage);
+      stopStreamRevealLoop(pane);
+      pane.streamingText = '';
+      pane.streamingTargetText = '';
+      pane.streamingShownLen = 0;
+      added = true;
+    }
+    if (!pane.messages.some((m) => m.entryId === p.message.entryId)) {
+      pane.messages.push(p.message);
+      added = true;
+    }
+    if (added) {
+      draw();
+      if (stickBottom) paneView(pane)?.scrollToBottom('scroll-messages');
+    }
     return;
   }
 }
@@ -9892,6 +9920,20 @@ async function handleStreamEvent(eventName, rawData) {
       return;
     }
 
+    if (eventName === 'mcp_request') {
+      const nextReq = p.request && p.request.name ? p.request : null;
+      for (const pane of matching) {
+        const stickBottom = pane.screen === 'main' && paneView(pane)?.isNearBottom('scroll-messages');
+        pane.pendingMcpRequest = nextReq;
+        if (nextReq && stickBottom) setTimeout(() => paneView(pane)?.scrollToBottom('scroll-messages'), 0);
+      }
+      const targetSess = state.sessions.find((x) => x.key === p.sessionKey) || null;
+      if (targetSess) targetSess.pendingMcpRequest = nextReq;
+      syncBlinkTimer();
+      draw();
+      return;
+    }
+
     if (eventName === 'question') {
       for (const pane of matching) pane.pendingQuestion = p.question?.questions?.length ? p.question : null;
       const targetSess = state.sessions.find((x) => x.key === p.sessionKey) || null;
@@ -9918,6 +9960,7 @@ async function handleStreamEvent(eventName, rawData) {
         { force: p.sessionKey !== state.activeKey }
       );
       if (p.sessionKey === state.activeKey) state.pendingQuestion = p.question;
+      syncBlinkTimer();
       draw();
       return;
     }
@@ -9992,6 +10035,7 @@ function connectSSE() {
   es.addEventListener('subagents', (ev) => handleStreamEvent('subagents', ev.data));
   es.addEventListener('waits', (ev) => handleStreamEvent('waits', ev.data));
   es.addEventListener('question', (ev) => handleStreamEvent('question', ev.data));
+  es.addEventListener('mcp_request', (ev) => handleStreamEvent('mcp_request', ev.data));
   es.addEventListener('selfchat', (ev) => handleStreamEvent('selfchat', ev.data));
   es.addEventListener('sessions', (ev) => handleStreamEvent('sessions', ev.data));
   es.addEventListener('pc-approval', (ev) => handleStreamEvent('pc-approval', ev.data));

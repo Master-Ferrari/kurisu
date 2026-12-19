@@ -208,6 +208,7 @@ export async function handleSessionRoutes({
       activeRunId: live?.runId || null,
       activeRunStartedAt: live?.startedAt || 0,
       pendingQuestion: live?.pendingQuestion || null,
+      pendingMcpRequest: live?.pendingMcpRequest || null,
     };
   }
 
@@ -429,6 +430,7 @@ export async function handleSessionRoutes({
       })(),
       capabilities: sess.capabilities,
       pendingQuestion: live?.pendingQuestion || null,
+      pendingMcpRequest: live?.pendingMcpRequest || null,
       workspace: sanitizeWs(sess.workspace),
       mcps: sess.mcps || [],
       hasActiveRun: Boolean(live),

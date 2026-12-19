@@ -838,9 +838,14 @@ export function createChatOrchestrator(opts) {
       startedAt: Date.now(),
       status: compact ? "сжатие контекста…" : "запуск…",
       text: "",
+      rawText: "",
+      committedPrefixLen: 0,
+      committedPrefixText: "",
+      committedAnyPrefix: false,
       tools: [],
       steps: [],
       pendingQuestion: null,
+      pendingMcpRequest: null,
       peakContextUsed: initialContextUsed,
       runInputTokens: 0,
       runOutputTokens: 0,
@@ -1010,14 +1015,16 @@ export function createChatOrchestrator(opts) {
           },
           onDelta: (deltaText) => {
             if (compact) return;
-            feedback?.writing(deltaText);
-            liveRun.text = deltaText;
+            liveRun.rawText = deltaText;
+            const visible = stripCommittedPrefix(liveRun, deltaText);
+            feedback?.writing(visible);
+            liveRun.text = visible;
             liveRun.status = "пишет…";
             eventBus.broadcast(ownerStr, "chat", {
               sessionKey: session.key,
               runId,
               state: "delta",
-              message: deltaText,
+              message: visible,
             });
           },
           onStatus: (statusText) => {
@@ -1106,7 +1113,7 @@ export function createChatOrchestrator(opts) {
             tools = mergeTools(mergedTools, tools);
             diffs = mergeDiffEntries([...mergedDiffs, ...(Array.isArray(diffs) ? diffs : [])]);
             db.updateMessage(assistantPlaceholder.entryId, {
-              text: cpText,
+              text: stripCommittedPrefix(liveRun, cpText),
               tools,
               execs,
               diffs,
@@ -1140,8 +1147,16 @@ export function createChatOrchestrator(opts) {
             }
           }
 
+          if (liveRun.pendingInteractionCommit) {
+            await liveRun.pendingInteractionCommit;
+          }
+
+          const rawPassText = String(passResult.text || "");
+          const finalPassText = stripCommittedPrefix(liveRun, rawPassText);
+
           result = {
             ...passResult,
+            text: finalPassText,
             tools: mergedTools,
             execs: mergedExecs,
             diffs: mergedDiffs,
@@ -1161,6 +1176,9 @@ export function createChatOrchestrator(opts) {
             liveRun.mcpReloadCount += 1;
             liveRun.restartingMcp = true;
             liveRun.text = "";
+            liveRun.rawText = "";
+            liveRun.committedPrefixLen = 0;
+            liveRun.committedPrefixText = "";
             liveRun.status = `перезапуск с mcp: ${reloadedNames.join(", ")}…`;
             db.updateMessage(assistantPlaceholder.entryId, {
               text: "",
@@ -1194,7 +1212,7 @@ export function createChatOrchestrator(opts) {
         const emptyWaitOnly =
           !compact &&
           result.status === "complete" &&
-          liveRun.registeredWait &&
+          (liveRun.registeredWait || liveRun.committedAnyPrefix) &&
           !finalText &&
           !files.length &&
           !result.diffs?.length &&
@@ -1662,6 +1680,109 @@ export function createChatOrchestrator(opts) {
     return runs.length;
   }
 
+  function stripCommittedPrefix(run, text) {
+    const raw = String(text || "");
+    if (!run || !run.committedPrefixLen) return raw;
+    if (
+      raw.length >= run.committedPrefixLen &&
+      raw.slice(0, run.committedPrefixLen) === run.committedPrefixText
+    ) {
+      return raw.slice(run.committedPrefixLen).replace(/^\s*\n+/, "");
+    }
+    if (raw.trim() && raw.trim() === String(run.committedPrefixText || "").trim()) {
+      return "";
+    }
+    return raw;
+  }
+
+  function commitUserInteraction(
+    sess,
+    run,
+    owner,
+    { kind, text, origin, preTextSnapshot, preRawSnapshot }
+  ) {
+    if (!sess || !run?.assistantEntryId) return { preMessage: null, message: null };
+    const cleanText = String(text || "").trim();
+    if (!cleanText) return { preMessage: null, message: null };
+    const ownerStr = String(owner);
+    let preMessage = null;
+    const pendingPrefix =
+      preTextSnapshot !== undefined
+        ? String(preTextSnapshot || "").trim()
+        : String(run.text || "").trim();
+    if (pendingPrefix) {
+      preMessage = db.insertMessageBeforeStreaming(run.assistantEntryId, {
+        sessionKey: sess.key,
+        owner: ownerStr,
+        role: "assistant",
+        kind: "chat",
+        text: pendingPrefix,
+        model: sess.model,
+        thinkingLevel: sess.thinkingLevel,
+        status: "complete",
+      });
+      const rawPrefix =
+        preRawSnapshot !== undefined
+          ? String(preRawSnapshot || "")
+          : String(run.rawText || run.text || "");
+      run.committedPrefixLen = rawPrefix.length;
+      run.committedPrefixText = rawPrefix;
+      run.committedAnyPrefix = true;
+      run.text = stripCommittedPrefix(run, run.rawText || "");
+    }
+    const savedMessage = db.insertMessageBeforeStreaming(run.assistantEntryId, {
+      sessionKey: sess.key,
+      owner: ownerStr,
+      role: "user",
+      kind,
+      text: cleanText,
+      model: sess.model,
+      thinkingLevel: sess.thinkingLevel,
+      origin,
+      status: "complete",
+    });
+    if (savedMessage) {
+      eventBus.broadcast(ownerStr, "chat", {
+        sessionKey: sess.key,
+        runId: run.runId || "",
+        state: "question_answer",
+        ...(preMessage ? { preMessage } : {}),
+        message: savedMessage,
+      });
+    }
+    if (preMessage || run.text) {
+      eventBus.broadcast(ownerStr, "chat", {
+        sessionKey: sess.key,
+        runId: run.runId || "",
+        state: "delta",
+        message: run.text || "",
+      });
+    }
+    return { preMessage, message: savedMessage };
+  }
+
+  function recordMcpDecision(sessionKey, owner, { name, label = "", decision = "", reason = "" } = {}) {
+    if (!name || !["once", "deny"].includes(decision)) return null;
+    if (decision === "deny" && reason) return null; // Only persist explicit user decisions, not unavailable/expired
+    const sess = db.getSession(sessionKey, owner);
+    const run = sess ? activeRuns.get(sess.key) : null;
+    if (!sess || !run?.assistantEntryId) return null;
+    const verdict = decision === "once" ? "разрешено" : "отклонено";
+    const text = `${String(name).trim().toLowerCase()} · ${verdict}`;
+    const { message } = commitUserInteraction(sess, run, owner, {
+      kind: "mcp_decision",
+      text,
+      origin: {
+        source: "web",
+        kind: "mcp_decision",
+        name: String(name).trim().toLowerCase(),
+        label: String(label || "").trim(),
+        decision,
+      },
+    });
+    return message;
+  }
+
   async function answerQuestion(sessionKey, owner, payload) {
     const sess = db.getSession(sessionKey, owner);
     if (!sess) throw Object.assign(new Error("Сессия не найдена"), { status: 404 });
@@ -1669,36 +1790,38 @@ export function createChatOrchestrator(opts) {
     const pendingQuestions = Array.isArray(run?.pendingQuestion?.questions)
       ? run.pendingQuestion.questions
       : [];
-    const res = await getEngine(sess).answerQuestion(sess.key, payload);
-    if (run) run.pendingQuestion = null;
-
-    let savedMessage = null;
     const action = payload?.action || "accept";
-    if (res?.ok && res.mode === "rpc" && action === "accept" && pendingQuestions.length) {
-      const answerText = formatQuestionAnswerText(pendingQuestions, payload?.answers || []);
-      if (answerText) {
-        savedMessage = db.insertMessageBeforeStreaming(run?.assistantEntryId || "", {
-          sessionKey: sess.key,
-          owner: String(owner),
-          role: "user",
-          kind: "question_answer",
-          text: answerText,
-          model: sess.model,
-          thinkingLevel: sess.thinkingLevel,
-          origin: { source: "web", kind: "question_answer" },
-          status: "complete",
-        });
-        if (savedMessage) {
-          eventBus.broadcast(String(owner), "chat", {
-            sessionKey: sess.key,
-            runId: run?.runId || "",
-            state: "question_answer",
-            message: savedMessage,
-          });
+    const preTextSnapshot = String(run?.text || "").trim();
+    const preRawSnapshot = String(run?.rawText || run?.text || "");
+    let releaseCommitLock = null;
+    if (run && action === "accept" && pendingQuestions.length) {
+      run.pendingInteractionCommit = new Promise((resolve) => {
+        releaseCommitLock = resolve;
+      });
+    }
+    try {
+      const res = await getEngine(sess).answerQuestion(sess.key, payload);
+      if (run) run.pendingQuestion = null;
+
+      let preMessage = null;
+      let savedMessage = null;
+      if (res?.ok && res.mode === "rpc" && action === "accept" && pendingQuestions.length) {
+        const answerText = formatQuestionAnswerText(pendingQuestions, payload?.answers || []);
+        if (answerText) {
+          ({ preMessage, message: savedMessage } = commitUserInteraction(sess, run, owner, {
+            kind: "question_answer",
+            text: answerText,
+            origin: { source: "web", kind: "question_answer" },
+            preTextSnapshot,
+            preRawSnapshot,
+          }));
         }
       }
+      return savedMessage ? { ...res, ...(preMessage ? { preMessage } : {}), message: savedMessage } : res;
+    } finally {
+      if (run) run.pendingInteractionCommit = null;
+      releaseCommitLock?.();
     }
-    return savedMessage ? { ...res, message: savedMessage } : res;
   }
 
   async function forkSession(sessionKey, owner, { entryId, title }) {
@@ -1711,7 +1834,7 @@ export function createChatOrchestrator(opts) {
       });
     }
     const targetMsg = db.getMessage(entryId);
-    if (targetMsg?.kind === "question_answer") {
+    if (targetMsg?.kind === "question_answer" || targetMsg?.kind === "mcp_decision") {
       throw Object.assign(new Error("Для ответа на форму выбери исходное сообщение хода"), {
         status: 400,
       });
@@ -1789,7 +1912,7 @@ export function createChatOrchestrator(opts) {
       });
     }
     const targetMsg = db.getMessage(entryId);
-    if (targetMsg?.kind === "question_answer") {
+    if (targetMsg?.kind === "question_answer" || targetMsg?.kind === "mcp_decision") {
       throw Object.assign(new Error("Для ответа на форму выбери исходное сообщение хода"), {
         status: 400,
       });
@@ -2085,6 +2208,7 @@ export function createChatOrchestrator(opts) {
     abortTurn,
     abortAllRuns,
     answerQuestion,
+    recordMcpDecision,
     forkSession,
     rewindSession,
     compactSession,

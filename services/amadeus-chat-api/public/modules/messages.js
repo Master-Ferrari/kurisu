@@ -341,7 +341,10 @@ export function buildMessageItems(ctx, innerW, viewH) {
 
   const deferredMessages = getQueueForSession(state.activeKey);
   const pendingWaits = Array.isArray(state.pendingWaits) ? state.pendingWaits : [];
-  if (!state.messages.length && !state.streamingRunId && !state.queuedTurns.length && !deferredMessages.length && !pendingWaits.length) {
+  const hasPendingQuestion = Boolean(state.pendingQuestion?.questions?.length);
+  const pendingMcp = state.pendingMcpRequest && state.pendingMcpRequest.name ? state.pendingMcpRequest : null;
+  const hasUserPromptWait = hasPendingQuestion || Boolean(pendingMcp);
+  if (!state.messages.length && !state.streamingRunId && !state.queuedTurns.length && !deferredMessages.length && !pendingWaits.length && !hasUserPromptWait) {
     if (isSelfChatActive()) {
       const msg = 'записная книжка';
       const boxW = Math.max(24, Math.min(innerW - 4, textWidth(msg) + 10));
@@ -414,16 +417,36 @@ export function buildMessageItems(ctx, innerW, viewH) {
     const dots = TYPING_DOTS[Math.floor(state.animFrame / 3) % TYPING_DOTS.length];
     const spin = BRAILLE_SPINNER[state.animFrame % BRAILLE_SPINNER.length];
     const liveStatus = String(state.streamingStatus || '').trim();
+    const hasLiveContent = Boolean(String(state.streamingText || '').trim() || state.streamingSteps?.length);
+    if (!hasUserPromptWait || hasLiveContent) {
+      list.push({
+        role: liveStatus === 'сжатие контекста…' ? 'system' : 'assistant',
+        kind: liveStatus === 'сжатие контекста…' ? 'compaction' : 'chat',
+        text: state.streamingText || '',
+        liveStatus: liveStatus || (state.streamingText ? '' : `ожидание ответа${dots}`),
+        liveSpin: spin,
+        startedAt: Number(state.streamingStartedAt || 0),
+        tools: [...state.activeTools],
+        steps: state.streamingSteps.length ? [...state.streamingSteps] : undefined,
+        streaming: true,
+        pausedForUserWait: hasUserPromptWait,
+      });
+    }
+  }
+  if (hasPendingQuestion) {
     list.push({
-      role: liveStatus === 'сжатие контекста…' ? 'system' : 'assistant',
-      kind: liveStatus === 'сжатие контекста…' ? 'compaction' : 'chat',
-      text: state.streamingText || '',
-      liveStatus: liveStatus || (state.streamingText ? '' : `ожидание ответа${dots}`),
-      liveSpin: spin,
-      startedAt: Number(state.streamingStartedAt || 0),
-      tools: [...state.activeTools],
-      steps: state.streamingSteps.length ? [...state.streamingSteps] : undefined,
-      streaming: true,
+      role: 'system',
+      kind: 'wait',
+      wait: { id: 'pending-question', kind: 'question' },
+      timestamp: 0,
+    });
+  }
+  if (pendingMcp) {
+    list.push({
+      role: 'system',
+      kind: 'wait',
+      wait: { id: 'pending-mcp', kind: 'mcp', name: pendingMcp.name, label: pendingMcp.label || '' },
+      timestamp: 0,
     });
   }
   function addQueuedMessage(qItem, canSendNow, queueMeta = null) {
@@ -524,7 +547,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
 
   // Precompute nearest previous/next user entryId in O(N) instead of O(N^2)
   const isTurnUserEntry = (msg) =>
-    msg.role === 'user' && msg.kind !== 'context' && msg.kind !== 'question_answer' && msg.entryId;
+    msg.role === 'user' && msg.kind !== 'context' && msg.kind !== 'question_answer' && msg.kind !== 'mcp_decision' && msg.entryId;
   const prevUserIds = new Array(list.length);
   const nextUserIds = new Array(list.length);
   let lastUserEid = null;
@@ -651,7 +674,17 @@ export function buildMessageItems(ctx, innerW, viewH) {
       const timerNoteLines = [];
       const preparedTargets = [];
 
-      if (w.kind === 'timer') {
+      if (w.kind === 'question' || w.kind === 'mcp') {
+        headTitle = w.kind === 'mcp' ? 'доступ к мсп' : 'вопрос';
+        const promptLine =
+          w.kind === 'mcp' && w.name
+            ? `ожидание ответа · ${String(w.name).trim().toLowerCase()}`
+            : 'ожидание ответа';
+        for (const line of wrapWords(promptLine, Math.max(10, bodyW - 2)).slice(0, 2)) {
+          timerNoteLines.push(line);
+          contentMaxW = Math.max(contentMaxW, 4 + textWidth(line));
+        }
+      } else if (w.kind === 'timer') {
         const rem = formatCountdownCompact(w.fireAt) || 'скоро';
         headTitle = `таймер · ${rem}`;
         const noteText = String(w.label || w.prompt || '').replace(/\s+/g, ' ').trim().toLowerCase() || 'таймер';
@@ -697,7 +730,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
         color: railColor,
       });
 
-      if (w.kind === 'timer') {
+      if (w.kind === 'timer' || w.kind === 'question' || w.kind === 'mcp') {
         timerNoteLines.forEach((line, li) => {
           items.push({ id: `wait-${idx}-tr-${li}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
           if (li === 0) {
@@ -933,7 +966,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
           rewind: curSess?.source !== 'agy',
         };
         if (isUser && m.entryId) {
-          if (m.kind !== 'question_answer') {
+          if (m.kind !== 'question_answer' && m.kind !== 'mcp_decision') {
             if (caps.fork) forkTargetId = m.entryId;
             if (caps.rewind) rewindTargetId = m.entryId;
           }
@@ -960,7 +993,8 @@ export function buildMessageItems(ctx, innerW, viewH) {
     }
 
     const isSelfAssistant = isSelfChatActive() && m.origin?.role === 'assistant';
-    const alignRight = isUser && !isSelfAssistant;
+    const isInteractionAnswer = isUser && (m.kind === 'question_answer' || m.kind === 'mcp_decision');
+    const alignRight = isUser && !isSelfAssistant && !isInteractionAnswer;
     const rightRailX = Math.max(4, innerW - 2);
     const fullRightBodyW = Math.max(12, rightRailX - 2);
     const wantLeftGap = Math.max(6, Math.min(18, Math.floor(innerW * 0.18)));
@@ -1052,7 +1086,10 @@ export function buildMessageItems(ctx, innerW, viewH) {
         : '';
       const effortTag = rawMsgEffort && rawMsgEffort !== 'off' ? ` · ${rawMsgEffort}` : '';
       const modelMetaTag = !isUser && shortModel ? ` · ${shortModel}${effortTag}` : '';
-      const headerLeft = fitText(`╭─ ${who}${modelMetaTag}${originTag} `, maxBubbleTopW - 3, true);
+      const headerTitle = isInteractionAnswer
+        ? (m.kind === 'mcp_decision' ? 'доступ к мсп' : 'вопрос')
+        : `${who}${modelMetaTag}${originTag}`;
+      const headerLeft = fitText(`╭─ ${headerTitle} `, maxBubbleTopW - 3, true);
       const bubbleLineW = Math.min(maxBubbleTopW, Math.max(textWidth(headerLeft) + 4, 28));
       const ruleFill = Math.max(1, bubbleLineW - textWidth(headerLeft));
       items.push({ id: `mh-${idx}`, type: 'text', x: 1, y, width: bubbleLineW, text: headerLeft + '─'.repeat(ruleFill), color: railColor });
@@ -1072,7 +1109,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     if (hasFiles && m.files.some((f) => f.kind === 'image') && !/```+\s*carousel/i.test(displayRawText)) {
       displayRawText = displayRawText.replace(/!\[[^\]]*\]\((?:\/|file:\/\/\/)[^)\n]+\)/gi, '').trim();
     }
-    const baseTextColor = isQueued ? PALETTE.muted : isUser ? PALETTE.userAccent : PALETTE.foreground;
+    const baseTextColor = isQueued ? PALETTE.muted : isInteractionAnswer ? PALETTE.foreground : isUser ? PALETTE.userAccent : PALETTE.foreground;
     const mdLinks = [];
     const seenMdLinks = new Set();
     const collectLink = (lnk) => {
@@ -1231,7 +1268,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
 
     const hasSteps = !alignRight && Array.isArray(m.steps) && m.steps.length > 0;
     const renderLiveStatus = () => {
-      if (!(m.streaming && (m.liveStatus || m.startedAt))) return;
+      if (!(m.streaming && !m.pausedForUserWait && (m.liveStatus || m.startedAt))) return;
       const elapsed = m.startedAt ? formatElapsed(m.startedAt, 0) : '';
       const rawBody = m.liveStatus
         ? `${m.liveStatus}${elapsed ? ' · ' + elapsed : ''}`

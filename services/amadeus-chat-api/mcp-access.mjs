@@ -26,6 +26,7 @@ export function createMcpAccess({
   getRun,
   pauseWatchdog = null,
   resumeWatchdog = null,
+  onMcpDecision = null,
 }) {
   async function catalog(owner, clientId, forceRefresh = true) {
     const devices = await pcWorkspaceProxy.listAvailableMcps(owner, { forceRefresh });
@@ -99,13 +100,25 @@ export function createMcpAccess({
     const label = item.builtin || item.bindingId.startsWith("plugin:") ? info.label : info.label + " · " + info.source;
     const command = "подключить " + name + " · " + label +
       " к этому диалогу до отключения?" + (reason ? " цель запроса — " + reason : "");
+    run.pendingMcpRequest = { name, label: info.label, reason };
+    eventBus.broadcast(owner, "mcp_request", { sessionKey, request: run.pendingMcpRequest });
     pauseWatchdog?.(sessionKey);
     let answer;
     try {
       answer = await pcApprovals.requestMcp(run, name, command, signal);
     } finally {
+      if (run.pendingMcpRequest?.name === name) run.pendingMcpRequest = null;
+      eventBus.broadcast(owner, "mcp_request", { sessionKey, request: null });
       resumeWatchdog?.(sessionKey);
     }
+    try {
+      onMcpDecision?.(sessionKey, owner, {
+        name,
+        label: info.label,
+        decision: answer?.decision,
+        reason: answer?.reason,
+      });
+    } catch {}
     if (answer.decision !== "once") {
       return { ...failure("Доступ не выдан. Не повторяй запрос без указания пользователя."), reason: answer.reason || "denied" };
     }

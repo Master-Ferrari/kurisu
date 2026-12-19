@@ -357,10 +357,14 @@ test('request_mcp automatically restarts the active turn with newly connected MC
   assert.equal(saved.text, 'Плагин обновлён!');
   assert.deepEqual(saved.tools, ['read', 'request_mcp', 'read_plugin_guide']);
   const msgs = api.db.listMessages(key);
-  assert.equal(msgs.length, 2);
+  assert.equal(msgs.length, 4);
   assert.equal(msgs[0].role, 'user');
   assert.equal(msgs[1].role, 'assistant');
-  assert.equal(msgs[1].text, 'Плагин обновлён!');
+  assert.equal(msgs[2].role, 'user');
+  assert.equal(msgs[2].kind, 'mcp_decision');
+  assert.equal(msgs[2].text, 'plugins · разрешено');
+  assert.equal(msgs[3].role, 'assistant');
+  assert.equal(msgs[3].text, 'Плагин обновлён!');
 });
 
 test('AgyProcessQueue slot.stop cleanly replaces a running child in the same slot and AGY turns reuse the reservation on MCP reload', { timeout: 15000 }, async t => {

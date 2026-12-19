@@ -279,6 +279,7 @@ export function createChatApiServer({
     getRun: key => orchestratorRef?.getActiveRun(key),
     pauseWatchdog: key => orchestratorRef?.pauseWatchdog?.(key),
     resumeWatchdog: key => orchestratorRef?.resumeWatchdog?.(key),
+    onMcpDecision: (...args) => orchestratorRef?.recordMcpDecision?.(...args),
   });
 
   const telegramBridge = createTelegramBridge({
