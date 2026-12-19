@@ -287,7 +287,9 @@ export function calcQuotaBudget(remainingPercent, resetAt, durationMs, now = Dat
   const remPct = Math.max(0, Math.min(100, rem));
   const remMs = Math.min(dur, rst - now);
   const timeLeftFraction = remMs / dur;
-  const ratio = (remPct / 100) / timeLeftFraction;
+  const remFraction = remPct / 100;
+  const ratio = remFraction / timeLeftFraction;
+  const pace = remFraction > 0 ? timeLeftFraction / remFraction : Infinity;
 
   let unitMs = 1000;
   let unit = 'с';
@@ -303,29 +305,30 @@ export function calcQuotaBudget(remainingPercent, resetAt, durationMs, now = Dat
   }
 
   const perUnit = remPct / (remMs / unitMs);
-  return { perUnit, unit, ratio, timeLeftFraction };
+  return { perUnit, unit, ratio, pace, timeLeftFraction };
 }
 
 export function formatQuotaBudget(budget) {
-  const raw = budget && typeof budget === 'object' ? budget.ratio : budget;
-  if (raw == null || !Number.isFinite(Number(raw)) || Number(raw) < 0) {
+  const raw = budget && typeof budget === 'object' ? budget.pace : budget;
+  if (raw == null || raw === '' || Number.isNaN(Number(raw)) || Number(raw) < 0) {
     return '—';
   }
   const r = Number(raw);
-  if (r <= 0) return '0.0×';
-  if (r < 0.05) return '<0.1×';
-  if (r >= 9.95) return '>9.9×';
+  if (!Number.isFinite(r) || r >= 99.5) return '>99×';
+  if (r >= 9.95) return `${Math.round(r)}×`;
   return `${r.toFixed(1)}×`;
 }
 
 export function quotaBudgetColor(budget) {
-  const raw = budget && typeof budget === 'object' ? budget.ratio : budget;
-  if (raw == null || !Number.isFinite(Number(raw)) || Number(raw) < 0) {
+  const raw = budget && typeof budget === 'object' ? budget.pace : budget;
+  if (raw == null || raw === '' || Number.isNaN(Number(raw)) || Number(raw) < 0) {
     return PALETTE.dim;
   }
   const r = Number(raw);
-  if (r >= 0.85) return PALETTE.green;
-  if (r >= 0.45) return PALETTE.amber;
+  if (!Number.isFinite(r)) return PALETTE.negative;
+  const rounded = r >= 9.95 ? Math.round(r) : Math.round(r * 10) / 10;
+  if (rounded <= 1.1) return PALETTE.green;
+  if (rounded <= 2.0) return PALETTE.amber;
   return PALETTE.negative;
 }
 

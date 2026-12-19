@@ -12,7 +12,7 @@ import {
   quotaBar,
   quotaBudgetColor,
   quotaColor,
-} from './formatters.js?v=3.0.5';
+} from './formatters.js?v=3.0.6';
 import { actionButton } from './ui-actions.js';
 
 export const GROQ_NODE_ID = 'groq';
@@ -166,7 +166,7 @@ export function buildLimitsModal({ state, draw, loadLimits, nodeMenu, modalClose
   const colGap = compact ? 1 : 2;
   const col1W = compact ? 7 : 8;
   const col3W = 11;
-  const col4W = 6;
+  const col4W = 4;
   const fixedW = rowIndent + col1W + colGap + 5 + colGap + col3W + colGap + col4W;
   const splitQuota = maxBodyW < fixedW + 2;
   const barW = Math.min(12, maxBodyW - (splitQuota ? rowIndent + col1W + colGap + 5 : fixedW));
@@ -177,7 +177,7 @@ export function buildLimitsModal({ state, draw, loadLimits, nodeMenu, modalClose
   const pushColsHeader = () => {
     if (splitQuota) {
       pushTopText('lm-cols-hdr', ' период  остаток', PALETTE.dim);
-      pushTopText('lm-cols-reset', fitText('сброс', col3W, true).padEnd(col3W, ' ') + gapStr + 'бюджет', PALETTE.dim);
+      pushTopText('lm-cols-reset', fitText('сброс', col3W, true).padEnd(col3W, ' ') + gapStr + 'темп', PALETTE.dim);
       return;
     }
     pushTopRich('lm-cols-hdr', [
@@ -190,7 +190,7 @@ export function buildLimitsModal({ state, draw, loadLimits, nodeMenu, modalClose
           gapStr +
           fitText('сброс', col3W, true).padEnd(col3W, ' ') +
           gapStr +
-          fitText('бюджет', col4W, true),
+          fitText('темп', col4W, true),
         color: PALETTE.dim,
       },
     ]);

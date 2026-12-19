@@ -34,8 +34,8 @@ import {
   quotaBar,
   quotaColor,
   sessionModelId,
-} from './formatters.js?v=3.0.5';
-import { buildLimitsModal } from './limits.js?v=1.0.4';
+} from './formatters.js?v=3.0.6';
+import { buildLimitsModal } from './limits.js?v=1.0.5';
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.10';
 import { buildDiffsModal, buildExecsModal } from './diffs-modal.js?v=3.0.7';
 import { buildSubagentsModal } from './subagents-modal.js?v=1.0.2';
