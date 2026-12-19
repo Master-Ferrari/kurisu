@@ -682,12 +682,13 @@ function demo(id,x,y,w) {
       return 11;
     }
     case 'icons':
-      add(box('symbols',x,y,w,7,'геометрия',{dividers:[4]}),
+      add(box('symbols',x,y,w,8,'геометрия',{dividers:[4]}),
           text(x+2,y+1,'− □ ❐ ×     окно'),
           text(x+2,y+2,'╭ ┬ ┼ ╯     границы'),
           text(x+2,y+3,'☆ ★ ○ ●     статусы'),
-          text(x+2,y+5,'↻ ⌕ ‖ ▸ ▾ ■ действия'));
-      return 7;
+          text(x+2,y+5,'↻ ⌕ ‖ ▸ ▾ ■ действия'),
+          text(x+2,y+6,'🔒 🔓         замок'));
+      return 8;
     case 'braille': {
       const show = !motion.matches;
       add(box('status',x,y,w,5,'процессы',{dividers:[2]}),
