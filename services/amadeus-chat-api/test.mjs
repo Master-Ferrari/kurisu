@@ -17,6 +17,7 @@ import "./test-plugins.mjs";
 import "./test-sidebar-plugins.mjs";
 import "./test-settings-modal.mjs";
 import "./test-markdown-blocks.mjs";
+import "./test-latex.mjs";
 import "./test-clients.mjs";
 import "./test-plugin-manifest.mjs";
 import "./test-plugin-db.mjs";
@@ -4592,7 +4593,7 @@ test("message links render as clickable inline buttons and menu action copies me
   });
   t.after(() => hook.deregister());
 
-  const md = await import("./public/modules/markdown.js?v=3.0.10");
+  const md = await import("./public/modules/markdown.js?v=3.0.11");
   const { buildMessageItems } = await import("./public/modules/messages.js?v=3.0.19");
 
   const titles = {

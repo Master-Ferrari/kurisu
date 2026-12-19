@@ -9,7 +9,7 @@ import {
   hasMarkdownBlockRenderer,
   parseMessageBlocks,
   renderMarkdownBlocksToItems,
-} from './markdown.js?v=3.0.10';
+} from './markdown.js?v=3.0.11';
 import { buildChatSettingsCardItems } from './modals.js?v=3.0.51';
 import { describeDeferredQueue, describeServerQueue, QUEUE_STATUS_WAIT } from './deferred-queue.js?v=1.0.2';
 
@@ -1091,7 +1091,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     while (bEnd - bStart > 1 && rawBlocks[bEnd - 1].kind === 'line' && !rawBlocks[bEnd - 1].text.trim()) bEnd--;
     const blocks = bStart === 0 && bEnd === rawBlocks.length ? rawBlocks : rawBlocks.slice(bStart, bEnd);
 
-    const hasDynamicBlock = blocks.some((b) => b.kind === 'mermaid' || b.kind === 'carousel' || b.kind === 'image' || (b.kind === 'code' && hasMarkdownBlockRenderer(b.lang)));
+    const hasDynamicBlock = blocks.some((b) => b.kind === 'mermaid' || b.kind === 'math' || b.kind === 'carousel' || b.kind === 'image' || (b.kind === 'code' && hasMarkdownBlockRenderer(b.lang)));
     if (hasDynamicBlock) msgHasDynamicBlock = true;
     if (displayRawText || !m.streaming) {
       const canCacheLayout =

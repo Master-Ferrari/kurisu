@@ -4,11 +4,30 @@ import { PALETTE } from './constants.js';
 import {
   getOrRenderMermaid,
   isMermaidCodeShown,
-  setMermaidFontMetrics,
+  setMermaidFontMetrics as setMermaidFontMetricsBase,
   toggleMermaidCodeShown,
 } from './mermaid-renderer.js?v=3.0.6';
+import {
+  findClosingLatexParen,
+  isMathCodeFence,
+  latexToUnicode,
+  matchInlineDollarMath,
+  replaceInlineLatexToUnicode,
+} from './latex.js?v=1.0.0';
+import {
+  computeMathImageCells,
+  getOrRenderMath,
+  isMathCodeShown,
+  setMathFontMetrics,
+  toggleMathCodeShown,
+} from './math-renderer.js?v=1.0.0';
 
-export { setMermaidFontMetrics };
+export function setMermaidFontMetrics(fontSize, fontFamily, cellWidth = 0, cellHeight = 0) {
+  setMermaidFontMetricsBase(fontSize, fontFamily);
+  setMathFontMetrics(fontSize, fontFamily, cellWidth, cellHeight);
+}
+
+export { setMathFontMetrics };
 
 let mdUiHandlers = { onRedraw: null, onPreviewImage: null };
 const carouselSlideIndex = new Map();
@@ -77,7 +96,7 @@ export function setMarkdownUiHandlers({ onRedraw = null, onPreviewImage = null, 
 
 const PARSE_BLOCKS_CACHE = new Map();
 const PARSE_BLOCKS_CACHE_MAX = 500;
-const PLAIN_INLINE_MD_RE = /[\\*_`~[]|https?:\/\/|conversation:\/\/|amadeus:\/\/(?:chat|legacy)\//i;
+const PLAIN_INLINE_MD_RE = /[\\*_`~[$]|https?:\/\/|conversation:\/\/|amadeus:\/\/(?:chat|legacy)\//i;
 const CHAT_REF_RE = /^amadeus:\/\/(chat|legacy)\/([a-z0-9_-]+)(?:\/([1-9]\d*))?$/i;
 
 export function parseChatRefUri(url) {
@@ -127,8 +146,21 @@ export function parseInlineMarkdown(raw, baseStyle = {}, linksOut = null) {
   };
   let i = 0;
   while (i < s.length) {
-    // Escaped markdown char \* \_ \` \~ \[
-    if (s[i] === '\\' && i + 1 < s.length && '*_`~[]\\'.includes(s[i + 1])) {
+    // Inline LaTeX: \(...\)
+    if (s.startsWith('\\(', i)) {
+      const end = findClosingLatexParen(s, i + 2);
+      if (end > i + 2) {
+        const rendered = latexToUnicode(s.slice(i + 2, end));
+        if (rendered) {
+          flush();
+          runs.push({ ...baseStyle, color: PALETTE.codeInk, italic: false, text: rendered });
+          i = end + 2;
+          continue;
+        }
+      }
+    }
+    // Escaped markdown char \* \_ \` \~ \[ \\ \$
+    if (s[i] === '\\' && i + 1 < s.length && '*_`~[]\\$'.includes(s[i + 1])) {
       buf += s[i + 1];
       i += 2;
       continue;
@@ -147,6 +179,19 @@ export function parseInlineMarkdown(raw, baseStyle = {}, linksOut = null) {
         }
         i = end + 1;
         continue;
+      }
+    }
+    // Inline LaTeX: $...$ or inline $$...$$
+    if (s[i] === '$') {
+      const mMath = matchInlineDollarMath(s, i);
+      if (mMath) {
+        const rendered = latexToUnicode(mMath.tex);
+        if (rendered) {
+          flush();
+          runs.push({ ...baseStyle, color: PALETTE.codeInk, italic: false, text: rendered });
+          i = mMath.nextIndex;
+          continue;
+        }
       }
     }
     // Markdown link: [label](url)
@@ -352,7 +397,7 @@ export function wrapRichRuns(runs, maxWidth) {
 }
 
 export function stripInlineMdPlain(s) {
-  return String(s || '')
+  return replaceInlineLatexToUnicode(String(s || ''))
     .replace(/\[([^\]]+)\]\((?:https?:\/\/|file:\/\/\/|explorer:\/\/|conversation:\/\/|amadeus:\/\/(?:chat|legacy)\/|\/|[A-Za-z]:[\\/])[^)]+\)/gi, '$1')
     .replace(/\*\*\*([^*]+)\*\*\*/g, '$1')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
@@ -399,6 +444,84 @@ export function parseMessageBlocks(raw, { allowUnclosedFence = false } = {}) {
         parts.push({ kind: 'image', alt: imgM[1].trim(), src: imgM[2].trim() });
         i++;
         continue;
+      }
+      // Display LaTeX math block: single-line $$...$$ or multi-line $$ ... $$
+      const mathSingleDollarM = line.match(/^\s*\$\$(.+)\$\$\s*$/);
+      if (mathSingleDollarM && mathSingleDollarM[1].trim() && !mathSingleDollarM[1].includes('$$')) {
+        parts.push({ kind: 'math', content: mathSingleDollarM[1].trim() });
+        i++;
+        continue;
+      }
+      const mathOpenDollarM = line.match(/^\s*\$\$(.*)$/);
+      if (mathOpenDollarM && !mathOpenDollarM[1].includes('$$')) {
+        let endIdx = -1;
+        let closePrefix = '';
+        for (let j = i + 1; j < lines.length; j++) {
+          const cm = lines[j].match(/^(.*?)\$\$\s*$/);
+          if (cm) {
+            endIdx = j;
+            closePrefix = cm[1];
+            break;
+          }
+        }
+        if (endIdx >= 0) {
+          const bodyLines = [];
+          if (mathOpenDollarM[1].trim()) bodyLines.push(mathOpenDollarM[1].trim());
+          for (let j = i + 1; j < endIdx; j++) bodyLines.push(lines[j]);
+          if (closePrefix.trim()) bodyLines.push(closePrefix.trimEnd());
+          const content = bodyLines.join('\n').trim();
+          if (content) {
+            parts.push({ kind: 'math', content });
+            i = endIdx + 1;
+            continue;
+          }
+        } else if (allowUnclosedFence) {
+          const bodyLines = [];
+          if (mathOpenDollarM[1].trim()) bodyLines.push(mathOpenDollarM[1].trim());
+          for (let j = i + 1; j < lines.length; j++) bodyLines.push(lines[j]);
+          parts.push({ kind: 'math', content: bodyLines.join('\n').trim(), unclosed: true });
+          i = lines.length;
+          continue;
+        }
+      }
+      // Display LaTeX math block: single-line \[...\] or multi-line \[ ... \]
+      const mathSingleBrM = line.match(/^\s*\\\[(.+)\\\]\s*$/);
+      if (mathSingleBrM && mathSingleBrM[1].trim() && !mathSingleBrM[1].includes('\\]')) {
+        parts.push({ kind: 'math', content: mathSingleBrM[1].trim() });
+        i++;
+        continue;
+      }
+      const mathOpenBrM = line.match(/^\s*\\\[(.*)$/);
+      if (mathOpenBrM && !mathOpenBrM[1].includes('\\]')) {
+        let endIdx = -1;
+        let closePrefix = '';
+        for (let j = i + 1; j < lines.length; j++) {
+          const cm = lines[j].match(/^(.*?)\\\]\s*$/);
+          if (cm) {
+            endIdx = j;
+            closePrefix = cm[1];
+            break;
+          }
+        }
+        if (endIdx >= 0) {
+          const bodyLines = [];
+          if (mathOpenBrM[1].trim()) bodyLines.push(mathOpenBrM[1].trim());
+          for (let j = i + 1; j < endIdx; j++) bodyLines.push(lines[j]);
+          if (closePrefix.trim()) bodyLines.push(closePrefix.trimEnd());
+          const content = bodyLines.join('\n').trim();
+          if (content) {
+            parts.push({ kind: 'math', content });
+            i = endIdx + 1;
+            continue;
+          }
+        } else if (allowUnclosedFence) {
+          const bodyLines = [];
+          if (mathOpenBrM[1].trim()) bodyLines.push(mathOpenBrM[1].trim());
+          for (let j = i + 1; j < lines.length; j++) bodyLines.push(lines[j]);
+          parts.push({ kind: 'math', content: bodyLines.join('\n').trim(), unclosed: true });
+          i = lines.length;
+          continue;
+        }
       }
       // Markdown table detection
       if (line.includes('|') && i + 1 < lines.length && isTableSepLine(lines[i + 1])) {
@@ -525,6 +648,8 @@ export function parseMessageBlocks(raw, { allowUnclosedFence = false } = {}) {
         const body = srcLines.slice(idx + 1).join('\n');
         if (lowLang === 'mermaid') {
           parts.push({ kind: 'mermaid', content: body.replace(/\n$/, ''), unclosed: true });
+        } else if (isMathCodeFence(lowLang, body)) {
+          parts.push({ kind: 'math', content: body.replace(/\n$/, ''), unclosed: true });
         } else {
           parts.push({
             kind: 'code',
@@ -559,6 +684,8 @@ export function parseMessageBlocks(raw, { allowUnclosedFence = false } = {}) {
       parts.push({ kind: 'carousel', slides: parsedSlides.length ? parsedSlides : [[{ kind: 'line', text: '' }]] });
     } else if (lowLang === 'mermaid') {
       parts.push({ kind: 'mermaid', content: body.replace(/\n$/, '') });
+    } else if (isMathCodeFence(lowLang, body)) {
+      parts.push({ kind: 'math', content: body.replace(/\n$/, '') });
     } else {
       parts.push({
         kind: 'code',
@@ -1019,6 +1146,184 @@ export function renderMarkdownBlocksToItems(
       items.push({
         id: `${idPrefix}-mb-${bIdx}`,
         type: 'text',
+        x: bodyX,
+        y,
+        width: boxW,
+        text: '╰' + '─'.repeat(Math.max(1, boxW - 1)),
+        color: PALETTE.dim,
+      });
+      y++;
+    } else if (b.kind === 'math') {
+      const boxW = Math.max(20, bodyW - 1);
+      const mathKey = `${idPrefix}-math-${bIdx}`;
+      const showCode = isMathCodeShown(mathKey);
+      const mathRes = !b.unclosed ? getOrRenderMath(b.content, triggerRedraw) : { status: 'streaming' };
+      const copyTxt = copiedCodeKey === mathKey ? '[скопировано]' : '[копировать]';
+      const toggleTxt = showCode ? '[формула]' : '[код]';
+      const zoomTxt = mathRes.status === 'ready' ? '[увеличить]' : '';
+      const btns = [toggleTxt, ...(zoomTxt ? [zoomTxt] : []), copyTxt];
+      const btnsTotalW = btns.reduce((acc, s, i) => acc + textWidth(s) + (i > 0 ? 1 : 0), 0);
+      const headLbl = fitText('╭─ latex ', Math.max(4, boxW - btnsTotalW - 1), true);
+      const ruleW = Math.max(1, boxW - textWidth(headLbl) - btnsTotalW);
+
+      pushRail(`${idPrefix}-txr-${bIdx}-top`);
+      items.push({
+        id: `${idPrefix}-txh-${bIdx}`,
+        type: 'text',
+        frameChrome: true,
+        x: bodyX,
+        y,
+        width: Math.max(1, boxW - btnsTotalW),
+        text: headLbl + '─'.repeat(ruleW),
+        color: PALETTE.dim,
+      });
+      let bx = bodyX + Math.max(1, boxW - btnsTotalW);
+      items.push({
+        id: `${idPrefix}-txtog-${bIdx}`,
+        type: 'button',
+        frameChrome: true,
+        x: bx,
+        y,
+        text: toggleTxt,
+        color: PALETTE.dim,
+        onActivate: () => {
+          toggleMathCodeShown(mathKey);
+          triggerRedraw?.();
+        },
+      });
+      bx += textWidth(toggleTxt) + 1;
+      if (zoomTxt) {
+        items.push({
+          id: `${idPrefix}-txzm-${bIdx}`,
+          type: 'button',
+          frameChrome: true,
+          x: bx,
+          y,
+          text: zoomTxt,
+          color: PALETTE.dim,
+          onActivate: () => {
+            triggerPreview?.({
+              name: 'formula.svg',
+              kind: 'image',
+              url: mathRes.dataUrl,
+              downloadUrl: mathRes.dataUrl,
+            });
+          },
+        });
+        bx += textWidth(zoomTxt) + 1;
+      }
+      items.push({
+        id: `${idPrefix}-txcp-${bIdx}`,
+        type: 'button',
+        frameChrome: true,
+        x: bx,
+        y,
+        text: copyTxt,
+        color: PALETTE.dim,
+        onActivate: () => {
+          if (onCopyCode) onCopyCode(mathKey, b.content);
+          else navigator.clipboard?.writeText(b.content).catch(() => {});
+        },
+      });
+      y++;
+
+      if (!showCode && mathRes.status === 'ready' && mathRes.dataUrl) {
+        const maxImgW = Math.max(10, boxW - 3);
+        const { imgW, imgH } = computeMathImageCells(mathRes.width, mathRes.height, maxImgW);
+        for (let ri = 0; ri < imgH; ri++) {
+          if (railColor) {
+            items.push({ id: `${idPrefix}-txir-${bIdx}-${ri}`, type: 'text', x: 1, y: y + ri, width: 2, text: '│ ', color: railColor });
+          }
+          items.push({
+            id: `${idPrefix}-txil-${bIdx}-${ri}`,
+            type: 'text',
+            innerRail: true,
+            x: bodyX,
+            y: y + ri,
+            width: 2,
+            text: '│ ',
+            color: PALETTE.dim,
+          });
+        }
+        items.push({
+          id: `${idPrefix}-tximg-${bIdx}`,
+          type: 'image',
+          x: bodyX + 2,
+          y,
+          width: imgW,
+          height: imgH,
+          src: mathRes.dataUrl,
+          fit: 'contain',
+          label: 'latex формула',
+          onActivate: () => {
+            triggerPreview?.({
+              name: 'formula.svg',
+              kind: 'image',
+              url: mathRes.dataUrl,
+              downloadUrl: mathRes.dataUrl,
+            });
+          },
+        });
+        y += imgH;
+      } else {
+        if (!showCode && (mathRes.status === 'loading' || mathRes.status === 'streaming')) {
+          pushRail(`${idPrefix}-txld-r-${bIdx}`);
+          items.push({
+            id: `${idPrefix}-txld-${bIdx}`,
+            type: 'rich',
+            x: bodyX,
+            y,
+            width: boxW,
+            runs: [
+              { text: '│ ', decoration: true, color: PALETTE.dim },
+              {
+                text: mathRes.status === 'streaming' ? '◐ ожидание завершения формулы…' : '◐ рендер формулы…',
+                color: PALETTE.amber,
+              },
+            ],
+          });
+          y++;
+        } else {
+          if (!showCode && mathRes.status === 'error') {
+            pushRail(`${idPrefix}-txerr-r-${bIdx}`);
+            items.push({
+              id: `${idPrefix}-txerr-${bIdx}`,
+              type: 'rich',
+              x: bodyX,
+              y,
+              width: boxW,
+              runs: [
+                { text: '│ ', decoration: true, color: PALETTE.dim },
+                { text: fitText(`✕ latex: ${mathRes.error || 'ошибка синтаксиса'}`, Math.max(8, boxW - 2), true), color: PALETTE.negative },
+              ],
+            });
+            y++;
+          }
+          const codeLines = [];
+          for (const rawLine of b.content.split('\n')) codeLines.push(...wrapWords(rawLine, Math.max(8, boxW - 2)));
+          codeLines.forEach((cl, li) => {
+            pushRail(`${idPrefix}-txcl-${bIdx}-${li}`);
+            items.push({
+              id: `${idPrefix}-txcc-${bIdx}-${li}`,
+              type: 'rich',
+              x: bodyX,
+              y,
+              width: boxW,
+              runs: [
+                { text: '│ ', decoration: true, color: PALETTE.dim },
+                ...highlightRunsForSearch([{ text: cl, color: PALETTE.codeInk }], searchHighlight, y),
+              ],
+            });
+            y++;
+          });
+        }
+      }
+
+      pushRail(`${idPrefix}-txb-r-${bIdx}`);
+      items.push({
+        id: `${idPrefix}-txb-${bIdx}`,
+        type: 'text',
+        frameChrome: true,
         x: bodyX,
         y,
         width: boxW,

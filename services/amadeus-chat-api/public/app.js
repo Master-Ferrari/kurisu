@@ -95,8 +95,8 @@ import {
   normalizeConsoleFavorites,
   removeConsoleFavorite,
 } from './modules/console-favorites.js';
-import { parseChatRefUri, setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.10';
-import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.27';
+import { parseChatRefUri, setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.11';
+import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.28';
 import { removeDeferredItem, takeNextDeferredWave, toggleDeferredItemMode } from './modules/deferred-queue.js?v=1.0.2';
 import { copyMediaToClipboard, isVideoMedia } from './modules/media-clipboard.js?v=1.0.0';
 import { createSpeechPlayer } from './modules/speech.js';
@@ -114,7 +114,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.83';
+import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.84';
 import {
   OFFICIAL_CLIENT_VERSION,
   WEB_VERSION,
@@ -126,7 +126,7 @@ import { createClientsStore } from './modules/clients-store.js?v=1.0.2';
 import { loadNodeLimits } from './modules/limits.js?v=1.0.5';
 import { formatSubagentsBarRuns } from './modules/subagents-modal.js?v=1.0.2';
 import { createClientLogs } from './modules/client-logs.js';
-import { createPluginRuntime } from './modules/plugin-runtime.js?v=settings3';
+import { createPluginRuntime } from './modules/plugin-runtime.js?v=settings4';
 import {
   pluginInstallOverlay,
   requestPluginInstall,
@@ -855,7 +855,7 @@ function commitFontSize(prev, clamped) {
 
   const applyMetricsAndDraw = () => {
     const metrics = getCellMetrics(state.fontSize);
-    setMermaidFontMetrics(metrics.fontSize, fontFamilyCss(activeFont()));
+    setMermaidFontMetrics(metrics.fontSize, fontFamilyCss(activeFont()), metrics.cellWidth, metrics.cellHeight);
     syncConsoleIframes();
     const g = computeGridSize();
     state.cols = g.cols;
@@ -1065,7 +1065,8 @@ function applyFontFamily(fontId, { persist = true, repaint = true } = {}) {
   state.fontId = font.id;
   if (persist) savePref(FONT_FAMILY_PREF_KEY, font.id);
   const css = fontFamilyCss(font);
-  setMermaidFontMetrics(state.fontSize, css);
+  const fontMetrics = getCellMetrics(state.fontSize);
+  setMermaidFontMetrics(fontMetrics.fontSize, css, fontMetrics.cellWidth, fontMetrics.cellHeight);
   if (frame) {
     frame.setFontFamily(css);
   }
@@ -2143,7 +2144,7 @@ state.rows = initialSize.rows;
 applyTheme(state.themeId, { persist: false, repaint: false });
 
 const initialMetrics = getCellMetrics();
-setMermaidFontMetrics(initialMetrics.fontSize, fontFamilyCss(activeFont()));
+setMermaidFontMetrics(initialMetrics.fontSize, fontFamilyCss(activeFont()), initialMetrics.cellWidth, initialMetrics.cellHeight);
 frame = new FrameMono({
   columns: state.cols,
   rows: state.rows,
