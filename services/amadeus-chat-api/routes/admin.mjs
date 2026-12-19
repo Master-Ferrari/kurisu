@@ -1,4 +1,4 @@
-import { readJsonBody, sendJson, telegramSend } from "./helpers.mjs";
+import { readJsonBody, sendAccessApproval, sendJson, telegramSend } from "./helpers.mjs";
 
 export async function handleAdminRoutes({
   nodes,
@@ -168,8 +168,17 @@ export async function handleAdminRoutes({
         return true;
       }
       const before = adminService.getAllowList();
+      const beforeSet = new Set(before);
       const data = await adminService.addOrUpdateUser(owner, body);
       for (const id of before) if (!nodes.access.active(id)) nodes.enrollment.suspend(id);
+      if (botToken) {
+        const after = adminService.getAllowList();
+        for (const id of after) {
+          if (!beforeSet.has(id)) {
+            await sendAccessApproval(botToken, id, "app", fetchImpl).catch(() => {});
+          }
+        }
+      }
       sendJson(res, 200, { ok: true, ...data });
       return true;
     }

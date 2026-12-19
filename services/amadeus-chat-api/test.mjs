@@ -3772,6 +3772,31 @@ test("Standalone Telegram poller handles DM, topics, commands, voice STT, status
     assert.equal(messagesForNewUser[0].body.reply_markup, undefined);
     assert.deepEqual(messagesForNewUser[1].body.reply_markup.inline_keyboard.flat().map(b => b.callback_data), platforms);
 
+    // Manual admin upsert granting access also sends installer buttons once, without duplicating on edits
+    const MANUAL_USER = "555555555";
+    const manualDenied = await apiCall(port, "POST", "/admin/api/users/upsert", {
+      owner: ADMIN_OWNER,
+      body: { id: MANUAL_USER, username: "manual_dev", allowed: false },
+    });
+    assert.equal(manualDenied.status, 200);
+    assert.equal(tgCalls.filter((c) => c.method === "sendMessage" && String(c.body.chat_id) === MANUAL_USER).length, 0);
+
+    const manualGranted = await apiCall(port, "POST", "/admin/api/users/upsert", {
+      owner: ADMIN_OWNER,
+      body: { id: MANUAL_USER, username: "manual_dev", allowed: true },
+    });
+    assert.equal(manualGranted.status, 200);
+    const manualMsgs1 = tgCalls.filter((c) => c.method === "sendMessage" && String(c.body.chat_id) === MANUAL_USER);
+    assert.equal(manualMsgs1.length, 1);
+    assert.deepEqual(manualMsgs1[0].body.reply_markup.inline_keyboard.flat().map((b) => b.callback_data), platforms);
+
+    const manualEdited = await apiCall(port, "POST", "/admin/api/users/upsert", {
+      owner: ADMIN_OWNER,
+      body: { id: MANUAL_USER, username: "manual_dev", allowed: true, note: "updated" },
+    });
+    assert.equal(manualEdited.status, 200);
+    assert.equal(tgCalls.filter((c) => c.method === "sendMessage" && String(c.body.chat_id) === MANUAL_USER).length, 1);
+
     // 2. Allowed user writes in DM root (no threadId) -> auto-creates DM session + status reactions + reply without thread_id
     await telegramPoller.processUpdate({
       update_id: 1003,
