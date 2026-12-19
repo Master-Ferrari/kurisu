@@ -9,6 +9,7 @@ import {
 } from "./public/modules/latex.js";
 import {
   computeMathImageCells,
+  createMathJaxConfig,
   prepareMathSvgDataUrl,
   setMathFontMetrics,
 } from "./public/modules/math-renderer.js";
@@ -17,7 +18,7 @@ import {
   parseMessageBlocks,
   renderMarkdownBlocksToItems,
   stripInlineMdPlain,
-} from "./public/modules/markdown.js?v=3.0.11";
+} from "./public/modules/markdown.js?v=3.0.12";
 import { buildMessageSelectionRegion } from "./public/framemono/selection.js";
 
 test("latexToUnicode converts symbols, fractions, roots, scripts, text, and environments", () => {
@@ -108,6 +109,10 @@ test("parseMessageBlocks extracts display math blocks ($$, \\[\\], math/latex fe
 });
 
 test("prepareMathSvgDataUrl bakes theme colors/padding and computeMathImageCells sizes proportionally", () => {
+  const cfg = createMathJaxConfig();
+  assert.ok(cfg.loader.load.includes("[tex]/textmacros"));
+  assert.ok(cfg.tex.packages["[+]"].includes("textmacros"));
+  assert.equal(cfg.svg.fontCache, "local");
   const sampleSvg =
     '<svg xmlns="http://www.w3.org/2000/svg" width="8ex" height="2.2ex" viewBox="0 -850 3800 950" style="vertical-align:-0.2ex;">' +
     '<g stroke="currentColor" fill="currentColor"><path d="M0 0h100"/></g></svg>';

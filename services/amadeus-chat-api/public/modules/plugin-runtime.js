@@ -7,7 +7,7 @@ import { attachPluginSidebarRows } from './sidebar-navigation.js';
 import { SETTINGS_BODY_BOUNDS } from './constants.js';
 import { createPluginMcp } from './plugin-mcp.js?v=2.6.0-native1';
 import { pluginServices } from './plugin-services.js?v=noaccess1';
-import { registerMarkdownBlockRenderer } from './markdown.js?v=3.0.11';
+import { registerMarkdownBlockRenderer } from './markdown.js?v=3.0.12';
 import {
   checkPluginRequirements,
   detectClientEnv,

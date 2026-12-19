@@ -14,7 +14,7 @@ import {
   registerMarkdownBlockRenderer,
   renderMarkdownBlocksToItems,
   unregisterMarkdownBlockRenderer,
-} from "./public/modules/markdown.js?v=3.0.11";
+} from "./public/modules/markdown.js?v=3.0.12";
 import { parsePluginManifest } from "./public/modules/plugin-manifest.js";
 import { createPluginRuntime } from "./public/modules/plugin-runtime.js";
 

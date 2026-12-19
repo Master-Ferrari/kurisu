@@ -4593,7 +4593,7 @@ test("message links render as clickable inline buttons and menu action copies me
   });
   t.after(() => hook.deregister());
 
-  const md = await import("./public/modules/markdown.js?v=3.0.11");
+  const md = await import("./public/modules/markdown.js?v=3.0.12");
   const { buildMessageItems } = await import("./public/modules/messages.js?v=3.0.19");
 
   const titles = {

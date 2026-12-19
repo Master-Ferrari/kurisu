@@ -9,7 +9,7 @@ import {
   THEMES,
 } from './modules/constants.js';
 import { formatBytes } from './modules/formatters.js';
-import { setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.11';
+import { setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.12';
 import { buildMessageItems } from './modules/messages.js?v=3.0.23';
 
 const COOKIE_THEME = 'amadeus_snap_theme';

@@ -20,7 +20,7 @@ import {
   isMathCodeShown,
   setMathFontMetrics,
   toggleMathCodeShown,
-} from './math-renderer.js?v=1.0.0';
+} from './math-renderer.js?v=1.0.1';
 
 export function setMermaidFontMetrics(fontSize, fontFamily, cellWidth = 0, cellHeight = 0) {
   setMermaidFontMetricsBase(fontSize, fontFamily);

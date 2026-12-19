@@ -9,7 +9,7 @@ import {
   hasMarkdownBlockRenderer,
   parseMessageBlocks,
   renderMarkdownBlocksToItems,
-} from './markdown.js?v=3.0.11';
+} from './markdown.js?v=3.0.12';
 import { buildChatSettingsCardItems } from './modals.js?v=3.0.51';
 import { describeDeferredQueue, describeServerQueue, QUEUE_STATUS_WAIT } from './deferred-queue.js?v=1.0.2';
 

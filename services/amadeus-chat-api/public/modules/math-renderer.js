@@ -72,6 +72,24 @@ function loadScript(url) {
   });
 }
 
+export function createMathJaxConfig() {
+  return {
+    loader: {
+      load: ['[tex]/textmacros', '[tex]/boldsymbol'],
+    },
+    startup: { typeset: false },
+    tex: {
+      packages: { '[+]': ['ams', 'boldsymbol', 'newcommand', 'textmacros'] },
+    },
+    svg: {
+      fontCache: 'local',
+      mtextInheritFont: false,
+      merrorInheritFont: false,
+      unknownFamily: '"IBM Plex Mono", "Segoe UI", "DejaVu Sans", system-ui, sans-serif',
+    },
+  };
+}
+
 async function loadMathJaxLib() {
   if (typeof window !== 'undefined' && typeof window.MathJax?.tex2svg === 'function') {
     return window.MathJax;
@@ -83,18 +101,7 @@ async function loadMathJaxLib() {
       for (const url of MATHJAX_CDN_URLS) {
         try {
           if (!window.MathJax || typeof window.MathJax.tex2svg !== 'function') {
-            window.MathJax = {
-              startup: { typeset: false },
-              tex: {
-                packages: { '[+]': ['ams', 'boldsymbol', 'newcommand'] },
-              },
-              svg: {
-                fontCache: 'local',
-                mtextInheritFont: false,
-                merrorInheritFont: false,
-                unknownFamily: '"IBM Plex Mono", "Segoe UI", "DejaVu Sans", system-ui, sans-serif',
-              },
-            };
+            window.MathJax = createMathJaxConfig();
           }
           await loadScript(url);
           if (window.MathJax?.startup?.promise) {
