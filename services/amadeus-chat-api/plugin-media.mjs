@@ -11,6 +11,7 @@ import {
 import { isValidOwner } from "./user-scope.mjs";
 
 const MiB = 1024 ** 2;
+const AUDIT_MAX_BYTES = 2 * MiB;
 export const MAX_PLUGIN_MEDIA_FILE_BYTES = 32 * MiB;
 export const DEFAULT_PLUGIN_MEDIA_LIMIT = 512 * MiB;
 export const DEFAULT_PLUGIN_MEDIA_TOTAL_LIMIT = 2048 * MiB;
@@ -32,6 +33,45 @@ async function atomicWriteFile(filePath, content, mode = 0o600) {
   const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   await fsp.writeFile(tmp, content, { mode });
   await fsp.rename(tmp, filePath);
+}
+
+async function appendMediaAudit(nsDir, id, entry) {
+  try {
+    const auditDir = path.join(nsDir, "_audit");
+    await fsp.mkdir(auditDir, { recursive: true, mode: 0o700 });
+    const logPath = path.join(auditDir, `${id}.jsonl`);
+    try {
+      const st = await fsp.stat(logPath);
+      if (st.size >= AUDIT_MAX_BYTES) {
+        await fsp.rename(logPath, `${logPath}.1`);
+      }
+    } catch {}
+    await fsp.appendFile(logPath, JSON.stringify(entry) + "\n", { mode: 0o600 });
+  } catch {
+    // Audit failure must not break an already committed media write.
+  }
+}
+
+export async function readSharedPluginMediaAudit(root, id, { limit = 100 } = {}) {
+  const cleanId = String(id || "").trim().toLowerCase();
+  if (!root || !PLUGIN_ID_RE.test(cleanId)) fail("неверное имя плагина", 400);
+  const cap = Math.max(1, Math.min(500, Math.floor(Number(limit) || 100)));
+  const logPath = path.join(root, "shared", "_audit", `${cleanId}.jsonl`);
+  let raw = "";
+  try {
+    raw = await fsp.readFile(logPath, "utf8");
+  } catch (err) {
+    if (err.code === "ENOENT") return [];
+    throw err;
+  }
+  const lines = raw.trim().split("\n").filter(Boolean);
+  const out = [];
+  for (let i = lines.length - 1; i >= 0 && out.length < cap; i--) {
+    try {
+      out.push(JSON.parse(lines[i]));
+    } catch {}
+  }
+  return out;
 }
 
 async function readIndex(pluginDir) {
@@ -119,6 +159,7 @@ async function runMediaOp(
     totalLimit = DEFAULT_PLUGIN_MEDIA_TOTAL_LIMIT,
     maxFiles = MAX_PLUGIN_MEDIA_FILES_PER_PLUGIN,
     maxFileBytes = MAX_PLUGIN_MEDIA_FILE_BYTES,
+    actor = null,
   } = {}
 ) {
   if (!root || !isValidOwner(owner)) fail("хранилище медиа недоступно", 403);
@@ -128,6 +169,10 @@ async function runMediaOp(
   const id = String(request?.id || "").trim().toLowerCase();
   if (!PLUGIN_ID_RE.test(id)) fail("неверное имя плагина", 400);
 
+  const resolvedActor = {
+    owner: String(owner),
+    username: actor?.username ? String(actor.username) : null,
+  };
   const action = String(request?.action || "").trim().toLowerCase();
   const nsDir = path.join(root, namespace);
   const pluginDir = path.join(nsDir, id);
@@ -149,6 +194,8 @@ async function runMediaOp(
         mime: String(meta.mime || guessPluginAssetMime(keyCheck.path)),
         sha256: String(meta.sha256 || ""),
         updatedAt: Number(meta.updatedAt || Math.floor(st.mtimeMs || Date.now())),
+        ...(meta.updatedBy ? { updatedBy: String(meta.updatedBy) } : {}),
+        ...(meta.updatedByName ? { updatedByName: String(meta.updatedByName) } : {}),
       };
     } catch {
       return null;
@@ -185,6 +232,8 @@ async function runMediaOp(
           mime: String(meta?.mime || guessPluginAssetMime(k)),
           sha256: String(meta?.sha256 || ""),
           updatedAt: Number(meta?.updatedAt || 0),
+          ...(meta?.updatedBy ? { updatedBy: String(meta.updatedBy) } : {}),
+          ...(meta?.updatedByName ? { updatedByName: String(meta.updatedByName) } : {}),
         }))
         .sort((a, b) => a.key.localeCompare(b.key));
       return { items, usage: buildUsage() };
@@ -219,10 +268,29 @@ async function runMediaOp(
       const sha256 = sha256Hex(buf);
       const updatedAt = Date.now();
       await atomicWriteFile(fileSlotPath(pluginDir, key), buf, 0o600);
-      filesMap[key] = { size: buf.length, mime, sha256, updatedAt };
+      const metaEntry = {
+        size: buf.length,
+        mime,
+        sha256,
+        updatedAt,
+        updatedBy: resolvedActor.owner,
+        ...(resolvedActor.username ? { updatedByName: resolvedActor.username } : {}),
+      };
+      filesMap[key] = metaEntry;
       await writeIndex(pluginDir, filesMap);
+      if (namespace === "shared") {
+        await appendMediaAudit(nsDir, id, {
+          ts: updatedAt,
+          action: "put",
+          owner: resolvedActor.owner,
+          username: resolvedActor.username,
+          key,
+          size: buf.length,
+          mime,
+        });
+      }
       return {
-        item: { key, size: buf.length, mime, sha256, updatedAt },
+        item: { key, ...metaEntry },
         usage: buildUsage(),
       };
     }
@@ -238,6 +306,15 @@ async function runMediaOp(
       } catch {}
       if (fs.existsSync(pluginDir)) {
         await writeIndex(pluginDir, filesMap);
+      }
+      if (namespace === "shared" && existed) {
+        await appendMediaAudit(nsDir, id, {
+          ts: Date.now(),
+          action: "delete",
+          owner: resolvedActor.owner,
+          username: resolvedActor.username,
+          key,
+        });
       }
       return { deleted: existed, key, usage: buildUsage() };
     }

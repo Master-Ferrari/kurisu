@@ -515,3 +515,144 @@ test("MCP filePath/saveToPath, lightweight SSE apply, static assets promote, and
   const shDelJson = await shDel.json();
   assert.equal(shDelJson.deleted, true);
 });
+
+test("shared plugin DB & media expose verified actor SQL functions and admin-only audit logs", async (t) => {
+  const dir = makeTempDir("amadeus-shared-audit-");
+  const pluginsDir = path.join(dir, "plugins");
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const srv = createChatApiServer({
+    openclawConfig: makeOpenClawConfig(),
+    dbPath: path.join(dir, "amadeus.db"),
+    pluginsDir,
+    internalKey: INTERNAL_KEY,
+  });
+  await new Promise((r) => srv.server.listen(0, "127.0.0.1", r));
+  const { port } = srv.server.address();
+  t.after(() => new Promise((r) => srv.server.close(r)));
+
+  const postDb = async (owner, body) => {
+    const res = await fetch(`http://127.0.0.1:${port}/app/api/plugins/db/shared`, {
+      method: "POST",
+      headers: {
+        "x-amadeus-internal-key": INTERNAL_KEY,
+        "x-amadeus-owner": owner,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ owner, id: "board", action: "query", ...body }),
+    });
+    return { status: res.status, data: await res.json() };
+  };
+
+  // 1. Create table and insert row using server-verified actor functions (client cannot spoof actor)
+  const createRes = await postDb(USER_A, {
+    sql: "create table if not exists posts(id integer primary key, author_id text, author_uid text, author_name text, was_admin integer, body text)",
+    params: [],
+    actor: { owner: ADMIN_OWNER, username: "@spoofed", isAdmin: true },
+  });
+  assert.equal(createRes.status, 200);
+
+  const insRes = await postDb(USER_A, {
+    sql: "insert into posts(author_id, author_uid, author_name, was_admin, body) values (amadeus_owner(), amadeus_user_id(), amadeus_username(), amadeus_is_admin(), ?)",
+    params: ["hello from A"],
+  });
+  assert.equal(insRes.status, 200);
+
+  // 2. Read-only SELECT returns verified server values and is NOT recorded in audit log
+  const selRes = await postDb(USER_B, {
+    sql: "select author_id, author_uid, author_name, was_admin, body, amadeus_owner() as viewer, amadeus_is_admin() as viewer_admin from posts",
+    params: [],
+  });
+  assert.equal(selRes.status, 200);
+  assert.equal(selRes.data.rows.length, 1);
+  assert.equal(selRes.data.rows[0].author_id, USER_A);
+  assert.equal(selRes.data.rows[0].author_uid, USER_A);
+  assert.equal(selRes.data.rows[0].was_admin, 0);
+  assert.equal(selRes.data.rows[0].viewer, USER_B);
+  assert.equal(selRes.data.rows[0].viewer_admin, 0);
+
+  // 3. USER_B cannot delete USER_A's row when SQL guards with amadeus_owner() / amadeus_is_admin()
+  const delByB = await postDb(USER_B, {
+    sql: "delete from posts where id = 1 and (author_id = amadeus_owner() or amadeus_is_admin() = 1)",
+    params: [],
+  });
+  assert.equal(delByB.status, 200);
+  const checkAfterB = await postDb(USER_A, { sql: "select count(*) as cnt from posts", params: [] });
+  assert.equal(checkAfterB.data.rows[0].cnt, 1);
+
+  // 4. ADMIN_OWNER can delete via amadeus_is_admin() = 1
+  const delByAdmin = await postDb(ADMIN_OWNER, {
+    sql: "delete from posts where id = 1 and (author_id = amadeus_owner() or amadeus_is_admin() = 1)",
+    params: [],
+  });
+  assert.equal(delByAdmin.status, 200);
+  const checkAfterAdmin = await postDb(USER_A, { sql: "select count(*) as cnt from posts", params: [] });
+  assert.equal(checkAfterAdmin.data.rows[0].cnt, 0);
+
+  // 5. DB shared audit endpoint is admin-only and records only mutating statements (newest first)
+  const auditForbid = await fetch(`http://127.0.0.1:${port}/app/api/plugins/db/shared/audit?id=board`, {
+    headers: { "x-amadeus-internal-key": INTERNAL_KEY, "x-amadeus-owner": USER_A },
+  });
+  assert.equal(auditForbid.status, 403);
+
+  const auditAdmin = await fetch(`http://127.0.0.1:${port}/app/api/plugins/db/shared/audit?id=board`, {
+    headers: { "x-amadeus-internal-key": INTERNAL_KEY, "x-amadeus-owner": ADMIN_OWNER },
+  });
+  assert.equal(auditAdmin.status, 200);
+  const auditJson = await auditAdmin.json();
+  assert.equal(auditJson.ok, true);
+  // Expect 4 mutating statements (create, insert, delete by B, delete by admin), zero SELECTs
+  assert.equal(auditJson.entries.length, 4);
+  assert.equal(auditJson.entries[0].owner, ADMIN_OWNER);
+  assert.equal(auditJson.entries[0].changes, 1);
+  assert.match(auditJson.entries[0].sql, /^delete from posts/i);
+  assert.equal(auditJson.entries[1].owner, USER_B);
+  assert.equal(auditJson.entries[1].changes, 0);
+  assert.equal(auditJson.entries[2].owner, USER_A);
+  assert.equal(auditJson.entries[2].changes, 1);
+  assert.equal(auditJson.entries[2].paramsCount, 1);
+  assert.equal(auditJson.entries[3].owner, USER_A);
+  assert.match(auditJson.entries[3].sql, /^create table/i);
+
+  // 6. Shared media records updatedBy & admin-only audit log for put/delete
+  const mPut = await fetch(
+    `http://127.0.0.1:${port}/app/api/plugins/media/shared/put?id=board&key=pic.png&owner=${USER_A}`,
+    {
+      method: "PUT",
+      headers: { "x-amadeus-internal-key": INTERNAL_KEY, "x-amadeus-owner": USER_A },
+      body: TINY_PNG,
+    }
+  );
+  assert.equal(mPut.status, 200);
+  const mPutJson = await mPut.json();
+  assert.equal(mPutJson.item.updatedBy, USER_A);
+
+  const mDel = await fetch(`http://127.0.0.1:${port}/app/api/plugins/media/shared/delete`, {
+    method: "POST",
+    headers: {
+      "x-amadeus-internal-key": INTERNAL_KEY,
+      "x-amadeus-owner": USER_B,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ owner: USER_B, id: "board", key: "pic.png" }),
+  });
+  assert.equal(mDel.status, 200);
+
+  const mAuditForbid = await fetch(`http://127.0.0.1:${port}/app/api/plugins/media/shared/audit?id=board`, {
+    headers: { "x-amadeus-internal-key": INTERNAL_KEY, "x-amadeus-owner": USER_B },
+  });
+  assert.equal(mAuditForbid.status, 403);
+
+  const mAuditAdmin = await fetch(`http://127.0.0.1:${port}/app/api/plugins/media/shared/audit?id=board`, {
+    headers: { "x-amadeus-internal-key": INTERNAL_KEY, "x-amadeus-owner": ADMIN_OWNER },
+  });
+  assert.equal(mAuditAdmin.status, 200);
+  const mAuditJson = await mAuditAdmin.json();
+  assert.equal(mAuditJson.entries.length, 2);
+  assert.equal(mAuditJson.entries[0].action, "delete");
+  assert.equal(mAuditJson.entries[0].owner, USER_B);
+  assert.equal(mAuditJson.entries[1].action, "put");
+  assert.equal(mAuditJson.entries[1].owner, USER_A);
+  assert.equal(mAuditJson.entries[1].key, "pic.png");
+});
+

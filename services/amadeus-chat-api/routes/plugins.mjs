@@ -2,9 +2,14 @@ import fs from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { pluginDb, sharedPluginDb } from "../plugin-db.mjs";
+import { pluginDb, readSharedPluginDbAudit, sharedPluginDb } from "../plugin-db.mjs";
 import { defaultPluginLlm } from "../plugin-llm.mjs";
-import { MAX_PLUGIN_MEDIA_FILE_BYTES, pluginMedia, sharedPluginMedia } from "../plugin-media.mjs";
+import {
+  MAX_PLUGIN_MEDIA_FILE_BYTES,
+  pluginMedia,
+  readSharedPluginMediaAudit,
+  sharedPluginMedia,
+} from "../plugin-media.mjs";
 import { MAX_NATIVE_BIN_BYTES, MAX_PLUGIN_ASSET_BYTES } from "../plugins-registry.mjs";
 import { readJsonBody, sendJson } from "./helpers.mjs";
 
@@ -146,6 +151,12 @@ export async function handlePluginRoutes({
 }) {
   if (!pathname.startsWith("/app/api/plugins")) return false;
 
+  const resolveActor = async () => ({
+    owner: String(owner),
+    username: resolveOwnerUsername ? await resolveOwnerUsername(owner) : null,
+    isAdmin: Boolean(adminService?.isAdmin?.(owner)),
+  });
+
   // --- Static plugin assets (amadeus.assets) ---
   // GET /app/api/plugins/assets?id=<id>&source=<auto|local|catalog>
   if (req.method === "GET" && pathname === "/app/api/plugins/assets") {
@@ -251,6 +262,22 @@ export async function handlePluginRoutes({
       : pathname.slice("/app/api/plugins/media/".length);
     const runMedia = isShared ? sharedPluginMedia : pluginMedia;
 
+    if (req.method === "GET" && isShared && subPath === "audit") {
+      if (!adminService?.isAdmin?.(owner)) {
+        sendJson(res, 403, { error: "просмотр аудита доступен только админу" });
+        return true;
+      }
+      try {
+        const id = String(urlObj?.searchParams?.get("id") || "").trim().toLowerCase();
+        const limit = Number(urlObj?.searchParams?.get("limit") || 100);
+        const entries = await readSharedPluginMediaAudit(mediaRoot, id, { limit });
+        sendJson(res, 200, { ok: true, id, entries });
+      } catch (err) {
+        sendJson(res, err.status || 500, { error: err.status ? err.message : "ошибка чтения аудита медиа" });
+      }
+      return true;
+    }
+
     if (req.method === "GET" && (subPath === "list" || subPath === "usage")) {
       try {
         const id = String(urlObj?.searchParams?.get("id") || "").trim().toLowerCase();
@@ -280,14 +307,20 @@ export async function handlePluginRoutes({
           return true;
         }
         const bytes = await readRawBody(req, MAX_PLUGIN_MEDIA_FILE_BYTES);
-        const data = await runMedia(mediaRoot, owner, {
-          action: "put",
-          id,
-          key,
-          bytes,
-          mime,
-          expectedOwner,
-        });
+        const actor = await resolveActor();
+        const data = await runMedia(
+          mediaRoot,
+          owner,
+          {
+            action: "put",
+            id,
+            key,
+            bytes,
+            mime,
+            expectedOwner,
+          },
+          { actor }
+        );
         sendJson(res, 200, { ok: true, ...data });
       } catch (err) {
         sendJson(res, err.status || 500, { error: err.status ? err.message : "ошибка записи медиа", usage: err.usage });
@@ -302,12 +335,18 @@ export async function handlePluginRoutes({
       }
       try {
         const body = await readJsonBody(req, 64 * 1024);
-        const data = await runMedia(mediaRoot, owner, {
-          action: "delete",
-          id: body?.id,
-          key: body?.key,
-          expectedOwner: body?.owner,
-        });
+        const actor = await resolveActor();
+        const data = await runMedia(
+          mediaRoot,
+          owner,
+          {
+            action: "delete",
+            id: body?.id,
+            key: body?.key,
+            expectedOwner: body?.owner,
+          },
+          { actor }
+        );
         sendJson(res, 200, { ok: true, ...data });
       } catch (err) {
         sendJson(res, err.status || 500, { error: err.status ? err.message : "ошибка удаления медиа", usage: err.usage });
@@ -431,6 +470,22 @@ export async function handlePluginRoutes({
     return true;
   }
 
+  if (req.method === "GET" && pathname === "/app/api/plugins/db/shared/audit") {
+    if (!adminService?.isAdmin?.(owner)) {
+      sendJson(res, 403, { error: "просмотр аудита доступен только админу" });
+      return true;
+    }
+    try {
+      const id = String(urlObj?.searchParams?.get("id") || "").trim().toLowerCase();
+      const limit = Number(urlObj?.searchParams?.get("limit") || 100);
+      const entries = await readSharedPluginDbAudit(dbRoot, id, { limit });
+      sendJson(res, 200, { ok: true, id, entries });
+    } catch (err) {
+      sendJson(res, err.status || 500, { error: err.status ? err.message : "ошибка чтения аудита базы" });
+    }
+    return true;
+  }
+
   const sharedDb = pathname === "/app/api/plugins/db/shared";
   if (req.method === "POST" && (sharedDb || pathname === "/app/api/plugins/db")) {
     if (!/^application\/json\b/i.test(req.headers["content-type"] || "")) {
@@ -439,8 +494,11 @@ export async function handlePluginRoutes({
     }
     try {
       const request = await readJsonBody(req, 2 * 1024 * 1024);
-      const run = sharedDb ? sharedPluginDb : pluginDb;
-      sendJson(res, 200, await run(dbRoot, owner, request));
+      const actor = request?.action === "query" ? await resolveActor() : null;
+      const result = sharedDb
+        ? await sharedPluginDb(dbRoot, owner, request, actor)
+        : await pluginDb(dbRoot, owner, request, undefined, undefined, actor);
+      sendJson(res, 200, result);
     } catch (err) {
       sendJson(res, err.status || 500, { error: err.status ? err.message : "ошибка базы плагина", usage: err.usage });
     }
