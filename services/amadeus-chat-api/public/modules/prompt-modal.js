@@ -8,7 +8,7 @@ import {
   PROMPT_TAGS,
   hashPromptTemplate,
   renderPromptTemplate,
-} from './prompt-templates.js?v=1.0.6';
+} from './prompt-templates.js?v=1.0.7';
 
 function countBracketDelta(line) {
   let delta = 0;
@@ -93,10 +93,15 @@ function modalFooterPair(w, h, cancel, ok, dotId = 'sp-act-dot') {
 }
 
 function buildLocalPreviewFallback(slot, template, simulateChanges, engine = 'codex') {
+  const isAgy = String(engine || 'codex').trim().toLowerCase() === 'agy';
   const sampleValues = {};
   for (const t of PROMPT_TAGS) {
-    if (t.id === 'сообщение' || t.block) continue;
-    if (slot === 'step') {
+    if (t.id === 'сообщение') continue;
+    if (t.id === 'шаги' || t.id === 'codex-special') {
+      sampleValues[t.id] = isAgy ? '' : t.sample;
+    } else if (t.id === 'antigravity-special') {
+      sampleValues[t.id] = isAgy ? t.sample : '';
+    } else if (slot === 'step') {
       if (t.id === 'автоназвание') {
         sampleValues[t.id] = '';
       } else if (t.dynamicInStep && !simulateChanges) {
@@ -110,13 +115,11 @@ function buildLocalPreviewFallback(slot, template, simulateChanges, engine = 'co
   }
   return renderPromptTemplate(template, sampleValues, {
     messageText: 'Привет, проверь пожалуйста задачу.',
-    engine,
   });
 }
 
 function insertTagIntoEditor(m, tagOrToken, draw) {
   const token = typeof tagOrToken === 'string' ? tagOrToken : String(tagOrToken?.token || '');
-  const closeToken = typeof tagOrToken === 'object' && tagOrToken?.closeToken ? String(tagOrToken.closeToken) : '';
   const slot = m.slot === 'step' ? 'step' : 'start';
   const cur = String(m.draft?.[slot] ?? '');
   let next = cur;
@@ -128,28 +131,18 @@ function insertTagIntoEditor(m, tagOrToken, draw) {
       const start = Math.max(0, Math.min(cur.length, el.selectionStart));
       const end = Math.max(start, Math.min(cur.length, el.selectionEnd));
       const before = cur.slice(0, start);
-      const selected = cur.slice(start, end);
       const after = cur.slice(end);
       const needLeadNl = before.length > 0 && !before.endsWith('\n') && !before.endsWith(' ');
-      if (closeToken) {
-        const inner = selected ? `\n${selected}\n` : '\n\n';
-        const ins = (needLeadNl ? '\n' : '') + token + inner + closeToken;
-        next = (before + ins + after).slice(0, MAX_PROMPT_TEMPLATE_LEN);
-        const insideOffset = (needLeadNl ? 1 : 0) + token.length + 1 + selected.length;
-        nextCaret = Math.min(next.length, start + insideOffset);
-      } else {
-        const ins = (needLeadNl ? '\n' : '') + token;
-        next = (before + ins + after).slice(0, MAX_PROMPT_TEMPLATE_LEN);
-        nextCaret = Math.min(next.length, start + ins.length);
-      }
+      const ins = (needLeadNl ? '\n' : '') + token;
+      next = (before + ins + after).slice(0, MAX_PROMPT_TEMPLATE_LEN);
+      nextCaret = Math.min(next.length, start + ins.length);
     }
   }
 
   if (next === cur) {
     const trimmedRight = cur.replace(/[ \t]+$/, '');
     const sep = trimmedRight.length === 0 ? '' : trimmedRight.endsWith('\n') ? '' : '\n';
-    const body = closeToken ? `${token}\n\n${closeToken}` : token;
-    next = (trimmedRight + sep + body).slice(0, MAX_PROMPT_TEMPLATE_LEN);
+    next = (trimmedRight + sep + token).slice(0, MAX_PROMPT_TEMPLATE_LEN);
   }
 
   m.draft[slot] = next;

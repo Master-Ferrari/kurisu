@@ -101,7 +101,8 @@ test("prompt templates default start/step matches legacy behavior and deduplicat
   assert.ok(DEFAULT_PROMPT_TEMPLATES.start.includes(PERSONA_HINT));
   assert.ok(DEFAULT_PROMPT_TEMPLATES.start.includes(MEDIA_HINT));
   assert.ok(DEFAULT_PROMPT_TEMPLATES.start.includes(QUESTIONS_HINT));
-  assert.ok(DEFAULT_PROMPT_TEMPLATES.start.includes(AGY_IMAGEGEN_HINT));
+  assert.ok(DEFAULT_PROMPT_TEMPLATES.start.includes("[codex-special]"));
+  assert.ok(DEFAULT_PROMPT_TEMPLATES.start.includes("[antigravity-special]"));
   assert.deepEqual(
     PROMPT_TAGS.map((t) => t.id),
     ["шаги", "автоназвание", "среда", "пк", "мсп", "файлы", "сообщение", "codex-special", "antigravity-special"]
@@ -970,48 +971,22 @@ test("prompt modal preview colors multiline bracket blocks as muted and indents 
   assert.notEqual(bulletLine.color, userLine.color, "user message stays distinct foreground color");
 });
 
-test("prompt templates [codex-special] and [antigravity-special] filter by engine, block injection, and insert paired tags", () => {
-  const tpl = [
-    "[Общая строка]",
-    "[codex-special]",
-    "[Только для Codex]",
-    "[шаги]",
-    "[/codex-special]",
-    "[antigravity-special]",
-    "[Только для Antigravity]",
-    "[/antigravity-special]",
-    "[Конец]",
-  ].join("\n");
+test("prompt templates [codex-special] and [antigravity-special] work as simple engine tags and insert single tokens", () => {
+  const tpl = ["[Общая строка]", "[codex-special]", "[antigravity-special]", "[Конец]"].join("\n");
 
   const forCodex = renderPromptTemplate(
     tpl,
-    { шаги: STEPS_HINT },
-    { messageText: "привет [antigravity-special]не трогать[/antigravity-special]", engine: "codex" }
+    { "codex-special": "[Только для Codex]", "antigravity-special": "" },
+    { messageText: "привет [antigravity-special]" }
   );
-  assert.ok(forCodex.includes("[Только для Codex]"));
-  assert.ok(forCodex.includes(STEPS_HINT));
-  assert.ok(!forCodex.includes("[Только для Antigravity]"));
-  assert.ok(!forCodex.includes("[codex-special]"));
-  assert.ok(!forCodex.includes("[/codex-special]"));
-  assert.ok(
-    forCodex.endsWith("\n\nпривет [antigravity-special]не трогать[/antigravity-special]"),
-    "user message containing conditional tags must not be stripped"
-  );
+  assert.equal(forCodex, "[Общая строка]\n[Только для Codex]\n[Конец]\n\nпривет [antigravity-special]");
 
   const forAgy = renderPromptTemplate(
     tpl,
-    { шаги: STEPS_HINT },
-    { messageText: "привет [codex-special]не трогать[/codex-special]", engine: "agy" }
+    { "codex-special": "", "antigravity-special": "[Только для Antigravity]" },
+    { messageText: "привет [codex-special]" }
   );
-  assert.ok(forAgy.includes("[Только для Antigravity]"));
-  assert.ok(!forAgy.includes("[Только для Codex]"));
-  assert.ok(!forAgy.includes(STEPS_HINT));
-  assert.ok(!forAgy.includes("[antigravity-special]"));
-  assert.ok(!forAgy.includes("[/antigravity-special]"));
-  assert.ok(
-    forAgy.endsWith("\n\nпривет [codex-special]не трогать[/codex-special]"),
-    "user message containing conditional tags must not be stripped"
-  );
+  assert.equal(forAgy, "[Общая строка]\n[Только для Antigravity]\n[Конец]\n\nпривет [codex-special]");
 
   // Default template includes AGY_IMAGEGEN_HINT only for agy engine
   const workspaceEnv = { mcpAmadeus: { name: "amadeus" }, workspaceHint: "[WS]", senderPc: "pc1", mounts: [] };
@@ -1030,9 +1005,13 @@ test("prompt templates [codex-special] and [antigravity-special] filter by engin
     showSteps: false,
   });
   assert.ok(!defCodex.includes(AGY_IMAGEGEN_HINT));
+  assert.ok(!defCodex.includes("[codex-special]"));
+  assert.ok(!defCodex.includes("[antigravity-special]"));
   assert.ok(defAgy.includes(AGY_IMAGEGEN_HINT));
+  assert.ok(!defAgy.includes("[codex-special]"));
+  assert.ok(!defAgy.includes("[antigravity-special]"));
 
-  // Modal tag button inserts paired open+close tags
+  // Modal tag button inserts single tag token like all other tags
   const state = { cols: 100, rows: 32, modal: null, clientId: "tab-1" };
   const modal = {
     kind: "prompt-templates",
@@ -1056,6 +1035,6 @@ test("prompt templates [codex-special] and [antigravity-special] filter by engin
   const agyBtn = tagsScroll.items.find((i) => i.label?.includes("[antigravity-special]"));
   assert.ok(agyBtn, "antigravity-special tag button exists");
   agyBtn.onActivate();
-  assert.equal(modal.draft.start, "начало\n[antigravity-special]\n\n[/antigravity-special]");
+  assert.equal(modal.draft.start, "начало\n[antigravity-special]");
 });
 

@@ -4,7 +4,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { builtinDescriptions } from "./public/modules/mcp-descriptions.js";
 import {
+  ANTIGRAVITY_SPECIAL_HINT,
   AUTO_TITLE_HINT,
+  CODEX_SPECIAL_HINT,
   STEPS_HINT,
   formatMcpCatalogText,
   normalizePromptTemplates,
@@ -831,7 +833,7 @@ export function buildPromptTagValues({
   attachmentPaths = [],
   isStep = false,
   previous = null,
-  forceChanged = false,
+  forceChanged = false, engine = null,
 } = {}) {
   const workspaceHint = workspaceEnv.workspaceHint ||
     (session.readOnly
@@ -863,7 +865,11 @@ export function buildPromptTagValues({
     filesText = `[Attached files in workspace:\n${list}]`;
   }
 
+  const activeEngine = String(engine || session?.engine || "codex").trim().toLowerCase();
+  const isAgy = activeEngine === "agy" || activeEngine === "antigravity";
   const tagValues = {
+    "codex-special": !isAgy ? CODEX_SPECIAL_HINT : "",
+    "antigravity-special": isAgy ? ANTIGRAVITY_SPECIAL_HINT : "",
     шаги: showSteps ? STEPS_HINT : "",
     автоназвание: !isStep && session.autoTitle && workspaceEnv.mcpAmadeus ? AUTO_TITLE_HINT : "",
     среда: workspaceChanged ? workspaceHint : "",
@@ -894,7 +900,7 @@ export function formatPromptText({
     showSteps,
     attachmentPaths,
     isStep,
-    previous,
+    previous, engine,
   });
   if (contextChanged) {
     onPromptContext?.({ threadId, ...nextContext });
@@ -902,5 +908,5 @@ export function formatPromptText({
   const messageText = text && String(text).trim()
     ? String(text).trim()
     : (Array.isArray(attachmentPaths) && attachmentPaths.length > 0 ? "Посмотри прикреплённые файлы." : "");
-  return renderPromptTemplate(activeTemplate, tagValues, { messageText, engine: engine || session?.engine || "codex" });
+  return renderPromptTemplate(activeTemplate, tagValues, { messageText });
 }

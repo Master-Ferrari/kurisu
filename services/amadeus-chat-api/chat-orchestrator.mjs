@@ -2178,7 +2178,7 @@ export function createChatOrchestrator(opts) {
     }
 
     const messageText = String(sampleMessage || "").trim() || "Привет, проверь пожалуйста задачу.";
-    const rendered = renderPromptTemplate(activeTemplate, tagValues, { messageText, engine: sess.engine || "codex" });
+    const rendered = renderPromptTemplate(activeTemplate, tagValues, { messageText });
     return {
       slot: cleanSlot,
       rendered,

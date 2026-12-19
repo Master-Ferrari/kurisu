@@ -3,6 +3,11 @@
 Журнал изменений официального веб-интерфейса, транспортного SDK (`/app/sdk/`) и клиентского API Core.
 Читается встроенным MCP `clients` (`read_client_changelog`), чтобы легко обновлять альтернативные веб-клиенты.
 
+## /487 · 2026-12-19
+
+### Одиночные теги движков `[codex-special]` и `[antigravity-special]` в конструкторе промптов
+- Теги `[codex-special]` и `[antigravity-special]` в конструкторе системного промпта (`public/modules/prompt-templates.js`, `public/modules/prompt-modal.js`, `sandbox.mjs`) сделаны обычными одиночными тегами-подстановками (как `[шаги]` и `[среда]`): для `codex` раскрывается `[codex-special]`, для `agy` раскрывается `[antigravity-special]` (подсказка сохранять исходники `image-generator` в `/repo/`), а тег чужого движка просто исчезает без парных закрывающих рамок.
+
 ## /486 · 2026-12-19
 
 ### Условные теги движков `[codex-special]` и `[antigravity-special]` в конструкторе промптов

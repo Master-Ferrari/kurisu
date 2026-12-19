@@ -16,8 +16,12 @@ export const STEPS_HINT =
 export const AUTO_TITLE_HINT =
   "[Вызови один раз amadeus.suggest_chat_title: короткое название чата на языке запроса, 2–6 слов. Не упоминай название в ответе.]";
 
-export const AGY_IMAGEGEN_HINT =
+export const CODEX_SPECIAL_HINT = "";
+
+export const ANTIGRAVITY_SPECIAL_HINT =
   "[При редактировании картинок через image-generator (ImagePaths) сохраняй исходники в /repo/ (не в scratch/ и не в /tmp/), иначе generate_image их не откроет.]";
+
+export const AGY_IMAGEGEN_HINT = ANTIGRAVITY_SPECIAL_HINT;
 
 export const MAX_PROMPT_TEMPLATE_LEN = 16000;
 
@@ -88,22 +92,16 @@ export const PROMPT_TAGS = Object.freeze([
   Object.freeze({
     id: "codex-special",
     token: "[codex-special]",
-    closeToken: "[/codex-special]",
-    block: true,
-    engine: "codex",
-    desc: "блок только для codex · [codex-special]...[/codex-special]",
+    desc: "спецподсказки для codex · только в чатах codex",
     dynamicInStep: false,
-    sample: "",
+    sample: CODEX_SPECIAL_HINT,
   }),
   Object.freeze({
     id: "antigravity-special",
     token: "[antigravity-special]",
-    closeToken: "[/antigravity-special]",
-    block: true,
-    engine: "agy",
-    desc: "блок только для antigravity · [antigravity-special]...[/antigravity-special]",
+    desc: "спецподсказки для antigravity · только в чатах agy",
     dynamicInStep: false,
-    sample: "",
+    sample: ANTIGRAVITY_SPECIAL_HINT,
   }),
 ]);
 
@@ -113,10 +111,11 @@ export const DEFAULT_PROMPT_TEMPLATES = Object.freeze({
     PERSONA_HINT,
     MEDIA_HINT,
     QUESTIONS_HINT,
-    "[antigravity-special]",
-    AGY_IMAGEGEN_HINT,
-    "[/antigravity-special]",
     "[шаги]",
+    "",
+    "[codex-special]",
+    "",
+    "[antigravity-special]",
     "",
     "[автоназвание]",
     "",
@@ -139,43 +138,10 @@ export const DEFAULT_PROMPT_TEMPLATES = Object.freeze({
   ].join("\n"),
 });
 
-const TAG_IDS = PROMPT_TAGS.filter((t) => !t.block).map((t) => t.id);
+const TAG_IDS = PROMPT_TAGS.map((t) => t.id);
 const TAG_PATTERN = TAG_IDS.join("|");
 const TAG_TOKEN_RE = new RegExp(`\\[(${TAG_PATTERN})\\]`, "g");
 const LINE_ONLY_TAGS_RE = new RegExp(`^(?:\\s*\\[(?:${TAG_PATTERN})\\]\\s*)+$`);
-const ENGINE_BLOCK_TAGS = PROMPT_TAGS.filter((t) => t.block && t.engine && t.closeToken);
-
-function normalizePromptEngine(raw) {
-  const s = String(raw || "").trim().toLowerCase();
-  if (s === "agy" || s === "antigravity") return "agy";
-  return "codex";
-}
-
-function escapeRegExp(s) {
-  return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function applyEngineConditionalBlocks(src, engine) {
-  const activeEngine = normalizePromptEngine(engine);
-  let out = src;
-  for (const tag of ENGINE_BLOCK_TAGS) {
-    const open = escapeRegExp(tag.token);
-    const close = escapeRegExp(tag.closeToken);
-    if (activeEngine === tag.engine) {
-      const keepRe = new RegExp(`${open}([\\s\\S]*?)${close}`, "gi");
-      out = out.replace(keepRe, (_, inner) => inner.replace(/^\n/, "").replace(/\n$/, ""));
-    } else {
-      // Remove full-line blocks cleanly without leaving stray blank lines behind.
-      const lineBlockRe = new RegExp(`(^|\\n)[ \\t]*${open}[\\s\\S]*?${close}[ \\t]*(?=\\n|$)`, "gi");
-      out = out.replace(lineBlockRe, (_, lead) => (lead ? "" : ""));
-      out = out.replace(/^\n/, (m) => (src.startsWith("\n") ? m : ""));
-      // Remove any remaining inline blocks.
-      const inlineRe = new RegExp(`${open}[\\s\\S]*?${close}`, "gi");
-      out = out.replace(inlineRe, "");
-    }
-  }
-  return out;
-}
 
 export function hashPromptTemplate(text) {
   const s = typeof text === "string" ? text.replace(/\r\n?/g, "\n") : "";
@@ -253,9 +219,8 @@ export function normalizePromptTemplates(raw, { defaults = DEFAULT_PROMPT_TEMPLA
   };
 }
 
-export function renderPromptTemplate(template, tagValues = {}, { messageText = "", engine = "codex" } = {}) {
-  const rawSrc = typeof template === "string" ? template.replace(/\r\n?/g, "\n") : "";
-  const src = applyEngineConditionalBlocks(rawSrc, engine);
+export function renderPromptTemplate(template, tagValues = {}, { messageText = "" } = {}) {
+  const src = typeof template === "string" ? template.replace(/\r\n?/g, "\n") : "";
   const msg = String(messageText || "");
   const values = { ...tagValues, сообщение: msg };
   const hasMessageTag = src.includes("[сообщение]");
