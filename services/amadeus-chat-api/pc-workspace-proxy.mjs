@@ -193,6 +193,7 @@ export function createPcWorkspaceProxy({
     readOnly = false,
     pluginToolsEnabled = false,
     clientToolsEnabled = false,
+    pageToolsEnabled = false,
     mcpName = "",
   } = {}) {
     const ownerStr = String(owner || "").trim();
@@ -238,6 +239,7 @@ export function createPcWorkspaceProxy({
       readOnly: Boolean(readOnly),
       pluginToolsEnabled: Boolean(pluginToolsEnabled),
       clientToolsEnabled: Boolean(clientToolsEnabled),
+      pageToolsEnabled: Boolean(pageToolsEnabled),
     };
     const scopeKey = JSON.stringify([
       scope.purpose,
@@ -257,6 +259,7 @@ export function createPcWorkspaceProxy({
       scope.readOnly,
       scope.pluginToolsEnabled,
       scope.clientToolsEnabled,
+      scope.pageToolsEnabled,
     ]);
     const existingRaw = scopeToToken.get(scopeKey);
     if (existingRaw && tokenScopes.has(hashToken(existingRaw))) {

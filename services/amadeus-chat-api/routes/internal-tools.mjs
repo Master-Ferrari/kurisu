@@ -878,7 +878,7 @@ export async function handleInternalToolsRoutes({
       sendJson(res, 403, { ok: false, error: "Unauthorized chat-reference token" });
       return true;
     }
-    const body = (await readJsonBody(req, 1024 * 1024)) || {};
+    const body = (await readJsonBody(req, 5 * 1024 * 1024)) || {};
     const action = String(body.action || "read").trim().toLowerCase();
     let rawRef = String(body.ref || "").trim();
     const callerKey = String(scope.sessionKey || "").trim();
@@ -887,12 +887,36 @@ export async function handleInternalToolsRoutes({
     const callerRun = callerKey ? chatOrchestrator.getActiveRun(callerKey) : null;
     const targetClientId = String(callerRun?.clientId || "");
 
-    if (action === "web_artifacts") {
-      if (!callerSession || scope.purpose !== "legacy-chat" || (callerSession.readOnly && body.operation === "save")) {
-        sendJson(res, 403, { ok: false, error: "доступ запрещён" });
-      } else {
-        sendJson(res, 200, webArtifacts.manage(scope.owner, body, true));
+    if (
+      [
+        "list_pages",
+        "read_page",
+        "publish_page",
+        "update_page",
+        "unpublish_page",
+        "delete_page",
+        "page_sql",
+      ].includes(action)
+    ) {
+      if (!scope.pageToolsEnabled) {
+        sendJson(res, 200, { ok: false, error: "MCP веб-страниц (pages) не подключён в этом диалоге" });
+        return true;
       }
+      const isMutation = action !== "list_pages" && action !== "read_page";
+      if (!callerSession || scope.purpose !== "legacy-chat" || (callerSession.readOnly && isMutation)) {
+        sendJson(res, 403, { ok: false, error: "доступ запрещён" });
+        return true;
+      }
+      const opMap = {
+        list_pages: "list",
+        read_page: "read",
+        publish_page: "publish",
+        update_page: "update",
+        unpublish_page: "unpublish",
+        delete_page: "delete",
+        page_sql: "sql",
+      };
+      sendJson(res, 200, await webArtifacts.manage(scope.owner, { ...body, operation: opMap[action] }));
       return true;
     }
 

@@ -2617,17 +2617,17 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
       { jsonrpc: "2.0", id: 11, method: "tools/call", params: { name: "suggest_chat_title", arguments: { title: "Inactive" } } },
     ]);
     assert.equal(mcpResponses.length, 11);
-    const [saved] = await callMcp([{ jsonrpc: "2.0", id: 12, method: "tools/call", params: {
-      name: "web_artifacts", arguments: { operation: "save", slug: "mcp-demo",
-        files: [{ path: "index.html", content: "<p>preview</p>" }] },
-    } }]);
-    const draft = JSON.parse(saved.result.content[0].text);
-    assert.equal(draft.published, false, JSON.stringify(draft));
-    assert.equal((await apiCall(port, "GET", "/mcp-demo")).status, 404);
-    const publish = { operation: "publish", slug: draft.slug, revision: draft.revision };
-    assert.equal((await apiCall(port, "POST", "/app/api/web-artifacts", { owner: USER_OWNER, body: publish })).status, 404);
-    assert.equal((await apiCall(port, "POST", "/app/api/web-artifacts", { owner: ADMIN_OWNER, body: publish })).status, 200);
-    assert.equal((await apiCall(port, "GET", "/mcp-demo")).status, 200);
+    const createdPage = await apiCall(port, "POST", "/app/api/web-artifacts", {
+      owner: ADMIN_OWNER,
+      body: { operation: "publish", slug: "mcp-demo", html: "<p>preview</p>" },
+    });
+    assert.equal(createdPage.status, 200);
+    const pageId = createdPage.data.page.id;
+    const pagePath = createdPage.data.page.path;
+    assert.equal((await apiCall(port, "GET", pagePath)).status, 200);
+    assert.equal((await apiCall(port, "POST", "/app/api/web-artifacts", { owner: USER_OWNER, body: { operation: "unpublish", id: pageId } })).status, 404);
+    assert.equal((await apiCall(port, "POST", "/app/api/web-artifacts", { owner: ADMIN_OWNER, body: { operation: "unpublish", id: pageId } })).status, 200);
+    assert.equal((await apiCall(port, "GET", pagePath)).status, 404);
     assert.deepEqual(JSON.parse(mcpResponses[10].result.content[0].text), { ok: true, applied: false });
     assert.match(mcpResponses[9].result.content[0].text, /Макисе Курису/);
     const listedTools = mcpResponses[0].result.tools.map((t) => t.name);
@@ -2641,7 +2641,6 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
       "create_chat",
       "list_models",
       "get_chat_info",
-      "web_artifacts",
       "list_mcps",
       "request_mcp",
       "suggest_chat_title",

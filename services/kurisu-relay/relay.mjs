@@ -119,6 +119,8 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     createHmac('sha256', adminKey).update(`kurisu-invite-v1/${owner}/${topic}`).digest('base64url');
   const signAppCookie = (owner, expSec) =>
     createHmac('sha256', adminKey).update(`amadeus-app-v1/${owner}/${expSec}`).digest('base64url');
+  const signPageCookie = (owner, expSec) =>
+    createHmac('sha256', adminKey).update(`amadeus-page-v1/${owner}/${expSec}`).digest('base64url');
 
   function verifyInviteOwner(invite) {
     if (typeof invite !== 'string') return null;
@@ -151,6 +153,30 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     if (Number(expStr) * 1000 <= clock()) return null;
     if (allowedUsers && !allowedUsers.has(owner)) return null;
     const expected = signAppCookie(owner, expStr);
+    if (!timingSafeEqual(digest(sig), digest(expected))) return null;
+    return owner;
+  }
+
+  function makePageCookieHeader(owner) {
+    const expSec = Math.floor(clock() / 1000) + 30 * 24 * 3600;
+    const sig = signPageCookie(owner, expSec);
+    return `amadeus_page=${owner}.${expSec}.${sig}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${30 * 24 * 3600}`;
+  }
+
+  function clearPageCookieHeader() {
+    return 'amadeus_page=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0';
+  }
+
+  function verifyPageCookie(req) {
+    const cookies = parseCookies(req.headers.cookie);
+    const raw = cookies.amadeus_page;
+    if (typeof raw !== 'string') return null;
+    const m = raw.match(/^([1-9][0-9]{0,18})\.(\d{9,15})\.([A-Za-z0-9_-]{43})$/);
+    if (!m) return null;
+    const [, owner, expStr, sig] = m;
+    if (Number(expStr) * 1000 <= clock()) return null;
+    if (allowedUsers && !allowedUsers.has(owner)) return null;
+    const expected = signPageCookie(owner, expStr);
     if (!timingSafeEqual(digest(sig), digest(expected))) return null;
     return owner;
   }
@@ -245,7 +271,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     return null;
   }
 
-  function proxyToChatApi(req, res, owner, overridePath = null) {
+  function proxyToChatApi(req, res, owner, overridePath = null, { pageUser = null } = {}) {
     if (!chatApiKey) {
       res.writeHead(503, {'Content-Type':'application/json'}).end(JSON.stringify({error:'Chat API not configured'}));
       return;
@@ -253,12 +279,13 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     const headers = {};
     for (const [k, v] of Object.entries(req.headers)) {
       const kl = k.toLowerCase();
-      if (['host', 'connection', 'x-amadeus-owner', 'x-amadeus-internal-key', 'cookie'].includes(kl)) continue;
+      if (['host', 'connection', 'x-amadeus-owner', 'x-amadeus-page-user', 'x-amadeus-internal-key', 'cookie'].includes(kl)) continue;
       headers[kl] = v;
     }
     headers['x-amadeus-internal-key'] = chatApiKey;
     if (owner) headers['x-amadeus-owner'] = owner;
 
+    if (pageUser) headers['x-amadeus-page-user'] = pageUser;
     const targetPath = overridePath || req.url;
     const isSse = targetPath?.startsWith('/app/api/events') || targetPath === '/app/node/v4/connect';
     if (isSse) {
@@ -557,8 +584,30 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
               'amadeus_app=; Path=/app; HttpOnly; Secure; SameSite=Strict; Max-Age=0',
               'amadeus_controller=; Path=/app/api/console; HttpOnly; Secure; SameSite=Strict; Max-Age=0',
               'amadeus_admin=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0',
+              clearPageCookieHeader(),
             ],
           }).end(JSON.stringify({ ok: true }));
+          return;
+        }
+        if (urlPath === '/app/page-sso' && req.method === 'GET') {
+          const parsedUrl = new URL(req.url, 'https://amadeus.master-ferrari.com');
+          const nextPath = String(parsedUrl.searchParams.get('next') || '').trim();
+          const safeNext = /^\/[a-zA-Z0-9_]{3,32}\/[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$/.test(nextPath)
+            ? nextPath
+            : '/app/';
+          const owner = verifyAppCookie(req);
+          if (owner) {
+            res.writeHead(302, {
+              Location: safeNext,
+              'Cache-Control': 'no-store',
+              'Set-Cookie': makePageCookieHeader(owner),
+            }).end();
+          } else {
+            res.writeHead(302, {
+              Location: safeNext === '/app/' ? '/app/' : `${safeNext}?login=1`,
+              'Cache-Control': 'no-store',
+            }).end();
+          }
           return;
         }
         if (urlPath === '/app/auth/request-code' && req.method === 'POST') {
@@ -758,12 +807,73 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
       return proxyToChatApi(req, res, null, urlPath + queryStr);
     }
 
-    // Only forward canonical public page and bundle paths, never user credentials.
-    if (host === 'amadeus.master-ferrari.com' && ['GET', 'HEAD'].includes(req.method) &&
-        (/^\/[a-z0-9-]{1,48}$/.test(urlPath) && !/^\/(?:internal|health|device|enroll|api|auth|snapshots)$/.test(urlPath) ||
-         /^\/web-assets\/[a-f0-9]{48}\/(?:[\w-]+\/)*[\w-]+(?:\.[\w-]+)*$/.test(urlPath))) {
-      return proxyToChatApi(req, res, null, urlPath);
+    // Amadeus Web Pages auth endpoints (separate amadeus_page cookie; never touches amadeus_app)
+    if (host === 'amadeus.master-ferrari.com' && req.method === 'POST' && urlPath.startsWith('/_page-api/auth/')) {
+      try {
+        if (urlPath === '/_page-api/auth/request-code') {
+          const data = await body(req);
+          const r = await callChatApiJson('POST', '/app/auth/request-code', { target: data.target });
+          res.writeHead(r.status, {'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(r.data));
+          return;
+        }
+        if (urlPath === '/_page-api/auth/verify-code') {
+          const data = await body(req);
+          const r = await callChatApiJson('POST', '/internal/login-code/redeem', { code: data.code });
+          if (r.status !== 200 || !r.data?.ok || !r.data?.owner) {
+            res.writeHead(r.status || 403, {'Content-Type':'application/json','Cache-Control':'no-store'})
+              .end(JSON.stringify(r.data?.error ? r.data : { error: 'Неверный код' }));
+            return;
+          }
+          const pageOwner = String(r.data.owner);
+          if (allowedUsers && !allowedUsers.has(pageOwner)) {
+            await syncAllowedUsersFromChatApi();
+          }
+          if (allowedUsers && !allowedUsers.has(pageOwner)) {
+            fail(403, 'Нет доступа к Amadeus');
+          }
+          res.writeHead(200, {
+            'Content-Type': 'application/json',
+            'Cache-Control': 'no-store',
+            'Set-Cookie': makePageCookieHeader(pageOwner),
+          }).end(JSON.stringify({ ok: true, owner: pageOwner }));
+          return;
+        }
+        if (urlPath === '/_page-api/auth/logout') {
+          res.writeHead(200, {
+            'Content-Type': 'application/json',
+            'Cache-Control': 'no-store',
+            'Set-Cookie': clearPageCookieHeader(),
+          }).end(JSON.stringify({ ok: true }));
+          return;
+        }
+        fail(404, 'Unknown page auth route');
+      } catch (error) {
+        if (!res.headersSent) {
+          res.writeHead(error.status || 500, {'Content-Type':'application/json','Cache-Control':'no-store'})
+            .end(JSON.stringify({ error: error.status ? error.message : 'Page auth error' }));
+        }
+      }
+      return;
     }
+
+    // Amadeus Web Pages SDK assets, sandboxed frame, runtime API, and /<username>/<pagename>
+    if (host === 'amadeus.master-ferrari.com') {
+      if (['GET', 'HEAD'].includes(req.method) && (urlPath === '/_page-sdk/bridge.js' || urlPath === '/_page-sdk/shell.js')) {
+        return proxyToChatApi(req, res, null, urlPath);
+      }
+      if (['GET', 'HEAD'].includes(req.method) && /^\/_page-frame\/[a-z0-9]{8,32}$/.test(urlPath)) {
+        return proxyToChatApi(req, res, null, urlPath, { pageUser: verifyPageCookie(req) });
+      }
+      if (['GET', 'POST'].includes(req.method) && /^\/_page-api\/[a-z0-9]{8,32}\/(?:me|sql|batch|usage)$/.test(urlPath)) {
+        return proxyToChatApi(req, res, null, urlPath, { pageUser: verifyPageCookie(req) });
+      }
+      if (['GET', 'HEAD'].includes(req.method) &&
+          /^\/[a-zA-Z0-9_]{3,32}\/[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?\/?$/.test(urlPath) &&
+          !/^\/(?:app|admin|internal|api|auth|health|device|enroll|assets|web-assets|snapshots|dist|downloads|static|help|cdn-cgi|console|plugins|_page-api|_page-sdk|_page-frame)\//.test(urlPath.toLowerCase())) {
+        return proxyToChatApi(req, res, null, urlPath, { pageUser: verifyPageCookie(req) });
+      }
+    }
+
 
     // Legacy & active device API routes (100% backward compatible)
     try {

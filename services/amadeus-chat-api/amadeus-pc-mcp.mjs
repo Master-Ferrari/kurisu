@@ -18,6 +18,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import { PAGE_TOOLS, PAGE_TOOL_NAMES } from "./page-mcp-tools.mjs";
 
 const PC_API_URL = String(process.env.AMADEUS_PC_API_URL || "").trim();
 // Old Core processes can still launch this script during a rolling update.
@@ -28,6 +29,7 @@ const LEGACY_TOKEN = String(process.env.AMADEUS_LEGACY_TOKEN || "").trim();
 const ONLY_LEGACY = String(process.env.AMADEUS_ONLY_LEGACY || "") === "1";
 const ONLY_PLUGINS = String(process.env.AMADEUS_ONLY_PLUGINS || "") === "1";
 const ONLY_CLIENTS = String(process.env.AMADEUS_ONLY_CLIENTS || "") === "1";
+const ONLY_PAGES = String(process.env.AMADEUS_ONLY_PAGES || "") === "1";
 const PC_MULTI = String(process.env.AMADEUS_PC_MULTI || "") === "1";
 const PC_TARGETS_HINT = String(process.env.AMADEUS_PC_TARGETS || "").trim();
 const PC_TRANSFER = String(process.env.AMADEUS_PC_TRANSFER || "") === "1";
@@ -1844,30 +1846,15 @@ const CLIENT_TOOLS = [
   },
 ];
 
-const ACTIVE_TOOLS = ONLY_CLIENTS
+const ACTIVE_TOOLS = ONLY_PAGES
+  ? [...PAGE_TOOLS]
+  : ONLY_CLIENTS
   ? [...CLIENT_TOOLS]
   : ONLY_PLUGINS
   ? [...PLUGIN_TOOLS]
   : ONLY_LEGACY
     ? [
         ...INTER_CHAT_TOOLS,
-        {
-          name: "web_artifacts",
-          description: "веб-артефакты: list, read or save a private static page draft for this owner. Save replaces the whole bundle. Omit revision for a new slug, supply current revision for updates. Include index.html and relative local CSS, JS, JSON, images or fonts. No external requests, cookies or storage. Max 64 files, 950 KB including base64. Only the owner can preview and publish in веб-артефакты. Never include secrets.",
-          annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
-          inputSchema: {
-            type: "object", required: ["operation"], additionalProperties: false,
-            properties: {
-              operation: { enum: ["list", "read", "save"] },
-              slug: { type: "string", description: "Lowercase letters a-z, digits, single hyphens, max 48." },
-              revision: { type: "string" },
-              files: { type: "array", items: {
-                type: "object", required: ["path", "content"], additionalProperties: false,
-                properties: { path: { type: "string" }, content: { type: "string" }, base64: { type: "boolean" } },
-              } },
-            },
-          },
-        },
         {
           name: "list_mcps",
           description: "List available MCP servers for this user, their sources and whether they are selected in this chat.",
@@ -2055,7 +2042,7 @@ rl.on("line", (line) => {
           result: {
             protocolVersion: params?.protocolVersion || "2024-11-05",
             capabilities: { tools: {} },
-            serverInfo: { name: ONLY_CLIENTS ? "clients" : ONLY_PLUGINS ? "plugins" : ONLY_LEGACY ? "amadeus" : "pc", version: "3.0.0",
+            serverInfo: { name: ONLY_PAGES ? "pages" : ONLY_CLIENTS ? "clients" : ONLY_PLUGINS ? "plugins" : ONLY_LEGACY ? "amadeus" : "pc", version: "3.0.0",
               description: process.env.AMADEUS_MCP_DESCRIPTION },
           },
         });
@@ -2102,8 +2089,13 @@ rl.on("line", (line) => {
           send({ jsonrpc: "2.0", id, result: { content } });
           return;
         }
-        if (name === "web_artifacts") {
-          payload = await callLegacyChatBridge({ ...args, action: name }, 25000, { signal: reqAc.signal });
+        if (name === "read_pages_guide") {
+          const guide = await fs.readFile(new URL("./persona/pages.md", import.meta.url), "utf8");
+          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: guide }] } });
+          return;
+        }
+        if (PAGE_TOOL_NAMES.has(name)) {
+          payload = await callLegacyChatBridge({ ...args, action: name }, 35000, { signal: reqAc.signal });
         } else if (name === "suggest_chat_title") {
           payload = await callLegacyChatBridge({ action: name, title: args.title }, 5000, { signal: reqAc.signal });
         } else if (name === "update_steps") {
@@ -2201,7 +2193,7 @@ rl.on("line", (line) => {
   // Core arbitrates shared resources across chats. Keep direct mounts and
   // unrelated Amadeus/plugin calls on their original sequential path.
   const name = TOOL_ALIASES[params?.name] || params?.name;
-  if (method === "tools/call" && PC_SCHEDULER && PC_API_URL && PC_TOKEN && !ONLY_LEGACY && !ONLY_PLUGINS && !ONLY_CLIENTS &&
+  if (method === "tools/call" && PC_SCHEDULER && PC_API_URL && PC_TOKEN && !ONLY_LEGACY && !ONLY_PLUGINS && !ONLY_CLIENTS && !ONLY_PAGES &&
       (name === "transfer" || TOOLS.some(tool => tool.name === name))) {
     void handle();
   } else {

@@ -1,140 +1,1308 @@
 import { randomBytes } from "node:crypto";
+import { pageDbDelete, pageDbExecute, pageDbInspect } from "./page-db.mjs";
 import { readJsonBody, sendJson } from "./routes/helpers.mjs";
+import { isValidOwner } from "./user-scope.mjs";
 
-const ORIGIN = "https://amadeus.master-ferrari.com";
-const RESERVED = new Set("app admin internal api auth health device enroll assets web-assets login logout console plugins dist downloads static help cdn-cgi snapshots".split(" "));
-const TYPES = {
-  html: "text/html", css: "text/css", js: "text/javascript", mjs: "text/javascript",
-  json: "application/json", txt: "text/plain", png: "image/png", jpg: "image/jpeg",
-  jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif",
-  svg: "image/svg+xml", woff: "font/woff", woff2: "font/woff2", mp3: "audio/mpeg",
-};
-const token = () => randomBytes(24).toString("hex");
+const DEFAULT_ORIGIN = "https://amadeus.master-ferrari.com";
+const MAX_PAGES_PER_OWNER = 50;
+const MAX_HTML_BYTES = 4 * 1024 * 1024;
+const MAX_APPROVED_USERS = 100;
+const PAGE_ID_RE = /^[a-z0-9]{8,32}$/;
+const PAGE_SLUG_RE = /^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$/;
+const USER_SLUG_RE = /^[a-z0-9_]{3,32}$/;
+
+export const RESERVED_FIRST_SEGMENTS = new Set(
+  [
+    "app", "admin", "internal", "api", "auth", "health", "device", "enroll",
+    "assets", "web-assets", "login", "logout", "console", "plugins", "dist",
+    "downloads", "static", "help", "cdn-cgi", "snapshots", "_page-api",
+    "_page-sdk", "_page-frame", "favicon.ico", "robots.txt",
+  ]
+);
+
+const VIEW_ACCESS_VALUES = new Set(["public", "amadeus", "approved", "owner"]);
+const SQL_WRITE_VALUES = new Set(["owner", "approved", "amadeus", "public"]);
+
 function fail(status, message) {
   throw Object.assign(new Error(message), { status });
 }
-function validSlug(s) {
-  return typeof s === "string" && s.length <= 48 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(s) && !RESERVED.has(s);
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
-function pack(files) {
-  if (!Array.isArray(files) || !files.length || files.length > 64) fail(400, "нужно от 1 до 64 файлов");
-  const bundle = Object.create(null);
-  for (const file of files) {
-    const { path, content, base64 = false } = file || {};
-    if (typeof path !== "string" || path.length > 160 || !/^(?:[\w-]+\/)*[\w-]+(?:\.[\w-]+)+$/.test(path) ||
-        !Object.hasOwn(TYPES, path.split(".").pop()) || (path.endsWith(".html") && path !== "index.html") ||
-        bundle[path] || typeof content !== "string" || typeof base64 !== "boolean") fail(400, "неверный путь, тип или повтор файла");
-    if (base64 && Buffer.from(content, "base64").toString("base64") !== content) fail(400, "неверный base64");
-    bundle[path] = { path, content, base64 };
+function makePageId() {
+  return randomBytes(6).toString("hex");
+}
+
+export function normalizePageSlug(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  if (!PAGE_SLUG_RE.test(s)) return "";
+  return s;
+}
+
+export function normalizeOwnerSlug(raw, owner) {
+  const s = String(raw || "").trim().replace(/^@+/, "").toLowerCase();
+  if (USER_SLUG_RE.test(s) && !RESERVED_FIRST_SEGMENTS.has(s)) return s;
+  const fallback = String(owner || "").trim().toLowerCase();
+  return /^[a-z0-9_]{1,32}$/.test(fallback) && !RESERVED_FIRST_SEGMENTS.has(fallback)
+    ? fallback
+    : "";
+}
+
+function parseApprovedIds(rawJson) {
+  try {
+    const arr = JSON.parse(rawJson || "[]");
+    if (!Array.isArray(arr)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const item of arr) {
+      const id = String(item || "").trim();
+      if (isValidOwner(id) && !seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+    return out;
+  } catch {
+    return [];
   }
-  if (!bundle["index.html"] || bundle["index.html"].base64 || !bundle["index.html"].content.trim()) fail(400, "нужен текстовый index.html");
-  const json = JSON.stringify(bundle);
-  if (Buffer.byteLength(json) > 950000) fail(413, "размер страницы превышает 950 кб");
-  return json;
 }
 
-export function createWebArtifacts(db) {
-  db.exec(`CREATE TABLE IF NOT EXISTS web_artifacts (
-    slug TEXT PRIMARY KEY, owner TEXT NOT NULL, revision TEXT UNIQUE NOT NULL, draft TEXT NOT NULL,
-    live_id TEXT UNIQUE, live TEXT, updated INTEGER NOT NULL
-  ); CREATE INDEX IF NOT EXISTS web_artifact_owner ON web_artifacts(owner)`);
-  const fields = "slug, revision, live_id, updated";
-  const describe = row => ({
-    slug: row.slug, url: ORIGIN + "/" + row.slug, revision: row.revision, updated: row.updated,
-    published: !!row.live_id, changed: row.live_id !== row.revision,
-  });
-  const lookup = db.prepare("SELECT " + fields + " FROM web_artifacts WHERE slug=? AND owner=?");
-  const previews = new Map();
+function injectBridgeScript(html) {
+  const tag = '<script src="/_page-sdk/bridge.js"></script>';
+  const headMatch = /<head(?:\s[^>]*)?>/i.exec(html);
+  if (headMatch) {
+    const pos = headMatch.index + headMatch[0].length;
+    return html.slice(0, pos) + tag + html.slice(pos);
+  }
+  const htmlMatch = /<html(?:\s[^>]*)?>/i.exec(html);
+  if (htmlMatch) {
+    const pos = htmlMatch.index + htmlMatch[0].length;
+    return html.slice(0, pos) + tag + html.slice(pos);
+  }
+  const doctypeMatch = /<!doctype[^>]*>/i.exec(html);
+  if (doctypeMatch) {
+    const pos = doctypeMatch.index + doctypeMatch[0].length;
+    return html.slice(0, pos) + tag + html.slice(pos);
+  }
+  return tag + html;
+}
 
-  function manage(owner, { operation, slug, files, revision }, agent = false) {
-    if (operation === "list") {
-      const rows = db.prepare("SELECT " + fields + " FROM web_artifacts WHERE owner=? ORDER BY updated DESC").all(owner);
-      return { ok: true, pages: rows.map(describe) };
+const BRIDGE_JS = `(() => {
+  if (window.amadeus && window.amadeus.__isPageBridge) return;
+  const CHANNEL = 'amadeus-page-v1';
+  let seq = 0;
+  const pending = new Map();
+  const listeners = new Set();
+
+  function rpc(action, payload) {
+    return new Promise((resolve, reject) => {
+      const id = ++seq;
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error('amadeus bridge timeout'));
+      }, 30000);
+      pending.set(id, {
+        resolve: (val) => { clearTimeout(timer); resolve(val); },
+        reject: (err) => { clearTimeout(timer); reject(err); },
+      });
+      window.parent.postMessage({ channel: CHANNEL, id, action, payload: payload || {} }, '*');
+    });
+  }
+
+  window.addEventListener('message', (ev) => {
+    const msg = ev.data;
+    if (!msg || msg.channel !== CHANNEL) return;
+    if (msg.event === 'auth-change') {
+      for (const fn of listeners) { try { fn(msg.payload); } catch {} }
+      return;
     }
-    if (!validSlug(slug)) fail(400, "выберите свободный адрес до 48 символов из a-z, цифр и дефисов");
-    const row = lookup.get(slug, owner);
-    if (operation === "read" && row) {
-      const { draft } = db.prepare("SELECT draft FROM web_artifacts WHERE slug=?").get(slug);
-      return { ok: true, ...describe(row), files: Object.values(JSON.parse(draft)) };
+    if (!msg.id || !pending.has(msg.id)) return;
+    const entry = pending.get(msg.id);
+    pending.delete(msg.id);
+    if (msg.ok) entry.resolve(msg.result);
+    else entry.reject(new Error(msg.error || 'ошибка запроса'));
+  });
+
+  function mountWidget(targetOrOptions) {
+    let target = null;
+    let opts = {};
+    if (targetOrOptions && typeof targetOrOptions.appendChild === 'function') {
+      target = targetOrOptions;
+    } else if (targetOrOptions && typeof targetOrOptions === 'object') {
+      opts = targetOrOptions;
+      if (opts.container && typeof opts.container.appendChild === 'function') target = opts.container;
     }
-    if (operation === "save" && !revision) {
-      if (db.prepare("SELECT count(*) AS n FROM web_artifacts WHERE owner=?").get(owner).n >= 30) fail(409, "достигнут лимит в 30 страниц");
-      const inserted = db.prepare("INSERT OR IGNORE INTO web_artifacts(slug,owner,revision,draft,updated) VALUES(?,?,?,?,?)")
-        .run(slug, owner, token(), pack(files), Date.now());
-      if (!inserted.changes) fail(409, "адрес занят");
-    } else {
+    const floating = !target;
+    const pos = opts.position || 'top-right';
+    const host = document.createElement('div');
+    host.className = 'amadeus-auth-widget';
+    const baseStyle = [
+      'font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+      'font-size: 12px',
+      'line-height: 1.4',
+      'color: #eee2ee',
+      'background: rgba(19, 14, 32, 0.92)',
+      'border: 1px solid #4d3a64',
+      'border-radius: 6px',
+      'padding: 6px 10px',
+      'display: inline-flex',
+      'align-items: center',
+      'gap: 8px',
+      'backdrop-filter: blur(6px)',
+      'box-sizing: border-box',
+    ];
+    if (floating) {
+      baseStyle.push('position: fixed', 'z-index: 2147483000');
+      baseStyle.push(pos.includes('bottom') ? 'bottom: 12px' : 'top: 12px');
+      baseStyle.push(pos.includes('left') ? 'left: 12px' : 'right: 12px');
+    }
+    host.style.cssText = baseStyle.join(';');
+
+    const label = document.createElement('span');
+    label.style.cssText = 'color: #c7b4d9;';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.style.cssText = [
+      'font: inherit',
+      'color: #ffb4d1',
+      'background: transparent',
+      'border: 1px solid #6e5882',
+      'border-radius: 4px',
+      'padding: 2px 8px',
+      'cursor: pointer',
+    ].join(';');
+    host.append(label, btn);
+
+    let current = null;
+    function render(user) {
+      current = user || null;
+      if (current && current.loggedIn) {
+        const name = current.username ? '@' + current.username : 'id:' + current.userId;
+        const tag = current.isOwner ? ' · владелец' : current.isApproved ? ' · одобрен' : '';
+        label.textContent = name + tag;
+        btn.textContent = 'выйти';
+      } else {
+        label.textContent = 'Amadeus';
+        btn.textContent = opts.loginLabel || 'войти через telegram';
+      }
+    }
+
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      try {
+        if (current && current.loggedIn) {
+          const u = await api.auth.logout();
+          render(u);
+        } else {
+          const u = await api.auth.login();
+          if (u) render(u);
+        }
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    const unsub = api.auth.onChange(render);
+    render(null);
+    api.auth.getUser().then(render).catch(() => {});
+
+    const mount = () => {
+      (target || document.body).appendChild(host);
+    };
+    if (target || document.body) mount();
+    else document.addEventListener('DOMContentLoaded', mount, { once: true });
+
+    return {
+      element: host,
+      destroy() {
+        unsub();
+        host.remove();
+      },
+    };
+  }
+
+  const api = {
+    __isPageBridge: true,
+    auth: {
+      getUser: () => rpc('auth.me'),
+      me: () => rpc('auth.me'),
+      login: () => rpc('auth.login'),
+      logout: () => rpc('auth.logout'),
+      onChange(fn) {
+        if (typeof fn !== 'function') return () => {};
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      },
+      mountWidget,
+    },
+    db: {
+      query: (sql, params = []) => rpc('db.query', { sql, params }),
+      exec: (sql, params = []) => rpc('db.query', { sql, params }),
+      batch: (statements) => rpc('db.batch', { statements }),
+      usage: () => rpc('db.usage'),
+    },
+  };
+
+  window.amadeus = api;
+  window.amadeusPage = api;
+})();
+`;
+
+const SHELL_JS = `(() => {
+  const CHANNEL = 'amadeus-page-v1';
+  const pageId = document.querySelector('meta[name="amadeus-page-id"]')?.content || '';
+  const pagePath = document.querySelector('meta[name="amadeus-page-path"]')?.content || location.pathname;
+  const frame = document.getElementById('amadeus-page-frame');
+  const modal = document.getElementById('amadeus-auth-modal');
+  const targetInput = document.getElementById('am-target');
+  const codeInput = document.getElementById('am-code');
+  const codeWrap = document.getElementById('am-code-wrap');
+  const statusEl = document.getElementById('am-status');
+  const sendBtn = document.getElementById('am-send');
+  const verifyBtn = document.getElementById('am-verify');
+  const ssoBtn = document.getElementById('am-sso');
+  const closeBtn = document.getElementById('am-close');
+
+  let loginResolver = null;
+
+  async function apiJson(url, opts = {}) {
+    const res = await fetch(url, {
+      credentials: 'same-origin',
+      headers: opts.body ? { 'Content-Type': 'application/json' } : {},
+      ...opts,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || ('http ' + res.status));
+    return data;
+  }
+
+  function setStatus(text, isErr) {
+    if (!statusEl) return;
+    statusEl.textContent = text || '';
+    statusEl.style.color = isErr ? '#ff6b98' : '#9b83ad';
+  }
+
+  function openLoginModal() {
+    return new Promise((resolve) => {
+      if (loginResolver) loginResolver(null);
+      loginResolver = resolve;
+      setStatus('');
+      if (codeWrap) codeWrap.hidden = true;
+      if (codeInput) codeInput.value = '';
+      if (modal) modal.hidden = false;
+      if (targetInput) targetInput.focus();
+    });
+  }
+
+  function finishLogin(user) {
+    if (modal) modal.hidden = true;
+    const r = loginResolver;
+    loginResolver = null;
+    if (user && frame && frame.contentWindow) {
+      frame.contentWindow.postMessage({ channel: CHANNEL, event: 'auth-change', payload: user }, '*');
+    }
+    if (r) r(user);
+  }
+
+  if (closeBtn) closeBtn.addEventListener('click', () => finishLogin(null));
+  if (ssoBtn) {
+    ssoBtn.addEventListener('click', () => {
+      location.href = '/app/page-sso?next=' + encodeURIComponent(pagePath);
+    });
+  }
+  if (sendBtn) {
+    sendBtn.addEventListener('click', async () => {
+      const target = (targetInput?.value || '').trim();
+      if (!target) { setStatus('введите @username или telegram id', true); return; }
+      sendBtn.disabled = true;
+      setStatus('отправка кода в telegram…');
+      try {
+        const res = await apiJson('/_page-api/auth/request-code', {
+          method: 'POST',
+          body: JSON.stringify({ target }),
+        });
+        setStatus(res.message || 'код отправлен в telegram (@KurisuMakise17Bot)');
+        if (codeWrap) codeWrap.hidden = false;
+        if (codeInput) codeInput.focus();
+      } catch (err) {
+        setStatus(err.message, true);
+      } finally {
+        sendBtn.disabled = false;
+      }
+    });
+  }
+  if (verifyBtn) {
+    verifyBtn.addEventListener('click', async () => {
+      const code = (codeInput?.value || '').trim();
+      if (!code) { setStatus('введите код из telegram', true); return; }
+      verifyBtn.disabled = true;
+      setStatus('проверка кода…');
+      try {
+        await apiJson('/_page-api/auth/verify-code', {
+          method: 'POST',
+          body: JSON.stringify({ code }),
+        });
+        const user = await apiJson('/_page-api/' + encodeURIComponent(pageId) + '/me');
+        finishLogin(user);
+      } catch (err) {
+        setStatus(err.message, true);
+      } finally {
+        verifyBtn.disabled = false;
+      }
+    });
+  }
+
+  window.addEventListener('message', async (ev) => {
+    if (!frame || ev.source !== frame.contentWindow) return;
+    const msg = ev.data;
+    if (!msg || msg.channel !== CHANNEL || !msg.id) return;
+    const reply = (ok, payload) => {
+      if (!frame.contentWindow) return;
+      frame.contentWindow.postMessage(
+        ok ? { channel: CHANNEL, id: msg.id, ok: true, result: payload }
+           : { channel: CHANNEL, id: msg.id, ok: false, error: payload },
+        '*'
+      );
+    };
+    try {
+      const p = msg.payload || {};
+      const base = '/_page-api/' + encodeURIComponent(pageId);
+      if (msg.action === 'auth.me') {
+        reply(true, await apiJson(base + '/me'));
+      } else if (msg.action === 'auth.login') {
+        reply(true, await openLoginModal());
+      } else if (msg.action === 'auth.logout') {
+        await apiJson('/_page-api/auth/logout', { method: 'POST', body: '{}' });
+        const user = await apiJson(base + '/me');
+        frame.contentWindow.postMessage({ channel: CHANNEL, event: 'auth-change', payload: user }, '*');
+        reply(true, user);
+      } else if (msg.action === 'db.query') {
+        reply(true, await apiJson(base + '/sql', {
+          method: 'POST',
+          body: JSON.stringify({ sql: p.sql, params: p.params || [] }),
+        }));
+      } else if (msg.action === 'db.batch') {
+        reply(true, await apiJson(base + '/batch', {
+          method: 'POST',
+          body: JSON.stringify({ statements: p.statements || [] }),
+        }));
+      } else if (msg.action === 'db.usage') {
+        reply(true, await apiJson(base + '/usage'));
+      } else {
+        reply(false, 'неизвестное действие');
+      }
+    } catch (err) {
+      reply(false, err?.message || 'ошибка запроса');
+    }
+  });
+})();
+`;
+
+function renderShellHtml({ pageId, title, pagePath }) {
+  const safeTitle = escapeHtml(title || pagePath);
+  const safeId = escapeHtml(pageId);
+  const safePath = escapeHtml(pagePath);
+  return `<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="amadeus-page-id" content="${safeId}">
+<meta name="amadeus-page-path" content="${safePath}">
+<title>${safeTitle} · Amadeus</title>
+<style>
+  html,body{margin:0;padding:0;height:100%;background:#130e20;overflow:hidden}
+  #amadeus-page-frame{display:block;border:0;width:100%;height:100dvh;background:#fff}
+  #amadeus-auth-modal{position:fixed;inset:0;z-index:9999;background:rgba(12,8,22,.78);display:flex;align-items:center;justify-content:center;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#eee2ee}
+  #amadeus-auth-modal[hidden]{display:none}
+  .am-card{width:min(380px,92vw);background:#1b132e;border:1px solid #594473;border-radius:8px;padding:18px;box-sizing:border-box}
+  .am-title{font-size:14px;font-weight:700;margin:0 0 6px}
+  .am-sub{font-size:12px;color:#9b83ad;margin:0 0 14px}
+  .am-row{display:flex;gap:8px;margin:8px 0}
+  .am-input{flex:1;min-width:0;font:inherit;font-size:13px;padding:8px 10px;border-radius:5px;border:1px solid #594473;background:#130e20;color:#eee2ee}
+  .am-btn{font:inherit;font-size:12px;padding:8px 12px;border-radius:5px;border:1px solid #6e5882;background:#261b40;color:#eee2ee;cursor:pointer}
+  .am-btn:hover{border-color:#ffb4d1;color:#ffb4d1}
+  .am-btn-primary{width:100%;border-color:#8ee0a8;color:#8ee0a8}
+  .am-sep{text-align:center;font-size:11px;color:#6e5882;margin:10px 0}
+  .am-status{font-size:12px;min-height:18px;margin-top:8px;color:#9b83ad}
+  .am-foot{display:flex;justify-content:flex-end;margin-top:10px}
+</style>
+</head>
+<body>
+<iframe id="amadeus-page-frame" title="${safeTitle}" sandbox="allow-scripts allow-downloads allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-pointer-lock" referrerpolicy="no-referrer" src="/_page-frame/${safeId}"></iframe>
+<div id="amadeus-auth-modal" hidden>
+  <div class="am-card">
+    <p class="am-title">вход через telegram Amadeus</p>
+    <p class="am-sub">${safePath}</p>
+    <button id="am-sso" type="button" class="am-btn am-btn-primary">войти через открытый Amadeus</button>
+    <div class="am-sep">или по коду от @KurisuMakise17Bot</div>
+    <div class="am-row">
+      <input id="am-target" class="am-input" placeholder="@username или telegram id" autocomplete="username">
+      <button id="am-send" type="button" class="am-btn">код</button>
+    </div>
+    <div id="am-code-wrap" class="am-row" hidden>
+      <input id="am-code" class="am-input" placeholder="XXXX-XXXX" autocomplete="one-time-code">
+      <button id="am-verify" type="button" class="am-btn">войти</button>
+    </div>
+    <div id="am-status" class="am-status"></div>
+    <div class="am-foot"><button id="am-close" type="button" class="am-btn">закрыть</button></div>
+  </div>
+</div>
+<script src="/_page-sdk/shell.js"></script>
+</body>
+</html>`;
+}
+
+function renderGateHtml({ pagePath, title, viewAccess, viewer }) {
+  const safePath = escapeHtml(pagePath);
+  const safeTitle = escapeHtml(title || pagePath);
+  const viewerLabel = viewer?.loggedIn
+    ? escapeHtml(viewer.username ? "@" + viewer.username : `id:${viewer.userId}`)
+    : "";
+  const accessText =
+    viewAccess === "owner"
+      ? "страница доступна только владельцу"
+      : viewAccess === "approved"
+        ? "страница доступна одобренным пользователям Amadeus"
+        : "страница доступна пользователям Amadeus";
+  return `<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${safeTitle} · вход · Amadeus</title>
+<style>
+  html,body{margin:0;height:100%;background:#130e20;color:#eee2ee;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;display:flex;align-items:center;justify-content:center}
+  .card{width:min(400px,92vw);background:#1b132e;border:1px solid #594473;border-radius:8px;padding:20px;box-sizing:border-box}
+  h1{font-size:15px;margin:0 0 6px}
+  p{font-size:12px;color:#9b83ad;margin:0 0 12px;line-height:1.5}
+  .row{display:flex;gap:8px;margin:8px 0}
+  input{flex:1;min-width:0;font:inherit;font-size:13px;padding:8px 10px;border-radius:5px;border:1px solid #594473;background:#130e20;color:#eee2ee}
+  button{font:inherit;font-size:12px;padding:8px 12px;border-radius:5px;border:1px solid #6e5882;background:#261b40;color:#eee2ee;cursor:pointer}
+  button:hover{border-color:#ffb4d1;color:#ffb4d1}
+  .primary{width:100%;border-color:#8ee0a8;color:#8ee0a8}
+  .sep{text-align:center;font-size:11px;color:#6e5882;margin:10px 0}
+  .status{font-size:12px;min-height:18px;margin-top:8px;color:#9b83ad}
+  .warn{color:#ffb4d1}
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>${safePath}</h1>
+  <p>${escapeHtml(accessText)}</p>
+  ${
+    viewer?.loggedIn
+      ? `<p class="warn">вы вошли как ${viewerLabel}, но у этого аккаунта нет доступа.</p>
+         <button id="gate-logout" type="button" class="primary">выйти и войти под другим аккаунтом</button>`
+      : `<button id="gate-sso" type="button" class="primary">войти через Amadeus</button>
+         <div class="sep">или по коду в telegram (@KurisuMakise17Bot)</div>
+         <div class="row">
+           <input id="gate-target" placeholder="@username или telegram id" autocomplete="username">
+           <button id="gate-send" type="button">код</button>
+         </div>
+         <div id="gate-code-wrap" class="row" hidden>
+           <input id="gate-code" placeholder="XXXX-XXXX" autocomplete="one-time-code">
+           <button id="gate-verify" type="button">войти</button>
+         </div>`
+  }
+  <div id="gate-status" class="status"></div>
+</div>
+<script>
+(() => {
+  const nextPath = ${JSON.stringify(pagePath)};
+  const st = document.getElementById('gate-status');
+  const show = (t, err) => { st.textContent = t || ''; st.style.color = err ? '#ff6b98' : '#9b83ad'; };
+  async function post(url, body) {
+    const res = await fetch(url, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || ('http ' + res.status));
+    return data;
+  }
+  const logoutBtn = document.getElementById('gate-logout');
+  if (logoutBtn) {
+    logoutBtn.onclick = async () => {
+      await post('/_page-api/auth/logout');
+      location.reload();
+    };
+  }
+  const ssoBtn = document.getElementById('gate-sso');
+  if (ssoBtn) {
+    ssoBtn.onclick = () => { location.href = '/app/page-sso?next=' + encodeURIComponent(nextPath); };
+  }
+  const sendBtn = document.getElementById('gate-send');
+  const targetIn = document.getElementById('gate-target');
+  const codeWrap = document.getElementById('gate-code-wrap');
+  const codeIn = document.getElementById('gate-code');
+  const verifyBtn = document.getElementById('gate-verify');
+  if (sendBtn) {
+    sendBtn.onclick = async () => {
+      const target = targetIn.value.trim();
+      if (!target) return show('введите @username или telegram id', true);
+      sendBtn.disabled = true;
+      show('отправка кода…');
+      try {
+        const r = await post('/_page-api/auth/request-code', { target });
+        show(r.message || 'код отправлен в telegram');
+        codeWrap.hidden = false;
+        codeIn.focus();
+      } catch (e) { show(e.message, true); }
+      finally { sendBtn.disabled = false; }
+    };
+  }
+  if (verifyBtn) {
+    verifyBtn.onclick = async () => {
+      const code = codeIn.value.trim();
+      if (!code) return show('введите код из telegram', true);
+      verifyBtn.disabled = true;
+      show('проверка кода…');
+      try {
+        await post('/_page-api/auth/verify-code', { code });
+        location.reload();
+      } catch (e) { show(e.message, true); verifyBtn.disabled = false; }
+    };
+  }
+})();
+</script>
+</body>
+</html>`;
+}
+
+export function createWebArtifacts(
+  db,
+  {
+    pagesDbRoot = null,
+    origin = DEFAULT_ORIGIN,
+    resolveOwnerUsername = async (owner) => String(owner || ""),
+    lookupUsernameOwner = () => null,
+    resolveTargetIdentity = null,
+    eventBus = null,
+    clock = Date.now,
+  } = {}
+) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS web_pages (
+      id TEXT PRIMARY KEY,
+      owner TEXT NOT NULL,
+      owner_slug TEXT NOT NULL DEFAULT '',
+      slug TEXT NOT NULL,
+      title TEXT NOT NULL DEFAULT '',
+      html TEXT NOT NULL,
+      published INTEGER NOT NULL DEFAULT 1,
+      view_access TEXT NOT NULL DEFAULT 'public',
+      sql_enabled INTEGER NOT NULL DEFAULT 0,
+      sql_write_access TEXT NOT NULL DEFAULT 'owner',
+      approved_users_json TEXT NOT NULL DEFAULT '[]',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      UNIQUE(owner, slug)
+    );
+    CREATE INDEX IF NOT EXISTS web_pages_owner_idx ON web_pages(owner, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS web_pages_owner_slug_idx ON web_pages(owner_slug, slug);
+  `);
+
+  // One-time migration from legacy web_artifacts table if present and web_pages is empty.
+  try {
+    const hasLegacy = db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='web_artifacts'")
+      .get();
+    const currentCount = db.prepare("SELECT count(*) AS n FROM web_pages").get().n;
+    if (hasLegacy && currentCount === 0) {
+      const legacyRows = db
+        .prepare("SELECT slug, owner, draft, live, live_id, updated FROM web_artifacts")
+        .all();
+      const insertLegacy = db.prepare(
+        `INSERT OR IGNORE INTO web_pages
+          (id, owner, owner_slug, slug, title, html, published, view_access, sql_enabled, sql_write_access, approved_users_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'public', 0, 'owner', '[]', ?, ?)`
+      );
+      for (const row of legacyRows) {
+        const slug = normalizePageSlug(row.slug);
+        if (!slug || !isValidOwner(row.owner)) continue;
+        let html = "";
+        try {
+          const bundle = JSON.parse(row.live || row.draft || "{}");
+          html = String(bundle?.["index.html"]?.content || "");
+        } catch {}
+        if (!html.trim()) continue;
+        const ts = Number(row.updated) || clock();
+        insertLegacy.run(
+          makePageId(),
+          row.owner,
+          "",
+          slug,
+          slug,
+          html,
+          row.live_id ? 1 : 0,
+          ts,
+          ts
+        );
+      }
+    }
+  } catch {}
+
+  const BASE_FIELDS =
+    "id, owner, owner_slug, slug, title, length(CAST(html AS BLOB)) AS html_bytes, published, view_access, sql_enabled, sql_write_access, approved_users_json, created_at, updated_at";
+
+  async function getOwnerSlug(owner) {
+    const resolved = await Promise.resolve(resolveOwnerUsername(owner)).catch(() => "");
+    const slug = normalizeOwnerSlug(resolved, owner);
+    if (slug) {
+      try {
+        db.prepare("UPDATE web_pages SET owner_slug = ? WHERE owner = ? AND owner_slug != ?").run(
+          slug,
+          owner,
+          slug
+        );
+      } catch {}
+    }
+    return slug || String(owner);
+  }
+
+  async function resolveOwnerBySlug(rawSeg) {
+    const seg = String(rawSeg || "").trim().toLowerCase();
+    if (!seg || RESERVED_FIRST_SEGMENTS.has(seg)) return null;
+    const fromDb = lookupUsernameOwner ? lookupUsernameOwner(seg) : null;
+    if (fromDb && isValidOwner(fromDb)) return String(fromDb);
+    const cached = db
+      .prepare("SELECT owner FROM web_pages WHERE owner_slug = ? LIMIT 1")
+      .get(seg);
+    if (cached?.owner) return String(cached.owner);
+    if (resolveTargetIdentity && USER_SLUG_RE.test(seg)) {
+      try {
+        const info = await resolveTargetIdentity("@" + seg);
+        if (info?.id && isValidOwner(info.id)) return String(info.id);
+      } catch {}
+    }
+    if (isValidOwner(seg)) {
+      const direct = db
+        .prepare("SELECT owner FROM web_pages WHERE owner = ? LIMIT 1")
+        .get(seg);
+      if (direct?.owner) return String(direct.owner);
+    }
+    return null;
+  }
+
+  async function resolveApprovedList(rawList) {
+    if (!Array.isArray(rawList)) fail(400, "список пользователей должен быть массивом");
+    if (rawList.length > MAX_APPROVED_USERS) {
+      fail(400, `максимум ${MAX_APPROVED_USERS} одобренных пользователей`);
+    }
+    const ids = [];
+    const seen = new Set();
+    for (const item of rawList) {
+      const id = await resolveSingleUser(item);
+      if (!seen.has(id)) {
+        seen.add(id);
+        ids.push(id);
+      }
+    }
+    return ids;
+  }
+
+  async function resolveSingleUser(rawTarget) {
+    const raw = String(rawTarget || "").trim();
+    if (!raw) fail(400, "укажите @username или telegram id");
+    if (isValidOwner(raw)) return raw;
+    const clean = raw.replace(/^https?:\/\/t\.me\//i, "").replace(/^t\.me\//i, "").replace(/^@+/, "");
+    const fromLookup = lookupUsernameOwner ? lookupUsernameOwner(clean) : null;
+    if (fromLookup && isValidOwner(fromLookup)) return String(fromLookup);
+    if (resolveTargetIdentity) {
+      const info = await resolveTargetIdentity(raw);
+      if (info?.id && isValidOwner(info.id)) return String(info.id);
+    }
+    fail(404, `пользователь ${raw} не найден в Amadeus (нужен @username или числовой telegram id)`);
+  }
+
+  async function formatApprovedUsers(ids) {
+    return Promise.all(
+      ids.map(async (id) => {
+        const resolved = await Promise.resolve(resolveOwnerUsername(id)).catch(() => "");
+        const handle = String(resolved || "").trim();
+        return {
+          id,
+          username: handle && handle !== id ? (handle.startsWith("@") ? handle : `@${handle}`) : "",
+        };
+      })
+    );
+  }
+
+  async function describeRow(row, { includeHtml = false } = {}) {
+    const ownerSlug = await getOwnerSlug(row.owner);
+    const approvedIds = parseApprovedIds(row.approved_users_json);
+    const [approvedUsers, dbInfo] = await Promise.all([
+      formatApprovedUsers(approvedIds),
+      pagesDbRoot ? pageDbInspect(pagesDbRoot, row.owner, row.id) : { bytes: 0, revision: "0" },
+    ]);
+    const pathUrl = `/${ownerSlug}/${row.slug}`;
+    return {
+      id: row.id,
+      owner: row.owner,
+      ownerSlug,
+      slug: row.slug,
+      title: row.title || row.slug,
+      path: pathUrl,
+      url: `${origin}${pathUrl}`,
+      published: Boolean(row.published),
+      viewAccess: row.view_access || "public",
+      sqlEnabled: Boolean(row.sql_enabled),
+      sqlWriteAccess: row.sql_write_access || "owner",
+      approvedUserIds: approvedIds,
+      approvedUsers,
+      htmlBytes: Number(row.html_bytes ?? Buffer.byteLength(String(row.html || ""), "utf8")),
+      dbBytes: Number(dbInfo.bytes || 0),
+      createdAt: Number(row.created_at || 0),
+      updatedAt: Number(row.updated_at || 0),
+      ...(includeHtml ? { html: String(row.html || "") } : {}),
+    };
+  }
+
+  function validateHtml(html) {
+    if (typeof html !== "string" || !html.trim()) {
+      fail(400, "нужен непустой однофайловый html");
+    }
+    if (Buffer.byteLength(html, "utf8") > MAX_HTML_BYTES) {
+      fail(413, "размер html превышает 4 МиБ");
+    }
+    return html;
+  }
+
+  function validateViewAccess(raw) {
+    const v = String(raw || "public").trim().toLowerCase();
+    if (!VIEW_ACCESS_VALUES.has(v)) {
+      fail(400, "viewAccess должен быть public, amadeus, approved или owner");
+    }
+    return v;
+  }
+
+  function validateSqlWriteAccess(raw) {
+    const v = String(raw || "owner").trim().toLowerCase();
+    if (!SQL_WRITE_VALUES.has(v)) {
+      fail(400, "sqlWriteAccess должен быть owner, approved, amadeus или public");
+    }
+    return v;
+  }
+
+  function emitUpdate(owner, action, id = "") {
+    try {
+      eventBus?.broadcast?.(owner, "web-pages", { action, id });
+    } catch {}
+  }
+
+  function getRowByOwner(owner, { id, slug } = {}) {
+    if (id) {
+      if (!PAGE_ID_RE.test(String(id))) fail(400, "неверный id страницы");
+      return db
+        .prepare(`SELECT ${BASE_FIELDS}, html FROM web_pages WHERE id = ? AND owner = ?`)
+        .get(String(id), owner);
+    }
+    if (slug) {
+      const cleanSlug = normalizePageSlug(slug);
+      if (!cleanSlug) fail(400, "неверный адрес страницы");
+      return db
+        .prepare(`SELECT ${BASE_FIELDS}, html FROM web_pages WHERE slug = ? AND owner = ?`)
+        .get(cleanSlug, owner);
+    }
+    return null;
+  }
+
+  async function manage(owner, body = {}) {
+    const op = String(body?.operation || "").trim().toLowerCase();
+    if (!isValidOwner(owner)) fail(401, "требуется авторизация");
+
+    if (op === "list") {
+      const ownerSlug = await getOwnerSlug(owner);
+      const rows = db
+        .prepare(`SELECT ${BASE_FIELDS} FROM web_pages WHERE owner = ? ORDER BY published DESC, updated_at DESC`)
+        .all(owner);
+      const pages = await Promise.all(rows.map((r) => describeRow(r)));
+      return { ok: true, ownerSlug, origin, pages };
+    }
+
+    if (op === "read") {
+      const row = getRowByOwner(owner, { id: body.id, slug: body.slug });
       if (!row) fail(404, "страница не найдена");
-      if (row.revision !== revision) fail(409, "черновик изменился, обновите список");
-      if (operation === "save") {
-        db.prepare("UPDATE web_artifacts SET draft=?,revision=?,updated=? WHERE slug=? AND owner=?")
-          .run(pack(files), token(), Date.now(), slug, owner);
-      } else if (agent) {
-        fail(403, "управление публикацией доступно только владельцу в интерфейсе");
-      } else if (operation === "preview") {
-        // Short-lived capability for the sandbox, which cannot use the app cookie.
-        const key = token();
-        for (const [id, p] of previews) if (p.until <= Date.now() || p.slug === slug) previews.delete(id);
-        previews.set(key, { slug, revision, until: Date.now() + 300000 });
-        return { ok: true, url: ORIGIN + "/web-assets/" + key + "/preview" };
-      } else if (operation === "publish") {
-        db.prepare("UPDATE web_artifacts SET live=draft,live_id=revision WHERE slug=? AND owner=?").run(slug, owner);
-      } else if (operation === "unpublish") {
-        db.prepare("UPDATE web_artifacts SET live=NULL,live_id=NULL WHERE slug=? AND owner=?").run(slug, owner);
-      } else if (operation === "delete") {
-        db.prepare("DELETE FROM web_artifacts WHERE slug=? AND owner=?").run(slug, owner);
-        return { ok: true };
-      } else fail(400, "неизвестная операция");
+      return { ok: true, page: await describeRow(row, { includeHtml: true }) };
     }
-    return { ok: true, ...describe(lookup.get(slug, owner)) };
+
+    if (op === "publish" || op === "create") {
+      // If id is supplied, update existing page and publish (unless published === false).
+      if (body.id) {
+        return manage(owner, {
+          ...body,
+          operation: "update",
+          published: body.published === undefined ? true : Boolean(body.published),
+        });
+      }
+      const slug = normalizePageSlug(body.slug);
+      if (!slug) {
+        fail(400, "укажите адрес страницы (1–64 символа: a-z, 0-9, дефис или подчёркивание)");
+      }
+      const count = db.prepare("SELECT count(*) AS n FROM web_pages WHERE owner = ?").get(owner).n;
+      if (count >= MAX_PAGES_PER_OWNER) {
+        fail(409, `достигнут лимит в ${MAX_PAGES_PER_OWNER} страниц`);
+      }
+      const existing = db
+        .prepare("SELECT id FROM web_pages WHERE owner = ? AND slug = ?")
+        .get(owner, slug);
+      if (existing) {
+        fail(409, `адрес /${slug} уже занят (id: ${existing.id}); используйте update с этим id или другой адрес`);
+      }
+      const html = validateHtml(body.html);
+      const title = String(body.title || slug).trim().slice(0, 120) || slug;
+      const published = body.published === undefined ? 1 : body.published ? 1 : 0;
+      const viewAccess = validateViewAccess(body.viewAccess);
+      const sqlEnabled = body.sqlEnabled ? 1 : 0;
+      const sqlWriteAccess = validateSqlWriteAccess(body.sqlWriteAccess);
+      const approvedIds =
+        body.approvedUsers !== undefined ? await resolveApprovedList(body.approvedUsers) : [];
+      const ownerSlug = await getOwnerSlug(owner);
+      const now = clock();
+      const id = makePageId();
+      db.prepare(
+        `INSERT INTO web_pages
+          (id, owner, owner_slug, slug, title, html, published, view_access, sql_enabled, sql_write_access, approved_users_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        id,
+        owner,
+        ownerSlug,
+        slug,
+        title,
+        html,
+        published,
+        viewAccess,
+        sqlEnabled,
+        sqlWriteAccess,
+        JSON.stringify(approvedIds),
+        now,
+        now
+      );
+      emitUpdate(owner, "publish", id);
+      const row = getRowByOwner(owner, { id });
+      return { ok: true, page: await describeRow(row) };
+    }
+
+    if (op === "update") {
+      const row = getRowByOwner(owner, { id: body.id });
+      if (!row) fail(404, "страница с таким id не найдена");
+      let nextSlug = row.slug;
+      if (body.slug !== undefined) {
+        const cleanSlug = normalizePageSlug(body.slug);
+        if (!cleanSlug) {
+          fail(400, "неверный адрес страницы (a-z, 0-9, дефис или подчёркивание, до 64 символов)");
+        }
+        if (cleanSlug !== row.slug) {
+          const dup = db
+            .prepare("SELECT id FROM web_pages WHERE owner = ? AND slug = ? AND id != ?")
+            .get(owner, cleanSlug, row.id);
+          if (dup) fail(409, `адрес /${cleanSlug} уже занят другой страницей`);
+          nextSlug = cleanSlug;
+        }
+      }
+      const nextTitle =
+        body.title !== undefined
+          ? String(body.title || nextSlug).trim().slice(0, 120) || nextSlug
+          : row.title;
+      const nextHtml = body.html !== undefined ? validateHtml(body.html) : row.html;
+      const nextPublished =
+        body.published !== undefined ? (body.published ? 1 : 0) : row.published;
+      const nextViewAccess =
+        body.viewAccess !== undefined ? validateViewAccess(body.viewAccess) : row.view_access;
+      const nextSqlEnabled =
+        body.sqlEnabled !== undefined ? (body.sqlEnabled ? 1 : 0) : row.sql_enabled;
+      const nextSqlWrite =
+        body.sqlWriteAccess !== undefined
+          ? validateSqlWriteAccess(body.sqlWriteAccess)
+          : row.sql_write_access;
+      const nextApprovedJson =
+        body.approvedUsers !== undefined
+          ? JSON.stringify(await resolveApprovedList(body.approvedUsers))
+          : row.approved_users_json;
+      const ownerSlug = await getOwnerSlug(owner);
+      const now = clock();
+      db.prepare(
+        `UPDATE web_pages
+         SET owner_slug = ?, slug = ?, title = ?, html = ?, published = ?,
+             view_access = ?, sql_enabled = ?, sql_write_access = ?,
+             approved_users_json = ?, updated_at = ?
+         WHERE id = ? AND owner = ?`
+      ).run(
+        ownerSlug,
+        nextSlug,
+        nextTitle,
+        nextHtml,
+        nextPublished,
+        nextViewAccess,
+        nextSqlEnabled,
+        nextSqlWrite,
+        nextApprovedJson,
+        now,
+        row.id,
+        owner
+      );
+      emitUpdate(owner, "update", row.id);
+      const updated = getRowByOwner(owner, { id: row.id });
+      return { ok: true, page: await describeRow(updated) };
+    }
+
+    if (op === "unpublish") {
+      const row = getRowByOwner(owner, { id: body.id });
+      if (!row) fail(404, "страница с таким id не найдена");
+      db.prepare("UPDATE web_pages SET published = 0, updated_at = ? WHERE id = ? AND owner = ?").run(
+        clock(),
+        row.id,
+        owner
+      );
+      emitUpdate(owner, "unpublish", row.id);
+      const updated = getRowByOwner(owner, { id: row.id });
+      return { ok: true, page: await describeRow(updated) };
+    }
+
+    if (op === "add_approved") {
+      const row = getRowByOwner(owner, { id: body.id });
+      if (!row) fail(404, "страница с таким id не найдена");
+      const uid = await resolveSingleUser(body.target);
+      const list = parseApprovedIds(row.approved_users_json);
+      if (!list.includes(uid)) {
+        if (list.length >= MAX_APPROVED_USERS) {
+          fail(400, `максимум ${MAX_APPROVED_USERS} одобренных пользователей`);
+        }
+        list.push(uid);
+        db.prepare(
+          "UPDATE web_pages SET approved_users_json = ?, updated_at = ? WHERE id = ? AND owner = ?"
+        ).run(JSON.stringify(list), clock(), row.id, owner);
+        emitUpdate(owner, "update", row.id);
+      }
+      const updated = getRowByOwner(owner, { id: row.id });
+      return { ok: true, page: await describeRow(updated) };
+    }
+
+    if (op === "remove_approved") {
+      const row = getRowByOwner(owner, { id: body.id });
+      if (!row) fail(404, "страница с таким id не найдена");
+      const targetId = String(body.userId || "").trim();
+      const list = parseApprovedIds(row.approved_users_json).filter((u) => u !== targetId);
+      db.prepare(
+        "UPDATE web_pages SET approved_users_json = ?, updated_at = ? WHERE id = ? AND owner = ?"
+      ).run(JSON.stringify(list), clock(), row.id, owner);
+      emitUpdate(owner, "update", row.id);
+      const updated = getRowByOwner(owner, { id: row.id });
+      return { ok: true, page: await describeRow(updated) };
+    }
+
+    if (op === "delete") {
+      const row = getRowByOwner(owner, { id: body.id });
+      if (!row) fail(404, "страница с таким id не найдена");
+      db.prepare("DELETE FROM web_pages WHERE id = ? AND owner = ?").run(row.id, owner);
+      if (pagesDbRoot) await pageDbDelete(pagesDbRoot, owner, row.id);
+      emitUpdate(owner, "delete", row.id);
+      return { ok: true, id: row.id };
+    }
+
+    if (op === "sql") {
+      const row = getRowByOwner(owner, { id: body.id });
+      if (!row) fail(404, "страница с таким id не найдена");
+      if (!pagesDbRoot) fail(503, "хранилище sqlite не настроено");
+      if (!row.sql_enabled) {
+        db.prepare("UPDATE web_pages SET sql_enabled = 1, updated_at = ? WHERE id = ? AND owner = ?").run(
+          clock(),
+          row.id,
+          owner
+        );
+      }
+      const ownerSlug = await getOwnerSlug(owner);
+      const isBatch = Array.isArray(body.statements);
+      const result = await pageDbExecute(pagesDbRoot, {
+        owner,
+        pageId: row.id,
+        mode: "ddl",
+        action: isBatch ? "batch" : "query",
+        sql: body.sql,
+        params: body.params || [],
+        statements: body.statements,
+        user: { id: owner, username: ownerSlug, isOwner: true, isApproved: true },
+      });
+      return { ok: true, id: row.id, ...result };
+    }
+
+    fail(400, "неизвестная операция");
+  }
+
+  async function evaluateAccess(row, viewerId) {
+    const validViewer = viewerId && isValidOwner(viewerId) ? String(viewerId) : null;
+    const isOwner = Boolean(validViewer && validViewer === row.owner);
+    const approvedIds = parseApprovedIds(row.approved_users_json);
+    const isApproved = isOwner || Boolean(validViewer && approvedIds.includes(validViewer));
+    const isAmadeus = Boolean(validViewer);
+
+    const viewAccess = row.view_access || "public";
+    const canView =
+      viewAccess === "public"
+        ? true
+        : viewAccess === "amadeus"
+          ? isAmadeus
+          : viewAccess === "approved"
+            ? isApproved
+            : isOwner;
+
+    let sqlMode = null;
+    if (row.sql_enabled && canView) {
+      const writeAccess = row.sql_write_access || "owner";
+      if (isOwner) sqlMode = "ddl";
+      else if (writeAccess === "public") sqlMode = "dml";
+      else if (writeAccess === "amadeus" && isAmadeus) sqlMode = "dml";
+      else if (writeAccess === "approved" && isApproved) sqlMode = "dml";
+      else sqlMode = "ro";
+    }
+
+    let username = null;
+    if (validViewer) {
+      const resolved = await Promise.resolve(resolveOwnerUsername(validViewer)).catch(() => "");
+      const clean = String(resolved || "").trim().replace(/^@+/, "").toLowerCase();
+      username = clean && clean !== validViewer ? clean : null;
+    }
+
+    return {
+      loggedIn: isAmadeus,
+      userId: validViewer,
+      username,
+      isOwner,
+      isApproved,
+      canView,
+      canWriteDb: sqlMode === "ddl" || sqlMode === "dml",
+      sqlMode,
+      viewAccess,
+      sqlEnabled: Boolean(row.sql_enabled),
+      sqlWriteAccess: row.sql_write_access || "owner",
+    };
   }
 
   async function api(req, res, owner) {
-    if (req.method !== "POST" || !/^application\/json(?:;|$)/i.test(req.headers["content-type"] || "")) fail(403, "запрос отклонён");
-    sendJson(res, 200, manage(owner, await readJsonBody(req, 1048576) || {}));
+    if (
+      req.method !== "POST" ||
+      !/^application\/json(?:;|$)/i.test(req.headers["content-type"] || "")
+    ) {
+      fail(403, "запрос отклонён");
+    }
+    const body = (await readJsonBody(req, MAX_HTML_BYTES + 256 * 1024)) || {};
+    sendJson(res, 200, await manage(owner, body));
   }
 
-  function serve(req, res, pathname) {
-    if (!["GET", "HEAD"].includes(req.method)) return false;
-    const asset = /^\/web-assets\/([a-f0-9]{48})\/([\w./-]+)$/.exec(pathname);
-    const slug = pathname.slice(1);
-    if (!asset && !validSlug(slug)) return false;
-    const headers = {
-      "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer",
-      "X-Content-Type-Options": "nosniff", "X-Robots-Tag": "noindex, nofollow",
-      "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+  function extractPageUser(req) {
+    const raw = String(req.headers["x-amadeus-page-user"] || "").trim();
+    return isValidOwner(raw) ? raw : null;
+  }
+
+  async function serve(req, res, pathname) {
+    const method = String(req.method || "GET").toUpperCase();
+    const baseHeaders = {
+      "Cache-Control": "private, no-store",
+      "Referrer-Policy": "no-referrer",
+      "X-Content-Type-Options": "nosniff",
+      "X-Robots-Tag": "noindex, nofollow",
     };
-    const missing = () => { res.writeHead(404, headers).end(); return true; };
-    const id = asset ? asset[1] : db.prepare("SELECT live_id FROM web_artifacts WHERE slug=?").get(slug)?.live_id;
-    if (!id || req.headers["service-worker"] || req.headers["sec-fetch-dest"] === "serviceworker") return missing();
-    const preview = previews.get(id);
-    if (preview && preview.until <= Date.now()) { previews.delete(id); return missing(); }
-    const root = ORIGIN + "/web-assets/" + id + "/";
-    if (!asset || (preview && asset[2] === "preview")) {
-      headers["Cross-Origin-Opener-Policy"] = "same-origin";
-      headers["Content-Type"] = "text/html; charset=utf-8";
-      headers["Content-Security-Policy"] = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; style-src 'unsafe-inline'; frame-src " + root;
-      res.writeHead(200, headers).end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>${preview ? "предпросмотр" : slug} · Amadeus</title><style>body{margin:0}iframe{display:block;border:0;width:100%;height:100dvh}</style><iframe title="веб-артефакт" sandbox="allow-scripts" referrerpolicy="no-referrer" src="${root}index.html"></iframe>`);
+
+    // 1. Page SDK static assets
+    if (["GET", "HEAD"].includes(method) && pathname === "/_page-sdk/bridge.js") {
+      res.writeHead(200, {
+        ...baseHeaders,
+        "Content-Type": "text/javascript; charset=utf-8",
+        "Access-Control-Allow-Origin": "*",
+      });
+      res.end(method === "HEAD" ? undefined : BRIDGE_JS);
       return true;
     }
-    const row = preview
-      ? db.prepare("SELECT draft AS data FROM web_artifacts WHERE revision=?").get(preview.revision)
-      : db.prepare("SELECT live AS data FROM web_artifacts WHERE live_id=?").get(id);
-    if (!row) return missing();
-    const bundle = JSON.parse(row.data);
-    const name = asset[2];
-    if (!Object.hasOwn(bundle, name)) return missing();
-    const file = bundle[name];
-    const type = TYPES[name.split(".").pop()];
-    const html = name === "index.html";
-    if (html && req.headers["sec-fetch-dest"] !== "iframe") return missing();
-    headers["Content-Type"] = type + (type.startsWith("text/") ? "; charset=utf-8" : "");
-    headers["Access-Control-Allow-Origin"] = "*";
-    headers["Content-Security-Policy"] = html
-      ? `sandbox allow-scripts; default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; script-src 'unsafe-inline' ${root}; style-src 'unsafe-inline' ${root}; img-src data: blob: ${root}; font-src data: ${root}; media-src blob: ${root}; connect-src ${root}`
-      : "sandbox; default-src 'none'; frame-ancestors 'none'";
-    res.writeHead(200, headers).end(Buffer.from(file.content, file.base64 ? "base64" : "utf8"));
+    if (["GET", "HEAD"].includes(method) && pathname === "/_page-sdk/shell.js") {
+      res.writeHead(200, {
+        ...baseHeaders,
+        "Content-Type": "text/javascript; charset=utf-8",
+      });
+      res.end(method === "HEAD" ? undefined : SHELL_JS);
+      return true;
+    }
+
+    // 2. Page runtime API: /_page-api/<pageId>/(me|sql|batch|usage)
+    const apiMatch = /^\/_page-api\/([a-z0-9]{8,32})\/(me|sql|batch|usage)$/.exec(pathname);
+    if (apiMatch) {
+      const [, pageId, endpoint] = apiMatch;
+      const row = db
+        .prepare(`SELECT ${BASE_FIELDS} FROM web_pages WHERE id = ? AND published = 1`)
+        .get(pageId);
+      if (!row) {
+        sendJson(res, 404, { error: "страница не найдена" });
+        return true;
+      }
+      const viewerId = extractPageUser(req);
+      const access = await evaluateAccess(row, viewerId);
+
+      if (endpoint === "me" && method === "GET") {
+        sendJson(res, 200, access);
+        return true;
+      }
+      if (!access.canView) {
+        sendJson(res, 403, { error: "нет доступа к странице" });
+        return true;
+      }
+      if (!row.sql_enabled) {
+        sendJson(res, 403, { error: "sqlite отключён для этой страницы" });
+        return true;
+      }
+      if (!pagesDbRoot) {
+        sendJson(res, 503, { error: "хранилище sqlite не настроено" });
+        return true;
+      }
+
+      if (endpoint === "usage" && method === "GET") {
+        const { usage } = await pageDbExecute(pagesDbRoot, {
+          owner: row.owner,
+          pageId: row.id,
+          mode: "ro",
+          action: "usage",
+        });
+        sendJson(res, 200, {
+          ...usage,
+          enabled: true,
+          canWrite: access.canWriteDb,
+          mode: access.sqlMode,
+        });
+        return true;
+      }
+
+      if ((endpoint === "sql" || endpoint === "batch") && method === "POST") {
+        if (
+          !/^application\/json(?:;|$)/i.test(req.headers["content-type"] || "") ||
+          req.headers["sec-fetch-site"] === "cross-site"
+        ) {
+          sendJson(res, 403, { error: "запрос отклонён" });
+          return true;
+        }
+        const body = (await readJsonBody(req, 512 * 1024)) || {};
+        const result = await pageDbExecute(pagesDbRoot, {
+          owner: row.owner,
+          pageId: row.id,
+          mode: access.sqlMode || "ro",
+          action: endpoint === "batch" ? "batch" : "query",
+          sql: body.sql,
+          params: body.params || [],
+          statements: body.statements,
+          user: {
+            id: access.userId,
+            username: access.username,
+            isOwner: access.isOwner,
+            isApproved: access.isApproved,
+          },
+        });
+        sendJson(res, 200, { ok: true, ...result });
+        return true;
+      }
+      sendJson(res, 405, { error: "метод не поддерживается" });
+      return true;
+    }
+
+    // 3. Sandboxed iframe document: /_page-frame/<pageId>
+    const frameMatch = /^\/_page-frame\/([a-z0-9]{8,32})$/.exec(pathname);
+    if (frameMatch && ["GET", "HEAD"].includes(method)) {
+      const pageId = frameMatch[1];
+      if (req.headers["sec-fetch-dest"] && req.headers["sec-fetch-dest"] !== "iframe") {
+        res.writeHead(404, baseHeaders).end();
+        return true;
+      }
+      if (req.headers["service-worker"] || req.headers["sec-fetch-dest"] === "serviceworker") {
+        res.writeHead(404, baseHeaders).end();
+        return true;
+      }
+      const row = db
+        .prepare(`SELECT ${BASE_FIELDS}, html FROM web_pages WHERE id = ? AND published = 1`)
+        .get(pageId);
+      if (!row) {
+        res.writeHead(404, baseHeaders).end();
+        return true;
+      }
+      const access = await evaluateAccess(row, extractPageUser(req));
+      if (!access.canView) {
+        res.writeHead(403, baseHeaders).end();
+        return true;
+      }
+      const html = injectBridgeScript(String(row.html || ""));
+      res.writeHead(200, {
+        ...baseHeaders,
+        "Content-Type": "text/html; charset=utf-8",
+        "Content-Security-Policy":
+          "sandbox allow-scripts allow-downloads allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-pointer-lock; frame-ancestors 'self'",
+      });
+      res.end(method === "HEAD" ? undefined : html);
+      return true;
+    }
+
+    // 4. Public/gated page URL: /<username>/<pagename>
+    if (!["GET", "HEAD"].includes(method)) return false;
+    const pageMatch = /^\/([a-zA-Z0-9_]{3,32})\/([a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?)\/?$/.exec(
+      pathname
+    );
+    if (!pageMatch) return false;
+    const [, rawUserSeg, pageSlug] = pageMatch;
+    if (RESERVED_FIRST_SEGMENTS.has(rawUserSeg.toLowerCase())) return false;
+
+    const pageOwner = await resolveOwnerBySlug(rawUserSeg);
+    if (!pageOwner) {
+      res.writeHead(404, baseHeaders).end();
+      return true;
+    }
+    const row = db
+      .prepare(`SELECT ${BASE_FIELDS} FROM web_pages WHERE owner = ? AND slug = ? AND published = 1`)
+      .get(pageOwner, pageSlug);
+    if (!row) {
+      res.writeHead(404, baseHeaders).end();
+      return true;
+    }
+    if (req.headers["service-worker"] || req.headers["sec-fetch-dest"] === "serviceworker") {
+      res.writeHead(404, baseHeaders).end();
+      return true;
+    }
+
+    const viewer = await evaluateAccess(row, extractPageUser(req));
+    const canonicalUser = await getOwnerSlug(row.owner);
+    const pagePath = `/${canonicalUser}/${row.slug}`;
+
+    if (!viewer.canView) {
+      const gateHtml = renderGateHtml({
+        pagePath,
+        title: row.title || row.slug,
+        viewAccess: row.view_access,
+        viewer,
+      });
+      res.writeHead(viewer.loggedIn ? 403 : 200, {
+        ...baseHeaders,
+        "Content-Type": "text/html; charset=utf-8",
+        "Content-Security-Policy":
+          "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+      });
+      res.end(method === "HEAD" ? undefined : gateHtml);
+      return true;
+    }
+
+    const shellHtml = renderShellHtml({
+      pageId: row.id,
+      title: row.title || row.slug,
+      pagePath,
+    });
+    res.writeHead(200, {
+      ...baseHeaders,
+      "Content-Type": "text/html; charset=utf-8",
+      "Cross-Origin-Opener-Policy": "same-origin",
+      "Content-Security-Policy":
+        "default-src 'self'; script-src 'self'; style-src 'unsafe-inline'; frame-src 'self'; frame-ancestors 'none'",
+    });
+    res.end(method === "HEAD" ? undefined : shellHtml);
     return true;
   }
+
   return { api, manage, serve };
 }

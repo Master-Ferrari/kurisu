@@ -3,6 +3,13 @@
 Журнал изменений официального веб-интерфейса, транспортного SDK (`/app/sdk/`) и клиентского API Core.
 Читается встроенным MCP `clients` (`read_client_changelog`), чтобы легко обновлять альтернативные веб-клиенты.
 
+## /470 · 2026-12-19
+
+### Веб-страницы (`/<username>/<pagename>`), MCP `pages`, SQLite и Telegram-виджет входа
+- В боковой навигации открыт раздел «веб-страницы» (`public/modules/web-artifacts.js`, `public/app.js`) с отображением каждой страницы в отдельной рамочке `box`: смена адреса, депубликация/публикация, удаление, настройка видимости (`все` / `amadeus` / `одобренные` / `только я`), списка одобренных пользователей и прав записи в личный SQLite.
+- Страницы переведены на формат однофайлового HTML по адресу `/<username>/<pagename>` с неизменяемым внутренним `id`, расширенной песочницей (`allow-downloads`, `allow-forms`, `allow-popups`, внешние запросы без `allow-same-origin`), опциональным SDK `window.amadeus.auth` / `window.amadeus.db` и изолированным SQLite с 3 уровнями прав (`ro`/`dml`/`ddl`) и серверными функциями `amadeus_user_id()`/`amadeus_username()`/`amadeus_is_owner()`/`amadeus_is_approved()`.
+- Управление страницами вынесено в отдельный встроенный MCP-сервер `pages` (`read_pages_guide`, `list_pages`, `read_page`, `publish_page`, `update_page`, `unpublish_page`, `delete_page`, `page_sql`).
+
 ## /469 · 2026-12-19
 
 ### Полоса прокрутки промпта на разделителе

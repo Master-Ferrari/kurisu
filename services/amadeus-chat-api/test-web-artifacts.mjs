@@ -1,98 +1,412 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { spawn } from "node:child_process";
+import { Readable } from "node:stream";
+import { fileURLToPath } from "node:url";
 import { createWebArtifacts } from "./web-artifacts.mjs";
 import { createWebPane } from "./public/modules/web-artifacts.js";
 import { textWidth } from "./public/framemono/grid.js";
 
-test("web artifacts pane reflows and asks before publishing a specific draft", async () => {
-  const calls = [];
-  const page = { slug: "studio", revision: "fresh", changed: true, published: false, url: "https://amadeus.master-ferrari.com/studio" };
-  const ui = createWebPane({
-    getOwner: () => "a", draw() {}, api: async (_, { body }) => {
-      calls.push(JSON.parse(body));
-      return { pages: [page] };
+function makeFixture(t) {
+  const db = new DatabaseSync(":memory:");
+  const pagesDbRoot = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-page-db-"));
+  t.after(() => {
+    db.close();
+    fs.rmSync(pagesDbRoot, { recursive: true, force: true });
+  });
+
+  const users = new Map([
+    ["10001", "alice"],
+    ["20002", "bob"],
+    ["30003", "charlie"],
+  ]);
+  const byHandle = new Map([...users.entries()].map(([id, u]) => [u, id]));
+
+  const wa = createWebArtifacts(db, {
+    pagesDbRoot,
+    resolveOwnerUsername: async (owner) => (users.has(owner) ? `@${users.get(owner)}` : owner),
+    lookupUsernameOwner: (h) => byHandle.get(String(h || "").replace(/^@+/, "").toLowerCase()) || null,
+    resolveTargetIdentity: async (raw) => {
+      const clean = String(raw || "").trim().replace(/^@+/, "").toLowerCase();
+      if (byHandle.has(clean)) {
+        const id = byHandle.get(clean);
+        return { id, username: `@${clean}`, allowed: true };
+      }
+      if (users.has(clean)) return { id: clean, username: `@${users.get(clean)}`, allowed: true };
+      return { id: "", username: "", allowed: false };
     },
   });
-  await ui.refresh();
-  const items = () => ui.build(28, 22, 3, 4).at(-1).items;
-  const click = label => items().find(i => i.text === label).onActivate();
-  for (const item of items()) if (item.text) assert.ok(item.x + textWidth(item.text) <= 24);
-  click("[опубликовать]");
-  assert.equal(calls.length, 1);
-  click("[отмена]");
-  assert.equal(calls.length, 1);
-  click("[опубликовать]");
-  await click("[подтвердить]");
-  assert.deepEqual(calls[1], { operation: "publish", slug: "studio", revision: "fresh" });
-});
 
-function fixture(t) {
-  const db = new DatabaseSync(":memory:");
-  t.after(() => db.close());
-  const { manage, serve } = createWebArtifacts(db);
-  function get(path, headers = {}) {
-    const res = {
-      writeHead(status, headers) { Object.assign(this, { status, headers }); return this; },
-      end(body) { this.body = body; },
+  async function req(method, pathname, { headers = {}, body = null } = {}) {
+    const payload = body !== null ? JSON.stringify(body) : "";
+    const stream = Readable.from(payload ? [Buffer.from(payload, "utf8")] : []);
+    stream.method = method;
+    stream.headers = {
+      ...(body !== null ? { "content-type": "application/json" } : {}),
+      ...headers,
     };
-    serve({ method: "GET", headers }, res, path);
-    return res;
+    const res = {
+      status: 0,
+      headers: {},
+      body: "",
+      writeHead(status, h = {}) {
+        this.status = status;
+        this.headers = h;
+        return this;
+      },
+      end(chunk = "") {
+        this.body = Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk || "");
+      },
+    };
+    const handled = await wa.serve(stream, res, pathname);
+    let json = null;
+    try {
+      json = JSON.parse(res.body);
+    } catch {}
+    return { handled, status: res.status, headers: res.headers, body: res.body, json };
   }
-  const save = { operation: "save", slug: "demo-1", files: [
-    { path: "index.html", content: "<script src='js/main.js'></script>" },
-    { path: "js/main.js", content: "document.title='demo'" },
-    { path: "img/a.png", content: "AAE=", base64: true },
-  ] };
-  return { manage, save, get };
+
+  return { wa, req, pagesDbRoot };
 }
 
-test("web artifacts: only owners manage drafts, only explicit UI publication changes live files", t => {
-  const { manage, save, get } = fixture(t);
-  const { slug } = save;
-  const { revision } = manage("a", save, true);
-  const action = operation => ({ operation, slug, revision });
-  assert.equal(get("/" + slug).status, 404);
-  assert.equal(manage("b", { operation: "list" }).pages.length, 0);
-  assert.throws(() => manage("b", save), { status: 409 });
-  for (const op of ["publish", "preview", "delete", "unpublish", "save", "read"]) {
-    assert.throws(() => manage("b", action(op)), { status: 404 });
-    if (!["save", "read"].includes(op)) assert.throws(() => manage("a", action(op), true), { status: 403 });
-  }
-  const preview = new URL(manage("a", action("preview")).url).pathname;
-  assert.equal(get(preview).status, 200);
-  assert.equal(get("/" + slug).status, 404);
-  manage("a", action("publish"));
-  const shell = get("/" + slug);
-  assert.match(shell.body, /sandbox="allow-scripts"/);
-  assert.doesNotMatch(shell.body, /allow-same-origin|<script/);
-  const base = "/web-assets/" + revision + "/";
-  assert.equal(get(base + "index.html").status, 404);
-  const doc = get(base + "index.html", { "sec-fetch-dest": "iframe" });
-  assert.match(doc.headers["Content-Security-Policy"], /sandbox allow-scripts; default-src 'none'/);
-  assert.equal(get(base + "js/main.js").body.toString(), save.files[1].content);
-  assert.equal(get(base + "js/main.js", { "service-worker": "script" }).status, 404);
-  assert.deepEqual(get(base + "img/a.png").body, Buffer.from([0, 1]));
-  const next = manage("a", { ...save, revision, files: [save.files[0]] }, true);
-  assert.equal(next.changed, true);
-  assert.equal(get(base + "js/main.js").status, 200);
-  assert.equal(get(preview.replace("preview", "js/main.js")).status, 404);
-  assert.throws(() => manage("a", action("publish")), { status: 409 });
-  manage("a", { ...next, operation: "publish" });
-  assert.equal(get(base + "js/main.js").status, 404);
-  manage("a", { ...next, operation: "unpublish" });
-  assert.equal(get("/" + slug).status, 404);
-  manage("a", { ...next, operation: "delete" });
-  assert.equal(manage("a", { operation: "list" }).pages.length, 0);
+test("web pages: publish at /<username>/<pagename>, immutable id across rename, unpublish & sandbox", async (t) => {
+  const { wa, req } = makeFixture(t);
+
+  const created = await wa.manage("10001", {
+    operation: "publish",
+    slug: "my-tool",
+    title: "My Tool",
+    html: "<!doctype html><html><head><title>Hi</title></head><body><h1>hello</h1></body></html>",
+  });
+  assert.equal(created.ok, true);
+  const pageId = created.page.id;
+  assert.match(pageId, /^[a-z0-9]{12}$/);
+  assert.equal(created.page.path, "/alice/my-tool");
+  assert.equal(created.page.url, "https://amadeus.master-ferrari.com/alice/my-tool");
+  assert.equal(created.page.published, true);
+
+  // Another user can use the exact same pagename under their own username!
+  const bobPage = await wa.manage("20002", {
+    operation: "publish",
+    slug: "my-tool",
+    html: "<html><body>bob</body></html>",
+  });
+  assert.equal(bobPage.page.path, "/bob/my-tool");
+  assert.notEqual(bobPage.page.id, pageId);
+
+  // Serve public shell + sandboxed frame (downloads/forms/popups allowed, NO allow-same-origin)
+  const shell = await req("GET", "/alice/my-tool");
+  assert.equal(shell.handled, true);
+  assert.equal(shell.status, 200);
+  assert.match(shell.body, /sandbox="allow-scripts allow-downloads allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-pointer-lock"/);
+  assert.doesNotMatch(shell.body, /allow-same-origin/);
+  assert.match(shell.body, new RegExp(`src="/_page-frame/${pageId}"`));
+
+  // Frame rejects non-iframe sec-fetch-dest and injects bridge.js for iframe requests
+  const directFrame = await req("GET", `/_page-frame/${pageId}`, {
+    headers: { "sec-fetch-dest": "document" },
+  });
+  assert.equal(directFrame.status, 404);
+
+  const iframeDoc = await req("GET", `/_page-frame/${pageId}`, {
+    headers: { "sec-fetch-dest": "iframe" },
+  });
+  assert.equal(iframeDoc.status, 200);
+  assert.match(iframeDoc.body, /<script src="\/_page-sdk\/bridge\.js"><\/script>/);
+  assert.match(iframeDoc.body, /<h1>hello<\/h1>/);
+  assert.match(iframeDoc.headers["Content-Security-Policy"], /allow-downloads/);
+  assert.doesNotMatch(iframeDoc.headers["Content-Security-Policy"], /default-src 'none'/);
+
+  // Rename slug & title using immutable id
+  const renamed = await wa.manage("10001", {
+    operation: "update",
+    id: pageId,
+    slug: "renamed-tool",
+    title: "Renamed",
+  });
+  assert.equal(renamed.page.id, pageId);
+  assert.equal(renamed.page.path, "/alice/renamed-tool");
+  assert.equal((await req("GET", "/alice/my-tool")).status, 404);
+  assert.equal((await req("GET", "/alice/renamed-tool")).status, 200);
+
+  // Unpublish returns 404, keeps page intact for republish
+  await wa.manage("10001", { operation: "unpublish", id: pageId });
+  assert.equal((await req("GET", "/alice/renamed-tool")).status, 404);
+  assert.equal((await req("GET", `/_page-frame/${pageId}`, { headers: { "sec-fetch-dest": "iframe" } })).status, 404);
+
+  await wa.manage("10001", { operation: "update", id: pageId, published: true });
+  assert.equal((await req("GET", "/alice/renamed-tool")).status, 200);
 });
 
-test("web artifacts: reject reserved routes, traversal, duplicates and oversized bundles", t => {
-  const { manage, save } = fixture(t);
-  for (const slug of ["app", "admin", "health", "internal", "web-assets", "enroll", "device", "../x", "a/b", "A", "a--b"]) {
-    assert.throws(() => manage("a", { ...save, slug }), { status: 400 });
+test("web pages: privacy gate hides HTML for restricted pages and enforces approved users", async (t) => {
+  const { wa, req } = makeFixture(t);
+
+  const { page } = await wa.manage("10001", {
+    operation: "publish",
+    slug: "secret-board",
+    html: "<html><body>SECRET_PAYLOAD_123</body></html>",
+    viewAccess: "approved",
+    approvedUsers: ["@bob"],
+  });
+
+  // Anonymous visitor gets Telegram login gate, NOT the HTML
+  const anon = await req("GET", "/alice/secret-board");
+  assert.equal(anon.status, 200);
+  assert.match(anon.body, /войти через Amadeus/);
+  assert.doesNotMatch(anon.body, /SECRET_PAYLOAD_123/);
+  assert.equal(
+    (await req("GET", `/_page-frame/${page.id}`, { headers: { "sec-fetch-dest": "iframe" } })).status,
+    403
+  );
+
+  // Non-approved Amadeus user (charlie) gets 403 gate
+  const charlie = await req("GET", "/alice/secret-board", {
+    headers: { "x-amadeus-page-user": "30003" },
+  });
+  assert.equal(charlie.status, 403);
+  assert.match(charlie.body, /@charlie/);
+  assert.doesNotMatch(charlie.body, /SECRET_PAYLOAD_123/);
+
+  // Approved user (bob) gets shell and iframe HTML
+  const bobShell = await req("GET", "/alice/secret-board", {
+    headers: { "x-amadeus-page-user": "20002" },
+  });
+  assert.equal(bobShell.status, 200);
+  assert.match(bobShell.body, /id="amadeus-page-frame"/);
+
+  const bobFrame = await req("GET", `/_page-frame/${page.id}`, {
+    headers: { "sec-fetch-dest": "iframe", "x-amadeus-page-user": "20002" },
+  });
+  assert.equal(bobFrame.status, 200);
+  assert.match(bobFrame.body, /SECRET_PAYLOAD_123/);
+
+  // Removing bob revokes access immediately
+  await wa.manage("10001", { operation: "remove_approved", id: page.id, userId: "20002" });
+  const bobRevoked = await req("GET", `/_page-frame/${page.id}`, {
+    headers: { "sec-fetch-dest": "iframe", "x-amadeus-page-user": "20002" },
+  });
+  assert.equal(bobRevoked.status, 403);
+});
+
+test("web pages: personal SQLite 3-tier access (ro/dml/ddl), server user functions, triggers & persistence across rename", async (t) => {
+  const { wa, req, pagesDbRoot } = makeFixture(t);
+
+  const { page } = await wa.manage("10001", {
+    operation: "publish",
+    slug: "guestbook",
+    html: "<html><body>book</body></html>",
+    viewAccess: "public",
+    sqlEnabled: true,
+    sqlWriteAccess: "approved",
+    approvedUsers: ["@bob"],
+  });
+
+  // Owner initializes schema with CHECK + row-level protection triggers via manage('sql')
+  const initRes = await wa.manage("10001", {
+    operation: "sql",
+    id: page.id,
+    statements: [
+      {
+        sql: `CREATE TABLE notes (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          author_id TEXT NOT NULL CHECK (author_id = amadeus_user_id() OR amadeus_is_owner() = 1),
+          author_name TEXT,
+          body TEXT NOT NULL
+        )`,
+      },
+      {
+        sql: `CREATE TRIGGER guard_delete BEFORE DELETE ON notes BEGIN
+          SELECT CASE WHEN OLD.author_id != amadeus_user_id() AND amadeus_is_owner() != 1
+            THEN RAISE(ABORT, 'foreign row') END;
+        END`,
+      },
+      {
+        sql: "INSERT INTO notes (author_id, author_name, body) VALUES (amadeus_user_id(), amadeus_username(), ?)",
+        params: ["owner note"],
+      },
+    ],
+  });
+  assert.equal(initRes.ok, true);
+
+  // Anonymous visitor can SELECT (ro), but CANNOT INSERT or DROP
+  const anonSelect = await req("POST", `/_page-api/${page.id}/sql`, {
+    body: { sql: "SELECT author_name, body FROM notes" },
+  });
+  assert.equal(anonSelect.status, 200);
+  assert.deepEqual(anonSelect.json.rows, [{ author_name: "alice", body: "owner note" }]);
+
+  await assert.rejects(
+    () =>
+      req("POST", `/_page-api/${page.id}/sql`, {
+        body: { sql: "INSERT INTO notes (author_id, author_name, body) VALUES ('999', 'anon', 'hack')" },
+      }),
+    { status: 403 }
+  );
+
+  // Approved user (bob) can INSERT own row with server-injected amadeus_user_id()
+  const bobInsert = await req("POST", `/_page-api/${page.id}/sql`, {
+    headers: { "x-amadeus-page-user": "20002" },
+    body: {
+      sql: "INSERT INTO notes (author_id, author_name, body) VALUES (amadeus_user_id(), amadeus_username(), ?)",
+      params: ["bob note"],
+    },
+  });
+  assert.equal(bobInsert.status, 200);
+  assert.equal(bobInsert.json.changes, 1);
+
+  // Bob CANNOT spoof author_id (CHECK constraint fails)
+  await assert.rejects(
+    () =>
+      req("POST", `/_page-api/${page.id}/sql`, {
+        headers: { "x-amadeus-page-user": "20002" },
+        body: { sql: "INSERT INTO notes (author_id, author_name, body) VALUES ('10001', 'alice', 'spoof')" },
+      }),
+    { status: 400 }
+  );
+
+  // Bob CANNOT delete alice's row (trigger blocks it)
+  await assert.rejects(
+    () =>
+      req("POST", `/_page-api/${page.id}/sql`, {
+        headers: { "x-amadeus-page-user": "20002" },
+        body: { sql: "DELETE FROM notes WHERE id = 1" },
+      }),
+    { status: 400 }
+  );
+
+  // Bob CANNOT DROP TABLE (DDL blocked for non-owner)
+  await assert.rejects(
+    () =>
+      req("POST", `/_page-api/${page.id}/sql`, {
+        headers: { "x-amadeus-page-user": "20002" },
+        body: { sql: "DROP TABLE notes" },
+      }),
+    { status: 403 }
+  );
+
+  // Rename slug: SQLite DB survives intact because it is keyed by immutable page id
+  await wa.manage("10001", { operation: "update", id: page.id, slug: "guestbook-v2" });
+  const afterRename = await req("POST", `/_page-api/${page.id}/sql`, {
+    body: { sql: "SELECT count(*) AS n FROM notes" },
+  });
+  assert.equal(afterRename.json.rows[0].n, 2);
+
+  // Delete page removes the SQLite file on disk
+  const dbFile = path.join(pagesDbRoot, "10001", `${page.id}.sqlite`);
+  assert.equal(fs.existsSync(dbFile), true);
+  await wa.manage("10001", { operation: "delete", id: page.id });
+  assert.equal(fs.existsSync(dbFile), false);
+});
+
+test("web pages pane renders separate box per page, supports address rename, access toggle and delete confirm", async () => {
+  const calls = [];
+  let pageState = {
+    id: "aabbcc112233",
+    ownerSlug: "alice",
+    slug: "studio",
+    title: "Studio",
+    path: "/alice/studio",
+    url: "https://amadeus.master-ferrari.com/alice/studio",
+    published: true,
+    viewAccess: "public",
+    sqlEnabled: true,
+    sqlWriteAccess: "owner",
+    approvedUsers: [{ id: "20002", username: "@bob" }],
+    htmlBytes: 2048,
+    dbBytes: 4096,
+  };
+  const ui = createWebPane({
+    getOwner: () => "10001",
+    draw() {},
+    copyTextToClipboard: async () => true,
+    showNotice() {},
+    api: async (_, { body }) => {
+      const parsed = JSON.parse(body);
+      calls.push(parsed);
+      if (parsed.operation === "update") {
+        pageState = { ...pageState, ...parsed };
+      }
+      if (parsed.operation === "unpublish") {
+        pageState = { ...pageState, published: false };
+      }
+      return { ok: true, ownerSlug: "alice", pages: [pageState] };
+    },
+  });
+
+  await ui.refresh();
+  const scrollItems = () => ui.build(48, 30, 3, 4).find((i) => i.id === "web-list").items;
+  const click = (label) => scrollItems().find((i) => i.text === label).onActivate();
+
+  // Separate card box exists and all items stay inside width
+  const items = scrollItems();
+  assert.ok(items.some((i) => i.type === "box" && i.id === "web-card-aabbcc112233"));
+  for (const item of items) {
+    if (item.text) assert.ok(item.x + textWidth(item.text) <= 44, `${item.id}: ${item.text}`);
   }
-  for (const path of ["../app.js", "/app.js", "a\\b.js", "x%2fy.js", "index.html", "other.html", ".env"]) {
-    assert.throws(() => manage("a", { ...save, files: [...save.files, { path, content: "x" }] }), { status: 400 });
-  }
-  assert.throws(() => manage("a", { ...save, files: [{ path: "index.html", content: "x".repeat(950001) }] }), { status: 413 });
+
+  // Open access editor and switch viewAccess to approved
+  click("[доступ]");
+  await click("[одобренные]");
+  assert.equal(calls.some((c) => c.operation === "update" && c.id === "aabbcc112233" && c.viewAccess === "approved"), true);
+
+  // Unpublish directly from card
+  await click("[снять]");
+  assert.equal(calls.some((c) => c.operation === "unpublish" && c.id === "aabbcc112233"), true);
+
+  // Delete asks confirmation first
+  const beforeDel = calls.length;
+  click("[удалить]");
+  assert.equal(calls.length, beforeDel);
+  await click("[подтвердить]");
+  assert.equal(calls.some((c) => c.operation === "delete" && c.id === "aabbcc112233"), true);
+});
+
+test("pages built-in MCP server exposes page tools and read_pages_guide over stdio", async () => {
+  const mcpScript = fileURLToPath(new URL("./amadeus-pc-mcp.mjs", import.meta.url));
+  const responses = await new Promise((resolve, reject) => {
+    const proc = spawn(process.execPath, [mcpScript], {
+      env: { ...process.env, AMADEUS_ONLY_PAGES: "1", AMADEUS_OWNER: "10001" },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const out = [];
+    let buf = "";
+    proc.stdout.setEncoding("utf8");
+    proc.stdout.on("data", (chunk) => {
+      buf += chunk;
+      let nl;
+      while ((nl = buf.indexOf("\n")) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) out.push(JSON.parse(line));
+      }
+    });
+    proc.on("error", reject);
+    proc.on("close", () => resolve(out));
+    for (const req of [
+      { jsonrpc: "2.0", id: 1, method: "initialize", params: {} },
+      { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+      { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "read_pages_guide", arguments: {} } },
+    ]) {
+      proc.stdin.write(JSON.stringify(req) + "\n");
+    }
+    proc.stdin.end();
+  });
+
+  assert.equal(responses[0].result.serverInfo.name, "pages");
+  const names = responses[1].result.tools.map((t) => t.name);
+  assert.deepEqual(names, [
+    "read_pages_guide",
+    "list_pages",
+    "read_page",
+    "publish_page",
+    "update_page",
+    "unpublish_page",
+    "delete_page",
+    "page_sql",
+  ]);
+  assert.match(responses[2].result.content[0].text, /amadeus_user_id\(\)/);
 });

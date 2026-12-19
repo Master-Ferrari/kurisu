@@ -4,7 +4,7 @@ import { formatWorkspaceBadge } from './workspace.js';
 import { sessionModelId } from './formatters.js';
 
 const viewTitles = new Map([
-  ['web-artifacts', 'веб-артефакты'],
+  ['web-artifacts', 'веб-страницы'],
   ['snapshots', 'снапшоты'],
   ['console', 'консоль'], ['storage', 'обзор сред'], ['plugins', 'плагины'], ['artifacts', 'галерея'],
 ]);

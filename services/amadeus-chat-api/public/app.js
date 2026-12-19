@@ -4280,7 +4280,7 @@ function buildMainItems() {
     const searchRow = panelH > 10 ? 3 : 2;
     const createRow = gsOpen ? searchRow + 2 : 3;
     const sessTopOffset = createRow + 2;
-    const showWebArtifacts = false; // Hidden from the sidebar during beta.
+    const showWebArtifacts = Boolean(state.me?.webArtifactsEnabled ?? true);
     const navCount = 5 + (showConsole ? 1 : 0) + (showWebArtifacts ? 1 : 0);
     const navStart = panelH - 1 - navCount;
     const scrollNavigation = navStart - 1 <= sessTopOffset;
@@ -4473,7 +4473,7 @@ function buildMainItems() {
       ...(showWebArtifacts ? [{
         id: 'btn-web-artifacts', type: 'button', x: 2,
         width: Math.max(10, sidebarW - 4), fullHitWidth: true,
-        ...navBtnStyle('веб-артефакты', webArtActive),
+        ...navBtnStyle('веб-страницы', webArtActive),
         buttonSurface: 'sidebar',
         onActivate: () => openWebArtifacts(),
         onSecondaryActivate: () => openInNewPane(() => openWebArtifacts()),
@@ -9799,6 +9799,11 @@ async function handleStreamEvent(eventName, rawData) {
       }
       return;
     }
+    if (eventName === 'web-pages') {
+      const open = [...panes.values()].some((pane) => pane.rightView === 'web-artifacts');
+      if (open) webPane.refresh().catch(() => {});
+      return;
+    }
     if (eventName === 'draft') {
       const dk = String(p.sessionKey || '');
       if (!dk || isLegacySessionKey(dk)) return;
@@ -9958,6 +9963,7 @@ function connectSSE() {
   es.addEventListener('draft', (ev) => handleStreamEvent('draft', ev.data));
   es.addEventListener('plugins', (ev) => handleStreamEvent('plugins', ev.data));
   es.addEventListener('clients', (ev) => handleStreamEvent('clients', ev.data));
+  es.addEventListener('web-pages', (ev) => handleStreamEvent('web-pages', ev.data));
 }
 
 function wireWindowEdgeGrips() {

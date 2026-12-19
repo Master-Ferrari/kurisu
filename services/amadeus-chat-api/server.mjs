@@ -402,7 +402,15 @@ export function createChatApiServer({
   }
 
   const NO_STORE = "no-store, no-cache, must-revalidate";
-  const webArtifacts = createWebArtifacts(db.rawDb);
+  const pagesDbRoot = path.join(path.dirname(dbPath || STATE_PATH), "page-dbs");
+  const webArtifacts = createWebArtifacts(db.rawDb, {
+    pagesDbRoot,
+    resolveOwnerUsername,
+    lookupUsernameOwner: (handle) => db.findOwnerByTgUsername(handle),
+    resolveTargetIdentity: (target) => adminService.resolveTargetIdentity(target),
+    eventBus,
+    clock,
+  });
   const chatSnapshots = createChatSnapshots({ db, mediaStore, assetVersion, clock });
   const staticFiles = {
     "/app/api/console/view": { file: "console/index.html", type: "text/html; charset=utf-8", cache: NO_STORE },
@@ -614,7 +622,7 @@ export function createChatApiServer({
       }
 
       if (await chatSnapshots.serve(req, res, pathname, urlObj)) return;
-      if (webArtifacts.serve(req, res, pathname)) return;
+      if (await webArtifacts.serve(req, res, pathname)) return;
       if (!pathname.startsWith("/app/api/") && !pathname.startsWith("/app/clients/")) {
         return sendJson(res, 404, { error: "Not found" });
       }
