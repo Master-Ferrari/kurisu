@@ -974,6 +974,8 @@ export class FrameMono {
     this.items = [];
     this.nodes = new Map();
     this.focused = null;
+    this._focusFromPointer = false;
+    this._pointerFocusing = false;
     this.hovered = null;
     this.hoveredGroup = null;
     this.scale = 1;
@@ -1240,6 +1242,7 @@ export class FrameMono {
         if (this.touchMarquee.active) this._suppressNextClick = Date.now() + 500;
         this.cancelTouchMarquee();
       }
+      if (e?.type === 'blur') this.clearHover();
       if (this.pressed) {
         this.pressed = null;
         this.paint();
@@ -1372,8 +1375,22 @@ export class FrameMono {
       }
       const el = this.nodes.get(hit.id)?.el;
       if (!el || el.disabled) return;
-      el.focus({ preventScroll: true });
-      if (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA') el.click();
+      const isTextField = el.tagName === 'INPUT' || el.tagName === 'TEXTAREA';
+      if (isTextField) {
+        this._pointerFocusing = false;
+        el.focus({ preventScroll: true });
+      } else if (hit.hoverOnly) {
+        if (this.focused === hit.id && typeof el.blur === 'function') el.blur();
+        el.click();
+      } else {
+        this._pointerFocusing = true;
+        try {
+          el.focus({ preventScroll: true });
+        } finally {
+          this._pointerFocusing = false;
+        }
+        el.click();
+      }
     });
 
     if (!this.context) throw new Error('Canvas 2D is unavailable');
@@ -1533,7 +1550,7 @@ export class FrameMono {
     const grp = item.hoverGroup ?? item.id;
     return (
       this.hovered === item.id ||
-      (this.focused === item.id && this.nodes.get(item.id)?.el.matches(':focus-visible')) ||
+      (this.focused === item.id && !this._focusFromPointer && this.nodes.get(item.id)?.el.matches(':focus-visible')) ||
       this.menuId === item.id ||
       (this.hoveredGroup !== null && this.hoveredGroup === grp)
     );
@@ -2441,10 +2458,14 @@ export class FrameMono {
       this.layer.append(el);
       el.addEventListener('focus', () => {
         this.focused = item.id;
+        this._focusFromPointer = Boolean(this._pointerFocusing);
         this.paint();
       });
       el.addEventListener('blur', () => {
-        if (this.focused === item.id) this.focused = null;
+        if (this.focused === item.id) {
+          this.focused = null;
+          this._focusFromPointer = false;
+        }
         this.paint();
       });
       el.addEventListener('pointerenter', () => {
@@ -2971,6 +2992,15 @@ export class FrameMono {
         this.hovered = null;
         this.hoveredGroup = null;
       }
+      const clearChildHover = (view) => {
+        if (!view?.nodes) return;
+        for (const childEntry of view.nodes.values()) {
+          if (childEntry.isOverlay || !childEntry.view) continue;
+          if (childEntry.el?.inert) childEntry.view.clearHover();
+          clearChildHover(childEntry.view);
+        }
+      };
+      clearChildHover(this);
       if (typeof document !== 'undefined' && !document.activeElement?.closest?.('.fm-overlay-box')) {
         const focusTarget =
           activeOverlay.el.querySelector(
@@ -3087,6 +3117,7 @@ export class FrameMono {
       this.layer.append(el);
       this.createScrollbar(entry);
       el.addEventListener('wheel', e => view.scrollByWheel(e), { passive: false });
+      el.addEventListener('pointerleave', () => view.clearHover());
       let scrollRaf = 0;
       el.addEventListener(
         'scroll',

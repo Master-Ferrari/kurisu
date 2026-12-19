@@ -904,6 +904,7 @@ test('FrameMono reliably clicks buttons, blocks text selection on action clicks,
     window: globalThis.window,
     document: globalThis.document,
     CSS: globalThis.CSS,
+    Path2D: globalThis.Path2D,
   };
 
   class MockNode {
@@ -1056,12 +1057,17 @@ test('FrameMono reliably clicks buttons, blocks text selection on action clicks,
     focus(opts) {
       this.focusCalls.push(opts ?? null);
       document.activeElement = this;
+      this.dispatch('focus');
+    }
+    blur() {
+      if (document.activeElement === this) document.activeElement = null;
+      this.dispatch('blur');
+    }
+    matches(sel) {
+      return sel === ':focus-visible' && document.activeElement === this;
     }
     click() {
       this.dispatch('click', { target: this });
-    }
-    matches() {
-      return false;
     }
   }
 
@@ -1105,6 +1111,7 @@ test('FrameMono reliably clicks buttons, blocks text selection on action clicks,
   globalThis.window = mockWin;
   globalThis.document = mockDoc;
   globalThis.CSS = { supports: () => true };
+  globalThis.Path2D = class { rect() {} moveTo() {} lineTo() {} closePath() {} };
 
   let view = null;
   try {
@@ -1114,12 +1121,15 @@ test('FrameMono reliably clicks buttons, blocks text selection on action clicks,
     let otherClicks = 0;
     let paneActivated = 0;
     let innerBtnClicks = 0;
+    let muteClicks = 0;
 
     view.render([
       { id: 'txt-0', type: 'text', x: 1, y: 1, text: 'обычный текст' },
       { id: 'mfold-0', type: 'button', x: 2, y: 2, text: '[показать целиком]', onActivate: () => { foldClicks++; } },
       { id: 'other-0', type: 'button', x: 2, y: 3, text: '[другая]', onActivate: () => { otherClicks++; } },
       { id: 'menu-0', type: 'menu', compact: true, x: 2, y: 4, text: '[···]', options: [{ text: 'копировать', onActivate() {} }] },
+      { id: 'sess-sub', type: 'button', x: 6, y: 6, width: 12, fullHitWidth: true, hoverGroup: 'sub1', text: 'подчат', onActivate() {} },
+      { id: 'smute-sub', type: 'button', x: 3, y: 6, text: '[○̸]', hoverGroup: 'sub1', hoverOnly: true, onActivate: () => { muteClicks++; } },
       {
         id: 'pane-2',
         type: 'pane',
@@ -1208,11 +1218,28 @@ test('FrameMono reliably clicks buttons, blocks text selection on action clicks,
     assert.equal(paneActivated, 1);
     assert.equal(innerBtnClicks, 0);
 
+    // 6. Clicking a hoverOnly button activates it without sticking visible after pointer leaves; keyboard focus still reveals it.
+    const muteItem = view.items.find((i) => i.id === 'smute-sub');
+    assert.equal(view.isItemHoverVisible(muteItem), false);
+    view.element.dispatch('pointermove', { ...pt(7, 6) });
+    assert.equal(view.isItemHoverVisible(muteItem), true);
+    view.element.dispatch('pointermove', { ...pt(4, 6) });
+    clickAt(view.element, 4, 6, { detail: 1 });
+    assert.equal(muteClicks, 1);
+    view.element.dispatch('pointerleave');
+    assert.equal(view.isItemHoverVisible(muteItem), false, 'hoverOnly button must hide when pointer leaves after click');
+    // Keyboard focus (without pointer click) still shows the hoverOnly button.
+    view.nodes.get('smute-sub').el.focus();
+    assert.equal(view.isItemHoverVisible(muteItem), true);
+    view.nodes.get('smute-sub').el.blur();
+    assert.equal(view.isItemHoverVisible(muteItem), false);
+
     await Promise.allSettled([view.fontReady, paneEntry.view.fontReady]);
   } finally {
     view?.dispose();
     globalThis.window = saved.window;
     globalThis.document = saved.document;
     globalThis.CSS = saved.CSS;
+    globalThis.Path2D = saved.Path2D;
   }
 });
