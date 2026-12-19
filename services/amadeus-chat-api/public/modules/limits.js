@@ -1,18 +1,18 @@
 import { fitText, textWidth, wrapWords } from '../framemono/grid.js';
 import { PALETTE } from './constants.js';
 import {
-  burnRateColor,
-  calcQuotaBurnRate,
+  calcQuotaBudget,
   formatAgyGroup,
-  formatBurnRate,
   formatBytes,
   formatDateTimeFull,
+  formatQuotaBudget,
   formatResetCompact,
   formatTokensShort,
   parseQuotaWindow,
   quotaBar,
+  quotaBudgetColor,
   quotaColor,
-} from './formatters.js?v=3.0.3';
+} from './formatters.js?v=3.0.4';
 import { actionButton } from './ui-actions.js';
 
 export const GROQ_NODE_ID = 'groq';
@@ -166,7 +166,7 @@ export function buildLimitsModal({ state, draw, loadLimits, nodeMenu, modalClose
   const colGap = compact ? 1 : 2;
   const col1W = compact ? 7 : 8;
   const col3W = 11;
-  const col4W = 4;
+  const col4W = 6;
   const fixedW = rowIndent + col1W + colGap + 5 + colGap + col3W + colGap + col4W;
   const splitQuota = maxBodyW < fixedW + 2;
   const barW = Math.min(12, maxBodyW - (splitQuota ? rowIndent + col1W + colGap + 5 : fixedW));
@@ -177,7 +177,7 @@ export function buildLimitsModal({ state, draw, loadLimits, nodeMenu, modalClose
   const pushColsHeader = () => {
     if (splitQuota) {
       pushTopText('lm-cols-hdr', ' период  остаток', PALETTE.dim);
-      pushTopText('lm-cols-reset', 'сброс       темп', PALETTE.dim);
+      pushTopText('lm-cols-reset', fitText('сброс', col3W, true).padEnd(col3W, ' ') + gapStr + 'бюджет', PALETTE.dim);
       return;
     }
     pushTopRich('lm-cols-hdr', [
@@ -190,7 +190,7 @@ export function buildLimitsModal({ state, draw, loadLimits, nodeMenu, modalClose
           gapStr +
           fitText('сброс', col3W, true).padEnd(col3W, ' ') +
           gapStr +
-          fitText('темп', col4W, true),
+          fitText('бюджет', col4W, true),
         color: PALETTE.dim,
       },
     ]);
@@ -205,9 +205,9 @@ export function buildLimitsModal({ state, draw, loadLimits, nodeMenu, modalClose
     const bar = quotaBar(pct, barW);
     const pctStr = `${String(pct).padStart(3, ' ')}%`;
     const rst = fitText(formatResetCompact(resetAt), col3W, true).padEnd(col3W, ' ');
-    const rate = calcQuotaBurnRate(pct, resetAt, durMs);
-    const rateStr = formatBurnRate(rate);
-    const rateCol = burnRateColor(rate);
+    const budget = calcQuotaBudget(pct, resetAt, durMs);
+    const budgetStr = formatQuotaBudget(budget);
+    const budgetCol = quotaBudgetColor(budget);
     const remaining = [
       { text: indentStr + lbl + gapStr, color: PALETTE.muted },
       { text: bar, color: col },
@@ -215,7 +215,7 @@ export function buildLimitsModal({ state, draw, loadLimits, nodeMenu, modalClose
     ];
     const reset = [
       { text: (splitQuota ? '' : gapStr) + rst + gapStr, color: PALETTE.dim },
-      { text: rateStr, color: rateCol },
+      { text: budgetStr, color: budgetCol },
     ];
     pushTopRich(id, splitQuota ? remaining : [...remaining, ...reset]);
     if (splitQuota) pushTopRich(id + '-reset', reset);

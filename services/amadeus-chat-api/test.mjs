@@ -4326,6 +4326,9 @@ test("limits modal renders unified 4-column table with burn rate", async (t) => 
     calcQuotaBurnRate,
     formatBurnRate,
     burnRateColor,
+    calcQuotaBudget,
+    formatQuotaBudget,
+    quotaBudgetColor,
     formatAgyGroup,
   } = await import("./public/modules/formatters.js");
 
@@ -4374,6 +4377,51 @@ test("limits modal renders unified 4-column table with burn rate", async (t) => 
   assert.equal(formatBurnRate(null), "—");
   assert.equal(formatBurnRate(12.4), "12×");
   assert.equal(formatBurnRate(150), ">99×");
+
+  // Forward-looking quota budget (%/д, %/ч, %/м, %/с)
+  const startStep = calcQuotaBudget(95, now + 7 * DAY - HOUR, 7 * DAY, now);
+  assert.equal(formatQuotaBudget(startStep), "14%/д");
+  assert.equal(quotaBudgetColor(startStep), PALETTE.green);
+
+  const midAmber = calcQuotaBudget(62, now + 5.83 * DAY, 7 * DAY, now);
+  assert.equal(formatQuotaBudget(midAmber), "11%/д");
+  assert.equal(quotaBudgetColor(midAmber), PALETTE.amber);
+
+  const lateTight = calcQuotaBudget(9, now + 2.1 * DAY, 7 * DAY, now);
+  assert.equal(formatQuotaBudget(lateTight), "4.3%/д");
+  assert.equal(quotaBudgetColor(lateTight), PALETTE.negative);
+
+  const lateSurplus = calcQuotaBudget(27, now + 17 * HOUR, 7 * DAY, now);
+  assert.equal(formatQuotaBudget(lateSurplus), "38%/д");
+  assert.equal(quotaBudgetColor(lateSurplus), PALETTE.green);
+
+  const lateCap = calcQuotaBudget(27, now + 2 * HOUR, 7 * DAY, now);
+  assert.equal(formatQuotaBudget(lateCap), ">99%/д");
+  assert.equal(quotaBudgetColor(lateCap), PALETTE.green);
+
+  const fiveHr = calcQuotaBudget(92, now + 3.5 * HOUR, 5 * HOUR, now);
+  assert.equal(formatQuotaBudget(fiveHr), "26%/ч");
+  assert.equal(quotaBudgetColor(fiveHr), PALETTE.green);
+
+  const oneDay = calcQuotaBudget(50, now + 12 * HOUR, DAY, now);
+  assert.equal(formatQuotaBudget(oneDay), "4.2%/ч");
+  assert.equal(quotaBudgetColor(oneDay), PALETTE.green);
+
+  const oneHr = calcQuotaBudget(50, now + 30 * 60_000, HOUR, now);
+  assert.equal(formatQuotaBudget(oneHr), "1.7%/м");
+  assert.equal(quotaBudgetColor(oneHr), PALETTE.green);
+
+  const oneMin = calcQuotaBudget(50, now + 30_000, 60_000, now);
+  assert.equal(formatQuotaBudget(oneMin), "1.7%/с");
+  assert.equal(quotaBudgetColor(oneMin), PALETTE.green);
+
+  const emptyBudget = calcQuotaBudget(0, now + 2 * DAY, 7 * DAY, now);
+  assert.equal(formatQuotaBudget(emptyBudget), "0%/д");
+  assert.equal(quotaBudgetColor(emptyBudget), PALETTE.negative);
+
+  assert.equal(calcQuotaBudget(100, 0, 5 * HOUR, now), null);
+  assert.equal(formatQuotaBudget(null), "—");
+  assert.equal(quotaBudgetColor(null), PALETTE.dim);
 
   const { registerHooks } = await import("node:module");
   const hook = registerHooks({
@@ -4449,7 +4497,7 @@ test("limits modal renders unified 4-column table with burn rate", async (t) => 
     assert.match(hdr, /период/);
     assert.match(hdr, /остаток/);
     assert.match(hdr, /сброс/);
-    assert.match(hdr, /темп/);
+    assert.match(hdr, /бюджет/);
 
     assert.equal(rowText("lm-h-codex"), "codex · prolite");
     assert.equal(rowText("lm-ag-g-0"), "antigravity · gemini");
@@ -4478,7 +4526,8 @@ test("limits modal renders unified 4-column table with burn rate", async (t) => 
       const txt = rowText(id);
       assert.ok(textWidth(txt) <= item.width, `${id} overflows width at cols=${cols}: "${txt}"`);
     }
-    assert.match(rowText("lm-cx-0"), /7д.*58%.*\d\d\.\d\d \d\d:\d\d.*\d+\.\d×/);
+    assert.match(rowText("lm-cx-0"), /7д.*58%.*\d\d\.\d\d \d\d:\d\d.*\d+%\/д/);
+    assert.match(rowText("lm-ag-0-1"), /5ч.*97%.*\d\d\.\d\d \d\d:\d\d.*\d+%\/ч/);
     assert.match(rowText("lm-ag-1-0"), /5ч.*100%.*—.*—/);
     assert.match(rowText("lm-me-tok"), /токены.*919\.46M.*вх 916\.63M · исх 2\.83M/);
     assert.match(rowText("lm-me-cnt"), /диалоги.*270 чат\..*2226 сообщ\./);

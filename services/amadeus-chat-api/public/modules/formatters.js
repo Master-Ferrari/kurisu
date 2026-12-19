@@ -273,6 +273,59 @@ export function burnRateColor(rate) {
   return PALETTE.negative;
 }
 
+export function calcQuotaBudget(remainingPercent, resetAt, durationMs, now = Date.now()) {
+  const dur = Number(durationMs || 0);
+  const rst = Number(resetAt || 0);
+  const rem = Number(remainingPercent);
+  if (!Number.isFinite(dur) || dur <= 0) return null;
+  if (!Number.isFinite(rst) || rst <= now) return null;
+  if (!Number.isFinite(rem)) return null;
+
+  const remPct = Math.max(0, Math.min(100, rem));
+  const remMs = Math.min(dur, rst - now);
+  const timeLeftFraction = remMs / dur;
+  const ratio = (remPct / 100) / timeLeftFraction;
+
+  let unitMs = 1000;
+  let unit = 'с';
+  if (dur > DAY_MS) {
+    unitMs = DAY_MS;
+    unit = 'д';
+  } else if (dur > HOUR_MS) {
+    unitMs = HOUR_MS;
+    unit = 'ч';
+  } else if (dur > MIN_MS) {
+    unitMs = MIN_MS;
+    unit = 'м';
+  }
+
+  const perUnit = remPct / (remMs / unitMs);
+  return { perUnit, unit, ratio, timeLeftFraction };
+}
+
+export function formatQuotaBudget(budget) {
+  if (!budget || !Number.isFinite(Number(budget.perUnit)) || Number(budget.perUnit) < 0 || !budget.unit) {
+    return '—';
+  }
+  const v = Number(budget.perUnit);
+  const u = String(budget.unit);
+  if (v <= 0) return `0%/${u}`;
+  if (v >= 99.5) return `>99%/${u}`;
+  if (v >= 9.95) return `${Math.round(v)}%/${u}`;
+  if (v >= 0.05) return `${v.toFixed(1)}%/${u}`;
+  return `<.1%/${u}`;
+}
+
+export function quotaBudgetColor(budget) {
+  if (!budget || !Number.isFinite(Number(budget.ratio)) || Number(budget.ratio) < 0) {
+    return PALETTE.dim;
+  }
+  const r = Number(budget.ratio);
+  if (r >= 0.85) return PALETTE.green;
+  if (r >= 0.5) return PALETTE.amber;
+  return PALETTE.negative;
+}
+
 export function formatAgyGroup(group) {
   return String(group || '')
     .trim()
