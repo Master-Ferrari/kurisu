@@ -69,11 +69,14 @@ function cellGaps(cw, ch, gapLevel) {
   return { gx, gy };
 }
 
-function drawBoxGlyph(c, g, px, py, cw, ch, color, alpha, gapLevel) {
+function drawBoxGlyph(c, g, px, py, cw, ch, color, alpha, gapLevel, bold = false) {
   const isHeavy = g === '┃' || g === '━';
-  const lw = isHeavy
+  const baseLw = isHeavy
     ? Math.max(2, Math.round(cw / 4.2))
     : Math.max(1, Math.round(cw / 8.5));
+  const lw = bold
+    ? Math.max(baseLw + 1, Math.round(baseLw * 1.65))
+    : baseLw;
   const half = lw % 2 === 1 ? 0.5 : 0;
   const cx = px + Math.floor(cw / 2) + half;
   const cy = py + Math.floor(ch / 2) + half;
@@ -283,40 +286,56 @@ function drawBoxGlyph(c, g, px, py, cw, ch, color, alpha, gapLevel) {
       break;
     }
     case '▸': {
-      const d = Math.max(2.5, Math.min(cw * 0.34, ch * 0.22));
+      const d = Math.max(2.5, Math.min(cw * 0.34, ch * 0.22)) * (bold ? 1.16 : 1);
       c.fillStyle = color;
       c.moveTo(cx - d * 0.72, cy - d * 0.95);
       c.lineTo(cx + d * 0.88, cy);
       c.lineTo(cx - d * 0.72, cy + d * 0.95);
       c.closePath();
       c.fill();
+      if (bold) {
+        c.lineJoin = 'round';
+        c.lineWidth = Math.max(0.75, cw * 0.08);
+        c.stroke();
+      }
       filled = true;
       break;
     }
     case '▾': {
-      const d = Math.max(2.5, Math.min(cw * 0.34, ch * 0.22));
+      const d = Math.max(2.5, Math.min(cw * 0.34, ch * 0.22)) * (bold ? 1.16 : 1);
       c.fillStyle = color;
       c.moveTo(cx - d * 0.95, cy - d * 0.65);
       c.lineTo(cx + d * 0.95, cy - d * 0.65);
       c.lineTo(cx, cy + d * 0.85);
       c.closePath();
       c.fill();
+      if (bold) {
+        c.lineJoin = 'round';
+        c.lineWidth = Math.max(0.75, cw * 0.08);
+        c.stroke();
+      }
       filled = true;
       break;
     }
     case '▴': {
-      const d = Math.max(2.5, Math.min(cw * 0.34, ch * 0.22));
+      const d = Math.max(2.5, Math.min(cw * 0.34, ch * 0.22)) * (bold ? 1.16 : 1);
       c.fillStyle = color;
       c.moveTo(cx - d * 0.95, cy + d * 0.65);
       c.lineTo(cx + d * 0.95, cy + d * 0.65);
       c.lineTo(cx, cy - d * 0.85);
       c.closePath();
       c.fill();
+      if (bold) {
+        c.lineJoin = 'round';
+        c.lineWidth = Math.max(0.75, cw * 0.08);
+        c.stroke();
+      }
       filled = true;
       break;
     }
     case '■': {
-      const side = Math.max(4, Math.min(cw - 3, Math.round(ch * 0.34)));
+      const baseSide = Math.max(4, Math.min(cw - 3, Math.round(ch * 0.34)));
+      const side = bold ? Math.min(cw - 1, baseSide + Math.max(1, Math.round(cw * 0.14))) : baseSide;
       c.fillStyle = color;
       c.fillRect(Math.round(cx - side / 2), Math.round(cy - side / 2), side, side);
       filled = true;
@@ -392,12 +411,14 @@ function drawBoxGlyph(c, g, px, py, cw, ch, color, alpha, gapLevel) {
 
       // Keyhole: crisp vertical slot centered inside body
       const innerH = bh - lw;
+      const keyLw = bold && innerH < 4 ? Math.max(1, lw - 0.5) : lw;
       const kcx = px + cw * 0.5;
       const kcy = by + bh * 0.5;
       if (innerH >= 4) {
         const kh = Math.max(1.5, innerH * 0.4);
         const kx = lw === 1 && (cw & 1) === 1 ? px + Math.round(cw * 0.5 - half) + half : kcx;
         c.lineCap = 'round';
+        c.lineWidth = keyLw;
         c.beginPath();
         c.moveTo(kx, kcy - kh * 0.5);
         c.lineTo(kx, kcy + kh * 0.5);
@@ -406,7 +427,7 @@ function drawBoxGlyph(c, g, px, py, cw, ch, color, alpha, gapLevel) {
         const kx = px + Math.round(cw * 0.5 - half) + half;
         const ky = Math.round(kcy - half) + half;
         c.fillStyle = color;
-        c.fillRect(kx - lw * 0.5, ky - lw * 0.5, lw, lw);
+        c.fillRect(kx - keyLw * 0.5, ky - keyLw * 0.5, keyLw, keyLw);
       }
       filled = true;
       break;
@@ -425,20 +446,23 @@ const starPoints = Array.from({ length: 10 }, (_, i) => {
   return [radius * Math.cos(angle), radius * Math.sin(angle)];
 });
 
-function drawStatusGlyph(c, glyph, px, py, cw, ch, color) {
+function drawStatusGlyph(c, glyph, px, py, cw, ch, color, bold = false) {
   const cx = px + cw / 2;
   const cy = py + ch / 2;
   const size = Math.min(cw, ch);
   const dot = glyph === '○' || glyph === '●' || glyph === '○̸';
   const smallDot = glyph === '◦' || glyph === '∙';
-  const lineWidth = Math.max(0.75, size * 0.085);
+  const lineWidth = bold
+    ? Math.max(1.5, size * 0.155)
+    : Math.max(0.75, size * 0.085);
   c.fillStyle = color;
   c.strokeStyle = color;
   c.lineWidth = lineWidth;
   c.lineJoin = 'round';
   c.beginPath();
   if (dot || smallDot) {
-    c.arc(cx, cy, size * (smallDot ? 0.20 : 0.33), 0, Math.PI * 2);
+    const rFrac = smallDot ? (bold ? 0.23 : 0.20) : (bold ? 0.35 : 0.33);
+    c.arc(cx, cy, size * rFrac, 0, Math.PI * 2);
   } else {
     // The two side tips are 18 degrees above the horizontal.
     const radius = Math.min((cw - lineWidth) / (2 * Math.cos(Math.PI / 10)), (ch - lineWidth) / 2);
@@ -454,7 +478,7 @@ function drawStatusGlyph(c, glyph, px, py, cw, ch, color) {
     // Below the slash the outline continues into it, even on a transparent canvas.
     const mask = new Path2D();
     mask.rect(px, py, cw, ch);
-    const slashWidth = 1.3 * lineWidth;
+    const slashWidth = (bold ? 1.15 : 1.3) * lineWidth;
     const cut = (lineWidth + slashWidth / 2) * Math.SQRT2;
     mask.moveTo(cx - size, cy + size);
     mask.lineTo(cx + size, cy - size);
@@ -475,13 +499,14 @@ function drawStatusGlyph(c, glyph, px, py, cw, ch, color) {
   c.stroke();
 }
 
-function drawBrailleGlyph(c, cp, px, py, cw, ch, color, alpha) {
+function drawBrailleGlyph(c, cp, px, py, cw, ch, color, alpha, bold = false) {
   const mask = cp - 0x2800;
   if (!mask) return;
   const rows = mask & 0xc0 ? 4 : 3;
-  const r = Math.max(0.85, Math.min(cw * 0.145, ch * 0.088));
-  const stepX = Math.max(r * 2.5, cw * 0.42);
-  const stepY = Math.max(r * 2.5, rows === 4 ? ch * 0.19 : ch * 0.22);
+  const baseR = Math.max(0.85, Math.min(cw * 0.145, ch * 0.088));
+  const stepX = Math.max(baseR * 2.5, cw * 0.42);
+  const stepY = Math.max(baseR * 2.5, rows === 4 ? ch * 0.19 : ch * 0.22);
+  const r = bold ? Math.min(baseR * 1.28, stepX * 0.43, stepY * 0.43) : baseR;
   const x0 = px + cw * 0.5 - stepX * 0.5;
   const y0 = py + ch * 0.5 - stepY * ((rows - 1) * 0.5);
   c.globalAlpha = alpha;
@@ -4363,14 +4388,15 @@ export class FrameMono {
           continue;
         }
 
+        const isBoldGlyph = Boolean(cell.bold || cell.embolden);
         if (BOX_GLYPHS.has(g)) {
-          drawBoxGlyph(c, g, px, py, cw, ch, color, alpha, this.boxGap);
+          drawBoxGlyph(c, g, px, py, cw, ch, color, alpha, this.boxGap, isBoldGlyph);
           curAlpha = alpha;
           continue;
         }
         const gCode = g.length === 1 ? g.charCodeAt(0) : 0;
         if (gCode >= 0x2800 && gCode <= 0x28ff) {
-          drawBrailleGlyph(c, gCode, px, py, cw, ch, color, alpha);
+          drawBrailleGlyph(c, gCode, px, py, cw, ch, color, alpha, isBoldGlyph);
           curAlpha = alpha;
           curFill = color;
           continue;
@@ -4412,7 +4438,7 @@ export class FrameMono {
           }
           drawShadeRun(c, (first - startCol) * cw, py, x - first + 1, cw, ch, color, this.boxGap);
         } else if (STATUS_GLYPHS.has(g)) {
-          drawStatusGlyph(c, g, px, py, cw, ch, color);
+          drawStatusGlyph(c, g, px, py, cw, ch, color, isBoldGlyph);
         } else if (!isNativeGlyph) {
           const cx = px + cell.width * 0.5 * cw;
           c.fillText(g, cx, midY);

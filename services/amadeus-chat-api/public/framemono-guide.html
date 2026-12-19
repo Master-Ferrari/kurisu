@@ -218,7 +218,7 @@ if (close) items.push(close)
     rule: 'рамка и значок используют центр, ширину и высоту ячейки. у × две равные диагонали. у угла два отрезка соединены дугой. цвет задаёт окружение. не подгоняйте знак пробелами или сдвигом отдельной кнопки.',
     detail: 'для нового рисунка проверьте ширину в одну ячейку, добавьте знак в набор и его геометрию в общий обработчик. сравните два шрифта, разные масштабы и нажатие. действие хранит знак, рендерер отвечает за линии.',
     source: 'framemono/index.js · BOX_GLYPHS, drawBoxGlyph, drawStatusGlyph',
-    actual: 'в Amadeus линии и знаки − □ ❐ × ↻ ⌕ ‖ ▸ ▾ ▴ ■ 🔒 🔓 рисует drawBoxGlyph. звёзды и кружки идут через drawStatusGlyph. все они занимают одну ячейку и не зависят от шрифта.',
+    actual: 'в Amadeus линии и знаки − □ ❐ × ↻ ⌕ ‖ ▸ ▾ ▴ ■ 🔒 🔓 рисует drawBoxGlyph. звёзды и кружки идут через drawStatusGlyph. все они занимают одну ячейку, не зависят от шрифта и получают утолщённое bold-начертание при нажатии кнопки или жирном тексте.',
     code: `// drawBoxGlyph · центр ячейки cx, cy
 const d = Math.max(2.5, Math.min(cw * 0.34, ch * 0.22))
 c.moveTo(cx - d, cy - d)
@@ -315,7 +315,7 @@ const state = {
   awake:false, count:1, pinned:false,
   files: false, modal: false, deleted: false, short: false, few: false,
   draft: '', model: 'быстрая', tick: 0,
-  compact:false, open:true, more:false, search:false, query:'',
+  compact:false, open:true, more:false, search:false, query:'', boldIcons:false,
   action: '', code: false, codeRatio:null, theme:0, font:MONO_FONTS.findIndex(f=>f.id==='jetbrains-mono'), gap:2
 };
 let p, view, chapter, W, H, items, serial;
@@ -681,14 +681,18 @@ function demo(id,x,y,w) {
       (names.length?names:['нет совпадений']).forEach((name,i)=>add(text(x+2,first+i,name)));
       return 11;
     }
-    case 'icons':
+    case 'icons': {
+      const b = state.boldIcons ? { bold: true } : {};
+      const lbl = state.boldIcons ? 'обычный' : 'жирный';
       add(box('symbols',x,y,w,8,'геометрия',{dividers:[4]}),
-          text(x+2,y+1,'− □ ❐ ×     окно'),
-          text(x+2,y+2,'╭ ┬ ┼ ╯     границы'),
-          text(x+2,y+3,'☆ ★ ○ ●     статусы'),
-          text(x+2,y+5,'↻ ⌕ ‖ ▸ ▾ ■ действия'),
-          text(x+2,y+6,'🔒 🔓         замок'));
+          button('icons-bold',x+w-textWidth(lbl)-4,y,lbl,flip('boldIcons'),{color:p.muted,bg:p.background}),
+          text(x+2,y+1,'− □ ❐ ×     окно',p.foreground,b),
+          text(x+2,y+2,'╭ ┬ ┼ ╯     границы',p.foreground,b),
+          text(x+2,y+3,'☆ ★ ○ ●     статусы',p.foreground,b),
+          text(x+2,y+5,'↻ ⌕ ‖ ▸ ▾ ■ действия',p.foreground,b),
+          text(x+2,y+6,'🔒 🔓         замок',p.foreground,b));
       return 8;
+    }
     case 'braille': {
       const show = !motion.matches;
       add(box('status',x,y,w,5,'процессы',{dividers:[2]}),
