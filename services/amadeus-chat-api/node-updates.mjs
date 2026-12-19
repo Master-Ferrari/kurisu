@@ -5,10 +5,18 @@ const blocking = new Set(["draining", "switching", "offline"]);
 export function createNodeUpdates(routes, sleep = delay) {
   const jobs = new Map();
   let pool;
+  let onChange;
   let timer;
   let closed = false;
   const blocked = id => blocking.has(jobs.get(id)?.phase);
   const busy = id => pool?.busy(id) || 0;
+  function setPhase(id, job, phase) {
+    if (job.phase === phase) return;
+    job.phase = phase;
+    if (!closed) {
+      try { onChange?.(id, phase); } catch {}
+    }
+  }
   function status(id) {
     const link = routes.get(id)?.link;
     const job = jobs.get(id);
@@ -22,11 +30,11 @@ export function createNodeUpdates(routes, sleep = delay) {
       const target = await link.call("update", { action: "check" });
       if (!Number.isSafeInteger(target) || target < 0) throw Error("invalid node response");
       if (!target || target === link.version) {
-        job.phase = "current";
+        setPhase(id, job, "current");
         return;
       }
       job.target = target;
-      job.phase = "draining";
+      setPhase(id, job, "draining");
       while (current()) {
         if (job.force || !busy(id)) {
           const result = await link.call("update", { action: "apply", target, force: job.force });
@@ -35,23 +43,23 @@ export function createNodeUpdates(routes, sleep = delay) {
         }
         await sleep(250);
       }
-      job.phase = "switching";
+      setPhase(id, job, "switching");
       const deadline = Date.now() + 150000;
       while (!closed && routes.has(id)) {
         const next = routes.get(id).link;
         if (next && next !== link) {
-          job.phase = next.version === target ? "updated" : "rolled-back";
+          setPhase(id, job, next.version === target ? "updated" : "rolled-back");
           return;
         }
         if (Date.now() > deadline) {
           if (next) throw Error("node did not restart");
-          job.phase = "offline";
+          setPhase(id, job, "offline");
         }
         await sleep(500);
       }
     } catch (err) {
-      job.phase = "failed";
       job.error = String(err.message).slice(0, 200);
+      setPhase(id, job, "failed");
     } finally {
       job.running = false;
       if (!closed) pool?.dispatch();
@@ -84,7 +92,7 @@ export function createNodeUpdates(routes, sleep = delay) {
       }
     } catch (err) { console.warn("node release check", err.message); }
   }
-  return { blocked, request, status, bind(p) { pool = p; },
+  return { blocked, request, status, bind(p, onPhaseChange = null) { pool = p; onChange = typeof onPhaseChange === "function" ? onPhaseChange : null; },
     monitor() { timer = setInterval(poll, 300000); timer.unref(); },
     close() { closed = true; clearInterval(timer); },
   };

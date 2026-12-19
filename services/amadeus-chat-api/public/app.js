@@ -96,8 +96,8 @@ import {
   removeConsoleFavorite,
 } from './modules/console-favorites.js';
 import { parseChatRefUri, setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.10';
-import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.26';
-import { removeDeferredItem, takeNextDeferredWave, toggleDeferredItemMode } from './modules/deferred-queue.js?v=1.0.1';
+import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.27';
+import { removeDeferredItem, takeNextDeferredWave, toggleDeferredItemMode } from './modules/deferred-queue.js?v=1.0.2';
 import { copyMediaToClipboard, isVideoMedia } from './modules/media-clipboard.js?v=1.0.0';
 import { createSpeechPlayer } from './modules/speech.js';
 import { createAudioHistogram, createDatamoshRadio } from './modules/radio.js?v=1.0.4';
@@ -9146,7 +9146,7 @@ async function changeWaitingTurn(sessionKey, id, action) {
       method: 'POST', body: JSON.stringify({ sessionKey, id, action: action === 'restore' ? 'cancel' : action }),
     });
     if (action === 'restore') returnToComposer(sessionKey, item, pane);
-    if (action === 'send') showNotice('отправится, когда освободится agy');
+    if (action === 'send') showNotice('сообщение возвращено в очередь');
   } catch (err) {
     showNotice(err.message);
   } finally {

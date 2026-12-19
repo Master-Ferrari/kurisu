@@ -2,15 +2,83 @@ export const QUEUE_STATUS_WAIT = 'отправится позже · агент 
 export const QUEUE_STATUS_TOGETHER = 'отправится вместе';
 export const QUEUE_STATUS_MORE_LATER = 'отправится ещё позже';
 
+export const QUEUE_REASON_LABELS = Object.freeze({
+  chat_busy: QUEUE_STATUS_WAIT,
+  compacting: 'отправится позже · сжатие контекста',
+  concurrency_limit: 'отправится позже · лимит активных чатов',
+  server_restarting: 'отправится позже · перезагрузка сервера',
+  node_updating: 'отправится позже · обновление ноды',
+  node_offline: 'отправится позже · нода недоступна',
+  starting: 'запуск…',
+  queued_behind: QUEUE_STATUS_MORE_LATER,
+});
+
+export function formatQueueStatus(reason) {
+  return QUEUE_REASON_LABELS[String(reason || '')] || QUEUE_STATUS_WAIT;
+}
+
+/**
+ * Annotates server-side queued turns with display statuses based on their wait reason.
+ * Failed items keep their error string; live items show the active wait reason on the
+ * first pending turn and wave-like ordering on subsequent turns in the same chat.
+ */
+export function describeServerQueue(items) {
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length) return [];
+
+  const totalLive = list.filter((item) => !item?.error).length;
+  let liveIdx = 0;
+
+  return list.map((item, index) => {
+    if (item?.error) {
+      return {
+        item,
+        index,
+        wave: 0,
+        totalWaves: totalLive,
+        isWaveStart: true,
+        separate: false,
+        canToggleSeparate: false,
+        statusLabel: String(item.error),
+      };
+    }
+
+    const wave = liveIdx + 1;
+    let statusLabel;
+    if (liveIdx === 0) {
+      statusLabel = formatQueueStatus(item?.reason);
+    } else if (item?.reason && item.reason !== 'queued_behind' && QUEUE_REASON_LABELS[item.reason]) {
+      statusLabel = QUEUE_REASON_LABELS[item.reason];
+    } else if (totalLive >= 3) {
+      statusLabel = `${QUEUE_STATUS_MORE_LATER} · ${wave}`;
+    } else {
+      statusLabel = QUEUE_STATUS_MORE_LATER;
+    }
+    liveIdx += 1;
+
+    return {
+      item,
+      index,
+      wave,
+      totalWaves: totalLive,
+      isWaveStart: true,
+      separate: false,
+      canToggleSeparate: false,
+      statusLabel,
+    };
+  });
+}
+
 /**
  * Annotates client-side deferred queue items with their wave number and display status.
  * Wave 1 always starts at index 0. Any subsequent item with `separate: true` begins a new wave;
  * items with `!separate` are merged into the preceding wave when flushed.
  */
-export function describeDeferredQueue(items) {
+export function describeDeferredQueue(items, opts = null) {
   const list = Array.isArray(items) ? items : [];
   if (!list.length) return [];
 
+  const firstStatus = opts?.reason ? formatQueueStatus(opts.reason) : QUEUE_STATUS_WAIT;
   let wave = 1;
   const meta = list.map((item, index) => {
     const isWaveStart = index === 0 || Boolean(item?.separate);
@@ -29,7 +97,7 @@ export function describeDeferredQueue(items) {
   return meta.map((entry) => {
     let statusLabel;
     if (entry.index === 0) {
-      statusLabel = QUEUE_STATUS_WAIT;
+      statusLabel = firstStatus;
     } else if (!entry.isWaveStart) {
       statusLabel = QUEUE_STATUS_TOGETHER;
     } else if (totalWaves >= 3) {

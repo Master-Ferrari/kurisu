@@ -29,9 +29,10 @@ for (const force of [false, true]) test("node update drains only its own pool, f
     route.link = { version: 2 };
     return "switching";
   } } };
+  const phases = [];
   const updates = createNodeUpdates(new Map([["nd2", route]]), () => setImmediate());
   const pool = createTurnPool(session => !updates.blocked(session.nodeId));
-  updates.bind(pool);
+  updates.bind(pool, (id, phase) => phases.push(`${id}:${phase}`));
   const release1 = pool.claim({ key: "1", nodeId: "nd2" });
   const release2 = pool.claim({ key: "2", nodeId: "nd2" });
   updates.request("nd2");
@@ -50,5 +51,6 @@ for (const force of [false, true]) test("node update drains only its own pool, f
   assert.equal(calls[1].force, force);
   assert.equal(updates.status("nd2").phase, "updated");
   assert.equal(resumed, true);
+  assert.deepEqual(phases, ["nd2:draining", "nd2:switching", "nd2:updated"]);
   updates.close();
 });

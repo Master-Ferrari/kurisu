@@ -13,6 +13,12 @@ export function createNodeRegistry({ codexEngine, agyEngine, adminService, confi
   const updates = createNodeUpdates(routes);
   const peers = new Map();
   const sockets = new Set();
+  const linkListeners = new Set();
+  const notifyLinkChange = (id) => {
+    for (const fn of linkListeners) {
+      try { fn(id); } catch {}
+    }
+  };
   let listener;
   if (config) {
     for (const entry of config.nodes) {
@@ -49,6 +55,7 @@ export function createNodeRegistry({ codexEngine, agyEngine, adminService, confi
           shared: args.shared === true, legacy: args.shared === undefined,
           flexibleAgy: args.flexibleAgy === true,
           capacity: Math.max(1, Number(args.capacity) || 1) };
+        notifyLinkChange(route.id);
         return true;
       }
       if (method === "tool" && route.link?.grants === grants) return forwardTool(grants, args);
@@ -57,7 +64,10 @@ export function createNodeRegistry({ codexEngine, agyEngine, adminService, confi
       sockets.delete(socket);
       if (route.socket === socket) route.socket = null;
       grants.clear();
-      if (route.link?.grants === grants) route.link = null;
+      if (route.link?.grants === grants) {
+        route.link = null;
+        notifyLinkChange(route.id);
+      }
     });
   }
   const access = db && createNodeAccess({ db, routes, adminService, baseOwner });
@@ -113,7 +123,12 @@ export function createNodeRegistry({ codexEngine, agyEngine, adminService, confi
     return null;
   }
   return {
-    listener, lookup, resolve, enrollment, access, updates, listOnlineRoutes, engineForLimits,
+    listener, lookup, inspect, resolve, enrollment, access, updates, listOnlineRoutes, engineForLimits,
+    onLinkChange(fn) {
+      if (typeof fn !== "function") return () => {};
+      linkListeners.add(fn);
+      return () => linkListeners.delete(fn);
+    },
     agyCeiling(id) {
       const engine = id === "nd1" ? agyEngine : routes.get(id)?.link;
       if (engine?.flexibleAgy) return Infinity;

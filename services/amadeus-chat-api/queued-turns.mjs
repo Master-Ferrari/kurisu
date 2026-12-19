@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 
 // Pending messages are separate from searchable chat history. Each ticket owns
 // one place in the engine FIFO and can only be reassigned within its own chat.
-export function createQueuedTurns({ db, reserve, start, describe, notify, onActivity = null, onIdle = null, onCancel = null }) {
+export function createQueuedTurns({ db, reserve, start, describe, describeReason = null, notify, onActivity = null, onIdle = null, onCancel = null }) {
   const sql = db.rawDb;
   const waiting = new Map();
   const insert = sql.prepare("INSERT INTO queued_turns(id, session_key, payload, created_at) VALUES (?, ?, ?, ?)");
@@ -43,7 +43,38 @@ export function createQueuedTurns({ db, reserve, start, describe, notify, onActi
   }
 
   function list(key, owner) {
-    return records(key, owner).map(r => ({ ...r.item, error: r.error }));
+    let visibleIdx = 0;
+    let pendingIdx = 0;
+    return records(key, owner).map(r => {
+      let reason = "";
+      if (!r.error) {
+        const isHidden = Boolean(r.item?.isWaitWakeup);
+        if (typeof describeReason === "function") {
+          reason = String(
+            describeReason(r.request, {
+              index: isHidden ? pendingIdx : visibleIdx,
+              rawIndex: pendingIdx,
+              item: r.item,
+              hasTicket: Boolean(r.ticket),
+            }) || ""
+          );
+        }
+        pendingIdx += 1;
+        if (!isHidden) visibleIdx += 1;
+      }
+      return { ...r.item, error: r.error, ...(reason ? { reason } : {}) };
+    });
+  }
+
+  function notifyAll(filter = null) {
+    const seen = new Set();
+    for (const r of waiting.values()) {
+      if (typeof filter === "function" && !filter(r.request, r.item)) continue;
+      const key = `${r.request.owner}\0${r.request.sessionKey}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      try { notify(r.request); } catch {}
+    }
   }
 
   function getPending(key, owner) {
@@ -233,6 +264,7 @@ export function createQueuedTurns({ db, reserve, start, describe, notify, onActi
     resume,
     pause,
     unpause,
+    notifyAll,
     isPaused: () => paused,
     count: () => waiting.size,
     pendingCount,

@@ -62,5 +62,8 @@ export function createTurnPool(available) {
   }
 
   function busy(id) { return [...running.values()].filter(session => session.nodeId === id).length; }
-  return { claim, reserve, dispatch, busy };
+  function isRunning(key) { return running.has(key); }
+  function isPending(key) { return pending.some(job => job.session.key === key); }
+  function canClaim(session) { return !running.has(session.key) && Boolean(available(session, running.values())); }
+  return { claim, reserve, dispatch, busy, isRunning, isPending, canClaim };
 }

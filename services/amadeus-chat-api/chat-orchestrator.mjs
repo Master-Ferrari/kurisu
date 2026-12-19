@@ -142,9 +142,11 @@ export function createChatOrchestrator(opts) {
     if (draining) {
       queuedTurns.pause();
       chatWaits.pause();
+      queuedTurns.notifyAll();
     } else {
       queuedTurns.unpause();
       chatWaits.unpause();
+      queuedTurns.notifyAll();
     }
     return draining;
   }
@@ -552,12 +554,36 @@ export function createChatOrchestrator(opts) {
   }
   const pool = createTurnPool(available);
   opts.nodes?.access?.onLimitChange(pool.dispatch);
-  opts.nodes?.updates?.bind(pool);
+
+  function describeQueueReason(req, { index = 0 } = {}) {
+    if (index > 0) return "queued_behind";
+    if (draining || queuedTurns.isPaused()) return "server_restarting";
+    const session = db.getSession(req.sessionKey, req.owner);
+    if (!session) return "chat_busy";
+    if (opts.nodes?.updates?.blocked(session.nodeId)) {
+      const phase = opts.nodes.updates.status?.(session.nodeId)?.phase;
+      return phase === "offline" ? "node_offline" : "node_updating";
+    }
+    if (session.nodeId && session.nodeId !== "nd1" && opts.nodes?.inspect) {
+      const node = opts.nodes.inspect(String(req.owner), session.nodeId);
+      if (node && !node.online) return "node_offline";
+    }
+    const live = activeRuns.get(session.key);
+    if (live) {
+      return live.status === "сжатие контекста…" ? "compacting" : "chat_busy";
+    }
+    if (pool.isPending(session.key)) {
+      return pool.isRunning(session.key) ? "chat_busy" : "concurrency_limit";
+    }
+    if (pool.isRunning(session.key)) return "starting";
+    return pool.canClaim(session) ? "starting" : "concurrency_limit";
+  }
 
   const queuedTurns = createQueuedTurns({
     db,
     start: beginTurn,
     describe: describeQueued,
+    describeReason: describeQueueReason,
     async reserve(req, controller, start) {
       const session = db.getSession(req.sessionKey, req.owner);
       if (!session) throw new Error("сессия не найдена");
@@ -578,6 +604,15 @@ export function createChatOrchestrator(opts) {
       });
     },
   });
+
+  function notifyNodeQueued(nodeId) {
+    queuedTurns.notifyAll((req) => {
+      const session = db.getSession(req.sessionKey, req.owner);
+      return Boolean(session && session.nodeId === nodeId);
+    });
+  }
+  opts.nodes?.updates?.bind(pool, notifyNodeQueued);
+  opts.nodes?.onLinkChange?.(notifyNodeQueued);
 
   const chatWaits = createChatWaits({
     db,

@@ -231,6 +231,11 @@ test("safe-restart fast mode drains active runs, persists new turns to SQLite, t
     assert.equal(sendQueued.data.queued, true);
     assert.equal(codex1.started.length, 1, "must not start new turn while draining");
 
+    const histQueued = await apiCall(port1, "GET", `/app/api/sessions/history?key=${encodeURIComponent(codexKey2)}`);
+    assert.equal(histQueued.status, 200);
+    assert.equal(histQueued.data.queued.length, 1);
+    assert.equal(histQueued.data.queued[0].reason, "server_restarting");
+
     // Duplicate retry of queued message with same clientMessageId -> deduplicated
     const sendQueuedDup = await apiCall(port1, "POST", "/app/api/sessions/send", {
       body: { sessionKey: codexKey2, message: "after restart task", clientMessageId: "cm_queued_0002" },
