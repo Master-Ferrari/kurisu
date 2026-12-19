@@ -882,7 +882,7 @@ export function buildPromptTagValues({
 
 export function formatPromptText({
   text = "", attachmentPaths = [], threadId, session, workspaceEnv, showSteps = false,
-  previousPromptContext, onPromptContext, promptTemplates = null,
+  previousPromptContext, onPromptContext, promptTemplates = null, engine = null,
 }) {
   const previous = previousPromptContext?.threadId === threadId ? previousPromptContext : null;
   const isStep = Boolean(previous);
@@ -902,5 +902,5 @@ export function formatPromptText({
   const messageText = text && String(text).trim()
     ? String(text).trim()
     : (Array.isArray(attachmentPaths) && attachmentPaths.length > 0 ? "Посмотри прикреплённые файлы." : "");
-  return renderPromptTemplate(activeTemplate, tagValues, { messageText });
+  return renderPromptTemplate(activeTemplate, tagValues, { messageText, engine: engine || session?.engine || "codex" });
 }

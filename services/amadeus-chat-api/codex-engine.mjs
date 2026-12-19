@@ -1096,7 +1096,7 @@ export function createCodexEngine({
       previousPromptContext,
       onPromptContext,
       promptTemplates,
-      showSteps: Boolean(workspaceEnv.mcpAmadeus),
+      showSteps: Boolean(workspaceEnv.mcpAmadeus), engine: "codex",
       attachmentPaths: otherAttachments,
     });
 

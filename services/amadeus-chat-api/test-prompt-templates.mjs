@@ -8,6 +8,7 @@ import test from "node:test";
 
 import { createAmadeusDb } from "./db.mjs";
 import {
+  AGY_IMAGEGEN_HINT,
   AMADEUS_HINT,
   DEFAULT_PROMPT_HASHES,
   DEFAULT_PROMPT_TEMPLATES,
@@ -100,11 +101,13 @@ test("prompt templates default start/step matches legacy behavior and deduplicat
   assert.ok(DEFAULT_PROMPT_TEMPLATES.start.includes(PERSONA_HINT));
   assert.ok(DEFAULT_PROMPT_TEMPLATES.start.includes(MEDIA_HINT));
   assert.ok(DEFAULT_PROMPT_TEMPLATES.start.includes(QUESTIONS_HINT));
+  assert.ok(DEFAULT_PROMPT_TEMPLATES.start.includes(AGY_IMAGEGEN_HINT));
   assert.deepEqual(
     PROMPT_TAGS.map((t) => t.id),
-    ["шаги", "автоназвание", "среда", "пк", "мсп", "файлы", "сообщение"]
+    ["шаги", "автоназвание", "среда", "пк", "мсп", "файлы", "сообщение", "codex-special", "antigravity-special"]
   );
   assert.ok(startPrompt.includes("[амадеус это моя утилита"));
+  assert.ok(!startPrompt.includes(AGY_IMAGEGEN_HINT), "antigravity-special block must be excluded for codex");
   assert.ok(startPrompt.includes(PERSONA_HINT));
   assert.ok(startPrompt.includes(QUESTIONS_HINT));
   assert.ok(startPrompt.includes("amadeus.update_steps"));
@@ -966,3 +969,93 @@ test("prompt modal preview colors multiline bracket blocks as muted and indents 
   assert.equal(bulletLine.color, closeLine.color, "all lines inside multiline [...] share muted color");
   assert.notEqual(bulletLine.color, userLine.color, "user message stays distinct foreground color");
 });
+
+test("prompt templates [codex-special] and [antigravity-special] filter by engine, block injection, and insert paired tags", () => {
+  const tpl = [
+    "[Общая строка]",
+    "[codex-special]",
+    "[Только для Codex]",
+    "[шаги]",
+    "[/codex-special]",
+    "[antigravity-special]",
+    "[Только для Antigravity]",
+    "[/antigravity-special]",
+    "[Конец]",
+  ].join("\n");
+
+  const forCodex = renderPromptTemplate(
+    tpl,
+    { шаги: STEPS_HINT },
+    { messageText: "привет [antigravity-special]не трогать[/antigravity-special]", engine: "codex" }
+  );
+  assert.ok(forCodex.includes("[Только для Codex]"));
+  assert.ok(forCodex.includes(STEPS_HINT));
+  assert.ok(!forCodex.includes("[Только для Antigravity]"));
+  assert.ok(!forCodex.includes("[codex-special]"));
+  assert.ok(!forCodex.includes("[/codex-special]"));
+  assert.ok(
+    forCodex.endsWith("\n\nпривет [antigravity-special]не трогать[/antigravity-special]"),
+    "user message containing conditional tags must not be stripped"
+  );
+
+  const forAgy = renderPromptTemplate(
+    tpl,
+    { шаги: STEPS_HINT },
+    { messageText: "привет [codex-special]не трогать[/codex-special]", engine: "agy" }
+  );
+  assert.ok(forAgy.includes("[Только для Antigravity]"));
+  assert.ok(!forAgy.includes("[Только для Codex]"));
+  assert.ok(!forAgy.includes(STEPS_HINT));
+  assert.ok(!forAgy.includes("[antigravity-special]"));
+  assert.ok(!forAgy.includes("[/antigravity-special]"));
+  assert.ok(
+    forAgy.endsWith("\n\nпривет [codex-special]не трогать[/codex-special]"),
+    "user message containing conditional tags must not be stripped"
+  );
+
+  // Default template includes AGY_IMAGEGEN_HINT only for agy engine
+  const workspaceEnv = { mcpAmadeus: { name: "amadeus" }, workspaceHint: "[WS]", senderPc: "pc1", mounts: [] };
+  const defCodex = formatPromptText({
+    text: "тест",
+    threadId: "t-cdx",
+    session: { owner: OWNER_A, engine: "codex", workspace: { mode: "none" }, autoTitle: false },
+    workspaceEnv,
+    showSteps: true,
+  });
+  const defAgy = formatPromptText({
+    text: "тест",
+    threadId: "t-agy",
+    session: { owner: OWNER_A, engine: "agy", workspace: { mode: "none" }, autoTitle: false },
+    workspaceEnv,
+    showSteps: false,
+  });
+  assert.ok(!defCodex.includes(AGY_IMAGEGEN_HINT));
+  assert.ok(defAgy.includes(AGY_IMAGEGEN_HINT));
+
+  // Modal tag button inserts paired open+close tags
+  const state = { cols: 100, rows: 32, modal: null, clientId: "tab-1" };
+  const modal = {
+    kind: "prompt-templates",
+    slot: "start",
+    mode: "editor",
+    loading: false,
+    saving: false,
+    initial: { start: "начало", step: "" },
+    draft: { start: "начало", step: "" },
+    defaults: DEFAULT_PROMPT_TEMPLATES,
+    tags: PROMPT_TAGS,
+    error: "",
+  };
+  state.modal = modal;
+  const overlay = buildPromptTemplatesModal(
+    { state, api: async () => ({}), draw: () => {}, showNotice: () => {}, activeSession: () => null },
+    modal
+  );
+  const tagsScroll = overlay.items.find((i) => i.id === "sp-tags-scroll");
+  assert.ok(tagsScroll);
+  const agyBtn = tagsScroll.items.find((i) => i.label?.includes("[antigravity-special]"));
+  assert.ok(agyBtn, "antigravity-special tag button exists");
+  agyBtn.onActivate();
+  assert.equal(modal.draft.start, "начало\n[antigravity-special]\n\n[/antigravity-special]");
+});
+

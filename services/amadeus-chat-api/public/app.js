@@ -114,7 +114,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.85';
+import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.86';
 import {
   OFFICIAL_CLIENT_VERSION,
   WEB_VERSION,
@@ -2240,18 +2240,21 @@ function buildTitlebarItems() {
   const native = getNative();
   const isDesktop = Boolean(native);
   const isMac = isDesktop && state.platform === 'darwin';
-  const showUpdate = isDesktopOutdated(state, isDesktop);
-  const showBrand = !isSplash || showUpdate;
-  const updateLabel = '[обновить]';
+  const desktopOutdated = isDesktopOutdated(state, isDesktop);
+  const webOutdated = isWebUiOutdated(state, WEB_VERSION);
+  const hasOfficialUpdate = desktopOutdated || webOutdated;
+  const hasAnyClientUpd = hasOfficialUpdate || Boolean(clientsStore?.hasAnyClientUpdate?.());
+  const showBrand = !isSplash || hasOfficialUpdate;
+  const updateFullText = '[↑ обновить]';
+  const updateShortText = '[↑]';
   const version = displayClientVersion(isDesktop);
-  const versionBtnText = version ? '[v' + version + ']' : '';
-  const hasAnyClientUpd = Boolean(clientsStore?.hasAnyClientUpdate?.()) || isWebUiOutdated(state, WEB_VERSION);
+  const defaultBadgeText = hasOfficialUpdate ? updateFullText : (version ? '[v' + version + ']' : '');
   const brandPrefix = 'Amadeus · ';
-  const brand = versionBtnText ? brandPrefix + versionBtnText : 'Amadeus';
+  const brand = defaultBadgeText ? brandPrefix + defaultBadgeText : 'Amadeus';
   const brandW = textWidth(brand);
   const panesLabel = editingLayout ? 'отмена' : 'добавить окно';
   const controlsWidth = isMac ? 20 : isDesktop ? 19 : 5;
-  const labelSpace = cols - brandW - controlsWidth - (showUpdate ? textWidth(updateLabel) + 1 : 0);
+  const labelSpace = cols - brandW - controlsWidth;
   const panesText = '[' + fitText(panesLabel, Math.max(1, labelSpace), true) + ']';
   const panesW = textWidth(panesText);
   let panesX = brandW + 2;
@@ -2259,16 +2262,16 @@ function buildTitlebarItems() {
   else if (isDesktop) panesX = cols - 15 - panesW;
   else if (isMobileClient()) panesX = cols - panesW - 1;
   const brandX = isMac ? (isSplash ? 13 : panesX + panesW + 2) : 1;
-  const brandEnd = isMac ? cols : isSplash && isDesktop ? cols - 12 : panesX;
+  const brandEnd = isMac ? cols : isSplash ? (isDesktop ? cols - 12 : cols) : panesX;
   const brandSpace = brandEnd - brandX - 1;
-  let updateText = '';
-  if (showUpdate) updateText = brandSpace >= textWidth('Amadeus ') + textWidth(updateLabel) ? updateLabel : '[↑]';
-  const availForBrand = brandSpace - (showUpdate ? textWidth(updateText) + 1 : 0);
+  const versionBtnText = hasOfficialUpdate
+    ? (brandSpace >= textWidth(updateFullText) ? updateFullText : updateShortText)
+    : defaultBadgeText;
   let brandText = '';
   let versionX = brandX;
   let showVersionBtn = false;
-  if (showBrand && versionBtnText && availForBrand >= textWidth(versionBtnText)) {
-    const prefixRoom = availForBrand - textWidth(versionBtnText);
+  if (showBrand && versionBtnText && brandSpace >= textWidth(versionBtnText)) {
+    const prefixRoom = brandSpace - textWidth(versionBtnText);
     if (prefixRoom >= textWidth(brandPrefix)) {
       brandText = brandPrefix;
       versionX = brandX + textWidth(brandText);
@@ -2277,12 +2280,11 @@ function buildTitlebarItems() {
       versionX = brandX + textWidth(brandText);
     }
     showVersionBtn = true;
-  } else if (showBrand && availForBrand > 0) {
-    brandText = fitText('Amadeus', availForBrand, true);
+  } else if (showBrand && brandSpace > 0) {
+    brandText = fitText('Amadeus', brandSpace, true);
   }
   const brandVisualEnd = showVersionBtn ? versionX + textWidth(versionBtnText) : brandX + textWidth(brandText);
-  const updateX = brandVisualEnd + (brandVisualEnd > brandX ? 1 : 0);
-  const titleEnd = showUpdate ? updateX + textWidth(updateText) + 1 : updateX;
+  const titleEnd = brandVisualEnd + (brandVisualEnd > brandX ? 1 : 0);
   const items = [];
 
   items.push({
@@ -2326,15 +2328,12 @@ function buildTitlebarItems() {
     );
   }
 
-  if (showUpdate) items.push({ id: 'tb-update', type: 'button', x: updateX, y: 0,
-    text: updateText, label: 'обновить Amadeus', bg: PALETTE.background,
-    onActivate: () => openClientsModal({ focusOfficial: true, showDownloads: true }) });
   if (showBrand && brandText) items.push({ id: 'tb-brand', type: 'text', x: brandX, y: 0,
     width: textWidth(brandText), text: brandText, color: PALETTE.muted, bg: PALETTE.background });
   if (showVersionBtn) items.push({ id: 'tb-version', type: 'button', x: versionX, y: 0,
-    text: versionBtnText, label: 'клиенты и обновления Amadeus', bg: PALETTE.background,
-    ...(showUpdate || hasAnyClientUpd ? { intent: 'success' } : {}),
-    onActivate: () => openClientsModal() });
+    text: versionBtnText, label: hasOfficialUpdate ? 'обновить Amadeus' : 'клиенты и обновления Amadeus', bg: PALETTE.background,
+    ...(hasAnyClientUpd ? { intent: 'success' } : {}),
+    onActivate: () => openClientsModal(desktopOutdated ? { focusOfficial: true, showDownloads: true } : {}) });
   if (isDesktop && !isSplash) items.push({ id: 'tb-panes-separator', type: 'text', x: isMac ? panesX - 2 : panesX + panesW + 1, y: 0,
     text: '·', color: PALETTE.muted, bg: PALETTE.background });
   if (!isSplash) items.push({ id: 'tb-panes', type: 'button', x: panesX, y: 0,
@@ -3307,7 +3306,7 @@ async function checkWebRelease(force = false) {
     if (changed && isWebUiOutdated(state, WEB_VERSION)) {
       if (!wasOutdated) {
         const tag = '/' + state.webLatestVersion;
-        showNotice(`доступно обновление UI (${tag}) — нажми на версию в шапке`, 6000);
+        showNotice(`доступно обновление UI ${tag} — нажми «↑ обновить» в шапке`, 6000);
       }
       draw();
     }

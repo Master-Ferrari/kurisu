@@ -923,6 +923,7 @@ export function createAgyEngine({
       text,
       threadId: acpSessionId,
       session,
+      engine: "agy",
       workspaceEnv,
       previousPromptContext,
       onPromptContext,
