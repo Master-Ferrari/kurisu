@@ -20,3 +20,10 @@ bash <(curl -fsSL https://raw.githubusercontent.com/Master-Ferrari/kurisu/main/s
 - [`plugins/`](plugins) — плагины для десктопа: [управление экраном](plugins/computer-use/README.md) и [локальные превью](plugins/localhost/README.md).
 
 Токены, ключи и личные переписки в репозиторий не попадают.
+
+## Лицензия
+
+Код распространяется под лицензией **Elastic License 2.0 (`ELv2`)** ([LICENSE](LICENSE), [NOTICE](NOTICE)) — это source-available лицензия:
+
+- **Можно бесплатно:** использовать, изучать, модифицировать, разворачивать self-hosted сети для себя и внутри своей компании, писать плагины и клиенты.
+- **Нельзя без отдельного соглашения:** предоставлять Amadeus третьим лицам как сторонний hosted / managed сервис (SaaS), обходить лицензионные ограничения и удалять уведомления об авторстве.
