@@ -384,7 +384,8 @@ export function createWebPane({ api, draw, copyTextToClipboard, showNotice, getO
             : `sqlite: запись ${labelFor(WRITE_LABELS, p.sqlWriteAccess)} · ${formatBytes(p.dbBytes)}`
           : 'sqlite: выкл';
         const rpcText = p.hasServerRpc ? ` · rpc: ${(p.rpcFunctions || []).length}` : '';
-        cardLine(`доступ: ${viewText} · ${sqlText}${rpcText} · html ${formatBytes(p.htmlBytes)}`, PALETTE.dim);
+        const syncText = p.hasSharedSync ? ` · sync: ${(p.sharedFunctions || []).length}` : '';
+        cardLine(`доступ: ${viewText} · ${sqlText}${rpcText}${syncText} · html ${formatBytes(p.htmlBytes)}`, PALETTE.dim);
 
         // Divider before actions
         dividers.push(cy - cardTop);

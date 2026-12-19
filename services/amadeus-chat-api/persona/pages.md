@@ -86,6 +86,39 @@
 
 Проверить серверную функцию сразу после публикации можно инструментом MCP `page_rpc({ id, fn, args })`.
 
+## Shared-мутации с 0 мс откликом (`<script type="application/amadeus-shared">` + `amadeus.sync`)
+
+Если странице нужна **мгновенная отзывчивость при любом пинге** (интерактивные трекеры, игры, доски, редакторы), используй тег `<script type="application/amadeus-shared">`:
+
+- **Один код на клиент и сервер**: этот блок **не** вырезается из HTML — клиент прогоняет синхронные редьюсеры мгновенно (0 мс), складывает действия в буфер и отправляет их пачкой раз в `flushIntervalMs` на `POST /_page-api/<id>/sync`.
+- **Авторитетный сервер + Rebase**: сервер за один запуск `bwrap`-песочницы применяет всю пачку поверх актуального стейта из `_amadeus_shared_state` в SQLite (с идемпотентностью по `action_id`, допуском времени клиента `±10с` и защитой монотонности), а клиент при получении ответа **делает rebase** оставшихся неподтверждённых действий поверх нового стейта сервера (конкурентные действия разных юзеров не откатывают друг друга).
+- **Детерминизм**: внутри редьюсера `(state, args, ctx) => nextState` доступен детерминированный `ctx.rand()` (бит-в-бит одинаковый на клиенте и сервере по `syncSeed + actionId`), `ctx.now` и `ctx.user`. **Важно**: не используй `Math.random()` и `Date.now()` внутри shared-редьюсера — используй `ctx.rand()` и `ctx.now`. Для скрытого рандома/секретов, которые нельзя показывать клиенту (гача/карты/лут), используй `<script type="application/amadeus-server">` с `ctx.crypto`.
+
+```html
+<script type="application/amadeus-shared">
+  export const initialState = { count: 0, log: [] };
+
+  export function add(state, args, ctx) {
+    if (!ctx.user.loggedIn) throw rpcError('нужно войти через telegram', 401);
+    const step = Math.max(1, Math.min(5, Math.floor(Number(args?.step) || 1)));
+    const next = structuredClone(state);
+    next.count = (next.count || 0) + step;
+    next.log = [
+      { by: ctx.user.username || ctx.user.userId, step, roll: Math.floor(ctx.rand() * 100), at: ctx.now },
+      ...(next.log || []),
+    ].slice(0, 20);
+    return next;
+  }
+</script>
+<script>
+  const sync = amadeus.sync.create({ flushIntervalMs: 1200, pollIntervalMs: 5000 });
+  sync.onState((state, meta) => { /* мгновенная перерисовка, meta: { rev, pendingCount, syncing, lastError } */ });
+  sync.onReject((ack) => { /* если сервер отклонил конкретное действие */ });
+  sync.init();
+  btn.onclick = () => sync.dispatch('add', { step: 1 });
+</script>
+```
+
 ## Клиентский SDK (`window.amadeus`)
 
 В каждую страницу автоматически инжектируется мост `window.amadeus` (алиас `window.amadeusPage`).

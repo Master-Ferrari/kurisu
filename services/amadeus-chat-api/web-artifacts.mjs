@@ -1,6 +1,14 @@
 import { randomBytes } from "node:crypto";
 import { pageDbDelete, pageDbExecute, pageDbInspect } from "./page-db.mjs";
-import { extractServerCode, runPageRpc, validateServerCode } from "./page-rpc.mjs";
+import {
+  applySharedBatch,
+  extractServerCode,
+  extractSharedCode,
+  loadSharedState,
+  runPageRpc,
+  validateServerCode,
+  validateSharedCode,
+} from "./page-rpc.mjs";
 import { readJsonBody, sendJson } from "./routes/helpers.mjs";
 import { isValidOwner } from "./user-scope.mjs";
 
@@ -229,6 +237,248 @@ const BRIDGE_JS = `(() => {
     };
   }
 
+  function makeActionRng(seedStr, actionId) {
+    const input = String(seedStr || '') + ':' + String(actionId || '');
+    let h = 2166136261 >>> 0;
+    for (let i = 0; i < input.length; i++) {
+      h ^= input.charCodeAt(i);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    let a = h >>> 0;
+    return function rand() {
+      a = (a + 0x6d2b79f5) >>> 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function transformShared(code) {
+    let out = String(code || '');
+    out = out.replace(/(^|[\n;])[ \t]*export[ \t]+async[ \t]+function[ \t]+([A-Za-z_$][A-Za-z0-9_$]*)[ \t]*\(/g, '$1exports.$2 = async function $2(');
+    out = out.replace(/(^|[\n;])[ \t]*export[ \t]+function[ \t]+([A-Za-z_$][A-Za-z0-9_$]*)[ \t]*\(/g, '$1exports.$2 = function $2(');
+    out = out.replace(/(^|[\n;])[ \t]*export[ \t]+(?:const|let|var)[ \t]+([A-Za-z_$][A-Za-z0-9_$]*)[ \t]*=/g, '$1const $2 = exports.$2 =');
+    return out;
+  }
+
+  function loadClientSharedModule() {
+    const scripts = [...document.querySelectorAll('script[type="application/amadeus-shared"]')];
+    const combined = scripts.map((s) => s.textContent || '').join('\n;\n').trim();
+    const exportsObj = Object.create(null);
+    const rpcError = (message, status = 400) => {
+      const err = new Error(String(message || 'ошибка запроса'));
+      err.status = status;
+      err.isRpcError = true;
+      return err;
+    };
+    if (combined) {
+      const fn = new Function('exports', 'shared', 'rpc', 'rpcError', '"use strict";\n' + transformShared(combined));
+      fn(exportsObj, exportsObj, exportsObj, rpcError);
+    }
+    return exportsObj;
+  }
+
+  function createSyncClient(options = {}) {
+    const flushIntervalMs = Math.max(150, Number(options.flushIntervalMs ?? 1200));
+    const maxBatchSize = Math.max(1, Math.min(32, Math.floor(Number(options.maxBatchSize ?? 20))));
+    const pollIntervalMs = Math.max(0, Number(options.pollIntervalMs ?? 0));
+
+    const mod = loadClientSharedModule();
+    let confirmedState = mod.initialState !== undefined
+      ? JSON.parse(JSON.stringify(typeof mod.initialState === 'function' ? mod.initialState() : mod.initialState))
+      : {};
+    let viewState = JSON.parse(JSON.stringify(confirmedState));
+    let confirmedRev = 0;
+    let syncSeed = '';
+    let clockOffsetMs = 0;
+    let lastLocalTs = 0;
+    let currentUser = { loggedIn: false, userId: null, username: null, isOwner: false, isApproved: false };
+    let pending = [];
+    let flushing = false;
+    let flushAgain = false;
+    let flushTimer = null;
+    let pollTimer = null;
+    let lastError = '';
+    let destroyed = false;
+
+    const stateListeners = new Set();
+    const rejectListeners = new Set();
+
+    function getMeta() {
+      return {
+        rev: confirmedRev,
+        pendingCount: pending.length,
+        syncing: flushing,
+        lastError,
+        syncSeed,
+        serverNow: Date.now() + clockOffsetMs,
+      };
+    }
+
+    function emitState() {
+      const meta = getMeta();
+      const snap = JSON.parse(JSON.stringify(viewState));
+      for (const cb of stateListeners) { try { cb(snap, meta); } catch {} }
+    }
+
+    function emitReject(ack) {
+      lastError = ack?.error || 'действие отклонено сервером';
+      for (const cb of rejectListeners) { try { cb(ack); } catch {} }
+    }
+
+    function applyLocalAction(baseState, item) {
+      const fn = mod[item.fn];
+      if (typeof fn !== 'function') throw new Error('shared-функция "' + item.fn + '" не найдена');
+      const copy = JSON.parse(JSON.stringify(baseState));
+      const ctx = Object.freeze({
+        user: Object.freeze({ ...currentUser }),
+        now: item.clientNow,
+        rand: makeActionRng(syncSeed, item.id),
+      });
+      const next = fn(copy, JSON.parse(JSON.stringify(item.args ?? {})), ctx);
+      if (next && typeof next.then === 'function') {
+        throw new Error('для 0мс prediction shared-редьюсер должен быть синхронным (без async)');
+      }
+      if (next === undefined) throw new Error('shared-функция должна вернуть новый state');
+      return JSON.parse(JSON.stringify(next));
+    }
+
+    function rebasePending() {
+      let cur = JSON.parse(JSON.stringify(confirmedState));
+      const kept = [];
+      for (const item of pending) {
+        try {
+          cur = applyLocalAction(cur, item);
+          kept.push(item);
+        } catch (err) {
+          emitReject({ id: item.id, fn: item.fn, ok: false, error: err?.message || 'отклонено при rebase' });
+        }
+      }
+      pending = kept;
+      viewState = cur;
+    }
+
+    function scheduleFlush(immediate = false) {
+      if (destroyed) return;
+      if (immediate) {
+        if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+        void flush();
+        return;
+      }
+      if (!flushTimer) {
+        flushTimer = setTimeout(() => {
+          flushTimer = null;
+          void flush();
+        }, flushIntervalMs);
+      }
+    }
+
+    async function flush() {
+      if (destroyed || !pending.length) return getMeta();
+      if (flushing) { flushAgain = true; return getMeta(); }
+      flushing = true;
+      lastError = '';
+      emitState();
+      const batch = pending.slice(0, maxBatchSize);
+      try {
+        const res = await rpc('sync.push', { baseRev: confirmedRev, actions: batch });
+        confirmedState = res.state ?? confirmedState;
+        confirmedRev = Number(res.rev ?? confirmedRev);
+        if (res.syncSeed) syncSeed = res.syncSeed;
+        if (res.serverNow) clockOffsetMs = Number(res.serverNow) - Date.now();
+        const ackMap = new Map((res.acks || []).map((a) => [a.id, a]));
+        pending = pending.filter((item) => !ackMap.has(item.id));
+        for (const ack of res.acks || []) {
+          if (ack && !ack.ok) emitReject(ack);
+        }
+        rebasePending();
+      } catch (err) {
+        lastError = err?.message || 'ошибка синхронизации';
+      } finally {
+        flushing = false;
+        emitState();
+        if (!destroyed && (flushAgain || pending.length)) {
+          flushAgain = false;
+          scheduleFlush(false);
+        }
+      }
+      return getMeta();
+    }
+
+    async function pull() {
+      const res = await rpc('sync.get');
+      confirmedState = res.state ?? confirmedState;
+      confirmedRev = Number(res.rev ?? confirmedRev);
+      if (res.syncSeed) syncSeed = res.syncSeed;
+      if (res.serverNow) clockOffsetMs = Number(res.serverNow) - Date.now();
+      rebasePending();
+      emitState();
+      return JSON.parse(JSON.stringify(viewState));
+    }
+
+    const unsubAuth = api.auth.onChange((u) => {
+      if (u) currentUser = u;
+    });
+
+    async function init() {
+      try {
+        const u = await api.auth.getUser();
+        if (u) currentUser = u;
+      } catch {}
+      const state = await pull();
+      if (pollIntervalMs >= 1000 && !pollTimer && !destroyed) {
+        pollTimer = setInterval(() => {
+          if (!flushing && !pending.length) void pull().catch(() => {});
+        }, pollIntervalMs);
+      }
+      return state;
+    }
+
+    function makeId() {
+      if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID().replace(/-/g, '').slice(0, 16);
+      return 'act_' + Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
+    }
+
+    function dispatch(fn, args = {}) {
+      const nowEst = Date.now() + clockOffsetMs;
+      const clientNow = Math.max(lastLocalTs, Math.floor(nowEst));
+      lastLocalTs = clientNow;
+      const item = { id: makeId(), fn: String(fn || ''), args: args ?? {}, clientNow };
+      const next = applyLocalAction(viewState, item);
+      viewState = next;
+      pending.push(item);
+      lastError = '';
+      emitState();
+      scheduleFlush(pending.length >= maxBatchSize);
+      return { id: item.id, state: JSON.parse(JSON.stringify(viewState)) };
+    }
+
+    return {
+      init,
+      pull,
+      flush,
+      dispatch,
+      getState: () => JSON.parse(JSON.stringify(viewState)),
+      getMeta,
+      onState(cb) {
+        if (typeof cb !== 'function') return () => {};
+        stateListeners.add(cb);
+        return () => stateListeners.delete(cb);
+      },
+      onReject(cb) {
+        if (typeof cb !== 'function') return () => {};
+        rejectListeners.add(cb);
+        return () => rejectListeners.delete(cb);
+      },
+      destroy() {
+        destroyed = true;
+        unsubAuth();
+        if (flushTimer) clearTimeout(flushTimer);
+        if (pollTimer) clearInterval(pollTimer);
+      },
+    };
+  }
+
   const api = {
     __isPageBridge: true,
     auth: {
@@ -251,6 +501,11 @@ const BRIDGE_JS = `(() => {
     },
     rpc: (fn, args = {}) => rpc('rpc.call', { fn, args }),
     call: (fn, args = {}) => rpc('rpc.call', { fn, args }),
+    sync: {
+      create: createSyncClient,
+      get: () => rpc('sync.get'),
+      push: (actions, baseRev = 0) => rpc('sync.push', { baseRev, actions }),
+    },
   };
 
   window.amadeus = api;
@@ -404,6 +659,13 @@ const SHELL_JS = `(() => {
           body: JSON.stringify({ fn: p.fn, args: p.args ?? {} }),
         });
         reply(true, res.result);
+      } else if (msg.action === 'sync.get') {
+        reply(true, await apiJson(base + '/sync'));
+      } else if (msg.action === 'sync.push') {
+        reply(true, await apiJson(base + '/sync', {
+          method: 'POST',
+          body: JSON.stringify({ baseRev: p.baseRev ?? 0, actions: p.actions || [] }),
+        }));
       } else {
         reply(false, 'неизвестное действие');
       }
@@ -609,6 +871,7 @@ export function createWebArtifacts(
       sql_write_access TEXT NOT NULL DEFAULT 'owner',
       approved_users_json TEXT NOT NULL DEFAULT '[]',
       rpc_functions_json TEXT NOT NULL DEFAULT '[]',
+      shared_functions_json TEXT NOT NULL DEFAULT '[]',
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL,
       UNIQUE(owner, slug)
@@ -618,6 +881,9 @@ export function createWebArtifacts(
   `);
   try {
     db.exec("ALTER TABLE web_pages ADD COLUMN rpc_functions_json TEXT NOT NULL DEFAULT '[]'");
+  } catch {}
+  try {
+    db.exec("ALTER TABLE web_pages ADD COLUMN shared_functions_json TEXT NOT NULL DEFAULT '[]'");
   } catch {}
 
   // One-time migration from legacy web_artifacts table if present and web_pages is empty.
@@ -661,7 +927,7 @@ export function createWebArtifacts(
   } catch {}
 
   const BASE_FIELDS =
-    "id, owner, owner_slug, slug, title, length(CAST(html AS BLOB)) AS html_bytes, published, view_access, sql_enabled, sql_write_access, approved_users_json, rpc_functions_json, created_at, updated_at";
+    "id, owner, owner_slug, slug, title, length(CAST(html AS BLOB)) AS html_bytes, published, view_access, sql_enabled, sql_write_access, approved_users_json, rpc_functions_json, shared_functions_json, created_at, updated_at";
 
   async function getOwnerSlug(owner) {
     const resolved = await Promise.resolve(resolveOwnerUsername(owner)).catch(() => "");
@@ -759,6 +1025,11 @@ export function createWebArtifacts(
       const parsed = JSON.parse(row.rpc_functions_json || "[]");
       if (Array.isArray(parsed)) rpcFunctions = parsed.map(String);
     } catch {}
+    let sharedFunctions = [];
+    try {
+      const parsed = JSON.parse(row.shared_functions_json || "[]");
+      if (Array.isArray(parsed)) sharedFunctions = parsed.map(String);
+    } catch {}
     return {
       id: row.id,
       owner: row.owner,
@@ -773,6 +1044,8 @@ export function createWebArtifacts(
       sqlWriteAccess: row.sql_write_access || "owner",
       hasServerRpc: rpcFunctions.length > 0,
       rpcFunctions,
+      hasSharedSync: sharedFunctions.length > 0,
+      sharedFunctions,
       approvedUserIds: approvedIds,
       approvedUsers,
       htmlBytes: Number(row.html_bytes ?? Buffer.byteLength(String(row.html || ""), "utf8")),
@@ -791,8 +1064,10 @@ export function createWebArtifacts(
       fail(413, "размер html превышает 4 МиБ");
     }
     const { hasServer, code } = extractServerCode(html);
-    const { functions } = hasServer ? validateServerCode(code) : { functions: [] };
-    return { html, hasServer, rpcFunctions: functions };
+    const { functions: rpcFunctions } = hasServer ? validateServerCode(code) : { functions: [] };
+    const { hasShared, code: sharedCode } = extractSharedCode(html);
+    const { functions: sharedFunctions } = hasShared ? validateSharedCode(sharedCode) : { functions: [] };
+    return { html, hasServer, rpcFunctions, hasShared, sharedFunctions };
   }
 
   function validateViewAccess(raw) {
@@ -876,13 +1151,13 @@ export function createWebArtifacts(
       if (existing) {
         fail(409, `адрес /${slug} уже занят (id: ${existing.id}); используйте update с этим id или другой адрес`);
       }
-      const { html, hasServer, rpcFunctions } = validateHtml(body.html);
+      const { html, hasServer, rpcFunctions, hasShared, sharedFunctions } = validateHtml(body.html);
       const title = String(body.title || slug).trim().slice(0, 120) || slug;
       const published = body.published === undefined ? 1 : body.published ? 1 : 0;
       const viewAccess = validateViewAccess(body.viewAccess);
-      const sqlEnabled = body.sqlEnabled ? 1 : 0;
+      const sqlEnabled = body.sqlEnabled !== undefined ? (body.sqlEnabled ? 1 : 0) : hasShared ? 1 : 0;
       const sqlWriteAccess = validateSqlWriteAccess(
-        body.sqlWriteAccess !== undefined ? body.sqlWriteAccess : hasServer ? "rpc" : "owner"
+        body.sqlWriteAccess !== undefined ? body.sqlWriteAccess : (hasServer || hasShared) ? "rpc" : "owner"
       );
       const approvedIds =
         body.approvedUsers !== undefined ? await resolveApprovedList(body.approvedUsers) : [];
@@ -891,8 +1166,8 @@ export function createWebArtifacts(
       const id = makePageId();
       db.prepare(
         `INSERT INTO web_pages
-          (id, owner, owner_slug, slug, title, html, published, view_access, sql_enabled, sql_write_access, approved_users_json, rpc_functions_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          (id, owner, owner_slug, slug, title, html, published, view_access, sql_enabled, sql_write_access, approved_users_json, rpc_functions_json, shared_functions_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         id,
         owner,
@@ -906,6 +1181,7 @@ export function createWebArtifacts(
         sqlWriteAccess,
         JSON.stringify(approvedIds),
         JSON.stringify(rpcFunctions),
+        JSON.stringify(sharedFunctions),
         now,
         now
       );
@@ -940,6 +1216,9 @@ export function createWebArtifacts(
       const nextRpcJson = parsedHtml
         ? JSON.stringify(parsedHtml.rpcFunctions)
         : row.rpc_functions_json || "[]";
+      const nextSharedJson = parsedHtml
+        ? JSON.stringify(parsedHtml.sharedFunctions)
+        : row.shared_functions_json || "[]";
       const nextPublished =
         body.published !== undefined ? (body.published ? 1 : 0) : row.published;
       const nextViewAccess =
@@ -960,7 +1239,7 @@ export function createWebArtifacts(
         `UPDATE web_pages
          SET owner_slug = ?, slug = ?, title = ?, html = ?, published = ?,
              view_access = ?, sql_enabled = ?, sql_write_access = ?,
-             approved_users_json = ?, rpc_functions_json = ?, updated_at = ?
+             approved_users_json = ?, rpc_functions_json = ?, shared_functions_json = ?, updated_at = ?
          WHERE id = ? AND owner = ?`
       ).run(
         ownerSlug,
@@ -973,6 +1252,7 @@ export function createWebArtifacts(
         nextSqlWrite,
         nextApprovedJson,
         nextRpcJson,
+        nextSharedJson,
         now,
         row.id,
         owner
@@ -1185,11 +1465,11 @@ export function createWebArtifacts(
       return true;
     }
 
-    // 2. Page runtime API: /_page-api/<pageId>/(me|sql|batch|usage|rpc)
-    const apiMatch = /^\/_page-api\/([a-z0-9]{8,32})\/(me|sql|batch|usage|rpc)$/.exec(pathname);
+    // 2. Page runtime API: /_page-api/<pageId>/(me|sql|batch|usage|rpc|sync)
+    const apiMatch = /^\/_page-api\/([a-z0-9]{8,32})\/(me|sql|batch|usage|rpc|sync)$/.exec(pathname);
     if (apiMatch) {
       const [, pageId, endpoint] = apiMatch;
-      const selectCols = endpoint === "rpc" ? `${BASE_FIELDS}, html` : BASE_FIELDS;
+      const selectCols = endpoint === "rpc" || endpoint === "sync" ? `${BASE_FIELDS}, html` : BASE_FIELDS;
       const row = db
         .prepare(`SELECT ${selectCols} FROM web_pages WHERE id = ? AND published = 1`)
         .get(pageId);
@@ -1206,6 +1486,50 @@ export function createWebArtifacts(
       }
       if (!access.canView) {
         sendJson(res, 403, { error: "нет доступа к странице" });
+        return true;
+      }
+
+      if (endpoint === "sync") {
+        const { hasShared, code } = extractSharedCode(row.html);
+        if (!hasShared) {
+          sendJson(res, 404, { error: "на этой странице нет блока <script type=\"application/amadeus-shared\">" });
+          return true;
+        }
+        if (!row.sql_enabled) {
+          sendJson(res, 403, { error: "sqlite отключён для этой страницы" });
+          return true;
+        }
+        if (method === "GET") {
+          const stateRes = await loadSharedState({
+            code,
+            page: row,
+            pagesDbRoot,
+            now: clock(),
+          });
+          sendJson(res, 200, stateRes);
+          return true;
+        }
+        if (method === "POST") {
+          if (
+            !/^application\/json(?:;|$)/i.test(req.headers["content-type"] || "") ||
+            req.headers["sec-fetch-site"] === "cross-site"
+          ) {
+            sendJson(res, 403, { error: "запрос отклонён" });
+            return true;
+          }
+          const body = (await readJsonBody(req, 256 * 1024)) || {};
+          const syncRes = await applySharedBatch({
+            code,
+            actions: body.actions || [],
+            page: row,
+            user: access,
+            pagesDbRoot,
+            now: clock(),
+          });
+          sendJson(res, 200, syncRes);
+          return true;
+        }
+        sendJson(res, 405, { error: "метод не поддерживается" });
         return true;
       }
 

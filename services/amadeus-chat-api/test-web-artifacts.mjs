@@ -541,3 +541,131 @@ test("web pages: <script type=application/amadeus-server> strips server code, lo
     canEval: false,
   });
 });
+
+test("web pages: <script type=application/amadeus-shared> runs deterministic batched sync in bwrap with idempotency, clock skew & monotonicity", async (t) => {
+  const { wa, req } = makeFixture(t);
+
+  const html = `<!doctype html>
+<html>
+<head>
+  <script type="application/amadeus-shared">
+    export const initialState = { count: 0, rolls: [], lastBy: null };
+
+    export function bump(state, args, ctx) {
+      if (!ctx.user.loggedIn) throw rpcError("нужен вход", 401);
+      const step = Math.floor(Number(args?.step || 1));
+      if (step < 1 || step > 5) throw rpcError("step 1..5", 400);
+      const next = structuredClone(state);
+      next.count += step;
+      next.rolls.push({ id: ctx.user.username, val: Math.floor(ctx.rand() * 100000), at: ctx.now });
+      next.lastBy = ctx.user.username;
+      return next;
+    }
+  </script>
+</head>
+<body><p>shared</p></body>
+</html>`;
+
+  const created = await wa.manage("10001", {
+    operation: "publish",
+    slug: "shared-demo",
+    html,
+  });
+  // Shared block auto-enables SQLite in rpc-only mode
+  assert.equal(created.page.sqlEnabled, true);
+  assert.equal(created.page.sqlWriteAccess, "rpc");
+  assert.equal(created.page.hasSharedSync, true);
+  assert.deepEqual(created.page.sharedFunctions, ["bump"]);
+
+  // Shared block is KEPT in iframe HTML (unlike amadeus-server which is stripped)
+  const frame = await req("GET", `/_page-frame/${created.page.id}`, {
+    headers: { "sec-fetch-dest": "iframe" },
+  });
+  assert.equal(frame.status, 200);
+  assert.match(frame.body, /application\/amadeus-shared/);
+
+  // Initial GET /sync initializes _amadeus_shared_state from initialState
+  const initRes = await req("GET", `/_page-api/${created.page.id}/sync`);
+  assert.equal(initRes.status, 200);
+  assert.equal(initRes.json.rev, 0);
+  assert.deepEqual(initRes.json.state, { count: 0, rolls: [], lastBy: null });
+  assert.ok(initRes.json.syncSeed.length >= 16);
+
+  const serverNow = initRes.json.serverNow;
+
+  // Deterministic PRNG matches the exact same FNV-1a + Mulberry32 algorithm in client bridge
+  function clientRng(seedStr, actionId) {
+    const input = String(seedStr) + ":" + String(actionId);
+    let h = 2166136261 >>> 0;
+    for (let i = 0; i < input.length; i++) {
+      h ^= input.charCodeAt(i);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    let a = h >>> 0;
+    return () => {
+      a = (a + 0x6d2b79f5) >>> 0;
+      let x = Math.imul(a ^ (a >>> 15), 1 | a);
+      x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x;
+      return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  const expectedRoll1 = Math.floor(clientRng(initRes.json.syncSeed, "act_bob_1")() * 100000);
+  const expectedRoll2 = Math.floor(clientRng(initRes.json.syncSeed, "act_bob_2")() * 100000);
+
+  // Batch with 2 valid actions, 1 invalid step (999), 1 clock-skewed (>10s), 1 non-monotonic rewind
+  const batchRes = await req("POST", `/_page-api/${created.page.id}/sync`, {
+    headers: { "x-amadeus-page-user": "20002" },
+    body: {
+      baseRev: 0,
+      actions: [
+        { id: "act_bob_1", fn: "bump", args: { step: 2 }, clientNow: serverNow - 500 },
+        { id: "act_bob_bad_step", fn: "bump", args: { step: 999 }, clientNow: serverNow - 400 },
+        { id: "act_bob_skew", fn: "bump", args: { step: 1 }, clientNow: serverNow - 25_000 },
+        { id: "act_bob_rewind", fn: "bump", args: { step: 1 }, clientNow: serverNow - 900 },
+        { id: "act_bob_2", fn: "bump", args: { step: 3 }, clientNow: serverNow - 100 },
+      ],
+    },
+  });
+  assert.equal(batchRes.status, 200);
+  assert.equal(batchRes.json.rev, 2);
+  assert.equal(batchRes.json.state.count, 5);
+  assert.equal(batchRes.json.state.lastBy, "bob");
+  assert.equal(batchRes.json.state.rolls.length, 2);
+  assert.equal(batchRes.json.state.rolls[0].val, expectedRoll1);
+  assert.equal(batchRes.json.state.rolls[1].val, expectedRoll2);
+
+  assert.equal(batchRes.json.acks[0].ok, true);
+  assert.equal(batchRes.json.acks[1].ok, false);
+  assert.match(batchRes.json.acks[1].error, /step 1\.\.5/);
+  assert.equal(batchRes.json.acks[2].ok, false);
+  assert.match(batchRes.json.acks[2].error, /10с/);
+  assert.equal(batchRes.json.acks[3].ok, false);
+  assert.match(batchRes.json.acks[3].error, /монотонность/);
+  assert.equal(batchRes.json.acks[4].ok, true);
+
+  // Idempotency: resending act_bob_1 does NOT double-apply!
+  const dupRes = await req("POST", `/_page-api/${created.page.id}/sync`, {
+    headers: { "x-amadeus-page-user": "20002" },
+    body: {
+      baseRev: 0,
+      actions: [{ id: "act_bob_1", fn: "bump", args: { step: 2 }, clientNow: serverNow }],
+    },
+  });
+  assert.equal(dupRes.status, 200);
+  assert.equal(dupRes.json.rev, 2);
+  assert.equal(dupRes.json.state.count, 5);
+  assert.equal(dupRes.json.acks[0].duplicate, true);
+
+  // Concurrent second user (alice) applies on top cleanly (5 -> 6, no rollback of bob!)
+  const aliceRes = await req("POST", `/_page-api/${created.page.id}/sync`, {
+    headers: { "x-amadeus-page-user": "10001" },
+    body: {
+      baseRev: 0,
+      actions: [{ id: "act_alice_1", fn: "bump", args: { step: 1 }, clientNow: serverNow }],
+    },
+  });
+  assert.equal(aliceRes.status, 200);
+  assert.equal(aliceRes.json.rev, 3);
+  assert.equal(aliceRes.json.state.count, 6);
+  assert.equal(aliceRes.json.state.lastBy, "alice");
+});
