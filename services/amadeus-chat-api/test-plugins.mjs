@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -2025,6 +2026,147 @@ test("preinstalled plugins auto-enable silently only on fresh client start and o
     globalThis.localStorage = prevStorage;
   }
 });
+
+test("local draft of an already published plugin exposes 'обновить в общем списке' for author/admin and preserves metadata", async (t) => {
+  const dir = makeTempDir();
+  const api = createChatApiServer({
+    openclawConfig: makeOpenClawConfig(),
+    openclawDir: dir,
+    dbPath: path.join(dir, "test.db"),
+    internalKey: INTERNAL_KEY,
+    enableTelegramPoller: false,
+  });
+  await new Promise((resolve) => api.server.listen(0, "127.0.0.1", resolve));
+  const port = api.server.address().port;
+  const savedStorage = globalThis.localStorage;
+  const files = new Map();
+  globalThis.localStorage = {
+    getItem: (key) => files.get(key) ?? null,
+    setItem: (key, v) => files.set(key, v),
+    removeItem: (key) => files.delete(key),
+  };
+  t.after(async () => {
+    if (savedStorage === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = savedStorage;
+    api.shutdown();
+    await new Promise((resolve) => api.server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  // 1. FRIEND_A publishes v1 with a cover icon and admin tags it as recommended.
+  const SAMPLE_ICON_WEBP =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  const codeV1 = "export default () => { /* v1 */ };";
+  const codeV2 = "export default () => { /* v2 updated lock */ };";
+  const pubV1 = await apiCall(port, "POST", "/app/api/plugins/publish", {
+    owner: FRIEND_A,
+    body: {
+      owner: FRIEND_A,
+      id: "pod-upd",
+      name: "тест апдейт",
+      description: "описание версии один",
+      icon: SAMPLE_ICON_WEBP,
+      code: codeV1,
+      agentsMd: SAMPLE_AGENTS_MD,
+    },
+  });
+  assert.equal(pubV1.status, 200);
+  await apiCall(port, "POST", "/app/api/plugins/tags", {
+    owner: ADMIN_OWNER,
+    body: { owner: ADMIN_OWNER, id: "pod-upd", tags: ["recommended"] },
+  });
+
+  // 2. Non-author FRIEND_B tries to update -> 403.
+  const catListA = (await apiCall(port, "GET", "/app/api/plugins", { owner: FRIEND_A })).data.plugins;
+  const v1Version = catListA[0].version;
+  const forbidden = await apiCall(port, "POST", "/app/api/plugins/publish", {
+    owner: FRIEND_B,
+    body: {
+      owner: FRIEND_B,
+      id: "pod-upd",
+      name: "тест апдейт",
+      code: codeV2,
+      agentsMd: SAMPLE_AGENTS_MD,
+      update: true,
+      expectedVersion: v1Version,
+    },
+  });
+  assert.equal(forbidden.status, 403);
+
+  // 3. Stale expectedVersion -> 409.
+  const stale = await apiCall(port, "POST", "/app/api/plugins/publish", {
+    owner: ADMIN_OWNER,
+    body: {
+      owner: ADMIN_OWNER,
+      id: "pod-upd",
+      name: "тест апдейт",
+      code: codeV2,
+      agentsMd: SAMPLE_AGENTS_MD,
+      update: true,
+      expectedVersion: "0:stale",
+    },
+  });
+  assert.equal(stale.status, 409);
+
+  // 4. Admin installs local draft v2 (without icon) -> UI shows 'обновить в общем списке' and 'черновик' status.
+  const runtime = createPluginRuntime({
+    draw() {},
+    getOwner: () => ADMIN_OWNER,
+    async api(url, opts = {}) {
+      const { data, status } = await apiCall(port, opts.method || "GET", url, {
+        owner: ADMIN_OWNER,
+        body: opts.body && JSON.parse(opts.body),
+      });
+      if (status !== 200) throw new Error(data.error);
+      return data;
+    },
+  });
+  const shaV2 = crypto.createHash("sha256").update(codeV2).digest("hex");
+  await runtime.applyBundleLocally(
+    {
+      id: "pod-upd",
+      name: "тест апдейт",
+      description: "описание версии один",
+      code: codeV2,
+      agentsMd: SAMPLE_AGENTS_MD,
+      sha256: shaV2,
+      localDraft: true,
+    },
+    { enabled: false }
+  );
+  await runtime.refreshCatalog();
+
+  const pane = {};
+  const render = () =>
+    buildPluginsPaneItems({ pluginRuntime: runtime, draw() {} }, pane, 56, 30).find(
+      (i) => i.id === "scroll-plugins"
+    ).items;
+  const rowBefore = runtime.getUnifiedList().find((r) => r.id === "pod-upd");
+  assert.equal(rowBefore.canPublishUpdate, true);
+  const pubBtn = findCardAction(render(), "pub", "pod-upd");
+  assert.equal(pubBtn?.text, "обновить в общем списке");
+  assert.ok(render().some((i) => i.id === "plg-status-pod-upd" && String(i.text).includes("черновик")));
+
+  // 5. Confirm publishing update -> catalog updates, preserves original author, icon and tags!
+  const origPub = runtime.publishLocal;
+  let task;
+  runtime.publishLocal = (r) => (task = origPub(r));
+  pubBtn.onActivate();
+  const confirmBtn = findCardAction(render(), "confirm", "pod-upd");
+  assert.equal(confirmBtn?.text, "[обновить]");
+  confirmBtn.onActivate();
+  assert.equal(await task, true);
+
+  const afterList = (await apiCall(port, "GET", "/app/api/plugins", { owner: ADMIN_OWNER })).data.plugins;
+  assert.equal(afterList.length, 1);
+  assert.equal(afterList[0].sha256, shaV2);
+  assert.equal(afterList[0].authorOwner, FRIEND_A);
+  assert.deepEqual(afterList[0].tags, ["recommended"]);
+  assert.equal(afterList[0].icon, SAMPLE_ICON_WEBP);
+  assert.equal(runtime.getUnifiedList().find((r) => r.id === "pod-upd")?.canPublishUpdate, false);
+  assert.ok(!findCardAction(render(), "pub", "pod-upd"));
+});
+
 
 
 

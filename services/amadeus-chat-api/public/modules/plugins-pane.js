@@ -274,7 +274,7 @@ function buildCardActions(ctx, pane, row, innerW) {
   const confirming =
     (action === 'remove' && canRemove) ||
     (action === 'unpublish' && row.canUnpublish) ||
-    (action === 'publish' && row.localOnly && saved) ||
+    (action === 'publish' && (row.localOnly || row.canPublishUpdate) && saved) ||
     (action === 'rollout' && !row.localOnly && row.canManageTags);
 
   if (confirming) {
@@ -282,14 +282,21 @@ function buildCardActions(ctx, pane, row, innerW) {
       pane.pluginAction = null;
       ctx.draw();
     };
+    const isPublishUpdate = action === 'publish' && !row.localOnly && Boolean(row.canPublishUpdate);
     const cancelText = innerW >= 18 ? '[отмена]' : '[×]';
     const confirmText =
       action === 'publish'
-        ? innerW >= 22
-          ? '[опубликовать]'
-          : innerW >= 14
-            ? '[да]'
-            : '[✓]'
+        ? isPublishUpdate
+          ? innerW >= 20
+            ? '[обновить]'
+            : innerW >= 14
+              ? '[да]'
+              : '[✓]'
+          : innerW >= 22
+            ? '[опубликовать]'
+            : innerW >= 14
+              ? '[да]'
+              : '[✓]'
         : action === 'rollout'
           ? innerW >= 20
             ? '[установить]'
@@ -301,7 +308,9 @@ function buildCardActions(ctx, pane, row, innerW) {
             : '[✓]';
     const prompt =
       action === 'publish'
-        ? 'опубликовать код для всех пользователей Amadeus?'
+        ? isPublishUpdate
+          ? 'обновить плагин в общем списке для всех пользователей Amadeus?'
+          : 'опубликовать код для всех пользователей Amadeus?'
         : action === 'rollout'
           ? 'установить плагин всем пользователям?'
           : action === 'unpublish'
@@ -324,7 +333,14 @@ function buildCardActions(ctx, pane, row, innerW) {
         {
           id: `plg-confirm-${id}`,
           text: confirmText,
-          label: action === 'publish' ? 'опубликовать' : action === 'rollout' ? 'установить всем' : 'удалить',
+          label:
+            action === 'publish'
+              ? isPublishUpdate
+                ? 'обновить в общем списке'
+                : 'опубликовать'
+              : action === 'rollout'
+                ? 'установить всем'
+                : 'удалить',
           intent: isPositiveAction ? 'success' : 'danger',
           disabled: Boolean(pState.changingId),
           onActivate: () => {
@@ -402,14 +418,25 @@ function buildCardActions(ctx, pane, row, innerW) {
       disabled: Boolean(pState.changingId),
       onActivate: () => ask('publish'),
     });
-  } else if (!row.localOnly && row.canUnpublish) {
-    menuOptions.push({
-      id: `plg-unpub-${id}`,
-      text: 'удалить из общего списка',
-      intent: 'danger',
-      disabled: Boolean(pState.changingId),
-      onActivate: () => ask('unpublish'),
-    });
+  } else {
+    if (row.canPublishUpdate && saved) {
+      menuOptions.push({
+        id: `plg-pub-${id}`,
+        text: 'обновить в общем списке',
+        intent: 'success',
+        disabled: Boolean(pState.changingId),
+        onActivate: () => ask('publish'),
+      });
+    }
+    if (!row.localOnly && row.canUnpublish) {
+      menuOptions.push({
+        id: `plg-unpub-${id}`,
+        text: 'удалить из общего списка',
+        intent: 'danger',
+        disabled: Boolean(pState.changingId),
+        onActivate: () => ask('unpublish'),
+      });
+    }
   }
 
   const moreMenu = menuOptions.length
@@ -594,16 +621,20 @@ function renderPluginCard(
         ? 'запуск…'
         : row.hasUpdate
           ? 'есть обновление'
-          : row.enabled
-            ? '● включён'
-            : row.saved || row.installed
-              ? '○ выключен'
-              : row.serverDraftOnly
-                ? 'черновик'
-                : incompatible
-                  ? 'недоступен'
-                  : '';
-  const statusColor = row.issue?.setup || row.starting || row.hasUpdate
+          : row.canPublishUpdate
+            ? row.enabled
+              ? '● включён · черновик'
+              : '○ выключен · черновик'
+            : row.enabled
+              ? '● включён'
+              : row.saved || row.installed
+                ? '○ выключен'
+                : row.serverDraftOnly
+                  ? 'черновик'
+                  : incompatible
+                    ? 'недоступен'
+                    : '';
+  const statusColor = row.issue?.setup || row.starting || row.hasUpdate || row.canPublishUpdate
     ? PALETTE.amber
     : row.issue
       ? PALETTE.negative

@@ -278,7 +278,9 @@ export async function handlePluginRoutes({
         agentsMd: body.agentsMd,
         owner,
         authorName,
-        createOnly: true,
+        isAdmin: Boolean(adminService?.isAdmin?.(owner)),
+        createOnly: !body.update,
+        expectedVersion: body.update ? body.expectedVersion ?? null : null,
         expectedSha256: body.sha256,
       });
     } else {

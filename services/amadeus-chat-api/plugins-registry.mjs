@@ -841,6 +841,7 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
     authorName,
     isAdmin = false,
     createOnly = false,
+    expectedVersion = null,
     expectedSha256,
   }) {
     if (!isValidOwner(String(owner || ""))) {
@@ -856,6 +857,12 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
     const existing = records.get(cleanId);
     if (existing && createOnly) {
       throw Object.assign(new Error("этот id уже занят в общем списке"), { status: 409 });
+    }
+    if (existing && expectedVersion) {
+      const currentVersion = `${existing.updatedAt}:${existing.sha256}`;
+      if (currentVersion !== expectedVersion) {
+        throw Object.assign(new Error("общая версия изменилась, обнови список"), { status: 409 });
+      }
     }
     const effectiveNameInput = name !== undefined && String(name).trim() ? name : existing?.name || "";
     const nameCheck = validatePluginName(effectiveNameInput);

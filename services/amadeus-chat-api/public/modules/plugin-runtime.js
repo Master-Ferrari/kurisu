@@ -1740,7 +1740,8 @@ export function createPluginRuntime(host) {
       const request = { owner, id };
       if (publish) {
         const meta = installed.get(id);
-        if (!meta || !row.localOnly || meta.sha256 !== row.sha256) throw new Error('локальный плагин изменился');
+        const canPub = Boolean(row.localOnly || row.canPublishUpdate);
+        if (!meta || !canPub || meta.sha256 !== row.sha256) throw new Error('локальный плагин изменился');
         const code = await readLocalCode(id);
         const agentsMd = await readLocalAgentsMd(id);
         if (installed.get(id) !== meta || !code || owner !== host.getOwner()) {
@@ -1753,6 +1754,7 @@ export function createPluginRuntime(host) {
           code,
           ...(agentsMd ? { agentsMd } : {}),
           sha256: meta.sha256,
+          ...(!row.localOnly && row.canPublishUpdate ? { update: true, expectedVersion: row.version } : {}),
         });
       } else {
         if (!row.canUnpublish) return false;
@@ -1768,7 +1770,13 @@ export function createPluginRuntime(host) {
           persistIndex();
         }
       }
-      host.showNotice?.(publish ? 'плагин опубликован' : 'плагин удалён из общего списка');
+      host.showNotice?.(
+        publish
+          ? row.canPublishUpdate
+            ? 'обновление опубликовано'
+            : 'плагин опубликован'
+          : 'плагин удалён из общего списка'
+      );
       return true;
     } catch (err) {
       host.showNotice?.(err?.message || 'не удалось изменить общий список');
@@ -1934,6 +1942,16 @@ export function createPluginRuntime(host) {
       const draftUpdate = Boolean(remote && remote === draft && hasUpdate);
       const useRemote = remote && (hasUpdate || remote.sha256 === loc.sha256);
       const localOnly = !cat && state.catalogReady;
+      const isModifiedDraft = Boolean(loc.localDraft || (draft && draft.sha256 && draft.sha256 === loc.sha256));
+      const canPublishUpdate = Boolean(
+        !localOnly &&
+          cat &&
+          isModifiedDraft &&
+          loc.sha256 &&
+          cat.sha256 &&
+          loc.sha256 !== cat.sha256 &&
+          cat.canUnpublish
+      );
       const manifest = useRemote ? (remote.manifest || loc.manifest) : (loc.manifest || remote?.manifest || null);
       const icon = useRemote ? (remote.icon || remote.manifest?.icon || loc.icon || '') : (loc.icon || remote?.icon || '');
       const displayName = (useRemote ? remote.name : '') || cat?.name || loc.name || draft?.name;
@@ -1949,6 +1967,7 @@ export function createPluginRuntime(host) {
         localOnly,
         localDraft: Boolean(loc.localDraft || draft),
         draftUpdate,
+        canPublishUpdate,
         sha256: loc.sha256,
         version: cat?.version,
         canUnpublish: Boolean(cat?.canUnpublish),
