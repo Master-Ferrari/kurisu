@@ -1,0 +1,77 @@
+name: Deploy FrameMono GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'services/amadeus-chat-api/public/framemono-guide.html'
+      - 'services/amadeus-chat-api/public/framemono/**'
+      - 'services/amadeus-chat-api/public/modules/constants.js'
+      - 'services/amadeus-chat-api/public/modules/radio.js'
+      - 'services/amadeus-chat-api/public/modules/ui-actions.js'
+      - 'services/amadeus-chat-api/public/modules/workspace.js'
+      - '.github/workflows/deploy-framemono-pages.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-framemono-pages
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync-pages:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Kurisu
+        uses: actions/checkout@v4
+
+      - name: Verify synced JS modules
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Syntax check synced JS files
+        run: |
+          set -euo pipefail
+          SRC="services/amadeus-chat-api/public"
+          for f in "$SRC"/framemono/*.js "$SRC"/modules/constants.js "$SRC"/modules/radio.js "$SRC"/modules/ui-actions.js "$SRC"/modules/workspace.js; do
+            node --check "$f"
+          done
+
+      - name: Checkout Master-Ferrari/framemono
+        uses: actions/checkout@v4
+        with:
+          repository: Master-Ferrari/framemono
+          ref: master
+          path: _framemono
+          ssh-key: ${{ secrets.FRAMEMONO_PAGES_DEPLOY_KEY }}
+          persist-credentials: true
+
+      - name: Sync FrameMono guide into docs/
+        run: |
+          set -euo pipefail
+          SRC="services/amadeus-chat-api/public"
+          DST="_framemono/docs"
+          mkdir -p "$DST/framemono" "$DST/modules"
+          cp "$SRC/framemono-guide.html" "$DST/index.html"
+          rsync -a --delete --exclude='NOTICES.txt' --exclude='UFL.txt' "$SRC/framemono/" "$DST/framemono/"
+          for mod in constants.js radio.js ui-actions.js workspace.js; do
+            cp "$SRC/modules/$mod" "$DST/modules/$mod"
+          done
+
+      - name: Commit and push to framemono/master
+        run: |
+          set -euo pipefail
+          cd _framemono
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "No changes to sync."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/
+          SHORT_SHA="${GITHUB_SHA::7}"
+          git commit -m "Sync FrameMono guide from Kurisu@${SHORT_SHA}"
+          git push origin master

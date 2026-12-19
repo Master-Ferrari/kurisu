@@ -5,8 +5,8 @@
 <title>FrameMono · справочник интерфейса</title>
 <link rel="stylesheet" href="./framemono/style.css">
 <style>
-  body { margin: 0; }
-  main { margin: 0 auto; width: max-content; }
+  body { margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; }
+  main { margin: auto; width: max-content; }
   /* Match the sleeping body without disabling the header and border actions. */
   .fm-pane[data-fm-id="list-window"]:has(.fm-pane-inactive) > .fm > canvas { opacity: .5; }
   .fm .fm-node:focus-visible:is(button,a) { opacity: 1; color: transparent; outline: 1px dotted var(--fm-light, var(--fm-pos)); outline-offset: -1px; }
