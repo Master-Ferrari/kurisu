@@ -126,13 +126,13 @@ import { createClientsStore } from './modules/clients-store.js?v=1.0.2';
 import { loadNodeLimits } from './modules/limits.js?v=1.0.5';
 import { formatSubagentsBarRuns } from './modules/subagents-modal.js?v=1.0.2';
 import { createClientLogs } from './modules/client-logs.js';
-import { createPluginRuntime } from './modules/plugin-runtime.js?v=settings5';
+import { createPluginRuntime } from './modules/plugin-runtime.js?v=media1';
 import {
   pluginInstallOverlay,
   requestPluginInstall,
-} from './modules/plugin-access.js?v=deps1';
+} from './modules/plugin-access.js?v=media1';
 import { coverPluginViews } from './modules/plugin-webview.js';
-import { buildPluginsPaneItems, openLegacyPluginSettings } from './modules/plugins-pane.js?v=settings1';
+import { buildPluginsPaneItems, openLegacyPluginSettings } from './modules/plugins-pane.js?v=media1';
 import { latestHelpId, splitHelpItems } from './modules/help.js';
 import {
   applyIndicatorTick,

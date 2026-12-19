@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { createDialog } from "../create-dialog.mjs";
 import {
   MAX_NATIVE_BIN_BYTES,
+  MAX_PLUGIN_ASSET_BYTES,
   MAX_PLUGIN_CODE_BYTES,
   PLUGIN_ID_RE,
   sha256Hex,
@@ -872,6 +873,79 @@ export async function handleInternalToolsRoutes({
     return true;
   }
 
+  // POST /internal/plugin-asset-upload (raw binary upload of a static plugin asset from plugins MCP tool, no SSH needed)
+  if (req.method === "POST" && pathname === "/internal/plugin-asset-upload") {
+    const scope = pcWorkspaceProxy?.verifyAuthHeader(req.headers.authorization);
+    if (!scope || (scope.purpose !== "legacy-chat" && scope.purpose !== "pc")) {
+      sendJson(res, 403, { ok: false, error: "Unauthorized plugin asset upload token" });
+      return true;
+    }
+    if (!scope.pluginToolsEnabled) {
+      sendJson(res, 200, { ok: false, error: "MCP плагинов не подключён в этом диалоге" });
+      return true;
+    }
+    if (!pluginsRegistry?.saveAsset) {
+      sendJson(res, 200, { ok: false, error: "Реестр плагинов недоступен" });
+      return true;
+    }
+    const callerKey = String(scope.sessionKey || "").trim();
+    const callerSession = callerKey ? db.getSession(callerKey, scope.owner) : null;
+    if (callerSession?.readOnly) {
+      sendJson(res, 200, { ok: false, error: "Диалог находится в режиме только чтения" });
+      return true;
+    }
+    const parsedUrl = new URL(req.url || pathname, "http://127.0.0.1");
+    const id = String(parsedUrl.searchParams.get("id") || "").trim().toLowerCase();
+    const assetPath = String(parsedUrl.searchParams.get("path") || "").trim();
+    const uploadScope = String(parsedUrl.searchParams.get("scope") || "local").trim().toLowerCase();
+    const mime = String(parsedUrl.searchParams.get("mime") || "").trim();
+    try {
+      const bytes = await new Promise((resolve, reject) => {
+        const chunks = [];
+        let total = 0;
+        let settled = false;
+        const fail = (err) => {
+          if (settled) return;
+          settled = true;
+          reject(err);
+        };
+        req.on("data", (chunk) => {
+          if (settled) return;
+          total += chunk.length;
+          if (total > MAX_PLUGIN_ASSET_BYTES) {
+            fail(Object.assign(new Error("размер ассета превышает 32 МиБ"), { status: 413 }));
+            req.resume?.();
+            return;
+          }
+          chunks.push(chunk);
+        });
+        req.on("end", () => {
+          if (settled) return;
+          settled = true;
+          resolve(Buffer.concat(chunks, total));
+        });
+        req.on("error", fail);
+      });
+      const isAdmin = Boolean(adminService?.isAdmin?.(scope.owner));
+      const saved = pluginsRegistry.saveAsset({
+        id,
+        assetPath,
+        bytes,
+        mime,
+        owner: scope.owner,
+        scope: uploadScope,
+        isAdmin,
+      });
+      if (saved.scope === "catalog") {
+        eventBus.broadcastAll?.("plugins", { action: "catalog_changed" });
+      }
+      sendJson(res, 200, { ok: true, asset: saved });
+    } catch (err) {
+      sendJson(res, 200, { ok: false, error: err?.message || "Не удалось загрузить ассет плагина" });
+    }
+    return true;
+  }
+
   // POST /internal/legacy-chat (scoped bearer-token bridge for agent read_chat & send_to_chat MCP tools)
   if (req.method === "POST" && pathname === "/internal/legacy-chat") {
     const scope = pcWorkspaceProxy?.verifyAuthHeader(req.headers.authorization);
@@ -879,7 +953,7 @@ export async function handleInternalToolsRoutes({
       sendJson(res, 403, { ok: false, error: "Unauthorized chat-reference token" });
       return true;
     }
-    const body = (await readJsonBody(req, 5 * 1024 * 1024)) || {};
+    const body = (await readJsonBody(req, 10 * 1024 * 1024)) || {};
     const action = String(body.action || "read").trim().toLowerCase();
     let rawRef = String(body.ref || "").trim();
     const callerKey = String(scope.sessionKey || "").trim();
@@ -1221,6 +1295,8 @@ export async function handleInternalToolsRoutes({
         "install_local_plugin",
         "publish_plugin",
         "remove_plugin",
+        "list_plugin_assets",
+        "delete_plugin_asset",
         "list_client_files",
         "read_client_file",
         "search_client_code",
@@ -1292,12 +1368,56 @@ export async function handleInternalToolsRoutes({
         });
         return true;
       }
+      if (action === "list_plugin_assets") {
+        const reqId = typeof body.id === "string" ? body.id.trim().toLowerCase() : "";
+        if (!PLUGIN_ID_RE.test(reqId)) {
+          sendJson(res, 200, { ok: false, error: "укажи корректный id плагина" });
+          return true;
+        }
+        const source = ["all", "auto", "catalog", "local"].includes(body.scope)
+          ? (body.scope === "all" ? "auto" : body.scope)
+          : "auto";
+        const listed = pluginsRegistry.listAssets
+          ? pluginsRegistry.listAssets(reqId, { owner: scope.owner, source })
+          : { assets: [], totalBytes: 0, maxTotalBytes: 0, maxCount: 0 };
+        sendJson(res, 200, { ok: true, id: reqId, source, ...listed });
+        return true;
+      }
       if (callerSession?.readOnly) {
         sendJson(res, 200, { ok: false, error: "Диалог находится в режиме только чтения" });
         return true;
       }
       const isAdmin = Boolean(adminService?.isAdmin?.(scope.owner));
       const authorName = (await resolveOwnerUsername?.(scope.owner)) || scope.owner;
+
+      if (action === "delete_plugin_asset") {
+        try {
+          const deleted = pluginsRegistry.deleteAsset({
+            id: body.id,
+            assetPath: body.path,
+            owner: scope.owner,
+            scope: body.scope === "catalog" ? "catalog" : "local",
+            isAdmin,
+          });
+          if (deleted.scope === "catalog") {
+            eventBus.broadcastAll?.("plugins", { action: "catalog_changed" });
+          }
+          sendJson(res, 200, { ok: true, ...deleted });
+        } catch (err) {
+          sendJson(res, 200, { ok: false, error: err?.message || "Не удалось удалить ассет плагина" });
+        }
+        return true;
+      }
+
+      const MAX_SSE_INLINE_PLUGIN_BYTES = 256 * 1024;
+      const toSseApplyPlugin = (bundle) => {
+        const codeBytes = typeof bundle?.code === "string" ? Buffer.byteLength(bundle.code, "utf8") : 0;
+        if (codeBytes > MAX_SSE_INLINE_PLUGIN_BYTES) {
+          const { code: _code, agentsMd: _agentsMd, ...meta } = bundle;
+          return { ...meta, codeOmitted: true };
+        }
+        return bundle;
+      };
 
       if (action === "apply_plugin" || action === "install_local_plugin") {
         if (action === "install_local_plugin" && (!targetClientId || callerRun?.owner !== scope.owner ||
@@ -1344,7 +1464,7 @@ export async function handleInternalToolsRoutes({
           eventBus.broadcast(scope.owner, "plugins", {
             action: "apply",
             targetClientId,
-            plugin: bundle,
+            plugin: toSseApplyPlugin(bundle),
           });
           sendJson(res, 200, {
             ok: true,
@@ -1372,7 +1492,7 @@ export async function handleInternalToolsRoutes({
         eventBus.broadcast(scope.owner, "plugins", {
           action: "apply",
           targetClientId,
-          plugin: { ...fromCatalog, enabled },
+          plugin: toSseApplyPlugin({ ...fromCatalog, enabled }),
         });
         sendJson(res, 200, {
           ok: true,
@@ -1411,7 +1531,7 @@ export async function handleInternalToolsRoutes({
             eventBus.broadcast(scope.owner, "plugins", {
               action: "apply",
               targetClientId,
-              plugin: { ...published.plugin, code: normalizedCode, agentsMd: published.agentsMd, enabled: true },
+              plugin: toSseApplyPlugin({ ...published.plugin, code: normalizedCode, agentsMd: published.agentsMd, enabled: true }),
             });
           }
           sendJson(res, 200, {
@@ -1440,6 +1560,7 @@ export async function handleInternalToolsRoutes({
           }
           if (removeScope === "local" || removeScope === "both") {
             pluginsRegistry.deleteOwnerNativeBinaries?.(scope.owner, cleanId);
+            pluginsRegistry.deleteOwnerAssets?.(scope.owner, cleanId);
             pluginsRegistry.removeDraft?.(scope.owner, cleanId);
             eventBus.broadcast(scope.owner, "plugins", {
               action: "remove_local",

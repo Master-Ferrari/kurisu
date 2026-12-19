@@ -21,6 +21,7 @@ import "./test-latex.mjs";
 import "./test-clients.mjs";
 import "./test-plugin-manifest.mjs";
 import "./test-plugin-db.mjs";
+import "./test-plugin-media.mjs";
 import "./test-plugin-account.mjs";
 import "./test-plugin-llm.mjs";
 import "./test-plugin-webview.mjs";

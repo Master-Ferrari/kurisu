@@ -718,6 +718,7 @@ export function createChatApiServer({
           eventBus,
           pluginMcps,
           dbRoot: pluginsDir && path.join(pluginsDir, "databases"),
+          mediaRoot: pluginsDir && path.join(pluginsDir, "media"),
           req,
           res,
           pathname,

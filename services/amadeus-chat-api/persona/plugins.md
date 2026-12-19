@@ -25,11 +25,14 @@
 ### Команды MCP-сервера `plugins`
 
 - `read_plugin_guide` — прочитать веб-справку интерфейса FrameMono/Amadeus (`public/framemono-guide.html`) и эту техническую справку по API плагинов.
-- `list_plugins` — список всех плагинов из общего каталога плюс неопубликованных локальных черновиков текущего пользователя (`isMine`, `source: 'catalog' | 'draft'`, `hasAgentsMd`, `manifest`, автор, дата). С `mine: true` вернёт только плагины за авторством текущего собеседника (и опубликованные, и локальные черновики); `scope: 'all' | 'catalog' | 'drafts'` сужает источник. С `id` вернёт манифест, внутренний `AGENTS.md` (`agentsMd`) и исходный JS-код (`code`; передай `includeCode: false`, чтобы прочитать только метаданные, манифест и `AGENTS.md`).
-- `install_local_plugin` — установить или заменить код только на устройстве, с которого отправлен запрос, и сохранить его как личный локальный черновик на сервере. Передай `{ id, name?, description?, icon?, code, agentsMd, enabled? }` (`agentsMd` обязателен для новых плагинов и обновлений без существующего `AGENTS.md`). С `enabled: false` модуль сохранится без запуска. Для отдельного черновика выбери свободный `id`. Плагины с неопубликованным `id` появятся в разделе «локальные плагины», откуда пользователь сам может опубликовать их.
-- `apply_plugin` — поставить и сразу применить плагин локально на устройстве пользователя (`{ id, name, description?, icon?, code, agentsMd, enabled? }` с сохранением черновика, либо `{ id }` для установки из каталога).
+- `list_plugins` — список всех плагинов из общего каталога плюс неопубликованных локальных черновиков текущего пользователя (`isMine`, `source: 'catalog' | 'draft'`, `hasAgentsMd`, `manifest`, автор, дата). С `mine: true` вернёт только плагины за авторством текущего собеседника (и опубликованные, и локальные черновики); `scope: 'all' | 'catalog' | 'drafts'` сужает источник. С `id` вернёт манифест, внутренний `AGENTS.md` (`agentsMd`) и исходный JS-код (`code`; передай `includeCode: false`, чтобы прочитать только метаданные, манифест и `AGENTS.md`, или `saveToPath: '/repo/plugin.js'`, чтобы сохранить большой JS-код прямо на диск и править его через `edit_file`).
+- `install_local_plugin` — установить или заменить код (до **5 МиБ**) только на устройстве, с которого отправлен запрос, и сохранить его как личный локальный черновик на сервере. Передай `{ id, name?, description?, icon? | iconPath?, code? | filePath?, agentsMd? | agentsMdPath?, enabled? }` (**для средних и больших плагинов всегда предпочитай `filePath` вместо встроенной строки `code`**, чтобы не упираться в лимит output tokens!). `agentsMd` (или `agentsMdPath`) обязателен для новых плагинов и обновлений без существующего `AGENTS.md`. С `enabled: false` модуль сохранится без запуска. Для отдельного черновика выбери свободный `id`. Плагины с неопубликованным `id` появятся в разделе «локальные плагины», откуда пользователь сам может опубликовать их.
+- `apply_plugin` — поставить и сразу применить плагин локально на устройстве пользователя (`{ id, name, description?, icon? | iconPath?, code? | filePath?, agentsMd? | agentsMdPath?, enabled? }` с сохранением черновика, либо `{ id }` для установки из каталога).
+- `upload_plugin_asset` — загрузить статический медиа/бинарный ассет плагина (картинку, звук, видео, шрифт, WASM, JSON и т.д.; до **32 МиБ** на файл, до **128 МиБ** и **256 файлов** на плагин) без SSH (`{ id, path: 'sprites/hero.png', filePath? | contentBase64?, mime?, scope?: 'local' | 'catalog' }`). По умолчанию (`local`) сохраняется в черновике автора и **автоматически переносится в общий каталог при `publish_plugin`**. Не вшивай тяжёлые медиа в base64 внутрь JS — клади их в `amadeus.assets`!
+- `list_plugin_assets` — список статических ассетов плагина (`{ id, scope?: 'all' | 'local' | 'catalog' }`).
+- `delete_plugin_asset` — удалить статический ассет (`{ id, path, scope?: 'local' | 'catalog' }`).
 - `upload_plugin_native` — загрузить скомпилированный нативный исполняемый файл (до 32 МиБ) для управляемого плагина без SSH (`{ id, target: 'windows-amd64' | 'darwin-amd64' | 'darwin-arm64', filePath? | contentBase64?, scope?: 'local' | 'catalog' }`). По умолчанию (`local`) сохраняется для локальной проверки автора и автоматически переносится в общий каталог при `publish_plugin`.
-- `publish_plugin` — опубликовать новый или обновить свой плагин в общем каталоге друзей (`{ id, name, description?, icon?, code, agentsMd, apply? }`; `agentsMd` обязателен для новых и старых плагинов без `AGENTS.md`).
+- `publish_plugin` — опубликовать новый или обновить свой плагин в общем каталоге друзей (`{ id, name, description?, icon? | iconPath?, code? | filePath?, agentsMd? | agentsMdPath?, apply? }`; `agentsMd`/`agentsMdPath` обязателен для новых и старых плагинов без `AGENTS.md`). Автоматически переносит локальные нативные бинарники и локальные ассеты (`upload_plugin_asset`) в каталог.
 - `remove_plugin` — убрать плагин (`{ id, scope: 'local' | 'catalog' | 'both' }`).
 
 ---
@@ -59,7 +62,8 @@
   - `dialogs.read`, `dialogs.create`, `dialogs.send` — чтение, создание и отправка сообщений в диалоги;
   - `limits` — чтение лимитов аккаунта;
   - `llm` — отправка текстовых запросов к LLM через серверный Groq API (ключ хранится только на сервере);
-  - `db.local`, `db.cloud`, `db.shared` — локальная, облачная и общая SQLite.
+  - `db.local`, `db.cloud`, `db.shared` — локальная, облачная и общая SQLite;
+  - `media.local`, `media.cloud`, `media.shared` — локальное, облачное и общее хранилище медиафайлов плагина.
 - `// @amadeus platforms <список>` — поддерживаемые платформы из `windows`, `macos`, `ios`, `android`, `web` (если не указано — работает везде). На неподдерживаемой платформе Amadeus заблокирует установку и объяснит причину.
 - `// @amadeus requires <id...>` — обязательные плагины-зависимости. При установке или включении Amadeus сам раскручивает всю транзитивную цепочку зависимостей в топологическом порядке, показывает единую форму со всеми нужными плагинами и их разрешениями и ставит их одной кнопкой `(установить с зависимостями)` (циклы, отсутствующие зависимости и конфликты блокируются).
 - `// @amadeus conflicts <id...>` — несовместимые плагины.
@@ -257,6 +261,32 @@ const off = board.onChange(refresh)
 await refresh()
 // вызывай add по действию пользователя и off при закрытии панели
 ```
+
+### Статические ассеты плагина (`amadeus.assets`)
+
+Для медиа и бинарных ресурсов самого плагина (картинки, спрайты, звуки, видео, шрифты, WASM, JSON) используй **`amadeus.assets`**, а не base64 внутри JS:
+- **Загрузка через MCP (без SSH)**: `upload_plugin_asset({ id, path: 'sprites/hero.png', filePath: '/repo/hero.png' })`. По умолчанию попадает в локальный черновик автора (`scope: 'local'`) и **автоматически переносится в общий каталог при `publish_plugin`**. Для просмотра и удаления есть `list_plugin_assets` и `delete_plugin_asset`.
+- **Лимиты**: до **32 МиБ** на файл, до **128 МиБ** и **256 файлов** суммарно на плагин.
+- **Разрешения**: не требуются — плагин всегда имеет доступ только к собственным ассетам (включая `// @amadeus isolated`).
+- **HTTP-раздача**: `GET /app/api/plugins/assets/<id>/<path>` с `Content-Type`, `ETag` / `304`, `Range` (`206 Partial Content` для перемотки аудио/видео) и `CSP: sandbox`.
+- **API в плагине**:
+  - `amadeus.assets.url('sfx/click.mp3', { version? })` — готовый URL для `<img>`, `<audio>`, `<video>`, CSS `url(...)`, WebView (при передаче `version: sha256` включается immutable-кеш);
+  - `await amadeus.assets.list()` — `{ assets: [{ path, size, sha256, mime, updatedAt, source }], totalBytes, maxTotalBytes, maxCount }`;
+  - `await amadeus.assets.read('core.wasm')` — `ArrayBuffer`;
+  - `await amadeus.assets.readText('data/strings.txt')` — строка UTF-8;
+  - `await amadeus.assets.readJson('data/config.json')` — объект JSON.
+
+### Рантайм-медиа плагина (`amadeus.media`)
+
+Если сам плагин в процессе работы сохраняет пользовательские медиа (обложки, аудиозаписи, скриншоты, кеш), используй **`amadeus.media`** по аналогии с `amadeus.db` (вместо SQLite и общей папки `amadeus.files`):
+- **`amadeus.media.local`** (разрешение `media.local`): IndexedDB на устройстве для текущего аккаунта и `id`. До **32 МиБ** на файл, до **256 МиБ** и **1024 файлов** на плагин (с учётом квоты браузера).
+  - `await put(key, data, { mime? })` — `data` это `Blob`, `ArrayBuffer`, `TypedArray` или строка; возвращает `{ item, usage }`.
+  - `await get(key)` → `ArrayBuffer | null`, `await getBlob(key)` → `Blob | null`, `await createObjectUrl(key)` → `{ url, revoke } | null` (в основном потоке, с авто-`revoke` при отключении плагина).
+  - `await delete(key)`, `await list(prefix?)`, `await usage()`.
+- **`amadeus.media.cloud`** (разрешение `media.cloud`): личное серверное хранилище плагина на всех устройствах аккаунта. До **32 МиБ** на файл, до **512 МиБ** и **1024 файлов** на плагин, до **2 ГиБ** суммарно на пользователя.
+  - `url(key, { version? })` — синхронный HTTP URL с поддержкой `Range` (`206`) и `ETag` (удобно прямо в `<img>`/`<audio>`/`<video>`).
+  - `await put(key, data, { mime? })`, `await get(key)` (`ArrayBuffer | null`), `await delete(key)`, `await list(prefix?)`, `await usage()`.
+- **`amadeus.media.shared`** (разрешение `media.shared`): общий пул медиа для всех пользователей плагина (отдельная квота **512 МиБ** на плагин и **2 ГиБ** суммарно). Тот же API, что у `cloud`. Как и в `db.shared`, любой авторизованный пользователь может читать, менять и удалять файлы этого `id` — не храни там приватные данные.
 
 ### JS + Native
 

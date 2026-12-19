@@ -1,10 +1,103 @@
+import fs from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { pluginDb, sharedPluginDb } from "../plugin-db.mjs";
 import { defaultPluginLlm } from "../plugin-llm.mjs";
-import { MAX_NATIVE_BIN_BYTES } from "../plugins-registry.mjs";
+import { MAX_PLUGIN_MEDIA_FILE_BYTES, pluginMedia, sharedPluginMedia } from "../plugin-media.mjs";
+import { MAX_NATIVE_BIN_BYTES, MAX_PLUGIN_ASSET_BYTES } from "../plugins-registry.mjs";
 import { readJsonBody, sendJson } from "./helpers.mjs";
+
+function parseByteRange(rangeHeader, totalSize) {
+  if (typeof rangeHeader !== "string" || !rangeHeader.trim()) return null;
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+  if (!match) return { invalid: true };
+  const [, rawStart, rawEnd] = match;
+  if (rawStart === "" && rawEnd === "") return { invalid: true };
+  if (totalSize <= 0) return { invalid: true };
+  let start;
+  let end;
+  if (rawStart === "") {
+    const suffix = Number(rawEnd);
+    if (!Number.isFinite(suffix) || suffix <= 0) return { invalid: true };
+    start = Math.max(0, totalSize - suffix);
+    end = totalSize - 1;
+  } else {
+    start = Number(rawStart);
+    end = rawEnd === "" ? totalSize - 1 : Number(rawEnd);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= totalSize || end < start) {
+      return { invalid: true };
+    }
+    end = Math.min(end, totalSize - 1);
+  }
+  return { start, end };
+}
+
+function sendBinaryResource(req, res, { filePath = null, bytes = null, size, mime, sha256 = "", immutable = false }) {
+  const totalSize = Number(size ?? bytes?.length ?? 0);
+  const etag = sha256 ? `"${sha256}"` : "";
+  const baseHeaders = {
+    "Content-Type": mime || "application/octet-stream",
+    "Accept-Ranges": "bytes",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+    "Cache-Control": immutable ? "private, max-age=31536000, immutable" : "private, no-cache",
+    ...(etag ? { ETag: etag, "X-Amadeus-SHA256": sha256 } : {}),
+  };
+
+  if (etag && req.headers["if-none-match"] === etag && !req.headers.range) {
+    res.writeHead(304, baseHeaders);
+    res.end();
+    return;
+  }
+
+  const parsedRange = parseByteRange(req.headers.range, totalSize);
+  if (parsedRange?.invalid) {
+    res.writeHead(416, { ...baseHeaders, "Content-Range": `bytes */${totalSize}` });
+    res.end();
+    return;
+  }
+
+  const isPartial = Boolean(parsedRange);
+  const start = isPartial ? parsedRange.start : 0;
+  const end = isPartial ? parsedRange.end : Math.max(0, totalSize - 1);
+  const length = totalSize === 0 ? 0 : end - start + 1;
+
+  res.writeHead(isPartial ? 206 : 200, {
+    ...baseHeaders,
+    "Content-Length": String(length),
+    ...(isPartial ? { "Content-Range": `bytes ${start}-${end}/${totalSize}` } : {}),
+  });
+
+  if (req.method === "HEAD" || length === 0) {
+    res.end();
+    return;
+  }
+
+  if (bytes) {
+    res.end(isPartial ? bytes.subarray(start, end + 1) : bytes);
+    return;
+  }
+
+  const stream = fs.createReadStream(filePath, isPartial ? { start, end } : undefined);
+  stream.on("error", () => {
+    try {
+      res.destroy();
+    } catch {}
+  });
+  stream.pipe(res);
+}
+
+function decodeRelativeAssetUrlPath(encodedTail) {
+  try {
+    return encodedTail
+      .split("/")
+      .map((seg) => decodeURIComponent(seg))
+      .join("/");
+  } catch {
+    return "";
+  }
+}
 
 function readRawBody(req, maxBytes = MAX_NATIVE_BIN_BYTES) {
   return new Promise((resolve, reject) => {
@@ -20,7 +113,7 @@ function readRawBody(req, maxBytes = MAX_NATIVE_BIN_BYTES) {
       if (settled) return;
       total += chunk.length;
       if (total > maxBytes) {
-        fail(Object.assign(new Error("размер файла превышает 32 МиБ"), { status: 413 }));
+        fail(Object.assign(new Error(`размер файла превышает ${Math.round(maxBytes / (1024 * 1024))} МиБ`), { status: 413 }));
         req.resume?.();
         return;
       }
@@ -47,10 +140,205 @@ export async function handlePluginRoutes({
   pluginMcps,
   owner,
   dbRoot,
+  mediaRoot = null,
   pluginLlm = defaultPluginLlm,
   distRoot = "/opt/kurisu-connect/dist",
 }) {
   if (!pathname.startsWith("/app/api/plugins")) return false;
+
+  // --- Static plugin assets (amadeus.assets) ---
+  // GET /app/api/plugins/assets?id=<id>&source=<auto|local|catalog>
+  if (req.method === "GET" && pathname === "/app/api/plugins/assets") {
+    const id = String(urlObj?.searchParams?.get("id") || "").trim().toLowerCase();
+    const source = String(urlObj?.searchParams?.get("source") || "auto").trim().toLowerCase();
+    const result = pluginsRegistry?.listAssets
+      ? pluginsRegistry.listAssets(id, { owner, source })
+      : { assets: [], totalBytes: 0, maxTotalBytes: 0, maxCount: 0 };
+    sendJson(res, 200, { ok: true, id, ...result });
+    return true;
+  }
+
+  // POST /app/api/plugins/assets/upload?id=<id>&path=<relPath>&scope=<local|catalog>[&mime=...]
+  if (req.method === "POST" && pathname === "/app/api/plugins/assets/upload") {
+    if (!pluginsRegistry?.saveAsset) {
+      sendJson(res, 503, { error: "реестр плагинов недоступен" });
+      return true;
+    }
+    try {
+      const id = String(urlObj?.searchParams?.get("id") || "").trim().toLowerCase();
+      const assetPath = String(urlObj?.searchParams?.get("path") || "").trim();
+      const scope = String(urlObj?.searchParams?.get("scope") || "local").trim().toLowerCase();
+      const mime = String(urlObj?.searchParams?.get("mime") || req.headers["content-type"] || "").trim();
+      const bytes = await readRawBody(req, MAX_PLUGIN_ASSET_BYTES);
+      const saved = pluginsRegistry.saveAsset({
+        id,
+        assetPath,
+        bytes,
+        mime,
+        owner,
+        scope,
+        isAdmin: Boolean(adminService?.isAdmin?.(owner)),
+      });
+      if (saved.scope === "catalog") {
+        eventBus?.broadcastAll?.("plugins", { action: "catalog_changed" });
+      }
+      sendJson(res, 200, { ok: true, asset: saved });
+    } catch (err) {
+      sendJson(res, err.status || 400, { error: err?.message || "не удалось загрузить ассет" });
+    }
+    return true;
+  }
+
+  // POST /app/api/plugins/assets/delete
+  if (req.method === "POST" && pathname === "/app/api/plugins/assets/delete") {
+    if (!/^application\/json\b/i.test(req.headers["content-type"] || "")) {
+      sendJson(res, 415, { error: "ожидается JSON" });
+      return true;
+    }
+    try {
+      const body = await readJsonBody(req, 64 * 1024);
+      if (body?.owner !== owner) {
+        sendJson(res, 403, { error: "сменился аккаунт" });
+        return true;
+      }
+      const result = pluginsRegistry.deleteAsset({
+        id: body.id,
+        assetPath: body.path,
+        owner,
+        scope: body.scope === "catalog" ? "catalog" : "local",
+        isAdmin: Boolean(adminService?.isAdmin?.(owner)),
+      });
+      if (result.scope === "catalog") {
+        eventBus?.broadcastAll?.("plugins", { action: "catalog_changed" });
+      }
+      sendJson(res, 200, { ok: true, ...result });
+    } catch (err) {
+      sendJson(res, err.status || 400, { error: err?.message || "не удалось удалить ассет" });
+    }
+    return true;
+  }
+
+  // GET / HEAD /app/api/plugins/assets/<id>/<relPath...>
+  const assetMatch = /^\/app\/api\/plugins\/assets\/([a-z0-9][a-z0-9_-]{1,39})\/(.+)$/.exec(pathname);
+  if (assetMatch && (req.method === "GET" || req.method === "HEAD")) {
+    const [, pluginId, encodedTail] = assetMatch;
+    const relPath = decodeRelativeAssetUrlPath(encodedTail);
+    const source = String(urlObj?.searchParams?.get("source") || "auto").trim().toLowerCase();
+    const versionParam = String(urlObj?.searchParams?.get("v") || "").trim();
+    const found = pluginsRegistry?.readAsset
+      ? pluginsRegistry.readAsset({ id: pluginId, assetPath: relPath, owner, source })
+      : null;
+    if (!found) {
+      sendJson(res, 404, { error: "ассет плагина не найден" });
+      return true;
+    }
+    sendBinaryResource(req, res, {
+      filePath: found.filePath,
+      bytes: found.bytes,
+      size: found.size,
+      mime: found.mime,
+      sha256: found.sha256,
+      immutable: Boolean(versionParam && versionParam === found.sha256),
+    });
+    return true;
+  }
+
+  // --- Runtime plugin media (amadeus.media.cloud / amadeus.media.shared) ---
+  if (pathname.startsWith("/app/api/plugins/media/")) {
+    const isShared = pathname.startsWith("/app/api/plugins/media/shared/");
+    const subPath = isShared
+      ? pathname.slice("/app/api/plugins/media/shared/".length)
+      : pathname.slice("/app/api/plugins/media/".length);
+    const runMedia = isShared ? sharedPluginMedia : pluginMedia;
+
+    if (req.method === "GET" && (subPath === "list" || subPath === "usage")) {
+      try {
+        const id = String(urlObj?.searchParams?.get("id") || "").trim().toLowerCase();
+        const expectedOwner = urlObj?.searchParams?.get("owner");
+        const prefix = urlObj?.searchParams?.get("prefix") || "";
+        const data = await runMedia(mediaRoot, owner, {
+          action: subPath,
+          id,
+          prefix,
+          ...(expectedOwner !== null ? { expectedOwner } : {}),
+        });
+        sendJson(res, 200, { ok: true, ...data });
+      } catch (err) {
+        sendJson(res, err.status || 500, { error: err.status ? err.message : "ошибка хранилища медиа", usage: err.usage });
+      }
+      return true;
+    }
+
+    if ((req.method === "PUT" || req.method === "POST") && subPath === "put") {
+      try {
+        const id = String(urlObj?.searchParams?.get("id") || "").trim().toLowerCase();
+        const key = String(urlObj?.searchParams?.get("key") || "").trim();
+        const mime = String(urlObj?.searchParams?.get("mime") || req.headers["content-type"] || "").trim();
+        const expectedOwner = urlObj?.searchParams?.get("owner") ?? req.headers["x-amadeus-expected-owner"];
+        if (!expectedOwner) {
+          sendJson(res, 403, { error: "сменился аккаунт" });
+          return true;
+        }
+        const bytes = await readRawBody(req, MAX_PLUGIN_MEDIA_FILE_BYTES);
+        const data = await runMedia(mediaRoot, owner, {
+          action: "put",
+          id,
+          key,
+          bytes,
+          mime,
+          expectedOwner,
+        });
+        sendJson(res, 200, { ok: true, ...data });
+      } catch (err) {
+        sendJson(res, err.status || 500, { error: err.status ? err.message : "ошибка записи медиа", usage: err.usage });
+      }
+      return true;
+    }
+
+    if (req.method === "POST" && subPath === "delete") {
+      if (!/^application\/json\b/i.test(req.headers["content-type"] || "")) {
+        sendJson(res, 415, { error: "ожидается JSON" });
+        return true;
+      }
+      try {
+        const body = await readJsonBody(req, 64 * 1024);
+        const data = await runMedia(mediaRoot, owner, {
+          action: "delete",
+          id: body?.id,
+          key: body?.key,
+          expectedOwner: body?.owner,
+        });
+        sendJson(res, 200, { ok: true, ...data });
+      } catch (err) {
+        sendJson(res, err.status || 500, { error: err.status ? err.message : "ошибка удаления медиа", usage: err.usage });
+      }
+      return true;
+    }
+
+    const fileMatch = /^file\/([a-z0-9][a-z0-9_-]{1,39})\/(.+)$/.exec(subPath);
+    if (fileMatch && (req.method === "GET" || req.method === "HEAD")) {
+      const [, pluginId, encodedKey] = fileMatch;
+      const key = decodeRelativeAssetUrlPath(encodedKey);
+      const versionParam = String(urlObj?.searchParams?.get("v") || "").trim();
+      try {
+        const found = await runMedia(mediaRoot, owner, { action: "get", id: pluginId, key });
+        if (!found) {
+          sendJson(res, 404, { error: "медиафайл не найден" });
+          return true;
+        }
+        sendBinaryResource(req, res, {
+          filePath: found.filePath,
+          size: found.size,
+          mime: found.mime,
+          sha256: found.sha256,
+          immutable: Boolean(versionParam && versionParam === found.sha256),
+        });
+      } catch (err) {
+        sendJson(res, err.status || 500, { error: err.status ? err.message : "ошибка чтения медиа" });
+      }
+      return true;
+    }
+  }
 
   // GET /app/api/plugins/native/info?id=<id>&source=<local|catalog|auto>
   if (req.method === "GET" && pathname === "/app/api/plugins/native/info") {
@@ -260,7 +548,7 @@ export async function handlePluginRoutes({
       sendJson(res, 415, { error: "ожидается JSON" });
       return true;
     }
-    const body = await readJsonBody(req, 4 * 1024 * 1024);
+    const body = await readJsonBody(req, 8 * 1024 * 1024);
     if (body?.owner !== owner) {
       sendJson(res, 403, { error: "сменился аккаунт" });
       return true;

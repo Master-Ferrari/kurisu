@@ -640,6 +640,69 @@ function bootstrap() {
             close: () => rpc('settings-close'),
           }),
           mcp: { register },
+          assets: Object.freeze({
+            url(relPath, { version = '' } = {}) {
+              const clean = String(relPath ?? '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+              if (!clean || clean.includes('..') || clean.includes('\0') || clean.endsWith('/')) {
+                throw new TypeError('некорректный путь ассета');
+              }
+              const q = new URLSearchParams();
+              if (data.assetSource === 'local' || data.assetSource === 'catalog') q.set('source', data.assetSource);
+              if (version) q.set('v', String(version));
+              const qs = q.toString();
+              const encoded = clean.split('/').map(encodeURIComponent).join('/');
+              return `${data.origin || ''}/app/api/plugins/assets/${encodeURIComponent(data.id)}/${encoded}${qs ? '?' + qs : ''}`;
+            },
+            list: () => rpc('assets.list'),
+            read: relPath => rpc('assets.read', relPath),
+            readText: async relPath => new TextDecoder().decode(await rpc('assets.read', relPath)),
+            readJson: async relPath => JSON.parse(new TextDecoder().decode(await rpc('assets.read', relPath))),
+          }),
+          media: Object.freeze({
+            local: Object.freeze({
+              put: (key, payload, opts) => rpc('media.put', 'local', key, payload, opts),
+              get: key => rpc('media.get', 'local', key),
+              async getBlob(key) {
+                const res = await rpc('media.getWithMeta', 'local', key);
+                return res ? new Blob([res.bytes], { type: res.mime || 'application/octet-stream' }) : null;
+              },
+              delete: key => rpc('media.delete', 'local', key),
+              list: prefix => rpc('media.list', 'local', prefix),
+              usage: () => rpc('media.usage', 'local'),
+            }),
+            cloud: Object.freeze({
+              url(key, { version = '' } = {}) {
+                const clean = String(key ?? '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+                if (!clean || clean.includes('..') || clean.includes('\0') || clean.endsWith('/')) {
+                  throw new TypeError('некорректный ключ медиа');
+                }
+                const encoded = clean.split('/').map(encodeURIComponent).join('/');
+                const qs = version ? '?v=' + encodeURIComponent(String(version)) : '';
+                return `${data.origin || ''}/app/api/plugins/media/file/${encodeURIComponent(data.id)}/${encoded}${qs}`;
+              },
+              put: (key, payload, opts) => rpc('media.put', 'cloud', key, payload, opts),
+              get: key => rpc('media.get', 'cloud', key),
+              delete: key => rpc('media.delete', 'cloud', key),
+              list: prefix => rpc('media.list', 'cloud', prefix),
+              usage: () => rpc('media.usage', 'cloud'),
+            }),
+            shared: Object.freeze({
+              url(key, { version = '' } = {}) {
+                const clean = String(key ?? '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+                if (!clean || clean.includes('..') || clean.includes('\0') || clean.endsWith('/')) {
+                  throw new TypeError('некорректный ключ медиа');
+                }
+                const encoded = clean.split('/').map(encodeURIComponent).join('/');
+                const qs = version ? '?v=' + encodeURIComponent(String(version)) : '';
+                return `${data.origin || ''}/app/api/plugins/media/shared/file/${encodeURIComponent(data.id)}/${encoded}${qs}`;
+              },
+              put: (key, payload, opts) => rpc('media.put', 'shared', key, payload, opts),
+              get: key => rpc('media.get', 'shared', key),
+              delete: key => rpc('media.delete', 'shared', key),
+              list: prefix => rpc('media.list', 'shared', prefix),
+              usage: () => rpc('media.usage', 'shared'),
+            }),
+          }),
           files: {
             list: path => rpc('files.list', path),
             read: path => rpc('files.read', path),
@@ -1087,6 +1150,32 @@ export function runIsolated(code, handle, cleanups) {
       case 'settings-close':
         handle.settings?.close?.();
         return;
+      case 'assets.list': return handle.assets.list();
+      case 'assets.read': return handle.assets.read(first);
+      case 'media.put': {
+        if (first !== 'local' && first !== 'cloud' && first !== 'shared') throw new Error('неизвестное хранилище медиа');
+        return handle.media[first].put(second, third, args[3]);
+      }
+      case 'media.get': {
+        if (first !== 'local' && first !== 'cloud' && first !== 'shared') throw new Error('неизвестное хранилище медиа');
+        return handle.media[first].get(second);
+      }
+      case 'media.getWithMeta': {
+        if (first !== 'local') throw new Error('неизвестное хранилище медиа');
+        return handle.media.local.getWithMeta(second);
+      }
+      case 'media.delete': {
+        if (first !== 'local' && first !== 'cloud' && first !== 'shared') throw new Error('неизвестное хранилище медиа');
+        return handle.media[first].delete(second);
+      }
+      case 'media.list': {
+        if (first !== 'local' && first !== 'cloud' && first !== 'shared') throw new Error('неизвестное хранилище медиа');
+        return handle.media[first].list(second);
+      }
+      case 'media.usage': {
+        if (first !== 'local' && first !== 'cloud' && first !== 'shared') throw new Error('неизвестное хранилище медиа');
+        return handle.media[first].usage();
+      }
       case 'files.list': return handle.files.list(first);
       case 'files.read': return handle.files.read(first);
       case 'files.mkdir': return handle.files.mkdir(first);
@@ -1241,6 +1330,18 @@ export function runIsolated(code, handle, cleanups) {
         worker.postMessage(payload);
       }
     };
-    worker.postMessage({ id: handle.id, name: handle.name, available: handle.native.available, views: handle.webview.available, url: source(code) });
+    const origin =
+      typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null'
+        ? window.location.origin
+        : '';
+    worker.postMessage({
+      id: handle.id,
+      name: handle.name,
+      available: handle.native.available,
+      views: handle.webview.available,
+      assetSource: handle.assetSource || 'auto',
+      origin,
+      url: source(code),
+    });
   });
 }

@@ -25,6 +25,9 @@ export const PLUGIN_PERMISSION_ORDER = Object.freeze([
   'db.local',
   'db.cloud',
   'db.shared',
+  'media.local',
+  'media.cloud',
+  'media.shared',
 ]);
 
 export const PLUGIN_PERMISSIONS = Object.freeze({
@@ -98,6 +101,21 @@ export const PLUGIN_PERMISSIONS = Object.freeze({
     level: 'normal',
     label: 'читать и писать в общую базу SQLite плагина',
   }),
+  'media.local': Object.freeze({
+    id: 'media.local',
+    level: 'normal',
+    label: 'хранить медиафайлы плагина локально на устройстве',
+  }),
+  'media.cloud': Object.freeze({
+    id: 'media.cloud',
+    level: 'normal',
+    label: 'хранить личные медиафайлы плагина в облаке',
+  }),
+  'media.shared': Object.freeze({
+    id: 'media.shared',
+    level: 'normal',
+    label: 'читать и писать в общие медиафайлы плагина',
+  }),
 });
 
 const VALID_PERMISSIONS = new Set(PLUGIN_PERMISSION_ORDER);
@@ -157,6 +175,9 @@ function inferLegacyPermissions(code, isolated, id) {
   if (/\bdb\s*\.\s*local\b/.test(code)) perms.add('db.local');
   if (/\bdb\s*\.\s*cloud\b/.test(code)) perms.add('db.cloud');
   if (/\bdb\s*\.\s*shared\b/.test(code)) perms.add('db.shared');
+  if (/\bmedia\s*\.\s*local\b/.test(code)) perms.add('media.local');
+  if (/\bmedia\s*\.\s*cloud\b/.test(code)) perms.add('media.cloud');
+  if (/\bmedia\s*\.\s*shared\b/.test(code)) perms.add('media.shared');
   return perms;
 }
 

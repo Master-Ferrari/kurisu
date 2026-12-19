@@ -245,6 +245,172 @@ async function callPluginNativeUploadBridge(args = {}, { signal = null } = {}) {
   });
 }
 
+async function resolvePluginFileArgs(args = {}, { requireCode = false } = {}) {
+  const next = { ...args };
+  const maxCodeBytes = 5 * 1024 * 1024;
+  const maxAgentsBytes = 64 * 1024;
+  const maxIconChars = 96 * 1024;
+
+  if (typeof next.filePath === "string" && next.filePath.trim()) {
+    const fp = next.filePath.trim();
+    try {
+      const st = await fs.stat(fp);
+      if (!st.isFile()) return { ok: false, error: "filePath должен указывать на обычный файл" };
+      if (st.size < 1 || st.size > maxCodeBytes) {
+        return { ok: false, error: "размер js-файла плагина должен быть от 1 байта до 5 МиБ" };
+      }
+      next.code = await fs.readFile(fp, "utf8");
+    } catch (err) {
+      return { ok: false, error: `не удалось прочитать filePath: ${err?.message || err}` };
+    }
+    delete next.filePath;
+  }
+
+  if (typeof next.agentsMdPath === "string" && next.agentsMdPath.trim()) {
+    const fp = next.agentsMdPath.trim();
+    try {
+      const st = await fs.stat(fp);
+      if (!st.isFile()) return { ok: false, error: "agentsMdPath должен указывать на обычный файл" };
+      if (st.size > maxAgentsBytes) {
+        return { ok: false, error: "размер внутреннего AGENTS.md плагина превышает 64 КБ" };
+      }
+      next.agentsMd = await fs.readFile(fp, "utf8");
+    } catch (err) {
+      return { ok: false, error: `не удалось прочитать agentsMdPath: ${err?.message || err}` };
+    }
+    delete next.agentsMdPath;
+  }
+
+  if (typeof next.iconPath === "string" && next.iconPath.trim()) {
+    const fp = next.iconPath.trim();
+    const ext = path.extname(fp).toLowerCase();
+    const mimeByExt = { ".webp": "image/webp", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg" };
+    const mime = mimeByExt[ext];
+    if (!mime) {
+      return { ok: false, error: "iconPath должен указывать на файл .webp, .png, .jpg или .jpeg" };
+    }
+    try {
+      const st = await fs.stat(fp);
+      if (!st.isFile()) return { ok: false, error: "iconPath должен указывать на обычный файл" };
+      if (st.size < 1 || st.size > maxIconChars) {
+        return { ok: false, error: "иконка плагина превышает 96 КБ" };
+      }
+      const raw = await fs.readFile(fp);
+      const dataUrl = `data:${mime};base64,${raw.toString("base64")}`;
+      if (dataUrl.length > maxIconChars) {
+        return { ok: false, error: "иконка плагина в base64 превышает 96 КБ" };
+      }
+      next.icon = dataUrl;
+    } catch (err) {
+      return { ok: false, error: `не удалось прочитать iconPath: ${err?.message || err}` };
+    }
+    delete next.iconPath;
+  }
+
+  if (requireCode && (typeof next.code !== "string" || !next.code.trim())) {
+    return { ok: false, error: "Передай code или filePath (путь к JS-файлу плагина)" };
+  }
+  return { ok: true, args: next };
+}
+
+async function callPluginAssetUploadBridge(args = {}, { signal = null } = {}) {
+  if (!LEGACY_API_URL || !LEGACY_TOKEN) {
+    return { ok: false, error: "Amadeus chat bridge is not configured" };
+  }
+  const id = String(args.id || "").trim().toLowerCase();
+  const assetPath = String(args.path || "").trim();
+  const scope = args.scope === "catalog" ? "catalog" : "local";
+  const mime = typeof args.mime === "string" ? args.mime.trim() : "";
+  if (!id || !assetPath) {
+    return { ok: false, error: "Укажи id плагина и относительный path ассета (например 'sprites/hero.png')" };
+  }
+  let bytes;
+  const maxBytes = 32 * 1024 * 1024;
+  if (typeof args.filePath === "string" && args.filePath.trim()) {
+    try {
+      const st = await fs.stat(args.filePath.trim());
+      if (!st.isFile()) return { ok: false, error: "filePath должен указывать на обычный файл" };
+      if (st.size < 1 || st.size > maxBytes) {
+        return { ok: false, error: "размер ассета должен быть от 1 байта до 32 МиБ" };
+      }
+      bytes = await fs.readFile(args.filePath.trim());
+    } catch (err) {
+      return { ok: false, error: `не удалось прочитать filePath: ${err?.message || err}` };
+    }
+  } else if (typeof args.contentBase64 === "string" && args.contentBase64.trim()) {
+    const clean = args.contentBase64.replace(/\s+/g, "");
+    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(clean) || clean.length % 4 !== 0) {
+      return { ok: false, error: "некорректный base64 в contentBase64" };
+    }
+    bytes = Buffer.from(clean, "base64");
+    if (bytes.length < 1 || bytes.length > maxBytes) {
+      return { ok: false, error: "размер ассета должен быть от 1 байта до 32 МиБ" };
+    }
+  } else {
+    return { ok: false, error: "Передай filePath (путь к файлу ассета) или contentBase64" };
+  }
+
+  let urlObj;
+  try {
+    urlObj = new URL(LEGACY_API_URL);
+    urlObj.pathname = "/internal/plugin-asset-upload";
+    urlObj.searchParams.set("id", id);
+    urlObj.searchParams.set("path", assetPath);
+    urlObj.searchParams.set("scope", scope);
+    if (mime) urlObj.searchParams.set("mime", mime);
+  } catch {
+    return { ok: false, error: `Invalid API URL: ${LEGACY_API_URL}` };
+  }
+
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve({ ok: false, aborted: true, error: "Request cancelled" });
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+      resolve(val);
+    };
+    const req = http.request(
+      {
+        hostname: urlObj.hostname,
+        port: Number(urlObj.port || 80),
+        path: urlObj.pathname + urlObj.search,
+        method: "POST",
+        headers: {
+          "content-type": "application/octet-stream",
+          "content-length": bytes.length,
+          authorization: `Bearer ${LEGACY_TOKEN}`,
+        },
+        timeout: 90_000,
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          const text = Buffer.concat(chunks).toString("utf8");
+          try {
+            finish(JSON.parse(text));
+          } catch {
+            finish({ ok: false, error: `Invalid response (${res.statusCode})` });
+          }
+        });
+      }
+    );
+    const onAbort = () => {
+      req.destroy(new Error("Request cancelled"));
+      finish({ ok: false, aborted: true, error: "Request cancelled" });
+    };
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
+    req.on("timeout", () => {
+      req.destroy(new Error("Upload timeout"));
+      finish({ ok: false, error: "Upload timeout" });
+    });
+    req.on("error", (err) => finish({ ok: false, error: `Bridge unavailable: ${err.message}` }));
+    req.end(bytes);
+  });
+}
+
 async function callClientBuildUploadBridge(args = {}, { signal = null } = {}) {
   if (!LEGACY_API_URL || !LEGACY_TOKEN) {
     return { ok: false, error: "Amadeus chat bridge is not configured" };
@@ -1494,6 +1660,9 @@ const LOCAL_PLUGIN_FIELDS = {
   description: { type: "string", maxLength: 2000, description: "Plain text for the plugin browser. Lowercase (Amadeus and Kurisu allowed), no brackets. Omit on updates to keep the description." },
   icon: { type: "string", maxLength: 98304, description: "Cover thumbnail as data:image/(webp|png|jpeg);base64,... (max 96 KB; target 640x320 WebP, 2:1). By default, new plugins should generate one via imagegen (or programmatically if unavailable) matching the two reference covers in read_plugin_guide (crisp retro pixel art: dark gradient, faint terminal grid, pixel stars, bold central-square motif, no text). Put in // @amadeus icon ... or here." },
   agentsMd: { type: "string", maxLength: 65536, description: "Internal plugin AGENTS.md (Markdown, 40..65536 bytes). REQUIRED for new plugins and updates without an existing AGENTS.md (omit on updates only to keep existing AGENTS.md). Explain the plugin's architecture, public integration hooks/contracts for dependent plugins (// @amadeus requires), and the author/user's motivation." },
+  iconPath: { type: "string", description: "Path to a local .webp/.png/.jpg/.jpeg cover thumbnail file in the workspace (alternative to icon; converted to data URL <= 96 KB)." },
+  agentsMdPath: { type: "string", description: "Path to a local AGENTS.md file in the workspace (alternative to agentsMd, up to 64 KB)." },
+  filePath: { type: "string", description: "Path to the ES module JS file in the workspace (up to 5 MiB). STRONGLY PREFERRED over inline code for medium/large plugins to avoid output-token limits." },
   enabled: { type: "boolean", description: "Whether the plugin is active after applying (default true)." },
 };
 
@@ -1518,6 +1687,7 @@ const PLUGIN_TOOLS = [
         mine: { type: "boolean", description: "When true (and id is omitted), return only plugins authored by the current user (both published catalog plugins and unpublished local drafts)." },
         scope: { type: "string", enum: ["all", "catalog", "drafts"], description: "Filter source: 'all' (default: shared catalog + current user's local drafts), 'catalog' (shared catalog only), or 'drafts' (current user's local drafts only)." },
         includeCode: { type: "boolean", description: "When id is provided, whether to include full JS source code (default true). Set false to read only metadata, manifest, and AGENTS.md." },
+        saveToPath: { type: "string", description: "Optional workspace file path when id is provided: writes the plugin's JS source code to this file and omits inline code from the response (recommended for large plugins so you can edit on disk and re-apply via filePath)." },
       },
     },
   },
@@ -1541,7 +1711,7 @@ const PLUGIN_TOOLS = [
     description: "Install or replace a JS plugin on the initiating Amadeus device for local testing and save it as the user's local draft. Never publishes it. Use a fresh id for a separate local draft. Requires an active client and internal AGENTS.md (agentsMd) for new plugins and updates without existing AGENTS.md. By default, new plugins should include a 640x320 WebP retro pixel-art thumbnail (imagegen with the reference covers from read_plugin_guide, or programmatic fallback) in // @amadeus icon ... or icon param. If the plugin needs settings, implement them in the unified settings tab via amadeus.settings.setTab({ title?, render | controls, footer? }) — full FrameMono layout via render({ width, height, innerX, innerW, layout, bounds, palette, ui }) is available to ALL plugins including // @amadeus isolated (body bounds: width 22..66, desktop 54..66, height 5..24 + vertical scroll); legacy amadeus:open-plugin-settings listeners are rejected.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
-      type: "object", required: ["id", "code"], additionalProperties: false,
+      type: "object", required: ["id"], additionalProperties: false,
       properties: { ...LOCAL_PLUGIN_FIELDS, code: { type: "string", description: "Full ES module JS code (with @amadeus manifest directives at top, including // @amadeus icon ... for new plugins unless passed via icon)." } },
     },
   },
@@ -1552,7 +1722,7 @@ const PLUGIN_TOOLS = [
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: "object",
-      required: ["id", "name", "code"],
+      required: ["id", "name"],
       additionalProperties: false,
       properties: {
         id: { type: "string", description: "Plugin slug id (2..40 chars: a-z, 0-9, -, _)." },
@@ -1561,6 +1731,9 @@ const PLUGIN_TOOLS = [
         icon: { type: "string", maxLength: 98304, description: "Cover thumbnail as data:image/(webp|png|jpeg);base64,... (max 96 KB; target 640x320 WebP, 2:1, matching the reference covers in read_plugin_guide: crisp retro pixel art, dark gradient, faint grid, pixel stars, bold central motif, no text). New plugins should include one via imagegen (or fallback) in // @amadeus icon ... or here. Omit on updates to keep existing, or pass empty string to reset." },
         code: { type: "string", description: "Full ES module JS code (with @amadeus manifest directives at top, including // @amadeus icon ... for new plugins unless passed via icon)." },
         agentsMd: LOCAL_PLUGIN_FIELDS.agentsMd,
+        filePath: LOCAL_PLUGIN_FIELDS.filePath,
+        agentsMdPath: LOCAL_PLUGIN_FIELDS.agentsMdPath,
+        iconPath: LOCAL_PLUGIN_FIELDS.iconPath,
         apply: { type: "boolean", description: "Also apply the published version on the user's current client device (default true)." },
       },
     },
@@ -1587,6 +1760,68 @@ const PLUGIN_TOOLS = [
           type: "string",
           enum: ["local", "catalog"],
           description: "Upload target: 'local' (default, author draft; auto-promoted on publish_plugin) or 'catalog' (update an already published plugin directly).",
+        },
+      },
+    },
+  },
+  {
+    name: "upload_plugin_asset",
+    description:
+      "Upload a static media/binary asset (image, audio, video, font, WASM, JSON, etc., up to 32 MiB per file, 128 MiB & 256 files per plugin) bundled with a plugin without SSH. Accessible inside the plugin via amadeus.assets.url(path) / read(path). Stored in author's local draft by default and automatically promoted to the shared catalog on publish_plugin.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      required: ["id", "path"],
+      additionalProperties: false,
+      properties: {
+        id: { type: "string", description: "Plugin slug id (2..40 chars: a-z, 0-9, -, _)." },
+        path: { type: "string", description: "Relative POSIX asset path inside the plugin (e.g. 'sprites/hero.png', 'sfx/click.mp3', 'core.wasm')." },
+        filePath: { type: "string", description: "Path to the asset file accessible in this workspace (preferred over contentBase64)." },
+        contentBase64: { type: "string", description: "Base64-encoded file contents (alternative to filePath)." },
+        mime: { type: "string", description: "Optional explicit MIME type (auto-detected from path extension when omitted)." },
+        scope: {
+          type: "string",
+          enum: ["local", "catalog"],
+          description: "Upload target: 'local' (default, author draft; auto-promoted on publish_plugin) or 'catalog' (update an already published plugin directly).",
+        },
+      },
+    },
+  },
+  {
+    name: "list_plugin_assets",
+    description:
+      "List static bundled assets (amadeus.assets) of a plugin in the shared catalog and/or the author's local draft, including sizes, MIME types, SHA-256 hashes, and quota usage.",
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      required: ["id"],
+      additionalProperties: false,
+      properties: {
+        id: { type: "string", description: "Plugin slug id." },
+        scope: {
+          type: "string",
+          enum: ["all", "local", "catalog"],
+          description: "Which scope to inspect: 'all' (default, local overrides catalog), 'local', or 'catalog'.",
+        },
+      },
+    },
+  },
+  {
+    name: "delete_plugin_asset",
+    description:
+      "Delete a static bundled asset from a plugin's local draft or published catalog (author/admin only).",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      required: ["id", "path"],
+      additionalProperties: false,
+      properties: {
+        id: { type: "string", description: "Plugin slug id." },
+        path: { type: "string", description: "Relative POSIX asset path to remove." },
+        scope: {
+          type: "string",
+          enum: ["local", "catalog"],
+          description: "Target scope: 'local' (default) or 'catalog'.",
         },
       },
     },
@@ -2339,6 +2574,50 @@ rl.on("line", (line) => {
           }
         } else if (name === "upload_plugin_native") {
           payload = await callPluginNativeUploadBridge(args, { signal: reqAc.signal });
+        } else if (name === "upload_plugin_asset") {
+          payload = await callPluginAssetUploadBridge(args, { signal: reqAc.signal });
+        } else if (name === "list_plugins") {
+          const saveToPath = typeof args.saveToPath === "string" ? args.saveToPath.trim() : "";
+          const { saveToPath: _omitSave, ...restArgs } = args || {};
+          if (saveToPath && typeof restArgs.id === "string" && restArgs.id.trim()) {
+            const fetched = await callLegacyChatBridge(
+              { ...restArgs, includeCode: true, action: "list_plugins" },
+              45_000,
+              { signal: reqAc.signal }
+            );
+            if (fetched?.ok && typeof fetched.plugin?.code === "string") {
+              try {
+                await fs.mkdir(path.dirname(path.resolve(saveToPath)), { recursive: true });
+                await fs.writeFile(saveToPath, fetched.plugin.code, "utf8");
+                const codeBytes = Buffer.byteLength(fetched.plugin.code, "utf8");
+                const codeLines = fetched.plugin.code.split("\n").length;
+                const { code: _omittedCode, ...pluginMeta } = fetched.plugin;
+                payload = {
+                  ...fetched,
+                  plugin: { ...pluginMeta, savedTo: saveToPath, codeBytes, codeLines },
+                };
+              } catch (err) {
+                payload = { ok: false, error: `не удалось сохранить код в saveToPath: ${err?.message || err}` };
+              }
+            } else {
+              payload = fetched;
+            }
+          } else {
+            payload = await callLegacyChatBridge({ ...restArgs, action: "list_plugins" }, 45_000, { signal: reqAc.signal });
+          }
+        } else if (
+          name === "apply_plugin" ||
+          name === "install_local_plugin" ||
+          name === "publish_plugin"
+        ) {
+          const resolved = await resolvePluginFileArgs(args, { requireCode: name !== "apply_plugin" });
+          if (!resolved.ok) {
+            payload = resolved;
+          } else {
+            payload = await callLegacyChatBridge({ ...resolved.args, action: name }, 45_000, { signal: reqAc.signal });
+          }
+        } else if (name === "list_plugin_assets" || name === "delete_plugin_asset") {
+          payload = await callLegacyChatBridge({ ...args, action: name }, 25_000, { signal: reqAc.signal });
         } else if (name === "upload_client_build") {
           payload = await callClientBuildUploadBridge(args, { signal: reqAc.signal });
         } else if (

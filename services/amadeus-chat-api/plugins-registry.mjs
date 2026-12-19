@@ -11,14 +11,64 @@ import {
   validatePluginIcon,
   validatePluginManifest,
 } from "./public/modules/plugin-manifest.js";
+import { guessMime } from "./media-store.mjs";
 import { isValidOwner } from "./user-scope.mjs";
 
-export const MAX_PLUGIN_CODE_BYTES = 512 * 1024;
+export const MAX_PLUGIN_CODE_BYTES = 5 * 1024 * 1024;
 export const MAX_PLUGIN_AGENTS_MD_BYTES = 64 * 1024;
 export const MIN_PLUGIN_AGENTS_MD_CHARS = 40;
 export const MAX_NATIVE_BIN_BYTES = 32 * 1024 * 1024;
+export const MAX_PLUGIN_ASSET_BYTES = 32 * 1024 * 1024;
+export const MAX_PLUGIN_ASSETS_TOTAL_BYTES = 128 * 1024 * 1024;
+export const MAX_PLUGIN_ASSETS_COUNT = 256;
 export const PLUGIN_HIDDEN_TAGS = Object.freeze(["preinstalled", "recommended"]);
 export { PLUGIN_ID_RE, PLUGIN_NATIVE_TARGETS, validatePluginIcon };
+
+const ASSET_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
+
+export function validatePluginAssetPath(rawPath) {
+  if (typeof rawPath !== "string") {
+    return { ok: false, error: "путь к ассету должен быть строкой" };
+  }
+  const normalized = rawPath.trim().replace(/\\/g, "/").replace(/^\/+/, "");
+  if (!normalized || normalized.length > 200 || normalized.includes("\0") || normalized.endsWith("/")) {
+    return { ok: false, error: "некорректный путь ассета (до 200 символов, относительный POSIX-путь)" };
+  }
+  const parts = normalized.split("/");
+  if (parts.length > 8) {
+    return { ok: false, error: "слишком глубокая вложенность пути ассета (до 8 уровней)" };
+  }
+  for (const part of parts) {
+    if (!part || part === "." || part === ".." || !ASSET_SEGMENT_RE.test(part)) {
+      return { ok: false, error: `недопустимый сегмент пути ассета «${part}»` };
+    }
+  }
+  return { ok: true, path: parts.join("/") };
+}
+
+export function guessPluginAssetMime(relPath, explicitMime = "") {
+  const cleanExplicit = typeof explicitMime === "string" ? explicitMime.split(";")[0].trim().toLowerCase() : "";
+  if (cleanExplicit && /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(cleanExplicit) && cleanExplicit !== "application/octet-stream") {
+    return cleanExplicit;
+  }
+  const ext = path.extname(String(relPath || "")).toLowerCase();
+  const extra = {
+    ".wasm": "application/wasm",
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+    ".ttf": "font/ttf",
+    ".otf": "font/otf",
+    ".aac": "audio/aac",
+    ".mid": "audio/midi",
+    ".midi": "audio/midi",
+    ".glb": "model/gltf-binary",
+    ".gltf": "model/gltf+json",
+    ".avif": "image/avif",
+    ".ico": "image/x-icon",
+  };
+  if (extra[ext]) return extra[ext];
+  return guessMime(relPath, "");
+}
 
 const ALLOWED_PROPER_WORDS = new Set(["Amadeus", "Kurisu"]);
 const VALID_NATIVE_TARGETS = new Set(PLUGIN_NATIVE_TARGETS);
@@ -146,6 +196,8 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
   const memoryDraftAgents = new Map();
   /** @type {Map<string, { bytes: Buffer, sha256: string, size: number, updatedAt: number }>} */
   const memoryNative = new Map();
+  /** @type {Map<string, Map<string, { bytes: Buffer, sha256: string, size: number, mime: string, updatedAt: number }>>} */
+  const memoryAssets = new Map();
 
   const indexFile = pluginsDir ? path.join(pluginsDir, "registry.json") : null;
   const modulesDir = pluginsDir ? path.join(pluginsDir, "modules") : null;
@@ -153,6 +205,8 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
   const draftsDir = pluginsDir ? path.join(pluginsDir, "drafts") : null;
   const nativeCatalogDir = pluginsDir ? path.join(pluginsDir, "native", "catalog") : null;
   const nativeOwnersDir = pluginsDir ? path.join(pluginsDir, "native", "owners") : null;
+  const assetsCatalogDir = pluginsDir ? path.join(pluginsDir, "assets", "catalog") : null;
+  const assetsOwnersDir = pluginsDir ? path.join(pluginsDir, "assets", "owners") : null;
 
   function memKey(scope, owner, id, target) {
     return scope === "catalog" ? `catalog:${id}:${target}` : `owner:${owner}:${id}:${target}`;
@@ -232,6 +286,171 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
       writeNativeSlot("catalog", null, id, target, slot.bytes);
       promoted++;
     }
+    return promoted;
+  }
+
+  function assetBucketKey(scope, owner, id) {
+    return scope === "catalog" ? `catalog:${id}` : `owner:${owner}:${id}`;
+  }
+
+  function assetDirPath(scope, owner, id) {
+    if (!pluginsDir) return null;
+    return scope === "catalog"
+      ? path.join(assetsCatalogDir, id)
+      : path.join(assetsOwnersDir, String(owner), id);
+  }
+
+  function assetDiskFile(dir, relPath) {
+    return path.join(dir, "files", `${sha256Hex(relPath)}.bin`);
+  }
+
+  function readAssetIndex(scope, owner, id) {
+    const dir = assetDirPath(scope, owner, id);
+    if (dir) {
+      try {
+        const raw = fs.readFileSync(path.join(dir, "index.json"), "utf8");
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && parsed.files && typeof parsed.files === "object") {
+          return parsed.files;
+        }
+      } catch {}
+      return {};
+    }
+    const bucket = memoryAssets.get(assetBucketKey(scope, owner, id));
+    if (!bucket) return {};
+    const out = {};
+    for (const [k, v] of bucket.entries()) {
+      out[k] = { sha256: v.sha256, size: v.size, mime: v.mime, updatedAt: v.updatedAt };
+    }
+    return out;
+  }
+
+  function writeAssetIndex(scope, owner, id, filesMap) {
+    const dir = assetDirPath(scope, owner, id);
+    if (!dir) return;
+    atomicWriteFile(path.join(dir, "index.json"), JSON.stringify({ version: 1, files: filesMap }, null, 2), 0o600);
+  }
+
+  function removeAssetDir(scope, owner, id) {
+    const dir = assetDirPath(scope, owner, id);
+    if (dir) {
+      try {
+        fs.rmSync(dir, { recursive: true, force: true });
+      } catch {}
+    } else {
+      memoryAssets.delete(assetBucketKey(scope, owner, id));
+    }
+  }
+
+  function writeAssetSlot(scope, owner, id, relPath, bytes, mime) {
+    const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+    const sha256 = sha256Hex(buf);
+    const updatedAt = clock();
+    const resolvedMime = guessPluginAssetMime(relPath, mime);
+    const dir = assetDirPath(scope, owner, id);
+    if (dir) {
+      const filesMap = readAssetIndex(scope, owner, id);
+      const existingSize = Number(filesMap[relPath]?.size || 0);
+      const totalOther = Object.entries(filesMap).reduce(
+        (sum, [k, v]) => sum + (k === relPath ? 0 : Number(v?.size || 0)),
+        0
+      );
+      const nextCount = Object.keys(filesMap).length + (filesMap[relPath] ? 0 : 1);
+      if (nextCount > MAX_PLUGIN_ASSETS_COUNT) {
+        throw Object.assign(new Error(`превышен лимит количества ассетов плагина (${MAX_PLUGIN_ASSETS_COUNT})`), { status: 400 });
+      }
+      if (totalOther + buf.length > MAX_PLUGIN_ASSETS_TOTAL_BYTES) {
+        throw Object.assign(new Error("суммарный размер ассетов плагина превышает 128 МиБ"), { status: 413 });
+      }
+      atomicWriteFile(assetDiskFile(dir, relPath), buf, 0o600);
+      filesMap[relPath] = { sha256, size: buf.length, mime: resolvedMime, updatedAt };
+      writeAssetIndex(scope, owner, id, filesMap);
+      return { path: relPath, sha256, size: buf.length, mime: resolvedMime, updatedAt, replacedBytes: existingSize };
+    }
+    const key = assetBucketKey(scope, owner, id);
+    let bucket = memoryAssets.get(key);
+    if (!bucket) {
+      bucket = new Map();
+      memoryAssets.set(key, bucket);
+    }
+    const existingSize = Number(bucket.get(relPath)?.size || 0);
+    let totalOther = 0;
+    for (const [k, v] of bucket.entries()) {
+      if (k !== relPath) totalOther += Number(v.size || 0);
+    }
+    const nextCount = bucket.size + (bucket.has(relPath) ? 0 : 1);
+    if (nextCount > MAX_PLUGIN_ASSETS_COUNT) {
+      throw Object.assign(new Error(`превышен лимит количества ассетов плагина (${MAX_PLUGIN_ASSETS_COUNT})`), { status: 400 });
+    }
+    if (totalOther + buf.length > MAX_PLUGIN_ASSETS_TOTAL_BYTES) {
+      throw Object.assign(new Error("суммарный размер ассетов плагина превышает 128 МиБ"), { status: 413 });
+    }
+    bucket.set(relPath, { bytes: buf, sha256, size: buf.length, mime: resolvedMime, updatedAt });
+    return { path: relPath, sha256, size: buf.length, mime: resolvedMime, updatedAt, replacedBytes: existingSize };
+  }
+
+  function readAssetSlot(scope, owner, id, relPath) {
+    const dir = assetDirPath(scope, owner, id);
+    if (dir) {
+      const filesMap = readAssetIndex(scope, owner, id);
+      const meta = filesMap[relPath];
+      if (!meta) return null;
+      const fp = assetDiskFile(dir, relPath);
+      try {
+        const st = fs.statSync(fp);
+        if (!st.isFile()) return null;
+        return {
+          path: relPath,
+          filePath: fp,
+          bytes: null,
+          sha256: String(meta.sha256 || ""),
+          size: Number(st.size),
+          mime: String(meta.mime || guessPluginAssetMime(relPath)),
+          updatedAt: Number(meta.updatedAt || Math.floor(st.mtimeMs || clock())),
+        };
+      } catch {
+        return null;
+      }
+    }
+    const bucket = memoryAssets.get(assetBucketKey(scope, owner, id));
+    const entry = bucket?.get(relPath);
+    if (!entry) return null;
+    return {
+      path: relPath,
+      filePath: null,
+      bytes: entry.bytes,
+      sha256: entry.sha256,
+      size: entry.size,
+      mime: entry.mime,
+      updatedAt: entry.updatedAt,
+    };
+  }
+
+  function promoteOwnerAssets(owner, id) {
+    const localIndex = readAssetIndex("local", owner, id);
+    const paths = Object.keys(localIndex);
+    if (!paths.length) return 0;
+    const catalogIndex = readAssetIndex("catalog", null, id);
+    const mergedSizes = new Map();
+    for (const [k, v] of Object.entries(catalogIndex)) mergedSizes.set(k, Number(v?.size || 0));
+    for (const [k, v] of Object.entries(localIndex)) mergedSizes.set(k, Number(v?.size || 0));
+    if (mergedSizes.size > MAX_PLUGIN_ASSETS_COUNT) {
+      throw Object.assign(new Error(`превышен лимит количества ассетов плагина (${MAX_PLUGIN_ASSETS_COUNT})`), { status: 400 });
+    }
+    let totalBytes = 0;
+    for (const sz of mergedSizes.values()) totalBytes += sz;
+    if (totalBytes > MAX_PLUGIN_ASSETS_TOTAL_BYTES) {
+      throw Object.assign(new Error("суммарный размер ассетов плагина превышает 128 МиБ"), { status: 413 });
+    }
+    let promoted = 0;
+    for (const relPath of paths) {
+      const slot = readAssetSlot("local", owner, id, relPath);
+      if (!slot) continue;
+      const bytes = slot.bytes ?? fs.readFileSync(slot.filePath);
+      writeAssetSlot("catalog", null, id, relPath, bytes, slot.mime);
+      promoted++;
+    }
+    removeAssetDir("local", owner, id);
     return promoted;
   }
 
@@ -758,7 +977,7 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
     const normalizedCode = code.replace(/\r\n/g, "\n");
     const sizeBytes = Buffer.byteLength(normalizedCode, "utf8");
     if (sizeBytes > MAX_PLUGIN_CODE_BYTES) {
-      throw Object.assign(new Error("размер js-файла плагина превышает 512 КБ"), { status: 400 });
+      throw Object.assign(new Error("размер js-файла плагина превышает 5 МиБ"), { status: 400 });
     }
 
     const effectiveDesc =
@@ -875,7 +1094,7 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
     const normalizedCode = code.replace(/\r\n/g, "\n");
     const sizeBytes = Buffer.byteLength(normalizedCode, "utf8");
     if (sizeBytes > MAX_PLUGIN_CODE_BYTES) {
-      throw Object.assign(new Error("размер js-файла плагина превышает 512 КБ"), { status: 400 });
+      throw Object.assign(new Error("размер js-файла плагина превышает 5 МиБ"), { status: 400 });
     }
 
     if (existing) {
@@ -921,8 +1140,9 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
         ? manifestCheck.manifest.icon
         : manifestCheck.manifest.icon || existing?.icon || "";
 
-    // Automatically promote any author-uploaded local native binaries into the published catalog.
+    // Automatically promote any author-uploaded local native binaries & assets into the published catalog.
     promoteOwnerNativeBinaries(String(owner), cleanId);
+    promoteOwnerAssets(String(owner), cleanId);
     const catalogBins = scanNativeBinaries("catalog", null, cleanId);
     const manifest = serializeManifestMeta({
       ...manifestCheck.manifest,
@@ -1079,6 +1299,144 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
     removeNativeDir("local", String(owner), cleanId);
   }
 
+  function saveAsset({ id, assetPath, bytes, mime = "", owner, scope = "local", isAdmin = false }) {
+    if (!isValidOwner(String(owner || ""))) {
+      throw Object.assign(new Error("некорректный автор"), { status: 401 });
+    }
+    const cleanId = String(id || "").trim().toLowerCase();
+    if (!PLUGIN_ID_RE.test(cleanId)) {
+      throw Object.assign(new Error("неверный id плагина"), { status: 400 });
+    }
+    const pathCheck = validatePluginAssetPath(assetPath);
+    if (!pathCheck.ok) {
+      throw Object.assign(new Error(pathCheck.error), { status: 400 });
+    }
+    const cleanScope = scope === "catalog" ? "catalog" : "local";
+    const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes || []);
+    if (buf.length < 1 || buf.length > MAX_PLUGIN_ASSET_BYTES) {
+      throw Object.assign(new Error("размер ассета должен быть от 1 байта до 32 МиБ"), { status: 413 });
+    }
+
+    if (cleanScope === "catalog") {
+      const rec = records.get(cleanId);
+      if (!rec) {
+        throw Object.assign(new Error(`плагин «${cleanId}» ещё не опубликован в каталоге`), { status: 404 });
+      }
+      const isAuthor = Boolean(rec.authorOwner && rec.authorOwner === String(owner));
+      if (!isAuthor && !isAdmin) {
+        throw Object.assign(
+          new Error(`обновлять ассеты плагина «${cleanId}» может только его автор или админ`),
+          { status: 403 }
+        );
+      }
+      const saved = writeAssetSlot("catalog", null, cleanId, pathCheck.path, buf, mime);
+      rec.updatedAt = saved.updatedAt;
+      persistIndex();
+      return { id: cleanId, scope: "catalog", path: saved.path, sha256: saved.sha256, size: saved.size, mime: saved.mime, updatedAt: saved.updatedAt };
+    }
+
+    const saved = writeAssetSlot("local", String(owner), cleanId, pathCheck.path, buf, mime);
+    return { id: cleanId, scope: "local", path: saved.path, sha256: saved.sha256, size: saved.size, mime: saved.mime, updatedAt: saved.updatedAt };
+  }
+
+  function listAssets(id, { owner = null, source = "auto" } = {}) {
+    const cleanId = String(id || "").trim().toLowerCase();
+    if (!PLUGIN_ID_RE.test(cleanId)) return { assets: [], totalBytes: 0, maxTotalBytes: MAX_PLUGIN_ASSETS_TOTAL_BYTES, maxCount: MAX_PLUGIN_ASSETS_COUNT };
+    const cleanSource = ["local", "catalog", "auto"].includes(source) ? source : "auto";
+    const merged = new Map();
+    if (cleanSource !== "local") {
+      const cat = readAssetIndex("catalog", null, cleanId);
+      for (const [p, meta] of Object.entries(cat)) {
+        merged.set(p, { path: p, sha256: meta.sha256, size: Number(meta.size || 0), mime: meta.mime, updatedAt: Number(meta.updatedAt || 0), source: "catalog" });
+      }
+    }
+    if (cleanSource !== "catalog" && owner && isValidOwner(String(owner))) {
+      const loc = readAssetIndex("local", String(owner), cleanId);
+      for (const [p, meta] of Object.entries(loc)) {
+        merged.set(p, { path: p, sha256: meta.sha256, size: Number(meta.size || 0), mime: meta.mime, updatedAt: Number(meta.updatedAt || 0), source: "local" });
+      }
+    }
+    const assets = [...merged.values()].sort((a, b) => a.path.localeCompare(b.path));
+    const totalBytes = assets.reduce((sum, item) => sum + item.size, 0);
+    return {
+      assets,
+      totalBytes,
+      maxTotalBytes: MAX_PLUGIN_ASSETS_TOTAL_BYTES,
+      maxCount: MAX_PLUGIN_ASSETS_COUNT,
+    };
+  }
+
+  function readAsset({ id, assetPath, owner = null, source = "auto" }) {
+    const cleanId = String(id || "").trim().toLowerCase();
+    const pathCheck = validatePluginAssetPath(assetPath);
+    if (!PLUGIN_ID_RE.test(cleanId) || !pathCheck.ok) return null;
+    const relPath = pathCheck.path;
+    const cleanSource = ["local", "catalog", "auto"].includes(source) ? source : "auto";
+
+    const tryCatalog = () => {
+      const slot = readAssetSlot("catalog", null, cleanId, relPath);
+      return slot ? { ...slot, source: "catalog" } : null;
+    };
+    const tryLocal = () => {
+      if (!owner || !isValidOwner(String(owner))) return null;
+      const slot = readAssetSlot("local", String(owner), cleanId, relPath);
+      return slot ? { ...slot, source: "local" } : null;
+    };
+
+    if (cleanSource === "local") return tryLocal() || tryCatalog();
+    if (cleanSource === "catalog") return tryCatalog();
+    return tryCatalog() || tryLocal();
+  }
+
+  function deleteAsset({ id, assetPath, owner, scope = "local", isAdmin = false }) {
+    if (!isValidOwner(String(owner || ""))) {
+      throw Object.assign(new Error("некорректный автор"), { status: 401 });
+    }
+    const cleanId = String(id || "").trim().toLowerCase();
+    if (!PLUGIN_ID_RE.test(cleanId)) {
+      throw Object.assign(new Error("неверный id плагина"), { status: 400 });
+    }
+    const pathCheck = validatePluginAssetPath(assetPath);
+    if (!pathCheck.ok) {
+      throw Object.assign(new Error(pathCheck.error), { status: 400 });
+    }
+    const relPath = pathCheck.path;
+    const cleanScope = scope === "catalog" ? "catalog" : "local";
+
+    if (cleanScope === "catalog") {
+      const rec = records.get(cleanId);
+      if (!rec) {
+        throw Object.assign(new Error(`плагин «${cleanId}» не найден в каталоге`), { status: 404 });
+      }
+      const isAuthor = Boolean(rec.authorOwner && rec.authorOwner === String(owner));
+      if (!isAuthor && !isAdmin) {
+        throw Object.assign(
+          new Error(`удалять ассеты плагина «${cleanId}» может только его автор или админ`),
+          { status: 403 }
+        );
+      }
+    }
+
+    const dir = assetDirPath(cleanScope, cleanScope === "catalog" ? null : String(owner), cleanId);
+    if (dir) {
+      const filesMap = readAssetIndex(cleanScope, cleanScope === "catalog" ? null : String(owner), cleanId);
+      const existed = Boolean(filesMap[relPath]);
+      delete filesMap[relPath];
+      try { fs.rmSync(assetDiskFile(dir, relPath), { force: true }); } catch {}
+      writeAssetIndex(cleanScope, cleanScope === "catalog" ? null : String(owner), cleanId, filesMap);
+      return { deleted: existed, id: cleanId, path: relPath, scope: cleanScope };
+    }
+    const bucket = memoryAssets.get(assetBucketKey(cleanScope, cleanScope === "catalog" ? null : String(owner), cleanId));
+    const existed = Boolean(bucket?.delete(relPath));
+    return { deleted: existed, id: cleanId, path: relPath, scope: cleanScope };
+  }
+
+  function deleteOwnerAssets(owner, id) {
+    const cleanId = String(id || "").trim().toLowerCase();
+    if (!PLUGIN_ID_RE.test(cleanId) || !owner) return;
+    removeAssetDir("local", String(owner), cleanId);
+  }
+
   function remove(id, { owner, isAdmin = false, expectedVersion }) {
     const cleanId = String(id || "").trim().toLowerCase();
     const rec = records.get(cleanId);
@@ -1099,6 +1457,7 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
     deleteCode(cleanId);
     deleteAgentsMd(cleanId);
     removeNativeDir("catalog", null, cleanId);
+    removeAssetDir("catalog", null, cleanId);
     persistIndex();
     return { deletedId: cleanId };
   }
@@ -1158,5 +1517,10 @@ export function createPluginsRegistry({ pluginsDir = null, clock = Date.now } = 
     listNativeBinaries,
     readNativeBinary,
     deleteOwnerNativeBinaries,
+    saveAsset,
+    listAssets,
+    readAsset,
+    deleteAsset,
+    deleteOwnerAssets,
   };
 }

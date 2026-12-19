@@ -1,6 +1,6 @@
 import { fitText, textWidth, wrapWords } from '../framemono/grid.js';
 import { PALETTE } from './constants.js';
-import { PLUGIN_PERMISSIONS } from './plugin-manifest.js?v=deps1';
+import { PLUGIN_PERMISSIONS } from './plugin-manifest.js?v=media1';
 import { pluginThumbnail } from './plugin-thumbnails.js?v=manifest1';
 
 function layoutFooterButtons(width, cancelTxt, okTxt) {

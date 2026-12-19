@@ -2,11 +2,11 @@
 // Each device stores its own installed JS modules in IndexedDB (with localStorage fallback)
 // and runs them directly via native ES module dynamic import().
 
-import { runIsolated } from './plugin-isolated.js?v=settings3';
+import { runIsolated } from './plugin-isolated.js?v=media1';
 import { attachPluginSidebarRows } from './sidebar-navigation.js';
 import { SETTINGS_BODY_BOUNDS } from './constants.js';
 import { createPluginMcp } from './plugin-mcp.js?v=2.6.0-native1';
-import { pluginServices } from './plugin-services.js?v=noaccess1';
+import { pluginServices } from './plugin-services.js?v=media1';
 import { registerMarkdownBlockRenderer } from './markdown.js?v=3.0.12';
 import {
   checkPluginRequirements,
@@ -17,7 +17,7 @@ import {
   parsePluginManifest,
   resolvePluginDependencyGraph,
   serializeManifestMeta,
-} from './plugin-manifest.js?v=deps1';
+} from './plugin-manifest.js?v=media1';
 
 const INDEX_STORAGE_KEY = 'amadeus.devicePlugins.v2';
 const TAG_STATE_STORAGE_KEY = 'amadeus.pluginTagsState.v1';
@@ -849,11 +849,13 @@ export function createPluginRuntime(host) {
             return cleanup;
           },
         });
+    const assetSource = meta.localDraft ? 'local' : 'catalog';
     const own = {
       id: meta.id,
       name: meta.name,
+      assetSource,
       storage,
-      ...pluginServices(meta.id, host, rec.cleanups, rec.managed, { enforcedPermissions, approvedPermissions }),
+      ...pluginServices(meta.id, host, rec.cleanups, rec.managed, { enforcedPermissions, approvedPermissions, assetSource }),
       sidebar: createPluginSidebar(meta.id, rec),
       settings: createPluginSettings(meta.id, rec),
       markdown,
@@ -1861,12 +1863,28 @@ export function createPluginRuntime(host) {
       return active.get(payload.id)?.wakeMcp?.(payload.name);
     }
     if (payload.action === 'apply' && payload.plugin) {
-      await applyBundleLocally(payload.plugin, {
-        enabled: payload.plugin.enabled !== false,
+      let bundle = payload.plugin;
+      if (typeof bundle.code !== 'string' && bundle.id && host.api) {
+        try {
+          const fetched = await fetchPluginBundle(bundle.id, {
+            source: bundle.localDraft ? 'draft' : 'catalog',
+          });
+          bundle = {
+            ...fetched.bundle,
+            enabled: bundle.enabled !== false,
+            localDraft: Boolean(bundle.localDraft || fetched.bundle?.localDraft),
+          };
+        } catch (err) {
+          console.error('[amadeus plugins] failed to fetch large plugin bundle:', err);
+          return;
+        }
+      }
+      await applyBundleLocally(bundle, {
+        enabled: bundle.enabled !== false,
         notify: true,
       });
-      if (payload.plugin.localDraft) {
-        const { code: _code, agentsMd: _agentsMd, ...meta } = payload.plugin;
+      if (bundle.localDraft) {
+        const { code: _code, agentsMd: _agentsMd, ...meta } = bundle;
         state.drafts = [meta, ...state.drafts.filter((d) => d?.id !== meta.id)];
       }
       return;
