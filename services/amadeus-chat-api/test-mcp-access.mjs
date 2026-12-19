@@ -487,3 +487,34 @@ test('MCP auto-restart stops at the reload cap and respects abortTurn', { timeou
   assert.equal(passes, 1);
 });
 
+test('request_mcp does not expire by default and pauses turn watchdog while waiting', async () => {
+  const sessionKey = 'mcp-no-timeout';
+  const scope = { owner, sessionKey, purpose: 'legacy-chat' };
+  const run = { owner, sessionKey, approvalClient: client, mcpApprovalClient: client };
+  const getRun = () => run;
+  const session = { mcps: [] };
+  const watchdogEvents = [];
+  const approvals = createPcApprovals({ notify() {}, getRun, timeoutMs: 25 });
+  const access = createMcpAccess({
+    db: { getSession: () => session, patchSession: (k, o, patch) => Object.assign(session, patch) },
+    pcWorkspaceProxy: { listAvailableMcps: async () => [] },
+    pluginMcps: { list: () => [{ bindingId: 'plugin:notes', name: 'docs' }] },
+    eventBus: { broadcast() {} },
+    pcApprovals: approvals,
+    getRun,
+    pauseWatchdog: key => watchdogEvents.push(['pause', key]),
+    resumeWatchdog: key => watchdogEvents.push(['resume', key]),
+  });
+
+  const task = access(scope, { action: 'request_mcp', name: 'docs', source: 'plugin:notes' });
+  await delay(60);
+  const [prompt] = approvals.list(owner, client);
+  assert.ok(prompt, 'MCP prompt must stay pending past PC approval timeoutMs');
+  assert.equal(prompt.expiresAt, null);
+  assert.deepEqual(watchdogEvents, [['pause', sessionKey]]);
+  assert.equal(approvals.answer(owner, { id: prompt.id, client, decision: 'once' }), true);
+  const result = await task;
+  assert.equal(result.ok, true);
+  assert.deepEqual(watchdogEvents, [['pause', sessionKey], ['resume', sessionKey]]);
+});
+

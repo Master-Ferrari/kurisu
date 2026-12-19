@@ -94,6 +94,18 @@ export function createChatOrchestrator(opts) {
     return activeRuns.get(String(sessionKey)) || null;
   }
 
+  function pauseWatchdog(sessionKey) {
+    const key = String(sessionKey || "");
+    const run = activeRuns.get(key);
+    if (run) getEngine(run)?.pauseWatchdog?.(key);
+  }
+
+  function resumeWatchdog(sessionKey) {
+    const key = String(sessionKey || "");
+    const run = activeRuns.get(key);
+    if (run) getEngine(run)?.resumeWatchdog?.(key);
+  }
+
   function hasAnyActiveRun() {
     return activeRuns.size > 0;
   }
@@ -2059,6 +2071,8 @@ export function createChatOrchestrator(opts) {
     queuedTurns,
     chatWaits,
     getActiveRun,
+    pauseWatchdog,
+    resumeWatchdog,
     hasAnyActiveRun,
     hasBusyRuns,
     isDraining,

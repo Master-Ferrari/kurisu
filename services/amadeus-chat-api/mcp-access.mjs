@@ -17,7 +17,16 @@ function describe(item) {
   return { name: item.name, description: item.description, source, label };
 }
 
-export function createMcpAccess({ db, pcWorkspaceProxy, pluginMcps, pcApprovals, eventBus, getRun }) {
+export function createMcpAccess({
+  db,
+  pcWorkspaceProxy,
+  pluginMcps,
+  pcApprovals,
+  eventBus,
+  getRun,
+  pauseWatchdog = null,
+  resumeWatchdog = null,
+}) {
   async function catalog(owner, clientId, forceRefresh = true) {
     const devices = await pcWorkspaceProxy.listAvailableMcps(owner, { forceRefresh });
     // The 32-server limit applies to the selection, not the whole catalog.
@@ -90,7 +99,13 @@ export function createMcpAccess({ db, pcWorkspaceProxy, pluginMcps, pcApprovals,
     const label = item.builtin || item.bindingId.startsWith("plugin:") ? info.label : info.label + " · " + info.source;
     const command = "подключить " + name + " · " + label +
       " к этому диалогу до отключения?" + (reason ? " цель запроса — " + reason : "");
-    const answer = await pcApprovals.requestMcp(run, name, command, signal);
+    pauseWatchdog?.(sessionKey);
+    let answer;
+    try {
+      answer = await pcApprovals.requestMcp(run, name, command, signal);
+    } finally {
+      resumeWatchdog?.(sessionKey);
+    }
     if (answer.decision !== "once") {
       return { ...failure("Доступ не выдан. Не повторяй запрос без указания пользователя."), reason: answer.reason || "denied" };
     }

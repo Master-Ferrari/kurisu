@@ -277,6 +277,8 @@ export function createChatApiServer({
   const mcpAccess = createMcpAccess({
     db, pcWorkspaceProxy, pluginMcps, pcApprovals, eventBus,
     getRun: key => orchestratorRef?.getActiveRun(key),
+    pauseWatchdog: key => orchestratorRef?.pauseWatchdog?.(key),
+    resumeWatchdog: key => orchestratorRef?.resumeWatchdog?.(key),
   });
 
   const telegramBridge = createTelegramBridge({

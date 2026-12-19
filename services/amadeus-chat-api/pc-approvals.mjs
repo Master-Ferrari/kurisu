@@ -5,6 +5,7 @@ export function createPcApprovals({
   isAutoApproved = null,
   notify,
   timeoutMs = 75_000,
+  mcpTimeoutMs = 0,
   deliveryTimeoutMs = 20_000,
 }) {
   const executing = new Set();
@@ -93,22 +94,24 @@ export function createPcApprovals({
         return { decision: "deny", reason: "already_pending" };
       }
     }
+    const limitMs = Number.isFinite(mcpTimeoutMs) && mcpTimeoutMs > 0 ? mcpTimeoutMs : 0;
     return waitForDecision({ owner: run.owner, run, client }, {
       id: randomUUID(), kind: "mcp", name, command, sessionKey: run.sessionKey,
-      onceOnly: true, expiresAt: Date.now() + timeoutMs,
-    }, signal);
+      onceOnly: true, expiresAt: limitMs ? Date.now() + limitMs : null,
+    }, signal, limitMs);
   }
 
-  function waitForDecision(entry, prompt, signal) {
+  function waitForDecision(entry, prompt, signal, limitMs = timeoutMs) {
     const { owner } = entry;
     const { id } = prompt;
     return new Promise(resolve => {
       let deliveryTimer;
       const deny = () => finish("deny", "unavailable");
-      const timer = setTimeout(() => finish("deny", "expired"), timeoutMs);
+      const hasTimeout = Number.isFinite(limitMs) && limitMs > 0;
+      const timer = hasTimeout ? setTimeout(() => finish("deny", "expired"), limitMs) : null;
       const finish = (decision, reason) => {
         if (!pending.delete(id)) return;
-        clearTimeout(timer);
+        if (timer) clearTimeout(timer);
         clearTimeout(deliveryTimer);
         signal?.removeEventListener("abort", deny);
         if (reason) {
@@ -164,7 +167,8 @@ export function createPcApprovals({
 
   function forClient(item, owner, client) {
     return item && item.entry.owner === owner && (item.entry.client || item.entry.run.approvalClient) === client &&
-      getRun(item.entry.run.sessionKey) === item.entry.run && item.prompt.expiresAt > Date.now();
+      getRun(item.entry.run.sessionKey) === item.entry.run &&
+      (item.prompt.expiresAt == null || item.prompt.expiresAt > Date.now());
   }
 
   function list(owner, client) {

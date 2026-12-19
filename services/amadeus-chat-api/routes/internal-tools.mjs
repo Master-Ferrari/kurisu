@@ -1197,6 +1197,10 @@ export async function handleInternalToolsRoutes({
     }
 
     if (action === "list_mcps" || action === "request_mcp") {
+      if (action === "request_mcp") {
+        req.setTimeout(0);
+        res.setTimeout(0);
+      }
       const controller = new AbortController();
       const cancel = () => controller.abort();
       res.once("close", cancel);
