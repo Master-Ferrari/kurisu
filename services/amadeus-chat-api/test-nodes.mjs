@@ -6,7 +6,9 @@ import os from "node:os";
 import path from "node:path";
 import { once } from "node:events";
 import { X509Certificate } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import http from "node:http";
+import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { createChatApiServer } from "./server.mjs";
 import { coreFiles } from "./core-files.mjs";
@@ -321,4 +323,208 @@ test("Core + mTLS Node: immutable routing, MCP, files, history and disconnect", 
   await api("sessions/send", { sessionKey, message: "never replay" }, 503);
   assert.equal((await history()).messages.length, beforeClose);
   assert.equal(localRuns, 0);
+});
+
+test("Remote node proxies Upgrade plugin MCP streams and Core fallback guides", { timeout: 25000 }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "nd-mcp-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const openssl = (...args) => execFileSync("openssl", args, { cwd: root, stdio: "pipe" });
+  const issue = name => {
+    const key = path.join(root, name + ".key"), cert = path.join(root, name + ".crt");
+    openssl("req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+      "-keyout", key, "-subj", "/CN=" + name, "-out", name + ".csr");
+    openssl("x509", "-req", "-in", name + ".csr", "-CA", "ca.crt", "-CAkey", "ca.key", "-CAcreateserial", "-out", cert);
+    return { key, cert, ca: path.join(root, "ca.crt") };
+  };
+  openssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+    "-nodes", "-keyout", "ca.key", "-subj", "/CN=test", "-out", "ca.crt");
+  const client = issue("node");
+  const fingerprint = new X509Certificate(fs.readFileSync(client.cert)).fingerprint256;
+  const owner = "123456", internalKey = "y".repeat(48);
+  const userBase = path.join(root, "core");
+  const adminMetaPath = path.join(root, "meta.json");
+  fs.mkdirSync(path.join(userBase, owner), { recursive: true });
+  fs.writeFileSync(adminMetaPath, JSON.stringify({ [owner]: { agy: true } }));
+  const local = { listModels: async () => [], getRateLimits: async () => ({ ok: true }), runTurn() {} };
+  const app = createChatApiServer({
+    internalKey, openclawDir: root,
+    openclawConfig: {
+      bindings: [{ type: "route", agentId: "exec", match: { channel: "telegram", accountId: "default", peer: { kind: "direct", id: owner } } }],
+      channels: { telegram: { allowFrom: [owner] } },
+    },
+    dbPath: path.join(root, "db"), enableTelegramPoller: false, adminMetaPath,
+    vmOpts: { userBase }, codexEngine: local, agyEngine: local,
+    nodeConfig: { ...issue("localhost"), port: 0, nodes: [{ id: "nd2", engines: ["agy"], owners: [owner], fingerprint }] },
+  });
+  app.server.listen(0, "127.0.0.1");
+  await once(app.server, "listening");
+  t.after(() => { app.shutdown(); app.server.close(); });
+  const api = async (route, body, status = 200) => {
+    const r = await fetch("http://127.0.0.1:" + app.server.address().port + "/app/api/" + route, {
+      method: body ? "POST" : "GET", body: body ? JSON.stringify(body) : undefined,
+      headers: { "x-amadeus-internal-key": internalKey, "x-amadeus-owner": owner, "content-type": "application/json" },
+    });
+    const data = await r.json();
+    assert.equal(r.status, status, JSON.stringify(data));
+    return data;
+  };
+
+  // Register a live plugin MCP on Core.
+  const reg = await api("plugins/mcp", {
+    action: "register", owner, id: "demo-plugin", name: "demo-tool", clientId: "cid-1",
+    description: "demo remote tool",
+    tools: [{ name: "echo", description: "echo text", inputSchema: { type: "object", properties: { text: { type: "string" } } } }],
+  });
+  assert.ok(reg.key);
+
+  let stopPoller = false;
+  const poller = (async () => {
+    while (!stopPoller) {
+      try {
+        const polled = await api("plugins/mcp", { action: "poll", owner, key: reg.key });
+        for (const call of polled.calls || []) {
+          await api("plugins/mcp", { action: "reply", owner, key: reg.key, callId: call.callId, result: "echo:" + (call.args?.text || "") });
+        }
+      } catch {}
+      await delay(25);
+    }
+  })();
+  t.after(async () => { stopPoller = true; await poller; });
+
+  // Isolated copy of amadeus-pc-mcp.mjs (no sibling persona/ or public/ directory, just like a remote node).
+  const isolatedDir = path.join(root, "isolated-mcp");
+  fs.mkdirSync(isolatedDir);
+  const srcPcMcp = path.join(path.dirname(fileURLToPath(import.meta.url)), "amadeus-pc-mcp.mjs");
+  const isolatedPcMcp = path.join(isolatedDir, "amadeus-pc-mcp.mjs");
+  fs.copyFileSync(srcPcMcp, isolatedPcMcp);
+
+  const runStdioMcp = (scriptPath, envMap, requests) => new Promise((resolve, reject) => {
+    const proc = spawn(process.execPath, [scriptPath], {
+      stdio: ["pipe", "pipe", "pipe"],
+      env: { PATH: process.env.PATH || "", ...envMap },
+    });
+    const replies = [];
+    let buf = "";
+    let stderr = "";
+    let done = false;
+    const finish = (err, val) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try { proc.kill("SIGTERM"); } catch {}
+      if (err) reject(err);
+      else resolve(val);
+    };
+    const timer = setTimeout(() => finish(new Error(`MCP timeout (${scriptPath}): ${stderr}`)), 12_000);
+    proc.stderr.setEncoding("utf8").on("data", d => { stderr += d; });
+    proc.stdout.setEncoding("utf8").on("data", chunk => {
+      buf += chunk;
+      let idx;
+      while ((idx = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (!line) continue;
+        replies.push(JSON.parse(line));
+        if (replies.length >= requests.length) {
+          proc.stdin.end();
+          finish(null, replies);
+        }
+      }
+    });
+    proc.once("error", finish);
+    for (const r of requests) proc.stdin.write(JSON.stringify(r) + "\n");
+  });
+
+  const socket = tls.connect({ ...credentials(client), port: app.nodes.listener.address().port,
+    host: "127.0.0.1", servername: "localhost" });
+  await once(socket, "secureConnect");
+  let observed = null;
+  const agy = {
+    listModels: async () => [{ id: "agy/remote", name: "remote" }],
+    getRateLimits: async () => ({ ok: true }),
+    async runTurn({ workspaceEnv, onThreadReady }) {
+      const demoMcp = workspaceEnv.mcpUser.find(m => m.name === "demo-tool");
+      const pluginsMcp = workspaceEnv.mcpUser.find(m => m.name === "plugins");
+      const clientsMcp = workspaceEnv.mcpUser.find(m => m.name === "clients");
+      const pagesMcp = workspaceEnv.mcpUser.find(m => m.name === "pages");
+      assert.ok(demoMcp && pluginsMcp && clientsMcp && pagesMcp, "expected plugin & builtin MCPs");
+
+      // 1. Grant type isolation: upgrade handle cannot POST; POST handle cannot Upgrade.
+      const postWithUpgrade = await fetch(demoMcp.envMap.AMADEUS_USER_MCP_URL, {
+        method: "POST",
+        headers: { authorization: "Bearer " + demoMcp.envMap.AMADEUS_USER_MCP_TOKEN, "content-type": "application/json" },
+        body: "{}",
+      });
+      const upgradeWithPost = await new Promise((resolve) => {
+        const u = new URL(workspaceEnv.mcpAmadeus.envMap.AMADEUS_LEGACY_API_URL);
+        const req = http.request({
+          hostname: u.hostname, port: Number(u.port), path: u.pathname, method: "GET",
+          headers: { Connection: "Upgrade", Upgrade: "amadeus-mcp", Authorization: "Bearer " + workspaceEnv.mcpAmadeus.envMap.AMADEUS_LEGACY_TOKEN },
+        });
+        req.on("response", res => { res.resume(); resolve(res.statusCode); });
+        req.on("upgrade", (_r, s) => { s.destroy(); resolve(101); });
+        req.on("error", () => resolve(500));
+        req.end();
+      });
+
+      // 2. Real amadeus-mcp-bridge.mjs over remote node Upgrade tunnel -> Core pluginMcps.serve.
+      const bridgeReplies = await runStdioMcp(demoMcp.args[0], demoMcp.envMap, [
+        { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } },
+        { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+        { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "echo", arguments: { text: "привет с ноды" } } },
+      ]);
+
+      // 3. Remote guide reads from isolated amadeus-pc-mcp.mjs (no local persona/ or public/).
+      const personaReply = await runStdioMcp(isolatedPcMcp, workspaceEnv.mcpAmadeus.envMap, [
+        { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "read_persona", arguments: {} } },
+      ]);
+      const pagesReply = await runStdioMcp(isolatedPcMcp, pagesMcp.envMap, [
+        { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "read_pages_guide", arguments: {} } },
+      ]);
+      const clientsReply = await runStdioMcp(isolatedPcMcp, clientsMcp.envMap, [
+        { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "read_client_guide", arguments: {} } },
+      ]);
+      const pluginsReply = await runStdioMcp(isolatedPcMcp, pluginsMcp.envMap, [
+        { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "read_plugin_guide", arguments: {} } },
+      ]);
+
+      observed = {
+        postWithUpgradeStatus: postWithUpgrade.status,
+        upgradeWithPostStatus: upgradeWithPost,
+        bridgeReplies,
+        persona: personaReply[0].result,
+        pages: pagesReply[0].result,
+        clients: clientsReply[0].result,
+        plugins: pluginsReply[0].result,
+      };
+      onThreadReady({ engineThreadId: "remote-mcp-thread", engineCwd: "/repo" });
+      return { status: "complete", text: "ok" };
+    },
+  };
+  const link = await serveNode(socket, { id: "nd2", titles: new Map(), userBase: path.join(root, "node"), engines: { agy } });
+  t.after(() => link.close());
+
+  const { session } = await api("sessions", {
+    nodeId: "nd2", engine: "agy", mirrorTelegram: false,
+    mcps: [
+      { bindingId: "amadeus", name: "plugins", builtin: true },
+      { bindingId: "amadeus", name: "clients", builtin: true },
+      { bindingId: "amadeus", name: "pages", builtin: true },
+      { bindingId: "plugin:demo-plugin", name: "demo-tool" },
+    ],
+  });
+  await api("sessions/send", { sessionKey: session.key, message: "test remote mcps" });
+  for (let n = 0; n < 300 && app.chatOrchestrator.getActiveRun(session.key); n++) await delay(25);
+  assert.ok(observed, "remote turn should have run");
+  assert.equal(observed.postWithUpgradeStatus, 502);
+  assert.equal(observed.upgradeWithPostStatus, 403);
+  assert.equal(observed.bridgeReplies[0].result.serverInfo.name, "demo-tool");
+  assert.equal(observed.bridgeReplies[1].result.tools[0].name, "echo");
+  assert.equal(observed.bridgeReplies[2].result.content[0].text, "echo:привет с ноды");
+  assert.match(observed.persona.content[0].text, /Курису/);
+  assert.match(observed.pages.content[0].text, /amadeus/i);
+  assert.match(observed.clients.content[0].text, /AmadeusClientHost/);
+  assert.match(observed.plugins.content[0].text, /window\.Amadeus/);
+  assert.match(observed.plugins.content[0].text, /## 01 · окна/);
+  assert.equal(observed.plugins.content.filter(b => b.type === "image" && b.mimeType === "image/webp").length, 2);
 });

@@ -618,21 +618,49 @@ async function loadPluginCoverRefs() {
   return loaded.filter(Boolean);
 }
 
-async function buildPluginGuideContent() {
-  const [guide, refs] = await Promise.all([buildPluginGuideText(), loadPluginCoverRefs()]);
+function formatPluginGuideBlocks(guideHtml, apiGuide, refs) {
+  const chapters = extractFramemonoGuideChapters(guideHtml);
+  const wikiSection = chapters
+    ? formatFramemonoGuideMarkdown(chapters)
+    : "# Веб-справка (вики) интерфейса FrameMono и Amadeus\n\nПрочитай `public/framemono-guide.html` через `read_client_file` перед созданием плагина и следуй её принципам.";
+  const guide = [wikiSection, String(apiGuide || "").trim()].filter(Boolean).join("\n\n---\n\n");
   const refNote = refs.length
     ? "\n\n---\n\n### Референсы обложек плагинов (640×320 WebP)\n\n" +
       "Ниже к ответу приложены 2 эталонные обложки — ориентируйся на них по стилю и композиции (передавай их пути в `image-generator` / imagegen при генерации):\n" +
-      refs.map((r) => `- «${r.label}» (\`${r.id}\`): \`${r.filePath}\``).join("\n")
+      refs.map((r) => (r.filePath ? `- «${r.label}» (\`${r.id}\`): \`${r.filePath}\`` : `- «${r.label}» (\`${r.id}\`)`)).join("\n")
     : "";
   const content = [{ type: "text", text: guide + refNote }];
   for (const ref of refs) {
     content.push(
-      { type: "text", text: `Референс обложки — «${ref.label}» (${ref.id}, 640×320 WebP, файл: ${ref.filePath})` },
+      {
+        type: "text",
+        text: ref.filePath
+          ? `Референс обложки — «${ref.label}» (${ref.id}, 640×320 WebP, файл: ${ref.filePath})`
+          : `Референс обложки — «${ref.label}» (${ref.id}, 640×320 WebP)`,
+      },
       { type: "image", mimeType: ref.mimeType, data: ref.base64 }
     );
   }
   return content;
+}
+
+async function buildPluginGuideContent(signal = null) {
+  const localApiGuide = await fs.readFile(new URL("./persona/plugins.md", import.meta.url), "utf8").catch(() => "");
+  if (localApiGuide) {
+    const [guideHtml, refs] = await Promise.all([loadFramemonoGuideHtml(), loadPluginCoverRefs()]);
+    return formatPluginGuideBlocks(guideHtml, localApiGuide, refs);
+  }
+  if (LEGACY_API_URL && LEGACY_TOKEN) {
+    const remote = await callLegacyChatBridge({ action: "read_plugin_guide" }, 20_000, { signal }).catch(() => null);
+    if (remote?.ok && (remote.guideHtml || remote.apiGuide)) {
+      const refs = Array.isArray(remote.refs)
+        ? remote.refs.filter((r) => r && typeof r.base64 === "string" && r.base64)
+        : [];
+      return formatPluginGuideBlocks(remote.guideHtml || "", remote.apiGuide || "", refs);
+    }
+  }
+  const [guideHtml, refs] = await Promise.all([loadFramemonoGuideHtml(), loadPluginCoverRefs()]);
+  return formatPluginGuideBlocks(guideHtml, localApiGuide, refs);
 }
 
 async function fallbackListClientFiles(relPath = ".") {
@@ -2242,22 +2270,39 @@ rl.on("line", (line) => {
         }
         let payload;
         if (name === "read_persona") {
-          const guide = await fs.readFile(new URL("./persona/kurisu.md", import.meta.url), "utf8");
+          let guide = await fs.readFile(new URL("./persona/kurisu.md", import.meta.url), "utf8").catch(() => "");
+          if (!guide && LEGACY_API_URL && LEGACY_TOKEN) {
+            const remote = await callLegacyChatBridge({ action: "read_persona" }, 15_000, { signal: reqAc.signal });
+            if (remote?.ok && typeof remote.text === "string" && remote.text) guide = remote.text;
+            else throw new Error(remote?.error || "Не удалось загрузить описание образа");
+          }
+          if (!guide) throw new Error("Файл persona/kurisu.md недоступен");
           send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: guide }] } });
           return;
         }
         if (name === "read_client_guide") {
-          const guide = await buildClientGuideText();
+          let guide = "";
+          if (LEGACY_API_URL && LEGACY_TOKEN) {
+            const remote = await callLegacyChatBridge({ action: "read_client_guide" }, 15_000, { signal: reqAc.signal }).catch(() => null);
+            if (remote?.ok && typeof remote.text === "string" && remote.text) guide = remote.text;
+          }
+          if (!guide) guide = await buildClientGuideText();
           send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: guide }] } });
           return;
         }
         if (name === "read_plugin_guide") {
-          const content = await buildPluginGuideContent();
+          const content = await buildPluginGuideContent(reqAc.signal);
           send({ jsonrpc: "2.0", id, result: { content } });
           return;
         }
         if (name === "read_pages_guide") {
-          const guide = await fs.readFile(new URL("./persona/pages.md", import.meta.url), "utf8");
+          let guide = await fs.readFile(new URL("./persona/pages.md", import.meta.url), "utf8").catch(() => "");
+          if (!guide && LEGACY_API_URL && LEGACY_TOKEN) {
+            const remote = await callLegacyChatBridge({ action: "read_pages_guide" }, 15_000, { signal: reqAc.signal });
+            if (remote?.ok && typeof remote.text === "string" && remote.text) guide = remote.text;
+            else throw new Error(remote?.error || "Не удалось загрузить гайд веб-страниц");
+          }
+          if (!guide) throw new Error("Файл persona/pages.md недоступен");
           send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: guide }] } });
           return;
         }

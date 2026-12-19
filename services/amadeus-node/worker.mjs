@@ -33,6 +33,7 @@ async function outputs(result, mounts) {
 export async function serveNode(socket, { id, engines, userBase, titles, closed, shared = false, version, update, withActivity = fn => fn() }, containerOwner = null) {
   // Local CLI subprocesses use their normal stdio MCP bridge. Only a scoped
   // handle, never a Core credential, crosses the connection.
+  const upgradeSockets = new Set();
   const proxy = http.createServer(async (req, res) => {
     if (req.method !== "POST" || req.url !== "/tool") return res.writeHead(403).end();
     try {
@@ -47,10 +48,91 @@ export async function serveNode(socket, { id, engines, userBase, titles, closed,
       res.writeHead(response.status, { "content-type": "application/json" }).end(response.body);
     } catch { res.writeHead(502).end('{"error":"tool unavailable"}'); }
   });
+  proxy.on("upgrade", (req, socket, head) => {
+    const reject = (status, body = '{"error":"tool unavailable"}') => {
+      if (socket.destroyed) return;
+      socket.end(
+        `HTTP/1.1 ${status} Error\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`
+      );
+    };
+    const handle = req.headers.authorization?.replace(/^Bearer /, "");
+    if (req.method !== "GET" || req.url !== "/tool" ||
+        String(req.headers.upgrade || "").toLowerCase() !== "amadeus-mcp" || !handle) {
+      return reject(403, '{"error":"forbidden"}');
+    }
+    upgradeSockets.add(socket);
+    let opened = false;
+    let closed = false;
+    let streamId = "";
+    const pendingChunks = head?.length ? [head] : [];
+    let sendChain = Promise.resolve();
+    const sendChunk = (buf) => {
+      for (let pos = 0; pos < buf.length; pos += 256 * 1024) {
+        const part = buf.subarray(pos, pos + 256 * 1024).toString("base64");
+        sendChain = sendChain.then(() => {
+          if (closed || !streamId) return;
+          return link.call("mcp-data", { streamId, data: part }, null, 30_000).then((res) => {
+            if (res?.ok === false && !socket.destroyed) socket.destroy();
+          }, () => {
+            if (!socket.destroyed) socket.destroy();
+          });
+        });
+      }
+    };
+    const onLocalClose = () => {
+      upgradeSockets.delete(socket);
+      if (closed) return;
+      closed = true;
+      if (streamId) {
+        const sid = streamId;
+        sendChain.finally(() => link.call("mcp-close", { streamId: sid }).catch(() => {}));
+      }
+    };
+    socket.on("data", (chunk) => {
+      if (closed) return;
+      if (opened) sendChunk(chunk);
+      else pendingChunks.push(chunk);
+    });
+    socket.once("close", onLocalClose);
+    socket.once("error", () => {
+      if (!socket.destroyed) socket.destroy();
+      onLocalClose();
+    });
+    link.call("mcp-open", { handle }, (event, value) => {
+      if (event === "open") {
+        streamId = typeof value?.streamId === "string" ? value.streamId : "";
+        if (!streamId || closed || socket.destroyed) {
+          if (streamId) link.call("mcp-close", { streamId }).catch(() => {});
+          return;
+        }
+        opened = true;
+        socket.setTimeout(0);
+        socket.write("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: amadeus-mcp\r\n\r\n");
+        if (typeof value.head === "string" && value.head) {
+          socket.write(Buffer.from(value.head, "base64"));
+        }
+        for (const buf of pendingChunks) sendChunk(buf);
+        pendingChunks.length = 0;
+      } else if (event === "data" && opened && !closed && !socket.destroyed && typeof value === "string") {
+        socket.write(Buffer.from(value, "base64"));
+      }
+    }, 24 * 3600_000).then((res) => {
+      if (!opened) {
+        reject(Number(res?.status) || 502, typeof res?.body === "string" ? res.body : '{"error":"tool unavailable"}');
+      } else if (!socket.destroyed) {
+        socket.end();
+      }
+    }, () => {
+      if (!opened) reject(502);
+      else if (!socket.destroyed) socket.destroy();
+    });
+  });
   const link = channel(socket, (method, params, notify) => {
     if (method === "update" && update) return update(params);
     return withActivity(() => handle(method, params, notify));
   }, () => {
+    for (const s of upgradeSockets) s.destroy();
+    upgradeSockets.clear();
     proxy.close();
     proxy.closeAllConnections();
     closed?.();

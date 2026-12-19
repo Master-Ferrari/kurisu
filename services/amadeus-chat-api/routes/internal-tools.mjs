@@ -20,6 +20,7 @@ import { readJsonBody, sendJson, telegramSend } from "./helpers.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_PUBLIC_DIR = path.resolve(__dirname, "..", "public");
+const PERSONA_DIR = path.resolve(__dirname, "..", "persona");
 const CLIENT_ALLOWED_EXTS = new Set([".js", ".mjs", ".css", ".html", ".json", ".md", ".svg"]);
 const CLIENT_SKIP_DIRS = new Set(["vendor", "assets", "node_modules", ".git"]);
 const CLIENT_SKIP_FILES = new Set(["admin.html", "admin.js"]);
@@ -887,8 +888,19 @@ export async function handleInternalToolsRoutes({
     const callerRun = callerKey ? chatOrchestrator.getActiveRun(callerKey) : null;
     const targetClientId = String(callerRun?.clientId || "");
 
+    if (action === "read_persona") {
+      try {
+        const text = await fs.promises.readFile(path.join(PERSONA_DIR, "kurisu.md"), "utf8");
+        sendJson(res, 200, { ok: true, text });
+      } catch {
+        sendJson(res, 200, { ok: false, error: "Файл persona/kurisu.md недоступен" });
+      }
+      return true;
+    }
+
     if (
       [
+        "read_pages_guide",
         "list_pages",
         "read_page",
         "publish_page",
@@ -901,6 +913,15 @@ export async function handleInternalToolsRoutes({
     ) {
       if (!scope.pageToolsEnabled) {
         sendJson(res, 200, { ok: false, error: "MCP веб-страниц (pages) не подключён в этом диалоге" });
+        return true;
+      }
+      if (action === "read_pages_guide") {
+        try {
+          const text = await fs.promises.readFile(path.join(PERSONA_DIR, "pages.md"), "utf8");
+          sendJson(res, 200, { ok: true, text });
+        } catch {
+          sendJson(res, 200, { ok: false, error: "Файл persona/pages.md недоступен" });
+        }
         return true;
       }
       const isMutation = action !== "list_pages" && action !== "read_page";
@@ -931,6 +952,7 @@ export async function handleInternalToolsRoutes({
 
     if (
       [
+        "read_client_guide",
         "read_client_changelog",
         "list_clients",
         "install_local_client",
@@ -944,6 +966,23 @@ export async function handleInternalToolsRoutes({
     ) {
       if (!scope.clientToolsEnabled) {
         sendJson(res, 200, { ok: false, error: "MCP клиентов не подключён в этом диалоге" });
+        return true;
+      }
+      if (action === "read_client_guide") {
+        const [guide, changelog, ver] = await Promise.all([
+          fs.promises.readFile(path.join(PERSONA_DIR, "clients.md"), "utf8").catch(() => ""),
+          readClientChangelogText().catch(() => ""),
+          readLiveClientVersions(),
+        ]);
+        const header = `Репозиторий Amadeus: https://github.com/Master-Ferrari/kurisu\nТекущая официальная версия Amadeus: v${ver.clientVersion}/${ver.webVersion} (клиент v${ver.clientVersion}, веб ${ver.webVersion}) · SDK v${ver.sdkVersion}`;
+        const text = [
+          header,
+          guide.trim(),
+          changelog.trim() ? `# История изменений (CLIENT_CHANGELOG.md)\n\n${changelog.trim()}` : "",
+        ]
+          .filter(Boolean)
+          .join("\n\n---\n\n");
+        sendJson(res, 200, { ok: true, text });
         return true;
       }
       if (action === "list_sdk_files") {
@@ -1172,6 +1211,7 @@ export async function handleInternalToolsRoutes({
 
     if (
       [
+        "read_plugin_guide",
         "list_plugins",
         "apply_plugin",
         "install_local_plugin",
@@ -1184,6 +1224,23 @@ export async function handleInternalToolsRoutes({
     ) {
       if (!scope.pluginToolsEnabled) {
         sendJson(res, 200, { ok: false, error: "MCP плагинов не подключён в этом диалоге" });
+        return true;
+      }
+      if (action === "read_plugin_guide") {
+        const [guideHtml, apiGuide, refMenu, refObamify] = await Promise.all([
+          fs.promises.readFile(path.join(CLIENT_PUBLIC_DIR, "framemono-guide.html"), "utf8").catch(() => ""),
+          fs.promises.readFile(path.join(PERSONA_DIR, "plugins.md"), "utf8").catch(() => ""),
+          fs.promises.readFile(path.join(PERSONA_DIR, "plugin-cover-refs", "better-plugin-menu.webp")).catch(() => null),
+          fs.promises.readFile(path.join(PERSONA_DIR, "plugin-cover-refs", "obamify.webp")).catch(() => null),
+        ]);
+        const refs = [];
+        if (refMenu?.length) {
+          refs.push({ id: "better-plugin-menu", label: "витрина плагинов", mimeType: "image/webp", base64: refMenu.toString("base64") });
+        }
+        if (refObamify?.length) {
+          refs.push({ id: "obamify", label: "обамафикация", mimeType: "image/webp", base64: refObamify.toString("base64") });
+        }
+        sendJson(res, 200, { ok: true, guideHtml, apiGuide, refs });
         return true;
       }
       if (action === "list_client_files") {

@@ -1,13 +1,18 @@
+import http from "node:http";
 import { coreFiles } from "./core-files.mjs";
 import { randomUUID } from "node:crypto";
 import { callbacks } from "./node-wire.mjs";
 import { packFiles, unpackFiles } from "./node-files.mjs";
 
+const MAX_MCP_STREAMS = 128;
+const MAX_MCP_CHUNK_BYTES = 512 * 1024;
+const MAX_MCP_DATA_CHARS = 8 * 1024 * 1024;
+
 // Only URLs and credentials minted by Core are accepted. The node sees opaque,
 // turn-scoped handles and cannot choose the HTTP destination or headers.
 export async function forwardTool(grants, { handle, body }) {
   const grant = grants.get(handle);
-  if (!grant || typeof body !== "string") throw new Error("нет доступа к инструменту");
+  if (!grant || grant.upgrade || typeof body !== "string") throw new Error("нет доступа к инструменту");
   if (grant.folder) {
     const request = JSON.parse(body);
     if (request.action === "core_files") {
@@ -27,15 +32,142 @@ export async function forwardTool(grants, { handle, body }) {
   return { status: response.status, body: await response.text() };
 }
 
+export function forwardMcpOpen(grants, streams, { handle } = {}, notify) {
+  const grant = grants.get(handle);
+  if (!grant || !grant.upgrade) {
+    return Promise.resolve({ ok: false, status: 403, body: JSON.stringify({ ok: false, error: "нет доступа к инструменту" }) });
+  }
+  if (grant.signal?.aborted) {
+    return Promise.resolve({ ok: false, status: 410, body: JSON.stringify({ ok: false, error: "сессия инструмента завершена" }) });
+  }
+  if (streams.size >= MAX_MCP_STREAMS) {
+    return Promise.resolve({ ok: false, status: 429, body: JSON.stringify({ ok: false, error: "слишком много открытых мсп" }) });
+  }
+  const urlObj = new URL(grant.url);
+  return new Promise((resolve) => {
+    let settled = false;
+    let streamId = "";
+    let upstream = null;
+    const req = http.request({
+      hostname: urlObj.hostname,
+      port: Number(urlObj.port || 80),
+      path: urlObj.pathname + urlObj.search,
+      method: "GET",
+      headers: {
+        Connection: "Upgrade",
+        Upgrade: "amadeus-mcp",
+        Authorization: "Bearer " + grant.token,
+      },
+      timeout: 15_000,
+    });
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      grant.signal?.removeEventListener("abort", onAbort);
+      if (streamId) streams.delete(streamId);
+      if (upstream && !upstream.destroyed) upstream.destroy();
+      resolve(result);
+    };
+    const onAbort = () => {
+      try { req.destroy(); } catch {}
+      finish(streamId
+        ? { ok: true, closed: true }
+        : { ok: false, status: 410, body: JSON.stringify({ ok: false, error: "сессия инструмента завершена" }) });
+    };
+    grant.signal?.addEventListener("abort", onAbort, { once: true });
+
+    req.on("upgrade", (_res, socket, extraHead) => {
+      if (settled || grant.signal?.aborted) {
+        socket.destroy();
+        return finish({ ok: false, status: 410, body: JSON.stringify({ ok: false, error: "сессия инструмента завершена" }) });
+      }
+      upstream = socket;
+      streamId = randomUUID();
+      socket.setTimeout(0);
+      const close = () => {
+        if (!socket.destroyed) socket.destroy();
+        finish({ ok: true, closed: true });
+      };
+      streams.set(streamId, { upstream: socket, close });
+      try {
+        notify("open", { streamId, head: extraHead?.length ? extraHead.toString("base64") : "" });
+      } catch {
+        return close();
+      }
+      socket.on("data", (chunk) => {
+        if (settled) return;
+        try {
+          for (let pos = 0; pos < chunk.length; pos += MAX_MCP_CHUNK_BYTES) {
+            notify("data", chunk.subarray(pos, pos + MAX_MCP_CHUNK_BYTES).toString("base64"));
+          }
+        } catch {
+          close();
+        }
+      });
+      socket.once("end", () => finish({ ok: true, closed: true }));
+      socket.once("close", () => finish({ ok: true, closed: true }));
+      socket.once("error", () => finish({ ok: true, closed: true }));
+    });
+
+    req.on("response", (res) => {
+      const chunks = [];
+      let total = 0;
+      res.on("data", (c) => {
+        if (total < 64 * 1024) {
+          chunks.push(c);
+          total += c.length;
+        }
+      });
+      res.on("end", () => {
+        const body = Buffer.concat(chunks).toString("utf8") || JSON.stringify({ ok: false, error: `Bridge HTTP ${res.statusCode || 502}` });
+        finish({ ok: false, status: res.statusCode || 502, body });
+      });
+      res.once("error", () => {
+        finish({ ok: false, status: res.statusCode || 502, body: JSON.stringify({ ok: false, error: "MCP bridge unavailable" }) });
+      });
+    });
+
+    req.on("timeout", () => {
+      req.destroy();
+      finish({ ok: false, status: 504, body: JSON.stringify({ ok: false, error: "MCP bridge timed out" }) });
+    });
+
+    req.on("error", (err) => {
+      finish({ ok: false, status: 502, body: JSON.stringify({ ok: false, error: err?.message || "MCP bridge unavailable" }) });
+    });
+
+    req.end();
+  });
+}
+
+export function forwardMcpData(streams, { streamId, data } = {}) {
+  const entry = streams.get(streamId);
+  if (!entry || typeof data !== "string" || data.length > MAX_MCP_DATA_CHARS) return { ok: false };
+  if (entry.upstream.destroyed || entry.upstream.writableLength > MAX_MCP_DATA_CHARS) {
+    entry.close();
+    return { ok: false };
+  }
+  entry.upstream.write(Buffer.from(data, "base64"));
+  return { ok: true };
+}
+
+export function forwardMcpClose(streams, { streamId } = {}) {
+  streams.get(streamId)?.close();
+  return { ok: true };
+}
+
 function exposeMcp(link, spec, active, signal, folder) {
   if (!spec) return null;
   const env = { ...spec.envMap };
   const token = Object.keys(env).find(k => k.endsWith("_TOKEN"));
   const url = Object.keys(env).find(k => k.endsWith("_URL"));
-  if (!token || !url || new URL(env[url]).hostname !== "127.0.0.1") throw new Error("некорректный мсп");
+  if (!token || !url) throw new Error("некорректный мсп");
+  const parsedUrl = new URL(env[url]);
+  if (parsedUrl.hostname !== "127.0.0.1") throw new Error("некорректный мсп");
   const handle = randomUUID();
   if (folder) env.AMADEUS_CORE_FILES = "1";
-  link.grants.set(handle, { folder, token: env[token], url: env[url], signal });
+  const upgrade = parsedUrl.pathname === "/internal/pc-mcp";
+  link.grants.set(handle, { folder, token: env[token], url: env[url], signal, upgrade });
   active.push(handle);
   env[token] = handle;
   env[url] = "";

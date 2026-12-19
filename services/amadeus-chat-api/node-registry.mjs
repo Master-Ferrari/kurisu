@@ -4,7 +4,7 @@ import { createEnrollment } from "./node-enrollment.mjs";
 import tls from "node:tls";
 import { workspaceItems } from "./sandbox.mjs";
 import { channel, credentials, protocol } from "./node-wire.mjs";
-import { remoteEngine, forwardTool } from "./remote-engine.mjs";
+import { remoteEngine, forwardTool, forwardMcpOpen, forwardMcpData, forwardMcpClose } from "./remote-engine.mjs";
 
 function fail(status, message) { throw Object.assign(new Error(message), { status }); }
 
@@ -44,7 +44,8 @@ export function createNodeRegistry({ codexEngine, agyEngine, adminService, confi
     route.socket = socket;
     sockets.add(socket);
     const grants = new Map();
-    const link = channel(socket, (method, args) => {
+    const streams = new Map();
+    const link = channel(socket, (method, args, notify) => {
       if (method === "hello" && !route.link) {
         if (!Array.isArray(args?.engines) || socket.destroyed) return socket.destroy();
         const available = (route.onHello ? ["agy", "codex"] : route.engines).filter(e => args.engines.includes(e));
@@ -59,10 +60,15 @@ export function createNodeRegistry({ codexEngine, agyEngine, adminService, confi
         return true;
       }
       if (method === "tool" && route.link?.grants === grants) return forwardTool(grants, args);
+      if (method === "mcp-open" && route.link?.grants === grants) return forwardMcpOpen(grants, streams, args, notify);
+      if (method === "mcp-data" && route.link?.grants === grants) return forwardMcpData(streams, args);
+      if (method === "mcp-close" && route.link?.grants === grants) return forwardMcpClose(streams, args);
       fail(403, "доступ запрещён");
     }, () => {
       sockets.delete(socket);
       if (route.socket === socket) route.socket = null;
+      for (const s of [...streams.values()]) s.close();
+      streams.clear();
       grants.clear();
       if (route.link?.grants === grants) {
         route.link = null;

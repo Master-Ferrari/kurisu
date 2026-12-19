@@ -63,7 +63,7 @@ docker compose exec -T -u node node sh -ec '
   touch "$HOME/.enabled-agy" "$HOME/.enabled-codex"
 '
 docker compose exec -T -u node node node --input-type=module <<'JS'
-import {buildSandboxSpawn} from "./amadeus-chat-api/sandbox.mjs";
+import {buildSandboxSpawn, PC_MCP_SCRIPT, USER_MCP_BRIDGE_SCRIPT} from "./amadeus-chat-api/sandbox.mjs";
 import {spawn, spawnSync} from "node:child_process";
 import fs from "node:fs";
 import readline from "node:readline";
@@ -76,6 +76,23 @@ for (const binPath of ["/bin/sh", process.env.AMADEUS_CODEX_BIN, process.env.AMA
   if (!spec.sandboxed || spawnSync(spec.command, spec.args, {stdio:"inherit",timeout:15000}).status !== 0) throw Error("guest probe failed " + binPath);
 }
 if (fs.readFileSync("/workspaces/22222/test","utf8").trim() !== "guest") throw Error("wrong workspace");
+
+// Verify bundled MCP scripts start cleanly inside the guest bubblewrap sandbox.
+for (const [script, extraEnv] of [
+  [PC_MCP_SCRIPT, { AMADEUS_ONLY_LEGACY: "1" }],
+  [USER_MCP_BRIDGE_SCRIPT, { AMADEUS_USER_MCP_NAME: "probe" }],
+]) {
+  const mcpSpec = buildSandboxSpawn({ owner: "22222", userBase: "/workspaces", binPath: process.execPath, binArgs: [script] });
+  const r = spawnSync(mcpSpec.command, mcpSpec.args, {
+    input: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }) + "\n",
+    env: { ...process.env, ...extraEnv },
+    encoding: "utf8",
+    timeout: 15000,
+  });
+  if (!mcpSpec.sandboxed || r.status !== 0 || !/"serverInfo"/.test(r.stdout || "")) {
+    throw Error(`guest MCP probe failed (${script}): status=${r.status} stdout=${r.stdout} stderr=${r.stderr}`);
+  }
+}
 
 // Verify Codex app-server actually initializes inside the guest bubblewrap sandbox (needs /proc/self/exe).
 const codexSpec = buildSandboxSpawn({
