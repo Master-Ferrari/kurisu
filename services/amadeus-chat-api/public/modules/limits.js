@@ -12,7 +12,7 @@ import {
   quotaBar,
   quotaBudgetColor,
   quotaColor,
-} from './formatters.js?v=3.0.4';
+} from './formatters.js?v=3.0.5';
 import { actionButton } from './ui-actions.js';
 
 export const GROQ_NODE_ID = 'groq';

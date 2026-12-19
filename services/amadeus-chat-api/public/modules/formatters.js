@@ -307,25 +307,25 @@ export function calcQuotaBudget(remainingPercent, resetAt, durationMs, now = Dat
 }
 
 export function formatQuotaBudget(budget) {
-  if (!budget || !Number.isFinite(Number(budget.perUnit)) || Number(budget.perUnit) < 0 || !budget.unit) {
+  const raw = budget && typeof budget === 'object' ? budget.ratio : budget;
+  if (raw == null || !Number.isFinite(Number(raw)) || Number(raw) < 0) {
     return '—';
   }
-  const v = Number(budget.perUnit);
-  const u = String(budget.unit);
-  if (v <= 0) return `0%/${u}`;
-  if (v >= 99.5) return `>99%/${u}`;
-  if (v >= 9.95) return `${Math.round(v)}%/${u}`;
-  if (v >= 0.05) return `${v.toFixed(1)}%/${u}`;
-  return `<.1%/${u}`;
+  const r = Number(raw);
+  if (r <= 0) return '0.0×';
+  if (r < 0.05) return '<0.1×';
+  if (r >= 9.95) return '>9.9×';
+  return `${r.toFixed(1)}×`;
 }
 
 export function quotaBudgetColor(budget) {
-  if (!budget || !Number.isFinite(Number(budget.ratio)) || Number(budget.ratio) < 0) {
+  const raw = budget && typeof budget === 'object' ? budget.ratio : budget;
+  if (raw == null || !Number.isFinite(Number(raw)) || Number(raw) < 0) {
     return PALETTE.dim;
   }
-  const r = Number(budget.ratio);
+  const r = Number(raw);
   if (r >= 0.85) return PALETTE.green;
-  if (r >= 0.5) return PALETTE.amber;
+  if (r >= 0.45) return PALETTE.amber;
   return PALETTE.negative;
 }
 
