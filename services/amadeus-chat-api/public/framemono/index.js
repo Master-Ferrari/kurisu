@@ -36,7 +36,7 @@ const BOX_GLYPHS = new Set([
   '╭', '╮', '╯', '╰',
   '├', '┤', '┬', '┴', '┼',
   '═', '║',
-  '−', '□', '❐', '×', '↻', '⌕', '‖', '▸', '▾', '▴', '■',
+  '−', '□', '❐', '×', '↻', '⌕', '‖', '▸', '▾', '▴', '■', '🔒', '🔓',
 ]);
 
 const INPUT_GLYPHS = ['░', ...STATUS_GLYPHS, ...[...BOX_GLYPHS].filter(g => g >= '─' && g <= '╿')];
@@ -319,6 +319,95 @@ function drawBoxGlyph(c, g, px, py, cw, ch, color, alpha, gapLevel) {
       const side = Math.max(4, Math.min(cw - 3, Math.round(ch * 0.34)));
       c.fillStyle = color;
       c.fillRect(Math.round(cx - side / 2), Math.round(cy - side / 2), side, side);
+      filled = true;
+      break;
+    }
+    case '🔒':
+    case '🔓': {
+      const parity = (cw - (lw & 1)) & 1;
+      const snapWidth = (target, minW, maxW) => {
+        let w = Math.max(minW, Math.min(maxW, Math.round(target)));
+        if ((w & 1) !== parity) {
+          const up = w + 1;
+          const dn = w - 1;
+          if (up <= maxW && (dn < minW || Math.abs(up - target) <= Math.abs(dn - target))) w = up;
+          else if (dn >= minW) w = dn;
+        }
+        return w;
+      };
+      const maxBw = Math.max(4, cw - 2 - (lw - 1));
+      const bw = snapWidth(Math.min(maxBw, ch * 0.45), 4, maxBw);
+      const minSw = Math.max(2, lw + 1);
+      const maxSw = Math.max(minSw, bw - 2 * Math.max(1, lw));
+      const sw = snapWidth(bw * 0.6, minSw, maxSw);
+      const sr = sw * 0.5;
+      const bh = Math.max(cw >= 9 ? 5 : 4, Math.round(bw * 0.8));
+      const stem = Math.max(1, Math.round(bh * 0.22));
+
+      // Center stroke-length mass vertically on cell midpoint (py + ch * 0.5)
+      const wBody = 2 * (bw + bh) + Math.max(1, bh * 0.35);
+      const wStems = 2 * stem;
+      const wArc = Math.PI * sr;
+      const delta =
+        (wBody * (bh * 0.5) - wStems * (stem * 0.5) - wArc * (stem + (2 * sr) / Math.PI)) /
+        (wBody + wStems + wArc);
+      const by = py + Math.round(ch * 0.5 - delta - half) + half;
+      const bx = px + (cw - bw) * 0.5;
+      const sx0 = px + (cw - sw) * 0.5;
+      const sx1 = sx0 + sw;
+      const scx = px + cw * 0.5;
+      const scy = by - stem;
+      const rad = Math.max(1, Math.min(2.2, bw * 0.2, bw * 0.5, bh * 0.5));
+
+      // Soft rounded lock body
+      c.moveTo(bx + rad, by);
+      c.lineTo(bx + bw - rad, by);
+      c.arcTo(bx + bw, by, bx + bw, by + rad, rad);
+      c.lineTo(bx + bw, by + bh - rad);
+      c.arcTo(bx + bw, by + bh, bx + bw - rad, by + bh, rad);
+      c.lineTo(bx + rad, by + bh);
+      c.arcTo(bx, by + bh, bx, by + bh - rad, rad);
+      c.lineTo(bx, by + rad);
+      c.arcTo(bx, by, bx + rad, by, rad);
+      c.closePath();
+
+      // Shackle
+      if (g === '🔒') {
+        c.moveTo(sx0, by);
+        c.lineTo(sx0, scy);
+        c.arc(scx, scy, sr, Math.PI, Math.PI * 2, false);
+        c.lineTo(sx1, by);
+        c.stroke();
+      } else {
+        c.stroke();
+        const lift = Math.max(1, Math.round(lw * 0.8));
+        const uy = scy - lift;
+        c.lineCap = 'round';
+        c.beginPath();
+        c.moveTo(sx0, by);
+        c.lineTo(sx0, uy);
+        c.arc(scx, uy, sr, Math.PI, Math.PI * 1.72, false);
+        c.stroke();
+      }
+
+      // Keyhole: crisp vertical slot centered inside body
+      const innerH = bh - lw;
+      const kcx = px + cw * 0.5;
+      const kcy = by + bh * 0.5;
+      if (innerH >= 4) {
+        const kh = Math.max(1.5, innerH * 0.4);
+        const kx = lw === 1 && (cw & 1) === 1 ? px + Math.round(cw * 0.5 - half) + half : kcx;
+        c.lineCap = 'round';
+        c.beginPath();
+        c.moveTo(kx, kcy - kh * 0.5);
+        c.lineTo(kx, kcy + kh * 0.5);
+        c.stroke();
+      } else {
+        const kx = px + Math.round(cw * 0.5 - half) + half;
+        const ky = Math.round(kcy - half) + half;
+        c.fillStyle = color;
+        c.fillRect(kx - lw * 0.5, ky - lw * 0.5, lw, lw);
+      }
       filled = true;
       break;
     }
