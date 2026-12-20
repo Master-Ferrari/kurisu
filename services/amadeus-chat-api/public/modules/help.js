@@ -14,7 +14,7 @@ export const HELP_ITEMS = Object.freeze([
   }),
   Object.freeze({
     id: 22,
-    text: 'ctrl+enter "отправляет сейчас". alt+вверх/вниз переносит строки.',
+    text: 'ctrl+enter "отправляет сейчас". alt+вверх/вниз переносит строки. скм на диалог - новое окно, скм на заголовок окна - закрыть, пкм - открывает "(···)"',
   }),
   Object.freeze({
     id: 21,
