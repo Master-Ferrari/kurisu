@@ -4716,8 +4716,8 @@ test("message links render as clickable inline buttons and menu action copies me
   const menu0 = built.items.find((it) => it.id === "mact-0");
   const menu2 = built.items.find((it) => it.id === "mact-2");
   assert.ok(menu0 && menu2);
-  const copyOpt0 = menu0.options.find((o) => o.text === "копировать ссылку");
-  const copyOpt2 = menu2.options.find((o) => o.text === "копировать ссылку");
+  const copyOpt0 = menu0.options.find((o) => o.text === "агентская ссылка");
+  const copyOpt2 = menu2.options.find((o) => o.text === "агентская ссылка");
   assert.ok(copyOpt0 && copyOpt2);
   copyOpt0.onActivate();
   copyOpt2.onActivate();
@@ -4751,7 +4751,7 @@ test("message links render as clickable inline buttons and menu action copies me
     30
   );
   const selfMenu = selfBuilt.items.find((it) => it.id === "mact-0");
-  assert.ok(!selfMenu.options.some((o) => o.text === "копировать ссылку"));
+  assert.ok(!selfMenu.options.some((o) => o.text === "агентская ссылка"));
 });
 
 test("MCP message links (read_chat ref/<num>) and search_messages return accurate indices and surround context", async () => {

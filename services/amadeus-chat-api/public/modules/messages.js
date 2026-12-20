@@ -934,7 +934,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
       }
       if (!state.snapshotMode && !isSelfChatActive() && msgNum > 0 && copyMessageRefLink) {
         opts.push({
-          text: 'копировать ссылку',
+          text: 'агентская ссылка',
           onActivate: () => copyMessageRefLink(activeSession(), msgNum),
         });
       }
